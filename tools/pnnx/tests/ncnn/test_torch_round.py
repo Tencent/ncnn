@@ -35,6 +35,9 @@ class ModelWithDynamicDecimals(nn.Module):
 def run_ncnn_model(name, x):
     import ncnn
     with ncnn.Net() as net:
+        net.opt.use_fp16_packed = False
+        net.opt.use_fp16_storage = False
+        net.opt.use_fp16_arithmetic = False
         assert net.load_param(name + ".ncnn.param") == 0
         assert net.load_model(name + ".ncnn.bin") == 0
         with net.create_extractor() as ex:

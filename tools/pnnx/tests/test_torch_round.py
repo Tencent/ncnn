@@ -49,15 +49,18 @@ def test_round_decimals():
              (-2, True, True), (0, False, False), (0, True, True)]
     inputs = [(args, decimals_input, "") for args in cases]
 
-    half_input = torch.tensor([[1.349609375, -1.349609375, 0.125],
-                               [14.9921875, -14.9921875, 0.0]], dtype=torch.float16)
-    try:
-        torch.round(half_input, decimals=1)
-    except (NotImplementedError, RuntimeError):
-        pass
-    else:
-        half_cases = [(1, False, False), (1, True, True), (-1, False, False)]
-        inputs.extend((args, half_input, "f16") for args in half_cases)
+    low_precision_cases = [(torch.float16, "f16", 1.349609375),
+                           (torch.bfloat16, "bf16", 1.546875)]
+    for dtype, input_type, boundary in low_precision_cases:
+        low_precision_input = torch.tensor([[boundary, -boundary, 0.125],
+                                            [14.9921875, -14.9921875, 0.0]], dtype=dtype)
+        try:
+            torch.round(low_precision_input, decimals=1)
+        except (NotImplementedError, RuntimeError):
+            continue
+
+        round_cases = [(1, False, False), (1, True, True), (-1, False, False)]
+        inputs.extend((args, low_precision_input, input_type) for args in round_cases)
 
     for i, (args, input_tensor, input_type) in enumerate(inputs):
         decimals_model = ModelWithDecimals(*args).eval()

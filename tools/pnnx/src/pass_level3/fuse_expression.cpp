@@ -30,9 +30,13 @@ static bool get_round_decimals(const Operator* op, int& decimals)
     return true;
 }
 
-static int get_fp16_round_decimals(const Operator* op)
+static int get_low_precision_round_decimals(const Operator* op)
 {
-    if (op->type != "aten::round" || op->inputs.empty() || op->inputs[0]->type != 3)
+    if (op->type != "aten::round" || op->inputs.empty())
+        return 0;
+
+    const int type = op->inputs[0]->type;
+    if (type != 3 && type != 13) // float16 and bfloat16
         return 0;
 
     int decimals = 0;
@@ -315,8 +319,8 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
 
     // fprintf(stderr, "fuse_expression %s %s\n", op->type.c_str(), operand->name.c_str());
 
-    // Keep FP16 decimal round separate so Python can restore its rounding semantics.
-    if (checksubgraph && get_fp16_round_decimals(op) != 0)
+    // Keep low-precision decimal rounding separate for the generated Python.
+    if (checksubgraph && get_low_precision_round_decimals(op) != 0)
         goto DEFAULT;
 
     if (checksubgraph && operand_maybe_tensor(operand))
@@ -1078,11 +1082,11 @@ void fuse_expression(Graph& graph, const std::set<std::string>& foldable_constan
             {
                 std::string expr;
                 std::vector<Operand*> inputs;
-                const int fp16_round_decimals = get_fp16_round_decimals(op);
-                if (fp16_round_decimals != 0)
+                const int low_precision_round_decimals = get_low_precision_round_decimals(op);
+                if (low_precision_round_decimals != 0)
                 {
                     inputs.push_back(op->inputs[0]);
-                    expr = make_round_decimals_expression("@0", fp16_round_decimals);
+                    expr = make_round_decimals_expression("@0", low_precision_round_decimals);
                 }
                 else
                 {
@@ -1101,8 +1105,8 @@ void fuse_expression(Graph& graph, const std::set<std::string>& foldable_constan
                 op->attrs.clear();
 
                 op->params["expr"] = expr;
-                if (fp16_round_decimals != 0)
-                    op->params["fp16_round_decimals"] = fp16_round_decimals;
+                if (low_precision_round_decimals != 0)
+                    op->params["low_precision_round_decimals"] = low_precision_round_decimals;
 
                 // fix input output
                 for (Operand* operand : op->inputs)
