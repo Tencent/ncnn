@@ -30,6 +30,29 @@ static bool get_round_decimals(const Operator* op, int& decimals)
     return true;
 }
 
+static int get_fp16_round_decimals(const Operator* op)
+{
+    if (op->type != "aten::round" || op->inputs.empty() || op->inputs[0]->type != 3)
+        return 0;
+
+    int decimals = 0;
+    const int max_scale_exponent = std::numeric_limits<float>::max_exponent10;
+    if (!get_round_decimals(op, decimals) || decimals < -max_scale_exponent || decimals > max_scale_exponent)
+        return 0;
+
+    return decimals;
+}
+
+static std::string make_round_decimals_expression(const std::string& input, int decimals)
+{
+    const int exponent = decimals > 0 ? decimals : -decimals;
+    const std::string scale = "1e" + std::to_string(exponent);
+    if (decimals > 0)
+        return "div(round(mul(" + input + "," + scale + "))," + scale + ")";
+
+    return "mul(round(div(" + input + "," + scale + "))," + scale + ")";
+}
+
 static bool operand_maybe_shape_tensor(const Operand* operand)
 {
     const Operator* op = operand->producer;
@@ -291,6 +314,10 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
     Operator* op = operand->producer;
 
     // fprintf(stderr, "fuse_expression %s %s\n", op->type.c_str(), operand->name.c_str());
+
+    // Keep FP16 decimal round separate so Python can restore its rounding semantics.
+    if (checksubgraph && get_fp16_round_decimals(op) != 0)
+        goto DEFAULT;
 
     if (checksubgraph && operand_maybe_tensor(operand))
     {
@@ -774,11 +801,9 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
             }
             else if (decimals != 0)
             {
-                const long long exponent = decimals > 0 ? decimals : -(long long)decimals;
-                const std::string scale = "1e" + std::to_string(exponent);
-                expr += decimals > 0 ? "div(round(mul(" : "mul(round(div(";
-                fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, layout_observers, zip);
-                expr += "," + scale + "))," + scale + ")";
+                std::string input;
+                fuse_expression(graph, op->inputs[0], input, inputs, foldable_constants, layout_observers, zip);
+                expr += make_round_decimals_expression(input, decimals);
                 return;
             }
         }
@@ -1053,7 +1078,16 @@ void fuse_expression(Graph& graph, const std::set<std::string>& foldable_constan
             {
                 std::string expr;
                 std::vector<Operand*> inputs;
-                fuse_expression(graph, op->outputs[0], expr, inputs, foldable_constants, layout_observers, zip, false);
+                const int fp16_round_decimals = get_fp16_round_decimals(op);
+                if (fp16_round_decimals != 0)
+                {
+                    inputs.push_back(op->inputs[0]);
+                    expr = make_round_decimals_expression("@0", fp16_round_decimals);
+                }
+                else
+                {
+                    fuse_expression(graph, op->outputs[0], expr, inputs, foldable_constants, layout_observers, zip, false);
+                }
                 //                 fprintf(stderr, "expr = %s\n", expr.c_str());
 
                 // lets rewrite graph
@@ -1067,6 +1101,8 @@ void fuse_expression(Graph& graph, const std::set<std::string>& foldable_constan
                 op->attrs.clear();
 
                 op->params["expr"] = expr;
+                if (fp16_round_decimals != 0)
+                    op->params["fp16_round_decimals"] = fp16_round_decimals;
 
                 // fix input output
                 for (Operand* operand : op->inputs)

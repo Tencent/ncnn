@@ -47,14 +47,26 @@ def test_round_decimals():
     decimals_input = torch.tensor([[-12.75, 12.75, -1.25], [1.25, 2.65, -2.65]])
     cases = [(1, False, False), (-1, True, False), (2, False, True),
              (-2, True, True), (0, False, False), (0, True, True)]
-    for i, args in enumerate(cases):
+    inputs = [(args, decimals_input, "") for args in cases]
+
+    half_input = torch.tensor([[1.349609375, -1.349609375, 0.125],
+                               [14.9921875, -14.9921875, 0.0]], dtype=torch.float16)
+    try:
+        torch.round(half_input, decimals=1)
+    except (NotImplementedError, RuntimeError):
+        pass
+    else:
+        half_cases = [(1, False, False), (1, True, True), (-1, False, False)]
+        inputs.extend((args, half_input, "f16") for args in half_cases)
+
+    for i, (args, input_tensor, input_type) in enumerate(inputs):
         decimals_model = ModelWithDecimals(*args).eval()
-        expected = decimals_model(decimals_input)
-        mod = torch.jit.trace(decimals_model, decimals_input)
+        expected = decimals_model(input_tensor)
+        mod = torch.jit.trace(decimals_model, input_tensor)
         name = "test_torch_round_decimals_%d" % i
         mod.save(name + ".pt")
         import subprocess
-        proc = subprocess.run(["../src/pnnx", name + ".pt", "inputshape=[2,3]", "fp16=0"],
+        proc = subprocess.run(["../src/pnnx", name + ".pt", "inputshape=[2,3]" + input_type, "fp16=0"],
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if proc.returncode != 0 or b"ignoring decimals" in proc.stderr:
             return False
@@ -62,7 +74,7 @@ def test_round_decimals():
             graph = f.read()
             if "aten::round" in graph or "round(" not in graph:
                 return False
-        actual = load_generated_model(name + "_pnnx")(decimals_input)
+        actual = load_generated_model(name + "_pnnx")(input_tensor)
         if (actual.shape != expected.shape or actual.dtype != expected.dtype
                 or not torch.allclose(actual, expected, atol=1e-4, rtol=1e-4)):
             return False
