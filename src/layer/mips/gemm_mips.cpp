@@ -6509,7 +6509,8 @@ int Gemm_mips::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector<
 
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h) * A.elempack;
     const int N = constantN;
-    if (A.empty() || K != constantK || M <= 0 || (constantM > 0 && M != constantM))
+    // Legacy block-quantized models may carry a traced constantM, so only the 900-902 modes require it.
+    if (A.empty() || K != constantK || M <= 0 || (!weight_block_quantize && constantM > 0 && M != constantM))
         return -1;
 
     Mat C;
@@ -6568,6 +6569,8 @@ int Gemm_mips::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector<
 #endif // __mips_msa
     if (output_elempack)
         out_elempack = output_elempack;
+    if ((output_transpose ? N : M) % out_elempack != 0)
+        return -1;
 
     const size_t out_elemsize = (output_elemtype == 1 ? 4u : 2u) * out_elempack;
 

@@ -1907,7 +1907,7 @@ int ModelWriter::save(const char* parampath, const char* binpath)
 #if NCNN_WEIGHT_QUANT
             if (weight_q8_0)
             {
-                if (!fwrite_weight_int8_data(op->weight_data, bp))
+                if ((bp && op->weight_data.elemsize != 1u) || !fwrite_weight_int8_data(op->weight_data, bp))
                 {
                     fprintf(stderr, "write Embed Q8_0 weights failed for %s\n", layer->name.c_str());
                     delete layer_default;
@@ -2049,7 +2049,7 @@ int ModelWriter::save(const char* parampath, const char* binpath)
 #if NCNN_WEIGHT_QUANT
                 if (weight_int8)
                 {
-                    if (!fwrite_weight_int8_data(op->B_data, bp))
+                    if ((bp && op->B_data.elemsize != 1u) || !fwrite_weight_int8_data(op->B_data, bp))
                     {
                         fprintf(stderr, "write Gemm int8 weights failed for %s\n", layer->name.c_str());
                         delete layer_default;

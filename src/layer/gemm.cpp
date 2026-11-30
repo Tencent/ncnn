@@ -5,7 +5,6 @@
 
 #include "cpu.h"
 
-#include <algorithm>
 #include <float.h>
 #include <limits.h>
 #include <stdint.h>

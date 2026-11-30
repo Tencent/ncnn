@@ -4015,15 +4015,15 @@ int Gemm_riscv::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, s
 
     const int outw = output_transpose ? M : N;
     const int outh = output_transpose ? N : M;
-    const int out_elempack = output_elempack ? output_elempack : 1;
-    if (out_elempack != 1)
-    {
+    // The tile kernels write pack1 or packn, other packings are converted afterwards.
+    // B_data may be released after packing, so the reference Gemm cannot be used as a fallback here.
+    int out_elempack = 1;
 #if __riscv_vector
-        const int packn_fp32 = csrr_vlenb() / 4;
-        if (out_elempack != packn_fp32 || outh % out_elempack != 0)
+    const int packn_fp32 = csrr_vlenb() / 4;
+    if (output_elempack == packn_fp32 && outh % output_elempack == 0)
+        out_elempack = output_elempack;
 #endif // __riscv_vector
-            return weight_block_quantize ? Gemm::forward(bottom_blobs, top_blobs, opt) : -1;
-    }
+    const bool repack_output = output_elempack > 1 && out_elempack != output_elempack;
     const size_t out_elemsize = 4u * out_elempack;
 
     Mat& top_blob = top_blobs[0];
@@ -4139,6 +4139,15 @@ int Gemm_riscv::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, s
         }
     }
 
+    if (repack_output)
+    {
+        Mat top_blob_packed;
+        convert_packing(top_blob, top_blob_packed, output_elempack, opt);
+        if (top_blob_packed.empty())
+            return -100;
+        top_blob = top_blob_packed;
+    }
+
     return 0;
 }
 
@@ -4209,7 +4218,8 @@ int Gemm_riscv::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector
 
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h) * A.elempack;
     const int N = constantN;
-    if (A.empty() || K != constantK || M <= 0 || (constantM > 0 && M != constantM))
+    // Legacy block-quantized models may carry a traced constantM, so only the 900-902 modes require it.
+    if (A.empty() || K != constantK || M <= 0 || (!weight_block_quantize && constantM > 0 && M != constantM))
         return -1;
 
     Mat C;
@@ -4281,9 +4291,9 @@ int Gemm_riscv::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector
     }
 
     const int output_elemtype = this->output_elemtype == 0 && use_fp16_storage ? 2 : 1;
+    const int outh = output_transpose ? N : M;
     int out_elempack = 1;
 #if __riscv_vector
-    const int outh = output_transpose ? N : M;
     if (opt.use_packing_layout && support_packing)
     {
 #if NCNN_ZFH
@@ -4296,15 +4306,20 @@ int Gemm_riscv::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector
 #endif // __riscv_vector
     if (output_elempack)
         out_elempack = output_elempack;
+    if (outh % out_elempack != 0)
+        return -1;
 
+    // The 900-902 kernels write pack1 or packn, other packings are converted afterwards.
+    bool repack_output = false;
     if (!weight_block_quantize && out_elempack != 1)
     {
 #if __riscv_vector
-        if (out_elempack != packn || outh % out_elempack != 0)
-            return -1;
-#else
-        return -1;
+        if (out_elempack != packn)
 #endif
+        {
+            repack_output = true;
+            out_elempack = 1;
+        }
     }
 
     const size_t out_elemsize = (output_elemtype == 2 ? 2u : 4u) * out_elempack;
@@ -4338,8 +4353,21 @@ int Gemm_riscv::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector
             return ret;
     }
 
-    return gemm_BT_riscv_wq_int8(A_rotated.empty() ? A : A_rotated, BT_data_wq_int8, BT_data_wq_int8_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, block_size,
-                                 weight_int8_rotation ? 0 : transA, output_transpose, alpha, beta, constant_TILE_M, constant_TILE_N, constant_TILE_K, opt.num_threads, output_elemtype, opt);
+    int ret = gemm_BT_riscv_wq_int8(A_rotated.empty() ? A : A_rotated, BT_data_wq_int8, BT_data_wq_int8_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, block_size,
+                                    weight_int8_rotation ? 0 : transA, output_transpose, alpha, beta, constant_TILE_M, constant_TILE_N, constant_TILE_K, opt.num_threads, output_elemtype, opt);
+    if (ret != 0)
+        return ret;
+
+    if (repack_output)
+    {
+        Mat top_blob_packed;
+        convert_packing(top_blob, top_blob_packed, output_elempack, opt);
+        if (top_blob_packed.empty())
+            return -100;
+        top_blob = top_blob_packed;
+    }
+
+    return 0;
 }
 #endif // NCNN_WEIGHT_QUANT
 

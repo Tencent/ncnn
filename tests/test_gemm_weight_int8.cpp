@@ -42,7 +42,10 @@ static int test_gemm_int8_accumulation(int M, int N)
     const signed char codes[] = {-128, 127, -128};
     std::vector<unsigned char> data;
     for (int j = 0; j < N; j++)
-        data.insert(data.end(), K, (unsigned char)codes[j]);
+    {
+        for (int k = 0; k < K; k++)
+            data.push_back((unsigned char)codes[j]);
+    }
     while (data.size() % 4)
         data.push_back(0);
     for (int j = 0; j < N; j++)
@@ -489,7 +492,8 @@ static int test_gemm_int4_packed_storage(bool bf16)
     for (int i = 0; i < 8; i++)
     {
         const unsigned char q = (unsigned char)weights[i] & 15;
-        data.insert(data.end(), 16, q | (q << 4));
+        for (int k = 0; k < 16; k++)
+            data.push_back((unsigned char)(q | (q << 4)));
     }
     for (int i = 0; i < 8; i++)
         append_float(data, 4.f);

@@ -5,7 +5,6 @@
 
 #include "layer_shader_type.h"
 
-#include <algorithm>
 #include <limits.h>
 #include <string.h>
 
