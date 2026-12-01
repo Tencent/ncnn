@@ -1927,7 +1927,7 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             }
 
 #if NCNN_WEIGHT_QUANT
-            if (weight_q8_0 && !fwrite_weight_int8_data(op->weight_data_q8_scales, bp))
+            if (weight_q8_0 && !fwrite_weight_int8_data(op->weight_data_q8_descales, bp))
             {
                 fprintf(stderr, "write Embed Q8_0 scales failed for %s\n", layer->name.c_str());
                 delete layer_default;
@@ -2079,28 +2079,9 @@ int ModelWriter::save(const char* parampath, const char* binpath)
 #if NCNN_WEIGHT_QUANT
             if (bp && weight_int8)
             {
-                ncnn::Mat scales = op->B_data_quantize_scales;
-                if (op->quantize_term == 900)
-                {
-                    const int count = scales.w * scales.h;
-                    ncnn::Mat scales_fp16(count, (size_t)2u);
-                    if (!scales_fp16.empty())
-                    {
-                        const float* ptr = scales;
-                        unsigned short* outptr = scales_fp16;
-                        for (int j = 0; j < count; j++)
-                        {
-                            unsigned short d = ncnn::float32_to_float16(ptr[j]);
-                            // Q8_0 multipliers came from FP16, including subnormals.
-                            if ((d & 0x7fff) == 0)
-                                d |= (unsigned short)(fabsf(ptr[j]) * 16777216.f);
-                            outptr[j] = d;
-                        }
-                    }
-                    scales = scales_fp16;
-                }
-
-                if (!fwrite_weight_int8_data(scales, bp))
+                // Q8_0 keeps the fp16 bytes, 901 and 902 keep fp32 multipliers
+                const size_t descale_elemsize = op->quantize_term == 900 ? 1u : 4u;
+                if (op->B_data_descales.elemsize != descale_elemsize || !fwrite_weight_int8_data(op->B_data_descales, bp))
                 {
                     fprintf(stderr, "write Gemm int8 scales failed for %s\n", layer->name.c_str());
                     delete layer_default;

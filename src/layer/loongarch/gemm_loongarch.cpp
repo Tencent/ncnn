@@ -9188,12 +9188,16 @@ int Gemm_loongarch::create_pipeline_int8s(const Option& opt)
     if (TILE_N < panel_width)
         panel_width = 1;
 
+    Mat B_descales;
+    if (get_weight_int8_descales(B_descales) != 0)
+        return -100;
+
     Mat BT;
     if (panel_width == 1)
         BT = B_data;
     else
         BT.create(B_data.w, N, (size_t)1u);
-    Mat BT_descales(B_data_quantize_scales.w, N);
+    Mat BT_descales(B_descales.w, N);
     if (BT.empty() || BT_descales.empty())
         return -100;
 
@@ -9213,7 +9217,7 @@ int Gemm_loongarch::create_pipeline_int8s(const Option& opt)
             const int jj = ppjj * panel_width;
             const int max_jj = std::min(std::min(N - j, TILE_N) - jj, panel_width);
             if (max_jj > 0)
-                pack_B_tile_int8s(B_data, B_data_quantize_scales, BT, BT_descales, j + jj, max_jj, K);
+                pack_B_tile_int8s(B_data, B_descales, BT, BT_descales, j + jj, max_jj, K);
         }
     }
 
@@ -9223,7 +9227,7 @@ int Gemm_loongarch::create_pipeline_int8s(const Option& opt)
     if (opt.lightmode)
     {
         B_data.release();
-        B_data_quantize_scales.release();
+        B_data_descales.release();
     }
 
     return 0;
@@ -9409,6 +9413,10 @@ int Gemm_loongarch::create_pipeline_int8sa(const Option& opt)
     int TILE_M, TILE_N, TILE_K;
     get_optimal_tile_mnk_wq_int8(0, N, K, block_size, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads);
 
+    Mat B_scales = B_data_quantize_scales;
+    if (!weight_block_quantize && get_weight_int8_descales(B_scales) != 0)
+        return -100;
+
     const int nn_N = (N + TILE_N - 1) / TILE_N;
 
     #pragma omp parallel for num_threads(opt.num_threads)
@@ -9419,7 +9427,7 @@ int Gemm_loongarch::create_pipeline_int8sa(const Option& opt)
 
         Mat BT_tile = BT_data_wq_int8.row_range(j, max_jj);
         Mat BT_descales_tile = BT_data_wq_int8_descales.row_range(j, max_jj);
-        pack_B_tile_wq_int8(B_data, B_data_quantize_scales, BT_tile, BT_descales_tile, j, max_jj, K, block_size);
+        pack_B_tile_wq_int8(B_data, B_scales, BT_tile, BT_descales_tile, j, max_jj, K, block_size);
         if (weight_block_quantize)
         {
             float* ptr = BT_descales_tile;
@@ -9433,6 +9441,7 @@ int Gemm_loongarch::create_pipeline_int8sa(const Option& opt)
     {
         B_data.release();
         B_data_quantize_scales.release();
+        B_data_descales.release();
     }
 
     return 0;

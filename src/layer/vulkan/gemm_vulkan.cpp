@@ -1154,16 +1154,6 @@ static Option get_option_weight_quantized(const Option& opt, int output_elemtype
     return opt_wq;
 }
 
-static unsigned int float32_to_float16_weight_scale(float v)
-{
-    const unsigned int d = float32_to_float16(v);
-    // Imported Q8_0 scales can be subnormal half values.
-    if ((d & 0x7fff) == 0)
-        return d | (unsigned int)(fabsf(v) * 16777216.f);
-
-    return d;
-}
-
 int Gemm_vulkan::create_pipeline_weight_quantized(const Option& opt)
 {
     if (!vkdev)
@@ -1357,7 +1347,9 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
     const size_t max_storage_buffer_range = vkdev->info.max_storage_buffer_range();
     const int packed_bytes = B_data.w;
     const int packed_words = packed_bytes / 4 + (packed_bytes % 4 != 0);
-    const int num_descales = B_data_quantize_scales.w;
+    // block quantized weights store divisors, 900-902 store multipliers
+    // Q8_0 keeps two fp16 bytes per multiplier
+    const int num_descales = weight_block_quantize ? B_data_quantize_scales.w : quantize_term == 900 ? B_data_descales.w / 2 : B_data_descales.w;
     const int n = (constantN - 1) / weight_slice_rows + 1;
     std::vector<VkMat> B_data_packed_gpu_tmp(n);
     std::vector<VkMat> B_data_descales_gpu_tmp(n);
@@ -1407,13 +1399,14 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
                 break;
             }
 
-            const float* ptr = (const float*)B_data_quantize_scales.data + (size_t)j * num_descales;
+            const unsigned char* ptr = (const unsigned char*)B_data_descales.data + (size_t)j * num_descales * 2;
             unsigned int* outptr = B_descales;
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int g = 0; g < B_descales.w; g++)
             {
-                const unsigned int lo = float32_to_float16_weight_scale(ptr[g * 2]);
-                const unsigned int hi = g * 2 + 1 < count ? float32_to_float16_weight_scale(ptr[g * 2 + 1]) : 0;
+                const unsigned char* p = ptr + (size_t)g * 4;
+                const unsigned int lo = p[0] | (p[1] << 8);
+                const unsigned int hi = g * 2 + 1 < count ? p[2] | (p[3] << 8) : 0;
                 outptr[g] = lo | (hi << 16);
             }
         }
@@ -1438,7 +1431,7 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
         else
         {
             const size_t count = (size_t)num_descales * max_jj;
-            float* ptr = (float*)B_data_quantize_scales.data + (size_t)j * num_descales;
+            float* ptr = (float*)B_data_descales.data + (size_t)j * num_descales;
             if (count % 4 == 0)
             {
                 B_descales = Mat(num_descales, max_jj, ptr, (size_t)4u);
@@ -1510,6 +1503,7 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
     {
         B_data.release();
         B_data_quantize_scales.release();
+        B_data_descales.release();
         C_data.release();
     }
 

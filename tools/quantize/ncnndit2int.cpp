@@ -20,7 +20,11 @@ static int quantize_dit_gemm(ncnn::Gemm* op, const DiTQuantizeParams& params, nc
         return ret;
 
     op->B_data = weight_data_quantized;
-    op->B_data_quantize_scales = scales;
+    // INT8 stores multipliers in 901/902, INT4 and INT6 store divisors in the block format
+    if (params.bits == 8)
+        op->B_data_descales = scales;
+    else
+        op->B_data_quantize_scales = scales;
     op->transB = 1;
     op->weight_int8_rotation = params.rotation;
     op->quantize_term = params.bits == 8 ? (params.rotation ? 902 : 901) : llm_weight_block_quantize_term(params.bits, params.block_size);

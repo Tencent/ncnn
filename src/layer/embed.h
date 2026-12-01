@@ -34,7 +34,8 @@ public:
     Mat bias_data;
 
 #if NCNN_WEIGHT_QUANT
-    Mat weight_data_q8_scales;
+    // Q8_0 multipliers, num_output / 32 little-endian fp16 values per row as raw bytes
+    Mat weight_data_q8_descales;
 #endif
 
 #if NCNN_INT8

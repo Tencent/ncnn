@@ -56,13 +56,13 @@ int Embed::load_model(const ModelBin& mb)
     if (int8_scale_term == 900)
     {
         const int scale_size = weight_data_size / 32 * 2;
-        weight_data_q8_scales = mb.load(scale_size, 3);
-        if (weight_data.elemsize != 1u || weight_data.w != weight_data_size || weight_data_q8_scales.empty()
-                || weight_data_q8_scales.elemsize != 1u || weight_data_q8_scales.w != scale_size)
+        weight_data_q8_descales = mb.load(scale_size, 3);
+        if (weight_data.elemsize != 1u || weight_data.w != weight_data_size || weight_data_q8_descales.empty()
+                || weight_data_q8_descales.elemsize != 1u || weight_data_q8_descales.w != scale_size)
             return -100;
 
-        const unsigned char* scales = weight_data_q8_scales;
-        for (int i = 1; i < weight_data_q8_scales.w; i += 2)
+        const unsigned char* scales = weight_data_q8_descales;
+        for (int i = 1; i < weight_data_q8_descales.w; i += 2)
         {
             if ((scales[i] & 0x7c) == 0x7c)
             {
@@ -232,7 +232,7 @@ int Embed::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) con
 #if NCNN_WEIGHT_QUANT
     if (int8_scale_term == 900)
     {
-        embed_q8_0(bottom_blob, weight_data, weight_data_q8_scales, bias_data, top_blob, input_dim, opt);
+        embed_q8_0(bottom_blob, weight_data, weight_data_q8_descales, bias_data, top_blob, input_dim, opt);
         return 0;
     }
 #endif // NCNN_WEIGHT_QUANT

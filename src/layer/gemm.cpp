@@ -227,8 +227,17 @@ gemm_transB_int8sa(const Mat& A, int transA, const Mat& BT, const Mat& BT_scales
             }
 
             const float v = sum_int32 * A_descale_ptr[g];
-            // Q8_0 stores a multiplier. Block-quantized weights store a divisor.
-            sum += quantize_term == 900 ? v * B_scale_ptr[g] : v / B_scale_ptr[g];
+            if (quantize_term == 900)
+            {
+                // Q8_0 stores a fp16 multiplier
+                const unsigned char* p = (const unsigned char*)B_scale_ptr + g * 2;
+                sum += v * float16_to_float32(p[0] | (p[1] << 8));
+            }
+            else
+            {
+                // block quantized weights store a divisor
+                sum += v / B_scale_ptr[g];
+            }
         }
 
         sum *= alpha;
@@ -482,30 +491,29 @@ int Gemm::load_model(const ModelBin& mb)
             if (scales.empty() || scales.elemsize != 1u || scales.w != count * 2)
                 return -100;
 
-            B_data_quantize_scales.create(blocks, constantN);
-            if (B_data_quantize_scales.empty())
-                return -100;
-
             const unsigned char* ptr = scales;
             for (int i = 0; i < count; i++)
             {
-                unsigned short fp16 = ptr[0] | (ptr[1] << 8);
-                if ((fp16 & 0x7c00) == 0x7c00)
+                if ((ptr[1] & 0x7c) == 0x7c)
                 {
                     NCNN_LOGE("Gemm Q8_0 weight scale is not finite");
                     return -1;
                 }
-                B_data_quantize_scales[i] = float16_to_float32(fp16);
                 ptr += 2;
             }
+
+            // keep the fp16 bytes as stored, a mapped model can reference them directly
+            B_data_descales = scales.reshape(blocks * 2, constantN);
+            if (B_data_descales.empty())
+                return -100;
         }
         else
         {
-            B_data_quantize_scales = mb.load(1, constantN, 1);
-            if (B_data_quantize_scales.empty() || B_data_quantize_scales.elemsize != 4u)
+            B_data_descales = mb.load(1, constantN, 1);
+            if (B_data_descales.empty() || B_data_descales.elemsize != 4u)
                 return -100;
 
-            const float* scales = B_data_quantize_scales;
+            const float* scales = B_data_descales;
             for (int i = 0; i < constantN; i++)
             {
                 // inspect the stored bits because fast math assumes finite floats
@@ -880,6 +888,37 @@ int Gemm::get_weight_quantize_broadcast_type_C(const std::vector<Mat>& bottom_bl
     return weight_block_quantize && weight_block_quantize_bits != 8 ? 0 : -1;
 }
 
+int Gemm::get_weight_int8_descales(Mat& descales) const
+{
+    if (B_data_descales.empty())
+        return -100;
+
+    if (quantize_term != 900)
+    {
+        descales = B_data_descales;
+        return 0;
+    }
+
+    const int blocks = B_data_descales.w / 2;
+    const int N = B_data_descales.h;
+    descales.create(blocks, N);
+    if (descales.empty())
+        return -100;
+
+    for (int j = 0; j < N; j++)
+    {
+        const unsigned char* ptr = B_data_descales.row<const unsigned char>(j);
+        float* outptr = descales.row(j);
+        for (int g = 0; g < blocks; g++)
+        {
+            outptr[g] = float16_to_float32(ptr[0] | (ptr[1] << 8));
+            ptr += 2;
+        }
+    }
+
+    return 0;
+}
+
 int Gemm::forward_int8s(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
     if (bottom_blobs.empty() || top_blobs.empty())
@@ -950,20 +989,21 @@ int Gemm::forward_int8s(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& 
             float sum = 0.f;
             if (block32)
             {
-                const float* scales = B_data_quantize_scales.row(j);
+                const unsigned char* scales = B_data_descales.row<const unsigned char>(j);
                 for (int k = 0; k < K; k += 32)
                 {
                     float dot = 0.f;
                     for (int kk = 0; kk < 32; kk++)
                         dot += ptrA[k + kk] * ptrB[k + kk];
-                    sum += dot * scales[k / 32];
+                    const unsigned char* p = scales + k / 32 * 2;
+                    sum += dot * float16_to_float32(p[0] | (p[1] << 8));
                 }
             }
             else
             {
                 for (int k = 0; k < K; k++)
                     sum += ptrA[k] * ptrB[k];
-                sum *= B_data_quantize_scales[j];
+                sum *= B_data_descales[j];
             }
 
             if (ptrC)
@@ -1036,7 +1076,8 @@ int Gemm::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
 
     if (weight_block_quantize || quantize_term == 900)
     {
-        int ret = gemm_transB_int8sa(A, transA, B_data, B_data_quantize_scales, B_data_input_scales, C, top_blob, M, N, K, weight_block_quantize_block_size,
+        const Mat& BT_scales = weight_block_quantize ? B_data_quantize_scales : B_data_descales;
+        int ret = gemm_transB_int8sa(A, transA, B_data, BT_scales, B_data_input_scales, C, top_blob, M, N, K, weight_block_quantize_block_size,
                                      quantize_term, alpha, beta, broadcast_type_C, output_transpose, opt);
         if (ret != 0 || weight_block_quantize)
             return ret;
@@ -1093,7 +1134,7 @@ int Gemm::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                 int dot = 0;
                 for (int k = 0; k < K; k++)
                     dot += ptrA_int8[k] * ptrB[k];
-                float sum = dot * a_descale * B_data_quantize_scales[j];
+                float sum = dot * a_descale * B_data_descales[j];
 
                 if (ptrC)
                 {

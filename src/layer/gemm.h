@@ -30,6 +30,9 @@ protected:
     int forward_weight_block_quantize(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 
     int get_weight_quantize_broadcast_type_C(const std::vector<Mat>& bottom_blobs, Mat& C, int M) const;
+
+    // fp32 weight multipliers for quantize_term 900-902, [K / 32, N] for 900 and [1, N] for 901/902
+    int get_weight_int8_descales(Mat& descales) const;
 #endif
 
 #if NCNN_INT8
@@ -80,8 +83,15 @@ public:
 #endif
 
 #if NCNN_WEIGHT_QUANT
+    // block quantized constant B, one divisor per block as with the int8 scales
     Mat B_data_quantize_scales;
+    // block quantized constant B with input scale, multiplied with A along K
     Mat B_data_input_scales;
+
+    // quantize_term 900-902, these are multipliers as stored by the source format
+    // 900 keeps K / 32 little-endian fp16 values per output row as raw bytes [K / 32 * 2, N]
+    // 901 and 902 keep one fp32 value per output row [1, N]
+    Mat B_data_descales;
 #endif
 };
 

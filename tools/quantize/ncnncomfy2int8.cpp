@@ -382,7 +382,7 @@ int NetComfy::import_int8(Safetensors& checkpoint, const LinearMappings& mapping
         }
 
         gemm->B_data = codes;
-        gemm->B_data_quantize_scales = scales;
+        gemm->B_data_descales = scales;
         if (has_bias)
         {
             gemm->C_data = bias.reshape(N, 1);
