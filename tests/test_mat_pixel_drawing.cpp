@@ -732,11 +732,40 @@ static int test_mat_pixel_drawing_1()
            || test_mat_pixel_drawing_yuv420sp(220, 340);
 }
 
+static int test_mat_pixel_drawing_line_thickness()
+{
+    const int w = 32;
+    const int h = 32;
+    const int mid = 16;
+    const int thickness = 9;
+    unsigned char pixels[w * h] = {};
+    unsigned int color = 0;
+    ((unsigned char*)&color)[0] = 255;
+
+    ncnn::draw_line_c1(pixels, w, h, 4, mid, 27, mid, color, thickness);
+
+    int painted_rows = 0;
+    for (int y = 0; y < h; y++)
+    {
+        if (pixels[y * w + mid] == 255)
+            painted_rows++;
+    }
+
+    if (painted_rows != thickness)
+    {
+        fprintf(stderr, "test_mat_pixel_drawing_line_thickness failed expected=%d actual=%d\n", thickness, painted_rows);
+        return -1;
+    }
+
+    return 0;
+}
+
 int main()
 {
     SRAND(7767517);
 
     return 0
            || test_mat_pixel_drawing_0()
-           || test_mat_pixel_drawing_1();
+           || test_mat_pixel_drawing_1()
+           || test_mat_pixel_drawing_line_thickness();
 }
