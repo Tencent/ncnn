@@ -634,6 +634,36 @@ int VulkanShaderCoverage::create()
 
 void VulkanShaderCoverage::host_read_barrier(VkCommandBuffer command_buffer) const
 {
+    if (vkdev->vkCmdPipelineBarrier2KHR && vkdev->info.querySynchronization2Features().synchronization2)
+    {
+        VkBufferMemoryBarrier2KHR bufferMemoryBarrier2;
+        bufferMemoryBarrier2.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2_KHR;
+        bufferMemoryBarrier2.pNext = 0;
+        bufferMemoryBarrier2.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        bufferMemoryBarrier2.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+        bufferMemoryBarrier2.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+        bufferMemoryBarrier2.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+        bufferMemoryBarrier2.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        bufferMemoryBarrier2.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        bufferMemoryBarrier2.buffer = buffer;
+        bufferMemoryBarrier2.offset = 0;
+        bufferMemoryBarrier2.size = VK_WHOLE_SIZE;
+
+        VkDependencyInfoKHR dependencyInfo;
+        dependencyInfo.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO_KHR;
+        dependencyInfo.pNext = 0;
+        dependencyInfo.dependencyFlags = 0;
+        dependencyInfo.memoryBarrierCount = 0;
+        dependencyInfo.pMemoryBarriers = 0;
+        dependencyInfo.bufferMemoryBarrierCount = 1;
+        dependencyInfo.pBufferMemoryBarriers = &bufferMemoryBarrier2;
+        dependencyInfo.imageMemoryBarrierCount = 0;
+        dependencyInfo.pImageMemoryBarriers = 0;
+
+        vkdev->vkCmdPipelineBarrier2KHR(command_buffer, &dependencyInfo);
+        return;
+    }
+
     VkBufferMemoryBarrier bufferMemoryBarrier;
     bufferMemoryBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
     bufferMemoryBarrier.pNext = 0;
