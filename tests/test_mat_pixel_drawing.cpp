@@ -738,7 +738,7 @@ static int test_mat_pixel_drawing_line_thickness()
     const int h = 32;
     const int mid = 16;
     const int thickness = 9;
-    unsigned char pixels[w * h] = {};
+    unsigned char pixels[w * h] = {0};
     unsigned int color = 0;
     ((unsigned char*)&color)[0] = 255;
 
