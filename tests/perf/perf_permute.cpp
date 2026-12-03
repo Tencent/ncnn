@@ -16,7 +16,7 @@
 
 static int permute_max_elempack(int bits)
 {
-#if __ARM_NEON && __aarch64__ && NCNN_ARM82
+#if NCNN_ARM82
     if (bits == 16 && ncnn::cpu_support_arm_asimdhp())
         return 8;
 #endif
@@ -108,8 +108,7 @@ static int perf_permute_packing(int dims, int w, int elempack, int bits, int ord
         const double time = (ncnn::get_current_time() - start) / iterations;
         time_min = std::min(time_min, time);
     }
-    fprintf(stderr, "Permute%s dims=%d w=%d h=%d d=%d c=%d bits=%d pack=%d->%d order=%d threads=%d buffers=%d min=%.6f ms\n", naive ? " naive" : "", dims, w, h, d, c, bits, elempack, outputs[0].elempack,
-            order_type, threads, buffers, time_min);
+    fprintf(stderr, "Permute%s dims=%d w=%d h=%d d=%d c=%d bits=%d pack=%d->%d order=%d threads=%d buffers=%d min=%.6f ms\n", naive ? " naive" : "", dims, w, h, d, c, bits, elempack, outputs[0].elempack, order_type, threads, buffers, time_min);
     op->destroy_pipeline(opt);
     delete op;
     return 0;
@@ -165,10 +164,9 @@ int main(int argc, char** argv)
         const int packing = atoi(argv[11]);
         const int buffers = argc == 13 ? atoi(argv[12]) : 1;
         if (dims < 2 || dims > 4 || w <= 0 || h <= 0 || d <= 0 || c <= 0 || threads <= 0 || buffers <= 0
-            || (pack != 1 && pack != 4 && pack != 8 && pack != 16) || pack > permute_max_elempack(bits)
-            || (bits != 16 && bits != 32) || order < 0 || order >= (dims == 2 ? 2 : dims == 3 ? 6
-                                                                    : 24)
-            || (packing != 0 && packing != 1))
+                || (pack != 1 && pack != 4 && pack != 8 && pack != 16) || pack > permute_max_elempack(bits)
+                || (bits != 16 && bits != 32) || order < 0 || order >= (dims == 2 ? 2 : dims == 3 ? 6 : 24)
+                || (packing != 0 && packing != 1))
             return -1;
         return perf_permute_packing(dims, w, pack, bits, order, threads, h, packing != 0, d, c, buffers, strcmp(argv[1], "--naive-case") == 0);
     }

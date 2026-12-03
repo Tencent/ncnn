@@ -1,4 +1,4 @@
-// Copyright 2026 <pchar.cn> futz12
+// Copyright 2026 Futz12 <pchar.cn>
 // SPDX-License-Identifier: BSD-3-Clause
 
 // full register tiles have no size or packing branches
@@ -6,35 +6,27 @@
 // tile names use input columns x rows
 // contiguous tiles take only pointers; stride variants use scalar-element strides
 
+#if __ARM_NEON
 static inline void permute_transpose2x4_stride_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride)
 {
-    int _p0;
-    memcpy(&_p0, ptr, 4);
-    uint16x8_t _r0 = permute_set_u32(_p0);
-    int _p1;
-    memcpy(&_p1, ptr + stride, 4);
-    uint16x8_t _r1 = permute_set_u32(_p1);
-    int _p2;
-    memcpy(&_p2, ptr + 2 * stride, 4);
-    uint16x8_t _r2 = permute_set_u32(_p2);
-    int _p3;
-    memcpy(&_p3, ptr + 3 * stride, 4);
-    uint16x8_t _r3 = permute_set_u32(_p3);
-    uint16x8_t _t0 = permute_zip1_u32(_r0, _r1);
-    uint16x8_t _t1 = permute_zip1_u32(_r2, _r3);
-    uint16x8_t _v0 = permute_zip1_u64(_t0, _t1);
-    _v0 = permute_deinterleave_u16(_v0);
-    permute_storel_u16x8((unsigned short*)outptr, _v0);
-    vst1_u16(outptr + outstride, vget_high_u16(_v0));
+    uint32x2_t _r01 = vdup_n_u32(0);
+    uint32x2_t _r23 = vdup_n_u32(0);
+    _r01 = vld1_lane_u32((const uint32_t*)ptr, _r01, 0);
+    _r01 = vld1_lane_u32((const uint32_t*)(ptr + stride), _r01, 1);
+    _r23 = vld1_lane_u32((const uint32_t*)(ptr + 2 * stride), _r23, 0);
+    _r23 = vld1_lane_u32((const uint32_t*)(ptr + 3 * stride), _r23, 1);
+    uint16x4x2_t _r0123 = vuzp_u16(vreinterpret_u16_u32(_r01), vreinterpret_u16_u32(_r23));
+    vst1_u16(outptr, _r0123.val[0]);
+    vst1_u16(outptr + outstride, _r0123.val[1]);
 }
 
 static inline void permute_transpose4x4_bf16s_fp16s(const unsigned short* ptr, unsigned short* outptr)
 {
-    uint16x4x4_t _v = vld4_u16(ptr);
-    vst1_u16(outptr, _v.val[0]);
-    vst1_u16(outptr + 4, _v.val[1]);
-    vst1_u16(outptr + 8, _v.val[2]);
-    vst1_u16(outptr + 12, _v.val[3]);
+    uint16x4x4_t _r0123 = vld4_u16(ptr);
+    vst1_u16(outptr, _r0123.val[0]);
+    vst1_u16(outptr + 4, _r0123.val[1]);
+    vst1_u16(outptr + 8, _r0123.val[2]);
+    vst1_u16(outptr + 12, _r0123.val[3]);
 }
 
 static inline void permute_transpose4x4_stride_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride)
@@ -52,94 +44,59 @@ static inline void permute_transpose4x4_stride_bf16s_fp16s(const unsigned short*
 
 static inline void permute_transpose8x4_bf16s_fp16s(const unsigned short* ptr, unsigned short* outptr)
 {
-    uint16x8_t _r0 = vld1q_u16((const unsigned short*)(ptr));
-    uint16x8_t _r1 = vld1q_u16((const unsigned short*)(ptr + 8));
-    uint16x8_t _r2 = vld1q_u16((const unsigned short*)(ptr + 16));
-    uint16x8_t _r3 = vld1q_u16((const unsigned short*)(ptr + 24));
+    uint16x8_t _r0 = vld1q_u16(ptr);
+    uint16x8_t _r1 = vld1q_u16(ptr + 8);
+    uint16x8_t _r2 = vld1q_u16(ptr + 16);
+    uint16x8_t _r3 = vld1q_u16(ptr + 24);
     transpose8x4_u16(_r0, _r1, _r2, _r3);
-    vst1q_u16((unsigned short*)(outptr), _r0);
-    vst1q_u16((unsigned short*)(outptr + 8), _r1);
-    vst1q_u16((unsigned short*)(outptr + 16), _r2);
-    vst1q_u16((unsigned short*)(outptr + 24), _r3);
+    vst1q_u16(outptr, _r0);
+    vst1q_u16(outptr + 8, _r1);
+    vst1q_u16(outptr + 16, _r2);
+    vst1q_u16(outptr + 24, _r3);
 }
 
 static inline void permute_transpose8x4_stride_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride)
 {
-    uint16x8_t _r0 = vld1q_u16((const unsigned short*)(ptr));
-    uint16x8_t _r1 = vld1q_u16((const unsigned short*)(ptr + stride));
-    uint16x8_t _r2 = vld1q_u16((const unsigned short*)(ptr + 2 * stride));
-    uint16x8_t _r3 = vld1q_u16((const unsigned short*)(ptr + 3 * stride));
+    uint16x8_t _r0 = vld1q_u16(ptr);
+    uint16x8_t _r1 = vld1q_u16(ptr + stride);
+    uint16x8_t _r2 = vld1q_u16(ptr + 2 * stride);
+    uint16x8_t _r3 = vld1q_u16(ptr + 3 * stride);
     transpose8x4_u16(_r0, _r1, _r2, _r3);
-    permute_storel_u16x8((unsigned short*)(outptr), _r0);
+    vst1_u16(outptr, vget_low_u16(_r0));
     vst1_u16(outptr + outstride, vget_high_u16(_r0));
-    permute_storel_u16x8((unsigned short*)(outptr + 2 * outstride), _r1);
+    vst1_u16(outptr + 2 * outstride, vget_low_u16(_r1));
     vst1_u16(outptr + 3 * outstride, vget_high_u16(_r1));
-    permute_storel_u16x8((unsigned short*)(outptr + 4 * outstride), _r2);
+    vst1_u16(outptr + 4 * outstride, vget_low_u16(_r2));
     vst1_u16(outptr + 5 * outstride, vget_high_u16(_r2));
-    permute_storel_u16x8((unsigned short*)(outptr + 6 * outstride), _r3);
+    vst1_u16(outptr + 6 * outstride, vget_low_u16(_r3));
     vst1_u16(outptr + 7 * outstride, vget_high_u16(_r3));
 }
 
 static inline void permute_transpose2x8_stride_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride)
 {
-    int _p0;
-    memcpy(&_p0, ptr, 4);
-    uint16x8_t _r0 = permute_set_u32(_p0);
-    int _p1;
-    memcpy(&_p1, ptr + stride, 4);
-    uint16x8_t _r1 = permute_set_u32(_p1);
-    int _p2;
-    memcpy(&_p2, ptr + 2 * stride, 4);
-    uint16x8_t _r2 = permute_set_u32(_p2);
-    int _p3;
-    memcpy(&_p3, ptr + 3 * stride, 4);
-    uint16x8_t _r3 = permute_set_u32(_p3);
-    uint16x8_t _t0 = permute_zip1_u32(_r0, _r1);
-    uint16x8_t _t1 = permute_zip1_u32(_r2, _r3);
-    uint16x8_t _v0 = permute_zip1_u64(_t0, _t1);
-    _v0 = permute_deinterleave_u16(_v0);
-    int _p4;
-    memcpy(&_p4, ptr + 4 * stride, 4);
-    uint16x8_t _r4 = permute_set_u32(_p4);
-    int _p5;
-    memcpy(&_p5, ptr + 5 * stride, 4);
-    uint16x8_t _r5 = permute_set_u32(_p5);
-    int _p6;
-    memcpy(&_p6, ptr + 6 * stride, 4);
-    uint16x8_t _r6 = permute_set_u32(_p6);
-    int _p7;
-    memcpy(&_p7, ptr + 7 * stride, 4);
-    uint16x8_t _r7 = permute_set_u32(_p7);
-    uint16x8_t _t2 = permute_zip1_u32(_r4, _r5);
-    uint16x8_t _t3 = permute_zip1_u32(_r6, _r7);
-    uint16x8_t _v1 = permute_zip1_u64(_t2, _t3);
-    _v1 = permute_deinterleave_u16(_v1);
-    vst1q_u16((unsigned short*)outptr, permute_zip1_u64(_v0, _v1));
-    vst1q_u16((unsigned short*)(outptr + outstride), permute_zip2_u64(_v0, _v1));
+    uint32x4_t _r0123 = vdupq_n_u32(0);
+    uint32x4_t _r4567 = vdupq_n_u32(0);
+    _r0123 = vld1q_lane_u32((const uint32_t*)ptr, _r0123, 0);
+    _r0123 = vld1q_lane_u32((const uint32_t*)(ptr + stride), _r0123, 1);
+    _r0123 = vld1q_lane_u32((const uint32_t*)(ptr + 2 * stride), _r0123, 2);
+    _r0123 = vld1q_lane_u32((const uint32_t*)(ptr + 3 * stride), _r0123, 3);
+    _r4567 = vld1q_lane_u32((const uint32_t*)(ptr + 4 * stride), _r4567, 0);
+    _r4567 = vld1q_lane_u32((const uint32_t*)(ptr + 5 * stride), _r4567, 1);
+    _r4567 = vld1q_lane_u32((const uint32_t*)(ptr + 6 * stride), _r4567, 2);
+    _r4567 = vld1q_lane_u32((const uint32_t*)(ptr + 7 * stride), _r4567, 3);
+    uint16x8x2_t _r01234567 = vuzpq_u16(vreinterpretq_u16_u32(_r0123), vreinterpretq_u16_u32(_r4567));
+    vst1q_u16(outptr, _r01234567.val[0]);
+    vst1q_u16(outptr + outstride, _r01234567.val[1]);
 }
 
 static inline void permute_transpose4x8_bf16s_fp16s(const unsigned short* ptr, unsigned short* outptr)
 {
-    uint16x8_t _r0 = vld1q_u16((const unsigned short*)(ptr));
-    uint16x8_t _r1 = vld1q_u16((const unsigned short*)(ptr + 8));
-    uint16x8_t _r2 = vld1q_u16((const unsigned short*)(ptr + 16));
-    uint16x8_t _r3 = vld1q_u16((const unsigned short*)(ptr + 24));
-    uint16x8_t _t0 = vzip1q_u16(_r0, _r1);
-    uint16x8_t _t1 = vzip2q_u16(_r0, _r1);
-    uint16x8_t _t2 = vzip1q_u16(_r2, _r3);
-    uint16x8_t _t3 = vzip2q_u16(_r2, _r3);
-    uint16x8_t _a = vzip1q_u16(_t0, _t1);
-    uint16x8_t _b = vzip2q_u16(_t0, _t1);
-    uint16x8_t _c = vzip1q_u16(_t2, _t3);
-    uint16x8_t _d = vzip2q_u16(_t2, _t3);
-    _r0 = permute_zip1_u64(_a, _c);
-    _r1 = permute_zip2_u64(_a, _c);
-    _r2 = permute_zip1_u64(_b, _d);
-    _r3 = permute_zip2_u64(_b, _d);
-    vst1q_u16((unsigned short*)(outptr), _r0);
-    vst1q_u16((unsigned short*)(outptr + 8), _r1);
-    vst1q_u16((unsigned short*)(outptr + 16), _r2);
-    vst1q_u16((unsigned short*)(outptr + 24), _r3);
+    uint16x4x4_t _r0123 = vld4_u16(ptr);
+    uint16x4x4_t _r4567 = vld4_u16(ptr + 16);
+    vst1q_u16(outptr, vcombine_u16(_r0123.val[0], _r4567.val[0]));
+    vst1q_u16(outptr + 8, vcombine_u16(_r0123.val[1], _r4567.val[1]));
+    vst1q_u16(outptr + 16, vcombine_u16(_r0123.val[2], _r4567.val[2]));
+    vst1q_u16(outptr + 24, vcombine_u16(_r0123.val[3], _r4567.val[3]));
 }
 
 static inline void permute_transpose4x8_stride_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride)
@@ -159,119 +116,76 @@ static inline void permute_transpose4x8_stride_bf16s_fp16s(const unsigned short*
     vst1q_u16(outptr + 3 * outstride, vcombine_u16(_r6, _r7));
 }
 
-static inline void permute_transpose8x8_u16(uint16x8_t& _r0, uint16x8_t& _r1, uint16x8_t& _r2, uint16x8_t& _r3, uint16x8_t& _r4, uint16x8_t& _r5, uint16x8_t& _r6, uint16x8_t& _r7)
-{
-    uint16x8x2_t _t0 = vtrnq_u16(_r0, _r1);
-    uint16x8x2_t _t1 = vtrnq_u16(_r2, _r3);
-    uint16x8x2_t _t2 = vtrnq_u16(_r4, _r5);
-    uint16x8x2_t _t3 = vtrnq_u16(_r6, _r7);
-    uint32x4x2_t _u0 = vtrnq_u32(vreinterpretq_u32_u16(_t0.val[0]), vreinterpretq_u32_u16(_t1.val[0]));
-    uint32x4x2_t _u1 = vtrnq_u32(vreinterpretq_u32_u16(_t0.val[1]), vreinterpretq_u32_u16(_t1.val[1]));
-    uint32x4x2_t _u2 = vtrnq_u32(vreinterpretq_u32_u16(_t2.val[0]), vreinterpretq_u32_u16(_t3.val[0]));
-    uint32x4x2_t _u3 = vtrnq_u32(vreinterpretq_u32_u16(_t2.val[1]), vreinterpretq_u32_u16(_t3.val[1]));
-    uint64x2_t _v0 = vreinterpretq_u64_u32(_u0.val[0]);
-    uint64x2_t _v1 = vreinterpretq_u64_u32(_u2.val[0]);
-    uint64x2_t _v2 = vreinterpretq_u64_u32(_u0.val[1]);
-    uint64x2_t _v3 = vreinterpretq_u64_u32(_u2.val[1]);
-    uint64x2_t _v4 = vreinterpretq_u64_u32(_u1.val[0]);
-    uint64x2_t _v5 = vreinterpretq_u64_u32(_u3.val[0]);
-    uint64x2_t _v6 = vreinterpretq_u64_u32(_u1.val[1]);
-    uint64x2_t _v7 = vreinterpretq_u64_u32(_u3.val[1]);
-    _r0 = vreinterpretq_u16_u64(vzip1q_u64(_v0, _v1));
-    _r4 = vreinterpretq_u16_u64(vzip2q_u64(_v0, _v1));
-    _r2 = vreinterpretq_u16_u64(vzip1q_u64(_v2, _v3));
-    _r6 = vreinterpretq_u16_u64(vzip2q_u64(_v2, _v3));
-    _r1 = vreinterpretq_u16_u64(vzip1q_u64(_v4, _v5));
-    _r5 = vreinterpretq_u16_u64(vzip2q_u64(_v4, _v5));
-    _r3 = vreinterpretq_u16_u64(vzip1q_u64(_v6, _v7));
-    _r7 = vreinterpretq_u16_u64(vzip2q_u64(_v6, _v7));
-}
-
 static inline void permute_transpose8x8_stride_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride)
 {
-    uint16x8_t _r0 = vld1q_u16((const unsigned short*)(ptr));
-    uint16x8_t _r1 = vld1q_u16((const unsigned short*)(ptr + stride));
-    uint16x8_t _r2 = vld1q_u16((const unsigned short*)(ptr + 2 * stride));
-    uint16x8_t _r3 = vld1q_u16((const unsigned short*)(ptr + 3 * stride));
-    uint16x8_t _r4 = vld1q_u16((const unsigned short*)(ptr + 4 * stride));
-    uint16x8_t _r5 = vld1q_u16((const unsigned short*)(ptr + 5 * stride));
-    uint16x8_t _r6 = vld1q_u16((const unsigned short*)(ptr + 6 * stride));
-    uint16x8_t _r7 = vld1q_u16((const unsigned short*)(ptr + 7 * stride));
-    permute_transpose8x8_u16(_r0, _r1, _r2, _r3, _r4, _r5, _r6, _r7);
-    vst1q_u16((unsigned short*)(outptr), _r0);
-    vst1q_u16((unsigned short*)(outptr + outstride), _r1);
-    vst1q_u16((unsigned short*)(outptr + 2 * outstride), _r2);
-    vst1q_u16((unsigned short*)(outptr + 3 * outstride), _r3);
-    vst1q_u16((unsigned short*)(outptr + 4 * outstride), _r4);
-    vst1q_u16((unsigned short*)(outptr + 5 * outstride), _r5);
-    vst1q_u16((unsigned short*)(outptr + 6 * outstride), _r6);
-    vst1q_u16((unsigned short*)(outptr + 7 * outstride), _r7);
+    uint16x8_t _r0 = vld1q_u16(ptr);
+    uint16x8_t _r1 = vld1q_u16(ptr + stride);
+    uint16x8_t _r2 = vld1q_u16(ptr + 2 * stride);
+    uint16x8_t _r3 = vld1q_u16(ptr + 3 * stride);
+    uint16x8_t _r4 = vld1q_u16(ptr + 4 * stride);
+    uint16x8_t _r5 = vld1q_u16(ptr + 5 * stride);
+    uint16x8_t _r6 = vld1q_u16(ptr + 6 * stride);
+    uint16x8_t _r7 = vld1q_u16(ptr + 7 * stride);
+    transpose8x8_u16(_r0, _r1, _r2, _r3, _r4, _r5, _r6, _r7);
+    vst1q_u16(outptr, _r0);
+    vst1q_u16(outptr + outstride, _r1);
+    vst1q_u16(outptr + 2 * outstride, _r2);
+    vst1q_u16(outptr + 3 * outstride, _r3);
+    vst1q_u16(outptr + 4 * outstride, _r4);
+    vst1q_u16(outptr + 5 * outstride, _r5);
+    vst1q_u16(outptr + 6 * outstride, _r6);
+    vst1q_u16(outptr + 7 * outstride, _r7);
 }
 
 // final two or one rows: load complete vectors and write only the valid output lanes
 
 static inline void permute_transpose8x2_stride_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride)
 {
-    uint16x8_t _r0 = vld1q_u16((const unsigned short*)ptr);
-    uint16x8_t _r1 = vld1q_u16((const unsigned short*)(ptr + stride));
-    uint16x8_t _t0 = vzip1q_u16(_r0, _r1);
-    uint16x8_t _t1 = vzip2q_u16(_r0, _r1);
-    uint16x8_t _v0 = _t0;
-    int _p0 = permute_extract_u32(_v0);
-    memcpy(outptr, &_p0, 4);
-    int _p1 = (int)vgetq_lane_u32(vreinterpretq_u32_u16(_v0), 1);
-    memcpy(outptr + outstride, &_p1, 4);
-    int _p2 = (int)vgetq_lane_u32(vreinterpretq_u32_u16(_v0), 2);
-    memcpy(outptr + 2 * outstride, &_p2, 4);
-    int _p3 = (int)vgetq_lane_u32(vreinterpretq_u32_u16(_v0), 3);
-    memcpy(outptr + 3 * outstride, &_p3, 4);
-    uint16x8_t _v1 = _t1;
-    int _p4 = permute_extract_u32(_v1);
-    memcpy(outptr + 4 * outstride, &_p4, 4);
-    int _p5 = (int)vgetq_lane_u32(vreinterpretq_u32_u16(_v1), 1);
-    memcpy(outptr + 5 * outstride, &_p5, 4);
-    int _p6 = (int)vgetq_lane_u32(vreinterpretq_u32_u16(_v1), 2);
-    memcpy(outptr + 6 * outstride, &_p6, 4);
-    int _p7 = (int)vgetq_lane_u32(vreinterpretq_u32_u16(_v1), 3);
-    memcpy(outptr + 7 * outstride, &_p7, 4);
+    uint16x4x2_t _r01l;
+    uint16x4x2_t _r01h;
+    _r01l.val[0] = vld1_u16(ptr);
+    _r01l.val[1] = vld1_u16(ptr + stride);
+    _r01h.val[0] = vld1_u16(ptr + 4);
+    _r01h.val[1] = vld1_u16(ptr + stride + 4);
+    vst2_lane_u16(outptr, _r01l, 0);
+    vst2_lane_u16(outptr + outstride, _r01l, 1);
+    vst2_lane_u16(outptr + 2 * outstride, _r01l, 2);
+    vst2_lane_u16(outptr + 3 * outstride, _r01l, 3);
+    vst2_lane_u16(outptr + 4 * outstride, _r01h, 0);
+    vst2_lane_u16(outptr + 5 * outstride, _r01h, 1);
+    vst2_lane_u16(outptr + 6 * outstride, _r01h, 2);
+    vst2_lane_u16(outptr + 7 * outstride, _r01h, 3);
 }
 
 static inline void permute_transpose4x2_stride_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride)
 {
-    uint16x8_t _r0 = permute_loadl_u16x8((const unsigned short*)ptr);
-    uint16x8_t _r1 = permute_loadl_u16x8((const unsigned short*)(ptr + stride));
-    uint16x8_t _t0 = vzip1q_u16(_r0, _r1);
-    uint16x8_t _v0 = _t0;
-    int _p0 = permute_extract_u32(_v0);
-    memcpy(outptr, &_p0, 4);
-    int _p1 = (int)vgetq_lane_u32(vreinterpretq_u32_u16(_v0), 1);
-    memcpy(outptr + outstride, &_p1, 4);
-    int _p2 = (int)vgetq_lane_u32(vreinterpretq_u32_u16(_v0), 2);
-    memcpy(outptr + 2 * outstride, &_p2, 4);
-    int _p3 = (int)vgetq_lane_u32(vreinterpretq_u32_u16(_v0), 3);
-    memcpy(outptr + 3 * outstride, &_p3, 4);
+    uint16x4x2_t _r01;
+    _r01.val[0] = vld1_u16(ptr);
+    _r01.val[1] = vld1_u16(ptr + stride);
+    vst2_lane_u16(outptr, _r01, 0);
+    vst2_lane_u16(outptr + outstride, _r01, 1);
+    vst2_lane_u16(outptr + 2 * outstride, _r01, 2);
+    vst2_lane_u16(outptr + 3 * outstride, _r01, 3);
 }
 
 static inline void permute_transpose8x1_stride_bf16s_fp16s(const unsigned short* ptr, unsigned short* outptr, size_t outstride)
 {
-    uint16x8_t _v = vld1q_u16(ptr);
-    outptr[0] = vgetq_lane_u16(_v, 0);
-    outptr[1 * outstride] = vgetq_lane_u16(_v, 1);
-    outptr[2 * outstride] = vgetq_lane_u16(_v, 2);
-    outptr[3 * outstride] = vgetq_lane_u16(_v, 3);
-    outptr[4 * outstride] = vgetq_lane_u16(_v, 4);
-    outptr[5 * outstride] = vgetq_lane_u16(_v, 5);
-    outptr[6 * outstride] = vgetq_lane_u16(_v, 6);
-    outptr[7 * outstride] = vgetq_lane_u16(_v, 7);
+    outptr[0] = ptr[0];
+    outptr[outstride] = ptr[1];
+    outptr[2 * outstride] = ptr[2];
+    outptr[3 * outstride] = ptr[3];
+    outptr[4 * outstride] = ptr[4];
+    outptr[5 * outstride] = ptr[5];
+    outptr[6 * outstride] = ptr[6];
+    outptr[7 * outstride] = ptr[7];
 }
 
 static inline void permute_transpose4x1_stride_bf16s_fp16s(const unsigned short* ptr, unsigned short* outptr, size_t outstride)
 {
-    uint16x4_t _v = vld1_u16(ptr);
-    outptr[0] = vget_lane_u16(_v, 0);
-    outptr[1 * outstride] = vget_lane_u16(_v, 1);
-    outptr[2 * outstride] = vget_lane_u16(_v, 2);
-    outptr[3 * outstride] = vget_lane_u16(_v, 3);
+    outptr[0] = ptr[0];
+    outptr[outstride] = ptr[1];
+    outptr[2 * outstride] = ptr[2];
+    outptr[3 * outstride] = ptr[3];
 }
 
 static void permute_pack4_stride_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride, int cols)
@@ -362,6 +276,7 @@ static void permute_unpack8_stride_bf16s_fp16s(const unsigned short* ptr, size_t
         permute_transpose8x1_stride_bf16s_fp16s(ptr + i * stride, outptr + i, outstride);
     }
 }
+#endif // __ARM_NEON
 
 static void permute_transpose_pack1_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride, int rows, int cols)
 {
@@ -381,6 +296,7 @@ static void permute_transpose_pack1_bf16s_fp16s(const unsigned short* ptr, size_
     }
 
     int i = 0;
+#if __ARM_NEON
     for (; i + 7 < rows; i += 8)
     {
         int j = 0;
@@ -444,9 +360,11 @@ static void permute_transpose_pack1_bf16s_fp16s(const unsigned short* ptr, size_
             outptr[j * outstride + i + 1] = ptr[(i + 1) * stride + j];
         }
     }
+#endif // __ARM_NEON
     for (; i < rows; i++)
     {
         int j = 0;
+#if __ARM_NEON
         for (; j + 7 < cols; j += 8)
         {
             permute_transpose8x1_stride_bf16s_fp16s(ptr + i * stride + j, outptr + j * outstride + i, outstride);
@@ -455,6 +373,7 @@ static void permute_transpose_pack1_bf16s_fp16s(const unsigned short* ptr, size_
         {
             permute_transpose4x1_stride_bf16s_fp16s(ptr + i * stride + j, outptr + j * outstride + i, outstride);
         }
+#endif // __ARM_NEON
         for (; j < cols; j++)
         {
             outptr[j * outstride + i] = ptr[i * stride + j];
@@ -463,6 +382,7 @@ static void permute_transpose_pack1_bf16s_fp16s(const unsigned short* ptr, size_
 }
 
 // 2d: packed rows become packed output rows after transposing w and h
+#if __ARM_NEON
 static void permute_transpose_pack1to4_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride, int rows, int cols)
 {
     for (int x = 0; x < cols; x += 4)
@@ -552,8 +472,7 @@ static void permute_transpose_pack8to1_bf16s_fp16s(const unsigned short* ptr, si
         {
             const unsigned short* p = ptr + (y / 8) * stride + x * 8;
             unsigned short* out = outptr + x * outstride + y;
-            uint16x8_t _v = vld1q_u16((const unsigned short*)p);
-            vst1q_u16((unsigned short*)out, _v);
+            vst1q_u16(out, vld1q_u16(p));
         }
     }
 }
@@ -599,6 +518,7 @@ static void permute_transpose_pack8to8_bf16s_fp16s(const unsigned short* ptr, si
         }
     }
 }
+#endif // __ARM_NEON
 
 static void permute_transpose2d_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride, int rows, int cols, int elempack, int out_elempack)
 {
@@ -608,6 +528,7 @@ static void permute_transpose2d_bf16s_fp16s(const unsigned short* ptr, size_t st
         return;
     }
 
+#if __ARM_NEON
     if (elempack == 1 && out_elempack == 4)
     {
         permute_transpose_pack1to4_bf16s_fp16s(ptr, stride, outptr, outstride, rows, cols);
@@ -655,10 +576,11 @@ static void permute_transpose2d_bf16s_fp16s(const unsigned short* ptr, size_t st
         permute_transpose_pack8to8_bf16s_fp16s(ptr, stride, outptr, outstride, rows, cols);
         return;
     }
+#endif // __ARM_NEON
 }
 
 // spatial transpose within one input channel group
-// outcstep is used when unpacking
+#if __ARM_NEON
 static void permute_spatial_pack4_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride, int rows, int cols)
 {
     int i = 0;
@@ -801,73 +723,6 @@ static void permute_spatial_pack8to1_bf16s_fp16s(const unsigned short* ptr, size
         permute_unpack8_stride_bf16s_fp16s(ptr + x * 8, stride, outptr + x * outstride, outcstep, rows);
 }
 
-static void permute_transpose_blocks_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride, int rows, int cols, int size);
-
-static void permute_transpose_blocks_tiled_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride, int rows, int cols, int size, int tile_size, int nT)
-{
-    if (rows >= 256 && cols >= 256 && rows % 32 == 0 && cols % 32 == 0)
-    {
-        #pragma omp parallel for num_threads(nT)
-        for (int i = 0; i < rows; i += tile_size)
-        {
-            const int tile_rows = std::min(tile_size, rows - i);
-            for (int j = 0; j < cols; j += tile_size)
-            {
-                const int tile_cols = std::min(tile_size, cols - j);
-                permute_transpose_blocks_bf16s_fp16s(ptr + (size_t)i * stride + (size_t)j * size, stride, outptr + (size_t)j * outstride + (size_t)i * size, outstride, tile_rows, tile_cols, size);
-            }
-        }
-        return;
-    }
-
-    permute_transpose_blocks_bf16s_fp16s(ptr, stride, outptr, outstride, rows, cols, size);
-}
-
-static void permute_transpose_spatial_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride, size_t outcstep, int rows, int cols, int elempack,
-                                                  int out_elempack)
-{
-    if (elempack == out_elempack)
-    {
-        if (rows == 1 && outstride == (size_t)elempack)
-        {
-            memcpy(outptr, ptr, (size_t)cols * elempack * sizeof(unsigned short));
-            return;
-        }
-        if (cols == 1 && stride == (size_t)elempack)
-        {
-            memcpy(outptr, ptr, (size_t)rows * elempack * sizeof(unsigned short));
-            return;
-        }
-    }
-
-    if (elempack == 1)
-    {
-        permute_transpose_blocks_tiled_bf16s_fp16s(ptr, stride, outptr, outstride, rows, cols, 1, 32, 1);
-        return;
-    }
-    if (elempack == 4 && out_elempack == 4)
-    {
-        permute_transpose_blocks_tiled_bf16s_fp16s(ptr, stride, outptr, outstride, rows, cols, 4, 32, 1);
-        return;
-    }
-    if (elempack == 4 && out_elempack == 1)
-    {
-        permute_spatial_pack4to1_bf16s_fp16s(ptr, stride, outptr, outstride, outcstep, rows, cols);
-        return;
-    }
-
-    if (elempack == 8 && out_elempack == 8)
-    {
-        permute_transpose_blocks_tiled_bf16s_fp16s(ptr, stride, outptr, outstride, rows, cols, 8, 32, 1);
-        return;
-    }
-    if (elempack == 8 && out_elempack == 1)
-    {
-        permute_spatial_pack8to1_bf16s_fp16s(ptr, stride, outptr, outstride, outcstep, rows, cols);
-        return;
-    }
-}
-
 static void permute_transpose_blocks2_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride, int rows, int cols)
 {
     int j = 0;
@@ -909,6 +764,7 @@ static void permute_transpose_blocks2_bf16s_fp16s(const unsigned short* ptr, siz
         }
     }
 }
+#endif // __ARM_NEON
 
 // transpose rows of contiguous blocks
 // size is independent of elempack
@@ -931,6 +787,7 @@ static void permute_transpose_blocks_bf16s_fp16s(const unsigned short* ptr, size
         permute_transpose_pack1_bf16s_fp16s(ptr, stride, outptr, outstride, rows, cols);
         return;
     }
+#if __ARM_NEON
     if (size == 2)
     {
         permute_transpose_blocks2_bf16s_fp16s(ptr, stride, outptr, outstride, rows, cols);
@@ -974,10 +831,10 @@ static void permute_transpose_blocks_bf16s_fp16s(const unsigned short* ptr, size
             unsigned short* out = outptr + j * outstride;
             for (int i = 0; i < rows; i++)
             {
-                uint16x8_t _a = permute_loadl_u16x8((const unsigned short*)p);
-                uint16x8_t _b = permute_loadl_u16x8((const unsigned short*)(p + size - 4));
-                permute_storel_u16x8((unsigned short*)out, _a);
-                permute_storel_u16x8((unsigned short*)(out + size - 4), _b);
+                uint16x4_t _a = vld1_u16(p);
+                uint16x4_t _b = vld1_u16(p + size - 4);
+                vst1_u16(out, _a);
+                vst1_u16(out + size - 4, _b);
                 p += stride;
                 out += size;
             }
@@ -992,10 +849,10 @@ static void permute_transpose_blocks_bf16s_fp16s(const unsigned short* ptr, size
             unsigned short* out = outptr + j * outstride;
             for (int i = 0; i < rows; i++)
             {
-                uint16x8_t _a = vld1q_u16((const unsigned short*)p);
-                uint16x8_t _b = vld1q_u16((const unsigned short*)(p + size - 8));
-                vst1q_u16((unsigned short*)out, _a);
-                vst1q_u16((unsigned short*)(out + size - 8), _b);
+                uint16x8_t _a = vld1q_u16(p);
+                uint16x8_t _b = vld1q_u16(p + size - 8);
+                vst1q_u16(out, _a);
+                vst1q_u16(out + size - 8, _b);
                 p += stride;
                 out += size;
             }
@@ -1024,6 +881,7 @@ static void permute_transpose_blocks_bf16s_fp16s(const unsigned short* ptr, size
         }
         return;
     }
+#endif // __ARM_NEON
     for (int j = 0; j < cols; j++)
     {
         const unsigned short* p = ptr + (size_t)j * size;
@@ -1037,8 +895,76 @@ static void permute_transpose_blocks_bf16s_fp16s(const unsigned short* ptr, size
     }
 }
 
+static void permute_transpose_blocks_tiled_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride, int rows, int cols, int size, int tile_size, int nT)
+{
+    if (rows >= 256 && cols >= 256 && rows % 32 == 0 && cols % 32 == 0)
+    {
+        #pragma omp parallel for num_threads(nT)
+        for (int i = 0; i < rows; i += tile_size)
+        {
+            const int tile_rows = std::min(tile_size, rows - i);
+            for (int j = 0; j < cols; j += tile_size)
+            {
+                const int tile_cols = std::min(tile_size, cols - j);
+                permute_transpose_blocks_bf16s_fp16s(ptr + (size_t)i * stride + (size_t)j * size, stride, outptr + (size_t)j * outstride + (size_t)i * size, outstride, tile_rows, tile_cols, size);
+            }
+        }
+        return;
+    }
+
+    permute_transpose_blocks_bf16s_fp16s(ptr, stride, outptr, outstride, rows, cols, size);
+}
+
+static void permute_transpose_spatial_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride, size_t outcstep, int rows, int cols, int elempack,
+        int out_elempack)
+{
+    if (elempack == out_elempack)
+    {
+        if (rows == 1 && outstride == (size_t)elempack)
+        {
+            memcpy(outptr, ptr, (size_t)cols * elempack * sizeof(unsigned short));
+            return;
+        }
+        if (cols == 1 && stride == (size_t)elempack)
+        {
+            memcpy(outptr, ptr, (size_t)rows * elempack * sizeof(unsigned short));
+            return;
+        }
+    }
+
+    if (elempack == 1)
+    {
+        permute_transpose_blocks_tiled_bf16s_fp16s(ptr, stride, outptr, outstride, rows, cols, 1, 32, 1);
+        return;
+    }
+#if __ARM_NEON
+    if (elempack == 4 && out_elempack == 4)
+    {
+        permute_transpose_blocks_tiled_bf16s_fp16s(ptr, stride, outptr, outstride, rows, cols, 4, 32, 1);
+        return;
+    }
+    if (elempack == 4 && out_elempack == 1)
+    {
+        permute_spatial_pack4to1_bf16s_fp16s(ptr, stride, outptr, outstride, outcstep, rows, cols);
+        return;
+    }
+
+    if (elempack == 8 && out_elempack == 8)
+    {
+        permute_transpose_blocks_tiled_bf16s_fp16s(ptr, stride, outptr, outstride, rows, cols, 8, 32, 1);
+        return;
+    }
+    if (elempack == 8 && out_elempack == 1)
+    {
+        permute_spatial_pack8to1_bf16s_fp16s(ptr, stride, outptr, outstride, outcstep, rows, cols);
+        return;
+    }
+#endif // __ARM_NEON
+}
+
 static void permute_unpack_spatial_bf16s_fp16s(const unsigned short* ptr, unsigned short* outptr, size_t outcstep, int size, int elempack)
 {
+#if __ARM_NEON
     if (elempack == 4)
     {
         permute_unpack4_stride_bf16s_fp16s(ptr, 4, outptr, outcstep, size);
@@ -1050,10 +976,12 @@ static void permute_unpack_spatial_bf16s_fp16s(const unsigned short* ptr, unsign
         permute_unpack8_stride_bf16s_fp16s(ptr, 8, outptr, outcstep, size);
         return;
     }
+#endif // __ARM_NEON
 }
 
 // exchange the input channel axis with one output channel group
 // w is the remaining spatial extent; cstep includes input channel padding
+#if __ARM_NEON
 // the exchanged axis is contiguous; the stride variant has contiguous spatial input
 static void permute3d_pack1to4_bf16s_fp16s(const unsigned short* ptr, unsigned short* outptr, int w, int channels, size_t wstep, size_t cstep, size_t outwstep, size_t outcstep)
 {
@@ -1089,8 +1017,7 @@ static void permute3d_pack1to8_bf16s_fp16s(const unsigned short* ptr, unsigned s
         unsigned short* out = outptr + c * outcstep;
         for (int x = 0; x < w; x++)
         {
-            uint16x8_t _v = vld1q_u16((const unsigned short*)p);
-            vst1q_u16((unsigned short*)out, _v);
+            vst1q_u16(out, vld1q_u16(p));
             p += wstep;
             out += outwstep;
         }
@@ -1202,8 +1129,7 @@ static void permute3d_pack8to1_bf16s_fp16s(const unsigned short* ptr, unsigned s
         unsigned short* out = outptr + c * 8;
         for (int x = 0; x < w; x++)
         {
-            uint16x8_t _v = vld1q_u16((const unsigned short*)p);
-            vst1q_u16((unsigned short*)out, _v);
+            vst1q_u16(out, vld1q_u16(p));
             p += wstep;
             out += outwstep;
         }
@@ -1264,14 +1190,16 @@ static void permute3d_pack8to8_stride_bf16s_fp16s(const unsigned short* ptr, uns
         }
     }
 }
+#endif // __ARM_NEON
 
 // the exchanged input axis is contiguous
 static void permute_pack_channels_bf16s_fp16s(const Mat& bottom_blob, const Mat& top_blob, const unsigned short* ptr, unsigned short* outptr, int size, int channels, size_t wstep, size_t outwstep,
-                                              size_t outcstep)
+        size_t outcstep)
 {
     const size_t cstep = bottom_blob.cstep * bottom_blob.elempack;
     const int out_elempack = top_blob.elempack;
 
+#if __ARM_NEON
     if (out_elempack == 4)
     {
         permute3d_pack1to4_bf16s_fp16s(ptr, outptr, size, channels, wstep, cstep, outwstep, outcstep);
@@ -1282,15 +1210,17 @@ static void permute_pack_channels_bf16s_fp16s(const Mat& bottom_blob, const Mat&
         permute3d_pack1to8_bf16s_fp16s(ptr, outptr, size, channels, wstep, cstep, outwstep, outcstep);
         return;
     }
+#endif // __ARM_NEON
 }
 
 // the remaining input spatial axis is contiguous
 static void permute_pack_channels_stride_bf16s_fp16s(const Mat& bottom_blob, const Mat& top_blob, const unsigned short* ptr, unsigned short* outptr, int size, int channels, size_t hstep,
-                                                     size_t outwstep, size_t outcstep)
+        size_t outwstep, size_t outcstep)
 {
     const size_t cstep = bottom_blob.cstep * bottom_blob.elempack;
     const int out_elempack = top_blob.elempack;
 
+#if __ARM_NEON
     if (out_elempack == 4)
     {
         permute3d_pack1to4_stride_bf16s_fp16s(ptr, outptr, size, channels, hstep, cstep, outwstep, outcstep);
@@ -1301,6 +1231,7 @@ static void permute_pack_channels_stride_bf16s_fp16s(const Mat& bottom_blob, con
         permute3d_pack1to8_stride_bf16s_fp16s(ptr, outptr, size, channels, hstep, cstep, outwstep, outcstep);
         return;
     }
+#endif // __ARM_NEON
 }
 
 // the output channel axis is contiguous
@@ -1309,6 +1240,7 @@ static void permute_unpack_channels_bf16s_fp16s(const Mat& bottom_blob, const un
     const size_t cstep = bottom_blob.cstep * bottom_blob.elempack;
     const int elempack = bottom_blob.elempack;
 
+#if __ARM_NEON
     if (elempack == 4)
     {
         permute3d_pack4to1_bf16s_fp16s(ptr, outptr, size, channels, wstep, cstep, outwstep);
@@ -1319,6 +1251,7 @@ static void permute_unpack_channels_bf16s_fp16s(const Mat& bottom_blob, const un
         permute3d_pack8to1_bf16s_fp16s(ptr, outptr, size, channels, wstep, cstep, outwstep);
         return;
     }
+#endif // __ARM_NEON
 }
 
 // the remaining output spatial axis is contiguous
@@ -1327,6 +1260,7 @@ static void permute_unpack_channels_stride_bf16s_fp16s(const Mat& bottom_blob, c
     const size_t cstep = bottom_blob.cstep * bottom_blob.elempack;
     const int elempack = bottom_blob.elempack;
 
+#if __ARM_NEON
     if (elempack == 4)
     {
         permute3d_pack4to1_stride_bf16s_fp16s(ptr, outptr, size, channels, wstep, cstep, outcstep);
@@ -1337,17 +1271,19 @@ static void permute_unpack_channels_stride_bf16s_fp16s(const Mat& bottom_blob, c
         permute3d_pack8to1_stride_bf16s_fp16s(ptr, outptr, size, channels, wstep, cstep, outcstep);
         return;
     }
+#endif // __ARM_NEON
 }
 
 // both channel axes are packed
 static void permute_channels_spatial_input_stride_bf16s_fp16s(const Mat& bottom_blob, const Mat& top_blob, const unsigned short* ptr, unsigned short* outptr, int size, int channels, size_t hstep,
-                                                              size_t outwstep, size_t outcstep)
+        size_t outwstep, size_t outcstep)
 {
     const int elempack = bottom_blob.elempack;
     const int out_elempack = top_blob.elempack;
     const size_t cstep = bottom_blob.cstep * elempack;
     const size_t wstep = elempack;
 
+#if __ARM_NEON
     if (elempack == 4 && out_elempack == 4)
     {
         if (hstep == 4 && outcstep == 4)
@@ -1389,16 +1325,18 @@ static void permute_channels_spatial_input_stride_bf16s_fp16s(const Mat& bottom_
         permute3d_pack8to8_stride_bf16s_fp16s(ptr, outptr, size, channels, wstep, hstep, cstep, outwstep, outcstep);
         return;
     }
+#endif // __ARM_NEON
 }
 
 static void permute_channels_axis_input_stride_bf16s_fp16s(const Mat& bottom_blob, const Mat& top_blob, const unsigned short* ptr, unsigned short* outptr, int size, int channels, size_t wstep,
-                                                           size_t outwstep, size_t outcstep)
+        size_t outwstep, size_t outcstep)
 {
     const int elempack = bottom_blob.elempack;
     const int out_elempack = top_blob.elempack;
     const size_t cstep = bottom_blob.cstep * elempack;
     const size_t hstep = elempack;
 
+#if __ARM_NEON
     if (elempack == 4 && out_elempack == 4)
     {
         if (hstep == 4 && outcstep == 4)
@@ -1440,6 +1378,7 @@ static void permute_channels_axis_input_stride_bf16s_fp16s(const Mat& bottom_blo
         permute3d_pack8to8_stride_bf16s_fp16s(ptr, outptr, size, channels, wstep, hstep, cstep, outwstep, outcstep);
         return;
     }
+#endif // __ARM_NEON
 }
 
 static void permute_transpose_matrix_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride, int rows, int cols, int size, int nT)
@@ -1451,7 +1390,11 @@ static void permute_transpose_matrix_bf16s_fp16s(const unsigned short* ptr, size
     }
 
     // scalar matrices keep the full register transpose width
+#if __ARM_NEON
     const int step = size == 1 ? 8 : 1;
+#else
+    const int step = 1;
+#endif
     #pragma omp parallel for num_threads(nT)
     for (int j = 0; j < cols; j += step)
     {
@@ -1461,7 +1404,7 @@ static void permute_transpose_matrix_bf16s_fp16s(const unsigned short* ptr, size
 
 // transpose independent matrices
 static void permute_transpose_matrices_stride_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride, int rows, int cols, int size, int planes, size_t step,
-                                                          size_t outstep, int nT)
+        size_t outstep, int nT)
 {
     if (planes == 1)
     {
@@ -1478,7 +1421,7 @@ static void permute_transpose_matrices_stride_bf16s_fp16s(const unsigned short* 
 
 // transpose spatial planes within each input channel group
 static void permute_transpose_spatial_planes_stride_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, int rows, int cols, size_t stride, size_t outstride, int planes, size_t step, size_t outstep,
-                                                                int nT)
+        int nT)
 {
     (void)nT;
 
@@ -1580,6 +1523,7 @@ static void permute2d_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, int nT)
         return;
     }
 
+#if __ARM_NEON
     if (elempack == 4 && out_elempack == 4 && w >= 64 && h >= 64)
     {
         permute_transpose_pack4to4_tiled_bf16s_fp16s((const unsigned short*)bottom_blob, (size_t)w * 4, (unsigned short*)top_blob, (size_t)top_blob.w * 4, h * 4, w, nT);
@@ -1591,6 +1535,7 @@ static void permute2d_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, int nT)
         permute_transpose_pack8to4_tiled_bf16s_fp16s((const unsigned short*)bottom_blob, (size_t)w * 8, (unsigned short*)top_blob, (size_t)top_blob.w * 4, h * 8, w, nT);
         return;
     }
+#endif // __ARM_NEON
 
     #pragma omp parallel for num_threads(nT)
     for (int x = 0; x < w; x += out_elempack)
@@ -1840,6 +1785,7 @@ static void permute4d_wdhc_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, in
         return;
     }
 
+#if __ARM_NEON
     const size_t hstep = (size_t)w * elempack;
     const size_t dstep = (size_t)w * h * elempack;
     const size_t outhstep = (size_t)w * d * out_elempack;
@@ -1860,6 +1806,7 @@ static void permute4d_wdhc_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, in
             }
         }
     }
+#endif // __ARM_NEON
 }
 
 static void permute4d_dwhc_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, int nT)

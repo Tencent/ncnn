@@ -12,7 +12,7 @@
 
 static int permute_max_elempack(int bits)
 {
-#if __ARM_NEON && __aarch64__ && NCNN_ARM82
+#if NCNN_ARM82
     if (bits == 16 && ncnn::cpu_support_arm_asimdhp())
         return 8;
 #endif
@@ -87,8 +87,7 @@ static int test_permute_packing(ncnn::Layer* op, int dims, int w, int h, int d, 
     ncnn::Option opt;
     opt.num_threads = threads;
     opt.use_packing_layout = packing;
-    const int orders = dims == 2 ? 2 : dims == 3 ? 6
-                       : 24;
+    const int orders = dims == 2 ? 2 : dims == 3 ? 6 : 24;
     for (int o = 0; o < orders; o++)
     {
         ncnn::ParamDict pd;
@@ -123,8 +122,7 @@ static int test_permute_packing(ncnn::Layer* op, int dims, int w, int h, int d, 
             {
                 const int axis = shape[order[dims - 1]];
                 expected_pack = 1;
-                const int max_pack = dims == 2 ? 4 : permute_max_elempack(bits);
-                for (int p = 4; p <= max_pack; p *= 2)
+                for (int p = 4; p <= permute_max_elempack(bits); p *= 2)
                 {
                     if (axis % p == 0)
                         expected_pack = p;
