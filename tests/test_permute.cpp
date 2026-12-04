@@ -133,6 +133,23 @@ static int test_permute_3()
     return 0;
 }
 
+static int test_permute_4()
+{
+    // odd spatial sizes exercise cstep padding in fp16/bf16 pack4
+    ncnn::Mat a = RandomMat(1, 1, 3, 16);
+    ncnn::Mat b = RandomMat(3, 3, 16);
+    ncnn::Mat c = RandomMat(3, 5, 7, 16);
+
+    return 0
+           || test_permute(a, 5)
+           || test_permute(b, 1)
+           || test_permute(c, 1)
+           || test_permute(c, 2)
+           || test_permute(c, 3)
+           || test_permute(c, 4)
+           || test_permute(c, 5);
+}
+
 #if NCNN_VALIDATION
 static int test_permute_load_param()
 {
@@ -166,6 +183,7 @@ int main()
            || test_permute_1()
            || test_permute_2()
            || test_permute_3()
+           || test_permute_4()
 #if NCNN_VALIDATION
            || test_permute_load_param()
 #endif // NCNN_VALIDATION
