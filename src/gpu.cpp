@@ -3798,6 +3798,46 @@ public:
     VkDummyAllocator(const VulkanDevice* _vkdev)
         : VkBlobAllocator(_vkdev, 16 * 1024)
     {
+        VkMemoryRequirements requirements;
+        VkBuffer buffer = create_buffer(4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        if (buffer)
+        {
+            vkGetBufferMemoryRequirements(vkdev->vkdevice(), buffer, &requirements);
+            vkDestroyBuffer(vkdev->vkdevice(), buffer, 0);
+            buffer_memory_type_index = vkdev->find_memory_index(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+            if (buffer_memory_type_index != (uint32_t)-1)
+            {
+                mappable = vkdev->is_mappable(buffer_memory_type_index);
+                coherent = vkdev->is_coherent(buffer_memory_type_index);
+                cached = vkdev->is_cached(buffer_memory_type_index);
+            }
+        }
+
+        if (vkdev->info.support_image_storage())
+        {
+            VkImage image = create_image(1, 1, 1, VK_FORMAT_R32_SFLOAT, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+            if (image)
+            {
+                vkGetImageMemoryRequirements(vkdev->vkdevice(), image, &requirements);
+                vkDestroyImage(vkdev->vkdevice(), image, 0);
+                image_memory_type_index = vkdev->find_memory_index(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+            }
+        }
+    }
+
+    using VkBlobAllocator::fastMalloc;
+
+    virtual VkImageMemory* fastMalloc(int w, int h, int c, size_t elemsize, int elempack)
+    {
+        // keep the buffer mapping flags if image allocation falls back to the base selector
+        const bool buffer_mappable = mappable;
+        const bool buffer_coherent = coherent;
+        const bool buffer_cached = cached;
+        VkImageMemory* image = VkBlobAllocator::fastMalloc(w, h, c, elemsize, elempack);
+        mappable = buffer_mappable;
+        coherent = buffer_coherent;
+        cached = buffer_cached;
+        return image;
     }
 };
 
