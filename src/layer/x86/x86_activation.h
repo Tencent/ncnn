@@ -91,6 +91,14 @@ static NCNN_FORCEINLINE __m128 gelu_sse(__m128 inputs, int fast_gelu)
     return _mm_mul_ps(_half, _mm_mul_ps(_blob, inputs));
 }
 
+static NCNN_FORCEINLINE __m128 celu_sse(__m128 inputs, __m128 alphas, __m128 inv_alphas)
+{
+    __m128 pos = _mm_max_ps(_mm_setzero_ps(), inputs);
+    __m128 neg = _mm_min_ps(_mm_setzero_ps(), inputs);
+    neg = _mm_sub_ps(exp_ps(_mm_mul_ps(neg, inv_alphas)), _mm_set1_ps(1.f));
+    return _mm_comp_fmadd_ps(alphas, neg, pos);
+}
+
 static NCNN_FORCEINLINE __m128 activation_sse(__m128 _v, int activation_type, const ncnn::Mat& activation_params)
 {
     // Process fused activations
@@ -243,6 +251,14 @@ static NCNN_FORCEINLINE __m256 gelu_avx(__m256 inputs, int fast_gelu)
     return _mm256_mul_ps(_half, _mm256_mul_ps(_blob, inputs));
 }
 
+static NCNN_FORCEINLINE __m256 celu_avx(__m256 inputs, __m256 alphas, __m256 inv_alphas)
+{
+    __m256 pos = _mm256_max_ps(_mm256_setzero_ps(), inputs);
+    __m256 neg = _mm256_min_ps(_mm256_setzero_ps(), inputs);
+    neg = _mm256_sub_ps(exp256_ps(_mm256_mul_ps(neg, inv_alphas)), _mm256_set1_ps(1.f));
+    return _mm256_comp_fmadd_ps(alphas, neg, pos);
+}
+
 static NCNN_FORCEINLINE __m256 activation_avx(__m256 _v, int activation_type, const ncnn::Mat& activation_params)
 {
     // Process fused activations
@@ -380,6 +396,14 @@ static NCNN_FORCEINLINE __m512 gelu_avx512(__m512 inputs, int fast_gelu)
     __m512 _erf = erf512_ps(_mm512_mul_ps(inputs, _inv_sqrt2));
     __m512 _blob = _mm512_add_ps(_one, _erf);
     return _mm512_mul_ps(_half, _mm512_mul_ps(_blob, inputs));
+}
+
+static NCNN_FORCEINLINE __m512 celu_avx512(__m512 inputs, __m512 alphas, __m512 inv_alphas)
+{
+    __m512 pos = _mm512_max_ps(_mm512_setzero_ps(), inputs);
+    __m512 neg = _mm512_min_ps(_mm512_setzero_ps(), inputs);
+    neg = _mm512_sub_ps(exp512_ps(_mm512_mul_ps(neg, inv_alphas)), _mm512_set1_ps(1.f));
+    return _mm512_fmadd_ps(alphas, neg, pos);
 }
 
 static NCNN_FORCEINLINE __m512 prelu_avx512(__m512 inputs, __m512 alphas)

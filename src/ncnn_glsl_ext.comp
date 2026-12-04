@@ -223,7 +223,7 @@
 #define buffer_cp1(buf,i,sbuf,si) {uint _i=uint(i);uint _id2=_i/2;uint _im2=_i%2;uint _si=uint(si);uint _sid2=_si/2;uint _sim2=_si%2;float v=unpackHalf2x16(sbuf[_sid2])[_sim2];uint _old_v, _new_v;do{_old_v=atomicCompSwap(buf[_id2],0,0);vec2 _v=unpackHalf2x16(_old_v);_v[_im2]=v;_new_v=packHalf2x16(_v);} while(atomicCompSwap(buf[_id2],_old_v,_new_v)!=_old_v);}
 #define buffer_cp1to4(buf,i,sbuf,si4) {uvec4 _si4d2=uvec4(si4)/2;uvec4 _si4m2=uvec4(si4)%2;buf[i]=uvec2(packHalf2x16(vec2(unpackHalf2x16(sbuf[_si4d2.r])[_si4m2.r],unpackHalf2x16(sbuf[_si4d2.g])[_si4m2.g])),packHalf2x16(vec2(unpackHalf2x16(sbuf[_si4d2.b])[_si4m2.b],unpackHalf2x16(sbuf[_si4d2.a])[_si4m2.a])));}
 #define buffer_ld2(buf,i) unpackFloat2x16(buf[i])
-#define buffer_st2(buf,i,v) {buf[i]=packFloat2x16(v)}
+#define buffer_st2(buf,i,v) {buf[i]=packFloat2x16(v);}
 #define buffer_cp2(buf,i,sbuf,si) {buf[i]=sbuf[si];}
 #define buffer_ld4(buf,i) f16vec4(unpackFloat2x16(buf[i].x),unpackFloat2x16(buf[i].y))
 #define buffer_st4(buf,i,v) {buf[i]=uvec2(packFloat2x16(v.rg),packFloat2x16(v.ba));}
@@ -304,7 +304,11 @@
 #define aint16 int16_t
 #define aint16vec4 i16vec4
 #define lint162aint16(v) int16_t(v)
+#if ncnn_vendorID == 0x5143
+#define lint162aint16vec4(v) i16vec4(unpackInt2x16(v.r),unpackInt2x16(v.g))
+#else
 #define lint162aint16vec4(v) i16vec4(unpack16(v.r),unpack16(v.g))
+#endif
 #else
 #define aint16 int
 #define aint16vec4 ivec4
@@ -370,7 +374,11 @@
 #define i16buffer_st2(buf,i,v) {uint _i=uint(i);ivec2 _v=ivec2(v);if((_i&1u)==0u){buf[_i/2]=packInt2x16(_v);}else{i16buffer_st1(buf,int(_i),_v.r);i16buffer_st1(buf,int(_i)+1,_v.g);}}
 #define i16buffer_sm4(buf,i) buf[i]
 #if ncnn_shaderInt16
+#if ncnn_vendorID == 0x5143
+#define i16buffer_ld4(buf,i) i16vec4(unpackInt2x16(buf[i].r),unpackInt2x16(buf[i].g))
+#else
 #define i16buffer_ld4(buf,i) i16vec4(unpack16(buf[i].r),unpack16(buf[i].g))
+#endif
 #else
 #define i16buffer_ld4(buf,i) ivec4(unpackInt2x16(buf[i].r),unpackInt2x16(buf[i].g))
 #endif

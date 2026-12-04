@@ -851,13 +851,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -s FORCE_FILESYSTEM=1 -s INITIAL_MEMORY=256MB -s EXIT_RUNTIME=1")
     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -s FORCE_FILESYSTEM=1 -s INITIAL_MEMORY=256MB -s EXIT_RUNTIME=1")
 
-    if(NCNN_OPENMP AND NCNN_SIMPLEOMP)
-        # TODO better flags for emscripten
-        # node --experimental-wasm-threads xxx.js
-        set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -s USE_PTHREADS=1 -s PTHREAD_POOL_SIZE=15")
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -s USE_PTHREADS=1 -s PTHREAD_POOL_SIZE=15")
-        set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -s USE_PTHREADS=1 -s PTHREAD_POOL_SIZE=15")
+    if(NCNN_THREADS OR NCNN_OPENMP)
+        # enable pthreads for ncnn and its dependencies
+        set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -pthread")
+        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -pthread")
+        # allow applications to override the default worker pool
+        set(CMAKE_EXE_LINKER_FLAGS "-pthread -sPTHREAD_POOL_SIZE=15 ${CMAKE_EXE_LINKER_FLAGS}")
     endif()
+endif()
+
+if(ANDROID AND CMAKE_CXX_COMPILER_ID MATCHES "Clang"
+    AND (CMAKE_ANDROID_STL_TYPE STREQUAL "c++_static" OR CMAKE_ANDROID_STL_TYPE STREQUAL "c++_shared"))
+    # keep ncnn and bundled glslang linkable with older NDK libc++ runtimes
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-include${CMAKE_CURRENT_SOURCE_DIR}/cmake/ncnn_android_libcxx_compat.h>")
 endif()
 
 if(NCNN_VULKAN)
