@@ -3860,6 +3860,8 @@ public:
             return 0;
         }
 
+        image_memory_type_index = type_index;
+
         VkImageMemory* ptr = new VkImageMemory();
         ptr->image = image;
         ptr->imageview = imageview;
