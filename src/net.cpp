@@ -92,6 +92,7 @@ public:
     const VulkanDevice* vkdev;
 
     std::string weight_file_directory;
+    std::string weight_cache_path;
     VkWeightAllocator* weight_vkallocator;
     VkAllocator* weight_staging_vkallocator;
 
@@ -2389,6 +2390,7 @@ int Net::load_model(const DataReader& dr)
         {
             d->weight_vkallocator = new VkWeightAllocator(d->vkdev, opt.use_weights_in_host_memory);
             d->weight_vkallocator->set_weight_file_directory(d->weight_file_directory.c_str());
+            d->weight_vkallocator->set_weight_cache_path(d->weight_cache_path.c_str());
             d->weight_vkallocator->set_weights_in_disk(opt.use_weights_in_disk);
             if (opt.use_weights_in_disk)
             {
@@ -2958,6 +2960,11 @@ void Net::set_vulkan_device(const VulkanDevice* _vkdev)
 void Net::set_weight_file_directory(const char* path)
 {
     d->weight_file_directory = path ? path : "";
+}
+
+void Net::set_weight_cache_path(const char* path)
+{
+    d->weight_cache_path = path ? path : "";
 }
 
 #if _WIN32

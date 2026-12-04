@@ -345,6 +345,8 @@ public:
 
     // UTF-8, set before allocating weights; null or empty uses the system directory
     void set_weight_file_directory(const char* path);
+    // persistent weight cache for the paged disk tier, replayed read-only when complete
+    void set_weight_cache_path(const char* path);
 
     // configure before allocating weights
     void set_weights_in_disk(bool enable);
