@@ -3816,6 +3816,8 @@ public:
             return 0;
         }
 
+        buffer_memory_type_index = type_index;
+
         VkBufferMemory* ptr = new VkBufferMemory();
         ptr->buffer = buffer;
         ptr->capacity = size;
