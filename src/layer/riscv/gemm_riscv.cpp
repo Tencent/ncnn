@@ -13,6 +13,10 @@
 
 namespace ncnn {
 
+#if NCNN_GNU_INLINE_ASM && __riscv_vector && !defined(__riscv_xtheadvector)
+#include "gemm_torq_tile.h"
+#endif
+
 #if NCNN_BF16
 #include "gemm_bf16s_fp16s.h"
 #include "gemm_bf16s.h"
@@ -2478,6 +2482,23 @@ static int gemm_riscv(const Mat& A, const Mat& B, const Mat& C, Mat& top_blob, i
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h) * A.elempack;
     const int K = transA ? (A.dims == 3 ? A.c : A.h) * A.elempack : A.w;
     const int N = transB ? (B.dims == 3 ? B.c : B.h) * B.elempack : B.w;
+
+#if NCNN_GNU_INLINE_ASM && __riscv_vector && !defined(__riscv_xtheadvector)
+    // Short reductions avoid the temporary packed operands. Limit the width
+    // to two register tiles and keep enough row tiles to occupy the threads.
+    const int tile_n = 3 * (int)__riscv_vsetvlmax_e32m1();
+    if (!transA && !transB && !output_transpose
+        && (A.dims == 2 || (A.dims == 3 && A.h == 1))
+        && (B.dims == 2 || (B.dims == 3 && B.h == 1))
+        && A.elempack == 1 && B.elempack == 1 && top_blob.elempack == 1
+        && A.elemsize == 4u && B.elemsize == 4u
+        && (C.empty() || (C.elempack == 1 && C.dims <= 2))
+        && constant_TILE_M == 0 && constant_TILE_N == 0 && constant_TILE_K == 0
+        && M / 8 >= nT && N >= tile_n && N <= tile_n * 2 && K > 0 && K <= 32)
+    {
+        return gemm_torq_tile(A, B, C, top_blob, broadcast_type_C, nT);
+    }
+#endif
 
     // NCNN_LOGE("M/N/K = %d %d %d", M, N, K);
 
