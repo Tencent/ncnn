@@ -291,6 +291,61 @@ static int test_permute_batch(ncnn::Layer* op)
 }
 #endif // NCNN_STRING && NCNN_BATCH
 
+#if NCNN_STRING
+static int test_permute_storage_transition(int mask, bool use_fp16, bool use_bf16)
+{
+    ncnn::Net net;
+    net.opt.num_threads = 1;
+    net.opt.use_vulkan_compute = false;
+    net.opt.use_packing_layout = true;
+    net.opt.use_fp16_packed = use_fp16;
+    net.opt.use_fp16_storage = use_fp16;
+    net.opt.use_fp16_arithmetic = use_fp16;
+    net.opt.use_bf16_storage = use_bf16;
+    char param[256];
+    snprintf(param, sizeof(param), "7767517\n3 3\nInput input 0 1 in\nPermute p0 1 1 in mid 0=2\nPermute p1 1 1 mid out 0=1 31=%d\n", mask);
+    const unsigned char weights[4] = {0};
+    const unsigned char* weights_ptr = weights;
+    ncnn::DataReaderFromMemory mb(weights_ptr);
+    if (net.load_param_mem(param) != 0 || net.load_model(mb) != 0)
+        return -1;
+    ncnn::Mat a(2, 8, 2);
+    float val = 1.f;
+    for (int q = 0; q < a.c; q++)
+    {
+        for (int y = 0; y < a.h; y++)
+        {
+            float* ptr = a.channel(q).row(y);
+            for (int x = 0; x < a.w; x++)
+                ptr[x] = val++;
+        }
+    }
+    ncnn::Extractor ex = net.create_extractor();
+    ncnn::Mat out;
+    if (ex.input("in", a) != 0 || ex.extract("out", out) != 0)
+        return -1;
+    if (out.dims != 3 || out.w != 2 || out.h != 2 || out.c != 8 || out.elempack != 1 || out.elembits() != 32)
+        return -1;
+    for (int q = 0; q < out.c; q++)
+    {
+        for (int y = 0; y < out.h; y++)
+        {
+            const float* ptr = out.channel(q).row(y);
+            for (int x = 0; x < out.w; x++)
+            {
+                const float expected = a.channel(x).row(q)[y];
+                if (ptr[x] != expected)
+                {
+                    fprintf(stderr, "permute storage transition failed mask=%d at (%d %d %d) expected=%f actual=%f\n", mask, x, y, q, expected, ptr[x]);
+                    return -1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+#endif // NCNN_STRING
+
 int main()
 {
     ncnn::Layer* op = ncnn::create_layer_cpu(ncnn::LayerType::Permute);
@@ -449,6 +504,10 @@ int main()
     if (!ret) ret = test_permute_allocation(op);
     for (int p = 0; p < 4 && packs[p] <= permute_max_elempack(32) && !ret; p++)
         ret = test_permute_packing(op, 4, 17, 9, 5, 3, packs[p], 32, true, 2, true);
+#if NCNN_STRING
+    if (!ret) ret = test_permute_storage_transition(2, true, false);
+    if (!ret) ret = test_permute_storage_transition(4, false, true);
+#endif
 #if NCNN_STRING && NCNN_BATCH
     if (!ret) ret = test_permute_batch(op);
 #endif

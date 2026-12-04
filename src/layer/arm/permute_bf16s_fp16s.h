@@ -9,13 +9,13 @@
 #if __ARM_NEON
 static inline void permute_transpose2x4_stride_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride)
 {
-    uint32x2_t _r01 = vdup_n_u32(0);
-    uint32x2_t _r23 = vdup_n_u32(0);
-    _r01 = vld1_lane_u32((const uint32_t*)ptr, _r01, 0);
-    _r01 = vld1_lane_u32((const uint32_t*)(ptr + stride), _r01, 1);
-    _r23 = vld1_lane_u32((const uint32_t*)(ptr + 2 * stride), _r23, 0);
-    _r23 = vld1_lane_u32((const uint32_t*)(ptr + 3 * stride), _r23, 1);
-    uint16x4x2_t _r0123 = vuzp_u16(vreinterpret_u16_u32(_r01), vreinterpret_u16_u32(_r23));
+    uint16x4x2_t _r0123;
+    _r0123.val[0] = vdup_n_u16(0);
+    _r0123.val[1] = vdup_n_u16(0);
+    _r0123 = vld2_lane_u16(ptr, _r0123, 0);
+    _r0123 = vld2_lane_u16(ptr + stride, _r0123, 1);
+    _r0123 = vld2_lane_u16(ptr + 2 * stride, _r0123, 2);
+    _r0123 = vld2_lane_u16(ptr + 3 * stride, _r0123, 3);
     vst1_u16(outptr, _r0123.val[0]);
     vst1_u16(outptr + outstride, _r0123.val[1]);
 }
@@ -74,19 +74,22 @@ static inline void permute_transpose8x4_stride_bf16s_fp16s(const unsigned short*
 
 static inline void permute_transpose2x8_stride_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride)
 {
-    uint32x4_t _r0123 = vdupq_n_u32(0);
-    uint32x4_t _r4567 = vdupq_n_u32(0);
-    _r0123 = vld1q_lane_u32((const uint32_t*)ptr, _r0123, 0);
-    _r0123 = vld1q_lane_u32((const uint32_t*)(ptr + stride), _r0123, 1);
-    _r0123 = vld1q_lane_u32((const uint32_t*)(ptr + 2 * stride), _r0123, 2);
-    _r0123 = vld1q_lane_u32((const uint32_t*)(ptr + 3 * stride), _r0123, 3);
-    _r4567 = vld1q_lane_u32((const uint32_t*)(ptr + 4 * stride), _r4567, 0);
-    _r4567 = vld1q_lane_u32((const uint32_t*)(ptr + 5 * stride), _r4567, 1);
-    _r4567 = vld1q_lane_u32((const uint32_t*)(ptr + 6 * stride), _r4567, 2);
-    _r4567 = vld1q_lane_u32((const uint32_t*)(ptr + 7 * stride), _r4567, 3);
-    uint16x8x2_t _r01234567 = vuzpq_u16(vreinterpretq_u16_u32(_r0123), vreinterpretq_u16_u32(_r4567));
-    vst1q_u16(outptr, _r01234567.val[0]);
-    vst1q_u16(outptr + outstride, _r01234567.val[1]);
+    uint16x4x2_t _r0123;
+    uint16x4x2_t _r4567;
+    _r0123.val[0] = vdup_n_u16(0);
+    _r0123.val[1] = vdup_n_u16(0);
+    _r4567.val[0] = vdup_n_u16(0);
+    _r4567.val[1] = vdup_n_u16(0);
+    _r0123 = vld2_lane_u16(ptr, _r0123, 0);
+    _r0123 = vld2_lane_u16(ptr + stride, _r0123, 1);
+    _r0123 = vld2_lane_u16(ptr + 2 * stride, _r0123, 2);
+    _r0123 = vld2_lane_u16(ptr + 3 * stride, _r0123, 3);
+    _r4567 = vld2_lane_u16(ptr + 4 * stride, _r4567, 0);
+    _r4567 = vld2_lane_u16(ptr + 5 * stride, _r4567, 1);
+    _r4567 = vld2_lane_u16(ptr + 6 * stride, _r4567, 2);
+    _r4567 = vld2_lane_u16(ptr + 7 * stride, _r4567, 3);
+    vst1q_u16(outptr, vcombine_u16(_r0123.val[0], _r4567.val[0]));
+    vst1q_u16(outptr + outstride, vcombine_u16(_r0123.val[1], _r4567.val[1]));
 }
 
 static inline void permute_transpose4x8_bf16s_fp16s(const unsigned short* ptr, unsigned short* outptr)
@@ -438,7 +441,7 @@ static void permute_transpose_pack4to4_bf16s_fp16s(const unsigned short* ptr, si
 static void permute_transpose_pack4to4_tiled_bf16s_fp16s(const unsigned short* ptr, size_t stride, unsigned short* outptr, size_t outstride, int rows, int cols, int nT)
 {
     const int tile_size = 32;
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int x = 0; x < cols; x += 4)
     {
         for (int y = 0; y < rows; y += tile_size * 4)
@@ -1899,7 +1902,7 @@ static void permute4d_hwcd_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, in
         const size_t xstep = (size_t)elempack;
         const size_t outxstep = (size_t)top_blob.w * out_elempack;
 
-        #pragma omp parallel for collapse(2) num_threads(nT)
+        #pragma omp parallel for num_threads(nT)
         for (int x = 0; x < w; x++)
         {
             for (int q = 0; q < top_blob.c; q++)
@@ -1917,7 +1920,7 @@ static void permute4d_hwcd_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, in
     const size_t ystep = (size_t)w * elempack;
     const size_t outystep = (size_t)out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int y = 0; y < h; y++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -1959,7 +1962,7 @@ static void permute4d_wchd_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, in
     const size_t ystep = (size_t)w * elempack;
     const size_t outystep = (size_t)top_blob.w * top_blob.h * out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int y = 0; y < h; y++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -2022,7 +2025,7 @@ static void permute4d_hcwd_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, in
         const size_t xstep = (size_t)elempack;
         const size_t outxstep = (size_t)top_blob.w * top_blob.h * out_elempack;
 
-        #pragma omp parallel for collapse(2) num_threads(nT)
+        #pragma omp parallel for num_threads(nT)
         for (int x = 0; x < w; x++)
         {
             for (int q = 0; q < top_blob.c; q++)
@@ -2040,7 +2043,7 @@ static void permute4d_hcwd_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, in
     const size_t ystep = (size_t)w * elempack;
     const size_t outystep = (size_t)out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int y = 0; y < h; y++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -2080,7 +2083,7 @@ static void permute4d_chwd_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, in
     const size_t ystep = (size_t)w * elempack;
     const size_t outystep = (size_t)top_blob.w * out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int y = 0; y < h; y++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -2124,7 +2127,7 @@ static void permute4d_wdch_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, in
     const size_t zstep = (size_t)w * h * elempack;
     const size_t outzstep = (size_t)top_blob.w * out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int z = 0; z < d; z++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -2169,7 +2172,7 @@ static void permute4d_dwch_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, in
         const size_t xstep = (size_t)elempack;
         const size_t outxstep = (size_t)top_blob.w * out_elempack;
 
-        #pragma omp parallel for collapse(2) num_threads(nT)
+        #pragma omp parallel for num_threads(nT)
         for (int x = 0; x < w; x++)
         {
             for (int q = 0; q < top_blob.c; q++)
@@ -2187,7 +2190,7 @@ static void permute4d_dwch_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, in
     const size_t zstep = (size_t)w * h * elempack;
     const size_t outzstep = (size_t)out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int z = 0; z < d; z++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -2229,7 +2232,7 @@ static void permute4d_wcdh_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, in
     const size_t zstep = (size_t)w * h * elempack;
     const size_t outzstep = (size_t)top_blob.w * top_blob.h * out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int z = 0; z < d; z++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -2272,7 +2275,7 @@ static void permute4d_cwdh_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, in
     const size_t zstep = (size_t)w * h * elempack;
     const size_t outzstep = (size_t)top_blob.w * top_blob.h * out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int z = 0; z < d; z++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -2317,7 +2320,7 @@ static void permute4d_dcwh_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, in
         const size_t xstep = (size_t)elempack;
         const size_t outxstep = (size_t)top_blob.w * top_blob.h * out_elempack;
 
-        #pragma omp parallel for collapse(2) num_threads(nT)
+        #pragma omp parallel for num_threads(nT)
         for (int x = 0; x < w; x++)
         {
             for (int q = 0; q < top_blob.c; q++)
@@ -2335,7 +2338,7 @@ static void permute4d_dcwh_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, in
     const size_t zstep = (size_t)w * h * elempack;
     const size_t outzstep = (size_t)out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int z = 0; z < d; z++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -2376,7 +2379,7 @@ static void permute4d_cdwh_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, in
     const size_t zstep = (size_t)w * h * elempack;
     const size_t outzstep = (size_t)top_blob.w * out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int z = 0; z < d; z++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -2441,7 +2444,7 @@ static void permute4d_dhcw_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, in
         const size_t ystep = (size_t)w * elempack;
         const size_t outystep = (size_t)top_blob.w * out_elempack;
 
-        #pragma omp parallel for collapse(2) num_threads(nT)
+        #pragma omp parallel for num_threads(nT)
         for (int y = 0; y < h; y++)
         {
             for (int q = 0; q < top_blob.c; q++)
@@ -2463,7 +2466,7 @@ static void permute4d_dhcw_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, in
     const size_t zstep = (size_t)w * h * elempack;
     const size_t outzstep = (size_t)out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int z = 0; z < d; z++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -2504,7 +2507,7 @@ static void permute4d_hcdw_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, in
     const size_t zstep = (size_t)w * h * elempack;
     const size_t outzstep = (size_t)top_blob.w * top_blob.h * out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int z = 0; z < d; z++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -2569,7 +2572,7 @@ static void permute4d_dchw_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, in
         const size_t ystep = (size_t)w * elempack;
         const size_t outystep = (size_t)top_blob.w * top_blob.h * out_elempack;
 
-        #pragma omp parallel for collapse(2) num_threads(nT)
+        #pragma omp parallel for num_threads(nT)
         for (int y = 0; y < h; y++)
         {
             for (int q = 0; q < top_blob.c; q++)
@@ -2591,7 +2594,7 @@ static void permute4d_dchw_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, in
     const size_t zstep = (size_t)w * h * elempack;
     const size_t outzstep = (size_t)out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int z = 0; z < d; z++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -2632,7 +2635,7 @@ static void permute4d_cdhw_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, in
     const size_t zstep = (size_t)w * h * elempack;
     const size_t outzstep = (size_t)top_blob.w * out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int z = 0; z < d; z++)
     {
         for (int q = 0; q < top_blob.c; q++)

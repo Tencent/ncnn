@@ -209,7 +209,7 @@ static void permute_transpose_pack4to4(const float* ptr, size_t stride, float* o
 static void permute_transpose_pack4to4_tiled(const float* ptr, size_t stride, float* outptr, size_t outstride, int rows, int cols, int nT)
 {
     const int tile_size = 32;
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int x = 0; x < cols; x += 4)
     {
         for (int y = 0; y < rows; y += tile_size * 4)
@@ -1208,7 +1208,7 @@ static void permute4d_hwcd(const Mat& bottom_blob, Mat& top_blob, int nT)
         const size_t xstep = (size_t)elempack;
         const size_t outxstep = (size_t)top_blob.w * out_elempack;
 
-        #pragma omp parallel for collapse(2) num_threads(nT)
+        #pragma omp parallel for num_threads(nT)
         for (int x = 0; x < w; x++)
         {
             for (int q = 0; q < top_blob.c; q++)
@@ -1226,7 +1226,7 @@ static void permute4d_hwcd(const Mat& bottom_blob, Mat& top_blob, int nT)
     const size_t ystep = (size_t)w * elempack;
     const size_t outystep = (size_t)out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int y = 0; y < h; y++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -1268,7 +1268,7 @@ static void permute4d_wchd(const Mat& bottom_blob, Mat& top_blob, int nT)
     const size_t ystep = (size_t)w * elempack;
     const size_t outystep = (size_t)top_blob.w * top_blob.h * out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int y = 0; y < h; y++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -1331,7 +1331,7 @@ static void permute4d_hcwd(const Mat& bottom_blob, Mat& top_blob, int nT)
         const size_t xstep = (size_t)elempack;
         const size_t outxstep = (size_t)top_blob.w * top_blob.h * out_elempack;
 
-        #pragma omp parallel for collapse(2) num_threads(nT)
+        #pragma omp parallel for num_threads(nT)
         for (int x = 0; x < w; x++)
         {
             for (int q = 0; q < top_blob.c; q++)
@@ -1349,7 +1349,7 @@ static void permute4d_hcwd(const Mat& bottom_blob, Mat& top_blob, int nT)
     const size_t ystep = (size_t)w * elempack;
     const size_t outystep = (size_t)out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int y = 0; y < h; y++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -1389,7 +1389,7 @@ static void permute4d_chwd(const Mat& bottom_blob, Mat& top_blob, int nT)
     const size_t ystep = (size_t)w * elempack;
     const size_t outystep = (size_t)top_blob.w * out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int y = 0; y < h; y++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -1433,7 +1433,7 @@ static void permute4d_wdch(const Mat& bottom_blob, Mat& top_blob, int nT)
     const size_t zstep = (size_t)w * h * elempack;
     const size_t outzstep = (size_t)top_blob.w * out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int z = 0; z < d; z++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -1478,7 +1478,7 @@ static void permute4d_dwch(const Mat& bottom_blob, Mat& top_blob, int nT)
         const size_t xstep = (size_t)elempack;
         const size_t outxstep = (size_t)top_blob.w * out_elempack;
 
-        #pragma omp parallel for collapse(2) num_threads(nT)
+        #pragma omp parallel for num_threads(nT)
         for (int x = 0; x < w; x++)
         {
             for (int q = 0; q < top_blob.c; q++)
@@ -1496,7 +1496,7 @@ static void permute4d_dwch(const Mat& bottom_blob, Mat& top_blob, int nT)
     const size_t zstep = (size_t)w * h * elempack;
     const size_t outzstep = (size_t)out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int z = 0; z < d; z++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -1538,7 +1538,7 @@ static void permute4d_wcdh(const Mat& bottom_blob, Mat& top_blob, int nT)
     const size_t zstep = (size_t)w * h * elempack;
     const size_t outzstep = (size_t)top_blob.w * top_blob.h * out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int z = 0; z < d; z++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -1581,7 +1581,7 @@ static void permute4d_cwdh(const Mat& bottom_blob, Mat& top_blob, int nT)
     const size_t zstep = (size_t)w * h * elempack;
     const size_t outzstep = (size_t)top_blob.w * top_blob.h * out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int z = 0; z < d; z++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -1626,7 +1626,7 @@ static void permute4d_dcwh(const Mat& bottom_blob, Mat& top_blob, int nT)
         const size_t xstep = (size_t)elempack;
         const size_t outxstep = (size_t)top_blob.w * top_blob.h * out_elempack;
 
-        #pragma omp parallel for collapse(2) num_threads(nT)
+        #pragma omp parallel for num_threads(nT)
         for (int x = 0; x < w; x++)
         {
             for (int q = 0; q < top_blob.c; q++)
@@ -1644,7 +1644,7 @@ static void permute4d_dcwh(const Mat& bottom_blob, Mat& top_blob, int nT)
     const size_t zstep = (size_t)w * h * elempack;
     const size_t outzstep = (size_t)out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int z = 0; z < d; z++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -1685,7 +1685,7 @@ static void permute4d_cdwh(const Mat& bottom_blob, Mat& top_blob, int nT)
     const size_t zstep = (size_t)w * h * elempack;
     const size_t outzstep = (size_t)top_blob.w * out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int z = 0; z < d; z++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -1750,7 +1750,7 @@ static void permute4d_dhcw(const Mat& bottom_blob, Mat& top_blob, int nT)
         const size_t ystep = (size_t)w * elempack;
         const size_t outystep = (size_t)top_blob.w * out_elempack;
 
-        #pragma omp parallel for collapse(2) num_threads(nT)
+        #pragma omp parallel for num_threads(nT)
         for (int y = 0; y < h; y++)
         {
             for (int q = 0; q < top_blob.c; q++)
@@ -1772,7 +1772,7 @@ static void permute4d_dhcw(const Mat& bottom_blob, Mat& top_blob, int nT)
     const size_t zstep = (size_t)w * h * elempack;
     const size_t outzstep = (size_t)out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int z = 0; z < d; z++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -1813,7 +1813,7 @@ static void permute4d_hcdw(const Mat& bottom_blob, Mat& top_blob, int nT)
     const size_t zstep = (size_t)w * h * elempack;
     const size_t outzstep = (size_t)top_blob.w * top_blob.h * out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int z = 0; z < d; z++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -1878,7 +1878,7 @@ static void permute4d_dchw(const Mat& bottom_blob, Mat& top_blob, int nT)
         const size_t ystep = (size_t)w * elempack;
         const size_t outystep = (size_t)top_blob.w * top_blob.h * out_elempack;
 
-        #pragma omp parallel for collapse(2) num_threads(nT)
+        #pragma omp parallel for num_threads(nT)
         for (int y = 0; y < h; y++)
         {
             for (int q = 0; q < top_blob.c; q++)
@@ -1900,7 +1900,7 @@ static void permute4d_dchw(const Mat& bottom_blob, Mat& top_blob, int nT)
     const size_t zstep = (size_t)w * h * elempack;
     const size_t outzstep = (size_t)out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int z = 0; z < d; z++)
     {
         for (int q = 0; q < top_blob.c; q++)
@@ -1941,7 +1941,7 @@ static void permute4d_cdhw(const Mat& bottom_blob, Mat& top_blob, int nT)
     const size_t zstep = (size_t)w * h * elempack;
     const size_t outzstep = (size_t)top_blob.w * out_elempack;
 
-    #pragma omp parallel for collapse(2) num_threads(nT)
+    #pragma omp parallel for num_threads(nT)
     for (int z = 0; z < d; z++)
     {
         for (int q = 0; q < top_blob.c; q++)

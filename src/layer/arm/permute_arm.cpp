@@ -7,7 +7,6 @@
 #include <arm_neon.h>
 #endif // __ARM_NEON
 
-#include <algorithm>
 #include <limits.h>
 #include <string.h>
 
