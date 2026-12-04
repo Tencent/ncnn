@@ -265,36 +265,36 @@ static void permute_spatial_pack4(const float* ptr, size_t stride, float* outptr
             const float* p = ptr + i * stride + j * 4;
             float* out = outptr + j * outstride + i * 4;
 
-            float32x4_t _r00 = vld1q_f32(p + 0 * stride + 0);
-            float32x4_t _r01 = vld1q_f32(p + 0 * stride + 4);
-            float32x4_t _r02 = vld1q_f32(p + 0 * stride + 8);
-            float32x4_t _r03 = vld1q_f32(p + 0 * stride + 12);
-            float32x4_t _r10 = vld1q_f32(p + 1 * stride + 0);
-            float32x4_t _r11 = vld1q_f32(p + 1 * stride + 4);
-            float32x4_t _r12 = vld1q_f32(p + 1 * stride + 8);
-            float32x4_t _r13 = vld1q_f32(p + 1 * stride + 12);
-            float32x4_t _r20 = vld1q_f32(p + 2 * stride + 0);
+            float32x4_t _r00 = vld1q_f32(p);
+            float32x4_t _r01 = vld1q_f32(p + 4);
+            float32x4_t _r02 = vld1q_f32(p + 8);
+            float32x4_t _r03 = vld1q_f32(p + 12);
+            float32x4_t _r10 = vld1q_f32(p + stride);
+            float32x4_t _r11 = vld1q_f32(p + stride + 4);
+            float32x4_t _r12 = vld1q_f32(p + stride + 8);
+            float32x4_t _r13 = vld1q_f32(p + stride + 12);
+            float32x4_t _r20 = vld1q_f32(p + 2 * stride);
             float32x4_t _r21 = vld1q_f32(p + 2 * stride + 4);
             float32x4_t _r22 = vld1q_f32(p + 2 * stride + 8);
             float32x4_t _r23 = vld1q_f32(p + 2 * stride + 12);
-            float32x4_t _r30 = vld1q_f32(p + 3 * stride + 0);
+            float32x4_t _r30 = vld1q_f32(p + 3 * stride);
             float32x4_t _r31 = vld1q_f32(p + 3 * stride + 4);
             float32x4_t _r32 = vld1q_f32(p + 3 * stride + 8);
             float32x4_t _r33 = vld1q_f32(p + 3 * stride + 12);
 
-            vst1q_f32(out + 0 * outstride + 0, _r00);
-            vst1q_f32(out + 0 * outstride + 4, _r10);
-            vst1q_f32(out + 0 * outstride + 8, _r20);
-            vst1q_f32(out + 0 * outstride + 12, _r30);
-            vst1q_f32(out + 1 * outstride + 0, _r01);
-            vst1q_f32(out + 1 * outstride + 4, _r11);
-            vst1q_f32(out + 1 * outstride + 8, _r21);
-            vst1q_f32(out + 1 * outstride + 12, _r31);
-            vst1q_f32(out + 2 * outstride + 0, _r02);
+            vst1q_f32(out, _r00);
+            vst1q_f32(out + 4, _r10);
+            vst1q_f32(out + 8, _r20);
+            vst1q_f32(out + 12, _r30);
+            vst1q_f32(out + outstride, _r01);
+            vst1q_f32(out + outstride + 4, _r11);
+            vst1q_f32(out + outstride + 8, _r21);
+            vst1q_f32(out + outstride + 12, _r31);
+            vst1q_f32(out + 2 * outstride, _r02);
             vst1q_f32(out + 2 * outstride + 4, _r12);
             vst1q_f32(out + 2 * outstride + 8, _r22);
             vst1q_f32(out + 2 * outstride + 12, _r32);
-            vst1q_f32(out + 3 * outstride + 0, _r03);
+            vst1q_f32(out + 3 * outstride, _r03);
             vst1q_f32(out + 3 * outstride + 4, _r13);
             vst1q_f32(out + 3 * outstride + 8, _r23);
             vst1q_f32(out + 3 * outstride + 12, _r33);
@@ -303,8 +303,8 @@ static void permute_spatial_pack4(const float* ptr, size_t stride, float* outptr
         {
             const float* p = ptr + i * stride + j * 4;
             float* out = outptr + j * outstride + i * 4;
-            vst1q_f32(out + 0, vld1q_f32(p + 0 * stride));
-            vst1q_f32(out + 4, vld1q_f32(p + 1 * stride));
+            vst1q_f32(out, vld1q_f32(p));
+            vst1q_f32(out + 4, vld1q_f32(p + stride));
             vst1q_f32(out + 8, vld1q_f32(p + 2 * stride));
             vst1q_f32(out + 12, vld1q_f32(p + 3 * stride));
         }
