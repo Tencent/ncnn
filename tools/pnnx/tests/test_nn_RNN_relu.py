@@ -22,7 +22,7 @@ def test():
     mod = torch.jit.trace(net, (x, h), check_trace=False)
     mod.save("test_nn_RNN_relu.pt")
 
-    os.system("../../src/pnnx test_nn_RNN_relu.pt inputshape=[8,2,32],[1,2,16] 2> test_nn_RNN_relu.log")
+    os.system("../src/pnnx test_nn_RNN_relu.pt inputshape=[8,2,32],[1,2,16] 2> test_nn_RNN_relu.log")
 
     # the converter must actually have produced the ncnn model
     if not os.path.exists("test_nn_RNN_relu.ncnn.param"):
