@@ -3809,12 +3809,13 @@ public:
         vkGetBufferMemoryRequirements(vkdev->vkdevice(), buffer, &requirements);
         uint32_t type_index;
         VkDeviceMemory memory = allocate_dummy_memory(requirements, type_index);
-        if (!memory || vkBindBufferMemory(vkdev->vkdevice(), buffer, memory, 0) != VK_SUCCESS)
+        if (!memory)
         {
             vkDestroyBuffer(vkdev->vkdevice(), buffer, 0);
-            vkFreeMemory(vkdev->vkdevice(), memory, 0);
             return 0;
         }
+
+        vkBindBufferMemory(vkdev->vkdevice(), buffer, memory, 0);
 
         buffer_memory_type_index = type_index;
 
@@ -3847,8 +3848,11 @@ public:
         uint32_t type_index;
         VkDeviceMemory memory = allocate_dummy_memory(requirements, type_index);
         VkImageView imageview = 0;
-        if (memory && vkBindImageMemory(vkdev->vkdevice(), image, memory, 0) == VK_SUCCESS)
+        if (memory)
+        {
+            vkBindImageMemory(vkdev->vkdevice(), image, memory, 0);
             imageview = create_imageview(image, format);
+        }
         if (!imageview)
         {
             vkDestroyImage(vkdev->vkdevice(), image, 0);
