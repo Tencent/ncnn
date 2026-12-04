@@ -3807,8 +3807,8 @@ public:
 
         VkMemoryRequirements requirements;
         vkGetBufferMemoryRequirements(vkdev->vkdevice(), buffer, &requirements);
-        uint32_t type_index;
-        VkDeviceMemory memory = allocate_dummy_memory(requirements, type_index);
+        uint32_t type_index = vkdev->find_memory_index(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+        VkDeviceMemory memory = allocate_memory(requirements.size, type_index);
         if (!memory)
         {
             vkDestroyBuffer(vkdev->vkdevice(), buffer, 0);
@@ -3845,8 +3845,8 @@ public:
 
         VkMemoryRequirements requirements;
         vkGetImageMemoryRequirements(vkdev->vkdevice(), image, &requirements);
-        uint32_t type_index;
-        VkDeviceMemory memory = allocate_dummy_memory(requirements, type_index);
+        uint32_t type_index = vkdev->find_memory_index(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+        VkDeviceMemory memory = allocate_memory(requirements.size, type_index);
         VkImageView imageview = 0;
         if (memory)
         {
@@ -3881,15 +3881,6 @@ public:
         vkDestroyImage(vkdev->vkdevice(), ptr->image, 0);
         vkFreeMemory(vkdev->vkdevice(), ptr->memory, 0);
         delete ptr;
-    }
-
-private:
-    VkDeviceMemory allocate_dummy_memory(const VkMemoryRequirements& requirements, uint32_t& type_index)
-    {
-        type_index = vkdev->find_memory_index(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-        if (type_index == (uint32_t)-1)
-            return 0;
-        return allocate_memory(requirements.size, type_index);
     }
 };
 
