@@ -182,7 +182,7 @@ class NanoDet:
                 fm_h = score.shape[0] // fm_w
             else:
                 fm_h = mat_in_pad.h // stride
-                fm_w = score.shape[1] // fm_h
+                fm_w = score.shape[0] // fm_h
             h_range = np.arange(fm_h)
             w_range = np.arange(fm_w)
             ww, hh = np.meshgrid(w_range, h_range)
