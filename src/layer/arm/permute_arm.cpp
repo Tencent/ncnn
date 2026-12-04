@@ -18,48 +18,6 @@ namespace ncnn {
 #include "permute_fp32.h"
 #include "permute_bf16s_fp16s.h"
 
-// axes[i] is the input axis of output axis i, input axes are w h d c
-static const int permute_axes_2d[2][2] = {
-    {0, 1},
-    {1, 0}
-};
-
-static const int permute_axes_3d[6][3] = {
-    {0, 1, 3},
-    {1, 0, 3},
-    {0, 3, 1},
-    {3, 0, 1},
-    {1, 3, 0},
-    {3, 1, 0}
-};
-
-static const int permute_axes_4d[24][4] = {
-    {0, 1, 2, 3},
-    {1, 0, 2, 3},
-    {0, 2, 1, 3},
-    {2, 0, 1, 3},
-    {1, 2, 0, 3},
-    {2, 1, 0, 3},
-    {0, 1, 3, 2},
-    {1, 0, 3, 2},
-    {0, 3, 1, 2},
-    {3, 0, 1, 2},
-    {1, 3, 0, 2},
-    {3, 1, 0, 2},
-    {0, 2, 3, 1},
-    {2, 0, 3, 1},
-    {0, 3, 2, 1},
-    {3, 0, 2, 1},
-    {2, 3, 0, 1},
-    {3, 2, 0, 1},
-    {1, 2, 3, 0},
-    {2, 1, 3, 0},
-    {1, 3, 2, 0},
-    {3, 1, 2, 0},
-    {2, 3, 1, 0},
-    {3, 2, 1, 0}
-};
-
 Permute_arm::Permute_arm()
 {
 #if __ARM_NEON
@@ -81,10 +39,6 @@ int Permute_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
         return forward_bf16s_fp16s(bottom_blob, top_blob, opt);
 
     const int dims = bottom_blob.dims;
-    const int w = bottom_blob.w;
-    const int h = bottom_blob.h;
-    const int d = bottom_blob.d;
-    const int channels = bottom_blob.c;
     const int elempack = bottom_blob.elempack;
     const size_t elemsize = bottom_blob.elemsize;
     const int nT = bottom_blob.total() * elemsize >= 8192 ? opt.num_threads : 1;
@@ -98,22 +52,14 @@ int Permute_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
     if (bottom_blob.elembits() != 32)
         return -100;
 
-    if (order_type < 0 || (dims == 2 && order_type > 1) || (dims == 3 && order_type > 5) || order_type > 23)
+    Mat out_shape = get_permuted_shape(bottom_blob.shape());
+    if (out_shape.dims == 0)
         return -1;
-
-    // input axes are w h d c, axes[i] is the input axis of output axis i
-    const int shape[4] = {w, dims == 2 ? h * elempack : h, d, channels * elempack};
-
-    const int* axes = permute_axes_4d[order_type];
-    if (dims == 2)
-        axes = permute_axes_2d[order_type];
-    if (dims == 3)
-        axes = permute_axes_3d[order_type];
 
     int out_elempack = 1;
     if (opt.use_packing_layout)
     {
-        if (axes[dims - 1] == (dims == 2 ? 1 : 3))
+        if ((dims == 3 && order_type == 1) || (dims == 4 && order_type <= 5))
         {
             // the packed axis stays outermost
             out_elempack = elempack;
@@ -121,19 +67,20 @@ int Permute_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
         else
         {
 #if __ARM_NEON
-            const int out_elemcount = shape[axes[dims - 1]];
+            const int out_elemcount = dims == 2 ? out_shape.h : out_shape.c;
             out_elempack = out_elemcount % 4 == 0 ? 4 : 1;
 #endif // __ARM_NEON
         }
     }
     const size_t out_elemsize = elemsize / elempack * out_elempack;
-
     if (dims == 2)
-        top_blob.create(shape[axes[0]], shape[axes[1]] / out_elempack, out_elemsize, out_elempack, opt.blob_allocator);
-    if (dims == 3)
-        top_blob.create(shape[axes[0]], shape[axes[1]], shape[axes[2]] / out_elempack, out_elemsize, out_elempack, opt.blob_allocator);
-    if (dims == 4)
-        top_blob.create(shape[axes[0]], shape[axes[1]], shape[axes[2]], shape[axes[3]] / out_elempack, out_elemsize, out_elempack, opt.blob_allocator);
+        out_shape.h /= out_elempack;
+    else
+        out_shape.c /= out_elempack;
+    out_shape.elemsize = out_elemsize;
+    out_shape.elempack = out_elempack;
+
+    top_blob.create_like(out_shape, opt.blob_allocator);
     if (top_blob.empty())
         return -100;
 
@@ -255,10 +202,6 @@ int Permute_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
 int Permute_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, const Option& opt) const
 {
     const int dims = bottom_blob.dims;
-    const int w = bottom_blob.w;
-    const int h = bottom_blob.h;
-    const int d = bottom_blob.d;
-    const int channels = bottom_blob.c;
     const int elempack = bottom_blob.elempack;
     const size_t elemsize = bottom_blob.elemsize;
     const int nT = bottom_blob.total() * elemsize >= 8192 ? opt.num_threads : 1;
@@ -272,22 +215,14 @@ int Permute_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
     if (bottom_blob.elembits() != 16)
         return -100;
 
-    if (order_type < 0 || (dims == 2 && order_type > 1) || (dims == 3 && order_type > 5) || order_type > 23)
+    Mat out_shape = get_permuted_shape(bottom_blob.shape());
+    if (out_shape.dims == 0)
         return -1;
-
-    // input axes are w h d c, axes[i] is the input axis of output axis i
-    const int shape[4] = {w, dims == 2 ? h * elempack : h, d, channels * elempack};
-
-    const int* axes = permute_axes_4d[order_type];
-    if (dims == 2)
-        axes = permute_axes_2d[order_type];
-    if (dims == 3)
-        axes = permute_axes_3d[order_type];
 
     int out_elempack = 1;
     if (opt.use_packing_layout)
     {
-        if (axes[dims - 1] == (dims == 2 ? 1 : 3))
+        if ((dims == 3 && order_type == 1) || (dims == 4 && order_type <= 5))
         {
             // the packed axis stays outermost
             out_elempack = elempack;
@@ -295,7 +230,7 @@ int Permute_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
         else
         {
 #if __ARM_NEON
-            const int out_elemcount = shape[axes[dims - 1]];
+            const int out_elemcount = dims == 2 ? out_shape.h : out_shape.c;
 #if NCNN_ARM82
             out_elempack = support_fp16_storage && opt.use_fp16_arithmetic && out_elemcount % 8 == 0 ? 8 : out_elemcount % 4 == 0 ? 4 : 1;
 #else
@@ -305,13 +240,14 @@ int Permute_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
         }
     }
     const size_t out_elemsize = elemsize / elempack * out_elempack;
-
     if (dims == 2)
-        top_blob.create(shape[axes[0]], shape[axes[1]] / out_elempack, out_elemsize, out_elempack, opt.blob_allocator);
-    if (dims == 3)
-        top_blob.create(shape[axes[0]], shape[axes[1]], shape[axes[2]] / out_elempack, out_elemsize, out_elempack, opt.blob_allocator);
-    if (dims == 4)
-        top_blob.create(shape[axes[0]], shape[axes[1]], shape[axes[2]], shape[axes[3]] / out_elempack, out_elemsize, out_elempack, opt.blob_allocator);
+        out_shape.h /= out_elempack;
+    else
+        out_shape.c /= out_elempack;
+    out_shape.elemsize = out_elemsize;
+    out_shape.elempack = out_elempack;
+
+    top_blob.create_like(out_shape, opt.blob_allocator);
     if (top_blob.empty())
         return -100;
 
