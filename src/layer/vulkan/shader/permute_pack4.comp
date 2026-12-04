@@ -65,7 +65,6 @@ void main()
         // 1 = h w
 
         gz = 0;
-        z4 = ivec4(0);
 
         if (order_type == 0)
         {

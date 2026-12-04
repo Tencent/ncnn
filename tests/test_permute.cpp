@@ -72,7 +72,8 @@ static int test_permute_2()
     ncnn::Mat a[] = {
         RandomMat(8, 16, 32),
         RandomMat(12, 8, 16),
-        RandomMat(7, 14, 12),
+        // odd spatial size exercises cstep padding in fp16/bf16 pack4
+        RandomMat(7, 15, 12),
         RandomMat(4, 4, 13),
         RandomMat(1, 2, 7),
         RandomMat(8, 5, 6)
@@ -96,7 +97,8 @@ static int test_permute_3()
     ncnn::Mat a[] = {
         RandomMat(8, 12, 16, 32),
         RandomMat(12, 4, 8, 16),
-        RandomMat(7, 8, 14, 12),
+        // odd spatial size exercises cstep padding in fp16/bf16 pack4
+        RandomMat(7, 9, 13, 12),
         RandomMat(4, 4, 4, 13),
         RandomMat(1, 2, 3, 7),
         RandomMat(8, 6, 5, 6)
@@ -130,24 +132,9 @@ static int test_permute_3()
     if (ret != 0)
         return -1;
 
-    return 0;
-}
-
-static int test_permute_4()
-{
-    // odd spatial sizes exercise cstep padding in fp16/bf16 pack4
-    ncnn::Mat a = RandomMat(1, 1, 3, 16);
-    ncnn::Mat b = RandomMat(3, 3, 16);
-    ncnn::Mat c = RandomMat(3, 5, 7, 16);
-
-    return 0
-           || test_permute(a, 5)
-           || test_permute(b, 1)
-           || test_permute(c, 1)
-           || test_permute(c, 2)
-           || test_permute(c, 3)
-           || test_permute(c, 4)
-           || test_permute(c, 5);
+    // singleton spatial dimensions with fp16/bf16 pack4 cstep padding
+    ncnn::Mat b = RandomMat(1, 1, 3, 16);
+    return test_permute(b, 5);
 }
 
 #if NCNN_VALIDATION
@@ -183,7 +170,6 @@ int main()
            || test_permute_1()
            || test_permute_2()
            || test_permute_3()
-           || test_permute_4()
 #if NCNN_VALIDATION
            || test_permute_load_param()
 #endif // NCNN_VALIDATION
