@@ -1638,6 +1638,7 @@ void VkWeightAllocator::clear()
         delete ptr;
     }
     d->dedicated_buffer_blocks.clear();
+    d->device_only_memory_type_index = (uint32_t)-1;
 
     d->image_memory_block_free_spaces.clear();
 
@@ -2145,10 +2146,13 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
                 uint32_t device_only_memory_type_index = find_device_only_memory_index(vkdev, memoryRequirements2.memoryRequirements.memoryTypeBits, buffer_memory_type_index);
                 if (device_only_memory_type_index != (uint32_t)-1)
                 {
-                    NCNN_LOGE("weight allocator fallback to device-only memory");
-                    d->device_only_memory_type_index = device_only_memory_type_index;
-                    block_memory_type_index = device_only_memory_type_index;
-                    block->memory = allocate_dedicated_memory(memoryRequirements2.memoryRequirements.size, block_memory_type_index, 0, block->buffer);
+                    block->memory = allocate_dedicated_memory(memoryRequirements2.memoryRequirements.size, device_only_memory_type_index, 0, block->buffer);
+                    if (block->memory)
+                    {
+                        NCNN_LOGE("weight allocator fallback to device-only memory");
+                        d->device_only_memory_type_index = device_only_memory_type_index;
+                        block_memory_type_index = device_only_memory_type_index;
+                    }
                 }
             }
             if (!block->memory)
@@ -2162,7 +2166,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
             vkBindBufferMemory(vkdev->vkdevice(), block->buffer, block->memory, 0);
 
             block->mapped_ptr = 0;
-            if (vkdev->is_mappable(block_memory_type_index))
+            if (mappable && vkdev->is_mappable(block_memory_type_index))
             {
                 vkMapMemory(vkdev->vkdevice(), block->memory, 0, new_block_size, 0, &block->mapped_ptr);
             }
@@ -2314,10 +2318,13 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
             uint32_t device_only_memory_type_index = find_device_only_memory_index(vkdev, memoryRequirements.memoryTypeBits, buffer_memory_type_index);
             if (device_only_memory_type_index != (uint32_t)-1)
             {
-                NCNN_LOGE("weight allocator fallback to device-only memory");
-                d->device_only_memory_type_index = device_only_memory_type_index;
-                block_memory_type_index = device_only_memory_type_index;
-                block->memory = allocate_memory(memoryRequirements.size, block_memory_type_index);
+                block->memory = allocate_memory(memoryRequirements.size, device_only_memory_type_index);
+                if (block->memory)
+                {
+                    NCNN_LOGE("weight allocator fallback to device-only memory");
+                    d->device_only_memory_type_index = device_only_memory_type_index;
+                    block_memory_type_index = device_only_memory_type_index;
+                }
             }
         }
     }
@@ -2342,7 +2349,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
     //     NCNN_LOGE("VkWeightAllocator M %p", block->buffer);
 
     block->mapped_ptr = 0;
-    if (vkdev->is_mappable(block_memory_type_index))
+    if (mappable && vkdev->is_mappable(block_memory_type_index))
     {
         vkMapMemory(vkdev->vkdevice(), block->memory, 0, new_block_size, 0, &block->mapped_ptr);
     }
