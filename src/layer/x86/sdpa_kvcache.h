@@ -101,7 +101,11 @@ static int sdpa_kvcache(const Mat& query, const Mat& past_key, const Mat& past_v
     {
         const int num_panel_tasks = std::min(num_panels, std::max(1, (opt.num_threads + num_kv_heads - 1) / num_kv_heads));
         const int num_tasks = num_kv_heads * num_panel_tasks;
+#if NCNN_SIMPLEOMP
+        const int nT = cur_key.h >= panel_width ? std::min(std::max(opt.num_threads, 1), num_tasks) : 1;
+#else
         const int nT = cur_key.h >= panel_width ? opt.num_threads : 1;
+#endif
 
         #pragma omp parallel for num_threads(nT)
         for (int task_id = 0; task_id < num_tasks; task_id++)
@@ -185,7 +189,11 @@ static int sdpa_kvcache_bf16s(const Mat& query, const Mat& past_key, const Mat& 
     {
         const int num_panel_tasks = std::min(num_panels, std::max(1, (opt.num_threads + num_kv_heads - 1) / num_kv_heads));
         const int num_tasks = num_kv_heads * num_panel_tasks;
+#if NCNN_SIMPLEOMP
+        const int nT = cur_key.h >= panel_width ? std::min(std::max(opt.num_threads, 1), num_tasks) : 1;
+#else
         const int nT = cur_key.h >= panel_width ? opt.num_threads : 1;
+#endif
 
         #pragma omp parallel for num_threads(nT)
         for (int task_id = 0; task_id < num_tasks; task_id++)
