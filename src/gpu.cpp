@@ -3999,29 +3999,40 @@ int VulkanDevicePrivate::create_dummy_buffer_image()
 {
     dummy_allocator = new VkDummyAllocator(vkdev);
 
-    const bool use_image = vkdev->info.support_image_storage();
-#if __APPLE__
-    const bool use_readonly_image = use_image && vkdev->info.type() == 0;
-#else
-    const bool use_readonly_image = use_image;
-#endif
-
     dummy_buffer.create(1, 4u, dummy_allocator);
-    if (use_image)
-        dummy_image.create(1, 4u, dummy_allocator);
-    if (use_readonly_image)
-        dummy_image_readonly.create(1, 4u, dummy_allocator);
-
-    if (dummy_buffer.empty() || (use_image && dummy_image.empty()) || (use_readonly_image && dummy_image_readonly.empty()))
+    if (dummy_buffer.empty())
         return -1;
+
+    if (vkdev->info.support_image_storage())
+    {
+        dummy_image.create(1, 4u, dummy_allocator);
+#if __APPLE__
+        if (vkdev->info.type() == 0)
+            dummy_image_readonly.create(1, 4u, dummy_allocator);
+#else
+        dummy_image_readonly.create(1, 4u, dummy_allocator);
+#endif
+#if __APPLE__
+        if (dummy_image.empty() || (vkdev->info.type() == 0 && dummy_image_readonly.empty()))
+#else
+        if (dummy_image.empty() || dummy_image_readonly.empty())
+#endif
+            return -1;
+    }
 
     VkDummyCompute cmd(vkdev);
 
     cmd.record_dummy(dummy_buffer);
-    if (use_image)
+    if (vkdev->info.support_image_storage())
+    {
         cmd.record_dummy(dummy_image);
-    if (use_readonly_image)
+#if __APPLE__
+        if (vkdev->info.type() == 0)
+            cmd.record_dummy_readonly(dummy_image_readonly);
+#else
         cmd.record_dummy_readonly(dummy_image_readonly);
+#endif
+    }
 
     return cmd.submit_and_wait();
 }
