@@ -3809,16 +3809,8 @@ public:
         vkGetBufferMemoryRequirements(vkdev->vkdevice(), buffer, &requirements);
         uint32_t type_index;
         VkDeviceMemory memory = allocate_dummy_memory(requirements, type_index);
-        if (!memory)
+        if (!memory || vkBindBufferMemory(vkdev->vkdevice(), buffer, memory, 0) != VK_SUCCESS)
         {
-            vkDestroyBuffer(vkdev->vkdevice(), buffer, 0);
-            return 0;
-        }
-
-        VkResult ret = vkBindBufferMemory(vkdev->vkdevice(), buffer, memory, 0);
-        if (ret != VK_SUCCESS)
-        {
-            NCNN_LOGE("vkBindBufferMemory failed %d", ret);
             vkDestroyBuffer(vkdev->vkdevice(), buffer, 0);
             vkFreeMemory(vkdev->vkdevice(), memory, 0);
             return 0;
@@ -3852,22 +3844,9 @@ public:
         vkGetImageMemoryRequirements(vkdev->vkdevice(), image, &requirements);
         uint32_t type_index;
         VkDeviceMemory memory = allocate_dummy_memory(requirements, type_index);
-        if (!memory)
-        {
-            vkDestroyImage(vkdev->vkdevice(), image, 0);
-            return 0;
-        }
-
-        VkResult ret = vkBindImageMemory(vkdev->vkdevice(), image, memory, 0);
-        if (ret != VK_SUCCESS)
-        {
-            NCNN_LOGE("vkBindImageMemory failed %d", ret);
-            vkDestroyImage(vkdev->vkdevice(), image, 0);
-            vkFreeMemory(vkdev->vkdevice(), memory, 0);
-            return 0;
-        }
-
-        VkImageView imageview = create_imageview(image, format);
+        VkImageView imageview = 0;
+        if (memory && vkBindImageMemory(vkdev->vkdevice(), image, memory, 0) == VK_SUCCESS)
+            imageview = create_imageview(image, format);
         if (!imageview)
         {
             vkDestroyImage(vkdev->vkdevice(), image, 0);
@@ -4020,38 +3999,29 @@ int VulkanDevicePrivate::create_dummy_buffer_image()
 {
     dummy_allocator = new VkDummyAllocator(vkdev);
 
-    dummy_buffer.create(1, 4u, dummy_allocator);
-    if (dummy_buffer.empty())
-        return -1;
-
-    if (vkdev->info.support_image_storage())
-    {
-        dummy_image.create(1, 4u, dummy_allocator);
-        if (dummy_image.empty())
-            return -1;
+    const bool use_image = vkdev->info.support_image_storage();
 #if __APPLE__
-        if (vkdev->info.type() == 0)
+    const bool use_readonly_image = use_image && vkdev->info.type() == 0;
+#else
+    const bool use_readonly_image = use_image;
 #endif
-        {
-            dummy_image_readonly.create(1, 4u, dummy_allocator);
-            if (dummy_image_readonly.empty())
-                return -1;
-        }
-    }
+
+    dummy_buffer.create(1, 4u, dummy_allocator);
+    if (use_image)
+        dummy_image.create(1, 4u, dummy_allocator);
+    if (use_readonly_image)
+        dummy_image_readonly.create(1, 4u, dummy_allocator);
+
+    if (dummy_buffer.empty() || (use_image && dummy_image.empty()) || (use_readonly_image && dummy_image_readonly.empty()))
+        return -1;
 
     VkDummyCompute cmd(vkdev);
 
     cmd.record_dummy(dummy_buffer);
-    if (vkdev->info.support_image_storage())
-    {
+    if (use_image)
         cmd.record_dummy(dummy_image);
-#if __APPLE__
-        if (vkdev->info.type() == 0)
-            cmd.record_dummy_readonly(dummy_image_readonly);
-#else
+    if (use_readonly_image)
         cmd.record_dummy_readonly(dummy_image_readonly);
-#endif
-    }
 
     return cmd.submit_and_wait();
 }
