@@ -2106,7 +2106,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
                 else
                 {
                     // discrete gpu, device local
-                    if (vkdev->info.resizable_bar_enabled())
+                    if (vkdev->info.type() != 0 && vkdev->info.resizable_bar_enabled())
                     {
                         buffer_memory_type_index = vkdev->find_memory_index(memoryRequirements2.memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
                     }
@@ -2257,7 +2257,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
             else
             {
                 // discrete gpu, device local
-                if (vkdev->info.resizable_bar_enabled())
+                if (vkdev->info.type() != 0 && vkdev->info.resizable_bar_enabled())
                 {
                     buffer_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
                 }
@@ -2502,7 +2502,7 @@ VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsiz
                 else
                 {
                     // discrete gpu, device local
-                    if (vkdev->info.resizable_bar_enabled())
+                    if (vkdev->info.type() != 0 && vkdev->info.resizable_bar_enabled())
                     {
                         image_memory_type_index = vkdev->find_memory_index(memoryRequirements2.memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
                     }
@@ -2707,7 +2707,7 @@ VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsiz
             else
             {
                 // discrete gpu, device local
-                if (vkdev->info.resizable_bar_enabled())
+                if (vkdev->info.type() != 0 && vkdev->info.resizable_bar_enabled())
                 {
                     image_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
                 }
