@@ -3630,6 +3630,11 @@ void VkTransfer::record_upload(const Mat& src, VkMat& dst, const Option& opt, bo
     if (dst.empty())
         return;
 
+    if (dst.data->storage_type == 4)
+    {
+        // disk weight replayed from a persistent cache file, the bytes are already in place
+        return;
+    }
     if (dst.data->storage_type == 3 && !(dst.data->access_flags & VK_ACCESS_HOST_WRITE_BIT))
     {
         NCNN_LOGE("disk weight is read-only after finalize_weights");

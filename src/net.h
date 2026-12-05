@@ -48,6 +48,8 @@ public:
     // copy the UTF-8 directory before loading weights; null or empty uses the system default
     // retained by clear(); an explicit directory must be writable when disk storage is enabled
     void set_weight_file_directory(const char* path);
+    // persistent cache file for the paged weight tier; replayed read-only when complete
+    void set_weight_cache_path(const char* path);
 #if _WIN32
     void set_weight_file_directory(const wchar_t* path);
 #endif

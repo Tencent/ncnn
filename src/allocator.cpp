@@ -1338,6 +1338,86 @@ static int fit_weight_buffer_size(const VulkanDevice* vkdev, size_t memory_limit
     return -1;
 }
 
+// sidecar access for the weight cache, Windows needs the wide API for utf-8 paths
+#if NCNN_STDIO && defined _WIN32 && !defined NCNN_WINXP
+static wchar_t* weight_cache_wide_path(const std::string& path)
+{
+    const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.c_str(), -1, NULL, 0);
+    if (length <= 0)
+        return 0;
+    wchar_t* wpath = (wchar_t*)malloc(length * sizeof(wchar_t));
+    if (!wpath)
+        return 0;
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.c_str(), -1, wpath, length);
+    return wpath;
+}
+static FILE* weight_cache_fopen(const std::string& path, bool for_write)
+{
+    wchar_t* wpath = weight_cache_wide_path(path);
+    if (!wpath)
+        return 0;
+    FILE* fp = _wfopen(wpath, for_write ? L"wb" : L"rb");
+    free(wpath);
+    return fp;
+}
+static int weight_cache_remove(const std::string& path)
+{
+    wchar_t* wpath = weight_cache_wide_path(path);
+    if (!wpath)
+        return -1;
+    const int ret = _wremove(wpath);
+    free(wpath);
+    return ret;
+}
+static int weight_cache_rename(const std::string& from, const std::string& to)
+{
+    wchar_t* wfrom = weight_cache_wide_path(from);
+    wchar_t* wto = weight_cache_wide_path(to);
+    int ret = -1;
+    if (wfrom && wto)
+        ret = _wrename(wfrom, wto);
+    free(wfrom);
+    free(wto);
+    return ret;
+}
+#else
+static FILE* weight_cache_fopen(const std::string& path, bool for_write)
+{
+    return fopen(path.c_str(), for_write ? "wb" : "rb");
+}
+static int weight_cache_remove(const std::string& path)
+{
+    return remove(path.c_str());
+}
+static int weight_cache_rename(const std::string& from, const std::string& to)
+{
+    return rename(from.c_str(), to.c_str());
+}
+#endif
+
+// the exact sequence of disk tier reservations, so a replayed cache can be validated
+struct WeightCacheMeta
+{
+    uint64_t total_size;
+    uint64_t count;
+    uint64_t plan_hash;
+};
+
+static uint64_t weight_cache_plan_hash(const std::vector<uint64_t>& plan)
+{
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < plan.size(); i++)
+    {
+        uint64_t v = plan[i];
+        for (int b = 0; b < 8; b++)
+        {
+            h ^= (v >> (b * 8)) & 0xff;
+            h *= 1099511628211ULL;
+        }
+    }
+    return h;
+}
+
 class WeightFile
 {
 public:
@@ -1349,6 +1429,12 @@ public:
     {
         return !directory.empty();
     }
+    // persistent weight cache file, replayed read-only when complete
+    void set_cache(const char* path);
+    bool is_sealed() const
+    {
+        return sealed;
+    }
     int open();
     void clear();
     int reserve(size_t size, size_t alignment, void*& data);
@@ -1358,15 +1444,25 @@ private:
     WeightFile(const WeightFile&);
     WeightFile& operator=(const WeightFile&);
 
+    void invalidate_cache();
+    int load_cache_meta(uint64_t& total, std::vector<uint64_t>& plan) const;
+    int write_cache_meta(uint64_t total, const std::vector<uint64_t>& plan) const;
+
     std::string directory;
+    std::string cache_path;
     TemporaryFile file;
     bool open_failed;
+    bool sealed;
+    bool cache_invalid;
     uint64_t file_size;
+    uint64_t cache_total_size;
+    size_t cache_index;
+    std::vector<uint64_t> cache_plan;
     std::vector<TemporaryFile::Mapping> mappings;
 };
 
 WeightFile::WeightFile()
-    : open_failed(false), file_size(0)
+    : open_failed(false), sealed(false), cache_invalid(false), file_size(0), cache_total_size(0), cache_index(0)
 {
 }
 
@@ -1383,6 +1479,89 @@ void WeightFile::set_directory(const char* path)
     open_failed = false;
 }
 
+void WeightFile::set_cache(const char* path)
+{
+    cache_path.clear();
+    if (path)
+        cache_path = path;
+    sealed = false;
+    cache_invalid = false;
+    cache_total_size = 0;
+    cache_index = 0;
+    cache_plan.clear();
+}
+
+int WeightFile::load_cache_meta(uint64_t& total, std::vector<uint64_t>& plan) const
+{
+    FILE* fp = weight_cache_fopen(cache_path + ".meta", false);
+    if (!fp)
+        return -1;
+
+    WeightCacheMeta header;
+    bool ok = fread(&header, sizeof(header), 1, fp) == 1;
+    if (ok && header.count > (1u << 24))
+        ok = false;
+    if (ok)
+    {
+        plan.resize((size_t)header.count);
+        if (header.count)
+            ok = fread(&plan[0], sizeof(uint64_t), (size_t)header.count, fp) == (size_t)header.count;
+    }
+    fclose(fp);
+
+    if (!ok || weight_cache_plan_hash(plan) != header.plan_hash)
+    {
+        plan.clear();
+        return -1;
+    }
+
+    total = header.total_size;
+    return 0;
+}
+
+int WeightFile::write_cache_meta(uint64_t total, const std::vector<uint64_t>& plan) const
+{
+    const std::string meta = cache_path + ".meta";
+    const std::string part = meta + ".part";
+
+    FILE* fp = weight_cache_fopen(part, true);
+    if (!fp)
+        return -1;
+
+    WeightCacheMeta header;
+    header.total_size = total;
+    header.count = (uint64_t)plan.size();
+    header.plan_hash = weight_cache_plan_hash(plan);
+
+    bool ok = fwrite(&header, sizeof(header), 1, fp) == 1;
+    if (ok && header.count)
+        ok = fwrite(&plan[0], sizeof(uint64_t), (size_t)header.count, fp) == (size_t)header.count;
+    if (fclose(fp) != 0)
+        ok = false;
+
+    if (!ok)
+    {
+        weight_cache_remove(part);
+        return -1;
+    }
+
+    // publish atomically so an interrupted build cannot be mistaken for a complete one
+    weight_cache_remove(meta);
+    if (weight_cache_rename(part, meta) != 0)
+    {
+        weight_cache_remove(part);
+        return -1;
+    }
+    return 0;
+}
+
+void WeightFile::invalidate_cache()
+{
+    // the recorded layout no longer matches the requested one, rebuild on the next load
+    cache_invalid = true;
+    weight_cache_remove(cache_path + ".meta");
+}
+
 int WeightFile::open()
 {
     if (file.is_open())
@@ -1391,6 +1570,38 @@ int WeightFile::open()
     // do not retry and log again for every weight
     if (open_failed)
         return -1;
+
+    if (!cache_path.empty())
+    {
+        // a complete cache records its exact size and reservation layout in a sidecar
+        uint64_t total = 0;
+        std::vector<uint64_t> plan;
+        if (load_cache_meta(total, plan) == 0 && file.open_readonly(cache_path.c_str()) == 0)
+        {
+            if (file.size() == total)
+            {
+                sealed = true;
+                // reservation cursor restarts at the beginning of the cached layout
+                file_size = 0;
+                cache_total_size = total;
+                cache_index = 0;
+                cache_plan.swap(plan);
+                NCNN_LOGE("weight cache hit %s", cache_path.c_str());
+                return 0;
+            }
+            file.close();
+        }
+
+        // missing or incomplete cache, build it again
+        if (file.open_persistent(cache_path.c_str()) != 0)
+        {
+            NCNN_LOGE("create weight cache %s failed", cache_path.c_str());
+            open_failed = true;
+            return -1;
+        }
+        file_size = 0;
+        return 0;
+    }
 
     int ret = file.open(directory.c_str());
     if (ret != 0)
@@ -1408,7 +1619,12 @@ void WeightFile::clear()
     mappings.clear();
     file.close();
     open_failed = false;
+    sealed = false;
+    cache_invalid = false;
     file_size = 0;
+    cache_total_size = 0;
+    cache_index = 0;
+    cache_plan.clear();
 }
 
 int WeightFile::reserve(size_t size, size_t alignment, void*& data)
@@ -1418,6 +1634,42 @@ int WeightFile::reserve(size_t size, size_t alignment, void*& data)
     const uint64_t padding = (alignment - file_size % alignment) % alignment;
     const uint64_t offset = file_size + padding;
     const uint64_t end = offset + size;
+    if (sealed)
+    {
+        if (cache_invalid)
+            return -1;
+
+        // the cached layout only applies if this allocation matches the recorded one
+        if (cache_index >= cache_plan.size() || cache_plan[cache_index] != (uint64_t)size)
+        {
+            NCNN_LOGE("weight cache layout mismatch for %s", cache_path.c_str());
+            invalidate_cache();
+            return -1;
+        }
+        if (end > file.size())
+        {
+            NCNN_LOGE("weight cache is shorter than the recorded layout");
+            invalidate_cache();
+            return -1;
+        }
+
+        // replay the offsets of the original build without touching the file
+        TemporaryFile::Mapping m;
+        int ret = file.map_readonly(offset, size, m);
+        if (ret != 0)
+        {
+            invalidate_cache();
+            return ret;
+        }
+        mappings.push_back(m);
+        file_size = end;
+        cache_index++;
+        data = m.data;
+        return 0;
+    }
+
+    if (!cache_path.empty())
+        cache_plan.push_back((uint64_t)size);
     int ret = file.reserve(end);
     if (ret != 0)
         return ret;
@@ -1434,6 +1686,19 @@ int WeightFile::reserve(size_t size, size_t alignment, void*& data)
 
 int WeightFile::finalize()
 {
+    if (sealed)
+    {
+        // the whole recorded layout must have been consumed by the replay
+        if (cache_index != cache_plan.size() || file_size != cache_total_size)
+        {
+            NCNN_LOGE("weight cache replay ended at %llu of %llu bytes", (unsigned long long)file_size,
+                (unsigned long long)cache_total_size);
+            invalidate_cache();
+            return -1;
+        }
+        return 0;
+    }
+
     for (size_t i = 0; i < mappings.size(); i++)
     {
         int ret = TemporaryFile::flush_readonly(mappings[i]);
@@ -1453,6 +1718,13 @@ int WeightFile::finalize()
     for (size_t i = 0; i < mappings.size(); i++)
         madvise(mappings[i].base, mappings[i].mapped_size, MADV_DONTNEED);
 #endif
+
+    if (!cache_path.empty())
+    {
+        // publish the cache only after every mapping has been flushed
+        if (write_cache_meta(file_size, cache_plan) != 0)
+            NCNN_LOGE("cannot publish weight cache %s", cache_path.c_str());
+    }
 
     return 0;
 }
@@ -1679,6 +1951,25 @@ static void* fastMalloc_with_alignment(size_t size, size_t alignment)
 void VkWeightAllocator::set_weight_file_directory(const char* path)
 {
     d->file.set_directory(path);
+}
+
+void VkWeightAllocator::set_weight_cache_path(const char* path)
+{
+    if (!path || !path[0])
+    {
+        d->file.set_cache(0);
+        return;
+    }
+
+    // the cached layout depends on the buffer alignment reported by the driver
+    std::string p(path);
+    const std::string suffix = "-a" + std::to_string((unsigned long long)d->buffer_offset_alignment);
+    const size_t dot = p.rfind(".bin");
+    if (dot != std::string::npos && dot + 4 == p.size())
+        p.insert(dot, suffix);
+    else
+        p += suffix;
+    d->file.set_cache(p.c_str());
 }
 
 void VkWeightAllocator::set_weights_in_disk(bool enable)
@@ -1975,7 +2266,9 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
             NCNN_LOGE("reserve weight file failed");
             return 0;
         }
-        memset((unsigned char*)mapped_ptr + size, 0, aligned_size - size);
+        // a replayed cache is mapped read-only and already carries the alignment padding
+        if (!d->file.is_sealed())
+            memset((unsigned char*)mapped_ptr + size, 0, aligned_size - size);
 
         VkWeightBufferMemory* ptr = new VkWeightBufferMemory;
         ptr->buffer = 0;
@@ -1986,7 +2279,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
         ptr->memory_type_index = (uint32_t)-1;
         ptr->access_flags = VK_ACCESS_HOST_WRITE_BIT;
         ptr->stage_flags = VK_PIPELINE_STAGE_HOST_BIT;
-        ptr->storage_type = 3;
+        ptr->storage_type = d->file.is_sealed() ? 4 : 3;
         ptr->file_index = d->file_weights.size();
         d->file_weights.push_back(ptr);
         return ptr;
@@ -2337,7 +2630,7 @@ void VkWeightAllocator::fastFree(VkBufferMemory* ptr)
 int VkWeightAllocator::flush(VkBufferMemory* ptr)
 {
     // cpu memory needs no flush, file mappings are flushed by finalize_weights()
-    if (ptr->storage_type == 2 || ptr->storage_type == 3)
+    if (ptr->storage_type == 2 || ptr->storage_type == 3 || ptr->storage_type == 4)
         return 0;
 
     if (vkdev->is_coherent(ptr->memory_type_index))
@@ -2363,7 +2656,7 @@ int VkWeightAllocator::flush(VkBufferMemory* ptr)
 int VkWeightAllocator::invalidate(VkBufferMemory* ptr)
 {
     // cpu memory and file mappings need no invalidate
-    if (ptr->storage_type == 2 || ptr->storage_type == 3)
+    if (ptr->storage_type == 2 || ptr->storage_type == 3 || ptr->storage_type == 4)
         return 0;
 
     if (vkdev->is_coherent(ptr->memory_type_index))
