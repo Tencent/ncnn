@@ -65,6 +65,23 @@ static int test_celu_3()
            || test_celu(RandomMat(127), 0.75f);
 }
 
+static int test_celu_bf16()
+{
+    ncnn::Option opt;
+    opt.use_bf16_storage = true;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_fp16_packed = false;
+
+    ncnn::ParamDict pd;
+    pd.set(0, 0.1f);
+    std::vector<ncnn::Mat> weights(0);
+
+    return 0
+           || test_layer_opt("CELU", pd, weights, opt, RandomMat(7, 6, 18), 1, 0.01f)
+           || test_layer_opt("CELU", pd, weights, opt, RandomMat(127), 1, 0.01f);
+}
+
 int main()
 {
     SRAND(7767517);
@@ -73,5 +90,6 @@ int main()
            || test_celu_0()
            || test_celu_1()
            || test_celu_2()
-           || test_celu_3();
+           || test_celu_3()
+           || test_celu_bf16();
 }
