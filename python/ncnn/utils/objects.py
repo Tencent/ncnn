@@ -25,7 +25,9 @@ class Rect(object):
         y1 = np.maximum(self.y, b.y)
         x2 = np.minimum(self.x + self.w, b.x + b.w)
         y2 = np.minimum(self.y + self.h, b.y + b.h)
-        return np.abs(x1 - x2) * np.abs(y1 - y2)
+        w = np.maximum(x2, x1) - x1
+        h = np.maximum(y2, y1) - y1
+        return w * h
 
 
 class Detect_Object(object):
