@@ -887,6 +887,16 @@ static int test_convolution_scalar_activation_boundaries()
     return 0;
 }
 
+static int test_convolution_dilation_small_output()
+{
+    // the output is smaller than the dilation, some dilation phases have no output pixel
+    return 0
+           || test_convolution(1, 1, 4, 4, 1, 2, 1, 0, 1)
+           || test_convolution(1, 1, 8, 4, 3, 2, 1, 2, 1)
+           || test_convolution(2, 3, 4, 8, 3, 3, 1, 3, 0)
+           || test_convolution(5, 3, 4, 4, 3, 2, 1, 1, 1);
+}
+
 int main()
 {
     SRAND(7767517);
@@ -906,6 +916,7 @@ int main()
            || test_convolution_scalar_winograd_activations()
            || test_convolution_bf16_sgemm_activation_boundaries()
            || test_convolution_im2col_odd_k()
+           || test_convolution_dilation_small_output()
            || test_convolution_vector_packing_boundaries()
            || test_convolution_fp16_generic_packing()
            || test_convolution_activation_params_text()
