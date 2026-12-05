@@ -1078,6 +1078,43 @@ static int test_external_input()
     return 0;
 }
 
+static int test_external_input_lightmode()
+{
+    if (!layer_available(ncnn::LayerType::ReLU))
+        return 0;
+
+    const char param[] = "7767517\n"
+                         "2 2\n"
+                         "Input input 0 1 in\n"
+                         "ReLU relu 1 1 in out\n";
+
+    ncnn::Net net;
+    BoundedNetReader dr(0, 0);
+    if (net.load_param_mem(param) != 0 || net.load_model(dr) != 0)
+        return -1;
+
+    const float input_expected[] = {-1.f, 2.f, -3.f, 4.f};
+    float input_data[4] = {-1.f, 2.f, -3.f, 4.f};
+    ncnn::Mat input(4, input_data);
+
+    ncnn::Extractor ex = net.create_extractor();
+    ex.set_light_mode(true);
+
+    ncnn::Mat output;
+    if (ex.input("in", input) != 0 || ex.extract("out", output) != 0)
+        return -1;
+
+    const float expected[] = {0.f, 2.f, 0.f, 4.f};
+    const float* output_data = (const float*)output.data;
+    for (int i = 0; i < 4; i++)
+    {
+        if (output_data[i] != expected[i] || input_data[i] != input_expected[i])
+            return -1;
+    }
+
+    return 0;
+}
+
 static int test_extract_input_with_custom_blob_allocator()
 {
     ncnn::PoolAllocator blob_allocator;
@@ -1778,6 +1815,7 @@ int main()
            || test_recreate_layer()
            || test_recreate_layer_null_creator()
            || test_external_input()
+           || test_external_input_lightmode()
            || test_extract_input_with_custom_blob_allocator()
            || test_binary_layer_types()
            || test_magic_mismatch()
