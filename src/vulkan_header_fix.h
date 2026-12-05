@@ -1098,6 +1098,28 @@ typedef struct VkPhysicalDeviceCoherentMemoryFeaturesAMD
 } VkPhysicalDeviceCoherentMemoryFeaturesAMD;
 #endif // VK_AMD_device_coherent_memory
 
+#if !defined(VK_VERSION_1_1) && !defined(VK_KHR_device_group)
+#define VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO     (VkStructureType)1000060000
+#define VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO_KHR VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO
+typedef enum VkMemoryAllocateFlagBits
+{
+    VK_MEMORY_ALLOCATE_DEVICE_MASK_BIT = 0x00000001,
+    VK_MEMORY_ALLOCATE_DEVICE_MASK_BIT_KHR = VK_MEMORY_ALLOCATE_DEVICE_MASK_BIT,
+    VK_MEMORY_ALLOCATE_FLAG_BITS_MAX_ENUM = 0x7FFFFFFF
+} VkMemoryAllocateFlagBits;
+typedef VkFlags VkMemoryAllocateFlags;
+typedef VkMemoryAllocateFlagBits VkMemoryAllocateFlagBitsKHR;
+typedef VkMemoryAllocateFlags VkMemoryAllocateFlagsKHR;
+typedef struct VkMemoryAllocateFlagsInfo
+{
+    VkStructureType sType;
+    const void* pNext;
+    VkMemoryAllocateFlags flags;
+    uint32_t deviceMask;
+} VkMemoryAllocateFlagsInfo;
+typedef VkMemoryAllocateFlagsInfo VkMemoryAllocateFlagsInfoKHR;
+#endif // !VK_VERSION_1_1 && !VK_KHR_device_group
+
 #ifndef VK_KHR_buffer_device_address
 #define VK_KHR_buffer_device_address                                         1
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES     (VkStructureType)1000257000
@@ -1807,5 +1829,376 @@ typedef struct VkPhysicalDeviceExternalMemoryHostPropertiesEXT
 } VkPhysicalDeviceExternalMemoryHostPropertiesEXT;
 typedef VkResult(VKAPI_PTR* PFN_vkGetMemoryHostPointerPropertiesEXT)(VkDevice device, VkExternalMemoryHandleTypeFlagBits handleType, const void* pHostPointer, VkMemoryHostPointerPropertiesEXT* pMemoryHostPointerProperties);
 #endif // VK_EXT_external_memory_host
+
+#ifndef VK_KHR_synchronization2
+#define VK_KHR_synchronization2                                          1
+#define VK_STRUCTURE_TYPE_MEMORY_BARRIER_2                               (VkStructureType)1000314000
+#define VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2                        (VkStructureType)1000314001
+#define VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2                         (VkStructureType)1000314002
+#define VK_STRUCTURE_TYPE_DEPENDENCY_INFO                                (VkStructureType)1000314003
+#define VK_STRUCTURE_TYPE_SUBMIT_INFO_2                                  (VkStructureType)1000314004
+#define VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO                          (VkStructureType)1000314005
+#define VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO                     (VkStructureType)1000314006
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES     (VkStructureType)1000314007
+#define VK_STRUCTURE_TYPE_MEMORY_BARRIER_2_KHR                           VK_STRUCTURE_TYPE_MEMORY_BARRIER_2
+#define VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2_KHR                    VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2
+#define VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2_KHR                     VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2
+#define VK_STRUCTURE_TYPE_DEPENDENCY_INFO_KHR                            VK_STRUCTURE_TYPE_DEPENDENCY_INFO
+#define VK_STRUCTURE_TYPE_SUBMIT_INFO_2_KHR                              VK_STRUCTURE_TYPE_SUBMIT_INFO_2
+#define VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO_KHR                      VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO
+#define VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO_KHR                 VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES
+typedef VkFlags64 VkPipelineStageFlags2;
+typedef VkFlags64 VkPipelineStageFlagBits2;
+typedef VkPipelineStageFlags2 VkPipelineStageFlags2KHR;
+typedef VkPipelineStageFlagBits2 VkPipelineStageFlagBits2KHR;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_NONE = 0ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_NONE_KHR = 0ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT = 0x00000001ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT_KHR = 0x00000001ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT = 0x00000800ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR = 0x00000800ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT = 0x00001000ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT_KHR = 0x00001000ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_TRANSFER_BIT = 0x00001000ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_TRANSFER_BIT_KHR = 0x00001000ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT = 0x00002000ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT_KHR = 0x00002000ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_HOST_BIT = 0x00004000ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_HOST_BIT_KHR = 0x00004000ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT = 0x00010000ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT_KHR = 0x00010000ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_COPY_BIT = 0x100000000ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_COPY_BIT_KHR = 0x100000000ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_RESOLVE_BIT = 0x200000000ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_RESOLVE_BIT_KHR = 0x200000000ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_BLIT_BIT = 0x400000000ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_BLIT_BIT_KHR = 0x400000000ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_CLEAR_BIT = 0x800000000ULL;
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_CLEAR_BIT_KHR = 0x800000000ULL;
+typedef VkFlags64 VkAccessFlags2;
+typedef VkFlags64 VkAccessFlagBits2;
+typedef VkAccessFlags2 VkAccessFlags2KHR;
+typedef VkAccessFlagBits2 VkAccessFlagBits2KHR;
+static const VkAccessFlagBits2 VK_ACCESS_2_NONE = 0ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_NONE_KHR = 0ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT = 0x00000001ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT_KHR = 0x00000001ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_SHADER_READ_BIT = 0x00000020ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_SHADER_READ_BIT_KHR = 0x00000020ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_SHADER_WRITE_BIT = 0x00000040ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_SHADER_WRITE_BIT_KHR = 0x00000040ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_TRANSFER_READ_BIT = 0x00000800ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_TRANSFER_READ_BIT_KHR = 0x00000800ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_TRANSFER_WRITE_BIT = 0x00001000ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR = 0x00001000ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_HOST_READ_BIT = 0x00002000ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_HOST_READ_BIT_KHR = 0x00002000ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_HOST_WRITE_BIT = 0x00004000ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_HOST_WRITE_BIT_KHR = 0x00004000ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_MEMORY_READ_BIT = 0x00008000ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_MEMORY_READ_BIT_KHR = 0x00008000ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_MEMORY_WRITE_BIT = 0x00010000ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_MEMORY_WRITE_BIT_KHR = 0x00010000ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_SHADER_SAMPLED_READ_BIT = 0x100000000ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_SHADER_SAMPLED_READ_BIT_KHR = 0x100000000ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_SHADER_STORAGE_READ_BIT = 0x200000000ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_SHADER_STORAGE_READ_BIT_KHR = 0x200000000ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT = 0x400000000ULL;
+static const VkAccessFlagBits2 VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT_KHR = 0x400000000ULL;
+typedef enum VkSubmitFlagBits
+{
+    VK_SUBMIT_PROTECTED_BIT = 0x00000001,
+    VK_SUBMIT_PROTECTED_BIT_KHR = VK_SUBMIT_PROTECTED_BIT,
+    VK_SUBMIT_FLAG_BITS_MAX_ENUM = 0x7FFFFFFF
+} VkSubmitFlagBits;
+typedef VkFlags VkSubmitFlags;
+typedef VkSubmitFlagBits VkSubmitFlagBitsKHR;
+typedef VkSubmitFlags VkSubmitFlagsKHR;
+typedef struct VkMemoryBarrier2
+{
+    VkStructureType sType;
+    const void* pNext;
+    VkPipelineStageFlags2 srcStageMask;
+    VkAccessFlags2 srcAccessMask;
+    VkPipelineStageFlags2 dstStageMask;
+    VkAccessFlags2 dstAccessMask;
+} VkMemoryBarrier2;
+typedef struct VkBufferMemoryBarrier2
+{
+    VkStructureType sType;
+    const void* pNext;
+    VkPipelineStageFlags2 srcStageMask;
+    VkAccessFlags2 srcAccessMask;
+    VkPipelineStageFlags2 dstStageMask;
+    VkAccessFlags2 dstAccessMask;
+    uint32_t srcQueueFamilyIndex;
+    uint32_t dstQueueFamilyIndex;
+    VkBuffer buffer;
+    VkDeviceSize offset;
+    VkDeviceSize size;
+} VkBufferMemoryBarrier2;
+typedef struct VkImageMemoryBarrier2
+{
+    VkStructureType sType;
+    const void* pNext;
+    VkPipelineStageFlags2 srcStageMask;
+    VkAccessFlags2 srcAccessMask;
+    VkPipelineStageFlags2 dstStageMask;
+    VkAccessFlags2 dstAccessMask;
+    VkImageLayout oldLayout;
+    VkImageLayout newLayout;
+    uint32_t srcQueueFamilyIndex;
+    uint32_t dstQueueFamilyIndex;
+    VkImage image;
+    VkImageSubresourceRange subresourceRange;
+} VkImageMemoryBarrier2;
+typedef struct VkDependencyInfo
+{
+    VkStructureType sType;
+    const void* pNext;
+    VkDependencyFlags dependencyFlags;
+    uint32_t memoryBarrierCount;
+    const VkMemoryBarrier2* pMemoryBarriers;
+    uint32_t bufferMemoryBarrierCount;
+    const VkBufferMemoryBarrier2* pBufferMemoryBarriers;
+    uint32_t imageMemoryBarrierCount;
+    const VkImageMemoryBarrier2* pImageMemoryBarriers;
+} VkDependencyInfo;
+typedef struct VkSemaphoreSubmitInfo
+{
+    VkStructureType sType;
+    const void* pNext;
+    VkSemaphore semaphore;
+    uint64_t value;
+    VkPipelineStageFlags2 stageMask;
+    uint32_t deviceIndex;
+} VkSemaphoreSubmitInfo;
+typedef struct VkCommandBufferSubmitInfo
+{
+    VkStructureType sType;
+    const void* pNext;
+    VkCommandBuffer commandBuffer;
+    uint32_t deviceMask;
+} VkCommandBufferSubmitInfo;
+typedef struct VkSubmitInfo2
+{
+    VkStructureType sType;
+    const void* pNext;
+    VkSubmitFlags flags;
+    uint32_t waitSemaphoreInfoCount;
+    const VkSemaphoreSubmitInfo* pWaitSemaphoreInfos;
+    uint32_t commandBufferInfoCount;
+    const VkCommandBufferSubmitInfo* pCommandBufferInfos;
+    uint32_t signalSemaphoreInfoCount;
+    const VkSemaphoreSubmitInfo* pSignalSemaphoreInfos;
+} VkSubmitInfo2;
+typedef struct VkPhysicalDeviceSynchronization2Features
+{
+    VkStructureType sType;
+    void* pNext;
+    VkBool32 synchronization2;
+} VkPhysicalDeviceSynchronization2Features;
+typedef VkMemoryBarrier2 VkMemoryBarrier2KHR;
+typedef VkBufferMemoryBarrier2 VkBufferMemoryBarrier2KHR;
+typedef VkImageMemoryBarrier2 VkImageMemoryBarrier2KHR;
+typedef VkDependencyInfo VkDependencyInfoKHR;
+typedef VkSubmitInfo2 VkSubmitInfo2KHR;
+typedef VkSemaphoreSubmitInfo VkSemaphoreSubmitInfoKHR;
+typedef VkCommandBufferSubmitInfo VkCommandBufferSubmitInfoKHR;
+typedef VkPhysicalDeviceSynchronization2Features VkPhysicalDeviceSynchronization2FeaturesKHR;
+typedef void(VKAPI_PTR* PFN_vkCmdPipelineBarrier2)(VkCommandBuffer commandBuffer, const VkDependencyInfo* pDependencyInfo);
+typedef VkResult(VKAPI_PTR* PFN_vkQueueSubmit2)(VkQueue queue, uint32_t submitCount, const VkSubmitInfo2* pSubmits, VkFence fence);
+typedef void(VKAPI_PTR* PFN_vkCmdWriteTimestamp2)(VkCommandBuffer commandBuffer, VkPipelineStageFlags2 stage, VkQueryPool queryPool, uint32_t query);
+typedef PFN_vkCmdPipelineBarrier2 PFN_vkCmdPipelineBarrier2KHR;
+typedef PFN_vkQueueSubmit2 PFN_vkQueueSubmit2KHR;
+typedef PFN_vkCmdWriteTimestamp2 PFN_vkCmdWriteTimestamp2KHR;
+#endif // VK_KHR_synchronization2
+
+#if !defined(VK_KHR_copy_memory_indirect) && !defined(VK_KHR_device_address_commands)
+typedef struct VkStridedDeviceAddressRangeKHR
+{
+    VkDeviceAddress address;
+    VkDeviceSize size;
+    VkDeviceSize stride;
+} VkStridedDeviceAddressRangeKHR;
+#endif // !VK_KHR_copy_memory_indirect && !VK_KHR_device_address_commands
+
+#ifndef VK_KHR_copy_memory_indirect
+#define VK_KHR_copy_memory_indirect                                           1
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COPY_MEMORY_INDIRECT_FEATURES_KHR   (VkStructureType)1000549000
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COPY_MEMORY_INDIRECT_PROPERTIES_KHR (VkStructureType)1000426001
+#define VK_STRUCTURE_TYPE_COPY_MEMORY_INDIRECT_INFO_KHR                       (VkStructureType)1000549002
+#define VK_STRUCTURE_TYPE_COPY_MEMORY_TO_IMAGE_INDIRECT_INFO_KHR              (VkStructureType)1000549003
+static const VkPipelineStageFlagBits2 VK_PIPELINE_STAGE_2_COPY_INDIRECT_BIT_KHR = 0x400000000000ULL;
+static const VkFormatFeatureFlagBits2 VK_FORMAT_FEATURE_2_COPY_IMAGE_INDIRECT_DST_BIT_KHR = 0x800000000000000ULL;
+typedef enum VkAddressCopyFlagBitsKHR
+{
+    VK_ADDRESS_COPY_DEVICE_LOCAL_BIT_KHR = 0x00000001,
+    VK_ADDRESS_COPY_SPARSE_BIT_KHR = 0x00000002,
+    VK_ADDRESS_COPY_PROTECTED_BIT_KHR = 0x00000004,
+    VK_ADDRESS_COPY_FLAG_BITS_MAX_ENUM_KHR = 0x7FFFFFFF
+} VkAddressCopyFlagBitsKHR;
+typedef VkFlags VkAddressCopyFlagsKHR;
+typedef struct VkCopyMemoryIndirectCommandKHR
+{
+    VkDeviceAddress srcAddress;
+    VkDeviceAddress dstAddress;
+    VkDeviceSize size;
+} VkCopyMemoryIndirectCommandKHR;
+typedef struct VkCopyMemoryIndirectInfoKHR
+{
+    VkStructureType sType;
+    const void* pNext;
+    VkAddressCopyFlagsKHR srcCopyFlags;
+    VkAddressCopyFlagsKHR dstCopyFlags;
+    uint32_t copyCount;
+    VkStridedDeviceAddressRangeKHR copyAddressRange;
+} VkCopyMemoryIndirectInfoKHR;
+typedef struct VkCopyMemoryToImageIndirectCommandKHR
+{
+    VkDeviceAddress srcAddress;
+    uint32_t bufferRowLength;
+    uint32_t bufferImageHeight;
+    VkImageSubresourceLayers imageSubresource;
+    VkOffset3D imageOffset;
+    VkExtent3D imageExtent;
+} VkCopyMemoryToImageIndirectCommandKHR;
+typedef struct VkCopyMemoryToImageIndirectInfoKHR
+{
+    VkStructureType sType;
+    const void* pNext;
+    VkAddressCopyFlagsKHR srcCopyFlags;
+    uint32_t copyCount;
+    VkStridedDeviceAddressRangeKHR copyAddressRange;
+    VkImage dstImage;
+    VkImageLayout dstImageLayout;
+    const VkImageSubresourceLayers* pImageSubresources;
+} VkCopyMemoryToImageIndirectInfoKHR;
+typedef struct VkPhysicalDeviceCopyMemoryIndirectFeaturesKHR
+{
+    VkStructureType sType;
+    void* pNext;
+    VkBool32 indirectMemoryCopy;
+    VkBool32 indirectMemoryToImageCopy;
+} VkPhysicalDeviceCopyMemoryIndirectFeaturesKHR;
+typedef struct VkPhysicalDeviceCopyMemoryIndirectPropertiesKHR
+{
+    VkStructureType sType;
+    void* pNext;
+    VkQueueFlags supportedQueues;
+} VkPhysicalDeviceCopyMemoryIndirectPropertiesKHR;
+typedef void(VKAPI_PTR* PFN_vkCmdCopyMemoryIndirectKHR)(VkCommandBuffer commandBuffer, const VkCopyMemoryIndirectInfoKHR* pCopyMemoryIndirectInfo);
+typedef void(VKAPI_PTR* PFN_vkCmdCopyMemoryToImageIndirectKHR)(VkCommandBuffer commandBuffer, const VkCopyMemoryToImageIndirectInfoKHR* pCopyMemoryToImageIndirectInfo);
+#endif // VK_KHR_copy_memory_indirect
+
+#ifndef VK_NV_copy_memory_indirect
+#define VK_NV_copy_memory_indirect                                           1
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COPY_MEMORY_INDIRECT_FEATURES_NV   (VkStructureType)1000426000
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COPY_MEMORY_INDIRECT_PROPERTIES_NV (VkStructureType)1000426001
+typedef struct VkCopyMemoryIndirectCommandNV
+{
+    VkDeviceAddress srcAddress;
+    VkDeviceAddress dstAddress;
+    VkDeviceSize size;
+} VkCopyMemoryIndirectCommandNV;
+typedef struct VkCopyMemoryToImageIndirectCommandNV
+{
+    VkDeviceAddress srcAddress;
+    uint32_t bufferRowLength;
+    uint32_t bufferImageHeight;
+    VkImageSubresourceLayers imageSubresource;
+    VkOffset3D imageOffset;
+    VkExtent3D imageExtent;
+} VkCopyMemoryToImageIndirectCommandNV;
+typedef struct VkPhysicalDeviceCopyMemoryIndirectFeaturesNV
+{
+    VkStructureType sType;
+    void* pNext;
+    VkBool32 indirectCopy;
+} VkPhysicalDeviceCopyMemoryIndirectFeaturesNV;
+typedef struct VkPhysicalDeviceCopyMemoryIndirectPropertiesNV
+{
+    VkStructureType sType;
+    void* pNext;
+    VkQueueFlags supportedQueues;
+} VkPhysicalDeviceCopyMemoryIndirectPropertiesNV;
+typedef void(VKAPI_PTR* PFN_vkCmdCopyMemoryIndirectNV)(VkCommandBuffer commandBuffer, VkDeviceAddress copyBufferAddress, uint32_t copyCount, uint32_t stride);
+typedef void(VKAPI_PTR* PFN_vkCmdCopyMemoryToImageIndirectNV)(VkCommandBuffer commandBuffer, VkDeviceAddress copyBufferAddress, uint32_t copyCount, uint32_t stride, VkImage dstImage, VkImageLayout dstImageLayout, const VkImageSubresourceLayers* pImageSubresources);
+#endif // VK_NV_copy_memory_indirect
+
+#ifndef VK_KHR_shader_fma
+#define VK_KHR_shader_fma                                         1
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FMA_FEATURES_KHR (VkStructureType)1000579000
+typedef struct VkPhysicalDeviceShaderFmaFeaturesKHR
+{
+    VkStructureType sType;
+    void* pNext;
+    VkBool32 shaderFmaFloat16;
+    VkBool32 shaderFmaFloat32;
+    VkBool32 shaderFmaFloat64;
+} VkPhysicalDeviceShaderFmaFeaturesKHR;
+#endif // VK_KHR_shader_fma
+
+#ifndef VK_KHR_shader_expect_assume
+#define VK_KHR_shader_expect_assume                                         1
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_EXPECT_ASSUME_FEATURES     (VkStructureType)1000544000
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_EXPECT_ASSUME_FEATURES_KHR VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_EXPECT_ASSUME_FEATURES
+typedef struct VkPhysicalDeviceShaderExpectAssumeFeatures
+{
+    VkStructureType sType;
+    void* pNext;
+    VkBool32 shaderExpectAssume;
+} VkPhysicalDeviceShaderExpectAssumeFeatures;
+typedef VkPhysicalDeviceShaderExpectAssumeFeatures VkPhysicalDeviceShaderExpectAssumeFeaturesKHR;
+#endif // VK_KHR_shader_expect_assume
+
+#ifndef VK_EXT_shader_subgroup_partitioned
+#define VK_EXT_shader_subgroup_partitioned                                         1
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_PARTITIONED_FEATURES_EXT (VkStructureType)1000662000
+#define VK_SUBGROUP_FEATURE_PARTITIONED_BIT_EXT                                    (VkSubgroupFeatureFlagBits)0x00000100
+typedef struct VkPhysicalDeviceShaderSubgroupPartitionedFeaturesEXT
+{
+    VkStructureType sType;
+    void* pNext;
+    VkBool32 shaderSubgroupPartitioned;
+} VkPhysicalDeviceShaderSubgroupPartitionedFeaturesEXT;
+#endif // VK_EXT_shader_subgroup_partitioned
+
+#ifndef VK_EXT_shader_split_barrier
+#define VK_EXT_shader_split_barrier                                           1
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SPLIT_BARRIER_FEATURES_EXT   (VkStructureType)1000305000
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SPLIT_BARRIER_PROPERTIES_EXT (VkStructureType)1000305001
+typedef struct VkPhysicalDeviceShaderSplitBarrierFeaturesEXT
+{
+    VkStructureType sType;
+    void* pNext;
+    VkBool32 shaderSplitBarrier;
+} VkPhysicalDeviceShaderSplitBarrierFeaturesEXT;
+typedef struct VkPhysicalDeviceShaderSplitBarrierPropertiesEXT
+{
+    VkStructureType sType;
+    void* pNext;
+    uint32_t splitBarrierReservedSharedMemory;
+} VkPhysicalDeviceShaderSplitBarrierPropertiesEXT;
+#endif // VK_EXT_shader_split_barrier
+
+#ifndef VK_EXT_shader_long_vector
+#define VK_EXT_shader_long_vector                                           1
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_LONG_VECTOR_FEATURES_EXT   (VkStructureType)1000635000
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_LONG_VECTOR_PROPERTIES_EXT (VkStructureType)1000635001
+typedef struct VkPhysicalDeviceShaderLongVectorFeaturesEXT
+{
+    VkStructureType sType;
+    void* pNext;
+    VkBool32 longVector;
+} VkPhysicalDeviceShaderLongVectorFeaturesEXT;
+typedef struct VkPhysicalDeviceShaderLongVectorPropertiesEXT
+{
+    VkStructureType sType;
+    void* pNext;
+    uint32_t maxVectorComponents;
+} VkPhysicalDeviceShaderLongVectorPropertiesEXT;
+#endif // VK_EXT_shader_long_vector
 
 #endif // NCNN_VULKAN_HEADER_FIX_H
