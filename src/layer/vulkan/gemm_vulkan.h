@@ -45,9 +45,11 @@ public:
     Mat A_data_bf16_scales;
     Mat B_data_bf16_scales;
     Mat B_data_bf16_fallback;
+
     VkMat A_data_bf16_scales_gpu;
     VkMat B_data_bf16_scales_gpu;
     VkMat B_data_bf16_fallback_gpu;
+
     Pipeline* pipeline_gemm_pack_A_bf16s;
     Pipeline* pipeline_gemm_pack_B_bf16s;
 

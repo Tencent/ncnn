@@ -82,9 +82,10 @@ static int64_t gemm_bf16_padded_size(int extent, int tile)
     return ((int64_t)extent + tile - 1) / tile * tile;
 }
 
-static void pack_bf16_tiles(const Mat& data, const Mat& scales, Mat& packed, int rows, int K, int trans, int R, int coopmat_K, int UNROLL_SG_R, int UNROLL_SG_K, int UNROLL_WG_R, int kmajor, const Option& opt)
+// round fp32 weights to bf16 before packing scaled fp16 tiles
+static void pack_bf16s_cm_tiles(const Mat& data, const Mat& scales, Mat& packed, int rows, int K, int trans, int coopmat_R, int coopmat_K, int UNROLL_SG_R, int UNROLL_SG_K, int UNROLL_WG_R, int kmajor, const Option& opt)
 {
-    const int block_r = R * UNROLL_SG_R * UNROLL_WG_R;
+    const int block_r = coopmat_R * UNROLL_SG_R * UNROLL_WG_R;
     const int kk = (K + coopmat_K - 1) / coopmat_K;
     const int kfull = kk / UNROLL_SG_K * UNROLL_SG_K;
 
@@ -95,11 +96,11 @@ static void pack_bf16_tiles(const Mat& data, const Mat& scales, Mat& packed, int
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int rg = 0; rg < nn_groups; rg++)
     {
-        const int r0 = rg * R;
+        const int r0 = rg * coopmat_R;
 
         const int rr = r0 % block_r;
-        const int wr = rr / (R * UNROLL_SG_R);
-        const int zr = rr / R % UNROLL_SG_R;
+        const int wr = rr / (coopmat_R * UNROLL_SG_R);
+        const int zr = rr / coopmat_R % UNROLL_SG_R;
 
         unsigned short* outptr = packed.row<unsigned short>(r0 / block_r);
 
@@ -108,9 +109,9 @@ static void pack_bf16_tiles(const Mat& data, const Mat& scales, Mat& packed, int
             // full UNROLL_SG_K groups first, then single k steps
             const int zk = kb % UNROLL_SG_K;
             const int g = kb < kfull ? (kb - zk) * UNROLL_WG_R + wr * UNROLL_SG_K + zk : kb * UNROLL_WG_R + wr;
-            unsigned short* p = outptr + ((size_t)g * UNROLL_SG_R + zr) * R * coopmat_K;
+            unsigned short* p = outptr + ((size_t)g * UNROLL_SG_R + zr) * coopmat_R * coopmat_K;
 
-            for (int ri = 0; ri < R; ri++)
+            for (int ri = 0; ri < coopmat_R; ri++)
             {
                 const int r = r0 + ri;
                 const int s = r < rows ? scale_ptr[r] : 256;
@@ -126,7 +127,7 @@ static void pack_bf16_tiles(const Mat& data, const Mat& scales, Mat& packed, int
                     if (v & 0x7fff)
                         h |= (unsigned short)((((v >> 7) & 0xff) - 127 - s + 15) << 10) | ((v & 0x7f) << 3);
 
-                    p[kmajor ? kj * R + ri : ri * coopmat_K + kj] = h;
+                    p[kmajor ? kj * coopmat_R + ri : ri * coopmat_K + kj] = h;
                 }
             }
         }
@@ -441,7 +442,7 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
                 if (A_data_packed.empty())
                     return -100;
 
-                pack_bf16_tiles(A_data, A_scales, A_data_packed, M, K, transA, coopmat_M, coopmat_K, UNROLL_SG_M, UNROLL_SG_K, UNROLL_WG_M, 0, opt);
+                pack_bf16s_cm_tiles(A_data, A_scales, A_data_packed, M, K, transA, coopmat_M, coopmat_K, UNROLL_SG_M, UNROLL_SG_K, UNROLL_WG_M, 0, opt);
             }
             if (constantB)
             {
@@ -450,7 +451,7 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
                 if (B_data_packed.empty())
                     return -100;
 
-                pack_bf16_tiles(B_data, B_scales, B_data_packed, N, K, !transB, coopmat_N, coopmat_K, UNROLL_SG_N, UNROLL_SG_K, UNROLL_WG_N, 1, opt);
+                pack_bf16s_cm_tiles(B_data, B_scales, B_data_packed, N, K, !transB, coopmat_N, coopmat_K, UNROLL_SG_N, UNROLL_SG_K, UNROLL_WG_N, 1, opt);
 
                 if (B_fallback_count)
                 {
@@ -1128,11 +1129,13 @@ int Gemm_vulkan::upload_model(VkTransfer& cmd, const Option& opt)
     if (constantA)
     {
         cmd.record_upload(A_data_packed, A_data_gpu, opt);
+
         A_data_packed.release();
 
         if (use_bf16_cooperative_matrix_emulation)
         {
             cmd.record_upload(A_data_bf16_scales, A_data_bf16_scales_gpu, opt_scale);
+
             A_data_bf16_scales.release();
         }
     }
@@ -1140,16 +1143,19 @@ int Gemm_vulkan::upload_model(VkTransfer& cmd, const Option& opt)
     if (constantB)
     {
         cmd.record_upload(B_data_packed, B_data_gpu, opt);
+
         B_data_packed.release();
 
         if (use_bf16_cooperative_matrix_emulation)
         {
             cmd.record_upload(B_data_bf16_scales, B_data_bf16_scales_gpu, opt_scale);
+
             B_data_bf16_scales.release();
 
             if (!B_data_bf16_fallback.empty())
             {
                 cmd.record_upload(B_data_bf16_fallback, B_data_bf16_fallback_gpu, opt);
+
                 B_data_bf16_fallback.release();
             }
         }
@@ -1368,10 +1374,10 @@ int Gemm_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkM
 
         std::vector<VkMat> bindings(9);
         bindings[0] = top_blob;
-        bindings[1] = top_blob;
-        bindings[2] = A_packed;
-        bindings[3] = B_packed;
-        bindings[4] = C;
+        bindings[1] = A_packed;
+        bindings[2] = B_packed;
+        bindings[3] = C;
+        bindings[4] = top_blob;
         bindings[5] = A_scales;
         bindings[6] = B_scales;
         bindings[7] = constantA ? VkMat() : A;

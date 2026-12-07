@@ -18,9 +18,7 @@
 
 #if ncnn_vendorID == 0x13b5
 // mali needs stride * 2 for packed fp16 loads
-#define coopmat_fp16_stride(v) ((v) * 2)
-#else
-#define coopmat_fp16_stride(v) (v)
+#define coopMatLoad(m, buf, element, stride, layout) coopMatLoad(m, buf, element, (stride) * 2, layout)
 #endif
 
 layout(constant_id = 0) const float alpha = 1.f;
@@ -49,11 +47,11 @@ layout(constant_id = 14 + 7) const uint UNROLL_WG_M = 2;
 layout(constant_id = 14 + 8) const uint UNROLL_WG_N = 2;
 
 layout(binding = 0) buffer top_blob { sfp top_blob_data[]; };
-layout(binding = 1) writeonly buffer top_blob_4 { sfpvec4 top_blob_data_4[]; };
 // fp16 tiles in the gemm_cm constant layout, prescaled by 2^-scale per A row and B column
-layout(binding = 2) readonly buffer A_blob { uvec2 A_blob_data[]; };
-layout(binding = 3) readonly buffer B_blob { uvec2 B_blob_data[]; };
-layout(binding = 4) readonly buffer C_blob { sfp C_blob_data[]; };
+layout(binding = 1) readonly buffer A_blob { uvec2 A_blob_data[]; };
+layout(binding = 2) readonly buffer B_blob { uvec2 B_blob_data[]; };
+layout(binding = 3) readonly buffer C_blob { sfp C_blob_data[]; };
+layout(binding = 4) writeonly buffer top_blob_4 { sfpvec4 top_blob_data_4[]; };
 layout(binding = 5) readonly buffer A_scales_blob { int A_scales_data[]; };
 layout(binding = 6) readonly buffer B_scales_blob { int B_scales_data[]; };
 // original bf16 dynamic inputs or fallback columns of constant B
@@ -78,8 +76,11 @@ const uint Md4 = M / 4;
 const uint Nd4 = N / 4;
 const uint Kd4 = K / 4;
 
-shared uvec2 tmp_a[UNROLL_WG_M][UNROLL_SG_K * UNROLL_SG_M * M * Kd4];
-shared uvec2 tmp_b[UNROLL_WG_N][UNROLL_SG_K * UNROLL_SG_N * K * Nd4];
+const uint tmp_a_row = UNROLL_SG_K * UNROLL_SG_M * M * Kd4;
+const uint tmp_b_row = UNROLL_SG_K * UNROLL_SG_N * K * Nd4;
+
+shared uvec2 tmp_a[UNROLL_WG_M][tmp_a_row];
+shared uvec2 tmp_b[UNROLL_WG_N][tmp_b_row];
 shared float tmp_o[UNROLL_WG_N * UNROLL_WG_M][UNROLL_SG_N * UNROLL_SG_M * M * N];
 shared int tmp_sa[UNROLL_WG_M * UNROLL_SG_M * M];
 shared int tmp_sb[UNROLL_WG_N * UNROLL_SG_N * N];
@@ -91,8 +92,6 @@ shared int tmp_use_fp32;
 const uint BM = UNROLL_WG_M * UNROLL_SG_M * M;
 const uint BN = UNROLL_WG_N * UNROLL_SG_N * N;
 const uint KC = UNROLL_SG_K * K / 2;
-const uint tmp_a_row = UNROLL_SG_K * UNROLL_SG_M * M * Kd4;
-const uint tmp_b_row = UNROLL_SG_K * UNROLL_SG_N * K * Nd4;
 
 #define store_fallback_a(f2, v) tmp_a[(f2) / tmp_a_row][(f2) % tmp_a_row] = floatBitsToUint(v)
 #define load_fallback_a(f2)     uintBitsToFloat(tmp_a[(f2) / tmp_a_row][(f2) % tmp_a_row])
@@ -557,7 +556,7 @@ void main()
                 [[unroll]] for (uint zm = 0; zm < UNROLL_SG_M; zm++)
                 {
 #if ncnn_VK_KHR_cooperative_matrix
-                    coopMatLoad(A[zm], tmp_a[sgmi], (zk * UNROLL_SG_M + zm) * (Kd4 * M), coopmat_fp16_stride(Kd4), gl_CooperativeMatrixLayoutRowMajor);
+                    coopMatLoad(A[zm], tmp_a[sgmi], (zk * UNROLL_SG_M + zm) * (Kd4 * M), Kd4, gl_CooperativeMatrixLayoutRowMajor);
 #elif ncnn_VK_NV_cooperative_matrix
                     coopMatLoadNV(A[zm], tmp_a[sgmi], (zk * UNROLL_SG_M + zm) * (Kd4 * M), Kd4, false);
 #endif
@@ -566,7 +565,7 @@ void main()
                 [[unroll]] for (uint zn = 0; zn < UNROLL_SG_N; zn++)
                 {
 #if ncnn_VK_KHR_cooperative_matrix
-                    coopMatLoad(B[zn], tmp_b[sgni], (zk * UNROLL_SG_N + zn) * (Nd4 * K), coopmat_fp16_stride(Nd4), gl_CooperativeMatrixLayoutRowMajor);
+                    coopMatLoad(B[zn], tmp_b[sgni], (zk * UNROLL_SG_N + zn) * (Nd4 * K), Nd4, gl_CooperativeMatrixLayoutRowMajor);
 #elif ncnn_VK_NV_cooperative_matrix
                     coopMatLoadNV(B[zn], tmp_b[sgni], (zk * UNROLL_SG_N + zn) * (Nd4 * K), Nd4, false);
 #endif
@@ -623,7 +622,7 @@ void main()
             [[unroll]] for (uint zm = 0; zm < UNROLL_SG_M; zm++)
             {
 #if ncnn_VK_KHR_cooperative_matrix
-                coopMatLoad(A[zm], tmp_a[sgmi], (zk * UNROLL_SG_M + zm) * (Kd4 * M), coopmat_fp16_stride(Kd4), gl_CooperativeMatrixLayoutRowMajor);
+                coopMatLoad(A[zm], tmp_a[sgmi], (zk * UNROLL_SG_M + zm) * (Kd4 * M), Kd4, gl_CooperativeMatrixLayoutRowMajor);
 #elif ncnn_VK_NV_cooperative_matrix
                 coopMatLoadNV(A[zm], tmp_a[sgmi], (zk * UNROLL_SG_M + zm) * (Kd4 * M), Kd4, false);
 #endif
@@ -632,7 +631,7 @@ void main()
             [[unroll]] for (uint zn = 0; zn < UNROLL_SG_N; zn++)
             {
 #if ncnn_VK_KHR_cooperative_matrix
-                coopMatLoad(B[zn], tmp_b[sgni], (zk * UNROLL_SG_N + zn) * (Nd4 * K), coopmat_fp16_stride(Nd4), gl_CooperativeMatrixLayoutRowMajor);
+                coopMatLoad(B[zn], tmp_b[sgni], (zk * UNROLL_SG_N + zn) * (Nd4 * K), Nd4, gl_CooperativeMatrixLayoutRowMajor);
 #elif ncnn_VK_NV_cooperative_matrix
                 coopMatLoadNV(B[zn], tmp_b[sgni], (zk * UNROLL_SG_N + zn) * (Nd4 * K), Nd4, false);
 #endif
@@ -691,7 +690,7 @@ void main()
             [[unroll]] for (uint zm = 0; zm < UNROLL_SG_M; zm++)
             {
 #if ncnn_VK_KHR_cooperative_matrix
-                coopMatLoad(A[zm], tmp_a[sgmi], (zk * UNROLL_SG_M + zm) * (Kd4 * M), coopmat_fp16_stride(Kd4), gl_CooperativeMatrixLayoutRowMajor);
+                coopMatLoad(A[zm], tmp_a[sgmi], (zk * UNROLL_SG_M + zm) * (Kd4 * M), Kd4, gl_CooperativeMatrixLayoutRowMajor);
 #elif ncnn_VK_NV_cooperative_matrix
                 coopMatLoadNV(A[zm], tmp_a[sgmi], (zk * UNROLL_SG_M + zm) * (Kd4 * M), Kd4, false);
 #endif
@@ -700,7 +699,7 @@ void main()
             [[unroll]] for (uint zn = 0; zn < UNROLL_SG_N; zn++)
             {
 #if ncnn_VK_KHR_cooperative_matrix
-                coopMatLoad(B[zn], tmp_b[sgni], (zk * UNROLL_SG_N + zn) * (Nd4 * K), coopmat_fp16_stride(Nd4), gl_CooperativeMatrixLayoutRowMajor);
+                coopMatLoad(B[zn], tmp_b[sgni], (zk * UNROLL_SG_N + zn) * (Nd4 * K), Nd4, gl_CooperativeMatrixLayoutRowMajor);
 #elif ncnn_VK_NV_cooperative_matrix
                 coopMatLoadNV(B[zn], tmp_b[sgni], (zk * UNROLL_SG_N + zn) * (Nd4 * K), Nd4, false);
 #endif
@@ -762,7 +761,7 @@ void main()
         [[unroll]] for (uint zm = 0; zm < UNROLL_SG_M; zm++)
         {
 #if ncnn_VK_KHR_cooperative_matrix
-            coopMatLoad(A[zm], tmp_a[sgmi], zm * (Kd4 * M), coopmat_fp16_stride(Kd4), gl_CooperativeMatrixLayoutRowMajor);
+            coopMatLoad(A[zm], tmp_a[sgmi], zm * (Kd4 * M), Kd4, gl_CooperativeMatrixLayoutRowMajor);
 #elif ncnn_VK_NV_cooperative_matrix
             coopMatLoadNV(A[zm], tmp_a[sgmi], zm * (Kd4 * M), Kd4, false);
 #endif
@@ -771,7 +770,7 @@ void main()
         [[unroll]] for (uint zn = 0; zn < UNROLL_SG_N; zn++)
         {
 #if ncnn_VK_KHR_cooperative_matrix
-            coopMatLoad(B[zn], tmp_b[sgni], zn * (Nd4 * K), coopmat_fp16_stride(Nd4), gl_CooperativeMatrixLayoutRowMajor);
+            coopMatLoad(B[zn], tmp_b[sgni], zn * (Nd4 * K), Nd4, gl_CooperativeMatrixLayoutRowMajor);
 #elif ncnn_VK_NV_cooperative_matrix
             coopMatLoadNV(B[zn], tmp_b[sgni], zn * (Nd4 * K), Nd4, false);
 #endif

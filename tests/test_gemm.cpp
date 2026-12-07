@@ -209,7 +209,12 @@ static int test_gemm_bf16_bias()
     ncnn::ParamDict pd;
     pd.set(6, 1);
     pd.set(10, 0);
-    return compare_gemm_bf16_gpu(pd, weights, a);
+    int ret = compare_gemm_bf16_gpu(pd, weights, a);
+    if (ret != 0)
+    {
+        fprintf(stderr, "test_gemm_bf16_bias failed with scalar bias\n");
+    }
+    return ret;
 }
 
 static int test_gemm_bf16_fallback_columns()
@@ -247,7 +252,10 @@ static int test_gemm_bf16_fallback_columns()
     pd.set(9, 3);
     pd.set(10, 4);
     if (compare_gemm_bf16_gpu(pd, weights, a) != 0)
+    {
+        fprintf(stderr, "test_gemm_bf16_fallback_columns failed with bf16 packed\n");
         return -1;
+    }
 
     const ncnn::GpuInfo& info = ncnn::get_gpu_info();
     if (info.support_bf16_storage() && !info.support_bf16_cooperative_matrix())
@@ -256,7 +264,10 @@ static int test_gemm_bf16_fallback_columns()
         opt.use_bf16_packed = false;
         opt.use_bf16_storage = true;
         if (compare_gemm_bf16_gpu(pd, weights, a, opt) != 0)
+        {
+            fprintf(stderr, "test_gemm_bf16_fallback_columns failed with bf16 storage\n");
             return -1;
+        }
     }
 
     // The last A row now forces the whole workgroup to read the original bf16 columns.
@@ -264,7 +275,12 @@ static int test_gemm_bf16_fallback_columns()
     pd.set(3, 1);
     pd.set(11, 1);
     pd.set(14, 1);
-    return compare_gemm_bf16_gpu(pd, weights, a);
+    int ret = compare_gemm_bf16_gpu(pd, weights, a);
+    if (ret != 0)
+    {
+        fprintf(stderr, "test_gemm_bf16_fallback_columns failed with workgroup fallback transB=1 output_transpose=1\n");
+    }
+    return ret;
 }
 
 static int test_gemm_bf16_gpu()
