@@ -16,51 +16,56 @@
 #extension GL_NV_cooperative_matrix : require
 #endif
 
-#if ncnn_vendorID == 0x5143 || ncnn_vendorID == 0x13b5
-// adreno and mali need stride * 2 for packed fp16 loads
+#if ncnn_vendorID == 0x13b5
+// mali needs stride * 2 for packed fp16 loads
 #define coopmat_fp16_stride(v) ((v) * 2)
 #else
 #define coopmat_fp16_stride(v) (v)
 #endif
 
 layout(constant_id = 0) const float alpha = 1.f;
-layout(constant_id = 1) const int transA = 0;
-layout(constant_id = 2) const int transB = 0;
-layout(constant_id = 3) const int constantA = 0;
-layout(constant_id = 4) const int constantB = 0;
-layout(constant_id = 5) const int output_transpose = 0;
-layout(constant_id = 6) const int GM = 0;
-layout(constant_id = 7) const int GN = 0;
-layout(constant_id = 8) const int GK = 0;
-layout(constant_id = 9) const int out_elempack = 0;
-layout(constant_id = 10) const int has_B_fallback = 0;
+layout(constant_id = 1) const float beta = 1.f;
+layout(constant_id = 2) const int transA = 0;
+layout(constant_id = 3) const int transB = 0;
+layout(constant_id = 4) const int constantA = 0;
+layout(constant_id = 5) const int constantB = 0;
+layout(constant_id = 6) const int constantC = 0;
+layout(constant_id = 7) const int GM = 0;
+layout(constant_id = 8) const int GN = 0;
+layout(constant_id = 9) const int GK = 0;
+layout(constant_id = 10) const int constant_broadcast_type_C = 0;
+layout(constant_id = 11) const int output_transpose = 0;
+layout(constant_id = 12) const int out_elempack = 0;
+layout(constant_id = 13) const int has_B_fallback = 0;
 
-layout(constant_id = 11 + 0) const uint M = 1;
-layout(constant_id = 11 + 1) const uint N = 1;
-layout(constant_id = 11 + 2) const uint K = 1;
-layout(constant_id = 11 + 3) const uint subgroup_size = 32;
-layout(constant_id = 11 + 4) const uint UNROLL_SG_M = 2;
-layout(constant_id = 11 + 5) const uint UNROLL_SG_N = 2;
-layout(constant_id = 11 + 6) const uint UNROLL_SG_K = 2;
-layout(constant_id = 11 + 7) const uint UNROLL_WG_M = 2;
-layout(constant_id = 11 + 8) const uint UNROLL_WG_N = 2;
+layout(constant_id = 14 + 0) const uint M = 1;
+layout(constant_id = 14 + 1) const uint N = 1;
+layout(constant_id = 14 + 2) const uint K = 1;
+layout(constant_id = 14 + 3) const uint subgroup_size = 32;
+layout(constant_id = 14 + 4) const uint UNROLL_SG_M = 2;
+layout(constant_id = 14 + 5) const uint UNROLL_SG_N = 2;
+layout(constant_id = 14 + 6) const uint UNROLL_SG_K = 2;
+layout(constant_id = 14 + 7) const uint UNROLL_WG_M = 2;
+layout(constant_id = 14 + 8) const uint UNROLL_WG_N = 2;
 
 layout(binding = 0) buffer top_blob { sfp top_blob_data[]; };
 layout(binding = 1) writeonly buffer top_blob_4 { sfpvec4 top_blob_data_4[]; };
 // fp16 tiles in the gemm_cm constant layout, prescaled by 2^-scale per A row and B column
 layout(binding = 2) readonly buffer A_blob { uvec2 A_blob_data[]; };
 layout(binding = 3) readonly buffer B_blob { uvec2 B_blob_data[]; };
-layout(binding = 4) readonly buffer A_scales_blob { int A_scales_data[]; };
-layout(binding = 5) readonly buffer B_scales_blob { int B_scales_data[]; };
+layout(binding = 4) readonly buffer C_blob { sfp C_blob_data[]; };
+layout(binding = 5) readonly buffer A_scales_blob { int A_scales_data[]; };
+layout(binding = 6) readonly buffer B_scales_blob { int B_scales_data[]; };
 // original bf16 dynamic inputs or fallback columns of constant B
-layout(binding = 6) readonly buffer A_bf16_blob { sfp A_bf16_blob_data[]; };
-layout(binding = 7) readonly buffer B_bf16_blob { sfp B_bf16_blob_data[]; };
+layout(binding = 7) readonly buffer A_bf16_blob { sfp A_bf16_blob_data[]; };
+layout(binding = 8) readonly buffer B_bf16_blob { sfp B_bf16_blob_data[]; };
 
 layout(push_constant) uniform parameter
 {
     int GM;
     int GN;
     int GK;
+    int broadcast_type_C;
     int A_hstep;
     int B_hstep;
     int A_elempack;
@@ -138,6 +143,7 @@ float load_a(int i, int k)
 
 int fallback_b_offset(int sb)
 {
+    // sb - 256 is the column index in the original bf16 fallback data
     return (sb - 256) * ((psc(GK) + 1) / 2 * 2);
 }
 
@@ -160,6 +166,22 @@ float load_b(int k, int j)
     return float(buffer_ld1(B_bf16_blob_data, offset));
 }
 
+float load_c(int i, int j)
+{
+    const int broadcast_type_C = constantC == 1 ? constant_broadcast_type_C : p.broadcast_type_C;
+    if (broadcast_type_C == -1)
+        return 0.f;
+
+    int offset = 0;
+    if (broadcast_type_C == 1 || broadcast_type_C == 2)
+        offset = i;
+    if (broadcast_type_C == 3)
+        offset = i * psc(GN) + j;
+    if (broadcast_type_C == 4)
+        offset = j;
+    return float(buffer_ld1(C_blob_data, offset)) * beta;
+}
+
 int output_offset(int i, int j)
 {
     const int row = output_transpose == 0 ? i : j;
@@ -170,13 +192,8 @@ int output_offset(int i, int j)
 void main()
 {
     const uint wgi = gl_WorkGroupID.x;
-#if ncnn_vendorID == 0x5143
-    const uint sgi = gl_LocalInvocationID.x / subgroup_size;
-    const uint si = gl_LocalInvocationID.x % subgroup_size;
-#else
     const uint sgi = gl_SubgroupID;
     const uint si = gl_SubgroupInvocationID;
-#endif
 
     const uint wgmm = (psc(GM) + M * UNROLL_SG_M * UNROLL_WG_M - 1) / (M * UNROLL_SG_M * UNROLL_WG_M);
     const uint wgnn = (psc(GN) + N * UNROLL_SG_N * UNROLL_WG_N - 1) / (N * UNROLL_SG_N * UNROLL_WG_N);
@@ -232,9 +249,8 @@ void main()
             max_sb = max(max_sb, sb);
         }
 
-        // The B range is empty when all columns in this tile need fp32.
-        // Scaled operands are below 2^16 and are multiples of 2^-21.
-        // Bound the original FP32 sums away from overflow and the subnormal range.
+        // scaled operands are below 2^16 and are multiples of 2^-21
+        // bound the unscaled dot product away from fp32 overflow and subnormals
         const int log2_k = findMSB(uint(psc(GK) - 1)) + 1;
         const bool fits = max_sa != 256 && max_sb != 256 && min_sb <= max_sb
                           && max_sa + max_sb + 32 + log2_k <= 126
@@ -254,9 +270,20 @@ void main()
         vec4 acc[QPT][4];
         [[unroll]] for (uint qp = 0; qp < QPT; qp++)
         {
+            const uint qd = li + qp * local_size;
+            if (qd >= BMd4_BNd4)
+                continue;
+
+            const uint lr = qd / (BN / 4) * 4;
+            const uint lc = qd % (BN / 4) * 4;
             [[unroll]] for (uint x = 0; x < 4; x++)
             {
-                acc[qp][x] = vec4(0.f);
+                [[unroll]] for (uint y = 0; y < 4; y++)
+                {
+                    const int gm = gm0 + int(lr + x);
+                    const int gn = gn0 + int(lc + y);
+                    acc[qp][x][y] = gm < psc(GM) && gn < psc(GN) ? load_c(gm, gn) : 0.f;
+                }
             }
         }
 
@@ -840,18 +867,17 @@ void main()
                     continue;
 
                 const int sb = tmp_sb[(sgni * UNROLL_SG_N + zn) * N + je];
-                float acc;
+                float acc = load_c(gm, gn);
                 if (has_B_fallback != 0 && sb >= 256)
                 {
                     const int offset = fallback_b_offset(sb);
-                    acc = 0.f;
                     for (int k = 0; k < psc(GK); k++)
                         acc += load_a(gm, k) * float(buffer_ld1(B_bf16_blob_data, offset + k));
                 }
                 else
                 {
                     const int sa = tmp_sa[(sgmi * UNROLL_SG_M + zm) * M + ie];
-                    acc = tmp_o[sgi][(zn * UNROLL_SG_M + zm) * (M * N) + ie * N + je] * scale_pow2(sa + sb);
+                    acc += tmp_o[sgi][(zn * UNROLL_SG_M + zm) * (M * N) + ie * N + je] * scale_pow2(sa + sb);
                 }
                 v[e] = acc * alpha;
             }

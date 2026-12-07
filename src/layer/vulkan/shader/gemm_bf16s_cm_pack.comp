@@ -179,7 +179,7 @@ void main()
         const int e0 = tmp_emin[li][0];
         const int e1 = tmp_emax[li][0];
 
-        // Keep scaled values normal in fp16 and power-of-two factors normal in fp32.
+        // keep the scaled values normal in fp16 and the scale factors normal in fp32
         const int scale = e1 == 0 ? 0 : max(e1 - 127 - 15, -112);
         const bool fits = e1 == 0 || e0 - 127 - scale >= -14;
         // 256 marks a row that uses the fp32 fallback in gemm_bf16s_cm
