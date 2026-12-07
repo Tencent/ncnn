@@ -473,9 +473,29 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
 
     if (use_bf16_cooperative_matrix_emulation)
     {
+        uint32_t pack_local_size = 128;
+        if (constantK > 0)
+        {
+            const int64_t padded_k = gemm_bf16_padded_size(constantK, coopmat_K);
+            const uint32_t min_local_size = std::max(4u, vkdev->info.subgroup_size());
+            // each invocation packs four depths per iteration
+            while (pack_local_size > min_local_size && padded_k <= (pack_local_size / 2) * 4)
+                pack_local_size /= 2;
+        }
+
+        uint32_t pack_reduce_size = pack_local_size;
+        if ((support_subgroup_ops & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) && vkdev->info.support_VK_EXT_subgroup_size_control())
+        {
+            // spirv 1.6 uses full subgroups when the local size is a multiple of the subgroup size
+            if (vkdev->info.queryMaintenance4Features().maintenance4 && pack_local_size % vkdev->info.max_subgroup_size() == 0)
+                pack_reduce_size = pack_local_size / vkdev->info.min_subgroup_size();
+            else
+                pack_reduce_size = std::min(pack_local_size, vkdev->info.max_compute_workgroup_subgroups());
+        }
+
         if (!constantA)
         {
-            std::vector<vk_specialization_type> specializations(7);
+            std::vector<vk_specialization_type> specializations(9);
             specializations[0].i = transA;
             specializations[1].i = 0;
             specializations[2].u32 = coopmat_M;
@@ -483,15 +503,17 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
             specializations[4].u32 = UNROLL_SG_M;
             specializations[5].u32 = UNROLL_SG_K;
             specializations[6].u32 = UNROLL_WG_M;
+            specializations[7].i = pack_local_size;
+            specializations[8].u32 = pack_reduce_size;
 
             pipeline_gemm_pack_A_bf16s = new Pipeline(vkdev);
-            pipeline_gemm_pack_A_bf16s->set_local_size_xyz(128, 1, 1);
+            pipeline_gemm_pack_A_bf16s->set_local_size_xyz(pack_local_size, 1, 1);
             pipeline_gemm_pack_A_bf16s->create(LayerShaderType::gemm_bf16s_cm_pack, opt_cm, specializations);
         }
 
         if (!constantB)
         {
-            std::vector<vk_specialization_type> specializations(7);
+            std::vector<vk_specialization_type> specializations(9);
             specializations[0].i = !transB;
             specializations[1].i = 1;
             specializations[2].u32 = coopmat_N;
@@ -499,9 +521,11 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
             specializations[4].u32 = UNROLL_SG_N;
             specializations[5].u32 = UNROLL_SG_K;
             specializations[6].u32 = UNROLL_WG_N;
+            specializations[7].i = pack_local_size;
+            specializations[8].u32 = pack_reduce_size;
 
             pipeline_gemm_pack_B_bf16s = new Pipeline(vkdev);
-            pipeline_gemm_pack_B_bf16s->set_local_size_xyz(128, 1, 1);
+            pipeline_gemm_pack_B_bf16s->set_local_size_xyz(pack_local_size, 1, 1);
             pipeline_gemm_pack_B_bf16s->create(LayerShaderType::gemm_bf16s_cm_pack, opt_cm, specializations);
         }
 

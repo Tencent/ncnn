@@ -852,7 +852,7 @@ void main()
         }
     }
 
-    barrier();
+    subgroupBarrier();
 
     // each lane finishes four outputs that are adjacent in top_blob, neighbouring lanes stay adjacent
     const uint MN_d4 = M * N / 4;
