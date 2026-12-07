@@ -8,7 +8,7 @@
 // scale four logical rows of a bf16 operand into exact normal fp16 and pack them
 // into the tile layout that gemm_bf16s_cm loads, zero padding included
 
-#define LOCAL_SIZE 256
+#define LOCAL_SIZE 128
 
 layout(constant_id = 0) const int trans = 0;
 layout(constant_id = 1) const int kmajor = 0;
@@ -93,7 +93,7 @@ void load_block(int r0, int k0, out vec4 v[4])
 
 float scale_pow2(int s)
 {
-    return uintBitsToFloat(uint(clamp(s, -112, 112) + 127) << 23);
+    return uintBitsToFloat(uint(s + 127) << 23);
 }
 
 // same layout as packed_offset in gemm_bf16s_cm
@@ -121,7 +121,7 @@ void main()
     const int r0 = int(gl_WorkGroupID.x) * 4;
     const int li = int(gl_LocalInvocationID.x);
 
-    // biased bf16 exponent range of the nonzero values, emin = 0 marks subnormal or nonfinite inputs
+    // biased bf16 exponent range of the nonzero values
     int emin[4];
     int emax[4];
     [[unroll]] for (int q = 0; q < 4; q++)
@@ -144,10 +144,9 @@ void main()
                     const uint bits = floatBitsToUint(v[q][e]) & 0x7fffffffu;
                     if (bits != 0)
                     {
-                        const int be = int(bits >> 23);
-                        const int eb = be == 255 ? 0 : be;
-                        emin[q] = min(emin[q], eb);
-                        emax[q] = max(emax[q], eb);
+                        const int exponent = int(bits >> 23);
+                        emin[q] = min(emin[q], exponent);
+                        emax[q] = max(emax[q], exponent);
                     }
                 }
             }
@@ -182,7 +181,7 @@ void main()
 
         // Keep scaled values normal in fp16 and power-of-two factors normal in fp32.
         const int scale = e1 == 0 ? 0 : max(e1 - 127 - 15, -112);
-        const bool fits = e0 != 0 && (e1 == 0 || e0 - 127 - scale >= -14);
+        const bool fits = e1 == 0 || e0 - 127 - scale >= -14;
         // 256 marks a row that uses the fp32 fallback in gemm_bf16s_cm
         const int s = fits ? scale : 256;
 

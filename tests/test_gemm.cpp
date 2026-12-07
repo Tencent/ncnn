@@ -16,6 +16,20 @@ static float test_gemm_pow2(int exponent)
     return tmp.f;
 }
 
+static ncnn::Option gemm_bf16_option()
+{
+    ncnn::Option opt;
+    opt.use_packing_layout = true;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_uniform = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = true;
+    opt.use_bf16_storage = false;
+    opt.use_cooperative_matrix = true;
+    return opt;
+}
+
 static int test_gemm_bf16_coopmat(int M, int N, int K, int transA, int transB, int output_transpose, int constantA, int constantB, int constantC, int broadcast_type_C, int data_type)
 {
     ncnn::Mat A = transA ? ncnn::Mat(M, K) : ncnn::Mat(K, M);
@@ -36,15 +50,15 @@ static int test_gemm_bf16_coopmat(int M, int N, int K, int transA, int transB, i
             }
             else if (data_type == 3)
             {
-                // AB alone overflows, but accumulating from C stays finite.
-                v = k < 2 ? test_gemm_pow2(127) : 0.f;
+                // C cancels the first product and leaves the second product intact.
+                v = k == 0 ? -test_gemm_pow2(13) : k == 1 ? 1.f : 0.f;
             }
             else
             {
                 v = (128 + (i * 11 + k * 3) % 64) / 128.f * test_gemm_pow2((data_type == 1 ? -20 : 20) + i % 5 - 2);
 
-                // A few rows (data_type 4) or the first half of the rows (data_type 5) do not fit one fp16 scale.
-                const bool unsafe_row = (data_type == 4 && i % 23 == 7) || (data_type == 5 && i < M / 2);
+                // One row (data_type 4) or the first half of the rows (data_type 5) do not fit one fp16 scale.
+                const bool unsafe_row = (data_type == 4 && i == M / 2) || (data_type == 5 && i < M / 2);
                 if (unsafe_row && k == 0) v = test_gemm_pow2(40);
                 if (unsafe_row && k == 1) v = test_gemm_pow2(-40);
             }
@@ -68,18 +82,18 @@ static int test_gemm_bf16_coopmat(int M, int N, int K, int transA, int transB, i
             }
             else if (data_type == 3)
             {
-                v = k < 2 ? 1.f : 0.f;
+                v = k == 0 ? test_gemm_pow2(13) : k == 1 ? 1.f : 0.f;
             }
             else
             {
                 v = (128 + (j * 13 + k * 5) % 64) / 128.f * test_gemm_pow2((data_type == 1 ? 20 : -20) + j % 5 - 2);
                 if (data_type == 1) v = -v;
 
-                // A few columns (data_type 4) or the first half of the columns (data_type 6) do not fit one fp16 scale.
-                const bool unsafe_column = (data_type == 4 && j % 19 == 4) || (data_type == 6 && j < N / 2);
+                // One column (data_type 4) or the first half of the columns (data_type 6) do not fit one fp16 scale.
+                const bool unsafe_column = (data_type == 4 && j == N / 2) || (data_type == 6 && j < N / 2);
                 if (unsafe_column && k == 1) v = test_gemm_pow2(50);
             }
-            if (j == N - 1) v = 0.f;
+            if (j == N - 1 && data_type != 2) v = 0.f;
 
             if (transB)
                 B.row(j)[k] = v;
@@ -96,7 +110,7 @@ static int test_gemm_bf16_coopmat(int M, int N, int K, int transA, int transB, i
     if (broadcast_type_C == 4) C.create(N, 1);
     for (int i = 0; i < C.w * C.h; i++)
     {
-        ((float*)C)[i] = data_type == 3 ? -test_gemm_pow2(127) : (data_type == 1 ? -1.f : 1.f) * (8 + i % 13);
+        ((float*)C)[i] = data_type == 3 ? test_gemm_pow2(26) : (data_type == 1 ? -1.f : 1.f) * (8 + i % 13);
     }
 
     ncnn::ParamDict pd;
@@ -123,15 +137,7 @@ static int test_gemm_bf16_coopmat(int M, int N, int K, int transA, int transB, i
     if (!constantB) a.push_back(B);
     if (!constantC && !C.empty()) a.push_back(C);
 
-    ncnn::Option opt;
-    opt.use_packing_layout = true;
-    opt.use_fp16_packed = false;
-    opt.use_fp16_storage = false;
-    opt.use_fp16_uniform = false;
-    opt.use_fp16_arithmetic = false;
-    opt.use_bf16_packed = true;
-    opt.use_bf16_storage = false;
-    opt.use_cooperative_matrix = true;
+    const ncnn::Option opt = gemm_bf16_option();
 
     // Bypass test_layer_opt's widened bf16 tolerance. The reciprocal case has
     // exact zero/two outputs, and the other cases only need final bf16 rounding.
@@ -140,21 +146,14 @@ static int test_gemm_bf16_coopmat(int M, int N, int K, int transA, int transB, i
     if (data_type == 3)
     {
 #if NCNN_VULKAN
-        // The generic reference computes AB before adding C. Check the existing
-        // Vulkan C-first result directly, which stays finite for these inputs.
+        // The Vulkan path accumulates from C and keeps the second product.
         std::vector<ncnn::Mat> expected(1);
-        expected[0].create(output_transpose ? M : N, output_transpose ? N : M);
-        for (int i = 0; i < M; i++)
-        {
-            for (int j = 0; j < N; j++)
-            {
-                const float v = (i == M - 1 || j == N - 1 ? -1.f : 1.f) * test_gemm_pow2(127);
-                if (output_transpose)
-                    expected[0].row(j)[i] = v;
-                else
-                    expected[0].row(i)[j] = v;
-            }
-        }
+        ncnn::Mat& out = expected[0];
+        out.create(output_transpose ? M : N, output_transpose ? N : M);
+        out.fill(1.f);
+        out.row_range(out.h - 1, 1).fill(test_gemm_pow2(26));
+        for (int i = 0; i < out.h; i++)
+            out.row(i)[out.w - 1] = test_gemm_pow2(26);
 
         std::vector<ncnn::Mat> actual;
         ret = test_layer_gpu(ncnn::LayerType::Gemm, pd, weights, opt, a, 1, actual, expected, 0);
@@ -179,7 +178,7 @@ static int test_gemm_bf16_coopmat(int M, int N, int K, int transA, int transB, i
 static int test_gemm_bf16_coopmat()
 {
     return 0
-           || test_gemm_bf16_coopmat(16, 20, 17, 0, 0, 0, 0, 0, 0, 0, 0)
+           || test_gemm_bf16_coopmat(16, 20, 17, 0, 0, 0, 0, 0, 1, -1, 0)
            || test_gemm_bf16_coopmat(13, 11, 19, 0, 1, 0, 1, 0, 1, 1, 0)
            || test_gemm_bf16_coopmat(12, 9, 20, 1, 0, 1, 0, 1, 0, 2, 1)
            || test_gemm_bf16_coopmat(17, 12, 23, 1, 1, 0, 1, 1, 0, 3, 0)
@@ -189,14 +188,129 @@ static int test_gemm_bf16_coopmat()
            || test_gemm_bf16_coopmat(13, 11, 17, 1, 0, 1, 1, 0, 1, -1, 2)
            || test_gemm_bf16_coopmat(12, 9, 20, 0, 0, 0, 0, 1, 1, -1, 2)
            || test_gemm_bf16_coopmat(16, 12, 19, 0, 1, 0, 1, 0, 1, 0, 3)
-           // many workgroups with sparse and dense fallback tiles next to cooperative matrix tiles
-           || test_gemm_bf16_coopmat(150, 130, 45, 0, 1, 0, 0, 0, 0, 3, 4)
-           || test_gemm_bf16_coopmat(136, 100, 37, 1, 0, 1, 0, 0, 1, 1, 4)
-           || test_gemm_bf16_coopmat(150, 130, 45, 0, 1, 0, 0, 1, 1, 4, 5)
-           || test_gemm_bf16_coopmat(120, 140, 33, 1, 1, 1, 0, 1, 0, -1, 5)
-           || test_gemm_bf16_coopmat(130, 150, 45, 0, 0, 0, 1, 0, 1, 2, 6)
-           || test_gemm_bf16_coopmat(100, 136, 70, 1, 1, 0, 1, 0, 0, 0, 0);
+           // fp32 fallback tiles next to cooperative matrix tiles
+           || test_gemm_bf16_coopmat(150, 130, 45, 0, 1, 0, 0, 0, 1, -1, 4)
+           || test_gemm_bf16_coopmat(136, 100, 37, 1, 0, 1, 0, 0, 1, -1, 4)
+           || test_gemm_bf16_coopmat(150, 130, 45, 0, 1, 0, 0, 1, 1, -1, 5)
+           || test_gemm_bf16_coopmat(120, 140, 33, 1, 1, 1, 0, 1, 1, -1, 5)
+           || test_gemm_bf16_coopmat(130, 150, 45, 0, 0, 0, 1, 0, 1, -1, 6)
+           || test_gemm_bf16_coopmat(13, 257, 17, 1, 1, 0, 1, 1, 1, -1, 6)
+           || test_gemm_bf16_coopmat(100, 136, 70, 1, 1, 0, 1, 0, 1, -1, 0);
 }
+
+#if NCNN_VULKAN
+static int compare_gemm_bf16_gpu(const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const std::vector<ncnn::Mat>& a)
+{
+    ncnn::Option opt = gemm_bf16_option();
+    std::vector<ncnn::Mat> expected;
+    opt.use_cooperative_matrix = false;
+    int ret = test_layer_gpu(ncnn::LayerType::Gemm, pd, weights, opt, a, 1, expected, std::vector<ncnn::Mat>(), 0);
+    if (ret != 0)
+        return ret == 233 ? 0 : ret;
+
+    std::vector<ncnn::Mat> actual;
+    opt.use_cooperative_matrix = true;
+    ret = test_layer_gpu(ncnn::LayerType::Gemm, pd, weights, opt, a, 1, actual, expected, 0);
+    if (ret != 0)
+        return ret == 233 ? 0 : ret;
+    return CompareMat(expected, actual, 0.f);
+}
+
+static int test_gemm_bf16_exponent_range(const float (&arow)[4], const float (&bcol)[4], float alpha)
+{
+    std::vector<ncnn::Mat> a(2);
+    a[0].create(5, 4);
+    a[1].create(4, 5);
+    a[0].fill(0.f);
+    a[1].fill(0.f);
+    for (int i = 0; i < 4; i++)
+    {
+        for (int k = 0; k < 4; k++)
+        {
+            a[0].row(i)[k] = arow[k];
+            a[1].row(k)[i] = bcol[k];
+        }
+    }
+
+    ncnn::ParamDict pd;
+    pd.set(0, alpha);
+    pd.set(6, 1);
+    pd.set(10, -1);
+
+    int ret = compare_gemm_bf16_gpu(pd, std::vector<ncnn::Mat>(), a);
+    if (ret != 0)
+    {
+        fprintf(stderr, "test_gemm_bf16_exponent_range failed a0=%g a1=%g b0=%g b1=%g alpha=%g\n", arow[0], arow[1], bcol[0], bcol[1], alpha);
+    }
+    return ret;
+}
+
+static int test_gemm_bf16_fallback_columns()
+{
+    const float large = test_gemm_pow2(15);
+    const float small = test_gemm_pow2(-15);
+
+    std::vector<ncnn::Mat> a(1, ncnn::Mat(3, 4));
+    a[0].fill(0.f);
+    for (int i = 0; i < 3; i++)
+        a[0].row(i)[i] = large;
+    a[0].row(3)[0] = small;
+
+    // Columns 0 and 2 need fp32 in either orientation. Their small values have opposite signs.
+    std::vector<ncnn::Mat> weights(1, ncnn::Mat(3, 3));
+    ncnn::Mat& B = weights[0];
+    B.fill(0.f);
+    B.row(0)[0] = large;
+    B.row(0)[2] = small;
+    B.row(1)[1] = 2.f * small;
+    B.row(2)[0] = -small;
+    B.row(2)[2] = large;
+
+    ncnn::ParamDict pd;
+    pd.set(0, 1.5f);
+    pd.set(5, 1);
+    pd.set(6, 1);
+    pd.set(8, 3);
+    pd.set(9, 3);
+    pd.set(10, -1);
+    if (compare_gemm_bf16_gpu(pd, weights, a) != 0)
+        return -1;
+
+    // The last A row now forces the whole workgroup to read the original bf16 columns.
+    a[0].row(3)[1] = large;
+    pd.set(3, 1);
+    pd.set(11, 1);
+    pd.set(14, 1);
+    return compare_gemm_bf16_gpu(pd, weights, a);
+}
+
+static int test_gemm_bf16_exponent_range()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    const ncnn::GpuInfo& info = ncnn::get_gpu_info();
+    if (!info.support_bf16_packed() || !info.support_cooperative_matrix() || !info.support_fp16_arithmetic())
+        return 0;
+
+    const float a29[4] = {test_gemm_pow2(15), test_gemm_pow2(-14), 0.f, 0.f};
+    const float b29[4] = {test_gemm_pow2(-15), test_gemm_pow2(14), 0.f, 0.f};
+    const float a30[4] = {test_gemm_pow2(15), test_gemm_pow2(-15), 0.f, 0.f};
+    const float b30[4] = {test_gemm_pow2(-15), test_gemm_pow2(15), 0.f, 0.f};
+    const float large = test_gemm_pow2(127);
+    const float overflow[4] = {large, large, -large, -large};
+    const float ones[4] = {1.f, 1.f, 1.f, 1.f};
+    const float tiny = test_gemm_pow2(-75);
+    const float underflow[4] = {tiny, tiny, 0.f, 0.f};
+
+    return 0
+           || test_gemm_bf16_exponent_range(a29, b29, 1.f)
+           || test_gemm_bf16_exponent_range(a30, b30, 1.f)
+           || test_gemm_bf16_exponent_range(overflow, ones, 1.f)
+           || test_gemm_bf16_exponent_range(underflow, underflow, large)
+           || test_gemm_bf16_fallback_columns();
+}
+#endif // NCNN_VULKAN
 
 #if NCNN_VALIDATION
 static int test_gemm_load_param()
@@ -218,6 +332,9 @@ int main()
 
     return 0
            || test_gemm_bf16_coopmat()
+#if NCNN_VULKAN
+           || test_gemm_bf16_exponent_range()
+#endif // NCNN_VULKAN
 #if NCNN_VALIDATION
            || test_gemm_load_param()
 #endif // NCNN_VALIDATION

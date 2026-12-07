@@ -44,8 +44,10 @@ public:
     // bf16 emulation keeps A and B as prescaled fp16 tiles with per-row scales
     Mat A_data_bf16_scales;
     Mat B_data_bf16_scales;
+    Mat B_data_bf16_fallback;
     VkMat A_data_bf16_scales_gpu;
     VkMat B_data_bf16_scales_gpu;
+    VkMat B_data_bf16_fallback_gpu;
     Pipeline* pipeline_gemm_bf16_pack_A;
     Pipeline* pipeline_gemm_bf16_pack_B;
 

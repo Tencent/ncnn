@@ -24,16 +24,16 @@
 #endif
 
 layout(constant_id = 0) const float alpha = 1.f;
-layout(constant_id = 1) const float beta = 1.f;
-layout(constant_id = 2) const int transA = 0;
-layout(constant_id = 3) const int transB = 0;
-layout(constant_id = 4) const int constantA = 0;
-layout(constant_id = 5) const int constantB = 0;
-layout(constant_id = 6) const int output_transpose = 0;
-layout(constant_id = 7) const int GM = 0;
-layout(constant_id = 8) const int GN = 0;
-layout(constant_id = 9) const int GK = 0;
-layout(constant_id = 10) const int out_elempack = 0;
+layout(constant_id = 1) const int transA = 0;
+layout(constant_id = 2) const int transB = 0;
+layout(constant_id = 3) const int constantA = 0;
+layout(constant_id = 4) const int constantB = 0;
+layout(constant_id = 5) const int output_transpose = 0;
+layout(constant_id = 6) const int GM = 0;
+layout(constant_id = 7) const int GN = 0;
+layout(constant_id = 8) const int GK = 0;
+layout(constant_id = 9) const int out_elempack = 0;
+layout(constant_id = 10) const int has_B_fallback = 0;
 
 layout(constant_id = 11 + 0) const uint M = 1;
 layout(constant_id = 11 + 1) const uint N = 1;
@@ -50,19 +50,17 @@ layout(binding = 1) writeonly buffer top_blob_4 { sfpvec4 top_blob_data_4[]; };
 // fp16 tiles in the gemm_cm constant layout, prescaled by 2^-scale per A row and B column
 layout(binding = 2) readonly buffer A_blob { uvec2 A_blob_data[]; };
 layout(binding = 3) readonly buffer B_blob { uvec2 B_blob_data[]; };
-layout(binding = 4) readonly buffer C_blob { sfp C_blob_data[]; };
-layout(binding = 5) readonly buffer A_scales_blob { int A_scales_data[]; };
-layout(binding = 6) readonly buffer B_scales_blob { int B_scales_data[]; };
-// original bf16 dynamic inputs for the fp32 fallback
-layout(binding = 7) readonly buffer A_bf16_blob { sfp A_bf16_blob_data[]; };
-layout(binding = 8) readonly buffer B_bf16_blob { sfp B_bf16_blob_data[]; };
+layout(binding = 4) readonly buffer A_scales_blob { int A_scales_data[]; };
+layout(binding = 5) readonly buffer B_scales_blob { int B_scales_data[]; };
+// original bf16 dynamic inputs or fallback columns of constant B
+layout(binding = 6) readonly buffer A_bf16_blob { sfp A_bf16_blob_data[]; };
+layout(binding = 7) readonly buffer B_bf16_blob { sfp B_bf16_blob_data[]; };
 
 layout(push_constant) uniform parameter
 {
     int GM;
     int GN;
     int GK;
-    int broadcast_type_C;
     int A_hstep;
     int B_hstep;
     int A_elempack;
@@ -80,9 +78,7 @@ shared uvec2 tmp_b[UNROLL_WG_N][UNROLL_SG_K * UNROLL_SG_N * K * Nd4];
 shared float tmp_o[UNROLL_WG_N * UNROLL_WG_M][UNROLL_SG_N * UNROLL_SG_M * M * N];
 shared int tmp_sa[UNROLL_WG_M * UNROLL_SG_M * M];
 shared int tmp_sb[UNROLL_WG_N * UNROLL_SG_N * N];
-shared int tmp_fallback_count;
-// local row and column of outputs that need fp32, a longer list switches to the fp32 tile
-shared uint tmp_fallback_list[subgroup_size * UNROLL_WG_M * UNROLL_WG_N * 2];
+shared int tmp_use_fp32;
 
 // the fp32 fallback reuses tmp_a and tmp_b as BM x KC and KC x BN fp32 chunks of uvec2 pairs
 // macros instead of functions, nvidia 535 miscompiles the cooperative matrix loads
@@ -100,16 +96,7 @@ const uint tmp_b_row = UNROLL_SG_K * UNROLL_SG_N * K * Nd4;
 
 float scale_pow2(int s)
 {
-    return uintBitsToFloat(uint(clamp(s, -112, 112) + 127) << 23);
-}
-
-float restore_scale(float v, int s)
-{
-    const int s0 = clamp(s, -112, 112);
-    // Apply the remainder first to avoid double rounding near underflow.
-    if (s != s0)
-        v *= scale_pow2(s - s0);
-    return v * scale_pow2(s0);
+    return uintBitsToFloat(uint(s + 127) << 23);
 }
 
 // element offset of row r and depth k in the tiles packed by create_pipeline and gemm_bf16s_cm_pack
@@ -149,59 +136,28 @@ float load_a(int i, int k)
     return float(buffer_ld1(A_bf16_blob_data, offset));
 }
 
+int fallback_b_offset(int sb)
+{
+    return (sb - 256) * ((psc(GK) + 1) / 2 * 2);
+}
+
 float load_b(int k, int j)
 {
     if (constantB == 1)
     {
+        const int sb = B_scales_data[j];
+        if (has_B_fallback != 0 && sb >= 256)
+            return float(buffer_ld1(B_bf16_blob_data, fallback_b_offset(sb) + k));
+
         const uint offset = packed_offset(uint(j), uint(k), N, UNROLL_SG_N, UNROLL_WG_N, true);
         const float v = unpackHalf2x16(B_blob_data[offset / 4][(offset % 4) / 2])[offset % 2];
-        return v * scale_pow2(B_scales_data[j]);
+        return v * scale_pow2(sb);
     }
 
     const int row = transB == 0 ? k : j;
     const int col = transB == 0 ? j : k;
     const int offset = p.B_elempack == 4 ? ((row >> 2) * p.B_hstep + col) * 4 + (row & 3) : row * p.B_hstep + col;
     return float(buffer_ld1(B_bf16_blob_data, offset));
-}
-
-float load_c(int i, int j)
-{
-    float v = 0.f;
-    if (p.broadcast_type_C == 0)
-        v = float(buffer_ld1(C_blob_data, 0));
-    if (p.broadcast_type_C == 1 || p.broadcast_type_C == 2)
-        v = float(buffer_ld1(C_blob_data, i));
-    if (p.broadcast_type_C == 3)
-        v = float(buffer_ld1(C_blob_data, i * psc(GN) + j));
-    if (p.broadcast_type_C == 4)
-        v = float(buffer_ld1(C_blob_data, j));
-    return v * beta;
-}
-
-float gemm_fp32(int i, int j)
-{
-    float sum = load_c(i, j);
-    int k = 0;
-    for (; k + 3 < psc(GK); k += 4)
-    {
-        // issue the loads together, the sum keeps the C-first k order
-        const vec4 a = vec4(load_a(i, k), load_a(i, k + 1), load_a(i, k + 2), load_a(i, k + 3));
-        const vec4 b = vec4(load_b(k, j), load_b(k + 1, j), load_b(k + 2, j), load_b(k + 3, j));
-        sum = fma(a.r, b.r, sum);
-        sum = fma(a.g, b.g, sum);
-        sum = fma(a.b, b.b, sum);
-        sum = fma(a.a, b.a, sum);
-    }
-    for (; k < psc(GK); k++)
-        sum = fma(load_a(i, k), load_b(k, j), sum);
-    return sum;
-}
-
-// rows and columns that do not fit fp16 use fp32, and so do nonfinite results,
-// because a finite bias can prevent overflow when accumulated before the products
-bool needs_fp32(int sa, int sb, float c, float r)
-{
-    return sa == 256 || sb == 256 || isnan(c) || isinf(c) || isnan(r) || isinf(r);
 }
 
 int output_offset(int i, int j)
@@ -242,21 +198,209 @@ void main()
     const uint li = gl_LocalInvocationID.x;
     const uint local_size = subgroup_size * UNROLL_WG_M * UNROLL_WG_N;
 
-    // stage the row and column scales early, the k loop barriers make them visible
-    {
-        if (li == 0)
-            tmp_fallback_count = 0;
+    const int gm0 = int(wgmi * BM);
+    const int gn0 = int(wgni * BN);
+    const uint rows = min(BM, uint(psc(GM) - gm0));
+    const uint cols = min(BN, uint(psc(GN) - gn0));
 
-        for (uint t = li; t < UNROLL_WG_M * UNROLL_SG_M * M; t += local_size)
+    for (uint t = li; t < BM; t += local_size)
+        tmp_sa[t] = t < rows ? A_scales_data[gm0 + int(t)] : 0;
+    for (uint t = li; t < BN; t += local_size)
+        tmp_sb[t] = t < cols ? B_scales_data[gn0 + int(t)] : 0;
+
+    barrier();
+
+    if (li == 0)
+    {
+        int min_sa = tmp_sa[0];
+        int max_sa = min_sa;
+        for (uint t = 1; t < rows; t++)
         {
-            const uint gm = wgmi * (UNROLL_WG_M * UNROLL_SG_M * M) + t;
-            tmp_sa[t] = gm < uint(psc(GM)) ? A_scales_data[gm] : 0;
+            min_sa = min(min_sa, tmp_sa[t]);
+            max_sa = max(max_sa, tmp_sa[t]);
         }
-        for (uint t = li; t < UNROLL_WG_N * UNROLL_SG_N * N; t += local_size)
+
+        int min_sb = 256;
+        int max_sb = -256;
+        for (uint t = 0; t < cols; t++)
         {
-            const uint gn = wgni * (UNROLL_WG_N * UNROLL_SG_N * N) + t;
-            tmp_sb[t] = gn < uint(psc(GN)) ? B_scales_data[gn] : 0;
+            const int sb = tmp_sb[t];
+            if (has_B_fallback != 0 && sb >= 256)
+                continue;
+
+            min_sb = min(min_sb, sb);
+            max_sb = max(max_sb, sb);
         }
+
+        // The B range is empty when all columns in this tile need fp32.
+        // Scaled operands are below 2^16 and are multiples of 2^-21.
+        // Bound the original FP32 sums away from overflow and the subnormal range.
+        const int log2_k = findMSB(uint(psc(GK) - 1)) + 1;
+        const bool fits = max_sa != 256 && max_sb != 256 && min_sb <= max_sb
+                          && max_sa + max_sb + 32 + log2_k <= 126
+                          && min_sa + min_sb - 42 >= -126;
+        tmp_use_fp32 = fits ? 0 : 1;
+    }
+
+    barrier();
+
+    if (tmp_use_fp32 != 0)
+    {
+        // fp32 tile of the whole workgroup in k order, each lane owns 4x4 output blocks
+        const uint BMd4_BNd4 = BM / 4 * (BN / 4);
+        const uint QPT = (BMd4_BNd4 + local_size - 1) / local_size;
+
+        // acc[qp][x][y] is output row lr + x and column lc + y
+        vec4 acc[QPT][4];
+        [[unroll]] for (uint qp = 0; qp < QPT; qp++)
+        {
+            [[unroll]] for (uint x = 0; x < 4; x++)
+            {
+                acc[qp][x] = vec4(0.f);
+            }
+        }
+
+        // A pairs hold two depths of one row, B pairs hold two columns at one depth
+        const uint SA = BM * KC / 2;
+        const uint SB = KC * BN / 2;
+        const uint SA_d_localsize = (SA + local_size - 1) / local_size;
+        const uint SB_d_localsize = (SB + local_size - 1) / local_size;
+
+        vec2 prefetch_a[SA_d_localsize];
+        vec2 prefetch_b[SB_d_localsize];
+
+        // the next chunk is fetched into registers while the current one is computed
+        {
+            const int kn = 0;
+
+            [[unroll]] for (uint x = 0; x < SA_d_localsize; x++)
+            {
+                const uint t = li + x * local_size;
+                const int gm = gm0 + int(t / (KC / 2));
+                const int gk = kn + int(t % (KC / 2) * 2);
+                // clamped unconditional loads keep the fetches of one chunk in flight together
+                const int gmc = min(gm, psc(GM) - 1);
+                const float v0 = load_a(gmc, min(gk, psc(GK) - 1));
+                const float v1 = load_a(gmc, min(gk + 1, psc(GK) - 1));
+                const bool row_valid = (SA % local_size == 0 || t < SA) && gm < psc(GM);
+                prefetch_a[x] = vec2(row_valid && gk < psc(GK) ? v0 : 0.f, row_valid && gk + 1 < psc(GK) ? v1 : 0.f);
+            }
+            [[unroll]] for (uint x = 0; x < SB_d_localsize; x++)
+            {
+                const uint t = li + x * local_size;
+                const int gk = kn + int(t / (BN / 2));
+                const int gn = gn0 + int(t % (BN / 2) * 2);
+                const int gkc = min(gk, psc(GK) - 1);
+                const float v0 = load_b(gkc, min(gn, psc(GN) - 1));
+                const float v1 = load_b(gkc, min(gn + 1, psc(GN) - 1));
+                const bool depth_valid = (SB % local_size == 0 || t < SB) && gk < psc(GK);
+                prefetch_b[x] = vec2(depth_valid && gn < psc(GN) ? v0 : 0.f, depth_valid && gn + 1 < psc(GN) ? v1 : 0.f);
+            }
+        }
+
+        for (int k = 0; k < psc(GK); k += int(KC))
+        {
+            barrier();
+
+            [[unroll]] for (uint x = 0; x < SA_d_localsize; x++)
+            {
+                const uint t = li + x * local_size;
+                if (SA % local_size == 0 || t < SA)
+                    store_fallback_a(t, prefetch_a[x]);
+            }
+            [[unroll]] for (uint x = 0; x < SB_d_localsize; x++)
+            {
+                const uint t = li + x * local_size;
+                if (SB % local_size == 0 || t < SB)
+                    store_fallback_b(t, prefetch_b[x]);
+            }
+
+            barrier();
+
+            const int kn = k + int(KC);
+            if (kn < psc(GK))
+            {
+                [[unroll]] for (uint x = 0; x < SA_d_localsize; x++)
+                {
+                    const uint t = li + x * local_size;
+                    const int gm = gm0 + int(t / (KC / 2));
+                    const int gk = kn + int(t % (KC / 2) * 2);
+                    // clamped unconditional loads keep the fetches of one chunk in flight together
+                    const int gmc = min(gm, psc(GM) - 1);
+                    const float v0 = load_a(gmc, min(gk, psc(GK) - 1));
+                    const float v1 = load_a(gmc, min(gk + 1, psc(GK) - 1));
+                    const bool row_valid = (SA % local_size == 0 || t < SA) && gm < psc(GM);
+                    prefetch_a[x] = vec2(row_valid && gk < psc(GK) ? v0 : 0.f, row_valid && gk + 1 < psc(GK) ? v1 : 0.f);
+                }
+                [[unroll]] for (uint x = 0; x < SB_d_localsize; x++)
+                {
+                    const uint t = li + x * local_size;
+                    const int gk = kn + int(t / (BN / 2));
+                    const int gn = gn0 + int(t % (BN / 2) * 2);
+                    const int gkc = min(gk, psc(GK) - 1);
+                    const float v0 = load_b(gkc, min(gn, psc(GN) - 1));
+                    const float v1 = load_b(gkc, min(gn + 1, psc(GN) - 1));
+                    const bool depth_valid = (SB % local_size == 0 || t < SB) && gk < psc(GK);
+                    prefetch_b[x] = vec2(depth_valid && gn < psc(GN) ? v0 : 0.f, depth_valid && gn + 1 < psc(GN) ? v1 : 0.f);
+                }
+            }
+
+            const int kc_end = min(int(KC), psc(GK) - k);
+            for (int kc = 0; kc < kc_end; kc += 2)
+            {
+                [[unroll]] for (uint qp = 0; qp < QPT; qp++)
+                {
+                    const uint qd = li + qp * local_size;
+                    if (qd >= BMd4_BNd4)
+                        continue;
+
+                    const uint lr = qd / (BN / 4) * 4;
+                    const uint lc = qd % (BN / 4) * 4;
+
+                    vec2 a[4];
+                    [[unroll]] for (uint x = 0; x < 4; x++)
+                    {
+                        a[x] = load_fallback_a(((lr + x) * KC + kc) / 2);
+                    }
+
+                    const vec4 b0 = vec4(load_fallback_b((kc * BN + lc) / 2), load_fallback_b((kc * BN + lc) / 2 + 1));
+                    [[unroll]] for (uint x = 0; x < 4; x++)
+                    {
+                        acc[qp][x] += a[x].x * b0;
+                    }
+
+                    // keep the exact fp32 operation sequence for an odd depth tail
+                    if (kc + 1 < kc_end)
+                    {
+                        const vec4 b1 = vec4(load_fallback_b(((kc + 1) * BN + lc) / 2), load_fallback_b(((kc + 1) * BN + lc) / 2 + 1));
+                        [[unroll]] for (uint x = 0; x < 4; x++)
+                        {
+                            acc[qp][x] += a[x].y * b1;
+                        }
+                    }
+                }
+            }
+        }
+
+        [[unroll]] for (uint qp = 0; qp < QPT; qp++)
+        {
+            const uint qd = li + qp * local_size;
+            if (qd >= BMd4_BNd4)
+                continue;
+
+            const uint lr = qd / (BN / 4) * 4;
+            const uint lc = qd % (BN / 4) * 4;
+
+            [[unroll]] for (uint x = 0; x < 16; x++)
+            {
+                const int gm = gm0 + int(lr + x / 4);
+                const int gn = gn0 + int(lc + x % 4);
+                if (gm < psc(GM) && gn < psc(GN))
+                    buffer_st1(top_blob_data, output_offset(gm, gn), acc[qp][x / 4][x % 4] * alpha);
+            }
+        }
+
+        return;
     }
 
 #if ncnn_VK_KHR_cooperative_matrix
@@ -691,31 +835,30 @@ void main()
                 const uint je = j + e * dj;
                 const int gm = int((mi + zm) * M + ie);
                 const int gn = int((ni + zn) * N + je);
-                const bool valid = gm < psc(GM) && gn < psc(GN);
+                do_store[e] = gm < psc(GM) && gn < psc(GN);
+                if (!do_store[e])
+                    continue;
 
-                const int sa = tmp_sa[(sgmi * UNROLL_SG_M + zm) * M + ie];
                 const int sb = tmp_sb[(sgni * UNROLL_SG_N + zn) * N + je];
-                const float c = valid ? load_c(gm, gn) : 0.f;
-                const float r = restore_scale(tmp_o[sgi][(zn * UNROLL_SG_M + zm) * (M * N) + ie * N + je], sa + sb);
-
-                // outputs that need fp32 are written by the fallback below
-                const bool fp32 = valid && needs_fp32(sa, sb, c, r);
-                if (fp32)
+                float acc;
+                if (has_B_fallback != 0 && sb >= 256)
                 {
-                    const uint lm = (sgmi * UNROLL_SG_M + zm) * M + ie;
-                    const uint ln = (sgni * UNROLL_SG_N + zn) * N + je;
-                    const int slot = atomicAdd(tmp_fallback_count, 1);
-                    if (slot < int(local_size * 2))
-                        tmp_fallback_list[slot] = (lm << 16) | ln;
+                    const int offset = fallback_b_offset(sb);
+                    acc = 0.f;
+                    for (int k = 0; k < psc(GK); k++)
+                        acc += load_a(gm, k) * float(buffer_ld1(B_bf16_blob_data, offset + k));
                 }
-                do_store[e] = valid && !fp32;
-
-                v[e] = (r + c) * alpha;
+                else
+                {
+                    const int sa = tmp_sa[(sgmi * UNROLL_SG_M + zm) * M + ie];
+                    acc = tmp_o[sgi][(zn * UNROLL_SG_M + zm) * (M * N) + ie * N + je] * scale_pow2(sa + sb);
+                }
+                v[e] = acc * alpha;
             }
 
-            const int gm0 = int((mi + zm) * M + i);
-            const int gn0 = int((ni + zn) * N + j);
-            const int offset = output_offset(gm0, gn0);
+            const int gm = int((mi + zm) * M + i);
+            const int gn = int((ni + zn) * N + j);
+            const int offset = output_offset(gm, gn);
             if (all(do_store) && offset % 4 == 0)
             {
                 buffer_st4(top_blob_data_4, offset / 4, v);
@@ -725,202 +868,9 @@ void main()
                 [[unroll]] for (uint e = 0; e < 4; e++)
                 {
                     if (do_store[e])
-                        buffer_st1(top_blob_data, output_offset(gm0 + int(e * di), gn0 + int(e * dj)), v[e]);
+                        buffer_st1(top_blob_data, output_offset(gm + int(e * di), gn + int(e * dj)), v[e]);
                 }
             }
-        }
-    }
-
-    barrier();
-
-    const int fallback_count = tmp_fallback_count;
-    if (fallback_count == 0)
-        return;
-
-    const int gm0 = int(wgmi * BM);
-    const int gn0 = int(wgni * BN);
-
-    if (fallback_count <= int(local_size * 2))
-    {
-        // a few rows or columns, spread their outputs evenly over the workgroup
-        for (int t = int(li); t < fallback_count; t += int(local_size))
-        {
-            const uint lmn = tmp_fallback_list[t];
-            const int gm = gm0 + int(lmn >> 16);
-            const int gn = gn0 + int(lmn & 0xffffu);
-            buffer_st1(top_blob_data, output_offset(gm, gn), gemm_fp32(gm, gn) * alpha);
-        }
-        return;
-    }
-
-    // fp32 tile of the whole workgroup in C-first k order, each lane owns 4x4 output blocks
-    const uint BMd4_BNd4 = BM / 4 * (BN / 4);
-    const uint QPT = (BMd4_BNd4 + local_size - 1) / local_size;
-
-    // acc[qp][x][y] is output row lr + x and column lc + y
-    vec4 acc[QPT][4];
-    [[unroll]] for (uint qp = 0; qp < QPT; qp++)
-    {
-        const uint qd = li + qp * local_size;
-        const uint lr = qd / (BN / 4) * 4;
-        const uint lc = qd % (BN / 4) * 4;
-
-        [[unroll]] for (uint x = 0; x < 4; x++)
-        {
-            [[unroll]] for (uint y = 0; y < 4; y++)
-            {
-                const int gm = gm0 + int(lr + x);
-                const int gn = gn0 + int(lc + y);
-                acc[qp][x][y] = qd < BMd4_BNd4 && gm < psc(GM) && gn < psc(GN) ? load_c(gm, gn) : 0.f;
-            }
-        }
-    }
-
-    // A pairs hold two depths of one row, B pairs hold two columns at one depth
-    const uint SA = BM * KC / 2;
-    const uint SB = KC * BN / 2;
-    const uint SA_d_localsize = (SA + local_size - 1) / local_size;
-    const uint SB_d_localsize = (SB + local_size - 1) / local_size;
-
-    vec2 prefetch_a[SA_d_localsize];
-    vec2 prefetch_b[SB_d_localsize];
-
-    // the next chunk is fetched into registers while the current one is computed
-    {
-        const int kn = 0;
-
-        [[unroll]] for (uint x = 0; x < SA_d_localsize; x++)
-        {
-            const uint t = li + x * local_size;
-            const int gm = gm0 + int(t / (KC / 2));
-            const int gk = kn + int(t % (KC / 2) * 2);
-            // clamped unconditional loads keep the fetches of one chunk in flight together
-            const int gmc = min(gm, psc(GM) - 1);
-            const float v0 = load_a(gmc, min(gk, psc(GK) - 1));
-            const float v1 = load_a(gmc, min(gk + 1, psc(GK) - 1));
-            const bool row_valid = (SA % local_size == 0 || t < SA) && gm < psc(GM);
-            prefetch_a[x] = vec2(row_valid && gk < psc(GK) ? v0 : 0.f, row_valid && gk + 1 < psc(GK) ? v1 : 0.f);
-        }
-        [[unroll]] for (uint x = 0; x < SB_d_localsize; x++)
-        {
-            const uint t = li + x * local_size;
-            const int gk = kn + int(t / (BN / 2));
-            const int gn = gn0 + int(t % (BN / 2) * 2);
-            const int gkc = min(gk, psc(GK) - 1);
-            const float v0 = load_b(gkc, min(gn, psc(GN) - 1));
-            const float v1 = load_b(gkc, min(gn + 1, psc(GN) - 1));
-            const bool depth_valid = (SB % local_size == 0 || t < SB) && gk < psc(GK);
-            prefetch_b[x] = vec2(depth_valid && gn < psc(GN) ? v0 : 0.f, depth_valid && gn + 1 < psc(GN) ? v1 : 0.f);
-        }
-    }
-
-    for (int k = 0; k < psc(GK); k += int(KC))
-    {
-        barrier();
-
-        [[unroll]] for (uint x = 0; x < SA_d_localsize; x++)
-        {
-            const uint t = li + x * local_size;
-            if (SA % local_size == 0 || t < SA)
-                store_fallback_a(t, prefetch_a[x]);
-        }
-        [[unroll]] for (uint x = 0; x < SB_d_localsize; x++)
-        {
-            const uint t = li + x * local_size;
-            if (SB % local_size == 0 || t < SB)
-                store_fallback_b(t, prefetch_b[x]);
-        }
-
-        barrier();
-
-        const int kn = k + int(KC);
-        if (kn < psc(GK))
-        {
-            [[unroll]] for (uint x = 0; x < SA_d_localsize; x++)
-            {
-                const uint t = li + x * local_size;
-                const int gm = gm0 + int(t / (KC / 2));
-                const int gk = kn + int(t % (KC / 2) * 2);
-                // clamped unconditional loads keep the fetches of one chunk in flight together
-                const int gmc = min(gm, psc(GM) - 1);
-                const float v0 = load_a(gmc, min(gk, psc(GK) - 1));
-                const float v1 = load_a(gmc, min(gk + 1, psc(GK) - 1));
-                const bool row_valid = (SA % local_size == 0 || t < SA) && gm < psc(GM);
-                prefetch_a[x] = vec2(row_valid && gk < psc(GK) ? v0 : 0.f, row_valid && gk + 1 < psc(GK) ? v1 : 0.f);
-            }
-            [[unroll]] for (uint x = 0; x < SB_d_localsize; x++)
-            {
-                const uint t = li + x * local_size;
-                const int gk = kn + int(t / (BN / 2));
-                const int gn = gn0 + int(t % (BN / 2) * 2);
-                const int gkc = min(gk, psc(GK) - 1);
-                const float v0 = load_b(gkc, min(gn, psc(GN) - 1));
-                const float v1 = load_b(gkc, min(gn + 1, psc(GN) - 1));
-                const bool depth_valid = (SB % local_size == 0 || t < SB) && gk < psc(GK);
-                prefetch_b[x] = vec2(depth_valid && gn < psc(GN) ? v0 : 0.f, depth_valid && gn + 1 < psc(GN) ? v1 : 0.f);
-            }
-        }
-
-        const int kc_end = min(int(KC), psc(GK) - k);
-        for (int kc = 0; kc < kc_end; kc += 2)
-        {
-            [[unroll]] for (uint qp = 0; qp < QPT; qp++)
-            {
-                const uint qd = li + qp * local_size;
-                const uint lr = qd / (BN / 4) * 4;
-                const uint lc = qd % (BN / 4) * 4;
-
-                vec2 a[4];
-                [[unroll]] for (uint x = 0; x < 4; x++)
-                {
-                    a[x] = load_fallback_a(((lr + x) * KC + kc) / 2);
-                }
-
-                const vec4 b0 = vec4(load_fallback_b((kc * BN + lc) / 2), load_fallback_b((kc * BN + lc) / 2 + 1));
-                [[unroll]] for (uint x = 0; x < 4; x++)
-                {
-                    acc[qp][x] = fma(vec4(a[x].x), b0, acc[qp][x]);
-                }
-
-                // keep the exact fp32 operation sequence for an odd depth tail
-                if (kc + 1 < kc_end)
-                {
-                    const vec4 b1 = vec4(load_fallback_b(((kc + 1) * BN + lc) / 2), load_fallback_b(((kc + 1) * BN + lc) / 2 + 1));
-                    [[unroll]] for (uint x = 0; x < 4; x++)
-                    {
-                        acc[qp][x] = fma(vec4(a[x].y), b1, acc[qp][x]);
-                    }
-                }
-            }
-        }
-    }
-
-    [[unroll]] for (uint qp = 0; qp < QPT; qp++)
-    {
-        const uint qd = li + qp * local_size;
-        const uint lr = qd / (BN / 4) * 4;
-        const uint lc = qd % (BN / 4) * 4;
-
-        [[unroll]] for (uint x = 0; x < 16; x++)
-        {
-            const uint lm = lr + x / 4;
-            const uint ln = lc + x % 4;
-            const int gm = gm0 + int(lm);
-            const int gn = gn0 + int(ln);
-            if (qd >= BMd4_BNd4 || gm >= psc(GM) || gn >= psc(GN))
-                continue;
-
-            // the accumulator of the owning subgroup decides like the store pass above
-            const uint osgi = lm / (UNROLL_SG_M * M) * UNROLL_WG_N + ln / (UNROLL_SG_N * N);
-            const uint ozm = lm / M % UNROLL_SG_M;
-            const uint ozn = ln / N % UNROLL_SG_N;
-            const int sa = tmp_sa[lm];
-            const int sb = tmp_sb[ln];
-            const float c = load_c(gm, gn);
-            const float r = restore_scale(tmp_o[osgi][(ozn * UNROLL_SG_M + ozm) * (M * N) + (lm % M) * N + ln % N], sa + sb);
-
-            if (needs_fp32(sa, sb, c, r))
-                buffer_st1(top_blob_data, output_offset(gm, gn), acc[qp][x / 4][x % 4] * alpha);
         }
     }
 }
