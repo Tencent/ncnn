@@ -10,8 +10,12 @@
 #include <stdio.h>
 #include <string.h>
 
-static int permute_max_elempack()
+static int permute_max_elempack(int bits)
 {
+#if NCNN_ARM82
+    if (bits == 16 && ncnn::cpu_support_arm_asimdhp())
+        return 8;
+#endif
 #if NCNN_AVX512
     if (ncnn::cpu_support_x86_avx512())
         return 16;
@@ -118,7 +122,7 @@ static int test_permute_packing(ncnn::Layer* op, int dims, int w, int h, int d, 
             {
                 const int axis = shape[order[dims - 1]];
                 expected_pack = 1;
-                for (int p = 4; p <= permute_max_elempack(); p *= 2)
+                for (int p = 4; p <= permute_max_elempack(bits); p *= 2)
                 {
                     if (axis % p == 0)
                         expected_pack = p;
@@ -173,7 +177,7 @@ static int test_permute_allocation(ncnn::Layer* op)
     const int packs[] = {1, 4, 8, 16};
     for (int bits = 16; bits <= 32; bits *= 2)
     {
-        for (int i = 0; i < 4 && packs[i] <= permute_max_elempack(); i++)
+        for (int i = 0; i < 4 && packs[i] <= permute_max_elempack(bits); i++)
         {
             ncnn::Mat a(8, 8, 2, (size_t)(bits / 8 * packs[i]), packs[i]);
             for (int order = 0; order < 6; order++)
@@ -287,6 +291,61 @@ static int test_permute_batch(ncnn::Layer* op)
 }
 #endif // NCNN_STRING && NCNN_BATCH
 
+#if NCNN_STRING
+static int test_permute_storage_transition(int mask, bool use_fp16, bool use_bf16)
+{
+    ncnn::Net net;
+    net.opt.num_threads = 1;
+    net.opt.use_vulkan_compute = false;
+    net.opt.use_packing_layout = true;
+    net.opt.use_fp16_packed = use_fp16;
+    net.opt.use_fp16_storage = use_fp16;
+    net.opt.use_fp16_arithmetic = use_fp16;
+    net.opt.use_bf16_storage = use_bf16;
+    char param[256];
+    snprintf(param, sizeof(param), "7767517\n3 3\nInput input 0 1 in\nPermute p0 1 1 in mid 0=2\nPermute p1 1 1 mid out 0=1 31=%d\n", mask);
+    const unsigned char weights[4] = {0};
+    const unsigned char* weights_ptr = weights;
+    ncnn::DataReaderFromMemory mb(weights_ptr);
+    if (net.load_param_mem(param) != 0 || net.load_model(mb) != 0)
+        return -1;
+    ncnn::Mat a(2, 8, 2);
+    float val = 1.f;
+    for (int q = 0; q < a.c; q++)
+    {
+        for (int y = 0; y < a.h; y++)
+        {
+            float* ptr = a.channel(q).row(y);
+            for (int x = 0; x < a.w; x++)
+                ptr[x] = val++;
+        }
+    }
+    ncnn::Extractor ex = net.create_extractor();
+    ncnn::Mat out;
+    if (ex.input("in", a) != 0 || ex.extract("out", out) != 0)
+        return -1;
+    if (out.dims != 3 || out.w != 2 || out.h != 2 || out.c != 8 || out.elempack != 1 || out.elembits() != 32)
+        return -1;
+    for (int q = 0; q < out.c; q++)
+    {
+        for (int y = 0; y < out.h; y++)
+        {
+            const float* ptr = out.channel(q).row(y);
+            for (int x = 0; x < out.w; x++)
+            {
+                const float expected = a.channel(x).row(q)[y];
+                if (ptr[x] != expected)
+                {
+                    fprintf(stderr, "permute storage transition failed mask=%d at (%d %d %d) expected=%f actual=%f\n", mask, x, y, q, expected, ptr[x]);
+                    return -1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+#endif // NCNN_STRING
+
 int main()
 {
     ncnn::Layer* op = ncnn::create_layer_cpu(ncnn::LayerType::Permute);
@@ -303,7 +362,7 @@ int main()
     {
         for (int dims = 2; dims <= 4 && !ret; dims++)
         {
-            for (int p = 0; p < 4 && packs[p] <= permute_max_elempack() && !ret; p++)
+            for (int p = 0; p < 4 && packs[p] <= permute_max_elempack(bits) && !ret; p++)
             {
                 ret = test_permute_packing(op, dims, 7, 5, 3, 2, packs[p], bits, true, 1, true)
                       || test_permute_packing(op, dims, 8, 16, 4, 2, packs[p], bits, true, 2, false)
@@ -316,7 +375,7 @@ int main()
     }
     for (int bits = 16; bits <= 32 && !ret; bits *= 2)
     {
-        for (int p = 0; p < 4 && packs[p] <= permute_max_elempack() && !ret; p++)
+        for (int p = 0; p < 4 && packs[p] <= permute_max_elempack(bits) && !ret; p++)
         {
             // exercise pack16 on each output packing axis and unpacked spatial permutations
             ret = test_permute_packing(op, 4, 16, 16, 16, 2, packs[p], bits, true, 2, true)
@@ -332,7 +391,7 @@ int main()
     // single channel groups cover large spatial matrices and multiple slices
     for (int bits = 16; bits <= 32 && !ret; bits *= 2)
     {
-        for (int p = 0; p < 4 && packs[p] <= permute_max_elempack() && !ret; p++)
+        for (int p = 0; p < 4 && packs[p] <= permute_max_elempack(bits) && !ret; p++)
         {
             ret = test_permute_packing(op, 3, 4096, 16, 1, 1, packs[p], bits, true, 4, true)
                   || test_permute_packing(op, 4, 65, 1, 513, 1, packs[p], bits, true, 4, true)
@@ -355,7 +414,7 @@ int main()
     {
         for (int threads = 1; threads <= 4 && !ret; threads *= 2)
         {
-            for (int p = 0; p < 4 && packs[p] <= permute_max_elempack() && !ret; p++)
+            for (int p = 0; p < 4 && packs[p] <= permute_max_elempack(bits) && !ret; p++)
             {
                 for (int packing = 0; packing < 2 && !ret; packing++)
                 {
@@ -391,7 +450,7 @@ int main()
     // degenerate packed planes and a few long records with multiple slices
     for (int bits = 16; bits <= 32 && !ret; bits *= 2)
     {
-        for (int p = 0; p < 4 && packs[p] <= permute_max_elempack() && !ret; p++)
+        for (int p = 0; p < 4 && packs[p] <= permute_max_elempack(bits) && !ret; p++)
         {
             ret = test_permute_packing(op, 3, 4097, 1, 1, 2, packs[p], bits, true, 1, true)
                   || test_permute_packing(op, 3, 1, 4097, 1, 2, packs[p], bits, true, 1, true);
@@ -401,7 +460,7 @@ int main()
     // explicit channel strides must survive every slice and output-group traversal
     for (int bits = 16; bits <= 32 && !ret; bits *= 2)
     {
-        for (int p = 0; p < 4 && packs[p] <= permute_max_elempack() && !ret; p++)
+        for (int p = 0; p < 4 && packs[p] <= permute_max_elempack(bits) && !ret; p++)
         {
             ret = test_permute_packing(op, 4, 8, 16, 4, 17, packs[p], bits, true, 1, true, 5)
                   || test_permute_packing(op, 4, 8, 16, 4, 17, packs[p], bits, true, 8, true, 5)
@@ -412,7 +471,7 @@ int main()
     // a one-dimensional permutation always aliases the input, including packing disabled
     for (int bits = 16; bits <= 32 && !ret; bits *= 2)
     {
-        for (int p = 0; p < 4 && packs[p] <= permute_max_elempack() && !ret; p++)
+        for (int p = 0; p < 4 && packs[p] <= permute_max_elempack(bits) && !ret; p++)
         {
             ncnn::Mat a(7, (size_t)(bits / 8 * packs[p]), packs[p]);
             for (int packing = 0; packing < 2; packing++)
@@ -443,8 +502,12 @@ int main()
         }
     }
     if (!ret) ret = test_permute_allocation(op);
-    for (int p = 0; p < 4 && packs[p] <= permute_max_elempack() && !ret; p++)
+    for (int p = 0; p < 4 && packs[p] <= permute_max_elempack(32) && !ret; p++)
         ret = test_permute_packing(op, 4, 17, 9, 5, 3, packs[p], 32, true, 2, true);
+#if NCNN_STRING
+    if (!ret) ret = test_permute_storage_transition(2, true, false);
+    if (!ret) ret = test_permute_storage_transition(4, false, true);
+#endif
 #if NCNN_STRING && NCNN_BATCH
     if (!ret) ret = test_permute_batch(op);
 #endif

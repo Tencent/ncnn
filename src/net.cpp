@@ -615,7 +615,7 @@ int NetPrivate::convert_layout(Mat& bottom_blob, const Layer* layer, const Optio
             if (layer->support_any_packing)
             {
                 // layer handles pack/unpack
-                dst_elempack = bottom_blob.elempack;
+                dst_elempack = std::min(dst_elempack, bottom_blob.elempack);
             }
         }
     }
