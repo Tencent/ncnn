@@ -5,15 +5,16 @@
 
 #include "layer_shader_type.h"
 
+#include <float.h>
 #include <limits.h>
 #include <string.h>
 
 namespace ncnn {
 
 // 256 marks a row that cannot be scaled to normal fp16
-static void compute_bf16_scales(const Mat& data_bf16, Mat& scales, int rows, int K, int trans, const Option& opt)
+static void compute_bf16_scales(const Mat& data, Mat& scales, int rows, int K, int trans, const Option& opt)
 {
-    const unsigned short* ptr = data_bf16;
+    const float* ptr = data;
     int* scale_ptr = scales;
 
     // blocks of rows keep the strided layout cache friendly
@@ -25,26 +26,24 @@ static void compute_bf16_scales(const Mat& data_bf16, Mat& scales, int rows, int
         const int i0 = ii * 64;
         const int n = std::min(64, rows - i0);
 
-        // biased exponent range of the nonzero values
-        int emin[64];
-        int emax[64];
+        float absmin[64];
+        float absmax[64];
         for (int i = 0; i < n; i++)
         {
-            emin[i] = 255;
-            emax[i] = 0;
+            absmin[i] = FLT_MAX;
+            absmax[i] = 0.f;
         }
 
         if (trans)
         {
             for (int k = 0; k < K; k++)
             {
-                const unsigned short* p = ptr + (size_t)k * rows + i0;
+                const float* p = ptr + (size_t)k * rows + i0;
                 for (int i = 0; i < n; i++)
                 {
-                    const int v = p[i] & 0x7fff;
-                    const int e = v >> 7;
-                    emin[i] = std::min(emin[i], v ? e : 255);
-                    emax[i] = std::max(emax[i], e);
+                    const float v = fabsf(p[i]);
+                    absmin[i] = std::min(absmin[i], v != 0.f ? v : FLT_MAX);
+                    absmax[i] = std::max(absmax[i], v);
                 }
             }
         }
@@ -52,26 +51,27 @@ static void compute_bf16_scales(const Mat& data_bf16, Mat& scales, int rows, int
         {
             for (int i = 0; i < n; i++)
             {
-                const unsigned short* p = ptr + (size_t)(i0 + i) * K;
-                int e0 = 255;
-                int e1 = 0;
+                const float* p = ptr + (size_t)(i0 + i) * K;
+                float minval = FLT_MAX;
+                float maxval = 0.f;
                 for (int k = 0; k < K; k++)
                 {
-                    const int v = p[k] & 0x7fff;
-                    const int e = v >> 7;
-                    e0 = std::min(e0, v ? e : 255);
-                    e1 = std::max(e1, e);
+                    const float v = fabsf(p[k]);
+                    minval = std::min(minval, v != 0.f ? v : FLT_MAX);
+                    maxval = std::max(maxval, v);
                 }
-                emin[i] = e0;
-                emax[i] = e1;
+                absmin[i] = minval;
+                absmax[i] = maxval;
             }
         }
 
         for (int i = 0; i < n; i++)
         {
             // keep the scaled values normal in fp16 and the scale factors normal in fp32
-            const int scale = emax[i] == 0 ? 0 : std::max(emax[i] - 127 - 15, -112);
-            const bool fits = emax[i] == 0 || emin[i] - 127 - scale >= -14;
+            const int emin = float32_to_bfloat16(absmin[i]) >> 7;
+            const int emax = float32_to_bfloat16(absmax[i]) >> 7;
+            const int scale = emax == 0 ? 0 : std::max(emax - 127 - 15, -112);
+            const bool fits = emax == 0 || emin - 127 - scale >= -14;
             scale_ptr[i0 + i] = fits ? scale : 256;
         }
     }
@@ -82,13 +82,13 @@ static int64_t gemm_bf16_padded_size(int extent, int tile)
     return ((int64_t)extent + tile - 1) / tile * tile;
 }
 
-static void pack_bf16_tiles(const Mat& data_bf16, const Mat& scales, Mat& packed, int rows, int K, int trans, int R, int coopmat_K, int UNROLL_SG_R, int UNROLL_SG_K, int UNROLL_WG_R, int kmajor, const Option& opt)
+static void pack_bf16_tiles(const Mat& data, const Mat& scales, Mat& packed, int rows, int K, int trans, int R, int coopmat_K, int UNROLL_SG_R, int UNROLL_SG_K, int UNROLL_WG_R, int kmajor, const Option& opt)
 {
     const int block_r = R * UNROLL_SG_R * UNROLL_WG_R;
     const int kk = (K + coopmat_K - 1) / coopmat_K;
     const int kfull = kk / UNROLL_SG_K * UNROLL_SG_K;
 
-    const unsigned short* ptr = data_bf16;
+    const float* ptr = data;
     const int* scale_ptr = scales;
     const int nn_groups = packed.h * UNROLL_WG_R * UNROLL_SG_R;
 
@@ -118,7 +118,8 @@ static void pack_bf16_tiles(const Mat& data_bf16, const Mat& scales, Mat& packed
                 for (int kj = 0; kj < coopmat_K; kj++)
                 {
                     const int k = kb * coopmat_K + kj;
-                    const unsigned short v = s < 256 && k < K ? ptr[trans ? (size_t)k * rows + r : (size_t)r * K + k] : 0;
+                    const size_t index = trans ? (size_t)k * rows + r : (size_t)r * K + k;
+                    const unsigned short v = s < 256 && k < K ? float32_to_bfloat16(ptr[index]) : 0;
 
                     // exact for rows that fit, the exponent lands in [1, 30]
                     unsigned short h = v & 0x8000;
@@ -134,8 +135,9 @@ static void pack_bf16_tiles(const Mat& data_bf16, const Mat& scales, Mat& packed
 
 static void pack_B_bf16_fallback(const Mat& B, const Mat& scales, Mat& fallback, int N, int K, int transB, const Option& opt)
 {
-    const unsigned short* ptr = B;
+    const float* ptr = B;
     const int* scale_ptr = scales;
+    const int stride = transB ? 1 : N;
 
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int j = 0; j < N; j++)
@@ -143,16 +145,10 @@ static void pack_B_bf16_fallback(const Mat& B, const Mat& scales, Mat& fallback,
         if (scale_ptr[j] < 256)
             continue;
 
+        const float* p = transB ? ptr + (size_t)j * K : ptr + j;
         unsigned short* outptr = fallback.row<unsigned short>(scale_ptr[j] - 256);
-        if (transB)
-        {
-            memcpy(outptr, ptr + (size_t)j * K, K * sizeof(unsigned short));
-        }
-        else
-        {
-            for (int k = 0; k < K; k++)
-                outptr[k] = ptr[(size_t)k * N + j];
-        }
+        for (int k = 0; k < K; k++)
+            outptr[k] = float32_to_bfloat16(p[(size_t)k * stride]);
 
         if (K & 1)
             outptr[K] = 0;
@@ -395,19 +391,16 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
         const int64_t padded_n = gemm_bf16_padded_size(N, block_n);
         const int64_t padded_k = gemm_bf16_padded_size(K, coopmat_K);
 
-        Mat A_data_bf16;
-        Mat B_data_bf16;
         Mat A_scales;
         Mat B_scales;
         bool fallback = (constantA && padded_m * padded_k > INT_MAX) || (constantB && padded_n * padded_k > INT_MAX);
         if (!fallback && constantA)
         {
-            cast_float32_to_bfloat16(A_data, A_data_bf16, opt);
             A_scales.create(M, (size_t)4u, 1);
-            if (A_data_bf16.empty() || A_scales.empty())
+            if (A_scales.empty())
                 return -100;
 
-            compute_bf16_scales(A_data_bf16, A_scales, M, K, transA, opt);
+            compute_bf16_scales(A_data, A_scales, M, K, transA, opt);
             const int* scales = A_scales;
             for (int i = 0; i < M; i++)
             {
@@ -420,12 +413,11 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
         }
         if (!fallback && constantB)
         {
-            cast_float32_to_bfloat16(B_data, B_data_bf16, opt);
             B_scales.create(N, (size_t)4u, 1);
-            if (B_data_bf16.empty() || B_scales.empty())
+            if (B_scales.empty())
                 return -100;
 
-            compute_bf16_scales(B_data_bf16, B_scales, N, K, !transB, opt);
+            compute_bf16_scales(B_data, B_scales, N, K, !transB, opt);
             int* scales = B_scales;
             // 256 + index selects the original bf16 column
             for (int j = 0; j < N; j++)
@@ -449,7 +441,7 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
                 if (A_data_packed.empty())
                     return -100;
 
-                pack_bf16_tiles(A_data_bf16, A_scales, A_data_packed, M, K, transA, coopmat_M, coopmat_K, UNROLL_SG_M, UNROLL_SG_K, UNROLL_WG_M, 0, opt);
+                pack_bf16_tiles(A_data, A_scales, A_data_packed, M, K, transA, coopmat_M, coopmat_K, UNROLL_SG_M, UNROLL_SG_K, UNROLL_WG_M, 0, opt);
             }
             if (constantB)
             {
@@ -458,7 +450,7 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
                 if (B_data_packed.empty())
                     return -100;
 
-                pack_bf16_tiles(B_data_bf16, B_scales, B_data_packed, N, K, !transB, coopmat_N, coopmat_K, UNROLL_SG_N, UNROLL_SG_K, UNROLL_WG_N, 1, opt);
+                pack_bf16_tiles(B_data, B_scales, B_data_packed, N, K, !transB, coopmat_N, coopmat_K, UNROLL_SG_N, UNROLL_SG_K, UNROLL_WG_N, 1, opt);
 
                 if (B_fallback_count)
                 {
@@ -467,7 +459,7 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
                     if (B_data_bf16_fallback.empty())
                         return -100;
 
-                    pack_B_bf16_fallback(B_data_bf16, B_scales, B_data_bf16_fallback, N, K, transB, opt);
+                    pack_B_bf16_fallback(B_data, B_scales, B_data_bf16_fallback, N, K, transB, opt);
                 }
             }
         }
