@@ -476,8 +476,13 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
         uint32_t pack_local_size = 128;
         if (constantK > 0)
         {
+            const uint32_t pack_subgroup_size = vkdev->info.subgroup_size();
+            if (256 <= vkdev->info.max_workgroup_invocations() && 256 <= vkdev->info.max_workgroup_size_x()
+                    && 256 / pack_subgroup_size <= vkdev->info.max_compute_workgroup_subgroups())
+                pack_local_size = 256;
+
             const int64_t padded_k = gemm_bf16_padded_size(constantK, coopmat_K);
-            const uint32_t min_local_size = std::max(4u, vkdev->info.subgroup_size());
+            const uint32_t min_local_size = std::max(4u, pack_subgroup_size);
             // each invocation packs four depths per iteration
             while (pack_local_size > min_local_size && padded_k <= (pack_local_size / 2) * 4)
                 pack_local_size /= 2;
