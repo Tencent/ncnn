@@ -721,8 +721,9 @@ VkBufferMemory* VkBlobAllocator::fastMalloc(size_t size)
             ptr->capacity = aligned_size;
             ptr->mapped_ptr = d->buffer_blocks[i]->mapped_ptr;
             ptr->memory_type_index = d->buffer_blocks[i]->memory_type_index;
-            ptr->access_flags = 0;
-            ptr->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+            // the spare range may still be accessed by recorded commands of its previous owner
+            ptr->access_flags = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+            ptr->stage_flags = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
             ptr->storage_type = 0;
 
             // adjust buffer_budgets
@@ -1004,9 +1005,10 @@ VkImageMemory* VkBlobAllocator::fastMalloc(int w, int h, int c, size_t elemsize,
 
             ptr->imageview = create_imageview(ptr->image, format);
 
-            ptr->access_flags = 0;
+            // the spare range may still be accessed by recorded commands of its previous owner
+            ptr->access_flags = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
             ptr->image_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-            ptr->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+            ptr->stage_flags = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
             ptr->command_refcount = 0;
 
             if (bind_base_offset != bind_offset)
@@ -1441,6 +1443,17 @@ int WeightFile::finalize()
             return ret;
         }
     }
+
+#if NCNN_STDIO && defined _WIN32 && !NCNN_WINXP
+    // trim unlocked pages from the working set, ignoring the expected ERROR_NOT_LOCKED
+    for (size_t i = 0; i < mappings.size(); i++)
+        VirtualUnlock(mappings[i].base, mappings[i].mapped_size);
+#elif (defined __linux__ || defined __ANDROID__ || defined __APPLE__) && !defined __OHOS__ && defined MADV_DONTNEED
+    // advise that resident pages can be reclaimed without invalidating the weight views
+    for (size_t i = 0; i < mappings.size(); i++)
+        madvise(mappings[i].base, mappings[i].mapped_size, MADV_DONTNEED);
+#endif
+
     return 0;
 }
 
@@ -2093,7 +2106,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
                 else
                 {
                     // discrete gpu, device local
-                    if (vkdev->info.resizable_bar_enabled())
+                    if (vkdev->info.type() != 0 && vkdev->info.resizable_bar_enabled())
                     {
                         buffer_memory_type_index = vkdev->find_memory_index(memoryRequirements2.memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
                     }
@@ -2244,7 +2257,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
             else
             {
                 // discrete gpu, device local
-                if (vkdev->info.resizable_bar_enabled())
+                if (vkdev->info.type() != 0 && vkdev->info.resizable_bar_enabled())
                 {
                     buffer_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
                 }
@@ -2489,7 +2502,7 @@ VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsiz
                 else
                 {
                     // discrete gpu, device local
-                    if (vkdev->info.resizable_bar_enabled())
+                    if (vkdev->info.type() != 0 && vkdev->info.resizable_bar_enabled())
                     {
                         image_memory_type_index = vkdev->find_memory_index(memoryRequirements2.memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
                     }
@@ -2694,7 +2707,7 @@ VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsiz
             else
             {
                 // discrete gpu, device local
-                if (vkdev->info.resizable_bar_enabled())
+                if (vkdev->info.type() != 0 && vkdev->info.resizable_bar_enabled())
                 {
                     image_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
                 }
