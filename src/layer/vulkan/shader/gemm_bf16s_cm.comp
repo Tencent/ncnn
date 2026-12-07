@@ -6,6 +6,9 @@
 #extension GL_EXT_control_flow_attributes : require
 
 #extension GL_KHR_shader_subgroup_basic : require
+#if ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
 
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_EXT_shader_explicit_arithmetic_types : require
@@ -84,6 +87,9 @@ shared uvec2 tmp_b[UNROLL_WG_N][tmp_b_row];
 shared float tmp_o[UNROLL_WG_N * UNROLL_WG_M][UNROLL_SG_N * UNROLL_SG_M * M * N];
 shared int tmp_sa[UNROLL_WG_M * UNROLL_SG_M * M];
 shared int tmp_sb[UNROLL_WG_N * UNROLL_SG_N * N];
+#if ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+shared ivec4 tmp_scale_range[UNROLL_WG_M * UNROLL_WG_N];
+#endif
 shared int tmp_use_fp32;
 
 // the fp32 fallback reuses tmp_a and tmp_b as BM x KC and KC x BN fp32 chunks of uvec2 pairs
@@ -219,41 +225,85 @@ void main()
     const uint rows = min(BM, uint(psc(GM) - gm0));
     const uint cols = min(BN, uint(psc(GN) - gn0));
 
+#if ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    ivec2 min_scale = ivec2(256);
+    ivec2 max_scale = ivec2(-256);
+
+    for (uint t = li; t < BM; t += local_size)
+    {
+        const int sa = t < rows ? A_scales_data[gm0 + int(t)] : 0;
+        tmp_sa[t] = sa;
+
+        if (t >= rows)
+            continue;
+
+        min_scale.x = min(min_scale.x, sa);
+        max_scale.x = max(max_scale.x, sa);
+    }
+    for (uint t = li; t < BN; t += local_size)
+    {
+        const int sb = t < cols ? B_scales_data[gn0 + int(t)] : 0;
+        tmp_sb[t] = sb;
+
+        if (t >= cols || (has_B_fallback != 0 && sb >= 256))
+            continue;
+
+        min_scale.y = min(min_scale.y, sb);
+        max_scale.y = max(max_scale.y, sb);
+    }
+
+    min_scale = subgroupMin(min_scale);
+    max_scale = subgroupMax(max_scale);
+    if (subgroupElect())
+    {
+        tmp_scale_range[sgi] = ivec4(min_scale, max_scale);
+    }
+#else
     for (uint t = li; t < BM; t += local_size)
         tmp_sa[t] = t < rows ? A_scales_data[gm0 + int(t)] : 0;
     for (uint t = li; t < BN; t += local_size)
         tmp_sb[t] = t < cols ? B_scales_data[gn0 + int(t)] : 0;
+#endif
 
     barrier();
 
     if (li == 0)
     {
-        int min_sa = tmp_sa[0];
-        int max_sa = min_sa;
-        for (uint t = 1; t < rows; t++)
+        ivec2 min_s = ivec2(256);
+        ivec2 max_s = ivec2(-256);
+
+#if ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+        [[unroll]] for (uint i = 0; i < UNROLL_WG_M * UNROLL_WG_N; i++)
         {
-            min_sa = min(min_sa, tmp_sa[t]);
-            max_sa = max(max_sa, tmp_sa[t]);
+            const ivec4 s = tmp_scale_range[i];
+            min_s = min(min_s, s.xy);
+            max_s = max(max_s, s.zw);
+        }
+#else
+        for (uint t = 0; t < rows; t++)
+        {
+            const int sa = tmp_sa[t];
+            min_s.x = min(min_s.x, sa);
+            max_s.x = max(max_s.x, sa);
         }
 
-        int min_sb = 256;
-        int max_sb = -256;
         for (uint t = 0; t < cols; t++)
         {
             const int sb = tmp_sb[t];
             if (has_B_fallback != 0 && sb >= 256)
                 continue;
 
-            min_sb = min(min_sb, sb);
-            max_sb = max(max_sb, sb);
+            min_s.y = min(min_s.y, sb);
+            max_s.y = max(max_s.y, sb);
         }
+#endif
 
         // scaled operands are below 2^16 and are multiples of 2^-21
         // bound the unscaled dot product away from fp32 overflow and subnormals
         const int log2_k = findMSB(uint(psc(GK) - 1)) + 1;
-        const bool fits = max_sa != 256 && max_sb != 256 && min_sb <= max_sb
-                          && max_sa + max_sb + 32 + log2_k <= 126
-                          && min_sa + min_sb - 42 >= -126;
+        const bool fits = max_s.x != 256 && max_s.y != 256 && min_s.y <= max_s.y
+                          && max_s.x + max_s.y + 32 + log2_k <= 126
+                          && min_s.x + min_s.y - 42 >= -126;
         tmp_use_fp32 = fits ? 0 : 1;
     }
 

@@ -351,13 +351,15 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
             const size_t shared_o = (use_bf16_cooperative_matrix_emulation ? 4 : 2) * coopmat_M * coopmat_N;
             // the bf16 emulation stages one scale per tile row and column and a workgroup fallback flag
             const size_t shared_s = use_bf16_cooperative_matrix_emulation ? 4 : 0;
+            const size_t shared_scale_range = use_bf16_cooperative_matrix_emulation && (support_subgroup_ops & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) ? 16 : 0;
 
             for (;;)
             {
                 const size_t shared_bytes = shared_a * UNROLL_WG_M * UNROLL_SG_M * UNROLL_SG_K
                                             + shared_b * UNROLL_WG_N * UNROLL_SG_N * UNROLL_SG_K
                                             + shared_o * UNROLL_WG_M * UNROLL_WG_N * UNROLL_SG_M * UNROLL_SG_N
-                                            + shared_s * (coopmat_M * UNROLL_SG_M * UNROLL_WG_M + coopmat_N * UNROLL_SG_N * UNROLL_WG_N + 1);
+                                            + shared_s * (coopmat_M * UNROLL_SG_M * UNROLL_WG_M + coopmat_N * UNROLL_SG_N * UNROLL_WG_N + 1)
+                                            + shared_scale_range * UNROLL_WG_M * UNROLL_WG_N;
                 const uint32_t invocations = coopmat_subgroup_size * UNROLL_WG_M * UNROLL_WG_N;
                 if (shared_bytes <= vkdev->info.max_shared_memory_size() && invocations <= vkdev->info.max_workgroup_invocations()
                         && invocations <= vkdev->info.max_workgroup_size_x() && (uint32_t)(UNROLL_WG_M * UNROLL_WG_N) <= vkdev->info.max_compute_workgroup_subgroups())
