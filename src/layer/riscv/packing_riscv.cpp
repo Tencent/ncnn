@@ -13,6 +13,154 @@
 
 namespace ncnn {
 
+// copy n lanes (lane_size bytes each) with independent src/dst strides
+static void packing_riscv_copy_lane(unsigned char* dst, size_t dst_step, const unsigned char* src, size_t src_step, size_t n, size_t lane_size)
+{
+    if (lane_size == 1)
+    {
+        for (size_t i = 0; i < n; i++)
+        {
+            *dst = *src;
+            dst += dst_step;
+            src += src_step;
+        }
+    }
+    else if (lane_size == 2)
+    {
+        for (size_t i = 0; i < n; i++)
+        {
+            memcpy(dst, src, 2);
+            dst += dst_step;
+            src += src_step;
+        }
+    }
+    else if (lane_size == 4)
+    {
+        for (size_t i = 0; i < n; i++)
+        {
+            memcpy(dst, src, 4);
+            dst += dst_step;
+            src += src_step;
+        }
+    }
+    else if (lane_size == 8)
+    {
+        for (size_t i = 0; i < n; i++)
+        {
+            memcpy(dst, src, 8);
+            dst += dst_step;
+            src += src_step;
+        }
+    }
+    else
+    {
+        for (size_t i = 0; i < n; i++)
+        {
+            memcpy(dst, src, lane_size);
+            dst += dst_step;
+            src += src_step;
+        }
+    }
+}
+
+// dims 3/4 conversions whose pack sizes are not covered by the specialized
+// paths above (e.g. pack16 on vlen=256). walk whichever side owns each block
+// exactly once, hoist the channel pointers and copy whole lanes in 16-element
+// tiles.
+static int packing_riscv_forward_34(const Mat& bottom_blob, Mat& top_blob, int out_elempack, bool use_padding, const Option& opt)
+{
+    const int dims = bottom_blob.dims;
+    const int w = bottom_blob.w;
+    const int h = bottom_blob.h;
+    const int d = bottom_blob.d;
+    const int channels = bottom_blob.c;
+    const int elempack = bottom_blob.elempack;
+    const size_t elemsize = bottom_blob.elemsize;
+    const int batch = bottom_blob.n;
+
+    // identity if padding is not allowed and the channels do not divide evenly
+    if (!use_padding && (size_t)channels * elempack % out_elempack != 0)
+    {
+        top_blob = bottom_blob;
+        return 0;
+    }
+
+    const size_t size = (size_t)w * h * d;
+    const int outc = (channels * elempack + out_elempack - 1) / out_elempack;
+    const size_t out_elemsize = elemsize / elempack * out_elempack;
+    const size_t lane_size = out_elemsize / out_elempack;
+
+    if (dims == 3)
+        top_blob.create(w, h, outc, out_elemsize, out_elempack, batch, opt.blob_allocator);
+    else
+        top_blob.create(w, h, d, outc, out_elemsize, out_elempack, batch, opt.blob_allocator);
+    if (top_blob.empty())
+        return -100;
+
+    const size_t TS = 16;
+
+    if (out_elempack == 1 && elempack > 1)
+    {
+        const int total_bq = batch * channels;
+        #pragma omp parallel for num_threads(opt.num_threads)
+        for (int bq = 0; bq < total_bq; bq++)
+        {
+            const int b = bq / channels;
+            const int q = bq % channels;
+
+            const unsigned char* src_base = (const unsigned char*)bottom_blob.batch(b).channel(q);
+
+            for (size_t i0 = 0; i0 < size; i0 += TS)
+            {
+                const size_t nn = size - i0 < TS ? size - i0 : TS;
+
+                for (int k = 0; k < elempack; k++)
+                {
+                    const int dstq = q * elempack + k;
+                    if (dstq >= outc)
+                        break;
+
+                    unsigned char* dst = (unsigned char*)top_blob.batch(b).channel(dstq) + (size_t)i0 * out_elemsize;
+                    const unsigned char* src = src_base + (size_t)i0 * elemsize + (size_t)k * lane_size;
+                    packing_riscv_copy_lane(dst, out_elemsize, src, elemsize, nn, lane_size);
+                }
+            }
+        }
+
+        return 0;
+    }
+
+    const int total_bq = batch * outc;
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int bq = 0; bq < total_bq; bq++)
+    {
+        const int b = bq / outc;
+        const int q = bq % outc;
+
+        unsigned char* outptr = (unsigned char*)top_blob.batch(b).channel(q);
+        const Mat bottom_batch = bottom_blob.batch(b);
+
+        for (size_t i0 = 0; i0 < size; i0 += TS)
+        {
+            const size_t nn = size - i0 < TS ? size - i0 : TS;
+
+            for (int k = 0; k < out_elempack; k++)
+            {
+                const int srcq = (q * out_elempack + k) / elempack;
+                if (srcq >= channels)
+                    break;
+
+                const int srck = (q * out_elempack + k) % elempack;
+
+                const unsigned char* src = (const unsigned char*)bottom_batch.channel(srcq) + (size_t)i0 * elemsize + (size_t)srck * lane_size;
+                packing_riscv_copy_lane(outptr + (size_t)i0 * out_elemsize + (size_t)k * lane_size, out_elemsize, src, elemsize, nn, lane_size);
+            }
+        }
+    }
+
+    return 0;
+}
+
 Packing_riscv::Packing_riscv()
 {
     support_packing = true;
@@ -70,6 +218,8 @@ int Packing_riscv::forward(const Mat& bottom_blob, Mat& top_blob, const Option& 
 
     if (!pack1to4 && !pack4to1 && !pack1to8 && !pack8to1 && !pack4to8 && !pack8to4)
     {
+        if (bottom_blob.dims == 3 || bottom_blob.dims == 4)
+            return packing_riscv_forward_34(bottom_blob, top_blob, out_elempack, use_padding, opt);
         return Packing::forward(bottom_blob, top_blob, opt);
     }
 
@@ -841,6 +991,8 @@ int Packing_riscv::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, co
 
     if (!pack1to4 && !pack4to1 && !pack1to8 && !pack8to1 && !pack4to8 && !pack8to4)
     {
+        if (bottom_blob.dims == 3 || bottom_blob.dims == 4)
+            return packing_riscv_forward_34(bottom_blob, top_blob, out_elempack, use_padding, opt);
         return Packing::forward(bottom_blob, top_blob, opt);
     }
 
@@ -1607,6 +1759,8 @@ int Packing_riscv::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Opt
 
     if (!pack1ton && !packnto1)
     {
+        if (bottom_blob.dims == 3 || bottom_blob.dims == 4)
+            return packing_riscv_forward_34(bottom_blob, top_blob, out_elempack, use_padding, opt);
         return Packing::forward(bottom_blob, top_blob, opt);
     }
 
