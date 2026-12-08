@@ -231,5 +231,5 @@ int main()
            || test_embed_q8_0(1)
            || test_embed_q8_0_model()
 #endif
-        ;
+           ;
 }
