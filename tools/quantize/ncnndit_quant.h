@@ -4,16 +4,20 @@
 #ifndef NCNNDIT_QUANT_H
 #define NCNNDIT_QUANT_H
 
-#include "../modelwriter.h"
-
+#include "layer/gemm.h"
 #include "cpu.h"
 #include "ncnnllm_quant.h"
 
+#include <algorithm>
 #include <cerrno>
+#include <climits>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <set>
+#include <sstream>
 #include <string>
 
 struct DiTQuantizeParams
@@ -36,6 +40,20 @@ struct DiTQuantizeOptions
     std::set<std::string> exclude;
 };
 
+static void strip_dit_comment(std::string& line)
+{
+    size_t pos = line.find('#');
+    while (pos != std::string::npos)
+    {
+        if (pos == 0 || line[pos - 1] == ' ' || line[pos - 1] == '\t')
+        {
+            line.resize(pos);
+            break;
+        }
+        pos = line.find('#', pos + 1);
+    }
+}
+
 static bool read_dit_layer_list(const char* path, std::set<std::string>& layers)
 {
     if (!path)
@@ -48,13 +66,19 @@ static bool read_dit_layer_list(const char* path, std::set<std::string>& layers)
         return false;
     }
 
-    std::string name;
-    while (file >> name)
+    std::string line;
+    while (std::getline(file, line))
     {
-        if (!layers.insert(name).second)
+        strip_dit_comment(line);
+        std::istringstream row(line);
+        std::string name;
+        while (row >> name)
         {
-            fprintf(stderr, "duplicate layer %s in %s\n", name.c_str(), path);
-            return false;
+            if (!layers.insert(name).second)
+            {
+                fprintf(stderr, "duplicate layer %s in %s\n", name.c_str(), path);
+                return false;
+            }
         }
     }
 

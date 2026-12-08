@@ -1,4 +1,4 @@
-// Copyright 2020 Tencent
+// Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
 static inline int unpack_int6(const unsigned char* ptr, int k)
@@ -29,7 +29,6 @@ static inline uint32_t unpack_int6x4(const unsigned char* p)
 
 static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& BT_descales, int j, int max_jj, int K)
 {
-    // Keep the reference FP32 division with fast math enabled.
     int jj = 0;
 #if __riscv_vector
     for (; jj + 15 < max_jj; jj += 16)
@@ -76,7 +75,7 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
         float* descales = BT_descales.row(j + jj);
         for (int jj0 = 0; jj0 < 16; jj0++)
         {
-            const volatile float* scales = B_scales.row(j + jj + jj0);
+            const float* scales = B_scales.row(j + jj + jj0);
             for (int g = 0; g < BT_descales.w; g++)
                 descales[(size_t)g * 16 + jj0] = 1.f / scales[g];
         }
@@ -125,7 +124,7 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
         float* descales = BT_descales.row(j + jj);
         for (int jj0 = 0; jj0 < 8; jj0++)
         {
-            const volatile float* scales = B_scales.row(j + jj + jj0);
+            const float* scales = B_scales.row(j + jj + jj0);
             for (int g = 0; g < BT_descales.w; g++)
                 descales[(size_t)g * 8 + jj0] = 1.f / scales[g];
         }
@@ -169,7 +168,7 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
         float* descales = BT_descales.row(j + jj);
         for (int jj0 = 0; jj0 < 4; jj0++)
         {
-            const volatile float* scales = B_scales.row(j + jj + jj0);
+            const float* scales = B_scales.row(j + jj + jj0);
             for (int g = 0; g < BT_descales.w; g++)
                 descales[(size_t)g * 4 + jj0] = 1.f / scales[g];
         }
@@ -201,7 +200,7 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
         float* descales = BT_descales.row(j + jj);
         for (int jj0 = 0; jj0 < 2; jj0++)
         {
-            const volatile float* scales = B_scales.row(j + jj + jj0);
+            const float* scales = B_scales.row(j + jj + jj0);
             for (int g = 0; g < BT_descales.w; g++)
                 descales[(size_t)g * 2 + jj0] = 1.f / scales[g];
         }
@@ -212,7 +211,7 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
             memcpy(BT.row<unsigned char>(j + jj), B.row<const unsigned char>(j + jj), B.w);
 
         float* descales = BT_descales.row(j + jj);
-        const volatile float* scales = B_scales.row(j + jj);
+        const float* scales = B_scales.row(j + jj);
         for (int g = 0; g < BT_descales.w; g++)
             descales[g] = 1.f / scales[g];
     }

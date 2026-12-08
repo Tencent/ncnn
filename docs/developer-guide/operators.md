@@ -996,7 +996,7 @@ y = embedding(x)
 | 1         | input_dim     | int   | 0         |                   |
 | 2         | bias_term     | int   | 0         |                   |
 | 3         | weight_data_size | int | 0        |                   |
-| 18        | int8_scale_term| int  | 0         |                   |
+| 18        | int8_scale_term| int  | 0         | 900 selects Q8_0. |
 
 | weight        | type  | shape                 |
 | ------------- | ----- | --------------------- |
@@ -1183,9 +1183,9 @@ For block quantized Gemm:
 
 Modes 900, 901 and 902 use the existing model magic `7767517` and require `constantA=0`, `constantB=1`, `transB=1`. The binary stores raw signed INT8 B values as N rows of K bytes with four-byte array alignment, then optional C in its regular Gemm layout, then the weight multipliers in `B_data_descales`. Unlike the divisors in `B_data_quantize_scales`, these multipliers keep the convention of the imported checkpoint, so zero is valid for an all-zero block or channel.
 
-* 900 stores `K / 32` little-endian FP16 multipliers per output row, with the multiplier array aligned to four bytes. Each multiplier applies to the corresponding K32 block. Set `use_int8_inference=false` for floating-point activations.
-* 901 and 902 store N FP32 multipliers. 901 uses floating-point activations. 902 can dynamically quantize each input row to INT8, applying one activation multiplier and one weight multiplier to each output after the integer dot product.
-* A nonzero rotation group size must be a power of four dividing K. In these modes B is already in the rotated basis. Gemm applies the same normalized regular Hadamard transform to each group of the input row.
+* 900 requires `K % 32 == 0` and `weight_int8_rotation=0`. It stores `K / 32` little-endian FP16 multipliers per output row, with the multiplier array aligned to four bytes. Each multiplier applies to the corresponding K32 block. Set `use_int8_inference=false` for floating-point activations.
+* 901 and 902 store N FP32 multipliers. 901 uses floating-point activations. 902 can dynamically quantize each input row to INT8. It requires `K <= 131071` for INT32 accumulation and applies one activation multiplier and one weight multiplier after the integer dot product.
+* For 901 and 902, a nonzero rotation group size must be at least 4 and a power of four dividing K. In these modes B is already in the rotated basis. Gemm applies the same normalized regular Hadamard transform to each group of the input row.
 
 # GridSample
 ```

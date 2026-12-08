@@ -10,7 +10,6 @@ static inline uint32_t unpack_int4x4(const unsigned char* p)
 
 static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& BT_descales, int j, int max_jj, int K)
 {
-    // Keep the reference FP32 division with fast math enabled.
     int jj = 0;
 #if __mips_msa
     for (; jj + 7 < max_jj; jj += 8)
@@ -49,7 +48,7 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
         float* descales = BT_descales.row(j + jj);
         for (int jj0 = 0; jj0 < 8; jj0++)
         {
-            const volatile float* scales = B_scales.row(j + jj + jj0);
+            const float* scales = B_scales.row(j + jj + jj0);
             for (int g = 0; g < BT_descales.w; g++)
                 descales[(size_t)g * 8 + jj0] = 1.f / scales[g];
         }
@@ -86,7 +85,7 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
         float* descales = BT_descales.row(j + jj);
         for (int jj0 = 0; jj0 < 4; jj0++)
         {
-            const volatile float* scales = B_scales.row(j + jj + jj0);
+            const float* scales = B_scales.row(j + jj + jj0);
             for (int g = 0; g < BT_descales.w; g++)
                 descales[(size_t)g * 4 + jj0] = 1.f / scales[g];
         }
@@ -112,7 +111,7 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
         float* descales = BT_descales.row(j + jj);
         for (int jj0 = 0; jj0 < 2; jj0++)
         {
-            const volatile float* scales = B_scales.row(j + jj + jj0);
+            const float* scales = B_scales.row(j + jj + jj0);
             for (int g = 0; g < BT_descales.w; g++)
                 descales[(size_t)g * 2 + jj0] = 1.f / scales[g];
         }
@@ -123,7 +122,7 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
             memcpy(BT.row<unsigned char>(j + jj), B.row<const unsigned char>(j + jj), B.w);
 
         float* descales = BT_descales.row(j + jj);
-        const volatile float* scales = B_scales.row(j + jj);
+        const float* scales = B_scales.row(j + jj);
         for (int g = 0; g < BT_descales.w; g++)
             descales[g] = 1.f / scales[g];
     }
@@ -217,14 +216,11 @@ static void dequantize_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT_t
             const unsigned char* p = pB + (size_t)k0 * 2;
             for (int kk = 0; kk < max_kk0; kk++)
             {
-                for (int i = 0; i < 4; i += 4)
-                {
-                    const uint32_t v = unpack_int4x4(p + i / 4 * 2);
-                    pp[i] = (signed char)v * descales[i];
-                    pp[i + 1] = (signed char)(v >> 8) * descales[i + 1];
-                    pp[i + 2] = (signed char)(v >> 16) * descales[i + 2];
-                    pp[i + 3] = (signed char)(v >> 24) * descales[i + 3];
-                }
+                const uint32_t v = unpack_int4x4(p);
+                pp[0] = (signed char)v * descales[0];
+                pp[1] = (signed char)(v >> 8) * descales[1];
+                pp[2] = (signed char)(v >> 16) * descales[2];
+                pp[3] = (signed char)(v >> 24) * descales[3];
                 p += 2;
                 pp += 4;
             }

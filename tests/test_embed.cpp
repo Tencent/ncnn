@@ -6,6 +6,7 @@
 #if NCNN_WEIGHT_QUANT
 #include "datareader.h"
 #include "net.h"
+#include <string.h>
 #endif
 
 static int test_embed(int words, int num_output, int input_dim, int bias)
@@ -93,15 +94,21 @@ static int test_embed_1()
 #if NCNN_WEIGHT_QUANT
 static int test_embed_q8_0()
 {
-    const char* param = "7767517\n2 2\nInput in0 0 1 in0\nEmbed embed 1 1 in0 out0 0=32 1=3 3=96 18=900\n";
-    unsigned char bin[104];
-    for (int i = 0; i < 96; i++)
-        bin[i] = 128 + i;
+    const char* param = "7767517\n2 2\nInput in0 0 1 in0\nEmbed embed 1 1 in0 out0 0=64 1=3 2=1 3=192 18=900\n";
+    unsigned char bin[192 + 64 * 4 + 12];
+    for (int i = 0; i < 192; i++)
+        bin[i] = (unsigned char)(i - 96);
 
-    // little-endian half scales 0.5, 2, and zero, followed by two padding bytes
-    const unsigned char scales[8] = {0, 0x38, 0, 0x40, 0, 0, 0, 0};
-    for (int i = 0; i < 8; i++)
-        bin[96 + i] = scales[i];
+    // Little-endian FP32 bias of 0.5 followed by six FP16 block multipliers.
+    for (int i = 0; i < 64; i++)
+    {
+        bin[192 + i * 4] = 0;
+        bin[192 + i * 4 + 1] = 0;
+        bin[192 + i * 4 + 2] = 0;
+        bin[192 + i * 4 + 3] = 0x3f;
+    }
+    const unsigned char scales[12] = {0, 0x38, 0, 0xbc, 0, 0x40, 0, 0x38, 0, 0, 0, 0x3c};
+    memcpy(bin + 192 + 64 * 4, scales, sizeof(scales));
 
     ncnn::Net model;
     model.opt.num_threads = 2;
@@ -119,17 +126,17 @@ static int test_embed_q8_0()
     tokens[3] = 1;
     ncnn::Extractor ex = model.create_extractor();
     ncnn::Mat output;
-    if (ex.input("in0", input) != 0 || ex.extract("out0", output) != 0 || output.w != 32 || output.h != 4)
+    if (ex.input("in0", input) != 0 || ex.extract("out0", output) != 0 || output.w != 64 || output.h != 4)
         return -1;
 
     const int rows[4] = {1, 0, 2, 1};
-    const float d[3] = {0.5f, 2.f, 0.f};
+    const float d[6] = {0.5f, -1.f, 2.f, 0.5f, 0.f, 1.f};
     for (int j = 0; j < 4; j++)
     {
         const int row = rows[j];
-        for (int i = 0; i < 32; i++)
+        for (int i = 0; i < 64; i++)
         {
-            if (output.row(j)[i] != (row * 32 + i - 128) * d[row])
+            if (output.row(j)[i] != (row * 64 + i - 96) * d[row * 2 + i / 32] + 0.5f)
                 return -1;
         }
     }

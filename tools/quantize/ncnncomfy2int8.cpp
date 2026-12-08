@@ -1,16 +1,17 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include "../modelwriter.h"
 #include "../pnnx/src/json.h"
 
 #include <limits.h>
-#include <math.h>
+#include <cmath>
 #include <stdint.h>
 #include <string.h>
 
 #include <fstream>
 #include <sstream>
+
+#include "../modelwriter.h"
 
 struct Safetensor
 {
@@ -111,6 +112,7 @@ struct LinearMapping
     std::string module;
     int first_row;
     int parts;
+    int part_index;
 };
 
 typedef std::map<std::string, LinearMapping> LinearMappings;
@@ -136,6 +138,7 @@ static bool load_mapping(const std::string& path, LinearMappings& mapping)
 
         LinearMapping m;
         m.parts = 0;
+        m.part_index = 0;
         std::string extra;
         if (!(ss >> m.module >> m.first_row) || m.first_row < 0 || (ss >> extra) || mapping.count(layer))
         {
@@ -162,12 +165,12 @@ static void make_zimage_mapping(const std::string& group, LinearMappings& mappin
         const std::string prefix = group + "." + std::to_string(i) + ".";
         if (modulation)
         {
-            const LinearMapping m = {prefix + "adaLN_modulation.0", 0, 1};
+            const LinearMapping m = {prefix + "adaLN_modulation.0", 0, 1, 0};
             mapping.insert(std::make_pair("gemm_" + std::to_string(index++), m));
         }
         for (int j = 0; j < 7; j++)
         {
-            const LinearMapping m = {prefix + attention_ffn[j], j < 3 ? 3840 * j : 0, j < 3 ? 3 : 1};
+            const LinearMapping m = {prefix + attention_ffn[j], 0, j < 3 ? 3 : 1, j < 3 ? j : 0};
             mapping.insert(std::make_pair("gemm_" + std::to_string(index++), m));
         }
         for (int j = 0; j < 6; j++)
@@ -225,7 +228,7 @@ static bool load_quant_config(Safetensors& checkpoint, const std::string& name, 
     return true;
 }
 
-static bool read_scales(Safetensors& checkpoint, const Safetensor& tensor, int64_t rows, int first_row, int N, int rotation, ncnn::Mat& scales)
+static bool read_scales(Safetensors& checkpoint, const Safetensor& tensor, int64_t rows, int64_t first_row, int N, int rotation, ncnn::Mat& scales)
 {
     const bool is_scalar = tensor.shape.empty() || (tensor.shape.size() == 1 && tensor.shape[0] == 1);
     const bool is_rowwise = (tensor.shape.size() == 1 && tensor.shape[0] == rows) || (tensor.shape.size() == 2 && tensor.shape[0] == rows && tensor.shape[1] == 1);
@@ -247,7 +250,7 @@ static bool read_scales(Safetensors& checkpoint, const Safetensor& tensor, int64
 #if __BIG_ENDIAN__
         ncnn::swap_endianness_32(ptr + i);
 #endif
-        if (!isfinite(ptr[i]) || ptr[i] < 0.f)
+        if (!std::isfinite(ptr[i]) || ptr[i] < 0.f)
             return false;
     }
     if (is_scalar)
@@ -256,7 +259,7 @@ static bool read_scales(Safetensors& checkpoint, const Safetensor& tensor, int64
     return true;
 }
 
-static bool read_float_vector(Safetensors& checkpoint, const Safetensor& tensor, int64_t rows, int first_row, int N, ncnn::Mat& data)
+static bool read_float_vector(Safetensors& checkpoint, const Safetensor& tensor, int64_t rows, int64_t first_row, int N, ncnn::Mat& data)
 {
     if (tensor.shape.size() != 1 || tensor.shape[0] != rows || (uint64_t)rows > UINT64_MAX / sizeof(float))
         return false;
@@ -295,7 +298,7 @@ static bool read_float_vector(Safetensors& checkpoint, const Safetensor& tensor,
 
     for (int i = 0; i < N; i++)
     {
-        if (!isfinite(data[i]))
+        if (!std::isfinite(data[i]))
             return false;
     }
     return true;
@@ -311,6 +314,7 @@ public:
 int NetComfy::import_int8(Safetensors& checkpoint, const LinearMappings& mapping)
 {
     std::set<std::string> imported;
+    std::map<std::string, std::pair<int, int> > quant_configs;
     for (size_t i = 0; i < layers.size(); i++)
     {
         ncnn::Layer* layer = layers[i];
@@ -335,38 +339,55 @@ int NetComfy::import_int8(Safetensors& checkpoint, const LinearMappings& mapping
         const int K = gemm->constantK;
         const int N = gemm->constantN;
         const bool constant_bias = gemm->constantC && gemm->constant_broadcast_type_C != -1;
-        if (gemm->quantize_term != 0 || gemm->constantA || !gemm->constantB || !gemm->transB || K <= 0 || N <= 0 || (uint64_t)K * N > INT_MAX
+        if (gemm->quantize_term != 0 || gemm->constantA != 0 || gemm->constantB != 1 || gemm->transB != 1 || K <= 0 || N <= 0 || (uint64_t)K * N > INT_MAX
+                || (gemm->transA != 0 && gemm->transA != 1)
+                || (gemm->output_N1M != 0 && gemm->output_N1M != 1)
+                || (gemm->output_transpose != 0 && gemm->output_transpose != 1)
+                || (gemm->output_elemtype != 0 && gemm->output_elemtype != 1)
                 || (!gemm->B_data.empty() && gemm->B_data.elemsize != 4u) || (constant_bias && gemm->constant_broadcast_type_C != 4))
         {
             fprintf(stderr, "layer %s has unsupported Gemm weight layout\n", layer->name.c_str());
             return -1;
         }
 
+        const int64_t first_row = source.parts ? (int64_t)source.part_index * N : source.first_row;
         Safetensor weights;
         if (!checkpoint.find(source.module + ".weight", weights) || weights.dtype != "I8" || weights.shape.size() != 2 || weights.shape[1] != K || weights.size % K != 0
-                || weights.size / K != (uint64_t)weights.shape[0] || (int64_t)source.first_row + N > weights.shape[0] || (source.parts && weights.shape[0] != (int64_t)source.parts * N))
+                || weights.size / K != (uint64_t)weights.shape[0] || first_row + N > weights.shape[0] || (source.parts && weights.shape[0] != (int64_t)source.parts * N))
         {
             fprintf(stderr, "missing or invalid weight %s for layer %s [%d,%d]\n", source.module.c_str(), layer->name.c_str(), N, K);
             return -1;
         }
 
-        int rotation, mode;
-        if (!load_quant_config(checkpoint, source.module + ".comfy_quant", K, rotation, mode))
+        std::map<std::string, std::pair<int, int> >::const_iterator config = quant_configs.find(source.module);
+        if (config == quant_configs.end())
         {
-            fprintf(stderr, "missing or invalid int8_tensorwise metadata for %s\n", source.module.c_str());
+            int rotation, mode;
+            if (!load_quant_config(checkpoint, source.module + ".comfy_quant", K, rotation, mode))
+            {
+                fprintf(stderr, "missing or invalid int8_tensorwise metadata for %s\n", source.module.c_str());
+                return -1;
+            }
+            config = quant_configs.insert(std::make_pair(source.module, std::make_pair(rotation, mode))).first;
+        }
+        const int rotation = config->second.first;
+        const int mode = config->second.second;
+        if (mode == 902 && K > INT_MAX / (128 * 128))
+        {
+            fprintf(stderr, "layer %s exceeds the INT32 accumulation range for W8A8\n", layer->name.c_str());
             return -1;
         }
 
         Safetensor source_scales;
         ncnn::Mat scales;
-        if (!checkpoint.find(source.module + ".weight_scale", source_scales) || !read_scales(checkpoint, source_scales, weights.shape[0], source.first_row, N, rotation, scales))
+        if (!checkpoint.find(source.module + ".weight_scale", source_scales) || !read_scales(checkpoint, source_scales, weights.shape[0], first_row, N, rotation, scales))
         {
             fprintf(stderr, "missing or invalid int8 scales for %s\n", source.module.c_str());
             return -1;
         }
 
         ncnn::Mat codes(K, N, (size_t)1u);
-        if (codes.empty() || !checkpoint.read(weights, (uint64_t)source.first_row * K, codes.data, (size_t)K * N))
+        if (codes.empty() || !checkpoint.read(weights, (uint64_t)first_row * K, codes.data, (size_t)K * N))
         {
             fprintf(stderr, "cannot read int8 weights for %s\n", source.module.c_str());
             return -1;
@@ -375,7 +396,7 @@ int NetComfy::import_int8(Safetensors& checkpoint, const LinearMappings& mapping
         Safetensor source_bias;
         ncnn::Mat bias;
         const bool has_bias = checkpoint.find(source.module + ".bias", source_bias);
-        if (constant_bias != has_bias || (has_bias && !read_float_vector(checkpoint, source_bias, weights.shape[0], source.first_row, N, bias)))
+        if (constant_bias != has_bias || (has_bias && !read_float_vector(checkpoint, source_bias, weights.shape[0], first_row, N, bias)))
         {
             fprintf(stderr, "missing or invalid bias for %s\n", source.module.c_str());
             return -1;
@@ -391,7 +412,7 @@ int NetComfy::import_int8(Safetensors& checkpoint, const LinearMappings& mapping
         }
         gemm->quantize_term = mode;
         gemm->weight_int8_rotation = rotation;
-        fprintf(stderr, "%s <- %s rows %d..%d, rotation=%d, %s\n", layer->name.c_str(), source.module.c_str(), source.first_row, source.first_row + N - 1, rotation, mode == 901 ? "weight-only" : "W8A8");
+        fprintf(stderr, "%s <- %s rows %lld..%lld, rotation=%d, %s\n", layer->name.c_str(), source.module.c_str(), (long long)first_row, (long long)(first_row + N - 1), rotation, mode == 901 ? "weight-only" : "W8A8");
     }
 
     if (imported.size() != mapping.size())
@@ -450,9 +471,9 @@ int NetComfy::import_zimage_norms(Safetensors& checkpoint, const NormalizationMa
 
 int main(int argc, char** argv)
 {
-    if (argc != 7)
+    if (argc != 7 && argc != 8)
     {
-        fprintf(stderr, "Usage: %s in.param in.bin|- checkpoint.safetensors out.param out.bin context_refiner|noise_refiner|layers|mapping.txt\n", argv[0]);
+        fprintf(stderr, "Usage: %s in.param in.bin|- checkpoint.safetensors out.param out.bin context_refiner|noise_refiner|layers|mapping.txt [storage=fp32|fp16|bf16]\n", argv[0]);
         fprintf(stderr, "Use - to load all weights from the checkpoint for a named Z-Image-Turbo refiner graph. "
                 "A mapping file uses one 'gemm_layer comfy_module first_output_row' per line and requires in.bin.\n");
         return -1;
@@ -471,10 +492,31 @@ int main(int argc, char** argv)
     }
 
     const std::string group = argv[6];
+    const bool use_preset = group == "context_refiner" || group == "noise_refiner" || group == "layers";
+    if (!use_preset && (group == argv[4] || group == argv[5]))
+    {
+        fprintf(stderr, "output paths must be distinct from the mapping file\n");
+        return -1;
+    }
+
+    int storage_type = 0;
+    if (argc == 8)
+    {
+        if (strcmp(argv[7], "storage=fp16") == 0)
+            storage_type = 1;
+        else if (strcmp(argv[7], "storage=bf16") == 0)
+            storage_type = 2;
+        else if (strcmp(argv[7], "storage=fp32") != 0)
+        {
+            fprintf(stderr, "unsupported argument %s\n", argv[7]);
+            return -1;
+        }
+    }
+
     const bool use_base_weights = strcmp(argv[2], "-") != 0;
     LinearMappings mapping;
     NormalizationMappings norms;
-    if (group == "context_refiner" || group == "noise_refiner" || group == "layers")
+    if (use_preset)
         make_zimage_mapping(group, mapping, norms);
     else if (!use_base_weights || !load_mapping(group, mapping))
     {
@@ -490,7 +532,7 @@ int main(int argc, char** argv)
     }
 
     NetComfy net;
-    net.storage_type = 2; // use bfloat16 for float weights carrying a storage tag
+    net.storage_type = storage_type;
     if (net.load_param(argv[1]) != 0 || (use_base_weights && net.load_model(argv[2]) != 0) || net.import_int8(checkpoint, mapping) != 0)
         return -1;
     if (!use_base_weights && net.import_zimage_norms(checkpoint, norms) != 0)

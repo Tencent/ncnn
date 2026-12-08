@@ -1,19 +1,22 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include "../modelwriter.h"
-
 #include "layer/gemm.h"
 #include "layer/rmsnorm.h"
 
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#if !defined(_WIN32)
+#include <sys/types.h>
+#endif
 
 #include <limits>
 #include <map>
 #include <string>
 #include <vector>
+
+#include "../modelwriter.h"
 
 namespace {
 
@@ -141,10 +144,10 @@ bool GGUFReader::read_u64(uint64_t& value)
 bool GGUFReader::read_string(std::string& value)
 {
     uint64_t length;
-    if (!read_u64(length) || length == 0 || length > 65536)
+    if (!read_u64(length) || length > 65536)
         return false;
     value.resize((size_t)length);
-    return fread(&value[0], 1, (size_t)length, fp) == length;
+    return length == 0 || fread(&value[0], 1, (size_t)length, fp) == length;
 }
 
 bool GGUFReader::skip_values(uint32_t type, uint64_t count)
@@ -155,6 +158,31 @@ bool GGUFReader::skip_values(uint32_t type, uint64_t count)
 
     if (sizes[type])
         return count <= size / sizes[type] && skip(count * sizes[type]);
+
+    if (type == 9)
+    {
+        std::vector<uint64_t> arrays(1, count);
+        while (!arrays.empty())
+        {
+            if (arrays.back() == 0)
+            {
+                arrays.pop_back();
+                continue;
+            }
+
+            arrays.back()--;
+            uint32_t element_type;
+            uint64_t element_count;
+            if (!read_u32(element_type) || !read_u64(element_count))
+                return false;
+
+            if (element_type == 9)
+                arrays.push_back(element_count);
+            else if (!skip_values(element_type, element_count))
+                return false;
+        }
+        return true;
+    }
 
     if (type != 8 || count > size / 8)
         return false;
@@ -173,7 +201,7 @@ bool GGUFReader::read_metadata()
 {
     std::string name;
     uint32_t type;
-    if (!read_string(name) || !read_u32(type))
+    if (!read_string(name) || name.empty() || !read_u32(type))
         return false;
 
     if (name == "general.architecture")
@@ -189,13 +217,6 @@ bool GGUFReader::read_metadata()
     {
         uint32_t value;
         return read_u32(value) && metadata.insert(std::make_pair(name, value)).second;
-    }
-
-    if (type == 9)
-    {
-        uint32_t element_type;
-        uint64_t count;
-        return read_u32(element_type) && read_u64(count) && skip_values(element_type, count);
     }
 
     return skip_values(type, 1);
@@ -229,7 +250,7 @@ bool GGUFReader::parse()
         std::string name;
         uint32_t n_dims;
         GGUFTensor t;
-        if (!read_string(name) || !read_u32(n_dims) || n_dims == 0 || n_dims > 4)
+        if (!read_string(name) || name.empty() || !read_u32(n_dims) || n_dims == 0 || n_dims > 4)
             return false;
         t.dims.resize(n_dims);
         for (uint32_t j = 0; j < n_dims; j++)
@@ -281,25 +302,25 @@ bool GGUFReader::write_tensor(const std::string& name, FILE* out) const
 
     const size_t blocks = (size_t)(t.dims[0] / 32 * t.dims[1]);
     std::vector<unsigned char> scales(blocks * 2);
-    unsigned char packed[1024 * 34];
-    unsigned char codes[1024 * 32];
+    std::vector<unsigned char> packed(1024 * 34);
+    std::vector<unsigned char> codes(1024 * 32);
     for (size_t i = 0; i < blocks; i += 1024)
     {
         const size_t n = std::min(blocks - i, (size_t)1024);
-        if (fread(packed, 34, n, fp) != n)
+        if (fread(packed.data(), 34, n, fp) != n)
             return false;
         for (size_t j = 0; j < n; j++)
         {
-            const unsigned char* record = packed + j * 34;
+            const unsigned char* record = packed.data() + j * 34;
             if ((record[1] & 0x7c) == 0x7c)
             {
                 fprintf(stderr, "%s has a non-finite Q8_0 weight scale\n", name.c_str());
                 return false;
             }
             memcpy(scales.data() + (i + j) * 2, record, 2);
-            memcpy(codes + j * 32, record + 2, 32);
+            memcpy(codes.data() + j * 32, record + 2, 32);
         }
-        if (fwrite(codes, 32, n, out) != n)
+        if (fwrite(codes.data(), 32, n, out) != n)
             return false;
     }
 
@@ -418,12 +439,10 @@ static bool match_qwen3_decoder(const GGUFReader& gguf, const ncnn::Net& decoder
     return gemm_index == qwen3_layer_count * 7 && norm_index == qwen3_layer_count * 4 + 1;
 }
 
-static bool write_decoder(const GGUFReader& gguf, ModelWriter& decoder, const std::vector<std::string>& tensor_names, const char* template_path, const std::string& prefix)
+static bool write_decoder(const GGUFReader& gguf, ModelWriter& decoder, const std::vector<std::string>& tensor_names, const std::string& prefix)
 {
     const std::string param_path = prefix + ".decoder.ncnn.param";
     const std::string bin_path = prefix + ".decoder.ncnn.bin";
-    if (param_path == template_path)
-        return false;
 
     for (size_t i = 0; i < decoder.layers.size(); i++)
     {
@@ -460,7 +479,7 @@ static bool write_embedding_and_output(const GGUFReader& gguf, const std::string
                 qwen3_hidden_size, qwen3_vocab_size, qwen3_hidden_size * qwen3_vocab_size)
             < 0)
         return false;
-    if (fprintf(proj_param.fp, "7767517\n2 2\nInput in0 0 1 in0\nGemm proj_out 1 1 in0 out0 3=1 5=1 8=%d 9=%d 18=900\n",
+    if (fprintf(proj_param.fp, "7767517\n2 2\nInput in0 0 1 in0\nGemm proj_out 1 1 in0 out0 3=1 5=1 6=1 8=%d 9=%d 10=-1 18=900\n",
                 qwen3_vocab_size, qwen3_hidden_size)
             < 0)
         return false;
@@ -483,23 +502,23 @@ int main(int argc, char** argv)
 {
     if (argc != 4)
     {
-        fprintf(stderr, "usage: %s model.gguf decoder-template.ncnn.param output-prefix\n", argv[0]);
+        fprintf(stderr, "Usage: %s model.gguf decoder-template.ncnn.param output-prefix\n", argv[0]);
         fprintf(stderr, "supports Qwen3-0.6B Q8_0 with benchmark/models/llm/qwen3_0.6b_decoder.ncnn.param\n");
-        return 1;
+        return -1;
     }
 
     GGUFFile model(argv[1], "rb");
     if (!model.fp)
     {
         fprintf(stderr, "could not open GGUF %s\n", argv[1]);
-        return 1;
+        return -1;
     }
 
     GGUFReader gguf(model.fp);
     if (!gguf.parse() || !match_qwen3_config(gguf))
     {
         fprintf(stderr, "invalid GGUF v3 or unsupported Qwen3-0.6B configuration\n");
-        return 1;
+        return -1;
     }
 
     const bool tied = gguf.tensors.count("output.weight") == 0;
@@ -507,13 +526,13 @@ int main(int argc, char** argv)
             || (!tied && !gguf.match_tensor("output.weight", gguf_tensor_q8_0, qwen3_hidden_size, qwen3_vocab_size)))
     {
         fprintf(stderr, "missing or invalid Q8_0 token embedding or output weight\n");
-        return 1;
+        return -1;
     }
     const size_t expected_tensors = qwen3_layer_count * (7 + 4) + (tied ? 2 : 3);
     if (gguf.tensors.size() != expected_tensors)
     {
         fprintf(stderr, "unexpected Qwen3-0.6B tensor count %zu (expected %zu)\n", gguf.tensors.size(), expected_tensors);
-        return 1;
+        return -1;
     }
 
     ModelWriter decoder;
@@ -521,13 +540,25 @@ int main(int argc, char** argv)
     if (decoder.load_param(argv[2]) != 0 || !match_qwen3_decoder(gguf, decoder, tensor_names))
     {
         fprintf(stderr, "decoder template or GGUF tensors do not match Qwen3-0.6B\n");
-        return 1;
+        return -1;
     }
 
-    if (!write_decoder(gguf, decoder, tensor_names, argv[2], argv[3]) || !write_embedding_and_output(gguf, argv[3], tied))
+    const char* suffixes[] = {".decoder.ncnn.param", ".decoder.ncnn.bin", ".embed.ncnn.param", ".embed.ncnn.bin", ".proj_out.ncnn.param", ".proj_out.ncnn.bin"};
+    const std::string prefix = argv[3];
+    for (int i = 0; i < (tied ? 5 : 6); i++)
+    {
+        const std::string path = prefix + suffixes[i];
+        if (path == argv[1] || path == argv[2])
+        {
+            fprintf(stderr, "output path %s is already in use by an input file\n", path.c_str());
+            return -1;
+        }
+    }
+
+    if (!write_decoder(gguf, decoder, tensor_names, prefix) || !write_embedding_and_output(gguf, argv[3], tied))
     {
         fprintf(stderr, "error writing ncnn model for prefix %s\n", argv[3]);
-        return 1;
+        return -1;
     }
 
     fprintf(stderr, "converted Qwen3-0.6B with %s embedding and output weights\n", tied ? "tied" : "separate");

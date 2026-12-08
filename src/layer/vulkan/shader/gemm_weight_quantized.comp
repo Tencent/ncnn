@@ -14,7 +14,7 @@ layout(binding = 0) readonly buffer A_blob { sfp A_blob_data[]; };
 layout(binding = 1) readonly buffer B_blob { uint B_blob_data[]; };
 layout(binding = 2) readonly buffer B_descales_blob { uint B_descales_data[]; };
 layout(binding = 3) readonly buffer C_blob { sfp C_blob_data[]; };
-layout(binding = 4) buffer top_blob { sfp top_blob_data[]; };
+layout(binding = 4) writeonly buffer top_blob { sfp top_blob_data[]; };
 layout(binding = 5) readonly buffer A_blob_4 { sfpvec4 A_blob_data_4[]; };
 layout(binding = 6) writeonly buffer top_blob_4 { sfpvec4 top_blob_data_4[]; };
 
@@ -49,7 +49,11 @@ float load_a(int m, int k)
 
     const int row = transA == 1 ? k : m;
     const int col = transA == 1 ? m : k;
-    const int index = (row / p.A_elempack * p.A_hstep + col) * p.A_elempack + row % p.A_elempack;
+    if (p.A_elempack == 1)
+        return float(buffer_ld1(A_blob_data, row * p.A_hstep + col));
+
+    const int index = p.A_elempack == 4 ? ((row >> 2) * p.A_hstep + col) * 4 + (row & 3)
+                                      : (row / p.A_elempack * p.A_hstep + col) * p.A_elempack + row % p.A_elempack;
     return float(buffer_ld1(A_blob_data, index));
 }
 
@@ -221,7 +225,7 @@ void main()
         {
             const int row = output_transpose == 1 ? n0 + j : m + i;
             const int col = output_transpose == 1 ? m + i : n0 + j;
-            const int index = (row / p.out_elempack * p.out_hstep + col) * p.out_elempack + row % p.out_elempack;
+            const int index = row * p.out_hstep + col;
             const float v = alpha * (sums[i][j] * scale + beta * load_c(m + i, n0 + j));
             buffer_st1(top_blob_data, index, afp(v));
         }

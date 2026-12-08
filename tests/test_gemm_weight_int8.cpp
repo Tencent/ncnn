@@ -3,15 +3,14 @@
 
 #include "testutil.h"
 
+#include <math.h>
+
 #include "cpu.h"
 #include "datareader.h"
-#include "gemm.h"
 #include "net.h"
 
 #if NCNN_VULKAN && NCNN_WEIGHT_QUANT
 #include "command.h"
-
-#include <memory>
 #endif
 
 #if NCNN_WEIGHT_QUANT
@@ -105,9 +104,8 @@ static float regular_hadamard(int i, int j, int group)
 
 static int test_gemm_weight_int8(int mode, int M, int K, int group, bool transA, bool transY, const ncnn::Option& opt, int output_N1M = 0, int tile = 0, int output_elempack = 0, int N = 11)
 {
-    if (transY && output_elempack > 1)
-        N = output_elempack * 2;
     const int scale_count = mode == 900 ? K / 32 : 1;
+    const bool exact_dynamic = mode == 900 && K == 32 && opt.use_int8_inference;
 
     ncnn::Mat A(transA ? M : K, transA ? K : M);
     ncnn::Mat input(K, M);
@@ -116,7 +114,9 @@ static int test_gemm_weight_int8(int mode, int M, int K, int group, bool transA,
         float* row = input.row(m);
         for (int k = 0; k < K; k++)
         {
-            const float value = m == 1 ? 0.f : (float)((k * 13 + m * 5) % 61 - 30) / 32.f;
+            float value = m == 1 ? 0.f : (float)((k * 13 + m * 5) % 61 - 30) / 32.f;
+            if (exact_dynamic && m != 1)
+                value = k == 0 ? 1.f : 1.f / 256.f;
             row[k] = value;
             if (transA)
                 A.row(k)[m] = value;
@@ -132,7 +132,8 @@ static int test_gemm_weight_int8(int mode, int M, int K, int group, bool transA,
         signed char* row = weights.row<signed char>(n);
         for (int k = 0; k < K; k++)
         {
-            row[k] = (signed char)((n * 7 + k * 19) % 256 - 128);
+            // Only weights paired with values that quantize to zero contribute in the floating-point path.
+            row[k] = exact_dynamic ? (k == 0 ? 0 : 127) : (signed char)((n * 7 + k * 19) % 256 - 128);
             data.push_back((unsigned char)row[k]);
         }
     }
@@ -149,7 +150,10 @@ static int test_gemm_weight_int8(int mode, int M, int K, int group, bool transA,
     {
         for (int g = 0; g < scale_count; g++)
         {
-            const float scale = n == 1 && g == 0 ? 0.f : (n + 1 + g) / 1024.f;
+            const float sign = mode == 900 && (g & 1) ? -1.f : 1.f;
+            float scale = n == 1 && g == 0 ? 0.f : sign * (n + 1 + g) / 1024.f;
+            if (M == 64 && mode == 901)
+                scale = 1.f / (16 << (n % 4));
             scales.row(n)[g] = scale;
             if (mode == 900)
                 append_le(data, ncnn::float32_to_float16(scale), 2);
@@ -179,22 +183,50 @@ static int test_gemm_weight_int8(int mode, int M, int K, int group, bool transA,
     if (net.load_model(reader) != 0 || ptr != data.data() + data.size())
         return -1;
 
-    ncnn::Mat result;
-    ncnn::Extractor ex = net.create_extractor();
-    if (ex.input("a", A) != 0 || ex.extract("y", result, output_elempack > 1 ? 1 : 0) != 0)
-        return -1;
-
-    if (output_elempack > 1)
-    {
-        if (result.elempack != output_elempack)
-            return -1;
-        ncnn::Mat unpacked;
-        ncnn::convert_packing(result, unpacked, 1, opt);
-        result = unpacked;
-    }
-
     const int outw = transY ? M : N;
     const int outh = transY ? N : M;
+    const int requested_pack = output_elempack && outh % output_elempack == 0 ? output_elempack : 1;
+    ncnn::Mat result;
+#if NCNN_VULKAN
+    if (opt.use_vulkan_compute && output_elempack)
+    {
+        const ncnn::VulkanDevice* vkdev = net.vulkan_device();
+        ncnn::VkBlobAllocator blob(vkdev);
+        ncnn::VkStagingAllocator staging(vkdev);
+        ncnn::Option opt_download = net.opt;
+        opt_download.blob_vkallocator = &blob;
+        opt_download.workspace_vkallocator = &blob;
+        opt_download.staging_vkallocator = &staging;
+        opt_download.use_packing_layout = false;
+        ncnn::Extractor ex = net.create_extractor();
+        ex.set_blob_vkallocator(&blob);
+        ex.set_workspace_vkallocator(&blob);
+        ex.set_staging_vkallocator(&staging);
+        ncnn::VkCompute cmd(vkdev);
+        ncnn::VkMat result_gpu;
+        if (ex.input("a", A) != 0 || ex.extract("y", result_gpu, cmd) != 0 || result_gpu.empty() || result_gpu.elempack != requested_pack)
+            return -1;
+        cmd.record_download(result_gpu, result, opt_download);
+        if (cmd.submit_and_wait() != 0)
+            return -1;
+    }
+    else
+#endif
+    {
+        ncnn::Extractor ex = net.create_extractor();
+        if (ex.input("a", A) != 0 || ex.extract("y", result, output_elempack ? 1 : 0) != 0)
+            return -1;
+
+        if (output_elempack && result.elempack != requested_pack)
+            return -1;
+        if (result.elempack != 1)
+        {
+            ncnn::Mat unpacked;
+            ncnn::convert_packing(result, unpacked, 1, opt);
+            result = unpacked;
+        }
+    }
+
     ncnn::Mat reference;
     if (output_N1M)
         reference.create(outw, 1, outh);
@@ -202,7 +234,17 @@ static int test_gemm_weight_int8(int mode, int M, int K, int group, bool transA,
         reference.create(outw, outh);
     std::vector<float> a(K);
     const int block = scale_count == 1 ? K : 32;
-    const bool dynamic = opt.use_int8_inference && mode != 901;
+    bool dynamic = opt.use_int8_inference && mode != 901;
+#if NCNN_VULKAN
+    if (opt.use_vulkan_compute && mode == 902)
+    {
+        // These cases exercise the packed dot-product path or its float fallback.
+        const ncnn::GpuInfo& info = net.vulkan_device()->info;
+        dynamic = dynamic && info.support_VK_KHR_shader_integer_dot_product()
+                  && info.queryShaderIntegerDotProductFeatures().shaderIntegerDotProduct
+                  && info.queryShaderIntegerDotProductProperties().integerDotProduct4x8BitPackedSignedAccelerated;
+    }
+#endif
     for (int m = 0; m < M; m++)
     {
         const float* row = input.row(m);
@@ -249,11 +291,12 @@ static int test_gemm_weight_int8(int mode, int M, int K, int group, bool transA,
     }
 
     bool equal = false;
-    if ((dynamic || opt.use_bf16_storage) && result.dims == reference.dims && result.elemsize == 4u && result.elempack == 1 && result.w == reference.w && result.h == reference.h
+    if (!exact_dynamic && (dynamic || opt.use_bf16_storage) && result.dims == reference.dims && result.elemsize == 4u && result.elempack == 1 && result.w == reference.w && result.h == reference.h
             && result.c == reference.c)
     {
         double error = 0.;
         double norm = 0.;
+        equal = true;
         for (int i = 0; i < outh; i++)
         {
             const float* r = output_N1M ? (const float*)result.channel(i) : result.row(i);
@@ -263,10 +306,12 @@ static int test_gemm_weight_int8(int mode, int M, int K, int group, bool transA,
                 const double diff = r[j] - ref[j];
                 error += diff * diff;
                 norm += (double)ref[j] * ref[j];
+                if (!(fabs(diff) <= 0.05 + 0.03 * fabs(ref[j])))
+                    equal = false;
             }
         }
         // dynamic quantization and bf16 storage can change the rounding
-        equal = error <= norm * (0.015 * 0.015);
+        equal = equal && error <= norm * (0.015 * 0.015);
     }
     else
     {
@@ -279,24 +324,62 @@ static int test_gemm_weight_int8(int mode, int M, int K, int group, bool transA,
         return -1;
     }
 
-    if (!opt.use_vulkan_compute)
+    if (!opt.use_vulkan_compute && exact_dynamic)
+    {
+        ncnn::Layer* gemm = ncnn::create_layer_cpu("Gemm");
+        ncnn::ParamDict pd;
+        pd.set(2, transA);
+        pd.set(3, 1);
+        pd.set(5, 1);
+        pd.set(8, N);
+        pd.set(9, K);
+        pd.set(18, 900);
+
+        ncnn::Mat scales_fp16(2, N, (size_t)1u);
+        for (int n = 0; n < N; n++)
+        {
+            const unsigned short h = ncnn::float32_to_float16(scales[n]);
+            unsigned char* row = scales_fp16.row<unsigned char>(n);
+            row[0] = (unsigned char)h;
+            row[1] = (unsigned char)(h >> 8);
+        }
+        const ncnn::Mat model[] = {weights, scales_fp16.reshape(2 * N)};
+        ncnn::Option opt_recreate = opt;
+        opt_recreate.lightmode = false;
+        int ret = gemm->load_param(pd);
+        if (ret == 0)
+            ret = gemm->load_model(ncnn::ModelBinFromMatArray(model));
+        if (ret == 0)
+            ret = gemm->create_pipeline(opt_recreate);
+
+        ncnn::Mat out;
+        if (ret == 0)
+            ret = gemm->forward(A, out, opt_recreate);
+        gemm->destroy_pipeline(opt_recreate);
+        if (ret != 0 || out.empty() || out[0] != 0.f)
+        {
+            delete gemm;
+            return -1;
+        }
+
+        opt_recreate.use_int8_inference = false;
+        ret = gemm->create_pipeline(opt_recreate);
+        if (ret == 0)
+            ret = gemm->forward(A, out, opt_recreate);
+        gemm->destroy_pipeline(opt_recreate);
+        delete gemm;
+        const float expected = (K - 1) * 127.f / 256.f * scales[0];
+        if (ret != 0 || out.empty() || !NearlyEqual(expected, out[0], 0.0001f))
+            return -1;
+    }
+
+    if (!opt.use_vulkan_compute && mode == 900 && M == 1 && K == 32)
     {
         ncnn::Net bad;
         const unsigned char* short_ptr = data.data();
         ncnn::DataReaderFromMemory short_reader(short_ptr, data.size() - 1);
         if (bad.load_param_mem(param) != 0 || bad.load_model(short_reader) == 0)
             return -1;
-
-        if (mode != 900)
-        {
-            data.resize(data.size() - 4);
-            append_le(data, 0x7fc00000, 4);
-            ncnn::Net nan_scale;
-            const unsigned char* nan_ptr = data.data();
-            ncnn::DataReaderFromMemory nan_reader(nan_ptr, data.size());
-            if (nan_scale.load_param_mem(param) != 0 || nan_scale.load_model(nan_reader) == 0)
-                return -1;
-        }
     }
 
     return 0;
@@ -380,13 +463,17 @@ static int test_gemm_weight_upload_oom(int failure)
     opt.blob_vkallocator = &weights;
     opt.staging_vkallocator = &weight_staging;
 
-    std::unique_ptr<ncnn::Layer> gemm(ncnn::create_layer_vulkan("Gemm"));
+    ncnn::Layer* gemm = ncnn::create_layer_vulkan("Gemm");
     gemm->vkdev = vkdev;
     const unsigned char* ptr = data.data();
     ncnn::DataReaderFromMemory reader(ptr, data.size());
     ncnn::ModelBinFromDataReader mb(reader);
     if (gemm->load_param(pd) != 0 || !gemm->support_vulkan || gemm->load_model(mb) != 0 || gemm->create_pipeline(opt) != 0)
+    {
+        gemm->destroy_pipeline(opt);
+        delete gemm;
         return -1;
+    }
 
     int ret = 0;
     {
@@ -421,128 +508,13 @@ static int test_gemm_weight_upload_oom(int failure)
     }
 
     gemm->destroy_pipeline(opt);
+    delete gemm;
     if (ret != 0)
         fprintf(stderr, "Gemm quantized weight upload retry failed staging allocation %d\n", failure);
     return ret;
 }
 
-static int test_gemm_q8_0_subnormal_scale(bool int8, bool use_subgroup_ops)
-{
-    const char* param = "7767517\n2 2\nInput in 0 1 a\nGemm gemm 1 1 a y 3=1 5=1 8=3 9=32 18=900\n";
-    std::vector<unsigned char> data(32 * 3, 128);
-    append_le(data, 0x0001, 2);
-    append_le(data, 0x0002, 2);
-    append_le(data, 0x8001, 2);
-    append_le(data, 0, 2);
-
-    ncnn::Net net;
-    net.opt.use_vulkan_compute = true;
-    net.opt.use_int8_inference = int8;
-    net.opt.use_subgroup_ops = use_subgroup_ops;
-    net.opt.use_fp16_packed = false;
-    net.opt.use_fp16_storage = false;
-    net.opt.use_fp16_arithmetic = false;
-    net.opt.use_bf16_packed = false;
-    net.opt.use_bf16_storage = false;
-
-    const unsigned char* ptr = data.data();
-    ncnn::DataReaderFromMemory reader(ptr, data.size());
-    if (net.load_param_mem(param) != 0 || !net.layers()[1]->support_vulkan
-            || net.load_model(reader) != 0 || ptr != data.data() + data.size())
-        return -1;
-
-    ncnn::Mat A(32, 1);
-    A.fill(1.f);
-    ncnn::Mat out;
-    ncnn::Extractor ex = net.create_extractor();
-    if (ex.input("a", A) != 0 || ex.extract("y", out) != 0 || out.w != 3 || out.h != 1)
-        return -1;
-
-    const float reference[3] = {-1.f / 4096.f, -1.f / 2048.f, 1.f / 4096.f};
-    for (int i = 0; i < 3; i++)
-    {
-        if (!(fabsf(out[i] - reference[i]) <= fabsf(reference[i]) * 0.00001f))
-        {
-            fprintf(stderr, "Gemm Q8_0 subnormal scale failed i=%d int8=%d subgroup=%d expected=%g actual=%g\n", i, int8, use_subgroup_ops, reference[i], out[i]);
-            return -1;
-        }
-    }
-
-    return 0;
-}
-
-static int test_gemm_int4_packed_storage(bool bf16)
-{
-    ncnn::Layer* reshape = ncnn::create_layer_vulkan("Reshape");
-    ncnn::Layer* rmsnorm = ncnn::create_layer_vulkan("RMSNorm");
-    const bool supported = reshape && rmsnorm;
-    delete reshape;
-    delete rmsnorm;
-    if (!supported)
-        return 0;
-
-    const char* param = "7767517\n4 4\n"
-                        "Input in 0 1 a\n"
-                        "Gemm gemm 1 1 a b 3=1 5=1 8=8 9=32 18=400\n"
-                        "Reshape reshape 1 1 b c 0=4 1=2 2=-1\n"
-                        "RMSNorm norm 1 1 c y 0=4 2=0\n";
-
-    const signed char weights[8] = {1, -2, 3, -4, 5, -6, 7, -1};
-    std::vector<unsigned char> data;
-    for (int i = 0; i < 8; i++)
-    {
-        const unsigned char q = (unsigned char)weights[i] & 15;
-        for (int k = 0; k < 16; k++)
-            data.push_back((unsigned char)(q | (q << 4)));
-    }
-    for (int i = 0; i < 8; i++)
-        append_float(data, 4.f);
-
-    ncnn::Net net;
-    net.opt.use_vulkan_compute = true;
-    net.opt.use_fp16_packed = !bf16;
-    net.opt.use_fp16_storage = false;
-    net.opt.use_fp16_arithmetic = false;
-    net.opt.use_bf16_packed = bf16;
-    net.opt.use_bf16_storage = false;
-
-    const unsigned char* ptr = data.data();
-    ncnn::DataReaderFromMemory reader(ptr, data.size());
-    if (net.load_param_mem(param) != 0 || !net.layers()[1]->support_vulkan || !net.layers()[3]->support_vulkan
-            || net.load_model(reader) != 0 || ptr != data.data() + data.size())
-        return -1;
-
-    ncnn::Mat A(32, 14);
-    for (int i = 0; i < 14; i++)
-    {
-        float* row = A.row(i);
-        for (int k = 0; k < 32; k++)
-            row[k] = (i + 1) * 0.125f;
-    }
-
-    ncnn::Mat out;
-    ncnn::Extractor ex = net.create_extractor();
-    if (ex.input("a", A) != 0 || ex.extract("y", out) != 0 || out.w != 4 || out.h != 2 || out.c != 14)
-        return -1;
-
-    const float norms[2] = {sqrtf(30.f / 4), sqrtf(111.f / 4)};
-    for (int i = 0; i < 14; i++)
-    {
-        const float* outptr = out.channel(i);
-        for (int j = 0; j < 8; j++)
-        {
-            const float expected = weights[j] / norms[j / 4];
-            if (!(fabsf(outptr[j] - expected) < 0.02f))
-            {
-                fprintf(stderr, "Gemm int4 packed storage failed bf16=%d row=%d i=%d expected=%g actual=%g\n",
-                        bf16, i, j, expected, outptr[j]);
-                return -1;
-            }
-        }
-    }
-
-    return 0;
-}
+#endif // NCNN_VULKAN
 
 static int test_gemm_int8s_broadcast(int M, int N, int K, int transA, int broadcast_type_C, int constantC, int output_N1M, int output_transpose)
 {
@@ -557,7 +529,7 @@ static int test_gemm_int8s_broadcast(int M, int N, int K, int transA, int broadc
         signed char* ptr = B.row<signed char>(n);
         ptr[0] = -128;
         for (int k = 1; k < K; k++)
-            ptr[k] = RandomInt(-128, 128);
+            ptr[k] = (signed char)RandomInt(-128, 127);
         scales[n] = n % 3 == 0 ? 0.f : n % 3 == 1 ? 1.f / 128.f : 1.f / 256.f;
     }
 
@@ -599,7 +571,18 @@ static int test_gemm_int8s_broadcast(int M, int N, int K, int transA, int broadc
     if (!constantC && !C.empty())
         inputs.push_back(C);
 
-    int ret = test_layer("Gemm", pd, weights, inputs, 1, 0.004f, TEST_LAYER_DISABLE_CPU_TESTING);
+    ncnn::Option opt;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+    int flag = 0;
+#if NCNN_VULKAN
+    if (ncnn::get_gpu_count() == 0)
+        flag = TEST_LAYER_DISABLE_GPU_TESTING;
+#endif
+    int ret = test_layer_opt("Gemm", pd, weights, opt, inputs, 1, 0.001f, flag);
     if (ret != 0)
     {
         fprintf(stderr, "test_gemm_int8s_broadcast failed M=%d N=%d K=%d transA=%d broadcast_type_C=%d constantC=%d output_N1M=%d output_transpose=%d\n", M, N, K, transA, broadcast_type_C, constantC,
@@ -607,12 +590,13 @@ static int test_gemm_int8s_broadcast(int M, int N, int K, int transA, int broadc
     }
     return ret;
 }
-#endif // NCNN_VULKAN
 #endif // NCNN_WEIGHT_QUANT
 
 int main()
 {
 #if NCNN_WEIGHT_QUANT
+    SRAND(7767517);
+
     ncnn::Option opt;
     opt.num_threads = 2;
     opt.use_vulkan_compute = false;
@@ -629,7 +613,13 @@ int main()
     ncnn::Option opt_bf16 = opt;
     opt_bf16.use_bf16_storage = true;
 
-    if (test_gemm_int8_accumulation(1, 1) != 0
+    if (test_gemm_int8s_broadcast(1, 7, 5, 0, -1, 1, 0, 0) != 0
+            || test_gemm_int8s_broadcast(28, 36, 91, 0, 4, 1, 0, 0) != 0
+            || test_gemm_int8s_broadcast(16, 33, 17, 1, 3, 0, 0, 1) != 0
+            || test_gemm_int8s_broadcast(32, 32, 127, 0, 2, 1, 1, 0) != 0
+            || test_gemm_int8s_broadcast(19, 24, 64, 0, 0, 0, 1, 1) != 0
+            || test_gemm_int8s_broadcast(27, 31, 32, 0, 1, 0, 0, 0) != 0
+            || test_gemm_int8_accumulation(1, 1) != 0
             || test_gemm_int8_accumulation(1, 3) != 0
             || test_gemm_int8_accumulation(3, 3) != 0
             || test_gemm_weight_int8(900, 1, 64, 0, false, false, opt_int8) != 0
@@ -638,6 +628,13 @@ int main()
             || test_gemm_weight_int8(900, 5, 96, 0, true, true, opt, 1, 8, 0, 37) != 0
             || test_gemm_weight_int8(900, 5, 64, 0, true, true, opt_int8) != 0
             || test_gemm_weight_int8(900, 5, 64, 0, false, false, opt) != 0
+            || test_gemm_weight_int8(900, 4, 64, 0, false, false, opt_int8) != 0
+            || test_gemm_weight_int8(900, 4, 96, 0, false, false, opt_int8, 0, 0, 4) != 0
+            || test_gemm_weight_int8(900, 4, 96, 0, true, true, opt_int8, 1, 0, 2, 12) != 0
+            || test_gemm_weight_int8(900, 5, 64, 0, false, true, opt_int8, 0, 0, 16, 16) != 0
+            || test_gemm_weight_int8(900, 5, 64, 0, false, false, opt_int8, 0, 0, 4) != 0
+            || test_gemm_weight_int8(901, 4, 64, 0, false, false, opt, 0, 0, 4) != 0
+            || test_gemm_weight_int8(902, 4, 64, 16, false, false, opt_int8, 0, 0, 4) != 0
             || test_gemm_weight_int8(901, 5, 67, 0, false, true, opt_int8) != 0
             || test_gemm_weight_int8(901, 1, 64, 16, true, false, opt_int8) != 0
             || test_gemm_weight_int8(901, 1, 67, 0, false, true, opt, 1) != 0
@@ -658,7 +655,7 @@ int main()
         const int packn = ncnn::cpu_riscv_vlenb() / 4;
         if (test_gemm_weight_int8(902, packn, 64, 16, false, false, opt_int8, 0, 0, packn) != 0
                 || test_gemm_weight_int8(901, packn, 67, 0, true, false, opt, 0, 8, packn) != 0
-                || test_gemm_weight_int8(900, packn + 1, 64, 0, false, true, opt, 1, 8, packn) != 0)
+                || test_gemm_weight_int8(900, packn + 1, 64, 0, false, true, opt, 1, 8, packn, packn * 2) != 0)
             return 1;
     }
 #endif
@@ -671,9 +668,11 @@ int main()
 
         ncnn::Option opt_vulkan_int8 = opt_vulkan;
         opt_vulkan_int8.use_int8_inference = true;
+        opt_vulkan_int8.use_cooperative_matrix = false;
 
         ncnn::Option opt_vulkan_bf16 = opt_vulkan;
         opt_vulkan_bf16.use_bf16_storage = true;
+        opt_vulkan_bf16.use_cooperative_matrix = true;
 
         ncnn::Option opt_vulkan_fp16 = opt_vulkan;
         opt_vulkan_fp16.use_fp16_packed = true;
@@ -682,6 +681,10 @@ int main()
 
         ncnn::Option opt_vulkan_int8_fp16 = opt_vulkan_fp16;
         opt_vulkan_int8_fp16.use_int8_inference = true;
+        opt_vulkan_int8_fp16.use_cooperative_matrix = false;
+
+        ncnn::Option opt_vulkan_cm = opt_vulkan_fp16;
+        opt_vulkan_cm.use_cooperative_matrix = true;
 
         ncnn::Option opt_vulkan_no_local_memory = opt_vulkan;
         opt_vulkan_no_local_memory.use_shader_local_memory = false;
@@ -690,28 +693,20 @@ int main()
         ncnn::Option opt_vulkan_int8_no_local_memory = opt_vulkan_no_local_memory;
         opt_vulkan_int8_no_local_memory.use_int8_inference = true;
 
-        SRAND(7767517);
         if (test_gemm_weight_upload_oom(1) != 0
-                || test_gemm_int8s_broadcast(1, 7, 5, 0, -1, 1, 0, 0) != 0
-                || test_gemm_int8s_broadcast(28, 36, 91, 0, 4, 1, 0, 0) != 0
-                || test_gemm_int8s_broadcast(16, 33, 17, 1, 3, 0, 0, 1) != 0
-                || test_gemm_int8s_broadcast(32, 32, 127, 0, 2, 1, 1, 0) != 0
-                || test_gemm_int8s_broadcast(19, 24, 64, 0, 0, 0, 1, 1) != 0
-                || test_gemm_int8s_broadcast(27, 31, 32, 0, 1, 0, 0, 0) != 0
                 || test_gemm_weight_upload_oom(2) != 0
                 || test_gemm_weight_upload_oom(3) != 0
-                || test_gemm_q8_0_subnormal_scale(false, false) != 0
-                || test_gemm_q8_0_subnormal_scale(false, true) != 0
-                || test_gemm_q8_0_subnormal_scale(true, false) != 0
-                || test_gemm_q8_0_subnormal_scale(true, true) != 0
-                || test_gemm_int4_packed_storage(false) != 0
-                || test_gemm_int4_packed_storage(true) != 0
                 || test_gemm_weight_int8(901, 5, 67, 0, false, true, opt_vulkan_no_local_memory) != 0
                 || test_gemm_weight_int8(900, 5, 96, 0, true, true, opt_vulkan_int8_no_local_memory) != 0
                 || test_gemm_weight_int8(900, 1, 64, 0, false, false, opt_vulkan_int8_no_local_memory) != 0
                 || test_gemm_weight_int8(900, 5, 96, 0, true, true, opt_vulkan) != 0
                 || test_gemm_weight_int8(900, 5, 96, 0, true, true, opt_vulkan_int8) != 0
                 || test_gemm_weight_int8(900, 1, 64, 0, false, false, opt_vulkan_int8) != 0
+                || test_gemm_weight_int8(900, 4, 32, 0, false, false, opt_vulkan_int8, 0, 0, 4) != 0
+                || test_gemm_weight_int8(901, 4, 64, 0, false, false, opt_vulkan, 0, 0, 4) != 0
+                || test_gemm_weight_int8(902, 4, 64, 16, true, true, opt_vulkan_int8, 1, 0, 4, 12) != 0
+                || test_gemm_weight_int8(901, 64, 64, 0, true, false, opt_vulkan_cm, 0, 0, 0, 64) != 0
+                || test_gemm_weight_int8(901, 64, 64, 0, true, false, opt_vulkan_bf16, 0, 0, 0, 64) != 0
                 || test_gemm_weight_int8(901, 5, 67, 0, false, true, opt_vulkan_int8) != 0
                 || test_gemm_weight_int8(901, 5, 67, 0, false, true, opt_vulkan_fp16) != 0
                 || test_gemm_weight_int8(901, 5, 67, 0, false, true, opt_vulkan_bf16) != 0

@@ -119,10 +119,11 @@
 |Eltwise|0|op_type|0|
 ||1|coeffs|[ ]|
 |ELU|0|alpha|0.1f|
-|Embed|0|num_output|0|weight bias|
+|Embed|0|num_output|0|weight_data bias_data weight_data_int8_scale/weight_data_q8_descales|
 ||1|input_dim|0|
 ||2|bias_term|0|
 ||3|weight_data_size|0|
+||18|int8_scale_term|0|
 |Exp|0|base|-1.f|
 ||1|scale|1.f|
 ||2|shift|0.f|
@@ -150,6 +151,7 @@
 ||20|constant_TILE_M|0|
 ||21|constant_TILE_N|0|
 ||22|constant_TILE_K|0|
+||23|weight_int8_rotation|0|
 |HardSigmoid|0|alpha|0.2f||
 ||1|beta|0.5f|
 |HardSwish|0|alpha|0.2f||

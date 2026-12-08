@@ -3545,6 +3545,12 @@ int Gemm_x86::create_pipeline(const Option& opt)
     if (weight_int8 || weight_block_quantize)
     {
 #if NCNN_WEIGHT_QUANT
+        BT_data_wq_int8.release();
+        BT_data_wq_int8_descales.release();
+        BT_data_quantized.release();
+        BT_data_quantized_descales.release();
+        BT_data_panel_width = 0;
+
         if (weight_int8 && opt.use_int8_inference && quantize_term != 901)
             return create_pipeline_int8sa(opt);
 
@@ -3554,13 +3560,7 @@ int Gemm_x86::create_pipeline(const Option& opt)
         if (weight_block_quantize && !B_data_input_scales.empty())
             return 0;
 
-        if (weight_block_quantize_bits == 4)
-            return create_pipeline_int4s(opt);
-
-        if (weight_block_quantize_bits == 6)
-            return create_pipeline_int6s(opt);
-
-        return create_pipeline_int8s(opt);
+        return create_pipeline_weight_quantized(opt);
 #else
         return 0;
 #endif // NCNN_WEIGHT_QUANT
@@ -5885,7 +5885,7 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
 #include "gemm_int6s.h"
 #include "gemm_int8s.h"
 
-int Gemm_x86::create_pipeline_int4s(const Option& opt)
+int Gemm_x86::create_pipeline_weight_quantized(const Option& opt)
 {
     const int N = constantN;
     const int K = constantK;
@@ -5914,148 +5914,9 @@ int Gemm_x86::create_pipeline_int4s(const Option& opt)
     if (TILE_N < panel_width)
         panel_width = 1;
 
-    Mat BT;
-    if (panel_width == 1)
-        BT = B_data;
-    else
-        BT.create(B_data.w, N, (size_t)1u);
-    Mat BT_descales(B_data_quantize_scales.w, N);
-    if (BT.empty() || BT_descales.empty())
-        return -100;
-
-    // Use one packed B block per job when the N tile boundaries allow it.
-    if (TILE_N == N || TILE_N % panel_width == 0)
-        TILE_N = panel_width;
-
-    const int nn_N = (N - 1) / TILE_N + 1;
-    const int nn_j = (TILE_N - 1) / panel_width + 1;
-
-    #pragma omp parallel for collapse(2) num_threads(opt.num_threads)
-    for (int ppj = 0; ppj < nn_N; ppj++)
-    {
-        for (int ppjj = 0; ppjj < nn_j; ppjj++)
-        {
-            const int j = ppj * TILE_N;
-            const int jj = ppjj * panel_width;
-            const int max_jj = std::min(std::min(N - j, TILE_N) - jj, panel_width);
-            if (max_jj > 0)
-                pack_B_tile_int4s(B_data, B_data_quantize_scales, BT, BT_descales, j + jj, max_jj, K);
-        }
-    }
-
-    BT_data_quantized = BT;
-    BT_data_quantized_descales = BT_descales;
-    BT_data_panel_width = panel_width;
-    if (opt.lightmode)
-    {
-        B_data.release();
-        B_data_quantize_scales.release();
-    }
-
-    return 0;
-}
-
-int Gemm_x86::create_pipeline_int6s(const Option& opt)
-{
-    const int N = constantN;
-    const int K = constantK;
-
-    int TILE_N = N;
-    if (constant_TILE_N > 0)
-    {
-        int TILE_M, TILE_K;
-        get_optimal_tile_mnk(0, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads);
-        TILE_N = std::min(TILE_N, N);
-    }
-
-#if __AVX512F__
-    int panel_width = 16;
-#elif __SSE2__
-    int panel_width = 12;
-#else
-    int panel_width = 2;
-#endif
-    if (panel_width > 8 && TILE_N < panel_width)
-        panel_width = 8;
-    if (panel_width > 4 && TILE_N < panel_width)
-        panel_width = 4;
-    if (panel_width > 2 && TILE_N < panel_width)
-        panel_width = 2;
-    if (TILE_N < panel_width)
-        panel_width = 1;
-
-    Mat BT;
-    if (panel_width == 1)
-        BT = B_data;
-    else
-        BT.create(B_data.w, N, (size_t)1u);
-    Mat BT_descales(B_data_quantize_scales.w, N);
-    if (BT.empty() || BT_descales.empty())
-        return -100;
-
-    // Use one packed B block per job when the N tile boundaries allow it.
-    if (TILE_N == N || TILE_N % panel_width == 0)
-        TILE_N = panel_width;
-
-    const int nn_N = (N - 1) / TILE_N + 1;
-    const int nn_j = (TILE_N - 1) / panel_width + 1;
-
-    #pragma omp parallel for collapse(2) num_threads(opt.num_threads)
-    for (int ppj = 0; ppj < nn_N; ppj++)
-    {
-        for (int ppjj = 0; ppjj < nn_j; ppjj++)
-        {
-            const int j = ppj * TILE_N;
-            const int jj = ppjj * panel_width;
-            const int max_jj = std::min(std::min(N - j, TILE_N) - jj, panel_width);
-            if (max_jj > 0)
-                pack_B_tile_int6s(B_data, B_data_quantize_scales, BT, BT_descales, j + jj, max_jj, K);
-        }
-    }
-
-    BT_data_quantized = BT;
-    BT_data_quantized_descales = BT_descales;
-    BT_data_panel_width = panel_width;
-    if (opt.lightmode)
-    {
-        B_data.release();
-        B_data_quantize_scales.release();
-    }
-
-    return 0;
-}
-
-int Gemm_x86::create_pipeline_int8s(const Option& opt)
-{
-    const int N = constantN;
-    const int K = constantK;
-
-    int TILE_N = N;
-    if (constant_TILE_N > 0)
-    {
-        int TILE_M, TILE_K;
-        get_optimal_tile_mnk(0, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads);
-        TILE_N = std::min(TILE_N, N);
-    }
-
-#if __AVX512F__
-    int panel_width = 16;
-#elif __SSE2__
-    int panel_width = 12;
-#else
-    int panel_width = 2;
-#endif
-    if (panel_width > 8 && TILE_N < panel_width)
-        panel_width = 8;
-    if (panel_width > 4 && TILE_N < panel_width)
-        panel_width = 4;
-    if (panel_width > 2 && TILE_N < panel_width)
-        panel_width = 2;
-    if (TILE_N < panel_width)
-        panel_width = 1;
-
-    Mat B_descales;
-    if (get_weight_int8_descales(B_descales) != 0)
+    const int bits = weight_block_quantize_bits;
+    Mat B_descales = B_data_quantize_scales;
+    if (bits == 8 && get_weight_int8_descales(B_descales) != 0)
         return -100;
 
     Mat BT;
@@ -6074,17 +5935,22 @@ int Gemm_x86::create_pipeline_int8s(const Option& opt)
     const int nn_N = (N - 1) / TILE_N + 1;
     const int nn_j = (TILE_N - 1) / panel_width + 1;
 
-    #pragma omp parallel for collapse(2) num_threads(opt.num_threads)
-    for (int ppj = 0; ppj < nn_N; ppj++)
+    const int jobs = nn_N * nn_j;
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int job = 0; job < jobs; job++)
     {
-        for (int ppjj = 0; ppjj < nn_j; ppjj++)
-        {
-            const int j = ppj * TILE_N;
-            const int jj = ppjj * panel_width;
-            const int max_jj = std::min(std::min(N - j, TILE_N) - jj, panel_width);
-            if (max_jj > 0)
-                pack_B_tile_int8s(B_data, B_descales, BT, BT_descales, j + jj, max_jj, K);
-        }
+        const int j = job / nn_j * TILE_N;
+        const int jj = job % nn_j * panel_width;
+        const int max_jj = std::min(std::min(N - j, TILE_N) - jj, panel_width);
+        if (max_jj <= 0)
+            continue;
+
+        if (bits == 4)
+            pack_B_tile_int4s(B_data, B_descales, BT, BT_descales, j + jj, max_jj, K);
+        else if (bits == 6)
+            pack_B_tile_int6s(B_data, B_descales, BT, BT_descales, j + jj, max_jj, K);
+        else
+            pack_B_tile_int8s(B_data, B_descales, BT, BT_descales, j + jj, max_jj, K);
     }
 
     BT_data_quantized = BT;
@@ -6093,7 +5959,10 @@ int Gemm_x86::create_pipeline_int8s(const Option& opt)
     if (opt.lightmode)
     {
         B_data.release();
-        B_data_descales.release();
+        if (bits == 8)
+            B_data_descales.release();
+        else
+            B_data_quantize_scales.release();
     }
 
     return 0;
@@ -6111,7 +5980,7 @@ static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& B, const Mat& B_scales, 
         TILE_N = std::max(panel_width, TILE_N / panel_width * panel_width);
 
     const int nn_M = (M - 1) / TILE_M + 1;
-    if (constant_TILE_N <= 0 && nT > nn_M && (N - 1) / TILE_N + 1 < nT)
+    if (constant_TILE_N <= 0 && (N - 1) / TILE_N + 1 < nT)
     {
         const int tile_n = (N - 1) / nT + 1;
         TILE_N = std::min(TILE_N, (tile_n + panel_width - 1) / panel_width * panel_width);
@@ -6147,7 +6016,7 @@ static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& B, const Mat& B_scales, 
     {
         if (nr > (size_t)INT_MAX / mr)
             return -100;
-        topT.create((int)(nr * mr), nn_M, num_threads, 4u, opt.workspace_allocator);
+        topT.create((int)(nr * mr), nn_K == 1 ? 1 : nn_M, num_threads, 4u, opt.workspace_allocator);
         if (topT.empty())
             return -100;
     }
@@ -6199,7 +6068,7 @@ static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& B, const Mat& B_scales, 
                 Mat AT_tile = AT.channel(ppi).row_range(ppk, 1);
                 Mat topT_tile;
                 if (!topT_tiles.empty())
-                    topT_tile = topT_tiles.row_range(ppi, 1);
+                    topT_tile = topT_tiles.row_range(nn_K == 1 ? 0 : ppi, 1);
 
                 if (broadcast_type_C == 3 && k == 0)
                     pack_A_tile(C_scaled, topT_tile, i, max_ii, j, max_jj);
@@ -6302,7 +6171,7 @@ static int rotate_A_convrot(const Mat& A, Mat& A_rotated, int M, int K, int tran
         return -100;
 
     const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
-    #pragma omp parallel for num_threads(opt.num_threads)
+    #pragma omp parallel for num_threads(std::min(M, opt.num_threads))
     for (int i = 0; i < M; i++)
     {
         float* ptr = A_rotated.row(i);
@@ -6352,11 +6221,11 @@ static int rotate_A_convrot(const Mat& A, Mat& A_rotated, int M, int K, int tran
             float* pg = ptr + k;
             for (int stride = 1; stride < group; stride *= 4)
             {
-                for (int i = 0; i < group; i += stride * 4)
+                for (int offset = 0; offset < group; offset += stride * 4)
                 {
                     for (int j = 0; j < stride; j++)
                     {
-                        float* v = pg + i + j;
+                        float* v = pg + offset + j;
                         const float a = v[0];
                         const float b = v[stride];
                         const float c = v[stride * 2];
@@ -6490,27 +6359,30 @@ int Gemm_x86::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector<M
 #endif
     }
 #endif // __SSE2__
-    if (quantize_term != 902 && output_elempack)
-        out_elempack = output_elempack;
-    if (outh % out_elempack != 0)
-        return -1;
-    size_t out_elemsize = (output_elemtype == 1 ? 4u : 2u) * out_elempack;
+
+    const int requested_pack = output_elempack ? (outh % output_elempack == 0 ? output_elempack : 1) : out_elempack;
+    bool native_pack = requested_pack == 1;
+#if __SSE2__
+    native_pack = native_pack || requested_pack == 4;
+#endif
+#if __AVX__
+    native_pack = native_pack || requested_pack == 8;
+#endif
+#if __AVX512F__
+    native_pack = native_pack || requested_pack == 16;
+#endif
+    const bool repack_output = !native_pack;
+    out_elempack = native_pack ? requested_pack : 1;
+    Allocator* out_allocator = repack_output ? opt.workspace_allocator : opt.blob_allocator;
+
+    const size_t out_elemsize = (output_elemtype == 1 ? 4u : 2u) * out_elempack;
 
     Mat& top_blob = top_blobs[0];
-    if (output_transpose)
-    {
-        if (output_N1M)
-            top_blob.create(M, 1, N / out_elempack, out_elemsize, out_elempack, opt.blob_allocator);
-        else
-            top_blob.create(M, N / out_elempack, out_elemsize, out_elempack, opt.blob_allocator);
-    }
+    const int outw = output_transpose ? M : N;
+    if (output_N1M)
+        top_blob.create(outw, 1, outh / out_elempack, out_elemsize, out_elempack, out_allocator);
     else
-    {
-        if (output_N1M)
-            top_blob.create(N, 1, M / out_elempack, out_elemsize, out_elempack, opt.blob_allocator);
-        else
-            top_blob.create(N, M / out_elempack, out_elemsize, out_elempack, opt.blob_allocator);
-    }
+        top_blob.create(outw, outh / out_elempack, out_elemsize, out_elempack, out_allocator);
     if (top_blob.empty())
         return -100;
 
@@ -6520,10 +6392,10 @@ int Gemm_x86::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector<M
     if (ret != 0)
         return ret;
 
-    if (quantize_term == 902 && output_elempack > 1)
+    if (repack_output)
     {
         Mat top_blob_packed;
-        convert_packing(top_blob, top_blob_packed, output_elempack, opt);
+        convert_packing(top_blob, top_blob_packed, requested_pack, opt);
         if (top_blob_packed.empty())
             return -100;
         top_blob = top_blob_packed;
@@ -6549,9 +6421,6 @@ int Gemm_x86::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std
     const int N = constantN;
     if (M <= 0 || K != constantK || N > INT_MAX / M || (!weight_block_quantize && constantM > 0 && M != constantM))
         return -1;
-
-    if (!B_data_input_scales.empty())
-        return Gemm::forward(bottom_blobs, top_blobs, opt);
 
     Mat C;
     const int broadcast_type_C = get_weight_quantize_broadcast_type_C(bottom_blobs, C, M);

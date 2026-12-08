@@ -3,7 +3,12 @@
 
 #include "testutil.h"
 
-#include "gemm.h"
+#include <math.h>
+
+#if NCNN_VULKAN
+#include "datareader.h"
+#include "net.h"
+#endif
 
 #if defined(NCNN_TEST_X86_PACKED_DESCALES)
 #include "x86/gemm_x86.h"
@@ -46,12 +51,13 @@ static int test_gemm_packed_row_size()
         pd.set(9, K);
         pd.set(18, bits * 100);
 
-        ncnn::Gemm gemm;
-        if (gemm.load_param(pd) != 0)
-            return -1;
-
+        ncnn::Layer* gemm = ncnn::create_layer_naive("Gemm");
         ModelBinFromPackedRowSize mb;
-        if (gemm.load_model(mb) != -100 || mb.w != widths[i] || mb.h != 1 || mb.type != bits)
+        int ret = gemm->load_param(pd);
+        if (ret == 0)
+            ret = gemm->load_model(mb);
+        delete gemm;
+        if (ret != -100 || mb.w != widths[i] || mb.h != 1 || mb.type != bits)
         {
             fprintf(stderr, "test_gemm_packed_row_size failed bits=%d K=%d expected=%d got=%d\n", bits, K, widths[i], mb.w);
             return -1;
@@ -301,7 +307,7 @@ static int test_gemm_block_quant(const ncnn::Mat& A, const ncnn::Mat& B, const n
             opt.use_packing_layout = true;
             std::vector<ncnn::Mat> outputs;
             int ret = test_layer_gpu(ncnn::layer_to_index("Gemm"), pd, weights, opt, a, 1, outputs, std::vector<ncnn::Mat>(), 0);
-            if (ret != 0 || CompareMat(outputs, refs, 0.001f) != 0)
+            if (ret != 233 && (ret != 0 || CompareMat(outputs, refs, 0.001f) != 0))
                 return -1;
         }
 #endif // NCNN_VULKAN
@@ -538,9 +544,11 @@ static int test_gemm_wq_int8_descales_ntail()
     if (tail[0] != 1.f / 128 || tail[1] != 1.f / 256 || *descales.refcount != 1)
     {
         fprintf(stderr, "test_gemm_wq_int8_descales_ntail failed tail=(%g,%g) refcount=%d\n", tail[0], tail[1], *descales.refcount);
+        gemm.destroy_pipeline(opt);
         return -1;
     }
 
+    gemm.destroy_pipeline(opt);
     return 0;
 }
 #endif
@@ -665,7 +673,9 @@ static int test_gemm_wq_int8_pipeline()
     if (!gemm)
         return -1;
 
-    const ncnn::ParamDict pd = make_gemm_param(0, N, K, weight_block_quantize_term(8, block_size, 1));
+    ncnn::ParamDict pd = make_gemm_param(0, N, K, weight_block_quantize_term(8, block_size, 1));
+    const int requested_pack = 2;
+    pd.set(12, requested_pack);
     gemm->load_param(pd);
     gemm->load_model(ncnn::ModelBinFromMatArray(weights.data()));
 
@@ -697,7 +707,9 @@ static int test_gemm_wq_int8_pipeline()
         ncnn::Option opt1 = opt;
         opt1.num_threads = test_threads[t];
         gemm->forward(bottom_blobs, top_blobs, opt1);
-        if (CompareMat(top_blobs[0], reference, 0.001f) != 0)
+        const int expected_pack = M % requested_pack == 0 ? requested_pack : 1;
+        if (top_blobs[0].elempack != expected_pack || reference.elempack != expected_pack
+                || CompareMat(top_blobs[0], reference, 0.001f) != 0)
         {
             fprintf(stderr, "test_gemm_wq_int8_pipeline failed M=%d threads=%d\n", M, opt1.num_threads);
             test_ret = -1;
@@ -844,6 +856,86 @@ static int test_gemm_3()
            || test_gemm_bias(24, 24, 80, 8, 32, RandomMat(24, 24), 0.7f, 1.f, 0, 1, 1, 0, 0, 0, 12, 12, 32)
            || test_gemm_bias(31, 31, 35, 8, 32, RandomMat(31, 31), 0.7f, 0.3f, 0, 1, 0, 0, 0, 1);
 }
+#if NCNN_VULKAN
+static int test_gemm_int4_packed_storage(bool bf16)
+{
+    ncnn::Layer* reshape = ncnn::create_layer_vulkan("Reshape");
+    ncnn::Layer* rmsnorm = ncnn::create_layer_vulkan("RMSNorm");
+    const bool supported = reshape && rmsnorm;
+    delete reshape;
+    delete rmsnorm;
+    if (!supported)
+        return 0;
+
+    const char* param = "7767517\n4 4\n"
+                        "Input in 0 1 a\n"
+                        "Gemm gemm 1 1 a b 3=1 5=1 8=8 9=32 18=400\n"
+                        "Reshape reshape 1 1 b c 0=4 1=2 2=-1\n"
+                        "RMSNorm norm 1 1 c y 0=4 2=0\n";
+
+    const signed char weights[8] = {1, -2, 3, -4, 5, -6, 7, -1};
+    std::vector<unsigned char> data;
+    for (int i = 0; i < 8; i++)
+    {
+        const unsigned char q = (unsigned char)weights[i] & 15;
+        for (int k = 0; k < 16; k++)
+            data.push_back((unsigned char)(q | (q << 4)));
+    }
+    for (int i = 0; i < 8; i++)
+    {
+        data.push_back(0);
+        data.push_back(0);
+        data.push_back(0x80);
+        data.push_back(0x40);
+    }
+
+    ncnn::Net net;
+    net.opt.use_vulkan_compute = true;
+    net.opt.use_fp16_packed = !bf16;
+    net.opt.use_fp16_storage = false;
+    net.opt.use_fp16_arithmetic = false;
+    net.opt.use_bf16_packed = bf16;
+    net.opt.use_bf16_storage = false;
+
+    const unsigned char* ptr = data.data();
+    ncnn::DataReaderFromMemory reader(ptr, data.size());
+    if (net.load_param_mem(param) != 0 || !net.layers()[1]->support_vulkan || !net.layers()[3]->support_vulkan
+            || net.load_model(reader) != 0 || ptr != data.data() + data.size())
+        return -1;
+
+    ncnn::Mat A(32, 14);
+    for (int i = 0; i < 14; i++)
+    {
+        float* row = A.row(i);
+        for (int k = 0; k < 32; k++)
+            row[k] = (i + 1) * 0.125f;
+    }
+
+    ncnn::Mat out;
+    ncnn::Extractor ex = net.create_extractor();
+    if (ex.input("a", A) != 0 || ex.extract("y", out) != 0 || out.w != 4 || out.h != 2 || out.c != 14)
+        return -1;
+
+    const float norms[2] = {sqrtf(30.f / 4), sqrtf(111.f / 4)};
+    for (int i = 0; i < 14; i++)
+    {
+        const float* outptr = out.channel(i);
+        for (int j = 0; j < 8; j++)
+        {
+            const float expected = weights[j] / norms[j / 4];
+            if (!(fabsf(outptr[j] - expected) < 0.02f))
+            {
+                fprintf(stderr, "Gemm int4 packed storage failed bf16=%d row=%d i=%d expected=%g actual=%g\n",
+                        bf16, i, j, expected, outptr[j]);
+                return -1;
+            }
+        }
+    }
+
+    return 0;
+}
+
+#endif // NCNN_VULKAN
 #endif // NCNN_WEIGHT_QUANT
 
 int main()
@@ -851,6 +943,10 @@ int main()
     SRAND(7767517);
 
 #if NCNN_WEIGHT_QUANT
+#if NCNN_VULKAN
+    if (ncnn::get_gpu_count() > 0 && (test_gemm_int4_packed_storage(false) != 0 || test_gemm_int4_packed_storage(true) != 0))
+        return 1;
+#endif
 #if defined(NCNN_TEST_X86_PACKED_DESCALES)
     if (test_gemm_wq_int8_descales_ntail() != 0)
         return -1;

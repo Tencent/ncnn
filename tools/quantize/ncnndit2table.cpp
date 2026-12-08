@@ -6,6 +6,8 @@
 #include <iomanip>
 #include <limits>
 
+#include "../modelwriter.h"
+
 class QuantNet : public ModelWriter
 {
 public:
@@ -42,6 +44,7 @@ int QuantNet::write_table(const DiTQuantizeOptions& options, std::ostream& table
             }
 
             table << layer->name << " keep\n";
+            op->B_data.release();
             continue;
         }
 
@@ -60,6 +63,7 @@ int QuantNet::write_table(const DiTQuantizeOptions& options, std::ostream& table
         if (!table)
             return -1;
 
+        op->B_data.release();
         quantized_count++;
     }
 
@@ -84,7 +88,7 @@ int main(int argc, char** argv)
 {
     if (argc < 4)
     {
-        fprintf(stderr, "usage: %s in.param in.bin out.dit.table [bits=4|6|8] [block=32|64|128] [method=minmax|mseclip] [convrot=auto|group] [include=file] [exclude=file]\n", argv[0]);
+        fprintf(stderr, "Usage: %s in.param in.bin out.dit.table [bits=4|6|8] [block=32|64|128] [method=minmax|mseclip] [convrot=auto|group] [include=file] [exclude=file]\n", argv[0]);
         return -1;
     }
 

@@ -61,16 +61,6 @@ int Embed::load_model(const ModelBin& mb)
                 || weight_data_q8_descales.elemsize != 1u || weight_data_q8_descales.w != scale_size)
             return -100;
 
-        const unsigned char* scales = weight_data_q8_descales;
-        for (int i = 1; i < weight_data_q8_descales.w; i += 2)
-        {
-            if ((scales[i] & 0x7c) == 0x7c)
-            {
-                NCNN_LOGE("Embed Q8_0 weight scale is not finite");
-                return -1;
-            }
-        }
-
         return 0;
     }
 #endif // NCNN_WEIGHT_QUANT
@@ -209,8 +199,7 @@ static void embed_q8_0(const Mat& bottom_blob, const Mat& weight_data, const Mat
                 const float descale_em = float16_to_float32(sptr[0] | (sptr[1] << 8));
                 for (int i = 0; i < 32; i++)
                 {
-                    // As with a zero bias, normalize negative zero.
-                    outptr[i] = em[i] * descale_em + 0.f;
+                    outptr[i] = em[i] * descale_em;
                 }
                 em += 32;
                 sptr += 2;

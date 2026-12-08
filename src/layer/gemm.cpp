@@ -212,7 +212,8 @@ gemm_transB_int8sa(const Mat& A, int transA, const Mat& BT, const Mat& BT_scales
         const signed char* ptrA = A_int8.row<const signed char>(i);
         const signed char* ptrB = BT.row<const signed char>(j);
         const float* A_descale_ptr = A_descales.row(i);
-        const float* B_scale_ptr = BT_scales.row(j);
+        const unsigned char* B_scale_fp16 = quantize_term == 900 ? BT_scales.row<const unsigned char>(j) : 0;
+        const float* B_scale_ptr = quantize_term == 900 ? 0 : BT_scales.row(j);
 
         for (int g = 0; g < block_count; g++)
         {
@@ -230,7 +231,7 @@ gemm_transB_int8sa(const Mat& A, int transA, const Mat& BT, const Mat& BT_scales
             if (quantize_term == 900)
             {
                 // Q8_0 stores a fp16 multiplier
-                const unsigned char* p = (const unsigned char*)B_scale_ptr + g * 2;
+                const unsigned char* p = B_scale_fp16 + g * 2;
                 sum += v * float16_to_float32(p[0] | (p[1] << 8));
             }
             else
@@ -491,17 +492,6 @@ int Gemm::load_model(const ModelBin& mb)
             if (scales.empty() || scales.elemsize != 1u || scales.w != count * 2)
                 return -100;
 
-            const unsigned char* ptr = scales;
-            for (int i = 0; i < count; i++)
-            {
-                if ((ptr[1] & 0x7c) == 0x7c)
-                {
-                    NCNN_LOGE("Gemm Q8_0 weight scale is not finite");
-                    return -1;
-                }
-                ptr += 2;
-            }
-
             // keep the fp16 bytes as stored, a mapped model can reference them directly
             B_data_descales = scales.reshape(blocks * 2, constantN);
             if (B_data_descales.empty())
@@ -512,19 +502,6 @@ int Gemm::load_model(const ModelBin& mb)
             B_data_descales = mb.load(1, constantN, 1);
             if (B_data_descales.empty() || B_data_descales.elemsize != 4u)
                 return -100;
-
-            const float* scales = B_data_descales;
-            for (int i = 0; i < constantN; i++)
-            {
-                // inspect the stored bits because fast math assumes finite floats
-                uint32_t bits;
-                memcpy(&bits, scales + i, sizeof(bits));
-                if ((bits & 0x7f800000) == 0x7f800000 || bits > 0x80000000)
-                {
-                    NCNN_LOGE("Gemm invalid int8 weight scale at output channel %d", i);
-                    return -1;
-                }
-            }
         }
     }
     else if (weight_block_quantize)
@@ -534,21 +511,6 @@ int Gemm::load_model(const ModelBin& mb)
         B_data_quantize_scales = mb.load(block_count, constantN, 1);
         if (B_data_quantize_scales.empty())
             return -100;
-
-        if (weight_block_quantize_bits != 8)
-        {
-            const float* scales = B_data_quantize_scales;
-            for (int i = 0; i < block_count * constantN; i++)
-            {
-                uint32_t bits;
-                memcpy(&bits, scales + i, sizeof(bits));
-                if (bits == 0 || bits >= 0x7f800000)
-                {
-                    NCNN_LOGE("Gemm invalid weight block scale at index %d", i);
-                    return -1;
-                }
-            }
-        }
 
         if (weight_block_quantize_has_input_scale)
         {
@@ -955,7 +917,8 @@ int Gemm::forward_int8s(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& 
         return -100;
 
     const bool block32 = quantize_term == 900;
-    const int num_threads = std::min(opt.num_threads, M);
+    const bool parallel_n = M < opt.num_threads && N > M;
+    const int num_threads = parallel_n ? 1 : std::min(opt.num_threads, M);
     Mat A_work;
     if (transA || weight_int8_rotation)
     {
@@ -968,7 +931,7 @@ int Gemm::forward_int8s(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& 
     const size_t out_hstep = output_N1M ? top_blob.cstep : (size_t)outw;
     const float* ptrC = C;
 
-    #pragma omp parallel for num_threads(num_threads)
+    #pragma omp parallel for num_threads(num_threads) if(num_threads > 1)
     for (int i = 0; i < M; i++)
     {
         const int tid = get_omp_thread_num();
@@ -983,6 +946,7 @@ int Gemm::forward_int8s(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& 
             ptrA = ptr;
         }
 
+        #pragma omp parallel for num_threads(std::min(opt.num_threads, N)) if(parallel_n)
         for (int j = 0; j < N; j++)
         {
             const signed char* ptrB = B_data.row<const signed char>(j);
@@ -1079,12 +1043,13 @@ int Gemm::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
         const Mat& BT_scales = weight_block_quantize ? B_data_quantize_scales : B_data_descales;
         int ret = gemm_transB_int8sa(A, transA, B_data, BT_scales, B_data_input_scales, C, top_blob, M, N, K, weight_block_quantize_block_size,
                                      quantize_term, alpha, beta, broadcast_type_C, output_transpose, opt);
-        if (ret != 0 || weight_block_quantize)
+        if (ret != 0)
             return ret;
     }
     else
     {
-        const int num_threads = std::min(opt.num_threads, M);
+        const bool parallel_n = M < opt.num_threads && N > M;
+        const int num_threads = parallel_n ? 1 : std::min(opt.num_threads, M);
         Mat A_work;
         if (transA || weight_int8_rotation)
         {
@@ -1101,7 +1066,7 @@ int Gemm::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
         const size_t out_hstep = output_N1M ? top_blob.cstep : (size_t)outw;
         const float* ptrC = C;
 
-        #pragma omp parallel for num_threads(num_threads)
+        #pragma omp parallel for num_threads(num_threads) if(num_threads > 1)
         for (int i = 0; i < M; i++)
         {
             const int tid = get_omp_thread_num();
@@ -1128,6 +1093,7 @@ int Gemm::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
             for (int k = 0; k < K; k++)
                 ptrA_int8[k] = float2int8(ptrA[k] / a_descale);
 
+            #pragma omp parallel for num_threads(std::min(opt.num_threads, N)) if(parallel_n)
             for (int j = 0; j < N; j++)
             {
                 const signed char* ptrB = B_data.row<const signed char>(j);

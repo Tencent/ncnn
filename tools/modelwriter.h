@@ -1927,7 +1927,7 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             }
 
 #if NCNN_WEIGHT_QUANT
-            if (weight_q8_0 && !fwrite_weight_int8_data(op->weight_data_q8_descales, bp))
+            if (weight_q8_0 && bp && (op->weight_data_q8_descales.elemsize != 1u || !fwrite_weight_int8_data(op->weight_data_q8_descales, bp)))
             {
                 fprintf(stderr, "write Embed Q8_0 scales failed for %s\n", layer->name.c_str());
                 delete layer_default;
@@ -2029,8 +2029,10 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             fprintf_param_value(" 22=%d", constant_TILE_K)
             fprintf_param_value(" 23=%d", weight_int8_rotation)
 
+#if NCNN_WEIGHT_QUANT || NCNN_INT8
             const bool weight_int8
                 = op->quantize_term >= 900 && op->quantize_term <= 902;
+#endif
 
 #if NCNN_WEIGHT_QUANT
             const bool weight_block_quantize

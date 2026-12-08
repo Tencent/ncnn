@@ -20,7 +20,7 @@ shared float v[rotation_size];
 void main()
 {
     const int lane = int(gl_LocalInvocationID.x);
-    const int lanes = 64;
+    const int lanes = int(gl_WorkGroupSize.x);
     const int m = int(gl_WorkGroupID.y);
     const int k0 = int(gl_WorkGroupID.x) * rotation_size;
 

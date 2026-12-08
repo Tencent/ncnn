@@ -3956,7 +3956,7 @@ static void dequantize_B_tile_int8s_bf16s(const Mat& B, const Mat& B_scales, Mat
 
             for (int jj0 = 0; jj0 < 12; jj0 += 4)
             {
-                const unsigned char* p0 = pB + (size_t)k0 * 12 + jj0 / 4 * 4;
+                const unsigned char* p0 = pB + (size_t)k0 * 12 + jj0;
                 const float32x4_t _descale = vld1q_f32(scales + jj0);
 
                 int kk = 0;
@@ -4035,7 +4035,7 @@ static void dequantize_B_tile_int8s_bf16s(const Mat& B, const Mat& B_scales, Mat
 
             for (int jj0 = 0; jj0 < 8; jj0 += 4)
             {
-                const unsigned char* p0 = pB + (size_t)k0 * 8 + jj0 / 4 * 4;
+                const unsigned char* p0 = pB + (size_t)k0 * 8 + jj0;
                 const float32x4_t _descale = vld1q_f32(scales + jj0);
 
                 int kk = 0;

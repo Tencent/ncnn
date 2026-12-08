@@ -5,6 +5,8 @@
 
 #include <sstream>
 
+#include "../modelwriter.h"
+
 class NetQuantize : public ModelWriter
 {
 public:
@@ -98,9 +100,7 @@ int NetQuantize::quantize_gemm_from_table(std::istream& table)
 
     while (std::getline(table, line))
     {
-        const size_t comment = line.find('#');
-        if (comment != std::string::npos)
-            line.resize(comment);
+        strip_dit_comment(line);
         std::istringstream row(line);
         std::string name;
         if (!(row >> name))
@@ -185,7 +185,7 @@ int main(int argc, char** argv)
 {
     if (argc < 5)
     {
-        fprintf(stderr, "usage: %s in.param in.bin out.param out.bin [bits=4|6|8] [block=32|64|128] [method=minmax|mseclip] [convrot=auto|group] [include=file] [exclude=file] [storage=fp32|fp16|bf16]\n",
+        fprintf(stderr, "Usage: %s in.param in.bin out.param out.bin [bits=4|6|8] [block=32|64|128] [method=minmax|mseclip] [convrot=auto|group] [include=file] [exclude=file] [storage=fp32|fp16|bf16]\n",
                 argv[0]);
         fprintf(stderr, "       %s in.param in.bin out.param out.bin dit.table [storage=fp32|fp16|bf16]\n", argv[0]);
         return -1;
