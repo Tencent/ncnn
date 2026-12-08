@@ -3,6 +3,8 @@
 
 #include "gemm_mips.h"
 
+#include <limits.h>
+
 #if __mips_msa
 #include <msa.h>
 #endif // __mips_msa

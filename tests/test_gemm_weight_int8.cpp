@@ -3,8 +3,6 @@
 
 #include "testutil.h"
 
-#include <math.h>
-
 #include "cpu.h"
 #include "datareader.h"
 #include "net.h"

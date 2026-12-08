@@ -3,8 +3,6 @@
 
 #include "testutil.h"
 
-#include <math.h>
-
 #if NCNN_VULKAN
 #include "datareader.h"
 #include "net.h"

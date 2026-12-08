@@ -4,6 +4,9 @@
 #ifndef NCNNLLM_QUANT_H
 #define NCNNLLM_QUANT_H
 
+#include "layer/gemm.h"
+#include "layer/multiheadattention.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>

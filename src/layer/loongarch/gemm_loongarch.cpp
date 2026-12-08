@@ -3,6 +3,8 @@
 
 #include "gemm_loongarch.h"
 
+#include <limits.h>
+
 #include "loongarch_usability.h"
 
 #include "cpu.h"
