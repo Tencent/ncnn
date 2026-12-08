@@ -9107,7 +9107,7 @@ int Gemm_loongarch::forward_weight_quantized(const std::vector<Mat>& bottom_blob
     if (!BT_data_panel_width)
         return Gemm::forward(bottom_blobs, top_blobs, opt);
 
-    if (bottom_blobs.empty() || top_blobs.empty() || (B_data.empty() && BT_data_quantized.empty()))
+    if (bottom_blobs.empty() || top_blobs.empty())
         return -1;
 
     const Mat& A0 = bottom_blobs[0];

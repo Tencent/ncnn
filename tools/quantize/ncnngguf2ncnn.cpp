@@ -13,6 +13,7 @@
 
 #include <limits>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -109,7 +110,7 @@ private:
     bool read_u64(uint64_t& value);
     bool read_string(std::string& value);
     bool skip_values(uint32_t type, uint64_t count);
-    bool read_metadata();
+    bool read_metadata(const std::string& name);
 
     FILE* fp;
     uint64_t size;
@@ -197,21 +198,20 @@ bool GGUFReader::skip_values(uint32_t type, uint64_t count)
     return true;
 }
 
-bool GGUFReader::read_metadata()
+bool GGUFReader::read_metadata(const std::string& name)
 {
-    std::string name;
     uint32_t type;
-    if (!read_string(name) || name.empty() || !read_u32(type))
+    if (!read_u32(type))
         return false;
 
     if (name == "general.architecture")
-        return type == 8 && architecture.empty() && read_string(architecture);
+        return type == 8 && read_string(architecture);
 
     if (name == "general.alignment")
         return type == 4 && read_u32(alignment) && alignment >= 8 && (alignment & (alignment - 1)) == 0;
 
     if (name == "qwen3.rope.scaling.type")
-        return type == 8 && rope_scaling.empty() && read_string(rope_scaling);
+        return type == 8 && read_string(rope_scaling);
 
     if (name.compare(0, 6, "qwen3.") == 0 && (type == 4 || type == 6))
     {
@@ -239,9 +239,11 @@ bool GGUFReader::parse()
             || !read_u64(tensor_count) || tensor_count > size / 24 || !read_u64(metadata_count) || metadata_count > size / 12)
         return false;
 
+    std::set<std::string> metadata_keys;
     for (uint64_t i = 0; i < metadata_count; i++)
     {
-        if (!read_metadata())
+        std::string name;
+        if (!read_string(name) || name.empty() || !metadata_keys.insert(name).second || !read_metadata(name))
             return false;
     }
 

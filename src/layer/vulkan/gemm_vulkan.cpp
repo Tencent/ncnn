@@ -1773,14 +1773,17 @@ int Gemm_vulkan::create_pipeline_int8sa(const Option& opt)
     {
         vkdev->info.get_optimal_cooperative_matrix_mnk(constantM ? constantM : 1024, constantN, constantK, VK_COMPONENT_TYPE_SINT8_KHR, VK_COMPONENT_TYPE_SINT32_KHR, VK_SCOPE_SUBGROUP_KHR, coopmat_M,
                 coopmat_N, coopmat_K, coopmat_subgroup_size);
-        use_cooperative_matrix_wq_int8 = coopmat_M > 0 && coopmat_N > 0 && coopmat_K > 0 && coopmat_K % 4 == 0 && coopmat_subgroup_size > 0;
+        use_cooperative_matrix_wq_int8 = coopmat_M > 0 && coopmat_N > 0 && coopmat_N % 4 == 0 && coopmat_K > 0 && coopmat_K % 4 == 0 && coopmat_subgroup_size > 0;
     }
 
     if (use_cooperative_matrix_wq_int8)
     {
-        const int K4p = vkdev->info.support_VK_KHR_cooperative_matrix() ? (((coopmat_K + 15) / 16) | 1) * 4 : coopmat_K / 4;
+        const bool use_khr_cooperative_matrix = vkdev->info.support_VK_KHR_cooperative_matrix();
+        const int K4p = use_khr_cooperative_matrix ? (((coopmat_K + 15) / 16) | 1) * 4 : coopmat_K / 4;
         const size_t shared_bytes = sizeof(int) * ((size_t)(coopmat_M + coopmat_N) * K4p + (size_t)coopmat_M * coopmat_N);
-        use_cooperative_matrix_wq_int8 = shared_bytes <= vkdev->info.max_shared_memory_size() && (uint32_t)coopmat_subgroup_size <= vkdev->info.max_workgroup_invocations()
+        // The NV shader uses the unpadded K stride for its int8 loads.
+        use_cooperative_matrix_wq_int8 = (use_khr_cooperative_matrix || coopmat_K <= 16 || coopmat_K % 16 == 0)
+                                         && shared_bytes <= vkdev->info.max_shared_memory_size() && (uint32_t)coopmat_subgroup_size <= vkdev->info.max_workgroup_invocations()
                                          && (uint32_t)coopmat_subgroup_size <= vkdev->info.max_workgroup_size_x();
     }
 

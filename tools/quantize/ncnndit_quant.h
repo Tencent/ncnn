@@ -134,6 +134,7 @@ static bool parse_dit_quantize_options(int argc, char** argv, int start, DiTQuan
 {
     const char* include_path = 0;
     const char* exclude_path = 0;
+    bool block_size_set = false;
 
     for (int i = start; i < argc; i++)
     {
@@ -169,8 +170,9 @@ static bool parse_dit_quantize_options(int argc, char** argv, int start, DiTQuan
             params.rotation = -1;
         else if (strncmp(arg, "method=", 7) == 0)
             params.method = llm_quant_method_from_string(arg + 7);
+        else if (parse_dit_int(arg, "block=", params.block_size))
+            block_size_set = true;
         else if (!parse_dit_int(arg, "bits=", params.bits)
-                 && !parse_dit_int(arg, "block=", params.block_size)
                  && !parse_dit_int(arg, "convrot=", params.rotation))
         {
             fprintf(stderr, "unsupported argument %s\n", arg);
@@ -182,7 +184,7 @@ static bool parse_dit_quantize_options(int argc, char** argv, int start, DiTQuan
         return true;
 
     DiTQuantizeParams layout = options->params;
-    if (layout.bits != 8 && layout.block_size == 0)
+    if (layout.bits != 8 && !block_size_set)
         layout.block_size = 64;
     if (layout.rotation == -1)
         layout.rotation = 256;

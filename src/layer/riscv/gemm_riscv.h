@@ -39,10 +39,6 @@ protected:
     int create_pipeline_int8sa(const Option& opt);
     int forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
     int forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
-
-    Mat BT_data_quantized;
-    Mat BT_data_quantized_descales;
-    int BT_data_panel_width;
 #endif
 
 public:
@@ -51,6 +47,9 @@ public:
     Mat BT_data;
     Mat CT_data;
 #if NCNN_WEIGHT_QUANT
+    Mat BT_data_quantized;
+    Mat BT_data_quantized_descales;
+    int BT_data_panel_width;
     Mat BT_data_wq_int8;
     Mat BT_data_wq_int8_descales;
 #endif

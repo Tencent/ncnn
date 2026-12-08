@@ -7162,7 +7162,7 @@ int Gemm_arm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std
     if (!BT_data_panel_width)
         return Gemm::forward(bottom_blobs, top_blobs, opt);
 
-    if (bottom_blobs.empty() || top_blobs.empty() || (B_data.empty() && BT_data_quantized.empty()))
+    if (bottom_blobs.empty() || top_blobs.empty())
         return -1;
 
     const Mat& A0 = bottom_blobs[0];
@@ -7216,11 +7216,13 @@ int Gemm_arm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std
 
     const int outw = output_transpose ? M : N;
     const int outh = output_transpose ? N : M;
+    const bool repack_output = output_elempack > 1 && outh % output_elempack == 0;
+    Allocator* out_allocator = repack_output ? opt.workspace_allocator : opt.blob_allocator;
     Mat& top_blob = top_blobs[0];
     if (output_N1M)
-        top_blob.create(outw, 1, outh, (size_t)4u, opt.blob_allocator);
+        top_blob.create(outw, 1, outh, (size_t)4u, out_allocator);
     else
-        top_blob.create(outw, outh, (size_t)4u, opt.blob_allocator);
+        top_blob.create(outw, outh, (size_t)4u, out_allocator);
     if (top_blob.empty())
         return -100;
 
@@ -7369,7 +7371,7 @@ int Gemm_arm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std
         }
     }
 
-    if (output_elempack > 1)
+    if (repack_output)
     {
         Mat top_blob_packed;
         convert_packing(top_blob, top_blob_packed, output_elempack, opt);

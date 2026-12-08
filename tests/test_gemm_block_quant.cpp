@@ -949,7 +949,7 @@ int main()
 #endif
 #if defined(NCNN_TEST_X86_PACKED_DESCALES)
     if (test_gemm_wq_int8_descales_ntail() != 0)
-        return -1;
+        return 1;
 #endif
     int ret = test_gemm_packed_row_size()
               || test_gemm_wq_int8_exact_weight_tail(3)

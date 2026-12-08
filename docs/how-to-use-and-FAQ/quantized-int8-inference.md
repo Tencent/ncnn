@@ -193,27 +193,6 @@ Use the generated embedding, decoder and output projection graphs with the Qwen3
 
 With `Net::opt.use_mapped_model_loading`, the tied graphs can share the file-backed pages containing the quantized codes. The output projection's packed CPU weights or Vulkan weights have their own storage. `Embed` decodes the requested rows on CPU.
 
-For a fixed-token prefill and decode benchmark, build with `NCNN_BUILD_BENCHMARK=ON`.
-
-```shell
-./benchncnn_llm --qwen3-q8-0 qwen3 8 1 logits.f32
-```
-
-The last arguments select eight threads and dynamic INT8 activations. Use `0` for floating-point activations. The logits file is optional.
-The optional `benchmark/qwen3_q8_reference.py` compares those logits with an independent FP32 reference using the same GGUF and token sequence. It uses the Python `gguf`, `numpy` and `torch` packages.
-
-For Vulkan, append the device index. The benchmark passes the CPU embedding output to the Vulkan decoder and runs the output projection on Vulkan. Use `-` as the logits path to skip writing the output file.
-
-```shell
-./benchncnn_llm --qwen3-q8-0 qwen3 8 1 logits-vulkan.f32 0
-```
-
-For separate output weights, pass the projection binary after the device index. Set the device index to `-1` for CPU inference.
-
-```shell
-./benchncnn_llm --qwen3-q8-0 qwen3 8 1 logits.f32 -1 qwen3.proj_out.ncnn.bin
-```
-
 ### Quantize an ncnn DiT model
 
 `ncnndit2int` converts a floating-point ncnn `.param/.bin` model. It can compute the weight scales directly or read a table from `ncnndit2table`.

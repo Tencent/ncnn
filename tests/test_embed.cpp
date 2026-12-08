@@ -136,8 +136,13 @@ static int test_embed_q8_0()
         const int row = rows[j];
         for (int i = 0; i < 64; i++)
         {
-            if (output.row(j)[i] != (row * 64 + i - 96) * d[row * 2 + i / 32] + 0.5f)
+            const float expected = (row * 64 + i - 96) * d[row * 2 + i / 32] + 0.5f;
+            const float actual = output.row(j)[i];
+            if (actual != expected)
+            {
+                fprintf(stderr, "Embed Q8_0 failed token=%d column=%d expected=%g actual=%g\n", j, i, expected, actual);
                 return -1;
+            }
         }
     }
 

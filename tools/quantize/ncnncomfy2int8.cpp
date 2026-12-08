@@ -24,6 +24,11 @@ struct Safetensor
 class Safetensors
 {
 public:
+    Safetensors()
+        : data_offset(0), data_size(0)
+    {
+    }
+
     bool open(const char* path);
     bool find(const std::string& name, Safetensor& tensor) const;
     bool read(const Safetensor& tensor, uint64_t offset, void* ptr, size_t size);
