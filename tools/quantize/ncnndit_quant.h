@@ -4,6 +4,7 @@
 #ifndef NCNNDIT_QUANT_H
 #define NCNNDIT_QUANT_H
 
+#include "layer/gemm.h"
 #include "cpu.h"
 #include "ncnnllm_quant.h"
 
@@ -198,6 +199,21 @@ static bool parse_dit_quantize_options(int argc, char** argv, int start, DiTQuan
     return read_dit_layer_list(include_path, options->include) && read_dit_layer_list(exclude_path, options->exclude);
 }
 
+static bool is_supported_dit_gemm(const ncnn::Gemm* op, int rotation)
+{
+    const int N = op->constantN;
+    const int K = op->constantK;
+    const int weight_w = op->transB ? K : N;
+    const int weight_h = op->transB ? N : K;
+    return op->quantize_term == 0 && !op->constantA && op->constantB == 1 && (op->transB == 0 || op->transB == 1)
+           && (op->transA == 0 || op->transA == 1) && (op->output_N1M == 0 || op->output_N1M == 1)
+           && (op->output_transpose == 0 || op->output_transpose == 1)
+           && N > 0 && K > 0 && N <= INT_MAX / K
+           && (rotation == 0 || (rotation > 0 && K % rotation == 0 && K <= INT_MAX / (128 * 128)))
+           && op->B_data.dims == 2 && op->B_data.w == weight_w && op->B_data.h == weight_h
+           && op->B_data.elemsize == 4u && op->B_data.elempack == 1 && (op->output_elemtype == 0 || op->output_elemtype == 1);
+}
+
 static int dit_rotation_group(int K)
 {
     for (int group = 256; group >= 4; group /= 4)
@@ -249,10 +265,10 @@ static inline void rotate_convrot_row(float* ptr, int K, int group)
     }
 }
 
-static int quantize_dit_gemm_int8(const ncnn::Mat& weights, int transB, const char* name, const DiTQuantizeParams& params, ncnn::Mat& scales, ncnn::Mat* weight_data_quantized, int num_threads)
+static int quantize_dit_gemm_int8(const ncnn::Gemm* op, const DiTQuantizeParams& params, ncnn::Mat& scales, ncnn::Mat* weight_data_quantized, int num_threads)
 {
-    const int N = transB ? weights.h : weights.w;
-    const int K = transB ? weights.w : weights.h;
+    const int N = op->constantN;
+    const int K = op->constantK;
     const bool compute_scales = scales.empty();
     if (compute_scales)
     {
@@ -269,14 +285,14 @@ static int quantize_dit_gemm_int8(const ncnn::Mat& weights, int transB, const ch
 
     num_threads = std::min(num_threads, N);
     ncnn::Mat rows;
-    if (!transB || params.rotation)
+    if (!op->transB || params.rotation)
     {
         rows.create(K, num_threads);
         if (rows.empty())
             return -100;
     }
 
-    const float* B = weights;
+    const float* B = op->B_data;
     int invalid_row = N;
     #pragma omp parallel for num_threads(num_threads)
     for (int n = 0; n < N; n++)
@@ -285,7 +301,7 @@ static int quantize_dit_gemm_int8(const ncnn::Mat& weights, int transB, const ch
         if (!rows.empty())
         {
             float* row = rows.row(ncnn::get_omp_thread_num());
-            if (transB)
+            if (op->transB)
                 memcpy(row, ptr, K * sizeof(float));
             else
                 for (int k = 0; k < K; k++)
@@ -350,29 +366,29 @@ static int quantize_dit_gemm_int8(const ncnn::Mat& weights, int transB, const ch
 
     if (invalid_row < N)
     {
-        fprintf(stderr, "zero INT8 scale for nonzero weights in %s row %d\n", name, invalid_row);
+        fprintf(stderr, "zero INT8 scale for nonzero weights in %s row %d\n", op->name.c_str(), invalid_row);
         return -1;
     }
 
     return 0;
 }
 
-static int quantize_dit_gemm_blocks(const ncnn::Mat& weights, int transB, const DiTQuantizeParams& params, ncnn::Mat& scales, ncnn::Mat* weight_data_quantized, int num_threads)
+static int quantize_dit_gemm_blocks(const ncnn::Gemm* op, const DiTQuantizeParams& params, ncnn::Mat& scales, ncnn::Mat* weight_data_quantized, int num_threads)
 {
     ncnn::Mat BT;
-    if (transB)
+    if (op->transB)
     {
-        BT = weights;
+        BT = op->B_data;
     }
     else
     {
-        const int K = weights.h;
-        const int N = weights.w;
+        const int K = op->constantK;
+        const int N = op->constantN;
         BT.create(K, N);
         if (BT.empty())
             return -100;
 
-        const float* B = weights;
+        const float* B = op->B_data;
         #pragma omp parallel for num_threads(num_threads)
         for (int n = 0; n < N; n++)
         {
@@ -396,12 +412,12 @@ static int quantize_dit_gemm_blocks(const ncnn::Mat& weights, int transB, const 
     return 0;
 }
 
-static int quantize_dit_weight(const ncnn::Mat& weights, int transB, const char* name, const DiTQuantizeParams& params, ncnn::Mat& scales, ncnn::Mat* weight_data_quantized, int num_threads)
+static int quantize_dit_weight(const ncnn::Gemm* op, const DiTQuantizeParams& params, ncnn::Mat& scales, ncnn::Mat* weight_data_quantized, int num_threads)
 {
     if (params.bits == 8)
-        return quantize_dit_gemm_int8(weights, transB, name, params, scales, weight_data_quantized, num_threads);
+        return quantize_dit_gemm_int8(op, params, scales, weight_data_quantized, num_threads);
 
-    return quantize_dit_gemm_blocks(weights, transB, params, scales, weight_data_quantized, num_threads);
+    return quantize_dit_gemm_blocks(op, params, scales, weight_data_quantized, num_threads);
 }
 
 #endif // NCNNDIT_QUANT_H
