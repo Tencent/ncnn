@@ -8,6 +8,20 @@
 
 namespace pnnx {
 
+static bool is_empty_operand(const Operand* operand)
+{
+    if (operand->shape.empty())
+        return false;
+
+    for (int dim : operand->shape)
+    {
+        if (dim == 0)
+            return true;
+    }
+
+    return false;
+}
+
 void eliminate_noop_cat(Graph& graph)
 {
     while (1)
@@ -21,7 +35,39 @@ void eliminate_noop_cat(Graph& graph)
             if (op->type != "torch.cat")
                 continue;
 
+            // Drop zero-element inputs when at least one non-empty input remains.
+            // torch.cat ignores them, but pnnx can otherwise fold them into an
+            // invalid zero-size MemoryData that corrupts the Concat output shape.
             if (op->inputs.size() > 1)
+            {
+                int nonempty_count = 0;
+                for (const Operand* input : op->inputs)
+                {
+                    if (!is_empty_operand(input))
+                        nonempty_count += 1;
+                }
+
+                if (nonempty_count > 0)
+                {
+                    for (size_t j = 0; j < op->inputs.size();)
+                    {
+                        if (is_empty_operand(op->inputs[j]))
+                        {
+                            op->inputs[j]->remove_consumer(op);
+                            op->inputs.erase(op->inputs.begin() + j);
+                        }
+                        else
+                        {
+                            j += 1;
+                        }
+                    }
+                }
+            }
+
+            if (op->inputs.size() > 1)
+                continue;
+
+            if (op->inputs.empty())
                 continue;
 
             // delete noop-like cat
