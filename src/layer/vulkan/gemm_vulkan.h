@@ -68,11 +68,24 @@ public:
     int coopmat_N_wq;
 #endif
 
+    // bf16 cooperative matrix emulation
+    Mat A_data_bf16_scales;
+    Mat B_data_bf16_scales;
+    Mat B_data_bf16_fallback;
+
+    VkMat A_data_bf16_scales_gpu;
+    VkMat B_data_bf16_scales_gpu;
+    VkMat B_data_bf16_fallback_gpu;
+
+    Pipeline* pipeline_gemm_pack_A_bf16s;
+    Pipeline* pipeline_gemm_pack_B_bf16s;
+
     // subgroup
     bool use_subgroup_ops;
 
     // cooperative matrix
     bool use_cooperative_matrix;
+    bool use_bf16_cooperative_matrix_emulation;
     int coopmat_M;
     int coopmat_N;
     int coopmat_K;
