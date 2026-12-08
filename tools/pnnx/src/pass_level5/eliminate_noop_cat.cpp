@@ -49,16 +49,32 @@ void eliminate_noop_cat(Graph& graph)
 
                 if (nonempty_count > 0)
                 {
-                    for (size_t j = 0; j < op->inputs.size();)
+                    // An empty input may promote the result dtype, for example a
+                    // float32 empty tensor concatenated with a float16 tensor
+                    // returns float32. Only drop empties when the output dtype
+                    // is already the type of a non-empty input, so removing them
+                    // cannot change the promoted result type.
+                    const int output_type = op->outputs.empty() ? -1 : op->outputs[0]->type;
+                    bool output_type_survives = false;
+                    for (const Operand* input : op->inputs)
                     {
-                        if (is_empty_operand(op->inputs[j]))
+                        if (!is_empty_operand(input) && input->type == output_type)
+                            output_type_survives = true;
+                    }
+
+                    if (output_type > 0 && output_type_survives)
+                    {
+                        for (size_t j = 0; j < op->inputs.size();)
                         {
-                            op->inputs[j]->remove_consumer(op);
-                            op->inputs.erase(op->inputs.begin() + j);
-                        }
-                        else
-                        {
-                            j += 1;
+                            if (is_empty_operand(op->inputs[j]))
+                            {
+                                op->inputs[j]->remove_consumer(op);
+                                op->inputs.erase(op->inputs.begin() + j);
+                            }
+                            else
+                            {
+                                j += 1;
+                            }
                         }
                     }
                 }
