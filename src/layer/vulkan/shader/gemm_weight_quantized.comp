@@ -53,7 +53,7 @@ float load_a(int m, int k)
         return float(buffer_ld1(A_blob_data, row * p.A_hstep + col));
 
     const int index = p.A_elempack == 4 ? ((row >> 2) * p.A_hstep + col) * 4 + (row & 3)
-                                      : (row / p.A_elempack * p.A_hstep + col) * p.A_elempack + row % p.A_elempack;
+                                        : (row / p.A_elempack * p.A_hstep + col) * p.A_elempack + row % p.A_elempack;
     return float(buffer_ld1(A_blob_data, index));
 }
 

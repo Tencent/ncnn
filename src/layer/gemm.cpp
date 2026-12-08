@@ -931,7 +931,7 @@ int Gemm::forward_int8s(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& 
     const size_t out_hstep = output_N1M ? top_blob.cstep : (size_t)outw;
     const float* ptrC = C;
 
-    #pragma omp parallel for num_threads(num_threads) if(num_threads > 1)
+    #pragma omp parallel for num_threads(num_threads) if (num_threads > 1)
     for (int i = 0; i < M; i++)
     {
         const int tid = get_omp_thread_num();
@@ -946,7 +946,7 @@ int Gemm::forward_int8s(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& 
             ptrA = ptr;
         }
 
-        #pragma omp parallel for num_threads(std::min(opt.num_threads, N)) if(parallel_n)
+        #pragma omp parallel for num_threads(std::min(opt.num_threads, N)) if (parallel_n)
         for (int j = 0; j < N; j++)
         {
             const signed char* ptrB = B_data.row<const signed char>(j);
@@ -1066,7 +1066,7 @@ int Gemm::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
         const size_t out_hstep = output_N1M ? top_blob.cstep : (size_t)outw;
         const float* ptrC = C;
 
-        #pragma omp parallel for num_threads(num_threads) if(num_threads > 1)
+        #pragma omp parallel for num_threads(num_threads) if (num_threads > 1)
         for (int i = 0; i < M; i++)
         {
             const int tid = get_omp_thread_num();
@@ -1093,7 +1093,7 @@ int Gemm::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
             for (int k = 0; k < K; k++)
                 ptrA_int8[k] = float2int8(ptrA[k] / a_descale);
 
-            #pragma omp parallel for num_threads(std::min(opt.num_threads, N)) if(parallel_n)
+            #pragma omp parallel for num_threads(std::min(opt.num_threads, N)) if (parallel_n)
             for (int j = 0; j < N; j++)
             {
                 const signed char* ptrB = B_data.row<const signed char>(j);

@@ -6486,7 +6486,8 @@ int Gemm_mips::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector<
     }
 
     int ret = gemm_BT_mips_wq_int8(A_rotated.empty() ? A : A_rotated, BT_data_wq_int8, BT_data_wq_int8_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, block_size,
-                                weight_int8_rotation ? 0 : transA, output_transpose, alpha, beta, constant_TILE_M, constant_TILE_N, constant_TILE_K, opt.num_threads, output_elemtype, opt);    if (ret != 0)
+                                   weight_int8_rotation ? 0 : transA, output_transpose, alpha, beta, constant_TILE_M, constant_TILE_N, constant_TILE_K, opt.num_threads, output_elemtype, opt);
+    if (ret != 0)
         return ret;
 
     if (repack_output)
