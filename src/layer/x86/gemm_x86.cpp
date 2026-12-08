@@ -6448,8 +6448,8 @@ int Gemm_x86::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std
         if (ret != 0)
             return ret;
     }
-    const Mat& A = A1.empty() ? A0 : A1;
-    const int transA_wq = A1.empty() ? transA : 0;
+    const Mat& A = weight_int8_rotation ? A1 : A0;
+    const int transA_wq = weight_int8_rotation ? 0 : transA;
 
     const int outw = output_transpose ? M : N;
     const int outh = output_transpose ? N : M;

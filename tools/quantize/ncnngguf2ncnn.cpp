@@ -314,11 +314,6 @@ bool GGUFReader::write_tensor(const std::string& name, FILE* out) const
         for (size_t j = 0; j < n; j++)
         {
             const unsigned char* record = packed.data() + j * 34;
-            if ((record[1] & 0x7c) == 0x7c)
-            {
-                fprintf(stderr, "%s has a non-finite Q8_0 weight scale\n", name.c_str());
-                return false;
-            }
             memcpy(scales.data() + (i + j) * 2, record, 2);
             memcpy(codes.data() + j * 32, record + 2, 32);
         }

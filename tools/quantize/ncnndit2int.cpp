@@ -18,7 +18,7 @@ public:
 static int quantize_dit_gemm(ncnn::Gemm* op, const DiTQuantizeParams& params, ncnn::Mat& scales, int num_threads)
 {
     ncnn::Mat weight_data_quantized;
-    const int ret = quantize_dit_weight(op, params, scales, &weight_data_quantized, num_threads);
+    const int ret = quantize_dit_weight(op->B_data, op->transB, op->name.c_str(), params, scales, &weight_data_quantized, num_threads);
     if (ret != 0)
         return ret;
 

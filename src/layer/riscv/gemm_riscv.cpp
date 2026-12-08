@@ -3893,8 +3893,8 @@ int Gemm_riscv::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, s
         if (ret != 0)
             return ret;
     }
-    const Mat& A = A_rotated.empty() ? A0 : A_rotated;
-    const int transA_wq = A_rotated.empty() ? transA : 0;
+    const Mat& A = weight_int8_rotation ? A_rotated : A0;
+    const int transA_wq = weight_int8_rotation ? 0 : transA;
 
     const int outw = output_transpose ? M : N;
     const int outh = output_transpose ? N : M;
@@ -4234,7 +4234,7 @@ int Gemm_riscv::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector
             return ret;
     }
 
-    int ret = gemm_BT_riscv_wq_int8(A_rotated.empty() ? A : A_rotated, BT_data_wq_int8, BT_data_wq_int8_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, block_size,
+    int ret = gemm_BT_riscv_wq_int8(weight_int8_rotation ? A_rotated : A, BT_data_wq_int8, BT_data_wq_int8_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, block_size,
                                     weight_int8_rotation ? 0 : transA, output_transpose, alpha, beta, constant_TILE_M, constant_TILE_N, constant_TILE_K, opt.num_threads, output_elemtype, opt);
     if (ret != 0)
         return ret;

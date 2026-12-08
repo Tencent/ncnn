@@ -7211,8 +7211,8 @@ int Gemm_arm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std
         if (ret != 0)
             return ret;
     }
-    const Mat& A = A_rotated.empty() ? A0 : A_rotated;
-    const int transA_wq = A_rotated.empty() ? transA : 0;
+    const Mat& A = weight_int8_rotation ? A_rotated : A0;
+    const int transA_wq = weight_int8_rotation ? 0 : transA;
 
     const int outw = output_transpose ? M : N;
     const int outh = output_transpose ? N : M;

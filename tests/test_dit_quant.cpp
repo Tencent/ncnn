@@ -32,23 +32,14 @@ static int test_dit_quantize_square(int bits, int rotation = 0)
     ncnn::Mat codes[2];
     for (int transB = 0; transB < 2; transB++)
     {
-        ncnn::Layer* layer = ncnn::create_layer_naive("Gemm");
-        ncnn::Gemm* gemm = static_cast<ncnn::Gemm*>(layer);
-        gemm->transB = transB;
-        gemm->constantK = size;
-        gemm->constantN = size;
-        gemm->B_data = weights[transB].clone();
-
+        const ncnn::Mat weight_data = weights[transB].clone();
         ncnn::Mat table_scales;
         ncnn::Mat table_codes;
-        const bool ok = quantize_dit_weight(gemm, params, table_scales, 0, 2) == 0
-                        && quantize_dit_weight(gemm, params, table_scales, &table_codes, 2) == 0
-                        && quantize_dit_weight(gemm, params, scales[transB], &codes[transB], 2) == 0
-                        && same_data(gemm->B_data, weights[transB])
-                        && same_data(table_scales, scales[transB]) && same_data(table_codes, codes[transB]);
-        delete layer;
-
-        if (!ok)
+        if (quantize_dit_weight(weight_data, transB, "Gemm", params, table_scales, 0, 2) != 0
+                || quantize_dit_weight(weight_data, transB, "Gemm", params, table_scales, &table_codes, 2) != 0
+                || quantize_dit_weight(weight_data, transB, "Gemm", params, scales[transB], &codes[transB], 2) != 0
+                || !same_data(weight_data, weights[transB])
+                || !same_data(table_scales, scales[transB]) || !same_data(table_codes, codes[transB]))
         {
             fprintf(stderr, "test_dit_quantize_square failed bits=%d transB=%d\n", bits, transB);
             return -1;

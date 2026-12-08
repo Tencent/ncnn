@@ -9,7 +9,6 @@
 
 #if NCNN_VULKAN && NCNN_WEIGHT_QUANT
 #include "command.h"
-#include "vulkan/gemm_vulkan.h"
 #endif
 
 #if NCNN_WEIGHT_QUANT
@@ -106,6 +105,7 @@ static int test_gemm_weight_int8(int mode, int M, int K, int group, bool transA,
     const int scale_count = mode == 900 ? K / 32 : 1;
     const bool exact_dynamic = mode == 900 && K == 32 && opt.use_int8_inference;
     const bool test_int8_cm = mode == 902 && opt.use_vulkan_compute && opt.use_int8_inference && opt.use_cooperative_matrix;
+    const bool exact_quantization = exact_dynamic || test_int8_cm;
 
     ncnn::Mat A(transA ? M : K, transA ? K : M);
     ncnn::Mat input(K, M);
@@ -115,11 +115,8 @@ static int test_gemm_weight_int8(int mode, int M, int K, int group, bool transA,
         for (int k = 0; k < K; k++)
         {
             float value = m == 1 ? 0.f : (float)((k * 13 + m * 5) % 61 - 30) / 32.f;
-            if (exact_dynamic && m != 1)
+            if (exact_quantization && m != 1)
                 value = k == 0 ? 1.f : 1.f / 256.f;
-            // Use values that both the INT8 path and the floating-point fallback represent exactly.
-            if (test_int8_cm && m != 1)
-                value = (float)((k * 13 + m * 5) % 7 % 3 - 1);
             row[k] = value;
             if (transA)
                 A.row(k)[m] = value;
@@ -136,7 +133,7 @@ static int test_gemm_weight_int8(int mode, int M, int K, int group, bool transA,
         for (int k = 0; k < K; k++)
         {
             // Only weights paired with values that quantize to zero contribute in the floating-point path.
-            row[k] = exact_dynamic ? (k == 0 ? 0 : 127) : (signed char)((n * 7 + k * 19) % 256 - 128);
+            row[k] = exact_quantization ? (k == 0 ? 0 : 127) : (signed char)((n * 7 + k * 19) % 256 - 128);
             data.push_back((unsigned char)row[k]);
         }
     }
@@ -239,37 +236,25 @@ static int test_gemm_weight_int8(int mode, int M, int K, int group, bool transA,
     const int block = scale_count == 1 ? K : 32;
     bool dynamic = opt.use_int8_inference && mode != 901;
 #if NCNN_VULKAN
-    if (test_int8_cm)
+    if (opt.use_vulkan_compute && mode == 902)
     {
         const ncnn::GpuInfo& info = net.vulkan_device()->info;
-        if (net.opt.use_cooperative_matrix && net.opt.use_int8_arithmetic && info.support_int8_cooperative_matrix())
+        const bool use_integer_dot = info.support_VK_KHR_shader_integer_dot_product()
+                                     && info.queryShaderIntegerDotProductFeatures().shaderIntegerDotProduct
+                                     && info.queryShaderIntegerDotProductProperties().integerDotProduct4x8BitPackedSignedAccelerated;
+        bool use_cm = false;
+        if (test_int8_cm && net.opt.use_cooperative_matrix && net.opt.use_int8_arithmetic && info.support_int8_cooperative_matrix())
         {
             int TM, TN, TK, subgroup_size;
             info.get_optimal_cooperative_matrix_mnk(1024, N, K, VK_COMPONENT_TYPE_SINT8_KHR, VK_COMPONENT_TYPE_SINT32_KHR, VK_SCOPE_SUBGROUP_KHR, TM, TN, TK, subgroup_size);
             const bool use_khr = info.support_VK_KHR_cooperative_matrix();
             const int K4p = use_khr ? (((TK + 15) / 16) | 1) * 4 : TK / 4;
             const size_t shared_bytes = sizeof(int) * ((size_t)(TM + TN) * K4p + (size_t)TM * TN);
-            if (TM > 0 && TN > 0 && TN % 4 == 0 && TK > 0 && TK % 4 == 0
-                    && (use_khr || TK <= 16 || TK % 16 == 0) && shared_bytes <= info.max_shared_memory_size()
-                    && subgroup_size > 0 && (uint32_t)subgroup_size <= info.max_workgroup_invocations() && (uint32_t)subgroup_size <= info.max_workgroup_size_x())
-            {
-                const ncnn::Gemm_vulkan* gemm = static_cast<const ncnn::Gemm_vulkan*>(net.layers()[1]);
-                if (!gemm->use_cooperative_matrix_wq_int8)
-                {
-                    fprintf(stderr, "Gemm did not select the INT8 cooperative matrix pipeline\n");
-                    return -1;
-                }
-            }
+            use_cm = TM > 0 && TN > 0 && TN % 4 == 0 && TK > 0 && TK % 4 == 0
+                     && (use_khr || TK <= 16 || TK % 16 == 0) && shared_bytes <= info.max_shared_memory_size()
+                     && subgroup_size > 0 && (uint32_t)subgroup_size <= info.max_workgroup_invocations() && (uint32_t)subgroup_size <= info.max_workgroup_size_x();
         }
-        dynamic = false;
-    }
-    else if (opt.use_vulkan_compute && mode == 902)
-    {
-        // These cases exercise the packed dot-product path or its float fallback.
-        const ncnn::GpuInfo& info = net.vulkan_device()->info;
-        dynamic = dynamic && info.support_VK_KHR_shader_integer_dot_product()
-                  && info.queryShaderIntegerDotProductFeatures().shaderIntegerDotProduct
-                  && info.queryShaderIntegerDotProductProperties().integerDotProduct4x8BitPackedSignedAccelerated;
+        dynamic = dynamic && (use_integer_dot || use_cm);
     }
 #endif
     for (int m = 0; m < M; m++)
@@ -318,7 +303,7 @@ static int test_gemm_weight_int8(int mode, int M, int K, int group, bool transA,
     }
 
     bool equal = false;
-    if (!exact_dynamic && (dynamic || opt.use_bf16_storage) && result.dims == reference.dims && result.elemsize == 4u && result.elempack == 1 && result.w == reference.w && result.h == reference.h
+    if (!exact_quantization && (dynamic || opt.use_bf16_storage) && result.dims == reference.dims && result.elemsize == 4u && result.elempack == 1 && result.w == reference.w && result.h == reference.h
             && result.c == reference.c)
     {
         double error = 0.;

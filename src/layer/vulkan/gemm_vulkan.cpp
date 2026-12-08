@@ -2074,11 +2074,15 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
     const int A_elempack = use_int8sa || rotate_A || A.dims == 1 ? 1 : A.elempack;
     const int A_cast_type = A.elembits() == 32 ? 1 : A.elembits() == 16 ? (use_bf16 ? 5 : 2) : 4;
     if (A.elempack != A_elempack || A_cast_type != cast_type)
+    {
         vkdev->convert_packing(A, A_cast, A_elempack, cast_type, cmd, opt_workspace);
+        if (A_cast.empty() || A_cast.buffer_capacity() > max_storage_buffer_range)
+            return -100;
+    }
     else
+    {
         A_cast = A;
-    if (A_cast.empty() || A_cast.buffer_capacity() > max_storage_buffer_range)
-        return -100;
+    }
 
     VkMat C;
     int broadcast_type_C = -1;
@@ -2090,17 +2094,23 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
     else if (!constantC && bottom_blobs.size() == 2 && !bottom_blobs[1].empty())
     {
         const VkMat& C0 = bottom_blobs[1];
-        if (C0.buffer_capacity() > max_storage_buffer_range
-                || C0.total() * C0.elempack > max_storage_buffer_range / elemsize)
+        if (C0.buffer_capacity() > max_storage_buffer_range)
             return -100;
 
         const int C_cast_type = C0.elembits() == 32 ? 1 : C0.elembits() == 16 ? (use_bf16 ? 5 : 2) : 4;
         if (C0.elempack == 1 && C_cast_type == cast_type)
+        {
             C = C0;
+        }
         else
+        {
+            if (C0.total() * C0.elempack > max_storage_buffer_range / elemsize)
+                return -100;
+
             vkdev->convert_packing(C0, C, 1, cast_type, cmd, opt_workspace);
-        if (C.empty() || C.buffer_capacity() > max_storage_buffer_range)
-            return -100;
+            if (C.empty() || C.buffer_capacity() > max_storage_buffer_range)
+                return -100;
+        }
 
         if (C.dims == 1 && C.w == 1)
             broadcast_type_C = 0;
@@ -2215,11 +2225,13 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
     }
 
     if (repack_output)
+    {
         vkdev->convert_packing(out, top_blobs[0], out_elempack, out_cast_type, cmd, opt_wq);
-    else
-        top_blobs[0] = out;
+        return top_blobs[0].empty() ? -100 : 0;
+    }
 
-    return top_blobs[0].empty() ? -100 : 0;
+    top_blobs[0] = out;
+    return 0;
 }
 
 VkMat Gemm_vulkan::rotate_A_convrot(const VkMat& A, int M, int K, VkCompute& cmd, const Option& opt) const
@@ -2260,13 +2272,14 @@ int Gemm_vulkan::gemm_int8sa(const VkMat& A, const VkMat& C, int M, int broadcas
         return -100;
 
     VkMat A_rotated;
-    if (weight_int8_rotation && !fuse_convrot_quantize)
+    const bool rotate_A = weight_int8_rotation && !fuse_convrot_quantize;
+    if (rotate_A)
     {
         A_rotated = rotate_A_convrot(A, M, K, cmd, opt);
         if (A_rotated.empty())
             return -100;
     }
-    const VkMat& A0 = A_rotated.empty() ? A : A_rotated;
+    const VkMat& A0 = rotate_A ? A_rotated : A;
 
     VkMat A_int8(K4, M, (size_t)4u, 1, opt.workspace_vkallocator);
     VkMat A_descales(num_descales, M, (size_t)4u, 1, opt.workspace_vkallocator);

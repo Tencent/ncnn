@@ -4,14 +4,14 @@
 #ifndef NCNNLLM_QUANT_H
 #define NCNNLLM_QUANT_H
 
-#include "layer/gemm.h"
-#include "layer/multiheadattention.h"
+#include "mat.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <float.h>
 #include <limits.h>
+#include <math.h>
 #include <stdint.h>
 
 enum
@@ -88,98 +88,6 @@ static inline void pack_signed_weight(unsigned char* ptr, int k, int weight_bits
     ptr[byte_offset] |= (unsigned char)v;
     if (shift + weight_bits > 8)
         ptr[byte_offset + 1] |= (unsigned char)(v >> 8);
-}
-
-static inline const char* gemm_name(const ncnn::Gemm* gemm)
-{
-#if NCNN_STRING
-    return gemm->name.c_str();
-#else
-    (void)gemm;
-    return "";
-#endif
-}
-
-static inline void print_skip_gemm(const ncnn::Gemm* gemm)
-{
-    fprintf(stderr, "skip_gemm %s\n", gemm_name(gemm));
-}
-
-static inline const char* multiheadattention_name(const ncnn::MultiHeadAttention* mha)
-{
-#if NCNN_STRING
-    return mha->name.c_str();
-#else
-    (void)mha;
-    return "";
-#endif
-}
-
-static inline void print_skip_multiheadattention(const ncnn::MultiHeadAttention* mha)
-{
-    fprintf(stderr, "skip_multiheadattention %s\n", multiheadattention_name(mha));
-}
-
-static inline bool is_supported_llm_gemm(const ncnn::Gemm* gemm)
-{
-    if (gemm->alpha != 1.f || gemm->beta != 1.f)
-        return false;
-
-    if (gemm->transA != 0 || gemm->transB != 1)
-        return false;
-
-    if (gemm->constantA != 0 || gemm->constantB != 1)
-        return false;
-
-    if (gemm->constantC != 0 && gemm->constantC != 1)
-        return false;
-
-    if (gemm->constantC == 1 && (gemm->constant_broadcast_type_C < -1 || gemm->constant_broadcast_type_C > 4))
-        return false;
-
-    if (gemm->output_N1M != 0 || gemm->output_elempack != 0 || (gemm->output_elemtype != 0 && gemm->output_elemtype != 1) || gemm->output_transpose != 0)
-        return false;
-
-    if (gemm->quantize_term != 0)
-        return false;
-
-    if (gemm->constant_TILE_M != 0 || gemm->constant_TILE_N != 0 || gemm->constant_TILE_K != 0)
-        return false;
-
-    const int constantN = gemm->constantN;
-    const int constantK = gemm->constantK;
-
-    if (constantN <= 0 || constantK <= 0 || gemm->B_data.w != constantK || gemm->B_data.h != constantN || gemm->B_data.elemsize != 4u)
-        return false;
-
-    return true;
-}
-
-static inline bool is_supported_llm_multiheadattention(const ncnn::MultiHeadAttention* mha)
-{
-    if (mha->quantize_term != 0)
-        return false;
-
-    if (mha->embed_dim <= 0 || mha->num_heads <= 0 || mha->embed_dim % mha->num_heads != 0 || mha->weight_data_size <= 0 || mha->weight_data_size % mha->embed_dim != 0 || mha->kdim <= 0 || mha->vdim <= 0)
-        return false;
-
-    const int qdim = mha->weight_data_size / mha->embed_dim;
-    if (mha->q_weight_data.elemsize != 4u || mha->q_weight_data.w != mha->embed_dim * qdim)
-        return false;
-
-    if (mha->k_weight_data.elemsize != 4u || mha->k_weight_data.w != mha->embed_dim * mha->kdim)
-        return false;
-
-    if (mha->v_weight_data.elemsize != 4u || mha->v_weight_data.w != mha->embed_dim * mha->vdim)
-        return false;
-
-    if (mha->out_weight_data.elemsize != 4u || mha->out_weight_data.w != qdim * mha->embed_dim)
-        return false;
-
-    if (mha->q_bias_data.elemsize != 4u || mha->q_bias_data.w != mha->embed_dim || mha->k_bias_data.elemsize != 4u || mha->k_bias_data.w != mha->embed_dim || mha->v_bias_data.elemsize != 4u || mha->v_bias_data.w != mha->embed_dim || mha->out_bias_data.elemsize != 4u || mha->out_bias_data.w != qdim)
-        return false;
-
-    return true;
 }
 
 static inline float choose_weight_scale(const float* ptr, int size, int weight_bits, int method)

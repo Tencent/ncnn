@@ -3,9 +3,7 @@
 
 #include "../pnnx/src/json.h"
 
-#include <float.h>
 #include <limits.h>
-#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -220,16 +218,18 @@ static bool load_quant_config(Safetensors& checkpoint, const std::string& name, 
         return false;
 
     const pnnx::JsonValue* convrot = find_quant_option(config, "convrot");
-    const pnnx::JsonValue* groupsize = find_quant_option(config, "convrot_groupsize");
     const pnnx::JsonValue* full_precision = find_quant_option(config, "full_precision_matrix_mult");
     if ((convrot && convrot->type != pnnx::JsonValue::Bool)
-            || (groupsize && (groupsize->type != pnnx::JsonValue::Int || groupsize->i <= 0 || groupsize->i > INT_MAX))
             || (full_precision && full_precision->type != pnnx::JsonValue::Bool))
         return false;
 
     rotation = 0;
     if (convrot && convrot->b)
     {
+        const pnnx::JsonValue* groupsize = find_quant_option(config, "convrot_groupsize");
+        if (groupsize && (groupsize->type != pnnx::JsonValue::Int || groupsize->i <= 0 || groupsize->i > INT_MAX))
+            return false;
+
         rotation = groupsize ? (int)groupsize->i : 256;
         int group = rotation;
         while (group % 4 == 0)
@@ -264,7 +264,7 @@ static bool read_scales(Safetensors& checkpoint, const Safetensor& tensor, int64
 #if __BIG_ENDIAN__
         ncnn::swap_endianness_32(ptr + i);
 #endif
-        if (!(ptr[i] >= 0.f && ptr[i] <= FLT_MAX))
+        if (ptr[i] < 0.f)
             return false;
     }
     if (is_scalar)
@@ -310,11 +310,6 @@ static bool read_float_vector(Safetensors& checkpoint, const Safetensor& tensor,
         return false;
     }
 
-    for (int i = 0; i < N; i++)
-    {
-        if (!(fabsf(data[i]) <= FLT_MAX))
-            return false;
-    }
     return true;
 }
 

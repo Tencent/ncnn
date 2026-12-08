@@ -48,7 +48,7 @@ int QuantNet::write_table(const DiTQuantizeOptions& options, std::ostream& table
         }
 
         ncnn::Mat scales;
-        const int ret = quantize_dit_weight(op, params, scales, 0, opt.num_threads);
+        const int ret = quantize_dit_weight(op->B_data, op->transB, op->name.c_str(), params, scales, 0, opt.num_threads);
         if (ret != 0)
             return ret;
 

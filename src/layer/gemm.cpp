@@ -44,18 +44,6 @@ static inline signed char float2int8(float v)
 #endif // NCNN_INT8 || NCNN_WEIGHT_QUANT
 
 #if NCNN_WEIGHT_QUANT
-static int gemm_weight_quantize_packed_k_bytes(int constantK, int weight_bits)
-{
-    if (constantK <= 0 || weight_bits <= 0)
-        return -1;
-
-    const uint64_t packed_k_bytes = ((uint64_t)constantK * weight_bits + 7) / 8;
-    if (packed_k_bytes > INT_MAX)
-        return -1;
-
-    return (int)packed_k_bytes;
-}
-
 static void weight_block_quantize_activation_row_int8(const Mat& A, int transA, int i, signed char* outptr, float* descale_ptr, int K, int block_size)
 {
     const int block_count = (K + block_size - 1) / block_size;
@@ -446,16 +434,16 @@ int Gemm::load_model(const ModelBin& mb)
         else if (weight_int8)
         {
             B_data = mb.load(constantK, constantN, 3);
-            if (B_data.empty() || B_data.elemsize != 1u)
+            if (B_data.elemsize != 1u)
                 return -100;
         }
         else if (weight_block_quantize)
         {
-            const int packed_k_bytes = gemm_weight_quantize_packed_k_bytes(constantK, weight_block_quantize_bits);
-            if (packed_k_bytes <= 0 || constantN > INT_MAX / packed_k_bytes)
+            const int packed_k_bytes = (int)(((uint64_t)constantK * weight_block_quantize_bits + 7) / 8);
+            if (constantN > INT_MAX / packed_k_bytes)
                 return -100;
             B_data = mb.load(packed_k_bytes, constantN, weight_block_quantize_bits);
-            if (B_data.empty() || B_data.elemsize != 1u)
+            if (B_data.elemsize != 1u)
                 return -100;
         }
 #endif // NCNN_WEIGHT_QUANT

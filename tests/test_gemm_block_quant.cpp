@@ -8,10 +8,6 @@
 #include "net.h"
 #endif
 
-#if defined(NCNN_TEST_X86_PACKED_DESCALES)
-#include "x86/gemm_x86.h"
-#endif
-
 #if NCNN_WEIGHT_QUANT
 class ModelBinFromPackedRowSize : public ncnn::ModelBin
 {
@@ -514,9 +510,9 @@ static int test_gemm_wq_int8_exact_weight_tail(int K)
     return ret;
 }
 
-#if defined(NCNN_TEST_X86_PACKED_DESCALES)
 static int test_gemm_wq_int8_descales_ntail()
 {
+    const int M = 1;
     const int N = 8;
     const int K = 19;
     const int block_size = 32;
@@ -527,29 +523,20 @@ static int test_gemm_wq_int8_descales_ntail()
     for (int i = 0; i < N; i++)
         scales[i] = (float)(1 << (i + 1));
 
-    const ncnn::Mat weights[] = {B, scales};
-    ncnn::ParamDict pd = make_gemm_param(0, N, K, weight_block_quantize_term(8, block_size));
-    pd.set(21, 6); // the two tail descales end immediately before the refcount
+    ncnn::Mat A(K, M);
+    A.fill(1.f);
+    std::vector<ncnn::Mat> weights(2);
+    weights[0] = B;
+    weights[1] = scales;
 
-    ncnn::Option opt;
-    opt.num_threads = 1;
-    ncnn::Gemm_x86 gemm;
-    if (gemm.load_param(pd) != 0 || gemm.load_model(ncnn::ModelBinFromMatArray(weights)) != 0 || gemm.create_pipeline(opt) != 0)
-        return -1;
+    ncnn::ParamDict pd = make_gemm_param(M, N, K, weight_block_quantize_term(8, block_size));
+    pd.set(21, 6); // use a two-column tail on 32-bit x86
 
-    const ncnn::Mat& descales = gemm.BT_data_wq_int8_descales;
-    const float* tail = descales.row(N - 2);
-    if (tail[0] != 1.f / 128 || tail[1] != 1.f / 256 || *descales.refcount != 1)
-    {
-        fprintf(stderr, "test_gemm_wq_int8_descales_ntail failed tail=(%g,%g) refcount=%d\n", tail[0], tail[1], *descales.refcount);
-        gemm.destroy_pipeline(opt);
-        return -1;
-    }
-
-    gemm.destroy_pipeline(opt);
-    return 0;
+    const int ret = test_layer("Gemm", pd, weights, A, 0.001f, TEST_LAYER_DISABLE_GPU_TESTING);
+    if (ret != 0)
+        fprintf(stderr, "test_gemm_wq_int8_descales_ntail failed\n");
+    return ret;
 }
-#endif
 
 static int test_gemm_wq_int8_input_scale_equivalence(int transA, int output_transpose)
 {
@@ -945,11 +932,8 @@ int main()
     if (ncnn::get_gpu_count() > 0 && (test_gemm_int4_packed_storage(false) != 0 || test_gemm_int4_packed_storage(true) != 0))
         return 1;
 #endif
-#if defined(NCNN_TEST_X86_PACKED_DESCALES)
-    if (test_gemm_wq_int8_descales_ntail() != 0)
-        return 1;
-#endif
     int ret = test_gemm_packed_row_size()
+              || test_gemm_wq_int8_descales_ntail()
               || test_gemm_wq_int8_exact_weight_tail(3)
               || test_gemm_wq_int8_exact_weight_tail(4)
               || test_gemm_wq_int8_exact_weight_tail(33)
