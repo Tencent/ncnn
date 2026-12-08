@@ -6,6 +6,8 @@
 #if NCNN_VULKAN
 #include "datareader.h"
 #include "net.h"
+
+#include <string.h>
 #endif
 
 #if NCNN_WEIGHT_QUANT
@@ -510,34 +512,6 @@ static int test_gemm_wq_int8_exact_weight_tail(int K)
     return ret;
 }
 
-static int test_gemm_wq_int8_descales_ntail()
-{
-    const int M = 1;
-    const int N = 8;
-    const int K = 19;
-    const int block_size = 32;
-
-    ncnn::Mat B(K, N, (size_t)1u);
-    B.fill<signed char>(1);
-    ncnn::Mat scales(1, N);
-    for (int i = 0; i < N; i++)
-        scales[i] = (float)(1 << (i + 1));
-
-    ncnn::Mat A(K, M);
-    A.fill(1.f);
-    std::vector<ncnn::Mat> weights(2);
-    weights[0] = B;
-    weights[1] = scales;
-
-    ncnn::ParamDict pd = make_gemm_param(M, N, K, weight_block_quantize_term(8, block_size));
-    pd.set(21, 6); // use a two-column tail on 32-bit x86
-
-    const int ret = test_layer("Gemm", pd, weights, A, 0.001f, TEST_LAYER_DISABLE_GPU_TESTING);
-    if (ret != 0)
-        fprintf(stderr, "test_gemm_wq_int8_descales_ntail failed\n");
-    return ret;
-}
-
 static int test_gemm_wq_int8_input_scale_equivalence(int transA, int output_transpose)
 {
     const int M = 17;
@@ -859,19 +833,13 @@ static int test_gemm_int4_packed_storage(bool bf16)
                         "RMSNorm norm 1 1 c y 0=4 2=0\n";
 
     const signed char weights[8] = {1, -2, 3, -4, 5, -6, 7, -1};
-    std::vector<unsigned char> data;
+    std::vector<unsigned char> data(8 * 16 + 8 * 4, 0);
     for (int i = 0; i < 8; i++)
     {
         const unsigned char q = (unsigned char)weights[i] & 15;
-        for (int k = 0; k < 16; k++)
-            data.push_back((unsigned char)(q | (q << 4)));
-    }
-    for (int i = 0; i < 8; i++)
-    {
-        data.push_back(0);
-        data.push_back(0);
-        data.push_back(0x80);
-        data.push_back(0x40);
+        memset(data.data() + i * 16, q | (q << 4), 16);
+        data[8 * 16 + i * 4 + 2] = 0x80;
+        data[8 * 16 + i * 4 + 3] = 0x40; // 4.0 in fp32
     }
 
     ncnn::Net net;
@@ -898,26 +866,25 @@ static int test_gemm_int4_packed_storage(bool bf16)
 
     ncnn::Mat out;
     ncnn::Extractor ex = net.create_extractor();
-    if (ex.input("a", A) != 0 || ex.extract("y", out) != 0 || out.w != 4 || out.h != 2 || out.c != 14)
-        return -1;
-
-    const float norms[2] = {sqrtf(30.f / 4), sqrtf(111.f / 4)};
-    for (int i = 0; i < 14; i++)
+    int ret = ex.input("a", A);
+    if (ret == 0)
+        ret = ex.extract("y", out);
+    if (ret == 0)
     {
-        const float* outptr = out.channel(i);
-        for (int j = 0; j < 8; j++)
+        const float norms[2] = {sqrtf(30.f / 4), sqrtf(111.f / 4)};
+        ncnn::Mat ref(4, 2, 14);
+        for (int i = 0; i < 14; i++)
         {
-            const float expected = weights[j] / norms[j / 4];
-            if (!(fabsf(outptr[j] - expected) < 0.02f))
-            {
-                fprintf(stderr, "Gemm int4 packed storage failed bf16=%d row=%d i=%d expected=%g actual=%g\n",
-                        bf16, i, j, expected, outptr[j]);
-                return -1;
-            }
+            float* ptr = ref.channel(i);
+            for (int j = 0; j < 8; j++)
+                ptr[j] = weights[j] / norms[j / 4];
         }
+        ret = CompareMat(ref, out, 0.02f);
     }
 
-    return 0;
+    if (ret != 0)
+        fprintf(stderr, "test_gemm_int4_packed_storage failed bf16=%d\n", bf16);
+    return ret;
 }
 
 #endif // NCNN_VULKAN
@@ -933,7 +900,6 @@ int main()
         return 1;
 #endif
     int ret = test_gemm_packed_row_size()
-              || test_gemm_wq_int8_descales_ntail()
               || test_gemm_wq_int8_exact_weight_tail(3)
               || test_gemm_wq_int8_exact_weight_tail(4)
               || test_gemm_wq_int8_exact_weight_tail(33)
@@ -967,7 +933,10 @@ int main()
             return ret;
     }
 
-#endif
+    // Exercise the same two-column tail with a single output row.
+    return test_gemm_wq_int8_tile(1, 8, 19, 32, 1, 6, 32) != 0;
 
+#else
     return 0;
+#endif
 }
