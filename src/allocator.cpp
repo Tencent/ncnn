@@ -421,6 +421,14 @@ int VkAllocator::invalidate(VkBufferMemory* ptr)
     return 0;
 }
 
+// device address is only worth paying for when an indirect copy extension can use it
+static bool use_device_address(const VulkanDevice* vkdev)
+{
+    return vkdev->vkGetBufferDeviceAddressKHR != 0
+           && vkdev->info.queryBufferDeviceAddressFeatures().bufferDeviceAddress
+           && (vkdev->info.support_VK_KHR_copy_memory_indirect() || vkdev->info.support_VK_NV_copy_memory_indirect());
+}
+
 VkBuffer VkAllocator::create_buffer(size_t size, VkBufferUsageFlags usage)
 {
     VkBufferCreateInfo bufferCreateInfo;
@@ -429,6 +437,8 @@ VkBuffer VkAllocator::create_buffer(size_t size, VkBufferUsageFlags usage)
     bufferCreateInfo.flags = 0;
     bufferCreateInfo.size = size;
     bufferCreateInfo.usage = usage;
+    if (use_device_address(vkdev))
+        bufferCreateInfo.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
     bufferCreateInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     bufferCreateInfo.queueFamilyIndexCount = 0;
     bufferCreateInfo.pQueueFamilyIndices = 0;
@@ -446,11 +456,23 @@ VkBuffer VkAllocator::create_buffer(size_t size, VkBufferUsageFlags usage)
 
 VkDeviceMemory VkAllocator::allocate_memory(size_t size, uint32_t memory_type_index)
 {
+    VkMemoryAllocateFlagsInfoKHR memoryAllocateFlagsInfo;
+    memset(&memoryAllocateFlagsInfo, 0, sizeof(memoryAllocateFlagsInfo));
+
     VkMemoryAllocateInfo memoryAllocateInfo;
     memoryAllocateInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     memoryAllocateInfo.pNext = 0;
     memoryAllocateInfo.allocationSize = size;
     memoryAllocateInfo.memoryTypeIndex = memory_type_index;
+
+    if (use_device_address(vkdev))
+    {
+        memoryAllocateFlagsInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO_KHR;
+        memoryAllocateFlagsInfo.pNext = 0;
+        memoryAllocateFlagsInfo.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT_KHR;
+        memoryAllocateFlagsInfo.deviceMask = 0;
+        memoryAllocateInfo.pNext = &memoryAllocateFlagsInfo;
+    }
 
     VkDeviceMemory memory = 0;
     VkResult ret = vkAllocateMemory(vkdev->vkdevice(), &memoryAllocateInfo, 0, &memory);
@@ -477,6 +499,18 @@ VkDeviceMemory VkAllocator::allocate_dedicated_memory(size_t size, uint32_t memo
     memoryDedicatedAllocateInfo.image = image;
     memoryDedicatedAllocateInfo.buffer = buffer;
     memoryAllocateInfo.pNext = &memoryDedicatedAllocateInfo;
+
+    // memoryAllocateInfo.pNext -> memoryDedicatedAllocateInfo -> memoryAllocateFlagsInfo
+    VkMemoryAllocateFlagsInfoKHR memoryAllocateFlagsInfo;
+    memset(&memoryAllocateFlagsInfo, 0, sizeof(memoryAllocateFlagsInfo));
+    if (buffer != 0 && use_device_address(vkdev))
+    {
+        memoryAllocateFlagsInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO_KHR;
+        memoryAllocateFlagsInfo.pNext = 0;
+        memoryAllocateFlagsInfo.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT_KHR;
+        memoryAllocateFlagsInfo.deviceMask = 0;
+        memoryDedicatedAllocateInfo.pNext = &memoryAllocateFlagsInfo;
+    }
 
     VkDeviceMemory memory = 0;
     VkResult ret = vkAllocateMemory(vkdev->vkdevice(), &memoryAllocateInfo, 0, &memory);
@@ -1208,6 +1242,9 @@ static VkBuffer create_weight_buffer_object(const VulkanDevice* vkdev, size_t si
     bufferCreateInfo.flags = 0;
     bufferCreateInfo.size = size;
     bufferCreateInfo.usage = usage;
+    // host imported external memory buffers may be unbindable with device address
+    if (handle_types == 0 && use_device_address(vkdev))
+        bufferCreateInfo.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
     bufferCreateInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     bufferCreateInfo.queueFamilyIndexCount = 0;
     bufferCreateInfo.pQueueFamilyIndices = 0;
@@ -1871,6 +1908,19 @@ static int allocate_resident(const VulkanDevice* vkdev, VkWeightAllocatorPrivate
             memoryAllocateInfo.pNext = 0;
             memoryAllocateInfo.allocationSize = requirements.size;
             memoryAllocateInfo.memoryTypeIndex = block->memory_type_index;
+
+            // VUID-vkBindBufferMemory-bufferDeviceAddress-03339
+            // the block buffer is created with SHADER_DEVICE_ADDRESS usage on such devices
+            VkMemoryAllocateFlagsInfoKHR memoryAllocateFlagsInfo;
+            memset(&memoryAllocateFlagsInfo, 0, sizeof(memoryAllocateFlagsInfo));
+            if (use_device_address(vkdev))
+            {
+                memoryAllocateFlagsInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO_KHR;
+                memoryAllocateFlagsInfo.pNext = 0;
+                memoryAllocateFlagsInfo.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT_KHR;
+                memoryAllocateFlagsInfo.deviceMask = 0;
+                memoryAllocateInfo.pNext = &memoryAllocateFlagsInfo;
+            }
 
             VkDeviceMemory memory;
             VkResult ret = vkAllocateMemory(vkdev->vkdevice(), &memoryAllocateInfo, 0, &memory);

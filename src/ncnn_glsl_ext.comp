@@ -396,3 +396,49 @@
 #if ncnn_enable_validation_layer
 #define NCNN_LOGE debugPrintfEXT
 #endif
+
+// shader expect/assume helpers
+#if ncnn_shaderExpectAssume
+#extension GL_EXT_expect_assume : enable
+#endif
+#if ncnn_shaderExpectAssume && defined(GL_EXT_expect_assume)
+#define ncnn_assume(cond) assumeEXT(cond)
+#define ncnn_expect(val, expected) expectEXT(val, expected)
+#else
+#define ncnn_assume(cond)
+#define ncnn_expect(val, expected) (val)
+#endif
+
+// hardware fma helper for active arithmetic precision
+#if !(NCNN_bf16_storage || NCNN_bf16_packed) && NCNN_fp16_arithmetic
+#if ncnn_shaderFmaFloat16
+#define afp_fma(a, b, c) fma(a, b, c)
+#else
+#define afp_fma(a, b, c) ((a) * (b) + (c))
+#endif
+#else
+#if ncnn_shaderFmaFloat32
+#define afp_fma(a, b, c) fma(a, b, c)
+#else
+#define afp_fma(a, b, c) ((a) * (b) + (c))
+#endif
+#endif
+
+// subgroup partitioned, split-barrier, and long-vector opt-in guards
+#if ncnn_subgroup_partitioned
+#define NCNN_USE_SUBGROUP_PARTITIONED 1
+#else
+#define NCNN_USE_SUBGROUP_PARTITIONED 0
+#endif
+
+#if ncnn_shaderSplitBarrier
+#define NCNN_USE_SPLIT_BARRIER 1
+#else
+#define NCNN_USE_SPLIT_BARRIER 0
+#endif
+
+#if ncnn_longVector
+#define NCNN_USE_LONG_VECTOR 1
+#else
+#define NCNN_USE_LONG_VECTOR 0
+#endif

@@ -335,6 +335,7 @@ public:
     int support_VK_KHR_buffer_device_address() const;
     int support_VK_KHR_create_renderpass2() const;
     int support_VK_KHR_cooperative_matrix() const;
+    int support_VK_KHR_copy_memory_indirect() const;
     int support_VK_KHR_dedicated_allocation() const;
     int support_VK_KHR_descriptor_update_template() const;
     int support_VK_KHR_device_group() const;
@@ -350,13 +351,16 @@ public:
     int support_VK_KHR_robustness2() const;
     int support_VK_KHR_sampler_ycbcr_conversion() const;
     int support_VK_KHR_shader_bfloat16() const;
+    int support_VK_KHR_shader_expect_assume() const;
     int support_VK_KHR_shader_float16_int8() const;
     int support_VK_KHR_shader_float_controls() const;
     int support_VK_KHR_shader_float_controls2() const;
+    int support_VK_KHR_shader_fma() const;
     int support_VK_KHR_shader_integer_dot_product() const;
     int support_VK_KHR_shader_non_semantic_info() const;
     int support_VK_KHR_shader_subgroup_extended_types() const;
     int support_VK_KHR_shader_subgroup_rotate() const;
+    int support_VK_KHR_synchronization2() const;
     int support_VK_KHR_storage_buffer_storage_class() const;
     int support_VK_KHR_swapchain() const;
     int support_VK_KHR_vulkan_memory_model() const;
@@ -372,7 +376,10 @@ public:
     int support_VK_EXT_shader_atomic_float() const;
     int support_VK_EXT_shader_atomic_float2() const;
     int support_VK_EXT_shader_float8() const;
+    int support_VK_EXT_shader_long_vector() const;
     int support_VK_EXT_shader_ocp_microscaling_types() const;
+    int support_VK_EXT_shader_split_barrier() const;
+    int support_VK_EXT_shader_subgroup_partitioned() const;
     int support_VK_EXT_subgroup_size_control() const;
     int support_VK_AMD_device_coherent_memory() const;
 #if __ANDROID_API__ >= 26
@@ -381,12 +388,15 @@ public:
     int support_VK_NV_cooperative_matrix() const;
     int support_VK_NV_cooperative_matrix2() const;
     int support_VK_NV_cooperative_vector() const;
+    int support_VK_NV_copy_memory_indirect() const;
+    int support_VK_NV_shader_subgroup_partitioned() const;
     int support_VK_QCOM_cooperative_matrix_conversion() const;
 
     // extension features
     const void* queryExtensionFeatures() const;
     const VkPhysicalDevice8BitStorageFeaturesKHR& query8BitStorageFeatures() const;
     const VkPhysicalDevice16BitStorageFeaturesKHR& query16BitStorageFeatures() const;
+    const VkPhysicalDeviceBufferDeviceAddressFeaturesKHR& queryBufferDeviceAddressFeatures() const;
     const VkPhysicalDeviceFloat16Int8FeaturesKHR& queryFloat16Int8Features() const;
     const VkPhysicalDeviceSamplerYcbcrConversionFeaturesKHR& querySamplerYcbcrConversionFeatures() const;
     const VkPhysicalDeviceCooperativeMatrixFeaturesKHR& queryCooperativeMatrixFeatures() const;
@@ -395,28 +405,39 @@ public:
     const VkPhysicalDeviceCooperativeMatrix2FeaturesNV& queryCooperativeMatrix2FeaturesNV() const;
     const VkPhysicalDeviceCooperativeVectorFeaturesNV& queryCooperativeVectorFeaturesNV() const;
     const VkPhysicalDeviceCooperativeMatrixConversionFeaturesQCOM& queryCooperativeMatrixConversionFeaturesQCOM() const;
+    const VkPhysicalDeviceCopyMemoryIndirectFeaturesKHR& queryCopyMemoryIndirectFeatures() const;
+    const VkPhysicalDeviceCopyMemoryIndirectFeaturesNV& queryCopyMemoryIndirectFeaturesNV() const;
     const VkPhysicalDeviceMaintenance4FeaturesKHR& queryMaintenance4Features() const;
     const VkPhysicalDeviceRobustness2FeaturesKHR& queryRobustness2Features() const;
     const VkPhysicalDeviceSubgroupSizeControlFeaturesEXT& querySubgroupSizeControlFeatures() const;
     const VkPhysicalDeviceShaderBfloat16FeaturesKHR& queryShaderBfloat16Features() const;
+    const VkPhysicalDeviceShaderExpectAssumeFeaturesKHR& queryShaderExpectAssumeFeatures() const;
     const VkPhysicalDeviceShaderFloat8FeaturesEXT& queryShaderFloat8Features() const;
     const VkPhysicalDeviceShaderOCPMicroscalingTypesFeaturesEXT& queryShaderOCPMicroscalingTypesFeatures() const;
     const VkPhysicalDeviceShaderFloatControls2FeaturesKHR& queryShaderFloatControls2Features() const;
+    const VkPhysicalDeviceShaderFmaFeaturesKHR& queryShaderFmaFeatures() const;
     const VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR& queryShaderIntegerDotProductFeatures() const;
+    const VkPhysicalDeviceShaderLongVectorFeaturesEXT& queryShaderLongVectorFeatures() const;
+    const VkPhysicalDeviceShaderSplitBarrierFeaturesEXT& queryShaderSplitBarrierFeatures() const;
     const VkPhysicalDeviceShaderSubgroupExtendedTypesFeaturesKHR& queryShaderSubgroupExtendedTypesFeatures() const;
+    const VkPhysicalDeviceShaderSubgroupPartitionedFeaturesEXT& queryShaderSubgroupPartitionedFeatures() const;
     const VkPhysicalDeviceShaderSubgroupRotateFeaturesKHR& queryShaderSubgroupRotateFeatures() const;
     const VkPhysicalDeviceShaderAtomicFloatFeaturesEXT& queryShaderAtomicFloatFeatures() const;
     const VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT& queryShaderAtomicFloat2Features() const;
+    const VkPhysicalDeviceSynchronization2FeaturesKHR& querySynchronization2Features() const;
     const VkPhysicalDeviceVulkanMemoryModelFeaturesKHR& queryVulkanMemoryModelFeatures() const;
 
     // extension properties
     const void* queryExtensionProperties() const;
     const VkPhysicalDeviceCooperativeMatrix2PropertiesNV& queryCooperativeMatrix2PropertiesNV() const;
     const VkPhysicalDeviceCooperativeVectorPropertiesNV& queryCooperativeVectorPropertiesNV() const;
+    const VkPhysicalDeviceCopyMemoryIndirectPropertiesKHR& queryCopyMemoryIndirectProperties() const;
     const VkPhysicalDeviceDriverPropertiesKHR& queryDriverProperties() const;
     const VkPhysicalDeviceFloatControlsPropertiesKHR& queryFloatControlsProperties() const;
     const VkPhysicalDeviceRobustness2PropertiesKHR& queryRobustness2Properties() const;
     const VkPhysicalDeviceShaderIntegerDotProductProperties& queryShaderIntegerDotProductProperties() const;
+    const VkPhysicalDeviceShaderLongVectorPropertiesEXT& queryShaderLongVectorProperties() const;
+    const VkPhysicalDeviceShaderSplitBarrierPropertiesEXT& queryShaderSplitBarrierProperties() const;
     const VkPhysicalDeviceSubgroupProperties& querySubgroupProperties() const;
     const VkPhysicalDeviceSubgroupSizeControlPropertiesEXT& querySubgroupSizeControlProperties() const;
     const VkPhysicalDeviceExternalMemoryHostPropertiesEXT& queryExternalMemoryHostProperties() const;
@@ -523,6 +544,10 @@ public:
     PFN_vkGetBufferOpaqueCaptureAddressKHR vkGetBufferOpaqueCaptureAddressKHR;
     PFN_vkGetDeviceMemoryOpaqueCaptureAddressKHR vkGetDeviceMemoryOpaqueCaptureAddressKHR;
 
+    // VK_KHR_copy_memory_indirect
+    PFN_vkCmdCopyMemoryIndirectKHR vkCmdCopyMemoryIndirectKHR;
+    PFN_vkCmdCopyMemoryToImageIndirectKHR vkCmdCopyMemoryToImageIndirectKHR;
+
     // VK_KHR_descriptor_update_template
     PFN_vkCreateDescriptorUpdateTemplateKHR vkCreateDescriptorUpdateTemplateKHR;
     PFN_vkDestroyDescriptorUpdateTemplateKHR vkDestroyDescriptorUpdateTemplateKHR;
@@ -553,6 +578,10 @@ public:
     PFN_vkAcquireNextImageKHR vkAcquireNextImageKHR;
     PFN_vkQueuePresentKHR vkQueuePresentKHR;
 
+    // VK_KHR_synchronization2
+    PFN_vkCmdPipelineBarrier2KHR vkCmdPipelineBarrier2KHR;
+    PFN_vkQueueSubmit2KHR vkQueueSubmit2KHR;
+
     // VK_EXT_buffer_device_address
     PFN_vkGetBufferDeviceAddressEXT vkGetBufferDeviceAddressEXT;
 
@@ -568,6 +597,10 @@ public:
     // VK_NV_cooperative_vector
     PFN_vkCmdConvertCooperativeVectorMatrixNV vkCmdConvertCooperativeVectorMatrixNV;
     PFN_vkConvertCooperativeVectorMatrixNV vkConvertCooperativeVectorMatrixNV;
+
+    // VK_NV_copy_memory_indirect
+    PFN_vkCmdCopyMemoryIndirectNV vkCmdCopyMemoryIndirectNV;
+    PFN_vkCmdCopyMemoryToImageIndirectNV vkCmdCopyMemoryToImageIndirectNV;
 
 protected:
     // device extension
