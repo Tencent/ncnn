@@ -137,7 +137,6 @@ if(TARGET test_gemm_block_quant AND NCNN_WEIGHT_QUANT AND NCNN_TARGET_ARCH STREQ
 endif()
 if(NCNN_WEIGHT_QUANT AND WITH_LAYER_gemm AND NOT NCNN_SIMPLESTL)
     ncnn_add_test(dit_quant)
-    set_property(TARGET test_dit_quant PROPERTY CXX_STANDARD 11)
 endif()
 ncnn_add_layer_test(GridSample)
 ncnn_add_layer_test(GroupNorm)

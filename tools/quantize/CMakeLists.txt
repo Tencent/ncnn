@@ -5,6 +5,7 @@ if(NCNN_WEIGHT_QUANT)
 
     add_executable(ncnnllm2table ncnnllm2table.cpp)
     target_link_libraries(ncnnllm2table PRIVATE ncnn)
+    set_property(TARGET ncnnllm2table PROPERTY CXX_STANDARD 11) # npy.hpp
 
     set_property(TARGET ncnnllm2int PROPERTY FOLDER "tools/optimization")
     set_property(TARGET ncnnllm2table PROPERTY FOLDER "tools/optimization")
@@ -72,6 +73,7 @@ if(NCNN_INT8)
         endif()
 
         # add ncnn2table tool to a virtual project group
+        set_property(TARGET ncnn2table PROPERTY CXX_STANDARD 11) # npy.hpp
         set_property(TARGET ncnn2table PROPERTY FOLDER "tools/optimization")
         ncnn_install_tool(ncnn2table)
     endif()

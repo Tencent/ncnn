@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cfloat>
 #include <climits>
 #include <cmath>
 #include <cstdio>
@@ -314,12 +315,13 @@ static int quantize_dit_gemm_int8(const ncnn::Gemm* op, const DiTQuantizeParams&
         float absmax = 0.f;
         for (int k = 0; k < K; k++)
         {
-            if (!std::isfinite(ptr[k]))
+            const float absval = fabsf(ptr[k]);
+            if (!(absval <= FLT_MAX))
             {
                 absmax = -1.f;
                 break;
             }
-            absmax = std::max(absmax, fabsf(ptr[k]));
+            absmax = std::max(absmax, absval);
         }
 
         if (absmax < 0.f || (!compute_scales && scales[n] == 0.f && absmax != 0.f))
@@ -353,7 +355,7 @@ static int quantize_dit_gemm_int8(const ncnn::Gemm* op, const DiTQuantizeParams&
         }
 
         const float inv_scale = 1.f / scale;
-        if (std::isfinite(inv_scale))
+        if (fabsf(inv_scale) <= FLT_MAX)
         {
             for (int k = 0; k < K; k++)
                 outptr[k] = (signed char)float2int_weight(ptr[k] * inv_scale, 8);
@@ -401,7 +403,7 @@ static int quantize_dit_gemm_blocks(const ncnn::Gemm* op, const DiTQuantizeParam
         for (int k = 0; k < K; k++)
         {
             const float v = ptr[(size_t)k * stride];
-            if (!std::isfinite(v))
+            if (!(fabsf(v) <= FLT_MAX))
             {
                 #pragma omp critical
                 {

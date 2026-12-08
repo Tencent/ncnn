@@ -3,9 +3,11 @@
 
 #include "../pnnx/src/json.h"
 
+#include <float.h>
 #include <limits.h>
-#include <cmath>
+#include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include <fstream>
@@ -167,19 +169,26 @@ static void make_zimage_mapping(const std::string& group, LinearMappings& mappin
     int index = 0;
     for (int i = 0; i < blocks; i++)
     {
-        const std::string prefix = group + "." + std::to_string(i) + ".";
+        char name[32];
+        snprintf(name, sizeof(name), ".%d.", i);
+        const std::string prefix = group + name;
         if (modulation)
         {
             const LinearMapping m = {prefix + "adaLN_modulation.0", 0, 1, 0};
-            mapping.insert(std::make_pair("gemm_" + std::to_string(index++), m));
+            snprintf(name, sizeof(name), "gemm_%d", index++);
+            mapping.insert(std::make_pair(name, m));
         }
         for (int j = 0; j < 7; j++)
         {
             const LinearMapping m = {prefix + attention_ffn[j], 0, j < 3 ? 3 : 1, j < 3 ? j : 0};
-            mapping.insert(std::make_pair("gemm_" + std::to_string(index++), m));
+            snprintf(name, sizeof(name), "gemm_%d", index++);
+            mapping.insert(std::make_pair(name, m));
         }
         for (int j = 0; j < 6; j++)
-            norms.insert(std::make_pair("rmsn_" + std::to_string(norm_index++), prefix + norm_types[j] + ".weight"));
+        {
+            snprintf(name, sizeof(name), "rmsn_%d", norm_index++);
+            norms.insert(std::make_pair(name, prefix + norm_types[j] + ".weight"));
+        }
     }
 }
 
@@ -255,7 +264,7 @@ static bool read_scales(Safetensors& checkpoint, const Safetensor& tensor, int64
 #if __BIG_ENDIAN__
         ncnn::swap_endianness_32(ptr + i);
 #endif
-        if (!std::isfinite(ptr[i]) || ptr[i] < 0.f)
+        if (!(ptr[i] >= 0.f && ptr[i] <= FLT_MAX))
             return false;
     }
     if (is_scalar)
@@ -303,7 +312,7 @@ static bool read_float_vector(Safetensors& checkpoint, const Safetensor& tensor,
 
     for (int i = 0; i < N; i++)
     {
-        if (!std::isfinite(data[i]))
+        if (!(fabsf(data[i]) <= FLT_MAX))
             return false;
     }
     return true;

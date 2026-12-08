@@ -3,6 +3,7 @@
 
 #include "ncnndit_quant.h"
 
+#include <cfloat>
 #include <sstream>
 
 #include "../modelwriter.h"
@@ -150,7 +151,7 @@ int NetQuantize::quantize_gemm_from_table(std::istream& table)
             for (int j = 0; j < count; j++)
             {
                 float s;
-                if (!(row >> s) || !std::isfinite(s) || s < 0.f || (params.bits != 8 && s == 0.f))
+                if (!(row >> s) || !(s >= 0.f && s <= FLT_MAX) || (params.bits != 8 && s == 0.f))
                 {
                     fprintf(stderr, "invalid scale %d for %s\n", j, name.c_str());
                     return -1;

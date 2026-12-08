@@ -2790,8 +2790,8 @@ int main(int argc, char** argv)
     const char* outparam = argv[3];
     const char* outbin = argv[4];
     int flag = atoi(argv[5]);
-    const char* cutstartname = nullptr;
-    const char* cutendname = nullptr;
+    const char* cutstartname = 0;
+    const char* cutendname = 0;
 
     if (argc > 6)
     {

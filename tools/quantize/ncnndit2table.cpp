@@ -4,7 +4,6 @@
 #include "ncnndit_quant.h"
 
 #include <iomanip>
-#include <limits>
 
 #include "../modelwriter.h"
 
@@ -113,7 +112,8 @@ int main(int argc, char** argv)
         return -1;
     }
 
-    table << std::setprecision(std::numeric_limits<float>::max_digits10);
+    // Preserve float32 scales when reading the table back.
+    table << std::setprecision(9);
     const int ret = quantizer.write_table(options, table);
     table.close();
     if (ret != 0 || !table)

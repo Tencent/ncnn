@@ -307,7 +307,7 @@ ncnn::Layer* ModelWriter::create_custom_layer(const char* type)
 
 int ModelWriter::set_cutparam(const char* cutstartname, const char* cutendname)
 {
-    if (cutstartname != nullptr)
+    if (cutstartname)
     {
         int layindex = find_layer_index_by_name(cutstartname);
         if (layindex >= 0)
@@ -322,7 +322,7 @@ int ModelWriter::set_cutparam(const char* cutstartname, const char* cutendname)
         }
     }
 
-    if (cutendname != nullptr)
+    if (cutendname)
     {
         int layindex = find_layer_index_by_name(cutendname);
         if (layindex >= 0)
