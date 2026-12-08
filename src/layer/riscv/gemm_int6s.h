@@ -317,11 +317,21 @@ static void dequantize_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT_t
             const int max_kk0 = std::min(k_end - k0, block_size - (k0 - k_block));
             const float* descales = scales + (size_t)g * 2;
 
-            for (int kk = 0; kk < max_kk0; kk++)
+            const unsigned char* p = pB + (size_t)(k0 / 2) * 3;
+            int kk = 0;
+            for (; kk + 1 < max_kk0; kk += 2)
             {
-                const int index = k0 + kk;
-                const unsigned char* p = pB + (size_t)(index / 2) * 3;
-                const int v = index % 2 ? (p[1] >> 4) | (p[2] << 4) : p[0] | (p[1] << 8);
+                const uint32_t v = unpack_int6x4(p);
+                pp[0] = (signed char)v * descales[0];
+                pp[1] = (signed char)(v >> 8) * descales[1];
+                pp[2] = (signed char)(v >> 16) * descales[0];
+                pp[3] = (signed char)(v >> 24) * descales[1];
+                p += 3;
+                pp += 4;
+            }
+            if (kk < max_kk0)
+            {
+                const int v = p[0] | (p[1] << 8);
                 pp[0] = (((v & 63) ^ 32) - 32) * descales[0];
                 pp[1] = ((((v >> 6) & 63) ^ 32) - 32) * descales[1];
                 pp += 2;

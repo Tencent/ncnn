@@ -1696,12 +1696,14 @@ int Gemm_vulkan::create_pipeline_weight_quantized(const Option& opt)
         if ((size_t)weight_int8_rotation * sizeof(float) > vkdev->info.max_shared_memory_size())
             return -100;
 
-        std::vector<vk_specialization_type> rotate_specializations(2);
-        rotate_specializations[0].i = weight_int8_rotation;
-        rotate_specializations[1].i = transA;
-
         pipeline_gemm_convrot_rotate = new Pipeline(vkdev);
         pipeline_gemm_convrot_rotate->set_local_size_xyz(64, 1, 1);
+
+        std::vector<vk_specialization_type> rotate_specializations(3);
+        rotate_specializations[0].i = weight_int8_rotation;
+        rotate_specializations[1].i = transA;
+        rotate_specializations[2].i = pipeline_gemm_convrot_rotate->local_size_x();
+
         return pipeline_gemm_convrot_rotate->create(LayerShaderType::gemm_convrot_rotate, opt_wq, rotate_specializations);
     }
 

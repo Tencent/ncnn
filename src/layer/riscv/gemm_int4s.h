@@ -283,6 +283,9 @@ static void dequantize_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT_t
     {
         const unsigned char* pB = B.row<const unsigned char>(j + jj);
         const float* scales = B_scales.row(j + jj);
+#if __riscv_vector
+        const size_t vl8 = __riscv_vsetvl_e8m1(8);
+#endif
 
         for (int g = g0; g < g_end; g++)
         {
@@ -291,12 +294,31 @@ static void dequantize_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT_t
             const int max_kk0 = std::min(k_end - k0, block_size - (k0 - k_block));
             const float descale = scales[g];
 
-            for (int kk = 0; kk < max_kk0; kk++)
+            const unsigned char* p = pB + k0 / 2;
+            int kk = 0;
+#if __riscv_vector
+            for (; kk + 15 < max_kk0; kk += 16)
             {
-                const int index = k0 + kk;
-                const int v = (pB[index / 2] >> (index % 2 * 4)) & 15;
-                *pp++ = ((v ^ 8) - 8) * descale;
+                const vint8m1_t _v = __riscv_vle8_v_i8m1((const signed char*)p, vl8);
+                const vint8m1_t _lo = __riscv_vsra_vx_i8m1(__riscv_vsll_vx_i8m1(_v, 4, vl8), 4, vl8);
+                const vint8m1_t _hi = __riscv_vsra_vx_i8m1(_v, 4, vl8);
+                const vfloat32m4_t _f0 = __riscv_vfmul_vf_f32m4(int8_to_float32(_lo, vl8), descale, vl8);
+                const vfloat32m4_t _f1 = __riscv_vfmul_vf_f32m4(int8_to_float32(_hi, vl8), descale, vl8);
+                __riscv_vsse32_v_f32m4(pp, 2 * sizeof(float), _f0, vl8);
+                __riscv_vsse32_v_f32m4(pp + 1, 2 * sizeof(float), _f1, vl8);
+                p += 8;
+                pp += 16;
             }
+#endif // __riscv_vector
+            for (; kk + 1 < max_kk0; kk += 2)
+            {
+                const int v = *p++;
+                pp[0] = (((v & 15) ^ 8) - 8) * descale;
+                pp[1] = (((v >> 4) ^ 8) - 8) * descale;
+                pp += 2;
+            }
+            if (kk < max_kk0)
+                *pp++ = (((*p & 15) ^ 8) - 8) * descale;
         }
     }
 }
