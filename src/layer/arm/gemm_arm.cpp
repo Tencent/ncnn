@@ -7782,7 +7782,7 @@ int Gemm_arm::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector<M
     const int outh = output_transpose ? N : M;
     int out_elempack = 1;
 #if __ARM_NEON
-    if (opt.use_packing_layout && quantize_term != 902)
+    if (opt.use_packing_layout && support_packing)
     {
         out_elempack = outh % 4 == 0 ? 4 : 1;
         if (output_elemtype == 2 && use_fp16_pack8)

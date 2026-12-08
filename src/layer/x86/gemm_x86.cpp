@@ -6348,7 +6348,7 @@ int Gemm_x86::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector<M
     const int outh = output_transpose ? N : M;
     int out_elempack = 1;
 #if __SSE2__
-    if (quantize_term != 902 && opt.use_packing_layout)
+    if (opt.use_packing_layout && support_packing)
     {
 #if __AVX512F__
         out_elempack = outh % 16 == 0 ? 16 : outh % 8 == 0 ? 8 : outh % 4 == 0 ? 4 : 1;
