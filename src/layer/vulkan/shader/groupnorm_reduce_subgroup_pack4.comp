@@ -51,55 +51,59 @@ void main()
     const int first_pack = first_channel / 4;
     const int packed_channels = (last_channel + 3) / 4 - first_pack;
     const int total = p.size * packed_channels;
-    const bool aligned = p.channels_per_group % 4 == 0;
     const float norm_size = float(p.size * p.channels_per_group);
     const float center = vec4(buffer_ld4(bottom_top_blob_data, first_pack * p.cstep))[first_channel % 4];
 
+    // Partition short spatial axes across channels. The inner loop then walks
+    // each channel linearly without division, modulus, or a per-element lane mask.
+    const int spatial_shift = min(findMSB(p.size - 1) + 1, findMSB(local_size_x));
+    const int spatial_lanes = 1 << spatial_shift;
+    const int spatial_lane = tid & (spatial_lanes - 1);
+    const int channel_lane = tid >> spatial_shift;
+    const int channel_step = local_size_x >> spatial_shift;
+
     precise vec4 sum = vec4(0.f);
     precise vec4 correction = vec4(0.f);
-    for (int t = tid; t < total; t += local_size_x)
+    for (int channel_pack = first_pack + channel_lane; channel_pack < first_pack + packed_channels; channel_pack += channel_step)
     {
-        const int channel_pack = first_pack + t / p.size;
-        const int index = channel_pack * p.cstep + t % p.size;
-        vec4 v = vec4(buffer_ld4(bottom_top_blob_data, index)) - center;
-        if (!aligned)
+        const int offset = channel_pack * p.cstep;
+        const ivec4 channels = ivec4(channel_pack * 4) + ivec4(0, 1, 2, 3);
+        const bvec4 inside = mix(bvec4(false), lessThan(channels, ivec4(last_channel)), greaterThanEqual(channels, ivec4(first_channel)));
+        for (int x = spatial_lane; x < p.size; x += spatial_lanes)
         {
-            const ivec4 channels = ivec4(channel_pack * 4) + ivec4(0, 1, 2, 3);
-            const bvec4 inside = mix(bvec4(false), lessThan(channels, ivec4(last_channel)), greaterThanEqual(channels, ivec4(first_channel)));
+            vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + x)) - center;
             v = mix(vec4(0.f), v, inside);
+            precise vec4 y = v - correction;
+            precise vec4 next = sum + y;
+            correction = (next - sum) - y;
+            sum = next;
         }
-        precise vec4 y = v - correction;
-        precise vec4 next = sum + y;
-        correction = (next - sum) - y;
-        sum = next;
     }
     const float mean = workgroup_sum(dot(sum, vec4(1.f)), 0) / norm_size;
 
     precise vec4 sqsum = vec4(0.f);
     correction = vec4(0.f);
     const bool compensate_variance = total > local_size_x * 64;
-    for (int t = tid; t < total; t += local_size_x)
+    for (int channel_pack = first_pack + channel_lane; channel_pack < first_pack + packed_channels; channel_pack += channel_step)
     {
-        const int channel_pack = first_pack + t / p.size;
-        const int index = channel_pack * p.cstep + t % p.size;
-        vec4 v = vec4(buffer_ld4(bottom_top_blob_data, index)) - center;
-        precise vec4 delta = v - mean;
-        if (!aligned)
+        const int offset = channel_pack * p.cstep;
+        const ivec4 channels = ivec4(channel_pack * 4) + ivec4(0, 1, 2, 3);
+        const bvec4 inside = mix(bvec4(false), lessThan(channels, ivec4(last_channel)), greaterThanEqual(channels, ivec4(first_channel)));
+        for (int x = spatial_lane; x < p.size; x += spatial_lanes)
         {
-            const ivec4 channels = ivec4(channel_pack * 4) + ivec4(0, 1, 2, 3);
-            const bvec4 inside = mix(bvec4(false), lessThan(channels, ivec4(last_channel)), greaterThanEqual(channels, ivec4(first_channel)));
+            precise vec4 delta = (vec4(buffer_ld4(bottom_top_blob_data, offset + x)) - center) - mean;
             delta = mix(vec4(0.f), delta, inside);
-        }
-        if (compensate_variance)
-        {
-            precise vec4 y = delta * delta - correction;
-            precise vec4 next = sqsum + y;
-            correction = (next - sqsum) - y;
-            sqsum = next;
-        }
-        else
-        {
-            sqsum += delta * delta;
+            if (compensate_variance)
+            {
+                precise vec4 y = delta * delta - correction;
+                precise vec4 next = sqsum + y;
+                correction = (next - sqsum) - y;
+                sqsum = next;
+            }
+            else
+            {
+                sqsum += delta * delta;
+            }
         }
     }
     const float inv_stddev = inversesqrt(workgroup_sum(dot(sqsum, vec4(1.f)), 1) / norm_size + eps);
@@ -119,11 +123,10 @@ void main()
     memoryBarrierBuffer();
     barrier();
 
-    for (int t = tid; t < total; t += local_size_x)
+    for (int channel_pack = first_pack + channel_lane; channel_pack < first_pack + packed_channels; channel_pack += channel_step)
     {
-        const int channel_pack = first_pack + t / p.size;
-        const int index = channel_pack * p.cstep + t % p.size;
         const int channel = channel_pack * 4;
+        const int offset = channel_pack * p.cstep;
         vec4 gamma = vec4(1.f);
         vec4 beta = vec4(0.f);
         if (affine != 0)
@@ -133,7 +136,11 @@ void main()
             beta = vec4(buffer_ld1(beta_data, channel), buffer_ld1(beta_data, channel + 1),
                         buffer_ld1(beta_data, channel + 2), buffer_ld1(beta_data, channel + 3));
         }
-        precise vec4 delta = (vec4(buffer_ld4(bottom_top_blob_data, index)) - center) - mean;
-        buffer_st4(bottom_top_blob_data, index, afpvec4(delta * inv_stddev * gamma + beta));
+        for (int x = spatial_lane; x < p.size; x += spatial_lanes)
+        {
+            const int index = offset + x;
+            precise vec4 delta = (vec4(buffer_ld4(bottom_top_blob_data, index)) - center) - mean;
+            buffer_st4(bottom_top_blob_data, index, afpvec4(delta * inv_stddev * gamma + beta));
+        }
     }
 }
