@@ -78,8 +78,8 @@ static int test_celu_bf16()
     std::vector<ncnn::Mat> weights(0);
 
     return 0
-           || test_layer_opt("CELU", pd, weights, opt, RandomMat(7, 6, 18), 1, 0.01f)
-           || test_layer_opt("CELU", pd, weights, opt, RandomMat(127), 1, 0.01f);
+           || test_layer_opt("CELU", pd, weights, opt, RandomMat(7, 6, 18), 0.01f)
+           || test_layer_opt("CELU", pd, weights, opt, RandomMat(127), 0.01f);
 }
 
 int main()
