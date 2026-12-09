@@ -24,7 +24,11 @@ int LayerNorm_vulkan::create_pipeline(const Option& opt)
     const bool use_subgroup_ops = opt.use_subgroup_ops && subgroup_size >= 4 && subgroup_size <= 128
                                   && (support_subgroup_ops & required_subgroup_ops) == required_subgroup_ops;
 
-    const int local_size_x = std::min(128u, vkdev->info.max_workgroup_size_x());
+    // The affine extent belongs to the model. Choose enough lanes for its
+    // weights, then let each invocation traverse the runtime extent.
+    int local_size_x = std::min(std::max(subgroup_size, 8), 128);
+    while (local_size_x < affine_size && local_size_x < 128)
+        local_size_x = std::min(local_size_x * 2, 128);
 
     std::vector<vk_specialization_type> specializations(3);
     specializations[0].i = affine;
