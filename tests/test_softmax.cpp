@@ -223,6 +223,36 @@ static int test_softmax_gpu_packed_rows()
     return 0;
 }
 
+static int test_softmax_gpu_dynamic_shape()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    // Axis 1 is innermost for the hinted matrix and strided for the runtime tensor.
+    const ncnn::Mat hint(129, 5);
+    const ncnn::Mat a = RandomMat(37, 7, 3);
+    ncnn::ParamDict pd;
+    pd.set(0, 1);
+    pd.set(1, 1); // fixbug0
+    const std::vector<ncnn::Mat> weights;
+
+    ncnn::Mat expected;
+    const int reference_ret = test_layer_naive(ncnn::LayerType::Softmax, pd, weights, a, expected, 0);
+    if (reference_ret != 0)
+        return reference_ret;
+
+    ncnn::Option opt;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+
+    ncnn::Mat actual;
+    const int ret = test_layer_gpu(ncnn::LayerType::Softmax, pd, weights, opt, a, actual, hint.shape(), 0);
+    return ret != 0 || CompareMat(expected, actual, 0.001f) != 0;
+}
+
 static int test_softmax_gpu_fp16a(const ncnn::Mat& a, int axis)
 {
     ncnn::ParamDict pd;
@@ -375,6 +405,7 @@ int main()
            || test_softmax_large()
 #if NCNN_VULKAN
            || test_softmax_gpu_packed_rows()
+           || test_softmax_gpu_dynamic_shape()
            || test_softmax_gpu_fp16a()
 #endif
            // pack8 rows include a full avx512 block, an eight-element tail and a scalar tail

@@ -28,184 +28,46 @@ Softmax_vulkan::Softmax_vulkan()
 
 int Softmax_vulkan::create_pipeline(const Option& opt)
 {
-    const Mat& shape = top_shapes.empty() ? Mat() : top_shapes[0];
-    int positive_axis = axis < 0 ? shape.dims + axis : axis;
-
-    const int local_size_x = std::max(64u, vkdev->info.subgroup_size());
-    if (shape.dims == 0 || (positive_axis == shape.dims - 1 && shape.w >= local_size_x))
+    // A positive axis can be innermost for one rank and strided for another.
+    if (axis >= -1)
     {
+        const int local_size_x = std::max(64u, vkdev->info.subgroup_size());
         pipeline_softmax = new Pipeline(vkdev);
         pipeline_softmax_pack4 = new Pipeline(vkdev);
 
-        pipeline_softmax->set_local_size_xyz(local_size_x, 1, 1);
-        pipeline_softmax_pack4->set_local_size_xyz(local_size_x, 1, 1);
-
         std::vector<vk_specialization_type> specializations(1);
+        pipeline_softmax->set_local_size_xyz(local_size_x, 1, 1);
         specializations[0].i = pipeline_softmax->local_size_x();
+        int ret = pipeline_softmax->create(LayerShaderType::softmax, opt, specializations);
+        if (ret != 0)
+            return ret;
 
-        pipeline_softmax->create(LayerShaderType::softmax, opt, specializations);
-        pipeline_softmax_pack4->create(LayerShaderType::softmax_pack4, opt, specializations);
-
-        if (shape.dims != 0)
-            return 0;
-    }
-
-    int elempack = shape.elempack;
-    size_t elemsize = shape.elemsize;
-
-    Mat workspace_shape;
-    if (shape.dims == 1) // positive_axis == 0
-    {
-        workspace_shape = Mat(1, (void*)0, elemsize, elempack);
-    }
-    else if (shape.dims == 2 && positive_axis == 0)
-    {
-        workspace_shape = Mat(shape.w, (void*)0, elemsize, elempack);
-    }
-    else if (shape.dims == 2 && positive_axis == 1)
-    {
-        workspace_shape = Mat(shape.h, (void*)0, elemsize, elempack);
-    }
-    else if (shape.dims == 3 && positive_axis == 0)
-    {
-        workspace_shape = Mat(shape.w, shape.h, (void*)0, elemsize, elempack);
-    }
-    else if (shape.dims == 3 && positive_axis == 1)
-    {
-        workspace_shape = Mat(shape.w, shape.c, (void*)0, elemsize, elempack);
-    }
-    else if (shape.dims == 3 && positive_axis == 2)
-    {
-        workspace_shape = Mat(shape.h, shape.c, (void*)0, elemsize, elempack);
-    }
-    else if (shape.dims == 4 && positive_axis == 0)
-    {
-        workspace_shape = Mat(shape.w, shape.h, shape.d, (void*)0, elemsize, elempack);
-    }
-    else if (shape.dims == 4 && positive_axis == 1)
-    {
-        workspace_shape = Mat(shape.w, shape.h, shape.c, (void*)0, elemsize, elempack);
-    }
-    else if (shape.dims == 4 && positive_axis == 2)
-    {
-        workspace_shape = Mat(shape.w, shape.d, shape.c, (void*)0, elemsize, elempack);
-    }
-    else if (shape.dims == 4 && positive_axis == 3)
-    {
-        workspace_shape = Mat(shape.h, shape.d, shape.c, (void*)0, elemsize, elempack);
+        pipeline_softmax_pack4->set_local_size_xyz(local_size_x, 1, 1);
+        specializations[0].i = pipeline_softmax_pack4->local_size_x();
+        ret = pipeline_softmax_pack4->create(LayerShaderType::softmax_pack4, opt, specializations);
+        if (ret != 0 || axis == -1)
+            return ret;
     }
 
-    std::vector<vk_specialization_type> specializations(1 + 12);
+    // The generic shaders take the extents and strides from each dispatch.
+    std::vector<vk_specialization_type> specializations(13);
     specializations[0].i = axis;
-    specializations[1 + 0].i = shape.dims;
-    specializations[1 + 1].i = shape.w;
-    specializations[1 + 2].i = shape.h;
-    specializations[1 + 3].i = shape.d;
-    specializations[1 + 4].i = shape.c;
-    specializations[1 + 5].i = shape.cstep;
-    specializations[1 + 6].i = workspace_shape.dims;
-    specializations[1 + 7].i = workspace_shape.w;
-    specializations[1 + 8].i = workspace_shape.h;
-    specializations[1 + 9].i = workspace_shape.d;
-    specializations[1 + 10].i = workspace_shape.c;
-    specializations[1 + 11].i = workspace_shape.cstep;
-
+    Pipeline** pipelines[] = {&pipeline_softmax_reduce_max, &pipeline_softmax_reduce_sum,
+                              &pipeline_softmax_exp_sub_max, &pipeline_softmax_div_sum,
+                              &pipeline_softmax_reduce_max_pack4, &pipeline_softmax_reduce_sum_pack4,
+                              &pipeline_softmax_exp_sub_max_pack4, &pipeline_softmax_div_sum_pack4};
+    const int shader_types[] = {LayerShaderType::softmax_reduce_max, LayerShaderType::softmax_reduce_sum,
+                                LayerShaderType::softmax_exp_sub_max, LayerShaderType::softmax_div_sum,
+                                LayerShaderType::softmax_reduce_max_pack4, LayerShaderType::softmax_reduce_sum_pack4,
+                                LayerShaderType::softmax_exp_sub_max_pack4, LayerShaderType::softmax_div_sum_pack4};
+    for (size_t i = 0; i < sizeof(pipelines) / sizeof(pipelines[0]); i++)
     {
-        Mat local_size_xyz;
-        if (workspace_shape.dims == 1)
-        {
-            local_size_xyz.w = std::min(64, workspace_shape.w);
-            local_size_xyz.h = 1;
-            local_size_xyz.c = 1;
-        }
-        if (workspace_shape.dims == 2)
-        {
-            local_size_xyz.w = std::min(8, workspace_shape.w);
-            local_size_xyz.h = std::min(8, workspace_shape.h);
-            local_size_xyz.c = 1;
-        }
-        if (workspace_shape.dims != 0)
-        {
-            local_size_xyz.w = std::min(4, workspace_shape.w);
-            local_size_xyz.h = std::min(4, workspace_shape.h * workspace_shape.d);
-            local_size_xyz.c = std::min(4, workspace_shape.c);
-        }
-
-        // pack1
-        {
-            pipeline_softmax_reduce_max = new Pipeline(vkdev);
-            pipeline_softmax_reduce_sum = new Pipeline(vkdev);
-
-            pipeline_softmax_reduce_max->set_optimal_local_size_xyz(local_size_xyz);
-            pipeline_softmax_reduce_sum->set_optimal_local_size_xyz(local_size_xyz);
-
-            pipeline_softmax_reduce_max->create(LayerShaderType::softmax_reduce_max, opt, specializations);
-            pipeline_softmax_reduce_sum->create(LayerShaderType::softmax_reduce_sum, opt, specializations);
-        }
-
-        // pack4
-        {
-            pipeline_softmax_reduce_max_pack4 = new Pipeline(vkdev);
-            pipeline_softmax_reduce_sum_pack4 = new Pipeline(vkdev);
-
-            pipeline_softmax_reduce_max_pack4->set_optimal_local_size_xyz(local_size_xyz);
-            pipeline_softmax_reduce_sum_pack4->set_optimal_local_size_xyz(local_size_xyz);
-
-            pipeline_softmax_reduce_max_pack4->create(LayerShaderType::softmax_reduce_max_pack4, opt, specializations);
-            pipeline_softmax_reduce_sum_pack4->create(LayerShaderType::softmax_reduce_sum_pack4, opt, specializations);
-        }
-    }
-
-    {
-        Mat local_size_xyz;
-        if (shape.dims == 1)
-        {
-            local_size_xyz.w = std::min(64, shape.w);
-            local_size_xyz.h = 1;
-            local_size_xyz.c = 1;
-        }
-        if (shape.dims == 2)
-        {
-            local_size_xyz.w = std::min(8, shape.w);
-            local_size_xyz.h = std::min(8, shape.h);
-            local_size_xyz.c = 1;
-        }
-        if (shape.dims == 3)
-        {
-            local_size_xyz.w = std::min(4, shape.w);
-            local_size_xyz.h = std::min(4, shape.h);
-            local_size_xyz.c = std::min(4, shape.c);
-        }
-        if (shape.dims == 4)
-        {
-            local_size_xyz.w = std::min(4, shape.w);
-            local_size_xyz.h = std::min(4, shape.h * shape.d);
-            local_size_xyz.c = std::min(4, shape.c);
-        }
-
-        // pack1
-        {
-            pipeline_softmax_exp_sub_max = new Pipeline(vkdev);
-            pipeline_softmax_div_sum = new Pipeline(vkdev);
-
-            pipeline_softmax_exp_sub_max->set_optimal_local_size_xyz(local_size_xyz);
-            pipeline_softmax_div_sum->set_optimal_local_size_xyz(local_size_xyz);
-
-            pipeline_softmax_exp_sub_max->create(LayerShaderType::softmax_exp_sub_max, opt, specializations);
-            pipeline_softmax_div_sum->create(LayerShaderType::softmax_div_sum, opt, specializations);
-        }
-
-        // pack4
-        {
-            pipeline_softmax_exp_sub_max_pack4 = new Pipeline(vkdev);
-            pipeline_softmax_div_sum_pack4 = new Pipeline(vkdev);
-
-            pipeline_softmax_exp_sub_max_pack4->set_optimal_local_size_xyz(local_size_xyz);
-            pipeline_softmax_div_sum_pack4->set_optimal_local_size_xyz(local_size_xyz);
-
-            pipeline_softmax_exp_sub_max_pack4->create(LayerShaderType::softmax_exp_sub_max_pack4, opt, specializations);
-            pipeline_softmax_div_sum_pack4->create(LayerShaderType::softmax_div_sum_pack4, opt, specializations);
-        }
+        Pipeline* pipeline = new Pipeline(vkdev);
+        *pipelines[i] = pipeline;
+        pipeline->set_optimal_local_size_xyz(Mat());
+        const int ret = pipeline->create(shader_types[i], opt, specializations);
+        if (ret != 0)
+            return ret;
     }
 
     return 0;
@@ -257,10 +119,8 @@ int Softmax_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
     int elempack = bottom_top_blob.elempack;
     int positive_axis = axis < 0 ? dims + axis : axis;
 
-    // keep the existing path for short rows when both paths are available
     const Pipeline* pipeline_softmax_fused = elempack == 4 ? pipeline_softmax_pack4 : pipeline_softmax;
-    if (pipeline_softmax_fused && positive_axis == dims - 1
-            && (!pipeline_softmax_reduce_max || w >= (int)pipeline_softmax_fused->local_size_x()))
+    if (pipeline_softmax_fused && positive_axis == dims - 1)
     {
         std::vector<VkMat> bindings(1);
         bindings[0] = bottom_top_blob;
