@@ -95,36 +95,40 @@ int GroupNorm_vulkan::create_pipeline(const Option& opt)
     coeffs[3].i = channels / group;
 
     Pipeline** pipelines[2][7] = {
-        {&pipeline_groupnorm_reduce_sum4_fp16_to_fp32,
-         &pipeline_groupnorm_reduce_sum4_fp32[0],
-         &pipeline_groupnorm_reduce_sum4_fp32[1],
-         &pipeline_groupnorm_reduce_mean,
-         &pipeline_groupnorm_sub_mean_square,
-         &pipeline_groupnorm_coeffs,
-         &pipeline_groupnorm_norm},
-        {&pipeline_groupnorm_reduce_sum4_fp16_to_fp32_pack4,
-         &pipeline_groupnorm_reduce_sum4_fp32_pack4[0],
-         &pipeline_groupnorm_reduce_sum4_fp32_pack4[1],
-         &pipeline_groupnorm_reduce_mean_pack4,
-         &pipeline_groupnorm_sub_mean_square_pack4,
-         &pipeline_groupnorm_coeffs_pack4,
-         &pipeline_groupnorm_norm_pack4},
+        {   &pipeline_groupnorm_reduce_sum4_fp16_to_fp32,
+            &pipeline_groupnorm_reduce_sum4_fp32[0],
+            &pipeline_groupnorm_reduce_sum4_fp32[1],
+            &pipeline_groupnorm_reduce_mean,
+            &pipeline_groupnorm_sub_mean_square,
+            &pipeline_groupnorm_coeffs,
+            &pipeline_groupnorm_norm
+        },
+        {   &pipeline_groupnorm_reduce_sum4_fp16_to_fp32_pack4,
+            &pipeline_groupnorm_reduce_sum4_fp32_pack4[0],
+            &pipeline_groupnorm_reduce_sum4_fp32_pack4[1],
+            &pipeline_groupnorm_reduce_mean_pack4,
+            &pipeline_groupnorm_sub_mean_square_pack4,
+            &pipeline_groupnorm_coeffs_pack4,
+            &pipeline_groupnorm_norm_pack4
+        },
     };
     const int shader_types[2][7] = {
-        {LayerShaderType::groupnorm_reduce_sum4_fp16_to_fp32,
-         LayerShaderType::groupnorm_reduce_sum4_fp32,
-         LayerShaderType::groupnorm_reduce_sum4_fp32,
-         LayerShaderType::groupnorm_reduce_mean,
-         LayerShaderType::groupnorm_sub_mean_square,
-         LayerShaderType::groupnorm_coeffs,
-         LayerShaderType::groupnorm_norm},
-        {LayerShaderType::groupnorm_reduce_sum4_fp16_to_fp32_pack4,
-         LayerShaderType::groupnorm_reduce_sum4_fp32_pack4,
-         LayerShaderType::groupnorm_reduce_sum4_fp32_pack4,
-         LayerShaderType::groupnorm_reduce_mean_pack4,
-         LayerShaderType::groupnorm_sub_mean_square_pack4,
-         LayerShaderType::groupnorm_coeffs_pack4,
-         LayerShaderType::groupnorm_norm_pack4},
+        {   LayerShaderType::groupnorm_reduce_sum4_fp16_to_fp32,
+            LayerShaderType::groupnorm_reduce_sum4_fp32,
+            LayerShaderType::groupnorm_reduce_sum4_fp32,
+            LayerShaderType::groupnorm_reduce_mean,
+            LayerShaderType::groupnorm_sub_mean_square,
+            LayerShaderType::groupnorm_coeffs,
+            LayerShaderType::groupnorm_norm
+        },
+        {   LayerShaderType::groupnorm_reduce_sum4_fp16_to_fp32_pack4,
+            LayerShaderType::groupnorm_reduce_sum4_fp32_pack4,
+            LayerShaderType::groupnorm_reduce_sum4_fp32_pack4,
+            LayerShaderType::groupnorm_reduce_mean_pack4,
+            LayerShaderType::groupnorm_sub_mean_square_pack4,
+            LayerShaderType::groupnorm_coeffs_pack4,
+            LayerShaderType::groupnorm_norm_pack4
+        },
     };
     const std::vector<vk_specialization_type>* specializations[7] = {&empty, &empty, &empty, &mean, &variance, &coeffs, &norm};
     const int local_sizes[7][3] = {{16, 1, 4}, {16, 1, 4}, {16, 1, 4}, {64, 1, 1}, {4, 4, 4}, {64, 1, 1}, {4, 4, 4}};
