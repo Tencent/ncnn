@@ -348,12 +348,12 @@ static int test_reduction_depth_padding_boundaries()
 }
 
 #if NCNN_VULKAN
-static int test_reduction_gpu_dispatch(const ncnn::Mat& a, int keepdims)
+static int test_reduction_gpu_dispatch(const ncnn::Mat& a, int keepdims, int axis = 0)
 {
     ncnn::ParamDict pd;
     pd.set(0, op_type);
     pd.set(1, 0); // reduce_all
-    pd.set(3, param_int_array(1, 0));
+    pd.set(3, param_int_array(1, axis));
     pd.set(4, keepdims);
     pd.set(5, 1); // fixbug0
 
@@ -417,6 +417,31 @@ static int test_reduction_gpu_dispatch()
                     || test_reduction_gpu_dispatch(a, 1))
                 return -1;
         }
+    }
+
+    return 0;
+}
+
+static int test_reduction_gpu_split()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    // Three outputs exercise separate tile rows, with one element in the final tile.
+    ncnn::Mat a(32769, 1, 3);
+    for (int q = 0; q < a.c; q++)
+    {
+        float* ptr = a.channel(q);
+        for (int i = 0; i < a.w; i++)
+            ptr[i] = 1.f + (i % 7 - 3) * 0.125f + q * 0.25f;
+    }
+
+    const int operations[] = {0, 3, 8, 9, 10};
+    for (size_t i = 0; i < sizeof(operations) / sizeof(operations[0]); i++)
+    {
+        op_type = operations[i];
+        if (test_reduction_gpu_dispatch(a, 1, -1) != 0)
+            return -1;
     }
 
     return 0;
@@ -594,6 +619,7 @@ int main()
 #endif // NCNN_VALIDATION
 #if NCNN_VULKAN
            || test_reduction_gpu_dispatch()
+           || test_reduction_gpu_split()
            || test_reduction_gpu_fp16a()
 #endif // NCNN_VULKAN
            || test_reduction_depth_padding_boundaries();

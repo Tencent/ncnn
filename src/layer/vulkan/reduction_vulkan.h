@@ -21,6 +21,10 @@ public:
 
 public:
     Pipeline* pipeline_reduction;
+    Pipeline* pipeline_reduction_small;
+    Pipeline* pipeline_reduction_partial;
+    Pipeline* pipeline_reduction_finish;
+    Pipeline* pipeline_reduction_contiguous;
 };
 
 } // namespace ncnn

@@ -1,0 +1,210 @@
+// Copyright 2026 Futz12 <pchar.cn>
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
+
+layout(constant_id = 0) const int op = 0;
+layout(constant_id = 1) const int local_size_x = 256;
+layout(constant_id = 2) const int stage = 0;
+
+const int STAGE_PARTIAL = 1;
+const int STAGE_FINAL = 2;
+const int tile_size = 4096;
+
+layout(binding = 0) writeonly buffer top_blob { sfp top_blob_data[]; };
+layout(binding = 1) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
+layout(binding = 2) buffer partials_blob { float partials_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int reduce_size;
+    int input_plane;
+    int input_cstep;
+    int output_plane;
+    int output_cstep;
+    int tiles;
+    float coeff;
+} p;
+
+shared float partials[2][local_size_x];
+
+const float FLT_MAX_VALUE = 3.402823466e+38;
+const float FLT_MIN_VALUE = 1.175494351e-38;
+
+float init_acc()
+{
+    if (op == 6) return 1.f;
+    if (op == 4) return -FLT_MAX_VALUE;
+    if (op == 5) return FLT_MAX_VALUE;
+    return 0.f;
+}
+
+float element_accum(float acc, float v)
+{
+    if (op == 0 || op == 3 || op == 9) return acc + v;
+    if (op == 1 || op == 7) return acc + abs(v);
+    if (op == 2 || op == 8) return acc + v * v;
+    if (op == 4) return max(acc, v);
+    if (op == 5) return min(acc, v);
+    if (op == 6) return acc * v;
+    return acc + v;
+}
+
+float combine_accum(float a, float b)
+{
+    if (op == 4) return max(a, b);
+    if (op == 5) return min(a, b);
+    if (op == 6) return a * b;
+    return a + b;
+}
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+float subgroup_reduce_acc(float v)
+{
+    if (op == 4) return subgroupMax(v);
+    if (op == 5) return subgroupMin(v);
+    if (op == 6) return subgroupMul(v);
+    return subgroupAdd(v);
+}
+#endif
+
+float finalize_out(float outv)
+{
+    if (op == 9) outv = log(outv);
+    if (op == 8) outv = sqrt(outv < FLT_MIN_VALUE ? 0.f : outv);
+    if (p.coeff != 1.f) outv = outv * p.coeff;
+    return outv;
+}
+
+float load_value(int t, int base, int partial_base)
+{
+    if (stage == STAGE_FINAL)
+        return partials_data[partial_base + t];
+
+    if (p.input_plane != 0 && p.reduce_size > p.input_plane && p.input_cstep != p.input_plane)
+        return float(buffer_ld1(bottom_blob_data, t / p.input_plane * p.input_cstep + t % p.input_plane));
+
+    return float(buffer_ld1(bottom_blob_data, base + t));
+}
+
+float workgroup_reduce(float v, int tid, int pass, bool maximum, bool broadcast, out bool writer)
+{
+    writer = tid == 0;
+    int count = local_size_x;
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    v = maximum ? subgroupMax(v) : subgroup_reduce_acc(v);
+    if (gl_NumSubgroups == 1)
+    {
+        writer = subgroupElect();
+        return v;
+    }
+
+    count = int(gl_NumSubgroups);
+    if (subgroupElect())
+        partials[pass][gl_SubgroupID] = v;
+#else
+    partials[pass][tid] = v;
+#endif
+    barrier();
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    if (int(gl_SubgroupSize) >= count)
+    {
+        writer = false;
+        if (gl_SubgroupID == 0)
+        {
+            const int lane = int(gl_SubgroupInvocationID);
+            const float identity = maximum ? uintBitsToFloat(0xff800000u) : init_acc();
+            v = lane < count ? partials[pass][lane] : identity;
+            v = maximum ? subgroupMax(v) : subgroup_reduce_acc(v);
+            writer = subgroupElect();
+            if (broadcast && writer)
+                partials[pass][local_size_x - 1] = v;
+        }
+        if (!broadcast)
+            return v;
+
+        barrier();
+        return partials[pass][local_size_x - 1];
+    }
+#endif
+
+    for (int n = count; n > 1; n = (n + 1) / 2)
+    {
+        const int half_count = (n + 1) / 2;
+        if (tid < n / 2)
+        {
+            const float a = partials[pass][tid];
+            const float b = partials[pass][tid + half_count];
+            partials[pass][tid] = maximum ? max(a, b) : combine_accum(a, b);
+        }
+        barrier();
+    }
+
+    return partials[pass][0];
+}
+
+void main()
+{
+    const int out_index = int(gl_WorkGroupID.y);
+    const int tid = int(gl_LocalInvocationID.x);
+    const int tile = int(gl_WorkGroupID.x);
+    const int rows_per_channel = p.input_plane / p.reduce_size;
+    int base = 0;
+    if (stage != STAGE_FINAL && rows_per_channel > 0)
+        base = out_index / rows_per_channel * p.input_cstep + out_index % rows_per_channel * p.reduce_size;
+
+    const int partial_base = out_index * p.tiles;
+    const int start = stage == STAGE_PARTIAL ? tile * tile_size : 0;
+    const int end = stage == STAGE_PARTIAL ? start + min(tile_size, p.reduce_size - start)
+                    : stage == STAGE_FINAL ? p.tiles : p.reduce_size;
+
+    float outv;
+    bool writer;
+    if (op == 10)
+    {
+        float vmax = uintBitsToFloat(0xff800000u);
+        for (int t = start + tid; t < end; t += local_size_x)
+            vmax = max(vmax, load_value(t, base, partial_base));
+
+        const float shift = workgroup_reduce(vmax, tid, 0, true, true, writer);
+        if (isinf(shift))
+        {
+            outv = shift;
+        }
+        else
+        {
+            float sum = 0.f;
+            for (int t = start + tid; t < end; t += local_size_x)
+                sum += exp(load_value(t, base, partial_base) - shift);
+
+            outv = shift + log(workgroup_reduce(sum, tid, 1, false, false, writer));
+        }
+    }
+    else
+    {
+        float acc = init_acc();
+        for (int t = start + tid; t < end; t += local_size_x)
+        {
+            const float v = load_value(t, base, partial_base);
+            acc = stage == STAGE_FINAL ? combine_accum(acc, v) : element_accum(acc, v);
+        }
+        outv = workgroup_reduce(acc, tid, 0, false, false, writer);
+    }
+
+    if (writer)
+    {
+        if (stage == STAGE_PARTIAL)
+            partials_data[partial_base + tile] = outv;
+        else
+        {
+            const int index = out_index / p.output_plane * p.output_cstep + out_index % p.output_plane;
+            buffer_st1(top_blob_data, index, afp(finalize_out(outv)));
+        }
+    }
+}
