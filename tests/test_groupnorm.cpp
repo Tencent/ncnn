@@ -290,7 +290,7 @@ static int test_groupnorm_gpu_numerics()
             ptr[i] = 65536.f + ((i + q) % 3) * 0.0078125f;
     }
     if (test_groupnorm_gpu_reference(shifted, 4, 1, 0.0001f, true)
-        || test_groupnorm_gpu_reference(shifted, 8, 1, 0.0001f, true))
+            || test_groupnorm_gpu_reference(shifted, 8, 1, 0.0001f, true))
         return -1;
 
     const int channels[] = {1, 4};

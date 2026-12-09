@@ -435,7 +435,7 @@ int GroupNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
         const int channel_stride = cstep_virtual;
         const bool packed_words = elempack == 1 && !opt.use_bf16_storage
                                   && (opt.use_bf16_packed ? !vkdev->info.query16BitStorageFeatures().storageBuffer16BitAccess
-                                                          : opt.use_fp16_packed && !opt.use_fp16_storage);
+                                      : opt.use_fp16_packed && !opt.use_fp16_storage);
         const size_t group_size = (size_t)spatial_size * channels_g;
         bool fused = group_size <= 2048 || (group >= 16 && group_size <= 8192);
         fused = fused && (!packed_words || channel_stride % 2 == 0);
