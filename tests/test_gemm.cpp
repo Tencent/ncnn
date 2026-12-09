@@ -283,6 +283,53 @@ static int test_gemm_bf16_fallback_columns()
     return ret;
 }
 
+static int test_gemm_subgroup(int M, int N, int K, int transA, int transB, int output_transpose, int output_N1M, bool fp16_packed)
+{
+    std::vector<ncnn::Mat> a(3);
+    a[0] = RandomMat(transA ? M : K, transA ? K : M, -0.25f, 0.25f);
+    a[1] = RandomMat(transB ? K : N, transB ? N : K, -0.25f, 0.25f);
+    a[2] = RandomMat(N, M, -0.25f, 0.25f);
+
+    ncnn::ParamDict pd;
+    pd.set(0, 0.75f);
+    pd.set(1, 0.5f);
+    pd.set(2, transA);
+    pd.set(3, transB);
+    pd.set(11, output_N1M);
+    pd.set(12, 1);
+    pd.set(14, output_transpose);
+
+    ncnn::Option opt;
+    opt.use_packing_layout = true;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_packed = fp16_packed;
+    opt.use_fp16_uniform = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_cooperative_matrix = false;
+    opt.use_shader_local_memory = false;
+    opt.use_subgroup_ops = true;
+
+    int ret = test_layer(ncnn::LayerType::Gemm, pd, std::vector<ncnn::Mat>(), opt, a, 1, std::vector<ncnn::Mat>(), 0.002f, TEST_LAYER_DISABLE_CPU_TESTING);
+    if (ret != 0)
+    {
+        fprintf(stderr, "test_gemm_subgroup failed M=%d N=%d K=%d transA=%d transB=%d output_transpose=%d output_N1M=%d fp16_packed=%d\n", M, N, K, transA, transB, output_transpose, output_N1M, fp16_packed);
+    }
+
+    return ret;
+}
+
+static int test_gemm_subgroup()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    return 0
+           || test_gemm_subgroup(35, 28, 32, 1, 0, 0, 0, false)
+           || test_gemm_subgroup(35, 28, 32, 1, 0, 0, 0, true)
+           || test_gemm_subgroup(21, 13, 19, 0, 1, 1, 1, true)
+           || test_gemm_subgroup(17, 18, 1, 0, 0, 0, 0, true);
+}
+
 static int test_gemm_bf16_gpu()
 {
     if (ncnn::get_gpu_count() == 0)
@@ -334,6 +381,7 @@ int main()
            || test_gemm_bf16_coopmat()
 #if NCNN_VULKAN
            || test_gemm_bf16_gpu()
+           || test_gemm_subgroup()
 #endif // NCNN_VULKAN
 #if NCNN_VALIDATION
            || test_gemm_load_param()

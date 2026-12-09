@@ -5,6 +5,11 @@
 
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_shuffle : require
+#if ncnn_subgroupSize == 16 && ncnn_subgroup_quad && ncnn_subgroup_shuffle_relative
+#define GEMM_SG_4X4
+#extension GL_KHR_shader_subgroup_quad : require
+#extension GL_KHR_shader_subgroup_shuffle_relative : require
+#endif
 #if NCNN_fp16_arithmetic && !NCNN_bf16_storage && !NCNN_bf16_packed
 #extension GL_EXT_shader_subgroup_extended_types_float16 : require
 #endif
@@ -56,25 +61,143 @@ layout(push_constant) uniform parameter
     int B_elempack;
 } p;
 
+void store_pack1_output(uint offset, uint count, afpvec4 value)
+{
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+    // Store complete words directly. Only an edge value can share a word
+    // with another lane.
+    if (offset % 2 == 0)
+    {
+        if (count >= 2)
+        {
+            buffer_st2(top_blob_data, offset / 2, value.rg);
+            if (count == 4)
+            {
+                buffer_st2(top_blob_data, offset / 2 + 1, value.ba);
+            }
+            else if (count == 3)
+            {
+                buffer_st1(top_blob_data, offset + 2, value.b);
+            }
+        }
+        else
+        {
+            buffer_st1(top_blob_data, offset, value.r);
+        }
+    }
+    else
+    {
+        buffer_st1(top_blob_data, offset, value.r);
+        if (count >= 3)
+        {
+            buffer_st2(top_blob_data, offset / 2 + 1, value.gb);
+            if (count == 4)
+            {
+                buffer_st1(top_blob_data, offset + 3, value.a);
+            }
+        }
+        else if (count == 2)
+        {
+            buffer_st1(top_blob_data, offset + 1, value.g);
+        }
+    }
+#else
+    buffer_st1(top_blob_data, offset, value.r);
+    if (count > 1) buffer_st1(top_blob_data, offset + 1, value.g);
+    if (count > 2) buffer_st1(top_blob_data, offset + 2, value.b);
+    if (count > 3) buffer_st1(top_blob_data, offset + 3, value.a);
+#endif
+}
+
+#ifdef GEMM_SG_4X4
+afpvec4 load_a(uvec4 rows, uint k)
+{
+    uvec4 index;
+    if (p.A_elempack == 4)
+    {
+        if (transA == 0)
+            return buffer_ld4(A_blob_data_4, (rows.r / 4) * p.A_hstep + k);
+
+        // Pack4 along K. The scalar alias reads only the lane's K value.
+        index = ((k / 4) * p.A_hstep + rows) * 4 + k % 4;
+    }
+    else
+    {
+        index = transA == 0 ? rows * p.A_hstep + k : k * p.A_hstep + rows;
+    }
+
+    return afpvec4(buffer_ld1(A_blob_data, index.r),
+                   buffer_ld1(A_blob_data, index.g),
+                   buffer_ld1(A_blob_data, index.b),
+                   buffer_ld1(A_blob_data, index.a));
+}
+
+afpvec4 load_b(uvec4 columns, uint k)
+{
+    uvec4 index;
+    if (p.B_elempack == 4)
+    {
+        if (transB == 1)
+            return buffer_ld4(B_blob_data_4, (columns.r / 4) * p.B_hstep + k);
+
+        // Pack4 along K. The scalar alias reads only the lane's K value.
+        index = ((k / 4) * p.B_hstep + columns) * 4 + k % 4;
+    }
+    else
+    {
+        index = transB == 1 ? columns * p.B_hstep + k : k * p.B_hstep + columns;
+    }
+
+    return afpvec4(buffer_ld1(B_blob_data, index.r),
+                   buffer_ld1(B_blob_data, index.g),
+                   buffer_ld1(B_blob_data, index.b),
+                   buffer_ld1(B_blob_data, index.a));
+}
+
+void accumulate(afpvec4 a, afpvec4 b, inout afpvec4 sum0, inout afpvec4 sum1, inout afpvec4 sum2, inout afpvec4 sum3)
+{
+    sum0 += a.r * b;
+    sum1 += a.g * b;
+    sum2 += a.b * b;
+    sum3 += a.a * b;
+}
+
+void accumulate_quad(afpvec4 a, afpvec4 b, uint row, uint count,
+                     inout afpvec4 sum0, inout afpvec4 sum1, inout afpvec4 sum2, inout afpvec4 sum3)
+{
+    // Each quad holds four K values of A for the same output row tile.
+    // B uses the opposite lane layout, with consecutive lanes loading consecutive column tiles.
+    // The two row bits select K, so XOR swaps rows while retaining the column tile.
+    const afpvec4 neighbor = subgroupShuffleXor(b, 4);
+    const afpvec4 even = (row & 1) == 0 ? b : neighbor;
+    const afpvec4 odd = (row & 1) == 0 ? neighbor : b;
+    const afpvec4 other_even = subgroupShuffleXor(even, 8);
+    const afpvec4 other_odd = subgroupShuffleXor(odd, 8);
+
+    const bool upper = (row & 2) != 0;
+    accumulate(subgroupQuadBroadcast(a, 0), upper ? other_even : even, sum0, sum1, sum2, sum3);
+    if (count > 1)
+        accumulate(subgroupQuadBroadcast(a, 1), upper ? other_odd : odd, sum0, sum1, sum2, sum3);
+    if (count > 2)
+        accumulate(subgroupQuadBroadcast(a, 2), upper ? even : other_even, sum0, sum1, sum2, sum3);
+    if (count > 3)
+        accumulate(subgroupQuadBroadcast(a, 3), upper ? odd : other_odd, sum0, sum1, sum2, sum3);
+}
+#endif
+
 void main()
 {
     const uint wgi = gl_WorkGroupID.x;
-    const uint sgi = gl_SubgroupID;
-
-    const uint wgmm = (psc(M) + UNROLL_SG_M * 4 - 1) / (UNROLL_SG_M * 4);
     const uint wgnn = (psc(N) + UNROLL_SG_N * 4 - 1) / (UNROLL_SG_N * 4);
 
     const uint wgmi = wgi / wgnn;
     const uint wgni = wgi % wgnn;
 
-    const uint li = gl_LocalInvocationID.x;
+    // The pipeline launches one subgroup per workgroup.
     const uint si = gl_SubgroupInvocationID;
 
     const uint smi = si / UNROLL_SG_N;
     const uint sni = si % UNROLL_SG_N;
-
-    // assert sgi == 0
-    // assert li == si
 
     afpvec4 sum0 = afpvec4(0.f);
     afpvec4 sum1 = afpvec4(0.f);
@@ -92,7 +215,7 @@ void main()
     }
     if (broadcast_type_C == 1 || broadcast_type_C == 2)
     {
-        const uvec4 gy4 = wgmi * UNROLL_SG_M * 4 + smi * 4 + uvec4(0, 1, 2, 3);
+        const uvec4 gy4 = min(wgmi * UNROLL_SG_M * 4 + smi * 4 + uvec4(0, 1, 2, 3), uvec4(psc(M) - 1));
 
         sum0 = afpvec4(buffer_ld1(C_blob_data, gy4.r));
         sum1 = afpvec4(buffer_ld1(C_blob_data, gy4.g));
@@ -101,8 +224,8 @@ void main()
     }
     if (broadcast_type_C == 3)
     {
-        const uvec4 gy4 = wgmi * UNROLL_SG_M * 4 + smi * 4 + uvec4(0, 1, 2, 3);
-        const uvec4 gx4 = wgni * UNROLL_SG_N * 4 + sni * 4 + uvec4(0, 1, 2, 3);
+        const uvec4 gy4 = min(wgmi * UNROLL_SG_M * 4 + smi * 4 + uvec4(0, 1, 2, 3), uvec4(psc(M) - 1));
+        const uvec4 gx4 = min(wgni * UNROLL_SG_N * 4 + sni * 4 + uvec4(0, 1, 2, 3), uvec4(psc(N) - 1));
 
         const uvec4 ci4 = gy4 * psc(N);
 
@@ -149,7 +272,7 @@ void main()
     }
     if (broadcast_type_C == 4)
     {
-        const uvec4 gx4 = wgni * UNROLL_SG_N * 4 + sni * 4 + uvec4(0, 1, 2, 3);
+        const uvec4 gx4 = min(wgni * UNROLL_SG_N * 4 + sni * 4 + uvec4(0, 1, 2, 3), uvec4(psc(N) - 1));
 
         sum0.r = buffer_ld1(C_blob_data, gx4.r);
         sum0.g = buffer_ld1(C_blob_data, gx4.g);
@@ -168,7 +291,35 @@ void main()
         sum3 *= afp(beta);
     }
 
+#ifdef GEMM_SG_4X4
+    // A 16-lane subgroup maps to a 4x4 tile of per-lane accumulators.
+    // Each quad holds a four-element K panel for one output row tile.
+    const uvec4 offsets = uvec4(0, 1, 2, 3);
+    const uvec4 rows = min((wgmi * UNROLL_SG_M + smi) * 4 + offsets, uvec4(psc(M) - 1));
+    const uvec4 columns = min((wgni * UNROLL_SG_N + sni) * 4 + offsets, uvec4(psc(N) - 1));
+
+    uint k = 0;
+    for (; k + 3 < psc(K); k += 4)
+    {
+        const afpvec4 a = load_a(rows, k + sni);
+        const afpvec4 b = load_b(columns, k + smi % 4);
+        accumulate_quad(a, b, smi, 4, sum0, sum1, sum2, sum3);
+    }
+    if (k < psc(K))
+    {
+        const uint count = psc(K) - k;
+        const afpvec4 a = sni < count ? load_a(rows, k + sni) : afpvec4(0.f);
+        const afpvec4 b = smi % 4 < count ? load_b(columns, k + smi % 4) : afpvec4(0.f);
+        accumulate_quad(a, b, smi, count, sum0, sum1, sum2, sum3);
+    }
+#else
+    // Lanes beyond the output tile still participate in shuffles.
     const uint smni = si / UNROLL_SG_K;
+    const uvec4 load_rows = min(wgmi * UNROLL_SG_M * 4 + smni * 4 + uvec4(0, 1, 2, 3), uvec4(psc(M) - 1));
+    const uvec4 load_columns = min(wgni * UNROLL_SG_N * 4 + smni * 4 + uvec4(0, 1, 2, 3), uvec4(psc(N) - 1));
+    // Factor the row/column offsets out of the K loop for pack1 inputs.
+    const uvec4 a_offset = transA == 0 ? load_rows * p.A_hstep : load_rows;
+    const uvec4 b_offset = transB == 1 ? load_columns * p.B_hstep : load_columns;
 
     uint k = 0;
     for (; k + UNROLL_SG_K - 1 < psc(K); k += UNROLL_SG_K)
@@ -178,30 +329,26 @@ void main()
         afpvec4 a;
         afpvec4 b;
         {
-            const uvec4 gy4 = wgmi * UNROLL_SG_M * 4 + smni * 4 + uvec4(0, 1, 2, 3);
-
             if (p.A_elempack == 4)
             {
                 if (transA == 0)
                 {
-                    // A is (K, M), M packed. gy4 are consecutive M-indices.
-                    // Single vec4 load: data[(gy4.r/4) * hstep + slk] = vec4(A[gy4.r..gy4.a][slk])
-                    a = buffer_ld4(A_blob_data_4, (gy4.r / 4) * p.A_hstep + slk);
+                    // A is packed along M. The four rows form one vector.
+                    a = buffer_ld4(A_blob_data_4, (load_rows.r / 4) * p.A_hstep + slk);
                 }
                 else
                 {
-                    // A is (M, K), K packed. slk is K-index, gy4 are M-indices.
-                    const uint slk_d4 = slk / 4;
-                    const uint slk_m4 = slk % 4;
-                    a.r = buffer_ld4(A_blob_data_4, slk_d4 * p.A_hstep + gy4.r)[slk_m4];
-                    a.g = buffer_ld4(A_blob_data_4, slk_d4 * p.A_hstep + gy4.g)[slk_m4];
-                    a.b = buffer_ld4(A_blob_data_4, slk_d4 * p.A_hstep + gy4.b)[slk_m4];
-                    a.a = buffer_ld4(A_blob_data_4, slk_d4 * p.A_hstep + gy4.a)[slk_m4];
+                    // A is packed along K. Each lane reads one component per row.
+                    const uvec4 ai4 = ((slk / 4) * p.A_hstep + load_rows) * 4 + slk % 4;
+                    a.r = buffer_ld1(A_blob_data, ai4.r);
+                    a.g = buffer_ld1(A_blob_data, ai4.g);
+                    a.b = buffer_ld1(A_blob_data, ai4.b);
+                    a.a = buffer_ld1(A_blob_data, ai4.a);
                 }
             }
             else
             {
-                const uvec4 ai4 = transA == 0 ? gy4 * p.A_hstep + slk : slk * p.A_hstep + gy4;
+                const uvec4 ai4 = a_offset + (transA == 0 ? slk : slk * p.A_hstep);
 
                 a.r = buffer_ld1(A_blob_data, ai4.r);
                 a.g = buffer_ld1(A_blob_data, ai4.g);
@@ -209,29 +356,26 @@ void main()
                 a.a = buffer_ld1(A_blob_data, ai4.a);
             }
 
-            const uvec4 gx4 = wgni * UNROLL_SG_N * 4 + smni * 4 + uvec4(0, 1, 2, 3);
-
             if (p.B_elempack == 4)
             {
                 if (transB == 1)
                 {
                     // B is (K, N), N packed. Single vec4 load.
-                    b = buffer_ld4(B_blob_data_4, (gx4.r / 4) * p.B_hstep + slk);
+                    b = buffer_ld4(B_blob_data_4, (load_columns.r / 4) * p.B_hstep + slk);
                 }
                 else
                 {
-                    // B is (N, K), K packed. slk is K-index, gx4 are N-indices.
-                    const uint slk_d4 = slk / 4;
-                    const uint slk_m4 = slk % 4;
-                    b.r = buffer_ld4(B_blob_data_4, slk_d4 * p.B_hstep + gx4.r)[slk_m4];
-                    b.g = buffer_ld4(B_blob_data_4, slk_d4 * p.B_hstep + gx4.g)[slk_m4];
-                    b.b = buffer_ld4(B_blob_data_4, slk_d4 * p.B_hstep + gx4.b)[slk_m4];
-                    b.a = buffer_ld4(B_blob_data_4, slk_d4 * p.B_hstep + gx4.a)[slk_m4];
+                    // B is packed along K. Each lane reads one component per column.
+                    const uvec4 bi4 = ((slk / 4) * p.B_hstep + load_columns) * 4 + slk % 4;
+                    b.r = buffer_ld1(B_blob_data, bi4.r);
+                    b.g = buffer_ld1(B_blob_data, bi4.g);
+                    b.b = buffer_ld1(B_blob_data, bi4.b);
+                    b.a = buffer_ld1(B_blob_data, bi4.a);
                 }
             }
             else
             {
-                const uvec4 bi4 = transB == 0 ? slk * p.B_hstep + gx4 : gx4 * p.B_hstep + slk;
+                const uvec4 bi4 = b_offset + (transB == 1 ? slk : slk * p.B_hstep);
 
                 b.r = buffer_ld1(B_blob_data, bi4.r);
                 b.g = buffer_ld1(B_blob_data, bi4.g);
@@ -256,31 +400,28 @@ void main()
     {
         const uint slk = k + si % UNROLL_SG_K;
 
-        afpvec4 a;
-        afpvec4 b;
+        afpvec4 a = afpvec4(0.f);
+        afpvec4 b = afpvec4(0.f);
         if (slk < psc(K))
         {
-            const uvec4 gy4 = wgmi * UNROLL_SG_M * 4 + smni * 4 + uvec4(0, 1, 2, 3);
-
             if (p.A_elempack == 4)
             {
                 if (transA == 0)
                 {
-                    a = buffer_ld4(A_blob_data_4, (gy4.r / 4) * p.A_hstep + slk);
+                    a = buffer_ld4(A_blob_data_4, (load_rows.r / 4) * p.A_hstep + slk);
                 }
                 else
                 {
-                    const uint slk_d4 = slk / 4;
-                    const uint slk_m4 = slk % 4;
-                    a.r = buffer_ld4(A_blob_data_4, slk_d4 * p.A_hstep + gy4.r)[slk_m4];
-                    a.g = buffer_ld4(A_blob_data_4, slk_d4 * p.A_hstep + gy4.g)[slk_m4];
-                    a.b = buffer_ld4(A_blob_data_4, slk_d4 * p.A_hstep + gy4.b)[slk_m4];
-                    a.a = buffer_ld4(A_blob_data_4, slk_d4 * p.A_hstep + gy4.a)[slk_m4];
+                    const uvec4 ai4 = ((slk / 4) * p.A_hstep + load_rows) * 4 + slk % 4;
+                    a.r = buffer_ld1(A_blob_data, ai4.r);
+                    a.g = buffer_ld1(A_blob_data, ai4.g);
+                    a.b = buffer_ld1(A_blob_data, ai4.b);
+                    a.a = buffer_ld1(A_blob_data, ai4.a);
                 }
             }
             else
             {
-                const uvec4 ai4 = transA == 0 ? gy4 * p.A_hstep + slk : slk * p.A_hstep + gy4;
+                const uvec4 ai4 = a_offset + (transA == 0 ? slk : slk * p.A_hstep);
 
                 a.r = buffer_ld1(A_blob_data, ai4.r);
                 a.g = buffer_ld1(A_blob_data, ai4.g);
@@ -288,27 +429,24 @@ void main()
                 a.a = buffer_ld1(A_blob_data, ai4.a);
             }
 
-            const uvec4 gx4 = wgni * UNROLL_SG_N * 4 + smni * 4 + uvec4(0, 1, 2, 3);
-
             if (p.B_elempack == 4)
             {
                 if (transB == 1)
                 {
-                    b = buffer_ld4(B_blob_data_4, (gx4.r / 4) * p.B_hstep + slk);
+                    b = buffer_ld4(B_blob_data_4, (load_columns.r / 4) * p.B_hstep + slk);
                 }
                 else
                 {
-                    const uint slk_d4 = slk / 4;
-                    const uint slk_m4 = slk % 4;
-                    b.r = buffer_ld4(B_blob_data_4, slk_d4 * p.B_hstep + gx4.r)[slk_m4];
-                    b.g = buffer_ld4(B_blob_data_4, slk_d4 * p.B_hstep + gx4.g)[slk_m4];
-                    b.b = buffer_ld4(B_blob_data_4, slk_d4 * p.B_hstep + gx4.b)[slk_m4];
-                    b.a = buffer_ld4(B_blob_data_4, slk_d4 * p.B_hstep + gx4.a)[slk_m4];
+                    const uvec4 bi4 = ((slk / 4) * p.B_hstep + load_columns) * 4 + slk % 4;
+                    b.r = buffer_ld1(B_blob_data, bi4.r);
+                    b.g = buffer_ld1(B_blob_data, bi4.g);
+                    b.b = buffer_ld1(B_blob_data, bi4.b);
+                    b.a = buffer_ld1(B_blob_data, bi4.a);
                 }
             }
             else
             {
-                const uvec4 bi4 = transB == 0 ? slk * p.B_hstep + gx4 : gx4 * p.B_hstep + slk;
+                const uvec4 bi4 = b_offset + (transB == 1 ? slk : slk * p.B_hstep);
 
                 b.r = buffer_ld1(B_blob_data, bi4.r);
                 b.g = buffer_ld1(B_blob_data, bi4.g);
@@ -329,6 +467,8 @@ void main()
         }
     }
 
+#endif
+
     const uvec4 gy4 = wgmi * UNROLL_SG_M * 4 + smi * 4 + uvec4(0, 1, 2, 3);
     const uvec4 gx4 = wgni * UNROLL_SG_N * 4 + sni * 4 + uvec4(0, 1, 2, 3);
 
@@ -341,6 +481,30 @@ void main()
         sum1 *= afp(alpha);
         sum2 *= afp(alpha);
         sum3 *= afp(alpha);
+    }
+
+    // The vector alias also represents four consecutive pack1 output values.
+    // A padded output row may have an aligned stride and an incomplete tail.
+    if (p.out_elempack == 1 && (p.outhstep & 3) == 0)
+    {
+        if (output_transpose == 0 && gx4.a < psc(N))
+        {
+            const uvec4 index = gy4 * (p.outhstep / 4) + gx4.r / 4;
+            buffer_st4(top_blob_data_4, index.r, sum0);
+            if (gy4.g < psc(M)) buffer_st4(top_blob_data_4, index.g, sum1);
+            if (gy4.b < psc(M)) buffer_st4(top_blob_data_4, index.b, sum2);
+            if (gy4.a < psc(M)) buffer_st4(top_blob_data_4, index.a, sum3);
+            return;
+        }
+        if (output_transpose == 1 && gy4.a < psc(M))
+        {
+            const uvec4 index = gx4 * (p.outhstep / 4) + gy4.r / 4;
+            buffer_st4(top_blob_data_4, index.r, afpvec4(sum0.r, sum1.r, sum2.r, sum3.r));
+            if (gx4.g < psc(N)) buffer_st4(top_blob_data_4, index.g, afpvec4(sum0.g, sum1.g, sum2.g, sum3.g));
+            if (gx4.b < psc(N)) buffer_st4(top_blob_data_4, index.b, afpvec4(sum0.b, sum1.b, sum2.b, sum3.b));
+            if (gx4.a < psc(N)) buffer_st4(top_blob_data_4, index.a, afpvec4(sum0.a, sum1.a, sum2.a, sum3.a));
+            return;
+        }
     }
 
     if (output_transpose == 1)
@@ -359,33 +523,13 @@ void main()
         }
         else
         {
-            const uvec4 gi4 = gx4 * p.outhstep;
+            const uvec4 gi4 = gx4 * p.outhstep + gy4.r;
+            const uint count = min(4u, psc(M) - gy4.r);
 
-            buffer_st1(top_blob_data, gi4.r + gy4.r, sum0.r);
-            if (gy4.g < psc(M)) buffer_st1(top_blob_data, gi4.r + gy4.g, sum1.r);
-            if (gy4.b < psc(M)) buffer_st1(top_blob_data, gi4.r + gy4.b, sum2.r);
-            if (gy4.a < psc(M)) buffer_st1(top_blob_data, gi4.r + gy4.a, sum3.r);
-            if (gx4.g < psc(N))
-            {
-                buffer_st1(top_blob_data, gi4.g + gy4.r, sum0.g);
-                if (gy4.g < psc(M)) buffer_st1(top_blob_data, gi4.g + gy4.g, sum1.g);
-                if (gy4.b < psc(M)) buffer_st1(top_blob_data, gi4.g + gy4.b, sum2.g);
-                if (gy4.a < psc(M)) buffer_st1(top_blob_data, gi4.g + gy4.a, sum3.g);
-            }
-            if (gx4.b < psc(N))
-            {
-                buffer_st1(top_blob_data, gi4.b + gy4.r, sum0.b);
-                if (gy4.g < psc(M)) buffer_st1(top_blob_data, gi4.b + gy4.g, sum1.b);
-                if (gy4.b < psc(M)) buffer_st1(top_blob_data, gi4.b + gy4.b, sum2.b);
-                if (gy4.a < psc(M)) buffer_st1(top_blob_data, gi4.b + gy4.a, sum3.b);
-            }
-            if (gx4.a < psc(N))
-            {
-                buffer_st1(top_blob_data, gi4.a + gy4.r, sum0.a);
-                if (gy4.g < psc(M)) buffer_st1(top_blob_data, gi4.a + gy4.g, sum1.a);
-                if (gy4.b < psc(M)) buffer_st1(top_blob_data, gi4.a + gy4.b, sum2.a);
-                if (gy4.a < psc(M)) buffer_st1(top_blob_data, gi4.a + gy4.a, sum3.a);
-            }
+            store_pack1_output(gi4.r, count, afpvec4(sum0.r, sum1.r, sum2.r, sum3.r));
+            if (gx4.g < psc(N)) store_pack1_output(gi4.g, count, afpvec4(sum0.g, sum1.g, sum2.g, sum3.g));
+            if (gx4.b < psc(N)) store_pack1_output(gi4.b, count, afpvec4(sum0.b, sum1.b, sum2.b, sum3.b));
+            if (gx4.a < psc(N)) store_pack1_output(gi4.a, count, afpvec4(sum0.a, sum1.a, sum2.a, sum3.a));
         }
     }
     else
@@ -403,33 +547,13 @@ void main()
         }
         else
         {
-            const uvec4 gi4 = gy4 * p.outhstep;
+            const uvec4 gi4 = gy4 * p.outhstep + gx4.r;
+            const uint count = min(4u, psc(N) - gx4.r);
 
-            buffer_st1(top_blob_data, gi4.r + gx4.r, sum0.r);
-            if (gx4.g < psc(N)) buffer_st1(top_blob_data, gi4.r + gx4.g, sum0.g);
-            if (gx4.b < psc(N)) buffer_st1(top_blob_data, gi4.r + gx4.b, sum0.b);
-            if (gx4.a < psc(N)) buffer_st1(top_blob_data, gi4.r + gx4.a, sum0.a);
-            if (gy4.g < psc(M))
-            {
-                buffer_st1(top_blob_data, gi4.g + gx4.r, sum1.r);
-                if (gx4.g < psc(N)) buffer_st1(top_blob_data, gi4.g + gx4.g, sum1.g);
-                if (gx4.b < psc(N)) buffer_st1(top_blob_data, gi4.g + gx4.b, sum1.b);
-                if (gx4.a < psc(N)) buffer_st1(top_blob_data, gi4.g + gx4.a, sum1.a);
-            }
-            if (gy4.b < psc(M))
-            {
-                buffer_st1(top_blob_data, gi4.b + gx4.r, sum2.r);
-                if (gx4.g < psc(N)) buffer_st1(top_blob_data, gi4.b + gx4.g, sum2.g);
-                if (gx4.b < psc(N)) buffer_st1(top_blob_data, gi4.b + gx4.b, sum2.b);
-                if (gx4.a < psc(N)) buffer_st1(top_blob_data, gi4.b + gx4.a, sum2.a);
-            }
-            if (gy4.a < psc(M))
-            {
-                buffer_st1(top_blob_data, gi4.a + gx4.r, sum3.r);
-                if (gx4.g < psc(N)) buffer_st1(top_blob_data, gi4.a + gx4.g, sum3.g);
-                if (gx4.b < psc(N)) buffer_st1(top_blob_data, gi4.a + gx4.b, sum3.b);
-                if (gx4.a < psc(N)) buffer_st1(top_blob_data, gi4.a + gx4.a, sum3.a);
-            }
+            store_pack1_output(gi4.r, count, sum0);
+            if (gy4.g < psc(M)) store_pack1_output(gi4.g, count, sum1);
+            if (gy4.b < psc(M)) store_pack1_output(gi4.b, count, sum2);
+            if (gy4.a < psc(M)) store_pack1_output(gi4.a, count, sum3);
         }
     }
 }
