@@ -1,0 +1,215 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int reduce_pack = 0;
+
+layout(constant_id = 1) const int local_size_x = 64;
+
+layout(constant_id = 2) const int stage = 0;
+
+const int stage_apply = 1;
+const int stage_merge = 2;
+const int stage_online = 3;
+
+layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
+
+#define value_type vec4
+#define greater(v, maximum) greaterThan(v, maximum)
+#define load_value(index) vec4(buffer_ld4(bottom_top_blob_data, index))
+#define store_value(index, v) buffer_st4(bottom_top_blob_data, index, afpvec4(v))
+
+layout(binding = 1) buffer coefficients_blob { value_type coefficients_data[]; };
+layout(binding = 2) buffer partial_blob { value_type partial_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int width;
+    int reduction_size;
+    int reduction_stride;
+    int plane_stride;
+    int cstep;
+    int tile_shift;
+    int planes;
+    int channels;
+    int axis_tile;
+    int axis_tiles;
+    int padded_tail;
+} p;
+
+shared value_type partials[2][local_size_x];
+
+value_type reduce_lanes(value_type value, int tid, int width, int pass, bool maximum)
+{
+    if (width == local_size_x)
+        return value;
+
+    partials[pass][tid] = value;
+    barrier();
+    for (int delta = local_size_x / 2; delta >= width; delta /= 2)
+    {
+        if (tid < delta)
+        {
+            const value_type a = partials[pass][tid];
+            const value_type b = partials[pass][tid + delta];
+            partials[pass][tid] = maximum ? max(a, b) : a + b;
+        }
+        barrier();
+    }
+
+    return partials[pass][tid & (width - 1)];
+}
+
+void apply()
+{
+    const int x = int(gl_GlobalInvocationID.x);
+    const int k = int(gl_GlobalInvocationID.y);
+    const int outer = int(gl_GlobalInvocationID.z);
+    if (x >= p.width || k >= p.reduction_size || outer >= p.planes * p.channels)
+        return;
+
+    const int y = outer % p.planes;
+    const int z = outer / p.planes;
+    const int index = x + k * p.reduction_stride + y * p.plane_stride + z * p.cstep;
+    const int stats = (outer * p.width + x) * 2;
+    const value_type maximum = coefficients_data[stats];
+    const value_type inverse_sum = coefficients_data[stats + 1];
+    store_value(index, exp(load_value(index) - maximum) * inverse_sum);
+}
+
+void merge_tiles()
+{
+    const int count = p.width * p.planes * p.channels;
+    const int x = int(gl_GlobalInvocationID.x);
+    if (x >= count)
+        return;
+
+    value_type maximum = value_type(-3.402823466e+38f);
+    for (int i = 0; i < p.axis_tiles; i++)
+        maximum = max(maximum, partial_data[(i * count + x) * 2]);
+
+    value_type sum = value_type(0.f);
+    for (int i = 0; i < p.axis_tiles; i++)
+    {
+        const int coeff = (i * count + x) * 2;
+        sum += partial_data[coeff + 1] * exp(partial_data[coeff] - maximum);
+    }
+    coefficients_data[x * 2] = maximum;
+    coefficients_data[x * 2 + 1] = value_type(1.f) / sum;
+}
+
+void main()
+{
+    if (stage == stage_apply)
+    {
+        apply();
+        return;
+    }
+    if (stage == stage_merge)
+    {
+        merge_tiles();
+        return;
+    }
+
+    const int tid = int(gl_LocalInvocationID.x);
+    const int tile_width = 1 << p.tile_shift;
+    const int x = int(gl_WorkGroupID.x) * tile_width + (tid & (tile_width - 1));
+    const int y = int(gl_WorkGroupID.y);
+    const int tile = stage == stage_online ? 0 : int(gl_WorkGroupID.z) / p.channels;
+    const int z = stage == stage_online ? int(gl_WorkGroupID.z) : int(gl_WorkGroupID.z) % p.channels;
+    const int begin = tile * p.axis_tile;
+    const int end = stage == stage_online ? p.reduction_size : begin + min(p.axis_tile, p.reduction_size - begin);
+    const int axis_lane = tid >> p.tile_shift;
+    const int axis_step = local_size_x >> p.tile_shift;
+    const int base = x + y * p.plane_stride + z * p.cstep;
+
+    const value_type lowest = value_type(-3.402823466e+38f);
+    const bool active_lane = x < p.width && begin + axis_lane < end;
+    const int first_index = base + (begin + axis_lane) * p.reduction_stride;
+    const value_type first = active_lane ? load_value(first_index) : lowest;
+    value_type maximum;
+    value_type sum;
+    if (stage == stage_online)
+    {
+        // Maintain the partial sum relative to this lane's running maximum.
+        value_type local_max = max(first, lowest);
+        value_type local_sum = active_lane ? exp(first - local_max) : value_type(0.f);
+        if (x < p.width)
+            for (int k = axis_lane + axis_step; k < end; k += axis_step)
+            {
+                const value_type v = load_value(base + k * p.reduction_stride);
+                const value_type ratio = exp(-abs(v - local_max));
+                local_sum = mix(local_sum + ratio, local_sum * ratio + value_type(1.f), greater(v, local_max));
+                local_max = max(local_max, v);
+            }
+
+        maximum = reduce_lanes(local_max, tid, tile_width, 0, true);
+
+        if (reduce_pack != 0)
+        {
+            const vec2 packed_max = max(maximum.rg, maximum.ba);
+            maximum = vec4(max(packed_max.r, packed_max.g));
+        }
+
+        sum = reduce_lanes(local_sum * exp(local_max - maximum), tid, tile_width, 1, false);
+    }
+    else
+    {
+        maximum = first;
+        if (x < p.width)
+            for (int k = begin + axis_lane + axis_step; k < end; k += axis_step)
+                maximum = max(maximum, load_value(base + k * p.reduction_stride));
+        maximum = reduce_lanes(maximum, tid, tile_width, 0, true);
+
+        if (reduce_pack != 0)
+        {
+            const vec2 packed_max = max(maximum.rg, maximum.ba);
+            maximum = vec4(max(packed_max.r, packed_max.g));
+        }
+
+        const value_type first_exp = active_lane ? exp(first - maximum) : value_type(0.f);
+        sum = first_exp;
+        if (x < p.width)
+            for (int k = begin + axis_lane + axis_step; k < end; k += axis_step)
+                sum += exp(load_value(base + k * p.reduction_stride) - maximum);
+        sum = reduce_lanes(sum, tid, tile_width, 1, false);
+    }
+
+    if (reduce_pack != 0)
+    {
+        const vec2 packed_sum = sum.rg + sum.ba;
+        sum = vec4(packed_sum.r + packed_sum.g);
+    }
+
+    if (stage == stage_online)
+    {
+        const value_type inverse_sum = value_type(1.f) / sum;
+        if (active_lane)
+            store_value(first_index, exp(first - maximum) * inverse_sum);
+        if (x >= p.width)
+            return;
+        for (int k = axis_lane + axis_step; k < end; k += axis_step)
+        {
+            const int index = base + k * p.reduction_stride;
+            store_value(index, exp(load_value(index) - maximum) * inverse_sum);
+        }
+        return;
+    }
+
+    if (x < p.width && axis_lane == 0)
+    {
+        const int stats = ((z * p.planes + y) * p.width + x) * 2;
+        if (p.axis_tiles == 1)
+        {
+            coefficients_data[stats] = maximum;
+            coefficients_data[stats + 1] = value_type(1.f) / sum;
+        }
+        else
+        {
+            const int partial = tile * p.width * p.planes * p.channels * 2 + stats;
+            partial_data[partial] = maximum;
+            partial_data[partial + 1] = sum;
+        }
+    }
+}

@@ -258,6 +258,53 @@ static int test_softmax_gpu_dynamic_shape()
     return ret != 0 || CompareMat(expected, actual, 0.001f) != 0;
 }
 
+static int test_softmax_gpu_strided_tiles()
+{
+    if (ncnn::get_gpu_count() == 0 || !ncnn::get_gpu_info().support_fp16_packed())
+        return 0;
+
+    ncnn::Option opt;
+    opt.use_fp16_packed = true;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+
+    // Cover the padded C tail, separable H/D strides and a packed matrix H axis.
+    const ncnn::Mat inputs[] = {ncnn::Mat(7, 3, 4097), ncnn::Mat(16, 2, 257, 12),
+                                ncnn::Mat(18, 97, 3, 8), ncnn::Mat(33, 516)
+                               };
+    const int axes[] = {0, -3, 2, -2};
+    const std::vector<ncnn::Mat> weights;
+    for (size_t n = 0; n < sizeof(inputs) / sizeof(inputs[0]); n++)
+    {
+        ncnn::Mat a = inputs[n];
+        for (int q = 0; q < a.c; q++)
+        {
+            float* ptr = a.channel(q);
+            for (int i = 0; i < a.w * a.h * a.d; i++)
+                ptr[i] = ((i * 13 + q * 19) % 79 - 39) * 0.125f;
+        }
+
+        ncnn::ParamDict pd;
+        pd.set(0, axes[n]);
+        pd.set(1, 1);
+        ncnn::Mat expected;
+        if (test_layer_naive(ncnn::LayerType::Softmax, pd, weights, a, expected, 0) != 0)
+            return -1;
+
+        ncnn::Mat actual;
+        const int ret = test_layer_gpu(ncnn::LayerType::Softmax, pd, weights, opt, a, actual, a.shape(), 0);
+        if (ret != 0 || CompareMat(expected, actual, 0.001f) != 0)
+        {
+            fprintf(stderr, "test_softmax_gpu_strided_tiles failed case=%zu axis=%d ret=%d\n", n, axes[n], ret);
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
 static int test_softmax_gpu_fp16a(const ncnn::Mat& a, int axis)
 {
     ncnn::ParamDict pd;
@@ -411,6 +458,7 @@ int main()
 #if NCNN_VULKAN
            || test_softmax_gpu_packed_rows()
            || test_softmax_gpu_dynamic_shape()
+           || test_softmax_gpu_strided_tiles()
            || test_softmax_gpu_fp16a()
 #endif
            // pack8 rows include a full avx512 block, an eight-element tail and a scalar tail

@@ -19,9 +19,14 @@ public:
     using Softmax::forward_inplace;
     virtual int forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, const Option& opt) const;
 
+private:
+    bool forward_inplace_strided(VkMat& blob, int positive_axis, VkCompute& cmd, const Option& opt) const;
+
 public:
     Pipeline* pipeline_softmax;
     Pipeline* pipeline_softmax_pack4;
+    Pipeline* pipeline_softmax_strided[3];
+    Pipeline* pipeline_softmax_strided_pack4[3][2];
 
     Pipeline* pipeline_softmax_reduce_max;
     Pipeline* pipeline_softmax_exp_sub_max;
