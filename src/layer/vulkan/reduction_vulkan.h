@@ -26,6 +26,7 @@ public:
     Pipeline* pipeline_reduction_finish;
     Pipeline* pipeline_reduction_contiguous;
     Pipeline* pipeline_reduction_channel;
+    Pipeline* pipeline_reduction_channel_pack2;
 };
 
 } // namespace ncnn

@@ -348,7 +348,7 @@ static int test_reduction_depth_padding_boundaries()
 }
 
 #if NCNN_VULKAN
-static int test_reduction_gpu_dispatch(const ncnn::Mat& a, int keepdims, int axis = 0)
+static int test_reduction_gpu_dispatch(const ncnn::Mat& a, int keepdims, int axis = 0, bool test_packed = false)
 {
     ncnn::ParamDict pd;
     pd.set(0, op_type);
@@ -363,13 +363,13 @@ static int test_reduction_gpu_dispatch(const ncnn::Mat& a, int keepdims, int axi
     if (ret != 0)
         return ret;
 
-    for (int fp16 = 0; fp16 < 2; fp16++)
+    for (int fp16 = 0; fp16 < (test_packed ? 3 : 2); fp16++)
     {
         for (int subgroup = 0; subgroup < 2; subgroup++)
         {
             ncnn::Option opt;
             opt.use_fp16_packed = fp16 != 0;
-            opt.use_fp16_storage = fp16 != 0;
+            opt.use_fp16_storage = fp16 == 1;
             opt.use_fp16_arithmetic = false;
             opt.use_bf16_packed = false;
             opt.use_bf16_storage = false;
@@ -427,21 +427,25 @@ static int test_reduction_gpu_channels()
     if (ncnn::get_gpu_count() == 0)
         return 0;
 
-    // Reducing C exposes D as a padded output channel when keepdims is off.
-    ncnn::Mat a(23, 17, 5, 17);
-    for (int q = 0; q < a.c; q++)
-    {
-        float* ptr = a.channel(q);
-        for (int i = 0; i < a.w * a.h * a.d; i++)
-            ptr[i] = (i % 13 - 6) * 0.25f + q * 0.125f;
-    }
-
+    const int widths[] = {23, 26};
     const int operations[] = {0, 3, 4, 10};
-    for (size_t i = 0; i < sizeof(operations) / sizeof(operations[0]); i++)
+    for (size_t w = 0; w < sizeof(widths) / sizeof(widths[0]); w++)
     {
-        op_type = operations[i];
-        if (test_reduction_gpu_dispatch(a, 0) || test_reduction_gpu_dispatch(a, 1, -4))
-            return -1;
+        // Reducing C exposes D as a padded output channel when keepdims is off.
+        ncnn::Mat a(widths[w], 17, 5, 17);
+        for (int q = 0; q < a.c; q++)
+        {
+            float* ptr = a.channel(q);
+            for (int i = 0; i < a.w * a.h * a.d; i++)
+                ptr[i] = (i % 13 - 6) * 0.25f + q * 0.125f;
+        }
+
+        for (size_t i = 0; i < sizeof(operations) / sizeof(operations[0]); i++)
+        {
+            op_type = operations[i];
+            if (test_reduction_gpu_dispatch(a, 0, 0, true) || test_reduction_gpu_dispatch(a, 1, -4, true))
+                return -1;
+        }
     }
 
     return 0;

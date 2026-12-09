@@ -21,6 +21,7 @@ Reduction_vulkan::Reduction_vulkan()
     pipeline_reduction_finish = 0;
     pipeline_reduction_contiguous = 0;
     pipeline_reduction_channel = 0;
+    pipeline_reduction_channel_pack2 = 0;
 }
 
 int Reduction_vulkan::create_pipeline(const Option& opt)
@@ -41,13 +42,18 @@ int Reduction_vulkan::create_pipeline(const Option& opt)
     if (ret != 0)
         return ret;
 
+    const bool packed_words = !opt.use_bf16_storage
+                              && (opt.use_bf16_packed ? !vkdev->info.query16BitStorageFeatures().storageBuffer16BitAccess
+                                  : opt.use_fp16_packed && !opt.use_fp16_storage);
+
     spec.resize(3);
     Pipeline** pipelines[] = {&pipeline_reduction_contiguous, &pipeline_reduction_small, &pipeline_reduction_partial,
-                              &pipeline_reduction_finish, &pipeline_reduction_channel
+                              &pipeline_reduction_finish, &pipeline_reduction_channel, &pipeline_reduction_channel_pack2
                              };
-    const int local_sizes[] = {large_size, small_size, large_size, small_size, 64};
-    const int stages[] = {0, 0, 1, 2, 3};
-    for (int i = 0; i < 5; i++)
+    const int local_sizes[] = {large_size, small_size, large_size, small_size, 64, 64};
+    const int stages[] = {0, 0, 1, 2, 3, 4};
+    const int pipeline_count = packed_words ? 6 : 5;
+    for (int i = 0; i < pipeline_count; i++)
     {
         Pipeline* pipeline = new Pipeline(vkdev);
         *pipelines[i] = pipeline;
@@ -76,6 +82,8 @@ int Reduction_vulkan::destroy_pipeline(const Option& /*opt*/)
     pipeline_reduction_contiguous = 0;
     delete pipeline_reduction_channel;
     pipeline_reduction_channel = 0;
+    delete pipeline_reduction_channel_pack2;
+    pipeline_reduction_channel_pack2 = 0;
 
     return 0;
 }
@@ -147,9 +155,14 @@ int Reduction_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompu
         dispatcher.c = 1;
         if (channel)
         {
-            dispatcher.w = out_total;
+            const bool aligned_pairs = (out_total & 1) == 0
+                                       && ((bottom_blob.cstep | top_blob.cstep | constants[3].i) & 1) == 0;
+            // Retain enough workgroups to populate the GPU when each lane writes a pair.
+            const bool use_pairs = pipeline_reduction_channel_pack2 && aligned_pairs
+                                   && out_total >= std::max(512, channel_output_min * 2);
+            dispatcher.w = use_pairs ? out_total / 2 : out_total;
             dispatcher.h = 1;
-            cmd.record_pipeline(pipeline_reduction_channel, bindings, constants, dispatcher);
+            cmd.record_pipeline(use_pairs ? pipeline_reduction_channel_pack2 : pipeline_reduction_channel, bindings, constants, dispatcher);
         }
         else if (split)
         {

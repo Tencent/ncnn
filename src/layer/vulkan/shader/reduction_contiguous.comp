@@ -15,6 +15,7 @@ layout(constant_id = 2) const int stage = 0;
 const int STAGE_PARTIAL = 1;
 const int STAGE_FINAL = 2;
 const int STAGE_CHANNEL = 3;
+const int STAGE_CHANNEL_PACK2 = 4;
 const int tile_size = 4096;
 
 layout(binding = 0) writeonly buffer top_blob { sfp top_blob_data[]; };
@@ -150,6 +151,48 @@ float workgroup_reduce(float v, int tid, int pass, bool maximum, bool broadcast,
     return partials[pass][0];
 }
 
+int channel_output_index(int out_index)
+{
+    return out_index / p.output_plane * p.output_cstep + out_index % p.output_plane;
+}
+
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+vec2 load_channel_pair(int c, int out_index)
+{
+    return vec2(buffer_ld2(bottom_blob_data, (c * p.input_cstep + out_index) / 2));
+}
+
+void reduce_channel_pair(int out_index)
+{
+    vec2 value = vec2(init_acc());
+    if (op == 10)
+    {
+        vec2 shift = vec2(uintBitsToFloat(0xff800000u));
+        for (int c = 0; c < p.reduce_size; c++)
+            shift = max(shift, load_channel_pair(c, out_index));
+
+        const bvec2 infinite = isinf(shift);
+        const vec2 center = mix(shift, vec2(0.f), infinite);
+        vec2 sum = vec2(0.f);
+        for (int c = 0; c < p.reduce_size; c++)
+            sum += exp(load_channel_pair(c, out_index) - center);
+
+        value = mix(center + log(sum), shift, infinite);
+    }
+    else
+    {
+        for (int c = 0; c < p.reduce_size; c++)
+        {
+            const vec2 v = load_channel_pair(c, out_index);
+            value = vec2(element_accum(value.r, v.r), element_accum(value.g, v.g));
+        }
+    }
+
+    const int index = channel_output_index(out_index);
+    buffer_st2(top_blob_data, index / 2, afpvec2(finalize_out(value.r), finalize_out(value.g)));
+}
+#endif
+
 void reduce_channels()
 {
     const int out_index = int(gl_GlobalInvocationID.x);
@@ -181,12 +224,21 @@ void reduce_channels()
             value = element_accum(value, float(buffer_ld1(bottom_blob_data, c * p.input_cstep + out_index)));
     }
 
-    const int index = out_index / p.output_plane * p.output_cstep + out_index % p.output_plane;
-    buffer_st1(top_blob_data, index, afp(finalize_out(value)));
+    buffer_st1(top_blob_data, channel_output_index(out_index), afp(finalize_out(value)));
 }
 
 void main()
 {
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+    if (stage == STAGE_CHANNEL_PACK2)
+    {
+        const int out_index = int(gl_GlobalInvocationID.x) * 2;
+        if (out_index < p.input_plane)
+            reduce_channel_pair(out_index);
+        return;
+    }
+#endif
+
     if (stage == STAGE_CHANNEL)
     {
         reduce_channels();
