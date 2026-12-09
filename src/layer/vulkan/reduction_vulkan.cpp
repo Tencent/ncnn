@@ -23,6 +23,10 @@ Reduction_vulkan::Reduction_vulkan()
     pipeline_reduction_channel_pack2 = 0;
     pipeline_reduction_channel_tiled = 0;
     pipeline_reduction_channel_tiled_pack2 = 0;
+    pipeline_reduction_spatial = 0;
+    pipeline_reduction_spatial_pack2 = 0;
+    pipeline_reduction_spatial_tiled = 0;
+    pipeline_reduction_spatial_tiled_pack2 = 0;
 }
 
 int Reduction_vulkan::create_pipeline(const Option& opt)
@@ -48,15 +52,20 @@ int Reduction_vulkan::create_pipeline(const Option& opt)
                                   : opt.use_fp16_packed && !opt.use_fp16_storage);
 
     const bool wide_subgroups = vkdev->info.prefer_shader_local_memory() && subgroup_size >= 64;
-    spec.resize(3);
+    spec.resize(4);
     Pipeline** pipelines[] = {&pipeline_reduction_contiguous, &pipeline_reduction_partial, &pipeline_reduction_finish,
                               &pipeline_reduction_channel, &pipeline_reduction_channel_tiled,
-                              &pipeline_reduction_channel_pack2, &pipeline_reduction_channel_tiled_pack2
+                              &pipeline_reduction_spatial, &pipeline_reduction_spatial_tiled,
+                              &pipeline_reduction_channel_pack2, &pipeline_reduction_channel_tiled_pack2,
+                              &pipeline_reduction_spatial_pack2, &pipeline_reduction_spatial_tiled_pack2
                              };
     const int pair_size = wide_subgroups ? 32 : 64;
-    const int local_sizes[] = {large_size, large_size, small_size, 64, 64, pair_size, pair_size};
-    const int stages[] = {0, 1, 2, 3, 5, 4, 6};
-    const int pipeline_count = packed_words ? 7 : 5;
+    const int local_sizes[] = {large_size, large_size, small_size, 64, 64, 64, 64,
+                               pair_size, pair_size, pair_size, pair_size
+                              };
+    const int stages[] = {0, 1, 2, 3, 5, 3, 5, 4, 6, 4, 6};
+    const int spatial_axes[] = {0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1};
+    const int pipeline_count = packed_words ? 11 : 7;
     for (int i = 0; i < pipeline_count; i++)
     {
         Pipeline* pipeline = new Pipeline(vkdev);
@@ -64,6 +73,7 @@ int Reduction_vulkan::create_pipeline(const Option& opt)
         pipeline->set_local_size_xyz(local_sizes[i], 1, 1);
         spec[1].i = pipeline->local_size_x();
         spec[2].i = stages[i];
+        spec[3].i = spatial_axes[i];
         ret = pipeline->create(LayerShaderType::reduction_contiguous, opt, spec);
         if (ret != 0)
             return ret;
@@ -90,6 +100,14 @@ int Reduction_vulkan::destroy_pipeline(const Option& /*opt*/)
     pipeline_reduction_channel_tiled = 0;
     delete pipeline_reduction_channel_tiled_pack2;
     pipeline_reduction_channel_tiled_pack2 = 0;
+    delete pipeline_reduction_spatial;
+    pipeline_reduction_spatial = 0;
+    delete pipeline_reduction_spatial_pack2;
+    pipeline_reduction_spatial_pack2 = 0;
+    delete pipeline_reduction_spatial_tiled;
+    pipeline_reduction_spatial_tiled = 0;
+    delete pipeline_reduction_spatial_tiled_pack2;
+    pipeline_reduction_spatial_tiled_pack2 = 0;
 
     return 0;
 }
@@ -134,60 +152,91 @@ int Reduction_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompu
     const bool contiguous = reduce_w && (!reduce_d || reduce_h)
                             && (!reduce_c || (reduce_h && (dims != 4 || reduce_d)));
     const bool channel = reduce_c && !reduce_w && !reduce_h && !reduce_d;
-    if (contiguous || channel)
+    const int spatial_stride = reduce_h ? bottom_blob.w : bottom_blob.w * bottom_blob.h;
+    const bool spatial_axis = !reduce_w && !reduce_c && (reduce_h != reduce_d) && spatial_stride > 1;
+    const int output_plane = top_blob.w * top_blob.h * top_blob.d;
+
+    const Pipeline* strided_pipeline = 0;
+    int strided_dispatch_width = 0;
+    int tile_shift = 0;
+    if (channel || spatial_axis)
     {
-        // Direct and tiled reductions share the same tile layout. Only a
-        // reduction that spans several tiles needs to merge partial results.
+        const Pipeline* direct = spatial_axis ? pipeline_reduction_spatial : pipeline_reduction_channel;
+        const Pipeline* direct_pack2 = spatial_axis ? pipeline_reduction_spatial_pack2 : pipeline_reduction_channel_pack2;
+        const Pipeline* tiled = spatial_axis ? pipeline_reduction_spatial_tiled : pipeline_reduction_channel_tiled;
+        const Pipeline* tiled_pack2 = spatial_axis ? pipeline_reduction_spatial_tiled_pack2 : pipeline_reduction_channel_tiled_pack2;
+        const size_t read_stride = spatial_axis ? spatial_stride : bottom_blob.cstep;
+        // A pair must also fit inside one contiguous input row.
+        const bool aligned_pairs = ((out_total | read_stride | bottom_blob.cstep | top_blob.cstep | output_plane) & 1) == 0;
+        const bool use_pairs = direct_pack2 && aligned_pairs;
+        const int outputs = use_pairs ? out_total / 2 : out_total;
+        const int threads = (use_pairs ? direct_pack2 : direct)->local_size_x();
+
+        const int subgroup_size = (int)vkdev->info.subgroup_size();
+        const int channel_subgroups = std::min(subgroup_size, (reduce_size - 1) / subgroup_size + 1);
+        const bool discrete = vkdev->info.prefer_shader_local_memory();
+        const bool wide_subgroups = discrete && subgroup_size >= 64;
+        if (spatial_axis && discrete)
+        {
+            // Leave enough workgroups to process the input tiles in parallel.
+            // If only one output fits in a workgroup, the generic reduction
+            // can use its full workgroup for that output.
+            const int axis_tiles = (reduce_size - 1) / threads + 1;
+            const int target_width = outputs / subgroup_size / axis_tiles;
+            while ((2 << tile_shift) <= threads && (2 << tile_shift) <= target_width)
+                tile_shift++;
+        }
+        else
+        {
+            const int target_workgroups = wide_subgroups ? subgroup_size : std::min(subgroup_size, channel_subgroups * channel_subgroups);
+            const int target_width = (outputs - 1) / target_workgroups + 1;
+            while ((1 << tile_shift) < threads && (1 << tile_shift) < target_width)
+                tile_shift++;
+        }
+
+        const int tile_width = 1 << tile_shift;
+        if (tile_width == threads)
+        {
+            strided_pipeline = use_pairs ? direct_pack2 : direct;
+            strided_dispatch_width = outputs;
+        }
+        else if (channel || !discrete || tile_width > 1)
+        {
+            strided_pipeline = use_pairs ? tiled_pack2 : tiled;
+            strided_dispatch_width = ((outputs - 1) / tile_width + 1) * threads;
+        }
+    }
+
+    if (contiguous || strided_pipeline)
+    {
+        // Only a reduction that spans several tiles needs to merge partial results.
         const int tile_size = 4096;
         const int tiles = contiguous && operation != ReductionOp_PROD ? (reduce_size - 1) / tile_size + 1 : 1;
         std::vector<VkMat> bindings(3);
         bindings[0] = top_blob;
         bindings[1] = bottom_blob;
 
-        std::vector<vk_constant_type> constants(8);
+        std::vector<vk_constant_type> constants(11);
         constants[0].i = reduce_size;
         constants[1].i = bottom_blob.w * bottom_blob.h * bottom_blob.d;
         constants[2].i = bottom_blob.cstep;
-        constants[3].i = top_blob.w * top_blob.h * top_blob.d;
+        constants[3].i = output_plane;
         constants[4].i = top_blob.cstep;
         constants[5].i = tiles;
         constants[6].f = coeff2;
-        constants[7].i = 0;
+        constants[7].i = tile_shift;
+        constants[8].i = out_total;
+        constants[9].i = spatial_stride;
+        constants[10].i = bottom_blob.w * (reduce_h ? bottom_blob.d : bottom_blob.h);
 
         VkMat dispatcher;
         dispatcher.h = out_total;
         dispatcher.c = 1;
-        if (channel)
+        if (strided_pipeline)
         {
-            const bool aligned_pairs = (out_total & 1) == 0
-                                       && ((bottom_blob.cstep | top_blob.cstep | constants[3].i) & 1) == 0;
-            const bool use_pairs = pipeline_reduction_channel_pack2 && aligned_pairs;
-            const Pipeline* pipeline = use_pairs ? pipeline_reduction_channel_pack2 : pipeline_reduction_channel;
-            const int outputs = use_pairs ? out_total / 2 : out_total;
-            const int threads = pipeline->local_size_x();
-
-            // Balance spatial tiles with the number of subgroups that could
-            // share the channel work. Wide discrete subgroups also benefit
-            // from distributing the output plane over more workgroups.
-            const int subgroup_size = (int)vkdev->info.subgroup_size();
-            const int channel_subgroups = std::min(subgroup_size, (reduce_size - 1) / subgroup_size + 1);
-            const bool wide_subgroups = vkdev->info.prefer_shader_local_memory() && subgroup_size >= 64;
-            const int target_workgroups = wide_subgroups ? subgroup_size : std::min(subgroup_size, channel_subgroups * channel_subgroups);
-            const int target_width = (outputs - 1) / target_workgroups + 1;
-            int tile_shift = 0;
-            while ((1 << tile_shift) < threads && (1 << tile_shift) < target_width)
-                tile_shift++;
-
-            const int tile_width = 1 << tile_shift;
-            dispatcher.w = outputs;
-            if (tile_width < threads)
-            {
-                pipeline = use_pairs ? pipeline_reduction_channel_tiled_pack2 : pipeline_reduction_channel_tiled;
-                constants[7].i = tile_shift;
-                dispatcher.w = ((outputs - 1) / tile_width + 1) * threads;
-            }
+            dispatcher.w = strided_dispatch_width;
             dispatcher.h = 1;
-            cmd.record_pipeline(pipeline, bindings, constants, dispatcher);
+            cmd.record_pipeline(strided_pipeline, bindings, constants, dispatcher);
         }
         else if (tiles > 1)
         {

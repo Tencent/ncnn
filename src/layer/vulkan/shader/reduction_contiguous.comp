@@ -11,6 +11,7 @@
 layout(constant_id = 0) const int op = 0;
 layout(constant_id = 1) const int local_size_x = 256;
 layout(constant_id = 2) const int stage = 0;
+layout(constant_id = 3) const int spatial_axis = 0;
 
 const int STAGE_PARTIAL = 1;
 const int STAGE_FINAL = 2;
@@ -34,6 +35,9 @@ layout(push_constant) uniform parameter
     int tiles;
     float coeff;
     int channel_tile_shift;
+    int output_count;
+    int spatial_stride;
+    int spatial_output_plane;
 } p;
 
 shared float partials[2][local_size_x];
@@ -155,9 +159,33 @@ float workgroup_reduce(float v, int tid, int pass, bool maximum, bool broadcast,
     return partials[pass][0];
 }
 
-vec2 load_channel_values(int c, int out_index)
+int strided_input_base(int out_index)
 {
-    const int index = c * p.input_cstep + out_index;
+    if (spatial_axis == 0)
+        return out_index;
+
+    const int channel = out_index / p.spatial_output_plane;
+    const int x = out_index % p.spatial_output_plane;
+    if (p.spatial_output_plane == p.spatial_stride)
+        return channel * p.input_cstep + x;
+
+    // For an H reduction on 4D tensors, skip a full H plane between depths.
+    return channel * p.input_cstep + x / p.spatial_stride * (p.spatial_stride * p.reduce_size) + x % p.spatial_stride;
+}
+
+int strided_input_step()
+{
+    return spatial_axis != 0 ? p.spatial_stride : p.input_cstep;
+}
+
+int strided_output_count()
+{
+    return spatial_axis != 0 ? p.output_count : p.input_plane;
+}
+
+vec2 load_channel_values(int c, int base, int step)
+{
+    const int index = c * step + base;
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
     if (stage == STAGE_CHANNEL_TILED_PACK2)
         return vec2(buffer_ld2(bottom_blob_data, index / 2));
@@ -197,41 +225,45 @@ void reduce_channels()
     const int positions_per_lane = stage == STAGE_CHANNEL_TILED_PACK2 ? 2 : 1;
     const int out_index = (int(gl_WorkGroupID.x) * tile_width + (tid & (tile_width - 1))) * positions_per_lane;
 
+    const int input_base = strided_input_base(out_index);
+    const int input_step = strided_input_step();
+    const int output_count = strided_output_count();
+
     vec2 value = vec2(init_acc());
     if (op == 10)
     {
         vec2 shift = vec2(uintBitsToFloat(0xff800000u));
-        if (out_index < p.input_plane)
+        if (out_index < output_count)
         {
             for (int c = channel_lane; c < p.reduce_size; c += channel_step)
-                shift = max(shift, load_channel_values(c, out_index));
+                shift = max(shift, load_channel_values(c, input_base, input_step));
         }
         shift = reduce_channel_lanes(shift, tid, 0, true);
 
         const bvec2 infinite = isinf(shift);
         const vec2 center = mix(shift, vec2(0.f), infinite);
         vec2 sum = vec2(0.f);
-        if (out_index < p.input_plane)
+        if (out_index < output_count)
         {
             for (int c = channel_lane; c < p.reduce_size; c += channel_step)
-                sum += exp(load_channel_values(c, out_index) - center);
+                sum += exp(load_channel_values(c, input_base, input_step) - center);
         }
         value = mix(center + log(reduce_channel_lanes(sum, tid, 1, false)), shift, infinite);
     }
     else
     {
-        if (out_index < p.input_plane)
+        if (out_index < output_count)
         {
             for (int c = channel_lane; c < p.reduce_size; c += channel_step)
             {
-                const vec2 v = load_channel_values(c, out_index);
+                const vec2 v = load_channel_values(c, input_base, input_step);
                 value = vec2(element_accum(value.r, v.r), element_accum(value.g, v.g));
             }
         }
         value = reduce_channel_lanes(value, tid, 0, false);
     }
 
-    if (channel_lane == 0 && out_index < p.input_plane)
+    if (channel_lane == 0 && out_index < output_count)
     {
         const int index = out_index / p.output_plane * p.output_cstep + out_index % p.output_plane;
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
@@ -251,25 +283,27 @@ int channel_output_index(int out_index)
 }
 
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-vec2 load_channel_pair(int c, int out_index)
+vec2 load_channel_pair(int c, int base, int step)
 {
-    return vec2(buffer_ld2(bottom_blob_data, (c * p.input_cstep + out_index) / 2));
+    return vec2(buffer_ld2(bottom_blob_data, (c * step + base) / 2));
 }
 
 void reduce_channel_pair(int out_index)
 {
+    const int input_base = strided_input_base(out_index);
+    const int input_step = strided_input_step();
     vec2 value = vec2(init_acc());
     if (op == 10)
     {
         vec2 shift = vec2(uintBitsToFloat(0xff800000u));
         for (int c = 0; c < p.reduce_size; c++)
-            shift = max(shift, load_channel_pair(c, out_index));
+            shift = max(shift, load_channel_pair(c, input_base, input_step));
 
         const bvec2 infinite = isinf(shift);
         const vec2 center = mix(shift, vec2(0.f), infinite);
         vec2 sum = vec2(0.f);
         for (int c = 0; c < p.reduce_size; c++)
-            sum += exp(load_channel_pair(c, out_index) - center);
+            sum += exp(load_channel_pair(c, input_base, input_step) - center);
 
         value = mix(center + log(sum), shift, infinite);
     }
@@ -277,7 +311,7 @@ void reduce_channel_pair(int out_index)
     {
         for (int c = 0; c < p.reduce_size; c++)
         {
-            const vec2 v = load_channel_pair(c, out_index);
+            const vec2 v = load_channel_pair(c, input_base, input_step);
             value = vec2(element_accum(value.r, v.r), element_accum(value.g, v.g));
         }
     }
@@ -290,15 +324,17 @@ void reduce_channel_pair(int out_index)
 void reduce_channels_direct()
 {
     const int out_index = int(gl_GlobalInvocationID.x);
-    if (out_index >= p.input_plane)
+    if (out_index >= strided_output_count())
         return;
 
+    const int input_base = strided_input_base(out_index);
+    const int input_step = strided_input_step();
     float value = init_acc();
     if (op == 10)
     {
         float shift = uintBitsToFloat(0xff800000u);
         for (int c = 0; c < p.reduce_size; c++)
-            shift = max(shift, float(buffer_ld1(bottom_blob_data, c * p.input_cstep + out_index)));
+            shift = max(shift, float(buffer_ld1(bottom_blob_data, c * input_step + input_base)));
 
         if (isinf(shift))
         {
@@ -308,14 +344,14 @@ void reduce_channels_direct()
         {
             float sum = 0.f;
             for (int c = 0; c < p.reduce_size; c++)
-                sum += exp(float(buffer_ld1(bottom_blob_data, c * p.input_cstep + out_index)) - shift);
+                sum += exp(float(buffer_ld1(bottom_blob_data, c * input_step + input_base)) - shift);
             value = shift + log(sum);
         }
     }
     else
     {
         for (int c = 0; c < p.reduce_size; c++)
-            value = element_accum(value, float(buffer_ld1(bottom_blob_data, c * p.input_cstep + out_index)));
+            value = element_accum(value, float(buffer_ld1(bottom_blob_data, c * input_step + input_base)));
     }
 
     buffer_st1(top_blob_data, channel_output_index(out_index), afp(finalize_out(value)));
@@ -327,7 +363,7 @@ void main()
     if (stage == STAGE_CHANNEL_PACK2)
     {
         const int out_index = int(gl_GlobalInvocationID.x) * 2;
-        if (out_index < p.input_plane)
+        if (out_index < strided_output_count())
             reduce_channel_pair(out_index);
         return;
     }

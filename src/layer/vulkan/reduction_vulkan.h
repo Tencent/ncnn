@@ -28,6 +28,10 @@ public:
     Pipeline* pipeline_reduction_channel_pack2;
     Pipeline* pipeline_reduction_channel_tiled;
     Pipeline* pipeline_reduction_channel_tiled_pack2;
+    Pipeline* pipeline_reduction_spatial;
+    Pipeline* pipeline_reduction_spatial_pack2;
+    Pipeline* pipeline_reduction_spatial_tiled;
+    Pipeline* pipeline_reduction_spatial_tiled_pack2;
 };
 
 } // namespace ncnn

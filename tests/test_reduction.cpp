@@ -451,6 +451,39 @@ static int test_reduction_gpu_channels()
     return 0;
 }
 
+static int test_reduction_gpu_spatial_axes()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    // Both alignments of the W rows, with channel padding in the input and output.
+    const ncnn::Mat shapes[] = {ncnn::Mat(3, 129), ncnn::Mat(24, 17, 5, 3), ncnn::Mat(9, 13, 7, 5)};
+    const int operations[] = {0, 3, 4, 10};
+    for (size_t i = 0; i < sizeof(shapes) / sizeof(shapes[0]); i++)
+    {
+        ncnn::Mat a = shapes[i];
+        for (int q = 0; q < a.c; q++)
+        {
+            float* ptr = a.channel(q);
+            for (int j = 0; j < a.w * a.h * a.d; j++)
+                ptr[j] = ((j * 7 + q * 11) % 29 - 14) * 0.0625f;
+        }
+
+        for (size_t j = 0; j < sizeof(operations) / sizeof(operations[0]); j++)
+        {
+            op_type = operations[j];
+            for (int keepdims = 0; keepdims < 2; keepdims++)
+            {
+                if (test_reduction_gpu_dispatch(a, keepdims, -2, true))
+                    return -1;
+                if (a.dims == 4 && test_reduction_gpu_dispatch(a, keepdims, -3, true))
+                    return -1;
+            }
+        }
+    }
+    return 0;
+}
+
 static int test_reduction_gpu_split()
 {
     if (ncnn::get_gpu_count() == 0)
@@ -649,6 +682,7 @@ int main()
 #if NCNN_VULKAN
            || test_reduction_gpu_dispatch()
            || test_reduction_gpu_channels()
+           || test_reduction_gpu_spatial_axes()
            || test_reduction_gpu_split()
            || test_reduction_gpu_fp16a()
 #endif // NCNN_VULKAN
