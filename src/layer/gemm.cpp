@@ -133,8 +133,8 @@ static void weight_block_scale_quantize_activation_row_int8(const Mat& A, int tr
 __attribute__((optimize("no-tree-vectorize")))
 #endif
 static int
-gemm_transB_int8sa(const Mat& A, int transA, const Mat& BT, const Mat& BT_scales, const Mat& input_scales, const Mat& C, Mat& top_blob, int M, int N, int K, int block_size,
-                   int quantize_term, float alpha, float beta, int broadcast_type_C, int output_transpose, const Option& opt)
+gemm_transB_wq_int8(const Mat& A, int transA, const Mat& BT, const Mat& BT_scales, const Mat& input_scales, const Mat& C, Mat& top_blob, int M, int N, int K, int block_size,
+                    int quantize_term, float alpha, float beta, int broadcast_type_C, int output_transpose, const Option& opt)
 {
     const int block_count = (K + block_size - 1) / block_size;
 
@@ -279,7 +279,7 @@ int Gemm::load_param(const ParamDict& pd)
     constant_TILE_N = pd.get(21, 0);
     constant_TILE_K = pd.get(22, 0);
 
-    const bool weight_int8 = quantize_term >= 900 && quantize_term <= 902;
+    const bool weight_int8 = is_weight_int8();
     weight_int8_rotation = weight_int8 ? pd.get(23, 0) : 0;
 
     if (output_elempack < 0)
@@ -414,7 +414,7 @@ int Gemm::load_param(const ParamDict& pd)
 
 int Gemm::load_model(const ModelBin& mb)
 {
-    const bool weight_int8 = quantize_term >= 900 && quantize_term <= 902;
+    const bool weight_int8 = is_weight_int8();
 
     if (constantA == 1)
     {
@@ -1007,7 +1007,7 @@ int Gemm::get_weight_int8_descales(Mat& descales) const
     return 0;
 }
 
-int Gemm::forward_int8s(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
+int Gemm::forward_weight_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
     if (bottom_blobs.empty() || top_blobs.empty())
         return -1;
@@ -1059,7 +1059,7 @@ int Gemm::forward_int8s(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& 
     return 0;
 }
 
-int Gemm::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
+int Gemm::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
     if (bottom_blobs.empty() || top_blobs.empty())
         return -1;
@@ -1102,7 +1102,7 @@ int Gemm::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
     if (weight_block_quantize || quantize_term == 900)
     {
         const Mat& BT_scales = weight_block_quantize ? B_data_quantize_scales : B_data_descales;
-        ret = gemm_transB_int8sa(A, transA, B_data, BT_scales, B_data_input_scales, C, top_blob, M, N, K, weight_block_quantize_block_size,
+        ret = gemm_transB_wq_int8(A, transA, B_data, BT_scales, B_data_input_scales, C, top_blob, M, N, K, weight_block_quantize_block_size,
                                  quantize_term, alpha, beta, broadcast_type_C, output_transpose, opt);
     }
     else
@@ -1214,21 +1214,21 @@ int Gemm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) cons
 int Gemm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
 #if NCNN_WEIGHT_QUANT
-    if (quantize_term >= 900 && quantize_term <= 902)
+    if (is_weight_int8())
     {
         if (quantize_term != 901 && opt.use_int8_inference)
-            return forward_int8sa(bottom_blobs, top_blobs, opt);
-        return forward_int8s(bottom_blobs, top_blobs, opt);
+            return forward_wq_int8(bottom_blobs, top_blobs, opt);
+        return forward_weight_int8(bottom_blobs, top_blobs, opt);
     }
 
     if (weight_block_quantize)
     {
         if (weight_block_quantize_bits == 8)
-            return forward_int8sa(bottom_blobs, top_blobs, opt);
+            return forward_wq_int8(bottom_blobs, top_blobs, opt);
         return forward_weight_block_quantize(bottom_blobs, top_blobs, opt);
     }
 #else
-    if (weight_block_quantize)
+    if (is_weight_int8() || weight_block_quantize)
     {
         NCNN_LOGE("please build ncnn with NCNN_WEIGHT_QUANT enabled for weight quantized inference");
         return -1;

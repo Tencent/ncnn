@@ -8,10 +8,6 @@
 namespace ncnn {
 
 #if NCNN_BF16
-#if NCNN_WEIGHT_QUANT && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
-#include "gemm_int4s.h"
-#include "gemm_int6s.h"
-#endif
 #include "gemm_bf16s.h"
 
 void pack_A_tile_bf16_bf16(const Mat& A, Mat& AT, int i, int max_ii, int k, int max_kk)

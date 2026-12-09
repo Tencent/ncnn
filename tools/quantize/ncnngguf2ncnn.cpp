@@ -21,19 +21,19 @@
 
 namespace {
 
-static const int gguf_tensor_f32 = 0;
-static const int gguf_tensor_q8_0 = 8;
+const int gguf_tensor_f32 = 0;
+const int gguf_tensor_q8_0 = 8;
 
-static const int qwen3_hidden_size = 1024;
-static const int qwen3_vocab_size = 151936;
-static const int qwen3_layer_count = 28;
+const int qwen3_hidden_size = 1024;
+const int qwen3_vocab_size = 151936;
+const int qwen3_layer_count = 28;
 
-static uint32_t load_u32(const unsigned char* p)
+uint32_t load_u32(const unsigned char* p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-static int64_t file_tell(FILE* fp)
+int64_t file_tell(FILE* fp)
 {
 #if defined(_WIN32)
     return _ftelli64(fp);
@@ -42,7 +42,7 @@ static int64_t file_tell(FILE* fp)
 #endif
 }
 
-static bool file_seek(FILE* fp, int64_t offset, int origin)
+bool file_seek(FILE* fp, int64_t offset, int origin)
 {
 #if defined(_WIN32)
     return _fseeki64(fp, offset, origin) == 0;
@@ -53,8 +53,9 @@ static bool file_seek(FILE* fp, int64_t offset, int origin)
 #endif
 }
 
-struct GGUFFile
+class GGUFFile
 {
+public:
     explicit GGUFFile(const char* path, const char* mode)
         : fp(fopen(path, mode))
     {
@@ -326,7 +327,7 @@ bool GGUFReader::write_tensor(const std::string& name, FILE* out) const
     return fwrite(scales.data(), 1, scales.size(), out) == scales.size() && fwrite(padding, 1, pad, out) == pad;
 }
 
-static bool match_qwen3_config(const GGUFReader& gguf)
+bool match_qwen3_config(const GGUFReader& gguf)
 {
     if (gguf.architecture != "qwen3" || (!gguf.rope_scaling.empty() && gguf.rope_scaling != "none"))
         return false;
@@ -360,7 +361,7 @@ static bool match_qwen3_config(const GGUFReader& gguf)
     return true;
 }
 
-static bool match_qwen3_decoder(const GGUFReader& gguf, const ncnn::Net& decoder, std::vector<std::string>& tensor_names)
+bool match_qwen3_decoder(const GGUFReader& gguf, const ncnn::Net& decoder, std::vector<std::string>& tensor_names)
 {
     static const char* const norm_names[] = {"attn_norm", "attn_q_norm", "attn_k_norm", "ffn_norm"};
     static const char* const gemm_names[] = {"attn_q", "attn_k", "attn_v", "attn_output", "ffn_gate", "ffn_up", "ffn_down"};
@@ -436,7 +437,7 @@ static bool match_qwen3_decoder(const GGUFReader& gguf, const ncnn::Net& decoder
     return gemm_index == qwen3_layer_count * 7 && norm_index == qwen3_layer_count * 4 + 1;
 }
 
-static bool write_decoder(const GGUFReader& gguf, ModelWriter& decoder, const std::vector<std::string>& tensor_names, const std::string& prefix)
+bool write_decoder(const GGUFReader& gguf, ModelWriter& decoder, const std::vector<std::string>& tensor_names, const std::string& prefix)
 {
     const std::string param_path = prefix + ".decoder.ncnn.param";
     const std::string bin_path = prefix + ".decoder.ncnn.bin";
@@ -464,7 +465,7 @@ static bool write_decoder(const GGUFReader& gguf, ModelWriter& decoder, const st
     return bin.close();
 }
 
-static bool write_embedding_and_output(const GGUFReader& gguf, const std::string& prefix, bool tied)
+bool write_embedding_and_output(const GGUFReader& gguf, const std::string& prefix, bool tied)
 {
     GGUFFile embed_param((prefix + ".embed.ncnn.param").c_str(), "wb");
     GGUFFile embed_bin((prefix + ".embed.ncnn.bin").c_str(), "wb");

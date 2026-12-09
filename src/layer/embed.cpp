@@ -153,7 +153,7 @@ static void embed_int8(const Mat& bottom_blob, const Mat& weight_data, float wei
 #endif // NCNN_INT8
 
 #if NCNN_WEIGHT_QUANT
-static void embed_q8_0(const Mat& bottom_blob, const Mat& weight_data, const Mat& scales, const Mat& bias_data, Mat& top_blob, int input_dim, const Option& opt)
+static void embed_q8_0(const Mat& bottom_blob, const Mat& weight_data, const Mat& descales, const Mat& bias_data, Mat& top_blob, int input_dim, const Option& opt)
 {
     const int num_output = top_blob.w;
     const int words = top_blob.h;
@@ -174,7 +174,7 @@ static void embed_q8_0(const Mat& bottom_blob, const Mat& weight_data, const Mat
 
         const size_t row_offset = (size_t)word_index * num_output;
         const signed char* em = (const signed char*)weight_data + row_offset;
-        const unsigned char* sptr = (const unsigned char*)scales + row_offset / 32 * 2;
+        const unsigned char* sptr = (const unsigned char*)descales + row_offset / 32 * 2;
 
         if (bias_ptr)
         {

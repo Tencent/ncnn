@@ -22,11 +22,12 @@ public:
     virtual int forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 
 protected:
+    bool is_weight_int8() const { return quantize_term >= 900 && quantize_term <= 902; }
     int get_weight_block_quantize_params(int& weight_bits, int& block_size, bool& has_input_scale) const;
 
 #if NCNN_WEIGHT_QUANT
-    int forward_int8s(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
-    int forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
+    int forward_weight_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
+    int forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
     int forward_weight_block_quantize(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 
     int get_weight_quantize_broadcast_type_C(const std::vector<Mat>& bottom_blobs, Mat& C, int M) const;

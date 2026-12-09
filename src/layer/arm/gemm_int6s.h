@@ -1,6 +1,9 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
+#ifndef GEMM_ARM_INT6S_H
+#define GEMM_ARM_INT6S_H
+
 static inline int unpack_int6(const unsigned char* ptr, int k)
 {
     const size_t offset = (size_t)(k / 4) * 3 + k % 4 * 6 / 8;
@@ -363,3 +366,5 @@ static inline void dequantize_B_tile_int6s(const Mat& B, const Mat& B_scales, Ma
         }
     }
 }
+
+#endif // GEMM_ARM_INT6S_H

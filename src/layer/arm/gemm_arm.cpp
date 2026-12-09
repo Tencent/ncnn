@@ -4602,7 +4602,7 @@ static int gemm_AT_BT_arm(const Mat& AT, const Mat& BT, const Mat& C, Mat& top_b
 
 int Gemm_arm::create_pipeline(const Option& opt)
 {
-    const bool weight_int8 = quantize_term >= 900 && quantize_term <= 902;
+    const bool weight_int8 = is_weight_int8();
 
     if (weight_int8 || weight_block_quantize)
     {
@@ -4614,10 +4614,10 @@ int Gemm_arm::create_pipeline(const Option& opt)
         BT_data_panel_width = 0;
 
         if (weight_int8 && opt.use_int8_inference && quantize_term != 901)
-            return create_pipeline_int8sa(opt);
+            return create_pipeline_wq_int8(opt);
 
         if (weight_block_quantize && weight_block_quantize_bits == 8)
-            return create_pipeline_int8sa(opt);
+            return create_pipeline_wq_int8(opt);
 
         if (weight_block_quantize_has_input_scale)
             return 0;
@@ -4786,11 +4786,11 @@ int Gemm_arm::create_pipeline(const Option& opt)
 
 int Gemm_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
-    if (quantize_term >= 900 && quantize_term <= 902)
+    if (is_weight_int8())
     {
 #if NCNN_WEIGHT_QUANT
         if (!BT_data_wq_int8.empty())
-            return forward_int8sa(bottom_blobs, top_blobs, opt);
+            return forward_wq_int8(bottom_blobs, top_blobs, opt);
         return forward_weight_quantized(bottom_blobs, top_blobs, opt);
 #else
         return Gemm::forward(bottom_blobs, top_blobs, opt);
@@ -4801,7 +4801,7 @@ int Gemm_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
     {
 #if NCNN_WEIGHT_QUANT
         if (weight_block_quantize_bits == 8)
-            return forward_int8sa(bottom_blobs, top_blobs, opt);
+            return forward_wq_int8(bottom_blobs, top_blobs, opt);
         if (!weight_block_quantize_has_input_scale)
             return forward_weight_quantized(bottom_blobs, top_blobs, opt);
 #endif // NCNN_WEIGHT_QUANT
@@ -6943,32 +6943,34 @@ static int rotate_A_convrot(const Mat& A, Mat& A_rotated, int M, int K, int tran
         }
 
         // first radix-4 pass over all rotation groups
-        int k = 0;
+        {
+            int k = 0;
 #if __ARM_NEON
-        for (; k + 15 < K; k += 16)
-        {
-            float32x4x4_t _r = vld4q_f32(ptr + k);
-            float32x4_t _sum = vmulq_n_f32(vaddq_f32(vaddq_f32(_r.val[0], _r.val[1]), vaddq_f32(_r.val[2], _r.val[3])), 0.5f);
-            float32x4x4_t _r2;
-            _r2.val[0] = vsubq_f32(_sum, _r.val[3]);
-            _r2.val[1] = vsubq_f32(_sum, _r.val[2]);
-            _r2.val[2] = vsubq_f32(_sum, _r.val[1]);
-            _r2.val[3] = vsubq_f32(_sum, _r.val[0]);
-            vst4q_f32(ptr + k, _r2);
-        }
+            for (; k + 15 < K; k += 16)
+            {
+                float32x4x4_t _r = vld4q_f32(ptr + k);
+                float32x4_t _sum = vmulq_n_f32(vaddq_f32(vaddq_f32(_r.val[0], _r.val[1]), vaddq_f32(_r.val[2], _r.val[3])), 0.5f);
+                float32x4x4_t _r2;
+                _r2.val[0] = vsubq_f32(_sum, _r.val[3]);
+                _r2.val[1] = vsubq_f32(_sum, _r.val[2]);
+                _r2.val[2] = vsubq_f32(_sum, _r.val[1]);
+                _r2.val[3] = vsubq_f32(_sum, _r.val[0]);
+                vst4q_f32(ptr + k, _r2);
+            }
 #endif // __ARM_NEON
-        for (; k < K; k += 4)
-        {
-            float* p = ptr + k;
-            const float a = p[0];
-            const float b = p[1];
-            const float c = p[2];
-            const float d = p[3];
-            const float sum = (a + b + c + d) * 0.5f;
-            p[0] = sum - d;
-            p[1] = sum - c;
-            p[2] = sum - b;
-            p[3] = sum - a;
+            for (; k < K; k += 4)
+            {
+                float* p = ptr + k;
+                const float a = p[0];
+                const float b = p[1];
+                const float c = p[2];
+                const float d = p[3];
+                const float sum = (a + b + c + d) * 0.5f;
+                p[0] = sum - d;
+                p[1] = sum - c;
+                p[2] = sum - b;
+                p[3] = sum - a;
+            }
         }
 
         for (int stride = 4; stride < group; stride *= 4)
@@ -7104,8 +7106,8 @@ int Gemm_arm::create_pipeline_weight_quantized(const Option& opt)
         panel_width = 1;
 
     const int bits = weight_block_quantize_bits;
-    Mat B_descales = B_data_quantize_scales;
-    if (bits == 8 && get_weight_int8_descales(B_descales) != 0)
+    Mat B_scales = B_data_quantize_scales;
+    if (bits == 8 && get_weight_int8_descales(B_scales) != 0)
         return -100;
 
     Mat BT;
@@ -7113,7 +7115,7 @@ int Gemm_arm::create_pipeline_weight_quantized(const Option& opt)
         BT = B_data;
     else
         BT.create(B_data.w, N, (size_t)1u);
-    Mat BT_descales(B_descales.w, N);
+    Mat BT_descales(B_scales.w, N);
     if (BT.empty() || BT_descales.empty())
         return -100;
 
@@ -7135,11 +7137,11 @@ int Gemm_arm::create_pipeline_weight_quantized(const Option& opt)
             continue;
 
         if (bits == 4)
-            pack_B_tile_int4s(B_data, B_descales, BT, BT_descales, j + jj, max_jj, K);
+            pack_B_tile_int4s(B_data, B_scales, BT, BT_descales, j + jj, max_jj, K);
         else if (bits == 6)
-            pack_B_tile_int6s(B_data, B_descales, BT, BT_descales, j + jj, max_jj, K);
+            pack_B_tile_int6s(B_data, B_scales, BT, BT_descales, j + jj, max_jj, K);
         else
-            pack_B_tile_int8s(B_data, B_descales, BT, BT_descales, j + jj, max_jj, K);
+            pack_B_tile_int8s(B_data, B_scales, BT, BT_descales, j + jj, max_jj, K);
     }
 
     BT_data_quantized = BT;
@@ -7560,7 +7562,7 @@ static int gemm_BT_arm_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
 #endif // NCNN_WEIGHT_QUANT
 
 #if NCNN_WEIGHT_QUANT
-int Gemm_arm::create_pipeline_int8sa(const Option& opt)
+int Gemm_arm::create_pipeline_wq_int8(const Option& opt)
 {
     // finalize input_elemtype from cpu capability and opt
     {
@@ -7655,7 +7657,7 @@ int Gemm_arm::create_pipeline_int8sa(const Option& opt)
     return 0;
 }
 
-int Gemm_arm::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
+int Gemm_arm::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
     if (bottom_blobs.empty() || top_blobs.empty())
         return -1;
@@ -7679,7 +7681,7 @@ int Gemm_arm::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector<M
 
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h) * A.elempack;
     const int N = constantN;
-    if (quantize_term >= 900 && (A.empty() || A.dims > 3 || (A.dims == 3 && A.h != 1) || A.elempack != 1 || A.elemsize != 4u || M <= 0 || (constantM > 0 && M != constantM)))
+    if (is_weight_int8() && (A.empty() || A.dims > 3 || (A.dims == 3 && A.h != 1) || A.elempack != 1 || A.elemsize != 4u || M <= 0 || (constantM > 0 && M != constantM)))
         return -1;
 
     int transA = this->transA;
@@ -7696,7 +7698,7 @@ int Gemm_arm::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector<M
     Mat C;
     Mat C_fp32;
     int broadcast_type_C = 0;
-    if (quantize_term >= 900)
+    if (is_weight_int8())
     {
         broadcast_type_C = get_weight_quantize_broadcast_type_C(bottom_blobs, C, M);
         if (!C.empty() && (broadcast_type_C < 0 || C.elempack != 1 || C.elemsize != 4u))

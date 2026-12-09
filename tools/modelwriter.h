@@ -2030,16 +2030,13 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             fprintf_param_value(" 23=%d", weight_int8_rotation)
 
 #if NCNN_WEIGHT_QUANT || NCNN_INT8
-            const bool weight_int8
-                = op->quantize_term >= 900 && op->quantize_term <= 902;
+            const bool weight_int8 = op->quantize_term >= 900 && op->quantize_term <= 902;
 #endif
 
 #if NCNN_WEIGHT_QUANT
-            const bool weight_block_quantize
-                = modelwriter_is_weight_block_quantize(op->quantize_term);
+            const bool weight_block_quantize = modelwriter_is_weight_block_quantize(op->quantize_term);
 #else
-            const bool weight_block_quantize
-                = false;
+            const bool weight_block_quantize = false;
 #endif
 
             if (op->constantA == 1)

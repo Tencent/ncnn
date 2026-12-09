@@ -17,6 +17,12 @@
 
 namespace ncnn {
 
+#if NCNN_WEIGHT_QUANT
+#include "gemm_int4s.h"
+#include "gemm_int6s.h"
+#include "gemm_int8s.h"
+#endif // NCNN_WEIGHT_QUANT
+
 #if NCNN_BF16
 #include "gemm_bf16s.h"
 #endif
@@ -4477,7 +4483,7 @@ static int gemm_AT_BT_mips(const Mat& AT, const Mat& BT, const Mat& C, Mat& top_
 
 int Gemm_mips::create_pipeline(const Option& opt)
 {
-    const bool weight_int8 = quantize_term >= 900 && quantize_term <= 902;
+    const bool weight_int8 = is_weight_int8();
 
     if (!weight_int8)
     {
@@ -4497,10 +4503,10 @@ int Gemm_mips::create_pipeline(const Option& opt)
         BT_data_panel_width = 0;
 
         if (weight_int8 && opt.use_int8_inference && quantize_term != 901)
-            return create_pipeline_int8sa(opt);
+            return create_pipeline_wq_int8(opt);
 
         if (weight_block_quantize && weight_block_quantize_bits == 8)
-            return create_pipeline_int8sa(opt);
+            return create_pipeline_wq_int8(opt);
 
         if (weight_block_quantize_has_input_scale)
             return 0;
@@ -4647,24 +4653,25 @@ int Gemm_mips::create_pipeline(const Option& opt)
 
 int Gemm_mips::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
-    if (quantize_term >= 900 && quantize_term <= 902)
+    if (is_weight_int8())
     {
 #if NCNN_WEIGHT_QUANT
         if (!BT_data_wq_int8.empty())
-            return forward_int8sa(bottom_blobs, top_blobs, opt);
+            return forward_wq_int8(bottom_blobs, top_blobs, opt);
         return forward_weight_quantized(bottom_blobs, top_blobs, opt);
-#endif
+#else
         return Gemm::forward(bottom_blobs, top_blobs, opt);
+#endif
     }
 
     if (weight_block_quantize)
     {
 #if NCNN_WEIGHT_QUANT
         if (weight_block_quantize_bits == 8)
-            return forward_int8sa(bottom_blobs, top_blobs, opt);
+            return forward_wq_int8(bottom_blobs, top_blobs, opt);
         if (!weight_block_quantize_has_input_scale)
             return forward_weight_quantized(bottom_blobs, top_blobs, opt);
-#endif
+#endif // NCNN_WEIGHT_QUANT
 
         return Gemm::forward(bottom_blobs, top_blobs, opt);
     }
@@ -6085,10 +6092,6 @@ static int rotate_A_convrot(const Mat& A, Mat& A_rotated, int M, int K, int tran
     return 0;
 }
 
-#include "gemm_int4s.h"
-#include "gemm_int6s.h"
-#include "gemm_int8s.h"
-
 int Gemm_mips::create_pipeline_weight_quantized(const Option& opt)
 {
     const int N = constantN;
@@ -6115,8 +6118,8 @@ int Gemm_mips::create_pipeline_weight_quantized(const Option& opt)
         panel_width = 1;
 
     const int bits = weight_block_quantize_bits;
-    Mat B_descales = B_data_quantize_scales;
-    if (bits == 8 && get_weight_int8_descales(B_descales) != 0)
+    Mat B_scales = B_data_quantize_scales;
+    if (bits == 8 && get_weight_int8_descales(B_scales) != 0)
         return -100;
 
     Mat BT;
@@ -6124,7 +6127,7 @@ int Gemm_mips::create_pipeline_weight_quantized(const Option& opt)
         BT = B_data;
     else
         BT.create(B_data.w, N, (size_t)1u);
-    Mat BT_descales(B_descales.w, N);
+    Mat BT_descales(B_scales.w, N);
     if (BT.empty() || BT_descales.empty())
         return -100;
 
@@ -6146,11 +6149,11 @@ int Gemm_mips::create_pipeline_weight_quantized(const Option& opt)
             continue;
 
         if (bits == 4)
-            pack_B_tile_int4s(B_data, B_descales, BT, BT_descales, j + jj, max_jj, K);
+            pack_B_tile_int4s(B_data, B_scales, BT, BT_descales, j + jj, max_jj, K);
         else if (bits == 6)
-            pack_B_tile_int6s(B_data, B_descales, BT, BT_descales, j + jj, max_jj, K);
+            pack_B_tile_int6s(B_data, B_scales, BT, BT_descales, j + jj, max_jj, K);
         else
-            pack_B_tile_int8s(B_data, B_descales, BT, BT_descales, j + jj, max_jj, K);
+            pack_B_tile_int8s(B_data, B_scales, BT, BT_descales, j + jj, max_jj, K);
     }
 
     BT_data_quantized = BT;
@@ -6326,7 +6329,7 @@ int Gemm_mips::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, st
     return 0;
 }
 
-int Gemm_mips::create_pipeline_int8sa(const Option& opt)
+int Gemm_mips::create_pipeline_wq_int8(const Option& opt)
 {
     const int N = constantN;
     const int K = constantK;
@@ -6378,7 +6381,7 @@ int Gemm_mips::create_pipeline_int8sa(const Option& opt)
     return 0;
 }
 
-int Gemm_mips::forward_int8sa(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
+int Gemm_mips::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
     if (bottom_blobs.empty() || top_blobs.empty())
         return -1;

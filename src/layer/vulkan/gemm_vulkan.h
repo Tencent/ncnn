@@ -30,10 +30,10 @@ protected:
     int create_pipeline_weight_quantized(const Option& opt);
     int create_pipeline_weight_quantized_cm(const Option& opt);
     int upload_model_weight_quantized(VkTransfer& cmd, const Option& opt);
-    int create_pipeline_int8sa(const Option& opt);
+    int create_pipeline_wq_int8(const Option& opt);
     int forward_weight_quantized(const std::vector<VkMat>& bottom_blobs, std::vector<VkMat>& top_blobs, VkCompute& cmd, const Option& opt) const;
-    VkMat rotate_A_convrot(const VkMat& A, int M, int K, VkCompute& cmd, const Option& opt) const;
-    int gemm_int8sa(const VkMat& A, const VkMat& C, int M, int broadcast_type_C, VkMat& top_blob, VkCompute& cmd, const Option& opt) const;
+    int rotate_A_convrot(const VkMat& A, VkMat& A_rotated, int M, int K, VkCompute& cmd, const Option& opt) const;
+    int gemm_wq_int8(const VkMat& A, const VkMat& C, int M, int broadcast_type_C, VkMat& top_blob, VkCompute& cmd, const Option& opt) const;
 #endif
 #if NCNN_INT8
     int create_pipeline_int8(const Option& opt);

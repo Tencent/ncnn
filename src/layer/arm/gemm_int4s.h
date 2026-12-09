@@ -1,6 +1,9 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
+#ifndef GEMM_ARM_INT4S_H
+#define GEMM_ARM_INT4S_H
+
 static inline uint32_t unpack_int4x4(const unsigned char* p)
 {
     const uint32_t v = p[0] | ((uint32_t)p[1] << 8);
@@ -316,3 +319,5 @@ static inline void dequantize_B_tile_int4s(const Mat& B, const Mat& B_scales, Ma
         }
     }
 }
+
+#endif // GEMM_ARM_INT4S_H
