@@ -47,12 +47,14 @@ int Reduction_vulkan::create_pipeline(const Option& opt)
                               && (opt.use_bf16_packed ? !vkdev->info.query16BitStorageFeatures().storageBuffer16BitAccess
                                   : opt.use_fp16_packed && !opt.use_fp16_storage);
 
+    const bool wide_subgroups = vkdev->info.prefer_shader_local_memory() && subgroup_size >= 64;
     spec.resize(3);
     Pipeline** pipelines[] = {&pipeline_reduction_contiguous, &pipeline_reduction_partial, &pipeline_reduction_finish,
                               &pipeline_reduction_channel, &pipeline_reduction_channel_tiled,
                               &pipeline_reduction_channel_pack2, &pipeline_reduction_channel_tiled_pack2
                              };
-    const int local_sizes[] = {large_size, large_size, small_size, 64, 64, 32, 32};
+    const int pair_size = wide_subgroups ? 32 : 64;
+    const int local_sizes[] = {large_size, large_size, small_size, 64, 64, pair_size, pair_size};
     const int stages[] = {0, 1, 2, 3, 5, 4, 6};
     const int pipeline_count = packed_words ? 7 : 5;
     for (int i = 0; i < pipeline_count; i++)
@@ -164,9 +166,13 @@ int Reduction_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompu
             const int outputs = use_pairs ? out_total / 2 : out_total;
             const int threads = pipeline->local_size_x();
 
-            // Distribute spatial tiles over multiple workgroups. The lanes
-            // left in a tile cooperate on different input channels.
-            const int target_workgroups = (int)vkdev->info.subgroup_size();
+            // Balance spatial tiles with the number of subgroups that could
+            // share the channel work. Wide discrete subgroups also benefit
+            // from distributing the output plane over more workgroups.
+            const int subgroup_size = (int)vkdev->info.subgroup_size();
+            const int channel_subgroups = std::min(subgroup_size, (reduce_size - 1) / subgroup_size + 1);
+            const bool wide_subgroups = vkdev->info.prefer_shader_local_memory() && subgroup_size >= 64;
+            const int target_workgroups = wide_subgroups ? subgroup_size : std::min(subgroup_size, channel_subgroups * channel_subgroups);
             const int target_width = (outputs - 1) / target_workgroups + 1;
             int tile_shift = 0;
             while ((1 << tile_shift) < threads && (1 << tile_shift) < target_width)
