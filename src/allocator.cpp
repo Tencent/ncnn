@@ -1412,6 +1412,7 @@ public:
 
     size_t block_size;
     size_t buffer_offset_alignment;
+    size_t host_import_alignment;
     size_t bind_memory_offset_alignment;
     std::vector<size_t> buffer_block_free_spaces;
     std::vector<VkBufferMemory*> buffer_blocks;
@@ -1781,10 +1782,11 @@ VkWeightAllocator::VkWeightAllocator(const VulkanDevice* _vkdev, bool _prefer_ho
         d->buffer_offset_alignment = least_common_multiple(d->buffer_offset_alignment, robust_storage_buffer_access_size_alignment);
     }
 
+    d->host_import_alignment = d->buffer_offset_alignment;
     if (_prefer_host_memory && vkdev->info.support_VK_EXT_external_memory_host())
     {
         size_t min_imported_host_pointer_alignment = vkdev->info.queryExternalMemoryHostProperties().minImportedHostPointerAlignment;
-        d->buffer_offset_alignment = least_common_multiple(d->buffer_offset_alignment, min_imported_host_pointer_alignment);
+        d->host_import_alignment = least_common_multiple(d->host_import_alignment, min_imported_host_pointer_alignment);
     }
 
     d->block_size = alignSize(preferred_block_size, d->buffer_offset_alignment);
@@ -2209,12 +2211,15 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
     VkMemoryRequirements memoryRequirements;
     vkGetBufferMemoryRequirements(vkdev->vkdevice(), block->buffer, &memoryRequirements);
 
+    size_t allocation_size = memoryRequirements.size;
+
     if (d->prefer_host_memory)
     {
 #if !defined(_WIN32)
         if (vkdev->info.support_VK_EXT_external_memory_host())
         {
-            void* host_ptr = fastMalloc_with_alignment(memoryRequirements.size, d->buffer_offset_alignment);
+            size_t import_size = alignSize(memoryRequirements.size, d->host_import_alignment);
+            void* host_ptr = fastMalloc_with_alignment(import_size, d->host_import_alignment);
 
             if (host_ptr)
             {
@@ -2244,7 +2249,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
                     mappable = vkdev->is_mappable(buffer_memory_type_index);
                     coherent = vkdev->is_coherent(buffer_memory_type_index);
                     cached = vkdev->is_cached(buffer_memory_type_index);
-                    block->memory = allocate_import_host_memory(memoryRequirements.size, buffer_memory_type_index, host_ptr);
+                    block->memory = allocate_import_host_memory(import_size, buffer_memory_type_index, host_ptr);
                 }
 
                 if (!block->memory)
@@ -2253,6 +2258,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
                 }
                 else
                 {
+                    allocation_size = import_size;
                     d->host_ptrs.push_back(host_ptr);
                 }
             }
@@ -2344,7 +2350,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
         block->storage_type = 1;
 
     d->buffer_blocks.push_back(block);
-    d->allocated_sizes[block->storage_type] += memoryRequirements.size;
+    d->allocated_sizes[block->storage_type] += allocation_size;
 
     d->buffer_block_free_spaces.push_back(new_block_size - aligned_size);
 
@@ -2645,13 +2651,15 @@ VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsiz
 
     // create new block
     size_t new_block_size = std::max(d->block_size, aligned_size);
+    size_t allocation_size = new_block_size;
 
     if (d->prefer_host_memory)
     {
 #if !defined(_WIN32)
         if (vkdev->info.support_VK_EXT_external_memory_host())
         {
-            void* host_ptr = fastMalloc_with_alignment(new_block_size, d->buffer_offset_alignment);
+            size_t import_size = alignSize(new_block_size, d->host_import_alignment);
+            void* host_ptr = fastMalloc_with_alignment(import_size, d->host_import_alignment);
 
             if (host_ptr)
             {
@@ -2678,7 +2686,7 @@ VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsiz
                     cached = vkdev->is_cached(image_memory_type_index);
                 }
 
-                ptr->memory = allocate_import_host_memory(new_block_size, image_memory_type_index, host_ptr);
+                ptr->memory = allocate_import_host_memory(import_size, image_memory_type_index, host_ptr);
                 if (!ptr->memory)
                 {
                     // oom
@@ -2687,6 +2695,7 @@ VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsiz
                 }
                 else
                 {
+                    allocation_size = import_size;
                     d->host_ptrs.push_back(host_ptr);
                 }
             }
@@ -2790,7 +2799,7 @@ VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsiz
     ptr->command_refcount = 0;
 
     d->image_memory_blocks.push_back(ptr->memory);
-    d->allocated_sizes[vkdev->is_device_local(ptr->memory_type_index) ? 0 : 1] += new_block_size;
+    d->allocated_sizes[vkdev->is_device_local(ptr->memory_type_index) ? 0 : 1] += allocation_size;
     d->image_memory_block_free_spaces.push_back(new_block_size - aligned_size);
 
     return ptr;
