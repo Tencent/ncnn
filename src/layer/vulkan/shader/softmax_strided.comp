@@ -14,14 +14,14 @@ const int stage_online = 3;
 layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
 
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-#define value_type vec2
-#define greater(v, maximum) greaterThan(v, maximum)
-#define load_value(index) vec2(buffer_ld2(bottom_top_blob_data, index))
+#define value_type            vec2
+#define greater(v, maximum)   greaterThan(v, maximum)
+#define load_value(index)     vec2(buffer_ld2(bottom_top_blob_data, index))
 #define store_value(index, v) buffer_st2(bottom_top_blob_data, index, afpvec2(v))
 #else
-#define value_type float
-#define greater(v, maximum) ((v) > (maximum))
-#define load_value(index) float(buffer_ld1(bottom_top_blob_data, index))
+#define value_type            float
+#define greater(v, maximum)   ((v) > (maximum))
+#define load_value(index)     float(buffer_ld1(bottom_top_blob_data, index))
 #define store_value(index, v) buffer_st1(bottom_top_blob_data, index, afp(v))
 #endif
 

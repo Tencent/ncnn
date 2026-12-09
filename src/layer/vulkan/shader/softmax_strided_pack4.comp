@@ -15,9 +15,9 @@ const int stage_online = 3;
 
 layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
 
-#define value_type vec4
-#define greater(v, maximum) greaterThan(v, maximum)
-#define load_value(index) vec4(buffer_ld4(bottom_top_blob_data, index))
+#define value_type            vec4
+#define greater(v, maximum)   greaterThan(v, maximum)
+#define load_value(index)     vec4(buffer_ld4(bottom_top_blob_data, index))
 #define store_value(index, v) buffer_st4(bottom_top_blob_data, index, afpvec4(v))
 
 layout(binding = 1) buffer coefficients_blob { value_type coefficients_data[]; };
