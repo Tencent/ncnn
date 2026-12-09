@@ -43,7 +43,8 @@ int Reduction_vulkan::create_pipeline(const Option& opt)
 
     spec.resize(3);
     Pipeline** pipelines[] = {&pipeline_reduction_contiguous, &pipeline_reduction_small, &pipeline_reduction_partial,
-                              &pipeline_reduction_finish, &pipeline_reduction_channel};
+                              &pipeline_reduction_finish, &pipeline_reduction_channel
+                             };
     const int local_sizes[] = {large_size, small_size, large_size, small_size, 64};
     const int stages[] = {0, 0, 1, 2, 3};
     for (int i = 0; i < 5; i++)
