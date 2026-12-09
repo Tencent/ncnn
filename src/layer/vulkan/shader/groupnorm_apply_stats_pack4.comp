@@ -6,8 +6,8 @@
 layout(constant_id = 0) const int affine = 0;
 
 layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
-layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
-layout(binding = 2) readonly buffer beta_blob { sfp beta_data[]; };
+layout(binding = 1) readonly buffer gamma_blob { sfpvec4 gamma_data[]; };
+layout(binding = 2) readonly buffer beta_blob { sfpvec4 beta_data[]; };
 layout(binding = 3) readonly buffer stats_blob { float stats_data[]; };
 
 layout(push_constant) uniform parameter
@@ -46,10 +46,8 @@ void main()
 
     if (affine != 0)
     {
-        const vec4 gamma = vec4(buffer_ld1(gamma_data, channels.r), buffer_ld1(gamma_data, channels.g),
-                                buffer_ld1(gamma_data, channels.b), buffer_ld1(gamma_data, channels.a));
-        const vec4 beta = vec4(buffer_ld1(beta_data, channels.r), buffer_ld1(beta_data, channels.g),
-                               buffer_ld1(beta_data, channels.b), buffer_ld1(beta_data, channels.a));
+        const vec4 gamma = vec4(buffer_ld4(gamma_data, channel_pack));
+        const vec4 beta = vec4(buffer_ld4(beta_data, channel_pack));
         v = v * gamma + beta;
     }
     buffer_st4(bottom_top_blob_data, index, afpvec4(v));

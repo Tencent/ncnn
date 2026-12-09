@@ -11,8 +11,8 @@ layout(constant_id = 1) const int affine = 0;
 layout(constant_id = 2) const int local_size_x = 128;
 
 layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
-layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
-layout(binding = 2) readonly buffer beta_blob { sfp beta_data[]; };
+layout(binding = 1) readonly buffer gamma_blob { sfpvec4 gamma_data[]; };
+layout(binding = 2) readonly buffer beta_blob { sfpvec4 beta_data[]; };
 layout(binding = 3) writeonly buffer stats_blob { float stats_data[]; };
 
 layout(push_constant) uniform parameter
@@ -125,16 +125,13 @@ void main()
 
     for (int channel_pack = first_pack + channel_lane; channel_pack < first_pack + packed_channels; channel_pack += channel_step)
     {
-        const int channel = channel_pack * 4;
         const int offset = channel_pack * p.cstep;
         vec4 gamma = vec4(1.f);
         vec4 beta = vec4(0.f);
         if (affine != 0)
         {
-            gamma = vec4(buffer_ld1(gamma_data, channel), buffer_ld1(gamma_data, channel + 1),
-                         buffer_ld1(gamma_data, channel + 2), buffer_ld1(gamma_data, channel + 3));
-            beta = vec4(buffer_ld1(beta_data, channel), buffer_ld1(beta_data, channel + 1),
-                        buffer_ld1(beta_data, channel + 2), buffer_ld1(beta_data, channel + 3));
+            gamma = vec4(buffer_ld4(gamma_data, channel_pack));
+            beta = vec4(buffer_ld4(beta_data, channel_pack));
         }
         for (int x = spatial_lane; x < p.size; x += spatial_lanes)
         {
