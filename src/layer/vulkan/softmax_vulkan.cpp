@@ -12,6 +12,9 @@ Softmax_vulkan::Softmax_vulkan()
     support_vulkan = true;
     support_vulkan_packing = true;
 
+    pipeline_softmax = 0;
+    pipeline_softmax_pack4 = 0;
+
     pipeline_softmax_reduce_max = 0;
     pipeline_softmax_exp_sub_max = 0;
     pipeline_softmax_reduce_sum = 0;
@@ -27,6 +30,25 @@ int Softmax_vulkan::create_pipeline(const Option& opt)
 {
     const Mat& shape = top_shapes.empty() ? Mat() : top_shapes[0];
     int positive_axis = axis < 0 ? shape.dims + axis : axis;
+
+    const int local_size_x = std::max(64u, vkdev->info.subgroup_size());
+    if (shape.dims == 0 || (positive_axis == shape.dims - 1 && shape.w >= local_size_x))
+    {
+        pipeline_softmax = new Pipeline(vkdev);
+        pipeline_softmax_pack4 = new Pipeline(vkdev);
+
+        pipeline_softmax->set_local_size_xyz(local_size_x, 1, 1);
+        pipeline_softmax_pack4->set_local_size_xyz(local_size_x, 1, 1);
+
+        std::vector<vk_specialization_type> specializations(1);
+        specializations[0].i = pipeline_softmax->local_size_x();
+
+        pipeline_softmax->create(LayerShaderType::softmax, opt, specializations);
+        pipeline_softmax_pack4->create(LayerShaderType::softmax_pack4, opt, specializations);
+
+        if (shape.dims != 0)
+            return 0;
+    }
 
     int elempack = shape.elempack;
     size_t elemsize = shape.elemsize;
@@ -191,6 +213,12 @@ int Softmax_vulkan::create_pipeline(const Option& opt)
 
 int Softmax_vulkan::destroy_pipeline(const Option& /*opt*/)
 {
+    delete pipeline_softmax;
+    pipeline_softmax = 0;
+
+    delete pipeline_softmax_pack4;
+    pipeline_softmax_pack4 = 0;
+
     delete pipeline_softmax_reduce_max;
     pipeline_softmax_reduce_max = 0;
 
@@ -228,6 +256,32 @@ int Softmax_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
     size_t elemsize = bottom_top_blob.elemsize;
     int elempack = bottom_top_blob.elempack;
     int positive_axis = axis < 0 ? dims + axis : axis;
+
+    // keep the existing path for short rows when both paths are available
+    const Pipeline* pipeline_softmax_fused = elempack == 4 ? pipeline_softmax_pack4 : pipeline_softmax;
+    if (pipeline_softmax_fused && positive_axis == dims - 1
+            && (!pipeline_softmax_reduce_max || w >= (int)pipeline_softmax_fused->local_size_x()))
+    {
+        std::vector<VkMat> bindings(1);
+        bindings[0] = bottom_top_blob;
+
+        std::vector<vk_constant_type> constants(elempack == 4 ? 3 : 2);
+        constants[0].i = w;
+        constants[1].i = bottom_top_blob.cstep;
+        if (elempack == 4)
+            constants[2].i = dims;
+
+        VkMat dispatcher;
+        dispatcher.w = pipeline_softmax_fused->local_size_x();
+        dispatcher.h = h * d;
+        dispatcher.c = channels;
+
+        cmd.record_pipeline(pipeline_softmax_fused, bindings, constants, dispatcher);
+        return 0;
+    }
+
+    if (!pipeline_softmax_reduce_max)
+        return -1;
 
     VkMat max_workspace;
     VkMat sum_workspace;

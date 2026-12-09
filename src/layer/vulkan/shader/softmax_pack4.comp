@@ -1,0 +1,88 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int local_size_x = 64;
+
+layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int w;
+    int cstep;
+    int dims;
+} p;
+
+shared vec4 max_shared[local_size_x];
+shared vec4 sum_shared[local_size_x];
+
+void main()
+{
+    int lx = int(gl_LocalInvocationID.x);
+    int gy = int(gl_WorkGroupID.y);
+    int gz = int(gl_WorkGroupID.z);
+    int offset = gz * p.cstep + gy * p.w;
+
+    // keep the first element in a register for short rows
+    vec4 v0 = vec4(-3.402823466e+38);
+    if (lx < p.w)
+        v0 = vec4(buffer_ld4(bottom_top_blob_data, offset + lx));
+
+    vec4 max_value = v0;
+    for (int i = lx + local_size_x; i < p.w; i += local_size_x)
+    {
+        vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + i));
+        max_value = max(max_value, v);
+    }
+
+    max_shared[lx] = max_value;
+    barrier();
+    for (int s = local_size_x / 2; s > 0; s /= 2)
+    {
+        if (lx < s)
+            max_shared[lx] = max(max_shared[lx], max_shared[lx + s]);
+        barrier();
+    }
+    max_value = max_shared[0];
+
+    if (p.dims == 1)
+    {
+        vec2 max2 = max(max_value.rg, max_value.ba);
+        max_value = vec4(max(max2.r, max2.g));
+    }
+
+    vec4 e0 = lx < p.w ? exp(v0 - max_value) : vec4(0.f);
+    vec4 sum_value = e0;
+    for (int i = lx + local_size_x; i < p.w; i += local_size_x)
+    {
+        vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + i));
+        sum_value += exp(v - max_value);
+    }
+
+    sum_shared[lx] = sum_value;
+    barrier();
+    for (int s = local_size_x / 2; s > 0; s /= 2)
+    {
+        if (lx < s)
+            sum_shared[lx] += sum_shared[lx + s];
+        barrier();
+    }
+    sum_value = sum_shared[0];
+
+    if (p.dims == 1)
+    {
+        vec2 sum2 = sum_value.rg + sum_value.ba;
+        sum_value = vec4(sum2.r + sum2.g);
+    }
+
+    vec4 inv_sum = vec4(1.f) / sum_value;
+    if (lx < p.w)
+        buffer_st4(bottom_top_blob_data, offset + lx, afpvec4(e0 * inv_sum));
+
+    for (int i = lx + local_size_x; i < p.w; i += local_size_x)
+    {
+        vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + i));
+        buffer_st4(bottom_top_blob_data, offset + i, afpvec4(exp(v - max_value) * inv_sum));
+    }
+}

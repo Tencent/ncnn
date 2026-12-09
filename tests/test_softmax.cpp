@@ -86,6 +86,17 @@ static int test_softmax_3()
            || test_softmax_axes(RandomMat(127));
 }
 
+static int test_softmax_contiguous_axis()
+{
+    // single element, partial workgroups, a packed reduction axis and padded channel steps
+    return 0
+           || test_softmax(RandomMat(1, 7), -1)
+           || test_softmax(RandomMat(129, 7), 1)
+           || test_softmax(RandomMat(65, 3, 3, 4), -1)
+           || test_softmax(RandomMat(260), 0)
+           || test_softmax(RandomMat(513), -1);
+}
+
 static int test_softmax_cpu_fp16a(ncnn::Mat a, int axis)
 {
     // equal inputs, so every output is exactly 1/n and each sum adds n ones
@@ -317,6 +328,7 @@ int main()
            || test_softmax_1()
            || test_softmax_2()
            || test_softmax_3()
+           || test_softmax_contiguous_axis()
            || test_softmax_cpu_fp16a()
            || test_softmax_large()
 #if NCNN_VULKAN

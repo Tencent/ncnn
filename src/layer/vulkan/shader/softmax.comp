@@ -1,0 +1,86 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int local_size_x = 64;
+
+layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int w;
+    int cstep;
+} p;
+
+shared float max_shared[local_size_x];
+shared float sum_shared[local_size_x];
+
+float load_value(int i)
+{
+    // packed scalars may share a storage word with another invocation
+#if NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess
+    return unpackBFloat2x16(atomicOr(bottom_top_blob_data[i / 2], 0u))[i % 2];
+#elif NCNN_fp16_packed
+    return unpackHalf2x16(atomicOr(bottom_top_blob_data[i / 2], 0u))[i % 2];
+#else
+    return float(buffer_ld1(bottom_top_blob_data, i));
+#endif
+}
+
+void main()
+{
+    int lx = int(gl_LocalInvocationID.x);
+    int gy = int(gl_WorkGroupID.y);
+    int gz = int(gl_WorkGroupID.z);
+    int offset = gz * p.cstep + gy * p.w;
+
+    // keep the first element in a register for short rows
+    float v0 = -3.402823466e+38f;
+    if (lx < p.w)
+        v0 = load_value(offset + lx);
+
+    float max_value = v0;
+    for (int i = lx + local_size_x; i < p.w; i += local_size_x)
+    {
+        float v = load_value(offset + i);
+        max_value = max(max_value, v);
+    }
+
+    max_shared[lx] = max_value;
+    barrier();
+    for (int s = local_size_x / 2; s > 0; s /= 2)
+    {
+        if (lx < s)
+            max_shared[lx] = max(max_shared[lx], max_shared[lx + s]);
+        barrier();
+    }
+    max_value = max_shared[0];
+
+    float e0 = lx < p.w ? exp(v0 - max_value) : 0.f;
+    float sum_value = e0;
+    for (int i = lx + local_size_x; i < p.w; i += local_size_x)
+    {
+        float v = load_value(offset + i);
+        sum_value += exp(v - max_value);
+    }
+
+    sum_shared[lx] = sum_value;
+    barrier();
+    for (int s = local_size_x / 2; s > 0; s /= 2)
+    {
+        if (lx < s)
+            sum_shared[lx] += sum_shared[lx + s];
+        barrier();
+    }
+    float inv_sum = 1.f / sum_shared[0];
+
+    if (lx < p.w)
+        buffer_st1(bottom_top_blob_data, offset + lx, afp(e0 * inv_sum));
+
+    for (int i = lx + local_size_x; i < p.w; i += local_size_x)
+    {
+        float v = load_value(offset + i);
+        buffer_st1(bottom_top_blob_data, offset + i, afp(exp(v - max_value) * inv_sum));
+    }
+}

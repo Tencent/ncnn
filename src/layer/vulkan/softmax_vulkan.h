@@ -20,6 +20,9 @@ public:
     virtual int forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, const Option& opt) const;
 
 public:
+    Pipeline* pipeline_softmax;
+    Pipeline* pipeline_softmax_pack4;
+
     Pipeline* pipeline_softmax_reduce_max;
     Pipeline* pipeline_softmax_exp_sub_max;
     Pipeline* pipeline_softmax_reduce_sum;
