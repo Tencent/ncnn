@@ -46,7 +46,7 @@ int Softmax_vulkan::create_pipeline(const Option& opt)
         // they fit in one subgroup or the device favors shared-memory fan-in.
         Option opt_pack4 = opt;
         opt_pack4.use_subgroup_ops = opt.use_subgroup_ops
-                                    && (vkdev->info.prefer_shader_local_memory() || vkdev->info.min_subgroup_size() >= (uint32_t)local_size_x);
+                                     && (vkdev->info.prefer_shader_local_memory() || vkdev->info.min_subgroup_size() >= (uint32_t)local_size_x);
         pipeline_softmax_pack4->set_local_size_xyz(local_size_x, 1, 1);
         specializations[0].i = pipeline_softmax_pack4->local_size_x();
         ret = pipeline_softmax_pack4->create(LayerShaderType::softmax_pack4, opt_pack4, specializations);
