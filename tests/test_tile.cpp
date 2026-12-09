@@ -220,6 +220,75 @@ static int test_tile_3()
            || test_tile(c, IntArray(1, 3, 2, 2));
 }
 
+static int test_tile_3d_four_repeats()
+{
+    ncnn::Mat a(4, 3, 2);
+    for (int q = 0; q < a.c; q++)
+    {
+        for (int y = 0; y < a.h; y++)
+        {
+            float* row = a.channel(q).row(y);
+            for (int x = 0; x < a.w; x++)
+            {
+                row[x] = (float)(q * a.h * a.w + y * a.w + x);
+            }
+        }
+    }
+
+    const std::vector<int> repeats_array = IntArray(3, 2, 1, 2);
+    ncnn::Mat repeats(repeats_array.size());
+    int* repeats_ptr = repeats;
+    for (size_t i = 0; i < repeats_array.size(); i++)
+    {
+        repeats_ptr[i] = repeats_array[i];
+    }
+
+    ncnn::ParamDict pd;
+    pd.set(2, repeats);
+
+    ncnn::Layer* op = ncnn::create_layer(ncnn::LayerType::Tile);
+    if (!op)
+        return -1;
+
+    int ret = op->load_param(pd);
+    ncnn::Mat b;
+    if (ret == 0)
+    {
+        ncnn::Option opt;
+        opt.num_threads = 1;
+        ret = op->forward(a, b, opt);
+    }
+    delete op;
+
+    if (ret != 0 || b.dims != 4 || b.w != 8 || b.h != 3 || b.d != 4 || b.c != 3)
+    {
+        fprintf(stderr, "test_tile_3d_four_repeats failed output shape=(%d %d %d %d %d)\n", b.dims, b.w, b.h, b.d, b.c);
+        return -1;
+    }
+
+    for (int q = 0; q < b.c; q++)
+    {
+        for (int z = 0; z < b.d; z++)
+        {
+            for (int y = 0; y < b.h; y++)
+            {
+                const float* row = b.channel(q).depth(z).row(y);
+                for (int x = 0; x < b.w; x++)
+                {
+                    const float expected = a.channel(z % a.c).row(y)[x % a.w];
+                    if (row[x] != expected)
+                    {
+                        fprintf(stderr, "test_tile_3d_four_repeats failed at (%d %d %d %d)\n", q, z, y, x);
+                        return -1;
+                    }
+                }
+            }
+        }
+    }
+
+    return test_layer("Tile", pd, std::vector<ncnn::Mat>(), a);
+}
+
 static ncnn::Mat param_int_array(int size, int value)
 {
     ncnn::Mat m(size);
@@ -290,6 +359,7 @@ int main()
            || test_tile_1()
            || test_tile_2()
            || test_tile_3()
+           || test_tile_3d_four_repeats()
 #if NCNN_VALIDATION
            || test_tile_load_param()
            || test_tile_load_param_axis()
