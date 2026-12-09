@@ -16,17 +16,48 @@ layout(push_constant) uniform parameter
 shared float max_shared[local_size_x];
 shared float sum_shared[local_size_x];
 
-float load_value(int i)
+float workgroup_max(float v, int tid)
 {
-    // packed scalars may share a storage word with another invocation
-#if NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess
-    return unpackBFloat2x16(atomicOr(bottom_top_blob_data[i / 2], 0u))[i % 2];
-#elif NCNN_fp16_packed
-    return unpackHalf2x16(atomicOr(bottom_top_blob_data[i / 2], 0u))[i % 2];
+    max_shared[tid] = v;
+    barrier();
+
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    {
+        if (tid < stride)
+            max_shared[tid] = max(max_shared[tid], max_shared[tid + stride]);
+        barrier();
+    }
+
+    return max_shared[0];
+}
+
+float workgroup_sum(float v, int tid)
+{
+    sum_shared[tid] = v;
+    barrier();
+
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    {
+        if (tid < stride)
+            sum_shared[tid] += sum_shared[tid + stride];
+        barrier();
+    }
+
+    return sum_shared[0];
+}
+
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+float load_boundary(int i)
+{
+    // The other half can belong to a neighboring row.
+    const uint word = atomicAdd(bottom_top_blob_data[i / 2], 0u);
+#if NCNN_bf16_packed
+    return unpackBFloat2x16(word)[i & 1];
 #else
-    return float(buffer_ld1(bottom_top_blob_data, i));
+    return unpackHalf2x16(word)[i & 1];
 #endif
 }
+#endif
 
 void main()
 {
@@ -35,52 +66,85 @@ void main()
     int gz = int(gl_WorkGroupID.z);
     int offset = gz * p.cstep + gy * p.w;
 
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+    // Assign each full word to one invocation. Only misaligned row boundaries need atomics.
+    const int start = offset & 1;
+    const int end = p.w - ((offset + p.w) & 1);
+    const int first = start + lx * 2;
+    const int stride = local_size_x * 2;
+    const float lowest = -3.402823466e+38f;
+    float head = lowest;
+    float tail = lowest;
+    if (lx == 0)
+    {
+        if (start != 0)
+            head = load_boundary(offset);
+        if (end != p.w)
+            tail = load_boundary(offset + end);
+    }
+
+    vec2 v0 = first < end ? vec2(buffer_ld2(bottom_top_blob_data, (offset + first) / 2)) : vec2(lowest);
+    vec2 max_pair = v0;
+    for (int i = first + stride; i < end; i += stride)
+        max_pair = max(max_pair, vec2(buffer_ld2(bottom_top_blob_data, (offset + i) / 2)));
+
+    float max_value = workgroup_max(max(max(max_pair.r, max_pair.g), max(head, tail)), lx);
+    vec2 e0 = first < end ? exp(v0 - max_value) : vec2(0.f);
+    float head_exp = lx == 0 && start != 0 ? exp(head - max_value) : 0.f;
+    float tail_exp = lx == 0 && end != p.w ? exp(tail - max_value) : 0.f;
+    vec2 sum_pair = e0;
+    for (int i = first + stride; i < end; i += stride)
+        sum_pair += exp(vec2(buffer_ld2(bottom_top_blob_data, (offset + i) / 2)) - max_value);
+
+    float inv_sum = 1.f / workgroup_sum(sum_pair.r + sum_pair.g + head_exp + tail_exp, lx);
+    if (first < end)
+        buffer_st2(bottom_top_blob_data, (offset + first) / 2, afpvec2(e0 * inv_sum));
+    for (int i = first + stride; i < end; i += stride)
+    {
+        const int word = (offset + i) / 2;
+        vec2 v = vec2(buffer_ld2(bottom_top_blob_data, word));
+        buffer_st2(bottom_top_blob_data, word, afpvec2(exp(v - max_value) * inv_sum));
+    }
+    if (lx == 0)
+    {
+        if (start != 0)
+            buffer_st1(bottom_top_blob_data, offset, afp(head_exp * inv_sum));
+        if (end != p.w)
+            buffer_st1(bottom_top_blob_data, offset + end, afp(tail_exp * inv_sum));
+    }
+#else
     // keep the first element in a register for short rows
     float v0 = -3.402823466e+38f;
     if (lx < p.w)
-        v0 = load_value(offset + lx);
+        v0 = float(buffer_ld1(bottom_top_blob_data, offset + lx));
 
     float max_value = v0;
     for (int i = lx + local_size_x; i < p.w; i += local_size_x)
     {
-        float v = load_value(offset + i);
+        float v = float(buffer_ld1(bottom_top_blob_data, offset + i));
         max_value = max(max_value, v);
     }
 
-    max_shared[lx] = max_value;
-    barrier();
-    for (int s = local_size_x / 2; s > 0; s /= 2)
-    {
-        if (lx < s)
-            max_shared[lx] = max(max_shared[lx], max_shared[lx + s]);
-        barrier();
-    }
-    max_value = max_shared[0];
+    max_value = workgroup_max(max_value, lx);
 
     float e0 = lx < p.w ? exp(v0 - max_value) : 0.f;
     float sum_value = e0;
     for (int i = lx + local_size_x; i < p.w; i += local_size_x)
     {
-        float v = load_value(offset + i);
+        float v = float(buffer_ld1(bottom_top_blob_data, offset + i));
         sum_value += exp(v - max_value);
     }
 
-    sum_shared[lx] = sum_value;
-    barrier();
-    for (int s = local_size_x / 2; s > 0; s /= 2)
-    {
-        if (lx < s)
-            sum_shared[lx] += sum_shared[lx + s];
-        barrier();
-    }
-    float inv_sum = 1.f / sum_shared[0];
+    sum_value = workgroup_sum(sum_value, lx);
+    float inv_sum = 1.f / sum_value;
 
     if (lx < p.w)
         buffer_st1(bottom_top_blob_data, offset + lx, afp(e0 * inv_sum));
 
     for (int i = lx + local_size_x; i < p.w; i += local_size_x)
     {
-        float v = load_value(offset + i);
+        float v = float(buffer_ld1(bottom_top_blob_data, offset + i));
         buffer_st1(bottom_top_blob_data, offset + i, afp(exp(v - max_value) * inv_sum));
     }
+#endif
 }

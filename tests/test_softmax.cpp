@@ -181,6 +181,48 @@ static int test_softmax_large()
 }
 
 #if NCNN_VULKAN
+static int test_softmax_gpu_packed_rows()
+{
+    if (ncnn::get_gpu_count() == 0 || !ncnn::get_gpu_info().support_fp16_packed())
+        return 0;
+
+    // Adjacent odd-width rows share a packed word even though different workgroups own them.
+    ncnn::Mat a(257, 3, 3);
+    for (int q = 0; q < a.c; q++)
+    {
+        float* ptr = a.channel(q);
+        for (int i = 0; i < a.w * a.h; i++)
+            ptr[i] = ((i * 13 + q * 19) % 47 - 23) * 0.125f;
+    }
+
+    ncnn::ParamDict pd;
+    pd.set(0, -1);
+    pd.set(1, 1); // fixbug0
+    const std::vector<ncnn::Mat> weights;
+
+    ncnn::Mat expected;
+    const int reference_ret = test_layer_naive(ncnn::LayerType::Softmax, pd, weights, a, expected, 0);
+    if (reference_ret != 0)
+        return reference_ret;
+
+    ncnn::Option opt;
+    opt.use_fp16_packed = true;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+
+    ncnn::Mat actual;
+    const int ret = test_layer_gpu(ncnn::LayerType::Softmax, pd, weights, opt, a, actual, a.shape(), 0);
+    if (ret != 0 || CompareMat(expected, actual, 0.001f) != 0)
+    {
+        fprintf(stderr, "test_softmax_gpu_packed_rows failed ret=%d\n", ret);
+        return -1;
+    }
+
+    return 0;
+}
+
 static int test_softmax_gpu_fp16a(const ncnn::Mat& a, int axis)
 {
     ncnn::ParamDict pd;
@@ -332,6 +374,7 @@ int main()
            || test_softmax_cpu_fp16a()
            || test_softmax_large()
 #if NCNN_VULKAN
+           || test_softmax_gpu_packed_rows()
            || test_softmax_gpu_fp16a()
 #endif
            // pack8 rows include a full avx512 block, an eight-element tail and a scalar tail
