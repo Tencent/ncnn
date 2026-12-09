@@ -84,244 +84,61 @@ int GroupNorm_vulkan::create_pipeline(const Option& opt)
         return pipeline_groupnorm_apply_stats_pack4->create(LayerShaderType::groupnorm_apply_stats_pack4, opt, specializations);
     }
 
-    const Mat& shape = top_shapes.empty() ? Mat() : top_shapes[0];
+    // Shape parameters come from the VkMat at dispatch time.
+    const std::vector<vk_specialization_type> empty;
+    const std::vector<vk_specialization_type> mean(4);
+    const std::vector<vk_specialization_type> variance(10);
+    const std::vector<vk_specialization_type> norm(5);
+    std::vector<vk_specialization_type> coeffs(4);
+    coeffs[0].f = eps;
+    coeffs[1].i = affine;
+    coeffs[3].i = channels / group;
 
-    // resolve total actual channels
-    int _channels = channels;
-    if (shape.dims == 1) _channels = shape.w * shape.elempack;
-    if (shape.dims == 2) _channels = shape.h * shape.elempack;
-    if (shape.dims == 3 || shape.dims == 4) _channels = shape.c * shape.elempack;
+    Pipeline** pipelines[2][7] = {
+        {&pipeline_groupnorm_reduce_sum4_fp16_to_fp32,
+         &pipeline_groupnorm_reduce_sum4_fp32[0],
+         &pipeline_groupnorm_reduce_sum4_fp32[1],
+         &pipeline_groupnorm_reduce_mean,
+         &pipeline_groupnorm_sub_mean_square,
+         &pipeline_groupnorm_coeffs,
+         &pipeline_groupnorm_norm},
+        {&pipeline_groupnorm_reduce_sum4_fp16_to_fp32_pack4,
+         &pipeline_groupnorm_reduce_sum4_fp32_pack4[0],
+         &pipeline_groupnorm_reduce_sum4_fp32_pack4[1],
+         &pipeline_groupnorm_reduce_mean_pack4,
+         &pipeline_groupnorm_sub_mean_square_pack4,
+         &pipeline_groupnorm_coeffs_pack4,
+         &pipeline_groupnorm_norm_pack4},
+    };
+    const int shader_types[2][7] = {
+        {LayerShaderType::groupnorm_reduce_sum4_fp16_to_fp32,
+         LayerShaderType::groupnorm_reduce_sum4_fp32,
+         LayerShaderType::groupnorm_reduce_sum4_fp32,
+         LayerShaderType::groupnorm_reduce_mean,
+         LayerShaderType::groupnorm_sub_mean_square,
+         LayerShaderType::groupnorm_coeffs,
+         LayerShaderType::groupnorm_norm},
+        {LayerShaderType::groupnorm_reduce_sum4_fp16_to_fp32_pack4,
+         LayerShaderType::groupnorm_reduce_sum4_fp32_pack4,
+         LayerShaderType::groupnorm_reduce_sum4_fp32_pack4,
+         LayerShaderType::groupnorm_reduce_mean_pack4,
+         LayerShaderType::groupnorm_sub_mean_square_pack4,
+         LayerShaderType::groupnorm_coeffs_pack4,
+         LayerShaderType::groupnorm_norm_pack4},
+    };
+    const std::vector<vk_specialization_type>* specializations[7] = {&empty, &empty, &empty, &mean, &variance, &coeffs, &norm};
+    const int local_sizes[7][3] = {{16, 1, 4}, {16, 1, 4}, {16, 1, 4}, {64, 1, 1}, {4, 4, 4}, {64, 1, 1}, {4, 4, 4}};
 
-    int elempack = 1;
-    if (_channels != 0) elempack = _channels % 4 == 0 ? 4 : 1;
-
-    size_t elemsize;
-    if (opt.use_fp16_storage || opt.use_fp16_packed || opt.use_bf16_storage || opt.use_bf16_packed)
+    for (int pack = 0; pack < 2; pack++)
     {
-        elemsize = elempack * 2u;
-    }
-    else
-    {
-        elemsize = elempack * 4u;
-    }
-
-    int channels_g = _channels / group;
-
-    // workspace for per-channel partial sums (after reduce_sum4 chain)
-    Mat workspace_shape;
-    if (_channels != 0) workspace_shape = Mat(1, 1, _channels / elempack, (void*)0, elemsize, elempack);
-
-    // reduce_sum4 pipelines
-    {
-        Mat local_size_xyz;
+        for (int i = 0; i < 7; i++)
         {
-            local_size_xyz = Mat(16, 1, _channels ? std::min(4, _channels / elempack) : 4, (void*)0);
-            if (workspace_shape.dims != 0)
-            {
-                local_size_xyz.w = 16;
-                local_size_xyz.h = 1;
-                local_size_xyz.c = std::min(4, workspace_shape.c);
-            }
-        }
-
-        // pack1
-        if (elempack == 1 || _channels == 0)
-        {
-            pipeline_groupnorm_reduce_sum4_fp16_to_fp32 = new Pipeline(vkdev);
-            pipeline_groupnorm_reduce_sum4_fp16_to_fp32->set_optimal_local_size_xyz(local_size_xyz);
-            pipeline_groupnorm_reduce_sum4_fp16_to_fp32->create(LayerShaderType::groupnorm_reduce_sum4_fp16_to_fp32, opt, std::vector<vk_specialization_type>());
-
-            pipeline_groupnorm_reduce_sum4_fp32[0] = new Pipeline(vkdev);
-            pipeline_groupnorm_reduce_sum4_fp32[0]->set_optimal_local_size_xyz(local_size_xyz);
-            pipeline_groupnorm_reduce_sum4_fp32[0]->create(LayerShaderType::groupnorm_reduce_sum4_fp32, opt, std::vector<vk_specialization_type>());
-            pipeline_groupnorm_reduce_sum4_fp32[1] = new Pipeline(vkdev);
-            pipeline_groupnorm_reduce_sum4_fp32[1]->set_optimal_local_size_xyz(local_size_xyz);
-            pipeline_groupnorm_reduce_sum4_fp32[1]->create(LayerShaderType::groupnorm_reduce_sum4_fp32, opt, std::vector<vk_specialization_type>());
-        }
-
-        // pack4
-        if (elempack == 4 || _channels == 0)
-        {
-            pipeline_groupnorm_reduce_sum4_fp16_to_fp32_pack4 = new Pipeline(vkdev);
-            pipeline_groupnorm_reduce_sum4_fp16_to_fp32_pack4->set_optimal_local_size_xyz(local_size_xyz);
-            pipeline_groupnorm_reduce_sum4_fp16_to_fp32_pack4->create(LayerShaderType::groupnorm_reduce_sum4_fp16_to_fp32_pack4, opt, std::vector<vk_specialization_type>());
-
-            pipeline_groupnorm_reduce_sum4_fp32_pack4[0] = new Pipeline(vkdev);
-            pipeline_groupnorm_reduce_sum4_fp32_pack4[0]->set_optimal_local_size_xyz(local_size_xyz);
-            pipeline_groupnorm_reduce_sum4_fp32_pack4[0]->create(LayerShaderType::groupnorm_reduce_sum4_fp32_pack4, opt, std::vector<vk_specialization_type>());
-            pipeline_groupnorm_reduce_sum4_fp32_pack4[1] = new Pipeline(vkdev);
-            pipeline_groupnorm_reduce_sum4_fp32_pack4[1]->set_optimal_local_size_xyz(local_size_xyz);
-            pipeline_groupnorm_reduce_sum4_fp32_pack4[1]->create(LayerShaderType::groupnorm_reduce_sum4_fp32_pack4, opt, std::vector<vk_specialization_type>());
-        }
-    }
-
-    // reduce_mean pipeline
-    {
-        std::vector<vk_specialization_type> specializations(0 + 4);
-        specializations[0].i = 0; // w - unknown at pipeline creation
-        specializations[1].i = 0; // h
-        specializations[2].i = workspace_shape.c;
-        specializations[3].i = 0; // cstep - unknown at pipeline creation
-
-        Mat local_size_xyz(group ? std::min(64, group) : 64, 1, 1, (void*)0);
-
-        if (elempack == 1 || _channels == 0)
-        {
-            pipeline_groupnorm_reduce_mean = new Pipeline(vkdev);
-            pipeline_groupnorm_reduce_mean->set_optimal_local_size_xyz(local_size_xyz);
-            pipeline_groupnorm_reduce_mean->create(LayerShaderType::groupnorm_reduce_mean, opt, specializations);
-        }
-
-        if (elempack == 4 || _channels == 0)
-        {
-            pipeline_groupnorm_reduce_mean_pack4 = new Pipeline(vkdev);
-            pipeline_groupnorm_reduce_mean_pack4->set_optimal_local_size_xyz(local_size_xyz);
-            pipeline_groupnorm_reduce_mean_pack4->create(LayerShaderType::groupnorm_reduce_mean_pack4, opt, specializations);
-        }
-    }
-
-    // sub_mean_square pipeline - use original shape like InstanceNorm, with h*d flattening for dims=4
-    {
-        // shape hints must match what forward_inplace sends as push constants
-        int shape_dims = std::min(3, shape.dims);
-        int shape_w = shape.w;
-        int shape_h = shape.h * shape.d;
-        int shape_c = 0;
-        if (shape.dims == 1 || shape.dims == 2)
-        {
-            // dims=1/2: VkMat c=1, cannot use shape directly
-            // we will not set shape hints for dims=1/2 (leave as 0 to use push constants)
-            shape_dims = 0;
-            shape_w = 0;
-            shape_h = 0;
-        }
-        else if (shape.dims == 3 || shape.dims == 4)
-        {
-            shape_c = shape.c * shape.elempack / elempack;
-        }
-
-        Mat square_workspace;
-        if (shape_c != 0)
-        {
-            square_workspace = Mat(shape_w, shape_h, shape_c, (void*)0, elempack * 4u, elempack);
-        }
-
-        std::vector<vk_specialization_type> specializations(0 + 10);
-        specializations[0 + 0].i = shape_dims;
-        specializations[0 + 1].i = shape_w;
-        specializations[0 + 2].i = shape_h;
-        specializations[0 + 3].i = shape_c;
-        specializations[0 + 4].i = 0; // use the actual VkMat channel stride
-        specializations[0 + 5].i = square_workspace.dims;
-        specializations[0 + 6].i = square_workspace.w;
-        specializations[0 + 7].i = square_workspace.h;
-        specializations[0 + 8].i = square_workspace.c;
-        specializations[0 + 9].i = square_workspace.cstep;
-
-        Mat local_size_xyz(4, 4, _channels ? std::min(4, _channels / elempack) : 4, (void*)0);
-        if (square_workspace.dims != 0)
-        {
-            local_size_xyz.w = std::min(4, square_workspace.w);
-            local_size_xyz.h = std::min(4, square_workspace.h);
-            local_size_xyz.c = std::min(4, square_workspace.c);
-        }
-
-        if (elempack == 1 || _channels == 0)
-        {
-            pipeline_groupnorm_sub_mean_square = new Pipeline(vkdev);
-            pipeline_groupnorm_sub_mean_square->set_optimal_local_size_xyz(local_size_xyz);
-            pipeline_groupnorm_sub_mean_square->create(LayerShaderType::groupnorm_sub_mean_square, opt, specializations);
-        }
-
-        if (elempack == 4 || _channels == 0)
-        {
-            pipeline_groupnorm_sub_mean_square_pack4 = new Pipeline(vkdev);
-            pipeline_groupnorm_sub_mean_square_pack4->set_optimal_local_size_xyz(local_size_xyz);
-            pipeline_groupnorm_sub_mean_square_pack4->create(LayerShaderType::groupnorm_sub_mean_square_pack4, opt, specializations);
-        }
-    }
-
-    // coeffs pipeline
-    {
-        Mat local_size_xyz(_channels ? std::min(64, _channels / elempack) : 64, 1, 1, (void*)0);
-        if (workspace_shape.dims != 0)
-        {
-            local_size_xyz.w = std::min(64, workspace_shape.c);
-            local_size_xyz.h = 1;
-            local_size_xyz.c = 1;
-        }
-
-        if (elempack == 1 || _channels == 0)
-        {
-            std::vector<vk_specialization_type> specializations(4);
-            specializations[0].f = eps;
-            specializations[1].i = affine;
-            specializations[2].i = _channels;
-            specializations[3].i = channels_g;
-
-            pipeline_groupnorm_coeffs = new Pipeline(vkdev);
-            pipeline_groupnorm_coeffs->set_optimal_local_size_xyz(local_size_xyz);
-            pipeline_groupnorm_coeffs->create(LayerShaderType::groupnorm_coeffs, opt, specializations);
-        }
-
-        if (elempack == 4 || _channels == 0)
-        {
-            std::vector<vk_specialization_type> specializations(4);
-            specializations[0].f = eps;
-            specializations[1].i = affine;
-            specializations[2].i = _channels / 4;
-            specializations[3].i = channels_g; // actual channels_g, not packed
-
-            pipeline_groupnorm_coeffs_pack4 = new Pipeline(vkdev);
-            pipeline_groupnorm_coeffs_pack4->set_optimal_local_size_xyz(local_size_xyz);
-            pipeline_groupnorm_coeffs_pack4->create(LayerShaderType::groupnorm_coeffs_pack4, opt, specializations);
-        }
-    }
-
-    // norm pipeline - same shape hint approach as sub_mean_square
-    {
-        int shape_dims = std::min(3, shape.dims);
-        int shape_w = shape.w;
-        int shape_h = shape.h * shape.d;
-        int shape_c = 0;
-        if (shape.dims == 1 || shape.dims == 2)
-        {
-            shape_dims = 0;
-            shape_w = 0;
-            shape_h = 0;
-        }
-        else if (shape.dims == 3 || shape.dims == 4)
-        {
-            shape_c = shape.c * shape.elempack / elempack;
-        }
-
-        std::vector<vk_specialization_type> specializations(0 + 5);
-        specializations[0 + 0].i = shape_dims;
-        specializations[0 + 1].i = shape_w;
-        specializations[0 + 2].i = shape_h;
-        specializations[0 + 3].i = shape_c;
-        specializations[0 + 4].i = 0; // use the actual VkMat channel stride
-
-        Mat local_size_xyz(4, 4, _channels ? std::min(4, _channels / elempack) : 4, (void*)0);
-        if (shape_dims != 0)
-        {
-            local_size_xyz.w = std::min(4, shape_w);
-            local_size_xyz.h = std::min(4, shape_h);
-            local_size_xyz.c = std::min(4, shape_c);
-        }
-
-        if (elempack == 1 || _channels == 0)
-        {
-            pipeline_groupnorm_norm = new Pipeline(vkdev);
-            pipeline_groupnorm_norm->set_optimal_local_size_xyz(local_size_xyz);
-            pipeline_groupnorm_norm->create(LayerShaderType::groupnorm_norm, opt, specializations);
-        }
-
-        if (elempack == 4 || _channels == 0)
-        {
-            pipeline_groupnorm_norm_pack4 = new Pipeline(vkdev);
-            pipeline_groupnorm_norm_pack4->set_optimal_local_size_xyz(local_size_xyz);
-            pipeline_groupnorm_norm_pack4->create(LayerShaderType::groupnorm_norm_pack4, opt, specializations);
+            Pipeline* pipeline = new Pipeline(vkdev);
+            *pipelines[pack][i] = pipeline;
+            pipeline->set_optimal_local_size_xyz(local_sizes[i][0], local_sizes[i][1], local_sizes[i][2]);
+            const int ret = pipeline->create(shader_types[pack][i], opt, *specializations[i]);
+            if (ret != 0)
+                return ret;
         }
     }
 
@@ -436,10 +253,11 @@ int GroupNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
         const bool packed_words = elempack == 1 && !opt.use_bf16_storage
                                   && (opt.use_bf16_packed ? !vkdev->info.query16BitStorageFeatures().storageBuffer16BitAccess
                                       : opt.use_fp16_packed && !opt.use_fp16_storage);
-        const size_t group_size = (size_t)spatial_size * channels_g;
-        bool fused = group_size <= 2048 || (group >= 16 && group_size <= 8192);
-        fused = fused && (!packed_words || channel_stride % 2 == 0);
-        fused = fused && (elempack == 1 || channels_g % 4 == 0);
+        // A group with one channel pack can use the same workgroup for both passes.
+        // For wider groups, use the model's group count to decide whether to fan out writeback.
+        const bool parallel_groups = group >= (int)vkdev->info.min_subgroup_size();
+        const bool fused = (channels_g == elempack || parallel_groups) && (!packed_words || channel_stride % 2 == 0)
+                           && (elempack == 1 || channels_g % 4 == 0);
 
         std::vector<VkMat> bindings(4);
         bindings[0] = bottom_top_blob;
