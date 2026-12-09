@@ -1,0 +1,113 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+
+layout(constant_id = 0) const float eps = 0.001f;
+layout(constant_id = 1) const int local_size_x = 128;
+layout(constant_id = 2) const int merge = 0;
+
+layout(binding = 0) readonly buffer bottom_blob { sfpvec4 bottom_blob_data[]; };
+layout(binding = 1) buffer partial_blob { vec4 partial_data[]; };
+layout(binding = 2) writeonly buffer stats_blob { float stats_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int size;
+    int cstep;
+    int tile_size;
+    int tiles;
+    int packs_per_group;
+} p;
+
+shared float sums[2][local_size_x];
+
+float workgroup_sum(float v, int pass)
+{
+    v = subgroupAdd(v);
+    if (gl_NumSubgroups == 1)
+        return v;
+
+    if (subgroupElect())
+        sums[pass][gl_SubgroupID] = v;
+    barrier();
+
+    v = 0.f;
+    for (uint i = 0; i < gl_NumSubgroups; i++)
+        v += sums[pass][i];
+
+    return v;
+}
+
+void reduce_tile(int tid)
+{
+    const int tile = int(gl_WorkGroupID.x);
+    const int channel = int(gl_WorkGroupID.y);
+    const int start = tile * p.tile_size;
+    const int count = min(p.size - start, p.tile_size);
+    const int offset = channel * p.cstep + start;
+    const float center = vec4(buffer_ld4(bottom_blob_data, offset)).r;
+    const float samples = float(count * 4);
+
+    vec4 sum = vec4(0.f);
+    for (int x = tid; x < count; x += local_size_x)
+        sum += vec4(buffer_ld4(bottom_blob_data, offset + x)) - center;
+    const float mean = workgroup_sum(dot(sum, vec4(1.f)), 0) / samples;
+
+    vec4 sqsum = vec4(0.f);
+    for (int x = tid; x < count; x += local_size_x)
+    {
+        precise vec4 delta = (vec4(buffer_ld4(bottom_blob_data, offset + x)) - center) - mean;
+        sqsum += delta * delta;
+    }
+    const float m2 = workgroup_sum(dot(sqsum, vec4(1.f)), 1);
+    if (tid == 0)
+        partial_data[channel * p.tiles + tile] = vec4(center, mean, m2, samples);
+}
+
+void merge_tiles(int tid)
+{
+    const int g = int(gl_WorkGroupID.y);
+    const int count = p.tiles * p.packs_per_group;
+    const int offset = g * count;
+    const float center = partial_data[offset].r;
+    const float samples = float(p.size * p.packs_per_group * 4);
+
+    // Each tile stores a local origin, its mean relative to that origin,
+    // its sum of squared deviations from its mean, and its sample count.
+    float sum = 0.f;
+    for (int i = tid; i < count; i += local_size_x)
+    {
+        const vec4 tile = partial_data[offset + i];
+        precise float tile_mean = (tile.r - center) + tile.g;
+        sum += tile_mean * tile.a;
+    }
+    const float mean = workgroup_sum(sum, 0) / samples;
+
+    float sqsum = 0.f;
+    for (int i = tid; i < count; i += local_size_x)
+    {
+        const vec4 tile = partial_data[offset + i];
+        precise float delta = ((tile.r - center) + tile.g) - mean;
+        sqsum += tile.b + delta * delta * tile.a;
+    }
+    const float inv_stddev = inversesqrt(workgroup_sum(sqsum, 1) / samples + eps);
+    if (tid == 0)
+    {
+        stats_data[g * 3] = center;
+        stats_data[g * 3 + 1] = mean;
+        stats_data[g * 3 + 2] = inv_stddev;
+    }
+}
+
+void main()
+{
+    const int tid = int(gl_LocalInvocationID.x);
+    if (merge == 0)
+        reduce_tile(tid);
+    else
+        merge_tiles(tid);
+}

@@ -294,6 +294,17 @@ static int test_groupnorm_gpu_numerics()
             || test_groupnorm_gpu_reference(shifted, 8, 1, 0.0001f, true))
         return -1;
 
+    // Merge tiles with different local origins around a large common offset.
+    ncnn::Mat tiled(4097, 1, 12);
+    for (int q = 0; q < tiled.c; q++)
+    {
+        float* ptr = tiled.channel(q);
+        for (int i = 0; i < tiled.w; i++)
+            ptr[i] = 65536.f + ((i / 31 + q) % 7) * 0.0078125f;
+    }
+    if (test_groupnorm_gpu_reference(tiled, 3, 1, 0.0001f, true))
+        return -1;
+
     const int channels[] = {1, 4};
     for (int c = 0; c < 2; c++)
     {

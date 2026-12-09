@@ -5,6 +5,8 @@
 
 #include "layer_shader_type.h"
 
+#include <limits.h>
+
 namespace ncnn {
 
 GroupNorm_vulkan::GroupNorm_vulkan()
@@ -30,6 +32,8 @@ GroupNorm_vulkan::GroupNorm_vulkan()
 
     pipeline_groupnorm_reduce_subgroup = 0;
     pipeline_groupnorm_reduce_subgroup_pack4 = 0;
+    pipeline_groupnorm_tile_pack4[0] = 0;
+    pipeline_groupnorm_tile_pack4[1] = 0;
     pipeline_groupnorm_apply_stats = 0;
     pipeline_groupnorm_apply_stats_pack4 = 0;
 }
@@ -69,6 +73,21 @@ int GroupNorm_vulkan::create_pipeline(const Option& opt)
         ret = pipeline_groupnorm_reduce_subgroup_pack4->create(LayerShaderType::groupnorm_reduce_subgroup_pack4, opt, specializations);
         if (ret != 0)
             return ret;
+
+        if (group > 0 && group < (int)vkdev->info.min_subgroup_size() && channels / group % 4 == 0)
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                Pipeline* pipeline = new Pipeline(vkdev);
+                pipeline_groupnorm_tile_pack4[i] = pipeline;
+                pipeline->set_local_size_xyz(local_size_x, 1, 1);
+                specializations[1].i = pipeline->local_size_x();
+                specializations[2].i = i;
+                ret = pipeline->create(LayerShaderType::groupnorm_tile_pack4, opt, specializations);
+                if (ret != 0)
+                    return ret;
+            }
+        }
 
         specializations.resize(1);
         specializations[0].i = affine;
@@ -199,7 +218,11 @@ int GroupNorm_vulkan::destroy_pipeline(const Option& /*opt*/)
     delete pipeline_groupnorm_reduce_subgroup;
     pipeline_groupnorm_reduce_subgroup = 0;
     delete pipeline_groupnorm_reduce_subgroup_pack4;
+    delete pipeline_groupnorm_tile_pack4[0];
+    delete pipeline_groupnorm_tile_pack4[1];
     pipeline_groupnorm_reduce_subgroup_pack4 = 0;
+    pipeline_groupnorm_tile_pack4[0] = 0;
+    pipeline_groupnorm_tile_pack4[1] = 0;
 
     return 0;
 }
@@ -257,11 +280,27 @@ int GroupNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
         const bool packed_words = elempack == 1 && !opt.use_bf16_storage
                                   && (opt.use_bf16_packed ? !vkdev->info.query16BitStorageFeatures().storageBuffer16BitAccess
                                       : opt.use_fp16_packed && !opt.use_fp16_storage);
+        // Split the statistics when model groups alone cannot keep the subgroups
+        // busy and the spatial plane contains multiple tiles.
+        const Pipeline* pipeline_tile = elempack == 4 ? pipeline_groupnorm_tile_pack4[0] : 0;
+        const int tile_size = pipeline_tile ? pipeline_tile->local_size_x() * 8 : 1;
+        const int tiles = (spatial_size - 1) / tile_size + 1;
+        const int packs_per_group = channels_g / 4;
+        // Amortize the merge and application over full tiles. A wide subgroup
+        // needs proportionally more work to beat the fused dispatch.
+        const uint32_t subgroup_ratio = vkdev->info.subgroup_size() / vkdev->info.min_subgroup_size();
+        const size_t full_tiles_per_group = (size_t)spatial_size * packs_per_group / tile_size;
+        const bool tiled = pipeline_tile && tiles > 1 && full_tiles_per_group > subgroup_ratio
+                           && tiles <= INT_MAX / (int)pipeline_tile->local_size_x()
+                           && (uint32_t)tiles <= vkdev->info.max_workgroup_count_x()
+                           && (uint32_t)c_virtual <= vkdev->info.max_workgroup_count_y()
+                           && (size_t)tiles * c_virtual <= (size_t)INT_MAX;
+
         // Wide discrete subgroups benefit from avoiding a separate apply dispatch.
         // With other configurations, the model's group count bounds parallel writeback.
         const bool wide_subgroups = vkdev->info.prefer_shader_local_memory() && vkdev->info.subgroup_size() >= 64;
         const bool parallel_groups = group >= (int)vkdev->info.min_subgroup_size();
-        const bool fused = (channels_g == elempack || wide_subgroups || parallel_groups) && (!packed_words || channel_stride % 2 == 0)
+        const bool fused = !tiled && (channels_g == elempack || wide_subgroups || parallel_groups) && (!packed_words || channel_stride % 2 == 0)
                            && (elempack == 1 || channels_g % 4 == 0);
 
         std::vector<VkMat> bindings(4);
@@ -282,10 +321,37 @@ int GroupNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
         constants[3].i = fused ? 1 : 0;
 
         VkMat dispatcher;
-        dispatcher.w = pipeline_reduce->local_size_x();
-        dispatcher.h = group;
         dispatcher.c = 1;
-        cmd.record_pipeline(pipeline_reduce, bindings, constants, dispatcher);
+        if (tiled)
+        {
+            std::vector<VkMat> tile_bindings(3);
+            tile_bindings[0] = bottom_top_blob;
+            tile_bindings[1].create(tiles * c_virtual, 16u, 4, opt.workspace_vkallocator);
+            tile_bindings[2] = bindings[3];
+            if (tile_bindings[1].empty())
+                return -100;
+
+            std::vector<vk_constant_type> tile_constants(5);
+            tile_constants[0].i = spatial_size;
+            tile_constants[1].i = channel_stride;
+            tile_constants[2].i = tile_size;
+            tile_constants[3].i = tiles;
+            tile_constants[4].i = packs_per_group;
+
+            dispatcher.w = tiles * pipeline_tile->local_size_x();
+            dispatcher.h = c_virtual;
+            cmd.record_pipeline(pipeline_tile, tile_bindings, tile_constants, dispatcher);
+
+            dispatcher.w = pipeline_groupnorm_tile_pack4[1]->local_size_x();
+            dispatcher.h = group;
+            cmd.record_pipeline(pipeline_groupnorm_tile_pack4[1], tile_bindings, tile_constants, dispatcher);
+        }
+        else
+        {
+            dispatcher.w = pipeline_reduce->local_size_x();
+            dispatcher.h = group;
+            cmd.record_pipeline(pipeline_reduce, bindings, constants, dispatcher);
+        }
 
         if (!fused)
         {
