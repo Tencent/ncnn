@@ -48,36 +48,35 @@ float workgroup_sum(float v, int tid)
     return v;
 }
 
-float load_value(int offset, int t)
-{
-    const int i = offset + t;
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-    // an unaligned boundary can share a word with a different workgroup
-    if ((t == 0 && (offset & 1) != 0) || (t == p.group_size - 1 && ((i & 1) == 0)))
-    {
-        const uint word = atomicAdd(bottom_top_blob_data[i / 2], 0u);
+shared float center_shared;
+
+float load_boundary(int i)
+{
+    const uint word = atomicAdd(bottom_top_blob_data[i / 2], 0u);
 #if NCNN_bf16_packed
-        return unpackBFloat2x16(word)[i & 1];
+    return unpackBFloat2x16(word)[i & 1];
 #else
-        return unpackHalf2x16(word)[i & 1];
+    return unpackHalf2x16(word)[i & 1];
 #endif
-    }
-#endif
-    return float(buffer_ld1(bottom_top_blob_data, i));
 }
 
-#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-void normalize_lane(int offset, int t, float center, float mean, float inv_stddev)
+void store_lane(int offset, int t, float v)
 {
-    float v = ((load_value(offset, t) - center) - mean) * inv_stddev;
+    if (affine == 1)
+        v = v * float(buffer_ld1(gamma_data, t)) + float(buffer_ld1(beta_data, t));
+    buffer_st1(bottom_top_blob_data, offset + t, afp(v));
+}
+
+void store_pair(int offset, int t, vec2 v)
+{
     if (affine == 1)
     {
-        const float gamma = float(buffer_ld1(gamma_data, t));
-        const float beta = float(buffer_ld1(beta_data, t));
+        const vec2 gamma = vec2(buffer_ld1(gamma_data, t), buffer_ld1(gamma_data, t + 1));
+        const vec2 beta = vec2(buffer_ld1(beta_data, t), buffer_ld1(beta_data, t + 1));
         v = v * gamma + beta;
     }
-
-    buffer_st1(bottom_top_blob_data, offset + t, afp(v));
+    buffer_st2(bottom_top_blob_data, (offset + t) / 2, afpvec2(v));
 }
 #endif
 
@@ -89,13 +88,79 @@ void main()
     const int offset = gz * p.cstep + gy * p.group_size;
     const float inv_size = 1.f / float(p.group_size);
 
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+    const int start = offset & 1;
+    const int end = p.group_size - ((offset + p.group_size) & 1);
+    const int first_pair = start + tid * 2;
+    const int stride = local_size_x * 2;
+    float center;
+    if (start != 0 || end == 0)
+    {
+        if (tid == 0)
+            center_shared = load_boundary(offset);
+        barrier();
+
+        center = center_shared;
+    }
+    else
+    {
+        center = float(buffer_ld1(bottom_top_blob_data, offset));
+    }
+
+    // A misaligned head equals the center. A tail contributes only on lane zero.
+    const bool has_tail = tid == 0 && end != p.group_size;
+    const float tail = has_tail ? load_boundary(offset + end) - center : 0.f;
+    const vec2 first = first_pair < end ? vec2(buffer_ld2(bottom_top_blob_data, (offset + first_pair) / 2)) - center : vec2(0.f);
+    precise vec2 sum_pair = first;
+    precise vec2 correction = vec2(0.f);
+    for (int t = first_pair + stride; t < end; t += stride)
+    {
+        const vec2 v = vec2(buffer_ld2(bottom_top_blob_data, (offset + t) / 2)) - center;
+        precise vec2 y = v - correction;
+        precise vec2 next_sum = sum_pair + y;
+        correction = (next_sum - sum_pair) - y;
+        sum_pair = next_sum;
+    }
+    const float sum = sum_pair.r + sum_pair.g + tail;
+    const float mean = workgroup_sum(sum, tid) * inv_size;
+
+    precise vec2 d0 = first - mean;
+    float sqsum = first_pair < end ? dot(d0, d0) : 0.f;
+    if (tid == 0 && start != 0)
+        sqsum += mean * mean;
+    if (has_tail)
+        sqsum += (tail - mean) * (tail - mean);
+    for (int t = first_pair + stride; t < end; t += stride)
+    {
+        precise vec2 d = (vec2(buffer_ld2(bottom_top_blob_data, (offset + t) / 2)) - center) - mean;
+        sqsum += dot(d, d);
+    }
+
+    const float inv_stddev = inversesqrt(workgroup_sum(sqsum, tid) * inv_size + eps);
+
+    // Ensure other invocations finish reading the center before it can be overwritten.
+    memoryBarrierBuffer();
+    barrier();
+
+    if (first_pair < end)
+        store_pair(offset, first_pair, d0 * inv_stddev);
+    for (int t = first_pair + stride; t < end; t += stride)
+    {
+        precise vec2 d = (vec2(buffer_ld2(bottom_top_blob_data, (offset + t) / 2)) - center) - mean;
+        store_pair(offset, t, d * inv_stddev);
+    }
+    if (tid == 0 && start != 0)
+        store_lane(offset, 0, -mean * inv_stddev);
+    if (has_tail)
+        store_lane(offset, end, (tail - mean) * inv_stddev);
+#else
     // accumulate around the first value and keep the mean centered
-    const float center = load_value(offset, 0);
+    const float center = float(buffer_ld1(bottom_top_blob_data, offset));
     precise float sum = 0.f;
     precise float correction = 0.f;
     for (int t = tid; t < p.group_size; t += local_size_x)
     {
-        const float v = load_value(offset, t) - center;
+        const float v = float(buffer_ld1(bottom_top_blob_data, offset + t)) - center;
         precise float y = v - correction;
         precise float next_sum = sum + y;
         correction = (next_sum - sum) - y;
@@ -107,7 +172,7 @@ void main()
     float sqsum = 0.f;
     for (int t = tid; t < p.group_size; t += local_size_x)
     {
-        const float d = (load_value(offset, t) - center) - mean;
+        const float d = (float(buffer_ld1(bottom_top_blob_data, offset + t)) - center) - mean;
         sqsum += d * d;
     }
 
@@ -116,34 +181,10 @@ void main()
     // finish reading the inputs for the statistics before updating in place
     memoryBarrierBuffer();
     barrier();
-#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-
-    // one invocation owns both lanes of each complete packed word
-    const int start = (offset + 1) / 2;
-    const int end = (offset + p.group_size) / 2;
-    for (int i = start + tid; i < end; i += local_size_x)
-    {
-        const int t = i * 2 - offset;
-        vec2 v = ((vec2(buffer_ld2(bottom_top_blob_data, i)) - vec2(center)) - vec2(mean)) * vec2(inv_stddev);
-        if (affine == 1)
-        {
-            const vec2 gamma = vec2(buffer_ld1(gamma_data, t), buffer_ld1(gamma_data, t + 1));
-            const vec2 beta = vec2(buffer_ld1(beta_data, t), buffer_ld1(beta_data, t + 1));
-            v = v * gamma + beta;
-        }
-
-        buffer_st2(bottom_top_blob_data, i, afpvec2(v));
-    }
-
-    if (tid == 0 && (offset & 1) != 0)
-        normalize_lane(offset, 0, center, mean, inv_stddev);
-    if (tid == 0 && ((offset + p.group_size) & 1) != 0)
-        normalize_lane(offset, p.group_size - 1, center, mean, inv_stddev);
-#else
 
     for (int t = tid; t < p.group_size; t += local_size_x)
     {
-        float v = ((load_value(offset, t) - center) - mean) * inv_stddev;
+        float v = ((float(buffer_ld1(bottom_top_blob_data, offset + t)) - center) - mean) * inv_stddev;
         if (affine == 1)
         {
             const float gamma = float(buffer_ld1(gamma_data, t));
