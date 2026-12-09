@@ -30,6 +30,8 @@ InstanceNorm_vulkan::InstanceNorm_vulkan()
 
     pipeline_instancenorm_reduce_subgroup = 0;
     pipeline_instancenorm_reduce_subgroup_pack4 = 0;
+    pipeline_instancenorm_reduce_subgroups = 0;
+    pipeline_instancenorm_reduce_subgroups_pack4 = 0;
     pipeline_instancenorm_apply_stats = 0;
     pipeline_instancenorm_apply_stats_pack4 = 0;
 }
@@ -52,30 +54,37 @@ int InstanceNorm_vulkan::create_pipeline(const Option& opt)
         const int target_threads = vkdev->info.prefer_shader_local_memory() ? 128 : 64;
         const int local_size_x = std::max(subgroup_size, max_threads >= (uint32_t)target_threads ? target_threads : subgroup_size);
 
-        std::vector<vk_specialization_type> specializations(3);
+        std::vector<vk_specialization_type> specializations(4);
         specializations[0].f = eps;
         specializations[1].i = affine;
 
-        pipeline_instancenorm_reduce_subgroup = new Pipeline(vkdev);
-        pipeline_instancenorm_reduce_subgroup->set_local_size_xyz(local_size_x, 1, 1);
-        specializations[2].i = pipeline_instancenorm_reduce_subgroup->local_size_x();
-        int ret = pipeline_instancenorm_reduce_subgroup->create(LayerShaderType::instancenorm_reduce_subgroup, opt, specializations);
-        if (ret != 0)
-            return ret;
-
-        pipeline_instancenorm_reduce_subgroup_pack4 = new Pipeline(vkdev);
-        pipeline_instancenorm_reduce_subgroup_pack4->set_local_size_xyz(local_size_x, 1, 1);
-        specializations[2].i = pipeline_instancenorm_reduce_subgroup_pack4->local_size_x();
-        ret = pipeline_instancenorm_reduce_subgroup_pack4->create(LayerShaderType::instancenorm_reduce_subgroup_pack4, opt, specializations);
-        if (ret != 0)
-            return ret;
+        const int subgroup_count = local_size_x / subgroup_size;
+        const bool use_independent_subgroups = subgroup_count > 1 && (support_subgroup_ops & VK_SUBGROUP_FEATURE_BALLOT_BIT) != 0;
+        Pipeline** pipelines[] = {&pipeline_instancenorm_reduce_subgroup, &pipeline_instancenorm_reduce_subgroup_pack4,
+                                  &pipeline_instancenorm_reduce_subgroups, &pipeline_instancenorm_reduce_subgroups_pack4
+                                 };
+        for (int i = 0; i < (use_independent_subgroups ? 4 : 2); i++)
+        {
+            Pipeline* pipeline = new Pipeline(vkdev);
+            *pipelines[i] = pipeline;
+            if (i < 2)
+                pipeline->set_local_size_xyz(local_size_x, 1, 1);
+            else
+                pipeline->set_local_size_xyz(subgroup_size, subgroup_count, 1);
+            specializations[2].i = pipeline->local_size_x();
+            specializations[3].i = i < 2 ? 0 : pipeline->local_size_y();
+            const int ret = pipeline->create(i % 2 == 0 ? LayerShaderType::instancenorm_reduce_subgroup : LayerShaderType::instancenorm_reduce_subgroup_pack4,
+                                             opt, specializations);
+            if (ret != 0)
+                return ret;
+        }
 
         specializations.resize(1);
         specializations[0].i = affine;
 
         pipeline_instancenorm_apply_stats = new Pipeline(vkdev);
         pipeline_instancenorm_apply_stats->set_optimal_local_size_xyz(64, 1, 1);
-        ret = pipeline_instancenorm_apply_stats->create(LayerShaderType::instancenorm_apply_stats, opt, specializations);
+        int ret = pipeline_instancenorm_apply_stats->create(LayerShaderType::instancenorm_apply_stats, opt, specializations);
         if (ret != 0)
             return ret;
 
@@ -198,7 +207,11 @@ int InstanceNorm_vulkan::destroy_pipeline(const Option& /*opt*/)
     delete pipeline_instancenorm_reduce_subgroup;
     pipeline_instancenorm_reduce_subgroup = 0;
     delete pipeline_instancenorm_reduce_subgroup_pack4;
+    delete pipeline_instancenorm_reduce_subgroups;
+    delete pipeline_instancenorm_reduce_subgroups_pack4;
     pipeline_instancenorm_reduce_subgroup_pack4 = 0;
+    pipeline_instancenorm_reduce_subgroups = 0;
+    pipeline_instancenorm_reduce_subgroups_pack4 = 0;
 
     return 0;
 }
@@ -235,6 +248,25 @@ int InstanceNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd,
         // Fusing is safe when a workgroup owns every storage word it updates.
         const bool fused = !packed_words || channel_stride % 2 == 0;
 
+        const Pipeline* subgroup_pipeline = elempack == 4 ? pipeline_instancenorm_reduce_subgroups_pack4 : pipeline_instancenorm_reduce_subgroups;
+        int channel_batch = 1;
+        if (fused && subgroup_pipeline)
+        {
+            const int lanes = subgroup_pipeline->local_size_x();
+            const int subgroups = subgroup_pipeline->local_size_y();
+            const int words = packed_words ? (spatial_size + 1) / 2 : spatial_size;
+            const int tiles = (words - 1) / lanes + 1;
+            // Distribute independent channels when fewer subgroups are needed
+            // per channel. For software-packed words, keep enough workgroups
+            // to cover each iteration of the unpacking loop.
+            const int waves = packed_words ? tiles : 1;
+            if (tiles < subgroups && c / subgroups / lanes >= waves)
+            {
+                channel_batch = subgroups;
+                pipeline_reduce = subgroup_pipeline;
+            }
+        }
+
         std::vector<VkMat> bindings(4);
         bindings[0] = bottom_top_blob;
         bindings[1] = gamma_data_gpu;
@@ -255,7 +287,8 @@ int InstanceNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd,
 
         VkMat dispatcher;
         dispatcher.w = pipeline_reduce->local_size_x();
-        dispatcher.h = c;
+        dispatcher.h = (c - 1) / channel_batch + 1;
+        dispatcher.h *= pipeline_reduce->local_size_y();
         dispatcher.c = 1;
         cmd.record_pipeline(pipeline_reduce, bindings, constants, dispatcher);
 

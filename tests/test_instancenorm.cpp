@@ -158,6 +158,17 @@ static int test_instancenorm_gpu_numerics()
         return 0;
 
     // Preserve a fractional mean for both the fused path and the separate apply shader.
+    // Enough short, packed channels to run reductions independently per subgroup.
+    ncnn::Mat packed(31, 1, 512);
+    for (int q = 0; q < packed.c; q++)
+    {
+        float* ptr = packed.channel(q);
+        for (int i = 0; i < packed.w; i++)
+            ptr[i] = 65536.f + ((i * 3 + q) % 5) * 0.0078125f;
+    }
+    if (test_instancenorm_gpu_reference(packed, 0.0001f, true))
+        return -1;
+
     const int widths[] = {31, 4097};
     for (int k = 0; k < 2; k++)
     {
