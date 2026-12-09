@@ -5,14 +5,10 @@
 
 #extension GL_KHR_shader_subgroup_basic : enable
 #extension GL_KHR_shader_subgroup_arithmetic : enable
-#if ncnn_subgroup_ballot
-#extension GL_KHR_shader_subgroup_ballot : enable
-#endif
 
 layout(constant_id = 0) const float eps = 0.001f;
 layout(constant_id = 1) const int affine = 0;
 layout(constant_id = 2) const int local_size_x = 128;
-layout(constant_id = 3) const int channels_per_workgroup = 0;
 
 layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
 layout(binding = 1) readonly buffer gamma_blob { sfpvec4 gamma_data[]; };
@@ -33,7 +29,7 @@ shared vec4 partials[2][local_size_x];
 vec4 workgroup_sum(vec4 v, int pass)
 {
     v = subgroupAdd(v);
-    if (channels_per_workgroup != 0 || gl_NumSubgroups == 1)
+    if (gl_NumSubgroups == 1)
         return v;
 
     if (subgroupElect())
@@ -99,17 +95,8 @@ void normalize_channel(int g, int tid, int step)
     }
 
     // Every invocation must finish reading the input statistics before any in-place store.
-    if (channels_per_workgroup != 0)
-    {
-        subgroupMemoryBarrierBuffer();
-        subgroupBarrier();
-    }
-    else
-    {
-        memoryBarrierBuffer();
-        barrier();
-    }
-
+    memoryBarrierBuffer();
+    barrier();
     for (int t = tid; t < total; t += step)
     {
         const int index = offset + t;
@@ -122,22 +109,6 @@ void normalize_channel(int g, int tid, int step)
 
 void main()
 {
-#if ncnn_subgroup_ballot
-    if (channels_per_workgroup != 0)
-    {
-        // The active mask keeps the mapping valid even without full subgroups.
-        const uvec4 active_mask = subgroupBallot(true);
-        const int tid = int(subgroupBallotExclusiveBitCount(active_mask));
-        const int step = int(subgroupBallotBitCount(active_mask));
-        const int base = int(gl_WorkGroupID.y) * channels_per_workgroup;
-        const int end = min(base + channels_per_workgroup, p.channels);
-        for (int g = base + int(gl_SubgroupID); g < end; g += int(gl_NumSubgroups))
-            normalize_channel(g, tid, step);
-
-        return;
-    }
-#endif
-
     const int g = int(gl_WorkGroupID.y);
     if (g < p.channels)
         normalize_channel(g, int(gl_LocalInvocationID.x), local_size_x);

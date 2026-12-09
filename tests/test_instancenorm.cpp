@@ -120,7 +120,7 @@ static int test_instancenorm_gpu_fp16_shape_hint()
     if (ncnn::get_gpu_count() == 0)
         return 0;
 
-    // The FP32 shape hint has a different channel stride from the FP16 buffer.
+    // The pipeline must use runtime extents and the FP16 VkMat channel stride.
     ncnn::Mat a(65, 2, 3);
     for (int q = 0; q < a.c; q++)
     {
@@ -142,9 +142,10 @@ static int test_instancenorm_gpu_fp16_shape_hint()
     opt.use_bf16_packed = false;
     opt.use_bf16_storage = false;
 
+    const ncnn::Mat hint(37, 3, a.c);
     ncnn::Mat result;
     const std::vector<ncnn::Mat> weights;
-    const int ret = test_layer_gpu(ncnn::layer_to_index("InstanceNorm"), pd, weights, opt, a, result, a.shape(), 0);
+    const int ret = test_layer_gpu(ncnn::layer_to_index("InstanceNorm"), pd, weights, opt, a, result, hint.shape(), 0);
     if (ret == 233)
         return 0;
 
