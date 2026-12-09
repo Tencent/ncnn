@@ -8,6 +8,7 @@
 
 layout(constant_id = 0) const int affine = 0;
 layout(constant_id = 1) const float eps = 0;
+layout(constant_id = 2) const int cache_row = 0;
 
 layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
 layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
@@ -34,6 +35,22 @@ float load_packed(int i)
     return unpackHalf2x16(v)[i % 2];
 #endif
 }
+
+void store_pair(int offset, int t, vec2 v, float scale)
+{
+    v *= scale;
+    if (affine == 1)
+        v *= vec2(buffer_ld1(gamma_data, t), buffer_ld1(gamma_data, t + 1));
+    buffer_st2(bottom_top_blob_data, (offset + t) / 2, afpvec2(v));
+}
+#else
+void store_value(int offset, int t, float v, float scale)
+{
+    v *= scale;
+    if (affine == 1)
+        v *= float(buffer_ld1(gamma_data, t));
+    buffer_st1(bottom_top_blob_data, offset + t, afp(v));
+}
 #endif
 
 void main()
@@ -58,16 +75,44 @@ void main()
             tail = load_packed(offset + end);
         sqsum = head * head + tail * tail;
     }
-    for (int t = start + tid * 2; t < end; t += ncnn_subgroupSize * 2)
+    const int stride = ncnn_subgroupSize * 2;
+    const int t0 = start + tid * 2;
+    const int t1 = t0 + stride;
+    // Keep complete words in registers for the normalization pass.
+    vec2 first = vec2(0.f);
+    vec2 second = vec2(0.f);
+    if (cache_row != 0)
     {
-        const vec2 v = vec2(buffer_ld2(bottom_top_blob_data, (offset + t) / 2));
-        sqsum += dot(v, v);
+        first = t0 < end ? vec2(buffer_ld2(bottom_top_blob_data, (offset + t0) / 2)) : vec2(0.f);
+        second = t1 < end ? vec2(buffer_ld2(bottom_top_blob_data, (offset + t1) / 2)) : vec2(0.f);
+        sqsum += dot(first, first);
+        sqsum += dot(second, second);
+    }
+    else
+    {
+        for (int t = t0; t < end; t += stride)
+        {
+            const vec2 v = vec2(buffer_ld2(bottom_top_blob_data, (offset + t) / 2));
+            sqsum += dot(v, v);
+        }
     }
 #else
-    for (int t = tid; t < p.group_size; t += ncnn_subgroupSize)
+    const int t1 = tid + ncnn_subgroupSize;
+    float first = 0.f;
+    float second = 0.f;
+    if (cache_row != 0)
     {
-        const float v = float(buffer_ld1(bottom_top_blob_data, offset + t));
-        sqsum += v * v;
+        first = tid < p.group_size ? float(buffer_ld1(bottom_top_blob_data, offset + tid)) : 0.f;
+        second = t1 < p.group_size ? float(buffer_ld1(bottom_top_blob_data, offset + t1)) : 0.f;
+        sqsum = first * first + second * second;
+    }
+    else
+    {
+        for (int t = tid; t < p.group_size; t += ncnn_subgroupSize)
+        {
+            const float v = float(buffer_ld1(bottom_top_blob_data, offset + t));
+            sqsum += v * v;
+        }
     }
 #endif
 
@@ -98,13 +143,17 @@ void main()
     const float a = 1.f / sqrt(sqsum / float(p.group_size) + eps);
 
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-    for (int t = start + tid * 2; t < end; t += ncnn_subgroupSize * 2)
+    if (cache_row != 0)
     {
-        const int i = (offset + t) / 2;
-        vec2 v = vec2(buffer_ld2(bottom_top_blob_data, i)) * a;
-        if (affine == 1)
-            v *= vec2(buffer_ld1(gamma_data, t), buffer_ld1(gamma_data, t + 1));
-        buffer_st2(bottom_top_blob_data, i, afpvec2(v));
+        if (t0 < end)
+            store_pair(offset, t0, first, a);
+        if (t1 < end)
+            store_pair(offset, t1, second, a);
+    }
+    else
+    {
+        for (int t = t0; t < end; t += stride)
+            store_pair(offset, t, vec2(buffer_ld2(bottom_top_blob_data, (offset + t) / 2)), a);
     }
     if (tid == 0)
     {
@@ -124,12 +173,17 @@ void main()
         }
     }
 #else
-    for (int t = tid; t < p.group_size; t += ncnn_subgroupSize)
+    if (cache_row != 0)
     {
-        float v = float(buffer_ld1(bottom_top_blob_data, offset + t)) * a;
-        if (affine == 1)
-            v *= float(buffer_ld1(gamma_data, t));
-        buffer_st1(bottom_top_blob_data, offset + t, afp(v));
+        if (tid < p.group_size)
+            store_value(offset, tid, first, a);
+        if (t1 < p.group_size)
+            store_value(offset, t1, second, a);
+    }
+    else
+    {
+        for (int t = tid; t < p.group_size; t += ncnn_subgroupSize)
+            store_value(offset, t, float(buffer_ld1(bottom_top_blob_data, offset + t)), a);
     }
 #endif
 }

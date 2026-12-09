@@ -32,6 +32,8 @@ RMSNorm_vulkan::RMSNorm_vulkan()
     // subgroup
     pipeline_rmsnorm_subgroup = 0;
     pipeline_rmsnorm_subgroup_pack4 = 0;
+    pipeline_rmsnorm_cached = 0;
+    pipeline_rmsnorm_cached_pack4 = 0;
 }
 
 int RMSNorm_vulkan::create_pipeline(const Option& opt)
@@ -47,19 +49,25 @@ int RMSNorm_vulkan::create_pipeline(const Option& opt)
     }
     if (use_subgroup_ops)
     {
-        std::vector<vk_specialization_type> specializations(2);
+        std::vector<vk_specialization_type> specializations(3);
         specializations[0].i = affine;
         specializations[1].f = eps;
 
-        pipeline_rmsnorm_subgroup = new Pipeline(vkdev);
-        pipeline_rmsnorm_subgroup->set_subgroup_size(subgroup_size);
-        pipeline_rmsnorm_subgroup->set_local_size_xyz(subgroup_size, 1, 1);
-        pipeline_rmsnorm_subgroup->create(LayerShaderType::rmsnorm_subgroup, opt, specializations);
-
-        pipeline_rmsnorm_subgroup_pack4 = new Pipeline(vkdev);
-        pipeline_rmsnorm_subgroup_pack4->set_subgroup_size(subgroup_size);
-        pipeline_rmsnorm_subgroup_pack4->set_local_size_xyz(subgroup_size, 1, 1);
-        pipeline_rmsnorm_subgroup_pack4->create(LayerShaderType::rmsnorm_subgroup_pack4, opt, specializations);
+        Pipeline** pipelines[] = {&pipeline_rmsnorm_subgroup, &pipeline_rmsnorm_subgroup_pack4,
+                                  &pipeline_rmsnorm_cached, &pipeline_rmsnorm_cached_pack4
+                                 };
+        for (int i = 0; i < 4; i++)
+        {
+            Pipeline* pipeline = new Pipeline(vkdev);
+            *pipelines[i] = pipeline;
+            pipeline->set_subgroup_size(subgroup_size);
+            pipeline->set_local_size_xyz(subgroup_size, 1, 1);
+            specializations[2].i = i / 2;
+            const int ret = pipeline->create(i % 2 == 0 ? LayerShaderType::rmsnorm_subgroup : LayerShaderType::rmsnorm_subgroup_pack4,
+                                             opt, specializations);
+            if (ret != 0)
+                return ret;
+        }
     }
     else
     {
@@ -176,7 +184,11 @@ int RMSNorm_vulkan::destroy_pipeline(const Option&)
     delete pipeline_rmsnorm_subgroup;
     pipeline_rmsnorm_subgroup = 0;
     delete pipeline_rmsnorm_subgroup_pack4;
+    delete pipeline_rmsnorm_cached;
+    delete pipeline_rmsnorm_cached_pack4;
     pipeline_rmsnorm_subgroup_pack4 = 0;
+    pipeline_rmsnorm_cached = 0;
+    pipeline_rmsnorm_cached_pack4 = 0;
 
     return 0;
 }
@@ -237,6 +249,15 @@ int RMSNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
     const Pipeline* pipeline = elempack == 4 ? pipeline_rmsnorm_subgroup_pack4 : pipeline_rmsnorm_subgroup;
     if (pipeline)
     {
+        const bool packed_words = elempack == 1 && !opt.use_bf16_storage
+                                  && (opt.use_bf16_packed ? !vkdev->info.query16BitStorageFeatures().storageBuffer16BitAccess
+                                      : opt.use_fp16_packed && !opt.use_fp16_storage);
+        // Cache a row when two loads per lane cover its complete storage words.
+        const int values_per_word = packed_words ? 2 : 1;
+        const int values_per_lane = 2 * values_per_word;
+        if (group_size <= (int)pipeline->local_size_x() * values_per_lane && group_size >= values_per_word)
+            pipeline = elempack == 4 ? pipeline_rmsnorm_cached_pack4 : pipeline_rmsnorm_cached;
+
         std::vector<VkMat> bindings(2);
         bindings[0] = bottom_top_blob;
         bindings[1] = gamma_data_gpu;

@@ -8,6 +8,7 @@
 
 layout(constant_id = 0) const int affine = 0;
 layout(constant_id = 1) const float eps = 0;
+layout(constant_id = 2) const int cache_row = 0;
 
 layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
 layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
@@ -23,6 +24,14 @@ layout(push_constant) uniform parameter
 shared vec4 sqsum_shared[ncnn_subgroupSize];
 #endif
 
+void store_value(int offset, int t, vec4 v, vec4 scale)
+{
+    v *= scale;
+    if (affine == 1)
+        v *= float(buffer_ld1(gamma_data, t));
+    buffer_st4(bottom_top_blob_data, offset + t, afpvec4(v));
+}
+
 void main()
 {
     const int tid = int(gl_LocalInvocationID.x);
@@ -30,12 +39,23 @@ void main()
     const int gz = int(gl_WorkGroupID.z);
     const int offset = gz * p.cstep + gy * p.group_size;
 
+    const int t1 = tid + ncnn_subgroupSize;
     vec4 sqsum = vec4(0.f);
-
-    for (int t = tid; t < p.group_size; t += ncnn_subgroupSize)
+    vec4 first = vec4(0.f);
+    vec4 second = vec4(0.f);
+    if (cache_row != 0)
     {
-        const vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + t));
-        sqsum += v * v;
+        first = tid < p.group_size ? vec4(buffer_ld4(bottom_top_blob_data, offset + tid)) : vec4(0.f);
+        second = t1 < p.group_size ? vec4(buffer_ld4(bottom_top_blob_data, offset + t1)) : vec4(0.f);
+        sqsum = first * first + second * second;
+    }
+    else
+    {
+        for (int t = tid; t < p.group_size; t += ncnn_subgroupSize)
+        {
+            const vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + t));
+            sqsum += v * v;
+        }
     }
 
     sqsum = subgroupAdd(sqsum);
@@ -64,11 +84,16 @@ void main()
 
     const vec4 a = 1.f / sqrt(sqsum / float(p.group_size) + eps);
 
-    for (int t = tid; t < p.group_size; t += ncnn_subgroupSize)
+    if (cache_row != 0)
     {
-        vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + t)) * a;
-        if (affine == 1)
-            v *= float(buffer_ld1(gamma_data, t));
-        buffer_st4(bottom_top_blob_data, offset + t, afpvec4(v));
+        if (tid < p.group_size)
+            store_value(offset, tid, first, a);
+        if (t1 < p.group_size)
+            store_value(offset, t1, second, a);
+    }
+    else
+    {
+        for (int t = tid; t < p.group_size; t += ncnn_subgroupSize)
+            store_value(offset, t, vec4(buffer_ld4(bottom_top_blob_data, offset + t)), a);
     }
 }

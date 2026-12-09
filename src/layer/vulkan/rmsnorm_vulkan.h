@@ -43,6 +43,8 @@ public:
     // subgroup
     Pipeline* pipeline_rmsnorm_subgroup;
     Pipeline* pipeline_rmsnorm_subgroup_pack4;
+    Pipeline* pipeline_rmsnorm_cached;
+    Pipeline* pipeline_rmsnorm_cached_pack4;
 };
 
 } // namespace ncnn

@@ -144,6 +144,53 @@ static int test_rmsnorm_5()
 }
 
 #if NCNN_VULKAN
+static int test_rmsnorm_gpu_cached_rows()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    const ncnn::GpuInfo& info = ncnn::get_gpu_info();
+    if (!info.support_fp16_packed() || !info.support_subgroup_ops())
+        return 0;
+
+    ncnn::Option opt;
+    opt.use_fp16_packed = true;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+
+    const int subgroup_size = (int)info.subgroup_size();
+    for (int i = 0; i < 2; i++)
+    {
+        // Odd rows share storage words. Exercise both sides of the cache tile.
+        const int width = 4 * subgroup_size + (i == 0 ? -1 : 1);
+        const ncnn::Mat a = RandomMat(width, 3, 3);
+        ncnn::ParamDict pd;
+        pd.set(0, width);
+        pd.set(1, 0.001f);
+        pd.set(2, 0);
+
+        const std::vector<ncnn::Mat> weights;
+        ncnn::Mat expected;
+        ncnn::Mat actual;
+        const int layer_type = ncnn::layer_to_index("RMSNorm");
+        ncnn::Mat packed;
+        ncnn::Mat quantized;
+        ncnn::cast_float32_to_float16(a, packed, opt);
+        ncnn::cast_float16_to_float32(packed, quantized, opt);
+        const int reference_ret = test_layer_naive(layer_type, pd, weights, quantized, expected, 0);
+        const int ret = test_layer_gpu(layer_type, pd, weights, opt, a, actual, a.shape(), 0);
+        if (reference_ret != 0 || ret != 0 || CompareMat(expected, actual, 0.001f) != 0)
+        {
+            fprintf(stderr, "test_rmsnorm_gpu_cached_rows failed width=%d ret=%d\n", width, ret);
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
 static int test_rmsnorm_gpu_fp16a(const ncnn::Mat& a, bool use_subgroup_ops)
 {
     ncnn::ParamDict pd;
@@ -245,6 +292,7 @@ int main()
            || test_rmsnorm_4()
            || test_rmsnorm_5()
 #if NCNN_VULKAN
+           || test_rmsnorm_gpu_cached_rows()
            || test_rmsnorm_gpu_fp16a()
 #endif // NCNN_VULKAN
            ;
