@@ -124,6 +124,7 @@ static int test_layernorm_5()
            || test_layernorm(RandomMat(4096), 4096, 0.001f, 0)
            || test_layernorm(RandomMat(4097), 4097, 0.001f, 1)
            || test_layernorm(RandomMat(16384), 16384, 0.001f, 1)
+           || test_layernorm(RandomMat(129, 9, 1), 129, 0.001f, 1)
            || test_layernorm(RandomMat(4095, 3), 4095, 0.001f, 1)
            || test_layernorm(RandomMat(4096, 4), 4096, 0.001f, 0)
            || test_layernorm(RandomMat(4097, 4), 4097, 0.001f, 1)
@@ -190,8 +191,7 @@ static int test_layernorm_gpu_reference(const ncnn::Mat& a, int affine_size)
         opt.use_subgroup_ops = subgroup != 0;
         ncnn::Mat b;
         int ret = test_layer_gpu(ncnn::layer_to_index("LayerNorm"), pd, std::vector<ncnn::Mat>(), opt, a, b, ncnn::Mat(), 0);
-        // allow rounding in the existing float coeffs/norm shaders, including FMA
-        if (ret != 233 && (ret != 0 || CompareMat(expected, b, 0.005f) != 0))
+        if (ret != 233 && (ret != 0 || CompareMat(expected, b, 0.0001f) != 0))
         {
             fprintf(stderr, "test_layernorm_gpu_reference failed a=(%d %d %d %d) affine_size=%d subgroup=%d\n", a.w, a.h, a.d, a.c, affine_size, subgroup);
             return -1;
@@ -231,13 +231,23 @@ static int test_layernorm_gpu_numerics()
             }
             if (test_layernorm_gpu_reference(a, a.w) != 0)
                 return -1;
+
+            // preserve the fractional mean for a large common offset
+            for (int q = 0; q < a.c; q++)
+            {
+                float* ptr = a.channel(q);
+                for (int i = 0; i < a.w; i++)
+                    ptr[i] = 65536.f + q + (i % 3) * 0.0078125f;
+            }
+            if (test_layernorm_gpu_reference(a, a.w) != 0)
+                return -1;
         }
     }
 
     return 0;
 }
 
-static int test_layernorm_gpu_fp16a(const ncnn::Mat& a, bool use_subgroup_ops)
+static int test_layernorm_gpu_fp16a(const ncnn::Mat& a, bool use_subgroup_ops, bool use_fp16_storage)
 {
     const float eps = 1e-5f;
     ncnn::ParamDict pd;
@@ -250,7 +260,7 @@ static int test_layernorm_gpu_fp16a(const ncnn::Mat& a, bool use_subgroup_ops)
     opt.use_vulkan_compute = true;
     opt.use_subgroup_ops = use_subgroup_ops;
     opt.use_fp16_packed = true;
-    opt.use_fp16_storage = true;
+    opt.use_fp16_storage = use_fp16_storage;
     opt.use_fp16_arithmetic = true;
     opt.use_bf16_packed = false;
     opt.use_bf16_storage = false;
@@ -299,7 +309,7 @@ static int test_layernorm_gpu_fp16a(const ncnn::Mat& a, bool use_subgroup_ops)
     ncnn::Mat expected = layernorm_reference(a, a.w, eps);
     if (ret != 0 || CompareMat(expected, out, 0.002f) != 0)
     {
-        fprintf(stderr, "test_layernorm_gpu_fp16a failed a=(%d %d %d %d) subgroup=%d ret=%d\n", a.w, a.h, a.d, a.c, use_subgroup_ops, ret);
+        fprintf(stderr, "test_layernorm_gpu_fp16a failed a=(%d %d %d %d) subgroup=%d storage=%d ret=%d\n", a.w, a.h, a.d, a.c, use_subgroup_ops, use_fp16_storage, ret);
         return -1;
     }
 
@@ -332,7 +342,8 @@ static int test_layernorm_gpu_fp16a()
                     ptr[a.w + i] = 8.f + q * 0.5f + (i % 7 - 3) * 8.f;
                 }
             }
-            if (test_layernorm_gpu_fp16a(a, false) || test_layernorm_gpu_fp16a(a, true))
+            if (test_layernorm_gpu_fp16a(a, false, true) || test_layernorm_gpu_fp16a(a, true, true)
+                || test_layernorm_gpu_fp16a(a, false, false) || test_layernorm_gpu_fp16a(a, true, false))
                 return -1;
         }
     }

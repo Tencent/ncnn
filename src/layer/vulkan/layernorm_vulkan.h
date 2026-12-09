@@ -22,30 +22,11 @@ public:
     virtual int forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, const Option& opt) const;
 
 public:
-    // a = gamma / sqrt(var + eps)
-    // b = -mean * a + beta
     VkMat gamma_data_gpu;
     VkMat beta_data_gpu;
 
-    // pack1 pipelines
-    Pipeline* pipeline_layernorm_reduce_sum4_fp16_to_fp32;
-    Pipeline* pipeline_layernorm_reduce_sum4_fp32[2];
-    Pipeline* pipeline_layernorm_reduce_mean;
-    Pipeline* pipeline_layernorm_sub_mean_square;
-    Pipeline* pipeline_layernorm_coeffs;
-    Pipeline* pipeline_layernorm_norm;
-
-    // pack4 pipelines
-    Pipeline* pipeline_layernorm_reduce_sum4_fp16_to_fp32_pack4;
-    Pipeline* pipeline_layernorm_reduce_sum4_fp32_pack4[2];
-    Pipeline* pipeline_layernorm_reduce_mean_pack4;
-    Pipeline* pipeline_layernorm_sub_mean_square_pack4;
-    Pipeline* pipeline_layernorm_coeffs_pack4;
-    Pipeline* pipeline_layernorm_norm_pack4;
-
-    // subgroup pipelines
-    Pipeline* pipeline_layernorm_reduce_subgroup;
-    Pipeline* pipeline_layernorm_reduce_subgroup_pack4;
+    Pipeline* pipeline_layernorm;
+    Pipeline* pipeline_layernorm_pack4;
 };
 
 } // namespace ncnn

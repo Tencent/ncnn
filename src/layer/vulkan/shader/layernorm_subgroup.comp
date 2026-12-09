@@ -1,0 +1,157 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+
+layout(constant_id = 0) const int affine = 0;
+layout(constant_id = 1) const float eps = 0.001f;
+layout(constant_id = 2) const int local_size_x = 128;
+
+layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
+layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
+layout(binding = 2) readonly buffer beta_blob { sfp beta_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int group_size;
+    int cstep;
+} p;
+
+shared float sums[local_size_x];
+
+float workgroup_sum(float v, int tid)
+{
+    v = subgroupAdd(v);
+    if (gl_NumSubgroups == 1)
+        return v;
+
+    if (subgroupElect())
+        sums[gl_SubgroupID] = v;
+    barrier();
+
+    if (tid == 0)
+    {
+        v = 0.f;
+        for (uint i = 0; i < gl_NumSubgroups; i++)
+            v += sums[i];
+
+        sums[0] = v;
+    }
+    barrier();
+
+    v = sums[0];
+    barrier();
+
+    return v;
+}
+
+float load_value(int offset, int t)
+{
+    const int i = offset + t;
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+    // an unaligned boundary can share a word with a different workgroup
+    if ((t == 0 && (offset & 1) != 0) || (t == p.group_size - 1 && ((i & 1) == 0)))
+    {
+        const uint word = atomicAdd(bottom_top_blob_data[i / 2], 0u);
+#if NCNN_bf16_packed
+        return unpackBFloat2x16(word)[i & 1];
+#else
+        return unpackHalf2x16(word)[i & 1];
+#endif
+    }
+#endif
+    return float(buffer_ld1(bottom_top_blob_data, i));
+}
+
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+void normalize_lane(int offset, int t, float center, float mean, float inv_stddev)
+{
+    float v = ((load_value(offset, t) - center) - mean) * inv_stddev;
+    if (affine == 1)
+    {
+        const float gamma = float(buffer_ld1(gamma_data, t));
+        const float beta = float(buffer_ld1(beta_data, t));
+        v = v * gamma + beta;
+    }
+
+    buffer_st1(bottom_top_blob_data, offset + t, afp(v));
+}
+#endif
+
+void main()
+{
+    const int tid = int(gl_LocalInvocationID.x);
+    const int gy = int(gl_WorkGroupID.y);
+    const int gz = int(gl_WorkGroupID.z);
+    const int offset = gz * p.cstep + gy * p.group_size;
+    const float inv_size = 1.f / float(p.group_size);
+
+    // accumulate around the first value and keep the mean centered
+    const float center = load_value(offset, 0);
+    precise float sum = 0.f;
+    precise float correction = 0.f;
+    for (int t = tid; t < p.group_size; t += local_size_x)
+    {
+        const float v = load_value(offset, t) - center;
+        precise float y = v - correction;
+        precise float next_sum = sum + y;
+        correction = (next_sum - sum) - y;
+        sum = next_sum;
+    }
+
+    const float mean = workgroup_sum(sum, tid) * inv_size;
+
+    float sqsum = 0.f;
+    for (int t = tid; t < p.group_size; t += local_size_x)
+    {
+        const float d = (load_value(offset, t) - center) - mean;
+        sqsum += d * d;
+    }
+
+    const float inv_stddev = inversesqrt(workgroup_sum(sqsum, tid) * inv_size + eps);
+
+    // finish reading the inputs for the statistics before updating in place
+    memoryBarrierBuffer();
+    barrier();
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+
+    // one invocation owns both lanes of each complete packed word
+    const int start = (offset + 1) / 2;
+    const int end = (offset + p.group_size) / 2;
+    for (int i = start + tid; i < end; i += local_size_x)
+    {
+        const int t = i * 2 - offset;
+        vec2 v = ((vec2(buffer_ld2(bottom_top_blob_data, i)) - vec2(center)) - vec2(mean)) * vec2(inv_stddev);
+        if (affine == 1)
+        {
+            const vec2 gamma = vec2(buffer_ld1(gamma_data, t), buffer_ld1(gamma_data, t + 1));
+            const vec2 beta = vec2(buffer_ld1(beta_data, t), buffer_ld1(beta_data, t + 1));
+            v = v * gamma + beta;
+        }
+
+        buffer_st2(bottom_top_blob_data, i, afpvec2(v));
+    }
+
+    if (tid == 0 && (offset & 1) != 0)
+        normalize_lane(offset, 0, center, mean, inv_stddev);
+    if (tid == 0 && ((offset + p.group_size) & 1) != 0)
+        normalize_lane(offset, p.group_size - 1, center, mean, inv_stddev);
+#else
+
+    for (int t = tid; t < p.group_size; t += local_size_x)
+    {
+        float v = ((load_value(offset, t) - center) - mean) * inv_stddev;
+        if (affine == 1)
+        {
+            const float gamma = float(buffer_ld1(gamma_data, t));
+            const float beta = float(buffer_ld1(beta_data, t));
+            v = v * gamma + beta;
+        }
+
+        buffer_st1(bottom_top_blob_data, offset + t, afp(v));
+    }
+#endif
+}
