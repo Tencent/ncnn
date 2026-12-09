@@ -75,7 +75,7 @@ int InstanceNorm_vulkan::create_pipeline(const Option& opt)
 
         // Put several short channels in one workgroup while keeping their reductions independent.
         if (!vkdev->info.prefer_shader_local_memory() && subgroup_size < local_size_x
-            && max_threads >= (uint32_t)(subgroup_size * 4) && (support_subgroup_ops & VK_SUBGROUP_FEATURE_BALLOT_BIT) != 0)
+                && max_threads >= (uint32_t)(subgroup_size * 4) && (support_subgroup_ops & VK_SUBGROUP_FEATURE_BALLOT_BIT) != 0)
         {
             specializations[3].i = 4;
             pipeline_instancenorm_reduce_subgroup_small = new Pipeline(vkdev);
@@ -410,7 +410,7 @@ int InstanceNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd,
         const int channel_stride = (int)bottom_top_blob.cstep;
         const bool packed_words = elempack == 1 && !opt.use_bf16_storage
                                   && (opt.use_bf16_packed ? !vkdev->info.query16BitStorageFeatures().storageBuffer16BitAccess
-                                                          : opt.use_fp16_packed && !opt.use_fp16_storage);
+                                      : opt.use_fp16_packed && !opt.use_fp16_storage);
         const size_t group_size = (size_t)spatial_size * 1;
         bool fused = group_size <= 512 || (c >= 16 && group_size <= 4096);
         fused = fused && (!packed_words || channel_stride % 2 == 0);

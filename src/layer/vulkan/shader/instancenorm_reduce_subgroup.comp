@@ -136,7 +136,6 @@ void normalize_channel(int g, int tid, int step)
     }
 }
 
-
 void main()
 {
 #if ncnn_subgroup_ballot
