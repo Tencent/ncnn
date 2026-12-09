@@ -343,7 +343,7 @@ static int test_layernorm_gpu_fp16a()
                 }
             }
             if (test_layernorm_gpu_fp16a(a, false, true) || test_layernorm_gpu_fp16a(a, true, true)
-                || test_layernorm_gpu_fp16a(a, false, false) || test_layernorm_gpu_fp16a(a, true, false))
+                    || test_layernorm_gpu_fp16a(a, false, false) || test_layernorm_gpu_fp16a(a, true, false))
                 return -1;
         }
     }
