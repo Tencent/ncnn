@@ -21,12 +21,13 @@ public:
 
 public:
     Pipeline* pipeline_reduction;
-    Pipeline* pipeline_reduction_small;
     Pipeline* pipeline_reduction_partial;
     Pipeline* pipeline_reduction_finish;
     Pipeline* pipeline_reduction_contiguous;
     Pipeline* pipeline_reduction_channel;
     Pipeline* pipeline_reduction_channel_pack2;
+    Pipeline* pipeline_reduction_channel_tiled;
+    Pipeline* pipeline_reduction_channel_tiled_pack2;
 };
 
 } // namespace ncnn

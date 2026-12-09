@@ -16,12 +16,13 @@ Reduction_vulkan::Reduction_vulkan()
     support_vulkan_any_packing = false;
 
     pipeline_reduction = 0;
-    pipeline_reduction_small = 0;
     pipeline_reduction_partial = 0;
     pipeline_reduction_finish = 0;
     pipeline_reduction_contiguous = 0;
     pipeline_reduction_channel = 0;
     pipeline_reduction_channel_pack2 = 0;
+    pipeline_reduction_channel_tiled = 0;
+    pipeline_reduction_channel_tiled_pack2 = 0;
 }
 
 int Reduction_vulkan::create_pipeline(const Option& opt)
@@ -47,12 +48,12 @@ int Reduction_vulkan::create_pipeline(const Option& opt)
                                   : opt.use_fp16_packed && !opt.use_fp16_storage);
 
     spec.resize(3);
-    Pipeline** pipelines[] = {&pipeline_reduction_contiguous, &pipeline_reduction_small, &pipeline_reduction_partial,
-                              &pipeline_reduction_finish, &pipeline_reduction_channel, &pipeline_reduction_channel_pack2
-                             };
-    const int local_sizes[] = {large_size, small_size, large_size, small_size, 64, 64};
-    const int stages[] = {0, 0, 1, 2, 3, 4};
-    const int pipeline_count = packed_words ? 6 : 5;
+    Pipeline** pipelines[] = {&pipeline_reduction_contiguous, &pipeline_reduction_partial, &pipeline_reduction_finish,
+                              &pipeline_reduction_channel, &pipeline_reduction_channel_tiled,
+                              &pipeline_reduction_channel_pack2, &pipeline_reduction_channel_tiled_pack2};
+    const int local_sizes[] = {large_size, large_size, small_size, 64, 64, 32, 32};
+    const int stages[] = {0, 1, 2, 3, 5, 4, 6};
+    const int pipeline_count = packed_words ? 7 : 5;
     for (int i = 0; i < pipeline_count; i++)
     {
         Pipeline* pipeline = new Pipeline(vkdev);
@@ -72,8 +73,6 @@ int Reduction_vulkan::destroy_pipeline(const Option& /*opt*/)
 {
     delete pipeline_reduction;
     pipeline_reduction = 0;
-    delete pipeline_reduction_small;
-    pipeline_reduction_small = 0;
     delete pipeline_reduction_partial;
     pipeline_reduction_partial = 0;
     delete pipeline_reduction_finish;
@@ -84,6 +83,10 @@ int Reduction_vulkan::destroy_pipeline(const Option& /*opt*/)
     pipeline_reduction_channel = 0;
     delete pipeline_reduction_channel_pack2;
     pipeline_reduction_channel_pack2 = 0;
+    delete pipeline_reduction_channel_tiled;
+    pipeline_reduction_channel_tiled = 0;
+    delete pipeline_reduction_channel_tiled_pack2;
+    pipeline_reduction_channel_tiled_pack2 = 0;
 
     return 0;
 }
@@ -127,21 +130,18 @@ int Reduction_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompu
     const int out_total = top_blob.w * top_blob.h * top_blob.d * top_blob.c;
     const bool contiguous = reduce_w && (!reduce_d || reduce_h)
                             && (!reduce_c || (reduce_h && (dims != 4 || reduce_d)));
-    // A lane per output keeps reads from each input channel contiguous across the workgroup.
-    // Wide subgroups on discrete GPUs need more output workgroups to fill the GPU.
-    const int channel_output_min = vkdev->info.prefer_shader_local_memory() && vkdev->info.subgroup_size() >= 64 ? 1024 : 32;
-    const bool channel = reduce_c && !reduce_w && !reduce_h && !reduce_d && reduce_size <= 64 && out_total >= channel_output_min;
+    const bool channel = reduce_c && !reduce_w && !reduce_h && !reduce_d;
     if (contiguous || channel)
     {
+        // Direct and tiled reductions share the same tile layout. Only a
+        // reduction that spans several tiles needs to merge partial results.
         const int tile_size = 4096;
-        const bool split = contiguous && reduce_size >= 32768 && out_total <= 32 && operation != ReductionOp_PROD;
-        const int tiles = split ? (reduce_size - 1) / tile_size + 1 : 1;
-
+        const int tiles = contiguous && operation != ReductionOp_PROD ? (reduce_size - 1) / tile_size + 1 : 1;
         std::vector<VkMat> bindings(3);
         bindings[0] = top_blob;
         bindings[1] = bottom_blob;
 
-        std::vector<vk_constant_type> constants(7);
+        std::vector<vk_constant_type> constants(8);
         constants[0].i = reduce_size;
         constants[1].i = bottom_blob.w * bottom_blob.h * bottom_blob.d;
         constants[2].i = bottom_blob.cstep;
@@ -149,6 +149,7 @@ int Reduction_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompu
         constants[4].i = top_blob.cstep;
         constants[5].i = tiles;
         constants[6].f = coeff2;
+        constants[7].i = 0;
 
         VkMat dispatcher;
         dispatcher.h = out_total;
@@ -157,14 +158,31 @@ int Reduction_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompu
         {
             const bool aligned_pairs = (out_total & 1) == 0
                                        && ((bottom_blob.cstep | top_blob.cstep | constants[3].i) & 1) == 0;
-            // Retain enough workgroups to populate the GPU when each lane writes a pair.
-            const bool use_pairs = pipeline_reduction_channel_pack2 && aligned_pairs
-                                   && out_total >= std::max(512, channel_output_min * 2);
-            dispatcher.w = use_pairs ? out_total / 2 : out_total;
+            const bool use_pairs = pipeline_reduction_channel_pack2 && aligned_pairs;
+            const Pipeline* pipeline = use_pairs ? pipeline_reduction_channel_pack2 : pipeline_reduction_channel;
+            const int outputs = use_pairs ? out_total / 2 : out_total;
+            const int threads = pipeline->local_size_x();
+
+            // Distribute spatial tiles over multiple workgroups. The lanes
+            // left in a tile cooperate on different input channels.
+            const int target_workgroups = (int)vkdev->info.subgroup_size();
+            const int target_width = (outputs - 1) / target_workgroups + 1;
+            int tile_shift = 0;
+            while ((1 << tile_shift) < threads && (1 << tile_shift) < target_width)
+                tile_shift++;
+
+            const int tile_width = 1 << tile_shift;
+            dispatcher.w = outputs;
+            if (tile_width < threads)
+            {
+                pipeline = use_pairs ? pipeline_reduction_channel_tiled_pack2 : pipeline_reduction_channel_tiled;
+                constants[7].i = tile_shift;
+                dispatcher.w = ((outputs - 1) / tile_width + 1) * threads;
+            }
             dispatcher.h = 1;
-            cmd.record_pipeline(use_pairs ? pipeline_reduction_channel_pack2 : pipeline_reduction_channel, bindings, constants, dispatcher);
+            cmd.record_pipeline(pipeline, bindings, constants, dispatcher);
         }
-        else if (split)
+        else if (tiles > 1)
         {
             bindings[2].create(tiles, out_total, 4u, opt.workspace_vkallocator);
             if (bindings[2].empty())
@@ -177,10 +195,8 @@ int Reduction_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompu
         }
         else
         {
-            const int small_limit = !vkdev->info.prefer_shader_local_memory() && out_total >= 32 ? 1024 : 128;
-            const Pipeline* pipeline = reduce_size <= small_limit ? pipeline_reduction_small : pipeline_reduction_contiguous;
-            dispatcher.w = pipeline->local_size_x();
-            cmd.record_pipeline(pipeline, bindings, constants, dispatcher);
+            dispatcher.w = pipeline_reduction_contiguous->local_size_x();
+            cmd.record_pipeline(pipeline_reduction_contiguous, bindings, constants, dispatcher);
         }
         return 0;
     }

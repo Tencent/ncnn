@@ -16,6 +16,8 @@ const int STAGE_PARTIAL = 1;
 const int STAGE_FINAL = 2;
 const int STAGE_CHANNEL = 3;
 const int STAGE_CHANNEL_PACK2 = 4;
+const int STAGE_CHANNEL_TILED = 5;
+const int STAGE_CHANNEL_TILED_PACK2 = 6;
 const int tile_size = 4096;
 
 layout(binding = 0) writeonly buffer top_blob { sfp top_blob_data[]; };
@@ -31,9 +33,11 @@ layout(push_constant) uniform parameter
     int output_cstep;
     int tiles;
     float coeff;
+    int channel_tile_shift;
 } p;
 
 shared float partials[2][local_size_x];
+shared vec2 channel_partials[2][local_size_x];
 
 const float FLT_MAX_VALUE = 3.402823466e+38;
 const float FLT_MIN_VALUE = 1.175494351e-38;
@@ -151,6 +155,96 @@ float workgroup_reduce(float v, int tid, int pass, bool maximum, bool broadcast,
     return partials[pass][0];
 }
 
+vec2 load_channel_values(int c, int out_index)
+{
+    const int index = c * p.input_cstep + out_index;
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+    if (stage == STAGE_CHANNEL_TILED_PACK2)
+        return vec2(buffer_ld2(bottom_blob_data, index / 2));
+#endif
+
+    return vec2(float(buffer_ld1(bottom_blob_data, index)));
+}
+
+vec2 reduce_channel_lanes(vec2 v, int tid, int pass, bool maximum)
+{
+    const int tile_width = 1 << p.channel_tile_shift;
+    if (tile_width == local_size_x)
+        return v;
+
+    channel_partials[pass][tid] = v;
+    barrier();
+    for (int offset = local_size_x / 2; offset >= tile_width; offset /= 2)
+    {
+        if (tid < offset)
+        {
+            const vec2 a = channel_partials[pass][tid];
+            const vec2 b = channel_partials[pass][tid + offset];
+            channel_partials[pass][tid] = maximum ? max(a, b)
+                                          : vec2(combine_accum(a.r, b.r), combine_accum(a.g, b.g));
+        }
+        barrier();
+    }
+    return channel_partials[pass][(tid & (tile_width - 1))];
+}
+
+void reduce_channels()
+{
+    const int tid = int(gl_LocalInvocationID.x);
+    const int tile_width = 1 << p.channel_tile_shift;
+    const int channel_lane = tid >> p.channel_tile_shift;
+    const int channel_step = local_size_x >> p.channel_tile_shift;
+    const int positions_per_lane = stage == STAGE_CHANNEL_TILED_PACK2 ? 2 : 1;
+    const int out_index = (int(gl_WorkGroupID.x) * tile_width + (tid & (tile_width - 1))) * positions_per_lane;
+
+    vec2 value = vec2(init_acc());
+    if (op == 10)
+    {
+        vec2 shift = vec2(uintBitsToFloat(0xff800000u));
+        if (out_index < p.input_plane)
+        {
+            for (int c = channel_lane; c < p.reduce_size; c += channel_step)
+                shift = max(shift, load_channel_values(c, out_index));
+        }
+        shift = reduce_channel_lanes(shift, tid, 0, true);
+
+        const bvec2 infinite = isinf(shift);
+        const vec2 center = mix(shift, vec2(0.f), infinite);
+        vec2 sum = vec2(0.f);
+        if (out_index < p.input_plane)
+        {
+            for (int c = channel_lane; c < p.reduce_size; c += channel_step)
+                sum += exp(load_channel_values(c, out_index) - center);
+        }
+        value = mix(center + log(reduce_channel_lanes(sum, tid, 1, false)), shift, infinite);
+    }
+    else
+    {
+        if (out_index < p.input_plane)
+        {
+            for (int c = channel_lane; c < p.reduce_size; c += channel_step)
+            {
+                const vec2 v = load_channel_values(c, out_index);
+                value = vec2(element_accum(value.r, v.r), element_accum(value.g, v.g));
+            }
+        }
+        value = reduce_channel_lanes(value, tid, 0, false);
+    }
+
+    if (channel_lane == 0 && out_index < p.input_plane)
+    {
+        const int index = out_index / p.output_plane * p.output_cstep + out_index % p.output_plane;
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+        if (stage == STAGE_CHANNEL_TILED_PACK2)
+        {
+            buffer_st2(top_blob_data, index / 2, afpvec2(finalize_out(value.r), finalize_out(value.g)));
+            return;
+        }
+#endif
+        buffer_st1(top_blob_data, index, afp(finalize_out(value.r)));
+    }
+}
+
 int channel_output_index(int out_index)
 {
     return out_index / p.output_plane * p.output_cstep + out_index % p.output_plane;
@@ -193,7 +287,7 @@ void reduce_channel_pair(int out_index)
 }
 #endif
 
-void reduce_channels()
+void reduce_channels_direct()
 {
     const int out_index = int(gl_GlobalInvocationID.x);
     if (out_index >= p.input_plane)
@@ -238,8 +332,12 @@ void main()
         return;
     }
 #endif
-
     if (stage == STAGE_CHANNEL)
+    {
+        reduce_channels_direct();
+        return;
+    }
+    if (stage == STAGE_CHANNEL_TILED || stage == STAGE_CHANNEL_TILED_PACK2)
     {
         reduce_channels();
         return;

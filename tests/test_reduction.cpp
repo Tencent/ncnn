@@ -427,12 +427,12 @@ static int test_reduction_gpu_channels()
     if (ncnn::get_gpu_count() == 0)
         return 0;
 
-    const int widths[] = {23, 26};
+    // Cover padded rank-4 outputs and a short output plane with many input channels.
+    const ncnn::Mat shapes[] = {ncnn::Mat(23, 17, 5, 17), ncnn::Mat(26, 17, 5, 17), ncnn::Mat(17, 3, 257)};
     const int operations[] = {0, 3, 4, 10};
-    for (size_t w = 0; w < sizeof(widths) / sizeof(widths[0]); w++)
+    for (size_t w = 0; w < sizeof(shapes) / sizeof(shapes[0]); w++)
     {
-        // Reducing C exposes D as a padded output channel when keepdims is off.
-        ncnn::Mat a(widths[w], 17, 5, 17);
+        ncnn::Mat a = shapes[w];
         for (int q = 0; q < a.c; q++)
         {
             float* ptr = a.channel(q);
@@ -443,7 +443,7 @@ static int test_reduction_gpu_channels()
         for (size_t i = 0; i < sizeof(operations) / sizeof(operations[0]); i++)
         {
             op_type = operations[i];
-            if (test_reduction_gpu_dispatch(a, 0, 0, true) || test_reduction_gpu_dispatch(a, 1, -4, true))
+            if (test_reduction_gpu_dispatch(a, 0, 0, true) || test_reduction_gpu_dispatch(a, 1, -a.dims, true))
                 return -1;
         }
     }
