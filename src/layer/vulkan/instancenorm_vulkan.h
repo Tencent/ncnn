@@ -41,6 +41,10 @@ public:
 
     Pipeline* pipeline_instancenorm_reduce_subgroup;
     Pipeline* pipeline_instancenorm_reduce_subgroup_pack4;
+    Pipeline* pipeline_instancenorm_reduce_subgroup_small;
+    Pipeline* pipeline_instancenorm_reduce_subgroup_small_pack4;
+    Pipeline* pipeline_instancenorm_apply_stats;
+    Pipeline* pipeline_instancenorm_apply_stats_pack4;
 };
 
 } // namespace ncnn

@@ -1,101 +1,145 @@
-// Copyright 2026 Futz12 <pchar.cn>
+// Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
 #version 450
 
 #extension GL_KHR_shader_subgroup_basic : enable
 #extension GL_KHR_shader_subgroup_arithmetic : enable
+#if ncnn_subgroup_ballot
+#extension GL_KHR_shader_subgroup_ballot : enable
+#endif
 
-layout(binding = 0) readonly buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
-layout(binding = 1) writeonly buffer mean_blob { vec4 mean_data[]; };
-layout(binding = 2) writeonly buffer var_blob { vec4 var_data[]; };
+layout(constant_id = 0) const float eps = 0.001f;
+layout(constant_id = 1) const int affine = 0;
+layout(constant_id = 2) const int local_size_x = 128;
+layout(constant_id = 3) const int channels_per_workgroup = 0;
+
+layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
+layout(binding = 1) readonly buffer gamma_blob { sfpvec4 gamma_data[]; };
+layout(binding = 2) readonly buffer beta_blob { sfpvec4 beta_data[]; };
+layout(binding = 3) writeonly buffer stats_blob { vec4 stats_data[]; };
 
 layout(push_constant) uniform parameter
 {
-    int cstep;
     int size;
+    int cstep;
+    int channels_per_group;
+    int fused;
+    int channels;
 } p;
 
-// spirv-1.6 guarantees one full subgroup with local size (required subgroup size, 1, 1)
-#if !ncnn_maintenance4 || !ncnn_subgroupSizeControl
-shared vec4 sum_shared[ncnn_subgroupSize];
-shared vec4 mean_shared;
-#endif
+shared vec4 partials[2][local_size_x];
 
-void main()
+vec4 workgroup_sum(vec4 v, int pass)
 {
-    const int tid = int(gl_LocalInvocationID.x);
-    const int channel_id = int(gl_WorkGroupID.y);
-    const int offset = channel_id * p.cstep;
-    const float area = float(p.size);
+    v = subgroupAdd(v);
+    if (channels_per_workgroup != 0 || gl_NumSubgroups == 1)
+        return v;
 
-    // keep the common offset out of the sum and compensate rounding in long groups
+    if (subgroupElect())
+        partials[pass][gl_SubgroupID] = v;
+    barrier();
+
+    v = vec4(0.f);
+    for (uint i = 0; i < gl_NumSubgroups; i++)
+        v += partials[pass][i];
+
+    return v;
+}
+
+void normalize_channel(int g, int tid, int step)
+{
+    const int offset = g * p.cstep;
+    const int total = p.size;
+    const float norm_size = float(total);
     const vec4 center = vec4(buffer_ld4(bottom_top_blob_data, offset));
+
     precise vec4 sum = vec4(0.f);
     precise vec4 correction = vec4(0.f);
-    for (int t = tid; t < p.size; t += ncnn_subgroupSize)
+    for (int t = tid; t < total; t += step)
     {
-        const vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + t)) - center;
+        vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + t)) - center;
         precise vec4 y = v - correction;
-        precise vec4 next_sum = sum + y;
-        correction = (next_sum - sum) - y;
-        sum = next_sum;
+        precise vec4 next = sum + y;
+        correction = (next - sum) - y;
+        sum = next;
     }
-
-    sum = subgroupAdd(sum);
-    vec4 mean = center + sum / area;
-#if !ncnn_maintenance4 || !ncnn_subgroupSizeControl
-    if (gl_NumSubgroups > 1)
-    {
-        sum_shared[tid] = subgroupElect() ? sum : vec4(0.f);
-        barrier();
-
-        if (tid == 0)
-        {
-            sum = vec4(0.f);
-            for (int i = 0; i < ncnn_subgroupSize; i++)
-                sum += sum_shared[i];
-            mean_shared = center + sum / area;
-        }
-        barrier();
-
-        // keep the mean separate so sum_shared can be reused for variance
-        mean = mean_shared;
-    }
-#endif
-    if (tid == 0)
-    {
-        mean_data[channel_id] = mean;
-    }
+    const vec4 mean = workgroup_sum(sum, 0) / norm_size;
 
     precise vec4 sqsum = vec4(0.f);
     correction = vec4(0.f);
-    for (int t = tid; t < p.size; t += ncnn_subgroupSize)
+    const bool compensate_variance = total > step * 64;
+    for (int t = tid; t < total; t += step)
     {
-        const vec4 d = vec4(buffer_ld4(bottom_top_blob_data, offset + t)) - mean;
-        precise vec4 y = d * d - correction;
-        precise vec4 next_sum = sqsum + y;
-        correction = (next_sum - sqsum) - y;
-        sqsum = next_sum;
-    }
-
-    sqsum = subgroupAdd(sqsum);
-#if !ncnn_maintenance4 || !ncnn_subgroupSizeControl
-    if (gl_NumSubgroups > 1)
-    {
-        sum_shared[tid] = subgroupElect() ? sqsum : vec4(0.f);
-        barrier();
-
-        if (tid == 0)
+        vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + t)) - center;
+        precise vec4 delta = v - mean;
+        if (compensate_variance)
         {
-            sqsum = vec4(0.f);
-            for (int i = 0; i < ncnn_subgroupSize; i++)
-                sqsum += sum_shared[i];
+            precise vec4 y = delta * delta - correction;
+            precise vec4 next = sqsum + y;
+            correction = (next - sqsum) - y;
+            sqsum = next;
+        }
+        else
+        {
+            sqsum += delta * delta;
         }
     }
-#endif
-    if (tid == 0)
+    const vec4 inv_stddev = inversesqrt(workgroup_sum(sqsum, 1) / norm_size + eps);
+
+    if (p.fused == 0)
     {
-        var_data[channel_id] = sqsum / area;
+        if (tid == 0)
+        {
+            stats_data[g * 3] = center;
+            stats_data[g * 3 + 1] = mean;
+            stats_data[g * 3 + 2] = inv_stddev;
+        }
+        return;
     }
+
+    // Every invocation must finish reading the input statistics before any in-place store.
+    if (channels_per_workgroup != 0)
+    {
+        subgroupMemoryBarrierBuffer();
+        subgroupBarrier();
+    }
+    else
+    {
+        memoryBarrierBuffer();
+        barrier();
+    }
+
+    for (int t = tid; t < total; t += step)
+    {
+        const int index = offset + t;
+        const vec4 gamma = affine != 0 ? vec4(buffer_ld4(gamma_data, g)) : vec4(1.f);
+        const vec4 beta = affine != 0 ? vec4(buffer_ld4(beta_data, g)) : vec4(0.f);
+        precise vec4 delta = (vec4(buffer_ld4(bottom_top_blob_data, index)) - center) - mean;
+        buffer_st4(bottom_top_blob_data, index, afpvec4(delta * inv_stddev * gamma + beta));
+    }
+}
+
+
+void main()
+{
+#if ncnn_subgroup_ballot
+    if (channels_per_workgroup != 0)
+    {
+        // The active mask keeps the mapping valid even without full subgroups.
+        const uvec4 active_mask = subgroupBallot(true);
+        const int tid = int(subgroupBallotExclusiveBitCount(active_mask));
+        const int step = int(subgroupBallotBitCount(active_mask));
+        const int base = int(gl_WorkGroupID.y) * channels_per_workgroup;
+        const int end = min(base + channels_per_workgroup, p.channels);
+        for (int g = base + int(gl_SubgroupID); g < end; g += int(gl_NumSubgroups))
+            normalize_channel(g, tid, step);
+
+        return;
+    }
+#endif
+
+    const int g = int(gl_WorkGroupID.y);
+    if (g < p.channels)
+        normalize_channel(g, int(gl_LocalInvocationID.x), local_size_x);
 }

@@ -1,0 +1,35 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int affine = 0;
+
+layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
+layout(binding = 1) readonly buffer gamma_blob { sfpvec4 gamma_data[]; };
+layout(binding = 2) readonly buffer beta_blob { sfpvec4 beta_data[]; };
+layout(binding = 3) readonly buffer stats_blob { vec4 stats_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int size;
+    int cstep;
+    int channels;
+    int channels_per_group;
+} p;
+
+void main()
+{
+    const int x = int(gl_GlobalInvocationID.x);
+    const int channel_pack = int(gl_GlobalInvocationID.z);
+    if (x >= p.size || channel_pack >= p.channels)
+        return;
+
+    const int index = channel_pack * p.cstep + x;
+    vec4 v = vec4(buffer_ld4(bottom_top_blob_data, index));
+    precise vec4 delta = (v - stats_data[channel_pack * 3]) - stats_data[channel_pack * 3 + 1];
+    v = delta * stats_data[channel_pack * 3 + 2];
+    if (affine != 0)
+        v = v * vec4(buffer_ld4(gamma_data, channel_pack)) + vec4(buffer_ld4(beta_data, channel_pack));
+    buffer_st4(bottom_top_blob_data, index, afpvec4(v));
+}

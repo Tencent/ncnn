@@ -79,8 +79,11 @@ static ncnn::Mat instancenorm_reference(const ncnn::Mat& a, float eps)
     return expected;
 }
 
-static int test_instancenorm_gpu_reference(const ncnn::Mat& a, float tolerance = 0.005f)
+static int test_instancenorm_gpu_reference(const ncnn::Mat& a, float tolerance = 0.005f, bool subgroup_only = false)
 {
+    if (subgroup_only && (ncnn::get_gpu_info().support_subgroup_ops() & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) == 0)
+        return 0;
+
     const float eps = 1e-5f;
     ncnn::Mat expected = instancenorm_reference(a, eps);
 
@@ -96,7 +99,7 @@ static int test_instancenorm_gpu_reference(const ncnn::Mat& a, float tolerance =
     opt.use_bf16_packed = false;
     opt.use_bf16_storage = false;
 
-    for (int subgroup = 0; subgroup < 2; subgroup++)
+    for (int subgroup = subgroup_only ? 1 : 0; subgroup < 2; subgroup++)
     {
         opt.use_subgroup_ops = subgroup != 0;
         ncnn::Mat b;
@@ -112,10 +115,61 @@ static int test_instancenorm_gpu_reference(const ncnn::Mat& a, float tolerance =
     return 0;
 }
 
+static int test_instancenorm_gpu_fp16_shape_hint()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    // The FP32 shape hint has a different channel stride from the FP16 buffer.
+    ncnn::Mat a(65, 2, 3);
+    for (int q = 0; q < a.c; q++)
+    {
+        float* ptr = a.channel(q);
+        for (int i = 0; i < a.w * a.h; i++)
+            ptr[i] = (i % 13 - 6) * 0.25f + q * 0.5f;
+    }
+
+    const float eps = 0.001f;
+    ncnn::ParamDict pd;
+    pd.set(0, a.c);
+    pd.set(1, eps);
+    pd.set(2, 0);
+    ncnn::Option opt;
+    opt.use_subgroup_ops = false;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = true;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+
+    ncnn::Mat result;
+    const std::vector<ncnn::Mat> weights;
+    const int ret = test_layer_gpu(ncnn::layer_to_index("InstanceNorm"), pd, weights, opt, a, result, a.shape(), 0);
+    if (ret == 233)
+        return 0;
+
+    return ret != 0 || CompareMat(instancenorm_reference(a, eps), result, 0.007f) != 0;
+}
+
 static int test_instancenorm_gpu_numerics()
 {
     if (ncnn::get_gpu_count() == 0)
         return 0;
+
+    // Preserve a fractional mean for both the fused path and the separate apply shader.
+    const int widths[] = {31, 4097};
+    for (int k = 0; k < 2; k++)
+    {
+        ncnn::Mat shifted(widths[k], 1, 4);
+        for (int q = 0; q < shifted.c; q++)
+        {
+            float* ptr = shifted.channel(q);
+            for (int i = 0; i < shifted.w; i++)
+                ptr[i] = 65536.f + ((i + q) % 3) * 0.0078125f;
+        }
+        if (test_instancenorm_gpu_reference(shifted, 0.0001f, true) != 0)
+            return -1;
+    }
 
     const int channels[] = {1, 4};
     for (int c = 0; c < 2; c++)
@@ -242,6 +296,7 @@ int main()
            || test_instancenorm_0()
            || test_instancenorm_1()
 #if NCNN_VULKAN
+           || test_instancenorm_gpu_fp16_shape_hint()
            || test_instancenorm_gpu_numerics()
            || test_instancenorm_gpu_dispatch()
 #endif // NCNN_VULKAN
