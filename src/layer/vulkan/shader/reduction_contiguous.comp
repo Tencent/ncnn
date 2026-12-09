@@ -162,7 +162,8 @@ void main()
     const int partial_base = out_index * p.tiles;
     const int start = stage == STAGE_PARTIAL ? tile * tile_size : 0;
     const int end = stage == STAGE_PARTIAL ? start + min(tile_size, p.reduce_size - start)
-                    : stage == STAGE_FINAL ? p.tiles : p.reduce_size;
+                    : stage == STAGE_FINAL ? p.tiles
+                                           : p.reduce_size;
 
     float outv;
     bool writer;
