@@ -181,7 +181,7 @@ vec2 reduce_channel_lanes(vec2 v, int tid, int pass, bool maximum)
             const vec2 a = channel_partials[pass][tid];
             const vec2 b = channel_partials[pass][tid + offset];
             channel_partials[pass][tid] = maximum ? max(a, b)
-                                          : vec2(combine_accum(a.r, b.r), combine_accum(a.g, b.g));
+                                                  : vec2(combine_accum(a.r, b.r), combine_accum(a.g, b.g));
         }
         barrier();
     }
