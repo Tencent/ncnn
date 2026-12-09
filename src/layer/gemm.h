@@ -22,7 +22,10 @@ public:
     virtual int forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 
 protected:
-    bool is_weight_int8() const { return quantize_term >= 900 && quantize_term <= 902; }
+    bool is_weight_int8() const
+    {
+        return quantize_term >= 900 && quantize_term <= 902;
+    }
     int get_weight_block_quantize_params(int& weight_bits, int& block_size, bool& has_input_scale) const;
 
 #if NCNN_WEIGHT_QUANT

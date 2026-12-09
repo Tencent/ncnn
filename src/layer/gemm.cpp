@@ -1103,7 +1103,7 @@ int Gemm::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>
     {
         const Mat& BT_scales = weight_block_quantize ? B_data_quantize_scales : B_data_descales;
         ret = gemm_transB_wq_int8(A, transA, B_data, BT_scales, B_data_input_scales, C, top_blob, M, N, K, weight_block_quantize_block_size,
-                                 quantize_term, alpha, beta, broadcast_type_C, output_transpose, opt);
+                                  quantize_term, alpha, beta, broadcast_type_C, output_transpose, opt);
     }
     else
     {
