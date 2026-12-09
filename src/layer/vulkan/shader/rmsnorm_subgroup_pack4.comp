@@ -6,13 +6,15 @@
 #extension GL_KHR_shader_subgroup_basic : enable
 #extension GL_KHR_shader_subgroup_arithmetic : enable
 
-layout(binding = 0) readonly buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
-layout(binding = 1) writeonly buffer rms_blob { vec4 rms_data[]; };
+layout(constant_id = 0) const int affine = 0;
+layout(constant_id = 1) const float eps = 0;
+
+layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
+layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
 
 layout(push_constant) uniform parameter
 {
     int group_size;
-    int num_groups_per_channel;
     int cstep;
 } p;
 
@@ -24,13 +26,12 @@ shared vec4 sqsum_shared[ncnn_subgroupSize];
 void main()
 {
     const int tid = int(gl_LocalInvocationID.x);
-    const int gz = int(gl_WorkGroupID.z);
     const int gy = int(gl_WorkGroupID.y);
-
-    const int group_id = gz * p.num_groups_per_channel + gy;
+    const int gz = int(gl_WorkGroupID.z);
     const int offset = gz * p.cstep + gy * p.group_size;
 
     vec4 sqsum = vec4(0.f);
+
     for (int t = tid; t < p.group_size; t += ncnn_subgroupSize)
     {
         const vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + t));
@@ -53,14 +54,21 @@ void main()
             {
                 sqsum += sqsum_shared[i];
             }
-            rms_data[group_id] = sqsum / float(p.group_size);
+            sqsum_shared[0] = sqsum;
         }
-        return;
+        barrier();
+
+        sqsum = sqsum_shared[0];
     }
 #endif
 
-    if (subgroupElect())
+    const vec4 a = 1.f / sqrt(sqsum / float(p.group_size) + eps);
+
+    for (int t = tid; t < p.group_size; t += ncnn_subgroupSize)
     {
-        rms_data[group_id] = sqsum / float(p.group_size);
+        vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + t)) * a;
+        if (affine == 1)
+            v *= float(buffer_ld1(gamma_data, t));
+        buffer_st4(bottom_top_blob_data, offset + t, afpvec4(v));
     }
 }

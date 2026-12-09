@@ -30,8 +30,8 @@ RMSNorm_vulkan::RMSNorm_vulkan()
     pipeline_rmsnorm_norm_pack4 = 0;
 
     // subgroup
-    pipeline_rmsnorm_reduce_subgroup = 0;
-    pipeline_rmsnorm_reduce_subgroup_pack4 = 0;
+    pipeline_rmsnorm_subgroup = 0;
+    pipeline_rmsnorm_subgroup_pack4 = 0;
 }
 
 int RMSNorm_vulkan::create_pipeline(const Option& opt)
@@ -47,15 +47,19 @@ int RMSNorm_vulkan::create_pipeline(const Option& opt)
     }
     if (use_subgroup_ops)
     {
-        pipeline_rmsnorm_reduce_subgroup = new Pipeline(vkdev);
-        pipeline_rmsnorm_reduce_subgroup->set_subgroup_size(subgroup_size);
-        pipeline_rmsnorm_reduce_subgroup->set_local_size_xyz(subgroup_size, 1, 1);
-        pipeline_rmsnorm_reduce_subgroup->create(LayerShaderType::rmsnorm_reduce_subgroup, opt, std::vector<vk_specialization_type>());
+        std::vector<vk_specialization_type> specializations(2);
+        specializations[0].i = affine;
+        specializations[1].f = eps;
 
-        pipeline_rmsnorm_reduce_subgroup_pack4 = new Pipeline(vkdev);
-        pipeline_rmsnorm_reduce_subgroup_pack4->set_subgroup_size(subgroup_size);
-        pipeline_rmsnorm_reduce_subgroup_pack4->set_local_size_xyz(subgroup_size, 1, 1);
-        pipeline_rmsnorm_reduce_subgroup_pack4->create(LayerShaderType::rmsnorm_reduce_subgroup_pack4, opt, std::vector<vk_specialization_type>());
+        pipeline_rmsnorm_subgroup = new Pipeline(vkdev);
+        pipeline_rmsnorm_subgroup->set_subgroup_size(subgroup_size);
+        pipeline_rmsnorm_subgroup->set_local_size_xyz(subgroup_size, 1, 1);
+        pipeline_rmsnorm_subgroup->create(LayerShaderType::rmsnorm_subgroup, opt, specializations);
+
+        pipeline_rmsnorm_subgroup_pack4 = new Pipeline(vkdev);
+        pipeline_rmsnorm_subgroup_pack4->set_subgroup_size(subgroup_size);
+        pipeline_rmsnorm_subgroup_pack4->set_local_size_xyz(subgroup_size, 1, 1);
+        pipeline_rmsnorm_subgroup_pack4->create(LayerShaderType::rmsnorm_subgroup_pack4, opt, specializations);
     }
     else
     {
@@ -102,34 +106,34 @@ int RMSNorm_vulkan::create_pipeline(const Option& opt)
             pipeline_rmsnorm_reduce_mean_pack4->set_optimal_local_size_xyz(1, 8, 8);
             pipeline_rmsnorm_reduce_mean_pack4->create(LayerShaderType::layernorm_reduce_mean_pack4, opt, std::vector<vk_specialization_type>());
         }
-    }
 
-    {
-        // coeffs: only eps is used as a specialization constant
-        std::vector<vk_specialization_type> spec(1);
-        spec[0].f = eps;
+        {
+            // coeffs: only eps is used as a specialization constant
+            std::vector<vk_specialization_type> spec(1);
+            spec[0].f = eps;
 
-        pipeline_rmsnorm_coeffs = new Pipeline(vkdev);
-        pipeline_rmsnorm_coeffs->set_optimal_local_size_xyz(8, 8, 1);
-        pipeline_rmsnorm_coeffs->create(LayerShaderType::rmsnorm_coeffs, opt, spec);
+            pipeline_rmsnorm_coeffs = new Pipeline(vkdev);
+            pipeline_rmsnorm_coeffs->set_optimal_local_size_xyz(8, 8, 1);
+            pipeline_rmsnorm_coeffs->create(LayerShaderType::rmsnorm_coeffs, opt, spec);
 
-        pipeline_rmsnorm_coeffs_pack4 = new Pipeline(vkdev);
-        pipeline_rmsnorm_coeffs_pack4->set_optimal_local_size_xyz(8, 8, 1);
-        pipeline_rmsnorm_coeffs_pack4->create(LayerShaderType::rmsnorm_coeffs_pack4, opt, spec);
-    }
-    {
-        // norm: requires affine and affine_size (which determine the mapping from inner_id to group_id, identical to LayerNorm)
-        std::vector<vk_specialization_type> spec(2);
-        spec[0].i = affine;
-        spec[1].i = affine_size;
+            pipeline_rmsnorm_coeffs_pack4 = new Pipeline(vkdev);
+            pipeline_rmsnorm_coeffs_pack4->set_optimal_local_size_xyz(8, 8, 1);
+            pipeline_rmsnorm_coeffs_pack4->create(LayerShaderType::rmsnorm_coeffs_pack4, opt, spec);
+        }
+        {
+            // norm: requires affine and affine_size (which determine the mapping from inner_id to group_id, identical to LayerNorm)
+            std::vector<vk_specialization_type> spec(2);
+            spec[0].i = affine;
+            spec[1].i = affine_size;
 
-        pipeline_rmsnorm_norm = new Pipeline(vkdev);
-        pipeline_rmsnorm_norm->set_optimal_local_size_xyz(8, 8, 1);
-        pipeline_rmsnorm_norm->create(LayerShaderType::rmsnorm_norm, opt, spec);
+            pipeline_rmsnorm_norm = new Pipeline(vkdev);
+            pipeline_rmsnorm_norm->set_optimal_local_size_xyz(8, 8, 1);
+            pipeline_rmsnorm_norm->create(LayerShaderType::rmsnorm_norm, opt, spec);
 
-        pipeline_rmsnorm_norm_pack4 = new Pipeline(vkdev);
-        pipeline_rmsnorm_norm_pack4->set_optimal_local_size_xyz(8, 8, 1);
-        pipeline_rmsnorm_norm_pack4->create(LayerShaderType::rmsnorm_norm_pack4, opt, spec);
+            pipeline_rmsnorm_norm_pack4 = new Pipeline(vkdev);
+            pipeline_rmsnorm_norm_pack4->set_optimal_local_size_xyz(8, 8, 1);
+            pipeline_rmsnorm_norm_pack4->create(LayerShaderType::rmsnorm_norm_pack4, opt, spec);
+        }
     }
 
     return 0;
@@ -169,10 +173,10 @@ int RMSNorm_vulkan::destroy_pipeline(const Option&)
     pipeline_rmsnorm_coeffs_pack4 = 0;
     pipeline_rmsnorm_norm_pack4 = 0;
 
-    delete pipeline_rmsnorm_reduce_subgroup;
-    pipeline_rmsnorm_reduce_subgroup = 0;
-    delete pipeline_rmsnorm_reduce_subgroup_pack4;
-    pipeline_rmsnorm_reduce_subgroup_pack4 = 0;
+    delete pipeline_rmsnorm_subgroup;
+    pipeline_rmsnorm_subgroup = 0;
+    delete pipeline_rmsnorm_subgroup_pack4;
+    pipeline_rmsnorm_subgroup_pack4 = 0;
 
     return 0;
 }
@@ -229,30 +233,30 @@ int RMSNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
             num_groups_per_channel = 1;
         }
     }
-    int num_groups_total = num_groups_per_channel * channels;
 
-    VkMat rms_workspace(num_groups_total, 4u * elempack, elempack, opt.workspace_vkallocator);
-
-    const Pipeline* pipeline_reduce_subgroup = elempack == 4 ? pipeline_rmsnorm_reduce_subgroup_pack4 : pipeline_rmsnorm_reduce_subgroup;
-    if (pipeline_reduce_subgroup)
+    const Pipeline* pipeline = elempack == 4 ? pipeline_rmsnorm_subgroup_pack4 : pipeline_rmsnorm_subgroup;
+    if (pipeline)
     {
         std::vector<VkMat> bindings(2);
         bindings[0] = bottom_top_blob;
-        bindings[1] = rms_workspace;
+        bindings[1] = gamma_data_gpu;
 
-        std::vector<vk_constant_type> constants(3);
+        std::vector<vk_constant_type> constants(2);
         constants[0].i = group_size;
-        constants[1].i = num_groups_per_channel;
-        constants[2].i = (int)cstep;
+        constants[1].i = cstep;
 
         VkMat dispatcher;
-        dispatcher.w = pipeline_reduce_subgroup->local_size_x();
+        dispatcher.w = pipeline->local_size_x();
         dispatcher.h = num_groups_per_channel;
         dispatcher.c = channels;
 
-        cmd.record_pipeline(pipeline_reduce_subgroup, bindings, constants, dispatcher);
+        cmd.record_pipeline(pipeline, bindings, constants, dispatcher);
+        return 0;
     }
-    else
+
+    int num_groups_total = num_groups_per_channel * channels;
+    VkMat rms_workspace(num_groups_total, 4u * elempack, elempack, opt.workspace_vkallocator);
+
     {
         // 1) x -> x^2
         VkMat square_workspace(w, h, channels, elemsize, elempack, opt.workspace_vkallocator);
