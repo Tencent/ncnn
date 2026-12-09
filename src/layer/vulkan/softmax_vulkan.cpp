@@ -55,11 +55,13 @@ int Softmax_vulkan::create_pipeline(const Option& opt)
     Pipeline** pipelines[] = {&pipeline_softmax_reduce_max, &pipeline_softmax_reduce_sum,
                               &pipeline_softmax_exp_sub_max, &pipeline_softmax_div_sum,
                               &pipeline_softmax_reduce_max_pack4, &pipeline_softmax_reduce_sum_pack4,
-                              &pipeline_softmax_exp_sub_max_pack4, &pipeline_softmax_div_sum_pack4};
+                              &pipeline_softmax_exp_sub_max_pack4, &pipeline_softmax_div_sum_pack4
+                             };
     const int shader_types[] = {LayerShaderType::softmax_reduce_max, LayerShaderType::softmax_reduce_sum,
                                 LayerShaderType::softmax_exp_sub_max, LayerShaderType::softmax_div_sum,
                                 LayerShaderType::softmax_reduce_max_pack4, LayerShaderType::softmax_reduce_sum_pack4,
-                                LayerShaderType::softmax_exp_sub_max_pack4, LayerShaderType::softmax_div_sum_pack4};
+                                LayerShaderType::softmax_exp_sub_max_pack4, LayerShaderType::softmax_div_sum_pack4
+                               };
     for (size_t i = 0; i < sizeof(pipelines) / sizeof(pipelines[0]); i++)
     {
         Pipeline* pipeline = new Pipeline(vkdev);
