@@ -3757,19 +3757,6 @@ static int rotate_A_convrot(const Mat& A, Mat& A_rotated, int M, int K, int tran
     return 0;
 }
 
-#if __riscv_vector
-static NCNN_FORCEINLINE vfloat32m4_t int8_to_float32(vint8m1_t _v, size_t vl)
-{
-#if __riscv_xtheadvector
-    vint16m2_t _v16 = __riscv_vwadd_vx_i16m2(_v, 0, vl);
-    vint32m4_t _v32 = __riscv_vwadd_vx_i32m4(_v16, 0, vl);
-#else
-    vint32m4_t _v32 = __riscv_vsext_vf4_i32m4(_v, vl);
-#endif
-    return __riscv_vfcvt_f_x_v_f32m4(_v32, vl);
-}
-#endif // __riscv_vector
-
 int Gemm_riscv::create_pipeline_weight_quantized(const Option& opt)
 {
     const int N = constantN;

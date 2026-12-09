@@ -105,6 +105,17 @@ static inline vint8m1_t float2int8(vfloat16m2_t v, size_t vl)
 }
 #endif // __riscv_zvfh
 
+static inline vfloat32m4_t int8_to_float32(vint8m1_t v, size_t vl)
+{
+#if __riscv_xtheadvector
+    vint16m2_t v16 = __riscv_vwadd_vx_i16m2(v, 0, vl);
+    vint32m4_t v32 = __riscv_vwadd_vx_i32m4(v16, 0, vl);
+#else
+    vint32m4_t v32 = __riscv_vsext_vf4_i32m4(v, vl);
+#endif
+    return __riscv_vfcvt_f_x_v_f32m4(v32, vl);
+}
+
 // the XTheadVector path requires FXCR.BF16 enabled and FRM=RNE for narrowing
 static inline vuint16m1_t float2bfloat_rvv(vfloat32m2_t v, size_t vl)
 {
