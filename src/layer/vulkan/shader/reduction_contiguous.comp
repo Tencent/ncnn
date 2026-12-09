@@ -14,6 +14,7 @@ layout(constant_id = 2) const int stage = 0;
 
 const int STAGE_PARTIAL = 1;
 const int STAGE_FINAL = 2;
+const int STAGE_CHANNEL = 3;
 const int tile_size = 4096;
 
 layout(binding = 0) writeonly buffer top_blob { sfp top_blob_data[]; };
@@ -149,8 +150,49 @@ float workgroup_reduce(float v, int tid, int pass, bool maximum, bool broadcast,
     return partials[pass][0];
 }
 
+void reduce_channels()
+{
+    const int out_index = int(gl_GlobalInvocationID.x);
+    if (out_index >= p.input_plane)
+        return;
+
+    float value = init_acc();
+    if (op == 10)
+    {
+        float shift = uintBitsToFloat(0xff800000u);
+        for (int c = 0; c < p.reduce_size; c++)
+            shift = max(shift, float(buffer_ld1(bottom_blob_data, c * p.input_cstep + out_index)));
+
+        if (isinf(shift))
+        {
+            value = shift;
+        }
+        else
+        {
+            float sum = 0.f;
+            for (int c = 0; c < p.reduce_size; c++)
+                sum += exp(float(buffer_ld1(bottom_blob_data, c * p.input_cstep + out_index)) - shift);
+            value = shift + log(sum);
+        }
+    }
+    else
+    {
+        for (int c = 0; c < p.reduce_size; c++)
+            value = element_accum(value, float(buffer_ld1(bottom_blob_data, c * p.input_cstep + out_index)));
+    }
+
+    const int index = out_index / p.output_plane * p.output_cstep + out_index % p.output_plane;
+    buffer_st1(top_blob_data, index, afp(finalize_out(value)));
+}
+
 void main()
 {
+    if (stage == STAGE_CHANNEL)
+    {
+        reduce_channels();
+        return;
+    }
+
     const int out_index = int(gl_WorkGroupID.y);
     const int tid = int(gl_LocalInvocationID.x);
     const int tile = int(gl_WorkGroupID.x);

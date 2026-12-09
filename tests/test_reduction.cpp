@@ -422,6 +422,31 @@ static int test_reduction_gpu_dispatch()
     return 0;
 }
 
+static int test_reduction_gpu_channels()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    // Reducing C exposes D as a padded output channel when keepdims is off.
+    ncnn::Mat a(23, 17, 5, 17);
+    for (int q = 0; q < a.c; q++)
+    {
+        float* ptr = a.channel(q);
+        for (int i = 0; i < a.w * a.h * a.d; i++)
+            ptr[i] = (i % 13 - 6) * 0.25f + q * 0.125f;
+    }
+
+    const int operations[] = {0, 3, 4, 10};
+    for (size_t i = 0; i < sizeof(operations) / sizeof(operations[0]); i++)
+    {
+        op_type = operations[i];
+        if (test_reduction_gpu_dispatch(a, 0) || test_reduction_gpu_dispatch(a, 1, -4))
+            return -1;
+    }
+
+    return 0;
+}
+
 static int test_reduction_gpu_split()
 {
     if (ncnn::get_gpu_count() == 0)
@@ -619,6 +644,7 @@ int main()
 #endif // NCNN_VALIDATION
 #if NCNN_VULKAN
            || test_reduction_gpu_dispatch()
+           || test_reduction_gpu_channels()
            || test_reduction_gpu_split()
            || test_reduction_gpu_fp16a()
 #endif // NCNN_VULKAN

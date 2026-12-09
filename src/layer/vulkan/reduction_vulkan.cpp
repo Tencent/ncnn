@@ -20,6 +20,7 @@ Reduction_vulkan::Reduction_vulkan()
     pipeline_reduction_partial = 0;
     pipeline_reduction_finish = 0;
     pipeline_reduction_contiguous = 0;
+    pipeline_reduction_channel = 0;
 }
 
 int Reduction_vulkan::create_pipeline(const Option& opt)
@@ -41,10 +42,11 @@ int Reduction_vulkan::create_pipeline(const Option& opt)
         return ret;
 
     spec.resize(3);
-    Pipeline** pipelines[] = {&pipeline_reduction_contiguous, &pipeline_reduction_small, &pipeline_reduction_partial, &pipeline_reduction_finish};
-    const int local_sizes[] = {large_size, small_size, large_size, small_size};
-    const int stages[] = {0, 0, 1, 2};
-    for (int i = 0; i < 4; i++)
+    Pipeline** pipelines[] = {&pipeline_reduction_contiguous, &pipeline_reduction_small, &pipeline_reduction_partial,
+                              &pipeline_reduction_finish, &pipeline_reduction_channel};
+    const int local_sizes[] = {large_size, small_size, large_size, small_size, 64};
+    const int stages[] = {0, 0, 1, 2, 3};
+    for (int i = 0; i < 5; i++)
     {
         Pipeline* pipeline = new Pipeline(vkdev);
         *pipelines[i] = pipeline;
@@ -71,6 +73,8 @@ int Reduction_vulkan::destroy_pipeline(const Option& /*opt*/)
     pipeline_reduction_finish = 0;
     delete pipeline_reduction_contiguous;
     pipeline_reduction_contiguous = 0;
+    delete pipeline_reduction_channel;
+    pipeline_reduction_channel = 0;
 
     return 0;
 }
@@ -114,10 +118,14 @@ int Reduction_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompu
     const int out_total = top_blob.w * top_blob.h * top_blob.d * top_blob.c;
     const bool contiguous = reduce_w && (!reduce_d || reduce_h)
                             && (!reduce_c || (reduce_h && (dims != 4 || reduce_d)));
-    if (contiguous)
+    // A lane per output keeps reads from each input channel contiguous across the workgroup.
+    // Wide subgroups on discrete GPUs need more output workgroups to fill the GPU.
+    const int channel_output_min = vkdev->info.prefer_shader_local_memory() && vkdev->info.subgroup_size() >= 64 ? 1024 : 32;
+    const bool channel = reduce_c && !reduce_w && !reduce_h && !reduce_d && reduce_size <= 64 && out_total >= channel_output_min;
+    if (contiguous || channel)
     {
         const int tile_size = 4096;
-        const bool split = reduce_size >= 32768 && out_total <= 32 && operation != ReductionOp_PROD;
+        const bool split = contiguous && reduce_size >= 32768 && out_total <= 32 && operation != ReductionOp_PROD;
         const int tiles = split ? (reduce_size - 1) / tile_size + 1 : 1;
 
         std::vector<VkMat> bindings(3);
@@ -136,7 +144,13 @@ int Reduction_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompu
         VkMat dispatcher;
         dispatcher.h = out_total;
         dispatcher.c = 1;
-        if (split)
+        if (channel)
+        {
+            dispatcher.w = out_total;
+            dispatcher.h = 1;
+            cmd.record_pipeline(pipeline_reduction_channel, bindings, constants, dispatcher);
+        }
+        else if (split)
         {
             bindings[2].create(tiles, out_total, 4u, opt.workspace_vkallocator);
             if (bindings[2].empty())
