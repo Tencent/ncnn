@@ -191,6 +191,40 @@ static int test_rmsnorm_gpu_cached_rows()
     return 0;
 }
 
+static int test_rmsnorm_gpu_dynamic_rows()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    const ncnn::Mat a = RandomMat(65, 16);
+    const ncnn::Mat hint(7, 16);
+    ncnn::ParamDict pd;
+    pd.set(0, hint.w);
+    pd.set(1, 0.001f);
+    pd.set(2, 0);
+
+    ncnn::Option opt;
+    opt.use_subgroup_ops = false;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+
+    const std::vector<ncnn::Mat> weights;
+    const int layer_type = ncnn::layer_to_index("RMSNorm");
+    ncnn::Mat expected;
+    ncnn::Mat actual;
+    const int reference_ret = test_layer_naive(layer_type, pd, weights, a, expected, 0);
+    const int ret = test_layer_gpu(layer_type, pd, weights, opt, a, actual, hint.shape(), 0);
+    if (reference_ret != 0 || ret != 0 || CompareMat(expected, actual, 0.0001f) != 0)
+    {
+        fprintf(stderr, "test_rmsnorm_gpu_dynamic_rows failed ret=%d\n", ret);
+        return -1;
+    }
+    return 0;
+}
+
 static int test_rmsnorm_gpu_fp16a(const ncnn::Mat& a, bool use_subgroup_ops)
 {
     ncnn::ParamDict pd;
@@ -293,6 +327,7 @@ int main()
            || test_rmsnorm_5()
 #if NCNN_VULKAN
            || test_rmsnorm_gpu_cached_rows()
+           || test_rmsnorm_gpu_dynamic_rows()
            || test_rmsnorm_gpu_fp16a()
 #endif // NCNN_VULKAN
            ;

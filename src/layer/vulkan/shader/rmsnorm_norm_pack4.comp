@@ -3,7 +3,6 @@
 
 #version 450
 layout(constant_id = 0) const int affine = 0;
-layout(constant_id = 1) const int affine_size = 0;
 
 layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
 layout(binding = 1) readonly buffer coeffs_blob { vec4 coeffs_blob_data[]; };
@@ -15,6 +14,7 @@ layout(push_constant) uniform parameter
     int h;
     int c;
     int cstep;
+    int group_size;
 } p;
 
 void main()
@@ -24,8 +24,8 @@ void main()
 
     const int gi = gz * p.cstep + gy * p.w + gx;
     const int q = gy * p.w + gx;
-    const int group_id = gz * (p.w * p.h / affine_size) + q / affine_size;
-    const int inner_id = q % affine_size;
+    const int group_id = gz * (p.w * p.h / p.group_size) + q / p.group_size;
+    const int inner_id = q % p.group_size;
 
     vec4 a = coeffs_blob_data[group_id];
     vec4 v = vec4(buffer_ld4(bottom_top_blob_data, gi));

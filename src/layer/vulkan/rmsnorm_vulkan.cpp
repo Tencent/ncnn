@@ -129,10 +129,8 @@ int RMSNorm_vulkan::create_pipeline(const Option& opt)
             pipeline_rmsnorm_coeffs_pack4->create(LayerShaderType::rmsnorm_coeffs_pack4, opt, spec);
         }
         {
-            // norm: requires affine and affine_size (which determine the mapping from inner_id to group_id, identical to LayerNorm)
-            std::vector<vk_specialization_type> spec(2);
+            std::vector<vk_specialization_type> spec(1);
             spec[0].i = affine;
-            spec[1].i = affine_size;
 
             pipeline_rmsnorm_norm = new Pipeline(vkdev);
             pipeline_rmsnorm_norm->set_optimal_local_size_xyz(8, 8, 1);
@@ -408,11 +406,12 @@ int RMSNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
         bindings[1] = coeffs_workspace;
         bindings[2] = gamma_data_gpu;
 
-        std::vector<vk_constant_type> constants(4);
+        std::vector<vk_constant_type> constants(5);
         constants[0].i = w;
         constants[1].i = h;
         constants[2].i = channels;
         constants[3].i = cstep;
+        constants[4].i = group_size;
 
         const Pipeline* p_norm = elempack == 4 ? pipeline_rmsnorm_norm_pack4 : pipeline_rmsnorm_norm;
 
