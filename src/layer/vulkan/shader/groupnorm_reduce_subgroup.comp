@@ -1,4 +1,4 @@
-// Copyright 2026 Futz12 <pchar.cn>
+// Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
 #version 450
@@ -6,105 +6,128 @@
 #extension GL_KHR_shader_subgroup_basic : enable
 #extension GL_KHR_shader_subgroup_arithmetic : enable
 
-layout(binding = 0) readonly buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
-layout(binding = 1) writeonly buffer mean_blob { float mean_data[]; };
-layout(binding = 2) writeonly buffer var_blob { float var_data[]; };
+layout(constant_id = 0) const float eps = 0.001f;
+layout(constant_id = 1) const int affine = 0;
+layout(constant_id = 2) const int local_size_x = 128;
+
+layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
+layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
+layout(binding = 2) readonly buffer beta_blob { sfp beta_data[]; };
+layout(binding = 3) writeonly buffer stats_blob { float stats_data[]; };
 
 layout(push_constant) uniform parameter
 {
-    int group_area;
-    int channels_g;
+    int size;
     int cstep;
+    int channels_per_group;
+    int fused;
 } p;
 
-// spirv-1.6 guarantees one full subgroup with local size (required subgroup size, 1, 1)
-#if !ncnn_maintenance4 || !ncnn_subgroupSizeControl
-shared float sum_shared[ncnn_subgroupSize];
-shared float mean_shared;
-#endif
+shared float partials[2][local_size_x];
+
+float workgroup_sum(float v, int pass)
+{
+    v = subgroupAdd(v);
+    if (gl_NumSubgroups == 1)
+        return v;
+
+    if (subgroupElect())
+        partials[pass][gl_SubgroupID] = v;
+    barrier();
+
+    v = float(0.f);
+    for (uint i = 0; i < gl_NumSubgroups; i++)
+        v += partials[pass][i];
+
+    return v;
+}
 
 void main()
 {
     const int tid = int(gl_LocalInvocationID.x);
-    const int group_id = int(gl_WorkGroupID.y);
-    const int actual_channel_start = group_id * p.channels_g;
-    const int group_size = p.channels_g * p.group_area;
-    const float area = float(group_size);
+    const int g = int(gl_WorkGroupID.y);
+    const int first_channel = g * p.channels_per_group;
+    const int total = p.size * p.channels_per_group;
+    const float norm_size = float(total);
+    const float center = float(buffer_ld1(bottom_top_blob_data, first_channel * p.cstep));
 
-    // keep the common offset out of the sum and compensate rounding in long groups
-    const float center = float(buffer_ld1(bottom_top_blob_data, actual_channel_start * p.cstep));
     precise float sum = 0.f;
     precise float correction = 0.f;
-    for (int t = tid; t < group_size; t += ncnn_subgroupSize)
+    for (int t = tid; t < total; t += local_size_x)
     {
-        const int q = t / p.group_area;
-        const int s = t % p.group_area;
-        const int actual_channel = actual_channel_start + q;
-        const float v = float(buffer_ld1(bottom_top_blob_data, actual_channel * p.cstep + s)) - center;
+        const int channel = first_channel + t / p.size;
+        const int index = channel * p.cstep + t % p.size;
+        float v = float(buffer_ld1(bottom_top_blob_data, index)) - center;
         precise float y = v - correction;
-        precise float next_sum = sum + y;
-        correction = (next_sum - sum) - y;
-        sum = next_sum;
+        precise float next = sum + y;
+        correction = (next - sum) - y;
+        sum = next;
     }
+    const float mean = workgroup_sum(sum, 0) / norm_size;
 
-    sum = subgroupAdd(sum);
-    float mean = center + sum / area;
-#if !ncnn_maintenance4 || !ncnn_subgroupSizeControl
-    if (gl_NumSubgroups > 1)
-    {
-        sum_shared[tid] = subgroupElect() ? sum : 0.f;
-        barrier();
-
-        if (tid == 0)
-        {
-            sum = 0.f;
-            for (int i = 0; i < ncnn_subgroupSize; i++)
-                sum += sum_shared[i];
-            mean_shared = center + sum / area;
-        }
-        barrier();
-
-        // keep the mean separate so sum_shared can be reused for variance
-        mean = mean_shared;
-    }
-#endif
-    if (tid == 0)
-    {
-        mean_data[group_id] = mean;
-    }
-
-    // compensate rounding when squared differences have very different magnitudes
     precise float sqsum = 0.f;
-    precise float sqcorrection = 0.f;
-    for (int t = tid; t < group_size; t += ncnn_subgroupSize)
+    correction = 0.f;
+    const bool compensate_variance = total > local_size_x * 64;
+    for (int t = tid; t < total; t += local_size_x)
     {
-        const int q = t / p.group_area;
-        const int s = t % p.group_area;
-        const int actual_channel = actual_channel_start + q;
-        const float d = float(buffer_ld1(bottom_top_blob_data, actual_channel * p.cstep + s)) - mean;
-        precise float y = d * d - sqcorrection;
-        precise float next_sqsum = sqsum + y;
-        sqcorrection = (next_sqsum - sqsum) - y;
-        sqsum = next_sqsum;
-    }
-
-    sqsum = subgroupAdd(sqsum);
-#if !ncnn_maintenance4 || !ncnn_subgroupSizeControl
-    if (gl_NumSubgroups > 1)
-    {
-        sum_shared[tid] = subgroupElect() ? sqsum : 0.f;
-        barrier();
-
-        if (tid == 0)
+        const int channel = first_channel + t / p.size;
+        const int index = channel * p.cstep + t % p.size;
+        float v = float(buffer_ld1(bottom_top_blob_data, index)) - center;
+        precise float delta = v - mean;
+        if (compensate_variance)
         {
-            sqsum = 0.f;
-            for (int i = 0; i < ncnn_subgroupSize; i++)
-                sqsum += sum_shared[i];
+            precise float y = delta * delta - correction;
+            precise float next = sqsum + y;
+            correction = (next - sqsum) - y;
+            sqsum = next;
+        }
+        else
+        {
+            sqsum += delta * delta;
         }
     }
-#endif
-    if (tid == 0)
+    const float inv_stddev = inversesqrt(workgroup_sum(sqsum, 1) / norm_size + eps);
+
+    if (p.fused == 0)
     {
-        var_data[group_id] = sqsum / area;
+        if (tid == 0)
+        {
+            stats_data[g * 3] = center;
+            stats_data[g * 3 + 1] = mean;
+            stats_data[g * 3 + 2] = inv_stddev;
+        }
+        return;
+    }
+
+    // Every invocation must finish reading the input statistics before any in-place store.
+    memoryBarrierBuffer();
+    barrier();
+
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+    const int words = (p.size + 1) / 2;
+    for (int t = tid; t < words * p.channels_per_group; t += local_size_x)
+    {
+        const int channel = first_channel + t / words;
+        const int x = (t % words) * 2;
+        const int index = channel * p.cstep + x;
+#else
+    for (int t = tid; t < total; t += local_size_x)
+    {
+        const int channel = first_channel + t / p.size;
+        const int index = channel * p.cstep + t % p.size;
+#endif
+        const float gamma = affine != 0 ? float(buffer_ld1(gamma_data, channel)) : 1.f;
+        const float beta = affine != 0 ? float(buffer_ld1(beta_data, channel)) : 0.f;
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+        // The caller ensures channel starts are word-aligned for in-place fusion.
+        if (x + 1 < p.size)
+        {
+            precise vec2 delta = (vec2(buffer_ld2(bottom_top_blob_data, index / 2)) - center) - mean;
+            buffer_st2(bottom_top_blob_data, index / 2, afpvec2(delta * inv_stddev * gamma + beta));
+            continue;
+        }
+#endif
+        precise float delta = (float(buffer_ld1(bottom_top_blob_data, index)) - center) - mean;
+        buffer_st1(bottom_top_blob_data, index, afp(delta * inv_stddev * gamma + beta));
     }
 }

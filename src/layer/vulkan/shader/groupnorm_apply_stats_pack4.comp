@@ -1,0 +1,56 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int affine = 0;
+
+layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
+layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
+layout(binding = 2) readonly buffer beta_blob { sfp beta_data[]; };
+layout(binding = 3) readonly buffer stats_blob { float stats_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int size;
+    int cstep;
+    int channels;
+    int channels_per_group;
+} p;
+
+void main()
+{
+    const int x = int(gl_GlobalInvocationID.x);
+    const int channel_pack = int(gl_GlobalInvocationID.z);
+    if (x >= p.size || channel_pack >= p.channels)
+        return;
+
+    const int index = channel_pack * p.cstep + x;
+    vec4 v = vec4(buffer_ld4(bottom_top_blob_data, index));
+    const ivec4 channels = ivec4(channel_pack * 4) + ivec4(0, 1, 2, 3);
+    if (p.channels_per_group % 4 == 0)
+    {
+        const int g = channels.r / p.channels_per_group;
+        precise vec4 delta = (v - stats_data[g * 3]) - stats_data[g * 3 + 1];
+        v = delta * stats_data[g * 3 + 2];
+    }
+    else
+    {
+        const ivec4 g = channels / p.channels_per_group;
+        const vec4 center = vec4(stats_data[g.r * 3], stats_data[g.g * 3], stats_data[g.b * 3], stats_data[g.a * 3]);
+        const vec4 mean = vec4(stats_data[g.r * 3 + 1], stats_data[g.g * 3 + 1], stats_data[g.b * 3 + 1], stats_data[g.a * 3 + 1]);
+        const vec4 inv = vec4(stats_data[g.r * 3 + 2], stats_data[g.g * 3 + 2], stats_data[g.b * 3 + 2], stats_data[g.a * 3 + 2]);
+        precise vec4 delta = (v - center) - mean;
+        v = delta * inv;
+    }
+
+    if (affine != 0)
+    {
+        const vec4 gamma = vec4(buffer_ld1(gamma_data, channels.r), buffer_ld1(gamma_data, channels.g),
+                                buffer_ld1(gamma_data, channels.b), buffer_ld1(gamma_data, channels.a));
+        const vec4 beta = vec4(buffer_ld1(beta_data, channels.r), buffer_ld1(beta_data, channels.g),
+                               buffer_ld1(beta_data, channels.b), buffer_ld1(beta_data, channels.a));
+        v = v * gamma + beta;
+    }
+    buffer_st4(bottom_top_blob_data, index, afpvec4(v));
+}

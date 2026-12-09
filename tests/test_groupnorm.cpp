@@ -199,8 +199,11 @@ static ncnn::Mat groupnorm_reference(const ncnn::Mat& a, int group, float eps, i
     return expected;
 }
 
-static int test_groupnorm_gpu_reference(const ncnn::Mat& a, int group, int affine, float tolerance = 0.005f)
+static int test_groupnorm_gpu_reference(const ncnn::Mat& a, int group, int affine, float tolerance = 0.005f, bool subgroup_only = false)
 {
+    if (subgroup_only && (ncnn::get_gpu_info().support_subgroup_ops() & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) == 0)
+        return 0;
+
     const float eps = 1e-5f;
     const int channels = a.dims == 1 ? a.w : a.dims == 2 ? a.h : a.c;
     ncnn::ParamDict pd;
@@ -220,7 +223,7 @@ static int test_groupnorm_gpu_reference(const ncnn::Mat& a, int group, int affin
     opt.use_fp16_arithmetic = false;
     opt.use_bf16_packed = false;
     opt.use_bf16_storage = false;
-    for (int subgroup = 0; subgroup < 2; subgroup++)
+    for (int subgroup = subgroup_only ? 1 : 0; subgroup < 2; subgroup++)
     {
         opt.use_subgroup_ops = subgroup != 0;
         ncnn::Mat b;
@@ -235,10 +238,60 @@ static int test_groupnorm_gpu_reference(const ncnn::Mat& a, int group, int affin
     return 0;
 }
 
+static int test_groupnorm_gpu_fp16_shape_hint()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    // The FP32 shape hint has a different channel stride from the FP16 buffer.
+    ncnn::Mat a(65, 2, 15);
+    for (int q = 0; q < a.c; q++)
+    {
+        float* ptr = a.channel(q);
+        for (int i = 0; i < a.w * a.h; i++)
+            ptr[i] = (i % 13 - 6) * 0.25f + q * 0.5f;
+    }
+
+    const float eps = 0.001f;
+    ncnn::ParamDict pd;
+    pd.set(0, 3);
+    pd.set(1, a.c);
+    pd.set(2, eps);
+    pd.set(3, 0);
+    ncnn::Option opt;
+    opt.use_subgroup_ops = false;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = true;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+
+    ncnn::Mat result;
+    const std::vector<ncnn::Mat> weights;
+    const int ret = test_layer_gpu(ncnn::layer_to_index("GroupNorm"), pd, weights, opt, a, result, a.shape(), 0);
+    if (ret == 233)
+        return 0;
+
+    return ret != 0 || CompareMat(groupnorm_reference(a, 3, eps, 0, weights), result, 0.007f) != 0;
+}
+
 static int test_groupnorm_gpu_numerics()
 {
     if (ncnn::get_gpu_count() == 0)
         return 0;
+
+    // The true mean can fall between FP32 values at the input offset.
+    // Exercise both an aligned group and one that crosses a pack4 boundary.
+    ncnn::Mat shifted(31, 1, 16);
+    for (int q = 0; q < shifted.c; q++)
+    {
+        float* ptr = shifted.channel(q);
+        for (int i = 0; i < shifted.w; i++)
+            ptr[i] = 65536.f + ((i + q) % 3) * 0.0078125f;
+    }
+    if (test_groupnorm_gpu_reference(shifted, 4, 1, 0.0001f, true)
+        || test_groupnorm_gpu_reference(shifted, 8, 1, 0.0001f, true))
+        return -1;
 
     const int channels[] = {1, 4};
     for (int c = 0; c < 2; c++)
@@ -319,6 +372,7 @@ int main()
            || test_groupnorm_2()
            || test_groupnorm_3()
 #if NCNN_VULKAN
+           || test_groupnorm_gpu_fp16_shape_hint()
            || test_groupnorm_gpu_numerics()
            || test_groupnorm_gpu_variance()
            || test_groupnorm_gpu_dispatch()

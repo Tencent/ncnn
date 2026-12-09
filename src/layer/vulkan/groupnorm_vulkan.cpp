@@ -30,6 +30,8 @@ GroupNorm_vulkan::GroupNorm_vulkan()
 
     pipeline_groupnorm_reduce_subgroup = 0;
     pipeline_groupnorm_reduce_subgroup_pack4 = 0;
+    pipeline_groupnorm_apply_stats = 0;
+    pipeline_groupnorm_apply_stats_pack4 = 0;
 }
 
 int GroupNorm_vulkan::create_pipeline(const Option& opt)
@@ -43,6 +45,45 @@ int GroupNorm_vulkan::create_pipeline(const Option& opt)
         // sanitize wired subgroup_size
         use_subgroup_ops = false;
     }
+    if (use_subgroup_ops)
+    {
+        const uint32_t max_threads = std::min(std::min(vkdev->info.max_workgroup_size_x(), vkdev->info.max_workgroup_invocations()),
+                                              subgroup_size * vkdev->info.max_compute_workgroup_subgroups());
+        const int target_threads = vkdev->info.prefer_shader_local_memory() ? 128 : 64;
+        const int local_size_x = std::max(subgroup_size, max_threads >= (uint32_t)target_threads ? target_threads : subgroup_size);
+
+        std::vector<vk_specialization_type> specializations(3);
+        specializations[0].f = eps;
+        specializations[1].i = affine;
+
+        pipeline_groupnorm_reduce_subgroup = new Pipeline(vkdev);
+        pipeline_groupnorm_reduce_subgroup->set_local_size_xyz(local_size_x, 1, 1);
+        specializations[2].i = pipeline_groupnorm_reduce_subgroup->local_size_x();
+        int ret = pipeline_groupnorm_reduce_subgroup->create(LayerShaderType::groupnorm_reduce_subgroup, opt, specializations);
+        if (ret != 0)
+            return ret;
+
+        pipeline_groupnorm_reduce_subgroup_pack4 = new Pipeline(vkdev);
+        pipeline_groupnorm_reduce_subgroup_pack4->set_local_size_xyz(local_size_x, 1, 1);
+        specializations[2].i = pipeline_groupnorm_reduce_subgroup_pack4->local_size_x();
+        ret = pipeline_groupnorm_reduce_subgroup_pack4->create(LayerShaderType::groupnorm_reduce_subgroup_pack4, opt, specializations);
+        if (ret != 0)
+            return ret;
+
+        specializations.resize(1);
+        specializations[0].i = affine;
+
+        pipeline_groupnorm_apply_stats = new Pipeline(vkdev);
+        pipeline_groupnorm_apply_stats->set_optimal_local_size_xyz(64, 1, 1);
+        ret = pipeline_groupnorm_apply_stats->create(LayerShaderType::groupnorm_apply_stats, opt, specializations);
+        if (ret != 0)
+            return ret;
+
+        pipeline_groupnorm_apply_stats_pack4 = new Pipeline(vkdev);
+        pipeline_groupnorm_apply_stats_pack4->set_optimal_local_size_xyz(64, 1, 1);
+        return pipeline_groupnorm_apply_stats_pack4->create(LayerShaderType::groupnorm_apply_stats_pack4, opt, specializations);
+    }
+
     const Mat& shape = top_shapes.empty() ? Mat() : top_shapes[0];
 
     // resolve total actual channels
@@ -71,7 +112,6 @@ int GroupNorm_vulkan::create_pipeline(const Option& opt)
     if (_channels != 0) workspace_shape = Mat(1, 1, _channels / elempack, (void*)0, elemsize, elempack);
 
     // reduce_sum4 pipelines
-    if (!use_subgroup_ops)
     {
         Mat local_size_xyz;
         {
@@ -116,7 +156,6 @@ int GroupNorm_vulkan::create_pipeline(const Option& opt)
     }
 
     // reduce_mean pipeline
-    if (!use_subgroup_ops)
     {
         std::vector<vk_specialization_type> specializations(0 + 4);
         specializations[0].i = 0; // w - unknown at pipeline creation
@@ -142,14 +181,12 @@ int GroupNorm_vulkan::create_pipeline(const Option& opt)
     }
 
     // sub_mean_square pipeline - use original shape like InstanceNorm, with h*d flattening for dims=4
-    if (!use_subgroup_ops)
     {
         // shape hints must match what forward_inplace sends as push constants
         int shape_dims = std::min(3, shape.dims);
         int shape_w = shape.w;
         int shape_h = shape.h * shape.d;
         int shape_c = 0;
-        int shape_cstep = shape.cstep;
         if (shape.dims == 1 || shape.dims == 2)
         {
             // dims=1/2: VkMat c=1, cannot use shape directly
@@ -157,7 +194,6 @@ int GroupNorm_vulkan::create_pipeline(const Option& opt)
             shape_dims = 0;
             shape_w = 0;
             shape_h = 0;
-            shape_cstep = 0;
         }
         else if (shape.dims == 3 || shape.dims == 4)
         {
@@ -175,7 +211,7 @@ int GroupNorm_vulkan::create_pipeline(const Option& opt)
         specializations[0 + 1].i = shape_w;
         specializations[0 + 2].i = shape_h;
         specializations[0 + 3].i = shape_c;
-        specializations[0 + 4].i = shape_cstep;
+        specializations[0 + 4].i = 0; // use the actual VkMat channel stride
         specializations[0 + 5].i = square_workspace.dims;
         specializations[0 + 6].i = square_workspace.w;
         specializations[0 + 7].i = square_workspace.h;
@@ -248,13 +284,11 @@ int GroupNorm_vulkan::create_pipeline(const Option& opt)
         int shape_w = shape.w;
         int shape_h = shape.h * shape.d;
         int shape_c = 0;
-        int shape_cstep = shape.cstep;
         if (shape.dims == 1 || shape.dims == 2)
         {
             shape_dims = 0;
             shape_w = 0;
             shape_h = 0;
-            shape_cstep = 0;
         }
         else if (shape.dims == 3 || shape.dims == 4)
         {
@@ -266,7 +300,7 @@ int GroupNorm_vulkan::create_pipeline(const Option& opt)
         specializations[0 + 1].i = shape_w;
         specializations[0 + 2].i = shape_h;
         specializations[0 + 3].i = shape_c;
-        specializations[0 + 4].i = shape_cstep;
+        specializations[0 + 4].i = 0; // use the actual VkMat channel stride
 
         Mat local_size_xyz(4, 4, _channels ? std::min(4, _channels / elempack) : 4, (void*)0);
         if (shape_dims != 0)
@@ -288,25 +322,6 @@ int GroupNorm_vulkan::create_pipeline(const Option& opt)
             pipeline_groupnorm_norm_pack4 = new Pipeline(vkdev);
             pipeline_groupnorm_norm_pack4->set_optimal_local_size_xyz(local_size_xyz);
             pipeline_groupnorm_norm_pack4->create(LayerShaderType::groupnorm_norm_pack4, opt, specializations);
-        }
-    }
-
-    if (use_subgroup_ops)
-    {
-        if (elempack == 1 || _channels == 0)
-        {
-            pipeline_groupnorm_reduce_subgroup = new Pipeline(vkdev);
-            pipeline_groupnorm_reduce_subgroup->set_subgroup_size(subgroup_size);
-            pipeline_groupnorm_reduce_subgroup->set_local_size_xyz(subgroup_size, 1, 1);
-            pipeline_groupnorm_reduce_subgroup->create(LayerShaderType::groupnorm_reduce_subgroup, opt, std::vector<vk_specialization_type>());
-        }
-
-        if (elempack == 4 || _channels == 0)
-        {
-            pipeline_groupnorm_reduce_subgroup_pack4 = new Pipeline(vkdev);
-            pipeline_groupnorm_reduce_subgroup_pack4->set_subgroup_size(subgroup_size);
-            pipeline_groupnorm_reduce_subgroup_pack4->set_local_size_xyz(subgroup_size, 1, 1);
-            pipeline_groupnorm_reduce_subgroup_pack4->create(LayerShaderType::groupnorm_reduce_subgroup_pack4, opt, std::vector<vk_specialization_type>());
         }
     }
 
@@ -354,6 +369,11 @@ int GroupNorm_vulkan::destroy_pipeline(const Option& /*opt*/)
 
     delete pipeline_groupnorm_norm_pack4;
     pipeline_groupnorm_norm_pack4 = 0;
+
+    delete pipeline_groupnorm_apply_stats;
+    pipeline_groupnorm_apply_stats = 0;
+    delete pipeline_groupnorm_apply_stats_pack4;
+    pipeline_groupnorm_apply_stats_pack4 = 0;
 
     delete pipeline_groupnorm_reduce_subgroup;
     pipeline_groupnorm_reduce_subgroup = 0;
@@ -408,31 +428,66 @@ int GroupNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
 
     int channels_g = channels / group;
 
+    const Pipeline* pipeline_reduce = elempack == 4 ? pipeline_groupnorm_reduce_subgroup_pack4 : pipeline_groupnorm_reduce_subgroup;
+    if (pipeline_reduce)
+    {
+        const int spatial_size = size_virtual;
+        const int channel_stride = cstep_virtual;
+        const bool packed_words = elempack == 1 && !opt.use_bf16_storage
+                                  && (opt.use_bf16_packed ? !vkdev->info.query16BitStorageFeatures().storageBuffer16BitAccess
+                                                          : opt.use_fp16_packed && !opt.use_fp16_storage);
+        const size_t group_size = (size_t)spatial_size * channels_g;
+        bool fused = group_size <= 2048 || (group >= 16 && group_size <= 8192);
+        fused = fused && (!packed_words || channel_stride % 2 == 0);
+        fused = fused && (elempack == 1 || channels_g % 4 == 0);
+
+        std::vector<VkMat> bindings(4);
+        bindings[0] = bottom_top_blob;
+        bindings[1] = gamma_data_gpu;
+        bindings[2] = beta_data_gpu;
+        if (!fused)
+        {
+            bindings[3].create(group * 3, 4u, 1, opt.workspace_vkallocator);
+            if (bindings[3].empty())
+                return -100;
+        }
+
+        std::vector<vk_constant_type> constants(4);
+        constants[0].i = spatial_size;
+        constants[1].i = channel_stride;
+        constants[2].i = channels_g;
+        constants[3].i = fused ? 1 : 0;
+
+        VkMat dispatcher;
+        dispatcher.w = pipeline_reduce->local_size_x();
+        dispatcher.h = group;
+        dispatcher.c = 1;
+        cmd.record_pipeline(pipeline_reduce, bindings, constants, dispatcher);
+
+        if (!fused)
+        {
+            const Pipeline* pipeline_apply = elempack == 4 ? pipeline_groupnorm_apply_stats_pack4 : pipeline_groupnorm_apply_stats;
+            constants[2].i = c_virtual;
+            constants[3].i = channels_g;
+            dispatcher.w = spatial_size;
+            dispatcher.h = 1;
+            dispatcher.c = c_virtual;
+            if (packed_words)
+                dispatcher.w = (spatial_size + 1) / 2;
+            if (packed_words && channel_stride % 2 != 0)
+            {
+                dispatcher.w = (spatial_size * c_virtual + 1) / 2;
+                dispatcher.c = 1;
+            }
+            cmd.record_pipeline(pipeline_apply, bindings, constants, dispatcher);
+        }
+        return 0;
+    }
+
     // mean and var - one float per group
     VkMat mean_workspace(group, 4u, 1, opt.workspace_vkallocator);
     VkMat var_workspace(group, 4u, 1, opt.workspace_vkallocator);
 
-    const Pipeline* pipeline_reduce_subgroup = elempack == 4 ? pipeline_groupnorm_reduce_subgroup_pack4 : pipeline_groupnorm_reduce_subgroup;
-    if (pipeline_reduce_subgroup)
-    {
-        std::vector<VkMat> bindings(3);
-        bindings[0] = bottom_top_blob;
-        bindings[1] = mean_workspace;
-        bindings[2] = var_workspace;
-
-        std::vector<vk_constant_type> constants(3);
-        constants[0].i = size_virtual;
-        constants[1].i = channels_g;
-        constants[2].i = cstep_virtual;
-
-        VkMat dispatcher;
-        dispatcher.w = pipeline_reduce_subgroup->local_size_x();
-        dispatcher.h = group;
-        dispatcher.c = 1;
-
-        cmd.record_pipeline(pipeline_reduce_subgroup, bindings, constants, dispatcher);
-    }
-    else
     {
         // mean
         {

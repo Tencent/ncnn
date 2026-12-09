@@ -41,6 +41,8 @@ public:
 
     Pipeline* pipeline_groupnorm_reduce_subgroup;
     Pipeline* pipeline_groupnorm_reduce_subgroup_pack4;
+    Pipeline* pipeline_groupnorm_apply_stats;
+    Pipeline* pipeline_groupnorm_apply_stats_pack4;
 };
 
 } // namespace ncnn
