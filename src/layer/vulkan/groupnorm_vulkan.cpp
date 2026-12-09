@@ -257,10 +257,11 @@ int GroupNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
         const bool packed_words = elempack == 1 && !opt.use_bf16_storage
                                   && (opt.use_bf16_packed ? !vkdev->info.query16BitStorageFeatures().storageBuffer16BitAccess
                                       : opt.use_fp16_packed && !opt.use_fp16_storage);
-        // A group with one channel pack can use the same workgroup for both passes.
-        // For wider groups, use the model's group count to decide whether to fan out writeback.
+        // Wide discrete subgroups benefit from avoiding a separate apply dispatch.
+        // With other configurations, the model's group count bounds parallel writeback.
+        const bool wide_subgroups = vkdev->info.prefer_shader_local_memory() && vkdev->info.subgroup_size() >= 64;
         const bool parallel_groups = group >= (int)vkdev->info.min_subgroup_size();
-        const bool fused = (channels_g == elempack || parallel_groups) && (!packed_words || channel_stride % 2 == 0)
+        const bool fused = (channels_g == elempack || wide_subgroups || parallel_groups) && (!packed_words || channel_stride % 2 == 0)
                            && (elempack == 1 || channels_g % 4 == 0);
 
         std::vector<VkMat> bindings(4);
