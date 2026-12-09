@@ -3,6 +3,11 @@
 
 #version 450
 
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
+
 layout(constant_id = 0) const int local_size_x = 64;
 
 layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
@@ -18,6 +23,21 @@ shared float sum_shared[local_size_x];
 
 float workgroup_max(float v, int tid)
 {
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    v = subgroupMax(v);
+    if (gl_NumSubgroups == 1)
+        return v;
+
+    if (subgroupElect())
+        max_shared[gl_SubgroupID] = v;
+    barrier();
+
+    v = -3.402823466e+38f;
+    for (uint i = 0; i < gl_NumSubgroups; i++)
+        v = max(v, max_shared[i]);
+
+    return v;
+#else
     max_shared[tid] = v;
     barrier();
 
@@ -29,10 +49,26 @@ float workgroup_max(float v, int tid)
     }
 
     return max_shared[0];
+#endif
 }
 
 float workgroup_sum(float v, int tid)
 {
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    v = subgroupAdd(v);
+    if (gl_NumSubgroups == 1)
+        return v;
+
+    if (subgroupElect())
+        sum_shared[gl_SubgroupID] = v;
+    barrier();
+
+    v = 0.f;
+    for (uint i = 0; i < gl_NumSubgroups; i++)
+        v += sum_shared[i];
+
+    return v;
+#else
     sum_shared[tid] = v;
     barrier();
 
@@ -44,6 +80,7 @@ float workgroup_sum(float v, int tid)
     }
 
     return sum_shared[0];
+#endif
 }
 
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)

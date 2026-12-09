@@ -3,6 +3,11 @@
 
 #version 450
 
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
+
 layout(constant_id = 0) const int local_size_x = 64;
 
 layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
@@ -16,6 +21,64 @@ layout(push_constant) uniform parameter
 
 shared vec4 max_shared[local_size_x];
 shared vec4 sum_shared[local_size_x];
+
+vec4 workgroup_max(vec4 v, int tid)
+{
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    v = subgroupMax(v);
+    if (gl_NumSubgroups == 1)
+        return v;
+
+    if (subgroupElect())
+        max_shared[gl_SubgroupID] = v;
+    barrier();
+
+    v = vec4(-3.402823466e+38f);
+    for (uint i = 0; i < gl_NumSubgroups; i++)
+        v = max(v, max_shared[i]);
+
+    return v;
+#else
+    max_shared[tid] = v;
+    barrier();
+    for (int s = local_size_x / 2; s > 0; s /= 2)
+    {
+        if (tid < s)
+            max_shared[tid] = max(max_shared[tid], max_shared[tid + s]);
+        barrier();
+    }
+    return max_shared[0];
+#endif
+}
+
+vec4 workgroup_sum(vec4 v, int tid)
+{
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    v = subgroupAdd(v);
+    if (gl_NumSubgroups == 1)
+        return v;
+
+    if (subgroupElect())
+        sum_shared[gl_SubgroupID] = v;
+    barrier();
+
+    v = vec4(0.f);
+    for (uint i = 0; i < gl_NumSubgroups; i++)
+        v += sum_shared[i];
+
+    return v;
+#else
+    sum_shared[tid] = v;
+    barrier();
+    for (int s = local_size_x / 2; s > 0; s /= 2)
+    {
+        if (tid < s)
+            sum_shared[tid] += sum_shared[tid + s];
+        barrier();
+    }
+    return sum_shared[0];
+#endif
+}
 
 void main()
 {
@@ -36,15 +99,7 @@ void main()
         max_value = max(max_value, v);
     }
 
-    max_shared[lx] = max_value;
-    barrier();
-    for (int s = local_size_x / 2; s > 0; s /= 2)
-    {
-        if (lx < s)
-            max_shared[lx] = max(max_shared[lx], max_shared[lx + s]);
-        barrier();
-    }
-    max_value = max_shared[0];
+    max_value = workgroup_max(max_value, lx);
 
     if (p.dims == 1)
     {
@@ -60,15 +115,7 @@ void main()
         sum_value += exp(v - max_value);
     }
 
-    sum_shared[lx] = sum_value;
-    barrier();
-    for (int s = local_size_x / 2; s > 0; s /= 2)
-    {
-        if (lx < s)
-            sum_shared[lx] += sum_shared[lx + s];
-        barrier();
-    }
-    sum_value = sum_shared[0];
+    sum_value = workgroup_sum(sum_value, lx);
 
     if (p.dims == 1)
     {

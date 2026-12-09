@@ -212,12 +212,17 @@ static int test_softmax_gpu_packed_rows()
     opt.use_bf16_packed = false;
     opt.use_bf16_storage = false;
 
-    ncnn::Mat actual;
-    const int ret = test_layer_gpu(ncnn::LayerType::Softmax, pd, weights, opt, a, actual, a.shape(), 0);
-    if (ret != 0 || CompareMat(expected, actual, 0.001f) != 0)
+    for (int subgroup = 0; subgroup < 2; subgroup++)
     {
-        fprintf(stderr, "test_softmax_gpu_packed_rows failed ret=%d\n", ret);
-        return -1;
+        opt.use_subgroup_ops = subgroup != 0;
+
+        ncnn::Mat actual;
+        const int ret = test_layer_gpu(ncnn::LayerType::Softmax, pd, weights, opt, a, actual, a.shape(), 0);
+        if (ret != 0 || CompareMat(expected, actual, 0.001f) != 0)
+        {
+            fprintf(stderr, "test_softmax_gpu_packed_rows failed subgroup=%d ret=%d\n", subgroup, ret);
+            return -1;
+        }
     }
 
     return 0;
