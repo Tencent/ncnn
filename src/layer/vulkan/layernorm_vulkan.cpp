@@ -30,13 +30,16 @@ int LayerNorm_vulkan::create_pipeline(const Option& opt)
     while (local_size_x < affine_size && local_size_x < 128)
         local_size_x = std::min(local_size_x * 2, 128);
 
-    std::vector<vk_specialization_type> specializations(3);
+    std::vector<vk_specialization_type> specializations(use_subgroup_ops ? 4 : 3);
+    const uint32_t max_subgroups = vkdev->info.max_compute_workgroup_subgroups();
     specializations[0].i = affine;
     specializations[1].f = eps;
 
     pipeline_layernorm = new Pipeline(vkdev);
     pipeline_layernorm->set_local_size_xyz(local_size_x, 1, 1);
     specializations[2].i = pipeline_layernorm->local_size_x();
+    if (use_subgroup_ops)
+        specializations[3].i = max_subgroups ? std::min(max_subgroups, pipeline_layernorm->local_size_x()) : pipeline_layernorm->local_size_x();
     int ret = pipeline_layernorm->create(use_subgroup_ops ? LayerShaderType::layernorm_subgroup : LayerShaderType::layernorm, opt, specializations);
     if (ret != 0)
         return ret;
@@ -44,6 +47,13 @@ int LayerNorm_vulkan::create_pipeline(const Option& opt)
     pipeline_layernorm_pack4 = new Pipeline(vkdev);
     pipeline_layernorm_pack4->set_local_size_xyz(local_size_x, 1, 1);
     specializations[2].i = pipeline_layernorm_pack4->local_size_x();
+    if (use_subgroup_ops)
+    {
+        specializations.resize(5);
+        specializations[3].i = max_subgroups ? std::min(max_subgroups, pipeline_layernorm_pack4->local_size_x()) : pipeline_layernorm_pack4->local_size_x();
+        // Broadcast one vector result when repeated shared-memory loads cost more.
+        specializations[4].i = vkdev->info.prefer_shader_local_memory() ? 1 : 0;
+    }
     return pipeline_layernorm_pack4->create(use_subgroup_ops ? LayerShaderType::layernorm_subgroup_pack4 : LayerShaderType::layernorm_pack4, opt, specializations);
 }
 

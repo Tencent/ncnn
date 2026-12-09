@@ -9,6 +9,7 @@
 layout(constant_id = 0) const int affine = 0;
 layout(constant_id = 1) const float eps = 0.001f;
 layout(constant_id = 2) const int local_size_x = 128;
+layout(constant_id = 3) const int subgroup_slots = 128;
 
 layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
 layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
@@ -20,30 +21,22 @@ layout(push_constant) uniform parameter
     int cstep;
 } p;
 
-shared float sums[local_size_x];
+// Mean and variance use separate slots, so neither pass overwrites an active read.
+shared float sums[2][subgroup_slots];
 
-float workgroup_sum(float v, int tid)
+float workgroup_sum(float v, int pass)
 {
     v = subgroupAdd(v);
     if (gl_NumSubgroups == 1)
         return v;
 
     if (subgroupElect())
-        sums[gl_SubgroupID] = v;
+        sums[pass][gl_SubgroupID] = v;
     barrier();
 
-    if (tid == 0)
-    {
-        v = 0.f;
-        for (uint i = 0; i < gl_NumSubgroups; i++)
-            v += sums[i];
-
-        sums[0] = v;
-    }
-    barrier();
-
-    v = sums[0];
-    barrier();
+    v = 0.f;
+    for (uint i = 0; i < gl_NumSubgroups; i++)
+        v += sums[pass][i];
 
     return v;
 }
@@ -122,7 +115,7 @@ void main()
         sum_pair = next_sum;
     }
     const float sum = sum_pair.r + sum_pair.g + tail;
-    const float mean = workgroup_sum(sum, tid) * inv_size;
+    const float mean = workgroup_sum(sum, 0) * inv_size;
 
     precise vec2 d0 = first - mean;
     float sqsum = first_pair < end ? dot(d0, d0) : 0.f;
@@ -136,7 +129,7 @@ void main()
         sqsum += dot(d, d);
     }
 
-    const float inv_stddev = inversesqrt(workgroup_sum(sqsum, tid) * inv_size + eps);
+    const float inv_stddev = inversesqrt(workgroup_sum(sqsum, 1) * inv_size + eps);
 
     // Ensure other invocations finish reading the center before it can be overwritten.
     memoryBarrierBuffer();
@@ -167,7 +160,7 @@ void main()
         sum = next_sum;
     }
 
-    const float mean = workgroup_sum(sum, tid) * inv_size;
+    const float mean = workgroup_sum(sum, 0) * inv_size;
 
     float sqsum = 0.f;
     for (int t = tid; t < p.group_size; t += local_size_x)
@@ -176,7 +169,7 @@ void main()
         sqsum += d * d;
     }
 
-    const float inv_stddev = inversesqrt(workgroup_sum(sqsum, tid) * inv_size + eps);
+    const float inv_stddev = inversesqrt(workgroup_sum(sqsum, 1) * inv_size + eps);
 
     // finish reading the inputs for the statistics before updating in place
     memoryBarrierBuffer();
