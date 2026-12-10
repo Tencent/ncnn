@@ -233,7 +233,6 @@ int RMSNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
     if (vec4_rows)
         pipeline_reduce = pipeline_rmsnorm_reduce_vec4;
     const int tiles = vec4_rows ? vec4_tiles : (group_size - 1) / tile_size + 1;
-    const int stats_pack = vec4_rows ? 4 : elempack;
     if ((vec4_rows || tiles >= wave) && groups < (size_t)wave && tiles <= INT_MAX / (int)pipeline_reduce[0]->local_size_x()
             && bottom_top_blob.total() <= (size_t)INT_MAX / bottom_top_blob.elempack)
     {
@@ -244,8 +243,8 @@ int RMSNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
         const int total = (channels - 1) * (int)cstep + num_groups_per_channel * group_size;
         std::vector<VkMat> bindings(4);
         bindings[0] = bottom_top_blob;
-        bindings[2].create(rows * tiles, 4u * stats_pack, stats_pack, opt.workspace_vkallocator);
-        bindings[3].create(rows, 4u * stats_pack, stats_pack, opt.workspace_vkallocator);
+        bindings[2].create(rows * tiles, 4u * elempack, elempack, opt.workspace_vkallocator);
+        bindings[3].create(rows, 4u * elempack, elempack, opt.workspace_vkallocator);
         if (!bindings[2].empty() && !bindings[3].empty())
         {
             std::vector<vk_constant_type> constants(5);

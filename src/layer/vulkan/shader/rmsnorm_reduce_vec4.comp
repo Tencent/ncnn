@@ -15,8 +15,8 @@ const int tile_size = local_size_x * 8;
 
 layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
 layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
-layout(binding = 2) buffer partial_blob { vec4 partial_data[]; };
-layout(binding = 3) buffer stats_blob { vec4 stats_data[]; };
+layout(binding = 2) buffer partial_blob { float partial_data[]; };
+layout(binding = 3) buffer stats_blob { float stats_data[]; };
 
 layout(push_constant) uniform parameter
 {
@@ -107,7 +107,7 @@ void main()
         }
         const float square_sum = dot(workgroup_sum(sum, tid), vec4(1.f));
         if (tid == 0)
-            partial_data[group * p.tiles + tile].r = square_sum;
+            partial_data[group * p.tiles + tile] = square_sum;
         return;
     }
 
@@ -115,14 +115,14 @@ void main()
     {
         float sum = 0.f;
         for (int i = tid; i < p.tiles; i += local_size_x)
-            sum += partial_data[group * p.tiles + i].r;
+            sum += partial_data[group * p.tiles + i];
         sum = workgroup_sum(vec4(sum, 0.f, 0.f, 0.f), tid).r;
         if (tid == 0)
-            stats_data[group].r = inversesqrt(sum / float(p.size) + eps);
+            stats_data[group] = inversesqrt(sum / float(p.size) + eps);
         return;
     }
 
-    const float stats = stats_data[group].r;
+    const float stats = stats_data[group];
     for (int i = tid * 4; i < last; i += local_size_x * 4)
     {
         // the row containing the first element owns the entire storage vector
@@ -143,7 +143,7 @@ void main()
                 if (t + j < p.size)
                     v[j] = apply_row_tail(v[j], stats, t + j);
                 else if (row + 1 < p.rows)
-                    v[j] = apply_row_tail(v[j], stats_data[group + 1].r, t + j - p.size);
+                    v[j] = apply_row_tail(v[j], stats_data[group + 1], t + j - p.size);
             }
         }
         buffer_st4(bottom_top_blob_data, index, afpvec4(v));
