@@ -220,7 +220,7 @@ int Reduction_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompu
         const Pipeline* tiled = spatial_axis ? pipeline_reduction_spatial_tiled : pipeline_reduction_channel_tiled;
         const Pipeline* tiled_pack2 = spatial_axis ? pipeline_reduction_spatial_tiled_pack2 : pipeline_reduction_channel_tiled_pack2;
         const size_t read_stride = spatial_axis ? spatial_stride : bottom_blob.cstep;
-        // A pair must also fit inside one contiguous input row.
+        // a pair must also fit inside one contiguous input row
         const bool aligned_pairs = ((out_total | read_stride | bottom_blob.cstep | top_blob.cstep | output_plane) & 1) == 0;
         const bool use_pairs = direct_pack2 && aligned_pairs;
         const int outputs = use_pairs ? out_total / 2 : out_total;
@@ -232,9 +232,9 @@ int Reduction_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompu
         const bool wide_subgroups = discrete && subgroup_size >= 64;
         if (spatial_axis && discrete)
         {
-            // Leave enough workgroups to process the input tiles in parallel.
-            // If only one output fits in a workgroup, the generic reduction
-            // can use its full workgroup for that output.
+            // leave enough workgroups to process the input tiles in parallel
+            // if only one output fits in a workgroup, the generic reduction
+            // can use its full workgroup for that output
             const int axis_tiles = (reduce_size - 1) / threads + 1;
             const int target_width = outputs / subgroup_size / axis_tiles;
             while ((2 << tile_shift) <= threads && (2 << tile_shift) <= target_width)
@@ -263,7 +263,7 @@ int Reduction_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompu
 
     if (contiguous || strided_pipeline)
     {
-        // Only a reduction that spans several tiles needs to merge partial results.
+        // only a reduction that spans several tiles needs to merge partial results
         const int tiles = contiguous && operation != ReductionOp_PROD ? (reduce_size - 1) / REDUCTION_TILE_SIZE + 1 : 1;
         std::vector<VkMat> bindings(3);
         bindings[0] = top_blob;

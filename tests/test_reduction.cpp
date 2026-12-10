@@ -427,7 +427,7 @@ static int test_reduction_gpu_channels()
     if (ncnn::get_gpu_count() == 0)
         return 0;
 
-    // Cover padded rank-4 outputs and a short output plane with many input channels.
+    // cover padded rank-4 outputs and a short output plane with many input channels
     const ncnn::Mat shapes[] = {ncnn::Mat(23, 17, 5, 17), ncnn::Mat(26, 17, 5, 17), ncnn::Mat(17, 3, 257)};
     const int operations[] = {0, 3, 4, 10};
     for (size_t w = 0; w < sizeof(shapes) / sizeof(shapes[0]); w++)
@@ -456,7 +456,7 @@ static int test_reduction_gpu_spatial_axes()
     if (ncnn::get_gpu_count() == 0)
         return 0;
 
-    // Both alignments of the W rows, with channel padding in the input and output.
+    // both alignments of the W rows, with channel padding in the input and output
     const ncnn::Mat shapes[] = {ncnn::Mat(3, 129), ncnn::Mat(24, 17, 5, 3), ncnn::Mat(9, 13, 7, 5)};
     const int operations[] = {0, 3, 4, 10};
     for (size_t i = 0; i < sizeof(shapes) / sizeof(shapes[0]); i++)
@@ -489,7 +489,7 @@ static int test_reduction_gpu_split()
     if (ncnn::get_gpu_count() == 0)
         return 0;
 
-    // Three outputs exercise separate tile rows, with one element in the final tile.
+    // three outputs exercise separate tile rows, with one element in the final tile
     ncnn::Mat a(32769, 1, 3);
     for (int q = 0; q < a.c; q++)
     {

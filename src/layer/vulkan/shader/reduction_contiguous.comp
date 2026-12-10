@@ -171,7 +171,7 @@ int strided_input_base(int out_index)
     if (p.spatial_output_plane == p.spatial_stride)
         return channel * p.input_cstep + x;
 
-    // For an H reduction on 4D tensors, skip a full H plane between depths.
+    // for an H reduction on 4D tensors, skip a full H plane between depths
     return channel * p.input_cstep + x / p.spatial_stride * (p.spatial_stride * p.reduce_size) + x % p.spatial_stride;
 }
 
