@@ -9,6 +9,7 @@
 #endif
 
 layout(constant_id = 0) const int local_size_x = 64;
+layout(constant_id = 1) const int short_rows = 0;
 
 layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
 
@@ -16,6 +17,9 @@ layout(push_constant) uniform parameter
 {
     int w;
     int cstep;
+    int rows;
+    int channels;
+    int row_lanes;
     int dims;
 } p;
 
@@ -24,6 +28,23 @@ shared vec4 sum_shared[local_size_x];
 
 vec4 workgroup_max(vec4 v, int tid)
 {
+    if (short_rows != 0)
+    {
+        if (p.row_lanes == 1)
+            return v;
+
+        const int lane = tid & (p.row_lanes - 1);
+        max_shared[tid] = v;
+        barrier();
+        for (int delta = p.row_lanes / 2; delta > 0; delta /= 2)
+        {
+            if (lane < delta)
+                max_shared[tid] = max(max_shared[tid], max_shared[tid + delta]);
+            barrier();
+        }
+        return max_shared[tid - lane];
+    }
+
 #if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
     v = subgroupMax(v);
     if (gl_NumSubgroups == 1)
@@ -53,6 +74,23 @@ vec4 workgroup_max(vec4 v, int tid)
 
 vec4 workgroup_sum(vec4 v, int tid)
 {
+    if (short_rows != 0)
+    {
+        if (p.row_lanes == 1)
+            return v;
+
+        const int lane = tid & (p.row_lanes - 1);
+        sum_shared[tid] = v;
+        barrier();
+        for (int delta = p.row_lanes / 2; delta > 0; delta /= 2)
+        {
+            if (lane < delta)
+                sum_shared[tid] = sum_shared[tid] + sum_shared[tid + delta];
+            barrier();
+        }
+        return sum_shared[tid - lane];
+    }
+
 #if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
     v = subgroupAdd(v);
     if (gl_NumSubgroups == 1)
@@ -83,17 +121,29 @@ vec4 workgroup_sum(vec4 v, int tid)
 void main()
 {
     const int tid = int(gl_LocalInvocationID.x);
-    const int gy = int(gl_WorkGroupID.y);
-    const int gz = int(gl_WorkGroupID.z);
+    const int lanes = short_rows != 0 ? p.row_lanes : local_size_x;
+    const int lane = tid & (lanes - 1);
+    int gy = int(gl_WorkGroupID.y);
+    int gz = int(gl_WorkGroupID.z);
+    bool active_row = true;
+    if (short_rows != 0)
+    {
+        const uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+        const uint row = group * uint(local_size_x / lanes) + uint(tid / lanes);
+        active_row = row < uint(p.rows * p.channels);
+        gy = active_row ? int(row) % p.rows : 0;
+        gz = active_row ? int(row) / p.rows : 0;
+    }
     const int offset = gz * p.cstep + gy * p.w;
+    const int row_length = active_row ? p.w : 0;
 
     // keep the first element in a register for short rows
     vec4 v0 = vec4(-3.402823466e+38f);
-    if (tid < p.w)
-        v0 = vec4(buffer_ld4(bottom_top_blob_data, offset + tid));
+    if (lane < row_length)
+        v0 = vec4(buffer_ld4(bottom_top_blob_data, offset + lane));
 
     vec4 max_value = v0;
-    for (int i = tid + local_size_x; i < p.w; i += local_size_x)
+    for (int i = lane + lanes; i < row_length; i += lanes)
     {
         vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + i));
         max_value = max(max_value, v);
@@ -107,9 +157,9 @@ void main()
         max_value = vec4(max(max2.r, max2.g));
     }
 
-    vec4 e0 = tid < p.w ? exp(v0 - max_value) : vec4(0.f);
+    vec4 e0 = lane < row_length ? exp(v0 - max_value) : vec4(0.f);
     vec4 sum_value = e0;
-    for (int i = tid + local_size_x; i < p.w; i += local_size_x)
+    for (int i = lane + lanes; i < row_length; i += lanes)
     {
         vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + i));
         sum_value += exp(v - max_value);
@@ -124,10 +174,10 @@ void main()
     }
 
     vec4 inv_sum = vec4(1.f) / sum_value;
-    if (tid < p.w)
-        buffer_st4(bottom_top_blob_data, offset + tid, afpvec4(e0 * inv_sum));
+    if (lane < row_length)
+        buffer_st4(bottom_top_blob_data, offset + lane, afpvec4(e0 * inv_sum));
 
-    for (int i = tid + local_size_x; i < p.w; i += local_size_x)
+    for (int i = lane + lanes; i < row_length; i += lanes)
     {
         vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + i));
         buffer_st4(bottom_top_blob_data, offset + i, afpvec4(exp(v - max_value) * inv_sum));

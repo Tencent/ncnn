@@ -41,6 +41,8 @@ layout(push_constant) uniform parameter
     int axis_tile;
     int axis_tiles;
     int padded_tail;
+    int linear_stats;
+    int linear_apply;
 } p;
 
 SOFTMAX_VALUE_TYPE load_slice(int index, int x)
@@ -87,14 +89,26 @@ SOFTMAX_VALUE_TYPE reduce_lanes(SOFTMAX_VALUE_TYPE value, int tid, int width, in
     return partials[pass][tid & (width - 1)];
 }
 
+uint linear_group()
+{
+    return gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+}
+
 void apply()
 {
-    const int x = int(gl_GlobalInvocationID.x);
-    const int k = int(gl_GlobalInvocationID.y);
-    const int outer = int(gl_GlobalInvocationID.z);
-    if (x >= p.width || k >= p.reduction_size || outer >= p.planes * p.channels)
-        return;
-
+    int x = int(gl_GlobalInvocationID.x);
+    int k = int(gl_GlobalInvocationID.y);
+    int outer = int(gl_GlobalInvocationID.z);
+    if (p.linear_apply != 0)
+    {
+        const uint i = linear_group() * uint(local_size_x) + gl_LocalInvocationID.x;
+        if (i >= uint(p.width * p.reduction_size * p.planes * p.channels))
+            return;
+        x = int(i) % p.width;
+        const int row = int(i) / p.width;
+        k = row % p.reduction_size;
+        outer = row / p.reduction_size;
+    }
     const int y = outer % p.planes;
     const int z = outer / p.planes;
     const int index = x + k * p.reduction_stride + y * p.plane_stride + z * p.cstep;
@@ -107,9 +121,10 @@ void apply()
 void merge_tiles()
 {
     const int count = p.width * p.planes * p.channels;
-    const int x = int(gl_GlobalInvocationID.x);
-    if (x >= count)
+    const uint i = linear_group() * uint(local_size_x) + gl_LocalInvocationID.x;
+    if (i >= uint(count))
         return;
+    const int x = int(i);
 
     SOFTMAX_VALUE_TYPE maximum = SOFTMAX_VALUE_TYPE(-3.402823466e+38f);
     for (int i = 0; i < p.axis_tiles; i++)
@@ -140,10 +155,23 @@ void main()
 
     const int tid = int(gl_LocalInvocationID.x);
     const int tile_width = 1 << p.tile_shift;
-    const int x = int(gl_WorkGroupID.x) * tile_width + (tid & (tile_width - 1));
-    const int y = int(gl_WorkGroupID.y);
-    const int tile = stage == stage_online ? 0 : int(gl_WorkGroupID.z) / p.channels;
-    const int z = stage == stage_online ? int(gl_WorkGroupID.z) : int(gl_WorkGroupID.z) % p.channels;
+    const int column = tid & (tile_width - 1);
+    int x = int(gl_WorkGroupID.x) * tile_width + column;
+    int y = int(gl_WorkGroupID.y);
+    int tile = int(gl_WorkGroupID.z) / p.channels;
+    int z = int(gl_WorkGroupID.z) % p.channels;
+    bool active_slice = true;
+    if (p.linear_stats != 0)
+    {
+        // cover adjacent slices across channels when a column tile straddles a plane
+        const uint slice = linear_group() * uint(tile_width) + uint(column);
+        active_slice = slice < uint(p.width * p.planes * p.channels);
+        x = active_slice ? int(slice) % p.width : 0;
+        const int outer = active_slice ? int(slice) / p.width : 0;
+        y = outer % p.planes;
+        z = outer / p.planes;
+        tile = int(gl_WorkGroupID.z);
+    }
     const int begin = tile * p.axis_tile;
     const int end = stage == stage_online ? p.reduction_size : begin + min(p.axis_tile, p.reduction_size - begin);
     const int axis_lane = tid >> p.tile_shift;
@@ -151,7 +179,7 @@ void main()
     const int base = x + y * p.plane_stride + z * p.cstep;
 
     const SOFTMAX_VALUE_TYPE lowest = SOFTMAX_VALUE_TYPE(-3.402823466e+38f);
-    const bool active_lane = x < p.width && begin + axis_lane < end;
+    const bool active_lane = active_slice && begin + axis_lane < end;
     const int first_index = base + (begin + axis_lane) * p.reduction_stride;
     const SOFTMAX_VALUE_TYPE first = active_lane ? load_slice(first_index, x) : lowest;
     SOFTMAX_VALUE_TYPE maximum;
@@ -161,7 +189,7 @@ void main()
         // maintain the partial sum relative to this lane's running maximum
         SOFTMAX_VALUE_TYPE local_max = max(first, lowest);
         SOFTMAX_VALUE_TYPE local_sum = active_lane ? exp(first - local_max) : SOFTMAX_VALUE_TYPE(0.f);
-        if (x < p.width)
+        if (active_slice)
         {
             for (int k = axis_lane + axis_step; k < end; k += axis_step)
             {
@@ -179,7 +207,7 @@ void main()
     else
     {
         maximum = first;
-        if (x < p.width)
+        if (active_slice)
         {
             for (int k = begin + axis_lane + axis_step; k < end; k += axis_step)
                 maximum = max(maximum, load_slice(base + k * p.reduction_stride, x));
@@ -188,7 +216,7 @@ void main()
 
         const SOFTMAX_VALUE_TYPE first_exp = active_lane ? exp(first - maximum) : SOFTMAX_VALUE_TYPE(0.f);
         sum = first_exp;
-        if (x < p.width)
+        if (active_slice)
         {
             for (int k = begin + axis_lane + axis_step; k < end; k += axis_step)
                 sum += exp(load_slice(base + k * p.reduction_stride, x) - maximum);
@@ -201,7 +229,7 @@ void main()
         const SOFTMAX_VALUE_TYPE inverse_sum = SOFTMAX_VALUE_TYPE(1.f) / sum;
         if (active_lane)
             store_slice(first_index, x, exp(first - maximum) * inverse_sum);
-        if (x >= p.width)
+        if (!active_slice)
             return;
         for (int k = axis_lane + axis_step; k < end; k += axis_step)
         {
@@ -211,7 +239,7 @@ void main()
         return;
     }
 
-    if (x < p.width && axis_lane == 0)
+    if (active_slice && axis_lane == 0)
     {
         const int stats = ((z * p.planes + y) * p.width + x) * 2;
         if (p.axis_tiles == 1)

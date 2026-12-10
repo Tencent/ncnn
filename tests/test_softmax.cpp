@@ -264,6 +264,45 @@ static int test_softmax_gpu_dynamic_shape()
     return 0;
 }
 
+static int test_softmax_gpu_short_slices()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    const ncnn::Mat inputs[] = {RandomMat(1, 1, 1000), RandomMat(2, 7, 1000), RandomMat(4, 1, 1000),
+                               RandomMat(3, 5, 125), RandomMat(1, 2, 4096), RandomMat(1023, 513)};
+    const int axes[] = {-1, -1, 2, -1, 1, 0};
+    const std::vector<ncnn::Mat> weights;
+    for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++)
+    {
+        ncnn::ParamDict pd;
+        pd.set(0, axes[i]);
+        pd.set(1, 1);
+        ncnn::Mat expected;
+        if (test_layer_naive(ncnn::LayerType::Softmax, pd, weights, inputs[i], expected, 0) != 0)
+            return -1;
+
+        for (int subgroup = 0; subgroup < 2; subgroup++)
+        {
+            ncnn::Option opt;
+            opt.use_subgroup_ops = subgroup != 0;
+            opt.use_fp16_packed = i == 3 || i == 5;
+            opt.use_fp16_storage = false;
+            opt.use_fp16_arithmetic = false;
+            opt.use_bf16_packed = false;
+            opt.use_bf16_storage = false;
+            ncnn::Mat actual;
+            const int ret = test_layer_gpu(ncnn::LayerType::Softmax, pd, weights, opt, inputs[i], actual, inputs[i].shape(), 0);
+            if (ret != 233 && (ret != 0 || CompareMat(expected, actual, 0.001f) != 0))
+            {
+                fprintf(stderr, "test_softmax_gpu_short_slices failed case=%zu subgroup=%d ret=%d\n", i, subgroup, ret);
+                return -1;
+            }
+        }
+    }
+    return 0;
+}
+
 static int test_softmax_gpu_strided_tiles()
 {
     if (ncnn::get_gpu_count() == 0 || !ncnn::get_gpu_info().support_fp16_packed())
@@ -464,6 +503,7 @@ int main()
 #if NCNN_VULKAN
            || test_softmax_gpu_packed_rows()
            || test_softmax_gpu_dynamic_shape()
+           || test_softmax_gpu_short_slices()
            || test_softmax_gpu_strided_tiles()
            || test_softmax_gpu_fp16a()
 #endif
