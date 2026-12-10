@@ -4,7 +4,11 @@
 #version 450
 
 #extension GL_KHR_shader_subgroup_basic : require
+#if ncnn_subgroup_quad
 #extension GL_KHR_shader_subgroup_quad : require
+#else
+#extension GL_KHR_shader_subgroup_shuffle : require
+#endif
 #if NCNN_fp16_arithmetic && !NCNN_bf16_storage && !NCNN_bf16_packed
 #extension GL_EXT_shader_subgroup_extended_types_float16 : require
 #endif
@@ -29,7 +33,12 @@ layout(binding = 0) readonly buffer bottom_blob_1 { sfp bottom_blob_data_1[]; };
 layout(binding = 1) writeonly buffer col_blob_1 { sfp col_blob_data_1[]; };
 
 // vec4 view (for pack4 input/output access, weight always vec4)
+#if !ncnn_subgroup_quad && (NCNN_fp16_packed || NCNN_fp16_storage || NCNN_bf16_packed)
+#define PACKED_SPATIAL_SHUFFLE 1
+layout(binding = 2) readonly buffer bottom_blob_4 { uvec2 bottom_blob_data_4[]; };
+#else
 layout(binding = 2) readonly buffer bottom_blob_4 { sfpvec4 bottom_blob_data_4[]; };
+#endif
 layout(binding = 3) writeonly buffer col_blob_4 { sfpvec4 col_blob_data_4[]; };
 layout(binding = 4) readonly buffer weight_blob { sfpvec4 weight_data[]; };
 
@@ -45,10 +54,29 @@ layout(push_constant) uniform parameter
     int num_input;
 } p;
 
+#if PACKED_SPATIAL_SHUFFLE
+afpvec4 unpack_spatial(uvec2 words)
+{
+#if NCNN_bf16_packed
+    return vec4(unpackBFloat2x16(words.x), unpackBFloat2x16(words.y));
+#elif NCNN_fp16_arithmetic
+    return afpvec4(unpackFloat2x16(words.x), unpackFloat2x16(words.y));
+#else
+    return vec4(unpackHalf2x16(words.x), unpackHalf2x16(words.y));
+#endif
+}
+#endif
+
+#if PACKED_SPATIAL_SHUFFLE
+#define load_input4(index) unpack_spatial(bottom_blob_data_4[index])
+#else
+#define load_input4(index) buffer_ld4(bottom_blob_data_4, index)
+#endif
+
 afpvec4 load_input(int spatial, int group)
 {
     if (elempack == 4)
-        return buffer_ld4(bottom_blob_data_4, group * psc(cstep) + spatial);
+        return load_input4(group * psc(cstep) + spatial);
 
     const int channel = group * 4;
     const int step = psc(cstep);
@@ -68,7 +96,7 @@ afpvec4 load_spatial(int channel, int x, int outsize)
 
     const int offset = channel * psc(cstep) + x;
     if (x + 3 < psc(cstep) && psc(cstep) % 4 == 0)
-        return buffer_ld4(bottom_blob_data_4, offset / 4);
+        return load_input4(offset / 4);
 
     const ivec4 index = channel * psc(cstep) + min(x + ivec4(0, 1, 2, 3), ivec4(outsize - 1));
     return afpvec4(buffer_ld1(bottom_blob_data_1, index.r), buffer_ld1(bottom_blob_data_1, index.g),
@@ -91,6 +119,35 @@ void store_output(int x, int row, int outsize, afpvec4 sum)
     }
 }
 
+#if !ncnn_subgroup_quad
+afpmat4 gather_spatial(int channel, int x, int outsize, int lane_in_quad)
+{
+    // Fixed masks keep the exchanges uniform and within each group of four lanes.
+#if PACKED_SPATIAL_SHUFFLE
+    if (x + 3 < psc(cstep) && psc(cstep) % 4 == 0)
+    {
+        uvec2 a = uvec2(0u);
+        if (channel < psc(num_input))
+            a = bottom_blob_data_4[(channel * psc(cstep) + x) / 4];
+
+        const uvec2 b = subgroupShuffleXor(a, 1u);
+        const uvec2 c = subgroupShuffleXor(a, 2u);
+        const uvec2 d = subgroupShuffleXor(a, 3u);
+        const uvec2 words[4] = uvec2[4](a, b, c, d);
+        return afpmat4(unpack_spatial(words[lane_in_quad]), unpack_spatial(words[lane_in_quad ^ 1]),
+                       unpack_spatial(words[lane_in_quad ^ 2]), unpack_spatial(words[lane_in_quad ^ 3]));
+    }
+#endif
+    const afpvec4 a = load_spatial(channel, x, outsize);
+    const afpvec4 b = subgroupShuffleXor(a, 1u);
+    const afpvec4 c = subgroupShuffleXor(a, 2u);
+    const afpvec4 d = subgroupShuffleXor(a, 3u);
+    const afpvec4 values[4] = afpvec4[4](a, b, c, d);
+    return afpmat4(values[lane_in_quad], values[lane_in_quad ^ 1],
+                   values[lane_in_quad ^ 2], values[lane_in_quad ^ 3]);
+}
+#endif
+
 // For pack1 input a lane loads one K channel for four adjacent pixels.
 void deconvolution_pack1_input()
 {
@@ -104,10 +161,15 @@ void deconvolution_pack1_input()
     afpvec4 sum = afpvec4(0.f);
     for (int group = 0; group < psc(c); group++)
     {
+#if ncnn_subgroup_quad
         const afpvec4 a = load_spatial(group * 4 + lane_in_quad, spatial, outsize);
         const afpvec4 b = buffer_ld4(weight_data, group * psc(outc) + weight_row);
         const afpmat4 inputs = afpmat4(subgroupQuadBroadcast(a, 0), subgroupQuadBroadcast(a, 1),
                                        subgroupQuadBroadcast(a, 2), subgroupQuadBroadcast(a, 3));
+#else
+        const afpvec4 b = buffer_ld4(weight_data, group * psc(outc) + weight_row);
+        const afpmat4 inputs = gather_spatial(group * 4 + lane_in_quad, spatial, outsize, lane_in_quad);
+#endif
         sum += inputs * b;
     }
     if (x >= outsize || row >= psc(outc))
@@ -137,7 +199,11 @@ void deconvolution_pack1()
         sum += afpvec2(dot(load_input(i0, group), weight), dot(load_input(i1, group), weight));
     }
 
+#if ncnn_subgroup_quad
     const afpvec2 other = subgroupQuadSwapHorizontal(sum);
+#else
+    const afpvec2 other = subgroupShuffleXor(sum, 1u);
+#endif
     if (parity != 0 || row >= psc(outc) || base_x >= outsize)
         return;
 

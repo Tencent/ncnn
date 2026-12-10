@@ -468,13 +468,15 @@ int Deconvolution_vulkan::create_pipeline(const Option& opt)
 
             const uint32_t subgroup_size = vkdev->info.subgroup_size();
             const uint32_t subgroup_ops = vkdev->info.support_subgroup_ops();
-            const uint32_t required_ops = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_QUAD_BIT;
+            const bool have_quad = (subgroup_ops & VK_SUBGROUP_FEATURE_QUAD_BIT) != 0;
+            const bool exchange_supported = have_quad
+                                            ? (vkdev->info.vendor_id() != 0x5143 || vkdev->info.queryMaintenance4Features().maintenance4)
+                                            : (subgroup_ops & VK_SUBGROUP_FEATURE_SHUFFLE_BIT) != 0;
             const bool fp16_shuffle = opt.use_fp16_arithmetic && !opt.use_bf16_packed && !opt.use_bf16_storage;
             use_subgroup_gemm = out_elempack == 1 && opt.use_subgroup_ops && !opt.use_shader_local_memory
                                 && subgroup_size >= 4 && subgroup_size <= vkdev->info.max_workgroup_size_x() && subgroup_size <= vkdev->info.max_workgroup_invocations()
-                                && (subgroup_ops & required_ops) == required_ops
-                                && (!fp16_shuffle || vkdev->info.queryShaderSubgroupExtendedTypesFeatures().shaderSubgroupExtendedTypes)
-                                && (vkdev->info.vendor_id() != 0x5143 || vkdev->info.queryMaintenance4Features().maintenance4);
+                                && (subgroup_ops & VK_SUBGROUP_FEATURE_BASIC_BIT) && exchange_supported
+                                && (!fp16_shuffle || vkdev->info.queryShaderSubgroupExtendedTypesFeatures().shaderSubgroupExtendedTypes);
 
             if (use_subgroup_gemm)
             {
