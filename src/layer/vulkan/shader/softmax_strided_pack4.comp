@@ -7,9 +7,9 @@ layout(constant_id = 0) const int vector_layout = 0;
 layout(constant_id = 1) const int local_size_x = 64;
 layout(constant_id = 2) const int stage = 0;
 
-const int stage_apply = 1;
-const int stage_merge = 2;
-const int stage_online = 3;
+#define STAGE_APPLY  1
+#define STAGE_MERGE  2
+#define STAGE_ONLINE 3
 
 layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
 layout(binding = 1) buffer coefficients_blob { vec4 coefficients_data[]; };
@@ -64,7 +64,7 @@ vec4 reduce_lanes(vec4 value, int tid, int width, int pass, bool maximum)
 
 void main()
 {
-    if (stage == stage_apply)
+    if (stage == STAGE_APPLY)
     {
         int x = int(gl_GlobalInvocationID.x);
         int k = int(gl_GlobalInvocationID.y);
@@ -91,7 +91,7 @@ void main()
         return;
     }
 
-    if (stage == stage_merge)
+    if (stage == STAGE_MERGE)
     {
         const int count = p.width * p.planes * p.channels;
         const uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
@@ -136,7 +136,7 @@ void main()
         tile = int(gl_WorkGroupID.z);
     }
     const int begin = tile * p.axis_tile;
-    const int end = stage == stage_online ? p.reduction_size : begin + min(p.axis_tile, p.reduction_size - begin);
+    const int end = stage == STAGE_ONLINE ? p.reduction_size : begin + min(p.axis_tile, p.reduction_size - begin);
     const int axis_lane = tid >> p.tile_shift;
     const int axis_step = local_size_x >> p.tile_shift;
     const int base = x + y * p.plane_stride + z * p.cstep;
@@ -147,7 +147,7 @@ void main()
     const vec4 first = active_lane ? vec4(buffer_ld4(bottom_top_blob_data, first_index)) : lowest;
     vec4 maximum;
     vec4 sum;
-    if (stage == stage_online)
+    if (stage == STAGE_ONLINE)
     {
         // maintain the partial sum relative to this lane's running maximum
         vec4 local_max = max(first, lowest);
@@ -205,7 +205,7 @@ void main()
         sum = vec4(packed_sum.r + packed_sum.g);
     }
 
-    if (stage == stage_online)
+    if (stage == STAGE_ONLINE)
     {
         const vec4 inverse_sum = vec4(1.f) / sum;
         if (active_lane)

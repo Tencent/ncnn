@@ -112,6 +112,10 @@ int Softmax_vulkan::create_pipeline(const Option& opt)
 
     // integrated GPUs can keep the statistics in one dispatch and avoid
     // reading and writing a separate workspace
+    const bool packed_words = !opt.use_bf16_storage
+                              && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
+                                  : opt.use_fp16_packed && !opt.use_fp16_storage);
+    const int strided_shader_type = packed_words ? LayerShaderType::softmax_strided_vec2 : LayerShaderType::softmax_strided;
     const bool split_strided = vkdev->info.prefer_shader_local_memory();
     const int strided_pipeline_count = split_strided ? 3 : 1;
     for (int stage = 0; stage < strided_pipeline_count; stage++)
@@ -126,7 +130,7 @@ int Softmax_vulkan::create_pipeline(const Option& opt)
             specializations[0].i = pipeline->local_size_x();
             specializations[1].i = shader_stage;
 
-            int ret = pipeline->create(LayerShaderType::softmax_strided, opt, specializations);
+            int ret = pipeline->create(strided_shader_type, opt, specializations);
             pipeline_softmax_strided[stage] = pipeline;
             if (ret != 0)
                 return ret;
