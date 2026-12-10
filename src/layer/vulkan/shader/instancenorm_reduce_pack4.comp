@@ -7,6 +7,8 @@ layout(constant_id = 0) const float eps = 0.001f;
 layout(constant_id = 1) const int local_size_x = 128;
 layout(constant_id = 2) const int stage = 0;
 
+#define STAGE_TILE 0
+
 const int tile_size = local_size_x * 8;
 
 layout(binding = 0) readonly buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
@@ -45,7 +47,7 @@ void main()
     const int begin = tile * tile_size;
     const int offset = group * p.cstep;
 
-    if (stage == 0)
+    if (stage == STAGE_TILE)
     {
         const int count = min(tile_size, p.size - begin);
         const vec4 center = vec4(buffer_ld4(bottom_top_blob_data, offset + begin));
