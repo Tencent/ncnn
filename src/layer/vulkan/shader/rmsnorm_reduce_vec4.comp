@@ -1,0 +1,147 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int affine = 0;
+layout(constant_id = 1) const float eps = 0.001f;
+layout(constant_id = 2) const int local_size_x = 128;
+layout(constant_id = 3) const int stage = 0;
+
+layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
+layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
+layout(binding = 2) buffer partial_blob { vec4 partial_data[]; };
+layout(binding = 3) buffer stats_blob { vec4 stats_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int size;
+    int cstep;
+    int rows;
+    int tiles;
+    int total;
+} p;
+
+const int tile_size = local_size_x * 8;
+shared vec4 sums[local_size_x];
+
+vec4 workgroup_sum(vec4 v, int tid)
+{
+    sums[tid] = v;
+    barrier();
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    {
+        if (tid < stride)
+            sums[tid] += sums[tid + stride];
+        barrier();
+    }
+    return sums[0];
+}
+
+vec4 mask_row(vec4 v, int t, int first, int last)
+{
+    if (t >= first && t + 4 <= last)
+        return v;
+
+    const ivec4 positions = ivec4(t) + ivec4(0, 1, 2, 3);
+    v = mix(v, vec4(0.f), lessThan(positions, ivec4(first)));
+    return mix(v, vec4(0.f), greaterThanEqual(positions, ivec4(last)));
+}
+
+vec4 load_gamma_row(int t)
+{
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+    const int word = t / 2;
+    const vec2 a = vec2(buffer_ld2(gamma_data, word));
+    const vec2 b = vec2(buffer_ld2(gamma_data, word + 1));
+    if ((t & 1) == 0)
+        return vec4(a, b);
+    return vec4(a.g, b, vec2(buffer_ld2(gamma_data, word + 2)).r);
+#else
+    return vec4(buffer_ld1(gamma_data, t), buffer_ld1(gamma_data, t + 1), buffer_ld1(gamma_data, t + 2), buffer_ld1(gamma_data, t + 3));
+#endif
+}
+
+vec4 apply_row(vec4 v, float scale, int t)
+{
+    v *= scale;
+    if (affine != 0)
+        v *= load_gamma_row(t);
+    return v;
+}
+
+float apply_row_tail(float v, float scale, int t)
+{
+    v *= scale;
+    if (affine != 0)
+        v *= float(buffer_ld1(gamma_data, t));
+    return v;
+}
+
+void main()
+{
+    const int tid = int(gl_LocalInvocationID.x);
+    const int group = int(gl_WorkGroupID.y);
+    const int tile = int(gl_WorkGroupID.x);
+    const int row = group % p.rows;
+    const int offset = group / p.rows * p.cstep + row * p.size;
+    const int base = (offset / 4 + tile * tile_size) * 4;
+    const int first = offset - base;
+    const int last = min(offset + p.size - base, tile_size * 4);
+
+    if (stage == 0)
+    {
+        vec4 sum = vec4(0.f);
+        for (int j = 0; j < 8; j++)
+        {
+            const int i = tid + j * local_size_x;
+            if (i * 4 < last)
+            {
+                const vec4 v = mask_row(vec4(buffer_ld4(bottom_top_blob_data, base / 4 + i)), i * 4, first, last);
+                sum += v * v;
+            }
+        }
+        const float square_sum = dot(workgroup_sum(sum, tid), vec4(1.f));
+        if (tid == 0)
+            partial_data[group * p.tiles + tile].r = square_sum;
+        return;
+    }
+
+    if (stage == 1)
+    {
+        float sum = 0.f;
+        for (int i = tid; i < p.tiles; i += local_size_x)
+            sum += partial_data[group * p.tiles + i].r;
+        sum = workgroup_sum(vec4(sum, 0.f, 0.f, 0.f), tid).r;
+        if (tid == 0)
+            stats_data[group].r = inversesqrt(sum / float(p.size) + eps);
+        return;
+    }
+
+    const float stats = stats_data[group].r;
+    for (int i = tid * 4; i < last; i += local_size_x * 4)
+    {
+        // the row containing the first element owns the entire storage vector
+        if (i < first)
+            continue;
+
+        const int index = (base + i) / 4;
+        const int t = i - first;
+        vec4 v = vec4(buffer_ld4(bottom_top_blob_data, index));
+        if (t + 4 <= p.size)
+        {
+            v = apply_row(v, stats, t);
+        }
+        else
+        {
+            for (int j = 0; j < 4; j++)
+            {
+                if (t + j < p.size)
+                    v[j] = apply_row_tail(v[j], stats, t + j);
+                else if (row + 1 < p.rows)
+                    v[j] = apply_row_tail(v[j], stats_data[group + 1].r, t + j - p.size);
+            }
+        }
+        buffer_st4(bottom_top_blob_data, index, afpvec4(v));
+    }
+}
