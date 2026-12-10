@@ -3,8 +3,6 @@
 
 #include "reduction_vulkan.h"
 
-#include <vector>
-
 #include "layer_shader_type.h"
 
 namespace ncnn {
@@ -65,7 +63,7 @@ int Reduction_vulkan::create_pipeline(const Option& opt)
     const uint32_t subgroup_size = vkdev->info.subgroup_size();
     const uint32_t required = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
     Option opt_contiguous = opt;
-    // legacy Adreno drivers can crash while compiling subgroup reduction
+    // legacy adreno drivers can crash while compiling subgroup reduction
     if (vkdev->info.vendor_id() == 0x5143 && !vkdev->info.queryMaintenance4Features().maintenance4)
         opt_contiguous.use_subgroup_ops = false;
     const bool use_subgroup_ops = opt_contiguous.use_subgroup_ops && subgroup_size >= 4 && subgroup_size <= 128
