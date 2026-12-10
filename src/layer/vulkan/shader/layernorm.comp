@@ -125,7 +125,7 @@ void main()
         center = float(buffer_ld1(bottom_top_blob_data, offset));
     }
 
-    // a misaligned head equals the center. A tail contributes only on lane zero
+    // a misaligned head equals the center; a tail contributes only on lane zero
     const bool has_tail = tid == 0 && end != p.group_size;
     const float tail = has_tail ? load_boundary(offset + end) - center : 0.f;
     const vec2 first = first_pair < end ? vec2(buffer_ld2(bottom_top_blob_data, (offset + first_pair) / 2)) - center : vec2(0.f);

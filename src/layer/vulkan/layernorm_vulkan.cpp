@@ -29,11 +29,12 @@ int LayerNorm_vulkan::create_pipeline(const Option& opt)
     Option opt_pipeline = opt;
     opt_pipeline.use_subgroup_ops = use_subgroup_ops;
 
-    // the affine extent belongs to the model. Choose enough lanes for its
-    // weights, then let each invocation traverse the runtime extent
-    int local_size_x = std::min(std::max(subgroup_size, 8), 128);
+    // older adreno drivers can produce incorrect cross-subgroup sums
     const bool legacy_adreno = vkdev->info.vendor_id() == 0x5143 && !vkdev->info.queryMaintenance4Features().maintenance4;
-    // older Adreno drivers can produce incorrect cross-subgroup sums
+
+    // the affine extent belongs to the model, so choose enough lanes for its
+    // weights and let each invocation traverse the runtime extent
+    int local_size_x = std::min(std::max(subgroup_size, 8), 128);
     if (!legacy_adreno || !use_subgroup_ops)
     {
         while (local_size_x < affine_size && local_size_x < 128)

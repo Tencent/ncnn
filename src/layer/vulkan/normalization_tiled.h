@@ -22,4 +22,4 @@ bool record_normalization_tiled(const Pipeline* pipeline, const VulkanDevice* vk
 
 } // namespace ncnn
 
-#endif
+#endif // NCNN_NORMALIZATION_TILED_H
