@@ -234,7 +234,7 @@ int RMSNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
     {
         const bool packed_words = !vec4_rows && elempack == 1 && !opt.use_bf16_storage
                                   && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
-                                                          : opt.use_fp16_packed && !opt.use_fp16_storage);
+                                      : opt.use_fp16_packed && !opt.use_fp16_storage);
         const int rows = (int)groups;
         const int total = (channels - 1) * (int)cstep + num_groups_per_channel * group_size;
         std::vector<VkMat> bindings(4);

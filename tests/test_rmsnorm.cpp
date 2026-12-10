@@ -410,7 +410,7 @@ static int test_rmsnorm_gpu_scalar_tiles(bool packed)
 
         const int words = (packed_width * rows + 1) / 2;
         int expected_workgroups = packed ? rows * (wave + 1) + (words + threads - 1) / threads
-                                         : rows * (2 * (vector_tiles + i - 1) + 1);
+                                  : rows * (2 * (vector_tiles + i - 1) + 1);
         if (short_pack4)
         {
             const int groups = rows * 9;
