@@ -156,8 +156,7 @@ int RMSNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
         }
     }
 
-    if (elempack == 1 && record_normalization_tiled(pipeline_normalization_tiled, vkdev, bottom_top_blob, gamma_data_gpu, VkMat(), group_size,
-                                                  (int)cstep, num_groups_per_channel * channels, num_groups_per_channel, 1, cmd, opt))
+    if (elempack == 1 && record_normalization_tiled(pipeline_normalization_tiled, vkdev, bottom_top_blob, gamma_data_gpu, VkMat(), group_size, (int)cstep, num_groups_per_channel * channels, num_groups_per_channel, 1, cmd, opt))
         return 0;
 
     const Pipeline* pipeline = elempack == 4 ? pipeline_rmsnorm_pack4 : pipeline_rmsnorm;
