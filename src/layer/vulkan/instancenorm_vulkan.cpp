@@ -15,8 +15,11 @@ InstanceNorm_vulkan::InstanceNorm_vulkan()
     support_vulkan_packing = true;
 
     pipeline_instancenorm = 0;
-    pipeline_instancenorm_reduce = 0;
-    pipeline_instancenorm_reduce_pack4 = 0;
+    for (int stage = 0; stage < 2; stage++)
+    {
+        pipeline_instancenorm_reduce[stage] = 0;
+        pipeline_instancenorm_reduce_pack4[stage] = 0;
+    }
     pipeline_instancenorm_pack4 = 0;
     pipeline_instancenorm_short = 0;
     pipeline_instancenorm_short_pack4 = 0;
@@ -162,23 +165,27 @@ int InstanceNorm_vulkan::create_pipeline(const Option& opt)
     }
 
     const int reduce_size_x = vkdev->info.prefer_shader_local_memory() ? 128 : std::max(64, std::min(128, subgroup_size));
-    std::vector<vk_specialization_type> specializations(2);
+    std::vector<vk_specialization_type> specializations(3);
     specializations[0].f = eps;
+    for (int stage = 0; stage < 2; stage++)
     {
-        pipeline_instancenorm_reduce = new Pipeline(vkdev);
-        pipeline_instancenorm_reduce->set_local_size_xyz(reduce_size_x, 1, 1);
-        specializations[1].i = pipeline_instancenorm_reduce->local_size_x();
-        int ret = pipeline_instancenorm_reduce->create(LayerShaderType::instancenorm_reduce, opt, specializations);
-        if (ret != 0)
-            return ret;
-    }
-    {
-        pipeline_instancenorm_reduce_pack4 = new Pipeline(vkdev);
-        pipeline_instancenorm_reduce_pack4->set_local_size_xyz(reduce_size_x, 1, 1);
-        specializations[1].i = pipeline_instancenorm_reduce_pack4->local_size_x();
-        int ret = pipeline_instancenorm_reduce_pack4->create(LayerShaderType::instancenorm_reduce_pack4, opt, specializations);
-        if (ret != 0)
-            return ret;
+        specializations[2].i = stage;
+        {
+            pipeline_instancenorm_reduce[stage] = new Pipeline(vkdev);
+            pipeline_instancenorm_reduce[stage]->set_local_size_xyz(reduce_size_x, 1, 1);
+            specializations[1].i = pipeline_instancenorm_reduce[stage]->local_size_x();
+            int ret = pipeline_instancenorm_reduce[stage]->create(LayerShaderType::instancenorm_reduce, opt, specializations);
+            if (ret != 0)
+                return ret;
+        }
+        {
+            pipeline_instancenorm_reduce_pack4[stage] = new Pipeline(vkdev);
+            pipeline_instancenorm_reduce_pack4[stage]->set_local_size_xyz(reduce_size_x, 1, 1);
+            specializations[1].i = pipeline_instancenorm_reduce_pack4[stage]->local_size_x();
+            int ret = pipeline_instancenorm_reduce_pack4[stage]->create(LayerShaderType::instancenorm_reduce_pack4, opt, specializations);
+            if (ret != 0)
+                return ret;
+        }
     }
 
     return 0;
@@ -186,11 +193,14 @@ int InstanceNorm_vulkan::create_pipeline(const Option& opt)
 
 int InstanceNorm_vulkan::destroy_pipeline(const Option& /*opt*/)
 {
-    delete pipeline_instancenorm_reduce;
-    pipeline_instancenorm_reduce = 0;
+    for (int stage = 0; stage < 2; stage++)
+    {
+        delete pipeline_instancenorm_reduce[stage];
+        pipeline_instancenorm_reduce[stage] = 0;
 
-    delete pipeline_instancenorm_reduce_pack4;
-    pipeline_instancenorm_reduce_pack4 = 0;
+        delete pipeline_instancenorm_reduce_pack4[stage];
+        pipeline_instancenorm_reduce_pack4[stage] = 0;
+    }
 
     delete pipeline_instancenorm;
     pipeline_instancenorm = 0;
@@ -242,13 +252,13 @@ int InstanceNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd,
     const bool packed_words = elempack == 1 && !opt.use_bf16_storage
                               && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
                                   : opt.use_fp16_packed && !opt.use_fp16_storage);
-    const Pipeline* pipeline_reduce = elempack == 4 ? pipeline_instancenorm_reduce_pack4 : pipeline_instancenorm_reduce;
-    const int spatial_tile_size = pipeline_reduce ? pipeline_reduce->local_size_x() * 8 : 1;
+    const Pipeline* const* pipeline_reduce = elempack == 4 ? pipeline_instancenorm_reduce_pack4 : pipeline_instancenorm_reduce;
+    const int spatial_tile_size = pipeline_reduce[0] ? pipeline_reduce[0]->local_size_x() * 8 : 1;
     const int spatial_tiles = (size - 1) / spatial_tile_size + 1;
     const int wave = std::max(2u, vkdev->info.min_subgroup_size());
     VkMat partials;
-    if (pipeline_reduce && c < wave && spatial_tiles >= wave
-            && spatial_tiles <= INT_MAX / (int)pipeline_reduce->local_size_x()
+    if (pipeline_reduce[0] && c < wave && spatial_tiles >= wave
+            && spatial_tiles <= INT_MAX / (int)pipeline_reduce[0]->local_size_x()
             && (size_t)c * spatial_tiles <= (size_t)INT_MAX
             && bottom_top_blob.total() <= (size_t)INT_MAX / elempack)
         partials.create(spatial_tiles * c, 16u * (elempack == 4 ? 3 : 1), 4, opt.workspace_vkallocator);
@@ -315,19 +325,17 @@ int InstanceNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd,
         reduce_bindings[1] = partials;
         reduce_bindings[2] = bindings[3];
 
-        std::vector<vk_constant_type> reduce_constants(4);
+        std::vector<vk_constant_type> reduce_constants(3);
         reduce_constants[0].i = size;
         reduce_constants[1].i = (int)bottom_top_blob.cstep;
         reduce_constants[2].i = spatial_tiles;
-        reduce_constants[3].i = 0;
-        dispatcher.w = spatial_tiles * pipeline_reduce->local_size_x();
+        dispatcher.w = spatial_tiles * pipeline_reduce[0]->local_size_x();
         dispatcher.h = c;
-        cmd.record_pipeline(pipeline_reduce, reduce_bindings, reduce_constants, dispatcher);
+        cmd.record_pipeline(pipeline_reduce[0], reduce_bindings, reduce_constants, dispatcher);
 
-        reduce_constants[3].i = 1;
-        dispatcher.w = pipeline_reduce->local_size_x();
+        dispatcher.w = pipeline_reduce[1]->local_size_x();
         dispatcher.h = c;
-        cmd.record_pipeline(pipeline_reduce, reduce_bindings, reduce_constants, dispatcher);
+        cmd.record_pipeline(pipeline_reduce[1], reduce_bindings, reduce_constants, dispatcher);
     }
     else
     {

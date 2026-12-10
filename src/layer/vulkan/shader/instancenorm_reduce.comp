@@ -5,6 +5,9 @@
 
 layout(constant_id = 0) const float eps = 0.001f;
 layout(constant_id = 1) const int local_size_x = 128;
+layout(constant_id = 2) const int stage = 0;
+
+const int tile_size = local_size_x * 8;
 
 layout(binding = 0) readonly buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
 layout(binding = 1) buffer partial_blob { vec4 partial_data[]; };
@@ -15,10 +18,8 @@ layout(push_constant) uniform parameter
     int size;
     int cstep;
     int tiles;
-    int stage;
 } p;
 
-const int tile_size = local_size_x * 8;
 shared float sums[local_size_x];
 
 float workgroup_sum(float v, int tid)
@@ -44,7 +45,7 @@ void main()
     const int begin = tile * tile_size;
     const int offset = group * p.cstep;
 
-    if (p.stage == 0)
+    if (stage == 0)
     {
         const int count = min(tile_size, p.size - begin);
         const float center = float(buffer_ld1(bottom_top_blob_data, offset + begin));
@@ -72,7 +73,7 @@ void main()
     }
 
     const vec4 first = partial_data[group * p.tiles];
-    const float center = first.x + first.y;
+    const float center = first.r + first.g;
     const int entries = p.tiles;
     const float count_total = float(p.size);
     precise float sum = 0.f;
@@ -80,8 +81,8 @@ void main()
     for (int i = tid; i < entries; i += local_size_x)
     {
         const vec4 v = partial_data[group * p.tiles + i];
-        const float count = v.w;
-        precise float y = ((v.x - center) + v.y) * count - correction;
+        const float count = v.a;
+        precise float y = ((v.r - center) + v.g) * count - correction;
         precise float next = sum + y;
         correction = (next - sum) - y;
         sum = next;
@@ -91,9 +92,9 @@ void main()
     for (int i = tid; i < entries; i += local_size_x)
     {
         const vec4 v = partial_data[group * p.tiles + i];
-        const float count = v.w;
-        const float d = ((v.x - center) + v.y) - mean;
-        m2 += v.z + d * d * count;
+        const float count = v.a;
+        const float d = ((v.r - center) + v.g) - mean;
+        m2 += v.b + d * d * count;
     }
     m2 = workgroup_sum(m2, tid);
     if (tid == 0)

@@ -5,6 +5,9 @@
 
 layout(constant_id = 0) const float eps = 0.001f;
 layout(constant_id = 1) const int local_size_x = 128;
+layout(constant_id = 2) const int stage = 0;
+
+const int tile_size = local_size_x * 8;
 
 layout(binding = 0) readonly buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
 layout(binding = 1) buffer partial_blob { vec4 partial_data[]; };
@@ -15,10 +18,8 @@ layout(push_constant) uniform parameter
     int size;
     int cstep;
     int tiles;
-    int stage;
 } p;
 
-const int tile_size = local_size_x * 8;
 shared vec4 sums[local_size_x];
 
 vec4 workgroup_sum(vec4 v, int tid)
@@ -44,7 +45,7 @@ void main()
     const int begin = tile * tile_size;
     const int offset = group * p.cstep;
 
-    if (p.stage == 0)
+    if (stage == 0)
     {
         const int count = min(tile_size, p.size - begin);
         const vec4 center = vec4(buffer_ld4(bottom_top_blob_data, offset + begin));
