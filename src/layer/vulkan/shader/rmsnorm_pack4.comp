@@ -25,12 +25,8 @@ layout(push_constant) uniform parameter
     int batch;
 } p;
 
-#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
 // spirv-1.6 guarantees one full subgroup with local size (required subgroup size, 1, 1)
-#if !ncnn_maintenance4 || !ncnn_subgroupSizeControl
-shared vec4 sqsum_shared[local_size_x];
-#endif
-#else
+#if !(NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic && ncnn_maintenance4 && ncnn_subgroupSizeControl)
 shared vec4 sqsum_shared[local_size_x];
 #endif
 

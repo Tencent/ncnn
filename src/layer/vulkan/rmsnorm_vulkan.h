@@ -35,4 +35,5 @@ public:
 };
 
 } // namespace ncnn
+
 #endif // LAYER_RMSNORM_VULKAN_H
