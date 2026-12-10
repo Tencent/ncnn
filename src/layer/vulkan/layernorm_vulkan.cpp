@@ -4,6 +4,7 @@
 #include "layernorm_vulkan.h"
 
 #include "layer_shader_type.h"
+#include "normalization_tiled.h"
 
 namespace ncnn {
 
@@ -13,6 +14,7 @@ LayerNorm_vulkan::LayerNorm_vulkan()
     support_vulkan_packing = true;
 
     pipeline_layernorm = 0;
+    pipeline_normalization_tiled = 0;
     pipeline_layernorm_pack4 = 0;
 }
 
@@ -38,7 +40,8 @@ int LayerNorm_vulkan::create_pipeline(const Option& opt)
             local_size_x = std::min(local_size_x * 2, 128);
     }
 
-    const uint32_t max_subgroups = vkdev->info.max_compute_workgroup_subgroups();
+    // the emulated limit assumes full subgroups and cannot bound shared memory indexing
+    const uint32_t max_subgroups = vkdev->info.support_subgroup_size_control() ? vkdev->info.max_compute_workgroup_subgroups() : 0;
 
     {
         pipeline_layernorm = new Pipeline(vkdev);
@@ -76,11 +79,14 @@ int LayerNorm_vulkan::create_pipeline(const Option& opt)
             return ret;
     }
 
-    return 0;
+    return create_normalization_tiled(pipeline_normalization_tiled, vkdev, opt, TiledLayerNorm, affine, eps);
 }
 
 int LayerNorm_vulkan::destroy_pipeline(const Option& /*opt*/)
 {
+    delete pipeline_normalization_tiled;
+    pipeline_normalization_tiled = 0;
+
     delete pipeline_layernorm;
     pipeline_layernorm = 0;
 
@@ -102,7 +108,7 @@ int LayerNorm_vulkan::upload_model(VkTransfer& cmd, const Option& opt)
     return 0;
 }
 
-int LayerNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, const Option& /*opt*/) const
+int LayerNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, const Option& opt) const
 {
     // treat 1d blob as unpacked layout
     const int dims = bottom_top_blob.dims;
@@ -147,6 +153,10 @@ int LayerNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
             num_groups_per_channel = 1;
         }
     }
+
+    if (elempack == 1 && record_normalization_tiled(pipeline_normalization_tiled, vkdev, bottom_top_blob, gamma_data_gpu, beta_data_gpu, group_size,
+                                                  (int)cstep, num_groups_per_channel * channels, num_groups_per_channel, 1, cmd, opt))
+        return 0;
 
     const Pipeline* pipeline = elempack == 4 ? pipeline_layernorm_pack4 : pipeline_layernorm;
 

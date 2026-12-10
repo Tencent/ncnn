@@ -26,6 +26,7 @@ public:
     VkMat beta_data_gpu;
 
     Pipeline* pipeline_layernorm;
+    Pipeline* pipeline_normalization_tiled;
     Pipeline* pipeline_layernorm_pack4;
 };
 
