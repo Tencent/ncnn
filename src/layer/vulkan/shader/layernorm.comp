@@ -26,7 +26,7 @@ layout(push_constant) uniform parameter
 } p;
 
 #if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
-// Mean and variance use separate slots, so neither pass overwrites an active read.
+// mean and variance use separate slots, so neither pass overwrites an active read
 shared float sums[2][subgroup_slots];
 #else
 shared float sums[local_size_x];
@@ -125,7 +125,7 @@ void main()
         center = float(buffer_ld1(bottom_top_blob_data, offset));
     }
 
-    // A misaligned head equals the center. A tail contributes only on lane zero.
+    // a misaligned head equals the center. A tail contributes only on lane zero
     const bool has_tail = tid == 0 && end != p.group_size;
     const float tail = has_tail ? load_boundary(offset + end) - center : 0.f;
     const vec2 first = first_pair < end ? vec2(buffer_ld2(bottom_top_blob_data, (offset + first_pair) / 2)) - center : vec2(0.f);
@@ -156,7 +156,7 @@ void main()
 
     const float inv_stddev = inversesqrt(workgroup_sum(sqsum, tid, 1) * inv_size + eps);
 
-    // Ensure other invocations finish reading the center before it can be overwritten.
+    // ensure other invocations finish reading the center before it can be overwritten
     memoryBarrierBuffer();
     barrier();
 

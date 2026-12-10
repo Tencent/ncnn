@@ -27,7 +27,7 @@ layout(push_constant) uniform parameter
 } p;
 
 #if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
-// Mean and variance use separate slots, so neither pass overwrites an active read.
+// mean and variance use separate slots, so neither pass overwrites an active read
 shared vec4 sums[2][subgroup_slots];
 #else
 shared vec4 sums[local_size_x];
