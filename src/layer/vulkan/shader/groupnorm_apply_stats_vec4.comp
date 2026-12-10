@@ -1,0 +1,45 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int affine = 0;
+layout(constant_id = 1) const int local_size_x = 64;
+
+layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
+layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
+layout(binding = 2) readonly buffer beta_blob { sfp beta_data[]; };
+layout(binding = 3) readonly buffer stats_blob { float stats_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int size;
+    int cstep;
+    int channels;
+    int channels_per_group;
+    int batch;
+    int scalar_size;
+} p;
+
+void main()
+{
+    const int x = int(gl_GlobalInvocationID.x);
+    const int channel = int(gl_GlobalInvocationID.z);
+    if (x >= p.size || channel >= p.channels)
+        return;
+
+    const int g = channel / p.channels_per_group;
+    const float center = stats_data[g * 3];
+    const float mean = stats_data[g * 3 + 1];
+    const float inv = stats_data[g * 3 + 2];
+    const float gamma = affine != 0 ? float(buffer_ld1(gamma_data, channel)) : 1.f;
+    const float beta = affine != 0 ? float(buffer_ld1(beta_data, channel)) : 0.f;
+
+    const int index = channel * p.cstep + x;
+    const vec4 v = vec4(buffer_ld4(bottom_top_blob_data, index));
+    precise vec4 delta = (v - center) - mean;
+    vec4 result = delta * inv * gamma + beta;
+    if (x == p.size - 1 && (p.scalar_size & 3) != 0)
+        result = mix(result, v, greaterThanEqual(ivec4(0, 1, 2, 3), ivec4(p.scalar_size & 3)));
+    buffer_st4(bottom_top_blob_data, index, afpvec4(result));
+}

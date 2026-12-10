@@ -32,6 +32,7 @@ public:
     Pipeline* pipeline_groupnorm_tile_pack4[2];
     Pipeline* pipeline_groupnorm_apply_stats;
     Pipeline* pipeline_groupnorm_apply_stats_pack4;
+    Pipeline* pipeline_groupnorm_apply_stats_vec4;
 };
 
 } // namespace ncnn
