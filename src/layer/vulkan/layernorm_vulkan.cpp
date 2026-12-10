@@ -24,6 +24,9 @@ int LayerNorm_vulkan::create_pipeline(const Option& opt)
     const bool use_subgroup_ops = opt.use_subgroup_ops && subgroup_size >= 4 && subgroup_size <= 128
                                   && (support_subgroup_ops & required_subgroup_ops) == required_subgroup_ops;
 
+    Option opt_pipeline = opt;
+    opt_pipeline.use_subgroup_ops = use_subgroup_ops;
+
     // The affine extent belongs to the model. Choose enough lanes for its
     // weights, then let each invocation traverse the runtime extent.
     int local_size_x = std::min(std::max(subgroup_size, 8), 128);
@@ -43,7 +46,7 @@ int LayerNorm_vulkan::create_pipeline(const Option& opt)
         if (use_subgroup_ops)
             specializations[3].i = max_subgroups ? std::min(max_subgroups, pipeline_layernorm->local_size_x()) : pipeline_layernorm->local_size_x();
 
-        int ret = pipeline_layernorm->create(use_subgroup_ops ? LayerShaderType::layernorm_subgroup : LayerShaderType::layernorm, opt, specializations);
+        int ret = pipeline_layernorm->create(LayerShaderType::layernorm, opt_pipeline, specializations);
         if (ret != 0)
             return ret;
     }
@@ -63,7 +66,7 @@ int LayerNorm_vulkan::create_pipeline(const Option& opt)
             specializations[4].i = vkdev->info.prefer_shader_local_memory() ? 1 : 0;
         }
 
-        int ret = pipeline_layernorm_pack4->create(use_subgroup_ops ? LayerShaderType::layernorm_subgroup_pack4 : LayerShaderType::layernorm_pack4, opt, specializations);
+        int ret = pipeline_layernorm_pack4->create(LayerShaderType::layernorm_pack4, opt_pipeline, specializations);
         if (ret != 0)
             return ret;
     }
