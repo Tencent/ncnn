@@ -35,16 +35,21 @@ vec4 workgroup_sum(vec4 v, int pass)
         sums[pass][gl_SubgroupID] = v;
     barrier();
 
-    if (parallel_fan_in != 0 || gl_LocalInvocationID.x == 0)
+    if (parallel_fan_in != 0)
     {
         v = vec4(0.f);
         for (uint i = 0; i < gl_NumSubgroups; i++)
             v += sums[pass][i];
-        if (parallel_fan_in == 0)
-            sums[pass][0] = v;
     }
-    if (parallel_fan_in == 0)
+    else
     {
+        if (gl_LocalInvocationID.x == 0)
+        {
+            v = vec4(0.f);
+            for (uint i = 0; i < gl_NumSubgroups; i++)
+                v += sums[pass][i];
+            sums[pass][0] = v;
+        }
         barrier();
         v = sums[pass][0];
     }

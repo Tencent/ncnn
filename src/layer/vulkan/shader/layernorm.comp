@@ -44,9 +44,9 @@ float load_boundary(int i)
 {
     const uint word = atomicAdd(bottom_top_blob_data[i / 2], 0u);
 #if NCNN_bf16_packed
-    return unpackBFloat2x16(word)[i & 1];
+    return unpackBFloat2x16(word)[i % 2];
 #else
-    return unpackHalf2x16(word)[i & 1];
+    return unpackHalf2x16(word)[i % 2];
 #endif
 }
 
