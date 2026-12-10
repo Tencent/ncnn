@@ -270,7 +270,8 @@ static int test_softmax_gpu_short_slices()
         return 0;
 
     const ncnn::Mat inputs[] = {RandomMat(1, 1, 1000), RandomMat(2, 7, 1000), RandomMat(4, 1, 1000),
-                               RandomMat(3, 5, 125), RandomMat(1, 2, 4096), RandomMat(1023, 513)};
+                                RandomMat(3, 5, 125), RandomMat(1, 2, 4096), RandomMat(1023, 513)
+                               };
     const int axes[] = {-1, -1, 2, -1, 1, 0};
     const std::vector<ncnn::Mat> weights;
     for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++)

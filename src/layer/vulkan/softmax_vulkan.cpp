@@ -481,7 +481,7 @@ int Softmax_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
             constants[5].i = dims;
 
         const Pipeline* pipeline = row_lanes == threads ? pipeline_softmax_fused
-                                                        : elempack == 4 ? pipeline_softmax_short_pack4 : pipeline_softmax_short;
+                                   : elempack == 4 ? pipeline_softmax_short_pack4 : pipeline_softmax_short;
         cmd.record_pipeline(pipeline, bindings, constants, dispatcher);
         return 0;
     }
