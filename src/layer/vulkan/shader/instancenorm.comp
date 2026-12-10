@@ -54,6 +54,9 @@ float workgroup_sum(float v, int tid, int pass)
 
     return v;
 #else
+    if (local_size_x == 1)
+        return v;
+
     sums[tid] = v;
     barrier();
 
@@ -178,6 +181,7 @@ void normalize_channel(int channel, int tid, int step)
     }
     else
 #endif
+    if (local_size_x != 1)
     {
         memoryBarrierBuffer();
         barrier();
@@ -224,7 +228,7 @@ void main()
     }
 #endif
 
-    const int channel = int(gl_WorkGroupID.y);
+    const int channel = local_size_x == 1 ? int(gl_GlobalInvocationID.y) : int(gl_WorkGroupID.y);
     if (channel < p.channels)
         normalize_channel(channel, int(gl_LocalInvocationID.x), local_size_x);
 }

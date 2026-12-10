@@ -242,6 +242,10 @@ static int test_instancenorm_gpu_dispatch()
     if (ncnn::get_gpu_count() == 0)
         return 0;
 
+    if (test_instancenorm_gpu_reference(RandomMat(1, 1, 256)) != 0
+        || test_instancenorm_gpu_reference(RandomMat(32769, 1, 4)) != 0)
+        return -1;
+
     ncnn::Mat a(2, 1, 65537);
     for (int q = 0; q < a.c; q++)
     {

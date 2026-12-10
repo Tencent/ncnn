@@ -54,6 +54,9 @@ vec4 workgroup_sum(vec4 v, int tid, int pass)
 
     return v;
 #else
+    if (local_size_x == 1)
+        return v;
+
     sums[tid] = v;
     barrier();
 
@@ -131,6 +134,7 @@ void normalize_channel(int channel_pack, int tid, int step)
     }
     else
 #endif
+    if (local_size_x != 1)
     {
         memoryBarrierBuffer();
         barrier();
@@ -164,7 +168,7 @@ void main()
     }
 #endif
 
-    const int channel_pack = int(gl_WorkGroupID.y);
+    const int channel_pack = local_size_x == 1 ? int(gl_GlobalInvocationID.y) : int(gl_WorkGroupID.y);
     if (channel_pack < p.channels)
         normalize_channel(channel_pack, int(gl_LocalInvocationID.x), local_size_x);
 }

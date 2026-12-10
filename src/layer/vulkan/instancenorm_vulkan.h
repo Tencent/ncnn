@@ -26,8 +26,11 @@ public:
     VkMat beta_data_gpu;
 
     Pipeline* pipeline_instancenorm;
-    Pipeline* pipeline_normalization_tiled;
+    Pipeline* pipeline_instancenorm_reduce;
+    Pipeline* pipeline_instancenorm_reduce_pack4;
     Pipeline* pipeline_instancenorm_pack4;
+    Pipeline* pipeline_instancenorm_short_pack4;
+    Pipeline* pipeline_instancenorm_short_pack1;
     Pipeline* pipeline_instancenorm_per_subgroup;
     Pipeline* pipeline_instancenorm_per_subgroup_pack4;
     Pipeline* pipeline_instancenorm_apply_stats;
