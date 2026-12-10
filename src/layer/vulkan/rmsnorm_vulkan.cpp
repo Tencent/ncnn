@@ -220,24 +220,23 @@ int RMSNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
     const int tile_size = pipeline_reduce->local_size_x() * 8;
     const int wave = std::max(2u, vkdev->info.min_subgroup_size());
     const size_t groups = (size_t)num_groups_per_channel * channels;
-    // aligned scalar rows can load and store four neighboring values together
-    const int vec4_tiles = (group_size / 4 - 1) / tile_size + 1;
-    const bool vec4_rows = elempack == 1 && group_size % 4 == 0 && cstep % 4 == 0
+    // scalar rows may start inside a vector, so budget for the largest covered span
+    const int vec4_width = group_size / 4 + (group_size % 4 == 0 ? 0 : (group_size % 4 + 6) / 4);
+    const int vec4_tiles = (vec4_width - 1) / tile_size + 1;
+    const bool vec4_rows = elempack == 1 && cstep % 4 == 0
                            && vec4_tiles > 1 && groups * vec4_tiles >= (size_t)wave;
     if (vec4_rows)
         pipeline_reduce = pipeline_rmsnorm_reduce_vec4;
-    const int width = vec4_rows ? group_size / 4 : group_size;
-    const int channel_stride = vec4_rows ? (int)(cstep / 4) : (int)cstep;
-    const int tiles = (width - 1) / tile_size + 1;
+    const int tiles = vec4_rows ? vec4_tiles : (group_size - 1) / tile_size + 1;
     const int stats_pack = vec4_rows ? 4 : elempack;
     if ((vec4_rows || tiles >= wave) && groups < (size_t)wave && tiles <= INT_MAX / (int)pipeline_reduce->local_size_x()
             && bottom_top_blob.total() <= (size_t)INT_MAX / bottom_top_blob.elempack)
     {
-        const bool packed_words = stats_pack == 1 && !opt.use_bf16_storage
+        const bool packed_words = !vec4_rows && elempack == 1 && !opt.use_bf16_storage
                                   && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
-                                      : opt.use_fp16_packed && !opt.use_fp16_storage);
+                                                          : opt.use_fp16_packed && !opt.use_fp16_storage);
         const int rows = (int)groups;
-        const int total = (channels - 1) * channel_stride + num_groups_per_channel * width;
+        const int total = (channels - 1) * (int)cstep + num_groups_per_channel * group_size;
         std::vector<VkMat> bindings(4);
         bindings[0] = bottom_top_blob;
         bindings[2].create(rows * tiles, 4u * stats_pack, stats_pack, opt.workspace_vkallocator);
@@ -245,8 +244,8 @@ int RMSNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
         if (!bindings[2].empty() && !bindings[3].empty())
         {
             std::vector<vk_constant_type> constants(6);
-            constants[0].i = width;
-            constants[1].i = channel_stride;
+            constants[0].i = group_size;
+            constants[1].i = (int)cstep;
             constants[2].i = num_groups_per_channel;
             constants[3].i = tiles;
             constants[4].i = total;
@@ -281,23 +280,29 @@ int RMSNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
     if (group_size <= (int)pipeline->local_size_x() * values_per_lane && group_size >= values_per_word)
         pipeline = elempack == 4 ? pipeline_rmsnorm_cached_pack4 : pipeline_rmsnorm_cached;
 
-    // batch independent rows when most of the reduction lanes would be idle
-    if (elempack == 4 && pipeline_rmsnorm_short_pack4 && group_size <= (int)pipeline_rmsnorm_pack4->local_size_x() / 4)
+    // batch independent rows across channels when most reduction lanes would be idle
+    const bool short_rows = elempack == 4 && pipeline_rmsnorm_short_pack4
+                            && group_size <= (int)pipeline_rmsnorm_pack4->local_size_x() / 4 && groups <= INT_MAX;
+    if (short_rows)
         pipeline = pipeline_rmsnorm_short_pack4;
 
     std::vector<VkMat> bindings(2);
     bindings[0] = bottom_top_blob;
     bindings[1] = gamma_data_gpu;
 
-    std::vector<vk_constant_type> constants(3);
+    // keep at least a channel of rows per batch when it fits
+    const int batch = short_rows ? std::min((int)pipeline->local_size_y(), std::max(num_groups_per_channel, ((int)groups - 1) / 4 + 1)) : 1;
+    std::vector<vk_constant_type> constants(5);
     constants[0].i = group_size;
     constants[1].i = (int)cstep;
     constants[2].i = num_groups_per_channel;
+    constants[3].i = channels;
+    constants[4].i = batch;
 
     VkMat dispatcher;
     dispatcher.w = pipeline->local_size_x();
-    dispatcher.h = num_groups_per_channel;
-    dispatcher.c = channels;
+    dispatcher.h = short_rows ? (((int)groups - 1) / batch) * pipeline->local_size_y() + 1 : num_groups_per_channel;
+    dispatcher.c = short_rows ? 1 : channels;
 
     cmd.record_pipeline(pipeline, bindings, constants, dispatcher);
     return 0;

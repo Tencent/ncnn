@@ -39,11 +39,108 @@ vec4 workgroup_sum(vec4 v, int tid)
     return sums[0];
 }
 
+vec4 mask_row(vec4 v, int t, int first, int last)
+{
+    if (t >= first && t + 4 <= last)
+        return v;
+
+    const ivec4 positions = ivec4(t) + ivec4(0, 1, 2, 3);
+    v = mix(v, vec4(0.f), lessThan(positions, ivec4(first)));
+    return mix(v, vec4(0.f), greaterThanEqual(positions, ivec4(last)));
+}
+
+vec4 apply_row(vec4 v, float scale, int t)
+{
+    v *= scale;
+    if (affine != 0)
+        v *= vec4(buffer_ld1(gamma_data, t), buffer_ld1(gamma_data, t + 1), buffer_ld1(gamma_data, t + 2), buffer_ld1(gamma_data, t + 3));
+    return v;
+}
+
+float apply_row_tail(float v, float scale, int t)
+{
+    v *= scale;
+    if (affine != 0)
+        v *= float(buffer_ld1(gamma_data, t));
+    return v;
+}
+
+void reduce_scalar_row(int group, int tile, int tid)
+{
+    const int row = group % p.rows;
+    const int offset = group / p.rows * p.cstep + row * p.size;
+    const int base = (offset / 4 + tile * tile_size) * 4;
+    const int first = offset - base;
+    const int last = min(offset + p.size - base, tile_size * 4);
+
+    if (p.stage == 0)
+    {
+        vec4 sum = vec4(0.f);
+        for (int j = 0; j < 8; j++)
+        {
+            const int i = tid + j * local_size_x;
+            if (i * 4 < last)
+            {
+                const vec4 v = mask_row(vec4(buffer_ld4(bottom_top_blob_data, base / 4 + i)), i * 4, first, last);
+                sum += v * v;
+            }
+        }
+        const float square_sum = dot(workgroup_sum(sum, tid), vec4(1.f));
+        if (tid == 0)
+            partial_data[group * p.tiles + tile].x = square_sum;
+        return;
+    }
+
+    if (p.stage == 1)
+    {
+        float sum = 0.f;
+        for (int i = tid; i < p.tiles; i += local_size_x)
+            sum += partial_data[group * p.tiles + i].x;
+        sum = workgroup_sum(vec4(sum, 0.f, 0.f, 0.f), tid).x;
+        if (tid == 0)
+            stats_data[group].x = inversesqrt(sum / float(p.size) + eps);
+        return;
+    }
+
+    const float stats = stats_data[group].x;
+    for (int i = tid * 4; i < last; i += local_size_x * 4)
+    {
+        // the row containing the first element owns the entire storage vector
+        if (i < first)
+            continue;
+
+        const int index = (base + i) / 4;
+        const int t = i - first;
+        vec4 v = vec4(buffer_ld4(bottom_top_blob_data, index));
+        if (t + 4 <= p.size)
+        {
+            v = apply_row(v, stats, t);
+        }
+        else
+        {
+            for (int j = 0; j < 4; j++)
+            {
+                if (t + j < p.size)
+                    v[j] = apply_row_tail(v[j], stats, t + j);
+                else if (row + 1 < p.rows)
+                    v[j] = apply_row_tail(v[j], stats_data[group + 1].x, t + j - p.size);
+            }
+        }
+        buffer_st4(bottom_top_blob_data, index, afpvec4(v));
+    }
+}
+
 void main()
 {
     const int tid = int(gl_LocalInvocationID.x);
     const int group = int(gl_WorkGroupID.y);
     const int tile = int(gl_WorkGroupID.x);
+    if (vec4_rows != 0)
+    {
+        reduce_scalar_row(group, tile, tid);
+        return;
+    }
+
     const int begin = tile * tile_size;
 
     const int offset = group / p.rows * p.cstep + group % p.rows * p.size;
@@ -70,8 +167,6 @@ void main()
         for (int i = tid; i < p.tiles; i += local_size_x)
             sum += partial_data[group * p.tiles + i];
         sum = workgroup_sum(sum, tid);
-        if (vec4_rows != 0)
-            sum = vec4(dot(sum, vec4(0.25f)));
         if (tid == 0)
             stats_data[group] = inversesqrt(sum / float(p.size) + vec4(eps));
         return;
@@ -84,17 +179,7 @@ void main()
         vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + t));
         v *= scale;
         if (affine != 0)
-        {
-            if (vec4_rows != 0)
-            {
-                const int i = t * 4;
-                v *= vec4(buffer_ld1(gamma_data, i), buffer_ld1(gamma_data, i + 1), buffer_ld1(gamma_data, i + 2), buffer_ld1(gamma_data, i + 3));
-            }
-            else
-            {
-                v *= float(buffer_ld1(gamma_data, t));
-            }
-        }
+            v *= float(buffer_ld1(gamma_data, t));
         buffer_st4(bottom_top_blob_data, offset + t, afpvec4(v));
     }
 }

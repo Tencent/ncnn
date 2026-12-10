@@ -3,6 +3,11 @@
 
 #include "testutil.h"
 
+#if NCNN_VULKAN
+#include "command.h"
+#include "gpu.h"
+#endif
+
 static int test_rmsnorm(const ncnn::Mat& a, int affine_size, float eps, int affine, int flag = 0)
 {
     ncnn::ParamDict pd;
@@ -317,6 +322,131 @@ static int test_rmsnorm_gpu_fp16a()
            || test_rmsnorm_gpu_fp16a(b, false)
            || test_rmsnorm_gpu_fp16a(b, true);
 }
+static int test_rmsnorm_gpu_scalar_tiles(bool packed)
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    const ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
+    const int wave = (int)vkdev->info.min_subgroup_size();
+    if (wave < 4 || (packed && !vkdev->info.support_fp16_packed()))
+        return 0;
+
+    const int threads = vkdev->info.prefer_shader_local_memory() ? 128 : std::max(64, std::min(128, (int)vkdev->info.subgroup_size()));
+    const int tile_size = threads * 8;
+    const int rows = 3;
+    // three odd rows share storage words and have too few vector tiles for the vector dispatch
+    const int packed_width = (wave - 1) * tile_size + 1;
+    const int vector_tiles = std::max(2, (wave + rows - 1) / rows);
+    const int aligned_width = vector_tiles * tile_size * 4;
+    const int short_width = std::max(1, std::min(7, (int)vkdev->info.subgroup_size() / 4));
+    const int widths[] = {short_width, aligned_width, aligned_width + 1};
+
+    ncnn::ParamDict pd;
+    pd.set(0, packed ? packed_width : widths[0]);
+    pd.set(1, 0.001f);
+    pd.set(2, packed ? 1 : 0);
+
+    std::vector<ncnn::Mat> weights;
+    if (packed)
+    {
+        weights.resize(1);
+        weights[0].create(packed_width);
+        for (int i = 0; i < packed_width; i++)
+            weights[0][i] = 0.75f + (i % 11) * 0.03125f;
+    }
+
+    ncnn::Option opt;
+    opt.use_vulkan_compute = true;
+    opt.use_subgroup_ops = false;
+    opt.use_fp16_packed = packed;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+    opt.num_threads = 1;
+    opt.blob_vkallocator = vkdev->acquire_blob_allocator();
+    opt.workspace_vkallocator = opt.blob_vkallocator;
+    opt.staging_vkallocator = vkdev->acquire_staging_allocator();
+
+    const int type = ncnn::layer_to_index("RMSNorm");
+    ncnn::Layer* op = ncnn::create_layer_vulkan(type);
+    op->vkdev = vkdev;
+    ncnn::ModelBinFromMatArray mb(weights.data());
+    int ret = op->load_param(pd) || op->load_model(mb) || op->create_pipeline(opt);
+    if (ret == 0 && packed)
+    {
+        ncnn::VkTransfer cmd(vkdev);
+        ret = op->upload_model(cmd, opt) || cmd.submit_and_wait();
+    }
+
+    // process a short packed input, an aligned scalar input and an odd scalar input on one pipeline
+    for (int i = 0; ret == 0 && i < (packed ? 1 : 3); i++)
+    {
+        const int width = packed ? packed_width : widths[i];
+        const bool short_pack4 = !packed && i == 0;
+        ncnn::Mat input = short_pack4 ? RandomMat(width, rows, 36) : RandomMat(width, rows);
+        ncnn::Mat storage = input;
+        if (packed)
+        {
+            ncnn::cast_float32_to_float16(input, storage, opt);
+            ncnn::cast_float16_to_float32(storage, input, opt);
+        }
+        if (short_pack4)
+            ncnn::convert_packing(input, storage, 4, opt);
+
+        ncnn::Mat expected;
+        ret = test_layer_naive(type, pd, weights, input, expected, 0);
+        if (ret != 0)
+            break;
+
+        ncnn::VkCompute cmd(vkdev);
+        ncnn::VkMat blob;
+        cmd.record_clone(storage, blob, opt);
+        ret = blob.empty() || blob.elempack != (short_pack4 ? 4 : 1)
+              || cmd.submit_and_wait() || cmd.reset() || op->forward_inplace(blob, cmd, opt);
+        if (ret != 0)
+            break;
+
+        const int words = (packed_width * rows + 1) / 2;
+        int expected_workgroups = packed ? rows * (wave + 1) + (words + threads - 1) / threads
+                                         : rows * (2 * (vector_tiles + i - 1) + 1);
+        if (short_pack4)
+        {
+            const int groups = rows * 9;
+            const int batch = std::min((int)vkdev->info.subgroup_size(), (groups + 3) / 4);
+            expected_workgroups = (groups + batch - 1) / batch;
+        }
+        if (cmd.pending_dispatch_total() != (uint64_t)expected_workgroups)
+        {
+            fprintf(stderr, "test_rmsnorm_gpu_scalar_tiles dispatch mismatch width=%d packed=%d got=%llu expected=%d\n",
+                    width, packed, (unsigned long long)cmd.pending_dispatch_total(), expected_workgroups);
+            ret = -1;
+            break;
+        }
+
+        ncnn::Mat output;
+        cmd.record_clone(blob, output, opt);
+        ret = cmd.submit_and_wait();
+        if (ret != 0)
+            break;
+        ncnn::Mat actual = output;
+        if (packed)
+            ncnn::cast_float16_to_float32(output, actual, opt);
+        if (short_pack4)
+            ncnn::convert_packing(output, actual, 1, opt);
+        ret = CompareMat(expected, actual, packed ? 0.003f : 0.0001f);
+        if (ret != 0)
+            fprintf(stderr, "test_rmsnorm_gpu_scalar_tiles failed width=%d packed=%d\n", width, packed);
+    }
+
+    op->destroy_pipeline(opt);
+    delete op;
+    vkdev->reclaim_blob_allocator(opt.blob_vkallocator);
+    vkdev->reclaim_staging_allocator(opt.staging_vkallocator);
+    return ret;
+}
+
 #endif // NCNN_VULKAN
 
 int main()
@@ -334,6 +464,8 @@ int main()
            || test_rmsnorm_gpu_cached_rows()
            || test_rmsnorm_gpu_dynamic_rows()
            || test_rmsnorm_gpu_fp16a()
+           || test_rmsnorm_gpu_scalar_tiles(false)
+           || test_rmsnorm_gpu_scalar_tiles(true)
 #endif // NCNN_VULKAN
            ;
 }
