@@ -8,7 +8,7 @@
 #if NCNN_VULKAN
 #include "command.h"
 #include "gpu.h"
-#endif
+#endif // NCNN_VULKAN
 
 static int test_softmax(const ncnn::Mat& a, int axis)
 {
@@ -181,31 +181,30 @@ static int test_softmax_large()
 }
 
 #if NCNN_VULKAN
+static int test_softmax_gpu_opt(const ncnn::Mat& a, int axis, const ncnn::Option& opt)
+{
+    ncnn::ParamDict pd;
+    pd.set(0, axis); // axis
+    pd.set(1, 1);    // fixbug0
+
+    const std::vector<ncnn::Mat> weights;
+    int ret = test_layer_opt("Softmax", pd, weights, opt, a, 0.001f, TEST_LAYER_DISABLE_CPU_TESTING);
+    if (ret != 0)
+        fprintf(stderr, "test_softmax_gpu_opt failed a=(%d %d %d %d) axis=%d\n", a.w, a.h, a.d, a.c, axis);
+    return ret;
+}
+
 static int test_softmax_gpu_packed_rows()
 {
     if (ncnn::get_gpu_count() == 0 || !ncnn::get_gpu_info().support_fp16_packed())
         return 0;
 
     // adjacent odd-width rows share a packed word even though different workgroups own them
-    ncnn::Mat a(257, 3, 3);
-    for (int q = 0; q < a.c; q++)
-    {
-        float* ptr = a.channel(q);
-        for (int i = 0; i < a.w * a.h; i++)
-            ptr[i] = ((i * 13 + q * 19) % 47 - 23) * 0.125f;
-    }
-
-    ncnn::ParamDict pd;
-    pd.set(0, -1);
-    pd.set(1, 1); // fixbug0
-    const std::vector<ncnn::Mat> weights;
-
-    ncnn::Mat expected;
-    const int reference_ret = test_layer_naive(ncnn::LayerType::Softmax, pd, weights, a, expected, 0);
-    if (reference_ret != 0)
-        return reference_ret;
+    const ncnn::Mat a = RandomMat(257, 3, 3);
 
     ncnn::Option opt;
+    opt.num_threads = 1;
+    opt.use_packing_layout = true;
     opt.use_fp16_packed = true;
     opt.use_fp16_storage = false;
     opt.use_fp16_arithmetic = false;
@@ -215,14 +214,8 @@ static int test_softmax_gpu_packed_rows()
     for (int subgroup = 0; subgroup < 2; subgroup++)
     {
         opt.use_subgroup_ops = subgroup != 0;
-
-        ncnn::Mat actual;
-        const int ret = test_layer_gpu(ncnn::LayerType::Softmax, pd, weights, opt, a, actual, a.shape(), 0);
-        if (ret != 0 || CompareMat(expected, actual, 0.001f) != 0)
-        {
-            fprintf(stderr, "test_softmax_gpu_packed_rows failed subgroup=%d ret=%d\n", subgroup, ret);
+        if (test_softmax_gpu_opt(a, -1, opt) != 0)
             return -1;
-        }
     }
 
     return 0;
@@ -273,32 +266,21 @@ static int test_softmax_gpu_short_slices()
                                 RandomMat(3, 5, 125), RandomMat(1, 2, 4096), RandomMat(1023, 513)
                                };
     const int axes[] = {-1, -1, 2, -1, 1, 0};
-    const std::vector<ncnn::Mat> weights;
     for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++)
     {
-        ncnn::ParamDict pd;
-        pd.set(0, axes[i]);
-        pd.set(1, 1);
-        ncnn::Mat expected;
-        if (test_layer_naive(ncnn::LayerType::Softmax, pd, weights, inputs[i], expected, 0) != 0)
-            return -1;
-
         for (int subgroup = 0; subgroup < 2; subgroup++)
         {
             ncnn::Option opt;
+            opt.num_threads = 1;
+            opt.use_packing_layout = true;
             opt.use_subgroup_ops = subgroup != 0;
             opt.use_fp16_packed = i == 3 || i == 5;
             opt.use_fp16_storage = false;
             opt.use_fp16_arithmetic = false;
             opt.use_bf16_packed = false;
             opt.use_bf16_storage = false;
-            ncnn::Mat actual;
-            const int ret = test_layer_gpu(ncnn::LayerType::Softmax, pd, weights, opt, inputs[i], actual, inputs[i].shape(), 0);
-            if (ret != 233 && (ret != 0 || CompareMat(expected, actual, 0.001f) != 0))
-            {
-                fprintf(stderr, "test_softmax_gpu_short_slices failed case=%d subgroup=%d ret=%d\n", (int)i, subgroup, ret);
+            if (test_softmax_gpu_opt(inputs[i], axes[i], opt) != 0)
                 return -1;
-            }
         }
     }
     return 0;
@@ -310,6 +292,9 @@ static int test_softmax_gpu_strided_tiles()
         return 0;
 
     ncnn::Option opt;
+    opt.num_threads = 1;
+    opt.use_packing_layout = true;
+    opt.use_subgroup_ops = true;
     opt.use_fp16_packed = true;
     opt.use_fp16_storage = false;
     opt.use_fp16_arithmetic = false;
@@ -317,36 +302,15 @@ static int test_softmax_gpu_strided_tiles()
     opt.use_bf16_storage = false;
 
     // cover a padded C tail and strided H/D axes in both pack1 and pack4
-    const ncnn::Mat inputs[] = {ncnn::Mat(7, 3, 4097), ncnn::Mat(16, 2, 257, 12),
-                                ncnn::Mat(18, 97, 3, 8), ncnn::Mat(33, 516),
-                                ncnn::Mat(32, 41, 3), ncnn::Mat(16, 3, 43, 3)
+    const ncnn::Mat inputs[] = {RandomMat(7, 3, 4097), RandomMat(16, 2, 257, 12),
+                                RandomMat(18, 97, 3, 8), RandomMat(33, 516),
+                                RandomMat(32, 41, 3), RandomMat(16, 3, 43, 3)
                                };
     const int axes[] = {0, -3, 2, -2, 1, 1};
-    const std::vector<ncnn::Mat> weights;
     for (size_t n = 0; n < sizeof(inputs) / sizeof(inputs[0]); n++)
     {
-        ncnn::Mat a = inputs[n];
-        for (int q = 0; q < a.c; q++)
-        {
-            float* ptr = a.channel(q);
-            for (int i = 0; i < a.w * a.h * a.d; i++)
-                ptr[i] = ((i * 13 + q * 19) % 79 - 39) * 0.125f;
-        }
-
-        ncnn::ParamDict pd;
-        pd.set(0, axes[n]);
-        pd.set(1, 1);
-        ncnn::Mat expected;
-        if (test_layer_naive(ncnn::LayerType::Softmax, pd, weights, a, expected, 0) != 0)
+        if (test_softmax_gpu_opt(inputs[n], axes[n], opt) != 0)
             return -1;
-
-        ncnn::Mat actual;
-        const int ret = test_layer_gpu(ncnn::LayerType::Softmax, pd, weights, opt, a, actual, a.shape(), 0);
-        if (ret != 0 || CompareMat(expected, actual, 0.001f) != 0)
-        {
-            fprintf(stderr, "test_softmax_gpu_strided_tiles failed case=%d axis=%d ret=%d\n", (int)n, axes[n], ret);
-            return -1;
-        }
     }
 
     return 0;
@@ -508,7 +472,7 @@ int main()
            || test_softmax_gpu_short_slices()
            || test_softmax_gpu_strided_tiles()
            || test_softmax_gpu_fp16a()
-#endif
+#endif // NCNN_VULKAN
            // pack8 rows include a full avx512 block, an eight-element tail and a scalar tail
            || test_softmax(RandomMat(25, 24), 0);
 }

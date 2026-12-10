@@ -318,11 +318,11 @@ bool Softmax_vulkan::forward_inplace_strided(VkMat& bottom_top_blob, int positiv
     const bool vec4_columns = !pack4 && (strides & 3) == 0 && ((inner & 3) == 0 || channel_padding);
     const bool vector_storage = pack4 || vec4_columns;
     const bool padded_vector = vec4_columns && (inner & 3) != 0;
-    const int vector_layout = padded_vector ? 2 : (int)(pack4 && reduce_pack);
+    const int vector_layout = padded_vector ? 2 : ((pack4 && reduce_pack) ? 1 : 0);
     const bool packed_words = !vector_storage && !opt.use_bf16_storage
                               && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
                                   : opt.use_fp16_packed && !opt.use_fp16_storage);
-    const int positions_per_lane = vec4_columns ? 4 : 1 + (int)packed_words;
+    const int positions_per_lane = vec4_columns ? 4 : (packed_words ? 2 : 1);
     const bool padded_pair = packed_words && channel_padding && (inner & 1) != 0;
     if (packed_words && ((strides & 1) != 0 || ((inner & 1) != 0 && !padded_pair)))
         return false;
@@ -425,7 +425,7 @@ bool Softmax_vulkan::forward_inplace_strided(VkMat& bottom_top_blob, int positiv
     constants[7].i = channels;
     constants[8].i = axis_tile;
     constants[9].i = axis_tiles;
-    constants[10].i = padded_vector ? (int)(inner & 3) : (int)padded_pair;
+    constants[10].i = padded_vector ? (int)(inner & 3) : (padded_pair ? 1 : 0);
     constants[11].i = linear_stats ? 1 : 0;
     constants[12].i = linear_apply ? 1 : 0;
 
@@ -471,7 +471,7 @@ int Softmax_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
 
         const size_t rows = (size_t)h * d * channels;
         VkMat dispatcher;
-        if (row_lanes == threads || rows > INT_MAX
+        if (row_lanes == threads || rows > (size_t)INT_MAX
                 || !set_linear_dispatch(dispatcher, (rows - 1) / (threads / row_lanes) + 1, threads, vkdev->info))
         {
             row_lanes = threads;
