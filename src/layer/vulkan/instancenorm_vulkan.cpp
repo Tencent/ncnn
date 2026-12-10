@@ -185,7 +185,7 @@ int InstanceNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd,
         const int words = packed_words ? (size + 1) / 2 : size;
         const int tiles = (words - 1) / lanes + 1;
         // distribute independent channels when fewer subgroups are needed
-        // per channel. For software-packed words, keep enough workgroups
+        // per channel; for software-packed words, keep enough workgroups
         // to cover each iteration of the unpacking loop
         const int waves = packed_words ? tiles : 1;
         if (tiles < subgroups && c / subgroups / lanes >= waves)

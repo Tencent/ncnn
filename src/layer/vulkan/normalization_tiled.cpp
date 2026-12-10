@@ -3,10 +3,10 @@
 
 #include "normalization_tiled.h"
 
-#include <limits.h>
-
 #include "gpu.h"
 #include "layer_shader_type.h"
+
+#include <limits.h>
 
 namespace ncnn {
 
@@ -23,12 +23,12 @@ int create_normalization_tiled(Pipeline*& pipeline, const VulkanDevice* vkdev, c
     pipeline = new Pipeline(vkdev);
     pipeline->set_local_size_xyz(128, 1, 1);
 
-    std::vector<vk_specialization_type> specs(4);
-    specs[0].i = type;
-    specs[1].i = affine;
-    specs[2].f = eps;
-    specs[3].i = pipeline->local_size_x();
-    return pipeline->create(LayerShaderType::normalization_tiled, opt, specs);
+    std::vector<vk_specialization_type> specializations(4);
+    specializations[0].i = type;
+    specializations[1].i = affine;
+    specializations[2].f = eps;
+    specializations[3].i = pipeline->local_size_x();
+    return pipeline->create(LayerShaderType::normalization_tiled, opt, specializations);
 }
 
 bool record_normalization_tiled(const Pipeline* pipeline, const VulkanDevice* vkdev, VkMat& blob, const VkMat& gamma, const VkMat& beta, int width, int channel_stride, int groups, int rows_per_channel, int channels_per_group, VkCompute& cmd, const Option& opt)
