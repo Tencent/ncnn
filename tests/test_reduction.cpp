@@ -419,6 +419,22 @@ static int test_reduction_gpu_dispatch()
         }
     }
 
+    // cover complete packed vector tiles and a scalar tail along W
+    for (int i = 0; i < 2; i++)
+    {
+        ncnn::Mat a(4096 + i, 1, 3);
+        for (int q = 0; q < a.c; q++)
+        {
+            float* ptr = a.channel(q);
+            for (int j = 0; j < a.w; j++)
+                ptr[j] = 0.25f + ((j + q) % 13) * 0.03125f;
+        }
+
+        op_type = i == 0 ? 0 : 10;
+        if (test_reduction_gpu_dispatch(a, 1, 2, true))
+            return -1;
+    }
+
     return 0;
 }
 

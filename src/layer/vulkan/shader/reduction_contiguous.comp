@@ -24,6 +24,12 @@ const int TILE_SIZE = 4096;
 
 layout(binding = 0) writeonly buffer top_blob { sfp top_blob_data[]; };
 layout(binding = 1) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+#define REDUCTION_PACKED_STORAGE 1
+layout(binding = 1) readonly buffer bottom_blob_vec4 { sfpvec4 bottom_blob_vec4_data[]; };
+#else
+#define REDUCTION_PACKED_STORAGE 0
+#endif
 layout(binding = 2) buffer partials_blob { float partials_data[]; };
 
 layout(push_constant) uniform parameter
@@ -393,12 +399,34 @@ void main()
                     : stage == STAGE_FINAL ? p.tiles
                                            : p.reduce_size;
 
+    int scalar_start = start;
+#if REDUCTION_PACKED_STORAGE
+    int vectors = 0;
+    int vector_base = 0;
+    const bool contiguous_input = p.input_plane == 0 || p.reduce_size <= p.input_plane || p.input_cstep == p.input_plane;
+    if (stage != STAGE_FINAL && op != 6 && contiguous_input && (base & 3) == 0)
+    {
+        // process complete workgroup tiles with vector loads
+        vectors = (end - start) / (local_size_x * 4) * local_size_x;
+        vector_base = (base + start) / 4;
+        scalar_start += vectors * 4;
+    }
+#endif
+
     float outv;
     bool writer;
     if (op == 10)
     {
         float vmax = NEG_INF;
-        for (int t = start + tid; t < end; t += local_size_x)
+#if REDUCTION_PACKED_STORAGE
+        for (int i = tid; i < vectors; i += local_size_x)
+        {
+            const vec4 v = vec4(buffer_ld4(bottom_blob_vec4_data, vector_base + i));
+            const vec2 m = max(v.rg, v.ba);
+            vmax = max(vmax, max(m.r, m.g));
+        }
+#endif
+        for (int t = scalar_start + tid; t < end; t += local_size_x)
             vmax = max(vmax, load_value(t, base, partial_base));
 
         const float shift = workgroup_reduce(vmax, tid, 0, true, true, writer);
@@ -409,7 +437,14 @@ void main()
         else
         {
             float sum = 0.f;
-            for (int t = start + tid; t < end; t += local_size_x)
+#if REDUCTION_PACKED_STORAGE
+            for (int i = tid; i < vectors; i += local_size_x)
+            {
+                const vec4 v = exp(vec4(buffer_ld4(bottom_blob_vec4_data, vector_base + i)) - shift);
+                sum += (v.r + v.g) + (v.b + v.a);
+            }
+#endif
+            for (int t = scalar_start + tid; t < end; t += local_size_x)
                 sum += exp(load_value(t, base, partial_base) - shift);
 
             outv = shift + log(workgroup_reduce(sum, tid, 1, false, false, writer));
@@ -418,7 +453,17 @@ void main()
     else
     {
         float acc = init_acc();
-        for (int t = start + tid; t < end; t += local_size_x)
+#if REDUCTION_PACKED_STORAGE
+        for (int i = tid; i < vectors; i += local_size_x)
+        {
+            const vec4 v = vec4(buffer_ld4(bottom_blob_vec4_data, vector_base + i));
+            acc = element_accum(acc, v.r);
+            acc = element_accum(acc, v.g);
+            acc = element_accum(acc, v.b);
+            acc = element_accum(acc, v.a);
+        }
+#endif
+        for (int t = scalar_start + tid; t < end; t += local_size_x)
         {
             const float v = load_value(t, base, partial_base);
             acc = stage == STAGE_FINAL ? combine_accum(acc, v) : element_accum(acc, v);
