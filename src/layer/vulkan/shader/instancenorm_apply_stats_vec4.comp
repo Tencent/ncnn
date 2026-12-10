@@ -4,7 +4,6 @@
 #version 450
 
 layout(constant_id = 0) const int affine = 0;
-layout(constant_id = 1) const int local_size_x = 64;
 
 layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
 layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
@@ -16,7 +15,6 @@ layout(push_constant) uniform parameter
     int size;
     int cstep;
     int channels;
-    int batch;
     int scalar_size;
 } p;
 

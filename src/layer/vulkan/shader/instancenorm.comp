@@ -179,13 +179,18 @@ void normalize_channel(int channel, int tid, int step)
         subgroupMemoryBarrierBuffer();
         subgroupBarrier();
     }
-    else
-#endif
-        if (local_size_x != 1)
+    else if (local_size_x != 1)
     {
         memoryBarrierBuffer();
         barrier();
     }
+#else
+    if (local_size_x != 1)
+    {
+        memoryBarrierBuffer();
+        barrier();
+    }
+#endif
 
     const float gamma = affine != 0 ? float(buffer_ld1(gamma_data, channel)) : 1.f;
     const float beta = affine != 0 ? float(buffer_ld1(beta_data, channel)) : 0.f;

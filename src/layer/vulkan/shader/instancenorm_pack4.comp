@@ -132,13 +132,18 @@ void normalize_channel(int channel_pack, int tid, int step)
         subgroupMemoryBarrierBuffer();
         subgroupBarrier();
     }
-    else
-#endif
-        if (local_size_x != 1)
+    else if (local_size_x != 1)
     {
         memoryBarrierBuffer();
         barrier();
     }
+#else
+    if (local_size_x != 1)
+    {
+        memoryBarrierBuffer();
+        barrier();
+    }
+#endif
 
     const vec4 gamma = affine != 0 ? vec4(buffer_ld4(gamma_data, channel_pack)) : vec4(1.f);
     const vec4 beta = affine != 0 ? vec4(buffer_ld4(beta_data, channel_pack)) : vec4(0.f);

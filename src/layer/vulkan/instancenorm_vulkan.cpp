@@ -18,8 +18,8 @@ InstanceNorm_vulkan::InstanceNorm_vulkan()
     pipeline_instancenorm_reduce = 0;
     pipeline_instancenorm_reduce_pack4 = 0;
     pipeline_instancenorm_pack4 = 0;
+    pipeline_instancenorm_short = 0;
     pipeline_instancenorm_short_pack4 = 0;
-    pipeline_instancenorm_short_pack1 = 0;
     pipeline_instancenorm_per_subgroup = 0;
     pipeline_instancenorm_per_subgroup_pack4 = 0;
     pipeline_instancenorm_apply_stats = 0;
@@ -128,11 +128,15 @@ int InstanceNorm_vulkan::create_pipeline(const Option& opt)
         ret = pipeline_instancenorm_apply_stats_pack4->create(LayerShaderType::instancenorm_apply_stats_pack4, opt, specializations);
         if (ret != 0)
             return ret;
+    }
+
+    {
+        std::vector<vk_specialization_type> specializations(1);
+        specializations[0].i = affine;
 
         pipeline_instancenorm_apply_stats_vec4 = new Pipeline(vkdev);
         pipeline_instancenorm_apply_stats_vec4->set_optimal_local_size_xyz(64, 1, 1);
-        specializations[1].i = pipeline_instancenorm_apply_stats_vec4->local_size_x();
-        ret = pipeline_instancenorm_apply_stats_vec4->create(LayerShaderType::instancenorm_apply_stats_vec4, opt, specializations);
+        int ret = pipeline_instancenorm_apply_stats_vec4->create(LayerShaderType::instancenorm_apply_stats_vec4, opt, specializations);
         if (ret != 0)
             return ret;
     }
@@ -144,9 +148,9 @@ int InstanceNorm_vulkan::create_pipeline(const Option& opt)
         specializations[1].i = affine;
         specializations[2].i = 1;
 
-        pipeline_instancenorm_short_pack1 = new Pipeline(vkdev);
-        pipeline_instancenorm_short_pack1->set_optimal_local_size_xyz(1, subgroup_size, 1);
-        int ret = pipeline_instancenorm_short_pack1->create(LayerShaderType::instancenorm, opt_pipeline, specializations);
+        pipeline_instancenorm_short = new Pipeline(vkdev);
+        pipeline_instancenorm_short->set_optimal_local_size_xyz(1, subgroup_size, 1);
+        int ret = pipeline_instancenorm_short->create(LayerShaderType::instancenorm, opt_pipeline, specializations);
         if (ret != 0)
             return ret;
 
@@ -190,8 +194,8 @@ int InstanceNorm_vulkan::destroy_pipeline(const Option& /*opt*/)
 
     delete pipeline_instancenorm;
     pipeline_instancenorm = 0;
-    delete pipeline_instancenorm_short_pack1;
-    pipeline_instancenorm_short_pack1 = 0;
+    delete pipeline_instancenorm_short;
+    pipeline_instancenorm_short = 0;
 
     delete pipeline_instancenorm_short_pack4;
     pipeline_instancenorm_short_pack4 = 0;
@@ -243,10 +247,9 @@ int InstanceNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd,
     const int spatial_tiles = (size - 1) / spatial_tile_size + 1;
     const int wave = std::max(2u, vkdev->info.min_subgroup_size());
     VkMat partials;
-    if (pipeline_reduce && c < wave && spatial_tiles > 1
-            && spatial_tiles >= wave
+    if (pipeline_reduce && c < wave && spatial_tiles >= wave
             && spatial_tiles <= INT_MAX / (int)pipeline_reduce->local_size_x()
-            && (size_t)c * spatial_tiles <= INT_MAX
+            && (size_t)c * spatial_tiles <= (size_t)INT_MAX
             && bottom_top_blob.total() <= (size_t)INT_MAX / elempack)
         partials.create(spatial_tiles * c, 16u * (elempack == 4 ? 3 : 1), 4, opt.workspace_vkallocator);
     const bool split = !partials.empty();
@@ -273,7 +276,7 @@ int InstanceNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd,
         }
     }
 
-    const Pipeline* pipeline_short = elempack == 4 ? pipeline_instancenorm_short_pack4 : pipeline_instancenorm_short_pack1;
+    const Pipeline* pipeline_short = elempack == 4 ? pipeline_instancenorm_short_pack4 : pipeline_instancenorm_short;
     if (fused && pipeline_short && size <= (int)pipeline->local_size_x() / 4)
     {
         pipeline = pipeline_short;
@@ -338,15 +341,12 @@ int InstanceNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd,
         const Pipeline* pipeline_apply = vec4_spatial ? pipeline_instancenorm_apply_stats_vec4
                                          : elempack == 4 ? pipeline_instancenorm_apply_stats_pack4
                                          : pipeline_instancenorm_apply_stats;
-        std::vector<vk_constant_type> apply_constants(vec4_spatial ? 5 : 4);
-        if (vec4_spatial)
-            apply_constants[4].i = size;
+        const int batch = !vec4_spatial && !packed_words && split ? 8 : 1;
+        std::vector<vk_constant_type> apply_constants(4);
         apply_constants[0].i = vec4_spatial ? (size - 1) / 4 + 1 : size;
         apply_constants[1].i = vec4_spatial ? (int)bottom_top_blob.cstep / 4 : (int)bottom_top_blob.cstep;
         apply_constants[2].i = c;
-
-        const int batch = !vec4_spatial && !packed_words && split ? 8 : 1;
-        apply_constants[3].i = batch;
+        apply_constants[3].i = vec4_spatial ? size : batch;
 
         dispatcher.w = (apply_constants[0].i - 1) / batch + 1;
         dispatcher.h = 1;
