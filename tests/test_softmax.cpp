@@ -316,11 +316,12 @@ static int test_softmax_gpu_strided_tiles()
     opt.use_bf16_packed = false;
     opt.use_bf16_storage = false;
 
-    // cover the padded C tail, separable H/D strides and a packed matrix H axis
+    // cover a padded C tail and strided H/D axes in both pack1 and pack4
     const ncnn::Mat inputs[] = {ncnn::Mat(7, 3, 4097), ncnn::Mat(16, 2, 257, 12),
-                                ncnn::Mat(18, 97, 3, 8), ncnn::Mat(33, 516)
+                                ncnn::Mat(18, 97, 3, 8), ncnn::Mat(33, 516),
+                                ncnn::Mat(32, 41, 3), ncnn::Mat(16, 3, 43, 3)
                                };
-    const int axes[] = {0, -3, 2, -2};
+    const int axes[] = {0, -3, 2, -2, 1, 1};
     const std::vector<ncnn::Mat> weights;
     for (size_t n = 0; n < sizeof(inputs) / sizeof(inputs[0]); n++)
     {

@@ -3,7 +3,7 @@
 
 #version 450
 
-layout(constant_id = 0) const int reduce_pack = 0;
+layout(constant_id = 0) const int vector_layout = 0;
 
 layout(constant_id = 1) const int local_size_x = 64;
 
@@ -35,10 +35,17 @@ layout(push_constant) uniform parameter
     int channels;
     int axis_tile;
     int axis_tiles;
-    int padded_tail; // unused in pack4; kept to match softmax_strided.comp push constant layout
+    int padded_tail; // valid positions in the last padded spatial vector
     int linear_stats;
     int linear_apply;
 } p;
+
+void store_slice(int index, int x, vec4 value, vec4 original)
+{
+    if (vector_layout == 2 && x == p.width - 1)
+        value = mix(value, original, greaterThanEqual(ivec4(0, 1, 2, 3), ivec4(p.padded_tail)));
+    SOFTMAX_ST(index, value);
+}
 
 shared SOFTMAX_VALUE_TYPE partials[2][local_size_x];
 
@@ -89,7 +96,8 @@ void apply()
     const int stats = (outer * p.width + x) * 2;
     const SOFTMAX_VALUE_TYPE maximum = coefficients_data[stats];
     const SOFTMAX_VALUE_TYPE inverse_sum = coefficients_data[stats + 1];
-    SOFTMAX_ST(index, exp(SOFTMAX_LD(index) - maximum) * inverse_sum);
+    const vec4 value = SOFTMAX_LD(index);
+    store_slice(index, x, exp(value - maximum) * inverse_sum, value);
 }
 
 void merge_tiles()
@@ -176,7 +184,7 @@ void main()
 
         maximum = reduce_lanes(local_max, tid, tile_width, 0, true);
 
-        if (reduce_pack != 0)
+        if (vector_layout == 1)
         {
             const vec2 packed_max = max(maximum.rg, maximum.ba);
             maximum = vec4(max(packed_max.r, packed_max.g));
@@ -194,7 +202,7 @@ void main()
         }
         maximum = reduce_lanes(maximum, tid, tile_width, 0, true);
 
-        if (reduce_pack != 0)
+        if (vector_layout == 1)
         {
             const vec2 packed_max = max(maximum.rg, maximum.ba);
             maximum = vec4(max(packed_max.r, packed_max.g));
@@ -210,7 +218,7 @@ void main()
         sum = reduce_lanes(sum, tid, tile_width, 1, false);
     }
 
-    if (reduce_pack != 0)
+    if (vector_layout == 1)
     {
         const vec2 packed_sum = sum.rg + sum.ba;
         sum = vec4(packed_sum.r + packed_sum.g);
@@ -220,13 +228,14 @@ void main()
     {
         const SOFTMAX_VALUE_TYPE inverse_sum = SOFTMAX_VALUE_TYPE(1.f) / sum;
         if (active_lane)
-            SOFTMAX_ST(first_index, exp(first - maximum) * inverse_sum);
+            store_slice(first_index, x, exp(first - maximum) * inverse_sum, first);
         if (!active_slice)
             return;
         for (int k = axis_lane + axis_step; k < end; k += axis_step)
         {
             const int index = base + k * p.reduction_stride;
-            SOFTMAX_ST(index, exp(SOFTMAX_LD(index) - maximum) * inverse_sum);
+            const vec4 value = SOFTMAX_LD(index);
+            store_slice(index, x, exp(value - maximum) * inverse_sum, value);
         }
         return;
     }

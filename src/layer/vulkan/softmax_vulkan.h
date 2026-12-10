@@ -28,7 +28,7 @@ public:
     Pipeline* pipeline_softmax_short;
     Pipeline* pipeline_softmax_short_pack4;
     Pipeline* pipeline_softmax_strided[3];
-    Pipeline* pipeline_softmax_strided_pack4[3][2];
+    Pipeline* pipeline_softmax_strided_pack4[3][3];
 
     Pipeline* pipeline_softmax_reduce_max;
     Pipeline* pipeline_softmax_exp_sub_max;
