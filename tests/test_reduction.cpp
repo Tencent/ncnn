@@ -8,7 +8,7 @@
 #if NCNN_VULKAN
 #include "command.h"
 #include "gpu.h"
-#endif
+#endif // NCNN_VULKAN
 
 #include <limits.h>
 
@@ -357,17 +357,14 @@ static int test_reduction_gpu_dispatch(const ncnn::Mat& a, int keepdims, int axi
     pd.set(4, keepdims);
     pd.set(5, 1); // fixbug0
 
-    std::vector<ncnn::Mat> weights(0);
-    ncnn::Mat expected;
-    int ret = test_layer_naive(ncnn::LayerType::Reduction, pd, weights, a, expected, 0);
-    if (ret != 0)
-        return ret;
-
+    const std::vector<ncnn::Mat> weights;
     for (int fp16 = 0; fp16 < (test_packed ? 3 : 2); fp16++)
     {
         for (int subgroup = 0; subgroup < 2; subgroup++)
         {
             ncnn::Option opt;
+            opt.num_threads = 1;
+            opt.use_packing_layout = true;
             opt.use_fp16_packed = fp16 != 0;
             opt.use_fp16_storage = fp16 == 1;
             opt.use_fp16_arithmetic = false;
@@ -375,9 +372,8 @@ static int test_reduction_gpu_dispatch(const ncnn::Mat& a, int keepdims, int axi
             opt.use_bf16_storage = false;
             opt.use_subgroup_ops = subgroup != 0;
 
-            ncnn::Mat b;
-            ret = test_layer_gpu(ncnn::LayerType::Reduction, pd, weights, opt, a, b, ncnn::Mat(), 0);
-            if (ret != 233 && (ret != 0 || CompareMat(expected, b, 0.001f) != 0))
+            int ret = test_layer_opt("Reduction", pd, weights, opt, a, 0.001f, TEST_LAYER_DISABLE_CPU_TESTING);
+            if (ret != 0)
             {
                 fprintf(stderr, "test_reduction_gpu_dispatch failed a=(%d %d %d) op_type=%d keepdims=%d fp16=%d subgroup=%d ret=%d\n", a.w, a.h, a.c, op_type, keepdims, fp16, subgroup, ret);
                 return -1;
@@ -401,14 +397,7 @@ static int test_reduction_gpu_dispatch()
 
     for (int i = 0; i < 3; i++)
     {
-        ncnn::Mat a(shapes[i][0], shapes[i][1], 3);
-        for (int q = 0; q < a.c; q++)
-        {
-            float* ptr = a.channel(q);
-            for (int j = 0; j < a.w * a.h; j++)
-                ptr[j] = (j % 13 - 6) * 0.25f + q * 0.5f;
-        }
-
+        const ncnn::Mat a = RandomMat(shapes[i][0], shapes[i][1], 3);
         for (int j = 0; j < 3; j++)
         {
             op_type = op_types[j];
@@ -422,16 +411,8 @@ static int test_reduction_gpu_dispatch()
     // cover complete packed vector tiles and a scalar tail along W
     for (int i = 0; i < 2; i++)
     {
-        ncnn::Mat a(4096 + i, 1, 3);
-        for (int q = 0; q < a.c; q++)
-        {
-            float* ptr = a.channel(q);
-            for (int j = 0; j < a.w; j++)
-                ptr[j] = 0.25f + ((j + q) % 13) * 0.03125f;
-        }
-
         op_type = i == 0 ? 0 : 10;
-        if (test_reduction_gpu_dispatch(a, 1, 2, true))
+        if (test_reduction_gpu_dispatch(RandomMat(4096 + i, 1, 3), 1, 2, true))
             return -1;
     }
 
@@ -444,18 +425,11 @@ static int test_reduction_gpu_channels()
         return 0;
 
     // cover padded rank-4 outputs and a short output plane with many input channels
-    const ncnn::Mat shapes[] = {ncnn::Mat(23, 17, 5, 17), ncnn::Mat(26, 17, 5, 17), ncnn::Mat(17, 3, 257)};
+    const ncnn::Mat inputs[] = {RandomMat(23, 17, 5, 17), RandomMat(26, 17, 5, 17), RandomMat(17, 3, 257)};
     const int operations[] = {0, 3, 4, 10};
-    for (size_t w = 0; w < sizeof(shapes) / sizeof(shapes[0]); w++)
+    for (size_t w = 0; w < sizeof(inputs) / sizeof(inputs[0]); w++)
     {
-        ncnn::Mat a = shapes[w];
-        for (int q = 0; q < a.c; q++)
-        {
-            float* ptr = a.channel(q);
-            for (int i = 0; i < a.w * a.h * a.d; i++)
-                ptr[i] = (i % 13 - 6) * 0.25f + q * 0.125f;
-        }
-
+        const ncnn::Mat& a = inputs[w];
         for (size_t i = 0; i < sizeof(operations) / sizeof(operations[0]); i++)
         {
             op_type = operations[i];
@@ -473,18 +447,11 @@ static int test_reduction_gpu_spatial_axes()
         return 0;
 
     // both alignments of the W rows, with channel padding in the input and output
-    const ncnn::Mat shapes[] = {ncnn::Mat(3, 129), ncnn::Mat(24, 17, 5, 3), ncnn::Mat(9, 13, 7, 5)};
+    const ncnn::Mat inputs[] = {RandomMat(3, 129), RandomMat(24, 17, 5, 3), RandomMat(9, 13, 7, 5)};
     const int operations[] = {0, 3, 4, 10};
-    for (size_t i = 0; i < sizeof(shapes) / sizeof(shapes[0]); i++)
+    for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++)
     {
-        ncnn::Mat a = shapes[i];
-        for (int q = 0; q < a.c; q++)
-        {
-            float* ptr = a.channel(q);
-            for (int j = 0; j < a.w * a.h * a.d; j++)
-                ptr[j] = ((j * 7 + q * 11) % 29 - 14) * 0.0625f;
-        }
-
+        const ncnn::Mat& a = inputs[i];
         for (size_t j = 0; j < sizeof(operations) / sizeof(operations[0]); j++)
         {
             op_type = operations[j];
@@ -506,14 +473,7 @@ static int test_reduction_gpu_split()
         return 0;
 
     // three outputs exercise separate tile rows, with one element in the final tile
-    ncnn::Mat a(32769, 1, 3);
-    for (int q = 0; q < a.c; q++)
-    {
-        float* ptr = a.channel(q);
-        for (int i = 0; i < a.w; i++)
-            ptr[i] = 1.f + (i % 7 - 3) * 0.125f + q * 0.25f;
-    }
-
+    const ncnn::Mat a = RandomMat(32769, 1, 3, 0.001f, 2.f);
     const int operations[] = {0, 3, 8, 9, 10};
     for (size_t i = 0; i < sizeof(operations) / sizeof(operations[0]); i++)
     {
