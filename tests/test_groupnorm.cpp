@@ -201,8 +201,14 @@ static ncnn::Mat groupnorm_reference(const ncnn::Mat& a, int group, float eps, i
 
 static int test_groupnorm_gpu_reference(const ncnn::Mat& a, int group, int affine, float tolerance = 0.005f, bool subgroup_only = false)
 {
-    if (subgroup_only && (ncnn::get_gpu_info().support_subgroup_ops() & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) == 0)
-        return 0;
+    if (subgroup_only)
+    {
+        const ncnn::GpuInfo& info = ncnn::get_gpu_info();
+        const int subgroup_size = (int)info.subgroup_size();
+        const uint32_t required = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+        if (subgroup_size < 4 || subgroup_size > 128 || (info.support_subgroup_ops() & required) != required)
+            return 0;
+    }
 
     const float eps = 1e-5f;
     const int channels = a.dims == 1 ? a.w : a.dims == 2 ? a.h : a.c;
@@ -273,7 +279,13 @@ static int test_groupnorm_gpu_fp16_shape_hint()
     if (ret == 233)
         return 0;
 
-    return ret != 0 || CompareMat(groupnorm_reference(a, 3, eps, 0, weights), result, 0.007f) != 0;
+    if (ret != 0 || CompareMat(groupnorm_reference(a, 3, eps, 0, weights), result, 0.007f) != 0)
+    {
+        fprintf(stderr, "test_groupnorm_gpu_fp16_shape_hint failed ret=%d\n", ret);
+        return -1;
+    }
+
+    return 0;
 }
 
 static int test_groupnorm_gpu_numerics()

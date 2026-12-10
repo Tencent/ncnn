@@ -23,7 +23,7 @@ layout(push_constant) uniform parameter
     int fused;
 } p;
 
-shared float partials[2][local_size_x];
+shared float sums[2][local_size_x];
 
 float workgroup_sum(float v, int pass)
 {
@@ -32,12 +32,12 @@ float workgroup_sum(float v, int pass)
         return v;
 
     if (subgroupElect())
-        partials[pass][gl_SubgroupID] = v;
+        sums[pass][gl_SubgroupID] = v;
     barrier();
 
-    v = float(0.f);
+    v = 0.f;
     for (uint i = 0; i < gl_NumSubgroups; i++)
-        v += partials[pass][i];
+        v += sums[pass][i];
 
     return v;
 }
