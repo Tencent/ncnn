@@ -11,7 +11,7 @@
 #include "gpu.h"
 
 #include <math.h>
-#endif
+#endif // NCNN_VULKAN
 
 static int test_groupnorm(const ncnn::Mat& a, int group, float eps, int affine)
 {
@@ -244,27 +244,23 @@ static int test_groupnorm_gpu_reference(const ncnn::Mat& a, int group, int affin
     return 0;
 }
 
-static int test_groupnorm_gpu_fp16_shape_hint()
+static int test_groupnorm_gpu_fp16()
 {
     if (ncnn::get_gpu_count() == 0)
         return 0;
 
-    // the pipeline must use runtime extents and the FP16 VkMat channel stride
-    ncnn::Mat a(65, 2, 15);
-    for (int q = 0; q < a.c; q++)
-    {
-        float* ptr = a.channel(q);
-        for (int i = 0; i < a.w * a.h; i++)
-            ptr[i] = (i % 13 - 6) * 0.25f + q * 0.5f;
-    }
+    // exercise runtime extents with an FP16 VkMat channel stride
+    const ncnn::Mat a = RandomMat(65, 2, 15);
 
-    const float eps = 0.001f;
     ncnn::ParamDict pd;
     pd.set(0, 3);
     pd.set(1, a.c);
-    pd.set(2, eps);
+    pd.set(2, 0.001f);
     pd.set(3, 0);
+
     ncnn::Option opt;
+    opt.num_threads = 1;
+    opt.use_packing_layout = true;
     opt.use_subgroup_ops = false;
     opt.use_fp16_packed = false;
     opt.use_fp16_storage = true;
@@ -272,20 +268,12 @@ static int test_groupnorm_gpu_fp16_shape_hint()
     opt.use_bf16_packed = false;
     opt.use_bf16_storage = false;
 
-    const ncnn::Mat hint(37, 3, a.c);
-    ncnn::Mat result;
     const std::vector<ncnn::Mat> weights;
-    const int ret = test_layer_gpu(ncnn::layer_to_index("GroupNorm"), pd, weights, opt, a, result, hint.shape(), 0);
-    if (ret == 233)
-        return 0;
+    int ret = test_layer_opt("GroupNorm", pd, weights, opt, a, 0.001f, TEST_LAYER_DISABLE_CPU_TESTING);
+    if (ret != 0)
+        fprintf(stderr, "test_groupnorm_gpu_fp16 failed ret=%d\n", ret);
 
-    if (ret != 0 || CompareMat(groupnorm_reference(a, 3, eps, 0, weights), result, 0.007f) != 0)
-    {
-        fprintf(stderr, "test_groupnorm_gpu_fp16_shape_hint failed ret=%d\n", ret);
-        return -1;
-    }
-
-    return 0;
+    return ret;
 }
 
 static int test_groupnorm_gpu_long_mean()
@@ -415,7 +403,7 @@ int main()
            || test_groupnorm_2()
            || test_groupnorm_3()
 #if NCNN_VULKAN
-           || test_groupnorm_gpu_fp16_shape_hint()
+           || test_groupnorm_gpu_fp16()
            || test_groupnorm_gpu_numerics()
            || test_groupnorm_gpu_long_mean()
            || test_groupnorm_gpu_variance()

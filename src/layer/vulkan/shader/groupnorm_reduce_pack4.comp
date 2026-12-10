@@ -55,7 +55,6 @@ void main()
     const int group = int(gl_WorkGroupID.y);
     const int tile = int(gl_WorkGroupID.x);
     const int begin = tile * tile_size;
-
     const int offset = group * p.cstep;
 
     if (p.stage == 0)

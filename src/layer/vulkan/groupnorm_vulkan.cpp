@@ -106,11 +106,14 @@ int GroupNorm_vulkan::create_pipeline(const Option& opt)
         ret = pipeline_groupnorm_apply_stats_pack4->create(LayerShaderType::groupnorm_apply_stats_pack4, opt, specializations);
         if (ret != 0)
             return ret;
+    }
+    {
+        std::vector<vk_specialization_type> specializations(1);
+        specializations[0].i = affine;
 
         pipeline_groupnorm_apply_stats_vec4 = new Pipeline(vkdev);
         pipeline_groupnorm_apply_stats_vec4->set_optimal_local_size_xyz(64, 1, 1);
-        specializations[1].i = pipeline_groupnorm_apply_stats_vec4->local_size_x();
-        ret = pipeline_groupnorm_apply_stats_vec4->create(LayerShaderType::groupnorm_apply_stats_vec4, opt, specializations);
+        int ret = pipeline_groupnorm_apply_stats_vec4->create(LayerShaderType::groupnorm_apply_stats_vec4, opt, specializations);
         if (ret != 0)
             return ret;
     }
@@ -221,7 +224,7 @@ int GroupNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
     if (pipeline_reduce && group < wave && spatial_tiles > 1
             && (size_t)spatial_tiles * channels_g >= (size_t)wave
             && spatial_tiles <= INT_MAX / (int)pipeline_reduce->local_size_x()
-            && (size_t)c_virtual * spatial_tiles <= INT_MAX
+            && (size_t)c_virtual * spatial_tiles <= (size_t)INT_MAX
             && bottom_top_blob.total() <= (size_t)INT_MAX / elempack)
         partials.create(spatial_tiles * c_virtual, 16u * (elempack == 4 ? 3 : 1), 4, opt.workspace_vkallocator);
     const bool split = !partials.empty();
@@ -333,16 +336,13 @@ int GroupNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
         const Pipeline* pipeline_apply = vec4_spatial ? pipeline_groupnorm_apply_stats_vec4
                                          : elempack == 4 ? pipeline_groupnorm_apply_stats_pack4
                                          : pipeline_groupnorm_apply_stats;
-        std::vector<vk_constant_type> apply_constants(vec4_spatial ? 6 : 5);
-        if (vec4_spatial)
-            apply_constants[5].i = size_virtual;
+        const int batch = !vec4_spatial && !packed_words && (split || tiled) ? 8 : 1;
+        std::vector<vk_constant_type> apply_constants(5);
         apply_constants[0].i = vec4_spatial ? (size_virtual - 1) / 4 + 1 : size_virtual;
         apply_constants[1].i = vec4_spatial ? cstep_virtual / 4 : cstep_virtual;
         apply_constants[2].i = c_virtual;
         apply_constants[3].i = channels_g;
-
-        const int batch = !vec4_spatial && !packed_words && (split || tiled) ? 8 : 1;
-        apply_constants[4].i = batch;
+        apply_constants[4].i = vec4_spatial ? size_virtual : batch;
 
         dispatcher.w = (apply_constants[0].i - 1) / batch + 1;
         dispatcher.h = 1;
