@@ -8,6 +8,10 @@ layout(constant_id = 1) const float eps = 0.001f;
 layout(constant_id = 2) const int local_size_x = 128;
 layout(constant_id = 3) const int stage = 0;
 
+#define STAGE_TILE  0
+#define STAGE_FINAL 1
+#define STAGE_APPLY 2
+
 layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
 layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
 layout(binding = 2) readonly buffer beta_blob { sfp beta_data[]; };
@@ -53,7 +57,7 @@ float normalize(float v, vec4 stats, int t)
 void main()
 {
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-    if (stage == 2)
+    if (stage == STAGE_APPLY)
     {
         const uint word = gl_GlobalInvocationID.x;
         if (word >= (uint(p.total) + 1u) / 2u)
@@ -91,7 +95,7 @@ void main()
     const int begin = tile * tile_size;
     const int offset = group / p.rows * p.cstep + group % p.rows * p.size;
 
-    if (stage == 0)
+    if (stage == STAGE_TILE)
     {
         const int count = min(tile_size, p.size - begin);
         const float center = float(buffer_ld1(bottom_top_blob_data, offset + begin));
@@ -118,7 +122,7 @@ void main()
         return;
     }
 
-    if (stage == 1)
+    if (stage == STAGE_FINAL)
     {
         const vec4 first = partial_data[group * p.tiles];
         const float center = first.r + first.g;
