@@ -336,8 +336,8 @@ int InstanceNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd,
         // a padded channel can be written in complete vectors
         const bool vec4_spatial = split && elempack == 1 && (int)bottom_top_blob.cstep % 4 == 0 && size <= (int)bottom_top_blob.cstep;
         const Pipeline* pipeline_apply = vec4_spatial ? pipeline_instancenorm_apply_stats_vec4
-                                                      : elempack == 4 ? pipeline_instancenorm_apply_stats_pack4
-                                                                       : pipeline_instancenorm_apply_stats;
+                                         : elempack == 4 ? pipeline_instancenorm_apply_stats_pack4
+                                         : pipeline_instancenorm_apply_stats;
         std::vector<vk_constant_type> apply_constants(vec4_spatial ? 5 : 4);
         if (vec4_spatial)
             apply_constants[4].i = size;
