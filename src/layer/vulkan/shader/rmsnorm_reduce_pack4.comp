@@ -49,11 +49,25 @@ vec4 mask_row(vec4 v, int t, int first, int last)
     return mix(v, vec4(0.f), greaterThanEqual(positions, ivec4(last)));
 }
 
+vec4 load_gamma_row(int t)
+{
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+    const int word = t / 2;
+    const vec2 a = vec2(buffer_ld2(gamma_data, word));
+    const vec2 b = vec2(buffer_ld2(gamma_data, word + 1));
+    if ((t & 1) == 0)
+        return vec4(a, b);
+    return vec4(a.y, b, vec2(buffer_ld2(gamma_data, word + 2)).x);
+#else
+    return vec4(buffer_ld1(gamma_data, t), buffer_ld1(gamma_data, t + 1), buffer_ld1(gamma_data, t + 2), buffer_ld1(gamma_data, t + 3));
+#endif
+}
+
 vec4 apply_row(vec4 v, float scale, int t)
 {
     v *= scale;
     if (affine != 0)
-        v *= vec4(buffer_ld1(gamma_data, t), buffer_ld1(gamma_data, t + 1), buffer_ld1(gamma_data, t + 2), buffer_ld1(gamma_data, t + 3));
+        v *= load_gamma_row(t);
     return v;
 }
 
