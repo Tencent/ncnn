@@ -11,24 +11,16 @@
 layout(constant_id = 0) const int op = 0;
 layout(constant_id = 1) const int local_size_x = 256;
 layout(constant_id = 2) const int stage = 0;
-layout(constant_id = 3) const int spatial_axis = 0;
 
 const int STAGE_CONTIGUOUS = 0;
 const int STAGE_PARTIAL = 1;
 const int STAGE_FINAL = 2;
-const int STAGE_CHANNEL = 3;
-const int STAGE_CHANNEL_PACK2 = 4;
-const int STAGE_CHANNEL_TILED = 5;
-const int STAGE_CHANNEL_TILED_PACK2 = 6;
 const int TILE_SIZE = 4096;
 
 layout(binding = 0) writeonly buffer top_blob { sfp top_blob_data[]; };
 layout(binding = 1) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-#define REDUCTION_PACKED_STORAGE 1
 layout(binding = 1) readonly buffer bottom_blob_vec4 { sfpvec4 bottom_blob_vec4_data[]; };
-#else
-#define REDUCTION_PACKED_STORAGE 0
 #endif
 layout(binding = 2) buffer partials_blob { float partials_data[]; };
 
@@ -41,14 +33,9 @@ layout(push_constant) uniform parameter
     int output_cstep;
     int tiles;
     float coeff;
-    int channel_tile_shift;
-    int output_count;
-    int spatial_stride;
-    int spatial_output_plane;
 } p;
 
 shared float partials[2][local_size_x];
-shared vec2 channel_partials[2][local_size_x];
 
 const float FLT_MAX_VALUE = 3.402823466e+38f;
 const float FLT_MIN_VALUE = 1.175494351e-38f;
@@ -165,226 +152,8 @@ float workgroup_reduce(float v, int tid, int pass, bool maximum, bool broadcast,
     return partials[pass][0];
 }
 
-int strided_input_base(int out_index)
-{
-    if (spatial_axis == 0)
-        return out_index;
-
-    const int channel = out_index / p.spatial_output_plane;
-    const int x = out_index % p.spatial_output_plane;
-    if (p.spatial_output_plane == p.spatial_stride)
-        return channel * p.input_cstep + x;
-
-    // for an H reduction on 4D tensors, skip a full H plane between depths
-    return channel * p.input_cstep + x / p.spatial_stride * (p.spatial_stride * p.reduce_size) + x % p.spatial_stride;
-}
-
-int strided_input_step()
-{
-    return spatial_axis != 0 ? p.spatial_stride : p.input_cstep;
-}
-
-int strided_output_count()
-{
-    return spatial_axis != 0 ? p.output_count : p.input_plane;
-}
-
-vec2 load_channel_values(int c, int base, int step)
-{
-    const int index = c * step + base;
-#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-    if (stage == STAGE_CHANNEL_TILED_PACK2)
-        return vec2(buffer_ld2(bottom_blob_data, index / 2));
-#endif
-
-    return vec2(float(buffer_ld1(bottom_blob_data, index)));
-}
-
-vec2 reduce_channel_lanes(vec2 v, int tid, int pass, bool maximum)
-{
-    const int tile_width = 1 << p.channel_tile_shift;
-    if (tile_width == local_size_x)
-        return v;
-
-    channel_partials[pass][tid] = v;
-    barrier();
-    for (int offset = local_size_x / 2; offset >= tile_width; offset /= 2)
-    {
-        if (tid < offset)
-        {
-            const vec2 a = channel_partials[pass][tid];
-            const vec2 b = channel_partials[pass][tid + offset];
-            channel_partials[pass][tid] = maximum ? max(a, b)
-                                                  : vec2(combine_accum(a.r, b.r), combine_accum(a.g, b.g));
-        }
-        barrier();
-    }
-    return channel_partials[pass][(tid & (tile_width - 1))];
-}
-
-int channel_output_index(int out_index)
-{
-    return out_index / p.output_plane * p.output_cstep + out_index % p.output_plane;
-}
-
-void reduce_channels()
-{
-    const int tid = int(gl_LocalInvocationID.x);
-    const int tile_width = 1 << p.channel_tile_shift;
-    const int channel_lane = tid >> p.channel_tile_shift;
-    const int channel_step = local_size_x >> p.channel_tile_shift;
-    const int positions_per_lane = stage == STAGE_CHANNEL_TILED_PACK2 ? 2 : 1;
-    const int out_index = (int(gl_WorkGroupID.x) * tile_width + (tid & (tile_width - 1))) * positions_per_lane;
-
-    const int input_base = strided_input_base(out_index);
-    const int input_step = strided_input_step();
-    const int output_count = strided_output_count();
-
-    vec2 value = vec2(init_acc());
-    if (op == 10)
-    {
-        vec2 shift = vec2(NEG_INF);
-        if (out_index < output_count)
-        {
-            for (int c = channel_lane; c < p.reduce_size; c += channel_step)
-                shift = max(shift, load_channel_values(c, input_base, input_step));
-        }
-        shift = reduce_channel_lanes(shift, tid, 0, true);
-
-        const bvec2 infinite = isinf(shift);
-        const vec2 center = mix(shift, vec2(0.f), infinite);
-        vec2 sum = vec2(0.f);
-        if (out_index < output_count)
-        {
-            for (int c = channel_lane; c < p.reduce_size; c += channel_step)
-                sum += exp(load_channel_values(c, input_base, input_step) - center);
-        }
-        value = mix(center + log(reduce_channel_lanes(sum, tid, 1, false)), shift, infinite);
-    }
-    else
-    {
-        if (out_index < output_count)
-        {
-            for (int c = channel_lane; c < p.reduce_size; c += channel_step)
-            {
-                const vec2 v = load_channel_values(c, input_base, input_step);
-                value = vec2(element_accum(value.r, v.r), element_accum(value.g, v.g));
-            }
-        }
-        value = reduce_channel_lanes(value, tid, 0, false);
-    }
-
-    if (channel_lane == 0 && out_index < output_count)
-    {
-        const int index = channel_output_index(out_index);
-#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-        if (stage == STAGE_CHANNEL_TILED_PACK2)
-        {
-            buffer_st2(top_blob_data, index / 2, afpvec2(finalize_out(value.r), finalize_out(value.g)));
-            return;
-        }
-#endif
-        buffer_st1(top_blob_data, index, afp(finalize_out(value.r)));
-    }
-}
-
-#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-vec2 load_channel_pair(int c, int base, int step)
-{
-    return vec2(buffer_ld2(bottom_blob_data, (c * step + base) / 2));
-}
-
-void reduce_channel_pair(int out_index)
-{
-    const int input_base = strided_input_base(out_index);
-    const int input_step = strided_input_step();
-    vec2 value = vec2(init_acc());
-    if (op == 10)
-    {
-        vec2 shift = vec2(NEG_INF);
-        for (int c = 0; c < p.reduce_size; c++)
-            shift = max(shift, load_channel_pair(c, input_base, input_step));
-
-        const bvec2 infinite = isinf(shift);
-        const vec2 center = mix(shift, vec2(0.f), infinite);
-        vec2 sum = vec2(0.f);
-        for (int c = 0; c < p.reduce_size; c++)
-            sum += exp(load_channel_pair(c, input_base, input_step) - center);
-
-        value = mix(center + log(sum), shift, infinite);
-    }
-    else
-    {
-        for (int c = 0; c < p.reduce_size; c++)
-        {
-            const vec2 v = load_channel_pair(c, input_base, input_step);
-            value = vec2(element_accum(value.r, v.r), element_accum(value.g, v.g));
-        }
-    }
-
-    const int index = channel_output_index(out_index);
-    buffer_st2(top_blob_data, index / 2, afpvec2(finalize_out(value.r), finalize_out(value.g)));
-}
-#endif
-
-void reduce_channels_direct()
-{
-    const int out_index = int(gl_GlobalInvocationID.x);
-    if (out_index >= strided_output_count())
-        return;
-
-    const int input_base = strided_input_base(out_index);
-    const int input_step = strided_input_step();
-    float value = init_acc();
-    if (op == 10)
-    {
-        float shift = NEG_INF;
-        for (int c = 0; c < p.reduce_size; c++)
-            shift = max(shift, float(buffer_ld1(bottom_blob_data, c * input_step + input_base)));
-
-        if (isinf(shift))
-        {
-            value = shift;
-        }
-        else
-        {
-            float sum = 0.f;
-            for (int c = 0; c < p.reduce_size; c++)
-                sum += exp(float(buffer_ld1(bottom_blob_data, c * input_step + input_base)) - shift);
-            value = shift + log(sum);
-        }
-    }
-    else
-    {
-        for (int c = 0; c < p.reduce_size; c++)
-            value = element_accum(value, float(buffer_ld1(bottom_blob_data, c * input_step + input_base)));
-    }
-
-    buffer_st1(top_blob_data, channel_output_index(out_index), afp(finalize_out(value)));
-}
-
 void main()
 {
-#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-    if (stage == STAGE_CHANNEL_PACK2)
-    {
-        const int out_index = int(gl_GlobalInvocationID.x) * 2;
-        if (out_index < strided_output_count())
-            reduce_channel_pair(out_index);
-        return;
-    }
-#endif
-    if (stage == STAGE_CHANNEL)
-    {
-        reduce_channels_direct();
-        return;
-    }
-    if (stage == STAGE_CHANNEL_TILED || stage == STAGE_CHANNEL_TILED_PACK2)
-    {
-        reduce_channels();
-        return;
-    }
-
     const int out_index = int(gl_WorkGroupID.y);
     const int tid = int(gl_LocalInvocationID.x);
     const int tile = int(gl_WorkGroupID.x);
@@ -400,7 +169,7 @@ void main()
                                            : p.reduce_size;
 
     int scalar_start = start;
-#if REDUCTION_PACKED_STORAGE
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
     int vectors = 0;
     int vector_base = 0;
     const bool contiguous_input = p.input_plane == 0 || p.reduce_size <= p.input_plane || p.input_cstep == p.input_plane;
@@ -418,7 +187,7 @@ void main()
     if (op == 10)
     {
         float vmax = NEG_INF;
-#if REDUCTION_PACKED_STORAGE
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
         for (int i = tid; i < vectors; i += local_size_x)
         {
             const vec4 v = vec4(buffer_ld4(bottom_blob_vec4_data, vector_base + i));
@@ -437,7 +206,7 @@ void main()
         else
         {
             float sum = 0.f;
-#if REDUCTION_PACKED_STORAGE
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
             for (int i = tid; i < vectors; i += local_size_x)
             {
                 const vec4 v = exp(vec4(buffer_ld4(bottom_blob_vec4_data, vector_base + i)) - shift);
@@ -453,7 +222,7 @@ void main()
     else
     {
         float acc = init_acc();
-#if REDUCTION_PACKED_STORAGE
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
         for (int i = tid; i < vectors; i += local_size_x)
         {
             const vec4 v = vec4(buffer_ld4(bottom_blob_vec4_data, vector_base + i));
@@ -476,6 +245,6 @@ void main()
         if (stage == STAGE_PARTIAL)
             partials_data[partial_base + tile] = outv;
         else
-            buffer_st1(top_blob_data, channel_output_index(out_index), afp(finalize_out(outv)));
+            buffer_st1(top_blob_data, out_index / p.output_plane * p.output_cstep + out_index % p.output_plane, afp(finalize_out(outv)));
     }
 }

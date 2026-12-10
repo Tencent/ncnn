@@ -9,20 +9,37 @@ namespace ncnn {
 
 namespace {
 
-enum ReductionStage
+enum ReductionContiguousStage
 {
     ReductionStageContiguous = 0,
     ReductionStagePartial = 1,
-    ReductionStageFinal = 2,
-    ReductionStageChannel = 3,
-    ReductionStageChannelPack2 = 4,
-    ReductionStageChannelTiled = 5,
-    ReductionStageChannelTiledPack2 = 6
+    ReductionStageFinal = 2
+};
+
+enum ReductionChannelStage
+{
+    ReductionChannelStageDirect = 0,
+    ReductionChannelStagePack2 = 1,
+    ReductionChannelStageTiled = 2,
+    ReductionChannelStageTiledPack2 = 3
 };
 
 static const int REDUCTION_TILE_SIZE = 4096; // must match TILE_SIZE in reduction_contiguous.comp
 
-static int create_reduction_pipeline(const VulkanDevice* vkdev, Pipeline*& pipeline, int local_size_x, int operation, int stage, int spatial_axis, const Option& opt)
+static int create_contiguous_pipeline(const VulkanDevice* vkdev, Pipeline*& pipeline, int local_size_x, int operation, int stage, const Option& opt)
+{
+    pipeline = new Pipeline(vkdev);
+    pipeline->set_local_size_xyz(local_size_x, 1, 1);
+
+    std::vector<vk_specialization_type> specializations(3);
+    specializations[0].i = operation;
+    specializations[1].i = pipeline->local_size_x();
+    specializations[2].i = stage;
+
+    return pipeline->create(LayerShaderType::reduction_contiguous, opt, specializations);
+}
+
+static int create_channel_pipeline(const VulkanDevice* vkdev, Pipeline*& pipeline, int local_size_x, int operation, int stage, int spatial_axis, const Option& opt)
 {
     pipeline = new Pipeline(vkdev);
     pipeline->set_local_size_xyz(local_size_x, 1, 1);
@@ -33,7 +50,7 @@ static int create_reduction_pipeline(const VulkanDevice* vkdev, Pipeline*& pipel
     specializations[2].i = stage;
     specializations[3].i = spatial_axis;
 
-    return pipeline->create(LayerShaderType::reduction_contiguous, opt, specializations);
+    return pipeline->create(LayerShaderType::reduction_channel, opt, specializations);
 }
 
 } // namespace
@@ -85,32 +102,32 @@ int Reduction_vulkan::create_pipeline(const Option& opt)
             return ret;
     }
 
-    int ret = create_reduction_pipeline(vkdev, pipeline_reduction_contiguous, large_size, operation, ReductionStageContiguous, 0, opt_contiguous);
+    int ret = create_contiguous_pipeline(vkdev, pipeline_reduction_contiguous, large_size, operation, ReductionStageContiguous, opt_contiguous);
     if (ret != 0)
         return ret;
     if (operation != ReductionOp_PROD)
     {
-        ret = create_reduction_pipeline(vkdev, pipeline_reduction_partial, large_size, operation, ReductionStagePartial, 0, opt_contiguous);
+        ret = create_contiguous_pipeline(vkdev, pipeline_reduction_partial, large_size, operation, ReductionStagePartial, opt_contiguous);
         if (ret != 0)
             return ret;
-        ret = create_reduction_pipeline(vkdev, pipeline_reduction_finish, small_size, operation, ReductionStageFinal, 0, opt_contiguous);
+        ret = create_contiguous_pipeline(vkdev, pipeline_reduction_finish, small_size, operation, ReductionStageFinal, opt_contiguous);
         if (ret != 0)
             return ret;
     }
     if (reduce_all)
         return 0;
 
-    ret = create_reduction_pipeline(vkdev, pipeline_reduction_channel, 64, operation, ReductionStageChannel, 0, opt_contiguous);
+    ret = create_channel_pipeline(vkdev, pipeline_reduction_channel, 64, operation, ReductionChannelStageDirect, 0, opt);
     if (ret != 0)
         return ret;
-    ret = create_reduction_pipeline(vkdev, pipeline_reduction_channel_tiled, 64, operation, ReductionStageChannelTiled, 0, opt_contiguous);
+    ret = create_channel_pipeline(vkdev, pipeline_reduction_channel_tiled, 64, operation, ReductionChannelStageTiled, 0, opt);
     if (ret != 0)
         return ret;
 
-    ret = create_reduction_pipeline(vkdev, pipeline_reduction_spatial, 64, operation, ReductionStageChannel, 1, opt_contiguous);
+    ret = create_channel_pipeline(vkdev, pipeline_reduction_spatial, 64, operation, ReductionChannelStageDirect, 1, opt);
     if (ret != 0)
         return ret;
-    ret = create_reduction_pipeline(vkdev, pipeline_reduction_spatial_tiled, 64, operation, ReductionStageChannelTiled, 1, opt_contiguous);
+    ret = create_channel_pipeline(vkdev, pipeline_reduction_spatial_tiled, 64, operation, ReductionChannelStageTiled, 1, opt);
     if (ret != 0)
         return ret;
 
@@ -122,17 +139,17 @@ int Reduction_vulkan::create_pipeline(const Option& opt)
         const bool wide_subgroups = vkdev->info.prefer_shader_local_memory() && subgroup_size >= 64;
         const int pair_size = wide_subgroups ? 32 : 64;
 
-        ret = create_reduction_pipeline(vkdev, pipeline_reduction_channel_pack2, pair_size, operation, ReductionStageChannelPack2, 0, opt_contiguous);
+        ret = create_channel_pipeline(vkdev, pipeline_reduction_channel_pack2, pair_size, operation, ReductionChannelStagePack2, 0, opt);
         if (ret != 0)
             return ret;
-        ret = create_reduction_pipeline(vkdev, pipeline_reduction_channel_tiled_pack2, pair_size, operation, ReductionStageChannelTiledPack2, 0, opt_contiguous);
+        ret = create_channel_pipeline(vkdev, pipeline_reduction_channel_tiled_pack2, pair_size, operation, ReductionChannelStageTiledPack2, 0, opt);
         if (ret != 0)
             return ret;
 
-        ret = create_reduction_pipeline(vkdev, pipeline_reduction_spatial_pack2, pair_size, operation, ReductionStageChannelPack2, 1, opt_contiguous);
+        ret = create_channel_pipeline(vkdev, pipeline_reduction_spatial_pack2, pair_size, operation, ReductionChannelStagePack2, 1, opt);
         if (ret != 0)
             return ret;
-        ret = create_reduction_pipeline(vkdev, pipeline_reduction_spatial_tiled_pack2, pair_size, operation, ReductionStageChannelTiledPack2, 1, opt_contiguous);
+        ret = create_channel_pipeline(vkdev, pipeline_reduction_spatial_tiled_pack2, pair_size, operation, ReductionChannelStageTiledPack2, 1, opt);
         if (ret != 0)
             return ret;
     }
@@ -265,15 +282,41 @@ int Reduction_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompu
         }
     }
 
-    if (contiguous || strided_pipeline)
+    if (strided_pipeline)
+    {
+        std::vector<VkMat> bindings(2);
+        bindings[0] = top_blob;
+        bindings[1] = bottom_blob;
+
+        std::vector<vk_constant_type> constants(10);
+        constants[0].i = reduce_size;
+        constants[1].i = bottom_blob.w * bottom_blob.h * bottom_blob.d;
+        constants[2].i = bottom_blob.cstep;
+        constants[3].i = output_plane;
+        constants[4].i = top_blob.cstep;
+        constants[5].f = coeff2;
+        constants[6].i = tile_shift;
+        constants[7].i = out_total;
+        constants[8].i = spatial_stride;
+        constants[9].i = bottom_blob.w * (reduce_h ? bottom_blob.d : bottom_blob.h);
+
+        VkMat dispatcher;
+        dispatcher.w = strided_dispatch_width;
+        dispatcher.h = 1;
+        dispatcher.c = 1;
+        cmd.record_pipeline(strided_pipeline, bindings, constants, dispatcher);
+        return 0;
+    }
+
+    if (contiguous)
     {
         // only a reduction that spans several tiles needs to merge partial results
-        const int tiles = contiguous && operation != ReductionOp_PROD ? (reduce_size - 1) / REDUCTION_TILE_SIZE + 1 : 1;
+        const int tiles = operation != ReductionOp_PROD ? (reduce_size - 1) / REDUCTION_TILE_SIZE + 1 : 1;
         std::vector<VkMat> bindings(3);
         bindings[0] = top_blob;
         bindings[1] = bottom_blob;
 
-        std::vector<vk_constant_type> constants(11);
+        std::vector<vk_constant_type> constants(7);
         constants[0].i = reduce_size;
         constants[1].i = bottom_blob.w * bottom_blob.h * bottom_blob.d;
         constants[2].i = bottom_blob.cstep;
@@ -281,21 +324,11 @@ int Reduction_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompu
         constants[4].i = top_blob.cstep;
         constants[5].i = tiles;
         constants[6].f = coeff2;
-        constants[7].i = tile_shift;
-        constants[8].i = out_total;
-        constants[9].i = spatial_stride;
-        constants[10].i = bottom_blob.w * (reduce_h ? bottom_blob.d : bottom_blob.h);
 
         VkMat dispatcher;
         dispatcher.h = out_total;
         dispatcher.c = 1;
-        if (strided_pipeline)
-        {
-            dispatcher.w = strided_dispatch_width;
-            dispatcher.h = 1;
-            cmd.record_pipeline(strided_pipeline, bindings, constants, dispatcher);
-        }
-        else if (tiles > 1)
+        if (tiles > 1)
         {
             bindings[2].create(tiles, out_total, 4u, opt.workspace_vkallocator);
             if (bindings[2].empty())
