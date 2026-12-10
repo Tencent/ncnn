@@ -88,7 +88,7 @@ afpvec4 load_input(int spatial, int group)
 
 void main()
 {
-    // Each quad computes a tile of four pixels and four output channels.
+    // each quad computes a tile of four pixels and four output channels
     const int lane = int(gl_SubgroupInvocationID);
     const int lane_in_quad = lane % 4;
     const int x = int(gl_WorkGroupID.x * gl_SubgroupSize) + lane;
@@ -98,8 +98,8 @@ void main()
     const int sy = spatial / psc(outw) * stride_h;
     const int sx = spatial % psc(outw) * stride_w;
 
-    // Packed input and output already have native vectors along channels.
-    // For pack1 input or output, use one lane per output channel and share input.
+    // packed input and output already have native vectors along channels
+    // for pack1 input or output, use one lane per output channel and share input
     const bool share_input = elempack == 1 || out_elempack == 1;
     afpvec4 sum = afpvec4(0.f);
     if (bias_term == 1)
@@ -158,7 +158,7 @@ void main()
     {
         if (share_input)
         {
-            // Transpose from one output channel per lane to one spatial position.
+            // transpose from one output channel per lane to one spatial position
             const afpvec4 a = subgroupQuadBroadcast(sum, 0);
             const afpvec4 b = subgroupQuadBroadcast(sum, 1);
             const afpvec4 c = subgroupQuadBroadcast(sum, 2);
