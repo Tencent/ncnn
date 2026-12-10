@@ -906,6 +906,7 @@ static int test_convolution_subgroup_gemm()
 
     const int flag = TEST_LAYER_DISABLE_CPU_TESTING;
     return test_convolution_impl(17, 13, 12, 24, 3, 1, 2, 1, 1, 2, &opt, flag)
+           || test_convolution_impl(17, 13, 12, 17, 3, 1, 2, 1, 1, 2, &opt, flag)
            || test_convolution_impl(11, 9, 13, 17, 3, 2, 1, 1, 0, 0, &opt, flag)
            || test_convolution_impl(11, 9, 13, 16, 2, 1, 1, 0, 1, 1, &opt, flag);
 }

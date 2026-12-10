@@ -63,6 +63,13 @@ layout(push_constant) uniform parameter
     int num_input;
 } p;
 
+#if NCNN_fp16_packed && !NCNN_fp16_arithmetic && !NCNN_bf16_packed && !NCNN_bf16_storage
+vec4 unpack_input(uvec2 words)
+{
+    return vec4(unpackHalf2x16(words.x), unpackHalf2x16(words.y));
+}
+#endif
+
 afpvec4 load_input(int spatial, int group)
 {
     if (elempack == 4)
@@ -109,21 +116,36 @@ void main()
             const int offset = (sy + ky * dilation_h) * psc(w) + sx;
             for (int kx = 0; kx < kernel_w; kx++)
             {
-                const afpvec4 a = load_input(offset + kx * dilation_w, group);
-                if (share_input)
+#if NCNN_fp16_packed && !NCNN_fp16_arithmetic && !NCNN_bf16_packed && !NCNN_bf16_storage
+                if (elempack == 4 && out_elempack == 1)
                 {
-                    const afpvec4 weight = buffer_ld4(weight_data, weight_index + lane_in_quad);
-                    const afpmat4 inputs = afpmat4(subgroupQuadBroadcast(a, 0), subgroupQuadBroadcast(a, 1),
-                                                   subgroupQuadBroadcast(a, 2), subgroupQuadBroadcast(a, 3));
+                    const uvec2 a = bottom_blob_data_4[group * psc(cstep) + offset + kx * dilation_w];
+                    const vec4 weight = buffer_ld4(weight_data, weight_index + lane_in_quad);
+                    const mat4 inputs = mat4(unpack_input(subgroupQuadBroadcast(a, 0)),
+                                             unpack_input(subgroupQuadBroadcast(a, 1)),
+                                             unpack_input(subgroupQuadBroadcast(a, 2)),
+                                             unpack_input(subgroupQuadBroadcast(a, 3)));
                     sum += weight * inputs;
                 }
                 else
+#endif
                 {
-                    const afpmat4 weights = afpmat4(buffer_ld4(weight_data, weight_index),
-                                                    buffer_ld4(weight_data, weight_index + 1),
-                                                    buffer_ld4(weight_data, weight_index + 2),
-                                                    buffer_ld4(weight_data, weight_index + 3));
-                    sum += a * weights;
+                    const afpvec4 a = load_input(offset + kx * dilation_w, group);
+                    if (share_input)
+                    {
+                        const afpvec4 weight = buffer_ld4(weight_data, weight_index + lane_in_quad);
+                        const afpmat4 inputs = afpmat4(subgroupQuadBroadcast(a, 0), subgroupQuadBroadcast(a, 1),
+                                                       subgroupQuadBroadcast(a, 2), subgroupQuadBroadcast(a, 3));
+                        sum += weight * inputs;
+                    }
+                    else
+                    {
+                        const afpmat4 weights = afpmat4(buffer_ld4(weight_data, weight_index),
+                                                        buffer_ld4(weight_data, weight_index + 1),
+                                                        buffer_ld4(weight_data, weight_index + 2),
+                                                        buffer_ld4(weight_data, weight_index + 3));
+                        sum += a * weights;
+                    }
                 }
                 weight_index += 4;
             }
