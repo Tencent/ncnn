@@ -10,7 +10,9 @@
 
 layout(constant_id = 0) const float eps = 0.001f;
 layout(constant_id = 1) const int local_size_x = 128;
-layout(constant_id = 2) const int merge = 0;
+layout(constant_id = 2) const int stage = 0;
+
+#define STAGE_TILE 0
 
 layout(binding = 0) readonly buffer bottom_blob { sfpvec4 bottom_blob_data[]; };
 layout(binding = 1) buffer partial_blob { vec4 partial_data[]; };
@@ -69,7 +71,7 @@ void main()
 {
     const int tid = int(gl_LocalInvocationID.x);
 
-    if (merge == 0)
+    if (stage == STAGE_TILE)
     {
         const int tile = int(gl_WorkGroupID.x);
         const int channel = int(gl_WorkGroupID.y);

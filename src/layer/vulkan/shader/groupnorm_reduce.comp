@@ -9,6 +9,8 @@ layout(constant_id = 2) const int stage = 0;
 
 #define STAGE_TILE 0
 
+const int tile_size = local_size_x * 8;
+
 layout(binding = 0) readonly buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
 layout(binding = 1) buffer partial_blob { vec4 partial_data[]; };
 layout(binding = 2) buffer stats_blob { float stats_data[]; };
@@ -21,7 +23,6 @@ layout(push_constant) uniform parameter
     int channels_per_group;
 } p;
 
-const int tile_size = local_size_x * 8;
 shared float sums[local_size_x];
 
 float workgroup_sum(float v, int tid)
