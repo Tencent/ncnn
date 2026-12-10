@@ -134,7 +134,7 @@ void normalize_channel(int channel_pack, int tid, int step)
     }
     else
 #endif
-    if (local_size_x != 1)
+        if (local_size_x != 1)
     {
         memoryBarrierBuffer();
         barrier();

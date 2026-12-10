@@ -227,17 +227,17 @@ int InstanceNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd,
     const Pipeline* pipeline = elempack == 4 ? pipeline_instancenorm_pack4 : pipeline_instancenorm;
     const bool packed_words = elempack == 1 && !opt.use_bf16_storage
                               && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
-                                                      : opt.use_fp16_packed && !opt.use_fp16_storage);
+                                  : opt.use_fp16_packed && !opt.use_fp16_storage);
     const Pipeline* pipeline_reduce = elempack == 4 ? pipeline_instancenorm_reduce_pack4 : pipeline_instancenorm_reduce;
     const int spatial_tile_size = pipeline_reduce ? pipeline_reduce->local_size_x() * 8 : 1;
     const int spatial_tiles = (size - 1) / spatial_tile_size + 1;
     const int wave = std::max(2u, vkdev->info.min_subgroup_size());
     VkMat partials;
     if (pipeline_reduce && c < wave && spatial_tiles > 1
-        && spatial_tiles >= wave
-        && spatial_tiles <= INT_MAX / (int)pipeline_reduce->local_size_x()
-        && (size_t)c * spatial_tiles <= INT_MAX
-        && bottom_top_blob.total() <= (size_t)INT_MAX / elempack)
+            && spatial_tiles >= wave
+            && spatial_tiles <= INT_MAX / (int)pipeline_reduce->local_size_x()
+            && (size_t)c * spatial_tiles <= INT_MAX
+            && bottom_top_blob.total() <= (size_t)INT_MAX / elempack)
         partials.create(spatial_tiles * c, 16u * (elempack == 4 ? 3 : 1), 4, opt.workspace_vkallocator);
     const bool split = !partials.empty();
 
