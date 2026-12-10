@@ -16,6 +16,9 @@ layout(constant_id = 2) const int stage = 0;
 #define STAGE_PARTIAL    1
 #define STAGE_FINAL      2
 #define TILE_SIZE        4096
+#define FLT_MAX_VALUE    3.402823466e+38f
+#define FLT_MIN_VALUE    1.175494351e-38f
+#define NEG_INF          uintBitsToFloat(0xff800000u)
 
 layout(binding = 0) writeonly buffer top_blob { sfp top_blob_data[]; };
 layout(binding = 1) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
@@ -36,10 +39,6 @@ layout(push_constant) uniform parameter
 } p;
 
 shared float partials[2][local_size_x];
-
-const float FLT_MAX_VALUE = 3.402823466e+38f;
-const float FLT_MIN_VALUE = 1.175494351e-38f;
-const float NEG_INF = uintBitsToFloat(0xff800000u);
 
 float init_acc()
 {

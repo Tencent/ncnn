@@ -7,8 +7,6 @@
 
 namespace ncnn {
 
-namespace {
-
 enum ReductionContiguousStage
 {
     ReductionStageContiguous = 0,
@@ -53,8 +51,6 @@ static int create_channel_pipeline(const VulkanDevice* vkdev, Pipeline*& pipelin
     return pipeline->create(LayerShaderType::reduction_channel, opt, specializations);
 }
 
-} // namespace
-
 Reduction_vulkan::Reduction_vulkan()
 {
     support_vulkan = true;
@@ -65,14 +61,11 @@ Reduction_vulkan::Reduction_vulkan()
     pipeline_reduction_partial = 0;
     pipeline_reduction_finish = 0;
     pipeline_reduction_contiguous = 0;
-    pipeline_reduction_channel = 0;
-    pipeline_reduction_channel_pack2 = 0;
-    pipeline_reduction_channel_tiled = 0;
-    pipeline_reduction_channel_tiled_pack2 = 0;
-    pipeline_reduction_spatial = 0;
-    pipeline_reduction_spatial_pack2 = 0;
-    pipeline_reduction_spatial_tiled = 0;
-    pipeline_reduction_spatial_tiled_pack2 = 0;
+    for (int i = 0; i < 4; i++)
+    {
+        pipeline_reduction_channel[i] = 0;
+        pipeline_reduction_spatial[i] = 0;
+    }
 }
 
 int Reduction_vulkan::create_pipeline(const Option& opt)
@@ -117,17 +110,17 @@ int Reduction_vulkan::create_pipeline(const Option& opt)
     if (reduce_all)
         return 0;
 
-    ret = create_channel_pipeline(vkdev, pipeline_reduction_channel, 64, operation, ReductionChannelStageDirect, 0, opt);
+    ret = create_channel_pipeline(vkdev, pipeline_reduction_channel[ReductionChannelStageDirect], 64, operation, ReductionChannelStageDirect, 0, opt);
     if (ret != 0)
         return ret;
-    ret = create_channel_pipeline(vkdev, pipeline_reduction_channel_tiled, 64, operation, ReductionChannelStageTiled, 0, opt);
+    ret = create_channel_pipeline(vkdev, pipeline_reduction_channel[ReductionChannelStageTiled], 64, operation, ReductionChannelStageTiled, 0, opt);
     if (ret != 0)
         return ret;
 
-    ret = create_channel_pipeline(vkdev, pipeline_reduction_spatial, 64, operation, ReductionChannelStageDirect, 1, opt);
+    ret = create_channel_pipeline(vkdev, pipeline_reduction_spatial[ReductionChannelStageDirect], 64, operation, ReductionChannelStageDirect, 1, opt);
     if (ret != 0)
         return ret;
-    ret = create_channel_pipeline(vkdev, pipeline_reduction_spatial_tiled, 64, operation, ReductionChannelStageTiled, 1, opt);
+    ret = create_channel_pipeline(vkdev, pipeline_reduction_spatial[ReductionChannelStageTiled], 64, operation, ReductionChannelStageTiled, 1, opt);
     if (ret != 0)
         return ret;
 
@@ -139,17 +132,17 @@ int Reduction_vulkan::create_pipeline(const Option& opt)
         const bool wide_subgroups = vkdev->info.prefer_shader_local_memory() && subgroup_size >= 64;
         const int pair_size = wide_subgroups ? 32 : 64;
 
-        ret = create_channel_pipeline(vkdev, pipeline_reduction_channel_pack2, pair_size, operation, ReductionChannelStagePack2, 0, opt);
+        ret = create_channel_pipeline(vkdev, pipeline_reduction_channel[ReductionChannelStagePack2], pair_size, operation, ReductionChannelStagePack2, 0, opt);
         if (ret != 0)
             return ret;
-        ret = create_channel_pipeline(vkdev, pipeline_reduction_channel_tiled_pack2, pair_size, operation, ReductionChannelStageTiledPack2, 0, opt);
+        ret = create_channel_pipeline(vkdev, pipeline_reduction_channel[ReductionChannelStageTiledPack2], pair_size, operation, ReductionChannelStageTiledPack2, 0, opt);
         if (ret != 0)
             return ret;
 
-        ret = create_channel_pipeline(vkdev, pipeline_reduction_spatial_pack2, pair_size, operation, ReductionChannelStagePack2, 1, opt);
+        ret = create_channel_pipeline(vkdev, pipeline_reduction_spatial[ReductionChannelStagePack2], pair_size, operation, ReductionChannelStagePack2, 1, opt);
         if (ret != 0)
             return ret;
-        ret = create_channel_pipeline(vkdev, pipeline_reduction_spatial_tiled_pack2, pair_size, operation, ReductionChannelStageTiledPack2, 1, opt);
+        ret = create_channel_pipeline(vkdev, pipeline_reduction_spatial[ReductionChannelStageTiledPack2], pair_size, operation, ReductionChannelStageTiledPack2, 1, opt);
         if (ret != 0)
             return ret;
     }
@@ -167,22 +160,13 @@ int Reduction_vulkan::destroy_pipeline(const Option& /*opt*/)
     pipeline_reduction_finish = 0;
     delete pipeline_reduction_contiguous;
     pipeline_reduction_contiguous = 0;
-    delete pipeline_reduction_channel;
-    pipeline_reduction_channel = 0;
-    delete pipeline_reduction_channel_pack2;
-    pipeline_reduction_channel_pack2 = 0;
-    delete pipeline_reduction_channel_tiled;
-    pipeline_reduction_channel_tiled = 0;
-    delete pipeline_reduction_channel_tiled_pack2;
-    pipeline_reduction_channel_tiled_pack2 = 0;
-    delete pipeline_reduction_spatial;
-    pipeline_reduction_spatial = 0;
-    delete pipeline_reduction_spatial_pack2;
-    pipeline_reduction_spatial_pack2 = 0;
-    delete pipeline_reduction_spatial_tiled;
-    pipeline_reduction_spatial_tiled = 0;
-    delete pipeline_reduction_spatial_tiled_pack2;
-    pipeline_reduction_spatial_tiled_pack2 = 0;
+    for (int i = 0; i < 4; i++)
+    {
+        delete pipeline_reduction_channel[i];
+        pipeline_reduction_channel[i] = 0;
+        delete pipeline_reduction_spatial[i];
+        pipeline_reduction_spatial[i] = 0;
+    }
 
     return 0;
 }
@@ -236,10 +220,11 @@ int Reduction_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompu
     int tile_shift = 0;
     if (channel || spatial_axis)
     {
-        const Pipeline* direct = spatial_axis ? pipeline_reduction_spatial : pipeline_reduction_channel;
-        const Pipeline* direct_pack2 = spatial_axis ? pipeline_reduction_spatial_pack2 : pipeline_reduction_channel_pack2;
-        const Pipeline* tiled = spatial_axis ? pipeline_reduction_spatial_tiled : pipeline_reduction_channel_tiled;
-        const Pipeline* tiled_pack2 = spatial_axis ? pipeline_reduction_spatial_tiled_pack2 : pipeline_reduction_channel_tiled_pack2;
+        const Pipeline* const* strided_pipelines = spatial_axis ? pipeline_reduction_spatial : pipeline_reduction_channel;
+        const Pipeline* direct = strided_pipelines[ReductionChannelStageDirect];
+        const Pipeline* direct_pack2 = strided_pipelines[ReductionChannelStagePack2];
+        const Pipeline* tiled = strided_pipelines[ReductionChannelStageTiled];
+        const Pipeline* tiled_pack2 = strided_pipelines[ReductionChannelStageTiledPack2];
         const size_t read_stride = spatial_axis ? spatial_stride : bottom_blob.cstep;
         // a pair must also fit inside one contiguous input row
         const bool aligned_pairs = ((out_total | read_stride | bottom_blob.cstep | top_blob.cstep | output_plane) & 1) == 0;
