@@ -321,7 +321,7 @@ bool Softmax_vulkan::forward_inplace_strided(VkMat& bottom_top_blob, int positiv
     const int vector_layout = padded_vector ? 2 : (int)(pack4 && reduce_pack);
     const bool packed_words = !vector_storage && !opt.use_bf16_storage
                               && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
-                                                      : opt.use_fp16_packed && !opt.use_fp16_storage);
+                                  : opt.use_fp16_packed && !opt.use_fp16_storage);
     const int positions_per_lane = vec4_columns ? 4 : 1 + (int)packed_words;
     const bool padded_pair = packed_words && channel_padding && (inner & 1) != 0;
     if (packed_words && ((strides & 1) != 0 || ((inner & 1) != 0 && !padded_pair)))
