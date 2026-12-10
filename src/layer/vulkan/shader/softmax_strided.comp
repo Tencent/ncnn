@@ -4,14 +4,11 @@
 #version 450
 
 layout(constant_id = 0) const int local_size_x = 64;
-
 layout(constant_id = 1) const int stage = 0;
 
 const int stage_apply = 1;
 const int stage_merge = 2;
 const int stage_online = 3;
-
-layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
 
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
 #define SOFTMAX_VALUE_TYPE    vec2
@@ -25,6 +22,7 @@ layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
 #define SOFTMAX_ST(index, v)  buffer_st1(bottom_top_blob_data, index, afp(v))
 #endif
 
+layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
 layout(binding = 1) buffer coefficients_blob { SOFTMAX_VALUE_TYPE coefficients_data[]; };
 layout(binding = 2) buffer partial_blob { SOFTMAX_VALUE_TYPE partial_data[]; };
 
@@ -44,6 +42,8 @@ layout(push_constant) uniform parameter
     int linear_stats;
     int linear_apply;
 } p;
+
+shared SOFTMAX_VALUE_TYPE partials[2][local_size_x];
 
 SOFTMAX_VALUE_TYPE load_slice(int index, int x)
 {
@@ -66,8 +66,6 @@ void store_slice(int index, int x, SOFTMAX_VALUE_TYPE result)
     SOFTMAX_ST(index, result);
 }
 
-shared SOFTMAX_VALUE_TYPE partials[2][local_size_x];
-
 SOFTMAX_VALUE_TYPE reduce_lanes(SOFTMAX_VALUE_TYPE value, int tid, int width, int pass, bool maximum)
 {
     if (width == local_size_x)
@@ -89,67 +87,55 @@ SOFTMAX_VALUE_TYPE reduce_lanes(SOFTMAX_VALUE_TYPE value, int tid, int width, in
     return partials[pass][tid & (width - 1)];
 }
 
-uint linear_group()
-{
-    return gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-}
-
-void apply()
-{
-    int x = int(gl_GlobalInvocationID.x);
-    int k = int(gl_GlobalInvocationID.y);
-    int outer = int(gl_GlobalInvocationID.z);
-    if (p.linear_apply != 0)
-    {
-        const uint i = linear_group() * uint(local_size_x) + gl_LocalInvocationID.x;
-        if (i >= uint(p.width * p.reduction_size * p.planes * p.channels))
-            return;
-        x = int(i) % p.width;
-        const int row = int(i) / p.width;
-        k = row % p.reduction_size;
-        outer = row / p.reduction_size;
-    }
-    const int y = outer % p.planes;
-    const int z = outer / p.planes;
-    const int index = x + k * p.reduction_stride + y * p.plane_stride + z * p.cstep;
-    const int stats = (outer * p.width + x) * 2;
-    const SOFTMAX_VALUE_TYPE maximum = coefficients_data[stats];
-    const SOFTMAX_VALUE_TYPE inverse_sum = coefficients_data[stats + 1];
-    store_slice(index, x, exp(load_slice(index, x) - maximum) * inverse_sum);
-}
-
-void merge_tiles()
-{
-    const int count = p.width * p.planes * p.channels;
-    const uint i = linear_group() * uint(local_size_x) + gl_LocalInvocationID.x;
-    if (i >= uint(count))
-        return;
-    const int x = int(i);
-
-    SOFTMAX_VALUE_TYPE maximum = SOFTMAX_VALUE_TYPE(-3.402823466e+38f);
-    for (int i = 0; i < p.axis_tiles; i++)
-        maximum = max(maximum, partial_data[(i * count + x) * 2]);
-
-    SOFTMAX_VALUE_TYPE sum = SOFTMAX_VALUE_TYPE(0.f);
-    for (int i = 0; i < p.axis_tiles; i++)
-    {
-        const int coeff = (i * count + x) * 2;
-        sum += partial_data[coeff + 1] * exp(partial_data[coeff] - maximum);
-    }
-    coefficients_data[x * 2] = maximum;
-    coefficients_data[x * 2 + 1] = SOFTMAX_VALUE_TYPE(1.f) / sum;
-}
-
 void main()
 {
     if (stage == stage_apply)
     {
-        apply();
+        int x = int(gl_GlobalInvocationID.x);
+        int k = int(gl_GlobalInvocationID.y);
+        int outer = int(gl_GlobalInvocationID.z);
+        if (p.linear_apply != 0)
+        {
+            const uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+            const uint gid = group * uint(local_size_x) + gl_LocalInvocationID.x;
+            if (gid >= uint(p.width * p.reduction_size * p.planes * p.channels))
+                return;
+            x = int(gid) % p.width;
+            const int row = int(gid) / p.width;
+            k = row % p.reduction_size;
+            outer = row / p.reduction_size;
+        }
+        const int y = outer % p.planes;
+        const int z = outer / p.planes;
+        const int index = x + k * p.reduction_stride + y * p.plane_stride + z * p.cstep;
+        const int stats = (outer * p.width + x) * 2;
+        const SOFTMAX_VALUE_TYPE maximum = coefficients_data[stats];
+        const SOFTMAX_VALUE_TYPE inverse_sum = coefficients_data[stats + 1];
+        store_slice(index, x, exp(load_slice(index, x) - maximum) * inverse_sum);
         return;
     }
+
     if (stage == stage_merge)
     {
-        merge_tiles();
+        const int count = p.width * p.planes * p.channels;
+        const uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+        const uint gid = group * uint(local_size_x) + gl_LocalInvocationID.x;
+        if (gid >= uint(count))
+            return;
+        const int x = int(gid);
+
+        SOFTMAX_VALUE_TYPE maximum = SOFTMAX_VALUE_TYPE(-3.402823466e+38f);
+        for (int t = 0; t < p.axis_tiles; t++)
+            maximum = max(maximum, partial_data[(t * count + x) * 2]);
+
+        SOFTMAX_VALUE_TYPE sum = SOFTMAX_VALUE_TYPE(0.f);
+        for (int t = 0; t < p.axis_tiles; t++)
+        {
+            const int coeff = (t * count + x) * 2;
+            sum += partial_data[coeff + 1] * exp(partial_data[coeff] - maximum);
+        }
+        coefficients_data[x * 2] = maximum;
+        coefficients_data[x * 2 + 1] = SOFTMAX_VALUE_TYPE(1.f) / sum;
         return;
     }
 
@@ -164,7 +150,8 @@ void main()
     if (p.linear_stats != 0)
     {
         // cover adjacent slices across channels when a column tile straddles a plane
-        const uint slice = linear_group() * uint(tile_width) + uint(column);
+        const uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+        const uint slice = group * uint(tile_width) + uint(column);
         active_slice = slice < uint(p.width * p.planes * p.channels);
         x = active_slice ? int(slice) % p.width : 0;
         const int outer = active_slice ? int(slice) / p.width : 0;

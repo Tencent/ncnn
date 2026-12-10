@@ -466,13 +466,14 @@ int main()
            || test_softmax_contiguous_axis()
            || test_softmax_cpu_fp16a()
            || test_softmax_large()
+           // pack8 rows include a full avx512 block, an eight-element tail and a scalar tail
+           || test_softmax(RandomMat(25, 24), 0)
 #if NCNN_VULKAN
            || test_softmax_gpu_packed_rows()
            || test_softmax_gpu_dynamic_shape()
            || test_softmax_gpu_short_slices()
            || test_softmax_gpu_strided_tiles()
            || test_softmax_gpu_fp16a()
-#endif // NCNN_VULKAN \
-// pack8 rows include a full avx512 block, an eight-element tail and a scalar tail
-           || test_softmax(RandomMat(25, 24), 0);
+#endif // NCNN_VULKAN
+           ;
 }
