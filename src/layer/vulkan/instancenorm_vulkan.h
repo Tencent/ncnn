@@ -35,6 +35,7 @@ public:
     Pipeline* pipeline_instancenorm_per_subgroup_pack4;
     Pipeline* pipeline_instancenorm_apply_stats;
     Pipeline* pipeline_instancenorm_apply_stats_pack4;
+    Pipeline* pipeline_instancenorm_apply_stats_vec4;
 };
 
 } // namespace ncnn
