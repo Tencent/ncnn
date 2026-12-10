@@ -3,8 +3,10 @@
 
 #version 450
 
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
 #extension GL_KHR_shader_subgroup_basic : enable
 #extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
 
 layout(constant_id = 0) const float eps = 0.001f;
 layout(constant_id = 1) const int affine = 0;
@@ -23,10 +25,15 @@ layout(push_constant) uniform parameter
     int fused;
 } p;
 
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
 shared float sums[2][local_size_x];
+#else
+shared float sums[local_size_x];
+#endif
 
-float workgroup_sum(float v, int pass)
+float workgroup_sum(float v, int tid, int pass)
 {
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
     v = subgroupAdd(v);
     if (gl_NumSubgroups == 1)
         return v;
@@ -40,6 +47,22 @@ float workgroup_sum(float v, int pass)
         v += sums[pass][i];
 
     return v;
+#else
+    sums[tid] = v;
+    barrier();
+
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    {
+        if (tid < stride)
+            sums[tid] += sums[tid + stride];
+        barrier();
+    }
+
+    v = sums[0];
+    barrier();
+
+    return v;
+#endif
 }
 
 void main()
@@ -79,7 +102,7 @@ void main()
             sum = next;
         }
     }
-    const float mean = workgroup_sum(dot(sum, vec4(1.f)), 0) / norm_size;
+    const float mean = workgroup_sum(dot(sum, vec4(1.f)), tid, 0) / norm_size;
 
     precise vec4 sqsum = vec4(0.f);
     correction = vec4(0.f);
@@ -106,7 +129,7 @@ void main()
             }
         }
     }
-    const float inv_stddev = inversesqrt(workgroup_sum(dot(sqsum, vec4(1.f)), 1) / norm_size + eps);
+    const float inv_stddev = inversesqrt(workgroup_sum(dot(sqsum, vec4(1.f)), tid, 1) / norm_size + eps);
 
     if (p.fused == 0)
     {

@@ -25,22 +25,8 @@ public:
     VkMat gamma_data_gpu;
     VkMat beta_data_gpu;
 
-    Pipeline* pipeline_groupnorm_reduce_sum4_fp16_to_fp32;
-    Pipeline* pipeline_groupnorm_reduce_sum4_fp32[2];
-    Pipeline* pipeline_groupnorm_reduce_mean;
-    Pipeline* pipeline_groupnorm_sub_mean_square;
-    Pipeline* pipeline_groupnorm_coeffs;
-    Pipeline* pipeline_groupnorm_norm;
-
-    Pipeline* pipeline_groupnorm_reduce_sum4_fp16_to_fp32_pack4;
-    Pipeline* pipeline_groupnorm_reduce_sum4_fp32_pack4[2];
-    Pipeline* pipeline_groupnorm_reduce_mean_pack4;
-    Pipeline* pipeline_groupnorm_sub_mean_square_pack4;
-    Pipeline* pipeline_groupnorm_coeffs_pack4;
-    Pipeline* pipeline_groupnorm_norm_pack4;
-
-    Pipeline* pipeline_groupnorm_subgroup;
-    Pipeline* pipeline_groupnorm_subgroup_pack4;
+    Pipeline* pipeline_groupnorm;
+    Pipeline* pipeline_groupnorm_pack4;
     Pipeline* pipeline_groupnorm_tile_pack4[2];
     Pipeline* pipeline_groupnorm_apply_stats;
     Pipeline* pipeline_groupnorm_apply_stats_pack4;

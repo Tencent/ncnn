@@ -3,8 +3,10 @@
 
 #version 450
 
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
 #extension GL_KHR_shader_subgroup_basic : enable
 #extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
 
 layout(constant_id = 0) const float eps = 0.001f;
 layout(constant_id = 1) const int local_size_x = 128;
@@ -23,10 +25,15 @@ layout(push_constant) uniform parameter
     int packs_per_group;
 } p;
 
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
 shared float sums[2][local_size_x];
+#else
+shared float sums[local_size_x];
+#endif
 
-float workgroup_sum(float v, int pass)
+float workgroup_sum(float v, int tid, int pass)
 {
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
     v = subgroupAdd(v);
     if (gl_NumSubgroups == 1)
         return v;
@@ -40,6 +47,22 @@ float workgroup_sum(float v, int pass)
         v += sums[pass][i];
 
     return v;
+#else
+    sums[tid] = v;
+    barrier();
+
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    {
+        if (tid < stride)
+            sums[tid] += sums[tid + stride];
+        barrier();
+    }
+
+    v = sums[0];
+    barrier();
+
+    return v;
+#endif
 }
 
 void reduce_tile(int tid)
@@ -55,7 +78,7 @@ void reduce_tile(int tid)
     vec4 sum = vec4(0.f);
     for (int x = tid; x < count; x += local_size_x)
         sum += vec4(buffer_ld4(bottom_blob_data, offset + x)) - center;
-    const float mean = workgroup_sum(dot(sum, vec4(1.f)), 0) / samples;
+    const float mean = workgroup_sum(dot(sum, vec4(1.f)), tid, 0) / samples;
 
     vec4 sqsum = vec4(0.f);
     for (int x = tid; x < count; x += local_size_x)
@@ -63,7 +86,7 @@ void reduce_tile(int tid)
         precise vec4 delta = (vec4(buffer_ld4(bottom_blob_data, offset + x)) - center) - mean;
         sqsum += delta * delta;
     }
-    const float m2 = workgroup_sum(dot(sqsum, vec4(1.f)), 1);
+    const float m2 = workgroup_sum(dot(sqsum, vec4(1.f)), tid, 1);
     if (tid == 0)
         partial_data[channel * p.tiles + tile] = vec4(center, mean, m2, samples);
 }
@@ -85,7 +108,7 @@ void merge_tiles(int tid)
         precise float tile_mean = (tile.r - center) + tile.g;
         sum += tile_mean * tile.a;
     }
-    const float mean = workgroup_sum(sum, 0) / samples;
+    const float mean = workgroup_sum(sum, tid, 0) / samples;
 
     float sqsum = 0.f;
     for (int i = tid; i < count; i += local_size_x)
@@ -94,7 +117,7 @@ void merge_tiles(int tid)
         precise float delta = ((tile.r - center) + tile.g) - mean;
         sqsum += tile.b + delta * delta * tile.a;
     }
-    const float inv_stddev = inversesqrt(workgroup_sum(sqsum, 1) / samples + eps);
+    const float inv_stddev = inversesqrt(workgroup_sum(sqsum, tid, 1) / samples + eps);
     if (tid == 0)
     {
         stats_data[g * 3] = center;
