@@ -31,7 +31,7 @@ int LayerNorm_vulkan::create_pipeline(const Option& opt)
     // weights, then let each invocation traverse the runtime extent.
     int local_size_x = std::min(std::max(subgroup_size, 8), 128);
     const bool legacy_adreno = vkdev->info.vendor_id() == 0x5143 && !vkdev->info.queryMaintenance4Features().maintenance4;
-    // Older Adreno drivers can produce incorrect cross-subgroup sums.
+    // older Adreno drivers can produce incorrect cross-subgroup sums
     if (!legacy_adreno || !use_subgroup_ops)
     {
         while (local_size_x < affine_size && local_size_x < 128)
