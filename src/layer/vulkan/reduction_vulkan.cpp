@@ -75,13 +75,14 @@ int Reduction_vulkan::create_pipeline(const Option& opt)
     const int large_size = max_threads >= 256 ? 256 : 128;
     const int small_size = use_subgroup_ops ? std::max(8u, subgroup_size) : std::max(32u, subgroup_size);
 
+    if (!reduce_all)
     {
         std::vector<vk_specialization_type> specializations(1);
         specializations[0].i = operation;
 
         pipeline_reduction = new Pipeline(vkdev);
         pipeline_reduction->set_local_size_xyz(256, 1, 1);
-        int ret = pipeline_reduction->create(LayerShaderType::reduction, opt, specializations);
+        int ret = pipeline_reduction->create(LayerShaderType::reduction, opt_contiguous, specializations);
         if (ret != 0)
             return ret;
     }
@@ -89,12 +90,17 @@ int Reduction_vulkan::create_pipeline(const Option& opt)
     int ret = create_reduction_pipeline(vkdev, pipeline_reduction_contiguous, large_size, operation, ReductionStageContiguous, 0, opt_contiguous);
     if (ret != 0)
         return ret;
-    ret = create_reduction_pipeline(vkdev, pipeline_reduction_partial, large_size, operation, ReductionStagePartial, 0, opt_contiguous);
-    if (ret != 0)
-        return ret;
-    ret = create_reduction_pipeline(vkdev, pipeline_reduction_finish, small_size, operation, ReductionStageFinal, 0, opt_contiguous);
-    if (ret != 0)
-        return ret;
+    if (operation != ReductionOp_PROD)
+    {
+        ret = create_reduction_pipeline(vkdev, pipeline_reduction_partial, large_size, operation, ReductionStagePartial, 0, opt_contiguous);
+        if (ret != 0)
+            return ret;
+        ret = create_reduction_pipeline(vkdev, pipeline_reduction_finish, small_size, operation, ReductionStageFinal, 0, opt_contiguous);
+        if (ret != 0)
+            return ret;
+    }
+    if (reduce_all)
+        return 0;
 
     ret = create_reduction_pipeline(vkdev, pipeline_reduction_channel, 64, operation, ReductionStageChannel, 0, opt_contiguous);
     if (ret != 0)

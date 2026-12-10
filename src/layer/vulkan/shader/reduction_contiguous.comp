@@ -127,15 +127,13 @@ float workgroup_reduce(float v, int tid, int pass, bool maximum, bool broadcast,
 #if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
     if (int(gl_SubgroupSize) >= count)
     {
-        writer = false;
-        if (gl_SubgroupID == 0)
+        // subgroup lane IDs need not be dense when the subgroup is partially active
+        if (writer)
         {
-            const int lane = int(gl_SubgroupInvocationID);
-            const float identity = maximum ? NEG_INF : init_acc();
-            v = lane < count ? partials[pass][lane] : identity;
-            v = maximum ? subgroupMax(v) : subgroup_reduce_acc(v);
-            writer = subgroupElect();
-            if (broadcast && writer)
+            v = partials[pass][0];
+            for (int i = 1; i < count; i++)
+                v = maximum ? max(v, partials[pass][i]) : combine_accum(v, partials[pass][i]);
+            if (broadcast)
                 partials[pass][local_size_x - 1] = v;
         }
         if (!broadcast)
