@@ -9,8 +9,6 @@
 
 namespace ncnn {
 
-namespace {
-
 enum SoftmaxStridedStage
 {
     SoftmaxStridedStats = 0, // also holds SoftmaxStridedOnline when !split_strided
@@ -19,7 +17,7 @@ enum SoftmaxStridedStage
     SoftmaxStridedOnline = 3
 };
 
-bool set_linear_dispatch(VkMat& dispatcher, size_t groups, int threads, const GpuInfo& info)
+static bool set_linear_dispatch(VkMat& dispatcher, size_t groups, int threads, const GpuInfo& info)
 {
     const size_t x = std::min(groups, (size_t)std::min(info.max_workgroup_count_x(), (uint32_t)(INT_MAX / threads)));
     const size_t y = (groups - 1) / x + 1;
@@ -32,7 +30,7 @@ bool set_linear_dispatch(VkMat& dispatcher, size_t groups, int threads, const Gp
     return true;
 }
 
-Mat softmax_local_shape(int dims, const int* extents)
+static Mat softmax_local_shape(int dims, const int* extents)
 {
     if (dims == 1)
         return Mat(std::min(64, extents[0]), 1, 1, (void*)0);
@@ -42,8 +40,6 @@ Mat softmax_local_shape(int dims, const int* extents)
         return Mat(std::min(4, extents[0]), std::min(4, std::min(4, extents[1]) * (dims == 4 ? std::min(4, extents[2]) : 1)), std::min(4, extents[dims - 1]), (void*)0);
     return Mat();
 }
-
-} // namespace
 
 Softmax_vulkan::Softmax_vulkan()
 {
