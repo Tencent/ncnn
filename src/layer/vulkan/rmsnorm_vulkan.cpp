@@ -231,11 +231,11 @@ int RMSNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
     const int tiles = (width - 1) / tile_size + 1;
     const int stats_pack = vec4_rows ? 4 : elempack;
     if ((vec4_rows || tiles >= wave) && groups < (size_t)wave && tiles <= INT_MAX / (int)pipeline_reduce->local_size_x()
-        && bottom_top_blob.total() <= (size_t)INT_MAX / bottom_top_blob.elempack)
+            && bottom_top_blob.total() <= (size_t)INT_MAX / bottom_top_blob.elempack)
     {
         const bool packed_words = stats_pack == 1 && !opt.use_bf16_storage
                                   && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
-                                                          : opt.use_fp16_packed && !opt.use_fp16_storage);
+                                      : opt.use_fp16_packed && !opt.use_fp16_storage);
         const int rows = (int)groups;
         const int total = (channels - 1) * channel_stride + num_groups_per_channel * width;
         std::vector<VkMat> bindings(4);
@@ -274,7 +274,7 @@ int RMSNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
     const Pipeline* pipeline = elempack == 4 ? pipeline_rmsnorm_pack4 : pipeline_rmsnorm;
     const bool packed_words = elempack == 1 && !opt.use_bf16_storage
                               && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
-                                                      : opt.use_fp16_packed && !opt.use_fp16_storage);
+                                  : opt.use_fp16_packed && !opt.use_fp16_storage);
     // cache a row when two loads per lane cover its complete storage words
     const int values_per_word = packed_words ? 2 : 1;
     const int values_per_lane = 2 * values_per_word;
