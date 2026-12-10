@@ -3,8 +3,8 @@
 
 #version 450
 
-layout(constant_id = 0) const float eps = 0.001f;
-layout(constant_id = 1) const int affine = 0;
+layout(constant_id = 0) const int affine = 0;
+layout(constant_id = 1) const float eps = 0.001f;
 layout(constant_id = 2) const int local_size_x = 128;
 layout(constant_id = 3) const int vec4_rows = 0;
 
@@ -148,8 +148,8 @@ void reduce_scalar_row(int group, int tile, int tid)
 
     if (p.stage == 1)
     {
-        const vec4 first = partial_data[group * p.tiles];
-        const float center = first.x + first.y;
+        const vec4 first_partial = partial_data[group * p.tiles];
+        const float center = first_partial.x + first_partial.y;
         precise float sum = 0.f;
         precise float correction = 0.f;
         for (int i = tid; i < p.tiles; i += local_size_x)
@@ -220,7 +220,6 @@ void main()
     }
 
     const int begin = tile * tile_size;
-
     const int offset = group / p.rows * p.cstep + group % p.rows * p.size;
 
     if (p.stage == 0)
