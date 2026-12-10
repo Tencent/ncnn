@@ -201,6 +201,20 @@ static int test_layernorm_gpu_reference(const ncnn::Mat& a, int affine_size)
     return 0;
 }
 
+static int test_layernorm_gpu_long_mean()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    // exercise the merge of many tile means around a distant first sample
+    ncnn::Mat a(8388608, 1, 1);
+    float* ptr = a.channel(0);
+    for (int i = 0; i < a.w * a.h; i++)
+        ptr[i] = i % 2 == 0 ? 0.9f : 1.1f;
+    ptr[0] = 500.1f;
+    return test_layernorm_gpu_reference(a, a.w);
+}
+
 static int test_layernorm_gpu_numerics()
 {
     if (ncnn::get_gpu_count() == 0)
@@ -493,6 +507,7 @@ int main()
            || test_layernorm_5()
 #if NCNN_VULKAN
            || test_layernorm_gpu_numerics()
+           || test_layernorm_gpu_long_mean()
            || test_layernorm_gpu_fp16a()
            || test_layernorm_gpu_scalar_tiles(false)
            || test_layernorm_gpu_scalar_tiles(true)

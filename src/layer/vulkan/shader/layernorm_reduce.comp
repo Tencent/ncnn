@@ -128,17 +128,22 @@ void main()
 
     if (p.stage == 1)
     {
-        const float center = partial_data[group * p.tiles].x;
+        const vec4 first = partial_data[group * p.tiles];
+        const float center = first.x + first.y;
         const int entries = p.tiles;
         const float count_total = float(p.size);
-        float mean = 0.f;
+        precise float sum = 0.f;
+        precise float correction = 0.f;
         for (int i = tid; i < entries; i += local_size_x)
         {
             const vec4 v = partial_data[group * p.tiles + i];
             const float count = v.w;
-            mean += ((v.x - center) + v.y) * count;
+            precise float y = ((v.x - center) + v.y) * count - correction;
+            precise float next = sum + y;
+            correction = (next - sum) - y;
+            sum = next;
         }
-        mean = workgroup_sum(mean, tid) / count_total;
+        const float mean = workgroup_sum(sum, tid) / count_total;
         float m2 = 0.f;
         for (int i = tid; i < entries; i += local_size_x)
         {
