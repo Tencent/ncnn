@@ -590,6 +590,52 @@ static int test_deconvolution_stride_packing_boundary()
     return test_deconvolution(9, 7, 13, 8, 3, 1, 2, 1, 1, 2, 0, 0, 0);
 }
 
+#if NCNN_VULKAN
+static int test_deconvolution_subgroup_gemm(int inch, int outch)
+{
+    ncnn::Mat a = RandomMat(13, 9, inch);
+    std::vector<ncnn::Mat> weights(2);
+    weights[0] = RandomMat(outch * inch * 6);
+    weights[1] = RandomMat(outch);
+
+    ncnn::ParamDict pd;
+    pd.set(0, outch);
+    pd.set(1, 3);
+    pd.set(11, 2);
+    pd.set(3, 2);
+    pd.set(4, 1);
+    pd.set(5, 1);
+    pd.set(6, weights[0].w);
+    pd.set(9, 1);
+
+    ncnn::Option opt;
+    opt.use_packing_layout = true;
+    opt.use_sgemm_convolution = true;
+    opt.use_cooperative_matrix = false;
+    opt.use_shader_local_memory = false;
+    opt.use_subgroup_ops = true;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_fp16_packed = true;
+
+    int ret = test_layer_opt("Deconvolution", pd, weights, opt, a, 0.001f, TEST_LAYER_DISABLE_CPU_TESTING);
+    if (ret != 0)
+        fprintf(stderr, "test_deconvolution_subgroup_gemm failed inch=%d outch=%d\n", inch, outch);
+
+    return ret;
+}
+
+static int test_deconvolution_subgroup_gemm()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    return test_deconvolution_subgroup_gemm(13, 17)
+           || test_deconvolution_subgroup_gemm(16, 17)
+           || test_deconvolution_subgroup_gemm(13, 16);
+}
+#endif // NCNN_VULKAN
+
 int main()
 {
     SRAND(7767517);
@@ -604,5 +650,9 @@ int main()
            || test_deconvolution_load_param_text()
 #endif // NCNN_VALIDATION
            || test_deconvolution_activation_boundaries()
-           || test_deconvolution_stride_packing_boundary();
+           || test_deconvolution_stride_packing_boundary()
+#if NCNN_VULKAN
+           || test_deconvolution_subgroup_gemm()
+#endif // NCNN_VULKAN
+           ;
 }

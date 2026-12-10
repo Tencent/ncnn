@@ -21,6 +21,7 @@ Deconvolution_vulkan::Deconvolution_vulkan()
     pipeline_deconvolution_gemm = 0;
     pipeline_deconvolution_col2im = 0;
 
+    use_subgroup_gemm = false;
     use_cooperative_matrix = false;
     coopmat_M = 0;
     coopmat_N = 0;
@@ -441,38 +442,8 @@ int Deconvolution_vulkan::create_pipeline(const Option& opt)
         {
             Mat weight_data_r2 = weight_data.reshape(maxk, num_input, num_output);
 
-            // unified pack4x4 weight layout: always group input channels by 4
+            // All GEMM layouts group input channels by four.
             const int num_input_packed = (num_input + 3) / 4 * 4;
-
-            weight_data_packed.create(num_input_packed / 4, maxk * num_output / out_elempack, (size_t)4 * 4 * 4, 4 * 4);
-
-            for (int q = 0; q + (out_elempack - 1) < num_output; q += out_elempack)
-            {
-                for (int k = 0; k < maxk; k++)
-                {
-                    float* g00 = weight_data_packed.row(q / out_elempack * maxk + k);
-
-                    for (int p = 0; p < num_input_packed; p += 4)
-                    {
-                        for (int i = 0; i < 4; i++)
-                        {
-                            for (int j = 0; j < 4; j++)
-                            {
-                                if (q + i < num_output && p + j < num_input)
-                                {
-                                    const float* k00 = weight_data_r2.channel(q + i).row(p + j);
-                                    g00[0] = k00[k];
-                                }
-                                else
-                                {
-                                    g00[0] = 0.f;
-                                }
-                                g00++;
-                            }
-                        }
-                    }
-                }
-            }
 
             const int c_packed = num_input_packed / 4;
 
@@ -495,16 +466,95 @@ int Deconvolution_vulkan::create_pipeline(const Option& opt)
                 local_size_xyz.h = std::min(4, out_shape_col.c);
             }
 
-            pipeline_deconvolution_gemm = new Pipeline(vkdev);
-            if (opt.use_shader_local_memory)
+            const uint32_t subgroup_size = vkdev->info.subgroup_size();
+            const uint32_t subgroup_ops = vkdev->info.support_subgroup_ops();
+            const uint32_t required_ops = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_QUAD_BIT;
+            const bool fp16_shuffle = opt.use_fp16_arithmetic && !opt.use_bf16_packed && !opt.use_bf16_storage;
+            use_subgroup_gemm = out_elempack == 1 && opt.use_subgroup_ops && !opt.use_shader_local_memory
+                                && subgroup_size >= 4 && subgroup_size <= vkdev->info.max_workgroup_size_x() && subgroup_size <= vkdev->info.max_workgroup_invocations()
+                                && (subgroup_ops & required_ops) == required_ops
+                                && (!fp16_shuffle || vkdev->info.queryShaderSubgroupExtendedTypesFeatures().shaderSubgroupExtendedTypes)
+                                && (vkdev->info.vendor_id() != 0x5143 || vkdev->info.queryMaintenance4Features().maintenance4);
+
+            if (use_subgroup_gemm)
             {
-                pipeline_deconvolution_gemm->set_local_size_xyz(8, 8, 1);
+                pipeline_deconvolution_gemm = new Pipeline(vkdev);
+                pipeline_deconvolution_gemm->set_subgroup_size(subgroup_size);
+                pipeline_deconvolution_gemm->set_local_size_xyz(subgroup_size, 1, 1);
+                if (pipeline_deconvolution_gemm->create(LayerShaderType::deconvolution_gemm_packed_sg, opt, specializations) != 0)
+                {
+                    delete pipeline_deconvolution_gemm;
+                    pipeline_deconvolution_gemm = 0;
+                    use_subgroup_gemm = false;
+                }
+            }
+            if (!use_subgroup_gemm)
+            {
+                pipeline_deconvolution_gemm = new Pipeline(vkdev);
+                if (opt.use_shader_local_memory)
+                    pipeline_deconvolution_gemm->set_local_size_xyz(8, 8, 1);
+                else
+                    pipeline_deconvolution_gemm->set_optimal_local_size_xyz(local_size_xyz);
+
+                pipeline_deconvolution_gemm->create(LayerShaderType::deconvolution_gemm_packed, opt, specializations);
+            }
+
+            if (use_subgroup_gemm)
+            {
+                // With pack1 column output each row needs one output channel.
+                // Store adjacent rows contiguously for the quad's K loads.
+                weight_data_packed.create(maxk * num_output, c_packed, (size_t)16u, 4);
+                if (weight_data_packed.empty())
+                    return -100;
+
+                for (int p = 0; p < num_input_packed; p += 4)
+                {
+                    float* g00 = weight_data_packed.row(p / 4);
+
+                    for (int q = 0; q < num_output; q++)
+                    {
+                        for (int k = 0; k < maxk; k++)
+                        {
+                            for (int j = 0; j < 4; j++)
+                            {
+                                *g00++ = p + j < num_input ? weight_data_r2.channel(q).row(p + j)[k] : 0.f;
+                            }
+                        }
+                    }
+                }
             }
             else
             {
-                pipeline_deconvolution_gemm->set_optimal_local_size_xyz(local_size_xyz);
+                weight_data_packed.create(num_input_packed / 4, maxk * num_output / out_elempack, (size_t)4 * 4 * 4, 4 * 4);
+
+                for (int q = 0; q + (out_elempack - 1) < num_output; q += out_elempack)
+                {
+                    for (int k = 0; k < maxk; k++)
+                    {
+                        float* g00 = weight_data_packed.row(q / out_elempack * maxk + k);
+
+                        for (int p = 0; p < num_input_packed; p += 4)
+                        {
+                            for (int i = 0; i < 4; i++)
+                            {
+                                for (int j = 0; j < 4; j++)
+                                {
+                                    if (q + i < num_output && p + j < num_input)
+                                    {
+                                        const float* k00 = weight_data_r2.channel(q + i).row(p + j);
+                                        g00[0] = k00[k];
+                                    }
+                                    else
+                                    {
+                                        g00[0] = 0.f;
+                                    }
+                                    g00++;
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            pipeline_deconvolution_gemm->create(LayerShaderType::deconvolution_gemm_packed, opt, specializations);
         }
 
         {
@@ -679,6 +729,7 @@ int Deconvolution_vulkan::destroy_pipeline(const Option& opt)
     delete pipeline_deconvolution_col2im;
     pipeline_deconvolution_col2im = 0;
 
+    use_subgroup_gemm = false;
     use_cooperative_matrix = false;
     coopmat_M = 0;
     coopmat_N = 0;
@@ -806,8 +857,9 @@ int Deconvolution_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkC
                 constants[6].i = num_input;
 
                 VkMat dispatcher;
-                dispatcher.w = (top_blob_col.cstep + 3) / 4;
-                dispatcher.h = top_blob_col.c;
+                dispatcher.w = use_subgroup_gemm ? bottom_blob.w * bottom_blob.h : (top_blob_col.cstep + 3) / 4;
+                const int rows_per_quad = elempack == 4 ? 2 : 4;
+                dispatcher.h = use_subgroup_gemm ? (top_blob_col.c + rows_per_quad - 1) / rows_per_quad : top_blob_col.c;
                 dispatcher.c = 1;
 
                 cmd.record_pipeline(pipeline_deconvolution_gemm, bindings, constants, dispatcher);

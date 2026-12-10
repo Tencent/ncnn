@@ -1,0 +1,154 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_quad : require
+#if NCNN_fp16_arithmetic && !NCNN_bf16_storage && !NCNN_bf16_packed
+#extension GL_EXT_shader_subgroup_extended_types_float16 : require
+#endif
+
+// Match the specialization and descriptor layouts of deconvolution_gemm_packed.
+layout(constant_id = 0) const int maxk = 1;
+layout(constant_id = 1) const int elempack = 1;
+layout(constant_id = 2) const int out_elempack = 1;
+
+#define shape_constant_id_offset 3
+layout(constant_id = shape_constant_id_offset + 0) const int w = 0;
+layout(constant_id = shape_constant_id_offset + 1) const int h = 0;
+layout(constant_id = shape_constant_id_offset + 2) const int c = 0;
+layout(constant_id = shape_constant_id_offset + 3) const int cstep = 0;
+
+layout(constant_id = shape_constant_id_offset + 4) const int outcstep = 0;
+layout(constant_id = shape_constant_id_offset + 5) const int outc = 0;
+layout(constant_id = shape_constant_id_offset + 6) const int num_input = 0;
+
+// scalar view (for pack1 input/output access)
+layout(binding = 0) readonly buffer bottom_blob_1 { sfp bottom_blob_data_1[]; };
+layout(binding = 1) writeonly buffer col_blob_1 { sfp col_blob_data_1[]; };
+
+// vec4 view (for pack4 input/output access, weight always vec4)
+layout(binding = 2) readonly buffer bottom_blob_4 { sfpvec4 bottom_blob_data_4[]; };
+layout(binding = 3) writeonly buffer col_blob_4 { sfpvec4 col_blob_data_4[]; };
+layout(binding = 4) readonly buffer weight_blob { sfpvec4 weight_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int w;
+    int h;
+    int c;
+    int cstep;
+
+    int outcstep;
+    int outc;
+    int num_input;
+} p;
+
+afpvec4 load_input(int spatial, int group)
+{
+    if (elempack == 4)
+        return buffer_ld4(bottom_blob_data_4, group * psc(cstep) + spatial);
+
+    const int channel = group * 4;
+    const int step = psc(cstep);
+    const int offset = channel * step + spatial;
+    afpvec4 v = afpvec4(0.f);
+    v.r = buffer_ld1(bottom_blob_data_1, offset);
+    if (channel + 1 < psc(num_input)) v.g = buffer_ld1(bottom_blob_data_1, offset + step);
+    if (channel + 2 < psc(num_input)) v.b = buffer_ld1(bottom_blob_data_1, offset + 2 * step);
+    if (channel + 3 < psc(num_input)) v.a = buffer_ld1(bottom_blob_data_1, offset + 3 * step);
+    return v;
+}
+
+afpvec4 load_spatial(int channel, int x, int outsize)
+{
+    if (channel >= psc(num_input))
+        return afpvec4(0.f);
+
+    const int offset = channel * psc(cstep) + x;
+    if (x + 3 < psc(cstep) && psc(cstep) % 4 == 0)
+        return buffer_ld4(bottom_blob_data_4, offset / 4);
+
+    const ivec4 index = channel * psc(cstep) + min(x + ivec4(0, 1, 2, 3), ivec4(outsize - 1));
+    return afpvec4(buffer_ld1(bottom_blob_data_1, index.r), buffer_ld1(bottom_blob_data_1, index.g),
+                   buffer_ld1(bottom_blob_data_1, index.b), buffer_ld1(bottom_blob_data_1, index.a));
+}
+
+void store_output(int x, int row, int outsize, afpvec4 sum)
+{
+    const int index = row * psc(outcstep) + x;
+    if (x + 3 < outsize && psc(outcstep) % 4 == 0)
+    {
+        buffer_st4(col_blob_data_4, index / 4, sum);
+    }
+    else
+    {
+        buffer_st1(col_blob_data_1, index, sum.r);
+        if (x + 1 < outsize) buffer_st1(col_blob_data_1, index + 1, sum.g);
+        if (x + 2 < outsize) buffer_st1(col_blob_data_1, index + 2, sum.b);
+        if (x + 3 < outsize) buffer_st1(col_blob_data_1, index + 3, sum.a);
+    }
+}
+
+// For pack1 input a lane loads one K channel for four adjacent pixels.
+void deconvolution_pack1_input()
+{
+    const int lane = int(gl_SubgroupInvocationID);
+    const int lane_in_quad = lane % 4;
+    const int row = int(gl_WorkGroupID.y) * 4 + lane_in_quad;
+    const int x = int(gl_WorkGroupID.x * gl_SubgroupSize) + lane - lane_in_quad;
+    const int outsize = psc(w) * psc(h);
+    const int spatial = min(x, (outsize - 1) / 4 * 4);
+    const int weight_row = min(row, psc(outc) - 1);
+    afpvec4 sum = afpvec4(0.f);
+    for (int group = 0; group < psc(c); group++)
+    {
+        const afpvec4 a = load_spatial(group * 4 + lane_in_quad, spatial, outsize);
+        const afpvec4 b = buffer_ld4(weight_data, group * psc(outc) + weight_row);
+        const afpmat4 inputs = afpmat4(subgroupQuadBroadcast(a, 0), subgroupQuadBroadcast(a, 1),
+                                       subgroupQuadBroadcast(a, 2), subgroupQuadBroadcast(a, 3));
+        sum += inputs * b;
+    }
+    if (x >= outsize || row >= psc(outc))
+        return;
+
+    store_output(x, row, outsize, sum);
+}
+
+// Pack4 input supplies all four K values for a pixel in one load.
+void deconvolution_pack1()
+{
+    // Four spatial positions for each of two rows in a quad.
+    const int lane = int(gl_SubgroupInvocationID);
+    const int pair = lane / 2 % 2;
+    const int parity = lane % 2;
+    const int row = int(gl_WorkGroupID.y) * 2 + pair;
+    const int base_x = int(gl_WorkGroupID.x * gl_SubgroupSize) + lane / 4 * 4;
+    const int x = base_x + parity;
+    const int outsize = psc(w) * psc(h);
+    const int i0 = min(x, outsize - 1);
+    const int i1 = min(x + 2, outsize - 1);
+    const int weight_row = min(row, psc(outc) - 1);
+    afpvec2 sum = afpvec2(0.f);
+    for (int group = 0; group < psc(c); group++)
+    {
+        const afpvec4 weight = buffer_ld4(weight_data, group * psc(outc) + weight_row);
+        sum += afpvec2(dot(load_input(i0, group), weight), dot(load_input(i1, group), weight));
+    }
+
+    const afpvec2 other = subgroupQuadSwapHorizontal(sum);
+    if (parity != 0 || row >= psc(outc) || base_x >= outsize)
+        return;
+
+    const afpvec4 spatial = afpvec4(sum.x, other.x, sum.y, other.y);
+    store_output(base_x, row, outsize, spatial);
+}
+
+void main()
+{
+    if (elempack == 1)
+        deconvolution_pack1_input();
+    else
+        deconvolution_pack1();
+}
