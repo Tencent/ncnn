@@ -13,13 +13,14 @@ layout(constant_id = 1) const int local_size_x = 256;
 layout(constant_id = 2) const int stage = 0;
 layout(constant_id = 3) const int spatial_axis = 0;
 
+const int STAGE_CONTIGUOUS = 0;
 const int STAGE_PARTIAL = 1;
 const int STAGE_FINAL = 2;
 const int STAGE_CHANNEL = 3;
 const int STAGE_CHANNEL_PACK2 = 4;
 const int STAGE_CHANNEL_TILED = 5;
 const int STAGE_CHANNEL_TILED_PACK2 = 6;
-const int tile_size = 4096;
+const int TILE_SIZE = 4096;
 
 layout(binding = 0) writeonly buffer top_blob { sfp top_blob_data[]; };
 layout(binding = 1) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
@@ -43,8 +44,9 @@ layout(push_constant) uniform parameter
 shared float partials[2][local_size_x];
 shared vec2 channel_partials[2][local_size_x];
 
-const float FLT_MAX_VALUE = 3.402823466e+38;
-const float FLT_MIN_VALUE = 1.175494351e-38;
+const float FLT_MAX_VALUE = 3.402823466e+38f;
+const float FLT_MIN_VALUE = 1.175494351e-38f;
+const float NEG_INF = uintBitsToFloat(0xff800000u);
 
 float init_acc()
 {
@@ -129,7 +131,7 @@ float workgroup_reduce(float v, int tid, int pass, bool maximum, bool broadcast,
         if (gl_SubgroupID == 0)
         {
             const int lane = int(gl_SubgroupInvocationID);
-            const float identity = maximum ? uintBitsToFloat(0xff800000u) : init_acc();
+            const float identity = maximum ? NEG_INF : init_acc();
             v = lane < count ? partials[pass][lane] : identity;
             v = maximum ? subgroupMax(v) : subgroup_reduce_acc(v);
             writer = subgroupElect();
@@ -216,6 +218,11 @@ vec2 reduce_channel_lanes(vec2 v, int tid, int pass, bool maximum)
     return channel_partials[pass][(tid & (tile_width - 1))];
 }
 
+int channel_output_index(int out_index)
+{
+    return out_index / p.output_plane * p.output_cstep + out_index % p.output_plane;
+}
+
 void reduce_channels()
 {
     const int tid = int(gl_LocalInvocationID.x);
@@ -232,7 +239,7 @@ void reduce_channels()
     vec2 value = vec2(init_acc());
     if (op == 10)
     {
-        vec2 shift = vec2(uintBitsToFloat(0xff800000u));
+        vec2 shift = vec2(NEG_INF);
         if (out_index < output_count)
         {
             for (int c = channel_lane; c < p.reduce_size; c += channel_step)
@@ -265,7 +272,7 @@ void reduce_channels()
 
     if (channel_lane == 0 && out_index < output_count)
     {
-        const int index = out_index / p.output_plane * p.output_cstep + out_index % p.output_plane;
+        const int index = channel_output_index(out_index);
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
         if (stage == STAGE_CHANNEL_TILED_PACK2)
         {
@@ -275,11 +282,6 @@ void reduce_channels()
 #endif
         buffer_st1(top_blob_data, index, afp(finalize_out(value.r)));
     }
-}
-
-int channel_output_index(int out_index)
-{
-    return out_index / p.output_plane * p.output_cstep + out_index % p.output_plane;
 }
 
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
@@ -295,7 +297,7 @@ void reduce_channel_pair(int out_index)
     vec2 value = vec2(init_acc());
     if (op == 10)
     {
-        vec2 shift = vec2(uintBitsToFloat(0xff800000u));
+        vec2 shift = vec2(NEG_INF);
         for (int c = 0; c < p.reduce_size; c++)
             shift = max(shift, load_channel_pair(c, input_base, input_step));
 
@@ -332,7 +334,7 @@ void reduce_channels_direct()
     float value = init_acc();
     if (op == 10)
     {
-        float shift = uintBitsToFloat(0xff800000u);
+        float shift = NEG_INF;
         for (int c = 0; c < p.reduce_size; c++)
             shift = max(shift, float(buffer_ld1(bottom_blob_data, c * input_step + input_base)));
 
@@ -388,8 +390,8 @@ void main()
         base = out_index / rows_per_channel * p.input_cstep + out_index % rows_per_channel * p.reduce_size;
 
     const int partial_base = out_index * p.tiles;
-    const int start = stage == STAGE_PARTIAL ? tile * tile_size : 0;
-    const int end = stage == STAGE_PARTIAL ? start + min(tile_size, p.reduce_size - start)
+    const int start = stage == STAGE_PARTIAL ? tile * TILE_SIZE : 0;
+    const int end = stage == STAGE_PARTIAL ? start + min(TILE_SIZE, p.reduce_size - start)
                     : stage == STAGE_FINAL ? p.tiles
                                            : p.reduce_size;
 
@@ -397,7 +399,7 @@ void main()
     bool writer;
     if (op == 10)
     {
-        float vmax = uintBitsToFloat(0xff800000u);
+        float vmax = NEG_INF;
         for (int t = start + tid; t < end; t += local_size_x)
             vmax = max(vmax, load_value(t, base, partial_base));
 
@@ -431,9 +433,6 @@ void main()
         if (stage == STAGE_PARTIAL)
             partials_data[partial_base + tile] = outv;
         else
-        {
-            const int index = out_index / p.output_plane * p.output_cstep + out_index % p.output_plane;
-            buffer_st1(top_blob_data, index, afp(finalize_out(outv)));
-        }
+            buffer_st1(top_blob_data, channel_output_index(out_index), afp(finalize_out(outv)));
     }
 }
