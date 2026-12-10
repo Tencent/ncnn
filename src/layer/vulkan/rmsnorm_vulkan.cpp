@@ -155,7 +155,7 @@ int RMSNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
     const bool packed_words = elempack == 1 && !opt.use_bf16_storage
                               && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
                                   : opt.use_fp16_packed && !opt.use_fp16_storage);
-    // Cache a row when two loads per lane cover its complete storage words.
+    // cache a row when two loads per lane cover its complete storage words
     const int values_per_word = packed_words ? 2 : 1;
     const int values_per_lane = 2 * values_per_word;
     if (group_size <= (int)pipeline->local_size_x() * values_per_lane && group_size >= values_per_word)

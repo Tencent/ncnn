@@ -134,7 +134,7 @@ void main()
     const int stride = local_size_x * 2;
     const int t0 = start + tid * 2;
     const int t1 = t0 + stride;
-    // Keep complete words in registers for the normalization pass.
+    // keep complete words in registers for the normalization pass
     vec2 first = vec2(0.f);
     vec2 second = vec2(0.f);
     if (cache_row != 0)

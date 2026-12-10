@@ -163,7 +163,7 @@ static int test_rmsnorm_gpu_cached_rows()
     const int subgroup_size = (int)info.subgroup_size();
     for (int i = 0; i < 2; i++)
     {
-        // Odd rows share storage words. Exercise both sides of the cache tile.
+        // odd rows share storage words. Exercise both sides of the cache tile
         const int width = 4 * subgroup_size + (i == 0 ? -1 : 1);
         const ncnn::Mat a = RandomMat(width, 3, 3);
         ncnn::ParamDict pd;
