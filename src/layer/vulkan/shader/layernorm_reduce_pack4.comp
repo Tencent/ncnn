@@ -52,14 +52,42 @@ vec4 mask_row(vec4 v, int t, int first, int last)
     return mix(v, vec4(0.f), greaterThanEqual(positions, ivec4(last)));
 }
 
+vec4 load_gamma_row(int t)
+{
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+    const int word = t / 2;
+    const vec2 a = vec2(buffer_ld2(gamma_data, word));
+    const vec2 b = vec2(buffer_ld2(gamma_data, word + 1));
+    if ((t & 1) == 0)
+        return vec4(a, b);
+    return vec4(a.y, b, vec2(buffer_ld2(gamma_data, word + 2)).x);
+#else
+    return vec4(buffer_ld1(gamma_data, t), buffer_ld1(gamma_data, t + 1), buffer_ld1(gamma_data, t + 2), buffer_ld1(gamma_data, t + 3));
+#endif
+}
+
+vec4 load_beta_row(int t)
+{
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+    const int word = t / 2;
+    const vec2 a = vec2(buffer_ld2(beta_data, word));
+    const vec2 b = vec2(buffer_ld2(beta_data, word + 1));
+    if ((t & 1) == 0)
+        return vec4(a, b);
+    return vec4(a.y, b, vec2(buffer_ld2(beta_data, word + 2)).x);
+#else
+    return vec4(buffer_ld1(beta_data, t), buffer_ld1(beta_data, t + 1), buffer_ld1(beta_data, t + 2), buffer_ld1(beta_data, t + 3));
+#endif
+}
+
 vec4 apply_row(vec4 v, vec4 stats, int t)
 {
     precise vec4 d = (v - stats.x) - stats.y;
     v = d * stats.z;
     if (affine != 0)
     {
-        const vec4 gamma = vec4(buffer_ld1(gamma_data, t), buffer_ld1(gamma_data, t + 1), buffer_ld1(gamma_data, t + 2), buffer_ld1(gamma_data, t + 3));
-        const vec4 beta = vec4(buffer_ld1(beta_data, t), buffer_ld1(beta_data, t + 1), buffer_ld1(beta_data, t + 2), buffer_ld1(beta_data, t + 3));
+        const vec4 gamma = load_gamma_row(t);
+        const vec4 beta = load_beta_row(t);
         v = v * gamma + beta;
     }
     return v;
