@@ -174,14 +174,14 @@ int GroupNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
     const bool packed_words = elempack == 1 && !opt.use_bf16_storage
                               && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
                                   : opt.use_fp16_packed && !opt.use_fp16_storage);
-    // Split the statistics when model groups alone cannot keep the subgroups
-    // busy and the spatial plane contains multiple tiles.
+    // split the statistics when model groups alone cannot keep the subgroups
+    // busy and the spatial plane contains multiple tiles
     const Pipeline* pipeline_tile = elempack == 4 ? pipeline_groupnorm_tile_pack4[0] : 0;
     const int tile_size = pipeline_tile ? pipeline_tile->local_size_x() * 8 : 1;
     const int tiles = (size_virtual - 1) / tile_size + 1;
     const int packs_per_group = channels_g / 4;
-    // Amortize the merge and application over full tiles. A wide subgroup
-    // needs proportionally more work to beat the fused dispatch.
+    // amortize the merge and application over full tiles. A wide subgroup
+    // needs proportionally more work to beat the fused dispatch
     const uint32_t subgroup_ratio = vkdev->info.subgroup_size() / vkdev->info.min_subgroup_size();
     const size_t full_tiles_per_group = (size_t)size_virtual * packs_per_group / tile_size;
     const bool tiled = pipeline_tile && tiles > 1 && full_tiles_per_group > subgroup_ratio
@@ -190,8 +190,8 @@ int GroupNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
                        && (uint32_t)c_virtual <= vkdev->info.max_workgroup_count_y()
                        && (size_t)tiles * c_virtual <= (size_t)INT_MAX;
 
-    // Wide discrete subgroups benefit from avoiding a separate apply dispatch.
-    // With other configurations, the model's group count bounds parallel writeback.
+    // wide discrete subgroups benefit from avoiding a separate apply dispatch
+    // with other configurations, the model's group count bounds parallel writeback
     const bool wide_subgroups = vkdev->info.prefer_shader_local_memory() && vkdev->info.subgroup_size() >= 64;
     const bool parallel_groups = group >= (int)vkdev->info.min_subgroup_size();
     const bool fused = !tiled && (channels_g == elempack || wide_subgroups || parallel_groups) && (!packed_words || cstep_virtual % 2 == 0)

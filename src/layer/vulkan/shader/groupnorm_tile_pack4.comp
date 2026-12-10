@@ -99,8 +99,8 @@ void merge_tiles(int tid)
     const float center = partial_data[offset].r;
     const float samples = float(p.size * p.packs_per_group * 4);
 
-    // Each tile stores a local origin, its mean relative to that origin,
-    // its sum of squared deviations from its mean, and its sample count.
+    // each tile stores a local origin, its mean relative to that origin,
+    // its sum of squared deviations from its mean, and its sample count
     float sum = 0.f;
     for (int i = tid; i < count; i += local_size_x)
     {

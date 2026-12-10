@@ -249,7 +249,7 @@ static int test_groupnorm_gpu_fp16_shape_hint()
     if (ncnn::get_gpu_count() == 0)
         return 0;
 
-    // The pipeline must use runtime extents and the FP16 VkMat channel stride.
+    // the pipeline must use runtime extents and the FP16 VkMat channel stride
     ncnn::Mat a(65, 2, 15);
     for (int q = 0; q < a.c; q++)
     {
@@ -293,8 +293,8 @@ static int test_groupnorm_gpu_numerics()
     if (ncnn::get_gpu_count() == 0)
         return 0;
 
-    // The true mean can fall between FP32 values at the input offset.
-    // Exercise both an aligned group and one that crosses a pack4 boundary.
+    // the true mean can fall between FP32 values at the input offset
+    // exercise both an aligned group and one that crosses a pack4 boundary
     ncnn::Mat shifted(31, 1, 16);
     for (int q = 0; q < shifted.c; q++)
     {
@@ -306,7 +306,7 @@ static int test_groupnorm_gpu_numerics()
             || test_groupnorm_gpu_reference(shifted, 8, 1, 0.0001f, true))
         return -1;
 
-    // Merge tiles with different local origins around a large common offset.
+    // merge tiles with different local origins around a large common offset
     ncnn::Mat tiled(4097, 1, 12);
     for (int q = 0; q < tiled.c; q++)
     {

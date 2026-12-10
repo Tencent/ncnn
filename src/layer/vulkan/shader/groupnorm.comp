@@ -122,7 +122,7 @@ void main()
         return;
     }
 
-    // Every invocation must finish reading the input statistics before any in-place store.
+    // every invocation must finish reading the input statistics before any in-place store
     memoryBarrierBuffer();
     barrier();
 
@@ -142,7 +142,7 @@ void main()
         const float gamma = affine != 0 ? float(buffer_ld1(gamma_data, channel)) : 1.f;
         const float beta = affine != 0 ? float(buffer_ld1(beta_data, channel)) : 0.f;
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-        // The caller ensures channel starts are word-aligned for in-place fusion.
+        // the caller ensures channel starts are word-aligned for in-place fusion
         if (x + 1 < p.size)
         {
             precise vec2 delta = (vec2(buffer_ld2(bottom_top_blob_data, index / 2)) - center) - mean;

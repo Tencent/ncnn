@@ -77,8 +77,8 @@ void main()
     const float norm_size = float(p.size * p.channels_per_group);
     const float center = vec4(buffer_ld4(bottom_top_blob_data, first_pack * p.cstep))[first_channel % 4];
 
-    // Partition short spatial axes across channels. The inner loop then walks
-    // each channel linearly without division, modulus, or a per-element lane mask.
+    // partition short spatial axes across channels. The inner loop then walks
+    // each channel linearly without division, modulus, or a per-element lane mask
     const int spatial_shift = min(findMSB(p.size - 1) + 1, findMSB(local_size_x));
     const int spatial_lanes = 1 << spatial_shift;
     const int spatial_lane = tid & (spatial_lanes - 1);
@@ -142,7 +142,7 @@ void main()
         return;
     }
 
-    // Every invocation must finish reading the input statistics before any in-place store.
+    // every invocation must finish reading the input statistics before any in-place store
     memoryBarrierBuffer();
     barrier();
 
