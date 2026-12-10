@@ -209,17 +209,17 @@ int GroupNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
     const int wave = std::max(2u, vkdev->info.min_subgroup_size());
     VkMat partials;
     if (pipeline_reduce && group < wave && spatial_tiles > 1
-        && (size_t)spatial_tiles * channels_g >= (size_t)wave
-        && spatial_tiles <= INT_MAX / (int)pipeline_reduce->local_size_x()
-        && (size_t)c_virtual * spatial_tiles <= INT_MAX
-        && bottom_top_blob.total() <= (size_t)INT_MAX / elempack)
+            && (size_t)spatial_tiles * channels_g >= (size_t)wave
+            && spatial_tiles <= INT_MAX / (int)pipeline_reduce->local_size_x()
+            && (size_t)c_virtual * spatial_tiles <= INT_MAX
+            && bottom_top_blob.total() <= (size_t)INT_MAX / elempack)
         partials.create(spatial_tiles * c_virtual, 16u * (elempack == 4 ? 3 : 1), 4, opt.workspace_vkallocator);
     const bool split = !partials.empty();
 
     const Pipeline* pipeline = elempack == 4 ? pipeline_groupnorm_pack4 : pipeline_groupnorm;
     const bool packed_words = elempack == 1 && !opt.use_bf16_storage
                               && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
-                                                      : opt.use_fp16_packed && !opt.use_fp16_storage);
+                                  : opt.use_fp16_packed && !opt.use_fp16_storage);
     // split the statistics when model groups alone cannot keep the subgroups
     // busy and the spatial plane contains multiple tiles
     const Pipeline* pipeline_tile = elempack == 4 ? pipeline_groupnorm_tile_pack4[0] : 0;
