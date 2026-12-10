@@ -8,6 +8,9 @@ layout(constant_id = 1) const float eps = 0.001f;
 layout(constant_id = 2) const int local_size_x = 128;
 layout(constant_id = 3) const int stage = 0;
 
+#define STAGE_TILE  0
+#define STAGE_FINAL 1
+
 layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
 layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
 layout(binding = 2) buffer partial_blob { vec4 partial_data[]; };
@@ -89,7 +92,7 @@ void main()
     const int first = offset - base;
     const int last = min(offset + p.size - base, tile_size * 4);
 
-    if (stage == 0)
+    if (stage == STAGE_TILE)
     {
         vec4 sum = vec4(0.f);
         for (int j = 0; j < 8; j++)
@@ -107,7 +110,7 @@ void main()
         return;
     }
 
-    if (stage == 1)
+    if (stage == STAGE_FINAL)
     {
         float sum = 0.f;
         for (int i = tid; i < p.tiles; i += local_size_x)
