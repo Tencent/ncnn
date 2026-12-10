@@ -1,0 +1,163 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const float eps = 0.001f;
+layout(constant_id = 1) const int affine = 0;
+layout(constant_id = 2) const int local_size_x = 128;
+
+layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
+layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
+layout(binding = 2) readonly buffer beta_blob { sfp beta_data[]; };
+layout(binding = 3) buffer partial_blob { vec4 partial_data[]; };
+layout(binding = 4) buffer stats_blob { vec4 stats_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int size;
+    int cstep;
+    int rows;
+    int tiles;
+    int total;
+    int stage;
+} p;
+
+const int tile_size = local_size_x * 8;
+shared float sums[local_size_x];
+
+float workgroup_sum(float v, int tid)
+{
+    sums[tid] = v;
+    barrier();
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    {
+        if (tid < stride)
+            sums[tid] += sums[tid + stride];
+        barrier();
+    }
+    v = sums[0];
+    barrier();
+    return v;
+}
+
+float normalize(float v, vec4 stats, int t)
+{
+    precise float d = (v - stats.x) - stats.y;
+    v = d * stats.z;
+    if (affine != 0)
+        v = v * float(buffer_ld1(gamma_data, t)) + float(buffer_ld1(beta_data, t));
+    return v;
+}
+
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+void apply_word(int index)
+{
+    if (index >= p.total)
+        return;
+
+    const ivec2 indices = ivec2(index, index + 1);
+    const ivec2 channel = indices / p.cstep;
+    const ivec2 within_channel = indices - channel * p.cstep;
+    const ivec2 row = within_channel / p.size;
+    const ivec2 t = within_channel - row * p.size;
+    const ivec2 group = channel * p.rows + row;
+    const bvec2 valid = bvec2(row.x < p.rows, index + 1 < p.total && row.y < p.rows);
+
+    // one invocation owns both halves even when they belong to different rows
+    if (all(valid))
+    {
+        vec2 v = vec2(buffer_ld2(bottom_top_blob_data, index / 2));
+        v = vec2(normalize(v.x, stats_data[group.x], t.x), normalize(v.y, stats_data[group.y], t.y));
+        buffer_st2(bottom_top_blob_data, index / 2, afpvec2(v));
+    }
+    else if (any(valid))
+    {
+        const int lane = valid.x ? 0 : 1;
+        const float v = float(buffer_ld1(bottom_top_blob_data, indices[lane]));
+        buffer_st1(bottom_top_blob_data, indices[lane], afp(normalize(v, stats_data[group[lane]], t[lane])));
+    }
+}
+#endif
+
+void main()
+{
+    const int tid = int(gl_LocalInvocationID.x);
+    const int group = int(gl_WorkGroupID.y);
+    const int tile = int(gl_WorkGroupID.x);
+
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+    if (p.stage == 2)
+    {
+        const uint word = gl_GlobalInvocationID.x;
+        if (word < (uint(p.total) + 1) / 2)
+            apply_word(int(word * 2));
+        return;
+    }
+#endif
+
+    const int begin = tile * tile_size;
+    const int offset = group / p.rows * p.cstep + group % p.rows * p.size;
+
+    if (p.stage == 0)
+    {
+        const int count = min(tile_size, p.size - begin);
+        const float center = float(buffer_ld1(bottom_top_blob_data, offset + begin));
+        float sum = 0.f;
+        float cached[8];
+        for (int j = 0; j < 8; j++)
+        {
+            const int i = tid + j * local_size_x;
+            const float v = i < count ? float(buffer_ld1(bottom_top_blob_data, offset + begin + i)) - center : 0.f;
+            cached[j] = v;
+            sum += v;
+        }
+        const float mean = workgroup_sum(sum, tid) / float(count);
+        float m2 = 0.f;
+        for (int j = 0; j < 8; j++)
+        {
+            const float d = cached[j] - mean;
+            if (tid + j * local_size_x < count)
+                m2 += d * d;
+        }
+        m2 = workgroup_sum(m2, tid);
+        if (tid == 0)
+            partial_data[group * p.tiles + tile] = vec4(center, mean, m2, float(count));
+        return;
+    }
+
+    if (p.stage == 1)
+    {
+        const float center = partial_data[group * p.tiles].x;
+        const int entries = p.tiles;
+        const float count_total = float(p.size);
+        float mean = 0.f;
+        for (int i = tid; i < entries; i += local_size_x)
+        {
+            const vec4 v = partial_data[group * p.tiles + i];
+            const float count = v.w;
+            mean += ((v.x - center) + v.y) * count;
+        }
+        mean = workgroup_sum(mean, tid) / count_total;
+        float m2 = 0.f;
+        for (int i = tid; i < entries; i += local_size_x)
+        {
+            const vec4 v = partial_data[group * p.tiles + i];
+            const float count = v.w;
+            const float d = ((v.x - center) + v.y) - mean;
+            m2 += v.z + d * d * count;
+        }
+        m2 = workgroup_sum(m2, tid);
+        if (tid == 0)
+            stats_data[group] = vec4(center, mean, inversesqrt(m2 / count_total + eps), 0.f);
+        return;
+    }
+
+    const vec4 stats = stats_data[group];
+    const int end = begin + min(tile_size, p.size - begin);
+    for (int t = begin + tid; t < end; t += local_size_x)
+    {
+        const float v = float(buffer_ld1(bottom_top_blob_data, offset + t));
+        buffer_st1(bottom_top_blob_data, offset + t, afp(normalize(v, stats, t)));
+    }
+}

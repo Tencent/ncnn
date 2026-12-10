@@ -24,6 +24,7 @@ layout(push_constant) uniform parameter
 {
     int group_size;
     int cstep;
+    int rows;
 } p;
 
 #if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
@@ -65,6 +66,9 @@ vec4 workgroup_sum(vec4 v, int tid, int pass)
 
     return v;
 #else
+    if (local_size_x == 1)
+        return v;
+
     sums[tid] = v;
     barrier();
 
@@ -85,7 +89,9 @@ vec4 workgroup_sum(vec4 v, int tid, int pass)
 void main()
 {
     const int tid = int(gl_LocalInvocationID.x);
-    const int gy = int(gl_WorkGroupID.y);
+    const int gy = local_size_x == 1 ? int(gl_GlobalInvocationID.y) : int(gl_WorkGroupID.y);
+    if (gy >= p.rows)
+        return;
     const int gz = int(gl_WorkGroupID.z);
     const int offset = gz * p.cstep + gy * p.group_size;
     const float inv_size = 1.f / float(p.group_size);
@@ -115,8 +121,11 @@ void main()
     const vec4 inv_stddev = inversesqrt(workgroup_sum(sqsum, tid, 1) * inv_size + vec4(eps));
 
     // finish reading the inputs for the statistics before updating in place
-    memoryBarrierBuffer();
-    barrier();
+    if (local_size_x != 1)
+    {
+        memoryBarrierBuffer();
+        barrier();
+    }
 
     for (int t = tid; t < p.group_size; t += local_size_x)
     {

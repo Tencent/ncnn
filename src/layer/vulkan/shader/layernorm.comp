@@ -23,6 +23,7 @@ layout(push_constant) uniform parameter
 {
     int group_size;
     int cstep;
+    int rows;
 } p;
 
 #if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic

@@ -207,11 +207,11 @@ static int test_layernorm_gpu_numerics()
         return 0;
 
     const int subgroup_size = std::max(4, std::min(128, (int)ncnn::get_gpu_device()->info.subgroup_size()));
-    const int sizes[] = {subgroup_size - 1, subgroup_size, subgroup_size + 1, subgroup_size * 2 + 1, 4096, 16384};
+    const int sizes[] = {subgroup_size - 1, subgroup_size, subgroup_size + 1, subgroup_size * 2 + 1, 4096, 16384, 32768, 32769};
     const int channels[] = {1, 4};
     for (int c = 0; c < 2; c++)
     {
-        for (int s = 0; s < 6; s++)
+        for (int s = 0; s < 8; s++)
         {
             ncnn::Mat a(sizes[s], 1, channels[c]);
             for (int q = 0; q < a.c; q++)
