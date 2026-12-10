@@ -90,17 +90,22 @@ void main()
         return;
     }
 
-    const float center = load_partial(group * p.channels_per_group, 0).x;
+    const vec4 first = load_partial(group * p.channels_per_group, 0);
+    const float center = first.x + first.y;
     const int entries = p.tiles * p.channels_per_group;
     const float count_total = float(p.size) * float(p.channels_per_group);
-    float mean = 0.f;
+    precise float sum = 0.f;
+    precise float correction = 0.f;
     for (int i = tid; i < entries; i += local_size_x)
     {
         const vec4 v = load_partial(group * p.channels_per_group + i / p.tiles, i % p.tiles);
         const float count = float(min(tile_size, p.size - i % p.tiles * tile_size));
-        mean += ((v.x - center) + v.y) * count;
+        precise float y = ((v.x - center) + v.y) * count - correction;
+        precise float next = sum + y;
+        correction = (next - sum) - y;
+        sum = next;
     }
-    mean = group_sum(mean, tid) / count_total;
+    const float mean = group_sum(sum, tid) / count_total;
     float m2 = 0.f;
     for (int i = tid; i < entries; i += local_size_x)
     {

@@ -96,17 +96,22 @@ void merge_tiles(int tid)
     const int g = int(gl_WorkGroupID.y);
     const int count = p.tiles * p.packs_per_group;
     const int offset = g * count;
-    const float center = partial_data[offset].r;
+    const vec4 first = partial_data[offset];
+    const float center = first.r + first.g;
     const float samples = float(p.size * p.packs_per_group * 4);
 
     // each tile stores a local origin, its mean relative to that origin,
     // its sum of squared deviations from its mean, and its sample count
-    float sum = 0.f;
+    precise float sum = 0.f;
+    precise float correction = 0.f;
     for (int i = tid; i < count; i += local_size_x)
     {
         const vec4 tile = partial_data[offset + i];
         precise float tile_mean = (tile.r - center) + tile.g;
-        sum += tile_mean * tile.a;
+        precise float y = tile_mean * tile.a - correction;
+        precise float next = sum + y;
+        correction = (next - sum) - y;
+        sum = next;
     }
     const float mean = workgroup_sum(sum, tid, 0) / samples;
 
