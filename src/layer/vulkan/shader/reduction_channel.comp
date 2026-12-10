@@ -8,10 +8,10 @@ layout(constant_id = 1) const int local_size_x = 64;
 layout(constant_id = 2) const int stage = 0;
 layout(constant_id = 3) const int spatial_axis = 0;
 
-const int STAGE_DIRECT = 0;
-const int STAGE_PACK2 = 1;
-const int STAGE_TILED = 2;
-const int STAGE_TILED_PACK2 = 3;
+#define STAGE_DIRECT      0
+#define STAGE_PACK2       1
+#define STAGE_TILED       2
+#define STAGE_TILED_PACK2 3
 
 layout(binding = 0) writeonly buffer top_blob { sfp top_blob_data[]; };
 layout(binding = 1) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
