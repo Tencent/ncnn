@@ -7,7 +7,7 @@
 #extension GL_KHR_shader_subgroup_arithmetic : enable
 
 layout(constant_id = 0) const int affine = 0;
-layout(constant_id = 1) const float eps = 0;
+layout(constant_id = 1) const float eps = 0.001f;
 layout(constant_id = 2) const int cache_row = 0;
 
 layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
@@ -25,7 +25,7 @@ shared float sqsum_shared[ncnn_subgroupSize];
 #endif
 
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-float load_packed(int i)
+float load_boundary(int i)
 {
     // adjacent groups may share a storage word at their boundary
     const uint v = atomicAdd(bottom_top_blob_data[i / 2], 0u);
@@ -34,6 +34,14 @@ float load_packed(int i)
 #else
     return unpackHalf2x16(v)[i % 2];
 #endif
+}
+
+void store_lane(int offset, int t, float v, float scale)
+{
+    v *= scale;
+    if (affine == 1)
+        v *= float(buffer_ld1(gamma_data, t));
+    buffer_st1(bottom_top_blob_data, offset + t, afp(v));
 }
 
 void store_pair(int offset, int t, vec2 v, float scale)
@@ -70,9 +78,9 @@ void main()
     if (tid == 0)
     {
         if (start != 0)
-            head = load_packed(offset);
+            head = load_boundary(offset);
         if (end != p.group_size)
-            tail = load_packed(offset + end);
+            tail = load_boundary(offset + end);
         sqsum = head * head + tail * tail;
     }
     const int stride = ncnn_subgroupSize * 2;
@@ -140,7 +148,7 @@ void main()
     }
 #endif
 
-    const float a = 1.f / sqrt(sqsum / float(p.group_size) + eps);
+    const float a = inversesqrt(sqsum / float(p.group_size) + eps);
 
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
     if (cache_row != 0)
@@ -158,19 +166,9 @@ void main()
     if (tid == 0)
     {
         if (start != 0)
-        {
-            head *= a;
-            if (affine == 1)
-                head *= float(buffer_ld1(gamma_data, 0));
-            buffer_st1(bottom_top_blob_data, offset, afp(head));
-        }
+            store_lane(offset, 0, head, a);
         if (end != p.group_size)
-        {
-            tail *= a;
-            if (affine == 1)
-                tail *= float(buffer_ld1(gamma_data, end));
-            buffer_st1(bottom_top_blob_data, offset + end, afp(tail));
-        }
+            store_lane(offset, end, tail, a);
     }
 #else
     if (cache_row != 0)

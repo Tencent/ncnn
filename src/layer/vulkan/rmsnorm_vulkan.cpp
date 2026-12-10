@@ -41,33 +41,44 @@ int RMSNorm_vulkan::create_pipeline(const Option& opt)
     const int subgroup_size = vkdev->info.subgroup_size();
     const uint32_t support_subgroup_ops = vkdev->info.support_subgroup_ops();
     const uint32_t required_subgroup_ops = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
-    bool use_subgroup_ops = opt.use_subgroup_ops && ((support_subgroup_ops & required_subgroup_ops) == required_subgroup_ops);
-    if (subgroup_size < 4 || subgroup_size > 128)
-    {
-        // sanitize wired subgroup_size
-        use_subgroup_ops = false;
-    }
+    const bool use_subgroup_ops = opt.use_subgroup_ops && subgroup_size >= 4 && subgroup_size <= 128
+                                  && (support_subgroup_ops & required_subgroup_ops) == required_subgroup_ops;
     if (use_subgroup_ops)
     {
         std::vector<vk_specialization_type> specializations(3);
         specializations[0].i = affine;
         specializations[1].f = eps;
+        specializations[2].i = 0;
 
-        Pipeline** pipelines[] = {&pipeline_rmsnorm_subgroup, &pipeline_rmsnorm_subgroup_pack4,
-                                  &pipeline_rmsnorm_cached, &pipeline_rmsnorm_cached_pack4
-                                 };
-        for (int i = 0; i < 4; i++)
-        {
-            Pipeline* pipeline = new Pipeline(vkdev);
-            *pipelines[i] = pipeline;
-            pipeline->set_subgroup_size(subgroup_size);
-            pipeline->set_local_size_xyz(subgroup_size, 1, 1);
-            specializations[2].i = i / 2;
-            const int ret = pipeline->create(i % 2 == 0 ? LayerShaderType::rmsnorm_subgroup : LayerShaderType::rmsnorm_subgroup_pack4,
-                                             opt, specializations);
-            if (ret != 0)
-                return ret;
-        }
+        pipeline_rmsnorm_subgroup = new Pipeline(vkdev);
+        pipeline_rmsnorm_subgroup->set_subgroup_size(subgroup_size);
+        pipeline_rmsnorm_subgroup->set_local_size_xyz(subgroup_size, 1, 1);
+        int ret = pipeline_rmsnorm_subgroup->create(LayerShaderType::rmsnorm_subgroup, opt, specializations);
+        if (ret != 0)
+            return ret;
+
+        pipeline_rmsnorm_subgroup_pack4 = new Pipeline(vkdev);
+        pipeline_rmsnorm_subgroup_pack4->set_subgroup_size(subgroup_size);
+        pipeline_rmsnorm_subgroup_pack4->set_local_size_xyz(subgroup_size, 1, 1);
+        ret = pipeline_rmsnorm_subgroup_pack4->create(LayerShaderType::rmsnorm_subgroup_pack4, opt, specializations);
+        if (ret != 0)
+            return ret;
+
+        specializations[2].i = 1;
+
+        pipeline_rmsnorm_cached = new Pipeline(vkdev);
+        pipeline_rmsnorm_cached->set_subgroup_size(subgroup_size);
+        pipeline_rmsnorm_cached->set_local_size_xyz(subgroup_size, 1, 1);
+        ret = pipeline_rmsnorm_cached->create(LayerShaderType::rmsnorm_subgroup, opt, specializations);
+        if (ret != 0)
+            return ret;
+
+        pipeline_rmsnorm_cached_pack4 = new Pipeline(vkdev);
+        pipeline_rmsnorm_cached_pack4->set_subgroup_size(subgroup_size);
+        pipeline_rmsnorm_cached_pack4->set_local_size_xyz(subgroup_size, 1, 1);
+        ret = pipeline_rmsnorm_cached_pack4->create(LayerShaderType::rmsnorm_subgroup_pack4, opt, specializations);
+        if (ret != 0)
+            return ret;
     }
     else
     {
@@ -76,69 +87,99 @@ int RMSNorm_vulkan::create_pipeline(const Option& opt)
         {
             pipeline_rmsnorm_square = new Pipeline(vkdev);
             pipeline_rmsnorm_square->set_optimal_local_size_xyz(8, 8, 1);
-            pipeline_rmsnorm_square->create(LayerShaderType::rmsnorm_square, opt, std::vector<vk_specialization_type>());
+            int ret = pipeline_rmsnorm_square->create(LayerShaderType::rmsnorm_square, opt, std::vector<vk_specialization_type>());
+            if (ret != 0)
+                return ret;
 
             pipeline_rmsnorm_square_pack4 = new Pipeline(vkdev);
             pipeline_rmsnorm_square_pack4->set_optimal_local_size_xyz(8, 8, 1);
-            pipeline_rmsnorm_square_pack4->create(LayerShaderType::rmsnorm_square_pack4, opt, std::vector<vk_specialization_type>());
+            ret = pipeline_rmsnorm_square_pack4->create(LayerShaderType::rmsnorm_square_pack4, opt, std::vector<vk_specialization_type>());
+            if (ret != 0)
+                return ret;
         }
         {
             // Same as LN's reduce_sum4 (first pass fp16->fp32, then iterative fp32 passes alternating between two pipelines) and reduce_mean (see LN).
             pipeline_rmsnorm_reduce_sum4_fp16_to_fp32 = new Pipeline(vkdev);
             pipeline_rmsnorm_reduce_sum4_fp16_to_fp32->set_optimal_local_size_xyz(16, 4, 1);
-            pipeline_rmsnorm_reduce_sum4_fp16_to_fp32->create(LayerShaderType::layernorm_reduce_sum4_fp16_to_fp32, opt, std::vector<vk_specialization_type>());
+            int ret = pipeline_rmsnorm_reduce_sum4_fp16_to_fp32->create(LayerShaderType::layernorm_reduce_sum4_fp16_to_fp32, opt, std::vector<vk_specialization_type>());
+            if (ret != 0)
+                return ret;
 
             pipeline_rmsnorm_reduce_sum4_fp32[0] = new Pipeline(vkdev);
             pipeline_rmsnorm_reduce_sum4_fp32[0]->set_optimal_local_size_xyz(8, 8, 1);
-            pipeline_rmsnorm_reduce_sum4_fp32[0]->create(LayerShaderType::layernorm_reduce_sum4_fp32, opt, std::vector<vk_specialization_type>());
+            ret = pipeline_rmsnorm_reduce_sum4_fp32[0]->create(LayerShaderType::layernorm_reduce_sum4_fp32, opt, std::vector<vk_specialization_type>());
+            if (ret != 0)
+                return ret;
+
             pipeline_rmsnorm_reduce_sum4_fp32[1] = new Pipeline(vkdev);
             pipeline_rmsnorm_reduce_sum4_fp32[1]->set_optimal_local_size_xyz(8, 8, 1);
-            pipeline_rmsnorm_reduce_sum4_fp32[1]->create(LayerShaderType::layernorm_reduce_sum4_fp32, opt, std::vector<vk_specialization_type>());
+            ret = pipeline_rmsnorm_reduce_sum4_fp32[1]->create(LayerShaderType::layernorm_reduce_sum4_fp32, opt, std::vector<vk_specialization_type>());
+            if (ret != 0)
+                return ret;
 
             pipeline_rmsnorm_reduce_sum4_fp16_to_fp32_pack4 = new Pipeline(vkdev);
             pipeline_rmsnorm_reduce_sum4_fp16_to_fp32_pack4->set_optimal_local_size_xyz(16, 4, 1);
-            pipeline_rmsnorm_reduce_sum4_fp16_to_fp32_pack4->create(LayerShaderType::layernorm_reduce_sum4_fp16_to_fp32_pack4, opt, std::vector<vk_specialization_type>());
+            ret = pipeline_rmsnorm_reduce_sum4_fp16_to_fp32_pack4->create(LayerShaderType::layernorm_reduce_sum4_fp16_to_fp32_pack4, opt, std::vector<vk_specialization_type>());
+            if (ret != 0)
+                return ret;
 
             pipeline_rmsnorm_reduce_sum4_fp32_pack4[0] = new Pipeline(vkdev);
             pipeline_rmsnorm_reduce_sum4_fp32_pack4[0]->set_optimal_local_size_xyz(8, 8, 1);
-            pipeline_rmsnorm_reduce_sum4_fp32_pack4[0]->create(LayerShaderType::layernorm_reduce_sum4_fp32_pack4, opt, std::vector<vk_specialization_type>());
+            ret = pipeline_rmsnorm_reduce_sum4_fp32_pack4[0]->create(LayerShaderType::layernorm_reduce_sum4_fp32_pack4, opt, std::vector<vk_specialization_type>());
+            if (ret != 0)
+                return ret;
+
             pipeline_rmsnorm_reduce_sum4_fp32_pack4[1] = new Pipeline(vkdev);
             pipeline_rmsnorm_reduce_sum4_fp32_pack4[1]->set_optimal_local_size_xyz(8, 8, 1);
-            pipeline_rmsnorm_reduce_sum4_fp32_pack4[1]->create(LayerShaderType::layernorm_reduce_sum4_fp32_pack4, opt, std::vector<vk_specialization_type>());
+            ret = pipeline_rmsnorm_reduce_sum4_fp32_pack4[1]->create(LayerShaderType::layernorm_reduce_sum4_fp32_pack4, opt, std::vector<vk_specialization_type>());
+            if (ret != 0)
+                return ret;
 
             pipeline_rmsnorm_reduce_mean = new Pipeline(vkdev);
             pipeline_rmsnorm_reduce_mean->set_optimal_local_size_xyz(1, 8, 8);
-            pipeline_rmsnorm_reduce_mean->create(LayerShaderType::layernorm_reduce_mean, opt, std::vector<vk_specialization_type>());
+            ret = pipeline_rmsnorm_reduce_mean->create(LayerShaderType::layernorm_reduce_mean, opt, std::vector<vk_specialization_type>());
+            if (ret != 0)
+                return ret;
 
             pipeline_rmsnorm_reduce_mean_pack4 = new Pipeline(vkdev);
             pipeline_rmsnorm_reduce_mean_pack4->set_optimal_local_size_xyz(1, 8, 8);
-            pipeline_rmsnorm_reduce_mean_pack4->create(LayerShaderType::layernorm_reduce_mean_pack4, opt, std::vector<vk_specialization_type>());
+            ret = pipeline_rmsnorm_reduce_mean_pack4->create(LayerShaderType::layernorm_reduce_mean_pack4, opt, std::vector<vk_specialization_type>());
+            if (ret != 0)
+                return ret;
         }
 
         {
             // coeffs: only eps is used as a specialization constant
-            std::vector<vk_specialization_type> spec(1);
-            spec[0].f = eps;
+            std::vector<vk_specialization_type> specializations(1);
+            specializations[0].f = eps;
 
             pipeline_rmsnorm_coeffs = new Pipeline(vkdev);
             pipeline_rmsnorm_coeffs->set_optimal_local_size_xyz(8, 8, 1);
-            pipeline_rmsnorm_coeffs->create(LayerShaderType::rmsnorm_coeffs, opt, spec);
+            int ret = pipeline_rmsnorm_coeffs->create(LayerShaderType::rmsnorm_coeffs, opt, specializations);
+            if (ret != 0)
+                return ret;
 
             pipeline_rmsnorm_coeffs_pack4 = new Pipeline(vkdev);
             pipeline_rmsnorm_coeffs_pack4->set_optimal_local_size_xyz(8, 8, 1);
-            pipeline_rmsnorm_coeffs_pack4->create(LayerShaderType::rmsnorm_coeffs_pack4, opt, spec);
+            ret = pipeline_rmsnorm_coeffs_pack4->create(LayerShaderType::rmsnorm_coeffs_pack4, opt, specializations);
+            if (ret != 0)
+                return ret;
         }
         {
-            std::vector<vk_specialization_type> spec(1);
-            spec[0].i = affine;
+            std::vector<vk_specialization_type> specializations(1);
+            specializations[0].i = affine;
 
             pipeline_rmsnorm_norm = new Pipeline(vkdev);
             pipeline_rmsnorm_norm->set_optimal_local_size_xyz(8, 8, 1);
-            pipeline_rmsnorm_norm->create(LayerShaderType::rmsnorm_norm, opt, spec);
+            int ret = pipeline_rmsnorm_norm->create(LayerShaderType::rmsnorm_norm, opt, specializations);
+            if (ret != 0)
+                return ret;
 
             pipeline_rmsnorm_norm_pack4 = new Pipeline(vkdev);
             pipeline_rmsnorm_norm_pack4->set_optimal_local_size_xyz(8, 8, 1);
-            pipeline_rmsnorm_norm_pack4->create(LayerShaderType::rmsnorm_norm_pack4, opt, spec);
+            ret = pipeline_rmsnorm_norm_pack4->create(LayerShaderType::rmsnorm_norm_pack4, opt, specializations);
+            if (ret != 0)
+                return ret;
         }
     }
 
@@ -182,10 +223,10 @@ int RMSNorm_vulkan::destroy_pipeline(const Option&)
     delete pipeline_rmsnorm_subgroup;
     pipeline_rmsnorm_subgroup = 0;
     delete pipeline_rmsnorm_subgroup_pack4;
-    delete pipeline_rmsnorm_cached;
-    delete pipeline_rmsnorm_cached_pack4;
     pipeline_rmsnorm_subgroup_pack4 = 0;
+    delete pipeline_rmsnorm_cached;
     pipeline_rmsnorm_cached = 0;
+    delete pipeline_rmsnorm_cached_pack4;
     pipeline_rmsnorm_cached_pack4 = 0;
 
     return 0;
@@ -248,7 +289,7 @@ int RMSNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
     if (pipeline)
     {
         const bool packed_words = elempack == 1 && !opt.use_bf16_storage
-                                  && (opt.use_bf16_packed ? !vkdev->info.query16BitStorageFeatures().storageBuffer16BitAccess
+                                  && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
                                       : opt.use_fp16_packed && !opt.use_fp16_storage);
         // Cache a row when two loads per lane cover its complete storage words.
         const int values_per_word = packed_words ? 2 : 1;
@@ -262,7 +303,7 @@ int RMSNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
 
         std::vector<vk_constant_type> constants(2);
         constants[0].i = group_size;
-        constants[1].i = cstep;
+        constants[1].i = (int)cstep;
 
         VkMat dispatcher;
         dispatcher.w = pipeline->local_size_x();

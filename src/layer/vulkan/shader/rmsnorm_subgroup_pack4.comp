@@ -7,7 +7,7 @@
 #extension GL_KHR_shader_subgroup_arithmetic : enable
 
 layout(constant_id = 0) const int affine = 0;
-layout(constant_id = 1) const float eps = 0;
+layout(constant_id = 1) const float eps = 0.001f;
 layout(constant_id = 2) const int cache_row = 0;
 
 layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
@@ -82,7 +82,7 @@ void main()
     }
 #endif
 
-    const vec4 a = 1.f / sqrt(sqsum / float(p.group_size) + eps);
+    const vec4 a = inversesqrt(sqsum / float(p.group_size) + vec4(eps));
 
     if (cache_row != 0)
     {
