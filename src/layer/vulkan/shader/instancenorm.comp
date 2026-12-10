@@ -3,16 +3,20 @@
 
 #version 450
 
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
 #extension GL_KHR_shader_subgroup_basic : enable
 #extension GL_KHR_shader_subgroup_arithmetic : enable
 #if ncnn_subgroup_ballot
 #extension GL_KHR_shader_subgroup_ballot : enable
 #endif
+#endif
 
 layout(constant_id = 0) const float eps = 0.001f;
 layout(constant_id = 1) const int affine = 0;
 layout(constant_id = 2) const int local_size_x = 128;
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
 layout(constant_id = 3) const int channels_per_workgroup = 0;
+#endif
 
 layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
 layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
@@ -27,10 +31,15 @@ layout(push_constant) uniform parameter
     int channels;
 } p;
 
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
 shared float sums[2][local_size_x];
+#else
+shared float sums[local_size_x];
+#endif
 
-float workgroup_sum(float v, int pass)
+float workgroup_sum(float v, int tid, int pass)
 {
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
     v = subgroupAdd(v);
     if (channels_per_workgroup != 0 || gl_NumSubgroups == 1)
         return v;
@@ -44,6 +53,22 @@ float workgroup_sum(float v, int pass)
         v += sums[pass][i];
 
     return v;
+#else
+    sums[tid] = v;
+    barrier();
+
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    {
+        if (tid < stride)
+            sums[tid] += sums[tid + stride];
+        barrier();
+    }
+
+    v = sums[0];
+    barrier();
+
+    return v;
+#endif
 }
 
 void normalize_channel(int channel, int tid, int step)
@@ -72,7 +97,7 @@ void normalize_channel(int channel, int tid, int step)
         correction = (next - sum_pair) - y;
         sum_pair = next;
     }
-    const float mean = workgroup_sum(sum_pair.r + sum_pair.g + tail, 0) / norm_size;
+    const float mean = workgroup_sum(sum_pair.r + sum_pair.g + tail, tid, 0) / norm_size;
 
     precise vec2 first_delta = first - mean;
     precise vec2 square_pair = first_pair < end ? first_delta * first_delta : vec2(0.f);
@@ -109,7 +134,7 @@ void normalize_channel(int channel, int tid, int step)
         correction = (next - sum) - y;
         sum = next;
     }
-    const float mean = workgroup_sum(sum, 0) / norm_size;
+    const float mean = workgroup_sum(sum, tid, 0) / norm_size;
 
     precise float sqsum = 0.f;
     correction = 0.f;
@@ -131,7 +156,7 @@ void normalize_channel(int channel, int tid, int step)
         }
     }
 #endif
-    const float inv_stddev = inversesqrt(workgroup_sum(sqsum, 1) / norm_size + eps);
+    const float inv_stddev = inversesqrt(workgroup_sum(sqsum, tid, 1) / norm_size + eps);
 
     if (p.fused == 0)
     {
@@ -145,12 +170,14 @@ void normalize_channel(int channel, int tid, int step)
     }
 
     // Every invocation must finish reading the input statistics before any in-place store.
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
     if (channels_per_workgroup != 0)
     {
         subgroupMemoryBarrierBuffer();
         subgroupBarrier();
     }
     else
+#endif
     {
         memoryBarrierBuffer();
         barrier();
@@ -181,7 +208,7 @@ void normalize_channel(int channel, int tid, int step)
 
 void main()
 {
-#if ncnn_subgroup_ballot
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic && ncnn_subgroup_ballot
     if (channels_per_workgroup != 0)
     {
         // The active mask keeps the mapping valid even without full subgroups.
