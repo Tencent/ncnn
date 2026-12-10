@@ -86,7 +86,7 @@ float workgroup_sum(float v, int tid)
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
 float load_boundary(int i)
 {
-    // The other half can belong to a neighboring row.
+    // the other half can belong to a neighboring row
     const uint word = atomicAdd(bottom_top_blob_data[i / 2], 0u);
 #if NCNN_bf16_packed
     return unpackBFloat2x16(word)[i % 2];
@@ -104,7 +104,7 @@ void main()
     const int offset = gz * p.cstep + gy * p.w;
 
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-    // Assign each full word to one invocation. Only misaligned row boundaries need atomics.
+    // assign each full word to one invocation. Only misaligned row boundaries need atomics
     const int start = offset & 1;
     const int end = p.w - ((offset + p.w) & 1);
     const int first = start + tid * 2;

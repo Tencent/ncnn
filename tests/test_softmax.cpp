@@ -186,7 +186,7 @@ static int test_softmax_gpu_packed_rows()
     if (ncnn::get_gpu_count() == 0 || !ncnn::get_gpu_info().support_fp16_packed())
         return 0;
 
-    // Adjacent odd-width rows share a packed word even though different workgroups own them.
+    // adjacent odd-width rows share a packed word even though different workgroups own them
     ncnn::Mat a(257, 3, 3);
     for (int q = 0; q < a.c; q++)
     {
@@ -233,7 +233,7 @@ static int test_softmax_gpu_dynamic_shape()
     if (ncnn::get_gpu_count() == 0)
         return 0;
 
-    // Axis 1 is innermost for the hinted matrix and strided for the runtime tensor.
+    // axis 1 is innermost for the hinted matrix and strided for the runtime tensor
     const ncnn::Mat hint(129, 5);
     const ncnn::Mat a = RandomMat(37, 7, 3);
     ncnn::ParamDict pd;
@@ -276,7 +276,7 @@ static int test_softmax_gpu_strided_tiles()
     opt.use_bf16_packed = false;
     opt.use_bf16_storage = false;
 
-    // Cover the padded C tail, separable H/D strides and a packed matrix H axis.
+    // cover the padded C tail, separable H/D strides and a packed matrix H axis
     const ncnn::Mat inputs[] = {ncnn::Mat(7, 3, 4097), ncnn::Mat(16, 2, 257, 12),
                                 ncnn::Mat(18, 97, 3, 8), ncnn::Mat(33, 516)
                                };

@@ -158,7 +158,7 @@ void main()
     SOFTMAX_VALUE_TYPE sum;
     if (stage == stage_online)
     {
-        // Maintain the partial sum relative to this lane's running maximum.
+        // maintain the partial sum relative to this lane's running maximum
         SOFTMAX_VALUE_TYPE local_max = max(first, lowest);
         SOFTMAX_VALUE_TYPE local_sum = active_lane ? exp(first - local_max) : SOFTMAX_VALUE_TYPE(0.f);
         if (x < p.width)

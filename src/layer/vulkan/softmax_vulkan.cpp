@@ -48,7 +48,7 @@ Softmax_vulkan::Softmax_vulkan()
 
 int Softmax_vulkan::create_pipeline(const Option& opt)
 {
-    // A positive axis can be innermost for one rank and strided for another.
+    // a positive axis can be innermost for one rank and strided for another
     if (axis >= -1)
     {
         const uint32_t max_threads = std::min(vkdev->info.max_workgroup_size_x(), vkdev->info.max_workgroup_invocations());
@@ -67,8 +67,8 @@ int Softmax_vulkan::create_pipeline(const Option& opt)
         }
 
         {
-            // Four independent reductions benefit from subgroup arithmetic when
-            // they fit in one subgroup or the device favors shared-memory fan-in.
+            // four independent reductions benefit from subgroup arithmetic when
+            // they fit in one subgroup or the device favors shared-memory fan-in
             Option opt_pack4 = opt;
             opt_pack4.use_subgroup_ops = opt.use_subgroup_ops
                                          && (vkdev->info.prefer_shader_local_memory() || vkdev->info.min_subgroup_size() >= (uint32_t)local_size_x);
@@ -85,8 +85,8 @@ int Softmax_vulkan::create_pipeline(const Option& opt)
         }
     }
 
-    // Integrated GPUs can keep the statistics in one dispatch and avoid
-    // reading and writing a separate workspace.
+    // integrated GPUs can keep the statistics in one dispatch and avoid
+    // reading and writing a separate workspace
     const bool split_strided = vkdev->info.prefer_shader_local_memory();
     const int strided_pipeline_count = split_strided ? 3 : 1;
     for (int stage = 0; stage < strided_pipeline_count; stage++)
@@ -124,7 +124,7 @@ int Softmax_vulkan::create_pipeline(const Option& opt)
         }
     }
 
-    // The generic shaders take the extents and strides from each dispatch.
+    // the generic shaders take the extents and strides from each dispatch
     {
         std::vector<vk_specialization_type> specializations(13);
         specializations[0].i = axis;
@@ -248,7 +248,7 @@ bool Softmax_vulkan::forward_inplace_strided(VkMat& bottom_top_blob, int positiv
     int extent = bottom_top_blob.h;
     if (reduce_pack && bottom_top_blob.dims >= 3)
     {
-        // C separates spatial planes by the padded channel stride.
+        // the padded channel stride separates spatial planes along C
         inner = wh * bottom_top_blob.d;
         stride = bottom_top_blob.cstep;
         extent = bottom_top_blob.c;
@@ -270,18 +270,18 @@ bool Softmax_vulkan::forward_inplace_strided(VkMat& bottom_top_blob, int positiv
                               && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
                                   : opt.use_fp16_packed && !opt.use_fp16_storage);
     const int word_size = packed_words ? 2 : 1;
-    // When reducing C, an odd spatial tail can share its word with padding.
+    // when reducing C, an odd spatial tail can share its word with padding
     const bool padded_tail = packed_words && reduce_pack && bottom_top_blob.dims >= 3 && stride > inner && (inner & 1) != 0;
     if (packed_words && (((stride | plane_stride | bottom_top_blob.cstep) & 1) != 0 || ((inner & 1) != 0 && !padded_tail)))
         return false;
 
     const Pipeline* pipeline = pack4 ? pipeline_softmax_strided_pack4[SoftmaxStridedStats][reduce_pack] : pipeline_softmax_strided[SoftmaxStridedStats];
     const int threads = pipeline->local_size_x();
-    // Leave space for rounded dispatch dimensions and the shader's loop steps.
+    // leave space for rounded dispatch dimensions and the shader's loop steps
     if ((bottom_top_blob.total() - 1) / word_size + 1 > (size_t)(INT_MAX - threads))
         return false;
 
-    // Divide lanes between adjacent spatial positions and the reduction axis.
+    // divide lanes between adjacent spatial positions and the reduction axis
     const int columns = (int)((inner - 1) / word_size + 1);
     const int subgroup = std::max(1u, vkdev->info.min_subgroup_size());
     const int axis_waves = std::min(subgroup, (extent - 1) / subgroup + 1);
@@ -310,8 +310,8 @@ bool Softmax_vulkan::forward_inplace_strided(VkMat& bottom_top_blob, int positiv
         if (slices > (size_t)(INT_MAX / 2 / axis_tiles))
             return false;
 
-        // Reserve both workspaces before recording commands so the fallback is
-        // safe when the temporary storage cannot be allocated.
+        // reserve both workspaces before recording commands so the fallback is
+        // safe when the temporary storage cannot be allocated
         bindings[1].create(2 * (int)slices, 4u * coefficients_pack, coefficients_pack, opt.workspace_vkallocator);
         if (bindings[1].empty())
             return false;
