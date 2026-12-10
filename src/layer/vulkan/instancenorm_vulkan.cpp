@@ -168,7 +168,7 @@ int InstanceNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd,
     const bool packed_words = elempack == 1 && !opt.use_bf16_storage
                               && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
                                   : opt.use_fp16_packed && !opt.use_fp16_storage);
-    // Fusing is safe when a workgroup owns every storage word it updates.
+    // fusing is safe when a workgroup owns every storage word it updates
     const bool fused = !packed_words || bottom_top_blob.cstep % 2 == 0;
 
     const Pipeline* pipeline_per_subgroup = elempack == 4 ? pipeline_instancenorm_per_subgroup_pack4 : pipeline_instancenorm_per_subgroup;
@@ -179,9 +179,9 @@ int InstanceNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd,
         const int subgroups = pipeline_per_subgroup->local_size_y();
         const int words = packed_words ? (size + 1) / 2 : size;
         const int tiles = (words - 1) / lanes + 1;
-        // Distribute independent channels when fewer subgroups are needed
+        // distribute independent channels when fewer subgroups are needed
         // per channel. For software-packed words, keep enough workgroups
-        // to cover each iteration of the unpacking loop.
+        // to cover each iteration of the unpacking loop
         const int waves = packed_words ? tiles : 1;
         if (tiles < subgroups && c / subgroups / lanes >= waves)
         {

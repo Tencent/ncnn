@@ -126,7 +126,7 @@ static int test_instancenorm_gpu_fp16_shape_hint()
     if (ncnn::get_gpu_count() == 0)
         return 0;
 
-    // The pipeline must use runtime extents and the FP16 VkMat channel stride.
+    // the pipeline must use runtime extents and the FP16 VkMat channel stride
     ncnn::Mat a(65, 2, 3);
     for (int q = 0; q < a.c; q++)
     {
@@ -169,8 +169,8 @@ static int test_instancenorm_gpu_numerics()
     if (ncnn::get_gpu_count() == 0)
         return 0;
 
-    // Preserve a fractional mean for both the fused path and the separate apply shader.
-    // Enough short, packed channels to run reductions independently per subgroup.
+    // preserve a fractional mean for both the fused path and the separate apply shader
+    // enough short, packed channels to run reductions independently per subgroup
     ncnn::Mat packed(31, 1, 512);
     for (int q = 0; q < packed.c; q++)
     {

@@ -169,7 +169,7 @@ void normalize_channel(int channel, int tid, int step)
         return;
     }
 
-    // Every invocation must finish reading the input statistics before any in-place store.
+    // every invocation must finish reading the input statistics before any in-place store
 #if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
     if (channels_per_workgroup != 0)
     {
@@ -189,7 +189,7 @@ void normalize_channel(int channel, int tid, int step)
     for (int x = tid * 2; x < p.size; x += step * 2)
     {
         const int index = offset + x;
-        // The caller ensures channel starts are word-aligned for in-place fusion.
+        // the caller ensures channel starts are word-aligned for in-place fusion
         if (x + 1 < p.size)
         {
             precise vec2 delta = (vec2(buffer_ld2(bottom_top_blob_data, index / 2)) - center) - mean;
@@ -211,7 +211,7 @@ void main()
 #if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic && ncnn_subgroup_ballot
     if (channels_per_workgroup != 0)
     {
-        // The active mask keeps the mapping valid even without full subgroups.
+        // the active mask keeps the mapping valid even without full subgroups
         const uvec4 active_mask = subgroupBallot(true);
         const int tid = int(subgroupBallotExclusiveBitCount(active_mask));
         const int step = int(subgroupBallotBitCount(active_mask));

@@ -34,7 +34,7 @@ void main()
         return;
 
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-    // For tight odd strides, a word can contain the end of one channel and the start of the next.
+    // for tight odd strides, a word can contain the end of one channel and the start of the next
     if ((p.cstep & 1) != 0)
     {
         const int index = x * 2;
