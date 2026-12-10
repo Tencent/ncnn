@@ -4,6 +4,7 @@
 #include "instancenorm_vulkan.h"
 
 #include "layer_shader_type.h"
+#include "normalization_tiled.h"
 
 namespace ncnn {
 
@@ -13,6 +14,7 @@ InstanceNorm_vulkan::InstanceNorm_vulkan()
     support_vulkan_packing = true;
 
     pipeline_instancenorm = 0;
+    pipeline_normalization_tiled = 0;
     pipeline_instancenorm_pack4 = 0;
     pipeline_instancenorm_per_subgroup = 0;
     pipeline_instancenorm_per_subgroup_pack4 = 0;
@@ -121,11 +123,14 @@ int InstanceNorm_vulkan::create_pipeline(const Option& opt)
             return ret;
     }
 
-    return 0;
+    return create_normalization_tiled(pipeline_normalization_tiled, vkdev, opt, TiledInstanceNorm, affine, eps);
 }
 
 int InstanceNorm_vulkan::destroy_pipeline(const Option& /*opt*/)
 {
+    delete pipeline_normalization_tiled;
+    pipeline_normalization_tiled = 0;
+
     delete pipeline_instancenorm;
     pipeline_instancenorm = 0;
     delete pipeline_instancenorm_pack4;
@@ -189,6 +194,10 @@ int InstanceNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd,
             pipeline = pipeline_per_subgroup;
         }
     }
+
+    if (elempack == 1 && record_normalization_tiled(pipeline_normalization_tiled, vkdev, bottom_top_blob, gamma_data_gpu, beta_data_gpu, size,
+                                                  (int)bottom_top_blob.cstep, c, 1, 1, cmd, opt))
+        return 0;
 
     std::vector<VkMat> bindings(4);
     bindings[0] = bottom_top_blob;
