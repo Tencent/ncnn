@@ -154,7 +154,7 @@ void main()
     const int row_length = active_row ? p.w : 0;
 
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-    // assign each full word to one invocation. Only misaligned row boundaries need atomics
+    // assign each full word to one invocation; only misaligned row boundaries need atomics
     const int start = active_row ? offset & 1 : 0;
     const int end = row_length - (active_row ? (offset + row_length) & 1 : 0);
     const int first = start + lane * 2;

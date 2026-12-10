@@ -296,7 +296,7 @@ static int test_softmax_gpu_short_slices()
             const int ret = test_layer_gpu(ncnn::LayerType::Softmax, pd, weights, opt, inputs[i], actual, inputs[i].shape(), 0);
             if (ret != 233 && (ret != 0 || CompareMat(expected, actual, 0.001f) != 0))
             {
-                fprintf(stderr, "test_softmax_gpu_short_slices failed case=%zu subgroup=%d ret=%d\n", i, subgroup, ret);
+                fprintf(stderr, "test_softmax_gpu_short_slices failed case=%d subgroup=%d ret=%d\n", (int)i, subgroup, ret);
                 return -1;
             }
         }

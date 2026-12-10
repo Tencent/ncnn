@@ -417,8 +417,8 @@ bool Softmax_vulkan::forward_inplace_strided(VkMat& bottom_top_blob, int positiv
     constants[8].i = axis_tile;
     constants[9].i = axis_tiles;
     constants[10].i = padded_tail ? 1 : 0;
-    constants[11].i = linear_stats;
-    constants[12].i = linear_apply;
+    constants[11].i = linear_stats ? 1 : 0;
+    constants[12].i = linear_apply ? 1 : 0;
 
     cmd.record_pipeline(pipeline, bindings, constants, stats_dispatcher);
     if (!pipeline_apply)
