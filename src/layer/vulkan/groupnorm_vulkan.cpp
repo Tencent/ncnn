@@ -153,8 +153,8 @@ int GroupNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
     int elempack = bottom_top_blob.elempack;
     int cstep = bottom_top_blob.cstep;
 
-    // For dims=1/2, VkMat has c=1. Channels are stored in w (dims=1) or h (dims=2).
-    // Remap to a virtual 3D view where channels are along c axis.
+    // for dims=1/2, VkMat has c=1; channels are stored in w (dims=1) or h (dims=2)
+    // remap to a virtual 3D view where channels are along c axis
     int c_virtual = c;       // packed channel count for shaders
     int size_virtual = size; // spatial size per channel for area computation
     int cstep_virtual = cstep;
@@ -188,7 +188,7 @@ int GroupNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
     const int tile_size = pipeline_tile ? pipeline_tile->local_size_x() * 8 : 1;
     const int tiles = (size_virtual - 1) / tile_size + 1;
     const int packs_per_group = channels_g / 4;
-    // amortize the merge and application over full tiles. A wide subgroup
+    // amortize the merge and application over full tiles; a wide subgroup
     // needs proportionally more work to beat the fused dispatch
     const uint32_t subgroup_ratio = vkdev->info.subgroup_size() / vkdev->info.min_subgroup_size();
     const size_t full_tiles_per_group = (size_t)size_virtual * packs_per_group / tile_size;
