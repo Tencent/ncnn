@@ -255,7 +255,13 @@ static int test_softmax_gpu_dynamic_shape()
 
     ncnn::Mat actual;
     const int ret = test_layer_gpu(ncnn::LayerType::Softmax, pd, weights, opt, a, actual, hint.shape(), 0);
-    return ret != 0 || CompareMat(expected, actual, 0.001f) != 0;
+    if (ret != 0 || CompareMat(expected, actual, 0.001f) != 0)
+    {
+        fprintf(stderr, "test_softmax_gpu_dynamic_shape failed ret=%d\n", ret);
+        return -1;
+    }
+
+    return 0;
 }
 
 static int test_softmax_gpu_strided_tiles()
@@ -297,7 +303,7 @@ static int test_softmax_gpu_strided_tiles()
         const int ret = test_layer_gpu(ncnn::LayerType::Softmax, pd, weights, opt, a, actual, a.shape(), 0);
         if (ret != 0 || CompareMat(expected, actual, 0.001f) != 0)
         {
-            fprintf(stderr, "test_softmax_gpu_strided_tiles failed case=%zu axis=%d ret=%d\n", n, axes[n], ret);
+            fprintf(stderr, "test_softmax_gpu_strided_tiles failed case=%d axis=%d ret=%d\n", (int)n, axes[n], ret);
             return -1;
         }
     }

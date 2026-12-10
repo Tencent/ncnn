@@ -9,13 +9,17 @@
 
 namespace ncnn {
 
+namespace {
+
 enum SoftmaxStridedStage
 {
-    SoftmaxStridedStats = 0,
+    SoftmaxStridedStats = 0, // also holds SoftmaxStridedOnline when !split_strided
     SoftmaxStridedApply = 1,
     SoftmaxStridedMerge = 2,
     SoftmaxStridedOnline = 3
 };
+
+} // namespace
 
 Softmax_vulkan::Softmax_vulkan()
 {
@@ -47,27 +51,38 @@ int Softmax_vulkan::create_pipeline(const Option& opt)
     // A positive axis can be innermost for one rank and strided for another.
     if (axis >= -1)
     {
-        const int local_size_x = std::max(64u, vkdev->info.subgroup_size());
-        pipeline_softmax = new Pipeline(vkdev);
-        pipeline_softmax_pack4 = new Pipeline(vkdev);
+        const uint32_t max_threads = std::min(vkdev->info.max_workgroup_size_x(), vkdev->info.max_workgroup_invocations());
+        const int local_size_x = (int)std::min(std::max(64u, vkdev->info.subgroup_size()), max_threads);
 
-        std::vector<vk_specialization_type> specializations(1);
-        pipeline_softmax->set_local_size_xyz(local_size_x, 1, 1);
-        specializations[0].i = pipeline_softmax->local_size_x();
-        int ret = pipeline_softmax->create(LayerShaderType::softmax, opt, specializations);
-        if (ret != 0)
-            return ret;
+        {
+            pipeline_softmax = new Pipeline(vkdev);
+            pipeline_softmax->set_local_size_xyz(local_size_x, 1, 1);
 
-        // Four independent reductions benefit from subgroup arithmetic when
-        // they fit in one subgroup or the device favors shared-memory fan-in.
-        Option opt_pack4 = opt;
-        opt_pack4.use_subgroup_ops = opt.use_subgroup_ops
-                                     && (vkdev->info.prefer_shader_local_memory() || vkdev->info.min_subgroup_size() >= (uint32_t)local_size_x);
-        pipeline_softmax_pack4->set_local_size_xyz(local_size_x, 1, 1);
-        specializations[0].i = pipeline_softmax_pack4->local_size_x();
-        ret = pipeline_softmax_pack4->create(LayerShaderType::softmax_pack4, opt_pack4, specializations);
-        if (ret != 0 || axis == -1)
-            return ret;
+            std::vector<vk_specialization_type> specializations(1);
+            specializations[0].i = pipeline_softmax->local_size_x();
+
+            int ret = pipeline_softmax->create(LayerShaderType::softmax, opt, specializations);
+            if (ret != 0)
+                return ret;
+        }
+
+        {
+            // Four independent reductions benefit from subgroup arithmetic when
+            // they fit in one subgroup or the device favors shared-memory fan-in.
+            Option opt_pack4 = opt;
+            opt_pack4.use_subgroup_ops = opt.use_subgroup_ops
+                                         && (vkdev->info.prefer_shader_local_memory() || vkdev->info.min_subgroup_size() >= (uint32_t)local_size_x);
+
+            pipeline_softmax_pack4 = new Pipeline(vkdev);
+            pipeline_softmax_pack4->set_local_size_xyz(local_size_x, 1, 1);
+
+            std::vector<vk_specialization_type> specializations(1);
+            specializations[0].i = pipeline_softmax_pack4->local_size_x();
+
+            int ret = pipeline_softmax_pack4->create(LayerShaderType::softmax_pack4, opt_pack4, specializations);
+            if (ret != 0 || axis == -1)
+                return ret;
+        }
     }
 
     // Integrated GPUs can keep the statistics in one dispatch and avoid
@@ -76,52 +91,97 @@ int Softmax_vulkan::create_pipeline(const Option& opt)
     const int strided_pipeline_count = split_strided ? 3 : 1;
     for (int stage = 0; stage < strided_pipeline_count; stage++)
     {
-        Pipeline*& pipeline = pipeline_softmax_strided[stage];
-        pipeline = new Pipeline(vkdev);
-        pipeline->set_local_size_xyz(64, 1, 1);
-        std::vector<vk_specialization_type> spec(2);
-        spec[0].i = pipeline->local_size_x();
-        spec[1].i = split_strided ? stage : SoftmaxStridedOnline;
-        int ret = pipeline->create(LayerShaderType::softmax_strided, opt, spec);
-        if (ret != 0)
-            return ret;
+        const int shader_stage = split_strided ? stage : SoftmaxStridedOnline;
+
+        {
+            Pipeline* pipeline = new Pipeline(vkdev);
+            pipeline->set_local_size_xyz(64, 1, 1);
+
+            std::vector<vk_specialization_type> specializations(2);
+            specializations[0].i = pipeline->local_size_x();
+            specializations[1].i = shader_stage;
+
+            int ret = pipeline->create(LayerShaderType::softmax_strided, opt, specializations);
+            pipeline_softmax_strided[stage] = pipeline;
+            if (ret != 0)
+                return ret;
+        }
 
         for (int reduce_pack = 0; reduce_pack < 2; reduce_pack++)
         {
-            Pipeline*& pack_pipeline = pipeline_softmax_strided_pack4[stage][reduce_pack];
-            pack_pipeline = new Pipeline(vkdev);
-            pack_pipeline->set_local_size_xyz(64, 1, 1);
-            std::vector<vk_specialization_type> pack_spec(3);
-            pack_spec[0].i = reduce_pack;
-            pack_spec[1].i = pack_pipeline->local_size_x();
-            pack_spec[2].i = spec[1].i;
-            ret = pack_pipeline->create(LayerShaderType::softmax_strided_pack4, opt, pack_spec);
+            Pipeline* pipeline = new Pipeline(vkdev);
+            pipeline->set_local_size_xyz(64, 1, 1);
+
+            std::vector<vk_specialization_type> specializations(3);
+            specializations[0].i = reduce_pack;
+            specializations[1].i = pipeline->local_size_x();
+            specializations[2].i = shader_stage;
+
+            int ret = pipeline->create(LayerShaderType::softmax_strided_pack4, opt, specializations);
+            pipeline_softmax_strided_pack4[stage][reduce_pack] = pipeline;
             if (ret != 0)
                 return ret;
         }
     }
 
     // The generic shaders take the extents and strides from each dispatch.
-    std::vector<vk_specialization_type> specializations(13);
-    specializations[0].i = axis;
-    Pipeline** pipelines[] = {&pipeline_softmax_reduce_max, &pipeline_softmax_reduce_sum,
-                              &pipeline_softmax_exp_sub_max, &pipeline_softmax_div_sum,
-                              &pipeline_softmax_reduce_max_pack4, &pipeline_softmax_reduce_sum_pack4,
-                              &pipeline_softmax_exp_sub_max_pack4, &pipeline_softmax_div_sum_pack4
-                             };
-    const int shader_types[] = {LayerShaderType::softmax_reduce_max, LayerShaderType::softmax_reduce_sum,
-                                LayerShaderType::softmax_exp_sub_max, LayerShaderType::softmax_div_sum,
-                                LayerShaderType::softmax_reduce_max_pack4, LayerShaderType::softmax_reduce_sum_pack4,
-                                LayerShaderType::softmax_exp_sub_max_pack4, LayerShaderType::softmax_div_sum_pack4
-                               };
-    for (size_t i = 0; i < sizeof(pipelines) / sizeof(pipelines[0]); i++)
     {
-        Pipeline* pipeline = new Pipeline(vkdev);
-        *pipelines[i] = pipeline;
-        pipeline->set_optimal_local_size_xyz(Mat());
-        const int ret = pipeline->create(shader_types[i], opt, specializations);
-        if (ret != 0)
-            return ret;
+        std::vector<vk_specialization_type> specializations(13);
+        specializations[0].i = axis;
+
+        // pack1
+        {
+            pipeline_softmax_reduce_max = new Pipeline(vkdev);
+            pipeline_softmax_reduce_max->set_optimal_local_size_xyz(Mat());
+            int ret = pipeline_softmax_reduce_max->create(LayerShaderType::softmax_reduce_max, opt, specializations);
+            if (ret != 0)
+                return ret;
+
+            pipeline_softmax_exp_sub_max = new Pipeline(vkdev);
+            pipeline_softmax_exp_sub_max->set_optimal_local_size_xyz(Mat());
+            ret = pipeline_softmax_exp_sub_max->create(LayerShaderType::softmax_exp_sub_max, opt, specializations);
+            if (ret != 0)
+                return ret;
+
+            pipeline_softmax_reduce_sum = new Pipeline(vkdev);
+            pipeline_softmax_reduce_sum->set_optimal_local_size_xyz(Mat());
+            ret = pipeline_softmax_reduce_sum->create(LayerShaderType::softmax_reduce_sum, opt, specializations);
+            if (ret != 0)
+                return ret;
+
+            pipeline_softmax_div_sum = new Pipeline(vkdev);
+            pipeline_softmax_div_sum->set_optimal_local_size_xyz(Mat());
+            ret = pipeline_softmax_div_sum->create(LayerShaderType::softmax_div_sum, opt, specializations);
+            if (ret != 0)
+                return ret;
+        }
+
+        // pack4
+        {
+            pipeline_softmax_reduce_max_pack4 = new Pipeline(vkdev);
+            pipeline_softmax_reduce_max_pack4->set_optimal_local_size_xyz(Mat());
+            int ret = pipeline_softmax_reduce_max_pack4->create(LayerShaderType::softmax_reduce_max_pack4, opt, specializations);
+            if (ret != 0)
+                return ret;
+
+            pipeline_softmax_exp_sub_max_pack4 = new Pipeline(vkdev);
+            pipeline_softmax_exp_sub_max_pack4->set_optimal_local_size_xyz(Mat());
+            ret = pipeline_softmax_exp_sub_max_pack4->create(LayerShaderType::softmax_exp_sub_max_pack4, opt, specializations);
+            if (ret != 0)
+                return ret;
+
+            pipeline_softmax_reduce_sum_pack4 = new Pipeline(vkdev);
+            pipeline_softmax_reduce_sum_pack4->set_optimal_local_size_xyz(Mat());
+            ret = pipeline_softmax_reduce_sum_pack4->create(LayerShaderType::softmax_reduce_sum_pack4, opt, specializations);
+            if (ret != 0)
+                return ret;
+
+            pipeline_softmax_div_sum_pack4 = new Pipeline(vkdev);
+            pipeline_softmax_div_sum_pack4->set_optimal_local_size_xyz(Mat());
+            ret = pipeline_softmax_div_sum_pack4->create(LayerShaderType::softmax_div_sum_pack4, opt, specializations);
+            if (ret != 0)
+                return ret;
+        }
     }
 
     return 0;
@@ -172,53 +232,53 @@ int Softmax_vulkan::destroy_pipeline(const Option& /*opt*/)
     return 0;
 }
 
-bool Softmax_vulkan::forward_inplace_strided(VkMat& blob, int positive_axis, VkCompute& cmd, const Option& opt) const
+bool Softmax_vulkan::forward_inplace_strided(VkMat& bottom_top_blob, int positive_axis, VkCompute& cmd, const Option& opt) const
 {
-    if (!pipeline_softmax_strided[SoftmaxStridedStats] || blob.empty() || (blob.elempack != 1 && blob.elempack != 4))
+    if (!pipeline_softmax_strided[SoftmaxStridedStats] || bottom_top_blob.empty() || (bottom_top_blob.elempack != 1 && bottom_top_blob.elempack != 4))
         return false;
 
     const bool reduce_pack = positive_axis == 0;
-    const bool pack4 = blob.elempack == 4;
-    const size_t wh = (size_t)blob.w * blob.h;
-    size_t inner = blob.w;
-    size_t stride = blob.w;
+    const bool pack4 = bottom_top_blob.elempack == 4;
+    const size_t wh = (size_t)bottom_top_blob.w * bottom_top_blob.h;
+    size_t inner = bottom_top_blob.w;
+    size_t stride = bottom_top_blob.w;
     size_t plane_stride = 0;
     int planes = 1;
-    int channels = blob.c;
-    int extent = blob.h;
-    if (reduce_pack && blob.dims >= 3)
+    int channels = bottom_top_blob.c;
+    int extent = bottom_top_blob.h;
+    if (reduce_pack && bottom_top_blob.dims >= 3)
     {
         // C separates spatial planes by the padded channel stride.
-        inner = wh * blob.d;
-        stride = blob.cstep;
-        extent = blob.c;
+        inner = wh * bottom_top_blob.d;
+        stride = bottom_top_blob.cstep;
+        extent = bottom_top_blob.c;
         channels = 1;
     }
-    else if (blob.dims == 4 && positive_axis == 1)
+    else if (bottom_top_blob.dims == 4 && positive_axis == 1)
     {
         inner = wh;
         stride = wh;
-        extent = blob.d;
+        extent = bottom_top_blob.d;
     }
-    else if (blob.dims == 4)
+    else if (bottom_top_blob.dims == 4)
     {
-        planes = blob.d;
+        planes = bottom_top_blob.d;
         plane_stride = wh;
     }
 
-    const bool paired_words = !pack4 && !opt.use_bf16_storage
-                              && (opt.use_bf16_packed ? !vkdev->info.query16BitStorageFeatures().storageBuffer16BitAccess
+    const bool packed_words = !pack4 && !opt.use_bf16_storage
+                              && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
                                   : opt.use_fp16_packed && !opt.use_fp16_storage);
-    const int word_size = paired_words ? 2 : 1;
+    const int word_size = packed_words ? 2 : 1;
     // When reducing C, an odd spatial tail can share its word with padding.
-    const bool padded_tail = paired_words && reduce_pack && blob.dims >= 3 && stride > inner && (inner & 1) != 0;
-    if (paired_words && (((stride | plane_stride | blob.cstep) & 1) != 0 || ((inner & 1) != 0 && !padded_tail)))
+    const bool padded_tail = packed_words && reduce_pack && bottom_top_blob.dims >= 3 && stride > inner && (inner & 1) != 0;
+    if (packed_words && (((stride | plane_stride | bottom_top_blob.cstep) & 1) != 0 || ((inner & 1) != 0 && !padded_tail)))
         return false;
 
     const Pipeline* pipeline = pack4 ? pipeline_softmax_strided_pack4[SoftmaxStridedStats][reduce_pack] : pipeline_softmax_strided[SoftmaxStridedStats];
     const int threads = pipeline->local_size_x();
     // Leave space for rounded dispatch dimensions and the shader's loop steps.
-    if ((blob.total() - 1) / word_size + 1 > (size_t)(INT_MAX - threads))
+    if ((bottom_top_blob.total() - 1) / word_size + 1 > (size_t)(INT_MAX - threads))
         return false;
 
     // Divide lanes between adjacent spatial positions and the reduction axis.
@@ -237,15 +297,15 @@ bool Softmax_vulkan::forward_inplace_strided(VkMat& blob, int positive_axis, VkC
     if (x_workgroups > INT_MAX / threads)
         return false;
 
-    const Pipeline* apply = pack4 ? pipeline_softmax_strided_pack4[SoftmaxStridedApply][reduce_pack] : pipeline_softmax_strided[SoftmaxStridedApply];
+    const Pipeline* pipeline_apply = pack4 ? pipeline_softmax_strided_pack4[SoftmaxStridedApply][reduce_pack] : pipeline_softmax_strided[SoftmaxStridedApply];
     const int coefficients_pack = pack4 ? 4 : word_size;
     const int axis_lanes = threads / tile_width;
-    const int axis_tile = apply ? axis_lanes * std::max(1, subgroup / coefficients_pack) : extent;
+    const int axis_tile = pipeline_apply ? axis_lanes * std::max(1, subgroup / coefficients_pack) : extent;
     const int axis_tiles = (extent - 1) / axis_tile + 1;
 
     std::vector<VkMat> bindings(3);
-    bindings[0] = blob;
-    if (apply)
+    bindings[0] = bottom_top_blob;
+    if (pipeline_apply)
     {
         if (slices > (size_t)(INT_MAX / 2 / axis_tiles))
             return false;
@@ -268,7 +328,7 @@ bool Softmax_vulkan::forward_inplace_strided(VkMat& blob, int positive_axis, VkC
     constants[1].i = extent;
     constants[2].i = (int)(stride / word_size);
     constants[3].i = (int)(plane_stride / word_size);
-    constants[4].i = (int)(blob.cstep / word_size);
+    constants[4].i = (int)(bottom_top_blob.cstep / word_size);
     constants[5].i = tile_shift;
     constants[6].i = planes;
     constants[7].i = channels;
@@ -281,22 +341,22 @@ bool Softmax_vulkan::forward_inplace_strided(VkMat& blob, int positive_axis, VkC
     dispatcher.h = planes;
     dispatcher.c = channels * axis_tiles;
     cmd.record_pipeline(pipeline, bindings, constants, dispatcher);
-    if (!apply)
+    if (!pipeline_apply)
         return true;
 
     if (axis_tiles > 1)
     {
-        const Pipeline* merge = pack4 ? pipeline_softmax_strided_pack4[SoftmaxStridedMerge][reduce_pack] : pipeline_softmax_strided[SoftmaxStridedMerge];
+        const Pipeline* pipeline_merge = pack4 ? pipeline_softmax_strided_pack4[SoftmaxStridedMerge][reduce_pack] : pipeline_softmax_strided[SoftmaxStridedMerge];
         dispatcher.w = (int)slices;
         dispatcher.h = 1;
         dispatcher.c = 1;
-        cmd.record_pipeline(merge, bindings, constants, dispatcher);
+        cmd.record_pipeline(pipeline_merge, bindings, constants, dispatcher);
     }
 
     dispatcher.w = columns;
     dispatcher.h = extent;
     dispatcher.c = planes * channels;
-    cmd.record_pipeline(apply, bindings, constants, dispatcher);
+    cmd.record_pipeline(pipeline_apply, bindings, constants, dispatcher);
     return true;
 }
 
@@ -319,7 +379,7 @@ int Softmax_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
 
         std::vector<vk_constant_type> constants(elempack == 4 ? 3 : 2);
         constants[0].i = w;
-        constants[1].i = bottom_top_blob.cstep;
+        constants[1].i = (int)bottom_top_blob.cstep;
         if (elempack == 4)
             constants[2].i = dims;
 

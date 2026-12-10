@@ -15,13 +15,13 @@ const int stage_online = 3;
 
 layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
 
-#define value_type            vec4
-#define greater(v, maximum)   greaterThan(v, maximum)
-#define load_value(index)     vec4(buffer_ld4(bottom_top_blob_data, index))
-#define store_value(index, v) buffer_st4(bottom_top_blob_data, index, afpvec4(v))
+#define SOFTMAX_VALUE_TYPE       vec4
+#define SOFTMAX_GREATER(v, m)    greaterThan(v, m)
+#define SOFTMAX_LD(index)        vec4(buffer_ld4(bottom_top_blob_data, index))
+#define SOFTMAX_ST(index, v)     buffer_st4(bottom_top_blob_data, index, afpvec4(v))
 
-layout(binding = 1) buffer coefficients_blob { value_type coefficients_data[]; };
-layout(binding = 2) buffer partial_blob { value_type partial_data[]; };
+layout(binding = 1) buffer coefficients_blob { SOFTMAX_VALUE_TYPE coefficients_data[]; };
+layout(binding = 2) buffer partial_blob { SOFTMAX_VALUE_TYPE partial_data[]; };
 
 layout(push_constant) uniform parameter
 {
@@ -35,12 +35,12 @@ layout(push_constant) uniform parameter
     int channels;
     int axis_tile;
     int axis_tiles;
-    int padded_tail;
+    int padded_tail; // unused in pack4; kept to match softmax_strided.comp push constant layout
 } p;
 
-shared value_type partials[2][local_size_x];
+shared SOFTMAX_VALUE_TYPE partials[2][local_size_x];
 
-value_type reduce_lanes(value_type value, int tid, int width, int pass, bool maximum)
+SOFTMAX_VALUE_TYPE reduce_lanes(SOFTMAX_VALUE_TYPE value, int tid, int width, int pass, bool maximum)
 {
     if (width == local_size_x)
         return value;
@@ -51,8 +51,8 @@ value_type reduce_lanes(value_type value, int tid, int width, int pass, bool max
     {
         if (tid < delta)
         {
-            const value_type a = partials[pass][tid];
-            const value_type b = partials[pass][tid + delta];
+            const SOFTMAX_VALUE_TYPE a = partials[pass][tid];
+            const SOFTMAX_VALUE_TYPE b = partials[pass][tid + delta];
             partials[pass][tid] = maximum ? max(a, b) : a + b;
         }
         barrier();
@@ -73,9 +73,9 @@ void apply()
     const int z = outer / p.planes;
     const int index = x + k * p.reduction_stride + y * p.plane_stride + z * p.cstep;
     const int stats = (outer * p.width + x) * 2;
-    const value_type maximum = coefficients_data[stats];
-    const value_type inverse_sum = coefficients_data[stats + 1];
-    store_value(index, exp(load_value(index) - maximum) * inverse_sum);
+    const SOFTMAX_VALUE_TYPE maximum = coefficients_data[stats];
+    const SOFTMAX_VALUE_TYPE inverse_sum = coefficients_data[stats + 1];
+    SOFTMAX_ST(index, exp(SOFTMAX_LD(index) - maximum) * inverse_sum);
 }
 
 void merge_tiles()
@@ -85,18 +85,18 @@ void merge_tiles()
     if (x >= count)
         return;
 
-    value_type maximum = value_type(-3.402823466e+38f);
+    SOFTMAX_VALUE_TYPE maximum = SOFTMAX_VALUE_TYPE(-3.402823466e+38f);
     for (int i = 0; i < p.axis_tiles; i++)
         maximum = max(maximum, partial_data[(i * count + x) * 2]);
 
-    value_type sum = value_type(0.f);
+    SOFTMAX_VALUE_TYPE sum = SOFTMAX_VALUE_TYPE(0.f);
     for (int i = 0; i < p.axis_tiles; i++)
     {
         const int coeff = (i * count + x) * 2;
         sum += partial_data[coeff + 1] * exp(partial_data[coeff] - maximum);
     }
     coefficients_data[x * 2] = maximum;
-    coefficients_data[x * 2 + 1] = value_type(1.f) / sum;
+    coefficients_data[x * 2 + 1] = SOFTMAX_VALUE_TYPE(1.f) / sum;
 }
 
 void main()
@@ -124,25 +124,27 @@ void main()
     const int axis_step = local_size_x >> p.tile_shift;
     const int base = x + y * p.plane_stride + z * p.cstep;
 
-    const value_type lowest = value_type(-3.402823466e+38f);
+    const SOFTMAX_VALUE_TYPE lowest = SOFTMAX_VALUE_TYPE(-3.402823466e+38f);
     const bool active_lane = x < p.width && begin + axis_lane < end;
     const int first_index = base + (begin + axis_lane) * p.reduction_stride;
-    const value_type first = active_lane ? load_value(first_index) : lowest;
-    value_type maximum;
-    value_type sum;
+    const SOFTMAX_VALUE_TYPE first = active_lane ? SOFTMAX_LD(first_index) : lowest;
+    SOFTMAX_VALUE_TYPE maximum;
+    SOFTMAX_VALUE_TYPE sum;
     if (stage == stage_online)
     {
         // Maintain the partial sum relative to this lane's running maximum.
-        value_type local_max = max(first, lowest);
-        value_type local_sum = active_lane ? exp(first - local_max) : value_type(0.f);
+        SOFTMAX_VALUE_TYPE local_max = max(first, lowest);
+        SOFTMAX_VALUE_TYPE local_sum = active_lane ? exp(first - local_max) : SOFTMAX_VALUE_TYPE(0.f);
         if (x < p.width)
+        {
             for (int k = axis_lane + axis_step; k < end; k += axis_step)
             {
-                const value_type v = load_value(base + k * p.reduction_stride);
-                const value_type ratio = exp(-abs(v - local_max));
-                local_sum = mix(local_sum + ratio, local_sum * ratio + value_type(1.f), greater(v, local_max));
+                const SOFTMAX_VALUE_TYPE v = SOFTMAX_LD(base + k * p.reduction_stride);
+                const SOFTMAX_VALUE_TYPE ratio = exp(-abs(v - local_max));
+                local_sum = mix(local_sum + ratio, local_sum * ratio + SOFTMAX_VALUE_TYPE(1.f), SOFTMAX_GREATER(v, local_max));
                 local_max = max(local_max, v);
             }
+        }
 
         maximum = reduce_lanes(local_max, tid, tile_width, 0, true);
 
@@ -158,8 +160,10 @@ void main()
     {
         maximum = first;
         if (x < p.width)
+        {
             for (int k = begin + axis_lane + axis_step; k < end; k += axis_step)
-                maximum = max(maximum, load_value(base + k * p.reduction_stride));
+                maximum = max(maximum, SOFTMAX_LD(base + k * p.reduction_stride));
+        }
         maximum = reduce_lanes(maximum, tid, tile_width, 0, true);
 
         if (reduce_pack != 0)
@@ -168,11 +172,13 @@ void main()
             maximum = vec4(max(packed_max.r, packed_max.g));
         }
 
-        const value_type first_exp = active_lane ? exp(first - maximum) : value_type(0.f);
+        const SOFTMAX_VALUE_TYPE first_exp = active_lane ? exp(first - maximum) : SOFTMAX_VALUE_TYPE(0.f);
         sum = first_exp;
         if (x < p.width)
+        {
             for (int k = begin + axis_lane + axis_step; k < end; k += axis_step)
-                sum += exp(load_value(base + k * p.reduction_stride) - maximum);
+                sum += exp(SOFTMAX_LD(base + k * p.reduction_stride) - maximum);
+        }
         sum = reduce_lanes(sum, tid, tile_width, 1, false);
     }
 
@@ -184,15 +190,15 @@ void main()
 
     if (stage == stage_online)
     {
-        const value_type inverse_sum = value_type(1.f) / sum;
+        const SOFTMAX_VALUE_TYPE inverse_sum = SOFTMAX_VALUE_TYPE(1.f) / sum;
         if (active_lane)
-            store_value(first_index, exp(first - maximum) * inverse_sum);
+            SOFTMAX_ST(first_index, exp(first - maximum) * inverse_sum);
         if (x >= p.width)
             return;
         for (int k = axis_lane + axis_step; k < end; k += axis_step)
         {
             const int index = base + k * p.reduction_stride;
-            store_value(index, exp(load_value(index) - maximum) * inverse_sum);
+            SOFTMAX_ST(index, exp(SOFTMAX_LD(index) - maximum) * inverse_sum);
         }
         return;
     }
@@ -203,7 +209,7 @@ void main()
         if (p.axis_tiles == 1)
         {
             coefficients_data[stats] = maximum;
-            coefficients_data[stats + 1] = value_type(1.f) / sum;
+            coefficients_data[stats + 1] = SOFTMAX_VALUE_TYPE(1.f) / sum;
         }
         else
         {

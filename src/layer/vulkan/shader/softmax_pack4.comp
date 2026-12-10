@@ -41,10 +41,10 @@ vec4 workgroup_max(vec4 v, int tid)
 #else
     max_shared[tid] = v;
     barrier();
-    for (int s = local_size_x / 2; s > 0; s /= 2)
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
     {
-        if (tid < s)
-            max_shared[tid] = max(max_shared[tid], max_shared[tid + s]);
+        if (tid < stride)
+            max_shared[tid] = max(max_shared[tid], max_shared[tid + stride]);
         barrier();
     }
     return max_shared[0];
@@ -70,10 +70,10 @@ vec4 workgroup_sum(vec4 v, int tid)
 #else
     sum_shared[tid] = v;
     barrier();
-    for (int s = local_size_x / 2; s > 0; s /= 2)
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
     {
-        if (tid < s)
-            sum_shared[tid] += sum_shared[tid + s];
+        if (tid < stride)
+            sum_shared[tid] += sum_shared[tid + stride];
         barrier();
     }
     return sum_shared[0];
@@ -82,24 +82,24 @@ vec4 workgroup_sum(vec4 v, int tid)
 
 void main()
 {
-    int lx = int(gl_LocalInvocationID.x);
-    int gy = int(gl_WorkGroupID.y);
-    int gz = int(gl_WorkGroupID.z);
-    int offset = gz * p.cstep + gy * p.w;
+    const int tid = int(gl_LocalInvocationID.x);
+    const int gy = int(gl_WorkGroupID.y);
+    const int gz = int(gl_WorkGroupID.z);
+    const int offset = gz * p.cstep + gy * p.w;
 
     // keep the first element in a register for short rows
-    vec4 v0 = vec4(-3.402823466e+38);
-    if (lx < p.w)
-        v0 = vec4(buffer_ld4(bottom_top_blob_data, offset + lx));
+    vec4 v0 = vec4(-3.402823466e+38f);
+    if (tid < p.w)
+        v0 = vec4(buffer_ld4(bottom_top_blob_data, offset + tid));
 
     vec4 max_value = v0;
-    for (int i = lx + local_size_x; i < p.w; i += local_size_x)
+    for (int i = tid + local_size_x; i < p.w; i += local_size_x)
     {
         vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + i));
         max_value = max(max_value, v);
     }
 
-    max_value = workgroup_max(max_value, lx);
+    max_value = workgroup_max(max_value, tid);
 
     if (p.dims == 1)
     {
@@ -107,15 +107,15 @@ void main()
         max_value = vec4(max(max2.r, max2.g));
     }
 
-    vec4 e0 = lx < p.w ? exp(v0 - max_value) : vec4(0.f);
+    vec4 e0 = tid < p.w ? exp(v0 - max_value) : vec4(0.f);
     vec4 sum_value = e0;
-    for (int i = lx + local_size_x; i < p.w; i += local_size_x)
+    for (int i = tid + local_size_x; i < p.w; i += local_size_x)
     {
         vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + i));
         sum_value += exp(v - max_value);
     }
 
-    sum_value = workgroup_sum(sum_value, lx);
+    sum_value = workgroup_sum(sum_value, tid);
 
     if (p.dims == 1)
     {
@@ -124,10 +124,10 @@ void main()
     }
 
     vec4 inv_sum = vec4(1.f) / sum_value;
-    if (lx < p.w)
-        buffer_st4(bottom_top_blob_data, offset + lx, afpvec4(e0 * inv_sum));
+    if (tid < p.w)
+        buffer_st4(bottom_top_blob_data, offset + tid, afpvec4(e0 * inv_sum));
 
-    for (int i = lx + local_size_x; i < p.w; i += local_size_x)
+    for (int i = tid + local_size_x; i < p.w; i += local_size_x)
     {
         vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + i));
         buffer_st4(bottom_top_blob_data, offset + i, afpvec4(exp(v - max_value) * inv_sum));
