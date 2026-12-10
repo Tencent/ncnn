@@ -96,7 +96,7 @@ void deconvolution_pack1_input()
 {
     const int lane = int(gl_SubgroupInvocationID);
     const int lane_in_quad = lane % 4;
-    const int row = int(gl_WorkGroupID.y) * 4 + lane_in_quad;
+    const int row = int(gl_WorkGroupID.y * gl_NumSubgroups + gl_SubgroupID) * 4 + lane_in_quad;
     const int x = int(gl_WorkGroupID.x * gl_SubgroupSize) + lane - lane_in_quad;
     const int outsize = psc(w) * psc(h);
     const int spatial = min(x, (outsize - 1) / 4 * 4);
@@ -123,7 +123,7 @@ void deconvolution_pack1()
     const int lane = int(gl_SubgroupInvocationID);
     const int pair = lane / 2 % 2;
     const int parity = lane % 2;
-    const int row = int(gl_WorkGroupID.y) * 2 + pair;
+    const int row = int(gl_WorkGroupID.y * gl_NumSubgroups + gl_SubgroupID) * 2 + pair;
     const int base_x = int(gl_WorkGroupID.x * gl_SubgroupSize) + lane / 4 * 4;
     const int x = base_x + parity;
     const int outsize = psc(w) * psc(h);

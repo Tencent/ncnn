@@ -480,7 +480,10 @@ int Deconvolution_vulkan::create_pipeline(const Option& opt)
             {
                 pipeline_deconvolution_gemm = new Pipeline(vkdev);
                 pipeline_deconvolution_gemm->set_subgroup_size(subgroup_size);
-                pipeline_deconvolution_gemm->set_local_size_xyz(subgroup_size, 1, 1);
+                // Batching output rows reduces dispatch overhead for narrow subgroups.
+                const uint32_t subgroup_limit = std::min(vkdev->info.max_workgroup_invocations() / subgroup_size, vkdev->info.max_workgroup_size_y());
+                const uint32_t subgroup_count = std::min(std::max(64u / subgroup_size, 1u), subgroup_limit);
+                pipeline_deconvolution_gemm->set_local_size_xyz(subgroup_size, subgroup_count, 1);
                 if (pipeline_deconvolution_gemm->create(LayerShaderType::deconvolution_gemm_packed_sg, opt, specializations) != 0)
                 {
                     delete pipeline_deconvolution_gemm;
