@@ -382,7 +382,8 @@ static int test_groupnorm_gpu_dispatch()
 
     ncnn::Mat a(65536);
     a.fill(1.f);
-    return test_groupnorm_gpu_reference(a, 65536, 0);
+    return test_groupnorm_gpu_reference(a, 65536, 0)
+           || test_groupnorm_gpu_reference(RandomMat(32769, 1, 12), 4, 1);
 }
 #endif // NCNN_VULKAN
 

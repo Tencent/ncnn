@@ -178,8 +178,6 @@ ncnn_add_layer(SwiGLU)
 if(NCNN_VULKAN)
     ncnn_add_shader(${CMAKE_CURRENT_SOURCE_DIR}/convert_ycbcr.comp)
     ncnn_add_shader(${CMAKE_CURRENT_SOURCE_DIR}/layer/vulkan/shader/vulkan_activation.comp)
-    ncnn_add_shader(${CMAKE_CURRENT_SOURCE_DIR}/layer/vulkan/shader/normalization_tiled.comp)
-    list(APPEND ncnn_SRCS layer/vulkan/normalization_tiled.cpp)
     ncnn_add_shader(${CMAKE_CURRENT_SOURCE_DIR}/ncnn_glsl_ext.comp)
 endif()
 
