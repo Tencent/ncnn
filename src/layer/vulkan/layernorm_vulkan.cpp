@@ -228,11 +228,11 @@ int LayerNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
     const int tiles = (width - 1) / tile_size + 1;
     const int stats_pack = vec4_rows ? 4 : elempack;
     if ((vec4_rows || tiles >= wave) && groups < (size_t)wave && tiles <= INT_MAX / (int)pipeline_reduce->local_size_x()
-        && bottom_top_blob.total() <= (size_t)INT_MAX / bottom_top_blob.elempack)
+            && bottom_top_blob.total() <= (size_t)INT_MAX / bottom_top_blob.elempack)
     {
         const bool packed_words = stats_pack == 1 && !opt.use_bf16_storage
                                   && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
-                                                          : opt.use_fp16_packed && !opt.use_fp16_storage);
+                                      : opt.use_fp16_packed && !opt.use_fp16_storage);
         const int rows = (int)groups;
         const int total = (channels - 1) * channel_stride + num_groups_per_channel * width;
         std::vector<VkMat> bindings(5);
