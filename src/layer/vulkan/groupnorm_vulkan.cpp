@@ -331,8 +331,8 @@ int GroupNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
         // a padded channel can be written in complete vectors
         const bool vec4_spatial = split && elempack == 1 && cstep_virtual % 4 == 0 && size_virtual <= cstep_virtual;
         const Pipeline* pipeline_apply = vec4_spatial ? pipeline_groupnorm_apply_stats_vec4
-                                                      : elempack == 4 ? pipeline_groupnorm_apply_stats_pack4
-                                                                       : pipeline_groupnorm_apply_stats;
+                                         : elempack == 4 ? pipeline_groupnorm_apply_stats_pack4
+                                         : pipeline_groupnorm_apply_stats;
         std::vector<vk_constant_type> apply_constants(vec4_spatial ? 6 : 5);
         if (vec4_spatial)
             apply_constants[5].i = size_virtual;
