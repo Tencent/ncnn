@@ -175,10 +175,8 @@ int GroupNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
 
     int channels_g = channels / group;
 
-    if (elempack == 1 && record_normalization_tiled(pipeline_normalization_tiled, vkdev, bottom_top_blob, gamma_data_gpu, beta_data_gpu, size_virtual,
-                                                  cstep_virtual, group, 1, channels_g, cmd, opt))
+    if (elempack == 1 && record_normalization_tiled(pipeline_normalization_tiled, vkdev, bottom_top_blob, gamma_data_gpu, beta_data_gpu, size_virtual, cstep_virtual, group, 1, channels_g, cmd, opt))
         return 0;
-
 
     const Pipeline* pipeline = elempack == 4 ? pipeline_groupnorm_pack4 : pipeline_groupnorm;
     const bool packed_words = elempack == 1 && !opt.use_bf16_storage
