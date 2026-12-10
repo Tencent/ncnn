@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "rmsnorm_vulkan.h"
+
 #include "layer_shader_type.h"
 #include "normalization_tiled.h"
 
@@ -106,14 +107,17 @@ int RMSNorm_vulkan::destroy_pipeline(const Option& /*opt*/)
 
 int RMSNorm_vulkan::upload_model(VkTransfer& cmd, const Option& opt)
 {
-    if (affine == 0) return 0;
+    if (affine == 0)
+        return 0;
+
     cmd.record_upload(gamma_data, gamma_data_gpu, opt);
+
     return 0;
 }
 
 int RMSNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, const Option& opt) const
 {
-    // Same 1D unpacking logic and cstep/elempack handling as LayerNorm (see LN for reference).
+    // treat 1d blob as unpacked layout
     const int dims = bottom_top_blob.dims;
     const int w = dims == 1 ? bottom_top_blob.w * bottom_top_blob.elempack : bottom_top_blob.w;
     const int h = bottom_top_blob.h * bottom_top_blob.d;
