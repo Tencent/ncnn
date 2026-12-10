@@ -4,6 +4,7 @@
 #include "groupnorm_vulkan.h"
 
 #include "layer_shader_type.h"
+#include "normalization_tiled.h"
 
 #include <limits.h>
 
@@ -15,6 +16,7 @@ GroupNorm_vulkan::GroupNorm_vulkan()
     support_vulkan_packing = true;
 
     pipeline_groupnorm = 0;
+    pipeline_normalization_tiled = 0;
     pipeline_groupnorm_pack4 = 0;
     pipeline_groupnorm_tile_pack4[0] = 0;
     pipeline_groupnorm_tile_pack4[1] = 0;
@@ -103,11 +105,14 @@ int GroupNorm_vulkan::create_pipeline(const Option& opt)
             return ret;
     }
 
-    return 0;
+    return create_normalization_tiled(pipeline_normalization_tiled, vkdev, opt, TiledGroupNorm, affine, eps);
 }
 
 int GroupNorm_vulkan::destroy_pipeline(const Option& /*opt*/)
 {
+    delete pipeline_normalization_tiled;
+    pipeline_normalization_tiled = 0;
+
     delete pipeline_groupnorm;
     pipeline_groupnorm = 0;
     delete pipeline_groupnorm_pack4;
@@ -170,6 +175,11 @@ int GroupNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
 
     int channels_g = channels / group;
 
+    if (elempack == 1 && record_normalization_tiled(pipeline_normalization_tiled, vkdev, bottom_top_blob, gamma_data_gpu, beta_data_gpu, size_virtual,
+                                                  cstep_virtual, group, 1, channels_g, cmd, opt))
+        return 0;
+
+
     const Pipeline* pipeline = elempack == 4 ? pipeline_groupnorm_pack4 : pipeline_groupnorm;
     const bool packed_words = elempack == 1 && !opt.use_bf16_storage
                               && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
@@ -199,9 +209,12 @@ int GroupNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
 
     std::vector<VkMat> bindings(4);
     bindings[0] = bottom_top_blob;
-    bindings[1] = gamma_data_gpu;
-    bindings[2] = beta_data_gpu;
-    if (!fused)
+    if (fused)
+    {
+        bindings[1] = gamma_data_gpu;
+        bindings[2] = beta_data_gpu;
+    }
+    else
     {
         bindings[3].create(group * 3, 4u, 1, opt.workspace_vkallocator);
         if (bindings[3].empty())
@@ -266,6 +279,8 @@ int GroupNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
             dispatcher.w = (size_virtual * c_virtual + 1) / 2;
             dispatcher.c = 1;
         }
+        bindings[1] = gamma_data_gpu;
+        bindings[2] = beta_data_gpu;
         cmd.record_pipeline(pipeline_apply, bindings, apply_constants, dispatcher);
     }
 
