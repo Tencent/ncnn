@@ -1,0 +1,169 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_quad : require
+#if NCNN_fp16_arithmetic && !NCNN_bf16_storage && !NCNN_bf16_packed
+#extension GL_EXT_shader_subgroup_extended_types_float16 : require
+#endif
+
+#extension GL_GOOGLE_include_directive : enable
+#include "vulkan_activation.comp"
+
+layout(constant_id = 0) const int kernel_w = 1;
+layout(constant_id = 1) const int kernel_h = 1;
+layout(constant_id = 2) const int dilation_w = 1;
+layout(constant_id = 3) const int dilation_h = 1;
+layout(constant_id = 4) const int stride_w = 1;
+layout(constant_id = 5) const int stride_h = 1;
+layout(constant_id = 6) const int bias_term = 0;
+layout(constant_id = 7) const int activation_type = 0;
+layout(constant_id = 8) const float activation_param_0 = 0;
+layout(constant_id = 9) const float activation_param_1 = 0;
+layout(constant_id = 10) const int elempack = 1;
+layout(constant_id = 11) const int out_elempack = 1;
+
+#define shape_constant_id_offset 12
+layout(constant_id = shape_constant_id_offset + 0) const int w = 0;
+layout(constant_id = shape_constant_id_offset + 1) const int h = 0;
+layout(constant_id = shape_constant_id_offset + 2) const int c = 0;
+layout(constant_id = shape_constant_id_offset + 3) const int cstep = 0;
+
+layout(constant_id = shape_constant_id_offset + 4) const int outw = 0;
+layout(constant_id = shape_constant_id_offset + 5) const int outh = 0;
+layout(constant_id = shape_constant_id_offset + 6) const int outc = 0;
+layout(constant_id = shape_constant_id_offset + 7) const int outcstep = 0;
+layout(constant_id = shape_constant_id_offset + 8) const int num_output = 0;
+layout(constant_id = shape_constant_id_offset + 9) const int num_input = 0;
+
+// scalar view (for pack1 input/output access)
+layout(binding = 0) readonly buffer bottom_blob_1 { sfp bottom_blob_data_1[]; };
+layout(binding = 1) writeonly buffer top_blob_1 { sfp top_blob_data_1[]; };
+
+// vec4 view (for pack4 input/output access, weight/bias always vec4)
+layout(binding = 2) readonly buffer bottom_blob_4 { sfpvec4 bottom_blob_data_4[]; };
+layout(binding = 3) writeonly buffer top_blob_4 { sfpvec4 top_blob_data_4[]; };
+layout(binding = 4) readonly buffer weight_blob { sfpvec4 weight_data[]; };
+layout(binding = 5) readonly buffer bias_blob { sfpvec4 bias_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int w;
+    int h;
+    int c;
+    int cstep;
+
+    int outw;
+    int outh;
+    int outc;
+    int outcstep;
+    int num_output;
+    int num_input;
+} p;
+
+afpvec4 load_input(int spatial, int group)
+{
+    if (elempack == 4)
+        return buffer_ld4(bottom_blob_data_4, group * psc(cstep) + spatial);
+
+    const int channel = group * 4;
+    const int step = psc(cstep);
+    const int offset = channel * step + spatial;
+    afpvec4 v = afpvec4(0.f);
+    v.r = buffer_ld1(bottom_blob_data_1, offset);
+    if (channel + 1 < psc(num_input)) v.g = buffer_ld1(bottom_blob_data_1, offset + step);
+    if (channel + 2 < psc(num_input)) v.b = buffer_ld1(bottom_blob_data_1, offset + 2 * step);
+    if (channel + 3 < psc(num_input)) v.a = buffer_ld1(bottom_blob_data_1, offset + 3 * step);
+    return v;
+}
+
+void main()
+{
+    // Each quad computes a tile of four pixels and four output channels.
+    const int lane = int(gl_SubgroupInvocationID);
+    const int lane_in_quad = lane % 4;
+    const int x = int(gl_WorkGroupID.x * gl_SubgroupSize) + lane;
+    const int row = int(gl_WorkGroupID.y);
+    const int outsize = psc(outw) * psc(outh);
+    const int spatial = min(x, outsize - 1);
+    const int sy = spatial / psc(outw) * stride_h;
+    const int sx = spatial % psc(outw) * stride_w;
+
+    // Packed input and output already have native vectors along channels.
+    // For pack1 input or output, use one lane per output channel and share input.
+    const bool share_input = elempack == 1 || out_elempack == 1;
+    afpvec4 sum = afpvec4(0.f);
+    if (bias_term == 1)
+    {
+        const afpvec4 bias = buffer_ld4(bias_data, row);
+        sum = share_input ? afpvec4(bias[lane_in_quad]) : bias;
+    }
+
+    int weight_index = row * psc(c) * kernel_w * kernel_h * 4;
+    for (int group = 0; group < psc(c); group++)
+    {
+        for (int ky = 0; ky < kernel_h; ky++)
+        {
+            const int offset = (sy + ky * dilation_h) * psc(w) + sx;
+            for (int kx = 0; kx < kernel_w; kx++)
+            {
+                const afpvec4 a = load_input(offset + kx * dilation_w, group);
+                if (share_input)
+                {
+                    const afpvec4 weight = buffer_ld4(weight_data, weight_index + lane_in_quad);
+                    const afpmat4 inputs = afpmat4(subgroupQuadBroadcast(a, 0), subgroupQuadBroadcast(a, 1),
+                                                   subgroupQuadBroadcast(a, 2), subgroupQuadBroadcast(a, 3));
+                    sum += weight * inputs;
+                }
+                else
+                {
+                    const afpmat4 weights = afpmat4(buffer_ld4(weight_data, weight_index),
+                                                    buffer_ld4(weight_data, weight_index + 1),
+                                                    buffer_ld4(weight_data, weight_index + 2),
+                                                    buffer_ld4(weight_data, weight_index + 3));
+                    sum += a * weights;
+                }
+                weight_index += 4;
+            }
+        }
+    }
+
+    sum = activation_afpvec4(sum, activation_type, activation_param_0, activation_param_1);
+    const int spatial_base = x - lane_in_quad;
+    if (out_elempack == 4)
+    {
+        if (share_input)
+        {
+            // Transpose from one output channel per lane to one spatial position.
+            const afpvec4 a = subgroupQuadBroadcast(sum, 0);
+            const afpvec4 b = subgroupQuadBroadcast(sum, 1);
+            const afpvec4 c = subgroupQuadBroadcast(sum, 2);
+            const afpvec4 d = subgroupQuadBroadcast(sum, 3);
+            sum = afpvec4(a[lane_in_quad], b[lane_in_quad], c[lane_in_quad], d[lane_in_quad]);
+        }
+        if (x < outsize)
+            buffer_st4(top_blob_data_4, row * psc(outcstep) + x, sum);
+    }
+    else
+    {
+        const int channel = row * 4 + lane_in_quad;
+        if (spatial_base >= outsize || channel >= psc(num_output))
+            return;
+
+        const afpvec4 spatial_sum = sum;
+        const int output_index = channel * psc(outcstep) + spatial_base;
+        if (spatial_base + 3 < outsize && psc(outcstep) % 4 == 0)
+        {
+            buffer_st4(top_blob_data_4, output_index / 4, spatial_sum);
+        }
+        else
+        {
+            buffer_st1(top_blob_data_1, output_index, spatial_sum.r);
+            if (spatial_base + 1 < outsize) buffer_st1(top_blob_data_1, output_index + 1, spatial_sum.g);
+            if (spatial_base + 2 < outsize) buffer_st1(top_blob_data_1, output_index + 2, spatial_sum.b);
+            if (spatial_base + 3 < outsize) buffer_st1(top_blob_data_1, output_index + 3, spatial_sum.a);
+        }
+    }
+}
