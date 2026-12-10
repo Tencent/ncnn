@@ -197,7 +197,6 @@ static int test_rmsnorm_gpu_dynamic_rows()
     if (ncnn::get_gpu_count() == 0)
         return 0;
 
-    const ncnn::Mat a = RandomMat(65, 16);
     const ncnn::Mat hint(7, 16);
     ncnn::ParamDict pd;
     pd.set(0, hint.w);
@@ -214,14 +213,19 @@ static int test_rmsnorm_gpu_dynamic_rows()
 
     const std::vector<ncnn::Mat> weights;
     const int layer_type = ncnn::layer_to_index("RMSNorm");
-    ncnn::Mat expected;
-    ncnn::Mat actual;
-    const int reference_ret = test_layer_naive(layer_type, pd, weights, a, expected, 0);
-    const int ret = test_layer_gpu(layer_type, pd, weights, opt, a, actual, hint.shape(), 0);
-    if (reference_ret != 0 || ret != 0 || CompareMat(expected, actual, 0.0001f) != 0)
+    const int widths[] = {65, 32768, 32769};
+    for (int width : widths)
     {
-        fprintf(stderr, "test_rmsnorm_gpu_dynamic_rows failed ret=%d\n", ret);
-        return -1;
+        const ncnn::Mat a = RandomMat(width, 16);
+        ncnn::Mat expected;
+        ncnn::Mat actual;
+        const int reference_ret = test_layer_naive(layer_type, pd, weights, a, expected, 0);
+        const int ret = test_layer_gpu(layer_type, pd, weights, opt, a, actual, hint.shape(), 0);
+        if (reference_ret != 0 || ret != 0 || CompareMat(expected, actual, 0.0001f) != 0)
+        {
+            fprintf(stderr, "test_rmsnorm_gpu_dynamic_rows failed width=%d ret=%d\n", width, ret);
+            return -1;
+        }
     }
     return 0;
 }

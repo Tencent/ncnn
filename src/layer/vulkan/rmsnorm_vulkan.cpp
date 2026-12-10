@@ -4,7 +4,8 @@
 #include "rmsnorm_vulkan.h"
 
 #include "layer_shader_type.h"
-#include "normalization_tiled.h"
+
+#include <limits.h>
 
 namespace ncnn {
 
@@ -14,8 +15,11 @@ RMSNorm_vulkan::RMSNorm_vulkan()
     support_vulkan_packing = true;
 
     pipeline_rmsnorm = 0;
-    pipeline_normalization_tiled = 0;
+    pipeline_rmsnorm_reduce = 0;
+    pipeline_rmsnorm_reduce_pack4 = 0;
+    pipeline_rmsnorm_reduce_vec4 = 0;
     pipeline_rmsnorm_pack4 = 0;
+    pipeline_rmsnorm_short_pack4 = 0;
     pipeline_rmsnorm_cached = 0;
     pipeline_rmsnorm_cached_pack4 = 0;
 }
@@ -82,16 +86,68 @@ int RMSNorm_vulkan::create_pipeline(const Option& opt)
     if (ret != 0)
         return ret;
 
-    return create_normalization_tiled(pipeline_normalization_tiled, vkdev, opt, TiledRMSNorm, affine, eps);
+    if (!use_subgroup_ops)
+    {
+        specializations[2].i = 0;
+        specializations[3].i = 1;
+
+        pipeline_rmsnorm_short_pack4 = new Pipeline(vkdev);
+        pipeline_rmsnorm_short_pack4->set_optimal_local_size_xyz(1, subgroup_size, 1);
+        ret = pipeline_rmsnorm_short_pack4->create(LayerShaderType::rmsnorm_pack4, opt_pipeline, specializations);
+        if (ret != 0)
+            return ret;
+    }
+
+    const int reduce_size_x = vkdev->info.prefer_shader_local_memory() ? 128 : std::max(64, std::min(128, subgroup_size));
+    std::vector<vk_specialization_type> reduce_specializations(3);
+    reduce_specializations[0].f = eps;
+    reduce_specializations[1].i = affine;
+    {
+        pipeline_rmsnorm_reduce = new Pipeline(vkdev);
+        pipeline_rmsnorm_reduce->set_local_size_xyz(reduce_size_x, 1, 1);
+        reduce_specializations[2].i = pipeline_rmsnorm_reduce->local_size_x();
+        ret = pipeline_rmsnorm_reduce->create(LayerShaderType::rmsnorm_reduce, opt, reduce_specializations);
+        if (ret != 0)
+            return ret;
+    }
+    {
+        pipeline_rmsnorm_reduce_pack4 = new Pipeline(vkdev);
+        pipeline_rmsnorm_reduce_pack4->set_local_size_xyz(reduce_size_x, 1, 1);
+        reduce_specializations[2].i = pipeline_rmsnorm_reduce_pack4->local_size_x();
+        reduce_specializations.resize(4);
+        reduce_specializations[3].i = 0;
+        ret = pipeline_rmsnorm_reduce_pack4->create(LayerShaderType::rmsnorm_reduce_pack4, opt, reduce_specializations);
+        if (ret != 0)
+            return ret;
+
+        pipeline_rmsnorm_reduce_vec4 = new Pipeline(vkdev);
+        pipeline_rmsnorm_reduce_vec4->set_local_size_xyz(reduce_size_x, 1, 1);
+        reduce_specializations[2].i = pipeline_rmsnorm_reduce_vec4->local_size_x();
+        reduce_specializations[3].i = 1;
+        ret = pipeline_rmsnorm_reduce_vec4->create(LayerShaderType::rmsnorm_reduce_pack4, opt, reduce_specializations);
+        if (ret != 0)
+            return ret;
+    }
+
+    return 0;
 }
 
 int RMSNorm_vulkan::destroy_pipeline(const Option& /*opt*/)
 {
-    delete pipeline_normalization_tiled;
-    pipeline_normalization_tiled = 0;
+    delete pipeline_rmsnorm_reduce;
+    pipeline_rmsnorm_reduce = 0;
+
+    delete pipeline_rmsnorm_reduce_pack4;
+    pipeline_rmsnorm_reduce_pack4 = 0;
+
+    delete pipeline_rmsnorm_reduce_vec4;
+    pipeline_rmsnorm_reduce_vec4 = 0;
 
     delete pipeline_rmsnorm;
     pipeline_rmsnorm = 0;
+
+    delete pipeline_rmsnorm_short_pack4;
+    pipeline_rmsnorm_short_pack4 = 0;
 
     delete pipeline_rmsnorm_pack4;
     pipeline_rmsnorm_pack4 = 0;
@@ -160,26 +216,83 @@ int RMSNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
         }
     }
 
-    if (elempack == 1 && record_normalization_tiled(pipeline_normalization_tiled, vkdev, bottom_top_blob, gamma_data_gpu, VkMat(), group_size, (int)cstep, num_groups_per_channel * channels, num_groups_per_channel, 1, cmd, opt))
-        return 0;
+    const Pipeline* pipeline_reduce = elempack == 4 ? pipeline_rmsnorm_reduce_pack4 : pipeline_rmsnorm_reduce;
+    const int tile_size = pipeline_reduce->local_size_x() * 8;
+    const int wave = std::max(2u, vkdev->info.min_subgroup_size());
+    const size_t groups = (size_t)num_groups_per_channel * channels;
+    // aligned scalar rows can load and store four neighboring values together
+    const int vec4_tiles = (group_size / 4 - 1) / tile_size + 1;
+    const bool vec4_rows = elempack == 1 && group_size % 4 == 0 && cstep % 4 == 0
+                           && vec4_tiles > 1 && groups * vec4_tiles >= (size_t)wave;
+    if (vec4_rows)
+        pipeline_reduce = pipeline_rmsnorm_reduce_vec4;
+    const int width = vec4_rows ? group_size / 4 : group_size;
+    const int channel_stride = vec4_rows ? (int)(cstep / 4) : (int)cstep;
+    const int tiles = (width - 1) / tile_size + 1;
+    const int stats_pack = vec4_rows ? 4 : elempack;
+    if ((vec4_rows || tiles >= wave) && groups < (size_t)wave && tiles <= INT_MAX / (int)pipeline_reduce->local_size_x()
+        && bottom_top_blob.total() <= (size_t)INT_MAX / bottom_top_blob.elempack)
+    {
+        const bool packed_words = stats_pack == 1 && !opt.use_bf16_storage
+                                  && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
+                                                          : opt.use_fp16_packed && !opt.use_fp16_storage);
+        const int rows = (int)groups;
+        const int total = (channels - 1) * channel_stride + num_groups_per_channel * width;
+        std::vector<VkMat> bindings(4);
+        bindings[0] = bottom_top_blob;
+        bindings[2].create(rows * tiles, 4u * stats_pack, stats_pack, opt.workspace_vkallocator);
+        bindings[3].create(rows, 4u * stats_pack, stats_pack, opt.workspace_vkallocator);
+        if (!bindings[2].empty() && !bindings[3].empty())
+        {
+            std::vector<vk_constant_type> constants(6);
+            constants[0].i = width;
+            constants[1].i = channel_stride;
+            constants[2].i = num_groups_per_channel;
+            constants[3].i = tiles;
+            constants[4].i = total;
+            constants[5].i = 0;
+
+            VkMat dispatcher;
+            dispatcher.w = tiles * pipeline_reduce->local_size_x();
+            dispatcher.h = rows;
+            dispatcher.c = 1;
+            cmd.record_pipeline(pipeline_reduce, bindings, constants, dispatcher);
+
+            constants[5].i = 1;
+            dispatcher.w = pipeline_reduce->local_size_x();
+            cmd.record_pipeline(pipeline_reduce, bindings, constants, dispatcher);
+
+            bindings[1] = gamma_data_gpu;
+            constants[5].i = 2;
+            dispatcher.w = packed_words ? (total - 1) / 2 + 1 : tiles * pipeline_reduce->local_size_x();
+            dispatcher.h = packed_words ? 1 : rows;
+            cmd.record_pipeline(pipeline_reduce, bindings, constants, dispatcher);
+            return 0;
+        }
+    }
 
     const Pipeline* pipeline = elempack == 4 ? pipeline_rmsnorm_pack4 : pipeline_rmsnorm;
     const bool packed_words = elempack == 1 && !opt.use_bf16_storage
                               && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
-                                  : opt.use_fp16_packed && !opt.use_fp16_storage);
+                                                      : opt.use_fp16_packed && !opt.use_fp16_storage);
     // cache a row when two loads per lane cover its complete storage words
     const int values_per_word = packed_words ? 2 : 1;
     const int values_per_lane = 2 * values_per_word;
     if (group_size <= (int)pipeline->local_size_x() * values_per_lane && group_size >= values_per_word)
         pipeline = elempack == 4 ? pipeline_rmsnorm_cached_pack4 : pipeline_rmsnorm_cached;
 
+    // batch independent rows when most of the reduction lanes would be idle
+    if (elempack == 4 && pipeline_rmsnorm_short_pack4 && group_size <= (int)pipeline_rmsnorm_pack4->local_size_x() / 4)
+        pipeline = pipeline_rmsnorm_short_pack4;
+
     std::vector<VkMat> bindings(2);
     bindings[0] = bottom_top_blob;
     bindings[1] = gamma_data_gpu;
 
-    std::vector<vk_constant_type> constants(2);
+    std::vector<vk_constant_type> constants(3);
     constants[0].i = group_size;
     constants[1].i = (int)cstep;
+    constants[2].i = num_groups_per_channel;
 
     VkMat dispatcher;
     dispatcher.w = pipeline->local_size_x();
