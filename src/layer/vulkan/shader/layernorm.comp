@@ -34,6 +34,9 @@ shared float sums[2][subgroup_slots];
 #else
 shared float sums[local_size_x];
 #endif
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+shared float center_shared;
+#endif
 
 float workgroup_sum(float v, int tid, int pass)
 {
@@ -70,8 +73,6 @@ float workgroup_sum(float v, int tid, int pass)
 }
 
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-shared float center_shared;
-
 float load_boundary(int i)
 {
     const uint word = atomicAdd(bottom_top_blob_data[i / 2], 0u);

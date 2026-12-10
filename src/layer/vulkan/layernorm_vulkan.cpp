@@ -15,9 +15,12 @@ LayerNorm_vulkan::LayerNorm_vulkan()
     support_vulkan_packing = true;
 
     pipeline_layernorm = 0;
-    pipeline_layernorm_reduce = 0;
-    pipeline_layernorm_reduce_pack4 = 0;
-    pipeline_layernorm_reduce_vec4 = 0;
+    for (int stage = 0; stage < 3; stage++)
+    {
+        pipeline_layernorm_reduce[stage] = 0;
+        pipeline_layernorm_reduce_pack4[stage] = 0;
+        pipeline_layernorm_reduce_vec4[stage] = 0;
+    }
     pipeline_layernorm_pack4 = 0;
     pipeline_layernorm_short_pack4 = 0;
 }
@@ -99,42 +102,31 @@ int LayerNorm_vulkan::create_pipeline(const Option& opt)
     }
 
     const int reduce_size_x = vkdev->info.prefer_shader_local_memory() ? 128 : std::max(64, std::min(128, subgroup_size));
-    {
-        std::vector<vk_specialization_type> specializations(3);
-        specializations[0].i = affine;
-        specializations[1].f = eps;
-        specializations[2].i = reduce_size_x;
-
-        pipeline_layernorm_reduce = new Pipeline(vkdev);
-        pipeline_layernorm_reduce->set_local_size_xyz(reduce_size_x, 1, 1);
-        specializations[2].i = pipeline_layernorm_reduce->local_size_x();
-        int ret = pipeline_layernorm_reduce->create(LayerShaderType::layernorm_reduce, opt, specializations);
-        if (ret != 0)
-            return ret;
-    }
+    for (int stage = 0; stage < 3; stage++)
     {
         std::vector<vk_specialization_type> specializations(4);
         specializations[0].i = affine;
         specializations[1].f = eps;
-        specializations[3].i = 0;
+        specializations[3].i = stage;
 
-        pipeline_layernorm_reduce_pack4 = new Pipeline(vkdev);
-        pipeline_layernorm_reduce_pack4->set_local_size_xyz(reduce_size_x, 1, 1);
-        specializations[2].i = pipeline_layernorm_reduce_pack4->local_size_x();
-        int ret = pipeline_layernorm_reduce_pack4->create(LayerShaderType::layernorm_reduce_pack4, opt, specializations);
+        pipeline_layernorm_reduce[stage] = new Pipeline(vkdev);
+        pipeline_layernorm_reduce[stage]->set_local_size_xyz(reduce_size_x, 1, 1);
+        specializations[2].i = pipeline_layernorm_reduce[stage]->local_size_x();
+        int ret = pipeline_layernorm_reduce[stage]->create(LayerShaderType::layernorm_reduce, opt, specializations);
         if (ret != 0)
             return ret;
-    }
-    {
-        std::vector<vk_specialization_type> specializations(4);
-        specializations[0].i = affine;
-        specializations[1].f = eps;
-        specializations[3].i = 1;
 
-        pipeline_layernorm_reduce_vec4 = new Pipeline(vkdev);
-        pipeline_layernorm_reduce_vec4->set_local_size_xyz(reduce_size_x, 1, 1);
-        specializations[2].i = pipeline_layernorm_reduce_vec4->local_size_x();
-        int ret = pipeline_layernorm_reduce_vec4->create(LayerShaderType::layernorm_reduce_pack4, opt, specializations);
+        pipeline_layernorm_reduce_pack4[stage] = new Pipeline(vkdev);
+        pipeline_layernorm_reduce_pack4[stage]->set_local_size_xyz(reduce_size_x, 1, 1);
+        specializations[2].i = pipeline_layernorm_reduce_pack4[stage]->local_size_x();
+        ret = pipeline_layernorm_reduce_pack4[stage]->create(LayerShaderType::layernorm_reduce_pack4, opt, specializations);
+        if (ret != 0)
+            return ret;
+
+        pipeline_layernorm_reduce_vec4[stage] = new Pipeline(vkdev);
+        pipeline_layernorm_reduce_vec4[stage]->set_local_size_xyz(reduce_size_x, 1, 1);
+        specializations[2].i = pipeline_layernorm_reduce_vec4[stage]->local_size_x();
+        ret = pipeline_layernorm_reduce_vec4[stage]->create(LayerShaderType::layernorm_reduce_vec4, opt, specializations);
         if (ret != 0)
             return ret;
     }
@@ -144,14 +136,17 @@ int LayerNorm_vulkan::create_pipeline(const Option& opt)
 
 int LayerNorm_vulkan::destroy_pipeline(const Option& /*opt*/)
 {
-    delete pipeline_layernorm_reduce;
-    pipeline_layernorm_reduce = 0;
+    for (int stage = 0; stage < 3; stage++)
+    {
+        delete pipeline_layernorm_reduce[stage];
+        pipeline_layernorm_reduce[stage] = 0;
 
-    delete pipeline_layernorm_reduce_pack4;
-    pipeline_layernorm_reduce_pack4 = 0;
+        delete pipeline_layernorm_reduce_pack4[stage];
+        pipeline_layernorm_reduce_pack4[stage] = 0;
 
-    delete pipeline_layernorm_reduce_vec4;
-    pipeline_layernorm_reduce_vec4 = 0;
+        delete pipeline_layernorm_reduce_vec4[stage];
+        pipeline_layernorm_reduce_vec4[stage] = 0;
+    }
 
     delete pipeline_layernorm;
     pipeline_layernorm = 0;
@@ -223,8 +218,8 @@ int LayerNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
         }
     }
 
-    const Pipeline* pipeline_reduce = elempack == 4 ? pipeline_layernorm_reduce_pack4 : pipeline_layernorm_reduce;
-    const int tile_size = pipeline_reduce->local_size_x() * 8;
+    const Pipeline* const* pipeline_reduce = elempack == 4 ? pipeline_layernorm_reduce_pack4 : pipeline_layernorm_reduce;
+    const int tile_size = pipeline_reduce[0]->local_size_x() * 8;
     const int wave = std::max(2u, vkdev->info.min_subgroup_size());
     const size_t groups = (size_t)num_groups_per_channel * channels;
     // scalar rows may start inside a vector, so budget for the largest covered span
@@ -236,7 +231,7 @@ int LayerNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
         pipeline_reduce = pipeline_layernorm_reduce_vec4;
     const int tiles = vec4_rows ? vec4_tiles : (group_size - 1) / tile_size + 1;
     const int stats_pack = vec4_rows ? 1 : elempack;
-    if ((vec4_rows || tiles >= wave) && groups < (size_t)wave && tiles <= INT_MAX / (int)pipeline_reduce->local_size_x()
+    if ((vec4_rows || tiles >= wave) && groups < (size_t)wave && tiles <= INT_MAX / (int)pipeline_reduce[0]->local_size_x()
             && bottom_top_blob.total() <= (size_t)INT_MAX / bottom_top_blob.elempack)
     {
         const bool packed_words = !vec4_rows && elempack == 1 && !opt.use_bf16_storage
@@ -250,30 +245,27 @@ int LayerNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
         bindings[4].create(rows, 16u * (stats_pack == 4 ? 3 : 1), 4, opt.workspace_vkallocator);
         if (!bindings[3].empty() && !bindings[4].empty())
         {
-            std::vector<vk_constant_type> constants(6);
+            std::vector<vk_constant_type> constants(5);
             constants[0].i = group_size;
             constants[1].i = (int)cstep;
             constants[2].i = num_groups_per_channel;
             constants[3].i = tiles;
             constants[4].i = total;
-            constants[5].i = 0;
 
             VkMat dispatcher;
-            dispatcher.w = tiles * pipeline_reduce->local_size_x();
+            dispatcher.w = tiles * pipeline_reduce[0]->local_size_x();
             dispatcher.h = rows;
             dispatcher.c = 1;
-            cmd.record_pipeline(pipeline_reduce, bindings, constants, dispatcher);
+            cmd.record_pipeline(pipeline_reduce[0], bindings, constants, dispatcher);
 
-            constants[5].i = 1;
-            dispatcher.w = pipeline_reduce->local_size_x();
-            cmd.record_pipeline(pipeline_reduce, bindings, constants, dispatcher);
+            dispatcher.w = pipeline_reduce[1]->local_size_x();
+            cmd.record_pipeline(pipeline_reduce[1], bindings, constants, dispatcher);
 
             bindings[1] = gamma_data_gpu;
             bindings[2] = beta_data_gpu;
-            constants[5].i = 2;
-            dispatcher.w = packed_words ? (total - 1) / 2 + 1 : tiles * pipeline_reduce->local_size_x();
+            dispatcher.w = packed_words ? (total - 1) / 2 + 1 : tiles * pipeline_reduce[2]->local_size_x();
             dispatcher.h = packed_words ? 1 : rows;
-            cmd.record_pipeline(pipeline_reduce, bindings, constants, dispatcher);
+            cmd.record_pipeline(pipeline_reduce[2], bindings, constants, dispatcher);
             return 0;
         }
     }

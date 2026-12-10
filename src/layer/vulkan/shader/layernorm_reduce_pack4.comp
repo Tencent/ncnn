@@ -6,7 +6,7 @@
 layout(constant_id = 0) const int affine = 0;
 layout(constant_id = 1) const float eps = 0.001f;
 layout(constant_id = 2) const int local_size_x = 128;
-layout(constant_id = 3) const int vec4_rows = 0;
+layout(constant_id = 3) const int stage = 0;
 
 layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
 layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
@@ -21,7 +21,6 @@ layout(push_constant) uniform parameter
     int rows;
     int tiles;
     int total;
-    int stage;
 } p;
 
 const int tile_size = local_size_x * 8;
@@ -42,187 +41,15 @@ vec4 workgroup_sum(vec4 v, int tid)
     return v;
 }
 
-vec4 mask_row(vec4 v, int t, int first, int last)
-{
-    if (t >= first && t + 4 <= last)
-        return v;
-
-    const ivec4 positions = ivec4(t) + ivec4(0, 1, 2, 3);
-    v = mix(v, vec4(0.f), lessThan(positions, ivec4(first)));
-    return mix(v, vec4(0.f), greaterThanEqual(positions, ivec4(last)));
-}
-
-vec4 load_gamma_row(int t)
-{
-#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-    const int word = t / 2;
-    const vec2 a = vec2(buffer_ld2(gamma_data, word));
-    const vec2 b = vec2(buffer_ld2(gamma_data, word + 1));
-    if ((t & 1) == 0)
-        return vec4(a, b);
-    return vec4(a.y, b, vec2(buffer_ld2(gamma_data, word + 2)).x);
-#else
-    return vec4(buffer_ld1(gamma_data, t), buffer_ld1(gamma_data, t + 1), buffer_ld1(gamma_data, t + 2), buffer_ld1(gamma_data, t + 3));
-#endif
-}
-
-vec4 load_beta_row(int t)
-{
-#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-    const int word = t / 2;
-    const vec2 a = vec2(buffer_ld2(beta_data, word));
-    const vec2 b = vec2(buffer_ld2(beta_data, word + 1));
-    if ((t & 1) == 0)
-        return vec4(a, b);
-    return vec4(a.y, b, vec2(buffer_ld2(beta_data, word + 2)).x);
-#else
-    return vec4(buffer_ld1(beta_data, t), buffer_ld1(beta_data, t + 1), buffer_ld1(beta_data, t + 2), buffer_ld1(beta_data, t + 3));
-#endif
-}
-
-vec4 apply_row(vec4 v, vec4 stats, int t)
-{
-    precise vec4 d = (v - stats.x) - stats.y;
-    v = d * stats.z;
-    if (affine != 0)
-    {
-        const vec4 gamma = load_gamma_row(t);
-        const vec4 beta = load_beta_row(t);
-        v = v * gamma + beta;
-    }
-    return v;
-}
-
-float apply_row_tail(float v, vec4 stats, int t)
-{
-    precise float d = (v - stats.x) - stats.y;
-    v = d * stats.z;
-    if (affine != 0)
-        v = v * float(buffer_ld1(gamma_data, t)) + float(buffer_ld1(beta_data, t));
-    return v;
-}
-
-void reduce_scalar_row(int group, int tile, int tid)
-{
-    const int row = group % p.rows;
-    const int offset = group / p.rows * p.cstep + row * p.size;
-    const int base = (offset / 4 + tile * tile_size) * 4;
-    const int first = offset - base;
-    const int last = min(offset + p.size - base, tile_size * 4);
-
-    if (p.stage == 0)
-    {
-        const int count = last - max(first, 0);
-        if (count <= 0)
-        {
-            if (tid == 0)
-                partial_data[group * p.tiles + tile] = vec4(0.f);
-            return;
-        }
-
-        const float center = vec4(buffer_ld4(bottom_top_blob_data, base / 4))[max(first, 0)];
-        vec4 sum = vec4(0.f);
-        vec4 cached[8];
-        for (int j = 0; j < 8; j++)
-        {
-            const int i = tid + j * local_size_x;
-            vec4 v = vec4(0.f);
-            if (i * 4 < last)
-                v = mask_row(vec4(buffer_ld4(bottom_top_blob_data, base / 4 + i)) - center, i * 4, first, last);
-            cached[j] = v;
-            sum += v;
-        }
-        const float mean = dot(workgroup_sum(sum, tid), vec4(1.f / float(count)));
-        vec4 m2 = vec4(0.f);
-        for (int j = 0; j < 8; j++)
-        {
-            const int i = tid + j * local_size_x;
-            const vec4 d = cached[j] - mean;
-            m2 += mask_row(d * d, i * 4, first, last);
-        }
-        const float variance = dot(workgroup_sum(m2, tid), vec4(1.f));
-        if (tid == 0)
-            partial_data[group * p.tiles + tile] = vec4(center, mean, variance, float(count));
-        return;
-    }
-
-    if (p.stage == 1)
-    {
-        const vec4 first_partial = partial_data[group * p.tiles];
-        const float center = first_partial.x + first_partial.y;
-        precise float sum = 0.f;
-        precise float correction = 0.f;
-        for (int i = tid; i < p.tiles; i += local_size_x)
-        {
-            const vec4 v = partial_data[group * p.tiles + i];
-            if (v.w == 0.f)
-                continue;
-
-            precise float y = ((v.x - center) + v.y) * v.w - correction;
-            precise float next = sum + y;
-            correction = (next - sum) - y;
-            sum = next;
-        }
-        const float mean = workgroup_sum(vec4(sum, 0.f, 0.f, 0.f), tid).x / float(p.size);
-        float m2 = 0.f;
-        for (int i = tid; i < p.tiles; i += local_size_x)
-        {
-            const vec4 v = partial_data[group * p.tiles + i];
-            if (v.w != 0.f)
-            {
-                const float d = ((v.x - center) + v.y) - mean;
-                m2 += v.z + d * d * v.w;
-            }
-        }
-        m2 = workgroup_sum(vec4(m2, 0.f, 0.f, 0.f), tid).x;
-        if (tid == 0)
-            stats_data[group] = vec4(center, mean, inversesqrt(m2 / float(p.size) + eps), 0.f);
-        return;
-    }
-
-    const vec4 stats = stats_data[group];
-    for (int i = tid * 4; i < last; i += local_size_x * 4)
-    {
-        // the row containing the first element owns the entire storage vector
-        if (i < first)
-            continue;
-
-        const int index = (base + i) / 4;
-        const int t = i - first;
-        vec4 v = vec4(buffer_ld4(bottom_top_blob_data, index));
-        if (t + 4 <= p.size)
-        {
-            v = apply_row(v, stats, t);
-        }
-        else
-        {
-            for (int j = 0; j < 4; j++)
-            {
-                if (t + j < p.size)
-                    v[j] = apply_row_tail(v[j], stats, t + j);
-                else if (row + 1 < p.rows)
-                    v[j] = apply_row_tail(v[j], stats_data[group + 1], t + j - p.size);
-            }
-        }
-        buffer_st4(bottom_top_blob_data, index, afpvec4(v));
-    }
-}
-
 void main()
 {
     const int tid = int(gl_LocalInvocationID.x);
     const int group = int(gl_WorkGroupID.y);
     const int tile = int(gl_WorkGroupID.x);
-    if (vec4_rows != 0)
-    {
-        reduce_scalar_row(group, tile, tid);
-        return;
-    }
-
     const int begin = tile * tile_size;
     const int offset = group / p.rows * p.cstep + group % p.rows * p.size;
 
-    if (p.stage == 0)
+    if (stage == 0)
     {
         const int count = min(tile_size, p.size - begin);
         const vec4 center = vec4(buffer_ld4(bottom_top_blob_data, offset + begin));
@@ -254,7 +81,7 @@ void main()
         return;
     }
 
-    if (p.stage == 1)
+    if (stage == 1)
     {
         const int first = group * p.tiles * 3;
         const vec4 center = partial_data[first] + partial_data[first + 1];
