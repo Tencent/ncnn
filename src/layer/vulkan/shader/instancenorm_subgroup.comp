@@ -23,12 +23,11 @@ layout(push_constant) uniform parameter
 {
     int size;
     int cstep;
-    int channels_per_group;
     int fused;
     int channels;
 } p;
 
-shared float partials[2][local_size_x];
+shared float sums[2][local_size_x];
 
 float workgroup_sum(float v, int pass)
 {
@@ -37,19 +36,19 @@ float workgroup_sum(float v, int pass)
         return v;
 
     if (subgroupElect())
-        partials[pass][gl_SubgroupID] = v;
+        sums[pass][gl_SubgroupID] = v;
     barrier();
 
-    v = float(0.f);
+    v = 0.f;
     for (uint i = 0; i < gl_NumSubgroups; i++)
-        v += partials[pass][i];
+        v += sums[pass][i];
 
     return v;
 }
 
-void normalize_channel(int g, int tid, int step)
+void normalize_channel(int channel, int tid, int step)
 {
-    const int offset = g * p.cstep;
+    const int offset = channel * p.cstep;
     const int total = p.size;
     const float norm_size = float(total);
     const float center = float(buffer_ld1(bottom_top_blob_data, offset));
@@ -138,9 +137,9 @@ void normalize_channel(int g, int tid, int step)
     {
         if (tid == 0)
         {
-            stats_data[g * 3] = center;
-            stats_data[g * 3 + 1] = mean;
-            stats_data[g * 3 + 2] = inv_stddev;
+            stats_data[channel * 3] = center;
+            stats_data[channel * 3 + 1] = mean;
+            stats_data[channel * 3 + 2] = inv_stddev;
         }
         return;
     }
@@ -157,19 +156,12 @@ void normalize_channel(int g, int tid, int step)
         barrier();
     }
 
+    const float gamma = affine != 0 ? float(buffer_ld1(gamma_data, channel)) : 1.f;
+    const float beta = affine != 0 ? float(buffer_ld1(beta_data, channel)) : 0.f;
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
     for (int x = tid * 2; x < p.size; x += step * 2)
     {
         const int index = offset + x;
-#else
-    for (int x = tid; x < p.size; x += step)
-    {
-        const int index = offset + x;
-#endif
-        const int channel = g;
-        const float gamma = affine != 0 ? float(buffer_ld1(gamma_data, channel)) : 1.f;
-        const float beta = affine != 0 ? float(buffer_ld1(beta_data, channel)) : 0.f;
-#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
         // The caller ensures channel starts are word-aligned for in-place fusion.
         if (x + 1 < p.size)
         {
@@ -177,6 +169,10 @@ void normalize_channel(int g, int tid, int step)
             buffer_st2(bottom_top_blob_data, index / 2, afpvec2(delta * inv_stddev * gamma + beta));
             continue;
         }
+#else
+    for (int x = tid; x < p.size; x += step)
+    {
+        const int index = offset + x;
 #endif
         precise float delta = (float(buffer_ld1(bottom_top_blob_data, index)) - center) - mean;
         buffer_st1(bottom_top_blob_data, index, afp(delta * inv_stddev * gamma + beta));
@@ -194,14 +190,14 @@ void main()
         const int step = int(subgroupBallotBitCount(active_mask));
         const int base = int(gl_WorkGroupID.y) * channels_per_workgroup;
         const int end = min(base + channels_per_workgroup, p.channels);
-        for (int g = base + int(gl_SubgroupID); g < end; g += int(gl_NumSubgroups))
-            normalize_channel(g, tid, step);
+        for (int channel = base + int(gl_SubgroupID); channel < end; channel += int(gl_NumSubgroups))
+            normalize_channel(channel, tid, step);
 
         return;
     }
 #endif
 
-    const int g = int(gl_WorkGroupID.y);
-    if (g < p.channels)
-        normalize_channel(g, int(gl_LocalInvocationID.x), local_size_x);
+    const int channel = int(gl_WorkGroupID.y);
+    if (channel < p.channels)
+        normalize_channel(channel, int(gl_LocalInvocationID.x), local_size_x);
 }

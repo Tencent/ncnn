@@ -23,12 +23,11 @@ layout(push_constant) uniform parameter
 {
     int size;
     int cstep;
-    int channels_per_group;
     int fused;
     int channels;
 } p;
 
-shared vec4 partials[2][local_size_x];
+shared vec4 sums[2][local_size_x];
 
 vec4 workgroup_sum(vec4 v, int pass)
 {
@@ -37,19 +36,19 @@ vec4 workgroup_sum(vec4 v, int pass)
         return v;
 
     if (subgroupElect())
-        partials[pass][gl_SubgroupID] = v;
+        sums[pass][gl_SubgroupID] = v;
     barrier();
 
     v = vec4(0.f);
     for (uint i = 0; i < gl_NumSubgroups; i++)
-        v += partials[pass][i];
+        v += sums[pass][i];
 
     return v;
 }
 
-void normalize_channel(int g, int tid, int step)
+void normalize_channel(int channel_pack, int tid, int step)
 {
-    const int offset = g * p.cstep;
+    const int offset = channel_pack * p.cstep;
     const int total = p.size;
     const float norm_size = float(total);
     const vec4 center = vec4(buffer_ld4(bottom_top_blob_data, offset));
@@ -91,9 +90,9 @@ void normalize_channel(int g, int tid, int step)
     {
         if (tid == 0)
         {
-            stats_data[g * 3] = center;
-            stats_data[g * 3 + 1] = mean;
-            stats_data[g * 3 + 2] = inv_stddev;
+            stats_data[channel_pack * 3] = center;
+            stats_data[channel_pack * 3 + 1] = mean;
+            stats_data[channel_pack * 3 + 2] = inv_stddev;
         }
         return;
     }
@@ -110,11 +109,11 @@ void normalize_channel(int g, int tid, int step)
         barrier();
     }
 
+    const vec4 gamma = affine != 0 ? vec4(buffer_ld4(gamma_data, channel_pack)) : vec4(1.f);
+    const vec4 beta = affine != 0 ? vec4(buffer_ld4(beta_data, channel_pack)) : vec4(0.f);
     for (int t = tid; t < total; t += step)
     {
         const int index = offset + t;
-        const vec4 gamma = affine != 0 ? vec4(buffer_ld4(gamma_data, g)) : vec4(1.f);
-        const vec4 beta = affine != 0 ? vec4(buffer_ld4(beta_data, g)) : vec4(0.f);
         precise vec4 delta = (vec4(buffer_ld4(bottom_top_blob_data, index)) - center) - mean;
         buffer_st4(bottom_top_blob_data, index, afpvec4(delta * inv_stddev * gamma + beta));
     }
@@ -131,14 +130,14 @@ void main()
         const int step = int(subgroupBallotBitCount(active_mask));
         const int base = int(gl_WorkGroupID.y) * channels_per_workgroup;
         const int end = min(base + channels_per_workgroup, p.channels);
-        for (int g = base + int(gl_SubgroupID); g < end; g += int(gl_NumSubgroups))
-            normalize_channel(g, tid, step);
+        for (int channel_pack = base + int(gl_SubgroupID); channel_pack < end; channel_pack += int(gl_NumSubgroups))
+            normalize_channel(channel_pack, tid, step);
 
         return;
     }
 #endif
 
-    const int g = int(gl_WorkGroupID.y);
-    if (g < p.channels)
-        normalize_channel(g, int(gl_LocalInvocationID.x), local_size_x);
+    const int channel_pack = int(gl_WorkGroupID.y);
+    if (channel_pack < p.channels)
+        normalize_channel(channel_pack, int(gl_LocalInvocationID.x), local_size_x);
 }

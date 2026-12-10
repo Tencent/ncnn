@@ -15,14 +15,12 @@ layout(push_constant) uniform parameter
     int size;
     int cstep;
     int channels;
-    int channels_per_group;
 } p;
 
 float normalize(float v, int channel)
 {
-    const int g = channel;
-    precise float delta = (v - stats_data[g * 3]) - stats_data[g * 3 + 1];
-    float result = delta * stats_data[g * 3 + 2];
+    precise float delta = (v - stats_data[channel * 3]) - stats_data[channel * 3 + 1];
+    float result = delta * stats_data[channel * 3 + 2];
     if (affine != 0)
         result = result * float(buffer_ld1(gamma_data, channel)) + float(buffer_ld1(beta_data, channel));
     return result;
@@ -66,9 +64,8 @@ void main()
     if (t + 1 < p.size)
     {
         vec2 v = vec2(buffer_ld2(bottom_top_blob_data, index / 2));
-        const int g = channel;
-        precise vec2 delta = (v - stats_data[g * 3]) - stats_data[g * 3 + 1];
-        v = delta * stats_data[g * 3 + 2];
+        precise vec2 delta = (v - stats_data[channel * 3]) - stats_data[channel * 3 + 1];
+        v = delta * stats_data[channel * 3 + 2];
         if (affine != 0)
             v = v * float(buffer_ld1(gamma_data, channel)) + float(buffer_ld1(beta_data, channel));
         buffer_st2(bottom_top_blob_data, index / 2, afpvec2(v));

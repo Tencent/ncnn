@@ -28,10 +28,10 @@ InstanceNorm_vulkan::InstanceNorm_vulkan()
     pipeline_instancenorm_coeffs_pack4 = 0;
     pipeline_instancenorm_norm_pack4 = 0;
 
-    pipeline_instancenorm_reduce_subgroup = 0;
-    pipeline_instancenorm_reduce_subgroup_pack4 = 0;
-    pipeline_instancenorm_reduce_subgroups = 0;
-    pipeline_instancenorm_reduce_subgroups_pack4 = 0;
+    pipeline_instancenorm_subgroup = 0;
+    pipeline_instancenorm_subgroup_pack4 = 0;
+    pipeline_instancenorm_per_subgroup = 0;
+    pipeline_instancenorm_per_subgroup_pack4 = 0;
     pipeline_instancenorm_apply_stats = 0;
     pipeline_instancenorm_apply_stats_pack4 = 0;
 }
@@ -41,12 +41,8 @@ int InstanceNorm_vulkan::create_pipeline(const Option& opt)
     const int subgroup_size = vkdev->info.subgroup_size();
     const uint32_t support_subgroup_ops = vkdev->info.support_subgroup_ops();
     const uint32_t required_subgroup_ops = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
-    bool use_subgroup_ops = opt.use_subgroup_ops && ((support_subgroup_ops & required_subgroup_ops) == required_subgroup_ops);
-    if (subgroup_size < 4 || subgroup_size > 128)
-    {
-        // sanitize wired subgroup_size
-        use_subgroup_ops = false;
-    }
+    const bool use_subgroup_ops = opt.use_subgroup_ops && subgroup_size >= 4 && subgroup_size <= 128
+                                  && (support_subgroup_ops & required_subgroup_ops) == required_subgroup_ops;
     if (use_subgroup_ops)
     {
         const uint32_t max_threads = std::min(std::min(vkdev->info.max_workgroup_size_x(), vkdev->info.max_workgroup_invocations()),
@@ -54,43 +50,89 @@ int InstanceNorm_vulkan::create_pipeline(const Option& opt)
         const int target_threads = vkdev->info.prefer_shader_local_memory() ? 128 : 64;
         const int local_size_x = std::max(subgroup_size, max_threads >= (uint32_t)target_threads ? target_threads : subgroup_size);
 
-        std::vector<vk_specialization_type> specializations(4);
-        specializations[0].f = eps;
-        specializations[1].i = affine;
-
-        const int subgroup_count = local_size_x / subgroup_size;
-        const bool use_independent_subgroups = subgroup_count > 1 && (support_subgroup_ops & VK_SUBGROUP_FEATURE_BALLOT_BIT) != 0;
-        Pipeline** pipelines[] = {&pipeline_instancenorm_reduce_subgroup, &pipeline_instancenorm_reduce_subgroup_pack4,
-                                  &pipeline_instancenorm_reduce_subgroups, &pipeline_instancenorm_reduce_subgroups_pack4
-                                 };
-        for (int i = 0; i < (use_independent_subgroups ? 4 : 2); i++)
         {
-            Pipeline* pipeline = new Pipeline(vkdev);
-            *pipelines[i] = pipeline;
-            if (i < 2)
-                pipeline->set_local_size_xyz(local_size_x, 1, 1);
-            else
-                pipeline->set_local_size_xyz(subgroup_size, subgroup_count, 1);
-            specializations[2].i = pipeline->local_size_x();
-            specializations[3].i = i < 2 ? 0 : pipeline->local_size_y();
-            const int ret = pipeline->create(i % 2 == 0 ? LayerShaderType::instancenorm_reduce_subgroup : LayerShaderType::instancenorm_reduce_subgroup_pack4,
-                                             opt, specializations);
+            pipeline_instancenorm_subgroup = new Pipeline(vkdev);
+            pipeline_instancenorm_subgroup->set_local_size_xyz(local_size_x, 1, 1);
+
+            std::vector<vk_specialization_type> specializations(4);
+            specializations[0].f = eps;
+            specializations[1].i = affine;
+            specializations[2].i = pipeline_instancenorm_subgroup->local_size_x();
+            specializations[3].i = 0;
+
+            int ret = pipeline_instancenorm_subgroup->create(LayerShaderType::instancenorm_subgroup, opt, specializations);
             if (ret != 0)
                 return ret;
         }
 
-        specializations.resize(1);
-        specializations[0].i = affine;
+        {
+            pipeline_instancenorm_subgroup_pack4 = new Pipeline(vkdev);
+            pipeline_instancenorm_subgroup_pack4->set_local_size_xyz(local_size_x, 1, 1);
 
-        pipeline_instancenorm_apply_stats = new Pipeline(vkdev);
-        pipeline_instancenorm_apply_stats->set_optimal_local_size_xyz(64, 1, 1);
-        int ret = pipeline_instancenorm_apply_stats->create(LayerShaderType::instancenorm_apply_stats, opt, specializations);
-        if (ret != 0)
-            return ret;
+            std::vector<vk_specialization_type> specializations(4);
+            specializations[0].f = eps;
+            specializations[1].i = affine;
+            specializations[2].i = pipeline_instancenorm_subgroup_pack4->local_size_x();
+            specializations[3].i = 0;
 
-        pipeline_instancenorm_apply_stats_pack4 = new Pipeline(vkdev);
-        pipeline_instancenorm_apply_stats_pack4->set_optimal_local_size_xyz(64, 1, 1);
-        return pipeline_instancenorm_apply_stats_pack4->create(LayerShaderType::instancenorm_apply_stats_pack4, opt, specializations);
+            int ret = pipeline_instancenorm_subgroup_pack4->create(LayerShaderType::instancenorm_subgroup_pack4, opt, specializations);
+            if (ret != 0)
+                return ret;
+        }
+
+        const int subgroup_count = local_size_x / subgroup_size;
+        const bool use_independent_subgroups = subgroup_count > 1 && (support_subgroup_ops & VK_SUBGROUP_FEATURE_BALLOT_BIT) != 0;
+        if (use_independent_subgroups)
+        {
+            {
+                pipeline_instancenorm_per_subgroup = new Pipeline(vkdev);
+                pipeline_instancenorm_per_subgroup->set_local_size_xyz(subgroup_size, subgroup_count, 1);
+
+                std::vector<vk_specialization_type> specializations(4);
+                specializations[0].f = eps;
+                specializations[1].i = affine;
+                specializations[2].i = pipeline_instancenorm_per_subgroup->local_size_x();
+                specializations[3].i = pipeline_instancenorm_per_subgroup->local_size_y();
+
+                int ret = pipeline_instancenorm_per_subgroup->create(LayerShaderType::instancenorm_subgroup, opt, specializations);
+                if (ret != 0)
+                    return ret;
+            }
+
+            {
+                pipeline_instancenorm_per_subgroup_pack4 = new Pipeline(vkdev);
+                pipeline_instancenorm_per_subgroup_pack4->set_local_size_xyz(subgroup_size, subgroup_count, 1);
+
+                std::vector<vk_specialization_type> specializations(4);
+                specializations[0].f = eps;
+                specializations[1].i = affine;
+                specializations[2].i = pipeline_instancenorm_per_subgroup_pack4->local_size_x();
+                specializations[3].i = pipeline_instancenorm_per_subgroup_pack4->local_size_y();
+
+                int ret = pipeline_instancenorm_per_subgroup_pack4->create(LayerShaderType::instancenorm_subgroup_pack4, opt, specializations);
+                if (ret != 0)
+                    return ret;
+            }
+        }
+
+        {
+            std::vector<vk_specialization_type> specializations(1);
+            specializations[0].i = affine;
+
+            pipeline_instancenorm_apply_stats = new Pipeline(vkdev);
+            pipeline_instancenorm_apply_stats->set_optimal_local_size_xyz(64, 1, 1);
+            int ret = pipeline_instancenorm_apply_stats->create(LayerShaderType::instancenorm_apply_stats, opt, specializations);
+            if (ret != 0)
+                return ret;
+
+            pipeline_instancenorm_apply_stats_pack4 = new Pipeline(vkdev);
+            pipeline_instancenorm_apply_stats_pack4->set_optimal_local_size_xyz(64, 1, 1);
+            ret = pipeline_instancenorm_apply_stats_pack4->create(LayerShaderType::instancenorm_apply_stats_pack4, opt, specializations);
+            if (ret != 0)
+                return ret;
+        }
+
+        return 0;
     }
 
     // Shape parameters come from the VkMat at dispatch time.
@@ -102,56 +144,94 @@ int InstanceNorm_vulkan::create_pipeline(const Option& opt)
     coeffs[0].f = eps;
     coeffs[1].i = affine;
 
-    Pipeline** pipelines[2][7] = {
-        {   &pipeline_instancenorm_reduce_sum4_fp16_to_fp32,
-            &pipeline_instancenorm_reduce_sum4_fp32[0],
-            &pipeline_instancenorm_reduce_sum4_fp32[1],
-            &pipeline_instancenorm_reduce_mean,
-            &pipeline_instancenorm_sub_mean_square,
-            &pipeline_instancenorm_coeffs,
-            &pipeline_instancenorm_norm
-        },
-        {   &pipeline_instancenorm_reduce_sum4_fp16_to_fp32_pack4,
-            &pipeline_instancenorm_reduce_sum4_fp32_pack4[0],
-            &pipeline_instancenorm_reduce_sum4_fp32_pack4[1],
-            &pipeline_instancenorm_reduce_mean_pack4,
-            &pipeline_instancenorm_sub_mean_square_pack4,
-            &pipeline_instancenorm_coeffs_pack4,
-            &pipeline_instancenorm_norm_pack4
-        },
-    };
-    const int shader_types[2][7] = {
-        {   LayerShaderType::instancenorm_reduce_sum4_fp16_to_fp32,
-            LayerShaderType::instancenorm_reduce_sum4_fp32,
-            LayerShaderType::instancenorm_reduce_sum4_fp32,
-            LayerShaderType::instancenorm_reduce_mean,
-            LayerShaderType::instancenorm_sub_mean_square,
-            LayerShaderType::instancenorm_coeffs,
-            LayerShaderType::instancenorm_norm
-        },
-        {   LayerShaderType::instancenorm_reduce_sum4_fp16_to_fp32_pack4,
-            LayerShaderType::instancenorm_reduce_sum4_fp32_pack4,
-            LayerShaderType::instancenorm_reduce_sum4_fp32_pack4,
-            LayerShaderType::instancenorm_reduce_mean_pack4,
-            LayerShaderType::instancenorm_sub_mean_square_pack4,
-            LayerShaderType::instancenorm_coeffs_pack4,
-            LayerShaderType::instancenorm_norm_pack4
-        },
-    };
-    const std::vector<vk_specialization_type>* specializations[7] = {&empty, &empty, &empty, &mean, &variance, &coeffs, &norm};
-    const int local_sizes[7][3] = {{16, 1, 4}, {16, 1, 4}, {16, 1, 4}, {64, 1, 1}, {4, 4, 4}, {64, 1, 1}, {4, 4, 4}};
-
-    for (int pack = 0; pack < 2; pack++)
+    // pack1
     {
-        for (int i = 0; i < 7; i++)
-        {
-            Pipeline* pipeline = new Pipeline(vkdev);
-            *pipelines[pack][i] = pipeline;
-            pipeline->set_optimal_local_size_xyz(local_sizes[i][0], local_sizes[i][1], local_sizes[i][2]);
-            const int ret = pipeline->create(shader_types[pack][i], opt, *specializations[i]);
-            if (ret != 0)
-                return ret;
-        }
+        pipeline_instancenorm_reduce_sum4_fp16_to_fp32 = new Pipeline(vkdev);
+        pipeline_instancenorm_reduce_sum4_fp16_to_fp32->set_optimal_local_size_xyz(16, 1, 4);
+        int ret = pipeline_instancenorm_reduce_sum4_fp16_to_fp32->create(LayerShaderType::instancenorm_reduce_sum4_fp16_to_fp32, opt, empty);
+        if (ret != 0)
+            return ret;
+
+        pipeline_instancenorm_reduce_sum4_fp32[0] = new Pipeline(vkdev);
+        pipeline_instancenorm_reduce_sum4_fp32[0]->set_optimal_local_size_xyz(16, 1, 4);
+        ret = pipeline_instancenorm_reduce_sum4_fp32[0]->create(LayerShaderType::instancenorm_reduce_sum4_fp32, opt, empty);
+        if (ret != 0)
+            return ret;
+
+        pipeline_instancenorm_reduce_sum4_fp32[1] = new Pipeline(vkdev);
+        pipeline_instancenorm_reduce_sum4_fp32[1]->set_optimal_local_size_xyz(16, 1, 4);
+        ret = pipeline_instancenorm_reduce_sum4_fp32[1]->create(LayerShaderType::instancenorm_reduce_sum4_fp32, opt, empty);
+        if (ret != 0)
+            return ret;
+
+        pipeline_instancenorm_reduce_mean = new Pipeline(vkdev);
+        pipeline_instancenorm_reduce_mean->set_optimal_local_size_xyz(64, 1, 1);
+        ret = pipeline_instancenorm_reduce_mean->create(LayerShaderType::instancenorm_reduce_mean, opt, mean);
+        if (ret != 0)
+            return ret;
+
+        pipeline_instancenorm_sub_mean_square = new Pipeline(vkdev);
+        pipeline_instancenorm_sub_mean_square->set_optimal_local_size_xyz(4, 4, 4);
+        ret = pipeline_instancenorm_sub_mean_square->create(LayerShaderType::instancenorm_sub_mean_square, opt, variance);
+        if (ret != 0)
+            return ret;
+
+        pipeline_instancenorm_coeffs = new Pipeline(vkdev);
+        pipeline_instancenorm_coeffs->set_optimal_local_size_xyz(64, 1, 1);
+        ret = pipeline_instancenorm_coeffs->create(LayerShaderType::instancenorm_coeffs, opt, coeffs);
+        if (ret != 0)
+            return ret;
+
+        pipeline_instancenorm_norm = new Pipeline(vkdev);
+        pipeline_instancenorm_norm->set_optimal_local_size_xyz(4, 4, 4);
+        ret = pipeline_instancenorm_norm->create(LayerShaderType::instancenorm_norm, opt, norm);
+        if (ret != 0)
+            return ret;
+    }
+
+    // pack4
+    {
+        pipeline_instancenorm_reduce_sum4_fp16_to_fp32_pack4 = new Pipeline(vkdev);
+        pipeline_instancenorm_reduce_sum4_fp16_to_fp32_pack4->set_optimal_local_size_xyz(16, 1, 4);
+        int ret = pipeline_instancenorm_reduce_sum4_fp16_to_fp32_pack4->create(LayerShaderType::instancenorm_reduce_sum4_fp16_to_fp32_pack4, opt, empty);
+        if (ret != 0)
+            return ret;
+
+        pipeline_instancenorm_reduce_sum4_fp32_pack4[0] = new Pipeline(vkdev);
+        pipeline_instancenorm_reduce_sum4_fp32_pack4[0]->set_optimal_local_size_xyz(16, 1, 4);
+        ret = pipeline_instancenorm_reduce_sum4_fp32_pack4[0]->create(LayerShaderType::instancenorm_reduce_sum4_fp32_pack4, opt, empty);
+        if (ret != 0)
+            return ret;
+
+        pipeline_instancenorm_reduce_sum4_fp32_pack4[1] = new Pipeline(vkdev);
+        pipeline_instancenorm_reduce_sum4_fp32_pack4[1]->set_optimal_local_size_xyz(16, 1, 4);
+        ret = pipeline_instancenorm_reduce_sum4_fp32_pack4[1]->create(LayerShaderType::instancenorm_reduce_sum4_fp32_pack4, opt, empty);
+        if (ret != 0)
+            return ret;
+
+        pipeline_instancenorm_reduce_mean_pack4 = new Pipeline(vkdev);
+        pipeline_instancenorm_reduce_mean_pack4->set_optimal_local_size_xyz(64, 1, 1);
+        ret = pipeline_instancenorm_reduce_mean_pack4->create(LayerShaderType::instancenorm_reduce_mean_pack4, opt, mean);
+        if (ret != 0)
+            return ret;
+
+        pipeline_instancenorm_sub_mean_square_pack4 = new Pipeline(vkdev);
+        pipeline_instancenorm_sub_mean_square_pack4->set_optimal_local_size_xyz(4, 4, 4);
+        ret = pipeline_instancenorm_sub_mean_square_pack4->create(LayerShaderType::instancenorm_sub_mean_square_pack4, opt, variance);
+        if (ret != 0)
+            return ret;
+
+        pipeline_instancenorm_coeffs_pack4 = new Pipeline(vkdev);
+        pipeline_instancenorm_coeffs_pack4->set_optimal_local_size_xyz(64, 1, 1);
+        ret = pipeline_instancenorm_coeffs_pack4->create(LayerShaderType::instancenorm_coeffs_pack4, opt, coeffs);
+        if (ret != 0)
+            return ret;
+
+        pipeline_instancenorm_norm_pack4 = new Pipeline(vkdev);
+        pipeline_instancenorm_norm_pack4->set_optimal_local_size_xyz(4, 4, 4);
+        ret = pipeline_instancenorm_norm_pack4->create(LayerShaderType::instancenorm_norm_pack4, opt, norm);
+        if (ret != 0)
+            return ret;
     }
 
     return 0;
@@ -163,8 +243,8 @@ int InstanceNorm_vulkan::destroy_pipeline(const Option& /*opt*/)
     pipeline_instancenorm_reduce_sum4_fp16_to_fp32 = 0;
 
     delete pipeline_instancenorm_reduce_sum4_fp32[0];
-    delete pipeline_instancenorm_reduce_sum4_fp32[1];
     pipeline_instancenorm_reduce_sum4_fp32[0] = 0;
+    delete pipeline_instancenorm_reduce_sum4_fp32[1];
     pipeline_instancenorm_reduce_sum4_fp32[1] = 0;
 
     delete pipeline_instancenorm_reduce_mean;
@@ -183,8 +263,8 @@ int InstanceNorm_vulkan::destroy_pipeline(const Option& /*opt*/)
     pipeline_instancenorm_reduce_sum4_fp16_to_fp32_pack4 = 0;
 
     delete pipeline_instancenorm_reduce_sum4_fp32_pack4[0];
-    delete pipeline_instancenorm_reduce_sum4_fp32_pack4[1];
     pipeline_instancenorm_reduce_sum4_fp32_pack4[0] = 0;
+    delete pipeline_instancenorm_reduce_sum4_fp32_pack4[1];
     pipeline_instancenorm_reduce_sum4_fp32_pack4[1] = 0;
 
     delete pipeline_instancenorm_reduce_mean_pack4;
@@ -199,19 +279,20 @@ int InstanceNorm_vulkan::destroy_pipeline(const Option& /*opt*/)
     delete pipeline_instancenorm_norm_pack4;
     pipeline_instancenorm_norm_pack4 = 0;
 
+    delete pipeline_instancenorm_subgroup;
+    pipeline_instancenorm_subgroup = 0;
+    delete pipeline_instancenorm_subgroup_pack4;
+    pipeline_instancenorm_subgroup_pack4 = 0;
+
+    delete pipeline_instancenorm_per_subgroup;
+    pipeline_instancenorm_per_subgroup = 0;
+    delete pipeline_instancenorm_per_subgroup_pack4;
+    pipeline_instancenorm_per_subgroup_pack4 = 0;
+
     delete pipeline_instancenorm_apply_stats;
     pipeline_instancenorm_apply_stats = 0;
     delete pipeline_instancenorm_apply_stats_pack4;
     pipeline_instancenorm_apply_stats_pack4 = 0;
-
-    delete pipeline_instancenorm_reduce_subgroup;
-    pipeline_instancenorm_reduce_subgroup = 0;
-    delete pipeline_instancenorm_reduce_subgroup_pack4;
-    delete pipeline_instancenorm_reduce_subgroups;
-    delete pipeline_instancenorm_reduce_subgroups_pack4;
-    pipeline_instancenorm_reduce_subgroup_pack4 = 0;
-    pipeline_instancenorm_reduce_subgroups = 0;
-    pipeline_instancenorm_reduce_subgroups_pack4 = 0;
 
     return 0;
 }
@@ -237,24 +318,22 @@ int InstanceNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd,
     size_t elemsize = bottom_top_blob.elemsize;
     int elempack = bottom_top_blob.elempack;
 
-    const Pipeline* pipeline_reduce = elempack == 4 ? pipeline_instancenorm_reduce_subgroup_pack4 : pipeline_instancenorm_reduce_subgroup;
-    if (pipeline_reduce)
+    const Pipeline* pipeline_subgroup = elempack == 4 ? pipeline_instancenorm_subgroup_pack4 : pipeline_instancenorm_subgroup;
+    if (pipeline_subgroup)
     {
-        const int spatial_size = size;
-        const int channel_stride = (int)bottom_top_blob.cstep;
         const bool packed_words = elempack == 1 && !opt.use_bf16_storage
-                                  && (opt.use_bf16_packed ? !vkdev->info.query16BitStorageFeatures().storageBuffer16BitAccess
+                                  && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
                                       : opt.use_fp16_packed && !opt.use_fp16_storage);
         // Fusing is safe when a workgroup owns every storage word it updates.
-        const bool fused = !packed_words || channel_stride % 2 == 0;
+        const bool fused = !packed_words || bottom_top_blob.cstep % 2 == 0;
 
-        const Pipeline* subgroup_pipeline = elempack == 4 ? pipeline_instancenorm_reduce_subgroups_pack4 : pipeline_instancenorm_reduce_subgroups;
+        const Pipeline* pipeline_per_subgroup = elempack == 4 ? pipeline_instancenorm_per_subgroup_pack4 : pipeline_instancenorm_per_subgroup;
         int channel_batch = 1;
-        if (fused && subgroup_pipeline)
+        if (fused && pipeline_per_subgroup)
         {
-            const int lanes = subgroup_pipeline->local_size_x();
-            const int subgroups = subgroup_pipeline->local_size_y();
-            const int words = packed_words ? (spatial_size + 1) / 2 : spatial_size;
+            const int lanes = pipeline_per_subgroup->local_size_x();
+            const int subgroups = pipeline_per_subgroup->local_size_y();
+            const int words = packed_words ? (size + 1) / 2 : size;
             const int tiles = (words - 1) / lanes + 1;
             // Distribute independent channels when fewer subgroups are needed
             // per channel. For software-packed words, keep enough workgroups
@@ -263,7 +342,7 @@ int InstanceNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd,
             if (tiles < subgroups && c / subgroups / lanes >= waves)
             {
                 channel_batch = subgroups;
-                pipeline_reduce = subgroup_pipeline;
+                pipeline_subgroup = pipeline_per_subgroup;
             }
         }
 
@@ -278,37 +357,38 @@ int InstanceNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd,
                 return -100;
         }
 
-        std::vector<vk_constant_type> constants(5);
-        constants[0].i = spatial_size;
-        constants[1].i = channel_stride;
-        constants[2].i = 1;
-        constants[3].i = fused ? 1 : 0;
-        constants[4].i = c;
+        std::vector<vk_constant_type> constants(4);
+        constants[0].i = size;
+        constants[1].i = (int)bottom_top_blob.cstep;
+        constants[2].i = fused ? 1 : 0;
+        constants[3].i = c;
 
         VkMat dispatcher;
-        dispatcher.w = pipeline_reduce->local_size_x();
+        dispatcher.w = pipeline_subgroup->local_size_x();
         dispatcher.h = (c - 1) / channel_batch + 1;
-        dispatcher.h *= pipeline_reduce->local_size_y();
+        dispatcher.h *= pipeline_subgroup->local_size_y();
         dispatcher.c = 1;
-        cmd.record_pipeline(pipeline_reduce, bindings, constants, dispatcher);
+        cmd.record_pipeline(pipeline_subgroup, bindings, constants, dispatcher);
 
         if (!fused)
         {
             const Pipeline* pipeline_apply = elempack == 4 ? pipeline_instancenorm_apply_stats_pack4 : pipeline_instancenorm_apply_stats;
-            constants.resize(4);
-            constants[2].i = c;
-            constants[3].i = 1;
-            dispatcher.w = spatial_size;
+            std::vector<vk_constant_type> apply_constants(3);
+            apply_constants[0].i = size;
+            apply_constants[1].i = (int)bottom_top_blob.cstep;
+            apply_constants[2].i = c;
+
+            dispatcher.w = size;
             dispatcher.h = 1;
             dispatcher.c = c;
             if (packed_words)
-                dispatcher.w = (spatial_size + 1) / 2;
-            if (packed_words && channel_stride % 2 != 0)
+                dispatcher.w = (size + 1) / 2;
+            if (packed_words && bottom_top_blob.cstep % 2 != 0)
             {
-                dispatcher.w = (spatial_size * c + 1) / 2;
+                dispatcher.w = (size * c + 1) / 2;
                 dispatcher.c = 1;
             }
-            cmd.record_pipeline(pipeline_apply, bindings, constants, dispatcher);
+            cmd.record_pipeline(pipeline_apply, bindings, apply_constants, dispatcher);
         }
         return 0;
     }

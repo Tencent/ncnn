@@ -39,10 +39,10 @@ public:
     Pipeline* pipeline_instancenorm_coeffs_pack4;
     Pipeline* pipeline_instancenorm_norm_pack4;
 
-    Pipeline* pipeline_instancenorm_reduce_subgroup;
-    Pipeline* pipeline_instancenorm_reduce_subgroup_pack4;
-    Pipeline* pipeline_instancenorm_reduce_subgroups;
-    Pipeline* pipeline_instancenorm_reduce_subgroups_pack4;
+    Pipeline* pipeline_instancenorm_subgroup;
+    Pipeline* pipeline_instancenorm_subgroup_pack4;
+    Pipeline* pipeline_instancenorm_per_subgroup;
+    Pipeline* pipeline_instancenorm_per_subgroup_pack4;
     Pipeline* pipeline_instancenorm_apply_stats;
     Pipeline* pipeline_instancenorm_apply_stats_pack4;
 };
