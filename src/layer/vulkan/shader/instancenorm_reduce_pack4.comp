@@ -77,17 +77,22 @@ void main()
         return;
     }
 
-    const vec4 center = partial_data[group * p.tiles * 3];
+    const int first = group * p.tiles * 3;
+    const vec4 center = partial_data[first] + partial_data[first + 1];
     const int entries = p.tiles;
     const float count_total = float(p.size);
-    vec4 mean = vec4(0.f);
+    precise vec4 sum = vec4(0.f);
+    precise vec4 correction = vec4(0.f);
     for (int i = tid; i < entries; i += local_size_x)
     {
         const int base = (group * p.tiles + i) * 3;
         const float count = float(min(tile_size, p.size - i * tile_size));
-        mean += ((partial_data[base] - center) + partial_data[base + 1]) * count;
+        precise vec4 y = ((partial_data[base] - center) + partial_data[base + 1]) * count - correction;
+        precise vec4 next = sum + y;
+        correction = (next - sum) - y;
+        sum = next;
     }
-    mean = workgroup_sum(mean, tid) / count_total;
+    const vec4 mean = workgroup_sum(sum, tid) / count_total;
     vec4 m2 = vec4(0.f);
     for (int i = tid; i < entries; i += local_size_x)
     {

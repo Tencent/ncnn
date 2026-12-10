@@ -164,6 +164,20 @@ static int test_instancenorm_gpu_fp16_shape_hint()
     return 0;
 }
 
+static int test_instancenorm_gpu_long_mean()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    // exercise the merge of many tile means around a distant first sample
+    ncnn::Mat a(2048, 2048, 1);
+    float* ptr = a.channel(0);
+    for (int i = 0; i < a.w * a.h; i++)
+        ptr[i] = i % 2 == 0 ? 0.9f : 1.1f;
+    ptr[0] = 1000.1f;
+    return test_instancenorm_gpu_reference(a, 0.0001f);
+}
+
 static int test_instancenorm_gpu_numerics()
 {
     if (ncnn::get_gpu_count() == 0)
@@ -326,6 +340,7 @@ int main()
 #if NCNN_VULKAN
            || test_instancenorm_gpu_fp16_shape_hint()
            || test_instancenorm_gpu_numerics()
+           || test_instancenorm_gpu_long_mean()
            || test_instancenorm_gpu_dispatch()
 #endif // NCNN_VULKAN
            ;
