@@ -3,12 +3,15 @@
 
 #version 450
 
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
 #extension GL_KHR_shader_subgroup_basic : enable
 #extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
 
 layout(constant_id = 0) const int affine = 0;
 layout(constant_id = 1) const float eps = 0.001f;
 layout(constant_id = 2) const int cache_row = 0;
+layout(constant_id = 3) const int local_size_x = 64;
 
 layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
 layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
@@ -19,10 +22,55 @@ layout(push_constant) uniform parameter
     int cstep;
 } p;
 
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
 // spirv-1.6 guarantees one full subgroup with local size (required subgroup size, 1, 1)
 #if !ncnn_maintenance4 || !ncnn_subgroupSizeControl
-shared float sqsum_shared[ncnn_subgroupSize];
+shared float sqsum_shared[local_size_x];
 #endif
+#else
+shared float sqsum_shared[local_size_x];
+#endif
+
+float workgroup_sum(float v, int tid)
+{
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    v = subgroupAdd(v);
+#if !ncnn_maintenance4 || !ncnn_subgroupSizeControl
+    if (gl_NumSubgroups > 1)
+    {
+        // combine partial sums when the workgroup has multiple subgroups
+        sqsum_shared[tid] = subgroupElect() ? v : 0.f;
+        barrier();
+
+        if (tid == 0)
+        {
+            v = 0.f;
+            for (int i = 0; i < local_size_x; i++)
+            {
+                v += sqsum_shared[i];
+            }
+            sqsum_shared[0] = v;
+        }
+        barrier();
+
+        v = sqsum_shared[0];
+    }
+#endif
+    return v;
+#else
+    sqsum_shared[tid] = v;
+    barrier();
+
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    {
+        if (tid < stride)
+            sqsum_shared[tid] += sqsum_shared[tid + stride];
+        barrier();
+    }
+
+    return sqsum_shared[0];
+#endif
+}
 
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
 float load_boundary(int i)
@@ -83,7 +131,7 @@ void main()
             tail = load_boundary(offset + end);
         sqsum = head * head + tail * tail;
     }
-    const int stride = ncnn_subgroupSize * 2;
+    const int stride = local_size_x * 2;
     const int t0 = start + tid * 2;
     const int t1 = t0 + stride;
     // Keep complete words in registers for the normalization pass.
@@ -105,7 +153,7 @@ void main()
         }
     }
 #else
-    const int t1 = tid + ncnn_subgroupSize;
+    const int t1 = tid + local_size_x;
     float first = 0.f;
     float second = 0.f;
     if (cache_row != 0)
@@ -116,7 +164,7 @@ void main()
     }
     else
     {
-        for (int t = tid; t < p.group_size; t += ncnn_subgroupSize)
+        for (int t = tid; t < p.group_size; t += local_size_x)
         {
             const float v = float(buffer_ld1(bottom_top_blob_data, offset + t));
             sqsum += v * v;
@@ -124,29 +172,7 @@ void main()
     }
 #endif
 
-    sqsum = subgroupAdd(sqsum);
-
-#if !ncnn_maintenance4 || !ncnn_subgroupSizeControl
-    if (gl_NumSubgroups > 1)
-    {
-        // combine partial sums when the workgroup has multiple subgroups
-        sqsum_shared[tid] = subgroupElect() ? sqsum : 0.f;
-        barrier();
-
-        if (tid == 0)
-        {
-            sqsum = 0.f;
-            for (int i = 0; i < ncnn_subgroupSize; i++)
-            {
-                sqsum += sqsum_shared[i];
-            }
-            sqsum_shared[0] = sqsum;
-        }
-        barrier();
-
-        sqsum = sqsum_shared[0];
-    }
-#endif
+    sqsum = workgroup_sum(sqsum, tid);
 
     const float a = inversesqrt(sqsum / float(p.group_size) + eps);
 
@@ -180,7 +206,7 @@ void main()
     }
     else
     {
-        for (int t = tid; t < p.group_size; t += ncnn_subgroupSize)
+        for (int t = tid; t < p.group_size; t += local_size_x)
             store_value(offset, t, float(buffer_ld1(bottom_top_blob_data, offset + t)), a);
     }
 #endif
