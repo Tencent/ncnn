@@ -3,6 +3,7 @@
 
 #include "rmsnorm_vulkan.h"
 #include "layer_shader_type.h"
+#include "normalization_tiled.h"
 
 namespace ncnn {
 
@@ -12,6 +13,7 @@ RMSNorm_vulkan::RMSNorm_vulkan()
     support_vulkan_packing = true;
 
     pipeline_rmsnorm = 0;
+    pipeline_normalization_tiled = 0;
     pipeline_rmsnorm_pack4 = 0;
     pipeline_rmsnorm_cached = 0;
     pipeline_rmsnorm_cached_pack4 = 0;
@@ -79,11 +81,14 @@ int RMSNorm_vulkan::create_pipeline(const Option& opt)
     if (ret != 0)
         return ret;
 
-    return 0;
+    return create_normalization_tiled(pipeline_normalization_tiled, vkdev, opt, TiledRMSNorm, affine, eps);
 }
 
 int RMSNorm_vulkan::destroy_pipeline(const Option& /*opt*/)
 {
+    delete pipeline_normalization_tiled;
+    pipeline_normalization_tiled = 0;
+
     delete pipeline_rmsnorm;
     pipeline_rmsnorm = 0;
 
@@ -150,6 +155,10 @@ int RMSNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
             num_groups_per_channel = 1;
         }
     }
+
+    if (elempack == 1 && record_normalization_tiled(pipeline_normalization_tiled, vkdev, bottom_top_blob, gamma_data_gpu, VkMat(), group_size,
+                                                  (int)cstep, num_groups_per_channel * channels, num_groups_per_channel, 1, cmd, opt))
+        return 0;
 
     const Pipeline* pipeline = elempack == 4 ? pipeline_rmsnorm_pack4 : pipeline_rmsnorm;
     const bool packed_words = elempack == 1 && !opt.use_bf16_storage

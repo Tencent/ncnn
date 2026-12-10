@@ -179,8 +179,9 @@ static int test_rmsnorm_gpu_cached_rows()
         ncnn::Mat quantized;
         ncnn::cast_float32_to_float16(a, packed, opt);
         ncnn::cast_float16_to_float32(packed, quantized, opt);
+        // feed the same representable fp16 values through both upload paths
         const int reference_ret = test_layer_naive(layer_type, pd, weights, quantized, expected, 0);
-        const int ret = test_layer_gpu(layer_type, pd, weights, opt, a, actual, a.shape(), 0);
+        const int ret = test_layer_gpu(layer_type, pd, weights, opt, quantized, actual, a.shape(), 0);
         if (reference_ret != 0 || ret != 0 || CompareMat(expected, actual, 0.001f) != 0)
         {
             fprintf(stderr, "test_rmsnorm_gpu_cached_rows failed width=%d ret=%d\n", width, ret);

@@ -25,6 +25,7 @@ public:
     VkMat gamma_data_gpu;
 
     Pipeline* pipeline_rmsnorm;
+    Pipeline* pipeline_normalization_tiled;
     Pipeline* pipeline_rmsnorm_pack4;
     Pipeline* pipeline_rmsnorm_cached;
     Pipeline* pipeline_rmsnorm_cached_pack4;
