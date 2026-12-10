@@ -442,7 +442,7 @@ int Deconvolution_vulkan::create_pipeline(const Option& opt)
         {
             Mat weight_data_r2 = weight_data.reshape(maxk, num_input, num_output);
 
-            // All GEMM layouts group input channels by four.
+            // all GEMM layouts group input channels by four
             const int num_input_packed = (num_input + 3) / 4 * 4;
 
             const int c_packed = num_input_packed / 4;
@@ -482,7 +482,7 @@ int Deconvolution_vulkan::create_pipeline(const Option& opt)
             {
                 pipeline_deconvolution_gemm = new Pipeline(vkdev);
                 pipeline_deconvolution_gemm->set_subgroup_size(subgroup_size);
-                // Batching output rows reduces dispatch overhead for narrow subgroups.
+                // batching output rows reduces dispatch overhead for narrow subgroups
                 const uint32_t subgroup_limit = std::min(vkdev->info.max_workgroup_invocations() / subgroup_size, vkdev->info.max_workgroup_size_y());
                 const uint32_t subgroup_count = std::min(std::max(64u / subgroup_size, 1u), subgroup_limit);
                 pipeline_deconvolution_gemm->set_local_size_xyz(subgroup_size, subgroup_count, 1);
@@ -506,8 +506,8 @@ int Deconvolution_vulkan::create_pipeline(const Option& opt)
 
             if (use_subgroup_gemm)
             {
-                // With pack1 column output each row needs one output channel.
-                // Store adjacent rows contiguously for the quad's K loads.
+                // with pack1 column output each row needs one output channel
+                // store adjacent rows contiguously for the quad's K loads
                 weight_data_packed.create(maxk * num_output, c_packed, (size_t)16u, 4);
                 if (weight_data_packed.empty())
                     return -100;

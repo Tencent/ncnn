@@ -13,7 +13,7 @@
 #extension GL_EXT_shader_subgroup_extended_types_float16 : require
 #endif
 
-// Match the specialization and descriptor layouts of deconvolution_gemm_packed.
+// match the specialization and descriptor layouts of deconvolution_gemm_packed
 layout(constant_id = 0) const int maxk = 1;
 layout(constant_id = 1) const int elempack = 1;
 layout(constant_id = 2) const int out_elempack = 1;
@@ -122,7 +122,7 @@ void store_output(int x, int row, int outsize, afpvec4 sum)
 #if !ncnn_subgroup_quad
 afpmat4 gather_spatial(int channel, int x, int outsize, int lane_in_quad)
 {
-    // Fixed masks keep the exchanges uniform and within each group of four lanes.
+    // fixed masks keep the exchanges uniform and within each group of four lanes
 #if PACKED_SPATIAL_SHUFFLE
     if (x + 3 < psc(cstep) && psc(cstep) % 4 == 0)
     {
@@ -148,7 +148,7 @@ afpmat4 gather_spatial(int channel, int x, int outsize, int lane_in_quad)
 }
 #endif
 
-// For pack1 input a lane loads one K channel for four adjacent pixels.
+// for pack1 input a lane loads one K channel for four adjacent pixels
 void deconvolution_pack1_input()
 {
     const int lane = int(gl_SubgroupInvocationID);
@@ -178,10 +178,10 @@ void deconvolution_pack1_input()
     store_output(x, row, outsize, sum);
 }
 
-// Pack4 input supplies all four K values for a pixel in one load.
+// pack4 input supplies all four K values for a pixel in one load
 void deconvolution_pack1()
 {
-    // Four spatial positions for each of two rows in a quad.
+    // four spatial positions for each of two rows in a quad
     const int lane = int(gl_SubgroupInvocationID);
     const int pair = lane / 2 % 2;
     const int parity = lane % 2;
