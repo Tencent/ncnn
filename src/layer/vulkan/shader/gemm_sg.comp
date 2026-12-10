@@ -64,8 +64,8 @@ layout(push_constant) uniform parameter
 void store_pack1_output(uint offset, uint count, afpvec4 value)
 {
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-    // Store complete words directly. Only an edge value can share a word
-    // with another lane.
+    // store complete words directly. Only an edge value can share a word
+    // with another lane
     if (offset % 2 == 0)
     {
         if (count >= 2)
@@ -118,7 +118,7 @@ afpvec4 load_a(uvec4 rows, uint k)
         if (transA == 0)
             return buffer_ld4(A_blob_data_4, (rows.r / 4) * p.A_hstep + k);
 
-        // Pack4 along K. The scalar alias reads only the lane's K value.
+        // pack4 along K. The scalar alias reads only the lane's K value
         index = ((k / 4) * p.A_hstep + rows) * 4 + k % 4;
     }
     else
@@ -140,7 +140,7 @@ afpvec4 load_b(uvec4 columns, uint k)
         if (transB == 1)
             return buffer_ld4(B_blob_data_4, (columns.r / 4) * p.B_hstep + k);
 
-        // Pack4 along K. The scalar alias reads only the lane's K value.
+        // pack4 along K. The scalar alias reads only the lane's K value
         index = ((k / 4) * p.B_hstep + columns) * 4 + k % 4;
     }
     else
@@ -165,9 +165,9 @@ void accumulate(afpvec4 a, afpvec4 b, inout afpvec4 sum0, inout afpvec4 sum1, in
 void accumulate_quad(afpvec4 a, afpvec4 b, uint row, uint count,
                      inout afpvec4 sum0, inout afpvec4 sum1, inout afpvec4 sum2, inout afpvec4 sum3)
 {
-    // Each quad holds four K values of A for the same output row tile.
-    // B uses the opposite lane layout, with consecutive lanes loading consecutive column tiles.
-    // The two row bits select K, so XOR swaps rows while retaining the column tile.
+    // each quad holds four K values of A for the same output row tile
+    // use the opposite lane layout for B, with consecutive lanes loading consecutive column tiles
+    // the two row bits select K, so XOR swaps rows while retaining the column tile
     const afpvec4 neighbor = subgroupShuffleXor(b, 4);
     const afpvec4 even = (row & 1) == 0 ? b : neighbor;
     const afpvec4 odd = (row & 1) == 0 ? neighbor : b;
@@ -193,7 +193,7 @@ void main()
     const uint wgmi = wgi / wgnn;
     const uint wgni = wgi % wgnn;
 
-    // The pipeline launches one subgroup per workgroup.
+    // the pipeline launches one subgroup per workgroup
     const uint si = gl_SubgroupInvocationID;
 
     const uint smi = si / UNROLL_SG_N;
@@ -292,8 +292,8 @@ void main()
     }
 
 #ifdef GEMM_SG_4X4
-    // A 16-lane subgroup maps to a 4x4 tile of per-lane accumulators.
-    // Each quad holds a four-element K panel for one output row tile.
+    // a 16-lane subgroup maps to a 4x4 tile of per-lane accumulators
+    // each quad holds a four-element K panel for one output row tile
     const uvec4 offsets = uvec4(0, 1, 2, 3);
     const uvec4 rows = min((wgmi * UNROLL_SG_M + smi) * 4 + offsets, uvec4(psc(M) - 1));
     const uvec4 columns = min((wgni * UNROLL_SG_N + sni) * 4 + offsets, uvec4(psc(N) - 1));
@@ -313,11 +313,11 @@ void main()
         accumulate_quad(a, b, smi, count, sum0, sum1, sum2, sum3);
     }
 #else
-    // Lanes beyond the output tile still participate in shuffles.
+    // lanes beyond the output tile still participate in shuffles
     const uint smni = si / UNROLL_SG_K;
     const uvec4 load_rows = min(wgmi * UNROLL_SG_M * 4 + smni * 4 + uvec4(0, 1, 2, 3), uvec4(psc(M) - 1));
     const uvec4 load_columns = min(wgni * UNROLL_SG_N * 4 + smni * 4 + uvec4(0, 1, 2, 3), uvec4(psc(N) - 1));
-    // Factor the row/column offsets out of the K loop for pack1 inputs.
+    // factor the row/column offsets out of the K loop for pack1 inputs
     const uvec4 a_offset = transA == 0 ? load_rows * p.A_hstep : load_rows;
     const uvec4 b_offset = transB == 1 ? load_columns * p.B_hstep : load_columns;
 
@@ -333,12 +333,12 @@ void main()
             {
                 if (transA == 0)
                 {
-                    // A is packed along M. The four rows form one vector.
+                    // with A packed along M, the four rows form one vector
                     a = buffer_ld4(A_blob_data_4, (load_rows.r / 4) * p.A_hstep + slk);
                 }
                 else
                 {
-                    // A is packed along K. Each lane reads one component per row.
+                    // with A packed along K, each lane reads one component per row
                     const uvec4 ai4 = ((slk / 4) * p.A_hstep + load_rows) * 4 + slk % 4;
                     a.r = buffer_ld1(A_blob_data, ai4.r);
                     a.g = buffer_ld1(A_blob_data, ai4.g);
@@ -365,7 +365,7 @@ void main()
                 }
                 else
                 {
-                    // B is packed along K. Each lane reads one component per column.
+                    // with B packed along K, each lane reads one component per column
                     const uvec4 bi4 = ((slk / 4) * p.B_hstep + load_columns) * 4 + slk % 4;
                     b.r = buffer_ld1(B_blob_data, bi4.r);
                     b.g = buffer_ld1(B_blob_data, bi4.g);
@@ -483,8 +483,8 @@ void main()
         sum3 *= afp(alpha);
     }
 
-    // The vector alias also represents four consecutive pack1 output values.
-    // A padded output row may have an aligned stride and an incomplete tail.
+    // the vector alias also represents four consecutive pack1 output values
+    // a padded output row may have an aligned stride and an incomplete tail
     if (p.out_elempack == 1 && (p.outhstep & 3) == 0)
     {
         if (output_transpose == 0 && gx4.a < psc(N))
