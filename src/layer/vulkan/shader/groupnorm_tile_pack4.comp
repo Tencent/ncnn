@@ -65,34 +65,37 @@ float workgroup_sum(float v, int tid, int pass)
 #endif
 }
 
-void reduce_tile(int tid)
+void main()
 {
-    const int tile = int(gl_WorkGroupID.x);
-    const int channel = int(gl_WorkGroupID.y);
-    const int start = tile * p.tile_size;
-    const int count = min(p.size - start, p.tile_size);
-    const int offset = channel * p.cstep + start;
-    const float center = vec4(buffer_ld4(bottom_blob_data, offset)).r;
-    const float samples = float(count * 4);
+    const int tid = int(gl_LocalInvocationID.x);
 
-    vec4 sum = vec4(0.f);
-    for (int x = tid; x < count; x += local_size_x)
-        sum += vec4(buffer_ld4(bottom_blob_data, offset + x)) - center;
-    const float mean = workgroup_sum(dot(sum, vec4(1.f)), tid, 0) / samples;
-
-    vec4 sqsum = vec4(0.f);
-    for (int x = tid; x < count; x += local_size_x)
+    if (merge == 0)
     {
-        precise vec4 delta = (vec4(buffer_ld4(bottom_blob_data, offset + x)) - center) - mean;
-        sqsum += delta * delta;
-    }
-    const float m2 = workgroup_sum(dot(sqsum, vec4(1.f)), tid, 1);
-    if (tid == 0)
-        partial_data[channel * p.tiles + tile] = vec4(center, mean, m2, samples);
-}
+        const int tile = int(gl_WorkGroupID.x);
+        const int channel = int(gl_WorkGroupID.y);
+        const int start = tile * p.tile_size;
+        const int count = min(p.size - start, p.tile_size);
+        const int offset = channel * p.cstep + start;
+        const float center = vec4(buffer_ld4(bottom_blob_data, offset)).r;
+        const float samples = float(count * 4);
 
-void merge_tiles(int tid)
-{
+        vec4 sum = vec4(0.f);
+        for (int x = tid; x < count; x += local_size_x)
+            sum += vec4(buffer_ld4(bottom_blob_data, offset + x)) - center;
+        const float mean = workgroup_sum(dot(sum, vec4(1.f)), tid, 0) / samples;
+
+        vec4 sqsum = vec4(0.f);
+        for (int x = tid; x < count; x += local_size_x)
+        {
+            precise vec4 delta = (vec4(buffer_ld4(bottom_blob_data, offset + x)) - center) - mean;
+            sqsum += delta * delta;
+        }
+        const float m2 = workgroup_sum(dot(sqsum, vec4(1.f)), tid, 1);
+        if (tid == 0)
+            partial_data[channel * p.tiles + tile] = vec4(center, mean, m2, samples);
+        return;
+    }
+
     const int g = int(gl_WorkGroupID.y);
     const int count = p.tiles * p.packs_per_group;
     const int offset = g * count;
@@ -129,13 +132,4 @@ void merge_tiles(int tid)
         stats_data[g * 3 + 1] = mean;
         stats_data[g * 3 + 2] = inv_stddev;
     }
-}
-
-void main()
-{
-    const int tid = int(gl_LocalInvocationID.x);
-    if (merge == 0)
-        reduce_tile(tid);
-    else
-        merge_tiles(tid);
 }

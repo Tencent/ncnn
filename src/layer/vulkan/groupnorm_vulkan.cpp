@@ -15,8 +15,11 @@ GroupNorm_vulkan::GroupNorm_vulkan()
     support_vulkan_packing = true;
 
     pipeline_groupnorm = 0;
-    pipeline_groupnorm_reduce = 0;
-    pipeline_groupnorm_reduce_pack4 = 0;
+    for (int stage = 0; stage < 2; stage++)
+    {
+        pipeline_groupnorm_reduce[stage] = 0;
+        pipeline_groupnorm_reduce_pack4[stage] = 0;
+    }
     pipeline_groupnorm_pack4 = 0;
     pipeline_groupnorm_tile_pack4[0] = 0;
     pipeline_groupnorm_tile_pack4[1] = 0;
@@ -119,26 +122,37 @@ int GroupNorm_vulkan::create_pipeline(const Option& opt)
     }
 
     const int reduce_size_x = vkdev->info.prefer_shader_local_memory() ? 128 : std::max(64, std::min(128, subgroup_size));
-    std::vector<vk_specialization_type> specializations(2);
-    specializations[0].f = eps;
-
     if (group > 0 && group < (int)vkdev->info.min_subgroup_size())
     {
-        pipeline_groupnorm_reduce = new Pipeline(vkdev);
-        pipeline_groupnorm_reduce->set_local_size_xyz(reduce_size_x, 1, 1);
-        specializations[1].i = pipeline_groupnorm_reduce->local_size_x();
-        int ret = pipeline_groupnorm_reduce->create(LayerShaderType::groupnorm_reduce, opt, specializations);
-        if (ret != 0)
-            return ret;
+        for (int stage = 0; stage < 2; stage++)
+        {
+            std::vector<vk_specialization_type> specializations(3);
+            specializations[0].f = eps;
+            specializations[2].i = stage;
+
+            pipeline_groupnorm_reduce[stage] = new Pipeline(vkdev);
+            pipeline_groupnorm_reduce[stage]->set_local_size_xyz(reduce_size_x, 1, 1);
+            specializations[1].i = pipeline_groupnorm_reduce[stage]->local_size_x();
+            int ret = pipeline_groupnorm_reduce[stage]->create(LayerShaderType::groupnorm_reduce, opt, specializations);
+            if (ret != 0)
+                return ret;
+        }
     }
     if (group > 0 && group < (int)vkdev->info.min_subgroup_size() && channels / group % 4 != 0)
     {
-        pipeline_groupnorm_reduce_pack4 = new Pipeline(vkdev);
-        pipeline_groupnorm_reduce_pack4->set_local_size_xyz(reduce_size_x, 1, 1);
-        specializations[1].i = pipeline_groupnorm_reduce_pack4->local_size_x();
-        int ret = pipeline_groupnorm_reduce_pack4->create(LayerShaderType::groupnorm_reduce_pack4, opt, specializations);
-        if (ret != 0)
-            return ret;
+        for (int stage = 0; stage < 2; stage++)
+        {
+            std::vector<vk_specialization_type> specializations(3);
+            specializations[0].f = eps;
+            specializations[2].i = stage;
+
+            pipeline_groupnorm_reduce_pack4[stage] = new Pipeline(vkdev);
+            pipeline_groupnorm_reduce_pack4[stage]->set_local_size_xyz(reduce_size_x, 1, 1);
+            specializations[1].i = pipeline_groupnorm_reduce_pack4[stage]->local_size_x();
+            int ret = pipeline_groupnorm_reduce_pack4[stage]->create(LayerShaderType::groupnorm_reduce_pack4, opt, specializations);
+            if (ret != 0)
+                return ret;
+        }
     }
 
     return 0;
@@ -146,11 +160,14 @@ int GroupNorm_vulkan::create_pipeline(const Option& opt)
 
 int GroupNorm_vulkan::destroy_pipeline(const Option& /*opt*/)
 {
-    delete pipeline_groupnorm_reduce;
-    pipeline_groupnorm_reduce = 0;
+    for (int stage = 0; stage < 2; stage++)
+    {
+        delete pipeline_groupnorm_reduce[stage];
+        pipeline_groupnorm_reduce[stage] = 0;
 
-    delete pipeline_groupnorm_reduce_pack4;
-    pipeline_groupnorm_reduce_pack4 = 0;
+        delete pipeline_groupnorm_reduce_pack4[stage];
+        pipeline_groupnorm_reduce_pack4[stage] = 0;
+    }
 
     delete pipeline_groupnorm;
     pipeline_groupnorm = 0;
@@ -216,14 +233,14 @@ int GroupNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
 
     int channels_g = channels / group;
 
-    const Pipeline* pipeline_reduce = elempack == 4 ? pipeline_groupnorm_reduce_pack4 : pipeline_groupnorm_reduce;
-    const int spatial_tile_size = pipeline_reduce ? pipeline_reduce->local_size_x() * 8 : 1;
+    const Pipeline* const* pipeline_reduce = elempack == 4 ? pipeline_groupnorm_reduce_pack4 : pipeline_groupnorm_reduce;
+    const int spatial_tile_size = pipeline_reduce[0] ? pipeline_reduce[0]->local_size_x() * 8 : 1;
     const int spatial_tiles = (size_virtual - 1) / spatial_tile_size + 1;
     const int wave = std::max(2u, vkdev->info.min_subgroup_size());
     VkMat partials;
-    if (pipeline_reduce && group < wave && spatial_tiles > 1
+    if (pipeline_reduce[0] && group < wave && spatial_tiles > 1
             && (size_t)spatial_tiles * channels_g >= (size_t)wave
-            && spatial_tiles <= INT_MAX / (int)pipeline_reduce->local_size_x()
+            && spatial_tiles <= INT_MAX / (int)pipeline_reduce[0]->local_size_x()
             && (size_t)c_virtual * spatial_tiles <= (size_t)INT_MAX
             && bottom_top_blob.total() <= (size_t)INT_MAX / elempack)
         partials.create(spatial_tiles * c_virtual, 16u * (elempack == 4 ? 3 : 1), 4, opt.workspace_vkallocator);
@@ -283,20 +300,18 @@ int GroupNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
         reduce_bindings[1] = partials;
         reduce_bindings[2] = bindings[3];
 
-        std::vector<vk_constant_type> reduce_constants(5);
+        std::vector<vk_constant_type> reduce_constants(4);
         reduce_constants[0].i = size_virtual;
         reduce_constants[1].i = cstep_virtual;
         reduce_constants[2].i = spatial_tiles;
         reduce_constants[3].i = channels_g;
-        reduce_constants[4].i = 0;
-        dispatcher.w = spatial_tiles * pipeline_reduce->local_size_x();
+        dispatcher.w = spatial_tiles * pipeline_reduce[0]->local_size_x();
         dispatcher.h = c_virtual;
-        cmd.record_pipeline(pipeline_reduce, reduce_bindings, reduce_constants, dispatcher);
+        cmd.record_pipeline(pipeline_reduce[0], reduce_bindings, reduce_constants, dispatcher);
 
-        reduce_constants[4].i = 1;
-        dispatcher.w = pipeline_reduce->local_size_x();
+        dispatcher.w = pipeline_reduce[1]->local_size_x();
         dispatcher.h = group;
-        cmd.record_pipeline(pipeline_reduce, reduce_bindings, reduce_constants, dispatcher);
+        cmd.record_pipeline(pipeline_reduce[1], reduce_bindings, reduce_constants, dispatcher);
     }
     else if (tiled)
     {

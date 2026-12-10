@@ -26,8 +26,8 @@ public:
     VkMat beta_data_gpu;
 
     Pipeline* pipeline_groupnorm;
-    Pipeline* pipeline_groupnorm_reduce;
-    Pipeline* pipeline_groupnorm_reduce_pack4;
+    Pipeline* pipeline_groupnorm_reduce[2];
+    Pipeline* pipeline_groupnorm_reduce_pack4[2];
     Pipeline* pipeline_groupnorm_pack4;
     Pipeline* pipeline_groupnorm_tile_pack4[2];
     Pipeline* pipeline_groupnorm_apply_stats;
