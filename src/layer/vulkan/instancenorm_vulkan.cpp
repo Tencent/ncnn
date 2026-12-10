@@ -195,8 +195,7 @@ int InstanceNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd,
         }
     }
 
-    if (elempack == 1 && record_normalization_tiled(pipeline_normalization_tiled, vkdev, bottom_top_blob, gamma_data_gpu, beta_data_gpu, size,
-                                                  (int)bottom_top_blob.cstep, c, 1, 1, cmd, opt))
+    if (elempack == 1 && record_normalization_tiled(pipeline_normalization_tiled, vkdev, bottom_top_blob, gamma_data_gpu, beta_data_gpu, size, (int)bottom_top_blob.cstep, c, 1, 1, cmd, opt))
         return 0;
 
     std::vector<VkMat> bindings(4);
