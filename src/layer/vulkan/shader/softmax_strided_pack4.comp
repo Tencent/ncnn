@@ -15,10 +15,10 @@ const int stage_online = 3;
 
 layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
 
-#define SOFTMAX_VALUE_TYPE       vec4
-#define SOFTMAX_GREATER(v, m)    greaterThan(v, m)
-#define SOFTMAX_LD(index)        vec4(buffer_ld4(bottom_top_blob_data, index))
-#define SOFTMAX_ST(index, v)     buffer_st4(bottom_top_blob_data, index, afpvec4(v))
+#define SOFTMAX_VALUE_TYPE    vec4
+#define SOFTMAX_GREATER(v, m) greaterThan(v, m)
+#define SOFTMAX_LD(index)     vec4(buffer_ld4(bottom_top_blob_data, index))
+#define SOFTMAX_ST(index, v)  buffer_st4(bottom_top_blob_data, index, afpvec4(v))
 
 layout(binding = 1) buffer coefficients_blob { SOFTMAX_VALUE_TYPE coefficients_data[]; };
 layout(binding = 2) buffer partial_blob { SOFTMAX_VALUE_TYPE partial_data[]; };

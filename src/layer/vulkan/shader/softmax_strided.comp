@@ -14,15 +14,15 @@ const int stage_online = 3;
 layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
 
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-#define SOFTMAX_VALUE_TYPE       vec2
-#define SOFTMAX_GREATER(v, m)    greaterThan(v, m)
-#define SOFTMAX_LD(index)        vec2(buffer_ld2(bottom_top_blob_data, index))
-#define SOFTMAX_ST(index, v)     buffer_st2(bottom_top_blob_data, index, afpvec2(v))
+#define SOFTMAX_VALUE_TYPE    vec2
+#define SOFTMAX_GREATER(v, m) greaterThan(v, m)
+#define SOFTMAX_LD(index)     vec2(buffer_ld2(bottom_top_blob_data, index))
+#define SOFTMAX_ST(index, v)  buffer_st2(bottom_top_blob_data, index, afpvec2(v))
 #else
-#define SOFTMAX_VALUE_TYPE       float
-#define SOFTMAX_GREATER(v, m)    ((v) > (m))
-#define SOFTMAX_LD(index)        float(buffer_ld1(bottom_top_blob_data, index))
-#define SOFTMAX_ST(index, v)     buffer_st1(bottom_top_blob_data, index, afp(v))
+#define SOFTMAX_VALUE_TYPE    float
+#define SOFTMAX_GREATER(v, m) ((v) > (m))
+#define SOFTMAX_LD(index)     float(buffer_ld1(bottom_top_blob_data, index))
+#define SOFTMAX_ST(index, v)  buffer_st1(bottom_top_blob_data, index, afp(v))
 #endif
 
 layout(binding = 1) buffer coefficients_blob { SOFTMAX_VALUE_TYPE coefficients_data[]; };
