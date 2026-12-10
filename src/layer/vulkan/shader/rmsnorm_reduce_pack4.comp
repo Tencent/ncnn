@@ -3,8 +3,8 @@
 
 #version 450
 
-layout(constant_id = 0) const float eps = 0.001f;
-layout(constant_id = 1) const int affine = 0;
+layout(constant_id = 0) const int affine = 0;
+layout(constant_id = 1) const float eps = 0.001f;
 layout(constant_id = 2) const int local_size_x = 128;
 layout(constant_id = 3) const int vec4_rows = 0;
 
@@ -156,7 +156,6 @@ void main()
     }
 
     const int begin = tile * tile_size;
-
     const int offset = group / p.rows * p.cstep + group % p.rows * p.size;
 
     if (p.stage == 0)

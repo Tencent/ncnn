@@ -99,32 +99,41 @@ int RMSNorm_vulkan::create_pipeline(const Option& opt)
     }
 
     const int reduce_size_x = vkdev->info.prefer_shader_local_memory() ? 128 : std::max(64, std::min(128, subgroup_size));
-    std::vector<vk_specialization_type> reduce_specializations(3);
-    reduce_specializations[0].f = eps;
-    reduce_specializations[1].i = affine;
     {
+        std::vector<vk_specialization_type> specializations(3);
+        specializations[0].i = affine;
+        specializations[1].f = eps;
+
         pipeline_rmsnorm_reduce = new Pipeline(vkdev);
         pipeline_rmsnorm_reduce->set_local_size_xyz(reduce_size_x, 1, 1);
-        reduce_specializations[2].i = pipeline_rmsnorm_reduce->local_size_x();
-        ret = pipeline_rmsnorm_reduce->create(LayerShaderType::rmsnorm_reduce, opt, reduce_specializations);
+        specializations[2].i = pipeline_rmsnorm_reduce->local_size_x();
+        ret = pipeline_rmsnorm_reduce->create(LayerShaderType::rmsnorm_reduce, opt, specializations);
         if (ret != 0)
             return ret;
     }
     {
+        std::vector<vk_specialization_type> specializations(4);
+        specializations[0].i = affine;
+        specializations[1].f = eps;
+        specializations[3].i = 0;
+
         pipeline_rmsnorm_reduce_pack4 = new Pipeline(vkdev);
         pipeline_rmsnorm_reduce_pack4->set_local_size_xyz(reduce_size_x, 1, 1);
-        reduce_specializations[2].i = pipeline_rmsnorm_reduce_pack4->local_size_x();
-        reduce_specializations.resize(4);
-        reduce_specializations[3].i = 0;
-        ret = pipeline_rmsnorm_reduce_pack4->create(LayerShaderType::rmsnorm_reduce_pack4, opt, reduce_specializations);
+        specializations[2].i = pipeline_rmsnorm_reduce_pack4->local_size_x();
+        ret = pipeline_rmsnorm_reduce_pack4->create(LayerShaderType::rmsnorm_reduce_pack4, opt, specializations);
         if (ret != 0)
             return ret;
+    }
+    {
+        std::vector<vk_specialization_type> specializations(4);
+        specializations[0].i = affine;
+        specializations[1].f = eps;
+        specializations[3].i = 1;
 
         pipeline_rmsnorm_reduce_vec4 = new Pipeline(vkdev);
         pipeline_rmsnorm_reduce_vec4->set_local_size_xyz(reduce_size_x, 1, 1);
-        reduce_specializations[2].i = pipeline_rmsnorm_reduce_vec4->local_size_x();
-        reduce_specializations[3].i = 1;
-        ret = pipeline_rmsnorm_reduce_vec4->create(LayerShaderType::rmsnorm_reduce_pack4, opt, reduce_specializations);
+        specializations[2].i = pipeline_rmsnorm_reduce_vec4->local_size_x();
+        ret = pipeline_rmsnorm_reduce_vec4->create(LayerShaderType::rmsnorm_reduce_pack4, opt, specializations);
         if (ret != 0)
             return ret;
     }
@@ -282,7 +291,7 @@ int RMSNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
 
     // batch independent rows across channels when most reduction lanes would be idle
     const bool short_rows = elempack == 4 && pipeline_rmsnorm_short_pack4
-                            && group_size <= (int)pipeline_rmsnorm_pack4->local_size_x() / 4 && groups <= INT_MAX;
+                            && group_size <= (int)pipeline_rmsnorm_pack4->local_size_x() / 4 && groups <= (size_t)INT_MAX;
     if (short_rows)
         pipeline = pipeline_rmsnorm_short_pack4;
 

@@ -3,8 +3,8 @@
 
 #version 450
 
-layout(constant_id = 0) const float eps = 0.001f;
-layout(constant_id = 1) const int affine = 0;
+layout(constant_id = 0) const int affine = 0;
+layout(constant_id = 1) const float eps = 0.001f;
 layout(constant_id = 2) const int local_size_x = 128;
 
 layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
@@ -86,7 +86,7 @@ void main()
     if (p.stage == 2)
     {
         const uint word = gl_GlobalInvocationID.x;
-        if (word < (uint(p.total) + 1) / 2)
+        if (word < (uint(p.total) + 1u) / 2u)
             apply_word(int(word * 2));
         return;
     }
