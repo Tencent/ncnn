@@ -64,7 +64,11 @@ int Reduction_vulkan::create_pipeline(const Option& opt)
 {
     const uint32_t subgroup_size = vkdev->info.subgroup_size();
     const uint32_t required = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
-    const bool use_subgroup_ops = opt.use_subgroup_ops && subgroup_size >= 4 && subgroup_size <= 128
+    Option opt_contiguous = opt;
+    // Legacy Adreno drivers can crash while compiling subgroup reduction.
+    if (vkdev->info.vendor_id() == 0x5143 && !vkdev->info.queryMaintenance4Features().maintenance4)
+        opt_contiguous.use_subgroup_ops = false;
+    const bool use_subgroup_ops = opt_contiguous.use_subgroup_ops && subgroup_size >= 4 && subgroup_size <= 128
                                   && (vkdev->info.support_subgroup_ops() & required) == required;
     const uint32_t max_threads = std::min(std::min(vkdev->info.max_workgroup_size_x(), vkdev->info.max_workgroup_invocations()),
                                           subgroup_size * vkdev->info.max_compute_workgroup_subgroups());
@@ -82,27 +86,27 @@ int Reduction_vulkan::create_pipeline(const Option& opt)
             return ret;
     }
 
-    int ret = create_reduction_pipeline(vkdev, pipeline_reduction_contiguous, large_size, operation, ReductionStageContiguous, 0, opt);
+    int ret = create_reduction_pipeline(vkdev, pipeline_reduction_contiguous, large_size, operation, ReductionStageContiguous, 0, opt_contiguous);
     if (ret != 0)
         return ret;
-    ret = create_reduction_pipeline(vkdev, pipeline_reduction_partial, large_size, operation, ReductionStagePartial, 0, opt);
+    ret = create_reduction_pipeline(vkdev, pipeline_reduction_partial, large_size, operation, ReductionStagePartial, 0, opt_contiguous);
     if (ret != 0)
         return ret;
-    ret = create_reduction_pipeline(vkdev, pipeline_reduction_finish, small_size, operation, ReductionStageFinal, 0, opt);
-    if (ret != 0)
-        return ret;
-
-    ret = create_reduction_pipeline(vkdev, pipeline_reduction_channel, 64, operation, ReductionStageChannel, 0, opt);
-    if (ret != 0)
-        return ret;
-    ret = create_reduction_pipeline(vkdev, pipeline_reduction_channel_tiled, 64, operation, ReductionStageChannelTiled, 0, opt);
+    ret = create_reduction_pipeline(vkdev, pipeline_reduction_finish, small_size, operation, ReductionStageFinal, 0, opt_contiguous);
     if (ret != 0)
         return ret;
 
-    ret = create_reduction_pipeline(vkdev, pipeline_reduction_spatial, 64, operation, ReductionStageChannel, 1, opt);
+    ret = create_reduction_pipeline(vkdev, pipeline_reduction_channel, 64, operation, ReductionStageChannel, 0, opt_contiguous);
     if (ret != 0)
         return ret;
-    ret = create_reduction_pipeline(vkdev, pipeline_reduction_spatial_tiled, 64, operation, ReductionStageChannelTiled, 1, opt);
+    ret = create_reduction_pipeline(vkdev, pipeline_reduction_channel_tiled, 64, operation, ReductionStageChannelTiled, 0, opt_contiguous);
+    if (ret != 0)
+        return ret;
+
+    ret = create_reduction_pipeline(vkdev, pipeline_reduction_spatial, 64, operation, ReductionStageChannel, 1, opt_contiguous);
+    if (ret != 0)
+        return ret;
+    ret = create_reduction_pipeline(vkdev, pipeline_reduction_spatial_tiled, 64, operation, ReductionStageChannelTiled, 1, opt_contiguous);
     if (ret != 0)
         return ret;
 
@@ -114,17 +118,17 @@ int Reduction_vulkan::create_pipeline(const Option& opt)
         const bool wide_subgroups = vkdev->info.prefer_shader_local_memory() && subgroup_size >= 64;
         const int pair_size = wide_subgroups ? 32 : 64;
 
-        ret = create_reduction_pipeline(vkdev, pipeline_reduction_channel_pack2, pair_size, operation, ReductionStageChannelPack2, 0, opt);
+        ret = create_reduction_pipeline(vkdev, pipeline_reduction_channel_pack2, pair_size, operation, ReductionStageChannelPack2, 0, opt_contiguous);
         if (ret != 0)
             return ret;
-        ret = create_reduction_pipeline(vkdev, pipeline_reduction_channel_tiled_pack2, pair_size, operation, ReductionStageChannelTiledPack2, 0, opt);
+        ret = create_reduction_pipeline(vkdev, pipeline_reduction_channel_tiled_pack2, pair_size, operation, ReductionStageChannelTiledPack2, 0, opt_contiguous);
         if (ret != 0)
             return ret;
 
-        ret = create_reduction_pipeline(vkdev, pipeline_reduction_spatial_pack2, pair_size, operation, ReductionStageChannelPack2, 1, opt);
+        ret = create_reduction_pipeline(vkdev, pipeline_reduction_spatial_pack2, pair_size, operation, ReductionStageChannelPack2, 1, opt_contiguous);
         if (ret != 0)
             return ret;
-        ret = create_reduction_pipeline(vkdev, pipeline_reduction_spatial_tiled_pack2, pair_size, operation, ReductionStageChannelTiledPack2, 1, opt);
+        ret = create_reduction_pipeline(vkdev, pipeline_reduction_spatial_tiled_pack2, pair_size, operation, ReductionStageChannelTiledPack2, 1, opt_contiguous);
         if (ret != 0)
             return ret;
     }
