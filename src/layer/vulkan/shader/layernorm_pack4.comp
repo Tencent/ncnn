@@ -24,9 +24,6 @@ layout(push_constant) uniform parameter
 {
     int group_size;
     int cstep;
-    int rows;
-    int channels;
-    int batch;
 } p;
 
 #if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
@@ -68,9 +65,6 @@ vec4 workgroup_sum(vec4 v, int tid, int pass)
 
     return v;
 #else
-    if (local_size_x == 1)
-        return v;
-
     sums[tid] = v;
     barrier();
 
@@ -91,26 +85,8 @@ vec4 workgroup_sum(vec4 v, int tid, int pass)
 void main()
 {
     const int tid = int(gl_LocalInvocationID.x);
-    int gy = int(gl_WorkGroupID.y);
-    int gz = int(gl_WorkGroupID.z);
-    if (local_size_x == 1)
-    {
-        if (gl_LocalInvocationID.y >= uint(p.batch))
-            return;
-        if (p.batch == p.rows)
-        {
-            gy = int(gl_LocalInvocationID.y);
-            gz = int(gl_WorkGroupID.y);
-        }
-        else
-        {
-            const uint index = gl_WorkGroupID.y * uint(p.batch) + gl_LocalInvocationID.y;
-            gz = int(index / uint(p.rows));
-            if (gz >= p.channels)
-                return;
-            gy = int(index - uint(gz) * uint(p.rows));
-        }
-    }
+    const int gy = int(gl_WorkGroupID.y);
+    const int gz = int(gl_WorkGroupID.z);
     const int offset = gz * p.cstep + gy * p.group_size;
     const float inv_size = 1.f / float(p.group_size);
 

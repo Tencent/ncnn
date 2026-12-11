@@ -28,9 +28,7 @@ public:
     Pipeline* pipeline_layernorm;
     Pipeline* pipeline_layernorm_reduce[3];
     Pipeline* pipeline_layernorm_reduce_pack4[3];
-    Pipeline* pipeline_layernorm_reduce_vec4[3];
     Pipeline* pipeline_layernorm_pack4;
-    Pipeline* pipeline_layernorm_short_pack4;
 };
 
 } // namespace ncnn
