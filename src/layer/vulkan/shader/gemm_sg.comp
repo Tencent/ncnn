@@ -192,7 +192,7 @@ void accumulate_quad(afpvec4 a, afpvec4 b, uint row, uint count,
 #define load_half_bits(buffer, index) ((uint(buffer[(index) / 2u]) >> (((index) & 1u) * 16u)) & 0xffffu)
 #endif
 #define load_operand4(buffer, index) buffer[index]
-#define load_operand(buffer, index) uvec2(load_half_bits(buffer, index.r) | (load_half_bits(buffer, index.g) << 16u), \
+#define load_operand(buffer, index)  uvec2(load_half_bits(buffer, index.r) | (load_half_bits(buffer, index.g) << 16u), \
                                           load_half_bits(buffer, index.b) | (load_half_bits(buffer, index.a) << 16u))
 
 afpvec4 shuffle_operand(uvec2 operand, uint lane)
@@ -205,10 +205,10 @@ afpvec4 shuffle_operand(uvec2 operand, uint lane)
 #endif
 }
 #else
-#define gemm_operand afpvec4
+#define gemm_operand                 afpvec4
 #define load_operand4(buffer, index) buffer_ld4(buffer, index)
-#define load_operand(buffer, index) afpvec4(buffer_ld1(buffer, index.r), buffer_ld1(buffer, index.g), \
-                                           buffer_ld1(buffer, index.b), buffer_ld1(buffer, index.a))
+#define load_operand(buffer, index)  afpvec4(buffer_ld1(buffer, index.r), buffer_ld1(buffer, index.g), \
+                                            buffer_ld1(buffer, index.b), buffer_ld1(buffer, index.a))
 #define shuffle_operand(operand, lane) subgroupShuffle(operand, lane)
 #endif
 
