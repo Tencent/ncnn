@@ -134,9 +134,8 @@ static void innerproduct_pack1_bf16s(const unsigned short* m, unsigned short* ou
     }
 }
 
-static void innerproduct_gemm_packn_bf16s(const unsigned short* m, unsigned short* outptr, const unsigned short* kptr, const float* bias, int num_input, int num_output, int elempack, int weight_elempack, int activation_type, const Mat& activation_params)
+static void innerproduct_gemm_packn_bf16s(const unsigned short* m, unsigned short* outptr, const unsigned short* kptr, const float* bias, int num_input, int num_output, int elempack, int weight_elempack, int activation_type, const Mat& activation_params, size_t vl)
 {
-    const size_t vl = __riscv_vsetvl_e16m1(elempack);
     const int kstep = weight_elempack == 1 ? num_input : 1;
 
     if (num_output == 4)
@@ -250,7 +249,18 @@ static void innerproduct_bf16s(const Mat& bottom_blob, Mat& top_blob, const Mat&
 #endif
         const int max_p = std::min(num_output_tile, num_output - p);
         if (elempack > 1)
-            innerproduct_gemm_packn_bf16s(m, outptr, kptr, bias, num_input, max_p, elempack, weight_elempack, activation_type, activation_params);
+        {
+            int n = elempack;
+            while (n > 0)
+            {
+                const size_t vl = __riscv_vsetvl_e16m1(n);
+                innerproduct_gemm_packn_bf16s(m, outptr, kptr, bias, num_input, max_p, elempack, weight_elempack, activation_type, activation_params, vl);
+
+                m += vl;
+                outptr += vl;
+                n -= vl;
+            }
+        }
         else if (weight_elempack > 1)
             innerproduct_packn_bf16s(m, outptr, kptr, bias, num_input, weight_elempack, activation_type, activation_params);
         else
