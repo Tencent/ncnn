@@ -1,0 +1,214 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int local_size_x = 64;
+layout(constant_id = 1) const int stage = 0;
+
+layout(binding = 0) buffer bottom_top_blob { sfpvec4 data[]; };
+layout(binding = 1) buffer partial_blob { vec2 partial_data[]; };
+layout(binding = 2) buffer stats_blob { vec2 stats_data[]; };
+layout(binding = 3) readonly buffer scalars_blob { sfp scalars[]; };
+
+layout(push_constant) uniform parameter
+{
+    int plane;
+    int cstep;
+    int channels;
+    int extent;
+    int stride;
+    int tile_size;
+    int tiles;
+} p;
+
+const float lowest = -3.402823466e+38f;
+
+shared float values[local_size_x];
+
+float reduce_maximum(float v, int lane)
+{
+    values[lane] = v;
+    barrier();
+    for (int d = local_size_x / 2; d > 0; d /= 2)
+    {
+        if (lane < d)
+            values[lane] = max(values[lane], values[lane + d]);
+        barrier();
+    }
+    v = values[0];
+    barrier();
+    return v;
+}
+
+float reduce_total(float v, int lane)
+{
+    values[lane] = v;
+    barrier();
+    for (int d = local_size_x / 2; d > 0; d /= 2)
+    {
+        if (lane < d)
+            values[lane] += values[lane + d];
+        barrier();
+    }
+    return values[0];
+}
+
+vec4 load_vector(int index, int begin, int end)
+{
+    if (index >= end)
+        return vec4(lowest);
+
+    const ivec4 positions = index + ivec4(0, 1, 2, 3);
+    const bvec4 valid = mix(bvec4(false), lessThan(positions, ivec4(end)), greaterThanEqual(positions, ivec4(begin)));
+    return mix(vec4(lowest), vec4(buffer_ld4(data, index / 4)), valid);
+}
+
+vec4 exp_vector(vec4 x, float maximum, int index, int begin, int end)
+{
+    const ivec4 positions = index + ivec4(0, 1, 2, 3);
+    const bvec4 valid = mix(bvec4(false), lessThan(positions, ivec4(end)), greaterThanEqual(positions, ivec4(begin)));
+    return mix(vec4(0.f), exp(x - maximum), valid);
+}
+
+void main()
+{
+    const int lane = int(gl_LocalInvocationID.x);
+    const int rows = p.plane / p.extent;
+
+    if (stage == 0)
+    {
+        const int tile = int(gl_WorkGroupID.x);
+        const int row = int(gl_WorkGroupID.y);
+        const int spatial = row % rows;
+        const int base = row / rows * p.cstep + spatial / p.stride * p.stride * p.extent + spatial % p.stride;
+        const int first = tile * p.tile_size;
+        const int last = min(first + p.tile_size, p.extent);
+        float maximum;
+        float sum;
+
+        if (p.stride == 1 && p.extent % 4 == 0)
+        {
+            const int x = first + lane * 4;
+            const int y = x + local_size_x * 4;
+            const vec4 a = x < last ? vec4(buffer_ld4(data, (base + x) / 4)) : vec4(lowest);
+            const vec4 b = y < last ? vec4(buffer_ld4(data, (base + y) / 4)) : vec4(lowest);
+            const vec4 v = max(a, b);
+            maximum = reduce_maximum(max(max(v.x, v.y), max(v.z, v.w)), lane);
+            const vec4 e0 = x < last ? exp(a - maximum) : vec4(0.f);
+            const vec4 e1 = y < last ? exp(b - maximum) : vec4(0.f);
+            sum = reduce_total(dot(e0 + e1, vec4(1.f)), lane);
+        }
+        else if (p.stride == 1)
+        {
+            const int begin = base + first;
+            const int end = base + last;
+            const int x = (begin & ~3) + lane * 4;
+            const int y = x + local_size_x * 4;
+            const int z = y + local_size_x * 4;
+            const vec4 a = load_vector(x, begin, end);
+            const vec4 b = load_vector(y, begin, end);
+            const vec4 c = load_vector(z, begin, end);
+            const vec4 v = max(max(a, b), c);
+            maximum = reduce_maximum(max(max(v.x, v.y), max(v.z, v.w)), lane);
+            const vec4 e = exp_vector(a, maximum, x, begin, end) + exp_vector(b, maximum, y, begin, end)
+                         + exp_vector(c, maximum, z, begin, end);
+            sum = reduce_total(dot(e, vec4(1.f)), lane);
+        }
+        else
+        {
+            // keep the strided samples in registers for both reductions
+            float samples[8];
+            float local_max = lowest;
+            for (int i = 0; i < 8; i++)
+            {
+                const int k = first + lane + i * local_size_x;
+                samples[i] = k < last ? float(buffer_ld1(scalars, base + k * p.stride)) : lowest;
+                local_max = max(local_max, samples[i]);
+            }
+
+            maximum = reduce_maximum(local_max, lane);
+            float local_sum = 0.f;
+            for (int i = 0; i < 8; i++)
+            {
+                const int k = first + lane + i * local_size_x;
+                if (k < last)
+                    local_sum += exp(samples[i] - maximum);
+            }
+            sum = reduce_total(local_sum, lane);
+        }
+
+        if (lane == 0)
+        {
+            if (p.tiles == 1)
+                stats_data[row] = vec2(maximum, 1.f / sum);
+            else
+                partial_data[row * p.tiles + tile] = vec2(maximum, sum);
+        }
+        return;
+    }
+
+    if (stage == 1)
+    {
+        const int row = int(gl_WorkGroupID.y);
+        const int base = row * p.tiles;
+        float local_max = lowest;
+        for (int i = lane; i < p.tiles; i += local_size_x)
+            local_max = max(local_max, partial_data[base + i].x);
+
+        const float maximum = reduce_maximum(local_max, lane);
+        float local_sum = 0.f;
+        for (int i = lane; i < p.tiles; i += local_size_x)
+        {
+            const vec2 v = partial_data[base + i];
+            local_sum += v.y * exp(v.x - maximum);
+        }
+
+        const float sum = reduce_total(local_sum, lane);
+        if (lane == 0)
+            stats_data[row] = vec2(maximum, 1.f / sum);
+        return;
+    }
+
+    const int vector_index = int(gl_GlobalInvocationID.x);
+    if (p.stride == 1 && (p.extent % 4 == 0 || p.plane == p.extent))
+    {
+        if (vector_index >= (p.extent - 1) / 4 + 1)
+            return;
+        const int row = int(gl_WorkGroupID.y);
+        const int base = row / rows * p.cstep + row % rows * p.extent;
+        const int offset = base / 4 + vector_index;
+        const vec2 v = stats_data[row];
+        const vec4 x = vec4(buffer_ld4(data, offset));
+        buffer_st4(data, offset, afpvec4(exp(x - v.x) * v.y));
+        return;
+    }
+
+    const int index = vector_index * 4;
+    const int channel = index / p.cstep;
+    const int spatial = index % p.cstep;
+    if (channel >= p.channels || spatial >= p.plane)
+        return;
+
+    vec4 x = vec4(buffer_ld4(data, vector_index));
+    if (p.stride == 1 && spatial / p.extent == (spatial + 3) / p.extent)
+    {
+        const vec2 v = stats_data[channel * rows + spatial / p.extent];
+        x = exp(x - v.x) * v.y;
+    }
+    else
+    {
+        // one invocation owns the entire vector, even across a slice boundary
+        for (int i = 0; i < 4; i++)
+        {
+            const int pos = spatial + i;
+            if (pos < p.plane)
+            {
+                const int row = pos / (p.stride * p.extent) * p.stride + pos % p.stride;
+                const vec2 v = stats_data[channel * rows + row];
+                x[i] = exp(x[i] - v.x) * v.y;
+            }
+        }
+    }
+    buffer_st4(data, vector_index, afpvec4(x));
+}

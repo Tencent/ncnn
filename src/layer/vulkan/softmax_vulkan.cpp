@@ -52,6 +52,7 @@ Softmax_vulkan::Softmax_vulkan()
     pipeline_softmax_short_pack4 = 0;
     for (int i = 0; i < 3; i++)
     {
+        pipeline_softmax_tiled[i] = 0;
         pipeline_softmax_strided[i] = 0;
         pipeline_softmax_strided_pack4[i][0] = 0;
         pipeline_softmax_strided_pack4[i][1] = 0;
@@ -71,6 +72,23 @@ Softmax_vulkan::Softmax_vulkan()
 
 int Softmax_vulkan::create_pipeline(const Option& opt)
 {
+    if (!opt.use_bf16_storage && !opt.use_bf16_packed && (opt.use_fp16_storage || opt.use_fp16_packed))
+    {
+        for (int stage = 0; stage < 3; stage++)
+        {
+            Pipeline* pipeline = new Pipeline(vkdev);
+            pipeline->set_local_size_xyz(64, 1, 1);
+
+            std::vector<vk_specialization_type> specializations(2);
+            specializations[0].i = pipeline->local_size_x();
+            specializations[1].i = stage;
+            pipeline_softmax_tiled[stage] = pipeline;
+            int ret = pipeline->create(LayerShaderType::softmax_tiled, opt, specializations);
+            if (ret != 0)
+                return ret;
+        }
+    }
+
     // a positive axis can be innermost for one rank and strided for another
     if (axis >= -1)
     {
@@ -241,6 +259,8 @@ int Softmax_vulkan::destroy_pipeline(const Option& /*opt*/)
 
     for (int i = 0; i < 3; i++)
     {
+        delete pipeline_softmax_tiled[i];
+        pipeline_softmax_tiled[i] = 0;
         delete pipeline_softmax_strided[i];
         pipeline_softmax_strided[i] = 0;
         delete pipeline_softmax_strided_pack4[i][0];
@@ -276,6 +296,97 @@ int Softmax_vulkan::destroy_pipeline(const Option& /*opt*/)
     pipeline_softmax_div_sum_pack4 = 0;
 
     return 0;
+}
+
+bool Softmax_vulkan::forward_inplace_tiled(VkMat& bottom_top_blob, int positive_axis, VkCompute& cmd, const Option& opt) const
+{
+    if (!pipeline_softmax_tiled[0] || bottom_top_blob.elempack != 1 || bottom_top_blob.empty() || bottom_top_blob.cstep % 4 != 0)
+        return false;
+
+    const int threads = pipeline_softmax_tiled[0]->local_size_x();
+    const size_t total = bottom_top_blob.total();
+    if (total > (size_t)(INT_MAX - threads * 16))
+        return false;
+
+    const int w = bottom_top_blob.w;
+    const int h = bottom_top_blob.h;
+    const int d = bottom_top_blob.d;
+    const int dims = bottom_top_blob.dims;
+    const int channels = bottom_top_blob.c;
+    const int plane = w * h * d;
+    const int axis_from_inner = dims - 1 - positive_axis;
+    const int strides[3] = {1, w, w * h};
+    const int extents[3] = {w, h, d};
+    if (axis_from_inner < 0 || axis_from_inner > 2 || (positive_axis == 0 && dims >= 3))
+        return false;
+
+    const int stride = strides[axis_from_inner];
+    const int extent = extents[axis_from_inner];
+    if (axis_from_inner != 0 && (!opt.use_fp16_packed || opt.use_fp16_storage || stride % 2 == 0))
+        return false;
+
+    const bool vector_rows = stride == 1 && (extent % 4 == 0 || plane == extent);
+
+    // a short strided slice does not fill a statistics workgroup
+    if (axis_from_inner != 0 && extent < threads)
+        return false;
+
+    const int slices = plane / extent * channels;
+    const int tile_size = threads * 8;
+    const int tiles = (extent - 1) / tile_size + 1;
+
+    // split wide rows when the tiles can fill a wave of vector workgroups
+    // a row must own its last vector, including any channel padding
+    if (axis_from_inner == 0 && (!vector_rows || tiles <= std::max(slices, threads / 4)))
+        return false;
+    if ((size_t)slices * tiles > INT_MAX || tiles > INT_MAX / threads)
+        return false;
+
+    std::vector<VkMat> bindings(4);
+    bindings[0] = bottom_top_blob;
+    bindings[3] = bottom_top_blob;
+    bindings[2].create(slices, 8u, 1, opt.workspace_vkallocator);
+    if (bindings[2].empty())
+        return false;
+    if (tiles > 1)
+    {
+        bindings[1].create(slices * tiles, 8u, 1, opt.workspace_vkallocator);
+        if (bindings[1].empty())
+            return false;
+    }
+
+    std::vector<vk_constant_type> constants(7);
+    constants[0].i = plane;
+    constants[1].i = (int)bottom_top_blob.cstep;
+    constants[2].i = channels;
+    constants[3].i = extent;
+    constants[4].i = stride;
+    constants[5].i = tile_size;
+    constants[6].i = tiles;
+
+    VkMat dispatcher;
+    dispatcher.w = tiles * threads;
+    dispatcher.h = slices;
+    dispatcher.c = 1;
+    cmd.record_pipeline(pipeline_softmax_tiled[0], bindings, constants, dispatcher);
+    if (tiles > 1)
+    {
+        dispatcher.w = pipeline_softmax_tiled[1]->local_size_x();
+        cmd.record_pipeline(pipeline_softmax_tiled[1], bindings, constants, dispatcher);
+    }
+
+    if (vector_rows)
+    {
+        dispatcher.w = (extent - 1) / 4 + 1;
+        dispatcher.h = slices;
+    }
+    else
+    {
+        dispatcher.w = ((channels - 1) * (int)bottom_top_blob.cstep + plane + 3) / 4;
+        dispatcher.h = 1;
+    }
+    cmd.record_pipeline(pipeline_softmax_tiled[2], bindings, constants, dispatcher);
+    return true;
 }
 
 bool Softmax_vulkan::forward_inplace_strided(VkMat& bottom_top_blob, int positive_axis, VkCompute& cmd, const Option& opt) const
@@ -454,6 +565,9 @@ int Softmax_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
     int elempack = bottom_top_blob.elempack;
     int positive_axis = axis < 0 ? dims + axis : axis;
 
+    if (positive_axis == dims - 1 && forward_inplace_tiled(bottom_top_blob, positive_axis, cmd, opt))
+        return 0;
+
     const Pipeline* pipeline_softmax_fused = elempack == 4 ? pipeline_softmax_pack4 : pipeline_softmax;
     if (pipeline_softmax_fused && positive_axis == dims - 1)
     {
@@ -495,8 +609,12 @@ int Softmax_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
         return 0;
     }
 
-    if (positive_axis >= 0 && positive_axis < dims - 1 && forward_inplace_strided(bottom_top_blob, positive_axis, cmd, opt))
-        return 0;
+    if (positive_axis >= 0 && positive_axis < dims - 1)
+    {
+        if (forward_inplace_strided(bottom_top_blob, positive_axis, cmd, opt)
+                || forward_inplace_tiled(bottom_top_blob, positive_axis, cmd, opt))
+            return 0;
+    }
 
     if (!pipeline_softmax_reduce_max)
         return -1;

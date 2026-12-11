@@ -19,6 +19,7 @@ public:
     using Softmax::forward_inplace;
     virtual int forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, const Option& opt) const;
 
+    bool forward_inplace_tiled(VkMat& bottom_top_blob, int positive_axis, VkCompute& cmd, const Option& opt) const;
     bool forward_inplace_strided(VkMat& bottom_top_blob, int positive_axis, VkCompute& cmd, const Option& opt) const;
 
 public:
@@ -26,6 +27,7 @@ public:
     Pipeline* pipeline_softmax_pack4;
     Pipeline* pipeline_softmax_short;
     Pipeline* pipeline_softmax_short_pack4;
+    Pipeline* pipeline_softmax_tiled[3];
     Pipeline* pipeline_softmax_strided[3];
     Pipeline* pipeline_softmax_strided_pack4[3][3];
 

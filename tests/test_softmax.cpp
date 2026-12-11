@@ -221,6 +221,40 @@ static int test_softmax_gpu_packed_rows()
     return 0;
 }
 
+static int test_softmax_gpu_tiled_rows()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    const ncnn::GpuInfo& info = ncnn::get_gpu_info();
+    ncnn::Mat odd = RandomMat(16385, 1, 3);
+    for (int q = 0; q < odd.c; q++)
+        for (int y = 0; y < odd.h; y++)
+            odd.channel(q).row(y)[y == 0 ? odd.w - 1 : y - 1] = 10.f + q;
+
+    const ncnn::Mat aligned = RandomMat(16384, 3, 3);
+    const ncnn::Mat strided = RandomMat(17, 3, 513, 3);
+    for (int storage = 0; storage < 2; storage++)
+    {
+        if (storage ? !info.support_fp16_storage() : !info.support_fp16_packed())
+            continue;
+
+        ncnn::Option opt;
+        opt.num_threads = 1;
+        opt.use_fp16_storage = storage != 0;
+        opt.use_fp16_packed = storage == 0;
+        opt.use_fp16_arithmetic = false;
+        opt.use_bf16_packed = false;
+        opt.use_bf16_storage = false;
+        opt.use_subgroup_ops = false;
+        if (test_softmax_gpu_opt(odd, -1, opt) || test_softmax_gpu_opt(aligned, -1, opt)
+                || test_softmax_gpu_opt(strided, 1, opt))
+            return -1;
+    }
+
+    return 0;
+}
+
 static int test_softmax_gpu_dynamic_shape()
 {
     if (ncnn::get_gpu_count() == 0)
@@ -471,6 +505,7 @@ int main()
 #if NCNN_VULKAN
            || test_softmax_gpu_packed_rows()
            || test_softmax_gpu_dynamic_shape()
+           || test_softmax_gpu_tiled_rows()
            || test_softmax_gpu_short_slices()
            || test_softmax_gpu_strided_tiles()
            || test_softmax_gpu_fp16a()
