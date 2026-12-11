@@ -330,7 +330,8 @@ static int packing_pack1ton_packnto1_rvv(const Mat& bottom_blob, Mat& top_blob, 
             const unsigned char* ptr = (const unsigned char*)bottom_blob.batch(b) + q * src_cstep * elemsize;
             unsigned char* outptr = (unsigned char*)top_blob.batch(b) + q * elempack * dst_cstep * out_elemsize;
 
-            for (int k = 0; k < elempack; k += 8)
+            int k = 0;
+            for (; k + 7 < elempack; k += 8)
             {
                 const unsigned char* ptr0 = ptr + k * lane_size;
                 unsigned char* outptr0 = outptr + k * dst_cstep * lane_size;
@@ -340,6 +341,11 @@ static int packing_pack1ton_packnto1_rvv(const Mat& bottom_blob, Mat& top_blob, 
                     packing_pack8to1_bf16s_fp16s((const unsigned short*)ptr0, (unsigned short*)outptr0, dst_cstep, elempack, size);
                 else
                     packing_pack8to1_fp32((const unsigned int*)ptr0, (unsigned int*)outptr0, dst_cstep, elempack, size);
+            }
+
+            for (; k < elempack; k++)
+            {
+                packing_copy_lane(outptr + k * dst_cstep * lane_size, lane_size, ptr + k * lane_size, elemsize, size, lane_size);
             }
         }
 
@@ -355,7 +361,8 @@ static int packing_pack1ton_packnto1_rvv(const Mat& bottom_blob, Mat& top_blob, 
         const unsigned char* ptr = (const unsigned char*)bottom_blob.batch(b) + q * out_elempack * src_cstep * elemsize;
         unsigned char* outptr = (unsigned char*)top_blob.batch(b) + q * dst_cstep * out_elemsize;
 
-        for (int k = 0; k < out_elempack; k += 8)
+        int k = 0;
+        for (; k + 7 < out_elempack; k += 8)
         {
             const unsigned char* ptr0 = ptr + k * src_cstep * lane_size;
             unsigned char* outptr0 = outptr + k * lane_size;
@@ -365,6 +372,11 @@ static int packing_pack1ton_packnto1_rvv(const Mat& bottom_blob, Mat& top_blob, 
                 packing_pack1to8_bf16s_fp16s((const unsigned short*)ptr0, (unsigned short*)outptr0, src_cstep, out_elempack, size);
             else
                 packing_pack1to8_fp32((const unsigned int*)ptr0, (unsigned int*)outptr0, src_cstep, out_elempack, size);
+        }
+
+        for (; k < out_elempack; k++)
+        {
+            packing_copy_lane(outptr + k * lane_size, out_elemsize, ptr + k * src_cstep * lane_size, lane_size, size, lane_size);
         }
     }
 
@@ -432,8 +444,8 @@ int Packing_riscv::forward(const Mat& bottom_blob, Mat& top_blob, const Option& 
     {
 #if __riscv_vector
         const int dims = bottom_blob.dims;
-        const bool pack1ton = elempack == 1 && out_elempack % 8 == 0;
-        const bool packnto1 = out_elempack == 1 && elempack % 8 == 0;
+        const bool pack1ton = elempack == 1 && out_elempack >= 8;
+        const bool packnto1 = out_elempack == 1 && elempack >= 8;
         if (dims >= 2 && dims <= 4 && (pack1ton || packnto1) && (dims == 2 || out_elempack == 1))
             return packing_pack1ton_packnto1_rvv(bottom_blob, top_blob, out_elempack, opt);
 #endif
@@ -1213,8 +1225,8 @@ int Packing_riscv::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, co
     {
 #if __riscv_vector
         const int dims = bottom_blob.dims;
-        const bool pack1ton = elempack == 1 && out_elempack % 8 == 0;
-        const bool packnto1 = out_elempack == 1 && elempack % 8 == 0;
+        const bool pack1ton = elempack == 1 && out_elempack >= 8;
+        const bool packnto1 = out_elempack == 1 && elempack >= 8;
         if (dims >= 2 && dims <= 4 && (pack1ton || packnto1) && (dims == 2 || elempack == 1))
             return packing_pack1ton_packnto1_rvv(bottom_blob, top_blob, out_elempack, opt);
 #endif
@@ -1988,9 +2000,9 @@ int Packing_riscv::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Opt
     if (!pack1ton && !packnto1)
     {
         const int dims = bottom_blob.dims;
-        const bool pack1to8n = elempack == 1 && out_elempack % 8 == 0;
-        const bool pack8nto1 = out_elempack == 1 && elempack % 8 == 0;
-        if (dims >= 2 && dims <= 4 && (pack1to8n || pack8nto1))
+        const bool pack1to_packed = elempack == 1 && out_elempack >= 8;
+        const bool packedto1 = out_elempack == 1 && elempack >= 8;
+        if (dims >= 2 && dims <= 4 && (pack1to_packed || packedto1))
             return packing_pack1ton_packnto1_rvv(bottom_blob, top_blob, out_elempack, opt);
         if (bottom_blob.dims == 3 || bottom_blob.dims == 4)
             return packing_packed_34(bottom_blob, top_blob, out_elempack, use_padding, opt);
