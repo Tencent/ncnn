@@ -233,6 +233,7 @@ static int test_softmax_gpu_tiled_rows()
 
     const ncnn::Mat aligned = RandomMat(16384, 3, 3);
     const ncnn::Mat strided = RandomMat(17, 3, 513, 3);
+    const ncnn::Mat single_column = RandomMat(1, 65, 3, 3);
     for (int storage = 0; storage < 2; storage++)
     {
         if (storage ? !info.support_fp16_storage() : !info.support_fp16_packed())
@@ -247,7 +248,8 @@ static int test_softmax_gpu_tiled_rows()
         opt.use_bf16_storage = false;
         opt.use_subgroup_ops = false;
         if (test_softmax_gpu_opt(odd, -1, opt) || test_softmax_gpu_opt(aligned, -1, opt)
-                || test_softmax_gpu_opt(strided, 1, opt))
+                || test_softmax_gpu_opt(strided, 1, opt)
+                || (!storage && test_softmax_gpu_opt(single_column, 2, opt)))
             return -1;
     }
 
