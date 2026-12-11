@@ -64,7 +64,7 @@ static void packing_copy_lane(unsigned char* dst, size_t dst_step, const unsigne
 }
 
 // copy lanes in blocks of 16 spatial elements
-static int packing_packed_34(const Mat& bottom_blob, Mat& top_blob, int out_elempack, const Option& opt)
+static int packing_packed_34(const Mat& bottom_blob, Mat& top_blob, int out_elempack, bool use_padding, const Option& opt)
 {
     const int dims = bottom_blob.dims;
     const int w = bottom_blob.w;
@@ -75,15 +75,15 @@ static int packing_packed_34(const Mat& bottom_blob, Mat& top_blob, int out_elem
     const size_t elemsize = bottom_blob.elemsize;
     const int batch = bottom_blob.n;
 
-    // identity if the channels do not divide evenly
-    if ((size_t)channels * elempack % out_elempack != 0)
+    // identity if padding is not allowed and the channels do not divide evenly
+    if (!use_padding && (size_t)channels * elempack % out_elempack != 0)
     {
         top_blob = bottom_blob;
         return 0;
     }
 
     const size_t size = (size_t)w * h * d;
-    const int outc = channels * elempack / out_elempack;
+    const int outc = (channels * elempack + out_elempack - 1) / out_elempack;
     const size_t out_elemsize = elemsize / elempack * out_elempack;
     const size_t lane_size = out_elemsize / out_elempack;
 
@@ -109,11 +109,14 @@ static int packing_packed_34(const Mat& bottom_blob, Mat& top_blob, int out_elem
 
             for (size_t i0 = 0; i0 < size; i0 += tile_size)
             {
-                const size_t nn = std::min(size - i0, tile_size);
+                const size_t nn = size - i0 < tile_size ? size - i0 : tile_size;
 
                 for (int k = 0; k < elempack; k++)
                 {
                     const int dstq = q * elempack + k;
+                    if (dstq >= outc)
+                        break;
+
                     unsigned char* dst = (unsigned char*)top_blob.batch(b).channel(dstq) + (size_t)i0 * out_elemsize;
                     const unsigned char* src = ptr + (size_t)i0 * elemsize + (size_t)k * lane_size;
                     packing_copy_lane(dst, out_elemsize, src, elemsize, nn, lane_size);
@@ -136,11 +139,14 @@ static int packing_packed_34(const Mat& bottom_blob, Mat& top_blob, int out_elem
 
         for (size_t i0 = 0; i0 < size; i0 += tile_size)
         {
-            const size_t nn = std::min(size - i0, tile_size);
+            const size_t nn = size - i0 < tile_size ? size - i0 : tile_size;
 
             for (int k = 0; k < out_elempack; k++)
             {
                 const int srcq = (q * out_elempack + k) / elempack;
+                if (srcq >= channels)
+                    break;
+
                 const int srck = (q * out_elempack + k) % elempack;
 
                 const unsigned char* src = (const unsigned char*)bottom_batch.channel(srcq) + (size_t)i0 * elemsize + (size_t)srck * lane_size;
@@ -432,7 +438,7 @@ int Packing_riscv::forward(const Mat& bottom_blob, Mat& top_blob, const Option& 
             return packing_pack1ton_packnto1_rvv(bottom_blob, top_blob, out_elempack, opt);
 #endif
         if (bottom_blob.dims == 3 || bottom_blob.dims == 4)
-            return packing_packed_34(bottom_blob, top_blob, out_elempack, opt);
+            return packing_packed_34(bottom_blob, top_blob, out_elempack, use_padding, opt);
 
         return Packing::forward(bottom_blob, top_blob, opt);
     }
@@ -1213,7 +1219,7 @@ int Packing_riscv::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, co
             return packing_pack1ton_packnto1_rvv(bottom_blob, top_blob, out_elempack, opt);
 #endif
         if (bottom_blob.dims == 3 || bottom_blob.dims == 4)
-            return packing_packed_34(bottom_blob, top_blob, out_elempack, opt);
+            return packing_packed_34(bottom_blob, top_blob, out_elempack, use_padding, opt);
 
         return Packing::forward(bottom_blob, top_blob, opt);
     }
@@ -1987,7 +1993,7 @@ int Packing_riscv::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Opt
         if (dims >= 2 && dims <= 4 && (pack1to8n || pack8nto1))
             return packing_pack1ton_packnto1_rvv(bottom_blob, top_blob, out_elempack, opt);
         if (bottom_blob.dims == 3 || bottom_blob.dims == 4)
-            return packing_packed_34(bottom_blob, top_blob, out_elempack, opt);
+            return packing_packed_34(bottom_blob, top_blob, out_elempack, use_padding, opt);
 
         return Packing::forward(bottom_blob, top_blob, opt);
     }
