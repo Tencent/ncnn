@@ -8,6 +8,12 @@
 
 namespace ncnn {
 
+static bool deconvolution_col2im_pair(int out_elempack, const Option& opt)
+{
+    return out_elempack == 1 && opt.use_fp16_packed && !opt.use_fp16_storage
+           && !opt.use_bf16_storage && !opt.use_bf16_packed;
+}
+
 Deconvolution_vulkan::Deconvolution_vulkan()
 {
     support_vulkan = true;
@@ -590,6 +596,9 @@ int Deconvolution_vulkan::create_pipeline(const Option& opt)
                 local_size_xyz.c = std::min(4, out_shape_bordered.c);
             }
 
+            if (deconvolution_col2im_pair(out_elempack, opt))
+                local_size_xyz.w = (local_size_xyz.w - 1) / 2 + 1;
+
             int shader_type_index = -1;
             if (out_elempack == 1) shader_type_index = LayerShaderType::deconvolution_col2im;
             if (out_elempack == 4) shader_type_index = LayerShaderType::deconvolution_pack4_col2im;
@@ -897,7 +906,10 @@ int Deconvolution_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkC
             constants[4].i = top_blob_bordered.h;
             constants[5].i = top_blob_bordered.cstep;
 
-            cmd.record_pipeline(pipeline_deconvolution_col2im, bindings, constants, top_blob_bordered);
+            VkMat dispatcher = top_blob_bordered;
+            if (deconvolution_col2im_pair(out_elempack, opt))
+                dispatcher.w = (outw - 1) / 2 + 1;
+            cmd.record_pipeline(pipeline_deconvolution_col2im, bindings, constants, dispatcher);
         }
     }
     else
