@@ -13,48 +13,152 @@
 
 namespace ncnn {
 
-// copy one lane across consecutive packed elements
-static void packing_copy_lane(unsigned char* dst, size_t dst_step, const unsigned char* src, size_t src_step, int size, size_t lane_size)
+// copy n lanes (lane_size bytes each) with independent src/dst strides
+static void packing_riscv_copy_lane(unsigned char* dst, size_t dst_step, const unsigned char* src, size_t src_step, size_t n, size_t lane_size)
 {
     if (lane_size == 1)
     {
-        for (int i = 0; i < size; i++)
+        for (size_t i = 0; i < n; i++)
         {
             *dst = *src;
             dst += dst_step;
             src += src_step;
         }
-        return;
     }
-
-    if (lane_size == 2)
+    else if (lane_size == 2)
     {
-        for (int i = 0; i < size; i++)
+        for (size_t i = 0; i < n; i++)
         {
             memcpy(dst, src, 2);
             dst += dst_step;
             src += src_step;
         }
-        return;
     }
-
-    if (lane_size == 4)
+    else if (lane_size == 4)
     {
-        for (int i = 0; i < size; i++)
+        for (size_t i = 0; i < n; i++)
         {
             memcpy(dst, src, 4);
             dst += dst_step;
             src += src_step;
         }
-        return;
+    }
+    else if (lane_size == 8)
+    {
+        for (size_t i = 0; i < n; i++)
+        {
+            memcpy(dst, src, 8);
+            dst += dst_step;
+            src += src_step;
+        }
+    }
+    else
+    {
+        for (size_t i = 0; i < n; i++)
+        {
+            memcpy(dst, src, lane_size);
+            dst += dst_step;
+            src += src_step;
+        }
+    }
+}
+
+// dims 3/4 conversions whose pack sizes are not covered by the specialized
+// specialized paths (e.g. pack16 on vlen=256). walk whichever side owns each block
+// exactly once, hoist the channel pointers and copy whole lanes in 16-element
+// tiles
+static int packing_forward_fallback(const Mat& bottom_blob, Mat& top_blob, int out_elempack, bool use_padding, const Option& opt)
+{
+    const int dims = bottom_blob.dims;
+    const int w = bottom_blob.w;
+    const int h = bottom_blob.h;
+    const int d = bottom_blob.d;
+    const int channels = bottom_blob.c;
+    const int elempack = bottom_blob.elempack;
+    const size_t elemsize = bottom_blob.elemsize;
+    const int batch = bottom_blob.n;
+
+    // identity if padding is not allowed and the channels do not divide evenly
+    if (!use_padding && (size_t)channels * elempack % out_elempack != 0)
+    {
+        top_blob = bottom_blob;
+        return 0;
     }
 
-    for (int i = 0; i < size; i++)
+    const size_t size = (size_t)w * h * d;
+    const int outc = (channels * elempack + out_elempack - 1) / out_elempack;
+    const size_t out_elemsize = elemsize / elempack * out_elempack;
+    const size_t lane_size = out_elemsize / out_elempack;
+
+    if (dims == 3)
+        top_blob.create(w, h, outc, out_elemsize, out_elempack, batch, opt.blob_allocator);
+    else
+        top_blob.create(w, h, d, outc, out_elemsize, out_elempack, batch, opt.blob_allocator);
+    if (top_blob.empty())
+        return -100;
+
+    const size_t TS = 16;
+
+    if (out_elempack == 1 && elempack > 1)
     {
-        memcpy(dst, src, lane_size);
-        dst += dst_step;
-        src += src_step;
+        const int total_bq = batch * channels;
+        #pragma omp parallel for num_threads(opt.num_threads)
+        for (int bq = 0; bq < total_bq; bq++)
+        {
+            const int b = bq / channels;
+            const int q = bq % channels;
+
+            const unsigned char* src_base = (const unsigned char*)bottom_blob.batch(b).channel(q);
+
+            for (size_t i0 = 0; i0 < size; i0 += TS)
+            {
+                const size_t nn = size - i0 < TS ? size - i0 : TS;
+
+                for (int k = 0; k < elempack; k++)
+                {
+                    const int dstq = q * elempack + k;
+                    if (dstq >= outc)
+                        break;
+
+                    unsigned char* dst = (unsigned char*)top_blob.batch(b).channel(dstq) + (size_t)i0 * out_elemsize;
+                    const unsigned char* src = src_base + (size_t)i0 * elemsize + (size_t)k * lane_size;
+                    packing_riscv_copy_lane(dst, out_elemsize, src, elemsize, nn, lane_size);
+                }
+            }
+        }
+
+        return 0;
     }
+
+    const int total_bq = batch * outc;
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int bq = 0; bq < total_bq; bq++)
+    {
+        const int b = bq / outc;
+        const int q = bq % outc;
+
+        unsigned char* outptr = (unsigned char*)top_blob.batch(b).channel(q);
+        const Mat bottom_batch = bottom_blob.batch(b);
+
+        for (size_t i0 = 0; i0 < size; i0 += TS)
+        {
+            const size_t nn = size - i0 < TS ? size - i0 : TS;
+
+            for (int k = 0; k < out_elempack; k++)
+            {
+                const int srcq = (q * out_elempack + k) / elempack;
+                if (srcq >= channels)
+                    break;
+
+                const int srck = (q * out_elempack + k) % elempack;
+
+                const unsigned char* src = (const unsigned char*)bottom_batch.channel(srcq) + (size_t)i0 * elemsize + (size_t)srck * lane_size;
+                packing_riscv_copy_lane(outptr + (size_t)i0 * out_elemsize + (size_t)k * lane_size, out_elemsize, src, elemsize, nn, lane_size);
+            }
+        }
+    }
+
+    return 0;
 }
 
 #if __riscv_vector
@@ -178,9 +282,7 @@ static void packing_unpack8_32(const unsigned int* ptr, unsigned int* outptr, si
     }
 }
 
-#endif // __riscv_vector
-
-static int packing_forward(const Mat& bottom_blob, Mat& top_blob, int out_elempack, const Option& opt)
+static int packing_forward_packed(const Mat& bottom_blob, Mat& top_blob, int out_elempack, const Option& opt)
 {
     const int w = bottom_blob.w;
     const int h = bottom_blob.h;
@@ -225,9 +327,7 @@ static int packing_forward(const Mat& bottom_blob, Mat& top_blob, int out_elempa
             const unsigned char* ptr = (const unsigned char*)bottom_blob.batch(b) + q * src_cstep * elemsize;
             unsigned char* outptr = (unsigned char*)top_blob.batch(b) + q * elempack * dst_cstep * out_elemsize;
 
-            int k = 0;
-#if __riscv_vector
-            for (; k + 7 < elempack; k += 8)
+            for (int k = 0; k < elempack; k += 8)
             {
                 const unsigned char* sptr = ptr + k * lane_size;
                 unsigned char* dptr = outptr + k * dst_cstep * lane_size;
@@ -235,17 +335,8 @@ static int packing_forward(const Mat& bottom_blob, Mat& top_blob, int out_elempa
                     packing_unpack8_8(sptr, dptr, dst_cstep, elempack, size);
                 else if (lane_size == 2)
                     packing_unpack8_16((const unsigned short*)sptr, (unsigned short*)dptr, dst_cstep, elempack, size);
-                else if (lane_size == 4)
-                    packing_unpack8_32((const unsigned int*)sptr, (unsigned int*)dptr, dst_cstep, elempack, size);
                 else
-                    break;
-            }
-#endif
-            for (int i = 0; i < size; i += 16)
-            {
-                const int n = std::min(16, size - i);
-                for (int j = k; j < elempack; j++)
-                    packing_copy_lane(outptr + (j * dst_cstep + i) * out_elemsize, out_elemsize, ptr + i * elemsize + j * lane_size, elemsize, n, lane_size);
+                    packing_unpack8_32((const unsigned int*)sptr, (unsigned int*)dptr, dst_cstep, elempack, size);
             }
         }
 
@@ -258,63 +349,26 @@ static int packing_forward(const Mat& bottom_blob, Mat& top_blob, int out_elempa
     {
         const int b = bq / outc;
         const int q = bq % outc;
-        const unsigned char* ptr = bottom_blob.batch(b);
+        const unsigned char* ptr = (const unsigned char*)bottom_blob.batch(b) + q * out_elempack * src_cstep * elemsize;
         unsigned char* outptr = (unsigned char*)top_blob.batch(b) + q * dst_cstep * out_elemsize;
 
-        int k = 0;
-#if __riscv_vector
-        if (elempack == 1)
+        for (int k = 0; k < out_elempack; k += 8)
         {
-            const unsigned char* sptr0 = ptr + q * out_elempack * src_cstep * elemsize;
-            for (; k + 7 < out_elempack; k += 8)
-            {
-                const unsigned char* sptr = sptr0 + k * src_cstep * lane_size;
-                unsigned char* dptr = outptr + k * lane_size;
-                if (lane_size == 1)
-                    packing_pack8_8(sptr, dptr, src_cstep, out_elempack, size);
-                else if (lane_size == 2)
-                    packing_pack8_16((const unsigned short*)sptr, (unsigned short*)dptr, src_cstep, out_elempack, size);
-                else if (lane_size == 4)
-                    packing_pack8_32((const unsigned int*)sptr, (unsigned int*)dptr, src_cstep, out_elempack, size);
-                else
-                    break;
-            }
-        }
-#endif
-        for (int i = 0; i < size && k < out_elempack; i += 16)
-        {
-            const int n = std::min(16, size - i);
-            if (out_elempack % elempack == 0 && elempack > 1)
-            {
-                const size_t bytes = elemsize;
-                for (int j = 0; j < out_elempack / elempack; j++)
-                {
-                    const unsigned char* sptr = ptr + ((q * out_elempack / elempack + j) * src_cstep + i) * elemsize;
-                    packing_copy_lane(outptr + i * out_elemsize + j * bytes, out_elemsize, sptr, elemsize, n, bytes);
-                }
-            }
-            else if (elempack % out_elempack == 0 && out_elempack > 1)
-            {
-                const int srcq = q * out_elempack / elempack;
-                const int srck = q * out_elempack % elempack;
-                const unsigned char* sptr = ptr + (srcq * src_cstep + i) * elemsize + srck * lane_size;
-                packing_copy_lane(outptr + i * out_elemsize, out_elemsize, sptr, elemsize, n, out_elemsize);
-            }
+            const unsigned char* sptr = ptr + k * src_cstep * lane_size;
+            unsigned char* dptr = outptr + k * lane_size;
+            if (lane_size == 1)
+                packing_pack8_8(sptr, dptr, src_cstep, out_elempack, size);
+            else if (lane_size == 2)
+                packing_pack8_16((const unsigned short*)sptr, (unsigned short*)dptr, src_cstep, out_elempack, size);
             else
-            {
-                for (int j = k; j < out_elempack; j++)
-                {
-                    const int srcq = (q * out_elempack + j) / elempack;
-                    const int srck = (q * out_elempack + j) % elempack;
-                    const unsigned char* sptr = ptr + (srcq * src_cstep + i) * elemsize + srck * lane_size;
-                    packing_copy_lane(outptr + i * out_elemsize + j * lane_size, out_elemsize, sptr, elemsize, n, lane_size);
-                }
-            }
+                packing_pack8_32((const unsigned int*)sptr, (unsigned int*)dptr, src_cstep, out_elempack, size);
         }
     }
 
     return 0;
 }
+
+#endif // __riscv_vector
 
 Packing_riscv::Packing_riscv()
 {
@@ -373,8 +427,17 @@ int Packing_riscv::forward(const Mat& bottom_blob, Mat& top_blob, const Option& 
 
     if (!pack1to4 && !pack4to1 && !pack1to8 && !pack8to1 && !pack4to8 && !pack8to4)
     {
-        if (bottom_blob.dims >= 2)
-            return packing_forward(bottom_blob, top_blob, out_elempack, opt);
+#if __riscv_vector
+        if (bottom_blob.dims >= 2 && bottom_blob.dims <= 4)
+        {
+            const int packn = std::max(elempack, out_elempack);
+            if ((elempack == 1 || out_elempack == 1) && packn % 8 == 0 && (bottom_blob.dims == 2 || out_elempack == 1))
+                return packing_forward_packed(bottom_blob, top_blob, out_elempack, opt);
+        }
+#endif
+        if (bottom_blob.dims == 3 || bottom_blob.dims == 4)
+            return packing_forward_fallback(bottom_blob, top_blob, out_elempack, use_padding, opt);
+
         return Packing::forward(bottom_blob, top_blob, opt);
     }
 
@@ -1146,8 +1209,17 @@ int Packing_riscv::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, co
 
     if (!pack1to4 && !pack4to1 && !pack1to8 && !pack8to1 && !pack4to8 && !pack8to4)
     {
-        if (bottom_blob.dims >= 2)
-            return packing_forward(bottom_blob, top_blob, out_elempack, opt);
+#if __riscv_vector
+        if (bottom_blob.dims >= 2 && bottom_blob.dims <= 4)
+        {
+            const int packn = std::max(elempack, out_elempack);
+            if ((elempack == 1 || out_elempack == 1) && packn % 8 == 0 && (bottom_blob.dims == 2 || elempack == 1))
+                return packing_forward_packed(bottom_blob, top_blob, out_elempack, opt);
+        }
+#endif
+        if (bottom_blob.dims == 3 || bottom_blob.dims == 4)
+            return packing_forward_fallback(bottom_blob, top_blob, out_elempack, use_padding, opt);
+
         return Packing::forward(bottom_blob, top_blob, opt);
     }
 
@@ -1914,8 +1986,17 @@ int Packing_riscv::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Opt
 
     if (!pack1ton && !packnto1)
     {
-        if (bottom_blob.dims >= 2)
-            return packing_forward(bottom_blob, top_blob, out_elempack, opt);
+#if __riscv_vector
+        if (bottom_blob.dims >= 2 && bottom_blob.dims <= 4)
+        {
+            const int packn = std::max(elempack, out_elempack);
+            if ((elempack == 1 || out_elempack == 1) && packn % 8 == 0)
+                return packing_forward_packed(bottom_blob, top_blob, out_elempack, opt);
+        }
+#endif
+        if (bottom_blob.dims == 3 || bottom_blob.dims == 4)
+            return packing_forward_fallback(bottom_blob, top_blob, out_elempack, use_padding, opt);
+
         return Packing::forward(bottom_blob, top_blob, opt);
     }
 
