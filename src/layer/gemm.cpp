@@ -830,7 +830,7 @@ static const float* prepare_gemm_input_row(const Mat& A, int transA, int rotatio
         float absmax = 0.f;
         for (int k = 0; k < K; k++)
             absmax = std::max(absmax, fabsf(ptr[k]));
-        descale = absmax > 1.27e-28f ? absmax / 127.f : 1e-30f;
+        descale = std::max(absmax / 127.f, 1e-30f);
         for (int k = 0; k < K; k++)
             row_int8[k] = float2int8(ptr[k] / descale);
     }
@@ -1024,6 +1024,7 @@ int Gemm::forward_weight_int8(const std::vector<Mat>& bottom_blobs, std::vector<
     if (K != constantK || M <= 0 || N > INT_MAX / M)
         return -1;
 
+    // preserve the legacy activation shape rules for block-quantized models
     if (!weight_block_quantize && (A.empty() || A.dims > 3 || (A.dims == 3 && A.h != 1) || A.elempack != 1 || A.elemsize != 4u || (constantM > 0 && M != constantM)))
     {
         NCNN_LOGE("Gemm invalid activation shape for int8 weights");

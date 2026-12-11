@@ -1971,6 +1971,7 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
             break;
         }
 
+        // flush staging uploads between slices at the same threshold as Net
         if (i + 1 < n && cmd.pending_upload_total() > 256 * 1024 * 1024)
         {
             ret = cmd.submit_and_wait();

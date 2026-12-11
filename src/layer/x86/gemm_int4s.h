@@ -213,20 +213,6 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
     }
 }
 
-#if __SSE2__
-static inline __m128i cvtepi8_epi32_sse(uint32_t v)
-{
-    __m128i _v = _mm_cvtsi32_si128(v);
-#if __SSE4_1__
-    return _mm_cvtepi8_epi32(_v);
-#else
-    __m128i _zero = _mm_setzero_si128();
-    _v = _mm_unpacklo_epi8(_v, _mm_cmpgt_epi8(_zero, _v));
-    return _mm_unpacklo_epi16(_v, _mm_srai_epi16(_v, 15));
-#endif // __SSE4_1__
-}
-#endif // __SSE2__
-
 #if __AVX512F__
 static inline __m128i unpack_int4x16(const unsigned char* ptr)
 {

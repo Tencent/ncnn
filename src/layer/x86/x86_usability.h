@@ -423,6 +423,18 @@ static NCNN_FORCEINLINE __m128i float2int8_sse(const __m128& _v0, const __m128& 
     return _v8;
 }
 
+static NCNN_FORCEINLINE __m128i cvtepi8_epi32_sse(uint32_t v)
+{
+    __m128i _v = _mm_cvtsi32_si128(v);
+#if __SSE4_1__
+    return _mm_cvtepi8_epi32(_v);
+#else
+    __m128i _zero = _mm_setzero_si128();
+    _v = _mm_unpacklo_epi8(_v, _mm_cmpgt_epi8(_zero, _v));
+    return _mm_unpacklo_epi16(_v, _mm_srai_epi16(_v, 15));
+#endif // __SSE4_1__
+}
+
 static NCNN_FORCEINLINE __m128 bfloat2float_sse(const __m128i& v0)
 {
     __m128i _zero = _mm_setzero_si128();

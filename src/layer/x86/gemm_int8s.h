@@ -277,18 +277,11 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
 }
 
 #if __SSE2__
-static inline __m128i cvtepi8_epi32_int8_sse(const unsigned char* p)
+static inline __m128i loadu_epi8_epi32_sse(const unsigned char* p)
 {
     uint32_t v;
     memcpy(&v, p, sizeof(v));
-    __m128i _v = _mm_cvtsi32_si128(v);
-#if __SSE4_1__
-    return _mm_cvtepi8_epi32(_v);
-#else
-    __m128i _zero = _mm_setzero_si128();
-    _v = _mm_unpacklo_epi8(_v, _mm_cmpgt_epi8(_zero, _v));
-    return _mm_unpacklo_epi16(_v, _mm_srai_epi16(_v, 15));
-#endif // __SSE4_1__
+    return cvtepi8_epi32_sse(v);
 }
 #endif // __SSE2__
 
@@ -345,9 +338,9 @@ static void dequantize_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT
             __m128 _descale2 = _mm_loadu_ps(descales + 8);
             for (int kk = 0; kk < max_kk0; kk++)
             {
-                __m128i _v0 = cvtepi8_epi32_int8_sse(p);
-                __m128i _v1 = cvtepi8_epi32_int8_sse(p + 4);
-                __m128i _v2 = cvtepi8_epi32_int8_sse(p + 8);
+                __m128i _v0 = loadu_epi8_epi32_sse(p);
+                __m128i _v1 = loadu_epi8_epi32_sse(p + 4);
+                __m128i _v2 = loadu_epi8_epi32_sse(p + 8);
                 _mm_storeu_ps(pp, _mm_mul_ps(_mm_cvtepi32_ps(_v0), _descale0));
                 _mm_storeu_ps(pp + 4, _mm_mul_ps(_mm_cvtepi32_ps(_v1), _descale1));
                 _mm_storeu_ps(pp + 8, _mm_mul_ps(_mm_cvtepi32_ps(_v2), _descale2));
@@ -374,8 +367,8 @@ static void dequantize_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT
             __m128 _descale1 = _mm_loadu_ps(descales + 4);
             for (int kk = 0; kk < max_kk0; kk++)
             {
-                __m128i _v0 = cvtepi8_epi32_int8_sse(p);
-                __m128i _v1 = cvtepi8_epi32_int8_sse(p + 4);
+                __m128i _v0 = loadu_epi8_epi32_sse(p);
+                __m128i _v1 = loadu_epi8_epi32_sse(p + 4);
                 _mm_storeu_ps(pp, _mm_mul_ps(_mm_cvtepi32_ps(_v0), _descale0));
                 _mm_storeu_ps(pp + 4, _mm_mul_ps(_mm_cvtepi32_ps(_v1), _descale1));
                 p += 8;
@@ -399,7 +392,7 @@ static void dequantize_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT
             __m128 _descale = _mm_loadu_ps(descales);
             for (int kk = 0; kk < max_kk0; kk++)
             {
-                __m128i _v = cvtepi8_epi32_int8_sse(p);
+                __m128i _v = loadu_epi8_epi32_sse(p);
                 _mm_storeu_ps(pp, _mm_mul_ps(_mm_cvtepi32_ps(_v), _descale));
                 p += 4;
                 pp += 4;

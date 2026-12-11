@@ -5719,8 +5719,9 @@ struct gemm_x86_wq_int8_omp_args
     int output_elemtype;
 };
 
-static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descales, const Mat& input_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int N, int K, int block_size, int transA, int output_transpose, float alpha, float beta, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, int nT, int output_elemtype, const Option& opt)
+static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descales, const Mat& input_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int N, int K, int block_size, int transA, int output_transpose, float alpha, float beta, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, int output_elemtype, const Option& opt)
 {
+    const int nT = opt.num_threads;
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h) * A.elempack;
     const int block_count = (K - 1) / block_size + 1;
     int TILE_M, TILE_N, TILE_K;
@@ -5975,7 +5976,7 @@ int Gemm_x86::create_pipeline_weight_quantized(const Option& opt)
 }
 
 static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales, const Mat& C, Mat& top_blob, int broadcast_type_C, int M, int N, int K, int transA, int output_transpose, float alpha,
-                               float beta, int block_size, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, int weight_bits, int panel_width, const Option& opt)
+                               float beta, int weight_bits, int block_size, int panel_width, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, const Option& opt)
 {
     const int nT = opt.num_threads;
 
@@ -6398,7 +6399,7 @@ int Gemm_x86::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
         return -100;
 
     int ret = gemm_BT_x86_wq_int8(A, BT_data_wq_int8, BT_data_wq_int8_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, block_size, transA_wq, output_transpose, alpha, beta,
-                                  constant_TILE_M, constant_TILE_N, constant_TILE_K, opt.num_threads, output_elemtype, opt);
+                                  constant_TILE_M, constant_TILE_N, constant_TILE_K, output_elemtype, opt);
     if (ret != 0)
         return ret;
 
@@ -6474,8 +6475,8 @@ int Gemm_x86::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std
         return -100;
 
     const int block_size = weight_block_quantize_block_size;
-    int ret = gemm_BT_x86_wq_fp32(A, BT_data_quantized, BT_data_quantized_descales, C, top_blob, broadcast_type_C, M, N, K, transA_wq, output_transpose, alpha, beta, block_size,
-                                  constant_TILE_M, constant_TILE_N, constant_TILE_K, weight_block_quantize_bits, BT_data_panel_width, opt);
+    int ret = gemm_BT_x86_wq_fp32(A, BT_data_quantized, BT_data_quantized_descales, C, top_blob, broadcast_type_C, M, N, K, transA_wq, output_transpose, alpha, beta,
+                                  weight_block_quantize_bits, block_size, BT_data_panel_width, constant_TILE_M, constant_TILE_N, constant_TILE_K, opt);
     if (ret != 0)
         return ret;
 
