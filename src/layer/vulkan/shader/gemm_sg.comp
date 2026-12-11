@@ -183,62 +183,51 @@ void accumulate_quad(afpvec4 a, afpvec4 b, uint row, uint count,
         accumulate(subgroupQuadBroadcast(a, 3), upper ? odd : other_odd, sum0, sum1, sum2, sum3);
 }
 #else
-void load_a(uvec4 rows, uvec4 offset, uint k, out afpvec4 a)
+#if (NCNN_fp16_packed || NCNN_bf16_packed) && !NCNN_fp16_arithmetic
+// exchange two storage words and unpack in the consuming lane
+#define gemm_operand uvec2
+#if NCNN_bf16_packed && ncnn_storageBuffer16BitAccess
+#define load_half_bits(buffer, index) uint(buffer[index])
+#else
+#define load_half_bits(buffer, index) ((uint(buffer[(index) / 2u]) >> (((index) & 1u) * 16u)) & 0xffffu)
+#endif
+#define load_operand4(buffer, index) buffer[index]
+#define load_operand(buffer, index) uvec2(load_half_bits(buffer, index.r) | (load_half_bits(buffer, index.g) << 16u), \
+                                          load_half_bits(buffer, index.b) | (load_half_bits(buffer, index.a) << 16u))
+
+afpvec4 shuffle_operand(uvec2 operand, uint lane)
 {
-    if (p.A_elempack == 4)
-    {
-        // four rows share one vector when A is packed along M
-        if (transA == 0)
-        {
-            a = buffer_ld4(A_blob_data_4, (rows.r / 4) * p.A_hstep + k);
-        }
-        else
-        {
-            // packing along K supplies a single component from each row
-            const uvec4 index = ((k / 4) * p.A_hstep + rows) * 4 + k % 4;
-            a.r = buffer_ld1(A_blob_data, index.r);
-            a.g = buffer_ld1(A_blob_data, index.g);
-            a.b = buffer_ld1(A_blob_data, index.b);
-            a.a = buffer_ld1(A_blob_data, index.a);
-        }
-    }
-    else
-    {
-        const uvec4 index = offset + (transA == 0 ? k : k * p.A_hstep);
-        a.r = buffer_ld1(A_blob_data, index.r);
-        a.g = buffer_ld1(A_blob_data, index.g);
-        a.b = buffer_ld1(A_blob_data, index.b);
-        a.a = buffer_ld1(A_blob_data, index.a);
-    }
+    const uvec2 words = subgroupShuffle(operand, lane);
+#if NCNN_bf16_packed
+    return afpvec4(unpackBFloat2x16(words.x), unpackBFloat2x16(words.y));
+#else
+    return afpvec4(unpackHalf2x16(words.x), unpackHalf2x16(words.y));
+#endif
+}
+#else
+#define gemm_operand afpvec4
+#define load_operand4(buffer, index) buffer_ld4(buffer, index)
+#define load_operand(buffer, index) afpvec4(buffer_ld1(buffer, index.r), buffer_ld1(buffer, index.g), \
+                                           buffer_ld1(buffer, index.b), buffer_ld1(buffer, index.a))
+#define shuffle_operand(operand, lane) subgroupShuffle(operand, lane)
+#endif
+
+gemm_operand load_a(uvec4 rows, uvec4 offset, uint k)
+{
+    if (p.A_elempack == 4 && transA == 0)
+        return load_operand4(A_blob_data_4, (rows.r / 4u) * p.A_hstep + k);
+
+    const uvec4 index = p.A_elempack == 4 ? ((k / 4u) * p.A_hstep + rows) * 4u + k % 4u : offset + (transA == 0 ? k : k * p.A_hstep);
+    return load_operand(A_blob_data, index);
 }
 
-void load_b(uvec4 columns, uvec4 offset, uint k, out afpvec4 b)
+gemm_operand load_b(uvec4 columns, uvec4 offset, uint k)
 {
-    if (p.B_elempack == 4)
-    {
-        // four columns share one vector when B is packed along N
-        if (transB == 1)
-        {
-            b = buffer_ld4(B_blob_data_4, (columns.r / 4) * p.B_hstep + k);
-        }
-        else
-        {
-            // packing along K supplies a single component from each column
-            const uvec4 index = ((k / 4) * p.B_hstep + columns) * 4 + k % 4;
-            b.r = buffer_ld1(B_blob_data, index.r);
-            b.g = buffer_ld1(B_blob_data, index.g);
-            b.b = buffer_ld1(B_blob_data, index.b);
-            b.a = buffer_ld1(B_blob_data, index.a);
-        }
-    }
-    else
-    {
-        const uvec4 index = offset + (transB == 1 ? k : k * p.B_hstep);
-        b.r = buffer_ld1(B_blob_data, index.r);
-        b.g = buffer_ld1(B_blob_data, index.g);
-        b.b = buffer_ld1(B_blob_data, index.b);
-        b.a = buffer_ld1(B_blob_data, index.a);
-    }
+    if (p.B_elempack == 4 && transB == 1)
+        return load_operand4(B_blob_data_4, (columns.r / 4u) * p.B_hstep + k);
+
+    const uvec4 index = p.B_elempack == 4 ? ((k / 4u) * p.B_hstep + columns) * 4u + k % 4u : offset + (transB == 1 ? k : k * p.B_hstep);
+    return load_operand(B_blob_data, index);
 }
 #endif
 
@@ -383,15 +372,13 @@ void main()
     {
         const uint slk = k + si % UNROLL_SG_K;
 
-        afpvec4 a;
-        load_a(load_rows, a_offset, slk, a);
-        afpvec4 b;
-        load_b(load_columns, b_offset, slk, b);
+        const gemm_operand a = load_a(load_rows, a_offset, slk);
+        const gemm_operand b = load_b(load_columns, b_offset, slk);
 
         for (int z = 0; z < UNROLL_SG_K; z++)
         {
-            afpvec4 aa = subgroupShuffle(a, smi * UNROLL_SG_K + z);
-            afpvec4 bb = subgroupShuffle(b, sni * UNROLL_SG_K + z);
+            const afpvec4 aa = shuffle_operand(a, smi * UNROLL_SG_K + z);
+            const afpvec4 bb = shuffle_operand(b, sni * UNROLL_SG_K + z);
 
             sum0 += aa.r * bb;
             sum1 += aa.g * bb;
@@ -404,18 +391,13 @@ void main()
     {
         const uint slk = k + si % UNROLL_SG_K;
 
-        afpvec4 a = afpvec4(0.f);
-        afpvec4 b = afpvec4(0.f);
-        if (slk < psc(K))
-        {
-            load_a(load_rows, a_offset, slk, a);
-            load_b(load_columns, b_offset, slk, b);
-        }
+        const gemm_operand a = slk < psc(K) ? load_a(load_rows, a_offset, slk) : gemm_operand(0);
+        const gemm_operand b = slk < psc(K) ? load_b(load_columns, b_offset, slk) : gemm_operand(0);
 
         for (int z = 0; z < UNROLL_SG_K && k + z < psc(K); z++)
         {
-            afpvec4 aa = subgroupShuffle(a, smi * UNROLL_SG_K + z);
-            afpvec4 bb = subgroupShuffle(b, sni * UNROLL_SG_K + z);
+            const afpvec4 aa = shuffle_operand(a, smi * UNROLL_SG_K + z);
+            const afpvec4 bb = shuffle_operand(b, sni * UNROLL_SG_K + z);
 
             sum0 += aa.r * bb;
             sum1 += aa.g * bb;
