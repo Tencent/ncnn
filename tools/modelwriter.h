@@ -1904,9 +1904,11 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             fprintf_param_value(" 18=%d", int8_scale_term)
 
 #if NCNN_WEIGHT_QUANT
-            const bool weight_q8_0 = op->int8_scale_term == 900;
+            const bool weight_q8_0
+                = op->int8_scale_term == 900;
 #elif NCNN_INT8
-            const bool weight_q8_0 = false;
+            const bool weight_q8_0
+                = false;
 #endif // NCNN_WEIGHT_QUANT
 
 #if NCNN_WEIGHT_QUANT
@@ -2035,13 +2037,15 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             fprintf_param_value(" 23=%d", weight_int8_rotation)
 
 #if NCNN_WEIGHT_QUANT || NCNN_INT8
-            const bool weight_int8 = modelwriter_is_weight_int8(op->quantize_term);
+            const bool weight_int8
+                = modelwriter_is_weight_int8(op->quantize_term);
 #endif // NCNN_WEIGHT_QUANT || NCNN_INT8
 
 #if NCNN_WEIGHT_QUANT
             const bool weight_block_quantize = modelwriter_is_weight_block_quantize(op->quantize_term);
 #else
-            const bool weight_block_quantize = false;
+            const bool weight_block_quantize
+                = false;
 #endif // NCNN_WEIGHT_QUANT
 
             if (op->constantA == 1)
@@ -2377,9 +2381,11 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             fprintf_param_value(" 18=%d", quantize_term)
 
 #if NCNN_WEIGHT_QUANT
-            const bool weight_block_quantize = modelwriter_is_weight_block_quantize(op->quantize_term);
+            const bool weight_block_quantize
+                = modelwriter_is_weight_block_quantize(op->quantize_term);
 #else
-            const bool weight_block_quantize = false;
+            const bool weight_block_quantize
+                = false;
 #endif // NCNN_WEIGHT_QUANT
 
             if (weight_block_quantize)

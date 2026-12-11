@@ -15,12 +15,12 @@
 static ncnn::ParamDict make_gemm_param(int mode, int N, int K)
 {
     ncnn::ParamDict pd;
-    pd.set(3, 1);   // transB
-    pd.set(5, 1);   // constantB
-    pd.set(6, 1);   // constantC
-    pd.set(8, N);   // constantN
-    pd.set(9, K);   // constantK
-    pd.set(10, -1); // constant_broadcast_type_C
+    pd.set(3, 1);     // transB
+    pd.set(5, 1);     // constantB
+    pd.set(6, 1);     // constantC
+    pd.set(8, N);     // constantN
+    pd.set(9, K);     // constantK
+    pd.set(10, -1);   // constant_broadcast_type_C
     pd.set(18, mode); // quantize_term
     return pd;
 }
@@ -119,16 +119,16 @@ static int test_gemm_weight_int8(int mode, int M, int N, int K, const ncnn::Opti
     }
 
     ncnn::ParamDict pd = make_gemm_param(mode, N, K);
-    pd.set(0, 0.5f);  // alpha
-    pd.set(1, 2.f);   // beta
+    pd.set(0, 0.5f); // alpha
+    pd.set(1, 2.f);  // beta
     pd.set(2, transA);
-    pd.set(10, 4);    // constant_broadcast_type_C
+    pd.set(10, 4); // constant_broadcast_type_C
     pd.set(11, output_N1M);
     pd.set(12, output_elempack);
     pd.set(14, output_transpose);
-    pd.set(20, tile); // constant_TILE_M
-    pd.set(21, tile); // constant_TILE_N
-    pd.set(22, tile); // constant_TILE_K
+    pd.set(20, tile);  // constant_TILE_M
+    pd.set(21, tile);  // constant_TILE_N
+    pd.set(22, tile);  // constant_TILE_K
     pd.set(23, group); // weight_int8_rotation
 
     const int type = ncnn::layer_to_index("Gemm");
@@ -562,16 +562,16 @@ static int test_gemm_int8s_broadcast(int M, int N, int K, int transA, int broadc
     pd.set(0, -0.5f); // alpha
     pd.set(1, 0.25f); // beta
     pd.set(2, transA);
-    pd.set(3, 1);     // transB
-    pd.set(5, 1);     // constantB
+    pd.set(3, 1); // transB
+    pd.set(5, 1); // constantB
     pd.set(6, constantC);
     pd.set(7, M == 1 || (constantC && broadcast_type_C >= 1 && broadcast_type_C <= 3) ? M : 0); // constantM
-    pd.set(8, N);     // constantN
-    pd.set(9, K);     // constantK
-    pd.set(10, constantC ? broadcast_type_C : -1); // constant_broadcast_type_C
+    pd.set(8, N);                                                                               // constantN
+    pd.set(9, K);                                                                               // constantK
+    pd.set(10, constantC ? broadcast_type_C : -1);                                              // constant_broadcast_type_C
     pd.set(11, output_N1M);
     pd.set(14, output_transpose);
-    pd.set(18, 901);  // quantize_term
+    pd.set(18, 901); // quantize_term
 
     std::vector<ncnn::Mat> weights;
     weights.push_back(B);

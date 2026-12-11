@@ -63,7 +63,7 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
                 descales[(size_t)g * 16 + jj0] = pB_descales[g];
         }
     }
-#else // __AVX512F__
+#else  // __AVX512F__
     for (; jj + 11 < max_jj; jj += 12)
     {
         unsigned char* pp0 = BT.row<unsigned char>(j + jj);
@@ -326,7 +326,7 @@ static void dequantize_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT
             }
         }
     }
-#else // __AVX512F__
+#else  // __AVX512F__
     for (; jj + 11 < max_jj; jj += 12)
     {
         const unsigned char* pB = B.row<const unsigned char>(j + jj);

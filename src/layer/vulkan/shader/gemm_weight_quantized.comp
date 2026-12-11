@@ -192,8 +192,8 @@ void main()
         if (output_transpose == 1)
         {
             const vec4 scale = block_size == 0
-                               ? vec4(uintBitsToFloat(B_descales_data[n]), uintBitsToFloat(B_descales_data[n + 1]), uintBitsToFloat(B_descales_data[n + 2]), uintBitsToFloat(B_descales_data[n + 3]))
-                               : vec4(1.f);
+                                   ? vec4(uintBitsToFloat(B_descales_data[n]), uintBitsToFloat(B_descales_data[n + 1]), uintBitsToFloat(B_descales_data[n + 2]), uintBitsToFloat(B_descales_data[n + 3]))
+                                   : vec4(1.f);
             for (int i = 0; i < 4 && m + i < p.M; i++)
             {
                 const int mi = m + i;

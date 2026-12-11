@@ -352,7 +352,7 @@ static bool match_qwen3_config(const GGUFReader& gguf)
         {"qwen3.attention.key_length", 128},
         {"qwen3.attention.value_length", 128},
         {"qwen3.attention.layer_norm_rms_epsilon", 0x358637bd}, // 1e-6f
-        {"qwen3.rope.freq_base", 0x49742400}, // 1000000.f
+        {"qwen3.rope.freq_base", 0x49742400},                   // 1000000.f
     };
 
     for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++)
