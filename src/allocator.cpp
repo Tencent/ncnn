@@ -444,6 +444,34 @@ VkBuffer VkAllocator::create_buffer(size_t size, VkBufferUsageFlags usage)
     return buffer;
 }
 
+VkBuffer VkAllocator::create_import_host_buffer(size_t size, VkBufferUsageFlags usage)
+{
+    VkExternalMemoryBufferCreateInfo externalMemoryBufferCreateInfo;
+    externalMemoryBufferCreateInfo.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
+    externalMemoryBufferCreateInfo.pNext = 0;
+    externalMemoryBufferCreateInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+
+    VkBufferCreateInfo bufferCreateInfo;
+    bufferCreateInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bufferCreateInfo.pNext = &externalMemoryBufferCreateInfo;
+    bufferCreateInfo.flags = 0;
+    bufferCreateInfo.size = size;
+    bufferCreateInfo.usage = usage;
+    bufferCreateInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    bufferCreateInfo.queueFamilyIndexCount = 0;
+    bufferCreateInfo.pQueueFamilyIndices = 0;
+
+    VkBuffer buffer = 0;
+    VkResult ret = vkCreateBuffer(vkdev->vkdevice(), &bufferCreateInfo, 0, &buffer);
+    if (ret != VK_SUCCESS)
+    {
+        NCNN_LOGE("vkCreateBuffer failed %d", ret);
+        return 0;
+    }
+
+    return buffer;
+}
+
 VkDeviceMemory VkAllocator::allocate_memory(size_t size, uint32_t memory_type_index)
 {
     VkMemoryAllocateInfo memoryAllocateInfo;
@@ -592,6 +620,28 @@ static inline size_t least_common_multiple(size_t a, size_t b)
     }
 
     return lcm;
+}
+
+// fastMalloc() with alignment parameter and no malloc overread
+static void* fastMalloc_with_alignment(size_t size, size_t alignment)
+{
+#if _MSC_VER
+    return _aligned_malloc(size, alignment);
+#elif ((defined(__unix__) || defined(__APPLE__)) && !defined(__ANDROID__)) || (__ANDROID__ && __ANDROID_API__ >= 17)
+    void* ptr = 0;
+    if (posix_memalign(&ptr, alignment, size))
+        ptr = 0;
+    return ptr;
+#elif __ANDROID__ && __ANDROID_API__ < 17
+    return memalign(alignment, size);
+#else
+    unsigned char* udata = (unsigned char*)malloc(size + sizeof(void*) + alignment);
+    if (!udata)
+        return 0;
+    unsigned char** adata = alignPtr((unsigned char**)udata + 1, alignment);
+    adata[-1] = udata;
+    return adata;
+#endif
 }
 
 class VkBlobAllocatorPrivate
@@ -1200,142 +1250,10 @@ void VkBlobAllocator::fastFree(VkImageMemory* ptr)
     }
 }
 
-static VkBuffer create_weight_buffer_object(const VulkanDevice* vkdev, size_t size, VkBufferUsageFlags usage, VkExternalMemoryHandleTypeFlags handle_types, bool concurrent)
-{
-    VkBufferCreateInfo bufferCreateInfo;
-    bufferCreateInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bufferCreateInfo.pNext = 0;
-    bufferCreateInfo.flags = 0;
-    bufferCreateInfo.size = size;
-    bufferCreateInfo.usage = usage;
-    bufferCreateInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    bufferCreateInfo.queueFamilyIndexCount = 0;
-    bufferCreateInfo.pQueueFamilyIndices = 0;
-    const uint32_t families[2] = {vkdev->info.compute_queue_family_index(), vkdev->info.transfer_queue_family_index()};
-    if (concurrent && families[0] != families[1])
-    {
-        bufferCreateInfo.sharingMode = VK_SHARING_MODE_CONCURRENT;
-        bufferCreateInfo.queueFamilyIndexCount = 2;
-        bufferCreateInfo.pQueueFamilyIndices = families;
-    }
-
-    VkExternalMemoryBufferCreateInfo externalMemoryBufferCreateInfo;
-    if (handle_types)
-    {
-        externalMemoryBufferCreateInfo.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
-        externalMemoryBufferCreateInfo.pNext = 0;
-        externalMemoryBufferCreateInfo.handleTypes = handle_types;
-        bufferCreateInfo.pNext = &externalMemoryBufferCreateInfo;
-    }
-
-    VkBuffer buffer = 0;
-    VkResult ret = vkCreateBuffer(vkdev->vkdevice(), &bufferCreateInfo, 0, &buffer);
-    if (ret != VK_SUCCESS)
-    {
-        NCNN_LOGE("vkCreateBuffer failed %d", ret);
-        return 0;
-    }
-
-    return buffer;
-}
-
-static size_t weight_buffer_alignment(const VulkanDevice* vkdev)
-{
-    size_t alignment = std::max((size_t)4, vkdev->info.buffer_offset_alignment());
-    alignment = std::max(alignment, vkdev->info.non_coherent_atom_size());
-    if (vkdev->info.support_VK_KHR_robustness2() || vkdev->info.support_VK_EXT_robustness2())
-        alignment = std::max(alignment, (size_t)vkdev->info.queryRobustness2Properties().robustStorageBufferAccessSizeAlignment);
-    return alignment;
-}
-
-static bool unified_weight_memory(const VulkanDevice* vkdev)
+static inline bool is_unified_weight_memory(const VulkanDevice* vkdev)
 {
     // validate mapped device-local memory against the actual buffer requirements when allocating
     return vkdev->info.type() == 1 || vkdev->info.type() == 3;
-}
-
-static size_t weight_buffer_size_limit(const VulkanDevice* vkdev, bool host)
-{
-    VkDeviceSize limit = (size_t)-1;
-    if (vkdev->info.max_buffer_size())
-        limit = std::min(limit, vkdev->info.max_buffer_size());
-    if (vkdev->info.max_memory_allocation_size())
-        limit = std::min(limit, vkdev->info.max_memory_allocation_size());
-    VkMemoryPropertyFlags required = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-    if (host)
-        required = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
-    if (!host && unified_weight_memory(vkdev))
-        required |= VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
-    VkDeviceSize heap_size = 0;
-    const VkPhysicalDeviceMemoryProperties& properties = vkdev->info.physicalDeviceMemoryProperties();
-    for (uint32_t i = 0; i < properties.memoryTypeCount; i++)
-    {
-        const VkMemoryType& type = properties.memoryTypes[i];
-        const VkMemoryHeap& heap = properties.memoryHeaps[type.heapIndex];
-        if ((type.propertyFlags & required) != required || (host && vkdev->info.type() == 0 && (heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)))
-            continue;
-        heap_size = std::max(heap_size, heap.size);
-    }
-    limit = std::min(limit, heap_size);
-    const size_t alignment = weight_buffer_alignment(vkdev);
-    return (size_t)limit / alignment * alignment;
-}
-
-static int create_weight_buffer_handle(const VulkanDevice* vkdev, size_t size, bool host, bool concurrent, VkBuffer* buffer, VkMemoryRequirements* requirements)
-{
-    const size_t alignment = weight_buffer_alignment(vkdev);
-    if (alignSize(size, alignment) > weight_buffer_size_limit(vkdev, host))
-        return -1;
-    const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    *buffer = create_weight_buffer_object(vkdev, alignSize(size, alignment), usage, 0, concurrent);
-    if (!*buffer)
-        return -100;
-    vkGetBufferMemoryRequirements(vkdev->vkdevice(), *buffer, requirements);
-    return 0;
-}
-
-static int weight_buffer_memory_size(const VulkanDevice* vkdev, size_t size, size_t& allocation_size, bool host)
-{
-    allocation_size = 0;
-    if (!size)
-        return 0;
-    VkBuffer buffer = 0;
-    VkMemoryRequirements requirements;
-    // host weights are shared by compute and transfer, like the allocated buffer
-    const int ret = create_weight_buffer_handle(vkdev, size, host, host, &buffer, &requirements);
-    if (ret != 0)
-        return ret;
-    allocation_size = (size_t)requirements.size;
-    vkDestroyBuffer(vkdev->vkdevice(), buffer, 0);
-    return 0;
-}
-
-// fit buffer capacity to memory requirements, including padding
-static int fit_weight_buffer_size(const VulkanDevice* vkdev, size_t memory_limit, bool host, size_t& capacity)
-{
-    size_t limit = weight_buffer_size_limit(vkdev, host);
-    if (memory_limit)
-        limit = std::min(limit, memory_limit);
-    const size_t alignment = weight_buffer_alignment(vkdev);
-    limit = limit / alignment * alignment;
-    if (capacity > limit)
-        capacity = limit;
-
-    while (capacity)
-    {
-        size_t allocation;
-        int ret = weight_buffer_memory_size(vkdev, capacity, allocation, host);
-        if (ret != 0)
-            return ret;
-        if (allocation <= limit)
-            return 0;
-        const size_t shrink = alignSize(allocation - limit, alignment);
-        if (shrink >= capacity)
-            return -1;
-        capacity -= shrink;
-    }
-
-    return -1;
 }
 
 class WeightFile
@@ -1345,10 +1263,7 @@ public:
     ~WeightFile();
 
     void set_directory(const char* path);
-    bool has_directory() const
-    {
-        return !directory.empty();
-    }
+    bool has_directory() const;
     int open();
     void clear();
     int reserve(size_t size, size_t alignment, void*& data);
@@ -1358,6 +1273,7 @@ private:
     WeightFile(const WeightFile&);
     WeightFile& operator=(const WeightFile&);
 
+private:
     std::string directory;
     TemporaryFile file;
     bool open_failed;
@@ -1366,8 +1282,9 @@ private:
 };
 
 WeightFile::WeightFile()
-    : open_failed(false), file_size(0)
 {
+    open_failed = false;
+    file_size = 0;
 }
 
 WeightFile::~WeightFile()
@@ -1380,7 +1297,13 @@ void WeightFile::set_directory(const char* path)
     directory.clear();
     if (path)
         directory = path;
+
     open_failed = false;
+}
+
+bool WeightFile::has_directory() const
+{
+    return !directory.empty();
 }
 
 int WeightFile::open()
@@ -1398,14 +1321,18 @@ int WeightFile::open()
         NCNN_LOGE("create weight file failed");
         open_failed = true;
     }
+
     return ret;
 }
 
 void WeightFile::clear()
 {
     for (size_t i = 0; i < mappings.size(); i++)
+    {
         TemporaryFile::unmap(mappings[i]);
+    }
     mappings.clear();
+
     file.close();
     open_failed = false;
     file_size = 0;
@@ -1415,20 +1342,24 @@ int WeightFile::reserve(size_t size, size_t alignment, void*& data)
 {
     data = 0;
 
-    const uint64_t padding = (alignment - file_size % alignment) % alignment;
-    const uint64_t offset = file_size + padding;
-    const uint64_t end = offset + size;
+    uint64_t padding = (alignment - file_size % alignment) % alignment;
+    uint64_t offset = file_size + padding;
+    uint64_t end = offset + size;
+
     int ret = file.reserve(end);
     if (ret != 0)
         return ret;
+
     TemporaryFile::Mapping m;
     ret = file.map(offset, size, m);
     if (ret != 0)
         return ret;
+
     // each view remains at the same address while later allocations grow the file
     mappings.push_back(m);
     file_size = end;
     data = m.data;
+
     return 0;
 }
 
@@ -1444,34 +1375,44 @@ int WeightFile::finalize()
         }
     }
 
-#if NCNN_STDIO && defined _WIN32 && !NCNN_WINXP
-    // trim unlocked pages from the working set, ignoring the expected ERROR_NOT_LOCKED
     for (size_t i = 0; i < mappings.size(); i++)
-        VirtualUnlock(mappings[i].base, mappings[i].mapped_size);
-#elif (defined __linux__ || defined __ANDROID__ || defined __APPLE__) && !defined __OHOS__ && defined MADV_DONTNEED
-    // advise that resident pages can be reclaimed without invalidating the weight views
-    for (size_t i = 0; i < mappings.size(); i++)
-        madvise(mappings[i].base, mappings[i].mapped_size, MADV_DONTNEED);
-#endif
+    {
+        TemporaryFile::release_pages(mappings[i]);
+    }
 
     return 0;
 }
 
 // allocator owns backing blocks, VkMat owns views
-struct VkWeightBufferMemory : public VkBufferMemory
+class VkWeightBufferMemory : public VkBufferMemory
 {
+public:
     VkWeightBufferMemory()
-        : file_index((size_t)-1)
     {
+        file_index = (size_t)-1;
     }
+
     size_t file_index;
 };
 
 class VkWeightAllocatorPrivate
 {
 public:
+    explicit VkWeightAllocatorPrivate(VkWeightAllocator* _allocator);
+
+    size_t weight_buffer_size_limit(bool host) const;
+    int create_weight_buffer(size_t size, bool host, VkBuffer* buffer, VkMemoryRequirements* memoryRequirements) const;
+    int query_weight_buffer_memory_size(size_t size, bool host, size_t* allocation_size) const;
+    int fit_weight_buffer_size(size_t memory_limit, bool host, size_t* capacity) const;
+    int allocate_cpu_memory(size_t size, size_t memory_limit, VkBufferMemory** ptr);
+    int allocate_resident(size_t size, int storage_type, VkBufferMemory** ptr);
+
+public:
+    VkWeightAllocator* const allocator;
+
     size_t block_size;
     size_t buffer_offset_alignment;
+    size_t host_import_alignment;
     size_t bind_memory_offset_alignment;
     std::vector<size_t> buffer_block_free_spaces;
     std::vector<VkBufferMemory*> buffer_blocks;
@@ -1498,20 +1439,341 @@ public:
 #endif
 };
 
-VkWeightAllocator::VkWeightAllocator(const VulkanDevice* _vkdev, bool _prefer_host_memory, size_t preferred_block_size)
-    : VkAllocator(_vkdev), d(new VkWeightAllocatorPrivate)
+VkWeightAllocatorPrivate::VkWeightAllocatorPrivate(VkWeightAllocator* _allocator)
+    : allocator(_allocator)
 {
-    d->buffer_offset_alignment = vkdev->info.buffer_offset_alignment();
+}
+
+size_t VkWeightAllocatorPrivate::weight_buffer_size_limit(bool host) const
+{
+    const VulkanDevice* vkdev = allocator->vkdev;
+
+    VkDeviceSize limit = (size_t)-1;
+    if (vkdev->info.max_buffer_size())
+        limit = std::min(limit, vkdev->info.max_buffer_size());
+    if (vkdev->info.max_memory_allocation_size())
+        limit = std::min(limit, vkdev->info.max_memory_allocation_size());
+
+    VkMemoryPropertyFlags required = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    if (host)
+        required = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    if (!host && is_unified_weight_memory(vkdev))
+        required |= VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+
+    VkDeviceSize heap_size = 0;
+    const VkPhysicalDeviceMemoryProperties& memory_properties = vkdev->info.physicalDeviceMemoryProperties();
+    for (uint32_t i = 0; i < memory_properties.memoryTypeCount; i++)
+    {
+        const VkMemoryType& type = memory_properties.memoryTypes[i];
+        const VkMemoryHeap& heap = memory_properties.memoryHeaps[type.heapIndex];
+        if ((type.propertyFlags & required) != required || (host && vkdev->info.type() == 0 && (heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)))
+            continue;
+
+        heap_size = std::max(heap_size, heap.size);
+    }
+
+    limit = std::min(limit, heap_size);
+    return round_down((size_t)limit, buffer_offset_alignment);
+}
+
+int VkWeightAllocatorPrivate::create_weight_buffer(size_t size, bool host, VkBuffer* buffer, VkMemoryRequirements* memoryRequirements) const
+{
+    const VulkanDevice* vkdev = allocator->vkdev;
+
+    size_t aligned_size = alignSize(size, buffer_offset_alignment);
+    if (aligned_size > weight_buffer_size_limit(host))
+        return -1;
+
+    *buffer = allocator->create_buffer(aligned_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    if (!*buffer)
+        return -100;
+
+    vkGetBufferMemoryRequirements(vkdev->vkdevice(), *buffer, memoryRequirements);
+    return 0;
+}
+
+int VkWeightAllocatorPrivate::query_weight_buffer_memory_size(size_t size, bool host, size_t* allocation_size) const
+{
+    const VulkanDevice* vkdev = allocator->vkdev;
+
+    *allocation_size = 0;
+    if (!size)
+        return 0;
+
+    VkBuffer buffer = 0;
+    VkMemoryRequirements memoryRequirements;
+    int ret = create_weight_buffer(size, host, &buffer, &memoryRequirements);
+    if (ret != 0)
+        return ret;
+
+    *allocation_size = (size_t)memoryRequirements.size;
+    vkDestroyBuffer(vkdev->vkdevice(), buffer, 0);
+    return 0;
+}
+
+// fit buffer capacity to memory requirements, including padding
+int VkWeightAllocatorPrivate::fit_weight_buffer_size(size_t memory_limit, bool host, size_t* capacity) const
+{
+    size_t limit = weight_buffer_size_limit(host);
+    if (memory_limit)
+        limit = std::min(limit, memory_limit);
+    limit = round_down(limit, buffer_offset_alignment);
+
+    if (*capacity > limit)
+        *capacity = limit;
+
+    while (*capacity)
+    {
+        size_t allocation;
+        int ret = query_weight_buffer_memory_size(*capacity, host, &allocation);
+        if (ret != 0)
+            return ret;
+
+        if (allocation <= limit)
+            return 0;
+
+        size_t shrink = alignSize(allocation - limit, buffer_offset_alignment);
+        if (shrink >= *capacity)
+            return -1;
+
+        *capacity -= shrink;
+    }
+
+    return -1;
+}
+
+int VkWeightAllocatorPrivate::allocate_cpu_memory(size_t size, size_t memory_limit, VkBufferMemory** ptr)
+{
+    *ptr = 0;
+
+    size_t aligned_size = alignSize(size, buffer_offset_alignment);
+
+    if (aligned_size > cpu_memory_free)
+    {
+        size_t capacity = std::max(aligned_size, block_size);
+        if (memory_limit)
+        {
+            if (allocated_sizes[1] >= memory_limit)
+                return 0;
+
+            size_t available = memory_limit - (size_t)allocated_sizes[1];
+            capacity = std::min(capacity, round_down(available, buffer_offset_alignment));
+            if (capacity < aligned_size)
+                return 0;
+        }
+
+        void* cpu_ptr = fastMalloc_with_alignment(capacity, std::max(buffer_offset_alignment, sizeof(void*)));
+        if (!cpu_ptr)
+        {
+            NCNN_LOGE("allocate cpu weight memory failed %lu", (unsigned long)capacity);
+            return -100;
+        }
+
+        VkBufferMemory* block = new VkBufferMemory;
+        block->buffer = 0;
+        block->offset = 0;
+        block->capacity = capacity;
+        block->memory = 0;
+        block->mapped_ptr = cpu_ptr;
+        block->memory_type_index = (uint32_t)-1;
+        block->access_flags = VK_ACCESS_HOST_WRITE_BIT;
+        block->stage_flags = VK_PIPELINE_STAGE_HOST_BIT;
+        block->refcount = 0;
+        block->storage_type = 2;
+
+        cpu_memory_blocks.push_back(block);
+        cpu_memory_free = capacity;
+        allocated_sizes[1] += capacity;
+    }
+
+    // return sub buffer
+    const VkBufferMemory* block = cpu_memory_blocks.back();
+    VkWeightBufferMemory* sub_ptr = new VkWeightBufferMemory;
+    sub_ptr->buffer = block->buffer;
+    sub_ptr->offset = block->capacity - cpu_memory_free;
+    sub_ptr->capacity = aligned_size;
+    sub_ptr->memory = block->memory;
+    sub_ptr->mapped_ptr = block->mapped_ptr;
+    sub_ptr->memory_type_index = block->memory_type_index;
+    sub_ptr->access_flags = block->access_flags;
+    sub_ptr->stage_flags = block->stage_flags;
+    sub_ptr->storage_type = block->storage_type;
+
+    cpu_memory_free -= aligned_size;
+    *ptr = sub_ptr;
+
+    return 0;
+}
+
+int VkWeightAllocatorPrivate::allocate_resident(size_t size, int storage_type, VkBufferMemory** ptr)
+{
+    const VulkanDevice* vkdev = allocator->vkdev;
+
+    *ptr = 0;
+    size_t aligned_size = alignSize(size, buffer_offset_alignment);
+    size_t& free_size = resident_free[storage_type];
+    std::vector<VkBufferMemory*>& blocks = resident_blocks[storage_type];
+
+    if (aligned_size > free_size)
+    {
+        if (resident_exhausted[storage_type])
+            return 0;
+
+        bool unified = is_unified_weight_memory(vkdev);
+        bool allow_cpu_memory = storage_type == 1 || unified;
+        size_t host_limit = unified ? memory_limits[0] - (size_t)allocated_sizes[0] : memory_limits[1];
+        if (allow_cpu_memory && !cpu_memory_blocks.empty())
+        {
+            if (host_limit == 0)
+                return 0;
+
+            return allocate_cpu_memory(size, host_limit, ptr);
+        }
+
+        uint64_t used = unified ? allocated_sizes[0] + allocated_sizes[1] : allocated_sizes[storage_type];
+        if (used >= memory_limits[storage_type])
+            return 0;
+
+        size_t available = memory_limits[storage_type] - (size_t)used;
+        if (aligned_size > available)
+            return 0;
+
+        size_t capacity = std::min(available, std::max(aligned_size, block_size));
+        int ret = fit_weight_buffer_size(available, storage_type == 1, &capacity);
+        if (ret != 0 || capacity < aligned_size)
+        {
+            if (allow_cpu_memory)
+                return allocate_cpu_memory(size, host_limit, ptr);
+
+            return 0;
+        }
+
+        // create buffer
+        VkBufferMemory* block = new VkBufferMemory;
+        block->buffer = 0;
+        block->memory = 0;
+        block->mapped_ptr = 0;
+
+        VkMemoryRequirements memoryRequirements;
+        ret = create_weight_buffer(capacity, !unified && storage_type == 1, &block->buffer, &memoryRequirements);
+        if (ret != 0)
+        {
+            delete block;
+
+            if (allow_cpu_memory)
+                return allocate_cpu_memory(size, host_limit, ptr);
+
+            return -100;
+        }
+
+        if (memoryRequirements.size > available)
+        {
+            vkDestroyBuffer(vkdev->vkdevice(), block->buffer, 0);
+            delete block;
+
+            if (allow_cpu_memory)
+                return allocate_cpu_memory(size, host_limit, ptr);
+
+            return -100;
+        }
+
+        // find memory type
+        VkMemoryPropertyFlags required = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+        VkMemoryPropertyFlags preferred = 0;
+        VkMemoryPropertyFlags avoided = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+        if (unified)
+        {
+            required |= VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+            preferred = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+            avoided = 0;
+        }
+        else if (storage_type == 1)
+        {
+            required = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+            preferred = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+            avoided = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+        }
+
+        uint32_t memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, required, preferred, avoided);
+        const VkPhysicalDeviceMemoryProperties& memory_properties = vkdev->info.physicalDeviceMemoryProperties();
+        if (memory_type_index == (uint32_t)-1 || (!unified && storage_type == 1 && (memory_properties.memoryHeaps[memory_properties.memoryTypes[memory_type_index].heapIndex].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)))
+        {
+            NCNN_LOGE("no suitable weight memory type for storage %d", storage_type);
+            vkDestroyBuffer(vkdev->vkdevice(), block->buffer, 0);
+            delete block;
+
+            if (allow_cpu_memory)
+                return allocate_cpu_memory(size, host_limit, ptr);
+
+            return -100;
+        }
+
+        block->offset = 0;
+        block->capacity = capacity;
+        block->memory_type_index = memory_type_index;
+        block->access_flags = 0;
+        block->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        block->refcount = 0;
+        block->storage_type = storage_type;
+        if (unified)
+            block->storage_type = 0;
+
+        block->memory = allocator->allocate_memory(memoryRequirements.size, block->memory_type_index);
+        if (!block->memory)
+        {
+            vkDestroyBuffer(vkdev->vkdevice(), block->buffer, 0);
+            delete block;
+
+            if (allow_cpu_memory)
+                return allocate_cpu_memory(size, host_limit, ptr);
+
+            return -100;
+        }
+
+        // ignore memoryRequirements.alignment as we always bind at zero offset
+        vkBindBufferMemory(vkdev->vkdevice(), block->buffer, block->memory, 0);
+
+        if (vkdev->is_mappable(block->memory_type_index))
+        {
+            vkMapMemory(vkdev->vkdevice(), block->memory, 0, VK_WHOLE_SIZE, 0, &block->mapped_ptr);
+        }
+
+        allocated_sizes[storage_type] += (size_t)memoryRequirements.size;
+        blocks.push_back(block);
+        free_size = block->capacity;
+    }
+
+    // return sub buffer
+    const VkBufferMemory* block = blocks.back();
+    VkWeightBufferMemory* sub_ptr = new VkWeightBufferMemory;
+    sub_ptr->buffer = block->buffer;
+    sub_ptr->offset = block->capacity - free_size;
+    sub_ptr->capacity = aligned_size;
+    sub_ptr->memory = block->memory;
+    sub_ptr->mapped_ptr = block->mapped_ptr;
+    sub_ptr->memory_type_index = block->memory_type_index;
+    sub_ptr->access_flags = block->access_flags;
+    sub_ptr->stage_flags = block->stage_flags;
+    sub_ptr->storage_type = block->storage_type;
+
+    free_size -= aligned_size;
+    *ptr = sub_ptr;
+
+    return 0;
+}
+
+VkWeightAllocator::VkWeightAllocator(const VulkanDevice* _vkdev, bool _prefer_host_memory, size_t preferred_block_size)
+    : VkAllocator(_vkdev), d(new VkWeightAllocatorPrivate(this))
+{
+    d->buffer_offset_alignment = least_common_multiple(vkdev->info.buffer_offset_alignment(), 4);
+    d->buffer_offset_alignment = least_common_multiple(d->buffer_offset_alignment, vkdev->info.non_coherent_atom_size());
     d->bind_memory_offset_alignment = vkdev->info.buffer_image_granularity();
 
     if (vkdev->info.type() == 1)
     {
         // on integrated gpu, there may be device local only memory too, eg. AMD APU
         // assuming larger alignment always keeps us safe :)
-
-        // least common multiple for memory_map_alignment and buffer_offset_alignment and non_coherent_atom_size
         d->buffer_offset_alignment = least_common_multiple(d->buffer_offset_alignment, vkdev->info.memory_map_alignment());
-        d->buffer_offset_alignment = least_common_multiple(d->buffer_offset_alignment, vkdev->info.non_coherent_atom_size());
     }
 
     if (vkdev->info.support_VK_KHR_robustness2() || vkdev->info.support_VK_EXT_robustness2())
@@ -1520,10 +1782,11 @@ VkWeightAllocator::VkWeightAllocator(const VulkanDevice* _vkdev, bool _prefer_ho
         d->buffer_offset_alignment = least_common_multiple(d->buffer_offset_alignment, robust_storage_buffer_access_size_alignment);
     }
 
+    d->host_import_alignment = d->buffer_offset_alignment;
     if (_prefer_host_memory && vkdev->info.support_VK_EXT_external_memory_host())
     {
         size_t min_imported_host_pointer_alignment = vkdev->info.queryExternalMemoryHostProperties().minImportedHostPointerAlignment;
-        d->buffer_offset_alignment = least_common_multiple(d->buffer_offset_alignment, min_imported_host_pointer_alignment);
+        d->host_import_alignment = least_common_multiple(d->host_import_alignment, min_imported_host_pointer_alignment);
     }
 
     d->block_size = alignSize(preferred_block_size, d->buffer_offset_alignment);
@@ -1654,28 +1917,6 @@ void VkWeightAllocator::clear()
     d->allocated_sizes[1] = 0;
 }
 
-// fastMalloc() with alignment parameter and no malloc overread
-static void* fastMalloc_with_alignment(size_t size, size_t alignment)
-{
-#if _MSC_VER
-    return _aligned_malloc(size, alignment);
-#elif ((defined(__unix__) || defined(__APPLE__)) && !defined(__ANDROID__)) || (__ANDROID__ && __ANDROID_API__ >= 17)
-    void* ptr = 0;
-    if (posix_memalign(&ptr, alignment, size))
-        ptr = 0;
-    return ptr;
-#elif __ANDROID__ && __ANDROID_API__ < 17
-    return memalign(alignment, size);
-#else
-    unsigned char* udata = (unsigned char*)malloc(size + sizeof(void*) + alignment);
-    if (!udata)
-        return 0;
-    unsigned char** adata = alignPtr((unsigned char**)udata + 1, alignment);
-    adata[-1] = udata;
-    return adata;
-#endif
-}
-
 void VkWeightAllocator::set_weight_file_directory(const char* path)
 {
     d->file.set_directory(path);
@@ -1688,7 +1929,7 @@ void VkWeightAllocator::set_weights_in_disk(bool enable)
 
 void VkWeightAllocator::set_weight_memory_limit(size_t device_memory_limit, size_t host_memory_limit)
 {
-    if (unified_weight_memory(vkdev))
+    if (is_unified_weight_memory(vkdev))
     {
         // one resident tier, the smaller positive limit applies
         device_memory_limit = device_memory_limit && host_memory_limit ? std::min(device_memory_limit, host_memory_limit) : std::max(device_memory_limit, host_memory_limit);
@@ -1704,226 +1945,25 @@ void VkWeightAllocator::get_weight_memory_usage(uint64_t& device_bytes, uint64_t
     host_bytes = d->allocated_sizes[1];
 }
 
-static int allocate_cpu_memory(VkWeightAllocatorPrivate* d, size_t size, size_t memory_limit, VkBufferMemory*& ptr)
-{
-    ptr = 0;
-
-    const size_t aligned_size = alignSize(size, d->buffer_offset_alignment);
-
-    if (aligned_size > d->cpu_memory_free)
-    {
-        size_t capacity = std::max(aligned_size, d->block_size);
-        if (memory_limit)
-        {
-            if (d->allocated_sizes[1] >= memory_limit)
-                return 0;
-            const size_t available = memory_limit - (size_t)d->allocated_sizes[1];
-            capacity = std::min(capacity, available / d->buffer_offset_alignment * d->buffer_offset_alignment);
-            if (capacity < aligned_size)
-                return 0;
-        }
-
-        void* cpu_ptr = fastMalloc_with_alignment(capacity, std::max(d->buffer_offset_alignment, sizeof(void*)));
-        if (!cpu_ptr)
-        {
-            NCNN_LOGE("allocate cpu weight memory failed %zu", capacity);
-            return -100;
-        }
-
-        VkBufferMemory* block = new VkBufferMemory;
-        block->buffer = 0;
-        block->offset = 0;
-        block->capacity = capacity;
-        block->memory = 0;
-        block->mapped_ptr = cpu_ptr;
-        block->memory_type_index = (uint32_t)-1;
-        block->access_flags = VK_ACCESS_HOST_WRITE_BIT;
-        block->stage_flags = VK_PIPELINE_STAGE_HOST_BIT;
-        block->refcount = 0;
-        block->storage_type = 2;
-
-        d->cpu_memory_blocks.push_back(block);
-        d->cpu_memory_free = capacity;
-        d->allocated_sizes[1] += capacity;
-    }
-
-    // return sub buffer
-    const VkBufferMemory* block = d->cpu_memory_blocks.back();
-    ptr = new VkWeightBufferMemory;
-    *ptr = *block;
-    ptr->offset = block->capacity - d->cpu_memory_free;
-    ptr->capacity = aligned_size;
-
-    d->cpu_memory_free -= aligned_size;
-
-    return 0;
-}
-
-static int allocate_resident(const VulkanDevice* vkdev, VkWeightAllocatorPrivate* d, size_t size, int storage_type, VkBufferMemory*& ptr)
-{
-    ptr = 0;
-    const size_t aligned_size = alignSize(size, weight_buffer_alignment(vkdev));
-    size_t& free_size = d->resident_free[storage_type];
-    std::vector<VkBufferMemory*>& blocks = d->resident_blocks[storage_type];
-    if (aligned_size > free_size)
-    {
-        if (d->resident_exhausted[storage_type])
-            return 0;
-
-        const bool unified = unified_weight_memory(vkdev);
-        const bool allow_cpu_memory = storage_type == 1 || unified;
-        const size_t host_limit = unified ? d->memory_limits[0] - (size_t)d->allocated_sizes[0] : d->memory_limits[1];
-        if (allow_cpu_memory && !d->cpu_memory_blocks.empty())
-        {
-            if (host_limit == 0)
-                return 0;
-
-            return allocate_cpu_memory(d, size, host_limit, ptr);
-        }
-        const uint64_t used = unified ? d->allocated_sizes[0] + d->allocated_sizes[1] : d->allocated_sizes[storage_type];
-        if (used >= d->memory_limits[storage_type])
-            return 0;
-        const size_t available = d->memory_limits[storage_type] - (size_t)used;
-        if (aligned_size > available)
-            return 0;
-        size_t capacity = std::min(available, std::max(aligned_size, d->block_size));
-        int ret = fit_weight_buffer_size(vkdev, available, storage_type == 1, capacity);
-        if (ret != 0 || capacity < aligned_size)
-        {
-            if (allow_cpu_memory)
-                return allocate_cpu_memory(d, size, host_limit, ptr);
-
-            return 0;
-        }
-
-        // create buffer
-        VkBufferMemory* block = new VkBufferMemory;
-        block->buffer = 0;
-        block->memory = 0;
-        block->mapped_ptr = 0;
-
-        VkMemoryRequirements requirements;
-        ret = create_weight_buffer_handle(vkdev, capacity, !unified && storage_type == 1, storage_type == 1, &block->buffer, &requirements);
-        if (ret != 0)
-        {
-            delete block;
-
-            if (allow_cpu_memory)
-                return allocate_cpu_memory(d, size, host_limit, ptr);
-
-            return -100;
-        }
-        if (requirements.size > available)
-        {
-            vkDestroyBuffer(vkdev->vkdevice(), block->buffer, 0);
-            delete block;
-
-            if (allow_cpu_memory)
-                return allocate_cpu_memory(d, size, host_limit, ptr);
-
-            return -100;
-        }
-
-        // find memory type
-        VkMemoryPropertyFlags required = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-        VkMemoryPropertyFlags preferred = 0;
-        VkMemoryPropertyFlags avoided = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
-        if (unified)
-        {
-            required |= VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
-            preferred = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-            avoided = 0;
-        }
-        else if (storage_type == 1)
-        {
-            required = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
-            preferred = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-            avoided = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-        }
-
-        const uint32_t memory_type_index = vkdev->find_memory_index(requirements.memoryTypeBits, required, preferred, avoided);
-        const VkPhysicalDeviceMemoryProperties& properties = vkdev->info.physicalDeviceMemoryProperties();
-        if (memory_type_index == (uint32_t)-1 || (!unified && storage_type == 1 && (properties.memoryHeaps[properties.memoryTypes[memory_type_index].heapIndex].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)))
-        {
-            NCNN_LOGE("no suitable weight memory type for storage %d", storage_type);
-            vkDestroyBuffer(vkdev->vkdevice(), block->buffer, 0);
-            delete block;
-
-            if (allow_cpu_memory)
-                return allocate_cpu_memory(d, size, host_limit, ptr);
-
-            return -100;
-        }
-        block->offset = 0;
-        block->capacity = capacity;
-        block->memory_type_index = memory_type_index;
-        block->access_flags = 0;
-        block->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
-        block->refcount = 0;
-        block->storage_type = storage_type;
-        if (unified)
-            block->storage_type = 0;
-
-        // allocate memory
-        {
-            VkMemoryAllocateInfo memoryAllocateInfo;
-            memoryAllocateInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-            memoryAllocateInfo.pNext = 0;
-            memoryAllocateInfo.allocationSize = requirements.size;
-            memoryAllocateInfo.memoryTypeIndex = block->memory_type_index;
-
-            VkDeviceMemory memory;
-            VkResult ret = vkAllocateMemory(vkdev->vkdevice(), &memoryAllocateInfo, 0, &memory);
-            if (ret != VK_SUCCESS)
-            {
-                NCNN_LOGE("vkAllocateMemory failed %d", ret);
-                vkDestroyBuffer(vkdev->vkdevice(), block->buffer, 0);
-                delete block;
-
-                if (allow_cpu_memory)
-                    return allocate_cpu_memory(d, size, host_limit, ptr);
-
-                return -100;
-            }
-            block->memory = memory;
-        }
-
-        // ignore requirements.alignment as we always bind at zero offset
-        vkBindBufferMemory(vkdev->vkdevice(), block->buffer, block->memory, 0);
-
-        if (vkdev->is_mappable(block->memory_type_index))
-        {
-            vkMapMemory(vkdev->vkdevice(), block->memory, 0, VK_WHOLE_SIZE, 0, &block->mapped_ptr);
-        }
-
-        d->allocated_sizes[storage_type] += (size_t)requirements.size;
-        blocks.push_back(block);
-        free_size = block->capacity;
-    }
-    const VkBufferMemory* block = blocks.back();
-    ptr = new VkWeightBufferMemory;
-    *ptr = *block;
-    ptr->offset = block->capacity - free_size;
-    ptr->capacity = aligned_size;
-    free_size -= aligned_size;
-    return 0;
-}
-
 int VkWeightAllocator::finalize_weights()
 {
     if (d->finalized)
         return 0;
+
     int ret = d->file.finalize();
     if (ret != 0)
         return ret;
+
     for (size_t i = 0; i < d->file_weights.size(); i++)
     {
-        VkBufferMemory* memory = d->file_weights[i];
-        if (!memory)
+        VkBufferMemory* ptr = d->file_weights[i];
+        if (!ptr)
             continue;
-        memory->access_flags = VK_ACCESS_HOST_READ_BIT;
-        memory->stage_flags = VK_PIPELINE_STAGE_HOST_BIT;
+
+        ptr->access_flags = VK_ACCESS_HOST_READ_BIT;
+        ptr->stage_flags = VK_PIPELINE_STAGE_HOST_BIT;
     }
+
     d->finalized = true;
     return 0;
 }
@@ -1937,16 +1977,17 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
         {
             if (!d->memory_limits[type])
                 continue;
-            VkBufferMemory* memory = 0;
-            int ret = allocate_resident(vkdev, d, size, type, memory);
+
+            VkBufferMemory* ptr = 0;
+            int ret = d->allocate_resident(size, type, &ptr);
             if (ret != 0)
             {
                 NCNN_LOGE("weight allocator fallback from %s memory", type == 0 ? "device" : "host");
                 d->resident_exhausted[type] = true;
                 continue;
             }
-            if (memory)
-                return memory;
+            if (ptr)
+                return ptr;
         }
     }
     if (d->use_weights_in_disk)
@@ -1967,7 +2008,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
         if (d->finalized)
             return 0;
 
-        const size_t aligned_size = alignSize(size, d->buffer_offset_alignment);
+        size_t aligned_size = alignSize(size, d->buffer_offset_alignment);
         void* mapped_ptr = 0;
         int ret = d->file.reserve(aligned_size, d->buffer_offset_alignment, mapped_ptr);
         if (ret != 0)
@@ -1988,6 +2029,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
         ptr->stage_flags = VK_PIPELINE_STAGE_HOST_BIT;
         ptr->storage_type = 3;
         ptr->file_index = d->file_weights.size();
+
         d->file_weights.push_back(ptr);
         return ptr;
     }
@@ -2030,7 +2072,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
     if (!d->cpu_memory_blocks.empty())
     {
         VkBufferMemory* ptr = 0;
-        allocate_cpu_memory(d, size, 0, ptr);
+        d->allocate_cpu_memory(size, 0, &ptr);
         return ptr;
     }
 
@@ -2040,16 +2082,16 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
     VkBufferMemory* block = new VkBufferMemory;
     block->memory = 0;
 
-    VkExternalMemoryHandleTypeFlags handle_types = 0;
 #if !defined(_WIN32)
     if (d->prefer_host_memory && vkdev->info.support_VK_EXT_external_memory_host())
-        handle_types = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
-#endif
-    // host weights may be initialized on compute and read by transfer in several contexts
-    if (d->prefer_host_memory)
-        block->buffer = create_weight_buffer_object(vkdev, new_block_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, handle_types, true);
+    {
+        block->buffer = create_import_host_buffer(new_block_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    }
     else
+#endif
+    {
         block->buffer = create_buffer(new_block_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    }
     if (!block->buffer)
     {
         delete block;
@@ -2058,7 +2100,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
             return 0;
 
         VkBufferMemory* ptr = 0;
-        allocate_cpu_memory(d, size, 0, ptr);
+        d->allocate_cpu_memory(size, 0, &ptr);
         return ptr;
     }
     block->offset = 0;
@@ -2169,12 +2211,15 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
     VkMemoryRequirements memoryRequirements;
     vkGetBufferMemoryRequirements(vkdev->vkdevice(), block->buffer, &memoryRequirements);
 
+    size_t allocation_size = memoryRequirements.size;
+
     if (d->prefer_host_memory)
     {
 #if !defined(_WIN32)
         if (vkdev->info.support_VK_EXT_external_memory_host())
         {
-            void* host_ptr = fastMalloc_with_alignment(memoryRequirements.size, d->buffer_offset_alignment);
+            size_t import_size = alignSize(memoryRequirements.size, d->host_import_alignment);
+            void* host_ptr = fastMalloc_with_alignment(import_size, d->host_import_alignment);
 
             if (host_ptr)
             {
@@ -2190,7 +2235,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
                     delete block;
 
                     VkBufferMemory* ptr = 0;
-                    allocate_cpu_memory(d, size, 0, ptr);
+                    d->allocate_cpu_memory(size, 0, &ptr);
                     return ptr;
                 }
 
@@ -2204,7 +2249,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
                     mappable = vkdev->is_mappable(buffer_memory_type_index);
                     coherent = vkdev->is_coherent(buffer_memory_type_index);
                     cached = vkdev->is_cached(buffer_memory_type_index);
-                    block->memory = allocate_import_host_memory(memoryRequirements.size, buffer_memory_type_index, host_ptr);
+                    block->memory = allocate_import_host_memory(import_size, buffer_memory_type_index, host_ptr);
                 }
 
                 if (!block->memory)
@@ -2213,6 +2258,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
                 }
                 else
                 {
+                    allocation_size = import_size;
                     d->host_ptrs.push_back(host_ptr);
                 }
             }
@@ -2283,7 +2329,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
             return 0;
 
         VkBufferMemory* ptr = 0;
-        allocate_cpu_memory(d, size, 0, ptr);
+        d->allocate_cpu_memory(size, 0, &ptr);
         return ptr;
     }
 
@@ -2304,7 +2350,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
         block->storage_type = 1;
 
     d->buffer_blocks.push_back(block);
-    d->allocated_sizes[block->storage_type] += memoryRequirements.size;
+    d->allocated_sizes[block->storage_type] += allocation_size;
 
     d->buffer_block_free_spaces.push_back(new_block_size - aligned_size);
 
@@ -2328,10 +2374,11 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
 
 void VkWeightAllocator::fastFree(VkBufferMemory* ptr)
 {
-    VkWeightBufferMemory* memory = static_cast<VkWeightBufferMemory*>(ptr);
-    if (memory->file_index != (size_t)-1)
-        d->file_weights[memory->file_index] = 0;
-    delete memory;
+    VkWeightBufferMemory* wptr = static_cast<VkWeightBufferMemory*>(ptr);
+    if (wptr->file_index != (size_t)-1)
+        d->file_weights[wptr->file_index] = 0;
+
+    delete wptr;
 }
 
 int VkWeightAllocator::flush(VkBufferMemory* ptr)
@@ -2604,13 +2651,15 @@ VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsiz
 
     // create new block
     size_t new_block_size = std::max(d->block_size, aligned_size);
+    size_t allocation_size = new_block_size;
 
     if (d->prefer_host_memory)
     {
 #if !defined(_WIN32)
         if (vkdev->info.support_VK_EXT_external_memory_host())
         {
-            void* host_ptr = fastMalloc_with_alignment(new_block_size, d->buffer_offset_alignment);
+            size_t import_size = alignSize(new_block_size, d->host_import_alignment);
+            void* host_ptr = fastMalloc_with_alignment(import_size, d->host_import_alignment);
 
             if (host_ptr)
             {
@@ -2637,7 +2686,7 @@ VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsiz
                     cached = vkdev->is_cached(image_memory_type_index);
                 }
 
-                ptr->memory = allocate_import_host_memory(new_block_size, image_memory_type_index, host_ptr);
+                ptr->memory = allocate_import_host_memory(import_size, image_memory_type_index, host_ptr);
                 if (!ptr->memory)
                 {
                     // oom
@@ -2646,6 +2695,7 @@ VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsiz
                 }
                 else
                 {
+                    allocation_size = import_size;
                     d->host_ptrs.push_back(host_ptr);
                 }
             }
@@ -2749,7 +2799,7 @@ VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsiz
     ptr->command_refcount = 0;
 
     d->image_memory_blocks.push_back(ptr->memory);
-    d->allocated_sizes[vkdev->is_device_local(ptr->memory_type_index) ? 0 : 1] += new_block_size;
+    d->allocated_sizes[vkdev->is_device_local(ptr->memory_type_index) ? 0 : 1] += allocation_size;
     d->image_memory_block_free_spaces.push_back(new_block_size - aligned_size);
 
     return ptr;
