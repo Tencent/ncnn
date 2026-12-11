@@ -92,7 +92,7 @@ void main()
     const int width = psc(outw);
     const int height = psc(outh);
 
-    // on odd-width rows the first pixel may belong to the previous row's pair
+    // odd-width rows alternate between starting a pair and completing the previous row's pair
     const int gx = int(gl_GlobalInvocationID.x) * 2 + (gy & width & 1);
     if (gx >= width || gy >= height)
         return;
@@ -102,7 +102,7 @@ void main()
     const bool wrap = gx + 1 == width;
     const afp b = !wrap || gy + 1 < height ? sum_output(wrap ? 0 : gx + 1, gy + int(wrap), channel, bias) : afp(0.f);
 
-    // the last pair can write its second value into channel padding
+    // the final unmatched half belongs to channel padding
     const int index = (channel * psc(outcstep) + gy * width + gx) / 2;
     buffer_st2(top_blob_data, index, afpvec2(a, b));
 #else

@@ -8,7 +8,7 @@
 
 namespace ncnn {
 
-static bool deconvolution_col2im_pair(int out_elempack, const Option& opt)
+static bool use_col2im_pair(int out_elempack, const Option& opt)
 {
     return out_elempack == 1 && opt.use_fp16_packed && !opt.use_fp16_storage
            && !opt.use_bf16_storage && !opt.use_bf16_packed;
@@ -512,8 +512,8 @@ int Deconvolution_vulkan::create_pipeline(const Option& opt)
 
             if (use_subgroup_gemm)
             {
-                // with pack1 column output each row needs one output channel
-                // store adjacent rows contiguously for the quad's K loads
+                // store one vec4 of K weights per column row and input group
+                // adjacent column rows are contiguous within an input group
                 weight_data_packed.create(maxk * num_output, c_packed, (size_t)16u, 4);
                 if (weight_data_packed.empty())
                     return -100;
@@ -596,7 +596,7 @@ int Deconvolution_vulkan::create_pipeline(const Option& opt)
                 local_size_xyz.c = std::min(4, out_shape_bordered.c);
             }
 
-            if (deconvolution_col2im_pair(out_elempack, opt))
+            if (use_col2im_pair(out_elempack, opt))
                 local_size_xyz.w = (local_size_xyz.w - 1) / 2 + 1;
 
             int shader_type_index = -1;
@@ -872,6 +872,7 @@ int Deconvolution_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkC
 
                 VkMat dispatcher;
                 dispatcher.w = use_subgroup_gemm ? bottom_blob.w * bottom_blob.h : (top_blob_col.cstep + 3) / 4;
+                // match the row mapping for each input pack in deconvolution_gemm_packed_sg
                 const int rows_per_quad = elempack == 4 ? 2 : 4;
                 dispatcher.h = use_subgroup_gemm ? (top_blob_col.c + rows_per_quad - 1) / rows_per_quad : top_blob_col.c;
                 dispatcher.c = 1;
@@ -907,7 +908,7 @@ int Deconvolution_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkC
             constants[5].i = top_blob_bordered.cstep;
 
             VkMat dispatcher = top_blob_bordered;
-            if (deconvolution_col2im_pair(out_elempack, opt))
+            if (use_col2im_pair(out_elempack, opt))
                 dispatcher.w = (outw - 1) / 2 + 1;
             cmd.record_pipeline(pipeline_deconvolution_col2im, bindings, constants, dispatcher);
         }

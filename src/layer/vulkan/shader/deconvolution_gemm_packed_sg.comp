@@ -13,6 +13,10 @@
 #extension GL_EXT_shader_subgroup_extended_types_float16 : require
 #endif
 
+#if !ncnn_subgroup_quad && (NCNN_fp16_packed || NCNN_fp16_storage || NCNN_bf16_packed)
+#define PACKED_SPATIAL_SHUFFLE 1
+#endif
+
 // match the specialization and descriptor layouts of deconvolution_gemm_packed
 layout(constant_id = 0) const int maxk = 1;
 layout(constant_id = 1) const int elempack = 1;
@@ -33,8 +37,7 @@ layout(binding = 0) readonly buffer bottom_blob_1 { sfp bottom_blob_data_1[]; };
 layout(binding = 1) writeonly buffer col_blob_1 { sfp col_blob_data_1[]; };
 
 // vec4 view (for pack4 input/output access, weight always vec4)
-#if !ncnn_subgroup_quad && (NCNN_fp16_packed || NCNN_fp16_storage || NCNN_bf16_packed)
-#define PACKED_SPATIAL_SHUFFLE 1
+#if PACKED_SPATIAL_SHUFFLE
 layout(binding = 2) readonly buffer bottom_blob_4 { uvec2 bottom_blob_data_4[]; };
 #else
 layout(binding = 2) readonly buffer bottom_blob_4 { sfpvec4 bottom_blob_data_4[]; };
@@ -103,7 +106,7 @@ afpvec4 load_spatial(int channel, int x, int outsize)
                    buffer_ld1(bottom_blob_data_1, index.b), buffer_ld1(bottom_blob_data_1, index.a));
 }
 
-void store_output(int x, int row, int outsize, afpvec4 sum)
+void store_column(int x, int row, int outsize, afpvec4 sum)
 {
     const int index = row * psc(outcstep) + x;
     if (x + 3 < outsize && psc(outcstep) % 4 == 0)
@@ -175,11 +178,11 @@ void deconvolution_pack1_input()
     if (x >= outsize || row >= psc(outc))
         return;
 
-    store_output(x, row, outsize, sum);
+    store_column(x, row, outsize, sum);
 }
 
 // pack4 input supplies all four K values for a pixel in one load
-void deconvolution_pack1()
+void deconvolution_pack4_input()
 {
     // four spatial positions for each of two rows in a quad
     const int lane = int(gl_SubgroupInvocationID);
@@ -208,7 +211,7 @@ void deconvolution_pack1()
         return;
 
     const afpvec4 spatial = afpvec4(sum.x, other.x, sum.y, other.y);
-    store_output(base_x, row, outsize, spatial);
+    store_column(base_x, row, outsize, spatial);
 }
 
 void main()
@@ -216,5 +219,5 @@ void main()
     if (elempack == 1)
         deconvolution_pack1_input();
     else
-        deconvolution_pack1();
+        deconvolution_pack4_input();
 }
