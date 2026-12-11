@@ -10,8 +10,6 @@ layout(constant_id = 1) const int stage = 0;
 #define STAGE_MERGE 1
 #define FLT_LOWEST  -3.402823466e+38f
 
-const int tile_size = local_size_x * 8;
-
 layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
 layout(binding = 1) readonly buffer bottom_top_scalar_blob { sfp bottom_top_scalar_data[]; };
 layout(binding = 2) buffer partial_blob { vec2 partial_data[]; };
@@ -25,36 +23,43 @@ layout(push_constant) uniform parameter
     int extent;
     int stride;
     int tiles;
+    int tile_shift;
 } p;
 
 shared float shared_values[local_size_x];
 
-float workgroup_max(float v, int tid)
+float workgroup_max(float v, int tid, int width)
 {
+    if (width == local_size_x)
+        return v;
+
     shared_values[tid] = v;
     barrier();
-    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    for (int stride = local_size_x / 2; stride >= width; stride /= 2)
     {
         if (tid < stride)
             shared_values[tid] = max(shared_values[tid], shared_values[tid + stride]);
         barrier();
     }
-    v = shared_values[0];
+    v = shared_values[tid & (width - 1)];
     barrier();
     return v;
 }
 
-float workgroup_sum(float v, int tid)
+float workgroup_sum(float v, int tid, int width)
 {
+    if (width == local_size_x)
+        return v;
+
     shared_values[tid] = v;
     barrier();
-    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    for (int stride = local_size_x / 2; stride >= width; stride /= 2)
     {
         if (tid < stride)
             shared_values[tid] += shared_values[tid + stride];
         barrier();
     }
-    return shared_values[0];
+    return shared_values[tid & (width - 1)];
 }
 
 vec4 load_vector(int index, int begin, int end)
@@ -82,11 +87,16 @@ void main()
     if (stage == STAGE_TILE)
     {
         const int tile = int(gl_WorkGroupID.x);
-        const int row = int(gl_WorkGroupID.y);
+        const int width = 1 << p.tile_shift;
+        const int column = tid & (width - 1);
+        const int row = int(gl_WorkGroupID.y) * width + column;
+        const bool active_slice = row < rows * p.channels;
         const int spatial = row % rows;
-        const int base = row / rows * p.cstep + spatial / p.stride * p.stride * p.extent + spatial % p.stride;
-        const int first = tile * tile_size;
-        const int last = min(first + tile_size, p.extent);
+        const int base = active_slice ? row / rows * p.cstep + spatial / p.stride * p.stride * p.extent + spatial % p.stride : 0;
+        const int axis_lanes = local_size_x >> p.tile_shift;
+        const int tile_span = axis_lanes * 8;
+        const int first = tile * tile_span;
+        const int last = min(first + tile_span, p.extent);
         float maximum;
         float sum;
 
@@ -97,10 +107,10 @@ void main()
             const vec4 a = x < last ? vec4(buffer_ld4(bottom_top_blob_data, (base + x) / 4)) : vec4(FLT_LOWEST);
             const vec4 b = y < last ? vec4(buffer_ld4(bottom_top_blob_data, (base + y) / 4)) : vec4(FLT_LOWEST);
             const vec4 v = max(a, b);
-            maximum = workgroup_max(max(max(v.r, v.g), max(v.b, v.a)), tid);
+            maximum = workgroup_max(max(max(v.r, v.g), max(v.b, v.a)), tid, 1);
             const vec4 e0 = x < last ? exp(a - maximum) : vec4(0.f);
             const vec4 e1 = y < last ? exp(b - maximum) : vec4(0.f);
-            sum = workgroup_sum(dot(e0 + e1, vec4(1.f)), tid);
+            sum = workgroup_sum(dot(e0 + e1, vec4(1.f)), tid, 1);
         }
         else if (p.stride == 1)
         {
@@ -113,35 +123,36 @@ void main()
             const vec4 b = load_vector(y, begin, end);
             const vec4 c = load_vector(z, begin, end);
             const vec4 v = max(max(a, b), c);
-            maximum = workgroup_max(max(max(v.r, v.g), max(v.b, v.a)), tid);
+            maximum = workgroup_max(max(max(v.r, v.g), max(v.b, v.a)), tid, 1);
             const vec4 e = exp_vector(a, maximum, x, begin, end) + exp_vector(b, maximum, y, begin, end)
                            + exp_vector(c, maximum, z, begin, end);
-            sum = workgroup_sum(dot(e, vec4(1.f)), tid);
+            sum = workgroup_sum(dot(e, vec4(1.f)), tid, 1);
         }
         else
         {
-            // keep the strided samples in registers for both reductions
+            // adjacent lanes load adjacent slices
+            const int lane = tid >> p.tile_shift;
             float samples[8];
             float local_max = FLT_LOWEST;
             for (int i = 0; i < 8; i++)
             {
-                const int k = first + tid + i * local_size_x;
-                samples[i] = k < last ? float(buffer_ld1(bottom_top_scalar_data, base + k * p.stride)) : FLT_LOWEST;
+                const int k = first + lane + i * axis_lanes;
+                samples[i] = active_slice && k < last ? float(buffer_ld1(bottom_top_scalar_data, base + k * p.stride)) : FLT_LOWEST;
                 local_max = max(local_max, samples[i]);
             }
 
-            maximum = workgroup_max(local_max, tid);
+            maximum = width == 1 ? workgroup_max(local_max, tid, 1) : workgroup_max(local_max, tid, width);
             float local_sum = 0.f;
             for (int i = 0; i < 8; i++)
             {
-                const int k = first + tid + i * local_size_x;
+                const int k = first + lane + i * axis_lanes;
                 if (k < last)
                     local_sum += exp(samples[i] - maximum);
             }
-            sum = workgroup_sum(local_sum, tid);
+            sum = width == 1 ? workgroup_sum(local_sum, tid, 1) : workgroup_sum(local_sum, tid, width);
         }
 
-        if (tid == 0)
+        if (tid < width && active_slice)
         {
             if (p.tiles == 1)
                 stats_data[row] = vec2(maximum, 1.f / sum);
@@ -159,7 +170,7 @@ void main()
         for (int i = tid; i < p.tiles; i += local_size_x)
             local_max = max(local_max, partial_data[base + i].r);
 
-        const float maximum = workgroup_max(local_max, tid);
+        const float maximum = workgroup_max(local_max, tid, 1);
         float local_sum = 0.f;
         for (int i = tid; i < p.tiles; i += local_size_x)
         {
@@ -167,7 +178,7 @@ void main()
             local_sum += v.g * exp(v.r - maximum);
         }
 
-        const float sum = workgroup_sum(local_sum, tid);
+        const float sum = workgroup_sum(local_sum, tid, 1);
         if (tid == 0)
             stats_data[row] = vec2(maximum, 1.f / sum);
         return;
