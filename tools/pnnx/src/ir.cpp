@@ -2055,21 +2055,16 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, con
             {
                 // cat
                 fprintf(pyfp, "v_%s = %s(", sanitize_identifier(op->outputs[0]->name).c_str(), op->type.c_str());
-                if (op->inputs.size() == 1)
+                fprintf(pyfp, "(");
+                for (size_t i = 0; i < op->inputs.size(); i++)
                 {
-                    fprintf(pyfp, "v_%s", sanitize_identifier(op->inputs[0]->name).c_str());
+                    fprintf(pyfp, "v_%s", sanitize_identifier(op->inputs[i]->name).c_str());
+                    if (i + 1 != op->inputs.size())
+                        fprintf(pyfp, ", ");
+                    else if (op->inputs.size() == 1)
+                        fprintf(pyfp, ",");
                 }
-                else
-                {
-                    fprintf(pyfp, "(");
-                    for (size_t i = 0; i < op->inputs.size(); i++)
-                    {
-                        fprintf(pyfp, "v_%s", sanitize_identifier(op->inputs[i]->name).c_str());
-                        if (i + 1 != op->inputs.size())
-                            fprintf(pyfp, ", ");
-                    }
-                    fprintf(pyfp, ")");
-                }
+                fprintf(pyfp, ")");
                 fprintf(pyfp, ", dim=%d", op->params.at("dim").i);
                 fprintf(pyfp, ")\n");
             }
