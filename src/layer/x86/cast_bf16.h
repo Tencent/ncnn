@@ -101,7 +101,7 @@ static void cast_fp32_to_bf16(const Mat& bottom_blob, Mat& top_blob, const Optio
 
 static void cast_bf16_to_fp32(const Mat& bottom_blob, Mat& top_blob, const Option& opt)
 {
-#if NCNN_AVX512BF16 && __AVX512F__ && !__AVX512BF16__
+#if NCNN_RUNTIME_CPU && NCNN_AVX512BF16 && __AVX512F__ && !__AVX512BF16__
     if (ncnn::cpu_support_x86_avx512_bf16())
     {
         cast_bf16_to_fp32_avx512bf16(bottom_blob, top_blob, opt);

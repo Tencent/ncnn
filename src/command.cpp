@@ -10,7 +10,7 @@
 
 namespace ncnn {
 
-static bool is_deferred_buffer(const VkBufferMemory* memory)
+static inline bool is_deferred_buffer(const VkBufferMemory* memory)
 {
     return memory && memory->storage_type != 0;
 }
@@ -28,7 +28,7 @@ public:
     virtual VkBufferMemory* fastMalloc(size_t size)
     {
         // mapped writes must not share a non-coherent atom with another allocation
-        const size_t alignment = std::max(vkdev->info.memory_map_alignment(), vkdev->info.non_coherent_atom_size());
+        size_t alignment = std::max(vkdev->info.memory_map_alignment(), vkdev->info.non_coherent_atom_size());
         return VkBlobAllocator::fastMalloc(alignSize(size, alignment));
     }
 };
@@ -41,15 +41,16 @@ public:
 
     int init();
 
-    int begin_compute_command_buffer();
+    int begin_command_buffer(VkCommandBuffer command_buffer);
+    int end_command_buffer(VkCommandBuffer command_buffer);
     int end_compute_command_buffer();
-    int reset_compute_command_buffer();
-    int wait_compute_command_buffer();
+    int reset_command_buffer(VkCommandBuffer command_buffer);
+    int wait_fence(VkFence fence);
 
-    int begin_upload_command_buffer();
-    int end_upload_command_buffer();
-    int reset_upload_command_buffer();
-    int wait_upload_command_buffer();
+    int create_semaphores();
+    void destroy_semaphores();
+    void clear_image_blocks();
+    void clear_descriptorsets();
 
     int resolve_weights(const std::vector<VkMat>& weights, std::vector<VkMat>& resolved);
 
@@ -284,49 +285,9 @@ VkComputePrivate::VkComputePrivate(const VulkanDevice* _vkdev)
 VkComputePrivate::~VkComputePrivate()
 {
     if (executing)
-        wait_compute_command_buffer();
+        wait_fence(compute_command_fence);
     if (upload_upload_pending)
-        wait_upload_command_buffer();
-    vkDestroySemaphore(vkdev->vkdevice(), compute_compute_semaphore, 0);
-    vkDestroySemaphore(vkdev->vkdevice(), upload_upload_semaphore, 0);
-    vkDestroySemaphore(vkdev->vkdevice(), compute_upload_semaphore, 0);
-    vkDestroySemaphore(vkdev->vkdevice(), upload_compute_semaphore, 0);
-    vkFreeCommandBuffers(vkdev->vkdevice(), upload_command_pool, 1, &upload_command_buffer);
-    vkDestroyCommandPool(vkdev->vkdevice(), upload_command_pool, 0);
-    clear_records(true);
-    weight_buffers.clear();
-    weight_staging_buffers.clear();
-    delete local_weight_vkallocator;
-    delete local_staging_vkallocator;
-
-    for (size_t i = 0; i < image_blocks_to_destroy.size(); i++)
-    {
-        VkImageMemory* ptr = image_blocks_to_destroy[i];
-
-        int old_command_refcount = NCNN_XADD(&ptr->command_refcount, -1);
-        if (ptr->refcount == 0 && old_command_refcount == 1)
-        {
-            // no userspace reference and we are the last command reference
-            vkDestroyImageView(vkdev->vkdevice(), ptr->imageview, 0);
-            vkDestroyImage(vkdev->vkdevice(), ptr->image, 0);
-
-            delete ptr;
-        }
-        else
-        {
-            // reference exists in user code or other command
-        }
-    }
-    image_blocks_to_destroy.clear();
-
-    if (!vkdev->info.support_VK_KHR_push_descriptor())
-    {
-        for (size_t i = 0; i < descriptorsets.size(); i++)
-        {
-            vkFreeDescriptorSets(vkdev->vkdevice(), descriptor_pools[i], 1, &descriptorsets[i]);
-            vkDestroyDescriptorPool(vkdev->vkdevice(), descriptor_pools[i], 0);
-        }
-    }
+        wait_fence(upload_command_fence);
 
 #if NCNN_BENCHMARK
     if (query_pool)
@@ -338,11 +299,25 @@ VkComputePrivate::~VkComputePrivate()
     }
 #endif // NCNN_BENCHMARK
 
-    vkDestroyFence(vkdev->vkdevice(), compute_command_fence, 0);
-    vkDestroyFence(vkdev->vkdevice(), upload_command_fence, 0);
+    vkFreeCommandBuffers(vkdev->vkdevice(), upload_command_pool, 1, &upload_command_buffer);
+    vkDestroyCommandPool(vkdev->vkdevice(), upload_command_pool, 0);
 
     vkFreeCommandBuffers(vkdev->vkdevice(), compute_command_pool, 1, &compute_command_buffer);
     vkDestroyCommandPool(vkdev->vkdevice(), compute_command_pool, 0);
+
+    vkDestroyFence(vkdev->vkdevice(), compute_command_fence, 0);
+    vkDestroyFence(vkdev->vkdevice(), upload_command_fence, 0);
+
+    destroy_semaphores();
+
+    clear_records(true);
+    weight_buffers.clear();
+    weight_staging_buffers.clear();
+    delete local_weight_vkallocator;
+    delete local_staging_vkallocator;
+
+    clear_image_blocks();
+    clear_descriptorsets();
 }
 
 int VkComputePrivate::init()
@@ -418,7 +393,7 @@ int VkComputePrivate::init()
 
     // begin compute command buffer
     {
-        begin_compute_command_buffer();
+        begin_command_buffer(compute_command_buffer);
     }
 
     // compute_command_fence
@@ -451,70 +426,13 @@ int VkComputePrivate::init()
         }
     }
 
-    // compute_compute_semaphore
-    {
-        VkSemaphoreCreateInfo semaphoreCreateInfo;
-        semaphoreCreateInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-        semaphoreCreateInfo.pNext = 0;
-        semaphoreCreateInfo.flags = 0;
-
-        VkResult ret = vkCreateSemaphore(vkdev->vkdevice(), &semaphoreCreateInfo, 0, &compute_compute_semaphore);
-        if (ret != VK_SUCCESS)
-        {
-            NCNN_LOGE("vkCreateSemaphore failed %d", ret);
-            return -1;
-        }
-    }
-
-    // upload_upload_semaphore
-    {
-        VkSemaphoreCreateInfo semaphoreCreateInfo;
-        semaphoreCreateInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-        semaphoreCreateInfo.pNext = 0;
-        semaphoreCreateInfo.flags = 0;
-
-        VkResult ret = vkCreateSemaphore(vkdev->vkdevice(), &semaphoreCreateInfo, 0, &upload_upload_semaphore);
-        if (ret != VK_SUCCESS)
-        {
-            NCNN_LOGE("vkCreateSemaphore failed %d", ret);
-            return -1;
-        }
-    }
-
-    // compute_upload_semaphore
-    {
-        VkSemaphoreCreateInfo semaphoreCreateInfo;
-        semaphoreCreateInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-        semaphoreCreateInfo.pNext = 0;
-        semaphoreCreateInfo.flags = 0;
-
-        VkResult ret = vkCreateSemaphore(vkdev->vkdevice(), &semaphoreCreateInfo, 0, &compute_upload_semaphore);
-        if (ret != VK_SUCCESS)
-        {
-            NCNN_LOGE("vkCreateSemaphore failed %d", ret);
-            return -1;
-        }
-    }
-
-    // upload_compute_semaphore
-    {
-        VkSemaphoreCreateInfo semaphoreCreateInfo;
-        semaphoreCreateInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-        semaphoreCreateInfo.pNext = 0;
-        semaphoreCreateInfo.flags = 0;
-
-        VkResult ret = vkCreateSemaphore(vkdev->vkdevice(), &semaphoreCreateInfo, 0, &upload_compute_semaphore);
-        if (ret != VK_SUCCESS)
-        {
-            NCNN_LOGE("vkCreateSemaphore failed %d", ret);
-            return -1;
-        }
-    }
+    if (create_semaphores() != 0)
+        return -1;
 
     return 0;
 }
 
-int VkComputePrivate::begin_compute_command_buffer()
+int VkComputePrivate::begin_command_buffer(VkCommandBuffer command_buffer)
 {
     VkCommandBufferBeginInfo commandBufferBeginInfo;
     commandBufferBeginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -522,10 +440,22 @@ int VkComputePrivate::begin_compute_command_buffer()
     commandBufferBeginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     commandBufferBeginInfo.pInheritanceInfo = 0;
 
-    VkResult ret = vkBeginCommandBuffer(compute_command_buffer, &commandBufferBeginInfo);
+    VkResult ret = vkBeginCommandBuffer(command_buffer, &commandBufferBeginInfo);
     if (ret != VK_SUCCESS)
     {
         NCNN_LOGE("vkBeginCommandBuffer failed %d", ret);
+        return -1;
+    }
+
+    return 0;
+}
+
+int VkComputePrivate::end_command_buffer(VkCommandBuffer command_buffer)
+{
+    VkResult ret = vkEndCommandBuffer(command_buffer);
+    if (ret != VK_SUCCESS)
+    {
+        NCNN_LOGE("vkEndCommandBuffer failed %d", ret);
         return -1;
     }
 
@@ -537,19 +467,12 @@ int VkComputePrivate::end_compute_command_buffer()
 #if NCNN_COVERAGE
     vkdev->record_shader_coverage_barrier(compute_command_buffer);
 #endif
-    VkResult ret = vkEndCommandBuffer(compute_command_buffer);
-    if (ret != VK_SUCCESS)
-    {
-        NCNN_LOGE("vkEndCommandBuffer failed %d", ret);
-        return -1;
-    }
-
-    return 0;
+    return end_command_buffer(compute_command_buffer);
 }
 
-int VkComputePrivate::reset_compute_command_buffer()
+int VkComputePrivate::reset_command_buffer(VkCommandBuffer command_buffer)
 {
-    VkResult ret = vkResetCommandBuffer(compute_command_buffer, 0);
+    VkResult ret = vkResetCommandBuffer(command_buffer, 0);
     if (ret != VK_SUCCESS)
     {
         NCNN_LOGE("vkResetCommandBuffer failed %d", ret);
@@ -559,68 +482,101 @@ int VkComputePrivate::reset_compute_command_buffer()
     return 0;
 }
 
-int VkComputePrivate::wait_compute_command_buffer()
+int VkComputePrivate::wait_fence(VkFence fence)
 {
-    VkResult ret = vkWaitForFences(vkdev->vkdevice(), 1, &compute_command_fence, VK_TRUE, (uint64_t)-1);
+    VkResult ret = vkWaitForFences(vkdev->vkdevice(), 1, &fence, VK_TRUE, (uint64_t)-1);
     if (ret != VK_SUCCESS)
     {
         NCNN_LOGE("vkWaitForFences failed %d", ret);
         return -1;
     }
+
     return 0;
 }
 
-int VkComputePrivate::begin_upload_command_buffer()
+int VkComputePrivate::create_semaphores()
 {
-    VkCommandBufferBeginInfo commandBufferBeginInfo;
-    commandBufferBeginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    commandBufferBeginInfo.pNext = 0;
-    commandBufferBeginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    commandBufferBeginInfo.pInheritanceInfo = 0;
+    VkSemaphore* semaphores[4] = {
+        &compute_compute_semaphore,
+        &upload_upload_semaphore,
+        &compute_upload_semaphore,
+        &upload_compute_semaphore
+    };
 
-    VkResult ret = vkBeginCommandBuffer(upload_command_buffer, &commandBufferBeginInfo);
-    if (ret != VK_SUCCESS)
+    VkSemaphoreCreateInfo semaphoreCreateInfo;
+    semaphoreCreateInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    semaphoreCreateInfo.pNext = 0;
+    semaphoreCreateInfo.flags = 0;
+
+    for (int i = 0; i < 4; i++)
     {
-        NCNN_LOGE("vkBeginCommandBuffer failed %d", ret);
-        return -1;
+        if (*semaphores[i])
+            continue;
+
+        VkResult ret = vkCreateSemaphore(vkdev->vkdevice(), &semaphoreCreateInfo, 0, semaphores[i]);
+        if (ret != VK_SUCCESS)
+        {
+            NCNN_LOGE("vkCreateSemaphore failed %d", ret);
+            return -1;
+        }
     }
 
     return 0;
 }
 
-int VkComputePrivate::end_upload_command_buffer()
+void VkComputePrivate::destroy_semaphores()
 {
-    VkResult ret = vkEndCommandBuffer(upload_command_buffer);
-    if (ret != VK_SUCCESS)
-    {
-        NCNN_LOGE("vkEndCommandBuffer failed %d", ret);
-        return -1;
-    }
+    vkDestroySemaphore(vkdev->vkdevice(), compute_compute_semaphore, 0);
+    vkDestroySemaphore(vkdev->vkdevice(), upload_upload_semaphore, 0);
+    vkDestroySemaphore(vkdev->vkdevice(), compute_upload_semaphore, 0);
+    vkDestroySemaphore(vkdev->vkdevice(), upload_compute_semaphore, 0);
 
-    return 0;
+    compute_compute_semaphore = 0;
+    upload_upload_semaphore = 0;
+    compute_upload_semaphore = 0;
+    upload_compute_semaphore = 0;
+
+    compute_compute_pending = false;
+    upload_upload_pending = false;
+    compute_upload_pending = false;
+    upload_compute_pending = false;
 }
 
-int VkComputePrivate::reset_upload_command_buffer()
+void VkComputePrivate::clear_image_blocks()
 {
-    VkResult ret = vkResetCommandBuffer(upload_command_buffer, 0);
-    if (ret != VK_SUCCESS)
+    for (size_t i = 0; i < image_blocks_to_destroy.size(); i++)
     {
-        NCNN_LOGE("vkResetCommandBuffer failed %d", ret);
-        return -1;
-    }
+        VkImageMemory* ptr = image_blocks_to_destroy[i];
 
-    return 0;
+        int old_command_refcount = NCNN_XADD(&ptr->command_refcount, -1);
+        if (ptr->refcount == 0 && old_command_refcount == 1)
+        {
+            // no userspace reference and we are the last command reference
+            vkDestroyImageView(vkdev->vkdevice(), ptr->imageview, 0);
+            vkDestroyImage(vkdev->vkdevice(), ptr->image, 0);
+
+            delete ptr;
+        }
+        else
+        {
+            // reference exists in user code or other command
+        }
+    }
+    image_blocks_to_destroy.clear();
 }
 
-int VkComputePrivate::wait_upload_command_buffer()
+void VkComputePrivate::clear_descriptorsets()
 {
-    VkResult ret = vkWaitForFences(vkdev->vkdevice(), 1, &upload_command_fence, VK_TRUE, (uint64_t)-1);
-    if (ret != VK_SUCCESS)
+    if (!vkdev->info.support_VK_KHR_push_descriptor())
     {
-        NCNN_LOGE("vkWaitForFences failed %d", ret);
-        return -1;
+        for (size_t i = 0; i < descriptorsets.size(); i++)
+        {
+            vkFreeDescriptorSets(vkdev->vkdevice(), descriptor_pools[i], 1, &descriptorsets[i]);
+            vkDestroyDescriptorPool(vkdev->vkdevice(), descriptor_pools[i], 0);
+        }
+        descriptor_pools.clear();
+        descriptorsets.clear();
     }
-    return 0;
 }
 
 int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::vector<VkMat>& resolved)
@@ -631,15 +587,11 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
     // the preceding upload completes before its command buffer and staging are reused
     if (upload_upload_pending)
     {
-        int ret = wait_upload_command_buffer();
-        if (ret != 0)
+        if (wait_fence(upload_command_fence) != 0)
             return -1;
     }
-    {
-        int ret = reset_upload_command_buffer();
-        if (ret != 0)
-            return -1;
-    }
+    if (reset_command_buffer(upload_command_buffer) != 0)
+        return -1;
     weight_staging_buffers.clear();
 
     // allocate the whole group before submitting the preceding compute,
@@ -699,7 +651,7 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
             {
                 NCNN_LOGE("vkResetFences failed %d", ret);
                 // discard the unsubmitted commands and continue recording
-                begin_compute_command_buffer();
+                begin_command_buffer(compute_command_buffer);
                 return -1;
             }
         }
@@ -708,8 +660,8 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
         VkQueue compute_queue = vkdev->acquire_queue(vkdev->info.compute_queue_family_index());
         if (compute_queue == 0)
         {
-            NCNN_LOGE("out of weight compute queue");
-            begin_compute_command_buffer();
+            NCNN_LOGE("out of compute queue");
+            begin_command_buffer(compute_command_buffer);
             return -1;
         }
 
@@ -724,8 +676,8 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
             // a group with only mapped host writes has no upload notification
             if (compute_upload_pending)
                 waits[wait_count++] = compute_upload_semaphore;
-            const VkPipelineStageFlags wait_stages[3] = {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};
-            const VkSemaphore signals[2] = {compute_compute_semaphore, compute_upload_semaphore};
+            VkPipelineStageFlags wait_stages[3] = {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};
+            VkSemaphore signals[2] = {compute_compute_semaphore, compute_upload_semaphore};
 
             VkSubmitInfo submitInfo;
             submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -743,7 +695,7 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
             {
                 NCNN_LOGE("vkQueueSubmit failed %d", ret);
                 vkdev->reclaim_queue(vkdev->info.compute_queue_family_index(), compute_queue);
-                begin_compute_command_buffer();
+                begin_command_buffer(compute_command_buffer);
                 return -1;
             }
         }
@@ -757,7 +709,7 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
     }
 
     // the allocator mapping capability selects the copy path for the whole group
-    const bool mappable = local_weight_vkallocator->mappable;
+    bool mappable = local_weight_vkallocator->mappable;
 
     VkAccessFlags upload_access = 0;
     VkPipelineStageFlags upload_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
@@ -777,7 +729,7 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
     // record one upload command buffer for the whole group
     if (!mappable)
     {
-        begin_upload_command_buffer();
+        begin_command_buffer(upload_command_buffer);
     }
 
     std::vector<VkMat> weight_group;
@@ -790,14 +742,13 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
         const VkMat& dst = resolved[i];
         const VkMat& dst_staging = staging_buffers[i];
 
-        const size_t size = dst.buffer_capacity();
+        size_t size = dst.buffer_capacity();
 
         // memcpy src to device or staging, overlapping the preceding compute
         if (dst_staging.data != src.data)
         {
             unsigned char* ptr = (unsigned char*)dst_staging.mapped_ptr();
             memcpy(ptr, src.mapped_ptr(), size);
-            memset(ptr + size, 0, alignSize(size, 4) - size);
             dst_staging.allocator->flush(dst_staging.data);
 
             // stash staging
@@ -814,7 +765,7 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
                 VkBufferMemoryBarrier barrier;
                 barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
                 barrier.pNext = 0;
-                barrier.srcAccessMask = dst_staging.data->mapped_ptr ? VK_ACCESS_HOST_WRITE_BIT : VK_ACCESS_MEMORY_WRITE_BIT;
+                barrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
                 barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
                 barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                 barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -822,9 +773,7 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
                 barrier.offset = dst_staging.buffer_offset();
                 barrier.size = size;
 
-                VkPipelineStageFlags src_stage = dst_staging.data->mapped_ptr ? VK_PIPELINE_STAGE_HOST_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-
-                vkCmdPipelineBarrier(upload_command_buffer, src_stage, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 1, &barrier, 0, 0);
+                vkCmdPipelineBarrier(upload_command_buffer, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 1, &barrier, 0, 0);
             }
 
             // overwrite the tensor range after its older compute has finished;
@@ -867,7 +816,7 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
     int upload_ret = 0;
     if (!mappable)
     {
-        end_upload_command_buffer();
+        end_command_buffer(upload_command_buffer);
 
         // reset fence
         {
@@ -895,8 +844,8 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
         // submit upload
         if (upload_ret == 0)
         {
-            const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-            const VkSemaphore signals[2] = {upload_upload_semaphore, upload_compute_semaphore};
+            VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+            VkSemaphore signals[2] = {upload_upload_semaphore, upload_compute_semaphore};
 
             VkSubmitInfo submits[2];
             submits[0].sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -939,8 +888,7 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
 
     // wait before releasing the preceding weights and reusing the compute command buffer
     {
-        int ret = wait_compute_command_buffer();
-        if (ret != 0)
+        if (wait_fence(compute_command_fence) != 0)
         {
             // retain both groups while submitted work may still be using them
             weight_buffers.insert(weight_buffers.end(), weight_group.begin(), weight_group.end());
@@ -960,8 +908,8 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
 
     // reset and begin compute command buffer
     {
-        reset_compute_command_buffer();
-        begin_compute_command_buffer();
+        reset_command_buffer(compute_command_buffer);
+        begin_command_buffer(compute_command_buffer);
     }
 
     if (upload_ret != 0)
@@ -972,7 +920,7 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
     // mapped writes and queue-family transfers still need a buffer barrier
     if (mappable || !vkdev->info.unified_compute_transfer_queue())
     {
-        const int weight_count = (int)weight_group.size();
+        int weight_count = (int)weight_group.size();
 
         VkBufferMemoryBarrier* barriers = new VkBufferMemoryBarrier[weight_count];
         for (int i = 0; i < weight_count; i++)
@@ -993,19 +941,21 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
         VkPipelineStageFlags src_stage = upload_stage;
         VkPipelineStageFlags dst_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
 
-        record r;
-        r.type = record::TYPE_buffer_barrers;
-        r.buffer_barrers.src_stage = src_stage;
-        r.buffer_barrers.dst_stage = dst_stage;
-        r.buffer_barrers.barrier_count = weight_count;
-        r.buffer_barrers.barriers = barriers;
-        delayed_records.push_back(r);
-    }
-
-    if (vkdev->info.support_VK_KHR_push_descriptor())
-    {
-        flush_records();
-        clear_records(false);
+        if (vkdev->info.support_VK_KHR_push_descriptor())
+        {
+            vkCmdPipelineBarrier(compute_command_buffer, src_stage, dst_stage, 0, 0, 0, weight_count, barriers, 0, 0);
+            delete[] barriers;
+        }
+        else
+        {
+            record r;
+            r.type = record::TYPE_buffer_barrers;
+            r.buffer_barrers.src_stage = src_stage;
+            r.buffer_barrers.dst_stage = dst_stage;
+            r.buffer_barrers.barrier_count = weight_count;
+            r.buffer_barrers.barriers = barriers;
+            delayed_records.push_back(r);
+        }
     }
 
     return 0;
@@ -1019,27 +969,27 @@ void VkComputePrivate::flush_records()
 
         switch (r.type)
         {
-        case VkComputePrivate::record::TYPE_copy_buffer:
+        case record::TYPE_copy_buffer:
         {
             vkCmdCopyBuffer(compute_command_buffer, r.copy_buffer.src, r.copy_buffer.dst, r.copy_buffer.region_count, r.copy_buffer.regions);
             break;
         }
-        case VkComputePrivate::record::TYPE_copy_image:
+        case record::TYPE_copy_image:
         {
             vkCmdCopyImage(compute_command_buffer, r.copy_image.src, r.copy_image.src_layout, r.copy_image.dst, r.copy_image.dst_layout, r.copy_image.region_count, r.copy_image.regions);
             break;
         }
-        case VkComputePrivate::record::TYPE_copy_buffer_to_image:
+        case record::TYPE_copy_buffer_to_image:
         {
             vkCmdCopyBufferToImage(compute_command_buffer, r.copy_buffer_to_image.src, r.copy_buffer_to_image.dst, r.copy_buffer_to_image.layout, r.copy_buffer_to_image.region_count, r.copy_buffer_to_image.regions);
             break;
         }
-        case VkComputePrivate::record::TYPE_copy_image_to_buffer:
+        case record::TYPE_copy_image_to_buffer:
         {
             vkCmdCopyImageToBuffer(compute_command_buffer, r.copy_image_to_buffer.src, r.copy_image_to_buffer.layout, r.copy_image_to_buffer.dst, r.copy_image_to_buffer.region_count, r.copy_image_to_buffer.regions);
             break;
         }
-        case VkComputePrivate::record::TYPE_bind_pipeline:
+        case record::TYPE_bind_pipeline:
         {
             vkCmdBindPipeline(compute_command_buffer, r.bind_pipeline.bind_point, r.bind_pipeline.pipeline);
 #if NCNN_COVERAGE
@@ -1047,38 +997,38 @@ void VkComputePrivate::flush_records()
 #endif
             break;
         }
-        case VkComputePrivate::record::TYPE_bind_descriptorsets:
+        case record::TYPE_bind_descriptorsets:
         {
             vkCmdBindDescriptorSets(compute_command_buffer, r.bind_descriptorsets.bind_point, r.bind_descriptorsets.pipeline_layout, 0, r.bind_descriptorsets.descriptorset_count, &descriptorsets[r.bind_descriptorsets.descriptorset_offset], 0, 0);
             break;
         }
-        case VkComputePrivate::record::TYPE_push_constants:
+        case record::TYPE_push_constants:
         {
             vkCmdPushConstants(compute_command_buffer, r.push_constants.pipeline_layout, r.push_constants.stage_flags, 0, r.push_constants.size, r.push_constants.values);
             break;
         }
-        case VkComputePrivate::record::TYPE_dispatch:
+        case record::TYPE_dispatch:
         {
             vkCmdDispatch(compute_command_buffer, r.dispatch.group_count_x, r.dispatch.group_count_y, r.dispatch.group_count_z);
             break;
         }
-        case VkComputePrivate::record::TYPE_memory_barrers:
+        case record::TYPE_memory_barrers:
         {
             vkCmdPipelineBarrier(compute_command_buffer, r.memory_barrers.src_stage, r.memory_barrers.dst_stage, 0, r.memory_barrers.barrier_count, r.memory_barrers.barriers, 0, 0, 0, 0);
             break;
         }
-        case VkComputePrivate::record::TYPE_buffer_barrers:
+        case record::TYPE_buffer_barrers:
         {
             vkCmdPipelineBarrier(compute_command_buffer, r.buffer_barrers.src_stage, r.buffer_barrers.dst_stage, 0, 0, 0, r.buffer_barrers.barrier_count, r.buffer_barrers.barriers, 0, 0);
             break;
         }
-        case VkComputePrivate::record::TYPE_image_barrers:
+        case record::TYPE_image_barrers:
         {
             vkCmdPipelineBarrier(compute_command_buffer, r.image_barrers.src_stage, r.image_barrers.dst_stage, 0, 0, 0, 0, 0, r.image_barrers.barrier_count, r.image_barrers.barriers);
             break;
         }
 #if NCNN_BENCHMARK
-        case VkComputePrivate::record::TYPE_write_timestamp:
+        case record::TYPE_write_timestamp:
         {
             if (query_pool)
             {
@@ -1087,9 +1037,9 @@ void VkComputePrivate::flush_records()
             break;
         }
 #endif // NCNN_BENCHMARK
-        case VkComputePrivate::record::TYPE_post_download:
-        case VkComputePrivate::record::TYPE_post_cast_float16_to_float32:
-        case VkComputePrivate::record::TYPE_post_cast_bfloat16_to_float32:
+        case record::TYPE_post_download:
+        case record::TYPE_post_cast_float16_to_float32:
+        case record::TYPE_post_cast_bfloat16_to_float32:
         default:
             break;
         }
@@ -1131,7 +1081,7 @@ void VkComputePrivate::clear_records(bool all)
         default:
             break;
         }
-        if (!all && r.type >= record::TYPE_post_download)
+        if (!all && (r.type == record::TYPE_post_download || r.type == record::TYPE_post_cast_float16_to_float32 || r.type == record::TYPE_post_cast_bfloat16_to_float32))
             delayed_records[remaining++] = r;
     }
     delayed_records.resize(remaining);
@@ -2468,56 +2418,68 @@ void VkCompute::record_pipeline(const Pipeline* pipeline, const std::vector<VkMa
         }
     }
 
-    // record push constants
-    if (constant_count > 0)
+    // record push constants and dispatch
     {
-        if (vkdev->info.support_VK_KHR_push_descriptor())
-        {
-            vkCmdPushConstants(d->compute_command_buffer, pipeline->pipeline_layout(), VK_SHADER_STAGE_COMPUTE_BIT, 0, constant_count * sizeof(vk_constant_type), constants.data());
-        }
-        else
-        {
-            uint32_t size = constant_count * sizeof(vk_constant_type);
-            unsigned char* constant_values = new unsigned char[size];
-            memcpy(constant_values, constants.data(), size);
+        uint32_t group_count_x = ((uint64_t)dispatcher.w + pipeline->local_size_x() - 1) / pipeline->local_size_x();
+        uint32_t group_count_y = ((uint64_t)dispatcher.h * (dispatcher.d ? dispatcher.d : 1) + pipeline->local_size_y() - 1) / pipeline->local_size_y();
+        uint32_t group_count_z = ((uint64_t)dispatcher.c + pipeline->local_size_z() - 1) / pipeline->local_size_z();
 
-            VkComputePrivate::record r;
-            r.type = VkComputePrivate::record::TYPE_push_constants;
-            r.push_constants.pipeline_layout = pipeline->pipeline_layout();
-            r.push_constants.stage_flags = VK_SHADER_STAGE_COMPUTE_BIT;
-            r.push_constants.size = size;
-            r.push_constants.values = constant_values;
-            d->delayed_records.push_back(r);
-        }
-    }
+        uint32_t max_group_count_x = vkdev->info.max_workgroup_count_x();
+        uint32_t max_group_count_y = vkdev->info.max_workgroup_count_y();
+        uint32_t max_group_count_z = vkdev->info.max_workgroup_count_z();
 
-    // record dispatch
-    {
-        uint32_t group_count_x = (dispatcher.w + pipeline->local_size_x() - 1) / pipeline->local_size_x();
-        uint32_t group_count_y = (dispatcher.h * (dispatcher.d ? dispatcher.d : 1) + pipeline->local_size_y() - 1) / pipeline->local_size_y();
-        uint32_t group_count_z = (dispatcher.c + pipeline->local_size_z() - 1) / pipeline->local_size_z();
+        std::vector<vk_constant_type> values(constant_count + 6);
+        uint32_t constant_size = values.size() * sizeof(vk_constant_type);
+        for (int i = 0; i < constant_count; i++)
+            values[i] = constants[i];
+        values[constant_count + 3].u32 = group_count_x;
+        values[constant_count + 4].u32 = group_count_y;
+        values[constant_count + 5].u32 = group_count_z;
 
-        const uint32_t max_group_count_x = vkdev->info.max_workgroup_count_x();
-        const uint32_t max_group_count_y = vkdev->info.max_workgroup_count_y();
-        const uint32_t max_group_count_z = vkdev->info.max_workgroup_count_z();
-        if (group_count_x > max_group_count_x || group_count_y > max_group_count_y || group_count_z > max_group_count_z)
+        // split the logical grid into disjoint rectangles
+        // all dispatches share the same pipeline and descriptors; only the workgroup base changes
+        for (uint64_t z = 0; z < group_count_z; z += max_group_count_z)
         {
-            NCNN_LOGE("warning: vkCmdDispatch workgroup count (%u, %u, %u) exceeds device limits (%u, %u, %u)",
-                      group_count_x, group_count_y, group_count_z, max_group_count_x, max_group_count_y, max_group_count_z);
-        }
+            for (uint64_t y = 0; y < group_count_y; y += max_group_count_y)
+            {
+                for (uint64_t x = 0; x < group_count_x; x += max_group_count_x)
+                {
+                    values[constant_count + 0].u32 = (uint32_t)x;
+                    values[constant_count + 1].u32 = (uint32_t)y;
+                    values[constant_count + 2].u32 = (uint32_t)z;
 
-        if (vkdev->info.support_VK_KHR_push_descriptor())
-        {
-            vkCmdDispatch(d->compute_command_buffer, group_count_x, group_count_y, group_count_z);
-        }
-        else
-        {
-            VkComputePrivate::record r;
-            r.type = VkComputePrivate::record::TYPE_dispatch;
-            r.dispatch.group_count_x = group_count_x;
-            r.dispatch.group_count_y = group_count_y;
-            r.dispatch.group_count_z = group_count_z;
-            d->delayed_records.push_back(r);
+                    uint32_t gx = (uint32_t)std::min((uint64_t)max_group_count_x, group_count_x - x);
+                    uint32_t gy = (uint32_t)std::min((uint64_t)max_group_count_y, group_count_y - y);
+                    uint32_t gz = (uint32_t)std::min((uint64_t)max_group_count_z, group_count_z - z);
+
+                    if (vkdev->info.support_VK_KHR_push_descriptor())
+                    {
+                        vkCmdPushConstants(d->compute_command_buffer, pipeline->pipeline_layout(), VK_SHADER_STAGE_COMPUTE_BIT, 0, constant_size, values.data());
+                        vkCmdDispatch(d->compute_command_buffer, gx, gy, gz);
+                    }
+                    else
+                    {
+                        {
+                            unsigned char* constant_values = new unsigned char[constant_size];
+                            memcpy(constant_values, values.data(), constant_size);
+                            VkComputePrivate::record r;
+                            r.type = VkComputePrivate::record::TYPE_push_constants;
+                            r.push_constants.pipeline_layout = pipeline->pipeline_layout();
+                            r.push_constants.stage_flags = VK_SHADER_STAGE_COMPUTE_BIT;
+                            r.push_constants.size = constant_size;
+                            r.push_constants.values = constant_values;
+                            d->delayed_records.push_back(r);
+                        }
+
+                        VkComputePrivate::record r;
+                        r.type = VkComputePrivate::record::TYPE_dispatch;
+                        r.dispatch.group_count_x = gx;
+                        r.dispatch.group_count_y = gy;
+                        r.dispatch.group_count_z = gz;
+                        d->delayed_records.push_back(r);
+                    }
+                }
+            }
         }
 
         d->pending_dispatch_total += (uint64_t)group_count_x * group_count_y * group_count_z;
@@ -2754,12 +2716,28 @@ void VkCompute::record_import_android_hardware_buffer(const ImportAndroidHardwar
         uint32_t group_count_y = (dst.h + pipeline->local_size_y() - 1) / pipeline->local_size_y();
         uint32_t group_count_z = (dst.c + pipeline->local_size_z() - 1) / pipeline->local_size_z();
 
+        uint32_t values[6] = {0, 0, 0, group_count_x, group_count_y, group_count_z};
+
         if (vkdev->info.support_VK_KHR_push_descriptor())
         {
+            vkCmdPushConstants(d->compute_command_buffer, pipeline->pipeline_layout(), VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(values), values);
             vkCmdDispatch(d->compute_command_buffer, group_count_x, group_count_y, group_count_z);
         }
         else
         {
+            {
+                unsigned char* constant_values = new unsigned char[sizeof(values)];
+                memcpy(constant_values, values, sizeof(values));
+
+                VkComputePrivate::record r;
+                r.type = VkComputePrivate::record::TYPE_push_constants;
+                r.push_constants.pipeline_layout = pipeline->pipeline_layout();
+                r.push_constants.stage_flags = VK_SHADER_STAGE_COMPUTE_BIT;
+                r.push_constants.size = sizeof(values);
+                r.push_constants.values = constant_values;
+                d->delayed_records.push_back(r);
+            }
+
             VkComputePrivate::record r;
             r.type = VkComputePrivate::record::TYPE_dispatch;
             r.dispatch.group_count_x = group_count_x;
@@ -2790,10 +2768,11 @@ int VkCompute::submit_and_wait()
 
     // reset fence
     {
-        ret = vkResetFences(vkdev->vkdevice(), 1, &d->compute_command_fence);
-        if (ret != VK_SUCCESS)
+        VkResult vkret = vkResetFences(vkdev->vkdevice(), 1, &d->compute_command_fence);
+        if (vkret != VK_SUCCESS)
         {
-            NCNN_LOGE("vkResetFences failed %d", ret);
+            NCNN_LOGE("vkResetFences failed %d", vkret);
+            ret = -1;
         }
     }
 
@@ -2803,7 +2782,7 @@ int VkCompute::submit_and_wait()
         VkQueue compute_queue = vkdev->acquire_queue(vkdev->info.compute_queue_family_index());
         if (compute_queue == 0)
         {
-            NCNN_LOGE("out of weight compute queue");
+            NCNN_LOGE("out of compute queue");
             ret = -1;
         }
         else
@@ -2822,7 +2801,7 @@ int VkCompute::submit_and_wait()
                 // consume the upload-chain tail so all four handles can survive reset
                 if (d->upload_upload_pending)
                     waits[wait_count++] = d->upload_upload_semaphore;
-                const VkPipelineStageFlags wait_stages[4] = {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};
+                VkPipelineStageFlags wait_stages[4] = {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};
 
                 VkSubmitInfo submitInfo;
                 submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -2835,10 +2814,11 @@ int VkCompute::submit_and_wait()
                 submitInfo.signalSemaphoreCount = 0;
                 submitInfo.pSignalSemaphores = 0;
 
-                ret = vkQueueSubmit(compute_queue, 1, &submitInfo, d->compute_command_fence);
-                if (ret != VK_SUCCESS)
+                VkResult vkret = vkQueueSubmit(compute_queue, 1, &submitInfo, d->compute_command_fence);
+                if (vkret != VK_SUCCESS)
                 {
-                    NCNN_LOGE("vkQueueSubmit failed %d", ret);
+                    NCNN_LOGE("vkQueueSubmit failed %d", vkret);
+                    ret = -1;
                 }
                 else
                 {
@@ -2856,15 +2836,13 @@ int VkCompute::submit_and_wait()
     // wait
     if (d->executing)
     {
-        int ret = d->wait_compute_command_buffer();
-        if (ret != 0)
+        if (d->wait_fence(d->compute_command_fence) != 0)
             return -1;
         d->executing = false;
     }
     if (d->upload_upload_pending)
     {
-        int ret = d->wait_upload_command_buffer();
-        if (ret != 0)
+        if (d->wait_fence(d->upload_command_fence) != 0)
             return -1;
         d->upload_upload_pending = false;
     }
@@ -2872,18 +2850,7 @@ int VkCompute::submit_and_wait()
     // discard unconsumed signals after interrupted submission
     if (d->compute_compute_pending)
     {
-        vkDestroySemaphore(vkdev->vkdevice(), d->compute_compute_semaphore, 0);
-        vkDestroySemaphore(vkdev->vkdevice(), d->upload_upload_semaphore, 0);
-        vkDestroySemaphore(vkdev->vkdevice(), d->compute_upload_semaphore, 0);
-        vkDestroySemaphore(vkdev->vkdevice(), d->upload_compute_semaphore, 0);
-        d->compute_compute_semaphore = 0;
-        d->upload_upload_semaphore = 0;
-        d->compute_upload_semaphore = 0;
-        d->upload_compute_semaphore = 0;
-        d->compute_compute_pending = false;
-        d->upload_upload_pending = false;
-        d->compute_upload_pending = false;
-        d->upload_compute_pending = false;
+        d->destroy_semaphores();
     }
     if (ret != 0)
         return -1;
@@ -2955,39 +2922,26 @@ int VkCompute::reset()
 {
     if (d->executing)
     {
-        int ret = d->wait_compute_command_buffer();
-        if (ret != 0)
+        if (d->wait_fence(d->compute_command_fence) != 0)
             return -1;
         d->executing = false;
     }
     if (d->upload_upload_pending)
     {
-        int ret = d->wait_upload_command_buffer();
-        if (ret != 0)
+        if (d->wait_fence(d->upload_command_fence) != 0)
             return -1;
         d->upload_upload_pending = false;
     }
 
     if (d->compute_compute_pending)
     {
-        vkDestroySemaphore(vkdev->vkdevice(), d->compute_compute_semaphore, 0);
-        vkDestroySemaphore(vkdev->vkdevice(), d->upload_upload_semaphore, 0);
-        vkDestroySemaphore(vkdev->vkdevice(), d->compute_upload_semaphore, 0);
-        vkDestroySemaphore(vkdev->vkdevice(), d->upload_compute_semaphore, 0);
-        d->compute_compute_semaphore = 0;
-        d->upload_upload_semaphore = 0;
-        d->compute_upload_semaphore = 0;
-        d->upload_compute_semaphore = 0;
-        d->compute_compute_pending = false;
-        d->upload_upload_pending = false;
-        d->compute_upload_pending = false;
-        d->upload_compute_pending = false;
+        d->destroy_semaphores();
     }
 
     // reset command buffers before releasing upload and weight views
-    if (d->reset_compute_command_buffer() != 0)
+    if (d->reset_command_buffer(d->compute_command_buffer) != 0)
         return -1;
-    if (d->reset_upload_command_buffer() != 0)
+    if (d->reset_command_buffer(d->upload_command_buffer) != 0)
         return -1;
 
     d->upload_staging_buffers.clear();
@@ -2995,36 +2949,8 @@ int VkCompute::reset()
     d->download_post_mats_fp16.clear();
     d->download_post_mats.clear();
 
-    for (size_t i = 0; i < d->image_blocks_to_destroy.size(); i++)
-    {
-        VkImageMemory* ptr = d->image_blocks_to_destroy[i];
-
-        int old_command_refcount = NCNN_XADD(&ptr->command_refcount, -1);
-        if (ptr->refcount == 0 && old_command_refcount == 1)
-        {
-            // no userspace reference and we are the last command reference
-            vkDestroyImageView(vkdev->vkdevice(), ptr->imageview, 0);
-            vkDestroyImage(vkdev->vkdevice(), ptr->image, 0);
-
-            delete ptr;
-        }
-        else
-        {
-            // reference exists in user code or other command
-        }
-    }
-    d->image_blocks_to_destroy.clear();
-
-    if (!vkdev->info.support_VK_KHR_push_descriptor())
-    {
-        for (size_t i = 0; i < d->descriptorsets.size(); i++)
-        {
-            vkFreeDescriptorSets(vkdev->vkdevice(), d->descriptor_pools[i], 1, &d->descriptorsets[i]);
-            vkDestroyDescriptorPool(vkdev->vkdevice(), d->descriptor_pools[i], 0);
-        }
-        d->descriptor_pools.clear();
-        d->descriptorsets.clear();
-    }
+    d->clear_image_blocks();
+    d->clear_descriptorsets();
 
     d->clear_records(true);
     d->weight_buffers.clear();
@@ -3042,73 +2968,12 @@ int VkCompute::reset()
         }
     }
 
-    // compute_compute_semaphore
-    if (!d->compute_compute_semaphore)
-    {
-        VkSemaphoreCreateInfo semaphoreCreateInfo;
-        semaphoreCreateInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-        semaphoreCreateInfo.pNext = 0;
-        semaphoreCreateInfo.flags = 0;
-
-        VkResult ret = vkCreateSemaphore(vkdev->vkdevice(), &semaphoreCreateInfo, 0, &d->compute_compute_semaphore);
-        if (ret != VK_SUCCESS)
-        {
-            NCNN_LOGE("vkCreateSemaphore failed %d", ret);
-            return -1;
-        }
-    }
-
-    // upload_upload_semaphore
-    if (!d->upload_upload_semaphore)
-    {
-        VkSemaphoreCreateInfo semaphoreCreateInfo;
-        semaphoreCreateInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-        semaphoreCreateInfo.pNext = 0;
-        semaphoreCreateInfo.flags = 0;
-
-        VkResult ret = vkCreateSemaphore(vkdev->vkdevice(), &semaphoreCreateInfo, 0, &d->upload_upload_semaphore);
-        if (ret != VK_SUCCESS)
-        {
-            NCNN_LOGE("vkCreateSemaphore failed %d", ret);
-            return -1;
-        }
-    }
-
-    // compute_upload_semaphore
-    if (!d->compute_upload_semaphore)
-    {
-        VkSemaphoreCreateInfo semaphoreCreateInfo;
-        semaphoreCreateInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-        semaphoreCreateInfo.pNext = 0;
-        semaphoreCreateInfo.flags = 0;
-
-        VkResult ret = vkCreateSemaphore(vkdev->vkdevice(), &semaphoreCreateInfo, 0, &d->compute_upload_semaphore);
-        if (ret != VK_SUCCESS)
-        {
-            NCNN_LOGE("vkCreateSemaphore failed %d", ret);
-            return -1;
-        }
-    }
-
-    // upload_compute_semaphore
-    if (!d->upload_compute_semaphore)
-    {
-        VkSemaphoreCreateInfo semaphoreCreateInfo;
-        semaphoreCreateInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-        semaphoreCreateInfo.pNext = 0;
-        semaphoreCreateInfo.flags = 0;
-
-        VkResult ret = vkCreateSemaphore(vkdev->vkdevice(), &semaphoreCreateInfo, 0, &d->upload_compute_semaphore);
-        if (ret != VK_SUCCESS)
-        {
-            NCNN_LOGE("vkCreateSemaphore failed %d", ret);
-            return -1;
-        }
-    }
+    if (d->create_semaphores() != 0)
+        return -1;
 
     // begin compute command buffer
     {
-        d->begin_compute_command_buffer();
+        d->begin_command_buffer(d->compute_command_buffer);
     }
 
 #if NCNN_BENCHMARK
@@ -3768,8 +3633,8 @@ void VkTransfer::record_upload(const Mat& src, VkMat& dst, const Option& opt, bo
         }
     }
 
-    dst.data->access_flags = dst.data->storage_type == 0 ? VK_ACCESS_SHADER_READ_BIT : VK_ACCESS_HOST_WRITE_BIT;
-    dst.data->stage_flags = dst.data->storage_type == 0 ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_HOST_BIT;
+    dst.data->access_flags = VK_ACCESS_SHADER_READ_BIT;
+    dst.data->stage_flags = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
 
     // stash staging
     d->upload_staging_buffers.push_back(dst_staging);

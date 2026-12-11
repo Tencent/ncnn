@@ -521,6 +521,11 @@ public:
         if (!VirtualProtect(m.base, m.mapped_size, PAGE_READONLY, &old_protect)) return -1;
         return 0;
     }
+    // advise the OS that resident pages can be reclaimed without invalidating the view
+    static void release_pages(const Mapping& m)
+    {
+        if (m.base) VirtualUnlock(m.base, m.mapped_size);
+    }
 private:
     TemporaryFile(const TemporaryFile&);
     TemporaryFile& operator=(const TemporaryFile&);
@@ -655,6 +660,15 @@ public:
         if (mprotect(m.base, m.mapped_size, PROT_READ) != 0) return -1;
         return 0;
     }
+    // advise the OS that resident pages can be reclaimed without invalidating the view
+    static void release_pages(const Mapping& m)
+    {
+#if !defined __OHOS__ && defined MADV_DONTNEED
+        if (m.base) madvise(m.base, m.mapped_size, MADV_DONTNEED);
+#else
+        (void)m;
+#endif
+    }
 private:
     TemporaryFile(const TemporaryFile&);
     TemporaryFile& operator=(const TemporaryFile&);
@@ -685,6 +699,7 @@ public:
     int map(uint64_t /*offset*/, size_t /*size*/, Mapping& /*m*/) { return -1; }
     static void unmap(Mapping& /*m*/) {}
     static int flush_readonly(const Mapping& /*m*/) { return -1; }
+    static void release_pages(const Mapping& /*m*/) {}
 private:
     TemporaryFile(const TemporaryFile&);
     TemporaryFile& operator=(const TemporaryFile&);
