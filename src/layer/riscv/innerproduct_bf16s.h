@@ -9,12 +9,12 @@ void innerproduct_bf16s_zvfbfwma(const Mat& bottom_blob, Mat& top_blob, const Ma
 #endif
 
 #if __riscv_vector
-static inline vfloat32m2_t innerproduct_bf16s_fmacc(vfloat32m2_t sum, const unsigned short* scalar, vuint16m1_t v, size_t vl)
+static inline vfloat32m2_t vfmacc_bf16s(vfloat32m2_t _sum, const unsigned short* ptr, vuint16m1_t _p, size_t vl)
 {
 #if __riscv_zvfbfwma
-    return __riscv_vfwmaccbf16_vf_f32m2(sum, *(const __bf16*)scalar, __riscv_vreinterpret_v_u16m1_bf16m1(v), vl);
+    return __riscv_vfwmaccbf16_vf_f32m2(_sum, *(const __bf16*)ptr, __riscv_vreinterpret_v_u16m1_bf16m1(_p), vl);
 #else
-    return __riscv_vfmacc_vf_f32m2(sum, bfloat16_to_float32(*scalar), bfloat2float_rvv(v, vl), vl);
+    return __riscv_vfmacc_vf_f32m2(_sum, bfloat16_to_float32(*ptr), bfloat2float_rvv(_p, vl), vl);
 #endif
 }
 
@@ -30,17 +30,21 @@ static void innerproduct_packn_bf16s(const unsigned short* m, unsigned short* ou
     int i = 0;
     for (; i + 3 < num_input; i += 4)
     {
-        _sum0 = innerproduct_bf16s_fmacc(_sum0, m, __riscv_vle16_v_u16m1(kptr, vl), vl);
-        _sum1 = innerproduct_bf16s_fmacc(_sum1, m + 1, __riscv_vle16_v_u16m1(kptr + packn, vl), vl);
-        _sum2 = innerproduct_bf16s_fmacc(_sum2, m + 2, __riscv_vle16_v_u16m1(kptr + packn * 2, vl), vl);
-        _sum3 = innerproduct_bf16s_fmacc(_sum3, m + 3, __riscv_vle16_v_u16m1(kptr + packn * 3, vl), vl);
+        _sum0 = vfmacc_bf16s(_sum0, m, __riscv_vle16_v_u16m1(kptr, vl), vl);
+        _sum1 = vfmacc_bf16s(_sum1, m + 1, __riscv_vle16_v_u16m1(kptr + packn, vl), vl);
+        _sum2 = vfmacc_bf16s(_sum2, m + 2, __riscv_vle16_v_u16m1(kptr + packn * 2, vl), vl);
+        _sum3 = vfmacc_bf16s(_sum3, m + 3, __riscv_vle16_v_u16m1(kptr + packn * 3, vl), vl);
         m += 4;
         kptr += packn * 4;
     }
-    _sum0 = __riscv_vfadd_vv_f32m2(__riscv_vfadd_vv_f32m2(_sum0, _sum1, vl), __riscv_vfadd_vv_f32m2(_sum2, _sum3, vl), vl);
+    _sum0 = __riscv_vfadd_vv_f32m2(_sum0, _sum1, vl);
+    _sum2 = __riscv_vfadd_vv_f32m2(_sum2, _sum3, vl);
+    _sum0 = __riscv_vfadd_vv_f32m2(_sum0, _sum2, vl);
+
     for (; i < num_input; i++)
     {
-        _sum0 = innerproduct_bf16s_fmacc(_sum0, m++, __riscv_vle16_v_u16m1(kptr, vl), vl);
+        _sum0 = vfmacc_bf16s(_sum0, m, __riscv_vle16_v_u16m1(kptr, vl), vl);
+        m += 1;
         kptr += packn;
     }
 
@@ -51,7 +55,7 @@ static void innerproduct_packn_bf16s(const unsigned short* m, unsigned short* ou
 static void innerproduct_pack1_bf16s(const unsigned short* m, unsigned short* outptr, const unsigned short* kptr, const float* bias, int num_input, int num_output, int activation_type, const Mat& activation_params)
 {
     const size_t vlmax = __riscv_vsetvlmax_e16m1();
-    const size_t vl0 = std::min(vlmax, (size_t)num_input);
+    const size_t vl_reduce = std::min(vlmax, (size_t)num_input);
 
     if (num_output == 4)
     {
@@ -90,12 +94,11 @@ static void innerproduct_pack1_bf16s(const unsigned short* m, unsigned short* ou
             n -= vl;
         }
 
-        const size_t vl = vl0;
-        vfloat32m1_t _zero = __riscv_vfmv_s_f_f32m1(0.f, vl);
-        float sum0 = __riscv_vfmv_f_s_f32m1_f32(__riscv_vfredusum_vs_f32m2_f32m1(_sum0, _zero, vl));
-        float sum1 = __riscv_vfmv_f_s_f32m1_f32(__riscv_vfredusum_vs_f32m2_f32m1(_sum1, _zero, vl));
-        float sum2 = __riscv_vfmv_f_s_f32m1_f32(__riscv_vfredusum_vs_f32m2_f32m1(_sum2, _zero, vl));
-        float sum3 = __riscv_vfmv_f_s_f32m1_f32(__riscv_vfredusum_vs_f32m2_f32m1(_sum3, _zero, vl));
+        vfloat32m1_t _zero = __riscv_vfmv_s_f_f32m1(0.f, vl_reduce);
+        float sum0 = __riscv_vfmv_f_s_f32m1_f32(__riscv_vfredusum_vs_f32m2_f32m1(_sum0, _zero, vl_reduce));
+        float sum1 = __riscv_vfmv_f_s_f32m1_f32(__riscv_vfredusum_vs_f32m2_f32m1(_sum1, _zero, vl_reduce));
+        float sum2 = __riscv_vfmv_f_s_f32m1_f32(__riscv_vfredusum_vs_f32m2_f32m1(_sum2, _zero, vl_reduce));
+        float sum3 = __riscv_vfmv_f_s_f32m1_f32(__riscv_vfredusum_vs_f32m2_f32m1(_sum3, _zero, vl_reduce));
         outptr[0] = float32_to_bfloat16(activation_ss(sum0 + (bias ? bias[0] : 0.f), activation_type, activation_params));
         outptr[1] = float32_to_bfloat16(activation_ss(sum1 + (bias ? bias[1] : 0.f), activation_type, activation_params));
         outptr[2] = float32_to_bfloat16(activation_ss(sum2 + (bias ? bias[2] : 0.f), activation_type, activation_params));
@@ -125,9 +128,8 @@ static void innerproduct_pack1_bf16s(const unsigned short* m, unsigned short* ou
             wptr += vl;
             n -= vl;
         }
-        const size_t vl = vl0;
-        vfloat32m1_t _bias = __riscv_vfmv_s_f_f32m1(bias ? bias[p] : 0.f, vl);
-        float sum = __riscv_vfmv_f_s_f32m1_f32(__riscv_vfredusum_vs_f32m2_f32m1(_sum, _bias, vl));
+        vfloat32m1_t _bias = __riscv_vfmv_s_f_f32m1(bias ? bias[p] : 0.f, vl_reduce);
+        float sum = __riscv_vfmv_f_s_f32m1_f32(__riscv_vfredusum_vs_f32m2_f32m1(_sum, _bias, vl_reduce));
         outptr[p] = float32_to_bfloat16(activation_ss(sum, activation_type, activation_params));
     }
 }
@@ -135,14 +137,14 @@ static void innerproduct_pack1_bf16s(const unsigned short* m, unsigned short* ou
 static void innerproduct_gemm_packn_bf16s(const unsigned short* m, unsigned short* outptr, const unsigned short* kptr, const float* bias, int num_input, int num_output, int elempack, int weight_elempack, int activation_type, const Mat& activation_params)
 {
     const size_t vl = __riscv_vsetvl_e16m1(elempack);
-    const int stride = weight_elempack == 1 ? num_input : 1;
+    const int kstep = weight_elempack == 1 ? num_input : 1;
 
     if (num_output == 4)
     {
         const unsigned short* kptr0 = kptr;
-        const unsigned short* kptr1 = kptr + stride;
-        const unsigned short* kptr2 = kptr + stride * 2;
-        const unsigned short* kptr3 = kptr + stride * 3;
+        const unsigned short* kptr1 = kptr + kstep;
+        const unsigned short* kptr2 = kptr + kstep * 2;
+        const unsigned short* kptr3 = kptr + kstep * 3;
         vfloat32m2_t _sum0 = __riscv_vfmv_v_f_f32m2(bias ? bias[0] : 0.f, vl);
         vfloat32m2_t _sum1 = __riscv_vfmv_v_f_f32m2(bias ? bias[1] : 0.f, vl);
         vfloat32m2_t _sum2 = __riscv_vfmv_v_f_f32m2(bias ? bias[2] : 0.f, vl);
@@ -184,11 +186,11 @@ static void innerproduct_gemm_packn_bf16s(const unsigned short* m, unsigned shor
     for (int p = 0; p < num_output; p++)
     {
         const unsigned short* sptr = m;
-        const unsigned short* wptr = kptr + p * stride;
+        const unsigned short* wptr = kptr + p * kstep;
         vfloat32m2_t _sum = __riscv_vfmv_v_f_f32m2(bias ? bias[p] : 0.f, vl);
         for (int i = 0; i < num_input; i++)
         {
-            _sum = innerproduct_bf16s_fmacc(_sum, wptr, __riscv_vle16_v_u16m1(sptr, vl), vl);
+            _sum = vfmacc_bf16s(_sum, wptr, __riscv_vle16_v_u16m1(sptr, vl), vl);
             sptr += elempack;
             wptr += weight_elempack;
         }
@@ -215,40 +217,44 @@ static void innerproduct_bf16s(const Mat& bottom_blob, Mat& top_blob, const Mat&
     }
 #endif
 
+    const bool gemm = bottom_blob.dims == 2;
     const int h = top_blob.h;
-    const int num_output = top_blob.w * (top_blob.dims == 1 ? top_blob.elempack : 1);
-    const int elempack = bottom_blob.dims == 2 ? bottom_blob.elempack : 1;
+    const int num_output = gemm ? top_blob.w : top_blob.w * top_blob.elempack;
+    const int elempack = gemm ? bottom_blob.elempack : 1;
     const int weight_elempack = weight_data_tm.elempack;
-    const float* bias_ptr = bias_data;
+    const float* bias_data_ptr = bias_data;
 
+    int num_output_tile = 1;
 #if __riscv_vector
-    const int outch_block = weight_elempack > 1 ? (elempack == 1 ? weight_elempack : std::min(weight_elempack, 4)) : 4;
-#else
-    const int outch_block = 1;
+    num_output_tile = 4;
+    if (weight_elempack > 1)
+    {
+        num_output_tile = elempack == 1 ? weight_elempack : std::min(weight_elempack, 4);
+    }
 #endif
-    const int nn_num_output = (num_output + outch_block - 1) / outch_block;
+    const int nn_num_output = (num_output + num_output_tile - 1) / num_output_tile;
 
     #pragma omp parallel for num_threads(opt.num_threads)
-    for (int j = 0; j < h * nn_num_output; j++)
+    for (int jp = 0; jp < h * nn_num_output; jp++)
     {
-        const int q = j / nn_num_output;
-        const int p = (j % nn_num_output) * outch_block;
-        const unsigned short* m = (const unsigned short*)bottom_blob + (size_t)q * num_input * elempack;
-        unsigned short* outptr = (unsigned short*)top_blob + ((size_t)q * num_output + p) * elempack;
-        const unsigned short* kptr = (const unsigned short*)weight_data_tm + (size_t)(p / weight_elempack) * num_input * weight_elempack + p % weight_elempack;
-        const float* bias = bias_ptr ? bias_ptr + p : 0;
+        const int j = jp / nn_num_output;
+        const int p = (jp % nn_num_output) * num_output_tile;
+        const unsigned short* m = bottom_blob.row<const unsigned short>(j);
+        unsigned short* outptr = top_blob.row<unsigned short>(j) + (size_t)p * elempack;
+        const unsigned short* kptr = weight_data_tm.row<const unsigned short>(p / weight_elempack) + p % weight_elempack;
+        const float* bias = bias_data_ptr ? bias_data_ptr + p : 0;
 #if __riscv_vector
 #if __riscv_xtheadvector && !(NCNN_ZVFBFMIN && __riscv_zvfbfmin)
         unsigned long old_fxcr = csrr_fxcr();
         old_fxcr = csrrw_fxcr((old_fxcr | (1ul << 31)) & ~(7ul << 24));
 #endif
-        const int count = std::min(outch_block, num_output - p);
+        const int max_p = std::min(num_output_tile, num_output - p);
         if (elempack > 1)
-            innerproduct_gemm_packn_bf16s(m, outptr, kptr, bias, num_input, count, elempack, weight_elempack, activation_type, activation_params);
+            innerproduct_gemm_packn_bf16s(m, outptr, kptr, bias, num_input, max_p, elempack, weight_elempack, activation_type, activation_params);
         else if (weight_elempack > 1)
             innerproduct_packn_bf16s(m, outptr, kptr, bias, num_input, weight_elempack, activation_type, activation_params);
         else
-            innerproduct_pack1_bf16s(m, outptr, kptr, bias, num_input, count, activation_type, activation_params);
+            innerproduct_pack1_bf16s(m, outptr, kptr, bias, num_input, max_p, activation_type, activation_params);
 #if __riscv_xtheadvector && !(NCNN_ZVFBFMIN && __riscv_zvfbfmin)
         csrrw_fxcr(old_fxcr | (csrr_fxcr() & 0x3f));
 #endif

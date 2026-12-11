@@ -566,9 +566,11 @@ int InnerProduct_riscv::create_pipeline_bf16s(const Option& opt)
     if (weight_data_bf16.empty())
         return -100;
 
+    const Mat weight_data_r2 = weight_data_bf16.reshape(num_input, num_output);
+
     if (out_elempack == 1)
     {
-        weight_data_tm = weight_data_bf16;
+        weight_data_tm = weight_data_r2;
     }
     else
     {
@@ -576,14 +578,18 @@ int InnerProduct_riscv::create_pipeline_bf16s(const Option& opt)
         if (weight_data_tm.empty())
             return -100;
 
-        const unsigned short* weight_ptr = weight_data_bf16;
-        for (int q = 0; q < num_output / out_elempack; q++)
+        // src = inch-outch
+        // dst = pb-inch-outch/pb
+        for (int q = 0; q < num_output; q += out_elempack)
         {
-            unsigned short* g0 = weight_data_tm.row<unsigned short>(q);
+            unsigned short* g0 = weight_data_tm.row<unsigned short>(q / out_elempack);
+
             for (int p = 0; p < num_input; p++)
             {
                 for (int j = 0; j < out_elempack; j++)
-                    *g0++ = weight_ptr[(q * out_elempack + j) * num_input + p];
+                {
+                    *g0++ = weight_data_r2.row<const unsigned short>(q + j)[p];
+                }
             }
         }
     }
@@ -597,10 +603,15 @@ int InnerProduct_riscv::create_pipeline_bf16s(const Option& opt)
 int InnerProduct_riscv::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, const Option& opt) const
 {
     const int num_input = weight_data_size / num_output;
+
     if (bottom_blob.dims == 2 && bottom_blob.w == num_input)
     {
         // gemm
-        top_blob.create(num_output, bottom_blob.h, bottom_blob.elemsize, bottom_blob.elempack, opt.blob_allocator);
+        int h = bottom_blob.h;
+        size_t elemsize = bottom_blob.elemsize;
+        int elempack = bottom_blob.elempack;
+
+        top_blob.create(num_output, h, elemsize, elempack, opt.blob_allocator);
         if (top_blob.empty())
             return -100;
 
@@ -622,7 +633,9 @@ int InnerProduct_riscv::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, con
     }
 
     const int out_elempack = weight_data_tm.elempack;
-    top_blob.create(num_output / out_elempack, (size_t)2u * out_elempack, out_elempack, opt.blob_allocator);
+    const size_t out_elemsize = (size_t)2u * out_elempack;
+
+    top_blob.create(num_output / out_elempack, out_elemsize, out_elempack, opt.blob_allocator);
     if (top_blob.empty())
         return -100;
 
