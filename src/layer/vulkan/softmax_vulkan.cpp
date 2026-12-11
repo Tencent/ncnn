@@ -17,6 +17,13 @@ enum SoftmaxStridedStage
     SoftmaxStridedOnline = 3
 };
 
+enum SoftmaxTiledStage
+{
+    SoftmaxTiledTile = 0,
+    SoftmaxTiledMerge = 1,
+    SoftmaxTiledApply = 2
+};
+
 static bool set_linear_dispatch(VkMat& dispatcher, size_t groups, int threads, const GpuInfo& info)
 {
     const size_t x = std::min(groups, (size_t)std::min(info.max_workgroup_count_x(), (uint32_t)(INT_MAX / threads)));
@@ -72,23 +79,6 @@ Softmax_vulkan::Softmax_vulkan()
 
 int Softmax_vulkan::create_pipeline(const Option& opt)
 {
-    if (!opt.use_bf16_storage && !opt.use_bf16_packed && (opt.use_fp16_storage || opt.use_fp16_packed))
-    {
-        for (int stage = 0; stage < 3; stage++)
-        {
-            Pipeline* pipeline = new Pipeline(vkdev);
-            pipeline->set_local_size_xyz(64, 1, 1);
-
-            std::vector<vk_specialization_type> specializations(2);
-            specializations[0].i = pipeline->local_size_x();
-            specializations[1].i = stage;
-            pipeline_softmax_tiled[stage] = pipeline;
-            int ret = pipeline->create(LayerShaderType::softmax_tiled, opt, specializations);
-            if (ret != 0)
-                return ret;
-        }
-    }
-
     // a positive axis can be innermost for one rank and strided for another
     if (axis >= -1)
     {
@@ -120,9 +110,29 @@ int Softmax_vulkan::create_pipeline(const Option& opt)
             if (ret != 0)
                 return ret;
         }
-        if (axis == -1)
-            return 0;
     }
+
+    const bool use_fp16_tiled = !opt.use_bf16_storage && !opt.use_bf16_packed
+                                && (opt.use_fp16_storage ? axis >= -1 : opt.use_fp16_packed);
+    if (use_fp16_tiled)
+    {
+        for (int stage = 0; stage < 3; stage++)
+        {
+            Pipeline* pipeline = new Pipeline(vkdev);
+            pipeline->set_local_size_xyz(64, 1, 1);
+
+            std::vector<vk_specialization_type> specializations(2);
+            specializations[0].i = pipeline->local_size_x();
+            specializations[1].i = stage;
+            pipeline_softmax_tiled[stage] = pipeline;
+            int ret = pipeline->create(LayerShaderType::softmax_tiled, opt, specializations);
+            if (ret != 0)
+                return ret;
+        }
+    }
+
+    if (axis == -1)
+        return 0;
 
     // integrated GPUs can keep the statistics in one dispatch and avoid
     // reading and writing a separate workspace
@@ -300,10 +310,10 @@ int Softmax_vulkan::destroy_pipeline(const Option& /*opt*/)
 
 bool Softmax_vulkan::forward_inplace_tiled(VkMat& bottom_top_blob, int positive_axis, VkCompute& cmd, const Option& opt) const
 {
-    if (!pipeline_softmax_tiled[0] || bottom_top_blob.elempack != 1 || bottom_top_blob.empty() || bottom_top_blob.cstep % 4 != 0)
+    if (!pipeline_softmax_tiled[SoftmaxTiledTile] || bottom_top_blob.elempack != 1 || bottom_top_blob.empty() || bottom_top_blob.cstep % 4 != 0)
         return false;
 
-    const int threads = pipeline_softmax_tiled[0]->local_size_x();
+    const int threads = pipeline_softmax_tiled[SoftmaxTiledTile]->local_size_x();
     const size_t total = bottom_top_blob.total();
     if (total > (size_t)(INT_MAX - threads * 16))
         return false;
@@ -339,40 +349,39 @@ bool Softmax_vulkan::forward_inplace_tiled(VkMat& bottom_top_blob, int positive_
     // a row must own its last vector, including any channel padding
     if (axis_from_inner == 0 && (!vector_rows || tiles <= std::max(slices, threads / 4)))
         return false;
-    if ((size_t)slices * tiles > INT_MAX || tiles > INT_MAX / threads)
+    if ((size_t)slices * tiles > (size_t)INT_MAX || tiles > INT_MAX / threads)
         return false;
 
     std::vector<VkMat> bindings(4);
     bindings[0] = bottom_top_blob;
-    bindings[3] = bottom_top_blob;
-    bindings[2].create(slices, 8u, 1, opt.workspace_vkallocator);
-    if (bindings[2].empty())
-        return false;
+    bindings[1] = bottom_top_blob;
     if (tiles > 1)
     {
-        bindings[1].create(slices * tiles, 8u, 1, opt.workspace_vkallocator);
-        if (bindings[1].empty())
+        bindings[2].create(slices * tiles, 8u, 1, opt.workspace_vkallocator);
+        if (bindings[2].empty())
             return false;
     }
+    bindings[3].create(slices, 8u, 1, opt.workspace_vkallocator);
+    if (bindings[3].empty())
+        return false;
 
-    std::vector<vk_constant_type> constants(7);
+    std::vector<vk_constant_type> constants(6);
     constants[0].i = plane;
     constants[1].i = (int)bottom_top_blob.cstep;
     constants[2].i = channels;
     constants[3].i = extent;
     constants[4].i = stride;
-    constants[5].i = tile_size;
-    constants[6].i = tiles;
+    constants[5].i = tiles;
 
     VkMat dispatcher;
     dispatcher.w = tiles * threads;
     dispatcher.h = slices;
     dispatcher.c = 1;
-    cmd.record_pipeline(pipeline_softmax_tiled[0], bindings, constants, dispatcher);
+    cmd.record_pipeline(pipeline_softmax_tiled[SoftmaxTiledTile], bindings, constants, dispatcher);
     if (tiles > 1)
     {
-        dispatcher.w = pipeline_softmax_tiled[1]->local_size_x();
-        cmd.record_pipeline(pipeline_softmax_tiled[1], bindings, constants, dispatcher);
+        dispatcher.w = pipeline_softmax_tiled[SoftmaxTiledMerge]->local_size_x();
+        cmd.record_pipeline(pipeline_softmax_tiled[SoftmaxTiledMerge], bindings, constants, dispatcher);
     }
 
     if (vector_rows)
@@ -385,7 +394,7 @@ bool Softmax_vulkan::forward_inplace_tiled(VkMat& bottom_top_blob, int positive_
         dispatcher.w = ((channels - 1) * (int)bottom_top_blob.cstep + plane + 3) / 4;
         dispatcher.h = 1;
     }
-    cmd.record_pipeline(pipeline_softmax_tiled[2], bindings, constants, dispatcher);
+    cmd.record_pipeline(pipeline_softmax_tiled[SoftmaxTiledApply], bindings, constants, dispatcher);
     return true;
 }
 

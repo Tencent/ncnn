@@ -229,8 +229,7 @@ static int test_softmax_gpu_tiled_rows()
     const ncnn::GpuInfo& info = ncnn::get_gpu_info();
     ncnn::Mat odd = RandomMat(16385, 1, 3);
     for (int q = 0; q < odd.c; q++)
-        for (int y = 0; y < odd.h; y++)
-            odd.channel(q).row(y)[y == 0 ? odd.w - 1 : y - 1] = 10.f + q;
+        odd.channel(q)[odd.w - 1] = 10.f + q;
 
     const ncnn::Mat aligned = RandomMat(16384, 3, 3);
     const ncnn::Mat strided = RandomMat(17, 3, 513, 3);
