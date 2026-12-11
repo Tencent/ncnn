@@ -22,10 +22,10 @@ layout(constant_id = 2) const int stage = 0;
 
 layout(binding = 0) writeonly buffer top_blob { sfp top_blob_data[]; };
 layout(binding = 1) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
-#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-layout(binding = 1) readonly buffer bottom_blob_vec4 { sfpvec4 bottom_blob_vec4_data[]; };
-#endif
 layout(binding = 2) buffer partials_blob { float partials_data[]; };
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+layout(binding = 3) readonly buffer bottom_blob_vec4 { sfpvec4 bottom_blob_vec4_data[]; };
+#endif
 
 layout(push_constant) uniform parameter
 {

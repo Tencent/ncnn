@@ -295,11 +295,16 @@ int Reduction_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompu
 
     if (contiguous)
     {
+        const bool packed_words = !opt.use_bf16_storage
+                                  && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
+                                      : opt.use_fp16_packed && !opt.use_fp16_storage);
         // only a reduction that spans several tiles needs to merge partial results
         const int tiles = operation != ReductionOp_PROD ? (reduce_size - 1) / REDUCTION_TILE_SIZE + 1 : 1;
-        std::vector<VkMat> bindings(3);
+        std::vector<VkMat> bindings(packed_words ? 4 : 3);
         bindings[0] = top_blob;
         bindings[1] = bottom_blob;
+        if (packed_words)
+            bindings[3] = bottom_blob;
 
         std::vector<vk_constant_type> constants(7);
         constants[0].i = reduce_size;
