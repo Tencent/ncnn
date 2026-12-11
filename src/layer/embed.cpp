@@ -31,7 +31,7 @@ int Embed::load_param(const ParamDict& pd)
             return -1;
         }
 #else
-        NCNN_LOGE("Embed Q8_0 requires NCNN_WEIGHT_QUANT");
+        NCNN_LOGE("please build ncnn with NCNN_WEIGHT_QUANT enabled for weight quantized inference");
         return -1;
 #endif // NCNN_WEIGHT_QUANT
     }
@@ -41,7 +41,11 @@ int Embed::load_param(const ParamDict& pd)
 
 int Embed::load_model(const ModelBin& mb)
 {
+#if NCNN_WEIGHT_QUANT
     weight_data = mb.load(weight_data_size, int8_scale_term == 900 ? 3 : 0);
+#else
+    weight_data = mb.load(weight_data_size, 0);
+#endif // NCNN_WEIGHT_QUANT
     if (weight_data.empty())
         return -100;
 
@@ -223,6 +227,12 @@ int Embed::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) con
     {
         embed_q8_0(bottom_blob, weight_data, weight_data_q8_descales, bias_data, top_blob, input_dim, opt);
         return 0;
+    }
+#else
+    if (int8_scale_term == 900)
+    {
+        NCNN_LOGE("please build ncnn with NCNN_WEIGHT_QUANT enabled for weight quantized inference");
+        return -1;
     }
 #endif // NCNN_WEIGHT_QUANT
 

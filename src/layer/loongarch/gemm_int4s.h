@@ -171,7 +171,7 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
     }
 }
 
-static void dequantize_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT_tile, int j, int max_jj, int k, int max_kk, int block_size)
+static void dequantize_B_tile_int4s(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j, int max_jj, int k, int max_kk, int block_size)
 {
     const int k_end = k + max_kk;
     const int g0 = k / block_size;
@@ -184,20 +184,20 @@ static void dequantize_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT_t
     for (; jj + 15 < max_jj; jj += 16)
     {
         const unsigned char* pB = B.row<const unsigned char>(j + jj);
-        const float* scales = B_scales.row(j + jj);
+        const float* pB_descales = B_descales.row(j + jj);
 
         for (int g = g0; g < g_end; g++)
         {
             const int k_block = g * block_size;
             const int k0 = std::max(k, k_block);
             const int max_kk0 = std::min(k_end - k0, block_size - (k0 - k_block));
-            const float* descales = scales + (size_t)g * 16;
+            const float* descales = pB_descales + (size_t)g * 16;
 
             const unsigned char* p = pB + (size_t)k0 * 8;
-            const __m128 _descale0 = (__m128)__lsx_vld(descales, 0);
-            const __m128 _descale1 = (__m128)__lsx_vld(descales + 4, 0);
-            const __m128 _descale2 = (__m128)__lsx_vld(descales + 8, 0);
-            const __m128 _descale3 = (__m128)__lsx_vld(descales + 12, 0);
+            __m128 _descale0 = (__m128)__lsx_vld(descales, 0);
+            __m128 _descale1 = (__m128)__lsx_vld(descales + 4, 0);
+            __m128 _descale2 = (__m128)__lsx_vld(descales + 8, 0);
+            __m128 _descale3 = (__m128)__lsx_vld(descales + 12, 0);
             for (int kk = 0; kk < max_kk0; kk++)
             {
                 const uint32_t v0 = unpack_int4x4(p);
@@ -225,18 +225,18 @@ static void dequantize_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT_t
     for (; jj + 7 < max_jj; jj += 8)
     {
         const unsigned char* pB = B.row<const unsigned char>(j + jj);
-        const float* scales = B_scales.row(j + jj);
+        const float* pB_descales = B_descales.row(j + jj);
 
         for (int g = g0; g < g_end; g++)
         {
             const int k_block = g * block_size;
             const int k0 = std::max(k, k_block);
             const int max_kk0 = std::min(k_end - k0, block_size - (k0 - k_block));
-            const float* descales = scales + (size_t)g * 8;
+            const float* descales = pB_descales + (size_t)g * 8;
 
             const unsigned char* p = pB + (size_t)k0 * 4;
-            const __m128 _descale0 = (__m128)__lsx_vld(descales, 0);
-            const __m128 _descale1 = (__m128)__lsx_vld(descales + 4, 0);
+            __m128 _descale0 = (__m128)__lsx_vld(descales, 0);
+            __m128 _descale1 = (__m128)__lsx_vld(descales + 4, 0);
             for (int kk = 0; kk < max_kk0; kk++)
             {
                 const uint32_t v0 = unpack_int4x4(p);
@@ -256,18 +256,18 @@ static void dequantize_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT_t
     for (; jj + 3 < max_jj; jj += 4)
     {
         const unsigned char* pB = B.row<const unsigned char>(j + jj);
-        const float* scales = B_scales.row(j + jj);
+        const float* pB_descales = B_descales.row(j + jj);
 
         for (int g = g0; g < g_end; g++)
         {
             const int k_block = g * block_size;
             const int k0 = std::max(k, k_block);
             const int max_kk0 = std::min(k_end - k0, block_size - (k0 - k_block));
-            const float* descales = scales + (size_t)g * 4;
+            const float* descales = pB_descales + (size_t)g * 4;
 
 #if __loongarch_sx
             const unsigned char* p = pB + (size_t)k0 * 2;
-            const __m128 _descale = (__m128)__lsx_vld(descales, 0);
+            __m128 _descale = (__m128)__lsx_vld(descales, 0);
             for (int kk = 0; kk < max_kk0; kk++)
             {
                 const uint32_t v = unpack_int4x4(p);
@@ -295,14 +295,14 @@ static void dequantize_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT_t
     for (; jj + 1 < max_jj; jj += 2)
     {
         const unsigned char* pB = B.row<const unsigned char>(j + jj);
-        const float* scales = B_scales.row(j + jj);
+        const float* pB_descales = B_descales.row(j + jj);
 
         for (int g = g0; g < g_end; g++)
         {
             const int k_block = g * block_size;
             const int k0 = std::max(k, k_block);
             const int max_kk0 = std::min(k_end - k0, block_size - (k0 - k_block));
-            const float* descales = scales + (size_t)g * 2;
+            const float* descales = pB_descales + (size_t)g * 2;
 
             const unsigned char* p = pB + k0;
             for (int kk = 0; kk < max_kk0; kk++)
@@ -317,14 +317,14 @@ static void dequantize_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT_t
     for (; jj < max_jj; jj++)
     {
         const unsigned char* pB = B.row<const unsigned char>(j + jj);
-        const float* scales = B_scales.row(j + jj);
+        const float* pB_descales = B_descales.row(j + jj);
 
         for (int g = g0; g < g_end; g++)
         {
             const int k_block = g * block_size;
             const int k0 = std::max(k, k_block);
             const int max_kk0 = std::min(k_end - k0, block_size - (k0 - k_block));
-            const float descale = scales[g];
+            const float descale = pB_descales[g];
 
             for (int kk = 0; kk < max_kk0; kk++)
             {

@@ -29,9 +29,9 @@ protected:
 #endif
 #if NCNN_WEIGHT_QUANT
     int create_pipeline_weight_quantized(const Option& opt);
+    int forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
     int create_pipeline_wq_int8(const Option& opt);
     int forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
-    int forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 #endif
 
 public:

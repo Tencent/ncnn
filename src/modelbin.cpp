@@ -387,7 +387,7 @@ Mat ModelBinFromDataReader::load(int w, int type) const
             if (m.empty())
                 return m;
 
-            // Mat allocates space for the four-byte-aligned weight data.
+            // Mat allocates space for the four-byte-aligned weight data
             size_t nread = d->dr.read(m.data, align_data_size);
             if (nread != align_data_size)
             {

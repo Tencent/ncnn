@@ -5,8 +5,9 @@
 
 #if NCNN_WEIGHT_QUANT
 #include "datareader.h"
+
 #include <string.h>
-#endif
+#endif // NCNN_WEIGHT_QUANT
 
 static int test_embed(int words, int num_output, int input_dim, int bias)
 {
@@ -152,8 +153,9 @@ static int test_embed_q8_0(int bias)
         weights[0] = unpacked_weights;
         weights.pop_back();
         ncnn::Mat ref;
-        test_layer_naive(type, pd, weights, a, ref, 0);
-        ret = CompareMat(ref, out);
+        ret = test_layer_naive(type, pd, weights, a, ref, 0);
+        if (ret == 0)
+            ret = CompareMat(ref, out);
     }
 
     if (ret != 0)
@@ -163,7 +165,7 @@ static int test_embed_q8_0(int bias)
 
 static int test_embed_q8_0_model()
 {
-    // One 32-byte row, fp32 bias, then the padded fp16 descale.
+    // one 32-byte row, fp32 bias, then the padded fp16 descale
     const int size = 32 + 32 * 4 + 4;
     ncnn::Mat model_data(size, (size_t)1u);
     model_data.fill<unsigned char>(0);
@@ -186,6 +188,8 @@ static int test_embed_q8_0_model()
     const unsigned char* ptr = data;
     ncnn::DataReaderFromMemory reader(ptr, size);
     ncnn::Layer* op = ncnn::create_layer_naive("Embed");
+    if (!op)
+        return -1;
     int ret = op->load_param(pd);
     if (ret == 0)
         ret = op->load_model(ncnn::ModelBinFromDataReader(reader));

@@ -1,11 +1,11 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include "ncnndit_quant.h"
-
 #include <iomanip>
+#include <locale>
 
 #include "../modelwriter.h"
+#include "ncnndit_quant.h"
 
 class QuantNet : public ModelWriter
 {
@@ -106,13 +106,14 @@ int main(int argc, char** argv)
         return -1;
 
     std::ofstream table(argv[3]);
+    table.imbue(std::locale::classic());
     if (!table)
     {
         fprintf(stderr, "cannot write DiT quantization table %s\n", argv[3]);
         return -1;
     }
 
-    // Preserve float32 scales when reading the table back.
+    // preserve float32 scales when reading the table back
     table << std::setprecision(9);
     const int ret = quantizer.write_table(options, table);
     table.close();

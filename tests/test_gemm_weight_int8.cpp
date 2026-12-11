@@ -9,26 +9,25 @@
 
 #if NCNN_VULKAN && NCNN_WEIGHT_QUANT
 #include "command.h"
-#endif
+#endif // NCNN_VULKAN && NCNN_WEIGHT_QUANT
 
 #if NCNN_WEIGHT_QUANT
 static ncnn::ParamDict make_gemm_param(int mode, int N, int K)
 {
     ncnn::ParamDict pd;
-    pd.set(3, 1);
-    pd.set(5, 1);
-    pd.set(6, 1);
-    pd.set(8, N);
-    pd.set(9, K);
-    pd.set(10, -1);
-    pd.set(18, mode);
+    pd.set(3, 1);   // transB
+    pd.set(5, 1);   // constantB
+    pd.set(6, 1);   // constantC
+    pd.set(8, N);   // constantN
+    pd.set(9, K);   // constantK
+    pd.set(10, -1); // constant_broadcast_type_C
+    pd.set(18, mode); // quantize_term
     return pd;
 }
 
 static ncnn::Option gemm_option()
 {
     ncnn::Option opt;
-    opt.num_threads = 2;
     opt.use_fp16_packed = false;
     opt.use_fp16_storage = false;
     opt.use_fp16_arithmetic = false;
@@ -37,7 +36,7 @@ static ncnn::Option gemm_option()
     return opt;
 }
 
-// Sign of an entry in the Kronecker power of the regular 4x4 Hadamard matrix.
+// sign of an entry in the Kronecker power of the regular 4x4 Hadamard matrix
 static int convrot_sign(int i, int j, int group)
 {
     int sign = 1;
@@ -62,7 +61,7 @@ static int test_gemm_weight_int8(int mode, int M, int N, int K, const ncnn::Opti
     {
         for (int k = 0; k < K; k++)
         {
-            // On the int8 grid, the float and dynamically quantized paths share a reference.
+            // on the int8 grid, the float and dynamically quantized paths share a reference
             const float scale = m == 1 ? 0.f : 1.f / (128 << ((m + k / block_size) % 3));
             float ref = (k % block_size == 0 ? 127 : (m * 5 + k * 13) % 61 - 30) * scale;
             float value = ref;
@@ -71,7 +70,7 @@ static int test_gemm_weight_int8(int mode, int M, int N, int K, const ncnn::Opti
                 const int i = k % group;
                 const int p = (m * 3 + k / group) % group;
                 const float v = ((k / group) % 2 == 0 ? 127 : -127) * scale;
-                // A single nonzero input selects one column of the rotation matrix.
+                // a single nonzero input selects one column of the rotation matrix
                 value = i == p ? v * sqrtf((float)group) : 0.f;
                 ref = v * convrot_sign(i, p, group);
             }
@@ -120,17 +119,17 @@ static int test_gemm_weight_int8(int mode, int M, int N, int K, const ncnn::Opti
     }
 
     ncnn::ParamDict pd = make_gemm_param(mode, N, K);
-    pd.set(0, 0.5f);
-    pd.set(1, 2.f);
+    pd.set(0, 0.5f);  // alpha
+    pd.set(1, 2.f);   // beta
     pd.set(2, transA);
-    pd.set(10, 4);
+    pd.set(10, 4);    // constant_broadcast_type_C
     pd.set(11, output_N1M);
     pd.set(12, output_elempack);
     pd.set(14, output_transpose);
-    pd.set(20, tile);
-    pd.set(21, tile);
-    pd.set(22, tile);
-    pd.set(23, group);
+    pd.set(20, tile); // constant_TILE_M
+    pd.set(21, tile); // constant_TILE_N
+    pd.set(22, tile); // constant_TILE_K
+    pd.set(23, group); // weight_int8_rotation
 
     const int type = ncnn::layer_to_index("Gemm");
     ncnn::Mat out;
@@ -141,12 +140,14 @@ static int test_gemm_weight_int8(int mode, int M, int N, int K, const ncnn::Opti
         ret = test_layer_gpu(type, pd, weights, opt, A, out, ncnn::Mat(), 0);
     }
     else
-#endif
+#endif // NCNN_VULKAN
     {
         if (opt.use_bf16_storage)
         {
-            // ARM can use bf16 internally with a float32 input.
+            // ARM can use bf16 internally with a float32 input
             ncnn::Layer* op = ncnn::create_layer_cpu(type);
+            if (!op)
+                return -1;
             ret = op->load_param(pd);
             if (ret == 0)
                 ret = op->load_model(ncnn::ModelBinFromMatArray(weights.data()));
@@ -174,8 +175,9 @@ static int test_gemm_weight_int8(int mode, int M, int N, int K, const ncnn::Opti
         weights[0] = B_ref;
         weights.resize(2);
         ncnn::Mat ref;
-        test_layer_naive(type, pd, weights, A_ref, ref, 0);
-        ret = CompareMat(ref, out, opt.use_bf16_storage ? 0.008f : 0.001f);
+        ret = test_layer_naive(type, pd, weights, A_ref, ref, 0);
+        if (ret == 0)
+            ret = CompareMat(ref, out, opt.use_bf16_storage ? 0.008f : 0.001f);
     }
 
     if (ret != 0)
@@ -205,25 +207,26 @@ static int test_gemm_int8_accumulation(int M, int N)
     opt.use_packing_layout = false;
     ncnn::ParamDict pd = make_gemm_param(902, N, K);
     ncnn::Mat out;
-    test_layer_cpu(ncnn::layer_to_index("Gemm"), pd, weights, opt, A, out, ncnn::Mat(), 0);
-    if (out.w != N || out.h != M)
-        return -1;
+    int ret = test_layer_cpu(ncnn::layer_to_index("Gemm"), pd, weights, opt, A, out, ncnn::Mat(), 0);
+    if (ret != 0)
+    {
+        fprintf(stderr, "test_gemm_int8_accumulation failed M=%d N=%d ret=%d\n", M, N, ret);
+        return ret;
+    }
 
-    // The signed result fits in int32 even when the unsigned-dot compensation wraps.
+    // the signed result fits in int32 even when the unsigned-dot compensation wraps
+    ncnn::Mat ref(N, M);
     for (int i = 0; i < M; i++)
     {
         for (int j = 0; j < N; j++)
-        {
-            const float expected = (float)(K * codes[j] * (i % 2 == 0 ? 1 : -1));
-            if (!(fabsf(out.row(i)[j] - expected) <= 2.f))
-            {
-                fprintf(stderr, "Gemm INT8 accumulation failed M=%d N=%d i=%d j=%d expected=%g actual=%g\n", M, N, i, j, expected, out.row(i)[j]);
-                return -1;
-            }
-        }
+            ref.row(i)[j] = (float)(K * codes[j] * (i % 2 == 0 ? 1 : -1));
     }
 
-    return 0;
+    ret = CompareMat(ref, out, 2.f);
+    if (ret != 0)
+        fprintf(stderr, "test_gemm_int8_accumulation failed M=%d N=%d\n", M, N);
+
+    return ret;
 }
 
 static int test_gemm_weight_int8_pack(int mode, int M, int N, int output_elempack, int output_transpose = 0, int tile_n = 0)
@@ -260,6 +263,8 @@ static int test_gemm_weight_int8_pack(int mode, int M, int N, int output_elempac
 
     ncnn::Option opt = gemm_option();
     ncnn::Layer* op = ncnn::create_layer_cpu("Gemm");
+    if (!op)
+        return -1;
     ncnn::Mat out;
     int ret = op->load_param(pd);
     if (ret == 0)
@@ -311,7 +316,7 @@ static int test_gemm_q8_0_pipeline(const ncnn::Option& opt)
     unsigned char* descales = weights[1];
     for (int j = 0; j < N; j++)
     {
-        // Only the inputs that quantize to zero have nonzero weights.
+        // only the inputs that quantize to zero have nonzero weights
         weights[0].row<signed char>(j)[0] = 0;
         descales[2 * j] = 0;
         descales[2 * j + 1] = 0x38;
@@ -324,17 +329,21 @@ static int test_gemm_q8_0_pipeline(const ncnn::Option& opt)
     if (opt.use_vulkan_compute)
     {
         const int ret = test_layer_gpu(ncnn::layer_to_index("Gemm"), pd, weights, opt, A, out, ncnn::Mat(), 0);
+        if (ret == 233)
+            return 0;
         if (ret == 0 && CompareMat(ref, out) == 0)
             return 0;
 
         fprintf(stderr, "test_gemm_q8_0_pipeline Vulkan failed\n");
         return -1;
     }
-#endif
+#endif // NCNN_VULKAN
 
     ncnn::Option opt_recreate = opt;
     opt_recreate.lightmode = false;
     ncnn::Layer* op = ncnn::create_layer_cpu("Gemm");
+    if (!op)
+        return -1;
     int ret = op->load_param(pd);
     if (ret == 0)
         ret = op->load_model(ncnn::ModelBinFromMatArray(weights.data()));
@@ -359,7 +368,7 @@ static int test_gemm_q8_0_pipeline(const ncnn::Option& opt)
 
 static int test_gemm_q8_0_model()
 {
-    // A 32-byte weight row followed by a padded fp16 descale.
+    // a 32-byte weight row followed by a padded fp16 descale
     unsigned char data[36] = {0};
     memset(data, 1, 32);
     data[33] = 0x38;
@@ -369,6 +378,8 @@ static int test_gemm_q8_0_model()
     ncnn::DataReaderFromMemory reader(ptr, sizeof(data));
     ncnn::ModelBinFromDataReader mb(reader);
     ncnn::Layer* op = ncnn::create_layer_naive("Gemm");
+    if (!op)
+        return -1;
     int ret = op->load_param(pd);
     if (ret == 0)
         ret = op->load_model(mb);
@@ -397,7 +408,7 @@ public:
 
     using ncnn::VkBlobAllocator::fastMalloc;
 
-    ncnn::VkBufferMemory* fastMalloc(size_t size)
+    virtual ncnn::VkBufferMemory* fastMalloc(size_t size)
     {
         ncnn::VkBufferMemory* mem = ncnn::VkBlobAllocator::fastMalloc(size);
         if (mem)
@@ -416,7 +427,7 @@ public:
 
     using ncnn::VkWeightStagingAllocator::fastMalloc;
 
-    ncnn::VkBufferMemory* fastMalloc(size_t size)
+    virtual ncnn::VkBufferMemory* fastMalloc(size_t size)
     {
         if (remaining > 0 && --remaining == 0)
             return 0;
@@ -456,11 +467,23 @@ static int test_gemm_weight_upload_oom(int failure)
     opt.staging_vkallocator = &weight_staging;
 
     ncnn::Layer* gemm = ncnn::create_layer_vulkan("Gemm");
+    if (!gemm)
+        return -1;
     gemm->vkdev = vkdev;
-    ncnn::ModelBinFromMatArray mb(weights);
-    if (gemm->load_param(pd) != 0 || !gemm->support_vulkan || gemm->load_model(mb) != 0 || gemm->create_pipeline(opt) != 0)
+    if (!gemm->support_vulkan)
     {
-        gemm->destroy_pipeline(opt);
+        delete gemm;
+        return 0;
+    }
+    ncnn::ModelBinFromMatArray mb(weights);
+    if (gemm->load_param(pd) != 0 || !gemm->support_vulkan || gemm->load_model(mb) != 0)
+    {
+        const bool supported = gemm->support_vulkan;
+        delete gemm;
+        return supported ? -1 : 0;
+    }
+    if (gemm->create_pipeline(opt) != 0)
+    {
         delete gemm;
         return -1;
     }
@@ -500,7 +523,7 @@ static int test_gemm_weight_upload_oom(int failure)
     gemm->destroy_pipeline(opt);
     delete gemm;
     if (ret != 0)
-        fprintf(stderr, "Gemm quantized weight upload retry failed staging allocation %d\n", failure);
+        fprintf(stderr, "test_gemm_weight_upload_oom failed failure=%d\n", failure);
     return ret;
 }
 
@@ -536,19 +559,19 @@ static int test_gemm_int8s_broadcast(int M, int N, int K, int transA, int broadc
         C = RandomMat(N);
 
     ncnn::ParamDict pd;
-    pd.set(0, -0.5f);
-    pd.set(1, 0.25f);
+    pd.set(0, -0.5f); // alpha
+    pd.set(1, 0.25f); // beta
     pd.set(2, transA);
-    pd.set(3, 1);
-    pd.set(5, 1);
+    pd.set(3, 1);     // transB
+    pd.set(5, 1);     // constantB
     pd.set(6, constantC);
-    pd.set(7, M == 1 || (constantC && broadcast_type_C >= 1 && broadcast_type_C <= 3) ? M : 0);
-    pd.set(8, N);
-    pd.set(9, K);
-    pd.set(10, constantC ? broadcast_type_C : -1);
+    pd.set(7, M == 1 || (constantC && broadcast_type_C >= 1 && broadcast_type_C <= 3) ? M : 0); // constantM
+    pd.set(8, N);     // constantN
+    pd.set(9, K);     // constantK
+    pd.set(10, constantC ? broadcast_type_C : -1); // constant_broadcast_type_C
     pd.set(11, output_N1M);
     pd.set(14, output_transpose);
-    pd.set(18, 901);
+    pd.set(18, 901);  // quantize_term
 
     std::vector<ncnn::Mat> weights;
     weights.push_back(B);
@@ -570,7 +593,7 @@ static int test_gemm_int8s_broadcast(int M, int N, int K, int transA, int broadc
         opt.use_packing_layout = true;
         ret = test_layer_opt("Gemm", pd, weights, opt, inputs, 1, 0.001f, TEST_LAYER_DISABLE_CPU_TESTING);
     }
-#endif
+#endif // NCNN_VULKAN
     if (ret != 0)
     {
         fprintf(stderr, "test_gemm_int8s_broadcast failed M=%d N=%d K=%d transA=%d broadcast_type_C=%d constantC=%d output_N1M=%d output_transpose=%d\n", M, N, K, transA, broadcast_type_C, constantC,
@@ -701,17 +724,34 @@ static int test_gemm_weight_int8_vulkan()
 #endif // NCNN_VULKAN
 #endif // NCNN_WEIGHT_QUANT
 
+static int test_gemm_0()
+{
+#if NCNN_WEIGHT_QUANT
+    return test_gemm_weight_int8_cpu();
+#else
+    return 0;
+#endif // NCNN_WEIGHT_QUANT
+}
+
+#if NCNN_VULKAN
+static int test_gemm_1()
+{
+#if NCNN_WEIGHT_QUANT
+    return test_gemm_weight_int8_vulkan();
+#else
+    return 0;
+#endif // NCNN_WEIGHT_QUANT
+}
+#endif // NCNN_VULKAN
+
 int main()
 {
     SRAND(7767517);
 
-#if NCNN_WEIGHT_QUANT
-    if (test_gemm_weight_int8_cpu() != 0)
-        return 1;
+    return 0
+           || test_gemm_0()
 #if NCNN_VULKAN
-    if (test_gemm_weight_int8_vulkan() != 0)
-        return 1;
-#endif
-#endif
-    return 0;
+           || test_gemm_1()
+#endif // NCNN_VULKAN
+           ;
 }

@@ -44,7 +44,7 @@ Gemm_mips::Gemm_mips()
     nT = 0;
 #if NCNN_WEIGHT_QUANT
     BT_data_panel_width = 0;
-#endif
+#endif // NCNN_WEIGHT_QUANT
 }
 
 static int resolve_broadcast_type_C(const Mat& C, int M, int N)
@@ -4485,14 +4485,6 @@ int Gemm_mips::create_pipeline(const Option& opt)
 {
     const bool weight_int8 = is_weight_int8();
 
-    if (!weight_int8)
-    {
-        AT_data.release();
-        BT_data.release();
-        CT_data.release();
-        nT = 0;
-    }
-
     if (weight_int8 || weight_block_quantize)
     {
 #if NCNN_WEIGHT_QUANT
@@ -4516,6 +4508,11 @@ int Gemm_mips::create_pipeline(const Option& opt)
         return 0;
 #endif // NCNN_WEIGHT_QUANT
     }
+
+    AT_data.release();
+    BT_data.release();
+    CT_data.release();
+    nT = 0;
 
 #if NCNN_INT8
     if (quantize_term)
@@ -4661,7 +4658,7 @@ int Gemm_mips::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
         return forward_weight_quantized(bottom_blobs, top_blobs, opt);
 #else
         return Gemm::forward(bottom_blobs, top_blobs, opt);
-#endif
+#endif // NCNN_WEIGHT_QUANT
     }
 
     if (weight_block_quantize)
@@ -6011,13 +6008,14 @@ static int gemm_BT_mips_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_desca
 
 static int rotate_A_convrot(const Mat& A, Mat& A_rotated, int M, int K, int transA, int group, const Option& opt)
 {
-    A_rotated.create(K, M, 4u, opt.workspace_allocator);
+    A_rotated.create(K, M, (size_t)4u, opt.workspace_allocator);
     if (A_rotated.empty())
         return -100;
 
     const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
     const float* ptrA = A;
-    #pragma omp parallel for num_threads(opt.num_threads)
+    const int num_threads = std::min(M, opt.num_threads);
+    #pragma omp parallel for num_threads(num_threads)
     for (int i = 0; i < M; i++)
     {
         float* ptr = A_rotated.row(i);
@@ -6068,11 +6066,11 @@ static int rotate_A_convrot(const Mat& A, Mat& A_rotated, int M, int K, int tran
             float* pg = ptr + k;
             for (int stride = 1; stride < group; stride *= 4)
             {
-                for (int i = 0; i < group; i += stride * 4)
+                for (int offset = 0; offset < group; offset += stride * 4)
                 {
                     for (int j = 0; j < stride; j++)
                     {
-                        float* v = pg + i + j;
+                        float* v = pg + offset + j;
                         const float a = v[0];
                         const float b = v[stride];
                         const float c = v[stride * 2];
@@ -6109,7 +6107,7 @@ int Gemm_mips::create_pipeline_weight_quantized(const Option& opt)
     int panel_width = 8;
 #else
     int panel_width = 4;
-#endif
+#endif // __mips_msa
     if (panel_width > 4 && TILE_N < panel_width)
         panel_width = 4;
     if (panel_width > 2 && TILE_N < panel_width)
@@ -6131,7 +6129,7 @@ int Gemm_mips::create_pipeline_weight_quantized(const Option& opt)
     if (BT.empty() || BT_descales.empty())
         return -100;
 
-    // Use one packed B block per job when the N tile boundaries allow it.
+    // use one packed B block per job when the N tile boundaries allow it
     if (TILE_N == N || TILE_N % panel_width == 0)
         TILE_N = panel_width;
 
@@ -6210,17 +6208,21 @@ int Gemm_mips::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, st
 
     const int outw = output_transpose ? M : N;
     const int outh = output_transpose ? N : M;
+    const bool repack_output = output_elempack > 1 && outh % output_elempack == 0;
+    Allocator* out_allocator = repack_output ? opt.workspace_allocator : opt.blob_allocator;
     Mat& top_blob = top_blobs[0];
     if (output_N1M)
-        top_blob.create(outw, 1, outh, (size_t)4u, opt.blob_allocator);
+        top_blob.create(outw, 1, outh, (size_t)4u, out_allocator);
     else
-        top_blob.create(outw, outh, (size_t)4u, opt.blob_allocator);
+        top_blob.create(outw, outh, (size_t)4u, out_allocator);
     if (top_blob.empty())
         return -100;
 
     const int nT = opt.num_threads;
     int TILE_M, TILE_N, TILE_K;
     get_optimal_tile_mnk(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
+    if (constant_TILE_K == 0 && (weight_block_quantize || quantize_term == 900))
+        TILE_K = std::max(block_size, TILE_K / block_size * block_size);
 
     if (constant_TILE_N <= 0)
         TILE_N = std::max(panel_width, TILE_N / panel_width * panel_width);
@@ -6317,7 +6319,7 @@ int Gemm_mips::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, st
         }
     }
 
-    if (output_elempack > 1)
+    if (repack_output)
     {
         Mat top_blob_packed;
         convert_packing(top_blob, top_blob_packed, output_elempack, opt);
@@ -6394,7 +6396,7 @@ int Gemm_mips::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector
 
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h) * A.elempack;
     const int N = constantN;
-    // Legacy block-quantized models may carry a traced constantM, so only the 900-902 modes require it.
+    // legacy block-quantized models may carry a traced constantM, so only the 900-902 modes require it
     if (A.empty() || K != constantK || M <= 0 || (!weight_block_quantize && constantM > 0 && M != constantM))
         return -1;
 
@@ -6466,7 +6468,7 @@ int Gemm_mips::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector
     bool native_pack = requested_pack == 1;
 #if __mips_msa
     native_pack = native_pack || requested_pack == 4 || (requested_pack == 8 && output_elemtype == 3);
-#endif
+#endif // __mips_msa
     const bool repack_output = !native_pack;
     out_elempack = native_pack ? requested_pack : 1;
     Allocator* out_allocator = repack_output ? opt.workspace_allocator : opt.blob_allocator;

@@ -8,15 +8,7 @@ static NCNN_FORCEINLINE int8x8_t loadu_int8x8(const signed char* ptr)
     memcpy(&v, ptr, sizeof(v));
     return v;
 }
-#endif
-
-#if __mips_msa
-static NCNN_FORCEINLINE v4i32 loadu_pair_d(const void* ptr)
-{
-    v2i64 _v = (v2i64)__msa_loadl_d(ptr);
-    return (v4i32)__msa_ilvr_d(_v, _v);
-}
-#endif
+#endif // __mips_loongson_mmi && !__mips_msa
 
 #if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
 void pack_B_tile_wq_int8_loongson_mmi(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size);
@@ -2382,7 +2374,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                     __builtin_prefetch(pB + 16);
                     v16i8 _pA0 = __msa_ld_b(pA, 0);
                     v16i8 _pA1 = __msa_ld_b(pA + 16, 0);
-                    v16i8 _pB = (v16i8)loadu_pair_d(pB);
+                    v16i8 _pB = (v16i8)__msa_fill_d_ptr(pB);
                     v16i8 _pBr = (v16i8)__msa_shf_w((v4i32)_pB, _MSA_SHUFFLE(0, 3, 2, 1));
                     _sum0 = __msa_dpadd_s_w(_sum0, __msa_dotp_s_h(_pA0, _pB), _one);
                     _sum1 = __msa_dpadd_s_w(_sum1, __msa_dotp_s_h(_pA0, _pBr), _one);
@@ -2636,7 +2628,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                     __builtin_prefetch(pA + 32);
                     __builtin_prefetch(pB + 16);
                     v16i8 _pA = __msa_ld_b(pA, 0);
-                    v16i8 _pB0 = (v16i8)loadu_pair_d(pB);
+                    v16i8 _pB0 = (v16i8)__msa_fill_d_ptr(pB);
                     v16i8 _pB0r = (v16i8)__msa_shf_w((v4i32)_pB0, _MSA_SHUFFLE(0, 3, 2, 1));
                     _sum0 = __msa_dpadd_s_w(_sum0, __msa_dotp_s_h(_pA, _pB0), _one);
                     _sum1 = __msa_dpadd_s_w(_sum1, __msa_dotp_s_h(_pA, _pB0r), _one);
@@ -2767,7 +2759,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 {
                     __builtin_prefetch(pA + 32);
                     __builtin_prefetch(pB + 32);
-                    v16i8 _pA = (v16i8)loadu_pair_d(pA);
+                    v16i8 _pA = (v16i8)__msa_fill_d_ptr(pA);
                     v16i8 _pB0 = __msa_ld_b(pB, 0);
                     v16i8 _pB01 = (v16i8)__msa_ilvr_w((v4i32)_pB0, (v4i32)_pB0);
                     v16i8 _pB23 = (v16i8)__msa_ilvl_w((v4i32)_pB0, (v4i32)_pB0);
@@ -2783,7 +2775,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                     pA += 2;
                     pB += 4;
                 }
-                v4f32 _descaleA = (v4f32)loadu_pair_d(pA_descales);
+                v4f32 _descaleA = (v4f32)__msa_fill_d_ptr(pA_descales);
                 v4f32 _descaleB0 = (v4f32)__msa_set_w(__msa_load_w(pB_descales), __msa_load_w(pB_descales), __msa_load_w(pB_descales + 1), __msa_load_w(pB_descales + 1));
                 v4f32 _descaleB1 = (v4f32)__msa_set_w(__msa_load_w(pB_descales + 2), __msa_load_w(pB_descales + 2), __msa_load_w(pB_descales + 3), __msa_load_w(pB_descales + 3));
                 v4f32 _scale = __msa_fmul_w(_descaleA, _descaleB0);
@@ -2826,7 +2818,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 {
                     __builtin_prefetch(pA + 32);
                     __builtin_prefetch(pB + 32);
-                    v16i8 _pA = (v16i8)loadu_pair_d(pA);
+                    v16i8 _pA = (v16i8)__msa_fill_d_ptr(pA);
                     v16i8 _pB = (v16i8)__msa_loadl_d(pB);
                     v16i8 _pB01 = (v16i8)__msa_ilvr_w((v4i32)_pB, (v4i32)_pB);
                     _sum = __msa_dpadd_s_w(_sum, __msa_dotp_s_h(_pA, _pB01), _one);
@@ -2839,7 +2831,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                     pA += 2;
                     pB += 2;
                 }
-                v4f32 _descaleA = (v4f32)loadu_pair_d(pA_descales);
+                v4f32 _descaleA = (v4f32)__msa_fill_d_ptr(pA_descales);
                 v4f32 _descaleB = (v4f32)__msa_set_w(__msa_load_w(pB_descales), __msa_load_w(pB_descales), __msa_load_w(pB_descales + 1), __msa_load_w(pB_descales + 1));
                 v4f32 _scale = __msa_fmul_w(_descaleA, _descaleB);
                 _fsum = __ncnn_msa_fmadd_w(_fsum, (v4f32)__msa_ffint_s_w(_sum), _scale);

@@ -110,8 +110,15 @@
 #include "layer/yolodetectionoutput.h"
 #include "layer/yolov3detectionoutput.h"
 
+#if NCNN_WEIGHT_QUANT || NCNN_INT8
+static inline bool modelwriter_is_weight_int8(int quantize_term)
+{
+    return quantize_term >= 900 && quantize_term <= 902;
+}
+#endif // NCNN_WEIGHT_QUANT || NCNN_INT8
+
 #if NCNN_WEIGHT_QUANT
-static bool modelwriter_is_weight_block_quantize(int quantize_term)
+static inline bool modelwriter_is_weight_block_quantize(int quantize_term)
 {
     const int weight_bits = quantize_term / 100;
     const int format_code = quantize_term % 100 / 10;
@@ -274,7 +281,7 @@ public:
     int fwrite_weight_data(const ncnn::Mat& data, FILE* bp, float a = -1.2f, float b = 1.2f, bool randomize = true);
     int fwrite_weight_data(const ncnn::Mat& data, FILE* bp, bool randomize);
 
-    // Pass a null binpath to write only the parameter file.
+    // pass a null binpath to write only the parameter file
     int save(const char* parampath, const char* binpath);
 };
 
@@ -1897,17 +1904,15 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             fprintf_param_value(" 18=%d", int8_scale_term)
 
 #if NCNN_WEIGHT_QUANT
-            const bool weight_q8_0
-                = op->int8_scale_term == 900;
+            const bool weight_q8_0 = op->int8_scale_term == 900;
 #elif NCNN_INT8
-            const bool weight_q8_0
-                = false;
+            const bool weight_q8_0 = false;
 #endif // NCNN_WEIGHT_QUANT
 
 #if NCNN_WEIGHT_QUANT
             if (weight_q8_0)
             {
-                if ((bp && op->weight_data.elemsize != 1u) || !fwrite_weight_int8_data(op->weight_data, bp))
+                if (bp && (op->weight_data.elemsize != 1u || !fwrite_weight_int8_data(op->weight_data, bp)))
                 {
                     fprintf(stderr, "write Embed Q8_0 weights failed for %s\n", layer->name.c_str());
                     delete layer_default;
@@ -2030,16 +2035,14 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             fprintf_param_value(" 23=%d", weight_int8_rotation)
 
 #if NCNN_WEIGHT_QUANT || NCNN_INT8
-            const bool weight_int8
-                = op->quantize_term >= 900 && op->quantize_term <= 902;
-#endif
+            const bool weight_int8 = modelwriter_is_weight_int8(op->quantize_term);
+#endif // NCNN_WEIGHT_QUANT || NCNN_INT8
 
 #if NCNN_WEIGHT_QUANT
             const bool weight_block_quantize = modelwriter_is_weight_block_quantize(op->quantize_term);
 #else
-            const bool weight_block_quantize
-                = false;
-#endif
+            const bool weight_block_quantize = false;
+#endif // NCNN_WEIGHT_QUANT
 
             if (op->constantA == 1)
             {
@@ -2050,7 +2053,7 @@ int ModelWriter::save(const char* parampath, const char* binpath)
 #if NCNN_WEIGHT_QUANT
                 if (weight_int8)
                 {
-                    if ((bp && op->B_data.elemsize != 1u) || !fwrite_weight_int8_data(op->B_data, bp))
+                    if (bp && (op->B_data.elemsize != 1u || !fwrite_weight_int8_data(op->B_data, bp)))
                     {
                         fprintf(stderr, "write Gemm int8 weights failed for %s\n", layer->name.c_str());
                         delete layer_default;
@@ -2078,7 +2081,7 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             }
 
 #if NCNN_WEIGHT_QUANT
-            if (bp && weight_int8)
+            if (bp && weight_int8 && op->constantB == 1)
             {
                 // Q8_0 keeps the fp16 bytes, 901 and 902 keep fp32 multipliers
                 const size_t descale_elemsize = op->quantize_term == 900 ? 1u : 4u;
@@ -2374,12 +2377,10 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             fprintf_param_value(" 18=%d", quantize_term)
 
 #if NCNN_WEIGHT_QUANT
-            const bool weight_block_quantize
-                = modelwriter_is_weight_block_quantize(op->quantize_term);
+            const bool weight_block_quantize = modelwriter_is_weight_block_quantize(op->quantize_term);
 #else
-            const bool weight_block_quantize
-                = false;
-#endif
+            const bool weight_block_quantize = false;
+#endif // NCNN_WEIGHT_QUANT
 
             if (weight_block_quantize)
             {

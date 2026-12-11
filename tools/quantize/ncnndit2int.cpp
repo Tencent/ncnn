@@ -1,12 +1,12 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include "ncnndit_quant.h"
-
 #include <cfloat>
+#include <locale>
 #include <sstream>
 
 #include "../modelwriter.h"
+#include "ncnndit_quant.h"
 
 class NetQuantize : public ModelWriter
 {
@@ -103,6 +103,7 @@ int NetQuantize::quantize_gemm_from_table(std::istream& table)
     {
         strip_dit_comment(line);
         std::istringstream row(line);
+        row.imbue(std::locale::classic());
         std::string name;
         if (!(row >> name))
             continue;
@@ -213,6 +214,7 @@ int main(int argc, char** argv)
     if (table_path)
     {
         table.open(table_path);
+        table.imbue(std::locale::classic());
         if (!table)
         {
             fprintf(stderr, "cannot open DiT quantization table %s\n", table_path);
@@ -227,7 +229,7 @@ int main(int argc, char** argv)
 
     const int ret = table_path ? quantizer.quantize_gemm_from_table(table) : quantizer.quantize_gemm(options);
     if (ret != 0)
-        return ret;
+        return -1;
 
-    return quantizer.save(outparam, outbin);
+    return quantizer.save(outparam, outbin) != 0 ? -1 : 0;
 }

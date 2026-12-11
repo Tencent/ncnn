@@ -13191,7 +13191,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 #if __AVX512VNNI__ || (!__AVX512F__ && __AVXVNNI__ && !__AVXVNNIINT8__)
                 if (max_kk0 >= 4)
                 {
-                    // Cancel the unsigned input offset before extracting the signed dot product.
+                    // cancel the unsigned input offset before extracting the signed dot product
                     __m128i _a_shift = _mm_castps_si128(_mm_load_ss((const float*)pB));
                     _sum = _mm_sub_epi32(_sum, _mm_unpacklo_epi32(_a_shift, _a_shift));
                     pB += 4;

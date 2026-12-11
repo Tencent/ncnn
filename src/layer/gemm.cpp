@@ -7,10 +7,13 @@
 
 #include <float.h>
 #include <limits.h>
-#include <stdint.h>
-#include <string.h>
 
 namespace ncnn {
+
+bool Gemm::is_weight_int8() const
+{
+    return quantize_term >= 900 && quantize_term <= 902;
+}
 
 int Gemm::get_weight_block_quantize_params(int& weight_bits, int& block_size, bool& has_input_scale) const
 {
@@ -46,7 +49,7 @@ static inline signed char float2int8(float v)
 #if NCNN_WEIGHT_QUANT
 static void weight_block_quantize_activation_row_int8(const Mat& A, int transA, int i, signed char* outptr, float* descale_ptr, int K, int block_size)
 {
-    const int block_count = (K + block_size - 1) / block_size;
+    const int block_count = (K - 1) / block_size + 1;
     const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
     const float* ptrA = (const float*)A + (transA ? 0 : i * A_hstep);
 
@@ -87,7 +90,7 @@ static void weight_block_quantize_activation_row_int8(const Mat& A, int transA, 
 
 static void weight_block_scale_quantize_activation_row_int8(const Mat& A, int transA, int i, signed char* outptr, float* descale_ptr, int K, int block_size, const float* input_scale_ptr)
 {
-    const int block_count = (K + block_size - 1) / block_size;
+    const int block_count = (K - 1) / block_size + 1;
     const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
     const float* ptrA = (const float*)A + (transA ? 0 : i * A_hstep);
 
@@ -132,11 +135,10 @@ static void weight_block_scale_quantize_activation_row_int8(const Mat& A, int tr
 // so I have to disable vectorize here
 __attribute__((optimize("no-tree-vectorize")))
 #endif
-static int
-gemm_transB_wq_int8(const Mat& A, int transA, const Mat& BT, const Mat& BT_scales, const Mat& input_scales, const Mat& C, Mat& top_blob, int M, int N, int K, int block_size,
-                    int quantize_term, float alpha, float beta, int broadcast_type_C, int output_transpose, const Option& opt)
+static int gemm_transB_wq_int8(const Mat& A, int transA, const Mat& BT, const Mat& BT_scales, const Mat& input_scales, const Mat& C, Mat& top_blob, int M, int N, int K, int block_size,
+                               int quantize_term, float alpha, float beta, int broadcast_type_C, int output_transpose, const Option& opt)
 {
-    const int block_count = (K + block_size - 1) / block_size;
+    const int block_count = (K - 1) / block_size + 1;
 
     Mat A_int8;
     A_int8.create(K, M, (size_t)1u, opt.workspace_allocator);
@@ -200,7 +202,7 @@ gemm_transB_wq_int8(const Mat& A, int transA, const Mat& BT, const Mat& BT_scale
         const signed char* ptrA = A_int8.row<const signed char>(i);
         const signed char* ptrB = BT.row<const signed char>(j);
         const float* A_descale_ptr = A_descales.row(i);
-        const unsigned char* B_scale_fp16 = quantize_term == 900 ? BT_scales.row<const unsigned char>(j) : 0;
+        const unsigned char* B_descale_fp16 = quantize_term == 900 ? BT_scales.row<const unsigned char>(j) : 0;
         const float* B_scale_ptr = quantize_term == 900 ? 0 : BT_scales.row(j);
 
         for (int g = 0; g < block_count; g++)
@@ -219,7 +221,7 @@ gemm_transB_wq_int8(const Mat& A, int transA, const Mat& BT, const Mat& BT_scale
             if (quantize_term == 900)
             {
                 // Q8_0 stores a fp16 multiplier
-                const unsigned char* p = B_scale_fp16 + g * 2;
+                const unsigned char* p = B_descale_fp16 + g * 2;
                 sum += v * float16_to_float32(p[0] | (p[1] << 8));
             }
             else
@@ -345,7 +347,7 @@ int Gemm::load_param(const ParamDict& pd)
 #else
         NCNN_LOGE("please build ncnn with NCNN_WEIGHT_QUANT enabled for weight quantized inference");
         return -1;
-#endif
+#endif // NCNN_WEIGHT_QUANT
     }
     else if (weight_block_quantize)
     {
@@ -376,7 +378,7 @@ int Gemm::load_param(const ParamDict& pd)
 #else
         NCNN_LOGE("please build ncnn with NCNN_WEIGHT_QUANT enabled for weight quantized inference");
         return -1;
-#endif
+#endif // NCNN_WEIGHT_QUANT
     }
     else if (quantize_term)
     {
@@ -476,12 +478,12 @@ int Gemm::load_model(const ModelBin& mb)
         {
             const int blocks = constantK / 32;
             const int count = blocks * constantN;
-            Mat scales = mb.load(count * 2, 3);
-            if (scales.empty() || scales.elemsize != 1u || scales.w != count * 2)
+            Mat descales = mb.load(count * 2, 3);
+            if (descales.empty() || descales.elemsize != 1u || descales.w != count * 2)
                 return -100;
 
             // keep the fp16 bytes as stored, a mapped model can reference them directly
-            B_data_descales = scales.reshape(blocks * 2, constantN);
+            B_data_descales = descales.reshape(blocks * 2, constantN);
             if (B_data_descales.empty())
                 return -100;
         }
@@ -595,7 +597,7 @@ static void gemm_transB(const Mat& A, const Mat& BT, const Mat& C, Mat& top_blob
 }
 
 #if NCNN_WEIGHT_QUANT
-static void dequantize_B_row_int4_scalar(const unsigned char* p, const float* scales, int K, int block_size, float* outptr)
+static void dequantize_B_row_int4(const unsigned char* p, const float* scales, int K, int block_size, float* outptr)
 {
     const int block_count = (K - 1) / block_size + 1;
     for (int g = 0; g < block_count; g++)
@@ -616,7 +618,7 @@ static void dequantize_B_row_int4_scalar(const unsigned char* p, const float* sc
     }
 }
 
-static void dequantize_B_row_int6_scalar(const unsigned char* p, const float* scales, int K, int block_size, float* outptr)
+static void dequantize_B_row_int6(const unsigned char* p, const float* scales, int K, int block_size, float* outptr)
 {
     const int block_count = (K - 1) / block_size + 1;
     for (int g = 0; g < block_count; g++)
@@ -713,7 +715,8 @@ int Gemm::forward_weight_block_quantize(const std::vector<Mat>& bottom_blobs, st
     const size_t out_hstep = top_blob.dims == 3 ? top_blob.cstep : (size_t)top_blob.w;
 
     const int num_threads = std::min(opt.num_threads, N);
-    Mat B_row(K, num_threads, (size_t)4u, opt.workspace_allocator);
+    Mat B_row;
+    B_row.create(K, num_threads, (size_t)4u, opt.workspace_allocator);
     if (B_row.empty())
         return -100;
 
@@ -726,9 +729,9 @@ int Gemm::forward_weight_block_quantize(const std::vector<Mat>& bottom_blobs, st
         const unsigned char* ptr = B_data.row<const unsigned char>(j);
         const float* scales = B_data_quantize_scales.row(j);
         if (weight_block_quantize_bits == 4)
-            dequantize_B_row_int4_scalar(ptr, scales, K, block_size, decoded);
+            dequantize_B_row_int4(ptr, scales, K, block_size, decoded);
         else
-            dequantize_B_row_int6_scalar(ptr, scales, K, block_size, decoded);
+            dequantize_B_row_int6(ptr, scales, K, block_size, decoded);
 
         for (int i = 0; i < M; i++)
         {
@@ -782,7 +785,7 @@ int Gemm::forward_weight_block_quantize(const std::vector<Mat>& bottom_blobs, st
 
 static void rotate_convrot_row(float* ptr, int K, int group)
 {
-    // Kronecker powers of the normalized regular 4x4 Hadamard matrix.
+    // kronecker powers of the normalized regular 4x4 hadamard matrix
     for (int k = 0; k < K; k += group)
     {
         float* g = ptr + k;
@@ -851,13 +854,13 @@ static void gemm_weight_int8_row(const float* ptrA, const signed char* ptrA_int8
         }
         else if (block32)
         {
-            const unsigned char* scales = B_descales.row<const unsigned char>(j);
+            const unsigned char* descales = B_descales.row<const unsigned char>(j);
             for (int k = 0; k < K; k += 32)
             {
                 float dot = 0.f;
                 for (int kk = 0; kk < 32; kk++)
                     dot += ptrA[k + kk] * ptrB[k + kk];
-                const unsigned char* p = scales + k / 32 * 2;
+                const unsigned char* p = descales + k / 32 * 2;
                 sum += dot * float16_to_float32(p[0] | (p[1] << 8));
             }
         }
@@ -910,7 +913,7 @@ static int gemm_transB_weight_int8(const Mat& A, int transA, int rotation, const
     const float* ptrC = C;
     if (parallel_n)
     {
-        // Share the prepared input row across the output column tiles.
+        // share the prepared input row across the output column tiles
         const int tile_N = (N - 1) / num_threads + 1;
         const int nn_N = (N - 1) / tile_N + 1;
         for (int i = 0; i < M; i++)
@@ -958,7 +961,7 @@ int Gemm::get_weight_quantize_broadcast_type_C(const std::vector<Mat>& bottom_bl
     }
 
     if (bottom_blobs.size() != 2)
-        return -1;
+        return weight_block_quantize ? 0 : -1;
 
     C = bottom_blobs[1];
     const int N = constantN;
@@ -973,13 +976,13 @@ int Gemm::get_weight_quantize_broadcast_type_C(const std::vector<Mat>& bottom_bl
     if (C.dims == 1 && C.w == 1)
         return 0;
 
-    return weight_block_quantize && weight_block_quantize_bits != 8 ? 0 : -1;
+    return weight_block_quantize ? 0 : -1;
 }
 
 int Gemm::get_weight_int8_descales(Mat& descales) const
 {
     if (B_data_descales.empty())
-        return -100;
+        return -1;
 
     if (quantize_term != 900)
     {
@@ -1007,59 +1010,7 @@ int Gemm::get_weight_int8_descales(Mat& descales) const
     return 0;
 }
 
-int Gemm::forward_weight_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
-{
-    if (bottom_blobs.empty() || top_blobs.empty())
-        return -1;
-
-    const Mat& A = bottom_blobs[0];
-    const int rows = A.dims == 3 ? A.c : A.h;
-    const int M = transA ? A.w : rows;
-    const int K = transA ? rows : A.w;
-    const int N = constantN;
-    if (A.empty() || A.dims > 3 || (A.dims == 3 && A.h != 1) || A.elempack != 1 || A.elemsize != 4u
-            || M <= 0 || N > INT_MAX / M || K != constantK || (constantM > 0 && M != constantM))
-    {
-        NCNN_LOGE("Gemm invalid activation shape for int8 weights");
-        return -1;
-    }
-
-    Mat C;
-    const int broadcast_type_C = get_weight_quantize_broadcast_type_C(bottom_blobs, C, M);
-    if (!C.empty() && (broadcast_type_C < 0 || C.elemsize != 4u || C.elempack != 1))
-    {
-        NCNN_LOGE("Gemm invalid addend for int8 weights");
-        return -1;
-    }
-
-    const int outw = output_transpose ? M : N;
-    const int outh = output_transpose ? N : M;
-    Mat& top_blob = top_blobs[0];
-    if (output_N1M)
-        top_blob.create(outw, 1, outh, (size_t)4u, opt.blob_allocator);
-    else
-        top_blob.create(outw, outh, (size_t)4u, opt.blob_allocator);
-    if (top_blob.empty())
-        return -100;
-
-    int ret = gemm_transB_weight_int8(A, transA, weight_int8_rotation, B_data, B_data_descales, C, top_blob,
-                                      M, N, K, quantize_term == 900, false, alpha, beta, broadcast_type_C, output_transpose, opt);
-    if (ret != 0)
-        return ret;
-
-    if (output_elempack > 1)
-    {
-        Mat top_blob_packed;
-        convert_packing(top_blob, top_blob_packed, output_elempack, opt);
-        if (top_blob_packed.empty())
-            return -100;
-        top_blob = top_blob_packed;
-    }
-
-    return 0;
-}
-
-int Gemm::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
+int Gemm::forward_weight_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, bool dynamic, const Option& opt) const
 {
     if (bottom_blobs.empty() || top_blobs.empty())
         return -1;
@@ -1069,19 +1020,17 @@ int Gemm::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>
     const int M = transA ? A.w : rows;
     const int K = transA ? rows : A.w;
     const int N = constantN;
-    if (K != constantK || M <= 0)
+    if (K != constantK || M <= 0 || N > INT_MAX / M)
         return -1;
 
-    if (!weight_block_quantize && (A.empty() || A.dims > 3 || (A.dims == 3 && A.h != 1) || A.elempack != 1 || A.elemsize != 4u || N > INT_MAX / M || (constantM > 0 && M != constantM)))
+    if (!weight_block_quantize && (A.empty() || A.dims > 3 || (A.dims == 3 && A.h != 1) || A.elempack != 1 || A.elemsize != 4u || (constantM > 0 && M != constantM)))
     {
         NCNN_LOGE("Gemm invalid activation shape for int8 weights");
         return -1;
     }
 
     Mat C;
-    int broadcast_type_C = get_weight_quantize_broadcast_type_C(bottom_blobs, C, M);
-    if (weight_block_quantize && !constantC && broadcast_type_C < 0)
-        broadcast_type_C = 0;
+    const int broadcast_type_C = get_weight_quantize_broadcast_type_C(bottom_blobs, C, M);
     if (!weight_block_quantize && !C.empty() && (broadcast_type_C < 0 || C.elemsize != 4u || C.elempack != 1))
     {
         NCNN_LOGE("Gemm invalid addend for int8 weights");
@@ -1099,7 +1048,7 @@ int Gemm::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>
         return -100;
 
     int ret;
-    if (weight_block_quantize || quantize_term == 900)
+    if (dynamic && (weight_block_quantize || quantize_term == 900))
     {
         const Mat& BT_scales = weight_block_quantize ? B_data_quantize_scales : B_data_descales;
         ret = gemm_transB_wq_int8(A, transA, B_data, BT_scales, B_data_input_scales, C, top_blob, M, N, K, weight_block_quantize_block_size,
@@ -1108,7 +1057,7 @@ int Gemm::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>
     else
     {
         ret = gemm_transB_weight_int8(A, transA, weight_int8_rotation, B_data, B_data_descales, C, top_blob,
-                                      M, N, K, false, true, alpha, beta, broadcast_type_C, output_transpose, opt);
+                                      M, N, K, quantize_term == 900, dynamic, alpha, beta, broadcast_type_C, output_transpose, opt);
     }
     if (ret != 0)
         return ret;
@@ -1216,15 +1165,13 @@ int Gemm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_bl
 #if NCNN_WEIGHT_QUANT
     if (is_weight_int8())
     {
-        if (quantize_term != 901 && opt.use_int8_inference)
-            return forward_wq_int8(bottom_blobs, top_blobs, opt);
-        return forward_weight_int8(bottom_blobs, top_blobs, opt);
+        return forward_weight_int8(bottom_blobs, top_blobs, quantize_term != 901 && opt.use_int8_inference, opt);
     }
 
     if (weight_block_quantize)
     {
         if (weight_block_quantize_bits == 8)
-            return forward_wq_int8(bottom_blobs, top_blobs, opt);
+            return forward_weight_int8(bottom_blobs, top_blobs, true, opt);
         return forward_weight_block_quantize(bottom_blobs, top_blobs, opt);
     }
 #else
@@ -1233,7 +1180,7 @@ int Gemm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_bl
         NCNN_LOGE("please build ncnn with NCNN_WEIGHT_QUANT enabled for weight quantized inference");
         return -1;
     }
-#endif
+#endif // NCNN_WEIGHT_QUANT
 
 #if NCNN_INT8
     if (quantize_term)

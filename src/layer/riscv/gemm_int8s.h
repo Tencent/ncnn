@@ -1,7 +1,7 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-static void pack_B_tile_int8s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& BT_descales, int j, int max_jj, int K)
+static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat& BT_descales, int j, int max_jj, int K)
 {
     int jj = 0;
 #if __riscv_vector
@@ -57,9 +57,9 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
         float* descales = BT_descales.row(j + jj);
         for (int jj0 = 0; jj0 < 16; jj0++)
         {
-            const float* scales = B_scales.row(j + jj + jj0);
+            const float* pB_descales = B_descales.row(j + jj + jj0);
             for (int g = 0; g < BT_descales.w; g++)
-                descales[(size_t)g * 16 + jj0] = scales[g];
+                descales[(size_t)g * 16 + jj0] = pB_descales[g];
         }
     }
     for (; jj + 7 < max_jj; jj += 8)
@@ -114,9 +114,9 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
         float* descales = BT_descales.row(j + jj);
         for (int jj0 = 0; jj0 < 8; jj0++)
         {
-            const float* scales = B_scales.row(j + jj + jj0);
+            const float* pB_descales = B_descales.row(j + jj + jj0);
             for (int g = 0; g < BT_descales.w; g++)
-                descales[(size_t)g * 8 + jj0] = scales[g];
+                descales[(size_t)g * 8 + jj0] = pB_descales[g];
         }
     }
     for (; jj + 3 < max_jj; jj += 4)
@@ -166,9 +166,9 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
         float* descales = BT_descales.row(j + jj);
         for (int jj0 = 0; jj0 < 4; jj0++)
         {
-            const float* scales = B_scales.row(j + jj + jj0);
+            const float* pB_descales = B_descales.row(j + jj + jj0);
             for (int g = 0; g < BT_descales.w; g++)
-                descales[(size_t)g * 4 + jj0] = scales[g];
+                descales[(size_t)g * 4 + jj0] = pB_descales[g];
         }
     }
 #endif // __riscv_vector
@@ -199,9 +199,9 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
         float* descales = BT_descales.row(j + jj);
         for (int jj0 = 0; jj0 < 2; jj0++)
         {
-            const float* scales = B_scales.row(j + jj + jj0);
+            const float* pB_descales = B_descales.row(j + jj + jj0);
             for (int g = 0; g < BT_descales.w; g++)
-                descales[(size_t)g * 2 + jj0] = scales[g];
+                descales[(size_t)g * 2 + jj0] = pB_descales[g];
         }
     }
     for (; jj < max_jj; jj++)
@@ -210,13 +210,13 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
             memcpy(BT.row<unsigned char>(j + jj), B.row<const unsigned char>(j + jj), B.w);
 
         float* descales = BT_descales.row(j + jj);
-        const float* scales = B_scales.row(j + jj);
+        const float* pB_descales = B_descales.row(j + jj);
         for (int g = 0; g < BT_descales.w; g++)
-            descales[g] = scales[g];
+            descales[g] = pB_descales[g];
     }
 }
 
-static void dequantize_B_tile_int8s(const Mat& B, const Mat& B_scales, Mat& BT_tile, int j, int max_jj, int k, int max_kk, int block_size)
+static void dequantize_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j, int max_jj, int k, int max_kk, int block_size)
 {
     const int k_end = k + max_kk;
     const int g0 = k / block_size;
@@ -228,7 +228,7 @@ static void dequantize_B_tile_int8s(const Mat& B, const Mat& B_scales, Mat& BT_t
     for (; jj + 15 < max_jj; jj += 16)
     {
         const unsigned char* pB = B.row<const unsigned char>(j + jj);
-        const float* scales = B_scales.row(j + jj);
+        const float* pB_descales = B_descales.row(j + jj);
         const size_t vl16 = __riscv_vsetvl_e8m1(16);
 
         for (int g = g0; g < g_end; g++)
@@ -236,14 +236,14 @@ static void dequantize_B_tile_int8s(const Mat& B, const Mat& B_scales, Mat& BT_t
             const int k_block = g * block_size;
             const int k0 = std::max(k, k_block);
             const int max_kk0 = std::min(k_end - k0, block_size - (k0 - k_block));
-            const float* descales = scales + (size_t)g * 16;
+            const float* descales = pB_descales + (size_t)g * 16;
 
             const unsigned char* p = pB + (size_t)k0 * 16;
-            const vfloat32m4_t _descale = __riscv_vle32_v_f32m4(descales, vl16);
+            vfloat32m4_t _descale = __riscv_vle32_v_f32m4(descales, vl16);
             for (int kk = 0; kk < max_kk0; kk++)
             {
-                const vint8m1_t _v = __riscv_vle8_v_i8m1((const signed char*)p, vl16);
-                const vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int8_to_float32(_v, vl16), _descale, vl16);
+                vint8m1_t _v = __riscv_vle8_v_i8m1((const signed char*)p, vl16);
+                vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int82float(_v, vl16), _descale, vl16);
                 __riscv_vse32_v_f32m4(pp, _f, vl16);
                 p += 16;
                 pp += 16;
@@ -253,7 +253,7 @@ static void dequantize_B_tile_int8s(const Mat& B, const Mat& B_scales, Mat& BT_t
     for (; jj + 7 < max_jj; jj += 8)
     {
         const unsigned char* pB = B.row<const unsigned char>(j + jj);
-        const float* scales = B_scales.row(j + jj);
+        const float* pB_descales = B_descales.row(j + jj);
         const size_t vl8 = __riscv_vsetvl_e8m1(8);
 
         for (int g = g0; g < g_end; g++)
@@ -261,14 +261,14 @@ static void dequantize_B_tile_int8s(const Mat& B, const Mat& B_scales, Mat& BT_t
             const int k_block = g * block_size;
             const int k0 = std::max(k, k_block);
             const int max_kk0 = std::min(k_end - k0, block_size - (k0 - k_block));
-            const float* descales = scales + (size_t)g * 8;
+            const float* descales = pB_descales + (size_t)g * 8;
 
             const unsigned char* p = pB + (size_t)k0 * 8;
-            const vfloat32m4_t _descale = __riscv_vle32_v_f32m4(descales, vl8);
+            vfloat32m4_t _descale = __riscv_vle32_v_f32m4(descales, vl8);
             for (int kk = 0; kk < max_kk0; kk++)
             {
-                const vint8m1_t _v = __riscv_vle8_v_i8m1((const signed char*)p, vl8);
-                const vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int8_to_float32(_v, vl8), _descale, vl8);
+                vint8m1_t _v = __riscv_vle8_v_i8m1((const signed char*)p, vl8);
+                vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int82float(_v, vl8), _descale, vl8);
                 __riscv_vse32_v_f32m4(pp, _f, vl8);
                 p += 8;
                 pp += 8;
@@ -278,7 +278,7 @@ static void dequantize_B_tile_int8s(const Mat& B, const Mat& B_scales, Mat& BT_t
     for (; jj + 3 < max_jj; jj += 4)
     {
         const unsigned char* pB = B.row<const unsigned char>(j + jj);
-        const float* scales = B_scales.row(j + jj);
+        const float* pB_descales = B_descales.row(j + jj);
         const size_t vl4 = __riscv_vsetvl_e8m1(4);
 
         for (int g = g0; g < g_end; g++)
@@ -286,14 +286,14 @@ static void dequantize_B_tile_int8s(const Mat& B, const Mat& B_scales, Mat& BT_t
             const int k_block = g * block_size;
             const int k0 = std::max(k, k_block);
             const int max_kk0 = std::min(k_end - k0, block_size - (k0 - k_block));
-            const float* descales = scales + (size_t)g * 4;
+            const float* descales = pB_descales + (size_t)g * 4;
 
             const unsigned char* p = pB + (size_t)k0 * 4;
-            const vfloat32m4_t _descale = __riscv_vle32_v_f32m4(descales, vl4);
+            vfloat32m4_t _descale = __riscv_vle32_v_f32m4(descales, vl4);
             for (int kk = 0; kk < max_kk0; kk++)
             {
-                const vint8m1_t _v = __riscv_vle8_v_i8m1((const signed char*)p, vl4);
-                const vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int8_to_float32(_v, vl4), _descale, vl4);
+                vint8m1_t _v = __riscv_vle8_v_i8m1((const signed char*)p, vl4);
+                vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int82float(_v, vl4), _descale, vl4);
                 __riscv_vse32_v_f32m4(pp, _f, vl4);
                 p += 4;
                 pp += 4;
@@ -304,14 +304,14 @@ static void dequantize_B_tile_int8s(const Mat& B, const Mat& B_scales, Mat& BT_t
     for (; jj + 1 < max_jj; jj += 2)
     {
         const unsigned char* pB = B.row<const unsigned char>(j + jj);
-        const float* scales = B_scales.row(j + jj);
+        const float* pB_descales = B_descales.row(j + jj);
 
         for (int g = g0; g < g_end; g++)
         {
             const int k_block = g * block_size;
             const int k0 = std::max(k, k_block);
             const int max_kk0 = std::min(k_end - k0, block_size - (k0 - k_block));
-            const float* descales = scales + (size_t)g * 2;
+            const float* descales = pB_descales + (size_t)g * 2;
 
             const signed char* p = (const signed char*)pB + (size_t)k0 * 2;
             for (int kk = 0; kk < max_kk0; kk++)
@@ -326,14 +326,14 @@ static void dequantize_B_tile_int8s(const Mat& B, const Mat& B_scales, Mat& BT_t
     for (; jj < max_jj; jj++)
     {
         const unsigned char* pB = B.row<const unsigned char>(j + jj);
-        const float* scales = B_scales.row(j + jj);
+        const float* pB_descales = B_descales.row(j + jj);
 
         for (int g = g0; g < g_end; g++)
         {
             const int k_block = g * block_size;
             const int k0 = std::max(k, k_block);
             const int max_kk0 = std::min(k_end - k0, block_size - (k0 - k_block));
-            const float descale = scales[g];
+            const float descale = pB_descales[g];
 
             const signed char* p = (const signed char*)pB + k0;
             for (int kk = 0; kk < max_kk0; kk++)

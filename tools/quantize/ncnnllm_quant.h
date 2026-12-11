@@ -12,6 +12,7 @@
 #include <cstring>
 #include <float.h>
 #include <limits.h>
+#include <math.h>
 #include <stdint.h>
 
 enum
@@ -65,7 +66,7 @@ static inline int llm_weight_quantize_packed_k_bytes(int constantK, int weight_b
         return -1;
 
     const uint64_t packed_k_bytes = ((uint64_t)constantK * weight_bits + 7) / 8;
-    if (packed_k_bytes > INT_MAX)
+    if (packed_k_bytes > (uint64_t)INT_MAX)
         return -1;
 
     return (int)packed_k_bytes;
@@ -81,8 +82,8 @@ static inline void pack_signed_weight(unsigned char* ptr, int k, int weight_bits
 {
     const unsigned int mask = (1u << weight_bits) - 1u;
     const uint64_t bit_offset = (uint64_t)k * weight_bits;
-    const size_t byte_offset = bit_offset / 8;
-    const int shift = bit_offset % 8;
+    const size_t byte_offset = (size_t)(bit_offset / 8);
+    const int shift = (int)(bit_offset % 8);
     const unsigned int v = ((unsigned int)q & mask) << shift;
 
     ptr[byte_offset] |= (unsigned char)v;

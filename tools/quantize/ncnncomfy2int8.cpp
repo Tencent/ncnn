@@ -1,17 +1,24 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include "../pnnx/src/json.h"
-
+#include <float.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
 #include <fstream>
+#include <limits>
+#include <locale>
+#include <map>
+#include <set>
 #include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "../modelwriter.h"
+#include "../pnnx/src/json.h"
 
 struct Safetensor
 {
@@ -126,6 +133,7 @@ typedef std::map<std::string, std::string> NormalizationMappings;
 static bool load_mapping(const std::string& path, LinearMappings& mapping)
 {
     std::ifstream file(path.c_str());
+    file.imbue(std::locale::classic());
     if (!file)
         return false;
 
@@ -137,6 +145,7 @@ static bool load_mapping(const std::string& path, LinearMappings& mapping)
             line.resize(comment);
 
         std::istringstream ss(line);
+        ss.imbue(std::locale::classic());
         std::string layer;
         if (!(ss >> layer))
             continue;
@@ -247,7 +256,7 @@ static bool read_scales(Safetensors& checkpoint, const Safetensor& tensor, int64
     const bool is_scalar = tensor.shape.empty() || (tensor.shape.size() == 1 && tensor.shape[0] == 1);
     const bool is_rowwise = (tensor.shape.size() == 1 && tensor.shape[0] == rows) || (tensor.shape.size() == 2 && tensor.shape[0] == rows && tensor.shape[1] == 1);
     const uint64_t count = is_scalar ? 1 : (uint64_t)rows;
-    if (tensor.dtype != "F32" || (!is_scalar && !is_rowwise) || (rotation && !is_rowwise) || count > UINT64_MAX / sizeof(float) || tensor.size != count * sizeof(float))
+    if (tensor.dtype != "F32" || (!is_scalar && !is_rowwise) || (rotation && !is_rowwise) || count > std::numeric_limits<uint64_t>::max() / sizeof(float) || tensor.size != count * sizeof(float))
         return false;
 
     scales.create(N);
@@ -264,7 +273,7 @@ static bool read_scales(Safetensors& checkpoint, const Safetensor& tensor, int64
 #if __BIG_ENDIAN__
         ncnn::swap_endianness_32(ptr + i);
 #endif
-        if (ptr[i] < 0.f)
+        if (!(ptr[i] >= 0.f && ptr[i] <= FLT_MAX))
             return false;
     }
     if (is_scalar)
@@ -275,7 +284,7 @@ static bool read_scales(Safetensors& checkpoint, const Safetensor& tensor, int64
 
 static bool read_float_vector(Safetensors& checkpoint, const Safetensor& tensor, int64_t rows, int64_t first_row, int N, ncnn::Mat& data)
 {
-    if (tensor.shape.size() != 1 || tensor.shape[0] != rows || (uint64_t)rows > UINT64_MAX / sizeof(float))
+    if (tensor.shape.size() != 1 || tensor.shape[0] != rows || (uint64_t)rows > std::numeric_limits<uint64_t>::max() / sizeof(float))
         return false;
 
     data.create(N);
@@ -417,11 +426,11 @@ int NetComfy::import_int8(Safetensors& checkpoint, const LinearMappings& mapping
         {
             gemm->C_data = bias.reshape(N, 1);
             if (gemm->C_data.empty())
-                return -100;
+                return -1;
         }
         gemm->quantize_term = mode;
         gemm->weight_int8_rotation = rotation;
-        fprintf(stderr, "%s <- %s rows %lld..%lld, rotation=%d, %s\n", layer->name.c_str(), source.module.c_str(), (long long)first_row, (long long)(first_row + N - 1), rotation, mode == 901 ? "weight-only" : "W8A8");
+        fprintf(stderr, "%s <- %s rows %zu..%zu, rotation=%d, %s\n", layer->name.c_str(), source.module.c_str(), (size_t)first_row, (size_t)(first_row + N - 1), rotation, mode == 901 ? "weight-only" : "W8A8");
     }
 
     if (imported.size() != mapping.size())

@@ -226,6 +226,7 @@ int Gemm_vulkan::load_param(const ParamDict& pd)
         {
             support_vulkan = false;
             support_vulkan_packing = false;
+            support_vulkan_any_packing = false;
         }
     }
 #endif
@@ -1623,12 +1624,12 @@ int Gemm_vulkan::get_weight_slice_rows() const
     const size_t alignment = std::max((size_t)16u, vkdev->info.buffer_offset_alignment());
     const size_t max_weight_size = vkdev->info.max_storage_buffer_range() / alignment * alignment;
     const int bits = weight_block_quantize_bits;
-    // The row size must be available before loading B_data.
+    // the row size must be available before loading B_data
     const size_t packed_row_size = ((size_t)(constantK / 32) * bits + (constantK % 32 * bits + 31) / 32) * 4;
     int rows = (int)std::min(max_weight_size / packed_row_size, (size_t)constantN);
     if (rows < constantN)
     {
-        // Keep packed output channels from crossing weight slices.
+        // keep packed output channels from crossing weight slices
         rows = rows / 8 * 8;
     }
     return rows;
@@ -1783,7 +1784,7 @@ int Gemm_vulkan::create_pipeline_wq_int8(const Option& opt)
         const bool use_khr_cooperative_matrix = vkdev->info.support_VK_KHR_cooperative_matrix();
         const int K4p = use_khr_cooperative_matrix ? (((coopmat_K + 15) / 16) | 1) * 4 : coopmat_K / 4;
         const size_t shared_bytes = sizeof(int) * ((size_t)(coopmat_M + coopmat_N) * K4p + (size_t)coopmat_M * coopmat_N);
-        // The NV shader uses the unpadded K stride for its int8 loads.
+        // the NV shader uses the unpadded K stride for its int8 loads
         use_cooperative_matrix_wq_int8 = (use_khr_cooperative_matrix || coopmat_K <= 16 || coopmat_K % 16 == 0)
                                          && shared_bytes <= vkdev->info.max_shared_memory_size() && (uint32_t)coopmat_subgroup_size <= vkdev->info.max_workgroup_invocations()
                                          && (uint32_t)coopmat_subgroup_size <= vkdev->info.max_workgroup_size_x();
@@ -1850,7 +1851,7 @@ static bool record_weight_upload(VkTransfer& cmd, const Mat& src, VkMat& dst, si
     if (cmd.pending_upload_total() != pending)
         return true;
 
-    // Host and writable disk weights are copied directly without a GPU command.
+    // host and writable disk weights are copied directly without a GPU command
     return dst.data->storage_type != 0 && dst.mapped_ptr() && (dst.data->access_flags & VK_ACCESS_HOST_WRITE_BIT);
 }
 
@@ -1898,8 +1899,8 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
             }
         }
 
-        // Each output row has K-group descales, or a single channel descale.
-        // Q8_0 stores two FP16 descales per word. The other modes store FP32.
+        // each output row has K-group descales, or a single channel descale
+        // Q8_0 stores two fp16 descales per word, other modes store fp32
         Mat B_descales;
         if (quantize_term == 900)
         {
@@ -2010,7 +2011,7 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
 
     if (ret != 0)
     {
-        // Keep the temporary destinations alive until all recorded copies finish.
+        // keep the temporary destinations alive until all recorded copies finish
         if (cmd.pending_upload_total() != pending_upload_total)
         {
             if (cmd.submit_and_wait() != 0)
@@ -2142,7 +2143,7 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
 
     const int shader_out_elempack = use_wq_int8 ? 1 : out_elempack;
     int out_cast_type = cast_type;
-    // The graph storage precision applies to pack1 outputs as well.
+    // the graph storage precision applies to pack1 outputs as well
     if (output_elemtype == 0)
     {
         if (opt.use_bf16_storage || opt.use_bf16_packed)
@@ -2197,9 +2198,9 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
         constants[0].i = M;
         constants[1].i = N;
         constants[2].i = K;
-        constants[3].i = A_cast.dims == 3 ? A_cast.cstep : A_cast.w;
+        constants[3].i = A_cast.dims == 3 ? (int)A_cast.cstep : A_cast.w;
         constants[4].i = B_data_packed_gpu[0].w;
-        constants[5].i = out.dims == 3 ? out.cstep : out.w;
+        constants[5].i = out.dims == 3 ? (int)out.cstep : out.w;
         constants[6].i = broadcast_type_C;
         constants[7].i = A_cast.dims == 1 ? 1 : A_cast.elempack;
         constants[8].i = out.elempack;

@@ -16,29 +16,29 @@
 
 namespace ncnn {
 
-#if NCNN_WEIGHT_QUANT
-#include "gemm_int4s.h"
-#include "gemm_int6s.h"
-#include "gemm_int8s.h"
-#endif // NCNN_WEIGHT_QUANT
-
 #if NCNN_BF16
 #include "gemm_bf16s.h"
-#endif
+#endif // NCNN_BF16
 
 #if NCNN_INT8
 #include "gemm_int8.h"
 #if NCNN_BF16
 #include "gemm_int8_bf16s.h"
-#endif
-#endif
+#endif // NCNN_BF16
+#endif // NCNN_INT8
 
 #if NCNN_WEIGHT_QUANT
+#include "gemm_int4s.h"
+#include "gemm_int6s.h"
+#include "gemm_int8s.h"
+#if NCNN_BF16
+#include "gemm_wq_bf16s.h"
+#endif // NCNN_BF16
 #include "gemm_wq_int8.h"
 #if NCNN_BF16
 #include "gemm_wq_int8_bf16s.h"
-#endif
-#endif
+#endif // NCNN_BF16
+#endif // NCNN_WEIGHT_QUANT
 
 Gemm_arm::Gemm_arm()
 {
@@ -56,7 +56,7 @@ Gemm_arm::Gemm_arm()
     nT = 0;
 #if NCNN_WEIGHT_QUANT
     BT_data_panel_width = 0;
-#endif
+#endif // NCNN_WEIGHT_QUANT
 }
 
 void pack_A_tile(const Mat& A, Mat& AT, int i, int max_ii, int k, int max_kk)
@@ -4794,7 +4794,7 @@ int Gemm_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
         return forward_weight_quantized(bottom_blobs, top_blobs, opt);
 #else
         return Gemm::forward(bottom_blobs, top_blobs, opt);
-#endif
+#endif // NCNN_WEIGHT_QUANT
     }
 
     if (weight_block_quantize)
@@ -6928,7 +6928,8 @@ static int rotate_A_convrot(const Mat& A, Mat& A_rotated, int M, int K, int tran
 
     const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
 
-    #pragma omp parallel for num_threads(std::min(M, opt.num_threads))
+    const int num_threads = std::min(M, opt.num_threads);
+    #pragma omp parallel for num_threads(num_threads)
     for (int i = 0; i < M; i++)
     {
         float* ptr = A_rotated.row(i);
@@ -7119,7 +7120,7 @@ int Gemm_arm::create_pipeline_weight_quantized(const Option& opt)
     if (BT.empty() || BT_descales.empty())
         return -100;
 
-    // Use one packed B block per job when the N tile boundaries allow it.
+    // use one packed B block per job when the N tile boundaries allow it
     if (TILE_N == N || TILE_N % panel_width == 0)
         TILE_N = panel_width;
 
@@ -7159,6 +7160,169 @@ int Gemm_arm::create_pipeline_weight_quantized(const Option& opt)
     return 0;
 }
 
+static int gemm_BT_arm_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales, const Mat& C, Mat& top_blob, int broadcast_type_C, int M, int N, int K, int transA, int output_transpose,
+                               int output_N1M, float alpha, float beta, int weight_bits, int block_size, bool align_tile_k, int panel_width, bool use_bf16_storage,
+                               int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, const Option& opt)
+{
+    Mat C_scaled = C;
+    if (!C.empty() && !use_bf16_storage && beta != 1.f)
+    {
+        C_scaled.create_like(C, opt.workspace_allocator);
+        if (C_scaled.empty())
+            return -100;
+
+        for (size_t i = 0; i < C.total(); i++)
+            C_scaled[i] = C[i] * beta;
+    }
+
+    int TILE_M, TILE_N, TILE_K;
+#if NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
+    if (use_bf16_storage)
+        get_optimal_tile_mnk_bf16s(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads);
+    else
+#endif // NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
+        get_optimal_tile_mnk(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads);
+    if (constant_TILE_K == 0 && align_tile_k)
+        TILE_K = std::max(block_size, TILE_K / block_size * block_size);
+    const int mr = std::min(M, TILE_M);
+    const int kr = std::min(K, TILE_K);
+    if (constant_TILE_N <= 0)
+        TILE_N = std::max(panel_width, TILE_N / panel_width * panel_width);
+
+    const int nn_M = (M - 1) / TILE_M + 1;
+    if (constant_TILE_N <= 0 && (N - 1) / TILE_N + 1 < opt.num_threads)
+    {
+        const int tile_n = (N - 1) / opt.num_threads + 1;
+        TILE_N = std::min(TILE_N, (tile_n + panel_width - 1) / panel_width * panel_width);
+    }
+    const int nr = std::min(N, TILE_N);
+    const int nn_N = (N - 1) / TILE_N + 1;
+    const int nn_K = (K - 1) / TILE_K + 1;
+    const int num_threads = std::min(opt.num_threads, nn_N);
+
+    const size_t tile_elemsize = use_bf16_storage ? 2u : 4u;
+    Mat AT(kr * mr, nn_K, nn_M, tile_elemsize, opt.workspace_allocator);
+    Mat BT(kr * nr, 1, num_threads, tile_elemsize, opt.workspace_allocator);
+    if (AT.empty() || BT.empty())
+        return -100;
+
+    Mat topT;
+    if (nn_K > 1 || broadcast_type_C == 3 || output_transpose || use_bf16_storage)
+    {
+        topT.create(nr * mr, nn_K == 1 ? 1 : nn_M, num_threads, (size_t)4u, opt.workspace_allocator);
+        if (topT.empty())
+            return -100;
+    }
+
+    const int nn_MK = nn_M * nn_K;
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int ppik = 0; ppik < nn_MK; ppik++)
+    {
+        const int ppi = ppik / nn_K;
+        const int ppk = ppik % nn_K;
+        const int i = ppi * TILE_M;
+        const int k = ppk * TILE_K;
+        const int max_ii = std::min(TILE_M, M - i);
+        const int max_kk = std::min(TILE_K, K - k);
+        Mat AT_tile = AT.channel(ppi).row_range(ppk, 1);
+#if NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
+        if (use_bf16_storage)
+        {
+            if (transA)
+                transpose_pack_A_tile_fp32_to_bf16(A, AT_tile, i, max_ii, k, max_kk);
+            else
+                pack_A_tile_fp32_to_bf16(A, AT_tile, i, max_ii, k, max_kk);
+            continue;
+        }
+#endif // NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
+        if (transA)
+            transpose_pack_A_tile(A, AT_tile, i, max_ii, k, max_kk);
+        else
+            pack_A_tile(A, AT_tile, i, max_ii, k, max_kk);
+    }
+
+    #pragma omp parallel for num_threads(num_threads)
+    for (int ppj = 0; ppj < nn_N; ppj++)
+    {
+        const int j = ppj * TILE_N;
+        const int max_jj = std::min(TILE_N, N - j);
+        const int thread_id = get_omp_thread_num();
+        Mat BT_tile = BT.channel(thread_id);
+        Mat topT_tiles;
+        if (!topT.empty())
+            topT_tiles = topT.channel(thread_id);
+
+        for (int ppk = 0; ppk < nn_K; ppk++)
+        {
+            const int k = ppk * TILE_K;
+            const int max_kk = std::min(TILE_K, K - k);
+            const bool k_end = ppk + 1 == nn_K;
+#if NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
+            if (use_bf16_storage)
+            {
+                if (weight_bits == 4)
+                    dequantize_B_tile_int4s_bf16s(B, B_descales, BT_tile, j, max_jj, k, max_kk, block_size);
+                else if (weight_bits == 6)
+                    dequantize_B_tile_int6s_bf16s(B, B_descales, BT_tile, j, max_jj, k, max_kk, block_size);
+                else
+                    dequantize_B_tile_int8s_bf16s(B, B_descales, BT_tile, j, max_jj, k, max_kk, block_size);
+            }
+            else
+#endif // NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
+            {
+                if (weight_bits == 4)
+                    dequantize_B_tile_int4s(B, B_descales, BT_tile, j, max_jj, k, max_kk, block_size);
+                else if (weight_bits == 6)
+                    dequantize_B_tile_int6s(B, B_descales, BT_tile, j, max_jj, k, max_kk, block_size);
+                else
+                    dequantize_B_tile_int8s(B, B_descales, BT_tile, j, max_jj, k, max_kk, block_size);
+            }
+
+            for (int ppi = 0; ppi < nn_M; ppi++)
+            {
+                const int i = ppi * TILE_M;
+                const int max_ii = std::min(TILE_M, M - i);
+                Mat AT_tile = AT.channel(ppi).row_range(ppk, 1);
+                Mat topT_tile;
+                if (!topT_tiles.empty())
+                    topT_tile = topT_tiles.row_range(nn_K == 1 ? 0 : ppi, 1);
+
+#if NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
+                if (use_bf16_storage)
+                {
+                    gemm_transB_packed_tile_bf16s(AT_tile, BT_tile, topT_tile, max_ii, max_jj, k, max_kk);
+                    if (k_end)
+                        unpack_output_tile_fp32_to_bf16(topT_tile, C_scaled, top_blob, broadcast_type_C, i, max_ii, j, max_jj, alpha, beta, output_transpose, 1);
+                    continue;
+                }
+#endif // NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
+                if (broadcast_type_C == 3 && k == 0)
+                    pack_A_tile(C_scaled, topT_tile, i, max_ii, j, max_jj);
+
+                const Mat& CT_tile = broadcast_type_C == 3 ? topT_tile : C_scaled;
+                gemm_transB_packed_tile(AT_tile, BT_tile, CT_tile, topT_tile, top_blob, broadcast_type_C, i, max_ii, j, max_jj, k, max_kk, k_end && !output_transpose);
+                if (k_end && output_transpose)
+                    transpose_unpack_output_tile(topT_tile, top_blob, i, max_ii, j, max_jj);
+            }
+        }
+    }
+
+    if (!use_bf16_storage && alpha != 1.f)
+    {
+        const int outw = output_transpose ? M : N;
+        const int outh = output_transpose ? N : M;
+        #pragma omp parallel for num_threads(opt.num_threads)
+        for (int i = 0; i < outh; i++)
+        {
+            float* ptr = output_N1M ? top_blob.channel(i) : top_blob.row(i);
+            for (int j = 0; j < outw; j++)
+                ptr[j] *= alpha;
+        }
+    }
+
+    return 0;
+}
+
 int Gemm_arm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
     if (!BT_data_panel_width)
@@ -7175,36 +7339,18 @@ int Gemm_arm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std
     const int K = transA ? (A0.dims == 3 ? A0.c : A0.h) : A0.w;
     const int N = constantN;
     const int block_size = weight_block_quantize_block_size;
-    const int panel_width = BT_data_panel_width;
-    const Mat& weights = BT_data_quantized;
-    const Mat& scales = BT_data_quantized_descales;
-    if (M <= 0 || K != constantK || (!weight_block_quantize && constantM > 0 && M != constantM))
+    if (M <= 0 || K != constantK || N > INT_MAX / M || (!weight_block_quantize && constantM > 0 && M != constantM))
         return -1;
 
     bool use_bf16_storage = false;
 #if NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
     use_bf16_storage = opt.use_bf16_storage && ncnn::cpu_support_arm_bf16() && M >= 8 && N >= 4 && K >= 32;
-#endif
+#endif // NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
 
     Mat C;
     const int broadcast_type_C = get_weight_quantize_broadcast_type_C(bottom_blobs, C, M);
-    if (!C.empty())
-    {
-        if (broadcast_type_C < 0 || C.elempack != 1 || C.elemsize != 4u)
-            return -1;
-
-        if (!use_bf16_storage && beta != 1.f)
-        {
-            Mat C2;
-            C2.create_like(C, opt.workspace_allocator);
-            if (C2.empty())
-                return -100;
-
-            for (size_t i = 0; i < C.total(); i++)
-                C2[i] = C[i] * beta;
-            C = C2;
-        }
-    }
+    if (!C.empty() && (broadcast_type_C < 0 || C.elempack != 1 || C.elemsize != 4u))
+        return -1;
 
     Mat A_rotated;
     if (weight_int8_rotation)
@@ -7228,150 +7374,11 @@ int Gemm_arm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std
     if (top_blob.empty())
         return -100;
 
-    int TILE_M, TILE_N, TILE_K;
-#if NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
-    if (use_bf16_storage)
-        get_optimal_tile_mnk_bf16s(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads);
-    else
-#endif
-        get_optimal_tile_mnk(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads);
-    if (constant_TILE_K == 0 && (weight_block_quantize || quantize_term == 900))
-    {
-        TILE_K = std::max(block_size, TILE_K / block_size * block_size);
-    }
-    const int mr = std::min(M, TILE_M);
-    const int kr = std::min(K, TILE_K);
-    if (constant_TILE_N <= 0)
-        TILE_N = std::max(panel_width, TILE_N / panel_width * panel_width);
-
-    const int nn_M = (M - 1) / TILE_M + 1;
-    if (constant_TILE_N <= 0 && (N - 1) / TILE_N + 1 < opt.num_threads)
-    {
-        const int tile_n = (N - 1) / opt.num_threads + 1;
-        TILE_N = std::min(TILE_N, (tile_n + panel_width - 1) / panel_width * panel_width);
-    }
-    const int nr = std::min(N, TILE_N);
-    const int nn_N = (N - 1) / TILE_N + 1;
-    const int nn_K = (K - 1) / TILE_K + 1;
-    const int nT = std::min(opt.num_threads, nn_N);
-
-    const size_t tile_elemsize = use_bf16_storage ? 2u : 4u;
-    Mat AT(kr * mr, nn_K, nn_M, tile_elemsize, opt.workspace_allocator);
-    Mat BT(kr * nr, 1, nT, tile_elemsize, opt.workspace_allocator);
-    if (AT.empty() || BT.empty())
-        return -100;
-
-    Mat topT;
-    if (nn_K > 1 || broadcast_type_C == 3 || output_transpose || use_bf16_storage)
-    {
-        topT.create(nr * mr, nn_K == 1 ? 1 : nn_M, nT, (size_t)4u, opt.workspace_allocator);
-        if (topT.empty())
-            return -100;
-    }
-
-    const int nn_MK = nn_M * nn_K;
-    #pragma omp parallel for num_threads(opt.num_threads)
-    for (int ppik = 0; ppik < nn_MK; ppik++)
-    {
-        const int ppi = ppik / nn_K;
-        const int ppk = ppik % nn_K;
-        const int i = ppi * TILE_M;
-        const int k = ppk * TILE_K;
-        const int max_ii = std::min(M - i, TILE_M);
-        const int max_kk = std::min(K - k, TILE_K);
-        Mat AT_tile = AT.channel(ppi).row_range(ppk, 1);
-#if NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
-        if (use_bf16_storage)
-        {
-            if (transA_wq)
-                transpose_pack_A_tile_fp32_to_bf16(A, AT_tile, i, max_ii, k, max_kk);
-            else
-                pack_A_tile_fp32_to_bf16(A, AT_tile, i, max_ii, k, max_kk);
-            continue;
-        }
-#endif
-        if (transA_wq)
-            transpose_pack_A_tile(A, AT_tile, i, max_ii, k, max_kk);
-        else
-            pack_A_tile(A, AT_tile, i, max_ii, k, max_kk);
-    }
-
-    #pragma omp parallel for num_threads(nT)
-    for (int ppj = 0; ppj < nn_N; ppj++)
-    {
-        const int j = ppj * TILE_N;
-        const int max_jj = std::min(N - j, TILE_N);
-        const int tid = get_omp_thread_num();
-        Mat BT_tile = BT.channel(tid);
-        Mat topT_tiles;
-        if (!topT.empty())
-            topT_tiles = topT.channel(tid);
-
-        for (int ppk = 0; ppk < nn_K; ppk++)
-        {
-            const int k = ppk * TILE_K;
-            const int max_kk = std::min(K - k, TILE_K);
-            const bool k_end = ppk + 1 == nn_K;
-#if NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
-            if (use_bf16_storage)
-            {
-                if (weight_block_quantize_bits == 4)
-                    dequantize_B_tile_int4s_bf16s(weights, scales, BT_tile, j, max_jj, k, max_kk, block_size);
-                else if (weight_block_quantize_bits == 6)
-                    dequantize_B_tile_int6s_bf16s(weights, scales, BT_tile, j, max_jj, k, max_kk, block_size);
-                else
-                    dequantize_B_tile_int8s_bf16s(weights, scales, BT_tile, j, max_jj, k, max_kk, block_size);
-            }
-            else
-#endif
-            {
-                if (weight_block_quantize_bits == 4)
-                    dequantize_B_tile_int4s(weights, scales, BT_tile, j, max_jj, k, max_kk, block_size);
-                else if (weight_block_quantize_bits == 6)
-                    dequantize_B_tile_int6s(weights, scales, BT_tile, j, max_jj, k, max_kk, block_size);
-                else
-                    dequantize_B_tile_int8s(weights, scales, BT_tile, j, max_jj, k, max_kk, block_size);
-            }
-
-            for (int ppi = 0; ppi < nn_M; ppi++)
-            {
-                const int i = ppi * TILE_M;
-                const int max_ii = std::min(M - i, TILE_M);
-                Mat AT_tile = AT.channel(ppi).row_range(ppk, 1);
-                Mat topT_tile;
-                if (!topT_tiles.empty())
-                    topT_tile = topT_tiles.row_range(nn_K == 1 ? 0 : ppi, 1);
-
-#if NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
-                if (use_bf16_storage)
-                {
-                    gemm_transB_packed_tile_bf16s(AT_tile, BT_tile, topT_tile, max_ii, max_jj, k, max_kk);
-                    if (k_end)
-                        unpack_output_tile_fp32_to_bf16(topT_tile, C, top_blob, broadcast_type_C, i, max_ii, j, max_jj, alpha, beta, output_transpose, 1);
-                    continue;
-                }
-#endif
-                if (broadcast_type_C == 3 && k == 0)
-                    pack_A_tile(C, topT_tile, i, max_ii, j, max_jj);
-
-                const Mat& CT_tile = broadcast_type_C == 3 ? topT_tile : C;
-                gemm_transB_packed_tile(AT_tile, BT_tile, CT_tile, topT_tile, top_blob, broadcast_type_C, i, max_ii, j, max_jj, k, max_kk, k_end && !output_transpose);
-                if (k_end && output_transpose)
-                    transpose_unpack_output_tile(topT_tile, top_blob, i, max_ii, j, max_jj);
-            }
-        }
-    }
-
-    if (!use_bf16_storage && alpha != 1.f)
-    {
-        #pragma omp parallel for num_threads(opt.num_threads)
-        for (int i = 0; i < outh; i++)
-        {
-            float* ptr = output_N1M ? top_blob.channel(i) : top_blob.row(i);
-            for (int j = 0; j < outw; j++)
-                ptr[j] *= alpha;
-        }
-    }
+    int ret = gemm_BT_arm_wq_fp32(A, BT_data_quantized, BT_data_quantized_descales, C, top_blob, broadcast_type_C, M, N, K, transA_wq, output_transpose,
+                                  output_N1M, alpha, beta, weight_block_quantize_bits, block_size, weight_block_quantize || quantize_term == 900,
+                                  BT_data_panel_width, use_bf16_storage, constant_TILE_M, constant_TILE_N, constant_TILE_K, opt);
+    if (ret != 0)
+        return ret;
 
     if (repack_output)
     {
@@ -7684,15 +7691,15 @@ int Gemm_arm::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
     if (is_weight_int8() && (A.empty() || A.dims > 3 || (A.dims == 3 && A.h != 1) || A.elempack != 1 || A.elemsize != 4u || M <= 0 || (constantM > 0 && M != constantM)))
         return -1;
 
-    int transA = this->transA;
+    int transA_wq = this->transA;
     if (weight_int8_rotation)
     {
         Mat A_rotated;
-        int ret = rotate_A_convrot(A, A_rotated, M, K, transA, weight_int8_rotation, opt);
+        int ret = rotate_A_convrot(A, A_rotated, M, K, transA_wq, weight_int8_rotation, opt);
         if (ret != 0)
             return ret;
         A = A_rotated;
-        transA = 0;
+        transA_wq = 0;
     }
 
     Mat C;
@@ -7812,7 +7819,7 @@ int Gemm_arm::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
     if (top_blob.empty())
         return -100;
 
-    int ret = gemm_BT_arm_wq_int8(A, BT_data_wq_int8, BT_data_wq_int8_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, block_size, transA, output_transpose, alpha, beta,
+    int ret = gemm_BT_arm_wq_int8(A, BT_data_wq_int8, BT_data_wq_int8_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, block_size, transA_wq, output_transpose, alpha, beta,
                                   constant_TILE_M, constant_TILE_N, constant_TILE_K, opt.num_threads, input_elemtype, output_elemtype, opt);
     if (ret != 0)
         return ret;

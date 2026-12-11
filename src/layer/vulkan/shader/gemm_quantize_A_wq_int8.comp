@@ -9,7 +9,7 @@ layout(constant_id = 2) const int constantK = 1;
 layout(constant_id = 3) const int rotation_size = 0;
 
 layout(binding = 0) readonly buffer A_blob { sfp A_blob_data[]; };
-layout(binding = 1) writeonly buffer A_int8_blob { int A_int8_data[]; };
+layout(binding = 1) writeonly buffer A_int8_blob { sint8vec4 A_int8_data[]; };
 layout(binding = 2) writeonly buffer A_descales_blob { float A_descales_data[]; };
 
 layout(push_constant) uniform parameter
@@ -28,35 +28,10 @@ float load_a(int m, int k)
     return float(buffer_ld1(A_blob_data, offset));
 }
 
-void rotate_a(int m, int lane, int lanes)
-{
-    for (int k = lane; lane < lanes && k < constantK; k += lanes)
-        rotated[k] = load_a(m, k);
-    barrier();
-
-    for (int stride = 1; stride < rotation_size; stride *= 4)
-    {
-        for (int i = lane; lane < lanes && i < constantK / 4; i += lanes)
-        {
-            const int a = i / stride * (stride * 4) + i % stride;
-            const int b = a + stride;
-            const int c = b + stride;
-            const int d = c + stride;
-            const vec4 x = vec4(rotated[a], rotated[b], rotated[c], rotated[d]);
-            const vec4 y = vec4((x.x + x.y + x.z + x.w) * 0.5f) - x.wzyx;
-            rotated[a] = y.x;
-            rotated[b] = y.y;
-            rotated[c] = y.z;
-            rotated[d] = y.w;
-        }
-        barrier();
-    }
-}
-
 void main()
 {
     const int lane = int(gl_LocalInvocationID.x);
-    // The host may round the workgroup up to a full subgroup.
+    // the host may round the workgroup up to a full subgroup
     const int lanes = block_size == 32 ? 8 : 64;
     const int m = int(gl_WorkGroupID.y);
     const int g = int(gl_WorkGroupID.x);
@@ -72,13 +47,35 @@ void main()
             const int k = (k4_start + lane) * 4;
             v32 = vec4(load_a(m, k), load_a(m, k + 1), load_a(m, k + 2), load_a(m, k + 3));
             const vec4 v = abs(v32);
-            amax = max(max(v.x, v.y), max(v.z, v.w));
+            amax = max(max(v.r, v.g), max(v.b, v.a));
         }
     }
     else
     {
         if (rotation_size != 0)
-            rotate_a(m, lane, lanes);
+        {
+            for (int k = lane; lane < lanes && k < constantK; k += lanes)
+                rotated[k] = load_a(m, k);
+            barrier();
+
+            for (int stride = 1; stride < rotation_size; stride *= 4)
+            {
+                for (int i = lane; lane < lanes && i < constantK / 4; i += lanes)
+                {
+                    const int a = i / stride * (stride * 4) + i % stride;
+                    const int b = a + stride;
+                    const int c = b + stride;
+                    const int d = c + stride;
+                    const vec4 x = vec4(rotated[a], rotated[b], rotated[c], rotated[d]);
+                    const vec4 y = vec4((x.r + x.g + x.b + x.a) * 0.5f) - x.abgr;
+                    rotated[a] = y.r;
+                    rotated[b] = y.g;
+                    rotated[c] = y.b;
+                    rotated[d] = y.a;
+                }
+                barrier();
+            }
+        }
 
         for (int k = lane; lane < lanes && k < p.K; k += lanes)
         {

@@ -93,8 +93,8 @@ static inline int sign_extend(int v, int bits)
 static inline int unpack_signed_weight(const unsigned char* ptr, int k, int bits, int packed_k_bytes)
 {
     const uint64_t bit_offset = (uint64_t)k * bits;
-    const int byte_offset = bit_offset / 8;
-    const int bit_shift = bit_offset % 8;
+    const int byte_offset = (int)(bit_offset / 8);
+    const int bit_shift = (int)(bit_offset % 8);
 
     unsigned int v = ptr[byte_offset];
     if (byte_offset + 1 < packed_k_bytes)

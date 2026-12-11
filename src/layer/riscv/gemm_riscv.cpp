@@ -47,7 +47,7 @@ Gemm_riscv::Gemm_riscv()
     nT = 0;
 #if NCNN_WEIGHT_QUANT
     BT_data_panel_width = 0;
-#endif
+#endif // NCNN_WEIGHT_QUANT
 }
 
 static void pack_A_tile(const Mat& A, Mat& AT, int i, int max_ii, int k, int max_kk)
@@ -3230,7 +3230,7 @@ int Gemm_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& 
         return forward_weight_quantized(bottom_blobs, top_blobs, opt);
 #else
         return Gemm::forward(bottom_blobs, top_blobs, opt);
-#endif
+#endif // NCNN_WEIGHT_QUANT
     }
 
     if (weight_block_quantize)
@@ -3667,7 +3667,8 @@ static int rotate_A_convrot(const Mat& A, Mat& A_rotated, int M, int K, int tran
         return -100;
 
     const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
-    #pragma omp parallel for num_threads(std::min(M, opt.num_threads))
+    const int num_threads = std::min(M, opt.num_threads);
+    #pragma omp parallel for num_threads(num_threads)
     for (int i = 0; i < M; i++)
     {
         float* ptr = A_rotated.row(i);
@@ -3774,7 +3775,7 @@ int Gemm_riscv::create_pipeline_weight_quantized(const Option& opt)
     int panel_width = 16;
 #else
     int panel_width = 2;
-#endif
+#endif // __riscv_vector
     if (panel_width > 8 && TILE_N < panel_width)
         panel_width = 8;
     if (panel_width > 4 && TILE_N < panel_width)
@@ -3798,7 +3799,7 @@ int Gemm_riscv::create_pipeline_weight_quantized(const Option& opt)
     if (BT.empty() || BT_descales.empty())
         return -100;
 
-    // Use one packed B block per job when the N tile boundaries allow it.
+    // use one packed B block per job when the N tile boundaries allow it
     if (TILE_N == N || TILE_N % panel_width == 0)
         TILE_N = panel_width;
 
@@ -3888,28 +3889,31 @@ int Gemm_riscv::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, s
 
     const int outw = output_transpose ? M : N;
     const int outh = output_transpose ? N : M;
-    // The tile kernels write pack1 or packn, other packings are converted afterwards.
-    // B_data may be released after packing, so the reference Gemm cannot be used as a fallback here.
+    // the tile kernels write pack1 or packn, other packings are converted afterwards
+    // B_data may be released after packing, so the reference Gemm cannot be used as a fallback here
     int out_elempack = 1;
 #if __riscv_vector
     const int packn_fp32 = csrr_vlenb() / 4;
     if (output_elempack == packn_fp32 && outh % output_elempack == 0)
         out_elempack = output_elempack;
 #endif // __riscv_vector
-    const bool repack_output = output_elempack > 1 && out_elempack != output_elempack;
+    const bool repack_output = output_elempack > 1 && outh % output_elempack == 0 && out_elempack != output_elempack;
+    Allocator* out_allocator = repack_output ? opt.workspace_allocator : opt.blob_allocator;
     const size_t out_elemsize = 4u * out_elempack;
 
     Mat& top_blob = top_blobs[0];
     if (output_N1M)
-        top_blob.create(outw, 1, outh / out_elempack, out_elemsize, out_elempack, opt.blob_allocator);
+        top_blob.create(outw, 1, outh / out_elempack, out_elemsize, out_elempack, out_allocator);
     else
-        top_blob.create(outw, outh / out_elempack, out_elemsize, out_elempack, opt.blob_allocator);
+        top_blob.create(outw, outh / out_elempack, out_elemsize, out_elempack, out_allocator);
     if (top_blob.empty())
         return -100;
 
     const int nT = opt.num_threads;
     int TILE_M, TILE_N, TILE_K;
     get_optimal_tile_mnk(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
+    if (constant_TILE_K == 0 && (weight_block_quantize || quantize_term == 900))
+        TILE_K = std::max(block_size, TILE_K / block_size * block_size);
 
     if (constant_TILE_N <= 0)
         TILE_N = std::max(panel_width, TILE_N / panel_width * panel_width);
@@ -4096,7 +4100,7 @@ int Gemm_riscv::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vecto
 
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h) * A.elempack;
     const int N = constantN;
-    // Legacy block-quantized models may carry a traced constantM, so only the 900-902 modes require it.
+    // legacy block-quantized models may carry a traced constantM, so only the 900-902 modes require it
     if (A.empty() || K != constantK || M <= 0 || (!weight_block_quantize && constantM > 0 && M != constantM))
         return -1;
 
@@ -4199,8 +4203,8 @@ int Gemm_riscv::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vecto
     native_pack = native_pack || requested_pack == (output_elemtype == 2 ? packn_fp16 : packn);
 #else
     native_pack = native_pack || requested_pack == packn;
-#endif
-#endif
+#endif // NCNN_ZFH
+#endif // __riscv_vector
     const bool repack_output = !native_pack;
     out_elempack = native_pack ? requested_pack : 1;
     Allocator* out_allocator = repack_output ? opt.workspace_allocator : opt.blob_allocator;

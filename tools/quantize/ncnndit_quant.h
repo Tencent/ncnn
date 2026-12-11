@@ -4,22 +4,23 @@
 #ifndef NCNNDIT_QUANT_H
 #define NCNNDIT_QUANT_H
 
-#include "layer/gemm.h"
-#include "cpu.h"
-#include "ncnnllm_quant.h"
-
 #include <algorithm>
 #include <cerrno>
 #include <cfloat>
 #include <climits>
-#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <locale>
+#include <math.h>
 #include <set>
 #include <sstream>
 #include <string>
+
+#include "cpu.h"
+#include "layer/gemm.h"
+#include "ncnnllm_quant.h"
 
 struct DiTQuantizeParams
 {
@@ -41,7 +42,7 @@ struct DiTQuantizeOptions
     std::set<std::string> exclude;
 };
 
-static void strip_dit_comment(std::string& line)
+static inline void strip_dit_comment(std::string& line)
 {
     size_t pos = line.find('#');
     while (pos != std::string::npos)
@@ -55,12 +56,13 @@ static void strip_dit_comment(std::string& line)
     }
 }
 
-static bool read_dit_layer_list(const char* path, std::set<std::string>& layers)
+static inline bool read_dit_layer_list(const char* path, std::set<std::string>& layers)
 {
     if (!path)
         return true;
 
     std::ifstream file(path);
+    file.imbue(std::locale::classic());
     if (!file)
     {
         fprintf(stderr, "cannot open layer list %s\n", path);
@@ -72,6 +74,7 @@ static bool read_dit_layer_list(const char* path, std::set<std::string>& layers)
     {
         strip_dit_comment(line);
         std::istringstream row(line);
+        row.imbue(std::locale::classic());
         std::string name;
         while (row >> name)
         {
@@ -92,7 +95,7 @@ static bool read_dit_layer_list(const char* path, std::set<std::string>& layers)
     return true;
 }
 
-static bool parse_dit_int(const char* arg, const char* key, int& value)
+static inline bool parse_dit_int(const char* arg, const char* key, int& value)
 {
     const size_t len = strlen(key);
     if (strncmp(arg, key, len) != 0 || arg[len] < '0' || arg[len] > '9')
@@ -108,7 +111,7 @@ static bool parse_dit_int(const char* arg, const char* key, int& value)
     return true;
 }
 
-static bool is_dit_rotation_group(int group)
+static inline bool is_dit_rotation_group(int group)
 {
     if (group < 4)
         return false;
@@ -119,7 +122,7 @@ static bool is_dit_rotation_group(int group)
     return group == 1;
 }
 
-static bool is_dit_quantize_params(const DiTQuantizeParams& params)
+static inline bool is_dit_quantize_params(const DiTQuantizeParams& params)
 {
     if (params.method != LLM_QUANT_METHOD_MINMAX && params.method != LLM_QUANT_METHOD_MSECLIP)
         return false;
@@ -131,7 +134,7 @@ static bool is_dit_quantize_params(const DiTQuantizeParams& params)
            && llm_weight_block_quantize_term(params.bits, params.block_size) != 0;
 }
 
-static bool parse_dit_quantize_options(int argc, char** argv, int start, DiTQuantizeOptions* options, int* storage_type)
+static inline bool parse_dit_quantize_options(int argc, char** argv, int start, DiTQuantizeOptions* options, int* storage_type)
 {
     const char* include_path = 0;
     const char* exclude_path = 0;
@@ -199,7 +202,7 @@ static bool parse_dit_quantize_options(int argc, char** argv, int start, DiTQuan
     return read_dit_layer_list(include_path, options->include) && read_dit_layer_list(exclude_path, options->exclude);
 }
 
-static bool is_supported_dit_gemm(const ncnn::Gemm* op, int rotation)
+static inline bool is_supported_dit_gemm(const ncnn::Gemm* op, int rotation)
 {
     const int N = op->constantN;
     const int K = op->constantK;
@@ -214,7 +217,7 @@ static bool is_supported_dit_gemm(const ncnn::Gemm* op, int rotation)
            && op->B_data.elemsize == 4u && op->B_data.elempack == 1 && (op->output_elemtype == 0 || op->output_elemtype == 1);
 }
 
-static int dit_rotation_group(int K)
+static inline int dit_rotation_group(int K)
 {
     for (int group = 256; group >= 4; group /= 4)
     {
@@ -225,7 +228,7 @@ static int dit_rotation_group(int K)
     return -1;
 }
 
-static void create_dit_weight_scales(ncnn::Mat& scales, int K, int N, const DiTQuantizeParams& params)
+static inline void create_dit_weight_scales(ncnn::Mat& scales, int K, int N, const DiTQuantizeParams& params)
 {
     if (params.bits == 8)
     {
@@ -239,7 +242,7 @@ static void create_dit_weight_scales(ncnn::Mat& scales, int K, int N, const DiTQ
 
 static inline void rotate_convrot_row(float* ptr, int K, int group)
 {
-    // Use the same normalized regular 4x4 Hadamard transform as Gemm.
+    // use the same normalized regular 4x4 Hadamard transform as Gemm
     for (int k = 0; k < K; k += group)
     {
         float* g = ptr + k;
@@ -265,7 +268,7 @@ static inline void rotate_convrot_row(float* ptr, int K, int group)
     }
 }
 
-static int quantize_dit_gemm_int8(const ncnn::Gemm* op, const DiTQuantizeParams& params, ncnn::Mat& scales, ncnn::Mat* weight_data_quantized, int num_threads)
+static inline int quantize_dit_gemm_int8(const ncnn::Gemm* op, const DiTQuantizeParams& params, ncnn::Mat& scales, ncnn::Mat* weight_data_quantized, int num_threads)
 {
     const int N = op->constantN;
     const int K = op->constantK;
@@ -318,11 +321,11 @@ static int quantize_dit_gemm_int8(const ncnn::Gemm* op, const DiTQuantizeParams&
             for (int k = 0; k < K; k++)
                 absmax = std::max(absmax, fabsf(ptr[k]));
 
-            float scale = absmax / 127.f;
+            float scale = absmax != 0.f && params.method == LLM_QUANT_METHOD_MSECLIP
+                          ? 1.f / choose_weight_scale(ptr, K, 8, params.method)
+                          : absmax / 127.f;
             if (scale == 0.f)
                 scale = absmax;
-            if (absmax != 0.f && params.method == LLM_QUANT_METHOD_MSECLIP)
-                scale = 1.f / choose_weight_scale(ptr, K, 8, params.method);
             scales[n] = scale;
         }
         else if (scales[n] == 0.f)
@@ -373,7 +376,7 @@ static int quantize_dit_gemm_int8(const ncnn::Gemm* op, const DiTQuantizeParams&
     return 0;
 }
 
-static int quantize_dit_gemm_blocks(const ncnn::Gemm* op, const DiTQuantizeParams& params, ncnn::Mat& scales, ncnn::Mat* weight_data_quantized, int num_threads)
+static inline int quantize_dit_gemm_blocks(const ncnn::Gemm* op, const DiTQuantizeParams& params, ncnn::Mat& scales, ncnn::Mat* weight_data_quantized, int num_threads)
 {
     ncnn::Mat BT;
     if (op->transB)
@@ -412,7 +415,7 @@ static int quantize_dit_gemm_blocks(const ncnn::Gemm* op, const DiTQuantizeParam
     return 0;
 }
 
-static int quantize_dit_weight(const ncnn::Gemm* op, const DiTQuantizeParams& params, ncnn::Mat& scales, ncnn::Mat* weight_data_quantized, int num_threads)
+static inline int quantize_dit_weight(const ncnn::Gemm* op, const DiTQuantizeParams& params, ncnn::Mat& scales, ncnn::Mat* weight_data_quantized, int num_threads)
 {
     if (params.bits == 8)
         return quantize_dit_gemm_int8(op, params, scales, weight_data_quantized, num_threads);

@@ -6,16 +6,9 @@
 #extension GL_EXT_control_flow_attributes : require
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_KHR_cooperative_matrix : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
 #if !NCNN_bf16_storage
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
-#endif
-
-#if NCNN_bf16_storage
-#define cfp   bfloat16_t
-#define pack2 packBFloat2x16
-#else
-#define cfp   float16_t
-#define pack2 packHalf2x16
 #endif
 
 #if ncnn_vendorID == 0x13b5
@@ -35,6 +28,8 @@ layout(constant_id = 8) const int TK = 16;
 layout(constant_id = 9) const int subgroup_size = 32;
 layout(constant_id = 10) const int UNROLL_M = 2;
 layout(constant_id = 11) const int UNROLL_N = 2;
+
+const int TK4 = TK / 4;
 
 layout(binding = 0) readonly buffer A_blob { sfp A_blob_data[]; };
 layout(binding = 1) readonly buffer B_blob { uint B_blob_data[]; };
@@ -57,7 +52,6 @@ layout(push_constant) uniform parameter
     int B_rows;
 } p;
 
-const int TK4 = TK / 4;
 shared uvec2 tmp_a[UNROLL_M * TM * TK4];
 shared uvec2 tmp_b[UNROLL_N * TN * TK4];
 shared float tmp_out[TM * TN];
@@ -127,6 +121,15 @@ float load_c(int m, int n)
     return 0.f;
 }
 
+uvec2 pack_uvec2(vec4 v)
+{
+#if NCNN_bf16_storage
+    return uvec2(packBFloat2x16(v.rg), packBFloat2x16(v.ba));
+#else
+    return uvec2(packHalf2x16(v.rg), packHalf2x16(v.ba));
+#endif
+}
+
 void main()
 {
     const int n0 = int(gl_WorkGroupID.x) * TN * UNROLL_N;
@@ -147,17 +150,22 @@ void main()
             const int m = m0 + i / TK4;
             const int k = k0 + i % TK4 * 4;
             const vec4 v = vec4(load_a(m, k), load_a(m, k + 1), load_a(m, k + 2), load_a(m, k + 3));
-            tmp_a[i] = uvec2(pack2(v.xy), pack2(v.zw));
+            tmp_a[i] = pack_uvec2(v);
         }
         for (int i = lane; i < UNROLL_N * TN * TK4; i += subgroup_size)
         {
             const vec4 v = load_b4(n0 + i / TK4, k0 + i % TK4 * 4);
-            tmp_b[i] = uvec2(pack2(v.xy), pack2(v.zw));
+            tmp_b[i] = pack_uvec2(v);
         }
         barrier();
 
-        coopmat<cfp, gl_ScopeSubgroup, TM, TK, gl_MatrixUseA> at[UNROLL_M];
-        coopmat<cfp, gl_ScopeSubgroup, TK, TN, gl_MatrixUseB> bt[UNROLL_N];
+#if NCNN_bf16_storage
+        coopmat<bfloat16_t, gl_ScopeSubgroup, TM, TK, gl_MatrixUseA> at[UNROLL_M];
+        coopmat<bfloat16_t, gl_ScopeSubgroup, TK, TN, gl_MatrixUseB> bt[UNROLL_N];
+#else
+        coopmat<float16_t, gl_ScopeSubgroup, TM, TK, gl_MatrixUseA> at[UNROLL_M];
+        coopmat<float16_t, gl_ScopeSubgroup, TK, TN, gl_MatrixUseB> bt[UNROLL_N];
+#endif
         [[unroll]] for (int zm = 0; zm < UNROLL_M; zm++)
             coopMatLoad(at[zm], tmp_a, zm * TM * TK4, TK4, gl_CooperativeMatrixLayoutRowMajor);
         [[unroll]] for (int zn = 0; zn < UNROLL_N; zn++)

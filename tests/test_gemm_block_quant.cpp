@@ -19,7 +19,7 @@ public:
     {
     }
 
-    ncnn::Mat load(int _w, int _h, int _type) const
+    virtual ncnn::Mat load(int _w, int _h, int _type) const
     {
         w = _w;
         h = _h;
@@ -48,6 +48,8 @@ static int test_gemm_packed_row_size()
         pd.set(18, bits * 100);
 
         ncnn::Layer* gemm = ncnn::create_layer_naive("Gemm");
+        if (!gemm)
+            return -1;
         ModelBinFromPackedRowSize mb;
         int ret = gemm->load_param(pd);
         if (ret == 0)
@@ -815,6 +817,7 @@ static int test_gemm_3()
            || test_gemm_bias(24, 24, 80, 8, 32, RandomMat(24, 24), 0.7f, 1.f, 0, 1, 1, 0, 0, 0, 12, 12, 32)
            || test_gemm_bias(31, 31, 35, 8, 32, RandomMat(31, 31), 0.7f, 0.3f, 0, 1, 0, 0, 0, 1);
 }
+
 #if NCNN_VULKAN
 static int test_gemm_int4_packed_storage(bool bf16)
 {
@@ -875,9 +878,9 @@ static int test_gemm_int4_packed_storage(bool bf16)
         ncnn::Mat ref(4, 2, 14);
         for (int i = 0; i < 14; i++)
         {
-            float* ptr = ref.channel(i);
+            float* refptr = ref.channel(i);
             for (int j = 0; j < 8; j++)
-                ptr[j] = weights[j] / norms[j / 4];
+                refptr[j] = weights[j] / norms[j / 4];
         }
         ret = CompareMat(ref, out, 0.02f);
     }
@@ -890,30 +893,8 @@ static int test_gemm_int4_packed_storage(bool bf16)
 #endif // NCNN_VULKAN
 #endif // NCNN_WEIGHT_QUANT
 
-int main()
+static int test_gemm_4()
 {
-    SRAND(7767517);
-
-#if NCNN_WEIGHT_QUANT
-#if NCNN_VULKAN
-    if (ncnn::get_gpu_count() > 0 && (test_gemm_int4_packed_storage(false) != 0 || test_gemm_int4_packed_storage(true) != 0))
-        return 1;
-#endif
-    int ret = test_gemm_packed_row_size()
-              || test_gemm_wq_int8_exact_weight_tail(3)
-              || test_gemm_wq_int8_exact_weight_tail(4)
-              || test_gemm_wq_int8_exact_weight_tail(33)
-              || test_gemm_wq_int8_exact_weight_tail(34)
-              || test_gemm_wq_int8_exact_weight_tail(35)
-              || test_gemm_wq_int8_input_scale_equivalence(0, 0)
-              || test_gemm_wq_int8_input_scale_equivalence(1, 1)
-              || test_gemm_wq_int8_pipeline()
-              || test_gemm_0()
-              || test_gemm_2()
-              || test_gemm_3();
-    if (ret != 0)
-        return ret;
-
     const int mnkb[][4] = {
         {31, 31, 35, 32},
         {12, 20, 68, 64},
@@ -928,15 +909,38 @@ int main()
 
     for (int i = 0; i < (int)(sizeof(mnkb) / sizeof(mnkb[0])); i++)
     {
-        ret = test_gemm_1(mnkb[i][0], mnkb[i][1], mnkb[i][2], mnkb[i][3]);
+        int ret = test_gemm_1(mnkb[i][0], mnkb[i][1], mnkb[i][2], mnkb[i][3]);
         if (ret != 0)
             return ret;
     }
 
-    // Exercise the same two-column tail with a single output row.
-    return test_gemm_wq_int8_tile(1, 8, 19, 32, 1, 6, 32) != 0;
+    // exercise the same two-column tail with a single output row
+    return test_gemm_wq_int8_tile(1, 8, 19, 32, 1, 6, 32);
+}
 
+int main()
+{
+    SRAND(7767517);
+
+#if NCNN_WEIGHT_QUANT
+    return 0
+#if NCNN_VULKAN
+           || (ncnn::get_gpu_count() > 0 && (test_gemm_int4_packed_storage(false) != 0 || test_gemm_int4_packed_storage(true) != 0))
+#endif // NCNN_VULKAN
+           || test_gemm_packed_row_size()
+           || test_gemm_wq_int8_exact_weight_tail(3)
+           || test_gemm_wq_int8_exact_weight_tail(4)
+           || test_gemm_wq_int8_exact_weight_tail(33)
+           || test_gemm_wq_int8_exact_weight_tail(34)
+           || test_gemm_wq_int8_exact_weight_tail(35)
+           || test_gemm_wq_int8_input_scale_equivalence(0, 0)
+           || test_gemm_wq_int8_input_scale_equivalence(1, 1)
+           || test_gemm_wq_int8_pipeline()
+           || test_gemm_0()
+           || test_gemm_2()
+           || test_gemm_3()
+           || test_gemm_4();
 #else
     return 0;
-#endif
+#endif // NCNN_WEIGHT_QUANT
 }
