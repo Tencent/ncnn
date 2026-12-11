@@ -12,6 +12,10 @@
 #extension GL_GOOGLE_include_directive : enable
 #include "vulkan_activation.comp"
 
+#if NCNN_fp16_packed && !NCNN_fp16_arithmetic && !NCNN_bf16_packed && !NCNN_bf16_storage
+#define PACKED_INPUT_BROADCAST 1
+#endif
+
 layout(constant_id = 0) const int kernel_w = 1;
 layout(constant_id = 1) const int kernel_h = 1;
 layout(constant_id = 2) const int dilation_w = 1;
@@ -63,10 +67,18 @@ layout(push_constant) uniform parameter
     int num_input;
 } p;
 
-#if NCNN_fp16_packed && !NCNN_fp16_arithmetic && !NCNN_bf16_packed && !NCNN_bf16_storage
+#if PACKED_INPUT_BROADCAST
 vec4 unpack_input(uvec2 words)
 {
     return vec4(unpackHalf2x16(words.x), unpackHalf2x16(words.y));
+}
+
+mat4 broadcast_packed_input(uvec2 words)
+{
+    return mat4(unpack_input(subgroupQuadBroadcast(words, 0)),
+                unpack_input(subgroupQuadBroadcast(words, 1)),
+                unpack_input(subgroupQuadBroadcast(words, 2)),
+                unpack_input(subgroupQuadBroadcast(words, 3)));
 }
 #endif
 
@@ -98,8 +110,8 @@ void main()
     const int sy = spatial / psc(outw) * stride_h;
     const int sx = spatial % psc(outw) * stride_w;
 
-    // packed input and output already have native vectors along channels
-    // for pack1 input or output, use one lane per output channel and share input
+    // with pack1 input or output, a lane accumulates four pixels for one channel
+    // with pack4 input and output, a lane accumulates four channels for one pixel
     const bool share_input = elempack == 1 || out_elempack == 1;
     afpvec4 sum = afpvec4(0.f);
     if (bias_term == 1)
@@ -116,15 +128,12 @@ void main()
             const int offset = (sy + ky * dilation_h) * psc(w) + sx;
             for (int kx = 0; kx < kernel_w; kx++)
             {
-#if NCNN_fp16_packed && !NCNN_fp16_arithmetic && !NCNN_bf16_packed && !NCNN_bf16_storage
+#if PACKED_INPUT_BROADCAST
                 if (elempack == 4 && out_elempack == 1)
                 {
                     const uvec2 a = bottom_blob_data_4[group * psc(cstep) + offset + kx * dilation_w];
                     const vec4 weight = buffer_ld4(weight_data, weight_index + lane_in_quad);
-                    const mat4 inputs = mat4(unpack_input(subgroupQuadBroadcast(a, 0)),
-                                             unpack_input(subgroupQuadBroadcast(a, 1)),
-                                             unpack_input(subgroupQuadBroadcast(a, 2)),
-                                             unpack_input(subgroupQuadBroadcast(a, 3)));
+                    const mat4 inputs = broadcast_packed_input(a);
                     sum += weight * inputs;
                 }
                 else
@@ -174,18 +183,17 @@ void main()
         if (spatial_base >= outsize || channel >= psc(num_output))
             return;
 
-        const afpvec4 spatial_sum = sum;
         const int output_index = channel * psc(outcstep) + spatial_base;
         if (spatial_base + 3 < outsize && psc(outcstep) % 4 == 0)
         {
-            buffer_st4(top_blob_data_4, output_index / 4, spatial_sum);
+            buffer_st4(top_blob_data_4, output_index / 4, sum);
         }
         else
         {
-            buffer_st1(top_blob_data_1, output_index, spatial_sum.r);
-            if (spatial_base + 1 < outsize) buffer_st1(top_blob_data_1, output_index + 1, spatial_sum.g);
-            if (spatial_base + 2 < outsize) buffer_st1(top_blob_data_1, output_index + 2, spatial_sum.b);
-            if (spatial_base + 3 < outsize) buffer_st1(top_blob_data_1, output_index + 3, spatial_sum.a);
+            buffer_st1(top_blob_data_1, output_index, sum.r);
+            if (spatial_base + 1 < outsize) buffer_st1(top_blob_data_1, output_index + 1, sum.g);
+            if (spatial_base + 2 < outsize) buffer_st1(top_blob_data_1, output_index + 2, sum.b);
+            if (spatial_base + 3 < outsize) buffer_st1(top_blob_data_1, output_index + 3, sum.a);
         }
     }
 }

@@ -1714,10 +1714,13 @@ int Convolution_vulkan::create_pipeline(const Option& opt)
             const uint32_t subgroup_size = vkdev->info.subgroup_size();
             const uint32_t subgroup_ops = vkdev->info.support_subgroup_ops();
             const uint32_t required_ops = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_QUAD_BIT;
+            const bool subgroup_size_supported = subgroup_size >= 4
+                                                 && subgroup_size <= vkdev->info.max_workgroup_size_x()
+                                                 && subgroup_size <= vkdev->info.max_workgroup_invocations();
+            const bool subgroup_ops_supported = (subgroup_ops & required_ops) == required_ops;
             const bool fp16_shuffle = opt.use_fp16_arithmetic && !opt.use_bf16_packed && !opt.use_bf16_storage;
             use_subgroup_gemm = opt.use_subgroup_ops && !opt.use_shader_local_memory
-                                && subgroup_size >= 4 && subgroup_size <= vkdev->info.max_workgroup_size_x() && subgroup_size <= vkdev->info.max_workgroup_invocations()
-                                && (subgroup_ops & required_ops) == required_ops
+                                && subgroup_size_supported && subgroup_ops_supported
                                 && (!fp16_shuffle || vkdev->info.queryShaderSubgroupExtendedTypesFeatures().shaderSubgroupExtendedTypes)
                                 && (vkdev->info.vendor_id() != 0x5143 || vkdev->info.queryMaintenance4Features().maintenance4);
 
@@ -2429,7 +2432,8 @@ int Convolution_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCom
             constants[9].i = num_input;
 
             VkMat dispatcher;
-            dispatcher.w = use_subgroup_gemm ? top_blob.w * top_blob.h : (top_blob.w * top_blob.h + 3) / 4;
+            const int spatial_size = top_blob.w * top_blob.h;
+            dispatcher.w = use_subgroup_gemm ? spatial_size : (spatial_size + 3) / 4;
             dispatcher.h = num_output_packed / 4;
             dispatcher.c = 1;
 
