@@ -64,8 +64,7 @@ layout(push_constant) uniform parameter
 void store_pack1_output(uint offset, uint count, afpvec4 value)
 {
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-    // store complete words directly. Only an edge value can share a word
-    // with another lane
+    // store complete words directly and use scalar stores for shared edge words
     if (offset % 2 == 0)
     {
         if (count >= 2)
@@ -118,7 +117,7 @@ afpvec4 load_a(uvec4 rows, uint k)
         if (transA == 0)
             return buffer_ld4(A_blob_data_4, (rows.r / 4) * p.A_hstep + k);
 
-        // pack4 along K. The scalar alias reads only the lane's K value
+        // a lane reads one K component from each packed vector
         index = ((k / 4) * p.A_hstep + rows) * 4 + k % 4;
     }
     else
@@ -140,7 +139,7 @@ afpvec4 load_b(uvec4 columns, uint k)
         if (transB == 1)
             return buffer_ld4(B_blob_data_4, (columns.r / 4) * p.B_hstep + k);
 
-        // pack4 along K. The scalar alias reads only the lane's K value
+        // a lane reads one K component from each packed vector
         index = ((k / 4) * p.B_hstep + columns) * 4 + k % 4;
     }
     else
@@ -182,6 +181,64 @@ void accumulate_quad(afpvec4 a, afpvec4 b, uint row, uint count,
         accumulate(subgroupQuadBroadcast(a, 2), upper ? even : other_even, sum0, sum1, sum2, sum3);
     if (count > 3)
         accumulate(subgroupQuadBroadcast(a, 3), upper ? odd : other_odd, sum0, sum1, sum2, sum3);
+}
+#else
+void load_a(uvec4 rows, uvec4 offset, uint k, out afpvec4 a)
+{
+    if (p.A_elempack == 4)
+    {
+        // four rows share one vector when A is packed along M
+        if (transA == 0)
+        {
+            a = buffer_ld4(A_blob_data_4, (rows.r / 4) * p.A_hstep + k);
+        }
+        else
+        {
+            // packing along K supplies a single component from each row
+            const uvec4 index = ((k / 4) * p.A_hstep + rows) * 4 + k % 4;
+            a.r = buffer_ld1(A_blob_data, index.r);
+            a.g = buffer_ld1(A_blob_data, index.g);
+            a.b = buffer_ld1(A_blob_data, index.b);
+            a.a = buffer_ld1(A_blob_data, index.a);
+        }
+    }
+    else
+    {
+        const uvec4 index = offset + (transA == 0 ? k : k * p.A_hstep);
+        a.r = buffer_ld1(A_blob_data, index.r);
+        a.g = buffer_ld1(A_blob_data, index.g);
+        a.b = buffer_ld1(A_blob_data, index.b);
+        a.a = buffer_ld1(A_blob_data, index.a);
+    }
+}
+
+void load_b(uvec4 columns, uvec4 offset, uint k, out afpvec4 b)
+{
+    if (p.B_elempack == 4)
+    {
+        // four columns share one vector when B is packed along N
+        if (transB == 1)
+        {
+            b = buffer_ld4(B_blob_data_4, (columns.r / 4) * p.B_hstep + k);
+        }
+        else
+        {
+            // packing along K supplies a single component from each column
+            const uvec4 index = ((k / 4) * p.B_hstep + columns) * 4 + k % 4;
+            b.r = buffer_ld1(B_blob_data, index.r);
+            b.g = buffer_ld1(B_blob_data, index.g);
+            b.b = buffer_ld1(B_blob_data, index.b);
+            b.a = buffer_ld1(B_blob_data, index.a);
+        }
+    }
+    else
+    {
+        const uvec4 index = offset + (transB == 1 ? k : k * p.B_hstep);
+        b.r = buffer_ld1(B_blob_data, index.r);
+        b.g = buffer_ld1(B_blob_data, index.g);
+        b.b = buffer_ld1(B_blob_data, index.b);
+        b.a = buffer_ld1(B_blob_data, index.a);
+    }
 }
 #endif
 
@@ -327,62 +384,9 @@ void main()
         const uint slk = k + si % UNROLL_SG_K;
 
         afpvec4 a;
+        load_a(load_rows, a_offset, slk, a);
         afpvec4 b;
-        {
-            if (p.A_elempack == 4)
-            {
-                if (transA == 0)
-                {
-                    // with A packed along M, the four rows form one vector
-                    a = buffer_ld4(A_blob_data_4, (load_rows.r / 4) * p.A_hstep + slk);
-                }
-                else
-                {
-                    // with A packed along K, each lane reads one component per row
-                    const uvec4 ai4 = ((slk / 4) * p.A_hstep + load_rows) * 4 + slk % 4;
-                    a.r = buffer_ld1(A_blob_data, ai4.r);
-                    a.g = buffer_ld1(A_blob_data, ai4.g);
-                    a.b = buffer_ld1(A_blob_data, ai4.b);
-                    a.a = buffer_ld1(A_blob_data, ai4.a);
-                }
-            }
-            else
-            {
-                const uvec4 ai4 = a_offset + (transA == 0 ? slk : slk * p.A_hstep);
-
-                a.r = buffer_ld1(A_blob_data, ai4.r);
-                a.g = buffer_ld1(A_blob_data, ai4.g);
-                a.b = buffer_ld1(A_blob_data, ai4.b);
-                a.a = buffer_ld1(A_blob_data, ai4.a);
-            }
-
-            if (p.B_elempack == 4)
-            {
-                if (transB == 1)
-                {
-                    // B is (K, N), N packed. Single vec4 load.
-                    b = buffer_ld4(B_blob_data_4, (load_columns.r / 4) * p.B_hstep + slk);
-                }
-                else
-                {
-                    // with B packed along K, each lane reads one component per column
-                    const uvec4 bi4 = ((slk / 4) * p.B_hstep + load_columns) * 4 + slk % 4;
-                    b.r = buffer_ld1(B_blob_data, bi4.r);
-                    b.g = buffer_ld1(B_blob_data, bi4.g);
-                    b.b = buffer_ld1(B_blob_data, bi4.b);
-                    b.a = buffer_ld1(B_blob_data, bi4.a);
-                }
-            }
-            else
-            {
-                const uvec4 bi4 = b_offset + (transB == 1 ? slk : slk * p.B_hstep);
-
-                b.r = buffer_ld1(B_blob_data, bi4.r);
-                b.g = buffer_ld1(B_blob_data, bi4.g);
-                b.b = buffer_ld1(B_blob_data, bi4.b);
-                b.a = buffer_ld1(B_blob_data, bi4.a);
-            }
-        }
+        load_b(load_columns, b_offset, slk, b);
 
         for (int z = 0; z < UNROLL_SG_K; z++)
         {
@@ -404,55 +408,8 @@ void main()
         afpvec4 b = afpvec4(0.f);
         if (slk < psc(K))
         {
-            if (p.A_elempack == 4)
-            {
-                if (transA == 0)
-                {
-                    a = buffer_ld4(A_blob_data_4, (load_rows.r / 4) * p.A_hstep + slk);
-                }
-                else
-                {
-                    const uvec4 ai4 = ((slk / 4) * p.A_hstep + load_rows) * 4 + slk % 4;
-                    a.r = buffer_ld1(A_blob_data, ai4.r);
-                    a.g = buffer_ld1(A_blob_data, ai4.g);
-                    a.b = buffer_ld1(A_blob_data, ai4.b);
-                    a.a = buffer_ld1(A_blob_data, ai4.a);
-                }
-            }
-            else
-            {
-                const uvec4 ai4 = a_offset + (transA == 0 ? slk : slk * p.A_hstep);
-
-                a.r = buffer_ld1(A_blob_data, ai4.r);
-                a.g = buffer_ld1(A_blob_data, ai4.g);
-                a.b = buffer_ld1(A_blob_data, ai4.b);
-                a.a = buffer_ld1(A_blob_data, ai4.a);
-            }
-
-            if (p.B_elempack == 4)
-            {
-                if (transB == 1)
-                {
-                    b = buffer_ld4(B_blob_data_4, (load_columns.r / 4) * p.B_hstep + slk);
-                }
-                else
-                {
-                    const uvec4 bi4 = ((slk / 4) * p.B_hstep + load_columns) * 4 + slk % 4;
-                    b.r = buffer_ld1(B_blob_data, bi4.r);
-                    b.g = buffer_ld1(B_blob_data, bi4.g);
-                    b.b = buffer_ld1(B_blob_data, bi4.b);
-                    b.a = buffer_ld1(B_blob_data, bi4.a);
-                }
-            }
-            else
-            {
-                const uvec4 bi4 = b_offset + (transB == 1 ? slk : slk * p.B_hstep);
-
-                b.r = buffer_ld1(B_blob_data, bi4.r);
-                b.g = buffer_ld1(B_blob_data, bi4.g);
-                b.b = buffer_ld1(B_blob_data, bi4.b);
-                b.a = buffer_ld1(B_blob_data, bi4.a);
-            }
+            load_a(load_rows, a_offset, slk, a);
+            load_b(load_columns, b_offset, slk, b);
         }
 
         for (int z = 0; z < UNROLL_SG_K && k + z < psc(K); z++)
@@ -483,8 +440,8 @@ void main()
         sum3 *= afp(alpha);
     }
 
-    // the vector alias also represents four consecutive pack1 output values
-    // a padded output row may have an aligned stride and an incomplete tail
+    // use vector stores only when four pack1 values fit in the logical row
+    // an aligned row stride also allows padding after a partial tail
     if (p.out_elempack == 1 && (p.outhstep & 3) == 0)
     {
         if (output_transpose == 0 && gx4.a < psc(N))
@@ -507,6 +464,7 @@ void main()
         }
     }
 
+    // pack4 stores use the packed output axis, with pack1 tails handled word by word
     if (output_transpose == 1)
     {
         if (p.out_elempack == 4)
