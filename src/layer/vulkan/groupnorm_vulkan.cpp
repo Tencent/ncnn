@@ -73,7 +73,9 @@ int GroupNorm_vulkan::create_pipeline(const Option& opt)
             return ret;
     }
 
-    if (group > 0 && group < (int)vkdev->info.min_subgroup_size() && channels / group % 4 == 0)
+    const bool split_groups = group > 0 && group < (int)vkdev->info.min_subgroup_size();
+    const bool aligned_groups = split_groups && channels / group % 4 == 0;
+    if (aligned_groups)
     {
         for (int i = 0; i < 2; i++)
         {
@@ -122,7 +124,7 @@ int GroupNorm_vulkan::create_pipeline(const Option& opt)
     }
 
     const int reduce_size_x = vkdev->info.prefer_shader_local_memory() ? 128 : std::max(64, std::min(128, subgroup_size));
-    if (group > 0 && group < (int)vkdev->info.min_subgroup_size())
+    if (split_groups)
     {
         for (int stage = 0; stage < 2; stage++)
         {
@@ -136,22 +138,16 @@ int GroupNorm_vulkan::create_pipeline(const Option& opt)
             int ret = pipeline_groupnorm_reduce[stage]->create(LayerShaderType::groupnorm_reduce, opt, specializations);
             if (ret != 0)
                 return ret;
-        }
-    }
-    if (group > 0 && group < (int)vkdev->info.min_subgroup_size() && channels / group % 4 != 0)
-    {
-        for (int stage = 0; stage < 2; stage++)
-        {
-            std::vector<vk_specialization_type> specializations(3);
-            specializations[0].f = eps;
-            specializations[2].i = stage;
 
-            pipeline_groupnorm_reduce_pack4[stage] = new Pipeline(vkdev);
-            pipeline_groupnorm_reduce_pack4[stage]->set_local_size_xyz(reduce_size_x, 1, 1);
-            specializations[1].i = pipeline_groupnorm_reduce_pack4[stage]->local_size_x();
-            int ret = pipeline_groupnorm_reduce_pack4[stage]->create(LayerShaderType::groupnorm_reduce_pack4, opt, specializations);
-            if (ret != 0)
-                return ret;
+            if (!aligned_groups)
+            {
+                pipeline_groupnorm_reduce_pack4[stage] = new Pipeline(vkdev);
+                pipeline_groupnorm_reduce_pack4[stage]->set_local_size_xyz(reduce_size_x, 1, 1);
+                specializations[1].i = pipeline_groupnorm_reduce_pack4[stage]->local_size_x();
+                ret = pipeline_groupnorm_reduce_pack4[stage]->create(LayerShaderType::groupnorm_reduce_pack4, opt, specializations);
+                if (ret != 0)
+                    return ret;
+            }
         }
     }
 
