@@ -4,6 +4,8 @@
 #version 450
 
 #extension GL_KHR_shader_subgroup_basic : require
+#if ncnn_subgroup_quad || ncnn_subgroup_shuffle
+#define DECONV_SUBGROUP_EXCHANGE 1
 #if ncnn_subgroup_quad
 #extension GL_KHR_shader_subgroup_quad : require
 #else
@@ -15,6 +17,7 @@
 
 #if !ncnn_subgroup_quad && (NCNN_fp16_packed || NCNN_fp16_storage || NCNN_bf16_packed)
 #define PACKED_SPATIAL_SHUFFLE 1
+#endif
 #endif
 
 // match the specialization and descriptor layouts of deconvolution_gemm_packed
@@ -36,13 +39,17 @@ layout(constant_id = shape_constant_id_offset + 6) const int num_input = 0;
 layout(binding = 0) readonly buffer bottom_blob_1 { sfp bottom_blob_data_1[]; };
 layout(binding = 1) writeonly buffer col_blob_1 { sfp col_blob_data_1[]; };
 
-// vec4 view (for pack4 input/output access, weight always vec4)
 #if PACKED_SPATIAL_SHUFFLE
 layout(binding = 2) readonly buffer bottom_blob_4 { uvec2 bottom_blob_data_4[]; };
 #else
 layout(binding = 2) readonly buffer bottom_blob_4 { sfpvec4 bottom_blob_data_4[]; };
 #endif
+#if DECONV_SUBGROUP_EXCHANGE
 layout(binding = 3) writeonly buffer col_blob_4 { sfpvec4 col_blob_data_4[]; };
+#else
+layout(binding = 2) readonly buffer bottom_blob_2 { sfpvec2 bottom_blob_data_2[]; };
+layout(binding = 3) writeonly buffer col_blob_2 { sfpvec2 col_blob_data_2[]; };
+#endif
 layout(binding = 4) readonly buffer weight_blob { sfpvec4 weight_data[]; };
 
 layout(push_constant) uniform parameter
@@ -57,6 +64,7 @@ layout(push_constant) uniform parameter
     int num_input;
 } p;
 
+#if DECONV_SUBGROUP_EXCHANGE
 #if PACKED_SPATIAL_SHUFFLE
 afpvec4 unpack_spatial(uvec2 words)
 {
@@ -221,3 +229,92 @@ void main()
     else
         deconvolution_pack4_input();
 }
+#else
+afpvec2 load_pair(int channel, int x, int next)
+{
+    if (channel >= psc(num_input))
+        return afpvec2(0.f);
+
+    const int offset = channel * psc(cstep);
+    if (x != next && (offset + x) % 2 == 0)
+        return buffer_ld2(bottom_blob_data_2, (offset + x) / 2);
+
+    return afpvec2(buffer_ld1(bottom_blob_data_1, offset + x), buffer_ld1(bottom_blob_data_1, offset + next));
+}
+
+void load_pixels(int group, int x, int next, out afpvec4 first, out afpvec4 second)
+{
+    if (elempack == 4)
+    {
+        const int base = group * psc(cstep);
+        first = buffer_ld4(bottom_blob_data_4, base + x);
+        second = buffer_ld4(bottom_blob_data_4, base + next);
+    }
+    else
+    {
+        const int channel = group * 4;
+        const afpvec2 a = load_pair(channel, x, next);
+        const afpvec2 b = load_pair(channel + 1, x, next);
+        const afpvec2 c = load_pair(channel + 2, x, next);
+        const afpvec2 d = load_pair(channel + 3, x, next);
+        first = afpvec4(a.r, b.r, c.r, d.r);
+        second = afpvec4(a.g, b.g, c.g, d.g);
+    }
+}
+
+void store_pair(int row, int x, int outsize, afpvec2 value)
+{
+    if (row >= psc(outc) || x >= outsize)
+        return;
+
+    const int index = row * psc(outcstep) + x;
+    if (x + 1 < outsize && index % 2 == 0)
+    {
+        buffer_st2(col_blob_data_2, index / 2, value);
+    }
+    else
+    {
+        buffer_st1(col_blob_data_1, index, value.r);
+        if (x + 1 < outsize)
+            buffer_st1(col_blob_data_1, index + 1, value.g);
+    }
+}
+
+void main()
+{
+    // adjacent invocations write consecutive pairs in the same column row
+    const int lane = int(gl_LocalInvocationID.x);
+    const int rows_per_pair = elempack == 4 ? 1 : 2;
+    const int row = (int(gl_GlobalInvocationID.y) * 2 + lane / 2 % 2) * rows_per_pair;
+    const int x = int(gl_GlobalInvocationID.x) - lane % 4 + lane % 2 * 2;
+    const int outsize = psc(w) * psc(h);
+    if (row >= psc(outc) || x >= outsize)
+        return;
+
+    const int next = min(x + 1, outsize - 1);
+    const int next_row = min(row + 1, psc(outc) - 1);
+    int offset = row;
+    int offset_next = next_row;
+    afpvec2 sum = afpvec2(0.f);
+    afpvec2 sum_next = afpvec2(0.f);
+    for (int group = 0; group < psc(c); group++)
+    {
+        afpvec4 first;
+        afpvec4 second;
+        load_pixels(group, x, next, first, second);
+        const afpvec4 weight = buffer_ld4(weight_data, offset);
+        sum += afpvec2(dot(first, weight), dot(second, weight));
+        if (rows_per_pair == 2)
+        {
+            const afpvec4 weight_next = buffer_ld4(weight_data, offset_next);
+            sum_next += afpvec2(dot(first, weight_next), dot(second, weight_next));
+        }
+        offset += psc(outc);
+        offset_next += psc(outc);
+    }
+
+    store_pair(row, x, outsize, sum);
+    if (rows_per_pair == 2)
+        store_pair(row + 1, x, outsize, sum_next);
+}
+#endif
