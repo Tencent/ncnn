@@ -4,7 +4,11 @@
 #version 450
 
 #extension GL_KHR_shader_subgroup_basic : require
+#if ncnn_subgroup_quad
 #extension GL_KHR_shader_subgroup_quad : require
+#else
+#extension GL_KHR_shader_subgroup_shuffle : require
+#endif
 #if NCNN_fp16_arithmetic && !NCNN_bf16_storage && !NCNN_bf16_packed
 #extension GL_EXT_shader_subgroup_extended_types_float16 : require
 #endif
@@ -42,14 +46,19 @@ layout(constant_id = shape_constant_id_offset + 7) const int outcstep = 0;
 layout(constant_id = shape_constant_id_offset + 8) const int num_output = 0;
 layout(constant_id = shape_constant_id_offset + 9) const int num_input = 0;
 
-// scalar view (for pack1 input/output access)
+// scalar views for pack1 input and output
 layout(binding = 0) readonly buffer bottom_blob_1 { sfp bottom_blob_data_1[]; };
 layout(binding = 1) writeonly buffer top_blob_1 { sfp top_blob_data_1[]; };
 
-// vec4 view (for pack4 input/output access, weight/bias always vec4)
+#if ncnn_subgroup_quad
 layout(binding = 2) readonly buffer bottom_blob_4 { sfpvec4 bottom_blob_data_4[]; };
-layout(binding = 3) writeonly buffer top_blob_4 { sfpvec4 top_blob_data_4[]; };
 layout(binding = 4) readonly buffer weight_blob { sfpvec4 weight_data[]; };
+#else
+layout(binding = 1) writeonly buffer top_blob_2 { sfpvec2 top_blob_data_2[]; };
+layout(binding = 2) readonly buffer bottom_blob_2 { sfpvec2 bottom_blob_data_2[]; };
+layout(binding = 4) readonly buffer weight_blob { sfpvec2 weight_data[]; };
+#endif
+layout(binding = 3) writeonly buffer top_blob_4 { sfpvec4 top_blob_data_4[]; };
 layout(binding = 5) readonly buffer bias_blob { sfpvec4 bias_data[]; };
 
 layout(push_constant) uniform parameter
@@ -67,6 +76,7 @@ layout(push_constant) uniform parameter
     int num_input;
 } p;
 
+#if ncnn_subgroup_quad
 #if PACKED_INPUT_BROADCAST
 vec4 unpack_input(uvec2 words)
 {
@@ -197,3 +207,127 @@ void main()
         }
     }
 }
+#else
+afpvec2 reduce_pair(afpvec2 value)
+{
+    return value + subgroupShuffleXor(value, 1u);
+}
+
+afpvec2 load_pixels(int channel, int pixel, int delta)
+{
+    const int index = channel * psc(cstep) + pixel;
+    if (delta == 1 && index % 2 == 0)
+        return buffer_ld2(bottom_blob_data_2, index / 2);
+
+    return afpvec2(buffer_ld1(bottom_blob_data_1, index), buffer_ld1(bottom_blob_data_1, index + delta));
+}
+
+void store_pixels(int x, int outsize, int channel, afpvec2 value)
+{
+    const int index = channel * psc(outcstep) + x;
+    if (x + 1 < outsize && index % 2 == 0)
+    {
+        buffer_st2(top_blob_data_2, index / 2, value);
+    }
+    else
+    {
+        buffer_st1(top_blob_data_1, index, value.r);
+        if (x + 1 < outsize)
+            buffer_st1(top_blob_data_1, index + 1, value.g);
+    }
+}
+
+void main()
+{
+    // each pair computes two pixels and four output channels
+    const int lane = int(gl_SubgroupInvocationID);
+    const int parity = lane % 2;
+    const int x = int(gl_WorkGroupID.x * gl_SubgroupSize) + lane - parity;
+    const int row = int(gl_WorkGroupID.y);
+    const int outsize = psc(outw) * psc(outh);
+    const ivec2 positions = min(x + ivec2(0, 1), ivec2(outsize - 1));
+    const ivec2 input_indices = positions / psc(outw) * stride_h * psc(w) + positions % psc(outw) * stride_w;
+    const int delta = input_indices.g - input_indices.r;
+    afpvec2 sum0 = afpvec2(0.f);
+    afpvec2 sum1 = afpvec2(0.f);
+    afpvec2 sum2 = afpvec2(0.f);
+    afpvec2 sum3 = afpvec2(0.f);
+
+    const int group_size = kernel_w * kernel_h * 8;
+    int weight_index = row * psc(c) * group_size + parity;
+    for (int group = 0; group < psc(c); group++)
+    {
+        const int channel = group * 4 + parity * 2;
+        if (channel >= psc(num_input))
+            break;
+
+        for (int ky = 0; ky < kernel_h; ky++)
+        {
+            const int base = input_indices.r + ky * dilation_h * psc(w);
+            for (int kx = 0; kx < kernel_w; kx++)
+            {
+                const int position = base + kx * dilation_w;
+                afpvec2 a;
+                afpvec2 b;
+                if (elempack == 4)
+                {
+                    const int index = (group * psc(cstep) + position) * 2 + parity;
+                    const afpvec2 k0 = buffer_ld2(bottom_blob_data_2, index);
+                    const afpvec2 k1 = buffer_ld2(bottom_blob_data_2, index + delta * 2);
+                    a = afpvec2(k0.r, k1.r);
+                    b = afpvec2(k0.g, k1.g);
+                }
+                else
+                {
+                    a = load_pixels(channel, position, delta);
+                    b = channel + 1 < psc(num_input) ? load_pixels(channel + 1, position, delta) : afpvec2(0.f);
+                }
+
+                const afpvec2 w0 = buffer_ld2(weight_data, weight_index);
+                const afpvec2 w1 = buffer_ld2(weight_data, weight_index + 2);
+                const afpvec2 w2 = buffer_ld2(weight_data, weight_index + 4);
+                const afpvec2 w3 = buffer_ld2(weight_data, weight_index + 6);
+                sum0 += a * w0.r;
+                sum0 += b * w0.g;
+                sum1 += a * w1.r;
+                sum1 += b * w1.g;
+                sum2 += a * w2.r;
+                sum2 += b * w2.g;
+                sum3 += a * w3.r;
+                sum3 += b * w3.g;
+                weight_index += 8;
+            }
+        }
+    }
+
+    sum0 = reduce_pair(sum0);
+    sum1 = reduce_pair(sum1);
+    sum2 = reduce_pair(sum2);
+    sum3 = reduce_pair(sum3);
+
+    const afpvec4 bias = bias_term == 1 ? buffer_ld4(bias_data, row) : afpvec4(0.f);
+    if (out_elempack == 4)
+    {
+        if (x + parity < outsize)
+        {
+            const afpvec4 value = afpvec4(sum0[parity], sum1[parity], sum2[parity], sum3[parity]) + bias;
+            buffer_st4(top_blob_data_4, row * psc(outcstep) + x + parity, activation_afpvec4(value, activation_type, activation_param_0, activation_param_1));
+        }
+    }
+    else
+    {
+        if (x >= outsize)
+            return;
+
+        const int channel = row * 4 + parity * 2;
+        const afpvec2 a = (parity == 0 ? sum0 : sum2) + bias[parity * 2];
+        const afpvec2 b = (parity == 0 ? sum1 : sum3) + bias[parity * 2 + 1];
+        if (channel < psc(num_output))
+            store_pixels(x, outsize, channel, afpvec2(activation_afp(a.r, activation_type, activation_param_0, activation_param_1),
+                                                       activation_afp(a.g, activation_type, activation_param_0, activation_param_1)));
+        if (channel + 1 < psc(num_output))
+            store_pixels(x, outsize, channel + 1, afpvec2(activation_afp(b.r, activation_type, activation_param_0, activation_param_1),
+                                                           activation_afp(b.g, activation_type, activation_param_0, activation_param_1)));
+    }
+}
+#endif
