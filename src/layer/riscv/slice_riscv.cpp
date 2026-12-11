@@ -94,7 +94,7 @@ int Slice_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
     const int elempack = bottom_blob.elempack;
     const size_t elemsize = bottom_blob.elemsize;
     const size_t lane_size = elemsize / elempack;
-    const int packn = csrr_vlenb() / lane_size;
+    const int packn = (lane_size == 1 || lane_size == 2 || lane_size == 4) ? csrr_vlenb() / lane_size : 1;
     int extent = d;
     if (positive_axis == 0)
         extent = (dims == 1 ? w : dims == 2 ? h : channels) * elempack;
@@ -129,7 +129,12 @@ int Slice_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
         Mat& top_blob = top_blobs[i];
         if (positive_axis == 0)
         {
-            const int out_elempack = opt.use_packing_layout && (dims == 1 || elempack > 1) && packn > 1 && slice % packn == 0 ? packn : 1;
+            int out_elempack = 1;
+            if (opt.use_packing_layout)
+            {
+                if (dims == 1 || (elempack > 1 && (q % elempack == 0 || lane_size != 1)))
+                    out_elempack = slice % packn == 0 ? packn : 1;
+            }
             const size_t out_elemsize = lane_size * out_elempack;
             const int outsize = slice / out_elempack;
             if (dims == 1)
@@ -181,27 +186,24 @@ int Slice_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                         {
                             slice_copy_lane(sptr, dptr, size, lane_size, elemsize);
                         }
-                        else if (elempack == out_elempack && lane != 0)
-                        {
-                            const size_t first = (elempack - lane) * lane_size;
-                            const unsigned char* sptr1 = sptr + src_step - lane * lane_size;
-                            for (int j = 0; j < size; j++)
-                            {
-                                memcpy(dptr, sptr, first);
-                                memcpy(dptr + first, sptr1, out_elemsize - first);
-                                dptr += out_elemsize;
-                                sptr += elemsize;
-                                sptr1 += elemsize;
-                            }
-                        }
                         else
                         {
-                            for (int k = 0; k < out_elempack; k++)
+                            int k = 0;
+                            while (k < out_elempack)
                             {
                                 const int srck = channel + k;
-                                const unsigned char* src = ptr + srck / elempack * src_step + srck % elempack * lane_size;
+                                const int srclane = srck % elempack;
+                                const int lanes = std::min(elempack - srclane, out_elempack - k);
+                                const unsigned char* src = ptr + srck / elempack * src_step + srclane * lane_size;
+                                unsigned char* dst = dptr + k * lane_size;
+                                const size_t bytes = lanes * lane_size;
                                 for (int j = 0; j < size; j++)
-                                    memcpy(dptr + j * out_elemsize + k * lane_size, src + j * elemsize, lane_size);
+                                {
+                                    memcpy(dst, src, bytes);
+                                    src += elemsize;
+                                    dst += out_elemsize;
+                                }
+                                k += lanes;
                             }
                         }
                     }
