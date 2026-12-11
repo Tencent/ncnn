@@ -1,6 +1,8 @@
 # Copyright 2021 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
+import subprocess
+from pathlib import Path
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -52,12 +54,22 @@ def test():
     mod.save("test_nn_Linear.pt")
 
     # torchscript to pnnx
-    import os
-    os.system("../src/pnnx test_nn_Linear.pt inputshape=[1,64],[12,64],[1,3,12,64]")
+    weights = Path("test_nn_Linear's weights.pnnx.bin")
+    subprocess.run(["../src/pnnx", "test_nn_Linear.pt", "inputshape=[1,64],[12,64],[1,3,12,64]",
+                    "pnnxbin=" + str(weights)], check=True)
 
     # pnnx inference
     import test_nn_Linear_pnnx
     b = test_nn_Linear_pnnx.test_inference()
+
+    relocated = Path("test_nn_Linear_relocated.pnnx.bin")
+    weights.replace(relocated)
+    try:
+        moved = test_nn_Linear_pnnx.Model(pnnx_bin=relocated).eval()(x, y, z)
+    finally:
+        relocated.replace(weights)
+    if not all(torch.equal(before, after) for before, after in zip(b, moved)):
+        return False
 
     if len(a) != len(b):
         return False
@@ -74,7 +86,7 @@ def test():
     torch.export.save(ep, "test_nn_Linear_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_nn_Linear_export.pt2 fp16=0")
+    subprocess.run(["../src/pnnx", "test_nn_Linear_export.pt2", "fp16=0"], check=True)
 
     # pnnx inference
     import test_nn_Linear_export_pnnx

@@ -1627,7 +1627,17 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, con
     fprintf(pyfp, "\n");
 
     fprintf(pyfp, "class Model(nn.Module):\n");
-    fprintf(pyfp, "    def __init__(self):\n");
+    fprintf(pyfp, "    def __init__(self, pnnx_bin='");
+    for (unsigned char c : pnnxbinpath)
+    {
+        if (c == '\\' || c == '\'')
+            fputc('\\', pyfp);
+        if (c < ' ')
+            fprintf(pyfp, "\\x%02x", (unsigned int)c);
+        else
+            fputc(c, pyfp);
+    }
+    fprintf(pyfp, "'):\n");
     fprintf(pyfp, "        super(Model, self).__init__()\n");
 
     fprintf(pyfp, "\n");
@@ -1756,7 +1766,7 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, con
 
     // load weights
     {
-        fprintf(pyfp, "        archive = zipfile.ZipFile('%s', 'r')\n", pnnxbinpath.c_str());
+        fprintf(pyfp, "        archive = zipfile.ZipFile(pnnx_bin, 'r')\n");
 
         for (const Operator* op : ops)
         {
