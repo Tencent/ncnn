@@ -371,10 +371,10 @@ static int test_softmax_gpu_packed_strides()
         ncnn::Option opt;
         opt.num_threads = 1;
         opt.use_vulkan_compute = true;
-        opt.use_fp16_packed = !bf16;
+        opt.use_fp16_packed = bf16 == 0;
         opt.use_fp16_storage = false;
         opt.use_fp16_arithmetic = false;
-        opt.use_bf16_packed = bf16;
+        opt.use_bf16_packed = bf16 != 0;
         opt.use_bf16_storage = false;
         opt.use_subgroup_ops = false;
         opt.blob_vkallocator = vkdev->acquire_blob_allocator();
@@ -387,7 +387,7 @@ static int test_softmax_gpu_packed_strides()
         int ret = op->create_pipeline(opt);
 
         // reuse one pipeline for short odd, aligned and long odd strides
-        for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]) && ret == 0; i++)
+        for (int i = 0; i < (int)(sizeof(inputs) / sizeof(inputs[0])) && ret == 0; i++)
         {
             ncnn::Mat packed;
             ncnn::Mat reference_input;
@@ -430,7 +430,7 @@ static int test_softmax_gpu_packed_strides()
 
             ret = CompareMat(expected, actual, 0.001f);
             if (ret != 0)
-                fprintf(stderr, "test_softmax_gpu_packed_strides failed bf16=%d input=%zu\n", bf16, i);
+                fprintf(stderr, "test_softmax_gpu_packed_strides failed bf16=%d input=%d\n", bf16, i);
         }
 
         op->destroy_pipeline(opt);

@@ -8,6 +8,7 @@ layout(constant_id = 1) const int stage = 0;
 
 #define STAGE_TILE  0
 #define STAGE_MERGE 1
+#define STAGE_APPLY 2
 #define STAGE_BATCH 3
 #define FLT_LOWEST  -3.402823466e+38f
 
@@ -133,12 +134,12 @@ void main()
         else
         {
             // adjacent lanes load adjacent slices
-            const int lane = tid >> tile_shift;
+            const int axis_lane = tid >> tile_shift;
             float samples[8];
             float local_max = FLT_LOWEST;
             for (int i = 0; i < 8; i++)
             {
-                const int k = first + lane + i * axis_lanes;
+                const int k = first + axis_lane + i * axis_lanes;
                 samples[i] = active_slice && k < last ? float(buffer_ld1(bottom_top_scalar_data, base + k * p.stride)) : FLT_LOWEST;
                 local_max = max(local_max, samples[i]);
             }
@@ -147,7 +148,7 @@ void main()
             float local_sum = 0.f;
             for (int i = 0; i < 8; i++)
             {
-                const int k = first + lane + i * axis_lanes;
+                const int k = first + axis_lane + i * axis_lanes;
                 if (k < last)
                     local_sum += exp(samples[i] - maximum);
             }
