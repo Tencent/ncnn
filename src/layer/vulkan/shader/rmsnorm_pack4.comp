@@ -20,9 +20,6 @@ layout(push_constant) uniform parameter
 {
     int group_size;
     int cstep;
-    int rows;
-    int channels;
-    int batch;
 } p;
 
 // spirv-1.6 guarantees one full subgroup with local size (required subgroup size, 1, 1)
@@ -57,9 +54,6 @@ vec4 workgroup_sum(vec4 v, int tid)
 #endif
     return v;
 #else
-    if (local_size_x == 1)
-        return v;
-
     sqsum_shared[tid] = v;
     barrier();
 
@@ -85,26 +79,8 @@ void store_value(int offset, int t, vec4 v, vec4 scale)
 void main()
 {
     const int tid = int(gl_LocalInvocationID.x);
-    int gy = int(gl_WorkGroupID.y);
-    int gz = int(gl_WorkGroupID.z);
-    if (local_size_x == 1)
-    {
-        if (gl_LocalInvocationID.y >= uint(p.batch))
-            return;
-        if (p.batch == p.rows)
-        {
-            gy = int(gl_LocalInvocationID.y);
-            gz = int(gl_WorkGroupID.y);
-        }
-        else
-        {
-            const uint index = gl_WorkGroupID.y * uint(p.batch) + gl_LocalInvocationID.y;
-            gz = int(index / uint(p.rows));
-            if (gz >= p.channels)
-                return;
-            gy = int(index - uint(gz) * uint(p.rows));
-        }
-    }
+    const int gy = int(gl_WorkGroupID.y);
+    const int gz = int(gl_WorkGroupID.z);
     const int offset = gz * p.cstep + gy * p.group_size;
 
     const int t1 = tid + local_size_x;

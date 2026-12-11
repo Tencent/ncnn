@@ -20,9 +20,6 @@ layout(push_constant) uniform parameter
 {
     int group_size;
     int cstep;
-    int rows;
-    int channels;
-    int batch;
 } p;
 
 // spirv-1.6 guarantees one full subgroup with local size (required subgroup size, 1, 1)
