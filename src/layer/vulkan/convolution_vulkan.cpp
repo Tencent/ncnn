@@ -31,6 +31,7 @@ Convolution_vulkan::Convolution_vulkan()
     reshape_1x1xw = 0;
     reshape_w = 0;
 
+    use_subgroup_gemm = false;
     use_cooperative_matrix = false;
 #if NCNN_INT8
     quantize = 0;
@@ -1710,16 +1711,42 @@ int Convolution_vulkan::create_pipeline(const Option& opt)
                 local_size_xyz.h = std::min(4, num_output_packed / 4);
             }
 
-            pipeline_convolution_gemm = new Pipeline(vkdev);
-            if (opt.use_shader_local_memory)
+            const uint32_t subgroup_size = vkdev->info.subgroup_size();
+            const uint32_t subgroup_ops = vkdev->info.support_subgroup_ops();
+            const bool have_quad = (subgroup_ops & VK_SUBGROUP_FEATURE_QUAD_BIT) != 0;
+            const uint32_t required_ops = VK_SUBGROUP_FEATURE_BASIC_BIT | (have_quad ? VK_SUBGROUP_FEATURE_QUAD_BIT : VK_SUBGROUP_FEATURE_SHUFFLE_BIT);
+            const bool subgroup_size_supported = subgroup_size >= 4
+                                                 && subgroup_size <= vkdev->info.max_workgroup_size_x()
+                                                 && subgroup_size <= vkdev->info.max_workgroup_invocations();
+            const bool subgroup_ops_supported = (subgroup_ops & required_ops) == required_ops;
+            const bool fp16_shuffle = opt.use_fp16_arithmetic && !opt.use_bf16_packed && !opt.use_bf16_storage;
+            use_subgroup_gemm = opt.use_subgroup_ops && !opt.use_shader_local_memory
+                                && subgroup_size_supported && subgroup_ops_supported
+                                && (!fp16_shuffle || vkdev->info.queryShaderSubgroupExtendedTypesFeatures().shaderSubgroupExtendedTypes)
+                                && (!have_quad || vkdev->info.vendor_id() != 0x5143 || vkdev->info.queryMaintenance4Features().maintenance4);
+
+            if (use_subgroup_gemm)
             {
-                pipeline_convolution_gemm->set_local_size_xyz(8, 8, 1);
+                pipeline_convolution_gemm = new Pipeline(vkdev);
+                pipeline_convolution_gemm->set_subgroup_size(subgroup_size);
+                pipeline_convolution_gemm->set_local_size_xyz(subgroup_size, 1, 1);
+                if (pipeline_convolution_gemm->create(LayerShaderType::convolution_packed_gemm_sg, opt, specializations) != 0)
+                {
+                    delete pipeline_convolution_gemm;
+                    pipeline_convolution_gemm = 0;
+                    use_subgroup_gemm = false;
+                }
             }
-            else
+            if (!use_subgroup_gemm)
             {
-                pipeline_convolution_gemm->set_optimal_local_size_xyz(local_size_xyz);
+                pipeline_convolution_gemm = new Pipeline(vkdev);
+                if (opt.use_shader_local_memory)
+                    pipeline_convolution_gemm->set_local_size_xyz(8, 8, 1);
+                else
+                    pipeline_convolution_gemm->set_optimal_local_size_xyz(local_size_xyz);
+
+                pipeline_convolution_gemm->create(LayerShaderType::convolution_packed_gemm, opt, specializations);
             }
-            pipeline_convolution_gemm->create(LayerShaderType::convolution_packed_gemm, opt, specializations);
         }
     }
     else if (is_conv1x1s1d1)
@@ -1909,6 +1936,7 @@ int Convolution_vulkan::destroy_pipeline(const Option& opt)
         reshape_w = 0;
     }
 
+    use_subgroup_gemm = false;
     use_cooperative_matrix = false;
 #if NCNN_INT8
     if (quantize)
@@ -2405,7 +2433,8 @@ int Convolution_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCom
             constants[9].i = num_input;
 
             VkMat dispatcher;
-            dispatcher.w = (top_blob.w * top_blob.h + 3) / 4;
+            const int spatial_size = top_blob.w * top_blob.h;
+            dispatcher.w = use_subgroup_gemm ? spatial_size : (spatial_size + 3) / 4;
             dispatcher.h = num_output_packed / 4;
             dispatcher.c = 1;
 

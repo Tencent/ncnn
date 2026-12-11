@@ -887,6 +887,31 @@ static int test_convolution_scalar_activation_boundaries()
     return 0;
 }
 
+#if NCNN_VULKAN
+static int test_convolution_subgroup_gemm()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    ncnn::Option opt;
+    opt.use_packing_layout = true;
+    opt.use_sgemm_convolution = true;
+    opt.use_winograd_convolution = false;
+    opt.use_cooperative_matrix = false;
+    opt.use_shader_local_memory = false;
+    opt.use_subgroup_ops = true;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_fp16_packed = true;
+
+    const int flag = TEST_LAYER_DISABLE_CPU_TESTING;
+    return test_convolution_impl(17, 13, 12, 24, 3, 1, 2, 1, 1, 2, &opt, flag)
+           || test_convolution_impl(17, 13, 12, 17, 3, 1, 2, 1, 1, 2, &opt, flag)
+           || test_convolution_impl(11, 9, 13, 17, 3, 2, 1, 1, 0, 0, &opt, flag)
+           || test_convolution_impl(11, 9, 13, 16, 2, 1, 1, 0, 1, 1, &opt, flag);
+}
+#endif // NCNN_VULKAN
+
 int main()
 {
     SRAND(7767517);
@@ -913,6 +938,9 @@ int main()
            || test_convolution_mish_large()
            || test_convolution_bf16_winograd_hardswish_boundaries()
            || test_convolution_scalar_activation_boundaries()
+#if NCNN_VULKAN
+           || test_convolution_subgroup_gemm()
+#endif // NCNN_VULKAN
 #if NCNN_VALIDATION
            || test_convolution_load_param()
            || test_convolution_load_param_text()
