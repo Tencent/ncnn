@@ -34,7 +34,7 @@ protected:
     int forward_weight_quantized(const std::vector<VkMat>& bottom_blobs, std::vector<VkMat>& top_blobs, VkCompute& cmd, const Option& opt) const;
     int rotate_A_convrot(const VkMat& A, VkMat& A_rotated, int M, int K, VkCompute& cmd, const Option& opt) const;
     int gemm_wq_int8(const VkMat& A, const VkMat& C, int M, int broadcast_type_C, VkMat& top_blob, VkCompute& cmd, const Option& opt) const;
-#endif
+#endif // NCNN_WEIGHT_QUANT
 #if NCNN_INT8
     int create_pipeline_int8(const Option& opt);
     int upload_model_int8(VkTransfer& cmd, const Option& opt);
@@ -66,7 +66,7 @@ public:
     bool fuse_convrot_quantize;
     int coopmat_M_wq;
     int coopmat_N_wq;
-#endif
+#endif // NCNN_WEIGHT_QUANT
 
     // bf16 cooperative matrix emulation
     Mat A_data_bf16_scales;

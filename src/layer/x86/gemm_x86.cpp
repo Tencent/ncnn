@@ -6196,7 +6196,7 @@ static int rotate_A_convrot(const Mat& A, Mat& A_rotated, int M, int K, int tran
         }
 
 #if __SSE2__
-        const __m128 _half = _mm_set1_ps(0.5f);
+        __m128 _half = _mm_set1_ps(0.5f);
         for (int k = 0; k < K; k += 4)
         {
             __m128 _v = _mm_loadu_ps(ptr + k);

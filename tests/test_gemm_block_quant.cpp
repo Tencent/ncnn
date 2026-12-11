@@ -34,7 +34,7 @@ public:
 
 static int test_gemm_packed_row_size()
 {
-    // Check the byte count without allocating the weight tensor.
+    // check the byte count without allocating the weight tensor
     const int K = 1073741841;
     const int widths[] = {536870921, 805306381, 1073741841};
     for (int i = 0; i < 3; i++)

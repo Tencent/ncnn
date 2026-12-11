@@ -7,7 +7,7 @@
 void dequantize_B_tile_int4s_bf16s_bf16(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j, int max_jj, int k, int max_kk, int block_size);
 void dequantize_B_tile_int6s_bf16s_bf16(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j, int max_jj, int k, int max_kk, int block_size);
 void dequantize_B_tile_int8s_bf16s_bf16(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j, int max_jj, int k, int max_kk, int block_size);
-#endif
+#endif // NCNN_RUNTIME_CPU && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
 
 static inline uint32_t load_u32_bf16s(const void* p)
 {

@@ -3857,8 +3857,8 @@ int Gemm_riscv::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, s
     const int N = constantN;
     const int block_size = weight_block_quantize_block_size;
     const int panel_width = BT_data_panel_width;
-    const Mat& weights = BT_data_quantized;
-    const Mat& scales = BT_data_quantized_descales;
+    const Mat& B = BT_data_quantized;
+    const Mat& B_descales = BT_data_quantized_descales;
     if (M <= 0 || K != constantK || (!weight_block_quantize && constantM > 0 && M != constantM))
         return -1;
 
@@ -3981,11 +3981,11 @@ int Gemm_riscv::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, s
             const bool k_end = ppk + 1 == nn_K;
 
             if (weight_block_quantize_bits == 4)
-                dequantize_B_tile_int4s(weights, scales, BT_tile, j, max_jj, k, max_kk, block_size);
+                dequantize_B_tile_int4s(B, B_descales, BT_tile, j, max_jj, k, max_kk, block_size);
             else if (weight_block_quantize_bits == 6)
-                dequantize_B_tile_int6s(weights, scales, BT_tile, j, max_jj, k, max_kk, block_size);
+                dequantize_B_tile_int6s(B, B_descales, BT_tile, j, max_jj, k, max_kk, block_size);
             else
-                dequantize_B_tile_int8s(weights, scales, BT_tile, j, max_jj, k, max_kk, block_size);
+                dequantize_B_tile_int8s(B, B_descales, BT_tile, j, max_jj, k, max_kk, block_size);
 
             for (int ppi = 0; ppi < nn_M; ppi++)
             {

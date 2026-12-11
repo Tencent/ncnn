@@ -3,6 +3,9 @@
 
 #include "gemm_arm.h"
 
+#include <limits.h>
+#include <string.h>
+
 #if __ARM_NEON
 #include <arm_neon.h>
 #include "neon_mathfun.h"
@@ -11,9 +14,6 @@
 #include "arm_usability.h"
 
 #include "cpu.h"
-
-#include <limits.h>
-#include <string.h>
 
 namespace ncnn {
 

@@ -565,10 +565,10 @@ static int test_gemm_int8s_broadcast(int M, int N, int K, int transA, int broadc
     pd.set(3, 1); // transB
     pd.set(5, 1); // constantB
     pd.set(6, constantC);
-    pd.set(7, M == 1 || (constantC && broadcast_type_C >= 1 && broadcast_type_C <= 3) ? M : 0); // constantM
-    pd.set(8, N);                                                                               // constantN
-    pd.set(9, K);                                                                               // constantK
-    pd.set(10, constantC ? broadcast_type_C : -1);                                              // constant_broadcast_type_C
+    pd.set(7, M == 1 || (constantC && broadcast_type_C >= 1 && broadcast_type_C <= 3) ? M : 0);
+    pd.set(8, N);                                  // constantN
+    pd.set(9, K);                                  // constantK
+    pd.set(10, constantC ? broadcast_type_C : -1); // constant_broadcast_type_C
     pd.set(11, output_N1M);
     pd.set(14, output_transpose);
     pd.set(18, 901); // quantize_term
