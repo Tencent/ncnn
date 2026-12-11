@@ -1,0 +1,237 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
+
+layout(constant_id = 0) const int local_size_x = 64;
+layout(constant_id = 1) const int short_rows = 0;
+
+layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int w;
+    int cstep;
+    int rows;
+    int channels;
+    int row_lanes;
+} p;
+
+shared float max_shared[local_size_x];
+shared float sum_shared[local_size_x];
+
+float workgroup_max(float v, int tid)
+{
+    if (short_rows != 0)
+    {
+        if (p.row_lanes == 1)
+            return v;
+
+        const int lane = tid & (p.row_lanes - 1);
+        max_shared[tid] = v;
+        barrier();
+        for (int delta = p.row_lanes / 2; delta > 0; delta /= 2)
+        {
+            if (lane < delta)
+                max_shared[tid] = max(max_shared[tid], max_shared[tid + delta]);
+            barrier();
+        }
+        return max_shared[tid - lane];
+    }
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    v = subgroupMax(v);
+    if (gl_NumSubgroups == 1)
+        return v;
+
+    if (subgroupElect())
+        max_shared[gl_SubgroupID] = v;
+    barrier();
+
+    v = -3.402823466e+38f;
+    for (uint i = 0; i < gl_NumSubgroups; i++)
+        v = max(v, max_shared[i]);
+
+    return v;
+#else
+    max_shared[tid] = v;
+    barrier();
+
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    {
+        if (tid < stride)
+            max_shared[tid] = max(max_shared[tid], max_shared[tid + stride]);
+        barrier();
+    }
+
+    return max_shared[0];
+#endif
+}
+
+float workgroup_sum(float v, int tid)
+{
+    if (short_rows != 0)
+    {
+        if (p.row_lanes == 1)
+            return v;
+
+        const int lane = tid & (p.row_lanes - 1);
+        sum_shared[tid] = v;
+        barrier();
+        for (int delta = p.row_lanes / 2; delta > 0; delta /= 2)
+        {
+            if (lane < delta)
+                sum_shared[tid] = sum_shared[tid] + sum_shared[tid + delta];
+            barrier();
+        }
+        return sum_shared[tid - lane];
+    }
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    v = subgroupAdd(v);
+    if (gl_NumSubgroups == 1)
+        return v;
+
+    if (subgroupElect())
+        sum_shared[gl_SubgroupID] = v;
+    barrier();
+
+    v = 0.f;
+    for (uint i = 0; i < gl_NumSubgroups; i++)
+        v += sum_shared[i];
+
+    return v;
+#else
+    sum_shared[tid] = v;
+    barrier();
+
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    {
+        if (tid < stride)
+            sum_shared[tid] += sum_shared[tid + stride];
+        barrier();
+    }
+
+    return sum_shared[0];
+#endif
+}
+
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+float load_boundary(int i)
+{
+    // the other half can belong to a neighboring row
+    const uint word = atomicAdd(bottom_top_blob_data[i / 2], 0u);
+#if NCNN_bf16_packed
+    return unpackBFloat2x16(word)[i % 2];
+#else
+    return unpackHalf2x16(word)[i % 2];
+#endif
+}
+#endif
+
+void main()
+{
+    const int tid = int(gl_LocalInvocationID.x);
+    const int lanes = short_rows != 0 ? p.row_lanes : local_size_x;
+    const int lane = tid & (lanes - 1);
+    int gy = int(gl_WorkGroupID.y);
+    int gz = int(gl_WorkGroupID.z);
+    bool active_row = true;
+    if (short_rows != 0)
+    {
+        const uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+        const uint row = group * uint(local_size_x / lanes) + uint(tid / lanes);
+        active_row = row < uint(p.rows * p.channels);
+        gy = active_row ? int(row) % p.rows : 0;
+        gz = active_row ? int(row) / p.rows : 0;
+    }
+    const int offset = gz * p.cstep + gy * p.w;
+    const int row_length = active_row ? p.w : 0;
+
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+    // assign each full word to one invocation; only misaligned row boundaries need atomics
+    const int start = active_row ? offset & 1 : 0;
+    const int end = row_length - (active_row ? (offset + row_length) & 1 : 0);
+    const int first = start + lane * 2;
+    const int stride = lanes * 2;
+    const float lowest = -3.402823466e+38f;
+    float head = lowest;
+    float tail = lowest;
+    if (lane == 0)
+    {
+        if (start != 0)
+            head = load_boundary(offset);
+        if (end != row_length)
+            tail = load_boundary(offset + end);
+    }
+
+    vec2 v0 = first < end ? vec2(buffer_ld2(bottom_top_blob_data, (offset + first) / 2)) : vec2(lowest);
+    vec2 max_pair = v0;
+    for (int i = first + stride; i < end; i += stride)
+        max_pair = max(max_pair, vec2(buffer_ld2(bottom_top_blob_data, (offset + i) / 2)));
+
+    float max_value = workgroup_max(max(max(max_pair.r, max_pair.g), max(head, tail)), tid);
+    vec2 e0 = first < end ? exp(v0 - max_value) : vec2(0.f);
+    float head_exp = lane == 0 && start != 0 ? exp(head - max_value) : 0.f;
+    float tail_exp = lane == 0 && end != row_length ? exp(tail - max_value) : 0.f;
+    vec2 sum_pair = e0;
+    for (int i = first + stride; i < end; i += stride)
+        sum_pair += exp(vec2(buffer_ld2(bottom_top_blob_data, (offset + i) / 2)) - max_value);
+
+    float inv_sum = 1.f / workgroup_sum(sum_pair.r + sum_pair.g + head_exp + tail_exp, tid);
+    if (first < end)
+        buffer_st2(bottom_top_blob_data, (offset + first) / 2, afpvec2(e0 * inv_sum));
+    for (int i = first + stride; i < end; i += stride)
+    {
+        const int word = (offset + i) / 2;
+        vec2 v = vec2(buffer_ld2(bottom_top_blob_data, word));
+        buffer_st2(bottom_top_blob_data, word, afpvec2(exp(v - max_value) * inv_sum));
+    }
+    if (lane == 0)
+    {
+        if (start != 0)
+            buffer_st1(bottom_top_blob_data, offset, afp(head_exp * inv_sum));
+        if (end != row_length)
+            buffer_st1(bottom_top_blob_data, offset + end, afp(tail_exp * inv_sum));
+    }
+#else
+    // keep the first element in a register for short rows
+    float v0 = -3.402823466e+38f;
+    if (lane < row_length)
+        v0 = float(buffer_ld1(bottom_top_blob_data, offset + lane));
+
+    float max_value = v0;
+    for (int i = lane + lanes; i < row_length; i += lanes)
+    {
+        float v = float(buffer_ld1(bottom_top_blob_data, offset + i));
+        max_value = max(max_value, v);
+    }
+
+    max_value = workgroup_max(max_value, tid);
+
+    float e0 = lane < row_length ? exp(v0 - max_value) : 0.f;
+    float sum_value = e0;
+    for (int i = lane + lanes; i < row_length; i += lanes)
+    {
+        float v = float(buffer_ld1(bottom_top_blob_data, offset + i));
+        sum_value += exp(v - max_value);
+    }
+
+    sum_value = workgroup_sum(sum_value, tid);
+    float inv_sum = 1.f / sum_value;
+
+    if (lane < row_length)
+        buffer_st1(bottom_top_blob_data, offset + lane, afp(e0 * inv_sum));
+
+    for (int i = lane + lanes; i < row_length; i += lanes)
+    {
+        float v = float(buffer_ld1(bottom_top_blob_data, offset + i));
+        buffer_st1(bottom_top_blob_data, offset + i, afp(exp(v - max_value) * inv_sum));
+    }
+#endif
+}
