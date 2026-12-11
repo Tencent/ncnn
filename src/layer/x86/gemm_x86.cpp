@@ -5699,10 +5699,10 @@ int Gemm_x86::forward_bf16s(const std::vector<Mat>& bottom_blobs, std::vector<Ma
 #include "gemm_int4s.h"
 #include "gemm_int6s.h"
 #include "gemm_int8s.h"
-#include "gemm_wq_int8.h"
 #if NCNN_BF16
 #include "gemm_wq_int8_bf16s.h"
 #endif // NCNN_BF16
+#include "gemm_wq_int8.h"
 
 struct gemm_x86_wq_int8_omp_args
 {

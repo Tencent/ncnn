@@ -12,6 +12,7 @@
 
 #include "cpu.h"
 
+#include <limits.h>
 #include <string.h>
 
 namespace ncnn {
@@ -7164,7 +7165,7 @@ static int gemm_BT_arm_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales
                                int output_N1M, float alpha, float beta, int weight_bits, int block_size, bool align_tile_k, int panel_width, bool use_bf16_storage,
                                int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, const Option& opt)
 {
-    Mat C_scaled = C;
+    Mat C_scaled;
     if (!C.empty() && !use_bf16_storage && beta != 1.f)
     {
         C_scaled.create_like(C, opt.workspace_allocator);
@@ -7173,6 +7174,10 @@ static int gemm_BT_arm_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales
 
         for (size_t i = 0; i < C.total(); i++)
             C_scaled[i] = C[i] * beta;
+    }
+    else
+    {
+        C_scaled = C;
     }
 
     int TILE_M, TILE_N, TILE_K;
