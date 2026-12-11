@@ -11,7 +11,7 @@
 #include "gpu.h"
 
 #include <math.h>
-#endif
+#endif // NCNN_VULKAN
 
 static int test_groupnorm(const ncnn::Mat& a, int group, float eps, int affine)
 {
@@ -199,8 +199,17 @@ static ncnn::Mat groupnorm_reference(const ncnn::Mat& a, int group, float eps, i
     return expected;
 }
 
-static int test_groupnorm_gpu_reference(const ncnn::Mat& a, int group, int affine, float tolerance = 0.005f)
+static int test_groupnorm_gpu_reference(const ncnn::Mat& a, int group, int affine, float tolerance = 0.005f, bool subgroup_only = false)
 {
+    if (subgroup_only)
+    {
+        const ncnn::GpuInfo& info = ncnn::get_gpu_info();
+        const int subgroup_size = (int)info.subgroup_size();
+        const uint32_t required = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+        if (subgroup_size < 4 || subgroup_size > 128 || (info.support_subgroup_ops() & required) != required)
+            return 0;
+    }
+
     const float eps = 1e-5f;
     const int channels = a.dims == 1 ? a.w : a.dims == 2 ? a.h : a.c;
     ncnn::ParamDict pd;
@@ -220,7 +229,7 @@ static int test_groupnorm_gpu_reference(const ncnn::Mat& a, int group, int affin
     opt.use_fp16_arithmetic = false;
     opt.use_bf16_packed = false;
     opt.use_bf16_storage = false;
-    for (int subgroup = 0; subgroup < 2; subgroup++)
+    for (int subgroup = subgroup_only ? 1 : 0; subgroup < 2; subgroup++)
     {
         opt.use_subgroup_ops = subgroup != 0;
         ncnn::Mat b;
@@ -235,10 +244,84 @@ static int test_groupnorm_gpu_reference(const ncnn::Mat& a, int group, int affin
     return 0;
 }
 
+static int test_groupnorm_gpu_fp16()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    // exercise runtime extents with an FP16 VkMat channel stride
+    const ncnn::Mat a = RandomMat(65, 2, 15);
+
+    ncnn::ParamDict pd;
+    pd.set(0, 3);
+    pd.set(1, a.c);
+    pd.set(2, 0.001f);
+    pd.set(3, 0);
+
+    ncnn::Option opt;
+    opt.num_threads = 1;
+    opt.use_packing_layout = true;
+    opt.use_subgroup_ops = false;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = true;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+
+    const std::vector<ncnn::Mat> weights;
+    int ret = test_layer_opt("GroupNorm", pd, weights, opt, a, 0.001f, TEST_LAYER_DISABLE_CPU_TESTING);
+    if (ret != 0)
+        fprintf(stderr, "test_groupnorm_gpu_fp16 failed ret=%d\n", ret);
+
+    return ret;
+}
+
+static int test_groupnorm_gpu_long_mean()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    // exercise the merge of many tile means around a distant first sample
+    ncnn::Mat a(2048, 1024, 3);
+    for (int q = 0; q < a.c; q++)
+    {
+        float* ptr = a.channel(q);
+        for (int i = 0; i < a.w * a.h; i++)
+            ptr[i] = i % 2 == 0 ? 0.9f : 1.1f;
+        if (q == 0)
+            ptr[0] = 1000.1f;
+    }
+    return test_groupnorm_gpu_reference(a, 1, 0, 0.0001f);
+}
+
 static int test_groupnorm_gpu_numerics()
 {
     if (ncnn::get_gpu_count() == 0)
         return 0;
+
+    // the true mean can fall between FP32 values at the input offset
+    // exercise both an aligned group and one that crosses a pack4 boundary
+    ncnn::Mat shifted(31, 1, 16);
+    for (int q = 0; q < shifted.c; q++)
+    {
+        float* ptr = shifted.channel(q);
+        for (int i = 0; i < shifted.w; i++)
+            ptr[i] = 65536.f + ((i + q) % 3) * 0.0078125f;
+    }
+    if (test_groupnorm_gpu_reference(shifted, 4, 1, 0.0001f, true)
+            || test_groupnorm_gpu_reference(shifted, 8, 1, 0.0001f, true))
+        return -1;
+
+    // merge tiles with different local origins around a large common offset
+    ncnn::Mat tiled(4097, 1, 12);
+    for (int q = 0; q < tiled.c; q++)
+    {
+        float* ptr = tiled.channel(q);
+        for (int i = 0; i < tiled.w; i++)
+            ptr[i] = 65536.f + ((i / 31 + q) % 7) * 0.0078125f;
+    }
+    if (test_groupnorm_gpu_reference(tiled, 3, 1, 0.0001f, true))
+        return -1;
 
     const int channels[] = {1, 4};
     for (int c = 0; c < 2; c++)
@@ -305,7 +388,8 @@ static int test_groupnorm_gpu_dispatch()
 
     ncnn::Mat a(65536);
     a.fill(1.f);
-    return test_groupnorm_gpu_reference(a, 65536, 0);
+    return test_groupnorm_gpu_reference(a, 65536, 0)
+           || test_groupnorm_gpu_reference(RandomMat(32769, 1, 12), 4, 1);
 }
 #endif // NCNN_VULKAN
 
@@ -319,7 +403,9 @@ int main()
            || test_groupnorm_2()
            || test_groupnorm_3()
 #if NCNN_VULKAN
+           || test_groupnorm_gpu_fp16()
            || test_groupnorm_gpu_numerics()
+           || test_groupnorm_gpu_long_mean()
            || test_groupnorm_gpu_variance()
            || test_groupnorm_gpu_dispatch()
 #endif // NCNN_VULKAN
