@@ -315,24 +315,23 @@ int Reduction_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompu
         constants[5].i = tiles;
         constants[6].f = coeff2;
 
-        VkMat dispatcher;
-        dispatcher.h = out_total;
-        dispatcher.c = 1;
         if (tiles > 1)
         {
             bindings[2].create(tiles, out_total, 4u, opt.workspace_vkallocator);
             if (bindings[2].empty())
                 return -100;
+        }
 
-            dispatcher.w = tiles * pipeline_reduction_partial->local_size_x();
-            cmd.record_pipeline(pipeline_reduction_partial, bindings, constants, dispatcher);
+        const Pipeline* pipeline = tiles > 1 ? pipeline_reduction_partial : pipeline_reduction_contiguous;
+        VkMat dispatcher;
+        dispatcher.w = tiles * pipeline->local_size_x();
+        dispatcher.h = out_total;
+        dispatcher.c = 1;
+        cmd.record_pipeline(pipeline, bindings, constants, dispatcher);
+        if (tiles > 1)
+        {
             dispatcher.w = pipeline_reduction_finish->local_size_x();
             cmd.record_pipeline(pipeline_reduction_finish, bindings, constants, dispatcher);
-        }
-        else
-        {
-            dispatcher.w = pipeline_reduction_contiguous->local_size_x();
-            cmd.record_pipeline(pipeline_reduction_contiguous, bindings, constants, dispatcher);
         }
         return 0;
     }
