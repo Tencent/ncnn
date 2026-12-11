@@ -21,7 +21,8 @@ enum SoftmaxTiledStage
 {
     SoftmaxTiledTile = 0,
     SoftmaxTiledMerge = 1,
-    SoftmaxTiledApply = 2
+    SoftmaxTiledApply = 2,
+    SoftmaxTiledBatch = 3
 };
 
 static void set_linear_dispatch(VkMat& dispatcher, size_t groups, int threads, const GpuInfo& info)
@@ -50,9 +51,10 @@ Softmax_vulkan::Softmax_vulkan()
     pipeline_softmax_pack4 = 0;
     pipeline_softmax_short = 0;
     pipeline_softmax_short_pack4 = 0;
+    for (int i = 0; i < 4; i++)
+        pipeline_softmax_tiled[i] = 0;
     for (int i = 0; i < 3; i++)
     {
-        pipeline_softmax_tiled[i] = 0;
         pipeline_softmax_strided[i] = 0;
         pipeline_softmax_strided_pack4[i][0] = 0;
         pipeline_softmax_strided_pack4[i][1] = 0;
@@ -98,9 +100,11 @@ int Softmax_vulkan::create_pipeline(const Option& opt)
     const bool packed_words = softmax_packed_words(opt, vkdev->info);
     const bool fp16_rows = axis >= -1 && !opt.use_bf16_storage && !opt.use_bf16_packed
                            && (opt.use_fp16_storage || opt.use_fp16_packed);
-    if (fp16_rows || (packed_words && axis != -1))
+    const bool packed_strides = packed_words && axis != -1;
+    if (fp16_rows || packed_strides)
     {
-        for (int stage = 0; stage < 3; stage++)
+        const int stages = packed_strides ? 4 : 3;
+        for (int stage = 0; stage < stages; stage++)
         {
             Pipeline* pipeline = new Pipeline(vkdev);
             pipeline->set_local_size_xyz(64, 1, 1);
@@ -174,10 +178,13 @@ int Softmax_vulkan::destroy_pipeline(const Option& /*opt*/)
     delete pipeline_softmax_short_pack4;
     pipeline_softmax_short_pack4 = 0;
 
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 4; i++)
     {
         delete pipeline_softmax_tiled[i];
         pipeline_softmax_tiled[i] = 0;
+    }
+    for (int i = 0; i < 3; i++)
+    {
         delete pipeline_softmax_strided[i];
         pipeline_softmax_strided[i] = 0;
         delete pipeline_softmax_strided_pack4[i][0];
@@ -253,7 +260,8 @@ int Softmax_vulkan::forward_inplace_tiled(VkMat& bottom_top_blob, int positive_a
     dispatcher.w = tiles * threads;
     dispatcher.h = ((slices - 1) >> tile_shift) + 1;
     dispatcher.c = 1;
-    cmd.record_pipeline(pipeline_softmax_tiled[SoftmaxTiledTile], bindings, constants, dispatcher);
+    const Pipeline* stats = pipeline_softmax_tiled[tile_shift ? SoftmaxTiledBatch : SoftmaxTiledTile];
+    cmd.record_pipeline(stats, bindings, constants, dispatcher);
     if (tiles > 1)
     {
         dispatcher.w = pipeline_softmax_tiled[SoftmaxTiledMerge]->local_size_x();

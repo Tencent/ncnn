@@ -8,6 +8,7 @@ layout(constant_id = 1) const int stage = 0;
 
 #define STAGE_TILE  0
 #define STAGE_MERGE 1
+#define STAGE_BATCH 3
 #define FLT_LOWEST  -3.402823466e+38f
 
 layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
@@ -84,16 +85,17 @@ void main()
     const int tid = int(gl_LocalInvocationID.x);
     const int rows = p.plane / p.extent;
 
-    if (stage == STAGE_TILE)
+    if (stage == STAGE_TILE || stage == STAGE_BATCH)
     {
         const int tile = int(gl_WorkGroupID.x);
-        const int width = 1 << p.tile_shift;
+        const int tile_shift = stage == STAGE_BATCH ? p.tile_shift : 0;
+        const int width = 1 << tile_shift;
         const int column = tid & (width - 1);
-        const int row = int(gl_WorkGroupID.y) * width + column;
-        const bool active_slice = row < rows * p.channels;
+        const int row = (int(gl_WorkGroupID.y) << tile_shift) + column;
+        const bool active_slice = stage != STAGE_BATCH || row < rows * p.channels;
         const int spatial = row % rows;
         const int base = active_slice ? row / rows * p.cstep + spatial / p.stride * p.stride * p.extent + spatial % p.stride : 0;
-        const int axis_lanes = local_size_x >> p.tile_shift;
+        const int axis_lanes = local_size_x >> tile_shift;
         const int tile_span = axis_lanes * 8;
         const int first = tile * tile_span;
         const int last = min(first + tile_span, p.extent);
@@ -131,7 +133,7 @@ void main()
         else
         {
             // adjacent lanes load adjacent slices
-            const int lane = tid >> p.tile_shift;
+            const int lane = tid >> tile_shift;
             float samples[8];
             float local_max = FLT_LOWEST;
             for (int i = 0; i < 8; i++)
@@ -141,7 +143,7 @@ void main()
                 local_max = max(local_max, samples[i]);
             }
 
-            maximum = width == 1 ? workgroup_max(local_max, tid, 1) : workgroup_max(local_max, tid, width);
+            maximum = stage == STAGE_TILE ? workgroup_max(local_max, tid, 1) : workgroup_max(local_max, tid, width);
             float local_sum = 0.f;
             for (int i = 0; i < 8; i++)
             {
@@ -149,7 +151,7 @@ void main()
                 if (k < last)
                     local_sum += exp(samples[i] - maximum);
             }
-            sum = width == 1 ? workgroup_sum(local_sum, tid, 1) : workgroup_sum(local_sum, tid, width);
+            sum = stage == STAGE_TILE ? workgroup_sum(local_sum, tid, 1) : workgroup_sum(local_sum, tid, width);
         }
 
         if (tid < width && active_slice)
