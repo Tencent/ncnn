@@ -645,6 +645,7 @@ Use [Netron](https://netron.app) to inspect `.param`, `.onnx`, and `.pnnx.param`
 - No third-party runtime dependencies and no BLAS / NNPACK requirement.
 - Pure C++ implementation with C API and Python binding.
 - Optimized CPU inference for mobile and embedded processors, including ARM NEON and multi-core scheduling.
+- RISC-V RVV short-K FP32 GEMM uses the 8x3VL register schedule adapted from [TORQ-Tile](https://github.com/XUANTIE-RV/torq-tile), an open-source RISC-V micro-kernel library. The path operates directly on unpacked dynamic inputs and avoids temporary operand packing.
 - Vulkan GPU acceleration for supported platforms.
 - Low memory footprint with explicit blob/workspace allocator design.
 - Supports multi-input, multi-output, and multi-branch graphs.
