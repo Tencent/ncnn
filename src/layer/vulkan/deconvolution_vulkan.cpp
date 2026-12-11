@@ -489,7 +489,7 @@ int Deconvolution_vulkan::create_pipeline(const Option& opt)
                 pipeline_deconvolution_gemm = new Pipeline(vkdev);
                 pipeline_deconvolution_gemm->set_subgroup_size(subgroup_size);
                 const uint32_t subgroup_limit = std::min(std::min(vkdev->info.max_workgroup_invocations() / subgroup_size, vkdev->info.max_workgroup_size_y()),
-                                                         vkdev->info.max_compute_workgroup_subgroups());
+                                                vkdev->info.max_compute_workgroup_subgroups());
                 // keep the existing exchange dispatch geometry without local size id
                 const uint32_t subgroup_min = have_exchange && !local_size_id ? 1u : 2u;
                 const uint32_t subgroup_count = std::min(std::max(64u / subgroup_size, subgroup_min), subgroup_limit);
