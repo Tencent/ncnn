@@ -323,11 +323,9 @@ void main()
         const afpvec2 a = (parity == 0 ? sum0 : sum2) + bias[parity * 2];
         const afpvec2 b = (parity == 0 ? sum1 : sum3) + bias[parity * 2 + 1];
         if (channel < psc(num_output))
-            store_pixels(x, outsize, channel, afpvec2(activation_afp(a.r, activation_type, activation_param_0, activation_param_1),
-                                                       activation_afp(a.g, activation_type, activation_param_0, activation_param_1)));
+            store_pixels(x, outsize, channel, afpvec2(activation_afp(a.r, activation_type, activation_param_0, activation_param_1), activation_afp(a.g, activation_type, activation_param_0, activation_param_1)));
         if (channel + 1 < psc(num_output))
-            store_pixels(x, outsize, channel + 1, afpvec2(activation_afp(b.r, activation_type, activation_param_0, activation_param_1),
-                                                           activation_afp(b.g, activation_type, activation_param_0, activation_param_1)));
+            store_pixels(x, outsize, channel + 1, afpvec2(activation_afp(b.r, activation_type, activation_param_0, activation_param_1), activation_afp(b.g, activation_type, activation_param_0, activation_param_1)));
     }
 }
 #endif
