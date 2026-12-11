@@ -112,7 +112,7 @@ void main()
             const vec4 v = max(max(a, b), c);
             maximum = reduce_maximum(max(max(v.x, v.y), max(v.z, v.w)), lane);
             const vec4 e = exp_vector(a, maximum, x, begin, end) + exp_vector(b, maximum, y, begin, end)
-                         + exp_vector(c, maximum, z, begin, end);
+                           + exp_vector(c, maximum, z, begin, end);
             sum = reduce_total(dot(e, vec4(1.f)), lane);
         }
         else
