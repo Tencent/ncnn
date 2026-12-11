@@ -6,17 +6,11 @@
 #if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
 #extension GL_KHR_shader_subgroup_basic : enable
 #extension GL_KHR_shader_subgroup_arithmetic : enable
-#if ncnn_subgroup_ballot
-#extension GL_KHR_shader_subgroup_ballot : enable
-#endif
 #endif
 
 layout(constant_id = 0) const float eps = 0.001f;
 layout(constant_id = 1) const int affine = 0;
 layout(constant_id = 2) const int local_size_x = 128;
-#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
-layout(constant_id = 3) const int channels_per_workgroup = 0;
-#endif
 
 layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
 layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
@@ -28,7 +22,6 @@ layout(push_constant) uniform parameter
     int size;
     int cstep;
     int fused;
-    int channels;
 } p;
 
 #if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
@@ -41,7 +34,7 @@ float workgroup_sum(float v, int tid, int pass)
 {
 #if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
     v = subgroupAdd(v);
-    if (channels_per_workgroup != 0 || gl_NumSubgroups == 1)
+    if (gl_NumSubgroups == 1)
         return v;
 
     if (subgroupElect())
@@ -54,9 +47,6 @@ float workgroup_sum(float v, int tid, int pass)
 
     return v;
 #else
-    if (local_size_x == 1)
-        return v;
-
     sums[tid] = v;
     barrier();
 
@@ -74,8 +64,10 @@ float workgroup_sum(float v, int tid, int pass)
 #endif
 }
 
-void normalize_channel(int channel, int tid, int step)
+void main()
 {
+    const int tid = int(gl_LocalInvocationID.x);
+    const int channel = int(gl_WorkGroupID.y);
     const int offset = channel * p.cstep;
     const int total = p.size;
     const float norm_size = float(total);
@@ -85,7 +77,7 @@ void normalize_channel(int channel, int tid, int step)
     const int start = offset & 1;
     const int end = total - ((offset + total) & 1);
     const int first_pair = start + tid * 2;
-    const int stride = step * 2;
+    const int stride = local_size_x * 2;
     const bool has_tail = tid == 0 && end != total;
     const float tail = has_tail ? float(buffer_ld1(bottom_top_blob_data, offset + end)) - center : 0.f;
 
@@ -105,7 +97,7 @@ void normalize_channel(int channel, int tid, int step)
     precise vec2 first_delta = first - mean;
     precise vec2 square_pair = first_pair < end ? first_delta * first_delta : vec2(0.f);
     correction = vec2(0.f);
-    const bool compensate_variance = total > step * 64;
+    const bool compensate_variance = total > local_size_x * 64;
     for (int t = first_pair + stride; t < end; t += stride)
     {
         precise vec2 delta = (vec2(buffer_ld2(bottom_top_blob_data, (offset + t) / 2)) - center) - mean;
@@ -129,7 +121,7 @@ void normalize_channel(int channel, int tid, int step)
 #else
     precise float sum = 0.f;
     precise float correction = 0.f;
-    for (int t = tid; t < total; t += step)
+    for (int t = tid; t < total; t += local_size_x)
     {
         float v = float(buffer_ld1(bottom_top_blob_data, offset + t)) - center;
         precise float y = v - correction;
@@ -141,8 +133,8 @@ void normalize_channel(int channel, int tid, int step)
 
     precise float sqsum = 0.f;
     correction = 0.f;
-    const bool compensate_variance = total > step * 64;
-    for (int t = tid; t < total; t += step)
+    const bool compensate_variance = total > local_size_x * 64;
+    for (int t = tid; t < total; t += local_size_x)
     {
         float v = float(buffer_ld1(bottom_top_blob_data, offset + t)) - center;
         precise float delta = v - mean;
@@ -173,29 +165,13 @@ void normalize_channel(int channel, int tid, int step)
     }
 
     // every invocation must finish reading the input statistics before any in-place store
-#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
-    if (channels_per_workgroup != 0)
-    {
-        subgroupMemoryBarrierBuffer();
-        subgroupBarrier();
-    }
-    else if (local_size_x != 1)
-    {
-        memoryBarrierBuffer();
-        barrier();
-    }
-#else
-    if (local_size_x != 1)
-    {
-        memoryBarrierBuffer();
-        barrier();
-    }
-#endif
+    memoryBarrierBuffer();
+    barrier();
 
     const float gamma = affine != 0 ? float(buffer_ld1(gamma_data, channel)) : 1.f;
     const float beta = affine != 0 ? float(buffer_ld1(beta_data, channel)) : 0.f;
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-    for (int x = tid * 2; x < p.size; x += step * 2)
+    for (int x = tid * 2; x < p.size; x += local_size_x * 2)
     {
         const int index = offset + x;
         // the caller ensures channel starts are word-aligned for in-place fusion
@@ -206,34 +182,11 @@ void normalize_channel(int channel, int tid, int step)
             continue;
         }
 #else
-    for (int x = tid; x < p.size; x += step)
+    for (int x = tid; x < p.size; x += local_size_x)
     {
         const int index = offset + x;
 #endif
         precise float delta = (float(buffer_ld1(bottom_top_blob_data, index)) - center) - mean;
         buffer_st1(bottom_top_blob_data, index, afp(delta * inv_stddev * gamma + beta));
     }
-}
-
-void main()
-{
-#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic && ncnn_subgroup_ballot
-    if (channels_per_workgroup != 0)
-    {
-        // the active mask keeps the mapping valid even without full subgroups
-        const uvec4 active_mask = subgroupBallot(true);
-        const int tid = int(subgroupBallotExclusiveBitCount(active_mask));
-        const int step = int(subgroupBallotBitCount(active_mask));
-        const int base = int(gl_WorkGroupID.y) * channels_per_workgroup;
-        const int end = min(base + channels_per_workgroup, p.channels);
-        for (int channel = base + int(gl_SubgroupID); channel < end; channel += int(gl_NumSubgroups))
-            normalize_channel(channel, tid, step);
-
-        return;
-    }
-#endif
-
-    const int channel = local_size_x == 1 ? int(gl_GlobalInvocationID.y) : int(gl_WorkGroupID.y);
-    if (channel < p.channels)
-        normalize_channel(channel, int(gl_LocalInvocationID.x), local_size_x);
 }

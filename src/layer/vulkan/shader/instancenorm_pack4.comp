@@ -6,17 +6,11 @@
 #if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
 #extension GL_KHR_shader_subgroup_basic : enable
 #extension GL_KHR_shader_subgroup_arithmetic : enable
-#if ncnn_subgroup_ballot
-#extension GL_KHR_shader_subgroup_ballot : enable
-#endif
 #endif
 
 layout(constant_id = 0) const float eps = 0.001f;
 layout(constant_id = 1) const int affine = 0;
 layout(constant_id = 2) const int local_size_x = 128;
-#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
-layout(constant_id = 3) const int channels_per_workgroup = 0;
-#endif
 
 layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
 layout(binding = 1) readonly buffer gamma_blob { sfpvec4 gamma_data[]; };
@@ -28,7 +22,6 @@ layout(push_constant) uniform parameter
     int size;
     int cstep;
     int fused;
-    int channels;
 } p;
 
 #if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
@@ -41,7 +34,7 @@ vec4 workgroup_sum(vec4 v, int tid, int pass)
 {
 #if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
     v = subgroupAdd(v);
-    if (channels_per_workgroup != 0 || gl_NumSubgroups == 1)
+    if (gl_NumSubgroups == 1)
         return v;
 
     if (subgroupElect())
@@ -54,9 +47,6 @@ vec4 workgroup_sum(vec4 v, int tid, int pass)
 
     return v;
 #else
-    if (local_size_x == 1)
-        return v;
-
     sums[tid] = v;
     barrier();
 
@@ -74,8 +64,10 @@ vec4 workgroup_sum(vec4 v, int tid, int pass)
 #endif
 }
 
-void normalize_channel(int channel_pack, int tid, int step)
+void main()
 {
+    const int tid = int(gl_LocalInvocationID.x);
+    const int channel_pack = int(gl_WorkGroupID.y);
     const int offset = channel_pack * p.cstep;
     const int total = p.size;
     const float norm_size = float(total);
@@ -83,7 +75,7 @@ void normalize_channel(int channel_pack, int tid, int step)
 
     precise vec4 sum = vec4(0.f);
     precise vec4 correction = vec4(0.f);
-    for (int t = tid; t < total; t += step)
+    for (int t = tid; t < total; t += local_size_x)
     {
         vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + t)) - center;
         precise vec4 y = v - correction;
@@ -95,8 +87,8 @@ void normalize_channel(int channel_pack, int tid, int step)
 
     precise vec4 sqsum = vec4(0.f);
     correction = vec4(0.f);
-    const bool compensate_variance = total > step * 64;
-    for (int t = tid; t < total; t += step)
+    const bool compensate_variance = total > local_size_x * 64;
+    for (int t = tid; t < total; t += local_size_x)
     {
         vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + t)) - center;
         precise vec4 delta = v - mean;
@@ -126,54 +118,15 @@ void normalize_channel(int channel_pack, int tid, int step)
     }
 
     // every invocation must finish reading the input statistics before any in-place store
-#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
-    if (channels_per_workgroup != 0)
-    {
-        subgroupMemoryBarrierBuffer();
-        subgroupBarrier();
-    }
-    else if (local_size_x != 1)
-    {
-        memoryBarrierBuffer();
-        barrier();
-    }
-#else
-    if (local_size_x != 1)
-    {
-        memoryBarrierBuffer();
-        barrier();
-    }
-#endif
+    memoryBarrierBuffer();
+    barrier();
 
     const vec4 gamma = affine != 0 ? vec4(buffer_ld4(gamma_data, channel_pack)) : vec4(1.f);
     const vec4 beta = affine != 0 ? vec4(buffer_ld4(beta_data, channel_pack)) : vec4(0.f);
-    for (int t = tid; t < total; t += step)
+    for (int t = tid; t < total; t += local_size_x)
     {
         const int index = offset + t;
         precise vec4 delta = (vec4(buffer_ld4(bottom_top_blob_data, index)) - center) - mean;
         buffer_st4(bottom_top_blob_data, index, afpvec4(delta * inv_stddev * gamma + beta));
     }
-}
-
-void main()
-{
-#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic && ncnn_subgroup_ballot
-    if (channels_per_workgroup != 0)
-    {
-        // the active mask keeps the mapping valid even without full subgroups
-        const uvec4 active_mask = subgroupBallot(true);
-        const int tid = int(subgroupBallotExclusiveBitCount(active_mask));
-        const int step = int(subgroupBallotBitCount(active_mask));
-        const int base = int(gl_WorkGroupID.y) * channels_per_workgroup;
-        const int end = min(base + channels_per_workgroup, p.channels);
-        for (int channel_pack = base + int(gl_SubgroupID); channel_pack < end; channel_pack += int(gl_NumSubgroups))
-            normalize_channel(channel_pack, tid, step);
-
-        return;
-    }
-#endif
-
-    const int channel_pack = local_size_x == 1 ? int(gl_GlobalInvocationID.y) : int(gl_WorkGroupID.y);
-    if (channel_pack < p.channels)
-        normalize_channel(channel_pack, int(gl_LocalInvocationID.x), local_size_x);
 }
