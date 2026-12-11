@@ -24,26 +24,14 @@ public:
 public:
     VkMat gamma_data_gpu;
 
-    // pack1
-    Pipeline* pipeline_rmsnorm_square; // x -> x^2
-    Pipeline* pipeline_rmsnorm_reduce_sum4_fp16_to_fp32;
-    Pipeline* pipeline_rmsnorm_reduce_sum4_fp32[2];
-    Pipeline* pipeline_rmsnorm_reduce_mean;
-    Pipeline* pipeline_rmsnorm_coeffs;
-    Pipeline* pipeline_rmsnorm_norm;
-
-    // pack4
-    Pipeline* pipeline_rmsnorm_square_pack4;
-    Pipeline* pipeline_rmsnorm_reduce_sum4_fp16_to_fp32_pack4;
-    Pipeline* pipeline_rmsnorm_reduce_sum4_fp32_pack4[2];
-    Pipeline* pipeline_rmsnorm_reduce_mean_pack4;
-    Pipeline* pipeline_rmsnorm_coeffs_pack4;
-    Pipeline* pipeline_rmsnorm_norm_pack4;
-
-    // subgroup
-    Pipeline* pipeline_rmsnorm_reduce_subgroup;
-    Pipeline* pipeline_rmsnorm_reduce_subgroup_pack4;
+    Pipeline* pipeline_rmsnorm;
+    Pipeline* pipeline_rmsnorm_reduce[3];
+    Pipeline* pipeline_rmsnorm_reduce_pack4[3];
+    Pipeline* pipeline_rmsnorm_pack4;
+    Pipeline* pipeline_rmsnorm_cached;
+    Pipeline* pipeline_rmsnorm_cached_pack4;
 };
 
 } // namespace ncnn
+
 #endif // LAYER_RMSNORM_VULKAN_H
