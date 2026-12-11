@@ -248,8 +248,8 @@ static int test_softmax_gpu_tiled_rows()
         opt.use_bf16_storage = false;
         opt.use_subgroup_ops = false;
         if (test_softmax_gpu_opt(odd, -1, opt) || test_softmax_gpu_opt(aligned, -1, opt)
-            || test_softmax_gpu_opt(strided, 1, opt)
-            || (!storage && test_softmax_gpu_opt(single_column, 2, opt)))
+                || test_softmax_gpu_opt(strided, 1, opt)
+                || (!storage && test_softmax_gpu_opt(single_column, 2, opt)))
             return -1;
     }
 

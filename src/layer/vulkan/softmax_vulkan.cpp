@@ -335,7 +335,7 @@ int Softmax_vulkan::forward_inplace_strided(VkMat& bottom_top_blob, int positive
     const size_t target_width = (slices - 1) / target_groups + 1;
     int tile_shift = 0;
     while ((1 << tile_shift) < threads
-           && ((size_t)(1 << tile_shift) < target_width || (threads >> tile_shift) > extent))
+            && ((size_t)(1 << tile_shift) < target_width || (threads >> tile_shift) > extent))
         tile_shift++;
     const int tile_width = 1 << tile_shift;
     const Pipeline* pipeline_apply = vector_storage ? pipeline_softmax_strided_pack4[SoftmaxStridedApply][vector_layout] : pipeline_softmax_strided[SoftmaxStridedApply];
@@ -449,13 +449,13 @@ int Softmax_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
     const size_t rows = (size_t)hd * channels;
     const Pipeline* tiled = pipeline_softmax_tiled[SoftmaxTiledTile];
     if (tiled && elempack == 1 && !opt.use_bf16_packed && !opt.use_bf16_storage
-        && (w % 4 == 0 || hd == 1))
+            && (w % 4 == 0 || hd == 1))
     {
         // split wide rows when the tiles can fill a wave of vector workgroups
         const int tile_threads = tiled->local_size_x();
         const int tiles = (w - 1) / (tile_threads * 8) + 1;
         if ((size_t)tiles > std::max(rows, (size_t)tile_threads / 4)
-            && forward_inplace_tiled(bottom_top_blob, positive_axis, cmd, opt) == 0)
+                && forward_inplace_tiled(bottom_top_blob, positive_axis, cmd, opt) == 0)
             return 0;
     }
 
