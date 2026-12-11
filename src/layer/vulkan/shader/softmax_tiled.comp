@@ -57,21 +57,28 @@ float workgroup_sum(float v, int tid)
     return shared_values[0];
 }
 
-vec4 load_vector(int index, int begin, int end)
+vec4 load_vector(int index, int count)
 {
-    if (index >= end)
+    if (count <= 0)
         return vec4(FLT_LOWEST);
 
-    const ivec4 positions = index + ivec4(0, 1, 2, 3);
-    const bvec4 valid = mix(bvec4(false), lessThan(positions, ivec4(end)), greaterThanEqual(positions, ivec4(begin)));
-    return mix(vec4(FLT_LOWEST), vec4(buffer_ld4(bottom_top_blob_data, index / 4)), valid);
+    const vec4 v = vec4(buffer_ld4(bottom_top_blob_data, index / 4));
+    if (count >= 4)
+        return v;
+
+    return mix(vec4(FLT_LOWEST), v, lessThan(ivec4(0, 1, 2, 3), ivec4(count)));
 }
 
-vec4 exp_vector(vec4 x, float maximum, int index, int begin, int end)
+vec4 exp_vector(vec4 v, float maximum, int count)
 {
-    const ivec4 positions = index + ivec4(0, 1, 2, 3);
-    const bvec4 valid = mix(bvec4(false), lessThan(positions, ivec4(end)), greaterThanEqual(positions, ivec4(begin)));
-    return mix(vec4(0.f), exp(x - maximum), valid);
+    if (count <= 0)
+        return vec4(0.f);
+
+    const vec4 e = exp(v - maximum);
+    if (count >= 4)
+        return e;
+
+    return mix(vec4(0.f), e, lessThan(ivec4(0, 1, 2, 3), ivec4(count)));
 }
 
 void main()
@@ -90,33 +97,18 @@ void main()
         float maximum;
         float sum;
 
-        if (p.stride == 1 && p.extent % 4 == 0)
+        if (p.stride == 1 && (p.extent % 4 == 0 || p.plane == p.extent))
         {
+            // contiguous tiles start at a vector boundary, including a padded single row
             const int x = first + tid * 4;
             const int y = x + local_size_x * 4;
-            const vec4 a = x < last ? vec4(buffer_ld4(bottom_top_blob_data, (base + x) / 4)) : vec4(FLT_LOWEST);
-            const vec4 b = y < last ? vec4(buffer_ld4(bottom_top_blob_data, (base + y) / 4)) : vec4(FLT_LOWEST);
+            const vec4 a = load_vector(base + x, last - x);
+            const vec4 b = load_vector(base + y, last - y);
             const vec4 v = max(a, b);
             maximum = workgroup_max(max(max(v.r, v.g), max(v.b, v.a)), tid);
-            const vec4 e0 = x < last ? exp(a - maximum) : vec4(0.f);
-            const vec4 e1 = y < last ? exp(b - maximum) : vec4(0.f);
+            const vec4 e0 = exp_vector(a, maximum, last - x);
+            const vec4 e1 = exp_vector(b, maximum, last - y);
             sum = workgroup_sum(dot(e0 + e1, vec4(1.f)), tid);
-        }
-        else if (p.stride == 1)
-        {
-            const int begin = base + first;
-            const int end = base + last;
-            const int x = (begin & ~3) + tid * 4;
-            const int y = x + local_size_x * 4;
-            const int z = y + local_size_x * 4;
-            const vec4 a = load_vector(x, begin, end);
-            const vec4 b = load_vector(y, begin, end);
-            const vec4 c = load_vector(z, begin, end);
-            const vec4 v = max(max(a, b), c);
-            maximum = workgroup_max(max(max(v.r, v.g), max(v.b, v.a)), tid);
-            const vec4 e = exp_vector(a, maximum, x, begin, end) + exp_vector(b, maximum, y, begin, end)
-                           + exp_vector(c, maximum, z, begin, end);
-            sum = workgroup_sum(dot(e, vec4(1.f)), tid);
         }
         else
         {
