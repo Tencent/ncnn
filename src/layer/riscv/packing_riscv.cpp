@@ -345,7 +345,15 @@ static int packing_pack1ton_packnto1_rvv(const Mat& bottom_blob, Mat& top_blob, 
 
             for (; k < elempack; k++)
             {
-                packing_copy_lane(outptr + k * dst_cstep * lane_size, lane_size, ptr + k * lane_size, elemsize, size, lane_size);
+                const unsigned char* ptr0 = ptr + k * lane_size;
+                unsigned char* outptr0 = outptr + k * dst_cstep * lane_size;
+
+                for (int i = 0; i < size; i++)
+                {
+                    memcpy(outptr0, ptr0, lane_size);
+                    ptr0 += elemsize;
+                    outptr0 += lane_size;
+                }
             }
         }
 
@@ -376,7 +384,15 @@ static int packing_pack1ton_packnto1_rvv(const Mat& bottom_blob, Mat& top_blob, 
 
         for (; k < out_elempack; k++)
         {
-            packing_copy_lane(outptr + k * lane_size, out_elemsize, ptr + k * src_cstep * lane_size, lane_size, size, lane_size);
+            const unsigned char* ptr0 = ptr + k * src_cstep * lane_size;
+            unsigned char* outptr0 = outptr + k * lane_size;
+
+            for (int i = 0; i < size; i++)
+            {
+                memcpy(outptr0, ptr0, lane_size);
+                ptr0 += lane_size;
+                outptr0 += out_elemsize;
+            }
         }
     }
 
