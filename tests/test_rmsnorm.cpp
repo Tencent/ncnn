@@ -3,6 +3,11 @@
 
 #include "testutil.h"
 
+#if NCNN_VULKAN
+#include "command.h"
+#include "gpu.h"
+#endif // NCNN_VULKAN
+
 static int test_rmsnorm(const ncnn::Mat& a, int affine_size, float eps, int affine, int flag = 0)
 {
     ncnn::ParamDict pd;
@@ -130,6 +135,8 @@ static int test_rmsnorm_5()
            || test_rmsnorm(RandomMat(4096), 4096, 0.001f, 0)
            || test_rmsnorm(RandomMat(4097), 4097, 0.001f, 1)
            || test_rmsnorm(RandomMat(16384), 16384, 0.001f, 1)
+           || test_rmsnorm(RandomMat(1, 5, 3), 1, 0.001f, 1)
+           || test_rmsnorm(RandomMat(3, 5, 3), 3, 0.001f, 1)
            || test_rmsnorm(RandomMat(4095, 3), 4095, 0.001f, 1)
            || test_rmsnorm(RandomMat(4096, 4), 4096, 0.001f, 0)
            || test_rmsnorm(RandomMat(4097, 4), 4097, 0.001f, 1)
@@ -142,6 +149,77 @@ static int test_rmsnorm_5()
 }
 
 #if NCNN_VULKAN
+static int test_rmsnorm_gpu_opt(const ncnn::Mat& a, int affine_size, float eps, int affine, const ncnn::Option& opt)
+{
+    ncnn::ParamDict pd;
+    pd.set(0, affine_size);
+    pd.set(1, eps);
+    pd.set(2, affine);
+
+    std::vector<ncnn::Mat> weights(1);
+    weights[0] = RandomMat(affine_size);
+
+    int ret = test_layer_opt("RMSNorm", pd, weights, opt, a, 1e-4f, TEST_LAYER_DISABLE_CPU_TESTING);
+    if (ret != 0)
+        fprintf(stderr, "test_rmsnorm_gpu_opt failed a=(%d %d %d %d) affine_size=%d affine=%d\n", a.w, a.h, a.d, a.c, affine_size, affine);
+    return ret;
+}
+
+static int test_rmsnorm_gpu_cached_rows()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    const ncnn::GpuInfo& info = ncnn::get_gpu_info();
+    if (!info.support_fp16_packed() || !info.support_subgroup_ops())
+        return 0;
+
+    ncnn::Option opt;
+    opt.num_threads = 1;
+    opt.use_packing_layout = true;
+    opt.use_subgroup_ops = true;
+    opt.use_fp16_packed = true;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+
+    const int subgroup_size = (int)info.subgroup_size();
+    for (int i = 0; i < 2; i++)
+    {
+        // odd rows share storage words; exercise both sides of the cache tile
+        const int width = 4 * subgroup_size + (i == 0 ? -1 : 1);
+        if (test_rmsnorm_gpu_opt(RandomMat(width, 3, 3), width, 0.001f, 0, opt) != 0)
+            return -1;
+    }
+
+    return 0;
+}
+
+static int test_rmsnorm_gpu_dynamic_rows()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    ncnn::Option opt;
+    opt.num_threads = 1;
+    opt.use_packing_layout = true;
+    opt.use_subgroup_ops = false;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+
+    const int widths[] = {65, 32768, 32769};
+    for (size_t i = 0; i < sizeof(widths) / sizeof(widths[0]); i++)
+    {
+        if (test_rmsnorm_gpu_opt(RandomMat(widths[i], 16), 7, 0.001f, 0, opt) != 0)
+            return -1;
+    }
+    return 0;
+}
+
 static int test_rmsnorm_gpu_fp16a(const ncnn::Mat& a, bool use_subgroup_ops)
 {
     ncnn::ParamDict pd;
@@ -174,7 +252,7 @@ static int test_rmsnorm_gpu_fp16a(const ncnn::Mat& a, bool use_subgroup_ops)
     op->vkdev = vkdev;
     op->load_param(pd);
 
-    ncnn::ModelBinFromMatArray mb(weights.data());
+    ncnn::ModelBinFromMatArray mb(weights.empty() ? 0 : &weights[0]);
     op->load_model(mb);
     op->create_pipeline(opt);
 
@@ -229,6 +307,53 @@ static int test_rmsnorm_gpu_fp16a()
            || test_rmsnorm_gpu_fp16a(b, false)
            || test_rmsnorm_gpu_fp16a(b, true);
 }
+
+static int test_rmsnorm_gpu_tiles()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    const ncnn::GpuInfo& info = ncnn::get_gpu_info();
+    const int wave = (int)info.min_subgroup_size();
+    if (wave < 4)
+        return 0;
+
+    const int threads = info.prefer_shader_local_memory() ? 128 : std::max(64, std::min(128, (int)info.subgroup_size()));
+    const int tile_size = threads * 8;
+    const int rows = 3;
+    const int packed_width = (wave - 1) * tile_size + 1;
+    const int vector_tiles = std::max(2, (wave + rows - 1) / rows);
+    const int aligned_width = vector_tiles * tile_size * 4;
+    const int short_width = std::max(1, std::min(7, (int)info.subgroup_size() / 4));
+
+    ncnn::Option opt;
+    opt.num_threads = 1;
+    opt.use_packing_layout = true;
+    opt.use_subgroup_ops = false;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+
+    for (int affine = 0; affine < 2; affine++)
+    {
+        if (test_rmsnorm_gpu_opt(RandomMat(short_width, rows, 36), short_width, 0.001f, affine, opt) != 0
+                || test_rmsnorm_gpu_opt(RandomMat(aligned_width, rows), aligned_width, 0.001f, affine, opt) != 0
+                || test_rmsnorm_gpu_opt(RandomMat(aligned_width + 1, rows), aligned_width + 1, 0.001f, affine, opt) != 0)
+            return -1;
+    }
+
+    if (info.support_fp16_packed())
+    {
+        opt.use_fp16_packed = true;
+        if (test_rmsnorm_gpu_opt(RandomMat(packed_width, rows), packed_width, 0.001f, 1, opt) != 0)
+            return -1;
+    }
+
+    return 0;
+}
+
 #endif // NCNN_VULKAN
 
 int main()
@@ -243,7 +368,10 @@ int main()
            || test_rmsnorm_4()
            || test_rmsnorm_5()
 #if NCNN_VULKAN
+           || test_rmsnorm_gpu_cached_rows()
+           || test_rmsnorm_gpu_dynamic_rows()
            || test_rmsnorm_gpu_fp16a()
+           || test_rmsnorm_gpu_tiles()
 #endif // NCNN_VULKAN
            ;
 }
