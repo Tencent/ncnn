@@ -7052,22 +7052,48 @@ static void unpack_output_tile_wq_int8_arm(const Mat& topT, const Mat& C, Mat& t
     unpack_output_tile_wq_int8(topT, C, top_blob, broadcast_type_C, i, max_ii, j, max_jj, alpha, beta, output_elemtype, output_transpose);
 }
 
-static int get_B_tile_width(int N)
+static void get_optimal_tile_mnk_wq_fp32(int M, int N, int K, int block_size, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, int& TILE_M, int& TILE_N, int& TILE_K, int nT, bool use_bf16_storage)
 {
-#if __ARM_NEON
-#if __aarch64__
-    if (N >= 12)
-        return 12;
-#endif // __aarch64__
-    if (N >= 8)
-        return 8;
-    if (N >= 4)
-        return 4;
-#endif // __ARM_NEON
-    if (N >= 2)
-        return 2;
+#if NCNN_BF16
+    if (use_bf16_storage)
+        get_optimal_tile_mnk_bf16s(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
+    else
+#endif // NCNN_BF16
+        get_optimal_tile_mnk(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
 
-    return 1;
+    if (constant_TILE_K == 0 && block_size > 0)
+        TILE_K = std::max(block_size, TILE_K / block_size * block_size);
+
+    if (M > 0 && constant_TILE_N > 0)
+        return;
+
+    // keep N tiles aligned with the packed B columns
+    const int max_jj = constant_TILE_N > 0 ? std::min(TILE_N, N) : N;
+    int tile_n = std::min(max_jj, 2);
+#if __ARM_NEON
+    if (max_jj >= 4)
+        tile_n = 4;
+    if (max_jj >= 8)
+        tile_n = 8;
+#if __aarch64__
+    if (max_jj >= 12)
+        tile_n = 12;
+#endif // __aarch64__
+#endif // __ARM_NEON
+
+    if (M == 0)
+    {
+        // keep fixed N tile boundaries when packing B with a tail
+        TILE_N = max_jj == N || max_jj % tile_n == 0 ? tile_n : max_jj;
+        return;
+    }
+
+    TILE_N = std::max(tile_n, TILE_N / tile_n * tile_n);
+    if ((N + TILE_N - 1) / TILE_N < nT)
+    {
+        const int n_per_thread = (N + nT - 1) / nT;
+        TILE_N = std::min(TILE_N, (n_per_thread + tile_n - 1) / tile_n * tile_n);
+    }
 }
 
 int Gemm_arm::create_pipeline_wq_fp32(const Option& opt)
@@ -7075,17 +7101,8 @@ int Gemm_arm::create_pipeline_wq_fp32(const Option& opt)
     const int N = constantN;
     const int K = constantK;
 
-    int TILE_N = N;
-    if (constant_TILE_N > 0)
-    {
-        int TILE_M, TILE_K;
-        get_optimal_tile_mnk(0, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads);
-        TILE_N = std::min(TILE_N, N);
-    }
-
-    const int block_n = get_B_tile_width(TILE_N);
-    if (TILE_N == N || TILE_N % block_n == 0)
-        TILE_N = block_n;
+    int TILE_M, TILE_N, TILE_K;
+    get_optimal_tile_mnk_wq_fp32(0, N, K, 0, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads, false);
 
     const int bits = weight_bits;
     Mat B_scales = B_data_quantize_scales;
@@ -7158,27 +7175,7 @@ static int gemm_BT_arm_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales
 #endif // NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
 
     int TILE_M, TILE_N, TILE_K;
-#if NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
-    if (use_bf16_storage)
-        get_optimal_tile_mnk_bf16s(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
-    else
-#endif // NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
-        get_optimal_tile_mnk(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
-
-    if (constant_TILE_K == 0 && align_tile_k)
-        TILE_K = std::max(block_size, TILE_K / block_size * block_size);
-
-    if (constant_TILE_N <= 0)
-    {
-        const int block_n = get_B_tile_width(N);
-        TILE_N = std::max(block_n, TILE_N / block_n * block_n);
-
-        if ((N + TILE_N - 1) / TILE_N < nT)
-        {
-            const int n_per_thread = (N + nT - 1) / nT;
-            TILE_N = std::min(TILE_N, (n_per_thread + block_n - 1) / block_n * block_n);
-        }
-    }
+    get_optimal_tile_mnk_wq_fp32(M, N, K, align_tile_k ? block_size : 0, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT, use_bf16_storage);
 
     const int nn_M = (M + TILE_M - 1) / TILE_M;
     const int nn_N = (N + TILE_N - 1) / TILE_N;

@@ -5866,25 +5866,43 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
     return 0;
 }
 
-static int get_B_tile_width(int N)
+static void get_optimal_tile_mnk_wq_fp32(int M, int N, int K, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, int& TILE_M, int& TILE_N, int& TILE_K, int nT)
 {
-#if __SSE2__
-#if __AVX512F__
-    if (N >= 16)
-        return 16;
-#else
-    if (N >= 12)
-        return 12;
-#endif // __AVX512F__
-    if (N >= 8)
-        return 8;
-    if (N >= 4)
-        return 4;
-#endif // __SSE2__
-    if (N >= 2)
-        return 2;
+    get_optimal_tile_mnk(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
 
-    return 1;
+    if (M > 0 && constant_TILE_N > 0)
+        return;
+
+    // keep N tiles aligned with the packed B columns
+    const int max_jj = constant_TILE_N > 0 ? std::min(TILE_N, N) : N;
+    int tile_n = std::min(max_jj, 2);
+#if __SSE2__
+    if (max_jj >= 4)
+        tile_n = 4;
+    if (max_jj >= 8)
+        tile_n = 8;
+#if __AVX512F__
+    if (max_jj >= 16)
+        tile_n = 16;
+#else
+    if (max_jj >= 12)
+        tile_n = 12;
+#endif // __AVX512F__
+#endif // __SSE2__
+
+    if (M == 0)
+    {
+        // keep fixed N tile boundaries when packing B with a tail
+        TILE_N = max_jj == N || max_jj % tile_n == 0 ? tile_n : max_jj;
+        return;
+    }
+
+    TILE_N = std::max(tile_n, TILE_N / tile_n * tile_n);
+    if ((N + TILE_N - 1) / TILE_N < nT)
+    {
+        const int n_per_thread = (N + nT - 1) / nT;
+        TILE_N = std::min(TILE_N, (n_per_thread + tile_n - 1) / tile_n * tile_n);
+    }
 }
 
 int Gemm_x86::create_pipeline_wq_fp32(const Option& opt)
@@ -5892,17 +5910,8 @@ int Gemm_x86::create_pipeline_wq_fp32(const Option& opt)
     const int N = constantN;
     const int K = constantK;
 
-    int TILE_N = N;
-    if (constant_TILE_N > 0)
-    {
-        int TILE_M, TILE_K;
-        get_optimal_tile_mnk(0, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads);
-        TILE_N = std::min(TILE_N, N);
-    }
-
-    const int block_n = get_B_tile_width(TILE_N);
-    if (TILE_N == N || TILE_N % block_n == 0)
-        TILE_N = block_n;
+    int TILE_M, TILE_N, TILE_K;
+    get_optimal_tile_mnk_wq_fp32(0, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads);
 
     const int bits = weight_bits;
     Mat B_scales = B_data_quantize_scales;
@@ -5970,19 +5979,7 @@ static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales
     const int nT = opt.num_threads;
 
     int TILE_M, TILE_N, TILE_K;
-    get_optimal_tile_mnk(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
-
-    if (constant_TILE_N <= 0)
-    {
-        const int block_n = get_B_tile_width(N);
-        TILE_N = std::max(block_n, TILE_N / block_n * block_n);
-
-        if ((N + TILE_N - 1) / TILE_N < nT)
-        {
-            const int n_per_thread = (N + nT - 1) / nT;
-            TILE_N = std::min(TILE_N, (n_per_thread + block_n - 1) / block_n * block_n);
-        }
-    }
+    get_optimal_tile_mnk_wq_fp32(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
 
     const int nn_M = (M + TILE_M - 1) / TILE_M;
     const int nn_N = (N + TILE_N - 1) / TILE_N;
