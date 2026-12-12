@@ -8,12 +8,15 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
     int jj = 0;
 #if __SSE2__
 #if __AVX512F__
-    for (; jj + 15 < max_jj; jj += 16)
+    const int panel_width = 16;
+#else
+    const int panel_width = 12;
+#endif
+    for (; jj + panel_width <= max_jj; jj += panel_width)
     {
         unsigned char* pp0 = BT.row<unsigned char>(j + jj);
-        const int bytes = 16;
 
-        for (int jj0 = 0; jj0 < 16; jj0 += 4)
+        for (int jj0 = 0; jj0 < panel_width; jj0 += 4)
         {
             const unsigned char* p0 = B.row<const unsigned char>(j + jj + jj0);
             const unsigned char* p1 = B.row<const unsigned char>(j + jj + jj0 + 1);
@@ -22,30 +25,27 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
             unsigned char* pp = pp0 + jj0;
 
             int kk = 0;
-            for (; kk + 3 < K; kk += 4)
+            for (; kk + 7 < K; kk += 8)
             {
-                pp[0] = p0[0];
-                pp[1] = p1[0];
-                pp[2] = p2[0];
-                pp[3] = p3[0];
-                pp[bytes] = p0[1];
-                pp[bytes + 1] = p1[1];
-                pp[bytes + 2] = p2[1];
-                pp[bytes + 3] = p3[1];
-                pp[bytes * 2] = p0[2];
-                pp[bytes * 2 + 1] = p1[2];
-                pp[bytes * 2 + 2] = p2[2];
-                pp[bytes * 2 + 3] = p3[2];
-                pp[bytes * 3] = p0[3];
-                pp[bytes * 3 + 1] = p1[3];
-                pp[bytes * 3 + 2] = p2[3];
-                pp[bytes * 3 + 3] = p3[3];
+                __m128i _p0 = _mm_loadl_epi64((const __m128i*)p0);
+                __m128i _p1 = _mm_loadl_epi64((const __m128i*)p1);
+                __m128i _p2 = _mm_loadl_epi64((const __m128i*)p2);
+                __m128i _p3 = _mm_loadl_epi64((const __m128i*)p3);
+                transpose8x4_epi8(_p0, _p1, _p2, _p3);
+                _mm_store_ss((float*)pp, _mm_castsi128_ps(_p0));
+                _mm_store_ss((float*)(pp + panel_width), _mm_castsi128_ps(_mm_srli_si128(_p0, 4)));
+                _mm_store_ss((float*)(pp + panel_width * 2), _mm_castsi128_ps(_mm_srli_si128(_p0, 8)));
+                _mm_store_ss((float*)(pp + panel_width * 3), _mm_castsi128_ps(_mm_srli_si128(_p0, 12)));
+                _mm_store_ss((float*)(pp + panel_width * 4), _mm_castsi128_ps(_p1));
+                _mm_store_ss((float*)(pp + panel_width * 5), _mm_castsi128_ps(_mm_srli_si128(_p1, 4)));
+                _mm_store_ss((float*)(pp + panel_width * 6), _mm_castsi128_ps(_mm_srli_si128(_p1, 8)));
+                _mm_store_ss((float*)(pp + panel_width * 7), _mm_castsi128_ps(_mm_srli_si128(_p1, 12)));
 
-                pp += bytes * 4;
-                p0 += 4;
-                p1 += 4;
-                p2 += 4;
-                p3 += 4;
+                pp += panel_width * 8;
+                p0 += 8;
+                p1 += 8;
+                p2 += 8;
+                p3 += 8;
             }
             for (; kk < K; kk++)
             {
@@ -53,124 +53,69 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
                 pp[1] = *p1++;
                 pp[2] = *p2++;
                 pp[3] = *p3++;
-                pp += bytes;
+                pp += panel_width;
             }
         }
 
         float* descales = BT_descales.row(j + jj);
-        for (int jj0 = 0; jj0 < 16; jj0++)
+        for (int jj0 = 0; jj0 < panel_width; jj0++)
         {
             const float* pB_descales = B_descales.row(j + jj + jj0);
             for (int g = 0; g < BT_descales.w; g++)
-                descales[(size_t)g * 16 + jj0] = pB_descales[g];
+                descales[(size_t)g * panel_width + jj0] = pB_descales[g];
         }
     }
-#else  // __AVX512F__
-    for (; jj + 11 < max_jj; jj += 12)
-    {
-        unsigned char* pp0 = BT.row<unsigned char>(j + jj);
-        const int bytes = 12;
-
-        for (int jj0 = 0; jj0 < 12; jj0 += 4)
-        {
-            const unsigned char* p0 = B.row<const unsigned char>(j + jj + jj0);
-            const unsigned char* p1 = B.row<const unsigned char>(j + jj + jj0 + 1);
-            const unsigned char* p2 = B.row<const unsigned char>(j + jj + jj0 + 2);
-            const unsigned char* p3 = B.row<const unsigned char>(j + jj + jj0 + 3);
-            unsigned char* pp = pp0 + jj0;
-
-            int kk = 0;
-            for (; kk + 3 < K; kk += 4)
-            {
-                pp[0] = p0[0];
-                pp[1] = p1[0];
-                pp[2] = p2[0];
-                pp[3] = p3[0];
-                pp[bytes] = p0[1];
-                pp[bytes + 1] = p1[1];
-                pp[bytes + 2] = p2[1];
-                pp[bytes + 3] = p3[1];
-                pp[bytes * 2] = p0[2];
-                pp[bytes * 2 + 1] = p1[2];
-                pp[bytes * 2 + 2] = p2[2];
-                pp[bytes * 2 + 3] = p3[2];
-                pp[bytes * 3] = p0[3];
-                pp[bytes * 3 + 1] = p1[3];
-                pp[bytes * 3 + 2] = p2[3];
-                pp[bytes * 3 + 3] = p3[3];
-
-                pp += bytes * 4;
-                p0 += 4;
-                p1 += 4;
-                p2 += 4;
-                p3 += 4;
-            }
-            for (; kk < K; kk++)
-            {
-                pp[0] = *p0++;
-                pp[1] = *p1++;
-                pp[2] = *p2++;
-                pp[3] = *p3++;
-                pp += bytes;
-            }
-        }
-
-        float* descales = BT_descales.row(j + jj);
-        for (int jj0 = 0; jj0 < 12; jj0++)
-        {
-            const float* pB_descales = B_descales.row(j + jj + jj0);
-            for (int g = 0; g < BT_descales.w; g++)
-                descales[(size_t)g * 12 + jj0] = pB_descales[g];
-        }
-    }
-#endif // __AVX512F__
     for (; jj + 7 < max_jj; jj += 8)
     {
-        unsigned char* pp0 = BT.row<unsigned char>(j + jj);
-        const int bytes = 8;
+        const unsigned char* p0 = B.row<const unsigned char>(j + jj);
+        const unsigned char* p1 = B.row<const unsigned char>(j + jj + 1);
+        const unsigned char* p2 = B.row<const unsigned char>(j + jj + 2);
+        const unsigned char* p3 = B.row<const unsigned char>(j + jj + 3);
+        const unsigned char* p4 = B.row<const unsigned char>(j + jj + 4);
+        const unsigned char* p5 = B.row<const unsigned char>(j + jj + 5);
+        const unsigned char* p6 = B.row<const unsigned char>(j + jj + 6);
+        const unsigned char* p7 = B.row<const unsigned char>(j + jj + 7);
+        unsigned char* pp = BT.row<unsigned char>(j + jj);
 
-        for (int jj0 = 0; jj0 < 8; jj0 += 4)
+        int kk = 0;
+        for (; kk + 7 < K; kk += 8)
         {
-            const unsigned char* p0 = B.row<const unsigned char>(j + jj + jj0);
-            const unsigned char* p1 = B.row<const unsigned char>(j + jj + jj0 + 1);
-            const unsigned char* p2 = B.row<const unsigned char>(j + jj + jj0 + 2);
-            const unsigned char* p3 = B.row<const unsigned char>(j + jj + jj0 + 3);
-            unsigned char* pp = pp0 + jj0;
+            __m128i _p0 = _mm_loadl_epi64((const __m128i*)p0);
+            __m128i _p1 = _mm_loadl_epi64((const __m128i*)p1);
+            __m128i _p2 = _mm_loadl_epi64((const __m128i*)p2);
+            __m128i _p3 = _mm_loadl_epi64((const __m128i*)p3);
+            transpose8x4_epi8(_p0, _p1, _p2, _p3);
+            __m128i _p4 = _mm_loadl_epi64((const __m128i*)p4);
+            __m128i _p5 = _mm_loadl_epi64((const __m128i*)p5);
+            __m128i _p6 = _mm_loadl_epi64((const __m128i*)p6);
+            __m128i _p7 = _mm_loadl_epi64((const __m128i*)p7);
+            transpose8x4_epi8(_p4, _p5, _p6, _p7);
+            _mm_store_si128((__m128i*)pp, _mm_unpacklo_epi32(_p0, _p4));
+            _mm_store_si128((__m128i*)(pp + 16), _mm_unpackhi_epi32(_p0, _p4));
+            _mm_store_si128((__m128i*)(pp + 32), _mm_unpacklo_epi32(_p1, _p5));
+            _mm_store_si128((__m128i*)(pp + 48), _mm_unpackhi_epi32(_p1, _p5));
 
-            int kk = 0;
-            for (; kk + 3 < K; kk += 4)
-            {
-                pp[0] = p0[0];
-                pp[1] = p1[0];
-                pp[2] = p2[0];
-                pp[3] = p3[0];
-                pp[bytes] = p0[1];
-                pp[bytes + 1] = p1[1];
-                pp[bytes + 2] = p2[1];
-                pp[bytes + 3] = p3[1];
-                pp[bytes * 2] = p0[2];
-                pp[bytes * 2 + 1] = p1[2];
-                pp[bytes * 2 + 2] = p2[2];
-                pp[bytes * 2 + 3] = p3[2];
-                pp[bytes * 3] = p0[3];
-                pp[bytes * 3 + 1] = p1[3];
-                pp[bytes * 3 + 2] = p2[3];
-                pp[bytes * 3 + 3] = p3[3];
-
-                pp += bytes * 4;
-                p0 += 4;
-                p1 += 4;
-                p2 += 4;
-                p3 += 4;
-            }
-            for (; kk < K; kk++)
-            {
-                pp[0] = *p0++;
-                pp[1] = *p1++;
-                pp[2] = *p2++;
-                pp[3] = *p3++;
-                pp += bytes;
-            }
+            pp += 64;
+            p0 += 8;
+            p1 += 8;
+            p2 += 8;
+            p3 += 8;
+            p4 += 8;
+            p5 += 8;
+            p6 += 8;
+            p7 += 8;
+        }
+        for (; kk < K; kk++)
+        {
+            pp[0] = *p0++;
+            pp[1] = *p1++;
+            pp[2] = *p2++;
+            pp[3] = *p3++;
+            pp[4] = *p4++;
+            pp[5] = *p5++;
+            pp[6] = *p6++;
+            pp[7] = *p7++;
+            pp += 8;
         }
 
         float* descales = BT_descales.row(j + jj);
@@ -188,33 +133,41 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
         const unsigned char* p2 = B.row<const unsigned char>(j + jj + 2);
         const unsigned char* p3 = B.row<const unsigned char>(j + jj + 3);
         unsigned char* pp = BT.row<unsigned char>(j + jj);
-        const int bytes = 4;
 
         int kk = 0;
-        for (; kk + 3 < K; kk += 4)
+        for (; kk + 15 < K; kk += 16)
         {
-            pp[0] = p0[0];
-            pp[1] = p1[0];
-            pp[2] = p2[0];
-            pp[3] = p3[0];
-            pp[bytes] = p0[1];
-            pp[bytes + 1] = p1[1];
-            pp[bytes + 2] = p2[1];
-            pp[bytes + 3] = p3[1];
-            pp[bytes * 2] = p0[2];
-            pp[bytes * 2 + 1] = p1[2];
-            pp[bytes * 2 + 2] = p2[2];
-            pp[bytes * 2 + 3] = p3[2];
-            pp[bytes * 3] = p0[3];
-            pp[bytes * 3 + 1] = p1[3];
-            pp[bytes * 3 + 2] = p2[3];
-            pp[bytes * 3 + 3] = p3[3];
+            __m128i _p0 = _mm_loadu_si128((const __m128i*)p0);
+            __m128i _p1 = _mm_loadu_si128((const __m128i*)p1);
+            __m128i _p2 = _mm_loadu_si128((const __m128i*)p2);
+            __m128i _p3 = _mm_loadu_si128((const __m128i*)p3);
+            transpose16x4_epi8(_p0, _p1, _p2, _p3);
+            _mm_store_si128((__m128i*)pp, _p0);
+            _mm_store_si128((__m128i*)(pp + 16), _p1);
+            _mm_store_si128((__m128i*)(pp + 32), _p2);
+            _mm_store_si128((__m128i*)(pp + 48), _p3);
 
-            pp += bytes * 4;
-            p0 += 4;
-            p1 += 4;
-            p2 += 4;
-            p3 += 4;
+            pp += 64;
+            p0 += 16;
+            p1 += 16;
+            p2 += 16;
+            p3 += 16;
+        }
+        for (; kk + 7 < K; kk += 8)
+        {
+            __m128i _p0 = _mm_loadl_epi64((const __m128i*)p0);
+            __m128i _p1 = _mm_loadl_epi64((const __m128i*)p1);
+            __m128i _p2 = _mm_loadl_epi64((const __m128i*)p2);
+            __m128i _p3 = _mm_loadl_epi64((const __m128i*)p3);
+            transpose8x4_epi8(_p0, _p1, _p2, _p3);
+            _mm_store_si128((__m128i*)pp, _p0);
+            _mm_store_si128((__m128i*)(pp + 16), _p1);
+
+            pp += 32;
+            p0 += 8;
+            p1 += 8;
+            p2 += 8;
+            p3 += 8;
         }
         for (; kk < K; kk++)
         {
@@ -222,7 +175,7 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
             pp[1] = *p1++;
             pp[2] = *p2++;
             pp[3] = *p3++;
-            pp += bytes;
+            pp += 4;
         }
 
         float* descales = BT_descales.row(j + jj);
