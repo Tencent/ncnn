@@ -69,8 +69,14 @@ int MatMul_vulkan::create_pipeline(const Option& opt)
 
     pipeline_matmul_small = new Pipeline(vkdev);
     pipeline_matmul_small->set_local_size_xyz(64, 1, 1);
+
+    // Both the 8x8 tile and the split-K reduction require exactly 64 invocations.
+    // Use one invocation per output if subgroup alignment enlarged the workgroup.
+    if (pipeline_matmul_small->local_size_x() != 64)
+        opt_fp32.use_shader_local_memory = false;
+
     int ret = pipeline_matmul_small->create(LayerShaderType::matmul_small, opt_fp32, specializations);
-    if (ret == 0 && opt.use_shader_local_memory)
+    if (ret == 0 && opt_fp32.use_shader_local_memory)
     {
         pipeline_matmul = new Pipeline(vkdev);
         pipeline_matmul->set_local_size_xyz(8, 8, 1);
