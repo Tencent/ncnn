@@ -180,7 +180,6 @@ Gemm_vulkan::Gemm_vulkan()
     pipeline_gemm_convrot_rotate = 0;
     pipeline_gemm_quantize_A_wq_int8 = 0;
     pipeline_gemm_wq_int8 = 0;
-    use_cooperative_matrix_wq_int8 = false;
     coopmat_M_wq = 0;
     coopmat_N_wq = 0;
 #endif
@@ -1146,7 +1145,6 @@ int Gemm_vulkan::destroy_pipeline(const Option& /*opt*/)
 
     delete pipeline_gemm_wq_int8;
     pipeline_gemm_wq_int8 = 0;
-    use_cooperative_matrix_wq_int8 = false;
     coopmat_M_wq = 0;
     coopmat_N_wq = 0;
 #endif // NCNN_WEIGHT_QUANT
@@ -1722,30 +1720,33 @@ int Gemm_vulkan::create_pipeline_weight_quantized_cm(const Option& opt)
 
 int Gemm_vulkan::create_pipeline_wq_int8(const Option& opt, bool fuse_convrot_quantize)
 {
-    use_cooperative_matrix_wq_int8 = false;
+    use_cooperative_matrix = false;
     if (quantize_term == 902 && opt.use_cooperative_matrix && opt.use_int8_arithmetic && vkdev->info.support_int8_cooperative_matrix())
     {
         vkdev->info.get_optimal_cooperative_matrix_mnk(constantM ? constantM : 1024, constantN, constantK, VK_COMPONENT_TYPE_SINT8_KHR, VK_COMPONENT_TYPE_SINT32_KHR, VK_SCOPE_SUBGROUP_KHR, coopmat_M,
                 coopmat_N, coopmat_K, coopmat_subgroup_size);
-        use_cooperative_matrix_wq_int8 = coopmat_M > 0 && coopmat_N > 0 && coopmat_N % 4 == 0 && coopmat_K > 0 && coopmat_K % 4 == 0 && coopmat_subgroup_size > 0;
+        use_cooperative_matrix = coopmat_M > 0 && coopmat_N > 0 && coopmat_N % 4 == 0 && coopmat_K > 0 && coopmat_K % 4 == 0 && coopmat_subgroup_size > 0;
     }
 
-    if (use_cooperative_matrix_wq_int8)
+    if (use_cooperative_matrix)
     {
         const bool use_khr_cooperative_matrix = vkdev->info.support_VK_KHR_cooperative_matrix();
         const int K4p = use_khr_cooperative_matrix ? (((coopmat_K + 15) / 16) | 1) * 4 : coopmat_K / 4;
         const size_t shared_bytes = sizeof(int) * ((size_t)(coopmat_M + coopmat_N) * K4p + (size_t)coopmat_M * coopmat_N);
         // the NV shader uses the unpadded K stride for its int8 loads
-        use_cooperative_matrix_wq_int8 = (use_khr_cooperative_matrix || coopmat_K <= 16 || coopmat_K % 16 == 0)
-                                         && shared_bytes <= vkdev->info.max_shared_memory_size() && (uint32_t)coopmat_subgroup_size <= vkdev->info.max_workgroup_invocations()
-                                         && (uint32_t)coopmat_subgroup_size <= vkdev->info.max_workgroup_size_x();
+        use_cooperative_matrix = (use_khr_cooperative_matrix || coopmat_K <= 16 || coopmat_K % 16 == 0)
+                                 && shared_bytes <= vkdev->info.max_shared_memory_size() && (uint32_t)coopmat_subgroup_size <= vkdev->info.max_workgroup_invocations()
+                                 && (uint32_t)coopmat_subgroup_size <= vkdev->info.max_workgroup_size_x();
     }
 
-    const bool use_integer_dot = vkdev->info.support_VK_KHR_shader_integer_dot_product()
-                                 && vkdev->info.queryShaderIntegerDotProductFeatures().shaderIntegerDotProduct
-                                 && vkdev->info.queryShaderIntegerDotProductProperties().integerDotProduct4x8BitPackedSignedAccelerated;
-    if (quantize_term == 902 && !use_cooperative_matrix_wq_int8 && !use_integer_dot)
-        return 0;
+    if (quantize_term == 902 && !use_cooperative_matrix)
+    {
+        const bool use_integer_dot = vkdev->info.support_VK_KHR_shader_integer_dot_product()
+                                     && vkdev->info.queryShaderIntegerDotProductFeatures().shaderIntegerDotProduct
+                                     && vkdev->info.queryShaderIntegerDotProductProperties().integerDotProduct4x8BitPackedSignedAccelerated;
+        if (!use_integer_dot)
+            return 0;
+    }
 
     std::vector<vk_specialization_type> quantize_specializations(4);
     quantize_specializations[0].i = weight_int8_rotation && !fuse_convrot_quantize ? 0 : transA;
@@ -1759,14 +1760,14 @@ int Gemm_vulkan::create_pipeline_wq_int8(const Option& opt, bool fuse_convrot_qu
     if (ret != 0)
         return ret;
 
-    std::vector<vk_specialization_type> specializations(use_cooperative_matrix_wq_int8 ? 7 : 4);
+    std::vector<vk_specialization_type> specializations(use_cooperative_matrix ? 7 : 4);
     specializations[0].f = alpha;
     specializations[1].f = beta;
     specializations[2].i = output_transpose;
 
     pipeline_gemm_wq_int8 = new Pipeline(vkdev);
 
-    if (use_cooperative_matrix_wq_int8)
+    if (use_cooperative_matrix)
     {
         specializations[3].i = coopmat_M;
         specializations[4].i = coopmat_N;
@@ -2025,7 +2026,7 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
         constants[4].i = B_data_packed_gpu[0].w;
         constants[5].i = out.dims == 3 ? (int)out.cstep : out.w;
         constants[6].i = broadcast_type_C;
-        constants[7].i = A_cast.dims == 1 ? 1 : A_cast.elempack;
+        constants[7].i = A_cast.elempack;
         constants[8].i = out.elempack;
 
         VkMat dispatcher;
@@ -2122,10 +2123,8 @@ int Gemm_vulkan::gemm_wq_int8(const VkMat& A, const VkMat& C, int M, int broadca
     constants[3].i = broadcast_type_C;
     constants[4].i = top_blob.dims == 3 ? (int)top_blob.cstep : top_blob.w;
 
-    const bool use_cm = use_cooperative_matrix_wq_int8;
-    const Pipeline* pipeline = pipeline_gemm_wq_int8;
     VkMat dispatcher;
-    dispatcher.h = use_cm ? (M - 1) / coopmat_M + 1 : M;
+    dispatcher.h = use_cooperative_matrix ? (M - 1) / coopmat_M + 1 : M;
     dispatcher.c = 1;
     for (int i = 0; i < (int)B_data_packed_gpu.size(); i++)
     {
@@ -2134,11 +2133,11 @@ int Gemm_vulkan::gemm_wq_int8(const VkMat& A, const VkMat& C, int M, int broadca
         bindings[3] = B_data_descales_gpu[i];
         constants[5].i = i * B_data_packed_gpu[0].h;
         constants[6].i = B.h;
-        dispatcher.w = (B.h - 1) / (use_cm ? coopmat_N : 4) + 1;
-        if (use_cm)
-            dispatcher.w *= pipeline->local_size_x();
+        dispatcher.w = (B.h - 1) / (use_cooperative_matrix ? coopmat_N : 4) + 1;
+        if (use_cooperative_matrix)
+            dispatcher.w *= pipeline_gemm_wq_int8->local_size_x();
 
-        cmd.record_pipeline(pipeline, bindings, constants, dispatcher);
+        cmd.record_pipeline(pipeline_gemm_wq_int8, bindings, constants, dispatcher);
     }
 
     return 0;

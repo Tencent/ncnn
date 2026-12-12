@@ -59,7 +59,6 @@ public:
     Pipeline* pipeline_gemm_convrot_rotate;
     Pipeline* pipeline_gemm_quantize_A_wq_int8;
     Pipeline* pipeline_gemm_wq_int8;
-    bool use_cooperative_matrix_wq_int8;
     int coopmat_M_wq;
     int coopmat_N_wq;
 #endif // NCNN_WEIGHT_QUANT

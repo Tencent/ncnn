@@ -186,8 +186,10 @@ void main()
     const vec4 sums[4] = vec4[4](sum0, sum1, sum2, sum3);
     if (p.out_elempack == 4)
     {
+#if NCNN_shader_local_memory
         if (m >= p.M || n >= p.B_rows)
             return;
+#endif
 
         if (output_transpose == 1)
         {
