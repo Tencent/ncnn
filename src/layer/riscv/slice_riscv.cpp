@@ -3,6 +3,8 @@
 
 #include "slice_riscv.h"
 
+#include <limits.h>
+
 #include "cpu.h"
 #include "riscv_usability.h"
 
@@ -80,9 +82,7 @@ int Slice_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
 {
     const Mat& bottom_blob = bottom_blobs[0];
     const int dims = bottom_blob.dims;
-    const int positive_axis = dims == 1 ? 0 : axis < 0 ? dims + axis : axis;
-    if (positive_axis < 0 || positive_axis >= dims)
-        return 0;
+    const int positive_axis = axis < 0 ? dims + axis : axis;
 
     const int w = bottom_blob.w;
     const int h = bottom_blob.h;
@@ -98,12 +98,12 @@ int Slice_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
         packn = csrr_vlenb() / elemsize1;
 #endif
 
-    int axis_size;
+    int64_t axis_size;
     size_t size = 1;
     size_t n = 1;
-    if (positive_axis == 0)
+    if (dims == 1 || positive_axis == 0)
     {
-        axis_size = (dims == 1 ? w : dims == 2 ? h : channels) * elempack;
+        axis_size = (int64_t)(dims == 1 ? w : dims == 2 ? h : channels) * elempack;
         size = dims == 2 ? w : (size_t)w * h * d;
     }
     else if (positive_axis == dims - 1)
@@ -117,126 +117,127 @@ int Slice_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
         size = w;
         n = d;
     }
-    else // if (dims == 4 && positive_axis == 1)
+    else if (dims == 4 && positive_axis == 1)
     {
         axis_size = d;
         size = (size_t)w * h;
+    }
+    else
+    {
+        return -1;
     }
 
     const int* slices_ptr = slices;
     const int* indices_ptr = indices;
 
-    int offset = 0;
+    int64_t offset = 0;
     for (size_t i = 0; i < top_blobs.size(); i++)
     {
-        int slice;
+        const int64_t start = offset;
         if (indices_ptr)
         {
-            int end = axis_size;
-            if (i + 1 < top_blobs.size())
-                end = indices_ptr[i] < 0 ? axis_size + indices_ptr[i] : indices_ptr[i];
-            slice = end - offset;
+            if (i + 1 == top_blobs.size())
+                offset = axis_size;
+            else
+                offset = indices_ptr[i] < 0 ? axis_size + indices_ptr[i] : indices_ptr[i];
+        }
+        else if (slices_ptr[i] == -233)
+        {
+            offset += (axis_size - start) / (top_blobs.size() - i);
         }
         else
         {
-            slice = slices_ptr[i];
-            if (slice == -233)
-                slice = static_cast<int>((axis_size - offset) / (top_blobs.size() - i));
+            offset += slices_ptr[i];
         }
 
-        if (slice <= 0)
-            return -100;
+        const int64_t slice = offset - start;
+        if (slice <= 0 || offset > axis_size)
+            return -1;
 
         Mat& top_blob = top_blobs[i];
 
-        if (dims == 1) // positive_axis == 0
+        if (dims == 1 || positive_axis == 0)
         {
-            const int out_elempack = slice % packn == 0 ? packn : 1;
+            const int out_elempack = (dims == 1 || elempack > 1) && slice % packn == 0 ? packn : 1;
             const size_t out_elemsize = elemsize1 * out_elempack;
-
-            top_blob.create(slice / out_elempack, out_elemsize, out_elempack, opt.blob_allocator);
-            if (top_blob.empty())
+            const int64_t out_size = slice / out_elempack;
+            if (out_size > INT_MAX)
                 return -100;
 
-            const unsigned char* ptr = (const unsigned char*)bottom_blob + offset * elemsize1;
-            unsigned char* outptr = top_blob;
-            memcpy(outptr, ptr, slice * elemsize1);
+            const int out_channels = (int)out_size;
+            if (dims == 1)
+            {
+                top_blob.create(out_channels, out_elemsize, out_elempack, opt.blob_allocator);
+                if (top_blob.empty())
+                    return -100;
 
-            offset += slice;
-            continue;
-        }
+                const unsigned char* ptr = (const unsigned char*)bottom_blob + start * elemsize1;
+                memcpy(top_blob.data, ptr, slice * elemsize1);
+                continue;
+            }
 
-        if (positive_axis == 0)
-        {
-            const int out_elempack = elempack > 1 && slice % packn == 0 ? packn : 1;
-            const size_t out_elemsize = elemsize1 * out_elempack;
-            const int out_channels = slice / out_elempack;
-
-            if (elempack != out_elempack && offset % elempack == 0 && slice % elempack == 0)
+            if (elempack != out_elempack && start % elempack == 0 && slice % elempack == 0)
             {
                 // repack only the selected rows or channels
-                Mat bottom_blob_sliced = dims == 2 ? bottom_blob.row_range(offset / elempack, slice / elempack) : bottom_blob.channel_range(offset / elempack, slice / elempack);
+                Mat bottom_blob_sliced = dims == 2 ? bottom_blob.row_range(start / elempack, slice / elempack) : bottom_blob.channel_range(start / elempack, slice / elempack);
                 convert_packing(bottom_blob_sliced, top_blob, out_elempack, opt);
                 if (top_blob.empty())
                     return -100;
-            }
-            else
-            {
-                if (dims == 2)
-                    top_blob.create(w, out_channels, out_elemsize, out_elempack, opt.blob_allocator);
-                if (dims == 3)
-                    top_blob.create(w, h, out_channels, out_elemsize, out_elempack, opt.blob_allocator);
-                if (dims == 4)
-                    top_blob.create(w, h, d, out_channels, out_elemsize, out_elempack, opt.blob_allocator);
-                if (top_blob.empty())
-                    return -100;
 
-                const size_t src_stride = dims == 2 ? w * elemsize : bottom_blob.cstep * elemsize;
-                const size_t dst_stride = dims == 2 ? w * out_elemsize : top_blob.cstep * out_elemsize;
-                const unsigned char* ptr = bottom_blob;
-                unsigned char* outptr = top_blob;
-                if (elempack == out_elempack && offset % elempack == 0 && src_stride == dst_stride)
+                continue;
+            }
+
+            if (dims == 2)
+                top_blob.create(w, out_channels, out_elemsize, out_elempack, opt.blob_allocator);
+            if (dims == 3)
+                top_blob.create(w, h, out_channels, out_elemsize, out_elempack, opt.blob_allocator);
+            if (dims == 4)
+                top_blob.create(w, h, d, out_channels, out_elemsize, out_elempack, opt.blob_allocator);
+            if (top_blob.empty())
+                return -100;
+
+            const size_t src_stride = dims == 2 ? w * elemsize : bottom_blob.cstep * elemsize;
+            const size_t dst_stride = dims == 2 ? w * out_elemsize : top_blob.cstep * out_elemsize;
+            const unsigned char* ptr = bottom_blob;
+            unsigned char* outptr = top_blob;
+            if (elempack == out_elempack && start % elempack == 0 && src_stride == dst_stride)
+            {
+                memcpy(outptr, ptr + start / elempack * src_stride, out_channels * dst_stride);
+                continue;
+            }
+
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int p = 0; p < out_channels; p++)
+            {
+                const size_t channel = start + (size_t)p * out_elempack;
+                unsigned char* dptr = outptr + p * dst_stride;
+                if (out_elempack == 1)
                 {
-                    memcpy(outptr, ptr + offset / elempack * src_stride, out_channels * dst_stride);
+                    const unsigned char* sptr = ptr + channel / elempack * src_stride + channel % elempack * elemsize1;
+                    slice_copy_pack1(sptr, dptr, size, elemsize1, elemsize);
+                    continue;
                 }
-                else
-                {
-                    #pragma omp parallel for num_threads(opt.num_threads)
-                    for (int p = 0; p < out_channels; p++)
-                    {
-                        const int channel = offset + p * out_elempack;
-                        const int lane = channel % elempack;
-                        const unsigned char* sptr = ptr + channel / elempack * src_stride + lane * elemsize1;
-                        unsigned char* dptr = outptr + p * dst_stride;
-                        if (out_elempack == 1)
-                        {
-                            slice_copy_pack1(sptr, dptr, size, elemsize1, elemsize);
-                        }
+
 #if __riscv_vector
-                        else
-                        {
-                            int k = 0;
-                            while (k < out_elempack)
-                            {
-                                const int q = channel + k;
-                                const int l = q % elempack;
-                                const int lanes = std::min(elempack - l, out_elempack - k);
-                                const unsigned char* sptr = ptr + q / elempack * src_stride + l * elemsize1;
-                                unsigned char* outptr0 = dptr + k * elemsize1;
-                                const size_t vl = __riscv_vsetvl_e8m1(lanes * elemsize1);
-                                for (size_t j = 0; j < size; j++)
-                                {
-                                    vuint8m1_t _p = __riscv_vle8_v_u8m1(sptr, vl);
-                                    __riscv_vse8_v_u8m1(outptr0, _p, vl);
-                                    sptr += elemsize;
-                                    outptr0 += out_elemsize;
-                                }
-                                k += lanes;
-                            }
-                        }
-#endif // __riscv_vector
+                int k = 0;
+                while (k < out_elempack)
+                {
+                    const size_t q = channel + k;
+                    const int lane = q % elempack;
+                    const int lanes = std::min(elempack - lane, out_elempack - k);
+                    const unsigned char* sptr = ptr + q / elempack * src_stride + lane * elemsize1;
+                    unsigned char* outptr0 = dptr + k * elemsize1;
+                    const size_t vl = __riscv_vsetvl_e8m1(lanes * elemsize1);
+                    for (size_t j = 0; j < size; j++)
+                    {
+                        vuint8m1_t _p = __riscv_vle8_v_u8m1(sptr, vl);
+                        __riscv_vse8_v_u8m1(outptr0, _p, vl);
+                        sptr += elemsize;
+                        outptr0 += out_elemsize;
                     }
+                    k += lanes;
                 }
+#endif // __riscv_vector
             }
         }
         else
@@ -263,7 +264,7 @@ int Slice_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int p = 0; p < outer_size; p++)
             {
-                const unsigned char* sptr = ptr + p * src_stride + (size_t)offset * size * elemsize;
+                const unsigned char* sptr = ptr + p * src_stride + (size_t)start * size * elemsize;
                 unsigned char* dptr = outptr + p * dst_stride;
                 for (size_t j = 0; j < n; j++)
                 {
@@ -273,7 +274,6 @@ int Slice_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                 }
             }
         }
-        offset += slice;
     }
 
     return 0;
