@@ -62,6 +62,7 @@ static void layernorm_fp16s(__fp16* ptr, const float* gamma_ptr, const float* be
     }
 
     vfloat32m8_t _mean;
+    float mean = 0.f;
     if (elempack == packn)
     {
         // reduce sum nn,nn,nn,nn to nn
@@ -79,9 +80,8 @@ static void layernorm_fp16s(__fp16* ptr, const float* gamma_ptr, const float* be
 
         vfloat32m1_t _sum0 = __riscv_vfmv_s_f_f32m1(0.f, __riscv_vsetvlmax_e32m1());
         _sum0 = __riscv_vfredusum_vs_f32m8_f32m1(_sum, _sum0, __riscv_vsetvlmax_e32m8());
-        vfloat32m1_t _mean0 = __riscv_vfdiv_vf_f32m1(_sum0, elemcount, __riscv_vsetvlmax_e32m1());
-        _mean = __riscv_vset_v_f32m1_f32m8(__riscv_vundefined_f32m8(), 0, _mean0);
-        _mean = __riscv_vrgather_vx_f32m8(_mean, 0, __riscv_vsetvlmax_e32m8());
+        mean = __riscv_vfmv_f_s_f32m1_f32(_sum0) / elemcount;
+        _mean = __riscv_vfmv_v_f_f32m8(mean, __riscv_vsetvlmax_e32m8());
     }
 
     // reduce sqsum
@@ -95,7 +95,7 @@ static void layernorm_fp16s(__fp16* ptr, const float* gamma_ptr, const float* be
         {
             vfloat32m8_t _p = __riscv_vfwcvt_f_f_v_f32m8(__riscv_vle16_v_f16m4(ptr0, vl), vl);
             _p = __riscv_vfsub_vv_f32m8(_p, _mean, vl);
-            _sqsum = __riscv_vfmadd_vv_f32m8(_p, _p, _sqsum, vl);
+            _sqsum = __riscv_vfmacc_vv_f32m8(_sqsum, _p, _p, vl);
             ptr0 += vl;
             n -= vl;
         }
@@ -108,15 +108,17 @@ static void layernorm_fp16s(__fp16* ptr, const float* gamma_ptr, const float* be
 #if __riscv_xtheadvector
             // xtheadvector does not support tail undisturbed policy
             _p = reset_tails(_p, vlr, 0.f);
-            _sqsum = __riscv_vfmadd_vv_f32m8(_p, _p, _sqsum, vl);
+            _sqsum = __riscv_vfmacc_vv_f32m8(_sqsum, _p, _p, vl);
 #else  // __riscv_xtheadvector
-            _p = __riscv_vfmul_vv_f32m8(_p, _p, vlr);
-            _sqsum = __riscv_vfadd_vv_f32m8_tu(_sqsum, _sqsum, _p, vlr);
+            _sqsum = __riscv_vfmacc_vv_f32m8_tu(_sqsum, _p, _p, vlr);
 #endif // __riscv_xtheadvector
         }
     }
 
-    vfloat32m8_t _var;
+    // a = 1.f / sqrtf(var + eps);
+    // b = -mean * a;
+    vfloat32m8_t _a;
+    vfloat32m8_t _b;
     if (elempack == packn)
     {
         // reduce sqsum nn,nn,nn,nn to nn
@@ -125,7 +127,11 @@ static void layernorm_fp16s(__fp16* ptr, const float* gamma_ptr, const float* be
         vfloat32m4_t _sqsum0 = __riscv_vfadd_vv_f32m4(__riscv_vget_v_f32m8_f32m4(_sqsum, 0), __riscv_vget_v_f32m8_f32m4(_sqsum, 1), __riscv_vsetvlmax_e32m4());
         vfloat32m2_t _sqsum2 = __riscv_vfadd_vv_f32m2(__riscv_vget_v_f32m4_f32m2(_sqsum0, 0), __riscv_vget_v_f32m4_f32m2(_sqsum0, 1), __riscv_vsetvlmax_e32m2());
         vfloat32m2_t _var2 = __riscv_vfdiv_vf_f32m2(_sqsum2, elemcount, __riscv_vsetvlmax_e32m2());
-        _var = __riscv_vcreate_v_f32m2_f32m8(_var2, _var2, _var2, _var2);
+        vfloat32m2_t _mean2 = __riscv_vget_v_f32m8_f32m2(_mean, 0);
+        vfloat32m2_t _a2 = __riscv_vfrdiv_vf_f32m2(__riscv_vfsqrt_v_f32m2(__riscv_vfadd_vf_f32m2(_var2, eps, __riscv_vsetvlmax_e32m2()), __riscv_vsetvlmax_e32m2()), 1.f, __riscv_vsetvlmax_e32m2());
+        vfloat32m2_t _b2 = __riscv_vfmul_vv_f32m2(__riscv_vfsgnjn_vv_f32m2(_mean2, _mean2, __riscv_vsetvlmax_e32m2()), _a2, __riscv_vsetvlmax_e32m2());
+        _a = __riscv_vcreate_v_f32m2_f32m8(_a2, _a2, _a2, _a2);
+        _b = __riscv_vcreate_v_f32m2_f32m8(_b2, _b2, _b2, _b2);
     }
     else // if (elempack == 1)
     {
@@ -134,15 +140,12 @@ static void layernorm_fp16s(__fp16* ptr, const float* gamma_ptr, const float* be
 
         vfloat32m1_t _sqsum0 = __riscv_vfmv_s_f_f32m1(0.f, __riscv_vsetvlmax_e32m1());
         _sqsum0 = __riscv_vfredusum_vs_f32m8_f32m1(_sqsum, _sqsum0, __riscv_vsetvlmax_e32m8());
-        vfloat32m1_t _var0 = __riscv_vfdiv_vf_f32m1(_sqsum0, elemcount, __riscv_vsetvlmax_e32m1());
-        _var = __riscv_vset_v_f32m1_f32m8(__riscv_vundefined_f32m8(), 0, _var0);
-        _var = __riscv_vrgather_vx_f32m8(_var, 0, __riscv_vsetvlmax_e32m8());
+        const float var = __riscv_vfmv_f_s_f32m1_f32(_sqsum0) / elemcount;
+        const float a = 1.f / sqrtf(var + eps);
+        const float b = -mean * a;
+        _a = __riscv_vfmv_v_f_f32m8(a, __riscv_vsetvlmax_e32m8());
+        _b = __riscv_vfmv_v_f_f32m8(b, __riscv_vsetvlmax_e32m8());
     }
-
-    // a = 1.f / sqrtf(var + eps);
-    // b = -mean * a;
-    vfloat32m8_t _a = __riscv_vfrdiv_vf_f32m8(__riscv_vfsqrt_v_f32m8(__riscv_vfadd_vf_f32m8(_var, eps, __riscv_vsetvlmax_e32m8()), __riscv_vsetvlmax_e32m8()), 1.f, __riscv_vsetvlmax_e32m8());
-    vfloat32m8_t _b = __riscv_vfmul_vv_f32m8(__riscv_vfsgnjn_vv_f32m8(_mean, _mean, __riscv_vsetvlmax_e32m8()), _a, __riscv_vsetvlmax_e32m8());
 
     if (gamma_ptr && beta_ptr)
     {
@@ -151,33 +154,12 @@ static void layernorm_fp16s(__fp16* ptr, const float* gamma_ptr, const float* be
 #if !__riscv_xtheadvector
             // xtheadvector mixing vl in fp16 intrinsics leads to incorrect result
             // ref https://github.com/XUANTIE-RV/xuantie-gnu-toolchain/issues/28
-            const size_t vlm4 = __riscv_vsetvlmax_e16m4();
             const size_t vlm2 = __riscv_vsetvlmax_e16m2();
             const size_t vlm1 = __riscv_vsetvlmax_e16m1();
 #endif // !__riscv_xtheadvector
 
             int i = 0;
 #if !__riscv_xtheadvector
-            for (; i + 3 < elemcount; i += 4)
-            {
-                vfloat32m8_t _p = __riscv_vfwcvt_f_f_v_f32m8(__riscv_vle16_v_f16m4(ptr, vlm4), vlm4);
-                _p = __riscv_vfmadd_vv_f32m8(_p, _a, _b, vlm4);
-                vfloat32m1_t _gamma0 = __riscv_vfmv_v_f_f32m1(gamma_ptr[0], vlm1);
-                vfloat32m1_t _gamma1 = __riscv_vfmv_v_f_f32m1(gamma_ptr[1], vlm1);
-                vfloat32m1_t _gamma2 = __riscv_vfmv_v_f_f32m1(gamma_ptr[2], vlm1);
-                vfloat32m1_t _gamma3 = __riscv_vfmv_v_f_f32m1(gamma_ptr[3], vlm1);
-                vfloat32m8_t _gamma = __riscv_vcreate_v_f32m1_f32m8(_gamma0, _gamma0, _gamma1, _gamma1, _gamma2, _gamma2, _gamma3, _gamma3);
-                vfloat32m1_t _beta0 = __riscv_vfmv_v_f_f32m1(beta_ptr[0], vlm1);
-                vfloat32m1_t _beta1 = __riscv_vfmv_v_f_f32m1(beta_ptr[1], vlm1);
-                vfloat32m1_t _beta2 = __riscv_vfmv_v_f_f32m1(beta_ptr[2], vlm1);
-                vfloat32m1_t _beta3 = __riscv_vfmv_v_f_f32m1(beta_ptr[3], vlm1);
-                vfloat32m8_t _beta = __riscv_vcreate_v_f32m1_f32m8(_beta0, _beta0, _beta1, _beta1, _beta2, _beta2, _beta3, _beta3);
-                _p = __riscv_vfmadd_vv_f32m8(_p, _gamma, _beta, vlm4);
-                __riscv_vse16_v_f16m4(ptr, __riscv_vfncvt_f_f_w_f16m4(_p, vlm4), vlm4);
-                ptr += vlm4;
-                gamma_ptr += 4;
-                beta_ptr += 4;
-            }
             for (; i + 1 < elemcount; i += 2)
             {
                 vfloat32m4_t _p = __riscv_vfwcvt_f_f_v_f32m4(__riscv_vle16_v_f16m2(ptr, vlm2), vlm2);
@@ -231,17 +213,24 @@ static void layernorm_fp16s(__fp16* ptr, const float* gamma_ptr, const float* be
     }
     else
     {
-        int n = size;
+        // full vl chunks keep every chunk aligned with the packn lanes of _a and _b
+        const size_t vl = __riscv_vsetvlmax_e16m4();
+        int n = size / vl * vl;
         while (n > 0)
         {
-            size_t vl = __riscv_vsetvl_e16m4(n);
             vfloat32m8_t _p = __riscv_vfwcvt_f_f_v_f32m8(__riscv_vle16_v_f16m4(ptr, vl), vl);
             _p = __riscv_vfmadd_vv_f32m8(_p, _a, _b, vl);
             __riscv_vse16_v_f16m4(ptr, __riscv_vfncvt_f_f_w_f16m4(_p, vl), vl);
-            n -= vl;
             ptr += vl;
-            gamma_ptr += vl;
-            beta_ptr += vl;
+            n -= vl;
+        }
+        int remain = size % vl;
+        if (remain > 0)
+        {
+            size_t vlr = __riscv_vsetvl_e16m4(remain);
+            vfloat32m8_t _p = __riscv_vfwcvt_f_f_v_f32m8(__riscv_vle16_v_f16m4(ptr, vlr), vlr);
+            _p = __riscv_vfmadd_vv_f32m8(_p, _a, _b, vlr);
+            __riscv_vse16_v_f16m4(ptr, __riscv_vfncvt_f_f_w_f16m4(_p, vlr), vlr);
         }
     }
 #else  // __riscv_vector

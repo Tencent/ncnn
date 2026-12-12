@@ -1,0 +1,209 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
+
+layout(constant_id = 0) const int affine = 0;
+layout(constant_id = 1) const float eps = 0.001f;
+layout(constant_id = 2) const int cache_row = 0;
+layout(constant_id = 3) const int local_size_x = 64;
+
+layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
+layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int group_size;
+    int cstep;
+} p;
+
+// spirv-1.6 guarantees one full subgroup with local size (required subgroup size, 1, 1)
+#if !(NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic && ncnn_maintenance4 && ncnn_subgroupSizeControl)
+shared float sqsum_shared[local_size_x];
+#endif
+
+float workgroup_sum(float v, int tid)
+{
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    v = subgroupAdd(v);
+#if !ncnn_maintenance4 || !ncnn_subgroupSizeControl
+    if (gl_NumSubgroups > 1)
+    {
+        // combine partial sums when the workgroup has multiple subgroups
+        sqsum_shared[tid] = subgroupElect() ? v : 0.f;
+        barrier();
+
+        if (tid == 0)
+        {
+            v = 0.f;
+            for (int i = 0; i < local_size_x; i++)
+            {
+                v += sqsum_shared[i];
+            }
+            sqsum_shared[0] = v;
+        }
+        barrier();
+
+        v = sqsum_shared[0];
+    }
+#endif
+    return v;
+#else
+    sqsum_shared[tid] = v;
+    barrier();
+
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    {
+        if (tid < stride)
+            sqsum_shared[tid] += sqsum_shared[tid + stride];
+        barrier();
+    }
+
+    return sqsum_shared[0];
+#endif
+}
+
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+float load_boundary(int i)
+{
+    // adjacent groups may share a storage word at their boundary
+    const uint v = atomicAdd(bottom_top_blob_data[i / 2], 0u);
+#if NCNN_bf16_packed
+    return unpackBFloat2x16(v)[i % 2];
+#else
+    return unpackHalf2x16(v)[i % 2];
+#endif
+}
+
+void store_lane(int offset, int t, float v, float scale)
+{
+    v *= scale;
+    if (affine == 1)
+        v *= float(buffer_ld1(gamma_data, t));
+    buffer_st1(bottom_top_blob_data, offset + t, afp(v));
+}
+
+void store_pair(int offset, int t, vec2 v, float scale)
+{
+    v *= scale;
+    if (affine == 1)
+        v *= vec2(buffer_ld1(gamma_data, t), buffer_ld1(gamma_data, t + 1));
+    buffer_st2(bottom_top_blob_data, (offset + t) / 2, afpvec2(v));
+}
+#else
+void store_value(int offset, int t, float v, float scale)
+{
+    v *= scale;
+    if (affine == 1)
+        v *= float(buffer_ld1(gamma_data, t));
+    buffer_st1(bottom_top_blob_data, offset + t, afp(v));
+}
+#endif
+
+void main()
+{
+    const int tid = int(gl_LocalInvocationID.x);
+    const int gy = int(gl_WorkGroupID.y);
+    const int gz = int(gl_WorkGroupID.z);
+    const int offset = gz * p.cstep + gy * p.group_size;
+
+    float sqsum = 0.f;
+
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+    const int start = offset & 1;
+    const int end = p.group_size - ((offset + p.group_size) & 1);
+    float head = 0.f;
+    float tail = 0.f;
+    if (tid == 0)
+    {
+        if (start != 0)
+            head = load_boundary(offset);
+        if (end != p.group_size)
+            tail = load_boundary(offset + end);
+        sqsum = head * head + tail * tail;
+    }
+    const int stride = local_size_x * 2;
+    const int t0 = start + tid * 2;
+    const int t1 = t0 + stride;
+    // keep complete words in registers for the normalization pass
+    vec2 first = vec2(0.f);
+    vec2 second = vec2(0.f);
+    if (cache_row != 0)
+    {
+        first = t0 < end ? vec2(buffer_ld2(bottom_top_blob_data, (offset + t0) / 2)) : vec2(0.f);
+        second = t1 < end ? vec2(buffer_ld2(bottom_top_blob_data, (offset + t1) / 2)) : vec2(0.f);
+        sqsum += dot(first, first);
+        sqsum += dot(second, second);
+    }
+    else
+    {
+        for (int t = t0; t < end; t += stride)
+        {
+            const vec2 v = vec2(buffer_ld2(bottom_top_blob_data, (offset + t) / 2));
+            sqsum += dot(v, v);
+        }
+    }
+#else
+    const int t1 = tid + local_size_x;
+    float first = 0.f;
+    float second = 0.f;
+    if (cache_row != 0)
+    {
+        first = tid < p.group_size ? float(buffer_ld1(bottom_top_blob_data, offset + tid)) : 0.f;
+        second = t1 < p.group_size ? float(buffer_ld1(bottom_top_blob_data, offset + t1)) : 0.f;
+        sqsum = first * first + second * second;
+    }
+    else
+    {
+        for (int t = tid; t < p.group_size; t += local_size_x)
+        {
+            const float v = float(buffer_ld1(bottom_top_blob_data, offset + t));
+            sqsum += v * v;
+        }
+    }
+#endif
+
+    sqsum = workgroup_sum(sqsum, tid);
+
+    const float a = inversesqrt(sqsum / float(p.group_size) + eps);
+
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+    if (cache_row != 0)
+    {
+        if (t0 < end)
+            store_pair(offset, t0, first, a);
+        if (t1 < end)
+            store_pair(offset, t1, second, a);
+    }
+    else
+    {
+        for (int t = t0; t < end; t += stride)
+            store_pair(offset, t, vec2(buffer_ld2(bottom_top_blob_data, (offset + t) / 2)), a);
+    }
+    if (tid == 0)
+    {
+        if (start != 0)
+            store_lane(offset, 0, head, a);
+        if (end != p.group_size)
+            store_lane(offset, end, tail, a);
+    }
+#else
+    if (cache_row != 0)
+    {
+        if (tid < p.group_size)
+            store_value(offset, tid, first, a);
+        if (t1 < p.group_size)
+            store_value(offset, t1, second, a);
+    }
+    else
+    {
+        for (int t = tid; t < p.group_size; t += local_size_x)
+            store_value(offset, t, float(buffer_ld1(bottom_top_blob_data, offset + t)), a);
+    }
+#endif
+}

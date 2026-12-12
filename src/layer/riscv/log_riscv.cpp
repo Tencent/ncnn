@@ -11,8 +11,13 @@
 #include <math.h>
 
 #include "cpu.h"
+#include "riscv_usability.h"
 
 namespace ncnn {
+
+#if NCNN_BF16
+#include "log_bf16s.h"
+#endif
 
 Log_riscv::Log_riscv()
 {
@@ -26,20 +31,30 @@ Log_riscv::Log_riscv()
     support_fp16_storage = cpu_support_riscv_zfh();
 #endif
 #endif
+#if NCNN_BF16
+    support_bf16_storage = true;
+#endif
 }
 
 int Log_riscv::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 {
-#if NCNN_ZFH
+#if NCNN_ZFH || NCNN_BF16
     const int elembits = bottom_top_blob.elembits();
+#endif
 
-    if (opt.use_fp16_storage && elembits == 16)
+#if NCNN_ZFH
+    if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
     {
         if (opt.use_fp16_arithmetic)
             return forward_inplace_fp16sa(bottom_top_blob, opt);
         else
             return forward_inplace_fp16s(bottom_top_blob, opt);
     }
+#endif
+
+#if NCNN_BF16
+    if (opt.use_bf16_storage && elembits == 16)
+        return forward_inplace_bf16s(bottom_top_blob, opt);
 #endif
 
     const int w = bottom_top_blob.w;
@@ -60,13 +75,13 @@ int Log_riscv::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             int n = size;
             while (n > 0)
             {
-                size_t vl = __riscv_vsetvl_e32m8(n);
+                size_t vl = __riscv_vsetvl_e32m4(n);
 
-                vfloat32m8_t _p = __riscv_vle32_v_f32m8(ptr, vl);
-                _p = __riscv_vfmul_vf_f32m8(_p, scale, vl);
-                _p = __riscv_vfadd_vf_f32m8(_p, shift, vl);
+                vfloat32m4_t _p = __riscv_vle32_v_f32m4(ptr, vl);
+                _p = __riscv_vfmul_vf_f32m4(_p, scale, vl);
+                _p = __riscv_vfadd_vf_f32m4(_p, shift, vl);
                 _p = log_ps(_p, vl);
-                __riscv_vse32_v_f32m8(ptr, _p, vl);
+                __riscv_vse32_v_f32m4(ptr, _p, vl);
 
                 ptr += vl;
                 n -= vl;
@@ -92,14 +107,14 @@ int Log_riscv::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             int n = size;
             while (n > 0)
             {
-                size_t vl = __riscv_vsetvl_e32m8(n);
+                size_t vl = __riscv_vsetvl_e32m4(n);
 
-                vfloat32m8_t _p = __riscv_vle32_v_f32m8(ptr, vl);
-                _p = __riscv_vfmul_vf_f32m8(_p, scale, vl);
-                _p = __riscv_vfadd_vf_f32m8(_p, shift, vl);
+                vfloat32m4_t _p = __riscv_vle32_v_f32m4(ptr, vl);
+                _p = __riscv_vfmul_vf_f32m4(_p, scale, vl);
+                _p = __riscv_vfadd_vf_f32m4(_p, shift, vl);
                 _p = log_ps(_p, vl);
-                _p = __riscv_vfmul_vf_f32m8(_p, log_base_inv, vl);
-                __riscv_vse32_v_f32m8(ptr, _p, vl);
+                _p = __riscv_vfmul_vf_f32m4(_p, log_base_inv, vl);
+                __riscv_vse32_v_f32m4(ptr, _p, vl);
 
                 ptr += vl;
                 n -= vl;
@@ -115,5 +130,13 @@ int Log_riscv::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 
     return 0;
 }
+
+#if NCNN_BF16
+int Log_riscv::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) const
+{
+    log_bf16s(bottom_top_blob, scale, shift, base, opt);
+    return 0;
+}
+#endif // NCNN_BF16
 
 } // namespace ncnn

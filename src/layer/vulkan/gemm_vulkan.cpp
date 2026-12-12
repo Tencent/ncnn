@@ -5,9 +5,156 @@
 
 #include "layer_shader_type.h"
 
+#include <float.h>
+#include <limits.h>
 #include <string.h>
 
 namespace ncnn {
+
+// 256 marks a row that cannot be scaled to normal fp16
+static void compute_bf16_scales(const Mat& data, Mat& scales, int rows, int K, int trans, const Option& opt)
+{
+    const float* ptr = data;
+    int* scale_ptr = scales;
+
+    // blocks of rows keep the strided layout cache friendly
+    const int nn_rows = (rows + 63) / 64;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int ii = 0; ii < nn_rows; ii++)
+    {
+        const int i0 = ii * 64;
+        const int n = std::min(64, rows - i0);
+
+        float absmin[64];
+        float absmax[64];
+        for (int i = 0; i < n; i++)
+        {
+            absmin[i] = FLT_MAX;
+            absmax[i] = 0.f;
+        }
+
+        if (trans)
+        {
+            for (int k = 0; k < K; k++)
+            {
+                const float* p = ptr + (size_t)k * rows + i0;
+                for (int i = 0; i < n; i++)
+                {
+                    const float v = fabsf(p[i]);
+                    absmin[i] = std::min(absmin[i], v != 0.f ? v : FLT_MAX);
+                    absmax[i] = std::max(absmax[i], v);
+                }
+            }
+        }
+        else
+        {
+            for (int i = 0; i < n; i++)
+            {
+                const float* p = ptr + (size_t)(i0 + i) * K;
+                float minval = FLT_MAX;
+                float maxval = 0.f;
+                for (int k = 0; k < K; k++)
+                {
+                    const float v = fabsf(p[k]);
+                    minval = std::min(minval, v != 0.f ? v : FLT_MAX);
+                    maxval = std::max(maxval, v);
+                }
+                absmin[i] = minval;
+                absmax[i] = maxval;
+            }
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            // keep the scaled values normal in fp16 and the scale factors normal in fp32
+            const int emin = float32_to_bfloat16(absmin[i]) >> 7;
+            const int emax = float32_to_bfloat16(absmax[i]) >> 7;
+            const int scale = emax == 0 ? 0 : std::max(emax - 127 - 15, -112);
+            const bool fits = emax == 0 || emin - 127 - scale >= -14;
+            scale_ptr[i0 + i] = fits ? scale : 256;
+        }
+    }
+}
+
+static int64_t gemm_bf16_padded_size(int extent, int tile)
+{
+    return ((int64_t)extent + tile - 1) / tile * tile;
+}
+
+// round fp32 weights to bf16 before packing scaled fp16 tiles
+static void pack_bf16s_cm_tiles(const Mat& data, const Mat& scales, Mat& packed, int rows, int K, int trans, int coopmat_R, int coopmat_K, int UNROLL_SG_R, int UNROLL_SG_K, int UNROLL_WG_R, int kmajor, const Option& opt)
+{
+    const int block_r = coopmat_R * UNROLL_SG_R * UNROLL_WG_R;
+    const int kk = (K + coopmat_K - 1) / coopmat_K;
+    const int kfull = kk / UNROLL_SG_K * UNROLL_SG_K;
+
+    const float* ptr = data;
+    const int* scale_ptr = scales;
+    const int nn_groups = packed.h * UNROLL_WG_R * UNROLL_SG_R;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int rg = 0; rg < nn_groups; rg++)
+    {
+        const int r0 = rg * coopmat_R;
+
+        const int rr = r0 % block_r;
+        const int wr = rr / (coopmat_R * UNROLL_SG_R);
+        const int zr = rr / coopmat_R % UNROLL_SG_R;
+
+        unsigned short* outptr = packed.row<unsigned short>(r0 / block_r);
+
+        for (int kb = 0; kb < kk; kb++)
+        {
+            // full UNROLL_SG_K groups first, then single k steps
+            const int zk = kb % UNROLL_SG_K;
+            const int g = kb < kfull ? (kb - zk) * UNROLL_WG_R + wr * UNROLL_SG_K + zk : kb * UNROLL_WG_R + wr;
+            unsigned short* p = outptr + ((size_t)g * UNROLL_SG_R + zr) * coopmat_R * coopmat_K;
+
+            for (int ri = 0; ri < coopmat_R; ri++)
+            {
+                const int r = r0 + ri;
+                const int s = r < rows ? scale_ptr[r] : 256;
+
+                for (int kj = 0; kj < coopmat_K; kj++)
+                {
+                    const int k = kb * coopmat_K + kj;
+                    const size_t index = trans ? (size_t)k * rows + r : (size_t)r * K + k;
+                    const unsigned short v = s < 256 && k < K ? float32_to_bfloat16(ptr[index]) : 0;
+
+                    // exact for rows that fit, the exponent lands in [1, 30]
+                    unsigned short h = v & 0x8000;
+                    if (v & 0x7fff)
+                        h |= (unsigned short)((((v >> 7) & 0xff) - 127 - s + 15) << 10) | ((v & 0x7f) << 3);
+
+                    p[kmajor ? kj * coopmat_R + ri : ri * coopmat_K + kj] = h;
+                }
+            }
+        }
+    }
+}
+
+static void pack_B_bf16_fallback(const Mat& B, const Mat& scales, Mat& fallback, int N, int K, int transB, const Option& opt)
+{
+    const float* ptr = B;
+    const int* scale_ptr = scales;
+    const int stride = transB ? 1 : N;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int j = 0; j < N; j++)
+    {
+        if (scale_ptr[j] < 256)
+            continue;
+
+        const float* p = transB ? ptr + (size_t)j * K : ptr + j;
+        unsigned short* outptr = fallback.row<unsigned short>(scale_ptr[j] - 256);
+        for (int k = 0; k < K; k++)
+            outptr[k] = float32_to_bfloat16(p[(size_t)k * stride]);
+
+        if (K & 1)
+            outptr[K] = 0;
+    }
+}
 
 #if NCNN_INT8
 static inline signed char float2int8(float v)
@@ -27,6 +174,8 @@ Gemm_vulkan::Gemm_vulkan()
 
     pipeline_gemm = 0;
     pipeline_gemm_pack4 = 0;
+    pipeline_gemm_pack_A_bf16s = 0;
+    pipeline_gemm_pack_B_bf16s = 0;
 #if NCNN_INT8
     pipeline_gemm_quantize_A_int8 = 0;
     pipeline_gemm_quantize_B_absmax_int8 = 0;
@@ -37,6 +186,7 @@ Gemm_vulkan::Gemm_vulkan()
     use_subgroup_ops = false;
 
     use_cooperative_matrix = false;
+    use_bf16_cooperative_matrix_emulation = false;
     coopmat_M = 0;
     coopmat_N = 0;
     coopmat_K = 0;
@@ -78,7 +228,8 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
         C_data_packed = C_data;
     }
 
-    use_cooperative_matrix = vkdev->info.support_cooperative_matrix() && opt.use_cooperative_matrix && (opt.use_fp16_storage || opt.use_fp16_packed);
+    const bool use_bf16 = opt.use_bf16_storage || opt.use_bf16_packed;
+    use_cooperative_matrix = vkdev->info.support_cooperative_matrix() && opt.use_cooperative_matrix && !use_bf16 && (opt.use_fp16_storage || opt.use_fp16_packed);
 
     bool use_bf16_cooperative_matrix = false;
     if (vkdev->info.support_bf16_cooperative_matrix() && opt.use_cooperative_matrix && opt.use_bf16_storage)
@@ -87,8 +238,22 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
         use_bf16_cooperative_matrix = true;
     }
 
-    const int subgroup_size = vkdev->info.subgroup_size();
     const uint32_t support_subgroup_ops = vkdev->info.support_subgroup_ops();
+    const VkPhysicalDeviceLimits& limits = vkdev->info.physicalDeviceProperties().limits;
+    use_bf16_cooperative_matrix_emulation = !use_bf16_cooperative_matrix && use_bf16 && opt.use_cooperative_matrix
+                                            && vkdev->info.support_cooperative_matrix() && vkdev->info.support_fp16_arithmetic()
+                                            && (support_subgroup_ops & VK_SUBGROUP_FEATURE_BASIC_BIT)
+                                            && limits.maxPerStageDescriptorStorageBuffers >= 9 && limits.maxDescriptorSetStorageBuffers >= 9;
+    if (use_bf16_cooperative_matrix_emulation)
+        use_cooperative_matrix = true;
+
+    if (vkdev->info.vendor_id() == 0x5143 && !vkdev->info.support_cooperative_matrix_conversion())
+    {
+        // retain the shared-memory path blacklist on adreno
+        use_cooperative_matrix = false;
+    }
+
+    const int subgroup_size = vkdev->info.subgroup_size();
     const uint32_t required_subgroup_ops = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
     use_subgroup_ops = opt.use_subgroup_ops && ((support_subgroup_ops & required_subgroup_ops) == required_subgroup_ops);
     if (subgroup_size < 4 || subgroup_size > 128)
@@ -112,21 +277,53 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
     const int N = constantN ? constantN : 1024;
     const int K = constantK ? constantK : 1024;
 
+    Option opt_cm = opt;
+    bool use_qcom_cooperative_matrix = false;
+
     if (use_cooperative_matrix)
     {
+        VkComponentTypeKHR coopmat_acctype;
         if (use_bf16_cooperative_matrix)
         {
-            vkdev->info.get_optimal_cooperative_matrix_mnk(M, N, K, VK_COMPONENT_TYPE_BFLOAT16_KHR, VK_COMPONENT_TYPE_FLOAT32_KHR, VK_SCOPE_SUBGROUP_KHR, coopmat_M, coopmat_N, coopmat_K, coopmat_subgroup_size);
+            vkdev->info.get_optimal_cooperative_matrix_mnk(M, N, K, VK_COMPONENT_TYPE_BFLOAT16_KHR, VK_COMPONENT_TYPE_FLOAT32_KHR, VK_SCOPE_SUBGROUP_KHR, coopmat_M, coopmat_N, coopmat_K, coopmat_subgroup_size, coopmat_acctype);
         }
         else
         {
-            vkdev->info.get_optimal_cooperative_matrix_mnk(M, N, K, VK_COMPONENT_TYPE_FLOAT16_KHR, opt.use_fp16_arithmetic ? VK_COMPONENT_TYPE_FLOAT16_KHR : VK_COMPONENT_TYPE_FLOAT32_KHR, VK_SCOPE_SUBGROUP_KHR, coopmat_M, coopmat_N, coopmat_K, coopmat_subgroup_size);
+            const VkComponentTypeKHR acctype = opt.use_fp16_arithmetic && !use_bf16_cooperative_matrix_emulation ? VK_COMPONENT_TYPE_FLOAT16_KHR : VK_COMPONENT_TYPE_FLOAT32_KHR;
+            vkdev->info.get_optimal_cooperative_matrix_mnk(M, N, K, VK_COMPONENT_TYPE_FLOAT16_KHR, acctype, VK_SCOPE_SUBGROUP_KHR, coopmat_M, coopmat_N, coopmat_K, coopmat_subgroup_size, coopmat_acctype);
+        }
+
+        // the selected tile may use fp32 accumulation even when fp16 arithmetic was requested
+        opt_cm.use_fp16_arithmetic = coopmat_acctype == VK_COMPONENT_TYPE_FLOAT16_KHR;
+
+        use_qcom_cooperative_matrix = vkdev->info.support_cooperative_matrix_conversion();
+        const uint32_t qcom_required_subgroup_ops = VK_SUBGROUP_FEATURE_BASIC_BIT;
+        if ((vkdev->info.support_subgroup_ops() & qcom_required_subgroup_ops) != qcom_required_subgroup_ops)
+            use_qcom_cooperative_matrix = false;
+        if (opt_cm.use_bf16_storage || opt_cm.use_bf16_packed || !opt_cm.use_fp16_storage || !vkdev->info.support_fp16_arithmetic())
+            use_qcom_cooperative_matrix = false;
+
+        // qcom conversion assigns a row or column to each subgroup invocation
+        if (coopmat_M < 4 || (coopmat_M & (coopmat_M - 1)) || coopmat_M > coopmat_subgroup_size
+                || (coopmat_subgroup_size & (coopmat_subgroup_size - 1)) || coopmat_N < 8 || coopmat_N > 64 || (coopmat_N & (coopmat_N - 1))
+                || (coopmat_N != coopmat_subgroup_size && coopmat_N * 2 != coopmat_subgroup_size && coopmat_N * 4 != coopmat_subgroup_size)
+                || (opt_cm.use_fp16_arithmetic && coopmat_N < 16) || coopmat_K != 16)
+            use_qcom_cooperative_matrix = false;
+
+        if (use_qcom_cooperative_matrix)
+        {
+            const int output_tiles = (M + coopmat_M - 1) / coopmat_M * ((N + coopmat_N - 1) / coopmat_N);
+            // small grids with runtime K tails lose to the existing gemm path
+            if (output_tiles < 4 || (output_tiles < 16 && K % coopmat_K != 0 && (!constantA || !constantB)))
+                use_qcom_cooperative_matrix = false;
         }
 
         const bool use_khr_cooperative_matrix = vkdev->info.support_VK_KHR_cooperative_matrix();
-        if (coopmat_M == 0 || (use_khr_cooperative_matrix && (coopmat_M % 8 || coopmat_N % 8 || coopmat_K % 8)))
+        if (coopmat_M == 0 || (use_khr_cooperative_matrix && ((coopmat_M != 4 && coopmat_M % 8) || coopmat_N % 8 || coopmat_K % 8))
+                || (use_bf16_cooperative_matrix_emulation && (coopmat_M % 4 || coopmat_N % 4 || coopmat_K % 4))
+                || (vkdev->info.vendor_id() == 0x5143 && !use_qcom_cooperative_matrix))
         {
-            // fall back when an unpadded KHR row stride would violate the alignment requirement
+            // allow four-row tiles while retaining eight-element N/K tiles
             use_cooperative_matrix = false;
         }
         else
@@ -151,13 +348,18 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
             const int Kd4 = coopmat_K / 4;
             const size_t shared_a = 8 * std::max(coopmat_M * Kd4, coopmat_K * Md4);
             const size_t shared_b = 8 * std::max(coopmat_K * Nd4, coopmat_N * Kd4);
-            const size_t shared_o = 2 * coopmat_M * coopmat_N;
+            const size_t shared_o = (use_bf16_cooperative_matrix_emulation ? 4 : 2) * coopmat_M * coopmat_N;
+            // the bf16 emulation stages one scale per tile row and column and a workgroup fallback flag
+            const size_t shared_s = use_bf16_cooperative_matrix_emulation ? 4 : 0;
+            const size_t shared_scale_range = use_bf16_cooperative_matrix_emulation && (support_subgroup_ops & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) ? 16 : 0;
 
             for (;;)
             {
                 const size_t shared_bytes = shared_a * UNROLL_WG_M * UNROLL_SG_M * UNROLL_SG_K
                                             + shared_b * UNROLL_WG_N * UNROLL_SG_N * UNROLL_SG_K
-                                            + shared_o * UNROLL_WG_M * UNROLL_WG_N * UNROLL_SG_M * UNROLL_SG_N;
+                                            + shared_o * UNROLL_WG_M * UNROLL_WG_N * UNROLL_SG_M * UNROLL_SG_N
+                                            + shared_s * (coopmat_M * UNROLL_SG_M * UNROLL_WG_M + coopmat_N * UNROLL_SG_N * UNROLL_WG_N + 1)
+                                            + shared_scale_range * UNROLL_WG_M * UNROLL_WG_N;
                 const uint32_t invocations = coopmat_subgroup_size * UNROLL_WG_M * UNROLL_WG_N;
                 if (shared_bytes <= vkdev->info.max_shared_memory_size() && invocations <= vkdev->info.max_workgroup_invocations()
                         && invocations <= vkdev->info.max_workgroup_size_x() && (uint32_t)(UNROLL_WG_M * UNROLL_WG_N) <= vkdev->info.max_compute_workgroup_subgroups())
@@ -183,7 +385,190 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
         }
     }
 
-    if (use_cooperative_matrix)
+    int B_fallback_count = 0;
+    if (use_cooperative_matrix && use_bf16_cooperative_matrix_emulation)
+    {
+        const int block_m = coopmat_M * UNROLL_SG_M * UNROLL_WG_M;
+        const int block_n = coopmat_N * UNROLL_SG_N * UNROLL_WG_N;
+        const int64_t padded_m = gemm_bf16_padded_size(M, block_m);
+        const int64_t padded_n = gemm_bf16_padded_size(N, block_n);
+        const int64_t padded_k = gemm_bf16_padded_size(K, coopmat_K);
+
+        Mat A_scales;
+        Mat B_scales;
+        bool fallback = (constantA && padded_m * padded_k > INT_MAX) || (constantB && padded_n * padded_k > INT_MAX);
+        if (!fallback && constantA)
+        {
+            A_scales.create(M, (size_t)4u, 1);
+            if (A_scales.empty())
+                return -100;
+
+            compute_bf16_scales(A_data, A_scales, M, K, transA, opt);
+            const int* scales = A_scales;
+            for (int i = 0; i < M; i++)
+            {
+                if (scales[i] == 256)
+                {
+                    fallback = true;
+                    break;
+                }
+            }
+        }
+        if (!fallback && constantB)
+        {
+            B_scales.create(N, (size_t)4u, 1);
+            if (B_scales.empty())
+                return -100;
+
+            compute_bf16_scales(B_data, B_scales, N, K, !transB, opt);
+            int* scales = B_scales;
+            // 256 + index selects the original bf16 column
+            for (int j = 0; j < N; j++)
+            {
+                if (scales[j] == 256)
+                    scales[j] = 256 + B_fallback_count++;
+            }
+            fallback = B_fallback_count == N;
+        }
+
+        if (fallback)
+        {
+            use_cooperative_matrix = false;
+        }
+        else
+        {
+            if (constantA)
+            {
+                A_data_bf16_scales = A_scales;
+                A_data_packed.create((int)(block_m * padded_k), (int)(padded_m / block_m), (size_t)2u);
+                if (A_data_packed.empty())
+                    return -100;
+
+                pack_bf16s_cm_tiles(A_data, A_scales, A_data_packed, M, K, transA, coopmat_M, coopmat_K, UNROLL_SG_M, UNROLL_SG_K, UNROLL_WG_M, 0, opt);
+            }
+            if (constantB)
+            {
+                B_data_bf16_scales = B_scales;
+                B_data_packed.create((int)(block_n * padded_k), (int)(padded_n / block_n), (size_t)2u);
+                if (B_data_packed.empty())
+                    return -100;
+
+                pack_bf16s_cm_tiles(B_data, B_scales, B_data_packed, N, K, !transB, coopmat_N, coopmat_K, UNROLL_SG_N, UNROLL_SG_K, UNROLL_WG_N, 1, opt);
+
+                if (B_fallback_count)
+                {
+                    // packed bf16 loads need an even stride
+                    B_data_bf16_fallback.create((int)alignSize((size_t)K, 2), B_fallback_count, (size_t)2u);
+                    if (B_data_bf16_fallback.empty())
+                        return -100;
+
+                    pack_B_bf16_fallback(B_data, B_scales, B_data_bf16_fallback, N, K, transB, opt);
+                }
+            }
+        }
+    }
+
+    if (!use_cooperative_matrix)
+        use_bf16_cooperative_matrix_emulation = false;
+
+    if (use_bf16_cooperative_matrix_emulation)
+    {
+        uint32_t pack_local_size = 128;
+        if (constantK > 0)
+        {
+            const uint32_t pack_subgroup_size = vkdev->info.subgroup_size();
+            if (256 <= vkdev->info.max_workgroup_invocations() && 256 <= vkdev->info.max_workgroup_size_x()
+                    && 256 / pack_subgroup_size <= vkdev->info.max_compute_workgroup_subgroups())
+                pack_local_size = 256;
+
+            const int64_t padded_k = gemm_bf16_padded_size(constantK, coopmat_K);
+            const uint32_t min_local_size = std::max(4u, pack_subgroup_size);
+            // each invocation packs four depths per iteration
+            while (pack_local_size > min_local_size && padded_k <= (pack_local_size / 2) * 4)
+                pack_local_size /= 2;
+        }
+
+        uint32_t pack_reduce_size = pack_local_size;
+        if ((support_subgroup_ops & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) && vkdev->info.support_VK_EXT_subgroup_size_control())
+        {
+            // spirv 1.6 uses full subgroups when the local size is a multiple of the subgroup size
+            if (vkdev->info.queryMaintenance4Features().maintenance4 && pack_local_size % vkdev->info.max_subgroup_size() == 0)
+                pack_reduce_size = pack_local_size / vkdev->info.min_subgroup_size();
+            else
+                pack_reduce_size = std::min(pack_local_size, vkdev->info.max_compute_workgroup_subgroups());
+        }
+
+        if (!constantA)
+        {
+            std::vector<vk_specialization_type> specializations(9);
+            specializations[0].i = transA;
+            specializations[1].i = 0;
+            specializations[2].u32 = coopmat_M;
+            specializations[3].u32 = coopmat_K;
+            specializations[4].u32 = UNROLL_SG_M;
+            specializations[5].u32 = UNROLL_SG_K;
+            specializations[6].u32 = UNROLL_WG_M;
+            specializations[7].i = pack_local_size;
+            specializations[8].u32 = pack_reduce_size;
+
+            pipeline_gemm_pack_A_bf16s = new Pipeline(vkdev);
+            pipeline_gemm_pack_A_bf16s->set_local_size_xyz(pack_local_size, 1, 1);
+            pipeline_gemm_pack_A_bf16s->create(LayerShaderType::gemm_bf16s_cm_pack, opt_cm, specializations);
+        }
+
+        if (!constantB)
+        {
+            std::vector<vk_specialization_type> specializations(9);
+            specializations[0].i = !transB;
+            specializations[1].i = 1;
+            specializations[2].u32 = coopmat_N;
+            specializations[3].u32 = coopmat_K;
+            specializations[4].u32 = UNROLL_SG_N;
+            specializations[5].u32 = UNROLL_SG_K;
+            specializations[6].u32 = UNROLL_WG_N;
+            specializations[7].i = pack_local_size;
+            specializations[8].u32 = pack_reduce_size;
+
+            pipeline_gemm_pack_B_bf16s = new Pipeline(vkdev);
+            pipeline_gemm_pack_B_bf16s->set_local_size_xyz(pack_local_size, 1, 1);
+            pipeline_gemm_pack_B_bf16s->create(LayerShaderType::gemm_bf16s_cm_pack, opt_cm, specializations);
+        }
+
+        int outh = output_transpose ? constantN : constantM;
+        int out_elempack = outh ? (outh % 4 == 0 ? 4 : 1) : 0;
+
+        std::vector<vk_specialization_type> specializations(14 + 9);
+        specializations[0].f = alpha;
+        specializations[1].f = beta;
+        specializations[2].i = transA;
+        specializations[3].i = transB;
+        specializations[4].i = constantA;
+        specializations[5].i = constantB;
+        specializations[6].i = constantC;
+        specializations[7].i = constantM;
+        specializations[8].i = constantN;
+        specializations[9].i = constantK;
+        specializations[10].i = constant_broadcast_type_C;
+        specializations[11].i = output_transpose;
+        specializations[12].i = output_elempack ? output_elempack : out_elempack;
+        specializations[13].i = B_fallback_count != 0;
+
+        specializations[14 + 0].u32 = coopmat_M;
+        specializations[14 + 1].u32 = coopmat_N;
+        specializations[14 + 2].u32 = coopmat_K;
+        specializations[14 + 3].u32 = coopmat_subgroup_size;
+        specializations[14 + 4].u32 = UNROLL_SG_M;
+        specializations[14 + 5].u32 = UNROLL_SG_N;
+        specializations[14 + 6].u32 = UNROLL_SG_K;
+        specializations[14 + 7].u32 = UNROLL_WG_M;
+        specializations[14 + 8].u32 = UNROLL_WG_N;
+
+        pipeline_gemm = new Pipeline(vkdev);
+        pipeline_gemm->set_subgroup_size(coopmat_subgroup_size);
+        pipeline_gemm->set_local_size_xyz(coopmat_subgroup_size * UNROLL_WG_M * UNROLL_WG_N, 1, 1);
+        pipeline_gemm->create(LayerShaderType::gemm_bf16s_cm, opt_cm, specializations);
+    }
+    else if (use_cooperative_matrix)
     {
         if (constantA == 1)
         {
@@ -560,7 +945,14 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
         pipeline_gemm = new Pipeline(vkdev);
         pipeline_gemm->set_subgroup_size(coopmat_subgroup_size);
         pipeline_gemm->set_local_size_xyz(coopmat_subgroup_size * UNROLL_WG_M * UNROLL_WG_N, 1, 1);
-        pipeline_gemm->create(LayerShaderType::gemm_cm, opt, specializations);
+        if (use_qcom_cooperative_matrix)
+        {
+            specializations.resize(28);
+            specializations[27].u32 = opt_cm.use_fp16_arithmetic ? coopmat_N / 2 : coopmat_N;
+            pipeline_gemm->create(LayerShaderType::gemm_cm_qcom, opt_cm, specializations);
+        }
+        else
+            pipeline_gemm->create(LayerShaderType::gemm_cm, opt_cm, specializations);
 
         if (use_output_pack_variants)
         {
@@ -569,7 +961,10 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
             pipeline_gemm_pack4 = new Pipeline(vkdev);
             pipeline_gemm_pack4->set_subgroup_size(coopmat_subgroup_size);
             pipeline_gemm_pack4->set_local_size_xyz(coopmat_subgroup_size * UNROLL_WG_M * UNROLL_WG_N, 1, 1);
-            pipeline_gemm_pack4->create(LayerShaderType::gemm_cm, opt, specializations);
+            if (use_qcom_cooperative_matrix)
+                pipeline_gemm_pack4->create(LayerShaderType::gemm_cm_qcom, opt_cm, specializations);
+            else
+                pipeline_gemm_pack4->create(LayerShaderType::gemm_cm, opt_cm, specializations);
         }
     }
     else if (opt.use_shader_local_memory)
@@ -703,6 +1098,12 @@ int Gemm_vulkan::destroy_pipeline(const Option& /*opt*/)
     delete pipeline_gemm_pack4;
     pipeline_gemm_pack4 = 0;
 
+    delete pipeline_gemm_pack_A_bf16s;
+    pipeline_gemm_pack_A_bf16s = 0;
+
+    delete pipeline_gemm_pack_B_bf16s;
+    pipeline_gemm_pack_B_bf16s = 0;
+
 #if NCNN_INT8
     delete pipeline_gemm_quantize_A_int8;
     pipeline_gemm_quantize_A_int8 = 0;
@@ -720,6 +1121,7 @@ int Gemm_vulkan::destroy_pipeline(const Option& /*opt*/)
     use_subgroup_ops = false;
 
     use_cooperative_matrix = false;
+    use_bf16_cooperative_matrix_emulation = false;
     coopmat_M = 0;
     coopmat_N = 0;
     coopmat_K = 0;
@@ -748,11 +1150,25 @@ int Gemm_vulkan::upload_model(VkTransfer& cmd, const Option& opt)
     }
 #endif
 
+    // upload integer scale exponents without converting them to 16-bit storage
+    Option opt_scale = opt;
+    opt_scale.use_fp16_packed = false;
+    opt_scale.use_fp16_storage = false;
+    opt_scale.use_bf16_packed = false;
+    opt_scale.use_bf16_storage = false;
+
     if (constantA)
     {
         cmd.record_upload(A_data_packed, A_data_gpu, opt);
 
         A_data_packed.release();
+
+        if (use_bf16_cooperative_matrix_emulation)
+        {
+            cmd.record_upload(A_data_bf16_scales, A_data_bf16_scales_gpu, opt_scale);
+
+            A_data_bf16_scales.release();
+        }
     }
 
     if (constantB)
@@ -760,6 +1176,20 @@ int Gemm_vulkan::upload_model(VkTransfer& cmd, const Option& opt)
         cmd.record_upload(B_data_packed, B_data_gpu, opt);
 
         B_data_packed.release();
+
+        if (use_bf16_cooperative_matrix_emulation)
+        {
+            cmd.record_upload(B_data_bf16_scales, B_data_bf16_scales_gpu, opt_scale);
+
+            B_data_bf16_scales.release();
+
+            if (!B_data_bf16_fallback.empty())
+            {
+                cmd.record_upload(B_data_bf16_fallback, B_data_bf16_fallback_gpu, opt);
+
+                B_data_bf16_fallback.release();
+            }
+        }
     }
 
     if (constantC && constant_broadcast_type_C != -1)
@@ -787,20 +1217,8 @@ int Gemm_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkM
     }
 #endif
 
-    const VkMat& A0 = constantA ? A_data_gpu : bottom_blobs[0];
-    const VkMat& B0 = constantB ? B_data_gpu : constantA ? bottom_blobs[0] : bottom_blobs[1];
-
-    VkMat A = A0;
-    VkMat B = B0;
-
-    if (constantA && !vkdev->is_device_local(A0.data->memory_type_index))
-    {
-        cmd.record_clone(A0, A, opt);
-    }
-    if (constantB && !vkdev->is_device_local(B0.data->memory_type_index))
-    {
-        cmd.record_clone(B0, B, opt);
-    }
+    const VkMat& A = constantA ? A_data_gpu : bottom_blobs[0];
+    const VkMat& B = constantB ? B_data_gpu : constantA ? bottom_blobs[0] : bottom_blobs[1];
 
     const int A_elempack = A.elempack;
     const int B_elempack = B.elempack;
@@ -903,7 +1321,118 @@ int Gemm_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkM
     if (top_blob.empty())
         return -100;
 
-    if (use_cooperative_matrix)
+    if (use_bf16_cooperative_matrix_emulation)
+    {
+        const int block_m = coopmat_M * UNROLL_SG_M * UNROLL_WG_M;
+        const int block_n = coopmat_N * UNROLL_SG_N * UNROLL_WG_N;
+        const int64_t padded_m = gemm_bf16_padded_size(M, block_m);
+        const int64_t padded_n = gemm_bf16_padded_size(N, block_n);
+        const int64_t padded_k = gemm_bf16_padded_size(K, coopmat_K);
+        const int64_t gemm_groups = (padded_m / block_m) * (padded_n / block_n);
+        const uint32_t gemm_local_size = pipeline_gemm->local_size_x();
+        if (gemm_groups > INT_MAX / gemm_local_size)
+            return -1;
+
+        const int A_hstep = A.dims == 3 ? A.cstep : A.dims == 2 ? A.w : transA ? M : K;
+        const int B_hstep = B.dims == 3 ? B.cstep : B.dims == 2 ? B.w : transB ? K : N;
+
+        VkMat A_packed = A_data_gpu;
+        VkMat A_scales = A_data_bf16_scales_gpu;
+        if (!constantA)
+        {
+            const int64_t packed_size = padded_m * padded_k;
+            const int64_t dispatcher_w = padded_m / 4 * pipeline_gemm_pack_A_bf16s->local_size_x();
+            if (packed_size > INT_MAX || dispatcher_w > INT_MAX)
+                return -1;
+
+            A_packed.create((int)packed_size, (size_t)2u, 1, opt.workspace_vkallocator);
+            A_scales.create(M, (size_t)4u, 1, opt.workspace_vkallocator);
+            if (A_packed.empty() || A_scales.empty())
+                return -100;
+
+            std::vector<VkMat> bindings(4);
+            bindings[0] = A;
+            bindings[1] = A;
+            bindings[2] = A_packed;
+            bindings[3] = A_scales;
+
+            std::vector<vk_constant_type> constants(4);
+            constants[0].i = M;
+            constants[1].i = K;
+            constants[2].i = A_hstep;
+            constants[3].i = A_elempack;
+
+            // one workgroup scales and packs four rows, including the zero padding
+            VkMat dispatcher;
+            dispatcher.w = (int)dispatcher_w;
+            dispatcher.h = 1;
+            dispatcher.c = 1;
+            cmd.record_pipeline(pipeline_gemm_pack_A_bf16s, bindings, constants, dispatcher);
+        }
+
+        VkMat B_packed = B_data_gpu;
+        VkMat B_scales = B_data_bf16_scales_gpu;
+        if (!constantB)
+        {
+            const int64_t packed_size = padded_n * padded_k;
+            const int64_t dispatcher_w = padded_n / 4 * pipeline_gemm_pack_B_bf16s->local_size_x();
+            if (packed_size > INT_MAX || dispatcher_w > INT_MAX)
+                return -1;
+
+            B_packed.create((int)packed_size, (size_t)2u, 1, opt.workspace_vkallocator);
+            B_scales.create(N, (size_t)4u, 1, opt.workspace_vkallocator);
+            if (B_packed.empty() || B_scales.empty())
+                return -100;
+
+            std::vector<VkMat> bindings(4);
+            bindings[0] = B;
+            bindings[1] = B;
+            bindings[2] = B_packed;
+            bindings[3] = B_scales;
+
+            std::vector<vk_constant_type> constants(4);
+            constants[0].i = N;
+            constants[1].i = K;
+            constants[2].i = B_hstep;
+            constants[3].i = B_elempack;
+
+            VkMat dispatcher;
+            dispatcher.w = (int)dispatcher_w;
+            dispatcher.h = 1;
+            dispatcher.c = 1;
+            cmd.record_pipeline(pipeline_gemm_pack_B_bf16s, bindings, constants, dispatcher);
+        }
+
+        std::vector<VkMat> bindings(9);
+        bindings[0] = top_blob;
+        bindings[1] = A_packed;
+        bindings[2] = B_packed;
+        bindings[3] = C;
+        bindings[4] = top_blob;
+        bindings[5] = A_scales;
+        bindings[6] = B_scales;
+        bindings[7] = constantA ? VkMat() : A;
+        bindings[8] = constantB ? B_data_bf16_fallback_gpu : B;
+
+        std::vector<vk_constant_type> constants(10);
+        constants[0].i = M;
+        constants[1].i = N;
+        constants[2].i = K;
+        constants[3].i = broadcast_type_C;
+        constants[4].i = A_hstep;
+        constants[5].i = B_hstep;
+        constants[6].i = A_elempack;
+        constants[7].i = B_elempack;
+        constants[8].i = top_blob.dims == 3 ? top_blob.cstep : top_blob.w;
+        constants[9].i = out_elempack;
+
+        VkMat dispatcher;
+        dispatcher.w = (int)(gemm_groups * gemm_local_size);
+        dispatcher.h = 1;
+        dispatcher.c = 1;
+        cmd.record_pipeline(pipeline_gemm, bindings, constants, dispatcher);
+    }
+    else if (use_cooperative_matrix)
     {
         std::vector<VkMat> bindings(5);
         bindings[0] = top_blob;
@@ -1014,6 +1543,7 @@ int Gemm_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompute& c
 int Gemm_vulkan::create_pipeline_int8(const Option& opt)
 {
     Option opt_int8 = opt;
+    bool use_qcom_cooperative_matrix = false;
     opt_int8.use_fp16_arithmetic = false;
     opt_int8.use_int16_packed = false;
     opt_int8.use_int16_storage = false;
@@ -1031,6 +1561,18 @@ int Gemm_vulkan::create_pipeline_int8(const Option& opt)
         int K = constantK ? constantK : 1024;
 
         vkdev->info.get_optimal_cooperative_matrix_mnk(M, N, K, VK_COMPONENT_TYPE_SINT8_KHR, VK_COMPONENT_TYPE_SINT32_KHR, VK_SCOPE_SUBGROUP_KHR, coopmat_M, coopmat_N, coopmat_K, coopmat_subgroup_size);
+
+        use_qcom_cooperative_matrix = vkdev->info.support_cooperative_matrix_conversion();
+        const uint32_t qcom_required_subgroup_ops = VK_SUBGROUP_FEATURE_BASIC_BIT;
+        if ((vkdev->info.support_subgroup_ops() & qcom_required_subgroup_ops) != qcom_required_subgroup_ops)
+            use_qcom_cooperative_matrix = false;
+
+        // qcom conversion assigns a row or column to each subgroup invocation
+        if (coopmat_M < 4 || (coopmat_M & (coopmat_M - 1)) || coopmat_M > coopmat_subgroup_size
+                || (coopmat_subgroup_size & (coopmat_subgroup_size - 1)) || coopmat_N < 8 || coopmat_N > 64 || (coopmat_N & (coopmat_N - 1))
+                || (coopmat_N != coopmat_subgroup_size && coopmat_N * 2 != coopmat_subgroup_size && coopmat_N * 4 != coopmat_subgroup_size)
+                || coopmat_K != 32)
+            use_qcom_cooperative_matrix = false;
 
         if (coopmat_M == 0 || coopmat_N == 0 || coopmat_K == 0)
         {
@@ -1317,42 +1859,94 @@ int Gemm_vulkan::create_pipeline_int8(const Option& opt)
                 return -100;
             B_data_int8_packed.fill(0);
 
-            #pragma omp parallel for num_threads(opt.num_threads)
-            for (int bn = 0; bn < blocks_n; bn++)
+            if (use_qcom_cooperative_matrix)
             {
-                signed char* p = B_data_int8_packed.row<signed char>(bn);
-
-                for (int kg = 0; kg < kkg; kg++)
+                #pragma omp parallel for num_threads(opt.num_threads)
+                for (int bn = 0; bn < blocks_n; bn++)
                 {
-                    for (int wn = 0; wn < UNROLL_WG_N; wn++)
-                    {
-                        for (int zk = 0; zk < UNROLL_SG_K; zk++)
-                        {
-                            const int kt = kg * UNROLL_SG_K + zk;
-                            for (int zn = 0; zn < UNROLL_SG_N; zn++)
-                            {
-                                for (int i = 0; i < coopmat_K; i++)
-                                {
-                                    for (int j4 = 0; j4 < coopmat_Nd4; j4++)
-                                    {
-                                        for (int r = 0; r < 4; r++)
-                                        {
-                                            const int gni = ((bn * UNROLL_WG_N + wn) * UNROLL_SG_N + zn) * coopmat_N + j4 * 4 + r;
-                                            const int gki = kt * coopmat_K + i;
+                    signed char* p = B_data_int8_packed.row<signed char>(bn);
 
-                                            if (kt < kk && gni < constantN && gki < constantK)
+                    for (int kg = 0; kg < kkg; kg++)
+                    {
+                        for (int wn = 0; wn < UNROLL_WG_N; wn++)
+                        {
+                            for (int zk = 0; zk < UNROLL_SG_K; zk++)
+                            {
+                                const int kt = kg * UNROLL_SG_K + zk;
+                                for (int zn = 0; zn < UNROLL_SG_N; zn++)
+                                {
+                                    for (int i = 0; i < coopmat_K; i++)
+                                    {
+                                        for (int j4 = 0; j4 < coopmat_Nd4; j4++)
+                                        {
+                                            for (int r = 0; r < 4; r++)
                                             {
-                                                const int offset = ((kg * UNROLL_WG_N + wn) * (UNROLL_SG_K * UNROLL_SG_N * coopmat_K * coopmat_Nd4p) + ((zk * UNROLL_SG_N + zn) * coopmat_K + i) * coopmat_Nd4p + j4) * 4 + r;
-                                                if (B_data.elemsize == (size_t)1u)
+                                                const int gni = ((bn * UNROLL_WG_N + wn) * UNROLL_SG_N + zn) * coopmat_N + j4 * 4 + r;
+                                                const int gki = kt * coopmat_K + i;
+
+                                                if (kt < kk && gni < constantN && gki < constantK)
                                                 {
-                                                    p[offset] = transB ? B_data.row<const signed char>(gni)[gki] : B_data.row<const signed char>(gki)[gni];
+                                                    const int offset = ((kg * UNROLL_WG_N + wn) * UNROLL_SG_K * UNROLL_SG_N + zk * UNROLL_SG_N + zn) * coopmat_K * coopmat_Nd4p * 4 + (j4 * 4 + r) * coopmat_K + i;
+                                                    if (B_data.elemsize == (size_t)1u)
+                                                    {
+                                                        p[offset] = transB ? B_data.row<const signed char>(gni)[gki] : B_data.row<const signed char>(gki)[gni];
+                                                    }
+                                                    else
+                                                    {
+                                                        const float v = transB ? B_data.row(gni)[gki] : B_data.row(gki)[gni];
+                                                        const float descale = B_data_int8_descale[0];
+                                                        const float scale = descale == 0.f ? 1.f : 1.f / descale;
+                                                        p[offset] = float2int8(v * scale);
+                                                    }
                                                 }
-                                                else
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            else
+            {
+                #pragma omp parallel for num_threads(opt.num_threads)
+                for (int bn = 0; bn < blocks_n; bn++)
+                {
+                    signed char* p = B_data_int8_packed.row<signed char>(bn);
+
+                    for (int kg = 0; kg < kkg; kg++)
+                    {
+                        for (int wn = 0; wn < UNROLL_WG_N; wn++)
+                        {
+                            for (int zk = 0; zk < UNROLL_SG_K; zk++)
+                            {
+                                const int kt = kg * UNROLL_SG_K + zk;
+                                for (int zn = 0; zn < UNROLL_SG_N; zn++)
+                                {
+                                    for (int i = 0; i < coopmat_K; i++)
+                                    {
+                                        for (int j4 = 0; j4 < coopmat_Nd4; j4++)
+                                        {
+                                            for (int r = 0; r < 4; r++)
+                                            {
+                                                const int gni = ((bn * UNROLL_WG_N + wn) * UNROLL_SG_N + zn) * coopmat_N + j4 * 4 + r;
+                                                const int gki = kt * coopmat_K + i;
+
+                                                if (kt < kk && gni < constantN && gki < constantK)
                                                 {
-                                                    const float v = transB ? B_data.row(gni)[gki] : B_data.row(gki)[gni];
-                                                    const float descale = B_data_int8_descale[0];
-                                                    const float scale = descale == 0.f ? 1.f : 1.f / descale;
-                                                    p[offset] = float2int8(v * scale);
+                                                    const int offset = ((kg * UNROLL_WG_N + wn) * (UNROLL_SG_K * UNROLL_SG_N * coopmat_K * coopmat_Nd4p) + ((zk * UNROLL_SG_N + zn) * coopmat_K + i) * coopmat_Nd4p + j4) * 4 + r;
+                                                    if (B_data.elemsize == (size_t)1u)
+                                                    {
+                                                        p[offset] = transB ? B_data.row<const signed char>(gni)[gki] : B_data.row<const signed char>(gki)[gni];
+                                                    }
+                                                    else
+                                                    {
+                                                        const float v = transB ? B_data.row(gni)[gki] : B_data.row(gki)[gni];
+                                                        const float descale = B_data_int8_descale[0];
+                                                        const float scale = descale == 0.f ? 1.f : 1.f / descale;
+                                                        p[offset] = float2int8(v * scale);
+                                                    }
                                                 }
                                             }
                                         }
@@ -1549,7 +2143,14 @@ int Gemm_vulkan::create_pipeline_int8(const Option& opt)
         pipeline_gemm = new Pipeline(vkdev);
         pipeline_gemm->set_subgroup_size(coopmat_subgroup_size);
         pipeline_gemm->set_local_size_xyz(coopmat_subgroup_size * UNROLL_WG_M * UNROLL_WG_N, 1, 1);
-        pipeline_gemm->create(LayerShaderType::gemm_int8_cm, opt_int8, specializations);
+        if (use_qcom_cooperative_matrix)
+        {
+            specializations.resize(19);
+            specializations[18].u32 = constantB;
+            pipeline_gemm->create(LayerShaderType::gemm_int8_cm_qcom, opt_int8, specializations);
+        }
+        else
+            pipeline_gemm->create(LayerShaderType::gemm_int8_cm, opt_int8, specializations);
 
         if (use_output_pack_variants)
         {
@@ -1558,7 +2159,10 @@ int Gemm_vulkan::create_pipeline_int8(const Option& opt)
             pipeline_gemm_pack4 = new Pipeline(vkdev);
             pipeline_gemm_pack4->set_subgroup_size(coopmat_subgroup_size);
             pipeline_gemm_pack4->set_local_size_xyz(coopmat_subgroup_size * UNROLL_WG_M * UNROLL_WG_N, 1, 1);
-            pipeline_gemm_pack4->create(LayerShaderType::gemm_int8_cm, opt_int8, specializations);
+            if (use_qcom_cooperative_matrix)
+                pipeline_gemm_pack4->create(LayerShaderType::gemm_int8_cm_qcom, opt_int8, specializations);
+            else
+                pipeline_gemm_pack4->create(LayerShaderType::gemm_int8_cm, opt_int8, specializations);
         }
     }
     else
