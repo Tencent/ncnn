@@ -760,8 +760,9 @@ int Gemm::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
 // so I have to disable vectorize here
 __attribute__((optimize("no-tree-vectorize")))
 #endif
-static int gemm_transB_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_scales, const Mat& input_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int M, int N, int K, int transA,
-                               int output_transpose, float alpha, float beta, int block_size, bool is_q8_0, const Option& opt)
+static int
+gemm_transB_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_scales, const Mat& input_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int M, int N, int K, int transA,
+                    int output_transpose, float alpha, float beta, int block_size, bool is_q8_0, const Option& opt)
 {
     const int block_count = (K - 1) / block_size + 1;
 
