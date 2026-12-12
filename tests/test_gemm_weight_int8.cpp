@@ -11,12 +11,12 @@
 static ncnn::ParamDict make_gemm_param(int quantize_term, int N, int K)
 {
     ncnn::ParamDict pd;
-    pd.set(3, 1);     // transB
-    pd.set(5, 1);     // constantB
-    pd.set(6, 1);     // constantC
-    pd.set(8, N);     // constantN
-    pd.set(9, K);     // constantK
-    pd.set(10, -1);   // constant_broadcast_type_C
+    pd.set(3, 1);              // transB
+    pd.set(5, 1);              // constantB
+    pd.set(6, 1);              // constantC
+    pd.set(8, N);              // constantN
+    pd.set(9, K);              // constantK
+    pd.set(10, -1);            // constant_broadcast_type_C
     pd.set(18, quantize_term); // quantize_term
     return pd;
 }

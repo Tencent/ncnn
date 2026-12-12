@@ -28,7 +28,7 @@ static void dequantize_B_tile_int4s_bf16s(const Mat& B, const Mat& B_descales, M
 {
 #if NCNN_RUNTIME_CPU && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
     dequantize_B_tile_int4s_bf16s_bf16(B, B_descales, BT_tile, j, max_jj, k, max_kk, block_size);
-#else  // NCNN_RUNTIME_CPU && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
+#else // NCNN_RUNTIME_CPU && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
     const int k_end = k + max_kk;
     const int g0 = k / block_size;
     const int g_end = (k_end - 1) / block_size + 1;
@@ -259,7 +259,7 @@ static void dequantize_B_tile_int6s_bf16s(const Mat& B, const Mat& B_descales, M
 {
 #if NCNN_RUNTIME_CPU && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
     dequantize_B_tile_int6s_bf16s_bf16(B, B_descales, BT_tile, j, max_jj, k, max_kk, block_size);
-#else  // NCNN_RUNTIME_CPU && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
+#else // NCNN_RUNTIME_CPU && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
     const int k_end = k + max_kk;
     const int g0 = k / block_size;
     const int g_end = (k_end - 1) / block_size + 1;
@@ -491,7 +491,7 @@ static void dequantize_B_tile_int8s_bf16s(const Mat& B, const Mat& B_descales, M
 {
 #if NCNN_RUNTIME_CPU && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
     dequantize_B_tile_int8s_bf16s_bf16(B, B_descales, BT_tile, j, max_jj, k, max_kk, block_size);
-#else  // NCNN_RUNTIME_CPU && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
+#else // NCNN_RUNTIME_CPU && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
     const int k_end = k + max_kk;
     const int g0 = k / block_size;
     const int g_end = (k_end - 1) / block_size + 1;
