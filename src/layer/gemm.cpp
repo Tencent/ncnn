@@ -787,7 +787,7 @@ static float quantize_A_row_int8(const float* ptrA, signed char* outptr, int K)
 }
 
 static void gemm_transB_int8s_row(const float* ptrA, const signed char* ptrA_int8, float A_descale, const Mat& B, const Mat& B_descales, const float* ptrC, Mat& top_blob,
-                                 int i, int j, int max_jj, int K, int N, bool is_q8_0, float alpha, float beta, int broadcast_type_C, int output_transpose)
+                                  int i, int j, int max_jj, int K, int N, bool is_q8_0, float alpha, float beta, int broadcast_type_C, int output_transpose)
 {
     const size_t out_hstep = top_blob.dims == 3 ? top_blob.cstep : (size_t)top_blob.w;
     for (int jj = 0; jj < max_jj; jj++)
@@ -838,7 +838,7 @@ static void gemm_transB_int8s_row(const float* ptrA, const signed char* ptrA_int
 }
 
 static int gemm_transB_int8s(const Mat& A, int transA, int rotation_group, const Mat& B, const Mat& B_descales, const Mat& C, Mat& top_blob,
-                              int M, int N, int K, bool is_q8_0, bool use_int8, float alpha, float beta, int broadcast_type_C, int output_transpose, const Option& opt)
+                             int M, int N, int K, bool is_q8_0, bool use_int8, float alpha, float beta, int broadcast_type_C, int output_transpose, const Option& opt)
 {
     const bool parallel_n = M < opt.num_threads && N > M;
     const int num_threads = parallel_n ? std::min(opt.num_threads, N) : std::min(opt.num_threads, M);
