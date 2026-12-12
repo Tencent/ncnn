@@ -467,6 +467,38 @@ static int test_gemm_int8s_broadcast(int M, int N, int K, int transA, int broadc
     return ret;
 }
 
+static int test_gemm_convrot_small_input()
+{
+    const int K = 32;
+    ncnn::ParamDict pd = make_gemm_param(902, 1, K);
+    pd.set(23, 4); // weight_int8_rotation
+
+    // a constant row is unchanged by the regular hadamard transform
+    ncnn::Mat A(K, 1);
+    A.fill(1e-31f);
+
+    std::vector<ncnn::Mat> weights(2);
+    weights[0].create(K, 1, (size_t)1u);
+    memset(weights[0].data, 1, K);
+    weights[1].create(1);
+    weights[1][0] = 1e31f;
+
+    ncnn::Mat out;
+    int ret = test_layer_naive(ncnn::layer_to_index("Gemm"), pd, weights, A, out, 0);
+    ncnn::Mat ref(1, 1);
+    ref[0] = (float)K;
+    if (ret != 0 || CompareMat(ref, out) != 0)
+    {
+        fprintf(stderr, "test_gemm_convrot_small_input failed\n");
+        return -1;
+    }
+
+    ncnn::Option opt = gemm_option();
+    opt.use_packing_layout = false;
+    opt.use_int8_inference = true;
+    return test_layer_opt("Gemm", pd, weights, opt, A);
+}
+
 static int test_gemm_weight_int8_cpu()
 {
     ncnn::Option opt = gemm_option();
@@ -479,7 +511,8 @@ static int test_gemm_weight_int8_cpu()
     ncnn::Option opt_bf16 = opt;
     opt_bf16.use_bf16_storage = true;
 
-    if (test_gemm_int8s_broadcast(1, 7, 5, 0, -1, 1, 0, 0)
+    if (test_gemm_convrot_small_input()
+            || test_gemm_int8s_broadcast(1, 7, 5, 0, -1, 1, 0, 0)
             || test_gemm_int8s_broadcast(28, 36, 91, 0, 4, 1, 0, 0)
             || test_gemm_int8s_broadcast(16, 33, 17, 1, 3, 0, 0, 1)
             || test_gemm_int8s_broadcast(32, 32, 127, 0, 2, 1, 1, 0)

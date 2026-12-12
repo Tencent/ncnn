@@ -819,9 +819,10 @@ static const float* prepare_gemm_input_row(const Mat& A, int transA, int rotatio
         float absmax = 0.f;
         for (int k = 0; k < K; k++)
             absmax = std::max(absmax, fabsf(ptr[k]));
-        descale = std::max(absmax / 127.f, 1e-30f);
+        const float scale = absmax == 0.f ? 1.f : 127.f / absmax;
+        descale = absmax / 127.f;
         for (int k = 0; k < K; k++)
-            row_int8[k] = float2int8(ptr[k] / descale);
+            row_int8[k] = float2int8(ptr[k] * scale);
     }
 
     return ptr;

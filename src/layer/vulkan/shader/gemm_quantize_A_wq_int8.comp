@@ -94,7 +94,8 @@ void main()
         barrier();
     }
 
-    const float descale = max(maxima[0] / 127.f, 1e-30f);
+    const float descale = maxima[0] / 127.f;
+    const float scale = maxima[0] == 0.f ? 1.f : 127.f / maxima[0];
     if (lane == 0)
         A_descales_data[m * (p.K4 / K4) + g] = descale;
 
@@ -113,7 +114,7 @@ void main()
                     v[i] = rotation_size != 0 ? rotated[k] : load_a(m, k);
             }
         }
-        v /= descale;
+        v *= scale;
         i8buffer_st4(A_int8_data, m * p.K4 + k4_start + k4, float2int8vec4(v));
     }
 }
