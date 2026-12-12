@@ -543,7 +543,7 @@ int Convolution_riscv::create_pipeline_int8_rvv(const Option& opt)
 
     bool prefer_winograd = (opt.use_winograd23_convolution || opt.use_winograd43_convolution) && (num_input > 8 || num_output > 8);
 #if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
-    const bool use_xsmtvdot = opt.use_sgemm_convolution && convolution_int8_support_xsmtvdot();
+    const bool use_xsmtvdot = opt.use_sgemm_convolution && cpu_support_riscv_xsmtvdot() && csrr_vlenb() == 32;
     if (use_xsmtvdot)
         prefer_winograd = false;
 #endif
@@ -668,7 +668,7 @@ int Convolution_riscv::forward_int8_rvv(const Mat& bottom_blob, Mat& top_blob, c
     const int num_input = bottom_blob_bordered.c * bottom_blob_bordered.elempack;
     bool prefer_winograd = (opt.use_winograd23_convolution || opt.use_winograd43_convolution) && (num_input > 8 || num_output > 8);
 #if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
-    if (opt.use_sgemm_convolution && convolution_int8_support_xsmtvdot())
+    if (opt.use_sgemm_convolution && cpu_support_riscv_xsmtvdot() && csrr_vlenb() == 32)
         prefer_winograd = false;
 #endif
 

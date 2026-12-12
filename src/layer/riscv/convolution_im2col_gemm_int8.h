@@ -4,15 +4,6 @@
 #if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
 int convolution_im2col_gemm_transform_kernel_int8_xsmtvdot(const Mat& kernel, Mat& AT, int inch, int outch, int kernel_w, int kernel_h, const Option& opt);
 int convolution_im2col_gemm_int8_xsmtvdot(const Mat& bottom_blob, Mat& top_blob, const Mat& AT, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int nT, const Option& opt);
-
-static inline bool convolution_int8_support_xsmtvdot()
-{
-#if NCNN_RUNTIME_CPU
-    if (!cpu_support_riscv_xsmtvdot())
-        return false;
-#endif
-    return csrr_vlenb() == 32;
-}
 #endif
 
 static void convolution_im2col_pack_A_tile_int8_rvv(const Mat& kernel, Mat& AT, int i, int max_ii, int k, int max_kk, int K)
@@ -861,7 +852,7 @@ static void convolution_im2col_input_tile_int8_rvv(const Mat& bottom_blob, Mat& 
 static int convolution_im2col_gemm_transform_kernel_int8_rvv(const Mat& kernel, Mat& AT, int inch, int outch, int kernel_w, int kernel_h, const Option& opt)
 {
 #if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
-    if (convolution_int8_support_xsmtvdot())
+    if (cpu_support_riscv_xsmtvdot() && csrr_vlenb() == 32)
         return convolution_im2col_gemm_transform_kernel_int8_xsmtvdot(kernel, AT, inch, outch, kernel_w, kernel_h, opt);
 #endif
 
@@ -900,7 +891,7 @@ static int convolution_im2col_gemm_transform_kernel_int8_rvv(const Mat& kernel, 
 static int convolution_im2col_gemm_int8_rvv(const Mat& bottom_blob, Mat& top_blob, const Mat& AT, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int nT, const Option& opt)
 {
 #if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
-    if (convolution_int8_support_xsmtvdot())
+    if (cpu_support_riscv_xsmtvdot() && csrr_vlenb() == 32)
         return convolution_im2col_gemm_int8_xsmtvdot(bottom_blob, top_blob, AT, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, nT, opt);
 #endif
 

@@ -2988,13 +2988,11 @@ int cpu_support_riscv_zvfbfwma()
 
 int cpu_support_riscv_xsmtvdot()
 {
+#if !NCNN_RUNTIME_CPU && NCNN_XSMTVDOT
+    return 1;
+#elif __riscv && (defined __ANDROID__ || defined __linux__)
     try_initialize_global_cpu_info();
-#if defined __ANDROID__ || defined __linux__
-#if __riscv
     return g_cpu_support_riscv_xsmtvdot;
-#else
-    return 0;
-#endif
 #else
     return 0;
 #endif
