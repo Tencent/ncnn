@@ -28,7 +28,7 @@ void main()
     for (int i = lane; i < rotation_size; i += local_size_x)
     {
         const int k = k0 + i;
-const int row = transA == 1 ? k : m;
+        const int row = transA == 1 ? k : m;
         const int col = transA == 1 ? m : k;
         int offset = row * p.A_hstep + col;
         if (p.A_elempack == 4)

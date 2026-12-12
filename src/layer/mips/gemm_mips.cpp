@@ -6198,7 +6198,6 @@ static int gemm_BT_mips_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_desca
             return -100;
     }
 
-
     Mat topT(tile_m * tile_n, 1, nT, 4u, opt.workspace_allocator);
     if (topT.empty())
         return -100;
