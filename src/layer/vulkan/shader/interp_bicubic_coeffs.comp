@@ -9,7 +9,7 @@ layout(constant_id = 0) const int align_corner = 0;
 layout(constant_id = shape_constant_id_offset + 0) const int w = 0;
 layout(constant_id = shape_constant_id_offset + 1) const int outw = 0;
 
-layout(binding = 0) writeonly buffer alpha_blob { sfpvec4 alpha_blob_data[]; };
+layout(binding = 0) writeonly buffer alpha_blob { vec4 alpha_blob_data[]; };
 layout(binding = 1) writeonly buffer xofs_blob { int xofs_blob_data[]; };
 
 layout(push_constant) uniform parameter
@@ -93,7 +93,7 @@ void main()
         }
     }
 
-    buffer_st4(alpha_blob_data, gx, afpvec4(coeffs));
+    alpha_blob_data[gx] = coeffs;
 
     xofs_blob_data[gx] = sx;
 }
