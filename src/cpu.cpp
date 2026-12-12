@@ -2297,7 +2297,7 @@ static void initialize_global_cpu_info()
     g_cpu_support_riscv_zvfh = ruapu_supports("zvfh") || ruapu_supports("xtheadvector"); // xtheadvector implies zvfh
     g_cpu_support_riscv_zvfbfmin = ruapu_supports("zvfbfmin");
     g_cpu_support_riscv_zvfbfwma = ruapu_supports("zvfbfwma");
-    g_cpu_support_riscv_xsmtvdot = ruapu_supports("spacemitvmadot");
+    g_cpu_support_riscv_xsmtvdot = ruapu_supports("xsmtvmadoti8");
     g_cpu_support_riscv_xtheadvector = ruapu_supports("xtheadvector");
 #endif // __riscv
 #endif // defined __ANDROID__ || defined __linux__
