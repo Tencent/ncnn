@@ -18,9 +18,9 @@ layout(constant_id = shape_constant_id_offset + 9) const int outcstep = 0;
 
 layout(binding = 0) readonly buffer bottom_blob { sfpvec4 bottom_blob_data[]; };
 layout(binding = 1) writeonly buffer top_blob { sfpvec4 top_blob_data[]; };
-layout(binding = 2) readonly buffer alpha_blob { sfpvec4 alpha_blob_data[]; };
+layout(binding = 2) readonly buffer alpha_blob { vec4 alpha_blob_data[]; };
 layout(binding = 3) readonly buffer xofs_blob { int xofs_blob_data[]; };
-layout(binding = 4) readonly buffer beta_blob { sfpvec4 beta_blob_data[]; };
+layout(binding = 4) readonly buffer beta_blob { vec4 beta_blob_data[]; };
 layout(binding = 5) readonly buffer yofs_blob { int yofs_blob_data[]; };
 
 layout(push_constant) uniform parameter
@@ -51,8 +51,8 @@ void main()
     {
         int sx = xofs_blob_data[gx];
         int sy = psc(dims) == 2 ? gy : yofs_blob_data[gy];
-        afpvec4 alpha = buffer_ld4(alpha_blob_data, gx);
-        afpvec4 beta = psc(dims) == 2 ? afpvec4(0.f, 1.f, 0.f, 0.f) : buffer_ld4(beta_blob_data, gy);
+        afpvec4 alpha = afpvec4(alpha_blob_data[gx]);
+        afpvec4 beta = psc(dims) == 2 ? afpvec4(0.f, 1.f, 0.f, 0.f) : afpvec4(beta_blob_data[gy]);
         afpvec4 v = afpvec4(0.f);
         for (int i = 0; i < 4; i++)
         {
@@ -84,7 +84,7 @@ void main()
 
         afpmat4 b0123 = afpmat4(b0, b1, b2, b3);
 
-        afpvec4 alpha = buffer_ld4(alpha_blob_data, gx);
+        afpvec4 alpha = afpvec4(alpha_blob_data[gx]);
 
         afpvec4 v = b0123 * alpha;
 
@@ -130,7 +130,7 @@ void main()
 
     afpmat4 d0123 = afpmat4(d0, d1, d2, d3);
 
-    afpvec4 alpha = buffer_ld4(alpha_blob_data, gx);
+    afpvec4 alpha = afpvec4(alpha_blob_data[gx]);
 
     afpvec4 a = a0123 * alpha;
     afpvec4 b = b0123 * alpha;
@@ -139,7 +139,7 @@ void main()
 
     afpmat4 abcd = afpmat4(a, b, c, d);
 
-    afpvec4 beta = buffer_ld4(beta_blob_data, gy);
+    afpvec4 beta = afpvec4(beta_blob_data[gy]);
 
     afpvec4 v = abcd * beta;
 
