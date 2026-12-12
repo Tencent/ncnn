@@ -205,15 +205,10 @@ static inline bool is_supported_dit_gemm(const ncnn::Gemm* op, int rotation)
 {
     const int N = op->constantN;
     const int K = op->constantK;
-    const int weight_w = op->transB ? K : N;
-    const int weight_h = op->transB ? N : K;
-    return op->quantize_term == 0 && !op->constantA && op->constantB == 1 && (op->transB == 0 || op->transB == 1)
-           && (op->transA == 0 || op->transA == 1) && (op->output_N1M == 0 || op->output_N1M == 1)
-           && (op->output_transpose == 0 || op->output_transpose == 1)
+    return !op->quantize_term && !op->constantA && op->constantB && op->B_data.elemsize == 4u
+           && (op->output_elemtype == 0 || op->output_elemtype == 1)
            && N > 0 && K > 0 && N <= INT_MAX / K
-           && (rotation == 0 || (rotation > 0 && K % rotation == 0 && K <= INT_MAX / (128 * 128)))
-           && op->B_data.dims == 2 && op->B_data.w == weight_w && op->B_data.h == weight_h
-           && op->B_data.elemsize == 4u && op->B_data.elempack == 1 && (op->output_elemtype == 0 || op->output_elemtype == 1);
+           && (rotation == 0 || (rotation > 0 && K % rotation == 0 && K <= INT_MAX / (128 * 128)));
 }
 
 static inline int dit_rotation_group(int K)

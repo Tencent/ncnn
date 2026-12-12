@@ -364,12 +364,10 @@ int NetComfy::import_int8(Safetensors& checkpoint, const LinearMappings& mapping
         const int K = gemm->constantK;
         const int N = gemm->constantN;
         const bool constant_bias = gemm->constantC && gemm->constant_broadcast_type_C != -1;
-        if (gemm->quantize_term != 0 || gemm->constantA != 0 || gemm->constantB != 1 || gemm->transB != 1 || K <= 0 || N <= 0 || (uint64_t)K * N > INT_MAX
-                || (gemm->transA != 0 && gemm->transA != 1)
-                || (gemm->output_N1M != 0 && gemm->output_N1M != 1)
-                || (gemm->output_transpose != 0 && gemm->output_transpose != 1)
+        if (gemm->quantize_term || gemm->constantA || !gemm->constantB || !gemm->transB
+                || K <= 0 || N <= 0 || (uint64_t)K * N > INT_MAX
                 || (gemm->output_elemtype != 0 && gemm->output_elemtype != 1)
-                || (!gemm->B_data.empty() && gemm->B_data.elemsize != 4u) || (constant_bias && gemm->constant_broadcast_type_C != 4))
+                || (constant_bias && gemm->constant_broadcast_type_C != 4))
         {
             fprintf(stderr, "layer %s has unsupported Gemm weight layout\n", layer->name.c_str());
             return -1;

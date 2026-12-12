@@ -111,11 +111,6 @@
 #include "layer/yolov3detectionoutput.h"
 
 #if NCNN_WEIGHT_QUANT || NCNN_INT8
-static inline bool modelwriter_has_weight_descales(int quantize_term)
-{
-    return quantize_term >= 900 && quantize_term <= 902;
-}
-
 static inline bool modelwriter_is_weight_block_quantize(int quantize_term)
 {
     const int weight_bits = quantize_term / 100;
@@ -314,7 +309,7 @@ ncnn::Layer* ModelWriter::create_custom_layer(const char* type)
 
 int ModelWriter::set_cutparam(const char* cutstartname, const char* cutendname)
 {
-    if (cutstartname)
+    if (cutstartname != nullptr)
     {
         int layindex = find_layer_index_by_name(cutstartname);
         if (layindex >= 0)
@@ -329,7 +324,7 @@ int ModelWriter::set_cutparam(const char* cutstartname, const char* cutendname)
         }
     }
 
-    if (cutendname)
+    if (cutendname != nullptr)
     {
         int layindex = find_layer_index_by_name(cutendname);
         if (layindex >= 0)
@@ -696,32 +691,6 @@ static void fwrite_weight_data_little_endian(ncnn::Mat& data, FILE* bp)
 #endif
 }
 
-#if NCNN_WEIGHT_QUANT
-static int fwrite_weight_int8_data(const ncnn::Mat& data, FILE* bp, size_t elemsize)
-{
-    if (!bp)
-        return 0;
-
-    const size_t count = (size_t)data.w * data.h * data.d * data.c;
-    if (count > (size_t)INT_MAX || data.elemsize != elemsize)
-        return -1;
-
-    ncnn::Mat flat = data.reshape((int)count);
-    if (flat.empty())
-        return -1;
-
-    fwrite_weight_data_little_endian(flat, bp);
-
-    const size_t bytes = count * elemsize;
-    const size_t padding_size = alignSize(bytes, 4) - bytes;
-    const unsigned char padding[4] = {0};
-    if (fwrite(padding, 1, padding_size, bp) != padding_size || ferror(bp))
-        return -1;
-
-    return 0;
-}
-#endif // NCNN_WEIGHT_QUANT
-
 int ModelWriter::fwrite_weight_tag_data(const ncnn::Mat& data, FILE* bp, float a, float b, bool randomize)
 {
     if (!bp)
@@ -812,15 +781,20 @@ int ModelWriter::fwrite_weight_data(const ncnn::Mat& data, FILE* bp, float a, fl
     }
 
     ncnn::Mat data_flattened = data.reshape((int)data_size);
-    if (gen_random_weight && randomize)
-        Randomize(data_flattened, a, b);
+    if (data_flattened.empty())
+        return -100;
 
-    if (data_flattened.elemsize == 4) // fp32
+    // keep quantized weights and scales verbatim
+    if (randomize)
     {
-        replace_denormals_with_zero(data_flattened, data_flattened.w);
+        if (gen_random_weight)
+            Randomize(data_flattened, a, b);
+
+        if (data_flattened.elemsize == 4)
+            replace_denormals_with_zero(data_flattened, data_flattened.w);
     }
 
-    fwrite(data_flattened.data, data_flattened.elemsize, data_flattened.w, bp);
+    fwrite_weight_data_little_endian(data_flattened, bp);
 
     // padding to 32bit align
     const size_t nwrite = data_size * data_flattened.elemsize;
@@ -1914,7 +1888,7 @@ int ModelWriter::save(const char* parampath, const char* binpath)
 #if NCNN_WEIGHT_QUANT
             if (weight_q8_0)
             {
-                ret = fwrite_weight_int8_data(op->weight_data, bp, 1u);
+                ret = fwrite_weight_data(op->weight_data, bp, false);
             }
             else
 #endif // NCNN_WEIGHT_QUANT
@@ -1929,7 +1903,7 @@ int ModelWriter::save(const char* parampath, const char* binpath)
 
 #if NCNN_WEIGHT_QUANT
             if (weight_q8_0 && ret == 0)
-                ret = fwrite_weight_int8_data(op->weight_data_q8_descales, bp, 1u);
+                ret = fwrite_weight_data(op->weight_data_q8_descales, bp, false);
 #endif // NCNN_WEIGHT_QUANT
 #if NCNN_INT8
             // write int8_scale data
@@ -2004,7 +1978,7 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             ncnn::Gemm* op_default = (ncnn::Gemm*)layer_default;
 
 #if NCNN_WEIGHT_QUANT || NCNN_INT8
-            const bool weight_descales = modelwriter_has_weight_descales(op->quantize_term);
+            const bool weight_int8 = op->quantize_term >= 900 && op->quantize_term <= 902;
             const bool weight_block_quantize = modelwriter_is_weight_block_quantize(op->quantize_term);
 #endif // NCNN_WEIGHT_QUANT || NCNN_INT8
 
@@ -2036,13 +2010,9 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             if (op->constantB == 1)
             {
 #if NCNN_WEIGHT_QUANT
-                if (weight_descales)
+                if (weight_int8 || weight_block_quantize)
                 {
-                    ret = fwrite_weight_int8_data(op->B_data, bp, 1u);
-                }
-                else if (weight_block_quantize)
-                {
-                    fwrite_weight_data(op->B_data, bp, false);
+                    ret = fwrite_weight_data(op->B_data, bp, false);
                 }
                 else
 #endif // NCNN_WEIGHT_QUANT
@@ -2056,23 +2026,23 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             }
 
 #if NCNN_WEIGHT_QUANT
-            if (op->constantB == 1 && weight_descales && ret == 0)
+            if (op->constantB == 1 && weight_int8 && ret == 0)
             {
                 // Q8_0 keeps the fp16 bytes, 901 and 902 keep fp32 multipliers
-                ret = fwrite_weight_int8_data(op->B_data_descales, bp, op->quantize_term == 900 ? 1u : 4u);
+                ret = fwrite_weight_data(op->B_data_descales, bp, false);
             }
-            if (op->constantB == 1 && weight_block_quantize)
+            if (op->constantB == 1 && weight_block_quantize && ret == 0)
             {
-                fwrite_weight_data(op->B_data_quantize_scales, bp, false);
-                if (modelwriter_weight_block_quantize_has_input_scale(op->quantize_term))
+                ret = fwrite_weight_data(op->B_data_quantize_scales, bp, false);
+                if (modelwriter_weight_block_quantize_has_input_scale(op->quantize_term) && ret == 0)
                 {
-                    fwrite_weight_data(op->B_data_input_scales, bp, false);
+                    ret = fwrite_weight_data(op->B_data_input_scales, bp, false);
                 }
             }
 #endif // NCNN_WEIGHT_QUANT
 #if NCNN_INT8
             // write int8_scale data
-            if (op->quantize_term && !weight_block_quantize && !weight_descales)
+            if (op->quantize_term && !weight_block_quantize && !weight_int8)
             {
                 if (op->constantA == 1)
                 {

@@ -245,7 +245,7 @@ public:
             stream.imbue(std::locale::classic());
             double f;
             stream >> f;
-            if (stream.fail() || !(std::fabs(f) <= std::numeric_limits<double>::max()))
+            if (stream.fail() || !std::isfinite(f))
                 return fail("floating point overflow");
             value = JsonValue(f);
         }
