@@ -417,8 +417,6 @@ int Gemm::load_param(const ParamDict& pd)
 
 int Gemm::load_model(const ModelBin& mb)
 {
-    const bool weight_int8 = is_weight_int8();
-
     if (constantA == 1)
     {
         if (transA == 0)
@@ -434,7 +432,7 @@ int Gemm::load_model(const ModelBin& mb)
         if (transB == 0)
             B_data = mb.load(constantN, constantK, 0);
 #if NCNN_WEIGHT_QUANT
-        else if (weight_int8)
+        else if (is_weight_int8())
         {
             B_data = mb.load(constantK, constantN, 3);
             if (B_data.elemsize != 1u)
@@ -473,19 +471,13 @@ int Gemm::load_model(const ModelBin& mb)
     }
 
 #if NCNN_WEIGHT_QUANT
-    if (weight_int8)
+    if (is_weight_int8())
     {
         if (quantize_term == 900)
         {
-            const int blocks = constantK / 32;
-            const int count = blocks * constantN;
-            Mat descales = mb.load(count * 2, 3);
-            if (descales.empty() || descales.elemsize != 1u || descales.w != count * 2)
-                return -100;
-
-            // keep the fp16 bytes as stored, a mapped model can reference them directly
-            B_data_descales = descales.reshape(blocks * 2, constantN);
-            if (B_data_descales.empty())
+            // keep the fp16 bytes as stored so mapped weights can be used directly
+            B_data_descales = mb.load(constantK / 32 * 2, constantN, 3);
+            if (B_data_descales.empty() || B_data_descales.elemsize != 1u)
                 return -100;
         }
         else
@@ -513,7 +505,7 @@ int Gemm::load_model(const ModelBin& mb)
 #endif // NCNN_WEIGHT_QUANT
 
 #if NCNN_INT8
-    if (quantize_term && !weight_block_quantize && !weight_int8)
+    if (quantize_term && !weight_block_quantize && !is_weight_int8())
     {
         if (constantA == 1)
         {
@@ -653,9 +645,6 @@ static void dequantize_B_row_int6(const unsigned char* p, const float* scales, i
 
 int Gemm::forward_weight_block_quantize(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
-    if (bottom_blobs.empty() || top_blobs.empty())
-        return -1;
-
     const Mat& A = bottom_blobs[0];
 
     const int K = transA ? (A.dims == 3 ? A.c : A.h) * A.elempack : A.w;
@@ -1013,9 +1002,6 @@ int Gemm::get_weight_int8_descales(Mat& descales) const
 
 int Gemm::forward_weight_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, bool dynamic, const Option& opt) const
 {
-    if (bottom_blobs.empty() || top_blobs.empty())
-        return -1;
-
     const Mat& A = bottom_blobs[0];
     const int rows = (A.dims == 3 ? A.c : A.h) * A.elempack;
     const int M = transA ? A.w : rows;

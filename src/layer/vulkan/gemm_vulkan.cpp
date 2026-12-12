@@ -1810,17 +1810,15 @@ int Gemm_vulkan::create_pipeline_wq_int8(const Option& opt)
     if (ret != 0)
         return ret;
 
-    std::vector<vk_specialization_type> specializations(4);
+    std::vector<vk_specialization_type> specializations(use_cooperative_matrix_wq_int8 ? 7 : 4);
     specializations[0].f = alpha;
     specializations[1].f = beta;
     specializations[2].i = output_transpose;
-    specializations[3].i = quantize_term == 900 ? 32 : 0;
 
     pipeline_gemm_wq_int8 = new Pipeline(vkdev);
 
     if (use_cooperative_matrix_wq_int8)
     {
-        specializations.resize(7);
         specializations[3].i = coopmat_M;
         specializations[4].i = coopmat_N;
         specializations[5].i = coopmat_K;
@@ -1831,6 +1829,7 @@ int Gemm_vulkan::create_pipeline_wq_int8(const Option& opt)
         return pipeline_gemm_wq_int8->create(LayerShaderType::gemm_wq_int8_cm, opt, specializations);
     }
 
+    specializations[3].i = quantize_term == 900 ? 32 : 0;
     pipeline_gemm_wq_int8->set_local_size_xyz(8, 8, 1);
     Option opt_tile = opt;
     if (pipeline_gemm_wq_int8->local_size_x() != 8 || pipeline_gemm_wq_int8->local_size_y() != 8)
@@ -1838,37 +1837,13 @@ int Gemm_vulkan::create_pipeline_wq_int8(const Option& opt)
     return pipeline_gemm_wq_int8->create(LayerShaderType::gemm_wq_int8, opt_tile, specializations);
 }
 
-static bool record_weight_upload(VkTransfer& cmd, const Mat& src, VkMat& dst, size_t max_storage_buffer_range, const Option& opt, bool flatten = true)
-{
-    if (src.empty())
-        return false;
-
-    const uint64_t pending = cmd.pending_upload_total();
-    cmd.record_upload(src, dst, opt, flatten);
-    if (dst.empty() || dst.buffer_capacity() > max_storage_buffer_range)
-        return false;
-
-    if (cmd.pending_upload_total() != pending)
-        return true;
-
-    // host and writable disk weights are copied directly without a GPU command
-    return dst.data->storage_type != 0 && dst.mapped_ptr() && (dst.data->access_flags & VK_ACCESS_HOST_WRITE_BIT);
-}
-
 int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& opt)
 {
-    const size_t max_storage_buffer_range = vkdev->info.max_storage_buffer_range();
     const int packed_bytes = B_data.w;
-    const int packed_words = packed_bytes / 4 + (packed_bytes % 4 != 0);
-    // block quantized weights store divisors, 900-902 store multipliers
-    // Q8_0 keeps two fp16 bytes per multiplier
-    const int num_descales = weight_block_quantize ? B_data_quantize_scales.w : quantize_term == 900 ? B_data_descales.w / 2 : B_data_descales.w;
+    const int packed_words = (packed_bytes - 1) / 4 + 1;
     const int n = (constantN - 1) / weight_slice_rows + 1;
-    std::vector<VkMat> B_data_packed_gpu_tmp(n);
-    std::vector<VkMat> B_data_descales_gpu_tmp(n);
-    VkMat C_data_gpu_tmp;
-    uint64_t pending_upload_total = cmd.pending_upload_total();
-    int ret = 0;
+    B_data_packed_gpu.resize(n);
+    B_data_descales_gpu.resize(n);
 
     const Option opt_fp32 = get_option_weight_quantized(opt, 1);
     for (int i = 0; i < n; i++)
@@ -1876,18 +1851,16 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
         const int j = i * weight_slice_rows;
         const int max_jj = std::min(weight_slice_rows, constantN - j);
         Mat B_packed;
-        if (packed_bytes % 16 == 0)
+        if (packed_bytes % 4 == 0)
         {
-            B_packed = Mat(packed_words, max_jj, B_data.row<unsigned char>(j), (size_t)4u);
+            const Mat B(packed_words, constantN, B_data.data, (size_t)4u);
+            B_packed = B.row_range(j, max_jj);
         }
         else
         {
             B_packed.create(packed_words, max_jj, (size_t)4u);
             if (B_packed.empty())
-            {
-                ret = -100;
-                break;
-            }
+                return -100;
 
             const size_t row_bytes = (size_t)packed_words * 4;
             #pragma omp parallel for num_threads(opt.num_threads)
@@ -1899,20 +1872,16 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
             }
         }
 
-        // each output row has K-group descales, or a single channel descale
-        // Q8_0 stores two fp16 descales per word, other modes store fp32
         Mat B_descales;
         if (quantize_term == 900)
         {
-            const int count = num_descales * max_jj;
+            // pack two fp16 descales per word
+            const int count = B_data_descales.w / 2 * max_jj;
             B_descales.create((count + 1) / 2, (size_t)4u);
             if (B_descales.empty())
-            {
-                ret = -100;
-                break;
-            }
+                return -100;
 
-            const unsigned char* ptr = (const unsigned char*)B_data_descales.data + (size_t)j * num_descales * 2;
+            const unsigned char* ptr = B_data_descales.row<const unsigned char>(j);
             unsigned int* outptr = B_descales;
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int g = 0; g < B_descales.w; g++)
@@ -1925,12 +1894,10 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
         }
         else if (weight_block_quantize)
         {
+            const int num_descales = B_data_quantize_scales.w;
             B_descales.create(num_descales, max_jj, (size_t)4u);
             if (B_descales.empty())
-            {
-                ret = -100;
-                break;
-            }
+                return -100;
 
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int jj = 0; jj < max_jj; jj++)
@@ -1943,88 +1910,31 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
         }
         else
         {
-            const size_t count = (size_t)num_descales * max_jj;
-            float* ptr = (float*)B_data_descales.data + (size_t)j * num_descales;
-            if (count % 4 == 0)
-            {
-                B_descales = Mat(num_descales, max_jj, ptr, (size_t)4u);
-            }
-            else
-            {
-                B_descales.create(num_descales, max_jj, (size_t)4u);
-                if (B_descales.empty())
-                {
-                    ret = -100;
-                    break;
-                }
-                memcpy(B_descales.data, ptr, count * sizeof(float));
-                memset((float*)B_descales.data + count, 0, (B_descales.total() - count) * sizeof(float));
-            }
+            B_descales = B_data_descales.row_range(j, max_jj);
         }
 
-        VkMat& B_gpu = B_data_packed_gpu_tmp[i];
-        VkMat& B_descales_gpu = B_data_descales_gpu_tmp[i];
-        if (!record_weight_upload(cmd, B_packed, B_gpu, max_storage_buffer_range, opt_fp32, false)
-                || !record_weight_upload(cmd, B_descales, B_descales_gpu, max_storage_buffer_range, opt_fp32, false))
-        {
-            ret = -100;
-            break;
-        }
+        cmd.record_upload(B_packed, B_data_packed_gpu[i], opt_fp32, false);
+        cmd.record_upload(B_descales, B_data_descales_gpu[i], opt_fp32, false);
+        if (B_data_packed_gpu[i].empty() || B_data_descales_gpu[i].empty())
+            return -100;
 
         // flush staging uploads between slices at the same threshold as Net
         if (i + 1 < n && cmd.pending_upload_total() > 256 * 1024 * 1024)
         {
-            ret = cmd.submit_and_wait();
-            if (ret != 0)
-                vkDeviceWaitIdle(vkdev->vkdevice());
-            const int reset_ret = cmd.reset();
-            pending_upload_total = cmd.pending_upload_total();
-            if (ret == 0)
-                ret = reset_ret;
-            if (ret != 0)
-                break;
+            if (cmd.submit_and_wait() != 0 || cmd.reset() != 0)
+                return -1;
         }
     }
 
-    if (ret == 0 && constantC && constant_broadcast_type_C != -1)
+    if (constantC && constant_broadcast_type_C != -1)
     {
-        const size_t count = (size_t)C_data.w * C_data.h;
-        Mat C_packed = C_data;
-        if (C_data.total() > count && C_data.refcount == 0)
-        {
-            Mat C;
-            C.create_like(C_data);
-            if (C.empty())
-            {
-                ret = -100;
-            }
-            else
-            {
-                memcpy(C.data, C_data.data, count * C_data.elemsize);
-                memset((unsigned char*)C.data + count * C_data.elemsize, 0, (C.total() - count) * C_data.elemsize);
-                C_packed = C;
-            }
-        }
         const Option opt_wq = get_option_weight_quantized(opt, output_elemtype);
-        if (ret == 0 && !record_weight_upload(cmd, C_packed, C_data_gpu_tmp, max_storage_buffer_range, opt_wq))
-            ret = -100;
+        // mapped weights need not include the trailing alignment padding
+        const Mat C = C_data.range(0, C_data.w * C_data.h);
+        cmd.record_upload(C, C_data_gpu, opt_wq, false);
+        if (C_data_gpu.empty() || C_data_gpu.buffer_capacity() > vkdev->info.max_storage_buffer_range())
+            return -100;
     }
-
-    if (ret != 0)
-    {
-        // keep the temporary destinations alive until all recorded copies finish
-        if (cmd.pending_upload_total() != pending_upload_total)
-        {
-            if (cmd.submit_and_wait() != 0)
-                vkDeviceWaitIdle(vkdev->vkdevice());
-            cmd.reset();
-        }
-        return ret;
-    }
-
-    B_data_packed_gpu.swap(B_data_packed_gpu_tmp);
-    B_data_descales_gpu.swap(B_data_descales_gpu_tmp);
-    C_data_gpu = C_data_gpu_tmp;
 
     if (opt.lightmode)
     {
@@ -2039,9 +1949,6 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
 
 int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs, std::vector<VkMat>& top_blobs, VkCompute& cmd, const Option& opt) const
 {
-    if (bottom_blobs.empty() || top_blobs.empty())
-        return -1;
-
     const VkMat& A = bottom_blobs[0];
     if (A.empty() || A.dims > 3 || (A.dims == 3 && A.h != 1))
         return -1;

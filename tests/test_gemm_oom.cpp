@@ -3,6 +3,10 @@
 
 #include "testutil.h"
 
+#if NCNN_VULKAN && NCNN_WEIGHT_QUANT
+#include "command.h"
+#endif // NCNN_VULKAN && NCNN_WEIGHT_QUANT
+
 static int test_gemm_oom(int M, int N, int K, int transA, int transB, int output_transpose, int constantA, int constantB, int output_N1M)
 {
     ncnn::ParamDict pd;
@@ -190,6 +194,148 @@ static int test_gemm_wq_int8_oom(int M, int N, int K, int block_size, int input_
 
     return ret;
 }
+
+#if NCNN_VULKAN
+class NonMappableGemmWeightAllocator : public ncnn::VkBlobAllocator
+{
+public:
+    explicit NonMappableGemmWeightAllocator(const ncnn::VulkanDevice* vkdev)
+        : ncnn::VkBlobAllocator(vkdev)
+    {
+    }
+
+    using ncnn::VkBlobAllocator::fastMalloc;
+
+    virtual ncnn::VkBufferMemory* fastMalloc(size_t size)
+    {
+        ncnn::VkBufferMemory* mem = ncnn::VkBlobAllocator::fastMalloc(size);
+        if (mem)
+            mem->mapped_ptr = 0;
+        return mem;
+    }
+};
+
+class FailingGemmWeightStagingAllocator : public ncnn::VkWeightStagingAllocator
+{
+public:
+    FailingGemmWeightStagingAllocator(const ncnn::VulkanDevice* vkdev, int failure)
+        : ncnn::VkWeightStagingAllocator(vkdev), remaining(failure)
+    {
+    }
+
+    using ncnn::VkWeightStagingAllocator::fastMalloc;
+
+    virtual ncnn::VkBufferMemory* fastMalloc(size_t size)
+    {
+        if (remaining > 0 && --remaining == 0)
+            return 0;
+        return ncnn::VkWeightStagingAllocator::fastMalloc(size);
+    }
+
+    int remaining;
+};
+
+static int test_gemm_weight_upload_oom(int failure)
+{
+    const ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
+    NonMappableGemmWeightAllocator weight_allocator(vkdev);
+    FailingGemmWeightStagingAllocator weight_staging(vkdev, failure);
+    ncnn::VkBlobAllocator blob(vkdev);
+    ncnn::VkStagingAllocator staging(vkdev);
+    const int K = 64;
+    const int N = 3;
+
+    ncnn::ParamDict pd;
+    pd.set(3, 1);
+    pd.set(5, 1);
+    pd.set(6, 1);
+    pd.set(8, N);
+    pd.set(9, K);
+    pd.set(10, 4);
+    pd.set(12, 4);
+    pd.set(18, 902);
+    pd.set(23, 16);
+
+    ncnn::Mat weights[3];
+    weights[0].create(K, N, (size_t)1u);
+    weights[0].fill<signed char>(7);
+    weights[1].create(N, 1);
+    weights[1].fill(0.25f);
+    weights[2].create(1, N);
+    weights[2].fill(0.5f);
+
+    ncnn::Option opt;
+    opt.num_threads = 1;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_int8_inference = false;
+    opt.blob_vkallocator = &weight_allocator;
+    opt.staging_vkallocator = &weight_staging;
+
+    ncnn::Layer* gemm = ncnn::create_layer_vulkan("Gemm");
+    if (!gemm)
+        return -1;
+    gemm->vkdev = vkdev;
+    int ret = gemm->load_param(pd);
+    if (!gemm->support_vulkan)
+    {
+        delete gemm;
+        return 0;
+    }
+
+    if (ret == 0)
+        ret = gemm->load_model(ncnn::ModelBinFromMatArray(weights));
+    if (ret == 0)
+        ret = gemm->create_pipeline(opt);
+    if (ret == 0)
+    {
+        ncnn::VkTransfer cmd(vkdev);
+        if (gemm->upload_model(cmd, opt) != -100 || weight_staging.remaining != 0)
+            ret = -1;
+    }
+
+    // discard the incomplete transfer before retrying the upload
+    if (ret == 0)
+    {
+        ncnn::VkTransfer cmd(vkdev);
+        ret = gemm->upload_model(cmd, opt);
+        if (ret == 0)
+            ret = cmd.submit_and_wait();
+    }
+
+    if (ret == 0)
+    {
+        opt.blob_vkallocator = &blob;
+        opt.workspace_vkallocator = &blob;
+        opt.staging_vkallocator = &staging;
+        ncnn::Mat A(K, 4);
+        A.fill(0.125f);
+        ncnn::VkCompute cmd(vkdev);
+        ncnn::VkMat A_gpu;
+        ncnn::VkMat out_gpu;
+        ncnn::Mat out;
+        cmd.record_upload(A, A_gpu, opt);
+        if (A_gpu.empty() || gemm->forward(A_gpu, out_gpu, cmd, opt) != 0 || out_gpu.empty() || out_gpu.elempack != 4)
+            ret = -1;
+        else
+        {
+            cmd.record_download(out_gpu, out, opt);
+            ncnn::Mat reference(N, A.h);
+            reference.fill(28.25f);
+            if (cmd.submit_and_wait() != 0 || CompareMat(out, reference, 0.00001f) != 0)
+                ret = -1;
+        }
+    }
+
+    gemm->destroy_pipeline(opt);
+    delete gemm;
+    if (ret != 0)
+        fprintf(stderr, "test_gemm_weight_upload_oom failed failure=%d\n", failure);
+    return ret;
+}
+
+#endif // NCNN_VULKAN
 #endif // NCNN_WEIGHT_QUANT
 
 #if NCNN_INT8
@@ -506,6 +652,13 @@ int main()
     }
 
 #if NCNN_WEIGHT_QUANT
+#if NCNN_VULKAN
+    if (ncnn::get_gpu_count() > 0)
+    {
+        if (test_gemm_weight_upload_oom(1) || test_gemm_weight_upload_oom(2) || test_gemm_weight_upload_oom(3))
+            return 1;
+    }
+#endif // NCNN_VULKAN
     return 0
            || test_gemm_wq_int8_oom(3, 5, 65, 32, 0, 0)
            || test_gemm_wq_int8_oom(8, 17, 129, 128, 1, 1)

@@ -7378,11 +7378,11 @@ static int gemm_AT_BT_loongarch(const Mat& AT, const Mat& BT, const Mat& C, Mat&
 
 int Gemm_loongarch::create_pipeline(const Option& opt)
 {
+#if NCNN_WEIGHT_QUANT
     const bool weight_int8 = is_weight_int8();
 
     if (weight_int8 || weight_block_quantize)
     {
-#if NCNN_WEIGHT_QUANT
         BT_data_wq_int8.release();
         BT_data_wq_int8_descales.release();
         BT_data_quantized.release();
@@ -7399,10 +7399,8 @@ int Gemm_loongarch::create_pipeline(const Option& opt)
             return 0;
 
         return create_pipeline_weight_quantized(opt);
-#else
-        return 0;
-#endif // NCNN_WEIGHT_QUANT
     }
+#endif // NCNN_WEIGHT_QUANT
 
     AT_data.release();
     BT_data.release();
@@ -7559,27 +7557,18 @@ int Gemm_loongarch::create_pipeline(const Option& opt)
 
 int Gemm_loongarch::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
-    if (is_weight_int8())
-    {
 #if NCNN_WEIGHT_QUANT
+    if (is_weight_int8() || weight_block_quantize)
+    {
         if (!BT_data_wq_int8.empty())
             return forward_wq_int8(bottom_blobs, top_blobs, opt);
-        return forward_weight_quantized(bottom_blobs, top_blobs, opt);
-#else
-        return Gemm::forward(bottom_blobs, top_blobs, opt);
-#endif // NCNN_WEIGHT_QUANT
-    }
 
-    if (weight_block_quantize)
-    {
-#if NCNN_WEIGHT_QUANT
-        if (weight_block_quantize_bits == 8)
-            return forward_wq_int8(bottom_blobs, top_blobs, opt);
-        if (!weight_block_quantize_has_input_scale)
+        if (!BT_data_quantized.empty())
             return forward_weight_quantized(bottom_blobs, top_blobs, opt);
-#endif // NCNN_WEIGHT_QUANT
+
         return Gemm::forward(bottom_blobs, top_blobs, opt);
     }
+#endif // NCNN_WEIGHT_QUANT
 
 #if NCNN_INT8
     if (quantize_term)
@@ -9111,12 +9100,6 @@ int Gemm_loongarch::create_pipeline_weight_quantized(const Option& opt)
 
 int Gemm_loongarch::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
-    if (!BT_data_panel_width)
-        return Gemm::forward(bottom_blobs, top_blobs, opt);
-
-    if (bottom_blobs.empty() || top_blobs.empty())
-        return -1;
-
     const Mat& A0 = bottom_blobs[0];
     if (A0.empty() || A0.dims > 3 || (A0.dims == 3 && A0.h != 1) || A0.elempack != 1 || A0.elemsize != 4u)
         return -1;
@@ -9325,9 +9308,6 @@ int Gemm_loongarch::create_pipeline_wq_int8(const Option& opt)
 
 int Gemm_loongarch::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
-    if (bottom_blobs.empty() || top_blobs.empty())
-        return -1;
-
     const Mat& A = bottom_blobs[0];
     const bool use_bf16_storage = support_bf16_storage && opt.use_bf16_storage;
 

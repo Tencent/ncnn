@@ -115,9 +115,7 @@ static inline bool modelwriter_is_weight_int8(int quantize_term)
 {
     return quantize_term >= 900 && quantize_term <= 902;
 }
-#endif // NCNN_WEIGHT_QUANT || NCNN_INT8
 
-#if NCNN_WEIGHT_QUANT
 static inline bool modelwriter_is_weight_block_quantize(int quantize_term)
 {
     const int weight_bits = quantize_term / 100;
@@ -126,7 +124,9 @@ static inline bool modelwriter_is_weight_block_quantize(int quantize_term)
 
     return (weight_bits == 4 || weight_bits == 6 || weight_bits == 8) && (format_code == 0 || format_code == 1) && block_size_code >= 0 && block_size_code <= 2;
 }
+#endif // NCNN_WEIGHT_QUANT || NCNN_INT8
 
+#if NCNN_WEIGHT_QUANT
 static bool modelwriter_weight_block_quantize_has_input_scale(int quantize_term)
 {
     return quantize_term % 100 / 10 == 1;
@@ -697,25 +697,28 @@ static void fwrite_weight_data_little_endian(ncnn::Mat& data, FILE* bp)
 }
 
 #if NCNN_WEIGHT_QUANT
-static bool fwrite_weight_int8_data(const ncnn::Mat& data, FILE* bp)
+static int fwrite_weight_int8_data(const ncnn::Mat& data, FILE* bp, size_t elemsize)
 {
     if (!bp)
-        return true;
+        return 0;
 
     const size_t count = (size_t)data.w * data.h * data.d * data.c;
-    if (count == 0 || count > (size_t)INT_MAX || (data.elemsize != 1u && data.elemsize != 2u && data.elemsize != 4u))
-        return false;
+    if (count > (size_t)INT_MAX || data.elemsize != elemsize)
+        return -1;
 
     ncnn::Mat flat = data.reshape((int)count);
     if (flat.empty())
-        return false;
+        return -1;
 
     fwrite_weight_data_little_endian(flat, bp);
 
-    const size_t bytes = count * flat.elemsize;
+    const size_t bytes = count * elemsize;
     const size_t padding_size = alignSize(bytes, 4) - bytes;
     const unsigned char padding[4] = {0};
-    return fwrite(padding, 1, padding_size, bp) == padding_size && !ferror(bp);
+    if (fwrite(padding, 1, padding_size, bp) != padding_size || ferror(bp))
+        return -1;
+
+    return 0;
 }
 #endif // NCNN_WEIGHT_QUANT
 
@@ -836,6 +839,7 @@ int ModelWriter::fwrite_weight_data(const ncnn::Mat& data, FILE* bp, bool random
 int ModelWriter::save(const char* parampath, const char* binpath)
 {
     uint64_t mac = 0;
+    int ret = 0;
 
     FILE* pp = fopen(parampath, "wb");
     FILE* bp = binpath ? fopen(binpath, "wb") : 0;
@@ -1897,6 +1901,10 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             ncnn::Embed* op = (ncnn::Embed*)layer;
             ncnn::Embed* op_default = (ncnn::Embed*)layer_default;
 
+#if NCNN_WEIGHT_QUANT || NCNN_INT8
+            const bool weight_q8_0 = op->int8_scale_term == 900;
+#endif // NCNN_WEIGHT_QUANT || NCNN_INT8
+
             fprintf_param_value(" 0=%d", num_output)
             fprintf_param_value(" 1=%d", input_dim)
             fprintf_param_value(" 2=%d", bias_term)
@@ -1904,44 +1912,24 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             fprintf_param_value(" 18=%d", int8_scale_term)
 
 #if NCNN_WEIGHT_QUANT
-            const bool weight_q8_0
-                = op->int8_scale_term == 900;
-#elif NCNN_INT8
-            const bool weight_q8_0
-                = false;
-#endif // NCNN_WEIGHT_QUANT
-
-#if NCNN_WEIGHT_QUANT
             if (weight_q8_0)
             {
-                if (bp && (op->weight_data.elemsize != 1u || !fwrite_weight_int8_data(op->weight_data, bp)))
-                {
-                    fprintf(stderr, "write Embed Q8_0 weights failed for %s\n", layer->name.c_str());
-                    delete layer_default;
-                    fclose(pp);
-                    fclose(bp);
-                    return -1;
-                }
+                ret = fwrite_weight_int8_data(op->weight_data, bp, 1u);
             }
             else
 #endif // NCNN_WEIGHT_QUANT
             {
                 fwrite_weight_tag_data(op->weight_data, bp);
             }
+
             if (op->bias_term)
             {
                 fwrite_weight_data(op->bias_data, bp);
             }
 
 #if NCNN_WEIGHT_QUANT
-            if (weight_q8_0 && bp && (op->weight_data_q8_descales.elemsize != 1u || !fwrite_weight_int8_data(op->weight_data_q8_descales, bp)))
-            {
-                fprintf(stderr, "write Embed Q8_0 scales failed for %s\n", layer->name.c_str());
-                delete layer_default;
-                fclose(pp);
-                fclose(bp);
-                return -1;
-            }
+            if (weight_q8_0 && ret == 0)
+                ret = fwrite_weight_int8_data(op->weight_data_q8_descales, bp, 1u);
 #endif // NCNN_WEIGHT_QUANT
 #if NCNN_INT8
             // write int8_scale data
@@ -2015,6 +2003,11 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             ncnn::Gemm* op = (ncnn::Gemm*)layer;
             ncnn::Gemm* op_default = (ncnn::Gemm*)layer_default;
 
+#if NCNN_WEIGHT_QUANT || NCNN_INT8
+            const bool weight_int8 = modelwriter_is_weight_int8(op->quantize_term);
+            const bool weight_block_quantize = modelwriter_is_weight_block_quantize(op->quantize_term);
+#endif // NCNN_WEIGHT_QUANT || NCNN_INT8
+
             fprintf_param_value(" 0=%e", alpha)
             fprintf_param_value(" 1=%e", beta)
             fprintf_param_value(" 2=%d", transA)
@@ -2036,18 +2029,6 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             fprintf_param_value(" 22=%d", constant_TILE_K)
             fprintf_param_value(" 23=%d", weight_int8_rotation)
 
-#if NCNN_WEIGHT_QUANT || NCNN_INT8
-            const bool weight_int8
-                = modelwriter_is_weight_int8(op->quantize_term);
-#endif // NCNN_WEIGHT_QUANT || NCNN_INT8
-
-#if NCNN_WEIGHT_QUANT
-            const bool weight_block_quantize = modelwriter_is_weight_block_quantize(op->quantize_term);
-#else
-            const bool weight_block_quantize
-                = false;
-#endif // NCNN_WEIGHT_QUANT
-
             if (op->constantA == 1)
             {
                 fwrite_weight_tag_data(op->A_data, bp);
@@ -2057,26 +2038,16 @@ int ModelWriter::save(const char* parampath, const char* binpath)
 #if NCNN_WEIGHT_QUANT
                 if (weight_int8)
                 {
-                    if (bp && (op->B_data.elemsize != 1u || !fwrite_weight_int8_data(op->B_data, bp)))
-                    {
-                        fprintf(stderr, "write Gemm int8 weights failed for %s\n", layer->name.c_str());
-                        delete layer_default;
-                        fclose(pp);
-                        fclose(bp);
-                        return -1;
-                    }
+                    ret = fwrite_weight_int8_data(op->B_data, bp, 1u);
+                }
+                else if (weight_block_quantize)
+                {
+                    fwrite_weight_data(op->B_data, bp, false);
                 }
                 else
 #endif // NCNN_WEIGHT_QUANT
                 {
-                    if (weight_block_quantize)
-                    {
-                        fwrite_weight_data(op->B_data, bp, false);
-                    }
-                    else
-                    {
-                        fwrite_weight_tag_data(op->B_data, bp);
-                    }
+                    fwrite_weight_tag_data(op->B_data, bp);
                 }
             }
             if (op->constantC == 1 && op->constant_broadcast_type_C != -1)
@@ -2085,28 +2056,17 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             }
 
 #if NCNN_WEIGHT_QUANT
-            if (bp && weight_int8 && op->constantB == 1)
+            if (op->constantB == 1 && weight_int8 && ret == 0)
             {
                 // Q8_0 keeps the fp16 bytes, 901 and 902 keep fp32 multipliers
-                const size_t descale_elemsize = op->quantize_term == 900 ? 1u : 4u;
-                if (op->B_data_descales.elemsize != descale_elemsize || !fwrite_weight_int8_data(op->B_data_descales, bp))
-                {
-                    fprintf(stderr, "write Gemm int8 scales failed for %s\n", layer->name.c_str());
-                    delete layer_default;
-                    fclose(pp);
-                    fclose(bp);
-                    return -1;
-                }
+                ret = fwrite_weight_int8_data(op->B_data_descales, bp, op->quantize_term == 900 ? 1u : 4u);
             }
-            else if (weight_block_quantize)
+            if (op->constantB == 1 && weight_block_quantize)
             {
-                if (op->constantB == 1)
+                fwrite_weight_data(op->B_data_quantize_scales, bp, false);
+                if (modelwriter_weight_block_quantize_has_input_scale(op->quantize_term))
                 {
-                    fwrite_weight_data(op->B_data_quantize_scales, bp, false);
-                    if (modelwriter_weight_block_quantize_has_input_scale(op->quantize_term))
-                    {
-                        fwrite_weight_data(op->B_data_input_scales, bp, false);
-                    }
+                    fwrite_weight_data(op->B_data_input_scales, bp, false);
                 }
             }
 #endif // NCNN_WEIGHT_QUANT
@@ -2984,6 +2944,12 @@ int ModelWriter::save(const char* parampath, const char* binpath)
         fprintf(pp, "\n");
 
         delete layer_default;
+
+        if (ret != 0)
+        {
+            fprintf(stderr, "write %s weights failed for %s\n", layer->type.c_str(), layer->name.c_str());
+            break;
+        }
     }
 
     const bool write_error = ferror(pp) || (bp && ferror(bp));
@@ -2997,6 +2963,9 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             fprintf(stderr, "write %s failed\n", parampath);
         return -1;
     }
+
+    if (ret != 0)
+        return ret;
 
     if (mac)
     {

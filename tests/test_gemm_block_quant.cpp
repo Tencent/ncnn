@@ -891,7 +891,6 @@ static int test_gemm_int4_packed_storage(bool bf16)
 }
 
 #endif // NCNN_VULKAN
-#endif // NCNN_WEIGHT_QUANT
 
 static int test_gemm_4()
 {
@@ -917,6 +916,7 @@ static int test_gemm_4()
     // exercise the same two-column tail with a single output row
     return test_gemm_wq_int8_tile(1, 8, 19, 32, 1, 6, 32);
 }
+#endif // NCNN_WEIGHT_QUANT
 
 int main()
 {

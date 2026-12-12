@@ -7,10 +7,6 @@
 
 #include <string.h>
 
-#if NCNN_VULKAN && NCNN_WEIGHT_QUANT
-#include "command.h"
-#endif // NCNN_VULKAN && NCNN_WEIGHT_QUANT
-
 #if NCNN_WEIGHT_QUANT
 static ncnn::ParamDict make_gemm_param(int mode, int N, int K)
 {
@@ -222,7 +218,8 @@ static int test_gemm_int8_accumulation(int M, int N)
             ref.row(i)[j] = (float)(K * codes[j] * (i % 2 == 0 ? 1 : -1));
     }
 
-    ret = CompareMat(ref, out, 2.f);
+    // allow two units of rounding error at K * 127 and K * 128
+    ret = CompareMat(ref, out, 1.25e-7f);
     if (ret != 0)
         fprintf(stderr, "test_gemm_int8_accumulation failed M=%d N=%d\n", M, N);
 
@@ -397,138 +394,6 @@ static int test_gemm_q8_0_model()
     return ret;
 }
 
-#if NCNN_VULKAN
-class NonMappableGemmWeightAllocator : public ncnn::VkBlobAllocator
-{
-public:
-    explicit NonMappableGemmWeightAllocator(const ncnn::VulkanDevice* vkdev)
-        : ncnn::VkBlobAllocator(vkdev)
-    {
-    }
-
-    using ncnn::VkBlobAllocator::fastMalloc;
-
-    virtual ncnn::VkBufferMemory* fastMalloc(size_t size)
-    {
-        ncnn::VkBufferMemory* mem = ncnn::VkBlobAllocator::fastMalloc(size);
-        if (mem)
-            mem->mapped_ptr = 0;
-        return mem;
-    }
-};
-
-class FailingGemmWeightStagingAllocator : public ncnn::VkWeightStagingAllocator
-{
-public:
-    FailingGemmWeightStagingAllocator(const ncnn::VulkanDevice* vkdev, int failure)
-        : ncnn::VkWeightStagingAllocator(vkdev), remaining(failure)
-    {
-    }
-
-    using ncnn::VkWeightStagingAllocator::fastMalloc;
-
-    virtual ncnn::VkBufferMemory* fastMalloc(size_t size)
-    {
-        if (remaining > 0 && --remaining == 0)
-            return 0;
-        return ncnn::VkWeightStagingAllocator::fastMalloc(size);
-    }
-
-    int remaining;
-};
-
-static int test_gemm_weight_upload_oom(int failure)
-{
-    const ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
-    NonMappableGemmWeightAllocator weight_allocator(vkdev);
-    FailingGemmWeightStagingAllocator weight_staging(vkdev, failure);
-    ncnn::VkBlobAllocator blob(vkdev);
-    ncnn::VkStagingAllocator staging(vkdev);
-    const int K = 64;
-    const int N = 3;
-
-    ncnn::ParamDict pd = make_gemm_param(902, N, K);
-    pd.set(10, 4);
-    pd.set(12, 4);
-    pd.set(23, 16);
-
-    ncnn::Mat weights[3];
-    weights[0].create(K, N, (size_t)1u);
-    weights[0].fill<signed char>(7);
-    weights[1].create(N, 1);
-    weights[1].fill(0.25f);
-    weights[2].create(1, N);
-    weights[2].fill(0.5f);
-
-    ncnn::Option opt = gemm_option();
-    opt.num_threads = 1;
-    opt.use_int8_inference = false;
-    opt.blob_vkallocator = &weight_allocator;
-    opt.staging_vkallocator = &weight_staging;
-
-    ncnn::Layer* gemm = ncnn::create_layer_vulkan("Gemm");
-    if (!gemm)
-        return -1;
-    gemm->vkdev = vkdev;
-    if (!gemm->support_vulkan)
-    {
-        delete gemm;
-        return 0;
-    }
-    ncnn::ModelBinFromMatArray mb(weights);
-    if (gemm->load_param(pd) != 0 || !gemm->support_vulkan || gemm->load_model(mb) != 0)
-    {
-        const bool supported = gemm->support_vulkan;
-        delete gemm;
-        return supported ? -1 : 0;
-    }
-    if (gemm->create_pipeline(opt) != 0)
-    {
-        delete gemm;
-        return -1;
-    }
-
-    int ret = 0;
-    {
-        ncnn::VkTransfer cmd(vkdev);
-        if (gemm->upload_model(cmd, opt) != -100 || weight_staging.remaining != 0
-                || gemm->upload_model(cmd, opt) != 0 || cmd.submit_and_wait() != 0)
-            ret = -1;
-    }
-
-    if (ret == 0)
-    {
-        opt.blob_vkallocator = &blob;
-        opt.workspace_vkallocator = &blob;
-        opt.staging_vkallocator = &staging;
-        ncnn::Mat A(K, 4);
-        A.fill(0.125f);
-        ncnn::VkCompute cmd(vkdev);
-        ncnn::VkMat A_gpu;
-        ncnn::VkMat out_gpu;
-        ncnn::Mat out;
-        cmd.record_upload(A, A_gpu, opt);
-        if (A_gpu.empty() || gemm->forward(A_gpu, out_gpu, cmd, opt) != 0 || out_gpu.empty() || out_gpu.elempack != 4)
-            ret = -1;
-        else
-        {
-            cmd.record_download(out_gpu, out, opt);
-            ncnn::Mat reference(N, A.h);
-            reference.fill(28.25f);
-            if (cmd.submit_and_wait() != 0 || CompareMat(out, reference, 0.00001f) != 0)
-                ret = -1;
-        }
-    }
-
-    gemm->destroy_pipeline(opt);
-    delete gemm;
-    if (ret != 0)
-        fprintf(stderr, "test_gemm_weight_upload_oom failed failure=%d\n", failure);
-    return ret;
-}
-
-#endif // NCNN_VULKAN
-
 static int test_gemm_int8s_broadcast(int M, int N, int K, int transA, int broadcast_type_C, int constantC, int output_N1M, int output_transpose)
 {
     ncnn::Mat A(transA ? M : K, transA ? K : M);
@@ -699,9 +564,6 @@ static int test_gemm_weight_int8_vulkan()
     opt_no_local_memory.use_shader_local_memory = false;
 
     return 0
-           || test_gemm_weight_upload_oom(1)
-           || test_gemm_weight_upload_oom(2)
-           || test_gemm_weight_upload_oom(3)
            || test_gemm_q8_0_pipeline(opt_int8)
            || test_gemm_weight_int8(901, 5, 11, 67, opt_no_local_memory, 0, 0, 1)
            || test_gemm_weight_int8(900, 5, 11, 96, opt_no_local_memory, 0, 1, 1)
@@ -724,34 +586,17 @@ static int test_gemm_weight_int8_vulkan()
 #endif // NCNN_VULKAN
 #endif // NCNN_WEIGHT_QUANT
 
-static int test_gemm_0()
-{
-#if NCNN_WEIGHT_QUANT
-    return test_gemm_weight_int8_cpu();
-#else
-    return 0;
-#endif // NCNN_WEIGHT_QUANT
-}
-
-#if NCNN_VULKAN
-static int test_gemm_1()
-{
-#if NCNN_WEIGHT_QUANT
-    return test_gemm_weight_int8_vulkan();
-#else
-    return 0;
-#endif // NCNN_WEIGHT_QUANT
-}
-#endif // NCNN_VULKAN
-
 int main()
 {
     SRAND(7767517);
 
+#if NCNN_WEIGHT_QUANT
     return 0
-           || test_gemm_0()
 #if NCNN_VULKAN
-           || test_gemm_1()
+           || test_gemm_weight_int8_vulkan()
 #endif // NCNN_VULKAN
-           ;
+           || test_gemm_weight_int8_cpu();
+#else
+    return 0;
+#endif // NCNN_WEIGHT_QUANT
 }

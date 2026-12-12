@@ -114,21 +114,23 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
                 _mm256_storeu_si256((__m256i*)pp, _a_shift);
                 pp += 32;
             }
+#else
+            // gather reads four bytes per row even when storing only two
+            for (; kk + 3 < max_kk; kk += 2)
+            {
+                __m256i _p = _mm256_i32gather_epi32((const int*)p0, _vindex, sizeof(signed char));
+                _mm256_mask_cvtepi32_storeu_epi16(pp, (__mmask8)-1, _p);
+                pp += 16;
+                p0 += 2;
+            }
 #endif // __AVX512VNNI__
             for (; kk + 1 < max_kk; kk += 2)
             {
-                if (kk + 3 < max_kk)
+                for (int z = 0; z < 8; z++)
                 {
-                    _mm256_mask_cvtepi32_storeu_epi16(pp, (__mmask8)-1, _mm256_i32gather_epi32((const int*)p0, _vindex, sizeof(signed char)));
-                }
-                else
-                {
-                    for (int z = 0; z < 8; z++)
-                    {
-                        const signed char* p = p0 + (size_t)z * B.w;
-                        pp[z * 2] = p[0];
-                        pp[z * 2 + 1] = p[1];
-                    }
+                    const signed char* p = p0 + (size_t)z * B.w;
+                    pp[z * 2] = p[0];
+                    pp[z * 2 + 1] = p[1];
                 }
                 pp += 16;
                 p0 += 2;
@@ -204,27 +206,27 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
                 pp += 16;
             }
 #endif // __AVXVNNIINT8__ && !__AVX512VNNI__
+#elif __AVX2__
+            for (; kk + 3 < max_kk; kk += 2)
+            {
+                __m128i _p = _mm_i32gather_epi32((const int*)p0, _vindex, sizeof(signed char));
+#if __AVX512F__
+                _mm_mask_cvtepi32_storeu_epi16(pp, (__mmask8)-1, _p);
+#else
+                _mm_storel_epi64((__m128i*)pp, _mm_comp_cvtepi32_epi16(_p));
+#endif
+                pp += 8;
+                p0 += 2;
+            }
 #endif // __AVX512VNNI__ || (!__AVX512F__ && (__AVXVNNI__ || __AVXVNNIINT8__))
             for (; kk + 1 < max_kk; kk += 2)
             {
 #if __AVX2__
-                if (kk + 3 < max_kk)
+                for (int z = 0; z < 4; z++)
                 {
-#if __AVX512F__
-                    _mm_mask_cvtepi32_storeu_epi16(pp, (__mmask8)-1, _mm_i32gather_epi32((const int*)p0, _vindex, sizeof(signed char)));
-#else
-                    __m128i _p = _mm_comp_cvtepi32_epi16(_mm_i32gather_epi32((const int*)p0, _vindex, sizeof(signed char)));
-                    _mm_storel_epi64((__m128i*)pp, _p);
-#endif
-                }
-                else
-                {
-                    for (int z = 0; z < 4; z++)
-                    {
-                        const signed char* p = p0 + (size_t)z * B.w;
-                        pp[z * 2] = p[0];
-                        pp[z * 2 + 1] = p[1];
-                    }
+                    const signed char* p = p0 + (size_t)z * B.w;
+                    pp[z * 2] = p[0];
+                    pp[z * 2 + 1] = p[1];
                 }
                 pp += 8;
                 p0 += 2;
