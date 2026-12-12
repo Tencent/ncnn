@@ -1918,11 +1918,10 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
     opt_workspace.blob_vkallocator = opt.workspace_vkallocator;
     const bool use_bf16 = opt.use_bf16_storage || opt.use_bf16_packed;
     VkMat A_cast;
-    const int A_elempack = use_int8 || pipeline_gemm_convrot_rotate || A.dims == 1 ? 1 : A.elempack;
     const int A_cast_type = A.elembits() == 32 ? 1 : A.elembits() == 16 ? (use_bf16 ? 5 : 2) : 4;
-    if (A.elempack != A_elempack || A_cast_type != cast_type)
+    if (A_cast_type != cast_type)
     {
-        vkdev->convert_packing(A, A_cast, A_elempack, cast_type, cmd, opt_workspace);
+        vkdev->convert_packing(A, A_cast, A.elempack, cast_type, cmd, opt_workspace);
         if (A_cast.empty())
             return -100;
     }
@@ -1933,7 +1932,7 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
 
     if (pipeline_gemm_convrot_rotate)
     {
-        VkMat A_rotated(K, M, A_cast.elemsize, 1, opt.workspace_vkallocator);
+        VkMat A_rotated(K, M, elemsize, 1, opt.workspace_vkallocator);
         if (A_rotated.empty())
             return -100;
 
@@ -1941,9 +1940,10 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
         bindings[0] = A_cast;
         bindings[1] = A_rotated;
 
-        std::vector<vk_constant_type> constants(2);
+        std::vector<vk_constant_type> constants(3);
         constants[0].i = K;
         constants[1].i = A_cast.dims == 3 ? (int)A_cast.cstep : A_cast.w;
+        constants[2].i = A_cast.dims == 1 ? 1 : A_cast.elempack;
 
         VkMat dispatcher;
         dispatcher.w = (K / weight_int8_rotation) * pipeline_gemm_convrot_rotate->local_size_x();
@@ -1981,7 +1981,6 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
     const int top_h = output_transpose ? N : M;
     const int out_elempack = output_elempack == 1 || top_h % 4 != 0 ? 1 : 4;
 
-    const int shader_out_elempack = use_int8 ? 1 : out_elempack;
     int out_cast_type = cast_type;
     if (output_elemtype == 0)
     {
@@ -1990,14 +1989,14 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
         else if (opt.use_fp16_storage || opt.use_fp16_packed)
             out_cast_type = 2;
     }
-    const bool repack_output = out_elempack != shader_out_elempack || out_cast_type != cast_type;
-    VkAllocator* out_allocator = repack_output ? opt.workspace_vkallocator : opt.blob_vkallocator;
-    const size_t out_elemsize = elemsize * shader_out_elempack;
+    const bool cast_output = out_cast_type != cast_type;
+    VkAllocator* out_allocator = cast_output ? opt.workspace_vkallocator : opt.blob_vkallocator;
+    const size_t out_elemsize = elemsize * out_elempack;
     VkMat out;
     if (output_N1M)
-        out.create(top_w, 1, top_h / shader_out_elempack, out_elemsize, shader_out_elempack, out_allocator);
+        out.create(top_w, 1, top_h / out_elempack, out_elemsize, out_elempack, out_allocator);
     else
-        out.create(top_w, top_h / shader_out_elempack, out_elemsize, shader_out_elempack, out_allocator);
+        out.create(top_w, top_h / out_elempack, out_elemsize, out_elempack, out_allocator);
     if (out.empty())
         return -100;
 
@@ -2030,7 +2029,7 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
         constants[4].i = B_data_packed_gpu[0].w;
         constants[5].i = out.dims == 3 ? (int)out.cstep : out.w;
         constants[6].i = broadcast_type_C;
-        constants[7].i = A_cast.elempack;
+        constants[7].i = A_cast.dims == 1 ? 1 : A_cast.elempack;
         constants[8].i = out.elempack;
 
         VkMat dispatcher;
@@ -2051,7 +2050,7 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
         }
     }
 
-    if (repack_output)
+    if (cast_output)
     {
         vkdev->convert_packing(out, top_blobs[0], out_elempack, out_cast_type, cmd, opt_wq);
         return top_blobs[0].empty() ? -100 : 0;
@@ -2079,10 +2078,11 @@ int Gemm_vulkan::gemm_wq_int8(const VkMat& A, const VkMat& C, int M, int broadca
         bindings[1] = A_int8;
         bindings[2] = A_descales;
 
-        std::vector<vk_constant_type> constants(3);
+        std::vector<vk_constant_type> constants(4);
         constants[0].i = K;
         constants[1].i = K4;
         constants[2].i = A.dims == 3 ? (int)A.cstep : A.w;
+        constants[3].i = A.dims == 1 ? 1 : A.elempack;
 
         VkMat dispatcher;
         dispatcher.w = num_descales * pipeline_gemm_quantize_A_wq_int8->local_size_x();
@@ -2097,12 +2097,13 @@ int Gemm_vulkan::gemm_wq_int8(const VkMat& A, const VkMat& C, int M, int broadca
     bindings[4] = C;
     bindings[5] = top_blob;
 
-    std::vector<vk_constant_type> constants(7);
+    std::vector<vk_constant_type> constants(8);
     constants[0].i = M;
     constants[1].i = N;
     constants[2].i = K4;
     constants[3].i = broadcast_type_C;
     constants[4].i = top_blob.dims == 3 ? (int)top_blob.cstep : top_blob.w;
+    constants[5].i = top_blob.elempack;
 
     VkMat dispatcher;
     dispatcher.h = use_cooperative_matrix ? (M - 1) / coopmat_M + 1 : M;
@@ -2112,8 +2113,8 @@ int Gemm_vulkan::gemm_wq_int8(const VkMat& A, const VkMat& C, int M, int broadca
         const VkMat& B = B_data_packed_gpu[i];
         bindings[1] = B;
         bindings[3] = B_data_descales_gpu[i];
-        constants[5].i = i * B_data_packed_gpu[0].h;
-        constants[6].i = B.h;
+        constants[6].i = i * B_data_packed_gpu[0].h;
+        constants[7].i = B.h;
         dispatcher.w = (B.h - 1) / (use_cooperative_matrix ? coopmat_N : 4) + 1;
         if (use_cooperative_matrix)
             dispatcher.w *= pipeline_gemm_wq_int8->local_size_x();

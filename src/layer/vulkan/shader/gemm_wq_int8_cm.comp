@@ -47,6 +47,7 @@ layout(push_constant) uniform parameter
     int K4;
     int broadcast_type_C;
     int out_hstep;
+    int out_elempack;
     int N_offset;
     int B_rows;
 } p;
@@ -125,7 +126,9 @@ void main()
         if (p.broadcast_type_C == 4)
             value += beta * float(buffer_ld1(C_blob_data, nj));
 
-        const int offset = output_transpose == 1 ? nj * p.out_hstep + m : m * p.out_hstep + nj;
+        const int row = output_transpose == 1 ? nj : m;
+        const int col = output_transpose == 1 ? m : nj;
+        const int offset = p.out_elempack == 4 ? ((row >> 2) * p.out_hstep + col) * 4 + (row & 3) : row * p.out_hstep + col;
         buffer_st1(top_blob_data, offset, afp(alpha * value));
     }
 }
