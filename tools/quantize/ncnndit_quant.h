@@ -133,38 +133,16 @@ static inline bool is_dit_quantize_params(const DiTQuantizeParams& params, bool 
            && llm_weight_block_quantize_term(params.bits, params.block_size) != 0;
 }
 
-static inline bool parse_dit_quantize_options(int argc, char** argv, int start, DiTQuantizeOptions* options, int* storage_type)
+static inline bool parse_dit_quantize_options(int argc, char** argv, int start, DiTQuantizeOptions& options)
 {
     const char* include_path = 0;
     const char* exclude_path = 0;
     bool block_size_set = false;
+    DiTQuantizeParams& params = options.params;
 
     for (int i = start; i < argc; i++)
     {
         const char* arg = argv[i];
-        if (storage_type && strcmp(arg, "storage=fp32") == 0)
-        {
-            *storage_type = 0;
-            continue;
-        }
-        if (storage_type && strcmp(arg, "storage=fp16") == 0)
-        {
-            *storage_type = 1;
-            continue;
-        }
-        if (storage_type && strcmp(arg, "storage=bf16") == 0)
-        {
-            *storage_type = 2;
-            continue;
-        }
-
-        if (!options)
-        {
-            fprintf(stderr, "unsupported argument %s with a DiT quantization table\n", arg);
-            return false;
-        }
-
-        DiTQuantizeParams& params = options->params;
         if (strncmp(arg, "include=", 8) == 0)
             include_path = arg + 8;
         else if (strncmp(arg, "exclude=", 8) == 0)
@@ -183,10 +161,6 @@ static inline bool parse_dit_quantize_options(int argc, char** argv, int start, 
         }
     }
 
-    if (!options)
-        return true;
-
-    DiTQuantizeParams& params = options->params;
     if (params.bits != 8 && !block_size_set)
         params.block_size = 64;
     if (!is_dit_quantize_params(params, true))
@@ -195,7 +169,7 @@ static inline bool parse_dit_quantize_options(int argc, char** argv, int start, 
         return false;
     }
 
-    return read_dit_layer_list(include_path, options->include) && read_dit_layer_list(exclude_path, options->exclude);
+    return read_dit_layer_list(include_path, options.include) && read_dit_layer_list(exclude_path, options.exclude);
 }
 
 static inline bool is_supported_dit_gemm(const ncnn::Gemm* op, int rotation)

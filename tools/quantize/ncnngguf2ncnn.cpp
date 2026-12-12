@@ -304,7 +304,7 @@ bool GGUFReader::write_tensor(const std::string& name, FILE* out) const
     }
 
     const size_t blocks = (size_t)(t.dims[0] / 32 * t.dims[1]);
-    std::vector<unsigned char> scales(blocks * 2);
+    std::vector<unsigned char> descales(blocks * 2);
     std::vector<unsigned char> packed(1024 * 34);
     std::vector<unsigned char> codes(1024 * 32);
     for (size_t i = 0; i < blocks; i += 1024)
@@ -315,7 +315,7 @@ bool GGUFReader::write_tensor(const std::string& name, FILE* out) const
         for (size_t j = 0; j < n; j++)
         {
             const unsigned char* record = packed.data() + j * 34;
-            memcpy(scales.data() + (i + j) * 2, record, 2);
+            memcpy(descales.data() + (i + j) * 2, record, 2);
             memcpy(codes.data() + j * 32, record + 2, 32);
         }
         if (fwrite(codes.data(), 32, n, out) != n)
@@ -323,8 +323,8 @@ bool GGUFReader::write_tensor(const std::string& name, FILE* out) const
     }
 
     const unsigned char padding[4] = {0};
-    const size_t pad = alignSize(scales.size(), 4) - scales.size();
-    return fwrite(scales.data(), 1, scales.size(), out) == scales.size() && fwrite(padding, 1, pad, out) == pad;
+    const size_t pad = alignSize(descales.size(), 4) - descales.size();
+    return fwrite(descales.data(), 1, descales.size(), out) == descales.size() && fwrite(padding, 1, pad, out) == pad;
 }
 
 static bool match_qwen3_config(const GGUFReader& gguf)

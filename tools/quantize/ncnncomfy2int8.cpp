@@ -156,12 +156,11 @@ static bool load_mapping(const std::string& path, LinearMappings& mapping)
         m.parts = 0;
         m.part_index = 0;
         std::string extra;
-        if (!(ss >> m.module >> m.first_row) || m.first_row < 0 || (ss >> extra) || mapping.count(layer))
+        if (!(ss >> m.module >> m.first_row) || m.first_row < 0 || (ss >> extra) || !mapping.insert(std::make_pair(layer, m)).second)
         {
             fprintf(stderr, "invalid mapping for layer %s\n", layer.c_str());
             return false;
         }
-        mapping.insert(std::make_pair(layer, m));
     }
 
     return !file.bad() && !mapping.empty();

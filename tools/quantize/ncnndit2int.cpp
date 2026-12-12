@@ -201,9 +201,29 @@ int main(int argc, char** argv)
         return -1;
     }
 
-    DiTQuantizeOptions options;
     int storage_type = 0;
-    if (!parse_dit_quantize_options(argc, argv, table_path ? 6 : 5, table_path ? 0 : &options, &storage_type))
+    const int start = table_path ? 6 : 5;
+    int count = start;
+    for (int i = start; i < argc; i++)
+    {
+        const char* arg = argv[i];
+        if (strcmp(arg, "storage=fp32") == 0)
+            storage_type = 0;
+        else if (strcmp(arg, "storage=fp16") == 0)
+            storage_type = 1;
+        else if (strcmp(arg, "storage=bf16") == 0)
+            storage_type = 2;
+        else if (table_path)
+        {
+            fprintf(stderr, "unsupported argument %s with a DiT quantization table\n", arg);
+            return -1;
+        }
+        else
+            argv[count++] = argv[i];
+    }
+
+    DiTQuantizeOptions options;
+    if (!table_path && !parse_dit_quantize_options(count, argv, start, options))
         return -1;
 
     std::ifstream table;

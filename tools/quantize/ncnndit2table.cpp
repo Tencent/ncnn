@@ -7,13 +7,13 @@
 #include "../modelwriter.h"
 #include "ncnndit_quant.h"
 
-class QuantNet : public ModelWriter
+class NetQuantize : public ModelWriter
 {
 public:
     int write_table(const DiTQuantizeOptions& options, std::ostream& table);
 };
 
-int QuantNet::write_table(const DiTQuantizeOptions& options, std::ostream& table)
+int NetQuantize::write_table(const DiTQuantizeOptions& options, std::ostream& table)
 {
     std::set<std::string> unused_include = options.include;
     std::set<std::string> unused_exclude = options.exclude;
@@ -78,10 +78,10 @@ int main(int argc, char** argv)
     }
 
     DiTQuantizeOptions options;
-    if (!parse_dit_quantize_options(argc, argv, 4, &options, 0))
+    if (!parse_dit_quantize_options(argc, argv, 4, options))
         return -1;
 
-    QuantNet quantizer;
+    NetQuantize quantizer;
     if (quantizer.load_param(argv[1]) != 0 || quantizer.load_model(argv[2]) != 0)
         return -1;
 

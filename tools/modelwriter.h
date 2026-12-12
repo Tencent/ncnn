@@ -273,8 +273,8 @@ public:
 
     int fwrite_weight_tag_data(const ncnn::Mat& data, FILE* bp, float a = -1.2f, float b = 1.2f, bool randomize = true);
     int fwrite_weight_tag_data(const ncnn::Mat& data, FILE* bp, bool randomize);
-    int fwrite_weight_data(const ncnn::Mat& data, FILE* bp, float a = -1.2f, float b = 1.2f, bool randomize = true);
-    int fwrite_weight_data(const ncnn::Mat& data, FILE* bp, bool randomize);
+    int fwrite_weight_data(const ncnn::Mat& data, FILE* bp, float a = -1.2f, float b = 1.2f, bool modify_data = true);
+    int fwrite_weight_data(const ncnn::Mat& data, FILE* bp, bool modify_data);
 
     // pass a null binpath to write only the parameter file
     int save(const char* parampath, const char* binpath);
@@ -704,6 +704,9 @@ int ModelWriter::fwrite_weight_tag_data(const ncnn::Mat& data, FILE* bp, float a
     }
 
     ncnn::Mat data_flattened = data.reshape((int)data_size);
+    if (data_flattened.empty())
+        return -100;
+
     if (gen_random_weight && randomize)
         Randomize(data_flattened, a, b);
 
@@ -712,19 +715,25 @@ int ModelWriter::fwrite_weight_tag_data(const ncnn::Mat& data, FILE* bp, float a
     {
         if (storage_type == 1)
         {
-            const int tag = 0x01306B47; // fp16 magic
-            fwrite_int32_little_endian(tag, bp);
             ncnn::Mat data_flattened_fp16;
             ncnn::cast_float32_to_float16(data_flattened, data_flattened_fp16);
+            if (data_flattened_fp16.empty())
+                return -100;
+
+            const int tag = 0x01306B47; // fp16 magic
+            fwrite_int32_little_endian(tag, bp);
             fwrite_weight_data_little_endian(data_flattened_fp16, bp);
             elemsize = 2;
         }
         else if (storage_type == 2)
         {
-            const int tag = 0x01348B83; // bf16 magic
-            fwrite_int32_little_endian(tag, bp);
             ncnn::Mat data_flattened_bf16;
             ncnn::cast_float32_to_bfloat16(data_flattened, data_flattened_bf16);
+            if (data_flattened_bf16.empty())
+                return -100;
+
+            const int tag = 0x01348B83; // bf16 magic
+            fwrite_int32_little_endian(tag, bp);
             fwrite_weight_data_little_endian(data_flattened_bf16, bp);
             elemsize = 2;
         }
@@ -768,7 +777,7 @@ int ModelWriter::fwrite_weight_tag_data(const ncnn::Mat& data, FILE* bp, bool ra
     return fwrite_weight_tag_data(data, bp, -1.2f, 1.2f, randomize);
 }
 
-int ModelWriter::fwrite_weight_data(const ncnn::Mat& data, FILE* bp, float a, float b, bool randomize)
+int ModelWriter::fwrite_weight_data(const ncnn::Mat& data, FILE* bp, float a, float b, bool modify_data)
 {
     if (!bp)
         return 0;
@@ -785,7 +794,7 @@ int ModelWriter::fwrite_weight_data(const ncnn::Mat& data, FILE* bp, float a, fl
         return -100;
 
     // keep quantized weights and scales verbatim
-    if (randomize)
+    if (modify_data)
     {
         if (gen_random_weight)
             Randomize(data_flattened, a, b);
@@ -805,9 +814,9 @@ int ModelWriter::fwrite_weight_data(const ncnn::Mat& data, FILE* bp, float a, fl
     return 0;
 }
 
-int ModelWriter::fwrite_weight_data(const ncnn::Mat& data, FILE* bp, bool randomize)
+int ModelWriter::fwrite_weight_data(const ncnn::Mat& data, FILE* bp, bool modify_data)
 {
-    return fwrite_weight_data(data, bp, -1.2f, 1.2f, randomize);
+    return fwrite_weight_data(data, bp, -1.2f, 1.2f, modify_data);
 }
 
 int ModelWriter::save(const char* parampath, const char* binpath)
