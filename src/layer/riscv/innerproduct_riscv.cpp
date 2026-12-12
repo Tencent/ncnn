@@ -589,9 +589,7 @@ int InnerProduct_riscv::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, con
     {
         Option opt_flatten = opt;
         opt_flatten.blob_allocator = opt.workspace_allocator;
-        int ret = flatten->forward(bottom_blob, bottom_blob_flattened, opt_flatten);
-        if (ret != 0)
-            return ret;
+        flatten->forward(bottom_blob, bottom_blob_flattened, opt_flatten);
         if (bottom_blob_flattened.empty())
             return -100;
     }

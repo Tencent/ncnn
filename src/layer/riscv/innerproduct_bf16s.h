@@ -242,13 +242,10 @@ static void innerproduct_bf16s(const Mat& bottom_blob, Mat& top_blob, const Mat&
     const int weight_elempack = weight_data_tm.elempack;
     const float* bias_data_ptr = bias_data;
 
-    int num_output_tile = 1;
 #if __riscv_vector
-    num_output_tile = 4;
-    if (weight_elempack > 1)
-    {
-        num_output_tile = elempack == 1 ? weight_elempack : std::min(weight_elempack, 4);
-    }
+    const int num_output_tile = elempack == 1 && weight_elempack > 1 ? weight_elempack : 4;
+#else
+    const int num_output_tile = 1;
 #endif
     const int nn_num_output = (num_output - 1) / num_output_tile + 1;
     const size_t total_jp = (size_t)h * nn_num_output;
