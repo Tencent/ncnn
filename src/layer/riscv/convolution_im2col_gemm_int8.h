@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
-int convolution_im2col_gemm_transform_kernel_int8_xsmtvdot(const Mat& kernel, Mat& AT, int inch, int outch, int kernel_w, int kernel_h, const Option& opt);
-int convolution_im2col_gemm_int8_xsmtvdot(const Mat& bottom_blob, Mat& top_blob, const Mat& AT, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, const Option& opt);
+void convolution_im2col_pack_A_tile_int8_xsmtvdot(const Mat& kernel, Mat& AT, int i, int max_ii, int k, int max_kk, int inch, int maxk);
+void convolution_im2col_input_tile_int8_xsmtvdot(const Mat& bottom_blob, Mat& B, int j, int max_jj, int k, int max_kk, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h);
+void convolution_gemm_transB_packed_tile_int8_xsmtvdot(const Mat& AT_tile, const Mat& BT_tile, Mat& topT_tile, Mat& top_blob, int i, int max_ii, int j, int max_jj, int k, int max_kk, bool k_end);
 
 static inline bool convolution_int8_support_xsmtvdot()
 {
@@ -481,6 +482,23 @@ convolution_gemm_transB_packed_tile_int8_rvv(const Mat& AT_tile, const Mat& BT_t
 #endif // __riscv_vector
 }
 
+#if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
+static void convolution_im2col_gemm_get_optimal_tile_mnk_int8_xsmtvdot(int M, int inch, int maxk, int& K, int& TILE_M, int& TILE_N, int& TILE_K)
+{
+    K = (inch + 7) / 8 * 8 * maxk;
+
+    const int nn_M = (M + 31) / 32;
+    TILE_M = ((M + nn_M - 1) / nn_M + 7) / 8 * 8;
+    TILE_N = 16;
+
+    // keep complete pack32 channels in each k tile
+    const int align = 32 * maxk;
+    TILE_K = std::max(1, 2048 / align) * align;
+    const int nn_K = (K + TILE_K - 1) / TILE_K;
+    TILE_K = std::min(K, ((K + nn_K - 1) / nn_K + align - 1) / align * align);
+}
+#endif
+
 static void convolution_im2col_gemm_get_optimal_tile_mnk_int8_rvv(int M, int N, int K, int& TILE_M, int& TILE_N, int& TILE_K, int nT)
 {
     if (nT == 0)
@@ -860,16 +878,21 @@ static void convolution_im2col_input_tile_int8_rvv(const Mat& bottom_blob, Mat& 
 
 static int convolution_im2col_gemm_transform_kernel_int8_rvv(const Mat& kernel, Mat& AT, int inch, int outch, int kernel_w, int kernel_h, const Option& opt)
 {
-#if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
-    if (convolution_int8_support_xsmtvdot())
-        return convolution_im2col_gemm_transform_kernel_int8_xsmtvdot(kernel, AT, inch, outch, kernel_w, kernel_h, opt);
-#endif
-
     const int M = outch;
-    const int K = inch * kernel_w * kernel_h;
+    const int maxk = kernel_w * kernel_h;
 
+    int K;
     int TILE_M, TILE_N, TILE_K;
-    convolution_im2col_gemm_get_optimal_tile_mnk_int8_rvv(M, 0, K, TILE_M, TILE_N, TILE_K, opt.num_threads);
+#if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
+    const bool use_xsmtvdot = convolution_int8_support_xsmtvdot();
+    if (use_xsmtvdot)
+        convolution_im2col_gemm_get_optimal_tile_mnk_int8_xsmtvdot(M, inch, maxk, K, TILE_M, TILE_N, TILE_K);
+    else
+#endif
+    {
+        K = inch * maxk;
+        convolution_im2col_gemm_get_optimal_tile_mnk_int8_rvv(M, 0, K, TILE_M, TILE_N, TILE_K, opt.num_threads);
+    }
 
     const int nn_M = (M + TILE_M - 1) / TILE_M;
     const int nn_K = (K + TILE_K - 1) / TILE_K;
@@ -877,8 +900,6 @@ static int convolution_im2col_gemm_transform_kernel_int8_rvv(const Mat& kernel, 
     if (AT.empty())
         return -100;
 
-    // K is input_channel * maxk + kernel_offset, independent of input packing.
-    // Interleave output channels for reuse across spatial positions.
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int ppi = 0; ppi < nn_M; ppi++)
     {
@@ -890,7 +911,14 @@ static int convolution_im2col_gemm_transform_kernel_int8_rvv(const Mat& kernel, 
             const int k = ppk * TILE_K;
             const int max_kk = std::min(K - k, TILE_K);
             Mat AT_tile = AT.channel(ppi).row_range(ppk, 1);
-            convolution_im2col_pack_A_tile_int8_rvv(kernel, AT_tile, i, max_ii, k, max_kk, K);
+#if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
+            if (use_xsmtvdot)
+                convolution_im2col_pack_A_tile_int8_xsmtvdot(kernel, AT_tile, i, max_ii, k, max_kk, inch, maxk);
+            else
+#endif
+            {
+                convolution_im2col_pack_A_tile_int8_rvv(kernel, AT_tile, i, max_ii, k, max_kk, K);
+            }
         }
     }
 
@@ -899,25 +927,23 @@ static int convolution_im2col_gemm_transform_kernel_int8_rvv(const Mat& kernel, 
 
 static int convolution_im2col_gemm_int8_rvv(const Mat& bottom_blob, Mat& top_blob, const Mat& AT, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int nT, const Option& opt)
 {
-#if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
-    if (convolution_int8_support_xsmtvdot())
-        return convolution_im2col_gemm_int8_xsmtvdot(bottom_blob, top_blob, AT, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, opt);
-#endif
-
-    if (nT == 0)
-        nT = opt.num_threads;
-    if (nT != opt.num_threads)
-    {
-        // use the same tile config as the pre-packed weights
-        NCNN_LOGE("opt.num_threads %d changed, convolution gemm int8 will use load-time value %d", opt.num_threads, nT);
-    }
-
     const int M = top_blob.c * top_blob.elempack;
     const int N = top_blob.w * top_blob.h;
-    const int K = bottom_blob.c * bottom_blob.elempack * kernel_w * kernel_h;
+    const int inch = bottom_blob.c * bottom_blob.elempack;
+    const int maxk = kernel_w * kernel_h;
 
+    int K;
     int TILE_M, TILE_N, TILE_K;
-    convolution_im2col_gemm_get_optimal_tile_mnk_int8_rvv(M, N, K, TILE_M, TILE_N, TILE_K, nT);
+#if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
+    const bool use_xsmtvdot = convolution_int8_support_xsmtvdot();
+    if (use_xsmtvdot)
+        convolution_im2col_gemm_get_optimal_tile_mnk_int8_xsmtvdot(M, inch, maxk, K, TILE_M, TILE_N, TILE_K);
+    else
+#endif
+    {
+        K = inch * maxk;
+        convolution_im2col_gemm_get_optimal_tile_mnk_int8_rvv(M, N, K, TILE_M, TILE_N, TILE_K, nT);
+    }
 
     const int nn_M = (M + TILE_M - 1) / TILE_M;
     const int nn_N = (N + TILE_N - 1) / TILE_N;
@@ -926,7 +952,12 @@ static int convolution_im2col_gemm_int8_rvv(const Mat& bottom_blob, Mat& top_blo
     // Prefer parallel spatial tiles, reusing each im2col panel across M.
     // Split M to occupy the threads, then bound split-K workspace below.
     int nn_Mgroup = std::min(nn_M, (nT + nn_N - 1) / nn_N);
-    if (nn_K > 1)
+    bool need_topT = nn_K > 1;
+#if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
+    if (use_xsmtvdot && top_blob.elempack == 8 && N % TILE_N == 0)
+        need_topT = false;
+#endif
+    if (need_topT)
     {
         // Keep each worker's input panel and partial sums within the cache
         // budget when possible, retaining B reuse across its assigned M tiles.
@@ -947,7 +978,7 @@ static int convolution_im2col_gemm_int8_rvv(const Mat& bottom_blob, Mat& top_blo
         return -100;
 
     Mat topT_tileX;
-    if (nn_K > 1)
+    if (need_topT)
     {
         const int nn_M_per_group = (nn_M + nn_Mgroup - 1) / nn_Mgroup;
         topT_tileX.create(TILE_M * TILE_N, nn_M_per_group, num_threads, (size_t)4u, 1, opt.workspace_allocator);
@@ -971,7 +1002,14 @@ static int convolution_im2col_gemm_int8_rvv(const Mat& bottom_blob, Mat& top_blo
         {
             const int k = ppk * TILE_K;
             const int max_kk = std::min(K - k, TILE_K);
-            convolution_im2col_input_tile_int8_rvv(bottom_blob, BT_tile, j, max_jj, k, max_kk, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h);
+#if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
+            if (use_xsmtvdot)
+                convolution_im2col_input_tile_int8_xsmtvdot(bottom_blob, BT_tile, j, max_jj, k, max_kk, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h);
+            else
+#endif
+            {
+                convolution_im2col_input_tile_int8_rvv(bottom_blob, BT_tile, j, max_jj, k, max_kk, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h);
+            }
 
             for (int ppi = ppi_start; ppi < ppi_end; ppi++)
             {
@@ -979,11 +1017,18 @@ static int convolution_im2col_gemm_int8_rvv(const Mat& bottom_blob, Mat& top_blo
                 const int max_ii = std::min(M - i, TILE_M);
                 const Mat AT_tile = AT.channel(ppi).row_range(ppk, 1);
                 Mat topT_tile;
-                if (nn_K > 1)
+                if (need_topT)
                     topT_tile = topT_tileX.channel(tid).row_range(ppi - ppi_start, 1);
 
                 const bool k_end = ppk + 1 == nn_K;
-                convolution_gemm_transB_packed_tile_int8_rvv(AT_tile, BT_tile, topT_tile, top_blob, i, max_ii, j, max_jj, k, max_kk, k_end);
+#if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
+                if (use_xsmtvdot)
+                    convolution_gemm_transB_packed_tile_int8_xsmtvdot(AT_tile, BT_tile, topT_tile, top_blob, i, max_ii, j, max_jj, k, max_kk, k_end);
+                else
+#endif
+                {
+                    convolution_gemm_transB_packed_tile_int8_rvv(AT_tile, BT_tile, topT_tile, top_blob, i, max_ii, j, max_jj, k, max_kk, k_end);
+                }
             }
         }
     }

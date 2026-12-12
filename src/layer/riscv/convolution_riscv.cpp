@@ -544,7 +544,10 @@ int Convolution_riscv::create_pipeline_int8_rvv(const Option& opt)
     bool prefer_winograd = (opt.use_winograd23_convolution || opt.use_winograd43_convolution) && (num_input > 8 || num_output > 8);
 #if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
     if (opt.use_sgemm_convolution && convolution_int8_support_xsmtvdot())
+    {
         prefer_winograd = false;
+        nT = 0;
+    }
 #endif
 
     if (opt.use_winograd_convolution && prefer_winograd && kernel_w == 3 && kernel_h == 3 && dilation_w == 1 && dilation_h == 1 && stride_w == 1 && stride_h == 1)
@@ -687,7 +690,15 @@ int Convolution_riscv::forward_int8_rvv(const Mat& bottom_blob, Mat& top_blob, c
     }
     else if (opt.use_sgemm_convolution)
     {
-        int ret = convolution_im2col_gemm_int8_rvv(bottom_blob_bordered, top_blob_int32, weight_sgemm_data, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, nT, opt);
+        int _nT = nT ? nT : opt.num_threads;
+        if (nT != 0 && opt.num_threads != nT)
+        {
+            // force num_threads the same as in create_pipeline
+            // so we could use pre-packed A/B from the same tile config
+            NCNN_LOGE("opt.num_threads %d changed, convolution gemm int8 will use load-time value %d", opt.num_threads, nT);
+        }
+
+        int ret = convolution_im2col_gemm_int8_rvv(bottom_blob_bordered, top_blob_int32, weight_sgemm_data, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, _nT, opt);
         if (ret != 0)
             return ret;
     }
