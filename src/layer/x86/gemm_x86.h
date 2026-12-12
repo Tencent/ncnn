@@ -40,7 +40,6 @@ public:
     Mat CT_data;
 #if NCNN_WEIGHT_QUANT
     Mat BT_data_descales;
-    int BT_data_panel_width;
 #endif
 };
 

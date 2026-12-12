@@ -8,15 +8,11 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
     int jj = 0;
 #if __SSE2__
 #if __AVX512F__
-    const int panel_width = 16;
-#else
-    const int panel_width = 12;
-#endif
-    for (; jj + panel_width <= max_jj; jj += panel_width)
+    for (; jj + 15 < max_jj; jj += 16)
     {
         unsigned char* pp0 = BT.row<unsigned char>(j + jj);
 
-        for (int jj0 = 0; jj0 < panel_width; jj0 += 4)
+        for (int jj0 = 0; jj0 < 16; jj0 += 4)
         {
             const unsigned char* p0 = B.row<const unsigned char>(j + jj + jj0);
             const unsigned char* p1 = B.row<const unsigned char>(j + jj + jj0 + 1);
@@ -33,15 +29,15 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
                 __m128i _p3 = _mm_loadl_epi64((const __m128i*)p3);
                 transpose8x4_epi8(_p0, _p1, _p2, _p3);
                 _mm_store_ss((float*)pp, _mm_castsi128_ps(_p0));
-                _mm_store_ss((float*)(pp + panel_width), _mm_castsi128_ps(_mm_srli_si128(_p0, 4)));
-                _mm_store_ss((float*)(pp + panel_width * 2), _mm_castsi128_ps(_mm_srli_si128(_p0, 8)));
-                _mm_store_ss((float*)(pp + panel_width * 3), _mm_castsi128_ps(_mm_srli_si128(_p0, 12)));
-                _mm_store_ss((float*)(pp + panel_width * 4), _mm_castsi128_ps(_p1));
-                _mm_store_ss((float*)(pp + panel_width * 5), _mm_castsi128_ps(_mm_srli_si128(_p1, 4)));
-                _mm_store_ss((float*)(pp + panel_width * 6), _mm_castsi128_ps(_mm_srli_si128(_p1, 8)));
-                _mm_store_ss((float*)(pp + panel_width * 7), _mm_castsi128_ps(_mm_srli_si128(_p1, 12)));
+                _mm_store_ss((float*)(pp + 16 * 1), _mm_castsi128_ps(_mm_srli_si128(_p0, 4)));
+                _mm_store_ss((float*)(pp + 16 * 2), _mm_castsi128_ps(_mm_srli_si128(_p0, 8)));
+                _mm_store_ss((float*)(pp + 16 * 3), _mm_castsi128_ps(_mm_srli_si128(_p0, 12)));
+                _mm_store_ss((float*)(pp + 16 * 4), _mm_castsi128_ps(_p1));
+                _mm_store_ss((float*)(pp + 16 * 5), _mm_castsi128_ps(_mm_srli_si128(_p1, 4)));
+                _mm_store_ss((float*)(pp + 16 * 6), _mm_castsi128_ps(_mm_srli_si128(_p1, 8)));
+                _mm_store_ss((float*)(pp + 16 * 7), _mm_castsi128_ps(_mm_srli_si128(_p1, 12)));
 
-                pp += panel_width * 8;
+                pp += 128;
                 p0 += 8;
                 p1 += 8;
                 p2 += 8;
@@ -53,18 +49,73 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
                 pp[1] = *p1++;
                 pp[2] = *p2++;
                 pp[3] = *p3++;
-                pp += panel_width;
+                pp += 16;
             }
         }
 
         float* descales = BT_descales.row(j + jj);
-        for (int jj0 = 0; jj0 < panel_width; jj0++)
+        for (int jj0 = 0; jj0 < 16; jj0++)
         {
             const float* pB_descales = B_descales.row(j + jj + jj0);
             for (int g = 0; g < BT_descales.w; g++)
-                descales[(size_t)g * panel_width + jj0] = pB_descales[g];
+                descales[(size_t)g * 16 + jj0] = pB_descales[g];
         }
     }
+#else  // __AVX512F__
+    for (; jj + 11 < max_jj; jj += 12)
+    {
+        unsigned char* pp0 = BT.row<unsigned char>(j + jj);
+
+        for (int jj0 = 0; jj0 < 12; jj0 += 4)
+        {
+            const unsigned char* p0 = B.row<const unsigned char>(j + jj + jj0);
+            const unsigned char* p1 = B.row<const unsigned char>(j + jj + jj0 + 1);
+            const unsigned char* p2 = B.row<const unsigned char>(j + jj + jj0 + 2);
+            const unsigned char* p3 = B.row<const unsigned char>(j + jj + jj0 + 3);
+            unsigned char* pp = pp0 + jj0;
+
+            int kk = 0;
+            for (; kk + 7 < K; kk += 8)
+            {
+                __m128i _p0 = _mm_loadl_epi64((const __m128i*)p0);
+                __m128i _p1 = _mm_loadl_epi64((const __m128i*)p1);
+                __m128i _p2 = _mm_loadl_epi64((const __m128i*)p2);
+                __m128i _p3 = _mm_loadl_epi64((const __m128i*)p3);
+                transpose8x4_epi8(_p0, _p1, _p2, _p3);
+                _mm_store_ss((float*)pp, _mm_castsi128_ps(_p0));
+                _mm_store_ss((float*)(pp + 12 * 1), _mm_castsi128_ps(_mm_srli_si128(_p0, 4)));
+                _mm_store_ss((float*)(pp + 12 * 2), _mm_castsi128_ps(_mm_srli_si128(_p0, 8)));
+                _mm_store_ss((float*)(pp + 12 * 3), _mm_castsi128_ps(_mm_srli_si128(_p0, 12)));
+                _mm_store_ss((float*)(pp + 12 * 4), _mm_castsi128_ps(_p1));
+                _mm_store_ss((float*)(pp + 12 * 5), _mm_castsi128_ps(_mm_srli_si128(_p1, 4)));
+                _mm_store_ss((float*)(pp + 12 * 6), _mm_castsi128_ps(_mm_srli_si128(_p1, 8)));
+                _mm_store_ss((float*)(pp + 12 * 7), _mm_castsi128_ps(_mm_srli_si128(_p1, 12)));
+
+                pp += 96;
+                p0 += 8;
+                p1 += 8;
+                p2 += 8;
+                p3 += 8;
+            }
+            for (; kk < K; kk++)
+            {
+                pp[0] = *p0++;
+                pp[1] = *p1++;
+                pp[2] = *p2++;
+                pp[3] = *p3++;
+                pp += 12;
+            }
+        }
+
+        float* descales = BT_descales.row(j + jj);
+        for (int jj0 = 0; jj0 < 12; jj0++)
+        {
+            const float* pB_descales = B_descales.row(j + jj + jj0);
+            for (int g = 0; g < BT_descales.w; g++)
+                descales[(size_t)g * 12 + jj0] = pB_descales[g];
+        }
+    }
+#endif // __AVX512F__
     for (; jj + 7 < max_jj; jj += 8)
     {
         const unsigned char* p0 = B.row<const unsigned char>(j + jj);

@@ -16,31 +16,6 @@ static inline uint32_t load_u32_bf16s(const void* p)
     return v;
 }
 
-static inline uint32_t unpack_int4x4_bf16s(const unsigned char* p)
-{
-    const uint32_t v = p[0] | ((uint32_t)p[1] << 8);
-    const uint32_t q = (v & 0xf) | ((v & 0xf0) << 4) | ((v & 0xf00) << 8) | ((v & 0xf000) << 12);
-    return q | ((q & 0x08080808) * 30);
-}
-
-static inline int unpack_int6_bf16s(const unsigned char* ptr, int k)
-{
-    const size_t offset = (size_t)(k / 4) * 3 + k % 4 * 6 / 8;
-    const int shift = k % 4 * 6 % 8;
-    unsigned int v = ptr[offset];
-    if (shift > 2)
-        v |= (unsigned int)ptr[offset + 1] << 8;
-    const int w = (v >> shift) & 63;
-    return (w ^ 32) - 32;
-}
-
-static inline uint32_t unpack_int6x4_bf16s(const unsigned char* p)
-{
-    const uint32_t v = p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16);
-    const uint32_t q = (v & 0x3f) | ((v & 0xfc0) << 2) | ((v & 0x3f000) << 4) | ((v & 0xfc0000) << 6);
-    return q | ((q & 0x20202020) * 6);
-}
-
 static inline uint16x4_t dequantize_int8x4_to_bf16(uint32_t v, float32x4_t _descale)
 {
     int16x8_t _v = vmovl_s8(vreinterpret_s8_u64(vcreate_u64(v)));
@@ -88,10 +63,10 @@ static void dequantize_B_tile_int4s_bf16s(const Mat& B, const Mat& B_descales, M
                 {
                     const unsigned char* p = p0 + (size_t)kk * 6;
                     unsigned short* pp0 = pp + kk * 12 + jj0 * 4;
-                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p), _descale);
-                    uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p + 6), _descale);
-                    uint16x4_t _r2 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p + 12), _descale);
-                    uint16x4_t _r3 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p + 18), _descale);
+                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int4x4(p), _descale);
+                    uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int4x4(p + 6), _descale);
+                    uint16x4_t _r2 = dequantize_int8x4_to_bf16(unpack_int4x4(p + 12), _descale);
+                    uint16x4_t _r3 = dequantize_int8x4_to_bf16(unpack_int4x4(p + 18), _descale);
                     transpose4x4_u16(_r0, _r1, _r2, _r3);
                     vst1q_u16(pp0, vcombine_u16(_r0, _r1));
                     vst1q_u16(pp0 + 8, vcombine_u16(_r2, _r3));
@@ -99,8 +74,8 @@ static void dequantize_B_tile_int4s_bf16s(const Mat& B, const Mat& B_descales, M
                 if (kk + 1 < max_kk0)
                 {
                     const unsigned char* p = p0 + (size_t)kk * 6;
-                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p), _descale);
-                    uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p + 6), _descale);
+                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int4x4(p), _descale);
+                    uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int4x4(p + 6), _descale);
                     uint16x4x2_t _r01 = vzip_u16(_r0, _r1);
                     vst1q_u16(pp + kk * 12 + jj0 * 2, vcombine_u16(_r01.val[0], _r01.val[1]));
                     kk += 2;
@@ -109,7 +84,7 @@ static void dequantize_B_tile_int4s_bf16s(const Mat& B, const Mat& B_descales, M
                 for (; kk < max_kk0; kk++)
                 {
                     const unsigned char* p = p0 + (size_t)kk * 6;
-                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p), _descale);
+                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int4x4(p), _descale);
                     vst1_u16(pp + kk * 12 + jj0, _r0);
                 }
             }
@@ -139,10 +114,10 @@ static void dequantize_B_tile_int4s_bf16s(const Mat& B, const Mat& B_descales, M
                 {
                     const unsigned char* p = p0 + (size_t)kk * 4;
                     unsigned short* pp0 = pp + kk * 8 + jj0 * 4;
-                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p), _descale);
-                    uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p + 4), _descale);
-                    uint16x4_t _r2 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p + 8), _descale);
-                    uint16x4_t _r3 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p + 12), _descale);
+                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int4x4(p), _descale);
+                    uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int4x4(p + 4), _descale);
+                    uint16x4_t _r2 = dequantize_int8x4_to_bf16(unpack_int4x4(p + 8), _descale);
+                    uint16x4_t _r3 = dequantize_int8x4_to_bf16(unpack_int4x4(p + 12), _descale);
                     transpose4x4_u16(_r0, _r1, _r2, _r3);
                     vst1q_u16(pp0, vcombine_u16(_r0, _r1));
                     vst1q_u16(pp0 + 8, vcombine_u16(_r2, _r3));
@@ -150,8 +125,8 @@ static void dequantize_B_tile_int4s_bf16s(const Mat& B, const Mat& B_descales, M
                 if (kk + 1 < max_kk0)
                 {
                     const unsigned char* p = p0 + (size_t)kk * 4;
-                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p), _descale);
-                    uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p + 4), _descale);
+                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int4x4(p), _descale);
+                    uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int4x4(p + 4), _descale);
                     uint16x4x2_t _r01 = vzip_u16(_r0, _r1);
                     vst1q_u16(pp + kk * 8 + jj0 * 2, vcombine_u16(_r01.val[0], _r01.val[1]));
                     kk += 2;
@@ -160,7 +135,7 @@ static void dequantize_B_tile_int4s_bf16s(const Mat& B, const Mat& B_descales, M
                 for (; kk < max_kk0; kk++)
                 {
                     const unsigned char* p = p0 + (size_t)kk * 4;
-                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p), _descale);
+                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int4x4(p), _descale);
                     vst1_u16(pp + kk * 8 + jj0, _r0);
                 }
             }
@@ -188,10 +163,10 @@ static void dequantize_B_tile_int4s_bf16s(const Mat& B, const Mat& B_descales, M
             {
                 const unsigned char* p = p0 + (size_t)kk * 2;
                 unsigned short* pp0 = pp + kk * 4;
-                uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p), _descale);
-                uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p + 2), _descale);
-                uint16x4_t _r2 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p + 4), _descale);
-                uint16x4_t _r3 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p + 6), _descale);
+                uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int4x4(p), _descale);
+                uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int4x4(p + 2), _descale);
+                uint16x4_t _r2 = dequantize_int8x4_to_bf16(unpack_int4x4(p + 4), _descale);
+                uint16x4_t _r3 = dequantize_int8x4_to_bf16(unpack_int4x4(p + 6), _descale);
                 transpose4x4_u16(_r0, _r1, _r2, _r3);
                 vst1q_u16(pp0, vcombine_u16(_r0, _r1));
                 vst1q_u16(pp0 + 8, vcombine_u16(_r2, _r3));
@@ -199,8 +174,8 @@ static void dequantize_B_tile_int4s_bf16s(const Mat& B, const Mat& B_descales, M
             if (kk + 1 < max_kk0)
             {
                 const unsigned char* p = p0 + (size_t)kk * 2;
-                uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p), _descale);
-                uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p + 2), _descale);
+                uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int4x4(p), _descale);
+                uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int4x4(p + 2), _descale);
                 uint16x4x2_t _r01 = vzip_u16(_r0, _r1);
                 vst1q_u16(pp + kk * 4, vcombine_u16(_r01.val[0], _r01.val[1]));
                 kk += 2;
@@ -209,7 +184,7 @@ static void dequantize_B_tile_int4s_bf16s(const Mat& B, const Mat& B_descales, M
             for (; kk < max_kk0; kk++)
             {
                 const unsigned char* p = p0 + (size_t)kk * 2;
-                uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p), _descale);
+                uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int4x4(p), _descale);
                 vst1_u16(pp + kk * 4, _r0);
             }
             pp += max_kk0 * 4;
@@ -234,8 +209,8 @@ static void dequantize_B_tile_int4s_bf16s(const Mat& B, const Mat& B_descales, M
             for (; kk + 3 < max_kk0; kk += 4)
             {
                 const unsigned char* p = pB + k0 + kk;
-                uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p), _descale2);
-                uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int4x4_bf16s(p + 2), _descale2);
+                uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int4x4(p), _descale2);
+                uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int4x4(p + 2), _descale2);
                 uint16x4x2_t _r01 = vuzp_u16(_r0, _r1);
                 vst1q_u16(pp, vcombine_u16(_r01.val[0], _r01.val[1]));
                 pp += 8;
@@ -323,10 +298,10 @@ static void dequantize_B_tile_int6s_bf16s(const Mat& B, const Mat& B_descales, M
                 {
                     const unsigned char* p = p0 + (size_t)kk * 9;
                     unsigned short* pp0 = pp + kk * 12 + jj0 * 4;
-                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p), _descale);
-                    uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p + 9), _descale);
-                    uint16x4_t _r2 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p + 18), _descale);
-                    uint16x4_t _r3 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p + 27), _descale);
+                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int6x4(p), _descale);
+                    uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int6x4(p + 9), _descale);
+                    uint16x4_t _r2 = dequantize_int8x4_to_bf16(unpack_int6x4(p + 18), _descale);
+                    uint16x4_t _r3 = dequantize_int8x4_to_bf16(unpack_int6x4(p + 27), _descale);
                     transpose4x4_u16(_r0, _r1, _r2, _r3);
                     vst1q_u16(pp0, vcombine_u16(_r0, _r1));
                     vst1q_u16(pp0 + 8, vcombine_u16(_r2, _r3));
@@ -334,8 +309,8 @@ static void dequantize_B_tile_int6s_bf16s(const Mat& B, const Mat& B_descales, M
                 if (kk + 1 < max_kk0)
                 {
                     const unsigned char* p = p0 + (size_t)kk * 9;
-                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p), _descale);
-                    uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p + 9), _descale);
+                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int6x4(p), _descale);
+                    uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int6x4(p + 9), _descale);
                     uint16x4x2_t _r01 = vzip_u16(_r0, _r1);
                     vst1q_u16(pp + kk * 12 + jj0 * 2, vcombine_u16(_r01.val[0], _r01.val[1]));
                     kk += 2;
@@ -344,7 +319,7 @@ static void dequantize_B_tile_int6s_bf16s(const Mat& B, const Mat& B_descales, M
                 for (; kk < max_kk0; kk++)
                 {
                     const unsigned char* p = p0 + (size_t)kk * 9;
-                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p), _descale);
+                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int6x4(p), _descale);
                     vst1_u16(pp + kk * 12 + jj0, _r0);
                 }
             }
@@ -374,10 +349,10 @@ static void dequantize_B_tile_int6s_bf16s(const Mat& B, const Mat& B_descales, M
                 {
                     const unsigned char* p = p0 + (size_t)kk * 6;
                     unsigned short* pp0 = pp + kk * 8 + jj0 * 4;
-                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p), _descale);
-                    uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p + 6), _descale);
-                    uint16x4_t _r2 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p + 12), _descale);
-                    uint16x4_t _r3 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p + 18), _descale);
+                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int6x4(p), _descale);
+                    uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int6x4(p + 6), _descale);
+                    uint16x4_t _r2 = dequantize_int8x4_to_bf16(unpack_int6x4(p + 12), _descale);
+                    uint16x4_t _r3 = dequantize_int8x4_to_bf16(unpack_int6x4(p + 18), _descale);
                     transpose4x4_u16(_r0, _r1, _r2, _r3);
                     vst1q_u16(pp0, vcombine_u16(_r0, _r1));
                     vst1q_u16(pp0 + 8, vcombine_u16(_r2, _r3));
@@ -385,8 +360,8 @@ static void dequantize_B_tile_int6s_bf16s(const Mat& B, const Mat& B_descales, M
                 if (kk + 1 < max_kk0)
                 {
                     const unsigned char* p = p0 + (size_t)kk * 6;
-                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p), _descale);
-                    uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p + 6), _descale);
+                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int6x4(p), _descale);
+                    uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int6x4(p + 6), _descale);
                     uint16x4x2_t _r01 = vzip_u16(_r0, _r1);
                     vst1q_u16(pp + kk * 8 + jj0 * 2, vcombine_u16(_r01.val[0], _r01.val[1]));
                     kk += 2;
@@ -395,7 +370,7 @@ static void dequantize_B_tile_int6s_bf16s(const Mat& B, const Mat& B_descales, M
                 for (; kk < max_kk0; kk++)
                 {
                     const unsigned char* p = p0 + (size_t)kk * 6;
-                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p), _descale);
+                    uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int6x4(p), _descale);
                     vst1_u16(pp + kk * 8 + jj0, _r0);
                 }
             }
@@ -423,10 +398,10 @@ static void dequantize_B_tile_int6s_bf16s(const Mat& B, const Mat& B_descales, M
             {
                 const unsigned char* p = p0 + (size_t)kk * 3;
                 unsigned short* pp0 = pp + kk * 4;
-                uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p), _descale);
-                uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p + 3), _descale);
-                uint16x4_t _r2 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p + 6), _descale);
-                uint16x4_t _r3 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p + 9), _descale);
+                uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int6x4(p), _descale);
+                uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int6x4(p + 3), _descale);
+                uint16x4_t _r2 = dequantize_int8x4_to_bf16(unpack_int6x4(p + 6), _descale);
+                uint16x4_t _r3 = dequantize_int8x4_to_bf16(unpack_int6x4(p + 9), _descale);
                 transpose4x4_u16(_r0, _r1, _r2, _r3);
                 vst1q_u16(pp0, vcombine_u16(_r0, _r1));
                 vst1q_u16(pp0 + 8, vcombine_u16(_r2, _r3));
@@ -434,8 +409,8 @@ static void dequantize_B_tile_int6s_bf16s(const Mat& B, const Mat& B_descales, M
             if (kk + 1 < max_kk0)
             {
                 const unsigned char* p = p0 + (size_t)kk * 3;
-                uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p), _descale);
-                uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p + 3), _descale);
+                uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int6x4(p), _descale);
+                uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int6x4(p + 3), _descale);
                 uint16x4x2_t _r01 = vzip_u16(_r0, _r1);
                 vst1q_u16(pp + kk * 4, vcombine_u16(_r01.val[0], _r01.val[1]));
                 kk += 2;
@@ -444,7 +419,7 @@ static void dequantize_B_tile_int6s_bf16s(const Mat& B, const Mat& B_descales, M
             for (; kk < max_kk0; kk++)
             {
                 const unsigned char* p = p0 + (size_t)kk * 3;
-                uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p), _descale);
+                uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int6x4(p), _descale);
                 vst1_u16(pp + kk * 4, _r0);
             }
             pp += max_kk0 * 4;
@@ -469,8 +444,8 @@ static void dequantize_B_tile_int6s_bf16s(const Mat& B, const Mat& B_descales, M
             for (; kk + 3 < max_kk0; kk += 4)
             {
                 const unsigned char* p = pB + (size_t)((k0 + kk) / 2) * 3;
-                uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p), _descale2);
-                uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int6x4_bf16s(p + 3), _descale2);
+                uint16x4_t _r0 = dequantize_int8x4_to_bf16(unpack_int6x4(p), _descale2);
+                uint16x4_t _r1 = dequantize_int8x4_to_bf16(unpack_int6x4(p + 3), _descale2);
                 uint16x4x2_t _r01 = vuzp_u16(_r0, _r1);
                 vst1q_u16(pp, vcombine_u16(_r01.val[0], _r01.val[1]));
                 pp += 8;
@@ -513,7 +488,7 @@ static void dequantize_B_tile_int6s_bf16s(const Mat& B, const Mat& B_descales, M
 
             for (int kk = 0; kk < max_kk0; kk++)
             {
-                const int v = unpack_int6_bf16s(pB, k0 + kk);
+                const int v = unpack_int6(pB, k0 + kk);
                 *pp++ = float32_to_bfloat16(v * descale);
             }
         }

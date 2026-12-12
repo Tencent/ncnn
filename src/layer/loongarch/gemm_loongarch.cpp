@@ -34,29 +34,6 @@ Gemm_loongarch::Gemm_loongarch()
 #endif
 
     nT = 0;
-#if NCNN_WEIGHT_QUANT
-    BT_data_panel_width = 0;
-#endif // NCNN_WEIGHT_QUANT
-}
-
-static int resolve_broadcast_type_C(const Mat& C, int M, int N)
-{
-    int broadcast_type_C = 0;
-
-    if (C.dims == 1 && C.w == 1)
-        broadcast_type_C = 0;
-    if (C.dims == 1 && C.w * C.elempack == M)
-        broadcast_type_C = 1;
-    if (C.dims == 1 && C.w * C.elempack == N)
-        broadcast_type_C = 4;
-    if (C.dims == 2 && C.w == 1 && C.h * C.elempack == M)
-        broadcast_type_C = 2;
-    if (C.dims == 2 && C.w == N && C.h * C.elempack == M)
-        broadcast_type_C = 3;
-    if (C.dims == 2 && C.w == N && C.h * C.elempack == 1)
-        broadcast_type_C = 4;
-
-    return broadcast_type_C;
 }
 
 static void pack_A_tile(const Mat& A, Mat& AT, int i, int max_ii, int k, int max_kk)
@@ -7911,7 +7888,7 @@ int Gemm_loongarch::forward_int8(const std::vector<Mat>& bottom_blobs, std::vect
             C = bottom_blobs.size() == 3 ? bottom_blobs[2] : Mat();
 
         if (!C.empty())
-            broadcast_type_C = resolve_broadcast_type_C(C, M, N);
+            broadcast_type_C = get_broadcast_type_C(C, M, N);
     }
 
     int out_elempack = 1;
@@ -8652,7 +8629,7 @@ int Gemm_loongarch::forward_bf16s(const std::vector<Mat>& bottom_blobs, std::vec
 
         if (!C.empty())
         {
-            broadcast_type_C = resolve_broadcast_type_C(C, M, N);
+            broadcast_type_C = get_broadcast_type_C(C, M, N);
 
             if (C.elembits() == 16)
             {
@@ -9002,6 +8979,24 @@ static int convrot_A(const Mat& A, Mat& A_rotated, int M, int K, int transA, int
     return 0;
 }
 
+static int get_B_tile_width(int N)
+{
+#if __loongarch_sx
+#if __loongarch_asx
+    if (N >= 16)
+        return 16;
+#endif // __loongarch_asx
+    if (N >= 8)
+        return 8;
+#endif // __loongarch_sx
+    if (N >= 4)
+        return 4;
+    if (N >= 2)
+        return 2;
+
+    return 1;
+}
+
 int Gemm_loongarch::create_pipeline_wq_fp32(const Option& opt)
 {
     const int N = constantN;
@@ -9015,21 +9010,9 @@ int Gemm_loongarch::create_pipeline_wq_fp32(const Option& opt)
         TILE_N = std::min(TILE_N, N);
     }
 
-#if __loongarch_asx
-    int panel_width = 16;
-#elif __loongarch_sx
-    int panel_width = 8;
-#else
-    int panel_width = 4;
-#endif // __loongarch_asx
-    if (panel_width > 8 && TILE_N < panel_width)
-        panel_width = 8;
-    if (panel_width > 4 && TILE_N < panel_width)
-        panel_width = 4;
-    if (panel_width > 2 && TILE_N < panel_width)
-        panel_width = 2;
-    if (TILE_N < panel_width)
-        panel_width = 1;
+    const int block_n = get_B_tile_width(TILE_N);
+    if (TILE_N == N || TILE_N % block_n == 0)
+        TILE_N = block_n;
 
     const int bits = weight_bits;
     Mat B_scales = B_data_quantize_scales;
@@ -9037,7 +9020,7 @@ int Gemm_loongarch::create_pipeline_wq_fp32(const Option& opt)
         return -100;
 
     Mat BT;
-    if (panel_width == 1)
+    if (TILE_N == 1)
         BT = B_data;
     else
     {
@@ -9049,9 +9032,6 @@ int Gemm_loongarch::create_pipeline_wq_fp32(const Option& opt)
     Mat BT_descales(B_scales.w, N);
     if (BT_descales.empty())
         return -100;
-
-    if (TILE_N == N || TILE_N % panel_width == 0)
-        TILE_N = panel_width;
 
     const int nn_N = (N + TILE_N - 1) / TILE_N;
     #pragma omp parallel for num_threads(opt.num_threads)
@@ -9070,7 +9050,6 @@ int Gemm_loongarch::create_pipeline_wq_fp32(const Option& opt)
 
     BT_data = BT;
     BT_data_descales = BT_descales;
-    BT_data_panel_width = panel_width;
     if (opt.lightmode)
     {
         B_data.release();
@@ -9084,30 +9063,35 @@ int Gemm_loongarch::create_pipeline_wq_fp32(const Option& opt)
 }
 
 static int gemm_BT_loongarch_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales, const Mat& C, Mat& top_blob, int broadcast_type_C, int M, int N, int K, int transA, int output_transpose,
-                                     float alpha, float beta, int weight_bits, int block_size, int panel_width, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, bool align_tile_k,
-                                     const Option& opt)
+                                     float alpha, float beta, int weight_bits, int block_size, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, bool align_tile_k, const Option& opt)
 {
     const int nT = opt.num_threads;
+
     int TILE_M, TILE_N, TILE_K;
     get_optimal_tile_mnk(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
-    if (constant_TILE_K == 0 && (align_tile_k))
+
+    if (constant_TILE_K == 0 && align_tile_k)
         TILE_K = std::max(block_size, TILE_K / block_size * block_size);
 
     if (constant_TILE_N <= 0)
-        TILE_N = std::max(panel_width, TILE_N / panel_width * panel_width);
+    {
+        const int block_n = get_B_tile_width(N);
+        TILE_N = std::max(block_n, TILE_N / block_n * block_n);
+
+        if ((N + TILE_N - 1) / TILE_N < nT)
+        {
+            const int n_per_thread = (N + nT - 1) / nT;
+            TILE_N = std::min(TILE_N, (n_per_thread + block_n - 1) / block_n * block_n);
+        }
+    }
 
     const int nn_M = (M + TILE_M - 1) / TILE_M;
-    if (constant_TILE_N <= 0 && (N + TILE_N - 1) / TILE_N < nT)
-    {
-        const int n_per_thread = (N + nT - 1) / nT;
-        TILE_N = std::min(TILE_N, (n_per_thread + panel_width - 1) / panel_width * panel_width);
-    }
-    const int tile_n = std::min(N, TILE_N);
     const int nn_N = (N + TILE_N - 1) / TILE_N;
     const int nn_K = (K + TILE_K - 1) / TILE_K;
     const int num_threads = std::min(nT, nn_N);
 
     const int tile_m = std::min(M, TILE_M);
+    const int tile_n = std::min(N, TILE_N);
     const int tile_k = std::min(K, TILE_K);
     Mat AT(tile_m * tile_k, nn_K, nn_M, 4u, opt.workspace_allocator);
     Mat BT(tile_n * tile_k, 1, num_threads, 4u, opt.workspace_allocator);
@@ -9224,7 +9208,7 @@ int Gemm_loongarch::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::v
         return -100;
 
     int ret = gemm_BT_loongarch_wq_fp32(A, BT_data, BT_data_descales, C, top_blob, broadcast_type_C, M, N, K, transA_wq, output_transpose, alpha, beta,
-                                        weight_bits, weight_block_size, BT_data_panel_width, constant_TILE_M, constant_TILE_N, constant_TILE_K, weight_block_quantize || quantize_term == 900, opt);
+                                        weight_bits, weight_block_size, constant_TILE_M, constant_TILE_N, constant_TILE_K, weight_block_quantize || quantize_term == 900, opt);
     if (ret != 0)
         return ret;
 

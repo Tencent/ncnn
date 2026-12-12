@@ -22,11 +22,12 @@ public:
     virtual int forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 
 protected:
+    static int get_broadcast_type_C(const Mat& C, int M, int N);
+
 #if NCNN_WEIGHT_QUANT
     int forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 
     bool use_wq_int8(const Option& opt) const;
-    static int get_broadcast_type_C(const Mat& C, int M, int N);
     static int scale_C(const Mat& C, Mat& CT, float beta, Allocator* allocator);
 
     // fp32 weight multipliers for quantize_term 900-902, [K / 32, N] for 900 and [1, N] for 901/902

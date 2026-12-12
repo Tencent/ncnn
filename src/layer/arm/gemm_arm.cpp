@@ -28,6 +28,7 @@ namespace ncnn {
 #endif // NCNN_INT8
 
 #if NCNN_WEIGHT_QUANT
+#include "gemm_wq_unpack.h"
 #include "gemm_int4s.h"
 #include "gemm_int6s.h"
 #include "gemm_int8s.h"
@@ -54,9 +55,6 @@ Gemm_arm::Gemm_arm()
 #endif
 
     nT = 0;
-#if NCNN_WEIGHT_QUANT
-    BT_data_panel_width = 0;
-#endif // NCNN_WEIGHT_QUANT
 }
 
 void pack_A_tile(const Mat& A, Mat& AT, int i, int max_ii, int k, int max_kk)
@@ -7054,6 +7052,24 @@ static void unpack_output_tile_wq_int8_arm(const Mat& topT, const Mat& C, Mat& t
     unpack_output_tile_wq_int8(topT, C, top_blob, broadcast_type_C, i, max_ii, j, max_jj, alpha, beta, output_elemtype, output_transpose);
 }
 
+static int get_B_tile_width(int N)
+{
+#if __ARM_NEON
+#if __aarch64__
+    if (N >= 12)
+        return 12;
+#endif // __aarch64__
+    if (N >= 8)
+        return 8;
+    if (N >= 4)
+        return 4;
+#endif // __ARM_NEON
+    if (N >= 2)
+        return 2;
+
+    return 1;
+}
+
 int Gemm_arm::create_pipeline_wq_fp32(const Option& opt)
 {
     const int N = constantN;
@@ -7067,21 +7083,9 @@ int Gemm_arm::create_pipeline_wq_fp32(const Option& opt)
         TILE_N = std::min(TILE_N, N);
     }
 
-#if __ARM_NEON && __aarch64__
-    int panel_width = 12;
-#elif __ARM_NEON
-    int panel_width = 8;
-#else
-    int panel_width = 2;
-#endif
-    if (panel_width > 8 && TILE_N < panel_width)
-        panel_width = 8;
-    if (panel_width > 4 && TILE_N < panel_width)
-        panel_width = 4;
-    if (panel_width > 2 && TILE_N < panel_width)
-        panel_width = 2;
-    if (TILE_N < panel_width)
-        panel_width = 1;
+    const int block_n = get_B_tile_width(TILE_N);
+    if (TILE_N == N || TILE_N % block_n == 0)
+        TILE_N = block_n;
 
     const int bits = weight_bits;
     Mat B_scales = B_data_quantize_scales;
@@ -7089,7 +7093,7 @@ int Gemm_arm::create_pipeline_wq_fp32(const Option& opt)
         return -100;
 
     Mat BT;
-    if (panel_width == 1)
+    if (TILE_N == 1)
         BT = B_data;
     else
     {
@@ -7103,9 +7107,6 @@ int Gemm_arm::create_pipeline_wq_fp32(const Option& opt)
     Mat BT_descales(B_scales.w, N);
     if (BT_descales.empty())
         return -100;
-
-    if (TILE_N == N || TILE_N % panel_width == 0)
-        TILE_N = panel_width;
 
     const int nn_N = (N + TILE_N - 1) / TILE_N;
     #pragma omp parallel for num_threads(opt.num_threads)
@@ -7134,7 +7135,6 @@ int Gemm_arm::create_pipeline_wq_fp32(const Option& opt)
 
     BT_data = BT;
     BT_data_descales = BT_descales;
-    BT_data_panel_width = panel_width;
     if (opt.lightmode)
     {
         B_data.release();
@@ -7148,8 +7148,10 @@ int Gemm_arm::create_pipeline_wq_fp32(const Option& opt)
 }
 
 static int gemm_BT_arm_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales, const Mat& C, Mat& top_blob, int broadcast_type_C, int M, int N, int K, int transA, int output_transpose,
-                               float alpha, int weight_bits, int block_size, int panel_width, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, bool align_tile_k, const Option& opt)
+                               float alpha, int weight_bits, int block_size, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, bool align_tile_k, const Option& opt)
 {
+    const int nT = opt.num_threads;
+
     bool use_bf16_storage = false;
 #if NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
     use_bf16_storage = opt.use_bf16_storage && ncnn::cpu_support_arm_bf16() && M >= 8 && N >= 4 && K >= 32;
@@ -7158,36 +7160,43 @@ static int gemm_BT_arm_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales
     int TILE_M, TILE_N, TILE_K;
 #if NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
     if (use_bf16_storage)
-        get_optimal_tile_mnk_bf16s(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads);
+        get_optimal_tile_mnk_bf16s(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
     else
 #endif // NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
-        get_optimal_tile_mnk(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads);
+        get_optimal_tile_mnk(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
+
     if (constant_TILE_K == 0 && align_tile_k)
         TILE_K = std::max(block_size, TILE_K / block_size * block_size);
-    const int tile_m = std::min(M, TILE_M);
-    const int tile_k = std::min(K, TILE_K);
+
     if (constant_TILE_N <= 0)
-        TILE_N = std::max(panel_width, TILE_N / panel_width * panel_width);
+    {
+        const int block_n = get_B_tile_width(N);
+        TILE_N = std::max(block_n, TILE_N / block_n * block_n);
+
+        if ((N + TILE_N - 1) / TILE_N < nT)
+        {
+            const int n_per_thread = (N + nT - 1) / nT;
+            TILE_N = std::min(TILE_N, (n_per_thread + block_n - 1) / block_n * block_n);
+        }
+    }
 
     const int nn_M = (M + TILE_M - 1) / TILE_M;
-    if (constant_TILE_N <= 0 && (N + TILE_N - 1) / TILE_N < opt.num_threads)
-    {
-        const int n_per_thread = (N + opt.num_threads - 1) / opt.num_threads;
-        TILE_N = std::min(TILE_N, (n_per_thread + panel_width - 1) / panel_width * panel_width);
-    }
-    const int tile_n = std::min(N, TILE_N);
     const int nn_N = (N + TILE_N - 1) / TILE_N;
     const int nn_K = (K + TILE_K - 1) / TILE_K;
-    const int num_threads = std::min(opt.num_threads, nn_N);
+    const int num_threads = std::min(nT, nn_N);
 
+    const int tile_m = std::min(M, TILE_M);
+    const int tile_n = std::min(N, TILE_N);
+    const int tile_k = std::min(K, TILE_K);
     const size_t tile_elemsize = use_bf16_storage ? 2u : 4u;
     Mat AT(tile_k * tile_m, nn_K, nn_M, tile_elemsize, opt.workspace_allocator);
     Mat BT(tile_k * tile_n, 1, num_threads, tile_elemsize, opt.workspace_allocator);
     if (AT.empty() || BT.empty())
         return -100;
 
+    const bool need_topT = nn_K > 1 || broadcast_type_C == 3 || output_transpose || use_bf16_storage;
     Mat topT;
-    if (nn_K > 1 || broadcast_type_C == 3 || output_transpose || use_bf16_storage)
+    if (need_topT)
     {
         topT.create(tile_n * tile_m, nn_K == 1 ? 1 : nn_M, num_threads, (size_t)4u, opt.workspace_allocator);
         if (topT.empty())
@@ -7195,7 +7204,7 @@ static int gemm_BT_arm_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales
     }
 
     const int nn_MK = nn_M * nn_K;
-    #pragma omp parallel for num_threads(opt.num_threads)
+    #pragma omp parallel for num_threads(nT)
     for (int ppik = 0; ppik < nn_MK; ppik++)
     {
         const int ppi = ppik / nn_K;
@@ -7229,7 +7238,7 @@ static int gemm_BT_arm_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales
         const int tid = get_omp_thread_num();
         Mat BT_tile = BT.channel(tid);
         Mat topT_tiles;
-        if (!topT.empty())
+        if (need_topT)
             topT_tiles = topT.channel(tid);
 
         for (int ppk = 0; ppk < nn_K; ppk++)
@@ -7264,7 +7273,7 @@ static int gemm_BT_arm_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales
                 const int max_ii = std::min(TILE_M, M - i);
                 Mat AT_tile = AT.channel(ppi).row_range(ppk, 1);
                 Mat topT_tile;
-                if (!topT_tiles.empty())
+                if (need_topT)
                     topT_tile = topT_tiles.row_range(nn_K == 1 ? 0 : ppi, 1);
 
 #if NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
@@ -7289,7 +7298,7 @@ static int gemm_BT_arm_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales
 
     if (!use_bf16_storage && alpha != 1.f)
     {
-        #pragma omp parallel for num_threads(opt.num_threads)
+        #pragma omp parallel for num_threads(nT)
         for (int i = 0; i < top_blob.h * top_blob.c; i++)
         {
             float* ptr = top_blob.dims == 3 ? top_blob.channel(i) : top_blob.row(i);
@@ -7343,7 +7352,7 @@ int Gemm_arm::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector<
         return -100;
 
     int ret = gemm_BT_arm_wq_fp32(A, BT_data, BT_data_descales, C, top_blob, broadcast_type_C, M, N, K, transA_wq, output_transpose, alpha,
-                                  weight_bits, weight_block_size, BT_data_panel_width, constant_TILE_M, constant_TILE_N, constant_TILE_K, weight_block_quantize || quantize_term == 900, opt);
+                                  weight_bits, weight_block_size, constant_TILE_M, constant_TILE_N, constant_TILE_K, weight_block_quantize || quantize_term == 900, opt);
     if (ret != 0)
         return ret;
 

@@ -1914,13 +1914,13 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
     const int cast_type = opt_wq.use_bf16_storage ? 5 : opt_wq.use_fp16_storage ? 2 : 1;
     const size_t elemsize = cast_type == 1 ? 4u : 2u;
 
-    const bool use_wq_int8 = pipeline_gemm_wq_int8 != 0;
+    const bool use_int8 = pipeline_gemm_wq_int8 != 0;
     const bool rotate_A = weight_int8_rotation != 0;
     Option opt_workspace = opt;
     opt_workspace.blob_vkallocator = opt.workspace_vkallocator;
     const bool use_bf16 = opt.use_bf16_storage || opt.use_bf16_packed;
     VkMat A_cast;
-    const int A_elempack = use_wq_int8 || rotate_A || A.dims == 1 ? 1 : A.elempack;
+    const int A_elempack = use_int8 || rotate_A || A.dims == 1 ? 1 : A.elempack;
     const int A_cast_type = A.elembits() == 32 ? 1 : A.elembits() == 16 ? (use_bf16 ? 5 : 2) : 4;
     if (A.elempack != A_elempack || A_cast_type != cast_type)
     {
@@ -1963,7 +1963,7 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
     const int top_h = output_transpose ? N : M;
     const int out_elempack = output_elempack == 1 || top_h % 4 != 0 ? 1 : 4;
 
-    const int shader_out_elempack = use_wq_int8 ? 1 : out_elempack;
+    const int shader_out_elempack = use_int8 ? 1 : out_elempack;
     int out_cast_type = cast_type;
     if (output_elemtype == 0)
     {
@@ -1983,7 +1983,7 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
     if (out.empty())
         return -100;
 
-    if (use_wq_int8)
+    if (use_int8)
     {
         int ret = gemm_wq_int8(A_cast, C, M, broadcast_type_C, out, cmd, opt);
         if (ret != 0)

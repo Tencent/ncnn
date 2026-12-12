@@ -13671,25 +13671,21 @@ static void get_optimal_tile_mnk_wq_int8(int M, int N, int K, int block_size, in
 
 #if __AVX512F__
     TILE_M = std::max(16, tile_size / 16 * 16);
+#if defined(__x86_64__) || defined(_M_X64)
+    TILE_N = std::max(8, tile_size / 8 * 8);
+#else
+    TILE_N = std::max(4, tile_size / 4 * 4);
+#endif // defined(__x86_64__) || defined(_M_X64)
 #elif __AVX__
     TILE_M = std::max(8, tile_size / 8 * 8);
+    TILE_N = std::max(4, tile_size / 4 * 4);
 #elif __SSE2__
     TILE_M = std::max(4, tile_size / 4 * 4);
+    TILE_N = std::max(4, tile_size / 4 * 4);
 #else
     TILE_M = std::max(2, tile_size / 2 * 2);
+    TILE_N = std::max(2, tile_size / 2 * 2);
 #endif // __AVX512F__
-
-#if __SSE2__
-    int n_align = 4;
-#if defined(__x86_64__) || defined(_M_X64)
-#if __AVX512F__
-    n_align = 8;
-#endif // __AVX512F__
-#endif // defined(__x86_64__) || defined(_M_X64)
-#else
-    int n_align = 2;
-#endif // __SSE2__
-    TILE_N = std::max(n_align, tile_size / n_align * n_align);
 
     TILE_K = std::max(block_size, tile_size / block_size * block_size);
 
@@ -13704,15 +13700,21 @@ static void get_optimal_tile_mnk_wq_int8(int M, int N, int K, int block_size, in
 
 #if __AVX512F__
             TILE_M = std::max(16, tile_size / 16 * 16);
+#if defined(__x86_64__) || defined(_M_X64)
+            TILE_N = std::max(8, tile_size / 8 * 8);
+#else
+            TILE_N = std::max(4, tile_size / 4 * 4);
+#endif // defined(__x86_64__) || defined(_M_X64)
 #elif __AVX__
             TILE_M = std::max(8, tile_size / 8 * 8);
+            TILE_N = std::max(4, tile_size / 4 * 4);
 #elif __SSE2__
             TILE_M = std::max(4, tile_size / 4 * 4);
+            TILE_N = std::max(4, tile_size / 4 * 4);
 #else
             TILE_M = std::max(2, tile_size / 2 * 2);
+            TILE_N = std::max(2, tile_size / 2 * 2);
 #endif // __AVX512F__
-
-            TILE_N = std::max(n_align, tile_size / n_align * n_align);
         }
     }
 
@@ -13735,7 +13737,17 @@ static void get_optimal_tile_mnk_wq_int8(int M, int N, int K, int block_size, in
     if (N > 0)
     {
         int nn_N = (N + TILE_N - 1) / TILE_N;
-        TILE_N = std::min(TILE_N, ((N + nn_N - 1) / nn_N + n_align - 1) / n_align * n_align);
+#if __AVX512F__
+#if defined(__x86_64__) || defined(_M_X64)
+        TILE_N = std::min(TILE_N, ((N + nn_N - 1) / nn_N + 7) / 8 * 8);
+#else
+        TILE_N = std::min(TILE_N, ((N + nn_N - 1) / nn_N + 3) / 4 * 4);
+#endif // defined(__x86_64__) || defined(_M_X64)
+#elif __SSE2__
+        TILE_N = std::min(TILE_N, ((N + nn_N - 1) / nn_N + 3) / 4 * 4);
+#else
+        TILE_N = std::min(TILE_N, ((N + nn_N - 1) / nn_N + 1) / 2 * 2);
+#endif // __AVX512F__
     }
 
     if (nT > 1)
@@ -13767,7 +13779,17 @@ static void get_optimal_tile_mnk_wq_int8(int M, int N, int K, int block_size, in
 
     if (constant_TILE_N > 0)
     {
-        TILE_N = (constant_TILE_N + n_align - 1) / n_align * n_align;
+#if __AVX512F__
+#if defined(__x86_64__) || defined(_M_X64)
+        TILE_N = (constant_TILE_N + 7) / 8 * 8;
+#else
+        TILE_N = (constant_TILE_N + 3) / 4 * 4;
+#endif // defined(__x86_64__) || defined(_M_X64)
+#elif __SSE2__
+        TILE_N = (constant_TILE_N + 3) / 4 * 4;
+#else
+        TILE_N = (constant_TILE_N + 1) / 2 * 2;
+#endif // __AVX512F__
     }
 
     if (constant_TILE_K > 0)

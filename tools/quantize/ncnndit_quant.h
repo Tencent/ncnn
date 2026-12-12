@@ -211,17 +211,6 @@ static inline bool is_supported_dit_gemm(const ncnn::Gemm* op, int rotation)
            && (rotation == 0 || (rotation > 0 && K % rotation == 0 && K <= INT_MAX / (128 * 128)));
 }
 
-static inline int dit_rotation_group(int K)
-{
-    for (int group = 256; group >= 4; group /= 4)
-    {
-        if (K % group == 0)
-            return group;
-    }
-
-    return -1;
-}
-
 // 1 = quantize, 0 = keep, -1 = invalid selection
 static inline int select_dit_gemm(const ncnn::Gemm* op, const DiTQuantizeOptions& options, std::set<std::string>& unused_include, std::set<std::string>& unused_exclude, DiTQuantizeParams& params)
 {
@@ -231,7 +220,16 @@ static inline int select_dit_gemm(const ncnn::Gemm* op, const DiTQuantizeOptions
 
     params = options.params;
     if (params.rotation == -1)
-        params.rotation = dit_rotation_group(op->constantK);
+    {
+        for (int group = 256; group >= 4; group /= 4)
+        {
+            if (op->constantK % group == 0)
+            {
+                params.rotation = group;
+                break;
+            }
+        }
+    }
 
     if (is_supported_dit_gemm(op, params.rotation))
         return 1;
@@ -261,18 +259,6 @@ static inline int check_dit_selection(const std::set<std::string>& unused_includ
     }
 
     return 0;
-}
-
-static inline void create_dit_weight_scales(ncnn::Mat& scales, int K, int N, const DiTQuantizeParams& params)
-{
-    if (params.bits == 8)
-    {
-        scales.create(N);
-        return;
-    }
-
-    const int block_count = (K - 1) / params.block_size + 1;
-    scales.create(block_count, N);
 }
 
 static inline void rotate_convrot_row(float* ptr, int K, int group)

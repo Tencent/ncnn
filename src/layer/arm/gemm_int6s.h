@@ -1,31 +1,12 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-static inline int unpack_int6(const unsigned char* ptr, int k)
-{
-    const size_t offset = (size_t)(k / 4) * 3 + k % 4 * 6 / 8;
-    const int shift = k % 4 * 6 % 8;
-    unsigned int v = ptr[offset];
-    if (shift > 2)
-        v |= (unsigned int)ptr[offset + 1] << 8;
-    const int w = (v >> shift) & 63;
-    return (w ^ 32) - 32;
-}
-
 static inline void pack_int6x4(unsigned char* pp, unsigned int v0, unsigned int v1, unsigned int v2, unsigned int v3)
 {
     const unsigned int v = (v0 & 63) | ((v1 & 63) << 6) | ((v2 & 63) << 12) | ((v3 & 63) << 18);
     pp[0] = (unsigned char)v;
     pp[1] = (unsigned char)(v >> 8);
     pp[2] = (unsigned char)(v >> 16);
-}
-
-static inline uint32_t unpack_int6x4(const unsigned char* p)
-{
-    const uint32_t v = p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16);
-    const uint32_t q = (v & 0x3f) | ((v & 0xfc0) << 2) | ((v & 0x3f000) << 4) | ((v & 0xfc0000) << 6);
-    // sign extend bit 5 to bits 6 and 7 in each byte
-    return q | ((q & 0x20202020) * 6);
 }
 
 // interleave output columns for each k, four columns per three bytes

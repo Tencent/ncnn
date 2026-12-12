@@ -124,7 +124,10 @@ int NetQuantize::quantize_gemm_from_table(std::istream& table)
         ncnn::Mat scales;
         if (!(row >> std::ws).eof())
         {
-            create_dit_weight_scales(scales, k, n, params);
+            if (params.bits == 8)
+                scales.create(n);
+            else
+                scales.create((k - 1) / params.block_size + 1, n);
             if (scales.empty())
                 return -100;
 
