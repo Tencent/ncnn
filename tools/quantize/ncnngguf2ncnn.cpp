@@ -147,16 +147,9 @@ bool GGUFReader::read_string(std::string& value)
     uint64_t length;
     if (!read_u64(length) || length > 65536)
         return false;
-    if (length == 0)
-    {
-        value.clear();
-        return true;
-    }
-    std::vector<char> buf((size_t)length);
-    if (fread(&buf[0], 1, (size_t)length, fp) != length)
-        return false;
-    value.assign(&buf[0], (size_t)length);
-    return true;
+
+    value.resize((size_t)length);
+    return length == 0 || fread(&value[0], 1, (size_t)length, fp) == length;
 }
 
 bool GGUFReader::skip_values(uint32_t type, uint64_t count)

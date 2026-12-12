@@ -121,13 +121,13 @@ static inline bool is_dit_rotation_group(int group)
     return group == 1;
 }
 
-static inline bool is_dit_quantize_params(const DiTQuantizeParams& params)
+static inline bool is_dit_quantize_params(const DiTQuantizeParams& params, bool allow_auto = false)
 {
     if (params.method != LLM_QUANT_METHOD_MINMAX && params.method != LLM_QUANT_METHOD_MSECLIP)
         return false;
 
     if (params.bits == 8)
-        return params.block_size == 0 && (params.rotation == 0 || is_dit_rotation_group(params.rotation));
+        return params.block_size == 0 && (params.rotation == 0 || (allow_auto && params.rotation == -1) || is_dit_rotation_group(params.rotation));
 
     return (params.bits == 4 || params.bits == 6) && params.rotation == 0
            && llm_weight_block_quantize_term(params.bits, params.block_size) != 0;
@@ -186,17 +186,14 @@ static inline bool parse_dit_quantize_options(int argc, char** argv, int start, 
     if (!options)
         return true;
 
-    DiTQuantizeParams layout = options->params;
-    if (layout.bits != 8 && !block_size_set)
-        layout.block_size = 64;
-    if (layout.rotation == -1)
-        layout.rotation = 256;
-    if (!is_dit_quantize_params(layout))
+    DiTQuantizeParams& params = options->params;
+    if (params.bits != 8 && !block_size_set)
+        params.block_size = 64;
+    if (!is_dit_quantize_params(params, true))
     {
         fprintf(stderr, "invalid DiT quantization options (bits, block, convrot or method)\n");
         return false;
     }
-    options->params.block_size = layout.block_size;
 
     return read_dit_layer_list(include_path, options->include) && read_dit_layer_list(exclude_path, options->exclude);
 }
@@ -289,15 +286,15 @@ static inline void rotate_convrot_row(float* ptr, int K, int group)
     }
 }
 
-static inline int quantize_dit_gemm_int8(const ncnn::Gemm* op, const DiTQuantizeParams& params, ncnn::Mat& scales, ncnn::Mat* weight_data_quantized, int num_threads)
+static inline int quantize_dit_gemm_int8(const ncnn::Gemm* op, const DiTQuantizeParams& params, ncnn::Mat& descales, ncnn::Mat* weight_data_quantized, int num_threads)
 {
     const int N = op->constantN;
     const int K = op->constantK;
-    const bool compute_scales = scales.empty();
-    if (compute_scales)
+    const bool compute_descales = descales.empty();
+    if (compute_descales)
     {
-        scales.create(N);
-        if (scales.empty())
+        descales.create(N);
+        if (descales.empty())
             return -100;
     }
     if (weight_data_quantized)
@@ -336,23 +333,23 @@ static inline int quantize_dit_gemm_int8(const ncnn::Gemm* op, const DiTQuantize
             ptr = row;
         }
 
-        if (compute_scales)
+        if (compute_descales)
         {
             float absmax = 0.f;
             for (int k = 0; k < K; k++)
                 absmax = std::max(absmax, fabsf(ptr[k]));
 
             if (absmax != 0.f && params.method == LLM_QUANT_METHOD_MSECLIP)
-                scales[n] = 1.f / choose_weight_scale(ptr, K, 8, params.method, absmax);
+                descales[n] = 1.f / choose_weight_scale(ptr, K, 8, params.method, absmax);
             else
-                scales[n] = absmax / 127.f;
+                descales[n] = absmax / 127.f;
         }
 
         if (!weight_data_quantized)
             continue;
 
         signed char* outptr = weight_data_quantized->row<signed char>(n);
-        const float scale = scales[n] == 0.f ? 0.f : 1.f / scales[n];
+        const float scale = descales[n] == 0.f ? 0.f : 1.f / descales[n];
         for (int k = 0; k < K; k++)
         {
             outptr[k] = (signed char)float2int_weight(ptr[k] * scale, 8);

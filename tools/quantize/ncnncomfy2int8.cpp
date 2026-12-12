@@ -140,9 +140,11 @@ static bool load_mapping(const std::string& path, LinearMappings& mapping)
     std::string line;
     while (std::getline(file, line))
     {
-        std::string::size_type comment = line.find('#');
-        if (comment != std::string::npos)
-            line.resize(comment);
+        size_t pos = line.find('#');
+        while (pos != std::string::npos && pos > 0 && line[pos - 1] != ' ' && line[pos - 1] != '\t')
+            pos = line.find('#', pos + 1);
+        if (pos != std::string::npos)
+            line.resize(pos);
 
         std::istringstream ss(line);
         ss.imbue(std::locale::classic());

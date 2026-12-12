@@ -1893,12 +1893,12 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             else
 #endif // NCNN_WEIGHT_QUANT
             {
-                fwrite_weight_tag_data(op->weight_data, bp);
+                ret = fwrite_weight_tag_data(op->weight_data, bp);
             }
 
-            if (op->bias_term)
+            if (op->bias_term && ret == 0)
             {
-                fwrite_weight_data(op->bias_data, bp);
+                ret = fwrite_weight_data(op->bias_data, bp);
             }
 
 #if NCNN_WEIGHT_QUANT
@@ -1907,11 +1907,11 @@ int ModelWriter::save(const char* parampath, const char* binpath)
 #endif // NCNN_WEIGHT_QUANT
 #if NCNN_INT8
             // write int8_scale data
-            if (op->int8_scale_term && !weight_q8_0)
+            if (op->int8_scale_term && !weight_q8_0 && ret == 0)
             {
                 ncnn::Mat weight_data_int8_scales(1);
                 weight_data_int8_scales[0] = op->weight_data_int8_scale;
-                fwrite_weight_data(weight_data_int8_scales, bp, 90, 100);
+                ret = fwrite_weight_data(weight_data_int8_scales, bp, 90, 100);
             }
 #endif // NCNN_INT8
         }
@@ -2005,9 +2005,9 @@ int ModelWriter::save(const char* parampath, const char* binpath)
 
             if (op->constantA == 1)
             {
-                fwrite_weight_tag_data(op->A_data, bp);
+                ret = fwrite_weight_tag_data(op->A_data, bp);
             }
-            if (op->constantB == 1)
+            if (op->constantB == 1 && ret == 0)
             {
 #if NCNN_WEIGHT_QUANT
                 if (weight_int8 || weight_block_quantize)
@@ -2017,12 +2017,12 @@ int ModelWriter::save(const char* parampath, const char* binpath)
                 else
 #endif // NCNN_WEIGHT_QUANT
                 {
-                    fwrite_weight_tag_data(op->B_data, bp);
+                    ret = fwrite_weight_tag_data(op->B_data, bp);
                 }
             }
-            if (op->constantC == 1 && op->constant_broadcast_type_C != -1)
+            if (op->constantC == 1 && op->constant_broadcast_type_C != -1 && ret == 0)
             {
-                fwrite_weight_tag_data(op->C_data, bp);
+                ret = fwrite_weight_tag_data(op->C_data, bp);
             }
 
 #if NCNN_WEIGHT_QUANT
@@ -2042,17 +2042,17 @@ int ModelWriter::save(const char* parampath, const char* binpath)
 #endif // NCNN_WEIGHT_QUANT
 #if NCNN_INT8
             // write int8_scale data
-            if (op->quantize_term && !weight_block_quantize && !weight_int8)
+            if (op->quantize_term && !weight_block_quantize && !weight_int8 && ret == 0)
             {
                 if (op->constantA == 1)
                 {
-                    fwrite_weight_data(op->A_data_int8_scales, bp, 90, 100);
+                    ret = fwrite_weight_data(op->A_data_int8_scales, bp, 90, 100);
                 }
-                if (op->constantB == 1)
+                if (op->constantB == 1 && ret == 0)
                 {
                     ncnn::Mat B_data_int8_scales(1);
                     B_data_int8_scales[0] = op->B_data_int8_scale;
-                    fwrite_weight_data(B_data_int8_scales, bp, 90, 100);
+                    ret = fwrite_weight_data(B_data_int8_scales, bp, 90, 100);
                 }
             }
 #endif // NCNN_INT8
