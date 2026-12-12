@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #if NCNN_RUNTIME_CPU && NCNN_ZVFBFMIN && __riscv_vector && !__riscv_zvfbfmin && !__riscv_xtheadvector
+void innerproduct_transform_kernel_bf16s_zvfbfmin(const Mat& weight_data, Mat& weight_data_tm, int num_input, int num_output, const Option& opt);
 void innerproduct_bf16s_zvfbfmin(const Mat& bottom_blob, Mat& top_blob, const Mat& weight_data_tm, const Mat& bias_data, int num_input, int activation_type, const Mat& activation_params, const Option& opt);
 #endif
 #if NCNN_RUNTIME_CPU && NCNN_ZVFBFWMA && __riscv_vector && !__riscv_zvfbfmin && !__riscv_xtheadvector
@@ -249,10 +250,11 @@ static void innerproduct_bf16s(const Mat& bottom_blob, Mat& top_blob, const Mat&
         num_output_tile = elempack == 1 ? weight_elempack : std::min(weight_elempack, 4);
     }
 #endif
-    const int nn_num_output = (num_output + num_output_tile - 1) / num_output_tile;
+    const int nn_num_output = (num_output - 1) / num_output_tile + 1;
+    const size_t total_jp = (size_t)h * nn_num_output;
 
     #pragma omp parallel for num_threads(opt.num_threads)
-    for (int jp = 0; jp < h * nn_num_output; jp++)
+    for (size_t jp = 0; jp < total_jp; jp++)
     {
         const int j = jp / nn_num_output;
         const int p = (jp % nn_num_output) * num_output_tile;
@@ -294,4 +296,54 @@ static void innerproduct_bf16s(const Mat& bottom_blob, Mat& top_blob, const Mat&
         *outptr = float32_to_bfloat16(activation_ss(sum, activation_type, activation_params));
 #endif
     }
+}
+
+static inline void innerproduct_transform_kernel_bf16s(const Mat& weight_data, Mat& weight_data_tm, int num_input, int num_output, const Option& opt)
+{
+#if NCNN_RUNTIME_CPU && NCNN_ZVFBFMIN && __riscv_vector && !__riscv_zvfbfmin && !__riscv_xtheadvector
+    if (cpu_support_riscv_zvfbfmin())
+    {
+        innerproduct_transform_kernel_bf16s_zvfbfmin(weight_data, weight_data_tm, num_input, num_output, opt);
+        return;
+    }
+#endif
+
+    const Mat weight_data_r2 = weight_data.reshape(num_input, num_output);
+
+#if __riscv_vector
+    const int packn = csrr_vlenb() / 2;
+    if (opt.use_packing_layout && num_output % packn == 0)
+    {
+        weight_data_tm.create(num_input, num_output / packn, (size_t)2u * packn, packn);
+        if (weight_data_tm.empty())
+            return;
+
+        const size_t vl = __riscv_vsetvl_e16m1(packn);
+#if __riscv_xtheadvector && !(NCNN_ZVFBFMIN && __riscv_zvfbfmin)
+        unsigned long old_fxcr = csrr_fxcr();
+        old_fxcr = csrrw_fxcr((old_fxcr | (1ul << 31)) & ~(7ul << 24));
+#endif
+        // src = inch-outch
+        // dst = pb-inch-outch/pb
+        for (int q = 0; q < num_output; q += packn)
+        {
+            const float* k0 = weight_data_r2.row(q);
+            unsigned short* g0 = weight_data_tm.row<unsigned short>(q / packn);
+
+            for (int p = 0; p < num_input; p++)
+            {
+                vfloat32m2_t _w = __riscv_vlse32_v_f32m2(k0, (size_t)num_input * sizeof(float), vl);
+                __riscv_vse16_v_u16m1(g0, float2bfloat_rvv(_w, vl), vl);
+                k0++;
+                g0 += packn;
+            }
+        }
+#if __riscv_xtheadvector && !(NCNN_ZVFBFMIN && __riscv_zvfbfmin)
+        csrrw_fxcr(old_fxcr | (csrr_fxcr() & 0x3f));
+#endif
+        return;
+    }
+#endif // __riscv_vector
+
+    cast_float32_to_bfloat16(weight_data_r2, weight_data_tm, opt);
 }

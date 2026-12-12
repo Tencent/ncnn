@@ -554,45 +554,9 @@ int InnerProduct_riscv::create_pipeline_bf16s(const Option& opt)
 {
     const int num_input = weight_data_size / num_output;
 
-    int out_elempack = 1;
-#if __riscv_vector
-    const int packn = csrr_vlenb() / 2;
-    if (opt.use_packing_layout)
-        out_elempack = num_output % packn == 0 ? packn : 1;
-#endif
-
-    Mat weight_data_bf16;
-    cast_float32_to_bfloat16(weight_data, weight_data_bf16, opt);
-    if (weight_data_bf16.empty())
+    innerproduct_transform_kernel_bf16s(weight_data, weight_data_tm, num_input, num_output, opt);
+    if (weight_data_tm.empty())
         return -100;
-
-    const Mat weight_data_r2 = weight_data_bf16.reshape(num_input, num_output);
-
-    if (out_elempack == 1)
-    {
-        weight_data_tm = weight_data_r2;
-    }
-    else
-    {
-        weight_data_tm.create(num_input, num_output / out_elempack, (size_t)2u * out_elempack, out_elempack);
-        if (weight_data_tm.empty())
-            return -100;
-
-        // src = inch-outch
-        // dst = pb-inch-outch/pb
-        for (int q = 0; q < num_output; q += out_elempack)
-        {
-            unsigned short* g0 = weight_data_tm.row<unsigned short>(q / out_elempack);
-
-            for (int p = 0; p < num_input; p++)
-            {
-                for (int j = 0; j < out_elempack; j++)
-                {
-                    *g0++ = weight_data_r2.row<const unsigned short>(q + j)[p];
-                }
-            }
-        }
-    }
 
     if (opt.lightmode)
         weight_data.release();
