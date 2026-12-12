@@ -1,6 +1,11 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
+#if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector && (NCNN_RUNTIME_CPU || __riscv_xsmtvdot)
+int convolution_im2col_gemm_transform_kernel_int8_xsmtvdot(const Mat& kernel, Mat& AT, int inch, int outch, int kernel_w, int kernel_h, const Option& opt);
+int convolution_im2col_gemm_int8_xsmtvdot(const Mat& bottom_blob, Mat& top_blob, const Mat& AT, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int nT, const Option& opt);
+#endif
+
 static void convolution_im2col_pack_A_tile_int8_rvv(const Mat& kernel, Mat& AT, int i, int max_ii, int k, int max_kk, int K)
 {
     const signed char* kernel_ptr = kernel;
@@ -846,6 +851,15 @@ static void convolution_im2col_input_tile_int8_rvv(const Mat& bottom_blob, Mat& 
 
 static int convolution_im2col_gemm_transform_kernel_int8_rvv(const Mat& kernel, Mat& AT, int inch, int outch, int kernel_w, int kernel_h, const Option& opt)
 {
+#if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector && (NCNN_RUNTIME_CPU || __riscv_xsmtvdot)
+#if __riscv_xsmtvdot
+    if (csrr_vlenb() == 32)
+#else
+    if (cpu_support_riscv_xsmtvdot() && csrr_vlenb() == 32)
+#endif
+        return convolution_im2col_gemm_transform_kernel_int8_xsmtvdot(kernel, AT, inch, outch, kernel_w, kernel_h, opt);
+#endif
+
     const int M = outch;
     const int K = inch * kernel_w * kernel_h;
 
@@ -880,6 +894,15 @@ static int convolution_im2col_gemm_transform_kernel_int8_rvv(const Mat& kernel, 
 
 static int convolution_im2col_gemm_int8_rvv(const Mat& bottom_blob, Mat& top_blob, const Mat& AT, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int nT, const Option& opt)
 {
+#if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector && (NCNN_RUNTIME_CPU || __riscv_xsmtvdot)
+#if __riscv_xsmtvdot
+    if (csrr_vlenb() == 32)
+#else
+    if (cpu_support_riscv_xsmtvdot() && csrr_vlenb() == 32)
+#endif
+        return convolution_im2col_gemm_int8_xsmtvdot(bottom_blob, top_blob, AT, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, nT, opt);
+#endif
+
     const int M = top_blob.c * top_blob.elempack;
     const int N = top_blob.w * top_blob.h;
     const int K = bottom_blob.c * bottom_blob.elempack * kernel_w * kernel_h;

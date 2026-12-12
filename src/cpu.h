@@ -119,6 +119,8 @@ NCNN_EXPORT int cpu_support_riscv_zvfh();
 NCNN_EXPORT int cpu_support_riscv_zvfbfmin();
 // zvfbfwma = riscv vector bfloat16 widening multiply-accumulate
 NCNN_EXPORT int cpu_support_riscv_zvfbfwma();
+// xsmtvdot = spacemit vector dot product
+NCNN_EXPORT int cpu_support_riscv_xsmtvdot();
 // xtheadvector = riscv xtheadvector
 NCNN_EXPORT int cpu_support_riscv_xtheadvector();
 // vlenb = riscv vector length in bytes
