@@ -219,6 +219,23 @@ static int test_matmul_15()
            || test_matmul_transb(RandomMat(14, 20, 8, 18), RandomMat(14, 9, 8, 18));
 }
 
+// singleton batch axes: the CPU impl preserves rank-3/rank-4 output even when
+// the batch extent is 1; the vulkan PR #6865 collapses them by extent instead.
+static int test_matmul_16()
+{
+    int ret = 0;
+    ret |= test_matmul(RandomMat(13, 7, 1), RandomMat(19, 13, 1));
+    ret |= test_matmul(RandomMat(24, 6, 1), RandomMat(16, 24, 1));
+    ret |= test_matmul(RandomMat(13, 7, 5, 1), RandomMat(19, 13, 5, 1));
+    ret |= test_matmul(RandomMat(24, 6, 4, 1), RandomMat(16, 24, 4, 1));
+    ret |= test_matmul(RandomMat(13, 7, 1, 5), RandomMat(19, 13, 1, 5)); // d=1, c=5
+    ret |= test_matmul(RandomMat(13, 7, 1, 1), RandomMat(19, 13, 1, 1)); // d=1, c=1
+
+    ret |= test_matmul_transb(RandomMat(13, 7, 1), RandomMat(13, 19, 1));
+    ret |= test_matmul_transb(RandomMat(13, 7, 5, 1), RandomMat(13, 19, 5, 1));
+    return ret;
+}
+
 int main()
 {
     SRAND(7767517);
@@ -239,5 +256,6 @@ int main()
            || test_matmul_12()
            || test_matmul_13()
            || test_matmul_14()
-           || test_matmul_15();
+           || test_matmul_15()
+           || test_matmul_16();
 }
