@@ -54,8 +54,14 @@ static void innerproduct_packn_bf16s(const unsigned short* m, unsigned short* ou
 
 static void innerproduct_pack1_bf16s(const unsigned short* m, unsigned short* outptr, const unsigned short* kptr, const float* bias, int num_input, int num_output, int activation_type, const Mat& activation_params)
 {
-    const size_t vlmax = __riscv_vsetvlmax_e16m1();
-    const size_t vl_reduce = std::min(vlmax, (size_t)num_input);
+    const int vlmax = __riscv_vsetvlmax_e16m1();
+    const size_t vl_reduce = std::min(vlmax, num_input);
+    int num_input_vector = num_input;
+#if __riscv_xtheadvector
+    // xtheadvector does not support tail undisturbed policy
+    if (num_input > vlmax)
+        num_input_vector = num_input / vlmax * vlmax;
+#endif
 
     if (num_output == 4)
     {
@@ -69,7 +75,7 @@ static void innerproduct_pack1_bf16s(const unsigned short* m, unsigned short* ou
         vfloat32m2_t _sum2 = __riscv_vfmv_v_f_f32m2(0.f, vlmax);
         vfloat32m2_t _sum3 = __riscv_vfmv_v_f_f32m2(0.f, vlmax);
 
-        int n = num_input;
+        int n = num_input_vector;
         while (n > 0)
         {
             const size_t vl = __riscv_vsetvl_e16m1(n);
@@ -99,6 +105,15 @@ static void innerproduct_pack1_bf16s(const unsigned short* m, unsigned short* ou
         float sum1 = __riscv_vfmv_f_s_f32m1_f32(__riscv_vfredusum_vs_f32m2_f32m1(_sum1, _zero, vl_reduce));
         float sum2 = __riscv_vfmv_f_s_f32m1_f32(__riscv_vfredusum_vs_f32m2_f32m1(_sum2, _zero, vl_reduce));
         float sum3 = __riscv_vfmv_f_s_f32m1_f32(__riscv_vfredusum_vs_f32m2_f32m1(_sum3, _zero, vl_reduce));
+        for (int i = num_input_vector; i < num_input; i++)
+        {
+            const float val = bfloat16_to_float32(*m++);
+            sum0 += val * bfloat16_to_float32(*kptr0++);
+            sum1 += val * bfloat16_to_float32(*kptr1++);
+            sum2 += val * bfloat16_to_float32(*kptr2++);
+            sum3 += val * bfloat16_to_float32(*kptr3++);
+        }
+
         outptr[0] = float32_to_bfloat16(activation_ss(sum0 + (bias ? bias[0] : 0.f), activation_type, activation_params));
         outptr[1] = float32_to_bfloat16(activation_ss(sum1 + (bias ? bias[1] : 0.f), activation_type, activation_params));
         outptr[2] = float32_to_bfloat16(activation_ss(sum2 + (bias ? bias[2] : 0.f), activation_type, activation_params));
@@ -111,7 +126,7 @@ static void innerproduct_pack1_bf16s(const unsigned short* m, unsigned short* ou
         const unsigned short* sptr = m;
         const unsigned short* wptr = kptr + p * num_input;
         vfloat32m2_t _sum = __riscv_vfmv_v_f_f32m2(0.f, vlmax);
-        int n = num_input;
+        int n = num_input_vector;
         while (n > 0)
         {
             const size_t vl = __riscv_vsetvl_e16m1(n);
@@ -130,6 +145,9 @@ static void innerproduct_pack1_bf16s(const unsigned short* m, unsigned short* ou
         }
         vfloat32m1_t _bias = __riscv_vfmv_s_f_f32m1(bias ? bias[p] : 0.f, vl_reduce);
         float sum = __riscv_vfmv_f_s_f32m1_f32(__riscv_vfredusum_vs_f32m2_f32m1(_sum, _bias, vl_reduce));
+        for (int i = num_input_vector; i < num_input; i++)
+            sum += bfloat16_to_float32(*sptr++) * bfloat16_to_float32(*wptr++);
+
         outptr[p] = float32_to_bfloat16(activation_ss(sum, activation_type, activation_params));
     }
 }
