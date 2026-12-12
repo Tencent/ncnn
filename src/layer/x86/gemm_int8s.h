@@ -28,14 +28,14 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
                 __m128i _p2 = _mm_loadl_epi64((const __m128i*)p2);
                 __m128i _p3 = _mm_loadl_epi64((const __m128i*)p3);
                 transpose8x4_epi8(_p0, _p1, _p2, _p3);
-                _mm_store_ss((float*)pp, _mm_castsi128_ps(_p0));
-                _mm_store_ss((float*)(pp + 16 * 1), _mm_castsi128_ps(_mm_srli_si128(_p0, 4)));
-                _mm_store_ss((float*)(pp + 16 * 2), _mm_castsi128_ps(_mm_srli_si128(_p0, 8)));
-                _mm_store_ss((float*)(pp + 16 * 3), _mm_castsi128_ps(_mm_srli_si128(_p0, 12)));
-                _mm_store_ss((float*)(pp + 16 * 4), _mm_castsi128_ps(_p1));
-                _mm_store_ss((float*)(pp + 16 * 5), _mm_castsi128_ps(_mm_srli_si128(_p1, 4)));
-                _mm_store_ss((float*)(pp + 16 * 6), _mm_castsi128_ps(_mm_srli_si128(_p1, 8)));
-                _mm_store_ss((float*)(pp + 16 * 7), _mm_castsi128_ps(_mm_srli_si128(_p1, 12)));
+                *(int*)pp = _mm_cvtsi128_si32(_p0);
+                *(int*)(pp + 16 * 1) = _mm_cvtsi128_si32(_mm_srli_si128(_p0, 4));
+                *(int*)(pp + 16 * 2) = _mm_cvtsi128_si32(_mm_srli_si128(_p0, 8));
+                *(int*)(pp + 16 * 3) = _mm_cvtsi128_si32(_mm_srli_si128(_p0, 12));
+                *(int*)(pp + 16 * 4) = _mm_cvtsi128_si32(_p1);
+                *(int*)(pp + 16 * 5) = _mm_cvtsi128_si32(_mm_srli_si128(_p1, 4));
+                *(int*)(pp + 16 * 6) = _mm_cvtsi128_si32(_mm_srli_si128(_p1, 8));
+                *(int*)(pp + 16 * 7) = _mm_cvtsi128_si32(_mm_srli_si128(_p1, 12));
 
                 pp += 128;
                 p0 += 8;
@@ -82,14 +82,14 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
                 __m128i _p2 = _mm_loadl_epi64((const __m128i*)p2);
                 __m128i _p3 = _mm_loadl_epi64((const __m128i*)p3);
                 transpose8x4_epi8(_p0, _p1, _p2, _p3);
-                _mm_store_ss((float*)pp, _mm_castsi128_ps(_p0));
-                _mm_store_ss((float*)(pp + 12 * 1), _mm_castsi128_ps(_mm_srli_si128(_p0, 4)));
-                _mm_store_ss((float*)(pp + 12 * 2), _mm_castsi128_ps(_mm_srli_si128(_p0, 8)));
-                _mm_store_ss((float*)(pp + 12 * 3), _mm_castsi128_ps(_mm_srli_si128(_p0, 12)));
-                _mm_store_ss((float*)(pp + 12 * 4), _mm_castsi128_ps(_p1));
-                _mm_store_ss((float*)(pp + 12 * 5), _mm_castsi128_ps(_mm_srli_si128(_p1, 4)));
-                _mm_store_ss((float*)(pp + 12 * 6), _mm_castsi128_ps(_mm_srli_si128(_p1, 8)));
-                _mm_store_ss((float*)(pp + 12 * 7), _mm_castsi128_ps(_mm_srli_si128(_p1, 12)));
+                *(int*)pp = _mm_cvtsi128_si32(_p0);
+                *(int*)(pp + 12 * 1) = _mm_cvtsi128_si32(_mm_srli_si128(_p0, 4));
+                *(int*)(pp + 12 * 2) = _mm_cvtsi128_si32(_mm_srli_si128(_p0, 8));
+                *(int*)(pp + 12 * 3) = _mm_cvtsi128_si32(_mm_srli_si128(_p0, 12));
+                *(int*)(pp + 12 * 4) = _mm_cvtsi128_si32(_p1);
+                *(int*)(pp + 12 * 5) = _mm_cvtsi128_si32(_mm_srli_si128(_p1, 4));
+                *(int*)(pp + 12 * 6) = _mm_cvtsi128_si32(_mm_srli_si128(_p1, 8));
+                *(int*)(pp + 12 * 7) = _mm_cvtsi128_si32(_mm_srli_si128(_p1, 12));
 
                 pp += 96;
                 p0 += 8;

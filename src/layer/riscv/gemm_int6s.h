@@ -211,7 +211,12 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
     }
 }
 
-static void dequantize_B_tile_int6s(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j, int max_jj, int k, int max_kk, int block_size)
+#if __riscv_vector && defined(__SPACEMIT_COMPILER) && !defined(__clang__)
+// FIXME SpacemiT GCC miscompiles tail columns when inlined on X60
+__attribute__((noinline))
+#endif
+static void
+dequantize_B_tile_int6s(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j, int max_jj, int k, int max_kk, int block_size)
 {
     const int k_end = k + max_kk;
     const int g0 = k / block_size;
