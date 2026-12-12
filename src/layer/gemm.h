@@ -22,14 +22,16 @@ public:
     virtual int forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 
 protected:
-    bool is_weight_int8() const;
+    bool has_weight_descales() const;
     int get_weight_block_quantize_params(int& weight_bits, int& block_size, bool& has_input_scale) const;
 
 #if NCNN_WEIGHT_QUANT
-    int forward_weight_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, bool dynamic, const Option& opt) const;
-    int forward_weight_block_quantize(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
+    int forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 
-    int get_weight_quantize_broadcast_type_C(const std::vector<Mat>& bottom_blobs, Mat& C, int M) const;
+    bool use_wq_int8(const Option& opt) const;
+    bool has_fixed_M_wq() const;
+    static int get_broadcast_type_C(const Mat& C, int M, int N);
+    static int scale_C(const Mat& C, Mat& CT, float beta, Allocator* allocator);
 
     // fp32 weight multipliers for quantize_term 900-902, [K / 32, N] for 900 and [1, N] for 901/902
     int get_weight_int8_descales(Mat& descales) const;
@@ -63,9 +65,9 @@ public:
         int int8_scale_term;
     };
     int weight_block_quantize;
-    int weight_block_quantize_bits;
-    int weight_block_quantize_block_size;
-    bool weight_block_quantize_has_input_scale;
+    int weight_bits;
+    int weight_block_size;
+    bool weight_has_input_scale;
     int weight_int8_rotation;
 
     int constant_TILE_M;

@@ -24,9 +24,12 @@ static inline uint32_t unpack_int6x4(const unsigned char* p)
 {
     const uint32_t v = p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16);
     const uint32_t q = (v & 0x3f) | ((v & 0xfc0) << 2) | ((v & 0x3f000) << 4) | ((v & 0xfc0000) << 6);
+    // sign extend bit 5 to bits 6 and 7 in each byte
     return q | ((q & 0x20202020) * 6);
 }
 
+// interleave output columns for each k, four columns per three bytes
+// descales follow the same column order for each K block
 static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& BT_descales, int j, int max_jj, int K)
 {
     int jj = 0;

@@ -29,8 +29,8 @@ protected:
 #endif
 
 #if NCNN_WEIGHT_QUANT
-    int create_pipeline_weight_quantized(const Option& opt);
-    int forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
+    int create_pipeline_wq_fp32(const Option& opt);
+    int forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
     int create_pipeline_wq_int8(const Option& opt);
     int forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 #endif
@@ -42,8 +42,8 @@ public:
     Mat CT_data;
 
 #if NCNN_WEIGHT_QUANT
-    Mat BT_data_quantized;
-    Mat BT_data_quantized_descales;
+    Mat BT_data_wq_fp32;
+    Mat BT_data_wq_fp32_descales;
     int BT_data_panel_width;
     Mat BT_data_wq_int8;
     Mat BT_data_wq_int8_descales;

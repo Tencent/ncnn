@@ -3541,26 +3541,22 @@ static int gemm_AT_BT_x86(const Mat& AT, const Mat& BT, const Mat& C, Mat& top_b
 int Gemm_x86::create_pipeline(const Option& opt)
 {
 #if NCNN_WEIGHT_QUANT
-    const bool weight_int8 = is_weight_int8();
-
-    if (weight_int8 || weight_block_quantize)
+    if (has_weight_descales() || weight_block_quantize)
     {
+        CT_data.release();
         BT_data_wq_int8.release();
         BT_data_wq_int8_descales.release();
-        BT_data_quantized.release();
-        BT_data_quantized_descales.release();
+        BT_data_wq_fp32.release();
+        BT_data_wq_fp32_descales.release();
         BT_data_panel_width = 0;
 
-        if (weight_int8 && opt.use_int8_inference && quantize_term != 901)
+        if (use_wq_int8(opt))
             return create_pipeline_wq_int8(opt);
 
-        if (weight_block_quantize && weight_block_quantize_bits == 8)
-            return create_pipeline_wq_int8(opt);
-
-        if (weight_block_quantize_has_input_scale)
+        if (weight_has_input_scale)
             return 0;
 
-        return create_pipeline_weight_quantized(opt);
+        return create_pipeline_wq_fp32(opt);
     }
 #endif // NCNN_WEIGHT_QUANT
 
@@ -3719,13 +3715,13 @@ int Gemm_x86::create_pipeline(const Option& opt)
 int Gemm_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
 #if NCNN_WEIGHT_QUANT
-    if (is_weight_int8() || weight_block_quantize)
+    if (has_weight_descales() || weight_block_quantize)
     {
         if (!BT_data_wq_int8.empty())
             return forward_wq_int8(bottom_blobs, top_blobs, opt);
 
-        if (!BT_data_quantized.empty())
-            return forward_weight_quantized(bottom_blobs, top_blobs, opt);
+        if (!BT_data_wq_fp32.empty())
+            return forward_wq_fp32(bottom_blobs, top_blobs, opt);
 
         return Gemm::forward(bottom_blobs, top_blobs, opt);
     }
@@ -5880,7 +5876,7 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
     return 0;
 }
 
-int Gemm_x86::create_pipeline_weight_quantized(const Option& opt)
+int Gemm_x86::create_pipeline_wq_fp32(const Option& opt)
 {
     const int N = constantN;
     const int K = constantK;
@@ -5909,7 +5905,7 @@ int Gemm_x86::create_pipeline_weight_quantized(const Option& opt)
     if (TILE_N < panel_width)
         panel_width = 1;
 
-    const int bits = weight_block_quantize_bits;
+    const int bits = weight_bits;
     Mat B_scales = B_data_quantize_scales;
     if (bits == 8 && get_weight_int8_descales(B_scales) != 0)
         return -100;
@@ -5948,8 +5944,18 @@ int Gemm_x86::create_pipeline_weight_quantized(const Option& opt)
             pack_B_tile_int8s(B_data, B_scales, BT, BT_descales, j + jj, max_jj, K);
     }
 
-    BT_data_quantized = BT;
-    BT_data_quantized_descales = BT_descales;
+    // pre-multiply constant C with beta
+    if (constantC && constant_broadcast_type_C != -1)
+    {
+        if (scale_C(C_data, CT_data, beta, 0) != 0)
+            return -100;
+
+        if (opt.lightmode)
+            C_data.release();
+    }
+
+    BT_data_wq_fp32 = BT;
+    BT_data_wq_fp32_descales = BT_descales;
     BT_data_panel_width = panel_width;
     if (opt.lightmode)
     {
@@ -5963,8 +5969,8 @@ int Gemm_x86::create_pipeline_weight_quantized(const Option& opt)
     return 0;
 }
 
-static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales, const Mat& C, Mat& top_blob, int broadcast_type_C, int M, int N, int K, int transA, int output_transpose, float alpha,
-                               float beta, int weight_bits, int block_size, int panel_width, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, const Option& opt)
+static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales, const Mat& C, Mat& top_blob, int broadcast_type_C, int M, int N, int K, int transA, int output_transpose,
+                               float alpha, int weight_bits, int block_size, int panel_width, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, const Option& opt)
 {
     const int nT = opt.num_threads;
 
@@ -5977,8 +5983,8 @@ static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales
     const int nn_M = (M - 1) / TILE_M + 1;
     if (constant_TILE_N <= 0 && (N - 1) / TILE_N + 1 < nT)
     {
-        const int tile_n = (N - 1) / nT + 1;
-        TILE_N = std::min(TILE_N, (tile_n + panel_width - 1) / panel_width * panel_width);
+        const int tile_N = (N - 1) / nT + 1;
+        TILE_N = std::min(TILE_N, (tile_N + panel_width - 1) / panel_width * panel_width);
     }
     const int nn_N = (N - 1) / TILE_N + 1;
     const int nn_K = (K - 1) / TILE_K + 1;
@@ -5989,22 +5995,6 @@ static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales
     const int kr = std::min(K, TILE_K);
     if (mr > (size_t)INT_MAX / kr || nr > (size_t)INT_MAX / kr)
         return -100;
-
-    Mat C_scaled;
-    if (!C.empty() && beta != 1.f)
-    {
-        C_scaled.create_like(C, opt.workspace_allocator);
-        if (C_scaled.empty())
-            return -100;
-
-        const size_t size = (size_t)C.w * C.h;
-        for (size_t i = 0; i < size; i++)
-            C_scaled[i] = C[i] * beta;
-    }
-    else
-    {
-        C_scaled = C;
-    }
 
     Mat AT((int)(mr * kr), nn_K, nn_M, 4u, opt.workspace_allocator);
     Mat BT((int)(nr * kr), 1, num_threads, 4u, opt.workspace_allocator);
@@ -6072,9 +6062,9 @@ static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales
                     topT_tile = topT_tiles.row_range(nn_K == 1 ? 0 : ppi, 1);
 
                 if (broadcast_type_C == 3 && k == 0)
-                    pack_A_tile(C_scaled, topT_tile, i, max_ii, j, max_jj);
+                    pack_A_tile(C, topT_tile, i, max_ii, j, max_jj);
 
-                const Mat& CT_tile = broadcast_type_C == 3 ? topT_tile : C_scaled;
+                const Mat& CT_tile = broadcast_type_C == 3 ? topT_tile : C;
                 gemm_transB_packed_tile(AT_tile, BT_tile, CT_tile, topT_tile, top_blob, broadcast_type_C, i, max_ii, j, max_jj, k, max_kk, k_end && !output_transpose);
 
                 if (k_end && output_transpose)
@@ -6101,7 +6091,7 @@ int Gemm_x86::create_pipeline_wq_int8(const Option& opt)
 {
     const int N = constantN;
     const int K = constantK;
-    const int block_size = weight_block_quantize_block_size;
+    const int block_size = weight_block_size;
     const int block_count = (K - 1) / block_size + 1;
 
     // match pack_B_tile_wq_int8 when reserving space for activation shifts
@@ -6253,92 +6243,45 @@ int Gemm_x86::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
     const int K = transA ? (A.dims == 3 ? A.c : A.h) * A.elempack : A.w;
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h) * A.elempack;
     const int N = constantN;
-    const int block_size = weight_block_quantize_block_size;
-
-    if (A.empty() || K != constantK || M <= 0 || N > INT_MAX / M)
+    if (K != constantK || M <= 0 || N > INT_MAX / M || (has_fixed_M_wq() && M != constantM))
         return -1;
-
-    if (!weight_block_quantize)
-    {
-        if (A.dims > 3 || (A.dims == 3 && A.h != 1) || A.elempack != 1 || A.elemsize != 4u)
-            return -1;
-        if (constantM > 0 && M != constantM)
-            return -1;
-    }
 
     int transA_wq = transA;
     if (weight_int8_rotation)
     {
-        Mat A1;
-        int ret = rotate_A_convrot(A, A1, M, K, transA, weight_int8_rotation, opt);
+        Mat A_rotated;
+        int ret = rotate_A_convrot(A, A_rotated, M, K, transA, weight_int8_rotation, opt);
         if (ret != 0)
             return ret;
 
-        A = A1;
+        A = A_rotated;
         transA_wq = 0;
     }
 
-    Mat C;
-    int broadcast_type_C = 0;
-    if (is_weight_int8())
+    Mat C = constantC ? C_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
+    int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
+    if (!C.empty() && broadcast_type_C < 0)
     {
-        broadcast_type_C = get_weight_quantize_broadcast_type_C(bottom_blobs, C, M);
-        if (!C.empty() && (broadcast_type_C < 0 || C.elempack != 1 || C.elemsize != 4u))
+        if (!weight_block_quantize)
             return -1;
-    }
-    else if (constantC)
-    {
-        C = C_data;
-        broadcast_type_C = constant_broadcast_type_C;
-    }
-    else
-    {
-        if (bottom_blobs.size() == 2)
-            C = bottom_blobs[1];
 
-        if (!C.empty())
-        {
-            if (C.dims == 1 && C.w * C.elempack == 1)
-            {
-                broadcast_type_C = 0;
-            }
-            if (C.dims == 1 && C.w * C.elempack == M)
-            {
-                broadcast_type_C = 1;
-            }
-            if (C.dims == 1 && C.w * C.elempack == N)
-            {
-                broadcast_type_C = 4;
-            }
-            if (C.dims == 2 && C.w == 1 && C.h * C.elempack == M)
-            {
-                broadcast_type_C = 2;
-            }
-            if (C.dims == 2 && C.w == N && C.h * C.elempack == M)
-            {
-                broadcast_type_C = 3;
-            }
-            if (C.dims == 2 && C.w == N && C.h * C.elempack == 1)
-            {
-                broadcast_type_C = 4;
-            }
+        broadcast_type_C = 0;
+    }
 
 #if NCNN_BF16
-            if (C.elembits() == 16)
-            {
-                Option opt_cast = opt;
-                opt_cast.blob_allocator = opt.workspace_allocator;
+    if (!constantC && C.elembits() == 16)
+    {
+        Option opt_cast = opt;
+        opt_cast.blob_allocator = opt.workspace_allocator;
 
-                Mat C_fp32;
-                cast_bfloat16_to_float32(C, C_fp32, opt_cast);
-                if (C_fp32.empty())
-                    return -100;
+        Mat C_fp32;
+        cast_bfloat16_to_float32(C, C_fp32, opt_cast);
+        if (C_fp32.empty())
+            return -100;
 
-                C = C_fp32;
-            }
-#endif // NCNN_BF16
-        }
+        C = C_fp32;
     }
+#endif // NCNN_BF16
 
     int output_elemtype = 1;
 #if NCNN_BF16
@@ -6388,7 +6331,7 @@ int Gemm_x86::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
     if (top_blob.empty())
         return -100;
 
-    int ret = gemm_BT_x86_wq_int8(A, BT_data_wq_int8, BT_data_wq_int8_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, block_size, transA_wq, output_transpose, alpha, beta,
+    int ret = gemm_BT_x86_wq_int8(A, BT_data_wq_int8, BT_data_wq_int8_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, weight_block_size, transA_wq, output_transpose, alpha, beta,
                                   constant_TILE_M, constant_TILE_N, constant_TILE_K, output_elemtype, opt);
     if (ret != 0)
         return ret;
@@ -6405,45 +6348,42 @@ int Gemm_x86::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
     return 0;
 }
 
-int Gemm_x86::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
+int Gemm_x86::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
     const Mat& A0 = bottom_blobs[0];
-    if (A0.empty() || A0.dims > 3 || (A0.dims == 3 && A0.h != 1) || A0.elempack != 1 || A0.elemsize != 4u)
-        return -1;
-
-    const int M = transA ? A0.w : A0.dims == 3 ? A0.c : A0.h;
-    const int K = transA ? (A0.dims == 3 ? A0.c : A0.h) : A0.w;
+    const int M = transA ? A0.w : (A0.dims == 3 ? A0.c : A0.h);
     const int N = constantN;
-    if (M <= 0 || K != constantK || N > INT_MAX / M || (!weight_block_quantize && constantM > 0 && M != constantM))
+    const int K = transA ? (A0.dims == 3 ? A0.c : A0.h) : A0.w;
+    if (K != constantK || M <= 0 || N > INT_MAX / M || (has_fixed_M_wq() && M != constantM))
         return -1;
 
-    Mat C;
-    const int broadcast_type_C = get_weight_quantize_broadcast_type_C(bottom_blobs, C, M);
-#if NCNN_BF16
-    if (!constantC && C.elembits() == 16)
+    Mat C = constantC ? CT_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
+    int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
+    if (!C.empty() && broadcast_type_C < 0)
     {
-        Option opt_cast = opt;
-        opt_cast.blob_allocator = opt.workspace_allocator;
+        if (!weight_block_quantize)
+            return -1;
 
-        Mat C_fp32;
-        cast_bfloat16_to_float32(C, C_fp32, opt_cast);
-        if (C_fp32.empty())
+        broadcast_type_C = 0;
+    }
+
+    if (!constantC && !C.empty() && beta != 1.f)
+    {
+        Mat C_scaled;
+        if (scale_C(C, C_scaled, beta, opt.workspace_allocator) != 0)
             return -100;
 
-        C = C_fp32;
+        C = C_scaled;
     }
-#endif // NCNN_BF16
-    if (!C.empty() && (broadcast_type_C < 0 || C.elempack != 1 || C.elemsize != 4u))
-        return -1;
 
-    Mat A1;
+    Mat A_rotated;
     if (weight_int8_rotation)
     {
-        int ret = rotate_A_convrot(A0, A1, M, K, transA, weight_int8_rotation, opt);
+        int ret = rotate_A_convrot(A0, A_rotated, M, K, transA, weight_int8_rotation, opt);
         if (ret != 0)
             return ret;
     }
-    const Mat& A = weight_int8_rotation ? A1 : A0;
+    const Mat& A = weight_int8_rotation ? A_rotated : A0;
     const int transA_wq = weight_int8_rotation ? 0 : transA;
 
     const int outw = output_transpose ? M : N;
@@ -6458,9 +6398,8 @@ int Gemm_x86::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std
     if (top_blob.empty())
         return -100;
 
-    const int block_size = weight_block_quantize_block_size;
-    int ret = gemm_BT_x86_wq_fp32(A, BT_data_quantized, BT_data_quantized_descales, C, top_blob, broadcast_type_C, M, N, K, transA_wq, output_transpose, alpha, beta,
-                                  weight_block_quantize_bits, block_size, BT_data_panel_width, constant_TILE_M, constant_TILE_N, constant_TILE_K, opt);
+    int ret = gemm_BT_x86_wq_fp32(A, BT_data_wq_fp32, BT_data_wq_fp32_descales, C, top_blob, broadcast_type_C, M, N, K, transA_wq, output_transpose, alpha,
+                                  weight_bits, weight_block_size, BT_data_panel_width, constant_TILE_M, constant_TILE_N, constant_TILE_K, opt);
     if (ret != 0)
         return ret;
 

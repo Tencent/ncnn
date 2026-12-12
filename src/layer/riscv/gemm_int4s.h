@@ -6,10 +6,13 @@ static inline uint32_t unpack_int4x4(const unsigned char* p)
 {
     const uint32_t v = p[0] | ((uint32_t)p[1] << 8);
     const uint32_t q = (v & 0xf) | ((v & 0xf0) << 4) | ((v & 0xf00) << 8) | ((v & 0xf000) << 12);
+    // sign extend bit 3 to the high nibble of each byte
     return q | ((q & 0x08080808) * 30);
 }
 #endif // __riscv_vector
 
+// interleave output columns for each k, two columns per byte
+// descales follow the same column order for each K block
 static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& BT_descales, int j, int max_jj, int K)
 {
     int jj = 0;

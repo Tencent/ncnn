@@ -1615,15 +1615,15 @@ int Gemm_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompute& c
 #if NCNN_WEIGHT_QUANT
 bool Gemm_vulkan::use_weight_quantized_pipeline() const
 {
-    return is_weight_int8()
-           || (weight_block_quantize && weight_block_quantize_bits != 8 && !weight_block_quantize_has_input_scale);
+    return has_weight_descales()
+           || (weight_block_quantize && weight_bits != 8 && !weight_has_input_scale);
 }
 
 int Gemm_vulkan::get_weight_slice_rows() const
 {
     const size_t alignment = std::max((size_t)16u, vkdev->info.buffer_offset_alignment());
     const size_t max_weight_size = vkdev->info.max_storage_buffer_range() / alignment * alignment;
-    const int bits = weight_block_quantize_bits;
+    const int bits = weight_bits;
     // the row size must be available before loading B_data
     const size_t packed_row_size = ((size_t)(constantK / 32) * bits + (constantK % 32 * bits + 31) / 32) * 4;
     int rows = (int)std::min(max_weight_size / packed_row_size, (size_t)constantN);
@@ -1661,7 +1661,7 @@ int Gemm_vulkan::create_pipeline_weight_quantized(const Option& opt)
         return -100;
 
     const Option opt_wq = get_option_weight_quantized(opt, output_elemtype);
-    if ((quantize_term == 900 || quantize_term == 902) && opt.use_int8_inference)
+    if (use_wq_int8(opt))
     {
         int ret = create_pipeline_wq_int8(opt_wq);
         if (ret != 0)
@@ -1675,8 +1675,8 @@ int Gemm_vulkan::create_pipeline_weight_quantized(const Option& opt)
         specializations[1].f = beta;
         specializations[2].i = weight_int8_rotation ? 0 : transA;
         specializations[3].i = output_transpose;
-        specializations[4].i = weight_block_quantize_bits;
-        specializations[5].i = (weight_block_quantize || quantize_term == 900) ? weight_block_quantize_block_size : 0;
+        specializations[4].i = weight_bits;
+        specializations[5].i = (weight_block_quantize || quantize_term == 900) ? weight_block_size : 0;
 
         pipeline_gemm_weight_quantized = new Pipeline(vkdev);
         pipeline_gemm_weight_quantized->set_local_size_xyz(8, 8, 1);
@@ -1754,8 +1754,8 @@ int Gemm_vulkan::create_pipeline_weight_quantized_cm(const Option& opt)
     specializations[1].f = beta;
     specializations[2].i = weight_int8_rotation ? 0 : transA;
     specializations[3].i = output_transpose;
-    specializations[4].i = weight_block_quantize_bits;
-    specializations[5].i = (weight_block_quantize || quantize_term == 900) ? weight_block_quantize_block_size : 0;
+    specializations[4].i = weight_bits;
+    specializations[5].i = (weight_block_quantize || quantize_term == 900) ? weight_block_size : 0;
     specializations[6].i = TM;
     specializations[7].i = TN;
     specializations[8].i = TK;
@@ -1961,8 +1961,7 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
     const int M = transA ? A_cols : A_rows;
     const int N = constantN;
     const int K = constantK;
-    const bool fixed_m = constantM && (!weight_block_quantize || (constantC && constant_broadcast_type_C >= 1 && constant_broadcast_type_C <= 3));
-    if (M <= 0 || M > INT_MAX / N || M > INT_MAX / K || (fixed_m && M != constantM) || (transA ? A_rows : A_cols) != K)
+    if (M <= 0 || M > INT_MAX / N || M > INT_MAX / K || (has_fixed_M_wq() && M != constantM) || (transA ? A_rows : A_cols) != K)
     {
         NCNN_LOGE("Gemm invalid Vulkan input for quantized weights");
         return -1;

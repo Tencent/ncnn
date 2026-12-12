@@ -111,7 +111,7 @@
 #include "layer/yolov3detectionoutput.h"
 
 #if NCNN_WEIGHT_QUANT || NCNN_INT8
-static inline bool modelwriter_is_weight_int8(int quantize_term)
+static inline bool modelwriter_has_weight_descales(int quantize_term)
 {
     return quantize_term >= 900 && quantize_term <= 902;
 }
@@ -2004,7 +2004,7 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             ncnn::Gemm* op_default = (ncnn::Gemm*)layer_default;
 
 #if NCNN_WEIGHT_QUANT || NCNN_INT8
-            const bool weight_int8 = modelwriter_is_weight_int8(op->quantize_term);
+            const bool weight_descales = modelwriter_has_weight_descales(op->quantize_term);
             const bool weight_block_quantize = modelwriter_is_weight_block_quantize(op->quantize_term);
 #endif // NCNN_WEIGHT_QUANT || NCNN_INT8
 
@@ -2036,7 +2036,7 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             if (op->constantB == 1)
             {
 #if NCNN_WEIGHT_QUANT
-                if (weight_int8)
+                if (weight_descales)
                 {
                     ret = fwrite_weight_int8_data(op->B_data, bp, 1u);
                 }
@@ -2056,7 +2056,7 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             }
 
 #if NCNN_WEIGHT_QUANT
-            if (op->constantB == 1 && weight_int8 && ret == 0)
+            if (op->constantB == 1 && weight_descales && ret == 0)
             {
                 // Q8_0 keeps the fp16 bytes, 901 and 902 keep fp32 multipliers
                 ret = fwrite_weight_int8_data(op->B_data_descales, bp, op->quantize_term == 900 ? 1u : 4u);
@@ -2072,7 +2072,7 @@ int ModelWriter::save(const char* parampath, const char* binpath)
 #endif // NCNN_WEIGHT_QUANT
 #if NCNN_INT8
             // write int8_scale data
-            if (op->quantize_term && !weight_block_quantize && !weight_int8)
+            if (op->quantize_term && !weight_block_quantize && !weight_descales)
             {
                 if (op->constantA == 1)
                 {
