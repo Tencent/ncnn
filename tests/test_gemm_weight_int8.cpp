@@ -634,6 +634,9 @@ static int test_gemm_weight_int8_vulkan()
     opt_int8_cm.use_cooperative_matrix = true;
     opt_int8_cm.use_int8_arithmetic = true;
 
+    ncnn::Option opt_int8_cm_no_local_memory = opt_int8_cm;
+    opt_int8_cm_no_local_memory.use_shader_local_memory = false;
+
     ncnn::Option opt_fp16 = opt;
     opt_fp16.use_fp16_packed = true;
     opt_fp16.use_fp16_storage = true;
@@ -672,6 +675,8 @@ static int test_gemm_weight_int8_vulkan()
            || test_gemm_weight_int8(902, 5, 11, 64, opt_int8, 16)
            || test_gemm_weight_int8(902, 5, 11, 64, opt_no_local_memory, 16)
            || test_gemm_weight_int8(902, 5, 11, 64, opt_int8_fp16, 16)
+           || test_gemm_weight_int8(902, 16, 11, 64, opt_int8_cm, 16, 1)
+           || test_gemm_weight_int8(902, 16, 11, 64, opt_int8_cm_no_local_memory, 16, 1)
            || test_gemm_weight_int8(902, 64, 64, 64, opt_int8_cm, 0, 0, 0, 0, 0, 1)
            || test_gemm_weight_int8(902, 1, 11, 67, opt_int8, 0, 1, 1);
 }
