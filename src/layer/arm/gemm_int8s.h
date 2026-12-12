@@ -248,17 +248,12 @@ static void dequantize_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT
             float32x4_t _descale2 = vld1q_f32(descales + 8);
             for (int kk = 0; kk < max_kk0; kk++)
             {
-                uint32_t v0;
-                memcpy(&v0, p, sizeof(v0));
-                uint32_t v1;
-                memcpy(&v1, p + 4, sizeof(v1));
+                int16x8_t _v01 = vmovl_s8(vld1_s8((const signed char*)p));
                 uint32_t v2;
                 memcpy(&v2, p + 8, sizeof(v2));
-                int16x8_t _v0 = vmovl_s8(vreinterpret_s8_u64(vcreate_u64(v0)));
-                int16x8_t _v1 = vmovl_s8(vreinterpret_s8_u64(vcreate_u64(v1)));
                 int16x8_t _v2 = vmovl_s8(vreinterpret_s8_u64(vcreate_u64(v2)));
-                float32x4_t _f0 = vcvtq_f32_s32(vmovl_s16(vget_low_s16(_v0)));
-                float32x4_t _f1 = vcvtq_f32_s32(vmovl_s16(vget_low_s16(_v1)));
+                float32x4_t _f0 = vcvtq_f32_s32(vmovl_s16(vget_low_s16(_v01)));
+                float32x4_t _f1 = vcvtq_f32_s32(vmovl_s16(vget_high_s16(_v01)));
                 float32x4_t _f2 = vcvtq_f32_s32(vmovl_s16(vget_low_s16(_v2)));
                 vst1q_f32(pp, vmulq_f32(_f0, _descale0));
                 vst1q_f32(pp + 4, vmulq_f32(_f1, _descale1));
@@ -286,14 +281,9 @@ static void dequantize_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT
             float32x4_t _descale1 = vld1q_f32(descales + 4);
             for (int kk = 0; kk < max_kk0; kk++)
             {
-                uint32_t v0;
-                memcpy(&v0, p, sizeof(v0));
-                uint32_t v1;
-                memcpy(&v1, p + 4, sizeof(v1));
-                int16x8_t _v0 = vmovl_s8(vreinterpret_s8_u64(vcreate_u64(v0)));
-                int16x8_t _v1 = vmovl_s8(vreinterpret_s8_u64(vcreate_u64(v1)));
-                float32x4_t _f0 = vcvtq_f32_s32(vmovl_s16(vget_low_s16(_v0)));
-                float32x4_t _f1 = vcvtq_f32_s32(vmovl_s16(vget_low_s16(_v1)));
+                int16x8_t _v01 = vmovl_s8(vld1_s8((const signed char*)p));
+                float32x4_t _f0 = vcvtq_f32_s32(vmovl_s16(vget_low_s16(_v01)));
+                float32x4_t _f1 = vcvtq_f32_s32(vmovl_s16(vget_high_s16(_v01)));
                 vst1q_f32(pp, vmulq_f32(_f0, _descale0));
                 vst1q_f32(pp + 4, vmulq_f32(_f1, _descale1));
                 p += 8;

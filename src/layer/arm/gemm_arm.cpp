@@ -7093,7 +7093,9 @@ int Gemm_arm::create_pipeline_wq_fp32(const Option& opt)
         BT = B_data;
     else
     {
-        BT.create(B_data.w, N, (size_t)1u);
+        // align four-column panels to 16 bytes
+        const int BT_hstep = (int)alignSize(B_data.w, 4);
+        BT.create(BT_hstep, N, (size_t)1u);
         if (BT.empty())
             return -100;
     }
@@ -7585,7 +7587,8 @@ int Gemm_arm::create_pipeline_wq_int8(const Option& opt)
     const int block_size = weight_block_size;
     const int block_count = (K + block_size - 1) / block_size;
 
-    Mat BT(K, N, (size_t)1u, (Allocator*)0);
+    const int BT_hstep = (int)alignSize(K, 4);
+    Mat BT(BT_hstep, N, (size_t)1u, (Allocator*)0);
     if (BT.empty())
         return -100;
 

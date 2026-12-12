@@ -73,7 +73,6 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
 #endif
 
     const int block_count = (K + block_size - 1) / block_size;
-    signed char* pp = BT_tile;
     float* pd = BT_descales_tile;
 
     int jj = 0;
@@ -83,6 +82,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
 #if __AVX512F__
     for (; jj + 7 < max_jj; jj += 8)
     {
+        signed char* pp = BT_tile.row<signed char>(jj);
         const signed char* p0 = B.row<const signed char>(j + jj);
         const float* ps = B_scales.row(j + jj);
 
@@ -105,13 +105,13 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             {
                 __m256i _p = _mm256_i32gather_epi32((const int*)p0, _vindex, sizeof(signed char));
                 _a_shift = _mm256_comp_dpbusd_epi32(_a_shift, _v127, _p);
-                _mm256_storeu_si256((__m256i*)pp, _p);
+                _mm256_store_si256((__m256i*)pp, _p);
                 pp += 32;
                 p0 += 4;
             }
             if (max_kk >= 4)
             {
-                _mm256_storeu_si256((__m256i*)pp, _a_shift);
+                _mm256_store_si256((__m256i*)pp, _a_shift);
                 pp += 32;
             }
 #else
@@ -144,7 +144,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             }
 
             __m256 _scale = _mm256_i32gather_ps(ps, _sindex, sizeof(float));
-            _mm256_storeu_ps(pd, _scale);
+            _mm256_store_ps(pd, _scale);
             pd += 8;
             ps++;
         }
@@ -154,6 +154,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
 #endif // defined(__x86_64__) || defined(_M_X64)
     for (; jj + 3 < max_jj; jj += 4)
     {
+        signed char* pp = BT_tile.row<signed char>(jj);
         const signed char* p0 = B.row<const signed char>(j + jj);
         const float* ps0 = B_scales.row(j + jj);
 
@@ -186,7 +187,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             for (; kk + 3 < max_kk; kk += 4)
             {
                 __m128i _p = _mm_i32gather_epi32((const int*)p0, _vindex, sizeof(signed char));
-                _mm_storeu_si128((__m128i*)pp, _p);
+                _mm_store_si128((__m128i*)pp, _p);
                 pp += 16;
                 p0 += 4;
             }
@@ -196,13 +197,13 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             {
                 __m128i _p = _mm_i32gather_epi32((const int*)p0, _vindex, sizeof(signed char));
                 _a_shift = _mm_comp_dpbusd_epi32(_a_shift, _v127, _p);
-                _mm_storeu_si128((__m128i*)pp, _p);
+                _mm_store_si128((__m128i*)pp, _p);
                 pp += 16;
                 p0 += 4;
             }
             if (max_kk >= 4)
             {
-                _mm_storeu_si128((__m128i*)pp, _a_shift);
+                _mm_store_si128((__m128i*)pp, _a_shift);
                 pp += 16;
             }
 #endif // __AVXVNNIINT8__ && !__AVX512VNNI__
@@ -264,7 +265,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
 
 #if __AVX2__
             __m128 _scale = _mm_i32gather_ps(ps0, _sindex, sizeof(float));
-            _mm_storeu_ps(pd, _scale);
+            _mm_store_ps(pd, _scale);
             ps0++;
 #else
             pd[0] = *ps0++;
@@ -278,6 +279,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
 #endif // __SSE2__
     for (; jj + 1 < max_jj; jj += 2)
     {
+        signed char* pp = BT_tile.row<signed char>(jj);
         const signed char* p0 = B.row<const signed char>(j + jj);
         const signed char* p1 = B.row<const signed char>(j + jj + 1);
         const float* ps0 = B_scales.row(j + jj);
@@ -363,6 +365,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
     }
     for (; jj < max_jj; jj += 1)
     {
+        signed char* pp = BT_tile.row<signed char>(jj);
         const signed char* p0 = B.row<const signed char>(j + jj);
         const float* ps0 = B_scales.row(j + jj);
 
@@ -6675,14 +6678,14 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
 #if defined(__x86_64__) || defined(_M_X64)
         for (; jj + 7 < max_jj; jj += 8)
         {
-            __m512 _f0 = _mm512_loadu_ps(pp + 0);
-            __m512 _f1 = _mm512_loadu_ps(pp + 16);
-            __m512 _f2 = _mm512_loadu_ps(pp + 32);
-            __m512 _f3 = _mm512_loadu_ps(pp + 48);
-            __m512 _f4 = _mm512_loadu_ps(pp + 64);
-            __m512 _f5 = _mm512_loadu_ps(pp + 80);
-            __m512 _f6 = _mm512_loadu_ps(pp + 96);
-            __m512 _f7 = _mm512_loadu_ps(pp + 112);
+            __m512 _f0 = _mm512_load_ps(pp + 0);
+            __m512 _f1 = _mm512_load_ps(pp + 16);
+            __m512 _f2 = _mm512_load_ps(pp + 32);
+            __m512 _f3 = _mm512_load_ps(pp + 48);
+            __m512 _f4 = _mm512_load_ps(pp + 64);
+            __m512 _f5 = _mm512_load_ps(pp + 80);
+            __m512 _f6 = _mm512_load_ps(pp + 96);
+            __m512 _f7 = _mm512_load_ps(pp + 112);
             pp += 128;
 
             // from
@@ -6945,22 +6948,22 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                         transpose8x8_ps(_h0, _h1, _h2, _h3, _h4, _h5, _h6, _h7);
                         const int jj_m16 = jj % 16;
                         float* p1 = p0f - out_hstep * jj_m16 + jj_m16;
-                        _mm256_storeu_ps(p1, _l0);
-                        _mm256_storeu_ps(p1 + 16, _l1);
-                        _mm256_storeu_ps(p1 + 32, _l2);
-                        _mm256_storeu_ps(p1 + 48, _l3);
-                        _mm256_storeu_ps(p1 + 64, _l4);
-                        _mm256_storeu_ps(p1 + 80, _l5);
-                        _mm256_storeu_ps(p1 + 96, _l6);
-                        _mm256_storeu_ps(p1 + 112, _l7);
-                        _mm256_storeu_ps(p1 + 128, _h0);
-                        _mm256_storeu_ps(p1 + 144, _h1);
-                        _mm256_storeu_ps(p1 + 160, _h2);
-                        _mm256_storeu_ps(p1 + 176, _h3);
-                        _mm256_storeu_ps(p1 + 192, _h4);
-                        _mm256_storeu_ps(p1 + 208, _h5);
-                        _mm256_storeu_ps(p1 + 224, _h6);
-                        _mm256_storeu_ps(p1 + 240, _h7);
+                        _mm256_store_ps(p1, _l0);
+                        _mm256_store_ps(p1 + 16, _l1);
+                        _mm256_store_ps(p1 + 32, _l2);
+                        _mm256_store_ps(p1 + 48, _l3);
+                        _mm256_store_ps(p1 + 64, _l4);
+                        _mm256_store_ps(p1 + 80, _l5);
+                        _mm256_store_ps(p1 + 96, _l6);
+                        _mm256_store_ps(p1 + 112, _l7);
+                        _mm256_store_ps(p1 + 128, _h0);
+                        _mm256_store_ps(p1 + 144, _h1);
+                        _mm256_store_ps(p1 + 160, _h2);
+                        _mm256_store_ps(p1 + 176, _h3);
+                        _mm256_store_ps(p1 + 192, _h4);
+                        _mm256_store_ps(p1 + 208, _h5);
+                        _mm256_store_ps(p1 + 224, _h6);
+                        _mm256_store_ps(p1 + 240, _h7);
                     }
                     if (out_elempack == 8)
                     {
@@ -6982,22 +6985,22 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                         __m256 _h6 = _mm512_extractf32x8_ps(_f6, 1);
                         __m256 _h7 = _mm512_extractf32x8_ps(_f7, 1);
                         transpose8x8_ps(_h0, _h1, _h2, _h3, _h4, _h5, _h6, _h7);
-                        _mm256_storeu_ps(p0f, _l0);
-                        _mm256_storeu_ps(p0f + 8, _l1);
-                        _mm256_storeu_ps(p0f + 16, _l2);
-                        _mm256_storeu_ps(p0f + 24, _l3);
-                        _mm256_storeu_ps(p0f + 32, _l4);
-                        _mm256_storeu_ps(p0f + 40, _l5);
-                        _mm256_storeu_ps(p0f + 48, _l6);
-                        _mm256_storeu_ps(p0f + 56, _l7);
-                        _mm256_storeu_ps(p0f + 64, _h0);
-                        _mm256_storeu_ps(p0f + 72, _h1);
-                        _mm256_storeu_ps(p0f + 80, _h2);
-                        _mm256_storeu_ps(p0f + 88, _h3);
-                        _mm256_storeu_ps(p0f + 96, _h4);
-                        _mm256_storeu_ps(p0f + 104, _h5);
-                        _mm256_storeu_ps(p0f + 112, _h6);
-                        _mm256_storeu_ps(p0f + 120, _h7);
+                        _mm256_store_ps(p0f, _l0);
+                        _mm256_store_ps(p0f + 8, _l1);
+                        _mm256_store_ps(p0f + 16, _l2);
+                        _mm256_store_ps(p0f + 24, _l3);
+                        _mm256_store_ps(p0f + 32, _l4);
+                        _mm256_store_ps(p0f + 40, _l5);
+                        _mm256_store_ps(p0f + 48, _l6);
+                        _mm256_store_ps(p0f + 56, _l7);
+                        _mm256_store_ps(p0f + 64, _h0);
+                        _mm256_store_ps(p0f + 72, _h1);
+                        _mm256_store_ps(p0f + 80, _h2);
+                        _mm256_store_ps(p0f + 88, _h3);
+                        _mm256_store_ps(p0f + 96, _h4);
+                        _mm256_store_ps(p0f + 104, _h5);
+                        _mm256_store_ps(p0f + 112, _h6);
+                        _mm256_store_ps(p0f + 120, _h7);
                     }
                     if (out_elempack == 4)
                     {
@@ -7019,38 +7022,38 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                         __m256 _h6 = _mm512_extractf32x8_ps(_f6, 1);
                         __m256 _h7 = _mm512_extractf32x8_ps(_f7, 1);
                         transpose8x8_ps(_h0, _h1, _h2, _h3, _h4, _h5, _h6, _h7);
-                        _mm_storeu_ps(p0f, _mm256_castps256_ps128(_l0));
-                        _mm_storeu_ps(p0f + out_hstep * 4, _mm256_extractf128_ps(_l0, 1));
-                        _mm_storeu_ps(p0f + 4, _mm256_castps256_ps128(_l1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 4, _mm256_extractf128_ps(_l1, 1));
-                        _mm_storeu_ps(p0f + 8, _mm256_castps256_ps128(_l2));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 8, _mm256_extractf128_ps(_l2, 1));
-                        _mm_storeu_ps(p0f + 12, _mm256_castps256_ps128(_l3));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 12, _mm256_extractf128_ps(_l3, 1));
-                        _mm_storeu_ps(p0f + 16, _mm256_castps256_ps128(_l4));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 16, _mm256_extractf128_ps(_l4, 1));
-                        _mm_storeu_ps(p0f + 20, _mm256_castps256_ps128(_l5));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 20, _mm256_extractf128_ps(_l5, 1));
-                        _mm_storeu_ps(p0f + 24, _mm256_castps256_ps128(_l6));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 24, _mm256_extractf128_ps(_l6, 1));
-                        _mm_storeu_ps(p0f + 28, _mm256_castps256_ps128(_l7));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 28, _mm256_extractf128_ps(_l7, 1));
-                        _mm_storeu_ps(p0f + 32, _mm256_castps256_ps128(_h0));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 32, _mm256_extractf128_ps(_h0, 1));
-                        _mm_storeu_ps(p0f + 36, _mm256_castps256_ps128(_h1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 36, _mm256_extractf128_ps(_h1, 1));
-                        _mm_storeu_ps(p0f + 40, _mm256_castps256_ps128(_h2));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 40, _mm256_extractf128_ps(_h2, 1));
-                        _mm_storeu_ps(p0f + 44, _mm256_castps256_ps128(_h3));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 44, _mm256_extractf128_ps(_h3, 1));
-                        _mm_storeu_ps(p0f + 48, _mm256_castps256_ps128(_h4));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 48, _mm256_extractf128_ps(_h4, 1));
-                        _mm_storeu_ps(p0f + 52, _mm256_castps256_ps128(_h5));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 52, _mm256_extractf128_ps(_h5, 1));
-                        _mm_storeu_ps(p0f + 56, _mm256_castps256_ps128(_h6));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 56, _mm256_extractf128_ps(_h6, 1));
-                        _mm_storeu_ps(p0f + 60, _mm256_castps256_ps128(_h7));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 60, _mm256_extractf128_ps(_h7, 1));
+                        _mm_store_ps(p0f, _mm256_castps256_ps128(_l0));
+                        _mm_store_ps(p0f + out_hstep * 4, _mm256_extractf128_ps(_l0, 1));
+                        _mm_store_ps(p0f + 4, _mm256_castps256_ps128(_l1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 4, _mm256_extractf128_ps(_l1, 1));
+                        _mm_store_ps(p0f + 8, _mm256_castps256_ps128(_l2));
+                        _mm_store_ps(p0f + out_hstep * 4 + 8, _mm256_extractf128_ps(_l2, 1));
+                        _mm_store_ps(p0f + 12, _mm256_castps256_ps128(_l3));
+                        _mm_store_ps(p0f + out_hstep * 4 + 12, _mm256_extractf128_ps(_l3, 1));
+                        _mm_store_ps(p0f + 16, _mm256_castps256_ps128(_l4));
+                        _mm_store_ps(p0f + out_hstep * 4 + 16, _mm256_extractf128_ps(_l4, 1));
+                        _mm_store_ps(p0f + 20, _mm256_castps256_ps128(_l5));
+                        _mm_store_ps(p0f + out_hstep * 4 + 20, _mm256_extractf128_ps(_l5, 1));
+                        _mm_store_ps(p0f + 24, _mm256_castps256_ps128(_l6));
+                        _mm_store_ps(p0f + out_hstep * 4 + 24, _mm256_extractf128_ps(_l6, 1));
+                        _mm_store_ps(p0f + 28, _mm256_castps256_ps128(_l7));
+                        _mm_store_ps(p0f + out_hstep * 4 + 28, _mm256_extractf128_ps(_l7, 1));
+                        _mm_store_ps(p0f + 32, _mm256_castps256_ps128(_h0));
+                        _mm_store_ps(p0f + out_hstep * 4 + 32, _mm256_extractf128_ps(_h0, 1));
+                        _mm_store_ps(p0f + 36, _mm256_castps256_ps128(_h1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 36, _mm256_extractf128_ps(_h1, 1));
+                        _mm_store_ps(p0f + 40, _mm256_castps256_ps128(_h2));
+                        _mm_store_ps(p0f + out_hstep * 4 + 40, _mm256_extractf128_ps(_h2, 1));
+                        _mm_store_ps(p0f + 44, _mm256_castps256_ps128(_h3));
+                        _mm_store_ps(p0f + out_hstep * 4 + 44, _mm256_extractf128_ps(_h3, 1));
+                        _mm_store_ps(p0f + 48, _mm256_castps256_ps128(_h4));
+                        _mm_store_ps(p0f + out_hstep * 4 + 48, _mm256_extractf128_ps(_h4, 1));
+                        _mm_store_ps(p0f + 52, _mm256_castps256_ps128(_h5));
+                        _mm_store_ps(p0f + out_hstep * 4 + 52, _mm256_extractf128_ps(_h5, 1));
+                        _mm_store_ps(p0f + 56, _mm256_castps256_ps128(_h6));
+                        _mm_store_ps(p0f + out_hstep * 4 + 56, _mm256_extractf128_ps(_h6, 1));
+                        _mm_store_ps(p0f + 60, _mm256_castps256_ps128(_h7));
+                        _mm_store_ps(p0f + out_hstep * 4 + 60, _mm256_extractf128_ps(_h7, 1));
                     }
                     if (out_elempack == 1)
                     {
@@ -7069,68 +7072,68 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 {
                     if (out_elempack == 16)
                     {
-                        _mm512_storeu_ps(p0f, _f0);
-                        _mm512_storeu_ps(p0f + 16, _f1);
-                        _mm512_storeu_ps(p0f + 32, _f2);
-                        _mm512_storeu_ps(p0f + 48, _f3);
-                        _mm512_storeu_ps(p0f + 64, _f4);
-                        _mm512_storeu_ps(p0f + 80, _f5);
-                        _mm512_storeu_ps(p0f + 96, _f6);
-                        _mm512_storeu_ps(p0f + 112, _f7);
+                        _mm512_store_ps(p0f, _f0);
+                        _mm512_store_ps(p0f + 16, _f1);
+                        _mm512_store_ps(p0f + 32, _f2);
+                        _mm512_store_ps(p0f + 48, _f3);
+                        _mm512_store_ps(p0f + 64, _f4);
+                        _mm512_store_ps(p0f + 80, _f5);
+                        _mm512_store_ps(p0f + 96, _f6);
+                        _mm512_store_ps(p0f + 112, _f7);
                     }
                     if (out_elempack == 8)
                     {
-                        _mm256_storeu_ps(p0f, _mm512_castps512_ps256(_f0));
-                        _mm256_storeu_ps(p0f + 8, _mm512_castps512_ps256(_f1));
-                        _mm256_storeu_ps(p0f + 16, _mm512_castps512_ps256(_f2));
-                        _mm256_storeu_ps(p0f + 24, _mm512_castps512_ps256(_f3));
-                        _mm256_storeu_ps(p0f + 32, _mm512_castps512_ps256(_f4));
-                        _mm256_storeu_ps(p0f + 40, _mm512_castps512_ps256(_f5));
-                        _mm256_storeu_ps(p0f + 48, _mm512_castps512_ps256(_f6));
-                        _mm256_storeu_ps(p0f + 56, _mm512_castps512_ps256(_f7));
-                        _mm256_storeu_ps(p0f + out_hstep * 8, _mm512_extractf32x8_ps(_f0, 1));
-                        _mm256_storeu_ps(p0f + out_hstep * 8 + 8, _mm512_extractf32x8_ps(_f1, 1));
-                        _mm256_storeu_ps(p0f + out_hstep * 8 + 16, _mm512_extractf32x8_ps(_f2, 1));
-                        _mm256_storeu_ps(p0f + out_hstep * 8 + 24, _mm512_extractf32x8_ps(_f3, 1));
-                        _mm256_storeu_ps(p0f + out_hstep * 8 + 32, _mm512_extractf32x8_ps(_f4, 1));
-                        _mm256_storeu_ps(p0f + out_hstep * 8 + 40, _mm512_extractf32x8_ps(_f5, 1));
-                        _mm256_storeu_ps(p0f + out_hstep * 8 + 48, _mm512_extractf32x8_ps(_f6, 1));
-                        _mm256_storeu_ps(p0f + out_hstep * 8 + 56, _mm512_extractf32x8_ps(_f7, 1));
+                        _mm256_store_ps(p0f, _mm512_castps512_ps256(_f0));
+                        _mm256_store_ps(p0f + 8, _mm512_castps512_ps256(_f1));
+                        _mm256_store_ps(p0f + 16, _mm512_castps512_ps256(_f2));
+                        _mm256_store_ps(p0f + 24, _mm512_castps512_ps256(_f3));
+                        _mm256_store_ps(p0f + 32, _mm512_castps512_ps256(_f4));
+                        _mm256_store_ps(p0f + 40, _mm512_castps512_ps256(_f5));
+                        _mm256_store_ps(p0f + 48, _mm512_castps512_ps256(_f6));
+                        _mm256_store_ps(p0f + 56, _mm512_castps512_ps256(_f7));
+                        _mm256_store_ps(p0f + out_hstep * 8, _mm512_extractf32x8_ps(_f0, 1));
+                        _mm256_store_ps(p0f + out_hstep * 8 + 8, _mm512_extractf32x8_ps(_f1, 1));
+                        _mm256_store_ps(p0f + out_hstep * 8 + 16, _mm512_extractf32x8_ps(_f2, 1));
+                        _mm256_store_ps(p0f + out_hstep * 8 + 24, _mm512_extractf32x8_ps(_f3, 1));
+                        _mm256_store_ps(p0f + out_hstep * 8 + 32, _mm512_extractf32x8_ps(_f4, 1));
+                        _mm256_store_ps(p0f + out_hstep * 8 + 40, _mm512_extractf32x8_ps(_f5, 1));
+                        _mm256_store_ps(p0f + out_hstep * 8 + 48, _mm512_extractf32x8_ps(_f6, 1));
+                        _mm256_store_ps(p0f + out_hstep * 8 + 56, _mm512_extractf32x8_ps(_f7, 1));
                     }
                     if (out_elempack == 4)
                     {
-                        _mm_storeu_ps(p0f, _mm512_extractf32x4_ps(_f0, 0));
-                        _mm_storeu_ps(p0f + 4, _mm512_extractf32x4_ps(_f1, 0));
-                        _mm_storeu_ps(p0f + 8, _mm512_extractf32x4_ps(_f2, 0));
-                        _mm_storeu_ps(p0f + 12, _mm512_extractf32x4_ps(_f3, 0));
-                        _mm_storeu_ps(p0f + 16, _mm512_extractf32x4_ps(_f4, 0));
-                        _mm_storeu_ps(p0f + 20, _mm512_extractf32x4_ps(_f5, 0));
-                        _mm_storeu_ps(p0f + 24, _mm512_extractf32x4_ps(_f6, 0));
-                        _mm_storeu_ps(p0f + 28, _mm512_extractf32x4_ps(_f7, 0));
-                        _mm_storeu_ps(p0f + out_hstep * 4, _mm512_extractf32x4_ps(_f0, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 4, _mm512_extractf32x4_ps(_f1, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 8, _mm512_extractf32x4_ps(_f2, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 12, _mm512_extractf32x4_ps(_f3, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 16, _mm512_extractf32x4_ps(_f4, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 20, _mm512_extractf32x4_ps(_f5, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 24, _mm512_extractf32x4_ps(_f6, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 28, _mm512_extractf32x4_ps(_f7, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 8, _mm512_extractf32x4_ps(_f0, 2));
-                        _mm_storeu_ps(p0f + out_hstep * 8 + 4, _mm512_extractf32x4_ps(_f1, 2));
-                        _mm_storeu_ps(p0f + out_hstep * 8 + 8, _mm512_extractf32x4_ps(_f2, 2));
-                        _mm_storeu_ps(p0f + out_hstep * 8 + 12, _mm512_extractf32x4_ps(_f3, 2));
-                        _mm_storeu_ps(p0f + out_hstep * 8 + 16, _mm512_extractf32x4_ps(_f4, 2));
-                        _mm_storeu_ps(p0f + out_hstep * 8 + 20, _mm512_extractf32x4_ps(_f5, 2));
-                        _mm_storeu_ps(p0f + out_hstep * 8 + 24, _mm512_extractf32x4_ps(_f6, 2));
-                        _mm_storeu_ps(p0f + out_hstep * 8 + 28, _mm512_extractf32x4_ps(_f7, 2));
-                        _mm_storeu_ps(p0f + out_hstep * 12, _mm512_extractf32x4_ps(_f0, 3));
-                        _mm_storeu_ps(p0f + out_hstep * 12 + 4, _mm512_extractf32x4_ps(_f1, 3));
-                        _mm_storeu_ps(p0f + out_hstep * 12 + 8, _mm512_extractf32x4_ps(_f2, 3));
-                        _mm_storeu_ps(p0f + out_hstep * 12 + 12, _mm512_extractf32x4_ps(_f3, 3));
-                        _mm_storeu_ps(p0f + out_hstep * 12 + 16, _mm512_extractf32x4_ps(_f4, 3));
-                        _mm_storeu_ps(p0f + out_hstep * 12 + 20, _mm512_extractf32x4_ps(_f5, 3));
-                        _mm_storeu_ps(p0f + out_hstep * 12 + 24, _mm512_extractf32x4_ps(_f6, 3));
-                        _mm_storeu_ps(p0f + out_hstep * 12 + 28, _mm512_extractf32x4_ps(_f7, 3));
+                        _mm_store_ps(p0f, _mm512_extractf32x4_ps(_f0, 0));
+                        _mm_store_ps(p0f + 4, _mm512_extractf32x4_ps(_f1, 0));
+                        _mm_store_ps(p0f + 8, _mm512_extractf32x4_ps(_f2, 0));
+                        _mm_store_ps(p0f + 12, _mm512_extractf32x4_ps(_f3, 0));
+                        _mm_store_ps(p0f + 16, _mm512_extractf32x4_ps(_f4, 0));
+                        _mm_store_ps(p0f + 20, _mm512_extractf32x4_ps(_f5, 0));
+                        _mm_store_ps(p0f + 24, _mm512_extractf32x4_ps(_f6, 0));
+                        _mm_store_ps(p0f + 28, _mm512_extractf32x4_ps(_f7, 0));
+                        _mm_store_ps(p0f + out_hstep * 4, _mm512_extractf32x4_ps(_f0, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 4, _mm512_extractf32x4_ps(_f1, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 8, _mm512_extractf32x4_ps(_f2, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 12, _mm512_extractf32x4_ps(_f3, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 16, _mm512_extractf32x4_ps(_f4, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 20, _mm512_extractf32x4_ps(_f5, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 24, _mm512_extractf32x4_ps(_f6, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 28, _mm512_extractf32x4_ps(_f7, 1));
+                        _mm_store_ps(p0f + out_hstep * 8, _mm512_extractf32x4_ps(_f0, 2));
+                        _mm_store_ps(p0f + out_hstep * 8 + 4, _mm512_extractf32x4_ps(_f1, 2));
+                        _mm_store_ps(p0f + out_hstep * 8 + 8, _mm512_extractf32x4_ps(_f2, 2));
+                        _mm_store_ps(p0f + out_hstep * 8 + 12, _mm512_extractf32x4_ps(_f3, 2));
+                        _mm_store_ps(p0f + out_hstep * 8 + 16, _mm512_extractf32x4_ps(_f4, 2));
+                        _mm_store_ps(p0f + out_hstep * 8 + 20, _mm512_extractf32x4_ps(_f5, 2));
+                        _mm_store_ps(p0f + out_hstep * 8 + 24, _mm512_extractf32x4_ps(_f6, 2));
+                        _mm_store_ps(p0f + out_hstep * 8 + 28, _mm512_extractf32x4_ps(_f7, 2));
+                        _mm_store_ps(p0f + out_hstep * 12, _mm512_extractf32x4_ps(_f0, 3));
+                        _mm_store_ps(p0f + out_hstep * 12 + 4, _mm512_extractf32x4_ps(_f1, 3));
+                        _mm_store_ps(p0f + out_hstep * 12 + 8, _mm512_extractf32x4_ps(_f2, 3));
+                        _mm_store_ps(p0f + out_hstep * 12 + 12, _mm512_extractf32x4_ps(_f3, 3));
+                        _mm_store_ps(p0f + out_hstep * 12 + 16, _mm512_extractf32x4_ps(_f4, 3));
+                        _mm_store_ps(p0f + out_hstep * 12 + 20, _mm512_extractf32x4_ps(_f5, 3));
+                        _mm_store_ps(p0f + out_hstep * 12 + 24, _mm512_extractf32x4_ps(_f6, 3));
+                        _mm_store_ps(p0f + out_hstep * 12 + 28, _mm512_extractf32x4_ps(_f7, 3));
                     }
                     if (out_elempack == 1)
                     {
@@ -7173,22 +7176,22 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                         transpose16x8_epi16(_bf0, _bf1, _bf2, _bf3, _bf4, _bf5, _bf6, _bf7);
                         const int jj_m16 = jj % 16;
                         unsigned short* p1 = p0 - out_hstep * jj_m16 + jj_m16;
-                        _mm_storeu_si128((__m128i*)p1, _mm256_extractf128_si256(_bf0, 0));
-                        _mm_storeu_si128((__m128i*)(p1 + 16), _mm256_extractf128_si256(_bf0, 1));
-                        _mm_storeu_si128((__m128i*)(p1 + 32), _mm256_extractf128_si256(_bf1, 0));
-                        _mm_storeu_si128((__m128i*)(p1 + 48), _mm256_extractf128_si256(_bf1, 1));
-                        _mm_storeu_si128((__m128i*)(p1 + 64), _mm256_extractf128_si256(_bf2, 0));
-                        _mm_storeu_si128((__m128i*)(p1 + 80), _mm256_extractf128_si256(_bf2, 1));
-                        _mm_storeu_si128((__m128i*)(p1 + 96), _mm256_extractf128_si256(_bf3, 0));
-                        _mm_storeu_si128((__m128i*)(p1 + 112), _mm256_extractf128_si256(_bf3, 1));
-                        _mm_storeu_si128((__m128i*)(p1 + 128), _mm256_extractf128_si256(_bf4, 0));
-                        _mm_storeu_si128((__m128i*)(p1 + 144), _mm256_extractf128_si256(_bf4, 1));
-                        _mm_storeu_si128((__m128i*)(p1 + 160), _mm256_extractf128_si256(_bf5, 0));
-                        _mm_storeu_si128((__m128i*)(p1 + 176), _mm256_extractf128_si256(_bf5, 1));
-                        _mm_storeu_si128((__m128i*)(p1 + 192), _mm256_extractf128_si256(_bf6, 0));
-                        _mm_storeu_si128((__m128i*)(p1 + 208), _mm256_extractf128_si256(_bf6, 1));
-                        _mm_storeu_si128((__m128i*)(p1 + 224), _mm256_extractf128_si256(_bf7, 0));
-                        _mm_storeu_si128((__m128i*)(p1 + 240), _mm256_extractf128_si256(_bf7, 1));
+                        _mm_store_si128((__m128i*)p1, _mm256_extractf128_si256(_bf0, 0));
+                        _mm_store_si128((__m128i*)(p1 + 16), _mm256_extractf128_si256(_bf0, 1));
+                        _mm_store_si128((__m128i*)(p1 + 32), _mm256_extractf128_si256(_bf1, 0));
+                        _mm_store_si128((__m128i*)(p1 + 48), _mm256_extractf128_si256(_bf1, 1));
+                        _mm_store_si128((__m128i*)(p1 + 64), _mm256_extractf128_si256(_bf2, 0));
+                        _mm_store_si128((__m128i*)(p1 + 80), _mm256_extractf128_si256(_bf2, 1));
+                        _mm_store_si128((__m128i*)(p1 + 96), _mm256_extractf128_si256(_bf3, 0));
+                        _mm_store_si128((__m128i*)(p1 + 112), _mm256_extractf128_si256(_bf3, 1));
+                        _mm_store_si128((__m128i*)(p1 + 128), _mm256_extractf128_si256(_bf4, 0));
+                        _mm_store_si128((__m128i*)(p1 + 144), _mm256_extractf128_si256(_bf4, 1));
+                        _mm_store_si128((__m128i*)(p1 + 160), _mm256_extractf128_si256(_bf5, 0));
+                        _mm_store_si128((__m128i*)(p1 + 176), _mm256_extractf128_si256(_bf5, 1));
+                        _mm_store_si128((__m128i*)(p1 + 192), _mm256_extractf128_si256(_bf6, 0));
+                        _mm_store_si128((__m128i*)(p1 + 208), _mm256_extractf128_si256(_bf6, 1));
+                        _mm_store_si128((__m128i*)(p1 + 224), _mm256_extractf128_si256(_bf7, 0));
+                        _mm_store_si128((__m128i*)(p1 + 240), _mm256_extractf128_si256(_bf7, 1));
                     }
                     if (out_elempack == 8)
                     {
@@ -7201,14 +7204,14 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                         __m128i _bf6l = _mm256_extractf128_si256(_bf6, 0);
                         __m128i _bf7l = _mm256_extractf128_si256(_bf7, 0);
                         transpose8x8_epi16(_bf0l, _bf1l, _bf2l, _bf3l, _bf4l, _bf5l, _bf6l, _bf7l);
-                        _mm_storeu_si128((__m128i*)(p0), _bf0l);
-                        _mm_storeu_si128((__m128i*)(p0 + 8), _bf1l);
-                        _mm_storeu_si128((__m128i*)(p0 + 16), _bf2l);
-                        _mm_storeu_si128((__m128i*)(p0 + 24), _bf3l);
-                        _mm_storeu_si128((__m128i*)(p0 + 32), _bf4l);
-                        _mm_storeu_si128((__m128i*)(p0 + 40), _bf5l);
-                        _mm_storeu_si128((__m128i*)(p0 + 48), _bf6l);
-                        _mm_storeu_si128((__m128i*)(p0 + 56), _bf7l);
+                        _mm_store_si128((__m128i*)(p0), _bf0l);
+                        _mm_store_si128((__m128i*)(p0 + 8), _bf1l);
+                        _mm_store_si128((__m128i*)(p0 + 16), _bf2l);
+                        _mm_store_si128((__m128i*)(p0 + 24), _bf3l);
+                        _mm_store_si128((__m128i*)(p0 + 32), _bf4l);
+                        _mm_store_si128((__m128i*)(p0 + 40), _bf5l);
+                        _mm_store_si128((__m128i*)(p0 + 48), _bf6l);
+                        _mm_store_si128((__m128i*)(p0 + 56), _bf7l);
                         __m128i _bf0h = _mm256_extractf128_si256(_bf0, 1);
                         __m128i _bf1h = _mm256_extractf128_si256(_bf1, 1);
                         __m128i _bf2h = _mm256_extractf128_si256(_bf2, 1);
@@ -7218,14 +7221,14 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                         __m128i _bf6h = _mm256_extractf128_si256(_bf6, 1);
                         __m128i _bf7h = _mm256_extractf128_si256(_bf7, 1);
                         transpose8x8_epi16(_bf0h, _bf1h, _bf2h, _bf3h, _bf4h, _bf5h, _bf6h, _bf7h);
-                        _mm_storeu_si128((__m128i*)(p0 + 64), _bf0h);
-                        _mm_storeu_si128((__m128i*)(p0 + 72), _bf1h);
-                        _mm_storeu_si128((__m128i*)(p0 + 80), _bf2h);
-                        _mm_storeu_si128((__m128i*)(p0 + 88), _bf3h);
-                        _mm_storeu_si128((__m128i*)(p0 + 96), _bf4h);
-                        _mm_storeu_si128((__m128i*)(p0 + 104), _bf5h);
-                        _mm_storeu_si128((__m128i*)(p0 + 112), _bf6h);
-                        _mm_storeu_si128((__m128i*)(p0 + 120), _bf7h);
+                        _mm_store_si128((__m128i*)(p0 + 64), _bf0h);
+                        _mm_store_si128((__m128i*)(p0 + 72), _bf1h);
+                        _mm_store_si128((__m128i*)(p0 + 80), _bf2h);
+                        _mm_store_si128((__m128i*)(p0 + 88), _bf3h);
+                        _mm_store_si128((__m128i*)(p0 + 96), _bf4h);
+                        _mm_store_si128((__m128i*)(p0 + 104), _bf5h);
+                        _mm_store_si128((__m128i*)(p0 + 112), _bf6h);
+                        _mm_store_si128((__m128i*)(p0 + 120), _bf7h);
                     }
                     if (out_elempack == 4)
                     {
@@ -7299,33 +7302,33 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 {
                     if (out_elempack == 16)
                     {
-                        _mm256_storeu_si256((__m256i*)p0, _bf0);
-                        _mm256_storeu_si256((__m256i*)(p0 + 16), _bf1);
-                        _mm256_storeu_si256((__m256i*)(p0 + 32), _bf2);
-                        _mm256_storeu_si256((__m256i*)(p0 + 48), _bf3);
-                        _mm256_storeu_si256((__m256i*)(p0 + 64), _bf4);
-                        _mm256_storeu_si256((__m256i*)(p0 + 80), _bf5);
-                        _mm256_storeu_si256((__m256i*)(p0 + 96), _bf6);
-                        _mm256_storeu_si256((__m256i*)(p0 + 112), _bf7);
+                        _mm256_store_si256((__m256i*)p0, _bf0);
+                        _mm256_store_si256((__m256i*)(p0 + 16), _bf1);
+                        _mm256_store_si256((__m256i*)(p0 + 32), _bf2);
+                        _mm256_store_si256((__m256i*)(p0 + 48), _bf3);
+                        _mm256_store_si256((__m256i*)(p0 + 64), _bf4);
+                        _mm256_store_si256((__m256i*)(p0 + 80), _bf5);
+                        _mm256_store_si256((__m256i*)(p0 + 96), _bf6);
+                        _mm256_store_si256((__m256i*)(p0 + 112), _bf7);
                     }
                     if (out_elempack == 8)
                     {
-                        _mm_storeu_si128((__m128i*)p0, _mm256_extractf128_si256(_bf0, 0));
-                        _mm_storeu_si128((__m128i*)(p0 + 8), _mm256_extractf128_si256(_bf1, 0));
-                        _mm_storeu_si128((__m128i*)(p0 + 16), _mm256_extractf128_si256(_bf2, 0));
-                        _mm_storeu_si128((__m128i*)(p0 + 24), _mm256_extractf128_si256(_bf3, 0));
-                        _mm_storeu_si128((__m128i*)(p0 + 32), _mm256_extractf128_si256(_bf4, 0));
-                        _mm_storeu_si128((__m128i*)(p0 + 40), _mm256_extractf128_si256(_bf5, 0));
-                        _mm_storeu_si128((__m128i*)(p0 + 48), _mm256_extractf128_si256(_bf6, 0));
-                        _mm_storeu_si128((__m128i*)(p0 + 56), _mm256_extractf128_si256(_bf7, 0));
-                        _mm_storeu_si128((__m128i*)(p0 + out_hstep * 8), _mm256_extractf128_si256(_bf0, 1));
-                        _mm_storeu_si128((__m128i*)(p0 + out_hstep * 8 + 8), _mm256_extractf128_si256(_bf1, 1));
-                        _mm_storeu_si128((__m128i*)(p0 + out_hstep * 8 + 16), _mm256_extractf128_si256(_bf2, 1));
-                        _mm_storeu_si128((__m128i*)(p0 + out_hstep * 8 + 24), _mm256_extractf128_si256(_bf3, 1));
-                        _mm_storeu_si128((__m128i*)(p0 + out_hstep * 8 + 32), _mm256_extractf128_si256(_bf4, 1));
-                        _mm_storeu_si128((__m128i*)(p0 + out_hstep * 8 + 40), _mm256_extractf128_si256(_bf5, 1));
-                        _mm_storeu_si128((__m128i*)(p0 + out_hstep * 8 + 48), _mm256_extractf128_si256(_bf6, 1));
-                        _mm_storeu_si128((__m128i*)(p0 + out_hstep * 8 + 56), _mm256_extractf128_si256(_bf7, 1));
+                        _mm_store_si128((__m128i*)p0, _mm256_extractf128_si256(_bf0, 0));
+                        _mm_store_si128((__m128i*)(p0 + 8), _mm256_extractf128_si256(_bf1, 0));
+                        _mm_store_si128((__m128i*)(p0 + 16), _mm256_extractf128_si256(_bf2, 0));
+                        _mm_store_si128((__m128i*)(p0 + 24), _mm256_extractf128_si256(_bf3, 0));
+                        _mm_store_si128((__m128i*)(p0 + 32), _mm256_extractf128_si256(_bf4, 0));
+                        _mm_store_si128((__m128i*)(p0 + 40), _mm256_extractf128_si256(_bf5, 0));
+                        _mm_store_si128((__m128i*)(p0 + 48), _mm256_extractf128_si256(_bf6, 0));
+                        _mm_store_si128((__m128i*)(p0 + 56), _mm256_extractf128_si256(_bf7, 0));
+                        _mm_store_si128((__m128i*)(p0 + out_hstep * 8), _mm256_extractf128_si256(_bf0, 1));
+                        _mm_store_si128((__m128i*)(p0 + out_hstep * 8 + 8), _mm256_extractf128_si256(_bf1, 1));
+                        _mm_store_si128((__m128i*)(p0 + out_hstep * 8 + 16), _mm256_extractf128_si256(_bf2, 1));
+                        _mm_store_si128((__m128i*)(p0 + out_hstep * 8 + 24), _mm256_extractf128_si256(_bf3, 1));
+                        _mm_store_si128((__m128i*)(p0 + out_hstep * 8 + 32), _mm256_extractf128_si256(_bf4, 1));
+                        _mm_store_si128((__m128i*)(p0 + out_hstep * 8 + 40), _mm256_extractf128_si256(_bf5, 1));
+                        _mm_store_si128((__m128i*)(p0 + out_hstep * 8 + 48), _mm256_extractf128_si256(_bf6, 1));
+                        _mm_store_si128((__m128i*)(p0 + out_hstep * 8 + 56), _mm256_extractf128_si256(_bf7, 1));
                     }
                     if (out_elempack == 4)
                     {
@@ -7406,10 +7409,10 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
 #endif // defined(__x86_64__) || defined(_M_X64)
         for (; jj + 3 < max_jj; jj += 4)
         {
-            __m512 _f0 = _mm512_loadu_ps(pp + 0);
-            __m512 _f1 = _mm512_loadu_ps(pp + 16);
-            __m512 _f2 = _mm512_loadu_ps(pp + 32);
-            __m512 _f3 = _mm512_loadu_ps(pp + 48);
+            __m512 _f0 = _mm512_load_ps(pp + 0);
+            __m512 _f1 = _mm512_load_ps(pp + 16);
+            __m512 _f2 = _mm512_load_ps(pp + 32);
+            __m512 _f3 = _mm512_load_ps(pp + 48);
             pp += 64;
             _f1 = _mm512_permute_ps(_f1, _MM_SHUFFLE(2, 1, 0, 3));
             _f3 = _mm512_permute_ps(_f3, _MM_SHUFFLE(2, 1, 0, 3));
@@ -7542,22 +7545,22 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                         transpose16x4_ps(_f0, _f1, _f2, _f3);
                         const int jj_m16 = jj % 16;
                         float* p1 = p0f - out_hstep * jj_m16 + jj_m16;
-                        _mm_storeu_ps(p1, _mm512_extractf32x4_ps(_f0, 0));
-                        _mm_storeu_ps(p1 + 16, _mm512_extractf32x4_ps(_f0, 1));
-                        _mm_storeu_ps(p1 + 32, _mm512_extractf32x4_ps(_f0, 2));
-                        _mm_storeu_ps(p1 + 48, _mm512_extractf32x4_ps(_f0, 3));
-                        _mm_storeu_ps(p1 + 64, _mm512_extractf32x4_ps(_f1, 0));
-                        _mm_storeu_ps(p1 + 80, _mm512_extractf32x4_ps(_f1, 1));
-                        _mm_storeu_ps(p1 + 96, _mm512_extractf32x4_ps(_f1, 2));
-                        _mm_storeu_ps(p1 + 112, _mm512_extractf32x4_ps(_f1, 3));
-                        _mm_storeu_ps(p1 + 128, _mm512_extractf32x4_ps(_f2, 0));
-                        _mm_storeu_ps(p1 + 144, _mm512_extractf32x4_ps(_f2, 1));
-                        _mm_storeu_ps(p1 + 160, _mm512_extractf32x4_ps(_f2, 2));
-                        _mm_storeu_ps(p1 + 176, _mm512_extractf32x4_ps(_f2, 3));
-                        _mm_storeu_ps(p1 + 192, _mm512_extractf32x4_ps(_f3, 0));
-                        _mm_storeu_ps(p1 + 208, _mm512_extractf32x4_ps(_f3, 1));
-                        _mm_storeu_ps(p1 + 224, _mm512_extractf32x4_ps(_f3, 2));
-                        _mm_storeu_ps(p1 + 240, _mm512_extractf32x4_ps(_f3, 3));
+                        _mm_store_ps(p1, _mm512_extractf32x4_ps(_f0, 0));
+                        _mm_store_ps(p1 + 16, _mm512_extractf32x4_ps(_f0, 1));
+                        _mm_store_ps(p1 + 32, _mm512_extractf32x4_ps(_f0, 2));
+                        _mm_store_ps(p1 + 48, _mm512_extractf32x4_ps(_f0, 3));
+                        _mm_store_ps(p1 + 64, _mm512_extractf32x4_ps(_f1, 0));
+                        _mm_store_ps(p1 + 80, _mm512_extractf32x4_ps(_f1, 1));
+                        _mm_store_ps(p1 + 96, _mm512_extractf32x4_ps(_f1, 2));
+                        _mm_store_ps(p1 + 112, _mm512_extractf32x4_ps(_f1, 3));
+                        _mm_store_ps(p1 + 128, _mm512_extractf32x4_ps(_f2, 0));
+                        _mm_store_ps(p1 + 144, _mm512_extractf32x4_ps(_f2, 1));
+                        _mm_store_ps(p1 + 160, _mm512_extractf32x4_ps(_f2, 2));
+                        _mm_store_ps(p1 + 176, _mm512_extractf32x4_ps(_f2, 3));
+                        _mm_store_ps(p1 + 192, _mm512_extractf32x4_ps(_f3, 0));
+                        _mm_store_ps(p1 + 208, _mm512_extractf32x4_ps(_f3, 1));
+                        _mm_store_ps(p1 + 224, _mm512_extractf32x4_ps(_f3, 2));
+                        _mm_store_ps(p1 + 240, _mm512_extractf32x4_ps(_f3, 3));
                     }
 #endif // __AVX512F__
 #endif // !(defined(__x86_64__) || defined(_M_X64))
@@ -7566,22 +7569,22 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                         transpose16x4_ps(_f0, _f1, _f2, _f3);
                         const int jj_m8 = jj % 8;
                         float* p1 = p0f - out_hstep * jj_m8 + jj_m8;
-                        _mm_storeu_ps(p1, _mm512_extractf32x4_ps(_f0, 0));
-                        _mm_storeu_ps(p1 + 8, _mm512_extractf32x4_ps(_f0, 1));
-                        _mm_storeu_ps(p1 + 16, _mm512_extractf32x4_ps(_f0, 2));
-                        _mm_storeu_ps(p1 + 24, _mm512_extractf32x4_ps(_f0, 3));
-                        _mm_storeu_ps(p1 + 32, _mm512_extractf32x4_ps(_f1, 0));
-                        _mm_storeu_ps(p1 + 40, _mm512_extractf32x4_ps(_f1, 1));
-                        _mm_storeu_ps(p1 + 48, _mm512_extractf32x4_ps(_f1, 2));
-                        _mm_storeu_ps(p1 + 56, _mm512_extractf32x4_ps(_f1, 3));
-                        _mm_storeu_ps(p1 + 64, _mm512_extractf32x4_ps(_f2, 0));
-                        _mm_storeu_ps(p1 + 72, _mm512_extractf32x4_ps(_f2, 1));
-                        _mm_storeu_ps(p1 + 80, _mm512_extractf32x4_ps(_f2, 2));
-                        _mm_storeu_ps(p1 + 88, _mm512_extractf32x4_ps(_f2, 3));
-                        _mm_storeu_ps(p1 + 96, _mm512_extractf32x4_ps(_f3, 0));
-                        _mm_storeu_ps(p1 + 104, _mm512_extractf32x4_ps(_f3, 1));
-                        _mm_storeu_ps(p1 + 112, _mm512_extractf32x4_ps(_f3, 2));
-                        _mm_storeu_ps(p1 + 120, _mm512_extractf32x4_ps(_f3, 3));
+                        _mm_store_ps(p1, _mm512_extractf32x4_ps(_f0, 0));
+                        _mm_store_ps(p1 + 8, _mm512_extractf32x4_ps(_f0, 1));
+                        _mm_store_ps(p1 + 16, _mm512_extractf32x4_ps(_f0, 2));
+                        _mm_store_ps(p1 + 24, _mm512_extractf32x4_ps(_f0, 3));
+                        _mm_store_ps(p1 + 32, _mm512_extractf32x4_ps(_f1, 0));
+                        _mm_store_ps(p1 + 40, _mm512_extractf32x4_ps(_f1, 1));
+                        _mm_store_ps(p1 + 48, _mm512_extractf32x4_ps(_f1, 2));
+                        _mm_store_ps(p1 + 56, _mm512_extractf32x4_ps(_f1, 3));
+                        _mm_store_ps(p1 + 64, _mm512_extractf32x4_ps(_f2, 0));
+                        _mm_store_ps(p1 + 72, _mm512_extractf32x4_ps(_f2, 1));
+                        _mm_store_ps(p1 + 80, _mm512_extractf32x4_ps(_f2, 2));
+                        _mm_store_ps(p1 + 88, _mm512_extractf32x4_ps(_f2, 3));
+                        _mm_store_ps(p1 + 96, _mm512_extractf32x4_ps(_f3, 0));
+                        _mm_store_ps(p1 + 104, _mm512_extractf32x4_ps(_f3, 1));
+                        _mm_store_ps(p1 + 112, _mm512_extractf32x4_ps(_f3, 2));
+                        _mm_store_ps(p1 + 120, _mm512_extractf32x4_ps(_f3, 3));
                     }
 #endif // __AVX__
                     if (out_elempack == 4)
@@ -7606,22 +7609,22 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                         __m128 _r14 = _mm512_extractf32x4_ps(_f2, 3);
                         __m128 _r15 = _mm512_extractf32x4_ps(_f3, 3);
                         _MM_TRANSPOSE4_PS(_r12, _r13, _r14, _r15);
-                        _mm_storeu_ps(p0f, _r0);
-                        _mm_storeu_ps(p0f + 4, _r1);
-                        _mm_storeu_ps(p0f + 8, _r2);
-                        _mm_storeu_ps(p0f + 12, _r3);
-                        _mm_storeu_ps(p0f + 16, _r4);
-                        _mm_storeu_ps(p0f + 20, _r5);
-                        _mm_storeu_ps(p0f + 24, _r6);
-                        _mm_storeu_ps(p0f + 28, _r7);
-                        _mm_storeu_ps(p0f + 32, _r8);
-                        _mm_storeu_ps(p0f + 36, _r9);
-                        _mm_storeu_ps(p0f + 40, _r10);
-                        _mm_storeu_ps(p0f + 44, _r11);
-                        _mm_storeu_ps(p0f + 48, _r12);
-                        _mm_storeu_ps(p0f + 52, _r13);
-                        _mm_storeu_ps(p0f + 56, _r14);
-                        _mm_storeu_ps(p0f + 60, _r15);
+                        _mm_store_ps(p0f, _r0);
+                        _mm_store_ps(p0f + 4, _r1);
+                        _mm_store_ps(p0f + 8, _r2);
+                        _mm_store_ps(p0f + 12, _r3);
+                        _mm_store_ps(p0f + 16, _r4);
+                        _mm_store_ps(p0f + 20, _r5);
+                        _mm_store_ps(p0f + 24, _r6);
+                        _mm_store_ps(p0f + 28, _r7);
+                        _mm_store_ps(p0f + 32, _r8);
+                        _mm_store_ps(p0f + 36, _r9);
+                        _mm_store_ps(p0f + 40, _r10);
+                        _mm_store_ps(p0f + 44, _r11);
+                        _mm_store_ps(p0f + 48, _r12);
+                        _mm_store_ps(p0f + 52, _r13);
+                        _mm_store_ps(p0f + 56, _r14);
+                        _mm_store_ps(p0f + 60, _r15);
                     }
                     if (out_elempack == 1)
                     {
@@ -7636,40 +7639,40 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 {
                     if (out_elempack == 16)
                     {
-                        _mm512_storeu_ps(p0f, _f0);
-                        _mm512_storeu_ps(p0f + 16, _f1);
-                        _mm512_storeu_ps(p0f + 32, _f2);
-                        _mm512_storeu_ps(p0f + 48, _f3);
+                        _mm512_store_ps(p0f, _f0);
+                        _mm512_store_ps(p0f + 16, _f1);
+                        _mm512_store_ps(p0f + 32, _f2);
+                        _mm512_store_ps(p0f + 48, _f3);
                     }
                     if (out_elempack == 8)
                     {
-                        _mm256_storeu_ps(p0f, _mm512_castps512_ps256(_f0));
-                        _mm256_storeu_ps(p0f + 8, _mm512_castps512_ps256(_f1));
-                        _mm256_storeu_ps(p0f + 16, _mm512_castps512_ps256(_f2));
-                        _mm256_storeu_ps(p0f + 24, _mm512_castps512_ps256(_f3));
-                        _mm256_storeu_ps(p0f + out_hstep * 8, _mm512_extractf32x8_ps(_f0, 1));
-                        _mm256_storeu_ps(p0f + out_hstep * 8 + 8, _mm512_extractf32x8_ps(_f1, 1));
-                        _mm256_storeu_ps(p0f + out_hstep * 8 + 16, _mm512_extractf32x8_ps(_f2, 1));
-                        _mm256_storeu_ps(p0f + out_hstep * 8 + 24, _mm512_extractf32x8_ps(_f3, 1));
+                        _mm256_store_ps(p0f, _mm512_castps512_ps256(_f0));
+                        _mm256_store_ps(p0f + 8, _mm512_castps512_ps256(_f1));
+                        _mm256_store_ps(p0f + 16, _mm512_castps512_ps256(_f2));
+                        _mm256_store_ps(p0f + 24, _mm512_castps512_ps256(_f3));
+                        _mm256_store_ps(p0f + out_hstep * 8, _mm512_extractf32x8_ps(_f0, 1));
+                        _mm256_store_ps(p0f + out_hstep * 8 + 8, _mm512_extractf32x8_ps(_f1, 1));
+                        _mm256_store_ps(p0f + out_hstep * 8 + 16, _mm512_extractf32x8_ps(_f2, 1));
+                        _mm256_store_ps(p0f + out_hstep * 8 + 24, _mm512_extractf32x8_ps(_f3, 1));
                     }
                     if (out_elempack == 4)
                     {
-                        _mm_storeu_ps(p0f, _mm512_extractf32x4_ps(_f0, 0));
-                        _mm_storeu_ps(p0f + 4, _mm512_extractf32x4_ps(_f1, 0));
-                        _mm_storeu_ps(p0f + 8, _mm512_extractf32x4_ps(_f2, 0));
-                        _mm_storeu_ps(p0f + 12, _mm512_extractf32x4_ps(_f3, 0));
-                        _mm_storeu_ps(p0f + out_hstep * 4, _mm512_extractf32x4_ps(_f0, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 4, _mm512_extractf32x4_ps(_f1, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 8, _mm512_extractf32x4_ps(_f2, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 12, _mm512_extractf32x4_ps(_f3, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 8, _mm512_extractf32x4_ps(_f0, 2));
-                        _mm_storeu_ps(p0f + out_hstep * 8 + 4, _mm512_extractf32x4_ps(_f1, 2));
-                        _mm_storeu_ps(p0f + out_hstep * 8 + 8, _mm512_extractf32x4_ps(_f2, 2));
-                        _mm_storeu_ps(p0f + out_hstep * 8 + 12, _mm512_extractf32x4_ps(_f3, 2));
-                        _mm_storeu_ps(p0f + out_hstep * 12, _mm512_extractf32x4_ps(_f0, 3));
-                        _mm_storeu_ps(p0f + out_hstep * 12 + 4, _mm512_extractf32x4_ps(_f1, 3));
-                        _mm_storeu_ps(p0f + out_hstep * 12 + 8, _mm512_extractf32x4_ps(_f2, 3));
-                        _mm_storeu_ps(p0f + out_hstep * 12 + 12, _mm512_extractf32x4_ps(_f3, 3));
+                        _mm_store_ps(p0f, _mm512_extractf32x4_ps(_f0, 0));
+                        _mm_store_ps(p0f + 4, _mm512_extractf32x4_ps(_f1, 0));
+                        _mm_store_ps(p0f + 8, _mm512_extractf32x4_ps(_f2, 0));
+                        _mm_store_ps(p0f + 12, _mm512_extractf32x4_ps(_f3, 0));
+                        _mm_store_ps(p0f + out_hstep * 4, _mm512_extractf32x4_ps(_f0, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 4, _mm512_extractf32x4_ps(_f1, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 8, _mm512_extractf32x4_ps(_f2, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 12, _mm512_extractf32x4_ps(_f3, 1));
+                        _mm_store_ps(p0f + out_hstep * 8, _mm512_extractf32x4_ps(_f0, 2));
+                        _mm_store_ps(p0f + out_hstep * 8 + 4, _mm512_extractf32x4_ps(_f1, 2));
+                        _mm_store_ps(p0f + out_hstep * 8 + 8, _mm512_extractf32x4_ps(_f2, 2));
+                        _mm_store_ps(p0f + out_hstep * 8 + 12, _mm512_extractf32x4_ps(_f3, 2));
+                        _mm_store_ps(p0f + out_hstep * 12, _mm512_extractf32x4_ps(_f0, 3));
+                        _mm_store_ps(p0f + out_hstep * 12 + 4, _mm512_extractf32x4_ps(_f1, 3));
+                        _mm_store_ps(p0f + out_hstep * 12 + 8, _mm512_extractf32x4_ps(_f2, 3));
+                        _mm_store_ps(p0f + out_hstep * 12 + 12, _mm512_extractf32x4_ps(_f3, 3));
                     }
                     if (out_elempack == 1)
                     {
@@ -7774,21 +7777,21 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 {
                     if (out_elempack == 16)
                     {
-                        _mm256_storeu_si256((__m256i*)p0, _bf0);
-                        _mm256_storeu_si256((__m256i*)(p0 + 16), _bf1);
-                        _mm256_storeu_si256((__m256i*)(p0 + 32), _bf2);
-                        _mm256_storeu_si256((__m256i*)(p0 + 48), _bf3);
+                        _mm256_store_si256((__m256i*)p0, _bf0);
+                        _mm256_store_si256((__m256i*)(p0 + 16), _bf1);
+                        _mm256_store_si256((__m256i*)(p0 + 32), _bf2);
+                        _mm256_store_si256((__m256i*)(p0 + 48), _bf3);
                     }
                     if (out_elempack == 8)
                     {
-                        _mm_storeu_si128((__m128i*)p0, _mm256_extractf128_si256(_bf0, 0));
-                        _mm_storeu_si128((__m128i*)(p0 + 8), _mm256_extractf128_si256(_bf1, 0));
-                        _mm_storeu_si128((__m128i*)(p0 + 16), _mm256_extractf128_si256(_bf2, 0));
-                        _mm_storeu_si128((__m128i*)(p0 + 24), _mm256_extractf128_si256(_bf3, 0));
-                        _mm_storeu_si128((__m128i*)(p0 + out_hstep * 8), _mm256_extractf128_si256(_bf0, 1));
-                        _mm_storeu_si128((__m128i*)(p0 + out_hstep * 8 + 8), _mm256_extractf128_si256(_bf1, 1));
-                        _mm_storeu_si128((__m128i*)(p0 + out_hstep * 8 + 16), _mm256_extractf128_si256(_bf2, 1));
-                        _mm_storeu_si128((__m128i*)(p0 + out_hstep * 8 + 24), _mm256_extractf128_si256(_bf3, 1));
+                        _mm_store_si128((__m128i*)p0, _mm256_extractf128_si256(_bf0, 0));
+                        _mm_store_si128((__m128i*)(p0 + 8), _mm256_extractf128_si256(_bf1, 0));
+                        _mm_store_si128((__m128i*)(p0 + 16), _mm256_extractf128_si256(_bf2, 0));
+                        _mm_store_si128((__m128i*)(p0 + 24), _mm256_extractf128_si256(_bf3, 0));
+                        _mm_store_si128((__m128i*)(p0 + out_hstep * 8), _mm256_extractf128_si256(_bf0, 1));
+                        _mm_store_si128((__m128i*)(p0 + out_hstep * 8 + 8), _mm256_extractf128_si256(_bf1, 1));
+                        _mm_store_si128((__m128i*)(p0 + out_hstep * 8 + 16), _mm256_extractf128_si256(_bf2, 1));
+                        _mm_store_si128((__m128i*)(p0 + out_hstep * 8 + 24), _mm256_extractf128_si256(_bf3, 1));
                     }
                     if (out_elempack == 4)
                     {
@@ -7852,8 +7855,8 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
         }
         for (; jj + 1 < max_jj; jj += 2)
         {
-            __m512 _f0 = _mm512_loadu_ps(pp + 0);
-            __m512 _f1 = _mm512_loadu_ps(pp + 16);
+            __m512 _f0 = _mm512_load_ps(pp + 0);
+            __m512 _f1 = _mm512_load_ps(pp + 16);
             pp += 32;
             __m512 _tmp0 = _mm512_permute_ps(_f0, _MM_SHUFFLE(3, 1, 2, 0));
             __m512 _tmp1 = _mm512_permute_ps(_f1, _MM_SHUFFLE(0, 2, 3, 1));
@@ -7953,26 +7956,26 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 {
                     if (out_elempack == 16)
                     {
-                        _mm512_storeu_ps(p0f, _f0);
-                        _mm512_storeu_ps(p0f + 16, _f1);
+                        _mm512_store_ps(p0f, _f0);
+                        _mm512_store_ps(p0f + 16, _f1);
                     }
                     if (out_elempack == 8)
                     {
-                        _mm256_storeu_ps(p0f, _mm512_castps512_ps256(_f0));
-                        _mm256_storeu_ps(p0f + 8, _mm512_castps512_ps256(_f1));
-                        _mm256_storeu_ps(p0f + out_hstep * 8, _mm512_extractf32x8_ps(_f0, 1));
-                        _mm256_storeu_ps(p0f + out_hstep * 8 + 8, _mm512_extractf32x8_ps(_f1, 1));
+                        _mm256_store_ps(p0f, _mm512_castps512_ps256(_f0));
+                        _mm256_store_ps(p0f + 8, _mm512_castps512_ps256(_f1));
+                        _mm256_store_ps(p0f + out_hstep * 8, _mm512_extractf32x8_ps(_f0, 1));
+                        _mm256_store_ps(p0f + out_hstep * 8 + 8, _mm512_extractf32x8_ps(_f1, 1));
                     }
                     if (out_elempack == 4)
                     {
-                        _mm_storeu_ps(p0f, _mm512_extractf32x4_ps(_f0, 0));
-                        _mm_storeu_ps(p0f + 4, _mm512_extractf32x4_ps(_f1, 0));
-                        _mm_storeu_ps(p0f + out_hstep * 4, _mm512_extractf32x4_ps(_f0, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 4, _mm512_extractf32x4_ps(_f1, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 8, _mm512_extractf32x4_ps(_f0, 2));
-                        _mm_storeu_ps(p0f + out_hstep * 8 + 4, _mm512_extractf32x4_ps(_f1, 2));
-                        _mm_storeu_ps(p0f + out_hstep * 12, _mm512_extractf32x4_ps(_f0, 3));
-                        _mm_storeu_ps(p0f + out_hstep * 12 + 4, _mm512_extractf32x4_ps(_f1, 3));
+                        _mm_store_ps(p0f, _mm512_extractf32x4_ps(_f0, 0));
+                        _mm_store_ps(p0f + 4, _mm512_extractf32x4_ps(_f1, 0));
+                        _mm_store_ps(p0f + out_hstep * 4, _mm512_extractf32x4_ps(_f0, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 4, _mm512_extractf32x4_ps(_f1, 1));
+                        _mm_store_ps(p0f + out_hstep * 8, _mm512_extractf32x4_ps(_f0, 2));
+                        _mm_store_ps(p0f + out_hstep * 8 + 4, _mm512_extractf32x4_ps(_f1, 2));
+                        _mm_store_ps(p0f + out_hstep * 12, _mm512_extractf32x4_ps(_f0, 3));
+                        _mm_store_ps(p0f + out_hstep * 12 + 4, _mm512_extractf32x4_ps(_f1, 3));
                     }
                     if (out_elempack == 1)
                     {
@@ -8020,15 +8023,15 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 {
                     if (out_elempack == 16)
                     {
-                        _mm256_storeu_si256((__m256i*)p0, _bf0);
-                        _mm256_storeu_si256((__m256i*)(p0 + 16), _bf1);
+                        _mm256_store_si256((__m256i*)p0, _bf0);
+                        _mm256_store_si256((__m256i*)(p0 + 16), _bf1);
                     }
                     if (out_elempack == 8)
                     {
-                        _mm_storeu_si128((__m128i*)p0, _mm256_extractf128_si256(_bf0, 0));
-                        _mm_storeu_si128((__m128i*)(p0 + 8), _mm256_extractf128_si256(_bf1, 0));
-                        _mm_storeu_si128((__m128i*)(p0 + out_hstep * 8), _mm256_extractf128_si256(_bf0, 1));
-                        _mm_storeu_si128((__m128i*)(p0 + out_hstep * 8 + 8), _mm256_extractf128_si256(_bf1, 1));
+                        _mm_store_si128((__m128i*)p0, _mm256_extractf128_si256(_bf0, 0));
+                        _mm_store_si128((__m128i*)(p0 + 8), _mm256_extractf128_si256(_bf1, 0));
+                        _mm_store_si128((__m128i*)(p0 + out_hstep * 8), _mm256_extractf128_si256(_bf0, 1));
+                        _mm_store_si128((__m128i*)(p0 + out_hstep * 8 + 8), _mm256_extractf128_si256(_bf1, 1));
                     }
                     if (out_elempack == 4)
                     {
@@ -8076,7 +8079,7 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
         }
         for (; jj < max_jj; jj++)
         {
-            __m512 _f0 = _mm512_loadu_ps(pp + 0);
+            __m512 _f0 = _mm512_load_ps(pp + 0);
             pp += 16;
             if (pC)
             {
@@ -8152,19 +8155,19 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 {
                     if (out_elempack == 16)
                     {
-                        _mm512_storeu_ps(p0f, _f0);
+                        _mm512_store_ps(p0f, _f0);
                     }
                     if (out_elempack == 8)
                     {
-                        _mm256_storeu_ps(p0f, _mm512_castps512_ps256(_f0));
-                        _mm256_storeu_ps(p0f + out_hstep * 8, _mm512_extractf32x8_ps(_f0, 1));
+                        _mm256_store_ps(p0f, _mm512_castps512_ps256(_f0));
+                        _mm256_store_ps(p0f + out_hstep * 8, _mm512_extractf32x8_ps(_f0, 1));
                     }
                     if (out_elempack == 4)
                     {
-                        _mm_storeu_ps(p0f, _mm512_extractf32x4_ps(_f0, 0));
-                        _mm_storeu_ps(p0f + out_hstep * 4, _mm512_extractf32x4_ps(_f0, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 8, _mm512_extractf32x4_ps(_f0, 2));
-                        _mm_storeu_ps(p0f + out_hstep * 12, _mm512_extractf32x4_ps(_f0, 3));
+                        _mm_store_ps(p0f, _mm512_extractf32x4_ps(_f0, 0));
+                        _mm_store_ps(p0f + out_hstep * 4, _mm512_extractf32x4_ps(_f0, 1));
+                        _mm_store_ps(p0f + out_hstep * 8, _mm512_extractf32x4_ps(_f0, 2));
+                        _mm_store_ps(p0f + out_hstep * 12, _mm512_extractf32x4_ps(_f0, 3));
                     }
                     if (out_elempack == 1)
                     {
@@ -8187,13 +8190,13 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 {
                     if (out_elempack == 16)
                     {
-                        _mm256_storeu_si256((__m256i*)p0, _bf0);
+                        _mm256_store_si256((__m256i*)p0, _bf0);
                     }
                     if (out_elempack == 8)
                     {
                         __m256i _bf = _bf0;
-                        _mm_storeu_si128((__m128i*)p0, _mm256_extractf128_si256(_bf, 0));
-                        _mm_storeu_si128((__m128i*)(p0 + out_hstep * 8), _mm256_extractf128_si256(_bf, 1));
+                        _mm_store_si128((__m128i*)p0, _mm256_extractf128_si256(_bf, 0));
+                        _mm_store_si128((__m128i*)(p0 + out_hstep * 8), _mm256_extractf128_si256(_bf, 1));
                     }
                     if (out_elempack == 4)
                     {
@@ -8286,14 +8289,14 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
 #if __AVX512F__
         for (; jj + 7 < max_jj; jj += 8)
         {
-            __m256 _f0 = _mm256_loadu_ps(pp + 0);
-            __m256 _f1 = _mm256_loadu_ps(pp + 8);
-            __m256 _f2 = _mm256_loadu_ps(pp + 16);
-            __m256 _f3 = _mm256_loadu_ps(pp + 24);
-            __m256 _f4 = _mm256_loadu_ps(pp + 32);
-            __m256 _f5 = _mm256_loadu_ps(pp + 40);
-            __m256 _f6 = _mm256_loadu_ps(pp + 48);
-            __m256 _f7 = _mm256_loadu_ps(pp + 56);
+            __m256 _f0 = _mm256_load_ps(pp + 0);
+            __m256 _f1 = _mm256_load_ps(pp + 8);
+            __m256 _f2 = _mm256_load_ps(pp + 16);
+            __m256 _f3 = _mm256_load_ps(pp + 24);
+            __m256 _f4 = _mm256_load_ps(pp + 32);
+            __m256 _f5 = _mm256_load_ps(pp + 40);
+            __m256 _f6 = _mm256_load_ps(pp + 48);
+            __m256 _f7 = _mm256_load_ps(pp + 56);
             pp += 64;
 
             {
@@ -8470,48 +8473,48 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                         transpose8x8_ps(_f0, _f1, _f2, _f3, _f4, _f5, _f6, _f7);
                         const int jj_m16 = jj % 16;
                         float* p1 = p0f - out_hstep * jj_m16 + jj_m16;
-                        _mm256_storeu_ps(p1, _f0);
-                        _mm256_storeu_ps(p1 + 16, _f1);
-                        _mm256_storeu_ps(p1 + 32, _f2);
-                        _mm256_storeu_ps(p1 + 48, _f3);
-                        _mm256_storeu_ps(p1 + 64, _f4);
-                        _mm256_storeu_ps(p1 + 80, _f5);
-                        _mm256_storeu_ps(p1 + 96, _f6);
-                        _mm256_storeu_ps(p1 + 112, _f7);
+                        _mm256_store_ps(p1, _f0);
+                        _mm256_store_ps(p1 + 16, _f1);
+                        _mm256_store_ps(p1 + 32, _f2);
+                        _mm256_store_ps(p1 + 48, _f3);
+                        _mm256_store_ps(p1 + 64, _f4);
+                        _mm256_store_ps(p1 + 80, _f5);
+                        _mm256_store_ps(p1 + 96, _f6);
+                        _mm256_store_ps(p1 + 112, _f7);
                     }
                     if (out_elempack == 8)
                     {
                         transpose8x8_ps(_f0, _f1, _f2, _f3, _f4, _f5, _f6, _f7);
 
-                        _mm256_storeu_ps(p0f, _f0);
-                        _mm256_storeu_ps(p0f + 8, _f1);
-                        _mm256_storeu_ps(p0f + 16, _f2);
-                        _mm256_storeu_ps(p0f + 24, _f3);
-                        _mm256_storeu_ps(p0f + 32, _f4);
-                        _mm256_storeu_ps(p0f + 40, _f5);
-                        _mm256_storeu_ps(p0f + 48, _f6);
-                        _mm256_storeu_ps(p0f + 56, _f7);
+                        _mm256_store_ps(p0f, _f0);
+                        _mm256_store_ps(p0f + 8, _f1);
+                        _mm256_store_ps(p0f + 16, _f2);
+                        _mm256_store_ps(p0f + 24, _f3);
+                        _mm256_store_ps(p0f + 32, _f4);
+                        _mm256_store_ps(p0f + 40, _f5);
+                        _mm256_store_ps(p0f + 48, _f6);
+                        _mm256_store_ps(p0f + 56, _f7);
                     }
                     if (out_elempack == 4)
                     {
                         transpose8x8_ps(_f0, _f1, _f2, _f3, _f4, _f5, _f6, _f7);
 
-                        _mm_storeu_ps(p0f, _mm256_castps256_ps128(_f0));
-                        _mm_storeu_ps(p0f + out_hstep * 4, _mm256_extractf128_ps(_f0, 1));
-                        _mm_storeu_ps(p0f + 4, _mm256_castps256_ps128(_f1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 4, _mm256_extractf128_ps(_f1, 1));
-                        _mm_storeu_ps(p0f + 8, _mm256_castps256_ps128(_f2));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 8, _mm256_extractf128_ps(_f2, 1));
-                        _mm_storeu_ps(p0f + 12, _mm256_castps256_ps128(_f3));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 12, _mm256_extractf128_ps(_f3, 1));
-                        _mm_storeu_ps(p0f + 16, _mm256_castps256_ps128(_f4));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 16, _mm256_extractf128_ps(_f4, 1));
-                        _mm_storeu_ps(p0f + 20, _mm256_castps256_ps128(_f5));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 20, _mm256_extractf128_ps(_f5, 1));
-                        _mm_storeu_ps(p0f + 24, _mm256_castps256_ps128(_f6));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 24, _mm256_extractf128_ps(_f6, 1));
-                        _mm_storeu_ps(p0f + 28, _mm256_castps256_ps128(_f7));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 28, _mm256_extractf128_ps(_f7, 1));
+                        _mm_store_ps(p0f, _mm256_castps256_ps128(_f0));
+                        _mm_store_ps(p0f + out_hstep * 4, _mm256_extractf128_ps(_f0, 1));
+                        _mm_store_ps(p0f + 4, _mm256_castps256_ps128(_f1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 4, _mm256_extractf128_ps(_f1, 1));
+                        _mm_store_ps(p0f + 8, _mm256_castps256_ps128(_f2));
+                        _mm_store_ps(p0f + out_hstep * 4 + 8, _mm256_extractf128_ps(_f2, 1));
+                        _mm_store_ps(p0f + 12, _mm256_castps256_ps128(_f3));
+                        _mm_store_ps(p0f + out_hstep * 4 + 12, _mm256_extractf128_ps(_f3, 1));
+                        _mm_store_ps(p0f + 16, _mm256_castps256_ps128(_f4));
+                        _mm_store_ps(p0f + out_hstep * 4 + 16, _mm256_extractf128_ps(_f4, 1));
+                        _mm_store_ps(p0f + 20, _mm256_castps256_ps128(_f5));
+                        _mm_store_ps(p0f + out_hstep * 4 + 20, _mm256_extractf128_ps(_f5, 1));
+                        _mm_store_ps(p0f + 24, _mm256_castps256_ps128(_f6));
+                        _mm_store_ps(p0f + out_hstep * 4 + 24, _mm256_extractf128_ps(_f6, 1));
+                        _mm_store_ps(p0f + 28, _mm256_castps256_ps128(_f7));
+                        _mm_store_ps(p0f + out_hstep * 4 + 28, _mm256_extractf128_ps(_f7, 1));
                     }
                     if (out_elempack == 1)
                     {
@@ -8530,33 +8533,33 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 {
                     if (out_elempack == 8)
                     {
-                        _mm256_storeu_ps(p0f, _f0);
-                        _mm256_storeu_ps(p0f + 8, _f1);
-                        _mm256_storeu_ps(p0f + 16, _f2);
-                        _mm256_storeu_ps(p0f + 24, _f3);
-                        _mm256_storeu_ps(p0f + 32, _f4);
-                        _mm256_storeu_ps(p0f + 40, _f5);
-                        _mm256_storeu_ps(p0f + 48, _f6);
-                        _mm256_storeu_ps(p0f + 56, _f7);
+                        _mm256_store_ps(p0f, _f0);
+                        _mm256_store_ps(p0f + 8, _f1);
+                        _mm256_store_ps(p0f + 16, _f2);
+                        _mm256_store_ps(p0f + 24, _f3);
+                        _mm256_store_ps(p0f + 32, _f4);
+                        _mm256_store_ps(p0f + 40, _f5);
+                        _mm256_store_ps(p0f + 48, _f6);
+                        _mm256_store_ps(p0f + 56, _f7);
                     }
                     if (out_elempack == 4)
                     {
-                        _mm_storeu_ps(p0f, _mm256_castps256_ps128(_f0));
-                        _mm_storeu_ps(p0f + 4, _mm256_castps256_ps128(_f1));
-                        _mm_storeu_ps(p0f + 8, _mm256_castps256_ps128(_f2));
-                        _mm_storeu_ps(p0f + 12, _mm256_castps256_ps128(_f3));
-                        _mm_storeu_ps(p0f + 16, _mm256_castps256_ps128(_f4));
-                        _mm_storeu_ps(p0f + 20, _mm256_castps256_ps128(_f5));
-                        _mm_storeu_ps(p0f + 24, _mm256_castps256_ps128(_f6));
-                        _mm_storeu_ps(p0f + 28, _mm256_castps256_ps128(_f7));
-                        _mm_storeu_ps(p0f + out_hstep * 4, _mm256_extractf128_ps(_f0, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 4, _mm256_extractf128_ps(_f1, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 8, _mm256_extractf128_ps(_f2, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 12, _mm256_extractf128_ps(_f3, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 16, _mm256_extractf128_ps(_f4, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 20, _mm256_extractf128_ps(_f5, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 24, _mm256_extractf128_ps(_f6, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 28, _mm256_extractf128_ps(_f7, 1));
+                        _mm_store_ps(p0f, _mm256_castps256_ps128(_f0));
+                        _mm_store_ps(p0f + 4, _mm256_castps256_ps128(_f1));
+                        _mm_store_ps(p0f + 8, _mm256_castps256_ps128(_f2));
+                        _mm_store_ps(p0f + 12, _mm256_castps256_ps128(_f3));
+                        _mm_store_ps(p0f + 16, _mm256_castps256_ps128(_f4));
+                        _mm_store_ps(p0f + 20, _mm256_castps256_ps128(_f5));
+                        _mm_store_ps(p0f + 24, _mm256_castps256_ps128(_f6));
+                        _mm_store_ps(p0f + 28, _mm256_castps256_ps128(_f7));
+                        _mm_store_ps(p0f + out_hstep * 4, _mm256_extractf128_ps(_f0, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 4, _mm256_extractf128_ps(_f1, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 8, _mm256_extractf128_ps(_f2, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 12, _mm256_extractf128_ps(_f3, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 16, _mm256_extractf128_ps(_f4, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 20, _mm256_extractf128_ps(_f5, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 24, _mm256_extractf128_ps(_f6, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 28, _mm256_extractf128_ps(_f7, 1));
                     }
                     if (out_elempack == 1)
                     {
@@ -8591,26 +8594,26 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                         transpose8x8_epi16(_bf0, _bf1, _bf2, _bf3, _bf4, _bf5, _bf6, _bf7);
                         const int jj_m16 = jj % 16;
                         unsigned short* p1 = p0 - out_hstep * jj_m16 + jj_m16;
-                        _mm_storeu_si128((__m128i*)p1, _bf0);
-                        _mm_storeu_si128((__m128i*)(p1 + 16), _bf1);
-                        _mm_storeu_si128((__m128i*)(p1 + 32), _bf2);
-                        _mm_storeu_si128((__m128i*)(p1 + 48), _bf3);
-                        _mm_storeu_si128((__m128i*)(p1 + 64), _bf4);
-                        _mm_storeu_si128((__m128i*)(p1 + 80), _bf5);
-                        _mm_storeu_si128((__m128i*)(p1 + 96), _bf6);
-                        _mm_storeu_si128((__m128i*)(p1 + 112), _bf7);
+                        _mm_store_si128((__m128i*)p1, _bf0);
+                        _mm_store_si128((__m128i*)(p1 + 16), _bf1);
+                        _mm_store_si128((__m128i*)(p1 + 32), _bf2);
+                        _mm_store_si128((__m128i*)(p1 + 48), _bf3);
+                        _mm_store_si128((__m128i*)(p1 + 64), _bf4);
+                        _mm_store_si128((__m128i*)(p1 + 80), _bf5);
+                        _mm_store_si128((__m128i*)(p1 + 96), _bf6);
+                        _mm_store_si128((__m128i*)(p1 + 112), _bf7);
                     }
                     if (out_elempack == 8)
                     {
                         transpose8x8_epi16(_bf0, _bf1, _bf2, _bf3, _bf4, _bf5, _bf6, _bf7);
-                        _mm_storeu_si128((__m128i*)p0, _bf0);
-                        _mm_storeu_si128((__m128i*)(p0 + 8), _bf1);
-                        _mm_storeu_si128((__m128i*)(p0 + 16), _bf2);
-                        _mm_storeu_si128((__m128i*)(p0 + 24), _bf3);
-                        _mm_storeu_si128((__m128i*)(p0 + 32), _bf4);
-                        _mm_storeu_si128((__m128i*)(p0 + 40), _bf5);
-                        _mm_storeu_si128((__m128i*)(p0 + 48), _bf6);
-                        _mm_storeu_si128((__m128i*)(p0 + 56), _bf7);
+                        _mm_store_si128((__m128i*)p0, _bf0);
+                        _mm_store_si128((__m128i*)(p0 + 8), _bf1);
+                        _mm_store_si128((__m128i*)(p0 + 16), _bf2);
+                        _mm_store_si128((__m128i*)(p0 + 24), _bf3);
+                        _mm_store_si128((__m128i*)(p0 + 32), _bf4);
+                        _mm_store_si128((__m128i*)(p0 + 40), _bf5);
+                        _mm_store_si128((__m128i*)(p0 + 48), _bf6);
+                        _mm_store_si128((__m128i*)(p0 + 56), _bf7);
                     }
                     if (out_elempack == 4)
                     {
@@ -8642,14 +8645,14 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 {
                     if (out_elempack == 8)
                     {
-                        _mm_storeu_si128((__m128i*)p0, _bf0);
-                        _mm_storeu_si128((__m128i*)(p0 + 8), _bf1);
-                        _mm_storeu_si128((__m128i*)(p0 + 16), _bf2);
-                        _mm_storeu_si128((__m128i*)(p0 + 24), _bf3);
-                        _mm_storeu_si128((__m128i*)(p0 + 32), _bf4);
-                        _mm_storeu_si128((__m128i*)(p0 + 40), _bf5);
-                        _mm_storeu_si128((__m128i*)(p0 + 48), _bf6);
-                        _mm_storeu_si128((__m128i*)(p0 + 56), _bf7);
+                        _mm_store_si128((__m128i*)p0, _bf0);
+                        _mm_store_si128((__m128i*)(p0 + 8), _bf1);
+                        _mm_store_si128((__m128i*)(p0 + 16), _bf2);
+                        _mm_store_si128((__m128i*)(p0 + 24), _bf3);
+                        _mm_store_si128((__m128i*)(p0 + 32), _bf4);
+                        _mm_store_si128((__m128i*)(p0 + 40), _bf5);
+                        _mm_store_si128((__m128i*)(p0 + 48), _bf6);
+                        _mm_store_si128((__m128i*)(p0 + 56), _bf7);
                     }
                     if (out_elempack == 4)
                     {
@@ -8692,16 +8695,16 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
         for (; jj + 3 < max_jj; jj += 4)
         {
 #if __AVX2__
-            __m256 _f0 = _mm256_loadu_ps(pp + 0);
-            __m256 _f1 = _mm256_loadu_ps(pp + 8);
-            __m256 _f2 = _mm256_loadu_ps(pp + 16);
-            __m256 _f3 = _mm256_loadu_ps(pp + 24);
+            __m256 _f0 = _mm256_load_ps(pp + 0);
+            __m256 _f1 = _mm256_load_ps(pp + 8);
+            __m256 _f2 = _mm256_load_ps(pp + 16);
+            __m256 _f3 = _mm256_load_ps(pp + 24);
             pp += 32;
 #else
-            __m256 _f0 = combine4x2_ps(_mm_loadu_ps(pp + 0), _mm_loadu_ps(pp1 + 0));
-            __m256 _f1 = combine4x2_ps(_mm_loadu_ps(pp + 4), _mm_loadu_ps(pp1 + 4));
-            __m256 _f2 = combine4x2_ps(_mm_loadu_ps(pp + 8), _mm_loadu_ps(pp1 + 8));
-            __m256 _f3 = combine4x2_ps(_mm_loadu_ps(pp + 12), _mm_loadu_ps(pp1 + 12));
+            __m256 _f0 = combine4x2_ps(_mm_load_ps(pp + 0), _mm_load_ps(pp1 + 0));
+            __m256 _f1 = combine4x2_ps(_mm_load_ps(pp + 4), _mm_load_ps(pp1 + 4));
+            __m256 _f2 = combine4x2_ps(_mm_load_ps(pp + 8), _mm_load_ps(pp1 + 8));
+            __m256 _f3 = combine4x2_ps(_mm_load_ps(pp + 12), _mm_load_ps(pp1 + 12));
             pp += 16;
             pp1 += 16;
 #endif
@@ -8853,14 +8856,14 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                     if (out_elempack == 4)
                     {
                         transpose8x4_ps(_f0, _f1, _f2, _f3);
-                        _mm_storeu_ps(p0f, _mm256_castps256_ps128(_f0));
-                        _mm_storeu_ps(p0f + 4, _mm256_extractf128_ps(_f0, 1));
-                        _mm_storeu_ps(p0f + 8, _mm256_castps256_ps128(_f1));
-                        _mm_storeu_ps(p0f + 12, _mm256_extractf128_ps(_f1, 1));
-                        _mm_storeu_ps(p0f + 16, _mm256_castps256_ps128(_f2));
-                        _mm_storeu_ps(p0f + 20, _mm256_extractf128_ps(_f2, 1));
-                        _mm_storeu_ps(p0f + 24, _mm256_castps256_ps128(_f3));
-                        _mm_storeu_ps(p0f + 28, _mm256_extractf128_ps(_f3, 1));
+                        _mm_store_ps(p0f, _mm256_castps256_ps128(_f0));
+                        _mm_store_ps(p0f + 4, _mm256_extractf128_ps(_f0, 1));
+                        _mm_store_ps(p0f + 8, _mm256_castps256_ps128(_f1));
+                        _mm_store_ps(p0f + 12, _mm256_extractf128_ps(_f1, 1));
+                        _mm_store_ps(p0f + 16, _mm256_castps256_ps128(_f2));
+                        _mm_store_ps(p0f + 20, _mm256_extractf128_ps(_f2, 1));
+                        _mm_store_ps(p0f + 24, _mm256_castps256_ps128(_f3));
+                        _mm_store_ps(p0f + 28, _mm256_extractf128_ps(_f3, 1));
                     }
                     if (out_elempack == 1)
                     {
@@ -8875,21 +8878,21 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 {
                     if (out_elempack == 8)
                     {
-                        _mm256_storeu_ps(p0f, _f0);
-                        _mm256_storeu_ps(p0f + 8, _f1);
-                        _mm256_storeu_ps(p0f + 16, _f2);
-                        _mm256_storeu_ps(p0f + 24, _f3);
+                        _mm256_store_ps(p0f, _f0);
+                        _mm256_store_ps(p0f + 8, _f1);
+                        _mm256_store_ps(p0f + 16, _f2);
+                        _mm256_store_ps(p0f + 24, _f3);
                     }
                     if (out_elempack == 4)
                     {
-                        _mm_storeu_ps(p0f, _mm256_castps256_ps128(_f0));
-                        _mm_storeu_ps(p0f + 4, _mm256_castps256_ps128(_f1));
-                        _mm_storeu_ps(p0f + 8, _mm256_castps256_ps128(_f2));
-                        _mm_storeu_ps(p0f + 12, _mm256_castps256_ps128(_f3));
-                        _mm_storeu_ps(p0f + out_hstep * 4, _mm256_extractf128_ps(_f0, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 4, _mm256_extractf128_ps(_f1, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 8, _mm256_extractf128_ps(_f2, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 12, _mm256_extractf128_ps(_f3, 1));
+                        _mm_store_ps(p0f, _mm256_castps256_ps128(_f0));
+                        _mm_store_ps(p0f + 4, _mm256_castps256_ps128(_f1));
+                        _mm_store_ps(p0f + 8, _mm256_castps256_ps128(_f2));
+                        _mm_store_ps(p0f + 12, _mm256_castps256_ps128(_f3));
+                        _mm_store_ps(p0f + out_hstep * 4, _mm256_extractf128_ps(_f0, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 4, _mm256_extractf128_ps(_f1, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 8, _mm256_extractf128_ps(_f2, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 12, _mm256_extractf128_ps(_f3, 1));
                     }
                     if (out_elempack == 1)
                     {
@@ -8978,10 +8981,10 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 {
                     if (out_elempack == 8)
                     {
-                        _mm_storeu_si128((__m128i*)p0, _bf0);
-                        _mm_storeu_si128((__m128i*)(p0 + 8), _bf1);
-                        _mm_storeu_si128((__m128i*)(p0 + 16), _bf2);
-                        _mm_storeu_si128((__m128i*)(p0 + 24), _bf3);
+                        _mm_store_si128((__m128i*)p0, _bf0);
+                        _mm_store_si128((__m128i*)(p0 + 8), _bf1);
+                        _mm_store_si128((__m128i*)(p0 + 16), _bf2);
+                        _mm_store_si128((__m128i*)(p0 + 24), _bf3);
                     }
                     if (out_elempack == 4)
                     {
@@ -9014,12 +9017,12 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
         for (; jj + 1 < max_jj; jj += 2)
         {
 #if __AVX2__
-            __m256 _f0 = _mm256_loadu_ps(pp);
-            __m256 _f1 = _mm256_loadu_ps(pp + 8);
+            __m256 _f0 = _mm256_load_ps(pp);
+            __m256 _f1 = _mm256_load_ps(pp + 8);
             pp += 16;
 #else
-            __m256 _f0 = combine4x2_ps(_mm_loadu_ps(pp), _mm_loadu_ps(pp1));
-            __m256 _f1 = combine4x2_ps(_mm_loadu_ps(pp + 4), _mm_loadu_ps(pp1 + 4));
+            __m256 _f0 = combine4x2_ps(_mm_load_ps(pp), _mm_load_ps(pp1));
+            __m256 _f1 = combine4x2_ps(_mm_load_ps(pp + 4), _mm_load_ps(pp1 + 4));
             pp += 8;
             pp1 += 8;
 #endif
@@ -9108,15 +9111,15 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 {
                     if (out_elempack == 8)
                     {
-                        _mm256_storeu_ps(p0f, _f0);
-                        _mm256_storeu_ps(p0f + 8, _f1);
+                        _mm256_store_ps(p0f, _f0);
+                        _mm256_store_ps(p0f + 8, _f1);
                     }
                     if (out_elempack == 4)
                     {
-                        _mm_storeu_ps(p0f, _mm256_castps256_ps128(_f0));
-                        _mm_storeu_ps(p0f + 4, _mm256_castps256_ps128(_f1));
-                        _mm_storeu_ps(p0f + out_hstep * 4, _mm256_extractf128_ps(_f0, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 4, _mm256_extractf128_ps(_f1, 1));
+                        _mm_store_ps(p0f, _mm256_castps256_ps128(_f0));
+                        _mm_store_ps(p0f + 4, _mm256_castps256_ps128(_f1));
+                        _mm_store_ps(p0f + out_hstep * 4, _mm256_extractf128_ps(_f0, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 4, _mm256_extractf128_ps(_f1, 1));
                     }
                     if (out_elempack == 1)
                     {
@@ -9152,8 +9155,8 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 {
                     if (out_elempack == 8)
                     {
-                        _mm_storeu_si128((__m128i*)p0, _bf0);
-                        _mm_storeu_si128((__m128i*)(p0 + 8), _bf1);
+                        _mm_store_si128((__m128i*)p0, _bf0);
+                        _mm_store_si128((__m128i*)(p0 + 8), _bf1);
                     }
                     if (out_elempack == 4)
                     {
@@ -9183,10 +9186,10 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
         for (; jj < max_jj; jj++)
         {
 #if __AVX2__
-            __m256 _f0 = _mm256_loadu_ps(pp);
+            __m256 _f0 = _mm256_load_ps(pp);
             pp += 8;
 #else
-            __m256 _f0 = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_loadu_ps(pp)), _mm_loadu_ps(pp1), 1);
+            __m256 _f0 = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_load_ps(pp)), _mm_load_ps(pp1), 1);
             pp += 4;
             pp1 += 4;
 #endif
@@ -9251,12 +9254,12 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 {
                     if (out_elempack == 8)
                     {
-                        _mm256_storeu_ps(p0f, _f0);
+                        _mm256_store_ps(p0f, _f0);
                     }
                     if (out_elempack == 4)
                     {
-                        _mm_storeu_ps(p0f, _mm256_castps256_ps128(_f0));
-                        _mm_storeu_ps(p0f + out_hstep * 4, _mm256_extractf128_ps(_f0, 1));
+                        _mm_store_ps(p0f, _mm256_castps256_ps128(_f0));
+                        _mm_store_ps(p0f + out_hstep * 4, _mm256_extractf128_ps(_f0, 1));
                     }
                     if (out_elempack == 1)
                     {
@@ -9297,7 +9300,7 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 {
                     if (out_elempack == 8)
                     {
-                        _mm_storeu_si128((__m128i*)p0, _bf0);
+                        _mm_store_si128((__m128i*)p0, _bf0);
                     }
                     if (out_elempack == 4)
                     {
@@ -9378,10 +9381,10 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
 #if __AVX512F__
         for (; jj + 7 < max_jj; jj += 8)
         {
-            __m256 _t0 = _mm256_loadu_ps(pp);
-            __m256 _t1 = _mm256_loadu_ps(pp + 8);
-            __m256 _t2 = _mm256_loadu_ps(pp + 16);
-            __m256 _t3 = _mm256_loadu_ps(pp + 24);
+            __m256 _t0 = _mm256_load_ps(pp);
+            __m256 _t1 = _mm256_load_ps(pp + 8);
+            __m256 _t2 = _mm256_load_ps(pp + 16);
+            __m256 _t3 = _mm256_load_ps(pp + 24);
             pp += 32;
 
             __m128 _f0 = _mm256_castps256_ps128(_t0);
@@ -9540,32 +9543,32 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                         _MM_TRANSPOSE4_PS(_f4, _f5, _f6, _f7);
                         const int jj_m16 = jj % 16;
                         float* p1 = p0f - out_hstep * jj_m16 + jj_m16;
-                        _mm256_storeu_ps(p1, combine4x2_ps(_f0, _f4));
-                        _mm256_storeu_ps(p1 + 16, combine4x2_ps(_f1, _f5));
-                        _mm256_storeu_ps(p1 + 32, combine4x2_ps(_f2, _f6));
-                        _mm256_storeu_ps(p1 + 48, combine4x2_ps(_f3, _f7));
+                        _mm256_store_ps(p1, combine4x2_ps(_f0, _f4));
+                        _mm256_store_ps(p1 + 16, combine4x2_ps(_f1, _f5));
+                        _mm256_store_ps(p1 + 32, combine4x2_ps(_f2, _f6));
+                        _mm256_store_ps(p1 + 48, combine4x2_ps(_f3, _f7));
                     }
                     if (out_elempack == 8)
                     {
                         _MM_TRANSPOSE4_PS(_f0, _f1, _f2, _f3);
                         _MM_TRANSPOSE4_PS(_f4, _f5, _f6, _f7);
-                        _mm256_storeu_ps(p0f, combine4x2_ps(_f0, _f4));
-                        _mm256_storeu_ps(p0f + 8, combine4x2_ps(_f1, _f5));
-                        _mm256_storeu_ps(p0f + 16, combine4x2_ps(_f2, _f6));
-                        _mm256_storeu_ps(p0f + 24, combine4x2_ps(_f3, _f7));
+                        _mm256_store_ps(p0f, combine4x2_ps(_f0, _f4));
+                        _mm256_store_ps(p0f + 8, combine4x2_ps(_f1, _f5));
+                        _mm256_store_ps(p0f + 16, combine4x2_ps(_f2, _f6));
+                        _mm256_store_ps(p0f + 24, combine4x2_ps(_f3, _f7));
                     }
                     if (out_elempack == 4)
                     {
                         _MM_TRANSPOSE4_PS(_f0, _f1, _f2, _f3);
                         _MM_TRANSPOSE4_PS(_f4, _f5, _f6, _f7);
-                        _mm_storeu_ps(p0f, _f0);
-                        _mm_storeu_ps(p0f + 4, _f1);
-                        _mm_storeu_ps(p0f + 8, _f2);
-                        _mm_storeu_ps(p0f + 12, _f3);
-                        _mm_storeu_ps(p0f + out_hstep * 4, _f4);
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 4, _f5);
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 8, _f6);
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 12, _f7);
+                        _mm_store_ps(p0f, _f0);
+                        _mm_store_ps(p0f + 4, _f1);
+                        _mm_store_ps(p0f + 8, _f2);
+                        _mm_store_ps(p0f + 12, _f3);
+                        _mm_store_ps(p0f + out_hstep * 4, _f4);
+                        _mm_store_ps(p0f + out_hstep * 4 + 4, _f5);
+                        _mm_store_ps(p0f + out_hstep * 4 + 8, _f6);
+                        _mm_store_ps(p0f + out_hstep * 4 + 12, _f7);
                     }
                     if (out_elempack == 1)
                     {
@@ -9584,14 +9587,14 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 {
                     if (out_elempack == 4)
                     {
-                        _mm_storeu_ps(p0f, _f0);
-                        _mm_storeu_ps(p0f + 4, _f1);
-                        _mm_storeu_ps(p0f + 8, _f2);
-                        _mm_storeu_ps(p0f + 12, _f3);
-                        _mm_storeu_ps(p0f + 16, _f4);
-                        _mm_storeu_ps(p0f + 20, _f5);
-                        _mm_storeu_ps(p0f + 24, _f6);
-                        _mm_storeu_ps(p0f + 28, _f7);
+                        _mm_store_ps(p0f, _f0);
+                        _mm_store_ps(p0f + 4, _f1);
+                        _mm_store_ps(p0f + 8, _f2);
+                        _mm_store_ps(p0f + 12, _f3);
+                        _mm_store_ps(p0f + 16, _f4);
+                        _mm_store_ps(p0f + 20, _f5);
+                        _mm_store_ps(p0f + 24, _f6);
+                        _mm_store_ps(p0f + 28, _f7);
                     }
                     if (out_elempack == 1)
                     {
@@ -9642,10 +9645,10 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                         _r3 = _mm_unpackhi_epi64(_d1, _d3);
                         const int jj_m16 = jj % 16;
                         unsigned short* p1 = p0 - out_hstep * jj_m16 + jj_m16;
-                        _mm_storeu_si128((__m128i*)p1, _r0);
-                        _mm_storeu_si128((__m128i*)(p1 + 16), _r1);
-                        _mm_storeu_si128((__m128i*)(p1 + 32), _r2);
-                        _mm_storeu_si128((__m128i*)(p1 + 48), _r3);
+                        _mm_store_si128((__m128i*)p1, _r0);
+                        _mm_store_si128((__m128i*)(p1 + 16), _r1);
+                        _mm_store_si128((__m128i*)(p1 + 32), _r2);
+                        _mm_store_si128((__m128i*)(p1 + 48), _r3);
                     }
                     if (out_elempack == 8)
                     {
@@ -9665,10 +9668,10 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                         _r1 = _mm_unpackhi_epi64(_d0, _d2);
                         _r2 = _mm_unpacklo_epi64(_d1, _d3);
                         _r3 = _mm_unpackhi_epi64(_d1, _d3);
-                        _mm_storeu_si128((__m128i*)p0, _r0);
-                        _mm_storeu_si128((__m128i*)(p0 + 8), _r1);
-                        _mm_storeu_si128((__m128i*)(p0 + 16), _r2);
-                        _mm_storeu_si128((__m128i*)(p0 + 24), _r3);
+                        _mm_store_si128((__m128i*)p0, _r0);
+                        _mm_store_si128((__m128i*)(p0 + 8), _r1);
+                        _mm_store_si128((__m128i*)(p0 + 16), _r2);
+                        _mm_store_si128((__m128i*)(p0 + 24), _r3);
                     }
                     if (out_elempack == 4)
                     {
@@ -9756,10 +9759,10 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
 #endif // defined(__x86_64__) || defined(_M_X64)
         for (; jj + 3 < max_jj; jj += 4)
         {
-            __m128 _f0 = _mm_loadu_ps(pp + 0);
-            __m128 _f1 = _mm_loadu_ps(pp + 4);
-            __m128 _f2 = _mm_loadu_ps(pp + 8);
-            __m128 _f3 = _mm_loadu_ps(pp + 12);
+            __m128 _f0 = _mm_load_ps(pp + 0);
+            __m128 _f1 = _mm_load_ps(pp + 4);
+            __m128 _f2 = _mm_load_ps(pp + 8);
+            __m128 _f3 = _mm_load_ps(pp + 12);
             pp += 16;
             {
                 _f1 = _mm_shuffle_ps(_f1, _f1, _MM_SHUFFLE(2, 1, 0, 3));
@@ -9878,10 +9881,10 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                     if (out_elempack == 4)
                     {
                         _MM_TRANSPOSE4_PS(_f0, _f1, _f2, _f3);
-                        _mm_storeu_ps(p0f, _f0);
-                        _mm_storeu_ps(p0f + 4, _f1);
-                        _mm_storeu_ps(p0f + 8, _f2);
-                        _mm_storeu_ps(p0f + 12, _f3);
+                        _mm_store_ps(p0f, _f0);
+                        _mm_store_ps(p0f + 4, _f1);
+                        _mm_store_ps(p0f + 8, _f2);
+                        _mm_store_ps(p0f + 12, _f3);
                     }
                     if (out_elempack == 1)
                     {
@@ -9896,10 +9899,10 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 {
                     if (out_elempack == 4)
                     {
-                        _mm_storeu_ps(p0f, _f0);
-                        _mm_storeu_ps(p0f + 4, _f1);
-                        _mm_storeu_ps(p0f + 8, _f2);
-                        _mm_storeu_ps(p0f + 12, _f3);
+                        _mm_store_ps(p0f, _f0);
+                        _mm_store_ps(p0f + 4, _f1);
+                        _mm_store_ps(p0f + 8, _f2);
+                        _mm_store_ps(p0f + 12, _f3);
                     }
                     if (out_elempack == 1)
                     {
@@ -10000,8 +10003,8 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
         }
         for (; jj + 1 < max_jj; jj += 2)
         {
-            __m128 _t0 = _mm_loadu_ps(pp);
-            __m128 _t1 = _mm_loadu_ps(pp + 4);
+            __m128 _t0 = _mm_load_ps(pp);
+            __m128 _t1 = _mm_load_ps(pp + 4);
             pp += 8;
 
             __m128 _tmp0 = _mm_shuffle_ps(_t0, _t0, _MM_SHUFFLE(3, 1, 2, 0));
@@ -10098,8 +10101,8 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                     if (out_elempack == 4)
                     {
                         _MM_TRANSPOSE4_PS(_f0, _f1, _f2, _f3);
-                        _mm_storeu_ps(p0f, _f0);
-                        _mm_storeu_ps(p0f + 4, _f1);
+                        _mm_store_ps(p0f, _f0);
+                        _mm_store_ps(p0f + 4, _f1);
                     }
                     if (out_elempack == 1)
                     {
@@ -10151,7 +10154,7 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
         }
         for (; jj < max_jj; jj++)
         {
-            __m128 _f0 = _mm_loadu_ps(pp);
+            __m128 _f0 = _mm_load_ps(pp);
             pp += 4;
             if (pC)
             {
@@ -10202,7 +10205,7 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 {
                     if (out_elempack == 4)
                     {
-                        _mm_storeu_ps(p0f, _f0);
+                        _mm_store_ps(p0f, _f0);
                     }
                     if (out_elempack == 1)
                     {
@@ -10313,10 +10316,10 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
             __m256 _f0;
             __m256 _f1;
             {
-                __m128 _t0 = _mm_loadu_ps(pp);
-                __m128 _t1 = _mm_loadu_ps(pp + 4);
-                __m128 _t2 = _mm_loadu_ps(pp + 8);
-                __m128 _t3 = _mm_loadu_ps(pp + 12);
+                __m128 _t0 = _mm_load_ps(pp);
+                __m128 _t1 = _mm_load_ps(pp + 4);
+                __m128 _t2 = _mm_load_ps(pp + 8);
+                __m128 _t3 = _mm_load_ps(pp + 12);
                 pp += 16;
                 _t2 = _mm_shuffle_ps(_t2, _t2, _MM_SHUFFLE(2, 3, 0, 1));
                 _t3 = _mm_shuffle_ps(_t3, _t3, _MM_SHUFFLE(2, 3, 0, 1));
@@ -10389,20 +10392,20 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                     {
                         const int jj_m16 = jj % 16;
                         float* p1 = p0f - out_hstep * jj_m16 + jj_m16;
-                        _mm256_storeu_ps(p1, _f0);
-                        _mm256_storeu_ps(p1 + 16, _f1);
+                        _mm256_store_ps(p1, _f0);
+                        _mm256_store_ps(p1 + 16, _f1);
                     }
                     if (out_elempack == 8)
                     {
-                        _mm256_storeu_ps(p0f, _f0);
-                        _mm256_storeu_ps(p0f + 8, _f1);
+                        _mm256_store_ps(p0f, _f0);
+                        _mm256_store_ps(p0f + 8, _f1);
                     }
                     if (out_elempack == 4)
                     {
-                        _mm_storeu_ps(p0f, _mm256_castps256_ps128(_f0));
-                        _mm_storeu_ps(p0f + 4, _mm256_castps256_ps128(_f1));
-                        _mm_storeu_ps(p0f + out_hstep * 4, _mm256_extractf128_ps(_f0, 1));
-                        _mm_storeu_ps(p0f + out_hstep * 4 + 4, _mm256_extractf128_ps(_f1, 1));
+                        _mm_store_ps(p0f, _mm256_castps256_ps128(_f0));
+                        _mm_store_ps(p0f + 4, _mm256_castps256_ps128(_f1));
+                        _mm_store_ps(p0f + out_hstep * 4, _mm256_extractf128_ps(_f0, 1));
+                        _mm_store_ps(p0f + out_hstep * 4 + 4, _mm256_extractf128_ps(_f1, 1));
                     }
                     if (out_elempack == 1)
                     {
@@ -10441,13 +10444,13 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                     {
                         const int jj_m16 = jj % 16;
                         unsigned short* p1 = p0 - out_hstep * jj_m16 + jj_m16;
-                        _mm_storeu_si128((__m128i*)p1, _bf0);
-                        _mm_storeu_si128((__m128i*)(p1 + 16), _bf1);
+                        _mm_store_si128((__m128i*)p1, _bf0);
+                        _mm_store_si128((__m128i*)(p1 + 16), _bf1);
                     }
                     if (out_elempack == 8)
                     {
-                        _mm_storeu_si128((__m128i*)p0, _bf0);
-                        _mm_storeu_si128((__m128i*)(p0 + 8), _bf1);
+                        _mm_store_si128((__m128i*)p0, _bf0);
+                        _mm_store_si128((__m128i*)(p0 + 8), _bf1);
                     }
                     if (out_elempack == 4)
                     {
@@ -10494,8 +10497,8 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
             __m128 _f0;
             __m128 _f1;
             {
-                __m128 _t0 = _mm_loadu_ps(pp + 0);
-                __m128 _t1 = _mm_loadu_ps(pp + 4);
+                __m128 _t0 = _mm_load_ps(pp + 0);
+                __m128 _t1 = _mm_load_ps(pp + 4);
                 pp += 8;
                 __m128 _tmp0 = _mm_unpacklo_ps(_t0, _t1);
                 __m128 _tmp1 = _mm_unpackhi_ps(_t0, _t1);
@@ -10577,8 +10580,8 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
 #endif // __AVX__
                     if (out_elempack == 4)
                     {
-                        _mm_storeu_ps(p0f, _f0);
-                        _mm_storeu_ps(p0f + 4, _f1);
+                        _mm_store_ps(p0f, _f0);
+                        _mm_store_ps(p0f + 4, _f1);
                     }
                     if (out_elempack == 1)
                     {
@@ -10998,16 +11001,16 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                         {
                             const int jj_m16 = jj % 16;
                             float* p1 = p0f - out_hstep * jj_m16 + jj_m16;
-                            _mm256_storeu_ps(p1, _f0);
+                            _mm256_store_ps(p1, _f0);
                         }
                         if (out_elempack == 8)
                         {
-                            _mm256_storeu_ps(p0f, _f0);
+                            _mm256_store_ps(p0f, _f0);
                         }
                         if (out_elempack == 4)
                         {
-                            _mm_storeu_ps(p0f, _mm256_castps256_ps128(_f0));
-                            _mm_storeu_ps(p0f + out_hstep * 4, _mm256_extractf128_ps(_f0, 1));
+                            _mm_store_ps(p0f, _mm256_castps256_ps128(_f0));
+                            _mm_store_ps(p0f + out_hstep * 4, _mm256_extractf128_ps(_f0, 1));
                         }
                         if (out_elempack == 1)
                         {
@@ -11053,11 +11056,11 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                         {
                             const int jj_m16 = jj % 16;
                             unsigned short* p1 = p0 - out_hstep * jj_m16 + jj_m16;
-                            _mm_storeu_si128((__m128i*)p1, _bf0);
+                            _mm_store_si128((__m128i*)p1, _bf0);
                         }
                         if (out_elempack == 8)
                         {
-                            _mm_storeu_si128((__m128i*)p0, _bf0);
+                            _mm_store_si128((__m128i*)p0, _bf0);
                         }
                         if (out_elempack == 4)
                         {
@@ -11132,18 +11135,18 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
 #if __AVX512F__
                         if (out_elempack == 16)
                         {
-                            _mm_storeu_ps(p0f - (jj % 16) / 4 * out_hstep * 4 + (jj % 16) / 4 * 4, _f0);
+                            _mm_store_ps(p0f - (jj % 16) / 4 * out_hstep * 4 + (jj % 16) / 4 * 4, _f0);
                         }
 #endif // __AVX512F__
 #endif // !(defined(__x86_64__) || defined(_M_X64))
                         if (out_elempack == 8)
                         {
-                            _mm_storeu_ps(p0f - (jj % 8) / 4 * out_hstep * 4 + (jj % 8) / 4 * 4, _f0);
+                            _mm_store_ps(p0f - (jj % 8) / 4 * out_hstep * 4 + (jj % 8) / 4 * 4, _f0);
                         }
 #endif // __AVX__
                         if (out_elempack == 4)
                         {
-                            _mm_storeu_ps(p0f, _f0);
+                            _mm_store_ps(p0f, _f0);
                         }
                         if (out_elempack == 1)
                         {
@@ -11417,14 +11420,14 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             }
             else
             {
-                _fsum0 = _mm512_loadu_ps(outptr);
-                _fsum1 = _mm512_loadu_ps(outptr + 16);
-                _fsum2 = _mm512_loadu_ps(outptr + 32);
-                _fsum3 = _mm512_loadu_ps(outptr + 48);
-                _fsum4 = _mm512_loadu_ps(outptr + 64);
-                _fsum5 = _mm512_loadu_ps(outptr + 80);
-                _fsum6 = _mm512_loadu_ps(outptr + 96);
-                _fsum7 = _mm512_loadu_ps(outptr + 112);
+                _fsum0 = _mm512_load_ps(outptr);
+                _fsum1 = _mm512_load_ps(outptr + 16);
+                _fsum2 = _mm512_load_ps(outptr + 32);
+                _fsum3 = _mm512_load_ps(outptr + 48);
+                _fsum4 = _mm512_load_ps(outptr + 64);
+                _fsum5 = _mm512_load_ps(outptr + 80);
+                _fsum6 = _mm512_load_ps(outptr + 96);
+                _fsum7 = _mm512_load_ps(outptr + 112);
             }
 
             const signed char* pA = pAT;
@@ -11461,7 +11464,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 for (; kk + 3 < max_kk0; kk += 4)
                 {
                     __m512i _pA0 = _mm512_loadu_si512((const __m512i*)pA);
-                    __m256i _pB = _mm256_loadu_si256((const __m256i*)pB);
+                    __m256i _pB = _mm256_load_si256((const __m256i*)pB);
                     __m512i _pB0 = combine8x2_epi32(_pB, _pB);
                     __m512i _pA1 = _mm512_alignr_epi8(_pA0, _pA0, 8);
                     __m512i _pB1 = _mm512_alignr_epi8(_pB0, _pB0, 4);
@@ -11480,7 +11483,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 }
                 if (max_kk0 >= 4)
                 {
-                    __m256i _a_shift = _mm256_loadu_si256((const __m256i*)pB);
+                    __m256i _a_shift = _mm256_load_si256((const __m256i*)pB);
                     __m512i _a_shift0 = combine8x2_epi32(_a_shift, _a_shift);
                     __m512i _a_shift1 = _mm512_alignr_epi8(_a_shift0, _a_shift0, 4);
                     __m512i _a_shift2 = _mm512_permutex_epi64(_a_shift0, _MM_SHUFFLE(1, 0, 3, 2));
@@ -11501,7 +11504,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                     __m256i _pA = _mm256_loadu_si256((const __m256i*)pA);
                     __m512i _pA0 = _mm512_cvtepi8_epi16(_pA);
                     __m512i _pA1 = _mm512_alignr_epi8(_pA0, _pA0, 8);
-                    __m128i _pB = _mm_loadu_si128((const __m128i*)pB);
+                    __m128i _pB = _mm_load_si128((const __m128i*)pB);
                     __m256i _pBB = _mm256_cvtepi8_epi16(_pB);
                     __m512i _pB0 = combine8x2_epi32(_pBB, _pBB);
                     __m512i _pB1 = _mm512_alignr_epi8(_pB0, _pB0, 4);
@@ -11543,7 +11546,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 
                 __m512 _descaleA0 = _mm512_loadu_ps(pA_descales);
                 __m512 _descaleA1 = _mm512_castsi512_ps(_mm512_alignr_epi8(_mm512_castps_si512(_descaleA0), _mm512_castps_si512(_descaleA0), 8));
-                __m256 _descaleB8 = _mm256_loadu_ps(pB_descales);
+                __m256 _descaleB8 = _mm256_load_ps(pB_descales);
                 __m512 _descaleB0 = combine8x2_ps(_descaleB8, _descaleB8);
                 __m512 _descaleB1 = _mm512_castsi512_ps(_mm512_alignr_epi8(_mm512_castps_si512(_descaleB0), _mm512_castps_si512(_descaleB0), 4));
                 __m512 _descaleB2 = _mm512_castsi512_ps(_mm512_permutex_epi64(_mm512_castps_si512(_descaleB0), _MM_SHUFFLE(1, 0, 3, 2)));
@@ -11560,14 +11563,14 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 pB_descales += 8;
             }
 
-            _mm512_storeu_ps(outptr + 0, _fsum0);
-            _mm512_storeu_ps(outptr + 16, _fsum1);
-            _mm512_storeu_ps(outptr + 32, _fsum2);
-            _mm512_storeu_ps(outptr + 48, _fsum3);
-            _mm512_storeu_ps(outptr + 64, _fsum4);
-            _mm512_storeu_ps(outptr + 80, _fsum5);
-            _mm512_storeu_ps(outptr + 96, _fsum6);
-            _mm512_storeu_ps(outptr + 112, _fsum7);
+            _mm512_store_ps(outptr + 0, _fsum0);
+            _mm512_store_ps(outptr + 16, _fsum1);
+            _mm512_store_ps(outptr + 32, _fsum2);
+            _mm512_store_ps(outptr + 48, _fsum3);
+            _mm512_store_ps(outptr + 64, _fsum4);
+            _mm512_store_ps(outptr + 80, _fsum5);
+            _mm512_store_ps(outptr + 96, _fsum6);
+            _mm512_store_ps(outptr + 112, _fsum7);
             outptr += 128;
             pB_panel += (size_t)8 * B_hstep;
             pB_descales_panel += (size_t)8 * block_count;
@@ -11591,10 +11594,10 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             }
             else
             {
-                _fsum0 = _mm512_loadu_ps(outptr);
-                _fsum1 = _mm512_loadu_ps(outptr + 16);
-                _fsum2 = _mm512_loadu_ps(outptr + 32);
-                _fsum3 = _mm512_loadu_ps(outptr + 48);
+                _fsum0 = _mm512_load_ps(outptr);
+                _fsum1 = _mm512_load_ps(outptr + 16);
+                _fsum2 = _mm512_load_ps(outptr + 32);
+                _fsum3 = _mm512_load_ps(outptr + 48);
             }
 
             const signed char* pA = pAT;
@@ -11611,7 +11614,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 for (; kk + 3 < max_kk0; kk += 4)
                 {
                     __m512i _pA0 = _mm512_loadu_si512((const __m512i*)pA);
-                    __m512i _pB0 = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)pB));
+                    __m512i _pB0 = _mm512_broadcast_i32x4(_mm_load_si128((const __m128i*)pB));
                     __m512i _pA1 = _mm512_alignr_epi8(_pA0, _pA0, 8);
                     __m512i _pB1 = _mm512_alignr_epi8(_pB0, _pB0, 4);
                     _sum0 = _mm512_dpbusd_epi32(_sum0, _pA0, _pB0);
@@ -11623,7 +11626,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 }
                 if (max_kk0 >= 4)
                 {
-                    __m128i _a_shift = _mm_loadu_si128((const __m128i*)pB);
+                    __m128i _a_shift = _mm_load_si128((const __m128i*)pB);
                     __m512i _a_shift0 = _mm512_broadcast_i32x4(_a_shift);
                     __m512i _a_shift1 = _mm512_alignr_epi8(_a_shift0, _a_shift0, 4);
                     _sum0 = _mm512_sub_epi32(_sum0, _a_shift0);
@@ -11665,7 +11668,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 
                 __m512 _descaleA0 = _mm512_loadu_ps(pA_descales);
                 __m512 _descaleA1 = _mm512_castsi512_ps(_mm512_alignr_epi8(_mm512_castps_si512(_descaleA0), _mm512_castps_si512(_descaleA0), 8));
-                __m512 _descaleB0 = _mm512_broadcast_f32x4(_mm_loadu_ps(pB_descales));
+                __m512 _descaleB0 = _mm512_broadcast_f32x4(_mm_load_ps(pB_descales));
                 __m512 _descaleB1 = _mm512_castsi512_ps(_mm512_alignr_epi8(_mm512_castps_si512(_descaleB0), _mm512_castps_si512(_descaleB0), 4));
                 _fsum0 = _mm512_fmadd_ps(_mm512_cvtepi32_ps(_sum0), _mm512_mul_ps(_descaleA0, _descaleB0), _fsum0);
                 _fsum1 = _mm512_fmadd_ps(_mm512_cvtepi32_ps(_sum1), _mm512_mul_ps(_descaleA0, _descaleB1), _fsum1);
@@ -11675,10 +11678,10 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 pB_descales += 4;
             }
 
-            _mm512_storeu_ps(outptr + 0, _fsum0);
-            _mm512_storeu_ps(outptr + 16, _fsum1);
-            _mm512_storeu_ps(outptr + 32, _fsum2);
-            _mm512_storeu_ps(outptr + 48, _fsum3);
+            _mm512_store_ps(outptr + 0, _fsum0);
+            _mm512_store_ps(outptr + 16, _fsum1);
+            _mm512_store_ps(outptr + 32, _fsum2);
+            _mm512_store_ps(outptr + 48, _fsum3);
             outptr += 64;
             pB_panel += (size_t)4 * B_hstep;
             pB_descales_panel += (size_t)4 * block_count;
@@ -11697,8 +11700,8 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             }
             else
             {
-                _fsum0 = _mm512_loadu_ps(outptr);
-                _fsum1 = _mm512_loadu_ps(outptr + 16);
+                _fsum0 = _mm512_load_ps(outptr);
+                _fsum1 = _mm512_load_ps(outptr + 16);
             }
 
             const signed char* pA = pAT;
@@ -11763,8 +11766,8 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 pB_descales += 2;
             }
 
-            _mm512_storeu_ps(outptr + 0, _fsum0);
-            _mm512_storeu_ps(outptr + 16, _fsum1);
+            _mm512_store_ps(outptr + 0, _fsum0);
+            _mm512_store_ps(outptr + 16, _fsum1);
             outptr += 32;
             pB_panel += (size_t)2 * B_hstep;
             pB_descales_panel += (size_t)2 * block_count;
@@ -11781,7 +11784,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             }
             else
             {
-                _fsum0 = _mm512_loadu_ps(outptr);
+                _fsum0 = _mm512_load_ps(outptr);
             }
 
             const signed char* pA = pAT;
@@ -11830,7 +11833,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 pB_descales += 1;
             }
 
-            _mm512_storeu_ps(outptr + 0, _fsum0);
+            _mm512_store_ps(outptr + 0, _fsum0);
             outptr += 16;
             pB_panel += B_hstep;
             pB_descales_panel += block_count;
@@ -11874,14 +11877,14 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             }
             else
             {
-                _fsum0 = _mm256_loadu_ps(outptr);
-                _fsum1 = _mm256_loadu_ps(outptr + 8);
-                _fsum2 = _mm256_loadu_ps(outptr + 16);
-                _fsum3 = _mm256_loadu_ps(outptr + 24);
-                _fsum4 = _mm256_loadu_ps(outptr + 32);
-                _fsum5 = _mm256_loadu_ps(outptr + 40);
-                _fsum6 = _mm256_loadu_ps(outptr + 48);
-                _fsum7 = _mm256_loadu_ps(outptr + 56);
+                _fsum0 = _mm256_load_ps(outptr);
+                _fsum1 = _mm256_load_ps(outptr + 8);
+                _fsum2 = _mm256_load_ps(outptr + 16);
+                _fsum3 = _mm256_load_ps(outptr + 24);
+                _fsum4 = _mm256_load_ps(outptr + 32);
+                _fsum5 = _mm256_load_ps(outptr + 40);
+                _fsum6 = _mm256_load_ps(outptr + 48);
+                _fsum7 = _mm256_load_ps(outptr + 56);
             }
 
             const signed char* pA = pAT;
@@ -11903,7 +11906,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 {
                     __m256i _pA0 = _mm256_loadu_si256((const __m256i*)pA);
                     __m256i _pA1 = _mm256_alignr_epi8(_pA0, _pA0, 8);
-                    __m256i _pB0 = _mm256_loadu_si256((const __m256i*)pB);
+                    __m256i _pB0 = _mm256_load_si256((const __m256i*)pB);
                     __m256i _pB1 = _mm256_alignr_epi8(_pB0, _pB0, 4);
                     __m256i _pB2 = _mm256_permute4x64_epi64(_pB0, _MM_SHUFFLE(1, 0, 3, 2));
                     __m256i _pB3 = _mm256_alignr_epi8(_pB2, _pB2, 4);
@@ -11920,7 +11923,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 }
                 if (max_kk0 >= 4)
                 {
-                    __m256i _a_shift0 = _mm256_loadu_si256((const __m256i*)pB);
+                    __m256i _a_shift0 = _mm256_load_si256((const __m256i*)pB);
                     __m256i _a_shift1 = _mm256_alignr_epi8(_a_shift0, _a_shift0, 4);
                     __m256i _a_shift2 = _mm256_permute4x64_epi64(_a_shift0, _MM_SHUFFLE(1, 0, 3, 2));
                     __m256i _a_shift3 = _mm256_alignr_epi8(_a_shift2, _a_shift2, 4);
@@ -11938,7 +11941,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 for (; kk + 1 < max_kk0; kk += 2)
                 {
                     __m128i _pA8 = _mm_loadu_si128((const __m128i*)pA);
-                    __m128i _pB8 = _mm_loadu_si128((const __m128i*)pB);
+                    __m128i _pB8 = _mm_load_si128((const __m128i*)pB);
                     __m256i _pA0 = _mm256_cvtepi8_epi16(_pA8);
                     __m256i _pB0 = _mm256_cvtepi8_epi16(_pB8);
                     __m256i _pA1 = _mm256_alignr_epi8(_pA0, _pA0, 8);
@@ -11980,7 +11983,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 
                 __m256 _descaleA0 = _mm256_loadu_ps(pA_descales);
                 __m256 _descaleA1 = _mm256_castsi256_ps(_mm256_alignr_epi8(_mm256_castps_si256(_descaleA0), _mm256_castps_si256(_descaleA0), 8));
-                __m256 _descaleB0 = _mm256_loadu_ps(pB_descales);
+                __m256 _descaleB0 = _mm256_load_ps(pB_descales);
                 __m256 _descaleB1 = _mm256_castsi256_ps(_mm256_alignr_epi8(_mm256_castps_si256(_descaleB0), _mm256_castps_si256(_descaleB0), 4));
                 __m256 _descaleB2 = _mm256_castsi256_ps(_mm256_permute4x64_epi64(_mm256_castps_si256(_descaleB0), _MM_SHUFFLE(1, 0, 3, 2)));
                 __m256 _descaleB3 = _mm256_castsi256_ps(_mm256_alignr_epi8(_mm256_castps_si256(_descaleB2), _mm256_castps_si256(_descaleB2), 4));
@@ -11996,14 +11999,14 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 pB_descales += 8;
             }
 
-            _mm256_storeu_ps(outptr + 0, _fsum0);
-            _mm256_storeu_ps(outptr + 8, _fsum1);
-            _mm256_storeu_ps(outptr + 16, _fsum2);
-            _mm256_storeu_ps(outptr + 24, _fsum3);
-            _mm256_storeu_ps(outptr + 32, _fsum4);
-            _mm256_storeu_ps(outptr + 40, _fsum5);
-            _mm256_storeu_ps(outptr + 48, _fsum6);
-            _mm256_storeu_ps(outptr + 56, _fsum7);
+            _mm256_store_ps(outptr + 0, _fsum0);
+            _mm256_store_ps(outptr + 8, _fsum1);
+            _mm256_store_ps(outptr + 16, _fsum2);
+            _mm256_store_ps(outptr + 24, _fsum3);
+            _mm256_store_ps(outptr + 32, _fsum4);
+            _mm256_store_ps(outptr + 40, _fsum5);
+            _mm256_store_ps(outptr + 48, _fsum6);
+            _mm256_store_ps(outptr + 56, _fsum7);
             outptr += 64;
             pB_panel += (size_t)8 * B_hstep;
             pB_descales_panel += (size_t)8 * block_count;
@@ -12028,10 +12031,10 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             }
             else
             {
-                _fsum0 = _mm256_loadu_ps(outptr);
-                _fsum1 = _mm256_loadu_ps(outptr + 8);
-                _fsum2 = _mm256_loadu_ps(outptr + 16);
-                _fsum3 = _mm256_loadu_ps(outptr + 24);
+                _fsum0 = _mm256_load_ps(outptr);
+                _fsum1 = _mm256_load_ps(outptr + 8);
+                _fsum2 = _mm256_load_ps(outptr + 16);
+                _fsum3 = _mm256_load_ps(outptr + 24);
             }
 
             const signed char* pA = pAT;
@@ -12048,7 +12051,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 for (; kk + 3 < max_kk0; kk += 4)
                 {
                     __m256i _pA0 = _mm256_loadu_si256((const __m256i*)pA);
-                    __m128i _pB = _mm_loadu_si128((const __m128i*)pB);
+                    __m128i _pB = _mm_load_si128((const __m128i*)pB);
                     __m256i _pB0 = combine4x2_epi32(_pB, _pB);
                     __m256i _pA1 = _mm256_alignr_epi8(_pA0, _pA0, 8);
                     __m256i _pB1 = _mm256_alignr_epi8(_pB0, _pB0, 4);
@@ -12070,7 +12073,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 #if __AVX512VNNI__ || (!__AVX512F__ && __AVXVNNI__ && !__AVXVNNIINT8__)
                 if (max_kk0 >= 4)
                 {
-                    __m128i _a_shift = _mm_loadu_si128((const __m128i*)pB);
+                    __m128i _a_shift = _mm_load_si128((const __m128i*)pB);
                     __m256i _a_shift0 = combine4x2_epi32(_a_shift, _a_shift);
                     __m256i _a_shift1 = _mm256_alignr_epi8(_a_shift0, _a_shift0, 4);
                     _sum0 = _mm256_sub_epi32(_sum0, _a_shift0);
@@ -12113,7 +12116,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 
                 __m256 _descaleA0 = _mm256_loadu_ps(pA_descales);
                 __m256 _descaleA1 = _mm256_castsi256_ps(_mm256_alignr_epi8(_mm256_castps_si256(_descaleA0), _mm256_castps_si256(_descaleA0), 8));
-                __m128 _descaleB4 = _mm_loadu_ps(pB_descales);
+                __m128 _descaleB4 = _mm_load_ps(pB_descales);
                 __m256 _descaleB0 = combine4x2_ps(_descaleB4, _descaleB4);
                 __m256 _descaleB1 = _mm256_castsi256_ps(_mm256_alignr_epi8(_mm256_castps_si256(_descaleB0), _mm256_castps_si256(_descaleB0), 4));
                 _fsum0 = _mm256_comp_fmadd_ps(_mm256_cvtepi32_ps(_sum0), _mm256_mul_ps(_descaleA0, _descaleB0), _fsum0);
@@ -12124,10 +12127,10 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 pB_descales += 4;
             }
 
-            _mm256_storeu_ps(outptr + 0, _fsum0);
-            _mm256_storeu_ps(outptr + 8, _fsum1);
-            _mm256_storeu_ps(outptr + 16, _fsum2);
-            _mm256_storeu_ps(outptr + 24, _fsum3);
+            _mm256_store_ps(outptr + 0, _fsum0);
+            _mm256_store_ps(outptr + 8, _fsum1);
+            _mm256_store_ps(outptr + 16, _fsum2);
+            _mm256_store_ps(outptr + 24, _fsum3);
             outptr += 32;
             pB_panel += (size_t)4 * B_hstep;
             pB_descales_panel += (size_t)4 * block_count;
@@ -12146,8 +12149,8 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             }
             else
             {
-                _fsum0 = _mm256_loadu_ps(outptr);
-                _fsum1 = _mm256_loadu_ps(outptr + 8);
+                _fsum0 = _mm256_load_ps(outptr);
+                _fsum1 = _mm256_load_ps(outptr + 8);
             }
 
             const signed char* pA = pAT;
@@ -12239,8 +12242,8 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 pB_descales += 2;
             }
 
-            _mm256_storeu_ps(outptr + 0, _fsum0);
-            _mm256_storeu_ps(outptr + 8, _fsum1);
+            _mm256_store_ps(outptr + 0, _fsum0);
+            _mm256_store_ps(outptr + 8, _fsum1);
             outptr += 16;
             pB_panel += (size_t)2 * B_hstep;
             pB_descales_panel += (size_t)2 * block_count;
@@ -12257,7 +12260,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             }
             else
             {
-                _fsum0 = _mm256_loadu_ps(outptr);
+                _fsum0 = _mm256_load_ps(outptr);
             }
 
             const signed char* pA = pAT;
@@ -12335,7 +12338,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 pB_descales++;
             }
 
-            _mm256_storeu_ps(outptr, _fsum0);
+            _mm256_store_ps(outptr, _fsum0);
             outptr += 8;
             pB_panel += B_hstep;
             pB_descales_panel += block_count;
@@ -12372,10 +12375,10 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             }
             else
             {
-                _fsum0 = _mm256_loadu_ps(outptr);
-                _fsum1 = _mm256_loadu_ps(outptr + 8);
-                _fsum2 = _mm256_loadu_ps(outptr + 16);
-                _fsum3 = _mm256_loadu_ps(outptr + 24);
+                _fsum0 = _mm256_load_ps(outptr);
+                _fsum1 = _mm256_load_ps(outptr + 8);
+                _fsum2 = _mm256_load_ps(outptr + 16);
+                _fsum3 = _mm256_load_ps(outptr + 24);
             }
 
             const signed char* pA = pAT;
@@ -12393,7 +12396,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 {
                     __m256i _pA0 = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)pA));
                     __m256i _pA1 = _mm256_alignr_epi8(_pA0, _pA0, 8);
-                    __m256i _pB0 = _mm256_loadu_si256((const __m256i*)pB);
+                    __m256i _pB0 = _mm256_load_si256((const __m256i*)pB);
                     __m256i _pB1 = _mm256_alignr_epi8(_pB0, _pB0, 4);
                     _sum0 = _mm256_comp_dpbusd_epi32(_sum0, _pA0, _pB0);
                     _sum1 = _mm256_comp_dpbusd_epi32(_sum1, _pA0, _pB1);
@@ -12404,7 +12407,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 }
                 if (max_kk0 >= 4)
                 {
-                    __m256i _a_shift0 = _mm256_loadu_si256((const __m256i*)pB);
+                    __m256i _a_shift0 = _mm256_load_si256((const __m256i*)pB);
                     __m256i _a_shift1 = _mm256_alignr_epi8(_a_shift0, _a_shift0, 4);
                     _sum0 = _mm256_sub_epi32(_sum0, _a_shift0);
                     _sum1 = _mm256_sub_epi32(_sum1, _a_shift1);
@@ -12417,7 +12420,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 {
                     __m128i _pA8x1 = _mm_loadl_epi64((const __m128i*)pA);
                     __m128i _pA8 = _mm_unpacklo_epi64(_pA8x1, _pA8x1);
-                    __m128i _pB8 = _mm_loadu_si128((const __m128i*)pB);
+                    __m128i _pB8 = _mm_load_si128((const __m128i*)pB);
                     __m256i _pA0 = _mm256_cvtepi8_epi16(_pA8);
                     __m256i _pA1 = _mm256_alignr_epi8(_pA0, _pA0, 8);
                     __m256i _pB0 = _mm256_cvtepi8_epi16(_pB8);
@@ -12449,7 +12452,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 __m128 _descaleA128 = _mm_loadu_ps(pA_descales);
                 __m256 _descaleA0 = combine4x2_ps(_descaleA128, _descaleA128);
                 __m256 _descaleA1 = _mm256_shuffle_ps(_descaleA0, _descaleA0, _MM_SHUFFLE(1, 0, 3, 2));
-                __m256 _descaleB0 = _mm256_loadu_ps(pB_descales);
+                __m256 _descaleB0 = _mm256_load_ps(pB_descales);
                 __m256 _descaleB1 = _mm256_shuffle_ps(_descaleB0, _descaleB0, _MM_SHUFFLE(0, 3, 2, 1));
                 _fsum0 = _mm256_comp_fmadd_ps(_mm256_cvtepi32_ps(_sum0), _mm256_mul_ps(_descaleA0, _descaleB0), _fsum0);
                 _fsum1 = _mm256_comp_fmadd_ps(_mm256_cvtepi32_ps(_sum1), _mm256_mul_ps(_descaleA0, _descaleB1), _fsum1);
@@ -12459,10 +12462,10 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 pB_descales += 8;
             }
 
-            _mm256_storeu_ps(outptr, _fsum0);
-            _mm256_storeu_ps(outptr + 8, _fsum1);
-            _mm256_storeu_ps(outptr + 16, _fsum2);
-            _mm256_storeu_ps(outptr + 24, _fsum3);
+            _mm256_store_ps(outptr, _fsum0);
+            _mm256_store_ps(outptr + 8, _fsum1);
+            _mm256_store_ps(outptr + 16, _fsum2);
+            _mm256_store_ps(outptr + 24, _fsum3);
             outptr += 32;
             pB_panel += (size_t)8 * B_hstep;
             pB_descales_panel += (size_t)8 * block_count;
@@ -12488,10 +12491,10 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             }
             else
             {
-                _fsum0 = _mm_loadu_ps(outptr);
-                _fsum1 = _mm_loadu_ps(outptr + 4);
-                _fsum2 = _mm_loadu_ps(outptr + 8);
-                _fsum3 = _mm_loadu_ps(outptr + 12);
+                _fsum0 = _mm_load_ps(outptr);
+                _fsum1 = _mm_load_ps(outptr + 4);
+                _fsum2 = _mm_load_ps(outptr + 8);
+                _fsum3 = _mm_load_ps(outptr + 12);
             }
 
             const signed char* pA = pAT;
@@ -12509,7 +12512,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 {
                     __m128i _pA0 = _mm_loadu_si128((const __m128i*)pA);
                     __m128i _pA1 = _mm_alignr_epi8(_pA0, _pA0, 8);
-                    __m128i _pB0 = _mm_loadu_si128((const __m128i*)pB);
+                    __m128i _pB0 = _mm_load_si128((const __m128i*)pB);
                     __m128i _pB1 = _mm_alignr_epi8(_pB0, _pB0, 4);
 #if __AVXVNNIINT8__ && !__AVX512VNNI__
                     _sum0 = _mm_dpbssd_epi32(_sum0, _pB0, _pA0);
@@ -12528,7 +12531,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 #if __AVX512VNNI__ || (!__AVX512F__ && __AVXVNNI__ && !__AVXVNNIINT8__)
                 if (max_kk0 >= 4)
                 {
-                    __m128i _a_shift0 = _mm_loadu_si128((const __m128i*)pB);
+                    __m128i _a_shift0 = _mm_load_si128((const __m128i*)pB);
                     __m128i _a_shift1 = _mm_alignr_epi8(_a_shift0, _a_shift0, 4);
                     _sum0 = _mm_sub_epi32(_sum0, _a_shift0);
                     _sum1 = _mm_sub_epi32(_sum1, _a_shift1);
@@ -12573,7 +12576,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 
                 __m128 _descaleA0 = _mm_loadu_ps(pA_descales);
                 __m128 _descaleA1 = _mm_shuffle_ps(_descaleA0, _descaleA0, _MM_SHUFFLE(1, 0, 3, 2));
-                __m128 _descaleB0 = _mm_loadu_ps(pB_descales);
+                __m128 _descaleB0 = _mm_load_ps(pB_descales);
                 __m128 _descaleB1 = _mm_shuffle_ps(_descaleB0, _descaleB0, _MM_SHUFFLE(0, 3, 2, 1));
                 _fsum0 = _mm_comp_fmadd_ps(_mm_cvtepi32_ps(_sum0), _mm_mul_ps(_descaleA0, _descaleB0), _fsum0);
                 _fsum1 = _mm_comp_fmadd_ps(_mm_cvtepi32_ps(_sum1), _mm_mul_ps(_descaleA0, _descaleB1), _fsum1);
@@ -12583,10 +12586,10 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 pB_descales += 4;
             }
 
-            _mm_storeu_ps(outptr, _fsum0);
-            _mm_storeu_ps(outptr + 4, _fsum1);
-            _mm_storeu_ps(outptr + 8, _fsum2);
-            _mm_storeu_ps(outptr + 12, _fsum3);
+            _mm_store_ps(outptr, _fsum0);
+            _mm_store_ps(outptr + 4, _fsum1);
+            _mm_store_ps(outptr + 8, _fsum2);
+            _mm_store_ps(outptr + 12, _fsum3);
             outptr += 16;
             pB_panel += (size_t)4 * B_hstep;
             pB_descales_panel += (size_t)4 * block_count;
@@ -12605,8 +12608,8 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             }
             else
             {
-                _fsum0 = _mm_loadu_ps(outptr);
-                _fsum1 = _mm_loadu_ps(outptr + 4);
+                _fsum0 = _mm_load_ps(outptr);
+                _fsum1 = _mm_load_ps(outptr + 4);
             }
 
             const signed char* pA = pAT;
@@ -12682,8 +12685,8 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 pB_descales += 2;
             }
 
-            _mm_storeu_ps(outptr, _fsum0);
-            _mm_storeu_ps(outptr + 4, _fsum1);
+            _mm_store_ps(outptr, _fsum0);
+            _mm_store_ps(outptr + 4, _fsum1);
             outptr += 8;
             pB_panel += (size_t)2 * B_hstep;
             pB_descales_panel += (size_t)2 * block_count;
@@ -12700,7 +12703,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             }
             else
             {
-                _fsum = _mm_loadu_ps(outptr);
+                _fsum = _mm_load_ps(outptr);
             }
 
             const signed char* pA = pAT;
@@ -12766,7 +12769,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 pB_descales++;
             }
 
-            _mm_storeu_ps(outptr, _fsum);
+            _mm_store_ps(outptr, _fsum);
             outptr += 4;
             pB_panel += B_hstep;
             pB_descales_panel += block_count;
@@ -12819,7 +12822,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                     __m128i _pA128 = _mm_unpacklo_epi64(_pA8, _pA8);
                     __m256i _pA0 = _mm256_broadcastsi128_si256(_pA128);
                     __m256i _pA1 = _mm256_shuffle_epi32(_pA0, _MM_SHUFFLE(2, 3, 0, 1));
-                    __m256i _pB = _mm256_loadu_si256((const __m256i*)pB);
+                    __m256i _pB = _mm256_load_si256((const __m256i*)pB);
                     _sum0 = _mm256_comp_dpbusd_epi32(_sum0, _pA0, _pB);
                     _sum1 = _mm256_comp_dpbusd_epi32(_sum1, _pA1, _pB);
                     pA += 8;
@@ -12827,7 +12830,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 }
                 if (max_kk0 >= 4)
                 {
-                    __m256i _a_shift = _mm256_loadu_si256((const __m256i*)pB);
+                    __m256i _a_shift = _mm256_load_si256((const __m256i*)pB);
                     _sum0 = _mm256_sub_epi32(_sum0, _a_shift);
                     _sum1 = _mm256_sub_epi32(_sum1, _a_shift);
                     pB += 32;
@@ -12840,7 +12843,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                     __m128i _pA16 = _mm_unpacklo_epi64(_pA16x1, _pA16x1);
                     __m256i _pA0 = _mm256_broadcastsi128_si256(_pA16);
                     __m256i _pA1 = _mm256_shuffle_epi32(_pA0, _MM_SHUFFLE(2, 3, 0, 1));
-                    __m256i _pB = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i*)pB));
+                    __m256i _pB = _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i*)pB));
                     _sum0 = _mm256_comp_dpwssd_epi32(_sum0, _pA0, _pB);
                     _sum1 = _mm256_comp_dpwssd_epi32(_sum1, _pA1, _pB);
                     pA += 4;
@@ -12864,7 +12867,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 __m128 _descaleA128 = _mm_movelh_ps(_descaleA2, _descaleA2);
                 __m256 _descaleA0 = combine4x2_ps(_descaleA128, _descaleA128);
                 __m256 _descaleA1 = _mm256_shuffle_ps(_descaleA0, _descaleA0, _MM_SHUFFLE(2, 3, 0, 1));
-                __m256 _descaleB = _mm256_loadu_ps(pB_descales);
+                __m256 _descaleB = _mm256_load_ps(pB_descales);
                 _fsum0 = _mm256_comp_fmadd_ps(_mm256_cvtepi32_ps(_sum0), _mm256_mul_ps(_descaleA0, _descaleB), _fsum0);
                 _fsum1 = _mm256_comp_fmadd_ps(_mm256_cvtepi32_ps(_sum1), _mm256_mul_ps(_descaleA1, _descaleB), _fsum1);
                 pA_descales += 2;
@@ -12894,8 +12897,8 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             }
             else
             {
-                _fsum0 = _mm_loadu_ps(outptr);
-                _fsum1 = _mm_loadu_ps(outptr + 4);
+                _fsum0 = _mm_load_ps(outptr);
+                _fsum1 = _mm_load_ps(outptr + 4);
             }
 
             const signed char* pA = pAT;
@@ -12911,7 +12914,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 {
                     __m128i _pA8 = _mm_loadl_epi64((const __m128i*)pA);
                     __m128i _pA = _mm_unpacklo_epi64(_pA8, _pA8);
-                    __m128i _pB0 = _mm_loadu_si128((const __m128i*)pB);
+                    __m128i _pB0 = _mm_load_si128((const __m128i*)pB);
                     __m128i _pB1 = _mm_shuffle_epi32(_pB0, _MM_SHUFFLE(0, 3, 2, 1));
 #if __AVXVNNIINT8__ && !__AVX512VNNI__
                     _sum0 = _mm_dpbssd_epi32(_sum0, _pB0, _pA);
@@ -12926,7 +12929,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 #if __AVX512VNNI__ || (!__AVX512F__ && __AVXVNNI__ && !__AVXVNNIINT8__)
                 if (max_kk0 >= 4)
                 {
-                    __m128i _a_shift0 = _mm_loadu_si128((const __m128i*)pB);
+                    __m128i _a_shift0 = _mm_load_si128((const __m128i*)pB);
                     __m128i _a_shift1 = _mm_shuffle_epi32(_a_shift0, _MM_SHUFFLE(0, 3, 2, 1));
                     _sum0 = _mm_sub_epi32(_sum0, _a_shift0);
                     _sum1 = _mm_sub_epi32(_sum1, _a_shift1);
@@ -12965,7 +12968,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 
                 __m128 _descaleA2 = _mm_loadl_pi(_mm_setzero_ps(), (const __m64*)pA_descales);
                 __m128 _descaleA = _mm_movelh_ps(_descaleA2, _descaleA2);
-                __m128 _descaleB0 = _mm_loadu_ps(pB_descales);
+                __m128 _descaleB0 = _mm_load_ps(pB_descales);
                 __m128 _descaleB1 = _mm_shuffle_ps(_descaleB0, _descaleB0, _MM_SHUFFLE(0, 3, 2, 1));
                 _fsum0 = _mm_comp_fmadd_ps(_mm_cvtepi32_ps(_sum0), _mm_mul_ps(_descaleA, _descaleB0), _fsum0);
                 _fsum1 = _mm_comp_fmadd_ps(_mm_cvtepi32_ps(_sum1), _mm_mul_ps(_descaleA, _descaleB1), _fsum1);
@@ -12973,8 +12976,8 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 pB_descales += 4;
             }
 
-            _mm_storeu_ps(outptr, _fsum0);
-            _mm_storeu_ps(outptr + 4, _fsum1);
+            _mm_store_ps(outptr, _fsum0);
+            _mm_store_ps(outptr + 4, _fsum1);
             outptr += 8;
             pB_panel += (size_t)4 * B_hstep;
             pB_descales_panel += (size_t)4 * block_count;
@@ -12995,7 +12998,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             }
             else
             {
-                _fsum = _mm_loadu_ps(outptr);
+                _fsum = _mm_load_ps(outptr);
             }
 #else  // __SSE2__
             float fsum00;
@@ -13110,7 +13113,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             }
 
 #if __SSE2__
-            _mm_storeu_ps(outptr, _fsum);
+            _mm_store_ps(outptr, _fsum);
 #else  // __SSE2__
             outptr[0] = fsum00;
             outptr[1] = fsum01;
@@ -13288,14 +13291,14 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 #else
                     __m256i _pA = _mm256_broadcastd_epi32(_pA32);
 #endif
-                    __m256i _pB = _mm256_loadu_si256((const __m256i*)pB);
+                    __m256i _pB = _mm256_load_si256((const __m256i*)pB);
                     _sum = _mm256_comp_dpbusd_epi32(_sum, _pA, _pB);
                     pA += 4;
                     pB += 32;
                 }
                 if (max_kk0 >= 4)
                 {
-                    __m256i _a_shift = _mm256_loadu_si256((const __m256i*)pB);
+                    __m256i _a_shift = _mm256_load_si256((const __m256i*)pB);
                     _sum = _mm256_sub_epi32(_sum, _a_shift);
                     pB += 32;
                 }
@@ -13306,8 +13309,8 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                     __m128i _pA16 = _mm_unpacklo_epi8(_pA8, _mm_cmpgt_epi8(_mm_setzero_si128(), _pA8));
                     __m256i _pA01 = _mm256_broadcastsi128_si256(_mm_shuffle_epi32(_pA16, _MM_SHUFFLE(0, 0, 0, 0)));
                     __m256i _pA23 = _mm256_broadcastsi128_si256(_mm_shuffle_epi32(_pA16, _MM_SHUFFLE(1, 1, 1, 1)));
-                    __m256i _pB01 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i*)pB));
-                    __m256i _pB23 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i*)(pB + 16)));
+                    __m256i _pB01 = _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i*)pB));
+                    __m256i _pB23 = _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i*)(pB + 16)));
                     _sum = _mm256_comp_dpwssd_epi32(_sum, _pA01, _pB01);
                     _sum = _mm256_comp_dpwssd_epi32(_sum, _pA23, _pB23);
                     pA += 4;
@@ -13319,7 +13322,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                     __m128i _pA8 = _mm_cvtsi32_si128((unsigned char)pA[0] | (unsigned char)pA[1] << 8);
                     __m128i _pA16 = _mm_unpacklo_epi8(_pA8, _mm_cmpgt_epi8(_mm_setzero_si128(), _pA8));
                     __m256i _pA = _mm256_broadcastsi128_si256(_mm_shuffle_epi32(_pA16, _MM_SHUFFLE(0, 0, 0, 0)));
-                    __m256i _pB = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i*)pB));
+                    __m256i _pB = _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i*)pB));
                     _sum = _mm256_comp_dpwssd_epi32(_sum, _pA, _pB);
                     pA += 2;
                     pB += 16;
@@ -13335,7 +13338,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 }
                 __m128 _descaleA1 = _mm_load_ss(pA_descales);
                 __m256 _descaleA = _mm256_broadcastss_ps(_descaleA1);
-                __m256 _descale = _mm256_mul_ps(_descaleA, _mm256_loadu_ps(pB_descales));
+                __m256 _descale = _mm256_mul_ps(_descaleA, _mm256_load_ps(pB_descales));
                 _fsum = _mm256_comp_fmadd_ps(_mm256_cvtepi32_ps(_sum), _descale, _fsum);
                 pA_descales += 1;
                 pB_descales += 8;
@@ -13375,7 +13378,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 {
                     __m128i _pA32 = _mm_castps_si128(_mm_load_ss((const float*)pA));
                     __m128i _pA = _mm_shuffle_epi32(_pA32, _MM_SHUFFLE(0, 0, 0, 0));
-                    __m128i _pB = _mm_loadu_si128((const __m128i*)pB);
+                    __m128i _pB = _mm_load_si128((const __m128i*)pB);
 #if __AVXVNNIINT8__ && !__AVX512VNNI__
                     _sum = _mm_dpbssd_epi32(_sum, _pB, _pA);
 #else  // __AVXVNNIINT8__ && !__AVX512VNNI__
@@ -13387,7 +13390,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 #if __AVX512VNNI__ || (!__AVX512F__ && __AVXVNNI__ && !__AVXVNNIINT8__)
                 if (max_kk0 >= 4)
                 {
-                    __m128i _a_shift = _mm_loadu_si128((const __m128i*)pB);
+                    __m128i _a_shift = _mm_load_si128((const __m128i*)pB);
                     _sum = _mm_sub_epi32(_sum, _a_shift);
                     pB += 16;
                 }
@@ -13434,7 +13437,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 }
                 __m128 _descaleA1 = _mm_load_ss(pA_descales);
                 __m128 _descaleA = _mm_shuffle_ps(_descaleA1, _descaleA1, _MM_SHUFFLE(0, 0, 0, 0));
-                __m128 _descale = _mm_mul_ps(_descaleA, _mm_loadu_ps(pB_descales));
+                __m128 _descale = _mm_mul_ps(_descaleA, _mm_load_ps(pB_descales));
                 _fsum = _mm_comp_fmadd_ps(_mm_cvtepi32_ps(_sum), _descale, _fsum);
                 pA_descales += 1;
                 pB_descales += 4;
@@ -13690,15 +13693,13 @@ static void get_optimal_tile_mnk_wq_int8(int M, int N, int K, int block_size, in
     TILE_M = std::max(2, tile_size / 2 * 2);
 #endif // __AVX512F__
 
-#if defined(__x86_64__) || defined(_M_X64)
-#if __AVX512F__
+#if __AVX512F__ && (defined(__x86_64__) || defined(_M_X64))
     TILE_N = std::max(8, tile_size / 8 * 8);
-#else
+#elif __SSE2__
     TILE_N = std::max(4, tile_size / 4 * 4);
-#endif // __AVX512F__
 #else
     TILE_N = std::max(2, tile_size / 2 * 2);
-#endif // defined(__x86_64__) || defined(_M_X64)
+#endif // __AVX512F__
 
     TILE_K = std::max(block_size, tile_size / block_size * block_size);
 
@@ -13721,15 +13722,13 @@ static void get_optimal_tile_mnk_wq_int8(int M, int N, int K, int block_size, in
             TILE_M = std::max(2, tile_size / 2 * 2);
 #endif // __AVX512F__
 
-#if defined(__x86_64__) || defined(_M_X64)
-#if __AVX512F__
+#if __AVX512F__ && (defined(__x86_64__) || defined(_M_X64))
             TILE_N = std::max(8, tile_size / 8 * 8);
-#else
+#elif __SSE2__
             TILE_N = std::max(4, tile_size / 4 * 4);
-#endif // __AVX512F__
 #else
             TILE_N = std::max(2, tile_size / 2 * 2);
-#endif // defined(__x86_64__) || defined(_M_X64)
+#endif // __AVX512F__
         }
     }
 
@@ -13752,15 +13751,13 @@ static void get_optimal_tile_mnk_wq_int8(int M, int N, int K, int block_size, in
     if (N > 0)
     {
         int nn_N = (N + TILE_N - 1) / TILE_N;
-#if defined(__x86_64__) || defined(_M_X64)
-#if __AVX512F__
+#if __AVX512F__ && (defined(__x86_64__) || defined(_M_X64))
         TILE_N = std::min(TILE_N, ((N + nn_N - 1) / nn_N + 7) / 8 * 8);
-#else
+#elif __SSE2__
         TILE_N = std::min(TILE_N, ((N + nn_N - 1) / nn_N + 3) / 4 * 4);
-#endif // __AVX512F__
 #else
         TILE_N = std::min(TILE_N, ((N + nn_N - 1) / nn_N + 1) / 2 * 2);
-#endif // defined(__x86_64__) || defined(_M_X64)
+#endif // __AVX512F__
     }
 
     if (nT > 1)
@@ -13792,15 +13789,13 @@ static void get_optimal_tile_mnk_wq_int8(int M, int N, int K, int block_size, in
 
     if (constant_TILE_N > 0)
     {
-#if defined(__x86_64__) || defined(_M_X64)
-#if __AVX512F__
+#if __AVX512F__ && (defined(__x86_64__) || defined(_M_X64))
         TILE_N = (constant_TILE_N + 7) / 8 * 8;
-#else
+#elif __SSE2__
         TILE_N = (constant_TILE_N + 3) / 4 * 4;
-#endif // __AVX512F__
 #else
         TILE_N = (constant_TILE_N + 1) / 2 * 2;
-#endif // defined(__x86_64__) || defined(_M_X64)
+#endif // __AVX512F__
     }
 
     if (constant_TILE_K > 0)

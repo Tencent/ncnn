@@ -250,12 +250,12 @@ static void dequantize_B_tile_int4s(const Mat& B, const Mat& B_descales, Mat& BT
             const float* descales = pB_descales + (size_t)g * 16;
 
             const unsigned char* p = pB + (size_t)k0 * 8;
-            __m512 _descale = _mm512_loadu_ps(descales);
+            __m512 _descale = _mm512_load_ps(descales);
             for (int kk = 0; kk < max_kk0; kk++)
             {
                 __m128i _v = unpack_int4x16(p);
                 __m512 _f = _mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(_v));
-                _mm512_storeu_ps(pp, _mm512_mul_ps(_f, _descale));
+                _mm512_store_ps(pp, _mm512_mul_ps(_f, _descale));
                 p += 8;
                 pp += 16;
             }
@@ -275,17 +275,17 @@ static void dequantize_B_tile_int4s(const Mat& B, const Mat& B_descales, Mat& BT
             const float* descales = pB_descales + (size_t)g * 12;
 
             const unsigned char* p = pB + (size_t)k0 * 6;
-            __m128 _descale0 = _mm_loadu_ps(descales);
-            __m128 _descale1 = _mm_loadu_ps(descales + 4);
-            __m128 _descale2 = _mm_loadu_ps(descales + 8);
+            __m128 _descale0 = _mm_load_ps(descales);
+            __m128 _descale1 = _mm_load_ps(descales + 4);
+            __m128 _descale2 = _mm_load_ps(descales + 8);
             for (int kk = 0; kk < max_kk0; kk++)
             {
                 __m128i _v0 = cvtepi8_epi32_sse(unpack_int4x4(p));
                 __m128i _v1 = cvtepi8_epi32_sse(unpack_int4x4(p + 2));
                 __m128i _v2 = cvtepi8_epi32_sse(unpack_int4x4(p + 4));
-                _mm_storeu_ps(pp, _mm_mul_ps(_mm_cvtepi32_ps(_v0), _descale0));
-                _mm_storeu_ps(pp + 4, _mm_mul_ps(_mm_cvtepi32_ps(_v1), _descale1));
-                _mm_storeu_ps(pp + 8, _mm_mul_ps(_mm_cvtepi32_ps(_v2), _descale2));
+                _mm_store_ps(pp, _mm_mul_ps(_mm_cvtepi32_ps(_v0), _descale0));
+                _mm_store_ps(pp + 4, _mm_mul_ps(_mm_cvtepi32_ps(_v1), _descale1));
+                _mm_store_ps(pp + 8, _mm_mul_ps(_mm_cvtepi32_ps(_v2), _descale2));
                 p += 6;
                 pp += 12;
             }
@@ -305,14 +305,14 @@ static void dequantize_B_tile_int4s(const Mat& B, const Mat& B_descales, Mat& BT
             const float* descales = pB_descales + (size_t)g * 8;
 
             const unsigned char* p = pB + (size_t)k0 * 4;
-            __m128 _descale0 = _mm_loadu_ps(descales);
-            __m128 _descale1 = _mm_loadu_ps(descales + 4);
+            __m128 _descale0 = _mm_load_ps(descales);
+            __m128 _descale1 = _mm_load_ps(descales + 4);
             for (int kk = 0; kk < max_kk0; kk++)
             {
                 __m128i _v0 = cvtepi8_epi32_sse(unpack_int4x4(p));
                 __m128i _v1 = cvtepi8_epi32_sse(unpack_int4x4(p + 2));
-                _mm_storeu_ps(pp, _mm_mul_ps(_mm_cvtepi32_ps(_v0), _descale0));
-                _mm_storeu_ps(pp + 4, _mm_mul_ps(_mm_cvtepi32_ps(_v1), _descale1));
+                _mm_store_ps(pp, _mm_mul_ps(_mm_cvtepi32_ps(_v0), _descale0));
+                _mm_store_ps(pp + 4, _mm_mul_ps(_mm_cvtepi32_ps(_v1), _descale1));
                 p += 4;
                 pp += 8;
             }
@@ -331,11 +331,11 @@ static void dequantize_B_tile_int4s(const Mat& B, const Mat& B_descales, Mat& BT
             const float* descales = pB_descales + (size_t)g * 4;
 
             const unsigned char* p = pB + (size_t)k0 * 2;
-            __m128 _descale = _mm_loadu_ps(descales);
+            __m128 _descale = _mm_load_ps(descales);
             for (int kk = 0; kk < max_kk0; kk++)
             {
                 __m128i _v = cvtepi8_epi32_sse(unpack_int4x4(p));
-                _mm_storeu_ps(pp, _mm_mul_ps(_mm_cvtepi32_ps(_v), _descale));
+                _mm_store_ps(pp, _mm_mul_ps(_mm_cvtepi32_ps(_v), _descale));
                 p += 2;
                 pp += 4;
             }

@@ -1084,14 +1084,15 @@ static int gemm_transB_wq_fp32(const Mat& A, const Mat& B, const Mat& B_scales, 
 
     const int num_threads = std::min(opt.num_threads, N);
     Mat B_row;
-    B_row.create(K, num_threads, (size_t)4u, opt.workspace_allocator);
+    B_row.create(K, 1, num_threads, (size_t)4u, opt.workspace_allocator);
     if (B_row.empty())
         return -100;
 
     #pragma omp parallel for num_threads(num_threads)
     for (int j = 0; j < N; j++)
     {
-        float* ptrB = B_row.row(get_omp_thread_num());
+        const int tid = get_omp_thread_num();
+        float* ptrB = B_row.channel(tid);
 
         const unsigned char* ptr = B.row<const unsigned char>(j);
         const float* scales = B_scales.row(j);
@@ -1173,7 +1174,7 @@ static const float* prepare_A_row(const Mat& A, int transA, int rotation_group, 
     if (!transA && !rotation_group)
         return ptrA + i * A_hstep;
 
-    float* outptr = A_rows.row(tid);
+    float* outptr = A_rows.channel(tid);
     if (transA)
     {
         for (int k = 0; k < K; k++)
@@ -1272,7 +1273,7 @@ static int gemm_transB_int8s(const Mat& A, int transA, int rotation_group, const
     Mat A_rows;
     if (transA || rotation_group)
     {
-        A_rows.create(K, num_threads, (size_t)4u, opt.workspace_allocator);
+        A_rows.create(K, 1, num_threads, (size_t)4u, opt.workspace_allocator);
         if (A_rows.empty())
             return -100;
     }
@@ -1280,7 +1281,7 @@ static int gemm_transB_int8s(const Mat& A, int transA, int rotation_group, const
     Mat A_int8;
     if (use_int8)
     {
-        A_int8.create(K, num_threads, (size_t)1u, opt.workspace_allocator);
+        A_int8.create(K, 1, num_threads, (size_t)1u, opt.workspace_allocator);
         if (A_int8.empty())
             return -100;
     }
@@ -1298,7 +1299,7 @@ static int gemm_transB_int8s(const Mat& A, int transA, int rotation_group, const
         float A_descale = 0.f;
         if (use_int8)
         {
-            ptrA_int8 = A_int8.row<signed char>(tid);
+            ptrA_int8 = A_int8.channel(tid);
             A_descale = quantize_A_row_int8(ptrA, ptrA_int8, K);
         }
 

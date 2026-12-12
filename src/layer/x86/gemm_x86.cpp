@@ -5716,7 +5716,8 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
     const int nn_N = (N + TILE_N - 1) / TILE_N;
     const int nn_K = (K + TILE_K - 1) / TILE_K;
     const int BT_hstep = BT.w;
-    Mat topT(tile_m * tile_n, 1, nT, 4u, opt.workspace_allocator);
+    const int topT_size = (int)alignSize((size_t)tile_m * tile_n, NCNN_MALLOC_ALIGN / 4);
+    Mat topT(topT_size, 1, nT, 4u, opt.workspace_allocator);
     if (topT.empty())
         return -100;
 
@@ -5907,7 +5908,9 @@ int Gemm_x86::create_pipeline_wq_fp32(const Option& opt)
         BT = B_data;
     else
     {
-        BT.create(B_data.w, N, (size_t)1u);
+        // align four-column panels to 16 bytes
+        const int BT_hstep = (int)alignSize(B_data.w, 4);
+        BT.create(BT_hstep, N, (size_t)1u);
         if (BT.empty())
             return -100;
     }
@@ -6095,7 +6098,8 @@ int Gemm_x86::create_pipeline_wq_int8(const Option& opt)
     if (ncnn::cpu_support_x86_avx_vnni_int8())
         has_a_shift = false;
 #endif
-    const int BT_hstep = K + (has_a_shift && block_size >= 4 ? 4 * (K / block_size + (K % block_size >= 4)) : 0);
+    const int shift_count = has_a_shift && block_size >= 4 ? K / block_size + (K % block_size >= 4) : 0;
+    const int BT_hstep = (int)alignSize(K, 4) + shift_count * 4;
 
     int TILE_M, TILE_N, TILE_K;
     get_optimal_tile_mnk_wq_int8(0, N, K, block_size, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads);
@@ -6171,10 +6175,10 @@ static int convrot_A(const Mat& A, Mat& A_rotated, int M, int K, int transA, int
         __m128 _half = _mm_set1_ps(0.5f);
         for (int k = 0; k < K; k += 4)
         {
-            __m128 _v = _mm_loadu_ps(ptr + k);
+            __m128 _v = _mm_load_ps(ptr + k);
             __m128 _sum = _mm_add_ps(_v, _mm_shuffle_ps(_v, _v, _MM_SHUFFLE(2, 3, 0, 1)));
             _sum = _mm_mul_ps(_mm_add_ps(_sum, _mm_shuffle_ps(_sum, _sum, _MM_SHUFFLE(1, 0, 3, 2))), _half);
-            _mm_storeu_ps(ptr + k, _mm_sub_ps(_sum, _mm_shuffle_ps(_v, _v, _MM_SHUFFLE(0, 1, 2, 3))));
+            _mm_store_ps(ptr + k, _mm_sub_ps(_sum, _mm_shuffle_ps(_v, _v, _MM_SHUFFLE(0, 1, 2, 3))));
         }
 
         for (int stride = 4; stride < group; stride *= 4)
@@ -6184,15 +6188,15 @@ static int convrot_A(const Mat& A, Mat& A_rotated, int M, int K, int transA, int
                 for (int kk = 0; kk < stride; kk += 4)
                 {
                     float* p = ptr + k + kk;
-                    __m128 _a = _mm_loadu_ps(p);
-                    __m128 _b = _mm_loadu_ps(p + stride);
-                    __m128 _c = _mm_loadu_ps(p + stride * 2);
-                    __m128 _d = _mm_loadu_ps(p + stride * 3);
+                    __m128 _a = _mm_load_ps(p);
+                    __m128 _b = _mm_load_ps(p + stride);
+                    __m128 _c = _mm_load_ps(p + stride * 2);
+                    __m128 _d = _mm_load_ps(p + stride * 3);
                     __m128 _sum = _mm_mul_ps(_mm_add_ps(_mm_add_ps(_a, _b), _mm_add_ps(_c, _d)), _half);
-                    _mm_storeu_ps(p, _mm_sub_ps(_sum, _d));
-                    _mm_storeu_ps(p + stride, _mm_sub_ps(_sum, _c));
-                    _mm_storeu_ps(p + stride * 2, _mm_sub_ps(_sum, _b));
-                    _mm_storeu_ps(p + stride * 3, _mm_sub_ps(_sum, _a));
+                    _mm_store_ps(p, _mm_sub_ps(_sum, _d));
+                    _mm_store_ps(p + stride, _mm_sub_ps(_sum, _c));
+                    _mm_store_ps(p + stride * 2, _mm_sub_ps(_sum, _b));
+                    _mm_store_ps(p + stride * 3, _mm_sub_ps(_sum, _a));
                 }
             }
         }

@@ -35,13 +35,13 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
 #endif
 
     const int block_count = (K + block_size - 1) / block_size;
-    signed char* pp = BT_tile;
     float* pd = BT_descales_tile;
 
     int jj = 0;
 #if __ARM_NEON
     for (; jj + 3 < max_jj; jj += 4)
     {
+        signed char* pp = BT_tile.row<signed char>(jj);
         const signed char* p0 = B.row<const signed char>(j + jj);
         const signed char* p1 = B.row<const signed char>(j + jj + 1);
         const signed char* p2 = B.row<const signed char>(j + jj + 2);
@@ -205,6 +205,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
 #endif // __ARM_NEON
     for (; jj + 1 < max_jj; jj += 2)
     {
+        signed char* pp = BT_tile.row<signed char>(jj);
         const signed char* p0 = B.row<const signed char>(j + jj);
         const signed char* p1 = B.row<const signed char>(j + jj + 1);
         const float* ps0 = B_scales.row(j + jj);
@@ -316,6 +317,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
     }
     for (; jj < max_jj; jj++)
     {
+        signed char* pp = BT_tile.row<signed char>(jj);
         const signed char* p0 = B.row<const signed char>(j + jj);
         const float* ps0 = B_scales.row(j + jj);
 
@@ -5534,6 +5536,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
     const float* pAT_descales = AT_descales_tile;
     const int A_descales_hstep = AT_descales_tile.w;
     const signed char* pBT = BT_tile;
+    const int B_hstep = BT_tile.w;
     const float* pBT_descales = BT_descales_tile;
     const int block_count = (K + block_size - 1) / block_size;
     const int block_start = k / block_size;
@@ -5842,7 +5845,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             vst1q_f32(outptr + 24, _fsum6);
             vst1q_f32(outptr + 28, _fsum7);
             outptr += 32;
-            pB_panel += (size_t)4 * K;
+            pB_panel += (size_t)4 * B_hstep;
             pB_descales_panel += (size_t)4 * block_count;
         }
         for (; jj + 1 < max_jj; jj += 2)
@@ -6043,7 +6046,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             vst1q_f32(outptr + 8, _fsum2);
             vst1q_f32(outptr + 12, _fsum3);
             outptr += 16;
-            pB_panel += (size_t)2 * K;
+            pB_panel += (size_t)2 * B_hstep;
             pB_descales_panel += (size_t)2 * block_count;
         }
         for (; jj < max_jj; jj++)
@@ -6154,7 +6157,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             vst1q_f32(outptr, _fsum0);
             vst1q_f32(outptr + 4, _fsum1);
             outptr += 8;
-            pB_panel += K;
+            pB_panel += B_hstep;
             pB_descales_panel += block_count;
         }
         pAT += (size_t)8 * A_hstep;
@@ -6365,7 +6368,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             outptr += 4;
             vst1q_f32(outptr, _fsum3);
             outptr += 4;
-            pB_panel += (size_t)4 * K;
+            pB_panel += (size_t)4 * B_hstep;
             pB_descales_panel += (size_t)4 * block_count;
         }
         for (; jj + 1 < max_jj; jj += 2)
@@ -6512,7 +6515,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             vst1q_f32(outptr, _fsum0);
             vst1q_f32(outptr + 4, _fsum1);
             outptr += 8;
-            pB_panel += (size_t)2 * K;
+            pB_panel += (size_t)2 * B_hstep;
             pB_descales_panel += (size_t)2 * block_count;
         }
         for (; jj < max_jj; jj++)
@@ -6599,7 +6602,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 
             vst1q_f32(outptr, _fsum);
             outptr += 4;
-            pB_panel += K;
+            pB_panel += B_hstep;
             pB_descales_panel += block_count;
         }
         pAT += (size_t)4 * A_hstep;
@@ -6724,7 +6727,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             outptr += 4;
             vst1q_f32(outptr, _fsum1);
             outptr += 4;
-            pB_panel += (size_t)4 * K;
+            pB_panel += (size_t)4 * B_hstep;
             pB_descales_panel += (size_t)4 * block_count;
         }
 #endif // __ARM_NEON
@@ -6824,7 +6827,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 
             vst1q_f32(outptr, _fsum);
             outptr += 4;
-            pB_panel += (size_t)2 * K;
+            pB_panel += (size_t)2 * B_hstep;
             pB_descales_panel += (size_t)2 * block_count;
 #else
             const signed char* pB = pB_panel + (size_t)2 * k;
@@ -6905,7 +6908,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             outptr++;
             outptr[0] = fsum11;
             outptr++;
-            pB_panel += (size_t)2 * K;
+            pB_panel += (size_t)2 * B_hstep;
             pB_descales_panel += (size_t)2 * block_count;
 #endif // __ARM_NEON
         }
@@ -7039,7 +7042,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             outptr[1] = fsum10;
 #endif // __ARM_NEON
             outptr += 2;
-            pB_panel += K;
+            pB_panel += B_hstep;
             pB_descales_panel += block_count;
         }
         pAT += (size_t)2 * A_hstep;
@@ -7144,7 +7147,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 
             vst1q_f32(outptr, _fsum0);
             outptr += 4;
-            pB_panel += (size_t)4 * K;
+            pB_panel += (size_t)4 * B_hstep;
             pB_descales_panel += (size_t)4 * block_count;
         }
 #endif // __ARM_NEON
@@ -7316,7 +7319,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             outptr[1] = fsum01;
 #endif // __ARM_NEON
             outptr += 2;
-            pB_panel += (size_t)2 * K;
+            pB_panel += (size_t)2 * B_hstep;
             pB_descales_panel += (size_t)2 * block_count;
         }
         for (; jj < max_jj; jj++)
@@ -7409,7 +7412,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 
             outptr[0] = fsum00;
             outptr++;
-            pB_panel += K;
+            pB_panel += B_hstep;
             pB_descales_panel += block_count;
         }
         pAT += A_hstep;
