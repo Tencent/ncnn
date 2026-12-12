@@ -542,11 +542,15 @@ int Convolution_riscv::create_pipeline_int8_rvv(const Option& opt)
     const int num_input = weight_data_size / maxk / num_output;
 
     bool prefer_winograd = (opt.use_winograd23_convolution || opt.use_winograd43_convolution) && (num_input > 8 || num_output > 8);
-#if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
+#if NCNN_XSMTVDOT && __riscv_xsmtvdot
+    const bool use_xsmtvdot = opt.use_sgemm_convolution && csrr_vlenb() == 32;
+#elif NCNN_RUNTIME_CPU && NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
     const bool use_xsmtvdot = opt.use_sgemm_convolution && cpu_support_riscv_xsmtvdot() && csrr_vlenb() == 32;
+#else
+    const bool use_xsmtvdot = false;
+#endif
     if (use_xsmtvdot)
         prefer_winograd = false;
-#endif
 
     if (opt.use_winograd_convolution && prefer_winograd && kernel_w == 3 && kernel_h == 3 && dilation_w == 1 && dilation_h == 1 && stride_w == 1 && stride_h == 1)
     {
@@ -560,10 +564,9 @@ int Convolution_riscv::create_pipeline_int8_rvv(const Option& opt)
     }
     else if (opt.use_sgemm_convolution)
     {
-#if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
         if (use_xsmtvdot)
             nT = 0;
-#endif
+
         int ret = convolution_im2col_gemm_transform_kernel_int8_rvv(weight_data, weight_sgemm_data, num_input, num_output, kernel_w, kernel_h, opt);
         if (ret != 0)
             return ret;
@@ -667,7 +670,10 @@ int Convolution_riscv::forward_int8_rvv(const Mat& bottom_blob, Mat& top_blob, c
 
     const int num_input = bottom_blob_bordered.c * bottom_blob_bordered.elempack;
     bool prefer_winograd = (opt.use_winograd23_convolution || opt.use_winograd43_convolution) && (num_input > 8 || num_output > 8);
-#if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
+#if NCNN_XSMTVDOT && __riscv_xsmtvdot
+    if (opt.use_sgemm_convolution && csrr_vlenb() == 32)
+        prefer_winograd = false;
+#elif NCNN_RUNTIME_CPU && NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
     if (opt.use_sgemm_convolution && cpu_support_riscv_xsmtvdot() && csrr_vlenb() == 32)
         prefer_winograd = false;
 #endif

@@ -447,7 +447,7 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(riscv)")
         check_cxx_source_compiles("#include <riscv_vector.h>\nvfloat32m2_t test(vfloat32m2_t s, const __bf16* w, __bf16 v, size_t vl) { vbfloat16m1_t x = __riscv_vle16_v_bf16m1(w, vl); return __riscv_vfwmaccbf16_vf_f32m2(s, v, x, vl); }" NCNN_COMPILER_SUPPORT_RISCV_ZVFBFWMA)
 
         set(CMAKE_REQUIRED_FLAGS "-march=rv64gcv_xsmtvdot")
-        check_cxx_source_compiles("void test() { asm volatile(\"smt.vmadot v8, v0, v4\" : : : \"vl\", \"vtype\", \"v0\", \"v4\", \"v8\", \"v9\"); }" NCNN_COMPILER_SUPPORT_RISCV_XSMTVDOT)
+        check_cxx_source_compiles("void test() { asm volatile(\"smt.vmadot v8, v0, v4\" : : : \"vl\", \"vtype\", \"v0\", \"v4\", \"v8\", \"v9\"); }\nint test2() { return __riscv_xsmtvdot; }" NCNN_COMPILER_SUPPORT_RISCV_XSMTVDOT)
 
         set(CMAKE_REQUIRED_FLAGS "-march=rv64gc_zfh_xtheadvector -D__fp16=_Float16")
         check_cxx_source_compiles("#include <riscv_vector.h>\nvfloat16m8_t test(vfloat16m8_t s, vfloat16m8_t w, __fp16 v, size_t vl) { return __riscv_vfmacc_vf_f16m8(s, v, w, vl); }\nvfloat16m1x2_t test2(vfloat16m1_t x){ return __riscv_vcreate_v_f16m1x2(x, x); }\nint test3() { return __riscv_xtheadvector; }" NCNN_COMPILER_SUPPORT_RISCV_XTHEADVECTOR)
