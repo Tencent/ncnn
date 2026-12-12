@@ -3519,7 +3519,10 @@ void VkTransfer::record_upload(const Mat& src, VkMat& dst, const Option& opt, bo
     VkMat dst_staging;
     dst_staging.create_like(src_flattened, opt.staging_vkallocator);
     if (dst_staging.empty())
+    {
+        dst.release();
         return;
+    }
 
     // memcpy src_flattened to staging
     for (int b = 0; b < src_flattened.n; b++)

@@ -1,0 +1,127 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int transA = 0;
+layout(constant_id = 1) const int block_size = 0;
+layout(constant_id = 2) const int constantK = 1;
+layout(constant_id = 3) const int rotation_size = 0;
+
+layout(binding = 0) readonly buffer A_blob { sfp A_blob_data[]; };
+layout(binding = 1) writeonly buffer A_int8_blob { sint8vec4 A_int8_data[]; };
+layout(binding = 2) writeonly buffer A_descales_blob { float A_descales_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int K;
+    int K4;
+    int A_hstep;
+    int A_elempack;
+} p;
+
+shared float maxima[64];
+shared float rotated[constantK];
+
+float load_a(int m, int k)
+{
+    const int row = transA == 1 ? k : m;
+    const int col = transA == 1 ? m : k;
+    int offset = row * p.A_hstep + col;
+    if (p.A_elempack == 4)
+        offset = ((row >> 2) * p.A_hstep + col) * 4 + (row & 3);
+    else if (p.A_elempack != 1)
+        offset = (row / p.A_elempack * p.A_hstep + col) * p.A_elempack + row % p.A_elempack;
+    return float(buffer_ld1(A_blob_data, offset));
+}
+
+void main()
+{
+    const int lane = int(gl_LocalInvocationID.x);
+    // the host may round the workgroup up to a full subgroup
+    const int lanes = block_size == 32 ? 8 : 64;
+    const int m = int(gl_WorkGroupID.y);
+    const int g = int(gl_WorkGroupID.x);
+    const int K4 = block_size == 32 ? 8 : p.K4;
+    const int k4_start = g * K4;
+
+    float amax = 0.f;
+    vec4 v32 = vec4(0.f);
+    if (block_size == 32)
+    {
+        if (lane < lanes)
+        {
+            const int k = (k4_start + lane) * 4;
+            v32 = vec4(load_a(m, k), load_a(m, k + 1), load_a(m, k + 2), load_a(m, k + 3));
+            const vec4 v = abs(v32);
+            amax = max(max(v.r, v.g), max(v.b, v.a));
+        }
+    }
+    else
+    {
+        if (rotation_size != 0)
+        {
+            for (int k = lane; lane < lanes && k < constantK; k += lanes)
+                rotated[k] = load_a(m, k);
+            barrier();
+
+            for (int stride = 1; stride < rotation_size; stride *= 4)
+            {
+                for (int i = lane; lane < lanes && i < constantK / 4; i += lanes)
+                {
+                    const int a = i / stride * (stride * 4) + i % stride;
+                    const int b = a + stride;
+                    const int c = b + stride;
+                    const int d = c + stride;
+                    const vec4 x = vec4(rotated[a], rotated[b], rotated[c], rotated[d]);
+                    const vec4 y = vec4((x.r + x.g + x.b + x.a) * 0.5f) - x.abgr;
+                    rotated[a] = y.r;
+                    rotated[b] = y.g;
+                    rotated[c] = y.b;
+                    rotated[d] = y.a;
+                }
+                barrier();
+            }
+        }
+
+        for (int k = lane; lane < lanes && k < p.K; k += lanes)
+        {
+            const float v = rotation_size != 0 ? rotated[k] : load_a(m, k);
+            amax = max(amax, abs(v));
+        }
+    }
+    if (lane < lanes)
+        maxima[lane] = amax;
+    barrier();
+
+    for (int step = lanes / 2; step > 0; step /= 2)
+    {
+        if (lane < step)
+            maxima[lane] = max(maxima[lane], maxima[lane + step]);
+        barrier();
+    }
+
+    const float descale = maxima[0] / 127.f;
+    const float scale = maxima[0] == 0.f ? 1.f : 127.f / maxima[0];
+    if (lane == 0)
+        A_descales_data[m * (p.K4 / K4) + g] = descale;
+
+    if (lane >= lanes)
+        return;
+
+    for (int k4 = lane; k4 < K4; k4 += lanes)
+    {
+        vec4 v = v32;
+        if (block_size == 0)
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                const int k = k4 * 4 + i;
+                if (k < p.K)
+                    v[i] = rotation_size != 0 ? rotated[k] : load_a(m, k);
+            }
+        }
+        v *= scale;
+        i8buffer_st4(A_int8_data, m * p.K4 + k4_start + k4, float2int8vec4(v));
+    }
+}

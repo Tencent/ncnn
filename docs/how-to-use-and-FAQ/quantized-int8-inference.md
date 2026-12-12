@@ -177,6 +177,59 @@ For quick conversion without saving a table, `ncnnllm2int` can still compute sca
 
 This format is signed symmetric scale-only. Zero point is not used.
 
+## Transformer weight import and quantization
+
+Build with `NCNN_WEIGHT_QUANT=ON` and `NCNN_BUILD_TOOLS=ON`. Use `NCNN_VULKAN=ON` for the Vulkan paths. The tools emit standard ncnn `.param` and `.bin` files using magic `7767517`.
+
+`ncnnllm2table`, `ncnnllm2int`, `ncnndit2table` and `ncnndit2int` take ncnn models as input. GGUF and ComfyUI checkpoints have their own import commands.
+
+### Qwen3-0.6B GGUF Q8_0
+
+```shell
+./ncnngguf2ncnn Qwen3-0.6B-Q8_0.gguf benchmark/models/llm/qwen3_0.6b_decoder.ncnn.param qwen3
+```
+
+Use the generated embedding, decoder and output projection graphs with the Qwen3 tokenization and KV cache flow. For tied weights, load both the embedding and output projection graphs with `qwen3.embed.ncnn.bin`. The tool reports which binary to use. For CPU and Vulkan, set `Net::opt.use_int8_inference` before loading the model. Enabling it selects dynamic K32 activation quantization. Disabling it uses floating-point activations.
+
+With `Net::opt.use_mapped_model_loading`, the tied graphs can share the file-backed pages containing the quantized codes. The output projection's packed CPU weights or Vulkan weights have their own storage. `Embed` decodes the requested rows on CPU.
+
+### Quantize an ncnn DiT model
+
+`ncnndit2int` converts a floating-point ncnn `.param/.bin` model. It can compute the weight scales directly or read a table from `ncnndit2table`.
+
+```shell
+./ncnndit2int in.param in.bin out-int8.param out-int8.bin storage=bf16
+./ncnndit2int in.param in.bin out-int6.param out-int6.bin bits=6 block=64 storage=bf16
+./ncnndit2int in.param in.bin out-int4.param out-int4.bin bits=4 block=64 storage=bf16
+
+./ncnndit2table in.param in.bin model.dit.table convrot=auto method=mseclip include=layers.txt
+./ncnndit2int in.param in.bin out-convrot.param out-convrot.bin model.dit.table storage=bf16
+```
+
+Weight-only INT8 is the default and uses one scale per output channel. Weight-only INT6 and INT4 pack signed weights in K groups of 32, 64 (default) or 128. All three support `method=minmax` (default) and `method=mseclip`. FP16 and BF16 weights are loaded in FP32 for conversion.
+
+For ConvRot INT8, set `convrot=auto` or give a regular Hadamard group size such as `convrot=256`. The tool rotates weights along K before calculating their scales. `auto` selects the largest of 256, 64, 16 and 4 that divides each layer's K and skips dimensions without a valid group. An explicit group must divide K for each selected eligible Gemm. A layer listed in `include` must support the requested conversion unless also excluded. The resulting layer uses mode 902 and quantizes activations at inference time.
+
+Optional `include=file` and `exclude=file` take one Gemm layer name per line. `storage` controls tagged floating-point weights in the output. Keep the same storage option when comparing direct and table-driven conversion.
+
+The DiT table records a row for each Gemm. A `keep` row leaves that layer's quantization as is. Quantized rows record the mode, dimensions and the scale values in output-channel order. INT4 and INT6 store divisors in K-group order within each channel. INT8 stores multipliers. A row with no scale values requests recomputation using its settings.
+
+```text
+gemm_0 bits=8 block=0 convrot=256 method=mseclip N=3840 K=3840
+gemm_1 bits=4 block=64 convrot=0 method=minmax N=3840 K=3840
+gemm_2 keep
+```
+
+### ComfyUI ConvRot INT8
+
+```shell
+./ncnncomfy2int8 in.param in.bin checkpoint.safetensors out.param out.bin layers
+```
+
+Use `context_refiner`, `noise_refiner` or `layers` for the corresponding Z-Image-Turbo transformer graph. For a custom graph, pass a mapping file instead with one `gemm_layer comfy_module first_output_row` entry per line. The converter preserves the stored INT8 weights and scales. The runtime rotates the activation along K. For dynamic INT8, the CPU and Vulkan devices with hardware INT8 support quantize each rotated row and perform W8A8. When dynamic INT8 is disabled or unsupported, the floating-point path uses the same rotation and compressed weights.
+
+With the built-in Z-Image-Turbo graphs, use `-` in place of `in.bin` to source the refiner weights directly from the checkpoint. Use the original `in.bin` with custom mappings. Use `storage=fp16` or `storage=bf16` to change the precision of tagged floating-point weights. The default is `storage=fp32`.
+
 ## use ncnn int8 inference
 
 the ncnn library would use int8 inference automatically, nothing changed in your code

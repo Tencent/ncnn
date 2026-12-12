@@ -38,7 +38,6 @@ macro(ncnn_add_layer_test class)
 endmacro()
 
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../src)
-include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../src/layer)
 
 if(NCNN_PIXEL_AFFINE)
     ncnn_add_test(mat_pixel_affine)

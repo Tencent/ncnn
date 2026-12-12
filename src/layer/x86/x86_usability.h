@@ -308,6 +308,16 @@ static NCNN_FORCEINLINE __m128i _mm_comp_mullo_epi32(const __m128i& a, const __m
 #endif
 }
 
+static NCNN_FORCEINLINE __m128i _mm_comp_cvtepi8_epi32(const __m128i& a)
+{
+#if __SSE4_1__
+    return _mm_cvtepi8_epi32(a);
+#else
+    __m128i _v = _mm_unpacklo_epi8(a, _mm_cmpgt_epi8(_mm_setzero_si128(), a));
+    return _mm_unpacklo_epi16(_v, _mm_srai_epi16(_v, 15));
+#endif
+}
+
 static NCNN_FORCEINLINE float _mm_reduce_add_ps(const __m128& x128)
 {
     const __m128 x64 = _mm_add_ps(x128, _mm_movehl_ps(x128, x128));

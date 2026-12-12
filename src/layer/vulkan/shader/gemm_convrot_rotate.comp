@@ -1,0 +1,64 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int rotation_size = 256;
+layout(constant_id = 1) const int transA = 0;
+layout(constant_id = 2) const int local_size_x = 64;
+
+layout(binding = 0) readonly buffer A_blob { sfp A_blob_data[]; };
+layout(binding = 1) writeonly buffer A_rotated_blob { sfp A_rotated_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int K;
+    int A_hstep;
+    int A_elempack;
+} p;
+
+shared float v[rotation_size];
+
+void main()
+{
+    const int lane = int(gl_LocalInvocationID.x);
+    const int m = int(gl_WorkGroupID.y);
+    const int k0 = int(gl_WorkGroupID.x) * rotation_size;
+
+    for (int i = lane; i < rotation_size; i += local_size_x)
+    {
+        const int k = k0 + i;
+        const int row = transA == 1 ? k : m;
+        const int col = transA == 1 ? m : k;
+        int offset = row * p.A_hstep + col;
+        if (p.A_elempack == 4)
+            offset = ((row >> 2) * p.A_hstep + col) * 4 + (row & 3);
+        else if (p.A_elempack != 1)
+            offset = (row / p.A_elempack * p.A_hstep + col) * p.A_elempack + row % p.A_elempack;
+        v[i] = float(buffer_ld1(A_blob_data, offset));
+    }
+    barrier();
+
+    for (int stride = 1; stride < rotation_size; stride *= 4)
+    {
+        for (int i = lane; i < rotation_size / 4; i += local_size_x)
+        {
+            const int a = (i / stride) * (stride * 4) + i % stride;
+            const int b = a + stride;
+            const int c = b + stride;
+            const int d = c + stride;
+            const vec4 x = vec4(v[a], v[b], v[c], v[d]);
+            const vec4 y = vec4((x.r + x.g + x.b + x.a) * 0.5f) - x.abgr;
+            v[a] = y.r;
+            v[b] = y.g;
+            v[c] = y.b;
+            v[d] = y.a;
+        }
+        barrier();
+    }
+
+    for (int i = lane; i < rotation_size; i += local_size_x)
+    {
+        buffer_st1(A_rotated_data, m * p.K + k0 + i, afp(v[i]));
+    }
+}

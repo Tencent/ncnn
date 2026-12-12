@@ -4,10 +4,15 @@
 #ifndef NCNNLLM_QUANT_H
 #define NCNNLLM_QUANT_H
 
+#include "layer/gemm.h"
+#include "layer/multiheadattention.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <limits.h>
+#include <math.h>
+#include <stdint.h>
 
 enum
 {
@@ -59,8 +64,8 @@ static inline int llm_weight_quantize_packed_k_bytes(int constantK, int weight_b
     if (constantK <= 0 || weight_bits <= 0)
         return -1;
 
-    const size_t packed_k_bytes = ((size_t)constantK * weight_bits + 7) / 8;
-    if (packed_k_bytes > (size_t)INT_MAX)
+    const uint64_t packed_k_bytes = ((uint64_t)constantK * weight_bits + 7) / 8;
+    if (packed_k_bytes > (uint64_t)INT_MAX)
         return -1;
 
     return (int)packed_k_bytes;
@@ -69,29 +74,20 @@ static inline int llm_weight_quantize_packed_k_bytes(int constantK, int weight_b
 static inline int float2int_weight(float v, int weight_bits)
 {
     const int qmax = (1 << (weight_bits - 1)) - 1;
-    int q = static_cast<int>(roundf(v));
-    if (q > qmax)
-        q = qmax;
-    if (q < -qmax)
-        q = -qmax;
-
-    return q;
+    return static_cast<int>(roundf(std::max(-(float)qmax, std::min((float)qmax, v))));
 }
 
 static inline void pack_signed_weight(unsigned char* ptr, int k, int weight_bits, int q)
 {
     const unsigned int mask = (1u << weight_bits) - 1u;
-    const unsigned int v = (unsigned int)q & mask;
-    const int bit_offset = k * weight_bits;
+    const uint64_t bit_offset = (uint64_t)k * weight_bits;
+    const size_t byte_offset = (size_t)(bit_offset / 8);
+    const int shift = (int)(bit_offset % 8);
+    const unsigned int v = ((unsigned int)q & mask) << shift;
 
-    for (int b = 0; b < weight_bits; b++)
-    {
-        if (v & (1u << b))
-        {
-            const int out_bit = bit_offset + b;
-            ptr[out_bit / 8] |= (unsigned char)(1u << (out_bit % 8));
-        }
-    }
+    ptr[byte_offset] |= (unsigned char)v;
+    if (shift + weight_bits > 8)
+        ptr[byte_offset + 1] |= (unsigned char)(v >> 8);
 }
 
 static inline const char* gemm_name(const ncnn::Gemm* gemm)
@@ -186,22 +182,22 @@ static inline bool is_supported_llm_multiheadattention(const ncnn::MultiHeadAtte
     return true;
 }
 
-static inline float choose_weight_scale(const float* ptr, int size, int weight_bits, int method)
+static inline float choose_weight_scale(const float* ptr, int size, int weight_bits, int method, float absmax = 0.f)
 {
-    float absmax = 0.f;
-    for (int i = 0; i < size; i++)
+    if (absmax == 0.f)
     {
-        absmax = std::max(absmax, (float)fabs(ptr[i]));
+        for (int i = 0; i < size; i++)
+            absmax = std::max(absmax, (float)fabs(ptr[i]));
+
+        if (absmax == 0.f)
+            return 1.f;
     }
 
-    if (absmax == 0.f)
-        return 1.f;
-
     const int qmax = (1 << (weight_bits - 1)) - 1;
-    if (method != LLM_QUANT_METHOD_MSECLIP)
-        return (float)qmax / absmax;
-
     float best_scale = (float)qmax / absmax;
+    if (method != LLM_QUANT_METHOD_MSECLIP)
+        return best_scale;
+
     float best_error = 0.f;
     for (int i = 0; i < size; i++)
     {
@@ -236,11 +232,21 @@ static inline float choose_weight_scale(const float* ptr, int size, int weight_b
     return best_scale;
 }
 
+static inline void make_weight_scales_row(const float* ptr, int K, int block_count, int block_size, int weight_bits, int method, float* scale_ptr)
+{
+    for (int b = 0; b < block_count; b++)
+    {
+        const int k0 = b * block_size;
+        const int max_kk = std::min(block_size, K - k0);
+        scale_ptr[b] = choose_weight_scale(ptr + k0, max_kk, weight_bits, method);
+    }
+}
+
 static inline int make_weight_scales(const ncnn::Mat& weight_data, int block_size, int weight_bits, int method, ncnn::Mat& weight_data_quantize_scales, int num_threads = 1)
 {
     const int constantN = weight_data.h;
     const int constantK = weight_data.w;
-    const int block_count = (constantK + block_size - 1) / block_size;
+    const int block_count = (constantK - 1) / block_size + 1;
 
     weight_data_quantize_scales.create(block_count, constantN);
     if (weight_data_quantize_scales.empty())
@@ -252,22 +258,33 @@ static inline int make_weight_scales(const ncnn::Mat& weight_data, int block_siz
         const float* ptr = weight_data.row(n);
         float* scale_ptr = weight_data_quantize_scales.row(n);
 
-        for (int b = 0; b < block_count; b++)
-        {
-            const int k0 = b * block_size;
-            const int max_kk = std::min(block_size, constantK - k0);
-            scale_ptr[b] = choose_weight_scale(ptr + k0, max_kk, weight_bits, method);
-        }
+        make_weight_scales_row(ptr, constantK, block_count, block_size, weight_bits, method, scale_ptr);
     }
 
     return 0;
 }
 
-static inline int pack_weight_data(const ncnn::Mat& weight_data, const ncnn::Mat& weight_data_quantize_scales, int block_size, int weight_bits, ncnn::Mat& weight_data_quantized)
+static inline void pack_weight_data_row(const float* ptr, int K, int block_count, int block_size, int weight_bits, const float* scale_ptr, unsigned char* qptr)
+{
+    for (int b = 0; b < block_count; b++)
+    {
+        const int k0 = b * block_size;
+        const int max_kk = std::min(block_size, K - k0);
+        const float scale = scale_ptr[b];
+
+        for (int k = 0; k < max_kk; k++)
+        {
+            const int q = float2int_weight(ptr[k0 + k] * scale, weight_bits);
+            pack_signed_weight(qptr, k0 + k, weight_bits, q);
+        }
+    }
+}
+
+static inline int pack_weight_data(const ncnn::Mat& weight_data, const ncnn::Mat& weight_data_quantize_scales, int block_size, int weight_bits, ncnn::Mat& weight_data_quantized, int num_threads = 1)
 {
     const int constantN = weight_data.h;
     const int constantK = weight_data.w;
-    const int block_count = (constantK + block_size - 1) / block_size;
+    const int block_count = (constantK - 1) / block_size + 1;
 
     if (weight_data_quantize_scales.w != block_count || weight_data_quantize_scales.h != constantN)
     {
@@ -283,24 +300,14 @@ static inline int pack_weight_data(const ncnn::Mat& weight_data, const ncnn::Mat
 
     memset(weight_data_quantized.data, 0, weight_data_quantized.total() * weight_data_quantized.elemsize);
 
+    #pragma omp parallel for num_threads(num_threads)
     for (int n = 0; n < constantN; n++)
     {
         const float* ptr = weight_data.row(n);
         const float* scale_ptr = weight_data_quantize_scales.row(n);
         unsigned char* qptr = weight_data_quantized.row<unsigned char>(n);
 
-        for (int b = 0; b < block_count; b++)
-        {
-            const int k0 = b * block_size;
-            const int max_kk = std::min(block_size, constantK - k0);
-            const float scale = scale_ptr[b];
-
-            for (int k = 0; k < max_kk; k++)
-            {
-                const int q = float2int_weight(ptr[k0 + k] * scale, weight_bits);
-                pack_signed_weight(qptr, k0 + k, weight_bits, q);
-            }
-        }
+        pack_weight_data_row(ptr, constantK, block_count, block_size, weight_bits, scale_ptr, qptr);
     }
 
     return 0;

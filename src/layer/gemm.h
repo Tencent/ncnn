@@ -22,10 +22,13 @@ public:
     virtual int forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 
 protected:
-    int get_weight_block_quantize_params(int& weight_bits, int& block_size, bool& has_input_scale) const;
+    int resolve_broadcast_type_C(const Mat& C, int M, int N) const;
 
 #if NCNN_WEIGHT_QUANT
-    int forward_weight_block_quantize(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
+    int forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
+
+    bool use_wq_int8(const Option& opt) const;
+    int make_B_descales(Mat& B_descales) const;
 #endif
 
 #if NCNN_INT8
@@ -56,9 +59,10 @@ public:
         int int8_scale_term;
     };
     int weight_block_quantize;
-    int weight_block_quantize_bits;
-    int weight_block_quantize_block_size;
-    bool weight_block_quantize_has_input_scale;
+    int weight_bits; // 0=unquantized or legacy int8, 4/6/8=quantized B
+    int weight_block_size;
+    bool weight_has_input_scale;
+    int weight_int8_rotation;
 
     int constant_TILE_M;
     int constant_TILE_N;
@@ -75,8 +79,15 @@ public:
 #endif
 
 #if NCNN_WEIGHT_QUANT
+    // block quantized constant B, one divisor per block as with the int8 scales
     Mat B_data_quantize_scales;
+    // block quantized constant B with input scale, multiplied with A along K
     Mat B_data_input_scales;
+
+    // quantize_term 900-902, these are multipliers as stored by the source format
+    // 900 keeps K / 32 little-endian fp16 values per output row as raw bytes [K / 32 * 2, N]
+    // 901 and 902 keep one fp32 value per output row [1, N]
+    Mat B_data_descales;
 #endif
 };
 
