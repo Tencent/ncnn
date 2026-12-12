@@ -3827,6 +3827,19 @@ uint64_t VkTransfer::pending_upload_total() const
     return d->pending_upload_total;
 }
 
+int VkTransfer::submit_and_wait_if_needed()
+{
+    // commit as soon as we collect 256M pending
+    if (d->pending_upload_total <= 256 * 1024 * 1024)
+        return 0;
+
+    int ret = submit_and_wait();
+    if (ret != 0)
+        return ret;
+
+    return reset();
+}
+
 } // namespace ncnn
 
 #endif // NCNN_VULKAN
