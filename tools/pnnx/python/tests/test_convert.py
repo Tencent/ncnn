@@ -3,6 +3,7 @@
 
 import pytest
 import pnnx
+import subprocess
 
 import torch
 import torch.nn as nn
@@ -41,3 +42,11 @@ def test_convert():
     b0, b1, b2, b3 = net2(x, y, z, w)
 
     assert torch.equal(a0, b0) and torch.equal(a1, b1) and torch.equal(a2, b2) and torch.equal(a3, b3)
+
+
+def test_convert_does_not_load_stale_output_on_failure(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "missing_pnnx.py").write_text("class Model: pass\n")
+
+    with pytest.raises(subprocess.CalledProcessError):
+        pnnx.convert("missing.pt", input_shapes=[[1, 4]], input_types=["f32"])
