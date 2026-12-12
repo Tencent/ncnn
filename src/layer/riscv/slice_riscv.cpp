@@ -26,7 +26,7 @@ Slice_riscv::Slice_riscv()
 }
 
 #if __riscv_vector
-static void slice_copy_pack1(const unsigned char* ptr, unsigned char* outptr, int size, size_t elemsize, size_t stride)
+static void slice_copy_pack1(const unsigned char* ptr, unsigned char* outptr, size_t size, size_t elemsize, size_t stride)
 {
     if (elemsize == 1)
     {
@@ -67,7 +67,7 @@ static void slice_copy_pack1(const unsigned char* ptr, unsigned char* outptr, in
         return;
     }
 
-    for (int i = 0; i < size; i++)
+    for (size_t i = 0; i < size; i++)
     {
         memcpy(outptr, ptr, elemsize);
         ptr += stride;
@@ -95,13 +95,32 @@ int Slice_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
     const size_t elemsize = bottom_blob.elemsize;
     const size_t elemsize1 = elemsize / elempack;
     const int packn = (elemsize1 == 1 || elemsize1 == 2 || elemsize1 == 4) ? csrr_vlenb() / elemsize1 : 1;
-    int axis_size = d;
+
+    int axis_size;
+    size_t size = 1;
+    size_t n = 1;
     if (positive_axis == 0)
+    {
         axis_size = (dims == 1 ? w : dims == 2 ? h : channels) * elempack;
+        size = dims == 2 ? w : (size_t)w * h * d;
+    }
     else if (positive_axis == dims - 1)
+    {
         axis_size = w;
+        n = dims == 2 ? 1 : (size_t)h * d;
+    }
     else if (positive_axis == dims - 2)
+    {
         axis_size = h;
+        size = w;
+        n = d;
+    }
+    else // if (dims == 4 && positive_axis == 1)
+    {
+        axis_size = d;
+        size = (size_t)w * h;
+    }
+
     const int* slices_ptr = slices;
     const int* indices_ptr = indices;
 
@@ -147,16 +166,7 @@ int Slice_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
 
         if (positive_axis == 0)
         {
-            int out_elempack = 1;
-            if (opt.use_packing_layout && elempack > 1)
-            {
-                // unaligned int8 slices use strided loads into pack1
-                if (offset % elempack == 0 || elemsize1 != 1)
-                {
-                    out_elempack = slice % packn == 0 ? packn : 1;
-                }
-            }
-
+            const int out_elempack = opt.use_packing_layout && elempack > 1 && slice % packn == 0 ? packn : 1;
             const size_t out_elemsize = elemsize1 * out_elempack;
             const int out_channels = slice / out_elempack;
 
@@ -179,7 +189,6 @@ int Slice_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                 if (top_blob.empty())
                     return -100;
 
-                const int size = dims == 2 ? w : w * h * d;
                 const size_t src_stride = dims == 2 ? w * elemsize : bottom_blob.cstep * elemsize;
                 const size_t dst_stride = dims == 2 ? w * out_elemsize : top_blob.cstep * out_elemsize;
                 const unsigned char* ptr = bottom_blob;
@@ -211,10 +220,11 @@ int Slice_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                                 const int lanes = std::min(elempack - l, out_elempack - k);
                                 const unsigned char* sptr = ptr + q / elempack * src_stride + l * elemsize1;
                                 unsigned char* outptr0 = dptr + k * elemsize1;
-                                const size_t bytes = lanes * elemsize1;
-                                for (int j = 0; j < size; j++)
+                                const size_t vl = __riscv_vsetvl_e8m1(lanes * elemsize1);
+                                for (size_t j = 0; j < size; j++)
                                 {
-                                    memcpy(outptr0, sptr, bytes);
+                                    vuint8m1_t _p = __riscv_vle8_v_u8m1(sptr, vl);
+                                    __riscv_vse8_v_u8m1(outptr0, _p, vl);
                                     sptr += elemsize;
                                     outptr0 += out_elemsize;
                                 }
@@ -239,8 +249,6 @@ int Slice_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
             if (top_blob.empty())
                 return -100;
 
-            const int size = positive_axis == dims - 1 ? 1 : positive_axis == dims - 2 ? w : w * h;
-            const int n = dims == 2 ? 1 : w * h * d / (axis_size * size);
             const int outer_size = dims == 2 ? h : channels;
             const size_t src_stride = dims == 2 ? w * elemsize : bottom_blob.cstep * elemsize;
             const size_t dst_stride = dims == 2 ? outw * elemsize : top_blob.cstep * elemsize;
@@ -253,7 +261,7 @@ int Slice_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
             {
                 const unsigned char* sptr = ptr + p * src_stride + (size_t)offset * size * elemsize;
                 unsigned char* dptr = outptr + p * dst_stride;
-                for (int j = 0; j < n; j++)
+                for (size_t j = 0; j < n; j++)
                 {
                     memcpy(dptr, sptr, bytes);
                     sptr += (size_t)axis_size * size * elemsize;
