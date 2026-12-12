@@ -249,8 +249,7 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
     }
     for (; jj < max_jj; jj++)
     {
-        if (BT.data != B.data)
-            memcpy(BT.row<unsigned char>(j + jj), B.row<const unsigned char>(j + jj), B.w);
+        memcpy(BT.row<unsigned char>(j + jj), B.row<const unsigned char>(j + jj), B.w);
 
         float* descales = BT_descales.row(j + jj);
         const float* scales = B_scales.row(j + jj);
@@ -265,15 +264,7 @@ static inline __m128i unpack_int6x16(const unsigned char* ptr)
     int tail;
     memcpy(&tail, ptr + 8, sizeof(tail));
     __m128i _v = _mm_or_si128(_mm_loadl_epi64((const __m128i*)ptr), _mm_slli_si128(_mm_cvtsi32_si128(tail), 8));
-#if __SSSE3__
     _v = _mm_shuffle_epi8(_v, _mm_setr_epi8(0, 1, 2, -1, 3, 4, 5, -1, 6, 7, 8, -1, 9, 10, 11, -1));
-#else
-    __m128i _v0 = _mm_and_si128(_v, _mm_setr_epi32(0xffffff, 0, 0, 0));
-    __m128i _v1 = _mm_and_si128(_mm_slli_si128(_v, 1), _mm_setr_epi32(0, 0xffffff, 0, 0));
-    __m128i _v2 = _mm_and_si128(_mm_slli_si128(_v, 2), _mm_setr_epi32(0, 0, 0xffffff, 0));
-    __m128i _v3 = _mm_and_si128(_mm_slli_si128(_v, 3), _mm_setr_epi32(0, 0, 0, 0xffffff));
-    _v = _mm_or_si128(_mm_or_si128(_v0, _v1), _mm_or_si128(_v2, _v3));
-#endif // __SSSE3__
     __m128i _q0 = _mm_and_si128(_v, _mm_set1_epi32(0x0000003f));
     __m128i _q1 = _mm_and_si128(_mm_slli_epi32(_v, 2), _mm_set1_epi32(0x00003f00));
     __m128i _q2 = _mm_and_si128(_mm_slli_epi32(_v, 4), _mm_set1_epi32(0x003f0000));

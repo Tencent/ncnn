@@ -119,8 +119,7 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
     }
     for (; jj < max_jj; jj++)
     {
-        if (BT.data != B.data)
-            memcpy(BT.row<unsigned char>(j + jj), B.row<const unsigned char>(j + jj), B.w);
+        memcpy(BT.row<unsigned char>(j + jj), B.row<const unsigned char>(j + jj), B.w);
 
         float* descales = BT_descales.row(j + jj);
         const float* scales = B_scales.row(j + jj);

@@ -7531,9 +7531,7 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
             {
                 if (output_transpose)
                 {
-#if __AVX__
 #if !(defined(__x86_64__) || defined(_M_X64))
-#if __AVX512F__
                     if (out_elempack == 16)
                     {
                         transpose16x4_ps(_f0, _f1, _f2, _f3);
@@ -7556,7 +7554,6 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                         _mm_store_ps(p1 + 224, _mm512_extractf32x4_ps(_f3, 2));
                         _mm_store_ps(p1 + 240, _mm512_extractf32x4_ps(_f3, 3));
                     }
-#endif // __AVX512F__
 #endif // !(defined(__x86_64__) || defined(_M_X64))
                     if (out_elempack == 8)
                     {
@@ -7580,7 +7577,6 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                         _mm_store_ps(p1 + 112, _mm512_extractf32x4_ps(_f3, 2));
                         _mm_store_ps(p1 + 120, _mm512_extractf32x4_ps(_f3, 3));
                     }
-#endif // __AVX__
                     if (out_elempack == 4)
                     {
                         __m128 _r0 = _mm512_extractf32x4_ps(_f0, 0);
@@ -7700,9 +7696,7 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 __m256i _bf3 = float2bfloat_avx512(_f3);
                 if (output_transpose)
                 {
-#if __AVX__
 #if !(defined(__x86_64__) || defined(_M_X64))
-#if __AVX512F__
                     if (out_elempack == 16)
                     {
                         transpose16x4_epi16(_bf0, _bf1, _bf2, _bf3);
@@ -7725,7 +7719,6 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                         _mm_storel_epi64((__m128i*)(p1 + 224), _mm256_extractf128_si256(_bf3, 1));
                         _mm_storeh_pd((double*)(p1 + 240), _mm_castsi128_pd(_mm256_extractf128_si256(_bf3, 1)));
                     }
-#endif // __AVX512F__
 #endif // !(defined(__x86_64__) || defined(_M_X64))
                     if (out_elempack == 8)
                     {
@@ -7749,7 +7742,6 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                         _mm_storel_epi64((__m128i*)(p1 + 112), _mm256_extractf128_si256(_bf3, 1));
                         _mm_storeh_pd((double*)(p1 + 120), _mm_castsi128_pd(_mm256_extractf128_si256(_bf3, 1)));
                     }
-#endif // __AVX__
                     if (out_elempack == 4)
                     {
                         transpose16x4_epi16(_bf0, _bf1, _bf2, _bf3);
@@ -8813,7 +8805,6 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
             {
                 if (output_transpose)
                 {
-#if __AVX__
 #if !(defined(__x86_64__) || defined(_M_X64))
 #if __AVX512F__
                     if (out_elempack == 16)
@@ -8846,7 +8837,6 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                         _mm_store_ps(p1 + 48, _mm256_extractf128_ps(_f3, 0));
                         _mm_store_ps(p1 + 56, _mm256_extractf128_ps(_f3, 1));
                     }
-#endif // __AVX__
                     if (out_elempack == 4)
                     {
                         transpose8x4_ps(_f0, _f1, _f2, _f3);
@@ -8912,7 +8902,6 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 __m128i _bf3 = float2bfloat_avx(_f3);
                 if (output_transpose)
                 {
-#if __AVX__
 #if !(defined(__x86_64__) || defined(_M_X64))
 #if __AVX512F__
                     if (out_elempack == 16)
@@ -8945,7 +8934,6 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                         _mm_storel_epi64((__m128i*)(p1 + 48), _bf3);
                         _mm_storeh_pd((double*)(p1 + 56), _mm_castsi128_pd(_bf3));
                     }
-#endif // __AVX__
                     if (out_elempack == 4)
                     {
                         __m128i _b0 = _bf0;

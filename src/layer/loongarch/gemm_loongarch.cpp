@@ -9029,21 +9029,16 @@ int Gemm_loongarch::create_pipeline_wq_fp32(const Option& opt)
     int TILE_M, TILE_N, TILE_K;
     get_optimal_tile_mnk_wq_fp32(0, N, K, 0, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads);
 
-    Mat B_scales;
-    if (get_weight_scales(B_scales) != 0)
+    Mat B_descales;
+    if (weight_bits == 8 && get_weight_descales(B_descales) != 0)
         return -100;
 
-    Mat BT;
-    if (TILE_N == 1)
-        BT = B_data;
-    else
-    {
-        BT.create(B_data.w, N, (size_t)1u);
-        if (BT.empty())
-            return -100;
-    }
+    Mat BT(B_data.w, N, (size_t)1u);
+    if (BT.empty())
+        return -100;
 
-    Mat BT_descales(B_scales.w, N);
+    const int block_count = (K - 1) / weight_block_size + 1;
+    Mat BT_descales(block_count, N);
     if (BT_descales.empty())
         return -100;
 
@@ -9055,11 +9050,11 @@ int Gemm_loongarch::create_pipeline_wq_fp32(const Option& opt)
         const int max_jj = std::min(N - j, TILE_N);
 
         if (weight_bits == 4)
-            pack_B_tile_int4s(B_data, B_scales, BT, BT_descales, j, max_jj, K);
+            pack_B_tile_int4s(B_data, B_data_quantize_scales, BT, BT_descales, j, max_jj, K);
         else if (weight_bits == 6)
-            pack_B_tile_int6s(B_data, B_scales, BT, BT_descales, j, max_jj, K);
+            pack_B_tile_int6s(B_data, B_data_quantize_scales, BT, BT_descales, j, max_jj, K);
         else
-            pack_B_tile_int8s(B_data, B_scales, BT, BT_descales, j, max_jj, K);
+            pack_B_tile_int8s(B_data, B_descales, BT, BT_descales, j, max_jj, K);
     }
 
     BT_data = BT;
@@ -9067,18 +9062,17 @@ int Gemm_loongarch::create_pipeline_wq_fp32(const Option& opt)
     if (opt.lightmode)
     {
         B_data.release();
-        if (weight_bits == 8)
-            B_data_descales.release();
-        else
-            B_data_quantize_scales.release();
+        B_data_quantize_scales.release();
+        B_data_descales.release();
     }
 
     return 0;
 }
 
-static int gemm_BT_loongarch_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales, const Mat& C, Mat& top_blob, int broadcast_type_C, int M, int N, int K, int transA, int output_transpose,
+static int gemm_BT_loongarch_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_descales, const Mat& C, Mat& top_blob, int broadcast_type_C, int N, int K, int transA, int output_transpose,
                                      float alpha, float beta, int weight_bits, int block_size, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, bool align_tile_k, const Option& opt)
 {
+    const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
     const int nT = opt.num_threads;
 
     int TILE_M, TILE_N, TILE_K;
@@ -9093,8 +9087,8 @@ static int gemm_BT_loongarch_wq_fp32(const Mat& A, const Mat& B, const Mat& B_de
     const int tile_n = std::min(N, TILE_N);
     const int tile_k = std::min(K, TILE_K);
     Mat AT(tile_m * tile_k, nn_K, nn_M, 4u, opt.workspace_allocator);
-    Mat BT(tile_n * tile_k, 1, num_threads, 4u, opt.workspace_allocator);
-    if (AT.empty() || BT.empty())
+    Mat BT_dequantized(tile_n * tile_k, 1, num_threads, 4u, opt.workspace_allocator);
+    if (AT.empty() || BT_dequantized.empty())
         return -100;
 
     Mat topT(tile_n * tile_m, nn_K == 1 ? 1 : nn_M, num_threads, 4u, opt.workspace_allocator);
@@ -9133,7 +9127,7 @@ static int gemm_BT_loongarch_wq_fp32(const Mat& A, const Mat& B, const Mat& B_de
         const int j = ppj * TILE_N;
         const int max_jj = std::min(N - j, TILE_N);
         const int tid = get_omp_thread_num();
-        Mat BT_tile = BT.channel(tid);
+        Mat BT_tile = BT_dequantized.channel(tid);
         Mat topT_tiles = topT.channel(tid);
         Mat CT_tile;
         if (broadcast_type_C == 3)
@@ -9146,11 +9140,11 @@ static int gemm_BT_loongarch_wq_fp32(const Mat& A, const Mat& B, const Mat& B_de
             const bool k_end = ppk + 1 == nn_K;
 
             if (weight_bits == 4)
-                dequantize_B_tile_int4s(B, B_descales, BT_tile, j, max_jj, k, max_kk, block_size);
+                dequantize_B_tile_int4s(BT, BT_descales, BT_tile, j, max_jj, k, max_kk, block_size);
             else if (weight_bits == 6)
-                dequantize_B_tile_int6s(B, B_descales, BT_tile, j, max_jj, k, max_kk, block_size);
+                dequantize_B_tile_int6s(BT, BT_descales, BT_tile, j, max_jj, k, max_kk, block_size);
             else
-                dequantize_B_tile_int8s(B, B_descales, BT_tile, j, max_jj, k, max_kk, block_size);
+                dequantize_B_tile_int8s(BT, BT_descales, BT_tile, j, max_jj, k, max_kk, block_size);
 
             for (int ppi = 0; ppi < nn_M; ppi++)
             {
@@ -9179,7 +9173,7 @@ int Gemm_loongarch::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::v
     const Mat& A0 = bottom_blobs[0];
     const int M = transA ? A0.w : (A0.dims == 3 ? A0.c : A0.h);
     const int N = constantN;
-    const int K = transA ? (A0.dims == 3 ? A0.c : A0.h) : A0.w;
+    const int K = constantK;
 
     Mat C = constantC ? C_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
     const int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
@@ -9206,7 +9200,7 @@ int Gemm_loongarch::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::v
     if (top_blob.empty())
         return -100;
 
-    int ret = gemm_BT_loongarch_wq_fp32(A, BT_data, BT_data_descales, C, top_blob, broadcast_type_C, M, N, K, transA_wq, output_transpose, alpha, beta,
+    int ret = gemm_BT_loongarch_wq_fp32(A, BT_data, BT_data_descales, C, top_blob, broadcast_type_C, N, K, transA_wq, output_transpose, alpha, beta,
                                         weight_bits, weight_block_size, constant_TILE_M, constant_TILE_N, constant_TILE_K, weight_block_quantize || quantize_term == 900, opt);
     if (ret != 0)
         return ret;
@@ -9241,9 +9235,10 @@ int Gemm_loongarch::create_pipeline_wq_int8(const Option& opt)
     int TILE_M, TILE_N, TILE_K;
     get_optimal_tile_mnk_wq_int8(0, N, K, block_size, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads);
 
-    Mat B_scales;
-    if (get_weight_scales(B_scales) != 0)
+    Mat B_descales;
+    if (!weight_block_quantize && get_weight_descales(B_descales) != 0)
         return -100;
+    const Mat& B_scales = weight_block_quantize ? B_data_quantize_scales : B_descales;
 
     const int nn_N = (N + TILE_N - 1) / TILE_N;
 
@@ -9272,14 +9267,24 @@ int Gemm_loongarch::create_pipeline_wq_int8(const Option& opt)
 
 int Gemm_loongarch::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
-    const Mat& A = bottom_blobs[0];
+    const Mat& A0 = bottom_blobs[0];
     const bool use_bf16_storage = support_bf16_storage && opt.use_bf16_storage;
 
-    const int K = transA ? (A.dims == 3 ? A.c : A.h) * A.elempack : A.w;
     const int block_size = weight_block_size;
 
-    const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h) * A.elempack;
+    const int M = transA ? A0.w : (A0.dims == 3 ? A0.c : A0.h) * A0.elempack;
     const int N = constantN;
+    const int K = constantK;
+
+    Mat A_rotated;
+    if (weight_int8_rotation)
+    {
+        int ret = convrot_A(A0, A_rotated, M, K, transA, weight_int8_rotation, opt);
+        if (ret != 0)
+            return ret;
+    }
+    const Mat& A = weight_int8_rotation ? A_rotated : A0;
+    const int transA_wq = weight_int8_rotation ? 0 : transA;
 
     Mat C = constantC ? C_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
     const int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
@@ -9325,16 +9330,23 @@ int Gemm_loongarch::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::v
     }
 #endif // __loongarch_sx
 
-    const int requested_pack = output_elempack ? (outh % output_elempack == 0 ? output_elempack : 1) : out_elempack;
-    bool native_pack = requested_pack == 1;
+    bool repack_output = false;
+    if (output_elempack)
+    {
+        out_elempack = outh % output_elempack == 0 ? output_elempack : 1;
+        bool native_pack = out_elempack == 1;
 #if __loongarch_sx
-    native_pack = native_pack || requested_pack == 4 || (requested_pack == 8 && output_elemtype == 3);
+        native_pack = native_pack || out_elempack == 4 || (out_elempack == 8 && output_elemtype == 3);
 #endif // __loongarch_sx
 #if __loongarch_asx
-    native_pack = native_pack || requested_pack == 8;
+        native_pack = native_pack || out_elempack == 8;
 #endif // __loongarch_asx
-    const bool repack_output = !native_pack;
-    out_elempack = native_pack ? requested_pack : 1;
+        if (!native_pack)
+        {
+            out_elempack = 1;
+            repack_output = true;
+        }
+    }
     Allocator* out_allocator = repack_output ? opt.workspace_allocator : opt.blob_allocator;
 
     const size_t out_elemsize = (output_elemtype == 1 ? 4u : 2u) * out_elempack;
@@ -9348,23 +9360,15 @@ int Gemm_loongarch::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::v
     if (top_blob.empty())
         return -100;
 
-    Mat A_rotated;
-    if (weight_int8_rotation)
-    {
-        int ret = convrot_A(A, A_rotated, M, K, transA, weight_int8_rotation, opt);
-        if (ret != 0)
-            return ret;
-    }
-
-    int ret = gemm_BT_loongarch_wq_int8(weight_int8_rotation ? A_rotated : A, BT_data, BT_data_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, block_size,
-                                        weight_int8_rotation ? 0 : transA, output_transpose, alpha, beta, constant_TILE_M, constant_TILE_N, constant_TILE_K, output_elemtype, opt);
+    int ret = gemm_BT_loongarch_wq_int8(A, BT_data, BT_data_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, block_size,
+                                        transA_wq, output_transpose, alpha, beta, constant_TILE_M, constant_TILE_N, constant_TILE_K, output_elemtype, opt);
     if (ret != 0)
         return ret;
 
     if (repack_output)
     {
         Mat top_blob_packed;
-        convert_packing(top_blob, top_blob_packed, requested_pack, opt);
+        convert_packing(top_blob, top_blob_packed, output_elempack, opt);
         if (top_blob_packed.empty())
             return -100;
         top_blob = top_blob_packed;

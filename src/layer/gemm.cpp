@@ -1310,30 +1310,24 @@ int Gemm::scale_C(const Mat& C, Mat& CT, float beta, Allocator* allocator)
     return 0;
 }
 
-int Gemm::get_weight_scales(Mat& scales) const
+int Gemm::get_weight_descales(Mat& descales) const
 {
-    if (weight_block_quantize)
-    {
-        scales = B_data_quantize_scales;
-        return 0;
-    }
-
     if (quantize_term != 900)
     {
-        scales = B_data_descales;
+        descales = B_data_descales;
         return 0;
     }
 
     const int blocks = B_data_descales.w / 2;
     const int N = B_data_descales.h;
-    scales.create(blocks, N);
-    if (scales.empty())
+    descales.create(blocks, N);
+    if (descales.empty())
         return -100;
 
     for (int j = 0; j < N; j++)
     {
         const unsigned char* ptr = B_data_descales.row<const unsigned char>(j);
-        float* outptr = scales.row(j);
+        float* outptr = descales.row(j);
         for (int g = 0; g < blocks; g++)
         {
             outptr[g] = float16_to_float32(ptr[0] | (ptr[1] << 8));
@@ -1349,7 +1343,7 @@ int Gemm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::ve
     const Mat& A = bottom_blobs[0];
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
     const int N = constantN;
-    const int K = transA ? (A.dims == 3 ? A.c : A.h) : A.w;
+    const int K = constantK;
 
     Mat C = constantC ? C_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
     const int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);

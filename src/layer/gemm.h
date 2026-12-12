@@ -30,8 +30,7 @@ protected:
     bool use_wq_int8(const Option& opt) const;
     static int scale_C(const Mat& C, Mat& CT, float beta, Allocator* allocator);
 
-    // fp32 divisors for block quantization, multipliers for 900-902
-    int get_weight_scales(Mat& scales) const;
+    int get_weight_descales(Mat& descales) const;
 #endif
 
 #if NCNN_INT8

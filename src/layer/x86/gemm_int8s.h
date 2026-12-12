@@ -272,8 +272,7 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
     }
     for (; jj < max_jj; jj++)
     {
-        if (BT.data != B.data)
-            memcpy(BT.row<unsigned char>(j + jj), B.row<const unsigned char>(j + jj), B.w);
+        memcpy(BT.row<unsigned char>(j + jj), B.row<const unsigned char>(j + jj), B.w);
 
         float* descales = BT_descales.row(j + jj);
         const float* pB_descales = B_descales.row(j + jj);
