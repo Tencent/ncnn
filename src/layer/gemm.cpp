@@ -893,8 +893,9 @@ static void quantize_A_row_int8_scaled(const Mat& A, int transA, int i, signed c
 // so I have to disable vectorize here
 __attribute__((optimize("no-tree-vectorize")))
 #endif
-static int gemm_transB_wq_int8(const Mat& A, int transA, const Mat& BT, const Mat& BT_scales, const Mat& input_scales, const Mat& C, Mat& top_blob, int M, int N, int K, int block_size,
-                               int quantize_term, float alpha, float beta, int broadcast_type_C, int output_transpose, const Option& opt)
+static int
+gemm_transB_wq_int8(const Mat& A, int transA, const Mat& BT, const Mat& BT_scales, const Mat& input_scales, const Mat& C, Mat& top_blob, int M, int N, int K, int block_size,
+                    int quantize_term, float alpha, float beta, int broadcast_type_C, int output_transpose, const Option& opt)
 {
     const int block_count = (K + block_size - 1) / block_size;
 

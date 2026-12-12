@@ -3,7 +3,6 @@
 
 #include "gemm_riscv.h"
 
-
 #if __riscv_vector
 #include <riscv_vector.h>
 #endif // __riscv_vector
