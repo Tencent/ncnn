@@ -187,24 +187,10 @@ int Packing_riscv::forward_packed(const Mat& bottom_blob, Mat& top_blob, const O
 #if __riscv_vector
     const bool pack1ton = elempack == 1 && out_elempack >= 8 && (dims == 2 || lane_size != 4);
     const bool packnto1 = out_elempack == 1 && elempack >= 8 && (dims == 2 || lane_size != 2);
-    if (dims != 3 && dims != 4 && !(dims == 2 && (pack1ton || packnto1)))
-#else
-    if (dims != 3 && dims != 4)
 #endif
-        return Packing::forward(bottom_blob, top_blob, opt);
-
-    const size_t total_channels = (size_t)channels * elempack;
-    if (total_channels % out_elempack != 0)
-    {
-        top_blob = bottom_blob;
-        return 0;
-    }
-
-    if (total_channels / out_elempack > INT_MAX)
-        return -100;
 
     const size_t size = dims == 2 ? w : (size_t)w * h * d;
-    const int outc = (int)(total_channels / out_elempack);
+    const int outc = (int)((size_t)channels * elempack / out_elempack);
     const size_t out_elemsize = lane_size * out_elempack;
 
     if (dims == 2)
@@ -330,38 +316,75 @@ Packing_riscv::Packing_riscv()
 
 int Packing_riscv::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) const
 {
-    int elembits = bottom_blob.elembits();
-
-    if (elembits == 8)
-        return forward_int8(bottom_blob, top_blob, opt);
-
-#if NCNN_ZFH
-    if (opt.use_fp16_storage && elembits == 16)
-        return forward_bf16s_fp16s(bottom_blob, top_blob, opt);
-#endif
-
-    if (opt.use_bf16_storage && elembits == 16)
-        return forward_bf16s_fp16s(bottom_blob, top_blob, opt);
-
     if (use_padding)
     {
         return Packing::forward(bottom_blob, top_blob, opt);
     }
 
-    if (elembits != 32)
+    const int elembits = bottom_blob.elembits();
+    if (elembits != 8 && elembits != 16 && elembits != 32)
     {
-        // non-fp32 type
         return Packing::forward(bottom_blob, top_blob, opt);
     }
 
     size_t elemsize = bottom_blob.elemsize;
     int elempack = bottom_blob.elempack;
+    int dims = bottom_blob.dims;
+    int w = bottom_blob.w;
+    int h = bottom_blob.h;
+    int d = bottom_blob.d;
+    int channels = bottom_blob.c;
+    int batch = bottom_blob.n;
 
-    if (elempack == out_elempack)
+    const size_t total_channels = (size_t)(dims == 1 ? w : dims == 2 ? h : channels) * elempack;
+    if (elempack == out_elempack || total_channels % out_elempack != 0)
     {
         top_blob = bottom_blob;
         return 0;
     }
+
+    if (total_channels / out_elempack > INT_MAX)
+        return -100;
+
+    if (dims == 1)
+    {
+        const int outw = (int)(total_channels / out_elempack);
+        const size_t out_elemsize = elemsize / elempack * out_elempack;
+
+#if NCNN_BATCH
+        if (batch > 1 && bottom_blob.nstep * elempack % out_elempack != 0)
+        {
+            // the batch stride cannot be expressed in packed elements
+            top_blob.create(outw, out_elemsize, out_elempack, batch, opt.blob_allocator);
+            if (top_blob.empty())
+                return -100;
+
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int b = 0; b < batch; b++)
+            {
+                memcpy(top_blob.batch(b).data, bottom_blob.batch(b).data, w * elemsize);
+            }
+
+            return 0;
+        }
+#endif // NCNN_BATCH
+
+        top_blob = bottom_blob;
+        top_blob.w = outw;
+        top_blob.cstep = bottom_blob.cstep * elempack / out_elempack;
+        top_blob.elemsize = out_elemsize;
+        top_blob.elempack = out_elempack;
+#if NCNN_BATCH
+        top_blob.nstep = bottom_blob.nstep * elempack / out_elempack;
+#endif
+        return 0;
+    }
+
+    if (elembits == 8)
+        return forward_int8(bottom_blob, top_blob, opt);
+
+    if (elembits == 16)
+        return forward_bf16s_fp16s(bottom_blob, top_blob, opt);
 
     bool pack1to4 = elempack == 1 && out_elempack == 4;
     bool pack4to1 = elempack == 4 && out_elempack == 1;
@@ -375,49 +398,9 @@ int Packing_riscv::forward(const Mat& bottom_blob, Mat& top_blob, const Option& 
         return forward_packed(bottom_blob, top_blob, opt);
     }
 
-    int w = bottom_blob.w;
-    int h = bottom_blob.h;
-    int d = bottom_blob.d;
-    int channels = bottom_blob.c;
-    int dims = bottom_blob.dims;
-    int batch = bottom_blob.n;
-
-    if (!use_padding)
-    {
-        // identity if use_padding not allowed
-        if (dims == 1 && w * elempack % out_elempack != 0)
-        {
-            top_blob = bottom_blob;
-            return 0;
-        }
-        if (dims == 2 && h * elempack % out_elempack != 0)
-        {
-            top_blob = bottom_blob;
-            return 0;
-        }
-        if ((dims == 3 || dims == 4) && channels * elempack % out_elempack != 0)
-        {
-            top_blob = bottom_blob;
-            return 0;
-        }
-    }
-
-    if (dims == 1)
-    {
-        top_blob = bottom_blob;
-        top_blob.w = w * elempack / out_elempack;
-        top_blob.cstep = bottom_blob.cstep * elempack / out_elempack;
-        top_blob.elemsize = elemsize / elempack * out_elempack;
-        top_blob.elempack = out_elempack;
-#if NCNN_BATCH
-        top_blob.nstep = bottom_blob.nstep * elempack / out_elempack;
-#endif
-        return 0;
-    }
-
     if (dims == 2)
     {
-        int outh = h * elempack / out_elempack;
+        int outh = (int)((size_t)h * elempack / out_elempack);
         size_t out_elemsize = elemsize / elempack * out_elempack;
 
         top_blob.create(w, outh, out_elemsize, out_elempack, batch, opt.blob_allocator);
@@ -766,7 +749,7 @@ int Packing_riscv::forward(const Mat& bottom_blob, Mat& top_blob, const Option& 
     if (dims == 3 || dims == 4)
     {
         int size = w * h * d;
-        int outc = channels * elempack / out_elempack;
+        int outc = (int)((size_t)channels * elempack / out_elempack);
         size_t out_elemsize = elemsize / elempack * out_elempack;
 
         if (dims == 3)
@@ -1120,19 +1103,8 @@ int Packing_riscv::forward(const Mat& bottom_blob, Mat& top_blob, const Option& 
 
 int Packing_riscv::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, const Option& opt) const
 {
-    if (use_padding)
-    {
-        return Packing::forward(bottom_blob, top_blob, opt);
-    }
-
     size_t elemsize = bottom_blob.elemsize;
     int elempack = bottom_blob.elempack;
-
-    if (elempack == out_elempack)
-    {
-        top_blob = bottom_blob;
-        return 0;
-    }
 
     bool pack1to4 = elempack == 1 && out_elempack == 4;
     bool pack4to1 = elempack == 4 && out_elempack == 1;
@@ -1153,42 +1125,9 @@ int Packing_riscv::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, co
     int dims = bottom_blob.dims;
     int batch = bottom_blob.n;
 
-    if (!use_padding)
-    {
-        // identity if use_padding not allowed
-        if (dims == 1 && w * elempack % out_elempack != 0)
-        {
-            top_blob = bottom_blob;
-            return 0;
-        }
-        if (dims == 2 && h * elempack % out_elempack != 0)
-        {
-            top_blob = bottom_blob;
-            return 0;
-        }
-        if ((dims == 3 || dims == 4) && channels * elempack % out_elempack != 0)
-        {
-            top_blob = bottom_blob;
-            return 0;
-        }
-    }
-
-    if (dims == 1)
-    {
-        top_blob = bottom_blob;
-        top_blob.w = w * elempack / out_elempack;
-        top_blob.cstep = bottom_blob.cstep * elempack / out_elempack;
-        top_blob.elemsize = elemsize / elempack * out_elempack;
-        top_blob.elempack = out_elempack;
-#if NCNN_BATCH
-        top_blob.nstep = bottom_blob.nstep * elempack / out_elempack;
-#endif
-        return 0;
-    }
-
     if (dims == 2)
     {
-        int outh = h * elempack / out_elempack;
+        int outh = (int)((size_t)h * elempack / out_elempack);
         size_t out_elemsize = elemsize / elempack * out_elempack;
 
         top_blob.create(w, outh, out_elemsize, out_elempack, batch, opt.blob_allocator);
@@ -1536,7 +1475,7 @@ int Packing_riscv::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, co
     if (dims == 3 || dims == 4)
     {
         int size = w * h * d;
-        int outc = channels * elempack / out_elempack;
+        int outc = (int)((size_t)channels * elempack / out_elempack);
         size_t out_elemsize = elemsize / elempack * out_elempack;
 
         if (dims == 3)
@@ -1889,19 +1828,8 @@ int Packing_riscv::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, co
 int Packing_riscv::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Option& opt) const
 {
 #if __riscv_vector
-    if (use_padding)
-    {
-        return Packing::forward(bottom_blob, top_blob, opt);
-    }
-
     size_t elemsize = bottom_blob.elemsize;
     int elempack = bottom_blob.elempack;
-
-    if (elempack == out_elempack)
-    {
-        top_blob = bottom_blob;
-        return 0;
-    }
 
     const int packn = csrr_vlenb();
     bool pack1ton = elempack == 1 && out_elempack == packn;
@@ -1919,42 +1847,9 @@ int Packing_riscv::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Opt
     int dims = bottom_blob.dims;
     int batch = bottom_blob.n;
 
-    if (!use_padding)
-    {
-        // identity if use_padding not allowed
-        if (dims == 1 && w * elempack % out_elempack != 0)
-        {
-            top_blob = bottom_blob;
-            return 0;
-        }
-        if (dims == 2 && h * elempack % out_elempack != 0)
-        {
-            top_blob = bottom_blob;
-            return 0;
-        }
-        if ((dims == 3 || dims == 4) && channels * elempack % out_elempack != 0)
-        {
-            top_blob = bottom_blob;
-            return 0;
-        }
-    }
-
-    if (dims == 1)
-    {
-        top_blob = bottom_blob;
-        top_blob.w = w * elempack / out_elempack;
-        top_blob.cstep = bottom_blob.cstep * elempack / out_elempack;
-        top_blob.elemsize = elemsize / elempack * out_elempack;
-        top_blob.elempack = out_elempack;
-#if NCNN_BATCH
-        top_blob.nstep = bottom_blob.nstep * elempack / out_elempack;
-#endif
-        return 0;
-    }
-
     if (dims == 2)
     {
-        int outh = h * elempack / out_elempack;
+        int outh = (int)((size_t)h * elempack / out_elempack);
         size_t out_elemsize = elemsize / elempack * out_elempack;
 
         top_blob.create(w, outh, out_elemsize, out_elempack, batch, opt.blob_allocator);
@@ -2035,7 +1930,7 @@ int Packing_riscv::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Opt
     if (dims == 3 || dims == 4)
     {
         int size = w * h * d;
-        int outc = channels * elempack / out_elempack;
+        int outc = (int)((size_t)channels * elempack / out_elempack);
         size_t out_elemsize = elemsize / elempack * out_elempack;
 
         if (dims == 3)
@@ -2118,7 +2013,7 @@ int Packing_riscv::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Opt
 
     return 0;
 #else  // __riscv_vector
-    return Packing::forward(bottom_blob, top_blob, opt);
+    return forward_packed(bottom_blob, top_blob, opt);
 #endif // __riscv_vector
 }
 
