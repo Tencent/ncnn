@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <cerrno>
-#include <cfloat>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
@@ -228,6 +227,47 @@ static inline int dit_rotation_group(int K)
     return -1;
 }
 
+// 1 = quantize, 0 = keep, -1 = invalid selection
+static inline int select_dit_gemm(const ncnn::Gemm* op, const DiTQuantizeOptions& options, std::set<std::string>& unused_include, std::set<std::string>& unused_exclude, DiTQuantizeParams& params)
+{
+    const bool included = unused_include.erase(op->name) != 0;
+    if (unused_exclude.erase(op->name) || (!options.include.empty() && !included))
+        return 0;
+
+    params = options.params;
+    if (params.rotation == -1)
+        params.rotation = dit_rotation_group(op->constantK);
+
+    if (is_supported_dit_gemm(op, params.rotation))
+        return 1;
+
+    if (included || (options.params.rotation > 0 && is_supported_dit_gemm(op, 0)))
+    {
+        fprintf(stderr, "unsupported weight shape or Gemm configuration for %s (convrot=%d, K=%d)\n", op->name.c_str(), params.rotation, op->constantK);
+        return -1;
+    }
+
+    return 0;
+}
+
+static inline int check_dit_selection(const std::set<std::string>& unused_include, const std::set<std::string>& unused_exclude, int quantized_count)
+{
+    if (!unused_include.empty() || !unused_exclude.empty())
+    {
+        const std::string& name = !unused_include.empty() ? *unused_include.begin() : *unused_exclude.begin();
+        fprintf(stderr, "Gemm layer %s was not found\n", name.c_str());
+        return -1;
+    }
+
+    if (quantized_count == 0)
+    {
+        fprintf(stderr, "no Gemm layer selected for quantization\n");
+        return -1;
+    }
+
+    return 0;
+}
+
 static inline void create_dit_weight_scales(ncnn::Mat& scales, int K, int N, const DiTQuantizeParams& params)
 {
     if (params.bits == 8)
@@ -296,7 +336,6 @@ static inline int quantize_dit_gemm_int8(const ncnn::Gemm* op, const DiTQuantize
     }
 
     const float* B = op->B_data;
-    int invalid_row = N;
     #pragma omp parallel for num_threads(num_threads)
     for (int n = 0; n < N; n++)
     {
@@ -321,56 +360,21 @@ static inline int quantize_dit_gemm_int8(const ncnn::Gemm* op, const DiTQuantize
             for (int k = 0; k < K; k++)
                 absmax = std::max(absmax, fabsf(ptr[k]));
 
-            float scale = absmax != 0.f && params.method == LLM_QUANT_METHOD_MSECLIP
-                          ? 1.f / choose_weight_scale(ptr, K, 8, params.method)
-                          : absmax / 127.f;
-            if (scale == 0.f)
-                scale = absmax;
-            scales[n] = scale;
-        }
-        else if (scales[n] == 0.f)
-        {
-            int k = 0;
-            while (k < K && ptr[k] == 0.f)
-                k++;
-            if (k < K)
-            {
-                #pragma omp critical
-                {
-                    invalid_row = std::min(invalid_row, n);
-                }
-                continue;
-            }
+            if (absmax != 0.f && params.method == LLM_QUANT_METHOD_MSECLIP)
+                scales[n] = 1.f / choose_weight_scale(ptr, K, 8, params.method);
+            else
+                scales[n] = absmax / 127.f;
         }
 
         if (!weight_data_quantized)
             continue;
 
         signed char* outptr = weight_data_quantized->row<signed char>(n);
-        const float scale = scales[n];
-        if (scale == 0.f)
+        const float scale = scales[n] == 0.f ? 0.f : 1.f / scales[n];
+        for (int k = 0; k < K; k++)
         {
-            memset(outptr, 0, K);
-            continue;
+            outptr[k] = (signed char)float2int_weight(ptr[k] * scale, 8);
         }
-
-        const float inv_scale = 1.f / scale;
-        if (fabsf(inv_scale) <= FLT_MAX)
-        {
-            for (int k = 0; k < K; k++)
-                outptr[k] = (signed char)float2int_weight(ptr[k] * inv_scale, 8);
-        }
-        else
-        {
-            for (int k = 0; k < K; k++)
-                outptr[k] = (signed char)float2int_weight(ptr[k] / scale, 8);
-        }
-    }
-
-    if (invalid_row < N)
-    {
-        fprintf(stderr, "zero INT8 scale for nonzero weights in %s row %d\n", op->name.c_str(), invalid_row);
-        return -1;
     }
 
     return 0;

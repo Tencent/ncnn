@@ -26,22 +26,12 @@ int QuantNet::write_table(const DiTQuantizeOptions& options, std::ostream& table
             continue;
 
         ncnn::Gemm* op = (ncnn::Gemm*)layer;
-        DiTQuantizeParams params = options.params;
-        if (params.rotation == -1)
-            params.rotation = dit_rotation_group(op->constantK);
-
-        const bool explicitly_included = unused_include.erase(layer->name) != 0;
-        const bool selected = unused_exclude.erase(layer->name) == 0 && (options.include.empty() || explicitly_included);
-        const bool supported = is_supported_dit_gemm(op, params.rotation);
-        if (!selected || !supported)
+        DiTQuantizeParams params;
+        const int selected = select_dit_gemm(op, options, unused_include, unused_exclude, params);
+        if (selected < 0)
+            return -1;
+        if (!selected)
         {
-            if (selected && (explicitly_included || (params.rotation > 0 && options.params.rotation > 0 && is_supported_dit_gemm(op, 0))))
-            {
-                fprintf(stderr, "unsupported weight shape or Gemm configuration for %s (convrot=%d, K=%d)\n",
-                        layer->name.c_str(), params.rotation, op->constantK);
-                return -1;
-            }
-
             table << layer->name << " keep\n";
             op->B_data.release();
             continue;
@@ -66,18 +56,8 @@ int QuantNet::write_table(const DiTQuantizeOptions& options, std::ostream& table
         quantized_count++;
     }
 
-    if (!unused_include.empty() || !unused_exclude.empty())
-    {
-        const std::string& name = !unused_include.empty() ? *unused_include.begin() : *unused_exclude.begin();
-        fprintf(stderr, "Gemm layer %s was not found\n", name.c_str());
+    if (check_dit_selection(unused_include, unused_exclude, quantized_count) != 0)
         return -1;
-    }
-
-    if (quantized_count == 0)
-    {
-        fprintf(stderr, "no Gemm layer selected for quantization\n");
-        return -1;
-    }
 
     fprintf(stderr, "%d Gemm layers in DiT quantization table\n", quantized_count);
     return 0;

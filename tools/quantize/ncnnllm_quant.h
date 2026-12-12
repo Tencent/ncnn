@@ -10,7 +10,6 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
-#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
@@ -195,7 +194,7 @@ static inline float choose_weight_scale(const float* ptr, int size, int weight_b
         return 1.f;
 
     const int qmax = (1 << (weight_bits - 1)) - 1;
-    float best_scale = std::min((float)qmax / absmax, FLT_MAX);
+    float best_scale = (float)qmax / absmax;
     if (method != LLM_QUANT_METHOD_MSECLIP)
         return best_scale;
 
@@ -212,7 +211,7 @@ static inline float choose_weight_scale(const float* ptr, int size, int weight_b
     for (int s = 1; s <= search_steps; s++)
     {
         const float shrink = 1.f - 0.5f * s / search_steps;
-        const float scale = std::min((float)qmax / (absmax * shrink), FLT_MAX);
+        const float scale = (float)qmax / (absmax * shrink);
 
         float error = 0.f;
         for (int i = 0; i < size; i++)

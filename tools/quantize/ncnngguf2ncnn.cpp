@@ -374,6 +374,8 @@ static bool match_qwen3_decoder(const GGUFReader& gguf, const ncnn::Net& decoder
     static const char* const gemm_names[] = {"attn_q", "attn_k", "attn_v", "attn_output", "ffn_gate", "ffn_up", "ffn_down"};
     static const int out_sizes[] = {2048, 1024, 1024, 1024, 3072, 3072, 1024};
     static const int in_sizes[] = {1024, 1024, 1024, 2048, 1024, 1024, 3072};
+    // one decoder block, 0 = RMSNorm, 1 = Gemm
+    // attn_norm q q_norm k k_norm v out ffn_norm gate up down
     static const int op_order[] = {0, 1, 0, 1, 0, 1, 1, 0, 1, 1, 1};
 
     const std::vector<ncnn::Layer*>& layers = decoder.layers();

@@ -48,22 +48,12 @@ int NetQuantize::quantize_gemm(const DiTQuantizeOptions& options)
             continue;
 
         ncnn::Gemm* op = (ncnn::Gemm*)layer;
-        DiTQuantizeParams params = options.params;
-        if (params.rotation == -1)
-            params.rotation = dit_rotation_group(op->constantK);
-
-        const bool explicitly_included = unused_include.erase(layer->name) != 0;
-        const bool selected = unused_exclude.erase(layer->name) == 0 && (options.include.empty() || explicitly_included);
-        const bool supported = is_supported_dit_gemm(op, params.rotation);
-        if (!selected || !supported)
+        DiTQuantizeParams params;
+        const int selected = select_dit_gemm(op, options, unused_include, unused_exclude, params);
+        if (selected < 0)
+            return -1;
+        if (!selected)
         {
-            if (selected && (explicitly_included || (params.rotation > 0 && options.params.rotation > 0 && is_supported_dit_gemm(op, 0))))
-            {
-                fprintf(stderr, "unsupported weight shape or Gemm configuration for %s (convrot=%d, K=%d)\n",
-                        layer->name.c_str(), params.rotation, op->constantK);
-                return -1;
-            }
-
             fprintf(stderr, "keep %s\n", layer->name.c_str());
             continue;
         }
@@ -76,18 +66,8 @@ int NetQuantize::quantize_gemm(const DiTQuantizeOptions& options)
         quantized_count++;
     }
 
-    if (!unused_include.empty() || !unused_exclude.empty())
-    {
-        const std::string& name = !unused_include.empty() ? *unused_include.begin() : *unused_exclude.begin();
-        fprintf(stderr, "Gemm layer %s was not found\n", name.c_str());
+    if (check_dit_selection(unused_include, unused_exclude, quantized_count) != 0)
         return -1;
-    }
-
-    if (quantized_count == 0)
-    {
-        fprintf(stderr, "no Gemm layer selected for quantization\n");
-        return -1;
-    }
 
     fprintf(stderr, "%d Gemm layers quantized\n", quantized_count);
     return 0;
@@ -156,6 +136,19 @@ int NetQuantize::quantize_gemm_from_table(std::istream& table)
                 {
                     fprintf(stderr, "invalid scale %d for %s\n", j, name.c_str());
                     return -1;
+                }
+                if (s == 0.f)
+                {
+                    // a zero scale is only valid for an all-zero output channel
+                    const float* ptr = op->B_data;
+                    for (int i = 0; i < k; i++)
+                    {
+                        if (ptr[op->transB ? j * k + i : i * n + j] != 0.f)
+                        {
+                            fprintf(stderr, "zero INT8 scale for nonzero weights in %s row %d\n", name.c_str(), j);
+                            return -1;
+                        }
+                    }
                 }
                 scales[j] = s;
             }

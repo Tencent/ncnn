@@ -208,7 +208,13 @@ static const pnnx::JsonValue* find_quant_option(const pnnx::JsonValue& config, c
     return params ? params->get(name) : 0;
 }
 
-static bool load_quant_config(Safetensors& checkpoint, const std::string& name, int K, int& rotation, int& quantize_term)
+struct QuantConfig
+{
+    int rotation;
+    int quantize_term;
+};
+
+static bool load_quant_config(Safetensors& checkpoint, const std::string& name, int K, QuantConfig& qc)
 {
     Safetensor tensor;
     if (!checkpoint.find(name, tensor) || tensor.dtype != "U8" || tensor.shape.size() != 1 || (uint64_t)tensor.shape[0] != tensor.size || tensor.size == 0 || tensor.size > 65536)
@@ -232,7 +238,7 @@ static bool load_quant_config(Safetensors& checkpoint, const std::string& name, 
             || (full_precision && full_precision->type != pnnx::JsonValue::Bool))
         return false;
 
-    rotation = 0;
+    int rotation = 0;
     if (convrot && convrot->b)
     {
         const pnnx::JsonValue* groupsize = find_quant_option(config, "convrot_groupsize");
@@ -246,7 +252,8 @@ static bool load_quant_config(Safetensors& checkpoint, const std::string& name, 
         if (rotation < 4 || group != 1 || K % rotation != 0)
             return false;
     }
-    quantize_term = full_precision && full_precision->b ? 901 : 902;
+    qc.rotation = rotation;
+    qc.quantize_term = full_precision && full_precision->b ? 901 : 902;
 
     return true;
 }
@@ -332,7 +339,7 @@ public:
 int NetComfy::import_int8(Safetensors& checkpoint, const LinearMappings& mapping)
 {
     std::set<std::string> imported;
-    std::map<std::string, std::pair<int, int> > quant_configs;
+    std::map<std::string, QuantConfig> quant_configs;
     for (size_t i = 0; i < layers.size(); i++)
     {
         ncnn::Layer* layer = layers[i];
@@ -377,20 +384,20 @@ int NetComfy::import_int8(Safetensors& checkpoint, const LinearMappings& mapping
             return -1;
         }
 
-        std::map<std::string, std::pair<int, int> >::const_iterator config = quant_configs.find(source.module);
+        std::map<std::string, QuantConfig>::const_iterator config = quant_configs.find(source.module);
         if (config == quant_configs.end())
         {
-            int rotation, mode;
-            if (!load_quant_config(checkpoint, source.module + ".comfy_quant", K, rotation, mode))
+            QuantConfig qc;
+            if (!load_quant_config(checkpoint, source.module + ".comfy_quant", K, qc))
             {
                 fprintf(stderr, "missing or invalid int8_tensorwise metadata for %s\n", source.module.c_str());
                 return -1;
             }
-            config = quant_configs.insert(std::make_pair(source.module, std::make_pair(rotation, mode))).first;
+            config = quant_configs.insert(std::make_pair(source.module, qc)).first;
         }
-        const int rotation = config->second.first;
-        const int mode = config->second.second;
-        if (mode == 902 && K > INT_MAX / (128 * 128))
+        const int rotation = config->second.rotation;
+        const int quantize_term = config->second.quantize_term;
+        if (quantize_term == 902 && K > INT_MAX / (128 * 128))
         {
             fprintf(stderr, "layer %s exceeds the INT32 accumulation range for W8A8\n", layer->name.c_str());
             return -1;
@@ -428,9 +435,10 @@ int NetComfy::import_int8(Safetensors& checkpoint, const LinearMappings& mapping
             if (gemm->C_data.empty())
                 return -1;
         }
-        gemm->quantize_term = mode;
+        gemm->quantize_term = quantize_term;
         gemm->weight_int8_rotation = rotation;
-        fprintf(stderr, "%s <- %s rows %zu..%zu, rotation=%d, %s\n", layer->name.c_str(), source.module.c_str(), (size_t)first_row, (size_t)(first_row + N - 1), rotation, mode == 901 ? "weight-only" : "W8A8");
+        fprintf(stderr, "%s <- %s rows %zu..%zu, rotation=%d, %s\n", layer->name.c_str(), source.module.c_str(), (size_t)first_row, (size_t)(first_row + N - 1), rotation,
+                quantize_term == 901 ? "weight-only" : "W8A8");
     }
 
     if (imported.size() != mapping.size())
