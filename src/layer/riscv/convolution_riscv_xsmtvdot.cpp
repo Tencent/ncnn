@@ -56,7 +56,7 @@ static inline vint8m1_t load_input_int8(const signed char* ptr, int stride_w, si
 }
 
 static void convolution_im2col_input_tile_int8_xsmtvdot(const Mat& bottom_blob, signed char* pp, int j, int max_jj, int outw, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w,
-                                                        int stride_h)
+        int stride_h)
 {
     const int w = bottom_blob.w;
     const int elempack = bottom_blob.elempack;
@@ -198,7 +198,7 @@ static inline void convolution_gemm_transB_packed_tile_int8_xsmtvdot(const signe
 }
 
 int convolution_im2col_gemm_int8_xsmtvdot(const Mat& bottom_blob, Mat& top_blob, const Mat& AT, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h,
-                                          const Option& opt)
+        const Option& opt)
 {
     const int M = top_blob.c * top_blob.elempack;
     const int N = top_blob.w * top_blob.h;
