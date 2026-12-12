@@ -28,7 +28,11 @@ layout(constant_id = shape_constant_id_offset + 4) const int outh = 0;
 layout(constant_id = shape_constant_id_offset + 5) const int outcstep = 0;
 
 layout(binding = 0) readonly buffer col_blob { sfp col_blob_data[]; };
+#if NCNN_fp16_packed
+layout(binding = 1) writeonly buffer top_blob { sfpvec2 top_blob_data[]; };
+#else
 layout(binding = 1) writeonly buffer top_blob { sfp top_blob_data[]; };
+#endif
 layout(binding = 2) readonly buffer bias_blob { sfp bias_data[]; };
 
 layout(push_constant) uniform parameter
@@ -42,26 +46,8 @@ layout(push_constant) uniform parameter
     int outcstep;
 } p;
 
-void main()
+afp sum_output(int gx, int gy, int gz, afp sum)
 {
-    int gx = int(gl_GlobalInvocationID.x);
-    int gy = int(gl_GlobalInvocationID.y);
-    int gz = int(gl_GlobalInvocationID.z);
-
-    if (gx >= psc(outw) || gy >= psc(outh) || gz >= outc)
-        return;
-
-    afp sum;
-
-    if (bias_term == 1)
-    {
-        sum = buffer_ld1(bias_data, gz);
-    }
-    else
-    {
-        sum = afp(0.f);
-    }
-
     const int maxk = kernel_w * kernel_h;
 
     const int kernel_extent_w = dilation_w * (kernel_w - 1) + 1;
@@ -92,9 +78,41 @@ void main()
         }
     }
 
-    sum = activation_afp(sum, activation_type, activation_param_0, activation_param_1);
+    return activation_afp(sum, activation_type, activation_param_0, activation_param_1);
+}
 
-    const int gi = gz * psc(outcstep) + gy * psc(outw) + gx;
+void main()
+{
+    const int channel = int(gl_GlobalInvocationID.z);
+    if (channel >= outc)
+        return;
 
-    buffer_st1(top_blob_data, gi, sum);
+#if NCNN_fp16_packed
+    const int gy = int(gl_GlobalInvocationID.y);
+    const int width = psc(outw);
+    const int height = psc(outh);
+
+    // odd-width rows alternate between starting a pair and completing the previous row's pair
+    const int gx = int(gl_GlobalInvocationID.x) * 2 + (gy & width & 1);
+    if (gx >= width || gy >= height)
+        return;
+
+    const afp bias = bias_term == 1 ? buffer_ld1(bias_data, channel) : afp(0.f);
+    const afp a = sum_output(gx, gy, channel, bias);
+    const bool wrap = gx + 1 == width;
+    const afp b = !wrap || gy + 1 < height ? sum_output(wrap ? 0 : gx + 1, gy + int(wrap), channel, bias) : afp(0.f);
+
+    // the final unmatched half belongs to channel padding
+    const int index = (channel * psc(outcstep) + gy * width + gx) / 2;
+    buffer_st2(top_blob_data, index, afpvec2(a, b));
+#else
+    const int gx = int(gl_GlobalInvocationID.x);
+    const int gy = int(gl_GlobalInvocationID.y);
+    if (gx >= psc(outw) || gy >= psc(outh))
+        return;
+
+    const int index = channel * psc(outcstep) + gy * psc(outw) + gx;
+    const afp bias = bias_term == 1 ? buffer_ld1(bias_data, channel) : afp(0.f);
+    buffer_st1(top_blob_data, index, sum_output(gx, gy, channel, bias));
+#endif
 }
