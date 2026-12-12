@@ -301,7 +301,7 @@ dequantize_B_tile_int4s(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j
             const float descale = pB_descales[g];
 
             int kk = 0;
-            if (k0 % 2 && max_kk0 > 0)
+            if (k0 % 2)
             {
                 *pp++ = (((pB[k0 / 2] >> 4) ^ 8) - 8) * descale;
                 kk = 1;

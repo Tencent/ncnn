@@ -313,7 +313,7 @@ dequantize_B_tile_int6s(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j
             const float* descales = pB_descales + (size_t)g * 2;
 
             int kk = 0;
-            if (k0 % 2 && max_kk0 > 0)
+            if (k0 % 2)
             {
                 const unsigned char* p0 = pB + (size_t)(k0 / 2) * 3;
                 const int v = (p0[1] >> 4) | (p0[2] << 4);

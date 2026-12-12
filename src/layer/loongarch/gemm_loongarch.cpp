@@ -9033,14 +9033,15 @@ int Gemm_loongarch::create_pipeline_wq_fp32(const Option& opt)
     if (weight_bits == 8 && get_weight_descales(B_descales) != 0)
         return -100;
 
-    Mat BT(B_data.w, N, (size_t)1u);
-    if (BT.empty())
-        return -100;
-
     const int block_count = (K - 1) / weight_block_size + 1;
-    Mat BT_descales(block_count, N);
-    if (BT_descales.empty())
+    BT_data.create(B_data.w, N, (size_t)1u);
+    BT_data_descales.create(block_count, N);
+    if (BT_data.empty() || BT_data_descales.empty())
+    {
+        BT_data.release();
+        BT_data_descales.release();
         return -100;
+    }
 
     const int nn_N = (N + TILE_N - 1) / TILE_N;
     #pragma omp parallel for num_threads(opt.num_threads)
@@ -9050,15 +9051,13 @@ int Gemm_loongarch::create_pipeline_wq_fp32(const Option& opt)
         const int max_jj = std::min(N - j, TILE_N);
 
         if (weight_bits == 4)
-            pack_B_tile_int4s(B_data, B_data_quantize_scales, BT, BT_descales, j, max_jj, K);
+            pack_B_tile_int4s(B_data, B_data_quantize_scales, BT_data, BT_data_descales, j, max_jj, K);
         else if (weight_bits == 6)
-            pack_B_tile_int6s(B_data, B_data_quantize_scales, BT, BT_descales, j, max_jj, K);
+            pack_B_tile_int6s(B_data, B_data_quantize_scales, BT_data, BT_data_descales, j, max_jj, K);
         else
-            pack_B_tile_int8s(B_data, B_descales, BT, BT_descales, j, max_jj, K);
+            pack_B_tile_int8s(B_data, B_descales, BT_data, BT_data_descales, j, max_jj, K);
     }
 
-    BT_data = BT;
-    BT_data_descales = BT_descales;
     if (opt.lightmode)
     {
         B_data.release();
@@ -9224,13 +9223,14 @@ int Gemm_loongarch::create_pipeline_wq_int8(const Option& opt)
     const int block_size = weight_block_size;
     const int block_count = (K + block_size - 1) / block_size;
 
-    Mat BT(K, N, (size_t)1u, (Allocator*)0);
-    if (BT.empty())
+    BT_data.create(K, N, (size_t)1u);
+    BT_data_descales.create(block_count, N);
+    if (BT_data.empty() || BT_data_descales.empty())
+    {
+        BT_data.release();
+        BT_data_descales.release();
         return -100;
-
-    Mat BT_descales(block_count, N, (size_t)4u, (Allocator*)0);
-    if (BT_descales.empty())
-        return -100;
+    }
 
     int TILE_M, TILE_N, TILE_K;
     get_optimal_tile_mnk_wq_int8(0, N, K, block_size, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads);
@@ -9248,13 +9248,11 @@ int Gemm_loongarch::create_pipeline_wq_int8(const Option& opt)
         const int j = ppj * TILE_N;
         const int max_jj = std::min(N - j, TILE_N);
 
-        Mat BT_tile = BT.row_range(j, max_jj);
-        Mat BT_descales_tile = BT_descales.row_range(j, max_jj);
+        Mat BT_tile = BT_data.row_range(j, max_jj);
+        Mat BT_descales_tile = BT_data_descales.row_range(j, max_jj);
         pack_B_tile_wq_int8(B_data, B_scales, BT_tile, BT_descales_tile, j, max_jj, K, block_size, weight_block_quantize);
     }
 
-    BT_data = BT;
-    BT_data_descales = BT_descales;
     if (opt.lightmode)
     {
         B_data.release();
@@ -9290,7 +9288,7 @@ int Gemm_loongarch::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::v
     const int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
 
     Mat C_fp32;
-    if (!constantC && !C.empty() && C.elembits() == 16)
+    if (!constantC && C.elembits() == 16)
     {
         Option opt_cast = opt;
         opt_cast.blob_allocator = opt.workspace_allocator;

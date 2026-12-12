@@ -442,7 +442,7 @@ int Gemm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_bl
     const int N = BT.dims == 3 ? BT.c : BT.h;
 
     Mat C;
-    int broadcast_type_C = 0;
+    int broadcast_type_C;
     if (constantC)
     {
         C = C_data;
@@ -463,40 +463,7 @@ int Gemm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_bl
             C = bottom_blobs[2];
         }
 
-        if (!C.empty())
-        {
-            if (C.dims == 1 && C.w == 1)
-            {
-                // scalar
-                broadcast_type_C = 0;
-            }
-            if (C.dims == 1 && C.w == M)
-            {
-                // M
-                // auto broadcast from h to w is the ncnn-style convention
-                broadcast_type_C = 1;
-            }
-            if (C.dims == 1 && C.w == N)
-            {
-                // N
-                broadcast_type_C = 4;
-            }
-            if (C.dims == 2 && C.w == 1 && C.h == M)
-            {
-                // Mx1
-                broadcast_type_C = 2;
-            }
-            if (C.dims == 2 && C.w == N && C.h == M)
-            {
-                // MxN
-                broadcast_type_C = 3;
-            }
-            if (C.dims == 2 && C.w == N && C.h == 1)
-            {
-                // 1xN
-                broadcast_type_C = 4;
-            }
-        }
+        broadcast_type_C = get_broadcast_type_C(C, M, N);
     }
 
     Mat& top_blob = top_blobs[0];
@@ -739,7 +706,7 @@ int Gemm::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
     const int N = BT_int8.h;
 
     Mat C;
-    int broadcast_type_C = 0;
+    int broadcast_type_C;
     if (constantC)
     {
         C = C_data;
@@ -760,40 +727,7 @@ int Gemm::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
             C = bottom_blobs[2];
         }
 
-        if (!C.empty())
-        {
-            if (C.dims == 1 && C.w == 1)
-            {
-                // scalar
-                broadcast_type_C = 0;
-            }
-            if (C.dims == 1 && C.w == M)
-            {
-                // M
-                // auto broadcast from h to w is the ncnn-style convention
-                broadcast_type_C = 1;
-            }
-            if (C.dims == 1 && C.w == N)
-            {
-                // N
-                broadcast_type_C = 4;
-            }
-            if (C.dims == 2 && C.w == 1 && C.h == M)
-            {
-                // Mx1
-                broadcast_type_C = 2;
-            }
-            if (C.dims == 2 && C.w == N && C.h == M)
-            {
-                // MxN
-                broadcast_type_C = 3;
-            }
-            if (C.dims == 2 && C.w == N && C.h == 1)
-            {
-                // 1xN
-                broadcast_type_C = 4;
-            }
-        }
+        broadcast_type_C = get_broadcast_type_C(C, M, N);
     }
 
     Mat& top_blob = top_blobs[0];
@@ -826,19 +760,16 @@ int Gemm::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
 // so I have to disable vectorize here
 __attribute__((optimize("no-tree-vectorize")))
 #endif
-static int
-gemm_transB_wq_int8(const Mat& A, int transA, const Mat& BT, const Mat& BT_scales, const Mat& input_scales, const Mat& C, Mat& top_blob, int M, int N, int K, int block_size,
-                    bool is_q8_0, float alpha, float beta, int broadcast_type_C, int output_transpose, const Option& opt)
+static int gemm_transB_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_scales, const Mat& input_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int M, int N, int K, int transA,
+                               int output_transpose, float alpha, float beta, int block_size, bool is_q8_0, const Option& opt)
 {
-    const int block_count = (K + block_size - 1) / block_size;
+    const int block_count = (K - 1) / block_size + 1;
 
-    Mat A_int8;
-    A_int8.create(K, M, (size_t)1u, opt.workspace_allocator);
+    Mat A_int8(K, M, (size_t)1u, opt.workspace_allocator);
     if (A_int8.empty())
         return -100;
 
-    Mat A_descales;
-    A_descales.create(block_count, M, (size_t)4u, opt.workspace_allocator);
+    Mat A_descales(block_count, M, (size_t)4u, opt.workspace_allocator);
     if (A_descales.empty())
         return -100;
 
@@ -977,9 +908,8 @@ gemm_transB_wq_int8(const Mat& A, int transA, const Mat& BT, const Mat& BT_scale
     return 0;
 }
 
-static void dequantize_B_row_int4(const unsigned char* p, const float* scales, int K, int block_size, float* outptr)
+static void dequantize_B_row_int4(const unsigned char* p, const float* scales, int K, int block_size, int block_count, float* outptr)
 {
-    const int block_count = (K + block_size - 1) / block_size;
     for (int g = 0; g < block_count; g++)
     {
         const int max_kk = std::min(K - g * block_size, block_size);
@@ -998,9 +928,8 @@ static void dequantize_B_row_int4(const unsigned char* p, const float* scales, i
     }
 }
 
-static void dequantize_B_row_int6(const unsigned char* p, const float* scales, int K, int block_size, float* outptr)
+static void dequantize_B_row_int6(const unsigned char* p, const float* scales, int K, int block_size, int block_count, float* outptr)
 {
-    const int block_count = (K + block_size - 1) / block_size;
     for (int g = 0; g < block_count; g++)
     {
         const int max_kk = std::min(K - g * block_size, block_size);
@@ -1059,13 +988,13 @@ static int gemm_transB_wq_fp32(const Mat& A, const Mat& B, const Mat& B_scales, 
     const size_t A_rows_hstep = A_rows.dims == 3 ? A_rows.cstep : (size_t)A_rows.w;
     const size_t out_hstep = top_blob.dims == 3 ? top_blob.cstep : (size_t)top_blob.w;
 
-    const int num_threads = std::min(opt.num_threads, N);
-    Mat B_row;
-    B_row.create(K, 1, num_threads, (size_t)4u, opt.workspace_allocator);
+    const int nT = std::min(opt.num_threads, N);
+
+    Mat B_row(K, 1, nT, (size_t)4u, opt.workspace_allocator);
     if (B_row.empty())
         return -100;
 
-    #pragma omp parallel for num_threads(num_threads)
+    #pragma omp parallel for num_threads(nT)
     for (int j = 0; j < N; j++)
     {
         const int tid = get_omp_thread_num();
@@ -1074,9 +1003,9 @@ static int gemm_transB_wq_fp32(const Mat& A, const Mat& B, const Mat& B_scales, 
         const unsigned char* ptr = B.row<const unsigned char>(j);
         const float* scales = B_scales.row(j);
         if (weight_bits == 4)
-            dequantize_B_row_int4(ptr, scales, K, block_size, ptrB);
+            dequantize_B_row_int4(ptr, scales, K, block_size, B_scales.w, ptrB);
         else
-            dequantize_B_row_int6(ptr, scales, K, block_size, ptrB);
+            dequantize_B_row_int6(ptr, scales, K, block_size, B_scales.w, ptrB);
 
         for (int i = 0; i < M; i++)
         {
@@ -1086,9 +1015,7 @@ static int gemm_transB_wq_fp32(const Mat& A, const Mat& B, const Mat& B_scales, 
             {
                 if (broadcast_type_C == 0)
                     sum = ptrC[0];
-                if (broadcast_type_C == 1)
-                    sum = ptrC[i];
-                if (broadcast_type_C == 2)
+                if (broadcast_type_C == 1 || broadcast_type_C == 2)
                     sum = ptrC[i];
                 if (broadcast_type_C == 3)
                     sum = ptrC[(size_t)i * N + j];
@@ -1116,7 +1043,7 @@ static int gemm_transB_wq_fp32(const Mat& A, const Mat& B, const Mat& B_scales, 
     return 0;
 }
 
-static void rotate_convrot_row(float* ptr, int K, int group)
+static void convrot_row(float* ptr, int K, int group)
 {
     // kronecker powers of the normalized regular 4x4 hadamard matrix
     for (int k = 0; k < K; k += group)
@@ -1161,8 +1088,8 @@ static float quantize_A_row_int8(const float* ptrA, signed char* outptr, int K)
     return absmax / 127.f;
 }
 
-static int gemm_transB_int8s(const Mat& A, int transA, int rotation_group, const Mat& B, const Mat& B_descales, const Mat& C, Mat& top_blob,
-                             int M, int N, int K, bool is_q8_0, bool use_int8, float alpha, float beta, int broadcast_type_C, int output_transpose, const Option& opt)
+static int gemm_transB_int8s(const Mat& A, const Mat& B, const Mat& B_descales, const Mat& C, Mat& top_blob, int broadcast_type_C, int M, int N, int K, int transA,
+                             int output_transpose, float alpha, float beta, int rotation_group, bool is_q8_0, bool use_int8, const Option& opt)
 {
     int nT = opt.num_threads;
     const int TILE_N = M < nT && N > M ? (N + nT - 1) / nT : N;
@@ -1213,7 +1140,7 @@ static int gemm_transB_int8s(const Mat& A, int transA, int rotation_group, const
             }
 
             if (rotation_group)
-                rotate_convrot_row(outptr, K, rotation_group);
+                convrot_row(outptr, K, rotation_group);
 
             ptrA = outptr;
         }
@@ -1371,11 +1298,13 @@ int Gemm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::ve
     else if (use_int8 && (weight_block_quantize || is_q8_0))
     {
         const Mat& B_scales = weight_block_quantize ? B_data_quantize_scales : B_data_descales;
-        ret = gemm_transB_wq_int8(A, transA, B_data, B_scales, B_data_input_scales, C, top_blob, M, N, K, weight_block_size, is_q8_0, alpha, beta, broadcast_type_C, output_transpose, opt);
+        ret = gemm_transB_wq_int8(A, B_data, B_scales, B_data_input_scales, C, top_blob, broadcast_type_C, M, N, K, transA, output_transpose,
+                                  alpha, beta, weight_block_size, is_q8_0, opt);
     }
     else
     {
-        ret = gemm_transB_int8s(A, transA, weight_int8_rotation, B_data, B_data_descales, C, top_blob, M, N, K, is_q8_0, use_int8, alpha, beta, broadcast_type_C, output_transpose, opt);
+        ret = gemm_transB_int8s(A, B_data, B_data_descales, C, top_blob, broadcast_type_C, M, N, K, transA, output_transpose,
+                                alpha, beta, weight_int8_rotation, is_q8_0, use_int8, opt);
     }
     if (ret != 0)
         return ret;
