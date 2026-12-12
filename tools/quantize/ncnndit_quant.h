@@ -308,10 +308,11 @@ static inline int quantize_dit_gemm_int8(const ncnn::Gemm* op, const DiTQuantize
     }
 
     num_threads = std::min(num_threads, N);
+    const bool need_rows = !op->transB || params.rotation;
     ncnn::Mat rows;
-    if (!op->transB || params.rotation)
+    if (need_rows)
     {
-        rows.create(K, num_threads);
+        rows.create(K, 1, num_threads);
         if (rows.empty())
             return -100;
     }
@@ -321,9 +322,9 @@ static inline int quantize_dit_gemm_int8(const ncnn::Gemm* op, const DiTQuantize
     for (int n = 0; n < N; n++)
     {
         const float* ptr = B + (size_t)n * K;
-        if (!rows.empty())
+        if (need_rows)
         {
-            float* row = rows.row(ncnn::get_omp_thread_num());
+            float* row = rows.channel(ncnn::get_omp_thread_num());
             if (op->transB)
                 memcpy(row, ptr, K * sizeof(float));
             else
@@ -342,7 +343,7 @@ static inline int quantize_dit_gemm_int8(const ncnn::Gemm* op, const DiTQuantize
                 absmax = std::max(absmax, fabsf(ptr[k]));
 
             if (absmax != 0.f && params.method == LLM_QUANT_METHOD_MSECLIP)
-                scales[n] = 1.f / choose_weight_scale(ptr, K, 8, params.method);
+                scales[n] = 1.f / choose_weight_scale(ptr, K, 8, params.method, absmax);
             else
                 scales[n] = absmax / 127.f;
         }

@@ -11,19 +11,19 @@ static NCNN_FORCEINLINE int8x8_t loadu_int8x8(const signed char* ptr)
 #endif // __mips_loongson_mmi && !__mips_msa
 
 #if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
-void pack_B_tile_wq_int8_loongson_mmi(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size);
+void pack_B_tile_wq_int8_loongson_mmi(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size, bool weight_block_quantize);
 void quantize_A_tile_wq_int8_loongson_mmi(const Mat& A, Mat& AT_tile, Mat& AT_descales_tile, int i, int max_ii, int k, int max_kk, int block_size, const Mat& input_scales);
 void transpose_quantize_A_tile_wq_int8_loongson_mmi(const Mat& A, Mat& AT_tile, Mat& AT_descales_tile, int i, int max_ii, int k, int max_kk, int block_size, const Mat& input_scales);
 void gemm_transB_packed_tile_wq_int8_loongson_mmi(const Mat& AT_tile, const Mat& AT_descales_tile, const Mat& BT_tile, const Mat& BT_descales_tile, Mat& topT_tile, int max_ii, int max_jj, int k, int max_kk, int K, int block_size);
 #endif
 
 // group-major, output-major within each K4/K1 fragment
-static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size)
+static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size, bool weight_block_quantize)
 {
 #if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
     if (ncnn::cpu_support_loongson_mmi())
     {
-        pack_B_tile_wq_int8_loongson_mmi(B, B_scales, BT_tile, BT_descales_tile, j, max_jj, K, block_size);
+        pack_B_tile_wq_int8_loongson_mmi(B, B_scales, BT_tile, BT_descales_tile, j, max_jj, K, block_size, weight_block_quantize);
         return;
     }
 #endif
@@ -73,10 +73,10 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
                 p3++;
             }
 
-            pd[0] = *ps0++;
-            pd[1] = *ps1++;
-            pd[2] = *ps2++;
-            pd[3] = *ps3++;
+            pd[0] = weight_block_quantize ? 1.f / ps0[g] : ps0[g];
+            pd[1] = weight_block_quantize ? 1.f / ps1[g] : ps1[g];
+            pd[2] = weight_block_quantize ? 1.f / ps2[g] : ps2[g];
+            pd[3] = weight_block_quantize ? 1.f / ps3[g] : ps3[g];
             pd += 4;
         }
     }
@@ -117,8 +117,8 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
                 p1++;
             }
 
-            *pd++ = *ps0++;
-            *pd++ = *ps1++;
+            *pd++ = weight_block_quantize ? 1.f / ps0[g] : ps0[g];
+            *pd++ = weight_block_quantize ? 1.f / ps1[g] : ps1[g];
         }
     }
     for (; jj < max_jj; jj++)
@@ -143,7 +143,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             for (; kk < max_kk; kk++)
                 *pp++ = *p0++;
 
-            *pd++ = *ps0++;
+            *pd++ = weight_block_quantize ? 1.f / ps0[g] : ps0[g];
         }
     }
 }

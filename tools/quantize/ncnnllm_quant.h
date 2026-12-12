@@ -182,16 +182,16 @@ static inline bool is_supported_llm_multiheadattention(const ncnn::MultiHeadAtte
     return true;
 }
 
-static inline float choose_weight_scale(const float* ptr, int size, int weight_bits, int method)
+static inline float choose_weight_scale(const float* ptr, int size, int weight_bits, int method, float absmax = 0.f)
 {
-    float absmax = 0.f;
-    for (int i = 0; i < size; i++)
-    {
-        absmax = std::max(absmax, (float)fabs(ptr[i]));
-    }
-
     if (absmax == 0.f)
-        return 1.f;
+    {
+        for (int i = 0; i < size; i++)
+            absmax = std::max(absmax, (float)fabs(ptr[i]));
+
+        if (absmax == 0.f)
+            return 1.f;
+    }
 
     const int qmax = (1 << (weight_bits - 1)) - 1;
     float best_scale = (float)qmax / absmax;

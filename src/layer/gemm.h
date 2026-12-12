@@ -30,8 +30,8 @@ protected:
     bool use_wq_int8(const Option& opt) const;
     static int scale_C(const Mat& C, Mat& CT, float beta, Allocator* allocator);
 
-    // fp32 weight multipliers for quantize_term 900-902, [K / 32, N] for 900 and [1, N] for 901/902
-    int get_weight_int8_descales(Mat& descales) const;
+    // fp32 divisors for block quantization, multipliers for 900-902
+    int get_weight_scales(Mat& scales) const;
 #endif
 
 #if NCNN_INT8

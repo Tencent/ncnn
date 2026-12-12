@@ -1,7 +1,7 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size)
+static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size, bool weight_block_quantize)
 {
     const int block_count = (K + block_size - 1) / block_size;
     signed char* pp = BT_tile;
@@ -74,14 +74,14 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
                 pp += 8;
             }
 
-            *pd++ = *ps0++;
-            *pd++ = *ps1++;
-            *pd++ = *ps2++;
-            *pd++ = *ps3++;
-            *pd++ = *ps4++;
-            *pd++ = *ps5++;
-            *pd++ = *ps6++;
-            *pd++ = *ps7++;
+            *pd++ = weight_block_quantize ? 1.f / ps0[g] : ps0[g];
+            *pd++ = weight_block_quantize ? 1.f / ps1[g] : ps1[g];
+            *pd++ = weight_block_quantize ? 1.f / ps2[g] : ps2[g];
+            *pd++ = weight_block_quantize ? 1.f / ps3[g] : ps3[g];
+            *pd++ = weight_block_quantize ? 1.f / ps4[g] : ps4[g];
+            *pd++ = weight_block_quantize ? 1.f / ps5[g] : ps5[g];
+            *pd++ = weight_block_quantize ? 1.f / ps6[g] : ps6[g];
+            *pd++ = weight_block_quantize ? 1.f / ps7[g] : ps7[g];
         }
     }
 #endif // __loongarch_asx
@@ -125,10 +125,10 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
                 pp += 4;
             }
 
-            *pd++ = *ps0++;
-            *pd++ = *ps1++;
-            *pd++ = *ps2++;
-            *pd++ = *ps3++;
+            *pd++ = weight_block_quantize ? 1.f / ps0[g] : ps0[g];
+            *pd++ = weight_block_quantize ? 1.f / ps1[g] : ps1[g];
+            *pd++ = weight_block_quantize ? 1.f / ps2[g] : ps2[g];
+            *pd++ = weight_block_quantize ? 1.f / ps3[g] : ps3[g];
         }
     }
 #endif // __loongarch_sx
@@ -166,8 +166,8 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
                 pp += 2;
             }
 
-            *pd++ = *ps0++;
-            *pd++ = *ps1++;
+            *pd++ = weight_block_quantize ? 1.f / ps0[g] : ps0[g];
+            *pd++ = weight_block_quantize ? 1.f / ps1[g] : ps1[g];
         }
     }
 
@@ -192,7 +192,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             for (; kk < max_kk; kk++)
                 *pp++ = *p0++;
 
-            *pd++ = *ps0++;
+            *pd++ = weight_block_quantize ? 1.f / ps0[g] : ps0[g];
         }
     }
 }

@@ -1832,19 +1832,29 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
         {
             // pack two fp16 descales per word
             const int count = B_data_descales.w / 2 * max_jj;
-            B_descales.create((count + 1) / 2, (size_t)4u);
-            if (B_descales.empty())
-                return -100;
-
-            const unsigned char* ptr = B_data_descales.row<const unsigned char>(j);
-            unsigned int* outptr = B_descales;
-            #pragma omp parallel for num_threads(opt.num_threads)
-            for (int g = 0; g < B_descales.w; g++)
+#if !__BIG_ENDIAN__
+            if (count % 2 == 0)
             {
-                const unsigned char* p = ptr + (size_t)g * 4;
-                const unsigned int lo = p[0] | (p[1] << 8);
-                const unsigned int hi = g * 2 + 1 < count ? p[2] | (p[3] << 8) : 0;
-                outptr[g] = lo | (hi << 16);
+                const Mat descales(count / 2, B_data_descales.row<unsigned char>(j), (size_t)4u);
+                B_descales = descales.range(0, count / 2);
+            }
+            else
+#endif // !__BIG_ENDIAN__
+            {
+                B_descales.create((count + 1) / 2, (size_t)4u);
+                if (B_descales.empty())
+                    return -100;
+
+                const unsigned char* ptr = B_data_descales.row<const unsigned char>(j);
+                unsigned int* outptr = B_descales;
+                #pragma omp parallel for num_threads(opt.num_threads)
+                for (int g = 0; g < B_descales.w; g++)
+                {
+                    const unsigned char* p = ptr + (size_t)g * 4;
+                    const unsigned int lo = p[0] | (p[1] << 8);
+                    const unsigned int hi = g * 2 + 1 < count ? p[2] | (p[3] << 8) : 0;
+                    outptr[g] = lo | (hi << 16);
+                }
             }
         }
         else if (weight_block_quantize)

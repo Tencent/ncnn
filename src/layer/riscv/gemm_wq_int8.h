@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 // output-major tile, block-major within each output tile
-static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size)
+static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size, bool weight_block_quantize)
 {
     const size_t B_hstep = B.w;
     const size_t B_scales_hstep = B_scales.w;
@@ -49,6 +49,8 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             }
 
             vfloat32m1_t _scale = __riscv_vlse32_v_f32m1(ps, B_scales_stride, vl8);
+            if (weight_block_quantize)
+                _scale = __riscv_vfrdiv_vf_f32m1(_scale, 1.f, vl8);
             __riscv_vse32_v_f32m1(pd, _scale, vl8);
             ps++;
             pd += 8;
@@ -110,12 +112,14 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
 
 #if __riscv_vector
             vfloat32m1_t _scale = __riscv_vlse32_v_f32m1(ps, B_scales_stride, vl4);
+            if (weight_block_quantize)
+                _scale = __riscv_vfrdiv_vf_f32m1(_scale, 1.f, vl4);
             __riscv_vse32_v_f32m1(pd, _scale, vl4);
 #else
-            pd[0] = ps[0];
-            pd[1] = ps[B_scales_hstep];
-            pd[2] = ps[B_scales_hstep * 2];
-            pd[3] = ps[B_scales_hstep * 3];
+            pd[0] = weight_block_quantize ? 1.f / ps[0] : ps[0];
+            pd[1] = weight_block_quantize ? 1.f / ps[B_scales_hstep] : ps[B_scales_hstep];
+            pd[2] = weight_block_quantize ? 1.f / ps[B_scales_hstep * 2] : ps[B_scales_hstep * 2];
+            pd[3] = weight_block_quantize ? 1.f / ps[B_scales_hstep * 3] : ps[B_scales_hstep * 3];
 #endif // __riscv_vector
             ps++;
             pd += 4;
@@ -165,8 +169,8 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
                 pp += 2;
             }
 
-            pd[0] = *ps0++;
-            pd[1] = *ps1++;
+            pd[0] = weight_block_quantize ? 1.f / ps0[g] : ps0[g];
+            pd[1] = weight_block_quantize ? 1.f / ps1[g] : ps1[g];
             pd += 2;
         }
     }
@@ -180,7 +184,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             const int max_kk = std::min(K - g * block_size, block_size);
             for (int kk = 0; kk < max_kk; kk++)
                 *pp++ = *p0++;
-            *pd++ = *ps0++;
+            *pd++ = weight_block_quantize ? 1.f / ps0[g] : ps0[g];
         }
     }
 }

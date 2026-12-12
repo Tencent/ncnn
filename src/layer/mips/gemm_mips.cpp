@@ -6045,13 +6045,16 @@ static int convrot_A(const Mat& A, Mat& A_rotated, int M, int K, int transA, int
 
 static void get_optimal_tile_mnk_wq_fp32(int M, int N, int K, int block_size, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, int& TILE_M, int& TILE_N, int& TILE_K, int nT)
 {
-    get_optimal_tile_mnk(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
+    if (M > 0 || constant_TILE_N > 0)
+    {
+        get_optimal_tile_mnk(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
 
-    if (constant_TILE_K == 0 && block_size > 0)
-        TILE_K = std::max(block_size, TILE_K / block_size * block_size);
+        if (constant_TILE_K == 0 && block_size > 0)
+            TILE_K = std::max(block_size, TILE_K / block_size * block_size);
 
-    if (M > 0 && constant_TILE_N > 0)
-        return;
+        if (M > 0 && constant_TILE_N > 0)
+            return;
+    }
 
     // keep N tiles aligned with the packed B columns
     const int max_jj = constant_TILE_N > 0 ? std::min(TILE_N, N) : N;
@@ -6086,9 +6089,8 @@ int Gemm_mips::create_pipeline_wq_fp32(const Option& opt)
     int TILE_M, TILE_N, TILE_K;
     get_optimal_tile_mnk_wq_fp32(0, N, K, 0, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads);
 
-    const int bits = weight_bits;
-    Mat B_scales = B_data_quantize_scales;
-    if (bits == 8 && get_weight_int8_descales(B_scales) != 0)
+    Mat B_scales;
+    if (get_weight_scales(B_scales) != 0)
         return -100;
 
     Mat BT;
@@ -6112,9 +6114,9 @@ int Gemm_mips::create_pipeline_wq_fp32(const Option& opt)
         const int j = ppj * TILE_N;
         const int max_jj = std::min(N - j, TILE_N);
 
-        if (bits == 4)
+        if (weight_bits == 4)
             pack_B_tile_int4s(B_data, B_scales, BT, BT_descales, j, max_jj, K);
-        else if (bits == 6)
+        else if (weight_bits == 6)
             pack_B_tile_int6s(B_data, B_scales, BT, BT_descales, j, max_jj, K);
         else
             pack_B_tile_int8s(B_data, B_scales, BT, BT_descales, j, max_jj, K);
@@ -6125,7 +6127,7 @@ int Gemm_mips::create_pipeline_wq_fp32(const Option& opt)
     if (opt.lightmode)
     {
         B_data.release();
-        if (bits == 8)
+        if (weight_bits == 8)
             B_data_descales.release();
         else
             B_data_quantize_scales.release();
@@ -6299,8 +6301,8 @@ int Gemm_mips::create_pipeline_wq_int8(const Option& opt)
     if (BT_descales.empty())
         return -100;
 
-    Mat B_scales = B_data_quantize_scales;
-    if (!weight_block_quantize && get_weight_int8_descales(B_scales) != 0)
+    Mat B_scales;
+    if (get_weight_scales(B_scales) != 0)
         return -100;
 
     const int nn_N = (N + TILE_N - 1) / TILE_N;
@@ -6313,14 +6315,7 @@ int Gemm_mips::create_pipeline_wq_int8(const Option& opt)
         Mat BT_tile = BT.row_range(j, max_jj);
         Mat BT_descales_tile = BT_descales.row_range(j, max_jj);
 
-        pack_B_tile_wq_int8(B_data, B_scales, BT_tile, BT_descales_tile, j, max_jj, K, block_size);
-        if (weight_block_quantize)
-        {
-            float* ptr = BT_descales_tile;
-            const size_t count = BT_descales_tile.total();
-            for (size_t g = 0; g < count; g++)
-                ptr[g] = 1.f / ptr[g];
-        }
+        pack_B_tile_wq_int8(B_data, B_scales, BT_tile, BT_descales_tile, j, max_jj, K, block_size, weight_block_quantize);
     }
 
     BT_data = BT;
