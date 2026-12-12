@@ -3985,25 +3985,25 @@ static int gemm_x86_int8(const Mat& A, const Mat& B, const Mat& C, Mat& top_blob
     int nn_N = (N + TILE_N - 1) / TILE_N;
     int nn_K = (K + TILE_K - 1) / TILE_K;
 
-#if NCNN_AVX512VNNI || NCNN_AVXVNNI
     bool has_w_shift = false;
     if (TILE_K >= 4)
     {
-#if __AVX512F__
-#if NCNN_AVX512VNNI
-        has_w_shift = ncnn::cpu_support_x86_avx512_vnni();
-#endif // NCNN_AVX512VNNI
-#else
-#if NCNN_AVXVNNI
-        has_w_shift = ncnn::cpu_support_x86_avx_vnni();
-#if NCNN_AVXVNNIINT8
+#if __AVX512VNNI__ || (__AVXVNNI__ && !__AVXVNNIINT8__)
+        has_w_shift = true;
+#endif
+#if NCNN_RUNTIME_CPU && NCNN_AVX512VNNI && __AVX512F__ && !__AVX512VNNI__
+        if (ncnn::cpu_support_x86_avx512_vnni())
+            has_w_shift = true;
+#endif
+#if NCNN_RUNTIME_CPU && NCNN_AVXVNNI && __AVX__ && !__AVX512F__ && !__AVXVNNI__ && !__AVXVNNIINT8__ && !__AVX512VNNI__
+        if (ncnn::cpu_support_x86_avx_vnni())
+            has_w_shift = true;
+#endif
+#if NCNN_RUNTIME_CPU && NCNN_AVXVNNIINT8 && __AVX__ && !__AVX512F__ && !__AVXVNNIINT8__ && !__AVX512VNNI__
         if (ncnn::cpu_support_x86_avx_vnni_int8())
             has_w_shift = false;
-#endif // NCNN_AVXVNNIINT8
-#endif // NCNN_AVXVNNI
-#endif // __AVX512F__
+#endif
     }
-#endif // NCNN_AVX512VNNI || NCNN_AVXVNNI
 
     Mat BT(TILE_K * TILE_N, (K + TILE_K - 1) / TILE_K, (N + TILE_N - 1) / TILE_N, 1u, opt.workspace_allocator);
     if (BT.empty())
@@ -4056,14 +4056,12 @@ static int gemm_x86_int8(const Mat& A, const Mat& B, const Mat& C, Mat& top_blob
     if (nT > nn_M)
     {
         Mat AT;
-#if NCNN_AVX512VNNI || NCNN_AVXVNNI
         if (has_w_shift)
         {
             int w_shift_count = TILE_M >= 16 ? 16 : TILE_M >= 8 ? 8 : TILE_M >= 4 ? 4 : TILE_M >= 2 ? 2 : 1;
             AT.create((TILE_K + w_shift_count * 4) * TILE_M, nn_K, nn_M, 1u, opt.workspace_allocator);
         }
         else
-#endif // NCNN_AVX512VNNI || NCNN_AVXVNNI
         {
             AT.create(TILE_K * TILE_M, nn_K, nn_M, 1u, opt.workspace_allocator);
         }
@@ -4149,14 +4147,12 @@ static int gemm_x86_int8(const Mat& A, const Mat& B, const Mat& C, Mat& top_blob
     else
     {
         Mat ATX;
-#if NCNN_AVX512VNNI || NCNN_AVXVNNI
         if (has_w_shift)
         {
             int w_shift_count = TILE_M >= 16 ? 16 : TILE_M >= 8 ? 8 : TILE_M >= 4 ? 4 : TILE_M >= 2 ? 2 : 1;
             ATX.create((TILE_K + w_shift_count * 4) * TILE_M, nn_K, nT, 1u, opt.workspace_allocator);
         }
         else
-#endif // NCNN_AVX512VNNI || NCNN_AVXVNNI
         {
             ATX.create(TILE_K * TILE_M, nn_K, nT, 1u, opt.workspace_allocator);
         }
@@ -4368,25 +4364,25 @@ static int gemm_BT_x86_int8(const Mat& A, const Mat& BT, float B_int8_scale, con
 
     // NCNN_LOGE("scale %.4f  %.4f", A_int8_scale, B_int8_scale);
 
-#if NCNN_AVX512VNNI || NCNN_AVXVNNI
     bool has_w_shift = false;
     if (TILE_K >= 4)
     {
-#if __AVX512F__
-#if NCNN_AVX512VNNI
-        has_w_shift = ncnn::cpu_support_x86_avx512_vnni();
-#endif // NCNN_AVX512VNNI
-#else
-#if NCNN_AVXVNNI
-        has_w_shift = ncnn::cpu_support_x86_avx_vnni();
-#if NCNN_AVXVNNIINT8
+#if __AVX512VNNI__ || (__AVXVNNI__ && !__AVXVNNIINT8__)
+        has_w_shift = true;
+#endif
+#if NCNN_RUNTIME_CPU && NCNN_AVX512VNNI && __AVX512F__ && !__AVX512VNNI__
+        if (ncnn::cpu_support_x86_avx512_vnni())
+            has_w_shift = true;
+#endif
+#if NCNN_RUNTIME_CPU && NCNN_AVXVNNI && __AVX__ && !__AVX512F__ && !__AVXVNNI__ && !__AVXVNNIINT8__ && !__AVX512VNNI__
+        if (ncnn::cpu_support_x86_avx_vnni())
+            has_w_shift = true;
+#endif
+#if NCNN_RUNTIME_CPU && NCNN_AVXVNNIINT8 && __AVX__ && !__AVX512F__ && !__AVXVNNIINT8__ && !__AVX512VNNI__
         if (ncnn::cpu_support_x86_avx_vnni_int8())
             has_w_shift = false;
-#endif // NCNN_AVXVNNIINT8
-#endif // NCNN_AVXVNNI
-#endif // __AVX512F__
+#endif
     }
-#endif // NCNN_AVX512VNNI || NCNN_AVXVNNI
 
     Mat topT(TILE_N * TILE_M, 1, nT, 4u, opt.workspace_allocator);
     if (topT.empty())
@@ -4397,14 +4393,12 @@ static int gemm_BT_x86_int8(const Mat& A, const Mat& BT, float B_int8_scale, con
     if (nT > nn_M)
     {
         Mat AT;
-#if NCNN_AVX512VNNI || NCNN_AVXVNNI
         if (has_w_shift)
         {
             int w_shift_count = TILE_M >= 16 ? 16 : TILE_M >= 8 ? 8 : TILE_M >= 4 ? 4 : TILE_M >= 2 ? 2 : 1;
             AT.create((TILE_K + w_shift_count * 4) * TILE_M, nn_K, nn_M, 1u, opt.workspace_allocator);
         }
         else
-#endif // NCNN_AVX512VNNI || NCNN_AVXVNNI
         {
             AT.create(TILE_K * TILE_M, nn_K, nn_M, 1u, opt.workspace_allocator);
         }
@@ -4490,14 +4484,12 @@ static int gemm_BT_x86_int8(const Mat& A, const Mat& BT, float B_int8_scale, con
     else
     {
         Mat ATX;
-#if NCNN_AVX512VNNI || NCNN_AVXVNNI
         if (has_w_shift)
         {
             int w_shift_count = TILE_M >= 16 ? 16 : TILE_M >= 8 ? 8 : TILE_M >= 4 ? 4 : TILE_M >= 2 ? 2 : 1;
             ATX.create((TILE_K + w_shift_count * 4) * TILE_M, nn_K, nT, 1u, opt.workspace_allocator);
         }
         else
-#endif // NCNN_AVX512VNNI || NCNN_AVXVNNI
         {
             ATX.create(TILE_K * TILE_M, nn_K, nT, 1u, opt.workspace_allocator);
         }
@@ -4658,23 +4650,24 @@ int Gemm_x86::create_pipeline_int8(const Option& opt)
 
         const int nn_M = (M + TILE_M - 1) / TILE_M;
 
-#if NCNN_AVX512VNNI || NCNN_AVXVNNI
         bool has_w_shift = false;
         if (TILE_K >= 4)
         {
-#if __AVX512F__
-#if NCNN_AVX512VNNI
-            has_w_shift = ncnn::cpu_support_x86_avx512_vnni();
-#endif // NCNN_AVX512VNNI
-#else
-#if NCNN_AVXVNNI
-            has_w_shift = ncnn::cpu_support_x86_avx_vnni();
-#if NCNN_AVXVNNIINT8
+#if __AVX512VNNI__ || (__AVXVNNI__ && !__AVXVNNIINT8__)
+            has_w_shift = true;
+#endif
+#if NCNN_RUNTIME_CPU && NCNN_AVX512VNNI && __AVX512F__ && !__AVX512VNNI__
+            if (ncnn::cpu_support_x86_avx512_vnni())
+                has_w_shift = true;
+#endif
+#if NCNN_RUNTIME_CPU && NCNN_AVXVNNI && __AVX__ && !__AVX512F__ && !__AVXVNNI__ && !__AVXVNNIINT8__ && !__AVX512VNNI__
+            if (ncnn::cpu_support_x86_avx_vnni())
+                has_w_shift = true;
+#endif
+#if NCNN_RUNTIME_CPU && NCNN_AVXVNNIINT8 && __AVX__ && !__AVX512F__ && !__AVXVNNIINT8__ && !__AVX512VNNI__
             if (ncnn::cpu_support_x86_avx_vnni_int8())
                 has_w_shift = false;
-#endif // NCNN_AVXVNNIINT8
-#endif // NCNN_AVXVNNI
-#endif // __AVX512F__
+#endif
         }
         if (has_w_shift)
         {
@@ -4682,7 +4675,6 @@ int Gemm_x86::create_pipeline_int8(const Option& opt)
             AT_data.create((TILE_K + w_shift_count * 4) * TILE_M, (K + TILE_K - 1) / TILE_K, (M + TILE_M - 1) / TILE_M, 1u, (Allocator*)0);
         }
         else
-#endif // NCNN_AVX512VNNI || NCNN_AVXVNNI
         {
             AT_data.create(TILE_K * TILE_M, (K + TILE_K - 1) / TILE_K, (M + TILE_M - 1) / TILE_M, 1u, (Allocator*)0);
         }
@@ -5868,24 +5860,25 @@ int Gemm_x86::create_pipeline_wq_int8(const Option& opt)
     const int block_size = weight_block_quantize_block_size;
     const int block_count = (K + block_size - 1) / block_size;
     int BT_hstep = K;
-#if NCNN_AVX512VNNI || NCNN_AVXVNNI
-    bool has_a_shift = false;
-#if __AVX512F__
-#if NCNN_AVX512VNNI
-    has_a_shift = ncnn::cpu_support_x86_avx512_vnni();
-#endif // NCNN_AVX512VNNI
+#if __AVX512VNNI__ || (__AVXVNNI__ && !__AVXVNNIINT8__)
+    bool has_a_shift = true;
 #else
-#if NCNN_AVXVNNI
-    has_a_shift = ncnn::cpu_support_x86_avx_vnni();
-#if NCNN_AVXVNNIINT8
+    bool has_a_shift = false;
+#endif
+#if NCNN_RUNTIME_CPU && NCNN_AVX512VNNI && __AVX512F__ && !__AVX512VNNI__
+    if (ncnn::cpu_support_x86_avx512_vnni())
+        has_a_shift = true;
+#endif
+#if NCNN_RUNTIME_CPU && NCNN_AVXVNNI && __AVX__ && !__AVX512F__ && !__AVXVNNI__ && !__AVXVNNIINT8__ && !__AVX512VNNI__
+    if (ncnn::cpu_support_x86_avx_vnni())
+        has_a_shift = true;
+#endif
+#if NCNN_RUNTIME_CPU && NCNN_AVXVNNIINT8 && __AVX__ && !__AVX512F__ && !__AVXVNNIINT8__ && !__AVX512VNNI__
     if (ncnn::cpu_support_x86_avx_vnni_int8())
         has_a_shift = false;
-#endif // NCNN_AVXVNNIINT8
-#endif // NCNN_AVXVNNI
-#endif // __AVX512F__
+#endif
     if (has_a_shift)
         BT_hstep += 4 * ((K + block_size - 4) / block_size);
-#endif // NCNN_AVX512VNNI || NCNN_AVXVNNI
 
     int TILE_M, TILE_N, TILE_K;
     get_optimal_tile_mnk_wq_int8(0, N, K, block_size, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads);

@@ -3791,13 +3791,98 @@ const GpuInfo& get_gpu_info(int device_index)
     return *g_gpu_infos[device_index];
 }
 
-class VkDummyAllocator : public VkBlobAllocator
+class VkDummyAllocator : public VkAllocator
 {
 public:
-    // NOTE 16k is large enough I think ...
     VkDummyAllocator(const VulkanDevice* _vkdev)
-        : VkBlobAllocator(_vkdev, 16 * 1024)
+        : VkAllocator(_vkdev)
     {
+    }
+
+    virtual VkBufferMemory* fastMalloc(size_t size)
+    {
+        VkBuffer buffer = create_buffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        if (!buffer)
+            return 0;
+
+        VkMemoryRequirements requirements;
+        vkGetBufferMemoryRequirements(vkdev->vkdevice(), buffer, &requirements);
+        uint32_t type_index = vkdev->find_memory_index(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+        VkDeviceMemory memory = allocate_memory(requirements.size, type_index);
+        if (!memory)
+        {
+            vkDestroyBuffer(vkdev->vkdevice(), buffer, 0);
+            return 0;
+        }
+
+        vkBindBufferMemory(vkdev->vkdevice(), buffer, memory, 0);
+
+        buffer_memory_type_index = type_index;
+
+        VkBufferMemory* ptr = new VkBufferMemory();
+        ptr->buffer = buffer;
+        ptr->capacity = size;
+        ptr->memory = memory;
+        ptr->memory_type_index = type_index;
+        ptr->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        return ptr;
+    }
+
+    virtual void fastFree(VkBufferMemory* ptr)
+    {
+        vkDestroyBuffer(vkdev->vkdevice(), ptr->buffer, 0);
+        vkFreeMemory(vkdev->vkdevice(), ptr->memory, 0);
+        delete ptr;
+    }
+
+    virtual VkImageMemory* fastMalloc(int w, int h, int c, size_t /*elemsize*/, int /*elempack*/)
+    {
+        // dummy images are always fp32 pack1
+        const VkFormat format = VK_FORMAT_R32_SFLOAT;
+        VkImage image = create_image(w, h, c, format, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        if (!image)
+            return 0;
+
+        VkMemoryRequirements requirements;
+        vkGetImageMemoryRequirements(vkdev->vkdevice(), image, &requirements);
+        uint32_t type_index = vkdev->find_memory_index(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+        VkDeviceMemory memory = allocate_memory(requirements.size, type_index);
+        VkImageView imageview = 0;
+        if (memory)
+        {
+            vkBindImageMemory(vkdev->vkdevice(), image, memory, 0);
+            imageview = create_imageview(image, format);
+        }
+        if (!imageview)
+        {
+            vkDestroyImage(vkdev->vkdevice(), image, 0);
+            vkFreeMemory(vkdev->vkdevice(), memory, 0);
+            return 0;
+        }
+
+        image_memory_type_index = type_index;
+
+        VkImageMemory* ptr = new VkImageMemory();
+        ptr->image = image;
+        ptr->imageview = imageview;
+        ptr->width = w;
+        ptr->height = h;
+        ptr->depth = c;
+        ptr->format = format;
+        ptr->memory = memory;
+        ptr->memory_type_index = type_index;
+        ptr->bind_capacity = requirements.size;
+        ptr->image_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        ptr->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        return ptr;
+    }
+
+    virtual void fastFree(VkImageMemory* ptr)
+    {
+        vkDestroyImageView(vkdev->vkdevice(), ptr->imageview, 0);
+        vkDestroyImage(vkdev->vkdevice(), ptr->image, 0);
+        vkFreeMemory(vkdev->vkdevice(), ptr->memory, 0);
+        delete ptr;
     }
 };
 
@@ -3914,6 +3999,9 @@ int VulkanDevicePrivate::create_dummy_buffer_image()
     dummy_allocator = new VkDummyAllocator(vkdev);
 
     dummy_buffer.create(1, 4u, dummy_allocator);
+    if (dummy_buffer.empty())
+        return -1;
+
     if (vkdev->info.support_image_storage())
     {
         dummy_image.create(1, 4u, dummy_allocator);
@@ -3923,6 +4011,12 @@ int VulkanDevicePrivate::create_dummy_buffer_image()
 #else
         dummy_image_readonly.create(1, 4u, dummy_allocator);
 #endif
+#if __APPLE__
+        if (dummy_image.empty() || (vkdev->info.type() == 0 && dummy_image_readonly.empty()))
+#else
+        if (dummy_image.empty() || dummy_image_readonly.empty())
+#endif
+            return -1;
     }
 
     VkDummyCompute cmd(vkdev);
@@ -5992,6 +6086,11 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
     else if (opt.use_int16_packed)
     {
         option_defines.append("NCNN_int16_packed", 1);
+    }
+
+    if (opt.use_subgroup_ops)
+    {
+        option_defines.append("NCNN_subgroup_ops", 1);
     }
 
     if (opt.use_shader_local_memory)

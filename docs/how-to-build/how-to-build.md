@@ -824,7 +824,7 @@ on Linux, use /bin/bash and run
 source /home/zz/qnx800/qnxsdp-env.sh
 ```
 
-If it gives error `cannot find ld` on Linux, solve it by creaing link file:
+If it gives error `cannot find ld` on Linux, solve it by creating link file:
 ```shell
 cd ${QNX_HOST}/usr/bin/
 ln -s aarch64-unknown-nto-qnx7.1.0-ld ld

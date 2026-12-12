@@ -195,6 +195,63 @@ void main()
     fcoopmatNV<32, gl_ScopeSubgroup, M, N> om[MAX_OUT_CHUNKS][UNROLL_SG_M];
 #endif
 
+#if ncnn_VK_KHR_cooperative_matrix && ncnn_driverID == 1 && ncnn_VK_KHR_external_memory_win32
+    // avoid an AMD Windows compiler crash during accumulator initialization
+    const coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator> zero = coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator>(0.f);
+
+    om[0][0] = zero;
+    if (UNROLL_SG_M > 1)
+        om[0][1] = zero;
+
+    if (MAX_OUT_CHUNKS > 1)
+    {
+        om[1][0] = zero;
+        if (UNROLL_SG_M > 1)
+            om[1][1] = zero;
+    }
+
+    if (MAX_OUT_CHUNKS > 2)
+    {
+        om[2][0] = zero;
+        if (UNROLL_SG_M > 1)
+            om[2][1] = zero;
+    }
+
+    if (MAX_OUT_CHUNKS > 3)
+    {
+        om[3][0] = zero;
+        if (UNROLL_SG_M > 1)
+            om[3][1] = zero;
+    }
+
+    if (MAX_OUT_CHUNKS > 4)
+    {
+        om[4][0] = zero;
+        if (UNROLL_SG_M > 1)
+            om[4][1] = zero;
+    }
+
+    if (MAX_OUT_CHUNKS > 5)
+    {
+        om[5][0] = zero;
+        if (UNROLL_SG_M > 1)
+            om[5][1] = zero;
+    }
+
+    if (MAX_OUT_CHUNKS > 6)
+    {
+        om[6][0] = zero;
+        if (UNROLL_SG_M > 1)
+            om[6][1] = zero;
+    }
+
+    if (MAX_OUT_CHUNKS > 7)
+    {
+        om[7][0] = zero;
+        if (UNROLL_SG_M > 1)
+            om[7][1] = zero;
+    }
+#else
     [[unroll]] for (uint c = 0; c < MAX_OUT_CHUNKS; c++)
     {
         [[unroll]] for (uint zm = 0; zm < UNROLL_SG_M; zm++)
@@ -206,6 +263,7 @@ void main()
 #endif
         }
     }
+#endif
 
     // initialize row statistics
 #if coopmat_reductions
