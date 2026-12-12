@@ -1876,8 +1876,12 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
         if (B_data_descales_gpu[i].empty())
             return -100;
 
-        if (i + 1 < n && cmd.submit_and_wait_if_needed() != 0)
-            return -1;
+        // flush staging uploads between slices at the same threshold as Net
+        if (i + 1 < n && cmd.pending_upload_total() > 256 * 1024 * 1024)
+        {
+            if (cmd.submit_and_wait() != 0 || cmd.reset() != 0)
+                return -1;
+        }
     }
 
     if (constantC && constant_broadcast_type_C != -1)

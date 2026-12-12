@@ -2464,11 +2464,17 @@ int Net::load_model(const DataReader& dr)
                 break;
             }
 
-            uret = cmd_upload->submit_and_wait_if_needed();
-            if (uret != 0)
+            // commit as soon as we collect 256M pending
+            if (cmd_upload->pending_upload_total() > 256 * 1024 * 1024)
             {
-                ret = -1;
-                break;
+                uret = cmd_upload->submit_and_wait();
+                if (uret != 0)
+                {
+                    ret = -1;
+                    break;
+                }
+
+                cmd_upload->reset();
             }
         }
 #endif // NCNN_VULKAN

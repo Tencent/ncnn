@@ -102,7 +102,6 @@ public:
     int reset();
 
     uint64_t pending_upload_total() const;
-    int submit_and_wait_if_needed();
 
 protected:
     const VulkanDevice* vkdev;
