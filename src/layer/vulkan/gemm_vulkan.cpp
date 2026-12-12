@@ -216,7 +216,7 @@ int Gemm_vulkan::load_param(const ParamDict& pd)
         return ret;
 
 #if NCNN_WEIGHT_QUANT
-    if (use_weight_quantized_pipeline())
+    if (weight_bits)
     {
         const bool unsupported_output_pack = output_elempack != 0 && output_elempack != 1 && output_elempack != 4;
         const bool unsupported_rotation = weight_int8_rotation && vkdev
@@ -236,15 +236,9 @@ int Gemm_vulkan::load_param(const ParamDict& pd)
 int Gemm_vulkan::create_pipeline(const Option& opt)
 {
 #if NCNN_WEIGHT_QUANT
-    if (use_weight_quantized_pipeline())
+    if (weight_bits)
         return create_pipeline_weight_quantized(opt);
 #endif
-
-    if (weight_block_quantize)
-    {
-        NCNN_LOGE("Gemm weight block quantization is not supported by Vulkan");
-        return -1;
-    }
 
 #if NCNN_INT8
     if (quantize_term)
@@ -1199,15 +1193,9 @@ int Gemm_vulkan::destroy_pipeline(const Option& /*opt*/)
 int Gemm_vulkan::upload_model(VkTransfer& cmd, const Option& opt)
 {
 #if NCNN_WEIGHT_QUANT
-    if (use_weight_quantized_pipeline())
+    if (weight_bits)
         return upload_model_weight_quantized(cmd, opt);
 #endif
-
-    if (weight_block_quantize)
-    {
-        NCNN_LOGE("Gemm weight block quantization is not supported by Vulkan");
-        return -1;
-    }
 
 #if NCNN_INT8
     if (quantize_term)
@@ -1271,15 +1259,9 @@ int Gemm_vulkan::upload_model(VkTransfer& cmd, const Option& opt)
 int Gemm_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkMat>& top_blobs, VkCompute& cmd, const Option& opt) const
 {
 #if NCNN_WEIGHT_QUANT
-    if (use_weight_quantized_pipeline())
+    if (weight_bits)
         return forward_weight_quantized(bottom_blobs, top_blobs, cmd, opt);
 #endif
-
-    if (weight_block_quantize)
-    {
-        NCNN_LOGE("Gemm weight block quantization is not supported by Vulkan");
-        return -1;
-    }
 
 #if NCNN_INT8
     if (quantize_term)
@@ -1611,12 +1593,6 @@ int Gemm_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompute& c
 }
 
 #if NCNN_WEIGHT_QUANT
-bool Gemm_vulkan::use_weight_quantized_pipeline() const
-{
-    return has_weight_descales()
-           || (weight_block_quantize && weight_bits != 8 && !weight_has_input_scale);
-}
-
 static Option get_option_weight_quantized(const Option& opt, int output_elemtype)
 {
     Option opt_wq = opt;
@@ -1993,7 +1969,6 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
 
     const int shader_out_elempack = use_wq_int8 ? 1 : out_elempack;
     int out_cast_type = cast_type;
-    // the graph storage precision applies to pack1 outputs as well
     if (output_elemtype == 0)
     {
         if (opt.use_bf16_storage || opt.use_bf16_packed)
@@ -2023,7 +1998,7 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
         if (rotate_A)
         {
             VkMat A_rotated;
-            int ret = rotate_A_convrot(A_cast, A_rotated, M, K, cmd, opt);
+            int ret = convrot_A(A_cast, A_rotated, M, K, cmd, opt);
             if (ret != 0)
                 return ret;
             A_cast = A_rotated;
@@ -2081,7 +2056,7 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
     return 0;
 }
 
-int Gemm_vulkan::rotate_A_convrot(const VkMat& A, VkMat& A_rotated, int M, int K, VkCompute& cmd, const Option& opt) const
+int Gemm_vulkan::convrot_A(const VkMat& A, VkMat& A_rotated, int M, int K, VkCompute& cmd, const Option& opt) const
 {
     A_rotated.create(K, M, A.elemsize, 1, opt.workspace_vkallocator);
     if (A_rotated.empty())
@@ -2115,7 +2090,7 @@ int Gemm_vulkan::gemm_wq_int8(const VkMat& A, const VkMat& C, int M, int broadca
     const bool rotate_A = weight_int8_rotation && !fuse_convrot_quantize;
     if (rotate_A)
     {
-        int ret = rotate_A_convrot(A, A_rotated, M, K, cmd, opt);
+        int ret = convrot_A(A, A_rotated, M, K, cmd, opt);
         if (ret != 0)
             return ret;
     }

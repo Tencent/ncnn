@@ -47,11 +47,8 @@ public:
     Mat BT_data;
     Mat CT_data;
 #if NCNN_WEIGHT_QUANT
-    Mat BT_data_wq_fp32;
-    Mat BT_data_wq_fp32_descales;
+    Mat BT_data_descales;
     int BT_data_panel_width;
-    Mat BT_data_wq_int8;
-    Mat BT_data_wq_int8_descales;
 #endif
 };
 

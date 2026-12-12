@@ -10,240 +10,6 @@
 
 namespace ncnn {
 
-bool Gemm::has_weight_descales() const
-{
-    return quantize_term >= 900 && quantize_term <= 902;
-}
-
-int Gemm::get_weight_block_quantize_params(int& weight_bits, int& block_size, bool& has_input_scale) const
-{
-    weight_bits = quantize_term / 100;
-    const int format_code = quantize_term % 100 / 10;
-    const int block_size_code = quantize_term % 10;
-
-    if (weight_bits != 4 && weight_bits != 6 && weight_bits != 8)
-        return -1;
-
-    if (format_code != 0 && format_code != 1)
-        return -1;
-
-    if (block_size_code < 0 || block_size_code > 2)
-        return -1;
-
-    block_size = block_size_code == 0 ? 32 : block_size_code == 1 ? 64 : 128;
-    has_input_scale = format_code == 1;
-
-    return 0;
-}
-
-#if NCNN_INT8 || NCNN_WEIGHT_QUANT
-static inline signed char float2int8(float v)
-{
-    int int32 = static_cast<int>(round(v));
-    if (int32 > 127) return 127;
-    if (int32 < -127) return -127;
-    return (signed char)int32;
-}
-#endif // NCNN_INT8 || NCNN_WEIGHT_QUANT
-
-#if NCNN_WEIGHT_QUANT
-static void weight_block_quantize_activation_row_int8(const Mat& A, int transA, int i, signed char* outptr, float* descale_ptr, int K, int block_size)
-{
-    const int block_count = (K - 1) / block_size + 1;
-    const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
-    const float* ptrA = (const float*)A + (transA ? 0 : i * A_hstep);
-
-    for (int g = 0; g < block_count; g++)
-    {
-        const int k0 = g * block_size;
-        const int max_kk = block_size < K - k0 ? block_size : K - k0;
-
-        float absmax = 0.f;
-        for (int kk = 0; kk < max_kk; kk++)
-        {
-            const int k = k0 + kk;
-            float v = transA ? ((const float*)A)[k * A_hstep + i] : ptrA[k];
-            v = fabsf(v);
-            if (v > absmax)
-                absmax = v;
-        }
-
-        if (absmax == 0.f)
-        {
-            descale_ptr[g] = 0.f;
-            for (int kk = 0; kk < max_kk; kk++)
-                outptr[k0 + kk] = 0;
-            continue;
-        }
-
-        const float scale = 127.f / absmax;
-        descale_ptr[g] = absmax / 127.f;
-
-        for (int kk = 0; kk < max_kk; kk++)
-        {
-            const int k = k0 + kk;
-            float v = transA ? ((const float*)A)[k * A_hstep + i] : ptrA[k];
-            outptr[k] = float2int8(v * scale);
-        }
-    }
-}
-
-static void weight_block_scale_quantize_activation_row_int8(const Mat& A, int transA, int i, signed char* outptr, float* descale_ptr, int K, int block_size, const float* input_scale_ptr)
-{
-    const int block_count = (K - 1) / block_size + 1;
-    const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
-    const float* ptrA = (const float*)A + (transA ? 0 : i * A_hstep);
-
-    for (int g = 0; g < block_count; g++)
-    {
-        const int k0 = g * block_size;
-        const int max_kk = block_size < K - k0 ? block_size : K - k0;
-
-        float absmax = 0.f;
-        for (int kk = 0; kk < max_kk; kk++)
-        {
-            const int k = k0 + kk;
-            float v = transA ? ((const float*)A)[k * A_hstep + i] : ptrA[k];
-            v = fabsf(v) * input_scale_ptr[k];
-            if (v > absmax)
-                absmax = v;
-        }
-
-        if (absmax == 0.f)
-        {
-            descale_ptr[g] = 0.f;
-            for (int kk = 0; kk < max_kk; kk++)
-                outptr[k0 + kk] = 0;
-            continue;
-        }
-
-        const float scale = 127.f / absmax;
-        descale_ptr[g] = absmax / 127.f;
-
-        for (int kk = 0; kk < max_kk; kk++)
-        {
-            const int k = k0 + kk;
-            float v = transA ? ((const float*)A)[k * A_hstep + i] : ptrA[k];
-            v *= input_scale_ptr[k];
-            outptr[k] = float2int8(v * scale);
-        }
-    }
-}
-
-#if defined(__GNUC__) && defined(__mips_loongson_mmi)
-// NOTE gcc loongson mmi optimized version produce wrong result
-// so I have to disable vectorize here
-__attribute__((optimize("no-tree-vectorize")))
-#endif
-static int
-gemm_transB_wq_int8(const Mat& A, int transA, const Mat& BT, const Mat& BT_scales, const Mat& input_scales, const Mat& C, Mat& top_blob, int M, int N, int K, int block_size,
-                    int quantize_term, float alpha, float beta, int broadcast_type_C, int output_transpose, const Option& opt)
-{
-    const int block_count = (K - 1) / block_size + 1;
-
-    Mat A_int8;
-    A_int8.create(K, M, (size_t)1u, opt.workspace_allocator);
-    if (A_int8.empty())
-        return -100;
-
-    Mat A_descales;
-    A_descales.create(block_count, M, (size_t)4u, opt.workspace_allocator);
-    if (A_descales.empty())
-        return -100;
-
-    if (input_scales.empty())
-    {
-        #pragma omp parallel for num_threads(opt.num_threads)
-        for (int i = 0; i < M; i++)
-        {
-            signed char* outptr = A_int8.row<signed char>(i);
-            float* descale_ptr = A_descales.row(i);
-            weight_block_quantize_activation_row_int8(A, transA, i, outptr, descale_ptr, K, block_size);
-        }
-    }
-    else
-    {
-        const float* input_scale_ptr = input_scales;
-
-        #pragma omp parallel for num_threads(opt.num_threads)
-        for (int i = 0; i < M; i++)
-        {
-            signed char* outptr = A_int8.row<signed char>(i);
-            float* descale_ptr = A_descales.row(i);
-            weight_block_scale_quantize_activation_row_int8(A, transA, i, outptr, descale_ptr, K, block_size, input_scale_ptr);
-        }
-    }
-
-    const float* ptrC = C;
-    const size_t out_hstep = top_blob.dims == 3 ? top_blob.cstep : (size_t)top_blob.w;
-
-    #pragma omp parallel for num_threads(opt.num_threads)
-    for (int64_t mn = 0; mn < (int64_t)M * N; mn++)
-    {
-        const int i = (int)(mn / N);
-        const int j = (int)(mn % N);
-
-        float sum = 0.f;
-        if (ptrC)
-        {
-            if (broadcast_type_C == 0)
-                sum = ptrC[0];
-            if (broadcast_type_C == 1)
-                sum = ptrC[i];
-            if (broadcast_type_C == 2)
-                sum = ptrC[i];
-            if (broadcast_type_C == 3)
-                sum = ptrC[(size_t)i * N + j];
-            if (broadcast_type_C == 4)
-                sum = ptrC[j];
-
-            sum *= beta;
-        }
-
-        const signed char* ptrA = A_int8.row<const signed char>(i);
-        const signed char* ptrB = BT.row<const signed char>(j);
-        const float* A_descale_ptr = A_descales.row(i);
-        const unsigned char* B_descale_fp16 = quantize_term == 900 ? BT_scales.row<const unsigned char>(j) : 0;
-        const float* B_scale_ptr = quantize_term == 900 ? 0 : BT_scales.row(j);
-
-        for (int g = 0; g < block_count; g++)
-        {
-            const int k0 = g * block_size;
-            const int max_kk = block_size < K - k0 ? block_size : K - k0;
-
-            int sum_int32 = 0;
-            for (int kk = 0; kk < max_kk; kk++)
-            {
-                const int k = k0 + kk;
-                sum_int32 += ptrA[k] * ptrB[k];
-            }
-
-            const float v = sum_int32 * A_descale_ptr[g];
-            if (quantize_term == 900)
-            {
-                // Q8_0 stores a fp16 multiplier
-                const unsigned char* p = B_descale_fp16 + g * 2;
-                sum += v * float16_to_float32(p[0] | (p[1] << 8));
-            }
-            else
-            {
-                // block quantized weights store a divisor
-                sum += v / B_scale_ptr[g];
-            }
-        }
-
-        sum *= alpha;
-
-        if (output_transpose)
-            ((float*)top_blob)[(size_t)j * out_hstep + i] = sum;
-        else
-            ((float*)top_blob)[(size_t)i * out_hstep + j] = sum;
-    }
-
-    return 0;
-}
-#endif // NCNN_WEIGHT_QUANT
-
 Gemm::Gemm()
 {
     one_blob_only = false;
@@ -274,16 +40,15 @@ int Gemm::load_param(const ParamDict& pd)
     output_elemtype = pd.get(13, 0);
     output_transpose = pd.get(14, 0);
     quantize_term = pd.get(18, 0);
-    weight_bits = 0;
-    weight_block_size = 0;
-    weight_has_input_scale = false;
-    weight_block_quantize = get_weight_block_quantize_params(weight_bits, weight_block_size, weight_has_input_scale) == 0;
     constant_TILE_M = pd.get(20, 0);
     constant_TILE_N = pd.get(21, 0);
     constant_TILE_K = pd.get(22, 0);
 
-    const bool weight_descales = has_weight_descales();
-    weight_int8_rotation = weight_descales ? pd.get(23, 0) : 0;
+    weight_block_quantize = 0;
+    weight_bits = 0;
+    weight_block_size = 0;
+    weight_has_input_scale = false;
+    weight_int8_rotation = 0;
 
     if (output_elempack < 0)
     {
@@ -297,15 +62,31 @@ int Gemm::load_param(const ParamDict& pd)
         return -1;
     }
 
-    if (quantize_term >= 400 && !weight_block_quantize && !weight_descales)
-    {
-        NCNN_LOGE("Gemm unsupported quantize_term %d", quantize_term);
-        return -1;
-    }
-
-    if (weight_descales || weight_block_quantize)
+    if (quantize_term >= 400)
     {
 #if NCNN_WEIGHT_QUANT
+        if (quantize_term >= 900 && quantize_term <= 902)
+        {
+            weight_bits = 8;
+            weight_block_size = quantize_term == 900 ? 32 : constantK;
+            weight_int8_rotation = pd.get(23, 0);
+        }
+        else
+        {
+            weight_bits = quantize_term / 100;
+            const int format = quantize_term % 100 / 10;
+            const int block = quantize_term % 10;
+            if ((weight_bits != 4 && weight_bits != 6 && weight_bits != 8) || format > 1 || block > 2)
+            {
+                NCNN_LOGE("Gemm unsupported quantize_term %d", quantize_term);
+                return -1;
+            }
+
+            weight_block_quantize = 1;
+            weight_block_size = 32 << block;
+            weight_has_input_scale = format == 1;
+        }
+
         if (constantA != 0 || constantB != 1 || transB != 1 || constantN <= 0 || constantK <= 0 || (output_elemtype != 0 && output_elemtype != 1))
         {
             NCNN_LOGE("Gemm unsupported weight quantization layout");
@@ -317,14 +98,8 @@ int Gemm::load_param(const ParamDict& pd)
             return -1;
 #endif // NCNN_VALIDATION
 
-        if (weight_descales)
-        {
-            if (constantN > INT_MAX / constantK)
-                return -1;
-
-            weight_bits = 8;
-            weight_block_size = quantize_term == 900 ? 32 : constantK;
-        }
+        if (!weight_block_quantize && constantN > INT_MAX / constantK)
+            return -1;
 
         if (quantize_term == 900 && (constantK % 32 != 0 || weight_int8_rotation != 0))
         {
@@ -350,7 +125,7 @@ int Gemm::load_param(const ParamDict& pd)
             return -1;
         }
 
-        if (weight_descales || weight_bits != 8)
+        if (!weight_block_quantize || weight_bits != 8)
         {
             support_packing = false;
             support_fp16_storage = false;
@@ -418,7 +193,7 @@ int Gemm::load_model(const ModelBin& mb)
         if (transB == 0)
             B_data = mb.load(constantN, constantK, 0);
 #if NCNN_WEIGHT_QUANT
-        else if (has_weight_descales())
+        else if (weight_bits && !weight_block_quantize)
             B_data = mb.load(constantK, constantN, 3);
         else if (weight_block_quantize)
         {
@@ -451,7 +226,7 @@ int Gemm::load_model(const ModelBin& mb)
     }
 
 #if NCNN_WEIGHT_QUANT
-    if (has_weight_descales())
+    if (weight_bits && !weight_block_quantize)
     {
         // keep the Q8_0 fp16 bytes as stored so mapped weights can be used directly
         if (quantize_term == 900)
@@ -479,7 +254,7 @@ int Gemm::load_model(const ModelBin& mb)
 #endif // NCNN_WEIGHT_QUANT
 
 #if NCNN_INT8
-    if (quantize_term && !weight_block_quantize && !has_weight_descales())
+    if (quantize_term && !weight_bits)
     {
         if (constantA == 1)
         {
@@ -495,6 +270,16 @@ int Gemm::load_model(const ModelBin& mb)
 
     return 0;
 }
+
+#if NCNN_INT8 || NCNN_WEIGHT_QUANT
+static inline signed char float2int8(float v)
+{
+    int int32 = static_cast<int>(round(v));
+    if (int32 > 127) return 127;
+    if (int32 < -127) return -127;
+    return (signed char)int32;
+}
+#endif // NCNN_INT8 || NCNN_WEIGHT_QUANT
 
 static void gemm_transB(const Mat& A, const Mat& BT, const Mat& C, Mat& top_blob, float alpha, float beta, int broadcast_type_C, int output_transpose, const Option& opt)
 {
@@ -563,540 +348,6 @@ static void gemm_transB(const Mat& A, const Mat& BT, const Mat& C, Mat& top_blob
     }
 }
 
-#if NCNN_WEIGHT_QUANT
-static void dequantize_B_row_int4(const unsigned char* p, const float* scales, int K, int block_size, float* outptr)
-{
-    const int block_count = (K - 1) / block_size + 1;
-    for (int g = 0; g < block_count; g++)
-    {
-        const int max_kk = std::min(K - g * block_size, block_size);
-        const float descale = 1.f / scales[g];
-
-        int kk = 0;
-        for (; kk + 1 < max_kk; kk += 2)
-        {
-            const int v = *p++;
-            outptr[0] = (((v & 15) ^ 8) - 8) * descale;
-            outptr[1] = (((v >> 4) ^ 8) - 8) * descale;
-            outptr += 2;
-        }
-        if (kk < max_kk)
-            *outptr++ = (((*p & 15) ^ 8) - 8) * descale;
-    }
-}
-
-static void dequantize_B_row_int6(const unsigned char* p, const float* scales, int K, int block_size, float* outptr)
-{
-    const int block_count = (K - 1) / block_size + 1;
-    for (int g = 0; g < block_count; g++)
-    {
-        const int max_kk = std::min(K - g * block_size, block_size);
-        const float descale = 1.f / scales[g];
-
-        int kk = 0;
-        for (; kk + 3 < max_kk; kk += 4)
-        {
-            const int v = p[0] | (p[1] << 8) | (p[2] << 16);
-            outptr[0] = (((v & 63) ^ 32) - 32) * descale;
-            outptr[1] = ((((v >> 6) & 63) ^ 32) - 32) * descale;
-            outptr[2] = ((((v >> 12) & 63) ^ 32) - 32) * descale;
-            outptr[3] = (((v >> 18) ^ 32) - 32) * descale;
-            p += 3;
-            outptr += 4;
-        }
-        for (int kk0 = 0; kk < max_kk; kk++, kk0++)
-        {
-            const int byte_offset = kk0 * 6 / 8;
-            const int shift = kk0 * 6 % 8;
-            unsigned int v = p[byte_offset];
-            if (shift > 2)
-                v |= (unsigned int)p[byte_offset + 1] << 8;
-            const int w = (v >> shift) & 63;
-            *outptr++ = ((w ^ 32) - 32) * descale;
-        }
-    }
-}
-
-static int gemm_transB_wq_fp32(const Mat& A, const Mat& B, const Mat& B_scales, const Mat& input_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int M, int N, int K, int transA,
-                               int output_transpose, float alpha, float beta, int weight_bits, int block_size, const Option& opt)
-{
-    const float* input_scale_ptr = input_scales;
-    const float* ptrC = C;
-
-    Mat A_rows;
-    if (transA)
-    {
-        const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
-        A_rows.create(K, M, (size_t)4u, opt.workspace_allocator);
-        if (A_rows.empty())
-            return -100;
-
-        #pragma omp parallel for num_threads(opt.num_threads)
-        for (int i = 0; i < M; i++)
-        {
-            float* outptr = A_rows.row(i);
-            for (int k = 0; k < K; k++)
-                outptr[k] = ((const float*)A)[k * A_hstep + i];
-        }
-    }
-    else
-    {
-        A_rows = A;
-    }
-    const size_t A_rows_hstep = A_rows.dims == 3 ? A_rows.cstep : (size_t)A_rows.w;
-    const size_t out_hstep = top_blob.dims == 3 ? top_blob.cstep : (size_t)top_blob.w;
-
-    const int num_threads = std::min(opt.num_threads, N);
-    Mat B_row;
-    B_row.create(K, num_threads, (size_t)4u, opt.workspace_allocator);
-    if (B_row.empty())
-        return -100;
-
-    #pragma omp parallel for num_threads(num_threads)
-    for (int j = 0; j < N; j++)
-    {
-        float* ptrB = B_row.row(get_omp_thread_num());
-
-        // reuse the decoded row for all input tokens
-        const unsigned char* ptr = B.row<const unsigned char>(j);
-        const float* scales = B_scales.row(j);
-        if (weight_bits == 4)
-            dequantize_B_row_int4(ptr, scales, K, block_size, ptrB);
-        else
-            dequantize_B_row_int6(ptr, scales, K, block_size, ptrB);
-
-        for (int i = 0; i < M; i++)
-        {
-            const float* ptrA = (const float*)A_rows + i * A_rows_hstep;
-            float sum = 0.f;
-            if (ptrC)
-            {
-                if (broadcast_type_C == 0)
-                    sum = ptrC[0];
-                if (broadcast_type_C == 1)
-                    sum = ptrC[i];
-                if (broadcast_type_C == 2)
-                    sum = ptrC[i];
-                if (broadcast_type_C == 3)
-                    sum = ptrC[(size_t)i * N + j];
-                if (broadcast_type_C == 4)
-                    sum = ptrC[j];
-
-                sum *= beta;
-            }
-
-            if (input_scale_ptr)
-            {
-                for (int k = 0; k < K; k++)
-                    sum += ptrA[k] * input_scale_ptr[k] * ptrB[k];
-            }
-            else
-            {
-                for (int k = 0; k < K; k++)
-                    sum += ptrA[k] * ptrB[k];
-            }
-
-            ((float*)top_blob)[output_transpose ? j * out_hstep + i : i * out_hstep + j] = sum * alpha;
-        }
-    }
-
-    return 0;
-}
-
-static void rotate_convrot_row(float* ptr, int K, int group)
-{
-    // kronecker powers of the normalized regular 4x4 hadamard matrix
-    for (int k = 0; k < K; k += group)
-    {
-        float* g = ptr + k;
-        for (int stride = 1; stride < group; stride *= 4)
-        {
-            for (int i = 0; i < group; i += stride * 4)
-            {
-                for (int j = 0; j < stride; j++)
-                {
-                    float* v = g + i + j;
-                    const float a = v[0];
-                    const float b = v[stride];
-                    const float c = v[stride * 2];
-                    const float d = v[stride * 3];
-                    const float sum = (a + b + c + d) * 0.5f;
-                    v[0] = sum - d;
-                    v[stride] = sum - c;
-                    v[stride * 2] = sum - b;
-                    v[stride * 3] = sum - a;
-                }
-            }
-        }
-    }
-}
-
-static const float* get_A_row(const Mat& A, int transA, int rotation_group, int i, int K, Mat& A_rows, int tid)
-{
-    const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
-    const float* ptrA = A;
-    if (!transA && !rotation_group)
-        return ptrA + i * A_hstep;
-
-    float* outptr = A_rows.row(tid);
-    if (transA)
-    {
-        for (int k = 0; k < K; k++)
-        {
-            outptr[k] = ptrA[k * A_hstep + i];
-        }
-    }
-    else
-    {
-        memcpy(outptr, ptrA + i * A_hstep, K * sizeof(float));
-    }
-
-    if (rotation_group)
-        rotate_convrot_row(outptr, K, rotation_group);
-
-    return outptr;
-}
-
-static float quantize_A_row_int8(const float* ptrA, signed char* outptr, int K)
-{
-    float absmax = 0.f;
-    for (int k = 0; k < K; k++)
-    {
-        absmax = std::max(absmax, fabsf(ptrA[k]));
-    }
-
-    const float scale = absmax == 0.f ? 1.f : 127.f / absmax;
-    for (int k = 0; k < K; k++)
-    {
-        outptr[k] = float2int8(ptrA[k] * scale);
-    }
-
-    return absmax / 127.f;
-}
-
-static void gemm_transB_int8s_row(const float* ptrA, const signed char* ptrA_int8, float A_descale, const Mat& B, const Mat& B_descales, const float* ptrC, Mat& top_blob,
-                                  int i, int j, int max_jj, int K, int N, bool is_q8_0, float alpha, float beta, int broadcast_type_C, int output_transpose)
-{
-    const size_t out_hstep = top_blob.dims == 3 ? top_blob.cstep : (size_t)top_blob.w;
-    for (int jj = 0; jj < max_jj; jj++)
-    {
-        const signed char* ptrB = B.row<const signed char>(j + jj);
-        float sum = 0.f;
-        if (ptrA_int8)
-        {
-            int dot = 0;
-            for (int k = 0; k < K; k++)
-                dot += ptrA_int8[k] * ptrB[k];
-            sum = dot * A_descale * B_descales[j + jj];
-        }
-        else if (is_q8_0)
-        {
-            const unsigned char* descales = B_descales.row<const unsigned char>(j + jj);
-            for (int k = 0; k < K; k += 32)
-            {
-                float dot = 0.f;
-                for (int kk = 0; kk < 32; kk++)
-                    dot += ptrA[k + kk] * ptrB[k + kk];
-                const unsigned char* p = descales + k / 32 * 2;
-                sum += dot * float16_to_float32(p[0] | (p[1] << 8));
-            }
-        }
-        else
-        {
-            for (int k = 0; k < K; k++)
-                sum += ptrA[k] * ptrB[k];
-            sum *= B_descales[j + jj];
-        }
-
-        if (ptrC)
-        {
-            if (broadcast_type_C == 0)
-                sum += ptrC[0] * beta;
-            if (broadcast_type_C == 1 || broadcast_type_C == 2)
-                sum += ptrC[i] * beta;
-            if (broadcast_type_C == 3)
-                sum += ptrC[(size_t)i * N + j + jj] * beta;
-            if (broadcast_type_C == 4)
-                sum += ptrC[j + jj] * beta;
-        }
-
-        const size_t offset = output_transpose ? (j + jj) * out_hstep + i : i * out_hstep + j + jj;
-        ((float*)top_blob)[offset] = sum * alpha;
-    }
-}
-
-static int gemm_transB_int8s(const Mat& A, int transA, int rotation_group, const Mat& B, const Mat& B_descales, const Mat& C, Mat& top_blob,
-                             int M, int N, int K, bool is_q8_0, bool use_int8, float alpha, float beta, int broadcast_type_C, int output_transpose, const Option& opt)
-{
-    const bool parallel_n = M < opt.num_threads && N > M;
-    const int num_threads = parallel_n ? std::min(opt.num_threads, N) : std::min(opt.num_threads, M);
-    const int workspace_rows = parallel_n ? 1 : num_threads;
-    Mat A_rows;
-    if (transA || rotation_group)
-    {
-        A_rows.create(K, workspace_rows, (size_t)4u, opt.workspace_allocator);
-        if (A_rows.empty())
-            return -100;
-    }
-
-    Mat A_int8;
-    if (use_int8)
-    {
-        A_int8.create(K, workspace_rows, (size_t)1u, opt.workspace_allocator);
-        if (A_int8.empty())
-            return -100;
-    }
-
-    const float* ptrC = C;
-    if (parallel_n)
-    {
-        // share the prepared input row across the output column tiles
-        const int TILE_N = (N - 1) / num_threads + 1;
-        const int nn_N = (N - 1) / TILE_N + 1;
-        for (int i = 0; i < M; i++)
-        {
-            const float* ptrA = get_A_row(A, transA, rotation_group, i, K, A_rows, 0);
-            signed char* ptrA_int8 = 0;
-            float A_descale = 0.f;
-            if (use_int8)
-            {
-                ptrA_int8 = A_int8.row<signed char>(0);
-                A_descale = quantize_A_row_int8(ptrA, ptrA_int8, K);
-            }
-
-            #pragma omp parallel for num_threads(num_threads)
-            for (int ppj = 0; ppj < nn_N; ppj++)
-            {
-                const int j = ppj * TILE_N;
-                const int max_jj = std::min(N - j, TILE_N);
-                gemm_transB_int8s_row(ptrA, ptrA_int8, A_descale, B, B_descales, ptrC, top_blob, i, j, max_jj, K, N, is_q8_0, alpha, beta, broadcast_type_C, output_transpose);
-            }
-        }
-    }
-    else
-    {
-        #pragma omp parallel for num_threads(num_threads)
-        for (int i = 0; i < M; i++)
-        {
-            const int tid = get_omp_thread_num();
-            const float* ptrA = get_A_row(A, transA, rotation_group, i, K, A_rows, tid);
-            signed char* ptrA_int8 = 0;
-            float A_descale = 0.f;
-            if (use_int8)
-            {
-                ptrA_int8 = A_int8.row<signed char>(tid);
-                A_descale = quantize_A_row_int8(ptrA, ptrA_int8, K);
-            }
-
-            gemm_transB_int8s_row(ptrA, ptrA_int8, A_descale, B, B_descales, ptrC, top_blob, i, 0, N, K, N, is_q8_0, alpha, beta, broadcast_type_C, output_transpose);
-        }
-    }
-
-    return 0;
-}
-
-bool Gemm::use_wq_int8(const Option& opt) const
-{
-    if (weight_block_quantize)
-        return weight_bits == 8;
-
-    return (quantize_term == 900 || quantize_term == 902) && opt.use_int8_inference;
-}
-
-int Gemm::get_broadcast_type_C(const Mat& C, int M, int N)
-{
-    if (C.dims == 1 && C.w * C.elempack == N)
-        return 4;
-    if (C.dims == 2 && C.w == N && C.h * C.elempack == 1)
-        return 4;
-    if (C.dims == 2 && C.w == N && C.h * C.elempack == M)
-        return 3;
-    if (C.dims == 2 && C.w == 1 && C.h * C.elempack == M)
-        return 2;
-    if (C.dims == 1 && C.w * C.elempack == M)
-        return 1;
-
-    return C.dims == 0 ? -1 : 0;
-}
-
-int Gemm::scale_C(const Mat& C, Mat& CT, float beta, Allocator* allocator)
-{
-    if (beta == 1.f)
-    {
-        CT = C;
-        return 0;
-    }
-
-    CT.create_like(C, allocator);
-    if (CT.empty())
-        return -100;
-
-    // mapped weights may not have trailing padding
-    const size_t size = (size_t)C.w * C.h;
-    for (size_t i = 0; i < size; i++)
-    {
-        CT[i] = C[i] * beta;
-    }
-
-    return 0;
-}
-
-int Gemm::get_weight_int8_descales(Mat& descales) const
-{
-    if (quantize_term != 900)
-    {
-        descales = B_data_descales;
-        return 0;
-    }
-
-    const int blocks = B_data_descales.w / 2;
-    const int N = B_data_descales.h;
-    descales.create(blocks, N);
-    if (descales.empty())
-        return -100;
-
-    for (int j = 0; j < N; j++)
-    {
-        const unsigned char* ptr = B_data_descales.row<const unsigned char>(j);
-        float* outptr = descales.row(j);
-        for (int g = 0; g < blocks; g++)
-        {
-            outptr[g] = float16_to_float32(ptr[0] | (ptr[1] << 8));
-            ptr += 2;
-        }
-    }
-
-    return 0;
-}
-
-int Gemm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
-{
-    const Mat& A = bottom_blobs[0];
-    const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
-    const int N = constantN;
-    const int K = transA ? (A.dims == 3 ? A.c : A.h) : A.w;
-
-    Mat C = constantC ? C_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
-    const int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
-
-    const int outw = output_transpose ? M : N;
-    const int outh = output_transpose ? N : M;
-    Mat& top_blob = top_blobs[0];
-    if (output_N1M)
-        top_blob.create(outw, 1, outh, (size_t)4u, opt.blob_allocator);
-    else
-        top_blob.create(outw, outh, (size_t)4u, opt.blob_allocator);
-    if (top_blob.empty())
-        return -100;
-
-    const bool use_int8 = use_wq_int8(opt);
-    int ret;
-    if (weight_bits != 8)
-    {
-        ret = gemm_transB_wq_fp32(A, B_data, B_data_quantize_scales, B_data_input_scales, C, top_blob, broadcast_type_C, M, N, K, transA, output_transpose,
-                                  alpha, beta, weight_bits, weight_block_size, opt);
-    }
-    else if (use_int8 && (weight_block_quantize || quantize_term == 900))
-    {
-        const Mat& B_scales = weight_block_quantize ? B_data_quantize_scales : B_data_descales;
-        ret = gemm_transB_wq_int8(A, transA, B_data, B_scales, B_data_input_scales, C, top_blob, M, N, K, weight_block_size, quantize_term, alpha, beta, broadcast_type_C, output_transpose, opt);
-    }
-    else
-    {
-        ret = gemm_transB_int8s(A, transA, weight_int8_rotation, B_data, B_data_descales, C, top_blob, M, N, K, quantize_term == 900, use_int8, alpha, beta, broadcast_type_C, output_transpose, opt);
-    }
-    if (ret != 0)
-        return ret;
-
-    if (output_elempack > 1)
-    {
-        Mat top_blob_packed;
-        convert_packing(top_blob, top_blob_packed, output_elempack, opt);
-        if (top_blob_packed.empty())
-            return -100;
-        top_blob = top_blob_packed;
-    }
-
-    return 0;
-}
-#endif // NCNN_WEIGHT_QUANT
-
-#if NCNN_INT8
-static void gemm_transB_int8(const Mat& A_int8, const Mat& BT_int8, const Mat& A_int8_scales, float BT_int8_scale, const Mat& C, Mat& top_blob, float alpha, float beta, int broadcast_type_C, int output_transpose, const Option& opt)
-{
-    const int M = A_int8.h;
-    const int N = BT_int8.h;
-    const int K = A_int8.w; // assert A_int8.w == BT_int8.w
-
-    #pragma omp parallel for num_threads(opt.num_threads)
-    for (int i = 0; i < M; i++)
-    {
-        const size_t out_hstep = top_blob.dims == 3 ? top_blob.cstep : (size_t)top_blob.w;
-
-        const signed char* ptrA = A_int8.row<const signed char>(i);
-        const float* ptrC = C;
-
-        const float descale = 1.f / (A_int8_scales[i] * BT_int8_scale);
-
-        for (int j = 0; j < N; j++)
-        {
-            const signed char* ptrBT = BT_int8.row<const signed char>(j);
-
-            int sum = 0;
-            for (int k = 0; k < K; k++)
-            {
-                sum += ptrA[k] * ptrBT[k];
-#if __mips_loongson_mmi && !__mips_msa
-                // workaround gcc mis-vectorization on loongson-mmi
-                asm volatile("" ::
-                             : "memory");
-#endif
-            }
-
-            float sum_fp32 = sum * descale;
-
-            if (ptrC)
-            {
-                float c = 0.f;
-                if (broadcast_type_C == 0)
-                {
-                    c = ptrC[0];
-                }
-                if (broadcast_type_C == 1)
-                {
-                    c = ptrC[i];
-                }
-                if (broadcast_type_C == 2)
-                {
-                    c = ptrC[i];
-                }
-                if (broadcast_type_C == 3)
-                {
-                    c = ptrC[i * N + j];
-                }
-                if (broadcast_type_C == 4)
-                {
-                    c = ptrC[j];
-                }
-
-                sum_fp32 += c * beta;
-            }
-
-            sum_fp32 *= alpha;
-
-            if (output_transpose)
-            {
-                top_blob[j * out_hstep + i] = sum_fp32;
-            }
-            else
-            {
-                top_blob[i * out_hstep + j] = sum_fp32;
-            }
-        }
-    }
-}
-#endif // NCNN_INT8
-
 int Gemm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) const
 {
     std::vector<Mat> bottom_blobs(1, bottom_blob);
@@ -1109,27 +360,13 @@ int Gemm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) cons
 int Gemm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
 #if NCNN_WEIGHT_QUANT
-    if (has_weight_descales() || weight_block_quantize)
+    if (weight_bits)
         return forward_weight_quantized(bottom_blobs, top_blobs, opt);
-#else
-    if (has_weight_descales() || weight_block_quantize)
-    {
-        NCNN_LOGE("please build ncnn with NCNN_WEIGHT_QUANT enabled for weight quantized inference");
-        return -1;
-    }
 #endif // NCNN_WEIGHT_QUANT
 
 #if NCNN_INT8
     if (quantize_term)
-    {
         return forward_int8(bottom_blobs, top_blobs, opt);
-    }
-#else
-    if (quantize_term)
-    {
-        NCNN_LOGE("please build ncnn with NCNN_INT8 enabled for int8 inference");
-        return -1;
-    }
 #endif // NCNN_INT8
 
     const Mat& A0 = constantA ? A_data : bottom_blobs[0];
@@ -1270,6 +507,79 @@ int Gemm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_bl
 }
 
 #if NCNN_INT8
+static void gemm_transB_int8(const Mat& A_int8, const Mat& BT_int8, const Mat& A_int8_scales, float BT_int8_scale, const Mat& C, Mat& top_blob, float alpha, float beta, int broadcast_type_C, int output_transpose, const Option& opt)
+{
+    const int M = A_int8.h;
+    const int N = BT_int8.h;
+    const int K = A_int8.w; // assert A_int8.w == BT_int8.w
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int i = 0; i < M; i++)
+    {
+        const size_t out_hstep = top_blob.dims == 3 ? top_blob.cstep : (size_t)top_blob.w;
+
+        const signed char* ptrA = A_int8.row<const signed char>(i);
+        const float* ptrC = C;
+
+        const float descale = 1.f / (A_int8_scales[i] * BT_int8_scale);
+
+        for (int j = 0; j < N; j++)
+        {
+            const signed char* ptrBT = BT_int8.row<const signed char>(j);
+
+            int sum = 0;
+            for (int k = 0; k < K; k++)
+            {
+                sum += ptrA[k] * ptrBT[k];
+#if __mips_loongson_mmi && !__mips_msa
+                // workaround gcc mis-vectorization on loongson-mmi
+                asm volatile("" ::
+                             : "memory");
+#endif
+            }
+
+            float sum_fp32 = sum * descale;
+
+            if (ptrC)
+            {
+                float c = 0.f;
+                if (broadcast_type_C == 0)
+                {
+                    c = ptrC[0];
+                }
+                if (broadcast_type_C == 1)
+                {
+                    c = ptrC[i];
+                }
+                if (broadcast_type_C == 2)
+                {
+                    c = ptrC[i];
+                }
+                if (broadcast_type_C == 3)
+                {
+                    c = ptrC[i * N + j];
+                }
+                if (broadcast_type_C == 4)
+                {
+                    c = ptrC[j];
+                }
+
+                sum_fp32 += c * beta;
+            }
+
+            sum_fp32 *= alpha;
+
+            if (output_transpose)
+            {
+                top_blob[j * out_hstep + i] = sum_fp32;
+            }
+            else
+            {
+                top_blob[i * out_hstep + j] = sum_fp32;
+            }
+        }
+    }
+}
 int Gemm::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
     const Mat& A0 = constantA ? A_data : bottom_blobs[0];
@@ -1493,5 +803,634 @@ int Gemm::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
     return 0;
 }
 #endif // NCNN_INT8
+
+#if NCNN_WEIGHT_QUANT
+static void quantize_A_row_int8_block(const Mat& A, int transA, int i, signed char* outptr, float* descale_ptr, int K, int block_size)
+{
+    const int block_count = (K + block_size - 1) / block_size;
+    const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
+    const float* ptrA = (const float*)A + (transA ? 0 : i * A_hstep);
+
+    for (int g = 0; g < block_count; g++)
+    {
+        const int k0 = g * block_size;
+        const int max_kk = block_size < K - k0 ? block_size : K - k0;
+
+        float absmax = 0.f;
+        for (int kk = 0; kk < max_kk; kk++)
+        {
+            const int k = k0 + kk;
+            float v = transA ? ((const float*)A)[k * A_hstep + i] : ptrA[k];
+            v = fabsf(v);
+            if (v > absmax)
+                absmax = v;
+        }
+
+        if (absmax == 0.f)
+        {
+            descale_ptr[g] = 0.f;
+            for (int kk = 0; kk < max_kk; kk++)
+                outptr[k0 + kk] = 0;
+            continue;
+        }
+
+        const float scale = 127.f / absmax;
+        descale_ptr[g] = absmax / 127.f;
+
+        for (int kk = 0; kk < max_kk; kk++)
+        {
+            const int k = k0 + kk;
+            float v = transA ? ((const float*)A)[k * A_hstep + i] : ptrA[k];
+            outptr[k] = float2int8(v * scale);
+        }
+    }
+}
+
+static void quantize_A_row_int8_scaled(const Mat& A, int transA, int i, signed char* outptr, float* descale_ptr, int K, int block_size, const float* input_scale_ptr)
+{
+    const int block_count = (K + block_size - 1) / block_size;
+    const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
+    const float* ptrA = (const float*)A + (transA ? 0 : i * A_hstep);
+
+    for (int g = 0; g < block_count; g++)
+    {
+        const int k0 = g * block_size;
+        const int max_kk = block_size < K - k0 ? block_size : K - k0;
+
+        float absmax = 0.f;
+        for (int kk = 0; kk < max_kk; kk++)
+        {
+            const int k = k0 + kk;
+            float v = transA ? ((const float*)A)[k * A_hstep + i] : ptrA[k];
+            v = fabsf(v) * input_scale_ptr[k];
+            if (v > absmax)
+                absmax = v;
+        }
+
+        if (absmax == 0.f)
+        {
+            descale_ptr[g] = 0.f;
+            for (int kk = 0; kk < max_kk; kk++)
+                outptr[k0 + kk] = 0;
+            continue;
+        }
+
+        const float scale = 127.f / absmax;
+        descale_ptr[g] = absmax / 127.f;
+
+        for (int kk = 0; kk < max_kk; kk++)
+        {
+            const int k = k0 + kk;
+            float v = transA ? ((const float*)A)[k * A_hstep + i] : ptrA[k];
+            v *= input_scale_ptr[k];
+            outptr[k] = float2int8(v * scale);
+        }
+    }
+}
+
+#if defined(__GNUC__) && defined(__mips_loongson_mmi)
+// NOTE gcc loongson mmi optimized version produce wrong result
+// so I have to disable vectorize here
+__attribute__((optimize("no-tree-vectorize")))
+#endif
+static int gemm_transB_wq_int8(const Mat& A, int transA, const Mat& BT, const Mat& BT_scales, const Mat& input_scales, const Mat& C, Mat& top_blob, int M, int N, int K, int block_size,
+                               int quantize_term, float alpha, float beta, int broadcast_type_C, int output_transpose, const Option& opt)
+{
+    const int block_count = (K + block_size - 1) / block_size;
+
+    Mat A_int8;
+    A_int8.create(K, M, (size_t)1u, opt.workspace_allocator);
+    if (A_int8.empty())
+        return -100;
+
+    Mat A_descales;
+    A_descales.create(block_count, M, (size_t)4u, opt.workspace_allocator);
+    if (A_descales.empty())
+        return -100;
+
+    if (input_scales.empty())
+    {
+        #pragma omp parallel for num_threads(opt.num_threads)
+        for (int i = 0; i < M; i++)
+        {
+            signed char* outptr = A_int8.row<signed char>(i);
+            float* descale_ptr = A_descales.row(i);
+            quantize_A_row_int8_block(A, transA, i, outptr, descale_ptr, K, block_size);
+        }
+    }
+    else
+    {
+        const float* input_scale_ptr = input_scales;
+
+        #pragma omp parallel for num_threads(opt.num_threads)
+        for (int i = 0; i < M; i++)
+        {
+            signed char* outptr = A_int8.row<signed char>(i);
+            float* descale_ptr = A_descales.row(i);
+            quantize_A_row_int8_scaled(A, transA, i, outptr, descale_ptr, K, block_size, input_scale_ptr);
+        }
+    }
+
+    const float* ptrC = C;
+    const size_t out_hstep = top_blob.dims == 3 ? top_blob.cstep : (size_t)top_blob.w;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int64_t mn = 0; mn < (int64_t)M * N; mn++)
+    {
+        const int i = (int)(mn / N);
+        const int j = (int)(mn % N);
+
+        float sum = 0.f;
+        if (ptrC)
+        {
+            if (broadcast_type_C == 0)
+                sum = ptrC[0];
+            if (broadcast_type_C == 1)
+                sum = ptrC[i];
+            if (broadcast_type_C == 2)
+                sum = ptrC[i];
+            if (broadcast_type_C == 3)
+                sum = ptrC[(size_t)i * N + j];
+            if (broadcast_type_C == 4)
+                sum = ptrC[j];
+
+            sum *= beta;
+        }
+
+        const signed char* ptrA = A_int8.row<const signed char>(i);
+        const signed char* ptrB = BT.row<const signed char>(j);
+        const float* A_descale_ptr = A_descales.row(i);
+        const unsigned char* B_descale_fp16 = quantize_term == 900 ? BT_scales.row<const unsigned char>(j) : 0;
+        const float* B_scale_ptr = quantize_term == 900 ? 0 : BT_scales.row(j);
+
+        for (int g = 0; g < block_count; g++)
+        {
+            const int k0 = g * block_size;
+            const int max_kk = block_size < K - k0 ? block_size : K - k0;
+
+            int sum_int32 = 0;
+            for (int kk = 0; kk < max_kk; kk++)
+            {
+                const int k = k0 + kk;
+                sum_int32 += ptrA[k] * ptrB[k];
+            }
+
+            const float v = sum_int32 * A_descale_ptr[g];
+            if (quantize_term == 900)
+            {
+                // Q8_0 stores a fp16 multiplier
+                const unsigned char* p = B_descale_fp16 + g * 2;
+                sum += v * float16_to_float32(p[0] | (p[1] << 8));
+            }
+            else
+            {
+                // block quantized weights store a divisor
+                sum += v / B_scale_ptr[g];
+            }
+        }
+
+        sum *= alpha;
+
+        if (output_transpose)
+            ((float*)top_blob)[(size_t)j * out_hstep + i] = sum;
+        else
+            ((float*)top_blob)[(size_t)i * out_hstep + j] = sum;
+    }
+
+    return 0;
+}
+static void dequantize_B_row_int4(const unsigned char* p, const float* scales, int K, int block_size, float* outptr)
+{
+    const int block_count = (K + block_size - 1) / block_size;
+    for (int g = 0; g < block_count; g++)
+    {
+        const int max_kk = std::min(K - g * block_size, block_size);
+        const float descale = 1.f / scales[g];
+
+        int kk = 0;
+        for (; kk + 1 < max_kk; kk += 2)
+        {
+            const int v = *p++;
+            outptr[0] = (((v & 15) ^ 8) - 8) * descale;
+            outptr[1] = (((v >> 4) ^ 8) - 8) * descale;
+            outptr += 2;
+        }
+        if (kk < max_kk)
+            *outptr++ = (((*p & 15) ^ 8) - 8) * descale;
+    }
+}
+
+static void dequantize_B_row_int6(const unsigned char* p, const float* scales, int K, int block_size, float* outptr)
+{
+    const int block_count = (K + block_size - 1) / block_size;
+    for (int g = 0; g < block_count; g++)
+    {
+        const int max_kk = std::min(K - g * block_size, block_size);
+        const float descale = 1.f / scales[g];
+
+        int kk = 0;
+        for (; kk + 3 < max_kk; kk += 4)
+        {
+            const int v = p[0] | (p[1] << 8) | (p[2] << 16);
+            outptr[0] = (((v & 63) ^ 32) - 32) * descale;
+            outptr[1] = ((((v >> 6) & 63) ^ 32) - 32) * descale;
+            outptr[2] = ((((v >> 12) & 63) ^ 32) - 32) * descale;
+            outptr[3] = (((v >> 18) ^ 32) - 32) * descale;
+            p += 3;
+            outptr += 4;
+        }
+        for (int kk0 = 0; kk < max_kk; kk++, kk0++)
+        {
+            const int byte_offset = kk0 * 6 / 8;
+            const int shift = kk0 * 6 % 8;
+            unsigned int v = p[byte_offset];
+            if (shift > 2)
+                v |= (unsigned int)p[byte_offset + 1] << 8;
+            const int w = (v >> shift) & 63;
+            *outptr++ = ((w ^ 32) - 32) * descale;
+        }
+    }
+}
+
+static int gemm_transB_wq_fp32(const Mat& A, const Mat& B, const Mat& B_scales, const Mat& input_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int M, int N, int K, int transA,
+                               int output_transpose, float alpha, float beta, int weight_bits, int block_size, const Option& opt)
+{
+    const float* input_scale_ptr = input_scales;
+    const float* ptrC = C;
+
+    Mat A_rows;
+    if (transA)
+    {
+        const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
+        A_rows.create(K, M, (size_t)4u, opt.workspace_allocator);
+        if (A_rows.empty())
+            return -100;
+
+        #pragma omp parallel for num_threads(opt.num_threads)
+        for (int i = 0; i < M; i++)
+        {
+            float* outptr = A_rows.row(i);
+            for (int k = 0; k < K; k++)
+                outptr[k] = ((const float*)A)[k * A_hstep + i];
+        }
+    }
+    else
+    {
+        A_rows = A;
+    }
+    const size_t A_rows_hstep = A_rows.dims == 3 ? A_rows.cstep : (size_t)A_rows.w;
+    const size_t out_hstep = top_blob.dims == 3 ? top_blob.cstep : (size_t)top_blob.w;
+
+    const int num_threads = std::min(opt.num_threads, N);
+    Mat B_row;
+    B_row.create(K, num_threads, (size_t)4u, opt.workspace_allocator);
+    if (B_row.empty())
+        return -100;
+
+    #pragma omp parallel for num_threads(num_threads)
+    for (int j = 0; j < N; j++)
+    {
+        float* ptrB = B_row.row(get_omp_thread_num());
+
+        const unsigned char* ptr = B.row<const unsigned char>(j);
+        const float* scales = B_scales.row(j);
+        if (weight_bits == 4)
+            dequantize_B_row_int4(ptr, scales, K, block_size, ptrB);
+        else
+            dequantize_B_row_int6(ptr, scales, K, block_size, ptrB);
+
+        for (int i = 0; i < M; i++)
+        {
+            const float* ptrA = (const float*)A_rows + i * A_rows_hstep;
+            float sum = 0.f;
+            if (ptrC)
+            {
+                if (broadcast_type_C == 0)
+                    sum = ptrC[0];
+                if (broadcast_type_C == 1)
+                    sum = ptrC[i];
+                if (broadcast_type_C == 2)
+                    sum = ptrC[i];
+                if (broadcast_type_C == 3)
+                    sum = ptrC[(size_t)i * N + j];
+                if (broadcast_type_C == 4)
+                    sum = ptrC[j];
+
+                sum *= beta;
+            }
+
+            if (input_scale_ptr)
+            {
+                for (int k = 0; k < K; k++)
+                    sum += ptrA[k] * input_scale_ptr[k] * ptrB[k];
+            }
+            else
+            {
+                for (int k = 0; k < K; k++)
+                    sum += ptrA[k] * ptrB[k];
+            }
+
+            ((float*)top_blob)[output_transpose ? j * out_hstep + i : i * out_hstep + j] = sum * alpha;
+        }
+    }
+
+    return 0;
+}
+
+static void rotate_convrot_row(float* ptr, int K, int group)
+{
+    // kronecker powers of the normalized regular 4x4 hadamard matrix
+    for (int k = 0; k < K; k += group)
+    {
+        float* g = ptr + k;
+        for (int stride = 1; stride < group; stride *= 4)
+        {
+            for (int i = 0; i < group; i += stride * 4)
+            {
+                for (int j = 0; j < stride; j++)
+                {
+                    float* v = g + i + j;
+                    const float a = v[0];
+                    const float b = v[stride];
+                    const float c = v[stride * 2];
+                    const float d = v[stride * 3];
+                    const float sum = (a + b + c + d) * 0.5f;
+                    v[0] = sum - d;
+                    v[stride] = sum - c;
+                    v[stride * 2] = sum - b;
+                    v[stride * 3] = sum - a;
+                }
+            }
+        }
+    }
+}
+
+static const float* prepare_A_row(const Mat& A, int transA, int rotation_group, int i, int K, Mat& A_rows, int tid)
+{
+    const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
+    const float* ptrA = A;
+    if (!transA && !rotation_group)
+        return ptrA + i * A_hstep;
+
+    float* outptr = A_rows.row(tid);
+    if (transA)
+    {
+        for (int k = 0; k < K; k++)
+        {
+            outptr[k] = ptrA[k * A_hstep + i];
+        }
+    }
+    else
+    {
+        memcpy(outptr, ptrA + i * A_hstep, K * sizeof(float));
+    }
+
+    if (rotation_group)
+        rotate_convrot_row(outptr, K, rotation_group);
+
+    return outptr;
+}
+
+static float quantize_A_row_int8(const float* ptrA, signed char* outptr, int K)
+{
+    float absmax = 0.f;
+    for (int k = 0; k < K; k++)
+    {
+        absmax = std::max(absmax, fabsf(ptrA[k]));
+    }
+
+    const float scale = absmax == 0.f ? 1.f : 127.f / absmax;
+    for (int k = 0; k < K; k++)
+    {
+        outptr[k] = float2int8(ptrA[k] * scale);
+    }
+
+    return absmax / 127.f;
+}
+
+static void gemm_transB_int8s_row(const float* ptrA, const signed char* ptrA_int8, float A_descale, const Mat& B, const Mat& B_descales, const float* ptrC, Mat& top_blob,
+                                  int i, int j, int max_jj, int K, int N, bool is_q8_0, float alpha, float beta, int broadcast_type_C, int output_transpose)
+{
+    const size_t out_hstep = top_blob.dims == 3 ? top_blob.cstep : (size_t)top_blob.w;
+    for (int jj = 0; jj < max_jj; jj++)
+    {
+        const signed char* ptrB = B.row<const signed char>(j + jj);
+        float sum = 0.f;
+        if (ptrA_int8)
+        {
+            int dot = 0;
+            for (int k = 0; k < K; k++)
+                dot += ptrA_int8[k] * ptrB[k];
+            sum = dot * A_descale * B_descales[j + jj];
+        }
+        else if (is_q8_0)
+        {
+            const unsigned char* descales = B_descales.row<const unsigned char>(j + jj);
+            for (int k = 0; k < K; k += 32)
+            {
+                float dot = 0.f;
+                for (int kk = 0; kk < 32; kk++)
+                    dot += ptrA[k + kk] * ptrB[k + kk];
+                const unsigned char* p = descales + k / 32 * 2;
+                sum += dot * float16_to_float32(p[0] | (p[1] << 8));
+            }
+        }
+        else
+        {
+            for (int k = 0; k < K; k++)
+                sum += ptrA[k] * ptrB[k];
+            sum *= B_descales[j + jj];
+        }
+
+        if (ptrC)
+        {
+            if (broadcast_type_C == 0)
+                sum += ptrC[0] * beta;
+            if (broadcast_type_C == 1 || broadcast_type_C == 2)
+                sum += ptrC[i] * beta;
+            if (broadcast_type_C == 3)
+                sum += ptrC[(size_t)i * N + j + jj] * beta;
+            if (broadcast_type_C == 4)
+                sum += ptrC[j + jj] * beta;
+        }
+
+        const size_t offset = output_transpose ? (j + jj) * out_hstep + i : i * out_hstep + j + jj;
+        ((float*)top_blob)[offset] = sum * alpha;
+    }
+}
+
+static int gemm_transB_int8s(const Mat& A, int transA, int rotation_group, const Mat& B, const Mat& B_descales, const Mat& C, Mat& top_blob,
+                             int M, int N, int K, bool is_q8_0, bool use_int8, float alpha, float beta, int broadcast_type_C, int output_transpose, const Option& opt)
+{
+    const int nT = opt.num_threads;
+    const int TILE_N = M < nT && N > M ? (N + nT - 1) / nT : N;
+    const int nn_N = (N + TILE_N - 1) / TILE_N;
+    const int nn_MN = M * nn_N;
+    const int num_threads = std::min(nT, nn_MN);
+
+    Mat A_rows;
+    if (transA || rotation_group)
+    {
+        A_rows.create(K, num_threads, (size_t)4u, opt.workspace_allocator);
+        if (A_rows.empty())
+            return -100;
+    }
+
+    Mat A_int8;
+    if (use_int8)
+    {
+        A_int8.create(K, num_threads, (size_t)1u, opt.workspace_allocator);
+        if (A_int8.empty())
+            return -100;
+    }
+
+    #pragma omp parallel for num_threads(num_threads)
+    for (int pij = 0; pij < nn_MN; pij++)
+    {
+        const int i = pij / nn_N;
+        const int j = pij % nn_N * TILE_N;
+        const int max_jj = std::min(N - j, TILE_N);
+
+        const int tid = get_omp_thread_num();
+        const float* ptrA = prepare_A_row(A, transA, rotation_group, i, K, A_rows, tid);
+        signed char* ptrA_int8 = 0;
+        float A_descale = 0.f;
+        if (use_int8)
+        {
+            ptrA_int8 = A_int8.row<signed char>(tid);
+            A_descale = quantize_A_row_int8(ptrA, ptrA_int8, K);
+        }
+
+        gemm_transB_int8s_row(ptrA, ptrA_int8, A_descale, B, B_descales, C, top_blob, i, j, max_jj, K, N, is_q8_0, alpha, beta, broadcast_type_C, output_transpose);
+    }
+
+    return 0;
+}
+
+bool Gemm::use_wq_int8(const Option& opt) const
+{
+    if (weight_block_quantize)
+        return weight_bits == 8;
+
+    return (quantize_term == 900 || quantize_term == 902) && opt.use_int8_inference;
+}
+
+int Gemm::get_broadcast_type_C(const Mat& C, int M, int N)
+{
+    if (C.dims == 1 && C.w * C.elempack == N)
+        return 4;
+    if (C.dims == 2 && C.w == N && C.h * C.elempack == 1)
+        return 4;
+    if (C.dims == 2 && C.w == N && C.h * C.elempack == M)
+        return 3;
+    if (C.dims == 2 && C.w == 1 && C.h * C.elempack == M)
+        return 2;
+    if (C.dims == 1 && C.w * C.elempack == M)
+        return 1;
+
+    return C.dims == 0 ? -1 : 0;
+}
+
+int Gemm::scale_C(const Mat& C, Mat& CT, float beta, Allocator* allocator)
+{
+    if (beta == 1.f)
+    {
+        CT = C;
+        return 0;
+    }
+
+    CT.create_like(C, allocator);
+    if (CT.empty())
+        return -100;
+
+    // mapped weights may not have trailing padding
+    const size_t size = (size_t)C.w * C.h;
+    for (size_t i = 0; i < size; i++)
+    {
+        CT[i] = C[i] * beta;
+    }
+
+    return 0;
+}
+
+int Gemm::get_weight_int8_descales(Mat& descales) const
+{
+    if (quantize_term != 900)
+    {
+        descales = B_data_descales;
+        return 0;
+    }
+
+    const int blocks = B_data_descales.w / 2;
+    const int N = B_data_descales.h;
+    descales.create(blocks, N);
+    if (descales.empty())
+        return -100;
+
+    for (int j = 0; j < N; j++)
+    {
+        const unsigned char* ptr = B_data_descales.row<const unsigned char>(j);
+        float* outptr = descales.row(j);
+        for (int g = 0; g < blocks; g++)
+        {
+            outptr[g] = float16_to_float32(ptr[0] | (ptr[1] << 8));
+            ptr += 2;
+        }
+    }
+
+    return 0;
+}
+
+int Gemm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
+{
+    const Mat& A = bottom_blobs[0];
+    const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
+    const int N = constantN;
+    const int K = transA ? (A.dims == 3 ? A.c : A.h) : A.w;
+
+    Mat C = constantC ? C_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
+    const int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
+
+    const int outw = output_transpose ? M : N;
+    const int outh = output_transpose ? N : M;
+    Mat& top_blob = top_blobs[0];
+    if (output_N1M)
+        top_blob.create(outw, 1, outh, (size_t)4u, opt.blob_allocator);
+    else
+        top_blob.create(outw, outh, (size_t)4u, opt.blob_allocator);
+    if (top_blob.empty())
+        return -100;
+
+    const bool use_int8 = use_wq_int8(opt);
+    int ret;
+    if (weight_bits != 8)
+    {
+        ret = gemm_transB_wq_fp32(A, B_data, B_data_quantize_scales, B_data_input_scales, C, top_blob, broadcast_type_C, M, N, K, transA, output_transpose,
+                                  alpha, beta, weight_bits, weight_block_size, opt);
+    }
+    else if (use_int8 && (weight_block_quantize || quantize_term == 900))
+    {
+        const Mat& B_scales = weight_block_quantize ? B_data_quantize_scales : B_data_descales;
+        ret = gemm_transB_wq_int8(A, transA, B_data, B_scales, B_data_input_scales, C, top_blob, M, N, K, weight_block_size, quantize_term, alpha, beta, broadcast_type_C, output_transpose, opt);
+    }
+    else
+    {
+        ret = gemm_transB_int8s(A, transA, weight_int8_rotation, B_data, B_data_descales, C, top_blob, M, N, K, quantize_term == 900, use_int8, alpha, beta, broadcast_type_C, output_transpose, opt);
+    }
+    if (ret != 0)
+        return ret;
+
+    if (output_elempack > 1)
+    {
+        Mat top_blob_packed;
+        convert_packing(top_blob, top_blob_packed, output_elempack, opt);
+        if (top_blob_packed.empty())
+            return -100;
+        top_blob = top_blob_packed;
+    }
+
+    return 0;
+}
+#endif // NCNN_WEIGHT_QUANT
 
 } // namespace ncnn

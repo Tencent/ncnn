@@ -22,9 +22,6 @@ public:
     virtual int forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 
 protected:
-    bool has_weight_descales() const;
-    int get_weight_block_quantize_params(int& weight_bits, int& block_size, bool& has_input_scale) const;
-
 #if NCNN_WEIGHT_QUANT
     int forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 
@@ -64,7 +61,7 @@ public:
         int int8_scale_term;
     };
     int weight_block_quantize;
-    int weight_bits;
+    int weight_bits; // 0=unquantized or legacy int8, 4/6/8=quantized B
     int weight_block_size;
     bool weight_has_input_scale;
     int weight_int8_rotation;

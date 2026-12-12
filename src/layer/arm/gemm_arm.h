@@ -50,11 +50,8 @@ public:
     int input_elemtype; // 0=auto 1=fp32 2=fp16 3=bf16
 
 #if NCNN_WEIGHT_QUANT
-    Mat BT_data_wq_fp32;
-    Mat BT_data_wq_fp32_descales;
+    Mat BT_data_descales;
     int BT_data_panel_width;
-    Mat BT_data_wq_int8;
-    Mat BT_data_wq_int8_descales;
 #endif
 };
 
