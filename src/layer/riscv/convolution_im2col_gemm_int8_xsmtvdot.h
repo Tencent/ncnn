@@ -12,29 +12,31 @@ static void convolution_im2col_pack_A_tile_int8(const Mat& kernel, Mat& AT, int 
     signed char* pp = AT;
     const int q_start = k / maxk;
     const int q_end = std::min(inch, (k + max_kk) / maxk);
-    const size_t K = (size_t)inch * maxk;
+    const size_t A_hstep = (size_t)inch * maxk;
 
-    // interleave output pairs for vsseg2e64
+    // interleave output channels for vsseg2e64
+    // from 0 1 2 3 4 5 6 7
+    // to   0 1 4 5 2 3 6 7
     int ii = 0;
     for (; ii + 7 < max_ii; ii += 8)
     {
         for (int q = q_start; q < q_end; q += 8)
         {
             const int max_qq = std::min(q_end - q, 8);
-            const signed char* pA = kernel_ptr + (size_t)(i + ii) * K + q * maxk;
+            const signed char* pA = kernel_ptr + (size_t)(i + ii) * A_hstep + q * maxk;
             for (int kk = 0; kk < maxk; kk++)
             {
                 if (max_qq < 8)
                     memset(pp, 0, 64);
 
-                vint8m1_t _p0 = convolution_im2col_load_int8(pA + 0 * K, maxk, max_qq);
-                vint8m1_t _p1 = convolution_im2col_load_int8(pA + 1 * K, maxk, max_qq);
-                vint8m1_t _p2 = convolution_im2col_load_int8(pA + 2 * K, maxk, max_qq);
-                vint8m1_t _p3 = convolution_im2col_load_int8(pA + 3 * K, maxk, max_qq);
-                vint8m1_t _p4 = convolution_im2col_load_int8(pA + 4 * K, maxk, max_qq);
-                vint8m1_t _p5 = convolution_im2col_load_int8(pA + 5 * K, maxk, max_qq);
-                vint8m1_t _p6 = convolution_im2col_load_int8(pA + 6 * K, maxk, max_qq);
-                vint8m1_t _p7 = convolution_im2col_load_int8(pA + 7 * K, maxk, max_qq);
+                vint8m1_t _p0 = convolution_im2col_load_int8(pA, maxk, max_qq);
+                vint8m1_t _p1 = convolution_im2col_load_int8(pA + A_hstep, maxk, max_qq);
+                vint8m1_t _p2 = convolution_im2col_load_int8(pA + A_hstep * 2, maxk, max_qq);
+                vint8m1_t _p3 = convolution_im2col_load_int8(pA + A_hstep * 3, maxk, max_qq);
+                vint8m1_t _p4 = convolution_im2col_load_int8(pA + A_hstep * 4, maxk, max_qq);
+                vint8m1_t _p5 = convolution_im2col_load_int8(pA + A_hstep * 5, maxk, max_qq);
+                vint8m1_t _p6 = convolution_im2col_load_int8(pA + A_hstep * 6, maxk, max_qq);
+                vint8m1_t _p7 = convolution_im2col_load_int8(pA + A_hstep * 7, maxk, max_qq);
 
                 __riscv_vse8_v_i8m1(pp + 0, _p0, max_qq);
                 __riscv_vse8_v_i8m1(pp + 8, _p1, max_qq);
@@ -53,12 +55,14 @@ static void convolution_im2col_pack_A_tile_int8(const Mat& kernel, Mat& AT, int 
 
     if (ii < max_ii)
     {
+        static const int order[8] = {0, 1, 4, 5, 2, 3, 6, 7};
         const int remain = max_ii - ii;
         const int pack = remain > 4 ? 8 : 4;
+
         for (int q = q_start; q < q_end; q += 8)
         {
             const int max_qq = std::min(q_end - q, 8);
-            const signed char* pA = kernel_ptr + (size_t)(i + ii) * K + q * maxk;
+            const signed char* pA = kernel_ptr + (size_t)(i + ii) * A_hstep + q * maxk;
             for (int kk = 0; kk < maxk; kk++)
             {
                 if (remain < pack || max_qq < 8)
@@ -66,9 +70,8 @@ static void convolution_im2col_pack_A_tile_int8(const Mat& kernel, Mat& AT, int 
 
                 for (int p = 0; p < remain; p++)
                 {
-                    static const int order[8] = {0, 1, 4, 5, 2, 3, 6, 7};
                     const int offset = pack == 8 ? order[p] : p;
-                    vint8m1_t _p = convolution_im2col_load_int8(pA + p * K, maxk, max_qq);
+                    vint8m1_t _p = convolution_im2col_load_int8(pA + p * A_hstep, maxk, max_qq);
                     __riscv_vse8_v_i8m1(pp + offset * 8, _p, max_qq);
                 }
 
@@ -95,27 +98,29 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
 
     const signed char* pAT = AT_tile;
     const signed char* pBT = BT_tile;
+
+    const bool use_topT = !topT_tile.empty();
     int tmp[8 * 16];
-    int* outptr = topT_tile.empty() ? tmp : (int*)topT_tile;
+    int* outptr = use_topT ? (int*)topT_tile : tmp;
 
     // smt.vmadot computes four output channels and four positions at a time
-    const int mm = (max_ii + 3) / 4 * 4;
-    const int nn = (max_jj + 3) / 4 * 4;
+    const int max_ii_padded = (max_ii + 3) / 4 * 4;
+    const int max_jj_padded = (max_jj + 3) / 4 * 4;
 
     int ii = 0;
-    for (; ii + 7 < mm; ii += 8)
+    for (; ii + 7 < max_ii_padded; ii += 8)
     {
         int* outptr0 = (int*)top_blob + (i + ii) * out_hstep + j * out_elempack;
         const signed char* pB = pBT;
+
         const int outch = std::min(8, max_ii - ii);
 
         int jj = 0;
-        for (; jj + 15 < nn; jj += 16)
+        for (; jj + 15 < max_jj_padded; jj += 16)
         {
             const signed char* pA = pAT;
-            const int outw = std::min(16, max_jj - jj);
-            int* outptr1 = out_elempack == 8 && outw == 16 ? outptr0 : outptr;
-            int* ptr = outptr1;
+            const int size = std::min(16, max_jj - jj);
+            int* ptr = out_elempack == 8 && size == 16 ? outptr0 : outptr;
             int nn_kk = max_kk / 8;
 
             // 8x16
@@ -171,24 +176,23 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
                 "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15",
                 "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23");
 
-            if (k_end && outptr1 != outptr0)
+            if (k_end)
             {
-                if (out_elempack == 8)
-                    memcpy(outptr0, outptr1, outw * 8 * sizeof(int));
-                else
-                    unpack_output_tile_int32(outptr1, outptr0, out_hstep, outch, outw, 8);
+                if (out_elempack == 8 && size < 16)
+                    memcpy(outptr0, outptr, size * 8 * sizeof(int));
+                if (out_elempack == 1)
+                    unpack_output_tile_int32(outptr, outptr0, out_hstep, outch, size, 8);
             }
 
-            if (!topT_tile.empty())
+            if (use_topT)
                 outptr += 128;
-            outptr0 += outw * out_elempack;
+            outptr0 += size * out_elempack;
         }
-        for (; jj + 7 < nn; jj += 8)
+        for (; jj + 7 < max_jj_padded; jj += 8)
         {
             const signed char* pA = pAT;
-            const int outw = std::min(8, max_jj - jj);
-            int* outptr1 = out_elempack == 8 && outw == 8 ? outptr0 : outptr;
-            int* ptr = outptr1;
+            const int size = std::min(8, max_jj - jj);
+            int* ptr = out_elempack == 8 && size == 8 ? outptr0 : outptr;
             int nn_kk = max_kk / 8;
 
             // 8x8
@@ -229,24 +233,23 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
                 "v0", "v1", "v4", "v5",
                 "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15");
 
-            if (k_end && outptr1 != outptr0)
+            if (k_end)
             {
-                if (out_elempack == 8)
-                    memcpy(outptr0, outptr1, outw * 8 * sizeof(int));
-                else
-                    unpack_output_tile_int32(outptr1, outptr0, out_hstep, outch, outw, 8);
+                if (out_elempack == 8 && size < 8)
+                    memcpy(outptr0, outptr, size * 8 * sizeof(int));
+                if (out_elempack == 1)
+                    unpack_output_tile_int32(outptr, outptr0, out_hstep, outch, size, 8);
             }
 
-            if (!topT_tile.empty())
+            if (use_topT)
                 outptr += 64;
-            outptr0 += outw * out_elempack;
+            outptr0 += size * out_elempack;
         }
-        for (; jj + 3 < nn; jj += 4)
+        for (; jj + 3 < max_jj_padded; jj += 4)
         {
             const signed char* pA = pAT;
-            const int outw = std::min(4, max_jj - jj);
-            int* outptr1 = out_elempack == 8 && outw == 4 ? outptr0 : outptr;
-            int* ptr = outptr1;
+            const int size = std::min(4, max_jj - jj);
+            int* ptr = out_elempack == 8 && size == 4 ? outptr0 : outptr;
             int nn_kk = max_kk / 8;
 
             // 8x4
@@ -280,31 +283,32 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
                 "v0", "v4", "v5",
                 "v8", "v9", "v10", "v11");
 
-            if (k_end && outptr1 != outptr0)
+            if (k_end)
             {
-                if (out_elempack == 8)
-                    memcpy(outptr0, outptr1, outw * 8 * sizeof(int));
-                else
-                    unpack_output_tile_int32(outptr1, outptr0, out_hstep, outch, outw, 8);
+                if (out_elempack == 8 && size < 4)
+                    memcpy(outptr0, outptr, size * 8 * sizeof(int));
+                if (out_elempack == 1)
+                    unpack_output_tile_int32(outptr, outptr0, out_hstep, outch, size, 8);
             }
 
-            if (!topT_tile.empty())
+            if (use_topT)
                 outptr += 32;
         }
 
         pAT += 8 * max_kk;
     }
-    for (; ii + 3 < mm; ii += 4)
+    for (; ii + 3 < max_ii_padded; ii += 4)
     {
         int* outptr0 = (int*)top_blob + (i + ii) * out_hstep + j * out_elempack;
         const signed char* pB = pBT;
+
         const int outch = std::min(4, max_ii - ii);
 
         int jj = 0;
-        for (; jj + 15 < nn; jj += 16)
+        for (; jj + 15 < max_jj_padded; jj += 16)
         {
             const signed char* pA = pAT;
-            const int outw = std::min(16, max_jj - jj);
+            const int size = std::min(16, max_jj - jj);
             int nn_kk = max_kk / 8;
 
             // 4x16
@@ -339,16 +343,16 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
                 "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15");
 
             if (k_end)
-                unpack_output_tile_int32(outptr, outptr0, out_hstep, outch, outw, 4);
+                unpack_output_tile_int32(outptr, outptr0, out_hstep, outch, size, 4);
 
-            if (!topT_tile.empty())
+            if (use_topT)
                 outptr += 64;
-            outptr0 += outw * out_elempack;
+            outptr0 += size * out_elempack;
         }
-        for (; jj + 7 < nn; jj += 8)
+        for (; jj + 7 < max_jj_padded; jj += 8)
         {
             const signed char* pA = pAT;
-            const int outw = std::min(8, max_jj - jj);
+            const int size = std::min(8, max_jj - jj);
             int nn_kk = max_kk / 8;
 
             // 4x8
@@ -381,16 +385,16 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
                 "v8", "v9", "v10", "v11");
 
             if (k_end)
-                unpack_output_tile_int32(outptr, outptr0, out_hstep, outch, outw, 4);
+                unpack_output_tile_int32(outptr, outptr0, out_hstep, outch, size, 4);
 
-            if (!topT_tile.empty())
+            if (use_topT)
                 outptr += 32;
-            outptr0 += outw * out_elempack;
+            outptr0 += size * out_elempack;
         }
-        for (; jj + 3 < nn; jj += 4)
+        for (; jj + 3 < max_jj_padded; jj += 4)
         {
             const signed char* pA = pAT;
-            const int outw = std::min(4, max_jj - jj);
+            const int size = std::min(4, max_jj - jj);
             int nn_kk = max_kk / 8;
 
             // 4x4, use two independent accumulators
@@ -435,7 +439,7 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
                 "v8", "v9", "v10", "v11");
 
             if (k_end)
-                unpack_output_tile_int32(outptr, outptr0, out_hstep, outch, outw, 4);
+                unpack_output_tile_int32(outptr, outptr0, out_hstep, outch, size, 4);
         }
 
         pAT += 4 * max_kk;
@@ -507,12 +511,17 @@ static inline void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bot
     const int elempack = bottom_blob.elempack;
     const int q_end = std::min(bottom_blob.c * elempack, k + max_kk);
 
+    if (max_jj < N)
+        memset(pp, 0, N * max_kk);
+    else if (q_end % 8 != 0)
+        memset(pp + N * (max_kk - 8), 0, N * 8);
+
     if (elempack == 32)
     {
         for (int q = k; q < q_end; q += 32)
         {
             const signed char* sptr = bottom_blob.channel(q / 32);
-            convolution_im2col_pack32_int8(sptr + j * 32, pp, max_jj, 1, N);
+            convolution_im2col_pack32_int8(sptr + (size_t)j * 32, pp, max_jj, 1, N);
             pp += N * 32;
         }
         return;
@@ -532,10 +541,33 @@ static inline void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bot
     for (; q < q_end; q++)
     {
         const signed char* sptr = bottom_blob.channel(q / elempack);
-        vint8m1_t _p = convolution_im2col_load_int8(sptr + j * elempack + q % elempack, elempack, max_jj);
+        vint8m1_t _p = convolution_im2col_load_int8(sptr + (size_t)j * elempack + q % elempack, elempack, max_jj);
         __riscv_vsse8_v_i8m1(pp + q % 8, 8, _p, max_jj);
         if (q % 8 == 7)
             pp += N * 8;
+    }
+}
+
+static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blob, Mat& B, int j, int max_jj, int k, int max_kk)
+{
+    signed char* pp = B;
+    const int max_jj_padded = (max_jj + 3) / 4 * 4;
+
+    int jj = 0;
+    for (; jj + 15 < max_jj_padded; jj += 16)
+    {
+        convolution_im2col_input_tile_conv1x1s1d1_int8<16>(bottom_blob, pp, j + jj, std::min(16, max_jj - jj), k, max_kk);
+        pp += 16 * max_kk;
+    }
+    for (; jj + 7 < max_jj_padded; jj += 8)
+    {
+        convolution_im2col_input_tile_conv1x1s1d1_int8<8>(bottom_blob, pp, j + jj, std::min(8, max_jj - jj), k, max_kk);
+        pp += 8 * max_kk;
+    }
+    for (; jj + 3 < max_jj_padded; jj += 4)
+    {
+        convolution_im2col_input_tile_conv1x1s1d1_int8<4>(bottom_blob, pp, j + jj, std::min(4, max_jj - jj), k, max_kk);
+        pp += 4 * max_kk;
     }
 }
 
@@ -551,12 +583,6 @@ static inline void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blo
         memset(pp, 0, N * max_kk);
     else if (inch % 8 != 0 && k + max_kk >= inch * maxk)
         memset(pp + N * (max_kk - 8 * maxk), 0, N * 8 * maxk);
-
-    if (kernel_w == 1 && kernel_h == 1 && stride_w == 1 && stride_h == 1)
-    {
-        convolution_im2col_input_tile_conv1x1s1d1_int8<N>(bottom_blob, pp, j, max_jj, k, max_kk);
-        return;
-    }
 
     const int outw = (w - dilation_w * (kernel_w - 1) - 1) / stride_w + 1;
     const int q_start = k / maxk;
@@ -576,13 +602,16 @@ static inline void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blo
             for (; q < q_end; q += 32)
             {
                 const signed char* img = bottom_blob.channel(q / 32);
+                signed char* ptr = pp + (q - q_start) * maxk * N + jj * 8;
                 for (int u = 0; u < kernel_h; u++)
                 {
+                    const signed char* sptr = img + (offset + u * dilation_h * w) * 32;
                     for (int v = 0; v < kernel_w; v++)
                     {
-                        const signed char* sptr = img + (offset + u * dilation_h * w + v * dilation_w) * 32;
-                        signed char* ptr = pp + ((q - q_start) * maxk + (u * kernel_w + v) * 8) * N + jj * 8;
                         convolution_im2col_pack32_int8(sptr, ptr, size, stride_w, maxk * N);
+
+                        sptr += dilation_w * 32;
+                        ptr += N * 8;
                     }
                 }
             }
@@ -592,13 +621,16 @@ static inline void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blo
             for (; q + 7 < q_end; q += 8)
             {
                 const signed char* img = bottom_blob.channel(q);
+                signed char* ptr = pp + (q - q_start) * maxk * N + jj * 8;
                 for (int u = 0; u < kernel_h; u++)
                 {
+                    const signed char* sptr = img + offset + u * dilation_h * w;
                     for (int v = 0; v < kernel_w; v++)
                     {
-                        const signed char* sptr = img + offset + u * dilation_h * w + v * dilation_w;
-                        signed char* ptr = pp + ((q - q_start) * maxk + (u * kernel_w + v) * 8) * N + jj * 8;
                         convolution_im2col_pack1_int8(sptr, ptr, size, stride_w, bottom_blob.cstep);
+
+                        sptr += dilation_w;
+                        ptr += N * 8;
                     }
                 }
             }
@@ -607,14 +639,17 @@ static inline void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blo
         for (; q < q_end; q++)
         {
             const signed char* img = bottom_blob.channel(q / elempack);
+            signed char* ptr = pp + (q - q_start) / 8 * maxk * N * 8 + jj * 8 + q % 8;
             for (int u = 0; u < kernel_h; u++)
             {
+                const signed char* sptr = img + (offset + u * dilation_h * w) * elempack + q % elempack;
                 for (int v = 0; v < kernel_w; v++)
                 {
-                    const signed char* sptr = img + (offset + u * dilation_h * w + v * dilation_w) * elempack + q % elempack;
-                    signed char* ptr = pp + ((q - q_start) / 8 * maxk + u * kernel_w + v) * N * 8 + jj * 8;
                     vint8m1_t _p = convolution_im2col_load_int8(sptr, stride_w * elempack, size);
-                    __riscv_vsse8_v_i8m1(ptr + q % 8, 8, _p, size);
+                    __riscv_vsse8_v_i8m1(ptr, 8, _p, size);
+
+                    sptr += dilation_w * elempack;
+                    ptr += N * 8;
                 }
             }
         }
@@ -625,21 +660,27 @@ static inline void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blo
 
 static void convolution_im2col_input_tile_int8(const Mat& bottom_blob, Mat& B, int j, int max_jj, int k, int max_kk, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h)
 {
+    if (kernel_w == 1 && kernel_h == 1 && stride_w == 1 && stride_h == 1)
+    {
+        convolution_im2col_input_tile_conv1x1s1d1_int8(bottom_blob, B, j, max_jj, k, max_kk);
+        return;
+    }
+
     signed char* pp = B;
-    const int nn = (max_jj + 3) / 4 * 4;
+    const int max_jj_padded = (max_jj + 3) / 4 * 4;
 
     int jj = 0;
-    for (; jj + 15 < nn; jj += 16)
+    for (; jj + 15 < max_jj_padded; jj += 16)
     {
         convolution_im2col_input_tile_int8_impl<16>(bottom_blob, pp, j + jj, std::min(16, max_jj - jj), k, max_kk, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h);
         pp += 16 * max_kk;
     }
-    for (; jj + 7 < nn; jj += 8)
+    for (; jj + 7 < max_jj_padded; jj += 8)
     {
         convolution_im2col_input_tile_int8_impl<8>(bottom_blob, pp, j + jj, std::min(8, max_jj - jj), k, max_kk, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h);
         pp += 8 * max_kk;
     }
-    for (; jj + 3 < nn; jj += 4)
+    for (; jj + 3 < max_jj_padded; jj += 4)
     {
         convolution_im2col_input_tile_int8_impl<4>(bottom_blob, pp, j + jj, std::min(4, max_jj - jj), k, max_kk, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h);
         pp += 4 * max_kk;
