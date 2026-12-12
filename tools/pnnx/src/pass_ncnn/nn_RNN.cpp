@@ -30,15 +30,15 @@ pnnx.Output             output      2 0 out out_hidden
         return "rnn";
     }
 
+    bool match(const std::map<std::string, Parameter>& captured_params) const
+    {
+        // the ncnn RNN layer only computes tanh, converting a relu RNN here
+        // would silently produce a model that returns wrong values
+        return captured_params.at("nonlinearity").s == "tanh";
+    }
+
     void write(Operator* op, const std::map<std::string, Parameter>& captured_params, const std::map<std::string, Attribute>& captured_attrs) const
     {
-        const std::string nonlinearity = captured_params.at("nonlinearity").s;
-
-        if (nonlinearity != "tanh")
-        {
-            fprintf(stderr, "RNN nonlinearity=%s not supported\n", nonlinearity.c_str());
-        }
-
         const bool bidirectional = captured_params.at("bidirectional").b;
         const int num_directions = bidirectional ? 2 : 1;
         const int num_output = captured_params.at("hidden_size").i;
