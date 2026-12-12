@@ -7535,9 +7535,7 @@ static int gemm_BT_arm_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
 
     return 0;
 }
-#endif // NCNN_WEIGHT_QUANT
 
-#if NCNN_WEIGHT_QUANT
 int Gemm_arm::create_pipeline_wq_int8(const Option& opt)
 {
     // finalize input_elemtype from cpu capability and opt
