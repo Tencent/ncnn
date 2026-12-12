@@ -5990,15 +5990,20 @@ static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales
     if (mr > (size_t)INT_MAX / kr || nr > (size_t)INT_MAX / kr)
         return -100;
 
-    Mat C_scaled = C;
+    Mat C_scaled;
     if (!C.empty() && beta != 1.f)
     {
-        C_scaled = C.clone(opt.workspace_allocator);
+        C_scaled.create_like(C, opt.workspace_allocator);
         if (C_scaled.empty())
             return -100;
 
-        for (size_t i = 0; i < C_scaled.total(); i++)
-            C_scaled[i] *= beta;
+        const size_t size = (size_t)C.w * C.h;
+        for (size_t i = 0; i < size; i++)
+            C_scaled[i] = C[i] * beta;
+    }
+    else
+    {
+        C_scaled = C;
     }
 
     Mat AT((int)(mr * kr), nn_K, nn_M, 4u, opt.workspace_allocator);

@@ -3851,13 +3851,15 @@ int Gemm_riscv::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, s
 
     if (!C.empty() && beta != 1.f)
     {
-        C = C.clone(opt.workspace_allocator);
-        if (C.empty())
+        Mat C_scaled;
+        C_scaled.create_like(C, opt.workspace_allocator);
+        if (C_scaled.empty())
             return -100;
 
         const size_t size = (size_t)C.w * C.h;
         for (size_t i = 0; i < size; i++)
-            C[i] *= beta;
+            C_scaled[i] = C[i] * beta;
+        C = C_scaled;
     }
 
     Mat A_rotated;

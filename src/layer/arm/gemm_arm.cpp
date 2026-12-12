@@ -7164,7 +7164,8 @@ static int gemm_BT_arm_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales
         if (C_scaled.empty())
             return -100;
 
-        for (size_t i = 0; i < C.total(); i++)
+        const size_t size = (size_t)C.w * C.h;
+        for (size_t i = 0; i < size; i++)
             C_scaled[i] = C[i] * beta;
     }
     else
