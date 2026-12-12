@@ -3446,7 +3446,7 @@ static void gemm_transB_packed_tile(const Mat& AT_tile, const Mat& BT_tile, cons
 
             outptr += 16;
         }
-#else  // __AVX512F__
+#else // __AVX512F__
         for (; jj + 11 < max_jj; jj += 12)
         {
             __m128 _sum0;
