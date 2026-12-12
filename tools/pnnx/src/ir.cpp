@@ -1039,6 +1039,16 @@ static std::string float_to_python(float f)
 
 static std::string expand_expression(const Operator* op)
 {
+    // torch.round uses its working precision for float16 and bfloat16.
+    auto round_decimals = op->params.find("low_precision_round_decimals");
+    if (round_decimals == op->params.end())
+        round_decimals = op->params.find("fp16_round_decimals");
+
+    if (op->inputs.size() == 1 && round_decimals != op->params.end())
+    {
+        return "torch.round(v_" + sanitize_identifier(op->inputs[0]->name) + ", decimals=" + std::to_string(round_decimals->second.i) + ")";
+    }
+
     std::string expr = op->params.at("expr").s;
 
     // split into tokens
