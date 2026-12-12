@@ -258,7 +258,7 @@ static inline int check_dit_selection(const std::set<std::string>& unused_includ
     return 0;
 }
 
-static inline void rotate_convrot_row(float* ptr, int K, int group)
+static inline void convrot_row(float* ptr, int K, int group)
 {
     // use the same normalized regular 4x4 Hadamard transform as Gemm
     for (int k = 0; k < K; k += group)
@@ -329,7 +329,7 @@ static inline int quantize_dit_gemm_int8(const ncnn::Gemm* op, const DiTQuantize
                     row[k] = B[(size_t)k * N + n];
 
             if (params.rotation)
-                rotate_convrot_row(row, K, params.rotation);
+                convrot_row(row, K, params.rotation);
             ptr = row;
         }
 

@@ -260,7 +260,7 @@ static bool load_quant_config(Safetensors& checkpoint, const std::string& name, 
     return true;
 }
 
-static bool read_scales(Safetensors& checkpoint, const Safetensor& tensor, int64_t rows, int64_t first_row, int N, int rotation, ncnn::Mat& scales)
+static bool read_descales(Safetensors& checkpoint, const Safetensor& tensor, int64_t rows, int64_t first_row, int N, int rotation, ncnn::Mat& descales)
 {
     const bool is_scalar = tensor.shape.empty() || (tensor.shape.size() == 1 && tensor.shape[0] == 1);
     const bool is_rowwise = (tensor.shape.size() == 1 && tensor.shape[0] == rows) || (tensor.shape.size() == 2 && tensor.shape[0] == rows && tensor.shape[1] == 1);
@@ -268,16 +268,16 @@ static bool read_scales(Safetensors& checkpoint, const Safetensor& tensor, int64
     if (tensor.dtype != "F32" || (!is_scalar && !is_rowwise) || (rotation && !is_rowwise) || count > std::numeric_limits<uint64_t>::max() / sizeof(float) || tensor.size != count * sizeof(float))
         return false;
 
-    scales.create(N);
-    if (scales.empty())
+    descales.create(N);
+    if (descales.empty())
         return false;
 
-    const int scale_count = is_scalar ? 1 : N;
+    const int descale_count = is_scalar ? 1 : N;
     const uint64_t offset = is_scalar ? 0 : (uint64_t)first_row * sizeof(float);
-    float* ptr = scales;
-    if (!checkpoint.read(tensor, offset, ptr, (size_t)scale_count * sizeof(float)))
+    float* ptr = descales;
+    if (!checkpoint.read(tensor, offset, ptr, (size_t)descale_count * sizeof(float)))
         return false;
-    for (int i = 0; i < scale_count; i++)
+    for (int i = 0; i < descale_count; i++)
     {
 #if __BIG_ENDIAN__
         ncnn::swap_endianness_32(ptr + i);
@@ -286,7 +286,7 @@ static bool read_scales(Safetensors& checkpoint, const Safetensor& tensor, int64
             return false;
     }
     if (is_scalar)
-        scales.fill(ptr[0]);
+        descales.fill(ptr[0]);
 
     return true;
 }
@@ -312,6 +312,7 @@ static bool read_float_vector(Safetensors& checkpoint, const Safetensor& tensor,
     }
     else if ((tensor.dtype == "BF16" || tensor.dtype == "F16") && tensor.size == (uint64_t)rows * sizeof(unsigned short))
     {
+        const bool is_bf16 = tensor.dtype == "BF16";
         std::vector<unsigned short> ptr(N);
         if (!checkpoint.read(tensor, (uint64_t)first_row * sizeof(unsigned short), ptr.data(), (size_t)N * sizeof(unsigned short)))
             return false;
@@ -320,7 +321,7 @@ static bool read_float_vector(Safetensors& checkpoint, const Safetensor& tensor,
 #if __BIG_ENDIAN__
             ncnn::swap_endianness_16(&ptr[i]);
 #endif
-            data[i] = tensor.dtype == "BF16" ? ncnn::bfloat16_to_float32(ptr[i]) : ncnn::float16_to_float32(ptr[i]);
+            data[i] = is_bf16 ? ncnn::bfloat16_to_float32(ptr[i]) : ncnn::float16_to_float32(ptr[i]);
         }
     }
     else
@@ -404,8 +405,8 @@ int NetComfy::import_int8(Safetensors& checkpoint, const LinearMappings& mapping
         }
 
         Safetensor source_scales;
-        ncnn::Mat scales;
-        if (!checkpoint.find(source.module + ".weight_scale", source_scales) || !read_scales(checkpoint, source_scales, weights.shape[0], first_row, N, rotation, scales))
+        ncnn::Mat B_descales;
+        if (!checkpoint.find(source.module + ".weight_scale", source_scales) || !read_descales(checkpoint, source_scales, weights.shape[0], first_row, N, rotation, B_descales))
         {
             fprintf(stderr, "missing or invalid int8 scales for %s\n", source.module.c_str());
             return -1;
@@ -428,13 +429,9 @@ int NetComfy::import_int8(Safetensors& checkpoint, const LinearMappings& mapping
         }
 
         gemm->B_data = codes;
-        gemm->B_data_descales = scales;
+        gemm->B_data_descales = B_descales;
         if (has_bias)
-        {
             gemm->C_data = bias.reshape(N, 1);
-            if (gemm->C_data.empty())
-                return -1;
-        }
         gemm->quantize_term = quantize_term;
         gemm->weight_int8_rotation = rotation;
         fprintf(stderr, "%s <- %s rows %zu..%zu, rotation=%d, %s\n", layer->name.c_str(), source.module.c_str(), (size_t)first_row, (size_t)(first_row + N - 1), rotation,
