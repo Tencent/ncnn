@@ -483,13 +483,27 @@ convolution_gemm_transB_packed_tile_int8_rvv(const Mat& AT_tile, const Mat& BT_t
 }
 
 #if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
-static void convolution_im2col_gemm_get_optimal_tile_mnk_int8_xsmtvdot(int M, int inch, int maxk, int& K, int& TILE_M, int& TILE_N, int& TILE_K)
+static void convolution_im2col_gemm_get_optimal_tile_mnk_int8_xsmtvdot(int M, int N, int inch, int maxk, int& K, int& TILE_M, int& TILE_N, int& TILE_K, int nT)
 {
     K = (inch + 7) / 8 * 8 * maxk;
 
     const int nn_M = (M + 31) / 32;
     TILE_M = ((M + nn_M - 1) / nn_M + 7) / 8 * 8;
-    TILE_N = 16;
+
+    TILE_N = 0;
+    if (N > 0)
+    {
+        // reuse the packed weights across more spatial positions for small k
+        TILE_N = K <= 512 ? 64 : K <= 4096 ? 32 : 16;
+
+        // keep enough spatial tiles when there are few output channels
+        if (nn_M < nT)
+        {
+            while (TILE_N > 16 && (N + TILE_N - 1) / TILE_N < nT)
+                TILE_N /= 2;
+        }
+        TILE_N = std::min(TILE_N, (N + 3) / 4 * 4);
+    }
 
     // keep complete pack32 channels in each k tile
     const int align = 32 * maxk;
@@ -886,7 +900,7 @@ static int convolution_im2col_gemm_transform_kernel_int8_rvv(const Mat& kernel, 
 #if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
     const bool use_xsmtvdot = convolution_int8_support_xsmtvdot();
     if (use_xsmtvdot)
-        convolution_im2col_gemm_get_optimal_tile_mnk_int8_xsmtvdot(M, inch, maxk, K, TILE_M, TILE_N, TILE_K);
+        convolution_im2col_gemm_get_optimal_tile_mnk_int8_xsmtvdot(M, 0, inch, maxk, K, TILE_M, TILE_N, TILE_K, opt.num_threads);
     else
 #endif
     {
@@ -937,7 +951,7 @@ static int convolution_im2col_gemm_int8_rvv(const Mat& bottom_blob, Mat& top_blo
 #if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
     const bool use_xsmtvdot = convolution_int8_support_xsmtvdot();
     if (use_xsmtvdot)
-        convolution_im2col_gemm_get_optimal_tile_mnk_int8_xsmtvdot(M, inch, maxk, K, TILE_M, TILE_N, TILE_K);
+        convolution_im2col_gemm_get_optimal_tile_mnk_int8_xsmtvdot(M, N, inch, maxk, K, TILE_M, TILE_N, TILE_K, nT);
     else
 #endif
     {
@@ -954,7 +968,7 @@ static int convolution_im2col_gemm_int8_rvv(const Mat& bottom_blob, Mat& top_blo
     int nn_Mgroup = std::min(nn_M, (nT + nn_N - 1) / nn_N);
     bool need_topT = nn_K > 1;
 #if NCNN_XSMTVDOT && __riscv_vector && !__riscv_xtheadvector
-    if (use_xsmtvdot && top_blob.elempack == 8 && N % TILE_N == 0)
+    if (use_xsmtvdot && top_blob.elempack == 8 && N % 4 == 0)
         need_topT = false;
 #endif
     if (need_topT)
