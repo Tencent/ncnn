@@ -240,19 +240,21 @@ class NanoDet:
         picked_box = np.concatenate(picked_box)
         picked_probs = np.concatenate(picked_probs)
 
-        # result with clip
+        # Remove the letterbox padding and clip both corners to the input image.
+        picked_box[:, 0::2] = np.clip(
+            (picked_box[:, 0::2] - wpad // 2) / scale, 0, img_w - 1
+        )
+        picked_box[:, 1::2] = np.clip(
+            (picked_box[:, 1::2] - hpad // 2) / scale, 0, img_h - 1
+        )
         objects = [
             Detect_Object(
                 label,
                 score,
-                (bbox[0] - wpad / 2) / scale if bbox[0] > 0 else 0,
-                (bbox[1] - hpad / 2) / scale if bbox[1] > 0 else 0,
-                (bbox[2] - bbox[0]) / scale
-                if bbox[2] < mat_in_pad.w
-                else (mat_in_pad.w - bbox[0]) / scale,
-                (bbox[3] - bbox[1]) / scale
-                if bbox[3] < mat_in_pad.h
-                else (mat_in_pad.h - bbox[1]) / scale,
+                bbox[0],
+                bbox[1],
+                bbox[2] - bbox[0],
+                bbox[3] - bbox[1],
             )
             for label, score, bbox in zip(picked_labels, picked_probs, picked_box)
         ]
