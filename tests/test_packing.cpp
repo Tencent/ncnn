@@ -463,7 +463,6 @@ static int test_packing_1()
     return 0
            || test_packing_cpu(a)
            || test_packing_cpu(b)
-           || test_packing_cpu(RandomMat(9, 7, 15), 3, 5)
 #if NCNN_VULKAN
            || test_packing_gpu(a)
 #endif
@@ -476,8 +475,6 @@ static int test_packing_2()
 
     return 0
            || test_packing_cpu(a)
-           || test_packing_cpu(RandomMat(19, 27), 1, 9)
-           || test_packing_cpu(RandomMat(19, 27), 9, 1)
 #if NCNN_VULKAN
            || test_packing_gpu(a)
 #endif

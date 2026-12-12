@@ -185,8 +185,8 @@ int Packing_riscv::forward_packed(const Mat& bottom_blob, Mat& top_blob, const O
     const int out_elempack = this->out_elempack;
 
 #if __riscv_vector
-    const bool pack1ton = elempack == 1 && out_elempack >= 8 && (dims == 2 || lane_size != 4);
-    const bool packnto1 = out_elempack == 1 && elempack >= 8 && (dims == 2 || lane_size != 2);
+    const bool pack1ton = elempack == 1 && out_elempack % 8 == 0 && (dims == 2 || lane_size != 4);
+    const bool packnto1 = out_elempack == 1 && elempack % 8 == 0 && (dims == 2 || lane_size != 2);
 #endif
 
     const size_t size = dims == 2 ? w : (size_t)w * h * d;
@@ -217,11 +217,10 @@ int Packing_riscv::forward_packed(const Mat& bottom_blob, Mat& top_blob, const O
             const unsigned char* ptr = (const unsigned char*)bottom_blob.batch(b) + q * src_cstep * elemsize;
             unsigned char* outptr = (unsigned char*)top_blob.batch(b) + q * dst_cstep * elempack * lane_size;
 
-            int k = 0;
 #if __riscv_vector
             if (packnto1)
             {
-                for (; k + 7 < elempack; k += 8)
+                for (int k = 0; k < elempack; k += 8)
                 {
                     const unsigned char* ptr0 = ptr + k * lane_size;
                     unsigned char* outptr0 = outptr + k * dst_cstep * lane_size;
@@ -232,15 +231,13 @@ int Packing_riscv::forward_packed(const Mat& bottom_blob, Mat& top_blob, const O
                     else
                         packing_pack8to1_fp32((const unsigned int*)ptr0, (unsigned int*)outptr0, dst_cstep, elempack, size);
                 }
-
-                if (k == elempack)
-                    continue;
+                continue;
             }
 #endif // __riscv_vector
 
             for (size_t i = 0; i < size; i += tile_size)
             {
-                for (int j = k; j < elempack; j++)
+                for (int j = 0; j < elempack; j++)
                 {
                     const unsigned char* ptr0 = ptr + i * elemsize + j * lane_size;
                     unsigned char* outptr0 = outptr + (j * dst_cstep + i) * lane_size;
@@ -262,12 +259,11 @@ int Packing_riscv::forward_packed(const Mat& bottom_blob, Mat& top_blob, const O
         const unsigned char* ptr = bottom_blob.batch(b);
         unsigned char* outptr = (unsigned char*)top_blob.batch(b) + q * dst_cstep * out_elemsize;
 
-        int k = 0;
 #if __riscv_vector
         if (pack1ton)
         {
             const unsigned char* sptr = ptr + q * src_cstep * out_elempack * lane_size;
-            for (; k + 7 < out_elempack; k += 8)
+            for (int k = 0; k < out_elempack; k += 8)
             {
                 const unsigned char* ptr0 = sptr + k * src_cstep * lane_size;
                 unsigned char* outptr0 = outptr + k * lane_size;
@@ -278,15 +274,13 @@ int Packing_riscv::forward_packed(const Mat& bottom_blob, Mat& top_blob, const O
                 else
                     packing_pack1to8_fp32((const unsigned int*)ptr0, (unsigned int*)outptr0, src_cstep, out_elempack, size);
             }
-
-            if (k == out_elempack)
-                continue;
+            continue;
         }
 #endif // __riscv_vector
 
         for (size_t i = 0; i < size; i += tile_size)
         {
-            for (int j = k; j < out_elempack; j++)
+            for (int j = 0; j < out_elempack; j++)
             {
                 const size_t channel = (size_t)q * out_elempack + j;
                 const int srcq = channel / elempack;
