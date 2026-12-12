@@ -10,7 +10,6 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
     for (; jj + 15 < max_jj; jj += 16)
     {
         unsigned char* pp0 = BT.row<unsigned char>(j + jj);
-        const int bytes = 16;
 
         for (int jj0 = 0; jj0 < 16; jj0 += 4)
         {
@@ -27,20 +26,20 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
                 pp[1] = p1[0];
                 pp[2] = p2[0];
                 pp[3] = p3[0];
-                pp[bytes] = p0[1];
-                pp[bytes + 1] = p1[1];
-                pp[bytes + 2] = p2[1];
-                pp[bytes + 3] = p3[1];
-                pp[bytes * 2] = p0[2];
-                pp[bytes * 2 + 1] = p1[2];
-                pp[bytes * 2 + 2] = p2[2];
-                pp[bytes * 2 + 3] = p3[2];
-                pp[bytes * 3] = p0[3];
-                pp[bytes * 3 + 1] = p1[3];
-                pp[bytes * 3 + 2] = p2[3];
-                pp[bytes * 3 + 3] = p3[3];
+                pp[16] = p0[1];
+                pp[16 + 1] = p1[1];
+                pp[16 + 2] = p2[1];
+                pp[16 + 3] = p3[1];
+                pp[16 * 2] = p0[2];
+                pp[16 * 2 + 1] = p1[2];
+                pp[16 * 2 + 2] = p2[2];
+                pp[16 * 2 + 3] = p3[2];
+                pp[16 * 3] = p0[3];
+                pp[16 * 3 + 1] = p1[3];
+                pp[16 * 3 + 2] = p2[3];
+                pp[16 * 3 + 3] = p3[3];
 
-                pp += bytes * 4;
+                pp += 64;
                 p0 += 4;
                 p1 += 4;
                 p2 += 4;
@@ -52,7 +51,7 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
                 pp[1] = *p1++;
                 pp[2] = *p2++;
                 pp[3] = *p3++;
-                pp += bytes;
+                pp += 16;
             }
         }
 
@@ -67,7 +66,6 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
     for (; jj + 7 < max_jj; jj += 8)
     {
         unsigned char* pp0 = BT.row<unsigned char>(j + jj);
-        const int bytes = 8;
 
         for (int jj0 = 0; jj0 < 8; jj0 += 4)
         {
@@ -84,20 +82,20 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
                 pp[1] = p1[0];
                 pp[2] = p2[0];
                 pp[3] = p3[0];
-                pp[bytes] = p0[1];
-                pp[bytes + 1] = p1[1];
-                pp[bytes + 2] = p2[1];
-                pp[bytes + 3] = p3[1];
-                pp[bytes * 2] = p0[2];
-                pp[bytes * 2 + 1] = p1[2];
-                pp[bytes * 2 + 2] = p2[2];
-                pp[bytes * 2 + 3] = p3[2];
-                pp[bytes * 3] = p0[3];
-                pp[bytes * 3 + 1] = p1[3];
-                pp[bytes * 3 + 2] = p2[3];
-                pp[bytes * 3 + 3] = p3[3];
+                pp[8] = p0[1];
+                pp[8 + 1] = p1[1];
+                pp[8 + 2] = p2[1];
+                pp[8 + 3] = p3[1];
+                pp[8 * 2] = p0[2];
+                pp[8 * 2 + 1] = p1[2];
+                pp[8 * 2 + 2] = p2[2];
+                pp[8 * 2 + 3] = p3[2];
+                pp[8 * 3] = p0[3];
+                pp[8 * 3 + 1] = p1[3];
+                pp[8 * 3 + 2] = p2[3];
+                pp[8 * 3 + 3] = p3[3];
 
-                pp += bytes * 4;
+                pp += 32;
                 p0 += 4;
                 p1 += 4;
                 p2 += 4;
@@ -109,7 +107,7 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
                 pp[1] = *p1++;
                 pp[2] = *p2++;
                 pp[3] = *p3++;
-                pp += bytes;
+                pp += 8;
             }
         }
 
@@ -128,7 +126,6 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
         const unsigned char* p2 = B.row<const unsigned char>(j + jj + 2);
         const unsigned char* p3 = B.row<const unsigned char>(j + jj + 3);
         unsigned char* pp = BT.row<unsigned char>(j + jj);
-        const int bytes = 4;
 
         int kk = 0;
         for (; kk + 3 < K; kk += 4)
@@ -137,20 +134,20 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
             pp[1] = p1[0];
             pp[2] = p2[0];
             pp[3] = p3[0];
-            pp[bytes] = p0[1];
-            pp[bytes + 1] = p1[1];
-            pp[bytes + 2] = p2[1];
-            pp[bytes + 3] = p3[1];
-            pp[bytes * 2] = p0[2];
-            pp[bytes * 2 + 1] = p1[2];
-            pp[bytes * 2 + 2] = p2[2];
-            pp[bytes * 2 + 3] = p3[2];
-            pp[bytes * 3] = p0[3];
-            pp[bytes * 3 + 1] = p1[3];
-            pp[bytes * 3 + 2] = p2[3];
-            pp[bytes * 3 + 3] = p3[3];
+            pp[4] = p0[1];
+            pp[4 + 1] = p1[1];
+            pp[4 + 2] = p2[1];
+            pp[4 + 3] = p3[1];
+            pp[4 * 2] = p0[2];
+            pp[4 * 2 + 1] = p1[2];
+            pp[4 * 2 + 2] = p2[2];
+            pp[4 * 2 + 3] = p3[2];
+            pp[4 * 3] = p0[3];
+            pp[4 * 3 + 1] = p1[3];
+            pp[4 * 3 + 2] = p2[3];
+            pp[4 * 3 + 3] = p3[3];
 
-            pp += bytes * 4;
+            pp += 16;
             p0 += 4;
             p1 += 4;
             p2 += 4;
@@ -162,7 +159,7 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
             pp[1] = *p1++;
             pp[2] = *p2++;
             pp[3] = *p3++;
-            pp += bytes;
+            pp += 4;
         }
 
         float* descales = BT_descales.row(j + jj);
@@ -245,7 +242,7 @@ static void dequantize_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT
             for (int kk = 0; kk < max_kk0; kk++)
             {
                 vint8m1_t _v = __riscv_vle8_v_i8m1((const signed char*)p, vl16);
-                vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int82float(_v, vl16), _descale, vl16);
+                vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int8_to_float32(_v, vl16), _descale, vl16);
                 __riscv_vse32_v_f32m4(pp, _f, vl16);
                 p += 16;
                 pp += 16;
@@ -270,7 +267,7 @@ static void dequantize_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT
             for (int kk = 0; kk < max_kk0; kk++)
             {
                 vint8m1_t _v = __riscv_vle8_v_i8m1((const signed char*)p, vl8);
-                vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int82float(_v, vl8), _descale, vl8);
+                vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int8_to_float32(_v, vl8), _descale, vl8);
                 __riscv_vse32_v_f32m4(pp, _f, vl8);
                 p += 8;
                 pp += 8;
@@ -295,7 +292,7 @@ static void dequantize_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT
             for (int kk = 0; kk < max_kk0; kk++)
             {
                 vint8m1_t _v = __riscv_vle8_v_i8m1((const signed char*)p, vl4);
-                vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int82float(_v, vl4), _descale, vl4);
+                vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int8_to_float32(_v, vl4), _descale, vl4);
                 __riscv_vse32_v_f32m4(pp, _f, vl4);
                 p += 4;
                 pp += 4;

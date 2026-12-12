@@ -19,7 +19,6 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
     for (; jj + 15 < max_jj; jj += 16)
     {
         unsigned char* pp0 = BT.row<unsigned char>(j + jj);
-        const int bytes = 8;
 
         for (int jj0 = 0; jj0 < 16; jj0 += 4)
         {
@@ -38,9 +37,9 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
                 const unsigned int v3 = *p3++;
                 pp[0] = (v0 & 15) | (v1 << 4);
                 pp[1] = (v2 & 15) | (v3 << 4);
-                pp[bytes] = (v0 >> 4) | (v1 & 0xf0);
-                pp[bytes + 1] = (v2 >> 4) | (v3 & 0xf0);
-                pp += bytes * 2;
+                pp[8] = (v0 >> 4) | (v1 & 0xf0);
+                pp[8 + 1] = (v2 >> 4) | (v3 & 0xf0);
+                pp += 16;
             }
             if (kk < K)
             {
@@ -61,7 +60,6 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
     for (; jj + 11 < max_jj; jj += 12)
     {
         unsigned char* pp0 = BT.row<unsigned char>(j + jj);
-        const int bytes = 6;
 
         for (int jj0 = 0; jj0 < 12; jj0 += 4)
         {
@@ -80,9 +78,9 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
                 const unsigned int v3 = *p3++;
                 pp[0] = (v0 & 15) | (v1 << 4);
                 pp[1] = (v2 & 15) | (v3 << 4);
-                pp[bytes] = (v0 >> 4) | (v1 & 0xf0);
-                pp[bytes + 1] = (v2 >> 4) | (v3 & 0xf0);
-                pp += bytes * 2;
+                pp[6] = (v0 >> 4) | (v1 & 0xf0);
+                pp[6 + 1] = (v2 >> 4) | (v3 & 0xf0);
+                pp += 12;
             }
             if (kk < K)
             {
@@ -103,7 +101,6 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
     for (; jj + 7 < max_jj; jj += 8)
     {
         unsigned char* pp0 = BT.row<unsigned char>(j + jj);
-        const int bytes = 4;
 
         for (int jj0 = 0; jj0 < 8; jj0 += 4)
         {
@@ -122,9 +119,9 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
                 const unsigned int v3 = *p3++;
                 pp[0] = (v0 & 15) | (v1 << 4);
                 pp[1] = (v2 & 15) | (v3 << 4);
-                pp[bytes] = (v0 >> 4) | (v1 & 0xf0);
-                pp[bytes + 1] = (v2 >> 4) | (v3 & 0xf0);
-                pp += bytes * 2;
+                pp[4] = (v0 >> 4) | (v1 & 0xf0);
+                pp[4 + 1] = (v2 >> 4) | (v3 & 0xf0);
+                pp += 8;
             }
             if (kk < K)
             {
@@ -148,7 +145,6 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
         const unsigned char* p2 = B.row<const unsigned char>(j + jj + 2);
         const unsigned char* p3 = B.row<const unsigned char>(j + jj + 3);
         unsigned char* pp = BT.row<unsigned char>(j + jj);
-        const int bytes = 2;
 
         int kk = 0;
         for (; kk + 1 < K; kk += 2)
@@ -159,9 +155,9 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
             const unsigned int v3 = *p3++;
             pp[0] = (v0 & 15) | (v1 << 4);
             pp[1] = (v2 & 15) | (v3 << 4);
-            pp[bytes] = (v0 >> 4) | (v1 & 0xf0);
-            pp[bytes + 1] = (v2 >> 4) | (v3 & 0xf0);
-            pp += bytes * 2;
+            pp[2] = (v0 >> 4) | (v1 & 0xf0);
+            pp[2 + 1] = (v2 >> 4) | (v3 & 0xf0);
+            pp += 4;
         }
         if (kk < K)
         {
@@ -280,9 +276,9 @@ static void dequantize_B_tile_int4s(const Mat& B, const Mat& B_descales, Mat& BT
             __m128 _descale2 = _mm_load_ps(descales + 8);
             for (int kk = 0; kk < max_kk0; kk++)
             {
-                __m128i _v0 = cvtepi8_epi32_sse(unpack_int4x4(p));
-                __m128i _v1 = cvtepi8_epi32_sse(unpack_int4x4(p + 2));
-                __m128i _v2 = cvtepi8_epi32_sse(unpack_int4x4(p + 4));
+                __m128i _v0 = _mm_comp_cvtepi8_epi32(_mm_cvtsi32_si128(unpack_int4x4(p)));
+                __m128i _v1 = _mm_comp_cvtepi8_epi32(_mm_cvtsi32_si128(unpack_int4x4(p + 2)));
+                __m128i _v2 = _mm_comp_cvtepi8_epi32(_mm_cvtsi32_si128(unpack_int4x4(p + 4)));
                 _mm_store_ps(pp, _mm_mul_ps(_mm_cvtepi32_ps(_v0), _descale0));
                 _mm_store_ps(pp + 4, _mm_mul_ps(_mm_cvtepi32_ps(_v1), _descale1));
                 _mm_store_ps(pp + 8, _mm_mul_ps(_mm_cvtepi32_ps(_v2), _descale2));
@@ -309,8 +305,8 @@ static void dequantize_B_tile_int4s(const Mat& B, const Mat& B_descales, Mat& BT
             __m128 _descale1 = _mm_load_ps(descales + 4);
             for (int kk = 0; kk < max_kk0; kk++)
             {
-                __m128i _v0 = cvtepi8_epi32_sse(unpack_int4x4(p));
-                __m128i _v1 = cvtepi8_epi32_sse(unpack_int4x4(p + 2));
+                __m128i _v0 = _mm_comp_cvtepi8_epi32(_mm_cvtsi32_si128(unpack_int4x4(p)));
+                __m128i _v1 = _mm_comp_cvtepi8_epi32(_mm_cvtsi32_si128(unpack_int4x4(p + 2)));
                 _mm_store_ps(pp, _mm_mul_ps(_mm_cvtepi32_ps(_v0), _descale0));
                 _mm_store_ps(pp + 4, _mm_mul_ps(_mm_cvtepi32_ps(_v1), _descale1));
                 p += 4;
@@ -334,7 +330,7 @@ static void dequantize_B_tile_int4s(const Mat& B, const Mat& B_descales, Mat& BT
             __m128 _descale = _mm_load_ps(descales);
             for (int kk = 0; kk < max_kk0; kk++)
             {
-                __m128i _v = cvtepi8_epi32_sse(unpack_int4x4(p));
+                __m128i _v = _mm_comp_cvtepi8_epi32(_mm_cvtsi32_si128(unpack_int4x4(p)));
                 _mm_store_ps(pp, _mm_mul_ps(_mm_cvtepi32_ps(_v), _descale));
                 p += 2;
                 pp += 4;

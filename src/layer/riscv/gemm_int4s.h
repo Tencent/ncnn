@@ -20,7 +20,6 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
     for (; jj + 15 < max_jj; jj += 16)
     {
         unsigned char* pp0 = BT.row<unsigned char>(j + jj);
-        const int bytes = 8;
 
         for (int jj0 = 0; jj0 < 16; jj0 += 4)
         {
@@ -39,9 +38,9 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
                 const unsigned int v3 = *p3++;
                 pp[0] = (v0 & 15) | (v1 << 4);
                 pp[1] = (v2 & 15) | (v3 << 4);
-                pp[bytes] = (v0 >> 4) | (v1 & 0xf0);
-                pp[bytes + 1] = (v2 >> 4) | (v3 & 0xf0);
-                pp += bytes * 2;
+                pp[8] = (v0 >> 4) | (v1 & 0xf0);
+                pp[8 + 1] = (v2 >> 4) | (v3 & 0xf0);
+                pp += 16;
             }
             if (kk < K)
             {
@@ -61,7 +60,6 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
     for (; jj + 7 < max_jj; jj += 8)
     {
         unsigned char* pp0 = BT.row<unsigned char>(j + jj);
-        const int bytes = 4;
 
         for (int jj0 = 0; jj0 < 8; jj0 += 4)
         {
@@ -80,9 +78,9 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
                 const unsigned int v3 = *p3++;
                 pp[0] = (v0 & 15) | (v1 << 4);
                 pp[1] = (v2 & 15) | (v3 << 4);
-                pp[bytes] = (v0 >> 4) | (v1 & 0xf0);
-                pp[bytes + 1] = (v2 >> 4) | (v3 & 0xf0);
-                pp += bytes * 2;
+                pp[4] = (v0 >> 4) | (v1 & 0xf0);
+                pp[4 + 1] = (v2 >> 4) | (v3 & 0xf0);
+                pp += 8;
             }
             if (kk < K)
             {
@@ -106,7 +104,6 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
         const unsigned char* p2 = B.row<const unsigned char>(j + jj + 2);
         const unsigned char* p3 = B.row<const unsigned char>(j + jj + 3);
         unsigned char* pp = BT.row<unsigned char>(j + jj);
-        const int bytes = 2;
 
         int kk = 0;
         for (; kk + 1 < K; kk += 2)
@@ -117,9 +114,9 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
             const unsigned int v3 = *p3++;
             pp[0] = (v0 & 15) | (v1 << 4);
             pp[1] = (v2 & 15) | (v3 << 4);
-            pp[bytes] = (v0 >> 4) | (v1 & 0xf0);
-            pp[bytes + 1] = (v2 >> 4) | (v3 & 0xf0);
-            pp += bytes * 2;
+            pp[2] = (v0 >> 4) | (v1 & 0xf0);
+            pp[2 + 1] = (v2 >> 4) | (v3 & 0xf0);
+            pp += 4;
         }
         if (kk < K)
         {
@@ -207,7 +204,7 @@ dequantize_B_tile_int4s(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j
             {
                 const uint32_t w[4] = {unpack_int4x4(p), unpack_int4x4(p + 2), unpack_int4x4(p + 4), unpack_int4x4(p + 6)};
                 vint8m1_t _v = __riscv_vle8_v_i8m1((const signed char*)w, vl16);
-                vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int82float(_v, vl16), _descale, vl16);
+                vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int8_to_float32(_v, vl16), _descale, vl16);
                 __riscv_vse32_v_f32m4(pp, _f, vl16);
                 p += 8;
                 pp += 16;
@@ -233,7 +230,7 @@ dequantize_B_tile_int4s(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j
             {
                 const uint32_t w[2] = {unpack_int4x4(p), unpack_int4x4(p + 2)};
                 vint8m1_t _v = __riscv_vle8_v_i8m1((const signed char*)w, vl8);
-                vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int82float(_v, vl8), _descale, vl8);
+                vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int8_to_float32(_v, vl8), _descale, vl8);
                 __riscv_vse32_v_f32m4(pp, _f, vl8);
                 p += 4;
                 pp += 8;
@@ -259,7 +256,7 @@ dequantize_B_tile_int4s(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j
             {
                 const uint32_t w = unpack_int4x4(p);
                 vint8m1_t _v = __riscv_vle8_v_i8m1((const signed char*)&w, vl4);
-                vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int82float(_v, vl4), _descale, vl4);
+                vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int8_to_float32(_v, vl4), _descale, vl4);
                 __riscv_vse32_v_f32m4(pp, _f, vl4);
                 p += 2;
                 pp += 4;
@@ -318,8 +315,8 @@ dequantize_B_tile_int4s(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j
                 vint8m1_t _v = __riscv_vle8_v_i8m1((const signed char*)p, vl8);
                 vint8m1_t _lo = __riscv_vsra_vx_i8m1(__riscv_vsll_vx_i8m1(_v, 4, vl8), 4, vl8);
                 vint8m1_t _hi = __riscv_vsra_vx_i8m1(_v, 4, vl8);
-                vfloat32m4_t _f0 = __riscv_vfmul_vf_f32m4(int82float(_lo, vl8), descale, vl8);
-                vfloat32m4_t _f1 = __riscv_vfmul_vf_f32m4(int82float(_hi, vl8), descale, vl8);
+                vfloat32m4_t _f0 = __riscv_vfmul_vf_f32m4(int8_to_float32(_lo, vl8), descale, vl8);
+                vfloat32m4_t _f1 = __riscv_vfmul_vf_f32m4(int8_to_float32(_hi, vl8), descale, vl8);
                 __riscv_vsse32_v_f32m4(pp, 2 * sizeof(float), _f0, vl8);
                 __riscv_vsse32_v_f32m4(pp + 1, 2 * sizeof(float), _f1, vl8);
                 p += 8;

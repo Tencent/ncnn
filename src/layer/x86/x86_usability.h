@@ -308,6 +308,16 @@ static NCNN_FORCEINLINE __m128i _mm_comp_mullo_epi32(const __m128i& a, const __m
 #endif
 }
 
+static NCNN_FORCEINLINE __m128i _mm_comp_cvtepi8_epi32(const __m128i& a)
+{
+#if __SSE4_1__
+    return _mm_cvtepi8_epi32(a);
+#else
+    __m128i _v = _mm_unpacklo_epi8(a, _mm_cmpgt_epi8(_mm_setzero_si128(), a));
+    return _mm_unpacklo_epi16(_v, _mm_srai_epi16(_v, 15));
+#endif
+}
+
 static NCNN_FORCEINLINE float _mm_reduce_add_ps(const __m128& x128)
 {
     const __m128 x64 = _mm_add_ps(x128, _mm_movehl_ps(x128, x128));
@@ -421,18 +431,6 @@ static NCNN_FORCEINLINE __m128i float2int8_sse(const __m128& _v0, const __m128& 
     __m128i _v8 = _mm_packs_epi16(_v01_s16, _v23_s16);
 
     return _v8;
-}
-
-static NCNN_FORCEINLINE __m128i cvtepi8_epi32_sse(uint32_t v)
-{
-    __m128i _v = _mm_cvtsi32_si128(v);
-#if __SSE4_1__
-    return _mm_cvtepi8_epi32(_v);
-#else
-    __m128i _zero = _mm_setzero_si128();
-    _v = _mm_unpacklo_epi8(_v, _mm_cmpgt_epi8(_zero, _v));
-    return _mm_unpacklo_epi16(_v, _mm_srai_epi16(_v, 15));
-#endif // __SSE4_1__
 }
 
 static NCNN_FORCEINLINE __m128 bfloat2float_sse(const __m128i& v0)

@@ -826,9 +826,8 @@ int Gemm::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
 // so I have to disable vectorize here
 __attribute__((optimize("no-tree-vectorize")))
 #endif
-static int
-gemm_transB_wq_int8(const Mat& A, int transA, const Mat& BT, const Mat& BT_scales, const Mat& input_scales, const Mat& C, Mat& top_blob, int M, int N, int K, int block_size,
-                    bool is_q8_0, float alpha, float beta, int broadcast_type_C, int output_transpose, const Option& opt)
+static int gemm_transB_wq_int8(const Mat& A, int transA, const Mat& BT, const Mat& BT_scales, const Mat& input_scales, const Mat& C, Mat& top_blob, int M, int N, int K, int block_size,
+                               bool is_q8_0, float alpha, float beta, int broadcast_type_C, int output_transpose, const Option& opt)
 {
     const int block_count = (K + block_size - 1) / block_size;
 
@@ -906,43 +905,42 @@ gemm_transB_wq_int8(const Mat& A, int transA, const Mat& BT, const Mat& BT_scale
     const float* ptrC = C;
     const size_t out_hstep = top_blob.dims == 3 ? top_blob.cstep : (size_t)top_blob.w;
 
-    const int nT = opt.num_threads;
+    int nT = opt.num_threads;
     const int TILE_N = M < nT && N > M ? (N + nT - 1) / nT : N;
     const int nn_N = (N + TILE_N - 1) / TILE_N;
     const int nn_MN = M * nn_N;
+    nT = std::min(nT, nn_MN);
 
-    #pragma omp parallel for num_threads(std::min(nT, nn_MN))
+    #pragma omp parallel for num_threads(nT)
     for (int pij = 0; pij < nn_MN; pij++)
     {
         const int i = pij / nn_N;
-        const int j0 = pij % nn_N * TILE_N;
-        const int max_jj = std::min(N - j0, TILE_N);
+        const int j = pij % nn_N * TILE_N;
+        const int max_jj = std::min(N - j, TILE_N);
 
         const signed char* ptrA = A_int8.row<const signed char>(i);
         const float* A_descale_ptr = A_descales.row(i);
 
-        for (int j = j0; j < j0 + max_jj; j++)
+        for (int jj = 0; jj < max_jj; jj++)
         {
             float sum = 0.f;
             if (ptrC)
             {
                 if (broadcast_type_C == 0)
                     sum = ptrC[0];
-                if (broadcast_type_C == 1)
-                    sum = ptrC[i];
-                if (broadcast_type_C == 2)
+                if (broadcast_type_C == 1 || broadcast_type_C == 2)
                     sum = ptrC[i];
                 if (broadcast_type_C == 3)
-                    sum = ptrC[(size_t)i * N + j];
+                    sum = ptrC[(size_t)i * N + j + jj];
                 if (broadcast_type_C == 4)
-                    sum = ptrC[j];
+                    sum = ptrC[j + jj];
 
                 sum *= beta;
             }
 
-            const signed char* ptrB = BT.row<const signed char>(j);
-            const unsigned char* B_descale_fp16 = is_q8_0 ? BT_scales.row<const unsigned char>(j) : 0;
-            const float* B_scale_ptr = is_q8_0 ? 0 : BT_scales.row(j);
+            const signed char* ptrB = BT.row<const signed char>(j + jj);
+            const unsigned char* B_descale_fp16 = is_q8_0 ? BT_scales.row<const unsigned char>(j + jj) : 0;
+            const float* B_scale_ptr = is_q8_0 ? 0 : BT_scales.row(j + jj);
 
             for (int g = 0; g < block_count; g++)
             {
@@ -970,17 +968,14 @@ gemm_transB_wq_int8(const Mat& A, int transA, const Mat& BT, const Mat& BT_scale
                 }
             }
 
-            sum *= alpha;
-
-            if (output_transpose)
-                ((float*)top_blob)[(size_t)j * out_hstep + i] = sum;
-            else
-                ((float*)top_blob)[(size_t)i * out_hstep + j] = sum;
+            const size_t offset = output_transpose ? (j + jj) * out_hstep + i : i * out_hstep + j + jj;
+            ((float*)top_blob)[offset] = sum * alpha;
         }
     }
 
     return 0;
 }
+
 static void dequantize_B_row_int4(const unsigned char* p, const float* scales, int K, int block_size, float* outptr)
 {
     const int block_count = (K + block_size - 1) / block_size;
@@ -1168,16 +1163,16 @@ static float quantize_A_row_int8(const float* ptrA, signed char* outptr, int K)
 static int gemm_transB_int8s(const Mat& A, int transA, int rotation_group, const Mat& B, const Mat& B_descales, const Mat& C, Mat& top_blob,
                              int M, int N, int K, bool is_q8_0, bool use_int8, float alpha, float beta, int broadcast_type_C, int output_transpose, const Option& opt)
 {
-    const int nT = opt.num_threads;
+    int nT = opt.num_threads;
     const int TILE_N = M < nT && N > M ? (N + nT - 1) / nT : N;
     const int nn_N = (N + TILE_N - 1) / TILE_N;
     const int nn_MN = M * nn_N;
-    const int num_threads = std::min(nT, nn_MN);
+    nT = std::min(nT, nn_MN);
 
     Mat A_rows;
     if (transA || rotation_group)
     {
-        A_rows.create(K, 1, num_threads, (size_t)4u, opt.workspace_allocator);
+        A_rows.create(K, 1, nT, (size_t)4u, opt.workspace_allocator);
         if (A_rows.empty())
             return -100;
     }
@@ -1185,7 +1180,7 @@ static int gemm_transB_int8s(const Mat& A, int transA, int rotation_group, const
     Mat A_int8;
     if (use_int8)
     {
-        A_int8.create(K, 1, num_threads, (size_t)1u, opt.workspace_allocator);
+        A_int8.create(K, 1, nT, (size_t)1u, opt.workspace_allocator);
         if (A_int8.empty())
             return -100;
     }
@@ -1194,7 +1189,7 @@ static int gemm_transB_int8s(const Mat& A, int transA, int rotation_group, const
     const size_t out_hstep = top_blob.dims == 3 ? top_blob.cstep : (size_t)top_blob.w;
     const float* ptrC = C;
 
-    #pragma omp parallel for num_threads(num_threads)
+    #pragma omp parallel for num_threads(nT)
     for (int pij = 0; pij < nn_MN; pij++)
     {
         const int i = pij / nn_N;
@@ -1360,11 +1355,13 @@ int Gemm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::ve
 
     const int outw = output_transpose ? M : N;
     const int outh = output_transpose ? N : M;
+    const bool repack_output = output_elempack > 1 && outh % output_elempack == 0;
+    Allocator* out_allocator = repack_output ? opt.workspace_allocator : opt.blob_allocator;
     Mat& top_blob = top_blobs[0];
     if (output_N1M)
-        top_blob.create(outw, 1, outh, (size_t)4u, opt.blob_allocator);
+        top_blob.create(outw, 1, outh, (size_t)4u, out_allocator);
     else
-        top_blob.create(outw, outh, (size_t)4u, opt.blob_allocator);
+        top_blob.create(outw, outh, (size_t)4u, out_allocator);
     if (top_blob.empty())
         return -100;
 
@@ -1388,7 +1385,7 @@ int Gemm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::ve
     if (ret != 0)
         return ret;
 
-    if (output_elempack > 1)
+    if (repack_output)
     {
         Mat top_blob_packed;
         convert_packing(top_blob, top_blob_packed, output_elempack, opt);

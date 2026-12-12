@@ -11,7 +11,6 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
     for (; jj + 11 < max_jj; jj += 12)
     {
         unsigned char* pp0 = BT.row<unsigned char>(j + jj);
-        const int bytes = 6;
 
         for (int jj0 = 0; jj0 < 12; jj0 += 4)
         {
@@ -30,9 +29,9 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
                 const unsigned int v3 = *p3++;
                 pp[0] = (v0 & 15) | (v1 << 4);
                 pp[1] = (v2 & 15) | (v3 << 4);
-                pp[bytes] = (v0 >> 4) | (v1 & 0xf0);
-                pp[bytes + 1] = (v2 >> 4) | (v3 & 0xf0);
-                pp += bytes * 2;
+                pp[6] = (v0 >> 4) | (v1 & 0xf0);
+                pp[6 + 1] = (v2 >> 4) | (v3 & 0xf0);
+                pp += 12;
             }
             if (kk < K)
             {
@@ -53,7 +52,6 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
     for (; jj + 7 < max_jj; jj += 8)
     {
         unsigned char* pp0 = BT.row<unsigned char>(j + jj);
-        const int bytes = 4;
 
         for (int jj0 = 0; jj0 < 8; jj0 += 4)
         {
@@ -72,9 +70,9 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
                 const unsigned int v3 = *p3++;
                 pp[0] = (v0 & 15) | (v1 << 4);
                 pp[1] = (v2 & 15) | (v3 << 4);
-                pp[bytes] = (v0 >> 4) | (v1 & 0xf0);
-                pp[bytes + 1] = (v2 >> 4) | (v3 & 0xf0);
-                pp += bytes * 2;
+                pp[4] = (v0 >> 4) | (v1 & 0xf0);
+                pp[4 + 1] = (v2 >> 4) | (v3 & 0xf0);
+                pp += 8;
             }
             if (kk < K)
             {
@@ -98,7 +96,6 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
         const unsigned char* p2 = B.row<const unsigned char>(j + jj + 2);
         const unsigned char* p3 = B.row<const unsigned char>(j + jj + 3);
         unsigned char* pp = BT.row<unsigned char>(j + jj);
-        const int bytes = 2;
 
         int kk = 0;
         for (; kk + 1 < K; kk += 2)
@@ -109,9 +106,9 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
             const unsigned int v3 = *p3++;
             pp[0] = (v0 & 15) | (v1 << 4);
             pp[1] = (v2 & 15) | (v3 << 4);
-            pp[bytes] = (v0 >> 4) | (v1 & 0xf0);
-            pp[bytes + 1] = (v2 >> 4) | (v3 & 0xf0);
-            pp += bytes * 2;
+            pp[2] = (v0 >> 4) | (v1 & 0xf0);
+            pp[2 + 1] = (v2 >> 4) | (v3 & 0xf0);
+            pp += 4;
         }
         if (kk < K)
         {

@@ -28,7 +28,6 @@ namespace ncnn {
 #endif // NCNN_INT8
 
 #if NCNN_WEIGHT_QUANT
-#include "gemm_wq_unpack.h"
 #include "gemm_int4s.h"
 #include "gemm_int6s.h"
 #include "gemm_int8s.h"
@@ -7426,10 +7425,8 @@ static int gemm_BT_arm_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
             const int max_kk = std::min(K - k, TILE_K);
             const int local_block_count = (max_kk + block_size - 1) / block_size;
 
-            Mat AT_row = AT.channel(i / TILE_M).row_range(k / TILE_K, 1);
-            Mat AT_tile(max_kk, max_ii, (signed char*)AT_row, (size_t)1u);
-            Mat AT_descales_row = AT_descales.channel(i / TILE_M).row_range(k / TILE_K, 1);
-            Mat AT_descales_tile(local_block_count, max_ii, (float*)AT_descales_row, (size_t)4u);
+            Mat AT_tile(max_kk, max_ii, AT.channel(ppi).row<signed char>(ppk), (size_t)1u);
+            Mat AT_descales_tile(local_block_count, max_ii, AT_descales.channel(ppi).row<float>(ppk), (size_t)4u);
 
             if (transA)
                 transpose_quantize_A_tile_wq_int8(A, AT_tile, AT_descales_tile, i, max_ii, k, max_kk, block_size, input_scales, input_elemtype);
@@ -7464,15 +7461,15 @@ static int gemm_BT_arm_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
             Mat BT_tile = BT.row_range(j, max_jj);
             Mat BT_descales_tile = BT_descales.row_range(j, max_jj);
             Mat topT_tile = topT.channel(get_omp_thread_num());
+            Mat AT_channel = AT.channel(ppi);
+            Mat AT_descales_channel = AT_descales.channel(ppi);
 
             for (int k = 0; k < K; k += TILE_K)
             {
                 const int max_kk = std::min(K - k, TILE_K);
                 const int local_block_count = (max_kk + block_size - 1) / block_size;
-                Mat AT_row = AT.channel(i / TILE_M).row_range(k / TILE_K, 1);
-                Mat AT_tile(max_kk, max_ii, (signed char*)AT_row, (size_t)1u);
-                Mat AT_descales_row = AT_descales.channel(i / TILE_M).row_range(k / TILE_K, 1);
-                Mat AT_descales_tile(local_block_count, max_ii, (float*)AT_descales_row, (size_t)4u);
+                Mat AT_tile(max_kk, max_ii, AT_channel.row<signed char>(k / TILE_K), (size_t)1u);
+                Mat AT_descales_tile(local_block_count, max_ii, AT_descales_channel.row<float>(k / TILE_K), (size_t)4u);
 
                 gemm_transB_packed_tile_wq_int8(AT_tile, AT_descales_tile, BT_tile, BT_descales_tile, topT_tile, max_ii, max_jj, k, max_kk, K, block_size);
             }
@@ -7508,7 +7505,10 @@ static int gemm_BT_arm_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
             const int i = ppi * TILE_M;
             const int max_ii = std::min(M - i, TILE_M);
 
-            Mat topT_tile = topT.channel(get_omp_thread_num());
+            const int tid = get_omp_thread_num();
+            Mat AT_channel = ATX.channel(tid);
+            Mat AT_descales_channel = ATX_descales.channel(tid);
+            Mat topT_tile = topT.channel(tid);
 
             for (int j = 0; j < N; j += TILE_N)
             {
@@ -7516,14 +7516,13 @@ static int gemm_BT_arm_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
 
                 Mat BT_tile = BT.row_range(j, max_jj);
                 Mat BT_descales_tile = BT_descales.row_range(j, max_jj);
+
                 for (int k = 0; k < K; k += TILE_K)
                 {
                     const int max_kk = std::min(K - k, TILE_K);
                     const int local_block_count = (max_kk + block_size - 1) / block_size;
-                    Mat AT_row = ATX.channel(get_omp_thread_num()).row_range(k / TILE_K, 1);
-                    Mat AT_tile(max_kk, max_ii, (signed char*)AT_row, (size_t)1u);
-                    Mat AT_descales_row = ATX_descales.channel(get_omp_thread_num()).row_range(k / TILE_K, 1);
-                    Mat AT_descales_tile(local_block_count, max_ii, (float*)AT_descales_row, (size_t)4u);
+                    Mat AT_tile(max_kk, max_ii, AT_channel.row<signed char>(k / TILE_K), (size_t)1u);
+                    Mat AT_descales_tile(local_block_count, max_ii, AT_descales_channel.row<float>(k / TILE_K), (size_t)4u);
 
                     if (j == 0)
                     {

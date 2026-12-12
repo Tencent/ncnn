@@ -38,7 +38,6 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
     for (; jj + 15 < max_jj; jj += 16)
     {
         unsigned char* pp0 = BT.row<unsigned char>(j + jj);
-        const int bytes = 12;
 
         for (int jj0 = 0; jj0 < 16; jj0 += 4)
         {
@@ -57,11 +56,11 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
                 const unsigned int v3 = p3[0] | (p3[1] << 8) | (p3[2] << 16);
 
                 pack_int6x4(pp, v0, v1, v2, v3);
-                pack_int6x4(pp + bytes, v0 >> 6, v1 >> 6, v2 >> 6, v3 >> 6);
-                pack_int6x4(pp + bytes * 2, v0 >> 12, v1 >> 12, v2 >> 12, v3 >> 12);
-                pack_int6x4(pp + bytes * 3, v0 >> 18, v1 >> 18, v2 >> 18, v3 >> 18);
+                pack_int6x4(pp + 12, v0 >> 6, v1 >> 6, v2 >> 6, v3 >> 6);
+                pack_int6x4(pp + 12 * 2, v0 >> 12, v1 >> 12, v2 >> 12, v3 >> 12);
+                pack_int6x4(pp + 12 * 3, v0 >> 18, v1 >> 18, v2 >> 18, v3 >> 18);
 
-                pp += bytes * 4;
+                pp += 48;
                 p0 += 3;
                 p1 += 3;
                 p2 += 3;
@@ -70,7 +69,7 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
             for (int k = 0; kk < K; kk++, k++)
             {
                 pack_int6x4(pp, unpack_int6(p0, k), unpack_int6(p1, k), unpack_int6(p2, k), unpack_int6(p3, k));
-                pp += bytes;
+                pp += 12;
             }
         }
 
@@ -86,7 +85,6 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
     for (; jj + 11 < max_jj; jj += 12)
     {
         unsigned char* pp0 = BT.row<unsigned char>(j + jj);
-        const int bytes = 9;
 
         for (int jj0 = 0; jj0 < 12; jj0 += 4)
         {
@@ -105,11 +103,11 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
                 const unsigned int v3 = p3[0] | (p3[1] << 8) | (p3[2] << 16);
 
                 pack_int6x4(pp, v0, v1, v2, v3);
-                pack_int6x4(pp + bytes, v0 >> 6, v1 >> 6, v2 >> 6, v3 >> 6);
-                pack_int6x4(pp + bytes * 2, v0 >> 12, v1 >> 12, v2 >> 12, v3 >> 12);
-                pack_int6x4(pp + bytes * 3, v0 >> 18, v1 >> 18, v2 >> 18, v3 >> 18);
+                pack_int6x4(pp + 9, v0 >> 6, v1 >> 6, v2 >> 6, v3 >> 6);
+                pack_int6x4(pp + 9 * 2, v0 >> 12, v1 >> 12, v2 >> 12, v3 >> 12);
+                pack_int6x4(pp + 9 * 3, v0 >> 18, v1 >> 18, v2 >> 18, v3 >> 18);
 
-                pp += bytes * 4;
+                pp += 36;
                 p0 += 3;
                 p1 += 3;
                 p2 += 3;
@@ -118,7 +116,7 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
             for (int k = 0; kk < K; kk++, k++)
             {
                 pack_int6x4(pp, unpack_int6(p0, k), unpack_int6(p1, k), unpack_int6(p2, k), unpack_int6(p3, k));
-                pp += bytes;
+                pp += 9;
             }
         }
 
@@ -134,7 +132,6 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
     for (; jj + 7 < max_jj; jj += 8)
     {
         unsigned char* pp0 = BT.row<unsigned char>(j + jj);
-        const int bytes = 6;
 
         for (int jj0 = 0; jj0 < 8; jj0 += 4)
         {
@@ -153,11 +150,11 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
                 const unsigned int v3 = p3[0] | (p3[1] << 8) | (p3[2] << 16);
 
                 pack_int6x4(pp, v0, v1, v2, v3);
-                pack_int6x4(pp + bytes, v0 >> 6, v1 >> 6, v2 >> 6, v3 >> 6);
-                pack_int6x4(pp + bytes * 2, v0 >> 12, v1 >> 12, v2 >> 12, v3 >> 12);
-                pack_int6x4(pp + bytes * 3, v0 >> 18, v1 >> 18, v2 >> 18, v3 >> 18);
+                pack_int6x4(pp + 6, v0 >> 6, v1 >> 6, v2 >> 6, v3 >> 6);
+                pack_int6x4(pp + 6 * 2, v0 >> 12, v1 >> 12, v2 >> 12, v3 >> 12);
+                pack_int6x4(pp + 6 * 3, v0 >> 18, v1 >> 18, v2 >> 18, v3 >> 18);
 
-                pp += bytes * 4;
+                pp += 24;
                 p0 += 3;
                 p1 += 3;
                 p2 += 3;
@@ -166,7 +163,7 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
             for (int k = 0; kk < K; kk++, k++)
             {
                 pack_int6x4(pp, unpack_int6(p0, k), unpack_int6(p1, k), unpack_int6(p2, k), unpack_int6(p3, k));
-                pp += bytes;
+                pp += 6;
             }
         }
 
@@ -185,7 +182,6 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
         const unsigned char* p2 = B.row<const unsigned char>(j + jj + 2);
         const unsigned char* p3 = B.row<const unsigned char>(j + jj + 3);
         unsigned char* pp = BT.row<unsigned char>(j + jj);
-        const int bytes = 3;
 
         int kk = 0;
         for (; kk + 3 < K; kk += 4)
@@ -196,11 +192,11 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
             const unsigned int v3 = p3[0] | (p3[1] << 8) | (p3[2] << 16);
 
             pack_int6x4(pp, v0, v1, v2, v3);
-            pack_int6x4(pp + bytes, v0 >> 6, v1 >> 6, v2 >> 6, v3 >> 6);
-            pack_int6x4(pp + bytes * 2, v0 >> 12, v1 >> 12, v2 >> 12, v3 >> 12);
-            pack_int6x4(pp + bytes * 3, v0 >> 18, v1 >> 18, v2 >> 18, v3 >> 18);
+            pack_int6x4(pp + 3, v0 >> 6, v1 >> 6, v2 >> 6, v3 >> 6);
+            pack_int6x4(pp + 3 * 2, v0 >> 12, v1 >> 12, v2 >> 12, v3 >> 12);
+            pack_int6x4(pp + 3 * 3, v0 >> 18, v1 >> 18, v2 >> 18, v3 >> 18);
 
-            pp += bytes * 4;
+            pp += 12;
             p0 += 3;
             p1 += 3;
             p2 += 3;
@@ -211,7 +207,7 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
             pack_int6x4(pp, unpack_int6(p0, k),
                         unpack_int6(p1, k), unpack_int6(p2, k),
                         unpack_int6(p3, k));
-            pp += bytes;
+            pp += 3;
         }
 
         float* descales = BT_descales.row(j + jj);
@@ -341,9 +337,9 @@ static void dequantize_B_tile_int6s(const Mat& B, const Mat& B_descales, Mat& BT
             __m128 _descale2 = _mm_load_ps(descales + 8);
             for (int kk = 0; kk < max_kk0; kk++)
             {
-                __m128i _v0 = cvtepi8_epi32_sse(unpack_int6x4(p));
-                __m128i _v1 = cvtepi8_epi32_sse(unpack_int6x4(p + 3));
-                __m128i _v2 = cvtepi8_epi32_sse(unpack_int6x4(p + 6));
+                __m128i _v0 = _mm_comp_cvtepi8_epi32(_mm_cvtsi32_si128(unpack_int6x4(p)));
+                __m128i _v1 = _mm_comp_cvtepi8_epi32(_mm_cvtsi32_si128(unpack_int6x4(p + 3)));
+                __m128i _v2 = _mm_comp_cvtepi8_epi32(_mm_cvtsi32_si128(unpack_int6x4(p + 6)));
                 _mm_store_ps(pp, _mm_mul_ps(_mm_cvtepi32_ps(_v0), _descale0));
                 _mm_store_ps(pp + 4, _mm_mul_ps(_mm_cvtepi32_ps(_v1), _descale1));
                 _mm_store_ps(pp + 8, _mm_mul_ps(_mm_cvtepi32_ps(_v2), _descale2));
@@ -370,8 +366,8 @@ static void dequantize_B_tile_int6s(const Mat& B, const Mat& B_descales, Mat& BT
             __m128 _descale1 = _mm_load_ps(descales + 4);
             for (int kk = 0; kk < max_kk0; kk++)
             {
-                __m128i _v0 = cvtepi8_epi32_sse(unpack_int6x4(p));
-                __m128i _v1 = cvtepi8_epi32_sse(unpack_int6x4(p + 3));
+                __m128i _v0 = _mm_comp_cvtepi8_epi32(_mm_cvtsi32_si128(unpack_int6x4(p)));
+                __m128i _v1 = _mm_comp_cvtepi8_epi32(_mm_cvtsi32_si128(unpack_int6x4(p + 3)));
                 _mm_store_ps(pp, _mm_mul_ps(_mm_cvtepi32_ps(_v0), _descale0));
                 _mm_store_ps(pp + 4, _mm_mul_ps(_mm_cvtepi32_ps(_v1), _descale1));
                 p += 6;
@@ -395,7 +391,7 @@ static void dequantize_B_tile_int6s(const Mat& B, const Mat& B_descales, Mat& BT
             __m128 _descale = _mm_load_ps(descales);
             for (int kk = 0; kk < max_kk0; kk++)
             {
-                __m128i _v = cvtepi8_epi32_sse(unpack_int6x4(p));
+                __m128i _v = _mm_comp_cvtepi8_epi32(_mm_cvtsi32_si128(unpack_int6x4(p)));
                 _mm_store_ps(pp, _mm_mul_ps(_mm_cvtepi32_ps(_v), _descale));
                 p += 3;
                 pp += 4;

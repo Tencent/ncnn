@@ -5720,8 +5720,8 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
 
     if (nT > nn_M)
     {
-        Mat AT(K * tile_m, 1, nn_M, 1u, opt.workspace_allocator);
-        Mat AT_descales(block_count * tile_m, 1, nn_M, 4u, opt.workspace_allocator);
+        Mat AT(tile_m, K, nn_M, 1u, opt.workspace_allocator);
+        Mat AT_descales(tile_m, block_count, nn_M, 4u, opt.workspace_allocator);
         if (AT.empty() || AT_descales.empty())
             return -100;
 
@@ -5744,8 +5744,8 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
             const int local_block_count = (max_kk + block_size - 1) / block_size;
             Mat AT_channel = AT.channel(ppi);
             Mat AT_descales_channel = AT_descales.channel(ppi);
-            Mat AT_tile(max_kk, tile_m, (signed char*)AT_channel + (size_t)k * tile_m, (size_t)1u);
-            Mat AT_descales_tile(local_block_count, tile_m, (float*)AT_descales_channel + (size_t)(k / block_size) * tile_m, (size_t)4u);
+            Mat AT_tile(max_kk, tile_m, AT_channel.row<signed char>(k), (size_t)1u);
+            Mat AT_descales_tile(local_block_count, tile_m, AT_descales_channel.row<float>(k / block_size), (size_t)4u);
             if (transA)
                 transpose_quantize_A_tile_wq_int8(A, AT_tile, AT_descales_tile, i, max_ii, k, max_kk, block_size, input_scales);
             else
@@ -5786,8 +5786,8 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
             {
                 const int max_kk = std::min(K - k, TILE_K);
                 const int local_block_count = (max_kk + block_size - 1) / block_size;
-                Mat AT_tile(max_kk, tile_m, (signed char*)AT_channel + (size_t)k * tile_m, (size_t)1u);
-                Mat AT_descales_tile(local_block_count, tile_m, (float*)AT_descales_channel + (size_t)(k / block_size) * tile_m, (size_t)4u);
+                Mat AT_tile(max_kk, tile_m, AT_channel.row<signed char>(k), (size_t)1u);
+                Mat AT_descales_tile(local_block_count, tile_m, AT_descales_channel.row<float>(k / block_size), (size_t)4u);
 
                 gemm_transB_packed_tile_wq_int8(AT_tile, AT_descales_tile, BT_tile, BT_descales_tile, topT_tile, max_ii, max_jj, k, max_kk, K, block_size);
             }
@@ -5797,8 +5797,8 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
     }
     else
     {
-        Mat ATX(K * tile_m, 1, nT, 1u, opt.workspace_allocator);
-        Mat ATX_descales(block_count * tile_m, 1, nT, 4u, opt.workspace_allocator);
+        Mat ATX(tile_m, K, nT, 1u, opt.workspace_allocator);
+        Mat ATX_descales(tile_m, block_count, nT, 4u, opt.workspace_allocator);
         if (ATX.empty() || ATX_descales.empty())
             return -100;
 
@@ -5829,8 +5829,8 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
             {
                 const int max_kk = std::min(K - k, TILE_K);
                 const int local_block_count = (max_kk + block_size - 1) / block_size;
-                Mat AT_tile(max_kk, tile_m, (signed char*)AT_channel + (size_t)k * tile_m, (size_t)1u);
-                Mat AT_descales_tile(local_block_count, tile_m, (float*)AT_descales_channel + (size_t)(k / block_size) * tile_m, (size_t)4u);
+                Mat AT_tile(max_kk, tile_m, AT_channel.row<signed char>(k), (size_t)1u);
+                Mat AT_descales_tile(local_block_count, tile_m, AT_descales_channel.row<float>(k / block_size), (size_t)4u);
                 if (transA)
                     transpose_quantize_A_tile_wq_int8(A, AT_tile, AT_descales_tile, i, max_ii, k, max_kk, block_size, input_scales);
                 else
@@ -5848,8 +5848,8 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
                 {
                     const int max_kk = std::min(K - k, TILE_K);
                     const int local_block_count = (max_kk + block_size - 1) / block_size;
-                    Mat AT_tile(max_kk, tile_m, (signed char*)AT_channel + (size_t)k * tile_m, (size_t)1u);
-                    Mat AT_descales_tile(local_block_count, tile_m, (float*)AT_descales_channel + (size_t)(k / block_size) * tile_m, (size_t)4u);
+                    Mat AT_tile(max_kk, tile_m, AT_channel.row<signed char>(k), (size_t)1u);
+                    Mat AT_descales_tile(local_block_count, tile_m, AT_descales_channel.row<float>(k / block_size), (size_t)4u);
 
                     gemm_transB_packed_tile_wq_int8(AT_tile, AT_descales_tile, BT_tile, BT_descales_tile, topT_tile, max_ii, max_jj, k, max_kk, K, block_size);
                 }
