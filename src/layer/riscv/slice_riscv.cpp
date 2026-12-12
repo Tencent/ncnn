@@ -25,9 +25,9 @@ Slice_riscv::Slice_riscv()
 #endif
 }
 
-#if __riscv_vector
 static void slice_copy_pack1(const unsigned char* ptr, unsigned char* outptr, size_t size, size_t elemsize, size_t stride)
 {
+#if __riscv_vector
     if (elemsize == 1)
     {
         while (size > 0)
@@ -66,6 +66,7 @@ static void slice_copy_pack1(const unsigned char* ptr, unsigned char* outptr, si
         }
         return;
     }
+#endif // __riscv_vector
 
     for (size_t i = 0; i < size; i++)
     {
@@ -74,18 +75,14 @@ static void slice_copy_pack1(const unsigned char* ptr, unsigned char* outptr, si
         outptr += elemsize;
     }
 }
-#endif // __riscv_vector
 
 int Slice_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
-#if !__riscv_vector
-    return Slice::forward(bottom_blobs, top_blobs, opt);
-#else
     const Mat& bottom_blob = bottom_blobs[0];
     const int dims = bottom_blob.dims;
     const int positive_axis = dims == 1 ? 0 : axis < 0 ? dims + axis : axis;
     if (positive_axis < 0 || positive_axis >= dims)
-        return Slice::forward(bottom_blobs, top_blobs, opt);
+        return 0;
 
     const int w = bottom_blob.w;
     const int h = bottom_blob.h;
@@ -94,7 +91,12 @@ int Slice_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
     const int elempack = bottom_blob.elempack;
     const size_t elemsize = bottom_blob.elemsize;
     const size_t elemsize1 = elemsize / elempack;
-    const int packn = (elemsize1 == 1 || elemsize1 == 2 || elemsize1 == 4) ? csrr_vlenb() / elemsize1 : 1;
+
+    int packn = 1;
+#if __riscv_vector
+    if (opt.use_packing_layout && (elemsize1 == 1 || elemsize1 == 2 || elemsize1 == 4))
+        packn = csrr_vlenb() / elemsize1;
+#endif
 
     int axis_size;
     size_t size = 1;
@@ -149,7 +151,7 @@ int Slice_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
 
         if (dims == 1) // positive_axis == 0
         {
-            const int out_elempack = opt.use_packing_layout && slice % packn == 0 ? packn : 1;
+            const int out_elempack = slice % packn == 0 ? packn : 1;
             const size_t out_elemsize = elemsize1 * out_elempack;
 
             top_blob.create(slice / out_elempack, out_elemsize, out_elempack, opt.blob_allocator);
@@ -166,7 +168,7 @@ int Slice_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
 
         if (positive_axis == 0)
         {
-            const int out_elempack = opt.use_packing_layout && elempack > 1 && slice % packn == 0 ? packn : 1;
+            const int out_elempack = elempack > 1 && slice % packn == 0 ? packn : 1;
             const size_t out_elemsize = elemsize1 * out_elempack;
             const int out_channels = slice / out_elempack;
 
@@ -210,6 +212,7 @@ int Slice_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                         {
                             slice_copy_pack1(sptr, dptr, size, elemsize1, elemsize);
                         }
+#if __riscv_vector
                         else
                         {
                             int k = 0;
@@ -231,6 +234,7 @@ int Slice_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                                 k += lanes;
                             }
                         }
+#endif // __riscv_vector
                     }
                 }
             }
@@ -273,7 +277,6 @@ int Slice_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
     }
 
     return 0;
-#endif // __riscv_vector
 }
 
 } // namespace ncnn
