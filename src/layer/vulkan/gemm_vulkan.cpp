@@ -175,7 +175,6 @@ Gemm_vulkan::Gemm_vulkan()
     pipeline_gemm = 0;
     pipeline_gemm_pack4 = 0;
 #if NCNN_WEIGHT_QUANT
-    weight_slice_rows = 0;
     pipeline_gemm_weight_quantized = 0;
     pipeline_gemm_weight_quantized_cm = 0;
     pipeline_gemm_convrot_rotate = 0;
@@ -222,7 +221,7 @@ int Gemm_vulkan::load_param(const ParamDict& pd)
         const bool unsupported_output_pack = output_elempack != 0 && output_elempack != 1 && output_elempack != 4;
         const bool unsupported_rotation = weight_int8_rotation && vkdev
                                           && (size_t)weight_int8_rotation * sizeof(float) > vkdev->info.max_shared_memory_size();
-        if (unsupported_output_pack || unsupported_rotation || (vkdev && get_weight_slice_rows() == 0))
+        if (unsupported_output_pack || unsupported_rotation)
         {
             support_vulkan = false;
             support_vulkan_packing = false;
@@ -1158,7 +1157,6 @@ int Gemm_vulkan::destroy_pipeline(const Option& /*opt*/)
     fuse_convrot_quantize = false;
     coopmat_M_wq = 0;
     coopmat_N_wq = 0;
-    weight_slice_rows = 0;
 #endif // NCNN_WEIGHT_QUANT
 
     delete pipeline_gemm_pack_A_bf16s;
@@ -1619,22 +1617,6 @@ bool Gemm_vulkan::use_weight_quantized_pipeline() const
            || (weight_block_quantize && weight_bits != 8 && !weight_has_input_scale);
 }
 
-int Gemm_vulkan::get_weight_slice_rows() const
-{
-    const size_t alignment = std::max((size_t)16u, vkdev->info.buffer_offset_alignment());
-    const size_t max_weight_size = vkdev->info.max_storage_buffer_range() / alignment * alignment;
-    const int bits = weight_bits;
-    // the row size must be available before loading B_data
-    const size_t packed_row_size = ((size_t)(constantK / 32) * bits + (constantK % 32 * bits + 31) / 32) * 4;
-    int rows = (int)std::min(max_weight_size / packed_row_size, (size_t)constantN);
-    if (rows < constantN)
-    {
-        // keep packed output channels from crossing weight slices
-        rows = rows / 8 * 8;
-    }
-    return rows;
-}
-
 static Option get_option_weight_quantized(const Option& opt, int output_elemtype)
 {
     Option opt_wq = opt;
@@ -1653,13 +1635,6 @@ static Option get_option_weight_quantized(const Option& opt, int output_elemtype
 
 int Gemm_vulkan::create_pipeline_weight_quantized(const Option& opt)
 {
-    if (!vkdev)
-        return -100;
-
-    weight_slice_rows = get_weight_slice_rows();
-    if (weight_slice_rows == 0)
-        return -100;
-
     const Option opt_wq = get_option_weight_quantized(opt, output_elemtype);
     if (use_wq_int8(opt))
     {
@@ -1841,6 +1816,10 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
 {
     const int packed_bytes = B_data.w;
     const int packed_words = (packed_bytes - 1) / 4 + 1;
+
+    // upload large weights in 128 MB slices, keeping packed output channels together
+    const int rows_per_slice = 128 * 1024 * 1024 / 4 / packed_words;
+    const int weight_slice_rows = std::max(8, rows_per_slice / 8 * 8);
     const int n = (constantN - 1) / weight_slice_rows + 1;
     B_data_packed_gpu.resize(n);
     B_data_descales_gpu.resize(n);
@@ -1914,8 +1893,11 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
         }
 
         cmd.record_upload(B_packed, B_data_packed_gpu[i], opt_fp32, false);
+        if (B_data_packed_gpu[i].empty())
+            return -100;
+
         cmd.record_upload(B_descales, B_data_descales_gpu[i], opt_fp32, false);
-        if (B_data_packed_gpu[i].empty() || B_data_descales_gpu[i].empty())
+        if (B_data_descales_gpu[i].empty())
             return -100;
 
         // flush staging uploads between slices at the same threshold as Net
@@ -1932,7 +1914,7 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
         // mapped weights need not include the trailing alignment padding
         const Mat C = C_data.range(0, C_data.w * C_data.h);
         cmd.record_upload(C, C_data_gpu, opt_wq, false);
-        if (C_data_gpu.empty() || C_data_gpu.buffer_capacity() > vkdev->info.max_storage_buffer_range())
+        if (C_data_gpu.empty())
             return -100;
     }
 
@@ -1950,11 +1932,8 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
 int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs, std::vector<VkMat>& top_blobs, VkCompute& cmd, const Option& opt) const
 {
     const VkMat& A = bottom_blobs[0];
-    if (A.empty() || A.dims > 3 || (A.dims == 3 && A.h != 1))
+    if (A.dims > 3 || (A.dims == 3 && A.h != 1))
         return -1;
-    const size_t max_storage_buffer_range = vkdev->info.max_storage_buffer_range();
-    if (A.buffer_capacity() > max_storage_buffer_range)
-        return -100;
 
     const int A_rows = A.dims == 3 ? A.c * A.elempack : A.dims == 2 ? A.h * A.elempack : 1;
     const int A_cols = A.dims == 1 ? A.w * A.elempack : A.w;
@@ -1970,8 +1949,6 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
     const Option opt_wq = get_option_weight_quantized(opt, output_elemtype);
     const int cast_type = opt_wq.use_bf16_storage ? 5 : opt_wq.use_fp16_storage ? 2 : 1;
     const size_t elemsize = cast_type == 1 ? 4u : 2u;
-    if ((size_t)M * K > max_storage_buffer_range / elemsize)
-        return -100;
 
     const bool use_wq_int8 = pipeline_gemm_wq_int8 != 0;
     const bool rotate_A = weight_int8_rotation != 0;
@@ -1984,7 +1961,7 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
     if (A.elempack != A_elempack || A_cast_type != cast_type)
     {
         vkdev->convert_packing(A, A_cast, A_elempack, cast_type, cmd, opt_workspace);
-        if (A_cast.empty() || A_cast.buffer_capacity() > max_storage_buffer_range)
+        if (A_cast.empty())
             return -100;
     }
     else
@@ -1999,11 +1976,9 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
         C = C_data_gpu;
         broadcast_type_C = constant_broadcast_type_C;
     }
-    else if (!constantC && bottom_blobs.size() == 2 && !bottom_blobs[1].empty())
+    else if (!constantC && bottom_blobs.size() == 2)
     {
         const VkMat& C0 = bottom_blobs[1];
-        if (C0.buffer_capacity() > max_storage_buffer_range)
-            return -100;
 
         const int C_cast_type = C0.elembits() == 32 ? 1 : C0.elembits() == 16 ? (use_bf16 ? 5 : 2) : 4;
         if (C0.elempack == 1 && C_cast_type == cast_type)
@@ -2012,11 +1987,8 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
         }
         else
         {
-            if (C0.total() * C0.elempack > max_storage_buffer_range / elemsize)
-                return -100;
-
             vkdev->convert_packing(C0, C, 1, cast_type, cmd, opt_workspace);
-            if (C.empty() || C.buffer_capacity() > max_storage_buffer_range)
+            if (C.empty())
                 return -100;
         }
 
@@ -2061,14 +2033,12 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
     const bool repack_output = out_elempack != shader_out_elempack || out_cast_type != cast_type;
     VkAllocator* out_allocator = repack_output ? opt.workspace_vkallocator : opt.blob_vkallocator;
     const size_t out_elemsize = elemsize * shader_out_elempack;
-    if ((size_t)top_w * top_h > max_storage_buffer_range / elemsize)
-        return -100;
     VkMat out;
     if (output_N1M)
         out.create(top_w, 1, top_h / shader_out_elempack, out_elemsize, shader_out_elempack, out_allocator);
     else
         out.create(top_w, top_h / shader_out_elempack, out_elemsize, shader_out_elempack, out_allocator);
-    if (out.empty() || out.buffer_capacity() > max_storage_buffer_range)
+    if (out.empty())
         return -100;
 
     if (use_wq_int8)
@@ -2120,7 +2090,7 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
             const VkMat& B = B_data_packed_gpu[i];
             bindings[1] = B;
             bindings[2] = B_data_descales_gpu[i];
-            constants[9].i = i * weight_slice_rows;
+            constants[9].i = i * B_data_packed_gpu[0].h;
             constants[10].i = B.h;
             dispatcher.w = (B.h - 1) / (use_cm ? coopmat_N_wq : 4) + 1;
             if (use_cm)
@@ -2151,7 +2121,7 @@ int Gemm_vulkan::rotate_A_convrot(const VkMat& A, VkMat& A_rotated, int M, int K
         return -100;
 
     A_rotated.create(K, M, A.elemsize, 1, opt.workspace_vkallocator);
-    if (A_rotated.empty() || A_rotated.buffer_capacity() > vkdev->info.max_storage_buffer_range())
+    if (A_rotated.empty())
         return -100;
 
     std::vector<VkMat> bindings(2);
@@ -2193,8 +2163,7 @@ int Gemm_vulkan::gemm_wq_int8(const VkMat& A, const VkMat& C, int M, int broadca
 
     VkMat A_int8(K4, M, (size_t)4u, 1, opt.workspace_vkallocator);
     VkMat A_descales(num_descales, M, (size_t)4u, 1, opt.workspace_vkallocator);
-    const size_t max_storage_buffer_range = vkdev->info.max_storage_buffer_range();
-    if (A_int8.empty() || A_descales.empty() || A_int8.buffer_capacity() > max_storage_buffer_range || A_descales.buffer_capacity() > max_storage_buffer_range)
+    if (A_int8.empty() || A_descales.empty())
         return -100;
 
     {
@@ -2238,7 +2207,7 @@ int Gemm_vulkan::gemm_wq_int8(const VkMat& A, const VkMat& C, int M, int broadca
         const VkMat& B = B_data_packed_gpu[i];
         bindings[1] = B;
         bindings[3] = B_data_descales_gpu[i];
-        constants[5].i = i * weight_slice_rows;
+        constants[5].i = i * B_data_packed_gpu[0].h;
         constants[6].i = B.h;
         dispatcher.w = (B.h - 1) / (use_cm ? coopmat_N : 4) + 1;
         if (use_cm)

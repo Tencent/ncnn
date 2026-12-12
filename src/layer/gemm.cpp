@@ -419,19 +419,13 @@ int Gemm::load_model(const ModelBin& mb)
             B_data = mb.load(constantN, constantK, 0);
 #if NCNN_WEIGHT_QUANT
         else if (has_weight_descales())
-        {
             B_data = mb.load(constantK, constantN, 3);
-            if (B_data.elemsize != 1u)
-                return -100;
-        }
         else if (weight_block_quantize)
         {
             const int packed_k_bytes = (int)(((uint64_t)constantK * weight_bits + 7) / 8);
             if (constantN > INT_MAX / packed_k_bytes)
                 return -100;
             B_data = mb.load(packed_k_bytes, constantN, weight_bits);
-            if (B_data.elemsize != 1u)
-                return -100;
         }
 #endif // NCNN_WEIGHT_QUANT
         else
@@ -459,19 +453,13 @@ int Gemm::load_model(const ModelBin& mb)
 #if NCNN_WEIGHT_QUANT
     if (has_weight_descales())
     {
+        // keep the Q8_0 fp16 bytes as stored so mapped weights can be used directly
         if (quantize_term == 900)
-        {
-            // keep the fp16 bytes as stored so mapped weights can be used directly
             B_data_descales = mb.load(constantK / 32 * 2, constantN, 3);
-            if (B_data_descales.empty() || B_data_descales.elemsize != 1u)
-                return -100;
-        }
         else
-        {
             B_data_descales = mb.load(1, constantN, 1);
-            if (B_data_descales.empty() || B_data_descales.elemsize != 4u)
-                return -100;
-        }
+        if (B_data_descales.empty())
+            return -100;
     }
     else if (weight_block_quantize)
     {
@@ -941,7 +929,7 @@ int Gemm::get_broadcast_type_C(const Mat& C, int M, int N)
 
 int Gemm::scale_C(const Mat& C, Mat& CT, float beta, Allocator* allocator)
 {
-    if (C.empty() || beta == 1.f)
+    if (beta == 1.f)
     {
         CT = C;
         return 0;
@@ -963,9 +951,6 @@ int Gemm::scale_C(const Mat& C, Mat& CT, float beta, Allocator* allocator)
 
 int Gemm::get_weight_int8_descales(Mat& descales) const
 {
-    if (B_data_descales.empty())
-        return -1;
-
     if (quantize_term != 900)
     {
         descales = B_data_descales;
@@ -1003,7 +988,7 @@ int Gemm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::ve
 
     Mat C = constantC ? C_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
     int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
-    if (!C.empty() && broadcast_type_C < 0)
+    if (!constantC && bottom_blobs.size() == 2 && broadcast_type_C < 0)
     {
         if (!weight_block_quantize)
             return -1;

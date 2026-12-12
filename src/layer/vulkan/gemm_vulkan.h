@@ -26,7 +26,6 @@ public:
 protected:
 #if NCNN_WEIGHT_QUANT
     bool use_weight_quantized_pipeline() const;
-    int get_weight_slice_rows() const;
     int create_pipeline_weight_quantized(const Option& opt);
     int create_pipeline_weight_quantized_cm(const Option& opt);
     int upload_model_weight_quantized(VkTransfer& cmd, const Option& opt);
@@ -54,7 +53,6 @@ public:
     Pipeline* pipeline_gemm_pack4;
 
 #if NCNN_WEIGHT_QUANT
-    int weight_slice_rows;
     std::vector<VkMat> B_data_packed_gpu;
     std::vector<VkMat> B_data_descales_gpu;
     Pipeline* pipeline_gemm_weight_quantized;

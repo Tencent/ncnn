@@ -55,10 +55,8 @@ int Embed::load_model(const ModelBin& mb)
 #if NCNN_WEIGHT_QUANT
     if (int8_scale_term == 900)
     {
-        const int scale_size = weight_data_size / 32 * 2;
-        weight_data_q8_descales = mb.load(scale_size, 3);
-        if (weight_data.elemsize != 1u || weight_data.w != weight_data_size || weight_data_q8_descales.empty()
-                || weight_data_q8_descales.elemsize != 1u || weight_data_q8_descales.w != scale_size)
+        weight_data_q8_descales = mb.load(weight_data_size / 32 * 2, 3);
+        if (weight_data_q8_descales.empty())
             return -100;
 
         return 0;

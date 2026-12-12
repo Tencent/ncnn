@@ -4646,13 +4646,13 @@ int Gemm_mips::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
 #if NCNN_WEIGHT_QUANT
     if (has_weight_descales() || weight_block_quantize)
     {
-        if (!BT_data_wq_int8.empty())
+        if (use_wq_int8(opt))
             return forward_wq_int8(bottom_blobs, top_blobs, opt);
 
-        if (!BT_data_wq_fp32.empty())
-            return forward_wq_fp32(bottom_blobs, top_blobs, opt);
+        if (weight_has_input_scale)
+            return Gemm::forward(bottom_blobs, top_blobs, opt);
 
-        return Gemm::forward(bottom_blobs, top_blobs, opt);
+        return forward_wq_fp32(bottom_blobs, top_blobs, opt);
     }
 #endif // NCNN_WEIGHT_QUANT
 
@@ -6108,9 +6108,14 @@ int Gemm_mips::create_pipeline_wq_fp32(const Option& opt)
     if (panel_width == 1)
         BT = B_data;
     else
+    {
         BT.create(B_data.w, N, (size_t)1u);
+        if (BT.empty())
+            return -100;
+    }
+
     Mat BT_descales(B_scales.w, N);
-    if (BT.empty() || BT_descales.empty())
+    if (BT_descales.empty())
         return -100;
 
     // use one packed B block per job when the N tile boundaries allow it
@@ -6272,7 +6277,7 @@ int Gemm_mips::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector
 
     Mat C = constantC ? C_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
     int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
-    if (!C.empty() && broadcast_type_C < 0)
+    if (!constantC && bottom_blobs.size() == 2 && broadcast_type_C < 0)
     {
         if (!weight_block_quantize)
             return -1;
@@ -6386,7 +6391,7 @@ int Gemm_mips::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector
 
     Mat C = constantC ? C_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
     int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
-    if (!C.empty() && broadcast_type_C < 0)
+    if (!constantC && bottom_blobs.size() == 2 && broadcast_type_C < 0)
     {
         if (!weight_block_quantize)
             return -1;
