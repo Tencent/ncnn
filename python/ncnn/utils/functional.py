@@ -35,12 +35,8 @@ def sigmoid(x):
 
 
 def softmax(x):
-    max_value = np.max(x, axis=-1)
-    x -= max_value.reshape((x.shape[0], 1))
-    x = np.exp(x)
-    sum_value = np.sum(x, axis=-1)
-    x /= sum_value.reshape((x.shape[0], 1))
-    return x
+    exp_x = np.exp(x - np.max(x, axis=-1, keepdims=True))
+    return exp_x / np.sum(exp_x, axis=-1, keepdims=True)
 
 
 def iou_of(boxes0, boxes1, eps=1e-5):
