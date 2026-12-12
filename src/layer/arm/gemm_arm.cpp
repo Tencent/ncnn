@@ -3,7 +3,6 @@
 
 #include "gemm_arm.h"
 
-#include <limits.h>
 #include <string.h>
 
 #if __ARM_NEON
@@ -7320,18 +7319,9 @@ int Gemm_arm::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector<
     const int M = transA ? A0.w : (A0.dims == 3 ? A0.c : A0.h);
     const int N = constantN;
     const int K = transA ? (A0.dims == 3 ? A0.c : A0.h) : A0.w;
-    if (K != constantK || M <= 0 || N > INT_MAX / M || (has_fixed_M_wq() && M != constantM))
-        return -1;
 
     Mat C = constantC ? CT_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
-    int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
-    if (!constantC && bottom_blobs.size() == 2 && broadcast_type_C < 0)
-    {
-        if (!weight_block_quantize)
-            return -1;
-
-        broadcast_type_C = 0;
-    }
+    const int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
 
     if (!constantC && broadcast_type_C != -1 && beta != 1.f)
     {
@@ -7673,8 +7663,6 @@ int Gemm_arm::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
 
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h) * A.elempack;
     const int N = constantN;
-    if (K != constantK || M <= 0 || N > INT_MAX / M || (has_fixed_M_wq() && M != constantM))
-        return -1;
 
     int transA_wq = this->transA;
     if (weight_int8_rotation)
@@ -7688,14 +7676,7 @@ int Gemm_arm::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
     }
 
     Mat C = constantC ? C_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
-    int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
-    if (!constantC && bottom_blobs.size() == 2 && broadcast_type_C < 0)
-    {
-        if (!weight_block_quantize)
-            return -1;
-
-        broadcast_type_C = 0;
-    }
+    const int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
 
     Mat C_fp32;
     if (!constantC && C.elembits() == 16)

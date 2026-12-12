@@ -178,10 +178,10 @@ gemm_transB_wq_int8(const Mat& A, int transA, const Mat& BT, const Mat& BT_scale
     const size_t out_hstep = top_blob.dims == 3 ? top_blob.cstep : (size_t)top_blob.w;
 
     #pragma omp parallel for num_threads(opt.num_threads)
-    for (int mn = 0; mn < M * N; mn++)
+    for (int64_t mn = 0; mn < (int64_t)M * N; mn++)
     {
-        const int i = mn / N;
-        const int j = mn % N;
+        const int i = (int)(mn / N);
+        const int j = (int)(mn % N);
 
         float sum = 0.f;
         if (ptrC)
@@ -193,7 +193,7 @@ gemm_transB_wq_int8(const Mat& A, int transA, const Mat& BT, const Mat& BT_scale
             if (broadcast_type_C == 2)
                 sum = ptrC[i];
             if (broadcast_type_C == 3)
-                sum = ptrC[i * N + j];
+                sum = ptrC[(size_t)i * N + j];
             if (broadcast_type_C == 4)
                 sum = ptrC[j];
 
@@ -903,12 +903,6 @@ bool Gemm::use_wq_int8(const Option& opt) const
     return (quantize_term == 900 || quantize_term == 902) && opt.use_int8_inference;
 }
 
-bool Gemm::has_fixed_M_wq() const
-{
-    // block quantized models may carry a traced M even when the input length varies
-    return constantM > 0 && (!weight_block_quantize || (constantC && constant_broadcast_type_C >= 1 && constant_broadcast_type_C <= 3));
-}
-
 int Gemm::get_broadcast_type_C(const Mat& C, int M, int N)
 {
     if (C.dims == 1 && C.w * C.elempack == N)
@@ -921,10 +915,8 @@ int Gemm::get_broadcast_type_C(const Mat& C, int M, int N)
         return 2;
     if (C.dims == 1 && C.w * C.elempack == M)
         return 1;
-    if (C.dims == 1 && C.w * C.elempack == 1)
-        return 0;
 
-    return -1;
+    return C.dims == 0 ? -1 : 0;
 }
 
 int Gemm::scale_C(const Mat& C, Mat& CT, float beta, Allocator* allocator)
@@ -983,18 +975,9 @@ int Gemm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::ve
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
     const int N = constantN;
     const int K = transA ? (A.dims == 3 ? A.c : A.h) : A.w;
-    if (K != constantK || M <= 0 || N > INT_MAX / M || (has_fixed_M_wq() && M != constantM))
-        return -1;
 
     Mat C = constantC ? C_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
-    int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
-    if (!constantC && bottom_blobs.size() == 2 && broadcast_type_C < 0)
-    {
-        if (!weight_block_quantize)
-            return -1;
-
-        broadcast_type_C = 0;
-    }
+    const int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
 
     const int outw = output_transpose ? M : N;
     const int outh = output_transpose ? N : M;

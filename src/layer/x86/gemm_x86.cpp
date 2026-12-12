@@ -3,7 +3,6 @@
 
 #include "gemm_x86.h"
 
-#include <limits.h>
 #include <string.h>
 
 #if __SSE2__
@@ -5998,8 +5997,6 @@ static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales
     const size_t mr = alignSize(std::min(M, TILE_M), 4);
     const size_t nr = alignSize(std::min(N, TILE_N), 4);
     const int kr = std::min(K, TILE_K);
-    if (mr > (size_t)INT_MAX / kr || nr > (size_t)INT_MAX / kr)
-        return -100;
 
     Mat AT((int)(mr * kr), nn_K, nn_M, 4u, opt.workspace_allocator);
     Mat BT((int)(nr * kr), 1, num_threads, 4u, opt.workspace_allocator);
@@ -6009,8 +6006,6 @@ static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& B, const Mat& B_descales
     Mat topT;
     if (nn_K > 1 || broadcast_type_C == 3 || output_transpose)
     {
-        if (nr > (size_t)INT_MAX / mr)
-            return -100;
         topT.create((int)(nr * mr), nn_K == 1 ? 1 : nn_M, num_threads, 4u, opt.workspace_allocator);
         if (topT.empty())
             return -100;
@@ -6248,8 +6243,6 @@ int Gemm_x86::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
     const int K = transA ? (A.dims == 3 ? A.c : A.h) * A.elempack : A.w;
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h) * A.elempack;
     const int N = constantN;
-    if (K != constantK || M <= 0 || N > INT_MAX / M || (has_fixed_M_wq() && M != constantM))
-        return -1;
 
     int transA_wq = transA;
     if (weight_int8_rotation)
@@ -6264,14 +6257,7 @@ int Gemm_x86::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
     }
 
     Mat C = constantC ? C_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
-    int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
-    if (!constantC && bottom_blobs.size() == 2 && broadcast_type_C < 0)
-    {
-        if (!weight_block_quantize)
-            return -1;
-
-        broadcast_type_C = 0;
-    }
+    const int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
 
 #if NCNN_BF16
     if (!constantC && C.elembits() == 16)
@@ -6359,18 +6345,9 @@ int Gemm_x86::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector<
     const int M = transA ? A0.w : (A0.dims == 3 ? A0.c : A0.h);
     const int N = constantN;
     const int K = transA ? (A0.dims == 3 ? A0.c : A0.h) : A0.w;
-    if (K != constantK || M <= 0 || N > INT_MAX / M || (has_fixed_M_wq() && M != constantM))
-        return -1;
 
     Mat C = constantC ? CT_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
-    int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
-    if (!constantC && bottom_blobs.size() == 2 && broadcast_type_C < 0)
-    {
-        if (!weight_block_quantize)
-            return -1;
-
-        broadcast_type_C = 0;
-    }
+    const int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
 
     if (!constantC && broadcast_type_C != -1 && beta != 1.f)
     {

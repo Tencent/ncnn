@@ -467,6 +467,53 @@ static int test_gemm_int8s_broadcast(int M, int N, int K, int transA, int broadc
     return ret;
 }
 
+static int test_gemm_weight_int8_dynamic_m(int mode)
+{
+    const int K = 32;
+    const int N = 4;
+    ncnn::ParamDict pd = make_gemm_param(mode, N, K);
+    pd.set(7, 1); // traced M
+
+    ncnn::Mat A(K, 3);
+    A.fill(1.f);
+
+    std::vector<ncnn::Mat> weights(2);
+    weights[0].create(K, N, (size_t)1u);
+    weights[0].fill<signed char>(1);
+    if (mode == 900)
+    {
+        weights[1].create(2, N, (size_t)1u);
+        for (int j = 0; j < N; j++)
+        {
+            unsigned char* ptr = weights[1].row<unsigned char>(j);
+            ptr[0] = 0;
+            ptr[1] = 0x3c;
+        }
+    }
+    else
+    {
+        weights[1].create(1, N);
+        weights[1].fill(1.f);
+    }
+
+    ncnn::Mat ref(N, A.h);
+    ref.fill((float)K);
+    ncnn::Mat out;
+    int ret = test_layer_naive(ncnn::layer_to_index("Gemm"), pd, weights, A, out, 0);
+    if (ret != 0 || CompareMat(ref, out) != 0)
+    {
+        fprintf(stderr, "test_gemm_weight_int8_dynamic_m failed mode=%d\n", mode);
+        return -1;
+    }
+
+    ncnn::Option opt = gemm_option();
+    opt.use_int8_inference = true;
+#if NCNN_VULKAN
+    opt.use_vulkan_compute = ncnn::get_gpu_count() > 0;
+#endif
+    return test_layer_opt("Gemm", pd, weights, opt, A);
+}
+
 static int test_gemm_convrot_small_input()
 {
     const int K = 32;
@@ -511,7 +558,10 @@ static int test_gemm_weight_int8_cpu()
     ncnn::Option opt_bf16 = opt;
     opt_bf16.use_bf16_storage = true;
 
-    if (test_gemm_convrot_small_input()
+    if (test_gemm_weight_int8_dynamic_m(900)
+            || test_gemm_weight_int8_dynamic_m(901)
+            || test_gemm_weight_int8_dynamic_m(902)
+            || test_gemm_convrot_small_input()
             || test_gemm_int8s_broadcast(1, 7, 5, 0, -1, 1, 0, 0)
             || test_gemm_int8s_broadcast(28, 36, 91, 0, 4, 1, 0, 0)
             || test_gemm_int8s_broadcast(16, 33, 17, 1, 3, 0, 0, 1)

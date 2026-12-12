@@ -29,7 +29,6 @@ protected:
     int forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 
     bool use_wq_int8(const Option& opt) const;
-    bool has_fixed_M_wq() const;
     static int get_broadcast_type_C(const Mat& C, int M, int N);
     static int scale_C(const Mat& C, Mat& CT, float beta, Allocator* allocator);
 
