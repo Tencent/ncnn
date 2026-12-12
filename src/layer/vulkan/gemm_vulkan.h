@@ -26,11 +26,10 @@ public:
 protected:
 #if NCNN_WEIGHT_QUANT
     int create_pipeline_weight_quantized(const Option& opt);
-    int create_pipeline_weight_quantized_cm(const Option& opt);
+    int create_pipeline_weight_quantized_cm(const Option& opt, std::vector<vk_specialization_type>& specializations);
     int upload_model_weight_quantized(VkTransfer& cmd, const Option& opt);
     int create_pipeline_wq_int8(const Option& opt, bool fuse_convrot_quantize);
     int forward_weight_quantized(const std::vector<VkMat>& bottom_blobs, std::vector<VkMat>& top_blobs, VkCompute& cmd, const Option& opt) const;
-    int convrot_A(const VkMat& A, VkMat& A_rotated, int M, int K, VkCompute& cmd, const Option& opt) const;
     int gemm_wq_int8(const VkMat& A, const VkMat& C, int M, int broadcast_type_C, VkMat& top_blob, VkCompute& cmd, const Option& opt) const;
 #endif // NCNN_WEIGHT_QUANT
 #if NCNN_INT8

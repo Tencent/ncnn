@@ -118,8 +118,10 @@ void main()
 #endif
     }
 
+#if NCNN_shader_local_memory
     if (m >= p.M || n >= p.B_rows)
         return;
+#endif
 
     for (int j = 0; j < 4 && n + j < p.B_rows; j++)
     {

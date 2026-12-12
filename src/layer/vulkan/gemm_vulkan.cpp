@@ -1636,7 +1636,7 @@ int Gemm_vulkan::create_pipeline_weight_quantized(const Option& opt)
         if (ret != 0)
             return ret;
 
-        ret = create_pipeline_weight_quantized_cm(opt_wq);
+        ret = create_pipeline_weight_quantized_cm(opt_wq, specializations);
         if (ret != 0)
             return ret;
     }
@@ -1660,7 +1660,7 @@ int Gemm_vulkan::create_pipeline_weight_quantized(const Option& opt)
     return 0;
 }
 
-int Gemm_vulkan::create_pipeline_weight_quantized_cm(const Option& opt)
+int Gemm_vulkan::create_pipeline_weight_quantized_cm(const Option& opt, std::vector<vk_specialization_type>& specializations)
 {
     if (!opt.use_cooperative_matrix || !vkdev->info.support_VK_KHR_cooperative_matrix()
             || vkdev->info.vendor_id() == 0x5143
@@ -1698,13 +1698,7 @@ int Gemm_vulkan::create_pipeline_weight_quantized_cm(const Option& opt)
     coopmat_M_wq = TM * UNROLL_M;
     coopmat_N_wq = TN * UNROLL_N;
 
-    std::vector<vk_specialization_type> specializations(12);
-    specializations[0].f = alpha;
-    specializations[1].f = beta;
-    specializations[2].i = weight_int8_rotation ? 0 : transA;
-    specializations[3].i = output_transpose;
-    specializations[4].i = weight_bits;
-    specializations[5].i = (weight_block_quantize || quantize_term == 900) ? weight_block_size : 0;
+    specializations.resize(12);
     specializations[6].i = TM;
     specializations[7].i = TN;
     specializations[8].i = TK;
@@ -1939,20 +1933,31 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
 
     if (pipeline_gemm_convrot_rotate)
     {
-        VkMat A_rotated;
-        int ret = convrot_A(A_cast, A_rotated, M, K, cmd, opt);
-        if (ret != 0)
-            return ret;
+        VkMat A_rotated(K, M, A_cast.elemsize, 1, opt.workspace_vkallocator);
+        if (A_rotated.empty())
+            return -100;
+
+        std::vector<VkMat> bindings(2);
+        bindings[0] = A_cast;
+        bindings[1] = A_rotated;
+
+        std::vector<vk_constant_type> constants(2);
+        constants[0].i = K;
+        constants[1].i = A_cast.dims == 3 ? (int)A_cast.cstep : A_cast.w;
+
+        VkMat dispatcher;
+        dispatcher.w = (K / weight_int8_rotation) * pipeline_gemm_convrot_rotate->local_size_x();
+        dispatcher.h = M;
+        dispatcher.c = 1;
+        cmd.record_pipeline(pipeline_gemm_convrot_rotate, bindings, constants, dispatcher);
 
         A_cast = A_rotated;
     }
 
     VkMat C;
-    int broadcast_type_C = -1;
     if (constantC && constant_broadcast_type_C != -1)
     {
         C = C_data_gpu;
-        broadcast_type_C = constant_broadcast_type_C;
     }
     else if (!constantC && bottom_blobs.size() == 2)
     {
@@ -1969,9 +1974,8 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
         {
             C = C0;
         }
-
-        broadcast_type_C = resolve_broadcast_type_C(C.shape(), M, N);
     }
+    const int broadcast_type_C = resolve_broadcast_type_C(C.shape(), M, N);
 
     const int top_w = output_transpose ? M : N;
     const int top_h = output_transpose ? N : M;
@@ -2054,29 +2058,6 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
     }
 
     top_blobs[0] = out;
-    return 0;
-}
-
-int Gemm_vulkan::convrot_A(const VkMat& A, VkMat& A_rotated, int M, int K, VkCompute& cmd, const Option& opt) const
-{
-    A_rotated.create(K, M, A.elemsize, 1, opt.workspace_vkallocator);
-    if (A_rotated.empty())
-        return -100;
-
-    std::vector<VkMat> bindings(2);
-    bindings[0] = A;
-    bindings[1] = A_rotated;
-
-    std::vector<vk_constant_type> constants(2);
-    constants[0].i = K;
-    constants[1].i = A.dims == 3 ? (int)A.cstep : A.w;
-
-    VkMat dispatcher;
-    dispatcher.w = (K / weight_int8_rotation) * pipeline_gemm_convrot_rotate->local_size_x();
-    dispatcher.h = M;
-    dispatcher.c = 1;
-    cmd.record_pipeline(pipeline_gemm_convrot_rotate, bindings, constants, dispatcher);
-
     return 0;
 }
 
