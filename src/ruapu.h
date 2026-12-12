@@ -353,8 +353,6 @@ RUAPU_INSTCODE(xtheadsync, 0x0180000b) // th.sync
 RUAPU_INSTCODE(xtheadvector, 0x32052557) // th.vext.x.v a0,v0,a0
 RUAPU_INSTCODE(xtheadvdot, 0x8200600b) // th.vmaqa.vv v0,v0,v0
 
-RUAPU_INSTCODE(spacemitvmadot, 0xe200312b) // vmadot v2,v0,v0
-RUAPU_INSTCODE(spacemitvmadotn, 0xe600b12b) // vmadot3 v2,v0,v1 //vmadot2 vmadot1
 RUAPU_INSTCODE(spacemitvfmadot, 0xea00012b) // vfmadot v2,v0,v0
 
 // RVV 1.0 support
@@ -395,6 +393,9 @@ RUAPU_RVV_INSTCODE(zvfbfmin, 8, 0x4a8e9257) // vfncvtbf16.f.f.w v4, v8 with SEW 
 RUAPU_RVV_INSTCODE(zvfbfwma, 8, 0xee855257) // vfwmaccbf16.vf v4, fa0, v8 with SEW = 16
 RUAPU_RVV_INSTCODE(zvkb, 0, 0x56860257) // vrol.vv v4, v8, v12 with SEW = 8
 RUAPU_RVV_INSTCODE(v, 24, 0x22842257) // vaaddu.vv v4, v8, v8 with SEW = 64
+
+RUAPU_RVV_INSTCODE(spacemitvmadot, 0, 0xe200312b) // vmadot v2,v0,v0
+RUAPU_RVV_INSTCODE(spacemitvmadotn, 0, 0xe600b12b) // vmadot3 v2,v0,v0
 
 #undef RUAPU_RVV_INSTCODE
 #undef RUAPU_RV_TRAP
