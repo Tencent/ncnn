@@ -27,13 +27,8 @@ static inline uint16x4_t dequantize_int8x4_to_bf16(const unsigned char* ptr, flo
 static void dequantize_B_tile_int4s_bf16s(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j, int max_jj, int k, int max_kk, int block_size)
 {
 #if NCNN_RUNTIME_CPU && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_bf16())
-    {
-        dequantize_B_tile_int4s_bf16s_bf16(B, B_descales, BT_tile, j, max_jj, k, max_kk, block_size);
-        return;
-    }
-#endif // NCNN_RUNTIME_CPU && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
-
+    dequantize_B_tile_int4s_bf16s_bf16(B, B_descales, BT_tile, j, max_jj, k, max_kk, block_size);
+#else  // NCNN_RUNTIME_CPU && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
     const int k_end = k + max_kk;
     const int g0 = k / block_size;
     const int g_end = (k_end - 1) / block_size + 1;
@@ -257,18 +252,14 @@ static void dequantize_B_tile_int4s_bf16s(const Mat& B, const Mat& B_descales, M
             }
         }
     }
+#endif // NCNN_RUNTIME_CPU && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
 }
 
 static void dequantize_B_tile_int6s_bf16s(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j, int max_jj, int k, int max_kk, int block_size)
 {
 #if NCNN_RUNTIME_CPU && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_bf16())
-    {
-        dequantize_B_tile_int6s_bf16s_bf16(B, B_descales, BT_tile, j, max_jj, k, max_kk, block_size);
-        return;
-    }
-#endif // NCNN_RUNTIME_CPU && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
-
+    dequantize_B_tile_int6s_bf16s_bf16(B, B_descales, BT_tile, j, max_jj, k, max_kk, block_size);
+#else  // NCNN_RUNTIME_CPU && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
     const int k_end = k + max_kk;
     const int g0 = k / block_size;
     const int g_end = (k_end - 1) / block_size + 1;
@@ -493,18 +484,14 @@ static void dequantize_B_tile_int6s_bf16s(const Mat& B, const Mat& B_descales, M
             }
         }
     }
+#endif // NCNN_RUNTIME_CPU && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
 }
 
 static void dequantize_B_tile_int8s_bf16s(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j, int max_jj, int k, int max_kk, int block_size)
 {
 #if NCNN_RUNTIME_CPU && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_bf16())
-    {
-        dequantize_B_tile_int8s_bf16s_bf16(B, B_descales, BT_tile, j, max_jj, k, max_kk, block_size);
-        return;
-    }
-#endif // NCNN_RUNTIME_CPU && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
-
+    dequantize_B_tile_int8s_bf16s_bf16(B, B_descales, BT_tile, j, max_jj, k, max_kk, block_size);
+#else  // NCNN_RUNTIME_CPU && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
     const int k_end = k + max_kk;
     const int g0 = k / block_size;
     const int g_end = (k_end - 1) / block_size + 1;
@@ -728,6 +715,7 @@ static void dequantize_B_tile_int8s_bf16s(const Mat& B, const Mat& B_descales, M
             }
         }
     }
+#endif // NCNN_RUNTIME_CPU && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
 }
 
 #endif // NCNN_WEIGHT_QUANT && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON

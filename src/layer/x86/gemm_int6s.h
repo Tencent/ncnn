@@ -258,23 +258,6 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
     }
 }
 
-#if __AVX512F__
-static inline __m128i unpack_int6x16(const unsigned char* ptr)
-{
-    int tail;
-    memcpy(&tail, ptr + 8, sizeof(tail));
-    __m128i _v = _mm_or_si128(_mm_loadl_epi64((const __m128i*)ptr), _mm_slli_si128(_mm_cvtsi32_si128(tail), 8));
-    _v = _mm_shuffle_epi8(_v, _mm_setr_epi8(0, 1, 2, -1, 3, 4, 5, -1, 6, 7, 8, -1, 9, 10, 11, -1));
-    __m128i _q0 = _mm_and_si128(_v, _mm_set1_epi32(0x0000003f));
-    __m128i _q1 = _mm_and_si128(_mm_slli_epi32(_v, 2), _mm_set1_epi32(0x00003f00));
-    __m128i _q2 = _mm_and_si128(_mm_slli_epi32(_v, 4), _mm_set1_epi32(0x003f0000));
-    __m128i _q3 = _mm_and_si128(_mm_slli_epi32(_v, 6), _mm_set1_epi32(0x3f000000));
-    _v = _mm_or_si128(_mm_or_si128(_q0, _q1), _mm_or_si128(_q2, _q3));
-    __m128i _sign = _mm_set1_epi8(32);
-    return _mm_sub_epi8(_mm_xor_si128(_v, _sign), _sign);
-}
-#endif // __AVX512F__
-
 static void dequantize_B_tile_int6s(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j, int max_jj, int k, int max_kk, int block_size)
 {
     const int k_end = k + max_kk;
@@ -299,9 +282,24 @@ static void dequantize_B_tile_int6s(const Mat& B, const Mat& B_descales, Mat& BT
 
             const unsigned char* p = pB + (size_t)k0 * 12;
             __m512 _descale = _mm512_load_ps(descales);
+            __m128i _sign = _mm_set1_epi8(32);
+            __m128i _shuffle = _mm_setr_epi8(0, 1, 2, -1, 3, 4, 5, -1, 6, 7, 8, -1, 9, 10, 11, -1);
+            __m128i _mask0 = _mm_set1_epi32(0x0000003f);
+            __m128i _mask1 = _mm_set1_epi32(0x00003f00);
+            __m128i _mask2 = _mm_set1_epi32(0x003f0000);
+            __m128i _mask3 = _mm_set1_epi32(0x3f000000);
             for (int kk = 0; kk < max_kk0; kk++)
             {
-                __m128i _v = unpack_int6x16(p);
+                int tail;
+                memcpy(&tail, p + 8, sizeof(tail));
+                __m128i _v = _mm_or_si128(_mm_loadl_epi64((const __m128i*)p), _mm_slli_si128(_mm_cvtsi32_si128(tail), 8));
+                _v = _mm_shuffle_epi8(_v, _shuffle);
+                __m128i _q0 = _mm_and_si128(_v, _mask0);
+                __m128i _q1 = _mm_and_si128(_mm_slli_epi32(_v, 2), _mask1);
+                __m128i _q2 = _mm_and_si128(_mm_slli_epi32(_v, 4), _mask2);
+                __m128i _q3 = _mm_and_si128(_mm_slli_epi32(_v, 6), _mask3);
+                _v = _mm_or_si128(_mm_or_si128(_q0, _q1), _mm_or_si128(_q2, _q3));
+                _v = _mm_sub_epi8(_mm_xor_si128(_v, _sign), _sign);
                 __m512 _f = _mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(_v));
                 _mm512_store_ps(pp, _mm512_mul_ps(_f, _descale));
                 p += 12;

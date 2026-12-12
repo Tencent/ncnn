@@ -22,15 +22,13 @@ public:
     virtual int forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 
 protected:
-    static int get_broadcast_type_C(const Mat& C, int M, int N);
+    int resolve_broadcast_type_C(const Mat& C, int M, int N) const;
 
 #if NCNN_WEIGHT_QUANT
     int forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 
     bool use_wq_int8(const Option& opt) const;
-    static int scale_C(const Mat& C, Mat& CT, float beta, Allocator* allocator);
-
-    int get_weight_descales(Mat& descales) const;
+    int make_B_descales(Mat& B_descales) const;
 #endif
 
 #if NCNN_INT8

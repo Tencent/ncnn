@@ -7888,7 +7888,7 @@ int Gemm_loongarch::forward_int8(const std::vector<Mat>& bottom_blobs, std::vect
             C = bottom_blobs.size() == 3 ? bottom_blobs[2] : Mat();
 
         if (!C.empty())
-            broadcast_type_C = get_broadcast_type_C(C, M, N);
+            broadcast_type_C = resolve_broadcast_type_C(C, M, N);
     }
 
     int out_elempack = 1;
@@ -8629,7 +8629,7 @@ int Gemm_loongarch::forward_bf16s(const std::vector<Mat>& bottom_blobs, std::vec
 
         if (!C.empty())
         {
-            broadcast_type_C = get_broadcast_type_C(C, M, N);
+            broadcast_type_C = resolve_broadcast_type_C(C, M, N);
 
             if (C.elembits() == 16)
             {
@@ -8715,172 +8715,6 @@ int Gemm_loongarch::forward_bf16s(const std::vector<Mat>& bottom_blobs, std::vec
 #include "gemm_wq_int8_bf16s.h"
 #endif
 #include "gemm_wq_int8.h"
-
-struct gemm_loongarch_wq_int8_omp_args
-{
-    int TILE_M;
-    int TILE_N;
-    int TILE_K;
-    int block_size;
-    int broadcast_type_C;
-    int transA;
-    int output_transpose;
-    float alpha;
-    float beta;
-    int output_elemtype;
-};
-
-static int gemm_BT_loongarch_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descales, const Mat& input_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int N, int K, int block_size, int transA, int output_transpose, float alpha, float beta, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, int output_elemtype, const Option& opt)
-{
-    const int nT = opt.num_threads;
-    const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h) * A.elempack;
-    const int block_count = (K + block_size - 1) / block_size;
-    int TILE_M, TILE_N, TILE_K;
-    get_optimal_tile_mnk_wq_int8(M, N, K, block_size, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
-
-    const int tile_m = std::min(M, TILE_M);
-    const int tile_n = std::min(N, TILE_N);
-    const int nn_M = (M + TILE_M - 1) / TILE_M;
-    const int nn_N = (N + TILE_N - 1) / TILE_N;
-    const int nn_K = (K + TILE_K - 1) / TILE_K;
-    Mat topT(tile_n * tile_m, 1, nT, (size_t)4u, opt.workspace_allocator);
-    if (topT.empty())
-        return -100;
-
-    const struct gemm_loongarch_wq_int8_omp_args args = {TILE_M, TILE_N, TILE_K, block_size, broadcast_type_C, transA, output_transpose, alpha, beta, output_elemtype};
-
-    if (nT > nn_M)
-    {
-        Mat AT(tile_m, K, nn_M, (size_t)1u, opt.workspace_allocator);
-        Mat AT_descales(tile_m, block_count, nn_M, (size_t)4u, opt.workspace_allocator);
-        if (AT.empty() || AT_descales.empty())
-            return -100;
-
-        const int nn_MK = nn_M * nn_K;
-        #pragma omp parallel for num_threads(nT)
-        for (int ppik = 0; ppik < nn_MK; ppik++)
-        {
-            // shadowed variable for less openmp task args
-            const int TILE_M = args.TILE_M;
-            const int TILE_K = args.TILE_K;
-            const int block_size = args.block_size;
-            const int transA = args.transA;
-
-            const int ppi = ppik / nn_K;
-            const int ppk = ppik % nn_K;
-            const int i = ppi * TILE_M;
-            const int k = ppk * TILE_K;
-            const int max_ii = std::min(M - i, TILE_M);
-            const int max_kk = std::min(K - k, TILE_K);
-            const int local_block_count = (max_kk + block_size - 1) / block_size;
-
-            Mat AT_channel = AT.channel(i / TILE_M);
-            Mat AT_descales_channel = AT_descales.channel(i / TILE_M);
-            Mat AT_tile(max_kk, max_ii, AT_channel.row<signed char>(k), (size_t)1u);
-            Mat AT_descales_tile(local_block_count, max_ii, AT_descales_channel.row<float>(k / block_size), (size_t)4u);
-
-            if (transA)
-                transpose_quantize_A_tile_wq_int8(A, AT_tile, AT_descales_tile, i, max_ii, k, max_kk, block_size, input_scales);
-            else
-                quantize_A_tile_wq_int8(A, AT_tile, AT_descales_tile, i, max_ii, k, max_kk, block_size, input_scales);
-        }
-
-        const int nn_MN = nn_M * nn_N;
-        #pragma omp parallel for num_threads(nT)
-        for (int ppij = 0; ppij < nn_MN; ppij++)
-        {
-            // shadowed variable for less openmp task args
-            const int TILE_M = args.TILE_M;
-            const int TILE_N = args.TILE_N;
-            const int TILE_K = args.TILE_K;
-            const int block_size = args.block_size;
-            const int broadcast_type_C = args.broadcast_type_C;
-            const int output_transpose = args.output_transpose;
-            const float alpha = args.alpha;
-            const float beta = args.beta;
-            const int output_elemtype = args.output_elemtype;
-
-            const int ppi = ppij / nn_N;
-            const int ppj = ppij % nn_N;
-            const int i = ppi * TILE_M;
-            const int j = ppj * TILE_N;
-            const int max_ii = std::min(M - i, TILE_M);
-            const int max_jj = std::min(N - j, TILE_N);
-            Mat BT_tile = BT.row_range(j, max_jj);
-            Mat BT_descales_tile = BT_descales.row_range(j, max_jj);
-            Mat topT_tile = topT.channel(get_omp_thread_num());
-            Mat AT_channel = AT.channel(i / TILE_M);
-            Mat AT_descales_channel = AT_descales.channel(i / TILE_M);
-            for (int k = 0; k < K; k += TILE_K)
-            {
-                const int max_kk = std::min(K - k, TILE_K);
-                const int local_block_count = (max_kk + block_size - 1) / block_size;
-                Mat AT_tile(max_kk, max_ii, AT_channel.row<signed char>(k), (size_t)1u);
-                Mat AT_descales_tile(local_block_count, max_ii, AT_descales_channel.row<float>(k / block_size), (size_t)4u);
-
-                gemm_transB_packed_tile_wq_int8(AT_tile, AT_descales_tile, BT_tile, BT_descales_tile, topT_tile, max_ii, max_jj, k, max_kk, K, block_size);
-            }
-            unpack_output_tile_wq_int8(topT_tile, C, top_blob, broadcast_type_C, i, max_ii, j, max_jj, alpha, beta, output_elemtype, output_transpose);
-        }
-    }
-    else
-    {
-        Mat ATX(tile_m, K, nT, (size_t)1u, opt.workspace_allocator);
-        Mat ATX_descales(tile_m, block_count, nT, (size_t)4u, opt.workspace_allocator);
-        if (ATX.empty() || ATX_descales.empty())
-            return -100;
-
-        #pragma omp parallel for num_threads(nT)
-        for (int ppi = 0; ppi < nn_M; ppi++)
-        {
-            // shadowed variable for less openmp task args
-            const int TILE_M = args.TILE_M;
-            const int TILE_N = args.TILE_N;
-            const int TILE_K = args.TILE_K;
-            const int block_size = args.block_size;
-            const int broadcast_type_C = args.broadcast_type_C;
-            const int transA = args.transA;
-            const int output_transpose = args.output_transpose;
-            const float alpha = args.alpha;
-            const float beta = args.beta;
-            const int output_elemtype = args.output_elemtype;
-
-            const int i = ppi * TILE_M;
-            const int max_ii = std::min(M - i, TILE_M);
-
-            Mat AT_channel = ATX.channel(get_omp_thread_num());
-            Mat AT_descales_channel = ATX_descales.channel(get_omp_thread_num());
-            Mat topT_tile = topT.channel(get_omp_thread_num());
-
-            for (int j = 0; j < N; j += TILE_N)
-            {
-                const int max_jj = std::min(N - j, TILE_N);
-                Mat BT_tile = BT.row_range(j, max_jj);
-                Mat BT_descales_tile = BT_descales.row_range(j, max_jj);
-                for (int k = 0; k < K; k += TILE_K)
-                {
-                    const int max_kk = std::min(K - k, TILE_K);
-                    const int local_block_count = (max_kk + block_size - 1) / block_size;
-                    Mat AT_tile(max_kk, max_ii, AT_channel.row<signed char>(k), (size_t)1u);
-                    Mat AT_descales_tile(local_block_count, max_ii, AT_descales_channel.row<float>(k / block_size), (size_t)4u);
-
-                    if (j == 0)
-                    {
-                        if (transA)
-                            transpose_quantize_A_tile_wq_int8(A, AT_tile, AT_descales_tile, i, max_ii, k, max_kk, block_size, input_scales);
-                        else
-                            quantize_A_tile_wq_int8(A, AT_tile, AT_descales_tile, i, max_ii, k, max_kk, block_size, input_scales);
-                    }
-
-                    gemm_transB_packed_tile_wq_int8(AT_tile, AT_descales_tile, BT_tile, BT_descales_tile, topT_tile, max_ii, max_jj, k, max_kk, K, block_size);
-                }
-                unpack_output_tile_wq_int8(topT_tile, C, top_blob, broadcast_type_C, i, max_ii, j, max_jj, alpha, beta, output_elemtype, output_transpose);
-            }
-        }
-    }
-
-    return 0;
-}
 
 static int convrot_A(const Mat& A, Mat& A_rotated, int M, int K, int transA, int group, const Option& opt)
 {
@@ -9030,7 +8864,7 @@ int Gemm_loongarch::create_pipeline_wq_fp32(const Option& opt)
     get_optimal_tile_mnk_wq_fp32(0, N, K, 0, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads);
 
     Mat B_descales;
-    if (weight_bits == 8 && get_weight_descales(B_descales) != 0)
+    if (weight_bits == 8 && make_B_descales(B_descales) != 0)
         return -100;
 
     const int block_count = (K - 1) / weight_block_size + 1;
@@ -9069,13 +8903,15 @@ int Gemm_loongarch::create_pipeline_wq_fp32(const Option& opt)
 }
 
 static int gemm_BT_loongarch_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_descales, const Mat& C, Mat& top_blob, int broadcast_type_C, int N, int K, int transA, int output_transpose,
-                                     float alpha, float beta, int weight_bits, int block_size, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, bool align_tile_k, const Option& opt)
+                                     float alpha, float beta, int weight_bits, int block_size, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, const Option& opt)
 {
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
     const int nT = opt.num_threads;
 
     int TILE_M, TILE_N, TILE_K;
-    get_optimal_tile_mnk_wq_fp32(M, N, K, align_tile_k ? block_size : 0, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
+    get_optimal_tile_mnk_wq_fp32(M, N, K, block_size, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
+    if (block_size == 0)
+        block_size = K;
 
     const int nn_M = (M + TILE_M - 1) / TILE_M;
     const int nn_N = (N + TILE_N - 1) / TILE_N;
@@ -9175,7 +9011,7 @@ int Gemm_loongarch::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::v
     const int K = constantK;
 
     Mat C = constantC ? C_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
-    const int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
+    const int broadcast_type_C = resolve_broadcast_type_C(C, M, N);
 
     Mat A_rotated;
     if (weight_int8_rotation)
@@ -9199,8 +9035,9 @@ int Gemm_loongarch::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::v
     if (top_blob.empty())
         return -100;
 
+    const int block_size = (weight_block_quantize || quantize_term == 900) ? weight_block_size : 0;
     int ret = gemm_BT_loongarch_wq_fp32(A, BT_data, BT_data_descales, C, top_blob, broadcast_type_C, N, K, transA_wq, output_transpose, alpha, beta,
-                                        weight_bits, weight_block_size, constant_TILE_M, constant_TILE_N, constant_TILE_K, weight_block_quantize || quantize_term == 900, opt);
+                                        weight_bits, block_size, constant_TILE_M, constant_TILE_N, constant_TILE_K, opt);
     if (ret != 0)
         return ret;
 
@@ -9221,7 +9058,7 @@ int Gemm_loongarch::create_pipeline_wq_int8(const Option& opt)
     const int N = constantN;
     const int K = constantK;
     const int block_size = weight_block_size;
-    const int block_count = (K + block_size - 1) / block_size;
+    const int block_count = (K - 1) / block_size + 1;
 
     BT_data.create(K, N, (size_t)1u);
     BT_data_descales.create(block_count, N);
@@ -9236,7 +9073,7 @@ int Gemm_loongarch::create_pipeline_wq_int8(const Option& opt)
     get_optimal_tile_mnk_wq_int8(0, N, K, block_size, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads);
 
     Mat B_descales;
-    if (!weight_block_quantize && get_weight_descales(B_descales) != 0)
+    if (!weight_block_quantize && make_B_descales(B_descales) != 0)
         return -100;
     const Mat& B_scales = weight_block_quantize ? B_data_quantize_scales : B_descales;
 
@@ -9258,6 +9095,173 @@ int Gemm_loongarch::create_pipeline_wq_int8(const Option& opt)
         B_data.release();
         B_data_quantize_scales.release();
         B_data_descales.release();
+    }
+
+    return 0;
+}
+
+struct gemm_loongarch_wq_int8_omp_args
+{
+    int TILE_M;
+    int TILE_N;
+    int TILE_K;
+    int block_size;
+    int broadcast_type_C;
+    int transA;
+    int output_transpose;
+    float alpha;
+    float beta;
+    int output_elemtype;
+};
+
+static int gemm_BT_loongarch_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descales, const Mat& input_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int N, int K, int block_size, int transA, int output_transpose, float alpha, float beta, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, int output_elemtype, const Option& opt)
+{
+    const int nT = opt.num_threads;
+    const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h) * A.elempack;
+    const int block_count = BT_descales.w;
+    int TILE_M, TILE_N, TILE_K;
+    get_optimal_tile_mnk_wq_int8(M, N, K, block_size, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
+
+    const int tile_m = std::min(M, TILE_M);
+    const int tile_n = std::min(N, TILE_N);
+    const int nn_M = (M + TILE_M - 1) / TILE_M;
+    const int nn_N = (N + TILE_N - 1) / TILE_N;
+    const int nn_K = (K + TILE_K - 1) / TILE_K;
+    Mat topT(tile_n * tile_m, 1, nT, (size_t)4u, opt.workspace_allocator);
+    if (topT.empty())
+        return -100;
+
+    const struct gemm_loongarch_wq_int8_omp_args args = {TILE_M, TILE_N, TILE_K, block_size, broadcast_type_C, transA, output_transpose, alpha, beta, output_elemtype};
+
+    if (nT > nn_M)
+    {
+        Mat AT(tile_m, K, nn_M, (size_t)1u, opt.workspace_allocator);
+        Mat AT_descales(tile_m, block_count, nn_M, (size_t)4u, opt.workspace_allocator);
+        if (AT.empty() || AT_descales.empty())
+            return -100;
+
+        const int nn_MK = nn_M * nn_K;
+        #pragma omp parallel for num_threads(nT)
+        for (int ppik = 0; ppik < nn_MK; ppik++)
+        {
+            // shadowed variable for less openmp task args
+            const int TILE_M = args.TILE_M;
+            const int TILE_K = args.TILE_K;
+            const int block_size = args.block_size;
+            const int transA = args.transA;
+
+            const int ppi = ppik / nn_K;
+            const int ppk = ppik % nn_K;
+            const int i = ppi * TILE_M;
+            const int k = ppk * TILE_K;
+            const int max_ii = std::min(M - i, TILE_M);
+            const int max_kk = std::min(K - k, TILE_K);
+            const int local_block_count = (max_kk + block_size - 1) / block_size;
+
+            Mat AT_channel = AT.channel(i / TILE_M);
+            Mat AT_descales_channel = AT_descales.channel(i / TILE_M);
+            Mat AT_tile(max_kk, max_ii, AT_channel.row<signed char>(k), (size_t)1u);
+            Mat AT_descales_tile(local_block_count, max_ii, AT_descales_channel.row<float>(k / block_size), (size_t)4u);
+
+            if (transA)
+                transpose_quantize_A_tile_wq_int8(A, AT_tile, AT_descales_tile, i, max_ii, k, max_kk, block_size, input_scales);
+            else
+                quantize_A_tile_wq_int8(A, AT_tile, AT_descales_tile, i, max_ii, k, max_kk, block_size, input_scales);
+        }
+
+        const int nn_MN = nn_M * nn_N;
+        #pragma omp parallel for num_threads(nT)
+        for (int ppij = 0; ppij < nn_MN; ppij++)
+        {
+            // shadowed variable for less openmp task args
+            const int TILE_M = args.TILE_M;
+            const int TILE_N = args.TILE_N;
+            const int TILE_K = args.TILE_K;
+            const int block_size = args.block_size;
+            const int broadcast_type_C = args.broadcast_type_C;
+            const int output_transpose = args.output_transpose;
+            const float alpha = args.alpha;
+            const float beta = args.beta;
+            const int output_elemtype = args.output_elemtype;
+
+            const int ppi = ppij / nn_N;
+            const int ppj = ppij % nn_N;
+            const int i = ppi * TILE_M;
+            const int j = ppj * TILE_N;
+            const int max_ii = std::min(M - i, TILE_M);
+            const int max_jj = std::min(N - j, TILE_N);
+            Mat BT_tile = BT.row_range(j, max_jj);
+            Mat BT_descales_tile = BT_descales.row_range(j, max_jj);
+            Mat topT_tile = topT.channel(get_omp_thread_num());
+            Mat AT_channel = AT.channel(i / TILE_M);
+            Mat AT_descales_channel = AT_descales.channel(i / TILE_M);
+            for (int k = 0; k < K; k += TILE_K)
+            {
+                const int max_kk = std::min(K - k, TILE_K);
+                const int local_block_count = (max_kk + block_size - 1) / block_size;
+                Mat AT_tile(max_kk, max_ii, AT_channel.row<signed char>(k), (size_t)1u);
+                Mat AT_descales_tile(local_block_count, max_ii, AT_descales_channel.row<float>(k / block_size), (size_t)4u);
+
+                gemm_transB_packed_tile_wq_int8(AT_tile, AT_descales_tile, BT_tile, BT_descales_tile, topT_tile, max_ii, max_jj, k, max_kk, block_size);
+            }
+            unpack_output_tile_wq_int8(topT_tile, C, top_blob, broadcast_type_C, i, max_ii, j, max_jj, alpha, beta, output_elemtype, output_transpose);
+        }
+    }
+    else
+    {
+        Mat ATX(tile_m, K, nT, (size_t)1u, opt.workspace_allocator);
+        Mat ATX_descales(tile_m, block_count, nT, (size_t)4u, opt.workspace_allocator);
+        if (ATX.empty() || ATX_descales.empty())
+            return -100;
+
+        #pragma omp parallel for num_threads(nT)
+        for (int ppi = 0; ppi < nn_M; ppi++)
+        {
+            // shadowed variable for less openmp task args
+            const int TILE_M = args.TILE_M;
+            const int TILE_N = args.TILE_N;
+            const int TILE_K = args.TILE_K;
+            const int block_size = args.block_size;
+            const int broadcast_type_C = args.broadcast_type_C;
+            const int transA = args.transA;
+            const int output_transpose = args.output_transpose;
+            const float alpha = args.alpha;
+            const float beta = args.beta;
+            const int output_elemtype = args.output_elemtype;
+
+            const int i = ppi * TILE_M;
+            const int max_ii = std::min(M - i, TILE_M);
+
+            const int tid = get_omp_thread_num();
+            Mat AT_channel = ATX.channel(tid);
+            Mat AT_descales_channel = ATX_descales.channel(tid);
+            Mat topT_tile = topT.channel(tid);
+
+            for (int j = 0; j < N; j += TILE_N)
+            {
+                const int max_jj = std::min(N - j, TILE_N);
+                Mat BT_tile = BT.row_range(j, max_jj);
+                Mat BT_descales_tile = BT_descales.row_range(j, max_jj);
+                for (int k = 0; k < K; k += TILE_K)
+                {
+                    const int max_kk = std::min(K - k, TILE_K);
+                    const int local_block_count = (max_kk + block_size - 1) / block_size;
+                    Mat AT_tile(max_kk, max_ii, AT_channel.row<signed char>(k), (size_t)1u);
+                    Mat AT_descales_tile(local_block_count, max_ii, AT_descales_channel.row<float>(k / block_size), (size_t)4u);
+
+                    if (j == 0)
+                    {
+                        if (transA)
+                            transpose_quantize_A_tile_wq_int8(A, AT_tile, AT_descales_tile, i, max_ii, k, max_kk, block_size, input_scales);
+                        else
+                            quantize_A_tile_wq_int8(A, AT_tile, AT_descales_tile, i, max_ii, k, max_kk, block_size, input_scales);
+                    }
+
+                    gemm_transB_packed_tile_wq_int8(AT_tile, AT_descales_tile, BT_tile, BT_descales_tile, topT_tile, max_ii, max_jj, k, max_kk, block_size);
+                }
+                unpack_output_tile_wq_int8(topT_tile, C, top_blob, broadcast_type_C, i, max_ii, j, max_jj, alpha, beta, output_elemtype, output_transpose);
+            }
+        }
     }
 
     return 0;
@@ -9285,7 +9289,7 @@ int Gemm_loongarch::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::v
     const int transA_wq = weight_int8_rotation ? 0 : transA;
 
     Mat C = constantC ? C_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
-    const int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
+    const int broadcast_type_C = resolve_broadcast_type_C(C, M, N);
 
     Mat C_fp32;
     if (!constantC && C.elembits() == 16)

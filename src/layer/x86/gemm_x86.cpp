@@ -5810,7 +5810,7 @@ int Gemm_x86::create_pipeline_wq_fp32(const Option& opt)
     get_optimal_tile_mnk_wq_fp32(0, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads);
 
     Mat B_descales;
-    if (weight_bits == 8 && get_weight_descales(B_descales) != 0)
+    if (weight_bits == 8 && make_B_descales(B_descales) != 0)
         return -100;
 
     const int block_count = (K - 1) / weight_block_size + 1;
@@ -5844,8 +5844,24 @@ int Gemm_x86::create_pipeline_wq_fp32(const Option& opt)
     // pre-multiply constant C with beta
     if (constantC && constant_broadcast_type_C != -1)
     {
-        if (scale_C(C_data, CT_data, beta, 0) != 0)
-            return -100;
+        CT_data = C_data;
+
+        if (beta != 1.f)
+        {
+            Mat C2;
+            C2.create_like(C_data);
+            if (C2.empty())
+                return -100;
+
+            // mapped weights may not have trailing padding
+            const size_t size = (size_t)C_data.w * C_data.h;
+            for (size_t i = 0; i < size; i++)
+            {
+                C2[i] = C_data[i] * beta;
+            }
+
+            CT_data = C2;
+        }
 
         if (opt.lightmode)
             C_data.release();
@@ -5978,15 +5994,22 @@ int Gemm_x86::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector<
     const int K = constantK;
 
     Mat C = constantC ? CT_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
-    const int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
+    const int broadcast_type_C = resolve_broadcast_type_C(C, M, N);
 
     if (!constantC && broadcast_type_C != -1 && beta != 1.f)
     {
-        Mat C_scaled;
-        if (scale_C(C, C_scaled, beta, opt.workspace_allocator) != 0)
+        Mat C2;
+        C2.create_like(C, opt.workspace_allocator);
+        if (C2.empty())
             return -100;
 
-        C = C_scaled;
+        const size_t size = (size_t)C.w * C.h;
+        for (size_t i = 0; i < size; i++)
+        {
+            C2[i] = C[i] * beta;
+        }
+
+        C = C2;
     }
 
     Mat A_rotated;
@@ -6072,7 +6095,7 @@ int Gemm_x86::create_pipeline_wq_int8(const Option& opt)
     }
 
     Mat B_descales;
-    if (!weight_block_quantize && get_weight_descales(B_descales) != 0)
+    if (!weight_block_quantize && make_B_descales(B_descales) != 0)
         return -100;
     const Mat& B_scales = weight_block_quantize ? B_data_quantize_scales : B_descales;
 
@@ -6211,7 +6234,7 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
                 Mat AT_tile(max_kk, tile_m, AT_channel.row<signed char>(k), (size_t)1u);
                 Mat AT_descales_tile(local_block_count, tile_m, AT_descales_channel.row<float>(k / block_size), (size_t)4u);
 
-                gemm_transB_packed_tile_wq_int8(AT_tile, AT_descales_tile, BT_tile, BT_descales_tile, topT_tile, max_ii, max_jj, k, max_kk, K, block_size);
+                gemm_transB_packed_tile_wq_int8(AT_tile, AT_descales_tile, BT_tile, BT_descales_tile, topT_tile, max_ii, max_jj, k, max_kk, block_size);
             }
 
             unpack_output_tile_wq_int8(topT_tile, C, top_blob, broadcast_type_C, i, max_ii, j, max_jj, alpha, beta, output_elemtype, output_transpose);
@@ -6273,7 +6296,7 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
                     Mat AT_tile(max_kk, tile_m, AT_channel.row<signed char>(k), (size_t)1u);
                     Mat AT_descales_tile(local_block_count, tile_m, AT_descales_channel.row<float>(k / block_size), (size_t)4u);
 
-                    gemm_transB_packed_tile_wq_int8(AT_tile, AT_descales_tile, BT_tile, BT_descales_tile, topT_tile, max_ii, max_jj, k, max_kk, K, block_size);
+                    gemm_transB_packed_tile_wq_int8(AT_tile, AT_descales_tile, BT_tile, BT_descales_tile, topT_tile, max_ii, max_jj, k, max_kk, block_size);
                 }
 
                 unpack_output_tile_wq_int8(topT_tile, C, top_blob, broadcast_type_C, i, max_ii, j, max_jj, alpha, beta, output_elemtype, output_transpose);
@@ -6302,7 +6325,7 @@ int Gemm_x86::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
     const int transA_wq = weight_int8_rotation ? 0 : transA;
 
     Mat C = constantC ? C_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
-    const int broadcast_type_C = constantC ? constant_broadcast_type_C : get_broadcast_type_C(C, M, N);
+    const int broadcast_type_C = resolve_broadcast_type_C(C, M, N);
 
 #if NCNN_BF16
     if (!constantC && C.elembits() == 16)

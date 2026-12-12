@@ -1970,7 +1970,7 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
             C = C0;
         }
 
-        broadcast_type_C = get_broadcast_type_C(C.shape(), M, N);
+        broadcast_type_C = resolve_broadcast_type_C(C.shape(), M, N);
     }
 
     const int top_w = output_transpose ? M : N;

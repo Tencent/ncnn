@@ -8,7 +8,7 @@
 #include <string.h>
 
 #if NCNN_WEIGHT_QUANT
-static ncnn::ParamDict make_gemm_param(int mode, int N, int K)
+static ncnn::ParamDict make_gemm_param(int quantize_term, int N, int K)
 {
     ncnn::ParamDict pd;
     pd.set(3, 1);     // transB
@@ -17,7 +17,7 @@ static ncnn::ParamDict make_gemm_param(int mode, int N, int K)
     pd.set(8, N);     // constantN
     pd.set(9, K);     // constantK
     pd.set(10, -1);   // constant_broadcast_type_C
-    pd.set(18, mode); // quantize_term
+    pd.set(18, quantize_term); // quantize_term
     return pd;
 }
 
@@ -46,9 +46,9 @@ static int convrot_sign(int i, int j, int group)
     return sign;
 }
 
-static int test_gemm_weight_int8(int mode, int M, int N, int K, const ncnn::Option& opt, int group = 0, int transA = 0, int output_transpose = 0, int output_N1M = 0, int tile = 0, int output_elempack = 0)
+static int test_gemm_weight_int8(int quantize_term, int M, int N, int K, const ncnn::Option& opt, int group = 0, int transA = 0, int output_transpose = 0, int output_N1M = 0, int tile = 0, int output_elempack = 0)
 {
-    const int block_size = mode == 900 ? 32 : K;
+    const int block_size = quantize_term == 900 ? 32 : K;
     const int blocks = K / block_size;
 
     ncnn::Mat A(transA ? M : K, transA ? K : M);
@@ -81,7 +81,7 @@ static int test_gemm_weight_int8(int mode, int M, int N, int K, const ncnn::Opti
     std::vector<ncnn::Mat> weights(3);
     weights[0].create(K, N, (size_t)1u);
     weights[1].create(N, 1);
-    if (mode == 900)
+    if (quantize_term == 900)
         weights[2].create(N * blocks * 2, (size_t)1u);
     else
         weights[2].create(1, N);
@@ -92,7 +92,7 @@ static int test_gemm_weight_int8(int mode, int M, int N, int K, const ncnn::Opti
         for (int b = 0; b < blocks; b++)
         {
             const float scale = n == 1 && b == 0 ? 0.f : (b % 2 == 0 ? 1.f : -1.f) / (32 << ((n + b) % 4));
-            if (mode == 900)
+            if (quantize_term == 900)
             {
                 unsigned char* scales = weights[2];
                 const unsigned short fp16 = ncnn::float32_to_float16(scale);
@@ -114,7 +114,7 @@ static int test_gemm_weight_int8(int mode, int M, int N, int K, const ncnn::Opti
         }
     }
 
-    ncnn::ParamDict pd = make_gemm_param(mode, N, K);
+    ncnn::ParamDict pd = make_gemm_param(quantize_term, N, K);
     pd.set(0, 0.5f); // alpha
     pd.set(1, 2.f);  // beta
     pd.set(2, transA);
@@ -177,8 +177,8 @@ static int test_gemm_weight_int8(int mode, int M, int N, int K, const ncnn::Opti
     }
 
     if (ret != 0)
-        fprintf(stderr, "test_gemm_weight_int8 failed mode=%d M=%d N=%d K=%d group=%d transA=%d output_transpose=%d output_N1M=%d tile=%d pack=%d int8=%d vulkan=%d fp16=%d bf16=%d\n",
-                mode, M, N, K, group, transA, output_transpose, output_N1M, tile, output_elempack, opt.use_int8_inference, opt.use_vulkan_compute, opt.use_fp16_storage, opt.use_bf16_storage);
+        fprintf(stderr, "test_gemm_weight_int8 failed quantize_term=%d M=%d N=%d K=%d group=%d transA=%d output_transpose=%d output_N1M=%d tile=%d pack=%d int8=%d vulkan=%d fp16=%d bf16=%d\n",
+                quantize_term, M, N, K, group, transA, output_transpose, output_N1M, tile, output_elempack, opt.use_int8_inference, opt.use_vulkan_compute, opt.use_fp16_storage, opt.use_bf16_storage);
 
     return ret;
 }
@@ -226,10 +226,10 @@ static int test_gemm_int8_accumulation(int M, int N)
     return ret;
 }
 
-static int test_gemm_weight_int8_pack(int mode, int M, int N, int output_elempack, int output_transpose = 0, int tile_n = 0)
+static int test_gemm_weight_int8_pack(int quantize_term, int M, int N, int output_elempack, int output_transpose = 0, int tile_n = 0)
 {
     const int K = 32;
-    ncnn::ParamDict pd = make_gemm_param(mode, N, K);
+    ncnn::ParamDict pd = make_gemm_param(quantize_term, N, K);
     pd.set(12, output_elempack);
     pd.set(14, output_transpose);
     pd.set(21, tile_n);
@@ -242,7 +242,7 @@ static int test_gemm_weight_int8_pack(int mode, int M, int N, int output_elempac
     for (int j = 0; j < N; j++)
         weights[0].row_range(j, 1).fill<signed char>((signed char)(j % 7 + 1));
 
-    if (mode == 900)
+    if (quantize_term == 900)
     {
         weights[1].create(N * 2, (size_t)1u);
         unsigned char* d = weights[1];
@@ -289,8 +289,8 @@ static int test_gemm_weight_int8_pack(int mode, int M, int N, int output_elempac
 
     if (ret != 0 || out.elempack != expected_pack || CompareMat(ref, out) != 0)
     {
-        fprintf(stderr, "test_gemm_weight_int8_pack failed mode=%d M=%d N=%d output_transpose=%d tile_n=%d pack=%d expected=%d actual=%d\n",
-                mode, M, N, output_transpose, tile_n, output_elempack, expected_pack, out.elempack);
+        fprintf(stderr, "test_gemm_weight_int8_pack failed quantize_term=%d M=%d N=%d output_transpose=%d tile_n=%d pack=%d expected=%d actual=%d\n",
+                quantize_term, M, N, output_transpose, tile_n, output_elempack, expected_pack, out.elempack);
         return -1;
     }
 
@@ -467,11 +467,11 @@ static int test_gemm_int8s_broadcast(int M, int N, int K, int transA, int broadc
     return ret;
 }
 
-static int test_gemm_weight_int8_dynamic_m(int mode)
+static int test_gemm_weight_int8_dynamic_m(int quantize_term)
 {
     const int K = 32;
     const int N = 4;
-    ncnn::ParamDict pd = make_gemm_param(mode, N, K);
+    ncnn::ParamDict pd = make_gemm_param(quantize_term, N, K);
     pd.set(7, 1); // traced M
 
     ncnn::Mat A(K, 3);
@@ -480,7 +480,7 @@ static int test_gemm_weight_int8_dynamic_m(int mode)
     std::vector<ncnn::Mat> weights(2);
     weights[0].create(K, N, (size_t)1u);
     weights[0].fill<signed char>(1);
-    if (mode == 900)
+    if (quantize_term == 900)
     {
         weights[1].create(2, N, (size_t)1u);
         for (int j = 0; j < N; j++)
@@ -502,7 +502,7 @@ static int test_gemm_weight_int8_dynamic_m(int mode)
     int ret = test_layer_naive(ncnn::layer_to_index("Gemm"), pd, weights, A, out, 0);
     if (ret != 0 || CompareMat(ref, out) != 0)
     {
-        fprintf(stderr, "test_gemm_weight_int8_dynamic_m failed mode=%d\n", mode);
+        fprintf(stderr, "test_gemm_weight_int8_dynamic_m failed quantize_term=%d\n", quantize_term);
         return -1;
     }
 

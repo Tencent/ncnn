@@ -211,17 +211,6 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
     }
 }
 
-#if __AVX512F__
-static inline __m128i unpack_int4x16(const unsigned char* ptr)
-{
-    __m128i _v = _mm_loadl_epi64((const __m128i*)ptr);
-    __m128i _mask = _mm_set1_epi8(15);
-    __m128i _sign = _mm_set1_epi8(8);
-    _v = _mm_unpacklo_epi8(_mm_and_si128(_v, _mask), _mm_and_si128(_mm_srli_epi16(_v, 4), _mask));
-    return _mm_sub_epi8(_mm_xor_si128(_v, _sign), _sign);
-}
-#endif // __AVX512F__
-
 static void dequantize_B_tile_int4s(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j, int max_jj, int k, int max_kk, int block_size)
 {
     const int k_end = k + max_kk;
@@ -246,9 +235,13 @@ static void dequantize_B_tile_int4s(const Mat& B, const Mat& B_descales, Mat& BT
 
             const unsigned char* p = pB + (size_t)k0 * 8;
             __m512 _descale = _mm512_load_ps(descales);
+            __m128i _mask = _mm_set1_epi8(15);
+            __m128i _sign = _mm_set1_epi8(8);
             for (int kk = 0; kk < max_kk0; kk++)
             {
-                __m128i _v = unpack_int4x16(p);
+                __m128i _v = _mm_loadl_epi64((const __m128i*)p);
+                _v = _mm_unpacklo_epi8(_mm_and_si128(_v, _mask), _mm_and_si128(_mm_srli_epi16(_v, 4), _mask));
+                _v = _mm_sub_epi8(_mm_xor_si128(_v, _sign), _sign);
                 __m512 _f = _mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(_v));
                 _mm512_store_ps(pp, _mm512_mul_ps(_f, _descale));
                 p += 8;
