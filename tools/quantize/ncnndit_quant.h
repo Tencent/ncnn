@@ -260,20 +260,25 @@ static inline void convrot_row(float* ptr, int K, int group)
     }
 }
 
-static inline int quantize_dit_gemm_int8(const ncnn::Gemm* op, const DiTQuantizeParams& params, ncnn::Mat& descales, ncnn::Mat* weight_data_quantized, int num_threads)
+static inline int quantize_dit_weight(const ncnn::Gemm* op, const DiTQuantizeParams& params, ncnn::Mat& scales, ncnn::Mat* weight_data_quantized, int num_threads)
 {
     const int N = op->constantN;
     const int K = op->constantK;
-    const bool compute_descales = descales.empty();
-    if (compute_descales)
+    const int block_count = params.bits == 8 ? 1 : (K - 1) / params.block_size + 1;
+    const bool compute_scales = scales.empty();
+    if (compute_scales)
     {
-        descales.create(N);
-        if (descales.empty())
+        if (params.bits == 8)
+            scales.create(N);
+        else
+            scales.create(block_count, N);
+        if (scales.empty())
             return -100;
     }
     if (weight_data_quantized)
     {
-        weight_data_quantized->create(K, N, (size_t)1u);
+        const int packed_k_bytes = llm_weight_quantize_packed_k_bytes(K, params.bits);
+        weight_data_quantized->create(packed_k_bytes, N, (size_t)1u);
         if (weight_data_quantized->empty())
             return -100;
     }
@@ -307,77 +312,47 @@ static inline int quantize_dit_gemm_int8(const ncnn::Gemm* op, const DiTQuantize
             ptr = row;
         }
 
-        if (compute_descales)
+        if (params.bits == 8)
         {
-            float absmax = 0.f;
+            float* descales = scales;
+            if (compute_scales)
+            {
+                float absmax = 0.f;
+                for (int k = 0; k < K; k++)
+                    absmax = std::max(absmax, fabsf(ptr[k]));
+
+                if (absmax != 0.f && params.method == LLM_QUANT_METHOD_MSECLIP)
+                    descales[n] = 1.f / choose_weight_scale(ptr, K, 8, params.method, absmax);
+                else
+                    descales[n] = absmax / 127.f;
+            }
+
+            if (!weight_data_quantized)
+                continue;
+
+            signed char* outptr = weight_data_quantized->row<signed char>(n);
+            const float scale = descales[n] == 0.f ? 0.f : 1.f / descales[n];
             for (int k = 0; k < K; k++)
-                absmax = std::max(absmax, fabsf(ptr[k]));
-
-            if (absmax != 0.f && params.method == LLM_QUANT_METHOD_MSECLIP)
-                descales[n] = 1.f / choose_weight_scale(ptr, K, 8, params.method, absmax);
-            else
-                descales[n] = absmax / 127.f;
+            {
+                outptr[k] = (signed char)float2int_weight(ptr[k] * scale, 8);
+            }
         }
-
-        if (!weight_data_quantized)
-            continue;
-
-        signed char* outptr = weight_data_quantized->row<signed char>(n);
-        const float scale = descales[n] == 0.f ? 0.f : 1.f / descales[n];
-        for (int k = 0; k < K; k++)
+        else
         {
-            outptr[k] = (signed char)float2int_weight(ptr[k] * scale, 8);
+            float* scale_ptr = scales.row(n);
+            if (compute_scales)
+                make_weight_scales_row(ptr, K, block_count, params.block_size, params.bits, params.method, scale_ptr);
+
+            if (weight_data_quantized)
+            {
+                unsigned char* qptr = weight_data_quantized->row<unsigned char>(n);
+                memset(qptr, 0, weight_data_quantized->w);
+                pack_weight_data_row(ptr, K, block_count, params.block_size, params.bits, scale_ptr, qptr);
+            }
         }
     }
 
     return 0;
-}
-
-static inline int quantize_dit_gemm_blocks(const ncnn::Gemm* op, const DiTQuantizeParams& params, ncnn::Mat& scales, ncnn::Mat* weight_data_quantized, int num_threads)
-{
-    ncnn::Mat BT;
-    if (op->transB)
-    {
-        BT = op->B_data;
-    }
-    else
-    {
-        const int K = op->constantK;
-        const int N = op->constantN;
-        BT.create(K, N);
-        if (BT.empty())
-            return -100;
-
-        const float* B = op->B_data;
-        #pragma omp parallel for num_threads(num_threads)
-        for (int n = 0; n < N; n++)
-        {
-            const float* ptr = B + n;
-            float* outptr = BT.row(n);
-            for (int k = 0; k < K; k++)
-                outptr[k] = ptr[(size_t)k * N];
-        }
-    }
-
-    if (scales.empty())
-    {
-        const int ret = make_weight_scales(BT, params.block_size, params.bits, params.method, scales, num_threads);
-        if (ret != 0)
-            return ret;
-    }
-
-    if (weight_data_quantized)
-        return pack_weight_data(BT, scales, params.block_size, params.bits, *weight_data_quantized, num_threads);
-
-    return 0;
-}
-
-static inline int quantize_dit_weight(const ncnn::Gemm* op, const DiTQuantizeParams& params, ncnn::Mat& scales, ncnn::Mat* weight_data_quantized, int num_threads)
-{
-    if (params.bits == 8)
-        return quantize_dit_gemm_int8(op, params, scales, weight_data_quantized, num_threads);
-
-    return quantize_dit_gemm_blocks(op, params, scales, weight_data_quantized, num_threads);
 }
 
 #endif // NCNNDIT_QUANT_H

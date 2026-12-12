@@ -232,6 +232,16 @@ static inline float choose_weight_scale(const float* ptr, int size, int weight_b
     return best_scale;
 }
 
+static inline void make_weight_scales_row(const float* ptr, int K, int block_count, int block_size, int weight_bits, int method, float* scale_ptr)
+{
+    for (int b = 0; b < block_count; b++)
+    {
+        const int k0 = b * block_size;
+        const int max_kk = std::min(block_size, K - k0);
+        scale_ptr[b] = choose_weight_scale(ptr + k0, max_kk, weight_bits, method);
+    }
+}
+
 static inline int make_weight_scales(const ncnn::Mat& weight_data, int block_size, int weight_bits, int method, ncnn::Mat& weight_data_quantize_scales, int num_threads = 1)
 {
     const int constantN = weight_data.h;
@@ -248,15 +258,26 @@ static inline int make_weight_scales(const ncnn::Mat& weight_data, int block_siz
         const float* ptr = weight_data.row(n);
         float* scale_ptr = weight_data_quantize_scales.row(n);
 
-        for (int b = 0; b < block_count; b++)
-        {
-            const int k0 = b * block_size;
-            const int max_kk = std::min(block_size, constantK - k0);
-            scale_ptr[b] = choose_weight_scale(ptr + k0, max_kk, weight_bits, method);
-        }
+        make_weight_scales_row(ptr, constantK, block_count, block_size, weight_bits, method, scale_ptr);
     }
 
     return 0;
+}
+
+static inline void pack_weight_data_row(const float* ptr, int K, int block_count, int block_size, int weight_bits, const float* scale_ptr, unsigned char* qptr)
+{
+    for (int b = 0; b < block_count; b++)
+    {
+        const int k0 = b * block_size;
+        const int max_kk = std::min(block_size, K - k0);
+        const float scale = scale_ptr[b];
+
+        for (int k = 0; k < max_kk; k++)
+        {
+            const int q = float2int_weight(ptr[k0 + k] * scale, weight_bits);
+            pack_signed_weight(qptr, k0 + k, weight_bits, q);
+        }
+    }
 }
 
 static inline int pack_weight_data(const ncnn::Mat& weight_data, const ncnn::Mat& weight_data_quantize_scales, int block_size, int weight_bits, ncnn::Mat& weight_data_quantized, int num_threads = 1)
@@ -286,18 +307,7 @@ static inline int pack_weight_data(const ncnn::Mat& weight_data, const ncnn::Mat
         const float* scale_ptr = weight_data_quantize_scales.row(n);
         unsigned char* qptr = weight_data_quantized.row<unsigned char>(n);
 
-        for (int b = 0; b < block_count; b++)
-        {
-            const int k0 = b * block_size;
-            const int max_kk = std::min(block_size, constantK - k0);
-            const float scale = scale_ptr[b];
-
-            for (int k = 0; k < max_kk; k++)
-            {
-                const int q = float2int_weight(ptr[k0 + k] * scale, weight_bits);
-                pack_signed_weight(qptr, k0 + k, weight_bits, q);
-            }
-        }
+        pack_weight_data_row(ptr, constantK, block_count, block_size, weight_bits, scale_ptr, qptr);
     }
 
     return 0;
