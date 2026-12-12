@@ -5765,19 +5765,15 @@ int Gemm_mips::forward_bf16s(const std::vector<Mat>& bottom_blobs, std::vector<M
 #endif
 #include "gemm_wq_int8.h"
 
-static int convrot_A(const Mat& A, Mat& A_rotated, int M, int K, int transA, int group, const Option& opt)
+static void convrot_A_tile(const Mat& A, Mat& A_tile, int i0, int max_ii, int k0, int transA, int group)
 {
-    A_rotated.create(K, M, (size_t)4u, opt.workspace_allocator);
-    if (A_rotated.empty())
-        return -100;
-
+    const int K = A_tile.w;
     const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
-    const float* ptrA = A;
-    const int num_threads = std::min(M, opt.num_threads);
-    #pragma omp parallel for num_threads(num_threads)
-    for (int i = 0; i < M; i++)
+    const float* ptrA = (const float*)A + (transA ? k0 * A_hstep + i0 : i0 * A_hstep + k0);
+
+    for (int i = 0; i < max_ii; i++)
     {
-        float* ptr = A_rotated.row(i);
+        float* ptr = A_tile.row(i);
         if (transA)
         {
             for (int k = 0; k < K; k++)
@@ -5845,8 +5841,6 @@ static int convrot_A(const Mat& A, Mat& A_rotated, int M, int K, int transA, int
         }
 #endif // __mips_msa
     }
-
-    return 0;
 }
 
 static void get_optimal_tile_mnk_wq_fp32(int M, int N, int K, int block_size, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, int& TILE_M, int& TILE_N, int& TILE_K, int nT)
@@ -5934,7 +5928,7 @@ int Gemm_mips::create_pipeline_wq_fp32(const Option& opt)
     return 0;
 }
 
-static int gemm_BT_mips_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_descales, const Mat& C, Mat& top_blob, int broadcast_type_C, int N, int K, int transA, int output_transpose,
+static int gemm_BT_mips_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_descales, const Mat& C, Mat& top_blob, int broadcast_type_C, int N, int K, int transA, int rotation, int output_transpose,
                                 float alpha, float beta, int weight_bits, int block_size, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, const Option& opt)
 {
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
@@ -5944,6 +5938,9 @@ static int gemm_BT_mips_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_desca
     get_optimal_tile_mnk_wq_fp32(M, N, K, block_size, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
     if (block_size == 0)
         block_size = K;
+
+    if (rotation)
+        TILE_K = std::max(rotation, TILE_K / rotation * rotation);
 
     const int nn_M = (M + TILE_M - 1) / TILE_M;
     const int nn_N = (N + TILE_N - 1) / TILE_N;
@@ -5971,7 +5968,16 @@ static int gemm_BT_mips_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_desca
     }
 
     const int nn_MK = nn_M * nn_K;
-    #pragma omp parallel for num_threads(nT)
+    const int num_threads_A = std::min(nT, nn_MK);
+    Mat A_rotated;
+    if (rotation)
+    {
+        A_rotated.create(tile_k, tile_m, num_threads_A, (size_t)4u, opt.workspace_allocator);
+        if (A_rotated.empty())
+            return -100;
+    }
+
+    #pragma omp parallel for num_threads(num_threads_A)
     for (int ppik = 0; ppik < nn_MK; ppik++)
     {
         const int ppi = ppik / nn_K;
@@ -5982,6 +5988,13 @@ static int gemm_BT_mips_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_desca
         const int max_kk = std::min(K - k, TILE_K);
 
         Mat AT_tile = AT.channel(ppi).row_range(ppk, 1);
+        if (rotation)
+        {
+            Mat A_tile(max_kk, max_ii, A_rotated.channel(get_omp_thread_num()).data);
+            convrot_A_tile(A, A_tile, i, max_ii, k, transA, rotation);
+            pack_A_tile(A_tile, AT_tile, 0, max_ii, 0, max_kk);
+            continue;
+        }
         if (transA)
             transpose_pack_A_tile(A, AT_tile, i, max_ii, k, max_kk);
         else
@@ -6037,23 +6050,13 @@ static int gemm_BT_mips_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_desca
 
 int Gemm_mips::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
-    const Mat& A0 = bottom_blobs[0];
-    const int M = transA ? A0.w : (A0.dims == 3 ? A0.c : A0.h);
+    const Mat& A = bottom_blobs[0];
+    const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
     const int N = constantN;
     const int K = constantK;
 
     Mat C = constantC ? C_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
     const int broadcast_type_C = resolve_broadcast_type_C(C, M, N);
-
-    Mat A_rotated;
-    if (weight_int8_rotation)
-    {
-        int ret = convrot_A(A0, A_rotated, M, K, transA, weight_int8_rotation, opt);
-        if (ret != 0)
-            return ret;
-    }
-    const Mat& A = weight_int8_rotation ? A_rotated : A0;
-    const int transA_wq = weight_int8_rotation ? 0 : transA;
 
     const int outw = output_transpose ? M : N;
     const int outh = output_transpose ? N : M;
@@ -6068,7 +6071,7 @@ int Gemm_mips::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector
         return -100;
 
     const int block_size = (weight_block_quantize || quantize_term == 900) ? weight_block_size : 0;
-    int ret = gemm_BT_mips_wq_fp32(A, BT_data, BT_data_descales, C, top_blob, broadcast_type_C, N, K, transA_wq, output_transpose, alpha, beta,
+    int ret = gemm_BT_mips_wq_fp32(A, BT_data, BT_data_descales, C, top_blob, broadcast_type_C, N, K, transA, weight_int8_rotation, output_transpose, alpha, beta,
                                    weight_bits, block_size, constant_TILE_M, constant_TILE_N, constant_TILE_K, opt);
     if (ret != 0)
         return ret;
@@ -6132,6 +6135,21 @@ int Gemm_mips::create_pipeline_wq_int8(const Option& opt)
     return 0;
 }
 
+static void convrot_quantize_A_tile_wq_int8(const Mat& A, Mat& A_tile, Mat& AT_tile, Mat& AT_descales_tile, int i, int max_ii, int transA, int rotation)
+{
+    // channel-wise quantization uses one descale for the whole row
+    const int K = A_tile.w;
+    for (int ii = 0; ii < max_ii; ii += A_tile.h)
+    {
+        const int max_ii0 = std::min(A_tile.h, max_ii - ii);
+        convrot_A_tile(A, A_tile, i + ii, max_ii0, 0, transA, rotation);
+
+        Mat AT = AT_tile.row_range(ii, max_ii0);
+        Mat AT_descales = AT_descales_tile.row_range(ii, max_ii0);
+        quantize_A_tile_wq_int8(A_tile, AT, AT_descales, 0, max_ii0, 0, K, K, Mat());
+    }
+}
+
 struct gemm_mips_wq_int8_omp_args
 {
     int TILE_M;
@@ -6140,13 +6158,14 @@ struct gemm_mips_wq_int8_omp_args
     int block_size;
     int broadcast_type_C;
     int transA;
+    int rotation;
     int output_transpose;
     float alpha;
     float beta;
     int output_elemtype;
 };
 
-static int gemm_BT_mips_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descales, const Mat& input_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int N, int K, int block_size, int transA, int output_transpose, float alpha, float beta, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, int output_elemtype, const Option& opt)
+static int gemm_BT_mips_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descales, const Mat& input_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int N, int K, int block_size, int transA, int rotation, int output_transpose, float alpha, float beta, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, int output_elemtype, const Option& opt)
 {
     const int nT = opt.num_threads;
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h) * A.elempack;
@@ -6171,11 +6190,20 @@ static int gemm_BT_mips_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_desca
     const int nn_N = (N + TILE_N - 1) / TILE_N;
     const int nn_K = (K + TILE_K - 1) / TILE_K;
 
+    Mat A_rotated;
+    if (rotation)
+    {
+        A_rotated.create(K, std::min(tile_m, 8), std::min(nT, nn_M), (size_t)4u, opt.workspace_allocator);
+        if (A_rotated.empty())
+            return -100;
+    }
+
+
     Mat topT(tile_m * tile_n, 1, nT, 4u, opt.workspace_allocator);
     if (topT.empty())
         return -100;
 
-    const struct gemm_mips_wq_int8_omp_args args = {TILE_M, TILE_N, TILE_K, block_size, broadcast_type_C, transA, output_transpose, alpha, beta, output_elemtype};
+    const struct gemm_mips_wq_int8_omp_args args = {TILE_M, TILE_N, TILE_K, block_size, broadcast_type_C, transA, rotation, output_transpose, alpha, beta, output_elemtype};
 
     if (nT > nn_M)
     {
@@ -6193,6 +6221,7 @@ static int gemm_BT_mips_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_desca
             const int TILE_K = args.TILE_K;
             const int block_size = args.block_size;
             const int transA = args.transA;
+            const int rotation = args.rotation;
 
             const int ppi = ppik / nn_K;
             const int ppk = ppik % nn_K;
@@ -6208,7 +6237,12 @@ static int gemm_BT_mips_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_desca
             Mat AT_tile(max_kk, max_ii, AT_channel.row<signed char>(k), (size_t)1u);
             Mat AT_descales_tile(local_block_count, max_ii, AT_descales_channel.row<float>(k / block_size), (size_t)4u);
 
-            if (transA)
+            if (rotation)
+            {
+                Mat A_tile = A_rotated.channel(ppi);
+                convrot_quantize_A_tile_wq_int8(A, A_tile, AT_tile, AT_descales_tile, i, max_ii, transA, rotation);
+            }
+            else if (transA)
                 transpose_quantize_A_tile_wq_int8(A, AT_tile, AT_descales_tile, i, max_ii, k, max_kk, block_size, input_scales);
             else
                 quantize_A_tile_wq_int8(A, AT_tile, AT_descales_tile, i, max_ii, k, max_kk, block_size, input_scales);
@@ -6274,6 +6308,7 @@ static int gemm_BT_mips_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_desca
             const int block_size = args.block_size;
             const int broadcast_type_C = args.broadcast_type_C;
             const int transA = args.transA;
+            const int rotation = args.rotation;
             const int output_transpose = args.output_transpose;
             const float alpha = args.alpha;
             const float beta = args.beta;
@@ -6295,7 +6330,12 @@ static int gemm_BT_mips_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_desca
                 Mat AT_tile(max_kk, max_ii, ATX_tile.row<signed char>(k), (size_t)1u);
                 Mat AT_descales_tile(local_block_count, max_ii, ATX_descales_tile.row<float>(k / block_size), (size_t)4u);
 
-                if (transA)
+                if (rotation)
+                {
+                    Mat A_tile = A_rotated.channel(tid);
+                    convrot_quantize_A_tile_wq_int8(A, A_tile, AT_tile, AT_descales_tile, i, max_ii, transA, rotation);
+                }
+                else if (transA)
                     transpose_quantize_A_tile_wq_int8(A, AT_tile, AT_descales_tile, i, max_ii, k, max_kk, block_size, input_scales);
                 else
                     quantize_A_tile_wq_int8(A, AT_tile, AT_descales_tile, i, max_ii, k, max_kk, block_size, input_scales);
@@ -6329,24 +6369,14 @@ static int gemm_BT_mips_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_desca
 
 int Gemm_mips::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
-    const Mat& A0 = bottom_blobs[0];
+    const Mat& A = bottom_blobs[0];
     const bool use_bf16_storage = support_bf16_storage && opt.use_bf16_storage;
 
     const int block_size = weight_block_size;
 
-    const int M = transA ? A0.w : (A0.dims == 3 ? A0.c : A0.h) * A0.elempack;
+    const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h) * A.elempack;
     const int N = constantN;
     const int K = constantK;
-
-    Mat A_rotated;
-    if (weight_int8_rotation)
-    {
-        int ret = convrot_A(A0, A_rotated, M, K, transA, weight_int8_rotation, opt);
-        if (ret != 0)
-            return ret;
-    }
-    const Mat& A = weight_int8_rotation ? A_rotated : A0;
-    const int transA_wq = weight_int8_rotation ? 0 : transA;
 
     Mat C = constantC ? C_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
     const int broadcast_type_C = resolve_broadcast_type_C(C, M, N);
@@ -6418,7 +6448,7 @@ int Gemm_mips::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector
         return -100;
 
     int ret = gemm_BT_mips_wq_int8(A, BT_data, BT_data_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, block_size,
-                                   transA_wq, output_transpose, alpha, beta, constant_TILE_M, constant_TILE_N, constant_TILE_K, output_elemtype, opt);
+                                   transA, weight_int8_rotation, output_transpose, alpha, beta, constant_TILE_M, constant_TILE_N, constant_TILE_K, output_elemtype, opt);
     if (ret != 0)
         return ret;
 
