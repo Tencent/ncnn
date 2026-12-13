@@ -86,11 +86,16 @@ static void make_weight_block_quantize_param(const char* param_data, int quantiz
         if (!line_end)
             line_end = line + strlen(line);
 
+        // strip trailing '\r' from CRLF line endings (e.g. checked out with core.autocrlf on Windows)
+        const char* line_content_end = line_end;
+        if (line_content_end > line && line_content_end[-1] == '\r')
+            line_content_end--;
+
         bool use_weight_block_quantize = false;
         const char* quantize_term_ptr = 0;
         const char* quantize_term_end = 0;
 
-        if (line_end - line > 5 && memcmp(line, "Gemm ", 5) == 0)
+        if (line_content_end - line > 5 && memcmp(line, "Gemm ", 5) == 0)
         {
             int transA = 0;
             int transB = 0;
@@ -109,10 +114,10 @@ static void make_weight_block_quantize_param(const char* param_data, int quantiz
             int token_index = 0;
             const char* ptr = line;
 
-            while (ptr < line_end)
+            while (ptr < line_content_end)
             {
                 const char* token = ptr;
-                while (ptr < line_end && *ptr != ' ')
+                while (ptr < line_content_end && *ptr != ' ')
                     ptr++;
 
                 if (token_index == 2)
@@ -148,7 +153,7 @@ static void make_weight_block_quantize_param(const char* param_data, int quantiz
                     }
                 }
 
-                while (ptr < line_end && *ptr == ' ')
+                while (ptr < line_content_end && *ptr == ' ')
                     ptr++;
                 token_index++;
             }
@@ -159,29 +164,31 @@ static void make_weight_block_quantize_param(const char* param_data, int quantiz
         if (use_weight_block_quantize && quantize_term_ptr)
         {
             size_t old_size = param_data_wq.size();
-            param_data_wq.resize(old_size + quantize_term_ptr - line + quantize_term_param_length + line_end - quantize_term_end);
+            param_data_wq.resize(old_size + quantize_term_ptr - line + quantize_term_param_length + line_content_end - quantize_term_end);
             char* outptr = param_data_wq.data() + old_size;
             memcpy(outptr, line, quantize_term_ptr - line);
             outptr += quantize_term_ptr - line;
             memcpy(outptr, quantize_term_param, quantize_term_param_length);
             outptr += quantize_term_param_length;
-            memcpy(outptr, quantize_term_end, line_end - quantize_term_end);
+            memcpy(outptr, quantize_term_end, line_content_end - quantize_term_end);
         }
         else
         {
             size_t old_size = param_data_wq.size();
-            param_data_wq.resize(old_size + line_end - line + (use_weight_block_quantize ? quantize_term_param_length + 1 : 0));
+            param_data_wq.resize(old_size + line_content_end - line + (use_weight_block_quantize ? quantize_term_param_length + 1 : 0));
             char* outptr = param_data_wq.data() + old_size;
-            memcpy(outptr, line, line_end - line);
+            memcpy(outptr, line, line_content_end - line);
             if (use_weight_block_quantize)
             {
-                outptr[line_end - line] = ' ';
-                memcpy(outptr + (line_end - line) + 1, quantize_term_param, quantize_term_param_length);
+                outptr[line_content_end - line] = ' ';
+                memcpy(outptr + (line_content_end - line) + 1, quantize_term_param, quantize_term_param_length);
             }
         }
 
         if (*line_end == '\n')
         {
+            if (line_content_end != line_end)
+                param_data_wq.push_back('\r');
             param_data_wq.push_back('\n');
             line = line_end + 1;
         }
