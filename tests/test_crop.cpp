@@ -298,6 +298,87 @@ static int test_crop_load_param()
 }
 #endif // NCNN_VALIDATION
 
+// https://github.com/Tencent/ncnn/issues/7285
+static int test_crop_partial_output_params()
+{
+    // partial output params: outw/outh/outd given, outc unset (defaults to 0)
+    // outc == 0 must be treated as unspecified and keep all channels
+    {
+        ncnn::ParamDict pd;
+        pd.set(3, 10); // outw
+        pd.set(4, 10); // outh
+
+        ncnn::Mat a = RandomMat(20, 20, 6);
+
+        ncnn::Layer* op = ncnn::create_layer("Crop");
+
+        int ret = op->load_param(pd);
+        if (ret == 0)
+        {
+            ncnn::Option opt;
+            opt.num_threads = 1;
+
+            ret = op->create_pipeline(opt);
+            if (ret == 0)
+            {
+                ncnn::Mat b;
+                ret = op->forward(a, b, opt);
+                op->destroy_pipeline(opt);
+
+                if (ret != 0 || b.w != 10 || b.h != 10 || b.c != 6)
+                {
+                    fprintf(stderr, "test_crop_partial_output_params failed a=(%d %d %d %d) b=(%d %d %d %d) ret=%d\n", a.w, a.h, a.d, a.c, b.w, b.h, b.d, b.c, ret);
+                    ret = -1;
+                }
+            }
+        }
+
+        delete op;
+
+        if (ret != 0)
+            return ret;
+    }
+
+    {
+        ncnn::ParamDict pd;
+        pd.set(3, 10); // outw
+        pd.set(4, 10); // outh
+        pd.set(14, 2); // outd
+
+        ncnn::Mat a = RandomMat(20, 20, 4, 6);
+
+        ncnn::Layer* op = ncnn::create_layer("Crop");
+
+        int ret = op->load_param(pd);
+        if (ret == 0)
+        {
+            ncnn::Option opt;
+            opt.num_threads = 1;
+
+            ret = op->create_pipeline(opt);
+            if (ret == 0)
+            {
+                ncnn::Mat b;
+                ret = op->forward(a, b, opt);
+                op->destroy_pipeline(opt);
+
+                if (ret != 0 || b.w != 10 || b.h != 10 || b.d != 2 || b.c != 6)
+                {
+                    fprintf(stderr, "test_crop_partial_output_params dims4 failed a=(%d %d %d %d) b=(%d %d %d %d) ret=%d\n", a.w, a.h, a.d, a.c, b.w, b.h, b.d, b.c, ret);
+                    ret = -1;
+                }
+            }
+        }
+
+        delete op;
+
+        if (ret != 0)
+            return ret;
+    }
+
+    return 0;
+}
+
 // the 36-channel cases retain Vulkan pack4 crops; keep all 1d packing cases
 int main()
 {
@@ -316,6 +397,7 @@ int main()
            || test_crop_9(RandomMat(20, 20, 20, 48), TEST_LAYER_DISABLE_GPU_TESTING)
            || test_crop_9(RandomMat(15, 15, 15, 36))
            || test_crop_9(RandomMat(16, 16, 16, 33))
+           || test_crop_partial_output_params()
 #if NCNN_VALIDATION
            || test_crop_load_param()
 #endif // NCNN_VALIDATION
