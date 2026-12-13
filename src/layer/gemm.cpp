@@ -801,7 +801,8 @@ bool Gemm::use_wq_int8(const Option& opt) const
 // so I have to disable vectorize here
 __attribute__((optimize("no-tree-vectorize")))
 #endif
-int Gemm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
+int
+Gemm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
     const Mat& A = bottom_blobs[0];
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
