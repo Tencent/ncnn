@@ -174,35 +174,17 @@ static void embed_q8_0(const Mat& bottom_blob, const Mat& weight_data, const Mat
         const signed char* em = (const signed char*)weight_data + row_offset;
         const unsigned char* sptr = (const unsigned char*)descales + row_offset / 32 * 2;
 
-        if (bias_ptr)
+        for (int p = 0; p < num_output; p += 32)
         {
-            const float* ptr = bias_ptr;
-            for (int p = 0; p < num_output; p += 32)
+            const float descale_em = float16_to_float32(sptr[0] | (sptr[1] << 8));
+            for (int i = 0; i < 32; i++)
             {
-                const float descale_em = float16_to_float32(sptr[0] | (sptr[1] << 8));
-                for (int i = 0; i < 32; i++)
-                {
-                    outptr[i] = em[i] * descale_em + ptr[i];
-                }
-                em += 32;
-                ptr += 32;
-                sptr += 2;
-                outptr += 32;
+                float v = em[p + i] * descale_em;
+                if (bias_ptr)
+                    v += bias_ptr[p + i];
+                outptr[p + i] = v;
             }
-        }
-        else
-        {
-            for (int p = 0; p < num_output; p += 32)
-            {
-                const float descale_em = float16_to_float32(sptr[0] | (sptr[1] << 8));
-                for (int i = 0; i < 32; i++)
-                {
-                    outptr[i] = em[i] * descale_em;
-                }
-                em += 32;
-                sptr += 2;
-                outptr += 32;
-            }
+            sptr += 2;
         }
     }
 }
