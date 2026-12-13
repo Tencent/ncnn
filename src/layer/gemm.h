@@ -57,11 +57,13 @@ public:
         int quantize_term;
         int int8_scale_term;
     };
-    int weight_block_quantize;
     int weight_bits; // 0=unquantized or legacy int8, 4/6/8=quantized B
-    int weight_block_size;
+    int weight_block_size; // 0=per output channel
+    int weight_scale_type; // 0=fp32 divisor 1=fp32 multiplier 2=fp16 multiplier
     bool weight_has_input_scale;
-    int weight_int8_rotation;
+    int weight_rotation; // regular Hadamard group size, 0=none
+    int activation_quantize; // 0=float 1=dynamic int8 2=dynamic int8 if enabled
+    int activation_block_size; // 0=per row
 
     int constant_TILE_M;
     int constant_TILE_N;

@@ -300,7 +300,7 @@ static int test_gemm_block_quant(const ncnn::Mat& A, const ncnn::Mat& B, const n
         }
 
 #if NCNN_VULKAN
-        if (!has_input_scale && ncnn::get_gpu_count() > 0)
+        if (ncnn::get_gpu_count() > 0)
         {
             opt.use_packing_layout = true;
             std::vector<ncnn::Mat> outputs;
@@ -709,6 +709,9 @@ static int test_gemm_0()
            || test_gemm(3, 1, 65, 4, 64)
            || test_gemm(3, 5, 65, 4, 64)
            || test_gemm(3, 4, 33, 4, 32, 1)
+           || test_gemm(16, 13, 65, 4, 64, 1, 0, 1, 1)
+           || test_gemm(9, 17, 68, 6, 32, 1, 1, 0, 0, 1)
+           || test_gemm_bias(21, 15, 131, 6, 64, RandomMat(15), 0.7f, 1.3f, 1, 1, 1, 1, 0, 0, 8, 8, 48)
            || test_gemm(12, 7, 33, 4, 32, 0, 1, 0, 1)
            || test_gemm(3, 8, 135, 4, 128, 0, 0, 1)
            || test_gemm(35, 8, 35, 4, 32, 0, 1, 1)

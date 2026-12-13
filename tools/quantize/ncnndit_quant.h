@@ -24,13 +24,14 @@
 struct DiTQuantizeParams
 {
     DiTQuantizeParams()
-        : bits(8), block_size(0), rotation(0), method(LLM_QUANT_METHOD_MINMAX)
+        : bits(8), block_size(0), rotation(0), act(-1), method(LLM_QUANT_METHOD_MINMAX)
     {
     }
 
     int bits;
     int block_size;
     int rotation;
+    int act; // -1=default 0=float 1=int8
     int method;
 };
 
@@ -129,7 +130,7 @@ static inline bool is_dit_quantize_params(const DiTQuantizeParams& params, bool 
     if (params.bits == 8)
         return params.block_size == 0 && (params.rotation == 0 || (allow_auto && params.rotation == -1) || is_dit_rotation_group(params.rotation));
 
-    return (params.bits == 4 || params.bits == 6) && params.rotation == 0
+    return (params.bits == 4 || params.bits == 6) && params.rotation == 0 && params.act != 1
            && llm_weight_block_quantize_term(params.bits, params.block_size) != 0;
 }
 
@@ -149,6 +150,10 @@ static inline bool parse_dit_quantize_options(int argc, char** argv, int start, 
             exclude_path = arg + 8;
         else if (strcmp(arg, "convrot=auto") == 0)
             params.rotation = -1;
+        else if (strcmp(arg, "act=float") == 0)
+            params.act = 0;
+        else if (strcmp(arg, "act=int8") == 0)
+            params.act = 1;
         else if (strncmp(arg, "method=", 7) == 0)
             params.method = llm_quant_method_from_string(arg + 7);
         else if (parse_dit_int(arg, "block=", params.block_size))
@@ -165,21 +170,22 @@ static inline bool parse_dit_quantize_options(int argc, char** argv, int start, 
         params.block_size = 64;
     if (!is_dit_quantize_params(params, true))
     {
-        fprintf(stderr, "invalid DiT quantization options (bits, block, convrot or method)\n");
+        fprintf(stderr, "invalid DiT quantization options (bits, block, convrot, act or method)\n");
         return false;
     }
 
     return read_dit_layer_list(include_path, options.include) && read_dit_layer_list(exclude_path, options.exclude);
 }
 
-static inline bool is_supported_dit_gemm(const ncnn::Gemm* op, int rotation)
+static inline bool is_supported_dit_gemm(const ncnn::Gemm* op, int rotation, int act)
 {
     const int N = op->constantN;
     const int K = op->constantK;
     return !op->quantize_term && !op->constantA && op->constantB && op->B_data.elemsize == 4u
            && (op->output_elemtype == 0 || op->output_elemtype == 1)
            && N > 0 && K > 0 && N <= INT_MAX / K
-           && (rotation == 0 || (rotation > 0 && K % rotation == 0 && K <= INT_MAX / (128 * 128)));
+           && (rotation == 0 || (rotation > 0 && K % rotation == 0))
+           && (act != 1 || K <= INT_MAX / (128 * 128));
 }
 
 // 1 = quantize, 0 = keep, -1 = invalid selection
@@ -202,10 +208,13 @@ static inline int select_dit_gemm(const ncnn::Gemm* op, const DiTQuantizeOptions
         }
     }
 
-    if (is_supported_dit_gemm(op, params.rotation))
+    if (params.act == -1)
+        params.act = params.rotation > 0 ? 1 : 0;
+
+    if (is_supported_dit_gemm(op, params.rotation, params.act))
         return 1;
 
-    if (included || (options.params.rotation > 0 && is_supported_dit_gemm(op, 0)))
+    if (included || (options.params.rotation > 0 && is_supported_dit_gemm(op, 0, 0)))
     {
         fprintf(stderr, "unsupported weight shape or Gemm configuration for %s (convrot=%d, K=%d)\n", op->name.c_str(), params.rotation, op->constantK);
         return -1;

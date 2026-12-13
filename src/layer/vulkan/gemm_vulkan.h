@@ -52,6 +52,7 @@ public:
 #if NCNN_WEIGHT_QUANT
     std::vector<VkMat> B_data_packed_gpu;
     std::vector<VkMat> B_data_descales_gpu;
+    VkMat B_data_input_scales_gpu;
     Pipeline* pipeline_gemm_weight_quantized;
     Pipeline* pipeline_gemm_weight_quantized_cm;
     Pipeline* pipeline_gemm_convrot_rotate;

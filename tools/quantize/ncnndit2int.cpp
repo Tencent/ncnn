@@ -29,9 +29,10 @@ static int quantize_dit_gemm(ncnn::Gemm* op, const DiTQuantizeParams& params, nc
     else
         op->B_data_quantize_scales = scales;
     op->transB = 1;
-    op->weight_int8_rotation = params.rotation;
-    op->quantize_term = params.bits == 8 ? (params.rotation ? 902 : 901) : llm_weight_block_quantize_term(params.bits, params.block_size);
-    fprintf(stderr, "quantize %s %d x %d int%d block=%d convrot=%d\n", op->name.c_str(), op->constantN, op->constantK, params.bits, params.block_size, params.rotation);
+    op->weight_rotation = params.rotation;
+    op->quantize_term = params.bits == 8 ? (params.act ? 902 : 901) : llm_weight_block_quantize_term(params.bits, params.block_size);
+    fprintf(stderr, "quantize %s %d x %d int%d block=%d convrot=%d act=%s\n", op->name.c_str(), op->constantN, op->constantK, params.bits, params.block_size, params.rotation,
+            params.act ? "int8" : "float");
     return 0;
 }
 
@@ -103,7 +104,13 @@ int NetQuantize::quantize_gemm_from_table(std::istream& table)
         std::string block, rotation, method, N, K;
         DiTQuantizeParams params;
         int n, k;
-        if (!(row >> block >> rotation >> method >> N >> K)
+        row >> block >> rotation >> method;
+        if (method == "act=float" || method == "act=int8")
+        {
+            params.act = method == "act=int8" ? 1 : 0;
+            row >> method;
+        }
+        if (!(row >> N >> K)
                 || !parse_dit_int(bits.c_str(), "bits=", params.bits)
                 || !parse_dit_int(block.c_str(), "block=", params.block_size)
                 || !parse_dit_int(rotation.c_str(), "convrot=", params.rotation)
@@ -113,9 +120,11 @@ int NetQuantize::quantize_gemm_from_table(std::istream& table)
             return -1;
         }
         params.method = llm_quant_method_from_string(method.c_str() + 7);
+        if (params.act == -1)
+            params.act = params.rotation ? 1 : 0;
 
         ncnn::Gemm* op = (ncnn::Gemm*)layers[index];
-        if (!is_dit_quantize_params(params) || !is_supported_dit_gemm(op, params.rotation) || op->constantN != n || op->constantK != k)
+        if (!is_dit_quantize_params(params) || !is_supported_dit_gemm(op, params.rotation, params.act) || op->constantN != n || op->constantK != k)
         {
             fprintf(stderr, "invalid quantization settings or weight shape for %s\n", name.c_str());
             return -1;
@@ -183,7 +192,7 @@ int main(int argc, char** argv)
 {
     if (argc < 5)
     {
-        fprintf(stderr, "Usage: %s in.param in.bin out.param out.bin [bits=4|6|8] [block=32|64|128] [method=minmax|mseclip] [convrot=auto|group] [include=file] [exclude=file] [storage=fp32|fp16|bf16]\n",
+        fprintf(stderr, "Usage: %s in.param in.bin out.param out.bin [bits=4|6|8] [block=32|64|128] [method=minmax|mseclip] [convrot=auto|group] [act=float|int8] [include=file] [exclude=file] [storage=fp32|fp16|bf16]\n",
                 argv[0]);
         fprintf(stderr, "       %s in.param in.bin out.param out.bin dit.table [storage=fp32|fp16|bf16]\n", argv[0]);
         return -1;

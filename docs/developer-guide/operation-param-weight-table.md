@@ -151,7 +151,7 @@
 ||20|constant_TILE_M|0|
 ||21|constant_TILE_N|0|
 ||22|constant_TILE_K|0|
-||23|weight_int8_rotation|0|
+||23|weight_rotation|0|
 |HardSigmoid|0|alpha|0.2f||
 ||1|beta|0.5f|
 |HardSwish|0|alpha|0.2f||

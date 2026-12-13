@@ -9,6 +9,8 @@ layout(constant_id = 2) const int transA = 0;
 layout(constant_id = 3) const int output_transpose = 0;
 layout(constant_id = 4) const int weight_bits = 8;
 layout(constant_id = 5) const int block_size = 0;
+layout(constant_id = 6) const int fp16_descales = 0;
+layout(constant_id = 7) const int has_input_scale = 0;
 
 #define LOCAL_MEMORY_UNROLL_K 8
 
@@ -17,8 +19,9 @@ layout(binding = 1) readonly buffer B_blob { uint B_blob_data[]; };
 layout(binding = 2) readonly buffer B_descales_blob { uint B_descales_data[]; };
 layout(binding = 3) readonly buffer C_blob { sfp C_blob_data[]; };
 layout(binding = 4) writeonly buffer top_blob { sfp top_blob_data[]; };
-layout(binding = 5) readonly buffer A_blob_4 { sfpvec4 A_blob_data_4[]; };
-layout(binding = 6) writeonly buffer top_blob_4 { sfpvec4 top_blob_data_4[]; };
+layout(binding = 5) readonly buffer input_scales_blob { float input_scales_data[]; };
+layout(binding = 6) readonly buffer A_blob_4 { sfpvec4 A_blob_data_4[]; };
+layout(binding = 7) writeonly buffer top_blob_4 { sfpvec4 top_blob_data_4[]; };
 
 layout(push_constant) uniform parameter
 {
@@ -88,7 +91,7 @@ vec4 load_b4(int n, int k)
     {
         const int groups = (p.K - 1) / block_size + 1;
         const int g = n * groups + k / block_size;
-        const float d = weight_bits == 8 ? unpackHalf2x16(B_descales_data[g / 2])[g % 2] : uintBitsToFloat(B_descales_data[g]);
+        const float d = fp16_descales == 1 ? unpackHalf2x16(B_descales_data[g / 2])[g % 2] : uintBitsToFloat(B_descales_data[g]);
         q *= d;
     }
     return q;
@@ -96,15 +99,14 @@ vec4 load_b4(int n, int k)
 
 vec4 load_a4(int m, int k)
 {
+    if (m >= p.M || k >= p.K)
+        return vec4(0.f);
+
+    const float scale = has_input_scale == 1 ? input_scales_data[k] : 1.f;
     if (transA == 0 && p.A_elempack == 4)
-    {
-        if (m >= p.M || k >= p.K)
-            return vec4(0.f);
+        return vec4(buffer_ld4(A_blob_data_4, m / 4 * p.A_hstep + k)) * scale;
 
-        return vec4(buffer_ld4(A_blob_data_4, m / 4 * p.A_hstep + k));
-    }
-
-    return vec4(load_a(m, k), load_a(m + 1, k), load_a(m + 2, k), load_a(m + 3, k));
+    return vec4(load_a(m, k), load_a(m + 1, k), load_a(m + 2, k), load_a(m + 3, k)) * scale;
 }
 
 float load_c(int m, int n)

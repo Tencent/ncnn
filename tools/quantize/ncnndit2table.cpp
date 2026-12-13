@@ -42,8 +42,10 @@ int NetQuantize::write_table(const DiTQuantizeOptions& options, std::ostream& ta
         if (ret != 0)
             return ret;
 
-        table << op->name << " bits=" << params.bits << " block=" << params.block_size << " convrot=" << params.rotation
-              << " method=" << llm_quant_method_to_string(params.method) << " N=" << op->constantN << " K=" << op->constantK;
+        table << op->name << " bits=" << params.bits << " block=" << params.block_size << " convrot=" << params.rotation;
+        if (options.params.act != -1)
+            table << " act=" << (params.act ? "int8" : "float");
+        table << " method=" << llm_quant_method_to_string(params.method) << " N=" << op->constantN << " K=" << op->constantK;
         const float* ptr = scales;
         const int count = scales.w * scales.h;
         for (int j = 0; j < count; j++)
@@ -67,7 +69,7 @@ int main(int argc, char** argv)
 {
     if (argc < 4)
     {
-        fprintf(stderr, "Usage: %s in.param in.bin out.dit.table [bits=4|6|8] [block=32|64|128] [method=minmax|mseclip] [convrot=auto|group] [include=file] [exclude=file]\n", argv[0]);
+        fprintf(stderr, "Usage: %s in.param in.bin out.dit.table [bits=4|6|8] [block=32|64|128] [method=minmax|mseclip] [convrot=auto|group] [act=float|int8] [include=file] [exclude=file]\n", argv[0]);
         return -1;
     }
 

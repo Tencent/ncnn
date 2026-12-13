@@ -11,15 +11,15 @@ static NCNN_FORCEINLINE int8x8_t loadu_int8x8(const signed char* ptr)
 #endif // __mips_loongson_mmi && !__mips_msa
 
 #if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
-void pack_B_tile_wq_int8_loongson_mmi(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size, bool weight_block_quantize);
+void pack_B_tile_wq_int8_loongson_mmi(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size, int weight_scale_type);
 void quantize_A_tile_wq_int8_loongson_mmi(const Mat& A, Mat& AT_tile, Mat& AT_descales_tile, int i, int max_ii, int k, int max_kk, int block_size, const Mat& input_scales);
 void transpose_quantize_A_tile_wq_int8_loongson_mmi(const Mat& A, Mat& AT_tile, Mat& AT_descales_tile, int i, int max_ii, int k, int max_kk, int block_size, const Mat& input_scales);
 void gemm_transB_packed_tile_wq_int8_loongson_mmi(const Mat& AT_tile, const Mat& AT_descales_tile, const Mat& BT_tile, const Mat& BT_descales_tile, Mat& topT_tile, int max_ii, int max_jj, int k, int max_kk, int block_size);
 #endif
 
-static inline void pack_B_tile_descales(const Mat& B_scales, float* pd, int j, int max_jj, bool weight_block_quantize)
+static inline void pack_B_tile_descales(const Mat& B_scales, float* pd, int j, int max_jj, int weight_scale_type)
 {
-    if (B_scales.elemsize == 1u)
+    if (weight_scale_type == 2)
     {
         // unpack little-endian Q8_0 fp16 multipliers in the same order as B
         for (int jj = 0; jj < max_jj; jj++)
@@ -34,7 +34,7 @@ static inline void pack_B_tile_descales(const Mat& B_scales, float* pd, int j, i
         return;
     }
 
-    if (!weight_block_quantize)
+    if (weight_scale_type == 1)
     {
         memcpy(pd, B_scales.row(j), max_jj * sizeof(float));
         return;
@@ -49,12 +49,12 @@ static inline void pack_B_tile_descales(const Mat& B_scales, float* pd, int j, i
 }
 
 // group-major, output-major within each K4/K1 fragment
-static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size, bool weight_block_quantize)
+static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size, int weight_scale_type)
 {
 #if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
     if (ncnn::cpu_support_loongson_mmi())
     {
-        pack_B_tile_wq_int8_loongson_mmi(B, B_scales, BT_tile, BT_descales_tile, j, max_jj, K, block_size, weight_block_quantize);
+        pack_B_tile_wq_int8_loongson_mmi(B, B_scales, BT_tile, BT_descales_tile, j, max_jj, K, block_size, weight_scale_type);
         return;
     }
 #endif
@@ -100,7 +100,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             }
         }
 
-        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 4, weight_block_quantize);
+        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 4, weight_scale_type);
     }
 #endif // __mips_msa
 
@@ -138,7 +138,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             }
         }
 
-        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 2, weight_block_quantize);
+        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 2, weight_scale_type);
     }
     for (; jj < max_jj; jj++)
     {
@@ -146,7 +146,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
         memcpy(pp, p0, K);
         pp += K;
 
-        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 1, weight_block_quantize);
+        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 1, weight_scale_type);
     }
 }
 

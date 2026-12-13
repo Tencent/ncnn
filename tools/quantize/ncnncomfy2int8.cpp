@@ -432,7 +432,7 @@ int NetComfy::import_int8(Safetensors& checkpoint, const LinearMappings& mapping
         if (has_bias)
             gemm->C_data = bias.reshape(N, 1);
         gemm->quantize_term = quantize_term;
-        gemm->weight_int8_rotation = rotation;
+        gemm->weight_rotation = rotation;
         fprintf(stderr, "%s <- %s rows %zu..%zu, rotation=%d, %s\n", layer->name.c_str(), source.module.c_str(), (size_t)first_row, (size_t)(first_row + N - 1), rotation,
                 quantize_term == 901 ? "weight-only" : "W8A8");
     }

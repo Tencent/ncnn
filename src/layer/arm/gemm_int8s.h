@@ -3,7 +3,7 @@
 
 // interleave output columns for each k, one byte per column
 // descales follow the same column order for each K block
-static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat& BT_descales, int j, int max_jj, int K)
+static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat& BT_descales, int j, int max_jj, int K, int weight_scale_type)
 {
     int jj = 0;
 #if __ARM_NEON
@@ -56,7 +56,7 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
             }
         }
 
-        pack_B_tile_descales(B_descales, BT_descales.row(j + jj), j + jj, 12, false);
+        pack_B_tile_descales(B_descales, BT_descales.row(j + jj), j + jj, 12, weight_scale_type);
     }
 #endif // __aarch64__
     for (; jj + 7 < max_jj; jj += 8)
@@ -114,7 +114,7 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
             pp += 8;
         }
 
-        pack_B_tile_descales(B_descales, BT_descales.row(j + jj), j + jj, 8, false);
+        pack_B_tile_descales(B_descales, BT_descales.row(j + jj), j + jj, 8, weight_scale_type);
     }
     for (; jj + 3 < max_jj; jj += 4)
     {
@@ -149,7 +149,7 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
             pp += 4;
         }
 
-        pack_B_tile_descales(B_descales, BT_descales.row(j + jj), j + jj, 4, false);
+        pack_B_tile_descales(B_descales, BT_descales.row(j + jj), j + jj, 4, weight_scale_type);
     }
 #endif // __ARM_NEON
     for (; jj + 1 < max_jj; jj += 2)
@@ -176,13 +176,13 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
             pp += 2;
         }
 
-        pack_B_tile_descales(B_descales, BT_descales.row(j + jj), j + jj, 2, false);
+        pack_B_tile_descales(B_descales, BT_descales.row(j + jj), j + jj, 2, weight_scale_type);
     }
     for (; jj < max_jj; jj++)
     {
         memcpy(BT.row<unsigned char>(j + jj), B.row<const unsigned char>(j + jj), B.w);
 
-        pack_B_tile_descales(B_descales, BT_descales.row(j + jj), j + jj, 1, false);
+        pack_B_tile_descales(B_descales, BT_descales.row(j + jj), j + jj, 1, weight_scale_type);
     }
 }
 

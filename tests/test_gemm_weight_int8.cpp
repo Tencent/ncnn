@@ -125,7 +125,7 @@ static int test_gemm_weight_int8(int quantize_term, int M, int N, int K, const n
     pd.set(20, tile);  // constant_TILE_M
     pd.set(21, tile);  // constant_TILE_N
     pd.set(22, tile);  // constant_TILE_K
-    pd.set(23, group); // weight_int8_rotation
+    pd.set(23, group); // weight_rotation
 
     const int type = ncnn::layer_to_index("Gemm");
     ncnn::Mat out;
@@ -518,7 +518,7 @@ static int test_gemm_convrot_small_input()
 {
     const int K = 32;
     ncnn::ParamDict pd = make_gemm_param(902, 1, K);
-    pd.set(23, 4); // weight_int8_rotation
+    pd.set(23, 4); // weight_rotation
 
     // a constant row is unchanged by the regular hadamard transform
     ncnn::Mat A(K, 1);

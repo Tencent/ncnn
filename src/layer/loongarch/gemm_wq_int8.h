@@ -1,9 +1,9 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-static inline void pack_B_tile_descales(const Mat& B_scales, float* pd, int j, int max_jj, bool weight_block_quantize)
+static inline void pack_B_tile_descales(const Mat& B_scales, float* pd, int j, int max_jj, int weight_scale_type)
 {
-    if (B_scales.elemsize == 1u)
+    if (weight_scale_type == 2)
     {
         // unpack little-endian Q8_0 fp16 multipliers in the same order as B
         for (int jj = 0; jj < max_jj; jj++)
@@ -18,7 +18,7 @@ static inline void pack_B_tile_descales(const Mat& B_scales, float* pd, int j, i
         return;
     }
 
-    if (!weight_block_quantize)
+    if (weight_scale_type == 1)
     {
         memcpy(pd, B_scales.row(j), max_jj * sizeof(float));
         return;
@@ -32,7 +32,7 @@ static inline void pack_B_tile_descales(const Mat& B_scales, float* pd, int j, i
     }
 }
 
-static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size, bool weight_block_quantize)
+static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size, int weight_scale_type)
 {
     const int block_count = BT_descales_tile.w;
     signed char* pp = BT_tile;
@@ -97,7 +97,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             }
         }
 
-        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 8, weight_block_quantize);
+        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 8, weight_scale_type);
     }
 #endif // __loongarch_asx
     for (; jj + 3 < max_jj; jj += 4)
@@ -137,7 +137,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             }
         }
 
-        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 4, weight_block_quantize);
+        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 4, weight_scale_type);
     }
 #endif // __loongarch_sx
 
@@ -173,7 +173,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             }
         }
 
-        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 2, weight_block_quantize);
+        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 2, weight_scale_type);
     }
 
     for (; jj < max_jj; jj++)
@@ -182,7 +182,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
         memcpy(pp, p0, K);
         pp += K;
 
-        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 1, weight_block_quantize);
+        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 1, weight_scale_type);
     }
 }
 

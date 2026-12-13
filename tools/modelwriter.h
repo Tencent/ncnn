@@ -2029,7 +2029,7 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             fprintf_param_value(" 20=%d", constant_TILE_M)
             fprintf_param_value(" 21=%d", constant_TILE_N)
             fprintf_param_value(" 22=%d", constant_TILE_K)
-            fprintf_param_value(" 23=%d", weight_int8_rotation)
+            fprintf_param_value(" 23=%d", weight_rotation)
 
             if (op->constantA == 1)
             {

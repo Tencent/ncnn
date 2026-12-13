@@ -1159,7 +1159,7 @@ y = (gemm(a, b) + c * beta) * alpha
 | 20        | constant_TILE_M | int | 0         |                   |
 | 21        | constant_TILE_N | int | 0         |                   |
 | 22        | constant_TILE_K | int | 0         |                   |
-| 23        | weight_int8_rotation | int | 0    | regular Hadamard group size for 901/902, 0 disables rotation |
+| 23        | weight_rotation | int | 0    | regular Hadamard group size for 901/902, 0 disables rotation |
 
 | weight        | type  | shape                 |
 | ------------- | ----- | --------------------- |
@@ -1178,12 +1178,12 @@ For block quantized Gemm:
 * `B_data` is stored as raw packed bytes with shape `[ceil(K * weight_bits / 8), N]`, aligned to four bytes
 * `quantize_term = bits * 100 + input_scale * 10 + block_code`
 * `block_code`: 0=32, 1=64, 2=128
-* 4xx and 6xx use floating-point activations. After the packed B and optional C, the binary stores FP32 inverse scales in row-major order, with `ceil(K / block_size)` scales per output row. Dequantization divides a signed code by its inverse scale. If `input_scale=1`, another K FP32 values follow and multiply the input along K. On Vulkan this path supports block quantization without an input scale.
+* 4xx and 6xx use floating-point activations. After the packed B and optional C, the binary stores FP32 inverse scales in row-major order, with `ceil(K / block_size)` scales per output row. Dequantization divides a signed code by its inverse scale. If `input_scale=1`, another K FP32 values follow and multiply the input along K. Both CPU and Vulkan Gemm support the optional input scales.
 * 8xx dynamically quantizes A independently for every row and block, computes signed int8 dot products with the constant W8 weights, accumulates in int32, applies the per-block activation and weight descales, and writes fp32 output; there is no W8A32 compatibility path
 
 Modes 900, 901 and 902 use the existing model magic `7767517` and require `constantA=0`, `constantB=1`, `transB=1`. The binary stores raw signed INT8 B values as N rows of K bytes with four-byte array alignment, then optional C in its regular Gemm layout, then the weight multipliers in `B_data_descales`. Unlike the divisors in `B_data_quantize_scales`, these multipliers keep the convention of the imported checkpoint, so zero is valid for an all-zero block or channel.
 
-* 900 requires `K % 32 == 0` and `weight_int8_rotation=0`. It stores `K / 32` little-endian FP16 multipliers per output row, with the multiplier array aligned to four bytes. Each multiplier applies to the corresponding K32 block. Set `use_int8_inference=false` for floating-point activations.
+* 900 requires `K % 32 == 0` and `weight_rotation=0`. It stores `K / 32` little-endian FP16 multipliers per output row, with the multiplier array aligned to four bytes. Each multiplier applies to the corresponding K32 block. Set `use_int8_inference=false` for floating-point activations.
 * 901 and 902 store N FP32 multipliers. 901 uses floating-point activations. 902 can dynamically quantize each input row to INT8 (set `use_int8_inference=false` for floating-point activations). It requires `K <= 131071` for INT32 accumulation and applies one activation multiplier and one weight multiplier after the integer dot product.
 * For 901 and 902, a nonzero rotation group size must be at least 4 and a power of four dividing K. In these modes B is already in the rotated basis. Gemm applies the same normalized regular Hadamard transform to each group of the input row.
 
