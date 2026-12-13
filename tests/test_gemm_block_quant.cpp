@@ -291,6 +291,11 @@ static int test_gemm_block_quant(const ncnn::Mat& A, const ncnn::Mat& B, const n
         std::vector<ncnn::Mat> refs;
         test_layer_naive(ncnn::layer_to_index("Gemm"), ref_pd, ref_weights, a, 1, refs, TEST_LAYER_DISABLE_GPU_TESTING);
 
+        std::vector<ncnn::Mat> quantized_refs;
+        test_layer_naive(ncnn::layer_to_index("Gemm"), pd, weights, a, 1, quantized_refs, TEST_LAYER_DISABLE_GPU_TESTING);
+        if (CompareMat(quantized_refs, refs, 0.001f) != 0)
+            return -1;
+
         for (int t = 0; t < 2; t++)
         {
             std::vector<ncnn::Mat> outputs;

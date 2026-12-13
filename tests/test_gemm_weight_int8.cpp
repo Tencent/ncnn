@@ -4,6 +4,9 @@
 #include "testutil.h"
 
 #include "datareader.h"
+#if NCNN_VULKAN
+#include "gpu.h"
+#endif
 
 #include <string.h>
 
@@ -181,6 +184,104 @@ static int test_gemm_weight_int8(int quantize_term, int M, int N, int K, const n
                 quantize_term, M, N, K, group, transA, output_transpose, output_N1M, tile, output_elempack, opt.use_int8_inference, opt.use_vulkan_compute, opt.use_fp16_storage, opt.use_bf16_storage);
 
     return ret;
+}
+
+static int test_gemm_weight_int8_reference(int quantize_term, int group, int transA)
+{
+    const int M = 7;
+    const int N = 13;
+    const int K = 96;
+    ncnn::ParamDict pd = make_gemm_param(quantize_term, N, K);
+    pd.set(2, transA);
+    pd.set(23, group);
+
+    // use the same off-grid activations for floating-point and int8 inference
+    ncnn::Mat A = transA ? RandomMat(M, K) : RandomMat(K, M);
+    std::vector<ncnn::Mat> weights(2);
+    weights[0] = RandomS8Mat(K, N);
+    if (quantize_term == 900)
+    {
+        weights[1].create(K / 32 * 2, N, (size_t)1u);
+        unsigned char* ptr = weights[1];
+        for (int i = 0; i < N * K / 32; i++)
+        {
+            const unsigned short d = ncnn::float32_to_float16(RandomFloat(0.001f, 0.01f));
+            *ptr++ = (unsigned char)d;
+            *ptr++ = (unsigned char)(d >> 8);
+        }
+    }
+    else
+    {
+        weights[1] = RandomMat(1, N, 0.001f, 0.01f);
+    }
+
+    const int type = ncnn::layer_to_index("Gemm");
+    ncnn::Mat ref[2];
+    for (int i = 0; i < 2; i++)
+    {
+        ncnn::Option opt = gemm_option();
+        opt.use_packing_layout = false;
+        opt.use_int8_inference = i != 0;
+        opt.num_threads = 1;
+
+        ncnn::Layer* op = ncnn::create_layer_naive(type);
+        if (!op)
+            return -1;
+        int ret = op->load_param(pd);
+        if (ret == 0)
+            ret = op->load_model(ncnn::ModelBinFromMatArray(weights.data()));
+        if (ret == 0)
+            ret = op->create_pipeline(opt);
+        if (ret == 0)
+            ret = op->forward(A, ref[i], opt);
+
+        ncnn::Mat ref_threaded;
+        opt.num_threads = 4;
+        if (ret == 0)
+            ret = op->forward(A, ref_threaded, opt);
+        op->destroy_pipeline(opt);
+        delete op;
+
+        if (ret != 0 || CompareMat(ref[i], ref_threaded, 0.f) != 0)
+        {
+            fprintf(stderr, "test_gemm_weight_int8_reference naive failed term=%d group=%d transA=%d int8=%d\n", quantize_term, group, transA, i);
+            return -1;
+        }
+
+        ncnn::Mat out;
+        ret = test_layer_cpu(type, pd, weights, opt, A, out, ncnn::Mat(), TEST_LAYER_ENABLE_THREADING);
+        if (ret != 0 || CompareMat(ref[i], out) != 0)
+        {
+            fprintf(stderr, "test_gemm_weight_int8_reference cpu failed term=%d group=%d transA=%d int8=%d\n", quantize_term, group, transA, i);
+            return -1;
+        }
+
+#if NCNN_VULKAN
+        if (ncnn::get_gpu_count() > 0)
+        {
+            opt.use_packing_layout = true;
+            opt.use_cooperative_matrix = false;
+            ncnn::Mat out_gpu;
+            ret = test_layer_gpu(type, pd, weights, opt, A, out_gpu, ncnn::Mat(), 0);
+            if (ret == 233)
+                continue;
+
+            // per-channel weights fall back to float without accelerated integer dot
+            const ncnn::GpuInfo& info = ncnn::get_gpu_device()->info;
+            const bool use_integer_dot = info.support_VK_KHR_shader_integer_dot_product()
+                                         && info.queryShaderIntegerDotProductFeatures().shaderIntegerDotProduct
+                                         && info.queryShaderIntegerDotProductProperties().integerDotProduct4x8BitPackedSignedAccelerated;
+            const ncnn::Mat& expected = quantize_term == 902 && !use_integer_dot ? ref[0] : ref[i];
+            if (ret != 0 || CompareMat(expected, out_gpu) != 0)
+            {
+                fprintf(stderr, "test_gemm_weight_int8_reference gpu failed term=%d group=%d transA=%d int8=%d\n", quantize_term, group, transA, i);
+                return -1;
+            }
+        }
+#endif // NCNN_VULKAN
+    }
+
+    return 0;
 }
 
 static int test_gemm_int8_accumulation(int M, int N)
@@ -704,7 +805,12 @@ int main()
 #if NCNN_VULKAN
            || test_gemm_weight_int8_vulkan()
 #endif // NCNN_VULKAN
-           || test_gemm_weight_int8_cpu();
+           || test_gemm_weight_int8_cpu()
+           || test_gemm_weight_int8_reference(900, 0, 0)
+           || test_gemm_weight_int8_reference(900, 0, 1)
+           || test_gemm_weight_int8_reference(901, 16, 0)
+           || test_gemm_weight_int8_reference(902, 0, 0)
+           || test_gemm_weight_int8_reference(902, 16, 1);
 #else
     return 0;
 #endif // NCNN_WEIGHT_QUANT
