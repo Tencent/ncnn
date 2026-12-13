@@ -186,34 +186,13 @@ static int test_gemm_weight_int8(int quantize_term, int M, int N, int K, const n
     return ret;
 }
 
-static int test_gemm_weight_int8_reference(int quantize_term, int group, int transA)
+static int test_gemm_weight_int8_reference(int quantize_term, int group, int transA, const ncnn::Mat& A, const std::vector<ncnn::Mat>& weights, const float* expected)
 {
-    const int M = 7;
-    const int N = 13;
-    const int K = 96;
+    const int N = weights[0].h;
+    const int K = weights[0].w;
     ncnn::ParamDict pd = make_gemm_param(quantize_term, N, K);
     pd.set(2, transA);
     pd.set(23, group);
-
-    // use the same off-grid activations for floating-point and int8 inference
-    ncnn::Mat A = transA ? RandomMat(M, K) : RandomMat(K, M);
-    std::vector<ncnn::Mat> weights(2);
-    weights[0] = RandomS8Mat(K, N);
-    if (quantize_term == 900)
-    {
-        weights[1].create(K / 32 * 2, N, (size_t)1u);
-        unsigned char* ptr = weights[1];
-        for (int i = 0; i < N * K / 32; i++)
-        {
-            const unsigned short d = ncnn::float32_to_float16(RandomFloat(0.001f, 0.01f));
-            *ptr++ = (unsigned char)d;
-            *ptr++ = (unsigned char)(d >> 8);
-        }
-    }
-    else
-    {
-        weights[1] = RandomMat(1, N, 0.001f, 0.01f);
-    }
 
     const int type = ncnn::layer_to_index("Gemm");
     ncnn::Mat ref[2];
@@ -248,6 +227,12 @@ static int test_gemm_weight_int8_reference(int quantize_term, int group, int tra
             return -1;
         }
 
+        if (expected && ref[i][0] != expected[i])
+        {
+            fprintf(stderr, "test_gemm_weight_int8_activation failed term=%d int8=%d expected=%f actual=%f\n", quantize_term, i, expected[i], ref[i][0]);
+            return -1;
+        }
+
         ncnn::Mat out;
         ret = test_layer_cpu(type, pd, weights, opt, A, out, ncnn::Mat(), TEST_LAYER_ENABLE_THREADING);
         if (ret != 0 || CompareMat(ref[i], out) != 0)
@@ -266,13 +251,17 @@ static int test_gemm_weight_int8_reference(int quantize_term, int group, int tra
             if (ret == 233)
                 continue;
 
-            // per-channel weights fall back to float without accelerated integer dot
-            const ncnn::GpuInfo& info = ncnn::get_gpu_device()->info;
-            const bool use_integer_dot = info.support_VK_KHR_shader_integer_dot_product()
-                                         && info.queryShaderIntegerDotProductFeatures().shaderIntegerDotProduct
-                                         && info.queryShaderIntegerDotProductProperties().integerDotProduct4x8BitPackedSignedAccelerated;
-            const ncnn::Mat& expected = quantize_term == 902 && !use_integer_dot ? ref[0] : ref[i];
-            if (ret != 0 || CompareMat(expected, out_gpu) != 0)
+            int ref_index = i;
+            if (quantize_term == 902 && opt.use_int8_inference)
+            {
+                // per-channel weights fall back to float without accelerated integer dot
+                const ncnn::GpuInfo& info = ncnn::get_gpu_device()->info;
+                if (!info.support_VK_KHR_shader_integer_dot_product()
+                        || !info.queryShaderIntegerDotProductFeatures().shaderIntegerDotProduct
+                        || !info.queryShaderIntegerDotProductProperties().integerDotProduct4x8BitPackedSignedAccelerated)
+                    ref_index = 0;
+            }
+            if (ret != 0 || CompareMat(ref[ref_index], out_gpu) != 0)
             {
                 fprintf(stderr, "test_gemm_weight_int8_reference gpu failed term=%d group=%d transA=%d int8=%d\n", quantize_term, group, transA, i);
                 return -1;
@@ -282,6 +271,68 @@ static int test_gemm_weight_int8_reference(int quantize_term, int group, int tra
     }
 
     return 0;
+}
+
+static int test_gemm_weight_int8_reference(int quantize_term, int group, int transA)
+{
+    const int M = 7;
+    const int N = 13;
+    const int K = 96;
+
+    // use the same off-grid activations for floating-point and int8 inference
+    ncnn::Mat A = transA ? RandomMat(M, K) : RandomMat(K, M);
+    std::vector<ncnn::Mat> weights(2);
+    weights[0] = RandomS8Mat(K, N);
+    if (quantize_term == 900)
+    {
+        weights[1].create(K / 32 * 2, N, (size_t)1u);
+        unsigned char* ptr = weights[1];
+        for (int i = 0; i < N * K / 32; i++)
+        {
+            const unsigned short d = ncnn::float32_to_float16(RandomFloat(0.001f, 0.01f));
+            *ptr++ = (unsigned char)d;
+            *ptr++ = (unsigned char)(d >> 8);
+        }
+    }
+    else
+    {
+        weights[1] = RandomMat(1, N, 0.001f, 0.01f);
+    }
+
+    return test_gemm_weight_int8_reference(quantize_term, group, transA, A, weights, 0);
+}
+
+static int test_gemm_weight_int8_activation(int quantize_term, float expected_int8)
+{
+    // The two blocks have quantization steps 1 and 2. The whole row has step 2.
+    ncnn::Mat A(64, 1);
+    A.fill(0.f);
+    A[0] = 127.f;
+    A[1] = 0.75f;
+    A[32] = 254.f;
+    A[33] = 1.5f;
+
+    std::vector<ncnn::Mat> weights(2);
+    weights[0].create(64, 1, (size_t)1u);
+    weights[0].fill<signed char>(0);
+    signed char* ptr = weights[0];
+    ptr[1] = 1;
+    ptr[33] = 1;
+    if (quantize_term == 900)
+    {
+        weights[1].create(4, 1, (size_t)1u);
+        unsigned char* scales = weights[1];
+        scales[0] = scales[2] = 0;
+        scales[1] = scales[3] = 0x3c; // fp16 1.0
+    }
+    else
+    {
+        weights[1].create(1, 1);
+        weights[1][0] = 1.f;
+    }
+
+    const float expected[2] = {2.25f, expected_int8};
+    return test_gemm_weight_int8_reference(quantize_term, 0, 0, A, weights, expected);
 }
 
 static int test_gemm_int8_accumulation(int M, int N)
@@ -806,6 +857,9 @@ int main()
            || test_gemm_weight_int8_vulkan()
 #endif // NCNN_VULKAN
            || test_gemm_weight_int8_cpu()
+           || test_gemm_weight_int8_activation(900, 3.f)
+           || test_gemm_weight_int8_activation(901, 2.25f)
+           || test_gemm_weight_int8_activation(902, 2.f)
            || test_gemm_weight_int8_reference(900, 0, 0)
            || test_gemm_weight_int8_reference(900, 0, 1)
            || test_gemm_weight_int8_reference(901, 16, 0)
