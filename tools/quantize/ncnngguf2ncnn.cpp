@@ -9,7 +9,9 @@
 #endif
 
 #include <algorithm>
+#include <fstream>
 #include <limits>
+#include <sstream>
 #include <map>
 #include <set>
 #include <string>
@@ -97,7 +99,7 @@ public:
 
     bool parse();
     bool match_tensor(const std::string& name, uint32_t type, int k, int n) const;
-    bool write_tensor(const std::string& name, FILE* out) const;
+    bool write_tensor(const std::string& name, FILE* out, const std::string& bias = std::string(), bool tagged_bias = false) const;
 
     std::map<std::string, uint32_t> metadata;
     std::string architecture;
@@ -291,7 +293,7 @@ bool GGUFReader::match_tensor(const std::string& name, uint32_t type, int k, int
     return bytes <= size - data_offset - t.offset;
 }
 
-bool GGUFReader::write_tensor(const std::string& name, FILE* out) const
+bool GGUFReader::write_tensor(const std::string& name, FILE* out, const std::string& bias, bool tagged_bias) const
 {
     const GGUFTensor& t = tensors.find(name)->second;
     if (!file_seek(fp, (int64_t)(data_offset + t.offset), SEEK_SET))
@@ -323,6 +325,14 @@ bool GGUFReader::write_tensor(const std::string& name, FILE* out) const
     }
 
     const unsigned char padding[4] = {0};
+    // Gemm stores tagged C and Embed stores raw bias between codes and multipliers
+    if (!bias.empty())
+    {
+        if (tagged_bias && fwrite(padding, 1, 4, out) != 4)
+            return false;
+        if (!write_tensor(bias, out))
+            return false;
+    }
     const size_t pad = alignSize(descales.size(), 4) - descales.size();
     return fwrite(descales.data(), 1, descales.size(), out) == descales.size() && fwrite(padding, 1, pad, out) == pad;
 }
@@ -361,7 +371,110 @@ static bool match_qwen3_config(const GGUFReader& gguf)
     return true;
 }
 
-static bool match_qwen3_decoder(const GGUFReader& gguf, const ncnn::Net& decoder, std::vector<std::string>& tensor_names)
+struct TensorNames
+{
+    std::string weight;
+    std::string bias;
+};
+
+static bool is_weightless_layer(const std::string& type)
+{
+    return type == "Input" || type == "Split" || type == "Reshape" || type == "Permute" || type == "RotaryEmbed"
+           || type == "SDPA" || type == "BinaryOp" || type == "Swish";
+}
+
+static bool match_mapping(const GGUFReader& gguf, const ncnn::Net& net, const char* path, std::vector<TensorNames>& tensor_names)
+{
+    std::ifstream file(path);
+    if (!file)
+        return false;
+
+    std::map<std::string, TensorNames> mapping;
+    std::string line;
+    while (std::getline(file, line))
+    {
+        std::istringstream row(line);
+        std::string name;
+        if (!(row >> name) || name[0] == '#')
+            continue;
+
+        TensorNames tensors;
+        std::string extra;
+        row >> tensors.weight >> tensors.bias;
+        if (tensors.weight.empty() || (row >> extra) || !mapping.insert(std::make_pair(name, tensors)).second)
+        {
+            fprintf(stderr, "invalid mapping for %s\n", name.c_str());
+            return false;
+        }
+    }
+    if (file.bad() || mapping.empty())
+        return false;
+
+    const std::vector<ncnn::Layer*>& layers = net.layers();
+    tensor_names.resize(layers.size());
+    for (size_t i = 0; i < layers.size(); i++)
+    {
+        const ncnn::Layer* layer = layers[i];
+        if (is_weightless_layer(layer->type) || layer->type == "Slice" || layer->type == "Concat" || layer->type == "Tile")
+            continue;
+
+        int k;
+        int n;
+        int bias_size = 0;
+        if (layer->type == "Gemm")
+        {
+            const ncnn::Gemm* op = (const ncnn::Gemm*)layer;
+            if (op->constantA || !op->constantB || op->constantN <= 0 || op->quantize_term || (op->output_elemtype != 0 && op->output_elemtype != 1))
+                return false;
+            k = op->constantK;
+            n = op->constantN;
+            if (op->constantC && op->constant_broadcast_type_C != -1)
+            {
+                if (op->constant_broadcast_type_C != 4)
+                    return false;
+                bias_size = n;
+            }
+        }
+        else if (layer->type == "Embed")
+        {
+            const ncnn::Embed* op = (const ncnn::Embed*)layer;
+            k = op->num_output;
+            n = op->input_dim;
+            if (op->int8_scale_term || n <= 0 || (int64_t)n * k != op->weight_data_size)
+                return false;
+            if (op->bias_term)
+                bias_size = k;
+        }
+        else if (layer->type == "RMSNorm")
+        {
+            const ncnn::RMSNorm* op = (const ncnn::RMSNorm*)layer;
+            if (!op->affine)
+                continue;
+            k = op->affine_size;
+            n = 0;
+        }
+        else
+        {
+            fprintf(stderr, "unsupported layer %s (%s)\n", layer->name.c_str(), layer->type.c_str());
+            return false;
+        }
+
+        std::map<std::string, TensorNames>::iterator it = mapping.find(layer->name);
+        if (it == mapping.end() || k <= 0 || n > INT_MAX / k
+                || !gguf.match_tensor(it->second.weight, n ? gguf_tensor_q8_0 : gguf_tensor_f32, k, n)
+                || (bias_size ? !gguf.match_tensor(it->second.bias, gguf_tensor_f32, bias_size, 0) : !it->second.bias.empty()))
+        {
+            fprintf(stderr, "missing or mismatched tensor for %s\n", layer->name.c_str());
+            return false;
+        }
+
+        tensor_names[i] = it->second;
+        mapping.erase(it);
+    }
+    return mapping.empty();
+}
+
+static bool match_qwen3_decoder(const GGUFReader& gguf, const ncnn::Net& decoder, std::vector<TensorNames>& tensor_names)
 {
     static const char* const norm_names[] = {"attn_norm", "attn_q_norm", "attn_k_norm", "ffn_norm"};
     static const char* const gemm_names[] = {"attn_q", "attn_k", "attn_v", "attn_output", "ffn_gate", "ffn_up", "ffn_down"};
@@ -420,9 +533,7 @@ static bool match_qwen3_decoder(const GGUFReader& gguf, const ncnn::Net& decoder
         }
         else
         {
-            const std::string& t = layer->type;
-            if (t != "Input" && t != "Split" && t != "Reshape" && t != "Permute" && t != "RotaryEmbed"
-                    && t != "SDPA" && t != "BinaryOp" && t != "Swish")
+            if (!is_weightless_layer(layer->type))
                 return false;
             continue;
         }
@@ -433,16 +544,16 @@ static bool match_qwen3_decoder(const GGUFReader& gguf, const ncnn::Net& decoder
             return false;
         }
 
-        tensor_names[i] = tensor_name;
+        tensor_names[i].weight = tensor_name;
     }
 
     return gemm_index == qwen3_layer_count * 7 && norm_index == qwen3_layer_count * 4 + 1;
 }
 
-static bool write_decoder(const GGUFReader& gguf, ModelWriter& decoder, const std::vector<std::string>& tensor_names, const std::string& prefix)
+static bool write_graph(const GGUFReader& gguf, ModelWriter& decoder, const std::vector<TensorNames>& tensor_names, const std::string& prefix)
 {
-    const std::string param_path = prefix + ".decoder.ncnn.param";
-    const std::string bin_path = prefix + ".decoder.ncnn.bin";
+    const std::string param_path = prefix + ".ncnn.param";
+    const std::string bin_path = prefix + ".ncnn.bin";
 
     for (size_t i = 0; i < decoder.layers.size(); i++)
     {
@@ -450,7 +561,13 @@ static bool write_decoder(const GGUFReader& gguf, ModelWriter& decoder, const st
         if (layer->type == "Gemm")
         {
             ncnn::Gemm* op = (ncnn::Gemm*)layer;
+            op->transB = 1;
             op->quantize_term = 900;
+        }
+        else if (layer->type == "Embed")
+        {
+            ncnn::Embed* op = (ncnn::Embed*)layer;
+            op->int8_scale_term = 900;
         }
     }
 
@@ -460,7 +577,8 @@ static bool write_decoder(const GGUFReader& gguf, ModelWriter& decoder, const st
 
     for (size_t i = 0; i < tensor_names.size(); i++)
     {
-        if (!tensor_names[i].empty() && !gguf.write_tensor(tensor_names[i], bin.fp))
+        const TensorNames& names = tensor_names[i];
+        if (!names.weight.empty() && !gguf.write_tensor(names.weight, bin.fp, names.bias, decoder.layers[i]->type == "Gemm"))
             return false;
     }
 
@@ -498,10 +616,11 @@ static bool write_embedding_and_output(const GGUFReader& gguf, const std::string
 
 int main(int argc, char** argv)
 {
-    if (argc != 4)
+    if (argc != 4 && argc != 5)
     {
-        fprintf(stderr, "Usage: %s model.gguf decoder-template.ncnn.param output-prefix\n", argv[0]);
-        fprintf(stderr, "supports Qwen3-0.6B Q8_0 with benchmark/models/llm/qwen3_0.6b_decoder.ncnn.param\n");
+        fprintf(stderr, "Usage: %s model.gguf template.ncnn.param output-prefix [mapping.txt]\n", argv[0]);
+        fprintf(stderr, "mapping rows: layer weight_tensor [bias_tensor]\n");
+        fprintf(stderr, "without a mapping file supports Qwen3-0.6B Q8_0 with benchmark/models/llm/qwen3_0.6b_decoder.ncnn.param\n");
         return -1;
     }
 
@@ -513,7 +632,34 @@ int main(int argc, char** argv)
     }
 
     GGUFReader gguf(model.fp);
-    if (!gguf.parse() || !match_qwen3_config(gguf))
+    if (!gguf.parse())
+    {
+        fprintf(stderr, "invalid GGUF v3 file\n");
+        return -1;
+    }
+
+    ModelWriter decoder;
+    std::vector<TensorNames> tensor_names;
+    const std::string prefix = argv[3];
+    if (decoder.load_param(argv[2]) != 0)
+        return -1;
+
+    if (argc == 5)
+    {
+        for (int i = 1; i < argc; i++)
+        {
+            if (prefix + ".ncnn.param" == argv[i] || prefix + ".ncnn.bin" == argv[i])
+                return -1;
+        }
+        if (!match_mapping(gguf, decoder, argv[4], tensor_names))
+        {
+            fprintf(stderr, "invalid GGUF tensor mapping %s\n", argv[4]);
+            return -1;
+        }
+        return write_graph(gguf, decoder, tensor_names, prefix) ? 0 : -1;
+    }
+
+    if (!match_qwen3_config(gguf))
     {
         fprintf(stderr, "invalid GGUF v3 or unsupported Qwen3-0.6B configuration\n");
         return -1;
@@ -533,16 +679,13 @@ int main(int argc, char** argv)
         return -1;
     }
 
-    ModelWriter decoder;
-    std::vector<std::string> tensor_names;
-    if (decoder.load_param(argv[2]) != 0 || !match_qwen3_decoder(gguf, decoder, tensor_names))
+    if (!match_qwen3_decoder(gguf, decoder, tensor_names))
     {
         fprintf(stderr, "decoder template or GGUF tensors do not match Qwen3-0.6B\n");
         return -1;
     }
 
     const char* suffixes[] = {".decoder.ncnn.param", ".decoder.ncnn.bin", ".embed.ncnn.param", ".embed.ncnn.bin", ".proj_out.ncnn.param", ".proj_out.ncnn.bin"};
-    const std::string prefix = argv[3];
     for (int i = 0; i < (tied ? 5 : 6); i++)
     {
         const std::string path = prefix + suffixes[i];
@@ -553,7 +696,7 @@ int main(int argc, char** argv)
         }
     }
 
-    if (!write_decoder(gguf, decoder, tensor_names, prefix) || !write_embedding_and_output(gguf, prefix, tied))
+    if (!write_graph(gguf, decoder, tensor_names, prefix + ".decoder") || !write_embedding_and_output(gguf, prefix, tied))
     {
         fprintf(stderr, "error writing ncnn model for prefix %s\n", prefix.c_str());
         return -1;
