@@ -239,7 +239,7 @@ int Gemm_vulkan::load_model(const ModelBin& mb)
 {
     B_data_bf16 = false;
     if (constantA || constantB != 1 || transB != 1 || (constantC && constant_broadcast_type_C != -1)
-        || weight_block_quantize || quantize_term || constantK <= 0 || constantN <= 0 || constantK > INT_MAX / constantN)
+            || weight_block_quantize || quantize_term || constantK <= 0 || constantN <= 0 || constantK > INT_MAX / constantN)
         return Gemm::load_model(mb);
 
     const char* mode = getenv("NCNN_KEEP_BF16");
