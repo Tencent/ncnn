@@ -33,15 +33,21 @@ def check_model(prefix, mode, rotation=0):
 
 
 def test_dit():
-    for rotation in (0, 16):
-        for act in ('float', 'int8'):
-            args = ['convrot=%d' % rotation, 'act=' + act]
-            run(dit, 'in.param', 'in.bin', 'out.param', 'out.bin', *args)
-            check_model('out', 902 if act == 'int8' else 901, rotation)
-            run(table, 'in.param', 'in.bin', 'dit.table', *args)
-            run(dit, 'in.param', 'in.bin', 'tab.param', 'tab.bin', 'dit.table')
-            for ext in ('.param', '.bin'):
-                assert (work / ('out' + ext)).read_bytes() == (work / ('tab' + ext)).read_bytes()
+    cases = [
+        (400, 0, ['bits=4', 'block=32', 'method=mseclip']),
+        (600, 0, ['bits=6', 'block=32', 'method=mseclip']),
+        (901, 0, ['convrot=0', 'act=float']),
+        (902, 0, ['convrot=0', 'act=int8']),
+        (901, 16, ['convrot=16', 'act=float']),
+        (902, 16, ['convrot=16', 'act=int8']),
+    ]
+    for mode, rotation, args in cases:
+        run(dit, 'in.param', 'in.bin', 'out.param', 'out.bin', *args)
+        check_model('out', mode, rotation)
+        run(table, 'in.param', 'in.bin', 'dit.table', *args)
+        run(dit, 'in.param', 'in.bin', 'tab.param', 'tab.bin', 'dit.table')
+        for ext in ('.param', '.bin'):
+            assert (work / ('out' + ext)).read_bytes() == (work / ('tab' + ext)).read_bytes()
 
     # Old tables omit the activation type and infer it from the rotation.
     for rotation in (0, 16):
@@ -49,12 +55,17 @@ def test_dit():
         run(dit, 'in.param', 'in.bin', 'out.param', 'out.bin', 'dit.table')
         check_model('out', 902 if rotation else 901, rotation)
     run(dit, 'in.param', 'in.bin', 'out.param', 'out.bin', 'bits=4', 'act=int8', fail=True)
+    for arg in ('bits=4x', 'block=', 'convrot=-1', 'act=fp16'):
+        run(dit, 'in.param', 'in.bin', 'out.param', 'out.bin', arg, fail=True)
+    (work / 'dit.table').write_text('g bits=8 block=0 convrot=0 act=fp16 method=minmax N=3 K=32\n')
+    run(dit, 'in.param', 'in.bin', 'out.param', 'out.bin', 'dit.table', fail=True)
 
 
 def test_q8_0():
     run(llm, 'in.param', 'in.bin', 'out.param', 'out.bin', 'format=q8_0')
     check_model('out', 900)
     assert (work / 'out.bin').read_bytes() == codes + descales
+    run(optimize, 'out.param', 'out.bin', 'bad.param', '.', '0', fail=True)
     (work / 'transpose.param').write_text(header + gemm.replace('3=1', '3=0') + ' 10=-1\n')
     transposed = [v for x in values for v in (x, 0, x * 0.5)]
     (work / 'transpose.bin').write_bytes(struct.pack('<I96f', 0, *transposed))
@@ -72,13 +83,16 @@ def test_q8_0():
 
 
 def test_gguf():
-    # Three Q8_0 blocks followed by an aligned fp32 bias.
+    # Three Q8_0 blocks followed by aligned fp32 biases for Gemm and Embed.
     weight = b''.join(descales[2*i:2*i+2] + codes[32*i:32*i+32] for i in range(3))
     bias = struct.pack('<3f', 1., 2., 3.)
-    data = struct.pack('<4sIQQ', b'GGUF', 3, 2, 0)
+    embed_bias = struct.pack('<32f', *values)
+    data = struct.pack('<4sIQQ', b'GGUF', 3, 3, 0)
     data += struct.pack('<Q1sIQQIQ', 1, b'w', 2, 32, 3, 8, 0)
     data += struct.pack('<Q1sIQIQ', 1, b'b', 1, 3, 0, 128)
-    (work / 'in.gguf').write_bytes(data.ljust(128, b'\0') + weight.ljust(128, b'\0') + bias)
+    data += struct.pack('<Q1sIQIQ', 1, b'e', 1, 32, 0, 160)
+    data = data.ljust(160, b'\0') + weight.ljust(128, b'\0') + bias.ljust(32, b'\0') + embed_bias
+    (work / 'in.gguf').write_bytes(data)
     (work / 'bias.param').write_text(header + gemm + ' 10=4\n')
     (work / 'map').write_text('g w b\n')
     run(gguf, 'in.gguf', 'bias.param', 'mapped', 'map')
@@ -88,6 +102,11 @@ def test_gguf():
     run(gguf, 'in.gguf', 'embed.param', 'mapped', 'map')
     check_model('mapped.ncnn', 900)
     assert (work / 'mapped.ncnn.bin').read_bytes() == codes + descales
+    (work / 'embed_bias.param').write_text(header + 'Embed emb 1 1 x y 0=32 1=3 2=1 3=96\n')
+    (work / 'map').write_text('emb w e\n')
+    run(gguf, 'in.gguf', 'embed_bias.param', 'mapped', 'map')
+    check_model('mapped.ncnn', 900)
+    assert (work / 'mapped.ncnn.bin').read_bytes() == codes + embed_bias + descales
     (work / 'map').write_text('g w\n')
     run(gguf, 'in.gguf', 'bias.param', 'mapped', 'map', fail=True)
 
