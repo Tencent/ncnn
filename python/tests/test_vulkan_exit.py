@@ -1,6 +1,7 @@
 # Copyright 2026 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
+import os
 import subprocess
 import sys
 
@@ -9,9 +10,17 @@ import pytest
 import ncnn
 
 
-def run_and_exit(code):
+def run_and_exit(code, cwd):
+    # import the same ncnn package as this process, not a source tree found from the working directory
+    env = dict(os.environ)
+    ncnn_parent = os.path.dirname(os.path.dirname(os.path.abspath(ncnn.__file__)))
+    env["PYTHONPATH"] = os.pathsep.join(
+        [ncnn_parent] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])
+    )
     return subprocess.run(
         [sys.executable, "-c", code],
+        cwd=str(cwd),
+        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         timeout=120,
@@ -21,15 +30,15 @@ def run_and_exit(code):
 @pytest.mark.skipif(
     not hasattr(ncnn, "get_gpu_count"), reason="ncnn is built without vulkan"
 )
-def test_exit_after_gpu_enumeration():
-    proc = run_and_exit("import ncnn; ncnn.get_gpu_count()")
+def test_exit_after_gpu_enumeration(tmp_path):
+    proc = run_and_exit("import ncnn; ncnn.get_gpu_count()", tmp_path)
     assert proc.returncode == 0, proc.stderr.decode(errors="replace")
 
 
 @pytest.mark.skipif(
     not hasattr(ncnn, "get_gpu_count"), reason="ncnn is built without vulkan"
 )
-def test_exit_with_live_vulkan_net():
+def test_exit_with_live_vulkan_net(tmp_path):
     if ncnn.get_gpu_count() == 0:
         pytest.skip("no vulkan device")
 
@@ -46,13 +55,13 @@ ex.input("in", m)
 ret, out = ex.extract("out")
 assert ret == 0
 """
-    proc = run_and_exit(code)
+    proc = run_and_exit(code, tmp_path)
     assert proc.returncode == 0, proc.stderr.decode(errors="replace")
 
 
 @pytest.mark.skipif(
     not hasattr(ncnn, "get_gpu_count"), reason="ncnn is built without vulkan"
 )
-def test_exit_without_interpreter_finalization():
-    proc = run_and_exit("import ncnn, os; ncnn.get_gpu_count(); os._exit(0)")
+def test_exit_without_interpreter_finalization(tmp_path):
+    proc = run_and_exit("import ncnn, os; ncnn.get_gpu_count(); os._exit(0)", tmp_path)
     assert proc.returncode == 0, proc.stderr.decode(errors="replace")

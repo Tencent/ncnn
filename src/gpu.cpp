@@ -3114,6 +3114,11 @@ int create_gpu_instance(const char* driver_path)
 
     g_instance.created = 1;
 
+#if defined _WIN32
+    // before anything that may return early, the holder destructor needs it too
+    resolve_dll_shutdown_check();
+#endif // _WIN32
+
     // NCNN_LOGE("create_gpu_instance");
 
 #if NCNN_SIMPLEVK
@@ -3721,9 +3726,6 @@ int create_gpu_instance(const char* driver_path)
     static int destroy_gpu_instance_atexit_registered = 0;
     if (!destroy_gpu_instance_atexit_registered)
     {
-#if defined _WIN32
-        resolve_dll_shutdown_check();
-#endif // _WIN32
         atexit(destroy_gpu_instance_on_exit);
         destroy_gpu_instance_atexit_registered = 1;
     }
