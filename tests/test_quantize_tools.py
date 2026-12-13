@@ -57,8 +57,9 @@ def test_dit():
     run(dit, 'in.param', 'in.bin', 'out.param', 'out.bin', 'bits=4', 'act=int8', fail=True)
     for arg in ('bits=4x', 'block=', 'convrot=-1', 'act=fp16'):
         run(dit, 'in.param', 'in.bin', 'out.param', 'out.bin', arg, fail=True)
-    (work / 'dit.table').write_text('g bits=8 block=0 convrot=0 act=fp16 method=minmax N=3 K=32\n')
-    run(dit, 'in.param', 'in.bin', 'out.param', 'out.bin', 'dit.table', fail=True)
+    for fields in ('act=fp16 method=minmax N=3', 'act=int8 N=3', 'method=minmax N=3x', 'method=minmax n=3'):
+        (work / 'dit.table').write_text('g bits=8 block=0 convrot=0 %s K=32\n' % fields)
+        run(dit, 'in.param', 'in.bin', 'out.param', 'out.bin', 'dit.table', fail=True)
 
 
 def test_q8_0():

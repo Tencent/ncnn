@@ -270,26 +270,22 @@ static inline int check_dit_selection(const std::set<std::string>& unused_includ
 static inline void convrot_row(float* ptr, int K, int group)
 {
     // use the same normalized regular 4x4 Hadamard transform as Gemm
-    for (int k = 0; k < K; k += group)
+    for (int stride = 1; stride < group; stride *= 4)
     {
-        float* g = ptr + k;
-        for (int stride = 1; stride < group; stride *= 4)
+        for (int k = 0; k < K; k += stride * 4)
         {
-            for (int i = 0; i < group; i += stride * 4)
+            for (int kk = 0; kk < stride; kk++)
             {
-                for (int j = 0; j < stride; j++)
-                {
-                    float* v = g + i + j;
-                    const float a = v[0];
-                    const float b = v[stride];
-                    const float c = v[stride * 2];
-                    const float d = v[stride * 3];
-                    const float sum = (a + b + c + d) * 0.5f;
-                    v[0] = sum - d;
-                    v[stride] = sum - c;
-                    v[stride * 2] = sum - b;
-                    v[stride * 3] = sum - a;
-                }
+                float* v = ptr + k + kk;
+                const float a = v[0];
+                const float b = v[stride];
+                const float c = v[stride * 2];
+                const float d = v[stride * 3];
+                const float sum = (a + b + c + d) * 0.5f;
+                v[0] = sum - d;
+                v[stride] = sum - c;
+                v[stride * 2] = sum - b;
+                v[stride * 3] = sum - a;
             }
         }
     }

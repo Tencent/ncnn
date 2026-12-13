@@ -110,8 +110,8 @@
 #include "layer/yolodetectionoutput.h"
 #include "layer/yolov3detectionoutput.h"
 
-#if NCNN_WEIGHT_QUANT || NCNN_INT8
-static inline bool modelwriter_is_weight_block_quantize(int quantize_term)
+#if NCNN_WEIGHT_QUANT
+static bool modelwriter_is_weight_block_quantize(int quantize_term)
 {
     const int weight_bits = quantize_term / 100;
     const int format_code = quantize_term % 100 / 10;
@@ -119,9 +119,7 @@ static inline bool modelwriter_is_weight_block_quantize(int quantize_term)
 
     return (weight_bits == 4 || weight_bits == 6 || weight_bits == 8) && (format_code == 0 || format_code == 1) && block_size_code >= 0 && block_size_code <= 2;
 }
-#endif // NCNN_WEIGHT_QUANT || NCNN_INT8
 
-#if NCNN_WEIGHT_QUANT
 static bool modelwriter_weight_block_quantize_has_input_scale(int quantize_term)
 {
     return quantize_term % 100 / 10 == 1;

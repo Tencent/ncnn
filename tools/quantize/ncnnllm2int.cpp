@@ -469,7 +469,7 @@ int NetQuantize::quantize_q8_0(int method)
             if (op->quantize_term || op->constantA || !op->constantB || (op->output_elemtype != 0 && op->output_elemtype != 1)
                     || K <= 0 || K % 32 != 0 || N <= 0 || N > INT_MAX / K || op->B_data.elemsize != 4u)
             {
-                fprintf(stderr, "skip Gemm %s\n", op->name.c_str());
+                print_skip_gemm(op);
                 continue;
             }
 
@@ -492,7 +492,7 @@ int NetQuantize::quantize_q8_0(int method)
             if (op->int8_scale_term || K <= 0 || K % 32 != 0 || N <= 0 || N > INT_MAX / K
                     || op->weight_data_size != N * K || op->weight_data.elemsize != 4u)
             {
-                fprintf(stderr, "skip Embed %s\n", op->name.c_str());
+                fprintf(stderr, "skip_embed %s\n", op->name.c_str());
                 continue;
             }
 
@@ -1089,8 +1089,5 @@ int main(int argc, char** argv)
         return -1;
     }
 
-    if (quantizer.save(outparam, outbin) != 0)
-        return -1;
-
-    return 0;
+    return quantizer.save(outparam, outbin);
 }

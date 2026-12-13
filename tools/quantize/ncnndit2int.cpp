@@ -74,6 +74,12 @@ int NetQuantize::quantize_gemm(const DiTQuantizeOptions& options)
     return 0;
 }
 
+static bool parse_dit_int_field(const std::string& field, const char* key, int& value)
+{
+    const size_t len = strlen(key);
+    return field.compare(0, len, key) == 0 && parse_dit_int(field.c_str() + len, value);
+}
+
 int NetQuantize::quantize_gemm_from_table(std::istream& table)
 {
     std::set<std::string> seen;
@@ -101,37 +107,38 @@ int NetQuantize::quantize_gemm_from_table(std::istream& table)
         if (bits == "keep" && (row >> std::ws).eof())
             continue;
 
-        std::string block, rotation, method, N, K;
+        std::string block, rotation, field, N, K;
         DiTQuantizeParams params;
         int n, k;
-        row >> block >> rotation;
-        if ((row >> std::ws).peek() == 'a')
+
+        // older tables omit act
+        row >> block >> rotation >> field;
+        if (field.compare(0, 4, "act=") == 0)
         {
-            std::string act;
-            row >> act;
-            if (act == "act=float")
+            if (field == "act=float")
                 params.act = 0;
-            else if (act == "act=int8")
+            else if (field == "act=int8")
                 params.act = 1;
             else
             {
                 fprintf(stderr, "invalid activation type for %s\n", name.c_str());
                 return -1;
             }
+            row >> field;
         }
 
-        if (!(row >> method >> N >> K)
-                || bits.compare(0, 5, "bits=") != 0 || !parse_dit_int(bits.c_str() + 5, params.bits)
-                || block.compare(0, 6, "block=") != 0 || !parse_dit_int(block.c_str() + 6, params.block_size)
-                || rotation.compare(0, 8, "convrot=") != 0 || !parse_dit_int(rotation.c_str() + 8, params.rotation)
-                || method.compare(0, 7, "method=") != 0
-                || N.compare(0, 2, "N=") != 0 || !parse_dit_int(N.c_str() + 2, n)
-                || K.compare(0, 2, "K=") != 0 || !parse_dit_int(K.c_str() + 2, k))
+        if (!(row >> N >> K)
+                || !parse_dit_int_field(bits, "bits=", params.bits)
+                || !parse_dit_int_field(block, "block=", params.block_size)
+                || !parse_dit_int_field(rotation, "convrot=", params.rotation)
+                || field.compare(0, 7, "method=") != 0
+                || !parse_dit_int_field(N, "N=", n)
+                || !parse_dit_int_field(K, "K=", k))
         {
             fprintf(stderr, "invalid DiT quantization table row for %s\n", name.c_str());
             return -1;
         }
-        params.method = llm_quant_method_from_string(method.c_str() + 7);
+        params.method = llm_quant_method_from_string(field.c_str() + 7);
         if (params.act == -1)
             params.act = params.rotation ? 1 : 0;
 
@@ -268,5 +275,5 @@ int main(int argc, char** argv)
     if (ret != 0)
         return -1;
 
-    return quantizer.save(outparam, outbin) != 0 ? -1 : 0;
+    return quantizer.save(outparam, outbin);
 }
