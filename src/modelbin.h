@@ -6,6 +6,10 @@
 
 #include "mat.h"
 
+// Like type 0, but a tagged bfloat16 payload may be returned as 16-bit
+// elements. The caller must handle both bfloat16 and the ordinary result.
+#define NCNN_MODELBIN_AUTO_BF16 0x10000
+
 namespace ncnn {
 
 class DataReader;

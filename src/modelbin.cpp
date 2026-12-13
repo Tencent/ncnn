@@ -84,7 +84,7 @@ Mat ModelBinFromDataReader::load(int w, int type) const
 {
     Mat m;
 
-    if (type == 0)
+    if (type == 0 || type == NCNN_MODELBIN_AUTO_BF16)
     {
         size_t nread;
 
@@ -152,6 +152,21 @@ Mat ModelBinFromDataReader::load(int w, int type) const
 
             if (flag_struct.tag == 0x01306B47)
                 return Mat::from_float16(weights, w);
+
+            // Keep the usual conversion for padded tensors and values whose
+            // float round trip can depend on the target's floating-point mode.
+            if (type == NCNN_MODELBIN_AUTO_BF16 && w == count)
+            {
+                const unsigned short* ptr = weights;
+                unsigned int exceptional = 0;
+                for (int i = 0; i < w; i++)
+                {
+                    const unsigned int mag = ptr[i] & 0x7fff;
+                    exceptional |= (mag > 0 && mag < 0x80) || mag >= 0x7f80;
+                }
+                if (!exceptional)
+                    return weights;
+            }
 
             return Mat::from_bfloat16(weights, w);
         }
@@ -374,13 +389,17 @@ ModelBinFromMatArray& ModelBinFromMatArray::operator=(const ModelBinFromMatArray
     return *this;
 }
 
-Mat ModelBinFromMatArray::load(int /*w*/, int /*type*/) const
+Mat ModelBinFromMatArray::load(int /*w*/, int type) const
 {
     if (!d->weights)
         return Mat();
 
     Mat m = d->weights[0];
     d->weights++;
+    // An untagged 16-bit Mat cannot distinguish fp16 from bf16.
+    if (type == NCNN_MODELBIN_AUTO_BF16 && m.elembits() == 16)
+        return Mat();
+
     return m;
 }
 

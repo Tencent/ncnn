@@ -13,6 +13,8 @@ class Gemm_vulkan : public Gemm
 public:
     Gemm_vulkan();
 
+    virtual int load_model(const ModelBin& mb);
+
     virtual int create_pipeline(const Option& opt);
     virtual int destroy_pipeline(const Option& opt);
 
@@ -57,6 +59,7 @@ public:
     bool use_subgroup_ops;
 
     // cooperative matrix
+    bool B_data_bf16;
     bool use_cooperative_matrix;
     bool use_bf16_cooperative_matrix_emulation;
     int coopmat_M;

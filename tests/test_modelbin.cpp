@@ -225,11 +225,67 @@ static int test_modelbin_bounded()
     return 0;
 }
 
+static int test_modelbin_auto_bf16()
+{
+    const unsigned char data[][12] = {
+        {0x83, 0x8b, 0x34, 0x01, 0x80, 0x3f, 0x20, 0xc0, 0x00, 0x00, 0x80, 0x40},
+        {0x47, 0x6b, 0x30, 0x01, 0x00, 0x3c, 0x00, 0xc1, 0x00, 0x00, 0x80, 0x40},
+        {0x83, 0x8b, 0x34, 0x01, 0x80, 0x3f, 0xff, 0xff, 0x00, 0x00, 0x80, 0x40},
+        {0x83, 0x8b, 0x34, 0x01, 0x80, 0x3f, 0x01, 0x00, 0x00, 0x00, 0x80, 0x40},
+        {0x83, 0x8b, 0x34, 0x01, 0x80, 0x3f, 0x80, 0x7f, 0x00, 0x00, 0x80, 0x40},
+        {0x83, 0x8b, 0x34, 0x01, 0x80, 0x3f, 0xc1, 0x7f, 0x00, 0x00, 0x80, 0x40}
+    };
+
+    for (size_t i = 0; i < sizeof(data) / sizeof(data[0]); i++)
+    {
+        const int w = i == 2 ? 1 : 2;
+        for (int ref = 0; ref < 2; ref++)
+        {
+            const unsigned char* mem = data[i];
+            ncnn::DataReaderFromMemory dr(mem, sizeof(data[i]));
+            DataReaderFromMemoryNoReference dr2(data[i], sizeof(data[i]));
+            const ncnn::DataReader* readers[] = {&dr2, &dr};
+            ncnn::ModelBinFromDataReader mb(*readers[ref]);
+            ncnn::Mat m = mb.load(w, NCNN_MODELBIN_AUTO_BF16);
+            ncnn::Mat next = mb.load(1, 1);
+            if (m.empty() || m.w != w || next.empty() || next[0] != 4.f)
+                return -1;
+
+            DataReaderFromMemoryNoReference plain(data[i], sizeof(data[i]));
+            ncnn::ModelBinFromDataReader baseline(plain);
+            ncnn::Mat expected = baseline.load(w, 0);
+            if (expected.empty() || expected.elemsize != 4u || m.elemsize != (i == 0 ? 2u : 4u))
+                return -1;
+
+            if (m.elemsize == 2u)
+                m = ncnn::Mat::from_bfloat16(m, w);
+            if (m.empty() || memcmp(m.data, expected.data, w * sizeof(float)) != 0)
+            {
+                fprintf(stderr, "test_modelbin_auto_bf16 mismatch case=%zu ref=%d\n", i, ref);
+                return -1;
+            }
+        }
+
+        DataReaderFromMemoryNoReference short_reader(data[i], 7);
+        ncnn::ModelBinFromDataReader truncated(short_reader);
+        if (!truncated.load(w, NCNN_MODELBIN_AUTO_BF16).empty())
+            return -1;
+    }
+
+    ncnn::Mat untagged(2, (size_t)2u);
+    ncnn::ModelBinFromMatArray array(&untagged);
+    if (!array.load(2, NCNN_MODELBIN_AUTO_BF16).empty())
+        return -1;
+
+    return 0;
+}
+
 int main()
 {
     return 0
            || test_mat_from_bfloat16()
            || test_modelbin_bfloat16()
            || test_modelbin_int8()
-           || test_modelbin_bounded();
+           || test_modelbin_bounded()
+           || test_modelbin_auto_bf16();
 }

@@ -7,6 +7,7 @@
 
 #include <float.h>
 #include <limits.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace ncnn {
@@ -185,6 +186,7 @@ Gemm_vulkan::Gemm_vulkan()
 
     use_subgroup_ops = false;
 
+    B_data_bf16 = false;
     use_cooperative_matrix = false;
     use_bf16_cooperative_matrix_emulation = false;
     coopmat_M = 0;
@@ -196,6 +198,58 @@ Gemm_vulkan::Gemm_vulkan()
     UNROLL_SG_K = 1;
     UNROLL_WG_M = 1;
     UNROLL_WG_N = 1;
+}
+
+int Gemm_vulkan::load_model(const ModelBin& mb)
+{
+    B_data_bf16 = false;
+    const char* mode = getenv("NCNN_KEEP_BF16");
+    if (!mode || strcmp(mode, "1") != 0 || !vkdev || !vkdev->info.support_bf16_cooperative_matrix()
+        || constantA || constantB != 1 || transB != 1 || (constantC && constant_broadcast_type_C != -1)
+        || weight_block_quantize || quantize_term || constantK <= 0 || constantN <= 0 || constantK > INT_MAX / constantN)
+        return Gemm::load_model(mb);
+
+    B_data = mb.load(constantK, constantN, NCNN_MODELBIN_AUTO_BF16);
+    if (B_data.empty() || (B_data.elemsize != 2u && B_data.elemsize != 4u))
+        return -100;
+
+    B_data_bf16 = B_data.elemsize == 2u;
+    return 0;
+}
+
+template<typename T>
+static void pack_transposed_B(const Mat& B, Mat& packed, int N, int K, int blocks_n, int kk, int coopmat_N, int coopmat_K, int unroll_sg_n, int unroll_sg_k, int unroll_wg_n, const Option& opt)
+{
+    const T* src = B;
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int bn = 0; bn < blocks_n; bn++)
+    {
+        T* p = packed.row<T>(bn);
+        for (int k = 0; k < kk;)
+        {
+            // A short final group is emitted one K tile at a time.
+            const int group = k + unroll_sg_k <= kk ? unroll_sg_k : 1;
+            for (int wn = 0; wn < unroll_wg_n; wn++)
+            {
+                for (int zk = 0; zk < group; zk++)
+                {
+                    for (int zn = 0; zn < unroll_sg_n; zn++)
+                    {
+                        const int n0 = ((bn * unroll_wg_n + wn) * unroll_sg_n + zn) * coopmat_N;
+                        const int k0 = (k + zk) * coopmat_K;
+                        for (int i = 0; i < coopmat_K; i++)
+                        {
+                            for (int j = 0; j < coopmat_N; j++)
+                            {
+                                *p++ = n0 + j < N && k0 + i < K ? src[(n0 + j) * K + k0 + i] : (T)0;
+                            }
+                        }
+                    }
+                }
+            }
+            k += group;
+        }
+    }
 }
 
 int Gemm_vulkan::create_pipeline(const Option& opt)
@@ -383,6 +437,17 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
                 }
             }
         }
+    }
+
+    // The final tile and workgroup checks can disable cooperative matrices.
+    // Restore fp32 before emulation, ordinary packing or retained CPU use.
+    if (B_data_bf16 && (!use_cooperative_matrix || !use_bf16_cooperative_matrix || !opt.lightmode))
+    {
+        B_data = Mat::from_bfloat16(B_data, constantK * constantN).reshape(constantK, constantN);
+        if (B_data.empty())
+            return -100;
+        B_data_packed = B_data;
+        B_data_bf16 = false;
     }
 
     int B_fallback_count = 0;
@@ -770,72 +835,18 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
             const int blocks_n = (N + coopmat_N * UNROLL_SG_N * UNROLL_WG_N - 1) / (coopmat_N * UNROLL_SG_N * UNROLL_WG_N);
             const int kk = (K + coopmat_K - 1) / coopmat_K;
 
-            B_data_packed.create(coopmat_N * coopmat_K * UNROLL_SG_N * UNROLL_WG_N * kk, blocks_n);
+            // The initial reshape can alias B_data. Always pack out of place.
+            B_data_packed.release();
+            B_data_packed.create(coopmat_N * coopmat_K * UNROLL_SG_N * UNROLL_WG_N * kk, blocks_n, B_data_bf16 ? (size_t)2u : (size_t)4u);
+            if (B_data_packed.empty())
+                return -100;
 
             if (transB == 1)
             {
-                #pragma omp parallel for num_threads(opt.num_threads)
-                for (int bn = 0; bn < blocks_n; bn++)
-                {
-                    float* p = B_data_packed.row(bn);
-
-                    int k = 0;
-                    for (; k + UNROLL_SG_K - 1 < kk; k += UNROLL_SG_K)
-                    {
-                        for (int wn = 0; wn < UNROLL_WG_N; wn++)
-                        {
-                            for (int zk = 0; zk < UNROLL_SG_K; zk++)
-                            {
-                                for (int zn = 0; zn < UNROLL_SG_N; zn++)
-                                {
-                                    for (int i = 0; i < coopmat_K; i++)
-                                    {
-                                        for (int j = 0; j < coopmat_N; j++)
-                                        {
-                                            const int gni = ((bn * UNROLL_WG_N + wn) * UNROLL_SG_N + zn) * coopmat_N + j;
-                                            const int gki = (k + zk) * coopmat_K + i;
-
-                                            if (gni < N && gki < K)
-                                            {
-                                                *p++ = B_data[gni * K + gki];
-                                            }
-                                            else
-                                            {
-                                                *p++ = 0.f;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    for (; k < kk; k++)
-                    {
-                        for (int wn = 0; wn < UNROLL_WG_N; wn++)
-                        {
-                            for (int zn = 0; zn < UNROLL_SG_N; zn++)
-                            {
-                                for (int i = 0; i < coopmat_K; i++)
-                                {
-                                    for (int j = 0; j < coopmat_N; j++)
-                                    {
-                                        const int gni = ((bn * UNROLL_WG_N + wn) * UNROLL_SG_N + zn) * coopmat_N + j;
-                                        const int gki = k * coopmat_K + i;
-
-                                        if (gni < N && gki < K)
-                                        {
-                                            *p++ = B_data[gni * K + gki];
-                                        }
-                                        else
-                                        {
-                                            *p++ = 0.f;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                if (B_data_bf16)
+                    pack_transposed_B<unsigned short>(B_data, B_data_packed, N, K, blocks_n, kk, coopmat_N, coopmat_K, UNROLL_SG_N, UNROLL_SG_K, UNROLL_WG_N, opt);
+                else
+                    pack_transposed_B<float>(B_data, B_data_packed, N, K, blocks_n, kk, coopmat_N, coopmat_K, UNROLL_SG_N, UNROLL_SG_K, UNROLL_WG_N, opt);
             }
             else
             {
