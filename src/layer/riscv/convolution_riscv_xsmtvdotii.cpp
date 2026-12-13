@@ -10,9 +10,9 @@ namespace ncnn {
 #if NCNN_INT8 && __riscv_xsmtvdotii
 #include "convolution_im2col_gemm_int8_xsmtvdot.h"
 
-void conv3x3s1_gemm_transB_packed_tile_int8_xsmtvdotii(const Mat& AT_tile, const Mat& BT_tile, Mat& topT_tile, Mat& top_blob, int i, int max_ii, int j, int max_jj, int k, int max_kk, bool k_end)
+void convolution_gemm_transB_slide_tile_int8_xsmtvdotii(const Mat& AT_tile, const Mat& BT_tile, Mat& topT_tile, Mat& top_blob, int i, int max_ii, int j, int max_jj, int k, int max_kk, bool k_end, int kernel_w, int rowstep)
 {
-    conv3x3s1_gemm_transB_packed_tile_int8(AT_tile, BT_tile, topT_tile, top_blob, i, max_ii, j, max_jj, k, max_kk, k_end);
+    convolution_gemm_transB_slide_tile_int8(AT_tile, BT_tile, topT_tile, top_blob, i, max_ii, j, max_jj, k, max_kk, k_end, kernel_w, rowstep);
 }
 #endif // NCNN_INT8 && __riscv_xsmtvdotii
 

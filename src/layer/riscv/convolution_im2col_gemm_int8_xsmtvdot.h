@@ -125,13 +125,14 @@ static inline void unpack_output_tile_int32(const int* ptr, int* outptr, size_t 
     }
 }
 
-static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile, Mat& topT_tile, Mat& top_blob, int i, int max_ii, int j, int max_jj, int k, int max_kk, bool k_end)
+static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile, Mat& topT_tile, Mat& top_blob, int i, int max_ii, int j, int max_jj, int k, int max_kk, bool k_end, const int* space_ofs)
 {
     const int out_elempack = top_blob.elempack;
     const size_t out_hstep = top_blob.cstep;
 
     const signed char* pAT = AT_tile;
     const signed char* pBT = BT_tile;
+    const int B_hstep = space_ofs ? 8 : max_kk;
 
     const bool use_topT = !topT_tile.empty();
     int tmp[8 * 16];
@@ -145,7 +146,6 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
     for (; ii + 7 < max_ii_padded; ii += 8)
     {
         int* outptr0 = (int*)top_blob + (i + ii) * out_hstep + (size_t)j * out_elempack;
-        const signed char* pB = pBT;
 
         const int outch = std::min(8, max_ii - ii);
 
@@ -153,6 +153,7 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
         for (; jj + 15 < max_jj_padded; jj += 16)
         {
             const signed char* pA = pAT;
+            const signed char* pB = pBT + jj * B_hstep;
             const int size = std::min(16, max_jj - jj);
             int* ptr = out_elempack == 8 && size == 16 ? outptr0 : outptr;
             int nn_kk = max_kk / 8;
@@ -180,6 +181,27 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
                 "2:                                     \n"
                 "vsetvli    t0, zero, e8, m1, ta, ma    \n"
 
+                "beqz       %5, 0f                      \n"
+                "mv         t1, %5                      \n"
+                "5:                                     \n"
+                "lw         t0, (t1)                    \n"
+                "vl2re8.v   v4, (%0)                    \n"
+                "add        t0, t0, %1                  \n"
+                "vl4re8.v   v0, (t0)                    \n"
+                "addi       t1, t1, 4                   \n"
+                "addi       %0, %0, 64                  \n"
+                "smt.vmadot v8, v0, v4                  \n"
+                "smt.vmadot v10, v0, v5                 \n"
+                "smt.vmadot v12, v1, v4                 \n"
+                "smt.vmadot v14, v1, v5                 \n"
+                "smt.vmadot v16, v2, v4                 \n"
+                "smt.vmadot v18, v2, v5                 \n"
+                "smt.vmadot v20, v3, v4                 \n"
+                "smt.vmadot v22, v3, v5                 \n"
+                "addi       %2, %2, -1                  \n"
+                "bnez       %2, 5b                      \n"
+                "j          6f                          \n"
+
                 "0:                                     \n"
                 "vl4re8.v   v0, (%1)                    \n"
                 "vl2re8.v   v4, (%0)                    \n"
@@ -196,6 +218,7 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
                 "addi       %2, %2, -1                  \n"
                 "bnez       %2, 0b                      \n"
 
+                "6:                                     \n"
                 "vsetvli    t0, zero, e64, m2, ta, ma   \n"
                 "vsseg2e64.v v8, (%3)                   \n"
                 "addi       %3, %3, 128                 \n"
@@ -205,12 +228,13 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
                 "addi       %3, %3, 128                 \n"
                 "vsseg2e64.v v20, (%3)                  \n"
 
-                : "+&r"(pA),    // %0
-                "+&r"(pB),    // %1
-                "+&r"(nn_kk), // %2
-                "+&r"(ptr)    // %3
-                : "r"(k)        // %4
-                : "memory", "t0", "vl", "vtype",
+                : "+&r"(pA),     // %0
+                "+&r"(pB),     // %1
+                "+&r"(nn_kk),  // %2
+                "+&r"(ptr)     // %3
+                : "r"(k),        // %4
+                "r"(space_ofs) // %5
+                : "memory", "t0", "t1", "vl", "vtype",
                 "v0", "v1", "v2", "v3", "v4", "v5",
                 "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15",
                 "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23");
@@ -230,6 +254,7 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
         for (; jj + 7 < max_jj_padded; jj += 8)
         {
             const signed char* pA = pAT;
+            const signed char* pB = pBT + jj * B_hstep;
             const int size = std::min(8, max_jj - jj);
             int* ptr = out_elempack == 8 && size == 8 ? outptr0 : outptr;
             int nn_kk = max_kk / 8;
@@ -252,6 +277,23 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
                 "2:                                     \n"
                 "vsetvli    t0, zero, e8, m1, ta, ma    \n"
 
+                "beqz       %5, 0f                      \n"
+                "mv         t1, %5                      \n"
+                "5:                                     \n"
+                "lw         t0, (t1)                    \n"
+                "vl2re8.v   v4, (%0)                    \n"
+                "add        t0, t0, %1                  \n"
+                "vl2re8.v   v0, (t0)                    \n"
+                "addi       t1, t1, 4                   \n"
+                "addi       %0, %0, 64                  \n"
+                "smt.vmadot v8, v0, v4                  \n"
+                "smt.vmadot v10, v0, v5                 \n"
+                "smt.vmadot v12, v1, v4                 \n"
+                "smt.vmadot v14, v1, v5                 \n"
+                "addi       %2, %2, -1                  \n"
+                "bnez       %2, 5b                      \n"
+                "j          6f                          \n"
+
                 "0:                                     \n"
                 "vl2re8.v   v0, (%1)                    \n"
                 "vl2re8.v   v4, (%0)                    \n"
@@ -264,17 +306,19 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
                 "addi       %2, %2, -1                  \n"
                 "bnez       %2, 0b                      \n"
 
+                "6:                                     \n"
                 "vsetvli    t0, zero, e64, m2, ta, ma   \n"
                 "vsseg2e64.v v8, (%3)                   \n"
                 "addi       %3, %3, 128                 \n"
                 "vsseg2e64.v v12, (%3)                  \n"
 
-                : "+&r"(pA),    // %0
-                "+&r"(pB),    // %1
-                "+&r"(nn_kk), // %2
-                "+&r"(ptr)    // %3
-                : "r"(k)        // %4
-                : "memory", "t0", "vl", "vtype",
+                : "+&r"(pA),     // %0
+                "+&r"(pB),     // %1
+                "+&r"(nn_kk),  // %2
+                "+&r"(ptr)     // %3
+                : "r"(k),        // %4
+                "r"(space_ofs) // %5
+                : "memory", "t0", "t1", "vl", "vtype",
                 "v0", "v1", "v4", "v5",
                 "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15");
 
@@ -293,6 +337,7 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
         for (; jj + 3 < max_jj_padded; jj += 4)
         {
             const signed char* pA = pAT;
+            const signed char* pB = pBT + jj * B_hstep;
             const int size = std::min(4, max_jj - jj);
             int* ptr = out_elempack == 8 && size == 4 ? outptr0 : outptr;
             int nn_kk = max_kk / 8;
@@ -312,6 +357,21 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
                 "2:                                     \n"
                 "vsetvli    t0, zero, e8, m1, ta, ma    \n"
 
+                "beqz       %5, 0f                      \n"
+                "mv         t1, %5                      \n"
+                "5:                                     \n"
+                "lw         t0, (t1)                    \n"
+                "vl2re8.v   v4, (%0)                    \n"
+                "add        t0, t0, %1                  \n"
+                "vl1re8.v   v0, (t0)                    \n"
+                "addi       t1, t1, 4                   \n"
+                "addi       %0, %0, 64                  \n"
+                "smt.vmadot v8, v0, v4                  \n"
+                "smt.vmadot v10, v0, v5                 \n"
+                "addi       %2, %2, -1                  \n"
+                "bnez       %2, 5b                      \n"
+                "j          6f                          \n"
+
                 "0:                                     \n"
                 "vl1re8.v   v0, (%1)                    \n"
                 "vl2re8.v   v4, (%0)                    \n"
@@ -322,15 +382,17 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
                 "addi       %2, %2, -1                  \n"
                 "bnez       %2, 0b                      \n"
 
+                "6:                                     \n"
                 "vsetvli    t0, zero, e64, m2, ta, ma   \n"
                 "vsseg2e64.v v8, (%3)                   \n"
 
-                : "+&r"(pA),    // %0
-                "+&r"(pB),    // %1
-                "+&r"(nn_kk), // %2
-                "+&r"(ptr)    // %3
-                : "r"(k)        // %4
-                : "memory", "t0", "vl", "vtype",
+                : "+&r"(pA),     // %0
+                "+&r"(pB),     // %1
+                "+&r"(nn_kk),  // %2
+                "+&r"(ptr)     // %3
+                : "r"(k),        // %4
+                "r"(space_ofs) // %5
+                : "memory", "t0", "t1", "vl", "vtype",
                 "v0", "v4", "v5",
                 "v8", "v9", "v10", "v11");
 
@@ -351,7 +413,6 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
     for (; ii + 3 < max_ii_padded; ii += 4)
     {
         int* outptr0 = (int*)top_blob + (i + ii) * out_hstep + (size_t)j * out_elempack;
-        const signed char* pB = pBT;
 
         const int outch = std::min(4, max_ii - ii);
 
@@ -359,6 +420,7 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
         for (; jj + 15 < max_jj_padded; jj += 16)
         {
             const signed char* pA = pAT;
+            const signed char* pB = pBT + jj * B_hstep;
             const int size = std::min(16, max_jj - jj);
             int nn_kk = max_kk / 8;
 
@@ -376,6 +438,23 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
                 "2:                                     \n"
                 "vsetvli    t0, zero, e8, m1, ta, ma    \n"
 
+                "beqz       %5, 0f                      \n"
+                "mv         t1, %5                      \n"
+                "5:                                     \n"
+                "lw         t0, (t1)                    \n"
+                "vl1re8.v   v4, (%0)                    \n"
+                "add        t0, t0, %1                  \n"
+                "vl4re8.v   v0, (t0)                    \n"
+                "addi       t1, t1, 4                   \n"
+                "addi       %0, %0, 32                  \n"
+                "smt.vmadot v8, v0, v4                  \n"
+                "smt.vmadot v10, v1, v4                 \n"
+                "smt.vmadot v12, v2, v4                 \n"
+                "smt.vmadot v14, v3, v4                 \n"
+                "addi       %2, %2, -1                  \n"
+                "bnez       %2, 5b                      \n"
+                "j          6f                          \n"
+
                 "0:                                     \n"
                 "vl4re8.v   v0, (%1)                    \n"
                 "vl1re8.v   v4, (%0)                    \n"
@@ -388,14 +467,16 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
                 "addi       %2, %2, -1                  \n"
                 "bnez       %2, 0b                      \n"
 
+                "6:                                     \n"
                 "vs8r.v     v8, (%3)                    \n"
 
-                : "+&r"(pA),   // %0
-                "+&r"(pB),   // %1
-                "+&r"(nn_kk) // %2
-                : "r"(outptr), // %3
-                "r"(k)       // %4
-                : "memory", "t0", "vl", "vtype",
+                : "+&r"(pA),     // %0
+                "+&r"(pB),     // %1
+                "+&r"(nn_kk)   // %2
+                : "r"(outptr),   // %3
+                "r"(k),        // %4
+                "r"(space_ofs) // %5
+                : "memory", "t0", "t1", "vl", "vtype",
                 "v0", "v1", "v2", "v3", "v4",
                 "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15");
 
@@ -409,6 +490,7 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
         for (; jj + 7 < max_jj_padded; jj += 8)
         {
             const signed char* pA = pAT;
+            const signed char* pB = pBT + jj * B_hstep;
             const int size = std::min(8, max_jj - jj);
             int nn_kk = max_kk / 8;
 
@@ -426,6 +508,21 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
                 "2:                                     \n"
                 "vsetvli    t0, zero, e8, m1, ta, ma    \n"
 
+                "beqz       %5, 0f                      \n"
+                "mv         t1, %5                      \n"
+                "5:                                     \n"
+                "lw         t0, (t1)                    \n"
+                "vl1re8.v   v4, (%0)                    \n"
+                "add        t0, t0, %1                  \n"
+                "vl2re8.v   v0, (t0)                    \n"
+                "addi       t1, t1, 4                   \n"
+                "addi       %0, %0, 32                  \n"
+                "smt.vmadot v8, v0, v4                  \n"
+                "smt.vmadot v10, v1, v4                 \n"
+                "addi       %2, %2, -1                  \n"
+                "bnez       %2, 5b                      \n"
+                "j          6f                          \n"
+
                 "0:                                     \n"
                 "vl2re8.v   v0, (%1)                    \n"
                 "vl1re8.v   v4, (%0)                    \n"
@@ -436,14 +533,16 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
                 "addi       %2, %2, -1                  \n"
                 "bnez       %2, 0b                      \n"
 
+                "6:                                     \n"
                 "vs4r.v     v8, (%3)                    \n"
 
-                : "+&r"(pA),   // %0
-                "+&r"(pB),   // %1
-                "+&r"(nn_kk) // %2
-                : "r"(outptr), // %3
-                "r"(k)       // %4
-                : "memory", "t0", "vl", "vtype",
+                : "+&r"(pA),     // %0
+                "+&r"(pB),     // %1
+                "+&r"(nn_kk)   // %2
+                : "r"(outptr),   // %3
+                "r"(k),        // %4
+                "r"(space_ofs) // %5
+                : "memory", "t0", "t1", "vl", "vtype",
                 "v0", "v1", "v4",
                 "v8", "v9", "v10", "v11");
 
@@ -457,6 +556,7 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
         for (; jj + 3 < max_jj_padded; jj += 4)
         {
             const signed char* pA = pAT;
+            const signed char* pB = pBT + jj * B_hstep;
             const int size = std::min(4, max_jj - jj);
             int nn_kk = max_kk / 8;
 
@@ -474,6 +574,21 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
                 "2:                                     \n"
                 "vmv.v.i    v10, 0                      \n"
                 "vsetvli    t0, zero, e8, m1, ta, ma    \n"
+                "beqz       %5, 7f                      \n"
+                "mv         t1, %5                      \n"
+                "5:                                     \n"
+                "lw         t0, (t1)                    \n"
+                "vl1re8.v   v4, (%0)                    \n"
+                "add        t0, t0, %1                  \n"
+                "vl1re8.v   v0, (t0)                    \n"
+                "addi       t1, t1, 4                   \n"
+                "addi       %0, %0, 32                  \n"
+                "smt.vmadot v8, v0, v4                  \n"
+                "addi       %2, %2, -1                  \n"
+                "bnez       %2, 5b                      \n"
+                "j          6f                          \n"
+
+                "7:                                     \n"
                 "andi       t0, %2, 1                   \n"
                 "srli       %2, %2, 1                   \n"
                 "beqz       %2, 3f                      \n"
@@ -497,14 +612,16 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
                 "4:                                     \n"
                 "vsetvli    t0, zero, e32, m2, ta, ma   \n"
                 "vadd.vv    v8, v8, v10                 \n"
+                "6:                                     \n"
                 "vs2r.v     v8, (%3)                    \n"
 
-                : "+&r"(pA),   // %0
-                "+&r"(pB),   // %1
-                "+&r"(nn_kk) // %2
-                : "r"(outptr), // %3
-                "r"(k)       // %4
-                : "memory", "t0", "vl", "vtype",
+                : "+&r"(pA),     // %0
+                "+&r"(pB),     // %1
+                "+&r"(nn_kk)   // %2
+                : "r"(outptr),   // %3
+                "r"(k),        // %4
+                "r"(space_ofs) // %5
+                : "memory", "t0", "t1", "vl", "vtype",
                 "v0", "v1", "v4", "v5",
                 "v8", "v9", "v10", "v11");
 
@@ -517,11 +634,11 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
 }
 
 #if NCNN_XSMTVDOTII
-void conv3x3s1_gemm_transB_packed_tile_int8_xsmtvdotii(const Mat& AT_tile, const Mat& BT_tile, Mat& topT_tile, Mat& top_blob, int i, int max_ii, int j, int max_jj, int k, int max_kk, bool k_end);
+void convolution_gemm_transB_slide_tile_int8_xsmtvdotii(const Mat& AT_tile, const Mat& BT_tile, Mat& topT_tile, Mat& top_blob, int i, int max_ii, int j, int max_jj, int k, int max_kk, bool k_end, int kernel_w, int rowstep);
 #endif
 
 #if __riscv_xsmtvdotii
-static void conv3x3s1_gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile, Mat& topT_tile, Mat& top_blob, int i, int max_ii, int j, int max_jj, int k, int max_kk, bool k_end)
+static void convolution_gemm_transB_slide_tile_int8(const Mat& AT_tile, const Mat& BT_tile, Mat& topT_tile, Mat& top_blob, int i, int max_ii, int j, int max_jj, int k, int max_kk, bool k_end, int kernel_w, int rowstep)
 {
     const int out_elempack = top_blob.elempack;
     const size_t out_hstep = top_blob.cstep;
@@ -534,7 +651,9 @@ static void conv3x3s1_gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat
     int* outptr = use_topT ? (int*)topT_tile : tmp;
 
     const int max_jj_padded = (max_jj + 3) / 4 * 4;
-    const int stride = (max_jj_padded + 4) * 8;
+
+    // advance past the last group of four kernel columns
+    const int stride = (rowstep - (kernel_w - 1) / 4 * 4) * 8;
 
     for (int ii = 0; ii < max_ii; ii += 8)
     {
@@ -547,7 +666,7 @@ static void conv3x3s1_gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat
             const signed char* pB = pBT + jj * 8;
             const int size = std::min(16, max_jj - jj);
             int* ptr = out_elempack == 8 && size == 16 ? outptr0 : outptr;
-            int nn_kk = max_kk / 24;
+            int nn_kk = max_kk / 8 / kernel_w;
 
             // 8x16
             // use even register pairs for the sliding windows
@@ -573,14 +692,9 @@ static void conv3x3s1_gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat
                 "vsetvli    t0, zero, e8, m1, ta, ma    \n"
 
                 "0:                                     \n"
+                "mv         t2, %6                      \n"
+                "3:                                     \n"
                 "vl4re8.v   v0, (%1)                    \n"
-                "addi       t1, %1, 128                 \n"
-                "vl1re8.v   v5, (t1)                    \n"
-                "vmv1r.v    v6, v1                      \n"
-                "vmv1r.v    v7, v2                      \n"
-                "vmv1r.v    v4, v3                      \n"
-                "add        %1, %1, %5                  \n"
-
                 "vl2re8.v   v24, (%0)                   \n"
                 "addi       %0, %0, 64                  \n"
                 "smt.vmadot v8, v0, v24                 \n"
@@ -591,7 +705,14 @@ static void conv3x3s1_gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat
                 "smt.vmadot v18, v2, v25                \n"
                 "smt.vmadot v20, v3, v24                \n"
                 "smt.vmadot v22, v3, v25                \n"
+                "addi       t2, t2, -1                  \n"
+                "beqz       t2, 4f                      \n"
 
+                "addi       t1, %1, 128                 \n"
+                "vl1re8.v   v5, (t1)                    \n"
+                "vmv1r.v    v6, v1                      \n"
+                "vmv1r.v    v7, v2                      \n"
+                "vmv1r.v    v4, v3                      \n"
                 "vl2re8.v   v26, (%0)                   \n"
                 "addi       %0, %0, 64                  \n"
                 "smt.vmadot1 v8, v0, v26                \n"
@@ -602,6 +723,8 @@ static void conv3x3s1_gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat
                 "smt.vmadot1 v18, v2, v27               \n"
                 "smt.vmadot1 v20, v4, v26               \n"
                 "smt.vmadot1 v22, v4, v27               \n"
+                "addi       t2, t2, -1                  \n"
+                "beqz       t2, 4f                      \n"
 
                 "vl2re8.v   v28, (%0)                   \n"
                 "addi       %0, %0, 64                  \n"
@@ -613,7 +736,27 @@ static void conv3x3s1_gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat
                 "smt.vmadot2 v18, v2, v29               \n"
                 "smt.vmadot2 v20, v4, v28               \n"
                 "smt.vmadot2 v22, v4, v29               \n"
+                "addi       t2, t2, -1                  \n"
+                "beqz       t2, 4f                      \n"
 
+                "vl2re8.v   v30, (%0)                   \n"
+                "addi       %0, %0, 64                  \n"
+                "smt.vmadot3 v8, v0, v30                \n"
+                "smt.vmadot3 v10, v0, v31               \n"
+                "smt.vmadot3 v12, v6, v30               \n"
+                "smt.vmadot3 v14, v6, v31               \n"
+                "smt.vmadot3 v16, v2, v30               \n"
+                "smt.vmadot3 v18, v2, v31               \n"
+                "smt.vmadot3 v20, v4, v30               \n"
+                "smt.vmadot3 v22, v4, v31               \n"
+                "addi       t2, t2, -1                  \n"
+                "beqz       t2, 4f                      \n"
+
+                "addi       %1, %1, 32                  \n"
+                "j          3b                          \n"
+
+                "4:                                     \n"
+                "add        %1, %1, %5                  \n"
                 "addi       %2, %2, -1                  \n"
                 "bnez       %2, 0b                      \n"
 
@@ -631,12 +774,13 @@ static void conv3x3s1_gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat
                 "+&r"(nn_kk), // %2
                 "+&r"(ptr)    // %3
                 : "r"(k),       // %4
-                "r"(stride)   // %5
-                : "memory", "t0", "t1", "vl", "vtype",
+                "r"(stride),  // %5
+                "r"(kernel_w) // %6
+                : "memory", "t0", "t1", "t2", "vl", "vtype",
                 "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
                 "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15",
                 "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
-                "v24", "v25", "v26", "v27", "v28", "v29");
+                "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31");
 
             if (k_end)
             {
@@ -656,7 +800,7 @@ static void conv3x3s1_gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat
             const signed char* pB = pBT + jj * 8;
             const int size = std::min(8, max_jj - jj);
             int* ptr = out_elempack == 8 && size == 8 ? outptr0 : outptr;
-            int nn_kk = max_kk / 24;
+            int nn_kk = max_kk / 8 / kernel_w;
 
             // 8x8
             asm volatile(
@@ -676,25 +820,29 @@ static void conv3x3s1_gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat
                 "vsetvli    t0, zero, e8, m1, ta, ma    \n"
 
                 "0:                                     \n"
+                "mv         t2, %6                      \n"
+                "3:                                     \n"
                 "vl2re8.v   v0, (%1)                    \n"
-                "addi       t1, %1, 64                  \n"
-                "vl1re8.v   v3, (t1)                    \n"
-                "vmv1r.v    v2, v1                      \n"
-                "add        %1, %1, %5                  \n"
-
                 "vl2re8.v   v24, (%0)                   \n"
                 "addi       %0, %0, 64                  \n"
                 "smt.vmadot v8, v0, v24                 \n"
                 "smt.vmadot v10, v0, v25                \n"
                 "smt.vmadot v12, v1, v24                \n"
                 "smt.vmadot v14, v1, v25                \n"
+                "addi       t2, t2, -1                  \n"
+                "beqz       t2, 4f                      \n"
 
+                "addi       t1, %1, 64                  \n"
+                "vl1re8.v   v3, (t1)                    \n"
+                "vmv1r.v    v2, v1                      \n"
                 "vl2re8.v   v26, (%0)                   \n"
                 "addi       %0, %0, 64                  \n"
                 "smt.vmadot1 v8, v0, v26                \n"
                 "smt.vmadot1 v10, v0, v27               \n"
                 "smt.vmadot1 v12, v2, v26               \n"
                 "smt.vmadot1 v14, v2, v27               \n"
+                "addi       t2, t2, -1                  \n"
+                "beqz       t2, 4f                      \n"
 
                 "vl2re8.v   v28, (%0)                   \n"
                 "addi       %0, %0, 64                  \n"
@@ -702,7 +850,23 @@ static void conv3x3s1_gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat
                 "smt.vmadot2 v10, v0, v29               \n"
                 "smt.vmadot2 v12, v2, v28               \n"
                 "smt.vmadot2 v14, v2, v29               \n"
+                "addi       t2, t2, -1                  \n"
+                "beqz       t2, 4f                      \n"
 
+                "vl2re8.v   v30, (%0)                   \n"
+                "addi       %0, %0, 64                  \n"
+                "smt.vmadot3 v8, v0, v30                \n"
+                "smt.vmadot3 v10, v0, v31               \n"
+                "smt.vmadot3 v12, v2, v30               \n"
+                "smt.vmadot3 v14, v2, v31               \n"
+                "addi       t2, t2, -1                  \n"
+                "beqz       t2, 4f                      \n"
+
+                "addi       %1, %1, 32                  \n"
+                "j          3b                          \n"
+
+                "4:                                     \n"
+                "add        %1, %1, %5                  \n"
                 "addi       %2, %2, -1                  \n"
                 "bnez       %2, 0b                      \n"
 
@@ -716,11 +880,12 @@ static void conv3x3s1_gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat
                 "+&r"(nn_kk), // %2
                 "+&r"(ptr)    // %3
                 : "r"(k),       // %4
-                "r"(stride)   // %5
-                : "memory", "t0", "t1", "vl", "vtype",
+                "r"(stride),  // %5
+                "r"(kernel_w) // %6
+                : "memory", "t0", "t1", "t2", "vl", "vtype",
                 "v0", "v1", "v2", "v3",
                 "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15",
-                "v24", "v25", "v26", "v27", "v28", "v29");
+                "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31");
 
             if (k_end)
             {
@@ -740,7 +905,7 @@ static void conv3x3s1_gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat
             const signed char* pB = pBT + jj * 8;
             const int size = std::min(4, max_jj - jj);
             int* ptr = out_elempack == 8 && size == 4 ? outptr0 : outptr;
-            int nn_kk = max_kk / 24;
+            int nn_kk = max_kk / 8 / kernel_w;
 
             // 8x4
             asm volatile(
@@ -757,24 +922,45 @@ static void conv3x3s1_gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat
                 "vsetvli    t0, zero, e8, m1, ta, ma    \n"
 
                 "0:                                     \n"
-                "vl2re8.v   v0, (%1)                    \n"
-                "add        %1, %1, %5                  \n"
+                "mv         t2, %6                      \n"
+                "3:                                     \n"
+                "vl1re8.v   v0, (%1)                    \n"
 
                 "vl2re8.v   v24, (%0)                   \n"
                 "addi       %0, %0, 64                  \n"
                 "smt.vmadot v8, v0, v24                 \n"
                 "smt.vmadot v10, v0, v25                \n"
+                "addi       t2, t2, -1                  \n"
+                "beqz       t2, 4f                      \n"
 
+                "addi       t1, %1, 32                  \n"
+                "vl1re8.v   v1, (t1)                    \n"
                 "vl2re8.v   v26, (%0)                   \n"
                 "addi       %0, %0, 64                  \n"
                 "smt.vmadot1 v8, v0, v26                \n"
                 "smt.vmadot1 v10, v0, v27               \n"
+                "addi       t2, t2, -1                  \n"
+                "beqz       t2, 4f                      \n"
 
                 "vl2re8.v   v28, (%0)                   \n"
                 "addi       %0, %0, 64                  \n"
                 "smt.vmadot2 v8, v0, v28                \n"
                 "smt.vmadot2 v10, v0, v29               \n"
+                "addi       t2, t2, -1                  \n"
+                "beqz       t2, 4f                      \n"
 
+                "vl2re8.v   v30, (%0)                   \n"
+                "addi       %0, %0, 64                  \n"
+                "smt.vmadot3 v8, v0, v30                \n"
+                "smt.vmadot3 v10, v0, v31               \n"
+                "addi       t2, t2, -1                  \n"
+                "beqz       t2, 4f                      \n"
+
+                "addi       %1, %1, 32                  \n"
+                "j          3b                          \n"
+
+                "4:                                     \n"
+                "add        %1, %1, %5                  \n"
                 "addi       %2, %2, -1                  \n"
                 "bnez       %2, 0b                      \n"
 
@@ -786,11 +972,12 @@ static void conv3x3s1_gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat
                 "+&r"(nn_kk), // %2
                 "+&r"(ptr)    // %3
                 : "r"(k),       // %4
-                "r"(stride)   // %5
-                : "memory", "t0", "vl", "vtype",
+                "r"(stride),  // %5
+                "r"(kernel_w) // %6
+                : "memory", "t0", "t1", "t2", "vl", "vtype",
                 "v0", "v1",
                 "v8", "v9", "v10", "v11",
-                "v24", "v25", "v26", "v27", "v28", "v29");
+                "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31");
 
             if (k_end)
             {
@@ -1047,70 +1234,112 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
     }
 }
 
-#if NCNN_XSMTVDOTII
-static void convolution_im2col_input_tile_conv3x3s1d1_int8(const Mat& bottom_blob, Mat& B, int j, int max_jj, int k, int max_kk)
+static void convolution_im2col_input_tile_compact_int8(const Mat& bottom_blob, Mat& B, int x, int y, int max_jj, int k, int max_kk, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int groups, int step, int rowstep)
 {
     const int w = bottom_blob.w;
-    const int outw = w - 2;
-    const size_t offset = (size_t)(j / outw) * w + j % outw;
-    const int q_start = k / 9;
-    const int q_end = (k + max_kk) / 9;
+    const int elempack = bottom_blob.elempack;
+    const int maxk = kernel_w * kernel_h;
+    const int q_start = k / maxk;
+    const int q_end = std::min(bottom_blob.c * elempack, (k + max_kk) / maxk);
+    const size_t cstep = bottom_blob.cstep;
+    const size_t hstep = (size_t)kernel_h * groups * rowstep;
 
-    // keep the two overlapping columns for the sliding window
-    const int size = max_jj + 2;
-    const int stride = (max_jj + 3) / 4 * 4 + 4;
+    // kernel columns v and v + groups share a row shifted by step samples
     signed char* pp = B;
+    for (int u = 0; u < kernel_h; u++)
+    {
+        for (int v = 0; v < groups; v++)
+        {
+            const size_t offset = (size_t)(y * stride_h + u * dilation_h) * w + x * stride_w + v * dilation_w;
+            const int size = max_jj + (kernel_w - 1 - v) / groups * step;
 
-    if (bottom_blob.elempack == 32)
-    {
-        for (int q = q_start; q < q_end; q += 32)
-        {
-            const signed char* img = bottom_blob.channel(q / 32);
-            for (int u = 0; u < 3; u++)
+            int q = q_start;
+            if (elempack == 32)
             {
-                const int64_t* sptr = (const int64_t*)img + (offset + (size_t)u * w) * 4;
-                int64_t* ptr = (int64_t*)pp + u * stride;
-                for (int x = 0; x < size; x += 8)
+                for (; q < q_end; q += 32)
                 {
-                    const size_t vl = std::min(8, size - x);
-                    vint64m2x4_t _p = __riscv_vlseg4e64_v_i64m2x4(sptr + x * 4, vl);
-                    __riscv_vse64_v_i64m2(ptr + x, __riscv_vget_v_i64m2x4_i64m2(_p, 0), vl);
-                    __riscv_vse64_v_i64m2(ptr + stride * 3 + x, __riscv_vget_v_i64m2x4_i64m2(_p, 1), vl);
-                    __riscv_vse64_v_i64m2(ptr + stride * 6 + x, __riscv_vget_v_i64m2x4_i64m2(_p, 2), vl);
-                    __riscv_vse64_v_i64m2(ptr + stride * 9 + x, __riscv_vget_v_i64m2x4_i64m2(_p, 3), vl);
+                    signed char* ptr = pp + (q - q_start) * hstep;
+                    const signed char* img = bottom_blob.channel(q / 32);
+                    const int64_t* sptr = (const int64_t*)img + offset * 4;
+                    for (int i = 0; i < size; i += 8)
+                    {
+                        const size_t vl = std::min(8, size - i);
+                        vint64m2x4_t _p;
+                        if (stride_w == 1)
+                            _p = __riscv_vlseg4e64_v_i64m2x4(sptr + i * 4, vl);
+                        else
+                            _p = __riscv_vlsseg4e64_v_i64m2x4(sptr + (size_t)i * stride_w * 4, (size_t)stride_w * 32, vl);
+                        __riscv_vse64_v_i64m2((int64_t*)ptr + i, __riscv_vget_v_i64m2x4_i64m2(_p, 0), vl);
+                        __riscv_vse64_v_i64m2((int64_t*)ptr + hstep + i, __riscv_vget_v_i64m2x4_i64m2(_p, 1), vl);
+                        __riscv_vse64_v_i64m2((int64_t*)ptr + hstep * 2 + i, __riscv_vget_v_i64m2x4_i64m2(_p, 2), vl);
+                        __riscv_vse64_v_i64m2((int64_t*)ptr + hstep * 3 + i, __riscv_vget_v_i64m2x4_i64m2(_p, 3), vl);
+                    }
                 }
             }
-            pp += stride * 3 * 32;
-        }
-    }
-    else
-    {
-        const size_t cstep = bottom_blob.cstep;
-        for (int q = q_start; q < q_end; q += 8)
-        {
-            const signed char* img = bottom_blob.channel(q);
-            for (int u = 0; u < 3; u++)
+            else
             {
-                const signed char* sptr = img + offset + (size_t)u * w;
-                for (int x = 0; x < size; x += 32)
+                for (; q + 7 < q_end; q += 8)
                 {
-                    const size_t vl = std::min(32, size - x);
-                    vint8m1_t _p0 = __riscv_vle8_v_i8m1(sptr + x, vl);
-                    vint8m1_t _p1 = __riscv_vle8_v_i8m1(sptr + cstep + x, vl);
-                    vint8m1_t _p2 = __riscv_vle8_v_i8m1(sptr + cstep * 2 + x, vl);
-                    vint8m1_t _p3 = __riscv_vle8_v_i8m1(sptr + cstep * 3 + x, vl);
-                    vint8m1_t _p4 = __riscv_vle8_v_i8m1(sptr + cstep * 4 + x, vl);
-                    vint8m1_t _p5 = __riscv_vle8_v_i8m1(sptr + cstep * 5 + x, vl);
-                    vint8m1_t _p6 = __riscv_vle8_v_i8m1(sptr + cstep * 6 + x, vl);
-                    vint8m1_t _p7 = __riscv_vle8_v_i8m1(sptr + cstep * 7 + x, vl);
-                    __riscv_vsseg8e8_v_i8m1x8(pp + x * 8, __riscv_vcreate_v_i8m1x8(_p0, _p1, _p2, _p3, _p4, _p5, _p6, _p7), vl);
+                    signed char* ptr = pp + (q - q_start) * hstep;
+                    const signed char* img = bottom_blob.channel(q);
+                    for (int i = 0; i < size; i += 32)
+                    {
+                        const signed char* sptr = img + offset + (size_t)i * stride_w;
+                        const size_t vl = std::min(32, size - i);
+                        vint8m1_t _p0;
+                        vint8m1_t _p1;
+                        vint8m1_t _p2;
+                        vint8m1_t _p3;
+                        vint8m1_t _p4;
+                        vint8m1_t _p5;
+                        vint8m1_t _p6;
+                        vint8m1_t _p7;
+                        if (stride_w == 1)
+                        {
+                            _p0 = __riscv_vle8_v_i8m1(sptr, vl);
+                            _p1 = __riscv_vle8_v_i8m1(sptr + cstep, vl);
+                            _p2 = __riscv_vle8_v_i8m1(sptr + cstep * 2, vl);
+                            _p3 = __riscv_vle8_v_i8m1(sptr + cstep * 3, vl);
+                            _p4 = __riscv_vle8_v_i8m1(sptr + cstep * 4, vl);
+                            _p5 = __riscv_vle8_v_i8m1(sptr + cstep * 5, vl);
+                            _p6 = __riscv_vle8_v_i8m1(sptr + cstep * 6, vl);
+                            _p7 = __riscv_vle8_v_i8m1(sptr + cstep * 7, vl);
+                        }
+                        else
+                        {
+                            _p0 = __riscv_vlse8_v_i8m1(sptr, stride_w, vl);
+                            _p1 = __riscv_vlse8_v_i8m1(sptr + cstep, stride_w, vl);
+                            _p2 = __riscv_vlse8_v_i8m1(sptr + cstep * 2, stride_w, vl);
+                            _p3 = __riscv_vlse8_v_i8m1(sptr + cstep * 3, stride_w, vl);
+                            _p4 = __riscv_vlse8_v_i8m1(sptr + cstep * 4, stride_w, vl);
+                            _p5 = __riscv_vlse8_v_i8m1(sptr + cstep * 5, stride_w, vl);
+                            _p6 = __riscv_vlse8_v_i8m1(sptr + cstep * 6, stride_w, vl);
+                            _p7 = __riscv_vlse8_v_i8m1(sptr + cstep * 7, stride_w, vl);
+                        }
+                        __riscv_vsseg8e8_v_i8m1x8(ptr + i * 8, __riscv_vcreate_v_i8m1x8(_p0, _p1, _p2, _p3, _p4, _p5, _p6, _p7), vl);
+                    }
                 }
-                pp += stride * 8;
+                if (q < q_end)
+                {
+                    signed char* ptr = pp + (q - q_start) * hstep;
+                    memset(ptr, 0, size * 8);
+                    for (; q < q_end; q++)
+                    {
+                        const signed char* img = bottom_blob.channel(q);
+                        for (int i = 0; i < size; i += 32)
+                        {
+                            const size_t vl = std::min(32, size - i);
+                            vint8m1_t _p = __riscv_vlse8_v_i8m1(img + offset + (size_t)i * stride_w, stride_w, vl);
+                            __riscv_vsse8_v_i8m1(ptr + i * 8 + q % 8, 8, _p, vl);
+                        }
+                    }
+                }
             }
+
+            pp += rowstep * 8;
         }
     }
 }
-#endif // NCNN_XSMTVDOTII
 
 static void convolution_im2col_input_tile_int8(const Mat& bottom_blob, Mat& B, int j, int max_jj, int k, int max_kk, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h)
 {
@@ -1576,27 +1805,65 @@ static int convolution_im2col_gemm_int8(const Mat& bottom_blob, Mat& top_blob, c
     int outw = N;
     int outh = 1;
     size_t bt_tile_size = (size_t)TILE_K * TILE_N;
-#if NCNN_XSMTVDOTII
-    bool use_conv3x3s1 = kernel_w == 3 && kernel_h == 3 && dilation_w == 1 && dilation_h == 1 && stride_w == 1 && stride_h == 1 && inch % 8 == 0 && M % 8 == 0 && top_blob.w >= 8;
 
-    // prefer flat tiles for packed input with split k or partial rows
-    if (bottom_blob.elempack != 1 && (bottom_blob.elempack != 32 || nn_K > 1 || top_blob.w < 16 || top_blob.w % 4 != 0))
-        use_conv3x3s1 = false;
-
-#if NCNN_RUNTIME_CPU && !__riscv_xsmtvdotii
-    if (use_conv3x3s1)
-        use_conv3x3s1 = cpu_support_riscv_xsmtvdotii();
-#endif
-
-    if (use_conv3x3s1)
+    // reduce stride and dilation to the sampling period and shift
+    int a = stride_w;
+    int b = dilation_w;
+    while (b != 0)
     {
-        // keep each sliding window within one output row
-        outw = top_blob.w;
-        outh = top_blob.h;
-        TILE_N = std::min(TILE_N * 2, (outw + 3) / 4 * 4);
-        bt_tile_size = (size_t)TILE_K / 3 * (TILE_N + 4);
+        const int r = a % b;
+        a = b;
+        b = r;
+    }
+
+    const int groups = stride_w / a;
+    const int step = dilation_w / a;
+    const int extra = (kernel_w - 1) / groups * step;
+    const int tile_w = std::min(TILE_N * 2, (top_blob.w + 3) / 4 * 4);
+    const int rowstep = tile_w + (extra + 3) / 4 * 4;
+
+    // keep flat tiles when packing the overlapping columns would not save space
+    bool use_compact = (size_t)groups * rowstep < (size_t)kernel_w * tile_w && top_blob.w >= 8 && (bottom_blob.elempack == 1 || bottom_blob.elempack == 32);
+    if (bottom_blob.elempack == 32 && (top_blob.w < 16 || top_blob.w % 4 != 0 || (nn_K > 1 && kernel_w <= 3)))
+        use_compact = false;
+
+    bool use_slide = false;
+#if NCNN_XSMTVDOTII
+    if (use_compact && stride_w == dilation_w && M % 8 == 0)
+    {
+#if __riscv_xsmtvdotii
+        use_slide = true;
+#elif NCNN_RUNTIME_CPU
+        use_slide = cpu_support_riscv_xsmtvdotii();
+#endif
     }
 #endif
+
+    std::vector<int> _space_ofs;
+    int* space_ofs = 0;
+    if (use_compact)
+    {
+        // keep each tile within one output row
+        outw = top_blob.w;
+        outh = top_blob.h;
+        TILE_N = tile_w;
+        bt_tile_size = (size_t)TILE_K / kernel_w * groups * rowstep;
+
+        if (!use_slide)
+        {
+            // map the original weight order to the packed input rows
+            _space_ofs.resize(TILE_K / 8);
+            space_ofs = &_space_ofs[0];
+            for (int kk = 0; kk < TILE_K / 8; kk += kernel_w)
+            {
+                const int base = kk / kernel_w * groups * rowstep;
+                for (int v = 0; v < kernel_w; v++)
+                {
+                    space_ofs[kk + v] = (base + v % groups * rowstep + v / groups * step) * 8;
+                }
+            }
+        }
+    }
 
     const int nn_w = (outw + TILE_N - 1) / TILE_N;
     const int nn_N = nn_w * outh;
@@ -1647,11 +1914,9 @@ static int convolution_im2col_gemm_int8(const Mat& bottom_blob, Mat& top_blob, c
         {
             const int k = ppk * TILE_K;
             const int max_kk = std::min(K - k, TILE_K);
-#if NCNN_XSMTVDOTII
-            if (use_conv3x3s1)
-                convolution_im2col_input_tile_conv3x3s1d1_int8(bottom_blob, BT_tile, j, max_jj, k, max_kk);
+            if (use_compact)
+                convolution_im2col_input_tile_compact_int8(bottom_blob, BT_tile, x, y, max_jj, k, max_kk, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, groups, step, rowstep);
             else
-#endif
                 convolution_im2col_input_tile_int8(bottom_blob, BT_tile, j, max_jj, k, max_kk, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h);
 
             for (int ppi = ppi_start; ppi < ppi_end; ppi++)
@@ -1665,11 +1930,11 @@ static int convolution_im2col_gemm_int8(const Mat& bottom_blob, Mat& top_blob, c
 
                 const bool k_end = ppk + 1 == nn_K;
 #if NCNN_XSMTVDOTII
-                if (use_conv3x3s1)
-                    conv3x3s1_gemm_transB_packed_tile_int8_xsmtvdotii(AT_tile, BT_tile, topT_tile, top_blob, i, max_ii, j, max_jj, k, max_kk, k_end);
+                if (use_slide)
+                    convolution_gemm_transB_slide_tile_int8_xsmtvdotii(AT_tile, BT_tile, topT_tile, top_blob, i, max_ii, j, max_jj, k, max_kk, k_end, kernel_w, rowstep);
                 else
 #endif
-                    convolution_gemm_transB_packed_tile_int8(AT_tile, BT_tile, topT_tile, top_blob, i, max_ii, j, max_jj, k, max_kk, k_end);
+                    convolution_gemm_transB_packed_tile_int8(AT_tile, BT_tile, topT_tile, top_blob, i, max_ii, j, max_jj, k, max_kk, k_end, space_ofs);
             }
         }
     }
