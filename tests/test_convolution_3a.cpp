@@ -383,7 +383,7 @@ static int test_convolution_1_int8_input()
            || test_convolution_int8(19, 2, 232, 8, 3, 1, 1, 1, 0, true, 101, true, true)
            || test_convolution_int8(43, 7, 3, 13, 7, 1, 2, 3, 1, false, 1, true, true)
            || test_convolution_int8(28, 5, 15, 8, 5, 1, 1, 2, 1, false, 1, true, true)
-           || test_convolution_int8(19, 5, 8, 12, 3, 2, 1, 2, 0, false, 1, true, true)
+           || test_convolution_int8(27, 5, 8, 12, 3, 2, 1, 2, 0, false, 1, true, true)
            // large reduction depth with packed channels and scalar tails
            || test_convolution_int8(5, 7, 2048, 32, 3, 1, 1, 0, 1, false, 1, true, true)
            || test_convolution_int8(5, 7, 3072, 33, 3, 1, 1, 0, 1, false, 1, true, true)
