@@ -70,7 +70,7 @@ public:
     bool weight_has_input_scale;
     int activation_quantize;   // 0=float 1=dynamic int8 2=dynamic int8 if enabled
     int activation_block_size; // 0=per row
-#endif // NCNN_WEIGHT_QUANT
+#endif                         // NCNN_WEIGHT_QUANT
 
     // constant A / B / C
     Mat A_data;
