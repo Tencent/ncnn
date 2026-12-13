@@ -1875,7 +1875,8 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
 
     if (weight_has_input_scale)
     {
-        cmd.record_upload(B_data_input_scales, B_data_input_scales_gpu, opt_fp32, false);
+        const Mat input_scales = B_data_input_scales.range(0, constantK);
+        cmd.record_upload(input_scales, B_data_input_scales_gpu, opt_fp32, false);
         if (B_data_input_scales_gpu.empty())
             return -100;
     }
