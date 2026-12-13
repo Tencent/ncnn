@@ -279,6 +279,7 @@ public:
     NetQuantize();
 
 public:
+    int quantize_q8_0(int method);
     int quantize_gemm(int block_size, int weight_bits, int method);
     int quantize_gemm_from_table(std::map<std::string, LLMWeightScale>& llm_scale_table);
     int quantize_multiheadattention(int block_size, int weight_bits, int method);
@@ -295,6 +296,7 @@ static void print_usage(const char* argv0)
     fprintf(stderr, "Usage: %s [inparam] [inbin] [outparam] [outbin] [(key=value)...]\n", argv0);
     fprintf(stderr, "       %s [inparam] [inbin] [outparam] [outbin] [llm.table] [(key=value)...]\n", argv0);
     fprintf(stderr, "  method=minmax/mseclip\n");
+    fprintf(stderr, "  format=q8_0 (Gemm and Embed, bits=8 block=32, without table)\n");
     fprintf(stderr, "  bits=4/6/8\n");
     fprintf(stderr, "  block=32/64/128\n");
     fprintf(stderr, "Sample usage:\n");
@@ -451,6 +453,90 @@ static int llm_table_row_to_input_scales(const char* key, const LLMWeightScale& 
         return -100;
 
     return 0;
+}
+
+int NetQuantize::quantize_q8_0(int method)
+{
+    int quantized_count = 0;
+    for (size_t i = 0; i < layers.size(); i++)
+    {
+        ncnn::Layer* layer = layers[i];
+        ncnn::Gemm* gemm = layer->type == "Gemm" ? (ncnn::Gemm*)layer : 0;
+        ncnn::Embed* embed = layer->type == "Embed" ? (ncnn::Embed*)layer : 0;
+        if (!gemm && !embed)
+            continue;
+
+        const int K = gemm ? gemm->constantK : embed->num_output;
+        const int N = gemm ? gemm->constantN : embed->input_dim;
+        const ncnn::Mat& weight = gemm ? gemm->B_data : embed->weight_data;
+        if (K <= 0 || K % 32 != 0 || N <= 0 || N > INT_MAX / K || weight.elemsize != 4u
+                || (gemm && (gemm->quantize_term || gemm->constantA || !gemm->constantB || (gemm->output_elemtype != 0 && gemm->output_elemtype != 1)))
+                || (embed && (embed->int8_scale_term || embed->weight_data_size != N * K)))
+        {
+            fprintf(stderr, "skip %s %s\n", layer->type.c_str(), layer->name.c_str());
+            continue;
+        }
+
+        ncnn::Mat codes(K, N, (size_t)1u);
+        ncnn::Mat descales(K / 32 * 2, N, (size_t)1u);
+        if (codes.empty() || descales.empty())
+            return -100;
+
+        const bool transB = !gemm || gemm->transB;
+        const float* ptr = weight;
+        #pragma omp parallel for num_threads(opt.num_threads)
+        for (int n = 0; n < N; n++)
+        {
+            signed char* qptr = codes.row<signed char>(n);
+            unsigned char* dptr = descales.row<unsigned char>(n);
+            for (int k = 0; k < K; k += 32)
+            {
+                float tmp[32];
+                const float* w = ptr + n * K + k;
+                if (!transB)
+                {
+                    for (int j = 0; j < 32; j++)
+                        tmp[j] = ptr[(k + j) * N + n];
+                    w = tmp;
+                }
+
+                float absmax = 0.f;
+                for (int j = 0; j < 32; j++)
+                    absmax = std::max(absmax, fabsf(w[j]));
+
+                float d = absmax / 127.f;
+                if (absmax != 0.f && method == LLM_QUANT_METHOD_MSECLIP)
+                    d = 1.f / choose_weight_scale(w, 32, 8, method, absmax);
+
+                // Q8_0 keeps the little-endian fp16 multiplier, including subnormals
+                const unsigned short h = d < 1.f / 16384 ? (unsigned short)nearbyintf(d * 16777216.f) : ncnn::float32_to_float16(d);
+                *dptr++ = (unsigned char)h;
+                *dptr++ = (unsigned char)(h >> 8);
+
+                const float scale = d == 0.f ? 0.f : 1.f / d;
+                for (int j = 0; j < 32; j++)
+                    *qptr++ = (signed char)float2int_weight(w[j] * scale, 8);
+            }
+        }
+
+        if (gemm)
+        {
+            gemm->transB = 1;
+            gemm->quantize_term = 900;
+            gemm->B_data = codes;
+            gemm->B_data_descales = descales;
+        }
+        else
+        {
+            embed->int8_scale_term = 900;
+            embed->weight_data = codes;
+            embed->weight_data_q8_descales = descales;
+        }
+        quantized_count++;
+    }
+
+    fprintf(stderr, "quantized %d Q8_0 layers\n", quantized_count);
+    return quantized_count ? 0 : -1;
 }
 
 int NetQuantize::quantize_gemm(int block_size, int weight_bits, int method)
@@ -883,8 +969,9 @@ int main(int argc, char** argv)
         kv_start = 6;
     }
 
-    int weight_bits = 6;
-    int block_size = 64;
+    bool q8_0 = false;
+    int weight_bits = 0;
+    int block_size = 0;
     const char* method = "minmax";
 
     for (int i = kv_start; i < argc; i++)
@@ -902,11 +989,13 @@ int main(int argc, char** argv)
         const char* key = kv;
         const char* value = eqs + 1;
 
-        if (strcmp(key, "method") == 0)
+        if (strcmp(key, "format") == 0 && strcmp(value, "q8_0") == 0)
+            q8_0 = true;
+        else if (strcmp(key, "method") == 0)
             method = value;
         else if (strcmp(key, "bits") == 0)
         {
-            if (!parse_int_string(value, weight_bits))
+            if (!parse_int_string(value, weight_bits) || weight_bits <= 0)
             {
                 fprintf(stderr, "malformed bits=%s\n", value);
                 return -1;
@@ -914,7 +1003,7 @@ int main(int argc, char** argv)
         }
         else if (strcmp(key, "block") == 0)
         {
-            if (!parse_int_string(value, block_size))
+            if (!parse_int_string(value, block_size) || block_size <= 0)
             {
                 fprintf(stderr, "malformed block=%s\n", value);
                 return -1;
@@ -925,6 +1014,16 @@ int main(int argc, char** argv)
             fprintf(stderr, "unrecognized arg %s\n", key);
             return -1;
         }
+    }
+
+    if (!weight_bits)
+        weight_bits = q8_0 ? 8 : 6;
+    if (!block_size)
+        block_size = q8_0 ? 32 : 64;
+    if (q8_0 && (tablepath || weight_bits != 8 || block_size != 32))
+    {
+        print_usage(argv[0]);
+        return -1;
     }
 
     int quantize_method = LLM_QUANT_METHOD_MINMAX;
@@ -998,6 +1097,11 @@ int main(int argc, char** argv)
             fprintf(stderr, "no layer quantized\n");
             return -1;
         }
+    }
+    else if (q8_0)
+    {
+        if (quantizer.quantize_q8_0(quantize_method) != 0)
+            return -1;
     }
     else if (quantizer.quantize_gemm(block_size, weight_bits, quantize_method) != 0)
     {
