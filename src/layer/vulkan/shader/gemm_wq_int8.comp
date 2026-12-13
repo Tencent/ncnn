@@ -88,9 +88,7 @@ void main()
         }
         tmp_b[lx][ly] = b;
         barrier();
-#endif
 
-#if NCNN_shader_local_memory
         for (int i = 0; i < LOCAL_MEMORY_UNROLL_K4; i++)
         {
             const int at = tmp_a[ly][i];

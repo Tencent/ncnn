@@ -59,9 +59,6 @@ int Gemm::load_param(const ParamDict& pd)
         return -1;
     }
 
-    if ((NCNN_VALIDATION || quantize_term >= 400) && constantB == 1 && (constantN <= 0 || constantK <= 0))
-        return -1;
-
     if (quantize_term >= 400)
     {
 #if NCNN_WEIGHT_QUANT
@@ -104,6 +101,9 @@ int Gemm::load_param(const ParamDict& pd)
             NCNN_LOGE("Gemm unsupported weight quantization layout");
             return -1;
         }
+
+        if (constantN <= 0 || constantK <= 0)
+            return -1;
 
 #if NCNN_VALIDATION
         if ((transA != 0 && transA != 1) || (output_transpose != 0 && output_transpose != 1) || (output_N1M != 0 && output_N1M != 1))
@@ -159,6 +159,9 @@ int Gemm::load_param(const ParamDict& pd)
 
 #if NCNN_VALIDATION
     if (constantA == 1 && (constantM <= 0 || constantK <= 0))
+        return -1;
+
+    if (constantB == 1 && (constantN <= 0 || constantK <= 0))
         return -1;
 
     if (constantC == 1 && (constant_broadcast_type_C < -1 || constant_broadcast_type_C > 4))
@@ -832,8 +835,9 @@ Gemm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector
     const int block_count = (K - 1) / block_size + 1;
     const int nT = std::min(M, opt.num_threads);
 
+    const bool need_A_rows = transA || weight_rotation || weight_has_input_scale;
     Mat A_rows;
-    if (transA || weight_rotation || weight_has_input_scale)
+    if (need_A_rows)
     {
         A_rows.create(K, 1, nT, (size_t)4u, opt.workspace_allocator);
         if (A_rows.empty())
@@ -863,7 +867,7 @@ Gemm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector
     {
         const int tid = get_omp_thread_num();
         const float* ptrA = (const float*)A + (transA ? i : i * A_hstep);
-        if (transA || weight_rotation || weight_has_input_scale)
+        if (need_A_rows)
         {
             float* ptr = A_rows.channel(tid);
             for (int k = 0; k < K; k++)

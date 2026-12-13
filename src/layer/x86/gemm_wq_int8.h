@@ -13051,21 +13051,6 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                     pA += 16;
                     pB += 8;
                 }
-#else  // __AVX512VNNI__ || (!__AVX512F__ && (__AVXVNNI__ || __AVXVNNIINT8__))
-                for (; kk + 3 < max_kk0; kk += 4)
-                {
-                    __m128i _pA8 = _mm_loadl_epi64((const __m128i*)pA);
-                    __m128i _pA = _mm_unpacklo_epi8(_pA8, _mm_cmpgt_epi8(_mm_setzero_si128(), _pA8));
-                    __m128i _pB8 = _mm_castps_si128(_mm_load_ss((const float*)pB));
-                    __m128i _pB = _mm_unpacklo_epi8(_pB8, _mm_cmpgt_epi8(_mm_setzero_si128(), _pB8));
-                    _pB = _mm_shuffle_epi32(_pB, _MM_SHUFFLE(1, 1, 0, 0));
-                    _sum = _mm_comp_dpwssd_epi32(_sum, _pA, _pB);
-                    pA += 8;
-                    pB += 4;
-                }
-#endif // __AVX512VNNI__ || (!__AVX512F__ && (__AVXVNNI__ || __AVXVNNIINT8__))
-
-#if __AVX512VNNI__ || (!__AVX512F__ && (__AVXVNNI__ || __AVXVNNIINT8__))
                 for (; kk + 3 < max_kk0; kk += 4)
                 {
                     __m128i _pA = _mm_loadl_epi64((const __m128i*)pA);
@@ -13088,6 +13073,18 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                     pB += 4;
                 }
 #endif // __AVX512VNNI__ || !__AVXVNNIINT8__
+#else  // __AVX512VNNI__ || (!__AVX512F__ && (__AVXVNNI__ || __AVXVNNIINT8__))
+                for (; kk + 3 < max_kk0; kk += 4)
+                {
+                    __m128i _pA8 = _mm_loadl_epi64((const __m128i*)pA);
+                    __m128i _pA = _mm_unpacklo_epi8(_pA8, _mm_cmpgt_epi8(_mm_setzero_si128(), _pA8));
+                    __m128i _pB8 = _mm_castps_si128(_mm_load_ss((const float*)pB));
+                    __m128i _pB = _mm_unpacklo_epi8(_pB8, _mm_cmpgt_epi8(_mm_setzero_si128(), _pB8));
+                    _pB = _mm_shuffle_epi32(_pB, _MM_SHUFFLE(1, 1, 0, 0));
+                    _sum = _mm_comp_dpwssd_epi32(_sum, _pA, _pB);
+                    pA += 8;
+                    pB += 4;
+                }
 #endif // __AVX512VNNI__ || (!__AVX512F__ && (__AVXVNNI__ || __AVXVNNIINT8__))
                 _sum = _mm_add_epi32(_sum, _mm_shuffle_epi32(_sum, _MM_SHUFFLE(3, 2, 3, 2)));
                 sum0 = _mm_cvtsi128_si32(_sum);
@@ -13376,21 +13373,6 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                     pA += 8;
                     pB += 16;
                 }
-#else  // __AVX512VNNI__ || (!__AVX512F__ && (__AVXVNNI__ || __AVXVNNIINT8__))
-                for (; kk + 3 < max_kk0; kk += 4)
-                {
-                    __m128i _pA8 = _mm_castps_si128(_mm_load_ss((const float*)pA));
-                    __m128i _pA = _mm_unpacklo_epi8(_pA8, _mm_cmpgt_epi8(_mm_setzero_si128(), _pA8));
-                    _pA = _mm_shuffle_epi32(_pA, _MM_SHUFFLE(1, 1, 0, 0));
-                    __m128i _pB8 = _mm_loadl_epi64((const __m128i*)pB);
-                    __m128i _pB = _mm_unpacklo_epi8(_pB8, _mm_cmpgt_epi8(_mm_setzero_si128(), _pB8));
-                    _sum = _mm_comp_dpwssd_epi32(_sum, _pA, _pB);
-                    pA += 4;
-                    pB += 8;
-                }
-#endif // __AVX512VNNI__ || (!__AVX512F__ && (__AVXVNNI__ || __AVXVNNIINT8__))
-
-#if __AVX512VNNI__ || (!__AVX512F__ && (__AVXVNNI__ || __AVXVNNIINT8__))
                 for (; kk + 3 < max_kk0; kk += 4)
                 {
                     __m128i _pA = _mm_castps_si128(_mm_load_ss((const float*)pA));
@@ -13411,6 +13393,18 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                     pB += 8;
                 }
 #endif // __AVX512VNNI__ || !__AVXVNNIINT8__
+#else  // __AVX512VNNI__ || (!__AVX512F__ && (__AVXVNNI__ || __AVXVNNIINT8__))
+                for (; kk + 3 < max_kk0; kk += 4)
+                {
+                    __m128i _pA8 = _mm_castps_si128(_mm_load_ss((const float*)pA));
+                    __m128i _pA = _mm_unpacklo_epi8(_pA8, _mm_cmpgt_epi8(_mm_setzero_si128(), _pA8));
+                    _pA = _mm_shuffle_epi32(_pA, _MM_SHUFFLE(1, 1, 0, 0));
+                    __m128i _pB8 = _mm_loadl_epi64((const __m128i*)pB);
+                    __m128i _pB = _mm_unpacklo_epi8(_pB8, _mm_cmpgt_epi8(_mm_setzero_si128(), _pB8));
+                    _sum = _mm_comp_dpwssd_epi32(_sum, _pA, _pB);
+                    pA += 4;
+                    pB += 8;
+                }
 #endif // __AVX512VNNI__ || (!__AVX512F__ && (__AVXVNNI__ || __AVXVNNIINT8__))
                 _sum = _mm_add_epi32(_sum, _mm_shuffle_epi32(_sum, _MM_SHUFFLE(3, 2, 3, 2)));
                 sum0 = _mm_cvtsi128_si32(_sum);

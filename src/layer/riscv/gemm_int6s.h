@@ -213,7 +213,7 @@ dequantize_B_tile_int6s(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j
             {
                 const uint32_t w[4] = {unpack_int6x4(p), unpack_int6x4(p + 3), unpack_int6x4(p + 6), unpack_int6x4(p + 9)};
                 vint8m1_t _v = __riscv_vle8_v_i8m1((const signed char*)w, vl16);
-                vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int8_to_float32(_v, vl16), _descale, vl16);
+                vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int82float_rvv(_v, vl16), _descale, vl16);
                 __riscv_vse32_v_f32m4(pp, _f, vl16);
                 p += 12;
                 pp += 16;
@@ -239,7 +239,7 @@ dequantize_B_tile_int6s(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j
             {
                 const uint32_t w[2] = {unpack_int6x4(p), unpack_int6x4(p + 3)};
                 vint8m1_t _v = __riscv_vle8_v_i8m1((const signed char*)w, vl8);
-                vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int8_to_float32(_v, vl8), _descale, vl8);
+                vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int82float_rvv(_v, vl8), _descale, vl8);
                 __riscv_vse32_v_f32m4(pp, _f, vl8);
                 p += 6;
                 pp += 8;
@@ -265,7 +265,7 @@ dequantize_B_tile_int6s(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j
             {
                 const uint32_t w = unpack_int6x4(p);
                 vint8m1_t _v = __riscv_vle8_v_i8m1((const signed char*)&w, vl4);
-                vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int8_to_float32(_v, vl4), _descale, vl4);
+                vfloat32m4_t _f = __riscv_vfmul_vv_f32m4(int82float_rvv(_v, vl4), _descale, vl4);
                 __riscv_vse32_v_f32m4(pp, _f, vl4);
                 p += 3;
                 pp += 4;
