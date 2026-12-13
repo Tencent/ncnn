@@ -227,7 +227,8 @@ static int test_modelbin_bounded()
 
 static int test_modelbin_auto_bf16()
 {
-    const unsigned char data[][12] = {
+    // each payload is followed by a float32 sentinel to check alignment
+    const unsigned char model_data[][12] = {
         {0x83, 0x8b, 0x34, 0x01, 0x80, 0x3f, 0x20, 0xc0, 0x00, 0x00, 0x80, 0x40},
         {0x47, 0x6b, 0x30, 0x01, 0x00, 0x3c, 0x00, 0xc1, 0x00, 0x00, 0x80, 0x40},
         {0x83, 0x8b, 0x34, 0x01, 0x80, 0x3f, 0xff, 0xff, 0x00, 0x00, 0x80, 0x40},
@@ -236,14 +237,15 @@ static int test_modelbin_auto_bf16()
         {0x83, 0x8b, 0x34, 0x01, 0x80, 0x3f, 0xc1, 0x7f, 0x00, 0x00, 0x80, 0x40}
     };
 
-    for (size_t i = 0; i < sizeof(data) / sizeof(data[0]); i++)
+    for (size_t i = 0; i < sizeof(model_data) / sizeof(model_data[0]); i++)
     {
+        // bf16, fp16, padded bf16, bf16 subnormal, infinity and nan
         const int w = i == 2 ? 1 : 2;
         for (int ref = 0; ref < 2; ref++)
         {
-            const unsigned char* mem = data[i];
-            ncnn::DataReaderFromMemory dr(mem, sizeof(data[i]));
-            DataReaderFromMemoryNoReference dr2(data[i], sizeof(data[i]));
+            const unsigned char* mem = model_data[i];
+            ncnn::DataReaderFromMemory dr(mem, sizeof(model_data[i]));
+            DataReaderFromMemoryNoReference dr2(model_data[i], sizeof(model_data[i]));
             const ncnn::DataReader* readers[] = {&dr2, &dr};
             ncnn::ModelBinFromDataReader mb(*readers[ref]);
             ncnn::Mat m = mb.load(w, NCNN_MODELBIN_AUTO_BF16);
@@ -251,7 +253,7 @@ static int test_modelbin_auto_bf16()
             if (m.empty() || m.w != w || next.empty() || next[0] != 4.f)
                 return -1;
 
-            DataReaderFromMemoryNoReference plain(data[i], sizeof(data[i]));
+            DataReaderFromMemoryNoReference plain(model_data[i], sizeof(model_data[i]));
             ncnn::ModelBinFromDataReader baseline(plain);
             ncnn::Mat expected = baseline.load(w, 0);
             if (expected.empty() || expected.elemsize != 4u || m.elemsize != (i == 0 ? 2u : 4u))
@@ -266,7 +268,7 @@ static int test_modelbin_auto_bf16()
             }
         }
 
-        DataReaderFromMemoryNoReference short_reader(data[i], 7);
+        DataReaderFromMemoryNoReference short_reader(model_data[i], 7);
         ncnn::ModelBinFromDataReader truncated(short_reader);
         if (!truncated.load(w, NCNN_MODELBIN_AUTO_BF16).empty())
             return -1;
