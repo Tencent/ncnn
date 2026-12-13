@@ -183,6 +183,14 @@ Build with `NCNN_WEIGHT_QUANT=ON` and `NCNN_BUILD_TOOLS=ON`. Use `NCNN_VULKAN=ON
 
 `ncnnllm2table`, `ncnnllm2int`, `ncnndit2table` and `ncnndit2int` take ncnn models as input. GGUF and ComfyUI checkpoints have their own import commands.
 
+### Quantize an ncnn model to Q8_0
+
+```shell
+./ncnnllm2int in.param in.bin out.param out.bin format=q8_0
+```
+
+This converts floating-point `Gemm` layers with dynamic A and constant B and floating-point `Embed` tables to mode 900. Each row must have a multiple of 32 weights. The converter skips incompatible layers and reports an error if no layer was converted. Both B layouts are accepted. Choose `method=minmax` (default) or `method=mseclip`. Q8_0 uses a little-endian FP16 multiplier per 32 weights and takes no calibration table. The existing `bits=8 block=32` command still produces mode 800 with FP32 divisors.
+
 ### Qwen3-0.6B GGUF Q8_0
 
 ```shell
@@ -192,6 +200,22 @@ Build with `NCNN_WEIGHT_QUANT=ON` and `NCNN_BUILD_TOOLS=ON`. Use `NCNN_VULKAN=ON
 Use the generated embedding, decoder and output projection graphs with the Qwen3 tokenization and KV cache flow. For tied weights, load both the embedding and output projection graphs with `qwen3.embed.ncnn.bin`. The tool reports which binary to use. For CPU and Vulkan, set `Net::opt.use_int8_inference` before loading the model. Enabling it selects dynamic K32 activation quantization. Disabling it uses floating-point activations.
 
 With `Net::opt.use_mapped_model_loading`, the tied graphs can share the file-backed pages containing the quantized codes. The output projection's packed CPU weights or Vulkan weights have their own storage. `Embed` decodes the requested rows on CPU.
+
+### Import GGUF tensors using a custom graph
+
+```shell
+./ncnngguf2ncnn model.gguf template.ncnn.param out mapping.txt
+```
+
+The mapping selects tensors for one graph, producing `out.ncnn.param` and `out.ncnn.bin`. Give one ncnn layer name, GGUF weight name and optional GGUF bias name per line. Lines starting with `#` are ignored.
+
+```text
+rmsn_0 blk.0.attn_norm.weight
+gemm_0 blk.0.attn_q.weight blk.0.attn_q.bias
+gemm_1 blk.0.attn_k.weight blk.0.attn_k.bias
+```
+
+Map every weighted layer in the template. `Gemm` and `Embed` use Q8_0 matrices. Affine `RMSNorm` and optional vector biases use F32. The template supplies the graph structure, dimensions and operator parameters. Other tensors in the GGUF file are ignored. To reuse tied weights, map the embedding and output layers to the same tensor in their respective graphs.
 
 ### Quantize an ncnn DiT model
 
@@ -208,14 +232,14 @@ With `Net::opt.use_mapped_model_loading`, the tied graphs can share the file-bac
 
 Weight-only INT8 is the default and uses one scale per output channel. Weight-only INT6 and INT4 pack signed weights in K groups of 32, 64 (default) or 128. All three support `method=minmax` (default) and `method=mseclip`. FP16 and BF16 weights are loaded in FP32 for conversion.
 
-For ConvRot INT8, set `convrot=auto` or give a regular Hadamard group size such as `convrot=256`. The tool rotates weights along K before calculating their scales. `auto` selects the largest of 256, 64, 16 and 4 that divides each layer's K and skips dimensions without a valid group. An explicit group must divide K for each selected eligible Gemm. A layer listed in `include` must support the requested conversion unless also excluded. The resulting layer uses mode 902 and quantizes activations at inference time.
+For ConvRot INT8, set `convrot=auto` or give a regular Hadamard group size such as `convrot=256`. The tool rotates weights along K before calculating their scales. `auto` selects the largest of 256, 64, 16 and 4 that divides each layer's K and skips dimensions without a valid group. An explicit group must divide K for each selected eligible Gemm. A layer listed in `include` must support the requested conversion unless also excluded. By default INT8 uses floating-point activations (901) without rotation and dynamic INT8 activations (902) with rotation. Set `act=float` or `act=int8` independently of rotation to override this choice. For example, `bits=8 convrot=256 act=float` keeps the rotation with floating-point activations. Use `bits=8 act=int8` for dynamic W8A8 without rotation. INT4 and INT6 support floating-point activations only.
 
 Optional `include=file` and `exclude=file` take one Gemm layer name per line. `storage` controls tagged floating-point weights in the output. Keep the same storage option when comparing direct and table-driven conversion.
 
-The DiT table records a row for each Gemm. A `keep` row leaves that layer's quantization as is. Quantized rows record the mode, dimensions and the scale values in output-channel order. INT4 and INT6 store divisors in K-group order within each channel. INT8 stores multipliers. A row with no scale values requests recomputation using its settings.
+The DiT table records a row for each Gemm. A `keep` row leaves that layer's quantization as is. Quantized rows record the mode, dimensions and the scale values in output-channel order. INT4 and INT6 store divisors in K-group order within each channel. INT8 stores multipliers. The optional `act` field follows `convrot`. Omitting it keeps the defaults above. A row with no scale values requests recomputation using its settings.
 
 ```text
-gemm_0 bits=8 block=0 convrot=256 method=mseclip N=3840 K=3840
+gemm_0 bits=8 block=0 convrot=256 act=float method=mseclip N=3840 K=3840
 gemm_1 bits=4 block=64 convrot=0 method=minmax N=3840 K=3840
 gemm_2 keep
 ```
