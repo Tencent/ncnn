@@ -5,6 +5,7 @@
 
 #include "datareader.h"
 
+#include <limits.h>
 #include <string.h>
 
 namespace ncnn {
@@ -112,79 +113,47 @@ Mat ModelBinFromDataReader::load(int w, int type) const
 
         unsigned int flag = (int)flag_struct.f0 + flag_struct.f1 + flag_struct.f2 + flag_struct.f3;
 
-        if (flag_struct.tag == 0x01306B47)
+        if (flag_struct.tag == 0x01306B47 || flag_struct.tag == 0x01348B83)
         {
-            // half-precision data
-            size_t align_data_size = alignSize(w * sizeof(unsigned short), 4);
+            // Half and bfloat16 payloads are padded to a four-byte boundary.
+            if (w <= 0 || w == INT_MAX)
+                return Mat();
 
+            const int count = w + (w & 1);
+            const size_t bytes = (size_t)count * sizeof(unsigned short);
+            Mat weights;
 #if !__BIG_ENDIAN__
-            // try reference data
             const void* refbuf = 0;
-            nread = d->dr.reference(align_data_size, &refbuf);
-            if (nread == align_data_size)
+            if (d->dr.reference(bytes, &refbuf) == bytes)
             {
-                m = Mat::from_float16((const unsigned short*)refbuf, w);
+                weights = Mat(count, (void*)refbuf, (size_t)2u);
             }
             else
 #endif
             {
-                std::vector<unsigned short> float16_weights;
-                float16_weights.resize(align_data_size);
-                nread = d->dr.read(&float16_weights[0], align_data_size);
-                if (nread != align_data_size)
+                // read() overwrites the entire buffer, including any padding.
+                weights.create(count, (size_t)2u);
+                if (weights.empty())
+                    return Mat();
+
+                nread = d->dr.read(weights.data, bytes);
+                if (nread != bytes)
                 {
-                    NCNN_LOGE("ModelBin read float16_weights failed %zd", nread);
+                    NCNN_LOGE("ModelBin read 16-bit weights failed %zd", nread);
                     return Mat();
                 }
 
 #if __BIG_ENDIAN__
+                unsigned short* ptr = weights;
                 for (int i = 0; i < w; i++)
-                {
-                    swap_endianness_16(&float16_weights[i]);
-                }
+                    swap_endianness_16(&ptr[i]);
 #endif
-
-                m = Mat::from_float16(&float16_weights[0], w);
             }
 
-            return m;
-        }
-        else if (flag_struct.tag == 0x01348B83)
-        {
-            // bfloat16 data
-            size_t align_data_size = alignSize(w * sizeof(unsigned short), 4);
+            if (flag_struct.tag == 0x01306B47)
+                return Mat::from_float16(weights, w);
 
-#if !__BIG_ENDIAN__
-            // try reference data
-            const void* refbuf = 0;
-            nread = d->dr.reference(align_data_size, &refbuf);
-            if (nread == align_data_size)
-            {
-                m = Mat::from_bfloat16((const unsigned short*)refbuf, w);
-            }
-            else
-#endif
-            {
-                std::vector<unsigned short> bfloat16_weights;
-                bfloat16_weights.resize(align_data_size);
-                nread = d->dr.read(&bfloat16_weights[0], align_data_size);
-                if (nread != align_data_size)
-                {
-                    NCNN_LOGE("ModelBin read bfloat16_weights failed %zd", nread);
-                    return Mat();
-                }
-
-#if __BIG_ENDIAN__
-                for (int i = 0; i < w; i++)
-                {
-                    swap_endianness_16(&bfloat16_weights[i]);
-                }
-#endif
-
-                m = Mat::from_bfloat16(&bfloat16_weights[0], w);
-            }
-
-            return m;
+            return Mat::from_bfloat16(weights, w);
         }
         else if (flag_struct.tag == 0x000D4B38)
         {
