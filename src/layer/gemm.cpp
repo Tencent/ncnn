@@ -37,14 +37,16 @@ int Gemm::load_param(const ParamDict& pd)
     constant_TILE_M = pd.get(20, 0);
     constant_TILE_N = pd.get(21, 0);
     constant_TILE_K = pd.get(22, 0);
+    weight_rotation = pd.get(23, 0);
 
+#if NCNN_WEIGHT_QUANT
     weight_bits = 0;
     weight_block_size = 0;
     weight_scale_type = 0;
     weight_has_input_scale = false;
-    weight_rotation = pd.get(23, 0);
     activation_quantize = 0;
     activation_block_size = 0;
+#endif // NCNN_WEIGHT_QUANT
 
     if (output_elempack < 0)
     {
@@ -57,6 +59,9 @@ int Gemm::load_param(const ParamDict& pd)
         NCNN_LOGE("Gemm unsupported quantize_term %d", quantize_term);
         return -1;
     }
+
+    if ((NCNN_VALIDATION || quantize_term >= 400) && constantB == 1 && (constantN <= 0 || constantK <= 0))
+        return -1;
 
     if (quantize_term >= 400)
     {
@@ -95,7 +100,7 @@ int Gemm::load_param(const ParamDict& pd)
             }
         }
 
-        if (constantA != 0 || constantB != 1 || transB != 1 || constantN <= 0 || constantK <= 0 || (output_elemtype != 0 && output_elemtype != 1))
+        if (constantA != 0 || constantB != 1 || transB != 1 || (output_elemtype != 0 && output_elemtype != 1))
         {
             NCNN_LOGE("Gemm unsupported weight quantization layout");
             return -1;
@@ -133,16 +138,12 @@ int Gemm::load_param(const ParamDict& pd)
             return -1;
         }
 
-        if (activation_quantize != 1)
+        // only the original block int8 kernels accept packed and half precision input
+        if (quantize_term < 800 || quantize_term >= 900)
         {
             support_packing = false;
             support_fp16_storage = false;
             support_bf16_storage = false;
-        }
-        else
-        {
-            support_vulkan = false;
-            support_vulkan_packing = false;
         }
 #else
         NCNN_LOGE("please build ncnn with NCNN_WEIGHT_QUANT enabled for weight quantized inference");
@@ -159,9 +160,6 @@ int Gemm::load_param(const ParamDict& pd)
 
 #if NCNN_VALIDATION
     if (constantA == 1 && (constantM <= 0 || constantK <= 0))
-        return -1;
-
-    if (constantB == 1 && (constantN <= 0 || constantK <= 0))
         return -1;
 
     if (constantC == 1 && (constant_broadcast_type_C < -1 || constant_broadcast_type_C > 4))
@@ -261,7 +259,7 @@ int Gemm::load_model(const ModelBin& mb)
 #endif // NCNN_WEIGHT_QUANT
 
 #if NCNN_INT8
-    if (quantize_term && !weight_bits)
+    if (quantize_term && quantize_term < 400)
     {
         if (constantA == 1)
         {

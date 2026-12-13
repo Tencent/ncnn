@@ -57,17 +57,20 @@ public:
         int quantize_term;
         int int8_scale_term;
     };
-    int weight_bits;       // 0=unquantized or legacy int8, 4/6/8=quantized B
-    int weight_block_size; // 0=per output channel
-    int weight_scale_type; // 0=fp32 divisor 1=fp32 multiplier 2=fp16 multiplier
-    bool weight_has_input_scale;
-    int weight_rotation;       // regular Hadamard group size, 0=none
-    int activation_quantize;   // 0=float 1=dynamic int8 2=dynamic int8 if enabled
-    int activation_block_size; // 0=per row
 
     int constant_TILE_M;
     int constant_TILE_N;
     int constant_TILE_K;
+    int weight_rotation; // regular Hadamard group size, 0=none
+
+#if NCNN_WEIGHT_QUANT
+    int weight_bits;       // 0=unquantized or legacy int8, 4/6/8=quantized B
+    int weight_block_size; // 0=per output channel
+    int weight_scale_type; // 0=fp32 divisor 1=fp32 multiplier 2=fp16 multiplier
+    bool weight_has_input_scale;
+    int activation_quantize;   // 0=float 1=dynamic int8 2=dynamic int8 if enabled
+    int activation_block_size; // 0=per row
+#endif // NCNN_WEIGHT_QUANT
 
     // constant A / B / C
     Mat A_data;

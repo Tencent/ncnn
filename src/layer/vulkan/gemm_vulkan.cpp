@@ -217,7 +217,7 @@ int Gemm_vulkan::load_param(const ParamDict& pd)
         const bool unsupported_output_pack = output_elempack != 0 && output_elempack != 1 && output_elempack != 4;
         const bool unsupported_rotation = weight_rotation && vkdev
                                           && (size_t)weight_rotation * sizeof(float) > vkdev->info.max_shared_memory_size();
-        if (unsupported_output_pack || unsupported_rotation)
+        if ((quantize_term >= 800 && quantize_term < 900) || unsupported_output_pack || unsupported_rotation)
         {
             support_vulkan = false;
             support_vulkan_packing = false;
@@ -1615,9 +1615,6 @@ int Gemm_vulkan::create_pipeline_weight_quantized(const Option& opt)
 
     if (weight_rotation && (!pipeline_gemm_wq_int8 || !fuse_convrot_quantize))
     {
-        if ((size_t)weight_rotation * sizeof(float) > vkdev->info.max_shared_memory_size())
-            return -100;
-
         pipeline_gemm_convrot_rotate = new Pipeline(vkdev);
         pipeline_gemm_convrot_rotate->set_local_size_xyz(64, 1, 1);
 
@@ -1654,9 +1651,15 @@ int Gemm_vulkan::create_pipeline_weight_quantized(const Option& opt)
         return ret;
 
     if (!opt_wq.use_cooperative_matrix || !vkdev->info.support_VK_KHR_cooperative_matrix()
-            || vkdev->info.vendor_id() == 0x5143
-            || (vkdev->info.type() == 3 && !opt_wq.use_shader_local_memory)
             || (constantM != 0 && constantM < 8))
+        return 0;
+
+    // avoid the shared-memory cooperative matrix path on adreno
+    if (vkdev->info.vendor_id() == 0x5143)
+        return 0;
+
+    // the cooperative matrix shader stages tiles in shared memory
+    if (vkdev->info.type() == 3 && !opt_wq.use_shader_local_memory)
         return 0;
 
     const bool use_bf16 = opt_wq.use_bf16_storage;
@@ -1726,6 +1729,7 @@ int Gemm_vulkan::create_pipeline_wq_int8(const Option& opt, bool fuse_convrot_qu
         const bool use_integer_dot = vkdev->info.support_VK_KHR_shader_integer_dot_product()
                                      && vkdev->info.queryShaderIntegerDotProductFeatures().shaderIntegerDotProduct
                                      && vkdev->info.queryShaderIntegerDotProductProperties().integerDotProduct4x8BitPackedSignedAccelerated;
+        // fall back to floating-point gemm for per-channel weights
         if (!use_integer_dot)
             return 0;
     }
@@ -2000,7 +2004,7 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
 
     if (use_int8)
     {
-        int ret = gemm_wq_int8(A_cast, C, M, broadcast_type_C, out, cmd, opt);
+        int ret = forward_wq_int8(A_cast, C, M, broadcast_type_C, out, cmd, opt);
         if (ret != 0)
             return ret;
     }
@@ -2038,12 +2042,14 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
         dispatcher.c = 1;
         for (int i = 0; i < (int)B_data_packed_gpu.size(); i++)
         {
-            const VkMat& B = B_data_packed_gpu[i];
-            bindings[1] = B;
+            const int j = i * B_data_packed_gpu[0].h;
+            const int max_jj = B_data_packed_gpu[i].h;
+
+            bindings[1] = B_data_packed_gpu[i];
             bindings[2] = B_data_descales_gpu[i];
-            constants[9].i = i * B_data_packed_gpu[0].h;
-            constants[10].i = B.h;
-            dispatcher.w = (B.h - 1) / (use_cm ? block_n : 4) + 1;
+            constants[9].i = j;
+            constants[10].i = max_jj;
+            dispatcher.w = (max_jj - 1) / (use_cm ? block_n : 4) + 1;
             if (use_cm)
                 dispatcher.w *= pipeline->local_size_x();
 
@@ -2061,7 +2067,7 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
     return 0;
 }
 
-int Gemm_vulkan::gemm_wq_int8(const VkMat& A, const VkMat& C, int M, int broadcast_type_C, VkMat& top_blob, VkCompute& cmd, const Option& opt) const
+int Gemm_vulkan::forward_wq_int8(const VkMat& A, const VkMat& C, int M, int broadcast_type_C, VkMat& top_blob, VkCompute& cmd, const Option& opt) const
 {
     const int K = constantK;
     const int N = constantN;
@@ -2111,12 +2117,14 @@ int Gemm_vulkan::gemm_wq_int8(const VkMat& A, const VkMat& C, int M, int broadca
     dispatcher.c = 1;
     for (int i = 0; i < (int)B_data_packed_gpu.size(); i++)
     {
-        const VkMat& B = B_data_packed_gpu[i];
-        bindings[1] = B;
+        const int j = i * B_data_packed_gpu[0].h;
+        const int max_jj = B_data_packed_gpu[i].h;
+
+        bindings[1] = B_data_packed_gpu[i];
         bindings[3] = B_data_descales_gpu[i];
-        constants[6].i = i * B_data_packed_gpu[0].h;
-        constants[7].i = B.h;
-        dispatcher.w = (B.h - 1) / (use_cooperative_matrix ? coopmat_N : 4) + 1;
+        constants[6].i = j;
+        constants[7].i = max_jj;
+        dispatcher.w = (max_jj - 1) / (use_cooperative_matrix ? coopmat_N : 4) + 1;
         if (use_cooperative_matrix)
             dispatcher.w *= pipeline_gemm_wq_int8->local_size_x();
 
