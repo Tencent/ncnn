@@ -95,15 +95,14 @@ static inline bool read_dit_layer_list(const char* path, std::set<std::string>& 
     return true;
 }
 
-static inline bool parse_dit_int(const char* arg, const char* key, int& value)
+static inline bool parse_dit_int(const char* s, int& value)
 {
-    const size_t len = strlen(key);
-    if (strncmp(arg, key, len) != 0 || arg[len] < '0' || arg[len] > '9')
+    if (s[0] < '0' || s[0] > '9')
         return false;
 
     char* end;
     errno = 0;
-    const long v = strtol(arg + len, &end, 10);
+    const long v = strtol(s, &end, 10);
     if (errno || *end || v < 0 || v > INT_MAX)
         return false;
 
@@ -143,25 +142,52 @@ static inline bool parse_dit_quantize_options(int argc, char** argv, int start, 
 
     for (int i = start; i < argc; i++)
     {
-        const char* arg = argv[i];
-        if (strncmp(arg, "include=", 8) == 0)
-            include_path = arg + 8;
-        else if (strncmp(arg, "exclude=", 8) == 0)
-            exclude_path = arg + 8;
-        else if (strcmp(arg, "convrot=auto") == 0)
-            params.rotation = -1;
-        else if (strcmp(arg, "act=float") == 0)
-            params.act = 0;
-        else if (strcmp(arg, "act=int8") == 0)
-            params.act = 1;
-        else if (strncmp(arg, "method=", 7) == 0)
-            params.method = llm_quant_method_from_string(arg + 7);
-        else if (parse_dit_int(arg, "block=", params.block_size))
-            block_size_set = true;
-        else if (!parse_dit_int(arg, "bits=", params.bits)
-                 && !parse_dit_int(arg, "convrot=", params.rotation))
+        char* eqs = strchr(argv[i], '=');
+        if (!eqs)
         {
-            fprintf(stderr, "unsupported argument %s\n", arg);
+            fprintf(stderr, "unsupported argument %s\n", argv[i]);
+            return false;
+        }
+
+        *eqs = 0;
+        const char* key = argv[i];
+        const char* value = eqs + 1;
+        bool valid = true;
+        if (strcmp(key, "include") == 0)
+            include_path = value;
+        else if (strcmp(key, "exclude") == 0)
+            exclude_path = value;
+        else if (strcmp(key, "method") == 0)
+            params.method = llm_quant_method_from_string(value);
+        else if (strcmp(key, "bits") == 0)
+            valid = parse_dit_int(value, params.bits);
+        else if (strcmp(key, "block") == 0)
+        {
+            valid = parse_dit_int(value, params.block_size);
+            block_size_set = true;
+        }
+        else if (strcmp(key, "convrot") == 0)
+        {
+            if (strcmp(value, "auto") == 0)
+                params.rotation = -1;
+            else
+                valid = parse_dit_int(value, params.rotation);
+        }
+        else if (strcmp(key, "act") == 0)
+        {
+            if (strcmp(value, "float") == 0)
+                params.act = 0;
+            else if (strcmp(value, "int8") == 0)
+                params.act = 1;
+            else
+                valid = false;
+        }
+        else
+            valid = false;
+
+        if (!valid)
+        {
+            fprintf(stderr, "unsupported argument %s=%s\n", key, value);
             return false;
         }
     }

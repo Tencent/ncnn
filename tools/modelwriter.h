@@ -2005,10 +2005,10 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             ncnn::Gemm* op = (ncnn::Gemm*)layer;
             ncnn::Gemm* op_default = (ncnn::Gemm*)layer_default;
 
-#if NCNN_WEIGHT_QUANT || NCNN_INT8
-            const bool weight_int8 = op->quantize_term >= 900 && op->quantize_term <= 902;
+#if NCNN_WEIGHT_QUANT
+            const bool weight_with_descales = op->quantize_term >= 900 && op->quantize_term <= 902;
             const bool weight_block_quantize = modelwriter_is_weight_block_quantize(op->quantize_term);
-#endif // NCNN_WEIGHT_QUANT || NCNN_INT8
+#endif // NCNN_WEIGHT_QUANT
 
             fprintf_param_value(" 0=%e", alpha)
             fprintf_param_value(" 1=%e", beta)
@@ -2038,7 +2038,7 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             if (op->constantB == 1)
             {
 #if NCNN_WEIGHT_QUANT
-                if (weight_int8 || weight_block_quantize)
+                if (weight_with_descales || weight_block_quantize)
                 {
                     fwrite_weight_data(op->B_data, bp, false);
                 }
@@ -2054,12 +2054,12 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             }
 
 #if NCNN_WEIGHT_QUANT
-            if (op->constantB == 1 && weight_int8)
+            if (op->constantB == 1 && weight_with_descales)
             {
                 // Q8_0 keeps the fp16 bytes, 901 and 902 keep fp32 multipliers
                 fwrite_weight_data(op->B_data_descales, bp, false);
             }
-            if (op->constantB == 1 && weight_block_quantize)
+            else if (op->constantB == 1 && weight_block_quantize)
             {
                 fwrite_weight_data(op->B_data_quantize_scales, bp, false);
                 if (modelwriter_weight_block_quantize_has_input_scale(op->quantize_term))
@@ -2070,7 +2070,7 @@ int ModelWriter::save(const char* parampath, const char* binpath)
 #endif // NCNN_WEIGHT_QUANT
 #if NCNN_INT8
             // write int8_scale data
-            if (op->quantize_term && !weight_block_quantize && !weight_int8)
+            if (op->quantize_term && op->quantize_term < 400)
             {
                 if (op->constantA == 1)
                 {

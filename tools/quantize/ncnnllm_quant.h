@@ -219,6 +219,55 @@ static inline float choose_weight_scale(const float* ptr, int size, int weight_b
     return best_scale;
 }
 
+static inline int quantize_weight_data_q8_0(const ncnn::Mat& weight_data, int K, int N, int transB, int method, ncnn::Mat& weight_data_quantized, ncnn::Mat& weight_data_descales, int num_threads)
+{
+    weight_data_quantized.create(K, N, (size_t)1u);
+    if (weight_data_quantized.empty())
+        return -100;
+
+    weight_data_descales.create(K / 32 * 2, N, (size_t)1u);
+    if (weight_data_descales.empty())
+        return -100;
+
+    const float* ptr = weight_data;
+    #pragma omp parallel for num_threads(num_threads)
+    for (int n = 0; n < N; n++)
+    {
+        signed char* qptr = weight_data_quantized.row<signed char>(n);
+        unsigned char* dptr = weight_data_descales.row<unsigned char>(n);
+        for (int k = 0; k < K; k += 32)
+        {
+            float tmp[32];
+            const float* w = ptr + n * K + k;
+            if (!transB)
+            {
+                for (int j = 0; j < 32; j++)
+                    tmp[j] = ptr[(k + j) * N + n];
+                w = tmp;
+            }
+
+            float absmax = 0.f;
+            for (int j = 0; j < 32; j++)
+                absmax = std::max(absmax, fabsf(w[j]));
+
+            float d = absmax / 127.f;
+            if (absmax != 0.f && method == LLM_QUANT_METHOD_MSECLIP)
+                d = 1.f / choose_weight_scale(w, 32, 8, method, absmax);
+
+            // Q8_0 keeps the little-endian fp16 multiplier, including subnormals
+            const unsigned short h = d < 1.f / 16384 ? (unsigned short)nearbyintf(d * 16777216.f) : ncnn::float32_to_float16(d);
+            *dptr++ = (unsigned char)h;
+            *dptr++ = (unsigned char)(h >> 8);
+
+            const float scale = d == 0.f ? 0.f : 1.f / d;
+            for (int j = 0; j < 32; j++)
+                *qptr++ = (signed char)float2int_weight(w[j] * scale, 8);
+        }
+    }
+
+    return 0;
+}
+
 static inline void make_weight_scales_row(const float* ptr, int K, int block_count, int block_size, int weight_bits, int method, float* scale_ptr)
 {
     for (int b = 0; b < block_count; b++)

@@ -461,77 +461,54 @@ int NetQuantize::quantize_q8_0(int method)
     for (size_t i = 0; i < layers.size(); i++)
     {
         ncnn::Layer* layer = layers[i];
-        ncnn::Gemm* gemm = layer->type == "Gemm" ? (ncnn::Gemm*)layer : 0;
-        ncnn::Embed* embed = layer->type == "Embed" ? (ncnn::Embed*)layer : 0;
-        if (!gemm && !embed)
-            continue;
-
-        const int K = gemm ? gemm->constantK : embed->num_output;
-        const int N = gemm ? gemm->constantN : embed->input_dim;
-        const ncnn::Mat& weight = gemm ? gemm->B_data : embed->weight_data;
-        if (K <= 0 || K % 32 != 0 || N <= 0 || N > INT_MAX / K || weight.elemsize != 4u
-                || (gemm && (gemm->quantize_term || gemm->constantA || !gemm->constantB || (gemm->output_elemtype != 0 && gemm->output_elemtype != 1)))
-                || (embed && (embed->int8_scale_term || embed->weight_data_size != N * K)))
+        if (layer->type == "Gemm")
         {
-            fprintf(stderr, "skip %s %s\n", layer->type.c_str(), layer->name.c_str());
-            continue;
-        }
-
-        ncnn::Mat codes(K, N, (size_t)1u);
-        ncnn::Mat descales(K / 32 * 2, N, (size_t)1u);
-        if (codes.empty() || descales.empty())
-            return -100;
-
-        const bool transB = !gemm || gemm->transB;
-        const float* ptr = weight;
-        #pragma omp parallel for num_threads(opt.num_threads)
-        for (int n = 0; n < N; n++)
-        {
-            signed char* qptr = codes.row<signed char>(n);
-            unsigned char* dptr = descales.row<unsigned char>(n);
-            for (int k = 0; k < K; k += 32)
+            ncnn::Gemm* op = (ncnn::Gemm*)layer;
+            const int K = op->constantK;
+            const int N = op->constantN;
+            if (op->quantize_term || op->constantA || !op->constantB || (op->output_elemtype != 0 && op->output_elemtype != 1)
+                    || K <= 0 || K % 32 != 0 || N <= 0 || N > INT_MAX / K || op->B_data.elemsize != 4u)
             {
-                float tmp[32];
-                const float* w = ptr + n * K + k;
-                if (!transB)
-                {
-                    for (int j = 0; j < 32; j++)
-                        tmp[j] = ptr[(k + j) * N + n];
-                    w = tmp;
-                }
-
-                float absmax = 0.f;
-                for (int j = 0; j < 32; j++)
-                    absmax = std::max(absmax, fabsf(w[j]));
-
-                float d = absmax / 127.f;
-                if (absmax != 0.f && method == LLM_QUANT_METHOD_MSECLIP)
-                    d = 1.f / choose_weight_scale(w, 32, 8, method, absmax);
-
-                // Q8_0 keeps the little-endian fp16 multiplier, including subnormals
-                const unsigned short h = d < 1.f / 16384 ? (unsigned short)nearbyintf(d * 16777216.f) : ncnn::float32_to_float16(d);
-                *dptr++ = (unsigned char)h;
-                *dptr++ = (unsigned char)(h >> 8);
-
-                const float scale = d == 0.f ? 0.f : 1.f / d;
-                for (int j = 0; j < 32; j++)
-                    *qptr++ = (signed char)float2int_weight(w[j] * scale, 8);
+                fprintf(stderr, "skip Gemm %s\n", op->name.c_str());
+                continue;
             }
-        }
 
-        if (gemm)
+            ncnn::Mat codes;
+            ncnn::Mat descales;
+            int ret = quantize_weight_data_q8_0(op->B_data, K, N, op->transB, method, codes, descales, opt.num_threads);
+            if (ret != 0)
+                return ret;
+
+            op->transB = 1;
+            op->quantize_term = 900;
+            op->B_data = codes;
+            op->B_data_descales = descales;
+        }
+        else if (layer->type == "Embed")
         {
-            gemm->transB = 1;
-            gemm->quantize_term = 900;
-            gemm->B_data = codes;
-            gemm->B_data_descales = descales;
+            ncnn::Embed* op = (ncnn::Embed*)layer;
+            const int K = op->num_output;
+            const int N = op->input_dim;
+            if (op->int8_scale_term || K <= 0 || K % 32 != 0 || N <= 0 || N > INT_MAX / K
+                    || op->weight_data_size != N * K || op->weight_data.elemsize != 4u)
+            {
+                fprintf(stderr, "skip Embed %s\n", op->name.c_str());
+                continue;
+            }
+
+            ncnn::Mat codes;
+            ncnn::Mat descales;
+            int ret = quantize_weight_data_q8_0(op->weight_data, K, N, 1, method, codes, descales, opt.num_threads);
+            if (ret != 0)
+                return ret;
+
+            op->int8_scale_term = 900;
+            op->weight_data = codes;
+            op->weight_data_q8_descales = descales;
         }
         else
-        {
-            embed->int8_scale_term = 900;
-            embed->weight_data = codes;
-            embed->weight_data_q8_descales = descales;
-        }
+            continue;
+
         quantized_count++;
     }
 

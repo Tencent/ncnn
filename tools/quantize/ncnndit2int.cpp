@@ -104,17 +104,29 @@ int NetQuantize::quantize_gemm_from_table(std::istream& table)
         std::string block, rotation, method, N, K;
         DiTQuantizeParams params;
         int n, k;
-        row >> block >> rotation >> method;
-        if (method == "act=float" || method == "act=int8")
+        row >> block >> rotation;
+        if ((row >> std::ws).peek() == 'a')
         {
-            params.act = method == "act=int8" ? 1 : 0;
-            row >> method;
+            std::string act;
+            row >> act;
+            if (act == "act=float")
+                params.act = 0;
+            else if (act == "act=int8")
+                params.act = 1;
+            else
+            {
+                fprintf(stderr, "invalid activation type for %s\n", name.c_str());
+                return -1;
+            }
         }
-        if (!(row >> N >> K)
-                || !parse_dit_int(bits.c_str(), "bits=", params.bits)
-                || !parse_dit_int(block.c_str(), "block=", params.block_size)
-                || !parse_dit_int(rotation.c_str(), "convrot=", params.rotation)
-                || method.compare(0, 7, "method=") != 0 || !parse_dit_int(N.c_str(), "N=", n) || !parse_dit_int(K.c_str(), "K=", k))
+
+        if (!(row >> method >> N >> K)
+                || bits.compare(0, 5, "bits=") != 0 || !parse_dit_int(bits.c_str() + 5, params.bits)
+                || block.compare(0, 6, "block=") != 0 || !parse_dit_int(block.c_str() + 6, params.block_size)
+                || rotation.compare(0, 8, "convrot=") != 0 || !parse_dit_int(rotation.c_str() + 8, params.rotation)
+                || method.compare(0, 7, "method=") != 0
+                || N.compare(0, 2, "N=") != 0 || !parse_dit_int(N.c_str() + 2, n)
+                || K.compare(0, 2, "K=") != 0 || !parse_dit_int(K.c_str() + 2, k))
         {
             fprintf(stderr, "invalid DiT quantization table row for %s\n", name.c_str());
             return -1;

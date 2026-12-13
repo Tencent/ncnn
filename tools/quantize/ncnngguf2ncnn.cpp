@@ -99,7 +99,8 @@ public:
 
     bool parse();
     bool match_tensor(const std::string& name, uint32_t type, int k, int n) const;
-    bool write_tensor(const std::string& name, FILE* out, const std::string& bias = std::string(), bool tagged_bias = false) const;
+    bool write_tensor_f32(const std::string& name, FILE* out) const;
+    bool write_tensor_q8_0(const std::string& name, FILE* out, const std::string& bias = std::string(), bool tagged_bias = false) const;
 
     std::map<std::string, uint32_t> metadata;
     std::string architecture;
@@ -293,17 +294,21 @@ bool GGUFReader::match_tensor(const std::string& name, uint32_t type, int k, int
     return bytes <= size - data_offset - t.offset;
 }
 
-bool GGUFReader::write_tensor(const std::string& name, FILE* out, const std::string& bias, bool tagged_bias) const
+bool GGUFReader::write_tensor_f32(const std::string& name, FILE* out) const
 {
     const GGUFTensor& t = tensors.find(name)->second;
     if (!file_seek(fp, (int64_t)(data_offset + t.offset), SEEK_SET))
         return false;
 
-    if (t.type == gguf_tensor_f32)
-    {
-        std::vector<unsigned char> data((size_t)t.dims[0] * 4);
-        return fread(data.data(), 1, data.size(), fp) == data.size() && fwrite(data.data(), 1, data.size(), out) == data.size();
-    }
+    std::vector<unsigned char> data((size_t)t.dims[0] * 4);
+    return fread(data.data(), 1, data.size(), fp) == data.size() && fwrite(data.data(), 1, data.size(), out) == data.size();
+}
+
+bool GGUFReader::write_tensor_q8_0(const std::string& name, FILE* out, const std::string& bias, bool tagged_bias) const
+{
+    const GGUFTensor& t = tensors.find(name)->second;
+    if (!file_seek(fp, (int64_t)(data_offset + t.offset), SEEK_SET))
+        return false;
 
     const size_t blocks = (size_t)(t.dims[0] / 32 * t.dims[1]);
     std::vector<unsigned char> descales(blocks * 2);
@@ -330,7 +335,7 @@ bool GGUFReader::write_tensor(const std::string& name, FILE* out, const std::str
     {
         if (tagged_bias && fwrite(padding, 1, 4, out) != 4)
             return false;
-        if (!write_tensor(bias, out))
+        if (!write_tensor_f32(bias, out))
             return false;
     }
     const size_t pad = alignSize(descales.size(), 4) - descales.size();
@@ -578,7 +583,16 @@ static bool write_graph(const GGUFReader& gguf, ModelWriter& decoder, const std:
     for (size_t i = 0; i < tensor_names.size(); i++)
     {
         const TensorNames& names = tensor_names[i];
-        if (!names.weight.empty() && !gguf.write_tensor(names.weight, bin.fp, names.bias, decoder.layers[i]->type == "Gemm"))
+        if (names.weight.empty())
+            continue;
+
+        const ncnn::Layer* layer = decoder.layers[i];
+        if (layer->type == "RMSNorm")
+        {
+            if (!gguf.write_tensor_f32(names.weight, bin.fp))
+                return false;
+        }
+        else if (!gguf.write_tensor_q8_0(names.weight, bin.fp, names.bias, layer->type == "Gemm"))
             return false;
     }
 
@@ -601,13 +615,13 @@ static bool write_embedding_and_output(const GGUFReader& gguf, const std::string
                 qwen3_vocab_size, qwen3_hidden_size)
             < 0)
         return false;
-    if (!gguf.write_tensor("token_embd.weight", embed_bin.fp))
+    if (!gguf.write_tensor_q8_0("token_embd.weight", embed_bin.fp))
         return false;
 
     if (!tied)
     {
         GGUFFile proj_bin((prefix + ".proj_out.ncnn.bin").c_str(), "wb");
-        if (!proj_bin.fp || !gguf.write_tensor("output.weight", proj_bin.fp) || !proj_bin.close())
+        if (!proj_bin.fp || !gguf.write_tensor_q8_0("output.weight", proj_bin.fp) || !proj_bin.close())
             return false;
     }
 
