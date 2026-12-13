@@ -25,7 +25,7 @@ static inline void pack_B_tile_descales(const Mat& B_scales, float* pd, int j, i
     }
 
 #if __riscv_vector
-    if (max_jj >= 4)
+    if (max_jj >= 4 && max_jj <= (int)csrr_vlenb() / 4)
     {
         const size_t vl = __riscv_vsetvl_e32m1(max_jj);
         const float* ptr = B_scales.row(j);

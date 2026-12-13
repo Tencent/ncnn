@@ -69,7 +69,7 @@ static inline void pack_B_tile_descales(const Mat& B_scales, float* pd, int j, i
         for (int g = 0; g < B_scales.w; g++)
         {
             __m256 _scale = _mm256_i32gather_ps(ptr + g, _index, sizeof(float));
-            _mm256_store_ps(pd, _mm256_div_ps(_mm256_set1_ps(1.f), _scale));
+            _mm256_storeu_ps(pd, _mm256_div_ps(_mm256_set1_ps(1.f), _scale));
             pd += 8;
         }
         return;

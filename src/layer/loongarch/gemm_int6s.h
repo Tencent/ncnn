@@ -73,13 +73,7 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
             }
         }
 
-        float* descales = BT_descales.row(j + jj);
-        for (int jj0 = 0; jj0 < 16; jj0++)
-        {
-            const float* scales = B_scales.row(j + jj + jj0);
-            for (int g = 0; g < BT_descales.w; g++)
-                descales[(size_t)g * 16 + jj0] = 1.f / scales[g];
-        }
+        pack_B_tile_descales(B_scales, BT_descales.row(j + jj), j + jj, 16, 0);
     }
 #endif // __loongarch_asx
     for (; jj + 7 < max_jj; jj += 8)
@@ -120,13 +114,7 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
             }
         }
 
-        float* descales = BT_descales.row(j + jj);
-        for (int jj0 = 0; jj0 < 8; jj0++)
-        {
-            const float* scales = B_scales.row(j + jj + jj0);
-            for (int g = 0; g < BT_descales.w; g++)
-                descales[(size_t)g * 8 + jj0] = 1.f / scales[g];
-        }
+        pack_B_tile_descales(B_scales, BT_descales.row(j + jj), j + jj, 8, 0);
     }
 #endif // __loongarch_sx
     for (; jj + 3 < max_jj; jj += 4)
@@ -162,13 +150,7 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
             pp += 3;
         }
 
-        float* descales = BT_descales.row(j + jj);
-        for (int jj0 = 0; jj0 < 4; jj0++)
-        {
-            const float* scales = B_scales.row(j + jj + jj0);
-            for (int g = 0; g < BT_descales.w; g++)
-                descales[(size_t)g * 4 + jj0] = 1.f / scales[g];
-        }
+        pack_B_tile_descales(B_scales, BT_descales.row(j + jj), j + jj, 4, 0);
     }
     for (; jj + 1 < max_jj; jj += 2)
     {
@@ -190,22 +172,13 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
             pp[1] = (unsigned char)(v >> 8);
         }
 
-        float* descales = BT_descales.row(j + jj);
-        for (int jj0 = 0; jj0 < 2; jj0++)
-        {
-            const float* scales = B_scales.row(j + jj + jj0);
-            for (int g = 0; g < BT_descales.w; g++)
-                descales[(size_t)g * 2 + jj0] = 1.f / scales[g];
-        }
+        pack_B_tile_descales(B_scales, BT_descales.row(j + jj), j + jj, 2, 0);
     }
     for (; jj < max_jj; jj++)
     {
         memcpy(BT.row<unsigned char>(j + jj), B.row<const unsigned char>(j + jj), B.w);
 
-        float* descales = BT_descales.row(j + jj);
-        const float* scales = B_scales.row(j + jj);
-        for (int g = 0; g < BT_descales.w; g++)
-            descales[g] = 1.f / scales[g];
+        pack_B_tile_descales(B_scales, BT_descales.row(j + jj), j + jj, 1, 0);
     }
 }
 

@@ -28,12 +28,12 @@ namespace ncnn {
 #endif // NCNN_INT8
 
 #if NCNN_WEIGHT_QUANT
-#include "gemm_int4s.h"
-#include "gemm_int6s.h"
 #if NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
 #include "gemm_wq_bf16s.h"
 #endif // NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
 #include "gemm_wq_int8.h"
+#include "gemm_int4s.h"
+#include "gemm_int6s.h"
 #include "gemm_int8s.h"
 #if NCNN_BF16
 #include "gemm_wq_int8_bf16s.h"
@@ -7036,21 +7036,15 @@ static void unpack_output_tile_wq_int8_arm(const Mat& topT, const Mat& C, Mat& t
 
 static void get_optimal_tile_mnk_wq_fp32(int M, int N, int K, int block_size, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, int& TILE_M, int& TILE_N, int& TILE_K, int nT, bool use_bf16_storage)
 {
-    if (M > 0 || constant_TILE_N > 0)
-    {
 #if NCNN_BF16
-        if (use_bf16_storage)
-            get_optimal_tile_mnk_bf16s(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
-        else
+    if (use_bf16_storage)
+        get_optimal_tile_mnk_bf16s(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
+    else
 #endif // NCNN_BF16
-            get_optimal_tile_mnk(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
+        get_optimal_tile_mnk(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
 
-        if (constant_TILE_K == 0 && block_size < K)
-            TILE_K = std::max(block_size, TILE_K / block_size * block_size);
-
-        if (M > 0 && constant_TILE_N > 0)
-            return;
-    }
+    if (constant_TILE_K == 0 && block_size < K)
+        TILE_K = std::max(block_size, TILE_K / block_size * block_size);
 
     // keep N tiles aligned with the packed B columns
     const int max_jj = constant_TILE_N > 0 ? std::min(TILE_N, N) : N;
@@ -7072,6 +7066,9 @@ static void get_optimal_tile_mnk_wq_fp32(int M, int N, int K, int block_size, in
         TILE_N = max_jj == N || max_jj % tile_n == 0 ? tile_n : max_jj;
         return;
     }
+
+    if (constant_TILE_N > 0)
+        return;
 
     TILE_N = std::max(tile_n, TILE_N / tile_n * tile_n);
     if ((N + TILE_N - 1) / TILE_N < nT)
@@ -7098,6 +7095,7 @@ int Gemm_arm::create_pipeline_wq_fp32(const Option& opt)
     BT_data_descales.create(block_count, N);
     if (BT_data.empty() || BT_data_descales.empty())
     {
+        // reset the shape so create() can retry after allocation failure
         BT_data.release();
         BT_data_descales.release();
         return -100;
@@ -7174,14 +7172,14 @@ static int gemm_BT_arm_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_descal
     const int nn_M = (M + TILE_M - 1) / TILE_M;
     const int nn_N = (N + TILE_N - 1) / TILE_N;
     const int nn_K = (K + TILE_K - 1) / TILE_K;
-    const int num_threads = std::min(nT, nn_N);
+    const int nT_B = std::min(nT, nn_N);
 
     const int tile_m = std::min(M, TILE_M);
     const int tile_n = std::min(N, TILE_N);
     const int tile_k = std::min(K, TILE_K);
     const size_t tile_elemsize = use_bf16_storage ? 2u : 4u;
     Mat AT(tile_k * tile_m, nn_K, nn_M, tile_elemsize, opt.workspace_allocator);
-    Mat BT_dequantized(tile_k * tile_n, 1, num_threads, tile_elemsize, opt.workspace_allocator);
+    Mat BT_dequantized(tile_k * tile_n, 1, nT_B, tile_elemsize, opt.workspace_allocator);
     if (AT.empty() || BT_dequantized.empty())
         return -100;
 
@@ -7189,74 +7187,81 @@ static int gemm_BT_arm_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_descal
     Mat topT;
     if (need_topT)
     {
-        topT.create(tile_n * tile_m, nn_K == 1 ? 1 : nn_M, num_threads, (size_t)4u, opt.workspace_allocator);
+        topT.create(tile_n * tile_m, nn_K == 1 ? 1 : nn_M, nT_B, (size_t)4u, opt.workspace_allocator);
         if (topT.empty())
             return -100;
     }
 
     const int nn_MK = nn_M * nn_K;
-    const int num_threads_A = std::min(nT, nn_MK);
+    const int nT_A = std::min(nT, nn_MK);
     const float* scales = input_scales;
     Mat A_tiles;
     if (rotation || scales)
     {
-        A_tiles.create(tile_k, tile_m, num_threads_A, (size_t)4u, opt.workspace_allocator);
+        A_tiles.create(tile_k, tile_m, nT_A, (size_t)4u, opt.workspace_allocator);
         if (A_tiles.empty())
             return -100;
     }
 
-    #pragma omp parallel for num_threads(num_threads_A)
+    #pragma omp parallel for num_threads(nT_A)
     for (int ppik = 0; ppik < nn_MK; ppik++)
     {
         const int ppi = ppik / nn_K;
         const int ppk = ppik % nn_K;
-        int i = ppi * TILE_M;
-        int k = ppk * TILE_K;
+        const int i = ppi * TILE_M;
+        const int k = ppk * TILE_K;
         const int max_ii = std::min(TILE_M, M - i);
         const int max_kk = std::min(TILE_K, K - k);
         Mat AT_tile = AT.channel(ppi).row_range(ppk, 1);
 
-        Mat A_tile;
         if (rotation || scales)
         {
-            A_tile = A_tiles.channel(get_omp_thread_num());
+            Mat A_tile = A_tiles.channel(get_omp_thread_num());
             if (rotation)
             {
                 convrot_A_tile(A, A_tile, i, max_ii, k, max_kk, transA, rotation);
             }
             else
             {
-                const size_t hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
+                const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
+                const size_t A_mstep = transA ? 1 : A_hstep;
+                const size_t A_kstep = transA ? A_hstep : 1;
+                const float* ptrA = (const float*)A + i * A_mstep + k * A_kstep;
                 for (int ii = 0; ii < max_ii; ii++)
                 {
-                    const float* ptr = (const float*)A + (transA ? k * hstep + i + ii : (i + ii) * hstep + k);
+                    const float* ptr = ptrA + ii * A_mstep;
                     float* outptr = A_tile.row(ii);
                     for (int kk = 0; kk < max_kk; kk++)
-                        outptr[kk] = ptr[transA ? kk * hstep : kk] * scales[k + kk];
+                        outptr[kk] = ptr[kk * A_kstep] * scales[k + kk];
                 }
             }
-            i = 0;
-            k = 0;
+
+#if NCNN_BF16
+            if (use_bf16_storage)
+                pack_A_tile_fp32_to_bf16(A_tile, AT_tile, 0, max_ii, 0, max_kk);
+            else
+#endif // NCNN_BF16
+                pack_A_tile(A_tile, AT_tile, 0, max_ii, 0, max_kk);
+            continue;
         }
 
-        const Mat& A0 = rotation || scales ? A_tile : A;
 #if NCNN_BF16
         if (use_bf16_storage)
         {
-            if (transA && !rotation && !scales)
-                transpose_pack_A_tile_fp32_to_bf16(A0, AT_tile, i, max_ii, k, max_kk);
+            if (transA)
+                transpose_pack_A_tile_fp32_to_bf16(A, AT_tile, i, max_ii, k, max_kk);
             else
-                pack_A_tile_fp32_to_bf16(A0, AT_tile, i, max_ii, k, max_kk);
+                pack_A_tile_fp32_to_bf16(A, AT_tile, i, max_ii, k, max_kk);
             continue;
         }
 #endif // NCNN_BF16
-        if (transA && !rotation && !scales)
-            transpose_pack_A_tile(A0, AT_tile, i, max_ii, k, max_kk);
+        if (transA)
+            transpose_pack_A_tile(A, AT_tile, i, max_ii, k, max_kk);
         else
-            pack_A_tile(A0, AT_tile, i, max_ii, k, max_kk);
+            pack_A_tile(A, AT_tile, i, max_ii, k, max_kk);
     }
 
-    #pragma omp parallel for num_threads(num_threads)
+    #pragma omp parallel for num_threads(nT_B)
     for (int ppj = 0; ppj < nn_N; ppj++)
     {
         const int j = ppj * TILE_N;
@@ -7653,6 +7658,7 @@ int Gemm_arm::create_pipeline_wq_int8(const Option& opt)
     BT_data_descales.create(block_count, N);
     if (BT_data.empty() || BT_data_descales.empty())
     {
+        // reset the shape so create() can retry after allocation failure
         BT_data.release();
         BT_data_descales.release();
         return -100;
@@ -7755,9 +7761,10 @@ int Gemm_arm::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
     if (output_elempack)
     {
         out_elempack = outh % output_elempack == 0 ? output_elempack : 1;
-        bool native_pack = out_elempack == 1;
 #if __ARM_NEON
-        native_pack = native_pack || out_elempack == 4 || (out_elempack == 8 && output_elemtype == 2 && use_fp16_pack8);
+        const bool native_pack = out_elempack == 1 || out_elempack == 4 || (out_elempack == 8 && output_elemtype == 2 && use_fp16_pack8);
+#else
+        const bool native_pack = out_elempack == 1;
 #endif
         if (!native_pack)
         {
