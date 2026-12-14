@@ -20,7 +20,7 @@
 #include "net.h"
 
 // ncnn private header
-#include "weight_modelwriter.h"
+#include "../modelwriter.h"
 #include "ncnnllm_quant.h"
 
 class DataReaderFromEmpty : public ncnn::DataReader
@@ -273,7 +273,7 @@ static int make_input_scaled_weight(const ncnn::Mat& weight_data, const ncnn::Ma
     return 0;
 }
 
-class NetQuantize : public WeightModelWriter
+class NetQuantize : public ModelWriter
 {
 public:
     int quantize_q8_0(int method);
@@ -1029,6 +1029,7 @@ int main(int argc, char** argv)
     }
 
     NetQuantize quantizer;
+    quantizer.register_custom_layer("Gemm", Gemm_layer_creator);
     quantizer.storage_type = 1; // use fp16 where weight quant not applied
 
     if (quantizer.load_param(inparam) != 0)

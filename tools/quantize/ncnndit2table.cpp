@@ -11,9 +11,10 @@
 #include <unistd.h>
 #endif
 
+#include "../modelwriter.h"
 #include "ncnndit_quant.h"
 
-class NetQuantize : public WeightModelWriter
+class NetQuantize : public ModelWriter
 {
 public:
     int write_table(const DiTQuantizeOptions& options, FILE* table);
@@ -131,6 +132,7 @@ int main(int argc, char** argv)
         return -1;
 
     NetQuantize quantizer;
+    quantizer.register_custom_layer("Gemm", Gemm_layer_creator);
     if (quantizer.load_param(argv[1]) != 0 || quantizer.load_model(argv[2]) != 0)
         return -1;
 

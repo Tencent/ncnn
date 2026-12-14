@@ -21,7 +21,6 @@
 #include "cpu.h"
 #include "layer/gemm.h"
 #include "ncnnllm_quant.h"
-#include "weight_modelwriter.h"
 
 struct DiTQuantizeParams
 {

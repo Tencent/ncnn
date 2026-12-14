@@ -15,8 +15,9 @@
 #include <utility>
 #include <vector>
 
-#include "weight_modelwriter.h"
+#include "../modelwriter.h"
 #include "../pnnx/src/json.h"
+#include "ncnnllm_quant.h"
 
 struct Safetensor
 {
@@ -293,7 +294,7 @@ static bool read_float_vector(Safetensors& checkpoint, const Safetensor& tensor,
     return true;
 }
 
-class NetComfy : public WeightModelWriter
+class NetComfy : public ModelWriter
 {
 public:
     int import_weights(Safetensors& checkpoint, TensorMappings& mapping, bool has_base_weights);
@@ -463,6 +464,8 @@ int main(int argc, char** argv)
     }
 
     NetComfy net;
+    if (use_base_weights)
+        net.register_custom_layer("Gemm", Gemm_layer_creator);
     net.storage_type = storage_type;
     if (net.load_param(argv[1]) != 0 || net.has_custom_layer || (use_base_weights && net.load_model(argv[2]) != 0))
         return -1;

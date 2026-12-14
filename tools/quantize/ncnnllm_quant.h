@@ -4,6 +4,7 @@
 #ifndef NCNNLLM_QUANT_H
 #define NCNNLLM_QUANT_H
 
+#include "layer_type.h"
 #include "layer/gemm.h"
 #include "layer/multiheadattention.h"
 
@@ -13,6 +14,7 @@
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
+#include <string>
 
 enum
 {
@@ -457,6 +459,66 @@ static inline int write_llm_qweight_table_row(FILE* fp, const char* key, int wei
     fprintf(fp, "\n");
 
     return 0;
+}
+
+// Offline quantization only needs the original Gemm weights.
+static inline ncnn::Layer* Gemm_layer_creator(void* /*userdata*/)
+{
+    return ncnn::create_layer_naive(ncnn::LayerType::Gemm);
+}
+
+static inline void strip_quantize_comment(std::string& line)
+{
+    size_t pos = line.find('#');
+    while (pos != std::string::npos && pos > 0 && line[pos - 1] != ' ' && line[pos - 1] != '\t')
+        pos = line.find('#', pos + 1);
+
+    if (pos != std::string::npos)
+        line.resize(pos);
+}
+
+static inline bool check_output_paths(const char* outparam, const char* outbin, const char* inparam, const char* inbin, const char* extra = 0, const char* mapping = 0)
+{
+    const char* inputs[] = {inparam, inbin, extra, mapping};
+    for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++)
+    {
+        if (inputs[i] && (strcmp(inputs[i], outparam) == 0 || strcmp(inputs[i], outbin) == 0))
+        {
+            fprintf(stderr, "output would overwrite input %s\n", inputs[i]);
+            return false;
+        }
+    }
+
+    if (strcmp(outparam, outbin) == 0)
+    {
+        fprintf(stderr, "output paths must be distinct\n");
+        return false;
+    }
+    return true;
+}
+
+// Check unmapped layers before importing a graph without a base .bin.
+class ModelBinCheck : public ncnn::ModelBin
+{
+public:
+    ModelBinCheck()
+        : has_weight(false)
+    {
+    }
+
+    virtual ncnn::Mat load(int /*w*/, int /*type*/) const
+    {
+        has_weight = true;
+        return ncnn::Mat();
+    }
+
+    mutable bool has_weight;
+};
+
+static inline bool is_weightless_layer(ncnn::Layer* layer)
+{
+    ModelBinCheck mb;
+    return layer->load_model(mb) == 0 && !mb.has_weight;
 }
 
 #endif // NCNNLLM_QUANT_H

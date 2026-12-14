@@ -17,7 +17,8 @@
 #include <string>
 #include <vector>
 
-#include "weight_modelwriter.h"
+#include "../modelwriter.h"
+#include "ncnnllm_quant.h"
 
 static const int gguf_tensor_f32 = 0;
 static const int gguf_tensor_q8_0 = 8;

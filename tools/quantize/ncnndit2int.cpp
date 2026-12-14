@@ -5,9 +5,10 @@
 #include <locale>
 #include <sstream>
 
+#include "../modelwriter.h"
 #include "ncnndit_quant.h"
 
-class NetQuantize : public WeightModelWriter
+class NetQuantize : public ModelWriter
 {
 public:
     int quantize_gemm(const DiTQuantizeOptions& options);
@@ -264,6 +265,7 @@ int main(int argc, char** argv)
     }
 
     NetQuantize quantizer;
+    quantizer.register_custom_layer("Gemm", Gemm_layer_creator);
     quantizer.storage_type = storage_type;
     if (quantizer.load_param(inparam) != 0 || quantizer.load_model(inbin) != 0)
         return -1;
