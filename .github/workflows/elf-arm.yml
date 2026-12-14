@@ -58,7 +58,46 @@ jobs:
       run: |
         apt-get install -y --no-install-recommends qemu-system-arm
         mkdir build && cd build
-        arm-none-eabi-gcc -mcpu=cortex-m55 -mthumb -mfloat-abi=hard -Os -c ../tests/arm/mps3-an547.c -o startup.o
+
+        cat > mps3-an547.c <<'EOF'
+        // Copyright 2026 Tencent
+        // SPDX-License-Identifier: BSD-3-Clause
+
+        #include <stdint.h>
+        #include <stdlib.h>
+
+        extern void initialise_monitor_handles(void);
+        extern void __libc_init_array(void);
+        extern int main(void);
+
+        // The test image is linked without the default newlib startup files.
+        void* __dso_handle;
+
+        void _init(void)
+        {
+        }
+
+        void _fini(void)
+        {
+        }
+
+        void reset_handler(void)
+        {
+            // Enable CP10 and CP11 for floating point and MVE before running constructors.
+            *(volatile uint32_t*)0xe000ed88 |= 0xf << 20;
+            __asm__ volatile("dsb\nisb" ::: "memory");
+
+            // QEMU loads the ELF segments, including initialized data and zero-filled bss.
+            initialise_monitor_handles();
+            __libc_init_array();
+            exit(main());
+        }
+
+        // The vector table starts in ITCM. Use the first 256 MiB of DDR for the test image, heap and stack.
+        const uintptr_t vectors[] __attribute__((section(".vectors"), used)) = {0x70000000, (uintptr_t)reset_handler};
+        EOF
+        arm-none-eabi-gcc -mcpu=cortex-m55 -mthumb -mfloat-abi=hard -Os -c mps3-an547.c -o startup.o
+
         cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=../toolchains/arm-none-eabi.toolchain.cmake -DARM_CPU=cortex-m55 -DNCNN_BUILD_TESTS=ON \
           -DCMAKE_EXE_LINKER_FLAGS="-nostdlib -Wl,-e,reset_handler,--section-start=.vectors=0,-Ttext-segment=0x60000000 $PWD/startup.o" \
           -DCMAKE_CXX_STANDARD_LIBRARIES="-Wl,--start-group -lc -lm -lrdimon -lgcc -Wl,--end-group" ..
