@@ -488,7 +488,7 @@ static int benchmark_model(const ModelConfig& config, int quantize_term, const n
 
 static void show_usage()
 {
-    fprintf(stderr, "Usage: benchncnn_llm [loop count] [num threads] [powersave] [gpu device] [cooling down] [include block int8 (cpu only)]\n");
+    fprintf(stderr, "Usage: benchncnn_llm [loop count] [num threads] [powersave] [gpu device] [cooling down]\n");
 }
 
 int main(int argc, char** argv)
@@ -536,12 +536,6 @@ int main(int argc, char** argv)
     }
 
     const bool use_vulkan_compute = gpu_device != -1;
-    const bool include_block_int8 = argc >= 7 && atoi(argv[6]) != 0;
-    if (include_block_int8 && (use_vulkan_compute || !NCNN_WEIGHT_QUANT))
-    {
-        fprintf(stderr, "block int8 requires CPU and NCNN_WEIGHT_QUANT\n");
-        return -1;
-    }
 
     g_enable_cooling_down = cooling_down != 0;
     g_loop_count = loop_count;
@@ -607,7 +601,7 @@ int main(int argc, char** argv)
     };
 
     const int quantize_terms[] = {0, 900, 800, 802};
-    const int count = NCNN_WEIGHT_QUANT ? (include_block_int8 ? 4 : 2) : 1;
+    const int count = NCNN_WEIGHT_QUANT ? (use_vulkan_compute ? 2 : 4) : 1;
     for (size_t i = 0; i < sizeof(models) / sizeof(models[0]); i++)
     {
         for (int j = 0; j < count; j++)

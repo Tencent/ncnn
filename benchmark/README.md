@@ -31,17 +31,9 @@ Usage
 ### LLM benchmark
 
 `benchncnn_llm` benchmarks 256-token prefill and cached single-token decode
-using zero-filled weights. With `NCNN_WEIGHT_QUANT` enabled, each model is
-followed by its `_q8_0` variant on both CPU and Vulkan. The decoder and output
-projection use Q8_0 Gemm weights with one FP16 scale per 32 INT8 values.
-
-On CPU, pass `1` as the sixth argument to also benchmark `_int8g32` and
-`_int8g128`. These variants use nonzero synthetic weights so their FP32
-block divisors are nonzero.
-
-```shell
-./benchncnn_llm 4 4 2 -1 0 1
-```
+using synthetic weights. With `NCNN_WEIGHT_QUANT` enabled, each model is
+followed by its `_q8_0` variant on both CPU and Vulkan. CPU also benchmarks
+`_int8g32` and `_int8g128` with dynamic INT8 activations.
 
 run benchncnn on android device
 ```shell
