@@ -512,7 +512,7 @@ int Deconvolution_vulkan::create_pipeline(const Option& opt)
                 pipeline_deconvolution_gemm->create(LayerShaderType::deconvolution_gemm_packed, opt, specializations);
             }
 
-            if (use_subgroup_gemm)
+            if (out_elempack == 1)
             {
                 // store one vec4 of K weights per column row and input group
                 // adjacent column rows are contiguous within an input group
@@ -538,13 +538,15 @@ int Deconvolution_vulkan::create_pipeline(const Option& opt)
             }
             else
             {
-                weight_data_packed.create(num_input_packed / 4, maxk * num_output / out_elempack, (size_t)4 * 4 * 4, 4 * 4);
+                weight_data_packed.create(c_packed, maxk * num_output / 4, (size_t)4 * 4 * 4, 4 * 4);
+                if (weight_data_packed.empty())
+                    return -100;
 
-                for (int q = 0; q + (out_elempack - 1) < num_output; q += out_elempack)
+                for (int q = 0; q < num_output; q += 4)
                 {
                     for (int k = 0; k < maxk; k++)
                     {
-                        float* g00 = weight_data_packed.row(q / out_elempack * maxk + k);
+                        float* g00 = weight_data_packed.row(q / 4 * maxk + k);
 
                         for (int p = 0; p < num_input_packed; p += 4)
                         {
@@ -552,16 +554,7 @@ int Deconvolution_vulkan::create_pipeline(const Option& opt)
                             {
                                 for (int j = 0; j < 4; j++)
                                 {
-                                    if (q + i < num_output && p + j < num_input)
-                                    {
-                                        const float* k00 = weight_data_r2.channel(q + i).row(p + j);
-                                        g00[0] = k00[k];
-                                    }
-                                    else
-                                    {
-                                        g00[0] = 0.f;
-                                    }
-                                    g00++;
+                                    *g00++ = p + j < num_input ? weight_data_r2.channel(q + i).row(p + j)[k] : 0.f;
                                 }
                             }
                         }
@@ -874,9 +867,9 @@ int Deconvolution_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkC
 
                 VkMat dispatcher;
                 dispatcher.w = use_subgroup_gemm ? bottom_blob.w * bottom_blob.h : (top_blob_col.cstep + 3) / 4;
-                // match the row mapping for each input pack in deconvolution_gemm_packed_sg
-                const int rows_per_quad = elempack == 4 ? 2 : 4;
-                dispatcher.h = use_subgroup_gemm ? (top_blob_col.c + rows_per_quad - 1) / rows_per_quad : top_blob_col.c;
+                // pack1 groups consecutive column rows into a single output tile
+                const int rows_per_tile = out_elempack == 4 ? 1 : (use_subgroup_gemm && elempack == 4 ? 2 : 4);
+                dispatcher.h = (top_blob_col.c + rows_per_tile - 1) / rows_per_tile;
                 dispatcher.c = 1;
 
                 cmd.record_pipeline(pipeline_deconvolution_gemm, bindings, constants, dispatcher);

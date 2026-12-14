@@ -631,7 +631,7 @@ static int test_deconvolution_col2im_pairs()
     return 0;
 }
 
-static int test_deconvolution_subgroup_gemm(int inch, int outch)
+static int test_deconvolution_vulkan_gemm(int inch, int outch, bool local_memory, bool subgroup = true)
 {
     ncnn::Mat a = RandomMat(13, 9, inch);
     std::vector<ncnn::Mat> weights(2);
@@ -652,27 +652,33 @@ static int test_deconvolution_subgroup_gemm(int inch, int outch)
     opt.use_packing_layout = true;
     opt.use_sgemm_convolution = true;
     opt.use_cooperative_matrix = false;
-    opt.use_shader_local_memory = false;
-    opt.use_subgroup_ops = true;
+    opt.use_shader_local_memory = local_memory;
+    opt.use_subgroup_ops = subgroup;
     opt.use_fp16_storage = false;
     opt.use_fp16_arithmetic = false;
     opt.use_fp16_packed = true;
 
     int ret = test_layer_opt("Deconvolution", pd, weights, opt, a, 0.001f, TEST_LAYER_DISABLE_CPU_TESTING);
     if (ret != 0)
-        fprintf(stderr, "test_deconvolution_subgroup_gemm failed inch=%d outch=%d\n", inch, outch);
+        fprintf(stderr, "test_deconvolution_vulkan_gemm failed inch=%d outch=%d local_memory=%d subgroup=%d\n", inch, outch, local_memory, subgroup);
 
     return ret;
 }
 
-static int test_deconvolution_subgroup_gemm()
+static int test_deconvolution_vulkan_gemm()
 {
     if (ncnn::get_gpu_count() == 0)
         return 0;
 
-    return test_deconvolution_subgroup_gemm(13, 17)
-           || test_deconvolution_subgroup_gemm(16, 17)
-           || test_deconvolution_subgroup_gemm(13, 16);
+    return test_deconvolution_vulkan_gemm(13, 17, false)
+           || test_deconvolution_vulkan_gemm(16, 17, false)
+           || test_deconvolution_vulkan_gemm(13, 16, false)
+           || test_deconvolution_vulkan_gemm(33, 17, true)
+           || test_deconvolution_vulkan_gemm(36, 16, true)
+           || test_deconvolution_vulkan_gemm(36, 17, true)
+           || test_deconvolution_vulkan_gemm(33, 17, true, false)
+           || test_deconvolution_vulkan_gemm(33, 17, false, false)
+           || test_deconvolution_vulkan_gemm(36, 17, false, false);
 }
 #endif // NCNN_VULKAN
 
@@ -692,7 +698,7 @@ int main()
            || test_deconvolution_activation_boundaries()
            || test_deconvolution_stride_packing_boundary()
 #if NCNN_VULKAN
-           || test_deconvolution_subgroup_gemm()
+           || test_deconvolution_vulkan_gemm()
            || test_deconvolution_col2im_pairs()
 #endif // NCNN_VULKAN
            ;
