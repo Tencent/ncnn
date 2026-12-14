@@ -3,9 +3,7 @@
 
 #include "scale_arm.h"
 
-#if __ARM_NEON
-#include <arm_neon.h>
-#endif // __ARM_NEON
+#include "arm_usability.h"
 
 namespace ncnn {
 
@@ -178,14 +176,10 @@ int Scale_arm::forward_inplace(std::vector<Mat>& bottom_top_blobs, const Option&
             float s = scale_ptr[q];
             float bias = bias_ptr[q];
 
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
             int nn = size >> 2;
             int remain = size - (nn << 2);
-#else
-            int remain = size;
-#endif // __ARM_NEON
 
-#if __ARM_NEON
             float32x4_t _s = vdupq_n_f32(s);
             float32x4_t _bias = vdupq_n_f32(bias);
             for (; nn > 0; nn--)
@@ -196,7 +190,9 @@ int Scale_arm::forward_inplace(std::vector<Mat>& bottom_top_blobs, const Option&
 
                 ptr += 4;
             }
-#endif // __ARM_NEON
+#else
+            int remain = size;
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 
             for (; remain > 0; remain--)
             {
@@ -216,14 +212,10 @@ int Scale_arm::forward_inplace(std::vector<Mat>& bottom_top_blobs, const Option&
 
             float s = scale_ptr[q];
 
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
             int nn = size >> 2;
             int remain = size - (nn << 2);
-#else
-            int remain = size;
-#endif // __ARM_NEON
 
-#if __ARM_NEON
             float32x4_t _s = vdupq_n_f32(s);
             for (; nn > 0; nn--)
             {
@@ -233,7 +225,9 @@ int Scale_arm::forward_inplace(std::vector<Mat>& bottom_top_blobs, const Option&
 
                 ptr += 4;
             }
-#endif // __ARM_NEON
+#else
+            int remain = size;
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 
             for (; remain > 0; remain--)
             {

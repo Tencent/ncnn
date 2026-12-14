@@ -3,9 +3,7 @@
 
 #include "dropout_arm.h"
 
-#if __ARM_NEON
-#include <arm_neon.h>
-#endif // __ARM_NEON
+#include "arm_usability.h"
 
 namespace ncnn {
 
@@ -36,8 +34,9 @@ int Dropout_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
         float* ptr = bottom_top_blob.channel(q);
 
         int i = 0;
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
         float32x4_t _scale = vdupq_n_f32(scale);
+#if __ARM_NEON
         for (; i + 15 < size; i += 16)
         {
 #if NCNN_GNU_INLINE_ASM
@@ -94,6 +93,7 @@ int Dropout_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             vst1q_f32(ptr + 4, _p1);
             ptr += 8;
         }
+#endif // __ARM_NEON
         for (; i + 3 < size; i += 4)
         {
             float32x4_t _p = vld1q_f32(ptr);
@@ -101,7 +101,7 @@ int Dropout_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             vst1q_f32(ptr, _p);
             ptr += 4;
         }
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
         for (; i < size; i++)
         {
             *ptr = *ptr * scale;

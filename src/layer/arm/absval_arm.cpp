@@ -3,9 +3,7 @@
 
 #include "absval_arm.h"
 
-#if __ARM_NEON
-#include <arm_neon.h>
-#endif // __ARM_NEON
+#include "arm_usability.h"
 
 namespace ncnn {
 
@@ -86,6 +84,8 @@ int AbsVal_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             vst1q_f32(ptr + 4, _p1);
             ptr += 8;
         }
+#endif // __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
         for (; i + 3 < size; i += 4)
         {
             float32x4_t _p = vld1q_f32(ptr);
@@ -93,7 +93,7 @@ int AbsVal_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             vst1q_f32(ptr, _p);
             ptr += 4;
         }
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
         for (; i < size; i++)
         {
             *ptr = *ptr > 0 ? *ptr : -*ptr;

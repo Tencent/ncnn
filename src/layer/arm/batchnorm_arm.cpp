@@ -3,10 +3,6 @@
 
 #include "batchnorm_arm.h"
 
-#if __ARM_NEON
-#include <arm_neon.h>
-#endif // __ARM_NEON
-
 #include "arm_usability.h"
 #include "cpu.h"
 
@@ -151,7 +147,7 @@ int BatchNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
             float b = b_data[i];
 
             int j = 0;
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
             float32x4_t _a = vdupq_n_f32(a);
             float32x4_t _b = vdupq_n_f32(b);
 
@@ -163,7 +159,7 @@ int BatchNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
 
                 ptr += 4;
             }
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
             for (; j < w; j++)
             {
                 *ptr = b * *ptr + a;
@@ -190,10 +186,11 @@ int BatchNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
             float b = b_data[q];
 
             int j = 0;
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
             float32x4_t _a = vdupq_n_f32(a);
             float32x4_t _b = vdupq_n_f32(b);
 
+#if __ARM_NEON
             for (; j + 15 < size; j += 16)
             {
                 float32x4_t _p0 = vld1q_f32(ptr);
@@ -220,6 +217,7 @@ int BatchNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
                 vst1q_f32(ptr + 4, _p1);
                 ptr += 8;
             }
+#endif // __ARM_NEON
             for (; j + 3 < size; j += 4)
             {
                 float32x4_t _p = vld1q_f32(ptr);
@@ -227,7 +225,7 @@ int BatchNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
                 vst1q_f32(ptr, _p);
                 ptr += 4;
             }
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
             for (; j < size; j++)
             {
                 *ptr = b * *ptr + a;

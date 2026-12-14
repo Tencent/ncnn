@@ -3,10 +3,6 @@
 
 #include "prelu_arm.h"
 
-#if __ARM_NEON
-#include <arm_neon.h>
-#endif // __ARM_NEON
-
 #include "arm_usability.h"
 #include "cpu.h"
 
@@ -192,21 +188,25 @@ int PReLU_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             const float slope = num_slope > 1 ? slope_data[i] : slope_data[0];
 
             int j = 0;
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
             float32x4_t _zero = vdupq_n_f32(0.f);
             float32x4_t _slope = vdupq_n_f32(slope);
 
             for (; j + 3 < w; j += 4)
             {
                 float32x4_t _p = vld1q_f32(ptr);
+#if __ARM_NEON
                 uint32x4_t _lemask = vcleq_f32(_p, _zero);
                 float32x4_t _ps = vmulq_f32(_p, _slope);
                 _p = vbslq_f32(_lemask, _ps, _p);
+#else
+                _p = vmulq_m_f32(_p, _p, _slope, vcmpleq_f32(_p, _zero));
+#endif
                 vst1q_f32(ptr, _p);
 
                 ptr += 4;
             }
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
             for (; j < w; j++)
             {
                 float v = *ptr;
@@ -235,10 +235,11 @@ int PReLU_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             float slope = num_slope > 1 ? slope_data_ptr[q] : slope_data_ptr[0];
 
             int j = 0;
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
             float32x4_t _zero = vdupq_n_f32(0.f);
             float32x4_t _slope = vdupq_n_f32(slope);
 
+#if __ARM_NEON
             for (; j + 15 < size; j += 16)
             {
                 float32x4_t _p0 = vld1q_f32(ptr);
@@ -277,16 +278,21 @@ int PReLU_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
                 vst1q_f32(ptr + 4, _p1);
                 ptr += 8;
             }
+#endif // __ARM_NEON
             for (; j + 3 < size; j += 4)
             {
                 float32x4_t _p = vld1q_f32(ptr);
+#if __ARM_NEON
                 uint32x4_t _lemask = vcleq_f32(_p, _zero);
                 float32x4_t _ps = vmulq_f32(_p, _slope);
                 _p = vbslq_f32(_lemask, _ps, _p);
+#else
+                _p = vmulq_m_f32(_p, _p, _slope, vcmpleq_f32(_p, _zero));
+#endif
                 vst1q_f32(ptr, _p);
                 ptr += 4;
             }
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
             for (; j < size; j++)
             {
                 if (*ptr < 0)

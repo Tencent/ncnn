@@ -3,9 +3,7 @@
 
 #include "bias_arm.h"
 
-#if __ARM_NEON
-#include <arm_neon.h>
-#endif // __ARM_NEON
+#include "arm_usability.h"
 
 namespace ncnn {
 
@@ -25,14 +23,10 @@ int Bias_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 
         float bias = bias_ptr[q];
 
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
         int nn = size >> 2;
         int remain = size - (nn << 2);
-#else
-        int remain = size;
-#endif // __ARM_NEON
 
-#if __ARM_NEON
         float32x4_t _bias = vdupq_n_f32(bias);
         for (; nn > 0; nn--)
         {
@@ -42,7 +36,9 @@ int Bias_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 
             ptr += 4;
         }
-#endif // __ARM_NEON
+#else
+        int remain = size;
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 
         for (; remain > 0; remain--)
         {
