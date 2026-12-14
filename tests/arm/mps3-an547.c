@@ -23,7 +23,8 @@ void reset_handler(void)
 {
     // Enable CP10 and CP11 for floating point and MVE before running constructors.
     *(volatile uint32_t*)0xe000ed88 |= 0xf << 20;
-    __asm__ volatile("dsb\nisb" ::: "memory");
+    __asm__ volatile("dsb\nisb" ::
+                         : "memory");
 
     // QEMU loads the ELF segments, including initialized data and zero-filled bss.
     initialise_monitor_handles();
