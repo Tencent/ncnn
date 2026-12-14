@@ -3,6 +3,14 @@
 
 #include "eltwise_arm.h"
 
+#if __ARM_NEON
+#include <arm_neon.h>
+#endif // __ARM_NEON
+
+#if __ARM_FEATURE_MVE
+#include <arm_mve.h>
+#endif // __ARM_FEATURE_MVE
+
 #include "arm_usability.h"
 
 #include "cpu.h"

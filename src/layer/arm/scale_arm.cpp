@@ -3,6 +3,14 @@
 
 #include "scale_arm.h"
 
+#if __ARM_NEON
+#include <arm_neon.h>
+#endif // __ARM_NEON
+
+#if __ARM_FEATURE_MVE
+#include <arm_mve.h>
+#endif // __ARM_FEATURE_MVE
+
 #include "arm_usability.h"
 
 namespace ncnn {
@@ -176,13 +184,11 @@ int Scale_arm::forward_inplace(std::vector<Mat>& bottom_top_blobs, const Option&
             float s = scale_ptr[q];
             float bias = bias_ptr[q];
 
+            int i = 0;
 #if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
-            int nn = size >> 2;
-            int remain = size - (nn << 2);
-
             float32x4_t _s = vdupq_n_f32(s);
             float32x4_t _bias = vdupq_n_f32(bias);
-            for (; nn > 0; nn--)
+            for (; i + 3 < size; i += 4)
             {
                 float32x4_t _p = vld1q_f32(ptr);
                 _p = vmlaq_f32(_bias, _p, _s);
@@ -190,11 +196,8 @@ int Scale_arm::forward_inplace(std::vector<Mat>& bottom_top_blobs, const Option&
 
                 ptr += 4;
             }
-#else
-            int remain = size;
 #endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
-
-            for (; remain > 0; remain--)
+            for (; i < size; i++)
             {
                 *ptr = *ptr * s + bias;
 
@@ -212,12 +215,10 @@ int Scale_arm::forward_inplace(std::vector<Mat>& bottom_top_blobs, const Option&
 
             float s = scale_ptr[q];
 
+            int i = 0;
 #if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
-            int nn = size >> 2;
-            int remain = size - (nn << 2);
-
             float32x4_t _s = vdupq_n_f32(s);
-            for (; nn > 0; nn--)
+            for (; i + 3 < size; i += 4)
             {
                 float32x4_t _p = vld1q_f32(ptr);
                 _p = vmulq_f32(_p, _s);
@@ -225,11 +226,8 @@ int Scale_arm::forward_inplace(std::vector<Mat>& bottom_top_blobs, const Option&
 
                 ptr += 4;
             }
-#else
-            int remain = size;
 #endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
-
-            for (; remain > 0; remain--)
+            for (; i < size; i++)
             {
                 *ptr *= s;
 

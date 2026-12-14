@@ -854,7 +854,8 @@ static inline void transpose12x4_ph(float16x4_t& _r0l, float16x4_t& _r0m, float1
 #if __ARM_FEATURE_MVE
 #include <arm_mve.h>
 
-#if __ARM_FEATURE_MVE & 2
+#if (__ARM_FEATURE_MVE & 2)
+// provide neon compatible intrinsics for mve
 static inline float32x4_t vmaxq_f32(float32x4_t a, float32x4_t b)
 {
     return vmaxnmq_f32(a, b);
@@ -869,7 +870,7 @@ static inline float32x4_t vmlaq_f32(float32x4_t a, float32x4_t b, float32x4_t c)
 {
     return vfmaq_f32(a, b, c);
 }
-#endif // __ARM_FEATURE_MVE & 2
+#endif // (__ARM_FEATURE_MVE & 2)
 #endif // __ARM_FEATURE_MVE
 
 #endif // ARM_USABILITY_H

@@ -3,6 +3,14 @@
 
 #include "relu_arm.h"
 
+#if __ARM_NEON
+#include <arm_neon.h>
+#endif // __ARM_NEON
+
+#if __ARM_FEATURE_MVE
+#include <arm_mve.h>
+#endif // __ARM_FEATURE_MVE
+
 #include "arm_usability.h"
 #include "cpu.h"
 
@@ -235,7 +243,8 @@ int ReLU_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
                 float32x4_t _ps = vmulq_f32(_p, _slope);
                 _p = vbslq_f32(_lemask, _ps, _p);
 #else
-                _p = vmulq_m_f32(_p, _p, _slope, vcmpleq_f32(_p, _zero));
+                mve_pred16_t _lemask = vcmpleq_f32(_p, _zero);
+                _p = vmulq_m_f32(_p, _p, _slope, _lemask);
 #endif
                 vst1q_f32(ptr, _p);
                 ptr += 4;
