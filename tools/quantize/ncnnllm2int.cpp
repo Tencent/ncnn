@@ -92,9 +92,9 @@ static inline int sign_extend(int v, int bits)
 
 static inline int unpack_signed_weight(const unsigned char* ptr, int k, int bits, int packed_k_bytes)
 {
-    const int bit_offset = k * bits;
-    const int byte_offset = bit_offset / 8;
-    const int bit_shift = bit_offset % 8;
+    const uint64_t bit_offset = (uint64_t)k * bits;
+    const int byte_offset = (int)(bit_offset / 8);
+    const int bit_shift = (int)(bit_offset % 8);
 
     unsigned int v = ptr[byte_offset];
     if (byte_offset + 1 < packed_k_bytes)
@@ -276,25 +276,19 @@ static int make_input_scaled_weight(const ncnn::Mat& weight_data, const ncnn::Ma
 class NetQuantize : public ModelWriter
 {
 public:
-    NetQuantize();
-
-public:
+    int quantize_q8_0(int method);
     int quantize_gemm(int block_size, int weight_bits, int method);
     int quantize_gemm_from_table(std::map<std::string, LLMWeightScale>& llm_scale_table);
     int quantize_multiheadattention(int block_size, int weight_bits, int method);
     int quantize_multiheadattention_from_table(std::map<std::string, LLMWeightScale>& llm_scale_table);
 };
 
-NetQuantize::NetQuantize()
-    : ModelWriter()
-{
-}
-
 static void print_usage(const char* argv0)
 {
     fprintf(stderr, "Usage: %s [inparam] [inbin] [outparam] [outbin] [(key=value)...]\n", argv0);
     fprintf(stderr, "       %s [inparam] [inbin] [outparam] [outbin] [llm.table] [(key=value)...]\n", argv0);
     fprintf(stderr, "  method=minmax/mseclip\n");
+    fprintf(stderr, "  format=q8_0 (Gemm and Embed, bits=8 block=32, without table)\n");
     fprintf(stderr, "  bits=4/6/8\n");
     fprintf(stderr, "  block=32/64/128\n");
     fprintf(stderr, "Sample usage:\n");
@@ -358,17 +352,6 @@ static int read_qweight_file(const char* key, const LLMWeightScale& scale, int K
         return -1;
     }
 
-    fseek(fp, 0, SEEK_END);
-    const long file_size = ftell(fp);
-    fseek(fp, 0, SEEK_SET);
-
-    if (file_size != (long)qweight_bytes)
-    {
-        fprintf(stderr, "%s qweight byte count mismatch expected=%zu got=%ld\n", key, qweight_bytes, file_size);
-        fclose(fp);
-        return -1;
-    }
-
     weight_data_quantized.create(packed_k_bytes, N, (size_t)1u);
     if (weight_data_quantized.empty())
     {
@@ -376,9 +359,9 @@ static int read_qweight_file(const char* key, const LLMWeightScale& scale, int K
         return -100;
     }
 
-    if (fread(weight_data_quantized.data, 1, qweight_bytes, fp) != qweight_bytes)
+    if (fread(weight_data_quantized.data, 1, qweight_bytes, fp) != qweight_bytes || fgetc(fp) != EOF || ferror(fp))
     {
-        fprintf(stderr, "%s fread qweight %s failed\n", key, scale.qweight.c_str());
+        fprintf(stderr, "%s expected %zu bytes in qweight %s\n", key, qweight_bytes, scale.qweight.c_str());
         fclose(fp);
         return -1;
     }
@@ -451,6 +434,67 @@ static int llm_table_row_to_input_scales(const char* key, const LLMWeightScale& 
         return -100;
 
     return 0;
+}
+
+int NetQuantize::quantize_q8_0(int method)
+{
+    int quantized_count = 0;
+    for (size_t i = 0; i < layers.size(); i++)
+    {
+        ncnn::Layer* layer = layers[i];
+        if (layer->type == "Gemm")
+        {
+            ncnn::Gemm* op = (ncnn::Gemm*)layer;
+            const int K = op->constantK;
+            const int N = op->constantN;
+            if (op->quantize_term || op->constantA || !op->constantB || (op->output_elemtype != 0 && op->output_elemtype != 1)
+                    || K <= 0 || K % 32 != 0 || N <= 0 || N > INT_MAX / K || op->B_data.elemsize != 4u)
+            {
+                print_skip_gemm(op);
+                continue;
+            }
+
+            ncnn::Mat codes;
+            ncnn::Mat descales;
+            int ret = quantize_weight_data_q8_0(op->B_data, K, N, op->transB, method, codes, descales, opt.num_threads);
+            if (ret != 0)
+                return ret;
+
+            op->transB = 1;
+            op->quantize_term = 900;
+            op->B_data = codes;
+            op->B_data_descales = descales;
+        }
+        else if (layer->type == "Embed")
+        {
+            ncnn::Embed* op = (ncnn::Embed*)layer;
+            const int K = op->num_output;
+            const int N = op->input_dim;
+            if (op->quantize_term || K <= 0 || K % 32 != 0 || N <= 0 || N > INT_MAX / K
+                    || op->weight_data_size != N * K || op->weight_data.elemsize != 4u)
+            {
+                fprintf(stderr, "skip_embed %s\n", op->name.c_str());
+                continue;
+            }
+
+            ncnn::Mat codes;
+            ncnn::Mat descales;
+            int ret = quantize_weight_data_q8_0(op->weight_data, K, N, 1, method, codes, descales, opt.num_threads);
+            if (ret != 0)
+                return ret;
+
+            op->quantize_term = 900;
+            op->weight_data = codes;
+            op->weight_data_q8_descales = descales;
+        }
+        else
+            continue;
+
+        quantized_count++;
+    }
+
+    fprintf(stderr, "quantized %d Q8_0 layers\n", quantized_count);
+    return quantized_count ? 0 : -1;
 }
 
 int NetQuantize::quantize_gemm(int block_size, int weight_bits, int method)
@@ -883,8 +927,12 @@ int main(int argc, char** argv)
         kv_start = 6;
     }
 
-    int weight_bits = 6;
-    int block_size = 64;
+    if (!check_output_paths(outparam, outbin, inparam, inbin, tablepath))
+        return -1;
+
+    bool q8_0 = false;
+    int weight_bits = 0;
+    int block_size = 0;
     const char* method = "minmax";
 
     for (int i = kv_start; i < argc; i++)
@@ -902,11 +950,20 @@ int main(int argc, char** argv)
         const char* key = kv;
         const char* value = eqs + 1;
 
-        if (strcmp(key, "method") == 0)
+        if (strcmp(key, "format") == 0)
+        {
+            if (strcmp(value, "q8_0") != 0)
+            {
+                fprintf(stderr, "unsupported format=%s\n", value);
+                return -1;
+            }
+            q8_0 = true;
+        }
+        else if (strcmp(key, "method") == 0)
             method = value;
         else if (strcmp(key, "bits") == 0)
         {
-            if (!parse_int_string(value, weight_bits))
+            if (!parse_int_string(value, weight_bits) || weight_bits <= 0)
             {
                 fprintf(stderr, "malformed bits=%s\n", value);
                 return -1;
@@ -914,7 +971,7 @@ int main(int argc, char** argv)
         }
         else if (strcmp(key, "block") == 0)
         {
-            if (!parse_int_string(value, block_size))
+            if (!parse_int_string(value, block_size) || block_size <= 0)
             {
                 fprintf(stderr, "malformed block=%s\n", value);
                 return -1;
@@ -925,6 +982,16 @@ int main(int argc, char** argv)
             fprintf(stderr, "unrecognized arg %s\n", key);
             return -1;
         }
+    }
+
+    if (!weight_bits)
+        weight_bits = q8_0 ? 8 : 6;
+    if (!block_size)
+        block_size = q8_0 ? 32 : 64;
+    if (q8_0 && (tablepath || weight_bits != 8 || block_size != 32))
+    {
+        print_usage(argv[0]);
+        return -1;
     }
 
     int quantize_method = LLM_QUANT_METHOD_MINMAX;
@@ -958,6 +1025,7 @@ int main(int argc, char** argv)
     }
 
     NetQuantize quantizer;
+    quantizer.register_custom_layer("Gemm", Gemm_layer_creator);
     quantizer.storage_type = 1; // use fp16 where weight quant not applied
 
     if (quantizer.load_param(inparam) != 0)
@@ -999,6 +1067,11 @@ int main(int argc, char** argv)
             return -1;
         }
     }
+    else if (q8_0)
+    {
+        if (quantizer.quantize_q8_0(quantize_method) != 0)
+            return -1;
+    }
     else if (quantizer.quantize_gemm(block_size, weight_bits, quantize_method) != 0)
     {
         return -1;
@@ -1008,8 +1081,5 @@ int main(int argc, char** argv)
         return -1;
     }
 
-    if (quantizer.save(outparam, outbin) != 0)
-        return -1;
-
-    return 0;
+    return quantizer.save(outparam, outbin);
 }
