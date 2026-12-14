@@ -111,7 +111,7 @@ int NetQuantize::quantize_gemm_from_table(std::istream& table)
         DiTQuantizeParams params;
         int n, k;
 
-        // older tables omit act
+        // optional act
         row >> block >> rotation >> field;
         if (field.compare(0, 4, "act=") == 0)
         {
@@ -143,7 +143,7 @@ int NetQuantize::quantize_gemm_from_table(std::istream& table)
             params.act = params.rotation ? 1 : 0;
 
         ncnn::Gemm* op = (ncnn::Gemm*)layers[index];
-        if (!is_dit_quantize_params(params) || !is_supported_dit_gemm(op, params.rotation, params.act) || op->constantN != n || op->constantK != k)
+        if (!is_valid_dit_quantize_params(params) || !is_supported_dit_gemm(op, params.rotation, params.act) || op->constantN != n || op->constantK != k)
         {
             fprintf(stderr, "invalid quantization settings or weight shape for %s\n", name.c_str());
             return -1;

@@ -5874,7 +5874,7 @@ static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_descal
     const size_t tile_n = alignSize(std::min(N, TILE_N), 4);
     const int tile_k = std::min(K, TILE_K);
 
-    Mat AT((int)(tile_m * tile_k), nn_K, nn_M, 4u, opt.workspace_allocator);
+    Mat AT((int)(tile_m * tile_k), nn_K, nn_M, (size_t)4u, opt.workspace_allocator);
     Mat BT_dequantized((int)(tile_n * tile_k), 1, nT_B, (size_t)4u, opt.workspace_allocator);
     if (AT.empty() || BT_dequantized.empty())
         return -100;
@@ -6006,6 +6006,7 @@ int Gemm_x86::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector<
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
     const int N = constantN;
     const int K = constantK;
+    const int block_size = weight_block_size ? weight_block_size : K;
 
     Mat C = constantC ? CT_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
     const int broadcast_type_C = resolve_broadcast_type_C(C, M, N);
@@ -6030,7 +6031,7 @@ int Gemm_x86::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector<
         return -100;
 
     int ret = gemm_BT_x86_wq_fp32(A, BT_data, BT_data_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, transA, weight_rotation, output_transpose, alpha,
-                                  weight_bits, weight_block_size ? weight_block_size : K, constant_TILE_M, constant_TILE_N, constant_TILE_K, opt);
+                                  weight_bits, block_size, constant_TILE_M, constant_TILE_N, constant_TILE_K, opt);
     if (ret != 0)
         return ret;
 
@@ -6175,7 +6176,7 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
     }
 
     const int topT_size = (int)alignSize((size_t)tile_m * tile_n, NCNN_MALLOC_ALIGN / 4);
-    Mat topT(topT_size, 1, nT, 4u, opt.workspace_allocator);
+    Mat topT(topT_size, 1, nT, (size_t)4u, opt.workspace_allocator);
     if (topT.empty())
         return -100;
 
@@ -6183,8 +6184,8 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
 
     if (nT > nn_M)
     {
-        Mat AT(tile_m, K, nn_M, 1u, opt.workspace_allocator);
-        Mat AT_descales(tile_m, block_count, nn_M, 4u, opt.workspace_allocator);
+        Mat AT(tile_m, K, nn_M, (size_t)1u, opt.workspace_allocator);
+        Mat AT_descales(tile_m, block_count, nn_M, (size_t)4u, opt.workspace_allocator);
         if (AT.empty() || AT_descales.empty())
             return -100;
 
@@ -6266,8 +6267,8 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
     }
     else
     {
-        Mat ATX(tile_m, K, nT, 1u, opt.workspace_allocator);
-        Mat ATX_descales(tile_m, block_count, nT, 4u, opt.workspace_allocator);
+        Mat ATX(tile_m, K, nT, (size_t)1u, opt.workspace_allocator);
+        Mat ATX_descales(tile_m, block_count, nT, (size_t)4u, opt.workspace_allocator);
         if (ATX.empty() || ATX_descales.empty())
             return -100;
 
@@ -6343,6 +6344,7 @@ int Gemm_x86::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h) * A.elempack;
     const int N = constantN;
     const int K = constantK;
+    const int block_size = weight_block_size ? weight_block_size : K;
 
     Mat C = constantC ? C_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
     const int broadcast_type_C = resolve_broadcast_type_C(C, M, N);
@@ -6416,7 +6418,6 @@ int Gemm_x86::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
     if (top_blob.empty())
         return -100;
 
-    const int block_size = weight_block_size ? weight_block_size : K;
     int ret = gemm_BT_x86_wq_int8(A, BT_data, BT_data_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, block_size, transA, weight_rotation, output_transpose, alpha, beta,
                                   constant_TILE_M, constant_TILE_N, constant_TILE_K, output_elemtype, opt);
     if (ret != 0)

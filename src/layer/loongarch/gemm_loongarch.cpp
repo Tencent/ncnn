@@ -8909,7 +8909,7 @@ static int gemm_BT_loongarch_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_
     const int tile_m = std::min(M, TILE_M);
     const int tile_n = std::min(N, TILE_N);
     const int tile_k = std::min(K, TILE_K);
-    Mat AT(tile_m * tile_k, nn_K, nn_M, 4u, opt.workspace_allocator);
+    Mat AT(tile_m * tile_k, nn_K, nn_M, (size_t)4u, opt.workspace_allocator);
     Mat BT_dequantized(tile_n * tile_k, 1, nT_B, (size_t)4u, opt.workspace_allocator);
     if (AT.empty() || BT_dequantized.empty())
         return -100;
@@ -9033,6 +9033,7 @@ int Gemm_loongarch::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::v
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
     const int N = constantN;
     const int K = constantK;
+    const int block_size = weight_block_size ? weight_block_size : K;
 
     Mat C = constantC ? C_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
     const int broadcast_type_C = resolve_broadcast_type_C(C, M, N);
@@ -9050,7 +9051,7 @@ int Gemm_loongarch::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::v
         return -100;
 
     int ret = gemm_BT_loongarch_wq_fp32(A, BT_data, BT_data_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, transA, weight_rotation, output_transpose, alpha, beta,
-                                        weight_bits, weight_block_size ? weight_block_size : K, constant_TILE_M, constant_TILE_N, constant_TILE_K, opt);
+                                        weight_bits, block_size, constant_TILE_M, constant_TILE_N, constant_TILE_K, opt);
     if (ret != 0)
         return ret;
 
@@ -9320,11 +9321,10 @@ int Gemm_loongarch::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::v
     const Mat& A = bottom_blobs[0];
     const bool use_bf16_storage = support_bf16_storage && opt.use_bf16_storage;
 
-    const int block_size = weight_block_size ? weight_block_size : constantK;
-
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h) * A.elempack;
     const int N = constantN;
     const int K = constantK;
+    const int block_size = weight_block_size ? weight_block_size : K;
 
     Mat C = constantC ? C_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
     const int broadcast_type_C = resolve_broadcast_type_C(C, M, N);

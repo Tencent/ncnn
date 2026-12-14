@@ -6996,14 +6996,12 @@ static void unpack_output_tile_wq_int8_arm(const Mat& topT, const Mat& C, Mat& t
 
 static void get_optimal_tile_mnk_wq_fp32(int M, int N, int K, int block_size, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, int& TILE_M, int& TILE_N, int& TILE_K, int nT, bool use_bf16_storage)
 {
-#if !NCNN_BF16
-    (void)use_bf16_storage;
-#endif
-
 #if NCNN_BF16
     if (use_bf16_storage)
         get_optimal_tile_mnk_bf16s(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
     else
+#else
+    (void)use_bf16_storage;
 #endif // NCNN_BF16
         get_optimal_tile_mnk(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
 
@@ -7289,6 +7287,7 @@ int Gemm_arm::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector<
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
     const int N = constantN;
     const int K = constantK;
+    const int block_size = weight_block_size ? weight_block_size : K;
 
     Mat C = constantC ? CT_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
     const int broadcast_type_C = resolve_broadcast_type_C(C, M, N);
@@ -7313,7 +7312,7 @@ int Gemm_arm::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector<
         return -100;
 
     int ret = gemm_BT_arm_wq_fp32(A, BT_data, BT_data_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, transA, weight_rotation, output_transpose, alpha,
-                                  weight_bits, weight_block_size ? weight_block_size : K, constant_TILE_M, constant_TILE_N, constant_TILE_K, opt);
+                                  weight_bits, block_size, constant_TILE_M, constant_TILE_N, constant_TILE_K, opt);
     if (ret != 0)
         return ret;
 
@@ -7601,11 +7600,10 @@ int Gemm_arm::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
 
     const int output_elemtype = this->output_elemtype == 1 ? 1 : input_elemtype;
 
-    const int block_size = weight_block_size ? weight_block_size : constantK;
-
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h) * A.elempack;
     const int N = constantN;
     const int K = constantK;
+    const int block_size = weight_block_size ? weight_block_size : K;
 
     Mat C = constantC ? C_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
     const int broadcast_type_C = resolve_broadcast_type_C(C, M, N);

@@ -109,7 +109,7 @@ static inline bool is_dit_rotation_group(int group)
     return group == 1;
 }
 
-static inline bool is_dit_quantize_params(const DiTQuantizeParams& params, bool allow_auto = false)
+static inline bool is_valid_dit_quantize_params(const DiTQuantizeParams& params, bool allow_auto = false)
 {
     if (params.method != LLM_QUANT_METHOD_MINMAX && params.method != LLM_QUANT_METHOD_MSECLIP)
         return false;
@@ -193,7 +193,7 @@ static inline bool parse_dit_quantize_options(int argc, char** argv, int start, 
 
     if (params.bits != 8 && !block_size_set)
         params.block_size = 64;
-    if (!is_dit_quantize_params(params, true))
+    if (!is_valid_dit_quantize_params(params, true))
     {
         fprintf(stderr, "invalid DiT quantization options (bits, block, convrot, act or method)\n");
         return false;
@@ -213,60 +213,51 @@ static inline bool is_supported_dit_gemm(const ncnn::Gemm* op, int rotation, int
            && (act != 1 || K <= INT_MAX / (128 * 128));
 }
 
-// 1 = quantize, 0 = keep, -1 = invalid selection
-static inline int select_dit_gemm(const ncnn::Gemm* op, const DiTQuantizeOptions& options, std::set<std::string>& unused_include, std::set<std::string>& unused_exclude, DiTQuantizeParams& params)
-{
-    const bool included = unused_include.erase(op->name) != 0;
-    if (unused_exclude.erase(op->name) || (!options.include.empty() && !included))
-        return 0;
-
-    params = options.params;
-    if (params.rotation == -1)
-    {
-        for (int group = 256; group >= 4; group /= 4)
-        {
-            if (op->constantK % group == 0)
-            {
-                params.rotation = group;
-                break;
-            }
-        }
-    }
-
-    if (params.act == -1)
-        params.act = params.rotation > 0 ? 1 : 0;
-
-    if (is_supported_dit_gemm(op, params.rotation, params.act))
-        return 1;
-
-    if (included || (options.params.rotation > 0 && is_supported_dit_gemm(op, 0, 0)))
-    {
-        fprintf(stderr, "unsupported weight shape or Gemm configuration for %s (convrot=%d, K=%d)\n", op->name.c_str(), params.rotation, op->constantK);
-        return -1;
-    }
-
-    return 0;
-}
-
-static inline int select_dit_gemms(const std::vector<ncnn::Layer*>& layers, const DiTQuantizeOptions& options, std::vector<DiTQuantizeParams>& params)
+static inline int select_dit_gemms(const std::vector<ncnn::Layer*>& layers, const DiTQuantizeOptions& options, std::vector<DiTQuantizeParams>& layer_params)
 {
     std::set<std::string> unused_include = options.include;
     std::set<std::string> unused_exclude = options.exclude;
     int quantized_count = 0;
-    params.resize(layers.size());
+    layer_params.resize(layers.size());
 
     for (size_t i = 0; i < layers.size(); i++)
     {
         if (layers[i]->type != "Gemm")
             continue;
 
-        const int selected = select_dit_gemm((const ncnn::Gemm*)layers[i], options, unused_include, unused_exclude, params[i]);
-        if (selected < 0)
-            return -1;
-        if (selected)
+        const ncnn::Gemm* op = (const ncnn::Gemm*)layers[i];
+        layer_params[i].bits = 0; // keep
+
+        const bool included = unused_include.erase(op->name) != 0;
+        if (unused_exclude.erase(op->name) || (!options.include.empty() && !included))
+            continue;
+
+        DiTQuantizeParams params = options.params;
+        if (params.rotation == -1)
+        {
+            for (int group = 256; group >= 4; group /= 4)
+            {
+                if (op->constantK % group == 0)
+                {
+                    params.rotation = group;
+                    break;
+                }
+            }
+        }
+
+        if (params.act == -1)
+            params.act = params.rotation > 0 ? 1 : 0;
+
+        if (is_supported_dit_gemm(op, params.rotation, params.act))
+        {
+            layer_params[i] = params;
             quantized_count++;
-        else
-            params[i].bits = 0; // keep
+        }
+        else if (included || (options.params.rotation > 0 && is_supported_dit_gemm(op, 0, 0)))
+        {
+            fprintf(stderr, "unsupported weight shape or Gemm configuration for %s (convrot=%d, K=%d)\n", op->name.c_str(), params.rotation, op->constantK);
+            return -1;
+        }
     }
 
     if (!unused_include.empty() || !unused_exclude.empty())
