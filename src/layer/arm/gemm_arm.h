@@ -30,9 +30,6 @@ protected:
     int create_pipeline_bf16s(const Option& opt);
     int forward_bf16s(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 #endif
-#if NCNN_INT8 || NCNN_WEIGHT_QUANT
-    int get_int8_input_elemtype(const Option& opt) const;
-#endif
 #if NCNN_INT8
     int create_pipeline_int8(const Option& opt);
     int forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;

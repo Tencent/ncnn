@@ -5663,6 +5663,8 @@ int Gemm_x86::forward_bf16s(const std::vector<Mat>& bottom_blobs, std::vector<Ma
 #endif // NCNN_BF16
 
 #if NCNN_WEIGHT_QUANT
+#include "gemm_wq.h"
+#include "gemm_wq_x86.h"
 #if NCNN_BF16
 #include "gemm_wq_int8_bf16s.h"
 #endif // NCNN_BF16

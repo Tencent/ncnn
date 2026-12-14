@@ -28,6 +28,7 @@ namespace ncnn {
 #endif // NCNN_INT8
 
 #if NCNN_WEIGHT_QUANT
+#include "gemm_wq.h"
 #if NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
 #include "gemm_wq_bf16s.h"
 #endif // NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
@@ -4597,44 +4598,36 @@ static int gemm_AT_BT_arm(const Mat& AT, const Mat& BT, const Mat& C, Mat& top_b
     return 0;
 }
 
-#if NCNN_INT8 || NCNN_WEIGHT_QUANT
-int Gemm_arm::get_int8_input_elemtype(const Option& opt) const
-{
-    const bool use_fp16 = support_fp16_storage && opt.use_fp16_storage;
-    const bool use_bf16 = support_bf16_storage && opt.use_bf16_storage;
-
-    // Prefer native fp16 arithmetic, then bf16 storage over fp16 conversion.
-#if NCNN_ARM82
-    if (use_fp16 && ncnn::cpu_support_arm_asimdhp())
-        return 2;
-#endif
-    if (use_bf16)
-        return 3;
-    if (use_fp16)
-        return 2;
-
-    return 1;
-}
-#endif // NCNN_INT8 || NCNN_WEIGHT_QUANT
-
 int Gemm_arm::create_pipeline(const Option& opt)
 {
 #if NCNN_WEIGHT_QUANT
-    if (weight_bits)
-    {
-        if (use_wq_int8(opt))
-            return create_pipeline_wq_int8(opt);
-
+    if (weight_bits && !use_wq_int8(opt))
         return create_pipeline_wq_fp32(opt);
-    }
 #endif // NCNN_WEIGHT_QUANT
 
-#if NCNN_INT8
+#if NCNN_INT8 || NCNN_WEIGHT_QUANT
     if (quantize_term)
     {
-        return create_pipeline_int8(opt);
-    }
+        const bool use_fp16 = support_fp16_storage && opt.use_fp16_storage;
+        bool use_bf16 = support_bf16_storage && opt.use_bf16_storage;
+#if NCNN_ARM82
+        if (use_fp16 && ncnn::cpu_support_arm_asimdhp())
+            use_bf16 = false;
 #endif
+
+        input_elemtype = 1; // fp32
+        if (use_fp16) input_elemtype = 2;
+        if (use_bf16) input_elemtype = 3;
+
+#if NCNN_WEIGHT_QUANT
+        if (weight_bits)
+            return create_pipeline_wq_int8(opt);
+#endif
+#if NCNN_INT8
+        return create_pipeline_int8(opt);
+#endif
+    }
+#endif // NCNN_INT8 || NCNN_WEIGHT_QUANT
 
 #if NCNN_ARM82
     if (cpu_support_arm_asimdhp() && opt.use_fp16_storage)
@@ -6570,8 +6563,6 @@ static int gemm_AT_BT_arm_int8(const Mat& AT, const Mat& A_int8_scales, const Ma
 
 int Gemm_arm::create_pipeline_int8(const Option& opt)
 {
-    input_elemtype = get_int8_input_elemtype(opt);
-
     if (constantA)
     {
         const int M = constantM;
@@ -7553,8 +7544,6 @@ static int gemm_BT_arm_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
 
 int Gemm_arm::create_pipeline_wq_int8(const Option& opt)
 {
-    input_elemtype = get_int8_input_elemtype(opt);
-
     const int N = constantN;
     const int K = constantK;
     const int block_size = weight_block_size ? weight_block_size : K;

@@ -1,8 +1,6 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include "gemm_wq.h"
-
 #if __mips_loongson_mmi && !__mips_msa
 static NCNN_FORCEINLINE int8x8_t loadu_int8x8(const signed char* ptr)
 {

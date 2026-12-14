@@ -3420,6 +3420,8 @@ int Gemm_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& 
 }
 
 #if NCNN_WEIGHT_QUANT
+#include "gemm_wq.h"
+#include "gemm_wq_riscv.h"
 #include "gemm_wq_int8.h"
 #include "gemm_int4s.h"
 #include "gemm_int6s.h"

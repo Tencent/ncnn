@@ -1,11 +1,6 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#ifndef GEMM_WQ_RISCV_H
-#define GEMM_WQ_RISCV_H
-
-#include "gemm_wq.h"
-
 static inline void pack_B_tile_descales_riscv(const Mat& B_scales, float* pd, int j, int max_jj, int weight_scale_type)
 {
 #if __riscv_vector
@@ -24,5 +19,3 @@ static inline void pack_B_tile_descales_riscv(const Mat& B_scales, float* pd, in
 #endif // __riscv_vector
     pack_B_tile_descales(B_scales, pd, j, max_jj, weight_scale_type);
 }
-
-#endif // GEMM_WQ_RISCV_H

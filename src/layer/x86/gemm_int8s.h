@@ -1,8 +1,6 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include "gemm_wq_x86.h"
-
 // interleave output columns for each k, one byte per column
 // descales follow the same column order for each K block
 static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat& BT_descales, int j, int max_jj, int K, int weight_scale_type)
