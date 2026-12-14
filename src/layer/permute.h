@@ -17,6 +17,9 @@ public:
 
     virtual int forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) const;
 
+protected:
+    Mat get_permuted_shape(const Mat& bottom_shape) const;
+
 public:
     int order_type;
 };

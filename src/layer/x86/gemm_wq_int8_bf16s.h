@@ -528,9 +528,9 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
             _vindex = _mm256_mullo_epi32(_vindex, _mm256_set1_epi32((int)A_hstep));
 #endif
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
             __m256i _v127 = _mm256_set1_epi8(127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
 
             for (int g = 0; g < block_count; g++)
@@ -568,9 +568,9 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
                         _q0 = _mm_unpacklo_epi16(_q01, _q23);
                         _q1 = _mm_unpackhi_epi16(_q01, _q23);
                         __m256i _q = combine4x2_epi32(_q0, _q1);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                         _q = _mm256_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                         _mm256_storeu_si256((__m256i*)pp, _q);
 #else
                         _mm_storeu_si128((__m128i*)pp, _q01);
@@ -635,7 +635,7 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
                         _q0 = _mm_unpacklo_epi16(_q01, _q23);
                         _q1 = _mm_unpackhi_epi16(_q01, _q23);
                         __m256i _q = combine4x2_epi32(_q0, _q1);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                         _q = _mm256_add_epi8(_q, _v127);
 #endif
                         _mm256_storeu_si256((__m256i*)pp, _q);
@@ -736,7 +736,7 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
                         _q0 = _mm_unpacklo_epi16(_q01, _q23);
                         _q1 = _mm_unpackhi_epi16(_q01, _q23);
                         __m256i _q = combine4x2_epi32(_q0, _q1);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                         _q = _mm256_add_epi8(_q, _v127);
 #endif
                         _mm256_storeu_si256((__m256i*)pp, _q);
@@ -890,7 +890,7 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
                         _q0 = _mm_unpacklo_epi16(_q01, _q23);
                         _q1 = _mm_unpackhi_epi16(_q01, _q23);
                         __m256i _q = combine4x2_epi32(_q0, _q1);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                         _q = _mm256_add_epi8(_q, _v127);
 #endif
                         _mm256_storeu_si256((__m256i*)pp, _q);
@@ -976,9 +976,9 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
             _vindex = _mm_mullo_epi32(_vindex, _mm_set1_epi32((int)A_hstep));
 #endif
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
             __m128i _v127 = _mm_set1_epi8(127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
 
             for (int g = 0; g < block_count; g++)
@@ -1016,9 +1016,9 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
                         __m128i _q = float2int8_sse(_p0, _p1, _p2, _p3);
                         __m128i _si = _mm_setr_epi8(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15);
                         _q = _mm_shuffle_epi8(_q, _si);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                         _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                         _mm_storeu_si128((__m128i*)pp, _q);
                         pp += 16;
                         p0 += 16;
@@ -1103,9 +1103,9 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
                         __m128i _q3 = _mm_cvtsi32_si128(float2int8_sse(_mm_mul_ps(_p3, _mm_shuffle_ps(_scale, _scale, _MM_SHUFFLE(3, 3, 3, 3)))));
 #if __AVX512VNNI__ || __AVXVNNI__
                         __m128i _q = _mm_unpacklo_epi64(_mm_unpacklo_epi32(_q0, _q1), _mm_unpacklo_epi32(_q2, _q3));
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                         _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                         _mm_storeu_si128((__m128i*)pp, _q);
 #else
                         __m128i _q01 = _mm_unpacklo_epi16(_q0, _q1);
@@ -1154,9 +1154,9 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
         {
             const unsigned short* p0 = (const unsigned short*)A + (i + ii) * A_hstep + k;
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
             __m128i _v127 = _mm_set1_epi8(127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
 
             for (int g = 0; g < block_count; g++)
@@ -1213,9 +1213,9 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
                     __m128i _q1 = _mm_cvtsi32_si128(float2int8_sse(_mm_mul_ps(_p1, _mm_shuffle_ps(_scale, _scale, _MM_SHUFFLE(1, 1, 1, 1)))));
 #if __AVX512VNNI__ || __AVXVNNI__
                     __m128i _q = _mm_unpacklo_epi32(_q0, _q1);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                     _mm_storel_epi64((__m128i*)pp, _q);
 #else
                     _mm_storel_epi64((__m128i*)pp, _mm_unpacklo_epi16(_q0, _q1));
@@ -1260,9 +1260,9 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
         {
             const unsigned short* p0 = (const unsigned short*)A + (i + ii) * A_hstep + k;
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
             __m128i _v127 = _mm_set1_epi8(127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
 
             for (int g = 0; g < block_count; g++)
@@ -1324,7 +1324,7 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
                     __m512 _p = bfloat2float_avx512(_mm256_loadu_si256((const __m256i*)p0));
                     __m128i _q = float2int8_avx512(_mm512_mul_ps(_p, _scale512));
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm_add_epi8(_q, _v127);
 #endif
 #endif // __AVX512VNNI__ || __AVXVNNI__
@@ -1340,9 +1340,9 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
                     __m256 _p1 = bfloat2float_avx(_mm_loadu_si128((const __m128i*)(p0 + 8)));
                     __m128i _q = float2int8_avx(_mm256_mul_ps(_p0, _scale256), _mm256_mul_ps(_p1, _scale256));
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
                     _mm_storeu_si128((__m128i*)pp, _q);
                     pp += 16;
@@ -1357,9 +1357,9 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
                     const int32_t q = float2int8_sse(_mm_mul_ps(_p, _scale128));
                     __m128i _q = _mm_cvtsi32_si128(q);
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
                     _mm_store_ss((float*)pp, _mm_castsi128_ps(_q));
                     pp += 4;
@@ -1937,9 +1937,9 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
         _vindex = _mm256_mullo_epi32(_vindex, _mm256_set1_epi32((int)A_hstep));
 #endif
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
         __m256i _v127 = _mm256_set1_epi8(127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
 
         for (int g = 0; g < block_count; g++)
@@ -1980,9 +1980,9 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
                     _q0 = _mm_unpacklo_epi16(_q01, _q23);
                     _q1 = _mm_unpackhi_epi16(_q01, _q23);
                     __m256i _q = combine4x2_epi32(_q0, _q1);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm256_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                     _mm256_storeu_si256((__m256i*)pp, _q);
                     pp += 32;
                     p0 += 64;
@@ -2054,7 +2054,7 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
                     _q0 = _mm_unpacklo_epi16(_q01, _q23);
                     _q1 = _mm_unpackhi_epi16(_q01, _q23);
                     __m256i _q = combine4x2_epi32(_q0, _q1);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm256_add_epi8(_q, _v127);
 #endif
                     _mm256_storeu_si256((__m256i*)pp, _q);
@@ -2166,7 +2166,7 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
                     _q0 = _mm_unpacklo_epi16(_q01, _q23);
                     _q1 = _mm_unpackhi_epi16(_q01, _q23);
                     __m256i _q = combine4x2_epi32(_q0, _q1);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm256_add_epi8(_q, _v127);
 #endif
                     _mm256_storeu_si256((__m256i*)pp, _q);
@@ -2336,7 +2336,7 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
                     _q0 = _mm_unpacklo_epi16(_q01, _q23);
                     _q1 = _mm_unpackhi_epi16(_q01, _q23);
                     __m256i _q = combine4x2_epi32(_q0, _q1);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm256_add_epi8(_q, _v127);
 #endif
                     _mm256_storeu_si256((__m256i*)pp, _q);
@@ -2429,9 +2429,9 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
         _vindex = _mm_mullo_epi32(_vindex, _mm_set1_epi32((int)A_hstep));
 #endif
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
         __m128i _v127 = _mm_set1_epi8(127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
 
         for (int g = 0; g < block_count; g++)
@@ -2465,9 +2465,9 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
                     __m128 _p3 = _mm_mul_ps(bfloat2float_sse(_mm_loadl_epi64((const __m128i*)(p0 + 12))), _mm_set1_ps(ps[3]));
                     __m128i _q = float2int8_sse(_mm_mul_ps(_p0, _scale), _mm_mul_ps(_p1, _scale), _mm_mul_ps(_p2, _scale), _mm_mul_ps(_p3, _scale));
                     _q = _mm_shuffle_epi8(_q, _mm_setr_epi8(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15));
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                     _mm_storeu_si128((__m128i*)pp, _q);
                     pp += 16;
                     p0 += 16;
@@ -2562,9 +2562,9 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
                     __m128i _q3 = _mm_cvtsi32_si128(float2int8_sse(_mm_mul_ps(_p3, _mm_shuffle_ps(_scale, _scale, _MM_SHUFFLE(3, 3, 3, 3)))));
 #if __AVX512VNNI__ || __AVXVNNI__
                     __m128i _q = _mm_unpacklo_epi64(_mm_unpacklo_epi32(_q0, _q1), _mm_unpacklo_epi32(_q2, _q3));
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                     _mm_storeu_si128((__m128i*)pp, _q);
 #else
                     __m128i _q01 = _mm_unpacklo_epi16(_q0, _q1);
@@ -2620,9 +2620,9 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
         const unsigned short* p0 = (const unsigned short*)A + (i + ii) * A_hstep + k;
         const float* ps = input_scale_ptr;
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
         __m128i _v127 = _mm_set1_epi8(127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
 
         for (int g = 0; g < block_count; g++)
@@ -2687,9 +2687,9 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
                 __m128i _q1 = _mm_cvtsi32_si128(float2int8_sse(_mm_mul_ps(_p1, _mm_shuffle_ps(_scale, _scale, _MM_SHUFFLE(1, 1, 1, 1)))));
 #if __AVX512VNNI__ || __AVXVNNI__
                 __m128i _q = _mm_unpacklo_epi32(_q0, _q1);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                 _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                 _mm_storel_epi64((__m128i*)pp, _q);
 #else
                 _mm_storel_epi64((__m128i*)pp, _mm_unpacklo_epi16(_q0, _q1));
@@ -2745,9 +2745,9 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
         const unsigned short* p0 = (const unsigned short*)A + (i + ii) * A_hstep + k;
         const float* ps = input_scale_ptr;
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
         __m128i _v127 = _mm_set1_epi8(127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
 
         for (int g = 0; g < block_count; g++)
@@ -2815,7 +2815,7 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
                 _p = _mm512_mul_ps(_p, _mm512_loadu_ps(ps));
                 __m128i _q = float2int8_avx512(_mm512_mul_ps(_p, _scale512));
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                 _q = _mm_add_epi8(_q, _v127);
 #endif
 #endif // __AVX512VNNI__ || __AVXVNNI__
@@ -2834,9 +2834,9 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
                 _p1 = _mm256_mul_ps(_p1, _mm256_loadu_ps(ps + 8));
                 __m128i _q = float2int8_avx(_mm256_mul_ps(_p0, _scale256), _mm256_mul_ps(_p1, _scale256));
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                 _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
                 _mm_storeu_si128((__m128i*)pp, _q);
                 pp += 16;
@@ -2853,9 +2853,9 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
                 const int32_t q = float2int8_sse(_mm_mul_ps(_p, _scale128));
                 __m128i _q = _mm_cvtsi32_si128(q);
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                 _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
                 _mm_store_ss((float*)pp, _mm_castsi128_ps(_q));
                 pp += 4;
@@ -3369,9 +3369,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
             __m512i _v127_512 = _mm512_set1_epi8(127);
 #endif
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
             __m256i _v127 = _mm256_set1_epi8(127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
 
             for (int g = 0; g < block_count; g++)
@@ -3537,9 +3537,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                             __m128i _q3 = _mm_srli_si128(_q23, 8);
                             transpose8x4_epi8(_q0, _q1, _q2, _q3);
                             __m256i _q = combine4x2_epi32(_q0, _q1);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                             _q = _mm256_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                             _mm256_storeu_si256((__m256i*)pp, _q);
                             pp += 32;
                         }
@@ -3552,9 +3552,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                             __m128i _q3 = _mm_srli_si128(_q67, 8);
                             transpose8x4_epi8(_q0, _q1, _q2, _q3);
                             __m256i _q = combine4x2_epi32(_q0, _q1);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                             _q = _mm256_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                             _mm256_storeu_si256((__m256i*)pp, _q);
                             pp += 32;
                         }
@@ -3681,9 +3681,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                         __m128i _q1 = float2int8_avx(_p2, _p3);
 #if __AVX512VNNI__ || __AVXVNNI__
                         __m256i _q = combine4x2_epi32(_q0, _q1);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                         _q = _mm256_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                         _mm256_storeu_si256((__m256i*)pp, _q);
                         pp += 32;
 #else
@@ -3757,7 +3757,7 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                         _q0 = _mm_unpacklo_epi16(_q01, _q23);
                         _q1 = _mm_unpackhi_epi16(_q01, _q23);
                         __m256i _q = combine4x2_epi32(_q0, _q1);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                         _q = _mm256_add_epi8(_q, _v127);
 #endif
                         _mm256_storeu_si256((__m256i*)pp, _q);
@@ -3830,9 +3830,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
         {
             const unsigned short* p0 = (const unsigned short*)A + (size_t)k * A_hstep + (i + ii) * elempack;
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
             __m128i _v127 = _mm_set1_epi8(127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
 
             for (int g = 0; g < block_count; g++)
@@ -3953,9 +3953,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                             __m128i _q23 = _mm_unpacklo_epi8(_q2, _q3);
 #if __AVX512VNNI__ || __AVXVNNI__
                             __m128i _q = _mm_unpacklo_epi16(_q01, _q23);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                             _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                             _mm_storeu_si128((__m128i*)pp, _q);
 #else
                             _mm_storeu_si128((__m128i*)pp, _mm_unpacklo_epi64(_q01, _q23));
@@ -3987,9 +3987,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                             __m128i _q23 = _mm_unpacklo_epi8(_q2, _q3);
 #if __AVX512VNNI__ || __AVXVNNI__
                             __m128i _q = _mm_unpacklo_epi16(_q01, _q23);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                             _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                             _mm_storeu_si128((__m128i*)pp, _q);
 #else
                             _mm_storeu_si128((__m128i*)pp, _mm_unpacklo_epi64(_q01, _q23));
@@ -4021,9 +4021,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                             __m128i _q23 = _mm_unpacklo_epi8(_q2, _q3);
 #if __AVX512VNNI__ || __AVXVNNI__
                             __m128i _q = _mm_unpacklo_epi16(_q01, _q23);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                             _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                             _mm_storeu_si128((__m128i*)pp, _q);
 #else
                             _mm_storeu_si128((__m128i*)pp, _mm_unpacklo_epi64(_q01, _q23));
@@ -4055,9 +4055,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                             __m128i _q23 = _mm_unpacklo_epi8(_q2, _q3);
 #if __AVX512VNNI__ || __AVXVNNI__
                             __m128i _q = _mm_unpacklo_epi16(_q01, _q23);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                             _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                             _mm_storeu_si128((__m128i*)pp, _q);
 #else
                             _mm_storeu_si128((__m128i*)pp, _mm_unpacklo_epi64(_q01, _q23));
@@ -4121,9 +4121,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                             __m128i _q23 = _mm_unpacklo_epi8(_q2, _q3);
 #if __AVX512VNNI__ || __AVXVNNI__
                             __m128i _q = _mm_unpacklo_epi16(_q01, _q23);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                             _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                             _mm_storeu_si128((__m128i*)pp, _q);
 #else
                             _mm_storeu_si128((__m128i*)pp, _mm_unpacklo_epi64(_q01, _q23));
@@ -4148,9 +4148,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                             __m128i _q23 = _mm_unpacklo_epi8(_q2, _q3);
 #if __AVX512VNNI__ || __AVXVNNI__
                             __m128i _q = _mm_unpacklo_epi16(_q01, _q23);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                             _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                             _mm_storeu_si128((__m128i*)pp, _q);
 #else
                             _mm_storeu_si128((__m128i*)pp, _mm_unpacklo_epi64(_q01, _q23));
@@ -4206,9 +4206,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                             __m128i _q23 = _mm_unpacklo_epi8(_q2, _q3);
 #if __AVX512VNNI__ || __AVXVNNI__
                             __m128i _q = _mm_unpacklo_epi16(_q01, _q23);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                             _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                             _mm_storeu_si128((__m128i*)pp, _q);
 #else
                             _mm_storeu_si128((__m128i*)pp, _mm_unpacklo_epi64(_q01, _q23));
@@ -4252,9 +4252,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                         __m128i _q23 = _mm_unpacklo_epi8(_q2, _q3);
 #if __AVX512VNNI__ || __AVXVNNI__
                         __m128i _q = _mm_unpacklo_epi16(_q01, _q23);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                         _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                         _mm_storeu_si128((__m128i*)pp, _q);
 #else
                         _mm_storeu_si128((__m128i*)pp, _mm_unpacklo_epi64(_q01, _q23));
@@ -4289,9 +4289,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
         {
             const unsigned short* p0 = (const unsigned short*)A + (size_t)k * A_hstep + (i + ii) * elempack;
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
             __m128i _v127 = _mm_set1_epi8(127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
 
             for (int g = 0; g < block_count; g++)
@@ -4332,10 +4332,10 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
 #if __AVX512VNNI__ || __AVXVNNI__
                         __m128i _t0 = _mm_unpacklo_epi32(_q0, _q1);
                         __m128i _t1 = _mm_unpackhi_epi32(_q0, _q1);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                         _t0 = _mm_add_epi8(_t0, _v127);
                         _t1 = _mm_add_epi8(_t1, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #else
                         __m128i _t0 = _mm_unpacklo_epi16(_q0, _q1);
                         __m128i _t1 = _mm_unpackhi_epi16(_q0, _q1);
@@ -4378,9 +4378,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                         __m128i _q = float2int8_avx(_p0, _p1);
                         _q = _mm_shuffle_epi32(_q, _MM_SHUFFLE(3, 1, 2, 0));
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                         _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #else
                         _q = _mm_shufflehi_epi16(_mm_shufflelo_epi16(_q, _MM_SHUFFLE(3, 1, 2, 0)), _MM_SHUFFLE(3, 1, 2, 0));
 #endif // __AVX512VNNI__ || __AVXVNNI__
@@ -4423,9 +4423,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                         __m128i _q = _mm_unpacklo_epi16(_q0, _q1);
 #endif
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                         _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
                         _mm_storel_epi64((__m128i*)pp, _q);
                         pp += 8;
@@ -4489,9 +4489,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                         __m128i _q23 = _mm_unpacklo_epi8(_q2, _q3);
 #if __AVX512VNNI__ || __AVXVNNI__
                         __m128i _q = _mm_unpacklo_epi16(_q01, _q23);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                         _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                         _mm_storel_epi64((__m128i*)pp, _q);
 #else
                         _mm_storel_epi64((__m128i*)pp, _mm_unpacklo_epi32(_q01, _q23));
@@ -4552,9 +4552,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
         {
             const unsigned short* p0 = (const unsigned short*)A + (size_t)k * A_hstep + (i + ii) * elempack;
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
             __m128i _v127 = _mm_set1_epi8(127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
 
             for (int g = 0; g < block_count; g++)
@@ -4614,9 +4614,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                         __m256 _p1 = bfloat2float_avx(_mm_loadu_si128((const __m128i*)(p0 + A_hstep * 8)));
                         __m128i _q = float2int8_avx(_mm256_mul_ps(_p0, _scale), _mm256_mul_ps(_p1, _scale));
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                         _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
                         _mm_storeu_si128((__m128i*)pp, _q);
                         pp += 16;
@@ -4628,9 +4628,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                         const uint64_t q = (uint64_t)float2int8_avx(_mm256_mul_ps(_p, _scale));
                         __m128i _q = _mm_unpacklo_epi32(_mm_cvtsi32_si128((int)q), _mm_cvtsi32_si128((int)(q >> 32)));
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                         _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
                         _mm_storel_epi64((__m128i*)pp, _q);
                         pp += 8;
@@ -4663,9 +4663,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                         __m128 _p3 = bfloat2float_sse(_mm_loadl_epi64((const __m128i*)(p0 + A_hstep * 12)));
                         __m128i _q = float2int8_avx(_mm256_mul_ps(combine4x2_ps(_p0, _p1), _scale256), _mm256_mul_ps(combine4x2_ps(_p2, _p3), _scale256));
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                         _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
                         _mm_storeu_si128((__m128i*)pp, _q);
                         pp += 16;
@@ -4679,9 +4679,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                         const int32_t q = float2int8_sse(_p);
                         __m128i _q = _mm_cvtsi32_si128(q);
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                         _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
                         _mm_store_ss((float*)pp, _mm_castsi128_ps(_q));
                         pp += 4;
@@ -4754,7 +4754,7 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                         __m512 _p = bfloat2float_avx512(_mm512_cvtepi32_epi16(_r));
                         __m128i _q = float2int8_avx512(_mm512_mul_ps(_p, _scale512));
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                         _q = _mm_add_epi8(_q, _v127);
 #endif
 #endif // __AVX512VNNI__ || __AVXVNNI__
@@ -4777,9 +4777,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
 #endif
                         __m128i _q = float2int8_avx(_mm256_mul_ps(_p0, _scale256), _mm256_mul_ps(_p1, _scale256));
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                         _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
                         _mm_storeu_si128((__m128i*)pp, _q);
                         pp += 16;
@@ -4799,9 +4799,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                         const int32_t q = float2int8_sse(_mm_mul_ps(_p, _scale128));
                         __m128i _q = _mm_cvtsi32_si128(q);
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                         _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
                         _mm_store_ss((float*)pp, _mm_castsi128_ps(_q));
                         pp += 4;
@@ -5416,9 +5416,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
         __m512i _v127_512 = _mm512_set1_epi8(127);
 #endif
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
         __m256i _v127 = _mm256_set1_epi8(127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
 
         for (int g = 0; g < block_count; g++)
@@ -5583,7 +5583,7 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                     _q0 = _mm_unpacklo_epi16(_q01, _q23);
                     _q1 = _mm_unpackhi_epi16(_q01, _q23);
                     __m256i _q = combine4x2_epi32(_q0, _q1);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm256_add_epi8(_q, _v127);
 #endif
                     _mm256_storeu_si256((__m256i*)pp, _q);
@@ -5607,7 +5607,7 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                     _q0 = _mm_unpacklo_epi16(_q01, _q23);
                     _q1 = _mm_unpackhi_epi16(_q01, _q23);
                     _q = combine4x2_epi32(_q0, _q1);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm256_add_epi8(_q, _v127);
 #endif
                     _mm256_storeu_si256((__m256i*)pp, _q);
@@ -5693,9 +5693,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                     __m128i _q1 = float2int8_avx(_p2, _p3);
 #if __AVX512VNNI__ || __AVXVNNI__
                     __m256i _q = combine4x2_epi32(_q0, _q1);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm256_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                     _mm256_storeu_si256((__m256i*)pp, _q);
                     pp += 32;
 #else
@@ -5776,7 +5776,7 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                     _q0 = _mm_unpacklo_epi16(_q01, _q23);
                     _q1 = _mm_unpackhi_epi16(_q01, _q23);
                     __m256i _q = combine4x2_epi32(_q0, _q1);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm256_add_epi8(_q, _v127);
 #endif
                     _mm256_storeu_si256((__m256i*)pp, _q);
@@ -5856,9 +5856,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
         const unsigned short* p0 = (const unsigned short*)A + (size_t)k * A_hstep + (i + ii) * elempack;
         const float* ps = input_scale_ptr;
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
         __m128i _v127 = _mm_set1_epi8(127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
 
         for (int g = 0; g < block_count; g++)
@@ -5911,12 +5911,12 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                     __m128i _q3 = float2int8_avx(_mm256_mul_ps(_mm256_mul_ps(bfloat2float_avx(_mm_loadu_si128((const __m128i*)(p0 + 48))), _s0), _scale3), _mm256_mul_ps(_mm256_mul_ps(bfloat2float_avx(_mm_loadu_si128((const __m128i*)(p0 + 56))), _s1), _scale3));
 #if __AVX512VNNI__ || __AVXVNNI__
                     transpose4x4_epi32(_q0, _q1, _q2, _q3);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q0 = _mm_add_epi8(_q0, _v127);
                     _q1 = _mm_add_epi8(_q1, _v127);
                     _q2 = _mm_add_epi8(_q2, _v127);
                     _q3 = _mm_add_epi8(_q3, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #else
                     transpose8x4_epi16(_q0, _q1, _q2, _q3);
 #endif
@@ -5979,10 +5979,10 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                     __m128i _t1 = _mm_unpackhi_epi32(_q0, _q1);
                     _q0 = _mm_unpacklo_epi64(_t0, _t1);
                     _q1 = _mm_unpackhi_epi64(_t0, _t1);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q0 = _mm_add_epi8(_q0, _v127);
                     _q1 = _mm_add_epi8(_q1, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #else
                     __m128i _t0 = _mm_unpacklo_epi16(_q0, _q1);
                     __m128i _t1 = _mm_unpackhi_epi16(_q0, _q1);
@@ -6047,9 +6047,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                     __m128i _q23 = _mm_unpacklo_epi8(_q2, _q3);
 #if __AVX512VNNI__ || __AVXVNNI__
                     __m128i _q = _mm_unpacklo_epi16(_q01, _q23);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                     _mm_storeu_si128((__m128i*)pp, _q);
 #else
                     _mm_storeu_si128((__m128i*)pp, _mm_unpacklo_epi64(_q01, _q23));
@@ -6099,9 +6099,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                     __m128i _q23 = _mm_unpacklo_epi8(_q2, _q3);
 #if __AVX512VNNI__ || __AVXVNNI__
                     __m128i _q = _mm_unpacklo_epi16(_q01, _q23);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                     _mm_storeu_si128((__m128i*)pp, _q);
 #else
                     _mm_storeu_si128((__m128i*)pp, _mm_unpacklo_epi64(_q01, _q23));
@@ -6143,9 +6143,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
         const unsigned short* p0 = (const unsigned short*)A + (size_t)k * A_hstep + (i + ii) * elempack;
         const float* ps = input_scale_ptr;
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
         __m128i _v127 = _mm_set1_epi8(127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
 
         for (int g = 0; g < block_count; g++)
@@ -6188,10 +6188,10 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
 #if __AVX512VNNI__ || __AVXVNNI__
                     __m128i _t0 = _mm_unpacklo_epi32(_q0, _q1);
                     __m128i _t1 = _mm_unpackhi_epi32(_q0, _q1);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _t0 = _mm_add_epi8(_t0, _v127);
                     _t1 = _mm_add_epi8(_t1, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #else
                     __m128i _t0 = _mm_unpacklo_epi16(_q0, _q1);
                     __m128i _t1 = _mm_unpackhi_epi16(_q0, _q1);
@@ -6234,9 +6234,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                     __m128i _q = float2int8_avx(_mm256_mul_ps(_p0, _scale0), _mm256_mul_ps(_p1, _scale1));
                     _q = _mm_shuffle_epi32(_q, _MM_SHUFFLE(3, 1, 2, 0));
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #else
                     _q = _mm_shufflehi_epi16(_mm_shufflelo_epi16(_q, _MM_SHUFFLE(3, 1, 2, 0)), _MM_SHUFFLE(3, 1, 2, 0));
 #endif
@@ -6277,9 +6277,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                     __m128i _q1 = _mm_cvtsi32_si128(float2int8_sse(_mm_mul_ps(_p1, _scale1)));
 #if __AVX512VNNI__ || __AVXVNNI__
                     __m128i _q = _mm_unpacklo_epi32(_q0, _q1);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                     _mm_storel_epi64((__m128i*)pp, _q);
 #else
                     _mm_storel_epi64((__m128i*)pp, _mm_unpacklo_epi16(_q0, _q1));
@@ -6354,9 +6354,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                     __m128i _q23 = _mm_unpacklo_epi8(_q2, _q3);
 #if __AVX512VNNI__ || __AVXVNNI__
                     __m128i _q = _mm_unpacklo_epi16(_q01, _q23);
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
                     _mm_storel_epi64((__m128i*)pp, _q);
 #else
                     _mm_storel_epi64((__m128i*)pp, _mm_unpacklo_epi32(_q01, _q23));
@@ -6428,9 +6428,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
         const unsigned short* p0 = (const unsigned short*)A + (size_t)k * A_hstep + (i + ii) * elempack;
         const float* ps = input_scale_ptr;
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
         __m128i _v127 = _mm_set1_epi8(127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
 
         for (int g = 0; g < block_count; g++)
@@ -6494,9 +6494,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                     __m256 _p1 = _mm256_mul_ps(bfloat2float_avx(_mm_loadu_si128((const __m128i*)(p0 + A_hstep * 8))), _mm256_loadu_ps(ps + 8));
                     __m128i _q = float2int8_avx(_mm256_mul_ps(_p0, _scale), _mm256_mul_ps(_p1, _scale));
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
                     _mm_storeu_si128((__m128i*)pp, _q);
                     pp += 16;
@@ -6509,9 +6509,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                     const uint64_t q = (uint64_t)float2int8_avx(_mm256_mul_ps(_p, _scale));
                     __m128i _q = _mm_unpacklo_epi32(_mm_cvtsi32_si128((int)q), _mm_cvtsi32_si128((int)(q >> 32)));
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
                     _mm_storel_epi64((__m128i*)pp, _q);
                     pp += 8;
@@ -6546,9 +6546,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                     __m128 _p3 = _mm_mul_ps(bfloat2float_sse(_mm_loadl_epi64((const __m128i*)(p0 + A_hstep * 12))), _mm_loadu_ps(ps + 12));
                     __m128i _q = float2int8_avx(_mm256_mul_ps(combine4x2_ps(_p0, _p1), _scale256), _mm256_mul_ps(combine4x2_ps(_p2, _p3), _scale256));
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
                     _mm_storeu_si128((__m128i*)pp, _q);
                     pp += 16;
@@ -6563,9 +6563,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                     const int32_t q = float2int8_sse(_mm_mul_ps(_p, _scale128));
                     __m128i _q = _mm_cvtsi32_si128(q);
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
                     _mm_store_ss((float*)pp, _mm_castsi128_ps(_q));
                     pp += 4;
@@ -6644,7 +6644,7 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                     _p = _mm512_mul_ps(_p, _mm512_loadu_ps(ps));
                     __m128i _q = float2int8_avx512(_mm512_mul_ps(_p, _scale512));
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm_add_epi8(_q, _v127);
 #endif
 #endif // __AVX512VNNI__ || __AVXVNNI__
@@ -6670,9 +6670,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                     _p1 = _mm256_mul_ps(_p1, _mm256_loadu_ps(ps + 8));
                     __m128i _q = float2int8_avx(_mm256_mul_ps(_p0, _scale256), _mm256_mul_ps(_p1, _scale256));
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
                     _mm_storeu_si128((__m128i*)pp, _q);
                     pp += 16;
@@ -6694,9 +6694,9 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, 
                     const int32_t q = float2int8_sse(_mm_mul_ps(_p, _scale128));
                     __m128i _q = _mm_cvtsi32_si128(q);
 #if __AVX512VNNI__ || __AVXVNNI__
-#if !__AVXVNNIINT8__
+#if __AVX512VNNI__ || !__AVXVNNIINT8__
                     _q = _mm_add_epi8(_q, _v127);
-#endif // !__AVXVNNIINT8__
+#endif // __AVX512VNNI__ || !__AVXVNNIINT8__
 #endif // __AVX512VNNI__ || __AVXVNNI__
                     _mm_store_ss((float*)pp, _mm_castsi128_ps(_q));
                     pp += 4;

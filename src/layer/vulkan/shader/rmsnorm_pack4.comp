@@ -1,0 +1,121 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
+
+layout(constant_id = 0) const int affine = 0;
+layout(constant_id = 1) const float eps = 0.001f;
+layout(constant_id = 2) const int cache_row = 0;
+layout(constant_id = 3) const int local_size_x = 64;
+
+layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
+layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int group_size;
+    int cstep;
+} p;
+
+// spirv-1.6 guarantees one full subgroup with local size (required subgroup size, 1, 1)
+#if !(NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic && ncnn_maintenance4 && ncnn_subgroupSizeControl)
+shared vec4 sqsum_shared[local_size_x];
+#endif
+
+vec4 workgroup_sum(vec4 v, int tid)
+{
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    v = subgroupAdd(v);
+#if !ncnn_maintenance4 || !ncnn_subgroupSizeControl
+    if (gl_NumSubgroups > 1)
+    {
+        // combine partial sums when the workgroup has multiple subgroups
+        sqsum_shared[tid] = subgroupElect() ? v : vec4(0.f);
+        barrier();
+
+        if (tid == 0)
+        {
+            v = vec4(0.f);
+            for (int i = 0; i < local_size_x; i++)
+            {
+                v += sqsum_shared[i];
+            }
+            sqsum_shared[0] = v;
+        }
+        barrier();
+
+        v = sqsum_shared[0];
+    }
+#endif
+    return v;
+#else
+    sqsum_shared[tid] = v;
+    barrier();
+
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    {
+        if (tid < stride)
+            sqsum_shared[tid] += sqsum_shared[tid + stride];
+        barrier();
+    }
+
+    return sqsum_shared[0];
+#endif
+}
+
+void store_value(int offset, int t, vec4 v, vec4 scale)
+{
+    v *= scale;
+    if (affine == 1)
+        v *= float(buffer_ld1(gamma_data, t));
+    buffer_st4(bottom_top_blob_data, offset + t, afpvec4(v));
+}
+
+void main()
+{
+    const int tid = int(gl_LocalInvocationID.x);
+    const int gy = int(gl_WorkGroupID.y);
+    const int gz = int(gl_WorkGroupID.z);
+    const int offset = gz * p.cstep + gy * p.group_size;
+
+    const int t1 = tid + local_size_x;
+    vec4 sqsum = vec4(0.f);
+    vec4 first = vec4(0.f);
+    vec4 second = vec4(0.f);
+    if (cache_row != 0)
+    {
+        first = tid < p.group_size ? vec4(buffer_ld4(bottom_top_blob_data, offset + tid)) : vec4(0.f);
+        second = t1 < p.group_size ? vec4(buffer_ld4(bottom_top_blob_data, offset + t1)) : vec4(0.f);
+        sqsum = first * first + second * second;
+    }
+    else
+    {
+        for (int t = tid; t < p.group_size; t += local_size_x)
+        {
+            const vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + t));
+            sqsum += v * v;
+        }
+    }
+
+    sqsum = workgroup_sum(sqsum, tid);
+
+    const vec4 a = inversesqrt(sqsum / float(p.group_size) + vec4(eps));
+
+    if (cache_row != 0)
+    {
+        if (tid < p.group_size)
+            store_value(offset, tid, first, a);
+        if (t1 < p.group_size)
+            store_value(offset, t1, second, a);
+    }
+    else
+    {
+        for (int t = tid; t < p.group_size; t += local_size_x)
+            store_value(offset, t, vec4(buffer_ld4(bottom_top_blob_data, offset + t)), a);
+    }
+}
