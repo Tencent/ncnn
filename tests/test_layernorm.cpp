@@ -8,7 +8,7 @@
 #include "gpu.h"
 
 #include <math.h>
-#endif
+#endif // NCNN_VULKAN
 
 static int test_layernorm(const ncnn::Mat& a, int affine_size, float eps, int affine, int flag = 0)
 {
@@ -124,6 +124,7 @@ static int test_layernorm_5()
            || test_layernorm(RandomMat(4096), 4096, 0.001f, 0)
            || test_layernorm(RandomMat(4097), 4097, 0.001f, 1)
            || test_layernorm(RandomMat(16384), 16384, 0.001f, 1)
+           || test_layernorm(RandomMat(129, 9, 1), 129, 0.001f, 1)
            || test_layernorm(RandomMat(4095, 3), 4095, 0.001f, 1)
            || test_layernorm(RandomMat(4096, 4), 4096, 0.001f, 0)
            || test_layernorm(RandomMat(4097, 4), 4097, 0.001f, 1)
@@ -190,8 +191,7 @@ static int test_layernorm_gpu_reference(const ncnn::Mat& a, int affine_size)
         opt.use_subgroup_ops = subgroup != 0;
         ncnn::Mat b;
         int ret = test_layer_gpu(ncnn::layer_to_index("LayerNorm"), pd, std::vector<ncnn::Mat>(), opt, a, b, ncnn::Mat(), 0);
-        // allow rounding in the existing float coeffs/norm shaders, including FMA
-        if (ret != 233 && (ret != 0 || CompareMat(expected, b, 0.005f) != 0))
+        if (ret != 233 && (ret != 0 || CompareMat(expected, b, 0.0001f) != 0))
         {
             fprintf(stderr, "test_layernorm_gpu_reference failed a=(%d %d %d %d) affine_size=%d subgroup=%d\n", a.w, a.h, a.d, a.c, affine_size, subgroup);
             return -1;
@@ -201,17 +201,31 @@ static int test_layernorm_gpu_reference(const ncnn::Mat& a, int affine_size)
     return 0;
 }
 
+static int test_layernorm_gpu_long_mean()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    // exercise the merge of many tile means around a distant first sample
+    ncnn::Mat a(8388608, 1, 1);
+    float* ptr = a.channel(0);
+    for (int i = 0; i < a.w * a.h; i++)
+        ptr[i] = i % 2 == 0 ? 0.9f : 1.1f;
+    ptr[0] = 500.1f;
+    return test_layernorm_gpu_reference(a, a.w);
+}
+
 static int test_layernorm_gpu_numerics()
 {
     if (ncnn::get_gpu_count() == 0)
         return 0;
 
     const int subgroup_size = std::max(4, std::min(128, (int)ncnn::get_gpu_device()->info.subgroup_size()));
-    const int sizes[] = {subgroup_size - 1, subgroup_size, subgroup_size + 1, subgroup_size * 2 + 1, 4096, 16384};
+    const int sizes[] = {subgroup_size - 1, subgroup_size, subgroup_size + 1, subgroup_size * 2 + 1, 4096, 16384, 32768, 32769};
     const int channels[] = {1, 4};
     for (int c = 0; c < 2; c++)
     {
-        for (int s = 0; s < 6; s++)
+        for (int s = 0; s < 8; s++)
         {
             ncnn::Mat a(sizes[s], 1, channels[c]);
             for (int q = 0; q < a.c; q++)
@@ -231,13 +245,23 @@ static int test_layernorm_gpu_numerics()
             }
             if (test_layernorm_gpu_reference(a, a.w) != 0)
                 return -1;
+
+            // preserve the fractional mean for a large common offset
+            for (int q = 0; q < a.c; q++)
+            {
+                float* ptr = a.channel(q);
+                for (int i = 0; i < a.w; i++)
+                    ptr[i] = 65536.f + q + (i % 3) * 0.0078125f;
+            }
+            if (test_layernorm_gpu_reference(a, a.w) != 0)
+                return -1;
         }
     }
 
     return 0;
 }
 
-static int test_layernorm_gpu_fp16a(const ncnn::Mat& a, bool use_subgroup_ops)
+static int test_layernorm_gpu_fp16a(const ncnn::Mat& a, bool use_subgroup_ops, bool use_fp16_storage)
 {
     const float eps = 1e-5f;
     ncnn::ParamDict pd;
@@ -250,7 +274,7 @@ static int test_layernorm_gpu_fp16a(const ncnn::Mat& a, bool use_subgroup_ops)
     opt.use_vulkan_compute = true;
     opt.use_subgroup_ops = use_subgroup_ops;
     opt.use_fp16_packed = true;
-    opt.use_fp16_storage = true;
+    opt.use_fp16_storage = use_fp16_storage;
     opt.use_fp16_arithmetic = true;
     opt.use_bf16_packed = false;
     opt.use_bf16_storage = false;
@@ -271,7 +295,7 @@ static int test_layernorm_gpu_fp16a(const ncnn::Mat& a, bool use_subgroup_ops)
     op->load_param(pd);
 
     std::vector<ncnn::Mat> weights;
-    ncnn::ModelBinFromMatArray mb(weights.data());
+    ncnn::ModelBinFromMatArray mb(weights.empty() ? 0 : &weights[0]);
     op->load_model(mb);
     int ret = op->create_pipeline(opt);
 
@@ -299,7 +323,7 @@ static int test_layernorm_gpu_fp16a(const ncnn::Mat& a, bool use_subgroup_ops)
     ncnn::Mat expected = layernorm_reference(a, a.w, eps);
     if (ret != 0 || CompareMat(expected, out, 0.002f) != 0)
     {
-        fprintf(stderr, "test_layernorm_gpu_fp16a failed a=(%d %d %d %d) subgroup=%d ret=%d\n", a.w, a.h, a.d, a.c, use_subgroup_ops, ret);
+        fprintf(stderr, "test_layernorm_gpu_fp16a failed a=(%d %d %d %d) subgroup=%d storage=%d ret=%d\n", a.w, a.h, a.d, a.c, use_subgroup_ops, use_fp16_storage, ret);
         return -1;
     }
 
@@ -332,13 +356,78 @@ static int test_layernorm_gpu_fp16a()
                     ptr[a.w + i] = 8.f + q * 0.5f + (i % 7 - 3) * 8.f;
                 }
             }
-            if (test_layernorm_gpu_fp16a(a, false) || test_layernorm_gpu_fp16a(a, true))
+            if (test_layernorm_gpu_fp16a(a, false, true) || test_layernorm_gpu_fp16a(a, true, true)
+                    || test_layernorm_gpu_fp16a(a, false, false) || test_layernorm_gpu_fp16a(a, true, false))
                 return -1;
         }
     }
 
     return 0;
 }
+
+static int test_layernorm_gpu_opt(const ncnn::Mat& a, int affine_size, float eps, int affine, const ncnn::Option& opt)
+{
+    ncnn::ParamDict pd;
+    pd.set(0, affine_size);
+    pd.set(1, eps);
+    pd.set(2, affine);
+
+    std::vector<ncnn::Mat> weights(2);
+    weights[0] = RandomMat(affine_size);
+    weights[1] = RandomMat(affine_size);
+
+    int ret = test_layer_opt("LayerNorm", pd, weights, opt, a, 1e-4f, TEST_LAYER_DISABLE_CPU_TESTING);
+    if (ret != 0)
+        fprintf(stderr, "test_layernorm_gpu_opt failed a=(%d %d %d %d) affine_size=%d affine=%d\n", a.w, a.h, a.d, a.c, affine_size, affine);
+    return ret;
+}
+
+static int test_layernorm_gpu_tiles()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    const ncnn::GpuInfo& info = ncnn::get_gpu_info();
+    const int wave = (int)info.min_subgroup_size();
+    if (wave < 4)
+        return 0;
+
+    const int threads = info.prefer_shader_local_memory() ? 128 : std::max(64, std::min(128, (int)info.subgroup_size()));
+    const int tile_size = threads * 8;
+    const int rows = 3;
+    const int packed_width = (wave - 1) * tile_size + 1;
+    const int vector_tiles = std::max(2, (wave + rows - 1) / rows);
+    const int aligned_width = vector_tiles * tile_size * 4;
+    const int short_width = std::max(1, std::min(7, (int)info.subgroup_size() / 4));
+
+    ncnn::Option opt;
+    opt.num_threads = 1;
+    opt.use_packing_layout = true;
+    opt.use_subgroup_ops = false;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+
+    for (int affine = 0; affine < 2; affine++)
+    {
+        if (test_layernorm_gpu_opt(RandomMat(short_width, rows, 36), short_width, 0.001f, affine, opt) != 0
+                || test_layernorm_gpu_opt(RandomMat(aligned_width, rows), aligned_width, 0.001f, affine, opt) != 0
+                || test_layernorm_gpu_opt(RandomMat(aligned_width + 1, rows), aligned_width + 1, 0.001f, affine, opt) != 0)
+            return -1;
+    }
+
+    if (info.support_fp16_packed())
+    {
+        opt.use_fp16_packed = true;
+        if (test_layernorm_gpu_opt(RandomMat(packed_width, rows), packed_width, 0.001f, 1, opt) != 0)
+            return -1;
+    }
+
+    return 0;
+}
+
 #endif // NCNN_VULKAN
 
 int main()
@@ -354,7 +443,9 @@ int main()
            || test_layernorm_5()
 #if NCNN_VULKAN
            || test_layernorm_gpu_numerics()
+           || test_layernorm_gpu_long_mean()
            || test_layernorm_gpu_fp16a()
+           || test_layernorm_gpu_tiles()
 #endif // NCNN_VULKAN
            ;
 }
