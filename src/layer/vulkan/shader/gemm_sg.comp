@@ -108,51 +108,6 @@ void store_pack1_output(uint offset, uint count, afpvec4 value)
 #endif
 }
 
-#ifdef GEMM_SG_4X4
-afpvec4 load_a(uvec4 rows, uint k)
-{
-    uvec4 index;
-    if (p.A_elempack == 4)
-    {
-        if (transA == 0)
-            return buffer_ld4(A_blob_data_4, (rows.r / 4) * p.A_hstep + k);
-
-        // a lane reads one K component from each packed vector
-        index = ((k / 4) * p.A_hstep + rows) * 4 + k % 4;
-    }
-    else
-    {
-        index = transA == 0 ? rows * p.A_hstep + k : k * p.A_hstep + rows;
-    }
-
-    return afpvec4(buffer_ld1(A_blob_data, index.r),
-                   buffer_ld1(A_blob_data, index.g),
-                   buffer_ld1(A_blob_data, index.b),
-                   buffer_ld1(A_blob_data, index.a));
-}
-
-afpvec4 load_b(uvec4 columns, uint k)
-{
-    uvec4 index;
-    if (p.B_elempack == 4)
-    {
-        if (transB == 1)
-            return buffer_ld4(B_blob_data_4, (columns.r / 4) * p.B_hstep + k);
-
-        // a lane reads one K component from each packed vector
-        index = ((k / 4) * p.B_hstep + columns) * 4 + k % 4;
-    }
-    else
-    {
-        index = transB == 1 ? columns * p.B_hstep + k : k * p.B_hstep + columns;
-    }
-
-    return afpvec4(buffer_ld1(B_blob_data, index.r),
-                   buffer_ld1(B_blob_data, index.g),
-                   buffer_ld1(B_blob_data, index.b),
-                   buffer_ld1(B_blob_data, index.a));
-}
-
 void accumulate(afpvec4 a, afpvec4 b, inout afpvec4 sum0, inout afpvec4 sum1, inout afpvec4 sum2, inout afpvec4 sum3)
 {
     sum0 += a.r * b;
@@ -161,10 +116,35 @@ void accumulate(afpvec4 a, afpvec4 b, inout afpvec4 sum0, inout afpvec4 sum1, in
     sum3 += a.a * b;
 }
 
-void accumulate_quad(afpvec4 a, afpvec4 b, uint row, uint count,
+#ifdef GEMM_SG_4X4
+afpvec4 load_a(uvec4 rows, uvec4 offset, uint k)
+{
+    if (transA == 0 && p.A_elempack == 4)
+        return buffer_ld4(A_blob_data_4, (rows.r / 4) * p.A_hstep + k);
+
+    const uvec4 index = transA == 0 ? rows * p.A_hstep + k : offset + k * p.A_hstep;
+    return afpvec4(buffer_ld1(A_blob_data, index.r),
+                   buffer_ld1(A_blob_data, index.g),
+                   buffer_ld1(A_blob_data, index.b),
+                   buffer_ld1(A_blob_data, index.a));
+}
+
+afpvec4 load_b(uvec4 columns, uvec4 offset, uint k)
+{
+    if (transB == 1 && p.B_elempack == 4)
+        return buffer_ld4(B_blob_data_4, (columns.r / 4) * p.B_hstep + k);
+
+    const uvec4 index = transB == 1 ? columns * p.B_hstep + k : offset + k * p.B_hstep;
+    return afpvec4(buffer_ld1(B_blob_data, index.r),
+                   buffer_ld1(B_blob_data, index.g),
+                   buffer_ld1(B_blob_data, index.b),
+                   buffer_ld1(B_blob_data, index.a));
+}
+
+void accumulate_quad(afpvec4 a, afpvec4 b, uint row, uint count, bool packed_k,
                      inout afpvec4 sum0, inout afpvec4 sum1, inout afpvec4 sum2, inout afpvec4 sum3)
 {
-    // each quad holds four K values of A for the same output row tile
+    // each quad holds a 4x4 panel of A for the same output row tile
     // use the opposite lane layout for B, with consecutive lanes loading consecutive column tiles
     // the two row bits select K, so XOR swaps rows while retaining the column tile
     const afpvec4 neighbor = subgroupShuffleXor(b, 4);
@@ -174,6 +154,15 @@ void accumulate_quad(afpvec4 a, afpvec4 b, uint row, uint count,
     const afpvec4 other_odd = subgroupShuffleXor(odd, 8);
 
     const bool upper = (row & 2) != 0;
+    if (packed_k)
+    {
+        const afpmat4 aa = transpose(afpmat4(subgroupQuadBroadcast(a, 0), subgroupQuadBroadcast(a, 1), subgroupQuadBroadcast(a, 2), subgroupQuadBroadcast(a, 3)));
+        const afpmat4 bb = transpose(afpmat4(upper ? other_even : even, upper ? other_odd : odd, upper ? even : other_even, upper ? odd : other_odd));
+        for (int r = 0; r < 4; r++)
+            accumulate(aa[r], bb[r], sum0, sum1, sum2, sum3);
+        return;
+    }
+
     accumulate(subgroupQuadBroadcast(a, 0), upper ? other_even : even, sum0, sum1, sum2, sum3);
     if (count > 1)
         accumulate(subgroupQuadBroadcast(a, 1), upper ? other_odd : odd, sum0, sum1, sum2, sum3);
@@ -228,6 +217,32 @@ gemm_operand load_b(uvec4 columns, uvec4 offset, uint k)
 
     const uvec4 index = p.B_elempack == 4 ? ((k / 4u) * p.B_hstep + columns) * 4u + k % 4u : offset + (transB == 1 ? k : k * p.B_hstep);
     return load_operand(B_blob_data, index);
+}
+
+void accumulate_k_panel(gemm_operand a, gemm_operand b, uint smi, uint sni,
+                        inout afpvec4 sum0, inout afpvec4 sum1, inout afpvec4 sum2, inout afpvec4 sum3)
+{
+    for (uint z = 0; z < UNROLL_SG_K; z += 4)
+    {
+        const uint ia = smi * UNROLL_SG_K + z;
+        const uint ib = sni * UNROLL_SG_K + z;
+        const afpmat4 aa = transpose(afpmat4(shuffle_operand(a, ia), shuffle_operand(a, ia + 1), shuffle_operand(a, ia + 2), shuffle_operand(a, ia + 3)));
+        const afpmat4 bb = transpose(afpmat4(shuffle_operand(b, ib), shuffle_operand(b, ib + 1), shuffle_operand(b, ib + 2), shuffle_operand(b, ib + 3)));
+        for (int r = 0; r < 4; r++)
+            accumulate(aa[r], bb[r], sum0, sum1, sum2, sum3);
+    }
+}
+
+void accumulate_panel(gemm_operand a, gemm_operand b, uint smi, uint sni,
+                      inout afpvec4 sum0, inout afpvec4 sum1, inout afpvec4 sum2, inout afpvec4 sum3)
+{
+    for (int z = 0; z < UNROLL_SG_K; z++)
+    {
+        const afpvec4 aa = shuffle_operand(a, smi * UNROLL_SG_K + z);
+        const afpvec4 bb = shuffle_operand(b, sni * UNROLL_SG_K + z);
+
+        accumulate(aa, bb, sum0, sum1, sum2, sum3);
+    }
 }
 #endif
 
@@ -345,18 +360,32 @@ void main()
     const uvec4 columns = min((wgni * UNROLL_SG_N + sni) * 4 + offsets, uvec4(psc(N) - 1));
 
     uint k = 0;
+    // transpose the packed K vectors in registers after the quad exchange
+    if (transA == 1 && transB == 0 && p.A_elempack == 4 && p.B_elempack == 4)
+    {
+        for (; k < psc(K); k += 4)
+        {
+            const afpvec4 a = buffer_ld4(A_blob_data_4, k / 4 * p.A_hstep + rows[sni]);
+            const afpvec4 b = buffer_ld4(B_blob_data_4, k / 4 * p.B_hstep + columns[smi]);
+            accumulate_quad(a, b, smi, 4, true, sum0, sum1, sum2, sum3);
+        }
+    }
+
+    // each lane uses the same component of a packed K vector throughout the loop
+    const uvec4 a_offset = p.A_elempack == 4 ? rows * 4 + sni : rows + sni * p.A_hstep;
+    const uvec4 b_offset = p.B_elempack == 4 ? columns * 4 + smi : columns + smi * p.B_hstep;
     for (; k + 3 < psc(K); k += 4)
     {
-        const afpvec4 a = load_a(rows, k + sni);
-        const afpvec4 b = load_b(columns, k + smi % 4);
-        accumulate_quad(a, b, smi, 4, sum0, sum1, sum2, sum3);
+        const afpvec4 a = load_a(rows, a_offset, transA == 0 ? k + sni : k);
+        const afpvec4 b = load_b(columns, b_offset, transB == 1 ? k + smi : k);
+        accumulate_quad(a, b, smi, 4, false, sum0, sum1, sum2, sum3);
     }
     if (k < psc(K))
     {
         const uint count = psc(K) - k;
-        const afpvec4 a = sni < count ? load_a(rows, k + sni) : afpvec4(0.f);
-        const afpvec4 b = smi % 4 < count ? load_b(columns, k + smi % 4) : afpvec4(0.f);
-        accumulate_quad(a, b, smi, count, sum0, sum1, sum2, sum3);
+        const afpvec4 a = sni < count ? load_a(rows, a_offset, transA == 0 ? k + sni : k) : afpvec4(0.f);
+        const afpvec4 b = smi < count ? load_b(columns, b_offset, transB == 1 ? k + smi : k) : afpvec4(0.f);
+        accumulate_quad(a, b, smi, count, false, sum0, sum1, sum2, sum3);
     }
 #else
     // lanes beyond the output tile still participate in shuffles
@@ -368,23 +397,46 @@ void main()
     const uvec4 b_offset = transB == 1 ? load_columns * p.B_hstep : load_columns;
 
     uint k = 0;
+#if NCNN_fp16_packed || NCNN_bf16_packed || NCNN_fp16_storage || NCNN_bf16_storage
+    // load two panels of 16-bit K vectors before exchanging rows and columns
+    if (transA == 1 && transB == 0 && p.A_elempack == 4 && p.B_elempack == 4 && UNROLL_SG_K >= 4)
+    {
+        const uint row = load_rows[si % 4u];
+        const uint column = load_columns[si % 4u];
+        for (; k + UNROLL_SG_K * 2 <= psc(K); k += UNROLL_SG_K * 2)
+        {
+            const uint k0 = (k + si % UNROLL_SG_K) / 4u;
+            const uint k1 = k0 + UNROLL_SG_K / 4u;
+            const gemm_operand a0 = load_operand4(A_blob_data_4, k0 * p.A_hstep + row);
+            const gemm_operand b0 = load_operand4(B_blob_data_4, k0 * p.B_hstep + column);
+            const gemm_operand a1 = load_operand4(A_blob_data_4, k1 * p.A_hstep + row);
+            const gemm_operand b1 = load_operand4(B_blob_data_4, k1 * p.B_hstep + column);
+
+            accumulate_k_panel(a0, b0, smi, sni, sum0, sum1, sum2, sum3);
+            accumulate_k_panel(a1, b1, smi, sni, sum0, sum1, sum2, sum3);
+        }
+    }
+#endif
+#if (NCNN_fp16_packed || NCNN_bf16_packed) && !NCNN_fp16_arithmetic
+    // load two packed panels together when they cover at most eight K values
+    for (; UNROLL_SG_K * 2 <= 8 && k + UNROLL_SG_K * 2 <= psc(K); k += UNROLL_SG_K * 2)
+    {
+        const uint slk = k + si % UNROLL_SG_K;
+        const gemm_operand a0 = load_a(load_rows, a_offset, slk);
+        const gemm_operand b0 = load_b(load_columns, b_offset, slk);
+        const gemm_operand a1 = load_a(load_rows, a_offset, slk + UNROLL_SG_K);
+        const gemm_operand b1 = load_b(load_columns, b_offset, slk + UNROLL_SG_K);
+
+        accumulate_panel(a0, b0, smi, sni, sum0, sum1, sum2, sum3);
+        accumulate_panel(a1, b1, smi, sni, sum0, sum1, sum2, sum3);
+    }
+#endif
     for (; k + UNROLL_SG_K - 1 < psc(K); k += UNROLL_SG_K)
     {
         const uint slk = k + si % UNROLL_SG_K;
-
         const gemm_operand a = load_a(load_rows, a_offset, slk);
         const gemm_operand b = load_b(load_columns, b_offset, slk);
-
-        for (int z = 0; z < UNROLL_SG_K; z++)
-        {
-            const afpvec4 aa = shuffle_operand(a, smi * UNROLL_SG_K + z);
-            const afpvec4 bb = shuffle_operand(b, sni * UNROLL_SG_K + z);
-
-            sum0 += aa.r * bb;
-            sum1 += aa.g * bb;
-            sum2 += aa.b * bb;
-            sum3 += aa.a * bb;
-        }
+        accumulate_panel(a, b, smi, sni, sum0, sum1, sum2, sum3);
     }
 
     if (k < psc(K))
@@ -399,10 +451,7 @@ void main()
             const afpvec4 aa = shuffle_operand(a, smi * UNROLL_SG_K + z);
             const afpvec4 bb = shuffle_operand(b, sni * UNROLL_SG_K + z);
 
-            sum0 += aa.r * bb;
-            sum1 += aa.g * bb;
-            sum2 += aa.b * bb;
-            sum3 += aa.a * bb;
+            accumulate(aa, bb, sum0, sum1, sum2, sum3);
         }
     }
 

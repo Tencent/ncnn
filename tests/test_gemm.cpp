@@ -283,7 +283,7 @@ static int test_gemm_bf16_fallback_columns()
     return ret;
 }
 
-static int test_gemm_subgroup(int M, int N, int K, int transA, int transB, int output_transpose, int output_N1M, bool fp16_packed)
+static int test_gemm_vulkan(int M, int N, int K, int transA, int transB, int output_transpose, int output_N1M, bool fp16_packed, bool subgroup = true, bool local_memory = false)
 {
     std::vector<ncnn::Mat> a(3);
     a[0] = RandomMat(transA ? M : K, transA ? K : M, -0.25f, 0.25f);
@@ -306,28 +306,34 @@ static int test_gemm_subgroup(int M, int N, int K, int transA, int transB, int o
     opt.use_fp16_uniform = false;
     opt.use_fp16_arithmetic = false;
     opt.use_cooperative_matrix = false;
-    opt.use_shader_local_memory = false;
-    opt.use_subgroup_ops = true;
+    opt.use_shader_local_memory = local_memory;
+    opt.use_subgroup_ops = subgroup;
 
     int ret = test_layer(ncnn::LayerType::Gemm, pd, std::vector<ncnn::Mat>(), opt, a, 1, std::vector<ncnn::Mat>(), 0.002f, TEST_LAYER_DISABLE_CPU_TESTING);
     if (ret != 0)
     {
-        fprintf(stderr, "test_gemm_subgroup failed M=%d N=%d K=%d transA=%d transB=%d output_transpose=%d output_N1M=%d fp16_packed=%d\n", M, N, K, transA, transB, output_transpose, output_N1M, fp16_packed);
+        fprintf(stderr, "test_gemm_vulkan failed M=%d N=%d K=%d transA=%d transB=%d output_transpose=%d output_N1M=%d fp16_packed=%d subgroup=%d local_memory=%d\n", M, N, K, transA, transB, output_transpose, output_N1M, fp16_packed, subgroup, local_memory);
     }
 
     return ret;
 }
 
-static int test_gemm_subgroup()
+static int test_gemm_vulkan()
 {
     if (ncnn::get_gpu_count() == 0)
         return 0;
 
     return 0
-           || test_gemm_subgroup(35, 28, 32, 1, 0, 0, 0, false)
-           || test_gemm_subgroup(35, 28, 32, 1, 0, 0, 0, true)
-           || test_gemm_subgroup(21, 13, 19, 0, 1, 1, 1, true)
-           || test_gemm_subgroup(17, 18, 1, 0, 0, 0, 0, true);
+           || test_gemm_vulkan(35, 28, 32, 1, 0, 0, 0, false)
+           || test_gemm_vulkan(35, 28, 32, 1, 0, 0, 0, true)
+           || test_gemm_vulkan(35, 29, 20, 1, 0, 1, 1, true)
+           || test_gemm_vulkan(21, 13, 19, 0, 1, 1, 1, true)
+           || test_gemm_vulkan(17, 18, 1, 0, 0, 0, 0, true)
+           || test_gemm_vulkan(35, 29, 20, 1, 0, 1, 0, true, false)
+           || test_gemm_vulkan(37, 39, 19, 1, 0, 1, 0, true, false)
+           || test_gemm_vulkan(33, 35, 21, 0, 1, 0, 1, true, false)
+           || test_gemm_vulkan(37, 39, 19, 1, 0, 1, 0, true, true, true)
+           || test_gemm_vulkan(36, 40, 24, 0, 1, 0, 1, false, false, true);
 }
 
 static int test_gemm_bf16_gpu()
@@ -381,7 +387,7 @@ int main()
            || test_gemm_bf16_coopmat()
 #if NCNN_VULKAN
            || test_gemm_bf16_gpu()
-           || test_gemm_subgroup()
+           || test_gemm_vulkan()
 #endif // NCNN_VULKAN
 #if NCNN_VALIDATION
            || test_gemm_load_param()

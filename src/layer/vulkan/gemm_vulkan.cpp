@@ -255,7 +255,7 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
 
     const int subgroup_size = vkdev->info.subgroup_size();
     const uint32_t required_subgroup_ops = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
-    use_subgroup_ops = opt.use_subgroup_ops && ((support_subgroup_ops & required_subgroup_ops) == required_subgroup_ops);
+    use_subgroup_ops = opt.use_subgroup_ops && !opt.use_shader_local_memory && ((support_subgroup_ops & required_subgroup_ops) == required_subgroup_ops);
     if (subgroup_size < 4 || subgroup_size > 128)
     {
         // sanitize wired subgroup_size
@@ -967,29 +967,6 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
                 pipeline_gemm_pack4->create(LayerShaderType::gemm_cm, opt_cm, specializations);
         }
     }
-    else if (opt.use_shader_local_memory)
-    {
-        std::vector<vk_specialization_type> specializations(15);
-        specializations[0].f = alpha;
-        specializations[1].f = beta;
-        specializations[2].i = transA;
-        specializations[3].i = transB;
-        specializations[4].i = constantA;
-        specializations[5].i = constantB;
-        specializations[6].i = constantC;
-        specializations[7].i = constantM;
-        specializations[8].i = constantN;
-        specializations[9].i = constantK;
-        specializations[10].i = constant_broadcast_type_C;
-        specializations[11].i = output_N1M;
-        specializations[12].i = output_elempack;
-        specializations[13].i = output_elemtype;
-        specializations[14].i = output_transpose;
-
-        pipeline_gemm = new Pipeline(vkdev);
-        pipeline_gemm->set_local_size_xyz(8, 8, 1);
-        pipeline_gemm->create(LayerShaderType::gemm, opt, specializations);
-    }
     else if (use_subgroup_ops)
     {
         if (subgroup_size == 128)
@@ -1073,10 +1050,8 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
         specializations[13].i = output_elemtype;
         specializations[14].i = output_transpose;
 
-        Mat local_size_xyz;
-
         pipeline_gemm = new Pipeline(vkdev);
-        pipeline_gemm->set_optimal_local_size_xyz(local_size_xyz);
+        pipeline_gemm->set_local_size_xyz(8, 8, 1);
         pipeline_gemm->create(LayerShaderType::gemm, opt, specializations);
     }
 
@@ -1491,15 +1466,7 @@ int Gemm_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkM
         constants[11].i = A_elempack;
         constants[12].i = B_elempack;
 
-        if (opt.use_shader_local_memory)
-        {
-            VkMat dispatcher;
-            dispatcher.w = (N + 3) / 4;
-            dispatcher.h = (M + 3) / 4;
-            dispatcher.c = 1;
-            cmd.record_pipeline(pipeline_gemm, bindings, constants, dispatcher);
-        }
-        else if (use_subgroup_ops)
+        if (use_subgroup_ops)
         {
             bindings.resize(7);
             bindings[5] = A;
