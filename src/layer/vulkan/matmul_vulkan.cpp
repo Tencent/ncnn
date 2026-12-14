@@ -31,7 +31,9 @@ int MatMul_vulkan::create_pipeline(const Option& opt)
                       && info.queryShaderBfloat16Features().shaderBFloat16CooperativeMatrix;
     const bool fp16 = !opt.use_bf16_storage && !opt.use_bf16_packed && opt.use_fp16_storage && opt.use_fp16_arithmetic
                       && info.support_fp16_storage() && info.support_fp16_arithmetic();
-    if (opt.use_cooperative_matrix && info.support_cooperative_matrix() && (fp16 || bf16))
+
+    // Avoid shared-memory cooperative matrices on Adreno until MatMul has a QCOM conversion path.
+    if (opt.use_cooperative_matrix && info.support_cooperative_matrix() && (fp16 || bf16) && info.vendor_id() != 0x5143)
     {
         // Dynamic shapes use the same native subgroup tile for full and padded blocks.
         const VkComponentTypeKHR type = bf16 ? VK_COMPONENT_TYPE_BFLOAT16_KHR : VK_COMPONENT_TYPE_FLOAT16_KHR;
