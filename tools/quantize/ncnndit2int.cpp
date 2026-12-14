@@ -5,10 +5,9 @@
 #include <locale>
 #include <sstream>
 
-#include "../modelwriter.h"
 #include "ncnndit_quant.h"
 
-class NetQuantize : public ModelWriter
+class NetQuantize : public WeightModelWriter
 {
 public:
     int quantize_gemm(const DiTQuantizeOptions& options);
@@ -38,9 +37,10 @@ static int quantize_dit_gemm(ncnn::Gemm* op, const DiTQuantizeParams& params, nc
 
 int NetQuantize::quantize_gemm(const DiTQuantizeOptions& options)
 {
-    std::set<std::string> unused_include = options.include;
-    std::set<std::string> unused_exclude = options.exclude;
-    int quantized_count = 0;
+    std::vector<DiTQuantizeParams> layer_params;
+    const int quantized_count = select_dit_gemms(layers, options, layer_params);
+    if (quantized_count < 0)
+        return -1;
 
     for (size_t i = 0; i < layers.size(); i++)
     {
@@ -49,11 +49,8 @@ int NetQuantize::quantize_gemm(const DiTQuantizeOptions& options)
             continue;
 
         ncnn::Gemm* op = (ncnn::Gemm*)layer;
-        DiTQuantizeParams params;
-        const int selected = select_dit_gemm(op, options, unused_include, unused_exclude, params);
-        if (selected < 0)
-            return -1;
-        if (!selected)
+        const DiTQuantizeParams& params = layer_params[i];
+        if (params.bits == 0)
         {
             fprintf(stderr, "keep %s\n", layer->name.c_str());
             continue;
@@ -63,12 +60,7 @@ int NetQuantize::quantize_gemm(const DiTQuantizeOptions& options)
         const int ret = quantize_dit_gemm(op, params, scales, opt.num_threads);
         if (ret != 0)
             return ret;
-
-        quantized_count++;
     }
-
-    if (check_dit_selection(unused_include, unused_exclude, quantized_count) != 0)
-        return -1;
 
     fprintf(stderr, "%d Gemm layers quantized\n", quantized_count);
     return 0;
@@ -88,7 +80,7 @@ int NetQuantize::quantize_gemm_from_table(std::istream& table)
 
     while (std::getline(table, line))
     {
-        strip_dit_comment(line);
+        strip_quantize_comment(line);
         std::istringstream row(line);
         row.imbue(std::locale::classic());
         std::string name;
@@ -197,6 +189,15 @@ int NetQuantize::quantize_gemm_from_table(std::istream& table)
         quantized_count++;
     }
 
+    for (size_t i = 0; i < layers.size(); i++)
+    {
+        if (layers[i]->type == "Gemm" && !seen.count(layers[i]->name))
+        {
+            fprintf(stderr, "missing Gemm layer %s in DiT quantization table, use keep to skip it\n", layers[i]->name.c_str());
+            return -1;
+        }
+    }
+
     if (table.bad() || quantized_count == 0)
     {
         fprintf(stderr, "no usable DiT quantization table\n");
@@ -222,12 +223,8 @@ int main(int argc, char** argv)
     const char* outparam = argv[3];
     const char* outbin = argv[4];
     const char* table_path = argc > 5 && strchr(argv[5], '=') == 0 ? argv[5] : 0;
-    if (strcmp(inparam, outparam) == 0 || strcmp(inparam, outbin) == 0 || strcmp(inbin, outparam) == 0 || strcmp(inbin, outbin) == 0
-            || strcmp(outparam, outbin) == 0 || (table_path && (strcmp(table_path, outparam) == 0 || strcmp(table_path, outbin) == 0)))
-    {
-        fprintf(stderr, "input and output paths must be distinct\n");
+    if (!check_output_paths(outparam, outbin, inparam, inbin, table_path))
         return -1;
-    }
 
     int storage_type = 0;
     const int start = table_path ? 6 : 5;

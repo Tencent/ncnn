@@ -229,6 +229,7 @@ static inline int quantize_weight_data_q8_0(const ncnn::Mat& weight_data, int K,
     if (weight_data_descales.empty())
         return -100;
 
+    int overflow = 0;
     const float* ptr = weight_data;
     #pragma omp parallel for num_threads(num_threads)
     for (int n = 0; n < N; n++)
@@ -256,6 +257,13 @@ static inline int quantize_weight_data_q8_0(const ncnn::Mat& weight_data, int K,
 
             // Q8_0 keeps the little-endian fp16 multiplier, including subnormals
             const unsigned short h = d < 1.f / 16384 ? (unsigned short)nearbyintf(d * 16777216.f) : ncnn::float32_to_float16(d);
+            if (h == 0x7c00)
+            {
+                #pragma omp atomic
+                overflow++;
+                break;
+            }
+
             *dptr++ = (unsigned char)h;
             *dptr++ = (unsigned char)(h >> 8);
 
@@ -263,6 +271,12 @@ static inline int quantize_weight_data_q8_0(const ncnn::Mat& weight_data, int K,
             for (int j = 0; j < 32; j++)
                 *qptr++ = (signed char)float2int_weight(w[j] * scale, 8);
         }
+    }
+
+    if (overflow)
+    {
+        fprintf(stderr, "Q8_0 multiplier exceeds the fp16 range\n");
+        return -1;
     }
 
     return 0;

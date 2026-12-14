@@ -9,7 +9,8 @@ import tempfile
 from pathlib import Path
 
 
-llm, dit, table, gguf, comfy, optimize = sys.argv[1:]
+llm, dit, table, gguf, comfy, optimize = sys.argv[1:7]
+has_rmsnorm = len(sys.argv) == 7 or sys.argv[7] == '1'
 
 
 def run(*args, fail=False):
@@ -62,6 +63,24 @@ def test_dit():
         run(dit, 'in.param', 'in.bin', 'out.param', 'out.bin', 'dit.table', fail=True)
 
 
+def test_dit_table():
+    (work / 'two.param').write_text(header.replace('2 2', '3 3') + gemm + ' 10=-1\n'
+                                    'Gemm g2 1 1 y z 3=1 5=1 6=1 8=2 9=3 10=-1\n')
+    (work / 'two.bin').write_bytes((work / 'in.bin').read_bytes() + struct.pack('<I6f', 0, *([0.25] * 6)))
+    path = work / 'two.table'
+    run(table, 'two.param', 'two.bin', 'two.table', 'convrot=auto')
+    saved = path.read_bytes()
+    assert saved.splitlines()[1] == b'g2 keep'
+    run(table, 'two.param', 'two.bin', 'two.table', 'convrot=16', fail=True)
+    assert path.read_bytes() == saved
+    run(dit, 'two.param', 'two.bin', 'two-out.param', 'two-out.bin', 'two.table')
+    path.write_bytes(saved.splitlines(keepends=True)[0])
+    run(dit, 'two.param', 'two.bin', 'two-out.param', 'two-out.bin', 'two.table', fail=True)
+    path.unlink()
+    run(table, 'two.param', 'two.bin', 'two.table', 'convrot=16', fail=True)
+    assert not path.exists() and not list(work.glob('two.table.*'))
+
+
 def test_q8_0():
     run(llm, 'in.param', 'in.bin', 'out.param', 'out.bin', 'format=q8_0')
     check_model('out', 900)
@@ -76,11 +95,20 @@ def test_q8_0():
     run(llm, 'in.param', 'in.bin', 'out.param', 'out.bin', 'bits=8', 'block=32')
     check_model('out', 800)
     run(llm, 'in.param', 'in.bin', 'out.param', 'out.bin', 'format=q8_0', 'block=64', fail=True)
+    run(llm, 'in.param', 'in.bin', 'out.param', 'out.param', 'format=q8_0', fail=True)
+    (work / 'rotation.param').write_text(header + gemm + ' 10=-1 23=16\n')
+    run(llm, 'rotation.param', 'in.bin', 'out.param', 'out.bin', 'format=q8_0', fail=True)
 
     (work / 'embed.param').write_text(header + 'Embed emb 1 1 x y 0=32 1=3 3=96\n')
     run(llm, 'embed.param', 'in.bin', 'out.param', 'out.bin', 'format=q8_0')
     check_model('out', 900)
     assert (work / 'out.bin').read_bytes() == codes + descales
+
+    # Finite fp32 weights can require a multiplier outside the fp16 range.
+    (work / 'large.bin').write_bytes(struct.pack('<I96f', 0, *([1.e7] * 96)))
+    for param in ('in.param', 'embed.param'):
+        run(llm, param, 'large.bin', 'large.param', 'large.bin.out', 'format=q8_0', fail=True)
+        assert not (work / 'large.param').exists() and not (work / 'large.bin.out').exists()
 
 
 def test_gguf():
@@ -95,7 +123,7 @@ def test_gguf():
     data = data.ljust(160, b'\0') + weight.ljust(128, b'\0') + bias.ljust(32, b'\0') + embed_bias
     (work / 'in.gguf').write_bytes(data)
     (work / 'bias.param').write_text(header + gemm + ' 10=4\n')
-    (work / 'map').write_text('g w b\n')
+    (work / 'map').write_text('g w b  # projection with bias\n')
     run(gguf, 'in.gguf', 'bias.param', 'mapped', 'map')
     check_model('mapped.ncnn', 900)
     assert (work / 'mapped.ncnn.bin').read_bytes() == codes + bytes(4) + bias + descales
@@ -110,10 +138,29 @@ def test_gguf():
     assert (work / 'mapped.ncnn.bin').read_bytes() == codes + embed_bias + descales
     (work / 'map').write_text('g w\n')
     run(gguf, 'in.gguf', 'bias.param', 'mapped', 'map', fail=True)
+    run(gguf, 'in.gguf', 'in.param', 'mapped', fail=True)
+    (work / 'bad.param').write_text(header + gemm + ' 10=-1 13=2\n')
+    run(gguf, 'in.gguf', 'bad.param', 'mapped', 'map', fail=True)
+    run(gguf, 'in.gguf', 'in.param', 'mapped', 'map')
+    assert (work / 'mapped.ncnn.bin').read_bytes() == codes + descales
+
+    # A dynamic Gemm does not consume any weights and must retain its layout.
+    (work / 'dynamic.param').write_text('7767517\n4 4\nInput in0 0 1 a\nInput in1 0 1 b\n'
+                                        'Gemm dyn 2 1 a b x 6=1 10=-1\n' + gemm + ' 10=-1\n')
+    run(gguf, 'in.gguf', 'dynamic.param', 'mapped', 'map')
+    lines = (work / 'mapped.ncnn.param').read_text().splitlines()
+    assert '18=' not in lines[4] and '3=1' not in lines[4]
+    assert (work / 'mapped.ncnn.bin').read_bytes() == codes + descales
+
+    if has_rmsnorm:
+        (work / 'norm.param').write_text(header + 'RMSNorm norm 1 1 x y 0=32 2=1\n')
+        (work / 'map').write_text('norm e\n')
+        run(gguf, 'in.gguf', 'norm.param', 'mapped', 'map')
+        assert (work / 'mapped.ncnn.bin').read_bytes() == embed_bias
 
 
 def test_comfy():
-    (work / 'map').write_text('g proj 0\n')
+    (work / 'map').write_text('g proj 0  # first row\n')
     scales = struct.pack('<3f', 1., 0., 0.5)
     for full in (True, False):
         config = json.dumps(dict(format='int8_tensorwise', convrot=True, convrot_groupsize=16,
@@ -131,6 +178,28 @@ def test_comfy():
         check_model('out', 901 if full else 902, 16)
         assert (work / 'out.bin').read_bytes() == codes + scales
 
+        run(comfy, 'in.param', '-', 'in.safetensors', 'out.param', 'out.bin', 'map')
+        assert (work / 'out.bin').read_bytes() == codes + scales
+
+    if not has_rmsnorm:
+        return
+
+    # Read an affine norm and a slice of the fused projection without a base model.
+    (work / 'norm.param').write_text(header.replace('2 2', '3 3') + 'RMSNorm norm 1 1 x z 0=32 2=1\n'
+                                     + gemm.replace('x y', 'z y').replace('8=3', '8=2') + ' 10=-1\n')
+    gamma = struct.pack('<32f', *values)
+    tensors['norm.weight'] = dict(dtype='F16', shape=[32], data_offsets=[len(data), len(data) + 64])
+    meta = json.dumps(tensors).encode()
+    (work / 'norm.safetensors').write_bytes(struct.pack('<Q', len(meta)) + meta + data + struct.pack('<32e', *values))
+    (work / 'map').write_text('norm norm.weight\ng proj 1\n')
+    run(comfy, 'norm.param', '-', 'norm.safetensors', 'out.param', 'out.bin', 'map')
+    check_model('out', 902, 16)
+    assert (work / 'out.bin').read_bytes() == gamma + codes[32:] + scales[4:]
+    for rows in ('g proj 1\n', 'norm norm.weight\n', 'norm norm.weight\ng proj 2\n',
+                 'norm norm.weight\ng proj\n', 'norm norm.weight 0\ng proj 1\n'):
+        (work / 'map').write_text(rows)
+        run(comfy, 'norm.param', '-', 'norm.safetensors', 'out.param', 'out.bin', 'map', fail=True)
+
 
 with tempfile.TemporaryDirectory() as directory:
     work = Path(directory)
@@ -142,6 +211,7 @@ with tempfile.TemporaryDirectory() as directory:
     descales = struct.pack('<4e', 1., 0., 0.5, 0.)
     (work / 'in.bin').write_bytes(struct.pack('<I96f', 0, *(values + [0] * 32 + [v * 0.5 for v in values])))
     test_dit()
+    test_dit_table()
     test_q8_0()
     test_gguf()
     test_comfy()

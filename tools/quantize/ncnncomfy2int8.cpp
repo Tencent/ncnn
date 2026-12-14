@@ -1,7 +1,6 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include <float.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -11,13 +10,12 @@
 #include <limits>
 #include <locale>
 #include <map>
-#include <set>
 #include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include "../modelwriter.h"
+#include "weight_modelwriter.h"
 #include "../pnnx/src/json.h"
 
 struct Safetensor
@@ -119,20 +117,17 @@ bool Safetensors::read(const Safetensor& tensor, uint64_t offset, void* ptr, siz
     return (bool)file.read((char*)ptr, (std::streamsize)size);
 }
 
-struct LinearMapping
+struct TensorMapping
 {
-    std::string module;
-    int first_row;
-    int parts;
-    int part_index;
+    std::string name;
+    int first_row; // -1 for an RMSNorm weight vector
 };
 
-typedef std::map<std::string, LinearMapping> LinearMappings;
-typedef std::map<std::string, std::string> NormalizationMappings;
+typedef std::map<std::string, TensorMapping> TensorMappings;
 
-static bool load_mapping(const std::string& path, LinearMappings& mapping)
+static bool load_mapping(const char* path, TensorMappings& mapping)
 {
-    std::ifstream file(path.c_str());
+    std::ifstream file(path);
     file.imbue(std::locale::classic());
     if (!file)
         return false;
@@ -140,23 +135,24 @@ static bool load_mapping(const std::string& path, LinearMappings& mapping)
     std::string line;
     while (std::getline(file, line))
     {
-        size_t pos = line.find('#');
-        while (pos != std::string::npos && pos > 0 && line[pos - 1] != ' ' && line[pos - 1] != '\t')
-            pos = line.find('#', pos + 1);
-        if (pos != std::string::npos)
-            line.resize(pos);
-
+        strip_quantize_comment(line);
         std::istringstream ss(line);
         ss.imbue(std::locale::classic());
         std::string layer;
         if (!(ss >> layer))
             continue;
 
-        LinearMapping m;
-        m.parts = 0;
-        m.part_index = 0;
-        std::string extra;
-        if (!(ss >> m.module >> m.first_row) || m.first_row < 0 || (ss >> extra) || !mapping.insert(std::make_pair(layer, m)).second)
+        TensorMapping m;
+        m.first_row = -1;
+        if (!(ss >> m.name))
+            return false;
+
+        if (!(ss >> std::ws).eof() && (!(ss >> m.first_row) || m.first_row < 0 || !(ss >> std::ws).eof()))
+        {
+            fprintf(stderr, "invalid row offset for layer %s\n", layer.c_str());
+            return false;
+        }
+        if (!mapping.insert(std::make_pair(layer, m)).second)
         {
             fprintf(stderr, "invalid mapping for layer %s\n", layer.c_str());
             return false;
@@ -164,40 +160,6 @@ static bool load_mapping(const std::string& path, LinearMappings& mapping)
     }
 
     return !file.bad() && !mapping.empty();
-}
-
-static void make_zimage_mapping(const std::string& group, LinearMappings& mapping, NormalizationMappings& norms)
-{
-    const bool modulation = group != "context_refiner";
-    const int blocks = group == "layers" ? 30 : 2;
-    const char* attention_ffn[] = {"attention.qkv", "attention.qkv", "attention.qkv", "attention.out", "feed_forward.w1", "feed_forward.w3", "feed_forward.w2"};
-    const char* norm_types[] = {"attention_norm1", "attention.q_norm", "attention.k_norm", "attention_norm2", "ffn_norm1", "ffn_norm2"};
-    int norm_index = group == "context_refiner" ? 16 : group == "noise_refiner" ? 22 : 330;
-
-    int index = 0;
-    for (int i = 0; i < blocks; i++)
-    {
-        char name[32];
-        snprintf(name, sizeof(name), ".%d.", i);
-        const std::string prefix = group + name;
-        if (modulation)
-        {
-            const LinearMapping m = {prefix + "adaLN_modulation.0", 0, 1, 0};
-            snprintf(name, sizeof(name), "gemm_%d", index++);
-            mapping.insert(std::make_pair(name, m));
-        }
-        for (int j = 0; j < 7; j++)
-        {
-            const LinearMapping m = {prefix + attention_ffn[j], 0, j < 3 ? 3 : 1, j < 3 ? j : 0};
-            snprintf(name, sizeof(name), "gemm_%d", index++);
-            mapping.insert(std::make_pair(name, m));
-        }
-        for (int j = 0; j < 6; j++)
-        {
-            snprintf(name, sizeof(name), "rmsn_%d", norm_index++);
-            norms.insert(std::make_pair(name, prefix + norm_types[j] + ".weight"));
-        }
-    }
 }
 
 static const pnnx::JsonValue* find_quant_option(const pnnx::JsonValue& config, const char* name)
@@ -281,7 +243,7 @@ static bool read_descales(Safetensors& checkpoint, const Safetensor& tensor, int
 #if __BIG_ENDIAN__
         ncnn::swap_endianness_32(ptr + i);
 #endif
-        if (!(ptr[i] >= 0.f && ptr[i] <= FLT_MAX))
+        if (ptr[i] < 0.f)
             return false;
     }
     if (is_scalar)
@@ -331,34 +293,47 @@ static bool read_float_vector(Safetensors& checkpoint, const Safetensor& tensor,
     return true;
 }
 
-class NetComfy : public ModelWriter
+class NetComfy : public WeightModelWriter
 {
 public:
-    int import_int8(Safetensors& checkpoint, const LinearMappings& mapping);
-    int import_zimage_norms(Safetensors& checkpoint, const NormalizationMappings& mapping);
+    int import_weights(Safetensors& checkpoint, TensorMappings& mapping, bool has_base_weights);
 };
 
-int NetComfy::import_int8(Safetensors& checkpoint, const LinearMappings& mapping)
+int NetComfy::import_weights(Safetensors& checkpoint, TensorMappings& mapping, bool has_base_weights)
 {
-    std::set<std::string> imported;
     std::map<std::string, QuantConfig> quant_configs;
     for (size_t i = 0; i < layers.size(); i++)
     {
         ncnn::Layer* layer = layers[i];
-        LinearMappings::const_iterator it = mapping.find(layer->name);
+        TensorMappings::iterator it = mapping.find(layer->name);
         if (it == mapping.end())
-            continue;
-
-        if (!imported.insert(layer->name).second)
         {
-            fprintf(stderr, "duplicate mapped ncnn layer %s\n", layer->name.c_str());
+            if (has_base_weights || is_weightless_layer(layer))
+                continue;
+
+            fprintf(stderr, "missing weight mapping for %s (%s)\n", layer->name.c_str(), layer->type.c_str());
             return -1;
         }
 
-        const LinearMapping& source = it->second;
-        if (layer->type != "Gemm")
+        const TensorMapping source = it->second;
+        mapping.erase(it);
+        if (layer->type == "RMSNorm")
         {
-            fprintf(stderr, "layer %s is %s, expected Gemm\n", layer->name.c_str(), layer->type.c_str());
+            ncnn::RMSNorm* op = (ncnn::RMSNorm*)layer;
+            const int count = op->affine_size;
+            Safetensor tensor;
+            if (source.first_row != -1 || !op->affine || count <= 0 || !checkpoint.find(source.name, tensor)
+                    || !read_float_vector(checkpoint, tensor, count, 0, count, op->gamma_data))
+            {
+                fprintf(stderr, "missing or invalid RMSNorm weight %s for %s\n", source.name.c_str(), layer->name.c_str());
+                return -1;
+            }
+            continue;
+        }
+
+        if (layer->type != "Gemm" || source.first_row < 0)
+        {
+            fprintf(stderr, "expected Gemm layer and row offset for %s\n", layer->name.c_str());
             return -1;
         }
 
@@ -375,25 +350,25 @@ int NetComfy::import_int8(Safetensors& checkpoint, const LinearMappings& mapping
             return -1;
         }
 
-        const int64_t first_row = source.parts ? (int64_t)source.part_index * N : source.first_row;
+        const int64_t first_row = source.first_row;
         Safetensor weights;
-        if (!checkpoint.find(source.module + ".weight", weights) || weights.dtype != "I8" || weights.shape.size() != 2 || weights.shape[1] != K || weights.size % K != 0
-                || weights.size / K != (uint64_t)weights.shape[0] || first_row + N > weights.shape[0] || (source.parts && weights.shape[0] != (int64_t)source.parts * N))
+        if (!checkpoint.find(source.name + ".weight", weights) || weights.dtype != "I8" || weights.shape.size() != 2 || weights.shape[1] != K || weights.size % K != 0
+                || weights.size / K != (uint64_t)weights.shape[0] || first_row + N > weights.shape[0])
         {
-            fprintf(stderr, "missing or invalid weight %s for layer %s [%d,%d]\n", source.module.c_str(), layer->name.c_str(), N, K);
+            fprintf(stderr, "missing or invalid weight %s for layer %s [%d,%d]\n", source.name.c_str(), layer->name.c_str(), N, K);
             return -1;
         }
 
-        std::map<std::string, QuantConfig>::const_iterator config = quant_configs.find(source.module);
+        std::map<std::string, QuantConfig>::const_iterator config = quant_configs.find(source.name);
         if (config == quant_configs.end())
         {
             QuantConfig qc;
-            if (!load_quant_config(checkpoint, source.module + ".comfy_quant", K, qc))
+            if (!load_quant_config(checkpoint, source.name + ".comfy_quant", K, qc))
             {
-                fprintf(stderr, "missing or invalid int8_tensorwise metadata for %s\n", source.module.c_str());
+                fprintf(stderr, "missing or invalid int8_tensorwise metadata for %s\n", source.name.c_str());
                 return -1;
             }
-            config = quant_configs.insert(std::make_pair(source.module, qc)).first;
+            config = quant_configs.insert(std::make_pair(source.name, qc)).first;
         }
         const int rotation = config->second.rotation;
         const int quantize_term = config->second.quantize_term;
@@ -405,25 +380,25 @@ int NetComfy::import_int8(Safetensors& checkpoint, const LinearMappings& mapping
 
         Safetensor source_scales;
         ncnn::Mat B_descales;
-        if (!checkpoint.find(source.module + ".weight_scale", source_scales) || !read_descales(checkpoint, source_scales, weights.shape[0], first_row, N, rotation, B_descales))
+        if (!checkpoint.find(source.name + ".weight_scale", source_scales) || !read_descales(checkpoint, source_scales, weights.shape[0], first_row, N, rotation, B_descales))
         {
-            fprintf(stderr, "missing or invalid int8 scales for %s\n", source.module.c_str());
+            fprintf(stderr, "missing or invalid int8 scales for %s\n", source.name.c_str());
             return -1;
         }
 
         ncnn::Mat codes(K, N, (size_t)1u);
         if (codes.empty() || !checkpoint.read(weights, (uint64_t)first_row * K, codes.data, (size_t)K * N))
         {
-            fprintf(stderr, "cannot read int8 weights for %s\n", source.module.c_str());
+            fprintf(stderr, "cannot read int8 weights for %s\n", source.name.c_str());
             return -1;
         }
 
         Safetensor source_bias;
         ncnn::Mat bias;
-        const bool has_bias = checkpoint.find(source.module + ".bias", source_bias);
+        const bool has_bias = checkpoint.find(source.name + ".bias", source_bias);
         if (constant_bias != has_bias || (has_bias && !read_float_vector(checkpoint, source_bias, weights.shape[0], first_row, N, bias)))
         {
-            fprintf(stderr, "missing or invalid bias for %s\n", source.module.c_str());
+            fprintf(stderr, "missing or invalid bias for %s\n", source.name.c_str());
             return -1;
         }
 
@@ -433,61 +408,16 @@ int NetComfy::import_int8(Safetensors& checkpoint, const LinearMappings& mapping
             gemm->C_data = bias.reshape(N, 1);
         gemm->quantize_term = quantize_term;
         gemm->weight_rotation = rotation;
-        fprintf(stderr, "%s <- %s rows %zu..%zu, rotation=%d, %s\n", layer->name.c_str(), source.module.c_str(), (size_t)first_row, (size_t)(first_row + N - 1), rotation,
+        fprintf(stderr, "%s <- %s rows %zu..%zu, rotation=%d, %s\n", layer->name.c_str(), source.name.c_str(), (size_t)first_row, (size_t)(first_row + N - 1), rotation,
                 quantize_term == 901 ? "weight-only" : "W8A8");
     }
 
-    if (imported.size() != mapping.size())
+    if (!mapping.empty())
     {
-        fprintf(stderr, "only %zu of %zu mapped layers found in ncnn graph\n", imported.size(), mapping.size());
+        fprintf(stderr, "unknown layer %s in mapping\n", mapping.begin()->first.c_str());
         return -1;
     }
 
-    fprintf(stderr, "imported %zu INT8 linear weights\n", imported.size());
-    return 0;
-}
-
-int NetComfy::import_zimage_norms(Safetensors& checkpoint, const NormalizationMappings& mapping)
-{
-    std::set<std::string> imported;
-    for (size_t i = 0; i < layers.size(); i++)
-    {
-        ncnn::Layer* layer = layers[i];
-        if (layer->type == "RMSNorm")
-        {
-            ncnn::RMSNorm* norm = (ncnn::RMSNorm*)layer;
-            NormalizationMappings::const_iterator it = mapping.find(layer->name);
-            Safetensor tensor;
-            const int count = norm->affine_size;
-            if (it == mapping.end() || !imported.insert(layer->name).second || count <= 0 || !norm->affine
-                    || !checkpoint.find(it->second, tensor) || !read_float_vector(checkpoint, tensor, count, 0, count, norm->gamma_data))
-            {
-                fprintf(stderr, "missing or invalid Z-Image RMSNorm weights for %s\n", layer->name.c_str());
-                return -1;
-            }
-        }
-        else if (layer->type == "Gemm")
-        {
-            const ncnn::Gemm* gemm = (const ncnn::Gemm*)layer;
-            if (gemm->B_data.empty())
-            {
-                fprintf(stderr, "Z-Image Gemm %s has no imported weights\n", layer->name.c_str());
-                return -1;
-            }
-        }
-        else if (layer->type != "Input" && layer->type != "Split" && layer->type != "Slice" && layer->type != "Swish" && layer->type != "TanH"
-                 && layer->type != "BinaryOp" && layer->type != "Permute" && layer->type != "Reshape" && layer->type != "RotaryEmbed" && layer->type != "SDPA")
-        {
-            fprintf(stderr, "unsupported layer %s (%s) in Z-Image refiner graph\n", layer->name.c_str(), layer->type.c_str());
-            return -1;
-        }
-    }
-
-    if (imported.size() != mapping.size())
-    {
-        fprintf(stderr, "only %zu of %zu Z-Image RMSNorm layers found\n", imported.size(), mapping.size());
-        return -1;
-    }
     return 0;
 }
 
@@ -495,31 +425,13 @@ int main(int argc, char** argv)
 {
     if (argc != 7 && argc != 8)
     {
-        fprintf(stderr, "Usage: %s in.param in.bin|- checkpoint.safetensors out.param out.bin context_refiner|noise_refiner|layers|mapping.txt [storage=fp32|fp16|bf16]\n", argv[0]);
-        fprintf(stderr, "Use - to load all weights from the checkpoint for a named Z-Image-Turbo refiner graph. "
-                "A mapping file uses one 'gemm_layer comfy_module first_output_row' per line and requires in.bin.\n");
+        fprintf(stderr, "Usage: %s in.param in.bin|- checkpoint.safetensors out.param out.bin mapping.txt [storage=fp32|fp16|bf16]\n", argv[0]);
+        fprintf(stderr, "mapping rows: gemm_layer module first_output_row or rmsnorm_layer weight_tensor\n");
         return -1;
     }
 
-    for (int i = 4; i <= 5; i++)
-    {
-        for (int j = 1; j < i; j++)
-        {
-            if (strcmp(argv[i], argv[j]) == 0)
-            {
-                fprintf(stderr, "output path %s is already in use by another argument\n", argv[i]);
-                return -1;
-            }
-        }
-    }
-
-    const std::string group = argv[6];
-    const bool use_preset = group == "context_refiner" || group == "noise_refiner" || group == "layers";
-    if (!use_preset && (group == argv[4] || group == argv[5]))
-    {
-        fprintf(stderr, "output paths must be distinct from the mapping file\n");
+    if (!check_output_paths(argv[4], argv[5], argv[1], argv[2], argv[3], argv[6]))
         return -1;
-    }
 
     int storage_type = 0;
     if (argc == 8)
@@ -536,13 +448,10 @@ int main(int argc, char** argv)
     }
 
     const bool use_base_weights = strcmp(argv[2], "-") != 0;
-    LinearMappings mapping;
-    NormalizationMappings norms;
-    if (use_preset)
-        make_zimage_mapping(group, mapping, norms);
-    else if (!use_base_weights || !load_mapping(group, mapping))
+    TensorMappings mapping;
+    if (!load_mapping(argv[6], mapping))
     {
-        fprintf(stderr, "cannot use layer mapping %s without a readable mapping file and an input .bin\n", group.c_str());
+        fprintf(stderr, "cannot read weight mapping %s\n", argv[6]);
         return -1;
     }
 
@@ -555,9 +464,9 @@ int main(int argc, char** argv)
 
     NetComfy net;
     net.storage_type = storage_type;
-    if (net.load_param(argv[1]) != 0 || (use_base_weights && net.load_model(argv[2]) != 0) || net.import_int8(checkpoint, mapping) != 0)
+    if (net.load_param(argv[1]) != 0 || net.has_custom_layer || (use_base_weights && net.load_model(argv[2]) != 0))
         return -1;
-    if (!use_base_weights && net.import_zimage_norms(checkpoint, norms) != 0)
+    if (net.import_weights(checkpoint, mapping, use_base_weights) != 0)
         return -1;
 
     return net.save(argv[4], argv[5]);

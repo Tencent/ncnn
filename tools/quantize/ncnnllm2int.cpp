@@ -20,7 +20,7 @@
 #include "net.h"
 
 // ncnn private header
-#include "../modelwriter.h"
+#include "weight_modelwriter.h"
 #include "ncnnllm_quant.h"
 
 class DataReaderFromEmpty : public ncnn::DataReader
@@ -273,11 +273,8 @@ static int make_input_scaled_weight(const ncnn::Mat& weight_data, const ncnn::Ma
     return 0;
 }
 
-class NetQuantize : public ModelWriter
+class NetQuantize : public WeightModelWriter
 {
-public:
-    NetQuantize();
-
 public:
     int quantize_q8_0(int method);
     int quantize_gemm(int block_size, int weight_bits, int method);
@@ -285,11 +282,6 @@ public:
     int quantize_multiheadattention(int block_size, int weight_bits, int method);
     int quantize_multiheadattention_from_table(std::map<std::string, LLMWeightScale>& llm_scale_table);
 };
-
-NetQuantize::NetQuantize()
-    : ModelWriter()
-{
-}
 
 static void print_usage(const char* argv0)
 {
@@ -945,6 +937,9 @@ int main(int argc, char** argv)
         tablepath = argv[5];
         kv_start = 6;
     }
+
+    if (!check_output_paths(outparam, outbin, inparam, inbin, tablepath))
+        return -1;
 
     bool q8_0 = false;
     int weight_bits = 0;

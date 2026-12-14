@@ -189,17 +189,7 @@ Build with `NCNN_WEIGHT_QUANT=ON` and `NCNN_BUILD_TOOLS=ON`. Use `NCNN_VULKAN=ON
 ./ncnnllm2int in.param in.bin out.param out.bin format=q8_0
 ```
 
-This converts floating-point `Gemm` layers with dynamic A and constant B and floating-point `Embed` tables to mode 900. Each row must have a multiple of 32 weights. The converter skips incompatible layers and reports an error if no layer was converted. Both B layouts are accepted. Choose `method=minmax` (default) or `method=mseclip`. Q8_0 uses a little-endian FP16 multiplier per 32 weights and takes no calibration table. The existing `bits=8 block=32` command still produces mode 800 with FP32 divisors.
-
-### Qwen3-0.6B GGUF Q8_0
-
-```shell
-./ncnngguf2ncnn Qwen3-0.6B-Q8_0.gguf benchmark/models/llm/qwen3_0.6b_decoder.ncnn.param qwen3
-```
-
-Use the generated embedding, decoder and output projection graphs with the Qwen3 tokenization and KV cache flow. For tied weights, load both the embedding and output projection graphs with `qwen3.embed.ncnn.bin`. The tool reports which binary to use. For CPU and Vulkan, set `Net::opt.use_int8_inference` before loading the model. Enabling it selects dynamic K32 activation quantization. Disabling it uses floating-point activations.
-
-With `Net::opt.use_mapped_model_loading`, the tied graphs can share the file-backed pages containing the quantized codes. The output projection's packed CPU weights or Vulkan weights have their own storage. `Embed` decodes the requested rows on CPU.
+This converts floating-point `Gemm` layers with dynamic A and constant B and floating-point `Embed` tables to mode 900. Each row must have a multiple of 32 weights. The converter skips incompatible layers and reports an error if no layer was converted. Both B layouts are accepted. Choose `method=minmax` (default) or `method=mseclip`. Q8_0 uses a little-endian FP16 multiplier per 32 weights and takes no calibration table. Conversion fails if a multiplier overflows FP16. The existing `bits=8 block=32` command still produces mode 800 with FP32 divisors.
 
 ### Import GGUF tensors using a custom graph
 
@@ -216,6 +206,23 @@ gemm_1 blk.0.attn_k.weight blk.0.attn_k.bias
 ```
 
 Map every weighted layer in the template. `Gemm` and `Embed` use Q8_0 matrices. Affine `RMSNorm` and optional vector biases use F32. The template supplies the graph structure, dimensions and operator parameters. Other tensors in the GGUF file are ignored. To reuse tied weights, map the embedding and output layers to the same tensor in their respective graphs.
+
+#### Benchmark LLM templates
+
+The example script generates maps for the Qwen3-0.6B, Qwen2.5-0.5B and TinyLlama-1.1B templates under `benchmark/models/llm`. Check the layer order and RoPE layout before using another graph. The converter takes the operator settings from the template, including normalization epsilon and the RoPE pairing convention.
+
+```shell
+model=benchmark/models/llm/qwen3_0.6b
+gguf=Qwen3-0.6B-Q8_0.gguf
+python3 examples/quantize/gguf_llm.py "${model}_decoder.ncnn.param" "${model}_proj_out.ncnn.param" qwen3 --tied
+./ncnngguf2ncnn "$gguf" qwen3.decoder.param qwen3.decoder qwen3.decoder.map
+./ncnngguf2ncnn "$gguf" qwen3.embed.param qwen3.embed qwen3.embed.map
+./ncnngguf2ncnn "$gguf" "${model}_proj_out.ncnn.param" qwen3.proj_out qwen3.proj_out.map
+```
+
+Use `--tied` when the output projection uses `token_embd.weight`. With these bias-free templates the two generated weight files are identical. Load both graphs with `qwen3.embed.ncnn.bin` to share file-backed pages through `Net::opt.use_mapped_model_loading`. Omit `--tied` when the checkpoint has a separate `output.weight`. For TinyLlama GGUF with adjacent Q/K rotary pairs, use `--interleaved` to set `RotaryEmbed` in the generated decoder template.
+
+Set `Net::opt.use_int8_inference` before loading the model to select dynamic K32 activation quantization or floating-point activations. `Embed` decodes the requested rows on CPU.
 
 ### Quantize an ncnn DiT model
 
@@ -236,7 +243,7 @@ For ConvRot INT8, set `convrot=auto` or give a regular Hadamard group size such 
 
 Optional `include=file` and `exclude=file` take one Gemm layer name per line. `storage` controls tagged floating-point weights in the output. Keep the same storage option when comparing direct and table-driven conversion.
 
-The DiT table records a row for each Gemm. A `keep` row leaves that layer's quantization as is. Quantized rows record the mode, dimensions and the scale values in output-channel order. INT4 and INT6 store divisors in K-group order within each channel. INT8 stores multipliers. The optional `act` field follows `convrot`. Omitting it keeps the defaults above. A row with no scale values requests recomputation using its settings.
+A DiT table must contain exactly one row for each Gemm. Use `keep` to leave a layer unchanged. If table generation fails, the existing table is preserved. Quantized rows record the mode, dimensions and the scale values in output-channel order. INT4 and INT6 store divisors in K-group order within each channel. INT8 stores multipliers. The optional `act` field follows `convrot`. Omitting it keeps the defaults above. A row with no scale values requests recomputation using its settings.
 
 ```text
 gemm_0 bits=8 block=0 convrot=256 act=float method=mseclip N=3840 K=3840
@@ -247,12 +254,28 @@ gemm_2 keep
 ### ComfyUI ConvRot INT8
 
 ```shell
-./ncnncomfy2int8 in.param in.bin checkpoint.safetensors out.param out.bin layers
+./ncnncomfy2int8 in.param in.bin checkpoint.safetensors out.param out.bin mapping.txt
 ```
 
-Use `context_refiner`, `noise_refiner` or `layers` for the corresponding Z-Image-Turbo transformer graph. For a custom graph, pass a mapping file instead with one `gemm_layer comfy_module first_output_row` entry per line. The converter preserves the stored INT8 weights and scales. The runtime rotates the activation along K. For dynamic INT8, the CPU and Vulkan devices with hardware INT8 support quantize each rotated row and perform W8A8. When dynamic INT8 is disabled or unsupported, the floating-point path uses the same rotation and compressed weights.
+Map a `Gemm` to a module and a zero-based first output row. The converter reads as many rows as the layer has outputs. This allows several layers to share a fused projection. Map an affine `RMSNorm` directly to its weight tensor, omitting the row offset.
 
-With the built-in Z-Image-Turbo graphs, use `-` in place of `in.bin` to source the refiner weights directly from the checkpoint. Use the original `in.bin` with custom mappings. Use `storage=fp16` or `storage=bf16` to change the precision of tagged floating-point weights. The default is `storage=fp32`.
+```text
+rmsn_0 block.norm.weight
+gemm_0 block.qkv 0
+gemm_1 block.qkv 1024
+gemm_2 block.qkv 2048
+```
+
+Unmapped layers keep their weights from `in.bin`. Pass `-` in its place when the mapping supplies all weights. Use `storage=fp16` or `storage=bf16` to change the precision of tagged floating-point weights. The default is `storage=fp32`.
+
+The converter preserves the INT8 weights and scales. For ConvRot the runtime rotates the activation along K before the matrix multiplication. The floating-point fallback uses the same rotation and compressed weights.
+
+For Z-Image-Turbo, generate the mapping from the matching transformer graph. The example accepts `context_refiner`, `noise_refiner` and `layers`.
+
+```shell
+python3 examples/quantize/zimage.py in.param layers > layers.map
+./ncnncomfy2int8 in.param - checkpoint.safetensors out.param out.bin layers.map
+```
 
 ## use ncnn int8 inference
 

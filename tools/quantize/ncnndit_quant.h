@@ -16,10 +16,12 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "cpu.h"
 #include "layer/gemm.h"
 #include "ncnnllm_quant.h"
+#include "weight_modelwriter.h"
 
 struct DiTQuantizeParams
 {
@@ -42,20 +44,6 @@ struct DiTQuantizeOptions
     std::set<std::string> exclude;
 };
 
-static inline void strip_dit_comment(std::string& line)
-{
-    size_t pos = line.find('#');
-    while (pos != std::string::npos)
-    {
-        if (pos == 0 || line[pos - 1] == ' ' || line[pos - 1] == '\t')
-        {
-            line.resize(pos);
-            break;
-        }
-        pos = line.find('#', pos + 1);
-    }
-}
-
 static inline bool read_dit_layer_list(const char* path, std::set<std::string>& layers)
 {
     if (!path)
@@ -72,7 +60,7 @@ static inline bool read_dit_layer_list(const char* path, std::set<std::string>& 
     std::string line;
     while (std::getline(file, line))
     {
-        strip_dit_comment(line);
+        strip_quantize_comment(line);
         std::istringstream row(line);
         row.imbue(std::locale::classic());
         std::string name;
@@ -249,8 +237,27 @@ static inline int select_dit_gemm(const ncnn::Gemm* op, const DiTQuantizeOptions
     return 0;
 }
 
-static inline int check_dit_selection(const std::set<std::string>& unused_include, const std::set<std::string>& unused_exclude, int quantized_count)
+static inline int select_dit_gemms(const std::vector<ncnn::Layer*>& layers, const DiTQuantizeOptions& options, std::vector<DiTQuantizeParams>& params)
 {
+    std::set<std::string> unused_include = options.include;
+    std::set<std::string> unused_exclude = options.exclude;
+    int quantized_count = 0;
+    params.resize(layers.size());
+
+    for (size_t i = 0; i < layers.size(); i++)
+    {
+        if (layers[i]->type != "Gemm")
+            continue;
+
+        const int selected = select_dit_gemm((const ncnn::Gemm*)layers[i], options, unused_include, unused_exclude, params[i]);
+        if (selected < 0)
+            return -1;
+        if (selected)
+            quantized_count++;
+        else
+            params[i].bits = 0; // keep
+    }
+
     if (!unused_include.empty() || !unused_exclude.empty())
     {
         const std::string& name = !unused_include.empty() ? *unused_include.begin() : *unused_exclude.begin();
@@ -264,7 +271,7 @@ static inline int check_dit_selection(const std::set<std::string>& unused_includ
         return -1;
     }
 
-    return 0;
+    return quantized_count;
 }
 
 static inline void convrot_row(float* ptr, int K, int group)

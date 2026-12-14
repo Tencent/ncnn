@@ -1,23 +1,30 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include <iomanip>
-#include <locale>
+#if defined(_WIN32)
+#define NOMINMAX
+#include <windows.h>
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#else
+#include <unistd.h>
+#endif
 
-#include "../modelwriter.h"
 #include "ncnndit_quant.h"
 
-class NetQuantize : public ModelWriter
+class NetQuantize : public WeightModelWriter
 {
 public:
-    int write_table(const DiTQuantizeOptions& options, std::ostream& table);
+    int write_table(const DiTQuantizeOptions& options, FILE* table);
 };
 
-int NetQuantize::write_table(const DiTQuantizeOptions& options, std::ostream& table)
+int NetQuantize::write_table(const DiTQuantizeOptions& options, FILE* table)
 {
-    std::set<std::string> unused_include = options.include;
-    std::set<std::string> unused_exclude = options.exclude;
-    int quantized_count = 0;
+    std::vector<DiTQuantizeParams> layer_params;
+    const int quantized_count = select_dit_gemms(layers, options, layer_params);
+    if (quantized_count < 0)
+        return -1;
 
     for (size_t i = 0; i < layers.size(); i++)
     {
@@ -26,13 +33,10 @@ int NetQuantize::write_table(const DiTQuantizeOptions& options, std::ostream& ta
             continue;
 
         ncnn::Gemm* op = (ncnn::Gemm*)layer;
-        DiTQuantizeParams params;
-        const int selected = select_dit_gemm(op, options, unused_include, unused_exclude, params);
-        if (selected < 0)
-            return -1;
-        if (!selected)
+        const DiTQuantizeParams& params = layer_params[i];
+        if (params.bits == 0)
         {
-            table << layer->name << " keep\n";
+            fprintf(table, "%s keep\n", layer->name.c_str());
             op->B_data.release();
             continue;
         }
@@ -42,27 +46,70 @@ int NetQuantize::write_table(const DiTQuantizeOptions& options, std::ostream& ta
         if (ret != 0)
             return ret;
 
-        table << op->name << " bits=" << params.bits << " block=" << params.block_size << " convrot=" << params.rotation;
+        fprintf(table, "%s bits=%d block=%d convrot=%d", op->name.c_str(), params.bits, params.block_size, params.rotation);
         if (options.params.act != -1)
-            table << " act=" << (params.act ? "int8" : "float");
-        table << " method=" << llm_quant_method_to_string(params.method) << " N=" << op->constantN << " K=" << op->constantK;
+            fprintf(table, " act=%s", params.act ? "int8" : "float");
+        fprintf(table, " method=%s N=%d K=%d", llm_quant_method_to_string(params.method), op->constantN, op->constantK);
+
+        // preserve float32 scales when reading the table back
         const float* ptr = scales;
         const int count = scales.w * scales.h;
         for (int j = 0; j < count; j++)
-            table << ' ' << ptr[j];
-        table << '\n';
-        if (!table)
+            fprintf(table, " %.9g", ptr[j]);
+        fprintf(table, "\n");
+        if (ferror(table))
             return -1;
 
         op->B_data.release();
-        quantized_count++;
     }
-
-    if (check_dit_selection(unused_include, unused_exclude, quantized_count) != 0)
-        return -1;
 
     fprintf(stderr, "%d Gemm layers in DiT quantization table\n", quantized_count);
     return 0;
+}
+
+static FILE* open_temp_table(const char* path, std::string& tmp)
+{
+    // Write beside the destination so a failed conversion cannot replace a good table.
+    tmp = std::string(path) + ".XXXXXX";
+#if defined(_WIN32)
+    if (_mktemp_s(&tmp[0], tmp.size() + 1) != 0)
+        return 0;
+    const int fd = _open(tmp.c_str(), _O_CREAT | _O_EXCL | _O_WRONLY | _O_TEXT, _S_IREAD | _S_IWRITE);
+#else
+    const int fd = mkstemp(&tmp[0]);
+#endif
+    if (fd == -1)
+    {
+        fprintf(stderr, "cannot write DiT quantization table %s\n", path);
+        return 0;
+    }
+
+#if defined(_WIN32)
+    FILE* table = _fdopen(fd, "w");
+#else
+    FILE* table = fdopen(fd, "w");
+#endif
+    if (!table)
+    {
+#if defined(_WIN32)
+        _close(fd);
+#else
+        close(fd);
+#endif
+        remove(tmp.c_str());
+        return 0;
+    }
+
+    return table;
+}
+
+static bool replace_table(const char* tmp, const char* path)
+{
+#if defined(_WIN32)
+    return MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return rename(tmp, path) == 0;
+#endif
 }
 
 int main(int argc, char** argv)
@@ -87,20 +134,17 @@ int main(int argc, char** argv)
     if (quantizer.load_param(argv[1]) != 0 || quantizer.load_model(argv[2]) != 0)
         return -1;
 
-    std::ofstream table(argv[3]);
-    table.imbue(std::locale::classic());
+    std::string tmp;
+    FILE* table = open_temp_table(argv[3], tmp);
     if (!table)
-    {
-        fprintf(stderr, "cannot write DiT quantization table %s\n", argv[3]);
         return -1;
-    }
 
-    // preserve float32 scales when reading the table back
-    table << std::setprecision(9);
     const int ret = quantizer.write_table(options, table);
-    table.close();
-    if (ret != 0 || !table)
+    const bool failed = ret != 0 || ferror(table);
+    const int close_ret = fclose(table);
+    if (failed || close_ret != 0 || !replace_table(tmp.c_str(), argv[3]))
     {
+        remove(tmp.c_str());
         fprintf(stderr, "failed to generate DiT quantization table %s\n", argv[3]);
         return -1;
     }
