@@ -31,6 +31,7 @@ static int test_pixelshuffle_0()
            || test_pixelshuffle(RandomMat(7, 7, 8), 2, 0)
            || test_pixelshuffle(RandomMat(7, 7, 12), 2, 0)
            || test_pixelshuffle(RandomMat(7, 7, 64), 4, 0)
+           || test_pixelshuffle(RandomMat(9, 5, 256), 4, 0)
            || test_pixelshuffle(RandomMat(7, 7, 32), 2, 0)
            || test_pixelshuffle(RandomMat(7, 7, 48), 2, 0)
            || test_pixelshuffle(RandomMat(7, 7, 36), 3, 0)
@@ -48,6 +49,7 @@ static int test_pixelshuffle_1()
            || test_pixelshuffle(RandomMat(7, 7, 32), 2, 1)
            || test_pixelshuffle(RandomMat(7, 7, 48), 2, 1)
            || test_pixelshuffle(RandomMat(7, 7, 36), 3, 1)
+           || test_pixelshuffle(RandomMat(9, 5, 144), 3, 1)
            || test_pixelshuffle(RandomMat(7, 7, 90), 3, 1);
 }
 
