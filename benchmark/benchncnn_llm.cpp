@@ -27,11 +27,6 @@
 class DataReaderFromEmpty : public ncnn::DataReader
 {
 public:
-    explicit DataReaderFromEmpty(int quantize_term)
-        : block_int8(quantize_term == 800 || quantize_term == 802)
-    {
-    }
-
     virtual int scan(const char* /*format*/, void* /*p*/) const
     {
         return 0;
@@ -39,13 +34,9 @@ public:
 
     virtual size_t read(void* buf, size_t size) const
     {
-        // block INT8 uses fp32 divisors, keep them nonzero and leave weight tags untouched
-        memset(buf, block_int8 && size > 4 ? 0x3f : 0, size);
+        memset(buf, 0, size);
         return size;
     }
-
-private:
-    bool block_int8;
 };
 
 static int g_warmup_loop_count = 8;
@@ -77,11 +68,10 @@ struct ModelConfig
 };
 
 #if NCNN_WEIGHT_QUANT
-static void make_wq_param(const char* param_data, int quantize_term, std::vector<char>& param_data_wq)
+static void make_q8_0_param(const char* param_data, std::vector<char>& param_data_q8_0)
 {
     // All Gemm layers in the built-in LLMs have transposed constant weights and K divisible by 32.
-    char param[16];
-    const int param_len = sprintf(param, " 18=%d", quantize_term);
+    const char q8_0_param[] = " 18=900";
     const char* line = param_data;
     while (*line)
     {
@@ -91,17 +81,17 @@ static void make_wq_param(const char* param_data, int quantize_term, std::vector
 
         const bool gemm = strncmp(line, "Gemm ", 5) == 0;
         const size_t len = line_end - line;
-        const size_t offset = param_data_wq.size();
-        param_data_wq.resize(offset + len + (gemm ? param_len : 0));
-        memcpy(param_data_wq.data() + offset, line, len);
+        const size_t offset = param_data_q8_0.size();
+        param_data_q8_0.resize(offset + len + (gemm ? sizeof(q8_0_param) - 1 : 0));
+        memcpy(param_data_q8_0.data() + offset, line, len);
         if (gemm)
-            memcpy(param_data_wq.data() + offset + len, param, param_len);
+            memcpy(param_data_q8_0.data() + offset + len, q8_0_param, sizeof(q8_0_param) - 1);
 
-        param_data_wq.push_back('\n');
+        param_data_q8_0.push_back('\n');
         line = *line_end ? line_end + 1 : line_end;
     }
 
-    param_data_wq.push_back('\0');
+    param_data_q8_0.push_back('\0');
 }
 #endif // NCNN_WEIGHT_QUANT
 
@@ -375,7 +365,7 @@ static int benchmark_vulkan(ncnn::Net& decoder, ncnn::Net& proj_out, const Cache
 }
 #endif // NCNN_VULKAN
 
-static int load_net(ncnn::Net& net, const char* param_data, int quantize_term, const ncnn::Option& opt)
+static int load_net(ncnn::Net& net, const char* param_data, bool q8_0, const ncnn::Option& opt)
 {
     net.opt = opt;
 
@@ -387,23 +377,25 @@ static int load_net(ncnn::Net& net, const char* param_data, int quantize_term, c
 #endif // NCNN_VULKAN
 
 #if NCNN_WEIGHT_QUANT
-    std::vector<char> param_data_wq;
-    if (quantize_term)
+    std::vector<char> param_data_q8_0;
+    if (q8_0)
     {
-        make_wq_param(param_data, quantize_term, param_data_wq);
-        param_data = param_data_wq.data();
+        make_q8_0_param(param_data, param_data_q8_0);
+        param_data = param_data_q8_0.data();
     }
-#endif // NCNN_WEIGHT_QUANT
+#else
+    (void)q8_0;
+#endif
 
     int ret = net.load_param_mem(param_data);
     if (ret != 0)
         return ret;
 
-    DataReaderFromEmpty dr(quantize_term);
+    DataReaderFromEmpty dr;
     return net.load_model(dr);
 }
 
-static int benchmark_model(const ModelConfig& config, int quantize_term, const ncnn::Option& opt)
+static int benchmark_model(const ModelConfig& config, bool q8_0, const ncnn::Option& opt)
 {
     g_blob_pool_allocator.clear();
     g_workspace_pool_allocator.clear();
@@ -417,12 +409,12 @@ static int benchmark_model(const ModelConfig& config, int quantize_term, const n
 #endif // NCNN_VULKAN
 
     ncnn::Net decoder;
-    int ret = load_net(decoder, config.decoder_param_data, quantize_term, opt);
+    int ret = load_net(decoder, config.decoder_param_data, q8_0, opt);
     if (ret != 0)
         return ret;
 
     ncnn::Net proj_out;
-    ret = load_net(proj_out, config.proj_out_param_data, quantize_term, opt);
+    ret = load_net(proj_out, config.proj_out_param_data, q8_0, opt);
     if (ret != 0)
         return ret;
 
@@ -473,14 +465,7 @@ static int benchmark_model(const ModelConfig& config, int quantize_term, const n
     if (ret != 0)
         return ret;
 
-    const char* suffix = "";
-    if (quantize_term == 900)
-        suffix = "_q8_0";
-    if (quantize_term == 800)
-        suffix = "_int8g32";
-    if (quantize_term == 802)
-        suffix = "_int8g128";
-
+    const char* suffix = q8_0 ? "_q8_0" : "";
     fprintf(stderr, "%*s%s  %12.2f  %12.2f\n", 30 - (int)strlen(suffix), config.name, suffix, prefill_tps, decode_tps);
 
     return 0;
@@ -600,19 +585,23 @@ int main(int argc, char** argv)
         {"youtu_llm_2b", youtu_llm_2b_decoder_ncnn_param_data, youtu_llm_2b_proj_out_ncnn_param_data, 2048, 64},
     };
 
-    const int quantize_terms[] = {0, 900, 800, 802};
-    const int count = NCNN_WEIGHT_QUANT ? (use_vulkan_compute ? 2 : 4) : 1;
     for (size_t i = 0; i < sizeof(models) / sizeof(models[0]); i++)
     {
-        for (int j = 0; j < count; j++)
+        int ret = benchmark_model(models[i], false, opt);
+        if (ret != 0)
         {
-            int ret = benchmark_model(models[i], quantize_terms[j], opt);
-            if (ret != 0)
-            {
-                fprintf(stderr, "benchmark %s quantize_term=%d failed %d\n", models[i].name, quantize_terms[j], ret);
-                return ret;
-            }
+            fprintf(stderr, "benchmark %s failed %d\n", models[i].name, ret);
+            return ret;
         }
+
+#if NCNN_WEIGHT_QUANT
+        ret = benchmark_model(models[i], true, opt);
+        if (ret != 0)
+        {
+            fprintf(stderr, "benchmark %s_q8_0 failed %d\n", models[i].name, ret);
+            return ret;
+        }
+#endif // NCNN_WEIGHT_QUANT
     }
 
 #if NCNN_VULKAN
