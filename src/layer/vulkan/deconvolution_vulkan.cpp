@@ -476,23 +476,28 @@ int Deconvolution_vulkan::create_pipeline(const Option& opt)
             const uint32_t subgroup_ops = vkdev->info.support_subgroup_ops();
             const bool have_quad = (subgroup_ops & VK_SUBGROUP_FEATURE_QUAD_BIT) != 0;
             const bool have_exchange = have_quad || (subgroup_ops & VK_SUBGROUP_FEATURE_SHUFFLE_BIT) != 0;
+            const bool fp16_exchange = have_exchange && opt.use_fp16_arithmetic && !opt.use_bf16_packed && !opt.use_bf16_storage;
             const bool local_size_id = vkdev->info.queryMaintenance4Features().maintenance4;
-            const bool exchange_supported = !have_quad || vkdev->info.vendor_id() != 0x5143 || local_size_id;
-            const bool fp16_shuffle = have_exchange && opt.use_fp16_arithmetic && !opt.use_bf16_packed && !opt.use_bf16_storage;
+            const bool qcom_quad = have_quad && vkdev->info.vendor_id() == 0x5143;
+
             use_subgroup_gemm = out_elempack == 1 && opt.use_subgroup_ops && !opt.use_shader_local_memory
-                                && subgroup_size >= 4 && subgroup_size <= vkdev->info.max_workgroup_size_x() && subgroup_size <= vkdev->info.max_workgroup_invocations()
-                                && (subgroup_ops & VK_SUBGROUP_FEATURE_BASIC_BIT) && exchange_supported
-                                && (!fp16_shuffle || vkdev->info.queryShaderSubgroupExtendedTypesFeatures().shaderSubgroupExtendedTypes);
+                                && (subgroup_ops & VK_SUBGROUP_FEATURE_BASIC_BIT)
+                                && subgroup_size >= 4 && subgroup_size <= vkdev->info.max_workgroup_size_x()
+                                && subgroup_size <= vkdev->info.max_workgroup_invocations()
+                                && (!fp16_exchange || vkdev->info.queryShaderSubgroupExtendedTypesFeatures().shaderSubgroupExtendedTypes)
+                                && (!qcom_quad || local_size_id);
 
             if (use_subgroup_gemm)
             {
-                pipeline_deconvolution_gemm = new Pipeline(vkdev);
-                pipeline_deconvolution_gemm->set_subgroup_size(subgroup_size);
-                const uint32_t subgroup_limit = std::min(std::min(vkdev->info.max_workgroup_invocations() / subgroup_size, vkdev->info.max_workgroup_size_y()),
-                                                vkdev->info.max_compute_workgroup_subgroups());
                 // keep the existing exchange dispatch geometry without local size id
                 const uint32_t subgroup_min = have_exchange && !local_size_id ? 1u : 2u;
-                const uint32_t subgroup_count = std::min(std::max(64u / subgroup_size, subgroup_min), subgroup_limit);
+                uint32_t subgroup_count = std::max(64u / subgroup_size, subgroup_min);
+                subgroup_count = std::min(subgroup_count, vkdev->info.max_workgroup_invocations() / subgroup_size);
+                subgroup_count = std::min(subgroup_count, vkdev->info.max_workgroup_size_y());
+                subgroup_count = std::min(subgroup_count, vkdev->info.max_compute_workgroup_subgroups());
+
+                pipeline_deconvolution_gemm = new Pipeline(vkdev);
+                pipeline_deconvolution_gemm->set_subgroup_size(subgroup_size);
                 pipeline_deconvolution_gemm->set_local_size_xyz(subgroup_size, subgroup_count, 1);
                 if (pipeline_deconvolution_gemm->create(LayerShaderType::deconvolution_gemm_packed_sg, opt, specializations) != 0)
                 {
@@ -865,10 +870,12 @@ int Deconvolution_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkC
                 constants[5].i = top_blob_col.c;
                 constants[6].i = num_input;
 
+                int rows_per_tile = 1;
+                if (out_elempack == 1)
+                    rows_per_tile = use_subgroup_gemm && elempack == 4 ? 2 : 4;
+
                 VkMat dispatcher;
                 dispatcher.w = use_subgroup_gemm ? bottom_blob.w * bottom_blob.h : (top_blob_col.cstep + 3) / 4;
-                // pack1 groups consecutive column rows into a single output tile
-                const int rows_per_tile = out_elempack == 4 ? 1 : (use_subgroup_gemm && elempack == 4 ? 2 : 4);
                 dispatcher.h = (top_blob_col.c + rows_per_tile - 1) / rows_per_tile;
                 dispatcher.c = 1;
 

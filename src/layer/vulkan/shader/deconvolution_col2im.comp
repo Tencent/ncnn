@@ -99,8 +99,12 @@ void main()
 
     const afp bias = bias_term == 1 ? buffer_ld1(bias_data, channel) : afp(0.f);
     const afp a = sum_output(gx, gy, channel, bias);
-    const bool wrap = gx + 1 == width;
-    const afp b = !wrap || gy + 1 < height ? sum_output(wrap ? 0 : gx + 1, gy + int(wrap), channel, bias) : afp(0.f);
+
+    const int next_x = gx + 1 == width ? 0 : gx + 1;
+    const int next_y = gy + int(next_x == 0);
+    afp b = afp(0.f);
+    if (next_y < height)
+        b = sum_output(next_x, next_y, channel, bias);
 
     // the final unmatched half belongs to channel padding
     const int index = (channel * psc(outcstep) + gy * width + gx) / 2;
