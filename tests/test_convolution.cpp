@@ -888,7 +888,7 @@ static int test_convolution_scalar_activation_boundaries()
 }
 
 #if NCNN_VULKAN
-static int test_convolution_subgroup_gemm()
+static int test_convolution_vulkan_gemm(bool local_memory, bool subgroup)
 {
     if (ncnn::get_gpu_count() == 0)
         return 0;
@@ -898,8 +898,8 @@ static int test_convolution_subgroup_gemm()
     opt.use_sgemm_convolution = true;
     opt.use_winograd_convolution = false;
     opt.use_cooperative_matrix = false;
-    opt.use_shader_local_memory = false;
-    opt.use_subgroup_ops = true;
+    opt.use_shader_local_memory = local_memory;
+    opt.use_subgroup_ops = subgroup;
     opt.use_fp16_storage = false;
     opt.use_fp16_arithmetic = false;
     opt.use_fp16_packed = true;
@@ -939,7 +939,10 @@ int main()
            || test_convolution_bf16_winograd_hardswish_boundaries()
            || test_convolution_scalar_activation_boundaries()
 #if NCNN_VULKAN
-           || test_convolution_subgroup_gemm()
+           || test_convolution_vulkan_gemm(false, false)
+           || test_convolution_vulkan_gemm(false, true)
+           || test_convolution_vulkan_gemm(true, true)
+           || test_convolution_vulkan_gemm(true, false)
 #endif // NCNN_VULKAN
 #if NCNN_VALIDATION
            || test_convolution_load_param()

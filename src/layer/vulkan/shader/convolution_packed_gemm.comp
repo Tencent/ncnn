@@ -3,6 +3,19 @@
 
 #version 450
 
+#if NCNN_shader_local_memory && NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_quad && ncnn_subgroupSize >= 4 && ncnn_subgroupSize <= 64
+#if ncnn_vendorID == 0x13b5 && (NCNN_fp16_packed || NCNN_fp16_storage || NCNN_bf16_packed)
+#define BROADCAST_PACKED_WEIGHTS 1
+#elif ncnn_vendorID == 0x1002 && (NCNN_fp16_packed || NCNN_fp16_storage) && !NCNN_fp16_arithmetic
+#define SPLIT_K_PAIR 1
+#endif
+#endif
+
+#if BROADCAST_PACKED_WEIGHTS || SPLIT_K_PAIR
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_quad : require
+#endif
+
 #extension GL_GOOGLE_include_directive : enable
 #include "vulkan_activation.comp"
 
@@ -41,7 +54,11 @@ layout(binding = 1) writeonly buffer top_blob_1 { sfp top_blob_data_1[]; };
 // vec4 view (for pack4 input/output access, weight/bias always vec4)
 layout(binding = 2) readonly buffer bottom_blob_4 { sfpvec4 bottom_blob_data_4[]; };
 layout(binding = 3) writeonly buffer top_blob_4 { sfpvec4 top_blob_data_4[]; };
+#if BROADCAST_PACKED_WEIGHTS
+layout(binding = 4) readonly buffer weight_blob { uvec2 weight_data[]; };
+#else
 layout(binding = 4) readonly buffer weight_blob { sfpvec4 weight_data[]; };
+#endif
 layout(binding = 5) readonly buffer bias_blob { sfpvec4 bias_data[]; };
 
 layout(push_constant) uniform parameter
@@ -60,19 +77,92 @@ layout(push_constant) uniform parameter
 } p;
 
 #if NCNN_shader_local_memory
-shared lfpvec4 tmp_v[8][LOCAL_MEMORY_UNROLL_INCH][4];
-shared lfpvec4 tmp_k[8][LOCAL_MEMORY_UNROLL_INCH][4];
+// adjacent x lanes read consecutive input vectors and share the same weights
+shared lfpvec4 tmp_v[LOCAL_MEMORY_UNROLL_INCH][4][8];
+
+#if BROADCAST_PACKED_WEIGHTS
+afpvec4 unpack_weight(uvec2 words)
+{
+#if NCNN_bf16_packed
+    return vec4(unpackBFloat2x16(words.x), unpackBFloat2x16(words.y));
+#elif NCNN_fp16_arithmetic
+    return afpvec4(unpackFloat2x16(words.x), unpackFloat2x16(words.y));
+#else
+    return vec4(unpackHalf2x16(words.x), unpackHalf2x16(words.y));
+#endif
+}
+
+// each quad loads one matrix and shares the packed words before conversion
+afpmat4 load_weight(int offset, int i, int ly)
+{
+    uvec2 words = weight_data[offset + i * 4 + int(gl_SubgroupInvocationID % 4u)];
+    return afpmat4(unpack_weight(subgroupQuadBroadcast(words, 0)),
+                   unpack_weight(subgroupQuadBroadcast(words, 1)),
+                   unpack_weight(subgroupQuadBroadcast(words, 2)),
+                   unpack_weight(subgroupQuadBroadcast(words, 3)));
+}
+#else
+shared lfpvec4 tmp_k[LOCAL_MEMORY_UNROLL_INCH][8][4];
+
+afpmat4 load_weight(int offset, int i, int ly)
+{
+    return afpmat4(lfp2afpvec4(tmp_k[i][ly][0]),
+                   lfp2afpvec4(tmp_k[i][ly][1]),
+                   lfp2afpvec4(tmp_k[i][ly][2]),
+                   lfp2afpvec4(tmp_k[i][ly][3]));
+}
+#endif
+
+lfpvec4 load_input(int z, int base)
+{
+    const int maxk = kernel_w * kernel_h;
+    const int sz = z / maxk;
+    const int k = z % maxk;
+    const int pos = base + k / kernel_w * dilation_h * psc(w) + k % kernel_w * dilation_w;
+    if (elempack == 4)
+        return buffer_sm4(bottom_blob_data_4, sz * psc(cstep) + pos);
+
+    const int ch = sz * 4;
+    afp a0 = buffer_ld1(bottom_blob_data_1, ch * psc(cstep) + pos);
+    afp a1 = ch + 1 < psc(num_input) ? buffer_ld1(bottom_blob_data_1, (ch + 1) * psc(cstep) + pos) : afp(0.f);
+    afp a2 = ch + 2 < psc(num_input) ? buffer_ld1(bottom_blob_data_1, (ch + 2) * psc(cstep) + pos) : afp(0.f);
+    afp a3 = ch + 3 < psc(num_input) ? buffer_ld1(bottom_blob_data_1, (ch + 3) * psc(cstep) + pos) : afp(0.f);
+    return afp2lfpvec4(afpvec4(a0, a1, a2, a3));
+}
 #endif
 
 void main()
 {
-    int gx = int(gl_GlobalInvocationID.x) * 4;
-    int gy = int(gl_GlobalInvocationID.y);
-
     const int outsize = psc(outw) * psc(outh);
+#if NCNN_shader_local_memory
+    const bool interleave = false;
+#else
+    // keep adjacent invocations on adjacent packed pixels
+    const bool interleave = elempack == 4 && out_elempack == 4;
+#endif
+    const int step_x = interleave ? (outsize - 1) / 4 + 1 : 1;
 
-#if !NCNN_shader_local_memory
-    if (gx >= outsize || gy >= psc(outc))
+#if BROADCAST_PACKED_WEIGHTS || SPLIT_K_PAIR
+    // keep all lanes of a quad in the same output channel group
+    const int lane = int(gl_SubgroupID * gl_SubgroupSize + gl_SubgroupInvocationID);
+    const int lx = lane % 8;
+    const int ly = lane / 8;
+    const int gx = (int(gl_WorkGroupID.x) * 8 + lx) * 4;
+    const int gy = int(gl_WorkGroupID.y) * 8 + ly;
+#else
+    const int gx = int(gl_GlobalInvocationID.x) * (interleave ? 1 : 4);
+    const int gy = int(gl_GlobalInvocationID.y);
+#if NCNN_shader_local_memory
+    const int lx = int(gl_LocalInvocationID.x);
+    const int ly = int(gl_LocalInvocationID.y);
+#endif
+#endif
+
+#if NCNN_shader_local_memory
+    const int load_y = min(gy, psc(outc) - 1);
+#else
+    const int load_y = gy;
+    if (gx >= (interleave ? step_x : outsize) || gy >= psc(outc))
         return;
 #endif
 
@@ -83,7 +173,7 @@ void main()
 
     if (bias_term == 1)
     {
-        afpvec4 b = buffer_ld4(bias_data, gy);
+        afpvec4 b = buffer_ld4(bias_data, load_y);
         sum0 = b;
         sum1 = b;
         sum2 = b;
@@ -103,7 +193,7 @@ void main()
     const int maxk = kernel_w * kernel_h;
     const int N = psc(c) * maxk;
 
-    const ivec4 gx4 = gx + ivec4(0, 1, 2, 3);
+    const ivec4 gx4 = min(gx + step_x * ivec4(0, 1, 2, 3), ivec4(outsize - 1));
 
     const ivec4 sy4 = gx4 / psc(outw);
     const ivec4 sx4 = gx4 % psc(outw);
@@ -111,74 +201,64 @@ void main()
     const ivec4 sxs4 = sx4 * stride_w;
     const ivec4 sys4 = sy4 * stride_h;
 
-    int w_offset = gy * N * 4;
+    int w_offset = load_y * N * 4;
 
 #if NCNN_shader_local_memory
-    const int lx = int(gl_LocalInvocationID.x);
-    const int ly = int(gl_LocalInvocationID.y);
+#if SPLIT_K_PAIR
+    // each lane accumulates alternating k steps for both sets of pixels
+    const int first_k = lx % 2;
+    const int step_k = 2;
+    afpvec4 peer0 = afpvec4(0.f);
+    afpvec4 peer1 = afpvec4(0.f);
+    afpvec4 peer2 = afpvec4(0.f);
+    afpvec4 peer3 = afpvec4(0.f);
+#else
+    const int first_k = 0;
+    const int step_k = 1;
+#endif
 
+    const int base = sys4[ly % 4] * psc(w) + sxs4[ly % 4];
+
+    // keep the full tile loop at a fixed trip count
     int z = 0;
     for (; z + (LOCAL_MEMORY_UNROLL_INCH - 1) < N; z += LOCAL_MEMORY_UNROLL_INCH)
     {
-        if (ly < 4)
+        for (int j = 0; j < LOCAL_MEMORY_UNROLL_INCH; j += 2)
         {
-            for (int z4 = 0; z4 < LOCAL_MEMORY_UNROLL_INCH; z4++)
-            {
-                const int sz = (z + z4) / maxk;
-                const int k = (z + z4) % maxk;
-
-                const int ky = k / kernel_w;
-                const int kx = k % kernel_w;
-
-                if (elempack == 4)
-                {
-                    const int v_offset = sz * psc(cstep) + (sys4[ly] + ky * dilation_h) * psc(w) + sxs4[ly] + kx * dilation_w;
-                    tmp_v[lx][z4][ly] = buffer_sm4(bottom_blob_data_4, v_offset);
-                }
-                else // elempack == 1
-                {
-                    // sz is a group of 4 scalar channels, read 4 scalar values and pack into vec4
-                    const int base_spatial = (sys4[ly] + ky * dilation_h) * psc(w) + sxs4[ly] + kx * dilation_w;
-                    const int ch0 = sz * 4;
-
-                    afp a0 = buffer_ld1(bottom_blob_data_1, ch0 * psc(cstep) + base_spatial);
-                    afp a1 = (ch0 + 1 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 1) * psc(cstep) + base_spatial) : afp(0.f);
-                    afp a2 = (ch0 + 2 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 2) * psc(cstep) + base_spatial) : afp(0.f);
-                    afp a3 = (ch0 + 3 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 3) * psc(cstep) + base_spatial) : afp(0.f);
-
-                    tmp_v[lx][z4][ly] = afp2lfpvec4(afpvec4(a0, a1, a2, a3));
-                }
-            }
+            const int z4 = j + ly / 4;
+            tmp_v[z4][ly % 4][lx] = load_input(z + z4, base);
         }
 
-        if (lx < 4)
+#if !BROADCAST_PACKED_WEIGHTS
+        for (int j = 0; j < LOCAL_MEMORY_UNROLL_INCH; j += 2)
         {
-            for (int z4 = 0; z4 < LOCAL_MEMORY_UNROLL_INCH; z4++)
-            {
-                tmp_k[ly][z4][lx] = buffer_sm4(weight_data, w_offset + z4 * 4 + lx);
-            }
+            const int z4 = j + lx / 4;
+            tmp_k[z4][ly][lx % 4] = buffer_sm4(weight_data, w_offset + z4 * 4 + lx % 4);
         }
+#endif
 
         barrier();
 
-        for (int z4 = 0; z4 < LOCAL_MEMORY_UNROLL_INCH; z4++)
+        for (int z4 = first_k; z4 < LOCAL_MEMORY_UNROLL_INCH; z4 += step_k)
         {
-            afpvec4 v0 = lfp2afpvec4(tmp_v[lx][z4][0]);
-            afpvec4 v1 = lfp2afpvec4(tmp_v[lx][z4][1]);
-            afpvec4 v2 = lfp2afpvec4(tmp_v[lx][z4][2]);
-            afpvec4 v3 = lfp2afpvec4(tmp_v[lx][z4][3]);
+            afpvec4 v0 = lfp2afpvec4(tmp_v[z4][0][lx]);
+            afpvec4 v1 = lfp2afpvec4(tmp_v[z4][1][lx]);
+            afpvec4 v2 = lfp2afpvec4(tmp_v[z4][2][lx]);
+            afpvec4 v3 = lfp2afpvec4(tmp_v[z4][3][lx]);
 
-            afpvec4 k0 = lfp2afpvec4(tmp_k[ly][z4][0]);
-            afpvec4 k1 = lfp2afpvec4(tmp_k[ly][z4][1]);
-            afpvec4 k2 = lfp2afpvec4(tmp_k[ly][z4][2]);
-            afpvec4 k3 = lfp2afpvec4(tmp_k[ly][z4][3]);
-
-            afpmat4 k = afpmat4(k0, k1, k2, k3);
+            afpmat4 k = load_weight(w_offset, z4, ly);
 
             sum0 += v0 * k;
             sum1 += v1 * k;
             sum2 += v2 * k;
             sum3 += v3 * k;
+
+#if SPLIT_K_PAIR
+            peer0 += lfp2afpvec4(tmp_v[z4][0][lx ^ 1]) * k;
+            peer1 += lfp2afpvec4(tmp_v[z4][1][lx ^ 1]) * k;
+            peer2 += lfp2afpvec4(tmp_v[z4][2][lx ^ 1]) * k;
+            peer3 += lfp2afpvec4(tmp_v[z4][3][lx ^ 1]) * k;
+#endif
         }
 
         w_offset += LOCAL_MEMORY_UNROLL_INCH * 4;
@@ -190,90 +270,80 @@ void main()
     {
         const int remain = N - z;
 
-        if (ly < 4)
+        for (int z4 = ly / 4; z4 < remain; z4 += 2)
         {
-            for (int z4 = 0; z4 < remain; z4++)
-            {
-                const int sz = (z + z4) / maxk;
-                const int k = (z + z4) % maxk;
-
-                const int ky = k / kernel_w;
-                const int kx = k % kernel_w;
-
-                if (elempack == 4)
-                {
-                    const int v_offset = sz * psc(cstep) + (sys4[ly] + ky * dilation_h) * psc(w) + sxs4[ly] + kx * dilation_w;
-                    tmp_v[lx][z4][ly] = buffer_sm4(bottom_blob_data_4, v_offset);
-                }
-                else // elempack == 1
-                {
-                    const int base_spatial = (sys4[ly] + ky * dilation_h) * psc(w) + sxs4[ly] + kx * dilation_w;
-                    const int ch0 = sz * 4;
-
-                    afp a0 = buffer_ld1(bottom_blob_data_1, ch0 * psc(cstep) + base_spatial);
-                    afp a1 = (ch0 + 1 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 1) * psc(cstep) + base_spatial) : afp(0.f);
-                    afp a2 = (ch0 + 2 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 2) * psc(cstep) + base_spatial) : afp(0.f);
-                    afp a3 = (ch0 + 3 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 3) * psc(cstep) + base_spatial) : afp(0.f);
-
-                    tmp_v[lx][z4][ly] = afp2lfpvec4(afpvec4(a0, a1, a2, a3));
-                }
-            }
+            tmp_v[z4][ly % 4][lx] = load_input(z + z4, base);
         }
 
-        if (lx < 4)
+#if !BROADCAST_PACKED_WEIGHTS
+        for (int z4 = lx / 4; z4 < remain; z4 += 2)
         {
-            for (int z4 = 0; z4 < remain; z4++)
-            {
-                tmp_k[ly][z4][lx] = buffer_sm4(weight_data, w_offset + z4 * 4 + lx);
-            }
+            tmp_k[z4][ly][lx % 4] = buffer_sm4(weight_data, w_offset + z4 * 4 + lx % 4);
         }
+#endif
 
         barrier();
 
-        for (int z4 = 0; z4 < remain; z4++)
+        for (int z4 = first_k; z4 < remain; z4 += step_k)
         {
-            afpvec4 v0 = lfp2afpvec4(tmp_v[lx][z4][0]);
-            afpvec4 v1 = lfp2afpvec4(tmp_v[lx][z4][1]);
-            afpvec4 v2 = lfp2afpvec4(tmp_v[lx][z4][2]);
-            afpvec4 v3 = lfp2afpvec4(tmp_v[lx][z4][3]);
+            afpvec4 v0 = lfp2afpvec4(tmp_v[z4][0][lx]);
+            afpvec4 v1 = lfp2afpvec4(tmp_v[z4][1][lx]);
+            afpvec4 v2 = lfp2afpvec4(tmp_v[z4][2][lx]);
+            afpvec4 v3 = lfp2afpvec4(tmp_v[z4][3][lx]);
 
-            afpvec4 k0 = lfp2afpvec4(tmp_k[ly][z4][0]);
-            afpvec4 k1 = lfp2afpvec4(tmp_k[ly][z4][1]);
-            afpvec4 k2 = lfp2afpvec4(tmp_k[ly][z4][2]);
-            afpvec4 k3 = lfp2afpvec4(tmp_k[ly][z4][3]);
-
-            afpmat4 k = afpmat4(k0, k1, k2, k3);
+            afpmat4 k = load_weight(w_offset, z4, ly);
 
             sum0 += v0 * k;
             sum1 += v1 * k;
             sum2 += v2 * k;
             sum3 += v3 * k;
+
+#if SPLIT_K_PAIR
+            peer0 += lfp2afpvec4(tmp_v[z4][0][lx ^ 1]) * k;
+            peer1 += lfp2afpvec4(tmp_v[z4][1][lx ^ 1]) * k;
+            peer2 += lfp2afpvec4(tmp_v[z4][2][lx ^ 1]) * k;
+            peer3 += lfp2afpvec4(tmp_v[z4][3][lx ^ 1]) * k;
+#endif
         }
     }
 #else
+    const ivec4 origin = sys4 * psc(w) + sxs4;
+    int sz = 0;
+    int spatial = 0;
+    int end_row = kernel_w;
+    int end_channel = maxk;
     for (int z = 0; z < N; z++)
     {
-        const int sz = z / maxk;
-        const int kk = z % maxk;
-
-        const int ky = kk / kernel_w;
-        const int kx = kk % kernel_w;
-
         afpvec4 v0, v1, v2, v3;
 
         if (elempack == 4)
         {
-            const ivec4 v_offset = sz * psc(cstep) + (sys4 + ky * dilation_h) * psc(w) + sxs4 + kx * dilation_w;
+            const ivec4 v_offset = sz * psc(cstep) + origin + spatial;
 
             v0 = buffer_ld4(bottom_blob_data_4, v_offset.r);
             v1 = buffer_ld4(bottom_blob_data_4, v_offset.g);
             v2 = buffer_ld4(bottom_blob_data_4, v_offset.b);
             v3 = buffer_ld4(bottom_blob_data_4, v_offset.a);
+
+            spatial += dilation_w;
+            if (z + 1 == end_row)
+            {
+                end_row += kernel_w;
+                spatial += dilation_h * psc(w) - kernel_w * dilation_w;
+                if (z + 1 == end_channel)
+                {
+                    end_channel += maxk;
+                    sz++;
+                    spatial = 0;
+                }
+            }
         }
         else // elempack == 1
         {
-            // sz is group index for 4 scalar channels
-            const int ch0 = sz * 4;
+            const int ch0 = z / maxk * 4;
+            const int kk = z % maxk;
+            const int ky = kk / kernel_w;
+            const int kx = kk % kernel_w;
             const ivec4 base_spatial = (sys4 + ky * dilation_h) * psc(w) + sxs4 + kx * dilation_w;
 
             // read 4 input channels for each of 4 spatial positions
@@ -320,6 +390,13 @@ void main()
 #endif
 
 #if NCNN_shader_local_memory
+#if SPLIT_K_PAIR
+    sum0 += subgroupQuadSwapHorizontal(peer0);
+    sum1 += subgroupQuadSwapHorizontal(peer1);
+    sum2 += subgroupQuadSwapHorizontal(peer2);
+    sum3 += subgroupQuadSwapHorizontal(peer3);
+#endif
+
     if (gx >= outsize || gy >= psc(outc))
         return;
 #endif
@@ -334,9 +411,9 @@ void main()
         const int gi = gy * psc(outcstep) + gx;
 
         buffer_st4(top_blob_data_4, gi, sum0);
-        if (gx + 1 < outsize) buffer_st4(top_blob_data_4, gi + 1, sum1);
-        if (gx + 2 < outsize) buffer_st4(top_blob_data_4, gi + 2, sum2);
-        if (gx + 3 < outsize) buffer_st4(top_blob_data_4, gi + 3, sum3);
+        if (gx + step_x < outsize) buffer_st4(top_blob_data_4, gi + step_x, sum1);
+        if (gx + step_x * 2 < outsize) buffer_st4(top_blob_data_4, gi + step_x * 2, sum2);
+        if (gx + step_x * 3 < outsize) buffer_st4(top_blob_data_4, gi + step_x * 3, sum3);
     }
     else // out_elempack == 1
     {

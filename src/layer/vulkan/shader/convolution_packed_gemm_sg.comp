@@ -16,7 +16,11 @@
 #extension GL_GOOGLE_include_directive : enable
 #include "vulkan_activation.comp"
 
-#if NCNN_fp16_packed && !NCNN_fp16_arithmetic && !NCNN_bf16_packed && !NCNN_bf16_storage
+// four quads share packed pixels across four output channels
+#if ncnn_subgroupSize == 16 && (NCNN_fp16_packed || NCNN_fp16_storage || NCNN_bf16_packed) && !NCNN_bf16_storage
+#define PACKED_QUAD_TILE       1
+#define PACKED_INPUT_BROADCAST 1
+#elif NCNN_fp16_packed && !NCNN_fp16_arithmetic && !NCNN_bf16_packed && !NCNN_bf16_storage
 #define PACKED_INPUT_BROADCAST 1
 #endif
 
@@ -51,7 +55,11 @@ layout(binding = 0) readonly buffer bottom_blob_1 { sfp bottom_blob_data_1[]; };
 layout(binding = 1) writeonly buffer top_blob_1 { sfp top_blob_data_1[]; };
 
 #if ncnn_subgroup_quad
+#if PACKED_INPUT_BROADCAST
+layout(binding = 2) readonly buffer bottom_blob_4 { uvec2 bottom_blob_data_4[]; };
+#else
 layout(binding = 2) readonly buffer bottom_blob_4 { sfpvec4 bottom_blob_data_4[]; };
+#endif
 layout(binding = 4) readonly buffer weight_blob { sfpvec4 weight_data[]; };
 #else
 layout(binding = 1) writeonly buffer top_blob_2 { sfpvec2 top_blob_data_2[]; };
@@ -78,24 +86,36 @@ layout(push_constant) uniform parameter
 
 #if ncnn_subgroup_quad
 #if PACKED_INPUT_BROADCAST
-vec4 unpack_input(uvec2 words)
+afpvec4 unpack_input(uvec2 words)
 {
+#if NCNN_bf16_packed
+    return vec4(unpackBFloat2x16(words.x), unpackBFloat2x16(words.y));
+#elif NCNN_fp16_arithmetic
+    return afpvec4(unpackFloat2x16(words.x), unpackFloat2x16(words.y));
+#else
     return vec4(unpackHalf2x16(words.x), unpackHalf2x16(words.y));
+#endif
 }
 
-mat4 broadcast_packed_input(uvec2 words)
+afpmat4 broadcast_packed_input(uvec2 words)
 {
-    return mat4(unpack_input(subgroupQuadBroadcast(words, 0)),
-                unpack_input(subgroupQuadBroadcast(words, 1)),
-                unpack_input(subgroupQuadBroadcast(words, 2)),
-                unpack_input(subgroupQuadBroadcast(words, 3)));
+    return afpmat4(unpack_input(subgroupQuadBroadcast(words, 0)),
+                   unpack_input(subgroupQuadBroadcast(words, 1)),
+                   unpack_input(subgroupQuadBroadcast(words, 2)),
+                   unpack_input(subgroupQuadBroadcast(words, 3)));
 }
 #endif
 
 afpvec4 load_input(int spatial, int group)
 {
     if (elempack == 4)
+    {
+#if PACKED_INPUT_BROADCAST
+        return unpack_input(bottom_blob_data_4[group * psc(cstep) + spatial]);
+#else
         return buffer_ld4(bottom_blob_data_4, group * psc(cstep) + spatial);
+#endif
+    }
 
     const int channel = group * 4;
     const int step = psc(cstep);
@@ -113,16 +133,25 @@ void main()
     // each quad computes a tile of four pixels and four output channels
     const int lane = int(gl_SubgroupInvocationID);
     const int lane_in_quad = lane % 4;
+#if PACKED_QUAD_TILE
+    // visit output channels first so neighboring workgroups reuse the same input tile
+    const bool channel_first = elempack == 4 && out_elempack == 4;
+    const uint tile = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    const uint block = channel_first ? tile / uint(psc(outc)) : gl_WorkGroupID.x;
+    const int row = channel_first ? int(tile % uint(psc(outc))) : int(gl_WorkGroupID.y);
+    const int x = int(block * gl_SubgroupSize) + lane;
+    const bool share_input = true;
+#else
     const int x = int(gl_WorkGroupID.x * gl_SubgroupSize) + lane;
     const int row = int(gl_WorkGroupID.y);
+    const bool share_input = elempack == 1 || out_elempack == 1;
+#endif
     const int outsize = psc(outw) * psc(outh);
     const int spatial = min(x, outsize - 1);
     const int sy = spatial / psc(outw) * stride_h;
     const int sx = spatial % psc(outw) * stride_w;
 
-    // with pack1 input or output, a lane accumulates four pixels for one channel
-    // with pack4 input and output, a lane accumulates four channels for one pixel
-    const bool share_input = elempack == 1 || out_elempack == 1;
+    // each lane accumulates four pixels for one channel when sharing input
     afpvec4 sum = afpvec4(0.f);
     if (bias_term == 1)
     {
@@ -139,11 +168,11 @@ void main()
             for (int kx = 0; kx < kernel_w; kx++)
             {
 #if PACKED_INPUT_BROADCAST
-                if (elempack == 4 && out_elempack == 1)
+                if (elempack == 4 && share_input)
                 {
                     const uvec2 a = bottom_blob_data_4[group * psc(cstep) + offset + kx * dilation_w];
-                    const vec4 weight = buffer_ld4(weight_data, weight_index + lane_in_quad);
-                    const mat4 inputs = broadcast_packed_input(a);
+                    const afpvec4 weight = buffer_ld4(weight_data, weight_index + lane_in_quad);
+                    const afpmat4 inputs = broadcast_packed_input(a);
                     sum += weight * inputs;
                 }
                 else
@@ -208,11 +237,6 @@ void main()
     }
 }
 #else
-afpvec2 reduce_pair(afpvec2 value)
-{
-    return value + subgroupShuffleXor(value, 1u);
-}
-
 afpvec2 load_pixels(int channel, int pixel, int delta)
 {
     const int index = channel * psc(cstep) + pixel;
@@ -248,10 +272,8 @@ void main()
     const ivec2 positions = min(x + ivec2(0, 1), ivec2(outsize - 1));
     const ivec2 input_indices = positions / psc(outw) * stride_h * psc(w) + positions % psc(outw) * stride_w;
     const int delta = input_indices.g - input_indices.r;
-    afpvec2 sum0 = afpvec2(0.f);
-    afpvec2 sum1 = afpvec2(0.f);
-    afpvec2 sum2 = afpvec2(0.f);
-    afpvec2 sum3 = afpvec2(0.f);
+    afpvec4 first = afpvec4(0.f);
+    afpvec4 second = afpvec4(0.f);
 
     const int group_size = kernel_w * kernel_h * 8;
     int weight_index = row * psc(c) * group_size + parity;
@@ -287,30 +309,28 @@ void main()
                 const afpvec2 w1 = buffer_ld2(weight_data, weight_index + 2);
                 const afpvec2 w2 = buffer_ld2(weight_data, weight_index + 4);
                 const afpvec2 w3 = buffer_ld2(weight_data, weight_index + 6);
-                sum0 += a * w0.r;
-                sum0 += b * w0.g;
-                sum1 += a * w1.r;
-                sum1 += b * w1.g;
-                sum2 += a * w2.r;
-                sum2 += b * w2.g;
-                sum3 += a * w3.r;
-                sum3 += b * w3.g;
+                const afpvec4 lo = afpvec4(w0.r, w1.r, w2.r, w3.r);
+                const afpvec4 hi = afpvec4(w0.g, w1.g, w2.g, w3.g);
+                first += a.r * lo;
+                first += b.r * hi;
+                second += a.g * lo;
+                second += b.g * hi;
                 weight_index += 8;
             }
         }
     }
 
-    sum0 = reduce_pair(sum0);
-    sum1 = reduce_pair(sum1);
-    sum2 = reduce_pair(sum2);
-    sum3 = reduce_pair(sum3);
-
+    // exchange only the four partial sums owned by the other lane
+    const afpvec4 lo = out_elempack == 4 ? first : afpvec4(first.rg, second.rg);
+    const afpvec4 hi = out_elempack == 4 ? second : afpvec4(first.ba, second.ba);
+    const afpvec4 other = subgroupShuffleXor(parity == 0 ? hi : lo, 1u);
+    const afpvec4 sum = (parity == 0 ? lo : hi) + other;
     const afpvec4 bias = bias_term == 1 ? buffer_ld4(bias_data, row) : afpvec4(0.f);
     if (out_elempack == 4)
     {
         if (x + parity < outsize)
         {
-            const afpvec4 value = afpvec4(sum0[parity], sum1[parity], sum2[parity], sum3[parity]) + bias;
+            const afpvec4 value = sum + bias;
             buffer_st4(top_blob_data_4, row * psc(outcstep) + x + parity, activation_afpvec4(value, activation_type, activation_param_0, activation_param_1));
         }
     }
@@ -320,8 +340,8 @@ void main()
             return;
 
         const int channel = row * 4 + parity * 2;
-        const afpvec2 a = (parity == 0 ? sum0 : sum2) + bias[parity * 2];
-        const afpvec2 b = (parity == 0 ? sum1 : sum3) + bias[parity * 2 + 1];
+        const afpvec2 a = sum.rb + bias[parity * 2];
+        const afpvec2 b = sum.ga + bias[parity * 2 + 1];
         if (channel < psc(num_output))
             store_pixels(x, outsize, channel, afpvec2(activation_afp(a.r, activation_type, activation_param_0, activation_param_1), activation_afp(a.g, activation_type, activation_param_0, activation_param_1)));
         if (channel + 1 < psc(num_output))
