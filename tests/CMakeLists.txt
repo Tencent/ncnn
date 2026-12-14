@@ -55,7 +55,14 @@ endif()
 if(NCNN_PIXEL)
     ncnn_add_test(mat_pixel_resize)
     ncnn_add_test(mat_pixel)
-    ncnn_add_test(squeezenet)
+
+    add_executable(test_squeezenet test_squeezenet.cpp)
+    target_link_libraries(test_squeezenet PRIVATE ncnntestutil ncnn)
+    set_property(TARGET test_squeezenet PROPERTY FOLDER "tests")
+    foreach(i RANGE 0 5)
+        add_test(NAME test_squeezenet_${i} COMMAND ${CMAKE_COMMAND} -DTEST_EXECUTABLE=$<TARGET_FILE:test_squeezenet> -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/run_test.cmake)
+        set_tests_properties(test_squeezenet_${i} PROPERTIES ENVIRONMENT "TESTS_ARGUMENTS=${i}" COST 1)
+    endforeach()
 endif()
 
 ncnn_add_test(c_api)
@@ -197,3 +204,11 @@ ncnn_add_layer_test(UnaryOp)
 ncnn_add_layer_test(Unfold)
 ncnn_add_layer_test(YoloDetectionOutput)
 ncnn_add_layer_test(Yolov3DetectionOutput)
+
+# start long tests early so other tests can run alongside them
+foreach(name binaryop_3 convolution convolution_2 convolution3d convolutiondepthwise_1 convolutiondepthwise1d
+             gemm_block_quant gemm_nt gemm_nt_int8 permute_packing reduction sdpa_oom)
+    if(TARGET test_${name})
+        set_tests_properties(test_${name} PROPERTIES COST 2)
+    endif()
+endforeach()

@@ -44,15 +44,17 @@ static void permute_order(int dims, int order_type, int* order)
     }
 }
 
-static unsigned char* permute_element(const ncnn::Mat& m, const int* pos)
+static const unsigned char* permute_element(const ncnn::Mat& m, const int* pos, size_t scalar_size)
 {
     const int p = m.elempack;
-    const size_t size = m.elemsize / p;
-    if (m.dims == 2)
-        return (unsigned char*)m.row<unsigned char>(pos[1] / p) + pos[0] * m.elemsize + pos[1] % p * size;
-    if (m.dims == 3)
-        return (unsigned char*)m.channel(pos[2] / p).row<unsigned char>(pos[1]) + pos[0] * m.elemsize + pos[2] % p * size;
-    return (unsigned char*)m.channel(pos[3] / p).depth(pos[2]).row<unsigned char>(pos[1]) + pos[0] * m.elemsize + pos[3] % p * size;
+    const int channel = pos[m.dims - 1];
+    const size_t stride = m.dims == 2 ? m.w : m.cstep;
+    size_t offset = channel / p * stride + pos[0];
+    if (m.dims >= 3)
+        offset += (size_t)pos[1] * m.w;
+    if (m.dims == 4)
+        offset += (size_t)pos[2] * m.w * m.h;
+    return (const unsigned char*)m.data + offset * m.elemsize + channel % p * scalar_size;
 }
 
 static int test_permute_packing(ncnn::Layer* op, int dims, int w, int h, int d, int c, int elempack, int bits, bool packing, int threads, bool unaligned, int cstep_padding = 0)
@@ -96,7 +98,7 @@ static int test_permute_packing(ncnn::Layer* op, int dims, int w, int h, int d, 
             return -1;
         ncnn::Mat out;
         int ret = op->forward(a, out, opt);
-        if (ret != 0 || out.empty())
+        if (ret != 0 || out.empty() || out.dims != dims)
         {
             fprintf(stderr, "permute forward failed dims=%d order=%d pack=%d bits=%d ret=%d\n", dims, o, elempack, bits, ret);
             return -1;
@@ -136,21 +138,25 @@ static int test_permute_packing(ncnn::Layer* op, int dims, int w, int h, int d, 
         }
         size_t total = 1;
         for (int i = 0; i < dims; i++) total *= actual[i];
+        int pos[4] = {0, 0, 0, 0};
+        int srcpos[4] = {0, 0, 0, 0};
         for (size_t i = 0; i < total; i++)
         {
-            size_t v = i;
-            int pos[4] = {0, 0, 0, 0};
-            int srcpos[4] = {0, 0, 0, 0};
-            for (int j = 0; j < dims; j++)
-            {
-                pos[j] = v % actual[j];
-                v /= actual[j];
-                srcpos[order[j]] = pos[j];
-            }
-            if (memcmp(permute_element(a, srcpos), permute_element(out, pos), bits / 8) != 0)
+            const unsigned char* src = permute_element(a, srcpos, bits / 8);
+            const unsigned char* dst = permute_element(out, pos, bits / 8);
+            if (bits == 16 ? memcmp(src, dst, 2) : memcmp(src, dst, 4))
             {
                 fprintf(stderr, "permute data failed dims=%d shape=(%d %d %d %d) order=%d pack=%d outpack=%d bits=%d packing=%d at %zu\n", dims, w, h, d, c, o, elempack, out.elempack, bits, packing, i);
                 return -1;
+            }
+
+            // advance both logical coordinates without dividing the flat index
+            for (int j = 0; j < dims; j++)
+            {
+                srcpos[order[j]] = ++pos[j];
+                if (pos[j] < actual[j])
+                    break;
+                srcpos[order[j]] = pos[j] = 0;
             }
         }
     }
