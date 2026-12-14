@@ -423,6 +423,8 @@ cmake --install .
 
 Set `ARM_CPU` and `ARM_FLOAT_ABI` to match the firmware. The defaults are `cortex-m55` and `hard`. The toolchain uses ncnn's minimal STL and disables threading, OpenMP and runtime CPU dispatch.
 
+The [elf-arm workflow](../../.github/workflows/elf-arm.yml) shows how to link and run tests on QEMU's Cortex-M55 (`mps3-an547`). Its startup code and DDR layout are for the emulator only. Use your board's startup code and linker script for deployment.
+
 ***
 
 ### Build for Hisilicon platform with cross-compiling

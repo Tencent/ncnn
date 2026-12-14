@@ -47,7 +47,29 @@ jobs:
         persist-credentials: false
 
     - name: build
+      if: matrix.cpu != 'cortex-m55'
       run: |
         mkdir build && cd build
         cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=../toolchains/arm-none-eabi.toolchain.cmake -DARM_CPU=${{ matrix.cpu }} -DNCNN_STDIO=OFF -DNCNN_STRING=OFF ..
         cmake --build . -j $(nproc)
+
+    - name: build tests
+      if: matrix.cpu == 'cortex-m55'
+      run: |
+        apt-get install -y --no-install-recommends qemu-system-arm
+        mkdir build && cd build
+        arm-none-eabi-gcc -mcpu=cortex-m55 -mthumb -mfloat-abi=hard -Os -c ../tests/arm/mps3-an547.c -o startup.o
+        cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=../toolchains/arm-none-eabi.toolchain.cmake -DARM_CPU=cortex-m55 -DNCNN_BUILD_TESTS=ON \
+          -DCMAKE_EXE_LINKER_FLAGS="-nostdlib -Wl,-e,reset_handler,--section-start=.vectors=0,-Ttext-segment=0x60000000 $PWD/startup.o" \
+          -DCMAKE_CXX_STANDARD_LIBRARIES="-Wl,--start-group -lc -lm -lrdimon -lgcc -Wl,--end-group" ..
+        cmake --build . -j $(nproc)
+
+    - name: test
+      if: matrix.cpu == 'cortex-m55'
+      run: |
+        cd build
+        export TESTS_EXECUTABLE_LOADER=qemu-system-arm
+        export TESTS_EXECUTABLE_LOADER_ARGUMENTS="-M;mps3-an547;-nographic;-semihosting;-kernel"
+        # Keep emulation time bounded while covering FP16 casts and the INT8 Winograd path.
+        ctest --output-on-failure --no-tests=error --timeout 300 -j $(nproc) \
+          -R '^test_(absval|batchnorm|bias|c_api|cast|clip|convolution|convolution_3a|convolution_4|convolutiondepthwise|convolutiondepthwise_1|datareader|dequantize|eltwise|expression|flatten|gemm|gemm_nt_int8|innerproduct|mat_batch|modelbin|packing|paramdict|pooling|quantize|relu|requantize|scale|softmax|unaryop)$'
