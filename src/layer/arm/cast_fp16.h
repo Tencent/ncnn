@@ -35,7 +35,7 @@ static void cast_fp32_to_fp16_neon(const Mat& bottom_blob, Mat& top_blob, const 
         unsigned short* outptr = top_blob.batch(b).channel(q);
 
         int i = 0;
-#if (__ARM_FP & 2)
+#if __ARM_NEON && (__ARM_FP & 2)
         for (; i + 15 < size; i += 16)
         {
 #if NCNN_GNU_INLINE_ASM
@@ -160,7 +160,7 @@ static void cast_fp32_to_fp16_neon(const Mat& bottom_blob, Mat& top_blob, const 
             outptr += 4;
 #endif // NCNN_GNU_INLINE_ASM
         }
-#endif // (__ARM_FP & 2)
+#endif // __ARM_NEON && (__ARM_FP & 2)
         for (; i < size; i++)
         {
             *outptr++ = float32_to_float16(*ptr++);
@@ -197,7 +197,7 @@ static void cast_fp16_to_fp32_neon(const Mat& bottom_blob, Mat& top_blob, const 
         float* outptr = top_blob.batch(b).channel(q);
 
         int i = 0;
-#if (__ARM_FP & 2)
+#if __ARM_NEON && (__ARM_FP & 2)
         for (; i + 15 < size; i += 16)
         {
 #if NCNN_GNU_INLINE_ASM
@@ -313,7 +313,7 @@ static void cast_fp16_to_fp32_neon(const Mat& bottom_blob, Mat& top_blob, const 
             outptr += 4;
 #endif // NCNN_GNU_INLINE_ASM
         }
-#endif // (__ARM_FP & 2)
+#endif // __ARM_NEON && (__ARM_FP & 2)
         for (; i < size; i++)
         {
             *outptr++ = float16_to_float32(*ptr++);
