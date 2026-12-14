@@ -194,7 +194,7 @@ This converts floating-point `Gemm` layers with dynamic A and constant B and flo
 ### Import GGUF tensors using a custom graph
 
 ```shell
-./ncnngguf2ncnn model.gguf template.ncnn.param out mapping.txt
+./ncnngguf2ncnn model.gguf template.ncnn.param out.ncnn.param out.ncnn.bin mapping.txt
 ```
 
 The mapping selects tensors for one graph, producing `out.ncnn.param` and `out.ncnn.bin`. Give one ncnn layer name, GGUF weight name and optional GGUF bias name per line. Lines starting with `#` are ignored.
@@ -215,9 +215,9 @@ The example script generates maps for the Qwen3-0.6B, Qwen2.5-0.5B and TinyLlama
 model=benchmark/models/llm/qwen3_0.6b
 gguf=Qwen3-0.6B-Q8_0.gguf
 python3 examples/quantize/gguf_llm.py "${model}_decoder.ncnn.param" "${model}_proj_out.ncnn.param" qwen3 --tied
-./ncnngguf2ncnn "$gguf" qwen3.decoder.param qwen3.decoder qwen3.decoder.map
-./ncnngguf2ncnn "$gguf" qwen3.embed.param qwen3.embed qwen3.embed.map
-./ncnngguf2ncnn "$gguf" "${model}_proj_out.ncnn.param" qwen3.proj_out qwen3.proj_out.map
+./ncnngguf2ncnn "$gguf" qwen3.decoder.param qwen3.decoder.ncnn.param qwen3.decoder.ncnn.bin qwen3.decoder.map
+./ncnngguf2ncnn "$gguf" qwen3.embed.param qwen3.embed.ncnn.param qwen3.embed.ncnn.bin qwen3.embed.map
+./ncnngguf2ncnn "$gguf" "${model}_proj_out.ncnn.param" qwen3.proj_out.ncnn.param qwen3.proj_out.ncnn.bin qwen3.proj_out.map
 ```
 
 Use `--tied` when the output projection uses `token_embd.weight`. With these bias-free templates the two generated weight files are identical. Load both graphs with `qwen3.embed.ncnn.bin` to share file-backed pages through `Net::opt.use_mapped_model_loading`. Omit `--tied` when the checkpoint has a separate `output.weight`. For TinyLlama GGUF with adjacent Q/K rotary pairs, use `--interleaved` to set `RotaryEmbed` in the generated decoder template.

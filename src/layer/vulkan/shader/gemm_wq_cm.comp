@@ -12,7 +12,7 @@
 #endif
 
 #if ncnn_vendorID == 0x13b5
-// packed fp16 shared memory uses scalar strides on Mali drivers
+// packed fp16/bf16 shared memory uses scalar strides on Mali drivers
 #define coopMatLoad(m, buf, element, stride, layout) coopMatLoad(m, buf, element, (stride) * 2, layout)
 #endif
 
@@ -47,7 +47,7 @@ layout(push_constant) uniform parameter
     int K;
     int A_hstep;
     int B_hstep;
-    int out_hstep;
+    int outhstep;
     int broadcast_type_C;
     int A_elempack;
     int out_elempack;
@@ -200,7 +200,7 @@ void main()
                 const int j = n + p.N_offset;
                 const int row = output_transpose == 1 ? j : m;
                 const int col = output_transpose == 1 ? m : j;
-                const int index = (row / p.out_elempack * p.out_hstep + col) * p.out_elempack + row % p.out_elempack;
+                const int index = p.out_elempack == 4 ? ((row >> 2) * p.outhstep + col) * 4 + (row & 3) : row * p.outhstep + col;
                 const float scale = block_size == 0 ? uintBitsToFloat(B_descales_data[n]) : 1.f;
                 const float v = alpha * (tmp_out[i] * scale + beta * load_c(m, j));
                 buffer_st1(top_blob_data, index, afp(v));

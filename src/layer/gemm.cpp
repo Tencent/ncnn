@@ -3,9 +3,9 @@
 
 #include "gemm.h"
 
-#include "cpu.h"
-
 #include <limits.h>
+
+#include "cpu.h"
 
 namespace ncnn {
 

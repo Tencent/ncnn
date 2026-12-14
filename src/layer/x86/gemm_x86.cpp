@@ -5873,7 +5873,7 @@ static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_descal
     const int tile_k = std::min(K, TILE_K);
 
     Mat AT((int)(tile_m * tile_k), nn_K, nn_M, 4u, opt.workspace_allocator);
-    Mat BT_dequantized((int)(tile_n * tile_k), 1, nT_B, 4u, opt.workspace_allocator);
+    Mat BT_dequantized((int)(tile_n * tile_k), 1, nT_B, (size_t)4u, opt.workspace_allocator);
     if (AT.empty() || BT_dequantized.empty())
         return -100;
 
@@ -5881,7 +5881,7 @@ static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_descal
     Mat topT;
     if (need_topT)
     {
-        topT.create((int)(tile_n * tile_m), nn_K == 1 ? 1 : nn_M, nT_B, 4u, opt.workspace_allocator);
+        topT.create((int)(tile_n * tile_m), nn_K == 1 ? 1 : nn_M, nT_B, (size_t)4u, opt.workspace_allocator);
         if (topT.empty())
             return -100;
     }

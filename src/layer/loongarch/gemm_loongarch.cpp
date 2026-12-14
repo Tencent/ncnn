@@ -8909,18 +8909,18 @@ static int gemm_BT_loongarch_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_
     const int tile_n = std::min(N, TILE_N);
     const int tile_k = std::min(K, TILE_K);
     Mat AT(tile_m * tile_k, nn_K, nn_M, 4u, opt.workspace_allocator);
-    Mat BT_dequantized(tile_n * tile_k, 1, nT_B, 4u, opt.workspace_allocator);
+    Mat BT_dequantized(tile_n * tile_k, 1, nT_B, (size_t)4u, opt.workspace_allocator);
     if (AT.empty() || BT_dequantized.empty())
         return -100;
 
-    Mat topT(tile_n * tile_m, nn_K == 1 ? 1 : nn_M, nT_B, 4u, opt.workspace_allocator);
+    Mat topT(tile_n * tile_m, nn_K == 1 ? 1 : nn_M, nT_B, (size_t)4u, opt.workspace_allocator);
     if (topT.empty())
         return -100;
 
     Mat CT;
     if (broadcast_type_C == 3)
     {
-        CT.create(tile_n * tile_m, 1, nT_B, 4u, opt.workspace_allocator);
+        CT.create(tile_n * tile_m, 1, nT_B, (size_t)4u, opt.workspace_allocator);
         if (CT.empty())
             return -100;
     }

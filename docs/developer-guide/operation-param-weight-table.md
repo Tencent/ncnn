@@ -123,7 +123,7 @@
 ||1|input_dim|0|
 ||2|bias_term|0|
 ||3|weight_data_size|0|
-||18|int8_scale_term|0|
+||18|quantize_term|0|
 |Exp|0|base|-1.f|
 ||1|scale|1.f|
 ||2|shift|0.f|

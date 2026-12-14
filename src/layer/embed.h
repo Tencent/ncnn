@@ -27,19 +27,23 @@ public:
 
     int weight_data_size;
 
-    int int8_scale_term;
+    union
+    {
+        int quantize_term;
+        int int8_scale_term;
+    };
 
     // model
     Mat weight_data;
     Mat bias_data;
 
+#if NCNN_INT8
+    float weight_data_int8_scale;
+#endif
+
 #if NCNN_WEIGHT_QUANT
     // Q8_0 multipliers, num_output / 32 little-endian fp16 values per row as raw bytes
     Mat weight_data_q8_descales;
-#endif
-
-#if NCNN_INT8
-    float weight_data_int8_scale;
 #endif
 };
 

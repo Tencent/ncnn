@@ -1,7 +1,7 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include "layer/gemm_wq.h"
+#include "gemm_wq.h"
 
 // interleave output columns for each k, two columns per byte
 // descales follow the same column order for each K block

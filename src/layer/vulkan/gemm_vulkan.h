@@ -26,8 +26,8 @@ public:
 protected:
 #if NCNN_WEIGHT_QUANT
     int create_pipeline_wq(const Option& opt);
-    int upload_model_wq(VkTransfer& cmd, const Option& opt);
     int create_pipeline_wq_int8(const Option& opt, bool fuse_convrot_quantize);
+    int upload_model_wq(VkTransfer& cmd, const Option& opt);
     int forward_wq(const std::vector<VkMat>& bottom_blobs, std::vector<VkMat>& top_blobs, VkCompute& cmd, const Option& opt) const;
     int forward_wq_int8(const VkMat& A, const VkMat& C, int M, int broadcast_type_C, VkMat& top_blob, VkCompute& cmd, const Option& opt) const;
 #endif // NCNN_WEIGHT_QUANT

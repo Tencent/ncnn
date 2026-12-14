@@ -196,10 +196,12 @@ static int test_embed_q8_0_model()
     if (ret == 0 && ptr != data + size)
         ret = -1;
 
+    ncnn::Option opt;
+    opt.num_threads = 1;
+    if (ret == 0)
+        ret = op->create_pipeline(opt);
     if (ret == 0)
     {
-        ncnn::Option opt;
-        opt.num_threads = 1;
         ncnn::Mat a(1);
         a.fill<int>(0);
         ncnn::Mat out;
@@ -208,6 +210,7 @@ static int test_embed_q8_0_model()
         ref.fill(1.25f);
         if (ret == 0)
             ret = CompareMat(ref, out);
+        op->destroy_pipeline(opt);
     }
 
     ptr = data;

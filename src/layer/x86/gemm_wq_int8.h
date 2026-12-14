@@ -10540,7 +10540,7 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 _f1 = _mm_mul_ps(_f1, _alpha);
             }
 
-#else // __SSE2__
+#else  // __SSE2__
             float f00 = pp[0];
             float f01 = pp[1];
             float f10 = pp[2];
@@ -10586,7 +10586,6 @@ static void unpack_output_tile_wq_int8(const Mat& topT, const Mat& C, Mat& top_b
                 f10 *= alpha;
                 f11 *= alpha;
             }
-
 #endif // __SSE2__
 
             if (output_elemtype == 1)
@@ -13457,7 +13456,6 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                     pA += 8;
                     pB += 8;
                 }
-
 #endif // __AVX512VNNI__ || (!__AVX512F__ && (__AVXVNNI__ || __AVXVNNIINT8__))
                 sum = _mm_reduce_add_epi32(_sum);
                 for (; kk + 1 < max_kk0; kk += 2)

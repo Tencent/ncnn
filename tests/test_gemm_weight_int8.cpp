@@ -669,6 +669,8 @@ static int test_gemm_weight_int8_dynamic_m(int quantize_term)
         ret = test_layer_opt("Gemm", pd, weights, opt, A, 0.001f, TEST_LAYER_DISABLE_CPU_TESTING);
     }
 #endif // NCNN_VULKAN
+    if (ret != 0)
+        fprintf(stderr, "test_gemm_weight_int8_dynamic_m failed quantize_term=%d ret=%d\n", quantize_term, ret);
     return ret;
 }
 
@@ -701,7 +703,10 @@ static int test_gemm_convrot_small_input()
     ncnn::Option opt = gemm_option();
     opt.use_packing_layout = false;
     opt.use_int8_inference = true;
-    return test_layer_opt("Gemm", pd, weights, opt, A, 0.001f, TEST_LAYER_DISABLE_GPU_TESTING);
+    ret = test_layer_opt("Gemm", pd, weights, opt, A, 0.001f, TEST_LAYER_DISABLE_GPU_TESTING);
+    if (ret != 0)
+        fprintf(stderr, "test_gemm_convrot_small_input failed ret=%d\n", ret);
+    return ret;
 }
 
 static int test_gemm_weight_int8_cpu()

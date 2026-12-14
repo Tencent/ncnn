@@ -1,6 +1,7 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -11,9 +12,9 @@
 #include <algorithm>
 #include <fstream>
 #include <limits>
-#include <sstream>
 #include <map>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -395,7 +396,7 @@ static bool match_mapping(const GGUFReader& gguf, const ncnn::Net& net, const ch
             const ncnn::Embed* op = (const ncnn::Embed*)layer;
             k = op->num_output;
             n = op->input_dim;
-            if (op->int8_scale_term || n <= 0 || (int64_t)n * k != op->weight_data_size)
+            if (op->quantize_term || n <= 0 || (int64_t)n * k != op->weight_data_size)
                 return false;
             if (op->bias_term)
                 bias_size = k;
@@ -445,7 +446,7 @@ static bool write_graph(const GGUFReader& gguf, ModelWriter& net, const std::vec
         else if (layer->type == "Embed")
         {
             ncnn::Embed* op = (ncnn::Embed*)layer;
-            op->int8_scale_term = 900;
+            op->quantize_term = 900;
         }
     }
 
@@ -474,12 +475,18 @@ static bool write_graph(const GGUFReader& gguf, ModelWriter& net, const std::vec
 
 int main(int argc, char** argv)
 {
-    if (argc != 5)
+    if (argc != 6)
     {
-        fprintf(stderr, "Usage: %s model.gguf template.ncnn.param output-prefix mapping.txt\n", argv[0]);
+        fprintf(stderr, "Usage: %s [model.gguf] [template.param] [outparam] [outbin] [mapping.txt]\n", argv[0]);
         fprintf(stderr, "mapping rows: layer weight_tensor [bias_tensor]\n");
         return -1;
     }
+
+    const char* outparam = argv[3];
+    const char* outbin = argv[4];
+    const char* mapping = argv[5];
+    if (!check_output_paths(outparam, outbin, argv[1], argv[2], mapping))
+        return -1;
 
     GGUFFile model(argv[1], "rb");
     if (!model.fp)
@@ -497,24 +504,18 @@ int main(int argc, char** argv)
 
     ModelWriter net;
     std::vector<TensorNames> tensor_names;
-    const std::string prefix = argv[3];
     if (net.load_param(argv[2]) != 0 || net.has_custom_layer)
         return -1;
 
-    const std::string param_path = prefix + ".ncnn.param";
-    const std::string bin_path = prefix + ".ncnn.bin";
-    if (!check_output_paths(param_path.c_str(), bin_path.c_str(), argv[1], argv[2], argv[4]))
-        return -1;
-
-    if (!match_mapping(gguf, net, argv[4], tensor_names))
+    if (!match_mapping(gguf, net, mapping, tensor_names))
     {
-        fprintf(stderr, "invalid GGUF tensor mapping %s\n", argv[4]);
+        fprintf(stderr, "invalid GGUF tensor mapping %s\n", mapping);
         return -1;
     }
 
-    if (!write_graph(gguf, net, tensor_names, param_path.c_str(), bin_path.c_str()))
+    if (!write_graph(gguf, net, tensor_names, outparam, outbin))
     {
-        fprintf(stderr, "failed to write ncnn model for prefix %s\n", prefix.c_str());
+        fprintf(stderr, "failed to write %s or %s\n", outparam, outbin);
         return -1;
     }
 

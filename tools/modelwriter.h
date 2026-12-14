@@ -124,6 +124,30 @@ static bool modelwriter_weight_block_quantize_has_input_scale(int quantize_term)
 {
     return quantize_term % 100 / 10 == 1;
 }
+
+// Check unmapped layers before importing a graph without a base .bin.
+class ModelBinCheck : public ncnn::ModelBin
+{
+public:
+    ModelBinCheck()
+        : has_weight(false)
+    {
+    }
+
+    virtual ncnn::Mat load(int /*w*/, int /*type*/) const
+    {
+        has_weight = true;
+        return ncnn::Mat();
+    }
+
+    mutable bool has_weight;
+};
+
+static inline bool is_weightless_layer(ncnn::Layer* layer)
+{
+    ModelBinCheck mb;
+    return layer->load_model(mb) == 0 && !mb.has_weight;
+}
 #endif // NCNN_WEIGHT_QUANT
 
 // for gen_random_weight
@@ -285,6 +309,7 @@ ModelWriter::ModelWriter()
     : blobs(mutable_blobs()), layers(mutable_layers())
 {
     opt.lightmode = false;
+    storage_type = 0;
     has_custom_layer = false;
     weight_write_error = 0;
     gen_random_weight = false;
@@ -1902,14 +1927,14 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             ncnn::Embed* op_default = (ncnn::Embed*)layer_default;
 
 #if NCNN_WEIGHT_QUANT || NCNN_INT8
-            const bool weight_q8_0 = op->int8_scale_term == 900;
+            const bool weight_q8_0 = op->quantize_term == 900;
 #endif // NCNN_WEIGHT_QUANT || NCNN_INT8
 
             fprintf_param_value(" 0=%d", num_output)
             fprintf_param_value(" 1=%d", input_dim)
             fprintf_param_value(" 2=%d", bias_term)
             fprintf_param_value(" 3=%d", weight_data_size)
-            fprintf_param_value(" 18=%d", int8_scale_term)
+            fprintf_param_value(" 18=%d", quantize_term)
 
 #if NCNN_WEIGHT_QUANT
             if (weight_q8_0)
@@ -1933,7 +1958,7 @@ int ModelWriter::save(const char* parampath, const char* binpath)
 #endif // NCNN_WEIGHT_QUANT
 #if NCNN_INT8
             // write int8_scale data
-            if (op->int8_scale_term && !weight_q8_0)
+            if (op->quantize_term && !weight_q8_0)
             {
                 ncnn::Mat weight_data_int8_scales(1);
                 weight_data_int8_scales[0] = op->weight_data_int8_scale;

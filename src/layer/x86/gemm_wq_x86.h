@@ -1,10 +1,10 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#ifndef LAYER_GEMM_WQ_X86_H
-#define LAYER_GEMM_WQ_X86_H
+#ifndef GEMM_WQ_X86_H
+#define GEMM_WQ_X86_H
 
-#include "layer/gemm_wq.h"
+#include "gemm_wq.h"
 
 static inline void pack_B_tile_descales_x86(const Mat& B_scales, float* pd, int j, int max_jj, int weight_scale_type)
 {
@@ -37,4 +37,4 @@ static inline void pack_B_tile_descales_x86(const Mat& B_scales, float* pd, int 
     pack_B_tile_descales(B_scales, pd, j, max_jj, weight_scale_type);
 }
 
-#endif // LAYER_GEMM_WQ_X86_H
+#endif // GEMM_WQ_X86_H

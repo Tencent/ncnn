@@ -1,9 +1,16 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include <cfloat>
+#include <float.h>
+#include <stdio.h>
+#include <string.h>
+
+#include <fstream>
 #include <locale>
+#include <set>
 #include <sstream>
+#include <string>
+#include <vector>
 
 #include "../modelwriter.h"
 #include "ncnndit_quant.h"
@@ -213,9 +220,10 @@ int main(int argc, char** argv)
 {
     if (argc < 5)
     {
-        fprintf(stderr, "Usage: %s in.param in.bin out.param out.bin [bits=4|6|8] [block=32|64|128] [method=minmax|mseclip] [convrot=auto|group] [act=float|int8] [include=file] [exclude=file] [storage=fp32|fp16|bf16]\n",
-                argv[0]);
-        fprintf(stderr, "       %s in.param in.bin out.param out.bin dit.table [storage=fp32|fp16|bf16]\n", argv[0]);
+        fprintf(stderr, "Usage: %s [inparam] [inbin] [outparam] [outbin] [(key=value)...]\n", argv[0]);
+        fprintf(stderr, "       %s [inparam] [inbin] [outparam] [outbin] [dit.table] [storage=fp32/fp16/bf16]\n", argv[0]);
+        print_dit_quantize_options();
+        fprintf(stderr, "  storage=fp32/fp16/bf16\n");
         return -1;
     }
 

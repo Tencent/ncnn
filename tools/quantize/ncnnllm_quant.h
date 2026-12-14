@@ -4,17 +4,18 @@
 #ifndef NCNNLLM_QUANT_H
 #define NCNNLLM_QUANT_H
 
-#include "layer_type.h"
-#include "layer/gemm.h"
-#include "layer/multiheadattention.h"
-
-#include <algorithm>
-#include <cstdio>
-#include <cstring>
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include <algorithm>
 #include <string>
+
+#include "layer_type.h"
+#include "layer/gemm.h"
+#include "layer/multiheadattention.h"
 
 enum
 {
@@ -495,30 +496,6 @@ static inline bool check_output_paths(const char* outparam, const char* outbin, 
         return false;
     }
     return true;
-}
-
-// Check unmapped layers before importing a graph without a base .bin.
-class ModelBinCheck : public ncnn::ModelBin
-{
-public:
-    ModelBinCheck()
-        : has_weight(false)
-    {
-    }
-
-    virtual ncnn::Mat load(int /*w*/, int /*type*/) const
-    {
-        has_weight = true;
-        return ncnn::Mat();
-    }
-
-    mutable bool has_weight;
-};
-
-static inline bool is_weightless_layer(ncnn::Layer* layer)
-{
-    ModelBinCheck mb;
-    return layer->load_model(mb) == 0 && !mb.has_weight;
 }
 
 #endif // NCNNLLM_QUANT_H

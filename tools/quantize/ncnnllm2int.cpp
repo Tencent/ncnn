@@ -352,17 +352,6 @@ static int read_qweight_file(const char* key, const LLMWeightScale& scale, int K
         return -1;
     }
 
-    fseek(fp, 0, SEEK_END);
-    const long file_size = ftell(fp);
-    fseek(fp, 0, SEEK_SET);
-
-    if (file_size != (long)qweight_bytes)
-    {
-        fprintf(stderr, "%s qweight byte count mismatch expected=%zu got=%ld\n", key, qweight_bytes, file_size);
-        fclose(fp);
-        return -1;
-    }
-
     weight_data_quantized.create(packed_k_bytes, N, (size_t)1u);
     if (weight_data_quantized.empty())
     {
@@ -370,9 +359,9 @@ static int read_qweight_file(const char* key, const LLMWeightScale& scale, int K
         return -100;
     }
 
-    if (fread(weight_data_quantized.data, 1, qweight_bytes, fp) != qweight_bytes)
+    if (fread(weight_data_quantized.data, 1, qweight_bytes, fp) != qweight_bytes || fgetc(fp) != EOF || ferror(fp))
     {
-        fprintf(stderr, "%s fread qweight %s failed\n", key, scale.qweight.c_str());
+        fprintf(stderr, "%s expected %zu bytes in qweight %s\n", key, qweight_bytes, scale.qweight.c_str());
         fclose(fp);
         return -1;
     }
@@ -481,7 +470,7 @@ int NetQuantize::quantize_q8_0(int method)
             ncnn::Embed* op = (ncnn::Embed*)layer;
             const int K = op->num_output;
             const int N = op->input_dim;
-            if (op->int8_scale_term || K <= 0 || K % 32 != 0 || N <= 0 || N > INT_MAX / K
+            if (op->quantize_term || K <= 0 || K % 32 != 0 || N <= 0 || N > INT_MAX / K
                     || op->weight_data_size != N * K || op->weight_data.elemsize != 4u)
             {
                 fprintf(stderr, "skip_embed %s\n", op->name.c_str());
@@ -494,7 +483,7 @@ int NetQuantize::quantize_q8_0(int method)
             if (ret != 0)
                 return ret;
 
-            op->int8_scale_term = 900;
+            op->quantize_term = 900;
             op->weight_data = codes;
             op->weight_data_q8_descales = descales;
         }
@@ -961,8 +950,15 @@ int main(int argc, char** argv)
         const char* key = kv;
         const char* value = eqs + 1;
 
-        if (strcmp(key, "format") == 0 && strcmp(value, "q8_0") == 0)
+        if (strcmp(key, "format") == 0)
+        {
+            if (strcmp(value, "q8_0") != 0)
+            {
+                fprintf(stderr, "unsupported format=%s\n", value);
+                return -1;
+            }
             q8_0 = true;
+        }
         else if (strcmp(key, "method") == 0)
             method = value;
         else if (strcmp(key, "bits") == 0)

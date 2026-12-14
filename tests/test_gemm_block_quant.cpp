@@ -831,6 +831,9 @@ static int test_gemm_3()
 #if NCNN_VULKAN
 static int test_gemm_int4_packed_storage(bool bf16)
 {
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
     ncnn::Layer* reshape = ncnn::create_layer_vulkan("Reshape");
     ncnn::Layer* rmsnorm = ncnn::create_layer_vulkan("RMSNorm");
     const bool supported = reshape && rmsnorm;
@@ -867,7 +870,10 @@ static int test_gemm_int4_packed_storage(bool bf16)
     ncnn::DataReaderFromMemory reader(ptr, data.size());
     if (net.load_param_mem(param) != 0 || !net.layers()[1]->support_vulkan || !net.layers()[3]->support_vulkan
             || net.load_model(reader) != 0 || ptr != data.data() + data.size())
+    {
+        fprintf(stderr, "test_gemm_int4_packed_storage load failed bf16=%d\n", bf16);
         return -1;
+    }
 
     ncnn::Mat A(32, 14);
     for (int i = 0; i < 14; i++)
@@ -899,7 +905,6 @@ static int test_gemm_int4_packed_storage(bool bf16)
         fprintf(stderr, "test_gemm_int4_packed_storage failed bf16=%d\n", bf16);
     return ret;
 }
-
 #endif // NCNN_VULKAN
 
 static int test_gemm_4()
@@ -935,7 +940,8 @@ int main()
 #if NCNN_WEIGHT_QUANT
     return 0
 #if NCNN_VULKAN
-           || (ncnn::get_gpu_count() > 0 && (test_gemm_int4_packed_storage(false) != 0 || test_gemm_int4_packed_storage(true) != 0))
+           || test_gemm_int4_packed_storage(false)
+           || test_gemm_int4_packed_storage(true)
 #endif // NCNN_VULKAN
            || test_gemm_packed_row_size()
            || test_gemm_wq_int8_exact_weight_tail(3)

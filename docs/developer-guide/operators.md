@@ -996,16 +996,16 @@ y = embedding(x)
 | 1         | input_dim     | int   | 0         |                   |
 | 2         | bias_term     | int   | 0         |                   |
 | 3         | weight_data_size | int | 0        |                   |
-| 18        | int8_scale_term| int  | 0         | 900 selects Q8_0 |
+| 18        | quantize_term | int   | 0         | 900 selects Q8_0 |
 
-| weight        | type  | shape                 |
-| ------------- | ----- | --------------------- |
-| weight_data   | float/int8 | [weight_data_size] |
-| bias_term     | float | [num_output]          |
-| weight_data_int8_scales| float | [1]          |
-| weight_data_q8_descales| fp16 | [weight_data_size / 32] for int8_scale_term=900 |
+| weight                  | type       | shape                 |
+| ----------------------- | ---------- | --------------------- |
+| weight_data             | float/int8 | [weight_data_size]    |
+| bias_data               | float      | [num_output]          |
+| weight_data_int8_scale  | float      | [1] for legacy INT8   |
+| weight_data_q8_descales | fp16       | [weight_data_size / 32] for quantize_term=900 |
 
-`int8_scale_term=900` selects Q8_0. `num_output` must be divisible by 32. The binary stores raw signed INT8 rows (`input_dim` rows of `num_output` bytes), optional floating-point bias, then one little-endian FP16 multiplier per 32 weights in each row. The raw arrays are aligned to four bytes. `Embed` decodes the requested rows to FP32 on CPU.
+`quantize_term=900` selects Q8_0. `num_output` must be divisible by 32. The binary stores raw signed INT8 rows (`input_dim` rows of `num_output` bytes), optional floating-point bias, then one little-endian FP16 multiplier per 32 weights in each row. The raw arrays are aligned to four bytes. `Embed` decodes the requested rows to FP32 on CPU.
 
 # Erf
 ```

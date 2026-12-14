@@ -20,9 +20,9 @@ int Embed::load_param(const ParamDict& pd)
     input_dim = pd.get(1, 0);
     bias_term = pd.get(2, 0);
     weight_data_size = pd.get(3, 0);
-    int8_scale_term = pd.get(18, 0);
+    quantize_term = pd.get(18, 0);
 
-    if (int8_scale_term == 900)
+    if (quantize_term == 900)
     {
 #if NCNN_WEIGHT_QUANT
         if (num_output <= 0 || num_output % 32 != 0 || input_dim <= 0 || num_output > INT_MAX / input_dim || weight_data_size != num_output * input_dim)
@@ -41,7 +41,7 @@ int Embed::load_param(const ParamDict& pd)
 
 int Embed::load_model(const ModelBin& mb)
 {
-    weight_data = mb.load(weight_data_size, int8_scale_term == 900 ? 3 : 0);
+    weight_data = mb.load(weight_data_size, quantize_term == 900 ? 3 : 0);
     if (weight_data.empty())
         return -100;
 
@@ -53,7 +53,7 @@ int Embed::load_model(const ModelBin& mb)
     }
 
 #if NCNN_WEIGHT_QUANT
-    if (int8_scale_term == 900)
+    if (quantize_term == 900)
     {
         weight_data_q8_descales = mb.load(weight_data_size / 32 * 2, 3);
         if (weight_data_q8_descales.empty())
@@ -64,7 +64,7 @@ int Embed::load_model(const ModelBin& mb)
 #endif // NCNN_WEIGHT_QUANT
 
 #if NCNN_INT8
-    if (int8_scale_term)
+    if (quantize_term)
     {
         weight_data_int8_scale = mb.load(1, 1)[0];
     }
@@ -177,12 +177,19 @@ static void embed_q8_0(const Mat& bottom_blob, const Mat& weight_data, const Mat
         for (int p = 0; p < num_output; p += 32)
         {
             const float descale_em = float16_to_float32(sptr[0] | (sptr[1] << 8));
-            for (int i = 0; i < 32; i++)
+            if (bias_ptr)
             {
-                float v = em[p + i] * descale_em;
-                if (bias_ptr)
-                    v += bias_ptr[p + i];
-                outptr[p + i] = v;
+                for (int i = 0; i < 32; i++)
+                {
+                    outptr[p + i] = em[p + i] * descale_em + bias_ptr[p + i];
+                }
+            }
+            else
+            {
+                for (int i = 0; i < 32; i++)
+                {
+                    outptr[p + i] = em[p + i] * descale_em;
+                }
             }
             sptr += 2;
         }
@@ -199,7 +206,7 @@ int Embed::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) con
         return -100;
 
 #if NCNN_WEIGHT_QUANT
-    if (int8_scale_term == 900)
+    if (quantize_term == 900)
     {
         embed_q8_0(bottom_blob, weight_data, weight_data_q8_descales, bias_data, top_blob, input_dim, opt);
         return 0;
@@ -207,7 +214,7 @@ int Embed::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) con
 #endif // NCNN_WEIGHT_QUANT
 
 #if NCNN_INT8
-    if (int8_scale_term)
+    if (quantize_term)
     {
         embed_int8(bottom_blob, weight_data, weight_data_int8_scale, bias_data, top_blob, input_dim, opt);
     }

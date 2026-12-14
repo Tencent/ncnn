@@ -7036,6 +7036,10 @@ static void unpack_output_tile_wq_int8_arm(const Mat& topT, const Mat& C, Mat& t
 
 static void get_optimal_tile_mnk_wq_fp32(int M, int N, int K, int block_size, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, int& TILE_M, int& TILE_N, int& TILE_K, int nT, bool use_bf16_storage)
 {
+#if !NCNN_BF16
+    (void)use_bf16_storage;
+#endif
+
 #if NCNN_BF16
     if (use_bf16_storage)
         get_optimal_tile_mnk_bf16s(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
@@ -7409,11 +7413,11 @@ static int gemm_BT_arm_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
     const int nn_N = (N + TILE_N - 1) / TILE_N;
     const int nn_K = (K + TILE_K - 1) / TILE_K;
 
-    Mat A_tiles;
+    Mat A_rotated;
     if (rotation)
     {
-        A_tiles.create(K, std::min(tile_m, 8), std::min(nT, nn_M), (size_t)4u, opt.workspace_allocator);
-        if (A_tiles.empty())
+        A_rotated.create(K, std::min(tile_m, 8), std::min(nT, nn_M), (size_t)4u, opt.workspace_allocator);
+        if (A_rotated.empty())
             return -100;
     }
 
@@ -7455,7 +7459,7 @@ static int gemm_BT_arm_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
 
             if (rotation)
             {
-                Mat A_tile = A_tiles.channel(ppi);
+                Mat A_tile = A_rotated.channel(ppi);
                 convrot_quantize_A_tile_wq_int8(A, A_tile, AT_tile, AT_descales_tile, i, max_ii, transA, rotation);
             }
             else if (transA)
@@ -7559,7 +7563,7 @@ static int gemm_BT_arm_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
                     {
                         if (rotation)
                         {
-                            Mat A_tile = A_tiles.channel(tid);
+                            Mat A_tile = A_rotated.channel(tid);
                             convrot_quantize_A_tile_wq_int8(A, A_tile, AT_tile, AT_descales_tile, i, max_ii, transA, rotation);
                         }
                         else if (transA)

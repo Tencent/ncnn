@@ -3624,7 +3624,7 @@ static int gemm_BT_riscv_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_desc
     const int tile_n = std::min(N, TILE_N);
     const int tile_k = std::min(K, TILE_K);
     Mat AT(tile_m * tile_k, nn_K, nn_M, 4u, opt.workspace_allocator);
-    Mat BT_dequantized(tile_n * tile_k, 1, nT_B, 4u, opt.workspace_allocator);
+    Mat BT_dequantized(tile_n * tile_k, 1, nT_B, (size_t)4u, opt.workspace_allocator);
     if (AT.empty() || BT_dequantized.empty())
         return -100;
 
@@ -3632,7 +3632,7 @@ static int gemm_BT_riscv_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_desc
     Mat topT;
     if (need_topT)
     {
-        topT.create(tile_n * tile_m, nn_K == 1 ? 1 : nn_M, nT_B, 4u, opt.workspace_allocator);
+        topT.create(tile_n * tile_m, nn_K == 1 ? 1 : nn_M, nT_B, (size_t)4u, opt.workspace_allocator);
         if (topT.empty())
             return -100;
     }

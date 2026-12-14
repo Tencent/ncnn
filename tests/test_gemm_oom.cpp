@@ -237,6 +237,9 @@ public:
 
 static int test_gemm_weight_upload_oom(int failure)
 {
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
     const ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
     NonMappableGemmWeightAllocator weight_allocator(vkdev);
     FailingGemmWeightStagingAllocator weight_staging(vkdev, failure);
@@ -334,7 +337,6 @@ static int test_gemm_weight_upload_oom(int failure)
         fprintf(stderr, "test_gemm_weight_upload_oom failed failure=%d\n", failure);
     return ret;
 }
-
 #endif // NCNN_VULKAN
 #endif // NCNN_WEIGHT_QUANT
 
@@ -652,14 +654,12 @@ int main()
     }
 
 #if NCNN_WEIGHT_QUANT
-#if NCNN_VULKAN
-    if (ncnn::get_gpu_count() > 0)
-    {
-        if (test_gemm_weight_upload_oom(1) || test_gemm_weight_upload_oom(2) || test_gemm_weight_upload_oom(3))
-            return 1;
-    }
-#endif // NCNN_VULKAN
     return 0
+#if NCNN_VULKAN
+           || test_gemm_weight_upload_oom(1)
+           || test_gemm_weight_upload_oom(2)
+           || test_gemm_weight_upload_oom(3)
+#endif // NCNN_VULKAN
            || test_gemm_wq_int8_oom(3, 5, 65, 32, 0, 0)
            || test_gemm_wq_int8_oom(8, 17, 129, 128, 1, 1)
            || test_gemm_wq_int8_oom(7, 9, 67, 32, 1, 0, 1)

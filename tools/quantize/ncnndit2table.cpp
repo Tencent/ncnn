@@ -1,8 +1,14 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <string>
+#include <vector>
+
 #if defined(_WIN32)
-#define NOMINMAX
 #include <windows.h>
 #include <fcntl.h>
 #include <io.h>
@@ -74,8 +80,11 @@ static FILE* open_temp_table(const char* path, std::string& tmp)
     tmp = std::string(path) + ".XXXXXX";
 #if defined(_WIN32)
     if (_mktemp_s(&tmp[0], tmp.size() + 1) != 0)
+    {
+        fprintf(stderr, "cannot create temporary file for %s\n", path);
         return 0;
-    const int fd = _open(tmp.c_str(), _O_CREAT | _O_EXCL | _O_WRONLY | _O_TEXT, _S_IREAD | _S_IWRITE);
+    }
+    const int fd = _open(tmp.c_str(), _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
 #else
     const int fd = mkstemp(&tmp[0]);
 #endif
@@ -86,12 +95,13 @@ static FILE* open_temp_table(const char* path, std::string& tmp)
     }
 
 #if defined(_WIN32)
-    FILE* table = _fdopen(fd, "w");
+    FILE* table = _fdopen(fd, "wb");
 #else
-    FILE* table = fdopen(fd, "w");
+    FILE* table = fdopen(fd, "wb");
 #endif
     if (!table)
     {
+        fprintf(stderr, "fdopen %s failed\n", tmp.c_str());
 #if defined(_WIN32)
         _close(fd);
 #else
@@ -117,7 +127,8 @@ int main(int argc, char** argv)
 {
     if (argc < 4)
     {
-        fprintf(stderr, "Usage: %s in.param in.bin out.dit.table [bits=4|6|8] [block=32|64|128] [method=minmax|mseclip] [convrot=auto|group] [act=float|int8] [include=file] [exclude=file]\n", argv[0]);
+        fprintf(stderr, "Usage: %s [inparam] [inbin] [out.dit.table] [(key=value)...]\n", argv[0]);
+        print_dit_quantize_options();
         return -1;
     }
 

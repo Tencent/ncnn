@@ -4,15 +4,16 @@
 #ifndef NCNNDIT_QUANT_H
 #define NCNNDIT_QUANT_H
 
+#include <errno.h>
+#include <limits.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 #include <algorithm>
-#include <cerrno>
-#include <climits>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <fstream>
 #include <locale>
-#include <math.h>
 #include <set>
 #include <sstream>
 #include <string>
@@ -118,6 +119,17 @@ static inline bool is_dit_quantize_params(const DiTQuantizeParams& params, bool 
 
     return (params.bits == 4 || params.bits == 6) && params.rotation == 0 && params.act != 1
            && llm_weight_block_quantize_term(params.bits, params.block_size) != 0;
+}
+
+static inline void print_dit_quantize_options()
+{
+    fprintf(stderr, "  bits=4/6/8\n");
+    fprintf(stderr, "  block=32/64/128 (INT4 and INT6)\n");
+    fprintf(stderr, "  method=minmax/mseclip\n");
+    fprintf(stderr, "  convrot=auto/0/group (INT8)\n");
+    fprintf(stderr, "  act=float/int8\n");
+    fprintf(stderr, "  include=file\n");
+    fprintf(stderr, "  exclude=file\n");
 }
 
 static inline bool parse_dit_quantize_options(int argc, char** argv, int start, DiTQuantizeOptions& options)

@@ -1,8 +1,8 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#ifndef LAYER_GEMM_WQ_H
-#define LAYER_GEMM_WQ_H
+#ifndef GEMM_WQ_H
+#define GEMM_WQ_H
 
 static inline uint32_t unpack_int4x4(const unsigned char* p)
 {
@@ -87,4 +87,4 @@ static inline Mat scale_C_wq(const Mat& C, float beta, Allocator* allocator)
     return C2;
 }
 
-#endif // LAYER_GEMM_WQ_H
+#endif // GEMM_WQ_H

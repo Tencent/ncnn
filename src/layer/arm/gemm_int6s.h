@@ -1,7 +1,7 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include "layer/gemm_wq.h"
+#include "gemm_wq.h"
 
 // interleave output columns for each k, four columns per three bytes
 // descales follow the same column order for each K block
@@ -120,9 +120,7 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
         }
         for (int k = 0; kk < K; kk++, k++)
         {
-            pack_int6x4(pp, unpack_int6(p0, k),
-                        unpack_int6(p1, k), unpack_int6(p2, k),
-                        unpack_int6(p3, k));
+            pack_int6x4(pp, unpack_int6(p0, k), unpack_int6(p1, k), unpack_int6(p2, k), unpack_int6(p3, k));
             pp += 3;
         }
 
