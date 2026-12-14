@@ -113,6 +113,14 @@ afpmat4 load_weight(int offset, int i, int ly)
 }
 #endif
 
+afpmat4 load_tile(int z, int x)
+{
+    return afpmat4(lfp2afpvec4(tmp_v[z][0][x]),
+                   lfp2afpvec4(tmp_v[z][1][x]),
+                   lfp2afpvec4(tmp_v[z][2][x]),
+                   lfp2afpvec4(tmp_v[z][3][x]));
+}
+
 lfpvec4 load_input(int z, int base)
 {
     const int maxk = kernel_w * kernel_h;
@@ -241,17 +249,12 @@ void main()
 
         for (int z4 = first_k; z4 < LOCAL_MEMORY_UNROLL_INCH; z4 += step_k)
         {
-            afpvec4 v0 = lfp2afpvec4(tmp_v[z4][0][lx]);
-            afpvec4 v1 = lfp2afpvec4(tmp_v[z4][1][lx]);
-            afpvec4 v2 = lfp2afpvec4(tmp_v[z4][2][lx]);
-            afpvec4 v3 = lfp2afpvec4(tmp_v[z4][3][lx]);
-
-            afpmat4 k = load_weight(w_offset, z4, ly);
-
-            sum0 += v0 * k;
-            sum1 += v1 * k;
-            sum2 += v2 * k;
-            sum3 += v3 * k;
+            const afpmat4 v = load_tile(z4, lx);
+            const afpmat4 k = load_weight(w_offset, z4, ly);
+            sum0 += v[0] * k;
+            sum1 += v[1] * k;
+            sum2 += v[2] * k;
+            sum3 += v[3] * k;
 
 #if SPLIT_K_PAIR
             peer0 += lfp2afpvec4(tmp_v[z4][0][lx ^ 1]) * k;
@@ -286,17 +289,12 @@ void main()
 
         for (int z4 = first_k; z4 < remain; z4 += step_k)
         {
-            afpvec4 v0 = lfp2afpvec4(tmp_v[z4][0][lx]);
-            afpvec4 v1 = lfp2afpvec4(tmp_v[z4][1][lx]);
-            afpvec4 v2 = lfp2afpvec4(tmp_v[z4][2][lx]);
-            afpvec4 v3 = lfp2afpvec4(tmp_v[z4][3][lx]);
-
-            afpmat4 k = load_weight(w_offset, z4, ly);
-
-            sum0 += v0 * k;
-            sum1 += v1 * k;
-            sum2 += v2 * k;
-            sum3 += v3 * k;
+            const afpmat4 v = load_tile(z4, lx);
+            const afpmat4 k = load_weight(w_offset, z4, ly);
+            sum0 += v[0] * k;
+            sum1 += v[1] * k;
+            sum2 += v[2] * k;
+            sum3 += v[3] * k;
 
 #if SPLIT_K_PAIR
             peer0 += lfp2afpvec4(tmp_v[z4][0][lx ^ 1]) * k;

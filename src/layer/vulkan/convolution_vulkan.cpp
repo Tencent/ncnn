@@ -1719,11 +1719,13 @@ int Convolution_vulkan::create_pipeline(const Option& opt)
                                                  && subgroup_size <= vkdev->info.max_workgroup_size_x()
                                                  && subgroup_size <= vkdev->info.max_workgroup_invocations();
             const bool subgroup_ops_supported = (subgroup_ops & required_ops) == required_ops;
-            const bool fp16_shuffle = opt.use_fp16_arithmetic && !opt.use_bf16_packed && !opt.use_bf16_storage;
+            const bool fp16_quad = have_quad && opt.use_fp16_arithmetic && !opt.use_bf16_packed && !opt.use_bf16_storage;
+            const bool qcom_quad = have_quad && vkdev->info.vendor_id() == 0x5143;
+
             use_subgroup_gemm = opt.use_subgroup_ops && !opt.use_shader_local_memory
                                 && subgroup_size_supported && subgroup_ops_supported
-                                && (!fp16_shuffle || vkdev->info.queryShaderSubgroupExtendedTypesFeatures().shaderSubgroupExtendedTypes)
-                                && (!have_quad || vkdev->info.vendor_id() != 0x5143 || vkdev->info.queryMaintenance4Features().maintenance4);
+                                && (!fp16_quad || vkdev->info.queryShaderSubgroupExtendedTypesFeatures().shaderSubgroupExtendedTypes)
+                                && (!qcom_quad || vkdev->info.queryMaintenance4Features().maintenance4);
 
             if (use_subgroup_gemm)
             {

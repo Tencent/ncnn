@@ -9,7 +9,7 @@
 #else
 #extension GL_KHR_shader_subgroup_shuffle : require
 #endif
-#if NCNN_fp16_arithmetic && !NCNN_bf16_storage && !NCNN_bf16_packed
+#if ncnn_subgroup_quad && NCNN_fp16_arithmetic && !NCNN_bf16_storage && !NCNN_bf16_packed
 #extension GL_EXT_shader_subgroup_extended_types_float16 : require
 #endif
 
@@ -22,6 +22,10 @@
 #define PACKED_INPUT_BROADCAST 1
 #elif NCNN_fp16_packed && !NCNN_fp16_arithmetic && !NCNN_bf16_packed && !NCNN_bf16_storage
 #define PACKED_INPUT_BROADCAST 1
+#endif
+
+#if ncnn_vendorID == 0x13b5 && !NCNN_fp16_packed && !NCNN_fp16_storage && !NCNN_bf16_packed && !NCNN_bf16_storage
+#define LINEAR_KERNEL_LOOP 1
 #endif
 
 layout(constant_id = 0) const int kernel_w = 1;
@@ -128,7 +132,33 @@ afpvec4 load_input(int spatial, int group)
     return v;
 }
 
-void main()
+afpvec4 quad_product(int spatial, int group, int weight_index, int lane, bool share_input)
+{
+#if PACKED_INPUT_BROADCAST
+    if (elempack == 4 && share_input)
+    {
+        const uvec2 words = bottom_blob_data_4[group * psc(cstep) + spatial];
+        const afpvec4 weight = buffer_ld4(weight_data, weight_index + lane);
+        return weight * broadcast_packed_input(words);
+    }
+#endif
+    const afpvec4 a = load_input(spatial, group);
+    if (share_input)
+    {
+        const afpvec4 weight = buffer_ld4(weight_data, weight_index + lane);
+        const afpmat4 inputs = afpmat4(subgroupQuadBroadcast(a, 0), subgroupQuadBroadcast(a, 1),
+                                       subgroupQuadBroadcast(a, 2), subgroupQuadBroadcast(a, 3));
+        return weight * inputs;
+    }
+
+    const afpmat4 weights = afpmat4(buffer_ld4(weight_data, weight_index),
+                                    buffer_ld4(weight_data, weight_index + 1),
+                                    buffer_ld4(weight_data, weight_index + 2),
+                                    buffer_ld4(weight_data, weight_index + 3));
+    return a * weights;
+}
+
+void convolution_quad()
 {
     // each quad computes a tile of four pixels and four output channels
     const int lane = int(gl_SubgroupInvocationID);
@@ -159,43 +189,48 @@ void main()
         sum = share_input ? afpvec4(bias[lane_in_quad]) : bias;
     }
 
-    int weight_index = row * psc(c) * kernel_w * kernel_h * 4;
-    for (int group = 0; group < psc(c); group++)
+    const int maxk = kernel_w * kernel_h;
+    int weight_index = row * psc(c) * maxk * 4;
+#if LINEAR_KERNEL_LOOP
+    // keep scalar fp32 loads and quad broadcasts in a single loop on arm
+    if (share_input)
     {
-        for (int ky = 0; ky < kernel_h; ky++)
+        const int base = sy * psc(w) + sx;
+        int offset = base;
+        int group = 0;
+        int end_row = kernel_w;
+        int end_channel = maxk;
+        for (int i = 0; i < psc(c) * maxk; i++)
         {
-            const int offset = (sy + ky * dilation_h) * psc(w) + sx;
-            for (int kx = 0; kx < kernel_w; kx++)
+            sum += quad_product(offset, group, weight_index, lane_in_quad, true);
+            weight_index += 4;
+            offset += dilation_w;
+            if (i + 1 == end_row)
             {
-#if PACKED_INPUT_BROADCAST
-                if (elempack == 4 && share_input)
+                end_row += kernel_w;
+                offset += dilation_h * psc(w) - kernel_w * dilation_w;
+                if (i + 1 == end_channel)
                 {
-                    const uvec2 a = bottom_blob_data_4[group * psc(cstep) + offset + kx * dilation_w];
-                    const afpvec4 weight = buffer_ld4(weight_data, weight_index + lane_in_quad);
-                    const afpmat4 inputs = broadcast_packed_input(a);
-                    sum += weight * inputs;
+                    end_channel += maxk;
+                    group++;
+                    offset = base;
                 }
-                else
+            }
+        }
+    }
+    else
 #endif
+    {
+        for (int group = 0; group < psc(c); group++)
+        {
+            for (int ky = 0; ky < kernel_h; ky++)
+            {
+                const int offset = (sy + ky * dilation_h) * psc(w) + sx;
+                for (int kx = 0; kx < kernel_w; kx++)
                 {
-                    const afpvec4 a = load_input(offset + kx * dilation_w, group);
-                    if (share_input)
-                    {
-                        const afpvec4 weight = buffer_ld4(weight_data, weight_index + lane_in_quad);
-                        const afpmat4 inputs = afpmat4(subgroupQuadBroadcast(a, 0), subgroupQuadBroadcast(a, 1),
-                                                       subgroupQuadBroadcast(a, 2), subgroupQuadBroadcast(a, 3));
-                        sum += weight * inputs;
-                    }
-                    else
-                    {
-                        const afpmat4 weights = afpmat4(buffer_ld4(weight_data, weight_index),
-                                                        buffer_ld4(weight_data, weight_index + 1),
-                                                        buffer_ld4(weight_data, weight_index + 2),
-                                                        buffer_ld4(weight_data, weight_index + 3));
-                        sum += a * weights;
-                    }
+                    sum += quad_product(offset + kx * dilation_w, group, weight_index, lane_in_quad, share_input);
+                    weight_index += 4;
                 }
-                weight_index += 4;
             }
         }
     }
@@ -261,7 +296,7 @@ void store_pixels(int x, int outsize, int channel, afpvec2 value)
     }
 }
 
-void main()
+void convolution_shuffle()
 {
     // each pair computes two pixels and four output channels
     const int lane = int(gl_SubgroupInvocationID);
@@ -272,8 +307,10 @@ void main()
     const ivec2 positions = min(x + ivec2(0, 1), ivec2(outsize - 1));
     const ivec2 input_indices = positions / psc(outw) * stride_h * psc(w) + positions % psc(outw) * stride_w;
     const int delta = input_indices.g - input_indices.r;
-    afpvec4 first = afpvec4(0.f);
-    afpvec4 second = afpvec4(0.f);
+
+    // opposite lanes may cancel only after the full reduction
+    vec4 first = vec4(0.f);
+    vec4 second = vec4(0.f);
 
     const int group_size = kernel_w * kernel_h * 8;
     int weight_index = row * psc(c) * group_size + parity;
@@ -309,43 +346,51 @@ void main()
                 const afpvec2 w1 = buffer_ld2(weight_data, weight_index + 2);
                 const afpvec2 w2 = buffer_ld2(weight_data, weight_index + 4);
                 const afpvec2 w3 = buffer_ld2(weight_data, weight_index + 6);
-                const afpvec4 lo = afpvec4(w0.r, w1.r, w2.r, w3.r);
-                const afpvec4 hi = afpvec4(w0.g, w1.g, w2.g, w3.g);
-                first += a.r * lo;
-                first += b.r * hi;
-                second += a.g * lo;
-                second += b.g * hi;
+                const vec4 lo = vec4(w0.r, w1.r, w2.r, w3.r);
+                const vec4 hi = vec4(w0.g, w1.g, w2.g, w3.g);
+                first += float(a.r) * lo;
+                first += float(b.r) * hi;
+                second += float(a.g) * lo;
+                second += float(b.g) * hi;
                 weight_index += 8;
             }
         }
     }
 
     // exchange only the four partial sums owned by the other lane
-    const afpvec4 lo = out_elempack == 4 ? first : afpvec4(first.rg, second.rg);
-    const afpvec4 hi = out_elempack == 4 ? second : afpvec4(first.ba, second.ba);
-    const afpvec4 other = subgroupShuffleXor(parity == 0 ? hi : lo, 1u);
-    const afpvec4 sum = (parity == 0 ? lo : hi) + other;
-    const afpvec4 bias = bias_term == 1 ? buffer_ld4(bias_data, row) : afpvec4(0.f);
+    const vec4 lo = out_elempack == 4 ? first : vec4(first.rg, second.rg);
+    const vec4 hi = out_elempack == 4 ? second : vec4(first.ba, second.ba);
+    const vec4 other = subgroupShuffleXor(parity == 0 ? hi : lo, 1u);
+    const vec4 sum = (parity == 0 ? lo : hi) + other;
+    if (x >= outsize)
+        return;
+
+    vec4 bias = bias_term == 1 ? vec4(buffer_ld4(bias_data, row)) : vec4(0.f);
+    if (out_elempack == 1)
+        bias = parity == 0 ? bias.rgrg : bias.baba;
+
+    const afpvec4 value = activation_afpvec4(afpvec4(sum + bias), activation_type, activation_param_0, activation_param_1);
     if (out_elempack == 4)
     {
         if (x + parity < outsize)
-        {
-            const afpvec4 value = sum + bias;
-            buffer_st4(top_blob_data_4, row * psc(outcstep) + x + parity, activation_afpvec4(value, activation_type, activation_param_0, activation_param_1));
-        }
+            buffer_st4(top_blob_data_4, row * psc(outcstep) + x + parity, value);
     }
     else
     {
-        if (x >= outsize)
-            return;
-
         const int channel = row * 4 + parity * 2;
-        const afpvec2 a = sum.rb + bias[parity * 2];
-        const afpvec2 b = sum.ga + bias[parity * 2 + 1];
         if (channel < psc(num_output))
-            store_pixels(x, outsize, channel, afpvec2(activation_afp(a.r, activation_type, activation_param_0, activation_param_1), activation_afp(a.g, activation_type, activation_param_0, activation_param_1)));
+            store_pixels(x, outsize, channel, value.rb);
         if (channel + 1 < psc(num_output))
-            store_pixels(x, outsize, channel + 1, afpvec2(activation_afp(b.r, activation_type, activation_param_0, activation_param_1), activation_afp(b.g, activation_type, activation_param_0, activation_param_1)));
+            store_pixels(x, outsize, channel + 1, value.ga);
     }
 }
 #endif
+
+void main()
+{
+#if ncnn_subgroup_quad
+    convolution_quad();
+#else
+    convolution_shuffle();
+#endif
+}
