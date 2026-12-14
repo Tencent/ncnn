@@ -1,0 +1,131 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int transA = 0;
+layout(constant_id = 1) const int block_size = 0;
+layout(constant_id = 2) const int constantK = 1;
+layout(constant_id = 3) const int rotation_size = 0;
+layout(constant_id = 4) const int local_size_x = 64;
+
+layout(binding = 0) readonly buffer A_blob { sfp A_blob_data[]; };
+layout(binding = 1) writeonly buffer A_int8_blob { sint8vec4 A_int8_data[]; };
+layout(binding = 2) writeonly buffer A_descales_blob { float A_descales_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int K;
+    int K4;
+    int A_hstep;
+    int A_elempack;
+} p;
+
+shared float maxima[local_size_x];
+shared float rotated[constantK];
+
+float load_a(int m, int k)
+{
+    const int row = transA == 1 ? k : m;
+    const int col = transA == 1 ? m : k;
+    if (p.A_elempack == 1)
+        return float(buffer_ld1(A_blob_data, row * p.A_hstep + col));
+
+    const int index = p.A_elempack == 4 ? ((row >> 2) * p.A_hstep + col) * 4 + (row & 3)
+                                        : (row / p.A_elempack * p.A_hstep + col) * p.A_elempack + row % p.A_elempack;
+    return float(buffer_ld1(A_blob_data, index));
+}
+
+void main()
+{
+    // each group of eight lanes quantizes one Q8_0 block
+    const int tid = int(gl_LocalInvocationID.x);
+    const int lanes = block_size == 32 ? 8 : 64;
+    const int lane = block_size == 32 ? tid % 8 : tid;
+    const int m = int(gl_WorkGroupID.y);
+    const int g = block_size == 32 ? int(gl_GlobalInvocationID.x) / 8 : 0;
+    const int block_k4 = block_size == 0 ? p.K4 : block_size / 4;
+    const int k4_start = g * block_k4;
+    const int K4 = min(block_k4, p.K4 - k4_start);
+
+    float amax = 0.f;
+    vec4 v32 = vec4(0.f);
+    if (block_size == 32)
+    {
+        if (K4 > 0)
+        {
+            const int k = (k4_start + lane) * 4;
+            v32 = vec4(load_a(m, k), load_a(m, k + 1), load_a(m, k + 2), load_a(m, k + 3));
+            const vec4 v = abs(v32);
+            amax = max(max(v.r, v.g), max(v.b, v.a));
+        }
+    }
+    else
+    {
+        if (rotation_size != 0)
+        {
+            for (int k = lane; lane < lanes && k < constantK; k += lanes)
+                rotated[k] = load_a(m, k);
+            barrier();
+
+            for (int stride = 1; stride < rotation_size; stride *= 4)
+            {
+                for (int i = lane; lane < lanes && i < constantK / 4; i += lanes)
+                {
+                    const int a = i / stride * (stride * 4) + i % stride;
+                    const int b = a + stride;
+                    const int c = b + stride;
+                    const int d = c + stride;
+                    const vec4 x = vec4(rotated[a], rotated[b], rotated[c], rotated[d]);
+                    const vec4 y = vec4((x.r + x.g + x.b + x.a) * 0.5f) - x.abgr;
+                    rotated[a] = y.r;
+                    rotated[b] = y.g;
+                    rotated[c] = y.b;
+                    rotated[d] = y.a;
+                }
+                barrier();
+            }
+        }
+
+        for (int k = k4_start * 4 + lane; lane < lanes && k < min(p.K, (k4_start + K4) * 4); k += lanes)
+        {
+            const float v = rotation_size != 0 ? rotated[k] : load_a(m, k);
+            amax = max(amax, abs(v));
+        }
+    }
+    if (lane < lanes)
+        maxima[tid] = amax;
+    barrier();
+
+    for (int step = lanes / 2; step > 0; step /= 2)
+    {
+        if (lane < step)
+            maxima[tid] = max(maxima[tid], maxima[tid + step]);
+        barrier();
+    }
+
+    if (lane >= lanes || K4 <= 0)
+        return;
+
+    const float absmax = maxima[tid - lane];
+    const float descale = absmax / 127.f;
+    const float scale = absmax == 0.f ? 1.f : 127.f / absmax;
+    if (lane == 0)
+        A_descales_data[m * ((p.K4 - 1) / block_k4 + 1) + g] = descale;
+
+    for (int k4 = lane; k4 < K4; k4 += lanes)
+    {
+        vec4 v = v32;
+        if (block_size != 32)
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                const int k = (k4_start + k4) * 4 + i;
+                if (k < p.K)
+                    v[i] = rotation_size != 0 ? rotated[k] : load_a(m, k);
+            }
+        }
+        v *= scale;
+        i8buffer_st4(A_int8_data, m * p.K4 + k4_start + k4, float2int8vec4(v));
+    }
+}

@@ -13,6 +13,7 @@ class Gemm_vulkan : public Gemm
 public:
     Gemm_vulkan();
 
+    virtual int load_param(const ParamDict& pd);
     virtual int create_pipeline(const Option& opt);
     virtual int destroy_pipeline(const Option& opt);
 
@@ -23,6 +24,13 @@ public:
     virtual int forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompute& cmd, const Option& opt) const;
 
 protected:
+#if NCNN_WEIGHT_QUANT
+    int create_pipeline_wq(const Option& opt);
+    int create_pipeline_wq_int8(const Option& opt, bool fuse_convrot_quantize);
+    int upload_model_wq(VkTransfer& cmd, const Option& opt);
+    int forward_wq(const std::vector<VkMat>& bottom_blobs, std::vector<VkMat>& top_blobs, VkCompute& cmd, const Option& opt) const;
+    int forward_wq_int8(const VkMat& A, const VkMat& C, int M, int broadcast_type_C, VkMat& top_blob, VkCompute& cmd, const Option& opt) const;
+#endif // NCNN_WEIGHT_QUANT
 #if NCNN_INT8
     int create_pipeline_int8(const Option& opt);
     int upload_model_int8(VkTransfer& cmd, const Option& opt);
@@ -40,6 +48,17 @@ public:
 
     Pipeline* pipeline_gemm;
     Pipeline* pipeline_gemm_pack4;
+
+#if NCNN_WEIGHT_QUANT
+    std::vector<VkMat> B_data_packed_gpu;
+    std::vector<VkMat> B_data_descales_gpu;
+    VkMat B_data_input_scales_gpu;
+    Pipeline* pipeline_gemm_wq;
+    Pipeline* pipeline_gemm_wq_cm;
+    Pipeline* pipeline_gemm_convrot;
+    Pipeline* pipeline_gemm_quantize_A_wq_int8;
+    Pipeline* pipeline_gemm_wq_int8;
+#endif // NCNN_WEIGHT_QUANT
 
     // bf16 cooperative matrix emulation
     Mat A_data_bf16_scales;

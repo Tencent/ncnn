@@ -21,6 +21,7 @@ namespace ncnn {
 #endif
 
 #if NCNN_WEIGHT_QUANT
+#include "gemm_wq.h"
 #include "gemm_wq_int8.h"
 #include "gemm_wq_int8_fp16s.h"
 #endif
