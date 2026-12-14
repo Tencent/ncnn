@@ -109,6 +109,5 @@ jobs:
         cd build
         export TESTS_EXECUTABLE_LOADER=qemu-system-arm
         export TESTS_EXECUTABLE_LOADER_ARGUMENTS="-M;mps3-an547;-nographic;-semihosting;-kernel"
-        # keep emulation time bounded while covering FP16 casts and the INT8 Winograd path
-        ctest --output-on-failure --no-tests=error --timeout 300 -j $(nproc) \
-          -R '^test_(absval|batchnorm|bias|c_api|cast|clip|convolution|convolution_3a|convolution_4|convolutiondepthwise|convolutiondepthwise_1|datareader|dequantize|eltwise|expression|flatten|gemm|gemm_nt_int8|innerproduct|mat_batch|modelbin|packing|paramdict|pooling|quantize|relu|requantize|scale|softmax|unaryop)$'
+        # skip the two slowest tests under emulation
+        ctest --output-on-failure --no-tests=error --timeout 600 -j $(nproc) -E '^test_(squeezenet|net)$'
