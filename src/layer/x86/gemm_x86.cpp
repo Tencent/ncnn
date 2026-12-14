@@ -5832,24 +5832,9 @@ int Gemm_x86::create_pipeline_wq_fp32(const Option& opt)
     // pre-multiply constant C with beta
     if (constantC && constant_broadcast_type_C != -1)
     {
-        CT_data = C_data;
-
-        if (beta != 1.f)
-        {
-            Mat C2;
-            C2.create_like(C_data);
-            if (C2.empty())
-                return -100;
-
-            // mapped weights may not have trailing padding
-            const size_t size = (size_t)C_data.w * C_data.h;
-            for (size_t i = 0; i < size; i++)
-            {
-                C2[i] = C_data[i] * beta;
-            }
-
-            CT_data = C2;
-        }
+        CT_data = beta == 1.f ? C_data : scale_C_wq(C_data, beta, 0);
+        if (CT_data.empty())
+            return -100;
 
         if (opt.lightmode)
             C_data.release();
@@ -6025,18 +6010,9 @@ int Gemm_x86::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector<
 
     if (!constantC && broadcast_type_C != -1 && beta != 1.f)
     {
-        Mat C2;
-        C2.create_like(C, opt.workspace_allocator);
-        if (C2.empty())
+        C = scale_C_wq(C, beta, opt.workspace_allocator);
+        if (C.empty())
             return -100;
-
-        const size_t size = (size_t)C.w * C.h;
-        for (size_t i = 0; i < size; i++)
-        {
-            C2[i] = C[i] * beta;
-        }
-
-        C = C2;
     }
 
     const int outw = output_transpose ? M : N;
@@ -6438,7 +6414,7 @@ int Gemm_x86::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
     if (top_blob.empty())
         return -100;
 
-    const int block_size = activation_block_size ? activation_block_size : K;
+    const int block_size = weight_block_size ? weight_block_size : K;
     int ret = gemm_BT_x86_wq_int8(A, BT_data, BT_data_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, block_size, transA, weight_rotation, output_transpose, alpha, beta,
                                   constant_TILE_M, constant_TILE_N, constant_TILE_K, output_elemtype, opt);
     if (ret != 0)

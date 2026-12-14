@@ -21,16 +21,16 @@
 layout(constant_id = 0) const float alpha = 1.f;
 layout(constant_id = 1) const float beta = 1.f;
 layout(constant_id = 2) const int output_transpose = 0;
-layout(constant_id = 3) const int TM = 16;
-layout(constant_id = 4) const int TN = 16;
-layout(constant_id = 5) const int TK = 32;
+layout(constant_id = 3) const int CM_M = 16;
+layout(constant_id = 4) const int CM_N = 16;
+layout(constant_id = 5) const int CM_K = 32;
 layout(constant_id = 6) const int subgroup_size = 32;
 
-const int TK4 = TK / 4;
+const int CM_K4 = CM_K / 4;
 #if ncnn_VK_KHR_cooperative_matrix
-const int TK4p = (((TK4 + 3) / 4) | 1) * 4;
+const int CM_K4p = (((CM_K4 + 3) / 4) | 1) * 4;
 #else
-const int TK4p = TK4;
+const int CM_K4p = CM_K4;
 #endif
 
 layout(binding = 0) readonly buffer A_int8_blob { sint8vec4 A_int8_data[]; };
@@ -52,49 +52,49 @@ layout(push_constant) uniform parameter
     int B_rows;
 } p;
 
-shared int tmp_a[TM * TK4p];
-shared int tmp_b[TN * TK4p];
-shared int tmp_out[TM * TN];
+shared int tmp_a[CM_M * CM_K4p];
+shared int tmp_b[CM_N * CM_K4p];
+shared int tmp_out[CM_M * CM_N];
 
 void main()
 {
-    const int n0 = int(gl_WorkGroupID.x) * TN;
-    const int m0 = int(gl_WorkGroupID.y) * TM;
+    const int n0 = int(gl_WorkGroupID.x) * CM_N;
+    const int m0 = int(gl_WorkGroupID.y) * CM_M;
     const int lane = int(gl_LocalInvocationID.x);
 
 #if ncnn_VK_KHR_cooperative_matrix
-    coopmat<int8_t, gl_ScopeSubgroup, TM, TK, gl_MatrixUseA> a;
-    coopmat<int8_t, gl_ScopeSubgroup, TK, TN, gl_MatrixUseB> b;
-    coopmat<int, gl_ScopeSubgroup, TM, TN, gl_MatrixUseAccumulator> sum = coopmat<int, gl_ScopeSubgroup, TM, TN, gl_MatrixUseAccumulator>(0);
+    coopmat<int8_t, gl_ScopeSubgroup, CM_M, CM_K, gl_MatrixUseA> a;
+    coopmat<int8_t, gl_ScopeSubgroup, CM_K, CM_N, gl_MatrixUseB> b;
+    coopmat<int, gl_ScopeSubgroup, CM_M, CM_N, gl_MatrixUseAccumulator> sum = coopmat<int, gl_ScopeSubgroup, CM_M, CM_N, gl_MatrixUseAccumulator>(0);
 #elif ncnn_VK_NV_cooperative_matrix
-    icoopmatNV<8, gl_ScopeSubgroup, TM, TK> a;
-    icoopmatNV<8, gl_ScopeSubgroup, TK, TN> b;
-    icoopmatNV<32, gl_ScopeSubgroup, TM, TN> sum = icoopmatNV<32, gl_ScopeSubgroup, TM, TN>(0);
+    icoopmatNV<8, gl_ScopeSubgroup, CM_M, CM_K> a;
+    icoopmatNV<8, gl_ScopeSubgroup, CM_K, CM_N> b;
+    icoopmatNV<32, gl_ScopeSubgroup, CM_M, CM_N> sum = icoopmatNV<32, gl_ScopeSubgroup, CM_M, CM_N>(0);
 #endif
 
-    for (int k4 = 0; k4 < p.K4; k4 += TK4)
+    for (int k4 = 0; k4 < p.K4; k4 += CM_K4)
     {
-        for (int i = lane; i < TM * TK4; i += subgroup_size)
+        for (int i = lane; i < CM_M * CM_K4; i += subgroup_size)
         {
-            const int m = m0 + i / TK4;
-            const int k = k4 + i % TK4;
-            tmp_a[(i / TK4) * TK4p + i % TK4] = m < p.M && k < p.K4 ? i8buffer_sm4(A_int8_data, m * p.K4 + k) : 0;
+            const int m = m0 + i / CM_K4;
+            const int k = k4 + i % CM_K4;
+            tmp_a[(i / CM_K4) * CM_K4p + i % CM_K4] = m < p.M && k < p.K4 ? i8buffer_sm4(A_int8_data, m * p.K4 + k) : 0;
         }
-        for (int i = lane; i < TN * TK4; i += subgroup_size)
+        for (int i = lane; i < CM_N * CM_K4; i += subgroup_size)
         {
-            const int n = n0 + i / TK4;
-            const int k = k4 + i % TK4;
-            tmp_b[(i / TK4) * TK4p + i % TK4] = n < p.B_rows && k < p.K4 ? i8buffer_sm4(B_int8_data, n * p.K4 + k) : 0;
+            const int n = n0 + i / CM_K4;
+            const int k = k4 + i % CM_K4;
+            tmp_b[(i / CM_K4) * CM_K4p + i % CM_K4] = n < p.B_rows && k < p.K4 ? i8buffer_sm4(B_int8_data, n * p.K4 + k) : 0;
         }
         barrier();
 
 #if ncnn_VK_KHR_cooperative_matrix
-        coopMatLoad(a, tmp_a, 0, TK4p, gl_CooperativeMatrixLayoutRowMajor);
-        coopMatLoad(b, tmp_b, 0, TK4p, gl_CooperativeMatrixLayoutColumnMajor);
+        coopMatLoad(a, tmp_a, 0, CM_K4p, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(b, tmp_b, 0, CM_K4p, gl_CooperativeMatrixLayoutColumnMajor);
         sum = coopMatMulAdd(a, b, sum);
 #elif ncnn_VK_NV_cooperative_matrix
-        coopMatLoadNV(a, tmp_a, 0, TK4p, false);
-        coopMatLoadNV(b, tmp_b, 0, TK4p, true);
+        coopMatLoadNV(a, tmp_a, 0, CM_K4p, false);
+        coopMatLoadNV(b, tmp_b, 0, CM_K4p, true);
         sum = coopMatMulAddNV(a, b, sum);
 #endif
 
@@ -102,16 +102,16 @@ void main()
     }
 
 #if ncnn_VK_KHR_cooperative_matrix
-    coopMatStore(sum, tmp_out, 0, TN, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatStore(sum, tmp_out, 0, CM_N, gl_CooperativeMatrixLayoutRowMajor);
 #elif ncnn_VK_NV_cooperative_matrix
-    coopMatStoreNV(sum, tmp_out, 0, TN, false);
+    coopMatStoreNV(sum, tmp_out, 0, CM_N, false);
 #endif
     barrier();
 
-    for (int i = lane; i < TM * TN; i += subgroup_size)
+    for (int i = lane; i < CM_M * CM_N; i += subgroup_size)
     {
-        const int m = m0 + i / TN;
-        const int n = n0 + i % TN;
+        const int m = m0 + i / CM_N;
+        const int n = n0 + i % CM_N;
         const int nj = n + p.N_offset;
         if (m >= p.M || n >= p.B_rows)
             continue;

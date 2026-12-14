@@ -9319,7 +9319,7 @@ int Gemm_loongarch::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::v
     const Mat& A = bottom_blobs[0];
     const bool use_bf16_storage = support_bf16_storage && opt.use_bf16_storage;
 
-    const int block_size = activation_block_size ? activation_block_size : constantK;
+    const int block_size = weight_block_size ? weight_block_size : constantK;
 
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h) * A.elempack;
     const int N = constantN;

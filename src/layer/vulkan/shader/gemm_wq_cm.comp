@@ -24,14 +24,14 @@ layout(constant_id = 4) const int weight_bits = 8;
 layout(constant_id = 5) const int block_size = 0;
 layout(constant_id = 6) const int fp16_descales = 0;
 layout(constant_id = 7) const int has_input_scale = 0;
-layout(constant_id = 8) const int TM = 16;
-layout(constant_id = 9) const int TN = 16;
-layout(constant_id = 10) const int TK = 16;
+layout(constant_id = 8) const int CM_M = 16;
+layout(constant_id = 9) const int CM_N = 16;
+layout(constant_id = 10) const int CM_K = 16;
 layout(constant_id = 11) const int subgroup_size = 32;
-layout(constant_id = 12) const int UNROLL_M = 2;
-layout(constant_id = 13) const int UNROLL_N = 2;
+layout(constant_id = 12) const int UNROLL_SG_M = 2;
+layout(constant_id = 13) const int UNROLL_SG_N = 2;
 
-const int TK4 = TK / 4;
+const int CM_K4 = CM_K / 4;
 
 layout(binding = 0) readonly buffer A_blob { sfp A_blob_data[]; };
 layout(binding = 1) readonly buffer B_blob { uint B_blob_data[]; };
@@ -55,9 +55,9 @@ layout(push_constant) uniform parameter
     int B_rows;
 } p;
 
-shared uvec2 tmp_a[UNROLL_M * TM * TK4];
-shared uvec2 tmp_b[UNROLL_N * TN * TK4];
-shared float tmp_out[TM * TN];
+shared uvec2 tmp_a[UNROLL_SG_M * CM_M * CM_K4];
+shared uvec2 tmp_b[UNROLL_SG_N * CM_N * CM_K4];
+shared float tmp_out[CM_M * CM_N];
 
 float load_a(int m, int k)
 {
@@ -136,64 +136,64 @@ uvec2 pack_uvec2(vec4 v)
 
 void main()
 {
-    const int n0 = int(gl_WorkGroupID.x) * TN * UNROLL_N;
-    const int m0 = int(gl_WorkGroupID.y) * TM * UNROLL_M;
+    const int n0 = int(gl_WorkGroupID.x) * CM_N * UNROLL_SG_N;
+    const int m0 = int(gl_WorkGroupID.y) * CM_M * UNROLL_SG_M;
     const int lane = int(gl_LocalInvocationID.x);
-    coopmat<float, gl_ScopeSubgroup, TM, TN, gl_MatrixUseAccumulator> sum[UNROLL_M][UNROLL_N];
+    coopmat<float, gl_ScopeSubgroup, CM_M, CM_N, gl_MatrixUseAccumulator> sum[UNROLL_SG_M][UNROLL_SG_N];
 
-    [[unroll]] for (int zm = 0; zm < UNROLL_M; zm++)
+    [[unroll]] for (int zm = 0; zm < UNROLL_SG_M; zm++)
     {
-        [[unroll]] for (int zn = 0; zn < UNROLL_N; zn++)
-            sum[zm][zn] = coopmat<float, gl_ScopeSubgroup, TM, TN, gl_MatrixUseAccumulator>(0.f);
+        [[unroll]] for (int zn = 0; zn < UNROLL_SG_N; zn++)
+            sum[zm][zn] = coopmat<float, gl_ScopeSubgroup, CM_M, CM_N, gl_MatrixUseAccumulator>(0.f);
     }
 
-    for (int k0 = 0; k0 < p.K; k0 += TK)
+    for (int k0 = 0; k0 < p.K; k0 += CM_K)
     {
-        for (int i = lane; i < UNROLL_M * TM * TK4; i += subgroup_size)
+        for (int i = lane; i < UNROLL_SG_M * CM_M * CM_K4; i += subgroup_size)
         {
-            const int m = m0 + i / TK4;
-            const int k = k0 + i % TK4 * 4;
+            const int m = m0 + i / CM_K4;
+            const int k = k0 + i % CM_K4 * 4;
             const vec4 v = vec4(load_a(m, k), load_a(m, k + 1), load_a(m, k + 2), load_a(m, k + 3));
             tmp_a[i] = pack_uvec2(v);
         }
-        for (int i = lane; i < UNROLL_N * TN * TK4; i += subgroup_size)
+        for (int i = lane; i < UNROLL_SG_N * CM_N * CM_K4; i += subgroup_size)
         {
-            const vec4 v = load_b4(n0 + i / TK4, k0 + i % TK4 * 4);
+            const vec4 v = load_b4(n0 + i / CM_K4, k0 + i % CM_K4 * 4);
             tmp_b[i] = pack_uvec2(v);
         }
         barrier();
 
 #if NCNN_bf16_storage
-        coopmat<bfloat16_t, gl_ScopeSubgroup, TM, TK, gl_MatrixUseA> at[UNROLL_M];
-        coopmat<bfloat16_t, gl_ScopeSubgroup, TK, TN, gl_MatrixUseB> bt[UNROLL_N];
+        coopmat<bfloat16_t, gl_ScopeSubgroup, CM_M, CM_K, gl_MatrixUseA> at[UNROLL_SG_M];
+        coopmat<bfloat16_t, gl_ScopeSubgroup, CM_K, CM_N, gl_MatrixUseB> bt[UNROLL_SG_N];
 #else
-        coopmat<float16_t, gl_ScopeSubgroup, TM, TK, gl_MatrixUseA> at[UNROLL_M];
-        coopmat<float16_t, gl_ScopeSubgroup, TK, TN, gl_MatrixUseB> bt[UNROLL_N];
+        coopmat<float16_t, gl_ScopeSubgroup, CM_M, CM_K, gl_MatrixUseA> at[UNROLL_SG_M];
+        coopmat<float16_t, gl_ScopeSubgroup, CM_K, CM_N, gl_MatrixUseB> bt[UNROLL_SG_N];
 #endif
-        [[unroll]] for (int zm = 0; zm < UNROLL_M; zm++)
-            coopMatLoad(at[zm], tmp_a, zm * TM * TK4, TK4, gl_CooperativeMatrixLayoutRowMajor);
-        [[unroll]] for (int zn = 0; zn < UNROLL_N; zn++)
-            coopMatLoad(bt[zn], tmp_b, zn * TN * TK4, TK4, gl_CooperativeMatrixLayoutColumnMajor);
+        [[unroll]] for (int zm = 0; zm < UNROLL_SG_M; zm++)
+            coopMatLoad(at[zm], tmp_a, zm * CM_M * CM_K4, CM_K4, gl_CooperativeMatrixLayoutRowMajor);
+        [[unroll]] for (int zn = 0; zn < UNROLL_SG_N; zn++)
+            coopMatLoad(bt[zn], tmp_b, zn * CM_N * CM_K4, CM_K4, gl_CooperativeMatrixLayoutColumnMajor);
 
-        [[unroll]] for (int zm = 0; zm < UNROLL_M; zm++)
+        [[unroll]] for (int zm = 0; zm < UNROLL_SG_M; zm++)
         {
-            [[unroll]] for (int zn = 0; zn < UNROLL_N; zn++)
+            [[unroll]] for (int zn = 0; zn < UNROLL_SG_N; zn++)
                 sum[zm][zn] = coopMatMulAdd(at[zm], bt[zn], sum[zm][zn]);
         }
         barrier();
     }
 
-    [[unroll]] for (int zm = 0; zm < UNROLL_M; zm++)
+    [[unroll]] for (int zm = 0; zm < UNROLL_SG_M; zm++)
     {
-        [[unroll]] for (int zn = 0; zn < UNROLL_N; zn++)
+        [[unroll]] for (int zn = 0; zn < UNROLL_SG_N; zn++)
         {
-            coopMatStore(sum[zm][zn], tmp_out, 0, TN, gl_CooperativeMatrixLayoutRowMajor);
+            coopMatStore(sum[zm][zn], tmp_out, 0, CM_N, gl_CooperativeMatrixLayoutRowMajor);
             barrier();
 
-            for (int i = lane; i < TM * TN; i += subgroup_size)
+            for (int i = lane; i < CM_M * CM_N; i += subgroup_size)
             {
-                const int m = m0 + zm * TM + i / TN;
-                const int n = n0 + zn * TN + i % TN;
+                const int m = m0 + zm * CM_M + i / CM_N;
+                const int n = n0 + zn * CM_N + i % CM_N;
                 if (m >= p.M || n >= p.B_rows)
                     continue;
 

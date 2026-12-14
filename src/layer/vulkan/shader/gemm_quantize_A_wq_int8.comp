@@ -4,9 +4,10 @@
 #version 450
 
 layout(constant_id = 0) const int transA = 0;
-layout(constant_id = 1) const int activation_block_size = 0;
+layout(constant_id = 1) const int block_size = 0;
 layout(constant_id = 2) const int constantK = 1;
 layout(constant_id = 3) const int rotation_size = 0;
+layout(constant_id = 4) const int local_size_x = 64;
 
 layout(binding = 0) readonly buffer A_blob { sfp A_blob_data[]; };
 layout(binding = 1) writeonly buffer A_int8_blob { sint8vec4 A_int8_data[]; };
@@ -20,7 +21,7 @@ layout(push_constant) uniform parameter
     int A_elempack;
 } p;
 
-shared float maxima[64];
+shared float maxima[local_size_x];
 shared float rotated[constantK];
 
 float load_a(int m, int k)
@@ -37,20 +38,21 @@ float load_a(int m, int k)
 
 void main()
 {
-    const int lane = int(gl_LocalInvocationID.x);
-    // the host may round the workgroup up to a full subgroup
-    const int lanes = activation_block_size == 32 ? 8 : 64;
+    // each group of eight lanes quantizes one Q8_0 block
+    const int tid = int(gl_LocalInvocationID.x);
+    const int lanes = block_size == 32 ? 8 : 64;
+    const int lane = block_size == 32 ? tid % 8 : tid;
     const int m = int(gl_WorkGroupID.y);
-    const int g = int(gl_WorkGroupID.x);
-    const int block_k4 = activation_block_size == 0 ? p.K4 : activation_block_size / 4;
+    const int g = block_size == 32 ? int(gl_GlobalInvocationID.x) / 8 : 0;
+    const int block_k4 = block_size == 0 ? p.K4 : block_size / 4;
     const int k4_start = g * block_k4;
     const int K4 = min(block_k4, p.K4 - k4_start);
 
     float amax = 0.f;
     vec4 v32 = vec4(0.f);
-    if (activation_block_size == 32)
+    if (block_size == 32)
     {
-        if (lane < lanes)
+        if (K4 > 0)
         {
             const int k = (k4_start + lane) * 4;
             v32 = vec4(load_a(m, k), load_a(m, k + 1), load_a(m, k + 2), load_a(m, k + 3));
@@ -92,28 +94,29 @@ void main()
         }
     }
     if (lane < lanes)
-        maxima[lane] = amax;
+        maxima[tid] = amax;
     barrier();
 
     for (int step = lanes / 2; step > 0; step /= 2)
     {
         if (lane < step)
-            maxima[lane] = max(maxima[lane], maxima[lane + step]);
+            maxima[tid] = max(maxima[tid], maxima[tid + step]);
         barrier();
     }
 
-    const float descale = maxima[0] / 127.f;
-    const float scale = maxima[0] == 0.f ? 1.f : 127.f / maxima[0];
+    if (lane >= lanes || K4 <= 0)
+        return;
+
+    const float absmax = maxima[tid - lane];
+    const float descale = absmax / 127.f;
+    const float scale = absmax == 0.f ? 1.f : 127.f / absmax;
     if (lane == 0)
         A_descales_data[m * ((p.K4 - 1) / block_k4 + 1) + g] = descale;
-
-    if (lane >= lanes)
-        return;
 
     for (int k4 = lane; k4 < K4; k4 += lanes)
     {
         vec4 v = v32;
-        if (activation_block_size != 32)
+        if (block_size != 32)
         {
             for (int i = 0; i < 4; i++)
             {

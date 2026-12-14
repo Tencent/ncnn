@@ -1,13 +1,7 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-static inline void pack_int6x4(unsigned char* pp, unsigned int v0, unsigned int v1, unsigned int v2, unsigned int v3)
-{
-    const unsigned int v = (v0 & 63) | ((v1 & 63) << 6) | ((v2 & 63) << 12) | ((v3 & 63) << 18);
-    pp[0] = (unsigned char)v;
-    pp[1] = (unsigned char)(v >> 8);
-    pp[2] = (unsigned char)(v >> 16);
-}
+#include "layer/gemm_wq.h"
 
 // interleave output columns for each k, four columns per three bytes
 // descales follow the same column order for each K block

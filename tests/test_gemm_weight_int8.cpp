@@ -660,10 +660,16 @@ static int test_gemm_weight_int8_dynamic_m(int quantize_term)
 
     ncnn::Option opt = gemm_option();
     opt.use_int8_inference = true;
+    opt.use_packing_layout = false;
+    ret = test_layer_opt("Gemm", pd, weights, opt, A, 0.001f, TEST_LAYER_DISABLE_GPU_TESTING);
 #if NCNN_VULKAN
-    opt.use_vulkan_compute = ncnn::get_gpu_count() > 0;
-#endif
-    return test_layer_opt("Gemm", pd, weights, opt, A);
+    if (ret == 0 && ncnn::get_gpu_count() > 0)
+    {
+        opt.use_packing_layout = true;
+        ret = test_layer_opt("Gemm", pd, weights, opt, A, 0.001f, TEST_LAYER_DISABLE_CPU_TESTING);
+    }
+#endif // NCNN_VULKAN
+    return ret;
 }
 
 static int test_gemm_convrot_small_input()
@@ -695,7 +701,7 @@ static int test_gemm_convrot_small_input()
     ncnn::Option opt = gemm_option();
     opt.use_packing_layout = false;
     opt.use_int8_inference = true;
-    return test_layer_opt("Gemm", pd, weights, opt, A);
+    return test_layer_opt("Gemm", pd, weights, opt, A, 0.001f, TEST_LAYER_DISABLE_GPU_TESTING);
 }
 
 static int test_gemm_weight_int8_cpu()
@@ -724,32 +730,42 @@ static int test_gemm_weight_int8_cpu()
             || test_gemm_int8_accumulation(1, 3)
             || test_gemm_int8_accumulation(3, 3)
             || test_gemm_q8_0_model()
-            || test_gemm_q8_0_pipeline(opt_int8)
-            || test_gemm_weight_int8(900, 3, 1, 96, opt)
-            || test_gemm_weight_int8(901, 5, 1, 67, opt, 0, 1, 1, 0, 1)
+            || test_gemm_q8_0_pipeline(opt_int8))
+        return -1;
+
+    if (test_gemm_weight_int8(900, 3, 1, 96, opt)
+            || test_gemm_weight_int8(900, 1, 259, 1024, opt_int8)
             || test_gemm_weight_int8(900, 1, 11, 64, opt_int8)
             || test_gemm_weight_int8(900, 1, 48, 96, opt)
             || test_gemm_weight_int8(900, 5, 37, 96, opt, 0, 1, 1, 1, 8)
             || test_gemm_weight_int8(900, 5, 11, 64, opt_int8, 0, 1, 1)
             || test_gemm_weight_int8(900, 3, 23, 160, opt_int8, 0, 0, 1, 0, 8)
-            || test_gemm_weight_int8(900, 4, 12, 96, opt_int8, 0, 1, 1, 1, 0, 2)
+            || test_gemm_weight_int8(900, 4, 12, 96, opt_int8, 0, 1, 1, 1, 0, 2))
+        return -1;
+
+    if (test_gemm_weight_int8(901, 5, 1, 67, opt, 0, 1, 1, 0, 1)
+            || test_gemm_weight_int8(902, 1, 259, 1024, opt_int8)
             || test_gemm_weight_int8(901, 5, 11, 67, opt_int8, 0, 0, 1)
-            || test_gemm_weight_int8(901, 1, 11, 64, opt, 16, 1)
             || test_gemm_weight_int8(901, 1, 37, 67, opt, 0, 0, 1, 1, 16)
             || test_gemm_weight_int8(901, 3, 47, 33, opt, 0, 0, 0, 0, 12)
             || test_gemm_weight_int8(901, 17, 37, 131, opt_bf16, 0, 1, 1, 1, 16)
             || test_gemm_weight_int8(902, 1, 11, 3, opt_int8)
-            || test_gemm_weight_int8(902, 5, 11, 64, opt_int8, 16)
             || test_gemm_weight_int8(902, 17, 11, 67, opt_int8, 0, 1, 1, 1, 8)
-            || test_gemm_weight_int8(902, 3, 47, 33, opt_int8, 0, 0, 0, 0, 16)
+            || test_gemm_weight_int8(902, 3, 47, 33, opt_int8, 0, 0, 0, 0, 16))
+        return -1;
+
+    if (test_gemm_weight_int8(901, 1, 11, 64, opt, 16, 1)
+            || test_gemm_weight_int8(902, 5, 11, 64, opt_int8, 16)
             || test_gemm_weight_int8(902, 5, 11, 512, opt_int8, 256)
             || test_gemm_weight_int8(902, 5, 37, 64, opt, 16)
             || test_gemm_weight_int8(901, 7, 19, 68, opt, 4, 0, 0, 0, 32)
             || test_gemm_weight_int8(901, 35, 23, 192, opt, 64, 1, 0, 0, 24)
             || test_gemm_weight_int8(901, 17, 13, 112, opt_bf16, 16, 0, 1, 1, 48)
             || test_gemm_weight_int8(902, 37, 17, 128, opt_int8, 64, 1, 1, 1, 32)
-            || test_gemm_weight_int8(902, 131, 35, 192, opt_int8, 16, 0, 0, 0, 32)
-            || test_gemm_weight_int8_pack(900, 4, 11, 0)
+            || test_gemm_weight_int8(902, 131, 35, 192, opt_int8, 16, 0, 0, 0, 32))
+        return -1;
+
+    if (test_gemm_weight_int8_pack(900, 4, 11, 0)
             || test_gemm_weight_int8_pack(900, 4, 11, 2)
             || test_gemm_weight_int8_pack(900, 4, 11, 4)
             || test_gemm_weight_int8_pack(900, 5, 11, 4)
@@ -775,6 +791,54 @@ static int test_gemm_weight_int8_cpu()
 }
 
 #if NCNN_VULKAN
+static int test_gemm_convrot_fp16(int quantize_term, int M, bool use_shader_local_memory)
+{
+    const int K = 256;
+    const int N = 32;
+    ncnn::ParamDict pd = make_gemm_param(quantize_term, N, K);
+    pd.set(0, 0.5f); // alpha
+    pd.set(1, 2.f);  // beta
+    pd.set(10, 4);   // constant_broadcast_type_C
+    pd.set(23, K);   // weight_rotation
+
+    // The first rotated element is 8192 * sqrt(256), outside the fp16 range.
+    ncnn::Mat A(K, M);
+    for (int i = 0; i < M; i++)
+        for (int k = 0; k < K; k++)
+            A.row(i)[k] = 8192.f * convrot_sign(0, k, K);
+
+    std::vector<ncnn::Mat> weights(3);
+    weights[0].create(K, N, (size_t)1u);
+    weights[0].fill<signed char>(1);
+    weights[1].create(N, 1);
+    weights[1].fill(3.f);
+    weights[2].create(1, N);
+    weights[2].fill(1.f / 1024.f);
+
+    ncnn::Option opt = gemm_option();
+    opt.use_vulkan_compute = true;
+    opt.use_fp16_packed = true;
+    opt.use_fp16_storage = true;
+    opt.use_cooperative_matrix = true;
+    opt.use_int8_inference = true;
+    opt.use_shader_local_memory = use_shader_local_memory;
+
+    ncnn::Mat ref(N, M);
+    ref.fill(67.f); // (131072 / 1024 + 2 * 3) * 0.5
+    ncnn::Mat out;
+    const int ret = test_layer_gpu(ncnn::layer_to_index("Gemm"), pd, weights, opt, A, out, ncnn::Mat(), 0);
+    if (ret == 233)
+        return 0;
+
+    if (ret != 0 || CompareMat(ref, out) != 0)
+    {
+        fprintf(stderr, "test_gemm_convrot_fp16 failed quantize_term=%d M=%d use_shader_local_memory=%d\n", quantize_term, M, use_shader_local_memory);
+        return -1;
+    }
+
+    return 0;
+}
+
 static int test_gemm_weight_int8_vulkan()
 {
     if (ncnn::get_gpu_count() == 0)
@@ -812,8 +876,16 @@ static int test_gemm_weight_int8_vulkan()
     ncnn::Option opt_no_local_memory = opt_int8;
     opt_no_local_memory.use_shader_local_memory = false;
 
+    if (test_gemm_convrot_fp16(901, 4, false)
+            || test_gemm_convrot_fp16(901, 32, true)
+            || test_gemm_convrot_fp16(902, 32, false)
+            || test_gemm_convrot_fp16(902, 32, true))
+        return -1;
+
     return 0
            || test_gemm_q8_0_pipeline(opt_int8)
+           || test_gemm_weight_int8(900, 1, 37, 288, opt_int8)
+           || test_gemm_weight_int8(900, 5, 41, 512, opt_int8, 0, 1)
            || test_gemm_weight_int8(900, 3, 1, 96, opt)
            || test_gemm_weight_int8(901, 5, 1, 67, opt, 0, 1, 1, 0, 1)
            || test_gemm_weight_int8(901, 5, 11, 67, opt_no_local_memory, 0, 0, 1)

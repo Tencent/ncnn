@@ -175,9 +175,9 @@ Gemm_vulkan::Gemm_vulkan()
     pipeline_gemm = 0;
     pipeline_gemm_pack4 = 0;
 #if NCNN_WEIGHT_QUANT
-    pipeline_gemm_weight_quantized = 0;
-    pipeline_gemm_weight_quantized_cm = 0;
-    pipeline_gemm_convrot_rotate = 0;
+    pipeline_gemm_wq = 0;
+    pipeline_gemm_wq_cm = 0;
+    pipeline_gemm_convrot = 0;
     pipeline_gemm_quantize_A_wq_int8 = 0;
     pipeline_gemm_wq_int8 = 0;
 #endif
@@ -217,7 +217,7 @@ int Gemm_vulkan::load_param(const ParamDict& pd)
         const bool unsupported_output_pack = output_elempack != 0 && output_elempack != 1 && output_elempack != 4;
         const bool unsupported_rotation = weight_rotation && vkdev
                                           && (size_t)weight_rotation * sizeof(float) > vkdev->info.max_shared_memory_size();
-        if ((quantize_term >= 800 && quantize_term < 900) || unsupported_output_pack || unsupported_rotation)
+        if (is_block_int8() || unsupported_output_pack || unsupported_rotation)
         {
             support_vulkan = false;
             support_vulkan_packing = false;
@@ -233,7 +233,7 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
 {
 #if NCNN_WEIGHT_QUANT
     if (weight_bits)
-        return create_pipeline_weight_quantized(opt);
+        return create_pipeline_wq(opt);
 #endif
 
 #if NCNN_INT8
@@ -1129,14 +1129,14 @@ int Gemm_vulkan::destroy_pipeline(const Option& /*opt*/)
     pipeline_gemm_pack4 = 0;
 
 #if NCNN_WEIGHT_QUANT
-    delete pipeline_gemm_weight_quantized;
-    pipeline_gemm_weight_quantized = 0;
+    delete pipeline_gemm_wq;
+    pipeline_gemm_wq = 0;
 
-    delete pipeline_gemm_weight_quantized_cm;
-    pipeline_gemm_weight_quantized_cm = 0;
+    delete pipeline_gemm_wq_cm;
+    pipeline_gemm_wq_cm = 0;
 
-    delete pipeline_gemm_convrot_rotate;
-    pipeline_gemm_convrot_rotate = 0;
+    delete pipeline_gemm_convrot;
+    pipeline_gemm_convrot = 0;
 
     delete pipeline_gemm_quantize_A_wq_int8;
     pipeline_gemm_quantize_A_wq_int8 = 0;
@@ -1186,7 +1186,7 @@ int Gemm_vulkan::upload_model(VkTransfer& cmd, const Option& opt)
 {
 #if NCNN_WEIGHT_QUANT
     if (weight_bits)
-        return upload_model_weight_quantized(cmd, opt);
+        return upload_model_wq(cmd, opt);
 #endif
 
 #if NCNN_INT8
@@ -1252,7 +1252,7 @@ int Gemm_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkM
 {
 #if NCNN_WEIGHT_QUANT
     if (weight_bits)
-        return forward_weight_quantized(bottom_blobs, top_blobs, cmd, opt);
+        return forward_wq(bottom_blobs, top_blobs, cmd, opt);
 #endif
 
 #if NCNN_INT8
@@ -1585,7 +1585,7 @@ int Gemm_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompute& c
 }
 
 #if NCNN_WEIGHT_QUANT
-static Option get_option_weight_quantized(const Option& opt, int output_elemtype)
+static Option get_option_wq(const Option& opt, int output_elemtype)
 {
     Option opt_wq = opt;
     opt_wq.use_fp16_packed = false;
@@ -1601,9 +1601,9 @@ static Option get_option_weight_quantized(const Option& opt, int output_elemtype
     return opt_wq;
 }
 
-int Gemm_vulkan::create_pipeline_weight_quantized(const Option& opt)
+int Gemm_vulkan::create_pipeline_wq(const Option& opt)
 {
-    const Option opt_wq = get_option_weight_quantized(opt, output_elemtype);
+    const Option opt_wq = get_option_wq(opt, output_elemtype);
     const bool fuse_convrot_quantize = opt_wq.use_shader_local_memory && weight_rotation != 0
                                        && ((size_t)constantK + 64) * sizeof(float) <= vkdev->info.max_shared_memory_size();
     if (use_wq_int8(opt))
@@ -1615,15 +1615,18 @@ int Gemm_vulkan::create_pipeline_weight_quantized(const Option& opt)
 
     if (weight_rotation && (!pipeline_gemm_wq_int8 || !fuse_convrot_quantize))
     {
-        pipeline_gemm_convrot_rotate = new Pipeline(vkdev);
-        pipeline_gemm_convrot_rotate->set_local_size_xyz(64, 1, 1);
+        pipeline_gemm_convrot = new Pipeline(vkdev);
+        pipeline_gemm_convrot->set_local_size_xyz(64, 1, 1);
 
-        std::vector<vk_specialization_type> rotate_specializations(3);
+        std::vector<vk_specialization_type> rotate_specializations(5);
         rotate_specializations[0].i = weight_rotation;
         rotate_specializations[1].i = transA;
-        rotate_specializations[2].i = pipeline_gemm_convrot_rotate->local_size_x();
+        rotate_specializations[2].i = pipeline_gemm_convrot->local_size_x();
+        // keep fp32 until quantization, otherwise bound the fp16 result and compensate in B_descales
+        rotate_specializations[3].i = pipeline_gemm_wq_int8 != 0;
+        rotate_specializations[4].f = opt_wq.use_fp16_storage ? 1.f / sqrtf((float)weight_rotation) : 1.f;
 
-        int ret = pipeline_gemm_convrot_rotate->create(LayerShaderType::gemm_convrot_rotate, opt_wq, rotate_specializations);
+        int ret = pipeline_gemm_convrot->create(LayerShaderType::gemm_convrot, opt_wq, rotate_specializations);
         if (ret != 0)
             return ret;
     }
@@ -1641,12 +1644,12 @@ int Gemm_vulkan::create_pipeline_weight_quantized(const Option& opt)
     specializations[6].i = weight_scale_type == 2;
     specializations[7].i = weight_has_input_scale;
 
-    pipeline_gemm_weight_quantized = new Pipeline(vkdev);
-    pipeline_gemm_weight_quantized->set_local_size_xyz(8, 8, 1);
+    pipeline_gemm_wq = new Pipeline(vkdev);
+    pipeline_gemm_wq->set_local_size_xyz(8, 8, 1);
     Option opt_tile = opt_wq;
-    if (pipeline_gemm_weight_quantized->local_size_x() != 8 || pipeline_gemm_weight_quantized->local_size_y() != 8)
+    if (pipeline_gemm_wq->local_size_x() != 8 || pipeline_gemm_wq->local_size_y() != 8)
         opt_tile.use_shader_local_memory = false;
-    int ret = pipeline_gemm_weight_quantized->create(LayerShaderType::gemm_weight_quantized, opt_tile, specializations);
+    int ret = pipeline_gemm_wq->create(LayerShaderType::gemm_wq, opt_tile, specializations);
     if (ret != 0)
         return ret;
 
@@ -1697,16 +1700,16 @@ int Gemm_vulkan::create_pipeline_weight_quantized(const Option& opt)
     specializations[12].i = UNROLL_SG_M;
     specializations[13].i = UNROLL_SG_N;
 
-    pipeline_gemm_weight_quantized_cm = new Pipeline(vkdev);
-    pipeline_gemm_weight_quantized_cm->set_subgroup_size(coopmat_subgroup_size);
-    pipeline_gemm_weight_quantized_cm->set_local_size_xyz(coopmat_subgroup_size, 1, 1);
-    return pipeline_gemm_weight_quantized_cm->create(LayerShaderType::gemm_weight_quantized_cm, opt_wq, specializations);
+    pipeline_gemm_wq_cm = new Pipeline(vkdev);
+    pipeline_gemm_wq_cm->set_subgroup_size(coopmat_subgroup_size);
+    pipeline_gemm_wq_cm->set_local_size_xyz(coopmat_subgroup_size, 1, 1);
+    return pipeline_gemm_wq_cm->create(LayerShaderType::gemm_wq_cm, opt_wq, specializations);
 }
 
 int Gemm_vulkan::create_pipeline_wq_int8(const Option& opt, bool fuse_convrot_quantize)
 {
     use_cooperative_matrix = false;
-    if (!activation_block_size && !weight_block_size && opt.use_cooperative_matrix && opt.use_int8_arithmetic && vkdev->info.support_int8_cooperative_matrix())
+    if (!weight_block_size && opt.use_cooperative_matrix && opt.use_int8_arithmetic && vkdev->info.support_int8_cooperative_matrix())
     {
         vkdev->info.get_optimal_cooperative_matrix_mnk(constantM ? constantM : 1024, constantN, constantK, VK_COMPONENT_TYPE_SINT8_KHR, VK_COMPONENT_TYPE_SINT32_KHR, VK_SCOPE_SUBGROUP_KHR, coopmat_M,
                 coopmat_N, coopmat_K, coopmat_subgroup_size);
@@ -1724,7 +1727,7 @@ int Gemm_vulkan::create_pipeline_wq_int8(const Option& opt, bool fuse_convrot_qu
                                  && (uint32_t)coopmat_subgroup_size <= vkdev->info.max_workgroup_size_x();
     }
 
-    if (!activation_block_size && !weight_block_size && !use_cooperative_matrix)
+    if (!weight_block_size && !use_cooperative_matrix)
     {
         const bool use_integer_dot = vkdev->info.support_VK_KHR_shader_integer_dot_product()
                                      && vkdev->info.queryShaderIntegerDotProductFeatures().shaderIntegerDotProduct
@@ -1734,19 +1737,23 @@ int Gemm_vulkan::create_pipeline_wq_int8(const Option& opt, bool fuse_convrot_qu
             return 0;
     }
 
-    std::vector<vk_specialization_type> quantize_specializations(4);
-    quantize_specializations[0].i = weight_rotation && !fuse_convrot_quantize ? 0 : transA;
-    quantize_specializations[1].i = activation_block_size;
+    const bool rotated = weight_rotation && !fuse_convrot_quantize;
+    const Option opt_quantize = rotated ? get_option_wq(opt, 1) : opt;
+    pipeline_gemm_quantize_A_wq_int8 = new Pipeline(vkdev);
+    pipeline_gemm_quantize_A_wq_int8->set_local_size_xyz(weight_block_size == 32 ? std::min(32, constantK / 4) : 64, 1, 1);
+
+    std::vector<vk_specialization_type> quantize_specializations(5);
+    quantize_specializations[0].i = rotated ? 0 : transA;
+    quantize_specializations[1].i = weight_block_size;
     quantize_specializations[2].i = fuse_convrot_quantize ? constantK : 1;
     quantize_specializations[3].i = fuse_convrot_quantize ? weight_rotation : 0;
+    quantize_specializations[4].i = weight_block_size == 32 ? pipeline_gemm_quantize_A_wq_int8->local_size_x() : 64;
 
-    pipeline_gemm_quantize_A_wq_int8 = new Pipeline(vkdev);
-    pipeline_gemm_quantize_A_wq_int8->set_local_size_xyz(activation_block_size == 32 ? 8 : 64, 1, 1);
-    int ret = pipeline_gemm_quantize_A_wq_int8->create(LayerShaderType::gemm_quantize_A_wq_int8, opt, quantize_specializations);
+    int ret = pipeline_gemm_quantize_A_wq_int8->create(LayerShaderType::gemm_quantize_A_wq_int8, opt_quantize, quantize_specializations);
     if (ret != 0)
         return ret;
 
-    std::vector<vk_specialization_type> specializations(use_cooperative_matrix ? 7 : 6);
+    std::vector<vk_specialization_type> specializations(use_cooperative_matrix ? 7 : 4);
     specializations[0].f = alpha;
     specializations[1].f = beta;
     specializations[2].i = output_transpose;
@@ -1765,9 +1772,7 @@ int Gemm_vulkan::create_pipeline_wq_int8(const Option& opt, bool fuse_convrot_qu
         return pipeline_gemm_wq_int8->create(LayerShaderType::gemm_wq_int8_cm, opt, specializations);
     }
 
-    specializations[3].i = activation_block_size;
-    specializations[4].i = weight_block_size;
-    specializations[5].i = weight_scale_type == 2;
+    specializations[3].i = weight_block_size;
     pipeline_gemm_wq_int8->set_local_size_xyz(8, 8, 1);
     Option opt_tile = opt;
     if (pipeline_gemm_wq_int8->local_size_x() != 8 || pipeline_gemm_wq_int8->local_size_y() != 8)
@@ -1775,7 +1780,7 @@ int Gemm_vulkan::create_pipeline_wq_int8(const Option& opt, bool fuse_convrot_qu
     return pipeline_gemm_wq_int8->create(LayerShaderType::gemm_wq_int8, opt_tile, specializations);
 }
 
-int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& opt)
+int Gemm_vulkan::upload_model_wq(VkTransfer& cmd, const Option& opt)
 {
     const int packed_bytes = B_data.w;
     const int packed_words = (packed_bytes - 1) / 4 + 1;
@@ -1787,7 +1792,8 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
     B_data_packed_gpu.resize(n);
     B_data_descales_gpu.resize(n);
 
-    const Option opt_fp32 = get_option_weight_quantized(opt, 1);
+    const Option opt_wq = get_option_wq(opt, output_elemtype);
+    const Option opt_fp32 = get_option_wq(opt, 1);
     for (int i = 0; i < n; i++)
     {
         const int j = i * weight_slice_rows;
@@ -1852,6 +1858,17 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
             }
         }
 #endif // __BIG_ENDIAN__
+        else if (weight_rotation && !pipeline_gemm_wq_int8 && opt_wq.use_fp16_storage)
+        {
+            // undo the extra 1/sqrt(group) applied before storing the rotated A
+            B_descales.create(1, max_jj);
+            if (B_descales.empty())
+                return -100;
+
+            const float scale = sqrtf((float)weight_rotation);
+            for (int jj = 0; jj < max_jj; jj++)
+                B_descales[jj] = B_data_descales[j + jj] * scale;
+        }
         else
         {
             B_descales = B_data_descales.row_range(j, max_jj);
@@ -1883,7 +1900,6 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
 
     if (constantC && constant_broadcast_type_C != -1)
     {
-        const Option opt_wq = get_option_weight_quantized(opt, output_elemtype);
         // mapped weights need not include the trailing alignment padding
         const Mat C = C_data.range(0, C_data.w * C_data.h);
         cmd.record_upload(C, C_data_gpu, opt_wq, false);
@@ -1903,7 +1919,7 @@ int Gemm_vulkan::upload_model_weight_quantized(VkTransfer& cmd, const Option& op
     return 0;
 }
 
-int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs, std::vector<VkMat>& top_blobs, VkCompute& cmd, const Option& opt) const
+int Gemm_vulkan::forward_wq(const std::vector<VkMat>& bottom_blobs, std::vector<VkMat>& top_blobs, VkCompute& cmd, const Option& opt) const
 {
     const VkMat& A = bottom_blobs[0];
     const int A_rows = A.dims == 3 ? A.c * A.elempack : A.dims == 2 ? A.h * A.elempack : 1;
@@ -1912,7 +1928,7 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
     const int N = constantN;
     const int K = constantK;
 
-    const Option opt_wq = get_option_weight_quantized(opt, output_elemtype);
+    const Option opt_wq = get_option_wq(opt, output_elemtype);
     const int cast_type = opt_wq.use_bf16_storage ? 5 : opt_wq.use_fp16_storage ? 2 : 1;
     const size_t elemsize = cast_type == 1 ? 4u : 2u;
 
@@ -1933,15 +1949,15 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
         A_cast = A;
     }
 
-    if (pipeline_gemm_convrot_rotate)
+    if (pipeline_gemm_convrot)
     {
-        VkMat A_rotated(K, M, elemsize, 1, opt.workspace_vkallocator);
+        VkMat A_rotated(K, M, use_int8 ? 4u : elemsize, 1, opt.workspace_vkallocator);
         if (A_rotated.empty())
             return -100;
 
-        std::vector<VkMat> bindings(2);
+        std::vector<VkMat> bindings(3);
         bindings[0] = A_cast;
-        bindings[1] = A_rotated;
+        bindings[use_int8 ? 2 : 1] = A_rotated;
 
         std::vector<vk_constant_type> constants(3);
         constants[0].i = K;
@@ -1949,10 +1965,10 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
         constants[2].i = A_cast.dims == 1 ? 1 : A_cast.elempack;
 
         VkMat dispatcher;
-        dispatcher.w = (K / weight_rotation) * pipeline_gemm_convrot_rotate->local_size_x();
+        dispatcher.w = (K / weight_rotation) * pipeline_gemm_convrot->local_size_x();
         dispatcher.h = M;
         dispatcher.c = 1;
-        cmd.record_pipeline(pipeline_gemm_convrot_rotate, bindings, constants, dispatcher);
+        cmd.record_pipeline(pipeline_gemm_convrot, bindings, constants, dispatcher);
 
         A_cast = A_rotated;
     }
@@ -2013,8 +2029,8 @@ int Gemm_vulkan::forward_weight_quantized(const std::vector<VkMat>& bottom_blobs
     {
         const int block_m = coopmat_M * UNROLL_SG_M;
         const int block_n = coopmat_N * UNROLL_SG_N;
-        const bool use_cm = pipeline_gemm_weight_quantized_cm && M >= block_m;
-        const Pipeline* pipeline = use_cm ? pipeline_gemm_weight_quantized_cm : pipeline_gemm_weight_quantized;
+        const bool use_cm = pipeline_gemm_wq_cm && M >= block_m;
+        const Pipeline* pipeline = use_cm ? pipeline_gemm_wq_cm : pipeline_gemm_wq;
 
         std::vector<VkMat> bindings(use_cm ? 6 : 8);
         bindings[0] = A_cast;
@@ -2073,7 +2089,7 @@ int Gemm_vulkan::forward_wq_int8(const VkMat& A, const VkMat& C, int M, int broa
     const int K = constantK;
     const int N = constantN;
     const int K4 = B_data_packed_gpu[0].w;
-    const int num_descales = activation_block_size ? (K - 1) / activation_block_size + 1 : 1;
+    const int num_descales = weight_block_size ? (K - 1) / weight_block_size + 1 : 1;
 
     VkMat A_int8(K4, M, (size_t)4u, 1, opt.workspace_vkallocator);
     VkMat A_descales(num_descales, M, (size_t)4u, 1, opt.workspace_vkallocator);
@@ -2093,7 +2109,7 @@ int Gemm_vulkan::forward_wq_int8(const VkMat& A, const VkMat& C, int M, int broa
         constants[3].i = A.dims == 1 ? 1 : A.elempack;
 
         VkMat dispatcher;
-        dispatcher.w = num_descales * pipeline_gemm_quantize_A_wq_int8->local_size_x();
+        dispatcher.w = weight_block_size == 32 ? K4 : pipeline_gemm_quantize_A_wq_int8->local_size_x();
         dispatcher.h = M;
         dispatcher.c = 1;
         cmd.record_pipeline(pipeline_gemm_quantize_A_wq_int8, bindings, constants, dispatcher);

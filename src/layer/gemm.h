@@ -25,8 +25,9 @@ protected:
     int resolve_broadcast_type_C(const Mat& C, int M, int N) const;
 
 #if NCNN_WEIGHT_QUANT
-    int forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
+    int forward_wq(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 
+    bool is_block_int8() const;
     bool use_wq_int8(const Option& opt) const;
 #endif
 
@@ -68,9 +69,7 @@ public:
     int weight_block_size; // 0=per output channel
     int weight_scale_type; // 0=fp32 divisor 1=fp32 multiplier 2=fp16 multiplier
     bool weight_has_input_scale;
-    int activation_quantize;   // 0=float 1=dynamic int8 2=dynamic int8 if enabled
-    int activation_block_size; // 0=per row
-#endif                         // NCNN_WEIGHT_QUANT
+#endif // NCNN_WEIGHT_QUANT
 
     // constant A / B / C
     Mat A_data;

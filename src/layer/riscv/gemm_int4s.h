@@ -1,15 +1,7 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if __riscv_vector
-static inline uint32_t unpack_int4x4(const unsigned char* p)
-{
-    const uint32_t v = p[0] | ((uint32_t)p[1] << 8);
-    const uint32_t q = (v & 0xf) | ((v & 0xf0) << 4) | ((v & 0xf00) << 8) | ((v & 0xf000) << 12);
-    // sign extend bit 3 to the high nibble of each byte
-    return q | ((q & 0x08080808) * 30);
-}
-#endif // __riscv_vector
+#include "gemm_wq_riscv.h"
 
 // interleave output columns for each k, two columns per byte
 // descales follow the same column order for each K block
@@ -49,7 +41,7 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
             }
         }
 
-        pack_B_tile_descales(B_scales, BT_descales.row(j + jj), j + jj, 16, 0);
+        pack_B_tile_descales_riscv(B_scales, BT_descales.row(j + jj), j + jj, 16, 0);
     }
     for (; jj + 7 < max_jj; jj += 8)
     {
@@ -83,7 +75,7 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
             }
         }
 
-        pack_B_tile_descales(B_scales, BT_descales.row(j + jj), j + jj, 8, 0);
+        pack_B_tile_descales_riscv(B_scales, BT_descales.row(j + jj), j + jj, 8, 0);
     }
     for (; jj + 3 < max_jj; jj += 4)
     {
@@ -112,7 +104,7 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
             pp[1] = (*p2 & 15) | (*p3 << 4);
         }
 
-        pack_B_tile_descales(B_scales, BT_descales.row(j + jj), j + jj, 4, 0);
+        pack_B_tile_descales_riscv(B_scales, BT_descales.row(j + jj), j + jj, 4, 0);
     }
 #endif // __riscv_vector
     for (; jj + 1 < max_jj; jj += 2)
@@ -133,13 +125,13 @@ static void pack_B_tile_int4s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
         if (kk < K)
             pp[0] = (*p0 & 15) | (*p1 << 4);
 
-        pack_B_tile_descales(B_scales, BT_descales.row(j + jj), j + jj, 2, 0);
+        pack_B_tile_descales_riscv(B_scales, BT_descales.row(j + jj), j + jj, 2, 0);
     }
     for (; jj < max_jj; jj++)
     {
         memcpy(BT.row<unsigned char>(j + jj), B.row<const unsigned char>(j + jj), B.w);
 
-        pack_B_tile_descales(B_scales, BT_descales.row(j + jj), j + jj, 1, 0);
+        pack_B_tile_descales_riscv(B_scales, BT_descales.row(j + jj), j + jj, 1, 0);
     }
 }
 

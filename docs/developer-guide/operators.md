@@ -1135,7 +1135,7 @@ c = x2
 y = (gemm(a, b) + c * beta) * alpha
 ```
 
-* input mat dims: A 2d or 3d; B 2d or 3d; C optional scalar, 1d, 2d, 3d
+* input mat dims: A 2d or 3d; B 2d or 3d; C optional scalar, 1d, 2d
 * output mat dims: 2d or 3d
 
 | param id  | name          | type  | default   | description       |

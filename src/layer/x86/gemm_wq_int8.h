@@ -1,6 +1,8 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include "gemm_wq_x86.h"
+
 #if NCNN_RUNTIME_CPU && NCNN_AVX512VNNI && __AVX512F__ && !__AVX512VNNI__
 void pack_B_tile_wq_int8_avx512vnni(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size, int weight_scale_type);
 void quantize_A_tile_wq_int8_avx512vnni(const Mat& A, Mat& AT_tile, Mat& AT_descales_tile, int i, int max_ii, int k, int max_kk, int block_size, const Mat& input_scales);
@@ -37,63 +39,6 @@ void unpack_output_tile_wq_int8_avx2(const Mat& topT, const Mat& C, Mat& top_blo
 #if NCNN_RUNTIME_CPU && NCNN_XOP && __SSE2__ && !__XOP__ && !__AVX2__ && !__AVXVNNI__ && !__AVXVNNIINT8__ && !__AVX512VNNI__
 void gemm_transB_packed_tile_wq_int8_xop(const Mat& AT_tile, const Mat& AT_descales_tile, const Mat& BT_tile, const Mat& BT_descales_tile, Mat& topT_tile, int max_ii, int max_jj, int k, int max_kk, int block_size);
 #endif
-
-static inline void pack_B_tile_descales(const Mat& B_scales, float* pd, int j, int max_jj, int weight_scale_type)
-{
-    if (weight_scale_type == 2)
-    {
-        // unpack little-endian Q8_0 fp16 multipliers in the same order as B
-        for (int jj = 0; jj < max_jj; jj++)
-        {
-            const unsigned char* ptr = B_scales.row<const unsigned char>(j + jj);
-            for (int g = 0; g < B_scales.w / 2; g++)
-            {
-                pd[(size_t)g * max_jj + jj] = float16_to_float32(ptr[0] | (ptr[1] << 8));
-                ptr += 2;
-            }
-        }
-        return;
-    }
-
-    if (weight_scale_type == 1)
-    {
-        memcpy(pd, B_scales.row(j), max_jj * sizeof(float));
-        return;
-    }
-
-#if __AVX2__
-    if (max_jj == 8)
-    {
-        __m256i _index = _mm256_mullo_epi32(_mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7), _mm256_set1_epi32(B_scales.w));
-        const float* ptr = B_scales.row(j);
-        for (int g = 0; g < B_scales.w; g++)
-        {
-            __m256 _scale = _mm256_i32gather_ps(ptr + g, _index, sizeof(float));
-            _mm256_storeu_ps(pd, _mm256_div_ps(_mm256_set1_ps(1.f), _scale));
-            pd += 8;
-        }
-        return;
-    }
-    if (max_jj == 4)
-    {
-        __m128i _index = _mm_mullo_epi32(_mm_setr_epi32(0, 1, 2, 3), _mm_set1_epi32(B_scales.w));
-        const float* ptr = B_scales.row(j);
-        for (int g = 0; g < B_scales.w; g++)
-        {
-            __m128 _scale = _mm_i32gather_ps(ptr + g, _index, sizeof(float));
-            _mm_store_ps(pd, _mm_div_ps(_mm_set1_ps(1.f), _scale));
-            pd += 4;
-        }
-        return;
-    }
-#endif // __AVX2__
-    for (int jj = 0; jj < max_jj; jj++)
-    {
-        const float* ptr = B_scales.row(j + jj);
-        for (int g = 0; g < B_scales.w; g++)
-            pd[(size_t)g * max_jj + jj] = 1.f / ptr[g];
-    }
-}
 
 static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size, int weight_scale_type)
 {
@@ -197,7 +142,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             }
         }
 
-        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 8, weight_scale_type);
+        pack_B_tile_descales_x86(B_scales, BT_descales_tile.row(jj), j + jj, 8, weight_scale_type);
     }
 #endif // __AVX512F__
 #endif // __AVX__
@@ -306,7 +251,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             }
         }
 
-        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 4, weight_scale_type);
+        pack_B_tile_descales_x86(B_scales, BT_descales_tile.row(jj), j + jj, 4, weight_scale_type);
     }
 #endif // __SSE2__
     for (; jj + 1 < max_jj; jj += 2)
@@ -389,7 +334,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             }
         }
 
-        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 2, weight_scale_type);
+        pack_B_tile_descales_x86(B_scales, BT_descales_tile.row(jj), j + jj, 2, weight_scale_type);
     }
     for (; jj < max_jj; jj += 1)
     {
@@ -442,7 +387,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             }
         }
 
-        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 1, weight_scale_type);
+        pack_B_tile_descales_x86(B_scales, BT_descales_tile.row(jj), j + jj, 1, weight_scale_type);
     }
 }
 
@@ -13626,22 +13571,6 @@ static void get_optimal_tile_mnk_wq_int8(int M, int N, int K, int block_size, in
 #endif // __AVX512F__
     }
 
-    if (N > 0)
-    {
-        int nn_N = (N + TILE_N - 1) / TILE_N;
-#if __AVX512F__
-#if defined(__x86_64__) || defined(_M_X64)
-        TILE_N = std::min(TILE_N, ((N + nn_N - 1) / nn_N + 7) / 8 * 8);
-#else
-        TILE_N = std::min(TILE_N, ((N + nn_N - 1) / nn_N + 3) / 4 * 4);
-#endif // defined(__x86_64__) || defined(_M_X64)
-#elif __SSE2__
-        TILE_N = std::min(TILE_N, ((N + nn_N - 1) / nn_N + 3) / 4 * 4);
-#else
-        TILE_N = std::min(TILE_N, ((N + nn_N - 1) / nn_N + 1) / 2 * 2);
-#endif // __AVX512F__
-    }
-
     if (nT > 1)
     {
 #if __AVX512F__
@@ -13652,6 +13581,26 @@ static void get_optimal_tile_mnk_wq_int8(int M, int N, int K, int block_size, in
         TILE_M = std::min(TILE_M, (std::max(1, TILE_M / nT) + 3) / 4 * 4);
 #else
         TILE_M = std::min(TILE_M, (std::max(1, TILE_M / nT) + 1) / 2 * 2);
+#endif // __AVX512F__
+    }
+
+    if (N > 0)
+    {
+        int nn_N = (N + TILE_N - 1) / TILE_N;
+        // split a single M tile across threads
+        if (M > 0 && M <= TILE_M)
+            nn_N = std::max(nn_N, nT);
+
+#if __AVX512F__
+#if defined(__x86_64__) || defined(_M_X64)
+        TILE_N = std::min(TILE_N, ((N + nn_N - 1) / nn_N + 7) / 8 * 8);
+#else
+        TILE_N = std::min(TILE_N, ((N + nn_N - 1) / nn_N + 3) / 4 * 4);
+#endif // defined(__x86_64__) || defined(_M_X64)
+#elif __SSE2__
+        TILE_N = std::min(TILE_N, ((N + nn_N - 1) / nn_N + 3) / 4 * 4);
+#else
+        TILE_N = std::min(TILE_N, ((N + nn_N - 1) / nn_N + 1) / 2 * 2);
 #endif // __AVX512F__
     }
 

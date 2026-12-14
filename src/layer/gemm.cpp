@@ -43,8 +43,6 @@ int Gemm::load_param(const ParamDict& pd)
     weight_block_size = 0;
     weight_scale_type = 0;
     weight_has_input_scale = false;
-    activation_quantize = 0;
-    activation_block_size = 0;
 #endif // NCNN_WEIGHT_QUANT
 
     if (output_elempack < 0)
@@ -59,6 +57,18 @@ int Gemm::load_param(const ParamDict& pd)
         return -1;
     }
 
+    if (weight_rotation != 0)
+    {
+        int group = weight_rotation;
+        while (group > 1 && group % 4 == 0)
+            group /= 4;
+        if ((quantize_term != 901 && quantize_term != 902) || weight_rotation < 4 || group != 1 || constantK % weight_rotation != 0)
+        {
+            NCNN_LOGE("Gemm unsupported rotation group %d for quantize_term=%d K=%d", weight_rotation, quantize_term, constantK);
+            return -1;
+        }
+    }
+
     if (quantize_term >= 400)
     {
 #if NCNN_WEIGHT_QUANT
@@ -67,14 +77,11 @@ int Gemm::load_param(const ParamDict& pd)
             weight_bits = 8;
             weight_block_size = 32;
             weight_scale_type = 2;
-            activation_quantize = 2;
-            activation_block_size = 32;
         }
         else if (quantize_term == 901 || quantize_term == 902)
         {
             weight_bits = 8;
             weight_scale_type = 1;
-            activation_quantize = quantize_term == 902 ? 2 : 0;
         }
         else
         {
@@ -89,11 +96,6 @@ int Gemm::load_param(const ParamDict& pd)
 
             weight_block_size = 32 << block;
             weight_has_input_scale = format == 1;
-            if (weight_bits == 8)
-            {
-                activation_quantize = 1;
-                activation_block_size = weight_block_size;
-            }
         }
 
         if (constantA != 0 || constantB != 1 || transB != 1 || (output_elemtype != 0 && output_elemtype != 1))
@@ -119,26 +121,14 @@ int Gemm::load_param(const ParamDict& pd)
             return -1;
         }
 
-        if (weight_rotation != 0)
-        {
-            int group = weight_rotation;
-            while (group > 1 && group % 4 == 0)
-                group /= 4;
-            if (weight_block_size != 0 || weight_rotation < 4 || group != 1 || constantK % weight_rotation != 0)
-            {
-                NCNN_LOGE("Gemm unsupported rotation group %d for K=%d", weight_rotation, constantK);
-                return -1;
-            }
-        }
-
-        if (activation_quantize && !activation_block_size && constantK > INT_MAX / (128 * 128))
+        if (quantize_term == 902 && constantK > INT_MAX / (128 * 128))
         {
             NCNN_LOGE("Gemm K exceeds int32 accumulation range for channel-wise W8A8");
             return -1;
         }
 
         // only the original block int8 kernels accept packed and half precision input
-        if (quantize_term < 800 || quantize_term >= 900)
+        if (!is_block_int8())
         {
             support_packing = false;
             support_fp16_storage = false;
@@ -387,7 +377,7 @@ int Gemm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_bl
 {
 #if NCNN_WEIGHT_QUANT
     if (weight_bits)
-        return forward_weight_quantized(bottom_blobs, top_blobs, opt);
+        return forward_wq(bottom_blobs, top_blobs, opt);
 #endif // NCNN_WEIGHT_QUANT
 
 #if NCNN_INT8
@@ -794,18 +784,145 @@ static float quantize_A_row_int8(const float* ptrA, signed char* outptr, int K)
     return absmax / 127.f;
 }
 
-bool Gemm::use_wq_int8(const Option& opt) const
+static inline float get_C_wq(const float* ptrC, int broadcast_type_C, int i, int j, int N)
 {
-    return activation_quantize == 1 || (activation_quantize == 2 && opt.use_int8_inference);
+    if (!ptrC)
+        return 0.f;
+
+    if (broadcast_type_C == 0)
+        return ptrC[0];
+    if (broadcast_type_C == 1 || broadcast_type_C == 2)
+        return ptrC[i];
+    if (broadcast_type_C == 3)
+        return ptrC[(size_t)i * N + j];
+    if (broadcast_type_C == 4)
+        return ptrC[j];
+
+    return 0.f;
+}
+
+static inline float get_B_descale_wq(const Mat& B_descales, int weight_scale_type, int j, int g)
+{
+    if (weight_scale_type == 2)
+    {
+        // Q8_0 stores a little-endian fp16 multiplier
+        const unsigned char* p = B_descales.row<const unsigned char>(j) + g * 2;
+        return float16_to_float32(p[0] | (p[1] << 8));
+    }
+
+    return B_descales[j];
 }
 
 #if defined(__GNUC__) && defined(__mips_loongson_mmi)
-// NOTE gcc loongson mmi optimized version produce wrong result
-// so I have to disable vectorize here
+// workaround gcc mis-vectorization on loongson-mmi
 __attribute__((optimize("no-tree-vectorize")))
 #endif
-int
-Gemm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
+static void
+gemm_transB_wq_fp32(const float* ptrA, const Mat& BT, const Mat& B_scales, const Mat& C, float* outptr, size_t out_stride, int i, int K, int block_size, int weight_bits, int weight_scale_type,
+                    float alpha, float beta, int broadcast_type_C)
+{
+    const int N = BT.h;
+    const int block_count = (K - 1) / block_size + 1;
+    for (int j = 0; j < N; j++)
+    {
+        float sum = get_C_wq(C, broadcast_type_C, i, j, N) * beta;
+        if (weight_bits == 8)
+        {
+            const signed char* ptrB = BT.row<const signed char>(j);
+            float sum_fp32 = 0.f;
+            for (int g = 0; g < block_count; g++)
+            {
+                const int k = g * block_size;
+                const int max_kk = std::min(K - k, block_size);
+
+                float dot = 0.f;
+                for (int kk = 0; kk < max_kk; kk++)
+                {
+                    dot += ptrA[k + kk] * ptrB[k + kk];
+                }
+
+                sum_fp32 += dot * get_B_descale_wq(B_scales, weight_scale_type, j, g);
+            }
+            sum += sum_fp32;
+        }
+        else
+        {
+            const unsigned char* ptrB = BT.row<const unsigned char>(j);
+            const float* scales = B_scales.row(j);
+            const int sign = 1 << (weight_bits - 1);
+            const int mask = (1 << weight_bits) - 1;
+            for (int g = 0; g < block_count; g++)
+            {
+                const int k = g * block_size;
+                const int max_kk = std::min(K - k, block_size);
+                const float descale = 1.f / scales[g];
+                const unsigned char* p = ptrB + (size_t)(k / 8) * weight_bits;
+                for (int kk = 0; kk < max_kk; kk++)
+                {
+                    const int bit_offset = kk * weight_bits;
+                    const int shift = bit_offset % 8;
+                    int v = p[bit_offset / 8];
+                    if (shift + weight_bits > 8)
+                        v |= p[bit_offset / 8 + 1] << 8;
+
+                    const int q = (((v >> shift) & mask) ^ sign) - sign;
+                    sum += ptrA[k + kk] * (q * descale);
+                }
+            }
+        }
+
+        outptr[j * out_stride] = sum * alpha;
+    }
+}
+
+#if defined(__GNUC__) && defined(__mips_loongson_mmi)
+// workaround gcc mis-vectorization on loongson-mmi
+__attribute__((optimize("no-tree-vectorize")))
+#endif
+static void
+gemm_transB_wq_int8(const signed char* ptrA, const float* A_descales, const Mat& BT, const Mat& B_scales, const Mat& C, float* outptr, size_t out_stride, int i, int block_size,
+                    int weight_scale_type, float alpha, float beta, int broadcast_type_C)
+{
+    const int N = BT.h;
+    const int K = BT.w;
+    const int block_count = (K - 1) / block_size + 1;
+    for (int j = 0; j < N; j++)
+    {
+        const signed char* ptrB = BT.row<const signed char>(j);
+        float sum = get_C_wq(C, broadcast_type_C, i, j, N) * beta;
+        for (int g = 0; g < block_count; g++)
+        {
+            const int k = g * block_size;
+            const int max_kk = std::min(K - k, block_size);
+
+            int dot = 0;
+            for (int kk = 0; kk < max_kk; kk++)
+            {
+                dot += ptrA[k + kk] * ptrB[k + kk];
+            }
+
+            if (weight_scale_type == 0)
+                sum += dot * A_descales[g] / B_scales.row(j)[g];
+            else
+                sum += dot * A_descales[g] * get_B_descale_wq(B_scales, weight_scale_type, j, g);
+        }
+
+        outptr[j * out_stride] = sum * alpha;
+    }
+}
+
+bool Gemm::is_block_int8() const
+{
+    return weight_bits == 8 && weight_scale_type == 0;
+}
+
+bool Gemm::use_wq_int8(const Option& opt) const
+{
+    // block int8 always quantizes A, Q8_0 and channel-wise W8A8 also allow float A
+    return is_block_int8() || (opt.use_int8_inference && (quantize_term == 900 || quantize_term == 902));
+}
+
+int Gemm::forward_wq(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
     const Mat& A = bottom_blobs[0];
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
@@ -828,10 +945,7 @@ Gemm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector
         return -100;
 
     const bool use_int8 = use_wq_int8(opt);
-    int block_size = use_int8 ? activation_block_size : weight_block_size;
-    if (block_size == 0)
-        block_size = K;
-
+    const int block_size = weight_block_size ? weight_block_size : K;
     const int block_count = (K - 1) / block_size + 1;
     const int nT = std::min(M, opt.num_threads);
 
@@ -860,7 +974,7 @@ Gemm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector
     const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
     const size_t out_hstep = top_blob.dims == 3 ? top_blob.cstep : (size_t)top_blob.w;
     const float* input_scales = B_data_input_scales;
-    const float* ptrC = C;
+    const Mat& B_scales = weight_scale_type == 0 ? B_data_quantize_scales : B_data_descales;
 
     #pragma omp parallel for num_threads(nT)
     for (int i = 0; i < M; i++)
@@ -884,123 +998,23 @@ Gemm::forward_weight_quantized(const std::vector<Mat>& bottom_blobs, std::vector
             ptrA = ptr;
         }
 
-        signed char* ptrA_int8 = 0;
-        float* descales = 0;
+        float* outptr = (float*)top_blob + (output_transpose ? i : i * out_hstep);
+        const size_t out_stride = output_transpose ? out_hstep : 1;
         if (use_int8)
         {
-            ptrA_int8 = A_int8.channel(tid);
-            descales = A_descales.channel(tid);
+            signed char* ptrA_int8 = A_int8.channel(tid);
+            float* descales = A_descales.channel(tid);
             for (int g = 0; g < block_count; g++)
             {
                 const int k = g * block_size;
                 descales[g] = quantize_A_row_int8(ptrA + k, ptrA_int8 + k, std::min(K - k, block_size));
             }
+
+            gemm_transB_wq_int8(ptrA_int8, descales, B_data, B_scales, C, outptr, out_stride, i, block_size, weight_scale_type, alpha, beta, broadcast_type_C);
         }
-
-        for (int j = 0; j < N; j++)
+        else
         {
-            float sum = 0.f;
-            if (ptrC)
-            {
-                if (broadcast_type_C == 0)
-                    sum = ptrC[0];
-                if (broadcast_type_C == 1 || broadcast_type_C == 2)
-                    sum = ptrC[i];
-                if (broadcast_type_C == 3)
-                    sum = ptrC[(size_t)i * N + j];
-                if (broadcast_type_C == 4)
-                    sum = ptrC[j];
-
-                sum *= beta;
-            }
-
-            if (weight_bits == 4 || weight_bits == 6)
-            {
-                const unsigned char* ptrB = B_data.row<const unsigned char>(j);
-                const float* scales = B_data_quantize_scales.row(j);
-                const int sign = 1 << (weight_bits - 1);
-                const int mask = (1 << weight_bits) - 1;
-                for (int g = 0; g < block_count; g++)
-                {
-                    const int k = g * block_size;
-                    const int max_kk = std::min(K - k, block_size);
-                    const float descale = 1.f / scales[g];
-                    const unsigned char* p = ptrB + (size_t)(k / 8) * weight_bits;
-                    for (int kk = 0; kk < max_kk; kk++)
-                    {
-                        const int bit_offset = kk * weight_bits;
-                        const int shift = bit_offset % 8;
-                        int v = p[bit_offset / 8];
-                        if (shift + weight_bits > 8)
-                            v |= p[bit_offset / 8 + 1] << 8;
-
-                        const int q = (((v >> shift) & mask) ^ sign) - sign;
-                        sum += ptrA[k + kk] * (q * descale);
-                    }
-                }
-            }
-            else if (use_int8)
-            {
-                const signed char* ptrB = B_data.row<const signed char>(j);
-                for (int g = 0; g < block_count; g++)
-                {
-                    const int k = g * block_size;
-                    const int max_kk = std::min(K - k, block_size);
-
-                    int dot = 0;
-                    for (int kk = 0; kk < max_kk; kk++)
-                    {
-                        dot += ptrA_int8[k + kk] * ptrB[k + kk];
-                    }
-
-                    if (weight_scale_type == 2)
-                    {
-                        // Q8_0 stores a little-endian fp16 multiplier
-                        const unsigned char* p = B_data_descales.row<const unsigned char>(j) + g * 2;
-                        sum += dot * descales[g] * float16_to_float32(p[0] | (p[1] << 8));
-                    }
-                    else if (weight_scale_type == 1)
-                    {
-                        sum += dot * descales[g] * B_data_descales[j];
-                    }
-                    else
-                    {
-                        sum += dot * descales[g] / B_data_quantize_scales.row(j)[g];
-                    }
-                }
-            }
-            else
-            {
-                const signed char* ptrB = B_data.row<const signed char>(j);
-                float sum_fp32 = 0.f;
-                for (int g = 0; g < block_count; g++)
-                {
-                    const int k = g * block_size;
-                    const int max_kk = std::min(K - k, block_size);
-
-                    float dot = 0.f;
-                    for (int kk = 0; kk < max_kk; kk++)
-                    {
-                        dot += ptrA[k + kk] * ptrB[k + kk];
-                    }
-
-                    if (weight_scale_type == 2)
-                    {
-                        const unsigned char* p = B_data_descales.row<const unsigned char>(j) + g * 2;
-                        sum_fp32 += dot * float16_to_float32(p[0] | (p[1] << 8));
-                    }
-                    else
-                    {
-                        sum_fp32 += dot * B_data_descales[j];
-                    }
-                }
-                sum += sum_fp32;
-            }
-
-            if (output_transpose)
-                top_blob[j * out_hstep + i] = sum * alpha;
-            else
-                top_blob[i * out_hstep + j] = sum * alpha;
+            gemm_transB_wq_fp32(ptrA, B_data, B_scales, C, outptr, out_stride, i, K, block_size, weight_bits, weight_scale_type, alpha, beta, broadcast_type_C);
         }
     }
 

@@ -6,9 +6,12 @@
 layout(constant_id = 0) const int rotation_size = 256;
 layout(constant_id = 1) const int transA = 0;
 layout(constant_id = 2) const int local_size_x = 64;
+layout(constant_id = 3) const int output_fp32 = 0;
+layout(constant_id = 4) const float scale = 1.f;
 
 layout(binding = 0) readonly buffer A_blob { sfp A_blob_data[]; };
 layout(binding = 1) writeonly buffer A_rotated_blob { sfp A_rotated_data[]; };
+layout(binding = 2) writeonly buffer A_rotated_fp32_blob { float A_rotated_fp32_data[]; };
 
 layout(push_constant) uniform parameter
 {
@@ -63,6 +66,10 @@ void main()
 
     for (int i = lane; i < rotation_size; i += local_size_x)
     {
-        buffer_st1(A_rotated_data, m * p.K + k0 + i, afp(v[i]));
+        const int index = m * p.K + k0 + i;
+        if (output_fp32 == 1)
+            A_rotated_fp32_data[index] = v[i];
+        else
+            buffer_st1(A_rotated_data, index, afp(v[i] * scale));
     }
 }

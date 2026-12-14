@@ -25,10 +25,10 @@ public:
 
 protected:
 #if NCNN_WEIGHT_QUANT
-    int create_pipeline_weight_quantized(const Option& opt);
-    int upload_model_weight_quantized(VkTransfer& cmd, const Option& opt);
+    int create_pipeline_wq(const Option& opt);
+    int upload_model_wq(VkTransfer& cmd, const Option& opt);
     int create_pipeline_wq_int8(const Option& opt, bool fuse_convrot_quantize);
-    int forward_weight_quantized(const std::vector<VkMat>& bottom_blobs, std::vector<VkMat>& top_blobs, VkCompute& cmd, const Option& opt) const;
+    int forward_wq(const std::vector<VkMat>& bottom_blobs, std::vector<VkMat>& top_blobs, VkCompute& cmd, const Option& opt) const;
     int forward_wq_int8(const VkMat& A, const VkMat& C, int M, int broadcast_type_C, VkMat& top_blob, VkCompute& cmd, const Option& opt) const;
 #endif // NCNN_WEIGHT_QUANT
 #if NCNN_INT8
@@ -53,9 +53,9 @@ public:
     std::vector<VkMat> B_data_packed_gpu;
     std::vector<VkMat> B_data_descales_gpu;
     VkMat B_data_input_scales_gpu;
-    Pipeline* pipeline_gemm_weight_quantized;
-    Pipeline* pipeline_gemm_weight_quantized_cm;
-    Pipeline* pipeline_gemm_convrot_rotate;
+    Pipeline* pipeline_gemm_wq;
+    Pipeline* pipeline_gemm_wq_cm;
+    Pipeline* pipeline_gemm_convrot;
     Pipeline* pipeline_gemm_quantize_A_wq_int8;
     Pipeline* pipeline_gemm_wq_int8;
 #endif // NCNN_WEIGHT_QUANT

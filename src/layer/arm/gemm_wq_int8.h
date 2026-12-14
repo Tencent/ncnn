@@ -16,36 +16,7 @@ void unpack_output_tile_wq_int8_asimddp(const Mat& topT, const Mat& C, Mat& top_
 void gemm_transB_packed_tile_wq_int8_asimddp(const Mat& AT_tile, const Mat& AT_descales_tile, const Mat& BT_tile, const Mat& BT_descales_tile, Mat& topT_tile, int max_ii, int max_jj, int k, int max_kk, int block_size);
 #endif
 
-static inline void pack_B_tile_descales(const Mat& B_scales, float* pd, int j, int max_jj, int weight_scale_type)
-{
-    if (weight_scale_type == 2)
-    {
-        // unpack little-endian Q8_0 fp16 multipliers in the same order as B
-        for (int jj = 0; jj < max_jj; jj++)
-        {
-            const unsigned char* ptr = B_scales.row<const unsigned char>(j + jj);
-            for (int g = 0; g < B_scales.w / 2; g++)
-            {
-                pd[(size_t)g * max_jj + jj] = float16_to_float32(ptr[0] | (ptr[1] << 8));
-                ptr += 2;
-            }
-        }
-        return;
-    }
-
-    if (weight_scale_type == 1)
-    {
-        memcpy(pd, B_scales.row(j), max_jj * sizeof(float));
-        return;
-    }
-
-    for (int jj = 0; jj < max_jj; jj++)
-    {
-        const float* ptr = B_scales.row(j + jj);
-        for (int g = 0; g < B_scales.w; g++)
-            pd[(size_t)g * max_jj + jj] = 1.f / ptr[g];
-    }
-}
+#include "layer/gemm_wq.h"
 
 static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size, int weight_scale_type)
 {

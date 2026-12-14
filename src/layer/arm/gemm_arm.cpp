@@ -7119,24 +7119,9 @@ int Gemm_arm::create_pipeline_wq_fp32(const Option& opt)
     // pre-multiply constant C with beta
     if (constantC && constant_broadcast_type_C != -1)
     {
-        CT_data = C_data;
-
-        if (beta != 1.f)
-        {
-            Mat C2;
-            C2.create_like(C_data);
-            if (C2.empty())
-                return -100;
-
-            // mapped weights may not have trailing padding
-            const size_t size = (size_t)C_data.w * C_data.h;
-            for (size_t i = 0; i < size; i++)
-            {
-                C2[i] = C_data[i] * beta;
-            }
-
-            CT_data = C2;
-        }
+        CT_data = beta == 1.f ? C_data : scale_C_wq(C_data, beta, 0);
+        if (CT_data.empty())
+            return -100;
 
         if (opt.lightmode)
             C_data.release();
@@ -7346,18 +7331,9 @@ int Gemm_arm::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector<
 
     if (!constantC && broadcast_type_C != -1 && beta != 1.f)
     {
-        Mat C2;
-        C2.create_like(C, opt.workspace_allocator);
-        if (C2.empty())
+        C = scale_C_wq(C, beta, opt.workspace_allocator);
+        if (C.empty())
             return -100;
-
-        const size_t size = (size_t)C.w * C.h;
-        for (size_t i = 0; i < size; i++)
-        {
-            C2[i] = C[i] * beta;
-        }
-
-        C = C2;
     }
 
     const int outw = output_transpose ? M : N;
@@ -7433,9 +7409,8 @@ static int gemm_BT_arm_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
     const int nn_N = (N + TILE_N - 1) / TILE_N;
     const int nn_K = (K + TILE_K - 1) / TILE_K;
 
-    const float* scales = input_scales;
     Mat A_tiles;
-    if (rotation || scales)
+    if (rotation)
     {
         A_tiles.create(K, std::min(tile_m, 8), std::min(nT, nn_M), (size_t)4u, opt.workspace_allocator);
         if (A_tiles.empty())
@@ -7705,7 +7680,7 @@ int Gemm_arm::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
 
     const int output_elemtype = this->output_elemtype == 1 ? 1 : input_elemtype;
 
-    const int block_size = activation_block_size ? activation_block_size : constantK;
+    const int block_size = weight_block_size ? weight_block_size : constantK;
 
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h) * A.elempack;
     const int N = constantN;
