@@ -19,11 +19,11 @@ layout(constant_id = shape_constant_id_offset + 4) const int outcstep = 0;
 layout(constant_id = shape_constant_id_offset + 5) const int outc = 0;
 layout(constant_id = shape_constant_id_offset + 6) const int num_input = 0;
 
-// scalar view (for pack1 input/output access)
+// scalar view for pack1 input
 layout(binding = 0) readonly buffer bottom_blob_1 { sfp bottom_blob_data_1[]; };
 layout(binding = 1) writeonly buffer col_blob_1 { sfp col_blob_data_1[]; };
 
-// vec4 view (for pack4 input/output access, weight always vec4)
+// vector views for packed channels and contiguous spatial values
 layout(binding = 2) readonly buffer bottom_blob_4 { sfpvec4 bottom_blob_data_4[]; };
 layout(binding = 3) writeonly buffer col_blob_4 { sfpvec4 col_blob_data_4[]; };
 layout(binding = 4) readonly buffer weight_blob { sfpvec4 weight_data[]; };
@@ -41,17 +41,19 @@ layout(push_constant) uniform parameter
 } p;
 
 #if NCNN_shader_local_memory
-shared lfpvec4 tmp_v[8][LOCAL_MEMORY_UNROLL_INCH][4];
-shared lfpvec4 tmp_k[8][LOCAL_MEMORY_UNROLL_INCH][4];
+// adjacent x lanes read consecutive input vectors and share the same weights
+shared lfpvec4 tmp_v[LOCAL_MEMORY_UNROLL_INCH][4][8];
+shared lfpvec4 tmp_k[LOCAL_MEMORY_UNROLL_INCH][8][4];
 #endif
 
 void main()
 {
-    int gx = int(gl_GlobalInvocationID.x) * 4;
-    int gy = int(gl_GlobalInvocationID.y);
+    const int gx = int(gl_GlobalInvocationID.x) * 4;
+    const int gy = int(gl_GlobalInvocationID.y);
+    const int row = out_elempack == 1 ? gy * 4 : gy;
 
 #if !NCNN_shader_local_memory
-    if (gx >= psc(outcstep) || gy >= psc(outc))
+    if (gx >= psc(w) * psc(h) || row >= psc(outc))
         return;
 #endif
 
@@ -60,59 +62,58 @@ void main()
     afpvec4 sum2 = afpvec4(0.f);
     afpvec4 sum3 = afpvec4(0.f);
 
-    int v_offset = gx;
-    int w_offset = gy * psc(c) * 4;
-
 #if NCNN_shader_local_memory
     const int lx = int(gl_LocalInvocationID.x);
     const int ly = int(gl_LocalInvocationID.y);
+    int w_offset = out_elempack == 1 ? 0 : min(gy, psc(outc) - 1) * psc(c) * 4;
+    const int weight_row = min(row + lx % 4, psc(outc) - 1);
+    const int pixel = min(gx + ly % 4, psc(w) * psc(h) - 1);
+    int v_offset = pixel;
 
+    // the two halves of each workgroup dimension load alternating reduction steps
     int z = 0;
     for (; z + (LOCAL_MEMORY_UNROLL_INCH - 1) < psc(c); z += LOCAL_MEMORY_UNROLL_INCH)
     {
-        if (ly < 4)
+        for (int j = 0; j < LOCAL_MEMORY_UNROLL_INCH; j += 2)
         {
-            for (int z4 = 0; z4 < LOCAL_MEMORY_UNROLL_INCH; z4++)
+            const int z4 = j + ly / 4;
+            if (elempack == 4)
             {
-                if (elempack == 4)
-                {
-                    tmp_v[lx][z4][ly] = buffer_sm4(bottom_blob_data_4, v_offset + z4 * psc(cstep) + ly);
-                }
-                else // elempack == 1
-                {
-                    const int ch0 = (z + z4) * 4;
+                tmp_v[z4][ly % 4][lx] = buffer_sm4(bottom_blob_data_4, v_offset + z4 * psc(cstep));
+            }
+            else // elempack == 1
+            {
+                const int ch0 = (z + z4) * 4;
 
-                    afp a0 = buffer_ld1(bottom_blob_data_1, ch0 * psc(cstep) + gx + ly);
-                    afp a1 = (ch0 + 1 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 1) * psc(cstep) + gx + ly) : afp(0.f);
-                    afp a2 = (ch0 + 2 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 2) * psc(cstep) + gx + ly) : afp(0.f);
-                    afp a3 = (ch0 + 3 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 3) * psc(cstep) + gx + ly) : afp(0.f);
+                afp a0 = buffer_ld1(bottom_blob_data_1, ch0 * psc(cstep) + pixel);
+                afp a1 = (ch0 + 1 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 1) * psc(cstep) + pixel) : afp(0.f);
+                afp a2 = (ch0 + 2 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 2) * psc(cstep) + pixel) : afp(0.f);
+                afp a3 = (ch0 + 3 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 3) * psc(cstep) + pixel) : afp(0.f);
 
-                    tmp_v[lx][z4][ly] = afp2lfpvec4(afpvec4(a0, a1, a2, a3));
-                }
+                tmp_v[z4][ly % 4][lx] = afp2lfpvec4(afpvec4(a0, a1, a2, a3));
             }
         }
 
-        if (lx < 4)
+        for (int j = 0; j < LOCAL_MEMORY_UNROLL_INCH; j += 2)
         {
-            for (int z4 = 0; z4 < LOCAL_MEMORY_UNROLL_INCH; z4++)
-            {
-                tmp_k[ly][z4][lx] = buffer_sm4(weight_data, w_offset + z4 * 4 + lx);
-            }
+            const int z4 = j + lx / 4;
+            const int index = out_elempack == 1 ? (z + z4) * psc(outc) + weight_row : w_offset + z4 * 4 + lx % 4;
+            tmp_k[z4][ly][lx % 4] = buffer_sm4(weight_data, index);
         }
 
         barrier();
 
         for (int z4 = 0; z4 < LOCAL_MEMORY_UNROLL_INCH; z4++)
         {
-            afpvec4 v0 = lfp2afpvec4(tmp_v[lx][z4][0]);
-            afpvec4 v1 = lfp2afpvec4(tmp_v[lx][z4][1]);
-            afpvec4 v2 = lfp2afpvec4(tmp_v[lx][z4][2]);
-            afpvec4 v3 = lfp2afpvec4(tmp_v[lx][z4][3]);
+            afpvec4 v0 = lfp2afpvec4(tmp_v[z4][0][lx]);
+            afpvec4 v1 = lfp2afpvec4(tmp_v[z4][1][lx]);
+            afpvec4 v2 = lfp2afpvec4(tmp_v[z4][2][lx]);
+            afpvec4 v3 = lfp2afpvec4(tmp_v[z4][3][lx]);
 
-            afpvec4 k0 = lfp2afpvec4(tmp_k[ly][z4][0]);
-            afpvec4 k1 = lfp2afpvec4(tmp_k[ly][z4][1]);
-            afpvec4 k2 = lfp2afpvec4(tmp_k[ly][z4][2]);
-            afpvec4 k3 = lfp2afpvec4(tmp_k[ly][z4][3]);
+            afpvec4 k0 = lfp2afpvec4(tmp_k[z4][ly][0]);
+            afpvec4 k1 = lfp2afpvec4(tmp_k[z4][ly][1]);
+            afpvec4 k2 = lfp2afpvec4(tmp_k[z4][ly][2]);
+            afpvec4 k3 = lfp2afpvec4(tmp_k[z4][ly][3]);
 
             afpmat4 k = afpmat4(k0, k1, k2, k3);
 
@@ -132,49 +133,44 @@ void main()
     {
         const int remain = psc(c) - z;
 
-        if (ly < 4)
+        for (int z4 = ly / 4; z4 < remain; z4 += 2)
         {
-            for (int z4 = 0; z4 < remain; z4++)
+            if (elempack == 4)
             {
-                if (elempack == 4)
-                {
-                    tmp_v[lx][z4][ly] = buffer_sm4(bottom_blob_data_4, v_offset + z4 * psc(cstep) + ly);
-                }
-                else // elempack == 1
-                {
-                    const int ch0 = (z + z4) * 4;
+                tmp_v[z4][ly % 4][lx] = buffer_sm4(bottom_blob_data_4, v_offset + z4 * psc(cstep));
+            }
+            else // elempack == 1
+            {
+                const int ch0 = (z + z4) * 4;
 
-                    afp a0 = buffer_ld1(bottom_blob_data_1, ch0 * psc(cstep) + gx + ly);
-                    afp a1 = (ch0 + 1 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 1) * psc(cstep) + gx + ly) : afp(0.f);
-                    afp a2 = (ch0 + 2 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 2) * psc(cstep) + gx + ly) : afp(0.f);
-                    afp a3 = (ch0 + 3 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 3) * psc(cstep) + gx + ly) : afp(0.f);
+                afp a0 = buffer_ld1(bottom_blob_data_1, ch0 * psc(cstep) + pixel);
+                afp a1 = (ch0 + 1 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 1) * psc(cstep) + pixel) : afp(0.f);
+                afp a2 = (ch0 + 2 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 2) * psc(cstep) + pixel) : afp(0.f);
+                afp a3 = (ch0 + 3 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 3) * psc(cstep) + pixel) : afp(0.f);
 
-                    tmp_v[lx][z4][ly] = afp2lfpvec4(afpvec4(a0, a1, a2, a3));
-                }
+                tmp_v[z4][ly % 4][lx] = afp2lfpvec4(afpvec4(a0, a1, a2, a3));
             }
         }
 
-        if (lx < 4)
+        for (int z4 = lx / 4; z4 < remain; z4 += 2)
         {
-            for (int z4 = 0; z4 < remain; z4++)
-            {
-                tmp_k[ly][z4][lx] = buffer_sm4(weight_data, w_offset + z4 * 4 + lx);
-            }
+            const int index = out_elempack == 1 ? (z + z4) * psc(outc) + weight_row : w_offset + z4 * 4 + lx % 4;
+            tmp_k[z4][ly][lx % 4] = buffer_sm4(weight_data, index);
         }
 
         barrier();
 
         for (int z4 = 0; z4 < remain; z4++)
         {
-            afpvec4 v0 = lfp2afpvec4(tmp_v[lx][z4][0]);
-            afpvec4 v1 = lfp2afpvec4(tmp_v[lx][z4][1]);
-            afpvec4 v2 = lfp2afpvec4(tmp_v[lx][z4][2]);
-            afpvec4 v3 = lfp2afpvec4(tmp_v[lx][z4][3]);
+            afpvec4 v0 = lfp2afpvec4(tmp_v[z4][0][lx]);
+            afpvec4 v1 = lfp2afpvec4(tmp_v[z4][1][lx]);
+            afpvec4 v2 = lfp2afpvec4(tmp_v[z4][2][lx]);
+            afpvec4 v3 = lfp2afpvec4(tmp_v[z4][3][lx]);
 
-            afpvec4 k0 = lfp2afpvec4(tmp_k[ly][z4][0]);
-            afpvec4 k1 = lfp2afpvec4(tmp_k[ly][z4][1]);
-            afpvec4 k2 = lfp2afpvec4(tmp_k[ly][z4][2]);
-            afpvec4 k3 = lfp2afpvec4(tmp_k[ly][z4][3]);
+            afpvec4 k0 = lfp2afpvec4(tmp_k[z4][ly][0]);
+            afpvec4 k1 = lfp2afpvec4(tmp_k[z4][ly][1]);
+            afpvec4 k2 = lfp2afpvec4(tmp_k[z4][ly][2]);
+            afpvec4 k3 = lfp2afpvec4(tmp_k[z4][ly][3]);
 
             afpmat4 k = afpmat4(k0, k1, k2, k3);
 
@@ -185,52 +181,42 @@ void main()
         }
     }
 #else
+    ivec4 v_offset = min(gx + ivec4(0, 1, 2, 3), ivec4(psc(w) * psc(h) - 1));
+    const int weight_step = out_elempack == 1 ? psc(outc) : 4;
+    const ivec4 rows = min(row + ivec4(0, 1, 2, 3), ivec4(psc(outc) - 1));
+    ivec4 w_offset = out_elempack == 1 ? rows : gy * psc(c) * 4 + ivec4(0, 1, 2, 3);
+
     for (int z = 0; z < psc(c); z++)
     {
         afpvec4 v0, v1, v2, v3;
 
         if (elempack == 4)
         {
-            v0 = buffer_ld4(bottom_blob_data_4, v_offset + 0);
-            v1 = buffer_ld4(bottom_blob_data_4, v_offset + 1);
-            v2 = buffer_ld4(bottom_blob_data_4, v_offset + 2);
-            v3 = buffer_ld4(bottom_blob_data_4, v_offset + 3);
+            v0 = buffer_ld4(bottom_blob_data_4, v_offset.r);
+            v1 = buffer_ld4(bottom_blob_data_4, v_offset.g);
+            v2 = buffer_ld4(bottom_blob_data_4, v_offset.b);
+            v3 = buffer_ld4(bottom_blob_data_4, v_offset.a);
         }
         else // elempack == 1
         {
             const int ch0 = z * 4;
+            const int offset = (ch0 * psc(cstep) + gx) / 4;
+            afpvec4 a0 = buffer_ld4(bottom_blob_data_4, offset);
+            afpvec4 a1 = ch0 + 1 < psc(num_input) ? buffer_ld4(bottom_blob_data_4, offset + psc(cstep) / 4) : afpvec4(0.f);
+            afpvec4 a2 = ch0 + 2 < psc(num_input) ? buffer_ld4(bottom_blob_data_4, offset + psc(cstep) / 4 * 2) : afpvec4(0.f);
+            afpvec4 a3 = ch0 + 3 < psc(num_input) ? buffer_ld4(bottom_blob_data_4, offset + psc(cstep) / 4 * 3) : afpvec4(0.f);
 
-            afp v00 = buffer_ld1(bottom_blob_data_1, ch0 * psc(cstep) + gx);
-            afp v01 = (ch0 + 1 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 1) * psc(cstep) + gx) : afp(0.f);
-            afp v02 = (ch0 + 2 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 2) * psc(cstep) + gx) : afp(0.f);
-            afp v03 = (ch0 + 3 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 3) * psc(cstep) + gx) : afp(0.f);
-
-            afp v10 = buffer_ld1(bottom_blob_data_1, ch0 * psc(cstep) + gx + 1);
-            afp v11 = (ch0 + 1 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 1) * psc(cstep) + gx + 1) : afp(0.f);
-            afp v12 = (ch0 + 2 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 2) * psc(cstep) + gx + 1) : afp(0.f);
-            afp v13 = (ch0 + 3 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 3) * psc(cstep) + gx + 1) : afp(0.f);
-
-            afp v20 = buffer_ld1(bottom_blob_data_1, ch0 * psc(cstep) + gx + 2);
-            afp v21 = (ch0 + 1 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 1) * psc(cstep) + gx + 2) : afp(0.f);
-            afp v22 = (ch0 + 2 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 2) * psc(cstep) + gx + 2) : afp(0.f);
-            afp v23 = (ch0 + 3 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 3) * psc(cstep) + gx + 2) : afp(0.f);
-
-            afp v30 = buffer_ld1(bottom_blob_data_1, ch0 * psc(cstep) + gx + 3);
-            afp v31 = (ch0 + 1 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 1) * psc(cstep) + gx + 3) : afp(0.f);
-            afp v32 = (ch0 + 2 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 2) * psc(cstep) + gx + 3) : afp(0.f);
-            afp v33 = (ch0 + 3 < psc(num_input)) ? buffer_ld1(bottom_blob_data_1, (ch0 + 3) * psc(cstep) + gx + 3) : afp(0.f);
-
-            v0 = afpvec4(v00, v01, v02, v03);
-            v1 = afpvec4(v10, v11, v12, v13);
-            v2 = afpvec4(v20, v21, v22, v23);
-            v3 = afpvec4(v30, v31, v32, v33);
+            v0 = afpvec4(a0.r, a1.r, a2.r, a3.r);
+            v1 = afpvec4(a0.g, a1.g, a2.g, a3.g);
+            v2 = afpvec4(a0.b, a1.b, a2.b, a3.b);
+            v3 = afpvec4(a0.a, a1.a, a2.a, a3.a);
         }
 
         afpmat4 k = afpmat4(
-            buffer_ld4(weight_data, w_offset + 0),
-            buffer_ld4(weight_data, w_offset + 1),
-            buffer_ld4(weight_data, w_offset + 2),
-            buffer_ld4(weight_data, w_offset + 3));
+            buffer_ld4(weight_data, w_offset.r),
+            buffer_ld4(weight_data, w_offset.g),
+            buffer_ld4(weight_data, w_offset.b),
+            buffer_ld4(weight_data, w_offset.a));
 
         sum0 += v0 * k;
         sum1 += v1 * k;
@@ -238,19 +224,18 @@ void main()
         sum3 += v3 * k;
 
         v_offset += psc(cstep);
-        w_offset += 4;
+        w_offset += weight_step;
     }
 #endif
 
 #if NCNN_shader_local_memory
-    if (gx >= psc(outcstep) || gy >= psc(outc))
+    if (gx >= psc(outcstep) || row >= psc(outc))
         return;
 #endif
 
-    const int gi = gy * psc(outcstep) + gx;
-
     if (out_elempack == 4)
     {
+        const int gi = gy * psc(outcstep) + gx;
         buffer_st4(col_blob_data_4, gi, sum0);
         if (gx + 1 < psc(outcstep)) buffer_st4(col_blob_data_4, gi + 1, sum1);
         if (gx + 2 < psc(outcstep)) buffer_st4(col_blob_data_4, gi + 2, sum2);
@@ -258,9 +243,12 @@ void main()
     }
     else // out_elempack == 1
     {
-        buffer_st1(col_blob_data_1, gi, sum0.x);
-        if (gx + 1 < psc(outcstep)) buffer_st1(col_blob_data_1, gi + 1, sum1.x);
-        if (gx + 2 < psc(outcstep)) buffer_st1(col_blob_data_1, gi + 2, sum2.x);
-        if (gx + 3 < psc(outcstep)) buffer_st1(col_blob_data_1, gi + 3, sum3.x);
+        // each pack1 column row has a 16-byte aligned stride
+        const int stride = psc(outcstep) / 4;
+        const int gi = row * stride + gx / 4;
+        buffer_st4(col_blob_data_4, gi, afpvec4(sum0.r, sum1.r, sum2.r, sum3.r));
+        if (row + 1 < psc(outc)) buffer_st4(col_blob_data_4, gi + stride, afpvec4(sum0.g, sum1.g, sum2.g, sum3.g));
+        if (row + 2 < psc(outc)) buffer_st4(col_blob_data_4, gi + stride * 2, afpvec4(sum0.b, sum1.b, sum2.b, sum3.b));
+        if (row + 3 < psc(outc)) buffer_st4(col_blob_data_4, gi + stride * 3, afpvec4(sum0.a, sum1.a, sum2.a, sum3.a));
     }
 }
