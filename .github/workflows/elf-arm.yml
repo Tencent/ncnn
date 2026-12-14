@@ -70,7 +70,7 @@ jobs:
         extern void __libc_init_array(void);
         extern int main(void);
 
-        // The test image is linked without the default newlib startup files.
+        // provide the symbols normally defined by the newlib startup files
         void* __dso_handle;
 
         void _init(void)
@@ -83,17 +83,17 @@ jobs:
 
         void reset_handler(void)
         {
-            // Enable CP10 and CP11 for floating point and MVE before running constructors.
+            // enable CP10 and CP11 for floating point and MVE before running constructors
             *(volatile uint32_t*)0xe000ed88 |= 0xf << 20;
             __asm__ volatile("dsb\nisb" ::: "memory");
 
-            // QEMU loads the ELF segments, including initialized data and zero-filled bss.
+            // the QEMU ELF loader initializes data and clears bss
             initialise_monitor_handles();
             __libc_init_array();
             exit(main());
         }
 
-        // The vector table starts in ITCM. Use the first 256 MiB of DDR for the test image, heap and stack.
+        // place the vector table in ITCM and use the first 256 MiB of DDR for the test image, heap and stack
         const uintptr_t vectors[] __attribute__((section(".vectors"), used)) = {0x70000000, (uintptr_t)reset_handler};
         EOF
         arm-none-eabi-gcc -mcpu=cortex-m55 -mthumb -mfloat-abi=hard -Os -c mps3-an547.c -o startup.o
@@ -109,6 +109,6 @@ jobs:
         cd build
         export TESTS_EXECUTABLE_LOADER=qemu-system-arm
         export TESTS_EXECUTABLE_LOADER_ARGUMENTS="-M;mps3-an547;-nographic;-semihosting;-kernel"
-        # Keep emulation time bounded while covering FP16 casts and the INT8 Winograd path.
+        # keep emulation time bounded while covering FP16 casts and the INT8 Winograd path
         ctest --output-on-failure --no-tests=error --timeout 300 -j $(nproc) \
           -R '^test_(absval|batchnorm|bias|c_api|cast|clip|convolution|convolution_3a|convolution_4|convolutiondepthwise|convolutiondepthwise_1|datareader|dequantize|eltwise|expression|flatten|gemm|gemm_nt_int8|innerproduct|mat_batch|modelbin|packing|paramdict|pooling|quantize|relu|requantize|scale|softmax|unaryop)$'
