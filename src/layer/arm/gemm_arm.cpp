@@ -4597,6 +4597,26 @@ static int gemm_AT_BT_arm(const Mat& AT, const Mat& BT, const Mat& C, Mat& top_b
     return 0;
 }
 
+#if NCNN_INT8 || NCNN_WEIGHT_QUANT
+int Gemm_arm::get_int8_input_elemtype(const Option& opt) const
+{
+    const bool use_fp16 = support_fp16_storage && opt.use_fp16_storage;
+    const bool use_bf16 = support_bf16_storage && opt.use_bf16_storage;
+
+    // Prefer native fp16 arithmetic, then bf16 storage over fp16 conversion.
+#if NCNN_ARM82
+    if (use_fp16 && ncnn::cpu_support_arm_asimdhp())
+        return 2;
+#endif
+    if (use_bf16)
+        return 3;
+    if (use_fp16)
+        return 2;
+
+    return 1;
+}
+#endif // NCNN_INT8 || NCNN_WEIGHT_QUANT
+
 int Gemm_arm::create_pipeline(const Option& opt)
 {
 #if NCNN_WEIGHT_QUANT
@@ -6550,46 +6570,7 @@ static int gemm_AT_BT_arm_int8(const Mat& AT, const Mat& A_int8_scales, const Ma
 
 int Gemm_arm::create_pipeline_int8(const Option& opt)
 {
-    // finalize input_elemtype from cpu capability and opt
-    {
-        // armv8.2                  + use-fp16              = fp16
-        // armv8.2                  + no-fp16 + use-bf16    = bf16
-        // armv8.2                  + no-fp16 + no-bf16     = fp32
-        // armv8.0/armv7-vfpv4      + use-bf16              = bf16
-        // armv8.0/armv7-vfpv4      + no-bf16 + use-fp16    = fp16
-        // armv8.0/armv7-vfpv4      + no-fp16 + no-bf16     = fp32
-        // armv7                    + use-bf16              = bf16
-        // armv7                    + no-bf16               = fp32
-
-        bool use_fp16 = false;
-        bool use_bf16 = false;
-
-#if NCNN_ARM82
-        if (ncnn::cpu_support_arm_asimdhp())
-        {
-            use_fp16 = opt.use_fp16_storage;
-            use_bf16 = opt.use_bf16_storage && !opt.use_fp16_storage;
-        }
-        else
-#endif
-#if NCNN_VFPV4
-            if (ncnn::cpu_support_arm_vfpv4())
-            {
-                use_bf16 = opt.use_bf16_storage;
-                use_fp16 = opt.use_fp16_storage && !opt.use_bf16_storage;
-            }
-            else
-#endif
-            {
-                use_bf16 = opt.use_bf16_storage;
-            }
-
-        input_elemtype = 1; // fp32
-        if (use_fp16) input_elemtype = 2;
-        if (use_bf16) input_elemtype = 3;
-
-        // NCNN_LOGE("input_elemtype = %d", input_elemtype);
-    }
+    input_elemtype = get_int8_input_elemtype(opt);
 
     if (constantA)
     {
@@ -6818,22 +6799,10 @@ int Gemm_arm::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat
 
     if (output_elempack)
         out_elempack = output_elempack;
-    size_t out_elemsize = 4u * out_elempack;
 
     // FIXME use output_elemtype instead of input_elemtype
-    int output_elemtype = input_elemtype;
-
-    // TODO use output_elemtype
-    if (opt.use_bf16_storage)
-    {
-        out_elemsize = 2u * out_elempack;
-    }
-#if NCNN_VFPV4
-    else if (support_fp16_storage && opt.use_fp16_storage)
-    {
-        out_elemsize = 2u * out_elempack;
-    }
-#endif
+    const int output_elemtype = input_elemtype;
+    const size_t out_elemsize = (output_elemtype == 1 ? 4u : 2u) * out_elempack;
 
     Mat& top_blob = top_blobs[0];
     if (output_transpose)
@@ -7584,48 +7553,7 @@ static int gemm_BT_arm_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
 
 int Gemm_arm::create_pipeline_wq_int8(const Option& opt)
 {
-    // finalize input_elemtype from cpu capability and opt
-    {
-        // armv8.2                  + use-fp16              = fp16
-        // armv8.2                  + no-fp16 + use-bf16    = bf16
-        // armv8.2                  + no-fp16 + no-bf16     = fp32
-        // armv8.0/armv7-vfpv4      + use-bf16              = bf16
-        // armv8.0/armv7-vfpv4      + no-bf16 + use-fp16    = fp16
-        // armv8.0/armv7-vfpv4      + no-fp16 + no-bf16     = fp32
-        // armv7                    + use-bf16              = bf16
-        // armv7                    + no-bf16               = fp32
-
-        bool use_fp16 = false;
-        bool use_bf16 = false;
-
-#if NCNN_ARM82
-        if (ncnn::cpu_support_arm_asimdhp())
-        {
-            use_fp16 = support_fp16_storage && opt.use_fp16_storage;
-            use_bf16 = support_bf16_storage && opt.use_bf16_storage && !use_fp16;
-        }
-        else
-#endif
-#if NCNN_VFPV4
-            if (ncnn::cpu_support_arm_vfpv4())
-            {
-                use_bf16 = support_bf16_storage && opt.use_bf16_storage;
-                use_fp16 = support_fp16_storage && opt.use_fp16_storage && !use_bf16;
-            }
-            else
-#endif
-            {
-                use_bf16 = support_bf16_storage && opt.use_bf16_storage;
-            }
-
-        input_elemtype = 1; // fp32
-        if (use_fp16)
-            input_elemtype = 2;
-        if (use_bf16)
-            input_elemtype = 3;
-
-        // NCNN_LOGE("input_elemtype = %d", input_elemtype);
-    }
+    input_elemtype = get_int8_input_elemtype(opt);
 
     const int N = constantN;
     const int K = constantK;
