@@ -107,7 +107,4 @@ jobs:
       if: matrix.cpu == 'cortex-m55'
       run: |
         cd build
-        export TESTS_EXECUTABLE_LOADER=qemu-system-arm
-        export TESTS_EXECUTABLE_LOADER_ARGUMENTS="-M;mps3-an547;-nographic;-semihosting;-kernel"
-        # skip the two slowest tests under emulation
-        ctest --output-on-failure --no-tests=error --timeout 600 -j $(nproc) -E '^test_(squeezenet|net)$'
+        TESTS_EXECUTABLE_LOADER=qemu-system-arm TESTS_EXECUTABLE_LOADER_ARGUMENTS="-M;mps3-an547;-nographic;-semihosting;-kernel" ctest --output-on-failure -j $(nproc)
