@@ -1,0 +1,53 @@
+name: elf-arm
+on:
+  push:
+    branches: [master]
+    paths:
+    - '.github/workflows/elf-arm.yml'
+    - 'toolchains/arm-none-eabi.toolchain.cmake'
+    - 'CMakeLists.txt'
+    - 'cmake/**'
+    - 'src/*'
+    - 'src/layer/*'
+    - 'src/layer/arm/**'
+    - 'tests/**'
+  pull_request:
+    branches: [master]
+    paths:
+    - '.github/workflows/elf-arm.yml'
+    - 'toolchains/arm-none-eabi.toolchain.cmake'
+    - 'CMakeLists.txt'
+    - 'cmake/**'
+    - 'src/*'
+    - 'src/layer/*'
+    - 'src/layer/arm/**'
+    - 'tests/**'
+concurrency:
+  group: elf-arm-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+
+jobs:
+  arm:
+    runs-on: ubuntu-latest
+    container: debian:trixie-slim
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [cortex-m33, cortex-m55+nomve.fp, cortex-m55, cortex-m85]
+    steps:
+    - name: arm-gnu-toolchain
+      run: |
+        apt-get update
+        apt-get install -y --no-install-recommends git ca-certificates cmake ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi
+
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+
+    - name: build
+      run: |
+        mkdir build && cd build
+        cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=../toolchains/arm-none-eabi.toolchain.cmake -DARM_CPU=${{ matrix.cpu }} -DNCNN_STDIO=OFF -DNCNN_STRING=OFF ..
+        cmake --build . -j $(nproc)

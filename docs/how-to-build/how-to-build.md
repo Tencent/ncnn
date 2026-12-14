@@ -22,6 +22,7 @@ git submodule update --init
   - [Using Visual Studio (MSVC)](#using-visual-studio-msvc)
 - [Build for macOS](#build-for-macos)
 - [Build for ARM Cortex-A family with cross-compiling](#build-for-arm-cortex-a-family-with-cross-compiling)
+- [Build for ARM Cortex-M with arm-none-eabi](#build-for-arm-cortex-m-with-arm-none-eabi)
 - [Build for Hisilicon platform with cross-compiling](#build-for-hisilicon-platform-with-cross-compiling)
 - [Build for AnyCloud platform with cross-compiling](#build-for-AnyCloud-platform-with-cross-compiling)
 - [Build for Android](#build-for-android)
@@ -404,6 +405,23 @@ cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/aarch64-linux-gnu.toolchain.cmake ..
 make -j$(nproc)
 make install
 ```
+
+***
+
+### Build for ARM Cortex-M with arm-none-eabi
+
+Install the Arm GNU Toolchain for bare-metal targets. On Debian, install `gcc-arm-none-eabi` and `libnewlib-arm-none-eabi`.
+
+```shell
+cd <ncnn-root-dir>
+mkdir -p build-arm-none-eabi
+cd build-arm-none-eabi
+cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/arm-none-eabi.toolchain.cmake -DARM_CPU=cortex-m55 -DNCNN_STDIO=OFF -DNCNN_STRING=OFF ..
+cmake --build . -j $(nproc)
+cmake --install .
+```
+
+Set `ARM_CPU` and `ARM_FLOAT_ABI` to match the firmware. The defaults are `cortex-m55` and `hard`. The toolchain uses ncnn's minimal STL and disables threading, OpenMP and runtime CPU dispatch.
 
 ***
 

@@ -3047,7 +3047,7 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                 {
                     // fomit-frame-pointer implied in optimized flag spare one register
                     // let us stay away from error: ‘asm’ operand has impossible constraints   --- nihui
-#if __OPTIMIZE__
+#if __OPTIMIZE__ && __ARM_ARCH_PROFILE != 'M'
                     asm volatile(
                         "ldr    r2, [%0], #4    \n" // int16x2_t _pA0 = *((int16x2_t*)pA); pA += 2;
                         "ldr    r3, [%0], #4    \n" // int16x2_t _pA1 = *((int16x2_t*)pA); pA += 2;
