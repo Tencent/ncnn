@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cpu: [cortex-m33, cortex-m55+nomve.fp, cortex-m55, cortex-m85]
+        cpu: [cortex-m0, cortex-m0plus, cortex-m3, cortex-m4, cortex-m7, cortex-m33, cortex-m55, cortex-m85]
     steps:
     - name: arm-gnu-toolchain
       run: |
@@ -47,64 +47,37 @@ jobs:
         persist-credentials: false
 
     - name: build
-      if: matrix.cpu != 'cortex-m55'
+      if: matrix.cpu == 'cortex-m85'
       run: |
         mkdir build && cd build
         cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=../toolchains/arm-none-eabi.toolchain.cmake -DARM_CPU=${{ matrix.cpu }} -DNCNN_STDIO=OFF -DNCNN_STRING=OFF ..
         cmake --build . -j $(nproc)
 
     - name: build tests
-      if: matrix.cpu == 'cortex-m55'
+      if: matrix.cpu != 'cortex-m85'
       run: |
-        apt-get install -y --no-install-recommends qemu-system-arm
+        apt-get install -y --no-install-recommends qemu-user
         mkdir build && cd build
 
-        cat > mps3-an547.c <<'EOF'
-        // Copyright 2026 Tencent
-        // SPDX-License-Identifier: BSD-3-Clause
+        case "${{ matrix.cpu }}" in
+          cortex-m0|cortex-m0plus|cortex-m3) float_abi=soft ;;
+          *) float_abi=hard ;;
+        esac
 
-        #include <stdint.h>
-        #include <stdlib.h>
+        # reserve extra heap space for tests that exceed the qemu semihosting heap
+        echo 'SECTIONS { .heap (NOLOAD) : { end = .; . += 256M; } } INSERT AFTER .noinit;' > heap.ld
 
-        extern void initialise_monitor_handles(void);
-        extern void __libc_init_array(void);
-        extern int main(void);
-
-        // provide the symbols normally defined by the newlib startup files
-        void* __dso_handle;
-
-        void _init(void)
-        {
-        }
-
-        void _fini(void)
-        {
-        }
-
-        void reset_handler(void)
-        {
-            // enable CP10 and CP11 for floating point and MVE before running constructors
-            *(volatile uint32_t*)0xe000ed88 |= 0xf << 20;
-            __asm__ volatile("dsb\nisb" ::: "memory");
-
-            // the QEMU ELF loader initializes data and clears bss
-            initialise_monitor_handles();
-            __libc_init_array();
-            exit(main());
-        }
-
-        // place the vector table in ITCM and use the first 256 MiB of DDR for the test image, heap and stack
-        const uintptr_t vectors[] __attribute__((section(".vectors"), used)) = {0x70000000, (uintptr_t)reset_handler};
-        EOF
-        arm-none-eabi-gcc -mcpu=cortex-m55 -mthumb -mfloat-abi=hard -Os -c mps3-an547.c -o startup.o
-
-        cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=../toolchains/arm-none-eabi.toolchain.cmake -DARM_CPU=cortex-m55 -DNCNN_BUILD_TESTS=ON \
-          -DCMAKE_EXE_LINKER_FLAGS="-nostdlib -Wl,-e,reset_handler,--section-start=.vectors=0,-Ttext-segment=0x60000000 $PWD/startup.o" \
-          -DCMAKE_CXX_STANDARD_LIBRARIES="-Wl,--start-group -lc -lm -lrdimon -lgcc -Wl,--end-group" ..
+        cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=../toolchains/arm-none-eabi.toolchain.cmake -DARM_CPU=${{ matrix.cpu }} -DARM_FLOAT_ABI=$float_abi -DNCNN_BUILD_TESTS=ON \
+          -DCMAKE_EXE_LINKER_FLAGS="-nostdlib++ --specs=rdimon.specs -Wl,-Ttext-segment=0x10000,-T,$PWD/heap.ld" ..
         cmake --build . -j $(nproc)
 
     - name: test
-      if: matrix.cpu == 'cortex-m55'
+      if: matrix.cpu != 'cortex-m85'
       run: |
         cd build
-        TESTS_EXECUTABLE_LOADER=qemu-system-arm TESTS_EXECUTABLE_LOADER_ARGUMENTS="-M;mps3-an547;-nographic;-semihosting;-kernel" ctest --output-on-failure -j $(nproc)
+        # qemu has one cortex-m0 model for both armv6-m targets
+        cpu=${{ matrix.cpu }}
+        if [ "$cpu" = cortex-m0plus ]; then
+          cpu=cortex-m0
+        fi
+        TESTS_EXECUTABLE_LOADER=qemu-arm TESTS_EXECUTABLE_LOADER_ARGUMENTS="-cpu;$cpu" ctest --output-on-failure -j $(nproc)

@@ -421,9 +421,9 @@ cmake --build . -j $(nproc)
 cmake --install .
 ```
 
-Set `ARM_CPU` and `ARM_FLOAT_ABI` to match the firmware. The defaults are `cortex-m55` and `hard`. The toolchain uses ncnn's minimal STL and disables threading, OpenMP and runtime CPU dispatch.
+Set `ARM_CPU` and `ARM_FLOAT_ABI` to match the firmware. The defaults are `cortex-m55` and `hard`. Use `-DARM_FLOAT_ABI=soft` for `cortex-m0`, `cortex-m0plus` and `cortex-m3`. The toolchain uses ncnn's minimal STL and disables threading, OpenMP and runtime CPU dispatch.
 
-The [elf-arm workflow](../../.github/workflows/elf-arm.yml) shows how to link and run tests on QEMU's Cortex-M55 (`mps3-an547`). Its startup code and DDR layout are for the emulator only. Use your board's startup code and linker script for deployment.
+The [elf-arm workflow](../../.github/workflows/elf-arm.yml) builds for Cortex-M0, M0+, M3, M4, M7, M33, M55 and M85. It runs the full test suite on all targets except M85 using `qemu-arm` and newlib semihosting. The M0+ build runs on QEMU's Cortex-M0 model because both implement Armv6-M. Use your board's startup code and linker script for deployment.
 
 ***
 
