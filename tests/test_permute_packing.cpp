@@ -144,19 +144,21 @@ static int test_permute_packing(ncnn::Layer* op, int dims, int w, int h, int d, 
         {
             const unsigned char* src = permute_element(a, srcpos, bits / 8);
             const unsigned char* dst = permute_element(out, pos, bits / 8);
-            if (bits == 16 ? memcmp(src, dst, 2) : memcmp(src, dst, 4))
+            if ((bits == 16 ? memcmp(src, dst, 2) : memcmp(src, dst, 4)) != 0)
             {
                 fprintf(stderr, "permute data failed dims=%d shape=(%d %d %d %d) order=%d pack=%d outpack=%d bits=%d packing=%d at %zu\n", dims, w, h, d, c, o, elempack, out.elempack, bits, packing, i);
                 return -1;
             }
 
-            // advance both logical coordinates without dividing the flat index
+            // increment coordinates
             for (int j = 0; j < dims; j++)
             {
-                srcpos[order[j]] = ++pos[j];
+                pos[j]++;
+                srcpos[order[j]] = pos[j];
                 if (pos[j] < actual[j])
                     break;
-                srcpos[order[j]] = pos[j] = 0;
+                pos[j] = 0;
+                srcpos[order[j]] = 0;
             }
         }
     }

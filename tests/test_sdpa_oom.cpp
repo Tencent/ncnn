@@ -188,7 +188,7 @@ static int test_sdpa_kvcache_allocator_oom()
     return ret;
 }
 
-// keep the query block count and head grouping for the prefill workspace allocations
+// preserve prefill workspace allocations
 static int test_sdpa_0()
 {
     return 0

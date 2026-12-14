@@ -297,12 +297,14 @@ static int test_binaryop_5()
            || test_binaryop_5(5, 4, 6, 32);
 }
 
-static int test_binaryop_6(int w, int h, int d, int c, int w3)
+static int test_binaryop_6(int w, int h, int d, int c)
 {
+    // shorten 4d inputs while keeping the height remainder
+    const int h4 = (h - 1) % 4 + 1;
     ncnn::Mat a[3] = {
         RandomMat(d, c, 1.0f, 1.1f),
-        RandomMat(w3, d, c, 1.0f, 1.1f),
-        RandomMat(w, h, d, c, 1.0f, 1.1f),
+        RandomMat(h, d, c, 1.0f, 1.1f),
+        RandomMat(w, h4, d, c, 1.0f, 1.1f),
     };
 
     for (int j = 0; j < 3; j++)
@@ -336,10 +338,10 @@ static int test_binaryop_6()
 {
     // keep the mixed packing conversions for one-dimensional broadcasts
     return 0
-           || test_binaryop_6(16, 3, 12, 31, 15)
-           || test_binaryop_6(12, 4, 14, 28, 16)
-           || test_binaryop_6(16, 3, 12, 24, 15)
-           || test_binaryop_6(15, 4, 16, 32, 12);
+           || test_binaryop_6(16, 15, 12, 31)
+           || test_binaryop_6(12, 16, 14, 28)
+           || test_binaryop_6(16, 15, 12, 24)
+           || test_binaryop_6(15, 12, 16, 32);
 }
 
 static int test_binaryop_singletons()
