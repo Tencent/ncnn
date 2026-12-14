@@ -5,10 +5,9 @@
 
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_shuffle : require
-#if ncnn_subgroupSize == 16 && ncnn_subgroup_quad && ncnn_subgroup_shuffle_relative
+#if ncnn_subgroupSize == 16 && ncnn_subgroup_quad
 #define GEMM_SG_4X4
 #extension GL_KHR_shader_subgroup_quad : require
-#extension GL_KHR_shader_subgroup_shuffle_relative : require
 #endif
 #if NCNN_fp16_arithmetic && !NCNN_bf16_storage && !NCNN_bf16_packed
 #extension GL_EXT_shader_subgroup_extended_types_float16 : require
@@ -359,33 +358,35 @@ void main()
     const uvec4 rows = min((wgmi * UNROLL_SG_M + smi) * 4 + offsets, uvec4(psc(M) - 1));
     const uvec4 columns = min((wgni * UNROLL_SG_N + sni) * 4 + offsets, uvec4(psc(N) - 1));
 
-    uint k = 0;
     // transpose the packed K vectors in registers after the quad exchange
     if (transA == 1 && transB == 0 && p.A_elempack == 4 && p.B_elempack == 4)
     {
-        for (; k < psc(K); k += 4)
+        for (uint k = 0; k < psc(K); k += 4)
         {
             const afpvec4 a = buffer_ld4(A_blob_data_4, k / 4 * p.A_hstep + rows[sni]);
             const afpvec4 b = buffer_ld4(B_blob_data_4, k / 4 * p.B_hstep + columns[smi]);
             accumulate_quad(a, b, smi, 4, true, sum0, sum1, sum2, sum3);
         }
     }
-
-    // each lane uses the same component of a packed K vector throughout the loop
-    const uvec4 a_offset = p.A_elempack == 4 ? rows * 4 + sni : rows + sni * p.A_hstep;
-    const uvec4 b_offset = p.B_elempack == 4 ? columns * 4 + smi : columns + smi * p.B_hstep;
-    for (; k + 3 < psc(K); k += 4)
+    else
     {
-        const afpvec4 a = load_a(rows, a_offset, transA == 0 ? k + sni : k);
-        const afpvec4 b = load_b(columns, b_offset, transB == 1 ? k + smi : k);
-        accumulate_quad(a, b, smi, 4, false, sum0, sum1, sum2, sum3);
-    }
-    if (k < psc(K))
-    {
-        const uint count = psc(K) - k;
-        const afpvec4 a = sni < count ? load_a(rows, a_offset, transA == 0 ? k + sni : k) : afpvec4(0.f);
-        const afpvec4 b = smi < count ? load_b(columns, b_offset, transB == 1 ? k + smi : k) : afpvec4(0.f);
-        accumulate_quad(a, b, smi, count, false, sum0, sum1, sum2, sum3);
+        uint k = 0;
+        // each lane uses the same component of a packed k vector throughout the loop
+        const uvec4 a_offset = p.A_elempack == 4 ? rows * 4 + sni : rows + sni * p.A_hstep;
+        const uvec4 b_offset = p.B_elempack == 4 ? columns * 4 + smi : columns + smi * p.B_hstep;
+        for (; k + 3 < psc(K); k += 4)
+        {
+            const afpvec4 a = load_a(rows, a_offset, transA == 0 ? k + sni : k);
+            const afpvec4 b = load_b(columns, b_offset, transB == 1 ? k + smi : k);
+            accumulate_quad(a, b, smi, 4, false, sum0, sum1, sum2, sum3);
+        }
+        if (k < psc(K))
+        {
+            const uint count = psc(K) - k;
+            const afpvec4 a = sni < count ? load_a(rows, a_offset, transA == 0 ? k + sni : k) : afpvec4(0.f);
+            const afpvec4 b = smi < count ? load_b(columns, b_offset, transB == 1 ? k + smi : k) : afpvec4(0.f);
+            accumulate_quad(a, b, smi, count, false, sum0, sum1, sum2, sum3);
+        }
     }
 #else
     // lanes beyond the output tile still participate in shuffles
@@ -418,17 +419,20 @@ void main()
     }
 #endif
 #if (NCNN_fp16_packed || NCNN_bf16_packed) && !NCNN_fp16_arithmetic
-    // load two packed panels together when they cover at most eight K values
-    for (; UNROLL_SG_K * 2 <= 8 && k + UNROLL_SG_K * 2 <= psc(K); k += UNROLL_SG_K * 2)
+    // limit the number of live packed operands
+    if (UNROLL_SG_K <= 4)
     {
-        const uint slk = k + si % UNROLL_SG_K;
-        const gemm_operand a0 = load_a(load_rows, a_offset, slk);
-        const gemm_operand b0 = load_b(load_columns, b_offset, slk);
-        const gemm_operand a1 = load_a(load_rows, a_offset, slk + UNROLL_SG_K);
-        const gemm_operand b1 = load_b(load_columns, b_offset, slk + UNROLL_SG_K);
+        for (; k + UNROLL_SG_K * 2 <= psc(K); k += UNROLL_SG_K * 2)
+        {
+            const uint slk = k + si % UNROLL_SG_K;
+            const gemm_operand a0 = load_a(load_rows, a_offset, slk);
+            const gemm_operand b0 = load_b(load_columns, b_offset, slk);
+            const gemm_operand a1 = load_a(load_rows, a_offset, slk + UNROLL_SG_K);
+            const gemm_operand b1 = load_b(load_columns, b_offset, slk + UNROLL_SG_K);
 
-        accumulate_panel(a0, b0, smi, sni, sum0, sum1, sum2, sum3);
-        accumulate_panel(a1, b1, smi, sni, sum0, sum1, sum2, sum3);
+            accumulate_panel(a0, b0, smi, sni, sum0, sum1, sum2, sum3);
+            accumulate_panel(a1, b1, smi, sni, sum0, sum1, sum2, sum3);
+        }
     }
 #endif
     for (; k + UNROLL_SG_K - 1 < psc(K); k += UNROLL_SG_K)
@@ -472,7 +476,6 @@ void main()
     }
 
     // use vector stores only when four pack1 values fit in the logical row
-    // an aligned row stride also allows padding after a partial tail
     if (p.out_elempack == 1 && (p.outhstep & 3) == 0)
     {
         if (output_transpose == 0 && gx4.a < psc(N))
