@@ -9445,7 +9445,7 @@ int Gemm_arm::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
     const int outh = output_transpose ? N : M;
     int out_elempack = 1;
 #if __ARM_NEON
-    if (opt.use_packing_layout)
+    if (opt.use_packing_layout && support_packing)
     {
         out_elempack = outh % 4 == 0 ? 4 : 1;
         if (output_elemtype == 2 && use_fp16_pack8)
