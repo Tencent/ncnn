@@ -9,9 +9,11 @@ void quantize_fp16sa_asimdhp(const unsigned short* ptr, signed char* s8ptr, cons
 void quantize_pack4to1_fp16sa_asimdhp(const unsigned short* ptr, signed char* s8ptr0, signed char* s8ptr1, signed char* s8ptr2, signed char* s8ptr3, const Mat& scale_data, int elemcount);
 #endif
 
-#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-static void quantize_fp16s(const __fp16* ptr, signed char* s8ptr, const Mat& scale_data, int elemcount, int elempack)
+static void quantize_fp16s(const unsigned short* _ptr, signed char* s8ptr, const Mat& scale_data, int elemcount, int elempack)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+    const __fp16* ptr = (const __fp16*)_ptr;
+
     const int scale_data_size = scale_data.w;
     const int size = elemcount * elempack;
 
@@ -74,10 +76,17 @@ static void quantize_fp16s(const __fp16* ptr, signed char* s8ptr, const Mat& sca
         ptr++;
         s8ptr++;
     }
+#else
+    quantize_fp16s_asimdhp(_ptr, s8ptr, scale_data, elemcount, elempack);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
-static void quantize_pack4to8_fp16s(const __fp16* ptr0, const __fp16* ptr1, signed char* s8ptr, const Mat& scale_data, int elemcount)
+static void quantize_pack4to8_fp16s(const unsigned short* _ptr0, const unsigned short* _ptr1, signed char* s8ptr, const Mat& scale_data, int elemcount)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+    const __fp16* ptr0 = (const __fp16*)_ptr0;
+    const __fp16* ptr1 = (const __fp16*)_ptr1;
+
     const int scale_data_size = scale_data.w;
 
     // NCNN_LOGE("quantize_pack4to8_fp16s %d   %d", scale_data_size, elemcount);
@@ -120,10 +129,16 @@ static void quantize_pack4to8_fp16s(const __fp16* ptr0, const __fp16* ptr1, sign
         ptr1 += 4;
         s8ptr += 8;
     }
+#else
+    quantize_pack4to8_fp16s_asimdhp(_ptr0, _ptr1, s8ptr, scale_data, elemcount);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
-static void quantize_pack4to1_fp16s(const __fp16* ptr, signed char* s8ptr0, signed char* s8ptr1, signed char* s8ptr2, signed char* s8ptr3, const Mat& scale_data, int elemcount)
+static void quantize_pack4to1_fp16s(const unsigned short* _ptr, signed char* s8ptr0, signed char* s8ptr1, signed char* s8ptr2, signed char* s8ptr3, const Mat& scale_data, int elemcount)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+    const __fp16* ptr = (const __fp16*)_ptr;
+
     const int scale_data_size = scale_data.w;
 
     // NCNN_LOGE("quantize_pack4to1_fp16s %d   %d", scale_data_size, elemcount);
@@ -191,10 +206,16 @@ static void quantize_pack4to1_fp16s(const __fp16* ptr, signed char* s8ptr0, sign
         s8ptr2 += 1;
         s8ptr3 += 1;
     }
+#else
+    quantize_pack4to1_fp16s_asimdhp(_ptr, s8ptr0, s8ptr1, s8ptr2, s8ptr3, scale_data, elemcount);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
-static void quantize_fp16sa(const __fp16* ptr, signed char* s8ptr, const Mat& scale_data, int elemcount, int elempack)
+static void quantize_fp16sa(const unsigned short* _ptr, signed char* s8ptr, const Mat& scale_data, int elemcount, int elempack)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+    const __fp16* ptr = (const __fp16*)_ptr;
+
     const int scale_data_size = scale_data.w;
     const int size = elemcount * elempack;
 
@@ -246,10 +267,16 @@ static void quantize_fp16sa(const __fp16* ptr, signed char* s8ptr, const Mat& sc
         ptr++;
         s8ptr++;
     }
+#else
+    quantize_fp16sa_asimdhp(_ptr, s8ptr, scale_data, elemcount, elempack);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
-static void quantize_pack4to1_fp16sa(const __fp16* ptr, signed char* s8ptr0, signed char* s8ptr1, signed char* s8ptr2, signed char* s8ptr3, const Mat& scale_data, int elemcount)
+static void quantize_pack4to1_fp16sa(const unsigned short* _ptr, signed char* s8ptr0, signed char* s8ptr1, signed char* s8ptr2, signed char* s8ptr3, const Mat& scale_data, int elemcount)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+    const __fp16* ptr = (const __fp16*)_ptr;
+
     const int scale_data_size = scale_data.w;
 
     // NCNN_LOGE("quantize_pack4to1_fp16sa %d   %d", scale_data_size, elemcount);
@@ -306,50 +333,7 @@ static void quantize_pack4to1_fp16sa(const __fp16* ptr, signed char* s8ptr0, sig
         s8ptr2 += 1;
         s8ptr3 += 1;
     }
-}
-#endif
-
-static void quantize_fp16s(const unsigned short* ptr, signed char* s8ptr, const Mat& scale_data, int elemcount, int elempack)
-{
-#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    quantize_fp16s((const __fp16*)ptr, s8ptr, scale_data, elemcount, elempack);
 #else
-    quantize_fp16s_asimdhp(ptr, s8ptr, scale_data, elemcount, elempack);
-#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-}
-
-static void quantize_pack4to8_fp16s(const unsigned short* ptr0, const unsigned short* ptr1, signed char* s8ptr, const Mat& scale_data, int elemcount)
-{
-#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    quantize_pack4to8_fp16s((const __fp16*)ptr0, (const __fp16*)ptr1, s8ptr, scale_data, elemcount);
-#else
-    quantize_pack4to8_fp16s_asimdhp(ptr0, ptr1, s8ptr, scale_data, elemcount);
-#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-}
-
-static void quantize_pack4to1_fp16s(const unsigned short* ptr, signed char* s8ptr0, signed char* s8ptr1, signed char* s8ptr2, signed char* s8ptr3, const Mat& scale_data, int elemcount)
-{
-#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    quantize_pack4to1_fp16s((const __fp16*)ptr, s8ptr0, s8ptr1, s8ptr2, s8ptr3, scale_data, elemcount);
-#else
-    quantize_pack4to1_fp16s_asimdhp(ptr, s8ptr0, s8ptr1, s8ptr2, s8ptr3, scale_data, elemcount);
-#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-}
-
-static void quantize_fp16sa(const unsigned short* ptr, signed char* s8ptr, const Mat& scale_data, int elemcount, int elempack)
-{
-#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    quantize_fp16sa((const __fp16*)ptr, s8ptr, scale_data, elemcount, elempack);
-#else
-    quantize_fp16sa_asimdhp(ptr, s8ptr, scale_data, elemcount, elempack);
-#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-}
-
-static void quantize_pack4to1_fp16sa(const unsigned short* ptr, signed char* s8ptr0, signed char* s8ptr1, signed char* s8ptr2, signed char* s8ptr3, const Mat& scale_data, int elemcount)
-{
-#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    quantize_pack4to1_fp16sa((const __fp16*)ptr, s8ptr0, s8ptr1, s8ptr2, s8ptr3, scale_data, elemcount);
-#else
-    quantize_pack4to1_fp16sa_asimdhp(ptr, s8ptr0, s8ptr1, s8ptr2, s8ptr3, scale_data, elemcount);
+    quantize_pack4to1_fp16sa_asimdhp(_ptr, s8ptr0, s8ptr1, s8ptr2, s8ptr3, scale_data, elemcount);
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }

@@ -9,11 +9,12 @@ void deconvolution_fp16sa_asimdhp(const Mat& bottom_blob, Mat& top_blob_bordered
 #endif
 
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
 #include "deconvolution_4x4_fp16s.h"
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 
 static void deconvolution_transform_kernel_fp16s(const Mat& kernel, Mat& kernel_tm, int num_input, int num_output, int kernel_w, int kernel_h, int elempack, int out_elempack)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     const int maxk = kernel_w * kernel_h;
 
     Mat kernel_transposed(kernel.w);
@@ -61,10 +62,14 @@ static void deconvolution_transform_kernel_fp16s(const Mat& kernel, Mat& kernel_
             }
         }
     }
+#else
+    deconvolution_transform_kernel_fp16s_asimdhp(kernel, kernel_tm, num_input, num_output, kernel_w, kernel_h, elempack, out_elempack);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static void deconvolution_fp16s(const Mat& bottom_blob, Mat& top_blob_bordered, const Mat& weight_data_tm, const Mat& bias_data, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int num_output, int bias_term, int activation_type, const Mat& activation_params, const Option& opt)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     const int w = bottom_blob.w;
     const int h = bottom_blob.h;
     const int channels = bottom_blob.c;
@@ -376,10 +381,14 @@ static void deconvolution_fp16s(const Mat& bottom_blob, Mat& top_blob_bordered, 
             }
         }
     }
+#else
+    deconvolution_fp16s_asimdhp(bottom_blob, top_blob_bordered, weight_data_tm, bias_data, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, num_output, bias_term, activation_type, activation_params, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static void deconvolution_col2im_fp16sa(const Mat& top_col2im, Mat& top_blob_bordered, const Mat& bias_data, const Mat& bias_data_fp16, int input_w, int input_h, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, const Option& opt)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     const int w = input_w;
     const int h = input_h;
     const int outw = top_blob_bordered.w;
@@ -509,10 +518,14 @@ static void deconvolution_col2im_fp16sa(const Mat& top_col2im, Mat& top_blob_bor
             }
         }
     }
+#else
+    deconvolution_col2im_fp16sa_asimdhp(top_col2im, top_blob_bordered, bias_data, bias_data_fp16, input_w, input_h, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static void deconvolution_fp16sa(const Mat& bottom_blob, Mat& top_blob_bordered, const Mat& weight_data_tm, const Mat& bias_data, const Mat& bias_data_fp16, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int num_output, int bias_term, int activation_type, const Mat& activation_params, bool& activation_unfused, const Option& opt)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     const int w = bottom_blob.w;
     const int h = bottom_blob.h;
     const int channels = bottom_blob.c;
@@ -1218,28 +1231,7 @@ static void deconvolution_fp16sa(const Mat& bottom_blob, Mat& top_blob_bordered,
             }
         }
     }
-}
-
-#else // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
-static void deconvolution_transform_kernel_fp16s(const Mat& kernel, Mat& kernel_tm, int num_input, int num_output, int kernel_w, int kernel_h, int elempack, int out_elempack)
-{
-    deconvolution_transform_kernel_fp16s_asimdhp(kernel, kernel_tm, num_input, num_output, kernel_w, kernel_h, elempack, out_elempack);
-}
-
-static void deconvolution_fp16s(const Mat& bottom_blob, Mat& top_blob_bordered, const Mat& weight_data_tm, const Mat& bias_data, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int num_output, int bias_term, int activation_type, const Mat& activation_params, const Option& opt)
-{
-    deconvolution_fp16s_asimdhp(bottom_blob, top_blob_bordered, weight_data_tm, bias_data, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, num_output, bias_term, activation_type, activation_params, opt);
-}
-
-static void deconvolution_col2im_fp16sa(const Mat& top_col2im, Mat& top_blob_bordered, const Mat& bias_data, const Mat& bias_data_fp16, int input_w, int input_h, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, const Option& opt)
-{
-    deconvolution_col2im_fp16sa_asimdhp(top_col2im, top_blob_bordered, bias_data, bias_data_fp16, input_w, input_h, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, opt);
-}
-
-static void deconvolution_fp16sa(const Mat& bottom_blob, Mat& top_blob_bordered, const Mat& weight_data_tm, const Mat& bias_data, const Mat& bias_data_fp16, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int num_output, int bias_term, int activation_type, const Mat& activation_params, bool& activation_unfused, const Option& opt)
-{
+#else
     deconvolution_fp16sa_asimdhp(bottom_blob, top_blob_bordered, weight_data_tm, bias_data, bias_data_fp16, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, num_output, bias_term, activation_type, activation_params, activation_unfused, opt);
-}
-
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+}

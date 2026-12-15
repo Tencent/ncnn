@@ -204,7 +204,7 @@ static void groupnorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
 int GroupNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& _opt) const
 {
     Option opt = _opt;
-    opt.use_packing_layout = support_packing && opt.use_packing_layout;
+    opt.use_packing_layout &= support_packing;
 
     int elembits = bottom_top_blob.elembits();
 

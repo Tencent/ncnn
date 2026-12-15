@@ -32,11 +32,8 @@ PixelShuffle_arm::PixelShuffle_arm()
 #endif
 }
 
-int PixelShuffle_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& _opt) const
+int PixelShuffle_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) const
 {
-    Option opt = _opt;
-    opt.use_packing_layout = support_packing && opt.use_packing_layout;
-
     int elembits = bottom_blob.elembits();
 
 #if NCNN_ARM82
@@ -61,7 +58,7 @@ int PixelShuffle_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Optio
 
     int out_elempack = 1;
 #if __ARM_NEON
-    if (opt.use_packing_layout)
+    if (support_packing && opt.use_packing_layout)
     {
         out_elempack = outc % 4 == 0 ? 4 : 1;
     }
@@ -236,7 +233,7 @@ int PixelShuffle_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob,
 
     int out_elempack = 1;
 #if __ARM_NEON
-    if (opt.use_packing_layout)
+    if (support_packing && opt.use_packing_layout)
     {
 #if NCNN_ARM82
         out_elempack = support_fp16_storage && opt.use_fp16_arithmetic && outc % 8 == 0 ? 8 : outc % 4 == 0 ? 4 : 1;

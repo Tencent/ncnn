@@ -220,7 +220,7 @@ static void quantize_pack4to1(const float* ptr, signed char* s8ptr0, signed char
 int Quantize_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& _opt) const
 {
     Option opt = _opt;
-    opt.use_packing_layout = support_packing && opt.use_packing_layout;
+    opt.use_packing_layout &= support_packing;
 
     int elembits = bottom_blob.elembits();
 

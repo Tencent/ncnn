@@ -7,10 +7,9 @@ void convolution1d_packed_fp16s_asimdhp(const Mat& bottom_blob, Mat& top_blob, c
 void convolution1d_packed_fp16sa_asimdhp(const Mat& bottom_blob, Mat& top_blob, const Mat& weight_data_tm, const Mat& bias_data, int kernel_w, int dilation_w, int stride_w, int activation_type, const Mat& activation_params, const Option& opt);
 #endif
 
-#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
 static void convolution1d_transform_kernel_packed_fp16s(const Mat& kernel, Mat& kernel_tm, int inh, int outh, int kernel_w)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     // src = kw-inh-outh
     // dst = pb-pa-kw-inh/pa-outh/pb
 
@@ -446,10 +445,14 @@ static void convolution1d_transform_kernel_packed_fp16s(const Mat& kernel, Mat& 
             }
         }
     }
+#else
+    convolution1d_transform_kernel_packed_fp16s_asimdhp(kernel, kernel_tm, inh, outh, kernel_w);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static void convolution1d_packed_fp16s(const Mat& bottom_blob, Mat& top_blob, const Mat& weight_data_tm, const Mat& bias_data, int kernel_w, int dilation_w, int stride_w, int activation_type, const Mat& activation_params, const Option& opt)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     const int elempack = bottom_blob.elempack;
     const int inh = bottom_blob.h * elempack;
 
@@ -1195,10 +1198,14 @@ static void convolution1d_packed_fp16s(const Mat& bottom_blob, Mat& top_blob, co
             outptr += 1;
         }
     }
+#else
+    convolution1d_packed_fp16s_asimdhp(bottom_blob, top_blob, weight_data_tm, bias_data, kernel_w, dilation_w, stride_w, activation_type, activation_params, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static void convolution1d_packed_fp16sa(const Mat& bottom_blob, Mat& top_blob, const Mat& weight_data_tm, const Mat& bias_data, int kernel_w, int dilation_w, int stride_w, int activation_type, const Mat& activation_params, const Option& opt)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     const int elempack = bottom_blob.elempack;
     const int inh = bottom_blob.h * elempack;
 
@@ -1877,23 +1884,7 @@ static void convolution1d_packed_fp16sa(const Mat& bottom_blob, Mat& top_blob, c
             outptr += 1;
         }
     }
-}
-
-#else // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
-static void convolution1d_transform_kernel_packed_fp16s(const Mat& kernel, Mat& kernel_tm, int inh, int outh, int kernel_w)
-{
-    convolution1d_transform_kernel_packed_fp16s_asimdhp(kernel, kernel_tm, inh, outh, kernel_w);
-}
-
-static void convolution1d_packed_fp16s(const Mat& bottom_blob, Mat& top_blob, const Mat& weight_data_tm, const Mat& bias_data, int kernel_w, int dilation_w, int stride_w, int activation_type, const Mat& activation_params, const Option& opt)
-{
-    convolution1d_packed_fp16s_asimdhp(bottom_blob, top_blob, weight_data_tm, bias_data, kernel_w, dilation_w, stride_w, activation_type, activation_params, opt);
-}
-
-static void convolution1d_packed_fp16sa(const Mat& bottom_blob, Mat& top_blob, const Mat& weight_data_tm, const Mat& bias_data, int kernel_w, int dilation_w, int stride_w, int activation_type, const Mat& activation_params, const Option& opt)
-{
+#else
     convolution1d_packed_fp16sa_asimdhp(bottom_blob, top_blob, weight_data_tm, bias_data, kernel_w, dilation_w, stride_w, activation_type, activation_params, opt);
-}
-
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+}

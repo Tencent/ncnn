@@ -221,9 +221,11 @@ static int rnn_fp16sa(const Mat& bottom_blob, Mat& top_blob, int reverse, const 
 
     return 0;
 }
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 
 static int rnn_fp16s(const Mat& bottom_blob, Mat& top_blob, int reverse, const Mat& weight_xc, const Mat& bias_c, const Mat& weight_hc, Mat& hidden_state, const Option& opt)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     if (opt.use_fp16_arithmetic)
         return rnn_fp16sa(bottom_blob, top_blob, reverse, weight_xc, bias_c, weight_hc, hidden_state, opt);
 
@@ -365,10 +367,14 @@ static int rnn_fp16s(const Mat& bottom_blob, Mat& top_blob, int reverse, const M
     }
 
     return 0;
+#else
+    return rnn_fp16s_asimdhp(bottom_blob, top_blob, reverse, weight_xc, bias_c, weight_hc, hidden_state, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static void rnn_transform_kernel_fp16s(const Mat& weight_xc, const Mat& weight_hc, Mat& weight_xc_data_packed_dr, Mat& weight_hc_data_packed_dr, int size, int num_output, bool use_fp16_arithmetic)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     int q = 0;
     if (use_fp16_arithmetic)
     {
@@ -477,17 +483,7 @@ static void rnn_transform_kernel_fp16s(const Mat& weight_xc, const Mat& weight_h
             weight_hc[i] = (__fp16)weight_hc_0[i];
         }
     }
-}
-#else // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
-static void rnn_transform_kernel_fp16s(const Mat& weight_xc, const Mat& weight_hc, Mat& weight_xc_data_packed, Mat& weight_hc_data_packed, int size, int num_output, bool use_fp16_arithmetic)
-{
-    rnn_transform_kernel_fp16s_asimdhp(weight_xc, weight_hc, weight_xc_data_packed, weight_hc_data_packed, size, num_output, use_fp16_arithmetic);
-}
-
-static int rnn_fp16s(const Mat& bottom_blob, Mat& top_blob, int reverse, const Mat& weight_xc, const Mat& bias_c, const Mat& weight_hc, Mat& hidden_state, const Option& opt)
-{
-    return rnn_fp16s_asimdhp(bottom_blob, top_blob, reverse, weight_xc, bias_c, weight_hc, hidden_state, opt);
-}
-
+#else
+    rnn_transform_kernel_fp16s_asimdhp(weight_xc, weight_hc, weight_xc_data_packed_dr, weight_hc_data_packed_dr, size, num_output, use_fp16_arithmetic);
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+}

@@ -48,7 +48,7 @@ Deconvolution_arm::Deconvolution_arm()
 int Deconvolution_arm::create_pipeline(const Option& _opt)
 {
     Option opt = _opt;
-    opt.use_packing_layout = support_packing && opt.use_packing_layout;
+    opt.use_packing_layout &= support_packing;
 
     if (dynamic_weight)
         return 0;
@@ -240,7 +240,7 @@ int Deconvolution_arm::destroy_pipeline(const Option& opt)
 int Deconvolution_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& _opt) const
 {
     Option opt = _opt;
-    opt.use_packing_layout = support_packing && opt.use_packing_layout;
+    opt.use_packing_layout &= support_packing;
 
     int elembits = bottom_blob.elembits();
 
@@ -760,7 +760,7 @@ int Deconvolution_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Opti
 int Deconvolution_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& _opt) const
 {
     Option opt = _opt;
-    opt.use_packing_layout = support_packing && opt.use_packing_layout;
+    opt.use_packing_layout &= support_packing;
 
     const Mat& bottom_blob = bottom_blobs[0];
     const Mat& _weight_data = bottom_blobs[1];

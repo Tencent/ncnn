@@ -21,9 +21,9 @@ int pooling_fp16s_asimdhp(const Mat& bottom_blob, const Mat& bottom_blob_bordere
     return pooling_fp16s(bottom_blob, bottom_blob_bordered, top_blob, pooling_type, kernel_w, kernel_h, stride_w, stride_h, pad_left, pad_right, pad_top, pad_bottom, global_pooling, pad_mode, avgpool_count_include_pad, opt);
 }
 
-int pooling_fp16sa_asimdhp(const Mat& bottom_blob, const Mat& bottom_blob_bordered, Mat& top_blob, int pooling_type, int kernel_w, int kernel_h, int stride_w, int stride_h, int pad_left, int pad_right, int pad_top, int pad_bottom, int global_pooling, int pad_mode, int avgpool_count_include_pad, const Option& opt)
+int pooling_fp16sa_asimdhp(const Mat& bottom_blob, const Mat& bottom_blob_bordered, Mat& top_blob, int kernel_w, int kernel_h, int stride_w, int stride_h, int pad_left, int pad_right, int pad_top, int pad_bottom, int pad_mode, int avgpool_count_include_pad, const Option& opt)
 {
-    return pooling_fp16sa(bottom_blob, bottom_blob_bordered, top_blob, pooling_type, kernel_w, kernel_h, stride_w, stride_h, pad_left, pad_right, pad_top, pad_bottom, global_pooling, pad_mode, avgpool_count_include_pad, opt);
+    return pooling_fp16sa(bottom_blob, bottom_blob_bordered, top_blob, kernel_w, kernel_h, stride_w, stride_h, pad_left, pad_right, pad_top, pad_bottom, pad_mode, avgpool_count_include_pad, opt);
 }
 
 } // namespace ncnn

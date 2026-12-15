@@ -406,9 +406,11 @@ MAKE_FUNCTION(binary_op_rremainder_fp16s, (__fp16)remainderf((float)y, (float)x)
 #undef MAKE_FUNCTION
 
 } // namespace BinaryOp_arm_fp16s_functor
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 
 static void binary_op_vector_fp16s(const unsigned short* _ptr, const unsigned short* _ptr1, unsigned short* _outptr, int aw, int bw, int ap, int bp, int op_type)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     const __fp16* ptr = (const __fp16*)_ptr;
     const __fp16* ptr1 = (const __fp16*)_ptr1;
     __fp16* outptr = (__fp16*)_outptr;
@@ -436,13 +438,7 @@ static void binary_op_vector_fp16s(const unsigned short* _ptr, const unsigned sh
     if (op_type == BinaryOp::Operation_RREMAINDER) return binary_op_vector_fp16s<binary_op_rremainder_fp16s>(ptr, ptr1, outptr, aw, bw, ap, bp);
 
     // should never reach here
-}
-
-#else // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
-static void binary_op_vector_fp16s(const unsigned short* ptr, const unsigned short* ptr1, unsigned short* outptr, int aw, int bw, int ap, int bp, int op_type)
-{
-    binary_op_vector_fp16s_asimdhp(ptr, ptr1, outptr, aw, bw, ap, bp, op_type);
-}
-
+#else
+    binary_op_vector_fp16s_asimdhp(_ptr, _ptr1, _outptr, aw, bw, ap, bp, op_type);
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+}

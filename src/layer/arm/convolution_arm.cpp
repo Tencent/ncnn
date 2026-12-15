@@ -126,7 +126,7 @@ static void convolution_transform_kernel_packed_neon(const Mat& weight_data, Mat
 int Convolution_arm::create_pipeline(const Option& _opt)
 {
     Option opt = _opt;
-    opt.use_packing_layout = support_packing && opt.use_packing_layout;
+    opt.use_packing_layout &= support_packing;
 
     if (dynamic_weight)
         return 0;
@@ -155,7 +155,7 @@ int Convolution_arm::create_pipeline(const Option& _opt)
     }
 #endif
 
-    if ((!support_packing || !opt.use_packing_layout) && !opt.use_bf16_storage && kernel_w == kernel_h && dilation_w != 1 && dilation_h == dilation_w && stride_w == 1 && stride_h == 1)
+    if (!opt.use_packing_layout && !opt.use_bf16_storage && kernel_w == kernel_h && dilation_w != 1 && dilation_h == dilation_w && stride_w == 1 && stride_h == 1)
     {
         convolution_dilation1 = ncnn::create_layer_cpu(ncnn::LayerType::Convolution);
 
@@ -336,7 +336,7 @@ int Convolution_arm::destroy_pipeline(const Option& opt)
 int Convolution_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& _opt) const
 {
     Option opt = _opt;
-    opt.use_packing_layout = support_packing && opt.use_packing_layout;
+    opt.use_packing_layout &= support_packing;
 
 #if NCNN_INT8
     if (opt.use_int8_inference && int8_scale_term)
@@ -445,7 +445,7 @@ int Convolution_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option
     if (top_blob.empty())
         return -100;
 
-    if ((!support_packing || !opt.use_packing_layout) && kernel_w == kernel_h && dilation_w != 1 && dilation_h == dilation_w && stride_w == 1 && stride_h == 1)
+    if (!opt.use_packing_layout && kernel_w == kernel_h && dilation_w != 1 && dilation_h == dilation_w && stride_w == 1 && stride_h == 1)
     {
         if (outw >= dilation_w && outh >= dilation_h)
         {
@@ -756,7 +756,7 @@ int Convolution_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option
 int Convolution_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& _opt) const
 {
     Option opt = _opt;
-    opt.use_packing_layout = support_packing && opt.use_packing_layout;
+    opt.use_packing_layout &= support_packing;
 
     const Mat& bottom_blob = bottom_blobs[0];
     const Mat& _weight_data = bottom_blobs[1];
@@ -909,7 +909,7 @@ int Convolution_arm::forward_fp16s(const Mat& bottom_blob, Mat& top_blob, const 
     if (top_blob.empty())
         return -100;
 
-    // TODO dilated conv for bf16s
+    // TODO dilated conv for fp16s
     //     if ((!support_packing || !opt.use_packing_layout) && kernel_w == kernel_h && dilation_w != 1 && dilation_h == dilation_w && stride_w == 1 && stride_h == 1)
     //     {
     //         return forwardDilation_arm(bottom_blob_bordered, top_blob, opt);
@@ -953,7 +953,7 @@ int Convolution_arm::forward_fp16sa(const Mat& bottom_blob, Mat& top_blob, const
     if (top_blob.empty())
         return -100;
 
-    // TODO dilated conv for bf16s
+    // TODO dilated conv for fp16sa
     //     if ((!support_packing || !opt.use_packing_layout) && kernel_w == kernel_h && dilation_w != 1 && dilation_h == dilation_w && stride_w == 1 && stride_h == 1)
     //     {
     //         return forwardDilation_arm(bottom_blob_bordered, top_blob, opt);

@@ -3,7 +3,7 @@
 
 #if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 int pooling_fp16s_asimdhp(const Mat& bottom_blob, const Mat& bottom_blob_bordered, Mat& top_blob, int pooling_type, int kernel_w, int kernel_h, int stride_w, int stride_h, int pad_left, int pad_right, int pad_top, int pad_bottom, int global_pooling, int pad_mode, int avgpool_count_include_pad, const Option& opt);
-int pooling_fp16sa_asimdhp(const Mat& bottom_blob, const Mat& bottom_blob_bordered, Mat& top_blob, int pooling_type, int kernel_w, int kernel_h, int stride_w, int stride_h, int pad_left, int pad_right, int pad_top, int pad_bottom, int global_pooling, int pad_mode, int avgpool_count_include_pad, const Option& opt);
+int pooling_fp16sa_asimdhp(const Mat& bottom_blob, const Mat& bottom_blob_bordered, Mat& top_blob, int kernel_w, int kernel_h, int stride_w, int stride_h, int pad_left, int pad_right, int pad_top, int pad_bottom, int pad_mode, int avgpool_count_include_pad, const Option& opt);
 #endif
 
 static int pooling_fp16s(const Mat& bottom_blob, const Mat& bottom_blob_bordered, Mat& top_blob, int pooling_type, int kernel_w, int kernel_h, int stride_w, int stride_h, int pad_left, int pad_right, int pad_top, int pad_bottom, int global_pooling, int pad_mode, int avgpool_count_include_pad, const Option& opt)
@@ -160,8 +160,8 @@ static int pooling_fp16s(const Mat& bottom_blob, const Mat& bottom_blob_bordered
     w = bottom_blob_bordered.w;
     h = bottom_blob_bordered.h;
 
-    int outw = (w - kernel_w) / stride_w + 1;
-    int outh = (h - kernel_h) / stride_h + 1;
+    int outw = top_blob.w;
+    int outh = top_blob.h;
 
     const int maxk = kernel_w * kernel_h;
 
@@ -472,16 +472,10 @@ static int pooling_fp16s(const Mat& bottom_blob, const Mat& bottom_blob_bordered
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
-static int pooling_fp16sa(const Mat& bottom_blob, const Mat& bottom_blob_bordered, Mat& top_blob, int pooling_type, int kernel_w, int kernel_h, int stride_w, int stride_h, int pad_left, int pad_right, int pad_top, int pad_bottom, int global_pooling, int pad_mode, int avgpool_count_include_pad, const Option& opt)
+static int pooling_fp16sa(const Mat& bottom_blob, const Mat& bottom_blob_bordered, Mat& top_blob, int kernel_w, int kernel_h, int stride_w, int stride_h, int pad_left, int pad_right, int pad_top, int pad_bottom, int pad_mode, int avgpool_count_include_pad, const Option& opt)
 {
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    // max value in NxN window
     // avg value in NxN window
-
-    if (pooling_type == Pooling::PoolMethod_MAX || global_pooling)
-    {
-        return pooling_fp16s(bottom_blob, bottom_blob_bordered, top_blob, pooling_type, kernel_w, kernel_h, stride_w, stride_h, pad_left, pad_right, pad_top, pad_bottom, global_pooling, pad_mode, avgpool_count_include_pad, opt);
-    }
 
     int w = bottom_blob.w;
     int h = bottom_blob.h;
@@ -493,8 +487,8 @@ static int pooling_fp16sa(const Mat& bottom_blob, const Mat& bottom_blob_bordere
     w = bottom_blob_bordered.w;
     h = bottom_blob_bordered.h;
 
-    int outw = (w - kernel_w) / stride_w + 1;
-    int outh = (h - kernel_h) / stride_h + 1;
+    int outw = top_blob.w;
+    int outh = top_blob.h;
 
     const int maxk = kernel_w * kernel_h;
 
@@ -517,296 +511,293 @@ static int pooling_fp16sa(const Mat& bottom_blob, const Mat& bottom_blob_bordere
         }
     }
 
-    if (pooling_type == Pooling::PoolMethod_AVE)
+    if (avgpool_count_include_pad == 0)
     {
-        if (avgpool_count_include_pad == 0)
+        int wtailpad = 0;
+        int htailpad = 0;
+
+        if (pad_mode == 0) // full padding
         {
-            int wtailpad = 0;
-            int htailpad = 0;
+            wtailpad = bottom_blob_bordered.w - bottom_blob.w - pad_left - pad_right;
+            htailpad = bottom_blob_bordered.h - bottom_blob.h - pad_top - pad_bottom;
+        }
 
-            if (pad_mode == 0) // full padding
+        if (elempack == 8)
+        {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < channels; q++)
             {
-                wtailpad = bottom_blob_bordered.w - bottom_blob.w - pad_left - pad_right;
-                htailpad = bottom_blob_bordered.h - bottom_blob.h - pad_top - pad_bottom;
-            }
+                const Mat m = bottom_blob_bordered.channel(q);
+                __fp16* outptr = top_blob.channel(q);
 
-            if (elempack == 8)
-            {
-                #pragma omp parallel for num_threads(opt.num_threads)
-                for (int q = 0; q < channels; q++)
+                for (int i = 0; i < outh; i++)
                 {
-                    const Mat m = bottom_blob_bordered.channel(q);
-                    __fp16* outptr = top_blob.channel(q);
+                    int sy0 = i * stride_h;
 
-                    for (int i = 0; i < outh; i++)
+                    for (int j = 0; j < outw; j++)
                     {
-                        int sy0 = i * stride_h;
+                        int sx0 = j * stride_w;
 
-                        for (int j = 0; j < outw; j++)
+                        float16x8_t _sum = vdupq_n_f16((__fp16)0.f);
+                        int area = 0;
+
+                        for (int ki = 0; ki < kernel_h; ki++)
                         {
-                            int sx0 = j * stride_w;
+                            int sy = sy0 + ki;
 
-                            float16x8_t _sum = vdupq_n_f16((__fp16)0.f);
-                            int area = 0;
+                            if (sy < pad_top)
+                                continue;
 
-                            for (int ki = 0; ki < kernel_h; ki++)
+                            if (sy >= h - pad_bottom - htailpad)
+                                break;
+
+                            for (int kj = 0; kj < kernel_w; kj++)
                             {
-                                int sy = sy0 + ki;
+                                int sx = sx0 + kj;
 
-                                if (sy < pad_top)
+                                if (sx < pad_left)
                                     continue;
 
-                                if (sy >= h - pad_bottom - htailpad)
+                                if (sx >= w - pad_right - wtailpad)
                                     break;
 
-                                for (int kj = 0; kj < kernel_w; kj++)
-                                {
-                                    int sx = sx0 + kj;
-
-                                    if (sx < pad_left)
-                                        continue;
-
-                                    if (sx >= w - pad_right - wtailpad)
-                                        break;
-
-                                    float16x8_t _val = vld1q_f16(m.row<const __fp16>(sy) + sx * 8);
-                                    _sum = vaddq_f16(_sum, _val);
-                                    area += 1;
-                                }
+                                float16x8_t _val = vld1q_f16(m.row<const __fp16>(sy) + sx * 8);
+                                _sum = vaddq_f16(_sum, _val);
+                                area += 1;
                             }
+                        }
 
 #if defined(_MSC_VER) && !defined(__clang__)
-                            float16x4_t _inv_area0 = vcvt_f16_f32(vdupq_n_f32(1.f / area));
-                            float16x8_t _inv_area = vcombine_f16(_inv_area0, _inv_area0);
+                        float16x4_t _inv_area0 = vcvt_f16_f32(vdupq_n_f32(1.f / area));
+                        float16x8_t _inv_area = vcombine_f16(_inv_area0, _inv_area0);
 #else
-                            float16x8_t _inv_area = vdupq_n_f16((__fp16)(1.f / area));
+                        float16x8_t _inv_area = vdupq_n_f16((__fp16)(1.f / area));
 #endif
-                            float16x8_t _avg = vmulq_f16(_sum, _inv_area);
-                            vst1q_f16(outptr + j * 8, _avg);
-                        }
-
-                        outptr += outw * 8;
+                        float16x8_t _avg = vmulq_f16(_sum, _inv_area);
+                        vst1q_f16(outptr + j * 8, _avg);
                     }
-                }
-            }
 
-            if (elempack == 4)
-            {
-                #pragma omp parallel for num_threads(opt.num_threads)
-                for (int q = 0; q < channels; q++)
-                {
-                    const Mat m = bottom_blob_bordered.channel(q);
-                    __fp16* outptr = top_blob.channel(q);
-
-                    for (int i = 0; i < outh; i++)
-                    {
-                        int sy0 = i * stride_h;
-
-                        for (int j = 0; j < outw; j++)
-                        {
-                            int sx0 = j * stride_w;
-
-                            float16x4_t _sum = vdup_n_f16((__fp16)0.f);
-                            int area = 0;
-
-                            for (int ki = 0; ki < kernel_h; ki++)
-                            {
-                                int sy = sy0 + ki;
-
-                                if (sy < pad_top)
-                                    continue;
-
-                                if (sy >= h - pad_bottom - htailpad)
-                                    break;
-
-                                for (int kj = 0; kj < kernel_w; kj++)
-                                {
-                                    int sx = sx0 + kj;
-
-                                    if (sx < pad_left)
-                                        continue;
-
-                                    if (sx >= w - pad_right - wtailpad)
-                                        break;
-
-                                    float16x4_t _val = vld1_f16(m.row<const __fp16>(sy) + sx * 4);
-                                    _sum = vadd_f16(_sum, _val);
-                                    area += 1;
-                                }
-                            }
-
-#if defined(_MSC_VER) && !defined(__clang__)
-                            float16x4_t _inv_area = vcvt_f16_f32(vdupq_n_f32(1.f / area));
-#else
-                            float16x4_t _inv_area = vdup_n_f16((__fp16)(1.f / area));
-#endif
-                            float16x4_t _avg = vmul_f16(_sum, _inv_area);
-                            vst1_f16(outptr + j * 4, _avg);
-                        }
-
-                        outptr += outw * 4;
-                    }
-                }
-            }
-
-            if (elempack == 1)
-            {
-                #pragma omp parallel for num_threads(opt.num_threads)
-                for (int q = 0; q < channels; q++)
-                {
-                    const Mat m = bottom_blob_bordered.channel(q);
-                    __fp16* outptr = top_blob.channel(q);
-
-                    for (int i = 0; i < outh; i++)
-                    {
-                        int sy0 = i * stride_h;
-
-                        for (int j = 0; j < outw; j++)
-                        {
-                            int sx0 = j * stride_w;
-
-                            __fp16 sum = (__fp16)0.f;
-                            int area = 0;
-
-                            for (int ki = 0; ki < kernel_h; ki++)
-                            {
-                                int sy = sy0 + ki;
-
-                                if (sy < pad_top)
-                                    continue;
-
-                                if (sy >= h - pad_bottom - htailpad)
-                                    break;
-
-                                for (int kj = 0; kj < kernel_w; kj++)
-                                {
-                                    int sx = sx0 + kj;
-
-                                    if (sx < pad_left)
-                                        continue;
-
-                                    if (sx >= w - pad_right - wtailpad)
-                                        break;
-
-                                    __fp16 val = m.row<const __fp16>(sy)[sx];
-                                    sum += val;
-                                    area += 1;
-                                }
-                            }
-
-                            outptr[j] = sum / (__fp16)area;
-                        }
-
-                        outptr += outw;
-                    }
+                    outptr += outw * 8;
                 }
             }
         }
 
-        if (avgpool_count_include_pad == 1)
+        if (elempack == 4)
         {
-            if (elempack == 8)
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < channels; q++)
             {
-                #pragma omp parallel for num_threads(opt.num_threads)
-                for (int q = 0; q < channels; q++)
+                const Mat m = bottom_blob_bordered.channel(q);
+                __fp16* outptr = top_blob.channel(q);
+
+                for (int i = 0; i < outh; i++)
                 {
-                    const Mat m = bottom_blob_bordered.channel(q);
-                    __fp16* outptr = top_blob.channel(q);
+                    int sy0 = i * stride_h;
 
-#if defined(_MSC_VER) && !defined(__clang__)
-                    float16x4_t _inv_maxk0 = vcvt_f16_f32(vdupq_n_f32(1.f / maxk));
-                    float16x8_t _inv_maxk = vcombine_f16(_inv_maxk0, _inv_maxk0);
-#else
-                    float16x8_t _inv_maxk = vdupq_n_f16((__fp16)(1.f / maxk));
-#endif
-
-                    for (int i = 0; i < outh; i++)
+                    for (int j = 0; j < outw; j++)
                     {
-                        for (int j = 0; j < outw; j++)
+                        int sx0 = j * stride_w;
+
+                        float16x4_t _sum = vdup_n_f16((__fp16)0.f);
+                        int area = 0;
+
+                        for (int ki = 0; ki < kernel_h; ki++)
                         {
-                            const __fp16* sptr = m.row<const __fp16>(i * stride_h) + j * stride_w * 8;
+                            int sy = sy0 + ki;
 
-                            float16x8_t _sum = vdupq_n_f16((__fp16)0.f);
+                            if (sy < pad_top)
+                                continue;
 
-                            for (int k = 0; k < maxk; k++)
+                            if (sy >= h - pad_bottom - htailpad)
+                                break;
+
+                            for (int kj = 0; kj < kernel_w; kj++)
                             {
-                                float16x8_t _val = vld1q_f16(sptr + space_ofs[k] * 8);
-                                _sum = vaddq_f16(_sum, _val);
-                            }
+                                int sx = sx0 + kj;
 
-                            float16x8_t _avg = vmulq_f16(_sum, _inv_maxk);
-                            vst1q_f16(outptr + j * 8, _avg);
-                        }
+                                if (sx < pad_left)
+                                    continue;
 
-                        outptr += outw * 8;
-                    }
-                }
-            }
+                                if (sx >= w - pad_right - wtailpad)
+                                    break;
 
-            if (elempack == 4)
-            {
-                #pragma omp parallel for num_threads(opt.num_threads)
-                for (int q = 0; q < channels; q++)
-                {
-                    const Mat m = bottom_blob_bordered.channel(q);
-                    __fp16* outptr = top_blob.channel(q);
-
-#if defined(_MSC_VER) && !defined(__clang__)
-                    float16x4_t _inv_maxk = vcvt_f16_f32(vdupq_n_f32(1.f / maxk));
-#else
-                    float16x4_t _inv_maxk = vdup_n_f16((__fp16)(1.f / maxk));
-#endif
-
-                    for (int i = 0; i < outh; i++)
-                    {
-                        for (int j = 0; j < outw; j++)
-                        {
-                            const __fp16* sptr = m.row<const __fp16>(i * stride_h) + j * stride_w * 4;
-
-                            float16x4_t _sum = vdup_n_f16((__fp16)0.f);
-
-                            for (int k = 0; k < maxk; k++)
-                            {
-                                float16x4_t _val = vld1_f16(sptr + space_ofs[k] * 4);
+                                float16x4_t _val = vld1_f16(m.row<const __fp16>(sy) + sx * 4);
                                 _sum = vadd_f16(_sum, _val);
+                                area += 1;
                             }
-
-                            float16x4_t _avg = vmul_f16(_sum, _inv_maxk);
-                            vst1_f16(outptr + j * 4, _avg);
                         }
 
-                        outptr += outw * 4;
+#if defined(_MSC_VER) && !defined(__clang__)
+                        float16x4_t _inv_area = vcvt_f16_f32(vdupq_n_f32(1.f / area));
+#else
+                        float16x4_t _inv_area = vdup_n_f16((__fp16)(1.f / area));
+#endif
+                        float16x4_t _avg = vmul_f16(_sum, _inv_area);
+                        vst1_f16(outptr + j * 4, _avg);
                     }
+
+                    outptr += outw * 4;
                 }
             }
+        }
 
-            if (elempack == 1)
+        if (elempack == 1)
+        {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < channels; q++)
             {
-                #pragma omp parallel for num_threads(opt.num_threads)
-                for (int q = 0; q < channels; q++)
+                const Mat m = bottom_blob_bordered.channel(q);
+                __fp16* outptr = top_blob.channel(q);
+
+                for (int i = 0; i < outh; i++)
                 {
-                    const Mat m = bottom_blob_bordered.channel(q);
-                    __fp16* outptr = top_blob.channel(q);
+                    int sy0 = i * stride_h;
 
-                    for (int i = 0; i < outh; i++)
+                    for (int j = 0; j < outw; j++)
                     {
-                        for (int j = 0; j < outw; j++)
+                        int sx0 = j * stride_w;
+
+                        __fp16 sum = (__fp16)0.f;
+                        int area = 0;
+
+                        for (int ki = 0; ki < kernel_h; ki++)
                         {
-                            const __fp16* sptr = m.row<const __fp16>(i * stride_h) + j * stride_w;
+                            int sy = sy0 + ki;
 
-                            __fp16 sum = (__fp16)0.f;
+                            if (sy < pad_top)
+                                continue;
 
-                            for (int k = 0; k < maxk; k++)
+                            if (sy >= h - pad_bottom - htailpad)
+                                break;
+
+                            for (int kj = 0; kj < kernel_w; kj++)
                             {
-                                __fp16 val = sptr[space_ofs[k]];
-                                sum += val;
-                            }
+                                int sx = sx0 + kj;
 
-                            outptr[j] = sum / (__fp16)maxk;
+                                if (sx < pad_left)
+                                    continue;
+
+                                if (sx >= w - pad_right - wtailpad)
+                                    break;
+
+                                __fp16 val = m.row<const __fp16>(sy)[sx];
+                                sum += val;
+                                area += 1;
+                            }
                         }
 
-                        outptr += outw;
+                        outptr[j] = sum / (__fp16)area;
                     }
+
+                    outptr += outw;
+                }
+            }
+        }
+    }
+
+    if (avgpool_count_include_pad == 1)
+    {
+        if (elempack == 8)
+        {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < channels; q++)
+            {
+                const Mat m = bottom_blob_bordered.channel(q);
+                __fp16* outptr = top_blob.channel(q);
+
+#if defined(_MSC_VER) && !defined(__clang__)
+                float16x4_t _inv_maxk0 = vcvt_f16_f32(vdupq_n_f32(1.f / maxk));
+                float16x8_t _inv_maxk = vcombine_f16(_inv_maxk0, _inv_maxk0);
+#else
+                float16x8_t _inv_maxk = vdupq_n_f16((__fp16)(1.f / maxk));
+#endif
+
+                for (int i = 0; i < outh; i++)
+                {
+                    for (int j = 0; j < outw; j++)
+                    {
+                        const __fp16* sptr = m.row<const __fp16>(i * stride_h) + j * stride_w * 8;
+
+                        float16x8_t _sum = vdupq_n_f16((__fp16)0.f);
+
+                        for (int k = 0; k < maxk; k++)
+                        {
+                            float16x8_t _val = vld1q_f16(sptr + space_ofs[k] * 8);
+                            _sum = vaddq_f16(_sum, _val);
+                        }
+
+                        float16x8_t _avg = vmulq_f16(_sum, _inv_maxk);
+                        vst1q_f16(outptr + j * 8, _avg);
+                    }
+
+                    outptr += outw * 8;
+                }
+            }
+        }
+
+        if (elempack == 4)
+        {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < channels; q++)
+            {
+                const Mat m = bottom_blob_bordered.channel(q);
+                __fp16* outptr = top_blob.channel(q);
+
+#if defined(_MSC_VER) && !defined(__clang__)
+                float16x4_t _inv_maxk = vcvt_f16_f32(vdupq_n_f32(1.f / maxk));
+#else
+                float16x4_t _inv_maxk = vdup_n_f16((__fp16)(1.f / maxk));
+#endif
+
+                for (int i = 0; i < outh; i++)
+                {
+                    for (int j = 0; j < outw; j++)
+                    {
+                        const __fp16* sptr = m.row<const __fp16>(i * stride_h) + j * stride_w * 4;
+
+                        float16x4_t _sum = vdup_n_f16((__fp16)0.f);
+
+                        for (int k = 0; k < maxk; k++)
+                        {
+                            float16x4_t _val = vld1_f16(sptr + space_ofs[k] * 4);
+                            _sum = vadd_f16(_sum, _val);
+                        }
+
+                        float16x4_t _avg = vmul_f16(_sum, _inv_maxk);
+                        vst1_f16(outptr + j * 4, _avg);
+                    }
+
+                    outptr += outw * 4;
+                }
+            }
+        }
+
+        if (elempack == 1)
+        {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < channels; q++)
+            {
+                const Mat m = bottom_blob_bordered.channel(q);
+                __fp16* outptr = top_blob.channel(q);
+
+                for (int i = 0; i < outh; i++)
+                {
+                    for (int j = 0; j < outw; j++)
+                    {
+                        const __fp16* sptr = m.row<const __fp16>(i * stride_h) + j * stride_w;
+
+                        __fp16 sum = (__fp16)0.f;
+
+                        for (int k = 0; k < maxk; k++)
+                        {
+                            __fp16 val = sptr[space_ofs[k]];
+                            sum += val;
+                        }
+
+                        outptr[j] = sum / (__fp16)maxk;
+                    }
+
+                    outptr += outw;
                 }
             }
         }
@@ -814,6 +805,6 @@ static int pooling_fp16sa(const Mat& bottom_blob, const Mat& bottom_blob_bordere
 
     return 0;
 #else
-    return pooling_fp16sa_asimdhp(bottom_blob, bottom_blob_bordered, top_blob, pooling_type, kernel_w, kernel_h, stride_w, stride_h, pad_left, pad_right, pad_top, pad_bottom, global_pooling, pad_mode, avgpool_count_include_pad, opt);
+    return pooling_fp16sa_asimdhp(bottom_blob, bottom_blob_bordered, top_blob, kernel_w, kernel_h, stride_w, stride_h, pad_left, pad_right, pad_top, pad_bottom, pad_mode, avgpool_count_include_pad, opt);
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }

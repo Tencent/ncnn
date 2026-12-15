@@ -7,16 +7,17 @@ int interp_fp16sa_asimdhp(const Mat& bottom_blob, Mat& top_blob, int outw, int o
 #endif
 
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
 #include "interp_bicubic_fp16s.h"
 #include "interp_bicubic_pack4_fp16s.h"
 #include "interp_bicubic_pack8_fp16s.h"
 #include "interp_bilinear_fp16s.h"
 #include "interp_bilinear_pack4_fp16s.h"
 #include "interp_bilinear_pack8_fp16s.h"
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 
 static int interp_fp16s(const Mat& bottom_blob, Mat& top_blob, int outw, int outh, int resize_type, float width_scale, float height_scale, int align_corner, bool use_output_width, bool use_output_height, const Option& opt)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     const int dims = bottom_blob.dims;
     const int w = bottom_blob.w;
     const int h = bottom_blob.h;
@@ -411,10 +412,14 @@ static int interp_fp16s(const Mat& bottom_blob, Mat& top_blob, int outw, int out
     }
 
     return 0;
+#else
+    return interp_fp16s_asimdhp(bottom_blob, top_blob, outw, outh, resize_type, width_scale, height_scale, align_corner, use_output_width, use_output_height, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static int interp_fp16sa(const Mat& bottom_blob, Mat& top_blob, int outw, int outh, int resize_type, float width_scale, float height_scale, int align_corner, bool use_output_width, bool use_output_height, const Option& opt)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     const int dims = bottom_blob.dims;
     const int w = bottom_blob.w;
     const int h = bottom_blob.h;
@@ -902,18 +907,7 @@ static int interp_fp16sa(const Mat& bottom_blob, Mat& top_blob, int outw, int ou
     }
 
     return 0;
-}
-
-#else // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
-static int interp_fp16s(const Mat& bottom_blob, Mat& top_blob, int outw, int outh, int resize_type, float width_scale, float height_scale, int align_corner, bool use_output_width, bool use_output_height, const Option& opt)
-{
-    return interp_fp16s_asimdhp(bottom_blob, top_blob, outw, outh, resize_type, width_scale, height_scale, align_corner, use_output_width, use_output_height, opt);
-}
-
-static int interp_fp16sa(const Mat& bottom_blob, Mat& top_blob, int outw, int outh, int resize_type, float width_scale, float height_scale, int align_corner, bool use_output_width, bool use_output_height, const Option& opt)
-{
+#else
     return interp_fp16sa_asimdhp(bottom_blob, top_blob, outw, outh, resize_type, width_scale, height_scale, align_corner, use_output_width, use_output_height, opt);
-}
-
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+}

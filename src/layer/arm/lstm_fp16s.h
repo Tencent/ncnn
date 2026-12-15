@@ -406,9 +406,11 @@ static int lstm_fp16sa(const Mat& bottom_blob, Mat& top_blob, int reverse, const
 
     return 0;
 }
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 
 static int lstm_fp16s(const Mat& bottom_blob, Mat& top_blob, int reverse, const Mat& weight_xc, const Mat& bias_c, const Mat& weight_hc, const Mat& weight_hr, Mat& hidden_state, Mat& cell_state, const Option& opt)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     if (opt.use_fp16_arithmetic)
         return lstm_fp16sa(bottom_blob, top_blob, reverse, weight_xc, bias_c, weight_hc, weight_hr, hidden_state, cell_state, opt);
 
@@ -628,10 +630,14 @@ static int lstm_fp16s(const Mat& bottom_blob, Mat& top_blob, int reverse, const 
     }
 
     return 0;
+#else
+    return lstm_fp16s_asimdhp(bottom_blob, top_blob, reverse, weight_xc, bias_c, weight_hc, weight_hr, hidden_state, cell_state, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static void lstm_transform_kernel_fp16s(const Mat& weight_xc, const Mat& bias_c, const Mat& weight_hc, Mat& weight_xc_data_packed_dr, Mat& bias_c_data_packed_dr, Mat& weight_hc_data_packed_dr, int size, int num_output, int hidden_size, bool use_fp16_arithmetic)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     const float* bias_c_I = bias_c.row(0);
     const float* bias_c_F = bias_c.row(1);
     const float* bias_c_O = bias_c.row(2);
@@ -748,18 +754,7 @@ static void lstm_transform_kernel_fp16s(const Mat& weight_xc, const Mat& bias_c,
             weight_hc_IFOG += 4;
         }
     }
-}
-
-#else // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
-static void lstm_transform_kernel_fp16s(const Mat& weight_xc, const Mat& bias_c, const Mat& weight_hc, Mat& weight_xc_data_packed_dr, Mat& bias_c_data_packed_dr, Mat& weight_hc_data_packed_dr, int size, int num_output, int hidden_size, bool use_fp16_arithmetic)
-{
+#else
     lstm_transform_kernel_fp16s_asimdhp(weight_xc, bias_c, weight_hc, weight_xc_data_packed_dr, bias_c_data_packed_dr, weight_hc_data_packed_dr, size, num_output, hidden_size, use_fp16_arithmetic);
-}
-
-static int lstm_fp16s(const Mat& bottom_blob, Mat& top_blob, int reverse, const Mat& weight_xc, const Mat& bias_c, const Mat& weight_hc, const Mat& weight_hr, Mat& hidden_state, Mat& cell_state, const Option& opt)
-{
-    return lstm_fp16s_asimdhp(bottom_blob, top_blob, reverse, weight_xc, bias_c, weight_hc, weight_hr, hidden_state, cell_state, opt);
-}
-
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+}

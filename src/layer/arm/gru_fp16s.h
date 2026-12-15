@@ -397,9 +397,11 @@ static int gru_fp16sa(const Mat& bottom_blob, Mat& top_blob, int reverse, const 
 
     return 0;
 }
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 
 static int gru_fp16s(const Mat& bottom_blob, Mat& top_blob, int reverse, const Mat& weight_xc, const Mat& bias_c, const Mat& weight_hc, Mat& hidden_state, const Option& opt)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     if (opt.use_fp16_arithmetic)
         return gru_fp16sa(bottom_blob, top_blob, reverse, weight_xc, bias_c, weight_hc, hidden_state, opt);
 
@@ -714,10 +716,14 @@ static int gru_fp16s(const Mat& bottom_blob, Mat& top_blob, int reverse, const M
     }
 
     return 0;
+#else
+    return gru_fp16s_asimdhp(bottom_blob, top_blob, reverse, weight_xc, bias_c, weight_hc, hidden_state, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static void gru_transform_kernel_fp16s(const Mat& weight_xc, const Mat& bias_c, const Mat& weight_hc, Mat& weight_xc_data_packed_dr, Mat& bias_c_data_packed_dr, Mat& weight_hc_data_packed_dr, int size, int num_output)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     const float* bias_c_R = bias_c.row(0);
     const float* bias_c_U = bias_c.row(1);
     const float* bias_c_WN = bias_c.row(2);
@@ -880,17 +886,7 @@ static void gru_transform_kernel_fp16s(const Mat& weight_xc, const Mat& bias_c, 
             weight_hc_RUN += 1;
         }
     }
-}
-#else // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
-static void gru_transform_kernel_fp16s(const Mat& weight_xc, const Mat& bias_c, const Mat& weight_hc, Mat& weight_xc_data_packed, Mat& bias_c_data_packed, Mat& weight_hc_data_packed, int size, int num_output)
-{
-    gru_transform_kernel_fp16s_asimdhp(weight_xc, bias_c, weight_hc, weight_xc_data_packed, bias_c_data_packed, weight_hc_data_packed, size, num_output);
-}
-
-static int gru_fp16s(const Mat& bottom_blob, Mat& top_blob, int reverse, const Mat& weight_xc, const Mat& bias_c, const Mat& weight_hc, Mat& hidden_state, const Option& opt)
-{
-    return gru_fp16s_asimdhp(bottom_blob, top_blob, reverse, weight_xc, bias_c, weight_hc, hidden_state, opt);
-}
-
+#else
+    gru_transform_kernel_fp16s_asimdhp(weight_xc, bias_c, weight_hc, weight_xc_data_packed_dr, bias_c_data_packed_dr, weight_hc_data_packed_dr, size, num_output);
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+}
