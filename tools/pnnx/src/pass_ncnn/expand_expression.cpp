@@ -55,7 +55,9 @@ static std::string expand_expression(Graph& graph, const Operator* op, int& pnnx
     std::string expr = op->params.at("expr").s;
 
     // A decimal scale such as 1e5 overflows fp16 even for a float32 model.
-    // Layer feature mask 7 disables fp16 arithmetic and fp16/bf16 storage for this expression.
+    // Keep just these three layers on the CPU in fp32. Vulkan would otherwise
+    // still use the network's storage precision at the layer boundaries.
+    const int round_featmask = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 4);
     const bool scaled_round = op->has_param("round_decimals") || op->has_param("low_precision_round_decimals") || op->has_param("fp16_round_decimals");
 
     //     fprintf(stderr, "ncnn expand_expression %s\n", expr.c_str());
@@ -148,7 +150,7 @@ static std::string expand_expression(Graph& graph, const Operator* op, int& pnnx
 
             Operator* op_unary = graph.new_operator_before("UnaryOp", t + "_" + std::to_string(pnnx_expr_index++), op);
             if (scaled_round)
-                op_unary->params["31"] = 7;
+                op_unary->params["31"] = round_featmask;
 
             if (t == "erf") op_unary->type = "Erf";
             if (t == "abs") op_unary->params["0"] = 0;
@@ -218,7 +220,7 @@ static std::string expand_expression(Graph& graph, const Operator* op, int& pnnx
 
             Operator* op_binary = graph.new_operator_before("BinaryOp", t + "_" + std::to_string(pnnx_expr_index++), op);
             if (scaled_round)
-                op_binary->params["31"] = 7;
+                op_binary->params["31"] = round_featmask;
 
             // default todo type mark  :[
             op_binary->params["0"] = -1;

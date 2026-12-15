@@ -77,10 +77,15 @@ def test_round_decimals():
             zeros = torch.zeros_like(decimals_input)
             if not torch.equal(run_ncnn_model(name, zeros, force_fp32=False), zeros):
                 return False
-            with open(name + ".ncnn.param", encoding="utf-8") as f:
-                masked = [line.split()[0] for line in f if "31=7" in line.split()]
-            if masked != ["BinaryOp", "UnaryOp", "BinaryOp"]:
-                return False
+        # Only scale, round and inverse scale need CPU fp32. Leave the optional add alone.
+        with open(name + ".ncnn.param", encoding="utf-8") as f:
+            layers = [line.split() for line in f if line.startswith(("BinaryOp", "UnaryOp"))]
+        masked = [layer[0] for layer in layers if "31=23" in layer]
+        if masked != (["BinaryOp", "UnaryOp", "BinaryOp"] if args[0] else []):
+            return False
+        if args[2] and "31=23" in layers[-1]:
+            return False
+
         actual = run_ncnn_model(name, decimals_input)
         if (actual.shape != expected.shape or actual.dtype != expected.dtype
                 or not torch.allclose(actual, expected, atol=1e-4, rtol=1e-4)):
