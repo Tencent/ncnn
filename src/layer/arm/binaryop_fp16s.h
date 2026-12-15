@@ -3,6 +3,7 @@
 
 #if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 void binary_op_vector_fp16s_asimdhp(const unsigned short* ptr, const unsigned short* ptr1, unsigned short* outptr, int aw, int bw, int ap, int bp, int op_type);
+void binary_op_scalar_inplace_fp16s_asimdhp(Mat& a, float b, int op_type, const Option& opt);
 #endif
 
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
@@ -440,5 +441,25 @@ static void binary_op_vector_fp16s(const unsigned short* _ptr, const unsigned sh
     // should never reach here
 #else
     binary_op_vector_fp16s_asimdhp(_ptr, _ptr1, _outptr, aw, bw, ap, bp, op_type);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+}
+
+static void binary_op_scalar_inplace_fp16s(Mat& a, float b, int op_type, const Option& opt)
+{
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+    const int channels = a.c;
+    const int size = a.w * a.h * a.d * a.elempack;
+
+    const __fp16 b_fp16 = b;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < channels; q++)
+    {
+        unsigned short* ptr = a.channel(q);
+
+        binary_op_vector_fp16s(ptr, (const unsigned short*)&b_fp16, ptr, size, 1, 1, 1, op_type);
+    }
+#else
+    binary_op_scalar_inplace_fp16s_asimdhp(a, b, op_type, opt);
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }

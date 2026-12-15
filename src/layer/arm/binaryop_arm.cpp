@@ -644,20 +644,6 @@ static void binary_op_broadcast_fp16s(const Mat& a, const Mat& b, Mat& c, int op
     }
 }
 
-static void binary_op_scalar_inplace_fp16s(Mat& a, unsigned short b, int op_type, const Option& opt)
-{
-    const int channels = a.c;
-    const int size = a.w * a.h * a.d * a.elempack;
-
-    #pragma omp parallel for num_threads(opt.num_threads)
-    for (int q = 0; q < channels; q++)
-    {
-        unsigned short* ptr = a.channel(q);
-
-        binary_op_vector_fp16s(ptr, &b, ptr, size, 1, 1, 1, op_type);
-    }
-}
-
 #endif // NCNN_ARM82
 
 int BinaryOp_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
@@ -992,8 +978,7 @@ int BinaryOp_arm::forward_fp16s(const std::vector<Mat>& bottom_blobs, std::vecto
 
 int BinaryOp_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
 {
-    const unsigned short b_fp16 = float32_to_float16(b);
-    binary_op_scalar_inplace_fp16s(bottom_top_blob, b_fp16, op_type, opt);
+    binary_op_scalar_inplace_fp16s(bottom_top_blob, b, op_type, opt);
 
     return 0;
 }
