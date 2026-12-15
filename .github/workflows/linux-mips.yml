@@ -5,6 +5,7 @@ on:
     paths:
     - '.github/workflows/linux-mips.yml'
     - 'toolchains/mipsel-linux-gnu.toolchain.cmake'
+    - 'toolchains/ingenic-mxu.toolchain.cmake'
     - 'toolchains/mipsisa32r6el-linux-gnu.toolchain.cmake'
     - 'CMakeLists.txt'
     - 'cmake/**'
@@ -17,6 +18,7 @@ on:
     paths:
     - '.github/workflows/linux-mips.yml'
     - 'toolchains/mipsel-linux-gnu.toolchain.cmake'
+    - 'toolchains/ingenic-mxu.toolchain.cmake'
     - 'toolchains/mipsisa32r6el-linux-gnu.toolchain.cmake'
     - 'CMakeLists.txt'
     - 'cmake/**'
@@ -82,3 +84,40 @@ jobs:
       run: |
         cd build
         TESTS_EXECUTABLE_LOADER=qemu-mipsel TESTS_EXECUTABLE_LOADER_ARGUMENTS="-L;/usr/mipsisa32r6el-linux-gnu" ctest --output-on-failure -j $(nproc)
+
+  mxu:
+    runs-on: ubuntu-latest
+    env:
+      MIPS_ROOT_PATH: ${{ github.workspace }}/ingenic-toolchain/xburst1/r5.2.2-glibc
+    steps:
+    - uses: actions/checkout@v7
+
+    - uses: actions/checkout@v7
+      with:
+        repository: gtxaspec/ingenic-toolchain
+        ref: 4ec133541bbb7efbb19e70e44015c4b661b3530b
+        path: ingenic-toolchain
+        sparse-checkout: xburst1/r5.2.2-glibc
+
+    - name: qemu-mipsel
+      run: |
+        sudo apt-get update
+        sudo apt-get install qemu-user
+
+    - name: build
+      run: |
+        mkdir build && cd build
+        cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/ingenic-mxu.toolchain.cmake -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=ON ..
+        grep -q '^#define NCNN_MXU 1$' src/platform.h
+        cmake --build . -j $(nproc) --target test_cpu test_gemm_nt_int8 test_convolution_3a test_convolution_3b
+
+    - name: test
+      shell: bash
+      run: |
+        cd build
+        sysroot=$MIPS_ROOT_PATH/mips-linux-gnu/libc
+        qemu-mipsel -cpu XBurstR2 -L "$sysroot" ./tests/test_cpu | grep -Fx 'cpu_support_mips_mxu = 1'
+        qemu-mipsel -cpu 24Kf -L "$sysroot" ./tests/test_cpu | grep -Fx 'cpu_support_mips_mxu = 0'
+        for cpu in XBurstR2 24Kf; do
+          TESTS_EXECUTABLE_LOADER=qemu-mipsel TESTS_EXECUTABLE_LOADER_ARGUMENTS="-cpu;$cpu;-L;$sysroot" ctest --output-on-failure -j $(nproc) -R '^test_(gemm_nt_int8|convolution_3a|convolution_3b)$'
+        done

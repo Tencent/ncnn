@@ -161,7 +161,7 @@
 #include <immintrin.h>
 #endif
 
-#if (defined _WIN32 && (__aarch64__ || __arm__)) || ((defined __ANDROID__ || defined __linux__) && __riscv)
+#if (defined _WIN32 && (__aarch64__ || __arm__)) || ((defined __ANDROID__ || defined __linux__) && (__riscv || (NCNN_RUNTIME_CPU && NCNN_MXU)))
 #define RUAPU_IMPLEMENTATION
 #include "ruapu.h"
 #endif
@@ -263,6 +263,10 @@ static int g_cpu_support_x86_avx512_fp16;
 #endif // defined(__i386__) || defined(__x86_64__) || defined(_M_IX86) || defined(_M_X64)
 
 #if defined __ANDROID__ || defined __linux__
+#if NCNN_RUNTIME_CPU && NCNN_MXU
+static int g_cpu_support_mips_mxu;
+#endif
+
 #if __riscv
 static int g_cpu_support_riscv_zfh;
 static int g_cpu_support_riscv_zvfh;
@@ -2202,10 +2206,13 @@ static void initialize_global_cpu_info()
     g_powersave = 0;
     initialize_cpu_thread_affinity_mask(g_cpu_affinity_mask_all, g_cpu_affinity_mask_little, g_cpu_affinity_mask_big);
 
-#if (defined _WIN32 && (__aarch64__ || __arm__)) || ((defined __ANDROID__ || defined __linux__) && __riscv)
+#if (defined _WIN32 && (__aarch64__ || __arm__)) || ((defined __ANDROID__ || defined __linux__) && (__riscv || (NCNN_RUNTIME_CPU && NCNN_MXU)))
     if (!is_being_debugged())
     {
         ruapu_init();
+#if NCNN_RUNTIME_CPU && NCNN_MXU && (defined __ANDROID__ || defined __linux__)
+        g_cpu_support_mips_mxu = ruapu_supports("mxu");
+#endif
     }
 #endif
 
@@ -2871,6 +2878,18 @@ int cpu_support_mips_msa()
 #else
     return 0;
 #endif
+#else
+    return 0;
+#endif
+}
+
+int cpu_support_mips_mxu()
+{
+#if NCNN_RUNTIME_CPU && NCNN_MXU && (defined __ANDROID__ || defined __linux__)
+    try_initialize_global_cpu_info();
+    return g_cpu_support_mips_mxu;
+#elif NCNN_MXU && !NCNN_RUNTIME_CPU
+    return 1;
 #else
     return 0;
 #endif

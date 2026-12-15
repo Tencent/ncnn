@@ -390,6 +390,11 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(mips)")
 
     check_cxx_compiler_flag("-mmsa" NCNN_COMPILER_SUPPORT_MIPS_MSA)
 
+    if(NCNN_GNU_INLINE_ASM)
+        set(CMAKE_REQUIRED_FLAGS "-mmxu")
+        check_cxx_source_compiles("#ifndef __mips_mxu\n#error __mips_mxu required\n#endif\nvoid test() { asm volatile(\"q8mulsu xr1, xr2, xr3, xr4; q8macsu xr1, xr2, xr3, xr4, 3; d16asum xr5, xr1, xr4, xr6, 0\"); }" NCNN_COMPILER_SUPPORT_MIPS_MXU)
+    endif()
+
     set(CMAKE_REQUIRED_FLAGS "-mloongson-mmi -I${CMAKE_CURRENT_SOURCE_DIR}/src/layer/mips")
     check_cxx_source_compiles("#include \"loongson_mmi.h\"\nint32x2_t test(int16x4_t a, int16x4_t b) { return __mmi_pmaddhw(a, b); }" NCNN_COMPILER_SUPPORT_LOONGSON_MMI)
 
@@ -399,6 +404,11 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(mips)")
         option(NCNN_MSA "optimize mips platform with msa extension" ON)
     else()
         message(WARNING "The compiler does not support msa extension. NCNN_MSA will be OFF.")
+    endif()
+    if(NCNN_COMPILER_SUPPORT_MIPS_MXU AND NCNN_GNU_INLINE_ASM)
+        option(NCNN_MXU "optimize mips platform with ingenic mxu extension" OFF)
+    else()
+        set(NCNN_MXU OFF)
     endif()
     if(NCNN_COMPILER_SUPPORT_LOONGSON_MMI)
         option(NCNN_MMI "optimize mips platform with loongson mmi extension" ON)

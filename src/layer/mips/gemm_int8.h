@@ -1,6 +1,10 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
+#if NCNN_RUNTIME_CPU && NCNN_MXU && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
+void gemm_transB_packed_tile_int8_mxu(const Mat& AT_tile, const Mat& BT_tile, Mat& topT_tile, int i, int max_ii, int j, int max_jj, int k, int max_kk);
+#endif
+
 #if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
 void pack_A_tile_int8_loongson_mmi(const Mat& A, Mat& AT, int i, int max_ii, int k, int max_kk);
 void transpose_pack_A_tile_int8_loongson_mmi(const Mat& A, Mat& AT, int i, int max_ii, int k, int max_kk);
@@ -2075,9 +2079,141 @@ static void transpose_pack_B_tile_fp32_to_int8(const Mat& B, Mat& BT, int j, int
     }
 }
 
+#if NCNN_MXU && __mips_mxu && !__mips_msa && !__mips_loongson_mmi
+// Q8MULSU multiplies signed bytes by unsigned bytes. Subtract the bias
+// with Q8MACSU before widening so each halfword holds the exact signed product.
+// Odd K can leave the next packed pair unaligned.
+static inline void gemm_mxu_2x2(const signed char*& pA, const signed char*& pB, int kk, int& sum00, int& sum01, int& sum10, int& sum11)
+{
+    int tmp;
+    asm volatile(
+        "s32i2m    xr5, %8                      \n"
+        "s32i2m    xr8, %4                      \n"
+        "s32i2m    xr9, $0                      \n"
+        "s32i2m    xr10, %5                     \n"
+        "s32i2m    xr11, $0                     \n"
+        "s32i2m    xr12, %6                     \n"
+        "s32i2m    xr13, $0                     \n"
+        "s32i2m    xr14, %7                     \n"
+        "s32i2m    xr15, $0                     \n"
+        "0:                                     \n"
+        "ulw       %3, 0(%0)                    \n"
+        "s32i2m    xr1, %3                      \n"
+        "ulw       %3, 4(%0)                    \n"
+        "s32i2m    xr2, %3                      \n"
+        "addiu     %0, %0, 8                    \n"
+        "ulw       %3, 0(%1)                    \n"
+        "s32i2m    xr3, %3                      \n"
+        "ulw       %3, 4(%1)                    \n"
+        "s32i2m    xr4, %3                      \n"
+        "addiu     %1, %1, 8                    \n"
+        "s32xor    xr3, xr3, xr5                \n"
+        "q8mulsu   xr6, xr1, xr3, xr7           \n"
+        "q8macsu   xr6, xr1, xr5, xr7, 3        \n"
+        "d16asum   xr8, xr6, xr7, xr9, 0        \n"
+        "q8mulsu   xr6, xr2, xr3, xr7           \n"
+        "q8macsu   xr6, xr2, xr5, xr7, 3        \n"
+        "d16asum   xr10, xr6, xr7, xr11, 0      \n"
+        "s32xor    xr4, xr4, xr5                \n"
+        "q8mulsu   xr6, xr1, xr4, xr7           \n"
+        "q8macsu   xr6, xr1, xr5, xr7, 3        \n"
+        "d16asum   xr12, xr6, xr7, xr13, 0      \n"
+        "q8mulsu   xr6, xr2, xr4, xr7           \n"
+        "q8macsu   xr6, xr2, xr5, xr7, 3        \n"
+        "d16asum   xr14, xr6, xr7, xr15, 0      \n"
+        "addiu     %2, %2, -4                   \n"
+        "bnez      %2, 0b                       \n"
+        "d32add    xr8, xr8, xr9, xr0, 0        \n"
+        "d32add    xr10, xr10, xr11, xr0, 0     \n"
+        "d32add    xr12, xr12, xr13, xr0, 0     \n"
+        "d32add    xr14, xr14, xr15, xr0, 0     \n"
+        "s32m2i    xr8, %4                      \n"
+        "s32m2i    xr10, %5                     \n"
+        "s32m2i    xr12, %6                     \n"
+        "s32m2i    xr14, %7                     \n"
+        : "+&r"(pA), "+&r"(pB), "+&r"(kk), "=&r"(tmp),
+          "+r"(sum00), "+r"(sum01), "+r"(sum10), "+r"(sum11)
+        : "r"(0x80808080)
+        : "memory");
+}
+
+static inline void gemm_mxu_2x1(const signed char*& pA, const signed char*& pB, int kk, int& sum0, int& sum1)
+{
+    int tmp;
+    asm volatile(
+        "s32i2m    xr5, %6                      \n"
+        "s32i2m    xr8, %4                      \n"
+        "s32i2m    xr9, $0                      \n"
+        "s32i2m    xr10, %5                     \n"
+        "s32i2m    xr11, $0                     \n"
+        "0:                                     \n"
+        "ulw       %3, 0(%0)                    \n"
+        "s32i2m    xr1, %3                      \n"
+        "ulw       %3, 4(%0)                    \n"
+        "s32i2m    xr2, %3                      \n"
+        "addiu     %0, %0, 8                    \n"
+        "ulw       %3, 0(%1)                    \n"
+        "s32i2m    xr3, %3                      \n"
+        "addiu     %1, %1, 4                    \n"
+        "s32xor    xr3, xr3, xr5                \n"
+        "q8mulsu   xr6, xr1, xr3, xr7           \n"
+        "q8macsu   xr6, xr1, xr5, xr7, 3        \n"
+        "d16asum   xr8, xr6, xr7, xr9, 0        \n"
+        "q8mulsu   xr6, xr2, xr3, xr7           \n"
+        "q8macsu   xr6, xr2, xr5, xr7, 3        \n"
+        "d16asum   xr10, xr6, xr7, xr11, 0      \n"
+        "addiu     %2, %2, -4                   \n"
+        "bnez      %2, 0b                       \n"
+        "d32add    xr8, xr8, xr9, xr0, 0        \n"
+        "d32add    xr10, xr10, xr11, xr0, 0     \n"
+        "s32m2i    xr8, %4                      \n"
+        "s32m2i    xr10, %5                     \n"
+        : "+&r"(pA), "+&r"(pB), "+&r"(kk), "=&r"(tmp),
+          "+r"(sum0), "+r"(sum1)
+        : "r"(0x80808080)
+        : "memory");
+}
+
+static inline void gemm_mxu_1x1(const signed char*& pA, const signed char*& pB, int kk, int& sum)
+{
+    int tmp;
+    asm volatile(
+        "s32i2m    xr5, %5                      \n"
+        "s32i2m    xr8, %4                      \n"
+        "s32i2m    xr9, $0                      \n"
+        "0:                                     \n"
+        "ulw       %3, 0(%0)                    \n"
+        "s32i2m    xr1, %3                      \n"
+        "addiu     %0, %0, 4                    \n"
+        "ulw       %3, 0(%1)                    \n"
+        "s32i2m    xr3, %3                      \n"
+        "addiu     %1, %1, 4                    \n"
+        "s32xor    xr3, xr3, xr5                \n"
+        "q8mulsu   xr6, xr1, xr3, xr7           \n"
+        "q8macsu   xr6, xr1, xr5, xr7, 3        \n"
+        "d16asum   xr8, xr6, xr7, xr9, 0        \n"
+        "addiu     %2, %2, -4                   \n"
+        "bnez      %2, 0b                       \n"
+        "d32add    xr8, xr8, xr9, xr0, 0        \n"
+        "s32m2i    xr8, %4                      \n"
+        : "+&r"(pA), "+&r"(pB), "+&r"(kk), "=&r"(tmp),
+          "+r"(sum)
+        : "r"(0x80808080)
+        : "memory");
+}
+#endif // __mips_mxu
+
 static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile, Mat& topT_tile, int i, int max_ii, int j, int max_jj, int k, int max_kk)
 {
     // NCNN_LOGE("gemm_transB_packed_tile_int8 %d %d %d %d %d %d", i, max_ii, j, max_jj, k, max_kk);
+
+#if NCNN_RUNTIME_CPU && NCNN_MXU && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
+    if (ncnn::cpu_support_mips_mxu())
+    {
+        gemm_transB_packed_tile_int8_mxu(AT_tile, BT_tile, topT_tile, i, max_ii, j, max_jj, k, max_kk);
+        return;
+    }
+#endif
 
 #if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
     if (ncnn::cpu_support_loongson_mmi())
@@ -2095,6 +2231,12 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
     const signed char* pBT = BT_tile;
 
     int* outptr = topT_tile;
+
+#if NCNN_MXU && __mips_mxu && !__mips_msa && !__mips_loongson_mmi
+    int mxu_cr;
+    asm volatile("s32m2i xr16, %0" : "=r"(mxu_cr));
+    asm volatile("s32i2m xr16, %0" : : "r"(mxu_cr | 1));
+#endif
 
     int ii = 0;
 #if __mips_msa
@@ -3240,6 +3382,13 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
 
             const signed char* pA = pAT;
             int kk = 0;
+#if NCNN_MXU && __mips_mxu && !__mips_msa && !__mips_loongson_mmi
+            if (max_kk >= 4)
+            {
+                kk = max_kk / 4 * 4;
+                gemm_mxu_2x2(pA, pB, kk, sum00, sum01, sum10, sum11);
+            }
+#endif
 #if __mips_loongson_mmi
             int32x2_t _sum00 = __mmi_pzerow_s();
             int32x2_t _sum01 = __mmi_pzerow_s();
@@ -3413,6 +3562,13 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
 
             const signed char* pA = pAT;
             int kk = 0;
+#if NCNN_MXU && __mips_mxu && !__mips_msa && !__mips_loongson_mmi
+            if (max_kk >= 4)
+            {
+                kk = max_kk / 4 * 4;
+                gemm_mxu_2x1(pA, pB, kk, sum0, sum1);
+            }
+#endif
 #if __mips_loongson_mmi
             int32x2_t _sum0 = __mmi_pzerow_s();
             int32x2_t _sum1 = __mmi_pzerow_s();
@@ -3730,6 +3886,13 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
 
             const signed char* pA = pAT;
             int kk = 0;
+#if NCNN_MXU && __mips_mxu && !__mips_msa && !__mips_loongson_mmi
+            if (max_kk >= 4)
+            {
+                kk = max_kk / 4 * 4;
+                gemm_mxu_2x1(pB, pA, kk, sum0, sum1);
+            }
+#endif
 #if __mips_loongson_mmi
             int32x2_t _sum0 = __mmi_pzerow_s();
             int32x2_t _sum1 = __mmi_pzerow_s();
@@ -3872,6 +4035,13 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
 
             const signed char* pA = pAT;
             int kk = 0;
+#if NCNN_MXU && __mips_mxu && !__mips_msa && !__mips_loongson_mmi
+            if (max_kk >= 4)
+            {
+                kk = max_kk / 4 * 4;
+                gemm_mxu_1x1(pA, pB, kk, sum);
+            }
+#endif
 #if __mips_loongson_mmi
             int32x2_t _sum = __mmi_pzerow_s();
 
@@ -3983,6 +4153,10 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
 
         pAT += max_kk;
     }
+
+#if NCNN_MXU && __mips_mxu && !__mips_msa && !__mips_loongson_mmi
+    asm volatile("s32i2m xr16, %0" : : "r"(mxu_cr));
+#endif
 }
 
 static void unpack_output_tile_int32_to_fp32(const Mat& topT, const Mat& C, Mat& top_blob, int broadcast_type_C, int i, int max_ii, int j, int max_jj, const Mat& descales, float alpha, float beta, int output_transpose)
