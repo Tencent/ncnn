@@ -56,6 +56,13 @@ int HardSwish_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
     int elempack = bottom_top_blob.elempack;
     int size = w * h * d * elempack;
 
+#if (__ARM_FEATURE_MVE & 2)
+    float32x4_t _zero = vdupq_n_f32(0.f);
+    float32x4_t _one = vdupq_n_f32(1.f);
+    const float a = alpha;
+    float32x4_t _beta = vdupq_n_f32(beta);
+#endif // (__ARM_FEATURE_MVE & 2)
+
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int q = 0; q < channels; q++)
     {
@@ -191,15 +198,11 @@ int HardSwish_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
         }
 #endif // __ARM_NEON
 #if (__ARM_FEATURE_MVE & 2)
-        float32x4_t _zero = vdupq_n_f32(0.f);
-        float32x4_t _one = vdupq_n_f32(1.f);
-        float32x4_t _alpha = vdupq_n_f32(alpha);
-        float32x4_t _beta = vdupq_n_f32(beta);
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);
             float32x4_t _p = vld1q_z_f32(ptr + i, _mask);
-            float32x4_t _ans = vfmaq_f32(_beta, _p, _alpha);
+            float32x4_t _ans = vfmaq_n_f32(_beta, _p, a);
             _ans = vmaxnmq_f32(_ans, _zero);
             _ans = vminnmq_f32(_ans, _one);
             _p = vmulq_f32(_ans, _p);

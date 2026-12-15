@@ -148,6 +148,10 @@ int ReLU_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
     }
     else
     {
+#if (__ARM_FEATURE_MVE & 2)
+        const float s = slope;
+#endif // (__ARM_FEATURE_MVE & 2)
+
         #pragma omp parallel for num_threads(opt.num_threads)
         for (int q = 0; q < channels; q++)
         {
@@ -253,14 +257,12 @@ int ReLU_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             }
 #endif // __ARM_NEON
 #if (__ARM_FEATURE_MVE & 2)
-            float32x4_t _zero = vdupq_n_f32(0.f);
-            float32x4_t _slope = vdupq_n_f32(slope);
             for (; i < size; i += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - i);
                 float32x4_t _p = vld1q_z_f32(ptr + i, _mask);
-                mve_pred16_t _lemask = vcmpleq_f32(_p, _zero);
-                _p = vmulq_m_f32(_p, _p, _slope, _lemask);
+                mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
+                _p = vmulq_m_n_f32(_p, _p, s, _lemask);
                 vst1q_p_f32(ptr + i, _p, _mask);
             }
 #else
