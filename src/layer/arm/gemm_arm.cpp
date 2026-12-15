@@ -6569,7 +6569,7 @@ int Gemm_arm::create_pipeline_fp16sa(const Option& opt)
         // pre-multiply C with beta
         if (beta != 1.f)
         {
-            scale_fp16sa(CT_data, CT_data, beta, 1);
+            scale_fp16sa(CT_data, CT_data, beta, false, 1);
         }
 
         if (opt.lightmode)
@@ -6682,7 +6682,7 @@ int Gemm_arm::forward_fp16sa(const std::vector<Mat>& bottom_blobs, std::vector<M
                     return -100;
 
                 // dynamic C uses fp16 beta
-                scale_fp16sa(C, CT_data, (__fp16)beta, 1);
+                scale_fp16sa(C, CT_data, beta, true, 1);
 
                 C = CT_data;
             }
@@ -6752,7 +6752,7 @@ int Gemm_arm::forward_fp16sa(const std::vector<Mat>& bottom_blobs, std::vector<M
     // multiply top_blob with alpha
     if (alpha != 1.f)
     {
-        scale_fp16sa(top_blob, top_blob, alpha, opt.num_threads);
+        scale_fp16sa(top_blob, top_blob, alpha, false, opt.num_threads);
     }
 
     return 0;
