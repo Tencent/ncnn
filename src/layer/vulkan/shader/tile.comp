@@ -74,7 +74,7 @@ void main()
     {
         int x = gx % psc(w);
         int y = yh % psc(h);
-        int z = gz % psc(c);
+        int z = psc(outdims) == 4 ? yd % psc(c) : gz % psc(c);
 
         int v_offset = z * psc(cstep) + y * psc(w) + x;
 
