@@ -30,13 +30,9 @@ static bool get_round_decimals(const Operator* op, int& decimals)
     return true;
 }
 
-static int get_low_precision_round_decimals(const Operator* op)
+static int get_scaled_round_decimals(const Operator* op)
 {
     if (op->type != "aten::round" || op->inputs.empty())
-        return 0;
-
-    const int type = op->inputs[0]->type;
-    if (type != 3 && type != 13) // float16 and bfloat16
         return 0;
 
     int decimals = 0;
@@ -319,8 +315,8 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
 
     // fprintf(stderr, "fuse_expression %s %s\n", op->type.c_str(), operand->name.c_str());
 
-    // Keep low-precision decimal rounding separate for the generated Python.
-    if (checksubgraph && get_low_precision_round_decimals(op) != 0)
+    // Keep both scale operations and round together so ncnn can run just these in fp32.
+    if (checksubgraph && get_scaled_round_decimals(op) != 0)
         goto DEFAULT;
 
     if (checksubgraph && operand_maybe_tensor(operand))
@@ -803,13 +799,6 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
                 // Expression scale literals are parsed as floats.
                 fprintf(stderr, "unsupported torch.round decimals=%d outside expression scale range, ignoring decimals\n", decimals);
             }
-            else if (decimals != 0)
-            {
-                std::string input;
-                fuse_expression(graph, op->inputs[0], input, inputs, foldable_constants, layout_observers, zip);
-                expr += make_round_decimals_expression(input, decimals);
-                return;
-            }
         }
 
         std::string mathop = op->type.substr(6);
@@ -1082,11 +1071,11 @@ void fuse_expression(Graph& graph, const std::set<std::string>& foldable_constan
             {
                 std::string expr;
                 std::vector<Operand*> inputs;
-                const int low_precision_round_decimals = get_low_precision_round_decimals(op);
-                if (low_precision_round_decimals != 0)
+                const int scaled_round_decimals = get_scaled_round_decimals(op);
+                if (scaled_round_decimals != 0)
                 {
                     inputs.push_back(op->inputs[0]);
-                    expr = make_round_decimals_expression("@0", low_precision_round_decimals);
+                    expr = make_round_decimals_expression("@0", scaled_round_decimals);
                 }
                 else
                 {
@@ -1105,8 +1094,12 @@ void fuse_expression(Graph& graph, const std::set<std::string>& foldable_constan
                 op->attrs.clear();
 
                 op->params["expr"] = expr;
-                if (low_precision_round_decimals != 0)
-                    op->params["low_precision_round_decimals"] = low_precision_round_decimals;
+                if (scaled_round_decimals != 0)
+                {
+                    // The Python writer uses the low-precision tag for float16 and bfloat16.
+                    const int type = inputs[0]->type;
+                    op->params[type == 3 || type == 13 ? "low_precision_round_decimals" : "round_decimals"] = scaled_round_decimals;
+                }
 
                 // fix input output
                 for (Operand* operand : op->inputs)

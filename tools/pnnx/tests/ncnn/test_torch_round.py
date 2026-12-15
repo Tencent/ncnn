@@ -32,12 +32,13 @@ class ModelWithDynamicDecimals(nn.Module):
     def forward(self, x):
         return torch.round(x, decimals=int(x[0, 0]))
 
-def run_ncnn_model(name, x):
+def run_ncnn_model(name, x, force_fp32=True):
     import ncnn
     with ncnn.Net() as net:
-        net.opt.use_fp16_packed = False
-        net.opt.use_fp16_storage = False
-        net.opt.use_fp16_arithmetic = False
+        if force_fp32:
+            net.opt.use_fp16_packed = False
+            net.opt.use_fp16_storage = False
+            net.opt.use_fp16_arithmetic = False
         assert net.load_param(name + ".ncnn.param") == 0
         assert net.load_model(name + ".ncnn.bin") == 0
         with net.create_extractor() as ex:
@@ -54,7 +55,8 @@ def test_round_decimals():
 
     decimals_input = torch.tensor([[-12.75, 12.75, -1.25], [1.25, 2.65, -2.65]])
     cases = [(1, False, False), (-1, True, False), (2, False, True),
-             (-2, True, True), (0, False, False), (0, True, True)]
+             (-2, True, True), (0, False, False), (0, True, True),
+             (5, False, False), (-5, True, False)]
     for i, args in enumerate(cases):
         decimals_model = ModelWithDecimals(*args).eval()
         expected = decimals_model(decimals_input)
@@ -69,6 +71,15 @@ def test_round_decimals():
         with open(name + ".pnnx.param", encoding="utf-8") as f:
             graph = f.read()
             if "aten::round" in graph or "round(" not in graph:
+                return False
+        if abs(args[0]) == 5:
+            # Default fp16 storage on ARM must not turn the scalar 1e5 into infinity.
+            zeros = torch.zeros_like(decimals_input)
+            if not torch.equal(run_ncnn_model(name, zeros, force_fp32=False), zeros):
+                return False
+            with open(name + ".ncnn.param", encoding="utf-8") as f:
+                masked = [line.split()[0] for line in f if "31=7" in line.split()]
+            if masked != ["BinaryOp", "UnaryOp", "BinaryOp"]:
                 return False
         actual = run_ncnn_model(name, decimals_input)
         if (actual.shape != expected.shape or actual.dtype != expected.dtype
