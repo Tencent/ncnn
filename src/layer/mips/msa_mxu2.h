@@ -7,6 +7,8 @@
 #if __mips_mxu2
 #include <mxu2.h>
 
+#include "platform.h"
+
 // msa intrinsics for mxu2
 #define __msa_ld_b(p, i)    (v16i8) _mx128_lu1q((void*)(p), (i))
 #define __msa_ld_h(p, i)    (v8i16) _mx128_lu1q((void*)(p), (i))
@@ -50,9 +52,9 @@
 
 #define __msa_binsli_w(a, b, i) (v4u32) _mx128_bselv((v16i8)(a), (v16i8)(b), (v16i8)_mx128_mfcpu_w(~0u << (31 - (i))))
 
-#define __msa_ceqi_w(a, i)   _mx128_ceq_w((a), _mx128_mfcpu_w(i))
-#define __msa_clti_s_b(a, i) _mx128_clts_b((a), _mx128_mfcpu_b(i))
-#define __msa_clti_s_h(a, i) _mx128_clts_h((a), _mx128_mfcpu_h(i))
+#define __msa_ceqi_w(a, i)   ((i) == 0 ? _mx128_ceqz_w(a) : _mx128_ceq_w((a), _mx128_mfcpu_w(i)))
+#define __msa_clti_s_b(a, i) ((i) == 0 ? _mx128_cltz_b(a) : _mx128_clts_b((a), _mx128_mfcpu_b(i)))
+#define __msa_clti_s_h(a, i) ((i) == 0 ? _mx128_cltz_h(a) : _mx128_clts_h((a), _mx128_mfcpu_h(i)))
 
 #define __msa_sll_w   _mx128_sll_w
 #define __msa_slli_w  _mx128_slli_w
@@ -83,7 +85,7 @@
 #define __msa_frcp_w(a)   _mx128_fdiv_w(_mx128_mffpu_w(1.f), (a))
 #define __msa_frsqrt_w(a) _mx128_fdiv_w(_mx128_mffpu_w(1.f), _mx128_fsqrt_w(a))
 
-static inline v4i32 __msa_fcne_w(v4f32 a, v4f32 b)
+static NCNN_FORCEINLINE v4i32 __msa_fcne_w(v4f32 a, v4f32 b)
 {
     v16i8 eq = (v16i8)_mx128_fceq_w(a, b);
     return (v4i32)_mx128_norv(eq, eq);
@@ -112,7 +114,7 @@ static inline v4i32 __msa_fcne_w(v4f32 a, v4f32 b)
 #define __msa_pckod_w(a, b) (v4i32) _mx128_shufv((v16i8)(a), (v16i8)(b), (v16i8){8, 10, 12, 14, 24, 26, 28, 30, 9, 11, 13, 15, 25, 27, 29, 31})
 
 template<int imm>
-static inline v4i32 ncnn_mxu2_shf_w(v4i32 a)
+static NCNN_FORCEINLINE v4i32 __ncnn_mxu2_shf_w(v4i32 a)
 {
     const int x = (imm & 3) * 8;
     const int y = ((imm >> 2) & 3) * 8;
@@ -121,10 +123,10 @@ static inline v4i32 ncnn_mxu2_shf_w(v4i32 a)
     const v16i8 mask = {x, x + 2, x + 4, x + 6, y, y + 2, y + 4, y + 6, z, z + 2, z + 4, z + 6, w, w + 2, w + 4, w + 6};
     return (v4i32)_mx128_shufv((v16i8)a, (v16i8)a, mask);
 }
-#define __msa_shf_w(a, imm) ncnn_mxu2_shf_w<imm>((v4i32)(a))
+#define __msa_shf_w(a, imm) __ncnn_mxu2_shf_w<imm>((v4i32)(a))
 
 template<int imm>
-static inline v8i16 ncnn_mxu2_shf_h(v8i16 a)
+static NCNN_FORCEINLINE v8i16 __ncnn_mxu2_shf_h(v8i16 a)
 {
     const int x = (imm & 3) * 4;
     const int y = ((imm >> 2) & 3) * 4;
@@ -133,33 +135,33 @@ static inline v8i16 ncnn_mxu2_shf_h(v8i16 a)
     const v16i8 mask = {x, x + 2, y, y + 2, z, z + 2, w, w + 2, x + 16, x + 18, y + 16, y + 18, z + 16, z + 18, w + 16, w + 18};
     return (v8i16)_mx128_shufv((v16i8)a, (v16i8)a, mask);
 }
-#define __msa_shf_h(a, imm) ncnn_mxu2_shf_h<imm>((v8i16)(a))
+#define __msa_shf_h(a, imm) __ncnn_mxu2_shf_h<imm>((v8i16)(a))
 
-static inline v16i8 ncnn_mxu2_sldi_b(v16i8 a, v16i8 b, int shift)
+static NCNN_FORCEINLINE v16i8 __ncnn_mxu2_sldi_b(v16i8 a, v16i8 b, int shift)
 {
     const v16i8 index = {0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30};
     const v16i8 offset = index + (signed char)(shift * 2);
     return _mx128_shufv(a, b, offset | (offset >> 5));
 }
-#define __msa_sldi_b(a, b, shift) ncnn_mxu2_sldi_b((v16i8)(a), (v16i8)(b), (shift))
+#define __msa_sldi_b(a, b, shift) __ncnn_mxu2_sldi_b((v16i8)(a), (v16i8)(b), (shift))
 
 // MXU2 converts even and odd halfwords, MSA converts the low and high halves.
-static inline v8i16 ncnn_mxu2_interleave_h(v8i16 a)
+static NCNN_FORCEINLINE v8i16 __ncnn_mxu2_interleave_h(v8i16 a)
 {
     const v16i8 mask = {0, 2, 16, 18, 4, 6, 20, 22, 8, 10, 24, 26, 12, 14, 28, 30};
     return (v8i16)_mx128_shufv((v16i8)a, (v16i8)a, mask);
 }
 
-static inline v8i16 ncnn_mxu2_fexdo_h(v4f32 a, v4f32 b)
+static NCNN_FORCEINLINE v8i16 __ncnn_mxu2_fexdo_h(v4f32 a, v4f32 b)
 {
     v8i16 h = _mx128_vcvths(a, b);
     const v16i8 mask = {0, 2, 8, 10, 16, 18, 24, 26, 4, 6, 12, 14, 20, 22, 28, 30};
     return (v8i16)_mx128_shufv((v16i8)h, (v16i8)h, mask);
 }
 
-#define __msa_fexupl_w(a)   _mx128_vcvtosh(ncnn_mxu2_interleave_h((v8i16)(a)))
-#define __msa_fexupr_w(a)   _mx128_vcvtesh(ncnn_mxu2_interleave_h((v8i16)(a)))
-#define __msa_fexdo_h(a, b) ncnn_mxu2_fexdo_h((v4f32)(a), (v4f32)(b))
+#define __msa_fexupl_w(a)   _mx128_vcvtosh(__ncnn_mxu2_interleave_h((v8i16)(a)))
+#define __msa_fexupr_w(a)   _mx128_vcvtesh(__ncnn_mxu2_interleave_h((v8i16)(a)))
+#define __msa_fexdo_h(a, b) __ncnn_mxu2_fexdo_h((v4f32)(a), (v4f32)(b))
 
 #endif // __mips_mxu2
 

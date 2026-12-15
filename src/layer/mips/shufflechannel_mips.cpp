@@ -166,7 +166,7 @@ int ShuffleChannel_mips::forward(const Mat& bottom_blob, Mat& top_blob, const Op
 #if __mips_mxu2
                 const v16i8 _mask_0481 = {0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 16, 18, 20, 22};
                 const v16i8 _mask_5926 = {16, 18, 20, 22, 24, 26, 28, 30, 1, 3, 5, 7, 9, 11, 13, 15};
-                const v16i8 _mask_a37b = {8, 10, 12, 14, 17, 19, 21, 23, 16, 18, 20, 22, 24, 26, 28, 30};
+                const v16i8 _mask_a37b = {16, 18, 20, 22, 17, 19, 21, 23, 25, 27, 29, 31, 24, 26, 28, 30};
 #else
                 v4i32 _mask_0481 = __msa_set_w(0, 1, 4, 2);
                 v4i32 _mask_5926 = __msa_set_w(2, 3, 4, 5);
@@ -191,13 +191,13 @@ int ShuffleChannel_mips::forward(const Mat& bottom_blob, Mat& top_blob, const Op
                         v4f32 _0415 = (v4f32)__msa_ilvr_w((v4i32)_p1, (v4i32)_p0);
                         v4f32 _2637 = (v4f32)__msa_ilvl_w((v4i32)_p1, (v4i32)_p0);
                         v4f32 _4859 = (v4f32)__msa_ilvr_w((v4i32)_p2, (v4i32)_p1);
-                        v4f32 _6a7b = (v4f32)__msa_ilvl_w((v4i32)_p2, (v4i32)_p1);
 
 #if __mips_mxu2
                         v4f32 _0481 = (v4f32)_mx128_shufv((v16i8)_p2, (v16i8)_0415, _mask_0481);
                         v4f32 _5926 = (v4f32)_mx128_shufv((v16i8)_2637, (v16i8)_4859, _mask_5926);
-                        v4f32 _a37b = (v4f32)_mx128_shufv((v16i8)_2637, (v16i8)_6a7b, _mask_a37b);
+                        v4f32 _a37b = (v4f32)_mx128_shufv((v16i8)_2637, (v16i8)_p2, _mask_a37b);
 #else
+                        v4f32 _6a7b = (v4f32)__msa_ilvl_w((v4i32)_p2, (v4i32)_p1);
                         v4f32 _0481 = (v4f32)__msa_vshf_w(_mask_0481, (v4i32)_p2, (v4i32)_0415);
                         v4f32 _5926 = (v4f32)__msa_vshf_w(_mask_5926, (v4i32)_2637, (v4i32)_4859);
                         v4f32 _a37b = (v4f32)__msa_vshf_w(_mask_a37b, (v4i32)_2637, (v4i32)_6a7b);

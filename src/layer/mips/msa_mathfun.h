@@ -28,6 +28,12 @@
 #ifndef MSA_MATHFUN_H
 #define MSA_MATHFUN_H
 
+#if __mips_mxu2
+#include "msa_mxu2.h"
+#else
+#include <msa.h>
+#endif // __mips_mxu2
+
 #include "mips_usability.h"
 
 _MIPS_FLOAT_CONST(c_0, 0.0f);
