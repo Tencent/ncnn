@@ -26,33 +26,33 @@
 #define __msa_fill_w _mx128_mfcpu_w
 #define __msa_fill_d _mx128_mfcpu_d
 
-#define __msa_addv_b               _mx128_add_b
-#define __msa_addv_h               _mx128_add_h
-#define __msa_addv_w               _mx128_add_w
-#define __msa_addv_d               _mx128_add_d
-#define __msa_subv_b               _mx128_sub_b
-#define __msa_subv_h               _mx128_sub_h
-#define __msa_subv_w               _mx128_sub_w
-#define __msa_subv_d               _mx128_sub_d
-#define __msa_mulv_b               _mx128_mul_b
-#define __msa_mulv_h               _mx128_mul_h
-#define __msa_mulv_w               _mx128_mul_w
-#define __msa_mulv_d               _mx128_mul_d
-#define __msa_maddv_b              _mx128_madd_b
-#define __msa_maddv_h              _mx128_madd_h
-#define __msa_maddv_w              _mx128_madd_w
-#define __msa_maddv_d              _mx128_madd_d
-#define __msa_msubv_b              _mx128_msub_b
-#define __msa_msubv_h              _mx128_msub_h
-#define __msa_msubv_w              _mx128_msub_w
-#define __msa_msubv_d              _mx128_msub_d
-#define __msa_max_s_h              _mx128_maxs_h
-#define __msa_maxi_s_h(a, i)       _mx128_maxs_h((a), _mx128_mfcpu_h(i))
-#define __msa_sat_s_h              _mx128_sats_h
-#define __msa_sat_s_w              _mx128_sats_w
-#define __msa_dotp_s_h             _mx128_dotps_h
-#define __msa_dotp_s_w             _mx128_dotps_w
-#define __msa_dpadd_s_w            _mx128_dadds_w
+#define __msa_addv_b         _mx128_add_b
+#define __msa_addv_h         _mx128_add_h
+#define __msa_addv_w         _mx128_add_w
+#define __msa_addv_d         _mx128_add_d
+#define __msa_subv_b         _mx128_sub_b
+#define __msa_subv_h         _mx128_sub_h
+#define __msa_subv_w         _mx128_sub_w
+#define __msa_subv_d         _mx128_sub_d
+#define __msa_mulv_b         _mx128_mul_b
+#define __msa_mulv_h         _mx128_mul_h
+#define __msa_mulv_w         _mx128_mul_w
+#define __msa_mulv_d         _mx128_mul_d
+#define __msa_maddv_b        _mx128_madd_b
+#define __msa_maddv_h        _mx128_madd_h
+#define __msa_maddv_w        _mx128_madd_w
+#define __msa_maddv_d        _mx128_madd_d
+#define __msa_msubv_b        _mx128_msub_b
+#define __msa_msubv_h        _mx128_msub_h
+#define __msa_msubv_w        _mx128_msub_w
+#define __msa_msubv_d        _mx128_msub_d
+#define __msa_max_s_h        _mx128_maxs_h
+#define __msa_maxi_s_h(a, i) _mx128_maxs_h((a), _mx128_mfcpu_h(i))
+#define __msa_sat_s_h        _mx128_sats_h
+#define __msa_sat_s_w        _mx128_sats_w
+#define __msa_dotp_s_h       _mx128_dotps_h
+#define __msa_dotp_s_w       _mx128_dotps_w
+#define __msa_dpadd_s_w      _mx128_dadds_w
 
 #define __msa_and_v(a, b)        (v16u8) _mx128_andv((v16i8)(a), (v16i8)(b))
 #define __msa_or_v(a, b)         (v16u8) _mx128_orv((v16i8)(a), (v16i8)(b))
@@ -61,7 +61,7 @@
 #define __msa_bclri_w(a, i)      (v4u32) _mx128_andv((v16i8)(a), (v16i8)_mx128_mfcpu_w(~(1u << (i))))
 #define __msa_bnegi_w(a, i)      (v4u32) _mx128_xorv((v16i8)(a), (v16i8)_mx128_mfcpu_w(1u << (i)))
 
-#define __msa_binsli_w(a, b, i)  (v4u32) _mx128_bselv((v16i8)(a), (v16i8)(b), (v16i8)_mx128_mfcpu_w(~0u << (31 - (i))))
+#define __msa_binsli_w(a, b, i) (v4u32) _mx128_bselv((v16i8)(a), (v16i8)(b), (v16i8)_mx128_mfcpu_w(~0u << (31 - (i))))
 
 #define __msa_ceqi_w(a, i)   _mx128_ceq_w((a), _mx128_mfcpu_w(i))
 #define __msa_clti_s_b(a, i) _mx128_clts_b((a), _mx128_mfcpu_b(i))
