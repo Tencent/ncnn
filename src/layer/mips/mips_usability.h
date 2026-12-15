@@ -5,11 +5,13 @@
 #ifndef MIPS_USABILITY_H
 #define MIPS_USABILITY_H
 
+#if __mips_msa
 #if __mips_mxu2
 #include "msa_mxu2.h"
-#elif __mips_msa
+#else
 #include <msa.h>
-#endif
+#endif // __mips_mxu2
+#endif // __mips_msa
 
 #include <stdint.h>
 #include <string.h>

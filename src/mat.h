@@ -15,11 +15,13 @@
 #include <immintrin.h>
 #endif
 #endif
+#if __mips_msa
 #if __mips_mxu2
 #include <mxu2.h>
-#elif __mips_msa
+#else
 #include <msa.h>
-#endif
+#endif // __mips_mxu2
+#endif // __mips_msa
 #if __loongarch_sx
 #include <lsxintrin.h>
 #endif
