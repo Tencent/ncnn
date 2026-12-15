@@ -52,8 +52,8 @@ int Clip_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
     int size = w * h * d * elempack;
 
 #if (__ARM_FEATURE_MVE & 2)
-    float32x4_t _min = vdupq_n_f32(min);
-    float32x4_t _max = vdupq_n_f32(max);
+    const float min_value = min;
+    const float max_value = max;
 #endif // (__ARM_FEATURE_MVE & 2)
 
     #pragma omp parallel for num_threads(opt.num_threads)
@@ -147,6 +147,8 @@ int Clip_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
         }
 #endif // __ARM_NEON
 #if (__ARM_FEATURE_MVE & 2)
+        float32x4_t _min = vdupq_n_f32(min_value);
+        float32x4_t _max = vdupq_n_f32(max_value);
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);

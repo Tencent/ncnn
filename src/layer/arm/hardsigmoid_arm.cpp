@@ -57,9 +57,7 @@ int HardSigmoid_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) co
     int size = w * h * d * elempack;
 
 #if (__ARM_FEATURE_MVE & 2)
-    float32x4_t _zero = vdupq_n_f32(0.f);
-    float32x4_t _one = vdupq_n_f32(1.f);
-    float32x4_t _alpha = vdupq_n_f32(alpha);
+    const float a = alpha;
     const float b = beta;
 #endif // (__ARM_FEATURE_MVE & 2)
 
@@ -183,6 +181,9 @@ int HardSigmoid_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) co
         }
 #endif // __ARM_NEON
 #if (__ARM_FEATURE_MVE & 2)
+        float32x4_t _zero = vdupq_n_f32(0.f);
+        float32x4_t _one = vdupq_n_f32(1.f);
+        float32x4_t _alpha = vdupq_n_f32(a);
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);

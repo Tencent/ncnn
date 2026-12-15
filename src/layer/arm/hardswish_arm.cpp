@@ -57,10 +57,8 @@ int HardSwish_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
     int size = w * h * d * elempack;
 
 #if (__ARM_FEATURE_MVE & 2)
-    float32x4_t _zero = vdupq_n_f32(0.f);
-    float32x4_t _one = vdupq_n_f32(1.f);
     const float a = alpha;
-    float32x4_t _beta = vdupq_n_f32(beta);
+    const float b = beta;
 #endif // (__ARM_FEATURE_MVE & 2)
 
     #pragma omp parallel for num_threads(opt.num_threads)
@@ -198,6 +196,9 @@ int HardSwish_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
         }
 #endif // __ARM_NEON
 #if (__ARM_FEATURE_MVE & 2)
+        float32x4_t _zero = vdupq_n_f32(0.f);
+        float32x4_t _one = vdupq_n_f32(1.f);
+        float32x4_t _beta = vdupq_n_f32(b);
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);
