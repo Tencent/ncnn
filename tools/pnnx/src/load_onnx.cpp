@@ -15,8 +15,8 @@
 
 #include <onnxruntime_c_api.h>
 
-#include "fileio.h"
 #include "ir.h"
+#include "utils.h"
 
 #include "pass_onnx/canonicalize.h"
 #include "pass_onnx/dead_code_elimination.h"

@@ -115,16 +115,12 @@ static int copy_bin(const char* binpath, FILE* outbinfp)
     while ((nread = fread(buffer, 1, sizeof(buffer), fp)) != 0)
     {
         if (fwrite(buffer, 1, nread, outbinfp) != nread)
-        {
-            fprintf(stderr, "copy %s incomplete\n", binpath);
-            fclose(fp);
-            return -1;
-        }
+            break;
     }
 
-    if (ferror(fp))
+    if (nread != 0 || ferror(fp))
     {
-        fprintf(stderr, "read %s failed\n", binpath);
+        fprintf(stderr, "copy %s incomplete\n", binpath);
         fclose(fp);
         return -1;
     }
@@ -145,10 +141,9 @@ int main(int argc, char** argv)
     const char* outparampath = argv[argc - 2];
     const char* outbinpath = argv[argc - 1];
 
-    const int model_count = (argc - 3) / 2;
-    for (int i = 0; i < model_count; i++)
+    for (int i = 2; i < argc - 2; i += 2)
     {
-        if (strcmp(argv[i * 2 + 2], outbinpath) == 0)
+        if (strcmp(argv[i], outbinpath) == 0)
         {
             fprintf(stderr, "cannot copy %s to itself\n", outbinpath);
             return -1;
@@ -179,6 +174,8 @@ int main(int argc, char** argv)
 
     int total_layer_count = 0;
     int total_blob_count = 0;
+
+    const int model_count = (argc - 3) / 2;
 
     for (int i = 0; i < model_count; i++)
     {

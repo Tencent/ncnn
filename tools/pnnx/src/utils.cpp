@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "utils.h"
-#include "fileio.h"
 
 #include <ctype.h>
 #include <stdint.h>
@@ -328,6 +327,33 @@ static bool fread_exact(FILE* fp, void* data, size_t size, const char* path, con
         return false;
     }
 
+    return true;
+}
+
+bool get_remaining_file_size(FILE* fp, size_t& remaining_size)
+{
+#ifdef _WIN32
+    const int64_t pos = _ftelli64(fp);
+    if (pos < 0 || _fseeki64(fp, 0, SEEK_END) != 0)
+        return false;
+
+    const int64_t end = _ftelli64(fp);
+    if (_fseeki64(fp, pos, SEEK_SET) != 0)
+        return false;
+#else
+    const off_t pos = ftello(fp);
+    if (pos < 0 || fseeko(fp, 0, SEEK_END) != 0)
+        return false;
+
+    const off_t end = ftello(fp);
+    if (fseeko(fp, pos, SEEK_SET) != 0)
+        return false;
+#endif
+
+    if (end < pos || (uint64_t)(end - pos) > std::numeric_limits<size_t>::max())
+        return false;
+
+    remaining_size = (size_t)(end - pos);
     return true;
 }
 
