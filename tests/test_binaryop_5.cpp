@@ -377,6 +377,20 @@ static int test_binaryop_signed_remainders()
            || test_binaryop(a, -0.875f);
 }
 
+static int test_binaryop_quotient()
+{
+    // exact integer and halfway quotients in both operand orders
+    ncnn::Mat a(3);
+    a[0] = -6.f;
+    a[1] = 5.f;
+    a[2] = 7.f;
+    ncnn::Mat b(3);
+    b.fill(2.f);
+    return test_binaryop(a, b)
+           || test_binaryop(b, a)
+           || test_binaryop(a, -2.f);
+}
+
 int main()
 {
     SRAND(7767517);
@@ -391,7 +405,8 @@ int main()
                   || test_binaryop_5()
                   || test_binaryop_6()
                   || test_binaryop_singletons()
-                  || test_binaryop_signed_remainders();
+                  || test_binaryop_signed_remainders()
+                  || test_binaryop_quotient();
 
         if (ret != 0)
             return ret;

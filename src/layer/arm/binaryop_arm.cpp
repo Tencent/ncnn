@@ -8,6 +8,11 @@
 #include "neon_mathfun.h"
 #endif // __ARM_NEON
 
+#if (__ARM_FEATURE_MVE & 2)
+#include <arm_mve.h>
+#include "mve_mathfun.h"
+#endif // (__ARM_FEATURE_MVE & 2)
+
 #include "arm_usability.h"
 #include "cpu.h"
 
@@ -45,6 +50,16 @@ static void binary_op_vector_no_broadcast(const float* ptr, const float* ptr1, f
         outptr += 4;
     }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+    for (; i < size; i += 4)
+    {
+        mve_pred16_t _mask = vctp32q(size - i);
+        float32x4_t _p = vld1q_z_f32(ptr + i, _mask);
+        float32x4_t _b = vld1q_z_f32(ptr1 + i, _mask);
+        float32x4_t _outp = op(_p, _b);
+        vst1q_p_f32(outptr + i, _outp, _mask);
+    }
+#else
     for (; i < size; i++)
     {
         *outptr = op(*ptr, *ptr1);
@@ -52,6 +67,7 @@ static void binary_op_vector_no_broadcast(const float* ptr, const float* ptr1, f
         ptr1 += 1;
         outptr += 1;
     }
+#endif // (__ARM_FEATURE_MVE & 2)
 }
 
 template<typename Op>
@@ -73,12 +89,23 @@ static void binary_op_vector_broadcast_b(const float* ptr, const float* ptr1, fl
         outptr += 4;
     }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+    float32x4_t _b = vdupq_n_f32(b);
+    for (; i < size; i += 4)
+    {
+        mve_pred16_t _mask = vctp32q(size - i);
+        float32x4_t _p = vld1q_z_f32(ptr + i, _mask);
+        float32x4_t _outp = op(_p, _b);
+        vst1q_p_f32(outptr + i, _outp, _mask);
+    }
+#else
     for (; i < size; i++)
     {
         *outptr = op(*ptr, b);
         ptr += 1;
         outptr += 1;
     }
+#endif // (__ARM_FEATURE_MVE & 2)
 }
 
 template<typename Op>
@@ -100,12 +127,23 @@ static void binary_op_vector_broadcast_a(const float* ptr, const float* ptr1, fl
         outptr += 4;
     }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+    float32x4_t _a = vdupq_n_f32(a);
+    for (; i < size; i += 4)
+    {
+        mve_pred16_t _mask = vctp32q(size - i);
+        float32x4_t _b = vld1q_z_f32(ptr1 + i, _mask);
+        float32x4_t _outp = op(_a, _b);
+        vst1q_p_f32(outptr + i, _outp, _mask);
+    }
+#else
     for (; i < size; i++)
     {
         *outptr = op(a, *ptr1);
         ptr1 += 1;
         outptr += 1;
     }
+#endif // (__ARM_FEATURE_MVE & 2)
 }
 
 template<typename Op>
@@ -228,7 +266,7 @@ static void binary_op_vector(const float* ptr, const float* ptr1, float* outptr,
 
 namespace BinaryOp_arm_functor {
 
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 #define MAKE_FUNCTION(NAME, IMPL, IMPL4)                                         \
     struct NAME                                                                  \
     {                                                                            \
@@ -262,8 +300,13 @@ MAKE_FUNCTION(binary_op_div, x / y, vdivq_f32(x, y))
 #else
 MAKE_FUNCTION(binary_op_div, x / y, div_ps(x, y))
 #endif
+#if (__ARM_FEATURE_MVE & 2)
+MAKE_FUNCTION(binary_op_max, std::max(x, y), vmaxnmq_f32(x, y))
+MAKE_FUNCTION(binary_op_min, std::min(x, y), vminnmq_f32(x, y))
+#else
 MAKE_FUNCTION(binary_op_max, std::max(x, y), vmaxq_f32(x, y))
 MAKE_FUNCTION(binary_op_min, std::min(x, y), vminq_f32(x, y))
+#endif
 MAKE_FUNCTION(binary_op_pow, (float)powf(x, y), pow_ps(x, y))
 MAKE_FUNCTION(binary_op_rsub, y - x, vsubq_f32(y, x))
 #if __aarch64__
