@@ -30,11 +30,8 @@ endif()
 set(CMAKE_C_FLAGS_INIT "-march=xburst -mtune=xburst -mfp32 -mnan=legacy")
 set(CMAKE_CXX_FLAGS_INIT "-march=xburst -mtune=xburst -mfp32 -mnan=legacy")
 
-# FindThreads in the bundled cmake 3.8 runs CheckForPthreads.c
-set(THREADS_PTHREAD_ARG 2 CACHE STRING "exit code of CheckForPthreads.c")
-
 set(NCNN_MSA OFF CACHE BOOL "optimize mips platform with msa extension")
 set(NCNN_MXU2 ON CACHE BOOL "optimize mips platform with mxu2 extension")
 
-# export MIPS_ROOT_PATH=/path/to/mips-gcc520-glibc222-64bit-r3.2.1
+# export MIPS_ROOT_PATH=/path/to/ingenic-toolchain/xburst1/r5.2.2-glibc
 # cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/ingenic-mxu2.toolchain.cmake ..
