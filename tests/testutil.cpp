@@ -427,6 +427,8 @@ static int convert_to_optimal_layout(const ncnn::Mat& a, ncnn::Mat& a4, ncnn::Ma
 
         int dst_elempack = 1;
 
+        // clang-format off
+        // *INDENT-OFF*
 #if NCNN_ARM86SVE
         const int vlenb = ncnn::cpu_arm_sve_vlenb();
         if (vlenb > 16 && (elembits == 32 || elembits == 16 || elembits == 8))
@@ -437,90 +439,92 @@ static int convert_to_optimal_layout(const ncnn::Mat& a, ncnn::Mat& a4, ncnn::Ma
         }
         else
 #endif // NCNN_ARM86SVE
-            if (elembits == 32)
-            {
+        if (elembits == 32)
+        {
 #if NCNN_AVX512
-                if (elemcount % 16 == 0 && ncnn::cpu_support_x86_avx512())
-                    dst_elempack = 16;
-                else if (elemcount % 8 == 0 && ncnn::cpu_support_x86_avx())
-                    dst_elempack = 8;
-                else if (elemcount % 4 == 0)
-                    dst_elempack = 4;
+            if (elemcount % 16 == 0 && ncnn::cpu_support_x86_avx512())
+                dst_elempack = 16;
+            else if (elemcount % 8 == 0 && ncnn::cpu_support_x86_avx())
+                dst_elempack = 8;
+            else if (elemcount % 4 == 0)
+                dst_elempack = 4;
 #elif NCNN_AVX
-                if (elemcount % 8 == 0 && ncnn::cpu_support_x86_avx())
-                    dst_elempack = 8;
-                else if (elemcount % 4 == 0)
-                    dst_elempack = 4;
+            if (elemcount % 8 == 0 && ncnn::cpu_support_x86_avx())
+                dst_elempack = 8;
+            else if (elemcount % 4 == 0)
+                dst_elempack = 4;
 #elif NCNN_RVV || NCNN_XTHEADVECTOR
-                const int packn = ncnn::cpu_riscv_vlenb() / 4;
-                if (elemcount % packn == 0)
-                    dst_elempack = packn;
+            const int packn = ncnn::cpu_riscv_vlenb() / 4;
+            if (elemcount % packn == 0)
+                dst_elempack = packn;
 #elif NCNN_LASX
-                if (elemcount % 8 == 0 && ncnn::cpu_support_loongarch_lasx())
-                    dst_elempack = 8;
-                else if (elemcount % 4 == 0)
-                    dst_elempack = 4;
+            if (elemcount % 8 == 0 && ncnn::cpu_support_loongarch_lasx())
+                dst_elempack = 8;
+            else if (elemcount % 4 == 0)
+                dst_elempack = 4;
 #else
-                if (elemcount % 4 == 0)
-                    dst_elempack = 4;
+            if (elemcount % 4 == 0)
+                dst_elempack = 4;
 #endif
-            }
-            else if (elembits == 16)
-            {
+        }
+        else if (elembits == 16)
+        {
 #if NCNN_ARM82
-                if (elemcount % 8 == 0 && ncnn::cpu_support_arm_asimdhp() && opt.use_fp16_arithmetic && op->support_fp16_storage)
-                    dst_elempack = 8;
-                else if (elemcount % 4 == 0)
-                    dst_elempack = 4;
+            if (elemcount % 8 == 0 && ncnn::cpu_support_arm_asimdhp() && opt.use_fp16_arithmetic && op->support_fp16_storage)
+                dst_elempack = 8;
+            else if (elemcount % 4 == 0)
+                dst_elempack = 4;
 #elif NCNN_AVX512
-                if (elemcount % 16 == 0 && ncnn::cpu_support_x86_avx512())
-                    dst_elempack = 16;
-                else if (elemcount % 8 == 0 && ncnn::cpu_support_x86_avx())
-                    dst_elempack = 8;
-                else if (elemcount % 4 == 0)
-                    dst_elempack = 4;
+            if (elemcount % 16 == 0 && ncnn::cpu_support_x86_avx512())
+                dst_elempack = 16;
+            else if (elemcount % 8 == 0 && ncnn::cpu_support_x86_avx())
+                dst_elempack = 8;
+            else if (elemcount % 4 == 0)
+                dst_elempack = 4;
 #elif NCNN_AVX
-                if (elemcount % 8 == 0 && ncnn::cpu_support_x86_avx())
-                    dst_elempack = 8;
-                else if (elemcount % 4 == 0)
-                    dst_elempack = 4;
+            if (elemcount % 8 == 0 && ncnn::cpu_support_x86_avx())
+                dst_elempack = 8;
+            else if (elemcount % 4 == 0)
+                dst_elempack = 4;
 #elif NCNN_RVV || NCNN_XTHEADVECTOR
-                const int packn = ncnn::cpu_riscv_vlenb() / 2;
-                if (elemcount % packn == 0)
-                    dst_elempack = packn;
+            const int packn = ncnn::cpu_riscv_vlenb() / 2;
+            if (elemcount % packn == 0)
+                dst_elempack = packn;
 #elif NCNN_LASX
-                if (elemcount % 8 == 0 && ncnn::cpu_support_loongarch_lasx() && opt.use_bf16_storage && op->support_bf16_storage)
-                    dst_elempack = 8;
-                else if (elemcount % 8 == 0 && ncnn::cpu_support_loongarch_lsx() && opt.use_bf16_storage && op->support_bf16_storage)
-                    dst_elempack = 8;
-                else if (elemcount % 4 == 0)
-                    dst_elempack = 4;
+            if (elemcount % 8 == 0 && ncnn::cpu_support_loongarch_lasx() && opt.use_bf16_storage && op->support_bf16_storage)
+                dst_elempack = 8;
+            else if (elemcount % 8 == 0 && ncnn::cpu_support_loongarch_lsx() && opt.use_bf16_storage && op->support_bf16_storage)
+                dst_elempack = 8;
+            else if (elemcount % 4 == 0)
+                dst_elempack = 4;
 #elif NCNN_LSX
-                if (elemcount % 8 == 0 && ncnn::cpu_support_loongarch_lsx() && opt.use_bf16_storage && op->support_bf16_storage)
-                    dst_elempack = 8;
-                else if (elemcount % 4 == 0)
-                    dst_elempack = 4;
+            if (elemcount % 8 == 0 && ncnn::cpu_support_loongarch_lsx() && opt.use_bf16_storage && op->support_bf16_storage)
+                dst_elempack = 8;
+            else if (elemcount % 4 == 0)
+                dst_elempack = 4;
 #elif NCNN_MSA
-                if (elemcount % 8 == 0 && ncnn::cpu_support_mips_msa() && opt.use_bf16_storage && op->support_bf16_storage)
-                    dst_elempack = 8;
-                else if (elemcount % 4 == 0)
-                    dst_elempack = 4;
+            if (elemcount % 8 == 0 && ncnn::cpu_support_mips_msa() && opt.use_bf16_storage && op->support_bf16_storage)
+                dst_elempack = 8;
+            else if (elemcount % 4 == 0)
+                dst_elempack = 4;
 #else
-                if (elemcount % 4 == 0)
-                    dst_elempack = 4;
+            if (elemcount % 4 == 0)
+                dst_elempack = 4;
 #endif
-            }
-            else if (elembits == 8)
-            {
+        }
+        else if (elembits == 8)
+        {
 #if NCNN_RVV || NCNN_XTHEADVECTOR
-                const int packn = ncnn::cpu_riscv_vlenb() / 1;
-                if (elemcount % packn == 0)
-                    dst_elempack = packn;
+            const int packn = ncnn::cpu_riscv_vlenb() / 1;
+            if (elemcount % packn == 0)
+                dst_elempack = packn;
 #else
-                if (elemcount % 8 == 0)
-                    dst_elempack = 8;
+            if (elemcount % 8 == 0)
+                dst_elempack = 8;
 #endif
-            }
+        }
+        // *INDENT-ON*
+        // clang-format on
 
         if (flag & TEST_LAYER_ENABLE_FORCE_INPUT_PACK8)
             dst_elempack = 8;
@@ -529,96 +533,100 @@ static int convert_to_optimal_layout(const ncnn::Mat& a, ncnn::Mat& a4, ncnn::Ma
         int any_elempack = dst_elempack;
         if (op->support_any_packing)
         {
+            // clang-format off
+            // *INDENT-OFF*
 #if NCNN_ARM86SVE
             if (vlenb > 16)
                 any_elempack = 1;
             else
 #endif // NCNN_ARM86SVE
-                if (elembits == 32)
-                {
+            if (elembits == 32)
+            {
 #if NCNN_AVX512
-                    if (elemcount % 16 == 0 && ncnn::cpu_support_x86_avx512())
-                        any_elempack = 8;
-                    else if (elemcount % 8 == 0 && ncnn::cpu_support_x86_avx())
-                        any_elempack = 4;
-                    else if (elemcount % 4 == 0)
-                        any_elempack = 1;
+                if (elemcount % 16 == 0 && ncnn::cpu_support_x86_avx512())
+                    any_elempack = 8;
+                else if (elemcount % 8 == 0 && ncnn::cpu_support_x86_avx())
+                    any_elempack = 4;
+                else if (elemcount % 4 == 0)
+                    any_elempack = 1;
 #elif NCNN_AVX
-                    if (elemcount % 8 == 0 && ncnn::cpu_support_x86_avx())
-                        any_elempack = 4;
-                    else if (elemcount % 4 == 0)
-                        any_elempack = 1;
+                if (elemcount % 8 == 0 && ncnn::cpu_support_x86_avx())
+                    any_elempack = 4;
+                else if (elemcount % 4 == 0)
+                    any_elempack = 1;
 #elif NCNN_RVV || NCNN_XTHEADVECTOR
-                    const int packn = ncnn::cpu_riscv_vlenb() / 4;
-                    if (elemcount % packn == 0)
-                        any_elempack = 1;
+                const int packn = ncnn::cpu_riscv_vlenb() / 4;
+                if (elemcount % packn == 0)
+                    any_elempack = 1;
 #elif NCNN_LASX
-                    if (elemcount % 8 == 0 && ncnn::cpu_support_loongarch_lasx())
-                        any_elempack = 4;
-                    else if (elemcount % 4 == 0)
-                        any_elempack = 1;
+                if (elemcount % 8 == 0 && ncnn::cpu_support_loongarch_lasx())
+                    any_elempack = 4;
+                else if (elemcount % 4 == 0)
+                    any_elempack = 1;
 #else
-                    if (elemcount % 4 == 0)
-                        any_elempack = 1;
+                if (elemcount % 4 == 0)
+                    any_elempack = 1;
 #endif
-                }
-                else if (elembits == 16)
-                {
+            }
+            else if (elembits == 16)
+            {
 #if NCNN_ARM82
-                    if (elemcount % 8 == 0 && ncnn::cpu_support_arm_asimdhp() && opt.use_fp16_arithmetic && op->support_fp16_storage)
-                        any_elempack = 4;
-                    else if (elemcount % 4 == 0)
-                        any_elempack = 1;
+                if (elemcount % 8 == 0 && ncnn::cpu_support_arm_asimdhp() && opt.use_fp16_arithmetic && op->support_fp16_storage)
+                    any_elempack = 4;
+                else if (elemcount % 4 == 0)
+                    any_elempack = 1;
 #elif NCNN_AVX512
-                    if (elemcount % 16 == 0 && ncnn::cpu_support_x86_avx512())
-                        any_elempack = 8;
-                    else if (elemcount % 8 == 0 && ncnn::cpu_support_x86_avx())
-                        any_elempack = 4;
-                    else if (elemcount % 4 == 0)
-                        any_elempack = 1;
+                if (elemcount % 16 == 0 && ncnn::cpu_support_x86_avx512())
+                    any_elempack = 8;
+                else if (elemcount % 8 == 0 && ncnn::cpu_support_x86_avx())
+                    any_elempack = 4;
+                else if (elemcount % 4 == 0)
+                    any_elempack = 1;
 #elif NCNN_AVX
-                    if (elemcount % 8 == 0 && ncnn::cpu_support_x86_avx())
-                        any_elempack = 4;
-                    else if (elemcount % 4 == 0)
-                        any_elempack = 1;
+                if (elemcount % 8 == 0 && ncnn::cpu_support_x86_avx())
+                    any_elempack = 4;
+                else if (elemcount % 4 == 0)
+                    any_elempack = 1;
 #elif NCNN_RVV || NCNN_XTHEADVECTOR
-                    const int packn = ncnn::cpu_riscv_vlenb() / 2;
-                    if (elemcount % packn == 0)
-                        any_elempack = 1;
+                const int packn = ncnn::cpu_riscv_vlenb() / 2;
+                if (elemcount % packn == 0)
+                    any_elempack = 1;
 #elif NCNN_LASX || NCNN_LSX
 #if NCNN_LASX
-                    if (elemcount % 8 == 0 && ncnn::cpu_support_loongarch_lasx())
-                        any_elempack = 4;
-                    else
+                if (elemcount % 8 == 0 && ncnn::cpu_support_loongarch_lasx())
+                    any_elempack = 4;
+                else
 #endif // NCNN_LASX
 #if NCNN_LSX
-                        if (elemcount % 8 == 0 && opt.use_bf16_storage && op->support_bf16_storage && ncnn::cpu_support_loongarch_lsx())
-                            any_elempack = 4;
-                        else
-#endif // NCNN_LSX
-                            if (elemcount % 4 == 0)
-                                any_elempack = 1;
-#elif NCNN_MSA
-                    if (elemcount % 8 == 0 && opt.use_bf16_storage && op->support_bf16_storage && ncnn::cpu_support_mips_msa())
+                    if (elemcount % 8 == 0 && opt.use_bf16_storage && op->support_bf16_storage && ncnn::cpu_support_loongarch_lsx())
                         any_elempack = 4;
-                    else if (elemcount % 4 == 0)
-                        any_elempack = 1;
+                    else
+#endif // NCNN_LSX
+                        if (elemcount % 4 == 0)
+                            any_elempack = 1;
+#elif NCNN_MSA
+                if (elemcount % 8 == 0 && opt.use_bf16_storage && op->support_bf16_storage && ncnn::cpu_support_mips_msa())
+                    any_elempack = 4;
+                else if (elemcount % 4 == 0)
+                    any_elempack = 1;
 #else
-                    if (elemcount % 4 == 0)
-                        any_elempack = 1;
+                if (elemcount % 4 == 0)
+                    any_elempack = 1;
 #endif
-                }
-                else if (elembits == 8)
-                {
+            }
+            else if (elembits == 8)
+            {
 #if NCNN_RVV || NCNN_XTHEADVECTOR
-                    const int packn = ncnn::cpu_riscv_vlenb() / 1;
-                    if (elemcount % packn == 0)
-                        any_elempack = 1;
+                const int packn = ncnn::cpu_riscv_vlenb() / 1;
+                if (elemcount % packn == 0)
+                    any_elempack = 1;
 #else
-                    if (elemcount % 8 == 0)
-                        any_elempack = 1;
+                if (elemcount % 8 == 0)
+                    any_elempack = 1;
 #endif
-                }
+            }
+            // *INDENT-ON*
+            // clang-format on
 
             if (flag & TEST_LAYER_ENABLE_FORCE_INPUT_PACK8)
                 any_elempack = 8;

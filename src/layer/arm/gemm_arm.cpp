@@ -6681,6 +6681,7 @@ int Gemm_arm::forward_fp16sa(const std::vector<Mat>& bottom_blobs, std::vector<M
                 if (CT_data.empty())
                     return -100;
 
+                // dynamic C uses fp16 beta
                 scale_fp16sa(C, CT_data, (__fp16)beta, 1);
 
                 C = CT_data;

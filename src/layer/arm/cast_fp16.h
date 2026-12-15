@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #if NCNN_RUNTIME_CPU && NCNN_VFPV4 && __ARM_NEON && !(__ARM_FP & 2)
-void cast_fp32_to_fp16_neon_vfpv4(const Mat& bottom_blob, Mat& top_blob, const Option& opt);
-void cast_fp16_to_fp32_neon_vfpv4(const Mat& bottom_blob, Mat& top_blob, const Option& opt);
+void cast_fp32_to_fp16_vfpv4(const Mat& bottom_blob, Mat& top_blob, const Option& opt);
+void cast_fp16_to_fp32_vfpv4(const Mat& bottom_blob, Mat& top_blob, const Option& opt);
 #endif
 
 static void cast_fp32_to_fp16(const Mat& bottom_blob, Mat& top_blob, const Option& opt)
@@ -11,7 +11,7 @@ static void cast_fp32_to_fp16(const Mat& bottom_blob, Mat& top_blob, const Optio
 #if NCNN_RUNTIME_CPU && NCNN_VFPV4 && __ARM_NEON && !(__ARM_FP & 2)
     if (ncnn::cpu_support_arm_vfpv4())
     {
-        cast_fp32_to_fp16_neon_vfpv4(bottom_blob, top_blob, opt);
+        cast_fp32_to_fp16_vfpv4(bottom_blob, top_blob, opt);
         return;
     }
 #endif
@@ -36,29 +36,24 @@ static void cast_fp32_to_fp16(const Mat& bottom_blob, Mat& top_blob, const Optio
 
         int i = 0;
 #if __ARM_FEATURE_SVE
-        const int packn = svcnth();
+        const int packn_h = svcnth();
         const int packn_w = svcntw();
-        const svbool_t _pg = svptrue_b32();
-        const svbool_t _pgh = svptrue_b16();
-        for (; i + packn <= size; i += packn)
+        const svbool_t _pg32 = svptrue_b32();
+        const svbool_t _pg16 = svptrue_b16();
+        for (; i + packn_h <= size; i += packn_h)
         {
-            svfloat32_t _p0 = svld1_f32(_pg, ptr);
-            svfloat32_t _p1 = svld1_f32(_pg, ptr + packn_w);
-            svfloat16_t _p0_fp16 = svcvt_f16_f32_x(_pg, _p0);
-            svfloat16_t _p1_fp16 = svcvt_f16_f32_x(_pg, _p1);
-            svst1_f16(_pgh, (__fp16*)outptr, svuzp1_f16(_p0_fp16, _p1_fp16));
-
-            ptr += packn;
-            outptr += packn;
+            svfloat32_t _p0 = svld1_f32(_pg32, ptr + i);
+            svfloat32_t _p1 = svld1_f32(_pg32, ptr + i + packn_w);
+            svfloat16_t _p0_fp16 = svcvt_f16_f32_x(_pg32, _p0);
+            svfloat16_t _p1_fp16 = svcvt_f16_f32_x(_pg32, _p1);
+            svst1_f16(_pg16, (__fp16*)outptr + i, svuzp1_f16(_p0_fp16, _p1_fp16));
         }
-        const int i0 = i;
         for (; i < size; i += packn_w)
         {
-            const int ii = i - i0;
-            const svbool_t _pg1 = svwhilelt_b32((unsigned int)i, (unsigned int)size);
-            svfloat32_t _p = svld1_f32(_pg1, ptr + ii);
-            svfloat16_t _p_fp16 = svcvt_f16_f32_x(_pg1, _p);
-            svst1h_u32(_pg1, outptr + ii, svreinterpret_u32_f16(_p_fp16));
+            const svbool_t _pg = svwhilelt_b32((unsigned int)i, (unsigned int)size);
+            svfloat32_t _p = svld1_f32(_pg, ptr + i);
+            svfloat16_t _p_fp16 = svcvt_f16_f32_x(_pg, _p);
+            svst1h_u32(_pg, outptr + i, svreinterpret_u32_f16(_p_fp16));
         }
 #elif __ARM_NEON && (__ARM_FP & 2)
         for (; i + 15 < size; i += 16)
@@ -198,7 +193,7 @@ static void cast_fp16_to_fp32(const Mat& bottom_blob, Mat& top_blob, const Optio
 #if NCNN_RUNTIME_CPU && NCNN_VFPV4 && __ARM_NEON && !(__ARM_FP & 2)
     if (ncnn::cpu_support_arm_vfpv4())
     {
-        cast_fp16_to_fp32_neon_vfpv4(bottom_blob, top_blob, opt);
+        cast_fp16_to_fp32_vfpv4(bottom_blob, top_blob, opt);
         return;
     }
 #endif
@@ -223,30 +218,25 @@ static void cast_fp16_to_fp32(const Mat& bottom_blob, Mat& top_blob, const Optio
 
         int i = 0;
 #if __ARM_FEATURE_SVE
-        const int packn = svcnth();
+        const int packn_h = svcnth();
         const int packn_w = svcntw();
-        const svbool_t _pg = svptrue_b32();
-        const svbool_t _pgh = svptrue_b16();
+        const svbool_t _pg32 = svptrue_b32();
+        const svbool_t _pg16 = svptrue_b16();
         const svfloat16_t _zero = svdup_n_f16(0.f);
-        for (; i + packn <= size; i += packn)
+        for (; i + packn_h <= size; i += packn_h)
         {
-            svfloat16_t _p_fp16 = svld1_f16(_pgh, (const __fp16*)ptr);
-            svfloat32_t _p0 = svcvt_f32_f16_x(_pg, svzip1_f16(_p_fp16, _zero));
-            svfloat32_t _p1 = svcvt_f32_f16_x(_pg, svzip2_f16(_p_fp16, _zero));
-            svst1_f32(_pg, outptr, _p0);
-            svst1_f32(_pg, outptr + packn_w, _p1);
-
-            ptr += packn;
-            outptr += packn;
+            svfloat16_t _p_fp16 = svld1_f16(_pg16, (const __fp16*)ptr + i);
+            svfloat32_t _p0 = svcvt_f32_f16_x(_pg32, svzip1_f16(_p_fp16, _zero));
+            svfloat32_t _p1 = svcvt_f32_f16_x(_pg32, svzip2_f16(_p_fp16, _zero));
+            svst1_f32(_pg32, outptr + i, _p0);
+            svst1_f32(_pg32, outptr + i + packn_w, _p1);
         }
-        const int i0 = i;
         for (; i < size; i += packn_w)
         {
-            const int ii = i - i0;
-            const svbool_t _pg1 = svwhilelt_b32((unsigned int)i, (unsigned int)size);
-            svfloat16_t _p_fp16 = svreinterpret_f16_u32(svld1uh_u32(_pg1, ptr + ii));
-            svfloat32_t _p = svcvt_f32_f16_x(_pg1, _p_fp16);
-            svst1_f32(_pg1, outptr + ii, _p);
+            const svbool_t _pg = svwhilelt_b32((unsigned int)i, (unsigned int)size);
+            svfloat16_t _p_fp16 = svreinterpret_f16_u32(svld1uh_u32(_pg, ptr + i));
+            svfloat32_t _p = svcvt_f32_f16_x(_pg, _p_fp16);
+            svst1_f32(_pg, outptr + i, _p);
         }
 #elif __ARM_NEON && (__ARM_FP & 2)
         for (; i + 15 < size; i += 16)
