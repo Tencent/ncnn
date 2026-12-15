@@ -118,7 +118,7 @@ static int test_permute_packing(ncnn::Layer* op, int dims, int w, int h, int d, 
         int expected_pack = elempack;
         if (o != 0)
         {
-            if (!packing)
+            if (!packing || !op->support_packing)
                 expected_pack = 1;
             else if (order[dims - 1] != dims - 1)
             {
