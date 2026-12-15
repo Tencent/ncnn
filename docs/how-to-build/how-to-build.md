@@ -22,6 +22,7 @@ git submodule update --init
   - [Using Visual Studio (MSVC)](#using-visual-studio-msvc)
 - [Build for macOS](#build-for-macos)
 - [Build for ARM Cortex-A family with cross-compiling](#build-for-arm-cortex-a-family-with-cross-compiling)
+- [Build for ARM Cortex-M with arm-none-eabi](#build-for-arm-cortex-m-with-arm-none-eabi)
 - [Build for Hisilicon platform with cross-compiling](#build-for-hisilicon-platform-with-cross-compiling)
 - [Build for AnyCloud platform with cross-compiling](#build-for-AnyCloud-platform-with-cross-compiling)
 - [Build for Android](#build-for-android)
@@ -185,7 +186,7 @@ Start the command prompt: `Start → Programs → Visual Studio 2017 → Visual 
 
 > You can also search `x64 Native Tools Command Prompt for VS 2017` directly.
 
-Download protobuf-3.11.2 from https://github.com/google/protobuf/archive/v3.11.2.zip
+Download protobuf-3.11.2 from https://github.com/protocolbuffers/protobuf/archive/v3.11.2.zip
 
 Build protobuf library:
 
@@ -407,6 +408,25 @@ make install
 
 ***
 
+### Build for ARM Cortex-M with arm-none-eabi
+
+Install the Arm GNU Toolchain for bare-metal targets. On Debian, install `gcc-arm-none-eabi` and `libnewlib-arm-none-eabi`.
+
+```shell
+cd <ncnn-root-dir>
+mkdir -p build-arm-none-eabi
+cd build-arm-none-eabi
+cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/arm-none-eabi.toolchain.cmake -DARM_CPU=cortex-m55 -DNCNN_STDIO=OFF -DNCNN_STRING=OFF ..
+cmake --build . -j $(nproc)
+cmake --install .
+```
+
+Set `ARM_CPU` and `ARM_FLOAT_ABI` to match the firmware. The defaults are `cortex-m55` and `hard`. Use `-DARM_FLOAT_ABI=soft` for `cortex-m0`, `cortex-m0plus` and `cortex-m3`. The toolchain uses ncnn's minimal STL and disables threading, OpenMP and runtime CPU dispatch.
+
+The [elf-arm workflow](../../.github/workflows/elf-arm.yml) builds for Cortex-M0, M0+, M3, M4, M7, M33, M55 and M85. It runs the full test suite on all targets except M85 using `qemu-arm` and newlib semihosting. The M0+ build runs on QEMU's Cortex-M0 model because both implement Armv6-M. Use your board's startup code and linker script for deployment.
+
+***
+
 ### Build for Hisilicon platform with cross-compiling
 Download and install Hisilicon SDK. The toolchain should be in `/opt/hisi-linux/x86-arm` 
 new version of Hisilicon toolchain should be in `/opt/linux/x86-arm/` 
@@ -456,7 +476,7 @@ unzip android-ndk-r21d-linux-x86_64.zip
 export ANDROID_NDK=<your-ndk-root-path>
 ```
 
-(optional) remove the hardcoded debug flag in Android NDK [android-ndk issue](https://github.com/android-ndk/ndk/issues/243)
+(optional) remove the hardcoded debug flag in Android NDK [android-ndk issue](https://github.com/android/ndk/issues/243)
 ```
 # open $ANDROID_NDK/build/cmake/android.toolchain.cmake for ndk < r23
 # or $ANDROID_NDK/build/cmake/android-legacy.toolchain.cmake for ndk >= r23
@@ -824,7 +844,7 @@ on Linux, use /bin/bash and run
 source /home/zz/qnx800/qnxsdp-env.sh
 ```
 
-If it gives error `cannot find ld` on Linux, solve it by creaing link file:
+If it gives error `cannot find ld` on Linux, solve it by creating link file:
 ```shell
 cd ${QNX_HOST}/usr/bin/
 ln -s aarch64-unknown-nto-qnx7.1.0-ld ld

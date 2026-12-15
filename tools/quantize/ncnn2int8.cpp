@@ -1151,7 +1151,5 @@ int main(int argc, char** argv)
 
     quantizer.fuse_requantize();
 
-    quantizer.save(outparam, outbin);
-
-    return 0;
+    return quantizer.save(outparam, outbin);
 }

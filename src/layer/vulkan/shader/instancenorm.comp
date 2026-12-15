@@ -1,0 +1,192 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
+
+layout(constant_id = 0) const float eps = 0.001f;
+layout(constant_id = 1) const int affine = 0;
+layout(constant_id = 2) const int local_size_x = 128;
+
+layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
+layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
+layout(binding = 2) readonly buffer beta_blob { sfp beta_data[]; };
+layout(binding = 3) writeonly buffer stats_blob { float stats_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int size;
+    int cstep;
+    int fused;
+} p;
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+shared float sums[2][local_size_x];
+#else
+shared float sums[local_size_x];
+#endif
+
+float workgroup_sum(float v, int tid, int pass)
+{
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    v = subgroupAdd(v);
+    if (gl_NumSubgroups == 1)
+        return v;
+
+    if (subgroupElect())
+        sums[pass][gl_SubgroupID] = v;
+    barrier();
+
+    v = 0.f;
+    for (uint i = 0; i < gl_NumSubgroups; i++)
+        v += sums[pass][i];
+
+    return v;
+#else
+    sums[tid] = v;
+    barrier();
+
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    {
+        if (tid < stride)
+            sums[tid] += sums[tid + stride];
+        barrier();
+    }
+
+    v = sums[0];
+    barrier();
+
+    return v;
+#endif
+}
+
+void main()
+{
+    const int tid = int(gl_LocalInvocationID.x);
+    const int channel = int(gl_WorkGroupID.y);
+    const int offset = channel * p.cstep;
+    const int total = p.size;
+    const float norm_size = float(total);
+    const float center = float(buffer_ld1(bottom_top_blob_data, offset));
+
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+    const int start = offset & 1;
+    const int end = total - ((offset + total) & 1);
+    const int first_pair = start + tid * 2;
+    const int stride = local_size_x * 2;
+    const bool has_tail = tid == 0 && end != total;
+    const float tail = has_tail ? float(buffer_ld1(bottom_top_blob_data, offset + end)) - center : 0.f;
+
+    const vec2 first = first_pair < end ? vec2(buffer_ld2(bottom_top_blob_data, (offset + first_pair) / 2)) - center : vec2(0.f);
+    precise vec2 sum_pair = first;
+    precise vec2 correction = vec2(0.f);
+    for (int t = first_pair + stride; t < end; t += stride)
+    {
+        vec2 v = vec2(buffer_ld2(bottom_top_blob_data, (offset + t) / 2)) - center;
+        precise vec2 y = v - correction;
+        precise vec2 next = sum_pair + y;
+        correction = (next - sum_pair) - y;
+        sum_pair = next;
+    }
+    const float mean = workgroup_sum(sum_pair.r + sum_pair.g + tail, tid, 0) / norm_size;
+
+    precise vec2 first_delta = first - mean;
+    precise vec2 square_pair = first_pair < end ? first_delta * first_delta : vec2(0.f);
+    correction = vec2(0.f);
+    const bool compensate_variance = total > local_size_x * 64;
+    for (int t = first_pair + stride; t < end; t += stride)
+    {
+        precise vec2 delta = (vec2(buffer_ld2(bottom_top_blob_data, (offset + t) / 2)) - center) - mean;
+        if (compensate_variance)
+        {
+            precise vec2 y = delta * delta - correction;
+            precise vec2 next = square_pair + y;
+            correction = (next - square_pair) - y;
+            square_pair = next;
+        }
+        else
+        {
+            square_pair += delta * delta;
+        }
+    }
+    float sqsum = square_pair.r + square_pair.g;
+    if (tid == 0 && start != 0)
+        sqsum += mean * mean;
+    if (has_tail)
+        sqsum += (tail - mean) * (tail - mean);
+#else
+    precise float sum = 0.f;
+    precise float correction = 0.f;
+    for (int t = tid; t < total; t += local_size_x)
+    {
+        float v = float(buffer_ld1(bottom_top_blob_data, offset + t)) - center;
+        precise float y = v - correction;
+        precise float next = sum + y;
+        correction = (next - sum) - y;
+        sum = next;
+    }
+    const float mean = workgroup_sum(sum, tid, 0) / norm_size;
+
+    precise float sqsum = 0.f;
+    correction = 0.f;
+    const bool compensate_variance = total > local_size_x * 64;
+    for (int t = tid; t < total; t += local_size_x)
+    {
+        float v = float(buffer_ld1(bottom_top_blob_data, offset + t)) - center;
+        precise float delta = v - mean;
+        if (compensate_variance)
+        {
+            precise float y = delta * delta - correction;
+            precise float next = sqsum + y;
+            correction = (next - sqsum) - y;
+            sqsum = next;
+        }
+        else
+        {
+            sqsum += delta * delta;
+        }
+    }
+#endif
+    const float inv_stddev = inversesqrt(workgroup_sum(sqsum, tid, 1) / norm_size + eps);
+
+    if (p.fused == 0)
+    {
+        if (tid == 0)
+        {
+            stats_data[channel * 3] = center;
+            stats_data[channel * 3 + 1] = mean;
+            stats_data[channel * 3 + 2] = inv_stddev;
+        }
+        return;
+    }
+
+    // every invocation must finish reading the input statistics before any in-place store
+    memoryBarrierBuffer();
+    barrier();
+
+    const float gamma = affine != 0 ? float(buffer_ld1(gamma_data, channel)) : 1.f;
+    const float beta = affine != 0 ? float(buffer_ld1(beta_data, channel)) : 0.f;
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+    for (int x = tid * 2; x < p.size; x += local_size_x * 2)
+    {
+        const int index = offset + x;
+        // the caller ensures channel starts are word-aligned for in-place fusion
+        if (x + 1 < p.size)
+        {
+            precise vec2 delta = (vec2(buffer_ld2(bottom_top_blob_data, index / 2)) - center) - mean;
+            buffer_st2(bottom_top_blob_data, index / 2, afpvec2(delta * inv_stddev * gamma + beta));
+            continue;
+        }
+#else
+    for (int x = tid; x < p.size; x += local_size_x)
+    {
+        const int index = offset + x;
+#endif
+        precise float delta = (float(buffer_ld1(bottom_top_blob_data, index)) - center) - mean;
+        buffer_st1(bottom_top_blob_data, index, afp(delta * inv_stddev * gamma + beta));
+    }
+}
