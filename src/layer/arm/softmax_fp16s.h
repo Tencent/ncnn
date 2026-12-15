@@ -842,19 +842,13 @@ static void softmax_fp16s(__fp16* _ptr, int elemcount, int elempack, size_t stri
 }
 #endif
 
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 int softmax_inplace_fp16s_asimdhp(Mat& bottom_top_blob, int axis, const Option& opt);
 #endif
 
 static int softmax_inplace_fp16s(Mat& bottom_top_blob, int axis, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_asimdhp())
-        return softmax_inplace_fp16s_asimdhp(bottom_top_blob, axis, opt);
-#endif
-
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
     const int dims = bottom_top_blob.dims;
     const int w = bottom_top_blob.w;
     const int h = bottom_top_blob.h;
@@ -1020,11 +1014,7 @@ static int softmax_inplace_fp16s(Mat& bottom_top_blob, int axis, const Option& o
     }
 
     return 0;
-
 #else
-    (void)bottom_top_blob;
-    (void)axis;
-    (void)opt;
-    return 0;
-#endif
+    return softmax_inplace_fp16s_asimdhp(bottom_top_blob, axis, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }

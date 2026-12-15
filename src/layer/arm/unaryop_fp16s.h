@@ -621,19 +621,13 @@ struct unary_op_log1p_fp16s
 } // namespace UnaryOp_arm_functor
 #endif
 
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 int unaryop_fp16s_asimdhp(Mat& bottom_top_blob, int op_type, const Option& opt);
 #endif
 
 static int unaryop_fp16s(Mat& bottom_top_blob, int op_type, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_asimdhp())
-        return unaryop_fp16s_asimdhp(bottom_top_blob, op_type, opt);
-#endif
-
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
     using namespace UnaryOp_arm_functor;
 
     if (op_type == UnaryOp::Operation_ABS)
@@ -721,11 +715,7 @@ static int unaryop_fp16s(Mat& bottom_top_blob, int op_type, const Option& opt)
         return unary_op_inplace_fp16s<unary_op_log1p_fp16s>(bottom_top_blob, opt);
 
     return 0;
-
 #else
-    (void)bottom_top_blob;
-    (void)op_type;
-    (void)opt;
-    return 0;
-#endif
+    return unaryop_fp16s_asimdhp(bottom_top_blob, op_type, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }

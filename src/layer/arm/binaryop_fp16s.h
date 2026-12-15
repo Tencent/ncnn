@@ -1,7 +1,7 @@
 // Copyright 2022 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 void binary_op_vector_fp16s_asimdhp(const unsigned short* ptr, const unsigned short* ptr1, unsigned short* outptr, int aw, int bw, int ap, int bp, int op_type);
 #endif
 
@@ -442,18 +442,7 @@ static void binary_op_vector_fp16s(const unsigned short* _ptr, const unsigned sh
 
 static void binary_op_vector_fp16s(const unsigned short* ptr, const unsigned short* ptr1, unsigned short* outptr, int aw, int bw, int ap, int bp, int op_type)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__
     binary_op_vector_fp16s_asimdhp(ptr, ptr1, outptr, aw, bw, ap, bp, op_type);
-#else
-    (void)ptr;
-    (void)ptr1;
-    (void)outptr;
-    (void)aw;
-    (void)bw;
-    (void)ap;
-    (void)bp;
-    (void)op_type;
-#endif
 }
 
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC

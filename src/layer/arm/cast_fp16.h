@@ -40,7 +40,6 @@ static void cast_fp32_to_fp16(const Mat& bottom_blob, Mat& top_blob, const Optio
         const int packn_w = svcntw();
         const svbool_t _pg = svptrue_b32();
         const svbool_t _pgh = svptrue_b16();
-        const svfloat16_t _zero = svdup_n_f16(0.f);
         for (; i + packn <= size; i += packn)
         {
             svfloat32_t _p0 = svld1_f32(_pg, ptr);
@@ -57,10 +56,9 @@ static void cast_fp32_to_fp16(const Mat& bottom_blob, Mat& top_blob, const Optio
         {
             const int ii = i - i0;
             const svbool_t _pg1 = svwhilelt_b32((unsigned int)i, (unsigned int)size);
-            const svbool_t _pgh1 = svwhilelt_b16((unsigned int)i, (unsigned int)size);
             svfloat32_t _p = svld1_f32(_pg1, ptr + ii);
-            svfloat16_t _p_fp16 = svuzp1_f16(svcvt_f16_f32_x(_pg1, _p), _zero);
-            svst1_f16(_pgh1, (__fp16*)outptr + ii, _p_fp16);
+            svfloat16_t _p_fp16 = svcvt_f16_f32_x(_pg1, _p);
+            svst1h_u32(_pg1, outptr + ii, svreinterpret_u32_f16(_p_fp16));
         }
 #elif __ARM_NEON && (__ARM_FP & 2)
         for (; i + 15 < size; i += 16)
@@ -246,8 +244,7 @@ static void cast_fp16_to_fp32(const Mat& bottom_blob, Mat& top_blob, const Optio
         {
             const int ii = i - i0;
             const svbool_t _pg1 = svwhilelt_b32((unsigned int)i, (unsigned int)size);
-            const svbool_t _pgh1 = svwhilelt_b16((unsigned int)i, (unsigned int)size);
-            svfloat16_t _p_fp16 = svzip1_f16(svld1_f16(_pgh1, (const __fp16*)ptr + ii), _zero);
+            svfloat16_t _p_fp16 = svreinterpret_f16_u32(svld1uh_u32(_pg1, ptr + ii));
             svfloat32_t _p = svcvt_f32_f16_x(_pg1, _p_fp16);
             svst1_f32(_pg1, outptr + ii, _p);
         }

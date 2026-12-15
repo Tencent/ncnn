@@ -992,10 +992,15 @@ int Deconvolution_arm::create_pipeline_fp16s(const Option& opt)
 
 int Deconvolution_arm::forward_fp16s(const Mat& bottom_blob, Mat& top_blob, const Option& opt) const
 {
+    // deconvolv with NxN kernel
+    // value = value + bias
+
     const int w = bottom_blob.w;
     const int h = bottom_blob.h;
     const size_t elemsize = bottom_blob.elemsize;
     const int elempack = bottom_blob.elempack;
+
+    //     NCNN_LOGE("Deconvolution input %d x %d  pad = %d %d  ksize=%d %d  stride=%d %d", w, h, pad_w, pad_h, kernel_w, kernel_h, stride_w, stride_h);
 
     const int kernel_extent_w = dilation_w * (kernel_w - 1) + 1;
     const int kernel_extent_h = dilation_h * (kernel_h - 1) + 1;
@@ -1029,10 +1034,15 @@ int Deconvolution_arm::forward_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
 
 int Deconvolution_arm::forward_fp16sa(const Mat& bottom_blob, Mat& top_blob, const Option& opt) const
 {
+    // deconvolv with NxN kernel
+    // value = value + bias
+
     const int w = bottom_blob.w;
     const int h = bottom_blob.h;
     const size_t elemsize = bottom_blob.elemsize;
     const int elempack = bottom_blob.elempack;
+
+    //     NCNN_LOGE("Deconvolution input %d x %d  pad = %d %d  ksize=%d %d  stride=%d %d", w, h, pad_w, pad_h, kernel_w, kernel_h, stride_w, stride_h);
 
     const int kernel_extent_w = dilation_w * (kernel_w - 1) + 1;
     const int kernel_extent_h = dilation_h * (kernel_h - 1) + 1;
@@ -1061,6 +1071,7 @@ int Deconvolution_arm::forward_fp16sa(const Mat& bottom_blob, Mat& top_blob, con
 
     if (opt.use_sgemm_convolution)
     {
+        // sgemm
         Mat bottom_blob_2 = bottom_blob;
         bottom_blob_2.w = bottom_blob.w * bottom_blob.h;
         bottom_blob_2.h = 1;
@@ -1079,7 +1090,8 @@ int Deconvolution_arm::forward_fp16sa(const Mat& bottom_blob, Mat& top_blob, con
     }
     else
     {
-        const bool activation_unfused = deconvolution_fp16sa(bottom_blob, top_blob_bordered, weight_data_tm, bias_data, bias_data_fp16, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, num_output, bias_term, activation_type, activation_params, opt);
+        bool activation_unfused;
+        deconvolution_fp16sa(bottom_blob, top_blob_bordered, weight_data_tm, bias_data, bias_data_fp16, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, num_output, bias_term, activation_type, activation_params, activation_unfused, opt);
         if (activation_unfused && activation)
             activation->forward_inplace(top_blob_bordered, opt);
     }

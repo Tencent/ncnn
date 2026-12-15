@@ -789,10 +789,7 @@ int ConvolutionDepthWise_arm::forward_fp16s(const Mat& bottom_blob, Mat& top_blo
     // depth-wise
     if (channels * elempack == group && group == num_output)
     {
-        int activation_unfused = convolutiondepthwise_fp16s(bottom_blob_bordered, top_blob, weight_data_tm, bias_data, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, group, bias_term, activation_type, activation_params, opt);
-        if (activation_unfused && activation)
-            activation->forward_inplace(top_blob, opt);
-
+        convolutiondepthwise_fp16s(bottom_blob_bordered, top_blob, weight_data_tm, bias_data, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, group, bias_term, activation_type, activation_params, opt);
         return 0;
     }
 
@@ -888,7 +885,8 @@ int ConvolutionDepthWise_arm::forward_fp16sa(const Mat& bottom_blob, Mat& top_bl
     // depth-wise
     if (channels * elempack == group && group == num_output)
     {
-        int activation_unfused = convolutiondepthwise_fp16sa(bottom_blob_bordered, top_blob, weight_data_tm, bias_data, bias_data_fp16, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, group, bias_term, activation_type, activation_params, opt);
+        bool activation_unfused;
+        convolutiondepthwise_fp16sa(bottom_blob_bordered, top_blob, weight_data_tm, bias_data, bias_data_fp16, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, group, bias_term, activation_type, activation_params, activation_unfused, opt);
         if (activation_unfused && activation)
             activation->forward_inplace(top_blob, opt);
 

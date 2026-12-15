@@ -271,19 +271,13 @@ static void layernorm_fp16s(__fp16* ptr, const float* gamma_ptr, const float* be
 }
 #endif
 
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 int layernorm_inplace_fp16s_asimdhp(Mat& bottom_top_blob, int affine_size, float eps, const Mat& gamma_data, const Mat& beta_data, const Option& opt);
 #endif
 
 static int layernorm_inplace_fp16s(Mat& bottom_top_blob, int affine_size, float eps, const Mat& gamma_data, const Mat& beta_data, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_asimdhp())
-        return layernorm_inplace_fp16s_asimdhp(bottom_top_blob, affine_size, eps, gamma_data, beta_data, opt);
-#endif
-
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
     const int dims = bottom_top_blob.dims;
     const int w = bottom_top_blob.w;
     const int h = bottom_top_blob.h;
@@ -377,14 +371,7 @@ static int layernorm_inplace_fp16s(Mat& bottom_top_blob, int affine_size, float 
     }
 
     return 0;
-
 #else
-    (void)bottom_top_blob;
-    (void)affine_size;
-    (void)eps;
-    (void)gamma_data;
-    (void)beta_data;
-    (void)opt;
-    return 0;
-#endif
+    return layernorm_inplace_fp16s_asimdhp(bottom_top_blob, affine_size, eps, gamma_data, beta_data, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }

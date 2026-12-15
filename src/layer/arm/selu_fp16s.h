@@ -1,20 +1,14 @@
 // Copyright 2026 Futz12 <pchar.cn>
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 int selu_fp16s_asimdhp(Mat& bottom_top_blob, float alpha, float lambda, const Option& opt);
 int selu_fp16sa_asimdhp(Mat& bottom_top_blob, float alpha, float lambda, const Option& opt);
 #endif
 
 static int selu_fp16s(Mat& bottom_top_blob, float alpha, float lambda, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_asimdhp())
-        return selu_fp16s_asimdhp(bottom_top_blob, alpha, lambda, opt);
-#endif
-
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
     int d = bottom_top_blob.d;
@@ -66,25 +60,14 @@ static int selu_fp16s(Mat& bottom_top_blob, float alpha, float lambda, const Opt
     }
 
     return 0;
-
 #else
-    (void)bottom_top_blob;
-    (void)alpha;
-    (void)lambda;
-    (void)opt;
-    return 0;
-#endif
+    return selu_fp16s_asimdhp(bottom_top_blob, alpha, lambda, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static int selu_fp16sa(Mat& bottom_top_blob, float alpha, float lambda, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_asimdhp())
-        return selu_fp16sa_asimdhp(bottom_top_blob, alpha, lambda, opt);
-#endif
-
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
     int d = bottom_top_blob.d;
@@ -165,12 +148,7 @@ static int selu_fp16sa(Mat& bottom_top_blob, float alpha, float lambda, const Op
     }
 
     return 0;
-
 #else
-    (void)bottom_top_blob;
-    (void)alpha;
-    (void)lambda;
-    (void)opt;
-    return 0;
-#endif
+    return selu_fp16sa_asimdhp(bottom_top_blob, alpha, lambda, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }

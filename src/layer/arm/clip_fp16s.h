@@ -1,17 +1,12 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 int clip_fp16s_asimdhp(Mat& bottom_top_blob, float min, float max, const Option& opt);
 #endif
 
 static int clip_fp16s(Mat& bottom_top_blob, float min, float max, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_asimdhp())
-        return clip_fp16s_asimdhp(bottom_top_blob, min, max, opt);
-#endif
-
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
@@ -158,6 +153,6 @@ static int clip_fp16s(Mat& bottom_top_blob, float min, float max, const Option& 
 
     return 0;
 #else
-    return 0;
+    return clip_fp16s_asimdhp(bottom_top_blob, min, max, opt);
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }

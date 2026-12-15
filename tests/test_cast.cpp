@@ -490,8 +490,11 @@ static int test_cast_sve()
     const int vlenb = ncnn::cpu_arm_sve_vlenb();
     const ncnn::Mat a = RandomMat(5, 3, vlenb);
     const ncnn::Mat a8 = RandomS8Mat(5, 3, vlenb);
+    const ncnn::Mat tail = RandomMat(vlenb - 1);
 
     return 0
+           || test_cast_cpu(tail, 1, 2)
+           || test_cast_cpu(tail, 2, 1)
            || test_cast_cpu_packed(a, 1, 2, vlenb / 4)
            || test_cast_cpu_packed(a, 2, 1, vlenb / 2)
            || test_cast_cpu_packed(a, 1, 4, vlenb / 4)

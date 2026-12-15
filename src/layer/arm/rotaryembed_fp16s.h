@@ -1,22 +1,14 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 void rotaryembed_fp16s_asimdhp(const Mat& bottom_blob, const Mat& cos_cache, const Mat& sin_cache, Mat& top_blob, int interleaved, const Option& opt);
 void rotaryembed_fp16sa_asimdhp(const Mat& bottom_blob, const Mat& cos_cache, const Mat& sin_cache, Mat& top_blob, int interleaved, const Option& opt);
 #endif
 
 static void rotaryembed_fp16s(const Mat& bottom_blob, const Mat& cos_cache, const Mat& sin_cache, Mat& top_blob, int interleaved, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_asimdhp())
-    {
-        rotaryembed_fp16s_asimdhp(bottom_blob, cos_cache, sin_cache, top_blob, interleaved, opt);
-        return;
-    }
-#endif
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
     const int embed_dim = bottom_blob.w;
     const int seqlen = bottom_blob.h;
     const int num_heads = bottom_blob.c;
@@ -178,28 +170,14 @@ static void rotaryembed_fp16s(const Mat& bottom_blob, const Mat& cos_cache, cons
             }
         }
     }
-
 #else
-    (void)bottom_blob;
-    (void)cos_cache;
-    (void)sin_cache;
-    (void)top_blob;
-    (void)interleaved;
-    (void)opt;
-#endif
+    rotaryembed_fp16s_asimdhp(bottom_blob, cos_cache, sin_cache, top_blob, interleaved, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static void rotaryembed_fp16sa(const Mat& bottom_blob, const Mat& cos_cache, const Mat& sin_cache, Mat& top_blob, int interleaved, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_asimdhp())
-    {
-        rotaryembed_fp16sa_asimdhp(bottom_blob, cos_cache, sin_cache, top_blob, interleaved, opt);
-        return;
-    }
-#endif
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
     const int embed_dim = bottom_blob.w;
     const int seqlen = bottom_blob.h;
     const int num_heads = bottom_blob.c;
@@ -296,13 +274,7 @@ static void rotaryembed_fp16sa(const Mat& bottom_blob, const Mat& cos_cache, con
             }
         }
     }
-
 #else
-    (void)bottom_blob;
-    (void)cos_cache;
-    (void)sin_cache;
-    (void)top_blob;
-    (void)interleaved;
-    (void)opt;
-#endif
+    rotaryembed_fp16sa_asimdhp(bottom_blob, cos_cache, sin_cache, top_blob, interleaved, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }

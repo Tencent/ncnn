@@ -808,6 +808,7 @@ int GRU_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top
 #if NCNN_ARM82
 int GRU_arm::create_pipeline_fp16s(const Option& opt)
 {
+    // pack RUN
     const int num_directions = direction == 2 ? 2 : 1;
     const int size = weight_data_size / num_directions / num_output / 3;
 

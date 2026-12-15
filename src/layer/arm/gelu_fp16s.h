@@ -1,20 +1,14 @@
 // Copyright 2023 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 int gelu_fp16s_asimdhp(Mat& bottom_top_blob, int fast_gelu, const Option& opt);
 int gelu_fp16sa_asimdhp(Mat& bottom_top_blob, int fast_gelu, const Option& opt);
 #endif
 
 static int gelu_fp16s(Mat& bottom_top_blob, int fast_gelu, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_asimdhp())
-        return gelu_fp16s_asimdhp(bottom_top_blob, fast_gelu, opt);
-#endif
-
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
     int d = bottom_top_blob.d;
@@ -76,24 +70,14 @@ static int gelu_fp16s(Mat& bottom_top_blob, int fast_gelu, const Option& opt)
     }
 
     return 0;
-
 #else
-    (void)bottom_top_blob;
-    (void)fast_gelu;
-    (void)opt;
-    return 0;
-#endif
+    return gelu_fp16s_asimdhp(bottom_top_blob, fast_gelu, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static int gelu_fp16sa(Mat& bottom_top_blob, int fast_gelu, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_asimdhp())
-        return gelu_fp16sa_asimdhp(bottom_top_blob, fast_gelu, opt);
-#endif
-
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
     int d = bottom_top_blob.d;
@@ -153,11 +137,7 @@ static int gelu_fp16sa(Mat& bottom_top_blob, int fast_gelu, const Option& opt)
     }
 
     return 0;
-
 #else
-    (void)bottom_top_blob;
-    (void)fast_gelu;
-    (void)opt;
-    return 0;
-#endif
+    return gelu_fp16sa_asimdhp(bottom_top_blob, fast_gelu, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }

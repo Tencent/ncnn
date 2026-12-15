@@ -161,6 +161,19 @@ static int test_permute_load_param()
 }
 #endif // NCNN_VALIDATION
 
+#if NCNN_ARM86SVE
+static int test_permute_sve()
+{
+    if (!ncnn::cpu_support_arm_sve())
+        return 0;
+
+    const int packn = ncnn::cpu_arm_sve_vlenb() / 4;
+    return 0
+           || test_permute(RandomMat(5, packn), 1)
+           || test_permute(RandomMat(5, 3 * packn), 1);
+}
+#endif // NCNN_ARM86SVE
+
 int main()
 {
     SRAND(7767517);
@@ -170,6 +183,9 @@ int main()
            || test_permute_1()
            || test_permute_2()
            || test_permute_3()
+#if NCNN_ARM86SVE
+           || test_permute_sve()
+#endif // NCNN_ARM86SVE
 #if NCNN_VALIDATION
            || test_permute_load_param()
 #endif // NCNN_VALIDATION

@@ -1,7 +1,7 @@
 // Copyright 2022 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 void gemm_transB_packed_tile_fp16sa_asimdhp(const Mat& AT_tile, const Mat& BT_tile, const Mat& CT_tile, Mat& topT_tile, Mat& top_blob, int broadcast_type_C, int i, int max_ii, int j, int max_jj, int k, int max_kk, bool k_end);
 void scale_fp16sa_asimdhp(const Mat& src, Mat& dst, float scale, int nT);
 #endif
@@ -2447,23 +2447,9 @@ static void gemm_transB_packed_tile_fp16sa(const Mat& AT_tile, const Mat& BT_til
 
         pAT += max_kk;
     }
-#elif NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__
-    gemm_transB_packed_tile_fp16sa_asimdhp(AT_tile, BT_tile, CT_tile, topT_tile, top_blob, broadcast_type_C, i, max_ii, j, max_jj, k, max_kk, k_end);
 #else
-    (void)AT_tile;
-    (void)BT_tile;
-    (void)CT_tile;
-    (void)topT_tile;
-    (void)top_blob;
-    (void)broadcast_type_C;
-    (void)i;
-    (void)max_ii;
-    (void)j;
-    (void)max_jj;
-    (void)k;
-    (void)max_kk;
-    (void)k_end;
-#endif
+    gemm_transB_packed_tile_fp16sa_asimdhp(AT_tile, BT_tile, CT_tile, topT_tile, top_blob, broadcast_type_C, i, max_ii, j, max_jj, k, max_kk, k_end);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static void scale_fp16sa(const Mat& src, Mat& dst, float scale, int nT)
@@ -2476,16 +2462,11 @@ static void scale_fp16sa(const Mat& src, Mat& dst, float scale, int nT)
     #pragma omp parallel for num_threads(nT)
     for (int i = 0; i < size; i++)
     {
-        outptr[i] = ptr[i] * (__fp16)scale;
+        outptr[i] = ptr[i] * scale;
     }
-#elif NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__
-    scale_fp16sa_asimdhp(src, dst, scale, nT);
 #else
-    (void)src;
-    (void)dst;
-    (void)scale;
-    (void)nT;
-#endif
+    scale_fp16sa_asimdhp(src, dst, scale, nT);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static void get_optimal_tile_mnk_fp16sa(int M, int N, int K, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, int& TILE_M, int& TILE_N, int& TILE_K, int nT)

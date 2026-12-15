@@ -1,19 +1,14 @@
 // Copyright 2022 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 int eltwise_fp16s_asimdhp(const std::vector<Mat>& bottom_blobs, Mat& top_blob, int op_type, const Mat& coeffs, const Option& opt);
 int eltwise_fp16sa_asimdhp(const std::vector<Mat>& bottom_blobs, Mat& top_blob, int op_type, const Mat& coeffs, const Option& opt);
 #endif
 
 static int eltwise_fp16s(const std::vector<Mat>& bottom_blobs, Mat& top_blob, int op_type, const Mat& coeffs, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_asimdhp())
-        return eltwise_fp16s_asimdhp(bottom_blobs, top_blob, op_type, coeffs, opt);
-#endif
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
     const Mat& bottom_blob = bottom_blobs[0];
     int w = bottom_blob.w;
     int h = bottom_blob.h;
@@ -1066,25 +1061,14 @@ static int eltwise_fp16s(const std::vector<Mat>& bottom_blobs, Mat& top_blob, in
     }
 
     return 0;
-
 #else
-    (void)bottom_blobs;
-    (void)top_blob;
-    (void)op_type;
-    (void)coeffs;
-    (void)opt;
-    return 0;
-#endif
+    return eltwise_fp16s_asimdhp(bottom_blobs, top_blob, op_type, coeffs, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static int eltwise_fp16sa(const std::vector<Mat>& bottom_blobs, Mat& top_blob, int op_type, const Mat& coeffs, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_asimdhp())
-        return eltwise_fp16sa_asimdhp(bottom_blobs, top_blob, op_type, coeffs, opt);
-#endif
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
     if (bottom_blobs.size() == 2)
     {
         // fast path without fp32 accumulator
@@ -1463,13 +1447,7 @@ static int eltwise_fp16sa(const std::vector<Mat>& bottom_blobs, Mat& top_blob, i
     }
 
     return 0;
-
 #else
-    (void)bottom_blobs;
-    (void)top_blob;
-    (void)op_type;
-    (void)coeffs;
-    (void)opt;
-    return 0;
-#endif
+    return eltwise_fp16sa_asimdhp(bottom_blobs, top_blob, op_type, coeffs, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }

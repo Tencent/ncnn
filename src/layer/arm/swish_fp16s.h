@@ -1,20 +1,14 @@
 // Copyright 2022 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 int swish_fp16s_asimdhp(Mat& bottom_top_blob, const Option& opt);
 int swish_fp16sa_asimdhp(Mat& bottom_top_blob, const Option& opt);
 #endif
 
 static int swish_fp16s(Mat& bottom_top_blob, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_asimdhp())
-        return swish_fp16s_asimdhp(bottom_top_blob, opt);
-#endif
-
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
     int d = bottom_top_blob.d;
@@ -77,23 +71,14 @@ static int swish_fp16s(Mat& bottom_top_blob, const Option& opt)
     }
 
     return 0;
-
 #else
-    (void)bottom_top_blob;
-    (void)opt;
-    return 0;
-#endif
+    return swish_fp16s_asimdhp(bottom_top_blob, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static int swish_fp16sa(Mat& bottom_top_blob, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_asimdhp())
-        return swish_fp16sa_asimdhp(bottom_top_blob, opt);
-#endif
-
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
     int d = bottom_top_blob.d;
@@ -160,10 +145,7 @@ static int swish_fp16sa(Mat& bottom_top_blob, const Option& opt)
     }
 
     return 0;
-
 #else
-    (void)bottom_top_blob;
-    (void)opt;
-    return 0;
-#endif
+    return swish_fp16sa_asimdhp(bottom_top_blob, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }

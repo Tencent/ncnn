@@ -1,23 +1,14 @@
 // Copyright 2022 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 int prelu_fp16s_asimdhp(Mat& bottom_top_blob, int num_slope, const Mat& slope_data, const Option& opt);
-#endif
-
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 int prelu_fp16sa_asimdhp(Mat& bottom_top_blob, int num_slope, const Mat& slope_data, const Option& opt);
 #endif
 
 static int prelu_fp16s(Mat& bottom_top_blob, int num_slope, const Mat& slope_data, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_asimdhp())
-        return prelu_fp16s_asimdhp(bottom_top_blob, num_slope, slope_data, opt);
-#endif
-
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
     int dims = bottom_top_blob.dims;
     int elempack = bottom_top_blob.elempack;
 
@@ -228,25 +219,14 @@ static int prelu_fp16s(Mat& bottom_top_blob, int num_slope, const Mat& slope_dat
     }
 
     return 0;
-
 #else
-    (void)bottom_top_blob;
-    (void)num_slope;
-    (void)slope_data;
-    (void)opt;
-    return 0;
-#endif
+    return prelu_fp16s_asimdhp(bottom_top_blob, num_slope, slope_data, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static int prelu_fp16sa(Mat& bottom_top_blob, int num_slope, const Mat& slope_data, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_asimdhp())
-        return prelu_fp16sa_asimdhp(bottom_top_blob, num_slope, slope_data, opt);
-#endif
-
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
     int dims = bottom_top_blob.dims;
     int elempack = bottom_top_blob.elempack;
 
@@ -569,12 +549,7 @@ static int prelu_fp16sa(Mat& bottom_top_blob, int num_slope, const Mat& slope_da
     }
 
     return 0;
-
 #else
-    (void)bottom_top_blob;
-    (void)num_slope;
-    (void)slope_data;
-    (void)opt;
-    return 0;
-#endif
+    return prelu_fp16sa_asimdhp(bottom_top_blob, num_slope, slope_data, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }

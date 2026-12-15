@@ -1,19 +1,14 @@
 // Copyright 2022 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 int pooling_fp16s_asimdhp(const Mat& bottom_blob, const Mat& bottom_blob_bordered, Mat& top_blob, int pooling_type, int kernel_w, int kernel_h, int stride_w, int stride_h, int pad_left, int pad_right, int pad_top, int pad_bottom, int global_pooling, int pad_mode, int avgpool_count_include_pad, const Option& opt);
 int pooling_fp16sa_asimdhp(const Mat& bottom_blob, const Mat& bottom_blob_bordered, Mat& top_blob, int pooling_type, int kernel_w, int kernel_h, int stride_w, int stride_h, int pad_left, int pad_right, int pad_top, int pad_bottom, int global_pooling, int pad_mode, int avgpool_count_include_pad, const Option& opt);
 #endif
 
 static int pooling_fp16s(const Mat& bottom_blob, const Mat& bottom_blob_bordered, Mat& top_blob, int pooling_type, int kernel_w, int kernel_h, int stride_w, int stride_h, int pad_left, int pad_right, int pad_top, int pad_bottom, int global_pooling, int pad_mode, int avgpool_count_include_pad, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_asimdhp())
-        return pooling_fp16s_asimdhp(bottom_blob, bottom_blob_bordered, top_blob, pooling_type, kernel_w, kernel_h, stride_w, stride_h, pad_left, pad_right, pad_top, pad_bottom, global_pooling, pad_mode, avgpool_count_include_pad, opt);
-#endif
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
     // max value in NxN window
     // avg value in NxN window
 
@@ -472,36 +467,14 @@ static int pooling_fp16s(const Mat& bottom_blob, const Mat& bottom_blob_bordered
     }
 
     return 0;
-
 #else
-    (void)bottom_blob;
-    (void)bottom_blob_bordered;
-    (void)top_blob;
-    (void)pooling_type;
-    (void)kernel_w;
-    (void)kernel_h;
-    (void)stride_w;
-    (void)stride_h;
-    (void)pad_left;
-    (void)pad_right;
-    (void)pad_top;
-    (void)pad_bottom;
-    (void)global_pooling;
-    (void)pad_mode;
-    (void)avgpool_count_include_pad;
-    (void)opt;
-    return 0;
-#endif
+    return pooling_fp16s_asimdhp(bottom_blob, bottom_blob_bordered, top_blob, pooling_type, kernel_w, kernel_h, stride_w, stride_h, pad_left, pad_right, pad_top, pad_bottom, global_pooling, pad_mode, avgpool_count_include_pad, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static int pooling_fp16sa(const Mat& bottom_blob, const Mat& bottom_blob_bordered, Mat& top_blob, int pooling_type, int kernel_w, int kernel_h, int stride_w, int stride_h, int pad_left, int pad_right, int pad_top, int pad_bottom, int global_pooling, int pad_mode, int avgpool_count_include_pad, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_asimdhp())
-        return pooling_fp16sa_asimdhp(bottom_blob, bottom_blob_bordered, top_blob, pooling_type, kernel_w, kernel_h, stride_w, stride_h, pad_left, pad_right, pad_top, pad_bottom, global_pooling, pad_mode, avgpool_count_include_pad, opt);
-#endif
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
     // max value in NxN window
     // avg value in NxN window
 
@@ -840,24 +813,7 @@ static int pooling_fp16sa(const Mat& bottom_blob, const Mat& bottom_blob_bordere
     }
 
     return 0;
-
 #else
-    (void)bottom_blob;
-    (void)bottom_blob_bordered;
-    (void)top_blob;
-    (void)pooling_type;
-    (void)kernel_w;
-    (void)kernel_h;
-    (void)stride_w;
-    (void)stride_h;
-    (void)pad_left;
-    (void)pad_right;
-    (void)pad_top;
-    (void)pad_bottom;
-    (void)global_pooling;
-    (void)pad_mode;
-    (void)avgpool_count_include_pad;
-    (void)opt;
-    return 0;
-#endif
+    return pooling_fp16sa_asimdhp(bottom_blob, bottom_blob_bordered, top_blob, pooling_type, kernel_w, kernel_h, stride_w, stride_h, pad_left, pad_right, pad_top, pad_bottom, global_pooling, pad_mode, avgpool_count_include_pad, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }

@@ -1,11 +1,11 @@
 // Copyright 2022 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 void deconvolution_transform_kernel_fp16s_asimdhp(const Mat& kernel, Mat& kernel_tm, int num_input, int num_output, int kernel_w, int kernel_h, int elempack, int out_elempack);
 void deconvolution_fp16s_asimdhp(const Mat& bottom_blob, Mat& top_blob_bordered, const Mat& weight_data_tm, const Mat& bias_data, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int num_output, int bias_term, int activation_type, const Mat& activation_params, const Option& opt);
 void deconvolution_col2im_fp16sa_asimdhp(const Mat& top_col2im, Mat& top_blob_bordered, const Mat& bias_data, const Mat& bias_data_fp16, int input_w, int input_h, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, const Option& opt);
-bool deconvolution_fp16sa_asimdhp(const Mat& bottom_blob, Mat& top_blob_bordered, const Mat& weight_data_tm, const Mat& bias_data, const Mat& bias_data_fp16, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int num_output, int bias_term, int activation_type, const Mat& activation_params, const Option& opt);
+void deconvolution_fp16sa_asimdhp(const Mat& bottom_blob, Mat& top_blob_bordered, const Mat& weight_data_tm, const Mat& bias_data, const Mat& bias_data_fp16, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int num_output, int bias_term, int activation_type, const Mat& activation_params, bool& activation_unfused, const Option& opt);
 #endif
 
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
@@ -511,7 +511,7 @@ static void deconvolution_col2im_fp16sa(const Mat& top_col2im, Mat& top_blob_bor
     }
 }
 
-static bool deconvolution_fp16sa(const Mat& bottom_blob, Mat& top_blob_bordered, const Mat& weight_data_tm, const Mat& bias_data, const Mat& bias_data_fp16, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int num_output, int bias_term, int activation_type, const Mat& activation_params, const Option& opt)
+static void deconvolution_fp16sa(const Mat& bottom_blob, Mat& top_blob_bordered, const Mat& weight_data_tm, const Mat& bias_data, const Mat& bias_data_fp16, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int num_output, int bias_term, int activation_type, const Mat& activation_params, bool& activation_unfused, const Option& opt)
 {
     const int w = bottom_blob.w;
     const int h = bottom_blob.h;
@@ -524,6 +524,8 @@ static bool deconvolution_fp16sa(const Mat& bottom_blob, Mat& top_blob_bordered,
     const int kernel_extent_w = dilation_w * (kernel_w - 1) + 1;
     const int kernel_extent_h = dilation_h * (kernel_h - 1) + 1;
     const int maxk = kernel_w * kernel_h;
+
+    activation_unfused = false;
 
     if (elempack == 8 && out_elempack == 8)
     {
@@ -1143,8 +1145,7 @@ static bool deconvolution_fp16sa(const Mat& bottom_blob, Mat& top_blob_bordered,
         if (kernel_w == 4 && kernel_h == 4 && stride_w == 2 && stride_h == 2 && dilation_w == 1 && dilation_h == 1)
         {
             deconv4x4s2_fp16sa_neon(bottom_blob, top_blob_bordered, weight_data_tm, bias_data_fp16, opt);
-
-            return true;
+            activation_unfused = true;
         }
         else
         {
@@ -1217,95 +1218,28 @@ static bool deconvolution_fp16sa(const Mat& bottom_blob, Mat& top_blob_bordered,
             }
         }
     }
-
-    return false;
 }
 
 #else // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 
 static void deconvolution_transform_kernel_fp16s(const Mat& kernel, Mat& kernel_tm, int num_input, int num_output, int kernel_w, int kernel_h, int elempack, int out_elempack)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__
     deconvolution_transform_kernel_fp16s_asimdhp(kernel, kernel_tm, num_input, num_output, kernel_w, kernel_h, elempack, out_elempack);
-#else
-    (void)kernel;
-    (void)kernel_tm;
-    (void)num_input;
-    (void)num_output;
-    (void)kernel_w;
-    (void)kernel_h;
-    (void)elempack;
-    (void)out_elempack;
-#endif
 }
 
 static void deconvolution_fp16s(const Mat& bottom_blob, Mat& top_blob_bordered, const Mat& weight_data_tm, const Mat& bias_data, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int num_output, int bias_term, int activation_type, const Mat& activation_params, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__
     deconvolution_fp16s_asimdhp(bottom_blob, top_blob_bordered, weight_data_tm, bias_data, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, num_output, bias_term, activation_type, activation_params, opt);
-#else
-    (void)bottom_blob;
-    (void)top_blob_bordered;
-    (void)weight_data_tm;
-    (void)bias_data;
-    (void)kernel_w;
-    (void)kernel_h;
-    (void)dilation_w;
-    (void)dilation_h;
-    (void)stride_w;
-    (void)stride_h;
-    (void)num_output;
-    (void)bias_term;
-    (void)activation_type;
-    (void)activation_params;
-    (void)opt;
-#endif
 }
 
 static void deconvolution_col2im_fp16sa(const Mat& top_col2im, Mat& top_blob_bordered, const Mat& bias_data, const Mat& bias_data_fp16, int input_w, int input_h, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__
     deconvolution_col2im_fp16sa_asimdhp(top_col2im, top_blob_bordered, bias_data, bias_data_fp16, input_w, input_h, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, opt);
-#else
-    (void)top_col2im;
-    (void)top_blob_bordered;
-    (void)bias_data;
-    (void)bias_data_fp16;
-    (void)input_w;
-    (void)input_h;
-    (void)kernel_w;
-    (void)kernel_h;
-    (void)dilation_w;
-    (void)dilation_h;
-    (void)stride_w;
-    (void)stride_h;
-    (void)opt;
-#endif
 }
 
-static bool deconvolution_fp16sa(const Mat& bottom_blob, Mat& top_blob_bordered, const Mat& weight_data_tm, const Mat& bias_data, const Mat& bias_data_fp16, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int num_output, int bias_term, int activation_type, const Mat& activation_params, const Option& opt)
+static void deconvolution_fp16sa(const Mat& bottom_blob, Mat& top_blob_bordered, const Mat& weight_data_tm, const Mat& bias_data, const Mat& bias_data_fp16, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int num_output, int bias_term, int activation_type, const Mat& activation_params, bool& activation_unfused, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__
-    return deconvolution_fp16sa_asimdhp(bottom_blob, top_blob_bordered, weight_data_tm, bias_data, bias_data_fp16, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, num_output, bias_term, activation_type, activation_params, opt);
-#else
-    (void)bottom_blob;
-    (void)top_blob_bordered;
-    (void)weight_data_tm;
-    (void)bias_data;
-    (void)bias_data_fp16;
-    (void)kernel_w;
-    (void)kernel_h;
-    (void)dilation_w;
-    (void)dilation_h;
-    (void)stride_w;
-    (void)stride_h;
-    (void)num_output;
-    (void)bias_term;
-    (void)activation_type;
-    (void)activation_params;
-    (void)opt;
-    return false;
-#endif
+    deconvolution_fp16sa_asimdhp(bottom_blob, top_blob_bordered, weight_data_tm, bias_data, bias_data_fp16, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, num_output, bias_term, activation_type, activation_params, activation_unfused, opt);
 }
 
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC

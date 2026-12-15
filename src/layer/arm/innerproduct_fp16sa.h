@@ -1,7 +1,7 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 void innerproduct_gemm_fp16sa_asimdhp(const Mat& bottom_blob, Mat& top_blob, const Mat& weight_data_tm, const Mat& bias_data, const Mat& bias_data_fp16, int num_input, int num_output, int bias_term, int activation_type, const Mat& activation_params, const Option& opt);
 void innerproduct_pack8_fp16sa_asimdhp(const Mat& bottom_blob, Mat& top_blob, const Mat& weight_data_tm, const Mat& bias_data_fp16, int num_input, int num_output, int bias_term, int activation_type, const Mat& activation_params, const Option& opt);
 void innerproduct_pack4_fp16sa_asimdhp(const Mat& bottom_blob, Mat& top_blob, const Mat& weight_data_tm, const Mat& bias_data_fp16, int num_input, int num_output, int bias_term, int activation_type, const Mat& activation_params, const Option& opt);
@@ -10,14 +10,6 @@ void innerproduct_fp16sa_asimdhp(const Mat& bottom_blob, Mat& top_blob, const Ma
 
 static void innerproduct_gemm_fp16sa(const Mat& bottom_blob, Mat& top_blob, const Mat& weight_data_tm, const Mat& bias_data, const Mat& bias_data_fp16, int num_input, int num_output, int bias_term, int activation_type, const Mat& activation_params, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_asimdhp())
-    {
-        innerproduct_gemm_fp16sa_asimdhp(bottom_blob, top_blob, weight_data_tm, bias_data, bias_data_fp16, num_input, num_output, bias_term, activation_type, activation_params, opt);
-        return;
-    }
-#endif
-
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     const int h = bottom_blob.h;
     const int elempack = bottom_blob.elempack;
@@ -426,20 +418,13 @@ static void innerproduct_gemm_fp16sa(const Mat& bottom_blob, Mat& top_blob, cons
             }
         }
     }
-
+#else
+    innerproduct_gemm_fp16sa_asimdhp(bottom_blob, top_blob, weight_data_tm, bias_data, bias_data_fp16, num_input, num_output, bias_term, activation_type, activation_params, opt);
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static void innerproduct_pack8_fp16sa(const Mat& bottom_blob, Mat& top_blob, const Mat& weight_data_tm, const Mat& bias_data_fp16, int num_input, int num_output, int bias_term, int activation_type, const Mat& activation_params, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_asimdhp())
-    {
-        innerproduct_pack8_fp16sa_asimdhp(bottom_blob, top_blob, weight_data_tm, bias_data_fp16, num_input, num_output, bias_term, activation_type, activation_params, opt);
-        return;
-    }
-#endif
-
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     const int out_elempack = 8;
 
@@ -564,19 +549,13 @@ static void innerproduct_pack8_fp16sa(const Mat& bottom_blob, Mat& top_blob, con
         __fp16* outptr = (__fp16*)top_blob;
         vst1q_f16(outptr + p * 8, _sum0);
     }
+#else
+    innerproduct_pack8_fp16sa_asimdhp(bottom_blob, top_blob, weight_data_tm, bias_data_fp16, num_input, num_output, bias_term, activation_type, activation_params, opt);
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static void innerproduct_pack4_fp16sa(const Mat& bottom_blob, Mat& top_blob, const Mat& weight_data_tm, const Mat& bias_data_fp16, int num_input, int num_output, int bias_term, int activation_type, const Mat& activation_params, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_asimdhp())
-    {
-        innerproduct_pack4_fp16sa_asimdhp(bottom_blob, top_blob, weight_data_tm, bias_data_fp16, num_input, num_output, bias_term, activation_type, activation_params, opt);
-        return;
-    }
-#endif
-
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     const int out_elempack = 4;
 
@@ -701,19 +680,13 @@ static void innerproduct_pack4_fp16sa(const Mat& bottom_blob, Mat& top_blob, con
         __fp16* outptr = (__fp16*)top_blob;
         vst1_f16(outptr + p * 4, _sum0);
     }
+#else
+    innerproduct_pack4_fp16sa_asimdhp(bottom_blob, top_blob, weight_data_tm, bias_data_fp16, num_input, num_output, bias_term, activation_type, activation_params, opt);
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static void innerproduct_fp16sa(const Mat& bottom_blob, Mat& top_blob, const Mat& weight_data_tm, const Mat& bias_data, int num_input, int num_output, int bias_term, int activation_type, const Mat& activation_params, const Option& opt)
 {
-#if NCNN_RUNTIME_CPU && NCNN_ARM82 && __aarch64__ && !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    if (ncnn::cpu_support_arm_asimdhp())
-    {
-        innerproduct_fp16sa_asimdhp(bottom_blob, top_blob, weight_data_tm, bias_data, num_input, num_output, bias_term, activation_type, activation_params, opt);
-        return;
-    }
-#endif
-
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     // num_output
     #pragma omp parallel for num_threads(opt.num_threads)
@@ -759,5 +732,7 @@ static void innerproduct_fp16sa(const Mat& bottom_blob, Mat& top_blob, const Mat
         __fp16* outptr = (__fp16*)top_blob;
         outptr[p] = (__fp16)sum;
     }
+#else
+    innerproduct_fp16sa_asimdhp(bottom_blob, top_blob, weight_data_tm, bias_data, num_input, num_output, bias_term, activation_type, activation_params, opt);
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
