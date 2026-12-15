@@ -1,0 +1,132 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
+
+layout(constant_id = 0) const float eps = 0.001f;
+layout(constant_id = 1) const int affine = 0;
+layout(constant_id = 2) const int local_size_x = 128;
+
+layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
+layout(binding = 1) readonly buffer gamma_blob { sfpvec4 gamma_data[]; };
+layout(binding = 2) readonly buffer beta_blob { sfpvec4 beta_data[]; };
+layout(binding = 3) writeonly buffer stats_blob { vec4 stats_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int size;
+    int cstep;
+    int fused;
+} p;
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+shared vec4 sums[2][local_size_x];
+#else
+shared vec4 sums[local_size_x];
+#endif
+
+vec4 workgroup_sum(vec4 v, int tid, int pass)
+{
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    v = subgroupAdd(v);
+    if (gl_NumSubgroups == 1)
+        return v;
+
+    if (subgroupElect())
+        sums[pass][gl_SubgroupID] = v;
+    barrier();
+
+    v = vec4(0.f);
+    for (uint i = 0; i < gl_NumSubgroups; i++)
+        v += sums[pass][i];
+
+    return v;
+#else
+    sums[tid] = v;
+    barrier();
+
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    {
+        if (tid < stride)
+            sums[tid] += sums[tid + stride];
+        barrier();
+    }
+
+    v = sums[0];
+    barrier();
+
+    return v;
+#endif
+}
+
+void main()
+{
+    const int tid = int(gl_LocalInvocationID.x);
+    const int channel_pack = int(gl_WorkGroupID.y);
+    const int offset = channel_pack * p.cstep;
+    const int total = p.size;
+    const float norm_size = float(total);
+    const vec4 center = vec4(buffer_ld4(bottom_top_blob_data, offset));
+
+    precise vec4 sum = vec4(0.f);
+    precise vec4 correction = vec4(0.f);
+    for (int t = tid; t < total; t += local_size_x)
+    {
+        vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + t)) - center;
+        precise vec4 y = v - correction;
+        precise vec4 next = sum + y;
+        correction = (next - sum) - y;
+        sum = next;
+    }
+    const vec4 mean = workgroup_sum(sum, tid, 0) / norm_size;
+
+    precise vec4 sqsum = vec4(0.f);
+    correction = vec4(0.f);
+    const bool compensate_variance = total > local_size_x * 64;
+    for (int t = tid; t < total; t += local_size_x)
+    {
+        vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + t)) - center;
+        precise vec4 delta = v - mean;
+        if (compensate_variance)
+        {
+            precise vec4 y = delta * delta - correction;
+            precise vec4 next = sqsum + y;
+            correction = (next - sqsum) - y;
+            sqsum = next;
+        }
+        else
+        {
+            sqsum += delta * delta;
+        }
+    }
+    const vec4 inv_stddev = inversesqrt(workgroup_sum(sqsum, tid, 1) / norm_size + eps);
+
+    if (p.fused == 0)
+    {
+        if (tid == 0)
+        {
+            stats_data[channel_pack * 3] = center;
+            stats_data[channel_pack * 3 + 1] = mean;
+            stats_data[channel_pack * 3 + 2] = inv_stddev;
+        }
+        return;
+    }
+
+    // every invocation must finish reading the input statistics before any in-place store
+    memoryBarrierBuffer();
+    barrier();
+
+    const vec4 gamma = affine != 0 ? vec4(buffer_ld4(gamma_data, channel_pack)) : vec4(1.f);
+    const vec4 beta = affine != 0 ? vec4(buffer_ld4(beta_data, channel_pack)) : vec4(0.f);
+    for (int t = tid; t < total; t += local_size_x)
+    {
+        const int index = offset + t;
+        precise vec4 delta = (vec4(buffer_ld4(bottom_top_blob_data, index)) - center) - mean;
+        buffer_st4(bottom_top_blob_data, index, afpvec4(delta * inv_stddev * gamma + beta));
+    }
+}

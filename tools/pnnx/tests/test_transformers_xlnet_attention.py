@@ -12,6 +12,8 @@ if version.parse(torch.__version__) < version.parse('2.1'):
 from transformers import XLNetConfig
 from transformers.models.xlnet.modeling_xlnet import XLNetRelativeAttention
 
+import transformers
+
 class Model(nn.Module):
     def __init__(self):
         super(Model, self).__init__()
@@ -34,7 +36,10 @@ class Model(nn.Module):
 
         mask0 = torch.zeros_like(mask0)
 
-        out0 = self.attn0(h=x, g=None, attn_mask_h=mask0, attn_mask_g=None, r=r, seg_mat=None, head_mask=None, output_attentions=True)
+        if version.parse(transformers.__version__) < version.parse('5.0'):
+            out0 = self.attn0(h=x, g=None, attn_mask_h=mask0, attn_mask_g=None, r=r, seg_mat=None, head_mask=None, output_attentions=True)
+        else:
+            out0 = self.attn0(h=x, g=None, attn_mask_h=mask0, attn_mask_g=None, r=r, seg_mat=None, output_attentions=True)
 
         return out0[0]
 
@@ -61,6 +66,26 @@ def test():
     import test_transformers_xlnet_attention_pnnx
     b = test_transformers_xlnet_attention_pnnx.test_inference()
 
+    for a0, b0 in zip(a, b):
+        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+            return False
+
+    if version.parse(torch.__version__) < version.parse('2.11'):
+        return True
+
+    # export exported program
+    ep = torch.export.export(net, (x, r, mask0))
+    torch.export.save(ep, "test_transformers_xlnet_attention_export.pt2")
+
+    # exported program to pnnx
+    os.system("../src/pnnx test_transformers_xlnet_attention_export.pt2 fp16=0")
+
+    # pnnx inference
+    import test_transformers_xlnet_attention_export_pnnx
+    b = test_transformers_xlnet_attention_export_pnnx.test_inference()
+
+    if len(a) != len(b):
+        return False
     for a0, b0 in zip(a, b):
         if not torch.allclose(a0, b0, 1e-4, 1e-4):
             return False

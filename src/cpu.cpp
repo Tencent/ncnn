@@ -123,6 +123,10 @@
 #ifndef CPUFAMILY_ARM_THERA
 #define CPUFAMILY_ARM_THERA 0xab345f09
 #endif
+// A20 Pro
+#ifndef CPUFAMILY_ARM_BORNEO
+#define CPUFAMILY_ARM_BORNEO 0x7db56df1
+#endif
 // M3
 #ifndef CPUFAMILY_ARM_IBIZA
 #define CPUFAMILY_ARM_IBIZA 0xfa33415e
@@ -150,6 +154,10 @@
 // M5 Pro / M5 Max
 #ifndef CPUFAMILY_ARM_SOTRA
 #define CPUFAMILY_ARM_SOTRA 0xf76c5b1a
+#endif
+// M6
+#ifndef CPUFAMILY_ARM_KOMODO
+#define CPUFAMILY_ARM_KOMODO 0x6d0ccb0c
 #endif
 #endif // __APPLE__
 
@@ -264,6 +272,9 @@ static int g_cpu_support_x86_avx512_fp16;
 #if __riscv
 static int g_cpu_support_riscv_zfh;
 static int g_cpu_support_riscv_zvfh;
+static int g_cpu_support_riscv_zvfbfmin;
+static int g_cpu_support_riscv_zvfbfwma;
+static int g_cpu_support_riscv_xsmtvdot;
 static int g_cpu_support_riscv_xtheadvector;
 #endif // __riscv
 #endif // defined __ANDROID__ || defined __linux__
@@ -1088,11 +1099,6 @@ static int get_physical_cpucount()
             count++;
         }
     }
-    if (count == 0)
-    {
-        // cannot resolve siblings, fallback to all cpu count
-        count = g_cpucount;
-    }
 #elif __APPLE__
     size_t len = sizeof(count);
     sysctlbyname("hw.physicalcpu_max", &count, &len, NULL, 0);
@@ -1100,7 +1106,8 @@ static int get_physical_cpucount()
     count = g_cpucount;
 #endif
 
-    if (count > g_cpucount)
+    // fallback when the physical cpu count cannot be determined
+    if (count < 1 || count > g_cpucount)
         count = g_cpucount;
 
     return count;
@@ -1244,6 +1251,10 @@ static int get_data_cache_size(int cpuid, int level)
             }
         }
     }
+
+    // no usable cpu in the shared cache map
+    if (shared_physical_cpu_count == 0)
+        return 0;
 
     // return per-physical-core cache size with 4K aligned
     cache_size_K = (cache_size_K / shared_physical_cpu_count + 3) / 4 * 4;
@@ -2294,6 +2305,8 @@ static void initialize_global_cpu_info()
 
     switch (g_hw_cpufamily)
     {
+    case CPUFAMILY_ARM_BORNEO:
+    case CPUFAMILY_ARM_KOMODO:
     case CPUFAMILY_ARM_TILOS:
     case CPUFAMILY_ARM_THERA:
     case CPUFAMILY_ARM_HIDRA:
@@ -2345,6 +2358,9 @@ static void initialize_global_cpu_info()
 #if __riscv
     g_cpu_support_riscv_zfh = ruapu_supports("zfh") || ruapu_supports("xtheadvector");   // xtheadvector implies zfh
     g_cpu_support_riscv_zvfh = ruapu_supports("zvfh") || ruapu_supports("xtheadvector"); // xtheadvector implies zvfh
+    g_cpu_support_riscv_zvfbfmin = ruapu_supports("zvfbfmin");
+    g_cpu_support_riscv_zvfbfwma = ruapu_supports("zvfbfwma");
+    g_cpu_support_riscv_xsmtvdot = ruapu_supports("xsmtvmadoti8");
     g_cpu_support_riscv_xtheadvector = ruapu_supports("xtheadvector");
 #endif // __riscv
 #endif // defined __ANDROID__ || defined __linux__
@@ -3021,6 +3037,48 @@ int cpu_support_riscv_zvfh()
 #endif
 }
 
+int cpu_support_riscv_zvfbfmin()
+{
+    try_initialize_global_cpu_info();
+#if defined __ANDROID__ || defined __linux__
+#if __riscv
+    return g_cpu_support_riscv_zvfbfmin;
+#else
+    return 0;
+#endif
+#else
+    return 0;
+#endif
+}
+
+int cpu_support_riscv_zvfbfwma()
+{
+    try_initialize_global_cpu_info();
+#if defined __ANDROID__ || defined __linux__
+#if __riscv
+    return g_cpu_support_riscv_zvfbfwma;
+#else
+    return 0;
+#endif
+#else
+    return 0;
+#endif
+}
+
+int cpu_support_riscv_xsmtvdot()
+{
+    try_initialize_global_cpu_info();
+#if defined __ANDROID__ || defined __linux__
+#if __riscv
+    return g_cpu_support_riscv_xsmtvdot;
+#else
+    return 0;
+#endif
+#else
+    return 0;
+#endif
+}
+
 int cpu_support_riscv_xtheadvector()
 {
     try_initialize_global_cpu_info();
@@ -3043,7 +3101,7 @@ int cpu_riscv_vlenb()
 #endif
     try_initialize_global_cpu_info();
 #if __riscv
-    if (!cpu_support_riscv_v())
+    if (!cpu_support_riscv_v() && !cpu_support_riscv_xtheadvector())
         return 0;
 
     int a = 0;

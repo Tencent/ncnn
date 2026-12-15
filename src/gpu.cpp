@@ -5,6 +5,7 @@
 
 #if NCNN_VULKAN
 
+#include <ctype.h>
 #include <float.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -30,6 +31,20 @@
 #define ENABLE_VALIDATION_LAYER 0
 
 namespace ncnn {
+
+#if NCNN_COVERAGE
+const char* shader_coverage_source_name(int shader_type_index);
+const char* shader_coverage_map_hash();
+int instrument_shader_coverage(std::vector<uint32_t>& spirv);
+void register_shader_coverage(const uint32_t* spirv, size_t spv_word_count);
+
+class VulkanShaderCoverage;
+VulkanShaderCoverage* create_shader_coverage(const VulkanDevice* vkdev);
+void destroy_shader_coverage(VulkanShaderCoverage* coverage);
+void get_shader_coverage_descriptorset_layouts(const VulkanShaderCoverage* coverage, VkDescriptorSetLayout descriptorset_layout, VkDescriptorSetLayout* layouts);
+void bind_shader_coverage_descriptorset(const VulkanShaderCoverage* coverage, VkCommandBuffer command_buffer, VkPipelineLayout pipeline_layout);
+void record_shader_coverage_barrier(const VulkanShaderCoverage* coverage, VkCommandBuffer command_buffer);
+#endif // NCNN_COVERAGE
 
 // global
 static Mutex g_instance_lock;
@@ -125,6 +140,9 @@ uint64_t get_shader_source_hash(int shader_type_index)
     h = fnv1a_64_update(h, (const unsigned char*)ncnn_glsl_ext_comp_data, ncnn_glsl_ext_comp_data_size);
     h = fnv1a_64_update(h, (const unsigned char*)&entry.comp_data_size, sizeof(entry.comp_data_size));
     h = fnv1a_64_update(h, (const unsigned char*)entry.comp_data, entry.comp_data_size);
+#if NCNN_COVERAGE
+    h = fnv1a_64_update(h, (const unsigned char*)shader_coverage_map_hash(), 64);
+#endif
     return h;
 }
 
@@ -291,6 +309,7 @@ public:
     void query_extension_features();
     void query_extension_properties();
     void evaluate_rough_score();
+    void resolve_prefer_shader_local_memory();
 
 public:
     int device_index;
@@ -329,6 +348,7 @@ public:
     bool unified_compute_transfer_queue;
     bool resizable_bar_enabled;
     bool support_image_storage;
+    bool prefer_shader_local_memory;
 
     // bug is not feature
     bool bug_storage_buffer_no_l1;
@@ -403,6 +423,7 @@ public:
     int support_VK_NV_cooperative_matrix;
     int support_VK_NV_cooperative_matrix2;
     int support_VK_NV_cooperative_vector;
+    int support_VK_QCOM_cooperative_matrix_conversion;
 
     // extension features
     void* queryExtensionFeatures;
@@ -415,6 +436,8 @@ public:
     VkPhysicalDeviceCooperativeMatrixFeaturesNV queryCooperativeMatrixFeaturesNV;
     VkPhysicalDeviceCooperativeMatrix2FeaturesNV queryCooperativeMatrix2FeaturesNV;
     VkPhysicalDeviceCooperativeVectorFeaturesNV queryCooperativeVectorFeaturesNV;
+    VkPhysicalDeviceCooperativeMatrixConversionFeaturesQCOM queryCooperativeMatrixConversionFeaturesQCOM;
+    VkPhysicalDeviceMaintenance4FeaturesKHR queryMaintenance4Features;
     VkPhysicalDeviceRobustness2FeaturesKHR queryRobustness2Features;
     VkPhysicalDeviceShaderBfloat16FeaturesKHR queryShaderBfloat16Features;
     VkPhysicalDeviceShaderFloat8FeaturesEXT queryShaderFloat8Features;
@@ -430,6 +453,8 @@ public:
 
     // extension properties
     void* queryExtensionProperties;
+    VkPhysicalDeviceMaintenance3PropertiesKHR queryMaintenance3Properties;
+    VkPhysicalDeviceMaintenance4PropertiesKHR queryMaintenance4Properties;
     VkPhysicalDeviceFloatControlsPropertiesKHR queryFloatControlsProperties;
     VkPhysicalDeviceRobustness2PropertiesKHR queryRobustness2Properties;
     VkPhysicalDeviceShaderIntegerDotProductProperties queryShaderIntegerDotProductProperties;
@@ -783,6 +808,7 @@ int GpuInfoPrivate::query_extensions()
     support_VK_NV_cooperative_matrix = 0;
     support_VK_NV_cooperative_matrix2 = 0;
     support_VK_NV_cooperative_vector = 0;
+    support_VK_QCOM_cooperative_matrix_conversion = 0;
     for (uint32_t j = 0; j < deviceExtensionPropertyCount; j++)
     {
         const VkExtensionProperties& exp = deviceExtensionProperties[j];
@@ -890,6 +916,8 @@ int GpuInfoPrivate::query_extensions()
             support_VK_NV_cooperative_matrix2 = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_NV_cooperative_vector") == 0)
             support_VK_NV_cooperative_vector = exp.specVersion;
+        else if (strcmp(exp.extensionName, "VK_QCOM_cooperative_matrix_conversion") == 0)
+            support_VK_QCOM_cooperative_matrix_conversion = exp.specVersion;
     }
 
     const bool support_VK_VERSION_1_1 = physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 1, 0);
@@ -967,7 +995,9 @@ int GpuInfoPrivate::query_extensions()
     {
         support_VK_EXT_cooperative_matrix_maintenance1 = 0;
         support_VK_NV_cooperative_matrix2 = 0;
+        support_VK_QCOM_cooperative_matrix_conversion = 0;
     }
+
     if (!support_VK_KHR_surface)
         support_VK_KHR_swapchain = 0;
 
@@ -1091,6 +1121,28 @@ void GpuInfoPrivate::query_extension_features()
     {
         queryCooperativeVectorFeaturesNV.pNext = queryExtensionFeatures;
         queryExtensionFeatures = &queryCooperativeVectorFeaturesNV;
+    }
+
+    // query qcom cooperative matrix conversion
+    memset(&queryCooperativeMatrixConversionFeaturesQCOM, 0, sizeof(queryCooperativeMatrixConversionFeaturesQCOM));
+    queryCooperativeMatrixConversionFeaturesQCOM.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_CONVERSION_FEATURES_QCOM;
+    queryCooperativeMatrixConversionFeaturesQCOM.pNext = 0;
+    if (support_VK_QCOM_cooperative_matrix_conversion)
+    {
+        queryCooperativeMatrixConversionFeaturesQCOM.pNext = queryExtensionFeatures;
+        queryExtensionFeatures = &queryCooperativeMatrixConversionFeaturesQCOM;
+    }
+
+    // query maintenance4
+    memset(&queryMaintenance4Features, 0, sizeof(queryMaintenance4Features));
+    queryMaintenance4Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES_KHR;
+    queryMaintenance4Features.pNext = 0;
+    // expose core maintenance4 only when both the application and device support vulkan-1.3
+    // this shared feature gate controls device enablement, shader targets and subgroup workarounds
+    if (g_instance.instance_api_version >= VK_MAKE_VERSION(1, 3, 0) && physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 3, 0))
+    {
+        queryMaintenance4Features.pNext = queryExtensionFeatures;
+        queryExtensionFeatures = &queryMaintenance4Features;
     }
 
     // query robustness2
@@ -1252,6 +1304,13 @@ void GpuInfoPrivate::query_extension_features()
         // emulated cooperative matrix on amd rdna2 is slow
         switch (physicalDeviceProperties.deviceID)
         {
+        case 0x13c0: // Granite Ridge 610M
+        case 0x1435: // Sephiroth (Steam Deck OLED)
+        case 0x1506: // Mendocino 610M
+        case 0x163f: // VanGogh (Steam Deck)
+        case 0x164d: // Rembrandt
+        case 0x164e: // Raphael 610M
+        case 0x1681: // Rembrandt 660M/680M
         case 0x73a1: // V620
         case 0x73a2: // W6900X
         case 0x73a3: // W6800
@@ -1283,14 +1342,6 @@ void GpuInfoPrivate::query_extension_features()
         default:
             break;
         }
-    }
-
-    if (physicalDeviceProperties.vendorID == 0x5143)
-    {
-        // adreno drivers break on the ncnn cm kernel tile unrolls, which exceed hardware limitations
-        // TODO special unroll strategy needs to be designed for adreno
-        queryCooperativeMatrixFeatures.cooperativeMatrix = VK_FALSE;
-        queryCooperativeMatrixFeaturesNV.cooperativeMatrix = VK_FALSE;
     }
 }
 
@@ -1343,6 +1394,27 @@ void GpuInfoPrivate::evaluate_rough_score()
     }
 }
 
+void GpuInfoPrivate::resolve_prefer_shader_local_memory()
+{
+    prefer_shader_local_memory = false;
+
+    if (physicalDeviceProperties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
+        return;
+
+    if (physicalDeviceProperties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
+    {
+        prefer_shader_local_memory = true;
+        return;
+    }
+
+    if (physicalDeviceProperties.vendorID == 0x106b)
+    {
+        // apple
+        prefer_shader_local_memory = true;
+        return;
+    }
+}
+
 static int get_vendor_default_subgroup_size(uint32_t vendorID)
 {
     int default_size = 64;  // default to 64
@@ -1364,6 +1436,26 @@ static int get_vendor_default_subgroup_size(uint32_t vendorID)
 void GpuInfoPrivate::query_extension_properties()
 {
     queryExtensionProperties = 0;
+
+    // query maintenance3
+    memset(&queryMaintenance3Properties, 0, sizeof(queryMaintenance3Properties));
+    queryMaintenance3Properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES;
+    queryMaintenance3Properties.pNext = 0;
+    if (support_VK_KHR_maintenance3 || (g_instance.instance_api_version >= VK_MAKE_VERSION(1, 1, 0) && physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 1, 0)))
+    {
+        queryMaintenance3Properties.pNext = queryExtensionProperties;
+        queryExtensionProperties = &queryMaintenance3Properties;
+    }
+
+    // query maintenance4
+    memset(&queryMaintenance4Properties, 0, sizeof(queryMaintenance4Properties));
+    queryMaintenance4Properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES_KHR;
+    queryMaintenance4Properties.pNext = 0;
+    if (g_instance.instance_api_version >= VK_MAKE_VERSION(1, 3, 0) && physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 3, 0))
+    {
+        queryMaintenance4Properties.pNext = queryExtensionProperties;
+        queryExtensionProperties = &queryMaintenance4Properties;
+    }
 
     // query float controls
     memset(&queryFloatControlsProperties, 0, sizeof(queryFloatControlsProperties));
@@ -1756,6 +1848,20 @@ void GpuInfoPrivate::query_extension_properties()
         // turnip crash when compiling large shader with full subgroup
         querySubgroupSizeControlFeatures.computeFullSubgroups = VK_FALSE;
     }
+
+    if (queryDriverProperties.driverID == VK_DRIVER_ID_IMAGINATION_PROPRIETARY
+            && querySubgroupProperties.subgroupSize < 4)
+    {
+        // Some PowerVR proprietary drivers report subgroupSize = 1, which
+        // passes the power-of-two check but collapses compute occupancy
+        // when used as the workgroup size
+        querySubgroupProperties.subgroupSize = get_vendor_default_subgroup_size(physicalDeviceProperties.vendorID);
+        // The misreporting drivers also report min/max subgroup size 1/1
+        // via VK_EXT_subgroup_size_control, which would clamp the corrected
+        // value back down in Pipeline::set_subgroup_size()
+        querySubgroupSizeControlProperties.minSubgroupSize = querySubgroupProperties.subgroupSize;
+        querySubgroupSizeControlProperties.maxSubgroupSize = querySubgroupProperties.subgroupSize;
+    }
 }
 
 GpuInfo::GpuInfo()
@@ -1908,6 +2014,16 @@ uint32_t GpuInfo::max_workgroup_size_z() const
     return d->physicalDeviceProperties.limits.maxComputeWorkGroupSize[2];
 }
 
+VkDeviceSize GpuInfo::max_memory_allocation_size() const
+{
+    return d->queryMaintenance3Properties.maxMemoryAllocationSize;
+}
+
+VkDeviceSize GpuInfo::max_buffer_size() const
+{
+    return d->queryMaintenance4Properties.maxBufferSize;
+}
+
 size_t GpuInfo::memory_map_alignment() const
 {
     return d->physicalDeviceProperties.limits.minMemoryMapAlignment;
@@ -1981,6 +2097,11 @@ bool GpuInfo::resizable_bar_enabled() const
 bool GpuInfo::support_image_storage() const
 {
     return d->support_image_storage;
+}
+
+bool GpuInfo::prefer_shader_local_memory() const
+{
+    return d->prefer_shader_local_memory;
 }
 
 uint32_t GpuInfo::subgroup_size() const
@@ -2126,6 +2247,17 @@ bool GpuInfo::support_ycbcr_conversion() const
 bool GpuInfo::support_cooperative_matrix() const
 {
     return d->queryCooperativeMatrixFeatures.cooperativeMatrix || d->queryCooperativeMatrixFeaturesNV.cooperativeMatrix;
+}
+
+bool GpuInfo::support_cooperative_matrix_conversion() const
+{
+#if defined __ANDROID__
+    // force qcom conversion alongside khr cooperative matrix on android adreno
+    if (d->physicalDeviceProperties.vendorID == 0x5143 && d->support_VK_KHR_cooperative_matrix && !d->support_VK_QCOM_cooperative_matrix_conversion)
+        return d->queryCooperativeMatrixFeatures.cooperativeMatrix;
+#endif // __ANDROID__
+
+    return d->queryCooperativeMatrixFeatures.cooperativeMatrix && d->queryCooperativeMatrixConversionFeaturesQCOM.cooperativeMatrixConversion;
 }
 
 bool GpuInfo::support_cooperative_matrix_8_8_16() const
@@ -2410,6 +2542,11 @@ int GpuInfo::support_VK_NV_cooperative_vector() const
     return d->support_VK_NV_cooperative_vector;
 }
 
+int GpuInfo::support_VK_QCOM_cooperative_matrix_conversion() const
+{
+    return d->support_VK_QCOM_cooperative_matrix_conversion;
+}
+
 const void* GpuInfo::queryExtensionFeatures() const
 {
     return d->queryExtensionFeatures;
@@ -2458,6 +2595,16 @@ const VkPhysicalDeviceCooperativeMatrix2FeaturesNV& GpuInfo::queryCooperativeMat
 const VkPhysicalDeviceCooperativeVectorFeaturesNV& GpuInfo::queryCooperativeVectorFeaturesNV() const
 {
     return d->queryCooperativeVectorFeaturesNV;
+}
+
+const VkPhysicalDeviceCooperativeMatrixConversionFeaturesQCOM& GpuInfo::queryCooperativeMatrixConversionFeaturesQCOM() const
+{
+    return d->queryCooperativeMatrixConversionFeaturesQCOM;
+}
+
+const VkPhysicalDeviceMaintenance4FeaturesKHR& GpuInfo::queryMaintenance4Features() const
+{
+    return d->queryMaintenance4Features;
 }
 
 const VkPhysicalDeviceRobustness2FeaturesKHR& GpuInfo::queryRobustness2Features() const
@@ -2597,10 +2744,17 @@ const std::vector<VkCooperativeVectorPropertiesNV>& GpuInfo::queryCooperativeVec
 
 void GpuInfo::get_optimal_cooperative_matrix_mnk(int M, int N, int K, VkComponentTypeKHR type, VkComponentTypeKHR acctype, VkScopeKHR scope, int& coopmat_M, int& coopmat_N, int& coopmat_K, int& coopmat_subgroup_size) const
 {
+    VkComponentTypeKHR coopmat_acctype;
+    get_optimal_cooperative_matrix_mnk(M, N, K, type, acctype, scope, coopmat_M, coopmat_N, coopmat_K, coopmat_subgroup_size, coopmat_acctype);
+}
+
+void GpuInfo::get_optimal_cooperative_matrix_mnk(int M, int N, int K, VkComponentTypeKHR type, VkComponentTypeKHR acctype, VkScopeKHR scope, int& coopmat_M, int& coopmat_N, int& coopmat_K, int& coopmat_subgroup_size, VkComponentTypeKHR& coopmat_acctype) const
+{
     coopmat_M = 0;
     coopmat_N = 0;
     coopmat_K = 0;
     coopmat_subgroup_size = d->querySubgroupProperties.subgroupSize;
+    coopmat_acctype = acctype;
 
     // collect mnk and subgroup size candidates
     std::vector<VkCooperativeMatrixPropertiesKHR> mnk_properties;
@@ -2667,7 +2821,7 @@ void GpuInfo::get_optimal_cooperative_matrix_mnk(int M, int N, int K, VkComponen
     if (mnk_properties.empty() && (acctype == VK_COMPONENT_TYPE_FLOAT16_KHR || acctype == VK_COMPONENT_TYPE_BFLOAT16_KHR))
     {
         // try acctype fp32
-        return get_optimal_cooperative_matrix_mnk(M, N, K, type, VK_COMPONENT_TYPE_FLOAT32_KHR, scope, coopmat_M, coopmat_N, coopmat_K, coopmat_subgroup_size);
+        return get_optimal_cooperative_matrix_mnk(M, N, K, type, VK_COMPONENT_TYPE_FLOAT32_KHR, scope, coopmat_M, coopmat_N, coopmat_K, coopmat_subgroup_size, coopmat_acctype);
     }
 
     if (mnk_properties.empty())
@@ -2683,7 +2837,7 @@ void GpuInfo::get_optimal_cooperative_matrix_mnk(int M, int N, int K, VkComponen
         const int N_pad = (N + cmp.NSize - 1) / cmp.NSize * cmp.NSize;
         const int K_pad = (K + cmp.KSize - 1) / cmp.KSize * cmp.KSize;
 
-        double cost = M_pad * N_pad * K_pad - M * N * K;
+        double cost = (double)M_pad * N_pad * K_pad - (double)M * N * K;
         if (cost < min_cost)
         {
             min_cost = cost;
@@ -3251,10 +3405,12 @@ int create_gpu_instance(const char* driver_path)
         gpu_info.d->query_extension_properties();
 
         gpu_info.d->evaluate_rough_score();
+        gpu_info.d->resolve_prefer_shader_local_memory();
 
-        NCNN_LOGE("[%u %s]  queueC=%u[%u]  queueT=%u[%u]  rebar=%d  r-score=%u", i, gpu_info.device_name(),
+        NCNN_LOGE("[%u %s]  queueC=%u[%u]  queueT=%u[%u]  prefer-slm=%d  rebar=%d  r-score=%u", i, gpu_info.device_name(),
                   gpu_info.compute_queue_family_index(), gpu_info.compute_queue_count(),
-                  gpu_info.transfer_queue_family_index(), gpu_info.transfer_queue_count(), gpu_info.resizable_bar_enabled(), gpu_info.rough_score());
+                  gpu_info.transfer_queue_family_index(), gpu_info.transfer_queue_count(),
+                  gpu_info.prefer_shader_local_memory(), gpu_info.resizable_bar_enabled(), gpu_info.rough_score());
 
         NCNN_LOGE("[%u %s]  fp16-p/s/u/a=%d/%d/%d/%d  int8-p/s/u/a=%d/%d/%d/%d  bf16-p/s=%d/%d", i, gpu_info.device_name(),
                   gpu_info.support_fp16_packed(), gpu_info.support_fp16_storage(), gpu_info.support_fp16_uniform(), gpu_info.support_fp16_arithmetic(),
@@ -3635,13 +3791,98 @@ const GpuInfo& get_gpu_info(int device_index)
     return *g_gpu_infos[device_index];
 }
 
-class VkDummyAllocator : public VkBlobAllocator
+class VkDummyAllocator : public VkAllocator
 {
 public:
-    // NOTE 16k is large enough I think ...
     VkDummyAllocator(const VulkanDevice* _vkdev)
-        : VkBlobAllocator(_vkdev, 16 * 1024)
+        : VkAllocator(_vkdev)
     {
+    }
+
+    virtual VkBufferMemory* fastMalloc(size_t size)
+    {
+        VkBuffer buffer = create_buffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        if (!buffer)
+            return 0;
+
+        VkMemoryRequirements requirements;
+        vkGetBufferMemoryRequirements(vkdev->vkdevice(), buffer, &requirements);
+        uint32_t type_index = vkdev->find_memory_index(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+        VkDeviceMemory memory = allocate_memory(requirements.size, type_index);
+        if (!memory)
+        {
+            vkDestroyBuffer(vkdev->vkdevice(), buffer, 0);
+            return 0;
+        }
+
+        vkBindBufferMemory(vkdev->vkdevice(), buffer, memory, 0);
+
+        buffer_memory_type_index = type_index;
+
+        VkBufferMemory* ptr = new VkBufferMemory();
+        ptr->buffer = buffer;
+        ptr->capacity = size;
+        ptr->memory = memory;
+        ptr->memory_type_index = type_index;
+        ptr->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        return ptr;
+    }
+
+    virtual void fastFree(VkBufferMemory* ptr)
+    {
+        vkDestroyBuffer(vkdev->vkdevice(), ptr->buffer, 0);
+        vkFreeMemory(vkdev->vkdevice(), ptr->memory, 0);
+        delete ptr;
+    }
+
+    virtual VkImageMemory* fastMalloc(int w, int h, int c, size_t /*elemsize*/, int /*elempack*/)
+    {
+        // dummy images are always fp32 pack1
+        const VkFormat format = VK_FORMAT_R32_SFLOAT;
+        VkImage image = create_image(w, h, c, format, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        if (!image)
+            return 0;
+
+        VkMemoryRequirements requirements;
+        vkGetImageMemoryRequirements(vkdev->vkdevice(), image, &requirements);
+        uint32_t type_index = vkdev->find_memory_index(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+        VkDeviceMemory memory = allocate_memory(requirements.size, type_index);
+        VkImageView imageview = 0;
+        if (memory)
+        {
+            vkBindImageMemory(vkdev->vkdevice(), image, memory, 0);
+            imageview = create_imageview(image, format);
+        }
+        if (!imageview)
+        {
+            vkDestroyImage(vkdev->vkdevice(), image, 0);
+            vkFreeMemory(vkdev->vkdevice(), memory, 0);
+            return 0;
+        }
+
+        image_memory_type_index = type_index;
+
+        VkImageMemory* ptr = new VkImageMemory();
+        ptr->image = image;
+        ptr->imageview = imageview;
+        ptr->width = w;
+        ptr->height = h;
+        ptr->depth = c;
+        ptr->format = format;
+        ptr->memory = memory;
+        ptr->memory_type_index = type_index;
+        ptr->bind_capacity = requirements.size;
+        ptr->image_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        ptr->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        return ptr;
+    }
+
+    virtual void fastFree(VkImageMemory* ptr)
+    {
+        vkDestroyImageView(vkdev->vkdevice(), ptr->imageview, 0);
+        vkDestroyImage(vkdev->vkdevice(), ptr->image, 0);
+        vkFreeMemory(vkdev->vkdevice(), ptr->memory, 0);
+        delete ptr;
     }
 };
 
@@ -3715,6 +3956,10 @@ public:
     // device-wide pipeline cache
     PipelineCache* pipeline_cache;
 
+#if NCNN_COVERAGE
+    VulkanShaderCoverage* shader_coverage;
+#endif
+
     // utility operator
     // from fp32 | fp16
     // to fp32 | fp16
@@ -3740,6 +3985,9 @@ VulkanDevicePrivate::VulkanDevicePrivate(VulkanDevice* _vkdev)
     texelfetch_sampler = 0;
     dummy_allocator = 0;
     pipeline_cache = 0;
+#if NCNN_COVERAGE
+    shader_coverage = 0;
+#endif
     valid = false;
     memset(uop_packing, 0, sizeof(uop_packing));
     memset(uop_packing_int8, 0, sizeof(uop_packing_int8));
@@ -3751,6 +3999,9 @@ int VulkanDevicePrivate::create_dummy_buffer_image()
     dummy_allocator = new VkDummyAllocator(vkdev);
 
     dummy_buffer.create(1, 4u, dummy_allocator);
+    if (dummy_buffer.empty())
+        return -1;
+
     if (vkdev->info.support_image_storage())
     {
         dummy_image.create(1, 4u, dummy_allocator);
@@ -3760,6 +4011,12 @@ int VulkanDevicePrivate::create_dummy_buffer_image()
 #else
         dummy_image_readonly.create(1, 4u, dummy_allocator);
 #endif
+#if __APPLE__
+        if (dummy_image.empty() || (vkdev->info.type() == 0 && dummy_image_readonly.empty()))
+#else
+        if (dummy_image.empty() || dummy_image_readonly.empty())
+#endif
+            return -1;
     }
 
     VkDummyCompute cmd(vkdev);
@@ -4108,6 +4365,8 @@ VulkanDevice::VulkanDevice(int device_index)
         enabledExtensions.push_back("VK_NV_cooperative_matrix2");
     if (info.support_VK_NV_cooperative_vector())
         enabledExtensions.push_back("VK_NV_cooperative_vector");
+    if (info.support_VK_QCOM_cooperative_matrix_conversion())
+        enabledExtensions.push_back("VK_QCOM_cooperative_matrix_conversion");
 
     const void* enabledExtensionFeatures = info.queryExtensionFeatures();
 
@@ -4163,6 +4422,15 @@ VulkanDevice::VulkanDevice(int device_index)
     }
 
     init_device_extension();
+
+#if NCNN_COVERAGE
+    d->shader_coverage = create_shader_coverage(this);
+    if (!d->shader_coverage)
+    {
+        NCNN_LOGE("VulkanDevice create shader coverage buffer failed");
+        return;
+    }
+#endif
 
     d->free_compute_queue_count = 0;
     d->free_transfer_queue_count = 0;
@@ -4231,6 +4499,10 @@ VulkanDevice::VulkanDevice(int device_index)
 
 VulkanDevice::~VulkanDevice()
 {
+#if NCNN_COVERAGE
+    if (d->device)
+        vkDeviceWaitIdle(d->device);
+#endif
     d->destroy_utility_operator();
 
     d->destroy_dummy_buffer_image();
@@ -4258,6 +4530,9 @@ VulkanDevice::~VulkanDevice()
 
     if (d->device)
     {
+#if NCNN_COVERAGE
+        destroy_shader_coverage(d->shader_coverage);
+#endif
         vkDestroyDevice(d->device, 0);
     }
 
@@ -4286,6 +4561,9 @@ bool VulkanDevice::is_valid() const
 
 VkShaderModule VulkanDevice::compile_shader_module(const uint32_t* spv_data, size_t spv_data_size) const
 {
+#if NCNN_COVERAGE
+    register_shader_coverage(spv_data, spv_data_size / sizeof(uint32_t));
+#endif
     VkShaderModuleCreateInfo shaderModuleCreateInfo;
     shaderModuleCreateInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
     shaderModuleCreateInfo.pNext = 0;
@@ -4304,12 +4582,262 @@ VkShaderModule VulkanDevice::compile_shader_module(const uint32_t* spv_data, siz
     return shader_module;
 }
 
+static void append_instruction(std::vector<uint32_t>& out, uint32_t op, uint32_t wc,
+                               uint32_t a = 0, uint32_t b = 0, uint32_t c = 0, uint32_t d = 0,
+                               uint32_t e = 0, uint32_t f = 0, uint32_t g = 0)
+{
+    const uint32_t operands[7] = {a, b, c, d, e, f, g};
+    out.push_back((wc << 16) | op);
+    for (uint32_t i = 0; i + 1 < wc; i++)
+        out.push_back(operands[i]);
+}
+
+// rewrite loads rather than the input variables themselves
+// keep the original storage classes, entry point, local size and subgroup semantics
+static void inject_virtual_dispatch(const uint32_t* code, size_t size, uint32_t local_size_x, uint32_t local_size_y, uint32_t local_size_z, std::vector<uint32_t>& out)
+{
+    const size_t words = size / sizeof(uint32_t);
+    const uint32_t bound = code[3];
+    uint32_t next_id = bound;
+    uint32_t uint_type = 0;
+    uint32_t vec_type = 0;
+    uint32_t pc_var = 0;
+    uint32_t pc_struct = 0;
+    uint32_t pc_uint_ptr = 0;
+    uint32_t pc_var_ptr = 0;
+    uint32_t push_constant_count = 0;
+    size_t first_type = words;
+    size_t first_function = words;
+
+    uint32_t global_invocation_id = 0;
+    uint32_t num_workgroups = 0;
+
+    // struct member count or pointer pointee type, indexed by type id
+    std::vector<uint32_t> type_info(bound, 0);
+    std::vector<uint32_t> builtin_var(bound, 0);
+    std::vector<uint32_t> component_index(bound, 0);
+
+    // collect types, push constant block and builtin component pointers
+    {
+        for (size_t i = 5; i < words;)
+        {
+            const uint32_t* p = code + i;
+            const uint32_t wc = p[0] >> 16;
+            const uint32_t op = p[0] & 0xffff;
+            if (op >= 19 && op <= 39 && first_type == words) // OpTypeVoid OpTypeForwardPointer
+                first_type = i;
+            if (op == 54 && first_function == words) // OpFunction
+                first_function = i;
+
+            if (op == 21 && p[2] == 32 && p[3] == 0) // OpTypeInt
+                uint_type = p[1];
+            else if (op == 23 && p[2] == uint_type && p[3] == 3) // OpTypeVector
+                vec_type = p[1];
+            else if (op == 30) // OpTypeStruct
+                type_info[p[1]] = wc - 2;
+            else if (op == 32) // OpTypePointer
+            {
+                type_info[p[1]] = p[3];
+                if (p[2] == 9 && p[3] == uint_type) // PushConstant
+                    pc_uint_ptr = p[1];
+            }
+            else if (op == 59 && p[3] == 9) // OpVariable PushConstant
+            {
+                pc_var = p[2];
+                pc_var_ptr = p[1];
+                pc_struct = type_info[pc_var_ptr];
+                push_constant_count = type_info[pc_struct];
+            }
+            else if (op == 71 && p[2] == 11) // OpDecorate BuiltIn
+            {
+                if (p[3] == 28) // GlobalInvocationId
+                    global_invocation_id = p[1];
+                else if (p[3] == 24) // NumWorkgroups
+                    num_workgroups = p[1];
+                if (p[3] == 26     // WorkgroupId
+                        || p[3] == 28  // GlobalInvocationId
+                        || p[3] == 24) // NumWorkgroups
+                {
+                    builtin_var[p[1]] = p[1];
+                }
+            }
+            else if ((op == 65 || op == 66) && wc == 5 && builtin_var[p[3]]) // OpAccessChain OpInBoundsAccessChain
+            {
+                builtin_var[p[2]] = builtin_var[p[3]];
+                component_index[p[2]] = p[4];
+            }
+
+            i += wc;
+        }
+    }
+
+    const bool new_pc = pc_var == 0;
+    if (!uint_type)
+        uint_type = next_id++;
+
+    if (new_pc)
+    {
+        pc_struct = next_id++;
+        pc_var_ptr = next_id++;
+        pc_var = next_id++;
+    }
+    const bool new_pc_uint_ptr = pc_uint_ptr == 0;
+    if (new_pc_uint_ptr)
+        pc_uint_ptr = next_id++;
+
+    uint32_t member_ids[6];
+    for (int i = 0; i < 6; i++)
+        member_ids[i] = next_id++;
+
+    uint32_t local_size_id = 0;
+
+    out.clear();
+    out.insert(out.end(), code, code + 5);
+
+    // rewrite the spirv module
+    {
+        for (size_t i = 5; i < words;)
+        {
+            const uint32_t* p = code + i;
+            const uint32_t wc = p[0] >> 16;
+            const uint32_t op = p[0] & 0xffff;
+
+            if (i == first_type)
+            {
+                if (new_pc)
+                    append_instruction(out, 71, 3, pc_struct, 2); // OpDecorate Block
+                for (int j = 0; j < 6; j++)
+                {
+                    const uint32_t member = push_constant_count + j;
+                    append_instruction(out, 72, 5, pc_struct, member, 35, member * 4); // OpMemberDecorate Offset
+                }
+
+                // the existing push constant struct may precede the original uint type
+                // move that independent scalar type to the beginning of the types
+                append_instruction(out, 21, 4, uint_type, 32, 0); // OpTypeInt
+            }
+
+            if (i == first_function)
+            {
+                if (new_pc)
+                {
+                    append_instruction(out, 30, 8, pc_struct, uint_type, uint_type, uint_type, uint_type, uint_type, uint_type); // OpTypeStruct
+                    append_instruction(out, 32, 4, pc_var_ptr, 9, pc_struct);                                                    // OpTypePointer PushConstant
+                }
+                if (new_pc_uint_ptr)
+                    append_instruction(out, 32, 4, pc_uint_ptr, 9, uint_type); // OpTypePointer PushConstant
+                for (int j = 0; j < 6; j++)
+                    append_instruction(out, 43, 4, uint_type, member_ids[j], push_constant_count + j); // OpConstant
+                if (global_invocation_id)
+                {
+                    const uint32_t local_sizes[3] = {local_size_x, local_size_y, local_size_z};
+                    uint32_t local_size_ids[3];
+                    for (int j = 0; j < 3; j++)
+                    {
+                        local_size_ids[j] = next_id++;
+                        append_instruction(out, 43, 4, uint_type, local_size_ids[j], local_sizes[j]); // OpConstant
+                    }
+                    local_size_id = next_id++;
+                    append_instruction(out, 44, 6, vec_type, local_size_id, local_size_ids[0], local_size_ids[1], local_size_ids[2]); // OpConstantComposite
+                }
+                if (new_pc)
+                    append_instruction(out, 59, 4, pc_var_ptr, pc_var, 9); // OpVariable PushConstant
+            }
+
+            // spirv 1.4+ lists all statically used global variables in OpEntryPoint
+            if (op == 15 && code[1] >= 0x00010400) // OpEntryPoint
+            {
+                bool listed = false;
+                const size_t name_words = (strlen((const char*)(p + 3)) + 4) / 4;
+                for (size_t j = 3 + name_words; j < wc; j++)
+                    if (p[j] == pc_var)
+                        listed = true;
+                if (!listed)
+                {
+                    out.push_back(((wc + 1) << 16) | (uint32_t)op);
+                    out.insert(out.end(), p + 1, p + wc);
+                    out.push_back(pc_var);
+                    i += wc;
+                    continue;
+                }
+            }
+
+            if (op == 21 && p[1] == uint_type) // OpTypeInt
+            {
+                i += wc;
+                continue;
+            }
+
+            if (op == 30 && p[1] == pc_struct) // OpTypeStruct
+            {
+                out.push_back(((wc + 6) << 16) | (uint32_t)op);
+                out.insert(out.end(), p + 1, p + wc);
+                for (int j = 0; j < 6; j++)
+                    out.push_back(uint_type);
+                i += wc;
+                continue;
+            }
+
+            if (op == 61 && builtin_var[p[3]]) // OpLoad
+            {
+                const uint32_t result = p[2];
+                const uint32_t var = builtin_var[p[3]];
+                const uint32_t index = component_index[p[3]];
+                const bool count = var == num_workgroups;
+                const int member_base = count ? 3 : 0;
+
+                uint32_t components[3];
+                for (int j = 0; j < 3; j++)
+                {
+                    const uint32_t ptr = next_id++;
+                    components[j] = next_id++;
+                    append_instruction(out, 65, 5, pc_uint_ptr, ptr, pc_var, member_ids[member_base + j]); // OpAccessChain
+                    append_instruction(out, 61, 4, uint_type, components[j], ptr);                         // OpLoad
+                }
+
+                const uint32_t logical = index ? next_id++ : result;
+                uint32_t offset = count ? logical : next_id++;
+                append_instruction(out, 80, 6, vec_type, offset, components[0], components[1], components[2]); // OpCompositeConstruct
+
+                if (var == global_invocation_id)
+                {
+                    const uint32_t scaled = next_id++;
+                    append_instruction(out, 132, 5, vec_type, scaled, offset, local_size_id); // OpIMul
+                    offset = scaled;
+                }
+                if (!count)
+                {
+                    const uint32_t physical = next_id++;
+                    append_instruction(out, 61, 4, vec_type, physical, var);              // OpLoad
+                    append_instruction(out, 128, 5, vec_type, logical, physical, offset); // OpIAdd
+                }
+                if (index)
+                    append_instruction(out, 77, 5, uint_type, result, logical, index); // OpVectorExtractDynamic
+
+                i += wc;
+                continue;
+            }
+
+            out.insert(out.end(), p, p + wc);
+            i += wc;
+        }
+    }
+
+    out[3] = next_id;
+}
+
 static void inject_local_size_xyz(const uint32_t* code, size_t size, uint32_t local_size_x, uint32_t local_size_y, uint32_t local_size_z, uint32_t* dstcode, size_t* dstsize)
 {
     uint32_t local_size_x_id = -1;
     uint32_t local_size_y_id = -1;
     uint32_t local_size_z_id = -1;
     uint32_t gl_WorkGroupSize_id = -1;
+    std::vector<std::pair<uint32_t, uint32_t> > local_size_ids;
+    const uint32_t local_size_xyz[3] = {local_size_x, local_size_y, local_size_z};
+    const bool use_local_size_id = code[1] >= 0x00010600;
+    uint32_t uint_type_id = -1;
+    bool inject_local_size_constants = false;
+    bool inject_local_size_decorations = false;
 
     const uint32_t* p = code;
     uint32_t* dp = dstcode;
@@ -4327,27 +4855,78 @@ static void inject_local_size_xyz(const uint32_t* code, size_t size, uint32_t lo
         uint16_t wordcount = opcode >> 16;
         uint16_t op = opcode & 0xffff;
 
-        if (op == 16) // OpExecutionMode
+        // insert the local size SpecId decorations before the types
+        if (op >= 19 && op <= 39 && inject_local_size_decorations)
         {
-            uint32_t mode = p[2];
-            if (mode == 17) // LocalSize
+            for (int i = 0; i < 3; i++)
             {
-                memcpy(dp, p, wordcount * sizeof(uint32_t));
+                dp[0] = (4 << 16) | 71; // OpDecorate
+                dp[1] = code[3] + i;
+                dp[2] = 1; // SpecId
+                dp[3] = 233 + i;
+                dp += 4;
+            }
+            inject_local_size_decorations = false;
+        }
 
-                // set local_size_xyz
+        // OpExecutionMode LocalSize or OpExecutionModeId LocalSizeId
+        if ((op == 16 && p[2] == 17) || (op == 331 && p[2] == 38 && use_local_size_id))
+        {
+            memcpy(dp, p, wordcount * sizeof(uint32_t));
+
+            if (use_local_size_id)
+            {
+                dp[0] = (wordcount << 16) | 331; // OpExecutionModeId
+                dp[2] = 38;                      // LocalSizeId
+                dp[3] = code[3];
+                dp[4] = code[3] + 1;
+                dp[5] = code[3] + 2;
+                dstcode[3] = code[3] + 3;
+                inject_local_size_constants = true;
+                inject_local_size_decorations = true;
+            }
+            else
+            {
                 dp[3] = local_size_x;
                 dp[4] = local_size_y;
                 dp[5] = local_size_z;
-
-                p += wordcount;
-                dp += wordcount;
-                continue;
             }
+
+            p += wordcount;
+            dp += wordcount;
+            continue;
+        }
+        else if (op == 21) // OpTypeInt
+        {
+            if (p[2] == 32 && p[3] == 0)
+                uint_type_id = p[1];
         }
         else if (op == 50) // OpSpecConstant
         {
             uint32_t id = p[2];
-            if (id == local_size_x_id || id == local_size_y_id || id == local_size_z_id)
+            if (use_local_size_id)
+            {
+                // replace reserved local size constants also used by gl_WorkGroupSize
+                bool local_size_constant = false;
+                for (size_t i = 0; i < local_size_ids.size(); i++)
+                {
+                    if (id != local_size_ids[i].first)
+                        continue;
+
+                    memcpy(dp, p, wordcount * sizeof(uint32_t));
+                    dp[0] = (wordcount << 16) | 43; // OpConstant
+                    dp[3] = local_size_ids[i].second;
+                    local_size_constant = true;
+                    break;
+                }
+                if (local_size_constant)
+                {
+                    p += wordcount;
+                    dp += wordcount;
+                    continue;
+                }
+            }
+            else if (id == local_size_x_id || id == local_size_y_id || id == local_size_z_id)
             {
                 p += wordcount;
                 continue;
@@ -4365,6 +4944,29 @@ static void inject_local_size_xyz(const uint32_t* code, size_t size, uint32_t lo
                 }
             }
         }
+        else if (op == 54 && inject_local_size_constants) // OpFunction
+        {
+            // adreno needs LocalSizeId to reference specialization constants
+            if (uint_type_id == (uint32_t)-1)
+            {
+                uint_type_id = dstcode[3]++;
+                dp[0] = (4 << 16) | 21; // OpTypeInt
+                dp[1] = uint_type_id;
+                dp[2] = 32;
+                dp[3] = 0;
+                dp += 4;
+            }
+
+            for (int i = 0; i < 3; i++)
+            {
+                dp[0] = (4 << 16) | 50; // OpSpecConstant
+                dp[1] = uint_type_id;
+                dp[2] = code[3] + i;
+                dp[3] = local_size_xyz[i];
+                dp += 4;
+            }
+            inject_local_size_constants = false;
+        }
         else if (op == 71) // OpDecorate
         {
             uint32_t id = p[1];
@@ -4377,6 +4979,8 @@ static void inject_local_size_xyz(const uint32_t* code, size_t size, uint32_t lo
                 if (specid == 235) local_size_z_id = id;
                 if (specid == 233 || specid == 234 || specid == 235)
                 {
+                    if (use_local_size_id)
+                        local_size_ids.push_back(std::make_pair(id, local_size_xyz[specid - 233]));
                     p += wordcount;
                     continue;
                 }
@@ -4403,9 +5007,13 @@ static void inject_local_size_xyz(const uint32_t* code, size_t size, uint32_t lo
 
 VkShaderModule VulkanDevice::compile_shader_module(const uint32_t* spv_data, size_t spv_data_size, uint32_t local_size_x, uint32_t local_size_y, uint32_t local_size_z) const
 {
-    uint32_t* spv_data_modified = (uint32_t*)malloc(spv_data_size);
-    size_t spv_data_size_modified = spv_data_size;
-    inject_local_size_xyz(spv_data, spv_data_size, local_size_x, local_size_y, local_size_z, spv_data_modified, &spv_data_size_modified);
+    std::vector<uint32_t> spirv;
+    inject_virtual_dispatch(spv_data, spv_data_size, local_size_x, local_size_y, local_size_z, spirv);
+
+    // reserve space for a uint type, three local size spec constants and their decorations
+    size_t spv_data_size_modified = spirv.size() * sizeof(uint32_t);
+    uint32_t* spv_data_modified = (uint32_t*)malloc(spv_data_size_modified + 28 * sizeof(uint32_t));
+    inject_local_size_xyz(spirv.data(), spirv.size() * sizeof(uint32_t), local_size_x, local_size_y, local_size_z, spv_data_modified, &spv_data_size_modified);
 
     VkShaderModule shader_module = compile_shader_module(spv_data_modified, spv_data_size_modified);
 
@@ -4475,13 +5083,24 @@ int VulkanDevice::create_pipeline_layout(int push_constant_count, VkDescriptorSe
     VkPushConstantRange pushConstantRange;
     pushConstantRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     pushConstantRange.offset = 0;
-    pushConstantRange.size = sizeof(vk_constant_type) * push_constant_count;
+    pushConstantRange.size = sizeof(vk_constant_type) * (push_constant_count + 6);
+
+    if (pushConstantRange.size > info.physicalDeviceProperties().limits.maxPushConstantsSize)
+    {
+        NCNN_LOGE("push constant size %u exceeds device limit %u", pushConstantRange.size, info.physicalDeviceProperties().limits.maxPushConstantsSize);
+    }
 
     VkPipelineLayoutCreateInfo pipelineLayoutCreateInfo;
     pipelineLayoutCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     pipelineLayoutCreateInfo.pNext = 0;
     pipelineLayoutCreateInfo.flags = 0;
 
+#if NCNN_COVERAGE
+    VkDescriptorSetLayout layouts[2];
+    get_shader_coverage_descriptorset_layouts(d->shader_coverage, descriptorset_layout, layouts);
+    pipelineLayoutCreateInfo.setLayoutCount = 2;
+    pipelineLayoutCreateInfo.pSetLayouts = layouts;
+#else
     if (descriptorset_layout)
     {
         pipelineLayoutCreateInfo.setLayoutCount = 1;
@@ -4492,17 +5111,10 @@ int VulkanDevice::create_pipeline_layout(int push_constant_count, VkDescriptorSe
         pipelineLayoutCreateInfo.setLayoutCount = 0;
         pipelineLayoutCreateInfo.pSetLayouts = 0;
     }
+#endif
 
-    if (push_constant_count > 0)
-    {
-        pipelineLayoutCreateInfo.pushConstantRangeCount = 1;
-        pipelineLayoutCreateInfo.pPushConstantRanges = &pushConstantRange;
-    }
-    else
-    {
-        pipelineLayoutCreateInfo.pushConstantRangeCount = 0;
-        pipelineLayoutCreateInfo.pPushConstantRanges = 0;
-    }
+    pipelineLayoutCreateInfo.pushConstantRangeCount = 1;
+    pipelineLayoutCreateInfo.pPushConstantRanges = &pushConstantRange;
 
     VkResult ret = vkCreatePipelineLayout(d->device, &pipelineLayoutCreateInfo, 0, pipeline_layout);
     if (ret != VK_SUCCESS)
@@ -4513,6 +5125,18 @@ int VulkanDevice::create_pipeline_layout(int push_constant_count, VkDescriptorSe
 
     return 0;
 }
+
+#if NCNN_COVERAGE
+void VulkanDevice::bind_shader_coverage(VkCommandBuffer command_buffer, VkPipelineLayout pipeline_layout) const
+{
+    bind_shader_coverage_descriptorset(d->shader_coverage, command_buffer, pipeline_layout);
+}
+
+void VulkanDevice::record_shader_coverage_barrier(VkCommandBuffer command_buffer) const
+{
+    ncnn::record_shader_coverage_barrier(d->shader_coverage, command_buffer);
+}
+#endif
 
 int VulkanDevice::create_pipeline(VkShaderModule shader_module, VkPipelineLayout pipeline_layout, const std::vector<vk_specialization_type>& specializations, uint32_t subgroup_size, VkPipeline* pipeline) const
 {
@@ -4559,7 +5183,7 @@ int VulkanDevice::create_pipeline(VkShaderModule shader_module, VkPipelineLayout
     pipelineShaderStageRequiredSubgroupSizeCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT;
     pipelineShaderStageRequiredSubgroupSizeCreateInfo.pNext = 0;
     pipelineShaderStageRequiredSubgroupSizeCreateInfo.requiredSubgroupSize = subgroup_size;
-    if (info.support_subgroup_size_control())
+    if (info.support_subgroup_size_control() && (info.querySubgroupSizeControlProperties().requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT))
     {
         // pipelineShaderStageCreateInfo.flags |= VK_PIPELINE_SHADER_STAGE_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT;
         pipelineShaderStageRequiredSubgroupSizeCreateInfo.pNext = enabledExtensionFeatures;
@@ -4749,6 +5373,13 @@ bool VulkanDevice::is_coherent(uint32_t memory_type_index) const
     const VkMemoryType& memoryType = info.physicalDeviceMemoryProperties().memoryTypes[memory_type_index];
 
     return memoryType.propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+}
+
+bool VulkanDevice::is_cached(uint32_t memory_type_index) const
+{
+    const VkMemoryType& memoryType = info.physicalDeviceMemoryProperties().memoryTypes[memory_type_index];
+
+    return memoryType.propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 }
 
 bool VulkanDevice::is_device_local(uint32_t memory_type_index) const
@@ -5313,6 +5944,9 @@ public:
         {
             const char* const headerData = vulkan_activation_comp_data;
             const size_t headerLength = sizeof(vulkan_activation_comp_data);
+#if NCNN_COVERAGE
+            headerName = "src/layer/vulkan/shader/vulkan_activation.comp";
+#endif
             glslang::TShader::Includer::IncludeResult* r = new glslang::TShader::Includer::IncludeResult(headerName, headerData, headerLength, 0);
             return r;
         }
@@ -5454,6 +6088,11 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
         option_defines.append("NCNN_int16_packed", 1);
     }
 
+    if (opt.use_subgroup_ops)
+    {
+        option_defines.append("NCNN_subgroup_ops", 1);
+    }
+
     if (opt.use_shader_local_memory)
     {
         option_defines.append("NCNN_shader_local_memory", 1);
@@ -5552,6 +6191,10 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             DD_APPEND_FEATURE(storagePushConstant16)
             DD_APPEND_FEATURE(storageInputOutput16)
         }
+        {
+            const VkPhysicalDeviceMaintenance4FeaturesKHR& features = info.queryMaintenance4Features();
+            DD_APPEND_FEATURE(maintenance4)
+        }
         if (info.support_VK_KHR_robustness2() || info.support_VK_EXT_robustness2())
         {
             const VkPhysicalDeviceRobustness2FeaturesKHR& features = info.queryRobustness2Features();
@@ -5596,9 +6239,12 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             const VkPhysicalDeviceCooperativeMatrix2FeaturesNV& features = info.queryCooperativeMatrix2FeaturesNV();
             DD_APPEND_FEATURE(cooperativeMatrixWorkgroupScope)
             DD_APPEND_FEATURE(cooperativeMatrixFlexibleDimensions)
-            DD_APPEND_FEATURE(cooperativeMatrixReductions)
-            DD_APPEND_FEATURE(cooperativeMatrixConversions)
-            DD_APPEND_FEATURE(cooperativeMatrixPerElementOperations)
+            if (!info.support_VK_EXT_cooperative_matrix_maintenance1())
+            {
+                DD_APPEND_FEATURE(cooperativeMatrixReductions)
+                DD_APPEND_FEATURE(cooperativeMatrixConversions)
+                DD_APPEND_FEATURE(cooperativeMatrixPerElementOperations)
+            }
             DD_APPEND_FEATURE(cooperativeMatrixTensorAddressing)
             DD_APPEND_FEATURE(cooperativeMatrixBlockLoads)
         }
@@ -5607,6 +6253,11 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             const VkPhysicalDeviceCooperativeVectorFeaturesNV& features = info.queryCooperativeVectorFeaturesNV();
             DD_APPEND_FEATURE(cooperativeVector)
             DD_APPEND_FEATURE(cooperativeVectorTraining)
+        }
+        if (info.support_VK_QCOM_cooperative_matrix_conversion())
+        {
+            const VkPhysicalDeviceCooperativeMatrixConversionFeaturesQCOM& features = info.queryCooperativeMatrixConversionFeaturesQCOM();
+            DD_APPEND_FEATURE(cooperativeMatrixConversion)
         }
         if (info.support_VK_EXT_subgroup_size_control())
         {
@@ -6063,6 +6714,7 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
     if (opt.use_int8_storage)
     {
         custom_exts += "#extension GL_EXT_shader_8bit_storage: require\n";
+        custom_exts += "#pragma use_storage_buffer\n";
     }
     if (opt.use_int8_arithmetic)
     {
@@ -6085,7 +6737,8 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
         // split shader source by token "#version 450\n"
         int version_end_pos = -1;
         {
-            for (int i = 0; i < comp_data_size - 8; i++)
+            const int version_scan_end = comp_data_size > 8 ? comp_data_size - 8 : 0;
+            for (int i = 0; i < version_scan_end; i++)
             {
                 if (strncmp(comp_data + i, "#version", 8) != 0)
                     continue;
@@ -6094,12 +6747,24 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
                 if (i != 0 && comp_data[i - 1] != '\n')
                     continue;
 
-                int nversion = 0;
-                sscanf(comp_data + i, "#version %*d\n%n", &nversion);
-                if (nversion == 0)
+                int p = i + 8;
+                while (p < comp_data_size && isspace((unsigned char)comp_data[p]))
+                    p++;
+
+                if (p < comp_data_size && (comp_data[p] == '+' || comp_data[p] == '-'))
+                    p++;
+
+                const int version_start = p;
+                while (p < comp_data_size && comp_data[p] >= '0' && comp_data[p] <= '9')
+                    p++;
+
+                if (p == version_start)
                     continue;
 
-                version_end_pos = i + nversion;
+                while (p < comp_data_size && isspace((unsigned char)comp_data[p]))
+                    p++;
+
+                version_end_pos = p;
                 break;
             }
 
@@ -6119,14 +6784,47 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
         const char* comp_datas[5] = {comp_data, custom_exts.c_str(), define_macro_data.c_str(), ncnn_glsl_ext_comp_data, comp_data_2};
         const int comp_data_sizes[5] = {comp_data_size_1, (int)custom_exts.size(), (int)define_macro_data.size(), sizeof(ncnn_glsl_ext_comp_data), comp_data_size_2};
 
+#if NCNN_COVERAGE
+        int shader_type_index = -1;
+        for (int i = 0; i < layer_shader_registry_entry_count; i++)
+        {
+            if (comp_data == layer_shader_registry[i].comp_data && comp_data_size == layer_shader_registry[i].comp_data_size)
+            {
+                shader_type_index = i;
+                break;
+            }
+        }
+        const char* source_name = shader_coverage_source_name(shader_type_index);
+        int source_line = 1;
+        for (int i = 0; i < version_end_pos; i++)
+            if (comp_data[i] == '\n' || (comp_data[i] == '\r' && (i + 1 == version_end_pos || comp_data[i + 1] != '\n')))
+                source_line++;
+        char line_directive[64];
+        snprintf(line_directive, sizeof(line_directive), "\n#line %d \"", source_line);
+        const std::string coverage_extensions = "#extension GL_GOOGLE_cpp_style_line_directive : enable\n#line 1 \"ncnn-generated-extensions\"\n" + custom_exts;
+        const std::string coverage_defines = "\n#line 1 \"ncnn-generated-options\"\n" + define_macro_data;
+        const std::string coverage_glsl_ext = std::string("\n#line 1 \"src/ncnn_glsl_ext.comp\"\n") + std::string(ncnn_glsl_ext_comp_data, sizeof(ncnn_glsl_ext_comp_data));
+        const std::string coverage_body = std::string(line_directive) + source_name + "\"\n" + std::string(comp_data_2, comp_data_size_2);
+        const char* coverage_datas[5] = {comp_data, coverage_extensions.c_str(), coverage_defines.c_str(), coverage_glsl_ext.c_str(), coverage_body.c_str()};
+        const int coverage_sizes[5] = {comp_data_size_1, (int)coverage_extensions.size(), (int)coverage_defines.size(), (int)coverage_glsl_ext.size(), (int)coverage_body.size()};
+        const char* coverage_names[5] = {source_name, "ncnn-generated-extensions", "ncnn-generated-options", "src/ncnn_glsl_ext.comp", source_name};
+        s.setStringsWithLengthsAndNames(coverage_datas, coverage_sizes, coverage_names, 5);
+#else
         s.setStringsWithLengths(comp_datas, comp_data_sizes, 5);
+#endif
 
         s.setEntryPoint("main");
         s.setSourceEntryPoint("main");
 
         s.setEnvInput(glslang::EShSourceGlsl, EShLangCompute, glslang::EShClientVulkan, 1);
 
-        if (opt.use_subgroup_ops || opt.use_cooperative_matrix)
+        if (info.queryMaintenance4Features().maintenance4)
+        {
+            // enabled core maintenance4 permits spirv-1.6 and LocalSizeId for all shaders
+            s.setEnvClient(glslang::EShClientVulkan, glslang::EShTargetVulkan_1_3);
+            s.setEnvTarget(glslang::EshTargetSpv, glslang::EShTargetSpv_1_6);
+        }
+        else if (opt.use_subgroup_ops || opt.use_cooperative_matrix)
         {
             // subgroup / cooperative_matrix need vulkan-1.1 and spirv-1.3
             s.setEnvClient(glslang::EShClientVulkan, glslang::EShTargetVulkan_1_1);
@@ -6142,7 +6840,11 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
 
         VulkanShaderIncluder includer;
 
-        bool pr = s.parse(&resources, 100, ENoProfile, false, false, EShMsgDefault, includer);
+        EShMessages messages = EShMsgDefault;
+#if NCNN_COVERAGE
+        messages = (EShMessages)(messages | EShMsgDebugInfo);
+#endif
+        bool pr = s.parse(&resources, 100, ENoProfile, false, false, messages, includer);
         if (!pr)
         {
             NCNN_LOGE("compile spir-v module failed");
@@ -6152,18 +6854,19 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             // print as line_number: code
             {
                 const char* p = comp_datas[4];
+                const char* p_end = p + comp_data_sizes[4];
                 const char* line_end;
                 int line_number = 1;
 
-                while ((line_end = strchr(p, '\n')) != NULL)
+                while ((line_end = (const char*)memchr(p, '\n', p_end - p)) != NULL)
                 {
                     NCNN_LOGE("%d:\t%.*s", line_number++, (int)(line_end - p), p);
                     p = line_end + 1;
                 }
 
-                if (*p != '\0')
+                if (p != p_end)
                 {
-                    NCNN_LOGE("%d:\t%s", line_number, p);
+                    NCNN_LOGE("%d:\t%.*s", line_number, (int)(p_end - p), p);
                 }
             }
 
@@ -6172,7 +6875,18 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
         else
         {
             glslang::TIntermediate* ir = s.getIntermediate();
+#if NCNN_COVERAGE
+            glslang::SpvOptions spv_options;
+            spv_options.generateDebugInfo = true;
+            glslang::GlslangToSpv(*ir, spirv, &spv_options);
+            if (shader_type_index >= 0 && instrument_shader_coverage(spirv) != 0)
+            {
+                NCNN_LOGE("shader coverage instrumentation failed for %s", source_name);
+                compile_success = false;
+            }
+#else
             glslang::GlslangToSpv(*ir, spirv);
+#endif
         }
     }
 
@@ -6216,6 +6930,21 @@ int resolve_shader_info(const uint32_t* spv_data, size_t spv_data_size, ShaderIn
     int bound = p[3];
 
     id_types.resize(bound);
+
+#if NCNN_COVERAGE
+    // collect descriptor sets before bindings because decorations may appear in either order
+    std::vector<uint32_t> descriptor_sets(bound, 0);
+    for (size_t i = 5; i < spv_data_size / sizeof(uint32_t);)
+    {
+        const uint32_t* q = spv_data + i;
+        const uint32_t wordcount = q[0] >> 16;
+        if (!wordcount || wordcount > spv_data_size / sizeof(uint32_t) - i)
+            return -1;
+        if ((q[0] & 0xffff) == 71 && wordcount == 4 && q[2] == 34 && q[1] < (uint32_t)bound)
+            descriptor_sets[q[1]] = q[3];
+        i += wordcount;
+    }
+#endif
 
     // skip magic version generator bound schema
     p += 5;
@@ -6307,6 +7036,13 @@ int resolve_shader_info(const uint32_t* spv_data, size_t spv_data_size, ShaderIn
             }
             else if (decoration == 33) // Binding
             {
+#if NCNN_COVERAGE
+                if (descriptor_sets[id] != 0)
+                {
+                    p += wordcount;
+                    continue;
+                }
+#endif
                 binding_count = std::max(binding_count, (int)binding_id + 1);
 
                 binding_types.resize(binding_count);

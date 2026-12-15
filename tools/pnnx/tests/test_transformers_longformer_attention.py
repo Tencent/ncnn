@@ -12,6 +12,8 @@ if version.parse(torch.__version__) < version.parse('2.1'):
 from transformers import LongformerConfig
 from transformers.models.longformer.modeling_longformer import LongformerAttention
 
+import transformers
+
 class Model(nn.Module):
     def __init__(self):
         super(Model, self).__init__()
@@ -21,7 +23,10 @@ class Model(nn.Module):
 
     def forward(self, x, mask0):
         is_index_masked = mask0 < 0
-        out0 = self.attn0(x, attention_mask=mask0, layer_head_mask=None, is_index_masked=is_index_masked, is_index_global_attn=None, is_global_attn=None)
+        if version.parse(transformers.__version__) < version.parse('5.0'):
+            out0 = self.attn0(x, attention_mask=mask0, layer_head_mask=None, is_index_masked=is_index_masked, is_index_global_attn=None, is_global_attn=None)
+        else:
+            out0 = self.attn0(x, attention_mask=mask0, is_index_masked=is_index_masked, is_index_global_attn=None, is_global_attn=None)
         return out0[0],
 
 def test():
@@ -49,7 +54,23 @@ def test():
     for a0, b0 in zip(a, b):
         if not torch.allclose(a0, b0, 1e-4, 1e-4):
             return False
-    return True
+
+    if version.parse(torch.__version__) < version.parse('2.11'):
+        return True
+
+    # export exported program
+    ep = torch.export.export(net, (x, mask0))
+    torch.export.save(ep, "test_transformers_longformer_attention_export.pt2")
+
+    # exported program to pnnx
+    os.system("../src/pnnx test_transformers_longformer_attention_export.pt2 fp16=0")
+
+    # pnnx inference
+    import test_transformers_longformer_attention_export_pnnx
+    b = test_transformers_longformer_attention_export_pnnx.test_inference()
+
+    # The pt2 frontend exposes the single Tensor leaf of the output tuple.
+    return len(a) == 1 and a[0].shape == b.shape and a[0].dtype == b.dtype and torch.allclose(a[0], b, 1e-4, 1e-4)
 
 if __name__ == "__main__":
     if test():

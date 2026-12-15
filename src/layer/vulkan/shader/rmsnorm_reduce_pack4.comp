@@ -1,0 +1,90 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int affine = 0;
+layout(constant_id = 1) const float eps = 0.001f;
+layout(constant_id = 2) const int local_size_x = 128;
+layout(constant_id = 3) const int stage = 0;
+
+#define STAGE_TILE  0
+#define STAGE_FINAL 1
+
+const int tile_size = local_size_x * 8;
+
+layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
+layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
+layout(binding = 2) buffer partial_blob { vec4 partial_data[]; };
+layout(binding = 3) buffer stats_blob { vec4 stats_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int size;
+    int cstep;
+    int rows;
+    int tiles;
+    int total;
+} p;
+
+shared vec4 sums[local_size_x];
+
+vec4 workgroup_sum(vec4 v, int tid)
+{
+    sums[tid] = v;
+    barrier();
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    {
+        if (tid < stride)
+            sums[tid] += sums[tid + stride];
+        barrier();
+    }
+    return sums[0];
+}
+
+void main()
+{
+    const int tid = int(gl_LocalInvocationID.x);
+    const int group = int(gl_WorkGroupID.y);
+    const int tile = int(gl_WorkGroupID.x);
+    const int begin = tile * tile_size;
+    const int offset = group / p.rows * p.cstep + group % p.rows * p.size;
+
+    if (stage == STAGE_TILE)
+    {
+        const int count = min(tile_size, p.size - begin);
+        vec4 sum = vec4(0.f);
+        for (int j = 0; j < 8; j++)
+        {
+            const int i = tid + j * local_size_x;
+            const vec4 v = i < count ? vec4(buffer_ld4(bottom_top_blob_data, offset + begin + i)) : vec4(0.f);
+            sum += v * v;
+        }
+        sum = workgroup_sum(sum, tid);
+        if (tid == 0)
+            partial_data[group * p.tiles + tile] = sum;
+        return;
+    }
+
+    if (stage == STAGE_FINAL)
+    {
+        vec4 sum = vec4(0.f);
+        for (int i = tid; i < p.tiles; i += local_size_x)
+            sum += partial_data[group * p.tiles + i];
+        sum = workgroup_sum(sum, tid);
+        if (tid == 0)
+            stats_data[group] = inversesqrt(sum / float(p.size) + vec4(eps));
+        return;
+    }
+
+    const vec4 scale = stats_data[group];
+    const int end = begin + min(tile_size, p.size - begin);
+    for (int t = begin + tid; t < end; t += local_size_x)
+    {
+        vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + t));
+        v *= scale;
+        if (affine != 0)
+            v *= float(buffer_ld1(gamma_data, t));
+        buffer_st4(bottom_top_blob_data, offset + t, afpvec4(v));
+    }
+}

@@ -81,7 +81,8 @@ static int interp_fp16s(const Mat& bottom_blob, Mat& top_blob, int outw, int out
                 int* xofs = buf;
                 float* alpha = (float*)(buf + outw);
 
-                linear_coeffs(w, outw, xofs, alpha, align_corner);
+                const double ws = use_output_width ? (double)w / outw : 1.0 / width_scale;
+                linear_coeffs(w, outw, ws, xofs, alpha, align_corner);
 
                 #pragma omp parallel for num_threads(opt.num_threads)
                 for (int y = 0; y < h; y++)
@@ -118,7 +119,8 @@ static int interp_fp16s(const Mat& bottom_blob, Mat& top_blob, int outw, int out
                 int* xofs = buf;
                 float* alpha = (float*)(buf + outw);
 
-                cubic_coeffs(w, outw, xofs, alpha, align_corner);
+                const double ws = use_output_width ? (double)w / outw : 1.0 / width_scale;
+                cubic_coeffs(w, outw, ws, xofs, alpha, align_corner);
 
                 #pragma omp parallel for num_threads(opt.num_threads)
                 for (int y = 0; y < h; y++)
@@ -179,7 +181,8 @@ static int interp_fp16s(const Mat& bottom_blob, Mat& top_blob, int outw, int out
             int* xofs = buf;
             float* alpha = (float*)(buf + outw);
 
-            linear_coeffs(w, outw, xofs, alpha, align_corner);
+            const double ws = use_output_width ? (double)w / outw : 1.0 / width_scale;
+            linear_coeffs(w, outw, ws, xofs, alpha, align_corner);
 
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int y = 0; y < h; y++)
@@ -209,7 +212,8 @@ static int interp_fp16s(const Mat& bottom_blob, Mat& top_blob, int outw, int out
             int* xofs = buf;
             float* alpha = (float*)(buf + outw);
 
-            cubic_coeffs(w, outw, xofs, alpha, align_corner);
+            const double ws = use_output_width ? (double)w / outw : 1.0 / width_scale;
+            cubic_coeffs(w, outw, ws, xofs, alpha, align_corner);
 
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int y = 0; y < h; y++)
@@ -279,8 +283,10 @@ static int interp_fp16s(const Mat& bottom_blob, Mat& top_blob, int outw, int out
             float* alpha = (float*)(buf + outw + outh);           //new float[outw * 2];
             float* beta = (float*)(buf + outw + outh + outw * 2); //new float[outh * 2];
 
-            linear_coeffs(w, outw, xofs, alpha, align_corner);
-            linear_coeffs(h, outh, yofs, beta, align_corner);
+            const double ws = use_output_width ? (double)w / outw : 1.0 / width_scale;
+            linear_coeffs(w, outw, ws, xofs, alpha, align_corner);
+            const double hs = use_output_height ? (double)h / outh : 1.0 / height_scale;
+            linear_coeffs(h, outh, hs, yofs, beta, align_corner);
 
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < channels; q++)
@@ -304,8 +310,10 @@ static int interp_fp16s(const Mat& bottom_blob, Mat& top_blob, int outw, int out
             float* alpha = (float*)(buf + outw + outh);           //new float[outw * 4];
             float* beta = (float*)(buf + outw + outh + outw * 4); //new float[outh * 4];
 
-            cubic_coeffs(w, outw, xofs, alpha, align_corner);
-            cubic_coeffs(h, outh, yofs, beta, align_corner);
+            const double ws = use_output_width ? (double)w / outw : 1.0 / width_scale;
+            cubic_coeffs(w, outw, ws, xofs, alpha, align_corner);
+            const double hs = use_output_height ? (double)h / outh : 1.0 / height_scale;
+            cubic_coeffs(h, outh, hs, yofs, beta, align_corner);
 
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < channels; q++)
@@ -358,8 +366,10 @@ static int interp_fp16s(const Mat& bottom_blob, Mat& top_blob, int outw, int out
         float* alpha = (float*)(buf + outw + outh);           //new float[outw * 2];
         float* beta = (float*)(buf + outw + outh + outw * 2); //new float[outh * 2];
 
-        linear_coeffs(w, outw, xofs, alpha, align_corner);
-        linear_coeffs(h, outh, yofs, beta, align_corner);
+        const double ws = use_output_width ? (double)w / outw : 1.0 / width_scale;
+        linear_coeffs(w, outw, ws, xofs, alpha, align_corner);
+        const double hs = use_output_height ? (double)h / outh : 1.0 / height_scale;
+        linear_coeffs(h, outh, hs, yofs, beta, align_corner);
 
         #pragma omp parallel for num_threads(opt.num_threads)
         for (int q = 0; q < channels; q++)
@@ -383,8 +393,10 @@ static int interp_fp16s(const Mat& bottom_blob, Mat& top_blob, int outw, int out
         float* alpha = (float*)(buf + outw + outh);           //new float[outw * 4];
         float* beta = (float*)(buf + outw + outh + outw * 4); //new float[outh * 4];
 
-        cubic_coeffs(w, outw, xofs, alpha, align_corner);
-        cubic_coeffs(h, outh, yofs, beta, align_corner);
+        const double ws = use_output_width ? (double)w / outw : 1.0 / width_scale;
+        cubic_coeffs(w, outw, ws, xofs, alpha, align_corner);
+        const double hs = use_output_height ? (double)h / outh : 1.0 / height_scale;
+        cubic_coeffs(h, outh, hs, yofs, beta, align_corner);
 
         #pragma omp parallel for num_threads(opt.num_threads)
         for (int q = 0; q < channels; q++)
@@ -459,7 +471,8 @@ static int interp_fp16sa(const Mat& bottom_blob, Mat& top_blob, int outw, int ou
                 int* xofs = buf;
                 __fp16* alpha = (__fp16*)(buf + outw);
 
-                linear_coeffs_fp16sa(w, outw, xofs, alpha, align_corner);
+                const double ws = use_output_width ? (double)w / outw : 1.0 / width_scale;
+                linear_coeffs_fp16sa(w, outw, ws, xofs, alpha, align_corner);
 
                 #pragma omp parallel for num_threads(opt.num_threads)
                 for (int y = 0; y < h; y++)
@@ -496,7 +509,8 @@ static int interp_fp16sa(const Mat& bottom_blob, Mat& top_blob, int outw, int ou
                 int* xofs = buf;
                 __fp16* alpha = (__fp16*)(buf + outw);
 
-                cubic_coeffs_fp16sa(w, outw, xofs, alpha, align_corner);
+                const double ws = use_output_width ? (double)w / outw : 1.0 / width_scale;
+                cubic_coeffs_fp16sa(w, outw, ws, xofs, alpha, align_corner);
 
                 #pragma omp parallel for num_threads(opt.num_threads)
                 for (int y = 0; y < h; y++)
@@ -542,7 +556,8 @@ static int interp_fp16sa(const Mat& bottom_blob, Mat& top_blob, int outw, int ou
                 int* xofs = buf;
                 __fp16* alpha = (__fp16*)(buf + outw);
 
-                linear_coeffs_fp16sa(w, outw, xofs, alpha, align_corner);
+                const double ws = use_output_width ? (double)w / outw : 1.0 / width_scale;
+                linear_coeffs_fp16sa(w, outw, ws, xofs, alpha, align_corner);
 
                 #pragma omp parallel for num_threads(opt.num_threads)
                 for (int y = 0; y < h; y++)
@@ -579,7 +594,8 @@ static int interp_fp16sa(const Mat& bottom_blob, Mat& top_blob, int outw, int ou
                 int* xofs = buf;
                 __fp16* alpha = (__fp16*)(buf + outw);
 
-                cubic_coeffs_fp16sa(w, outw, xofs, alpha, align_corner);
+                const double ws = use_output_width ? (double)w / outw : 1.0 / width_scale;
+                cubic_coeffs_fp16sa(w, outw, ws, xofs, alpha, align_corner);
 
                 #pragma omp parallel for num_threads(opt.num_threads)
                 for (int y = 0; y < h; y++)
@@ -623,7 +639,8 @@ static int interp_fp16sa(const Mat& bottom_blob, Mat& top_blob, int outw, int ou
             int* xofs = buf;
             __fp16* alpha = (__fp16*)(buf + outw);
 
-            linear_coeffs_fp16sa(w, outw, xofs, alpha, align_corner);
+            const double ws = use_output_width ? (double)w / outw : 1.0 / width_scale;
+            linear_coeffs_fp16sa(w, outw, ws, xofs, alpha, align_corner);
 
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int y = 0; y < h; y++)
@@ -653,7 +670,8 @@ static int interp_fp16sa(const Mat& bottom_blob, Mat& top_blob, int outw, int ou
             int* xofs = buf;
             __fp16* alpha = (__fp16*)(buf + outw);
 
-            cubic_coeffs_fp16sa(w, outw, xofs, alpha, align_corner);
+            const double ws = use_output_width ? (double)w / outw : 1.0 / width_scale;
+            cubic_coeffs_fp16sa(w, outw, ws, xofs, alpha, align_corner);
 
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int y = 0; y < h; y++)
@@ -723,8 +741,10 @@ static int interp_fp16sa(const Mat& bottom_blob, Mat& top_blob, int outw, int ou
             __fp16* alpha = (__fp16*)(buf + outw + outh);           //new __fp16[outw * 2];
             __fp16* beta = (__fp16*)(buf + outw + outh + outw * 2); //new __fp16[outh * 2];
 
-            linear_coeffs_fp16sa(w, outw, xofs, alpha, align_corner);
-            linear_coeffs_fp16sa(h, outh, yofs, beta, align_corner);
+            const double ws = use_output_width ? (double)w / outw : 1.0 / width_scale;
+            linear_coeffs_fp16sa(w, outw, ws, xofs, alpha, align_corner);
+            const double hs = use_output_height ? (double)h / outh : 1.0 / height_scale;
+            linear_coeffs_fp16sa(h, outh, hs, yofs, beta, align_corner);
 
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < channels; q++)
@@ -748,8 +768,10 @@ static int interp_fp16sa(const Mat& bottom_blob, Mat& top_blob, int outw, int ou
             __fp16* alpha = (__fp16*)(buf + outw + outh);           //new __fp16[outw * 4];
             __fp16* beta = (__fp16*)(buf + outw + outh + outw * 4); //new __fp16[outh * 4];
 
-            cubic_coeffs_fp16sa(w, outw, xofs, alpha, align_corner);
-            cubic_coeffs_fp16sa(h, outh, yofs, beta, align_corner);
+            const double ws = use_output_width ? (double)w / outw : 1.0 / width_scale;
+            cubic_coeffs_fp16sa(w, outw, ws, xofs, alpha, align_corner);
+            const double hs = use_output_height ? (double)h / outh : 1.0 / height_scale;
+            cubic_coeffs_fp16sa(h, outh, hs, yofs, beta, align_corner);
 
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < channels; q++)
@@ -778,8 +800,10 @@ static int interp_fp16sa(const Mat& bottom_blob, Mat& top_blob, int outw, int ou
             __fp16* alpha = (__fp16*)(buf + outw + outh);           //new __fp16[outw * 2];
             __fp16* beta = (__fp16*)(buf + outw + outh + outw * 2); //new __fp16[outh * 2];
 
-            linear_coeffs_fp16sa(w, outw, xofs, alpha, align_corner);
-            linear_coeffs_fp16sa(h, outh, yofs, beta, align_corner);
+            const double ws = use_output_width ? (double)w / outw : 1.0 / width_scale;
+            linear_coeffs_fp16sa(w, outw, ws, xofs, alpha, align_corner);
+            const double hs = use_output_height ? (double)h / outh : 1.0 / height_scale;
+            linear_coeffs_fp16sa(h, outh, hs, yofs, beta, align_corner);
 
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < channels; q++)
@@ -803,8 +827,10 @@ static int interp_fp16sa(const Mat& bottom_blob, Mat& top_blob, int outw, int ou
             __fp16* alpha = (__fp16*)(buf + outw + outh);           //new __fp16[outw * 4];
             __fp16* beta = (__fp16*)(buf + outw + outh + outw * 4); //new __fp16[outh * 4];
 
-            cubic_coeffs_fp16sa(w, outw, xofs, alpha, align_corner);
-            cubic_coeffs_fp16sa(h, outh, yofs, beta, align_corner);
+            const double ws = use_output_width ? (double)w / outw : 1.0 / width_scale;
+            cubic_coeffs_fp16sa(w, outw, ws, xofs, alpha, align_corner);
+            const double hs = use_output_height ? (double)h / outh : 1.0 / height_scale;
+            cubic_coeffs_fp16sa(h, outh, hs, yofs, beta, align_corner);
 
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < channels; q++)
@@ -831,8 +857,10 @@ static int interp_fp16sa(const Mat& bottom_blob, Mat& top_blob, int outw, int ou
         __fp16* alpha = (__fp16*)(buf + outw + outh);           //new __fp16[outw * 2];
         __fp16* beta = (__fp16*)(buf + outw + outh + outw * 2); //new __fp16[outh * 2];
 
-        linear_coeffs_fp16sa(w, outw, xofs, alpha, align_corner);
-        linear_coeffs_fp16sa(h, outh, yofs, beta, align_corner);
+        const double ws = use_output_width ? (double)w / outw : 1.0 / width_scale;
+        linear_coeffs_fp16sa(w, outw, ws, xofs, alpha, align_corner);
+        const double hs = use_output_height ? (double)h / outh : 1.0 / height_scale;
+        linear_coeffs_fp16sa(h, outh, hs, yofs, beta, align_corner);
 
         #pragma omp parallel for num_threads(opt.num_threads)
         for (int q = 0; q < channels; q++)
@@ -856,8 +884,10 @@ static int interp_fp16sa(const Mat& bottom_blob, Mat& top_blob, int outw, int ou
         __fp16* alpha = (__fp16*)(buf + outw + outh);           //new __fp16[outw * 4];
         __fp16* beta = (__fp16*)(buf + outw + outh + outw * 4); //new __fp16[outh * 4];
 
-        cubic_coeffs_fp16sa(w, outw, xofs, alpha, align_corner);
-        cubic_coeffs_fp16sa(h, outh, yofs, beta, align_corner);
+        const double ws = use_output_width ? (double)w / outw : 1.0 / width_scale;
+        cubic_coeffs_fp16sa(w, outw, ws, xofs, alpha, align_corner);
+        const double hs = use_output_height ? (double)h / outh : 1.0 / height_scale;
+        cubic_coeffs_fp16sa(h, outh, hs, yofs, beta, align_corner);
 
         #pragma omp parallel for num_threads(opt.num_threads)
         for (int q = 0; q < channels; q++)

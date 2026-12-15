@@ -13,6 +13,8 @@ on:
     - 'tests/**'
     - 'tools/**'
     - '!tools/pnnx/**'
+    - 'tools/pnnx/src/json.cpp'
+    - 'tools/pnnx/src/json.h'
     - 'examples/**'
     - 'benchmark/**'
     - '!benchmark/README.md'
@@ -29,6 +31,8 @@ on:
     - 'tests/**'
     - 'tools/**'
     - '!tools/pnnx/**'
+    - 'tools/pnnx/src/json.cpp'
+    - 'tools/pnnx/src/json.h'
     - 'examples/**'
     - 'benchmark/**'
     - '!benchmark/README.md'
@@ -41,6 +45,9 @@ permissions:
 jobs:
   linux-gcc:
     runs-on: ubuntu-latest
+    env:
+      CFLAGS: -march=x86-64
+      CXXFLAGS: -march=x86-64
     steps:
     - uses: actions/checkout@v7
     - name: update
@@ -88,10 +95,28 @@ jobs:
     - name: test-noint8
       run: cd build-noint8 && ctest --output-on-failure -j $(nproc)
 
-  asan:
+  linux-gcc-no-validation:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7
+    - name: build
+      run: |
+        mkdir build && cd build
+        cmake -DCMAKE_BUILD_TYPE=Release -DNCNN_VALIDATION=OFF -DNCNN_BUILD_TESTS=ON -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_BENCHMARK=OFF ..
+        cmake --build . -j $(nproc)
+    - name: test
+      run: cd build && ctest --output-on-failure -j $(nproc)
+
+  asan:
+    runs-on: ubuntu-latest
+    # GCC 16.2 includes the ASan stack alignment fix (GCC PR120201).
+    container: gcc:16.2.0-trixie@sha256:5c2f83335c97e233c80d2bc754bd5c46b2d9c32f236a765a4ac40a59f216c064
+    steps:
+    - uses: actions/checkout@v7
+    - name: install cmake
+      run: |
+        apt-get update
+        apt-get install -y --no-install-recommends cmake
     - name: build
       run: |
         mkdir build && cd build

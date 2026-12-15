@@ -3,6 +3,10 @@
 
 #include "testutil.h"
 
+#include "layer_type.h"
+
+#include <limits.h>
+
 static int packing_cpu_naive(const ncnn::Mat& a, ncnn::Mat& b, int out_elempack)
 {
     ncnn::ParamDict pd;
@@ -441,6 +445,7 @@ static int test_packing_0()
 {
     ncnn::Mat a = RandomMat(9, 7, 10, 16);
     ncnn::Mat b = RandomMat(9, 7, 10, 3);
+
     return 0
            || test_packing_cpu(a)
            || test_packing_cpu(b)
@@ -454,6 +459,7 @@ static int test_packing_1()
 {
     ncnn::Mat a = RandomMat(9, 10, 16);
     ncnn::Mat b = RandomMat(9, 10, 3);
+
     return 0
            || test_packing_cpu(a)
            || test_packing_cpu(b)
@@ -466,6 +472,7 @@ static int test_packing_1()
 static int test_packing_2()
 {
     ncnn::Mat a = RandomMat(19, 16);
+
     return 0
            || test_packing_cpu(a)
 #if NCNN_VULKAN
@@ -477,6 +484,7 @@ static int test_packing_2()
 static int test_packing_3()
 {
     ncnn::Mat a = RandomMat(80);
+
     return 0
            || test_packing_cpu(a)
 #if NCNN_VULKAN
@@ -519,6 +527,46 @@ static int test_packing_sve()
            || test_packing_sve(RandomMat(packn_s8 * 3));
 }
 #endif // NCNN_ARM86SVE
+static int test_packing_int8()
+{
+    return 0
+           || test_packing_cpu_int8(ncnn::Mat(17, 64), 1, 32)
+           || test_packing_cpu_int8(ncnn::Mat(17, 64), 32, 1)
+           || test_packing_cpu_int8(ncnn::Mat(9, 7, 64), 1, 32)
+           || test_packing_cpu_int8(ncnn::Mat(9, 7, 64), 32, 1)
+           || test_packing_cpu_int8(ncnn::Mat(3, 5, 7, 64), 1, 32)
+           || test_packing_cpu_int8(ncnn::Mat(3, 5, 7, 64), 32, 1)
+           || test_packing_cpu_int8(ncnn::Mat(17, 128), 1, 64)
+           || test_packing_cpu_int8(ncnn::Mat(17, 128), 64, 1)
+           || test_packing_cpu_int8(ncnn::Mat(9, 7, 128), 1, 64)
+           || test_packing_cpu_int8(ncnn::Mat(9, 7, 128), 64, 1)
+           || test_packing_cpu_int8(ncnn::Mat(3, 5, 7, 128), 1, 64)
+           || test_packing_cpu_int8(ncnn::Mat(3, 5, 7, 128), 64, 1);
+}
+
+#if NCNN_VALIDATION
+static int test_packing_load_param()
+{
+    ncnn::ParamDict base;
+    if (test_layer_param(ncnn::LayerType::Packing, base, 0) != 0)
+        return -1;
+
+    for (int i = 1; i <= 16; i++)
+    {
+        if (test_layer_param(ncnn::LayerType::Packing, base, 0, i, 0) != 0)
+            return -1;
+    }
+
+    const int invalid[] = {0, -1, INT_MIN};
+    for (int i = 0; i < 3; i++)
+    {
+        if (test_layer_param(ncnn::LayerType::Packing, base, 0, invalid[i], -1) != 0)
+            return -1;
+    }
+
+    return 0;
+}
+#endif // NCNN_VALIDATION
 
 int main()
 {
@@ -532,5 +580,9 @@ int main()
 #if NCNN_ARM86SVE
            || test_packing_sve()
 #endif // NCNN_ARM86SVE
+           || test_packing_int8()
+#if NCNN_VALIDATION
+           || test_packing_load_param()
+#endif // NCNN_VALIDATION
            ;
 }

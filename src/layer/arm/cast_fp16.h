@@ -62,7 +62,7 @@ static void cast_fp32_to_fp16(const Mat& bottom_blob, Mat& top_blob, const Optio
             svfloat16_t _p_fp16 = svuzp1_f16(svcvt_f16_f32_x(_pg1, _p), _zero);
             svst1_f16(_pgh1, (__fp16*)outptr + ii, _p_fp16);
         }
-#elif (__ARM_FP & 2)
+#elif __ARM_NEON && (__ARM_FP & 2)
         for (; i + 15 < size; i += 16)
         {
 #if NCNN_GNU_INLINE_ASM
@@ -251,7 +251,7 @@ static void cast_fp16_to_fp32(const Mat& bottom_blob, Mat& top_blob, const Optio
             svfloat32_t _p = svcvt_f32_f16_x(_pg1, _p_fp16);
             svst1_f32(_pg1, outptr + ii, _p);
         }
-#elif (__ARM_FP & 2)
+#elif __ARM_NEON && (__ARM_FP & 2)
         for (; i + 15 < size; i += 16)
         {
 #if NCNN_GNU_INLINE_ASM

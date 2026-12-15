@@ -244,6 +244,9 @@ public:
     uint32_t max_workgroup_size_x() const;
     uint32_t max_workgroup_size_y() const;
     uint32_t max_workgroup_size_z() const;
+    // zero when the optional limit is not reported
+    VkDeviceSize max_memory_allocation_size() const;
+    VkDeviceSize max_buffer_size() const;
     size_t memory_map_alignment() const;
     size_t buffer_offset_alignment() const;
     size_t non_coherent_atom_size() const;
@@ -264,6 +267,7 @@ public:
     bool unified_compute_transfer_queue() const;
     bool resizable_bar_enabled() const;
     bool support_image_storage() const;
+    bool prefer_shader_local_memory() const;
 
     // subgroup
     uint32_t subgroup_size() const;
@@ -312,6 +316,7 @@ public:
 
     // cooperative matrix feature
     bool support_cooperative_matrix() const;
+    bool support_cooperative_matrix_conversion() const;
     bool support_cooperative_matrix_8_8_16() const;
     bool support_cooperative_matrix_16_8_8() const;
     bool support_cooperative_matrix_16_8_16() const;
@@ -376,6 +381,7 @@ public:
     int support_VK_NV_cooperative_matrix() const;
     int support_VK_NV_cooperative_matrix2() const;
     int support_VK_NV_cooperative_vector() const;
+    int support_VK_QCOM_cooperative_matrix_conversion() const;
 
     // extension features
     const void* queryExtensionFeatures() const;
@@ -388,6 +394,8 @@ public:
     const VkPhysicalDeviceCooperativeMatrixFeaturesNV& queryCooperativeMatrixFeaturesNV() const;
     const VkPhysicalDeviceCooperativeMatrix2FeaturesNV& queryCooperativeMatrix2FeaturesNV() const;
     const VkPhysicalDeviceCooperativeVectorFeaturesNV& queryCooperativeVectorFeaturesNV() const;
+    const VkPhysicalDeviceCooperativeMatrixConversionFeaturesQCOM& queryCooperativeMatrixConversionFeaturesQCOM() const;
+    const VkPhysicalDeviceMaintenance4FeaturesKHR& queryMaintenance4Features() const;
     const VkPhysicalDeviceRobustness2FeaturesKHR& queryRobustness2Features() const;
     const VkPhysicalDeviceSubgroupSizeControlFeaturesEXT& querySubgroupSizeControlFeatures() const;
     const VkPhysicalDeviceShaderBfloat16FeaturesKHR& queryShaderBfloat16Features() const;
@@ -422,6 +430,7 @@ public:
 
     // some utility functions
     void get_optimal_cooperative_matrix_mnk(int M, int N, int K, VkComponentTypeKHR type, VkComponentTypeKHR acctype, VkScopeKHR scope, int& coopmat_M, int& coopmat_N, int& coopmat_K, int& coopmat_subgroup_size) const;
+    void get_optimal_cooperative_matrix_mnk(int M, int N, int K, VkComponentTypeKHR type, VkComponentTypeKHR acctype, VkScopeKHR scope, int& coopmat_M, int& coopmat_N, int& coopmat_K, int& coopmat_subgroup_size, VkComponentTypeKHR& coopmat_acctype) const;
 
 private:
     GpuInfo(const GpuInfo&);
@@ -450,6 +459,11 @@ public:
     VkDevice vkdevice() const;
     bool is_valid() const;
 
+#if NCNN_COVERAGE
+    void bind_shader_coverage(VkCommandBuffer command_buffer, VkPipelineLayout pipeline_layout) const;
+    void record_shader_coverage_barrier(VkCommandBuffer command_buffer) const;
+#endif
+
     VkShaderModule compile_shader_module(const uint32_t* spv_data, size_t spv_data_size) const;
 
     // with fixed workgroup size
@@ -465,6 +479,7 @@ public:
     uint32_t find_memory_index(uint32_t memory_type_bits, VkFlags required, VkFlags preferred, VkFlags preferred_not) const;
     bool is_mappable(uint32_t memory_type_index) const;
     bool is_coherent(uint32_t memory_type_index) const;
+    bool is_cached(uint32_t memory_type_index) const;
     bool is_device_local(uint32_t memory_type_index) const;
 
     VkQueue acquire_queue(uint32_t queue_family_index) const;
