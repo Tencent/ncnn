@@ -379,7 +379,7 @@ static int test_binaryop_signed_remainders()
 
 static int test_binaryop_quotient()
 {
-    // exact integer and halfway quotients in both operand orders
+    // integer and half-integer quotients
     ncnn::Mat a(3);
     a[0] = -6.f;
     a[1] = 5.f;

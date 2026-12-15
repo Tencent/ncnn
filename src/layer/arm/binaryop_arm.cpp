@@ -223,6 +223,7 @@ static void binary_op_vector(const float* ptr, const float* ptr1, float* outptr,
     {
         if (bw == 1)
         {
+            // broadcast single b
             // ptr1 may point to a scalar even when aw == bw
             return binary_op_vector_broadcast_b<Op>(ptr, ptr1, outptr, size, elempack);
         }
@@ -306,7 +307,7 @@ MAKE_FUNCTION(binary_op_min, std::min(x, y), vminnmq_f32(x, y))
 #else
 MAKE_FUNCTION(binary_op_max, std::max(x, y), vmaxq_f32(x, y))
 MAKE_FUNCTION(binary_op_min, std::min(x, y), vminq_f32(x, y))
-#endif
+#endif // (__ARM_FEATURE_MVE & 2)
 MAKE_FUNCTION(binary_op_pow, (float)powf(x, y), pow_ps(x, y))
 MAKE_FUNCTION(binary_op_rsub, y - x, vsubq_f32(y, x))
 #if __aarch64__

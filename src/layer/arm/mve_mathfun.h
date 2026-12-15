@@ -118,6 +118,9 @@ static inline float32x4_t log_ps(float32x4_t x)
     return vfmaq_n_f32(x, e, c_cephes_log_q2);
 }
 
+#define c_exp_hi 89.f
+#define c_exp_lo -88.37626f
+
 #define c_cephes_LOG2EF 1.44269504088896341f
 #define c_cephes_exp_C1 0.693359375f
 #define c_cephes_exp_C2 -2.12194440e-4f
@@ -131,8 +134,8 @@ static inline float32x4_t log_ps(float32x4_t x)
 
 static inline float32x4_t exp_ps(float32x4_t x)
 {
-    x = vminnmq_f32(x, vdupq_n_f32(89.f));
-    x = vmaxnmq_f32(x, vdupq_n_f32(-88.37626f));
+    x = vminnmq_f32(x, vdupq_n_f32(c_exp_hi));
+    x = vmaxnmq_f32(x, vdupq_n_f32(c_exp_lo));
 
     // exp(x) = exp(g) * 2^n
     float32x4_t n = vrndnq_f32(vmulq_n_f32(x, c_cephes_LOG2EF));
@@ -223,7 +226,7 @@ static inline float32x4_t tanh_ps(float32x4_t x)
 static inline void sincos_ps(float32x4_t x, float32x4_t* ysin, float32x4_t* ycos)
 {
     // reduce to [-pi/4, pi/4]
-    float32x4_t y = vrndnq_f32(vmulq_n_f32(x, 0.63661977236758134f));
+    float32x4_t y = vrndnq_f32(vmulq_n_f32(x, 0.63661977236758134f)); // 2 / pi
     int32x4_t j = vcvtq_s32_f32(y);
     x = vfmaq_n_f32(x, y, 2.f * c_minus_cephes_DP1);
     x = vfmaq_n_f32(x, y, 2.f * c_minus_cephes_DP2);
@@ -422,7 +425,6 @@ static inline float32x4_t fmod_ps(float32x4_t x, float32x4_t y)
 
 static inline float32x4_t remainder_ps(float32x4_t x, float32x4_t y)
 {
-    float32x4_t ax = vabsq_f32(x);
     float32x4_t ay = vabsq_f32(y);
 
     // correct quotients rounded to a half integer

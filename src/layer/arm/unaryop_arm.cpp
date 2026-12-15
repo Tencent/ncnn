@@ -379,17 +379,12 @@ struct unary_op_log10
     {
         return (float)log10f(x);
     }
-#if __ARM_NEON
-    float32x4_t func_pack4(const float32x4_t& x) const
-    {
-        return vmulq_f32(log_ps(x), vdupq_n_f32(0.434294481903));
-    }
-#elif (__ARM_FEATURE_MVE & 2)
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
     float32x4_t func_pack4(const float32x4_t& x) const
     {
         return vmulq_n_f32(log_ps(x), 0.434294481903f);
     }
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 };
 
 struct unary_op_round
@@ -430,14 +425,11 @@ struct unary_op_round
 #endif
     }
 #if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+    float32x4_t func_pack4(const float32x4_t& x) const
+    {
 #if __aarch64__ || (__ARM_FEATURE_MVE & 2)
-    float32x4_t func_pack4(const float32x4_t& x) const
-    {
         return vrndnq_f32(x);
-    }
-#else
-    float32x4_t func_pack4(const float32x4_t& x) const
-    {
+#else  // __aarch64__ || (__ARM_FEATURE_MVE & 2)
 #if NCNN_GNU_INLINE_ASM
         float32x4_t y;
         float32x4_t _magic = vdupq_n_f32(12582912.f); // 1.5 * 2^23
@@ -464,9 +456,9 @@ struct unary_op_round
 #endif
         float32x4_t y = vld1q_f32(tmp);
         return y;
-#endif
+#endif // NCNN_GNU_INLINE_ASM
+#endif // __aarch64__ || (__ARM_FEATURE_MVE & 2)
     }
-#endif
 #endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 };
 
@@ -481,9 +473,9 @@ struct unary_op_trunc
     {
 #if __aarch64__ || (__ARM_FEATURE_MVE & 2)
         return vrndq_f32(x);
-#else
+#else  // __aarch64__ || (__ARM_FEATURE_MVE & 2)
         return vcvtq_f32_s32(vcvtq_s32_f32(x));
-#endif
+#endif // __aarch64__ || (__ARM_FEATURE_MVE & 2)
     }
 #endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 };
