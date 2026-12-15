@@ -2863,6 +2863,9 @@ int ModelWriter::save(const char* parampath, const char* binpath)
 
 #undef fprintf_param_value
 
+        if (layer->featmask)
+            fprintf(pp, " 31=%d", layer->featmask);
+
         fprintf(pp, "\n");
 
         delete layer_default;
