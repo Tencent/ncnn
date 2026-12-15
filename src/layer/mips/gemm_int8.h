@@ -2132,7 +2132,7 @@ static inline void gemm_mxu_2x2(const signed char*& pA, const signed char*& pB, 
         "s32m2i    xr12, %6                     \n"
         "s32m2i    xr14, %7                     \n"
         : "+&r"(pA), "+&r"(pB), "+&r"(kk), "=&r"(tmp),
-          "+r"(sum00), "+r"(sum01), "+r"(sum10), "+r"(sum11)
+        "+r"(sum00), "+r"(sum01), "+r"(sum10), "+r"(sum11)
         : "r"(0x80808080)
         : "memory");
 }
@@ -2169,7 +2169,7 @@ static inline void gemm_mxu_2x1(const signed char*& pA, const signed char*& pB, 
         "s32m2i    xr8, %4                      \n"
         "s32m2i    xr10, %5                     \n"
         : "+&r"(pA), "+&r"(pB), "+&r"(kk), "=&r"(tmp),
-          "+r"(sum0), "+r"(sum1)
+        "+r"(sum0), "+r"(sum1)
         : "r"(0x80808080)
         : "memory");
 }
@@ -2197,7 +2197,7 @@ static inline void gemm_mxu_1x1(const signed char*& pA, const signed char*& pB, 
         "d32add    xr8, xr8, xr9, xr0, 0        \n"
         "s32m2i    xr8, %4                      \n"
         : "+&r"(pA), "+&r"(pB), "+&r"(kk), "=&r"(tmp),
-          "+r"(sum)
+        "+r"(sum)
         : "r"(0x80808080)
         : "memory");
 }
@@ -2234,8 +2234,11 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
 
 #if NCNN_MXU && __mips_mxu && !__mips_msa && !__mips_loongson_mmi
     int mxu_cr;
-    asm volatile("s32m2i xr16, %0" : "=r"(mxu_cr));
-    asm volatile("s32i2m xr16, %0" : : "r"(mxu_cr | 1));
+    asm volatile("s32m2i xr16, %0"
+                 : "=r"(mxu_cr));
+    asm volatile("s32i2m xr16, %0"
+                 :
+                 : "r"(mxu_cr | 1));
 #endif
 
     int ii = 0;
@@ -4155,7 +4158,9 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
     }
 
 #if NCNN_MXU && __mips_mxu && !__mips_msa && !__mips_loongson_mmi
-    asm volatile("s32i2m xr16, %0" : : "r"(mxu_cr));
+    asm volatile("s32i2m xr16, %0"
+                 :
+                 : "r"(mxu_cr));
 #endif
 }
 
