@@ -109,7 +109,8 @@ int Clip_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             _p = svmin_f32_x(_pg1, _p, _max);
             svst1_f32(_pg1, ptr, _p);
         }
-#elif __ARM_NEON
+#else // __ARM_FEATURE_SVE
+#if __ARM_NEON
         float32x4_t _min = vdupq_n_f32(min);
         float32x4_t _max = vdupq_n_f32(max);
         for (; i + 15 < size; i += 16)
@@ -192,7 +193,7 @@ int Clip_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             vst1q_f32(ptr, _p);
             ptr += 4;
         }
-#endif // __ARM_FEATURE_SVE
+#endif // __ARM_NEON
 #if (__ARM_FEATURE_MVE & 2)
         float32x4_t _min = vdupq_n_f32(min);
         float32x4_t _max = vdupq_n_f32(max);
@@ -216,6 +217,7 @@ int Clip_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             ptr++;
         }
 #endif // (__ARM_FEATURE_MVE & 2)
+#endif // __ARM_FEATURE_SVE
     }
 
     return 0;
@@ -246,13 +248,13 @@ int Clip_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
         int i = 0;
 #if __ARM_FEATURE_SVE
         const int packn = svcnth();
-        const svbool_t _pg = svptrue_b16();
+        const svbool_t _pg16 = svptrue_b16();
         const svbool_t _pg32 = svptrue_b32();
         const svfloat32_t _min = svdup_n_f32(min);
         const svfloat32_t _max = svdup_n_f32(max);
         for (; i + packn <= size; i += packn)
         {
-            svuint16_t _p = svld1_u16(_pg, ptr);
+            svuint16_t _p = svld1_u16(_pg16, ptr);
             svuint32_t _p0 = svlsl_n_u32_x(_pg32, svunpklo_u32(_p), 16);
             svuint32_t _p1 = svlsl_n_u32_x(_pg32, svunpkhi_u32(_p), 16);
             svfloat32_t _p0f = svreinterpret_f32_u32(_p0);
@@ -264,7 +266,7 @@ int Clip_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
             _p0 = svlsr_n_u32_x(_pg32, svadd_n_u32_x(_pg32, svreinterpret_u32_f32(_p0f), 0x8000), 16);
             _p1 = svlsr_n_u32_x(_pg32, svadd_n_u32_x(_pg32, svreinterpret_u32_f32(_p1f), 0x8000), 16);
             _p = svuzp1_u16(svreinterpret_u16_u32(_p0), svreinterpret_u16_u32(_p1));
-            svst1_u16(_pg, ptr, _p);
+            svst1_u16(_pg16, ptr, _p);
             ptr += packn;
         }
         if (i < size)
@@ -284,7 +286,8 @@ int Clip_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
             _p = svuzp1_u16(svreinterpret_u16_u32(_p0), svreinterpret_u16_u32(_p1));
             svst1_u16(_pg1, ptr, _p);
         }
-#elif __ARM_NEON
+#else // __ARM_FEATURE_SVE
+#if __ARM_NEON
         float32x4_t _min = vdupq_n_f32(min);
         float32x4_t _max = vdupq_n_f32(max);
         for (; i + 15 < size; i += 16)
@@ -386,7 +389,7 @@ int Clip_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
             vst1_u16(ptr, float2bfloat(_p));
             ptr += 4;
         }
-#endif // __ARM_FEATURE_SVE
+#endif // __ARM_NEON
         for (; i < size; i++)
         {
             float v = bfloat16_to_float32(*ptr);
@@ -399,6 +402,7 @@ int Clip_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
             *ptr = float32_to_bfloat16(v);
             ptr++;
         }
+#endif // __ARM_FEATURE_SVE
     }
 
     return 0;

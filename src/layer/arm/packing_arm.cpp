@@ -17,11 +17,11 @@
 namespace ncnn {
 
 #if __ARM_FEATURE_SVE
-static NCNN_FORCEINLINE void packing_pack1ton_float32_sve(const float* ptr, float* outptr, int size, int stride)
+static NCNN_FORCEINLINE void pack1ton_fp32_sve(const float* ptr, float* outptr, size_t size, size_t stride)
 {
     const int packn = svcntw();
 
-    int i = 0;
+    size_t i = 0;
     for (; i + 3 < size; i += 4)
     {
         for (int p = 0; p < packn; p += 4)
@@ -50,11 +50,11 @@ static NCNN_FORCEINLINE void packing_pack1ton_float32_sve(const float* ptr, floa
     }
 }
 
-static NCNN_FORCEINLINE void packing_packnto1_float32_sve(const float* ptr, float* outptr, int size, int stride)
+static NCNN_FORCEINLINE void packnto1_fp32_sve(const float* ptr, float* outptr, size_t size, size_t stride)
 {
     const int packn = svcntw();
 
-    int i = 0;
+    size_t i = 0;
     for (; i + 3 < size; i += 4)
     {
         for (int p = 0; p < packn; p += 4)
@@ -83,11 +83,11 @@ static NCNN_FORCEINLINE void packing_packnto1_float32_sve(const float* ptr, floa
     }
 }
 
-static NCNN_FORCEINLINE void packing_pack1ton_int16_sve(const unsigned short* ptr, unsigned short* outptr, int size, int stride)
+static NCNN_FORCEINLINE void pack1ton_int16_sve(const unsigned short* ptr, unsigned short* outptr, size_t size, size_t stride)
 {
     const int packn = svcnth();
 
-    int i = 0;
+    size_t i = 0;
     for (; i + 7 < size; i += 8)
     {
         for (int p = 0; p < packn; p += 8)
@@ -124,11 +124,11 @@ static NCNN_FORCEINLINE void packing_pack1ton_int16_sve(const unsigned short* pt
     }
 }
 
-static NCNN_FORCEINLINE void packing_packnto1_int16_sve(const unsigned short* ptr, unsigned short* outptr, int size, int stride)
+static NCNN_FORCEINLINE void packnto1_int16_sve(const unsigned short* ptr, unsigned short* outptr, size_t size, size_t stride)
 {
     const int packn = svcnth();
 
-    int i = 0;
+    size_t i = 0;
     for (; i + 7 < size; i += 8)
     {
         for (int p = 0; p < packn; p += 8)
@@ -165,11 +165,11 @@ static NCNN_FORCEINLINE void packing_packnto1_int16_sve(const unsigned short* pt
     }
 }
 
-static NCNN_FORCEINLINE void packing_pack1ton_int8_sve(const signed char* ptr, signed char* outptr, int size, int stride)
+static NCNN_FORCEINLINE void pack1ton_int8_sve(const signed char* ptr, signed char* outptr, size_t size, size_t stride)
 {
     const int packn = svcntb();
 
-    int i = 0;
+    size_t i = 0;
     for (; i + 7 < size; i += 8)
     {
         for (int p = 0; p < packn; p += 8)
@@ -206,11 +206,11 @@ static NCNN_FORCEINLINE void packing_pack1ton_int8_sve(const signed char* ptr, s
     }
 }
 
-static NCNN_FORCEINLINE void packing_packnto1_int8_sve(const signed char* ptr, signed char* outptr, int size, int stride)
+static NCNN_FORCEINLINE void packnto1_int8_sve(const signed char* ptr, signed char* outptr, size_t size, size_t stride)
 {
     const int packn = svcntb();
 
-    int i = 0;
+    size_t i = 0;
     for (; i + 7 < size; i += 8)
     {
         for (int p = 0; p < packn; p += 8)
@@ -297,8 +297,6 @@ int Packing_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
         return 0;
     }
 
-    bool pack1to4 = elempack == 1 && out_elempack == 4;
-    bool pack4to1 = elempack == 4 && out_elempack == 1;
 #if __ARM_FEATURE_SVE
     const int packn = svcntw();
     bool pack1ton = elempack == 1 && out_elempack == packn;
@@ -307,6 +305,8 @@ int Packing_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
     bool pack1ton = false;
     bool packnto1 = false;
 #endif // __ARM_FEATURE_SVE
+    bool pack1to4 = !pack1ton && elempack == 1 && out_elempack == 4;
+    bool pack4to1 = !packnto1 && elempack == 4 && out_elempack == 1;
 
     if (!pack1to4 && !pack4to1 && !pack1ton && !packnto1)
     {
@@ -374,7 +374,7 @@ int Packing_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
                 const float* ptr = bottom_blob.batch(b).row(i * packn);
                 float* outptr = top_blob.batch(b).row(i);
 
-                packing_pack1ton_float32_sve(ptr, outptr, w, w);
+                pack1ton_fp32_sve(ptr, outptr, w, w);
             }
         }
         if (packnto1)
@@ -388,11 +388,11 @@ int Packing_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
                 const float* ptr = bottom_blob.batch(b).row(i);
                 float* outptr = top_blob.batch(b).row(i * packn);
 
-                packing_packnto1_float32_sve(ptr, outptr, w, w);
+                packnto1_fp32_sve(ptr, outptr, w, w);
             }
         }
 #endif // __ARM_FEATURE_SVE
-        if (pack1to4 && !pack1ton)
+        if (pack1to4)
         {
             const int total_bi = batch * outh;
             #pragma omp parallel for num_threads(opt.num_threads)
@@ -436,7 +436,7 @@ int Packing_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
                 }
             }
         }
-        if (pack4to1 && !packnto1)
+        if (pack4to1)
         {
             const int total_bi = batch * h;
             #pragma omp parallel for num_threads(opt.num_threads)
@@ -508,7 +508,7 @@ int Packing_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
                 const float* ptr = bottom_blob.batch(b).channel(q * packn);
                 float* outptr = top_blob.batch(b).channel(q);
 
-                packing_pack1ton_float32_sve(ptr, outptr, size, (int)bottom_blob.cstep);
+                pack1ton_fp32_sve(ptr, outptr, size, bottom_blob.cstep);
             }
         }
         if (packnto1)
@@ -522,11 +522,11 @@ int Packing_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
                 const float* ptr = bottom_blob.batch(b).channel(q);
                 float* outptr = top_blob.batch(b).channel(q * packn);
 
-                packing_packnto1_float32_sve(ptr, outptr, size, (int)top_blob.cstep);
+                packnto1_fp32_sve(ptr, outptr, size, top_blob.cstep);
             }
         }
 #endif // __ARM_FEATURE_SVE
-        if (pack1to4 && !pack1ton)
+        if (pack1to4)
         {
             const int total_bq = batch * outc;
             #pragma omp parallel for num_threads(opt.num_threads)
@@ -570,7 +570,7 @@ int Packing_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
                 }
             }
         }
-        if (pack4to1 && !packnto1)
+        if (pack4to1)
         {
             const int total_bq = batch * channels;
             #pragma omp parallel for num_threads(opt.num_threads)
@@ -636,12 +636,6 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
         return 0;
     }
 
-    bool pack1to4 = elempack == 1 && out_elempack == 4;
-    bool pack4to1 = elempack == 4 && out_elempack == 1;
-    bool pack1to8 = elempack == 1 && out_elempack == 8;
-    bool pack8to1 = elempack == 8 && out_elempack == 1;
-    bool pack4to8 = elempack == 4 && out_elempack == 8;
-    bool pack8to4 = elempack == 8 && out_elempack == 4;
 #if __ARM_FEATURE_SVE
     const int packn = svcnth();
     bool pack1ton = elempack == 1 && out_elempack == packn;
@@ -650,6 +644,12 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
     bool pack1ton = false;
     bool packnto1 = false;
 #endif // __ARM_FEATURE_SVE
+    bool pack1to4 = elempack == 1 && out_elempack == 4;
+    bool pack4to1 = elempack == 4 && out_elempack == 1;
+    bool pack1to8 = !pack1ton && elempack == 1 && out_elempack == 8;
+    bool pack8to1 = !packnto1 && elempack == 8 && out_elempack == 1;
+    bool pack4to8 = elempack == 4 && out_elempack == 8;
+    bool pack8to4 = elempack == 8 && out_elempack == 4;
 
     if (!pack1to4 && !pack4to1 && !pack1to8 && !pack8to1 && !pack4to8 && !pack8to4 && !pack1ton && !packnto1)
     {
@@ -717,7 +717,7 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
                 const unsigned short* ptr = bottom_blob.batch(b).row<const unsigned short>(i * packn);
                 unsigned short* outptr = top_blob.batch(b).row<unsigned short>(i);
 
-                packing_pack1ton_int16_sve(ptr, outptr, w, w);
+                pack1ton_int16_sve(ptr, outptr, w, w);
             }
         }
         if (packnto1)
@@ -731,7 +731,7 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
                 const unsigned short* ptr = bottom_blob.batch(b).row<const unsigned short>(i);
                 unsigned short* outptr = top_blob.batch(b).row<unsigned short>(i * packn);
 
-                packing_packnto1_int16_sve(ptr, outptr, w, w);
+                packnto1_int16_sve(ptr, outptr, w, w);
             }
         }
 #endif // __ARM_FEATURE_SVE
@@ -822,7 +822,7 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
                 }
             }
         }
-        if (pack1to8 && !pack1ton)
+        if (pack1to8)
         {
             const int total_bi = batch * outh;
             #pragma omp parallel for num_threads(opt.num_threads)
@@ -989,7 +989,7 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
                 }
             }
         }
-        if (pack8to1 && !packnto1)
+        if (pack8to1)
         {
             const int total_bi = batch * h;
             #pragma omp parallel for num_threads(opt.num_threads)
@@ -1315,7 +1315,7 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
                 const unsigned short* ptr = bottom_blob.batch(b).channel(q * packn);
                 unsigned short* outptr = top_blob.batch(b).channel(q);
 
-                packing_pack1ton_int16_sve(ptr, outptr, size, (int)bottom_blob.cstep);
+                pack1ton_int16_sve(ptr, outptr, size, bottom_blob.cstep);
             }
         }
         if (packnto1)
@@ -1329,7 +1329,7 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
                 const unsigned short* ptr = bottom_blob.batch(b).channel(q);
                 unsigned short* outptr = top_blob.batch(b).channel(q * packn);
 
-                packing_packnto1_int16_sve(ptr, outptr, size, (int)top_blob.cstep);
+                packnto1_int16_sve(ptr, outptr, size, top_blob.cstep);
             }
         }
 #endif // __ARM_FEATURE_SVE
@@ -1420,7 +1420,7 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
                 }
             }
         }
-        if (pack1to8 && !pack1ton)
+        if (pack1to8)
         {
             const int total_bq = batch * outc;
             #pragma omp parallel for num_threads(opt.num_threads)
@@ -1587,7 +1587,7 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
                 }
             }
         }
-        if (pack8to1 && !packnto1)
+        if (pack8to1)
         {
             const int total_bq = batch * channels;
             #pragma omp parallel for num_threads(opt.num_threads)
@@ -1907,8 +1907,6 @@ int Packing_arm::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Optio
         return 0;
     }
 
-    bool pack1to8 = elempack == 1 && out_elempack == 8;
-    bool pack8to1 = elempack == 8 && out_elempack == 1;
 #if __ARM_FEATURE_SVE
     const int packn = svcntb();
     bool pack1ton = elempack == 1 && out_elempack == packn;
@@ -1917,6 +1915,8 @@ int Packing_arm::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Optio
     bool pack1ton = false;
     bool packnto1 = false;
 #endif // __ARM_FEATURE_SVE
+    bool pack1to8 = elempack == 1 && out_elempack == 8;
+    bool pack8to1 = elempack == 8 && out_elempack == 1;
 
     if (!pack1to8 && !pack8to1 && !pack1ton && !packnto1)
     {
@@ -1984,7 +1984,7 @@ int Packing_arm::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Optio
                 const signed char* ptr = bottom_blob.batch(b).row<const signed char>(i * packn);
                 signed char* outptr = top_blob.batch(b).row<signed char>(i);
 
-                packing_pack1ton_int8_sve(ptr, outptr, w, w);
+                pack1ton_int8_sve(ptr, outptr, w, w);
             }
         }
         if (packnto1)
@@ -1998,7 +1998,7 @@ int Packing_arm::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Optio
                 const signed char* ptr = bottom_blob.batch(b).row<const signed char>(i);
                 signed char* outptr = top_blob.batch(b).row<signed char>(i * packn);
 
-                packing_packnto1_int8_sve(ptr, outptr, w, w);
+                packnto1_int8_sve(ptr, outptr, w, w);
             }
         }
 #endif // __ARM_FEATURE_SVE
@@ -2101,7 +2101,7 @@ int Packing_arm::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Optio
                 const signed char* ptr = bottom_blob.batch(b).channel(q * packn);
                 signed char* outptr = top_blob.batch(b).channel(q);
 
-                packing_pack1ton_int8_sve(ptr, outptr, size, (int)bottom_blob.cstep);
+                pack1ton_int8_sve(ptr, outptr, size, bottom_blob.cstep);
             }
         }
         if (packnto1)
@@ -2115,7 +2115,7 @@ int Packing_arm::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Optio
                 const signed char* ptr = bottom_blob.batch(b).channel(q);
                 signed char* outptr = top_blob.batch(b).channel(q * packn);
 
-                packing_packnto1_int8_sve(ptr, outptr, size, (int)top_blob.cstep);
+                packnto1_int8_sve(ptr, outptr, size, top_blob.cstep);
             }
         }
 #endif // __ARM_FEATURE_SVE
