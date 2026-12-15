@@ -172,8 +172,8 @@ static inline float32x4_t sigmoid_ps(float32x4_t x)
     return vmulq_f32(r, vpselq_f32(t, vdupq_n_f32(1.f), vcmpltq_n_f32(x, 0.f)));
 }
 
-#define c_tanh_tiny 1e-4f
-#define c_tanh_hi   9.0f
+#define c_tanh_tiny     1e-4f
+#define c_tanh_hi       9.0f
 #define c_tanh_alpha_1  4.89352455891786e-3f
 #define c_tanh_alpha_3  6.37261928875436e-4f
 #define c_tanh_alpha_5  1.48572235717979e-5f
@@ -181,10 +181,10 @@ static inline float32x4_t sigmoid_ps(float32x4_t x)
 #define c_tanh_alpha_9  -8.60467152213735e-11f
 #define c_tanh_alpha_11 2.00018790482477e-13f
 #define c_tanh_alpha_13 -2.76076847742355e-16f
-#define c_tanh_beta_0 4.89352518554385e-3f
-#define c_tanh_beta_2 2.26843463243900e-3f
-#define c_tanh_beta_4 1.18534705686654e-4f
-#define c_tanh_beta_6 1.19825839466702e-6f
+#define c_tanh_beta_0   4.89352518554385e-3f
+#define c_tanh_beta_2   2.26843463243900e-3f
+#define c_tanh_beta_4   1.18534705686654e-4f
+#define c_tanh_beta_6   1.19825839466702e-6f
 
 static inline float32x4_t tanh_ps(float32x4_t x)
 {
