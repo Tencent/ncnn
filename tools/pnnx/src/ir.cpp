@@ -866,7 +866,7 @@ int Graph::save(const std::string& parampath, const std::string& binpath)
     StoreZipWriter szw;
     if (szw.open(binpath) != 0)
     {
-        fprintf(stderr, "open failed\n");
+        fclose(paramfp);
         return -1;
     }
 
@@ -916,7 +916,11 @@ int Graph::save(const std::string& parampath, const std::string& binpath)
             fprintf(paramfp, type_to_string(attr.type));
 
             std::string filename = op->name + "." + it.first;
-            szw.write_file(filename, attr.data.data(), attr.data.size());
+            if (szw.write_file(filename, attr.data.data(), attr.data.size()) != 0)
+            {
+                fclose(paramfp);
+                return -1;
+            }
         }
 
         if (op->inputnames.size() == op->inputs.size())
@@ -988,7 +992,14 @@ int Graph::save(const std::string& parampath, const std::string& binpath)
         fprintf(paramfp, "\n");
     }
 
-    fclose(paramfp);
+    const bool write_error = ferror(paramfp);
+    const int param_close = fclose(paramfp);
+    const int bin_close = szw.close();
+    if (write_error || param_close != 0 || bin_close != 0)
+    {
+        fprintf(stderr, "write %s or %s failed\n", parampath.c_str(), binpath.c_str());
+        return -1;
+    }
 
     return 0;
 }
