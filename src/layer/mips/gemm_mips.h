@@ -28,6 +28,8 @@ protected:
     int forward_bf16s(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 #endif
 #if NCNN_WEIGHT_QUANT
+    int create_pipeline_wq_fp32(const Option& opt);
+    int forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
     int create_pipeline_wq_int8(const Option& opt);
     int forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 #endif
@@ -38,8 +40,7 @@ public:
     Mat BT_data;
     Mat CT_data;
 #if NCNN_WEIGHT_QUANT
-    Mat BT_data_wq_int8;
-    Mat BT_data_wq_int8_descales;
+    Mat BT_data_descales;
 #endif
 };
 
