@@ -11,8 +11,6 @@
 #include <arm_mve.h>
 #endif // __ARM_FEATURE_MVE
 
-#include "arm_usability.h"
-
 namespace ncnn {
 
 Scale_arm::Scale_arm()
@@ -185,7 +183,7 @@ int Scale_arm::forward_inplace(std::vector<Mat>& bottom_top_blobs, const Option&
             float bias = bias_ptr[q];
 
             int i = 0;
-#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#if __ARM_NEON
             float32x4_t _s = vdupq_n_f32(s);
             float32x4_t _bias = vdupq_n_f32(bias);
             for (; i + 3 < size; i += 4)
@@ -196,13 +194,24 @@ int Scale_arm::forward_inplace(std::vector<Mat>& bottom_top_blobs, const Option&
 
                 ptr += 4;
             }
-#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+            float32x4_t _s = vdupq_n_f32(s);
+            for (; i < size; i += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - i);
+                float32x4_t _p = vld1q_z_f32(ptr + i, _mask);
+                _p = vfmasq_n_f32(_p, _s, bias);
+                vst1q_p_f32(ptr + i, _p, _mask);
+            }
+#else
             for (; i < size; i++)
             {
                 *ptr = *ptr * s + bias;
 
                 ptr++;
             }
+#endif // (__ARM_FEATURE_MVE & 2)
         }
     }
     else
@@ -216,7 +225,7 @@ int Scale_arm::forward_inplace(std::vector<Mat>& bottom_top_blobs, const Option&
             float s = scale_ptr[q];
 
             int i = 0;
-#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#if __ARM_NEON
             float32x4_t _s = vdupq_n_f32(s);
             for (; i + 3 < size; i += 4)
             {
@@ -226,13 +235,23 @@ int Scale_arm::forward_inplace(std::vector<Mat>& bottom_top_blobs, const Option&
 
                 ptr += 4;
             }
-#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+            for (; i < size; i += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - i);
+                float32x4_t _p = vld1q_z_f32(ptr + i, _mask);
+                _p = vmulq_n_f32(_p, s);
+                vst1q_p_f32(ptr + i, _p, _mask);
+            }
+#else
             for (; i < size; i++)
             {
                 *ptr *= s;
 
                 ptr++;
             }
+#endif // (__ARM_FEATURE_MVE & 2)
         }
     }
 

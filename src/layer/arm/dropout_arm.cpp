@@ -40,9 +40,8 @@ int Dropout_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
         float* ptr = bottom_top_blob.channel(q);
 
         int i = 0;
-#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
-        float32x4_t _scale = vdupq_n_f32(scale);
 #if __ARM_NEON
+        float32x4_t _scale = vdupq_n_f32(scale);
         for (; i + 15 < size; i += 16)
         {
 #if NCNN_GNU_INLINE_ASM
@@ -99,7 +98,6 @@ int Dropout_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             vst1q_f32(ptr + 4, _p1);
             ptr += 8;
         }
-#endif // __ARM_NEON
         for (; i + 3 < size; i += 4)
         {
             float32x4_t _p = vld1q_f32(ptr);
@@ -107,13 +105,24 @@ int Dropout_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             vst1q_f32(ptr, _p);
             ptr += 4;
         }
-#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        const float s = scale;
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = vld1q_z_f32(ptr + i, _mask);
+            _p = vmulq_n_f32(_p, s);
+            vst1q_p_f32(ptr + i, _p, _mask);
+        }
+#else
         for (; i < size; i++)
         {
             *ptr = *ptr * scale;
 
             ptr++;
         }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     return 0;

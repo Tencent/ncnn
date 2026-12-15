@@ -30,7 +30,7 @@ int Bias_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
         float bias = bias_ptr[q];
 
         int i = 0;
-#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#if __ARM_NEON
         float32x4_t _bias = vdupq_n_f32(bias);
         for (; i + 3 < size; i += 4)
         {
@@ -40,13 +40,23 @@ int Bias_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 
             ptr += 4;
         }
-#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = vld1q_z_f32(ptr + i, _mask);
+            _p = vaddq_n_f32(_p, bias);
+            vst1q_p_f32(ptr + i, _p, _mask);
+        }
+#else
         for (; i < size; i++)
         {
             *ptr = *ptr + bias;
 
             ptr++;
         }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     return 0;

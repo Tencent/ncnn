@@ -62,12 +62,11 @@ int HardSigmoid_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) co
         float* ptr = bottom_top_blob.channel(q);
 
         int i = 0;
-#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#if __ARM_NEON
         float32x4_t _zero = vdupq_n_f32(0.f);
         float32x4_t _one = vdupq_n_f32(1.f);
         float32x4_t _alpha = vdupq_n_f32(alpha);
         float32x4_t _beta = vdupq_n_f32(beta);
-#if __ARM_NEON
         for (; i + 15 < size; i += 16)
         {
 #if NCNN_GNU_INLINE_ASM
@@ -166,7 +165,6 @@ int HardSigmoid_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) co
             vst1q_f32(ptr + 4, _p1);
             ptr += 8;
         }
-#endif // __ARM_NEON
         for (; i + 3 < size; i += 4)
         {
             float32x4_t _p = vld1q_f32(ptr);
@@ -176,7 +174,22 @@ int HardSigmoid_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) co
             vst1q_f32(ptr, _p);
             ptr += 4;
         }
-#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        float32x4_t _zero = vdupq_n_f32(0.f);
+        float32x4_t _one = vdupq_n_f32(1.f);
+        float32x4_t _alpha = vdupq_n_f32(alpha);
+        const float b = beta;
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = vld1q_z_f32(ptr + i, _mask);
+            _p = vfmasq_n_f32(_p, _alpha, b);
+            _p = vmaxnmq_f32(_p, _zero);
+            _p = vminnmq_f32(_p, _one);
+            vst1q_p_f32(ptr + i, _p, _mask);
+        }
+#else
         for (; i < size; i++)
         {
             if (*ptr < lower)
@@ -188,6 +201,7 @@ int HardSigmoid_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) co
 
             ptr++;
         }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     return 0;

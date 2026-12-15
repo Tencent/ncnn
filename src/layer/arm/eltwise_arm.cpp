@@ -75,7 +75,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
             float* outptr = top_blob.channel(q);
 
             int i = 0;
-#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#if __ARM_NEON
             for (; i + 7 < size; i += 8)
             {
                 float32x4_t _p0 = vld1q_f32(ptr);
@@ -102,7 +102,17 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                 ptr1 += 4;
                 outptr += 4;
             }
-#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+            for (; i < size; i += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - i);
+                float32x4_t _p = vld1q_z_f32(ptr + i, _mask);
+                float32x4_t _q = vld1q_z_f32(ptr1 + i, _mask);
+                _p = vmulq_f32(_p, _q);
+                vst1q_p_f32(outptr + i, _p, _mask);
+            }
+#else
             for (; i < size; i++)
             {
                 *outptr = *ptr * *ptr1;
@@ -111,6 +121,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                 ptr1++;
                 outptr++;
             }
+#endif // (__ARM_FEATURE_MVE & 2)
         }
 
         for (size_t b = 2; b < bottom_blobs.size(); b++)
@@ -123,7 +134,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                 float* outptr = top_blob.channel(q);
 
                 int i = 0;
-#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#if __ARM_NEON
                 for (; i + 7 < size; i += 8)
                 {
                     float32x4_t _p0 = vld1q_f32(outptr);
@@ -148,7 +159,17 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                     ptr += 4;
                     outptr += 4;
                 }
-#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+                for (; i < size; i += 4)
+                {
+                    mve_pred16_t _mask = vctp32q(size - i);
+                    float32x4_t _p = vld1q_z_f32(outptr + i, _mask);
+                    float32x4_t _q = vld1q_z_f32(ptr + i, _mask);
+                    _p = vmulq_f32(_p, _q);
+                    vst1q_p_f32(outptr + i, _p, _mask);
+                }
+#else
                 for (; i < size; i++)
                 {
                     *outptr *= *ptr;
@@ -156,6 +177,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                     ptr++;
                     outptr++;
                 }
+#endif // (__ARM_FEATURE_MVE & 2)
             }
         }
     }
@@ -173,7 +195,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                 float* outptr = top_blob.channel(q);
 
                 int i = 0;
-#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#if __ARM_NEON
                 for (; i + 7 < size; i += 8)
                 {
                     float32x4_t _p0 = vld1q_f32(ptr);
@@ -200,7 +222,17 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                     ptr1 += 4;
                     outptr += 4;
                 }
-#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+                for (; i < size; i += 4)
+                {
+                    mve_pred16_t _mask = vctp32q(size - i);
+                    float32x4_t _p = vld1q_z_f32(ptr + i, _mask);
+                    float32x4_t _q = vld1q_z_f32(ptr1 + i, _mask);
+                    _p = vaddq_f32(_p, _q);
+                    vst1q_p_f32(outptr + i, _p, _mask);
+                }
+#else
                 for (; i < size; i++)
                 {
                     *outptr = *ptr + *ptr1;
@@ -209,6 +241,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                     ptr1++;
                     outptr++;
                 }
+#endif // (__ARM_FEATURE_MVE & 2)
             }
 
             for (size_t b = 2; b < bottom_blobs.size(); b++)
@@ -221,7 +254,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                     float* outptr = top_blob.channel(q);
 
                     int i = 0;
-#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#if __ARM_NEON
                     for (; i + 7 < size; i += 8)
                     {
                         float32x4_t _p0 = vld1q_f32(outptr);
@@ -246,7 +279,17 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                         ptr += 4;
                         outptr += 4;
                     }
-#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+                    for (; i < size; i += 4)
+                    {
+                        mve_pred16_t _mask = vctp32q(size - i);
+                        float32x4_t _p = vld1q_z_f32(outptr + i, _mask);
+                        float32x4_t _q = vld1q_z_f32(ptr + i, _mask);
+                        _p = vaddq_f32(_p, _q);
+                        vst1q_p_f32(outptr + i, _p, _mask);
+                    }
+#else
                     for (; i < size; i++)
                     {
                         *outptr += *ptr;
@@ -254,6 +297,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                         ptr++;
                         outptr++;
                     }
+#endif // (__ARM_FEATURE_MVE & 2)
                 }
             }
         }
@@ -272,7 +316,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                 const float coeff1 = coeffs[1];
 
                 int i = 0;
-#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#if __ARM_NEON
                 float32x4_t _coeff0 = vdupq_n_f32(coeff0);
                 float32x4_t _coeff1 = vdupq_n_f32(coeff1);
                 for (; i + 7 < size; i += 8)
@@ -304,7 +348,18 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                     ptr1 += 4;
                     outptr += 4;
                 }
-#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+                for (; i < size; i += 4)
+                {
+                    mve_pred16_t _mask = vctp32q(size - i);
+                    float32x4_t _p = vld1q_z_f32(ptr + i, _mask);
+                    float32x4_t _q = vld1q_z_f32(ptr1 + i, _mask);
+                    _p = vmulq_n_f32(_p, coeff0);
+                    _p = vfmaq_n_f32(_p, _q, coeff1);
+                    vst1q_p_f32(outptr + i, _p, _mask);
+                }
+#else
                 for (; i < size; i++)
                 {
                     *outptr = *ptr * coeff0 + *ptr1 * coeff1;
@@ -313,6 +368,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                     ptr1++;
                     outptr++;
                 }
+#endif // (__ARM_FEATURE_MVE & 2)
             }
 
             for (size_t b = 2; b < bottom_blobs.size(); b++)
@@ -327,7 +383,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                     const float coeff = coeffs[b];
 
                     int i = 0;
-#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#if __ARM_NEON
                     float32x4_t _coeff = vdupq_n_f32(coeff);
                     for (; i + 7 < size; i += 8)
                     {
@@ -353,7 +409,17 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                         ptr += 4;
                         outptr += 4;
                     }
-#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+                    for (; i < size; i += 4)
+                    {
+                        mve_pred16_t _mask = vctp32q(size - i);
+                        float32x4_t _p = vld1q_z_f32(outptr + i, _mask);
+                        float32x4_t _q = vld1q_z_f32(ptr + i, _mask);
+                        _p = vfmaq_n_f32(_p, _q, coeff);
+                        vst1q_p_f32(outptr + i, _p, _mask);
+                    }
+#else
                     for (; i < size; i++)
                     {
                         *outptr += *ptr * coeff;
@@ -361,6 +427,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                         ptr++;
                         outptr++;
                     }
+#endif // (__ARM_FEATURE_MVE & 2)
                 }
             }
         }
@@ -377,7 +444,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
             float* outptr = top_blob.channel(q);
 
             int i = 0;
-#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#if __ARM_NEON
             for (; i + 7 < size; i += 8)
             {
                 float32x4_t _p0 = vld1q_f32(ptr);
@@ -404,7 +471,17 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                 ptr1 += 4;
                 outptr += 4;
             }
-#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+            for (; i < size; i += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - i);
+                float32x4_t _p = vld1q_z_f32(ptr + i, _mask);
+                float32x4_t _q = vld1q_z_f32(ptr1 + i, _mask);
+                _p = vmaxnmq_f32(_p, _q);
+                vst1q_p_f32(outptr + i, _p, _mask);
+            }
+#else
             for (; i < size; i++)
             {
                 *outptr = std::max(*ptr, *ptr1);
@@ -413,6 +490,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                 ptr1++;
                 outptr++;
             }
+#endif // (__ARM_FEATURE_MVE & 2)
         }
 
         for (size_t b = 2; b < bottom_blobs.size(); b++)
@@ -425,7 +503,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                 float* outptr = top_blob.channel(q);
 
                 int i = 0;
-#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#if __ARM_NEON
                 for (; i + 7 < size; i += 8)
                 {
                     float32x4_t _p0 = vld1q_f32(outptr);
@@ -450,7 +528,17 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                     ptr += 4;
                     outptr += 4;
                 }
-#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+                for (; i < size; i += 4)
+                {
+                    mve_pred16_t _mask = vctp32q(size - i);
+                    float32x4_t _p = vld1q_z_f32(outptr + i, _mask);
+                    float32x4_t _q = vld1q_z_f32(ptr + i, _mask);
+                    _p = vmaxnmq_f32(_p, _q);
+                    vst1q_p_f32(outptr + i, _p, _mask);
+                }
+#else
                 for (; i < size; i++)
                 {
                     *outptr = std::max(*ptr, *outptr);
@@ -458,6 +546,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                     ptr++;
                     outptr++;
                 }
+#endif // (__ARM_FEATURE_MVE & 2)
             }
         }
     }
