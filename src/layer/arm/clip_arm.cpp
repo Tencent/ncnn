@@ -11,6 +11,10 @@
 #include <arm_sve.h>
 #endif // __ARM_FEATURE_SVE
 
+#if __ARM_FEATURE_MVE
+#include <arm_mve.h>
+#endif // __ARM_FEATURE_MVE
+
 #include "arm_usability.h"
 #include "cpu.h"
 
@@ -189,6 +193,18 @@ int Clip_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             ptr += 4;
         }
 #endif // __ARM_FEATURE_SVE
+#if (__ARM_FEATURE_MVE & 2)
+        float32x4_t _min = vdupq_n_f32(min);
+        float32x4_t _max = vdupq_n_f32(max);
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = vld1q_f32(ptr + i);
+            _p = vmaxnmq_f32(_p, _min);
+            _p = vminnmq_f32(_p, _max);
+            vst1q_p_f32(ptr + i, _p, _mask);
+        }
+#else
         for (; i < size; i++)
         {
             if (*ptr < min)
@@ -199,6 +215,7 @@ int Clip_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 
             ptr++;
         }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     return 0;

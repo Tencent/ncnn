@@ -7,6 +7,10 @@
 #include <arm_neon.h>
 #endif // __ARM_NEON
 
+#if __ARM_FEATURE_MVE
+#include <arm_mve.h>
+#endif // __ARM_FEATURE_MVE
+
 #include "arm_usability.h"
 #include "cpu.h"
 
@@ -173,12 +177,23 @@ int BatchNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
                 ptr += 4;
             }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+            float32x4_t _b = vdupq_n_f32(b);
+            for (; j < w; j += 4)
+            {
+                mve_pred16_t _mask = vctp32q(w - j);
+                float32x4_t _p = vld1q_f32(ptr + j);
+                _p = vfmasq_n_f32(_p, _b, a);
+                vst1q_p_f32(ptr + j, _p, _mask);
+            }
+#else
             for (; j < w; j++)
             {
                 *ptr = b * *ptr + a;
 
                 ptr++;
             }
+#endif // (__ARM_FEATURE_MVE & 2)
         }
     }
 
@@ -237,11 +252,22 @@ int BatchNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
                 ptr += 4;
             }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+            float32x4_t _b = vdupq_n_f32(b);
+            for (; j < size; j += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - j);
+                float32x4_t _p = vld1q_f32(ptr + j);
+                _p = vfmasq_n_f32(_p, _b, a);
+                vst1q_p_f32(ptr + j, _p, _mask);
+            }
+#else
             for (; j < size; j++)
             {
                 *ptr = b * *ptr + a;
                 ptr++;
             }
+#endif // (__ARM_FEATURE_MVE & 2)
         }
     }
 

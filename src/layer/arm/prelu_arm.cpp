@@ -7,6 +7,10 @@
 #include <arm_neon.h>
 #endif // __ARM_NEON
 
+#if __ARM_FEATURE_MVE
+#include <arm_mve.h>
+#endif // __ARM_FEATURE_MVE
+
 #include "arm_usability.h"
 #include "cpu.h"
 
@@ -216,6 +220,16 @@ int PReLU_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
                 ptr += 4;
             }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+            for (; j < w; j += 4)
+            {
+                mve_pred16_t _mask = vctp32q(w - j);
+                float32x4_t _p = vld1q_f32(ptr + j);
+                mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
+                _p = vmulq_m_n_f32(_p, _p, slope, _lemask);
+                vst1q_p_f32(ptr + j, _p, _mask);
+            }
+#else
             for (; j < w; j++)
             {
                 float v = *ptr;
@@ -224,6 +238,7 @@ int PReLU_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 
                 ptr++;
             }
+#endif // (__ARM_FEATURE_MVE & 2)
         }
     }
 
@@ -296,12 +311,23 @@ int PReLU_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
                 ptr += 4;
             }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+            for (; j < size; j += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - j);
+                float32x4_t _p = vld1q_f32(ptr + j);
+                mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
+                _p = vmulq_m_n_f32(_p, _p, slope, _lemask);
+                vst1q_p_f32(ptr + j, _p, _mask);
+            }
+#else
             for (; j < size; j++)
             {
                 if (*ptr < 0)
                     *ptr *= slope;
                 ptr++;
             }
+#endif // (__ARM_FEATURE_MVE & 2)
         }
     }
 

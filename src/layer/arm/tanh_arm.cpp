@@ -8,6 +8,11 @@
 #include "neon_mathfun.h"
 #endif // __ARM_NEON
 
+#if (__ARM_FEATURE_MVE & 2)
+#include <arm_mve.h>
+#include "mve_mathfun.h"
+#endif // (__ARM_FEATURE_MVE & 2)
+
 #include "arm_usability.h"
 #include "cpu.h"
 
@@ -92,15 +97,9 @@ int TanH_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
     {
         float* ptr = bottom_top_blob.channel(q);
 
+        int i = 0;
 #if __ARM_NEON
-        int nn = size >> 2;
-        int remain = size - (nn << 2);
-#else
-        int remain = size;
-#endif // __ARM_NEON
-
-#if __ARM_NEON
-        for (; nn > 0; nn--)
+        for (; i + 3 < size; i += 4)
         {
             float32x4_t _p = vld1q_f32(ptr);
             _p = tanh_ps(_p);
@@ -108,11 +107,21 @@ int TanH_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             ptr += 4;
         }
 #endif // __ARM_NEON
-        for (; remain > 0; remain--)
+#if (__ARM_FEATURE_MVE & 2)
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = vld1q_f32(ptr + i);
+            _p = tanh_ps(_p);
+            vst1q_p_f32(ptr + i, _p, _mask);
+        }
+#else
+        for (; i < size; i++)
         {
             *ptr = tanhf(*ptr);
             ptr++;
         }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     return 0;

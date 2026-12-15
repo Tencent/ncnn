@@ -7,6 +7,10 @@
 #include <arm_neon.h>
 #endif // __ARM_NEON
 
+#if __ARM_FEATURE_MVE
+#include <arm_mve.h>
+#endif // __ARM_FEATURE_MVE
+
 #include "arm_usability.h"
 #include "cpu.h"
 
@@ -133,11 +137,22 @@ int ReLU_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
                 ptr += 4;
             }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+            float32x4_t _zero = vdupq_n_f32(0.f);
+            for (; i < size; i += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - i);
+                float32x4_t _p = vld1q_f32(ptr + i);
+                _p = vmaxnmq_f32(_p, _zero);
+                vst1q_p_f32(ptr + i, _p, _mask);
+            }
+#else
             for (; i < size; i++)
             {
                 *ptr = std::max(*ptr, 0.f);
                 ptr++;
             }
+#endif // (__ARM_FEATURE_MVE & 2)
         }
     }
     else
@@ -246,12 +261,24 @@ int ReLU_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
                 ptr += 4;
             }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+            const float s = slope;
+            for (; i < size; i += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - i);
+                float32x4_t _p = vld1q_f32(ptr + i);
+                mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
+                _p = vmulq_m_n_f32(_p, _p, s, _lemask);
+                vst1q_p_f32(ptr + i, _p, _mask);
+            }
+#else
             for (; i < size; i++)
             {
                 if (*ptr < 0)
                     *ptr *= slope;
                 ptr++;
             }
+#endif // (__ARM_FEATURE_MVE & 2)
         }
     }
 
@@ -583,6 +610,16 @@ int ReLU_arm::forward_inplace_int8(Mat& bottom_top_blob, const Option& opt) cons
                 ptr += 16;
             }
 #endif // __ARM_NEON
+#if __ARM_FEATURE_MVE
+            int8x16_t _zero = vdupq_n_s8(0);
+            for (; i < size; i += 16)
+            {
+                mve_pred16_t _mask = vctp8q(size - i);
+                int8x16_t _p = vld1q_z_s8(ptr + i, _mask);
+                _p = vmaxq_s8(_p, _zero);
+                vst1q_p_s8(ptr + i, _p, _mask);
+            }
+#else
             for (; i < size; i++)
             {
                 if (*ptr < 0)
@@ -590,6 +627,7 @@ int ReLU_arm::forward_inplace_int8(Mat& bottom_top_blob, const Option& opt) cons
 
                 ptr++;
             }
+#endif // __ARM_FEATURE_MVE
         }
     }
     else
