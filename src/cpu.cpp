@@ -269,6 +269,7 @@ static int g_cpu_support_riscv_zvfh;
 static int g_cpu_support_riscv_zvfbfmin;
 static int g_cpu_support_riscv_zvfbfwma;
 static int g_cpu_support_riscv_xsmtvdot;
+static int g_cpu_support_riscv_xsmtvdotii;
 static int g_cpu_support_riscv_xtheadvector;
 #endif // __riscv
 #endif // defined __ANDROID__ || defined __linux__
@@ -2298,6 +2299,7 @@ static void initialize_global_cpu_info()
     g_cpu_support_riscv_zvfbfmin = ruapu_supports("zvfbfmin");
     g_cpu_support_riscv_zvfbfwma = ruapu_supports("zvfbfwma");
     g_cpu_support_riscv_xsmtvdot = ruapu_supports("xsmtvmadoti8");
+    g_cpu_support_riscv_xsmtvdotii = ruapu_supports("xsmtvmadotni8");
     g_cpu_support_riscv_xtheadvector = ruapu_supports("xtheadvector");
 #endif // __riscv
 #endif // defined __ANDROID__ || defined __linux__
@@ -2992,6 +2994,20 @@ int cpu_support_riscv_xsmtvdot()
 #if defined __ANDROID__ || defined __linux__
 #if __riscv
     return g_cpu_support_riscv_xsmtvdot;
+#else
+    return 0;
+#endif
+#else
+    return 0;
+#endif
+}
+
+int cpu_support_riscv_xsmtvdotii()
+{
+    try_initialize_global_cpu_info();
+#if defined __ANDROID__ || defined __linux__
+#if __riscv
+    return g_cpu_support_riscv_xsmtvdotii;
 #else
     return 0;
 #endif

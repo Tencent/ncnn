@@ -121,6 +121,8 @@ NCNN_EXPORT int cpu_support_riscv_zvfbfmin();
 NCNN_EXPORT int cpu_support_riscv_zvfbfwma();
 // xsmtvdot = spacemit vector dot product
 NCNN_EXPORT int cpu_support_riscv_xsmtvdot();
+// xsmtvdotii = spacemit sliding window vector dot product
+NCNN_EXPORT int cpu_support_riscv_xsmtvdotii();
 // xtheadvector = riscv xtheadvector
 NCNN_EXPORT int cpu_support_riscv_xtheadvector();
 // vlenb = riscv vector length in bytes
