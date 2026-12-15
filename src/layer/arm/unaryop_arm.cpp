@@ -429,7 +429,7 @@ struct unary_op_round
     {
 #if __aarch64__ || (__ARM_FEATURE_MVE & 2)
         return vrndnq_f32(x);
-#else  // __aarch64__ || (__ARM_FEATURE_MVE & 2)
+#else // __aarch64__ || (__ARM_FEATURE_MVE & 2)
 #if NCNN_GNU_INLINE_ASM
         float32x4_t y;
         float32x4_t _magic = vdupq_n_f32(12582912.f); // 1.5 * 2^23
