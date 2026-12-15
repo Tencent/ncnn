@@ -972,8 +972,8 @@ static inline void convolution_im2col_input_tile_impl_int8(const Mat& bottom_blo
                 {
                     for (int q = 0; q < 4; q++)
                     {
-                        int raw_ch = (kk + q) / maxk;
-                        int kpos = (kk + q) % maxk;
+                        int raw_ch = (k + kk + q) / maxk;
+                        int kpos = (k + kk + q) % maxk;
                         int p = raw_ch / 8;
                         int n = raw_ch % 8;
                         int u = kpos / kernel_w;
@@ -999,8 +999,8 @@ static inline void convolution_im2col_input_tile_impl_int8(const Mat& bottom_blo
                 }
                 for (; kk < max_kk; kk++)
                 {
-                    int raw_ch = kk / maxk;
-                    int kpos = kk % maxk;
+                    int raw_ch = (k + kk) / maxk;
+                    int kpos = (k + kk) % maxk;
                     int p = raw_ch / 8;
                     int n = raw_ch % 8;
                     int u = kpos / kernel_w;
@@ -1183,8 +1183,8 @@ static inline void convolution_im2col_input_tile_impl_int8(const Mat& bottom_blo
                 {
                     for (int q = 0; q < 4; q++)
                     {
-                        int raw_ch = (kk + q) / maxk;
-                        int kpos = (kk + q) % maxk;
+                        int raw_ch = (k + kk + q) / maxk;
+                        int kpos = (k + kk + q) % maxk;
                         int p = raw_ch / 8;
                         int n = raw_ch % 8;
                         int u = kpos / kernel_w;
@@ -1232,8 +1232,8 @@ static inline void convolution_im2col_input_tile_impl_int8(const Mat& bottom_blo
                 }
                 for (; kk < max_kk; kk++)
                 {
-                    int raw_ch = kk / maxk;
-                    int kpos = kk % maxk;
+                    int raw_ch = (k + kk) / maxk;
+                    int kpos = (k + kk) % maxk;
                     int p = raw_ch / 8;
                     int n = raw_ch % 8;
                     int u = kpos / kernel_w;
@@ -1402,8 +1402,8 @@ static inline void convolution_im2col_input_tile_impl_int8(const Mat& bottom_blo
                 {
                     for (int q = 0; q < 4; q++)
                     {
-                        int raw_ch = (kk + q) / maxk;
-                        int kpos = (kk + q) % maxk;
+                        int raw_ch = (k + kk + q) / maxk;
+                        int kpos = (k + kk + q) % maxk;
                         int p = raw_ch / 8;
                         int n = raw_ch % 8;
                         int u = kpos / kernel_w;
@@ -1425,8 +1425,8 @@ static inline void convolution_im2col_input_tile_impl_int8(const Mat& bottom_blo
                 }
                 for (; kk < max_kk; kk++)
                 {
-                    int raw_ch = kk / maxk;
-                    int kpos = kk % maxk;
+                    int raw_ch = (k + kk) / maxk;
+                    int kpos = (k + kk) % maxk;
                     int p = raw_ch / 8;
                     int n = raw_ch % 8;
                     int u = kpos / kernel_w;
@@ -1584,8 +1584,8 @@ static inline void convolution_im2col_input_tile_impl_int8(const Mat& bottom_blo
                 {
                     for (int q = 0; q < 4; q++)
                     {
-                        int raw_ch = (kk + q) / maxk;
-                        int kpos = (kk + q) % maxk;
+                        int raw_ch = (k + kk + q) / maxk;
+                        int kpos = (k + kk + q) % maxk;
                         int p = raw_ch / 8;
                         int n = raw_ch % 8;
                         int u = kpos / kernel_w;
@@ -1617,8 +1617,8 @@ static inline void convolution_im2col_input_tile_impl_int8(const Mat& bottom_blo
                 }
                 for (; kk < max_kk; kk++)
                 {
-                    int raw_ch = kk / maxk;
-                    int kpos = kk % maxk;
+                    int raw_ch = (k + kk) / maxk;
+                    int kpos = (k + kk) % maxk;
                     int p = raw_ch / 8;
                     int n = raw_ch % 8;
                     int u = kpos / kernel_w;
@@ -1737,8 +1737,8 @@ static inline void convolution_im2col_input_tile_impl_int8(const Mat& bottom_blo
                 {
                     for (int q = 0; q < 4; q++)
                     {
-                        int raw_ch = (kk + q) / maxk;
-                        int kpos = (kk + q) % maxk;
+                        int raw_ch = (k + kk + q) / maxk;
+                        int kpos = (k + kk + q) % maxk;
                         int p = raw_ch / 8;
                         int n = raw_ch % 8;
                         int u = kpos / kernel_w;
@@ -1758,8 +1758,8 @@ static inline void convolution_im2col_input_tile_impl_int8(const Mat& bottom_blo
                 }
                 for (; kk < max_kk; kk++)
                 {
-                    int raw_ch = kk / maxk;
-                    int kpos = kk % maxk;
+                    int raw_ch = (k + kk) / maxk;
+                    int kpos = (k + kk) % maxk;
                     int p = raw_ch / 8;
                     int n = raw_ch % 8;
                     int u = kpos / kernel_w;
@@ -1834,8 +1834,8 @@ static inline void convolution_im2col_input_tile_impl_int8(const Mat& bottom_blo
                 {
                     for (int q = 0; q < 4; q++)
                     {
-                        int raw_ch = (kk + q) / maxk;
-                        int kpos = (kk + q) % maxk;
+                        int raw_ch = (k + kk + q) / maxk;
+                        int kpos = (k + kk + q) % maxk;
                         int p = raw_ch / 8;
                         int n = raw_ch % 8;
                         int u = kpos / kernel_w;
@@ -1858,8 +1858,8 @@ static inline void convolution_im2col_input_tile_impl_int8(const Mat& bottom_blo
                 }
                 for (; kk < max_kk; kk++)
                 {
-                    int raw_ch = kk / maxk;
-                    int kpos = kk % maxk;
+                    int raw_ch = (k + kk) / maxk;
+                    int kpos = (k + kk) % maxk;
                     int p = raw_ch / 8;
                     int n = raw_ch % 8;
                     int u = kpos / kernel_w;
@@ -1947,8 +1947,8 @@ static inline void convolution_im2col_input_tile_impl_int8(const Mat& bottom_blo
             {
                 for (int q = 0; q < 4; q++)
                 {
-                    int raw_ch = (kk + q) / maxk;
-                    int kpos = (kk + q) % maxk;
+                    int raw_ch = (k + kk + q) / maxk;
+                    int kpos = (k + kk + q) % maxk;
                     int p = raw_ch / 8;
                     int n = raw_ch % 8;
                     int u = kpos / kernel_w;
@@ -1967,8 +1967,8 @@ static inline void convolution_im2col_input_tile_impl_int8(const Mat& bottom_blo
             }
             for (; kk < max_kk; kk++)
             {
-                int raw_ch = kk / maxk;
-                int kpos = kk % maxk;
+                int raw_ch = (k + kk) / maxk;
+                int kpos = (k + kk) % maxk;
                 int p = raw_ch / 8;
                 int n = raw_ch % 8;
                 int u = kpos / kernel_w;

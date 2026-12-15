@@ -37,6 +37,9 @@ if(NCNN_VULKAN)
 endif()
 
 add_executable(ncnnmerge ncnnmerge.cpp)
+if(NOT WIN32)
+    target_compile_definitions(ncnnmerge PRIVATE _FILE_OFFSET_BITS=64)
+endif()
 
 # add all tools to a virtual project group
 set_property(TARGET ncnn2mem PROPERTY FOLDER "tools")

@@ -11,7 +11,14 @@ macro(ncnn_add_test name)
     add_executable(test_${name} test_${name}.cpp)
     target_link_libraries(test_${name} PRIVATE ncnntestutil ncnn)
 
-    add_test(NAME test_${name} COMMAND ${CMAKE_COMMAND} -DTEST_EXECUTABLE=$<TARGET_FILE:test_${name}> -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/run_test.cmake)
+    if(${ARGC} GREATER 1)
+        foreach(i ${ARGN})
+            add_test(NAME test_${name}_${i} COMMAND ${CMAKE_COMMAND} -DTEST_EXECUTABLE=$<TARGET_FILE:test_${name}> -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/run_test.cmake)
+            set_tests_properties(test_${name}_${i} PROPERTIES ENVIRONMENT "TESTS_ARGUMENTS=${i}" COST 1)
+        endforeach()
+    else()
+        add_test(NAME test_${name} COMMAND ${CMAKE_COMMAND} -DTEST_EXECUTABLE=$<TARGET_FILE:test_${name}> -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/run_test.cmake)
+    endif()
 
     # add test to a virtual project group
     set_property(TARGET test_${name} PROPERTY FOLDER "tests")
@@ -55,23 +62,40 @@ endif()
 if(NCNN_PIXEL)
     ncnn_add_test(mat_pixel_resize)
     ncnn_add_test(mat_pixel)
-    ncnn_add_test(squeezenet)
+    ncnn_add_test(squeezenet 0 1 2 3 4 5)
 endif()
 
 ncnn_add_test(c_api)
 ncnn_add_test(cpu)
+ncnn_add_test(datareader)
 ncnn_add_test(expression)
 ncnn_add_test(modelbin)
 ncnn_add_test(net)
 ncnn_add_test(paramdict)
+ncnn_add_test(platform)
 if(NCNN_BATCH)
     ncnn_add_test(mat_batch)
+endif()
+
+if(TARGET ncnnllm2int AND NOT CMAKE_CROSSCOMPILING AND WITH_LAYER_gemm AND WITH_LAYER_embed AND WITH_LAYER_input)
+    find_package(Python3 3.6 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME test_quantize_tools
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_quantize_tools.py"
+            $<TARGET_FILE:ncnnllm2int> $<TARGET_FILE:ncnndit2int> $<TARGET_FILE:ncnndit2table>
+            $<TARGET_FILE:ncnngguf2ncnn> $<TARGET_FILE:ncnncomfy2int8> $<TARGET_FILE:ncnnoptimize>
+            $<BOOL:${WITH_LAYER_rmsnorm}>)
+    endif()
 endif()
 
 if(NCNN_VULKAN)
     ncnn_add_test(gpu)
     ncnn_add_test(command)
     ncnn_add_test(pipeline_cache)
+
+    if(NCNN_STRING AND WITH_LAYER_gemm AND WITH_LAYER_memorydata AND WITH_LAYER_binaryop)
+        ncnn_add_test(weight_storage)
+    endif()
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
@@ -182,6 +206,7 @@ ncnn_add_layer_test(Spectrogram)
 ncnn_add_layer_test(SPP)
 ncnn_add_layer_test(StatisticsPooling)
 ncnn_add_layer_test(Squeeze)
+ncnn_add_layer_test(SwiGLU)
 ncnn_add_layer_test(Swish)
 ncnn_add_layer_test(TanH)
 ncnn_add_layer_test(Threshold)
@@ -190,3 +215,11 @@ ncnn_add_layer_test(UnaryOp)
 ncnn_add_layer_test(Unfold)
 ncnn_add_layer_test(YoloDetectionOutput)
 ncnn_add_layer_test(Yolov3DetectionOutput)
+
+# schedule long tests early on the first parallel test run
+foreach(name binaryop_3 convolution convolution_2 convolution3d convolutiondepthwise_1 convolutiondepthwise1d
+             gemm_block_quant gemm_nt gemm_nt_int8 permute_packing reduction sdpa_oom)
+    if(TARGET test_${name})
+        set_tests_properties(test_${name} PROPERTIES COST 2)
+    endif()
+endforeach()

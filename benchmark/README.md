@@ -31,9 +31,9 @@ Usage
 ### LLM benchmark
 
 `benchncnn_llm` benchmarks 256-token prefill and cached single-token decode
-for each LLM. When weight quantization is enabled, every model is followed by
-an `_int8` dynamic W8A8 per-block variant using the same graph shapes and
-runtime options. W8A8 entries run on CPU only.
+using zero-filled weights. With `NCNN_WEIGHT_QUANT` enabled, each model is
+followed by its `_q8_0` variant on both CPU and Vulkan. The decoder and output
+projection use Q8_0 Gemm weights with one FP16 scale per 32 INT8 values.
 
 run benchncnn on android device
 ```shell

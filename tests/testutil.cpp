@@ -362,30 +362,42 @@ static int convert_to_optimal_layout(const ncnn::Mat& a, ncnn::Mat& a4, ncnn::Ma
     // clang-format off
     // *INDENT-OFF*
 #if NCNN_ARM82
-    if (opt.use_fp16_storage && ncnn::cpu_support_arm_asimdhp() && op->support_fp16_storage && !(flag & TEST_LAYER_DISABLE_AUTO_INPUT_CASTING))
+    if (opt.use_fp16_storage && ncnn::cpu_support_arm_asimdhp() && !(flag & TEST_LAYER_DISABLE_AUTO_INPUT_CASTING))
     {
-        ncnn::cast_float32_to_float16(a, a4, opt);
+        if (op->support_fp16_storage)
+            ncnn::cast_float32_to_float16(a, a4, opt);
+        else
+            a4 = a;
     }
     else
 #endif // NCNN_ARM82
 #if NCNN_VFPV4
-    if (opt.use_fp16_storage && !opt.use_bf16_storage && ncnn::cpu_support_arm_vfpv4() && op->support_fp16_storage && !(flag & TEST_LAYER_DISABLE_AUTO_INPUT_CASTING))
+    if (opt.use_fp16_storage && !opt.use_bf16_storage && ncnn::cpu_support_arm_vfpv4() && !(flag & TEST_LAYER_DISABLE_AUTO_INPUT_CASTING))
     {
-        ncnn::cast_float32_to_float16(a, a4, opt);
+        if (op->support_fp16_storage)
+            ncnn::cast_float32_to_float16(a, a4, opt);
+        else
+            a4 = a;
     }
     else
 #endif // NCNN_VFPV4
 #if NCNN_ZFH
-    if (opt.use_fp16_storage && (ncnn::cpu_support_riscv_zvfh() || (!ncnn::cpu_support_riscv_v() && ncnn::cpu_support_riscv_zfh())) && op->support_fp16_storage && !(flag & TEST_LAYER_DISABLE_AUTO_INPUT_CASTING))
+    if (opt.use_fp16_storage && (ncnn::cpu_support_riscv_zvfh() || (!ncnn::cpu_support_riscv_v() && ncnn::cpu_support_riscv_zfh())) && !(flag & TEST_LAYER_DISABLE_AUTO_INPUT_CASTING))
     {
-        ncnn::cast_float32_to_float16(a, a4, opt);
+        if (op->support_fp16_storage)
+            ncnn::cast_float32_to_float16(a, a4, opt);
+        else
+            a4 = a;
     }
     else
 #endif // NCNN_ZFH
 #if NCNN_BF16
-    if (opt.use_bf16_storage && op->support_bf16_storage && !(flag & TEST_LAYER_DISABLE_AUTO_INPUT_CASTING))
+    if (opt.use_bf16_storage && !(flag & TEST_LAYER_DISABLE_AUTO_INPUT_CASTING))
     {
-        ncnn::cast_float32_to_bfloat16(a, a4, opt);
+        if (op->support_bf16_storage)
+            ncnn::cast_float32_to_bfloat16(a, a4, opt);
+        else
+            a4 = a;
     }
     else
 #endif // NCNN_BF16
@@ -631,28 +643,28 @@ static int convert_to_vanilla_layout(const ncnn::Mat& c4, ncnn::Mat& c, const nc
     // clang-format off
     // *INDENT-OFF*
 #if NCNN_ARM82
-    if (opt.use_fp16_storage && ncnn::cpu_support_arm_asimdhp() && op->support_fp16_storage && c4_unpacked.elembits() == 16)
+    if (opt.use_fp16_storage && ncnn::cpu_support_arm_asimdhp() && c4_unpacked.elembits() == 16)
     {
         ncnn::cast_float16_to_float32(c4_unpacked, c, opt);
     }
     else
 #endif // NCNN_ARM82
 #if NCNN_VFPV4
-    if (opt.use_fp16_storage && !opt.use_bf16_storage && ncnn::cpu_support_arm_vfpv4() && op->support_fp16_storage && c4_unpacked.elembits() == 16)
+    if (opt.use_fp16_storage && !opt.use_bf16_storage && ncnn::cpu_support_arm_vfpv4() && c4_unpacked.elembits() == 16)
     {
         ncnn::cast_float16_to_float32(c4_unpacked, c, opt);
     }
     else
 #endif // NCNN_VFPV4
 #if NCNN_ZFH
-    if (opt.use_fp16_storage && (ncnn::cpu_support_riscv_zvfh() || (!ncnn::cpu_support_riscv_v() && ncnn::cpu_support_riscv_zfh())) && op->support_fp16_storage && c4_unpacked.elembits() == 16)
+    if (opt.use_fp16_storage && (ncnn::cpu_support_riscv_zvfh() || (!ncnn::cpu_support_riscv_v() && ncnn::cpu_support_riscv_zfh())) && c4_unpacked.elembits() == 16)
     {
         ncnn::cast_float16_to_float32(c4_unpacked, c, opt);
     }
     else
 #endif // NCNN_ZFH
 #if NCNN_BF16
-    if (opt.use_bf16_storage && op->support_bf16_storage && c4_unpacked.elembits() == 16)
+    if (opt.use_bf16_storage && c4_unpacked.elembits() == 16)
     {
         ncnn::cast_bfloat16_to_float32(c4_unpacked, c, opt);
     }
@@ -725,16 +737,22 @@ int test_layer_naive(int typeindex, const ncnn::ParamDict& pd, const std::vector
     return 0;
 }
 
+static bool support_cpu_option(const ncnn::Layer* op, const ncnn::Option& opt)
+{
+    if (opt.use_packing_layout && !op->support_packing)
+        return false;
+
+    if ((opt.use_bf16_storage || opt.use_fp16_storage || opt.use_fp16_arithmetic) && !op->support_bf16_storage && !op->support_fp16_storage)
+        return false;
+
+    return true;
+}
+
 int test_layer_cpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const ncnn::Option& _opt, const std::vector<ncnn::Mat>& a, int top_blob_count, std::vector<ncnn::Mat>& c, const std::vector<ncnn::Mat>& top_shapes, int flag)
 {
     ncnn::Layer* op = ncnn::create_layer_cpu(typeindex);
 
-    if (!op->support_packing && _opt.use_packing_layout)
-    {
-        delete op;
-        return 233;
-    }
-    if (!op->support_bf16_storage && !op->support_fp16_storage && (_opt.use_bf16_storage || _opt.use_fp16_storage || _opt.use_fp16_arithmetic))
+    if (!support_cpu_option(op, _opt))
     {
         delete op;
         return 233;
@@ -772,6 +790,27 @@ int test_layer_cpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
     ncnn::Option opt = _opt;
     opt.use_vulkan_compute = false;
 
+#if NCNN_BF16
+    {
+        // fp16 and bf16 blobs are indistinguishable, cpu layers use one 16bit storage type like net
+        // fp16 takes the priority when the cpu stores fp16 blobs
+        bool use_fp16_storage = false;
+#if NCNN_ARM82
+        use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && ncnn::cpu_support_arm_asimdhp());
+#endif
+#if NCNN_VFPV4
+        use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && !opt.use_bf16_storage && ncnn::cpu_support_arm_vfpv4());
+#endif
+#if NCNN_ZFH
+        use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && (ncnn::cpu_support_riscv_zvfh() || (!ncnn::cpu_support_riscv_v() && ncnn::cpu_support_riscv_zfh())));
+#endif
+        if (use_fp16_storage)
+            opt.use_bf16_storage = false;
+        else if (opt.use_bf16_storage)
+            opt.use_fp16_storage = false;
+    }
+#endif // NCNN_BF16
+
     if (flag & TEST_LAYER_ENABLE_THREADING)
         opt.num_threads = std::min(ncnn::get_physical_big_cpu_count(), 4);
     else
@@ -779,13 +818,7 @@ int test_layer_cpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
 
     op->create_pipeline(opt);
 
-    if (!op->support_packing && _opt.use_packing_layout)
-    {
-        op->destroy_pipeline(opt);
-        delete op;
-        return 233;
-    }
-    if (!op->support_bf16_storage && !op->support_fp16_storage && (_opt.use_bf16_storage || _opt.use_fp16_storage || _opt.use_fp16_arithmetic))
+    if (!support_cpu_option(op, _opt))
     {
         op->destroy_pipeline(opt);
         delete op;
@@ -877,13 +910,22 @@ int test_layer_cpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
 }
 
 #if NCNN_VULKAN
+static bool support_gpu_option(const ncnn::Option& opt)
+{
+    if (!opt.use_packing_layout)
+        return false;
+
+    // FIXME fp16a may produce large error
+    if (opt.use_fp16_arithmetic)
+        return false;
+
+    return true;
+}
+
 int test_layer_gpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const ncnn::Option& _opt, const std::vector<ncnn::Mat>& a, int top_blob_count, std::vector<ncnn::Mat>& d, const std::vector<ncnn::Mat>& top_shapes, int flag)
 {
-    if (!_opt.use_packing_layout)
-    {
-        // pack1 test is useless for gpu
+    if (!support_gpu_option(_opt))
         return 233;
-    }
 
     ncnn::Layer* op = ncnn::create_layer_vulkan(typeindex);
     if (!op)
@@ -923,9 +965,6 @@ int test_layer_gpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
     if (!vkdev->info.support_bf16_storage()) opt.use_bf16_storage = false;
     if (!vkdev->info.support_cooperative_matrix()) opt.use_cooperative_matrix = false;
     if (!vkdev->info.support_subgroup_ops()) opt.use_subgroup_ops = false;
-
-    // FIXME fp16a may produce large error
-    opt.use_fp16_arithmetic = false;
 
     // skip test for missed gpu capability
     if ((_opt.use_fp16_storage && !opt.use_fp16_storage)
@@ -1031,6 +1070,8 @@ int test_layer_gpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
     ncnn::VkWeightAllocator g_weight_vkallocator(vkdev);
     ncnn::VkWeightStagingAllocator g_weight_staging_vkallocator(vkdev);
 
+    g_weight_vkallocator.set_weights_in_disk(opt.use_weights_in_disk);
+
     ncnn::VkAllocator* blob_vkallocator = vkdev->acquire_blob_allocator();
     ncnn::VkAllocator* staging_vkallocator = vkdev->acquire_staging_allocator();
 
@@ -1060,6 +1101,8 @@ int test_layer_gpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
         op->upload_model(cmd, opt_upload);
 
         cmd.submit_and_wait();
+
+        g_weight_vkallocator.finalize_weights();
     }
 
     d.resize(top_blob_count);
@@ -1213,27 +1256,8 @@ int test_layer_gpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
 }
 #endif // NCNN_VULKAN
 
-int test_layer(int typeindex, const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const ncnn::Option& _opt, const std::vector<ncnn::Mat>& a, int top_blob_count, const std::vector<ncnn::Mat>& top_shapes, float epsilon, int flag)
+static int test_layer_compare(int typeindex, const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const ncnn::Option& _opt, const std::vector<ncnn::Mat>& a, int top_blob_count, const std::vector<ncnn::Mat>& b, float epsilon, int flag)
 {
-#if NCNN_VULKAN
-    if ((flag & TEST_LAYER_DISABLE_CPU_TESTING) && (flag & TEST_LAYER_DISABLE_GPU_TESTING))
-        return 0;
-#else
-    if (flag & TEST_LAYER_DISABLE_CPU_TESTING)
-        return 0;
-#endif // NCNN_VULKAN
-
-    // naive
-    std::vector<ncnn::Mat> b;
-    {
-        int ret = test_layer_naive(typeindex, pd, weights, a, top_blob_count, b, flag);
-        if (ret != 233 && ret != 0)
-        {
-            fprintf(stderr, "test_layer_naive failed\n");
-            return -1;
-        }
-    }
-
     // cpu
     if (!(flag & TEST_LAYER_DISABLE_CPU_TESTING))
     {
@@ -1262,10 +1286,8 @@ int test_layer(int typeindex, const ncnn::ParamDict& pd, const std::vector<ncnn:
     // gpu
     if (!(flag & TEST_LAYER_DISABLE_GPU_TESTING))
     {
-        ncnn::PipelineCache* pipeline_cache = get_gpu_layer_pipeline_cache();
-
         ncnn::Option opt = _opt;
-        opt.pipeline_cache = pipeline_cache;
+        opt.pipeline_cache = get_gpu_layer_pipeline_cache();
 
         std::vector<ncnn::Mat> d;
         int ret = test_layer_gpu(typeindex, pd, weights, opt, a, top_blob_count, d, std::vector<ncnn::Mat>(), flag);
@@ -1297,6 +1319,24 @@ int test_layer(int typeindex, const ncnn::ParamDict& pd, const std::vector<ncnn:
 #endif // NCNN_VULKAN
 
     return 0;
+}
+
+int test_layer(int typeindex, const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const ncnn::Option& _opt, const std::vector<ncnn::Mat>& a, int top_blob_count, const std::vector<ncnn::Mat>& top_shapes, float epsilon, int flag)
+{
+#if NCNN_VULKAN
+    if ((flag & TEST_LAYER_DISABLE_CPU_TESTING) && (flag & TEST_LAYER_DISABLE_GPU_TESTING))
+        return 0;
+#else
+    if (flag & TEST_LAYER_DISABLE_CPU_TESTING)
+        return 0;
+#endif // NCNN_VULKAN
+
+    std::vector<ncnn::Mat> b;
+    int ret = test_layer_naive(typeindex, pd, weights, a, top_blob_count, b, flag);
+    if (ret != 0)
+        return ret;
+
+    return test_layer_compare(typeindex, pd, weights, _opt, a, top_blob_count, b, epsilon, flag);
 }
 
 int test_layer_naive(int typeindex, const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const ncnn::Mat& a, ncnn::Mat& b, int flag)
@@ -1343,12 +1383,7 @@ int test_layer_cpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
 {
     ncnn::Layer* op = ncnn::create_layer_cpu(typeindex);
 
-    if (!op->support_packing && _opt.use_packing_layout)
-    {
-        delete op;
-        return 233;
-    }
-    if (!op->support_bf16_storage && !op->support_fp16_storage && (_opt.use_bf16_storage || _opt.use_fp16_storage || _opt.use_fp16_arithmetic))
+    if (!support_cpu_option(op, _opt))
     {
         delete op;
         return 233;
@@ -1381,6 +1416,27 @@ int test_layer_cpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
     ncnn::Option opt = _opt;
     opt.use_vulkan_compute = false;
 
+#if NCNN_BF16
+    {
+        // fp16 and bf16 blobs are indistinguishable, cpu layers use one 16bit storage type like net
+        // fp16 takes the priority when the cpu stores fp16 blobs
+        bool use_fp16_storage = false;
+#if NCNN_ARM82
+        use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && ncnn::cpu_support_arm_asimdhp());
+#endif
+#if NCNN_VFPV4
+        use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && !opt.use_bf16_storage && ncnn::cpu_support_arm_vfpv4());
+#endif
+#if NCNN_ZFH
+        use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && (ncnn::cpu_support_riscv_zvfh() || (!ncnn::cpu_support_riscv_v() && ncnn::cpu_support_riscv_zfh())));
+#endif
+        if (use_fp16_storage)
+            opt.use_bf16_storage = false;
+        else if (opt.use_bf16_storage)
+            opt.use_fp16_storage = false;
+    }
+#endif // NCNN_BF16
+
     if (flag & TEST_LAYER_ENABLE_THREADING)
         opt.num_threads = std::min(ncnn::get_physical_big_cpu_count(), 4);
     else
@@ -1388,13 +1444,7 @@ int test_layer_cpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
 
     op->create_pipeline(opt);
 
-    if (!op->support_packing && _opt.use_packing_layout)
-    {
-        op->destroy_pipeline(opt);
-        delete op;
-        return 233;
-    }
-    if (!op->support_bf16_storage && !op->support_fp16_storage && (_opt.use_bf16_storage || _opt.use_fp16_storage || _opt.use_fp16_arithmetic))
+    if (!support_cpu_option(op, _opt))
     {
         op->destroy_pipeline(opt);
         delete op;
@@ -1463,11 +1513,8 @@ int test_layer_cpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
 #if NCNN_VULKAN
 int test_layer_gpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const ncnn::Option& _opt, const ncnn::Mat& a, ncnn::Mat& d, const ncnn::Mat& top_shape, int flag)
 {
-    if (!_opt.use_packing_layout)
-    {
-        // pack1 test is useless for gpu
+    if (!support_gpu_option(_opt))
         return 233;
-    }
 
     ncnn::Layer* op = ncnn::create_layer_vulkan(typeindex);
     if (!op)
@@ -1508,9 +1555,6 @@ int test_layer_gpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
     if (!vkdev->info.support_bf16_storage()) opt.use_bf16_storage = false;
     if (!vkdev->info.support_cooperative_matrix()) opt.use_cooperative_matrix = false;
     if (!vkdev->info.support_subgroup_ops()) opt.use_subgroup_ops = false;
-
-    // FIXME fp16a may produce large error
-    opt.use_fp16_arithmetic = false;
 
     // skip test for missed gpu capability
     if ((_opt.use_fp16_storage && !opt.use_fp16_storage)
@@ -1609,6 +1653,8 @@ int test_layer_gpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
     ncnn::VkWeightAllocator g_weight_vkallocator(vkdev);
     ncnn::VkWeightStagingAllocator g_weight_staging_vkallocator(vkdev);
 
+    g_weight_vkallocator.set_weights_in_disk(opt.use_weights_in_disk);
+
     ncnn::VkAllocator* blob_vkallocator = vkdev->acquire_blob_allocator();
     ncnn::VkAllocator* staging_vkallocator = vkdev->acquire_staging_allocator();
 
@@ -1638,6 +1684,8 @@ int test_layer_gpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
         op->upload_model(cmd, opt_upload);
 
         cmd.submit_and_wait();
+
+        g_weight_vkallocator.finalize_weights();
     }
 
     ncnn::Mat dx;
@@ -1777,27 +1825,8 @@ int test_layer_gpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
 }
 #endif // NCNN_VULKAN
 
-int test_layer(int typeindex, const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const ncnn::Option& _opt, const ncnn::Mat& a, const ncnn::Mat& top_shape, float epsilon, int flag)
+static int test_layer_compare(int typeindex, const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const ncnn::Option& _opt, const ncnn::Mat& a, const ncnn::Mat& b, float epsilon, int flag)
 {
-#if NCNN_VULKAN
-    if ((flag & TEST_LAYER_DISABLE_CPU_TESTING) && (flag & TEST_LAYER_DISABLE_GPU_TESTING))
-        return 0;
-#else
-    if (flag & TEST_LAYER_DISABLE_CPU_TESTING)
-        return 0;
-#endif // NCNN_VULKAN
-
-    // naive
-    ncnn::Mat b;
-    {
-        int ret = test_layer_naive(typeindex, pd, weights, a, b, flag);
-        if (ret != 233 && ret != 0)
-        {
-            fprintf(stderr, "test_layer_naive failed\n");
-            return -1;
-        }
-    }
-
     // cpu
     if (!(flag & TEST_LAYER_DISABLE_CPU_TESTING))
     {
@@ -1826,10 +1855,8 @@ int test_layer(int typeindex, const ncnn::ParamDict& pd, const std::vector<ncnn:
     // gpu
     if (!(flag & TEST_LAYER_DISABLE_GPU_TESTING))
     {
-        ncnn::PipelineCache* pipeline_cache = get_gpu_layer_pipeline_cache();
-
         ncnn::Option opt = _opt;
-        opt.pipeline_cache = pipeline_cache;
+        opt.pipeline_cache = get_gpu_layer_pipeline_cache();
 
         ncnn::Mat d;
         int ret = test_layer_gpu(typeindex, pd, weights, opt, a, d, ncnn::Mat(), flag);
@@ -1863,84 +1890,85 @@ int test_layer(int typeindex, const ncnn::ParamDict& pd, const std::vector<ncnn:
     return 0;
 }
 
-int test_layer_opt(const char* layer_type, const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const ncnn::Option& opt, const std::vector<ncnn::Mat>& a, int top_blob_count, float epsilon, int flag)
+int test_layer(int typeindex, const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const ncnn::Option& _opt, const ncnn::Mat& a, const ncnn::Mat& top_shape, float epsilon, int flag)
 {
-    // fp16 representation
-    std::vector<ncnn::Mat> a_fp16;
-    if ((opt.use_bf16_packed || opt.use_bf16_storage) && !(flag & TEST_LAYER_DISABLE_AUTO_INPUT_CASTING))
-    {
-        a_fp16.resize(a.size());
-        for (size_t j = 0; j < a.size(); j++)
-        {
-            ncnn::Mat tmp;
-            ncnn::cast_float32_to_bfloat16(a[j], tmp, opt);
-            ncnn::cast_bfloat16_to_float32(tmp, a_fp16[j], opt);
-        }
-    }
-    else if ((opt.use_fp16_packed || opt.use_fp16_storage) && !(flag & TEST_LAYER_DISABLE_AUTO_INPUT_CASTING))
-    {
-        a_fp16.resize(a.size());
-        for (size_t j = 0; j < a.size(); j++)
-        {
-            ncnn::Mat tmp;
-            ncnn::cast_float32_to_float16(a[j], tmp, opt);
-            ncnn::cast_float16_to_float32(tmp, a_fp16[j], opt);
-        }
-    }
-    else
-    {
-        a_fp16 = a;
-    }
+#if NCNN_VULKAN
+    if ((flag & TEST_LAYER_DISABLE_CPU_TESTING) && (flag & TEST_LAYER_DISABLE_GPU_TESTING))
+        return 0;
+#else
+    if (flag & TEST_LAYER_DISABLE_CPU_TESTING)
+        return 0;
+#endif // NCNN_VULKAN
 
-    std::vector<ncnn::Mat> weights_fp16;
-    float epsilon_fp16;
+    ncnn::Mat b;
+    int ret = test_layer_naive(typeindex, pd, weights, a, b, flag);
+    if (ret != 0)
+        return ret;
+
+    return test_layer_compare(typeindex, pd, weights, _opt, a, b, epsilon, flag);
+}
+
+static ncnn::Mat cast_to_storage_precision(const ncnn::Mat& a, const ncnn::Option& opt)
+{
+    ncnn::Mat tmp;
+    ncnn::Mat b;
     if (opt.use_bf16_packed || opt.use_bf16_storage)
     {
-        weights_fp16.resize(weights.size());
-        for (size_t j = 0; j < weights.size(); j++)
-        {
-            if (weights[j].elembits() != 32)
-            {
-                weights_fp16[j] = weights[j];
-                continue;
-            }
-
-            ncnn::Mat tmp;
-            ncnn::cast_float32_to_bfloat16(weights[j], tmp, opt);
-            ncnn::cast_bfloat16_to_float32(tmp, weights_fp16[j], opt);
-        }
-        epsilon_fp16 = epsilon * 100; // 0.1
+        ncnn::cast_float32_to_bfloat16(a, tmp, opt);
+        ncnn::cast_bfloat16_to_float32(tmp, b, opt);
     }
     else if (opt.use_fp16_packed || opt.use_fp16_storage)
     {
-        weights_fp16.resize(weights.size());
-        for (size_t j = 0; j < weights.size(); j++)
-        {
-            if (weights[j].elembits() != 32)
-            {
-                weights_fp16[j] = weights[j];
-                continue;
-            }
-
-            ncnn::Mat tmp;
-            ncnn::cast_float32_to_float16(weights[j], tmp, opt);
-            ncnn::cast_float16_to_float32(tmp, weights_fp16[j], opt);
-        }
-        epsilon_fp16 = epsilon * 100; // 0.1
+        ncnn::cast_float32_to_float16(a, tmp, opt);
+        ncnn::cast_float16_to_float32(tmp, b, opt);
     }
     else
     {
-        weights_fp16 = weights;
-        epsilon_fp16 = epsilon;
+        b = a;
     }
 
-    if (opt.use_fp16_arithmetic)
+    return b;
+}
+
+static std::vector<ncnn::Mat> cast_weights(const std::vector<ncnn::Mat>& weights, const ncnn::Option& opt)
+{
+    if (!opt.use_fp16_packed && !opt.use_fp16_storage && !opt.use_bf16_packed && !opt.use_bf16_storage)
+        return weights;
+
+    std::vector<ncnn::Mat> weights_cast = weights;
+    for (size_t j = 0; j < weights.size(); j++)
     {
-        epsilon_fp16 = epsilon * 1000; // 1.0
+        if (weights[j].elembits() == 32)
+            weights_cast[j] = cast_to_storage_precision(weights[j], opt);
     }
 
-    std::vector<ncnn::Mat> top_shapes;
-    int ret = test_layer(ncnn::layer_to_index(layer_type), pd, weights_fp16, opt, a_fp16, top_blob_count, top_shapes, epsilon_fp16, flag);
+    return weights_cast;
+}
+
+static float get_test_epsilon(const ncnn::Option& opt, float epsilon)
+{
+    if (opt.use_fp16_arithmetic)
+        return epsilon * 1000;
+
+    if (opt.use_fp16_packed || opt.use_fp16_storage || opt.use_bf16_packed || opt.use_bf16_storage)
+        return epsilon * 100;
+
+    return epsilon;
+}
+
+int test_layer_opt(const char* layer_type, const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const ncnn::Option& opt, const std::vector<ncnn::Mat>& a, int top_blob_count, float epsilon, int flag)
+{
+    std::vector<ncnn::Mat> a_cast = a;
+    if (!(flag & TEST_LAYER_DISABLE_AUTO_INPUT_CASTING))
+    {
+        for (size_t j = 0; j < a.size(); j++)
+            a_cast[j] = cast_to_storage_precision(a[j], opt);
+    }
+
+    std::vector<ncnn::Mat> weights_cast = cast_weights(weights, opt);
+    const float epsilon_opt = get_test_epsilon(opt, epsilon);
+
+    int ret = test_layer(ncnn::layer_to_index(layer_type), pd, weights_cast, opt, a_cast, top_blob_count, std::vector<ncnn::Mat>(), epsilon_opt, flag);
     if (ret != 0)
     {
         fprintf(stderr, "test_layer %s failed pack=%d fp16p=%d fp16s=%d fp16a=%d bf16p=%d bf16s=%d sgemm=%d winograd=%d\n", layer_type, opt.use_packing_layout, opt.use_fp16_packed, opt.use_fp16_storage, opt.use_fp16_arithmetic, opt.use_bf16_packed, opt.use_bf16_storage, opt.use_sgemm_convolution, opt.use_winograd_convolution);
@@ -1952,74 +1980,16 @@ int test_layer_opt(const char* layer_type, const ncnn::ParamDict& pd, const std:
 
 int test_layer_opt(const char* layer_type, const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const ncnn::Option& opt, const ncnn::Mat& a, float epsilon, int flag)
 {
-    // fp16 representation
-    ncnn::Mat a_fp16;
-    if ((opt.use_bf16_packed || opt.use_bf16_storage) && !(flag & TEST_LAYER_DISABLE_AUTO_INPUT_CASTING))
+    ncnn::Mat a_cast = a;
+    if (!(flag & TEST_LAYER_DISABLE_AUTO_INPUT_CASTING))
     {
-        ncnn::Mat tmp;
-        ncnn::cast_float32_to_bfloat16(a, tmp, opt);
-        ncnn::cast_bfloat16_to_float32(tmp, a_fp16, opt);
-    }
-    else if ((opt.use_fp16_packed || opt.use_fp16_storage) && !(flag & TEST_LAYER_DISABLE_AUTO_INPUT_CASTING))
-    {
-        ncnn::Mat tmp;
-        ncnn::cast_float32_to_float16(a, tmp, opt);
-        ncnn::cast_float16_to_float32(tmp, a_fp16, opt);
-    }
-    else
-    {
-        a_fp16 = a;
+        a_cast = cast_to_storage_precision(a, opt);
     }
 
-    std::vector<ncnn::Mat> weights_fp16;
-    float epsilon_fp16;
-    if (opt.use_bf16_packed || opt.use_bf16_storage)
-    {
-        weights_fp16.resize(weights.size());
-        for (size_t j = 0; j < weights.size(); j++)
-        {
-            if (weights[j].elembits() != 32)
-            {
-                weights_fp16[j] = weights[j];
-                continue;
-            }
+    std::vector<ncnn::Mat> weights_cast = cast_weights(weights, opt);
+    const float epsilon_opt = get_test_epsilon(opt, epsilon);
 
-            ncnn::Mat tmp;
-            ncnn::cast_float32_to_bfloat16(weights[j], tmp, opt);
-            ncnn::cast_bfloat16_to_float32(tmp, weights_fp16[j], opt);
-        }
-        epsilon_fp16 = epsilon * 100; // 0.1
-    }
-    else if (opt.use_fp16_packed || opt.use_fp16_storage)
-    {
-        weights_fp16.resize(weights.size());
-        for (size_t j = 0; j < weights.size(); j++)
-        {
-            if (weights[j].elembits() != 32)
-            {
-                weights_fp16[j] = weights[j];
-                continue;
-            }
-
-            ncnn::Mat tmp;
-            ncnn::cast_float32_to_float16(weights[j], tmp, opt);
-            ncnn::cast_float16_to_float32(tmp, weights_fp16[j], opt);
-        }
-        epsilon_fp16 = epsilon * 100; // 0.1
-    }
-    else
-    {
-        weights_fp16 = weights;
-        epsilon_fp16 = epsilon;
-    }
-
-    if (opt.use_fp16_arithmetic)
-    {
-        epsilon_fp16 = epsilon * 1000; // 1.0
-    }
-
-    ncnn::Mat top_shape;
-    int ret = test_layer(ncnn::layer_to_index(layer_type), pd, weights_fp16, opt, a_fp16, top_shape, epsilon_fp16, flag);
+    int ret = test_layer(ncnn::layer_to_index(layer_type), pd, weights_cast, opt, a_cast, ncnn::Mat(), epsilon_opt, flag);
     if (ret != 0)
     {
         fprintf(stderr, "test_layer %s failed pack=%d fp16p=%d fp16s=%d fp16a=%d bf16p=%d bf16s=%d sgemm=%d winograd=%d\n", layer_type, opt.use_packing_layout, opt.use_fp16_packed, opt.use_fp16_storage, opt.use_fp16_arithmetic, opt.use_bf16_packed, opt.use_bf16_storage, opt.use_sgemm_convolution, opt.use_winograd_convolution);
@@ -2029,41 +1999,155 @@ int test_layer_opt(const char* layer_type, const ncnn::ParamDict& pd, const std:
     return 0;
 }
 
-int test_layer(const char* layer_type, const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const std::vector<ncnn::Mat>& a, int top_blob_count, float epsilon, int flag)
-{
-    // pack fp16p fp16s fp16a bf16p bf16s flag
-    const int options[][7] = {
-        {0, 0, 0, 0, 0, 0, 0},
-        {0, 0, 1, 0, 0, 0, 0},
-        {0, 0, 1, 1, 0, 0, 0},
-        {0, 0, 0, 0, 0, 1, 0},
-        {1, 0, 0, 0, 0, 0, 0},
+// pack fp16p fp16s fp16a bf16p bf16s flag
+static const int options_fp32[][7] = {
+    {0, 0, 0, 0, 0, 0, 0},
+    {1, 0, 0, 0, 0, 0, 0},
+};
+
+static const int options_fp16[][7] = {
+    {0, 0, 1, 0, 0, 0, 0},
+    {0, 0, 1, 1, 0, 0, 0},
+    {1, 0, 1, 0, 0, 0, 0},
+    {1, 0, 1, 1, 0, 0, 0},
 #if NCNN_VULKAN
-        {1, 1, 0, 0, 0, 0, TEST_LAYER_DISABLE_CPU_TESTING},
-        {1, 1, 0, 1, 0, 0, TEST_LAYER_DISABLE_CPU_TESTING},
-        {1, 0, 0, 0, 1, 0, TEST_LAYER_DISABLE_CPU_TESTING},
+    {1, 1, 0, 0, 0, 0, TEST_LAYER_DISABLE_CPU_TESTING},
 #endif // NCNN_VULKAN
-        {1, 0, 1, 0, 0, 0, 0},
-        {1, 0, 1, 1, 0, 0, 0},
-        {1, 0, 0, 0, 0, 1, 0},
-    };
+};
 
-    const int opt_count = sizeof(options) / sizeof(options[0]);
+static const int options_bf16[][7] = {
+#if NCNN_VULKAN
+    {1, 0, 0, 0, 1, 0, TEST_LAYER_DISABLE_CPU_TESTING},
+#endif // NCNN_VULKAN
+    {0, 0, 0, 0, 0, 1, 0},
+    {1, 0, 0, 0, 0, 1, 0},
+};
 
+static bool get_test_layer_option(const ncnn::Layer* op, const int* option, ncnn::Option& opt, int& flag)
+{
+    opt.num_threads = 1;
+    opt.use_packing_layout = option[0];
+    opt.use_fp16_packed = option[1];
+    opt.use_fp16_storage = option[2];
+    opt.use_fp16_arithmetic = option[3];
+    opt.use_bf16_packed = option[4];
+    opt.use_bf16_storage = option[5];
+    flag |= option[6];
+
+    if (!support_cpu_option(op, opt))
+        flag |= TEST_LAYER_DISABLE_CPU_TESTING;
+#if NCNN_VULKAN
+    if (!support_gpu_option(opt))
+        flag |= TEST_LAYER_DISABLE_GPU_TESTING;
+    if ((flag & TEST_LAYER_DISABLE_CPU_TESTING) && (flag & TEST_LAYER_DISABLE_GPU_TESTING))
+        return false;
+#else
+    if (flag & TEST_LAYER_DISABLE_CPU_TESTING)
+        return false;
+#endif // NCNN_VULKAN
+
+    return true;
+}
+
+static int test_layer_group(const ncnn::Layer* op, const int options[][7], int opt_count, const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const std::vector<ncnn::Mat>& a, int top_blob_count, float epsilon, int flag)
+{
+    // reuse naive result for the same storage precision
+    std::vector<ncnn::Mat> a_cast;
+    std::vector<ncnn::Mat> weights_cast;
+    std::vector<ncnn::Mat> b;
+    bool first = true;
     for (int i = 0; i < opt_count; i++)
     {
         ncnn::Option opt;
-        opt.num_threads = 1;
-        opt.use_packing_layout = options[i][0];
-        opt.use_fp16_packed = options[i][1];
-        opt.use_fp16_storage = options[i][2];
-        opt.use_fp16_arithmetic = options[i][3];
-        opt.use_bf16_packed = options[i][4];
-        opt.use_bf16_storage = options[i][5];
+        int opt_flag = flag;
+        if (!get_test_layer_option(op, options[i], opt, opt_flag))
+            continue;
 
-        int ret = test_layer_opt(layer_type, pd, weights, opt, a, top_blob_count, epsilon, flag | options[i][6]);
+        if (first)
+        {
+            a_cast = a;
+            if (!(flag & TEST_LAYER_DISABLE_AUTO_INPUT_CASTING))
+            {
+                for (size_t j = 0; j < a.size(); j++)
+                    a_cast[j] = cast_to_storage_precision(a[j], opt);
+            }
+            weights_cast = cast_weights(weights, opt);
+
+            int ret = test_layer_naive(op->typeindex, pd, weights_cast, a_cast, top_blob_count, b, flag);
+            if (ret != 0)
+            {
+                fprintf(stderr, "test_layer_naive failed\n");
+                return ret;
+            }
+            first = false;
+        }
+
+        const float epsilon_opt = get_test_epsilon(opt, epsilon);
+        int ret = test_layer_compare(op->typeindex, pd, weights_cast, opt, a_cast, top_blob_count, b, epsilon_opt, opt_flag);
         if (ret != 0)
+        {
+            fprintf(stderr, "test_layer %s failed pack=%d fp16p=%d fp16s=%d fp16a=%d bf16p=%d bf16s=%d sgemm=%d winograd=%d\n", op->type.c_str(), opt.use_packing_layout, opt.use_fp16_packed, opt.use_fp16_storage, opt.use_fp16_arithmetic, opt.use_bf16_packed, opt.use_bf16_storage, opt.use_sgemm_convolution, opt.use_winograd_convolution);
             return ret;
+        }
+    }
+
+    return 0;
+}
+
+int test_layer(const char* layer_type, const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const std::vector<ncnn::Mat>& a, int top_blob_count, float epsilon, int flag)
+{
+    ncnn::Layer* op = ncnn::create_layer_cpu(layer_type);
+    op->type = layer_type;
+
+    int ret = test_layer_group(op, options_fp32, sizeof(options_fp32) / sizeof(options_fp32[0]), pd, weights, a, top_blob_count, epsilon, flag);
+    if (ret == 0)
+        ret = test_layer_group(op, options_fp16, sizeof(options_fp16) / sizeof(options_fp16[0]), pd, weights, a, top_blob_count, epsilon, flag);
+    if (ret == 0)
+        ret = test_layer_group(op, options_bf16, sizeof(options_bf16) / sizeof(options_bf16[0]), pd, weights, a, top_blob_count, epsilon, flag);
+
+    delete op;
+    return ret;
+}
+
+static int test_layer_group(const ncnn::Layer* op, const int options[][7], int opt_count, const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const ncnn::Mat& a, float epsilon, int flag)
+{
+    // reuse naive result for the same storage precision
+    ncnn::Mat a_cast;
+    std::vector<ncnn::Mat> weights_cast;
+    ncnn::Mat b;
+    bool first = true;
+    for (int i = 0; i < opt_count; i++)
+    {
+        ncnn::Option opt;
+        int opt_flag = flag;
+        if (!get_test_layer_option(op, options[i], opt, opt_flag))
+            continue;
+
+        if (first)
+        {
+            a_cast = a;
+            if (!(flag & TEST_LAYER_DISABLE_AUTO_INPUT_CASTING))
+            {
+                a_cast = cast_to_storage_precision(a, opt);
+            }
+            weights_cast = cast_weights(weights, opt);
+
+            int ret = test_layer_naive(op->typeindex, pd, weights_cast, a_cast, b, flag);
+            if (ret != 0)
+            {
+                fprintf(stderr, "test_layer_naive failed\n");
+                return ret;
+            }
+            first = false;
+        }
+
+        const float epsilon_opt = get_test_epsilon(opt, epsilon);
+        int ret = test_layer_compare(op->typeindex, pd, weights_cast, opt, a_cast, b, epsilon_opt, opt_flag);
+        if (ret != 0)
+        {
+            fprintf(stderr, "test_layer %s failed pack=%d fp16p=%d fp16s=%d fp16a=%d bf16p=%d bf16s=%d sgemm=%d winograd=%d\n", op->type.c_str(), opt.use_packing_layout, opt.use_fp16_packed, opt.use_fp16_storage, opt.use_fp16_arithmetic, opt.use_bf16_packed, opt.use_bf16_storage, opt.use_sgemm_convolution, opt.use_winograd_convolution);
+            return ret;
+        }
     }
 
     return 0;
@@ -2071,42 +2155,17 @@ int test_layer(const char* layer_type, const ncnn::ParamDict& pd, const std::vec
 
 int test_layer(const char* layer_type, const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const ncnn::Mat& a, float epsilon, int flag)
 {
-    // pack fp16p fp16s fp16a bf16p bf16s flag
-    const int options[][7] = {
-        {0, 0, 0, 0, 0, 0, 0},
-        {0, 0, 1, 0, 0, 0, 0},
-        {0, 0, 1, 1, 0, 0, 0},
-        {0, 0, 0, 0, 0, 1, 0},
-        {1, 0, 0, 0, 0, 0, 0},
-#if NCNN_VULKAN
-        {1, 1, 0, 0, 0, 0, TEST_LAYER_DISABLE_CPU_TESTING},
-        {1, 1, 0, 1, 0, 0, TEST_LAYER_DISABLE_CPU_TESTING},
-        {1, 0, 0, 0, 1, 0, TEST_LAYER_DISABLE_CPU_TESTING},
-#endif // NCNN_VULKAN
-        {1, 0, 1, 0, 0, 0, 0},
-        {1, 0, 1, 1, 0, 0, 0},
-        {1, 0, 0, 0, 0, 1, 0},
-    };
+    ncnn::Layer* op = ncnn::create_layer_cpu(layer_type);
+    op->type = layer_type;
 
-    const int opt_count = sizeof(options) / sizeof(options[0]);
+    int ret = test_layer_group(op, options_fp32, sizeof(options_fp32) / sizeof(options_fp32[0]), pd, weights, a, epsilon, flag);
+    if (ret == 0)
+        ret = test_layer_group(op, options_fp16, sizeof(options_fp16) / sizeof(options_fp16[0]), pd, weights, a, epsilon, flag);
+    if (ret == 0)
+        ret = test_layer_group(op, options_bf16, sizeof(options_bf16) / sizeof(options_bf16[0]), pd, weights, a, epsilon, flag);
 
-    for (int i = 0; i < opt_count; i++)
-    {
-        ncnn::Option opt;
-        opt.num_threads = 1;
-        opt.use_packing_layout = options[i][0];
-        opt.use_fp16_packed = options[i][1];
-        opt.use_fp16_storage = options[i][2];
-        opt.use_fp16_arithmetic = options[i][3];
-        opt.use_bf16_packed = options[i][4];
-        opt.use_bf16_storage = options[i][5];
-
-        int ret = test_layer_opt(layer_type, pd, weights, opt, a, epsilon, flag | options[i][6]);
-        if (ret != 0)
-            return ret;
-    }
-
-    return 0;
+    delete op;
+    return ret;
 }
 
 class TestOOMAllocator : public ncnn::UnlockedPoolAllocator
@@ -2164,12 +2223,7 @@ int test_layer_oom_opt(const char* layer_type, const ncnn::ParamDict& pd, const 
 
     ncnn::Layer* op = ncnn::create_layer_cpu(typeindex);
 
-    if (!op->support_packing && _opt.use_packing_layout)
-    {
-        delete op;
-        return 233;
-    }
-    if (!op->support_bf16_storage && !op->support_fp16_storage && (_opt.use_bf16_storage || _opt.use_fp16_storage || _opt.use_fp16_arithmetic))
+    if (!support_cpu_option(op, _opt))
     {
         delete op;
         return 233;
@@ -2191,6 +2245,27 @@ int test_layer_oom_opt(const char* layer_type, const ncnn::ParamDict& pd, const 
     ncnn::Option opt = _opt;
     opt.use_vulkan_compute = false;
 
+#if NCNN_BF16
+    {
+        // fp16 and bf16 blobs are indistinguishable, cpu layers use one 16bit storage type like net
+        // fp16 takes the priority when the cpu stores fp16 blobs
+        bool use_fp16_storage = false;
+#if NCNN_ARM82
+        use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && ncnn::cpu_support_arm_asimdhp());
+#endif
+#if NCNN_VFPV4
+        use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && !opt.use_bf16_storage && ncnn::cpu_support_arm_vfpv4());
+#endif
+#if NCNN_ZFH
+        use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && (ncnn::cpu_support_riscv_zvfh() || (!ncnn::cpu_support_riscv_v() && ncnn::cpu_support_riscv_zfh())));
+#endif
+        if (use_fp16_storage)
+            opt.use_bf16_storage = false;
+        else if (opt.use_bf16_storage)
+            opt.use_fp16_storage = false;
+    }
+#endif // NCNN_BF16
+
     if (flag & TEST_LAYER_ENABLE_THREADING)
         opt.num_threads = std::min(ncnn::get_physical_big_cpu_count(), 4);
     else
@@ -2198,13 +2273,7 @@ int test_layer_oom_opt(const char* layer_type, const ncnn::ParamDict& pd, const 
 
     op->create_pipeline(opt);
 
-    if (!op->support_packing && _opt.use_packing_layout)
-    {
-        op->destroy_pipeline(opt);
-        delete op;
-        return 233;
-    }
-    if (!op->support_bf16_storage && !op->support_fp16_storage && (_opt.use_bf16_storage || _opt.use_fp16_storage || _opt.use_fp16_arithmetic))
+    if (!support_cpu_option(op, _opt))
     {
         op->destroy_pipeline(opt);
         delete op;
@@ -2349,12 +2418,7 @@ int test_layer_oom_opt(const char* layer_type, const ncnn::ParamDict& pd, const 
 
     ncnn::Layer* op = ncnn::create_layer_cpu(typeindex);
 
-    if (!op->support_packing && _opt.use_packing_layout)
-    {
-        delete op;
-        return 233;
-    }
-    if (!op->support_bf16_storage && !op->support_fp16_storage && (_opt.use_bf16_storage || _opt.use_fp16_storage || _opt.use_fp16_arithmetic))
+    if (!support_cpu_option(op, _opt))
     {
         delete op;
         return 233;
@@ -2369,6 +2433,27 @@ int test_layer_oom_opt(const char* layer_type, const ncnn::ParamDict& pd, const 
     ncnn::Option opt = _opt;
     opt.use_vulkan_compute = false;
 
+#if NCNN_BF16
+    {
+        // fp16 and bf16 blobs are indistinguishable, cpu layers use one 16bit storage type like net
+        // fp16 takes the priority when the cpu stores fp16 blobs
+        bool use_fp16_storage = false;
+#if NCNN_ARM82
+        use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && ncnn::cpu_support_arm_asimdhp());
+#endif
+#if NCNN_VFPV4
+        use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && !opt.use_bf16_storage && ncnn::cpu_support_arm_vfpv4());
+#endif
+#if NCNN_ZFH
+        use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && (ncnn::cpu_support_riscv_zvfh() || (!ncnn::cpu_support_riscv_v() && ncnn::cpu_support_riscv_zfh())));
+#endif
+        if (use_fp16_storage)
+            opt.use_bf16_storage = false;
+        else if (opt.use_bf16_storage)
+            opt.use_fp16_storage = false;
+    }
+#endif // NCNN_BF16
+
     if (flag & TEST_LAYER_ENABLE_THREADING)
         opt.num_threads = std::min(ncnn::get_physical_big_cpu_count(), 4);
     else
@@ -2376,13 +2461,7 @@ int test_layer_oom_opt(const char* layer_type, const ncnn::ParamDict& pd, const 
 
     op->create_pipeline(opt);
 
-    if (!op->support_packing && _opt.use_packing_layout)
-    {
-        op->destroy_pipeline(opt);
-        delete op;
-        return 233;
-    }
-    if (!op->support_bf16_storage && !op->support_fp16_storage && (_opt.use_bf16_storage || _opt.use_fp16_storage || _opt.use_fp16_arithmetic))
+    if (!support_cpu_option(op, _opt))
     {
         op->destroy_pipeline(opt);
         delete op;
