@@ -31,6 +31,7 @@ set(CMAKE_C_FLAGS_INIT "-march=xburst -mtune=xburst -mfp32 -mnan=legacy")
 set(CMAKE_CXX_FLAGS_INIT "-march=xburst -mtune=xburst -mfp32 -mnan=legacy")
 
 set(NCNN_MSA OFF CACHE BOOL "optimize mips platform with msa extension")
+set(NCNN_MMI OFF CACHE BOOL "optimize mips platform with loongson mmi extension")
 set(NCNN_MXU2 ON CACHE BOOL "optimize mips platform with mxu2 extension")
 
 # export MIPS_ROOT_PATH=/path/to/ingenic-toolchain/xburst1/r5.2.2-glibc

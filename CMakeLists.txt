@@ -389,10 +389,10 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(mips)")
     set(NCNN_TARGET_ARCH mips)
 
     set(CMAKE_REQUIRED_FLAGS "-mmsa")
-    check_cxx_source_compiles("#include <msa.h>\nint main() { v4f32 _s, _a, _b; _s = __msa_fmadd_w(_s, _a, _b); return 0; }" NCNN_COMPILER_SUPPORT_MIPS_MSA)
+    check_cxx_source_compiles("#include <msa.h>\nv4f32 test(v4f32 s, v4f32 a, v4f32 b) { return __msa_fmadd_w(s, a, b); }\nint main() { return 0; }" NCNN_COMPILER_SUPPORT_MIPS_MSA)
 
     set(CMAKE_REQUIRED_FLAGS "-mmxu2")
-    check_cxx_source_compiles("#include <mxu2.h>\nint main() { v4f32 _s, _a, _b; _s = _mx128_fmadd_w(_s, _a, _b); return 0; }" NCNN_COMPILER_SUPPORT_MIPS_MXU2)
+    check_cxx_source_compiles("#include <mxu2.h>\nv4f32 test(v4f32 s, v4f32 a, v4f32 b) { return _mx128_fmadd_w(s, a, b); }\nint main() { return 0; }" NCNN_COMPILER_SUPPORT_MIPS_MXU2)
 
     set(CMAKE_REQUIRED_FLAGS "-mloongson-mmi -I${CMAKE_CURRENT_SOURCE_DIR}/src/layer/mips")
     check_cxx_source_compiles("#include \"loongson_mmi.h\"\nint32x2_t test(int16x4_t a, int16x4_t b) { return __mmi_pmaddhw(a, b); }" NCNN_COMPILER_SUPPORT_LOONGSON_MMI)
