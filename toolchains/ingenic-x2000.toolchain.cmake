@@ -36,7 +36,7 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS}" CACHE STRING "c flags")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}" CACHE STRING "c++ flags")
 
 set(NCNN_MSA OFF CACHE BOOL "optimize mips platform with msa extension")
-set(NCNN_MXU3 OFF CACHE BOOL "optimize mips platform with mxu3 extension")
+set(NCNN_MXU2 ON CACHE BOOL "optimize mips platform with mxu2 extension")
 
 # export MIPS_ROOT_PATH=/home/nihui/osd/ingenic-linux-kernel4.4.94-x2000_v12-v8.0-20220125/prebuilts/toolchains/mips-gcc720-glibc229
 # export MIPS_ROOT_PATH=/home/nihui/osd/君正X2000开发板资料发布/03_SDK/sdk/prebuilts/toolchains/mips-gcc720-glibc229

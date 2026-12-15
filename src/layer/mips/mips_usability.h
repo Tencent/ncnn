@@ -157,20 +157,28 @@ static NCNN_FORCEINLINE v4f32 __msa_fill_w_f32(float val)
 
 static NCNN_FORCEINLINE v4f32 __ncnn_msa_comp_rsqrt1_w(const v4f32& _x)
 {
+#if __mips_mxu2
+    return __msa_frsqrt_w(_x);
+#else
     v4f32 _y = __msa_frsqrt_w(_x);
     v4f32 _t = __msa_fmul_w(_x, _y);
     _t = __msa_fsub_w(__msa_fill_w_f32(3.f), __msa_fmul_w(_t, _y));
     _y = __msa_fmul_w(_y, __msa_fmul_w(_t, __msa_fill_w_f32(0.5f)));
     return _y;
+#endif
 }
 
 static NCNN_FORCEINLINE v4f32 __ncnn_msa_comp_rsqrt_w(const v4f32& _x)
 {
+#if __mips_mxu2
+    return __msa_frsqrt_w(_x);
+#else
     v4f32 _y = __ncnn_msa_comp_rsqrt1_w(_x);
     v4f32 _t = __msa_fmul_w(_x, _y);
     _t = __msa_fsub_w(__msa_fill_w_f32(3.f), __msa_fmul_w(_t, _y));
     _y = __msa_fmul_w(_y, __msa_fmul_w(_t, __msa_fill_w_f32(0.5f)));
     return _y;
+#endif
 }
 
 static NCNN_FORCEINLINE v4i32 __msa_set_w(int v0, int v1, int v2, int v3)
