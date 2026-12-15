@@ -549,7 +549,8 @@ int main(int argc, char** argv)
     const std::string input_shapes_stat = pnnx::format_model_stat_input_shapes(pnnx_graph);
     const std::string flops = pnnx::format_model_stat_ops(model_stat.flops);
     const std::string memops = pnnx::format_model_stat_ops(model_stat.memops);
-    pnnx_graph.save(pnnxparampath, pnnxbinpath);
+    if (pnnx_graph.save(pnnxparampath, pnnxbinpath) != 0)
+        return -1;
 
     pnnx_graph.python(pnnxpypath, pnnxbinpath, input_shapes, model_stat);
 

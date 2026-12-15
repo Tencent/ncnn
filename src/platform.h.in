@@ -62,6 +62,7 @@
 #cmakedefine01 NCNN_ZVFBFMIN
 #cmakedefine01 NCNN_ZVFBFWMA
 #cmakedefine01 NCNN_XSMTVDOT
+#cmakedefine01 NCNN_XSMTVDOTII
 #cmakedefine01 NCNN_XTHEADVECTOR
 #cmakedefine01 NCNN_INT8
 #cmakedefine01 NCNN_WEIGHT_QUANT

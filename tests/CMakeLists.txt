@@ -11,7 +11,14 @@ macro(ncnn_add_test name)
     add_executable(test_${name} test_${name}.cpp)
     target_link_libraries(test_${name} PRIVATE ncnntestutil ncnn)
 
-    add_test(NAME test_${name} COMMAND ${CMAKE_COMMAND} -DTEST_EXECUTABLE=$<TARGET_FILE:test_${name}> -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/run_test.cmake)
+    if(${ARGC} GREATER 1)
+        foreach(i ${ARGN})
+            add_test(NAME test_${name}_${i} COMMAND ${CMAKE_COMMAND} -DTEST_EXECUTABLE=$<TARGET_FILE:test_${name}> -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/run_test.cmake)
+            set_tests_properties(test_${name}_${i} PROPERTIES ENVIRONMENT "TESTS_ARGUMENTS=${i}" COST 1)
+        endforeach()
+    else()
+        add_test(NAME test_${name} COMMAND ${CMAKE_COMMAND} -DTEST_EXECUTABLE=$<TARGET_FILE:test_${name}> -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/run_test.cmake)
+    endif()
 
     # add test to a virtual project group
     set_property(TARGET test_${name} PROPERTY FOLDER "tests")
@@ -55,7 +62,7 @@ endif()
 if(NCNN_PIXEL)
     ncnn_add_test(mat_pixel_resize)
     ncnn_add_test(mat_pixel)
-    ncnn_add_test(squeezenet)
+    ncnn_add_test(squeezenet 0 1 2 3 4 5)
 endif()
 
 ncnn_add_test(c_api)
@@ -208,3 +215,11 @@ ncnn_add_layer_test(UnaryOp)
 ncnn_add_layer_test(Unfold)
 ncnn_add_layer_test(YoloDetectionOutput)
 ncnn_add_layer_test(Yolov3DetectionOutput)
+
+# schedule long tests early on the first parallel test run
+foreach(name binaryop_3 convolution convolution_2 convolution3d convolutiondepthwise_1 convolutiondepthwise1d
+             gemm_block_quant gemm_nt gemm_nt_int8 permute_packing reduction sdpa_oom)
+    if(TARGET test_${name})
+        set_tests_properties(test_${name} PROPERTIES COST 2)
+    endif()
+endforeach()

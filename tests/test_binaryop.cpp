@@ -335,10 +335,12 @@ static int test_binaryop_5()
 
 static int test_binaryop_6(int w, int h, int d, int c)
 {
+    // shorten 4d inputs while keeping the height remainder
+    const int h4 = (h - 1) % 4 + 1;
     ncnn::Mat a[3] = {
         RandomMat(d, c),
         RandomMat(h, d, c),
-        RandomMat(w, h, d, c),
+        RandomMat(w, h4, d, c),
     };
 
     for (int j = 0; j < 3; j++)
@@ -353,7 +355,7 @@ static int test_binaryop_6(int w, int h, int d, int c)
     ncnn::Mat aa[3] = {
         RandomMat(c, c),
         RandomMat(c, d, c),
-        RandomMat(c, h, d, c),
+        RandomMat(c, h4, d, c),
     };
 
     for (int j = 0; j < 3; j++)
