@@ -49,12 +49,13 @@ static int test_gemm_fp16sa_scale()
     if (!ncnn::cpu_support_arm_asimdhp())
         return 0;
 
-    // only dynamic C rounds beta to fp16 before multiplication
+    // keep alpha and beta in fp32 for both constant and dynamic C
     return 0
            || test_gemm_fp16sa_scale(65536.f, 1.f, 0, 53248.f)
            || test_gemm_fp16sa_scale(1.f, 65536.f, 1, 49152.f)
+           || test_gemm_fp16sa_scale(1.f, 65536.f, 0, 49152.f)
            || test_gemm_fp16sa_scale(1.f, 1.1f, 1, 0.8876953125f)
-           || test_gemm_fp16sa_scale(1.f, 1.1f, 0, 0.88720703125f);
+           || test_gemm_fp16sa_scale(1.f, 1.1f, 0, 0.8876953125f);
 }
 #endif // NCNN_ARM82
 

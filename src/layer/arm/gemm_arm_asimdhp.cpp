@@ -25,9 +25,9 @@ void gemm_transB_packed_tile_fp16sa_asimdhp(const Mat& AT_tile, const Mat& BT_ti
     gemm_transB_packed_tile_fp16sa(AT_tile, BT_tile, CT_tile, topT_tile, top_blob, broadcast_type_C, i, max_ii, j, max_jj, k, max_kk, k_end);
 }
 
-void scale_fp16sa_asimdhp(const Mat& src, Mat& dst, float scale, bool fp16_scale, int nT)
+void scale_fp16sa_asimdhp(const Mat& src, Mat& dst, float scale, int nT)
 {
-    scale_fp16sa(src, dst, scale, fp16_scale, nT);
+    scale_fp16sa(src, dst, scale, nT);
 }
 
 #if NCNN_INT8

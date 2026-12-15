@@ -3,7 +3,7 @@
 
 #if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 void gemm_transB_packed_tile_fp16sa_asimdhp(const Mat& AT_tile, const Mat& BT_tile, const Mat& CT_tile, Mat& topT_tile, Mat& top_blob, int broadcast_type_C, int i, int max_ii, int j, int max_jj, int k, int max_kk, bool k_end);
-void scale_fp16sa_asimdhp(const Mat& src, Mat& dst, float scale, bool fp16_scale, int nT);
+void scale_fp16sa_asimdhp(const Mat& src, Mat& dst, float scale, int nT);
 #endif
 
 static void gemm_transB_packed_tile_fp16sa(const Mat& AT_tile, const Mat& BT_tile, const Mat& CT_tile, Mat& topT_tile, Mat& top_blob, int broadcast_type_C, int i, int max_ii, int j, int max_jj, int k, int max_kk, bool k_end)
@@ -2452,15 +2452,12 @@ static void gemm_transB_packed_tile_fp16sa(const Mat& AT_tile, const Mat& BT_til
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
-static void scale_fp16sa(const Mat& src, Mat& dst, float scale, bool fp16_scale, int nT)
+static void scale_fp16sa(const Mat& src, Mat& dst, float scale, int nT)
 {
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     const int size = src.total() * src.elempack;
     const __fp16* ptr = src;
     __fp16* outptr = dst;
-
-    if (fp16_scale)
-        scale = (float)(__fp16)scale;
 
     #pragma omp parallel for num_threads(nT)
     for (int i = 0; i < size; i++)
@@ -2468,7 +2465,7 @@ static void scale_fp16sa(const Mat& src, Mat& dst, float scale, bool fp16_scale,
         outptr[i] = (float)ptr[i] * scale;
     }
 #else
-    scale_fp16sa_asimdhp(src, dst, scale, fp16_scale, nT);
+    scale_fp16sa_asimdhp(src, dst, scale, nT);
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
