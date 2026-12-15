@@ -150,6 +150,11 @@ disk storage on a fixed workload and reports loading and inference times.
 - Separate Extractors and commands can run concurrently; each Extractor or command
   is used by one thread at a time. Weights must not change while recorded work
   still refers to them.
+- Deferred weights (`storage_type != 0`, including host-resident Vulkan buffers) must
+  be initialized through `VkTransfer::record_upload()` (or direct host writes) and
+  are read-only in `VkCompute`. Using deferred weight allocations as `VkCompute` GPU
+  write targets (for example, as the destination of `VkCompute::record_clone()`) is not
+  supported.
 - `VkBufferMemory` gained a `storage_type` field, so custom allocators must be
   rebuilt with the matching headers. Custom buffer allocators must set
   `storage_type = 0` on every `VkBufferMemory` they return, like the other fields.
