@@ -8,6 +8,10 @@
 #include <arm_neon.h>
 #endif // __ARM_NEON
 
+#if __ARM_FEATURE_SVE
+#include <arm_sve.h>
+#endif // __ARM_FEATURE_SVE
+
 #include "arm_usability.h"
 
 #include "cpu.h"
@@ -217,11 +221,8 @@ static void quantize_pack4to1(const float* ptr, signed char* s8ptr0, signed char
 }
 #endif // __ARM_NEON
 
-int Quantize_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& _opt) const
+int Quantize_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) const
 {
-    Option opt = _opt;
-    opt.use_packing_layout &= support_packing;
-
     int elembits = bottom_blob.elembits();
 
 #if NCNN_ARM82
@@ -254,7 +255,12 @@ int Quantize_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& _
         {
             out_elempack = w * elempack % 8 == 0 ? 8 : 1;
         }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         const int outw = w * elempack / out_elempack;
         const size_t out_elemsize = out_elempack * 1u;
 
@@ -289,7 +295,12 @@ int Quantize_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& _
         {
             out_elempack = h * elempack % 8 == 0 ? 8 : 1;
         }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         const int outh = h * elempack / out_elempack;
         const size_t out_elemsize = out_elempack * 1u;
 
@@ -352,7 +363,12 @@ int Quantize_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& _
         {
             out_elempack = channels * elempack % 8 == 0 ? 8 : 1;
         }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         const int outc = channels * elempack / out_elempack;
         const size_t out_elemsize = out_elempack * 1u;
 
@@ -430,6 +446,11 @@ int Quantize_arm::forward_fp16s(const Mat& bottom_blob, Mat& top_blob, const Opt
         {
             out_elempack = w * elempack % 8 == 0 ? 8 : 1;
         }
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         const int outw = w * elempack / out_elempack;
         const size_t out_elemsize = out_elempack * 1u;
 
@@ -463,6 +484,11 @@ int Quantize_arm::forward_fp16s(const Mat& bottom_blob, Mat& top_blob, const Opt
         {
             out_elempack = h * elempack % 8 == 0 ? 8 : 1;
         }
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         const int outh = h * elempack / out_elempack;
         const size_t out_elemsize = out_elempack * 1u;
 
@@ -522,6 +548,11 @@ int Quantize_arm::forward_fp16s(const Mat& bottom_blob, Mat& top_blob, const Opt
         {
             out_elempack = channels * elempack % 8 == 0 ? 8 : 1;
         }
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         const int outc = channels * elempack / out_elempack;
         const size_t out_elemsize = out_elempack * 1u;
 
@@ -596,6 +627,11 @@ int Quantize_arm::forward_fp16sa(const Mat& bottom_blob, Mat& top_blob, const Op
         {
             out_elempack = w * elempack % 8 == 0 ? 8 : 1;
         }
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         const int outw = w * elempack / out_elempack;
         const size_t out_elemsize = out_elempack * 1u;
 
@@ -629,6 +665,11 @@ int Quantize_arm::forward_fp16sa(const Mat& bottom_blob, Mat& top_blob, const Op
         {
             out_elempack = h * elempack % 8 == 0 ? 8 : 1;
         }
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         const int outh = h * elempack / out_elempack;
         const size_t out_elemsize = out_elempack * 1u;
 
@@ -674,6 +715,11 @@ int Quantize_arm::forward_fp16sa(const Mat& bottom_blob, Mat& top_blob, const Op
         {
             out_elempack = channels * elempack % 8 == 0 ? 8 : 1;
         }
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         const int outc = channels * elempack / out_elempack;
         const size_t out_elemsize = out_elempack * 1u;
 
@@ -926,7 +972,12 @@ int Quantize_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, const Opt
         {
             out_elempack = w * elempack % 8 == 0 ? 8 : 1;
         }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         const int outw = w * elempack / out_elempack;
         const size_t out_elemsize = out_elempack * 1u;
 
@@ -961,7 +1012,12 @@ int Quantize_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, const Opt
         {
             out_elempack = h * elempack % 8 == 0 ? 8 : 1;
         }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         const int outh = h * elempack / out_elempack;
         const size_t out_elemsize = out_elempack * 1u;
 
@@ -1024,7 +1080,12 @@ int Quantize_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, const Opt
         {
             out_elempack = channels * elempack % 8 == 0 ? 8 : 1;
         }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         const int outc = channels * elempack / out_elempack;
         const size_t out_elemsize = out_elempack * 1u;
 

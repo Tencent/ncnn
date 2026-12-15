@@ -9,6 +9,10 @@
 #include <arm_neon.h>
 #endif // __ARM_NEON
 
+#if __ARM_FEATURE_SVE
+#include <arm_sve.h>
+#endif // __ARM_FEATURE_SVE
+
 #include "arm_activation.h"
 #include "arm_usability.h"
 
@@ -101,6 +105,11 @@ int InnerProduct_arm::create_pipeline(const Option& opt)
         out_elempack = num_output % 4 == 0 ? 4 : 1;
     }
 #endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
 
     if (out_elempack == 4)
     {
@@ -200,7 +209,12 @@ int InnerProduct_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Optio
         {
             num_output_elempack = num_output % 4 == 0 ? 4 : 1;
         }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            num_output_elempack = 1;
+#endif // __ARM_FEATURE_SVE
 
         #pragma omp parallel for num_threads(opt.num_threads)
         for (int j = 0; j < h; j++)
@@ -437,6 +451,11 @@ int InnerProduct_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Optio
         out_elempack = num_output % 4 == 0 ? 4 : 1;
     }
 #endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
     size_t out_elemsize = elemsize / elempack * out_elempack;
 
     top_blob.create(num_output / out_elempack, out_elemsize, out_elempack, opt.blob_allocator);
@@ -902,6 +921,11 @@ int InnerProduct_arm::forward_fp16s(const Mat& bottom_blob, Mat& top_blob, const
     {
         out_elempack = num_output % 4 == 0 ? 4 : 1;
     }
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
     size_t out_elemsize = elemsize / elempack * out_elempack;
 
     top_blob.create(num_output / out_elempack, out_elemsize, out_elempack, opt.blob_allocator);
@@ -963,6 +987,11 @@ int InnerProduct_arm::forward_fp16sa(const Mat& bottom_blob, Mat& top_blob, cons
     {
         out_elempack = opt.use_fp16_arithmetic && num_output % 8 == 0 ? 8 : num_output % 4 == 0 ? 4 : 1;
     }
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
     size_t out_elemsize = elemsize / elempack * out_elempack;
 
     top_blob.create(num_output / out_elempack, out_elemsize, out_elempack, opt.blob_allocator);
@@ -1041,6 +1070,11 @@ int InnerProduct_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, const
         out_elempack = num_output % 4 == 0 ? 4 : 1;
     }
 #endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
     size_t out_elemsize = elemsize / elempack * out_elempack;
 
     top_blob.create(num_output / out_elempack, out_elemsize, out_elempack, opt.blob_allocator);
@@ -1074,7 +1108,12 @@ int InnerProduct_arm::create_pipeline_int8_arm(const Option& opt)
     {
         out_elempack = num_output % 8 == 0 ? 8 : 1;
     }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
 
     // src = inch-outch
     // dst = pb-inch-outch/pb
@@ -1150,7 +1189,12 @@ int InnerProduct_arm::forward_int8_arm(const Mat& bottom_blob, Mat& top_blob, co
         {
             out_elempack = h % 4 == 0 ? 4 : 1;
         }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
 
         int outh = h / out_elempack;
 
@@ -1164,7 +1208,12 @@ int InnerProduct_arm::forward_int8_arm(const Mat& bottom_blob, Mat& top_blob, co
         {
             num_output_elempack = num_output % 8 == 0 ? 8 : 1;
         }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            num_output_elempack = 1;
+#endif // __ARM_FEATURE_SVE
 
 #if __ARM_NEON
         if (num_output_elempack == 8 && out_elempack == 4)
@@ -1550,7 +1599,12 @@ int InnerProduct_arm::forward_int8_arm(const Mat& bottom_blob, Mat& top_blob, co
     {
         out_elempack = num_output % 8 == 0 ? 8 : 1;
     }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
 
     top_blob.create(num_output / out_elempack, (size_t)(4u * out_elempack), out_elempack, opt.blob_allocator);
     if (top_blob.empty())

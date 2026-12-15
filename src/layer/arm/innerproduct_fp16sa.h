@@ -19,6 +19,11 @@ static void innerproduct_gemm_fp16sa(const Mat& bottom_blob, Mat& top_blob, cons
     {
         num_output_elempack = num_output % 8 == 0 ? 8 : num_output % 4 == 0 ? 4 : 1;
     }
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        num_output_elempack = 1;
+#endif // __ARM_FEATURE_SVE
 
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int j = 0; j < h; j++)

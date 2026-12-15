@@ -553,6 +553,11 @@ static void innerproduct_transform_kernel_fp16s_neon(const Mat& weight_data, Mat
         out_elempack = num_output % 4 == 0 ? 4 : 1;
 #endif
     }
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
 
     // src = inch-outch
     // dst = pb-inch-outch/pb

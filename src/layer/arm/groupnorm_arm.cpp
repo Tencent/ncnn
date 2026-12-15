@@ -7,6 +7,10 @@
 #include <arm_neon.h>
 #endif // __ARM_NEON
 
+#if __ARM_FEATURE_SVE
+#include <arm_sve.h>
+#endif // __ARM_FEATURE_SVE
+
 #include "arm_usability.h"
 #include "cpu.h"
 
@@ -201,11 +205,8 @@ static void groupnorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
     }
 }
 
-int GroupNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& _opt) const
+int GroupNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 {
-    Option opt = _opt;
-    opt.use_packing_layout &= support_packing;
-
     int elembits = bottom_top_blob.elembits();
 
 #if NCNN_ARM82
@@ -229,6 +230,11 @@ int GroupNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& _opt) con
         g_elempack = channels_g % 4 == 0 ? 4 : 1;
     }
 #endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        g_elempack = 1;
+#endif // __ARM_FEATURE_SVE
 
     Mat bottom_top_blob_unpacked = bottom_top_blob;
     if (elempack > g_elempack)
@@ -476,6 +482,11 @@ int GroupNorm_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt
         g_elempack = channels_g % 4 == 0 ? 4 : 1;
     }
 #endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        g_elempack = 1;
+#endif // __ARM_FEATURE_SVE
 
     Mat bottom_top_blob_unpacked = bottom_top_blob;
     if (elempack > g_elempack)

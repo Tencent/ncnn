@@ -217,6 +217,11 @@ static int groupnorm_inplace_fp16s(Mat& bottom_top_blob, int group, int channels
         else
             g_elempack = channels_g % 4 == 0 ? 4 : 1;
     }
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        g_elempack = 1;
+#endif // __ARM_FEATURE_SVE
 
     Mat bottom_top_blob_unpacked = bottom_top_blob;
     if (elempack > g_elempack)

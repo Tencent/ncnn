@@ -3,6 +3,10 @@
 
 #include "concat_arm.h"
 
+#if __ARM_FEATURE_SVE
+#include <arm_sve.h>
+#endif // __ARM_FEATURE_SVE
+
 #include "cpu.h"
 
 namespace ncnn {
@@ -57,6 +61,11 @@ int Concat_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& 
         }
 
         int out_elempack = opt.use_packing_layout && top_w % 4 == 0 ? 4 : 1;
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         size_t out_elemsize = elemsize / elempack * out_elempack;
 
         Mat& top_blob = top_blobs[0];
@@ -94,6 +103,11 @@ int Concat_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& 
         }
 
         int out_elempack = opt.use_packing_layout && top_h % 4 == 0 ? 4 : 1;
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         size_t out_elemsize = elemsize / elempack * out_elempack;
 
         Mat& top_blob = top_blobs[0];
@@ -212,6 +226,11 @@ int Concat_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& 
         }
 
         int out_elempack = opt.use_packing_layout && top_channels % 4 == 0 ? 4 : 1;
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         size_t out_elemsize = elemsize / elempack * out_elempack;
 
         Mat& top_blob = top_blobs[0];
@@ -445,6 +464,11 @@ int Concat_arm::forward_bf16s_fp16s(const std::vector<Mat>& bottom_blobs, std::v
             out_elempack = top_w % 4 == 0 ? 4 : 1;
 #endif
         }
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         size_t out_elemsize = elemsize / elempack * out_elempack;
 
         Mat& top_blob = top_blobs[0];
@@ -490,6 +514,11 @@ int Concat_arm::forward_bf16s_fp16s(const std::vector<Mat>& bottom_blobs, std::v
             out_elempack = top_h % 4 == 0 ? 4 : 1;
 #endif
         }
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         size_t out_elemsize = elemsize / elempack * out_elempack;
 
         Mat& top_blob = top_blobs[0];
@@ -678,6 +707,11 @@ int Concat_arm::forward_bf16s_fp16s(const std::vector<Mat>& bottom_blobs, std::v
             out_elempack = top_channels % 4 == 0 ? 4 : 1;
 #endif
         }
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         size_t out_elemsize = elemsize / elempack * out_elempack;
 
         Mat& top_blob = top_blobs[0];

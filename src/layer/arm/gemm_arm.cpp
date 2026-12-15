@@ -10,6 +10,10 @@
 #include "neon_mathfun.h"
 #endif // __ARM_NEON
 
+#if __ARM_FEATURE_SVE
+#include <arm_sve.h>
+#endif // __ARM_FEATURE_SVE
+
 #include "arm_usability.h"
 
 #include "cpu.h"
@@ -5896,6 +5900,11 @@ int Gemm_arm::create_pipeline(const Option& opt)
         if (constant_broadcast_type_C == 3 && opt.use_packing_layout)
         {
             int C_elempack = constantM % 4 == 0 ? 4 : 1;
+#if __ARM_FEATURE_SVE
+            // TODO use native vlen packing
+            if (svcntb() != 16)
+                C_elempack = 1;
+#endif // __ARM_FEATURE_SVE
             convert_packing(C_data, CT_data, C_elempack, opt);
             if (CT_data.empty())
                 return -100;
@@ -6089,6 +6098,11 @@ int Gemm_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
         out_elempack = outh % 4 == 0 ? 4 : 1;
     }
 #endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
     if (output_elempack)
         out_elempack = output_elempack;
     size_t out_elemsize = 4u * out_elempack;
@@ -6251,6 +6265,11 @@ int Gemm_arm::create_pipeline_fp16s(const Option& opt)
         if (constant_broadcast_type_C == 3 && opt.use_packing_layout)
         {
             int C_elempack = constantM % 4 == 0 ? 4 : 1;
+#if __ARM_FEATURE_SVE
+            // TODO use native vlen packing
+            if (svcntb() != 16)
+                C_elempack = 1;
+#endif // __ARM_FEATURE_SVE
             convert_packing(C_data, CT_data, C_elempack, opt);
             if (CT_data.empty())
                 return -100;
@@ -6409,6 +6428,11 @@ int Gemm_arm::forward_fp16s(const std::vector<Mat>& bottom_blobs, std::vector<Ma
         int outh = output_transpose ? N : M;
         out_elempack = outh % 4 == 0 ? 4 : 1;
     }
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
     if (output_elempack)
         out_elempack = output_elempack;
     size_t out_elemsize = (output_elemtype == 1 ? 4u : 2u) * out_elempack;
@@ -6559,6 +6583,11 @@ int Gemm_arm::create_pipeline_fp16sa(const Option& opt)
         if (constant_broadcast_type_C == 3 && opt.use_packing_layout)
         {
             int C_elempack = constantM % 8 == 0 ? 8 : constantM % 4 == 0 ? 4 : 1;
+#if __ARM_FEATURE_SVE
+            // TODO use native vlen packing
+            if (svcntb() != 16)
+                C_elempack = 1;
+#endif // __ARM_FEATURE_SVE
             Mat tmp;
             convert_packing(CT_data, tmp, C_elempack, opt);
             CT_data = tmp;
@@ -6694,6 +6723,11 @@ int Gemm_arm::forward_fp16sa(const std::vector<Mat>& bottom_blobs, std::vector<M
         int outh = output_transpose ? N : M;
         out_elempack = outh % 8 == 0 ? 8 : outh % 4 == 0 ? 4 : 1;
     }
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
     if (output_elempack)
         out_elempack = output_elempack;
     size_t out_elemsize = 2u * out_elempack;
@@ -7300,6 +7334,11 @@ int Gemm_arm::create_pipeline_bf16s(const Option& opt)
         if (constant_broadcast_type_C == 3 && opt.use_packing_layout)
         {
             int C_elempack = constantM % 4 == 0 ? 4 : 1;
+#if __ARM_FEATURE_SVE
+            // TODO use native vlen packing
+            if (svcntb() != 16)
+                C_elempack = 1;
+#endif // __ARM_FEATURE_SVE
             convert_packing(C_data, CT_data, C_elempack, opt);
             if (CT_data.empty())
                 return -100;
@@ -7429,6 +7468,11 @@ int Gemm_arm::forward_bf16s(const std::vector<Mat>& bottom_blobs, std::vector<Ma
         int outh = output_transpose ? N : M;
         out_elempack = outh % 4 == 0 ? 4 : 1;
     }
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
     if (output_elempack)
         out_elempack = output_elempack;
     size_t out_elemsize = (output_elemtype == 1 ? 4u : 2u) * out_elempack;
@@ -8537,6 +8581,11 @@ int Gemm_arm::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat
 #endif
     }
 #endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
 
     // FIXME use output_elempack
     // int output_elempack = out_elempack > 4 ? 4 : out_elempack;
@@ -9396,13 +9445,18 @@ int Gemm_arm::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
     const int outh = output_transpose ? N : M;
     int out_elempack = 1;
 #if __ARM_NEON
-    if (opt.use_packing_layout && support_packing)
+    if (opt.use_packing_layout)
     {
         out_elempack = outh % 4 == 0 ? 4 : 1;
         if (output_elemtype == 2 && use_fp16_pack8)
             out_elempack = outh % 8 == 0 ? 8 : outh % 4 == 0 ? 4 : 1;
     }
 #endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
 
     bool repack_output = false;
     if (output_elempack)

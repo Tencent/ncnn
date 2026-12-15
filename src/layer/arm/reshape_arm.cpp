@@ -7,6 +7,10 @@
 #include <arm_neon.h>
 #endif // __ARM_NEON
 
+#if __ARM_FEATURE_SVE
+#include <arm_sve.h>
+#endif // __ARM_FEATURE_SVE
+
 #include "cpu.h"
 #include "expression.h"
 
@@ -97,6 +101,11 @@ int Reshape_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
             outh = total / outw;
 
         int out_elempack = opt.use_packing_layout && outh % 4 == 0 ? 4 : 1;
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         size_t out_elemsize = elemsize / elempack * out_elempack;
 
         if (dims == 2 && bottom_blob.h * elempack == outh && elempack == out_elempack)
@@ -221,6 +230,11 @@ int Reshape_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
         }
 
         int out_elempack = opt.use_packing_layout && outc % 4 == 0 ? 4 : 1;
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         size_t out_elemsize = elemsize / elempack * out_elempack;
 
         if ((dims == 3 || dims == 4) && bottom_blob.c * elempack == outc && elempack == out_elempack)
@@ -388,6 +402,11 @@ int Reshape_arm::forward_bf16s_fp16s(const std::vector<Mat>& bottom_blobs, std::
             out_elempack = outh % 4 == 0 ? 4 : 1;
 #endif
         }
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         size_t out_elemsize = elemsize / elempack * out_elempack;
 
         if (dims == 2 && bottom_blob.h * elempack == outh && elempack == out_elempack)
@@ -583,6 +602,11 @@ int Reshape_arm::forward_bf16s_fp16s(const std::vector<Mat>& bottom_blobs, std::
             out_elempack = outc % 4 == 0 ? 4 : 1;
 #endif
         }
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         size_t out_elemsize = elemsize / elempack * out_elempack;
 
         if ((dims == 3 || dims == 4) && bottom_blob.c * elempack == outc && elempack == out_elempack)
@@ -778,6 +802,11 @@ int Reshape_arm::forward_batch(const std::vector<Mat>& bottom_blobs, std::vector
 #endif
     }
 #endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
 
     const size_t scalar_elemsize = bottom_blob.elemsize / bottom_blob.elempack;
     const size_t out_elemsize = scalar_elemsize * out_elempack;

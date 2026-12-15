@@ -9,6 +9,10 @@
 #include <arm_neon.h>
 #endif // __ARM_NEON
 
+#if __ARM_FEATURE_SVE
+#include <arm_sve.h>
+#endif // __ARM_FEATURE_SVE
+
 #include "arm_activation.h"
 #include "arm_usability.h"
 
@@ -39,11 +43,8 @@ DeconvolutionDepthWise_arm::DeconvolutionDepthWise_arm()
 #endif
 }
 
-int DeconvolutionDepthWise_arm::create_pipeline(const Option& _opt)
+int DeconvolutionDepthWise_arm::create_pipeline(const Option& opt)
 {
-    Option opt = _opt;
-    opt.use_packing_layout &= support_packing;
-
     if (dynamic_weight)
         return 0;
 
@@ -67,7 +68,12 @@ int DeconvolutionDepthWise_arm::create_pipeline(const Option& _opt)
         {
             elempack = channels % 4 == 0 ? 4 : 1;
         }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            elempack = 1;
+#endif // __ARM_FEATURE_SVE
 
         Mat weight_data_transposed(weight_data.w);
         {
@@ -210,11 +216,8 @@ int DeconvolutionDepthWise_arm::destroy_pipeline(const Option& opt)
     return 0;
 }
 
-int DeconvolutionDepthWise_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& _opt) const
+int DeconvolutionDepthWise_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) const
 {
-    Option opt = _opt;
-    opt.use_packing_layout &= support_packing;
-
     int elembits = bottom_blob.elembits();
 
 #if NCNN_ARM82
@@ -252,7 +255,12 @@ int DeconvolutionDepthWise_arm::forward(const Mat& bottom_blob, Mat& top_blob, c
     {
         out_elempack = num_output % 4 == 0 ? 4 : 1;
     }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
     size_t out_elemsize = elemsize / elempack * out_elempack;
 
     Mat top_blob_bordered;
@@ -413,7 +421,15 @@ int DeconvolutionDepthWise_arm::forward(const Mat& bottom_blob, Mat& top_blob, c
             g_elempack = channels_g % 4 == 0 ? 4 : 1;
             out_g_elempack = num_output_g % 4 == 0 ? 4 : 1;
         }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+        {
+            g_elempack = 1;
+            out_g_elempack = 1;
+        }
+#endif // __ARM_FEATURE_SVE
 
         // unpacking
         Mat bottom_blob_unpacked = bottom_blob;
@@ -470,11 +486,8 @@ int DeconvolutionDepthWise_arm::forward(const Mat& bottom_blob, Mat& top_blob, c
     return 0;
 }
 
-int DeconvolutionDepthWise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& _opt) const
+int DeconvolutionDepthWise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
-    Option opt = _opt;
-    opt.use_packing_layout &= support_packing;
-
     const Mat& bottom_blob = bottom_blobs[0];
     const Mat& _weight_data = bottom_blobs[1];
     Mat& top_blob = top_blobs[0];
@@ -646,6 +659,11 @@ int DeconvolutionDepthWise_arm::create_pipeline_fp16s(const Option& opt)
         {
             elempack = opt.use_fp16_arithmetic && channels % 8 == 0 ? 8 : channels % 4 == 0 ? 4 : 1;
         }
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            elempack = 1;
+#endif // __ARM_FEATURE_SVE
 
         if (elempack == 8)
         {
@@ -757,6 +775,11 @@ int DeconvolutionDepthWise_arm::forward_fp16s(const Mat& bottom_blob, Mat& top_b
     int outw = (w - 1) * stride_w + kernel_extent_w + output_pad_right;
     int outh = (h - 1) * stride_h + kernel_extent_h + output_pad_bottom;
     int out_elempack = (opt.use_packing_layout && num_output % 4 == 0) ? 4 : 1;
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
     size_t out_elemsize = elemsize / elempack * out_elempack;
 
     Mat top_blob_bordered;
@@ -785,6 +808,14 @@ int DeconvolutionDepthWise_arm::forward_fp16s(const Mat& bottom_blob, Mat& top_b
 
         int g_elempack = (opt.use_packing_layout && channels_g % 4 == 0) ? 4 : 1;
         int out_g_elempack = (opt.use_packing_layout && num_output_g % 4 == 0) ? 4 : 1;
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+        {
+            g_elempack = 1;
+            out_g_elempack = 1;
+        }
+#endif // __ARM_FEATURE_SVE
 
         // unpacking
         Mat bottom_blob_unpacked = bottom_blob;
@@ -859,6 +890,11 @@ int DeconvolutionDepthWise_arm::forward_fp16sa(const Mat& bottom_blob, Mat& top_
     {
         out_elempack = opt.use_fp16_arithmetic && num_output % 8 == 0 ? 8 : num_output % 4 == 0 ? 4 : 1;
     }
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
     size_t out_elemsize = elemsize / elempack * out_elempack;
 
     Mat top_blob_bordered;
@@ -892,6 +928,14 @@ int DeconvolutionDepthWise_arm::forward_fp16sa(const Mat& bottom_blob, Mat& top_
             g_elempack = opt.use_fp16_arithmetic && channels_g % 8 == 0 ? 8 : channels_g % 4 == 0 ? 4 : 1;
             out_g_elempack = opt.use_fp16_arithmetic && num_output_g % 8 == 0 ? 8 : num_output_g % 4 == 0 ? 4 : 1;
         }
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+        {
+            g_elempack = 1;
+            out_g_elempack = 1;
+        }
+#endif // __ARM_FEATURE_SVE
 
         // unpacking
         Mat bottom_blob_unpacked = bottom_blob;
@@ -969,7 +1013,12 @@ int DeconvolutionDepthWise_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_b
     {
         out_elempack = num_output % 4 == 0 ? 4 : 1;
     }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
     size_t out_elemsize = elemsize / elempack * out_elempack;
 
     Mat top_blob_bordered;
@@ -1130,7 +1179,15 @@ int DeconvolutionDepthWise_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_b
             g_elempack = channels_g % 4 == 0 ? 4 : 1;
             out_g_elempack = num_output_g % 4 == 0 ? 4 : 1;
         }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+        {
+            g_elempack = 1;
+            out_g_elempack = 1;
+        }
+#endif // __ARM_FEATURE_SVE
 
         // unpacking
         Mat bottom_blob_unpacked = bottom_blob;

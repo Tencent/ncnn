@@ -8,6 +8,10 @@
 #include "arm_usability.h"
 #endif // __ARM_NEON
 
+#if __ARM_FEATURE_SVE
+#include <arm_sve.h>
+#endif // __ARM_FEATURE_SVE
+
 #include "cpu.h"
 
 namespace ncnn {
