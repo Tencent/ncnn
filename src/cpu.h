@@ -104,7 +104,7 @@ NCNN_EXPORT int cpu_support_loongarch_lsx();
 // lasx = loongarch lasx
 NCNN_EXPORT int cpu_support_loongarch_lasx();
 
-// msa = mips mas
+// msa = mips simd architecture
 NCNN_EXPORT int cpu_support_mips_msa();
 // mxu2 = ingenic 128-bit simd
 NCNN_EXPORT int cpu_support_mips_mxu2();

@@ -4,7 +4,6 @@
 #include "selu_mips.h"
 
 #if __mips_msa
-#include <msa.h>
 #include "msa_mathfun.h"
 #endif // __mips_msa
 
@@ -53,7 +52,7 @@ int SELU_mips::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
         {
             __builtin_prefetch(ptr + 16);
             v4f32 _p = (v4f32)__msa_ld_w(ptr, 0);
-            v4i32_w _lemask = __msa_fcle_w(_p, _zero);
+            v4i32 _lemask = __msa_fcle_w(_p, _zero);
 
             v4f32 _nps = exp_ps(_p);
             _nps = __msa_fsub_w(_nps, _one);

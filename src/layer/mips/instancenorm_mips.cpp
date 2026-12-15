@@ -4,7 +4,6 @@
 #include "instancenorm_mips.h"
 
 #if __mips_msa
-#include <msa.h>
 #include "mips_usability.h"
 #endif // __mips_msa
 

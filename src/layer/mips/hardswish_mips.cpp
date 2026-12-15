@@ -3,10 +3,6 @@
 
 #include "hardswish_mips.h"
 
-#if __mips_msa
-#include <msa.h>
-#endif // __mips_msa
-
 #include "mips_usability.h"
 #include "mips_activation.h"
 

@@ -4,10 +4,6 @@
 
 #include "bias_mips.h"
 
-#if __mips_msa
-#include <msa.h>
-#endif // __mips_msa
-
 #include "mips_usability.h"
 
 namespace ncnn {

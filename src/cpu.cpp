@@ -263,6 +263,10 @@ static int g_cpu_support_x86_avx512_fp16;
 #endif // defined(__i386__) || defined(__x86_64__) || defined(_M_IX86) || defined(_M_X64)
 
 #if defined __ANDROID__ || defined __linux__
+#if NCNN_RUNTIME_CPU && NCNN_MXU2
+static int g_cpu_support_mips_mxu2;
+#endif
+
 #if __riscv
 static int g_cpu_support_riscv_zfh;
 static int g_cpu_support_riscv_zvfh;
@@ -2206,6 +2210,9 @@ static void initialize_global_cpu_info()
     if (!is_being_debugged())
     {
         ruapu_init();
+#if NCNN_RUNTIME_CPU && NCNN_MXU2 && (defined __ANDROID__ || defined __linux__)
+        g_cpu_support_mips_mxu2 = ruapu_supports("mxu2");
+#endif
     }
 #endif
 
@@ -2880,7 +2887,7 @@ int cpu_support_mips_mxu2()
 {
 #if NCNN_RUNTIME_CPU && NCNN_MXU2 && (defined __ANDROID__ || defined __linux__)
     try_initialize_global_cpu_info();
-    return ruapu_supports("mxu2");
+    return g_cpu_support_mips_mxu2;
 #elif NCNN_MXU2 && !NCNN_RUNTIME_CPU
     return 1;
 #else

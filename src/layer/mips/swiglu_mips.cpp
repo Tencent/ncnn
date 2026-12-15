@@ -6,7 +6,6 @@
 #include <float.h>
 
 #if __mips_msa
-#include <msa.h>
 #include "mips_usability.h"
 #include "msa_mathfun.h"
 #endif // __mips_msa

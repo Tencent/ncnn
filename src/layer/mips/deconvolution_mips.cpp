@@ -6,10 +6,6 @@
 #include "gemm.h"
 #include "layer_type.h"
 
-#if __mips_msa
-#include <msa.h>
-#endif // __mips_msa
-
 #include "mips_activation.h"
 #include "mips_usability.h"
 

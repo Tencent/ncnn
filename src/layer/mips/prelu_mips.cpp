@@ -3,10 +3,6 @@
 
 #include "prelu_mips.h"
 
-#if __mips_msa
-#include <msa.h>
-#endif // __mips_msa
-
 #include "mips_usability.h"
 
 namespace ncnn {
@@ -58,7 +54,7 @@ int PReLU_mips::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
                 v4f32 _p = (v4f32)__msa_ld_w(ptr0, 0);
                 v4f32 _zero = (v4f32)__msa_fill_w(0);
                 v4f32 _slope = (v4f32)__msa_ld_w(slope + i * 4, 0);
-                v4i32_w _lemask = __msa_fcle_w(_p, _zero);
+                v4i32 _lemask = __msa_fcle_w(_p, _zero);
                 v4f32 _ps = __msa_fmul_w(_p, _slope);
                 _p = (v4f32)__msa_bsel_v((v16u8)_lemask, (v16u8)_p, (v16u8)_ps);
                 __msa_st_w((v4i32)_p, ptr0, 0);
@@ -86,7 +82,7 @@ int PReLU_mips::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
                 v4f32 _p = (v4f32)__msa_ld_w(ptr0, 0);
                 v4f32 _zero = (v4f32)__msa_fill_w(0);
                 v4f32 _slope = (v4f32)__msa_fill_w_f32(slope);
-                v4i32_w _lemask = __msa_fcle_w(_p, _zero);
+                v4i32 _lemask = __msa_fcle_w(_p, _zero);
                 v4f32 _ps = __msa_fmul_w(_p, _slope);
                 _p = (v4f32)__msa_bsel_v((v16u8)_lemask, (v16u8)_p, (v16u8)_ps);
                 __msa_st_w((v4i32)_p, ptr0, 0);
@@ -124,7 +120,7 @@ int PReLU_mips::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             {
                 __builtin_prefetch(ptr + 16);
                 v4f32 _p = (v4f32)__msa_ld_w(ptr, 0);
-                v4i32_w _lemask = __msa_fcle_w(_p, _zero);
+                v4i32 _lemask = __msa_fcle_w(_p, _zero);
                 v4f32 _ps = __msa_fmul_w(_p, _slope);
                 _p = (v4f32)__msa_bsel_v((v16u8)_lemask, (v16u8)_p, (v16u8)_ps);
                 __msa_st_w((v4i32)_p, ptr, 0);
@@ -168,7 +164,7 @@ int PReLU_mips::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             {
                 __builtin_prefetch(ptr + 16);
                 v4f32 _p = (v4f32)__msa_ld_w(ptr, 0);
-                v4i32_w _lemask = __msa_fcle_w(_p, _zero);
+                v4i32 _lemask = __msa_fcle_w(_p, _zero);
                 v4f32 _ps = __msa_fmul_w(_p, _slope);
                 _p = (v4f32)__msa_bsel_v((v16u8)_lemask, (v16u8)_p, (v16u8)_ps);
                 __msa_st_w((v4i32)_p, ptr, 0);
@@ -226,8 +222,8 @@ int PReLU_mips::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) c
                 v4f32 _zero = (v4f32)__msa_fill_w(0);
                 v4f32 _slope0 = (v4f32)__msa_ld_w((const float*)slope + i * 8, 0);
                 v4f32 _slope1 = (v4f32)__msa_ld_w((const float*)slope + i * 8 + 4, 0);
-                v4i32_w _lemask0 = __msa_fcle_w(_p0, _zero);
-                v4i32_w _lemask1 = __msa_fcle_w(_p1, _zero);
+                v4i32 _lemask0 = __msa_fcle_w(_p0, _zero);
+                v4i32 _lemask1 = __msa_fcle_w(_p1, _zero);
                 v4f32 _ps0 = __msa_fmul_w(_p0, _slope0);
                 v4f32 _ps1 = __msa_fmul_w(_p1, _slope1);
                 _p0 = (v4f32)__msa_bsel_v((v16u8)_lemask0, (v16u8)_p0, (v16u8)_ps0);
@@ -242,7 +238,7 @@ int PReLU_mips::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) c
                 v4f32 _p = bfloat2float_msa(ptr0);
                 v4f32 _zero = (v4f32)__msa_fill_w(0);
                 v4f32 _slope = (v4f32)__msa_ld_w((const float*)slope + nn_w8 * 8 + i * 4, 0);
-                v4i32_w _lemask = __msa_fcle_w(_p, _zero);
+                v4i32 _lemask = __msa_fcle_w(_p, _zero);
                 v4f32 _ps = __msa_fmul_w(_p, _slope);
                 _p = (v4f32)__msa_bsel_v((v16u8)_lemask, (v16u8)_p, (v16u8)_ps);
                 *(int64_t*)ptr0 = __msa_copy_s_d((v2i64)float2bfloat_msa(_p), 0);
@@ -275,8 +271,8 @@ int PReLU_mips::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) c
                 v4f32 _p1 = (v4f32)__msa_ilvl_h(_p01, _zero_bf16);
                 v4f32 _zero = (v4f32)__msa_fill_w(0);
                 v4f32 _slope = (v4f32)__msa_fill_w_f32(slope);
-                v4i32_w _lemask0 = __msa_fcle_w(_p0, _zero);
-                v4i32_w _lemask1 = __msa_fcle_w(_p1, _zero);
+                v4i32 _lemask0 = __msa_fcle_w(_p0, _zero);
+                v4i32 _lemask1 = __msa_fcle_w(_p1, _zero);
                 v4f32 _ps0 = __msa_fmul_w(_p0, _slope);
                 v4f32 _ps1 = __msa_fmul_w(_p1, _slope);
                 _p0 = (v4f32)__msa_bsel_v((v16u8)_lemask0, (v16u8)_p0, (v16u8)_ps0);
@@ -291,7 +287,7 @@ int PReLU_mips::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) c
                 v4f32 _p = bfloat2float_msa(ptr0);
                 v4f32 _zero = (v4f32)__msa_fill_w(0);
                 v4f32 _slope = (v4f32)__msa_fill_w_f32(slope);
-                v4i32_w _lemask = __msa_fcle_w(_p, _zero);
+                v4i32 _lemask = __msa_fcle_w(_p, _zero);
                 v4f32 _ps = __msa_fmul_w(_p, _slope);
                 _p = (v4f32)__msa_bsel_v((v16u8)_lemask, (v16u8)_p, (v16u8)_ps);
                 *(int64_t*)ptr0 = __msa_copy_s_d((v2i64)float2bfloat_msa(_p), 0);
@@ -339,8 +335,8 @@ int PReLU_mips::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) c
                 v8i16 _p01 = __msa_ld_h(ptr, 0);
                 v4f32 _p0 = (v4f32)__msa_ilvr_h(_p01, _zero_bf16);
                 v4f32 _p1 = (v4f32)__msa_ilvl_h(_p01, _zero_bf16);
-                v4i32_w _lemask0 = __msa_fcle_w(_p0, _zero);
-                v4i32_w _lemask1 = __msa_fcle_w(_p1, _zero);
+                v4i32 _lemask0 = __msa_fcle_w(_p0, _zero);
+                v4i32 _lemask1 = __msa_fcle_w(_p1, _zero);
                 v4f32 _ps0 = __msa_fmul_w(_p0, _slope0);
                 v4f32 _ps1 = __msa_fmul_w(_p1, _slope1);
                 _p0 = (v4f32)__msa_bsel_v((v16u8)_lemask0, (v16u8)_p0, (v16u8)_ps0);
@@ -351,7 +347,7 @@ int PReLU_mips::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) c
             for (; j + 3 < w; j += 4)
             {
                 v4f32 _p = bfloat2float_msa(ptr);
-                v4i32_w _lemask = __msa_fcle_w(_p, _zero);
+                v4i32 _lemask = __msa_fcle_w(_p, _zero);
                 v4f32 _ps = __msa_fmul_w(_p, _slope0);
                 _p = (v4f32)__msa_bsel_v((v16u8)_lemask, (v16u8)_p, (v16u8)_ps);
                 *(int64_t*)ptr = __msa_copy_s_d((v2i64)float2bfloat_msa(_p), 0);
@@ -403,8 +399,8 @@ int PReLU_mips::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) c
                 v8i16 _p01 = __msa_ld_h(ptr, 0);
                 v4f32 _p0 = (v4f32)__msa_ilvr_h(_p01, _zero_bf16);
                 v4f32 _p1 = (v4f32)__msa_ilvl_h(_p01, _zero_bf16);
-                v4i32_w _lemask0 = __msa_fcle_w(_p0, _zero);
-                v4i32_w _lemask1 = __msa_fcle_w(_p1, _zero);
+                v4i32 _lemask0 = __msa_fcle_w(_p0, _zero);
+                v4i32 _lemask1 = __msa_fcle_w(_p1, _zero);
                 v4f32 _ps0 = __msa_fmul_w(_p0, _slope0);
                 v4f32 _ps1 = __msa_fmul_w(_p1, _slope1);
                 _p0 = (v4f32)__msa_bsel_v((v16u8)_lemask0, (v16u8)_p0, (v16u8)_ps0);
@@ -415,7 +411,7 @@ int PReLU_mips::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) c
             for (; i + 3 < size; i += 4)
             {
                 v4f32 _p = bfloat2float_msa(ptr);
-                v4i32_w _lemask = __msa_fcle_w(_p, _zero);
+                v4i32 _lemask = __msa_fcle_w(_p, _zero);
                 v4f32 _ps = __msa_fmul_w(_p, _slope0);
                 _p = (v4f32)__msa_bsel_v((v16u8)_lemask, (v16u8)_p, (v16u8)_ps);
                 *(int64_t*)ptr = __msa_copy_s_d((v2i64)float2bfloat_msa(_p), 0);
