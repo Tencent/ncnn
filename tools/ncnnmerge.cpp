@@ -5,6 +5,43 @@
 #include <string.h>
 #include <string>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+typedef BY_HANDLE_FILE_INFORMATION FileInfo;
+
+static bool get_file_info(const char* path, FileInfo& info)
+{
+    HANDLE file = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+
+    BOOL ret = GetFileInformationByHandle(file, &info);
+    CloseHandle(file);
+    return ret != 0;
+}
+
+static bool same_file(const FileInfo& a, const FileInfo& b)
+{
+    return a.dwVolumeSerialNumber == b.dwVolumeSerialNumber && a.nFileIndexHigh == b.nFileIndexHigh && a.nFileIndexLow == b.nFileIndexLow;
+}
+#else
+#include <sys/stat.h>
+
+typedef struct stat FileInfo;
+
+static bool get_file_info(const char* path, FileInfo& info)
+{
+    return stat(path, &info) == 0;
+}
+
+static bool same_file(const FileInfo& a, const FileInfo& b)
+{
+    return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+#endif
+
 static int copy_param(const char* parampath, FILE* outparamfp, int* total_layer_count, int* total_blob_count)
 {
     // resolve model namespace from XYZ.param
@@ -27,6 +64,7 @@ static int copy_param(const char* parampath, FILE* outparamfp, int* total_layer_
     if (nscan != 1 || magic != 7767517)
     {
         fprintf(stderr, "read magic failed %d\n", nscan);
+        fclose(fp);
         return -1;
     }
 
@@ -36,13 +74,13 @@ static int copy_param(const char* parampath, FILE* outparamfp, int* total_layer_
     if (nscan != 2)
     {
         fprintf(stderr, "read layer_count and blob_count failed %d\n", nscan);
+        fclose(fp);
         return -1;
     }
 
     *total_layer_count += layer_count;
     *total_blob_count += blob_count;
 
-    char line[1024];
     for (int i = 0; i < layer_count; i++)
     {
         char layer_type[33];
@@ -53,6 +91,7 @@ static int copy_param(const char* parampath, FILE* outparamfp, int* total_layer_
         if (nscan != 4)
         {
             fprintf(stderr, "read layer params failed %d\n", nscan);
+            fclose(fp);
             return -1;
         }
 
@@ -65,6 +104,7 @@ static int copy_param(const char* parampath, FILE* outparamfp, int* total_layer_
             if (nscan != 1)
             {
                 fprintf(stderr, "read bottom_name failed %d\n", nscan);
+                fclose(fp);
                 return -1;
             }
 
@@ -78,6 +118,7 @@ static int copy_param(const char* parampath, FILE* outparamfp, int* total_layer_
             if (nscan != 1)
             {
                 fprintf(stderr, "read top_name failed %d\n", nscan);
+                fclose(fp);
                 return -1;
             }
 
@@ -85,14 +126,17 @@ static int copy_param(const char* parampath, FILE* outparamfp, int* total_layer_
         }
 
         // copy param dict string
-        char* s = fgets(line, 1024, fp);
-        if (!s)
-        {
-            fprintf(stderr, "read line %s failed\n", parampath);
-            break;
-        }
+        int ch;
+        while ((ch = fgetc(fp)) != EOF && ch != '\n')
+            fputc(ch, outparamfp);
+        fputc('\n', outparamfp);
+    }
 
-        fputs(line, outparamfp);
+    if (ferror(fp))
+    {
+        fprintf(stderr, "read %s failed\n", parampath);
+        fclose(fp);
+        return -1;
     }
 
     fclose(fp);
@@ -111,16 +155,23 @@ static int copy_bin(const char* binpath, FILE* outbinfp)
     }
 
     char buffer[4096];
-    size_t nread;
-    while ((nread = fread(buffer, 1, sizeof(buffer), fp)) != 0)
+    while (1)
     {
-        if (fwrite(buffer, 1, nread, outbinfp) != nread)
+        size_t nread = fread(buffer, 1, sizeof(buffer), fp);
+        if (nread == 0)
             break;
+
+        if (fwrite(buffer, 1, nread, outbinfp) != nread)
+        {
+            fprintf(stderr, "copy %s incomplete\n", binpath);
+            fclose(fp);
+            return -1;
+        }
     }
 
-    if (nread != 0 || ferror(fp))
+    if (ferror(fp))
     {
-        fprintf(stderr, "copy %s incomplete\n", binpath);
+        fprintf(stderr, "read %s failed\n", binpath);
         fclose(fp);
         return -1;
     }
@@ -141,19 +192,44 @@ int main(int argc, char** argv)
     const char* outparampath = argv[argc - 2];
     const char* outbinpath = argv[argc - 1];
 
-    for (int i = 2; i < argc - 2; i += 2)
+    // check file identity before truncating either output
+    FileInfo outparam_info;
+    FileInfo outbin_info;
+    const bool has_outparam = get_file_info(outparampath, outparam_info);
+    const bool has_outbin = get_file_info(outbinpath, outbin_info);
+    for (int i = 1; i < argc - 2; i++)
     {
-        if (strcmp(argv[i], outbinpath) == 0)
+        FileInfo info;
+        if (!get_file_info(argv[i], info))
         {
-            fprintf(stderr, "cannot copy %s to itself\n", outbinpath);
+            fprintf(stderr, "stat %s failed\n", argv[i]);
             return -1;
         }
+
+        if ((has_outparam && same_file(outparam_info, info)) || (has_outbin && same_file(outbin_info, info)))
+        {
+            fprintf(stderr, "cannot copy %s to itself\n", argv[i]);
+            return -1;
+        }
+    }
+
+    if (has_outparam && has_outbin && same_file(outparam_info, outbin_info))
+    {
+        fprintf(stderr, "param and bin outputs must be different files\n");
+        return -1;
     }
 
     FILE* outparamfp = fopen(outparampath, "wb");
     if (!outparamfp)
     {
         fprintf(stderr, "fopen %s failed\n", outparampath);
+        return -1;
+    }
+
+    if (!has_outbin && get_file_info(outbinpath, outbin_info))
+    {
+        fprintf(stderr, "param and bin outputs must be different files\n");
+        fclose(outparamfp);
         return -1;
     }
 
@@ -182,7 +258,11 @@ int main(int argc, char** argv)
         const char* parampath = argv[i * 2 + 1];
         const char* binpath = argv[i * 2 + 2];
 
-        if (copy_param(parampath, outparamfp, &total_layer_count, &total_blob_count) != 0 || copy_bin(binpath, outbinfp) != 0)
+        int ret = copy_param(parampath, outparamfp, &total_layer_count, &total_blob_count);
+        if (ret == 0)
+            ret = copy_bin(binpath, outbinfp);
+
+        if (ret != 0)
         {
             fclose(outparamfp);
             fclose(outbinfp);
@@ -191,14 +271,22 @@ int main(int argc, char** argv)
     }
 
     // the real layer count and blob count
-    rewind(outparamfp);
+    if (fseek(outparamfp, 0, SEEK_SET) != 0)
+    {
+        fprintf(stderr, "seek %s failed\n", outparampath);
+        fclose(outparamfp);
+        fclose(outbinfp);
+        return -1;
+    }
     fprintf(outparamfp, "7767517\n");
     fprintf(outparamfp, "%d %d", total_layer_count, total_blob_count);
 
-    fclose(outparamfp);
-    if (fclose(outbinfp) != 0)
+    const bool write_error = ferror(outparamfp) || ferror(outbinfp);
+    const int param_close = fclose(outparamfp);
+    const int bin_close = fclose(outbinfp);
+    if (write_error || param_close != 0 || bin_close != 0)
     {
-        fprintf(stderr, "write %s failed\n", outbinpath);
+        fprintf(stderr, "write %s or %s failed\n", outparampath, outbinpath);
         return -1;
     }
 

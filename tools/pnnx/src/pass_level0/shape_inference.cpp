@@ -283,7 +283,8 @@ int shape_inference(std::shared_ptr<torch::jit::Graph>& graph, const std::vector
     }
 
     StoreZipWriter zip;
-    zip.open(foldable_constants_zippath);
+    if (zip.open(foldable_constants_zippath) != 0)
+        return -1;
 
     for (size_t p = 0; p < more_value_names.size(); p++)
     {
@@ -395,10 +396,11 @@ int shape_inference(std::shared_ptr<torch::jit::Graph>& graph, const std::vector
                 if (value_link_input_map.find(v->debugName()) == value_link_input_map.end() && value_link_output(v, g_outputs))
                 {
                     // fprintf(stderr, "foldable_constant %s\n", v->debugName().c_str());
-                    foldable_constants.insert(v->debugName());
-
                     at::Tensor t2 = t.cpu().contiguous();
-                    zip.write_file(v->debugName(), (const char*)t2.data_ptr(), t2.nbytes());
+                    if (zip.write_file(v->debugName(), (const char*)t2.data_ptr(), t2.nbytes()) != 0)
+                        return -1;
+
+                    foldable_constants.insert(v->debugName());
                 }
             }
         }
@@ -439,16 +441,18 @@ int shape_inference(std::shared_ptr<torch::jit::Graph>& graph, const std::vector
                 if (is_shape_static && value_link_input_map.find(v->debugName()) == value_link_input_map.end() && value_link_output(v, g_outputs))
                 {
                     // fprintf(stderr, "foldable_constant %s\n", v->debugName().c_str());
-                    foldable_constants.insert(v->debugName());
-
                     at::Tensor t2 = t.cpu().contiguous();
-                    zip.write_file(v->debugName(), (const char*)t2.data_ptr(), t2.nbytes());
+                    if (zip.write_file(v->debugName(), (const char*)t2.data_ptr(), t2.nbytes()) != 0)
+                        return -1;
+
+                    foldable_constants.insert(v->debugName());
                 }
             }
         }
     }
 
-    zip.close();
+    if (zip.close() != 0)
+        return -1;
 
     if (input_tensors2.empty())
     {

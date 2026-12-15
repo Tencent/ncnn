@@ -544,12 +544,13 @@ StoreZipWriter::~StoreZipWriter()
 
 int StoreZipWriter::open(const std::string& path)
 {
-    close();
+    if (close() != 0)
+        return -1;
 
     fp = fopen(path.c_str(), "wb");
     if (!fp)
     {
-        fprintf(stderr, "open failed\n");
+        fprintf(stderr, "pnnx: zip: open %s failed\n", path.c_str());
         return -1;
     }
 
@@ -560,7 +561,10 @@ int StoreZipWriter::write_file(const std::string& name, const char* data, uint64
 {
     const int64_t offset = zip_tell(fp);
     if (offset < 0)
+    {
+        fprintf(stderr, "pnnx: zip: cannot get offset for %s\n", name.c_str());
         return -1;
+    }
 
     uint32_t signature = 0x04034b50;
     fwrite((char*)&signature, sizeof(signature), 1, fp);
@@ -598,7 +602,14 @@ int StoreZipWriter::write_file(const std::string& name, const char* data, uint64
     fwrite((char*)&extra_size, sizeof(extra_size), 1, fp);
     fwrite((char*)&zip64_eef, sizeof(zip64_eef), 1, fp);
 
-    fwrite(data, size, 1, fp);
+    if (size != 0)
+        fwrite(data, size, 1, fp);
+
+    if (ferror(fp))
+    {
+        fprintf(stderr, "pnnx: zip: write %s failed\n", name.c_str());
+        return -1;
+    }
 
     StoreZipMeta szm;
     szm.name = name;
@@ -611,18 +622,11 @@ int StoreZipWriter::write_file(const std::string& name, const char* data, uint64
     return 0;
 }
 
-int StoreZipWriter::close()
+int StoreZipWriter::write_directory()
 {
-    if (!fp)
-        return 0;
-
     const int64_t offset = zip_tell(fp);
     if (offset < 0)
-    {
-        fclose(fp);
-        fp = 0;
         return -1;
-    }
 
     for (const StoreZipMeta& szm : filemetas)
     {
@@ -669,11 +673,7 @@ int StoreZipWriter::close()
 
     const int64_t offset2 = zip_tell(fp);
     if (offset2 < offset)
-    {
-        fclose(fp);
-        fp = 0;
         return -1;
-    }
 
     {
         uint32_t signature = 0x06064b50;
@@ -721,8 +721,24 @@ int StoreZipWriter::close()
         fwrite((char*)&eocdr, sizeof(eocdr), 1, fp);
     }
 
-    fclose(fp);
+    return ferror(fp) ? -1 : 0;
+}
+
+int StoreZipWriter::close()
+{
+    if (!fp)
+        return 0;
+
+    const int ret = ferror(fp) ? -1 : write_directory();
+    const int close_ret = fclose(fp);
     fp = 0;
+    filemetas.clear();
+
+    if (ret != 0 || close_ret != 0)
+    {
+        fprintf(stderr, "pnnx: zip: write archive failed\n");
+        return -1;
+    }
 
     return 0;
 }
