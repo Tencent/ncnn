@@ -183,7 +183,7 @@ int HardSigmoid_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) co
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);
-            float32x4_t _p = vld1q_z_f32(ptr + i, _mask);
+            float32x4_t _p = vld1q_f32(ptr + i);
             _p = vfmasq_n_f32(_p, _alpha, b);
             _p = vmaxnmq_f32(_p, _zero);
             _p = vminnmq_f32(_p, _one);

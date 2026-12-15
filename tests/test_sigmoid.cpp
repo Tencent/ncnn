@@ -52,6 +52,17 @@ static int test_sigmoid_3()
            || test_sigmoid(RandomMat(127));
 }
 
+static int test_sigmoid_4()
+{
+    // saturation and values close to zero
+    const float values[] = {-100.f, -20.f, -1.f, -0.00001f, 0.f, 0.00001f, 1.f, 20.f, 100.f};
+    ncnn::Mat a(9);
+    for (int i = 0; i < a.w; i++)
+        a[i] = values[i];
+
+    return test_sigmoid(a);
+}
+
 int main()
 {
     SRAND(7767517);
@@ -60,5 +71,6 @@ int main()
            || test_sigmoid_0()
            || test_sigmoid_1()
            || test_sigmoid_2()
-           || test_sigmoid_3();
+           || test_sigmoid_3()
+           || test_sigmoid_4();
 }

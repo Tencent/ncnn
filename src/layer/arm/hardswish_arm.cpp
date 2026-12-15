@@ -198,7 +198,7 @@ int HardSwish_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);
-            float32x4_t _p = vld1q_z_f32(ptr + i, _mask);
+            float32x4_t _p = vld1q_f32(ptr + i);
             float32x4_t _ans = vfmaq_n_f32(_beta, _p, a);
             _ans = vmaxnmq_f32(_ans, _zero);
             _ans = vminnmq_f32(_ans, _one);
