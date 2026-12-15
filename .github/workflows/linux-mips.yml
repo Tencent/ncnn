@@ -4,6 +4,7 @@ on:
     branches: [master]
     paths:
     - '.github/workflows/linux-mips.yml'
+    - 'toolchains/ingenic-mxu2.toolchain.cmake'
     - 'toolchains/mipsel-linux-gnu.toolchain.cmake'
     - 'toolchains/mipsisa32r6el-linux-gnu.toolchain.cmake'
     - 'CMakeLists.txt'
@@ -16,6 +17,7 @@ on:
     branches: [master]
     paths:
     - '.github/workflows/linux-mips.yml'
+    - 'toolchains/ingenic-mxu2.toolchain.cmake'
     - 'toolchains/mipsel-linux-gnu.toolchain.cmake'
     - 'toolchains/mipsisa32r6el-linux-gnu.toolchain.cmake'
     - 'CMakeLists.txt'
@@ -82,3 +84,41 @@ jobs:
       run: |
         cd build
         TESTS_EXECUTABLE_LOADER=qemu-mipsel TESTS_EXECUTABLE_LOADER_ARGUMENTS="-L;/usr/mipsisa32r6el-linux-gnu" ctest --output-on-failure -j $(nproc)
+
+  mxu2:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+
+    - uses: actions/checkout@v7
+      with:
+        repository: Dafang-Hacks/mips-gcc520-glibc222-64bit-r3.2.1
+        ref: 8c9d89055aeb19fc76d46565ebee5694155aab30
+        path: mips-gcc
+
+    - uses: actions/checkout@v7
+      with:
+        repository: gtxaspec/qemu
+        ref: f4b99184c5e44cb5c834428624407f7fd14d90e0
+        path: qemu
+
+    - name: qemu-mipsel
+      run: |
+        sudo apt-get update
+        sudo apt-get install libglib2.0-dev ninja-build python3-venv
+        mkdir qemu-build && cd qemu-build
+        ../qemu/configure --target-list=mipsel-linux-user --disable-docs --disable-werror --disable-tests --disable-tools --disable-guest-agent --disable-system --disable-rust --disable-debug-info
+        ninja -j $(nproc) qemu-mipsel
+
+    - name: build
+      run: |
+        export MIPS_ROOT_PATH=$GITHUB_WORKSPACE/mips-gcc
+        mkdir build && cd build
+        cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/ingenic-mxu2.toolchain.cmake -DNCNN_RUNTIME_CPU=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=ON ..
+        grep -q '^#define NCNN_MXU2 1$' src/platform.h
+        cmake --build . -j $(nproc)
+
+    - name: test
+      run: |
+        cd build
+        TESTS_EXECUTABLE_LOADER=$GITHUB_WORKSPACE/qemu-build/qemu-mipsel TESTS_EXECUTABLE_LOADER_ARGUMENTS="-cpu;XBurstR2;-L;$GITHUB_WORKSPACE/mips-gcc/mips-linux-gnu/libc" ctest --output-on-failure -j $(nproc)
