@@ -110,27 +110,23 @@ static int copy_bin(const char* binpath, FILE* outbinfp)
         return -1;
     }
 
-    fseek(fp, 0, SEEK_END);
-    int len = (int)ftell(fp);
-    rewind(fp);
-
     char buffer[4096];
-    int i = 0;
-    for (; i + 4095 < len;)
+    size_t nread;
+    while ((nread = fread(buffer, 1, sizeof(buffer), fp)) != 0)
     {
-        size_t nread = fread(buffer, 1, 4096, fp);
-        size_t nwrite = fwrite(buffer, 1, nread, outbinfp);
-        i += (int)nwrite;
-    }
-    {
-        size_t nread = fread(buffer, 1, len - i, fp);
-        size_t nwrite = fwrite(buffer, 1, nread, outbinfp);
-        i += (int)nwrite;
+        if (fwrite(buffer, 1, nread, outbinfp) != nread)
+        {
+            fprintf(stderr, "copy %s incomplete\n", binpath);
+            fclose(fp);
+            return -1;
+        }
     }
 
-    if (i != len)
+    if (ferror(fp))
     {
-        fprintf(stderr, "copy %s incomplete\n", binpath);
+        fprintf(stderr, "read %s failed\n", binpath);
+        fclose(fp);
+        return -1;
     }
 
     fclose(fp);
@@ -149,8 +145,30 @@ int main(int argc, char** argv)
     const char* outparampath = argv[argc - 2];
     const char* outbinpath = argv[argc - 1];
 
+    const int model_count = (argc - 3) / 2;
+    for (int i = 0; i < model_count; i++)
+    {
+        if (strcmp(argv[i * 2 + 2], outbinpath) == 0)
+        {
+            fprintf(stderr, "cannot copy %s to itself\n", outbinpath);
+            return -1;
+        }
+    }
+
     FILE* outparamfp = fopen(outparampath, "wb");
+    if (!outparamfp)
+    {
+        fprintf(stderr, "fopen %s failed\n", outparampath);
+        return -1;
+    }
+
     FILE* outbinfp = fopen(outbinpath, "wb");
+    if (!outbinfp)
+    {
+        fprintf(stderr, "fopen %s failed\n", outbinpath);
+        fclose(outparamfp);
+        return -1;
+    }
 
     // magic
     fprintf(outparamfp, "7767517\n");
@@ -162,15 +180,17 @@ int main(int argc, char** argv)
     int total_layer_count = 0;
     int total_blob_count = 0;
 
-    const int model_count = (argc - 3) / 2;
-
     for (int i = 0; i < model_count; i++)
     {
         const char* parampath = argv[i * 2 + 1];
         const char* binpath = argv[i * 2 + 2];
 
-        copy_param(parampath, outparamfp, &total_layer_count, &total_blob_count);
-        copy_bin(binpath, outbinfp);
+        if (copy_param(parampath, outparamfp, &total_layer_count, &total_blob_count) != 0 || copy_bin(binpath, outbinfp) != 0)
+        {
+            fclose(outparamfp);
+            fclose(outbinfp);
+            return -1;
+        }
     }
 
     // the real layer count and blob count
@@ -179,7 +199,11 @@ int main(int argc, char** argv)
     fprintf(outparamfp, "%d %d", total_layer_count, total_blob_count);
 
     fclose(outparamfp);
-    fclose(outbinfp);
+    if (fclose(outbinfp) != 0)
+    {
+        fprintf(stderr, "write %s failed\n", outbinpath);
+        return -1;
+    }
 
     return 0;
 }

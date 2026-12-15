@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "utils.h"
+#include "fileio.h"
 
 #include <ctype.h>
 #include <stdint.h>
@@ -327,44 +328,6 @@ static bool fread_exact(FILE* fp, void* data, size_t size, const char* path, con
         return false;
     }
 
-    return true;
-}
-
-static bool get_remaining_file_size(FILE* fp, const char* path, size_t& remaining_size)
-{
-    const long pos = ftell(fp);
-    if (pos < 0)
-    {
-        fprintf(stderr, "npy load failed %s: ftell failed\n", path);
-        return false;
-    }
-
-    if (fseek(fp, 0, SEEK_END) != 0)
-    {
-        fprintf(stderr, "npy load failed %s: fseek failed\n", path);
-        return false;
-    }
-
-    const long end = ftell(fp);
-    if (end < 0)
-    {
-        fprintf(stderr, "npy load failed %s: ftell failed\n", path);
-        return false;
-    }
-
-    if (fseek(fp, pos, SEEK_SET) != 0)
-    {
-        fprintf(stderr, "npy load failed %s: fseek failed\n", path);
-        return false;
-    }
-
-    if (end < pos)
-    {
-        fprintf(stderr, "npy load failed %s: invalid file position\n", path);
-        return false;
-    }
-
-    remaining_size = (size_t)(end - pos);
     return true;
 }
 
@@ -805,8 +768,11 @@ bool load_numpy_file(const char* path, NumpyArray& array, bool load_data)
         const size_t data_size = elem_count * dtype.item_size;
 
         size_t remaining_size = 0;
-        if (!get_remaining_file_size(fp, path, remaining_size))
+        if (!get_remaining_file_size(fp, remaining_size))
+        {
+            fprintf(stderr, "npy load failed %s: get remaining file size failed\n", path);
             break;
+        }
 
         if (data_size > remaining_size)
         {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "storezip.h"
+#include "fileio.h"
 
 #include <stdio.h>
 #include <stdint.h>
@@ -170,22 +171,9 @@ static uint64_t zip_u64(const unsigned char* p)
     return (uint64_t)zip_u32(p) | ((uint64_t)zip_u32(p + 4) << 32);
 }
 
-static bool zip_seek(FILE* fp, uint64_t offset)
-{
-    if (offset > (uint64_t)std::numeric_limits<int64_t>::max())
-        return false;
-#ifdef _WIN32
-    return _fseeki64(fp, (int64_t)offset, SEEK_SET) == 0;
-#else
-    if (offset > (uint64_t)std::numeric_limits<off_t>::max())
-        return false;
-    return fseeko(fp, (off_t)offset, SEEK_SET) == 0;
-#endif
-}
-
 static bool zip_read(FILE* fp, uint64_t offset, void* data, size_t size, uint64_t end)
 {
-    return offset <= end && size <= end - offset && zip_seek(fp, offset)
+    return offset <= end && size <= end - offset && file_seek(fp, offset, SEEK_SET)
            && (size == 0 || fread(data, 1, size, fp) == size);
 }
 
@@ -422,13 +410,7 @@ int StoreZipReader::open(const std::string& path)
         return -1;
     }
 
-#ifdef _WIN32
-    const int seek_ret = _fseeki64(fp, 0, SEEK_END);
-    const int64_t size = seek_ret == 0 ? _ftelli64(fp) : -1;
-#else
-    const int seek_ret = fseeko(fp, 0, SEEK_END);
-    const int64_t size = seek_ret == 0 ? ftello(fp) : -1;
-#endif
+    const int64_t size = file_seek(fp, 0, SEEK_END) ? file_tell(fp) : -1;
     if (size < 0 || read_directory((uint64_t)size) != 0)
     {
         fprintf(stderr, "pnnx: zip: invalid zip %s\n", path.c_str());
@@ -488,7 +470,7 @@ int StoreZipReader::read_file(const std::string& name, char* data)
         fprintf(stderr, "pnnx: zip: unsupported zip entry %s: compression %u flags 0x%x\n", name.c_str(), meta.compression, meta.flag);
         return -1;
     }
-    if (meta.size > std::numeric_limits<size_t>::max() || (meta.size != 0 && !data) || !zip_seek(fp, meta.offset))
+    if (meta.size > std::numeric_limits<size_t>::max() || (meta.size != 0 && !data) || !file_seek(fp, meta.offset, SEEK_SET))
     {
         fprintf(stderr, "pnnx: zip: cannot read zip entry %s\n", name.c_str());
         return -1;
@@ -550,7 +532,9 @@ int StoreZipWriter::open(const std::string& path)
 
 int StoreZipWriter::write_file(const std::string& name, const char* data, uint64_t size)
 {
-    long offset = ftell(fp);
+    const int64_t offset = file_tell(fp);
+    if (offset < 0)
+        return -1;
 
     uint32_t signature = 0x04034b50;
     fwrite((char*)&signature, sizeof(signature), 1, fp);
@@ -606,7 +590,13 @@ int StoreZipWriter::close()
     if (!fp)
         return 0;
 
-    long offset = ftell(fp);
+    const int64_t offset = file_tell(fp);
+    if (offset < 0)
+    {
+        fclose(fp);
+        fp = 0;
+        return -1;
+    }
 
     for (const StoreZipMeta& szm : filemetas)
     {
@@ -651,7 +641,13 @@ int StoreZipWriter::close()
         fwrite((char*)&zip64_eef, sizeof(zip64_eef), 1, fp);
     }
 
-    long offset2 = ftell(fp);
+    const int64_t offset2 = file_tell(fp);
+    if (offset2 < offset)
+    {
+        fclose(fp);
+        fp = 0;
+        return -1;
+    }
 
     {
         uint32_t signature = 0x06064b50;
