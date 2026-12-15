@@ -56,11 +56,6 @@ int HardSigmoid_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) co
     int elempack = bottom_top_blob.elempack;
     int size = w * h * d * elempack;
 
-#if (__ARM_FEATURE_MVE & 2)
-    const float a = alpha;
-    const float b = beta;
-#endif // (__ARM_FEATURE_MVE & 2)
-
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int q = 0; q < channels; q++)
     {
@@ -183,7 +178,8 @@ int HardSigmoid_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) co
 #if (__ARM_FEATURE_MVE & 2)
         float32x4_t _zero = vdupq_n_f32(0.f);
         float32x4_t _one = vdupq_n_f32(1.f);
-        float32x4_t _alpha = vdupq_n_f32(a);
+        float32x4_t _alpha = vdupq_n_f32(alpha);
+        const float b = beta;
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);
