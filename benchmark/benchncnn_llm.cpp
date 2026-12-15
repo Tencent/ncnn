@@ -79,8 +79,11 @@ static void make_q8_0_param(const char* param_data, std::vector<char>& param_dat
         if (!line_end)
             line_end = line + strlen(line);
 
+        size_t len = line_end - line;
+        if (len > 0 && line[len - 1] == '\r')
+            len--;
+
         const bool gemm = strncmp(line, "Gemm ", 5) == 0;
-        const size_t len = line_end - line;
         const size_t offset = param_data_q8_0.size();
         param_data_q8_0.resize(offset + len + (gemm ? sizeof(q8_0_param) - 1 : 0));
         memcpy(param_data_q8_0.data() + offset, line, len);
