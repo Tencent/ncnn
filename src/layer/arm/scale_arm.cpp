@@ -200,7 +200,7 @@ int Scale_arm::forward_inplace(std::vector<Mat>& bottom_top_blobs, const Option&
             for (; i < size; i += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = vld1q_z_f32(ptr + i, _mask);
+                float32x4_t _p = vld1q_f32(ptr + i);
                 _p = vfmasq_n_f32(_p, _s, bias);
                 vst1q_p_f32(ptr + i, _p, _mask);
             }
@@ -240,7 +240,7 @@ int Scale_arm::forward_inplace(std::vector<Mat>& bottom_top_blobs, const Option&
             for (; i < size; i += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = vld1q_z_f32(ptr + i, _mask);
+                float32x4_t _p = vld1q_f32(ptr + i);
                 _p = vmulq_n_f32(_p, s);
                 vst1q_p_f32(ptr + i, _p, _mask);
             }

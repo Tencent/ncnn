@@ -27,7 +27,6 @@
 #define MVE_MATHFUN_H
 
 #include <arm_mve.h>
-#include <math.h>
 
 static inline float32x4_t reciprocal_estimate_ps(float32x4_t x)
 {
@@ -223,23 +222,6 @@ static inline float32x4_t tanh_ps(float32x4_t x)
 
 static inline void sincos_ps(float32x4_t x, float32x4_t* ysin, float32x4_t* ycos)
 {
-    // use full argument reduction for large angles
-    if (vcmpgtq_n_f32(vabsq_f32(x), 1048576.f))
-    {
-        float tmp[4];
-        float s[4];
-        float c[4];
-        vst1q_f32(tmp, x);
-        for (int i = 0; i < 4; i++)
-        {
-            s[i] = sinf(tmp[i]);
-            c[i] = cosf(tmp[i]);
-        }
-        *ysin = vld1q_f32(s);
-        *ycos = vld1q_f32(c);
-        return;
-    }
-
     // reduce to [-pi/4, pi/4]
     float32x4_t y = vrndnq_f32(vmulq_n_f32(x, 0.63661977236758134f));
     int32x4_t j = vcvtq_s32_f32(y);
@@ -430,20 +412,6 @@ static inline float32x4_t fmod_ps(float32x4_t x, float32x4_t y)
 {
     float32x4_t ax = vabsq_f32(x);
     float32x4_t ay = vabsq_f32(y);
-    if (vcmpgtq_f32(ax, vmulq_n_f32(ay, 8388608.f)) & vcmpneq_n_f32(ay, 0.f))
-    {
-        // the quotient no longer has fractional bits
-        float tmpx[4];
-        float tmpy[4];
-        vst1q_f32(tmpx, x);
-        vst1q_f32(tmpy, y);
-        for (int i = 0; i < 4; i++)
-        {
-            if (tmpy[i] != 0.f)
-                tmpx[i] = fmodf(tmpx[i], tmpy[i]);
-        }
-        return vld1q_f32(tmpx);
-    }
 
     // division may round up to the next integer
     float32x4_t q = div_ps(ax, ay);
@@ -456,19 +424,6 @@ static inline float32x4_t remainder_ps(float32x4_t x, float32x4_t y)
 {
     float32x4_t ax = vabsq_f32(x);
     float32x4_t ay = vabsq_f32(y);
-    if (vcmpgtq_f32(ax, vmulq_n_f32(ay, 8388608.f)) & vcmpneq_n_f32(ay, 0.f))
-    {
-        float tmpx[4];
-        float tmpy[4];
-        vst1q_f32(tmpx, x);
-        vst1q_f32(tmpy, y);
-        for (int i = 0; i < 4; i++)
-        {
-            if (tmpy[i] != 0.f)
-                tmpx[i] = remainderf(tmpx[i], tmpy[i]);
-        }
-        return vld1q_f32(tmpx);
-    }
 
     // correct quotients rounded to a half integer
     float32x4_t q = div_ps(x, y);

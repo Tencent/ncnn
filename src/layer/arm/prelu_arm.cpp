@@ -215,7 +215,7 @@ int PReLU_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             for (; j < w; j += 4)
             {
                 mve_pred16_t _mask = vctp32q(w - j);
-                float32x4_t _p = vld1q_z_f32(ptr + j, _mask);
+                float32x4_t _p = vld1q_f32(ptr + j);
                 mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
                 _p = vmulq_m_n_f32(_p, _p, slope, _lemask);
                 vst1q_p_f32(ptr + j, _p, _mask);
@@ -306,7 +306,7 @@ int PReLU_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             for (; j < size; j += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - j);
-                float32x4_t _p = vld1q_z_f32(ptr + j, _mask);
+                float32x4_t _p = vld1q_f32(ptr + j);
                 mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
                 _p = vmulq_m_n_f32(_p, _p, slope, _lemask);
                 vst1q_p_f32(ptr + j, _p, _mask);

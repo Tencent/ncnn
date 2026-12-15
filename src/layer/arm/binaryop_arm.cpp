@@ -54,8 +54,8 @@ static void binary_op_vector_no_broadcast(const float* ptr, const float* ptr1, f
     for (; i < size; i += 4)
     {
         mve_pred16_t _mask = vctp32q(size - i);
-        float32x4_t _p = vld1q_z_f32(ptr + i, _mask);
-        float32x4_t _b = vld1q_z_f32(ptr1 + i, _mask);
+        float32x4_t _p = vld1q_f32(ptr + i);
+        float32x4_t _b = vld1q_f32(ptr1 + i);
         float32x4_t _outp = op(_p, _b);
         vst1q_p_f32(outptr + i, _outp, _mask);
     }
@@ -94,7 +94,7 @@ static void binary_op_vector_broadcast_b(const float* ptr, const float* ptr1, fl
     for (; i < size; i += 4)
     {
         mve_pred16_t _mask = vctp32q(size - i);
-        float32x4_t _p = vld1q_z_f32(ptr + i, _mask);
+        float32x4_t _p = vld1q_f32(ptr + i);
         float32x4_t _outp = op(_p, _b);
         vst1q_p_f32(outptr + i, _outp, _mask);
     }
@@ -132,7 +132,7 @@ static void binary_op_vector_broadcast_a(const float* ptr, const float* ptr1, fl
     for (; i < size; i += 4)
     {
         mve_pred16_t _mask = vctp32q(size - i);
-        float32x4_t _b = vld1q_z_f32(ptr1 + i, _mask);
+        float32x4_t _b = vld1q_f32(ptr1 + i);
         float32x4_t _outp = op(_a, _b);
         vst1q_p_f32(outptr + i, _outp, _mask);
     }
@@ -221,16 +221,16 @@ static void binary_op_vector(const float* ptr, const float* ptr1, float* outptr,
 
     if (ap == bp)
     {
+        if (bw == 1)
+        {
+            // ptr1 may point to a scalar even when aw == bw
+            return binary_op_vector_broadcast_b<Op>(ptr, ptr1, outptr, size, elempack);
+        }
+
         if (aw == bw)
         {
             // no broadcast
             return binary_op_vector_no_broadcast<Op>(ptr, ptr1, outptr, size);
-        }
-
-        if (bw == 1)
-        {
-            // broadcast single b
-            return binary_op_vector_broadcast_b<Op>(ptr, ptr1, outptr, size, elempack);
         }
 
         if (aw == 1)

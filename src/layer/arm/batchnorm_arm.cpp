@@ -173,7 +173,7 @@ int BatchNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
             for (; j < w; j += 4)
             {
                 mve_pred16_t _mask = vctp32q(w - j);
-                float32x4_t _p = vld1q_z_f32(ptr + j, _mask);
+                float32x4_t _p = vld1q_f32(ptr + j);
                 _p = vfmasq_n_f32(_p, _b, a);
                 vst1q_p_f32(ptr + j, _p, _mask);
             }
@@ -248,7 +248,7 @@ int BatchNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
             for (; j < size; j += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - j);
-                float32x4_t _p = vld1q_z_f32(ptr + j, _mask);
+                float32x4_t _p = vld1q_f32(ptr + j);
                 _p = vfmasq_n_f32(_p, _b, a);
                 vst1q_p_f32(ptr + j, _p, _mask);
             }
