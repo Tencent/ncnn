@@ -2878,7 +2878,5 @@ int main(int argc, char** argv)
 
     optimizer.estimate_memory_footprint();
 
-    optimizer.save(outparam, outbin);
-
-    return 0;
+    return optimizer.save(outparam, outbin);
 }

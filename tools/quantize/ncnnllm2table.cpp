@@ -947,8 +947,6 @@ static int make_gptq_qweight(const ncnn::Mat& weight_data, const QuantActStat& s
     if (weight_data_quantize_scales.empty() || weight_data_quantized.empty())
         return -100;
 
-    memset(weight_data_quantized.data, 0, weight_data_quantized.total() * weight_data_quantized.elemsize);
-
     #pragma omp parallel for num_threads(num_threads)
     for (int n = 0; n < N; n++)
     {
@@ -1010,6 +1008,8 @@ static int make_gptq_qweight(const ncnn::Mat& weight_data, const QuantActStat& s
             const float* scale_ptr = weight_data_quantize_scales.row(n);
             unsigned char* qptr = weight_data_quantized.row<unsigned char>(n);
 
+            unsigned int packed = 0;
+            int bits = 0;
             for (int k0 = 0; k0 < K; k0 += block_size)
             {
                 const int max_kk = std::min(block_size, K - k0);
@@ -1024,7 +1024,15 @@ static int make_gptq_qweight(const ncnn::Mat& weight_data, const QuantActStat& s
                     const double deq = (double)q / scale;
                     const double err = (w - deq) / H[(size_t)k * K + k];
 
-                    pack_signed_weight(qptr, k, weight_bits, q);
+                    packed |= ((unsigned int)q & ((1u << weight_bits) - 1)) << bits;
+                    bits += weight_bits;
+                    if (bits >= 8)
+                    {
+                        *qptr++ = (unsigned char)packed;
+                        packed >>= 8;
+                        bits -= 8;
+                    }
+
                     error[kk] = err;
 
                     for (int j = k; j < k1; j++)
@@ -1040,6 +1048,9 @@ static int make_gptq_qweight(const ncnn::Mat& weight_data, const QuantActStat& s
                     work[j] -= err;
                 }
             }
+
+            if (bits)
+                *qptr = (unsigned char)packed;
         }
     }
 
