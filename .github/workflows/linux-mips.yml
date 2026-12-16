@@ -138,8 +138,6 @@ jobs:
         cd build-runtime
         export TESTS_EXECUTABLE_LOADER=$GITHUB_WORKSPACE/qemu-build/qemu-mipsel
         sysroot=$MIPS_ROOT_PATH/mips-linux-gnu/libc
-        "$TESTS_EXECUTABLE_LOADER" -cpu XBurstR2 -L "$sysroot" ./tests/test_cpu | grep -Fx 'cpu_support_mips_mxu2 = 1'
-        "$TESTS_EXECUTABLE_LOADER" -cpu 24Kf -L "$sysroot" ./tests/test_cpu | grep -Fx 'cpu_support_mips_mxu2 = 0'
         for cpu in XBurstR2 24Kf; do
-          TESTS_EXECUTABLE_LOADER_ARGUMENTS="-cpu;$cpu;-L;$sysroot" ctest --output-on-failure -j $(nproc) -R '^test_(cast|shufflechannel|gemm|convolution)$'
+          TESTS_EXECUTABLE_LOADER_ARGUMENTS="-cpu;$cpu;-L;$sysroot" ctest --output-on-failure -j $(nproc) -R '^test_(cpu|cast|shufflechannel|gemm|convolution)$'
         done
