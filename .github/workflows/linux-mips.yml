@@ -130,7 +130,7 @@ jobs:
         mkdir build-runtime && cd build-runtime
         cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/ingenic-mxu2.toolchain.cmake -DNCNN_RUNTIME_CPU=ON -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=ON ..
         grep -q '^#define NCNN_MXU2 1$' src/platform.h
-        cmake --build . -j $(nproc) --target test_cpu test_cast test_shufflechannel test_gemm test_convolution
+        cmake --build . -j $(nproc)
 
     - name: test runtime cpu
       shell: bash
@@ -139,5 +139,5 @@ jobs:
         export TESTS_EXECUTABLE_LOADER=$GITHUB_WORKSPACE/qemu-build/qemu-mipsel
         sysroot=$MIPS_ROOT_PATH/mips-linux-gnu/libc
         for cpu in XBurstR2 24Kf; do
-          TESTS_EXECUTABLE_LOADER_ARGUMENTS="-cpu;$cpu;-L;$sysroot" ctest --output-on-failure -j $(nproc) -R '^test_(cpu|cast|shufflechannel|gemm|convolution)$'
+          TESTS_EXECUTABLE_LOADER_ARGUMENTS="-cpu;$cpu;-L;$sysroot" ctest --output-on-failure -j $(nproc)
         done
