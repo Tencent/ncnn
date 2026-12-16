@@ -116,8 +116,11 @@ static int batchnorm_fp16s(Mat& bottom_top_blob, const Mat& a_data, const Mat& b
         return 0;
     }
 
-    int channels = dims == 2 ? bottom_top_blob.h : bottom_top_blob.c;
-    int size = dims == 2 ? bottom_top_blob.w : bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
+    int w = bottom_top_blob.w;
+    int h = bottom_top_blob.h;
+    int d = bottom_top_blob.d;
+    int channels = dims == 2 ? h : bottom_top_blob.c;
+    int size = dims == 2 ? w : w * h * d;
 
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int q = 0; q < channels; q++)
@@ -339,8 +342,11 @@ static int batchnorm_fp16sa(Mat& bottom_top_blob, const Mat& a_data, const Mat& 
 #endif // (__ARM_FEATURE_MVE & 2)
     }
 
-    int channels = dims == 2 ? bottom_top_blob.h : bottom_top_blob.c;
-    int size = dims == 2 ? bottom_top_blob.w : bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
+    int w = bottom_top_blob.w;
+    int h = bottom_top_blob.h;
+    int d = bottom_top_blob.d;
+    int channels = dims == 2 ? h : bottom_top_blob.c;
+    int size = dims == 2 ? w : w * h * d;
 
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int q = 0; q < channels; q++)

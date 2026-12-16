@@ -9,9 +9,12 @@ int dropout_fp16s_asimdhp(Mat& bottom_top_blob, float scale, const Option& opt);
 static int dropout_fp16s(Mat& bottom_top_blob, float scale, const Option& opt)
 {
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC || (__ARM_FEATURE_MVE & 2)
+    int w = bottom_top_blob.w;
+    int h = bottom_top_blob.h;
+    int d = bottom_top_blob.d;
     int channels = bottom_top_blob.c;
     int elempack = bottom_top_blob.elempack;
-    int size = bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d * elempack;
+    int size = w * h * d * elempack;
 
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int q = 0; q < channels; q++)

@@ -19,43 +19,27 @@ AbsVal_arm::AbsVal_arm()
     support_packing = true;
 #endif // __ARM_NEON
 
-#if __ARM_FEATURE_MVE
+#if __ARM_NEON || __ARM_FEATURE_MVE
     support_fp16_storage = true;
+#endif // __ARM_NEON || __ARM_FEATURE_MVE
 #if NCNN_BF16
     support_bf16_storage = true;
 #endif
-#endif // __ARM_FEATURE_MVE
 }
 
 int AbsVal_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 {
+    int elembits = bottom_top_blob.elembits();
+
+    if (elembits == 16)
+        return forward_inplace_bf16s_fp16s(bottom_top_blob, opt);
+
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
     int d = bottom_top_blob.d;
     int channels = bottom_top_blob.c;
     int elempack = bottom_top_blob.elempack;
     int size = w * h * d * elempack;
-
-#if __ARM_FEATURE_MVE
-    if (bottom_top_blob.elembits() == 16)
-    {
-        // fp16 and bf16 share the sign bit
-        #pragma omp parallel for num_threads(opt.num_threads)
-        for (int q = 0; q < channels; q++)
-        {
-            unsigned short* ptr = bottom_top_blob.channel(q);
-            uint16x8_t _abs_mask = vdupq_n_u16(0x7fff);
-            for (int i = 0; i < size; i += 8)
-            {
-                mve_pred16_t _mask = vctp16q(size - i);
-                uint16x8_t _p = vld1q_u16(ptr + i);
-                _p = vandq_u16(_p, _abs_mask);
-                vst1q_p_u16(ptr + i, _p, _mask);
-            }
-        }
-        return 0;
-    }
-#endif // __ARM_FEATURE_MVE
 
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int q = 0; q < channels; q++)
@@ -140,6 +124,54 @@ int AbsVal_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
         {
             *ptr = *ptr > 0 ? *ptr : -*ptr;
 
+            ptr++;
+        }
+#endif // __ARM_FEATURE_MVE
+    }
+
+    return 0;
+}
+
+int AbsVal_arm::forward_inplace_bf16s_fp16s(Mat& bottom_top_blob, const Option& opt) const
+{
+    int w = bottom_top_blob.w;
+    int h = bottom_top_blob.h;
+    int d = bottom_top_blob.d;
+    int channels = bottom_top_blob.c;
+    int elempack = bottom_top_blob.elempack;
+    int size = w * h * d * elempack;
+
+    // fp16 and bf16 share the sign bit
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < channels; q++)
+    {
+        unsigned short* ptr = bottom_top_blob.channel(q);
+
+        int i = 0;
+#if __ARM_NEON || __ARM_FEATURE_MVE
+        uint16x8_t _abs_mask = vdupq_n_u16(0x7fff);
+#endif // __ARM_NEON || __ARM_FEATURE_MVE
+#if __ARM_NEON
+        for (; i + 7 < size; i += 8)
+        {
+            uint16x8_t _p = vld1q_u16(ptr);
+            _p = vandq_u16(_p, _abs_mask);
+            vst1q_u16(ptr, _p);
+            ptr += 8;
+        }
+#endif // __ARM_NEON
+#if __ARM_FEATURE_MVE
+        for (; i < size; i += 8)
+        {
+            mve_pred16_t _mask = vctp16q(size - i);
+            uint16x8_t _p = vld1q_z_u16(ptr + i, _mask);
+            _p = vandq_u16(_p, _abs_mask);
+            vst1q_p_u16(ptr + i, _p, _mask);
+        }
+#else
+        for (; i < size; i++)
+        {
+            *ptr &= 0x7fff;
             ptr++;
         }
 #endif // __ARM_FEATURE_MVE

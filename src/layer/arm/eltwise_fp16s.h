@@ -1,9 +1,7 @@
 // Copyright 2022 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if (__ARM_FEATURE_MVE & 2)
-static int eltwise_fp16sa(const std::vector<Mat>& bottom_blobs, Mat& top_blob, int op_type, const Mat& coeffs, const Option& opt);
-#elif !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC && !(__ARM_FEATURE_MVE & 2)
 int eltwise_fp16s_asimdhp(const std::vector<Mat>& bottom_blobs, Mat& top_blob, int op_type, const Mat& coeffs, const Option& opt);
 int eltwise_fp16sa_asimdhp(const std::vector<Mat>& bottom_blobs, Mat& top_blob, int op_type, const Mat& coeffs, const Option& opt);
 #endif
@@ -1064,37 +1062,41 @@ static int eltwise_fp16s(const std::vector<Mat>& bottom_blobs, Mat& top_blob, in
 
     return 0;
 #elif (__ARM_FEATURE_MVE & 2)
-    if (bottom_blobs.size() == 2 || op_type == Eltwise::Operation_MAX)
-        return eltwise_fp16sa(bottom_blobs, top_blob, op_type, coeffs, opt);
-
-    const int n = (int)bottom_blobs.size();
+    const int blob_count = (int)bottom_blobs.size();
     const Mat& bottom_blob = bottom_blobs[0];
     const Mat& bottom_blob1 = bottom_blobs[1];
+    int w = bottom_blob.w;
+    int h = bottom_blob.h;
+    int d = bottom_blob.d;
     int channels = bottom_blob.c;
-    int size = bottom_blob.w * bottom_blob.h * bottom_blob.d;
+    int elempack = bottom_blob.elempack;
+    int size = w * h * d * elempack;
 
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int q = 0; q < channels; q++)
     {
-        const __fp16* ptr = bottom_blob.channel(q);
-        const __fp16* ptr1 = bottom_blob1.channel(q);
-        __fp16* outptr = top_blob.channel(q);
+        const unsigned short* ptr = bottom_blob.channel(q);
+        const unsigned short* ptr1 = bottom_blob1.channel(q);
+        unsigned short* outptr = top_blob.channel(q);
+
         if (op_type == Eltwise::Operation_PROD)
         {
             for (int i = 0; i < size; i += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr + i));
-                float32x4_t _p1 = half2float(vldrhq_u32((const unsigned short*)ptr1 + i));
+                float32x4_t _p = half2float(vldrhq_u32(ptr + i));
+                float32x4_t _p1 = half2float(vldrhq_u32(ptr1 + i));
                 _p = vmulq_f32(_p, _p1);
-                for (int b = 2; b < n; b++)
+
+                for (int b = 2; b < blob_count; b++)
                 {
                     const Mat& blob = bottom_blobs[b];
-                    const __fp16* ptrb = (const __fp16*)blob + q * blob.cstep;
-                    float32x4_t _pb = half2float(vldrhq_u32((const unsigned short*)ptrb + i));
+                    const unsigned short* ptrb = (const unsigned short*)blob + q * blob.cstep * elempack;
+                    float32x4_t _pb = half2float(vldrhq_u32(ptrb + i));
                     _p = vmulq_f32(_p, _pb);
                 }
-                vstrhq_p_u32((unsigned short*)outptr + i, float2half(_p), _mask);
+
+                vstrhq_p_u32(outptr + i, float2half(_p), _mask);
             }
         }
         else if (op_type == Eltwise::Operation_SUM && coeffs.w == 0)
@@ -1102,17 +1104,19 @@ static int eltwise_fp16s(const std::vector<Mat>& bottom_blobs, Mat& top_blob, in
             for (int i = 0; i < size; i += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr + i));
-                float32x4_t _p1 = half2float(vldrhq_u32((const unsigned short*)ptr1 + i));
+                float32x4_t _p = half2float(vldrhq_u32(ptr + i));
+                float32x4_t _p1 = half2float(vldrhq_u32(ptr1 + i));
                 _p = vaddq_f32(_p, _p1);
-                for (int b = 2; b < n; b++)
+
+                for (int b = 2; b < blob_count; b++)
                 {
                     const Mat& blob = bottom_blobs[b];
-                    const __fp16* ptrb = (const __fp16*)blob + q * blob.cstep;
-                    float32x4_t _pb = half2float(vldrhq_u32((const unsigned short*)ptrb + i));
+                    const unsigned short* ptrb = (const unsigned short*)blob + q * blob.cstep * elempack;
+                    float32x4_t _pb = half2float(vldrhq_u32(ptrb + i));
                     _p = vaddq_f32(_p, _pb);
                 }
-                vstrhq_p_u32((unsigned short*)outptr + i, float2half(_p), _mask);
+
+                vstrhq_p_u32(outptr + i, float2half(_p), _mask);
             }
         }
         else if (op_type == Eltwise::Operation_SUM)
@@ -1120,18 +1124,20 @@ static int eltwise_fp16s(const std::vector<Mat>& bottom_blobs, Mat& top_blob, in
             for (int i = 0; i < size; i += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr + i));
+                float32x4_t _p = half2float(vldrhq_u32(ptr + i));
                 _p = vmulq_n_f32(_p, coeffs[0]);
-                float32x4_t _p1 = half2float(vldrhq_u32((const unsigned short*)ptr1 + i));
+                float32x4_t _p1 = half2float(vldrhq_u32(ptr1 + i));
                 _p = vfmaq_n_f32(_p, _p1, coeffs[1]);
-                for (int b = 2; b < n; b++)
+
+                for (int b = 2; b < blob_count; b++)
                 {
                     const Mat& blob = bottom_blobs[b];
-                    const __fp16* ptrb = (const __fp16*)blob + q * blob.cstep;
-                    float32x4_t _pb = half2float(vldrhq_u32((const unsigned short*)ptrb + i));
+                    const unsigned short* ptrb = (const unsigned short*)blob + q * blob.cstep * elempack;
+                    float32x4_t _pb = half2float(vldrhq_u32(ptrb + i));
                     _p = vfmaq_n_f32(_p, _pb, coeffs[b]);
                 }
-                vstrhq_p_u32((unsigned short*)outptr + i, float2half(_p), _mask);
+
+                vstrhq_p_u32(outptr + i, float2half(_p), _mask);
             }
         }
     }
@@ -1524,11 +1530,15 @@ static int eltwise_fp16sa(const std::vector<Mat>& bottom_blobs, Mat& top_blob, i
 
     return 0;
 #elif (__ARM_FEATURE_MVE & 2)
-    const int n = (int)bottom_blobs.size();
+    const int blob_count = (int)bottom_blobs.size();
     const Mat& bottom_blob = bottom_blobs[0];
     const Mat& bottom_blob1 = bottom_blobs[1];
+    int w = bottom_blob.w;
+    int h = bottom_blob.h;
+    int d = bottom_blob.d;
     int channels = bottom_blob.c;
-    int size = bottom_blob.w * bottom_blob.h * bottom_blob.d;
+    int elempack = bottom_blob.elempack;
+    int size = w * h * d * elempack;
 
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int q = 0; q < channels; q++)
@@ -1536,6 +1546,7 @@ static int eltwise_fp16sa(const std::vector<Mat>& bottom_blobs, Mat& top_blob, i
         const __fp16* ptr = bottom_blob.channel(q);
         const __fp16* ptr1 = bottom_blob1.channel(q);
         __fp16* outptr = top_blob.channel(q);
+
         if (op_type == Eltwise::Operation_PROD)
         {
             for (int i = 0; i < size; i += 8)
@@ -1544,13 +1555,15 @@ static int eltwise_fp16sa(const std::vector<Mat>& bottom_blobs, Mat& top_blob, i
                 float16x8_t _p = vld1q_f16(ptr + i);
                 float16x8_t _p1 = vld1q_f16(ptr1 + i);
                 _p = vmulq_f16(_p, _p1);
-                for (int b = 2; b < n; b++)
+
+                for (int b = 2; b < blob_count; b++)
                 {
                     const Mat& blob = bottom_blobs[b];
-                    const __fp16* ptrb = (const __fp16*)blob + q * blob.cstep;
+                    const __fp16* ptrb = (const __fp16*)blob + q * blob.cstep * elempack;
                     float16x8_t _pb = vld1q_f16(ptrb + i);
                     _p = vmulq_f16(_p, _pb);
                 }
+
                 vst1q_p_f16(outptr + i, _p, _mask);
             }
         }
@@ -1562,13 +1575,15 @@ static int eltwise_fp16sa(const std::vector<Mat>& bottom_blobs, Mat& top_blob, i
                 float16x8_t _p = vld1q_f16(ptr + i);
                 float16x8_t _p1 = vld1q_f16(ptr1 + i);
                 _p = vaddq_f16(_p, _p1);
-                for (int b = 2; b < n; b++)
+
+                for (int b = 2; b < blob_count; b++)
                 {
                     const Mat& blob = bottom_blobs[b];
-                    const __fp16* ptrb = (const __fp16*)blob + q * blob.cstep;
+                    const __fp16* ptrb = (const __fp16*)blob + q * blob.cstep * elempack;
                     float16x8_t _pb = vld1q_f16(ptrb + i);
                     _p = vaddq_f16(_p, _pb);
                 }
+
                 vst1q_p_f16(outptr + i, _p, _mask);
             }
         }
@@ -1581,13 +1596,15 @@ static int eltwise_fp16sa(const std::vector<Mat>& bottom_blobs, Mat& top_blob, i
                 _p = vmulq_n_f16(_p, coeffs[0]);
                 float16x8_t _p1 = vld1q_f16(ptr1 + i);
                 _p = vfmaq_n_f16(_p, _p1, coeffs[1]);
-                for (int b = 2; b < n; b++)
+
+                for (int b = 2; b < blob_count; b++)
                 {
                     const Mat& blob = bottom_blobs[b];
-                    const __fp16* ptrb = (const __fp16*)blob + q * blob.cstep;
+                    const __fp16* ptrb = (const __fp16*)blob + q * blob.cstep * elempack;
                     float16x8_t _pb = vld1q_f16(ptrb + i);
                     _p = vfmaq_n_f16(_p, _pb, coeffs[b]);
                 }
+
                 vst1q_p_f16(outptr + i, _p, _mask);
             }
         }
@@ -1599,13 +1616,15 @@ static int eltwise_fp16sa(const std::vector<Mat>& bottom_blobs, Mat& top_blob, i
                 float16x8_t _p = vld1q_f16(ptr + i);
                 float16x8_t _p1 = vld1q_f16(ptr1 + i);
                 _p = vmaxnmq_f16(_p, _p1);
-                for (int b = 2; b < n; b++)
+
+                for (int b = 2; b < blob_count; b++)
                 {
                     const Mat& blob = bottom_blobs[b];
-                    const __fp16* ptrb = (const __fp16*)blob + q * blob.cstep;
+                    const __fp16* ptrb = (const __fp16*)blob + q * blob.cstep * elempack;
                     float16x8_t _pb = vld1q_f16(ptrb + i);
                     _p = vmaxnmq_f16(_p, _pb);
                 }
+
                 vst1q_p_f16(outptr + i, _p, _mask);
             }
         }

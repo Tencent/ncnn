@@ -164,8 +164,11 @@ static int prelu_fp16s(Mat& bottom_top_blob, int num_slope, const Mat& slope_dat
     }
 #endif // __ARM_NEON
 
-    int channels = dims == 2 ? bottom_top_blob.h : bottom_top_blob.c;
-    int size = dims == 2 ? bottom_top_blob.w : bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
+    int w = bottom_top_blob.w;
+    int h = bottom_top_blob.h;
+    int d = bottom_top_blob.d;
+    int channels = dims == 2 ? h : bottom_top_blob.c;
+    int size = dims == 2 ? w : w * h * d;
 
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int q = 0; q < channels; q++)
@@ -462,8 +465,11 @@ static int prelu_fp16sa(Mat& bottom_top_blob, int num_slope, const Mat& slope_da
         return prelu_fp16s(bottom_top_blob, num_slope, slope_data, opt);
 #endif // __ARM_NEON
 
-    int channels = dims == 2 ? bottom_top_blob.h : bottom_top_blob.c;
-    int size = dims == 2 ? bottom_top_blob.w : bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
+    int w = bottom_top_blob.w;
+    int h = bottom_top_blob.h;
+    int d = bottom_top_blob.d;
+    int channels = dims == 2 ? h : bottom_top_blob.c;
+    int size = dims == 2 ? w : w * h * d;
 
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int q = 0; q < channels; q++)

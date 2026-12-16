@@ -25,7 +25,12 @@ static int scale_fp16s(Mat& bottom_top_blob, const Mat& scale_blob, int bias_ter
         {
             mve_pred16_t _mask = vctp32q(size - i);
             float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr + i));
-            float32x4_t _s = scale_16bit ? half2float(vldrhq_u32((const unsigned short*)scale_blob + i)) : vld1q_z_f32((const float*)scale_blob + i, _mask);
+            float32x4_t _s;
+            if (scale_16bit)
+                _s = half2float(vldrhq_u32((const unsigned short*)scale_blob + i));
+            else
+                _s = vld1q_z_f32((const float*)scale_blob + i, _mask);
+
             if (bias_term)
                 _p = vfmaq_f32(vld1q_z_f32((const float*)bias_data + i, _mask), _p, _s);
             else
@@ -36,7 +41,12 @@ static int scale_fp16s(Mat& bottom_top_blob, const Mat& scale_blob, int bias_ter
         for (; i + 3 < size; i += 4)
         {
             float32x4_t _p = vcvt_f32_f16(vld1_f16(ptr + i));
-            float32x4_t _s = scale_16bit ? vcvt_f32_f16(vld1_f16((const __fp16*)scale_blob + i)) : vld1q_f32((const float*)scale_blob + i);
+            float32x4_t _s;
+            if (scale_16bit)
+                _s = vcvt_f32_f16(vld1_f16((const __fp16*)scale_blob + i));
+            else
+                _s = vld1q_f32((const float*)scale_blob + i);
+
             if (bias_term)
                 _p = vmlaq_f32(vld1q_f32((const float*)bias_data + i), _p, _s);
             else
@@ -56,8 +66,11 @@ static int scale_fp16s(Mat& bottom_top_blob, const Mat& scale_blob, int bias_ter
         return 0;
     }
 
-    int channels = dims == 2 ? bottom_top_blob.h : bottom_top_blob.c;
-    int size = (dims == 2 ? bottom_top_blob.w : bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d) * elempack;
+    int w = bottom_top_blob.w;
+    int h = bottom_top_blob.h;
+    int d = bottom_top_blob.d;
+    int channels = dims == 2 ? h : bottom_top_blob.c;
+    int size = (dims == 2 ? w : w * h * d) * elempack;
 
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int q = 0; q < channels; q++)
@@ -68,9 +81,16 @@ static int scale_fp16s(Mat& bottom_top_blob, const Mat& scale_blob, int bias_ter
 #if __ARM_NEON
         float32x4_t _s;
         if (elempack == 4)
-            _s = scale_16bit ? vcvt_f32_f16(vld1_f16((const __fp16*)scale_blob + q * 4)) : vld1q_f32((const float*)scale_blob + q * 4);
+        {
+            if (scale_16bit)
+                _s = vcvt_f32_f16(vld1_f16((const __fp16*)scale_blob + q * 4));
+            else
+                _s = vld1q_f32((const float*)scale_blob + q * 4);
+        }
         else
+        {
             _s = vdupq_n_f32(s);
+        }
 #endif // __ARM_NEON
 
         if (bias_term)
@@ -177,7 +197,12 @@ static int scale_fp16sa(Mat& bottom_top_blob, const Mat& scale_blob, int bias_te
         for (; i + 3 < size; i += 4)
         {
             float16x4_t _p = vld1_f16(ptr + i);
-            float16x4_t _s = scale_16bit ? vld1_f16((const __fp16*)scale_blob + i) : vcvt_f16_f32(vld1q_f32((const float*)scale_blob + i));
+            float16x4_t _s;
+            if (scale_16bit)
+                _s = vld1_f16((const __fp16*)scale_blob + i);
+            else
+                _s = vcvt_f16_f32(vld1q_f32((const float*)scale_blob + i));
+
             if (bias_term)
                 _p = vfma_f16(vcvt_f16_f32(vld1q_f32((const float*)bias_data + i)), _p, _s);
             else
@@ -197,8 +222,11 @@ static int scale_fp16sa(Mat& bottom_top_blob, const Mat& scale_blob, int bias_te
 #endif // (__ARM_FEATURE_MVE & 2)
     }
 
-    int channels = dims == 2 ? bottom_top_blob.h : bottom_top_blob.c;
-    int size = (dims == 2 ? bottom_top_blob.w : bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d) * elempack;
+    int w = bottom_top_blob.w;
+    int h = bottom_top_blob.h;
+    int d = bottom_top_blob.d;
+    int channels = dims == 2 ? h : bottom_top_blob.c;
+    int size = (dims == 2 ? w : w * h * d) * elempack;
 
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int q = 0; q < channels; q++)
@@ -223,7 +251,12 @@ static int scale_fp16sa(Mat& bottom_top_blob, const Mat& scale_blob, int bias_te
         }
         else if (elempack == 4)
         {
-            float16x4_t _s0 = scale_16bit ? vld1_f16((const __fp16*)scale_blob + q * 4) : vcvt_f16_f32(vld1q_f32((const float*)scale_blob + q * 4));
+            float16x4_t _s0;
+            if (scale_16bit)
+                _s0 = vld1_f16((const __fp16*)scale_blob + q * 4);
+            else
+                _s0 = vcvt_f16_f32(vld1q_f32((const float*)scale_blob + q * 4));
+
             _s = vcombine_f16(_s0, _s0);
         }
         else

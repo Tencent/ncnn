@@ -308,7 +308,7 @@ int Scale_arm::forward_inplace_fp16sa(std::vector<Mat>& bottom_top_blobs, const 
 {
     return scale_fp16sa(bottom_top_blobs[0], bottom_top_blobs[1], bias_term, bias_data, opt);
 }
-#endif
+#endif // NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 
 #if NCNN_BF16
 int Scale_arm::forward_inplace_bf16s(std::vector<Mat>& bottom_top_blobs, const Option& opt) const
@@ -330,7 +330,12 @@ int Scale_arm::forward_inplace_bf16s(std::vector<Mat>& bottom_top_blobs, const O
         for (; i + 3 < size; i += 4)
         {
             float32x4_t _p = bfloat2float(vld1_u16(ptr + i));
-            float32x4_t _s = scale_16bit ? bfloat2float(vld1_u16((const unsigned short*)scale_blob + i)) : vld1q_f32((const float*)scale_blob + i);
+            float32x4_t _s;
+            if (scale_16bit)
+                _s = bfloat2float(vld1_u16((const unsigned short*)scale_blob + i));
+            else
+                _s = vld1q_f32((const float*)scale_blob + i);
+
             if (bias_term)
                 _p = vmlaq_f32(vld1q_f32((const float*)bias_data + i), _p, _s);
             else
@@ -343,7 +348,12 @@ int Scale_arm::forward_inplace_bf16s(std::vector<Mat>& bottom_top_blobs, const O
         {
             mve_pred16_t _mask = vctp32q(size - i);
             float32x4_t _p = bfloat2float(vldrhq_u32(ptr + i));
-            float32x4_t _s = scale_16bit ? bfloat2float(vldrhq_u32((const unsigned short*)scale_blob + i)) : vld1q_z_f32((const float*)scale_blob + i, _mask);
+            float32x4_t _s;
+            if (scale_16bit)
+                _s = bfloat2float(vldrhq_u32((const unsigned short*)scale_blob + i));
+            else
+                _s = vld1q_z_f32((const float*)scale_blob + i, _mask);
+
             if (bias_term)
                 _p = vfmaq_f32(vld1q_z_f32((const float*)bias_data + i, _mask), _p, _s);
             else
@@ -364,8 +374,11 @@ int Scale_arm::forward_inplace_bf16s(std::vector<Mat>& bottom_top_blobs, const O
         return 0;
     }
 
-    int channels = dims == 2 ? bottom_top_blob.h : bottom_top_blob.c;
-    int size = (dims == 2 ? bottom_top_blob.w : bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d) * elempack;
+    int w = bottom_top_blob.w;
+    int h = bottom_top_blob.h;
+    int d = bottom_top_blob.d;
+    int channels = dims == 2 ? h : bottom_top_blob.c;
+    int size = (dims == 2 ? w : w * h * d) * elempack;
 
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int q = 0; q < channels; q++)
@@ -376,9 +389,16 @@ int Scale_arm::forward_inplace_bf16s(std::vector<Mat>& bottom_top_blobs, const O
 #if __ARM_NEON
         float32x4_t _s;
         if (elempack == 4)
-            _s = scale_16bit ? bfloat2float(vld1_u16((const unsigned short*)scale_blob + q * 4)) : vld1q_f32((const float*)scale_blob + q * 4);
+        {
+            if (scale_16bit)
+                _s = bfloat2float(vld1_u16((const unsigned short*)scale_blob + q * 4));
+            else
+                _s = vld1q_f32((const float*)scale_blob + q * 4);
+        }
         else
+        {
             _s = vdupq_n_f32(s);
+        }
 #endif // __ARM_NEON
 
         if (bias_term)
