@@ -887,12 +887,12 @@ static inline float32x4_t bfloat2float(uint32x4_t _v)
     return vreinterpretq_f32_u32(vshlq_n_u32(_v, 16));
 }
 
-static inline uint32x4_t float2fp16(float32x4_t _v)
+static inline uint32x4_t float2half(float32x4_t _v)
 {
     float16x8_t _h = vcvtbq_f16_f32(vreinterpretq_f16_f32(_v), _v);
     return vreinterpretq_u32_f16(_h);
 }
-static inline float32x4_t fp162float(uint32x4_t _v)
+static inline float32x4_t half2float(uint32x4_t _v)
 {
     return vcvtbq_f32_f16(vreinterpretq_f16_u32(_v));
 }

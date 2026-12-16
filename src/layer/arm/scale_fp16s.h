@@ -24,13 +24,13 @@ static int scale_fp16s(Mat& bottom_top_blob, const Mat& scale_blob, int bias_ter
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);
-            float32x4_t _p = fp162float(vldrhq_u32((const unsigned short*)ptr + i));
-            float32x4_t _s = scale_16bit ? fp162float(vldrhq_u32((const unsigned short*)scale_blob + i)) : vld1q_z_f32((const float*)scale_blob + i, _mask);
+            float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr + i));
+            float32x4_t _s = scale_16bit ? half2float(vldrhq_u32((const unsigned short*)scale_blob + i)) : vld1q_z_f32((const float*)scale_blob + i, _mask);
             if (bias_term)
                 _p = vfmaq_f32(vld1q_z_f32((const float*)bias_data + i, _mask), _p, _s);
             else
                 _p = vmulq_f32(_p, _s);
-            vstrhq_p_u32((unsigned short*)ptr + i, float2fp16(_p), _mask);
+            vstrhq_p_u32((unsigned short*)ptr + i, float2half(_p), _mask);
         }
 #else
         for (; i + 3 < size; i += 4)
@@ -82,9 +82,9 @@ static int scale_fp16s(Mat& bottom_top_blob, const Mat& scale_blob, int bias_ter
             for (; i < size; i += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = fp162float(vldrhq_u32((const unsigned short*)ptr + i));
+                float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr + i));
                 _p = vfmasq_n_f32(_p, _s, bias);
-                vstrhq_p_u32((unsigned short*)ptr + i, float2fp16(_p), _mask);
+                vstrhq_p_u32((unsigned short*)ptr + i, float2half(_p), _mask);
             }
 #else
             float32x4_t _bias = elempack == 4 ? vld1q_f32((const float*)bias_data + q * 4) : vdupq_n_f32(bias);
@@ -107,9 +107,9 @@ static int scale_fp16s(Mat& bottom_top_blob, const Mat& scale_blob, int bias_ter
             for (; i < size; i += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = fp162float(vldrhq_u32((const unsigned short*)ptr + i));
+                float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr + i));
                 _p = vmulq_n_f32(_p, s);
-                vstrhq_p_u32((unsigned short*)ptr + i, float2fp16(_p), _mask);
+                vstrhq_p_u32((unsigned short*)ptr + i, float2half(_p), _mask);
             }
 #else
             for (; i + 3 < size; i += 4)

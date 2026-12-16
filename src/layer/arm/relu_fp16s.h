@@ -113,10 +113,10 @@ static int relu_fp16s(Mat& bottom_top_blob, float slope, const Option& opt)
             for (int i = 0; i < size; i += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = fp162float(vldrhq_u32((const unsigned short*)ptr + i));
+                float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr + i));
                 mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
                 _p = vmulq_m_n_f32(_p, _p, slope, _lemask);
-                vstrhq_p_u32((unsigned short*)ptr + i, float2fp16(_p), _mask);
+                vstrhq_p_u32((unsigned short*)ptr + i, float2half(_p), _mask);
             }
 #else
             float16x8_t _zero = vdupq_n_f16((__fp16)0.f);

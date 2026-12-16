@@ -25,9 +25,9 @@ static int bias_fp16s(Mat& bottom_top_blob, const Mat& bias_data, const Option& 
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);
-            float32x4_t _p = fp162float(vldrhq_u32((const unsigned short*)ptr + i));
+            float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr + i));
             _p = vaddq_n_f32(_p, bias);
-            vstrhq_p_u32((unsigned short*)ptr + i, float2fp16(_p), _mask);
+            vstrhq_p_u32((unsigned short*)ptr + i, float2half(_p), _mask);
         }
 #else
         float32x4_t _bias = elempack == 4 && bottom_top_blob.dims >= 3 ? vld1q_f32((const float*)bias_data + q * 4) : vdupq_n_f32(bias);
