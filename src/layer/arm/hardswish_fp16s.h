@@ -26,19 +26,7 @@ static int hardswish_fp16s(Mat& bottom_top_blob, float alpha, float beta, float 
         float32x4_t _beta = vdupq_n_f32(beta);
 
         int i = 0;
-#if (__ARM_FEATURE_MVE & 2)
-        for (; i < size; i += 4)
-        {
-            mve_pred16_t _mask = vctp32q(size - i);
-            float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr));
-            float32x4_t _ans = vfmaq_n_f32(_beta, _p, alpha);
-            _ans = vmaxnmq_f32(_ans, _zero);
-            _ans = vminnmq_f32(_ans, _one);
-            _p = vmulq_f32(_p, _ans);
-            vstrhq_p_u32((unsigned short*)ptr, float2half(_p), _mask);
-            ptr += 4;
-        }
-#else
+#if __ARM_NEON
         float32x4_t _alpha = vdupq_n_f32(alpha);
         for (; i + 7 < size; i += 8)
         {
@@ -67,6 +55,20 @@ static int hardswish_fp16s(Mat& bottom_top_blob, float alpha, float beta, float 
             vst1_f16(ptr, vcvt_f16_f32(_p));
             ptr += 4;
         }
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr));
+            float32x4_t _ans = vfmaq_n_f32(_beta, _p, alpha);
+            _ans = vmaxnmq_f32(_ans, _zero);
+            _ans = vminnmq_f32(_ans, _one);
+            _p = vmulq_f32(_p, _ans);
+            vstrhq_p_u32((unsigned short*)ptr, float2half(_p), _mask);
+            ptr += 4;
+        }
+#else
         for (; i < size; i++)
         {
             float v = (float)*ptr;
@@ -112,19 +114,7 @@ static int hardswish_fp16sa(Mat& bottom_top_blob, float alpha, float beta, float
         float16x8_t _beta = vdupq_n_f16(beta_fp16);
 
         int i = 0;
-#if (__ARM_FEATURE_MVE & 2)
-        for (; i < size; i += 8)
-        {
-            mve_pred16_t _mask = vctp16q(size - i);
-            float16x8_t _p = vld1q_f16(ptr);
-            float16x8_t _ans = vfmaq_n_f16(_beta, _p, alpha_fp16);
-            _ans = vmaxnmq_f16(_ans, _zero);
-            _ans = vminnmq_f16(_ans, _one);
-            _p = vmulq_f16(_p, _ans);
-            vst1q_p_f16(ptr, _p, _mask);
-            ptr += 8;
-        }
-#else
+#if __ARM_NEON
         float16x8_t _alpha = vdupq_n_f16(alpha_fp16);
         for (; i + 31 < size; i += 32)
         {
@@ -224,6 +214,20 @@ static int hardswish_fp16sa(Mat& bottom_top_blob, float alpha, float beta, float
             vst1_f16(ptr, _p);
             ptr += 4;
         }
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        for (; i < size; i += 8)
+        {
+            mve_pred16_t _mask = vctp16q(size - i);
+            float16x8_t _p = vld1q_f16(ptr);
+            float16x8_t _ans = vfmaq_n_f16(_beta, _p, alpha_fp16);
+            _ans = vmaxnmq_f16(_ans, _zero);
+            _ans = vminnmq_f16(_ans, _one);
+            _p = vmulq_f16(_p, _ans);
+            vst1q_p_f16(ptr, _p, _mask);
+            ptr += 8;
+        }
+#else
         for (; i < size; i++)
         {
             __fp16 v = *ptr;

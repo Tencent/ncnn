@@ -23,16 +23,7 @@ static int dropout_fp16s(Mat& bottom_top_blob, float scale, const Option& opt)
         const __fp16 s = scale;
 
         int i = 0;
-#if (__ARM_FEATURE_MVE & 2)
-        for (; i < size; i += 8)
-        {
-            mve_pred16_t _mask = vctp16q(size - i);
-            float16x8_t _p = vld1q_f16(ptr);
-            _p = vmulq_n_f16(_p, s);
-            vst1q_p_f16(ptr, _p, _mask);
-            ptr += 8;
-        }
-#else
+#if __ARM_NEON
         float16x8_t _scale = vdupq_n_f16(s);
         for (; i + 7 < size; i += 8)
         {
@@ -48,6 +39,17 @@ static int dropout_fp16s(Mat& bottom_top_blob, float scale, const Option& opt)
             vst1_f16(ptr, _p);
             ptr += 4;
         }
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        for (; i < size; i += 8)
+        {
+            mve_pred16_t _mask = vctp16q(size - i);
+            float16x8_t _p = vld1q_f16(ptr);
+            _p = vmulq_n_f16(_p, s);
+            vst1q_p_f16(ptr, _p, _mask);
+            ptr += 8;
+        }
+#else
         for (; i < size; i++)
         {
             *ptr = *ptr * s;

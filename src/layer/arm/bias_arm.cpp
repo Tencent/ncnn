@@ -49,7 +49,12 @@ int Bias_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 
 #if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
     if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
-        return forward_inplace_fp16s(bottom_top_blob, opt);
+    {
+        if (opt.use_fp16_arithmetic)
+            return forward_inplace_fp16sa(bottom_top_blob, opt);
+        else
+            return forward_inplace_fp16s(bottom_top_blob, opt);
+    }
 #endif
 
 #if NCNN_BF16
@@ -72,12 +77,17 @@ int Bias_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 
         int i = 0;
 #if __ARM_NEON
-        float32x4_t _bias = elempack == 4 && bottom_top_blob.dims >= 3 ? vld1q_f32((const float*)bias_data + q * 4) : vdupq_n_f32(bias);
+        float32x4_t _bias;
+        if (elempack == 4 && bottom_top_blob.dims >= 3)
+            _bias = vld1q_f32((const float*)bias_data + q * 4);
+        else
+            _bias = vdupq_n_f32(bias);
+
         for (; i + 3 < size; i += 4)
         {
             float32x4_t _p = vld1q_f32(ptr);
-            float32x4_t _outp = vaddq_f32(_p, _bias);
-            vst1q_f32(ptr, _outp);
+            _p = vaddq_f32(_p, _bias);
+            vst1q_f32(ptr, _p);
 
             ptr += 4;
         }
@@ -109,6 +119,11 @@ int Bias_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) con
 {
     return bias_fp16s(bottom_top_blob, bias_data, opt);
 }
+
+int Bias_arm::forward_inplace_fp16sa(Mat& bottom_top_blob, const Option& opt) const
+{
+    return bias_fp16sa(bottom_top_blob, bias_data, opt);
+}
 #endif // NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 
 #if NCNN_BF16
@@ -129,7 +144,12 @@ int Bias_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
 
         int i = 0;
 #if __ARM_NEON
-        float32x4_t _bias = elempack == 4 && bottom_top_blob.dims >= 3 ? vld1q_f32((const float*)bias_data + q * 4) : vdupq_n_f32(bias);
+        float32x4_t _bias;
+        if (elempack == 4 && bottom_top_blob.dims >= 3)
+            _bias = vld1q_f32((const float*)bias_data + q * 4);
+        else
+            _bias = vdupq_n_f32(bias);
+
         for (; i + 3 < size; i += 4)
         {
             float32x4_t _p = bfloat2float(vld1_u16(ptr));

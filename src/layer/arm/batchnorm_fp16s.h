@@ -138,6 +138,18 @@ static int batchnorm_fp16s(Mat& bottom_top_blob, const Mat& a_data, const Mat& b
 
         float32x4_t _b = vdupq_n_f32(b);
         int i = 0;
+#if __ARM_NEON
+        float32x4_t _a = vdupq_n_f32(a);
+
+        for (; i + 3 < size; i += 4)
+        {
+            float32x4_t _p = vcvt_f32_f16(vld1_f16(ptr));
+            _p = vfmaq_f32(_a, _p, _b);
+            vst1_f16(ptr, vcvt_f16_f32(_p));
+
+            ptr += 4;
+        }
+#endif // __ARM_NEON
 #if (__ARM_FEATURE_MVE & 2)
         for (; i < size; i += 4)
         {
@@ -149,16 +161,6 @@ static int batchnorm_fp16s(Mat& bottom_top_blob, const Mat& a_data, const Mat& b
             ptr += 4;
         }
 #else
-        float32x4_t _a = vdupq_n_f32(a);
-
-        for (; i + 3 < size; i += 4)
-        {
-            float32x4_t _p = vcvt_f32_f16(vld1_f16(ptr));
-            _p = vfmaq_f32(_a, _p, _b);
-            vst1_f16(ptr, vcvt_f16_f32(_p));
-
-            ptr += 4;
-        }
         for (; i < size; i++)
         {
             *ptr = b * (float)*ptr + a;
@@ -365,18 +367,7 @@ static int batchnorm_fp16sa(Mat& bottom_top_blob, const Mat& a_data, const Mat& 
         __fp16 b = (__fp16)b_data[q];
 
         int i = 0;
-#if (__ARM_FEATURE_MVE & 2)
-        float16x8_t _b = vdupq_n_f16(b);
-        for (; i < size; i += 8)
-        {
-            mve_pred16_t _mask = vctp16q(size - i);
-            float16x8_t _p = vld1q_f16(ptr);
-            _p = vfmasq_n_f16(_p, _b, a);
-            vst1q_p_f16(ptr, _p, _mask);
-
-            ptr += 8;
-        }
-#else
+#if __ARM_NEON
         float16x4_t _a = vdup_n_f16(a);
 #if defined(_MSC_VER) && !defined(__clang__)
         float16x4_t _b = vcvt_f16_f32(vdupq_n_f32(b_data[q]));
@@ -392,6 +383,19 @@ static int batchnorm_fp16sa(Mat& bottom_top_blob, const Mat& a_data, const Mat& 
 
             ptr += 4;
         }
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        float16x8_t _b = vdupq_n_f16(b);
+        for (; i < size; i += 8)
+        {
+            mve_pred16_t _mask = vctp16q(size - i);
+            float16x8_t _p = vld1q_f16(ptr);
+            _p = vfmasq_n_f16(_p, _b, a);
+            vst1q_p_f16(ptr, _p, _mask);
+
+            ptr += 8;
+        }
+#else
         for (; i < size; i++)
         {
             *ptr = b * *ptr + a;

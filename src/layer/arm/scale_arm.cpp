@@ -333,7 +333,7 @@ int Scale_arm::forward_inplace_bf16s(std::vector<Mat>& bottom_top_blobs, const O
 #if __ARM_NEON
         for (; i + 3 < size; i += 4)
         {
-            float32x4_t _p = bfloat2float(vld1_u16(ptr + i));
+            float32x4_t _p = bfloat2float(vld1_u16(ptr));
             float32x4_t _s;
             if (scale_16bit)
                 _s = bfloat2float(vld1_u16((const unsigned short*)scale_blob + i));
@@ -344,7 +344,9 @@ int Scale_arm::forward_inplace_bf16s(std::vector<Mat>& bottom_top_blobs, const O
                 _p = vmlaq_f32(vld1q_f32((const float*)bias_data + i), _p, _s);
             else
                 _p = vmulq_f32(_p, _s);
-            vst1_u16(ptr + i, float2bfloat(_p));
+            vst1_u16(ptr, float2bfloat(_p));
+
+            ptr += 4;
         }
 #endif // __ARM_NEON
 #if (__ARM_FEATURE_MVE & 2)
@@ -370,10 +372,12 @@ int Scale_arm::forward_inplace_bf16s(std::vector<Mat>& bottom_top_blobs, const O
         for (; i < size; i++)
         {
             float s = scale_16bit ? bfloat16_to_float32(((const unsigned short*)scale_blob)[i]) : scale_blob[i];
-            float v = bfloat16_to_float32(ptr[i]) * s;
+            float v = bfloat16_to_float32(*ptr) * s;
             if (bias_term)
                 v += bias_data[i];
-            ptr[i] = float32_to_bfloat16(v);
+            *ptr = float32_to_bfloat16(v);
+
+            ptr++;
         }
 #endif // (__ARM_FEATURE_MVE & 2)
 
@@ -407,17 +411,19 @@ int Scale_arm::forward_inplace_bf16s(std::vector<Mat>& bottom_top_blobs, const O
         }
 #endif // __ARM_NEON
 
+        int i = 0;
         if (bias_term)
         {
             const float bias = bias_data[q * elempack];
-            int i = 0;
 #if __ARM_NEON
             float32x4_t _bias = elempack == 4 ? vld1q_f32((const float*)bias_data + q * 4) : vdupq_n_f32(bias);
             for (; i + 3 < size; i += 4)
             {
-                float32x4_t _p = bfloat2float(vld1_u16(ptr + i));
+                float32x4_t _p = bfloat2float(vld1_u16(ptr));
                 _p = vmlaq_f32(_bias, _p, _s);
-                vst1_u16(ptr + i, float2bfloat(_p));
+                vst1_u16(ptr, float2bfloat(_p));
+
+                ptr += 4;
             }
 #endif // __ARM_NEON
 #if (__ARM_FEATURE_MVE & 2)
@@ -434,19 +440,22 @@ int Scale_arm::forward_inplace_bf16s(std::vector<Mat>& bottom_top_blobs, const O
 #else
             for (; i < size; i++)
             {
-                ptr[i] = float32_to_bfloat16(bfloat16_to_float32(ptr[i]) * s + bias);
+                *ptr = float32_to_bfloat16(bfloat16_to_float32(*ptr) * s + bias);
+
+                ptr++;
             }
 #endif // (__ARM_FEATURE_MVE & 2)
         }
         else
         {
-            int i = 0;
 #if __ARM_NEON
             for (; i + 3 < size; i += 4)
             {
-                float32x4_t _p = bfloat2float(vld1_u16(ptr + i));
+                float32x4_t _p = bfloat2float(vld1_u16(ptr));
                 _p = vmulq_f32(_p, _s);
-                vst1_u16(ptr + i, float2bfloat(_p));
+                vst1_u16(ptr, float2bfloat(_p));
+
+                ptr += 4;
             }
 #endif // __ARM_NEON
 #if (__ARM_FEATURE_MVE & 2)
@@ -462,7 +471,9 @@ int Scale_arm::forward_inplace_bf16s(std::vector<Mat>& bottom_top_blobs, const O
 #else
             for (; i < size; i++)
             {
-                ptr[i] = float32_to_bfloat16(bfloat16_to_float32(ptr[i]) * s);
+                *ptr = float32_to_bfloat16(bfloat16_to_float32(*ptr) * s);
+
+                ptr++;
             }
 #endif // (__ARM_FEATURE_MVE & 2)
         }

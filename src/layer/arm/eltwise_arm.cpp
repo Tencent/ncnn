@@ -620,8 +620,8 @@ int Eltwise_arm::forward_bf16s(const std::vector<Mat>& bottom_blobs, std::vector
             {
                 mve_pred16_t _mask = vctp32q(size - i);
                 float32x4_t _p = bfloat2float(vldrhq_u32(ptr + i));
-                float32x4_t _p1 = bfloat2float(vldrhq_u32(ptr1 + i));
-                _p = vmulq_f32(_p, _p1);
+                float32x4_t _q = bfloat2float(vldrhq_u32(ptr1 + i));
+                _p = vmulq_f32(_p, _q);
 
                 for (int b = 2; b < blob_count; b++)
                 {
@@ -634,55 +634,60 @@ int Eltwise_arm::forward_bf16s(const std::vector<Mat>& bottom_blobs, std::vector
                 vstrhq_p_u32(outptr + i, float2bfloat(_p), _mask);
             }
         }
-        else if (op_type == Operation_SUM && coeffs.w == 0)
+
+        if (op_type == Operation_SUM)
         {
-            for (int i = 0; i < size; i += 4)
+            if (coeffs.w == 0)
             {
-                mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = bfloat2float(vldrhq_u32(ptr + i));
-                float32x4_t _p1 = bfloat2float(vldrhq_u32(ptr1 + i));
-                _p = vaddq_f32(_p, _p1);
-
-                for (int b = 2; b < blob_count; b++)
+                for (int i = 0; i < size; i += 4)
                 {
-                    const Mat& blob = bottom_blobs[b];
-                    const unsigned short* ptrb = (const unsigned short*)blob + q * blob.cstep * elempack;
-                    float32x4_t _pb = bfloat2float(vldrhq_u32(ptrb + i));
-                    _p = vaddq_f32(_p, _pb);
-                }
+                    mve_pred16_t _mask = vctp32q(size - i);
+                    float32x4_t _p = bfloat2float(vldrhq_u32(ptr + i));
+                    float32x4_t _q = bfloat2float(vldrhq_u32(ptr1 + i));
+                    _p = vaddq_f32(_p, _q);
 
-                vstrhq_p_u32(outptr + i, float2bfloat(_p), _mask);
+                    for (int b = 2; b < blob_count; b++)
+                    {
+                        const Mat& blob = bottom_blobs[b];
+                        const unsigned short* ptrb = (const unsigned short*)blob + q * blob.cstep * elempack;
+                        float32x4_t _pb = bfloat2float(vldrhq_u32(ptrb + i));
+                        _p = vaddq_f32(_p, _pb);
+                    }
+
+                    vstrhq_p_u32(outptr + i, float2bfloat(_p), _mask);
+                }
+            }
+            else
+            {
+                for (int i = 0; i < size; i += 4)
+                {
+                    mve_pred16_t _mask = vctp32q(size - i);
+                    float32x4_t _p = bfloat2float(vldrhq_u32(ptr + i));
+                    _p = vmulq_n_f32(_p, coeffs[0]);
+                    float32x4_t _q = bfloat2float(vldrhq_u32(ptr1 + i));
+                    _p = vfmaq_n_f32(_p, _q, coeffs[1]);
+
+                    for (int b = 2; b < blob_count; b++)
+                    {
+                        const Mat& blob = bottom_blobs[b];
+                        const unsigned short* ptrb = (const unsigned short*)blob + q * blob.cstep * elempack;
+                        float32x4_t _pb = bfloat2float(vldrhq_u32(ptrb + i));
+                        _p = vfmaq_n_f32(_p, _pb, coeffs[b]);
+                    }
+
+                    vstrhq_p_u32(outptr + i, float2bfloat(_p), _mask);
+                }
             }
         }
-        else if (op_type == Operation_SUM)
+
+        if (op_type == Operation_MAX)
         {
             for (int i = 0; i < size; i += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - i);
                 float32x4_t _p = bfloat2float(vldrhq_u32(ptr + i));
-                _p = vmulq_n_f32(_p, coeffs[0]);
-                float32x4_t _p1 = bfloat2float(vldrhq_u32(ptr1 + i));
-                _p = vfmaq_n_f32(_p, _p1, coeffs[1]);
-
-                for (int b = 2; b < blob_count; b++)
-                {
-                    const Mat& blob = bottom_blobs[b];
-                    const unsigned short* ptrb = (const unsigned short*)blob + q * blob.cstep * elempack;
-                    float32x4_t _pb = bfloat2float(vldrhq_u32(ptrb + i));
-                    _p = vfmaq_n_f32(_p, _pb, coeffs[b]);
-                }
-
-                vstrhq_p_u32(outptr + i, float2bfloat(_p), _mask);
-            }
-        }
-        else if (op_type == Operation_MAX)
-        {
-            for (int i = 0; i < size; i += 4)
-            {
-                mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = bfloat2float(vldrhq_u32(ptr + i));
-                float32x4_t _p1 = bfloat2float(vldrhq_u32(ptr1 + i));
-                _p = vmaxnmq_f32(_p, _p1);
+                float32x4_t _q = bfloat2float(vldrhq_u32(ptr1 + i));
+                _p = vmaxnmq_f32(_p, _q);
 
                 for (int b = 2; b < blob_count; b++)
                 {

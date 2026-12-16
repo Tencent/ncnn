@@ -4,6 +4,7 @@
 
 #if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC && !(__ARM_FEATURE_MVE & 2)
 int bias_fp16s_asimdhp(Mat& bottom_top_blob, const Mat& bias_data, const Option& opt);
+int bias_fp16sa_asimdhp(Mat& bottom_top_blob, const Mat& bias_data, const Option& opt);
 #endif
 
 static int bias_fp16s(Mat& bottom_top_blob, const Mat& bias_data, const Option& opt)
@@ -20,20 +21,66 @@ static int bias_fp16s(Mat& bottom_top_blob, const Mat& bias_data, const Option& 
     for (int q = 0; q < channels; q++)
     {
         __fp16* ptr = bottom_top_blob.channel(q);
+        const float bias = bias_data[q * elempack];
+
+        int i = 0;
+#if __ARM_NEON
+        float32x4_t _bias;
+        if (elempack == 4 && bottom_top_blob.dims >= 3)
+            _bias = vld1q_f32((const float*)bias_data + q * 4);
+        else
+            _bias = vdupq_n_f32(bias);
+
+        for (; i + 3 < size; i += 4)
+        {
+            float32x4_t _p = vcvt_f32_f16(vld1_f16(ptr));
+            _p = vaddq_f32(_p, _bias);
+            vst1_f16(ptr, vcvt_f16_f32(_p));
+            ptr += 4;
+        }
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr));
+            _p = vaddq_n_f32(_p, bias);
+            vstrhq_p_u32((unsigned short*)ptr, float2half(_p), _mask);
+            ptr += 4;
+        }
+#else
+        for (; i < size; i++)
+        {
+            *ptr = (__fp16)((float)*ptr + bias);
+            ptr++;
+        }
+#endif // (__ARM_FEATURE_MVE & 2)
+    }
+
+    return 0;
+#else
+    return bias_fp16s_asimdhp(bottom_top_blob, bias_data, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC || (__ARM_FEATURE_MVE & 2)
+}
+
+static int bias_fp16sa(Mat& bottom_top_blob, const Mat& bias_data, const Option& opt)
+{
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC || (__ARM_FEATURE_MVE & 2)
+    int w = bottom_top_blob.w;
+    int h = bottom_top_blob.h;
+    int d = bottom_top_blob.d;
+    int channels = bottom_top_blob.c;
+    int elempack = bottom_top_blob.elempack;
+    int size = w * h * d * elempack;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < channels; q++)
+    {
+        __fp16* ptr = bottom_top_blob.channel(q);
         const float* bias = (const float*)bias_data + q * elempack;
 
         int i = 0;
-#if (__ARM_FEATURE_MVE & 2)
-        const __fp16 b = bias[0];
-        for (; i < size; i += 8)
-        {
-            mve_pred16_t _mask = vctp16q(size - i);
-            float16x8_t _p = vld1q_f16(ptr);
-            _p = vaddq_n_f16(_p, b);
-            vst1q_p_f16(ptr, _p, _mask);
-            ptr += 8;
-        }
-#else
+#if __ARM_NEON
         float16x8_t _bias;
         if (elempack == 8 && bottom_top_blob.dims >= 3)
         {
@@ -63,6 +110,18 @@ static int bias_fp16s(Mat& bottom_top_blob, const Mat& bias_data, const Option& 
             vst1_f16(ptr, _p);
             ptr += 4;
         }
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        const __fp16 b = bias[0];
+        for (; i < size; i += 8)
+        {
+            mve_pred16_t _mask = vctp16q(size - i);
+            float16x8_t _p = vld1q_f16(ptr);
+            _p = vaddq_n_f16(_p, b);
+            vst1q_p_f16(ptr, _p, _mask);
+            ptr += 8;
+        }
+#else
         for (; i < size; i++)
         {
             *ptr = *ptr + vgetq_lane_f16(_bias, 0);
@@ -73,6 +132,6 @@ static int bias_fp16s(Mat& bottom_top_blob, const Mat& bias_data, const Option& 
 
     return 0;
 #else
-    return bias_fp16s_asimdhp(bottom_top_blob, bias_data, opt);
+    return bias_fp16sa_asimdhp(bottom_top_blob, bias_data, opt);
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC || (__ARM_FEATURE_MVE & 2)
 }

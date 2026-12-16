@@ -180,18 +180,7 @@ static int prelu_fp16s(Mat& bottom_top_blob, int num_slope, const Mat& slope_dat
         const float slope = num_slope > 1 ? slope_data[q] : slope_data[0];
 
         int i = 0;
-#if (__ARM_FEATURE_MVE & 2)
-        for (; i < size; i += 4)
-        {
-            mve_pred16_t _mask = vctp32q(size - i);
-            float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr));
-            mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
-            _p = vmulq_m_n_f32(_p, _p, slope, _lemask);
-            vstrhq_p_u32((unsigned short*)ptr, float2half(_p), _mask);
-
-            ptr += 4;
-        }
-#else
+#if __ARM_NEON
         float32x4_t _zero = vdupq_n_f32(0.f);
         float32x4_t _slope = vdupq_n_f32(slope);
 
@@ -205,6 +194,19 @@ static int prelu_fp16s(Mat& bottom_top_blob, int num_slope, const Mat& slope_dat
 
             ptr += 4;
         }
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr));
+            mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
+            _p = vmulq_m_n_f32(_p, _p, slope, _lemask);
+            vstrhq_p_u32((unsigned short*)ptr, float2half(_p), _mask);
+
+            ptr += 4;
+        }
+#else
         for (; i < size; i++)
         {
             float v = (float)*ptr;
@@ -483,19 +485,7 @@ static int prelu_fp16sa(Mat& bottom_top_blob, int num_slope, const Mat& slope_da
         const float slope = num_slope > 1 ? slope_data[q] : slope_data[0];
 
         int i = 0;
-#if (__ARM_FEATURE_MVE & 2)
-        const __fp16 s = slope;
-        for (; i < size; i += 8)
-        {
-            mve_pred16_t _mask = vctp16q(size - i);
-            float16x8_t _p = vld1q_f16(ptr);
-            mve_pred16_t _lemask = vcmpleq_n_f16(_p, 0.f);
-            _p = vmulq_m_n_f16(_p, _p, s, _lemask);
-            vst1q_p_f16(ptr, _p, _mask);
-
-            ptr += 8;
-        }
-#else
+#if __ARM_NEON
         float16x4_t _zero = vdup_n_f16(0.f);
 #if defined(_MSC_VER) && !defined(__clang__)
         float16x4_t _slope = vcvt_f16_f32(vdupq_n_f32(slope));
@@ -513,6 +503,20 @@ static int prelu_fp16sa(Mat& bottom_top_blob, int num_slope, const Mat& slope_da
 
             ptr += 4;
         }
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        const __fp16 s = slope;
+        for (; i < size; i += 8)
+        {
+            mve_pred16_t _mask = vctp16q(size - i);
+            float16x8_t _p = vld1q_f16(ptr);
+            mve_pred16_t _lemask = vcmpleq_n_f16(_p, 0.f);
+            _p = vmulq_m_n_f16(_p, _p, s, _lemask);
+            vst1q_p_f16(ptr, _p, _mask);
+
+            ptr += 8;
+        }
+#else
         for (; i < size; i++)
         {
             float v = (float)*ptr;
