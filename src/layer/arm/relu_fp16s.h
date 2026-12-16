@@ -26,9 +26,10 @@ static int relu_fp16s(Mat& bottom_top_blob, float slope, const Option& opt)
             for (int i = 0; i < size; i += 8)
             {
                 mve_pred16_t _mask = vctp16q(size - i);
-                int16x8_t _p = vld1q_s16(ptr + i);
+                int16x8_t _p = vld1q_s16(ptr);
                 _p = vmaxq_s16(_p, _zero);
-                vst1q_p_s16(ptr + i, _p, _mask);
+                vst1q_p_s16(ptr, _p, _mask);
+                ptr += 8;
             }
 #else
             __fp16* ptr = bottom_top_blob.channel(q);
@@ -114,10 +115,11 @@ static int relu_fp16s(Mat& bottom_top_blob, float slope, const Option& opt)
             for (int i = 0; i < size; i += 8)
             {
                 mve_pred16_t _mask = vctp16q(size - i);
-                float16x8_t _p = vld1q_f16(ptr + i);
+                float16x8_t _p = vld1q_f16(ptr);
                 mve_pred16_t _lemask = vcmpleq_n_f16(_p, 0.f);
                 _p = vmulq_m_n_f16(_p, _p, s, _lemask);
-                vst1q_p_f16(ptr + i, _p, _mask);
+                vst1q_p_f16(ptr, _p, _mask);
+                ptr += 8;
             }
 #else
             float16x8_t _zero = vdupq_n_f16((__fp16)0.f);

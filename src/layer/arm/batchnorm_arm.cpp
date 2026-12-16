@@ -186,9 +186,11 @@ int BatchNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
             for (; j < w; j += 4)
             {
                 mve_pred16_t _mask = vctp32q(w - j);
-                float32x4_t _p = vld1q_f32(ptr + j);
+                float32x4_t _p = vld1q_f32(ptr);
                 _p = vfmasq_n_f32(_p, _b, a);
-                vst1q_p_f32(ptr + j, _p, _mask);
+                vst1q_p_f32(ptr, _p, _mask);
+
+                ptr += 4;
             }
 #else
             for (; j < w; j++)
@@ -261,9 +263,11 @@ int BatchNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
             for (; j < size; j += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - j);
-                float32x4_t _p = vld1q_f32(ptr + j);
+                float32x4_t _p = vld1q_f32(ptr);
                 _p = vfmasq_n_f32(_p, _b, a);
-                vst1q_p_f32(ptr + j, _p, _mask);
+                vst1q_p_f32(ptr, _p, _mask);
+
+                ptr += 4;
             }
 #else
             for (; j < size; j++)
@@ -379,14 +383,20 @@ int BatchNorm_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt
         unsigned short* ptr = bottom_top_blob;
 
 #if (__ARM_FEATURE_MVE & 2)
+        const float* a = a_data;
+        const float* b = b_data;
         for (int i = 0; i < w; i += 4)
         {
             mve_pred16_t _mask = vctp32q(w - i);
-            float32x4_t _p = bfloat2float(vldrhq_u32(ptr + i));
-            float32x4_t _a = vld1q_f32((const float*)a_data + i);
-            float32x4_t _b = vld1q_f32((const float*)b_data + i);
+            float32x4_t _p = bfloat2float(vldrhq_u32(ptr));
+            float32x4_t _a = vld1q_f32(a);
+            float32x4_t _b = vld1q_f32(b);
             _p = vfmaq_f32(_a, _p, _b);
-            vstrhq_p_u32(ptr + i, float2bfloat(_p), _mask);
+            vstrhq_p_u32(ptr, float2bfloat(_p), _mask);
+
+            ptr += 4;
+            a += 4;
+            b += 4;
         }
 #else
         #pragma omp parallel for num_threads(opt.num_threads)
@@ -429,9 +439,11 @@ int BatchNorm_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt
             for (; j < w; j += 4)
             {
                 mve_pred16_t _mask = vctp32q(w - j);
-                float32x4_t _p = bfloat2float(vldrhq_u32(ptr + j));
+                float32x4_t _p = bfloat2float(vldrhq_u32(ptr));
                 _p = vfmasq_n_f32(_p, _b, a);
-                vstrhq_p_u32(ptr + j, float2bfloat(_p), _mask);
+                vstrhq_p_u32(ptr, float2bfloat(_p), _mask);
+
+                ptr += 4;
             }
 #else
             for (; j < w; j++)
@@ -479,9 +491,11 @@ int BatchNorm_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt
             for (; j < size; j += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - j);
-                float32x4_t _p = bfloat2float(vldrhq_u32(ptr + j));
+                float32x4_t _p = bfloat2float(vldrhq_u32(ptr));
                 _p = vfmasq_n_f32(_p, _b, a);
-                vstrhq_p_u32(ptr + j, float2bfloat(_p), _mask);
+                vstrhq_p_u32(ptr, float2bfloat(_p), _mask);
+
+                ptr += 4;
             }
 #else
             for (; j < size; j++)

@@ -195,11 +195,12 @@ int HardSigmoid_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) co
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);
-            float32x4_t _p = vld1q_f32(ptr + i);
+            float32x4_t _p = vld1q_f32(ptr);
             _p = vfmasq_n_f32(_p, _alpha, b);
             _p = vmaxnmq_f32(_p, _zero);
             _p = vminnmq_f32(_p, _one);
-            vst1q_p_f32(ptr + i, _p, _mask);
+            vst1q_p_f32(ptr, _p, _mask);
+            ptr += 4;
         }
 #else
         for (; i < size; i++)
@@ -387,11 +388,12 @@ int HardSigmoid_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& o
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);
-            float32x4_t _p = bfloat2float(vldrhq_u32(ptr + i));
+            float32x4_t _p = bfloat2float(vldrhq_u32(ptr));
             _p = vfmasq_n_f32(_p, _alpha, b);
             _p = vmaxnmq_f32(_p, _zero);
             _p = vminnmq_f32(_p, _one);
-            vstrhq_p_u32(ptr + i, float2bfloat(_p), _mask);
+            vstrhq_p_u32(ptr, float2bfloat(_p), _mask);
+            ptr += 4;
         }
 #else
         for (; i < size; i++)

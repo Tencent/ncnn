@@ -153,11 +153,13 @@ static int prelu_fp16s(Mat& bottom_top_blob, int num_slope, const Mat& slope_dat
         for (int i = 0; i < w; i += 4)
         {
             mve_pred16_t _mask = vctp32q(w - i);
-            float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr + i));
+            float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr));
             float32x4_t _slope = vld1q_z_f32((const float*)slope_data + i, _mask);
             mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
             _p = vmulq_m_f32(_p, _p, _slope, _lemask);
-            vstrhq_p_u32((unsigned short*)ptr + i, float2half(_p), _mask);
+            vstrhq_p_u32((unsigned short*)ptr, float2half(_p), _mask);
+
+            ptr += 4;
         }
 
         return 0;
@@ -182,10 +184,12 @@ static int prelu_fp16s(Mat& bottom_top_blob, int num_slope, const Mat& slope_dat
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);
-            float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr + i));
+            float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr));
             mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
             _p = vmulq_m_n_f32(_p, _p, slope, _lemask);
-            vstrhq_p_u32((unsigned short*)ptr + i, float2half(_p), _mask);
+            vstrhq_p_u32((unsigned short*)ptr, float2half(_p), _mask);
+
+            ptr += 4;
         }
 #else
         float32x4_t _zero = vdupq_n_f32(0.f);
@@ -484,10 +488,12 @@ static int prelu_fp16sa(Mat& bottom_top_blob, int num_slope, const Mat& slope_da
         for (; i < size; i += 8)
         {
             mve_pred16_t _mask = vctp16q(size - i);
-            float16x8_t _p = vld1q_f16(ptr + i);
+            float16x8_t _p = vld1q_f16(ptr);
             mve_pred16_t _lemask = vcmpleq_n_f16(_p, 0.f);
             _p = vmulq_m_n_f16(_p, _p, s, _lemask);
-            vst1q_p_f16(ptr + i, _p, _mask);
+            vst1q_p_f16(ptr, _p, _mask);
+
+            ptr += 8;
         }
 #else
         float16x4_t _zero = vdup_n_f16(0.f);

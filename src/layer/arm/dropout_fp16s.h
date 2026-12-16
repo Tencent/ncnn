@@ -27,9 +27,10 @@ static int dropout_fp16s(Mat& bottom_top_blob, float scale, const Option& opt)
         for (; i < size; i += 8)
         {
             mve_pred16_t _mask = vctp16q(size - i);
-            float16x8_t _p = vld1q_f16(ptr + i);
+            float16x8_t _p = vld1q_f16(ptr);
             _p = vmulq_n_f16(_p, s);
-            vst1q_p_f16(ptr + i, _p, _mask);
+            vst1q_p_f16(ptr, _p, _mask);
+            ptr += 8;
         }
 #else
         float16x8_t _scale = vdupq_n_f16(s);

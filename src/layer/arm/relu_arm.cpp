@@ -146,9 +146,10 @@ int ReLU_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             for (; i < size; i += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = vld1q_f32(ptr + i);
+                float32x4_t _p = vld1q_f32(ptr);
                 _p = vmaxnmq_f32(_p, _zero);
-                vst1q_p_f32(ptr + i, _p, _mask);
+                vst1q_p_f32(ptr, _p, _mask);
+                ptr += 4;
             }
 #else
             for (; i < size; i++)
@@ -270,10 +271,11 @@ int ReLU_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             for (; i < size; i += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = vld1q_f32(ptr + i);
+                float32x4_t _p = vld1q_f32(ptr);
                 mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
                 _p = vmulq_m_n_f32(_p, _p, s, _lemask);
-                vst1q_p_f32(ptr + i, _p, _mask);
+                vst1q_p_f32(ptr, _p, _mask);
+                ptr += 4;
             }
 #else
             for (; i < size; i++)
@@ -404,9 +406,10 @@ int ReLU_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
             for (; i < size; i += 8)
             {
                 mve_pred16_t _mask = vctp16q(size - i);
-                int16x8_t _p = vld1q_s16((const short*)ptr + i);
+                int16x8_t _p = vld1q_s16((const short*)ptr);
                 _p = vmaxq_s16(_p, _zero);
-                vst1q_p_s16((short*)ptr + i, _p, _mask);
+                vst1q_p_s16((short*)ptr, _p, _mask);
+                ptr += 8;
             }
 #else
             for (; i < size; i++)
@@ -549,10 +552,11 @@ int ReLU_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
             for (; i < size; i += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = bfloat2float(vldrhq_u32(ptr + i));
+                float32x4_t _p = bfloat2float(vldrhq_u32(ptr));
                 mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
                 _p = vmulq_m_n_f32(_p, _p, s, _lemask);
-                vstrhq_p_u32(ptr + i, float2bfloat(_p), _mask);
+                vstrhq_p_u32(ptr, float2bfloat(_p), _mask);
+                ptr += 4;
             }
 #else
             for (; i < size; i++)
@@ -642,9 +646,11 @@ int ReLU_arm::forward_inplace_int8(Mat& bottom_top_blob, const Option& opt) cons
             for (; i < size; i += 16)
             {
                 mve_pred16_t _mask = vctp8q(size - i);
-                int8x16_t _p = vld1q_z_s8(ptr + i, _mask);
+                int8x16_t _p = vld1q_z_s8(ptr, _mask);
                 _p = vmaxq_s8(_p, _zero);
-                vst1q_p_s8(ptr + i, _p, _mask);
+                vst1q_p_s8(ptr, _p, _mask);
+
+                ptr += 16;
             }
 #else
             for (; i < size; i++)

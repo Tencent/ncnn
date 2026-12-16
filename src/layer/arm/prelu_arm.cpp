@@ -228,10 +228,12 @@ int PReLU_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             for (; j < w; j += 4)
             {
                 mve_pred16_t _mask = vctp32q(w - j);
-                float32x4_t _p = vld1q_f32(ptr + j);
+                float32x4_t _p = vld1q_f32(ptr);
                 mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
                 _p = vmulq_m_n_f32(_p, _p, slope, _lemask);
-                vst1q_p_f32(ptr + j, _p, _mask);
+                vst1q_p_f32(ptr, _p, _mask);
+
+                ptr += 4;
             }
 #else
             for (; j < w; j++)
@@ -319,10 +321,12 @@ int PReLU_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             for (; j < size; j += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - j);
-                float32x4_t _p = vld1q_f32(ptr + j);
+                float32x4_t _p = vld1q_f32(ptr);
                 mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
                 _p = vmulq_m_n_f32(_p, _p, slope, _lemask);
-                vst1q_p_f32(ptr + j, _p, _mask);
+                vst1q_p_f32(ptr, _p, _mask);
+
+                ptr += 4;
             }
 #else
             for (; j < size; j++)
@@ -469,11 +473,13 @@ int PReLU_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) co
             for (int i = 0; i < w; i += 4)
             {
                 mve_pred16_t _mask = vctp32q(w - i);
-                float32x4_t _p = bfloat2float(vldrhq_u32(ptr + i));
+                float32x4_t _p = bfloat2float(vldrhq_u32(ptr));
                 float32x4_t _slope = vld1q_z_f32(slope + i, _mask);
                 mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
                 _p = vmulq_m_f32(_p, _p, _slope, _lemask);
-                vstrhq_p_u32(ptr + i, float2bfloat(_p), _mask);
+                vstrhq_p_u32(ptr, float2bfloat(_p), _mask);
+
+                ptr += 4;
             }
 #else
             #pragma omp parallel for num_threads(opt.num_threads)
@@ -493,10 +499,12 @@ int PReLU_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) co
             for (int i = 0; i < w; i += 4)
             {
                 mve_pred16_t _mask = vctp32q(w - i);
-                float32x4_t _p = bfloat2float(vldrhq_u32(ptr + i));
+                float32x4_t _p = bfloat2float(vldrhq_u32(ptr));
                 mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
                 _p = vmulq_m_n_f32(_p, _p, slope, _lemask);
-                vstrhq_p_u32(ptr + i, float2bfloat(_p), _mask);
+                vstrhq_p_u32(ptr, float2bfloat(_p), _mask);
+
+                ptr += 4;
             }
 #else
             #pragma omp parallel for num_threads(opt.num_threads)
@@ -542,10 +550,12 @@ int PReLU_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) co
             for (; j < w; j += 4)
             {
                 mve_pred16_t _mask = vctp32q(w - j);
-                float32x4_t _p = bfloat2float(vldrhq_u32(ptr + j));
+                float32x4_t _p = bfloat2float(vldrhq_u32(ptr));
                 mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
                 _p = vmulq_m_n_f32(_p, _p, slope, _lemask);
-                vstrhq_p_u32(ptr + j, float2bfloat(_p), _mask);
+                vstrhq_p_u32(ptr, float2bfloat(_p), _mask);
+
+                ptr += 4;
             }
 #else
             for (; j < w; j++)
@@ -595,10 +605,12 @@ int PReLU_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) co
             for (; j < size; j += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - j);
-                float32x4_t _p = bfloat2float(vldrhq_u32(ptr + j));
+                float32x4_t _p = bfloat2float(vldrhq_u32(ptr));
                 mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
                 _p = vmulq_m_n_f32(_p, _p, slope, _lemask);
-                vstrhq_p_u32(ptr + j, float2bfloat(_p), _mask);
+                vstrhq_p_u32(ptr, float2bfloat(_p), _mask);
+
+                ptr += 4;
             }
 #else
             for (; j < size; j++)

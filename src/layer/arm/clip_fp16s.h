@@ -71,10 +71,11 @@ static int clip_fp16s(Mat& bottom_top_blob, float min, float max, const Option& 
         for (; i < size; i += 8)
         {
             mve_pred16_t _mask = vctp16q(size - i);
-            float16x8_t _p = vld1q_f16(ptr + i);
+            float16x8_t _p = vld1q_f16(ptr);
             _p = vmaxnmq_f16(_p, _min);
             _p = vminnmq_f16(_p, _max);
-            vst1q_p_f16(ptr + i, _p, _mask);
+            vst1q_p_f16(ptr, _p, _mask);
+            ptr += 8;
         }
 #else
         float16x8_t _min = vdupq_n_f16(min_fp16);

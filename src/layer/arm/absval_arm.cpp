@@ -115,9 +115,10 @@ int AbsVal_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);
-            uint32x4_t _p = vld1q_u32((const uint32_t*)ptr + i);
+            uint32x4_t _p = vld1q_u32((const uint32_t*)ptr);
             _p = vandq_u32(_p, _abs_mask);
-            vst1q_p_u32((uint32_t*)ptr + i, _p, _mask);
+            vst1q_p_u32((uint32_t*)ptr, _p, _mask);
+            ptr += 4;
         }
 #else
         for (; i < size; i++)
@@ -164,9 +165,10 @@ int AbsVal_arm::forward_inplace_bf16s_fp16s(Mat& bottom_top_blob, const Option& 
         for (; i < size; i += 8)
         {
             mve_pred16_t _mask = vctp16q(size - i);
-            uint16x8_t _p = vld1q_z_u16(ptr + i, _mask);
+            uint16x8_t _p = vld1q_z_u16(ptr, _mask);
             _p = vandq_u16(_p, _abs_mask);
-            vst1q_p_u16(ptr + i, _p, _mask);
+            vst1q_p_u16(ptr, _p, _mask);
+            ptr += 8;
         }
 #else
         for (; i < size; i++)
