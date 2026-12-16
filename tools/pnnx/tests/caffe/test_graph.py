@@ -10,7 +10,7 @@ import subprocess
 import torch
 import torch.nn.functional as F
 
-from test_utils import blob, convert, inference, input_layer, layer, load_module
+from test_utils import assert_close, blob, convert, inference, input_layer, layer, load_module
 
 
 def test_optimization_levels(pnnx):
@@ -33,9 +33,9 @@ def test_optimization_levels(pnnx):
         outputs, native = inference(prefix, x)
         assert len(native) == len(outputs) == 2
         for output, ref in zip(native, outputs):
-            torch.testing.assert_close(output, ref[0])
-        torch.testing.assert_close(outputs[0], (x.abs() + 1).log2())
-        torch.testing.assert_close(outputs[1], (x + 1).square())
+            assert_close(output, ref[0])
+        assert_close(outputs[0], (x.abs() + 1).log2())
+        assert_close(outputs[1], (x + 1).square())
 
 
 def test_identity(pnnx):
@@ -45,7 +45,7 @@ def test_identity(pnnx):
     convert(pnnx, 'identity.prototxt', 'identity')
     reference = load_module('identity_pnnx').test_inference()
     output = load_module('identity_ncnn').test_inference()
-    torch.testing.assert_close(output, reference)
+    assert_close(output, reference)
 
 
 def test_linear_batchnorm(pnnx, protoc, schema):
@@ -74,8 +74,8 @@ def test_linear_batchnorm(pnnx, protoc, schema):
             fused = 'nn.BatchNorm1d' not in Path(prefix + '.pnnx.param').read_text()
             assert fused == (level == 2 and x.ndim == 2)
             outputs, native = inference(prefix, x)
-            torch.testing.assert_close(outputs[0], reference)
-            torch.testing.assert_close(native[0], reference[0])
+            assert_close(outputs[0], reference)
+            assert_close(native[0], reference[0])
 
 
 def test_argmax_export(pnnx):

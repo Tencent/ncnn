@@ -1,5 +1,4 @@
-set(CAFFE2NCNN_EXECUTABLE "caffe2ncnn" CACHE FILEPATH "Legacy caffe2ncnn executable for Caffe regression tests")
-set(CAFFE_TEST_MODEL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../examples" CACHE PATH "Directory containing the Caffe SqueezeNet example")
+set(CAFFE_TEST_MODEL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../examples" CACHE PATH "Directory containing the Caffe and ncnn SqueezeNet examples")
 set(CAFFE_SSD_MODEL_DIR "" CACHE PATH "Optional external MobileNet-SSD source fixture directory")
 
 macro(pnnx_caffe_add_test name)
@@ -20,7 +19,6 @@ set(caffe_test_protobuf_args
     --schema ${CMAKE_CURRENT_SOURCE_DIR}/../../src/caffe.proto)
 
 pnnx_caffe_add_test(squeezenet
-    --caffe2ncnn ${CAFFE2NCNN_EXECUTABLE}
     --model-dir ${CAFFE_TEST_MODEL_DIR})
 pnnx_caffe_add_test(operators ${caffe_test_protobuf_args})
 pnnx_caffe_add_test(graph ${caffe_test_protobuf_args})
@@ -48,6 +46,5 @@ pnnx_caffe_add_test(yolo)
 
 if(CAFFE_SSD_MODEL_DIR)
     pnnx_caffe_add_test(mobilenet_ssd
-        --caffe2ncnn ${CAFFE2NCNN_EXECUTABLE}
         --model-dir ${CAFFE_SSD_MODEL_DIR})
 endif()

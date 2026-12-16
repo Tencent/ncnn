@@ -6,7 +6,6 @@ on:
     - '.github/workflows/pnnx.yml'
     - 'src/layer/*'
     - 'tools/pnnx/**'
-    - 'tools/caffe/**'
     - '!tools/pnnx/README.md'
   pull_request:
     branches: [master]
@@ -14,7 +13,6 @@ on:
     - '.github/workflows/pnnx.yml'
     - 'src/layer/*'
     - 'tools/pnnx/**'
-    - 'tools/caffe/**'
     - '!tools/pnnx/README.md'
 concurrency:
   group: pnnx-${{ github.ref }}
@@ -240,6 +238,7 @@ jobs:
         cd tools/pnnx
         mkdir build && cd build
         cmake -DCMAKE_BUILD_TYPE=MinSizeRel \
+            -DPNNX_CAFFE2PNNX=ON \
             -DTorch_INSTALL_DIR=$GITHUB_WORKSPACE/libtorch-${{ env.LIBTORCH_VERSION }}-install \
             -DTorchVision_INSTALL_DIR=$GITHUB_WORKSPACE/torchvision-${{ env.TORCHVISION_VERSION }}-install \
             -Donnxruntime_INSTALL_DIR=$GITHUB_WORKSPACE/onnxruntime-${{ env.ONNXRUNTIME_VERSION }}-install \
@@ -247,22 +246,6 @@ jobs:
             -Dprotobuf_DIR=$GITHUB_WORKSPACE/onnxruntime-${{ env.ONNXRUNTIME_VERSION }}-install/lib/cmake/protobuf ..
         cmake --build . -j 8
         strip src/pnnx
-
-    - name: caffe2ncnn
-      run: |
-        cmake -S . -B build-caffe -DCMAKE_BUILD_TYPE=MinSizeRel \
-            -DNCNN_BUILD_TOOLS=ON -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_VULKAN=OFF \
-            -DCMAKE_PREFIX_PATH=$GITHUB_WORKSPACE/onnxruntime-${{ env.ONNXRUNTIME_VERSION }}-install \
-            -Dprotobuf_DIR=$GITHUB_WORKSPACE/onnxruntime-${{ env.ONNXRUNTIME_VERSION }}-install/lib/cmake/protobuf
-        cmake --build build-caffe --target caffe2ncnn -j 8
-        strip build-caffe/tools/caffe/caffe2ncnn
-
-    - name: upload-caffe2ncnn
-      uses: actions/upload-artifact@v7
-      with:
-        name: caffe2ncnn
-        path: build-caffe/tools/caffe/caffe2ncnn
-        compression-level: 9
 
     - name: upload-pnnx
       uses: actions/upload-artifact@v7
@@ -388,7 +371,7 @@ jobs:
         cd tools/pnnx
         mkdir build && cd build
         cmake -DCMAKE_BUILD_TYPE=Release \
-            -DCAFFE2NCNN_EXECUTABLE=$GITHUB_WORKSPACE/tools/pnnx/build/src/caffe2ncnn \
+            -DPNNX_CAFFE2PNNX=ON \
             -DTorch_INSTALL_DIR=$GITHUB_WORKSPACE/libtorch-${{ env.LIBTORCH_VERSION }}-install \
             -DTorchVision_INSTALL_DIR=$GITHUB_WORKSPACE/torchvision-${{ env.TORCHVISION_VERSION }}-install \
             -Donnxruntime_INSTALL_DIR=$GITHUB_WORKSPACE/onnxruntime-${{ env.ONNXRUNTIME_VERSION }}-install \
@@ -401,16 +384,10 @@ jobs:
         name: pnnx
         path: tools/pnnx/build/src
 
-    - name: download-caffe2ncnn
-      uses: actions/download-artifact@v8
-      with:
-        name: caffe2ncnn
-        path: tools/pnnx/build/src
-
     - name: test
       run: |
         export PATH=${{ env.PYTHONUSERBASE }}/bin:$PATH
-        chmod +x tools/pnnx/build/src/pnnx tools/pnnx/build/src/caffe2ncnn
+        chmod +x tools/pnnx/build/src/pnnx
         export OMP_THREAD_LIMIT=1
         export OMP_NUM_THREADS=1
         export MKL_NUM_THREADS=1

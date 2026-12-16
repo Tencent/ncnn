@@ -10,7 +10,7 @@ import subprocess
 
 import torch
 
-from test_utils import blob, compare, convert, inference, input_layer, layer, load_module
+from test_utils import assert_close, blob, compare, convert, inference, input_layer, layer, load_module
 
 
 def test_consumers(pnnx, protoc, schema):
@@ -166,7 +166,7 @@ def test(args):
                     generated = load_module(prefix + '_pnnx').test_inference()
                     native = load_module(prefix + '_ncnn').test_inference()
                     for a, b in zip(generated, native):
-                        torch.testing.assert_close(a, b)
+                        assert_close(a, b)
                 for i, ref in enumerate(references):
                     results.append(compare(prefix + '/torch/%d' % i, pytorch[i], ref, 0))
                     results.append(compare(prefix + '/ncnn/%d' % i, actual[i], ref[0] if batched else ref, fp16))

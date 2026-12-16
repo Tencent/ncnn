@@ -9,6 +9,12 @@ import ncnn
 import numpy as np
 import torch
 
+try:
+    from torch.testing import assert_close
+except ImportError:
+    # torch 1.8
+    from torch.testing import assert_allclose as assert_close
+
 
 def blob(value):
     return 'blobs { shape { %s } %s }' % (
