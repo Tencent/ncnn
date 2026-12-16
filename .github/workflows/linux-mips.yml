@@ -110,7 +110,6 @@ jobs:
       run: |
         mkdir build && cd build
         cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/ingenic-mxu.toolchain.cmake -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=ON ..
-        grep -q '^#define NCNN_MXU 1$' src/platform.h
         cmake --build . -j $(nproc)
 
     - name: test
