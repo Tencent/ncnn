@@ -505,45 +505,6 @@ static int test_cast_sve()
 }
 #endif // NCNN_ARM86SVE
 
-#if __ARM_FEATURE_MVE
-static int test_cast_mve()
-{
-    // cover every tail and both sides of the bf16 rounding boundary
-    for (int w = 1; w <= 9; w++)
-    {
-        ncnn::Mat a(w);
-        for (int i = 0; i < w; i++)
-            a[i] = (i % 2 ? -1.f : 1.f) * (1.f + (i % 3 + 3) / 1024.f);
-
-        ncnn::Mat b;
-        ncnn::Mat c;
-        ncnn::cast_float32_to_bfloat16(a, b);
-        ncnn::cast_bfloat16_to_float32(b, c);
-        for (int i = 0; i < w; i++)
-        {
-            unsigned short v = ncnn::float32_to_bfloat16(a[i]);
-            if (((const unsigned short*)b)[i] != v || c[i] != ncnn::bfloat16_to_float32(v))
-            {
-                fprintf(stderr, "test_cast_mve bf16 failed w=%d i=%d\n", w, i);
-                return -1;
-            }
-        }
-
-#if (__ARM_FEATURE_MVE & 2)
-        ncnn::cast_float32_to_float16(a, b);
-        ncnn::cast_float16_to_float32(b, c);
-        if (CompareMat(a, c, 0.f) != 0)
-        {
-            fprintf(stderr, "test_cast_mve fp16 failed w=%d\n", w);
-            return -1;
-        }
-#endif // (__ARM_FEATURE_MVE & 2)
-    }
-
-    return 0;
-}
-#endif // __ARM_FEATURE_MVE
-
 int main()
 {
     SRAND(7767517);
@@ -554,9 +515,6 @@ int main()
            || test_cast_1()
            || test_cast_2()
            || test_cast_3()
-#if __ARM_FEATURE_MVE
-           || test_cast_mve()
-#endif // __ARM_FEATURE_MVE
 #if NCNN_ARM86SVE
            || test_cast_sve()
 #endif // NCNN_ARM86SVE

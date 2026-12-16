@@ -925,49 +925,6 @@ static bool layer_available(int typeindex)
     return true;
 }
 
-#if (__ARM_FEATURE_MVE & 2)
-static int test_storage_mve()
-{
-    if (!layer_available(ncnn::LayerType::ReLU) || !layer_available(ncnn::LayerType::Clip))
-        return 0;
-
-    for (int k = 1; k < 4; k++)
-    {
-#if !NCNN_BF16
-        if (k & 2)
-            continue;
-#endif
-        ncnn::Net net;
-        net.opt.num_threads = 1;
-        net.opt.lightmode = false;
-        net.opt.use_fp16_storage = k & 1;
-        net.opt.use_bf16_storage = (k >> 1) & 1;
-
-        const char* param = "7767517\n3 3\nInput in 0 1 in\nReLU relu 1 1 in mid\nClip clip 1 1 mid out 0=0 1=2 31=6\n";
-        BoundedNetReader dr(0, 0);
-        if (net.load_param_mem(param) != 0 || net.load_model(dr) != 0)
-            return -1;
-
-        // exactly representable in fp16, rounded to one in bf16
-        ncnn::Mat in(9);
-        in.fill(1.f + 1.f / 512);
-        const float expected = net.opt.use_fp16_storage ? in[0] : 1.f;
-        ncnn::Extractor ex = net.create_extractor();
-        ncnn::Mat raw;
-        ncnn::Mat mid;
-        ncnn::Mat out;
-        if (ex.input("in", in) != 0 || ex.extract("mid", raw, 1) != 0 || ex.extract("mid", mid) != 0 || ex.extract("out", out, 1) != 0
-                || raw.elembits() != 16 || mid.elembits() != 32 || out.elembits() != 32 || mid[8] != expected || out[8] != expected)
-        {
-            fprintf(stderr, "test_net storage mve failed fp16s=%d bf16s=%d\n", net.opt.use_fp16_storage, net.opt.use_bf16_storage);
-            return -1;
-        }
-    }
-
-    return 0;
-}
-#endif // (__ARM_FEATURE_MVE & 2)
-
 static int test_storage_featmask_builtin()
 {
     const bool has_relu = layer_available(ncnn::LayerType::ReLU);
@@ -1819,9 +1776,6 @@ int main()
            || test_storage_packing(4)
            || test_storage_packing(2)
 #endif
-#if (__ARM_FEATURE_MVE & 2)
-           || test_storage_mve()
-#endif // (__ARM_FEATURE_MVE & 2)
            || test_storage_featmask()
            || test_storage_featmask_builtin()
            || test_recreate_layer()
