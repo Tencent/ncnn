@@ -875,4 +875,31 @@ static inline void transpose12x4_ph(float16x4_t& _r0l, float16x4_t& _r0m, float1
 #endif // __aarch64__
 #endif // __ARM_NEON
 
+#if (__ARM_FEATURE_MVE & 2)
+#include <arm_mve.h>
+
+template<bool bf16>
+static inline float32x4_t load_16s(const unsigned short* ptr)
+{
+    uint32x4_t _p = vldrhq_u32(ptr);
+    if (bf16)
+        return vreinterpretq_f32_u32(vshlq_n_u32(_p, 16));
+
+    return vcvtbq_f32_f16(vreinterpretq_f16_u32(_p));
+}
+
+template<bool bf16>
+static inline void store_16s(unsigned short* ptr, float32x4_t _p, mve_pred16_t _mask)
+{
+    if (bf16)
+    {
+        vstrhq_p_u32(ptr, vrshrq_n_u32(vreinterpretq_u32_f32(_p), 16), _mask);
+        return;
+    }
+
+    float16x8_t _h = vcvtbq_f16_f32(vreinterpretq_f16_f32(_p), _p);
+    vstrhq_p_u32(ptr, vreinterpretq_u32_f16(_h), _mask);
+}
+#endif // (__ARM_FEATURE_MVE & 2)
+
 #endif // ARM_USABILITY_H

@@ -29,6 +29,10 @@ BatchNorm_arm::BatchNorm_arm()
 #endif
 #endif // __ARM_NEON
 
+#if (__ARM_FEATURE_MVE & 2)
+    support_fp16_storage = true;
+#endif // (__ARM_FEATURE_MVE & 2)
+
 #if __ARM_FEATURE_SVE
     if (cpu_arm_sve_vlenb() != 16)
         support_packing = false;
@@ -39,11 +43,73 @@ BatchNorm_arm::BatchNorm_arm()
 #endif
 }
 
+#if (__ARM_FEATURE_MVE & 2)
+template<bool bf16>
+static int batchnorm_16s(Mat& bottom_top_blob, const Mat& a_data, const Mat& b_data, const Option& opt)
+{
+    int dims = bottom_top_blob.dims;
+    if (dims == 1)
+    {
+        int w = bottom_top_blob.w;
+        unsigned short* ptr = bottom_top_blob;
+        for (int i = 0; i < w; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(w - i);
+            float32x4_t _p = load_16s<bf16>(ptr + i);
+            float32x4_t _a = vld1q_f32((const float*)a_data + i);
+            float32x4_t _b = vld1q_f32((const float*)b_data + i);
+            _p = vfmaq_f32(_a, _p, _b);
+            store_16s<bf16>(ptr + i, _p, _mask);
+        }
+        return 0;
+    }
+
+    int channels = dims == 2 ? bottom_top_blob.h : bottom_top_blob.c;
+    int size = dims == 2 ? bottom_top_blob.w : bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < channels; q++)
+    {
+        if (!bf16 && opt.use_fp16_arithmetic)
+        {
+            __fp16* ptr = dims == 2 ? bottom_top_blob.row<__fp16>(q) : (__fp16*)bottom_top_blob.channel(q);
+            const __fp16 a = a_data[q];
+            float16x8_t _b = vdupq_n_f16(b_data[q]);
+            for (int i = 0; i < size; i += 8)
+            {
+                mve_pred16_t _mask = vctp16q(size - i);
+                float16x8_t _p = vld1q_f16(ptr + i);
+                _p = vfmasq_n_f16(_p, _b, a);
+                vst1q_p_f16(ptr + i, _p, _mask);
+            }
+        }
+        else
+        {
+            unsigned short* ptr = dims == 2 ? bottom_top_blob.row<unsigned short>(q) : (unsigned short*)bottom_top_blob.channel(q);
+            const float a = a_data[q];
+            float32x4_t _b = vdupq_n_f32(b_data[q]);
+            for (int i = 0; i < size; i += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - i);
+                float32x4_t _p = load_16s<bf16>(ptr + i);
+                _p = vfmasq_n_f32(_p, _b, a);
+                store_16s<bf16>(ptr + i, _p, _mask);
+            }
+        }
+    }
+
+    return 0;
+}
+#endif // (__ARM_FEATURE_MVE & 2)
+
 int BatchNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 {
     int elembits = bottom_top_blob.elembits();
 
-#if NCNN_ARM82
+#if (__ARM_FEATURE_MVE & 2)
+    if (opt.use_fp16_storage && elembits == 16)
+        return batchnorm_16s<false>(bottom_top_blob, a_data, b_data, opt);
+#elif NCNN_ARM82
     if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
     {
         if (opt.use_fp16_arithmetic)
@@ -289,6 +355,9 @@ int BatchNorm_arm::forward_inplace_fp16sa(Mat& bottom_top_blob, const Option& op
 #if NCNN_BF16
 int BatchNorm_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) const
 {
+#if (__ARM_FEATURE_MVE & 2)
+    return batchnorm_16s<true>(bottom_top_blob, a_data, b_data, opt);
+#else
     int dims = bottom_top_blob.dims;
     int elempack = bottom_top_blob.elempack;
 
@@ -457,6 +526,7 @@ int BatchNorm_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt
     }
 
     return 0;
+#endif // (__ARM_FEATURE_MVE & 2)
 }
 #endif // NCNN_BF16
 

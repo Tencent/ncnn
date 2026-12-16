@@ -11,6 +11,8 @@ namespace ncnn {
 class Bias_arm : public Bias
 {
 public:
+    Bias_arm();
+
     virtual int forward_inplace(Mat& bottom_top_blob, const Option& opt) const;
 };
 

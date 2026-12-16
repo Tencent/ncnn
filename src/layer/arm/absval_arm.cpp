@@ -18,10 +18,46 @@ AbsVal_arm::AbsVal_arm()
 #if __ARM_NEON
     support_packing = true;
 #endif // __ARM_NEON
+
+#if (__ARM_FEATURE_MVE & 2)
+    support_fp16_storage = true;
+#if NCNN_BF16
+    support_bf16_storage = true;
+#endif
+#endif // (__ARM_FEATURE_MVE & 2)
 }
+
+#if (__ARM_FEATURE_MVE & 2)
+static int absval_16s(Mat& bottom_top_blob, const Option& opt)
+{
+    int channels = bottom_top_blob.c;
+    int size = bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < channels; q++)
+    {
+        unsigned short* ptr = bottom_top_blob.channel(q);
+        uint16x8_t _mask_abs = vdupq_n_u16(0x7fff);
+        for (int i = 0; i < size; i += 8)
+        {
+            mve_pred16_t _mask = vctp16q(size - i);
+            uint16x8_t _p = vld1q_u16(ptr + i);
+            _p = vandq_u16(_p, _mask_abs);
+            vst1q_p_u16(ptr + i, _p, _mask);
+        }
+    }
+
+    return 0;
+}
+#endif // (__ARM_FEATURE_MVE & 2)
 
 int AbsVal_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 {
+#if (__ARM_FEATURE_MVE & 2)
+    if (bottom_top_blob.elembits() == 16)
+        return absval_16s(bottom_top_blob, opt);
+#endif // (__ARM_FEATURE_MVE & 2)
+
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
     int d = bottom_top_blob.d;

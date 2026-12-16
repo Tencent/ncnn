@@ -818,6 +818,9 @@ int test_layer_cpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
         // fp16 and bf16 blobs are indistinguishable, cpu layers use one 16bit storage type like net
         // fp16 takes the priority when the cpu stores fp16 blobs
         bool use_fp16_storage = false;
+#if (__ARM_FEATURE_MVE & 2)
+        use_fp16_storage = opt.use_fp16_storage;
+#endif
 #if NCNN_ARM82
         use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && ncnn::cpu_support_arm_asimdhp());
 #endif
@@ -1444,6 +1447,9 @@ int test_layer_cpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
         // fp16 and bf16 blobs are indistinguishable, cpu layers use one 16bit storage type like net
         // fp16 takes the priority when the cpu stores fp16 blobs
         bool use_fp16_storage = false;
+#if (__ARM_FEATURE_MVE & 2)
+        use_fp16_storage = opt.use_fp16_storage;
+#endif
 #if NCNN_ARM82
         use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && ncnn::cpu_support_arm_asimdhp());
 #endif
@@ -2273,6 +2279,9 @@ int test_layer_oom_opt(const char* layer_type, const ncnn::ParamDict& pd, const 
         // fp16 and bf16 blobs are indistinguishable, cpu layers use one 16bit storage type like net
         // fp16 takes the priority when the cpu stores fp16 blobs
         bool use_fp16_storage = false;
+#if (__ARM_FEATURE_MVE & 2)
+        use_fp16_storage = opt.use_fp16_storage;
+#endif
 #if NCNN_ARM82
         use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && ncnn::cpu_support_arm_asimdhp());
 #endif
@@ -2461,6 +2470,9 @@ int test_layer_oom_opt(const char* layer_type, const ncnn::ParamDict& pd, const 
         // fp16 and bf16 blobs are indistinguishable, cpu layers use one 16bit storage type like net
         // fp16 takes the priority when the cpu stores fp16 blobs
         bool use_fp16_storage = false;
+#if (__ARM_FEATURE_MVE & 2)
+        use_fp16_storage = opt.use_fp16_storage;
+#endif
 #if NCNN_ARM82
         use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && ncnn::cpu_support_arm_asimdhp());
 #endif

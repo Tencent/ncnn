@@ -29,6 +29,10 @@ ReLU_arm::ReLU_arm()
 #endif
 #endif // __ARM_NEON
 
+#if (__ARM_FEATURE_MVE & 2)
+    support_fp16_storage = true;
+#endif // (__ARM_FEATURE_MVE & 2)
+
 #if __ARM_FEATURE_SVE
     if (cpu_arm_sve_vlenb() != 16)
         support_packing = false;
@@ -39,6 +43,60 @@ ReLU_arm::ReLU_arm()
 #endif
 }
 
+#if (__ARM_FEATURE_MVE & 2)
+template<bool bf16>
+static int relu_16s(Mat& bottom_top_blob, float slope, const Option& opt)
+{
+    int channels = bottom_top_blob.c;
+    int size = bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < channels; q++)
+    {
+        if (slope == 0.f)
+        {
+            // fp16 and bf16 share the sign bit
+            short* ptr = bottom_top_blob.channel(q);
+            int16x8_t _zero = vdupq_n_s16(0);
+            for (int i = 0; i < size; i += 8)
+            {
+                mve_pred16_t _mask = vctp16q(size - i);
+                int16x8_t _p = vld1q_s16(ptr + i);
+                _p = vmaxq_s16(_p, _zero);
+                vst1q_p_s16(ptr + i, _p, _mask);
+            }
+        }
+        else if (!bf16 && opt.use_fp16_arithmetic)
+        {
+            __fp16* ptr = bottom_top_blob.channel(q);
+            const __fp16 s = slope;
+            for (int i = 0; i < size; i += 8)
+            {
+                mve_pred16_t _mask = vctp16q(size - i);
+                float16x8_t _p = vld1q_f16(ptr + i);
+                mve_pred16_t _lemask = vcmpleq_n_f16(_p, 0.f);
+                _p = vmulq_m_n_f16(_p, _p, s, _lemask);
+                vst1q_p_f16(ptr + i, _p, _mask);
+            }
+        }
+        else
+        {
+            unsigned short* ptr = bottom_top_blob.channel(q);
+            for (int i = 0; i < size; i += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - i);
+                float32x4_t _p = load_16s<bf16>(ptr + i);
+                mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
+                _p = vmulq_m_n_f32(_p, _p, slope, _lemask);
+                store_16s<bf16>(ptr + i, _p, _mask);
+            }
+        }
+    }
+
+    return 0;
+}
+#endif // (__ARM_FEATURE_MVE & 2)
+
 int ReLU_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 {
     int elembits = bottom_top_blob.elembits();
@@ -46,7 +104,10 @@ int ReLU_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
     if (elembits == 8)
         return forward_inplace_int8(bottom_top_blob, opt);
 
-#if NCNN_ARM82
+#if (__ARM_FEATURE_MVE & 2)
+    if (opt.use_fp16_storage && elembits == 16)
+        return relu_16s<false>(bottom_top_blob, slope, opt);
+#elif NCNN_ARM82
     if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
         return forward_inplace_fp16s(bottom_top_blob, opt);
 #endif
@@ -295,6 +356,9 @@ int ReLU_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) con
 #if NCNN_BF16
 int ReLU_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) const
 {
+#if (__ARM_FEATURE_MVE & 2)
+    return relu_16s<true>(bottom_top_blob, slope, opt);
+#else
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
     int d = bottom_top_blob.d;
@@ -540,6 +604,7 @@ int ReLU_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
     }
 
     return 0;
+#endif // (__ARM_FEATURE_MVE & 2)
 }
 #endif // NCNN_BF16
 
