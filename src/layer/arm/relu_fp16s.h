@@ -110,13 +110,14 @@ static int relu_fp16s(Mat& bottom_top_blob, float slope, const Option& opt)
             __fp16* ptr = bottom_top_blob.channel(q);
 
 #if (__ARM_FEATURE_MVE & 2)
-            for (int i = 0; i < size; i += 4)
+            const __fp16 s = slope;
+            for (int i = 0; i < size; i += 8)
             {
-                mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr + i));
-                mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
-                _p = vmulq_m_n_f32(_p, _p, slope, _lemask);
-                vstrhq_p_u32((unsigned short*)ptr + i, float2half(_p), _mask);
+                mve_pred16_t _mask = vctp16q(size - i);
+                float16x8_t _p = vld1q_f16(ptr + i);
+                mve_pred16_t _lemask = vcmpleq_n_f16(_p, 0.f);
+                _p = vmulq_m_n_f16(_p, _p, s, _lemask);
+                vst1q_p_f16(ptr + i, _p, _mask);
             }
 #else
             float16x8_t _zero = vdupq_n_f16((__fp16)0.f);
@@ -219,31 +220,3 @@ static int relu_fp16s(Mat& bottom_top_blob, float slope, const Option& opt)
     return relu_fp16s_asimdhp(bottom_top_blob, slope, opt);
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC || (__ARM_FEATURE_MVE & 2)
 }
-
-#if (__ARM_FEATURE_MVE & 2)
-static int relu_fp16sa(Mat& bottom_top_blob, float slope, const Option& opt)
-{
-    if (slope == 0.f)
-        return relu_fp16s(bottom_top_blob, slope, opt);
-
-    int channels = bottom_top_blob.c;
-    int size = bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
-
-    #pragma omp parallel for num_threads(opt.num_threads)
-    for (int q = 0; q < channels; q++)
-    {
-        __fp16* ptr = bottom_top_blob.channel(q);
-        const __fp16 s = slope;
-        for (int i = 0; i < size; i += 8)
-        {
-            mve_pred16_t _mask = vctp16q(size - i);
-            float16x8_t _p = vld1q_f16(ptr + i);
-            mve_pred16_t _lemask = vcmpleq_n_f16(_p, 0.f);
-            _p = vmulq_m_n_f16(_p, _p, s, _lemask);
-            vst1q_p_f16(ptr + i, _p, _mask);
-        }
-    }
-
-    return 0;
-}
-#endif // (__ARM_FEATURE_MVE & 2)

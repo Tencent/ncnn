@@ -19,9 +19,4 @@ int bias_fp16s_asimdhp(Mat& bottom_top_blob, const Mat& bias_data, const Option&
     return bias_fp16s(bottom_top_blob, bias_data, opt);
 }
 
-int bias_fp16sa_asimdhp(Mat& bottom_top_blob, const Mat& bias_data, const Option& opt)
-{
-    return bias_fp16sa(bottom_top_blob, bias_data, opt);
-}
-
 } // namespace ncnn

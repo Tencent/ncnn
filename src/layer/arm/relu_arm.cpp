@@ -52,13 +52,7 @@ int ReLU_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 
 #if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
     if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
-    {
-#if (__ARM_FEATURE_MVE & 2)
-        if (opt.use_fp16_arithmetic)
-            return forward_inplace_fp16sa(bottom_top_blob, opt);
-#endif
         return forward_inplace_fp16s(bottom_top_blob, opt);
-    }
 #endif
 
 #if NCNN_BF16
@@ -301,13 +295,6 @@ int ReLU_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) con
     return relu_fp16s(bottom_top_blob, slope, opt);
 }
 #endif // NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
-
-#if (__ARM_FEATURE_MVE & 2)
-int ReLU_arm::forward_inplace_fp16sa(Mat& bottom_top_blob, const Option& opt) const
-{
-    return relu_fp16sa(bottom_top_blob, slope, opt);
-}
-#endif // (__ARM_FEATURE_MVE & 2)
 
 #if NCNN_BF16
 int ReLU_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) const

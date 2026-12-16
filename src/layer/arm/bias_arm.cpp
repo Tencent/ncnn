@@ -49,12 +49,7 @@ int Bias_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 
 #if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
     if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
-    {
-        if (opt.use_fp16_arithmetic)
-            return forward_inplace_fp16sa(bottom_top_blob, opt);
-        else
-            return forward_inplace_fp16s(bottom_top_blob, opt);
-    }
+        return forward_inplace_fp16s(bottom_top_blob, opt);
 #endif
 
 #if NCNN_BF16
@@ -112,11 +107,6 @@ int Bias_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 int Bias_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
 {
     return bias_fp16s(bottom_top_blob, bias_data, opt);
-}
-
-int Bias_arm::forward_inplace_fp16sa(Mat& bottom_top_blob, const Option& opt) const
-{
-    return bias_fp16sa(bottom_top_blob, bias_data, opt);
 }
 #endif
 

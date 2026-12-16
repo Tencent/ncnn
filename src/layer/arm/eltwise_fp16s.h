@@ -1,7 +1,9 @@
 // Copyright 2022 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC && !(__ARM_FEATURE_MVE & 2)
+#if (__ARM_FEATURE_MVE & 2)
+static int eltwise_fp16sa(const std::vector<Mat>& bottom_blobs, Mat& top_blob, int op_type, const Mat& coeffs, const Option& opt);
+#elif !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 int eltwise_fp16s_asimdhp(const std::vector<Mat>& bottom_blobs, Mat& top_blob, int op_type, const Mat& coeffs, const Option& opt);
 int eltwise_fp16sa_asimdhp(const std::vector<Mat>& bottom_blobs, Mat& top_blob, int op_type, const Mat& coeffs, const Option& opt);
 #endif
@@ -1062,6 +1064,9 @@ static int eltwise_fp16s(const std::vector<Mat>& bottom_blobs, Mat& top_blob, in
 
     return 0;
 #elif (__ARM_FEATURE_MVE & 2)
+    if (bottom_blobs.size() == 2 || op_type == Eltwise::Operation_MAX)
+        return eltwise_fp16sa(bottom_blobs, top_blob, op_type, coeffs, opt);
+
     const int n = (int)bottom_blobs.size();
     const Mat& bottom_blob = bottom_blobs[0];
     const Mat& bottom_blob1 = bottom_blobs[1];
@@ -1125,24 +1130,6 @@ static int eltwise_fp16s(const std::vector<Mat>& bottom_blobs, Mat& top_blob, in
                     const __fp16* ptrb = (const __fp16*)blob + q * blob.cstep;
                     float32x4_t _pb = half2float(vldrhq_u32((const unsigned short*)ptrb + i));
                     _p = vfmaq_n_f32(_p, _pb, coeffs[b]);
-                }
-                vstrhq_p_u32((unsigned short*)outptr + i, float2half(_p), _mask);
-            }
-        }
-        else if (op_type == Eltwise::Operation_MAX)
-        {
-            for (int i = 0; i < size; i += 4)
-            {
-                mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr + i));
-                float32x4_t _p1 = half2float(vldrhq_u32((const unsigned short*)ptr1 + i));
-                _p = vmaxnmq_f32(_p, _p1);
-                for (int b = 2; b < n; b++)
-                {
-                    const Mat& blob = bottom_blobs[b];
-                    const __fp16* ptrb = (const __fp16*)blob + q * blob.cstep;
-                    float32x4_t _pb = half2float(vldrhq_u32((const unsigned short*)ptrb + i));
-                    _p = vmaxnmq_f32(_p, _pb);
                 }
                 vstrhq_p_u32((unsigned short*)outptr + i, float2half(_p), _mask);
             }

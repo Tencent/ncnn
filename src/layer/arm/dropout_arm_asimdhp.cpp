@@ -19,9 +19,4 @@ int dropout_fp16s_asimdhp(Mat& bottom_top_blob, float scale, const Option& opt)
     return dropout_fp16s(bottom_top_blob, scale, opt);
 }
 
-int dropout_fp16sa_asimdhp(Mat& bottom_top_blob, float scale, const Option& opt)
-{
-    return dropout_fp16sa(bottom_top_blob, scale, opt);
-}
-
 } // namespace ncnn
