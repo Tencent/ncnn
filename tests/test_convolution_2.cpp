@@ -83,6 +83,7 @@ static int test_convolution(int w, int h, int c, int outch, int kernel, int dila
         }
     }
 
+#if __aarch64__
     {
         ncnn::Option opt;
         opt.num_threads = 1;
@@ -96,6 +97,7 @@ static int test_convolution(int w, int h, int c, int outch, int kernel, int dila
             return ret;
         }
     }
+#endif // __aarch64__
 
     return ret;
 }

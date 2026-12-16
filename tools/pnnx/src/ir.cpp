@@ -925,7 +925,6 @@ int Graph::save(const std::string& parampath, const std::string& binpath)
             {
                 fprintf(stderr, "write %s failed; output files may be incomplete\n", binpath.c_str());
                 fclose(paramfp);
-                szw.close();
                 return -1;
             }
         }
@@ -999,15 +998,16 @@ int Graph::save(const std::string& parampath, const std::string& binpath)
         fprintf(paramfp, "\n");
     }
 
-    int ret = ferror(paramfp) ? -1 : 0;
-    if (fclose(paramfp) != 0)
-        ret = -1;
-    if (szw.close() != 0)
-        ret = -1;
-    if (ret != 0)
+    const bool write_error = ferror(paramfp);
+    const int param_close = fclose(paramfp);
+    const int bin_close = szw.close();
+    if (write_error || param_close != 0 || bin_close != 0)
+    {
         fprintf(stderr, "write or close %s / %s failed; output files may be incomplete\n", parampath.c_str(), binpath.c_str());
+        return -1;
+    }
 
-    return ret;
+    return 0;
 }
 
 static std::string sanitize_identifier(const std::string& s)

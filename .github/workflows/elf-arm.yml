@@ -1,0 +1,83 @@
+name: elf-arm
+on:
+  push:
+    branches: [master]
+    paths:
+    - '.github/workflows/elf-arm.yml'
+    - 'toolchains/arm-none-eabi.toolchain.cmake'
+    - 'CMakeLists.txt'
+    - 'cmake/**'
+    - 'src/*'
+    - 'src/layer/*'
+    - 'src/layer/arm/**'
+    - 'tests/**'
+  pull_request:
+    branches: [master]
+    paths:
+    - '.github/workflows/elf-arm.yml'
+    - 'toolchains/arm-none-eabi.toolchain.cmake'
+    - 'CMakeLists.txt'
+    - 'cmake/**'
+    - 'src/*'
+    - 'src/layer/*'
+    - 'src/layer/arm/**'
+    - 'tests/**'
+concurrency:
+  group: elf-arm-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+
+jobs:
+  arm:
+    runs-on: ubuntu-latest
+    container: debian:trixie-slim
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [cortex-m0, cortex-m0plus, cortex-m3, cortex-m4, cortex-m7, cortex-m33, cortex-m55, cortex-m85]
+    steps:
+    - name: arm-gnu-toolchain
+      run: |
+        apt-get update
+        apt-get install -y --no-install-recommends git ca-certificates cmake ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi
+
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+
+    - name: build
+      if: matrix.cpu == 'cortex-m85'
+      run: |
+        mkdir build && cd build
+        cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=../toolchains/arm-none-eabi.toolchain.cmake -DARM_CPU=${{ matrix.cpu }} -DNCNN_STDIO=OFF -DNCNN_STRING=OFF ..
+        cmake --build . -j $(nproc)
+
+    - name: build tests
+      if: matrix.cpu != 'cortex-m85'
+      run: |
+        apt-get install -y --no-install-recommends qemu-user
+        mkdir build && cd build
+
+        case "${{ matrix.cpu }}" in
+          cortex-m0|cortex-m0plus|cortex-m3) float_abi=soft ;;
+          *) float_abi=hard ;;
+        esac
+
+        # reserve extra heap space for tests that exceed the qemu semihosting heap
+        echo 'SECTIONS { .heap (NOLOAD) : { end = .; . += 256M; } } INSERT AFTER .noinit;' > heap.ld
+
+        cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=../toolchains/arm-none-eabi.toolchain.cmake -DARM_CPU=${{ matrix.cpu }} -DARM_FLOAT_ABI=$float_abi -DNCNN_BUILD_TESTS=ON \
+          -DCMAKE_EXE_LINKER_FLAGS="-nostdlib++ --specs=rdimon.specs -Wl,-Ttext-segment=0x10000,-T,$PWD/heap.ld" ..
+        cmake --build . -j $(nproc)
+
+    - name: test
+      if: matrix.cpu != 'cortex-m85'
+      run: |
+        cd build
+        # qemu has one cortex-m0 model for both armv6-m targets
+        cpu=${{ matrix.cpu }}
+        if [ "$cpu" = cortex-m0plus ]; then
+          cpu=cortex-m0
+        fi
+        TESTS_EXECUTABLE_LOADER=qemu-arm TESTS_EXECUTABLE_LOADER_ARGUMENTS="-cpu;$cpu" ctest --output-on-failure -j $(nproc)

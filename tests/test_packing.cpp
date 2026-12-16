@@ -493,6 +493,36 @@ static int test_packing_3()
            ;
 }
 
+#if NCNN_ARM86SVE
+static int test_packing_sve(const ncnn::Mat& a, int vlenb)
+{
+    const int packn_w = vlenb / 4;
+    const int packn_h = vlenb / 2;
+
+    return 0
+           || test_packing_cpu_fp32(a, 1, packn_w)
+           || test_packing_cpu_fp32(a, packn_w, 1)
+           || test_packing_cpu_fp16(a, 1, packn_h)
+           || test_packing_cpu_fp16(a, packn_h, 1)
+           || test_packing_cpu_int8(a, 1, vlenb)
+           || test_packing_cpu_int8(a, vlenb, 1);
+}
+
+static int test_packing_sve()
+{
+    if (!ncnn::cpu_support_arm_sve())
+        return 0;
+
+    const int vlenb = ncnn::cpu_arm_sve_vlenb();
+
+    return 0
+           || test_packing_sve(RandomMat(7, 3, 2, vlenb), vlenb)
+           || test_packing_sve(RandomMat(7, 3, vlenb), vlenb)
+           || test_packing_sve(RandomMat(7, vlenb), vlenb)
+           || test_packing_sve(RandomMat(vlenb * 3), vlenb);
+}
+#endif // NCNN_ARM86SVE
+
 static int test_packing_int8()
 {
     return 0
@@ -543,6 +573,9 @@ int main()
            || test_packing_1()
            || test_packing_2()
            || test_packing_3()
+#if NCNN_ARM86SVE
+           || test_packing_sve()
+#endif // NCNN_ARM86SVE
            || test_packing_int8()
 #if NCNN_VALIDATION
            || test_packing_load_param()

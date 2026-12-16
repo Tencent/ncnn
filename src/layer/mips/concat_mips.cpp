@@ -7,7 +7,11 @@
 #include <string.h>
 
 #if __mips_msa
+#if __mips_mxu2
+#include "msa_mxu2.h"
+#else
 #include <msa.h>
+#endif // __mips_mxu2
 #include "mips_usability.h"
 #endif // __mips_msa
 

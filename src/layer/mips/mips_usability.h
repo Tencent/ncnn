@@ -6,7 +6,11 @@
 #define MIPS_USABILITY_H
 
 #if __mips_msa
+#if __mips_mxu2
+#include "msa_mxu2.h"
+#else
 #include <msa.h>
+#endif // __mips_mxu2
 #endif // __mips_msa
 
 #include <stdint.h>
@@ -40,7 +44,7 @@ static NCNN_FORCEINLINE int32_t __msa_load_w(const void* ptr)
 
 static NCNN_FORCEINLINE v4f32 __ncnn_msa_fmadd_w(v4f32 a, v4f32 b, v4f32 c)
 {
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
+#if !__mips_mxu2 && defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
     return __builtin_msa_fmadd_w(c, b, a);
 #else
     return __msa_fmadd_w(a, b, c);
@@ -49,7 +53,7 @@ static NCNN_FORCEINLINE v4f32 __ncnn_msa_fmadd_w(v4f32 a, v4f32 b, v4f32 c)
 
 static NCNN_FORCEINLINE v2f64 __ncnn_msa_fmadd_d(v2f64 a, v2f64 b, v2f64 c)
 {
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
+#if !__mips_mxu2 && defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
     return __builtin_msa_fmadd_d(c, b, a);
 #else
     return __msa_fmadd_d(a, b, c);
@@ -58,7 +62,7 @@ static NCNN_FORCEINLINE v2f64 __ncnn_msa_fmadd_d(v2f64 a, v2f64 b, v2f64 c)
 
 static NCNN_FORCEINLINE v4f32 __ncnn_msa_fmsub_w(v4f32 a, v4f32 b, v4f32 c)
 {
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
+#if !__mips_mxu2 && defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
     return __builtin_msa_fmsub_w(c, b, a);
 #else
     return __msa_fmsub_w(a, b, c);
@@ -67,7 +71,7 @@ static NCNN_FORCEINLINE v4f32 __ncnn_msa_fmsub_w(v4f32 a, v4f32 b, v4f32 c)
 
 static NCNN_FORCEINLINE v2f64 __ncnn_msa_fmsub_d(v2f64 a, v2f64 b, v2f64 c)
 {
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
+#if !__mips_mxu2 && defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
     return __builtin_msa_fmsub_d(c, b, a);
 #else
     return __msa_fmsub_d(a, b, c);
@@ -76,7 +80,7 @@ static NCNN_FORCEINLINE v2f64 __ncnn_msa_fmsub_d(v2f64 a, v2f64 b, v2f64 c)
 
 static NCNN_FORCEINLINE v16i8 __ncnn_msa_maddv_b(v16i8 a, v16i8 b, v16i8 c)
 {
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
+#if !__mips_mxu2 && defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
     return __builtin_msa_maddv_b(c, b, a);
 #else
     return __msa_maddv_b(a, b, c);
@@ -85,7 +89,7 @@ static NCNN_FORCEINLINE v16i8 __ncnn_msa_maddv_b(v16i8 a, v16i8 b, v16i8 c)
 
 static NCNN_FORCEINLINE v8i16 __ncnn_msa_maddv_h(v8i16 a, v8i16 b, v8i16 c)
 {
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
+#if !__mips_mxu2 && defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
     return __builtin_msa_maddv_h(c, b, a);
 #else
     return __msa_maddv_h(a, b, c);
@@ -94,7 +98,7 @@ static NCNN_FORCEINLINE v8i16 __ncnn_msa_maddv_h(v8i16 a, v8i16 b, v8i16 c)
 
 static NCNN_FORCEINLINE v4i32 __ncnn_msa_maddv_w(v4i32 a, v4i32 b, v4i32 c)
 {
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
+#if !__mips_mxu2 && defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
     return __builtin_msa_maddv_w(c, b, a);
 #else
     return __msa_maddv_w(a, b, c);
@@ -103,7 +107,7 @@ static NCNN_FORCEINLINE v4i32 __ncnn_msa_maddv_w(v4i32 a, v4i32 b, v4i32 c)
 
 static NCNN_FORCEINLINE v2i64 __ncnn_msa_maddv_d(v2i64 a, v2i64 b, v2i64 c)
 {
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
+#if !__mips_mxu2 && defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
     return __builtin_msa_maddv_d(c, b, a);
 #else
     return __msa_maddv_d(a, b, c);
@@ -112,7 +116,7 @@ static NCNN_FORCEINLINE v2i64 __ncnn_msa_maddv_d(v2i64 a, v2i64 b, v2i64 c)
 
 static NCNN_FORCEINLINE v16i8 __ncnn_msa_msubv_b(v16i8 a, v16i8 b, v16i8 c)
 {
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
+#if !__mips_mxu2 && defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
     return __builtin_msa_msubv_b(c, b, a);
 #else
     return __msa_msubv_b(a, b, c);
@@ -121,7 +125,7 @@ static NCNN_FORCEINLINE v16i8 __ncnn_msa_msubv_b(v16i8 a, v16i8 b, v16i8 c)
 
 static NCNN_FORCEINLINE v8i16 __ncnn_msa_msubv_h(v8i16 a, v8i16 b, v8i16 c)
 {
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
+#if !__mips_mxu2 && defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
     return __builtin_msa_msubv_h(c, b, a);
 #else
     return __msa_msubv_h(a, b, c);
@@ -130,7 +134,7 @@ static NCNN_FORCEINLINE v8i16 __ncnn_msa_msubv_h(v8i16 a, v8i16 b, v8i16 c)
 
 static NCNN_FORCEINLINE v4i32 __ncnn_msa_msubv_w(v4i32 a, v4i32 b, v4i32 c)
 {
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
+#if !__mips_mxu2 && defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
     return __builtin_msa_msubv_w(c, b, a);
 #else
     return __msa_msubv_w(a, b, c);
@@ -139,7 +143,7 @@ static NCNN_FORCEINLINE v4i32 __ncnn_msa_msubv_w(v4i32 a, v4i32 b, v4i32 c)
 
 static NCNN_FORCEINLINE v2i64 __ncnn_msa_msubv_d(v2i64 a, v2i64 b, v2i64 c)
 {
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
+#if !__mips_mxu2 && defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 8 || (__GNUC__ == 8 && __GNUC_MINOR__ < 5))
     return __builtin_msa_msubv_d(c, b, a);
 #else
     return __msa_msubv_d(a, b, c);
@@ -149,26 +153,38 @@ static NCNN_FORCEINLINE v2i64 __ncnn_msa_msubv_d(v2i64 a, v2i64 b, v2i64 c)
 /* float type data load instructions */
 static NCNN_FORCEINLINE v4f32 __msa_fill_w_f32(float val)
 {
+#if __mips_mxu2
+    return _mx128_mffpu_w(val);
+#else
     ncnn::FloatInt fi_tmpval = {.f = val};
     return (v4f32)__msa_fill_w(fi_tmpval.i);
+#endif
 }
 
 static NCNN_FORCEINLINE v4f32 __ncnn_msa_comp_rsqrt1_w(const v4f32& _x)
 {
+#if __mips_mxu2
+    return __msa_frsqrt_w(_x);
+#else
     v4f32 _y = __msa_frsqrt_w(_x);
     v4f32 _t = __msa_fmul_w(_x, _y);
     _t = __msa_fsub_w(__msa_fill_w_f32(3.f), __msa_fmul_w(_t, _y));
     _y = __msa_fmul_w(_y, __msa_fmul_w(_t, __msa_fill_w_f32(0.5f)));
     return _y;
+#endif
 }
 
 static NCNN_FORCEINLINE v4f32 __ncnn_msa_comp_rsqrt_w(const v4f32& _x)
 {
+#if __mips_mxu2
+    return __msa_frsqrt_w(_x);
+#else
     v4f32 _y = __ncnn_msa_comp_rsqrt1_w(_x);
     v4f32 _t = __msa_fmul_w(_x, _y);
     _t = __msa_fsub_w(__msa_fill_w_f32(3.f), __msa_fmul_w(_t, _y));
     _y = __msa_fmul_w(_y, __msa_fmul_w(_t, __msa_fill_w_f32(0.5f)));
     return _y;
+#endif
 }
 
 static NCNN_FORCEINLINE v4i32 __msa_set_w(int v0, int v1, int v2, int v3)
@@ -204,19 +220,28 @@ static NCNN_FORCEINLINE v4i32 __msa_loadl_d(const void* ptr)
 static NCNN_FORCEINLINE void __msa_storel_d(const v4i32& v, void* ptr)
 {
     // Store low 64 bits only; callers must not require the upper 64 bits.
+#if __mips64
     int64_t val = __msa_copy_s_d((v2i64)v, 0);
     memcpy(ptr, &val, sizeof(int64_t));
+#else
+    int32_t val[2] = {__msa_copy_s_w(v, 0), __msa_copy_s_w(v, 1)};
+    memcpy(ptr, val, sizeof(val));
+#endif
 }
 
 static NCNN_FORCEINLINE v4i32 __msa_fill_d_ptr(const void* ptr)
 {
 #if __mips64
-    return (v4i32)__msa_fill_d(*(const int64_t*)ptr);
+    int64_t val;
+    memcpy(&val, ptr, sizeof(int64_t));
+    return (v4i32)__msa_fill_d(val);
 #else
-    const int* ptr32 = (const int*)ptr;
-    v4i32 _v = __msa_fill_w(ptr32[0]);
-    _v = __msa_insert_w(_v, 1, ptr32[1]);
+    v4i32 _v = __msa_loadl_d(ptr);
+#if __mips_mxu2
+    return (v4i32)_mx128_repi_d((v2i64)_v, 0);
+#else
     return (v4i32)__msa_ilvr_d((v2i64)_v, (v2i64)_v);
+#endif
 #endif
 }
 
@@ -229,9 +254,13 @@ static NCNN_FORCEINLINE float __msa_reduce_fmax_w(v4f32 _v)
     // swap within pair: {max(f1,f3), max(f0,f2), ...}
     _s = (v4f32)__msa_shf_w((v4i32)_v, _MSA_SHUFFLE(2, 3, 0, 1));
     _v = __msa_fmax_w(_v, _s); // {max(f0,f1,f2,f3), ...}
+#if __mips_mxu2
+    return _mx128_mtfpu_w(_v, 0);
+#else
     float result;
     memcpy(&result, &_v, sizeof(float));
     return result;
+#endif
 }
 
 static NCNN_FORCEINLINE float __msa_reduce_fadd_w(v4f32 _v)
@@ -243,9 +272,13 @@ static NCNN_FORCEINLINE float __msa_reduce_fadd_w(v4f32 _v)
     // swap within pair: {f1+f3, f0+f2, ...}
     _s = (v4f32)__msa_shf_w((v4i32)_v, _MSA_SHUFFLE(2, 3, 0, 1));
     _v = __msa_fadd_w(_v, _s); // {f0+f1+f2+f3, ...}
+#if __mips_mxu2
+    return _mx128_mtfpu_w(_v, 0);
+#else
     float result;
     memcpy(&result, &_v, sizeof(float));
     return result;
+#endif
 }
 
 static NCNN_FORCEINLINE int __msa_reduce_add_w(v4i32 _v)
@@ -257,6 +290,7 @@ static NCNN_FORCEINLINE int __msa_reduce_add_w(v4i32 _v)
     return __msa_copy_s_w(_v, 0);
 }
 
+#if !__mips_mxu2
 static NCNN_FORCEINLINE int __msa_cfcmsa_msacsr()
 {
     int v;
@@ -274,6 +308,7 @@ static NCNN_FORCEINLINE void __msa_ctcmsa_msacsr(int v)
                  : "r"(v)
                  :);
 }
+#endif // !__mips_mxu2
 #endif // __mips_msa
 
 static NCNN_FORCEINLINE signed char float2int8(float v)

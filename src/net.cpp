@@ -527,6 +527,19 @@ int NetPrivate::convert_layout(Mat& bottom_blob, const Layer* layer, const Optio
 
         if (layer->support_packing)
         {
+            // clang-format off
+            // *INDENT-OFF*
+#if NCNN_ARM86SVE
+            // layers with fixed neon packing disable support_packing for wider sve vectors
+            const int vlenb = ncnn::cpu_arm_sve_vlenb();
+            if (vlenb > 16 && (elembits == 32 || elembits == 16 || elembits == 8))
+            {
+                const int packn = vlenb * 8 / elembits;
+                if (elemcount % packn == 0)
+                    dst_elempack = packn;
+            }
+            else
+#endif // NCNN_ARM86SVE
             if (elembits == 32)
             {
 #if NCNN_AVX512
@@ -555,7 +568,7 @@ int NetPrivate::convert_layout(Mat& bottom_blob, const Layer* layer, const Optio
                     dst_elempack = 4;
 #endif
             }
-            if (elembits == 16)
+            else if (elembits == 16)
             {
 #if NCNN_ARM82
                 if (elemcount % 8 == 0 && ncnn::cpu_support_arm_asimdhp() && opt.use_fp16_arithmetic && layer->support_fp16_storage)
@@ -590,8 +603,8 @@ int NetPrivate::convert_layout(Mat& bottom_blob, const Layer* layer, const Optio
                     dst_elempack = 8;
                 else if (elemcount % 4 == 0)
                     dst_elempack = 4;
-#elif NCNN_MSA
-                if (elemcount % 8 == 0 && ncnn::cpu_support_mips_msa() && opt.use_bf16_storage && layer->support_bf16_storage)
+#elif NCNN_MSA || NCNN_MXU2
+                if (elemcount % 8 == 0 && (ncnn::cpu_support_mips_msa() || ncnn::cpu_support_mips_mxu2()) && opt.use_bf16_storage && layer->support_bf16_storage)
                     dst_elempack = 8;
                 else if (elemcount % 4 == 0)
                     dst_elempack = 4;
@@ -600,7 +613,7 @@ int NetPrivate::convert_layout(Mat& bottom_blob, const Layer* layer, const Optio
                     dst_elempack = 4;
 #endif
             }
-            if (elembits == 8)
+            else if (elembits == 8)
             {
 #if NCNN_RVV || NCNN_XTHEADVECTOR
                 const int packn = ncnn::cpu_riscv_vlenb() / 1;
@@ -611,11 +624,13 @@ int NetPrivate::convert_layout(Mat& bottom_blob, const Layer* layer, const Optio
                     dst_elempack = 8;
 #endif
             }
+            // *INDENT-ON*
+            // clang-format on
 
             if (layer->support_any_packing)
             {
                 // layer handles pack/unpack
-                dst_elempack = bottom_blob.elempack;
+                dst_elempack = std::min(dst_elempack, bottom_blob.elempack);
             }
         }
     }
