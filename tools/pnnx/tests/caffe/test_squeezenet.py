@@ -11,7 +11,7 @@ import shutil
 import numpy as np
 import torch
 
-from test_utils import compare, ncnn_inference, run
+from test_utils import compare, convert, ncnn_inference, run
 
 
 def test(args):
@@ -39,10 +39,7 @@ def test(args):
     results = []
     for fp16 in (0, 1):
         prefix = 'squeezenet_fp%d' % (16 if fp16 else 32)
-        run([pnnx, 'squeezenet_v1.1.prototxt', 'optlevel=2', 'fp16=%d' % fp16,
-             'pnnxparam=' + prefix + '.pnnx.param', 'pnnxbin=' + prefix + '.pnnx.bin',
-             'pnnxpy=' + prefix + '_pnnx.py', 'ncnnparam=' + prefix + '.ncnn.param',
-             'ncnnbin=' + prefix + '.ncnn.bin', 'ncnnpy=' + prefix + '_ncnn.py'])
+        convert(pnnx, 'squeezenet_v1.1.prototxt', prefix, fp16)
         actual = ncnn_inference(prefix + '.ncnn.param', prefix + '.ncnn.bin', x)
         # the unified exporter retains the singleton spatial dimensions;
         # legacy caffe2ncnn global pooling emits a vector instead

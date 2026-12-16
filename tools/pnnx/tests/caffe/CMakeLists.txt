@@ -23,6 +23,7 @@ pnnx_caffe_add_test(squeezenet
     --caffe2ncnn ${CAFFE2NCNN_EXECUTABLE}
     --model-dir ${CAFFE_TEST_MODEL_DIR})
 pnnx_caffe_add_test(operators ${caffe_test_protobuf_args})
+pnnx_caffe_add_test(graph ${caffe_test_protobuf_args})
 pnnx_caffe_add_test(names ${caffe_test_protobuf_args})
 
 # Export failure tests create their own temporary output directory.

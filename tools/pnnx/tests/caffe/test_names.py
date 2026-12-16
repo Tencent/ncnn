@@ -10,8 +10,7 @@ import subprocess
 
 import torch
 
-from test_utils import blob, inference, layer
-from test_utils import compare, run
+from test_utils import blob, compare, convert, inference, layer
 
 
 def input_layer(name, shape):
@@ -73,10 +72,7 @@ def test(args):
         Path(name + '.caffemodel').write_bytes(encoded)
         for fp16 in (0, 1):
             prefix = name + '_fp%d' % fp16
-            run([pnnx, name + '.prototxt', 'optlevel=2', 'fp16=%d' % fp16,
-                 'pnnxparam=' + prefix + '.pnnx.param', 'pnnxbin=' + prefix + '.pnnx.bin',
-                 'pnnxpy=' + prefix + '_pnnx.py', 'ncnnparam=' + prefix + '.ncnn.param',
-                 'ncnnbin=' + prefix + '.ncnn.bin', 'ncnnpy=' + prefix + '_ncnn.py'])
+            convert(pnnx, name + '.prototxt', prefix, fp16)
             pytorch, actual = inference(prefix, values)
             assert len(pytorch) == len(actual) == len(references)
             for i, reference in enumerate(references):

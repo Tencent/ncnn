@@ -11,9 +11,7 @@ import subprocess
 
 import torch
 
-from test_utils import inputs
-from test_utils import layer, inference
-from test_utils import compare, run
+from test_utils import compare, convert, inference, inputs, layer
 
 
 def test(args):
@@ -52,10 +50,7 @@ def test(args):
             ref = torch.tensor([[label, score, .3, .4, .7, .6]])
             for fp16 in (0, 1):
                 prefix = name + '_fp%d' % fp16
-                run([pnnx, name + '.prototxt', 'optlevel=2', 'fp16=%d' % fp16,
-                     'pnnxparam=' + prefix + '.pnnx.param', 'pnnxbin=' + prefix + '.pnnx.bin',
-                     'pnnxpy=' + prefix + '_pnnx.py', 'ncnnparam=' + prefix + '.ncnn.param',
-                     'ncnnbin=' + prefix + '.ncnn.bin', 'ncnnpy=' + prefix + '_ncnn.py'])
+                convert(pnnx, name + '.prototxt', prefix, fp16)
                 pytorch, actual = inference(prefix, values)
                 assert len(pytorch) == len(actual) == 1
                 assert torch.equal(pytorch[0][:, 0], ref[:, 0])

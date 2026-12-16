@@ -13,7 +13,7 @@ import subprocess
 import torch
 import torch.nn.functional as F
 
-from test_utils import blob, compare, inference, input_layer, layer, run
+from test_utils import blob, compare, convert, inference, input_layer, layer
 
 
 def caffe_pool(x, average, kernel=3, stride=2, pad=1):
@@ -43,18 +43,8 @@ def caffe_pool(x, average, kernel=3, stride=2, pad=1):
     return result
 
 
-def test(args):
-    pnnx = shutil.which(args.pnnx)
-    protoc = shutil.which(args.protoc)
-    assert pnnx and protoc, 'pnnx and protoc are required'
-    schema = Path(args.schema).resolve()
-    output = Path(args.output_dir).resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    os.chdir(output)
-    torch.manual_seed(0)
-    torch.set_num_threads(1)
+def convolution_cases(x):
     cases = []
-    x = torch.rand(1, 4, 7, 8) * 2 - 1
     for kind, groups in [('Convolution', 1), ('Convolution', 2), ('ConvolutionDepthwise', 4), ('DepthwiseConvolution', 4)]:
         weight = torch.rand(4, 4 // groups, 3, 3) - .5
         bias = torch.rand(4) - .5
@@ -101,6 +91,11 @@ def test(args):
     weights = layer('deconv', 'Deconvolution', [], [], blob(weight) + blob(bias))
     cases.append(('deconv_depthwise', proto, weights, x,
                   [F.conv_transpose2d(x, weight, bias, groups=4)], []))
+    return cases
+
+
+def normalization_cases(x):
+    cases = []
     for shared in (False, True):
         slope = torch.rand(1 if shared else 4)
         proto = input_layer(x.shape) + layer('prelu', 'PReLU', ['data'], ['out'],
@@ -178,7 +173,7 @@ def test(args):
     scale = torch.rand(4)
     proto = input_layer(x.shape) + layer('scale_input', 'Input', [], ['scale'], 'input_param { shape { dim: 4 } }')
     proto += layer('scale', 'Scale', ['data', 'scale'], ['out'], 'scale_param { axis: 1 bias_term: false }')
-    # Scale's parameter tensor has no batch dimension. The generic runner below
+    # scale's parameter tensor has no batch dimension. The generic runner below
     # accepts per-case input batch-axis declarations for such auxiliary inputs
     cases.append(('scale_second_input', proto, '', [x, scale], [x * scale.reshape(1, 4, 1, 1)], []))
     for dynamic in (False, True):
@@ -200,6 +195,11 @@ def test(args):
             name = 'scale_%s_spatial_bias%d' % ('second_input' if dynamic else 'static', bias_term)
             reference = x * scale + bias if bias_term else x * scale
             cases.append((name, proto, weights, [x, scale] if dynamic else x, [reference], []))
+    return cases
+
+
+def pooling_cases(x):
+    cases = []
     for average in (False, True):
         for shape in ((1, 4, 7, 8), (1, 4, 8, 7)):
             value = torch.rand(shape) * 2 - 1
@@ -210,8 +210,8 @@ def test(args):
     proto = input_layer(value.shape) + layer('pool', 'Pooling', ['data'], ['out'],
         'pooling_param { pool: MAX kernel_size: 3 stride: 2 pad: 2 }')
     cases.append(('pool_large_pad', proto, '', value, [caffe_pool(value, False, pad=2)], []))
-    # With stride larger than the kernel, Caffe retains empty trailing windows
-    # when pad=0. Exercise both the values and a shape-sensitive consumer.
+    # with stride larger than the kernel, Caffe retains empty trailing windows
+    # when pad=0. Exercise both the values and a shape-sensitive consumer
     for shape in ((1, 1, 4, 4), (1, 2, 4, 5), (1, 2, 5, 4)):
         value = torch.arange(math.prod(shape), dtype=torch.float32).reshape(shape)
         reference = caffe_pool(value, False, kernel=1, stride=2, pad=0)
@@ -233,6 +233,11 @@ def test(args):
             'pooling_param { pool: %s kernel_h: 2 kernel_w: 3 stride_h: 5 stride_w: 3 pad_h: 0 pad_w: 1 }' % ('AVE' if average else 'MAX'))
         cases.append(('pool_asymmetric_clip%d' % average, proto, '', value,
             [caffe_pool(value, average, kernel=(2, 3), stride=(5, 3), pad=(0, 1))], []))
+    return cases
+
+
+def linear_batchnorm_cases(x):
+    cases = []
     for transpose in (False, True):
         weight = torch.rand(5, x[0].numel()) - .5
         bias = torch.rand(5) - .5
@@ -285,6 +290,11 @@ def test(args):
         weights = layer('bn', 'BN', [], [], blob(affine_scale) + blob(affine_bias))
         ref = value * affine_scale.reshape(broadcast_shape) + affine_bias.reshape(broadcast_shape)
         cases.append(('bn_affine_rank%d' % len(shape), proto, weights, value, [ref], []))
+    return cases
+
+
+def graph_cases(x):
+    cases = []
     # shape override must affect execution, including an inplace write and a
     # branch that still reads the original input
     proto = input_layer((1, 4, 3, 3)) + layer('relu', 'ReLU', ['data'], ['relu'])
@@ -371,6 +381,11 @@ def test(args):
     cases.append(('arithmetic_repeated_softplus_threshold', proto, '', value, [(soft * mask).flatten(1)], []))
     proto = input_layer(x.shape) + layer('softmax', 'Softmax', ['data'], ['out'], 'softmax_param { axis: -1 }')
     cases.append(('softmax_negative_axis', proto, '', x, [F.softmax(x, dim=-1)], []))
+    return cases
+
+
+def pointwise_cases(x):
+    cases = []
     # exercise omitted parameter messages and explicit source-only fields in
     # level2 rewrites. Negative inputs distinguish leaky ReLU from ReLU
     for name, kind, params, ref in [
@@ -464,6 +479,11 @@ def test(args):
             'threshold_param { threshold: %s }' % threshold)
         cases.append(('Threshold_boundary_%s' % threshold, proto, '', value,
             [(value > threshold).float()], []))
+    return cases
+
+
+def layout_cases(x):
+    cases = []
     proto = input_layer(x.shape) + layer('reshape', 'Reshape', ['data'], ['flat'],
         'reshape_param { shape { dim: 0 dim: 4 dim: -1 } }')
     proto += layer('permute', 'Permute', ['flat'], ['out'], 'permute_param { order: 0 order: 2 order: 1 }')
@@ -503,7 +523,7 @@ def test(args):
     proto = input_layer(x.shape) + layer('target_input', 'Input', [], ['target'],
         'input_param { shape { dim: 1 dim: 4 dim: 3 dim: 4 } }')
     proto += layer('crop', 'Crop', ['data', 'target'], ['out'], 'crop_param { axis: 2 offset: 1 offset: 2 }')
-    # The reference contributes only its shape, but model inputs are preserved.
+    # the reference contributes only its shape, but model inputs are preserved
     cases.append(('crop', proto, '', [x, torch.zeros(1, 4, 3, 4)], [x[:, :, 1:4, 2:6]], []))
     for name, value, target_shape, params, reference in [
         ('crop_rank2', torch.arange(8.).reshape(1, 8), (1, 4),
@@ -514,7 +534,7 @@ def test(args):
             'input_param { shape { %s } }' % ' '.join('dim: %d' % d for d in target_shape))
         proto += layer('crop', 'Crop', ['data', 'target'], ['out'], 'crop_param { %s }' % params)
         cases.append((name, proto, '', [value, torch.zeros(target_shape)], [reference], []))
-    # PSPNet Caffe: shrink is floor((size-1)/factor)+1; zoom scales the
+    # pspnet caffe shrink is floor((size-1)/factor)+1; zoom scales the
     # intervals between corner pixels. Negative padding crops both dimensions
     for name, params, cropped, size in [
         ('interp_zoom', 'zoom_factor: 2', x, (13, 15)),
@@ -525,30 +545,10 @@ def test(args):
         ('interp_singleton', 'height: 1 width: 1', x, (1, 1))]:
         proto = input_layer(x.shape) + layer('interp', 'Interp', ['data'], ['out'], 'interp_param { %s }' % params)
         cases.append((name, proto, '', x, [F.interpolate(cropped, size=size, mode='bilinear', align_corners=True)], []))
-    results = []
-    for name, proto, weights, value, reference, options in cases:
-        if args.filter and not re.search(args.filter, name):
-            continue
-        Path(name + '.prototxt').write_text(proto)
-        encoded = subprocess.run([protoc, '--proto_path=' + str(schema.parent), '--encode=caffe.NetParameter', str(schema)],
-                                 input=weights.encode(), stdout=subprocess.PIPE, check=True).stdout
-        Path(name + '.caffemodel').write_bytes(encoded)
-        for fp16 in (0, 1):
-            prefix = name + '_fp%d' % fp16
-            run([pnnx, name + '.prototxt', 'optlevel=2', 'fp16=%d' % fp16,
-                 'pnnxparam=' + prefix + '.pnnx.param', 'pnnxbin=' + prefix + '.pnnx.bin',
-                 'pnnxpy=' + prefix + '_pnnx.py', 'ncnnparam=' + prefix + '.ncnn.param',
-                 'ncnnbin=' + prefix + '.ncnn.bin', 'ncnnpy=' + prefix + '_ncnn.py'] + options)
-            axes = [0, None] if name.startswith('scale_second_input') else None
-            pytorch, actual = inference(prefix, value, axes)
-            assert len(actual) == len(pytorch) == len(reference)
-            for i, ref in enumerate(reference):
-                if name.startswith('Threshold'):
-                    assert pytorch[i].dtype == ref.dtype == torch.float32
-                    assert actual[i].dtype == torch.float32
-                results.append(compare(prefix + '/torch/%d' % i, pytorch[i], ref, 0))
-                # ncnn omits precisely the leading batch dimension
-                results.append(compare(prefix + '/ncnn/%d' % i, actual[i], ref[0], fp16))
+    return cases
+
+
+def test_invalid_models(pnnx, x, results):
     # invalid inputs must fail as Caffe input, without falling back to ONNX
     errors = [('missing', None, None), ('malformed', 'layer {', b''),
               ('missing_weights', input_layer(x.shape), None),
@@ -595,20 +595,67 @@ def test(args):
                 assert reason in result.stderr, result.stderr
                 assert result.stderr.count('caffe layer invalid_op') == 1, result.stderr
         results.append(dict(name=name, passed=True))
+
+
+def test_model_path(pnnx, x, results):
     directory = Path('models.测试 with spaces')
     directory.mkdir(exist_ok=True)
     path = directory / 'network.v1.prototxt'
     path.write_text(input_layer(x.shape) + layer('relu', 'ReLU', ['data'], ['out']))
     path.with_suffix('.caffemodel').write_bytes(b'')
     prefix = 'path_case'
-    run([pnnx, str(path), 'optlevel=2', 'fp16=0',
-         'pnnxparam=' + prefix + '.pnnx.param', 'pnnxbin=' + prefix + '.pnnx.bin',
-         'pnnxpy=' + prefix + '_pnnx.py', 'ncnnparam=' + prefix + '.ncnn.param',
-         'ncnnbin=' + prefix + '.ncnn.bin', 'ncnnpy=' + prefix + '_ncnn.py'])
+    convert(pnnx, str(path), prefix)
     pytorch, actual = inference(prefix, x)
     assert len(pytorch) == len(actual) == 1
     results.append(compare(prefix + '/torch', pytorch[0], x.relu(), 0))
     results.append(compare(prefix + '/ncnn', actual[0], x[0].relu(), 0))
+
+
+def test(args):
+    pnnx = shutil.which(args.pnnx)
+    protoc = shutil.which(args.protoc)
+    assert pnnx and protoc, 'pnnx and protoc are required'
+    schema = Path(args.schema).resolve()
+    output = Path(args.output_dir).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    os.chdir(output)
+    torch.manual_seed(0)
+    torch.set_num_threads(1)
+    cases = []
+    x = torch.rand(1, 4, 7, 8) * 2 - 1
+    cases.extend(convolution_cases(x))
+    cases.extend(normalization_cases(x))
+    cases.extend(pooling_cases(x))
+    cases.extend(linear_batchnorm_cases(x))
+    cases.extend(graph_cases(x))
+    cases.extend(pointwise_cases(x))
+    cases.extend(layout_cases(x))
+
+    results = []
+    for name, proto, weights, value, reference, options in cases:
+        if args.filter and not re.search(args.filter, name):
+            continue
+        Path(name + '.prototxt').write_text(proto)
+        encoded = subprocess.run([protoc, '--proto_path=' + str(schema.parent), '--encode=caffe.NetParameter', str(schema)],
+                                 input=weights.encode(), stdout=subprocess.PIPE, check=True).stdout
+        Path(name + '.caffemodel').write_bytes(encoded)
+        for fp16 in (0, 1):
+            prefix = name + '_fp%d' % fp16
+            convert(pnnx, name + '.prototxt', prefix, fp16, options=options)
+            axes = [0, None] if name.startswith('scale_second_input') else None
+            pytorch, actual = inference(prefix, value, axes)
+            assert len(actual) == len(pytorch) == len(reference)
+            for i, ref in enumerate(reference):
+                if name.startswith('Threshold'):
+                    assert pytorch[i].dtype == ref.dtype == torch.float32
+                    assert actual[i].dtype == torch.float32
+                results.append(compare(prefix + '/torch/%d' % i, pytorch[i], ref, 0))
+                # ncnn omits precisely the leading batch dimension
+                results.append(compare(prefix + '/ncnn/%d' % i, actual[i], ref[0], fp16))
+
+    test_invalid_models(pnnx, x, results)
+    test_model_path(pnnx, x, results)
+
     report = dict(results=results, passed=sum(r['passed'] for r in results),
                   failed=sum(not r['passed'] for r in results),
                   skipped=sum(bool(args.filter and not re.search(args.filter, c[0])) for c in cases))

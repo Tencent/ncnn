@@ -14,8 +14,7 @@ from unittest import mock
 
 import torch
 
-from test_utils import inputs, layer, inference
-from test_utils import compare, run
+from test_utils import compare, convert, inference, inputs, layer
 
 
 def prior_reference(height, width, image_h, image_w, min_sizes, max_sizes,
@@ -109,7 +108,7 @@ def test(args):
                   torch.tensor([boxes, variances]).reshape(1, 2, -1)]
         if rows:
             ref = torch.tensor(rows).reshape(1, 1, -1, 7)
-            # Caffe emits class-major rows; native ncnn emits globally sorted rows
+            # caffe emits class-major rows; native ncnn emits globally sorted rows
             native = torch.tensor(sorted(rows, key=lambda row: -row[2]))[:, 1:]
         else:
             ref = torch.full((1, 1, 1, 7), -1.)
@@ -173,17 +172,14 @@ def test(args):
                 assert 'normalized class probabilities' in result.stderr and 'unsupported' in result.stderr, result.stderr
                 runtime_warnings += 1
                 continue
-            run([pnnx, name + '.prototxt', 'optlevel=2', 'fp16=%d' % fp16,
-                 'pnnxparam=' + prefix + '.pnnx.param', 'pnnxbin=' + prefix + '.pnnx.bin',
-                 'pnnxpy=' + prefix + '_pnnx.py', 'ncnnparam=' + prefix + '.ncnn.param',
-                 'ncnnbin=' + prefix + '.ncnn.bin', 'ncnnpy=' + prefix + '_ncnn.py'])
+            convert(pnnx, name + '.prototxt', prefix, fp16)
             pytorch, actual = inference(prefix, values)
             assert len(pytorch) == len(actual) == 1
             results.append(compare(prefix + '/torch', pytorch[0], ref_torch, 0))
             results.append(compare(prefix + '/ncnn', actual[0], ref_ncnn, fp16))
             if not name.startswith('prior') and ref_ncnn.numel():
-                # Exercise the generated helper too: its output batch metadata
-                # must describe native [R,6] detections without an extra axis.
+                # check that the generated helper describes native
+                # [R,6] detections without an extra axis
                 spec = importlib.util.spec_from_file_location(prefix + '_ncnn', prefix + '_ncnn.py')
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)

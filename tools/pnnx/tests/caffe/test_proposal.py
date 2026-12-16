@@ -11,9 +11,7 @@ import subprocess
 
 import torch
 
-from test_utils import inputs
-from test_utils import layer, inference
-from test_utils import compare, run
+from test_utils import compare, inference, inputs, layer
 
 
 def test(args):

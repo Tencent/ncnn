@@ -14,8 +14,7 @@ import cv2
 import numpy as np
 import torch
 
-from test_utils import ncnn_inference
-from test_utils import compare, run
+from test_utils import compare, convert, ncnn_inference, run
 
 
 def test(args):
@@ -56,10 +55,7 @@ def test(args):
     results = []
     for fp16 in (0, 1):
         prefix = 'mobilenet_ssd_fp%d' % fp16
-        run([pnnx, 'mobilenet_ssd.prototxt', 'optlevel=2', 'fp16=%d' % fp16,
-             'pnnxparam=' + prefix + '.pnnx.param', 'pnnxbin=' + prefix + '.pnnx.bin',
-             'pnnxpy=' + prefix + '_pnnx.py', 'ncnnparam=' + prefix + '.ncnn.param',
-             'ncnnbin=' + prefix + '.ncnn.bin', 'ncnnpy=' + prefix + '_ncnn.py'])
+        convert(pnnx, 'mobilenet_ssd.prototxt', prefix, fp16)
         actual = ncnn_inference(prefix + '.ncnn.param', prefix + '.ncnn.bin', x)
         spec = importlib.util.spec_from_file_location(prefix, prefix + '_pnnx.py')
         module = importlib.util.module_from_spec(spec)

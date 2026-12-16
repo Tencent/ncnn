@@ -14,7 +14,7 @@ import ncnn
 import numpy as np
 import torch
 
-from test_utils import blob, input_layer, layer, compare, run
+from test_utils import blob, compare, convert, input_layer, layer
 
 
 def reference(x, weight, bias, recurrent):
@@ -106,13 +106,19 @@ def test(args):
             Path(name + '.caffemodel').write_bytes(encoded)
             for fp16 in (0, 1):
                 prefix = name + '_fp%d' % fp16
-                run([pnnx, name + '.prototxt', 'optlevel=2', 'fp16=%d' % fp16,
-                     'pnnxparam=' + prefix + '.pnnx.param', 'pnnxbin=' + prefix + '.pnnx.bin',
-                     'pnnxpy=' + prefix + '_pnnx.py', 'ncnnparam=' + prefix + '.ncnn.param',
-                     'ncnnbin=' + prefix + '.ncnn.bin', 'ncnnpy=' + prefix + '_ncnn.py'])
+                convert(pnnx, name + '.prototxt', prefix, fp16)
                 pytorch, native = inference(prefix, x, batched)
                 results.append(compare(prefix + '/torch', pytorch, ref.unsqueeze(1) if batched else ref, 0))
                 results.append(compare(prefix + '/ncnn', native, ref, fp16))
+
+    for kind, params in [('Concat', 'concat_param { axis: 1 }'), ('Tile', 'tile_param { axis: 1 tiles: 2 }')]:
+        proto = input_layer((5, 1, input_size))
+        proto += layer('lstm', 'LSTM', ['data'], ['seq'], 'recurrent_param { num_output: 4 }')
+        proto += layer('invalid', kind, ['seq', 'seq'] if kind == 'Concat' else ['seq'], ['out'], params)
+        Path('batch_axis.prototxt').write_text(proto)
+        Path('batch_axis.caffemodel').write_bytes(encoded)
+        result = subprocess.run([pnnx, 'batch_axis.prototxt'], capture_output=True, text=True)
+        assert result.returncode != 0 and 'batch' in result.stderr and 'invalid' in result.stderr, result.stderr
 
     # continuation cannot be represented by the unchanged native LSTM protocol
     # check both supported input ranks and both mask ranks before any export

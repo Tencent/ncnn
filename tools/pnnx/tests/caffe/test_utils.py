@@ -33,6 +33,20 @@ def inputs(shapes):
         for i, shape in enumerate(shapes))
 
 
+def convert(pnnx, model, prefix, fp16=0, optlevel=2, options=()):
+    run([pnnx, model, 'optlevel=%d' % optlevel, 'fp16=%d' % fp16,
+         'pnnxparam=' + prefix + '.pnnx.param', 'pnnxbin=' + prefix + '.pnnx.bin',
+         'pnnxpy=' + prefix + '_pnnx.py', 'ncnnparam=' + prefix + '.ncnn.param',
+         'ncnnbin=' + prefix + '.ncnn.bin', 'ncnnpy=' + prefix + '_ncnn.py', *options])
+
+
+def load_module(path):
+    spec = importlib.util.spec_from_file_location(path, path + '.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def ncnn_inference(param, weight, x):
     with ncnn.Net() as net:
         net.opt.num_threads = 1
@@ -57,9 +71,7 @@ def inference(prefix, x, batch_axes=None):
     inputs = list(x) if isinstance(x, (tuple, list)) else [x]
     if batch_axes is None:
         batch_axes = [0] * len(inputs)
-    spec = importlib.util.spec_from_file_location(prefix, prefix + '_pnnx.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = load_module(prefix + '_pnnx')
     with torch.no_grad():
         result = module.Model().eval()(*inputs)
     pytorch = list(result) if isinstance(result, (tuple, list)) else [result]

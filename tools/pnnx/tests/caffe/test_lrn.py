@@ -11,12 +11,11 @@ import subprocess
 import numpy as np
 import torch
 
-from test_utils import input_layer, layer, inference
-from test_utils import compare, run
+from test_utils import compare, convert, inference, input_layer, layer
 
 
 def reference(x, within, size, alpha, beta, k):
-    # BVLC Caffe's spatial LRN averages squared windows and applies a Power
+    # bvlc caffe's spatial LRN averages squared windows and applies a Power
     # layer with shift=1; k is only used by the across-channel implementation
     # https://github.com/BVLC/caffe/blob/master/src/caffe/layers/lrn_layer.cpp
     value = x.numpy()
@@ -59,10 +58,7 @@ def test(args):
                     ref = reference(x, within, size, alpha, beta, k)
                     for fp16 in (0, 1):
                         prefix = name + '_fp%d' % fp16
-                        run([pnnx, name + '.prototxt', 'optlevel=2', 'fp16=%d' % fp16,
-                             'pnnxparam=' + prefix + '.pnnx.param', 'pnnxbin=' + prefix + '.pnnx.bin',
-                             'pnnxpy=' + prefix + '_pnnx.py', 'ncnnparam=' + prefix + '.ncnn.param',
-                             'ncnnbin=' + prefix + '.ncnn.bin', 'ncnnpy=' + prefix + '_ncnn.py'])
+                        convert(pnnx, name + '.prototxt', prefix, fp16)
                         pytorch, native = inference(prefix, x)
                         assert len(pytorch) == len(native) == 1
                         results.append(compare(prefix + '/torch', pytorch[0], ref, 0))

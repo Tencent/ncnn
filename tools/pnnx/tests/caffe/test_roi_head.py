@@ -10,12 +10,8 @@ import shutil
 import subprocess
 
 import torch
-import torch.nn.functional as F
 
-from test_utils import inputs
-from test_utils import blob, inference, layer
-from test_roi import reference
-from test_utils import compare, run
+from test_utils import blob, inputs, layer
 
 
 def test(args):
@@ -28,9 +24,6 @@ def test(args):
     os.chdir(output)
     torch.set_num_threads(1)
     torch.manual_seed(0)
-    feature = torch.arange(4 * 128 * 128).float().reshape(1, 4, 128, 128)
-    feature = (feature + torch.arange(128).float() * 127) / 65536
-    rois = torch.tensor([[0., 8., 8., 40., 40.], [0., 72., 8., 104., 40.]])
     results = []
     for kind, explicit in product(('ROIPooling', 'PSROIPooling', 'ROIAlign'), (False, True)):
         channels = 1 if kind == 'PSROIPooling' else 4
@@ -38,7 +31,7 @@ def test(args):
         weights = [torch.rand(6, width) - .5, torch.rand(6) - .5,
                    torch.rand(3, 6) - .5, torch.rand(3) - .5,
                    torch.rand(4, 6) - .5, torch.rand(4) - .5]
-        proto = inputs([feature.shape, (1, 18, 1, 2), (1, 36, 1, 2), (1, 3)])
+        proto = inputs([(1, 4, 128, 128), (1, 18, 1, 2), (1, 36, 1, 2), (1, 3)])
         proto += layer('proposal', 'Python', ['data1', 'data2', 'data3'], ['rois'],
                        'python_param { module: "rpn.proposal_layer" layer: "ProposalLayer" param_str: "feat_stride: 64" }')
         if kind == 'PSROIPooling':

@@ -11,12 +11,11 @@ import subprocess
 import numpy as np
 import torch
 
-from test_utils import input_layer, layer, inference
-from test_utils import compare, run
+from test_utils import compare, convert, inference, input_layer, layer
 
 
 def reference(x, top_k, values, axis):
-    # Caffe uses std::greater<pair<value,index>>: equal values prefer larger
+    # caffe uses std::greater<pair<value,index>>: equal values prefer larger
     # indices. With an explicit axis, out_max_val returns only values; without
     # an axis it returns an index row followed by a value row, both float32
     # https://github.com/BVLC/caffe/blob/master/src/caffe/layers/argmax_layer.cpp
@@ -78,10 +77,7 @@ def test(args):
         ref = reference(value, top_k, values, axis)
         for fp16 in (0, 1):
             prefix = name + '_fp%d' % fp16
-            run([pnnx, name + '.prototxt', 'optlevel=2', 'fp16=%d' % fp16,
-                 'pnnxparam=' + prefix + '.pnnx.param', 'pnnxbin=' + prefix + '.pnnx.bin',
-                 'pnnxpy=' + prefix + '_pnnx.py', 'ncnnparam=' + prefix + '.ncnn.param',
-                 'ncnnbin=' + prefix + '.ncnn.bin', 'ncnnpy=' + prefix + '_ncnn.py'])
+            convert(pnnx, name + '.prototxt', prefix, fp16)
             pytorch, native = inference(prefix, value)
             assert len(pytorch) == len(native) == 1
             assert pytorch[0].dtype == native[0].dtype == torch.float32

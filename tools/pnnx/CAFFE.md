@@ -21,20 +21,25 @@ ROI differences depend on input values and produce warnings; see the limits belo
 `load_caffe.cpp` reads the network and blobs using `src/caffe.proto`, which is
 also shared by the legacy `caffe2ncnn` tool. It builds the source graph with
 `caffe.*` operators, ordered inputs and outputs, and in-place blob connections.
-Only the parameter message for each layer is imported: `softmax_param.axis`
-becomes `axis`, while nested names such as `nms_param.top_k` remain qualified.
+The loader imports only explicitly set fields from the matching parameter message.
+`softmax_param.axis` becomes `axis`, while nested names such as
+`nms_param.top_k` remain qualified.
 
-`pass_caffe.cpp` processes source operators in execution order. The
-`pass_caffe/prepare_*` and `lower_*` helpers validate parameters and blobs,
-propagate shapes, and normalize Caffe-specific arithmetic or layouts. Basic
-arithmetic becomes `aten::*`, `prim::Constant` and `pnnx.Attribute` nodes;
-the common level3 expression pass performs expression fusion.
+`pass_caffe.cpp` removes Split aliases and identifies integer Embed inputs.
+`pass_caffe/prepare_graph.cpp` then visits source layers in execution order,
+propagating shapes and batch axes. Its helpers validate parameters and blobs.
+Arithmetic rewrites use `aten::*`, `prim::Constant` and `pnnx.Attribute` nodes
+for expression fusion in level3.
 
 Standard layers use the target-oriented rules in `pass_level2`, alongside the
 ONNX and TNN rules. Concat and Slice prepare the existing list-input and
 list-output conventions. Extension operators such as PriorBox and DetectionOutput
 use generated helpers in `caffe_python.cpp` and exporters in `pass_ncnn`.
-Unconverted standard operators are rejected after level2.
+Unconverted standard operators are rejected after level2. At `optlevel=0`,
+the frontend still normalizes tensor lists and expressions for PyTorch export.
+The ncnn exporter runs at every optimization level. At levels 0 and 1,
+static weights are attached to the corresponding modules without fusing
+adjacent Linear and BatchNorm layers.
 
 Operator and operand names receive unique ASCII identifiers for generated Python.
 Import diagnostics retain the source layer names. The output set preserves
@@ -88,7 +93,9 @@ contracts described below.
   results use a one-element ncnn Mat, while PyTorch results have rank zero.
 - LSTM accepts rank-two sequences or rank-three sequences with batch size one.
   Continuation inputs and exposed hidden states are unsupported.
-- Permute cannot move the batch dimension. Low-rank Normalize supports the
+- Permute preserves the batch axis and supports up to four non-batch axes.
+  Reorg only supports the forward direction. LRN requires rank four.
+- Low-rank Normalize supports the
   across-spatial, channel-shared case; other low-rank flag combinations are
   rejected.
 - Native ArgMax requires an ncnn build with `-DWITH_LAYER_argmax=ON`. Its sorting
@@ -127,8 +134,9 @@ use a sentinel row, whereas ncnn returns an empty tensor.
 Proposal uses exclusive-area NMS, non-stable tie ordering and fixed `min_size=16`.
 These can differ from Caffe's inclusive-area NMS or fork-specific tie order, and
 empty candidate sets may fail. Dynamic Proposal-to-ROI and ROI-head graphs are
-rejected because ncnn ROI layers consume a single box. Static ROI counts use
-explicit adapters.
+rejected because ncnn ROI layers consume a single box. For a static box count, the
+PyTorch model processes the ROI tensor directly. The ncnn exporter expands
+the operation into one layer per box and retains the leading ROI dimension.
 
 ROI coordinates have further boundaries: out-of-range ROIAlign samples, clipped
 ROIPooling bins and negative-half-integer PSROIPooling endpoints can differ
@@ -144,10 +152,11 @@ equivalence for these boundary inputs.
 ## Build and test
 
 Install a C++ compiler, CMake, Torch, protobuf development files and a compatible
-`protoc`. Caffe support is enabled by default; configure with
-`-DPNNX_CAFFE2PNNX=OFF` to build without it. The tests need Python Torch, NumPy
-and ncnn bindings built from this checkout. Enable ArgMax in the runtime; for
-the ncnn Python package, set `EXTRA_CMAKE_ARGS="-DWITH_LAYER_argmax=ON"` when
+`protoc`. The default `-DPNNX_CAFFE2PNNX=AUTO` enables Caffe when these
+dependencies are available. Use `ON` to require them or `OFF` to skip Caffe.
+The tests need Python Torch, NumPy and ncnn bindings built from this checkout.
+Enable ArgMax in the runtime. For the ncnn Python package, set
+`EXTRA_CMAKE_ARGS="-DWITH_LAYER_argmax=ON"` when
 building it. Build `caffe2ncnn` through the usual ncnn tools configuration.
 
 From the repository root:
@@ -168,7 +177,8 @@ For non-system protobuf, set `Protobuf_INCLUDE_DIR`, `Protobuf_LIBRARY` and
 Preserve any required `PYTHONPATH` in the test environment. Standalone pnnx
 sources need an explicit `CAFFE_TEST_MODEL_DIR` for the SqueezeNet assets.
 
-The regular suite contains 16 Caffe tests. Numerical tests run at `optlevel=2`
+The regular suite contains 17 Caffe tests. The graph regression test covers
+all three optimization levels. The numerical suites run at `optlevel=2`
 with FP32 and FP16 weights and record `results.json` in their build-tree output
 directories. FP32 uses atol=1e-5/rtol=1e-4; FP16 uses atol=1e-3/rtol=1e-2.
 Shape mismatches and nonfinite outputs fail unless the test explicitly checks

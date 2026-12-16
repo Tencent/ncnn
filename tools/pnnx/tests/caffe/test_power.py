@@ -10,8 +10,7 @@ import shutil
 import numpy as np
 import torch
 
-from test_utils import input_layer, layer, inference
-from test_utils import compare, run
+from test_utils import compare, convert, inference, input_layer, layer
 
 
 def compare_power(name, actual, expected, fp16):
@@ -57,10 +56,7 @@ def test(args):
             ref = torch.from_numpy(np.power(base, np.float32(power)))
         for fp16 in (0, 1):
             prefix = name + '_fp%d' % fp16
-            run([pnnx, name + '.prototxt', 'optlevel=2', 'fp16=%d' % fp16,
-                 'pnnxparam=' + prefix + '.pnnx.param', 'pnnxbin=' + prefix + '.pnnx.bin',
-                 'pnnxpy=' + prefix + '_pnnx.py', 'ncnnparam=' + prefix + '.ncnn.param',
-                 'ncnnbin=' + prefix + '.ncnn.bin', 'ncnnpy=' + prefix + '_ncnn.py'])
+            convert(pnnx, name + '.prototxt', prefix, fp16)
             pytorch, native = inference(prefix, value)
             assert len(pytorch) == len(native) == 1
             results.append(compare_power(prefix + '/torch', pytorch[0], ref, 0))

@@ -34,7 +34,7 @@ PNNX tries to define a set of operators and a simple and easy-to-use format that
 # Build TorchScript to PNNX converter
 
 1. Install PyTorch and TorchVision c++ library
-2. Install protobuf headers, library and protoc for the Caffe frontend (enabled by default). Use `-DPNNX_CAFFE2PNNX=OFF` to build without Caffe support.
+2. The Caffe frontend is enabled automatically when compatible protobuf headers, libraries and protoc are available. Use `-DPNNX_CAFFE2PNNX=ON` to require it or `-DPNNX_CAFFE2PNNX=OFF` to disable it.
 3. Build PNNX with cmake
 
 # Usage

@@ -12,13 +12,12 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from test_utils import input_layer, layer, inference
-from test_utils import compare, run
+from test_utils import compare, convert, inference, input_layer, layer
 
 
 def reference(x, operation, axis, coeff):
-    # Caffe reduces every dimension from axis onward, then applies coeff
-    # NumPy is independent of the generated Torch and native reduction graphs
+    # caffe reduces every dimension from axis onward, then applies coeff
+    # numpy is independent of the generated Torch and native reduction graphs
     value = x.numpy()
     axis = axis if axis >= 0 else value.ndim + axis
     axes = tuple(range(axis, value.ndim))
@@ -53,8 +52,8 @@ def test(args):
         params = 'reduction_param { operation: %s axis: -1 coeff: 0.5 }' % operation
         cases.append((operation + '_vector', value, operation, -1, .5, params))
 
-    # A rank-zero reduction is a known scalar, including through several
-    # pointwise layers. Missing source shapes must still be diagnosed below.
+    # a rank-zero reduction is a known scalar, including through several
+    # pointwise layers. Missing source shapes must still be diagnosed below
     scalar_ops = [
         ('ReLU', '', torch.relu),
         ('Sigmoid', '', torch.sigmoid),
@@ -97,10 +96,7 @@ def test(args):
         Path(name + '.caffemodel').write_bytes(b'')
         for fp16 in (0, 1):
             prefix = name + '_fp%d' % fp16
-            run([pnnx, name + '.prototxt', 'optlevel=2', 'fp16=%d' % fp16,
-                 'pnnxparam=' + prefix + '.pnnx.param', 'pnnxbin=' + prefix + '.pnnx.bin',
-                 'pnnxpy=' + prefix + '_pnnx.py', 'ncnnparam=' + prefix + '.ncnn.param',
-                 'ncnnbin=' + prefix + '.ncnn.bin', 'ncnnpy=' + prefix + '_ncnn.py'])
+            convert(pnnx, name + '.prototxt', prefix, fp16)
             pytorch, native = inference(prefix, value, [None if value.ndim == 1 else 0])
             assert len(pytorch) == len(native) == 1
             results.append(compare(prefix + '/torch', pytorch[0], ref, 0))

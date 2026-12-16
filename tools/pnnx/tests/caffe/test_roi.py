@@ -11,9 +11,7 @@ import subprocess
 
 import torch
 
-from test_utils import inputs
-from test_utils import layer, inference
-from test_utils import compare, run
+from test_utils import compare, convert, inference, inputs, layer
 
 
 def reference(feature, rois, position_sensitive):
@@ -50,7 +48,7 @@ def boundary_reference(feature, rois, kind, scale):
             x0, y0, x1, y1 = [nearest(v * scale) for v in (x0, y0, x1, y1)]
             width, height = max(x1 - x0 + 1, 1), max(y1 - y0 + 1, 1)
         elif kind == 'PSROIPooling':
-            # Caffe rounds the inclusive endpoint before adding 1
+            # caffe rounds the inclusive endpoint before adding 1
             x1 = (nearest(x1) + 1) * scale
             y1 = (nearest(y1) + 1) * scale
             x0, y0 = nearest(x0) * scale, nearest(y0) * scale
@@ -115,15 +113,21 @@ def test(args):
                             ref[r, c, h, w] = (c * 25 + y * 5 + x) / 100
         for fp16 in (0, 1):
             prefix = kind + '_fp%d' % fp16
-            run([pnnx, kind + '.prototxt', 'optlevel=2', 'fp16=%d' % fp16,
-                 'pnnxparam=' + prefix + '.pnnx.param', 'pnnxbin=' + prefix + '.pnnx.bin',
-                 'pnnxpy=' + prefix + '_pnnx.py', 'ncnnparam=' + prefix + '.ncnn.param',
-                 'ncnnbin=' + prefix + '.ncnn.bin', 'ncnnpy=' + prefix + '_ncnn.py'])
+            convert(pnnx, kind + '.prototxt', prefix, fp16)
             pytorch, actual = inference(prefix, [feature, rois], [0, None])
             assert len(pytorch) == len(actual) == 1
             # the leading ROI dimension is retained by both execution paths
             results.append(compare(prefix + '/torch', pytorch[0], ref, 0))
             results.append(compare(prefix + '/ncnn', actual[0], ref, fp16))
+        single = kind + '_single'
+        proto = inputs([feature.shape, rois[:1].shape]) + layer('roi', kind, ['data0', 'data1'], ['out'], params)
+        Path(single + '.prototxt').write_text(proto)
+        Path(single + '.caffemodel').write_bytes(b'')
+        convert(pnnx, single + '.prototxt', single)
+        pytorch, actual = inference(single, [feature, rois[:1]], [0, None])
+        results.append(compare(single + '/torch', pytorch[0], ref[:1], 0))
+        results.append(compare(single + '/ncnn', actual[0], ref[:1], 0))
+
     for kind, param in [('ROIPooling', 'roi_pooling_param { pooled_h: 2 pooled_w: 2'),
                         ('PSROIPooling', 'psroi_pooling_param { output_dim: 2 group_size: 2'),
                         ('ROIAlign', 'roi_align_param { pooled_h: 2 pooled_w: 2')]:

@@ -10,8 +10,7 @@ import subprocess
 
 import torch
 
-from test_utils import blob, input_layer, layer, inference
-from test_utils import compare, run
+from test_utils import blob, compare, convert, inference, input_layer, layer, load_module
 
 
 def test_consumers(pnnx, protoc, schema):
@@ -33,6 +32,7 @@ def test_consumers(pnnx, protoc, schema):
             ('ReLU', '', value.relu()),
             ('Dropout', '', value),
             ('Split', '', value),
+            ('Tile', 'tile_param { axis: 1 tiles: 2 }', value.repeat(1, 2, *([1] if batched else []))),
             ('ELU', 'elu_param { alpha: 0.5 }', torch.where(value >= 0, value, .5 * (value.exp() - 1))),
             ('Sigmoid', '', value.sigmoid()),
             ('TanH', '', value.tanh()),
@@ -87,10 +87,7 @@ def test_consumers(pnnx, protoc, schema):
             Path(name + '.caffemodel').write_bytes(encoded)
             for fp16 in (0, 1):
                 prefix = name + '_fp%d' % fp16
-                run([pnnx, name + '.prototxt', 'optlevel=2', 'fp16=%d' % fp16,
-                     'pnnxparam=' + prefix + '.pnnx.param', 'pnnxbin=' + prefix + '.pnnx.bin',
-                     'pnnxpy=' + prefix + '_pnnx.py', 'ncnnparam=' + prefix + '.ncnn.param',
-                     'ncnnbin=' + prefix + '.ncnn.bin', 'ncnnpy=' + prefix + '_ncnn.py'])
+                convert(pnnx, name + '.prototxt', prefix, fp16)
                 pytorch, actual = inference(prefix, x, [0 if batched else None])
                 assert len(pytorch) == len(actual) == 1
                 results.append(compare(prefix + '/torch', pytorch[0], expected, 0))
@@ -112,7 +109,7 @@ def test(args):
     results = []
     for batched in (False, True):
         for use_bias in (False, True):
-            # Caffe's float-valued integer indices become explicit int32 values
+            # caffe's float-valued integer indices become explicit int32 values
             # at the exported model boundary. Both paths see the same indices
             x = torch.tensor([0, 6, 3, 0], dtype=torch.int32)
             if batched:
@@ -128,10 +125,7 @@ def test(args):
             Path(name + '.caffemodel').write_bytes(encoded)
             for fp16 in (0, 1):
                 prefix = name + '_fp%d' % fp16
-                run([pnnx, name + '.prototxt', 'optlevel=2', 'fp16=%d' % fp16,
-                     'pnnxparam=' + prefix + '.pnnx.param', 'pnnxbin=' + prefix + '.pnnx.bin',
-                     'pnnxpy=' + prefix + '_pnnx.py', 'ncnnparam=' + prefix + '.ncnn.param',
-                     'ncnnbin=' + prefix + '.ncnn.bin', 'ncnnpy=' + prefix + '_ncnn.py'])
+                convert(pnnx, name + '.prototxt', prefix, fp16)
                 pytorch, actual = inference(prefix, x, [0 if batched else None])
                 assert len(pytorch) == len(actual) == 1
                 results.append(compare(prefix + '/torch', pytorch[0], ref, 0))
@@ -153,9 +147,9 @@ def test(args):
             weights = ''
             references = []
             for i, bottom in enumerate(bottoms):
-                table = weight + i
+                table = torch.cat([weight, weight[:1]]) if i == 0 else weight + i
                 use_bias = i % 2 == 0
-                params = 'embed_param { input_dim: 7 num_output: 5 bias_term: %s }' % str(use_bias).lower()
+                params = 'embed_param { input_dim: %d num_output: 5 bias_term: %s }' % (len(table), str(use_bias).lower())
                 proto += layer('embed%d' % i, 'Embed', [bottom], ['out%d' % i], params)
                 weights += layer('embed%d' % i, 'Embed', [], [], blob(table) + (blob(bias) if use_bias else ''))
                 references.append(table[x.long()] + (bias if use_bias else 0.))
@@ -165,12 +159,14 @@ def test(args):
             Path(name + '.caffemodel').write_bytes(encoded)
             for fp16 in (0, 1):
                 prefix = name + '_fp%d' % fp16
-                run([pnnx, name + '.prototxt', 'optlevel=2', 'fp16=%d' % fp16,
-                     'pnnxparam=' + prefix + '.pnnx.param', 'pnnxbin=' + prefix + '.pnnx.bin',
-                     'pnnxpy=' + prefix + '_pnnx.py', 'ncnnparam=' + prefix + '.ncnn.param',
-                     'ncnnbin=' + prefix + '.ncnn.bin', 'ncnnpy=' + prefix + '_ncnn.py'])
+                convert(pnnx, name + '.prototxt', prefix, fp16)
                 pytorch, actual = inference(prefix, x, [0 if batched else None])
                 assert len(pytorch) == len(actual) == len(references)
+                if fp16 == 0:
+                    generated = load_module(prefix + '_pnnx').test_inference()
+                    native = load_module(prefix + '_ncnn').test_inference()
+                    for a, b in zip(generated, native):
+                        torch.testing.assert_close(a, b)
                 for i, ref in enumerate(references):
                     results.append(compare(prefix + '/torch/%d' % i, pytorch[i], ref, 0))
                     results.append(compare(prefix + '/ncnn/%d' % i, actual[i], ref[0] if batched else ref, fp16))
