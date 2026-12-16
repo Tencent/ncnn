@@ -117,16 +117,16 @@ static int test_multiheadattention_kvcache_allocator(const ncnn::ParamDict& pd, 
 static int test_multiheadattention_kvcache_extractor(int cross)
 {
     const char* param = cross ? "7767517\n"
-                                "4 7\n"
-                                "Input q_input 0 1 q\n"
-                                "Input k_input 0 1 k\n"
-                                "Input cache_input 0 2 past_k past_v\n"
-                                "MultiHeadAttention mha 4 3 q k past_k past_v out out_k out_v 0=32 1=4 2=1024 7=1\n"
-                              : "7767517\n"
-                                "3 6\n"
-                                "Input q_input 0 1 q\n"
-                                "Input cache_input 0 2 past_k past_v\n"
-                                "MultiHeadAttention mha 3 3 q past_k past_v out out_k out_v 0=32 1=4 2=1024 7=1\n";
+                        "4 7\n"
+                        "Input q_input 0 1 q\n"
+                        "Input k_input 0 1 k\n"
+                        "Input cache_input 0 2 past_k past_v\n"
+                        "MultiHeadAttention mha 4 3 q k past_k past_v out out_k out_v 0=32 1=4 2=1024 7=1\n"
+                        : "7767517\n"
+                        "3 6\n"
+                        "Input q_input 0 1 q\n"
+                        "Input cache_input 0 2 past_k past_v\n"
+                        "MultiHeadAttention mha 3 3 q past_k past_v out out_k out_v 0=32 1=4 2=1024 7=1\n";
 
     // identity projections
     std::vector<float> weights(4 * (1 + 1024 + 32), 0.f);

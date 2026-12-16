@@ -295,10 +295,10 @@ static int test_kvcache_branch(int use_packing_layout)
         ncnn::Mat v;
         ncnn::Mat expected;
         if (run_sdpa_step(net, expected, k, v, 13, 0, 0, 0, 1) != 0
-            || run_sdpa_step(net, expected, k, v, 2, 13, 1 + i, 0, 1) != 0
-            || run_sdpa_step(net, expected, k, v, 1, 15, 3, 0, 1) != 0
-            || run_sdpa_step(net, output, key[i], value[i], 1, 15, 3, 0, 1) != 0
-            || CompareMat(expected, output, 0.001f) != 0)
+                || run_sdpa_step(net, expected, k, v, 2, 13, 1 + i, 0, 1) != 0
+                || run_sdpa_step(net, expected, k, v, 1, 15, 3, 0, 1) != 0
+                || run_sdpa_step(net, output, key[i], value[i], 1, 15, 3, 0, 1) != 0
+                || CompareMat(expected, output, 0.001f) != 0)
         {
             fprintf(stderr, "test_kvcache_branch failed packing=%d branch=%d\n", use_packing_layout, i);
             return -1;

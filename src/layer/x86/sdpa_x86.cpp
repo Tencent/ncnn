@@ -217,7 +217,7 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
         if (retv != 0)
             return retv;
 
-        #pragma omp parallel for num_threads(opt.num_threads) if(cur_seqlen >= 4)
+        #pragma omp parallel for num_threads(opt.num_threads) if (cur_seqlen >= 4)
         for (int q = 0; q < num_group; q++)
         {
             Mat key_head = cached_key.channel(q);
