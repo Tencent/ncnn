@@ -287,6 +287,7 @@ class Result
 public:
     std::vector<int> ids;
     float score;
+    size_t parent;
 
     std::vector<ncnn::Mat> kvcache;
 };
@@ -553,7 +554,9 @@ int Whisper::transcribe(const std::vector<short>& samples, const char* lang, std
                 candidate.ids = beam.ids;
                 candidate.ids.push_back(next_id);
                 candidate.score = beam.score + next_id_score;
-                candidate.kvcache = out_kvcache;
+                candidate.parent = i;
+                if (next_id != token_endoftext)
+                    candidate.kvcache = out_kvcache;
 
                 candidates.push_back(candidate);
             }
@@ -564,6 +567,7 @@ int Whisper::transcribe(const std::vector<short>& samples, const char* lang, std
             return a.score > b.score;
         });
 
+        std::vector<int> used(beams.size(), 0);
         beams.clear();
         for (size_t i = 0; i < candidates.size(); i++)
         {
@@ -573,15 +577,25 @@ int Whisper::transcribe(const std::vector<short>& samples, const char* lang, std
             {
                 finished_beams.push_back(candidate);
             }
-            else
+            else if (beams.size() < beam_size)
             {
                 beams.push_back(candidate);
+                if (used[candidate.parent])
+                {
+                    // only self attention appends to the decoder prefix
+                    Result& beam = beams.back();
+                    for (size_t j = 0; j < beam.kvcache.size(); j++)
+                    {
+                        if (beam.kvcache[j].h == (int)beam.ids.size() - 1)
+                        {
+                            beam.kvcache[j] = ncnn::clone_kvcache(beam.kvcache[j]);
+                            if (beam.kvcache[j].empty())
+                                return -100;
+                        }
+                    }
+                }
+                used[candidate.parent] = 1;
             }
-        }
-
-        if (beams.size() > beam_size)
-        {
-            beams.resize(beam_size);
         }
 
         step++;

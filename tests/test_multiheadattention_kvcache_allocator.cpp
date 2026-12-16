@@ -1,6 +1,7 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include "net.h"
 #include "testutil.h"
 
 #if NCNN_VULKAN
@@ -111,6 +112,80 @@ static int test_multiheadattention_kvcache_allocator(const ncnn::ParamDict& pd, 
         fprintf(stderr, "test_multiheadattention_kvcache_allocator failed ret=%d\n", ret);
 
     return ret;
+}
+
+static int test_multiheadattention_kvcache_extractor(int cross)
+{
+    const char* param = cross ? "7767517\n"
+                                "4 7\n"
+                                "Input q_input 0 1 q\n"
+                                "Input k_input 0 1 k\n"
+                                "Input cache_input 0 2 past_k past_v\n"
+                                "MultiHeadAttention mha 4 3 q k past_k past_v out out_k out_v 0=32 1=4 2=1024 7=1\n"
+                              : "7767517\n"
+                                "3 6\n"
+                                "Input q_input 0 1 q\n"
+                                "Input cache_input 0 2 past_k past_v\n"
+                                "MultiHeadAttention mha 3 3 q past_k past_v out out_k out_v 0=32 1=4 2=1024 7=1\n";
+
+    // identity projections
+    std::vector<float> weights(4 * (1 + 1024 + 32), 0.f);
+    for (int i = 0; i < 4; i++)
+    {
+        for (int j = 0; j < 32; j++)
+            weights[i * (1 + 1024 + 32) + 1 + j * 32 + j] = 1.f;
+    }
+
+    ncnn::Net net;
+    net.opt.num_threads = 2;
+    net.opt.use_vulkan_compute = false;
+    net.opt.use_packing_layout = true;
+    net.opt.use_fp16_storage = false;
+    if (net.load_param_mem(param) != 0)
+        return -1;
+    net.load_model((const unsigned char*)weights.data());
+
+    ncnn::UnlockedPoolAllocator allocator;
+    ncnn::Mat key;
+    ncnn::Mat value;
+    ncnn::Mat k = RandomMat(32, 7);
+    ncnn::Mat expected;
+    for (int i = 0; i < 3; i++)
+    {
+        ncnn::Extractor ex = net.create_extractor();
+        ex.set_kvcache_max_seqlen_hint(32);
+        if (i == 2)
+            ex.set_kvcache_allocator(&allocator);
+
+        ex.input("q", RandomMat(32, 1));
+        if (cross)
+            ex.input("k", k);
+        if (i > 0)
+        {
+            ex.input("past_k", key);
+            ex.input("past_v", value);
+        }
+
+        const void* key_data = key.data;
+        const void* value_data = value.data;
+        if (ex.extract("out_k", key) != 0 || ex.extract("out_v", value) != 0)
+            return -1;
+        if (key.h != (cross ? 7 : i + 1) || value.h != key.h)
+            return -1;
+        if (i == 1 && (key.data != key_data || value.data != value_data))
+            return -1;
+        if (i == 2 && (key.allocator != &allocator || value.allocator != &allocator))
+            return -1;
+        if (cross)
+        {
+            if (i == 0)
+                expected = key.clone();
+            else if (CompareMat(expected, key, 0.001f) != 0 || CompareMat(expected, value, 0.001f) != 0)
+                return -1;
+        }
+    }
+
+    return 0;
 }
 
 static int test_multiheadattention_kvcache_allocator()
@@ -315,6 +390,8 @@ int main()
     SRAND(7767517);
 
     return 0
+           || test_multiheadattention_kvcache_extractor(0)
+           || test_multiheadattention_kvcache_extractor(1)
            || test_multiheadattention_kvcache_allocator()
 #if NCNN_VULKAN
            || test_multiheadattention_vulkan_kvcache_allocator()

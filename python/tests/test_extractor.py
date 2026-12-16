@@ -136,3 +136,45 @@ def test_extractor_releases_gil():
         if max_gap < duration / 2:
             break
     assert max_gap < duration / 2
+
+
+def test_extractor_kvcache():
+    net = ncnn.Net()
+    net.opt.use_vulkan_compute = False
+    net.opt.use_fp16_storage = False
+    net.opt.num_threads = 2
+    assert net.load_param_mem(
+        "7767517\n"
+        "5 8\n"
+        "Input q_input 0 1 q\n"
+        "Input k_input 0 1 k\n"
+        "Input v_input 0 1 v\n"
+        "Input cache_input 0 2 past_k past_v\n"
+        "SDPA sdpa 5 3 q k v past_k past_v out out_k out_v 7=1\n"
+    ) == 0
+    assert net.load_model(ncnn.DataReaderFromEmpty()) == 0
+
+    key = value = None
+    for length in (5, 1):
+        with net.create_extractor() as ex:
+            ex.set_kvcache_max_seqlen_hint(32)
+            q = ncnn.Mat((8, length, 2))
+            kv = ncnn.Mat((8, length, 1))
+            q.fill(0.0)
+            kv.fill(float(length))
+            ex.input("q", q)
+            ex.input("k", kv)
+            ex.input("v", kv)
+            if key is not None:
+                ex.input("past_k", key)
+                ex.input("past_v", value)
+            ret, output = ex.extract("out")
+            assert ret == 0
+            ret, key = ex.extract("out_k")
+            assert ret == 0 and key.cstep >= 8 * 32
+            ret, value = ex.extract(7)
+            assert ret == 0 and value.cstep >= 8 * 32
+            key = ncnn.clone_kvcache(key)
+
+    assert key.h == value.h == 6
+    assert abs(output[0] - 26.0 / 6) < 0.001

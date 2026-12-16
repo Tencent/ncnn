@@ -392,13 +392,14 @@ int NetPrivate::forward_layer(int layer_index, std::vector<Mat>& blob_mats, std:
 }
 #endif // NCNN_VULKAN
 
+static bool is_kvcache_layer(const Layer* layer)
+{
+    return (layer->typeindex == LayerType::MultiHeadAttention || layer->typeindex == LayerType::SDPA) && layer->tops.size() == 3;
+}
+
 int NetPrivate::convert_layout(Mat& bottom_blob, const Layer* layer, const Option& opt) const
 {
     if (bottom_blob.empty())
-        return 0;
-
-    // skip layout conversion for kv cache
-    if (opt.kvcache_allocator && bottom_blob.allocator == opt.kvcache_allocator)
         return 0;
 
     // 16bit blobs of a network hold the storage type decided by the network option, featmask may opt a layer out of it
@@ -675,10 +676,6 @@ int NetPrivate::convert_layout(VkMat& bottom_blob, const Layer* layer, VkCompute
     if (bottom_blob.empty())
         return 0;
 
-    // skip layout conversion for kv cache
-    if (opt.kvcache_vkallocator && bottom_blob.allocator == opt.kvcache_vkallocator)
-        return 0;
-
     int dst_elempack = 1;
     if (layer->support_vulkan_packing)
     {
@@ -846,6 +843,10 @@ int NetPrivate::do_forward_layer(const Layer* layer, std::vector<Mat>& blob_mats
             {
                 bottom_blobs[i] = bottom_blob_ref;
             }
+
+            // the last two inputs carry the previous cache in its native layout
+            if (i + 2 >= bottom_blobs.size() && is_kvcache_layer(layer))
+                continue;
 
             int ret = convert_layout(bottom_blobs[i], layer, opt);
             if (ret != 0)
@@ -1102,6 +1103,10 @@ int NetPrivate::do_forward_layer(const Layer* layer, std::vector<VkMat>& blob_ma
             {
                 bottom_blobs[i] = bottom_blob_ref;
             }
+
+            // the last two inputs carry the previous cache in its native layout
+            if (i + 2 >= bottom_blobs.size() && is_kvcache_layer(layer))
+                continue;
 
             int ret = convert_layout(bottom_blobs[i], layer, cmd, opt);
             if (ret != 0)
@@ -3421,7 +3426,7 @@ int Extractor::extract(int blob_index, Mat& feat, int type)
         // preserve kv cache storage layout and reserved capacity
         const int producer = d->net->blobs()[blob_index].producer;
         const Layer* layer = producer >= 0 && producer < (int)d->net->layers().size() ? d->net->layers()[producer] : 0;
-        if (layer && (layer->typeindex == LayerType::MultiHeadAttention || layer->typeindex == LayerType::SDPA) && layer->tops.size() == 3 && blob_index != layer->tops[0])
+        if (layer && is_kvcache_layer(layer) && blob_index != layer->tops[0])
             type = 1;
 
         if (d->opt.use_packing_layout && (type == 0) && feat.elempack != 1)
@@ -3622,5 +3627,19 @@ int Extractor::extract(int blob_index, VkMat& feat, VkCompute& cmd)
     return ret;
 }
 #endif // NCNN_VULKAN
+
+Mat clone_kvcache(const Mat& cache, Allocator* allocator)
+{
+    if (cache.empty())
+        return Mat();
+
+    // copy the complete storage including the last partial panel
+    Mat storage = cache;
+    storage.h = (int)(cache.cstep / cache.w);
+    Mat m = storage.clone(allocator);
+    if (!m.empty())
+        m.h = cache.h;
+    return m;
+}
 
 } // namespace ncnn

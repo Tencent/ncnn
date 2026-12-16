@@ -260,6 +260,54 @@ static int test_extractor_kvcache()
            ;
 }
 
+static int test_kvcache_branch(int use_packing_layout)
+{
+    ncnn::Net net;
+    net.opt.use_vulkan_compute = false;
+    net.opt.use_packing_layout = use_packing_layout;
+    net.opt.use_fp16_storage = false;
+    net.opt.num_threads = 2;
+    if (net.load_param_mem(sdpa_param) != 0)
+        return -1;
+    net.load_model((const unsigned char*)empty_model);
+
+    ncnn::Mat key[2];
+    ncnn::Mat value[2];
+    ncnn::Mat output;
+    if (run_sdpa_step(net, output, key[0], value[0], 13, 0, 0, 0, 0) != 0)
+        return -1;
+
+    key[1] = ncnn::clone_kvcache(key[0]);
+    value[1] = ncnn::clone_kvcache(value[0]);
+    if (key[1].empty() || value[1].empty() || key[1].data == key[0].data || value[1].data == value[0].data)
+        return -1;
+
+    // interleave two continuations and compare with a replay of each branch
+    for (int i = 0; i < 2; i++)
+    {
+        if (run_sdpa_step(net, output, key[i], value[i], 2, 13, 1 + i, 0, 1) != 0)
+            return -1;
+    }
+
+    for (int i = 0; i < 2; i++)
+    {
+        ncnn::Mat k;
+        ncnn::Mat v;
+        ncnn::Mat expected;
+        if (run_sdpa_step(net, expected, k, v, 13, 0, 0, 0, 1) != 0
+            || run_sdpa_step(net, expected, k, v, 2, 13, 1 + i, 0, 1) != 0
+            || run_sdpa_step(net, expected, k, v, 1, 15, 3, 0, 1) != 0
+            || run_sdpa_step(net, output, key[i], value[i], 1, 15, 3, 0, 1) != 0
+            || CompareMat(expected, output, 0.001f) != 0)
+        {
+            fprintf(stderr, "test_kvcache_branch failed packing=%d branch=%d\n", use_packing_layout, i);
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
 static int test_kvcache_allocator_alias()
 {
     ncnn::UnlockedPoolAllocator allocator;
@@ -520,6 +568,8 @@ int main()
 {
     return 0
            || test_extractor_kvcache()
+           || test_kvcache_branch(0)
+           || test_kvcache_branch(1)
            || test_kvcache_allocator_alias()
 #if NCNN_BATCH
            || test_kvcache_batch_rejected()
