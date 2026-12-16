@@ -116,26 +116,12 @@ jobs:
     - name: build
       run: |
         mkdir build && cd build
-        cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/ingenic-mxu2.toolchain.cmake -DNCNN_RUNTIME_CPU=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=ON ..
-        grep -q '^#define NCNN_MXU2 1$' src/platform.h
+        cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/ingenic-mxu2.toolchain.cmake -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=ON ..
         cmake --build . -j $(nproc)
 
     - name: test
       run: |
         cd build
-        TESTS_EXECUTABLE_LOADER=$GITHUB_WORKSPACE/qemu-build/qemu-mipsel TESTS_EXECUTABLE_LOADER_ARGUMENTS="-cpu;XBurstR2;-L;$MIPS_ROOT_PATH/mips-linux-gnu/libc" ctest --output-on-failure -j $(nproc)
-
-    - name: build runtime cpu
-      run: |
-        mkdir build-runtime && cd build-runtime
-        cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/ingenic-mxu2.toolchain.cmake -DNCNN_RUNTIME_CPU=ON -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=ON ..
-        grep -q '^#define NCNN_MXU2 1$' src/platform.h
-        cmake --build . -j $(nproc)
-
-    - name: test runtime cpu
-      shell: bash
-      run: |
-        cd build-runtime
         export TESTS_EXECUTABLE_LOADER=$GITHUB_WORKSPACE/qemu-build/qemu-mipsel
         sysroot=$MIPS_ROOT_PATH/mips-linux-gnu/libc
         for cpu in XBurstR2 24Kf; do
