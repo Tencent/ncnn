@@ -170,6 +170,15 @@ static uint64_t zip_u64(const unsigned char* p)
     return (uint64_t)zip_u32(p) | ((uint64_t)zip_u32(p + 4) << 32);
 }
 
+static int64_t zip_tell(FILE* fp)
+{
+#ifdef _WIN32
+    return _ftelli64(fp);
+#else
+    return ftello(fp);
+#endif
+}
+
 static bool zip_seek(FILE* fp, uint64_t offset)
 {
     if (offset > (uint64_t)std::numeric_limits<int64_t>::max())
@@ -424,11 +433,10 @@ int StoreZipReader::open(const std::string& path)
 
 #ifdef _WIN32
     const int seek_ret = _fseeki64(fp, 0, SEEK_END);
-    const int64_t size = seek_ret == 0 ? _ftelli64(fp) : -1;
 #else
     const int seek_ret = fseeko(fp, 0, SEEK_END);
-    const int64_t size = seek_ret == 0 ? ftello(fp) : -1;
 #endif
+    const int64_t size = seek_ret == 0 ? zip_tell(fp) : -1;
     if (size < 0 || read_directory((uint64_t)size) != 0)
     {
         fprintf(stderr, "pnnx: zip: invalid zip %s\n", path.c_str());
@@ -536,12 +544,13 @@ StoreZipWriter::~StoreZipWriter()
 
 int StoreZipWriter::open(const std::string& path)
 {
-    close();
+    if (close() != 0)
+        return -1;
 
     fp = fopen(path.c_str(), "wb");
     if (!fp)
     {
-        fprintf(stderr, "open failed\n");
+        fprintf(stderr, "pnnx: zip: open %s failed\n", path.c_str());
         return -1;
     }
 
@@ -550,7 +559,12 @@ int StoreZipWriter::open(const std::string& path)
 
 int StoreZipWriter::write_file(const std::string& name, const char* data, uint64_t size)
 {
-    long offset = ftell(fp);
+    const int64_t offset = zip_tell(fp);
+    if (offset < 0)
+    {
+        fprintf(stderr, "pnnx: zip: cannot get offset for %s\n", name.c_str());
+        return -1;
+    }
 
     uint32_t signature = 0x04034b50;
     fwrite((char*)&signature, sizeof(signature), 1, fp);
@@ -588,7 +602,14 @@ int StoreZipWriter::write_file(const std::string& name, const char* data, uint64
     fwrite((char*)&extra_size, sizeof(extra_size), 1, fp);
     fwrite((char*)&zip64_eef, sizeof(zip64_eef), 1, fp);
 
-    fwrite(data, size, 1, fp);
+    if (size != 0)
+        fwrite(data, size, 1, fp);
+
+    if (ferror(fp))
+    {
+        fprintf(stderr, "pnnx: zip: write %s failed\n", name.c_str());
+        return -1;
+    }
 
     StoreZipMeta szm;
     szm.name = name;
@@ -601,12 +622,11 @@ int StoreZipWriter::write_file(const std::string& name, const char* data, uint64
     return 0;
 }
 
-int StoreZipWriter::close()
+int StoreZipWriter::write_directory()
 {
-    if (!fp)
-        return 0;
-
-    long offset = ftell(fp);
+    const int64_t offset = zip_tell(fp);
+    if (offset < 0)
+        return -1;
 
     for (const StoreZipMeta& szm : filemetas)
     {
@@ -651,7 +671,9 @@ int StoreZipWriter::close()
         fwrite((char*)&zip64_eef, sizeof(zip64_eef), 1, fp);
     }
 
-    long offset2 = ftell(fp);
+    const int64_t offset2 = zip_tell(fp);
+    if (offset2 < offset)
+        return -1;
 
     {
         uint32_t signature = 0x06064b50;
@@ -699,8 +721,24 @@ int StoreZipWriter::close()
         fwrite((char*)&eocdr, sizeof(eocdr), 1, fp);
     }
 
-    fclose(fp);
+    return ferror(fp) ? -1 : 0;
+}
+
+int StoreZipWriter::close()
+{
+    if (!fp)
+        return 0;
+
+    const int ret = ferror(fp) ? -1 : write_directory();
+    const int close_ret = fclose(fp);
     fp = 0;
+    filemetas.clear();
+
+    if (ret != 0 || close_ret != 0)
+    {
+        fprintf(stderr, "pnnx: zip: write archive failed\n");
+        return -1;
+    }
 
     return 0;
 }

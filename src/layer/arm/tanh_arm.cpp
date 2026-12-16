@@ -8,10 +8,23 @@
 #include "neon_mathfun.h"
 #endif // __ARM_NEON
 
+#if (__ARM_FEATURE_MVE & 2)
+#include <arm_mve.h>
+#include "mve_mathfun.h"
+#endif // (__ARM_FEATURE_MVE & 2)
+
 #include "arm_usability.h"
 #include "cpu.h"
 
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#include "neon_mathfun_fp16s.h"
+#endif
+
 namespace ncnn {
+
+#if NCNN_ARM82
+#include "tanh_fp16s.h"
+#endif
 
 TanH_arm::TanH_arm()
 {
@@ -21,6 +34,11 @@ TanH_arm::TanH_arm()
     support_fp16_storage = cpu_support_arm_asimdhp();
 #endif
 #endif // __ARM_NEON
+
+#if __ARM_FEATURE_SVE
+    if (cpu_arm_sve_vlenb() != 16)
+        support_packing = false;
+#endif // __ARM_FEATURE_SVE
 
 #if NCNN_BF16
     support_bf16_storage = true;
@@ -79,15 +97,9 @@ int TanH_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
     {
         float* ptr = bottom_top_blob.channel(q);
 
+        int i = 0;
 #if __ARM_NEON
-        int nn = size >> 2;
-        int remain = size - (nn << 2);
-#else
-        int remain = size;
-#endif // __ARM_NEON
-
-#if __ARM_NEON
-        for (; nn > 0; nn--)
+        for (; i + 3 < size; i += 4)
         {
             float32x4_t _p = vld1q_f32(ptr);
             _p = tanh_ps(_p);
@@ -95,15 +107,37 @@ int TanH_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             ptr += 4;
         }
 #endif // __ARM_NEON
-        for (; remain > 0; remain--)
+#if (__ARM_FEATURE_MVE & 2)
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = vld1q_f32(ptr + i);
+            _p = tanh_ps(_p);
+            vst1q_p_f32(ptr + i, _p, _mask);
+        }
+#else
+        for (; i < size; i++)
         {
             *ptr = tanhf(*ptr);
             ptr++;
         }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     return 0;
 }
+
+#if NCNN_ARM82
+int TanH_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
+{
+    return tanh_fp16s(bottom_top_blob, opt);
+}
+
+int TanH_arm::forward_inplace_fp16sa(Mat& bottom_top_blob, const Option& opt) const
+{
+    return tanh_fp16sa(bottom_top_blob, opt);
+}
+#endif // NCNN_ARM82
 
 #if NCNN_BF16
 int TanH_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) const

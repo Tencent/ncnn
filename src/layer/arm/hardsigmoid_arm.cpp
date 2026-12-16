@@ -7,10 +7,22 @@
 #include <arm_neon.h>
 #endif // __ARM_NEON
 
+#if __ARM_FEATURE_MVE
+#include <arm_mve.h>
+#endif // __ARM_FEATURE_MVE
+
 #include "arm_usability.h"
 #include "cpu.h"
 
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#include "neon_mathfun_fp16s.h"
+#endif
+
 namespace ncnn {
+
+#if NCNN_ARM82
+#include "hardsigmoid_fp16s.h"
+#endif
 
 HardSigmoid_arm::HardSigmoid_arm()
 {
@@ -171,6 +183,21 @@ int HardSigmoid_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) co
             ptr += 4;
         }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        float32x4_t _zero = vdupq_n_f32(0.f);
+        float32x4_t _one = vdupq_n_f32(1.f);
+        float32x4_t _alpha = vdupq_n_f32(alpha);
+        const float b = beta;
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = vld1q_f32(ptr + i);
+            _p = vfmasq_n_f32(_p, _alpha, b);
+            _p = vmaxnmq_f32(_p, _zero);
+            _p = vminnmq_f32(_p, _one);
+            vst1q_p_f32(ptr + i, _p, _mask);
+        }
+#else
         for (; i < size; i++)
         {
             if (*ptr < lower)
@@ -182,10 +209,23 @@ int HardSigmoid_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) co
 
             ptr++;
         }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     return 0;
 }
+
+#if NCNN_ARM82
+int HardSigmoid_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
+{
+    return hardsigmoid_fp16s(bottom_top_blob, alpha, beta, lower, upper, opt);
+}
+
+int HardSigmoid_arm::forward_inplace_fp16sa(Mat& bottom_top_blob, const Option& opt) const
+{
+    return hardsigmoid_fp16sa(bottom_top_blob, alpha, beta, lower, upper, opt);
+}
+#endif // NCNN_ARM82
 
 #if NCNN_BF16
 int HardSigmoid_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) const

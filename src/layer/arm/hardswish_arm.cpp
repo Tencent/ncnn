@@ -7,10 +7,22 @@
 #include <arm_neon.h>
 #endif // __ARM_NEON
 
+#if __ARM_FEATURE_MVE
+#include <arm_mve.h>
+#endif // __ARM_FEATURE_MVE
+
 #include "arm_usability.h"
 #include "cpu.h"
 
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#include "neon_mathfun_fp16s.h"
+#endif
+
 namespace ncnn {
+
+#if NCNN_ARM82
+#include "hardswish_fp16s.h"
+#endif
 
 HardSwish_arm::HardSwish_arm()
 {
@@ -186,6 +198,22 @@ int HardSwish_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
             ptr += 4;
         }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        float32x4_t _zero = vdupq_n_f32(0.f);
+        float32x4_t _one = vdupq_n_f32(1.f);
+        const float a = alpha;
+        float32x4_t _beta = vdupq_n_f32(beta);
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = vld1q_f32(ptr + i);
+            float32x4_t _ans = vfmaq_n_f32(_beta, _p, a);
+            _ans = vmaxnmq_f32(_ans, _zero);
+            _ans = vminnmq_f32(_ans, _one);
+            _p = vmulq_f32(_ans, _p);
+            vst1q_p_f32(ptr + i, _p, _mask);
+        }
+#else
         for (; i < size; i++)
         {
             if (*ptr < lower)
@@ -197,10 +225,23 @@ int HardSwish_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
 
             ptr++;
         }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     return 0;
 }
+
+#if NCNN_ARM82
+int HardSwish_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
+{
+    return hardswish_fp16s(bottom_top_blob, alpha, beta, lower, upper, opt);
+}
+
+int HardSwish_arm::forward_inplace_fp16sa(Mat& bottom_top_blob, const Option& opt) const
+{
+    return hardswish_fp16sa(bottom_top_blob, alpha, beta, lower, upper, opt);
+}
+#endif // NCNN_ARM82
 
 #if NCNN_BF16
 int HardSwish_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) const
