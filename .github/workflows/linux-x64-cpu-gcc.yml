@@ -52,8 +52,8 @@ jobs:
     - uses: actions/checkout@v7
     - name: update
       run: sudo apt-get update
-    - name: protobuf
-      run: sudo apt-get install libprotobuf-dev protobuf-compiler libopencv-dev
+    - name: opencv
+      run: sudo apt-get install libopencv-dev
     - name: build-sse2
       run: |
         mkdir build-sse2 && cd build-sse2
