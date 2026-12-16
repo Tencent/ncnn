@@ -3,7 +3,7 @@
 
 #include "testutil.h"
 
-static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num_kv_heads, int mask_type, int storage_type, int num_threads = 1)
+static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num_kv_heads, int mask_type, int storage_type, int num_threads = 1, int use_packing_layout = 1, int prefill_seqlen = 13)
 {
     ncnn::Layer* reference = ncnn::create_layer_naive("SDPA");
     ncnn::Layer* op = ncnn::create_layer_cpu("SDPA");
@@ -15,6 +15,13 @@ static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num
     }
 
     if (storage_type == 1 && !op->support_bf16_storage)
+    {
+        delete reference;
+        delete op;
+        return 0;
+    }
+
+    if (storage_type == 3 && !op->support_fp16_storage)
     {
         delete reference;
         delete op;
@@ -36,9 +43,9 @@ static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num
     reference_opt.num_threads = 1;
     ncnn::Option opt;
     opt.num_threads = num_threads;
-    opt.use_packing_layout = false;
+    opt.use_packing_layout = use_packing_layout;
     opt.use_fp16_packed = false;
-    opt.use_fp16_storage = false;
+    opt.use_fp16_storage = storage_type == 3;
     opt.use_fp16_arithmetic = false;
     opt.use_bf16_storage = storage_type == 1;
     opt.kvcache_max_seqlen_hint = 32;
@@ -51,23 +58,33 @@ static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num
     ncnn::Mat reference_value;
     ncnn::Mat key_cache;
     ncnn::Mat value_cache;
-    const int append_lengths[] = {13, 1, 1, 1, 1, 5, 17};
+    const int append_lengths[] = {prefill_seqlen, 1, 1, 1, 1, 5, 17, 3, 1};
     const int append_count = sizeof(append_lengths) / sizeof(append_lengths[0]);
 
     for (int i = 0; ret == 0 && i < append_count; i++)
     {
+        if (i == 7)
+        {
+            // reject a suffix and resume inside the last panel
+            reference_key.h -= 4;
+            reference_value.h -= 4;
+            key_cache.h -= 4;
+            value_cache.h -= 4;
+        }
+
         const int cur_seqlen = append_lengths[i];
+        const int src_seqlen = std::min(cur_seqlen, 13);
         const int dst_seqlen = reference_key.h + cur_seqlen;
-        ncnn::Mat reference_query = RandomMat(head_dim, cur_seqlen, num_heads);
+        ncnn::Mat reference_query = RandomMat(head_dim, src_seqlen, num_heads);
         ncnn::Mat reference_key_current = RandomMat(head_dim, cur_seqlen, num_kv_heads);
         ncnn::Mat reference_value_current = RandomMat(value_dim, cur_seqlen, num_kv_heads);
         ncnn::Mat reference_mask;
         if (mask_type == 1)
-            reference_mask = RandomMat(dst_seqlen, cur_seqlen);
+            reference_mask = RandomMat(dst_seqlen, src_seqlen);
         if (mask_type == 2)
-            reference_mask = RandomMat(dst_seqlen, cur_seqlen, 1);
+            reference_mask = RandomMat(dst_seqlen, src_seqlen, 1);
         if (mask_type == 3)
-            reference_mask = RandomMat(dst_seqlen, cur_seqlen, num_heads);
+            reference_mask = RandomMat(dst_seqlen, src_seqlen, num_heads);
 
         ncnn::Mat query = reference_query;
         ncnn::Mat key = reference_key_current;
@@ -96,6 +113,27 @@ static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num
             mask = mask_bf16;
         }
 #endif // NCNN_BF16
+        if (storage_type == 3)
+        {
+            ncnn::Mat query_fp16;
+            ncnn::Mat key_fp16;
+            ncnn::Mat value_fp16;
+            ncnn::Mat mask_fp16;
+            ncnn::cast_float32_to_float16(reference_query, query_fp16, reference_opt);
+            ncnn::cast_float32_to_float16(reference_key_current, key_fp16, reference_opt);
+            ncnn::cast_float32_to_float16(reference_value_current, value_fp16, reference_opt);
+            if (mask_type)
+                ncnn::cast_float32_to_float16(reference_mask, mask_fp16, reference_opt);
+            ncnn::cast_float16_to_float32(query_fp16, reference_query, reference_opt);
+            ncnn::cast_float16_to_float32(key_fp16, reference_key_current, reference_opt);
+            ncnn::cast_float16_to_float32(value_fp16, reference_value_current, reference_opt);
+            if (mask_type)
+                ncnn::cast_float16_to_float32(mask_fp16, reference_mask, reference_opt);
+            query = query_fp16;
+            key = key_fp16;
+            value = value_fp16;
+            mask = mask_fp16;
+        }
 
         std::vector<ncnn::Mat> reference_bottoms;
         reference_bottoms.push_back(reference_query);
@@ -131,8 +169,19 @@ static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num
 
         if (CompareMat(reference_tops[0], tops[0], storage_type == 0 ? 0.001f : 0.01f) != 0)
             ret = -1;
-        if (tops[1].empty() || tops[2].empty())
+        if (tops[1].empty() || tops[2].empty() || tops[1].h != dst_seqlen || tops[2].h != dst_seqlen)
             ret = -1;
+
+        if (!use_packing_layout && ret == 0)
+        {
+            for (int q = 0; q < num_kv_heads; q++)
+            {
+                if (memcmp(tops[1].channel(q).row<unsigned char>(dst_seqlen - cur_seqlen), key.channel(q), (size_t)cur_seqlen * head_dim * key.elemsize) != 0)
+                    ret = -1;
+                if (memcmp(tops[2].channel(q).row<unsigned char>(dst_seqlen - cur_seqlen), value.channel(q), (size_t)cur_seqlen * value_dim * value.elemsize) != 0)
+                    ret = -1;
+            }
+        }
 
         reference_key = reference_tops[1];
         reference_value = reference_tops[2];
@@ -151,7 +200,7 @@ static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num
     delete op;
 
     if (ret != 0)
-        fprintf(stderr, "test_sdpa_kvcache failed head_dim=%d value_dim=%d num_heads=%d num_kv_heads=%d mask_type=%d storage_type=%d\n", head_dim, value_dim, num_heads, num_kv_heads, mask_type, storage_type);
+        fprintf(stderr, "test_sdpa_kvcache failed head_dim=%d value_dim=%d num_heads=%d num_kv_heads=%d mask_type=%d storage_type=%d packing=%d prefill=%d\n", head_dim, value_dim, num_heads, num_kv_heads, mask_type, storage_type, use_packing_layout, prefill_seqlen);
 
     return ret;
 }
@@ -160,15 +209,24 @@ static int test_sdpa_0()
 {
     return 0
            || test_sdpa_kvcache(32, 20, 8, 8, 0, 0)
+           || test_sdpa_kvcache(19, 33, 2, 1, 3, 0, 4, 0, 261)
+           || test_sdpa_kvcache(17, 65, 5, 1, 3, 0, 4, 1, 137)
            || test_sdpa_kvcache(37, 29, 15, 3, 1, 0, 4)
            || test_sdpa_kvcache(37, 29, 15, 3, 2, 0, 4)
            || test_sdpa_kvcache(63, 47, 31, 1, 3, 0, 4)
            || test_sdpa_kvcache(64, 64, 16, 1, 0, 0)
 #if NCNN_BF16
+           || test_sdpa_kvcache(19, 33, 2, 1, 3, 1, 4, 0, 261)
+           || test_sdpa_kvcache(17, 65, 5, 1, 3, 1, 4, 1, 137)
            || test_sdpa_kvcache(37, 29, 15, 3, 1, 1)
            || test_sdpa_kvcache(37, 29, 15, 3, 2, 1)
            || test_sdpa_kvcache(63, 47, 31, 1, 3, 1, 4)
 #endif // NCNN_BF16
+           || test_sdpa_kvcache(19, 33, 2, 1, 3, 3, 4, 0, 261)
+           || test_sdpa_kvcache(17, 65, 5, 1, 3, 3, 4, 1, 137)
+           || test_sdpa_kvcache(37, 29, 15, 3, 1, 3)
+           || test_sdpa_kvcache(37, 29, 15, 3, 2, 3)
+           || test_sdpa_kvcache(63, 47, 31, 1, 3, 3, 4)
 #if NCNN_INT8
            || test_sdpa_kvcache(32, 20, 8, 8, 0, 2)
            || test_sdpa_kvcache(37, 29, 15, 3, 1, 2)

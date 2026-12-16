@@ -3,10 +3,40 @@
 
 #include "sdpa_arm.h"
 
+#include <float.h>
+
+#if __ARM_NEON
+#include <arm_neon.h>
+#include "neon_mathfun.h"
+#endif // __ARM_NEON
+
+#include "arm_usability.h"
 #include "cpu.h"
 #include "layer_type.h"
 
 namespace ncnn {
+
+#if NCNN_BF16
+static inline float sdpa_cvt(unsigned short v)
+{
+    return bfloat16_to_float32(v);
+}
+
+#if __ARM_NEON
+static inline float32x4_t sdpa_load4(const unsigned short* p)
+{
+    return bfloat2float(vld1_u16(p));
+}
+
+static inline float32x4_t sdpa_load4_dup(const unsigned short* p)
+{
+    return vdupq_n_f32(bfloat16_to_float32(*p));
+}
+#endif // __ARM_NEON
+#endif // NCNN_BF16
+
+#include "sdpa_attention.h"
+#include "sdpa_kvcache.h"
 
 SDPA_arm::SDPA_arm()
 {
@@ -25,12 +55,12 @@ SDPA_arm::SDPA_arm()
 
 int SDPA_arm::create_pipeline(const Option& _opt)
 {
+    if (!int8_scale_term)
+        return 0;
+
     Option opt = _opt;
-    if (int8_scale_term)
-    {
-        opt.use_packing_layout = false; // TODO enable packing
-        support_bf16_storage = false;
-    }
+    opt.use_packing_layout = false;
+    support_bf16_storage = false;
 
     opt.use_fp16_storage &= support_fp16_storage;
     opt.use_bf16_storage &= support_bf16_storage;
@@ -45,7 +75,7 @@ int SDPA_arm::create_pipeline(const Option& _opt)
         qk_softmax->create_pipeline(opt);
     }
 
-    // Q * K^T
+    // q * k^t
     if (scale != 0.f)
     {
         qk_gemm = ncnn::create_layer_cpu(ncnn::LayerType::Gemm);
@@ -75,7 +105,7 @@ int SDPA_arm::create_pipeline(const Option& _opt)
         qk_gemm->create_pipeline(opt1);
     }
 
-    // Attn * V
+    // attn * v
     {
         qkv_gemm = ncnn::create_layer_cpu(ncnn::LayerType::Gemm);
         ncnn::ParamDict pd;
@@ -176,6 +206,11 @@ int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
 
     const size_t elemsize = query.elemsize;
 
+    bool packed_key = false;
+#if __ARM_NEON
+    packed_key = kv_cache && opt.use_packing_layout;
+#endif // __ARM_NEON
+
     Mat key;
     Mat value;
     if (kv_cache)
@@ -183,7 +218,7 @@ int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
         Mat& cached_key = top_blobs[1];
         Mat& cached_value = top_blobs[2];
 
-        int retk = create_or_grow_kvcache(past_key, cached_key, dst_seqlen, num_group, embed_dim, cur_key.elemsize, cur_key.elempack, opt);
+        int retk = create_or_grow_kvcache(past_key, cached_key, dst_seqlen, num_group, embed_dim, cur_key.elemsize, cur_key.elempack, opt, packed_key ? 4 : 1);
         if (retk != 0)
             return retk;
 
@@ -191,13 +226,25 @@ int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
         if (retv != 0)
             return retv;
 
-        #pragma omp parallel for num_threads(opt.num_threads)
+        #pragma omp parallel for num_threads(opt.num_threads) if(cur_seqlen >= 4)
         for (int q = 0; q < num_group; q++)
         {
             Mat key_head = cached_key.channel(q);
             Mat value_head = cached_value.channel(q);
-            memcpy(key_head.row(past_seqlen), cur_key.channel(q), (size_t)embed_dim * cur_seqlen * cur_key.elemsize);
-            memcpy(value_head.row(past_seqlen), cur_value.channel(q), (size_t)out_embed_dim * cur_seqlen * cur_value.elemsize);
+#if __ARM_NEON
+            if (packed_key)
+            {
+                if (cur_key.elembits() == 32)
+                    sdpa_append_key<float>(cur_key.channel(q), key_head, past_seqlen);
+                else
+                    sdpa_append_key<unsigned short>(cur_key.channel(q), key_head, past_seqlen);
+            }
+            else
+#endif // __ARM_NEON
+            {
+                memcpy(key_head.row<unsigned char>(past_seqlen), cur_key.channel(q), (size_t)embed_dim * cur_seqlen * cur_key.elemsize);
+            }
+            memcpy(value_head.row<unsigned char>(past_seqlen), cur_value.channel(q), (size_t)out_embed_dim * cur_seqlen * cur_value.elemsize);
         }
 
         key = cached_key;
@@ -209,25 +256,33 @@ int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
         value = cur_value;
     }
 
+    if (!int8_scale_term)
+    {
+        const float _scale = scale == 0.f ? 1.f / sqrtf(embed_dim) : scale;
+        Mat& top_blob = top_blobs[0];
+        top_blob.create(out_embed_dim, src_seqlen, num_heads, opt.use_fp16_storage ? elemsize : 4u, opt.blob_allocator);
+        if (top_blob.empty())
+            return -100;
+
+#if NCNN_ARM82
+        if (opt.use_fp16_storage && query.elembits() == 16)
+            return forward_fp16s(query, key, value, attn_mask_blob, top_blob, _scale, packed_key, opt);
+#endif
+#if NCNN_BF16
+        if (opt.use_bf16_storage && query.elembits() == 16)
+            return sdpa_attention<unsigned short, float>(query, key, value, attn_mask_blob, top_blob, _scale, packed_key, opt);
+#endif
+        return sdpa_attention<float, float>(query, key, value, attn_mask_blob, top_blob, _scale, packed_key, opt);
+    }
+
     const int num_heads_per_group = num_heads / num_group;
-
-#if NCNN_BF16
-    const bool use_bf16_storage = opt.use_bf16_storage && !opt.use_fp16_storage && query.elembits() == 16;
-#endif
-
-    size_t out_elemsize = elemsize;
-#if NCNN_BF16
-    if (use_bf16_storage)
-        out_elemsize = 4u;
-#endif
-
-    Mat qk_cross(dst_seqlen, src_seqlen, num_heads, out_elemsize, opt.workspace_allocator);
+    Mat qk_cross(dst_seqlen, src_seqlen, num_heads, elemsize, opt.workspace_allocator);
     if (qk_cross.empty())
         return -100;
 
     std::vector<int> retqks(num_heads);
 
-    // Dynamic Scale Calculation and Beta Correction
+    // compute the scale from the head dimension
     Layer* _qk_gemm = qk_gemm;
     if (scale == 0.f)
     {
@@ -264,18 +319,17 @@ int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int i = 0; i < num_heads; i++)
     {
-        // 1. Q * K^T
+        // q * k^t
         std::vector<Mat> qk_bottom_blobs;
         qk_bottom_blobs.push_back(query.channel(i));                     // Q: [Seq, Embed]
         qk_bottom_blobs.push_back(key.channel(i / num_heads_per_group)); // K: [DstSeq, Embed]
 
         if (attn_mask)
         {
-            // Ensure mask is 2D for Gemm auto-broadcast detection
+            // select the mask for this head
             Mat maskm = attn_mask_blob;
             if (maskm.dims == 3)
             {
-                // If c > 1, pick i-th head mask. If c == 1, pick 0-th (broadcast)
                 maskm = maskm.channel(maskm.c > 1 ? i : 0);
             }
             qk_bottom_blobs.push_back(maskm);
@@ -306,36 +360,25 @@ int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
             return retqks[i];
     }
 
-    // 2. Softmax
+    // softmax
     int retqk = qk_softmax->forward_inplace(qk_cross, opt);
     if (retqk != 0)
         return retqk;
 
-    Mat value_fp32 = value;
-#if NCNN_BF16
-    if (use_bf16_storage)
-    {
-        // qkv_gemm need fp32 inputs
-        cast_bfloat16_to_float32(value, value_fp32, opt);
-        if (value_fp32.empty())
-            return -100;
-    }
-#endif
-
     Mat& top_blob = top_blobs[0];
-    top_blob.create(out_embed_dim, src_seqlen, num_heads, out_elemsize, opt.blob_allocator);
+    top_blob.create(out_embed_dim, src_seqlen, num_heads, elemsize, opt.blob_allocator);
     if (top_blob.empty())
         return -100;
 
-    // 3. Attn * V
+    // attn * v
     std::vector<int> retqkvs(num_heads);
 
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int i = 0; i < num_heads; i++)
     {
         std::vector<Mat> qkv_bottom_blobs(2);
-        qkv_bottom_blobs[0] = qk_cross.channel(i);                         // Attn: [DstSeq, Seq]
-        qkv_bottom_blobs[1] = value_fp32.channel(i / num_heads_per_group); // V: [DstSeq, OutEmbed]
+        qkv_bottom_blobs[0] = qk_cross.channel(i);
+        qkv_bottom_blobs[1] = value.channel(i / num_heads_per_group);
 
         std::vector<Mat> qkv_top_blobs(1);
         qkv_top_blobs[0] = top_blob.channel(i); // Output
@@ -350,8 +393,6 @@ int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
         if (retqkvs[i] != 0)
             return retqkvs[i];
     }
-
-    value_fp32.release();
 
     return 0;
 }
