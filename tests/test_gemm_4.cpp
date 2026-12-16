@@ -181,7 +181,7 @@ static void RandomizeB(ncnn::Mat& m, float absmax)
     }
 }
 
-static int test_gemm_int8(int M, int N, int K, int TILE_M, int TILE_N, int TILE_K, float alpha, int transA, int transB, int output_transpose, int flag = 0)
+static int test_gemm_int8(int M, int N, int K, int TILE_M, int TILE_N, int TILE_K, float alpha, int transA, int transB, int output_transpose, int flag = 0, bool use_packing_layout = true)
 {
     ncnn::ParamDict pd;
     pd.set(0, alpha);
@@ -206,7 +206,7 @@ static int test_gemm_int8(int M, int N, int K, int TILE_M, int TILE_N, int TILE_
 
     ncnn::Option opt;
     opt.num_threads = 1;
-    opt.use_packing_layout = true;
+    opt.use_packing_layout = use_packing_layout;
     opt.use_fp16_packed = false;
     opt.use_fp16_storage = false;
     opt.use_fp16_arithmetic = false;
@@ -328,6 +328,10 @@ int main()
             return -1;
     }
 
+    // pack1 with odd tile widths and split k
+    if (test_gemm_int8(5, 3, 13, 6, 3, 6, 1.f, 0, 0, 0, TEST_LAYER_DISABLE_GPU_TESTING, false)
+            || test_gemm_int8(5, 5, 15, 6, 5, 10, 1.f, 1, 1, 1, TEST_LAYER_DISABLE_GPU_TESTING, false))
+        return -1;
 #else
     // test nothing for non-int8 build
 #endif

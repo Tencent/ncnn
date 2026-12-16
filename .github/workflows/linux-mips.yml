@@ -109,7 +109,7 @@ jobs:
         mkdir build && cd build
         cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/ingenic-mxu.toolchain.cmake -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=ON ..
         grep -q '^#define NCNN_MXU 1$' src/platform.h
-        cmake --build . -j $(nproc) --target test_cpu test_gemm_nt_int8 test_convolution_3a test_convolution_3b
+        cmake --build . -j $(nproc) --target test_cpu test_gemm_4 test_gemm_nt_int8 test_convolution_3a test_convolution_3b
 
     - name: test
       shell: bash
@@ -119,5 +119,5 @@ jobs:
         qemu-mipsel -cpu XBurstR2 -L "$sysroot" ./tests/test_cpu | grep -Fx 'cpu_support_mips_mxu = 1'
         qemu-mipsel -cpu 24Kf -L "$sysroot" ./tests/test_cpu | grep -Fx 'cpu_support_mips_mxu = 0'
         for cpu in XBurstR2 24Kf; do
-          TESTS_EXECUTABLE_LOADER=qemu-mipsel TESTS_EXECUTABLE_LOADER_ARGUMENTS="-cpu;$cpu;-L;$sysroot" ctest --output-on-failure -j $(nproc) -R '^test_(gemm_nt_int8|convolution_3a|convolution_3b)$'
+          TESTS_EXECUTABLE_LOADER=qemu-mipsel TESTS_EXECUTABLE_LOADER_ARGUMENTS="-cpu;$cpu;-L;$sysroot" ctest --output-on-failure -j $(nproc) -R '^test_(gemm_4|gemm_nt_int8|convolution_3a|convolution_3b)$'
         done

@@ -392,7 +392,18 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(mips)")
 
     if(NCNN_GNU_INLINE_ASM)
         set(CMAKE_REQUIRED_FLAGS "-mmxu")
-        check_cxx_source_compiles("#ifndef __mips_mxu\n#error __mips_mxu required\n#endif\nvoid test() { asm volatile(\"q8mulsu xr1, xr2, xr3, xr4; q8macsu xr1, xr2, xr3, xr4, 3; d16asum xr5, xr1, xr4, xr6, 0\"); }" NCNN_COMPILER_SUPPORT_MIPS_MXU)
+        check_cxx_source_compiles([=[
+            #ifndef __mips_mxu
+            #error __mips_mxu required
+            #endif
+            void test(const int* p)
+            {
+                asm volatile("s32ldd xr2, %0, 0" : : "r"(p));
+                asm volatile("q8mulsu xr1, xr2, xr3, xr4");
+                asm volatile("q8macsu xr1, xr2, xr3, xr4, 3");
+                asm volatile("d16asum xr5, xr1, xr4, xr6, 0");
+            }
+        ]=] NCNN_COMPILER_SUPPORT_MIPS_MXU)
     endif()
 
     set(CMAKE_REQUIRED_FLAGS "-mloongson-mmi -I${CMAKE_CURRENT_SOURCE_DIR}/src/layer/mips")
