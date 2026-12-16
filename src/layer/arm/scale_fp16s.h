@@ -239,7 +239,7 @@ static int scale_fp16sa(Mat& bottom_top_blob, const Mat& scale_blob, int bias_te
         for (; i < size; i++)
         {
             const __fp16 s = scale_16bit ? ((const __fp16*)scale_blob)[i] : (__fp16)scale_blob[i];
-            float v = (float)*ptr * s;
+            float v = (float)*ptr * (float)s;
             if (bias_term)
                 v += (__fp16)bias_data[i];
             *ptr = (__fp16)v;
