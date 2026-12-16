@@ -8,7 +8,7 @@ int hardsigmoid_fp16sa_asimdhp(Mat& bottom_top_blob, float alpha, float beta, fl
 
 static int hardsigmoid_fp16s(Mat& bottom_top_blob, float alpha, float beta, float lower, float upper, const Option& opt)
 {
-#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC || (__ARM_FEATURE_MVE & 2)
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
     int d = bottom_top_blob.d;
@@ -24,9 +24,20 @@ static int hardsigmoid_fp16s(Mat& bottom_top_blob, float alpha, float beta, floa
         float32x4_t _zero = vdupq_n_f32(0.f);
         float32x4_t _one = vdupq_n_f32(1.f);
         float32x4_t _alpha = vdupq_n_f32(alpha);
-        float32x4_t _beta = vdupq_n_f32(beta);
 
         int i = 0;
+#if (__ARM_FEATURE_MVE & 2)
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = load_fp16(ptr + i);
+            _p = vfmasq_n_f32(_p, _alpha, beta);
+            _p = vmaxnmq_f32(_p, _zero);
+            _p = vminnmq_f32(_p, _one);
+            store_fp16(ptr + i, _p, _mask);
+        }
+#else
+        float32x4_t _beta = vdupq_n_f32(beta);
         for (; i + 7 < size; i += 8)
         {
             float16x8_t _p = vld1q_f16(ptr);
@@ -64,41 +75,18 @@ static int hardsigmoid_fp16s(Mat& bottom_top_blob, float alpha, float beta, floa
 
             ptr++;
         }
-    }
-
-    return 0;
-#elif (__ARM_FEATURE_MVE & 2)
-    int channels = bottom_top_blob.c;
-    int size = bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
-
-    #pragma omp parallel for num_threads(opt.num_threads)
-    for (int q = 0; q < channels; q++)
-    {
-        __fp16* ptr = bottom_top_blob.channel(q);
-        float32x4_t _zero = vdupq_n_f32(0.f);
-        float32x4_t _one = vdupq_n_f32(1.f);
-        float32x4_t _alpha = vdupq_n_f32(alpha);
-        const float b = beta;
-        for (int i = 0; i < size; i += 4)
-        {
-            mve_pred16_t _mask = vctp32q(size - i);
-            float32x4_t _p = load_fp16(ptr + i);
-            _p = vfmasq_n_f32(_p, _alpha, b);
-            _p = vmaxnmq_f32(_p, _zero);
-            _p = vminnmq_f32(_p, _one);
-            store_fp16(ptr + i, _p, _mask);
-        }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     return 0;
 #else
     return hardsigmoid_fp16s_asimdhp(bottom_top_blob, alpha, beta, lower, upper, opt);
-#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC || (__ARM_FEATURE_MVE & 2)
 }
 
 static int hardsigmoid_fp16sa(Mat& bottom_top_blob, float alpha, float beta, float lower, float upper, const Option& opt)
 {
-#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC || (__ARM_FEATURE_MVE & 2)
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
     int d = bottom_top_blob.d;
@@ -117,9 +105,20 @@ static int hardsigmoid_fp16sa(Mat& bottom_top_blob, float alpha, float beta, flo
         float16x8_t _zero = vdupq_n_f16((__fp16)0.f);
         float16x8_t _one = vdupq_n_f16((__fp16)1.f);
         float16x8_t _alpha = vdupq_n_f16(alpha_fp16);
-        float16x8_t _beta = vdupq_n_f16(beta_fp16);
 
         int i = 0;
+#if (__ARM_FEATURE_MVE & 2)
+        for (; i < size; i += 8)
+        {
+            mve_pred16_t _mask = vctp16q(size - i);
+            float16x8_t _p = vld1q_f16(ptr + i);
+            _p = vfmasq_n_f16(_p, _alpha, beta_fp16);
+            _p = vmaxnmq_f16(_p, _zero);
+            _p = vminnmq_f16(_p, _one);
+            vst1q_p_f16(ptr + i, _p, _mask);
+        }
+#else
+        float16x8_t _beta = vdupq_n_f16(beta_fp16);
         for (; i + 31 < size; i += 32)
         {
 #if NCNN_GNU_INLINE_ASM
@@ -219,34 +218,11 @@ static int hardsigmoid_fp16sa(Mat& bottom_top_blob, float alpha, float beta, flo
 
             ptr++;
         }
-    }
-
-    return 0;
-#elif (__ARM_FEATURE_MVE & 2)
-    int channels = bottom_top_blob.c;
-    int size = bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
-
-    #pragma omp parallel for num_threads(opt.num_threads)
-    for (int q = 0; q < channels; q++)
-    {
-        __fp16* ptr = bottom_top_blob.channel(q);
-        float16x8_t _zero = vdupq_n_f16(0.f);
-        float16x8_t _one = vdupq_n_f16(1.f);
-        float16x8_t _alpha = vdupq_n_f16(alpha);
-        const __fp16 b = beta;
-        for (int i = 0; i < size; i += 8)
-        {
-            mve_pred16_t _mask = vctp16q(size - i);
-            float16x8_t _p = vld1q_f16(ptr + i);
-            _p = vfmasq_n_f16(_p, _alpha, b);
-            _p = vmaxnmq_f16(_p, _zero);
-            _p = vminnmq_f16(_p, _one);
-            vst1q_p_f16(ptr + i, _p, _mask);
-        }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     return 0;
 #else
     return hardsigmoid_fp16sa_asimdhp(bottom_top_blob, alpha, beta, lower, upper, opt);
-#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC || (__ARM_FEATURE_MVE & 2)
 }
