@@ -513,8 +513,19 @@ static int test_squeezenet_batch(const ncnn::Option& opt, float epsilon = 0.001)
 }
 #endif // NCNN_BATCH
 
-int main()
+int main(int argc, char** argv)
 {
+    // run all options when invoked directly
+    int begin = 0;
+    int end = 6;
+    if (argc > 1)
+    {
+        if (argv[1][0] < '0' || argv[1][0] > '5' || argv[1][1] != '\0')
+            return -1;
+        begin = argv[1][0] - '0';
+        end = begin + 1;
+    }
+
     SRAND(7767517);
 
     ncnn::UnlockedPoolAllocator g_blob_pool_allocator;
@@ -578,12 +589,12 @@ int main()
 
     int load_model_types[6] = {0, 1, 2, 3, 1, 3};
 
-    for (int i = 0; i < 6; i++)
+    for (int i = begin; i < end; i++)
     {
         opts[i].num_threads = 1;
     }
 
-    for (int i = 0; i < 6; i++)
+    for (int i = begin; i < end; i++)
     {
         const ncnn::Option& opt = opts[i];
 
@@ -638,7 +649,7 @@ int main()
 
 #if NCNN_BATCH
     // batch inference tests
-    for (int i = 0; i < 6; i++)
+    for (int i = begin; i < end; i++)
     {
         const ncnn::Option& opt = opts[i];
 

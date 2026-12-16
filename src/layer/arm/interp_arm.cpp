@@ -29,6 +29,10 @@ namespace ncnn {
 #endif
 #endif
 
+#if NCNN_ARM82
+#include "interp_fp16s.h"
+#endif
+
 Interp_arm::Interp_arm()
 {
 #if __ARM_NEON
@@ -37,6 +41,11 @@ Interp_arm::Interp_arm()
     support_fp16_storage = cpu_support_arm_asimdhp();
 #endif
 #endif // __ARM_NEON
+
+#if __ARM_FEATURE_SVE
+    if (cpu_arm_sve_vlenb() != 16)
+        support_packing = false;
+#endif // __ARM_FEATURE_SVE
 
 #if NCNN_BF16
     support_bf16_storage = true;
@@ -53,12 +62,7 @@ int Interp_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& 
 
 #if NCNN_ARM82
     if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
-    {
-        if (opt.use_fp16_arithmetic)
-            return forward_fp16sa(bottom_blobs, top_blobs, opt);
-        else
-            return forward_fp16s(bottom_blobs, top_blobs, opt);
-    }
+        return forward_fp16s(bottom_blobs, top_blobs, opt);
 #endif
 
 #if NCNN_BF16
@@ -510,6 +514,64 @@ int Interp_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& 
 
     return 0;
 }
+
+#if NCNN_ARM82
+int Interp_arm::forward_fp16s(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
+{
+    const Mat& bottom_blob = bottom_blobs[0];
+    const Mat& reference_blob = bottom_blobs[1];
+    Mat& top_blob = top_blobs[0];
+
+    const int dims = bottom_blob.dims;
+    const int w = bottom_blob.w;
+    const int h = bottom_blob.h;
+    const int channels = bottom_blob.c;
+    const size_t elemsize = bottom_blob.elemsize;
+    const int elempack = bottom_blob.elempack;
+
+    int outw = reference_blob.w;
+    int outh = reference_blob.h;
+
+    if (!size_expr.empty())
+    {
+        std::vector<Mat> bottom_blob_shapes(bottom_blobs.size());
+        for (size_t i = 0; i < bottom_blobs.size(); i++)
+        {
+            bottom_blob_shapes[i] = bottom_blobs[i].shape();
+        }
+        eval_size_expr(bottom_blob_shapes, outw, outh);
+    }
+
+    if ((dims == 2 || dims == 3)
+            && ((resize_type == 2 && (w == 1 || (dims == 3 && h == 1)))
+                || (resize_type == 3 && (w < 4 || (dims == 3 && h < 4)))))
+        return forward_small_input(bottom_blob, top_blob, outw, outh, opt);
+
+    if (dims >= 2 && is_identity_resize(w, h, outw, outh, dims))
+    {
+        top_blob = bottom_blob;
+        return 0;
+    }
+
+    if (dims == 1)
+        top_blob.create(outw, outh, w, elemsize, elempack, opt.blob_allocator);
+    if (dims == 2)
+        top_blob.create(outw, h, elemsize, elempack, opt.blob_allocator);
+    if (dims >= 3)
+        top_blob.create(outw, outh, channels, elemsize, elempack, opt.blob_allocator);
+    if (top_blob.empty())
+        return -100;
+
+    const bool use_output_width = output_width || dynamic_target_size || !size_expr.empty();
+    const bool use_output_height = output_height || dynamic_target_size || !size_expr.empty();
+
+    // nearest and 1d only need fp16 storage for pack1 and pack4
+    if (opt.use_fp16_arithmetic && !((elempack == 1 || elempack == 4) && (dims == 1 || resize_type == 1)))
+        return interp_fp16sa(bottom_blob, top_blob, outw, outh, resize_type, width_scale, height_scale, align_corner, use_output_width, use_output_height, opt);
+
+    return interp_fp16s(bottom_blob, top_blob, outw, outh, resize_type, width_scale, height_scale, align_corner, use_output_width, use_output_height, opt);
+}
+#endif // NCNN_ARM82
 
 #if NCNN_BF16
 int Interp_arm::forward_bf16s(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const

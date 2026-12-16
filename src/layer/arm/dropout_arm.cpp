@@ -7,6 +7,10 @@
 #include <arm_neon.h>
 #endif // __ARM_NEON
 
+#if __ARM_FEATURE_MVE
+#include <arm_mve.h>
+#endif // __ARM_FEATURE_MVE
+
 namespace ncnn {
 
 Dropout_arm::Dropout_arm()
@@ -102,12 +106,23 @@ int Dropout_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             ptr += 4;
         }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        const float s = scale;
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = vld1q_f32(ptr + i);
+            _p = vmulq_n_f32(_p, s);
+            vst1q_p_f32(ptr + i, _p, _mask);
+        }
+#else
         for (; i < size; i++)
         {
             *ptr = *ptr * scale;
 
             ptr++;
         }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     return 0;

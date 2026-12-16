@@ -440,6 +440,7 @@ set(pnnx_pass_ncnn_SRCS
     pass_ncnn/expand_expression.cpp
     pass_ncnn/fuse_convert_shufflechannel_slice.cpp
     pass_ncnn/fuse_convert_rotaryembed.cpp
+    pass_ncnn/fuse_convert_swiglu.cpp
     pass_ncnn/insert_split.cpp
     pass_ncnn/chain_multi_output.cpp
     pass_ncnn/reshape_shape.cpp
@@ -753,6 +754,9 @@ if(onnxruntime_FOUND)
     add_library(onnx2pnnx OBJECT ${onnx2pnnx_SRCS})
     target_link_libraries(onnx2pnnx PRIVATE onnxruntime::onnxruntime)
     target_compile_definitions(onnx2pnnx PRIVATE BUILD_ONNX2PNNX)
+    if(NOT WIN32)
+        target_compile_definitions(onnx2pnnx PRIVATE _FILE_OFFSET_BITS=64)
+    endif()
 
     message(STATUS "Building with onnx2pnnx")
 else()
