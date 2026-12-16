@@ -28,6 +28,23 @@ void eliminate_output(Graph& graph, bool preserve_output_set)
             // canonicalize output name
             for (int j = 0; j < (int)op->inputs.size(); j++)
             {
+                Operand* r = op->inputs[j];
+                if (r->producer->type == "Input")
+                {
+                    // keep a distinct input name when the graph returns its input
+                    Operator* identity = graph.new_operator("Noop", "identity_" + std::to_string(output_index));
+                    Operand* out = graph.new_operand(r->name);
+                    out->type = r->type;
+                    out->shape = r->shape;
+                    out->params = r->params;
+                    out->producer = identity;
+                    out->consumers.push_back(op);
+                    identity->inputs.push_back(r);
+                    identity->outputs.push_back(out);
+                    r->remove_consumer(op);
+                    r->consumers.push_back(identity);
+                    op->inputs[j] = out;
+                }
                 op->inputs[j]->name = std::string("out") + std::to_string(output_index);
                 output_index++;
             }
