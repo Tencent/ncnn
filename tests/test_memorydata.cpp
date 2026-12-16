@@ -79,7 +79,7 @@ static int test_memorydata_load_param()
     if (test_layer_param(ncnn::LayerType::MemoryData, pd))
         return -1;
 
-    // valid explicit shapes
+    // valid explicit 1-D/2-D/3-D/4-D shapes
     pd.set(0, 5);
     if (test_layer_param(ncnn::LayerType::MemoryData, pd))
         return -1;
@@ -96,16 +96,50 @@ static int test_memorydata_load_param()
     if (test_layer_param(ncnn::LayerType::MemoryData, pd))
         return -1;
 
-    // negative dimensions
-    pd.set(0, -1);
+    // negative dimensions are rejected for each axis
+    {
+        ncnn::ParamDict neg = pd;
+        neg.set(0, -1);
+        if (test_layer_param(ncnn::LayerType::MemoryData, neg, -1))
+            return -1;
+    }
+    {
+        ncnn::ParamDict neg = pd;
+        neg.set(1, -1);
+        if (test_layer_param(ncnn::LayerType::MemoryData, neg, -1))
+            return -1;
+    }
+    {
+        ncnn::ParamDict neg = pd;
+        neg.set(2, -1);
+        if (test_layer_param(ncnn::LayerType::MemoryData, neg, -1))
+            return -1;
+    }
+    {
+        ncnn::ParamDict neg = pd;
+        neg.set(11, -1);
+        if (test_layer_param(ncnn::LayerType::MemoryData, neg, -1))
+            return -1;
+    }
+
+    // largest 2-D shape under INT_MAX is accepted
+    pd.set(0, 46340);
+    pd.set(1, 46340);
+    pd.set(2, 0);
+    pd.set(11, 0);
+    if (test_layer_param(ncnn::LayerType::MemoryData, pd))
+        return -1;
+
+    // 46341 * 46341 is the first 2-D count above INT_MAX
+    pd.set(0, 46341);
+    pd.set(1, 46341);
     if (test_layer_param(ncnn::LayerType::MemoryData, pd, -1))
         return -1;
 
-    // element count exceeds INT_MAX (65537 * 65536 overflows 32-bit int)
+    // 65537 * 65536 wraps to 65536 in 32-bit int and used to pass the
+    // wrapped Mat::reshape() total check with only 65536 elements allocated
     pd.set(0, 65537);
     pd.set(1, 65536);
-    pd.set(2, 0);
-    pd.set(11, 0);
     if (test_layer_param(ncnn::LayerType::MemoryData, pd, -1))
         return -1;
 
