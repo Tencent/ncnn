@@ -7,10 +7,19 @@ Place the deployment network and weights together as `model.prototxt` and
 pnnx model.prototxt
 ```
 
-The weights are loaded from the same basename automatically. The usual pnnx
-output options apply; use `fp16=0` for FP32 ncnn weights. Caffe itself is not
-required. Generated PyTorch models use `Model().eval()` and load weights from
-`.pnnx.bin`; run them in the output directory so relative paths resolve.
+The standalone Caffe converter has been retired. Use a pnnx build with Caffe
+support. The ncnn build no longer needs protobuf. To choose output
+filenames and keep FP32 weights, run
+
+```sh
+pnnx model.prototxt ncnnparam=model.param ncnnbin=model.bin fp16=0
+```
+
+The default output files are `model.ncnn.param` and `model.ncnn.bin`.
+Update callers to use the exported blob names (`in0`, `out0` for a single
+input and output). You can run pnnx without installing Caffe. Generated PyTorch models use
+`Model().eval()` and load weights from `.pnnx.bin`. Run them in the output
+directory so relative paths resolve.
 
 The frontend uses existing ncnn layers and Python bindings. Unsupported operators
 and parameter combinations produce a layer-specific error. Some detection and
@@ -18,9 +27,9 @@ ROI differences depend on input values and produce warnings; see the limits belo
 
 ## Conversion flow
 
-`load_caffe.cpp` reads the network and blobs using `src/caffe.proto`, which is
-also shared by the legacy `caffe2ncnn` tool. It builds the source graph with
-`caffe.*` operators, ordered inputs and outputs, and in-place blob connections.
+`load_caffe.cpp` reads the network and blobs using `src/caffe.proto`.
+It builds the source graph with `caffe.*` operators, ordered inputs and outputs,
+and in-place blob connections.
 The loader imports only explicitly set fields from the matching parameter message.
 `softmax_param.axis` becomes `axis`, while nested names such as
 `nms_param.top_k` remain qualified.
@@ -157,7 +166,7 @@ dependencies are available. Use `ON` to require them or `OFF` to skip Caffe.
 The tests need Python Torch, NumPy and ncnn bindings built from this checkout.
 Enable ArgMax in the runtime. For the ncnn Python package, set
 `EXTRA_CMAKE_ARGS="-DWITH_LAYER_argmax=ON"` when
-building it. Build `caffe2ncnn` through the usual ncnn tools configuration.
+building it.
 
 From the repository root:
 
@@ -165,7 +174,6 @@ From the repository root:
 cmake -S tools/pnnx -B build-pnnx-caffe \
   -DTorch_INSTALL_DIR=/absolute/path/to/python/site-packages/torch \
   -DPNNX_CAFFE2PNNX=ON \
-  -DCAFFE2NCNN_EXECUTABLE=/absolute/path/to/caffe2ncnn \
   -DCAFFE_TEST_MODEL_DIR="$PWD/examples" \
   -DPython3_EXECUTABLE=/absolute/path/to/python3
 cmake --build build-pnnx-caffe -j4
@@ -195,15 +203,17 @@ python3 tools/pnnx/tests/caffe/test_operators.py \
   --pnnx /absolute/path/to/pnnx --protoc /absolute/path/to/protoc \
   --schema tools/pnnx/src/caffe.proto --output-dir /tmp/pnnx-caffe-operators
 python3 tools/pnnx/tests/caffe/test_squeezenet.py \
-  --pnnx /absolute/path/to/pnnx --caffe2ncnn /absolute/path/to/caffe2ncnn \
+  --pnnx /absolute/path/to/pnnx \
   --model-dir examples --output-dir /tmp/pnnx-caffe-squeezenet
 ```
 
 SqueezeNet reuses the checked-in example assets from
 [ncnn-assets](https://github.com/nihui/ncnn-assets/tree/master/models). Its fixed
 seed-0 input is a 227x227 BGR image minus [104,117,123], matching the example's
-preprocessing. The test compares all 1000 probabilities from legacy caffe2ncnn,
-the pnnx ncnn export and generated PyTorch. `input.npy` records the input.
+preprocessing. The test compares all 1000 probabilities from the checked-in
+`squeezenet_v1.1.param` and `squeezenet_v1.1.bin` with the new ncnn export and
+generated PyTorch model. Keep those files alongside the Caffe files in
+`CAFFE_TEST_MODEL_DIR`. `input.npy` records the input.
 
 `test_caffe_export_errors` checks failures writing the six required output files
 and an optional ONNX output. Required write/close failures return nonzero;
@@ -222,14 +232,14 @@ The model and image are external fixtures. The test verifies their hashes.
 
 ```sh
 python3 tools/pnnx/tests/caffe/test_mobilenet_ssd.py \
-  --pnnx /absolute/path/to/pnnx --caffe2ncnn /absolute/path/to/caffe2ncnn \
+  --pnnx /absolute/path/to/pnnx \
   --model-dir /absolute/path/to/MobileNet-SSD --output-dir /tmp/pnnx-caffe-ssd
 ```
 
 This test also requires Python OpenCV. It follows upstream preprocessing: resize
 BGR to 300x300, subtract 127.5 and multiply by 0.007843. It requires nonempty
 detections and compares complete ordered rows, with exact class/count checks.
-Only the legacy converter's prototxt replaces the net-level input declaration
-with an equivalent Input layer; pnnx receives the original file. Set
-`CAFFE_SSD_MODEL_DIR` to include this fixture in CTest. Without it, the regular
-suite does not validate the external model.
+The test stores the complete FP32 detection row produced by the former
+converter at commit `974dda373`. That reference used an equivalent Input
+layer in place of the net-level input declaration. The pnnx test uses the
+original prototxt. Set `CAFFE_SSD_MODEL_DIR` to include the fixture in CTest.

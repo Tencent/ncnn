@@ -20,7 +20,7 @@ http://dl.caffe.berkeleyvision.org/bvlc_alexnet.caffemodel
 
 ### 转换ncnn网络和模型
 
-caffe 自带了工具可以把老版本的 caffe 网络和模型转换为新版（ncnn的工具只认识新版
+如果网络或权重使用旧版 Caffe 格式，请先用 Caffe 自带的工具升级。
 ```
 upgrade_net_proto_text [老prototxt] [新prototxt]
 upgrade_net_proto_binary [老caffemodel] [新caffemodel]
@@ -34,9 +34,9 @@ layer {
   input_param { shape: { dim: 1 dim: 3 dim: 227 dim: 227 } }
 }
 ```
-使用 caffe2ncnn 工具转换为 ncnn 的网络描述和模型
+将权重文件重命名为 `deploy.caffemodel`，与 `deploy.prototxt` 放在同一目录，然后使用支持 Caffe 的 pnnx 转换。
 ```
-caffe2ncnn deploy.prototxt bvlc_alexnet.caffemodel alexnet.param alexnet.bin
+pnnx deploy.prototxt ncnnparam=alexnet.param ncnnbin=alexnet.bin fp16=0
 ```
 ### 去除可见字符串
 
@@ -94,8 +94,8 @@ in.substract_mean_normalize(mean_vals, 0);
 ncnn::Mat in;// input blob as above
 ncnn::Mat out;
 ncnn::Extractor ex = net.create_extractor();
-ex.input("data", in);
-ex.extract("prob", out);
+ex.input("in0", in);
+ex.extract("out0", out);
 ```
 如果是二进制的 param.bin 方式，没有可见字符串，利用 alexnet.id.h 的枚举来代替 blob 的名字
 ```cpp
@@ -104,8 +104,8 @@ ex.extract("prob", out);
 ncnn::Mat in;// input blob as above
 ncnn::Mat out;
 ncnn::Extractor ex = net.create_extractor();
-ex.input(alexnet_param_id::BLOB_data, in);
-ex.extract(alexnet_param_id::BLOB_prob, out);
+ex.input(alexnet_param_id::BLOB_in0, in);
+ex.extract(alexnet_param_id::BLOB_out0, out);
 ```
 获取 Mat 中的输出数据，Mat 内部的数据通常是三维的，c / h / w，遍历所有获得全部分类的分数
 ```cpp
