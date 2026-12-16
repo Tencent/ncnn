@@ -89,6 +89,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       MIPS_ROOT_PATH: ${{ github.workspace }}/ingenic-toolchain/xburst1/r5.2.2-glibc
+      QEMU_REF: f4b99184c5e44cb5c834428624407f7fd14d90e0
     steps:
     - uses: actions/checkout@v7
 
@@ -99,16 +100,24 @@ jobs:
         path: ingenic-toolchain
         sparse-checkout: xburst1/r5.2.2-glibc
 
-    - uses: actions/checkout@v7
+    - name: cache-qemu
+      id: cache-qemu
+      uses: actions/cache@v6
+      with:
+        path: qemu-build/qemu-mipsel
+        key: qemu-mipsel-mxu2-${{ env.QEMU_REF }}
+    - name: checkout-qemu
+      if: steps.cache-qemu.outputs.cache-hit != 'true'
+      uses: actions/checkout@v7
       with:
         repository: gtxaspec/qemu
-        ref: f4b99184c5e44cb5c834428624407f7fd14d90e0
+        ref: ${{ env.QEMU_REF }}
         path: qemu
-
     - name: qemu-mipsel
+      if: steps.cache-qemu.outputs.cache-hit != 'true'
       run: |
         sudo apt-get update
-        sudo apt-get install libglib2.0-dev ninja-build python3-venv
+        sudo apt-get install -y libglib2.0-dev ninja-build python3-venv
         mkdir qemu-build && cd qemu-build
         ../qemu/configure --target-list=mipsel-linux-user --disable-docs --disable-werror --disable-tests --disable-tools --disable-guest-agent --disable-system --disable-rust --disable-debug-info
         ninja -j $(nproc) qemu-mipsel
