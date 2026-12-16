@@ -352,6 +352,72 @@ jobs:
         plugins: noop
         files: build/lcov.info
 
+  linux-gcc-mips-mxu2:
+    runs-on: ubuntu-latest
+    env:
+      MIPS_ROOT_PATH: ${{ github.workspace }}/ingenic-toolchain/xburst1/r5.2.2-glibc
+      QEMU_REF: f4b99184c5e44cb5c834428624407f7fd14d90e0
+    steps:
+    - uses: actions/checkout@v7
+
+    - uses: actions/checkout@v7
+      with:
+        repository: gtxaspec/ingenic-toolchain
+        ref: 4ec133541bbb7efbb19e70e44015c4b661b3530b
+        path: ingenic-toolchain
+        sparse-checkout: xburst1/r5.2.2-glibc
+
+    - name: install-lcov
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y lcov
+
+    - name: cache-qemu
+      id: cache-qemu
+      uses: actions/cache@v6
+      with:
+        path: qemu-build/qemu-mipsel
+        key: qemu-mipsel-mxu2-${{ env.QEMU_REF }}
+    - name: checkout-qemu
+      if: steps.cache-qemu.outputs.cache-hit != 'true'
+      uses: actions/checkout@v7
+      with:
+        repository: gtxaspec/qemu
+        ref: ${{ env.QEMU_REF }}
+        path: qemu
+    - name: qemu-mipsel
+      if: steps.cache-qemu.outputs.cache-hit != 'true'
+      run: |
+        sudo apt-get install -y libglib2.0-dev ninja-build python3-venv
+        mkdir qemu-build && cd qemu-build
+        ../qemu/configure --target-list=mipsel-linux-user --disable-docs --disable-werror --disable-tests --disable-tools --disable-guest-agent --disable-system --disable-rust --disable-debug-info
+        ninja -j $(nproc) qemu-mipsel
+
+    - name: build
+      run: |
+        mkdir build && cd build
+        cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/ingenic-mxu2.toolchain.cmake -DCMAKE_BUILD_TYPE=debug -DNCNN_COVERAGE=ON -DNCNN_RUNTIME_CPU=OFF -DNCNN_OPENMP=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=ON ..
+        cmake --build . -j $(nproc)
+
+    - name: test
+      run: |
+        cd build
+        TESTS_EXECUTABLE_LOADER=$GITHUB_WORKSPACE/qemu-build/qemu-mipsel TESTS_EXECUTABLE_LOADER_ARGUMENTS="-cpu;XBurstR2;-L;$MIPS_ROOT_PATH/mips-linux-gnu/libc" ctest --output-on-failure -j $(nproc)
+
+    - name: lcov-collect
+      run: |
+        cd build
+        lcov --gcov-tool "$MIPS_ROOT_PATH/bin/mips-linux-gnu-gcov" --include "$GITHUB_WORKSPACE/src/*" -d ./src -c -o lcov.info
+        lcov --summary lcov.info
+
+    - name: codecov
+      uses: codecov/codecov-action@v6
+      with:
+        token: ${{ secrets.CODECOV_TOKEN }}
+        disable_search: true
+        plugins: noop
+        files: build/lcov.info
+
   linux-gcc-riscv64-rvv:
     strategy:
       matrix:

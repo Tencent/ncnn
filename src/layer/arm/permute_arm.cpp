@@ -7,6 +7,10 @@
 #include <arm_neon.h>
 #endif // __ARM_NEON
 
+#if __ARM_FEATURE_SVE
+#include <arm_sve.h>
+#endif // __ARM_FEATURE_SVE
+
 #include <limits.h>
 #include <string.h>
 
@@ -27,6 +31,11 @@ Permute_arm::Permute_arm()
     support_fp16_storage = cpu_support_arm_asimdhp();
 #endif
 #endif // __ARM_NEON
+
+#if __ARM_FEATURE_SVE
+    if (cpu_arm_sve_vlenb() != 16)
+        support_packing = false;
+#endif // __ARM_FEATURE_SVE
 
 #if NCNN_BF16
     support_bf16_storage = true;
@@ -72,6 +81,11 @@ int Permute_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
 #endif // __ARM_NEON
         }
     }
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
     const size_t out_elemsize = elemsize / elempack * out_elempack;
     if (dims == 2)
         out_shape.h /= out_elempack;
@@ -239,6 +253,11 @@ int Permute_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
 #endif // __ARM_NEON
         }
     }
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
     const size_t out_elemsize = elemsize / elempack * out_elempack;
     if (dims == 2)
         out_shape.h /= out_elempack;

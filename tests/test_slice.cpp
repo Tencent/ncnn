@@ -3,7 +3,9 @@
 
 #include "testutil.h"
 
+#include "datareader.h"
 #include "layer_type.h"
+#include "net.h"
 
 #include <limits.h>
 
@@ -271,6 +273,64 @@ static int test_slice_4()
     return test_slice(a, IntArray(4, -233), 0) || test_slice(b, IntArray(12, -233), 0);
 }
 
+#if NCNN_ARM86SVE && NCNN_STRING
+static int test_slice_sve(const ncnn::Mat& a, int storage_type)
+{
+    ncnn::Net net;
+    net.opt.num_threads = 1;
+    net.opt.use_packing_layout = true;
+    net.opt.use_fp16_storage = storage_type == 2;
+    net.opt.use_fp16_arithmetic = storage_type == 2;
+    net.opt.use_bf16_storage = storage_type == 4;
+
+    // exercise pack1 input with both slices divisible by 8
+    const char* param = "7767517\n2 3\nInput in 0 1 in\nSlice slice 1 2 in out0 out1 -23300=2,8,8 1=0\n";
+    ncnn::DataReader dr;
+    if (net.load_param_mem(param) != 0 || net.load_model(dr) != 0)
+        return -1;
+
+    ncnn::Extractor ex = net.create_extractor();
+    ex.input("in", a);
+
+    for (int i = 0; i < 2; i++)
+    {
+        ncnn::Mat out;
+        if (ex.extract(i == 0 ? "out0" : "out1", out) != 0)
+            return -1;
+
+        ncnn::Mat ref = a.dims == 2 ? a.row_range(i * 8, 8) : a.channel_range(i * 8, 8);
+        if (CompareMat(ref, out) != 0)
+        {
+            fprintf(stderr, "test_slice_sve failed dims=%d storage_type=%d slice=%d\n", a.dims, storage_type, i);
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+static int test_slice_sve()
+{
+    ncnn::Mat a[] = {ncnn::Mat(5, 16), ncnn::Mat(5, 3, 16), ncnn::Mat(5, 3, 2, 16)};
+    for (int i = 0; i < 3; i++)
+    {
+        for (size_t j = 0; j < a[i].total(); j++)
+            a[i][j] = (float)(j % 127);
+
+        int ret = test_slice_sve(a[i], 1)
+                  || test_slice_sve(a[i], 2)
+#if NCNN_BF16
+                  || test_slice_sve(a[i], 4)
+#endif
+                  ;
+        if (ret)
+            return -1;
+    }
+
+    return 0;
+}
+#endif // NCNN_ARM86SVE && NCNN_STRING
+
 static ncnn::Mat param_int_array(int size, int value)
 {
     ncnn::Mat m(size);
@@ -339,6 +399,9 @@ int main()
            || test_slice_2()
            || test_slice_3()
            || test_slice_4()
+#if NCNN_ARM86SVE && NCNN_STRING
+           || test_slice_sve()
+#endif
 #if NCNN_VALIDATION
            || test_slice_load_param()
            || test_slice_load_param_axis()
