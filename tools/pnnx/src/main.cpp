@@ -320,6 +320,7 @@ int main(int argc, char** argv)
     }
 
     std::string ptpath = std::string(argv[1]);
+    const bool is_caffe = model_file_maybe_caffeproto(ptpath);
 
 #if !BUILD_PT22PNNX
     if (ptpath.size() >= 4 && ptpath.compare(ptpath.size() - 4, 4, ".pt2") == 0)
@@ -361,7 +362,7 @@ int main(int argc, char** argv)
         if (eqs == NULL)
         {
             fprintf(stderr, "unrecognized arg %s\n", kv);
-            if (model_file_maybe_caffeproto(ptpath))
+            if (is_caffe)
                 return -1;
             continue;
         }
@@ -475,7 +476,7 @@ int main(int argc, char** argv)
     // clang-format off
     // *INDENT-OFF*
 
-    if (model_file_maybe_caffeproto(ptpath))
+    if (is_caffe)
     {
 #if BUILD_CAFFE2PNNX
         int ret = load_caffe(ptpath, pnnx_graph, input_shapes, input_types);
@@ -544,11 +545,6 @@ int main(int argc, char** argv)
     if (pnnx::pass_level2(pnnx_graph) != 0)
         return -1;
 
-#if BUILD_CAFFE2PNNX
-    if (model_file_maybe_caffeproto(ptpath) && pnnx::check_caffe_operators(pnnx_graph) != 0)
-        return -1;
-#endif
-
     // pnnx_graph.save("debug.param", "debug.bin");
 
     if (optlevel >= 1)
@@ -561,6 +557,11 @@ int main(int argc, char** argv)
 
         pnnx::pass_level4(pnnx_graph);
     }
+
+#if BUILD_CAFFE2PNNX
+    if (is_caffe && pnnx::finish_caffe(pnnx_graph, optlevel) != 0)
+        return -1;
+#endif
 
     // pnnx_graph.save("debug2.param", "debug2.bin");
 
@@ -585,18 +586,8 @@ int main(int argc, char** argv)
         return -1;
 
 #if BUILD_PNNX2ONNX
-    bool has_caffe_operator = false;
-    for (const pnnx::Operator* op : pnnx_graph.ops)
-        if (op->type.compare(0, 6, "caffe.") == 0)
-            has_caffe_operator = true;
-    if (has_caffe_operator)
-        fprintf(stderr, "Caffe extension operators are not supported by ONNX export, skip saving onnx\n");
-    else if (pnnx::save_onnx(pnnx_graph, pnnxonnxpath.c_str(), fp16) != 0)
-    {
-        if (!model_file_maybe_caffeproto(ptpath))
-            return -1;
-        fprintf(stderr, "Optional Caffe ONNX export failed; %s may be incomplete. Continuing ncnn export.\n", pnnxonnxpath.c_str());
-    }
+    if (pnnx::save_onnx(pnnx_graph, pnnxonnxpath.c_str(), fp16) != 0)
+        fprintf(stderr, "Optional ONNX export failed for %s\n", pnnxonnxpath.c_str());
 #else
     fprintf(stderr, "pnnx build without onnx-zero support, skip saving onnx\n");
 #endif
@@ -605,19 +596,8 @@ int main(int argc, char** argv)
     {
         fprintf(stderr, "############# pass_ncnn\n");
 
-        pnnx::pass_ncnn(pnnx_graph, module_operators, model_file_maybe_caffeproto(ptpath));
-
-        if (model_file_maybe_caffeproto(ptpath))
-        {
-            for (const pnnx::Operator* op : pnnx_graph.ops)
-            {
-                if (op->type.find('.') != std::string::npos || op->type.find(':') != std::string::npos)
-                {
-                    fprintf(stderr, "Caffe layer %s (%s) cannot be lowered to ncnn\n", op->name.c_str(), op->type.c_str());
-                    return -1;
-                }
-            }
-        }
+        if (pnnx::pass_ncnn(pnnx_graph, module_operators, is_caffe) != 0)
+            return -1;
 
         if (pnnx::save_ncnn(pnnx_graph, ncnnparampath, ncnnbinpath, ncnnpypath, input_shapes, fp16) != 0)
             return -1;

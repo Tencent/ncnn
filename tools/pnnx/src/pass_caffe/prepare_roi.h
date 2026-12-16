@@ -7,7 +7,7 @@ namespace pnnx {
 
 namespace caffe2pnnx {
 
-int lower_roi(Graph& graph, Operator* op);
+int prepare_roi(Operator* op);
 
 } // namespace caffe2pnnx
 

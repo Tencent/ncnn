@@ -36,9 +36,8 @@ int lower_reduction(Graph& graph, Operator* op)
     Operand* input = op->inputs[0];
     const std::vector<int> shape = input->shape;
     const int rank = shape.size();
-    int axis = get_int(op, "axis", 0);
-    if (axis < 0)
-        axis += rank;
+    const int axis = normalize_axis(get_int(op, "axis", 0), rank);
+
     const int operation = get_int(op, "operation", 1);
     const float coeff = get_float(op, "coeff", 1.f);
     if (axis < 0 || axis >= rank || operation < 1 || operation > 4 || !std::isfinite(coeff))
@@ -56,11 +55,7 @@ int lower_reduction(Graph& graph, Operator* op)
         }
         count *= dim;
     }
-    int batch_index = rank == 1 ? 233 : 0;
-    if (input->params.count("__batch_index"))
-        batch_index = input->params.at("__batch_index").i;
-    if (rank == 1)
-        batch_index = 233;
+    int batch_index = get_batch_index(input);
     if (batch_index != 233 && (batch_index < 0 || batch_index >= rank))
     {
         fprintf(stderr, "caffe layer %s (%s): batch index=%d is outside rank=%d\n", op->name.c_str(), op->type.c_str(), batch_index, rank);

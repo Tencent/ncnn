@@ -8,37 +8,14 @@ namespace pnnx {
 // clang-format off
 // *INDENT-OFF*
 
-void export_caffe_python(const Graph& graph, FILE* pyfp)
+static void export_argsort(FILE* pyfp)
 {
-    bool priorbox = false;
-    bool detectionoutput = false;
-    bool roi = false;
-    bool proposal = false;
-    bool yolo = false;
-    bool argmax = false;
-    bool power = false;
-    for (const Operator* op : graph.ops)
-    {
-        priorbox |= op->type == "caffe.PriorBox";
-        detectionoutput |= op->type == "caffe.DetectionOutput";
-        roi |= op->type == "caffe.ROIPooling" || op->type == "caffe.PSROIPooling" || op->type == "caffe.ROIAlign";
-        proposal |= op->type == "caffe.Proposal";
-        yolo |= op->type == "caffe.YoloDetectionOutput" || op->type == "caffe.Yolov3DetectionOutput";
-        argmax |= op->type == "caffe.ArgMax";
-        power |= op->type == "caffe.Power";
-    }
-    if (!priorbox && !detectionoutput && !roi && !proposal && !yolo && !argmax && !power)
-        return;
-
-    fprintf(pyfp, "class caffe:\n");
-    if (argmax || detectionoutput || proposal || yolo)
-    {
-        fputs(R"PY(    @staticmethod
+    fputs(R"PY(    @staticmethod
     def _argsort(input, descending=False):
         try:
             return torch.argsort(input, descending=descending, stable=True)
         except TypeError:
-            # PyTorch 1.8/1.9 lack stable argsort; preserve ties and NaN ordering.
+            # preserve ties and nan ordering on older torch versions
             values = input.detach().cpu().numpy()
             if descending:
                 indices = values.size - 1 - np.argsort(values[::-1], kind='stable')[::-1]
@@ -47,21 +24,23 @@ void export_caffe_python(const Graph& graph, FILE* pyfp)
             return torch.from_numpy(indices.copy()).to(input.device)
 
 )PY", pyfp);
-    }
-    if (power)
-    {
-        fputs(R"PY(    @staticmethod
+}
+
+static void export_power(FILE* pyfp)
+{
+    fputs(R"PY(    @staticmethod
     def Power(input, power, scale, shift):
         return torch.pow(shift + scale * input, power)
 
 )PY", pyfp);
-    }
-    if (argmax)
-    {
-        fputs(R"PY(    @staticmethod
+}
+
+static void export_argmax(FILE* pyfp)
+{
+    fputs(R"PY(    @staticmethod
     def ArgMax(input, top_k, mode, shape):
         values = input.reshape(-1)
-        # Caffe sorts (value, index) pairs descending, including index ties
+        # caffe sorts (value, index) pairs descending, including index ties
         # stable sorting of the reversed input gives the same larger-index rule
         reversed_order = caffe._argsort(values.flip(0), descending=True)[:top_k]
         indices = values.numel() - 1 - reversed_order
@@ -74,10 +53,11 @@ void export_caffe_python(const Graph& graph, FILE* pyfp)
         return output.reshape(shape)
 
 )PY", pyfp);
-    }
-    if (priorbox)
-    {
-        fputs(R"PY(    @staticmethod
+}
+
+static void export_priorbox(FILE* pyfp)
+{
+    fputs(R"PY(    @staticmethod
     def PriorBox(feature, image, min_sizes, max_sizes, aspect_ratios, variance, clip, image_h, image_w, step_h, step_w, offset):
         height, width = feature.shape[-2:]
         box_sizes = []
@@ -101,10 +81,11 @@ void export_caffe_python(const Graph& graph, FILE* pyfp)
         return torch.stack((boxes, variances), dim=0).unsqueeze(0)
 
 )PY", pyfp);
-    }
-    if (detectionoutput)
-    {
-        fputs(R"PY(    @staticmethod
+}
+
+static void export_detectionoutput(FILE* pyfp)
+{
+    fputs(R"PY(    @staticmethod
     def DetectionOutput(location, confidence, priorbox, num_classes, nms_threshold, top_k, keep_top_k, confidence_threshold):
         location = location.reshape(1, -1, 4)
         confidence = confidence.reshape(1, -1, num_classes)
@@ -153,10 +134,11 @@ void export_caffe_python(const Graph& graph, FILE* pyfp)
         return output.reshape(1, 1, -1, 7)
 
 )PY", pyfp);
-    }
-    if (roi)
-    {
-        fputs(R"PY(    @staticmethod
+}
+
+static void export_roi(FILE* pyfp)
+{
+    fputs(R"PY(    @staticmethod
     def _roi_pool(feature, roi, pooled_h, pooled_w, spatial_scale, mode, output_dim=0):
         import math
         if feature.shape[0] != 1 or roi.numel() != 5 or float(roi[0]) != 0:
@@ -214,23 +196,27 @@ void export_caffe_python(const Graph& graph, FILE* pyfp)
         return result
 
     @staticmethod
-    def ROIPooling(feature, roi, pooled_h, pooled_w, spatial_scale):
-        return caffe._roi_pool(feature, roi, pooled_h, pooled_w, spatial_scale, 'max')
+    def ROIPooling(feature, rois, pooled_h, pooled_w, spatial_scale):
+        return torch.stack([caffe._roi_pool(feature, roi, pooled_h, pooled_w, spatial_scale, 'max')
+                            for roi in rois.reshape(-1, 5)])
 
     @staticmethod
-    def PSROIPooling(feature, roi, pooled_h, pooled_w, spatial_scale, output_dim):
-        return caffe._roi_pool(feature, roi, pooled_h, pooled_w, spatial_scale, 'position', output_dim)
+    def PSROIPooling(feature, rois, pooled_h, pooled_w, spatial_scale, output_dim):
+        return torch.stack([caffe._roi_pool(feature, roi, pooled_h, pooled_w, spatial_scale, 'position', output_dim)
+                            for roi in rois.reshape(-1, 5)])
 
     @staticmethod
-    def ROIAlign(feature, roi, pooled_h, pooled_w, spatial_scale):
-        return caffe._roi_pool(feature, roi, pooled_h, pooled_w, spatial_scale, 'align')
+    def ROIAlign(feature, rois, pooled_h, pooled_w, spatial_scale):
+        return torch.stack([caffe._roi_pool(feature, roi, pooled_h, pooled_w, spatial_scale, 'align')
+                            for roi in rois.reshape(-1, 5)])
 
 
 )PY", pyfp);
-    }
-    if (proposal)
-    {
-        fputs(R"PY(    @staticmethod
+}
+
+static void export_proposal(FILE* pyfp)
+{
+    fputs(R"PY(    @staticmethod
     def Proposal(scores, deltas, im_info, feat_stride, return_scores):
         import math
         height, width = scores.shape[-2:]
@@ -275,10 +261,11 @@ void export_caffe_python(const Graph& graph, FILE* pyfp)
         return rois
 
 )PY", pyfp);
-    }
-    if (yolo)
-    {
-        fputs(R"PY(    @staticmethod
+}
+
+static void export_yolo(FILE* pyfp)
+{
+    fputs(R"PY(    @staticmethod
     def _yolo(heads, num_classes, num_box, confidence_threshold, nms_threshold, biases, mask=None, anchors_scale=None):
         all_boxes, all_scores, all_labels, all_areas = [], [], [], []
         for head_index, head in enumerate(heads):
@@ -335,11 +322,52 @@ void export_caffe_python(const Graph& graph, FILE* pyfp)
         return caffe._yolo(heads, num_classes, num_box, confidence_threshold, nms_threshold, biases, mask, anchors_scale)
 
 )PY", pyfp);
-    }
-    fprintf(pyfp, "\n");
 }
 
 // *INDENT-ON*
 // clang-format on
+
+typedef void (*CaffePythonHelper)(FILE*);
+
+static const std::map<std::string, CaffePythonHelper> caffe_python_helpers = {
+    {"caffe.ArgMax", export_argmax},
+    {"caffe.DetectionOutput", export_detectionoutput},
+    {"caffe.PSROIPooling", export_roi},
+    {"caffe.Power", export_power},
+    {"caffe.PriorBox", export_priorbox},
+    {"caffe.Proposal", export_proposal},
+    {"caffe.ROIAlign", export_roi},
+    {"caffe.ROIPooling", export_roi},
+    {"caffe.YoloDetectionOutput", export_yolo},
+    {"caffe.Yolov3DetectionOutput", export_yolo}
+};
+
+bool has_caffe_python_helper(const std::string& type)
+{
+    return caffe_python_helpers.count(type) != 0;
+}
+
+void export_caffe_python(const Graph& graph, FILE* pyfp)
+{
+    std::set<CaffePythonHelper> exported;
+    for (const Operator* op : graph.ops)
+    {
+        auto it = caffe_python_helpers.find(op->type);
+        if (it == caffe_python_helpers.end())
+            continue;
+
+        if (exported.empty())
+            fprintf(pyfp, "class caffe:\n");
+
+        CaffePythonHelper helper = it->second;
+        if (helper == export_argmax || helper == export_detectionoutput || helper == export_proposal || helper == export_yolo)
+        {
+            if (exported.insert(export_argsort).second)
+                export_argsort(pyfp);
+        }
+        if (exported.insert(helper).second)
+            helper(pyfp);
+    }
+}
 
 } // namespace pnnx

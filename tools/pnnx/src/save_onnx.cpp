@@ -15,6 +15,15 @@ namespace pnnx {
 
 int save_onnx(const Graph& g, const char* onnxpath, int fp16)
 {
+    for (const Operator* op : g.ops)
+    {
+        if (op->type.compare(0, 6, "caffe.") == 0)
+        {
+            fprintf(stderr, "Caffe extension operators are not supported by ONNX export, skip saving onnx\n");
+            return 0;
+        }
+    }
+
     onnx::ModelProto model;
 
     onnx::GraphProto* gp = model.mutable_graph();

@@ -7,7 +7,7 @@ namespace pnnx {
 
 namespace caffe2pnnx {
 
-int prepare_shuffle_channel(Operator* op);
+int prepare_unary(Operator* op);
 
 } // namespace caffe2pnnx
 

@@ -4,7 +4,6 @@
 #include "lower_eltwise.h"
 
 #include "parameter.h"
-#include "pass_level2.h"
 
 #include <stdio.h>
 
@@ -57,7 +56,7 @@ static void replace_arithmetic(Operator* op, const char* type, const std::vector
         input->consumers.push_back(op);
 }
 
-int prepare_eltwise(Graph& graph, Operator* op)
+int lower_eltwise(Graph& graph, Operator* op)
 {
     if (op->inputs.empty() || op->outputs.size() != 1 || !has_known_shape(op->inputs[0]))
     {
@@ -94,15 +93,6 @@ int prepare_eltwise(Graph& graph, Operator* op)
             }
         }
     }
-    if (op->inputs.size() == 2)
-    {
-        op->params.clear();
-        op->params["operation"] = operation;
-        op->params["coeff"] = coeff;
-        op->outputs[0]->params = op->inputs[0]->params;
-        return 0;
-    }
-
     const char* type = "aten::add";
     if (operation == 0)
         type = "aten::mul";
@@ -139,112 +129,6 @@ int prepare_eltwise(Graph& graph, Operator* op)
             accumulated = arithmetic(graph, op, type, "_reduce" + suffix, {accumulated, other}, inputs[0]);
     }
     return 0;
-}
-
-class lower_eltwise_pass : public GraphRewriterPass
-{
-public:
-    const char* match_pattern_graph() const
-    {
-        return R"PNNXIR(7767517
-4 3
-pnnx.Input              input           0 1 input
-pnnx.Input              other_input     0 1 other
-caffe.Eltwise           op_0            2 1 input other out operation=%operation coeff=%coeff
-pnnx.Output             output          1 0 out
-)PNNXIR";
-    }
-
-    const char* replace_pattern_graph() const
-    {
-        return R"PNNXIR(7767517
-4 3
-pnnx.Input              input           0 1 input
-pnnx.Input              other_input     0 1 other
-aten::add               binary          2 1 input other out
-pnnx.Output             output          1 0 out
-)PNNXIR";
-    }
-
-    bool match(const std::map<std::string, Parameter>& captured_params) const
-    {
-        const int operation = captured_params.at("operation").i;
-        return operation >= 0 && operation <= 2 && captured_params.at("coeff").af.empty();
-    }
-
-    void write(const std::map<std::string, Operator*>& ops, const std::map<std::string, Parameter>& captured_params, const std::map<std::string, Attribute>& captured_attrs) const
-    {
-        GraphRewriterPass::write(ops, captured_params, captured_attrs);
-        const int operation = captured_params.at("operation").i;
-        if (operation == 0)
-            ops.at("binary")->type = "aten::mul";
-        else if (operation == 2)
-            ops.at("binary")->type = "aten::maximum";
-    }
-};
-
-class lower_eltwise_sum_pass : public GraphRewriterPass
-{
-public:
-    const char* match_pattern_graph() const
-    {
-        return R"PNNXIR(7767517
-4 3
-pnnx.Input              input           0 1 input
-pnnx.Input              other_input     0 1 other
-caffe.Eltwise           op_0            2 1 input other out operation=%operation coeff=%coeff
-pnnx.Output             output          1 0 out
-)PNNXIR";
-    }
-
-    const char* replace_pattern_graph() const
-    {
-        return R"PNNXIR(7767517
-8 7
-pnnx.Input              input           0 1 input
-pnnx.Input              other_input     0 1 other
-prim::Constant          coeff0          0 1 coeff0 value=1.0
-prim::Constant          coeff1          0 1 coeff1 value=1.0
-aten::mul               mul0            2 1 input coeff0 scaled0
-aten::mul               mul1            2 1 other coeff1 scaled1
-aten::add               add             2 1 scaled0 scaled1 out
-pnnx.Output             output          1 0 out
-)PNNXIR";
-    }
-
-    bool match(const std::map<std::string, Parameter>& captured_params) const
-    {
-        return captured_params.at("operation").i == 1 && captured_params.at("coeff").af.size() == 2;
-    }
-
-    void write(const std::map<std::string, Operator*>& ops, const std::map<std::string, Parameter>& captured_params, const std::map<std::string, Attribute>& captured_attrs) const
-    {
-        GraphRewriterPass::write(ops, captured_params, captured_attrs);
-        const std::vector<float>& coeff = captured_params.at("coeff").af;
-        ops.at("coeff0")->params["value"] = coeff[0];
-        ops.at("coeff1")->params["value"] = coeff[1];
-        for (const char* name : {"coeff0", "coeff1"})
-            ops.at(name)->outputs[0]->type = 1;
-
-        // preserve the prepared external output and annotate only internal tensors
-        const Operand* input = ops.at("mul0")->inputs[0];
-        for (const char* name : {"mul0", "mul1"})
-        {
-            Operand* output = ops.at(name)->outputs[0];
-            output->shape = input->shape;
-            output->type = input->type;
-            output->params = input->params;
-        }
-    }
-};
-
-void lower_eltwise(Graph& graph)
-{
-    int opindex = 0;
-    lower_eltwise_pass a;
-    pnnx_graph_rewrite(graph, &a, opindex);
-    lower_eltwise_sum_pass b;
-    pnnx_graph_rewrite(graph, &b, opindex);
 }
 
 } // namespace caffe2pnnx

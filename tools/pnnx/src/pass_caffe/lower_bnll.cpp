@@ -67,15 +67,7 @@ pnnx.Output             output          1 0 out
         for (const char* name : {"zero", "one"})
             ops.at(name)->outputs[0]->type = 1;
 
-        // preserve the prepared external output and annotate only internal tensors
-        const Operand* input = ops.at("max")->inputs[0];
-        for (const char* name : {"max", "abs", "neg", "exp", "add_one", "log"})
-        {
-            Operand* output = ops.at(name)->outputs[0];
-            output->shape = input->shape;
-            output->type = input->type;
-            output->params = input->params;
-        }
+        set_intermediate_shapes(ops, ops.at("max")->inputs[0], {"max", "abs", "neg", "exp", "add_one", "log"});
     }
 };
 

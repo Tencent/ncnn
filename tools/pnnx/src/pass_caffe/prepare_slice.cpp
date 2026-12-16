@@ -19,10 +19,9 @@ int prepare_slice(Graph& graph, Operator* op)
         return -1;
     }
     const std::vector<int> shape = op->inputs[0]->shape;
-    int axis = get_int(op, "axis", get_int(op, "slice_dim", 1));
-    if (axis < 0)
-        axis += shape.size();
-    if (axis <= 0 || axis >= (int)shape.size() || shape[axis] <= 0)
+    const int axis = normalize_axis(get_int(op, "axis", get_int(op, "slice_dim", 1)), shape.size());
+
+    if (axis < 0 || axis == get_batch_index(op->inputs[0]) || axis >= (int)shape.size() || shape[axis] <= 0)
     {
         fprintf(stderr, "caffe layer %s (%s): Slice requires positive non-batch dimension; normalized axis=%d rank=%zu dimension=%d\n", op->name.c_str(), op->type.c_str(), axis, shape.size(), axis >= 0 && axis < (int)shape.size() ? shape[axis] : -1);
         return -1;
@@ -66,6 +65,12 @@ int prepare_slice(Graph& graph, Operator* op)
         op->outputs[i]->shape = shape;
         op->outputs[i]->shape[axis] = sections[i];
     }
+    if (sections.size() == 1)
+    {
+        op->type = "caffe.Split";
+        return 0;
+    }
+
     Operator* unpack = graph.new_operator_after("prim::ListUnpack", op->name + "_unpack", op);
     unpack->outputs = op->outputs;
     for (Operand* output : unpack->outputs)

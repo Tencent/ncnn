@@ -65,15 +65,7 @@ pnnx.Output             output          1 0 out
         for (const char* name : {"threshold", "zero"})
             ops.at(name)->outputs[0]->type = 1;
 
-        // preserve the prepared external output and annotate only internal tensors
-        const Operand* input = ops.at("sub")->inputs[0];
-        for (const char* name : {"sub", "sign"})
-        {
-            Operand* output = ops.at(name)->outputs[0];
-            output->shape = input->shape;
-            output->type = input->type;
-            output->params = input->params;
-        }
+        set_intermediate_shapes(ops, ops.at("sub")->inputs[0], {"sub", "sign"});
     }
 };
 

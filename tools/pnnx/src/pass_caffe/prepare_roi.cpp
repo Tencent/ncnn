@@ -1,7 +1,7 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include "lower_roi.h"
+#include "prepare_roi.h"
 
 #include "parameter.h"
 
@@ -11,7 +11,7 @@ namespace pnnx {
 
 namespace caffe2pnnx {
 
-int lower_roi(Graph& graph, Operator* op)
+int prepare_roi(Operator* op)
 {
     if (op->inputs.size() != 2 || op->outputs.size() != 1 || !op->attrs.empty())
     {
@@ -74,60 +74,12 @@ int lower_roi(Graph& graph, Operator* op)
     const int count = rois->shape[0];
     feature->params["__batch_index"] = 0;
     rois->params["__batch_index"] = 233;
-    feature->remove_consumer(op);
-    rois->remove_consumer(op);
-    if (rois->shape.size() != 2)
-    {
-        Operator* reshape = graph.new_operator_before("Tensor.reshape", op->name + "_rois", op);
-        Operand* out = graph.new_operand(op->name + "_rois");
-        reshape->inputs.push_back(rois);
-        rois->consumers.push_back(reshape);
-        reshape->outputs.push_back(out);
-        reshape->params["shape"] = std::vector<int> {count, 5};
-        out->shape = {count, 5};
-        out->type = 1;
-        out->params["__batch_index"] = 233;
-        out->producer = reshape;
-        rois = out;
-    }
-    const std::string type = op->type;
-    op->inputs.clear();
     op->params.clear();
-    op->type = "torch.stack";
-    op->params["dim"] = 0;
-    for (int i = 0; i < count; i++)
-    {
-        const std::string name = op->name + "_roi" + std::to_string(i);
-        Operator* select = graph.new_operator_before("Tensor.select", name + "_select", op);
-        Operand* roi = graph.new_operand(name + "_coordinates");
-        select->inputs.push_back(rois);
-        rois->consumers.push_back(select);
-        select->outputs.push_back(roi);
-        select->params["dim"] = 0;
-        select->params["index"] = i;
-        roi->shape = {5};
-        roi->type = 1;
-        roi->params["__batch_index"] = 233;
-        roi->producer = select;
-
-        Operator* pool = graph.new_operator_before(type, name, op);
-        Operand* out = graph.new_operand(name + "_out");
-        pool->inputs = {feature, roi};
-        feature->consumers.push_back(pool);
-        roi->consumers.push_back(pool);
-        pool->outputs.push_back(out);
-        pool->params["pooled_h"] = pooled_h;
-        pool->params["pooled_w"] = pooled_w;
-        pool->params["spatial_scale"] = spatial_scale;
-        if (type == "caffe.PSROIPooling")
-            pool->params["output_dim"] = channels;
-        out->shape = {channels, pooled_h, pooled_w};
-        out->type = 1;
-        out->params["__batch_index"] = 233;
-        out->producer = pool;
-        out->consumers.push_back(op);
-        op->inputs.push_back(out);
-    }
+    op->params["pooled_h"] = pooled_h;
+    op->params["pooled_w"] = pooled_w;
+    op->params["spatial_scale"] = spatial_scale;
+    if (op->type == "caffe.PSROIPooling")
+        op->params["output_dim"] = channels;
     op->outputs[0]->shape = {count, channels, pooled_h, pooled_w};
     op->outputs[0]->params["__batch_index"] = 233;
     return 0;

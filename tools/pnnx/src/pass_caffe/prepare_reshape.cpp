@@ -102,7 +102,13 @@ int prepare_reshape(Operator* op)
     std::vector<int> out(shape.begin(), shape.begin() + axis);
     out.insert(out.end(), replacement.begin(), replacement.end());
     out.insert(out.end(), shape.begin() + axis + num_axes, shape.end());
-    if (out.empty() || out[0] != shape[0])
+    const int batch_index = get_batch_index(op->inputs[0]);
+    if (batch_index != 0 && batch_index != 233)
+    {
+        fprintf(stderr, "caffe layer %s (%s): reshape with batch axis %d is unsupported\n", op->name.c_str(), op->type.c_str(), batch_index);
+        return -1;
+    }
+    if (out.empty() || (batch_index == 0 && out[0] != shape[0]))
     {
         fprintf(stderr, "caffe layer %s (%s): reshape must retain batch dimension %d; output rank=%zu first dimension=%d\n", op->name.c_str(), op->type.c_str(), shape[0], out.size(), out.empty() ? -1 : out[0]);
         return -1;

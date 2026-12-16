@@ -80,31 +80,13 @@ pnnx.Output             output          1 0 out
         for (const char* name : {"scale", "shift"})
             ops.at(name)->outputs[0]->type = 1;
 
-        // preserve the prepared external output and annotate only internal tensors
-        const Operand* input = ops.at("mul")->inputs[0];
-        for (const char* name : {"mul", "affine"})
-        {
-            Operand* output = ops.at(name)->outputs[0];
-            output->shape = input->shape;
-            output->type = input->type;
-            output->params = input->params;
-        }
+        set_intermediate_shapes(ops, ops.at("mul")->inputs[0], {"mul", "affine"});
     }
 };
 
-class lower_exp_base_pass : public GraphRewriterPass
+class lower_exp_base_pass : public lower_exp_pass
 {
 public:
-    const char* match_pattern_graph() const
-    {
-        return R"PNNXIR(7767517
-3 2
-pnnx.Input              input           0 1 input
-caffe.Exp               op_0            1 1 input out base=%base scale=%scale shift=%shift
-pnnx.Output             output          1 0 out
-)PNNXIR";
-    }
-
     const char* replace_pattern_graph() const
     {
         return R"PNNXIR(7767517
@@ -131,15 +113,7 @@ pnnx.Output             output          1 0 out
         for (const char* name : {"scale", "shift", "base"})
             ops.at(name)->outputs[0]->type = 1;
 
-        // preserve the prepared external output and annotate only internal tensors
-        const Operand* input = ops.at("mul")->inputs[0];
-        for (const char* name : {"mul", "affine"})
-        {
-            Operand* output = ops.at(name)->outputs[0];
-            output->shape = input->shape;
-            output->type = input->type;
-            output->params = input->params;
-        }
+        set_intermediate_shapes(ops, ops.at("mul")->inputs[0], {"mul", "affine"});
     }
 };
 
@@ -181,31 +155,13 @@ pnnx.Output             output          1 0 out
         for (const char* name : {"scale", "shift"})
             ops.at(name)->outputs[0]->type = 1;
 
-        // preserve the prepared external output and annotate only internal tensors
-        const Operand* input = ops.at("mul")->inputs[0];
-        for (const char* name : {"mul", "affine"})
-        {
-            Operand* output = ops.at(name)->outputs[0];
-            output->shape = input->shape;
-            output->type = input->type;
-            output->params = input->params;
-        }
+        set_intermediate_shapes(ops, ops.at("mul")->inputs[0], {"mul", "affine"});
     }
 };
 
-class lower_log_base_pass : public GraphRewriterPass
+class lower_log_base_pass : public lower_log_pass
 {
 public:
-    const char* match_pattern_graph() const
-    {
-        return R"PNNXIR(7767517
-3 2
-pnnx.Input              input           0 1 input
-caffe.Log               op_0            1 1 input out base=%base scale=%scale shift=%shift
-pnnx.Output             output          1 0 out
-)PNNXIR";
-    }
-
     const char* replace_pattern_graph() const
     {
         return R"PNNXIR(7767517
@@ -234,15 +190,7 @@ pnnx.Output             output          1 0 out
         for (const char* name : {"scale", "shift", "base", "log_base"})
             ops.at(name)->outputs[0]->type = 1;
 
-        // preserve the prepared external output and annotate only internal tensors
-        const Operand* input = ops.at("mul")->inputs[0];
-        for (const char* name : {"mul", "affine", "log"})
-        {
-            Operand* output = ops.at(name)->outputs[0];
-            output->shape = input->shape;
-            output->type = input->type;
-            output->params = input->params;
-        }
+        set_intermediate_shapes(ops, ops.at("mul")->inputs[0], {"mul", "affine", "log"});
     }
 };
 

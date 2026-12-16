@@ -89,8 +89,8 @@ int prepare_pooling(Operator* op)
     const std::vector<int>& input_shape = op->inputs[0]->shape;
     const int tail_h = std::max(0, (shape[2] - 1) * stride[0] + kernel[0] - input_shape[2] - 2 * pad[0]);
     const int tail_w = std::max(0, (shape[3] - 1) * stride[1] + kernel[1] - input_shape[3] - 2 * pad[1]);
-    // PyTorch drops fully empty ceil windows even without configured padding;
-    // Caffe MAX pooling keeps them and returns -FLT_MAX.
+    // torch drops fully empty ceil windows even without configured padding
+    // caffe max pooling keeps them and returns -FLT_MAX
     const bool empty_window = (shape[2] - 1) * stride[0] >= input_shape[2] + pad[0] || (shape[3] - 1) * stride[1] >= input_shape[3] + pad[1];
     const bool explicit_padding = !global && (clipped_window || empty_window || pad[0] > kernel[0] / 2 || pad[1] > kernel[1] / 2 || (method == 1 && (tail_h || tail_w)));
 

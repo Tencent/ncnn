@@ -9,7 +9,7 @@
 namespace pnnx {
 
 int pass_caffe(Graph& graph);
-int check_caffe_operators(const Graph& graph);
+int finish_caffe(Graph& graph, int optlevel);
 
 } // namespace pnnx
 

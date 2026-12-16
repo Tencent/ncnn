@@ -7,7 +7,7 @@ namespace pnnx {
 
 namespace caffe2pnnx {
 
-int prepare_softmax(Operator* op);
+int prepare_graph(Graph& graph);
 
 } // namespace caffe2pnnx
 

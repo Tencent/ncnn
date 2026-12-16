@@ -24,11 +24,11 @@ int lower_crop(Operator* op)
         fprintf(stderr, "caffe layer %s (%s): Crop requires two inputs of equal rank 2 through 4; inputs=%zu source_rank=%zu reference_rank=%zu\n", op->name.c_str(), op->type.c_str(), op->inputs.size(), shape.size(), op->inputs.size() < 2 ? 0u : op->inputs[1]->shape.size());
         return -1;
     }
-    int axis = get_int(op, "axis", 2);
-    if (axis < 0)
-        axis += shape.size();
+    const int axis = normalize_axis(get_int(op, "axis", 2), shape.size());
+
     const std::vector<int> offsets = get_parameter(op, "offset", std::vector<int>()).ai;
-    if (axis <= 0 || axis >= (int)shape.size() || (!offsets.empty() && offsets.size() != 1 && offsets.size() != shape.size() - axis))
+    const int batch_index = get_batch_index(op->inputs[0]);
+    if (axis < 0 || (batch_index != 233 && axis <= batch_index) || axis >= (int)shape.size() || (!offsets.empty() && offsets.size() != 1 && offsets.size() != shape.size() - axis))
     {
         fprintf(stderr, "caffe layer %s (%s): Crop requires non-batch axis and 0, 1 or rank-axis offsets; normalized axis=%d rank=%zu offset_count=%zu\n", op->name.c_str(), op->type.c_str(), axis, shape.size(), offsets.size());
         return -1;

@@ -7,8 +7,7 @@ namespace pnnx {
 
 namespace caffe2pnnx {
 
-int prepare_eltwise(Graph& graph, Operator* op);
-void lower_eltwise(Graph& graph);
+int lower_eltwise(Graph& graph, Operator* op);
 
 } // namespace caffe2pnnx
 

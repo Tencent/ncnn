@@ -779,6 +779,7 @@ if(PNNX_CAFFE2PNNX)
     set(caffe2pnnx_SRCS
         load_caffe.cpp
         pass_caffe.cpp
+        pass_caffe/eliminate_split.cpp
         pass_caffe/lower_argmax.cpp
         pass_caffe/lower_bnll.cpp
         pass_caffe/lower_concat.cpp
@@ -791,31 +792,28 @@ if(PNNX_CAFFE2PNNX)
         pass_caffe/lower_power.cpp
         pass_caffe/lower_proposal.cpp
         pass_caffe/lower_reduction.cpp
-        pass_caffe/lower_roi.cpp
         pass_caffe/lower_scale.cpp
         pass_caffe/lower_threshold.cpp
         pass_caffe/prepare_batch_norm.cpp
         pass_caffe/prepare_convolution.cpp
         pass_caffe/prepare_detection.cpp
-        pass_caffe/prepare_dropout.cpp
         pass_caffe/prepare_embed.cpp
-        pass_caffe/prepare_flatten.cpp
+        pass_caffe/prepare_graph.cpp
         pass_caffe/prepare_inner_product.cpp
         pass_caffe/prepare_interp.cpp
-        pass_caffe/prepare_permute.cpp
         pass_caffe/prepare_pooling.cpp
         pass_caffe/prepare_prelu.cpp
-        pass_caffe/prepare_reorg.cpp
         pass_caffe/prepare_reshape.cpp
-        pass_caffe/prepare_shuffle_channel.cpp
+        pass_caffe/prepare_roi.cpp
         pass_caffe/prepare_slice.cpp
-        pass_caffe/prepare_softmax.cpp
-        pass_caffe/prepare_tile.cpp
+        pass_caffe/prepare_unary.cpp
         pass_caffe/prepare_yolo.cpp
         caffe_python.cpp
     )
 
     list(APPEND pnnx_pass_ncnn_SRCS
+        pass_ncnn/convert_caffe.cpp
+        pass_ncnn/convert_caffe_yolo.cpp
         pass_ncnn/caffe_PriorBox.cpp
         pass_ncnn/caffe_ArgMax.cpp
         pass_ncnn/caffe_Power.cpp
@@ -882,7 +880,6 @@ set(pnnx_SRCS
     ${pnnx_pass_level5_SRCS}
 
     pass_ncnn.cpp
-    pass_ncnn/convert_caffe_yolo.cpp
     save_ncnn.cpp
     ${pnnx_pass_ncnn_SRCS}
 )
@@ -923,7 +920,7 @@ endif()
 
 if(PNNX_CAFFE2PNNX)
     set_property(SOURCE main.cpp APPEND PROPERTY COMPILE_DEFINITIONS BUILD_CAFFE2PNNX)
-    set_property(SOURCE ir.cpp APPEND PROPERTY COMPILE_DEFINITIONS BUILD_CAFFE2PNNX)
+    set_property(SOURCE ir.cpp pass_ncnn.cpp APPEND PROPERTY COMPILE_DEFINITIONS BUILD_CAFFE2PNNX)
     target_link_libraries(pnnx PRIVATE caffe2pnnx caffeproto)
 endif()
 

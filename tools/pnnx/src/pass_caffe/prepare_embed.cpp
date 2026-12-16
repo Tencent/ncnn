@@ -24,40 +24,29 @@ int prepare_embed_indices(Graph& graph)
             return -1;
         }
         Operand* input = op->inputs[0];
-        while (input->producer->type == "caffe.Split" && input->producer->inputs.size() == 1)
-            input = input->producer->inputs[0];
         if (input->producer->type != "pnnx.Input")
         {
             fprintf(stderr, "caffe layer %s (%s): indices must come from an Input through only Split layers, not %s (%s)\n", op->name.c_str(), op->type.c_str(), input->producer->name.c_str(), input->producer->type.c_str());
             return -1;
         }
         roots.insert(input);
+        const int vocabulary = get_int(op, "input_dim", 0);
+        if (!input->params.count("__index_upper_bound") || vocabulary < input->params.at("__index_upper_bound").i)
+            input->params["__index_upper_bound"] = vocabulary;
     }
 
-    // validate every branch before changing any input storage type
-    std::set<Operand*> indices;
-    std::vector<Operand*> pending(roots.begin(), roots.end());
-    for (size_t i = 0; i < pending.size(); i++)
+    for (Operand* input : roots)
     {
-        Operand* input = pending[i];
-        if (!indices.insert(input).second)
-            continue;
         for (Operator* op : input->consumers)
         {
-            if (op->type == "caffe.Embed" && op->inputs.size() == 1)
+            if (op->type == "caffe.Embed" || op->type == "pnnx.Output")
                 continue;
-            if (op->type == "pnnx.Output")
-                continue;
-            if (op->type == "caffe.Split" && op->inputs.size() == 1 && !op->outputs.empty())
-            {
-                pending.insert(pending.end(), op->outputs.begin(), op->outputs.end());
-                continue;
-            }
+
             fprintf(stderr, "caffe layer %s (%s): input %s contains Embed indices; only Split and Embed layers preserve integer index storage\n", op->name.c_str(), op->type.c_str(), input->name.c_str());
             return -1;
         }
     }
-    for (Operand* input : indices)
+    for (Operand* input : roots)
         input->type = 4;
     return 0;
 }

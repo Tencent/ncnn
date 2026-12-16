@@ -9,6 +9,7 @@
 
 namespace pnnx {
 
+bool has_caffe_python_helper(const std::string& type);
 void export_caffe_python(const Graph& graph, FILE* pyfp);
 
 } // namespace pnnx

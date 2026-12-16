@@ -30,15 +30,12 @@ static std::string caffe_identifier(const std::string& name, size_t index)
 
 static int load_caffe_parameters(const google::protobuf::Message& message, const std::string& prefix, Operator* op)
 {
-    const google::protobuf::Descriptor* descriptor = message.GetDescriptor();
     const google::protobuf::Reflection* reflection = message.GetReflection();
-    for (int i = 0; i < descriptor->field_count(); i++)
+    std::vector<const google::protobuf::FieldDescriptor*> fields;
+    reflection->ListFields(message, &fields);
+    for (const auto* field : fields)
     {
-        const google::protobuf::FieldDescriptor* field = descriptor->field(i);
         const std::string key = prefix + std::string(field->name());
-        // interp uses field presence to distinguish explicit size from zoom/shrink
-        if (descriptor == caffe::InterpParameter::descriptor() && !reflection->HasField(message, field))
-            continue;
         if (field->cpp_type() == google::protobuf::FieldDescriptor::CPPTYPE_MESSAGE)
         {
             if (field->is_repeated())
@@ -47,7 +44,7 @@ static int load_caffe_parameters(const google::protobuf::Message& message, const
                     if (load_caffe_parameters(reflection->GetRepeatedMessage(message, field, j), key + "." + std::to_string(j) + ".", op) != 0)
                         return -1;
             }
-            else if (reflection->HasField(message, field))
+            else
             {
                 if (load_caffe_parameters(reflection->GetMessage(message, field), key + ".", op) != 0)
                     return -1;
@@ -136,8 +133,6 @@ static int load_caffe_parameters(const google::protobuf::Message& message, const
         }
         else
         {
-            if (!reflection->HasField(message, field) && !field->has_default_value())
-                continue;
             switch (field->cpp_type())
             {
             case google::protobuf::FieldDescriptor::CPPTYPE_INT32:
@@ -373,7 +368,7 @@ int load_caffe(const std::string& caffeprotopath, Graph& g,
         Operand* r = g.new_operand(name);
         r->producer = op;
         r->type = 1;
-        r->params["__batch_index"] = 0;
+        r->params["__batch_index"] = shape.size() == 1 ? 233 : 0;
         for (int64_t dim : shape)
         {
             if (dim <= 0 || dim > INT_MAX)
@@ -387,9 +382,9 @@ int load_caffe(const std::string& caffeprotopath, Graph& g,
         blobs[name] = r;
     }
 
-    for (const caffe::LayerParameter* lp : layers)
+    for (const caffe::LayerParameter* layer_ptr : layers)
     {
-        const caffe::LayerParameter& layer = *lp;
+        const caffe::LayerParameter& layer = *layer_ptr;
         Operator* op = g.new_operator("caffe." + layer.type(), layer.name());
         for (int j = 0; j < layer.bottom_size(); j++)
         {
@@ -434,7 +429,6 @@ int load_caffe(const std::string& caffeprotopath, Graph& g,
             op->outputs.push_back(r);
             blobs[name] = r;
         }
-        const google::protobuf::Descriptor* descriptor = layer.GetDescriptor();
         const google::protobuf::Reflection* reflection = layer.GetReflection();
         std::string parameter_type = layer.type();
         if (parameter_type == "Deconvolution" || parameter_type == "ConvolutionDepthwise" || parameter_type == "DepthwiseConvolution")
@@ -444,36 +438,33 @@ int load_caffe(const std::string& caffeprotopath, Graph& g,
         else if (parameter_type == "LSTM")
             parameter_type = "Recurrent";
         parameter_type += "Parameter";
-        for (int j = 0; j < descriptor->field_count(); j++)
+        std::vector<const google::protobuf::FieldDescriptor*> fields;
+        reflection->ListFields(layer, &fields);
+        for (const auto* field : fields)
         {
-            const google::protobuf::FieldDescriptor* field = descriptor->field(j);
             if (field->cpp_type() == google::protobuf::FieldDescriptor::CPPTYPE_MESSAGE && !field->is_repeated()
-                    && field->message_type()->name() == parameter_type && reflection->HasField(layer, field))
+                    && field->message_type()->name() == parameter_type)
             {
                 if (load_caffe_parameters(reflection->GetMessage(layer, field), "", op) != 0)
                     return -1;
                 break;
             }
         }
-        if (layer.type() == "Concat" && layer.has_concat_param() && layer.concat_param().has_concat_dim() && !layer.concat_param().has_axis())
-            op->params.erase("axis");
-        if (layer.type() == "Slice" && layer.has_slice_param() && layer.slice_param().has_slice_dim() && !layer.slice_param().has_axis())
-            op->params.erase("axis");
-        const caffe::LayerParameter* wl = &layer;
-        auto wit = weight_layers.find(layer.name());
-        if (wit != weight_layers.end())
+        const caffe::LayerParameter* weight_layer = &layer;
+        auto weight_it = weight_layers.find(layer.name());
+        if (weight_it != weight_layers.end())
         {
-            wl = wit->second;
-            if (wl->type() != layer.type())
+            weight_layer = weight_it->second;
+            if (weight_layer->type() != layer.type())
             {
-                fprintf(stderr, "caffe layer %s (%s) weight layer type mismatch %s\n", layer.name().c_str(), layer.type().c_str(), wl->type().c_str());
+                fprintf(stderr, "caffe layer %s (%s) weight layer type mismatch %s\n", layer.name().c_str(), layer.type().c_str(), weight_layer->type().c_str());
                 return -1;
             }
         }
-        for (int j = 0; j < wl->blobs_size(); j++)
+        for (int j = 0; j < weight_layer->blobs_size(); j++)
         {
             Attribute attr;
-            if (load_caffe_blob(wl->blobs(j), attr) != 0)
+            if (load_caffe_blob(weight_layer->blobs(j), attr) != 0)
             {
                 fprintf(stderr, "caffe layer %s (%s) invalid weight blob %d\n", layer.name().c_str(), layer.type().c_str(), j);
                 return -1;

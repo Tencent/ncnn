@@ -25,13 +25,13 @@ int prepare_inner_product(Graph& graph, Operator* op)
         return -1;
     }
     const std::vector<int> shape = op->inputs[0]->shape;
-    int axis = get_int(op, "axis", 1);
-    if (axis < 0)
-        axis += (int)shape.size();
+    const int axis = normalize_axis(get_int(op, "axis", 1), shape.size());
+
     const int outputs = get_int(op, "num_output", 0);
     const bool bias = get_bool(op, "bias_term", true);
     const bool transpose = get_bool(op, "transpose", false);
-    if (axis <= 0 || axis >= (int)shape.size())
+    const int batch_index = get_batch_index(op->inputs[0]);
+    if (axis < 0 || (batch_index != 233 && axis <= batch_index) || axis >= (int)shape.size())
     {
         fprintf(stderr, "caffe layer %s (%s): axis %d normalizes to %d; expected a non-batch axis below rank %zu\n", op->name.c_str(), op->type.c_str(), get_int(op, "axis", 1), axis, shape.size());
         return -1;

@@ -92,7 +92,7 @@ int lower_lstm(Graph& graph, Operator* op)
     op->outputs[0]->shape.back() = hidden_size;
     if (shape.size() == 2)
     {
-        // Older PyTorch versions require an explicit sequence batch dimension.
+        // older torch versions require an explicit sequence batch dimension
         Operand* input = op->inputs[0];
         Operand* output = op->outputs[0];
         Operator* batch = graph.new_operator_before("Tensor.reshape", op->name + "_batch", op);

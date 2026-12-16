@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "pass_ncnn.h"
+
+#if BUILD_CAFFE2PNNX
+#include "pass_ncnn/convert_caffe.h"
 #include "pass_ncnn/convert_caffe_yolo.h"
+#endif
 
 #include "pass_ncnn/convert_attribute.h"
 #include "pass_ncnn/convert_batch_layout.h"
@@ -76,7 +80,7 @@ NcnnGraphRewriterPassRegister::~NcnnGraphRewriterPassRegister()
     delete pass;
 }
 
-void pass_ncnn(Graph& g, const std::vector<std::string>& module_operators, bool preserve_output_set)
+int pass_ncnn(Graph& g, const std::vector<std::string>& module_operators, bool is_caffe)
 {
     unroll_rnn_op(g);
 
@@ -88,12 +92,20 @@ void pass_ncnn(Graph& g, const std::vector<std::string>& module_operators, bool 
 
     ncnn::expand_expression(g);
 
+#if BUILD_CAFFE2PNNX
+    if (is_caffe && ncnn::convert_caffe(g) != 0)
+        return -1;
+#endif
+
     ncnn::chain_multi_output(g);
 
     // solve torch batch axis first, then legalize how ncnn carries it
     ncnn::solve_batch_index(g);
     ncnn::convert_batch_layout(g);
-    ncnn::convert_caffe_yolo(g);
+#if BUILD_CAFFE2PNNX
+    if (is_caffe)
+        ncnn::convert_caffe_yolo(g);
+#endif
 
     ncnn::convert_half_to_float(g);
 
@@ -167,7 +179,21 @@ void pass_ncnn(Graph& g, const std::vector<std::string>& module_operators, bool 
 
     ncnn::convert_input(g);
 
-    ncnn::eliminate_output(g, preserve_output_set);
+    ncnn::eliminate_output(g, is_caffe);
+
+    if (is_caffe)
+    {
+        for (const Operator* op : g.ops)
+        {
+            if (op->type.find_first_of(".:") != std::string::npos || (op->type == "Concat" && op->has_param("0") && op->params.at("0").i == -233))
+            {
+                fprintf(stderr, "Caffe layer %s (%s) cannot be lowered to ncnn\n", op->name.c_str(), op->type.c_str());
+                return -1;
+            }
+        }
+    }
+
+    return 0;
 }
 
 } // namespace pnnx

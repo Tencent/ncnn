@@ -284,7 +284,7 @@ pnnx.Output             output      1 0 out
         GraphRewriterPass::write(ops, captured_params, captured_attrs);
         const int channels = captured_params.at("num_features").i;
         ops.at("mean")->attrs["data"] = Attribute({channels}, std::vector<float>(channels, 0.f));
-        // Keep sqrt(running_var + eps) exactly one with a positive epsilon.
+        // keep sqrt(running_var + eps) exactly one with a positive epsilon
         ops.at("var")->attrs["data"] = Attribute({channels}, std::vector<float>(channels, 0.f));
         ops.at("bn")->inputnames = {"input", "running_mean", "running_var", "weight", "bias"};
         for (const char* name : {"mean", "var", "weight", "bias"})

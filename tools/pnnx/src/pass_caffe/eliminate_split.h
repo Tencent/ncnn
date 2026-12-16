@@ -7,7 +7,8 @@ namespace pnnx {
 
 namespace caffe2pnnx {
 
-int prepare_permute(Operator* op);
+int eliminate_split(Graph& graph);
+void bypass_split(Graph& graph, Operator* op);
 
 } // namespace caffe2pnnx
 

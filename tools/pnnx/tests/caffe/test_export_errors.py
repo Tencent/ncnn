@@ -50,7 +50,7 @@ blobs { shape { dim: 1 dim: 1 dim: 1 dim: 1 } data: 2 } }
                                  'pnnxonnx=' + str(optional)] + options,
                                 cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         assert result.returncode == 0, result.stderr.decode()
-        assert b'Optional Caffe ONNX export failed' in result.stderr, result.stderr.decode()
+        assert b'Optional ONNX export failed' in result.stderr, result.stderr.decode()
         for value in outputs.values():
             assert (optional / value).stat().st_size > 0, value
         print('PASS: normal export, six output write failures and optional ONNX failure')

@@ -77,9 +77,8 @@ static int prepare_channel_scale(Operator* op)
 static int lower_broadcast_scale(Graph& graph, Operator* op)
 {
     const std::vector<int>& shape = op->inputs[0]->shape;
-    int axis = get_int(op, "axis", 1);
-    if (axis < 0)
-        axis += (int)shape.size();
+    const int axis = normalize_axis(get_int(op, "axis", 1), shape.size());
+    const int batch_index = get_batch_index(op->inputs[0]);
     int num_axes = get_int(op, "num_axes", 1);
     const bool dynamic = op->inputs.size() == 2;
     const bool bias = get_bool(op, "bias_term", false);
@@ -92,9 +91,9 @@ static int lower_broadcast_scale(Graph& graph, Operator* op)
         fprintf(stderr, "caffe layer %s (%s): axis %d normalizes to %d outside input rank %zu\n", op->name.c_str(), op->type.c_str(), get_int(op, "axis", 1), axis, shape.size());
         return -1;
     }
-    if (axis == 0 && num_axes != 0)
+    if (batch_index != 233 && axis <= batch_index && num_axes > batch_index - axis)
     {
-        fprintf(stderr, "caffe layer %s (%s): scaling the batch axis is unsupported (axis=0, num_axes=%d)\n", op->name.c_str(), op->type.c_str(), num_axes);
+        fprintf(stderr, "caffe layer %s (%s): scaling the batch axis is unsupported (axis=%d, num_axes=%d)\n", op->name.c_str(), op->type.c_str(), axis, num_axes);
         return -1;
     }
     if (num_axes < 0 || num_axes > (int)shape.size() - axis)
@@ -146,11 +145,14 @@ static int lower_broadcast_scale(Graph& graph, Operator* op)
     Operand* weight;
     if (dynamic)
     {
-        // a scale tensor has parameter axes, not an image batch axis
+        // the scale tensor has no batch axis
         Operand* scale = op->inputs[1];
         scale->params["__batch_index"] = 233;
         Operator* reshape = graph.new_operator_before("Tensor.reshape", op->name + "_reshape", op);
-        reshape->params["shape"] = std::vector<int>(broadcast.begin() + 1, broadcast.end());
+        std::vector<int> weight_shape = broadcast;
+        if (batch_index != 233)
+            weight_shape.erase(weight_shape.begin() + batch_index);
+        reshape->params["shape"] = weight_shape;
         reshape->inputs = {scale};
         scale->consumers.push_back(reshape);
         weight = graph.new_operand(op->name + "_weight");
@@ -170,7 +172,7 @@ static int lower_broadcast_scale(Graph& graph, Operator* op)
         weight->producer = attr;
         weight->shape = broadcast;
         weight->type = attr->attrs.at("data").type;
-        weight->params["__batch_index"] = 0;
+        weight->params["__batch_index"] = batch_index;
     }
     Operand* product = input;
     Operand* bias_data = 0;
@@ -195,7 +197,7 @@ static int lower_broadcast_scale(Graph& graph, Operator* op)
         bias_data->producer = attr;
         bias_data->shape = broadcast;
         bias_data->type = attr->attrs.at("data").type;
-        bias_data->params["__batch_index"] = 0;
+        bias_data->params["__batch_index"] = batch_index;
     }
     for (Operand* x : op->inputs)
         x->remove_consumer(op);
@@ -233,11 +235,11 @@ int lower_scale(Graph& graph, Operator* op)
         op->params["axis"] = 1;
         op->params["num_axes"] = 1;
         op->params["bias_term"] = true;
-        if (shape.size() == 2 || shape.size() == 3)
+        if (shape.size() == 2 || shape.size() == 3 || get_batch_index(op->inputs[0]) != 0)
             return lower_broadcast_scale(graph, op);
         return prepare_channel_scale(op);
     }
-    if (op->inputs.size() == 1 && shape.size() == 4 && get_int(op, "axis", 1) == 1 && get_int(op, "num_axes", 1) == 1)
+    if (op->inputs.size() == 1 && shape.size() == 4 && get_batch_index(op->inputs[0]) == 0 && get_int(op, "axis", 1) == 1 && get_int(op, "num_axes", 1) == 1)
         return prepare_channel_scale(op);
     if (op->inputs.size() <= 2)
         return lower_broadcast_scale(graph, op);

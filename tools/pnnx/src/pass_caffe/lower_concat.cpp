@@ -12,11 +12,6 @@ namespace pnnx {
 
 namespace caffe2pnnx {
 
-static int normalize_axis(int axis, int rank)
-{
-    return axis < 0 ? axis + rank : axis;
-}
-
 int lower_concat(Graph& graph, Operator* op)
 {
     if (op->inputs.empty() || op->outputs.size() != 1 || op->inputs[0]->shape.empty())
@@ -27,7 +22,7 @@ int lower_concat(Graph& graph, Operator* op)
     const std::vector<int> shape = op->inputs[0]->shape;
     op->outputs[0]->shape = shape;
     const int axis = normalize_axis(get_int(op, "axis", get_int(op, "concat_dim", 1)), shape.size());
-    if (axis <= 0 || axis >= (int)shape.size())
+    if (axis < 0 || axis == get_batch_index(op->inputs[0]) || axis >= (int)shape.size())
     {
         fprintf(stderr, "caffe layer %s (%s): axis must select a non-batch input dimension; normalized axis=%d rank=%zu\n", op->name.c_str(), op->type.c_str(), axis, shape.size());
         return -1;
@@ -36,6 +31,11 @@ int lower_concat(Graph& graph, Operator* op)
     out[axis] = 0;
     for (const Operand* input : op->inputs)
     {
+        if (get_batch_index(input) != get_batch_index(op->inputs[0]))
+        {
+            fprintf(stderr, "caffe layer %s (%s): inconsistent batch axes\n", op->name.c_str(), op->type.c_str());
+            return -1;
+        }
         if (input->shape.size() != shape.size())
         {
             fprintf(stderr, "caffe layer %s (%s): input %s rank %zu differs from first input rank %zu\n", op->name.c_str(), op->type.c_str(), input->name.c_str(), input->shape.size(), shape.size());
@@ -60,10 +60,7 @@ int lower_concat(Graph& graph, Operator* op)
     op->outputs[0]->shape = out;
     if (op->inputs.size() == 1)
     {
-        op->type = "F.dropout";
-        op->params.clear();
-        op->params["p"] = 0.f;
-        op->params["training"] = false;
+        op->type = "caffe.Split";
         return 0;
     }
 

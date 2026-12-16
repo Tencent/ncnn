@@ -126,9 +126,9 @@ int lower_lrn(Graph& graph, Operator* op)
     const float alpha = get_float(op, "alpha", 1.f);
     const float beta = get_float(op, "beta", .75f);
     const float k = get_float(op, "k", 1.f);
-    if (get_int(op, "norm_region", 0) != 0 || size <= 0 || size % 2 != 1 || shape.size() < 3)
+    if (get_int(op, "norm_region", 0) != 0 || size <= 0 || size % 2 != 1 || shape.size() != 4)
     {
-        fprintf(stderr, "caffe layer %s (%s): ACROSS_CHANNELS requires region0, positive odd local_size and rank>=3; norm_region=%d local_size=%d rank=%zu\n", op->name.c_str(), op->type.c_str(), get_int(op, "norm_region", 0), size, shape.size());
+        fprintf(stderr, "caffe layer %s (%s): ACROSS_CHANNELS requires region0, positive odd local_size and rank=4; norm_region=%d local_size=%d rank=%zu\n", op->name.c_str(), op->type.c_str(), get_int(op, "norm_region", 0), size, shape.size());
         return -1;
     }
     op->params.clear();
