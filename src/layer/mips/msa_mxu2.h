@@ -47,10 +47,10 @@
 #define __msa_or_v(a, b)         ((v16u8)_mx128_orv((v16i8)(a), (v16i8)(b)))
 #define __msa_xor_v(a, b)        ((v16u8)_mx128_xorv((v16i8)(a), (v16i8)(b)))
 #define __msa_bsel_v(mask, a, b) ((v16u8)_mx128_bselv((v16i8)(a), (v16i8)(b), (v16i8)(mask)))
-#define __msa_bclri_w(a, i)      ((v4u32)_mx128_andv((v16i8)(a), (v16i8)_mx128_mfcpu_w(~(1u << (i)))))
-#define __msa_bnegi_w(a, i)      ((v4u32)_mx128_xorv((v16i8)(a), (v16i8)_mx128_mfcpu_w(1u << (i))))
+#define __msa_bclri_w(a, i)      ((v4u32)_mx128_andv((v16i8)(a), (v16i8)__msa_fill_w(~(1u << (i)))))
+#define __msa_bnegi_w(a, i)      ((v4u32)_mx128_xorv((v16i8)(a), (v16i8)__msa_fill_w(1u << (i))))
 
-#define __msa_binsli_w(a, b, i) ((v4u32)_mx128_bselv((v16i8)(a), (v16i8)(b), (v16i8)_mx128_mfcpu_w(~0u << (31 - (i)))))
+#define __msa_binsli_w(a, b, i) ((v4u32)_mx128_bselv((v16i8)(a), (v16i8)(b), (v16i8)__msa_fill_w(~0u << (31 - (i)))))
 
 #define __msa_ceqi_w(a, i)   ((i) == 0 ? _mx128_ceqz_w(a) : _mx128_ceq_w((a), _mx128_li_w(i)))
 #define __msa_clti_s_b(a, i) ((i) == 0 ? _mx128_cltz_b(a) : _mx128_clts_b((a), _mx128_li_b(i)))
@@ -141,7 +141,7 @@ static NCNN_FORCEINLINE v16i8 __ncnn_mxu2_sldi_b(v16i8 a, v16i8 b, int shift)
 {
     const v16i8 index = {0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30};
     const v16i8 offset = index + (signed char)(shift * 2);
-    return _mx128_shufv(a, b, offset | (offset >> 5));
+    return _mx128_shufv(a, b, (offset & 31) | (offset >> 5));
 }
 #define __msa_sldi_b(a, b, shift) __ncnn_mxu2_sldi_b((v16i8)(a), (v16i8)(b), (shift))
 
