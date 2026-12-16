@@ -38,11 +38,25 @@ static int test_bias_1()
            || test_bias(RandomMat(3, 5, 13));
 }
 
+#if __ARM_NEON
+static int test_bias_packing()
+{
+    return 0
+           || test_bias(RandomMat(5, 8))
+           || test_bias(RandomMat(12))
+           || test_bias(RandomMat(8));
+}
+#endif // __ARM_NEON
+
 int main()
 {
     SRAND(7767517);
 
     return 0
            || test_bias_0()
-           || test_bias_1();
+           || test_bias_1()
+#if __ARM_NEON
+           || test_bias_packing()
+#endif // __ARM_NEON
+           ;
 }
