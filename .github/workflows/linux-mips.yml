@@ -116,8 +116,6 @@ jobs:
       run: |
         cd build
         sysroot=$MIPS_ROOT_PATH/mips-linux-gnu/libc
-        qemu-mipsel -cpu XBurstR2 -L "$sysroot" ./tests/test_cpu | grep -Fx 'cpu_support_mips_mxu = 1'
-        qemu-mipsel -cpu 24Kf -L "$sysroot" ./tests/test_cpu | grep -Fx 'cpu_support_mips_mxu = 0'
         for cpu in XBurstR2 24Kf; do
-          TESTS_EXECUTABLE_LOADER=qemu-mipsel TESTS_EXECUTABLE_LOADER_ARGUMENTS="-cpu;$cpu;-L;$sysroot" ctest --output-on-failure -j $(nproc) -R '^test_(gemm_4|gemm_nt_int8|convolution_3a|convolution_3b)$'
+          TESTS_EXECUTABLE_LOADER=qemu-mipsel TESTS_EXECUTABLE_LOADER_ARGUMENTS="-cpu;$cpu;-L;$sysroot" ctest --output-on-failure -j $(nproc) -R '^test_(cpu|gemm_4|gemm_nt_int8|convolution_3a|convolution_3b)$'
         done

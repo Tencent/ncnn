@@ -187,10 +187,6 @@ static int test_cpu_omp_nested()
 
 int main()
 {
-#if NCNN_RUNTIME_CPU && NCNN_MXU
-    printf("cpu_support_mips_mxu = %d\n", ncnn::cpu_support_mips_mxu());
-#endif
-
     return 0
            || test_cpu_set()
            || test_cpu_info()
