@@ -219,11 +219,62 @@ static int test_matmul_15()
            || test_matmul_transb(RandomMat(14, 20, 8, 18), RandomMat(14, 9, 8, 18));
 }
 
+static int test_matmul_invalid_shape(const ncnn::Mat& a, const ncnn::Mat& b, int transB)
+{
+    ncnn::Layer* op = ncnn::create_layer_cpu(ncnn::layer_to_index("MatMul"));
+
+    ncnn::ParamDict pd;
+    pd.set(0, transB);
+    op->load_param(pd);
+
+    ncnn::Option opt;
+    opt.num_threads = 1;
+    opt.use_packing_layout = false;
+
+    op->create_pipeline(opt);
+
+    std::vector<ncnn::Mat> as(2);
+    as[0] = a;
+    as[1] = b;
+    std::vector<ncnn::Mat> tops(1);
+
+    int ret = op->forward(as, tops, opt);
+
+    op->destroy_pipeline(opt);
+    delete op;
+
+    if (ret != -1)
+    {
+        fprintf(stderr, "test_matmul_invalid_shape expected -1 got %d a.dims=%d a=(%d %d %d %d) b.dims=%d b=(%d %d %d %d) transB=%d\n", ret, a.dims, a.w, a.h, a.d, a.c, b.dims, b.w, b.h, b.d, b.c, transB);
+        return -1;
+    }
+
+    return 0;
+}
+
+static int test_matmul_invalid_shapes()
+{
+    // mismatched reduction dimension (K)
+    return 0
+           || test_matmul_invalid_shape(RandomMat(8), RandomMat(4), 0)
+           || test_matmul_invalid_shape(RandomMat(4), RandomMat(8, 2), 0)
+           || test_matmul_invalid_shape(RandomMat(8, 2), RandomMat(4, 7), 0)
+           || test_matmul_invalid_shape(RandomMat(8, 2), RandomMat(4, 2), 1)
+           || test_matmul_invalid_shape(RandomMat(8, 2), RandomMat(4), 0)
+           || test_matmul_invalid_shape(RandomMat(8, 2), RandomMat(4), 1)
+           // incompatible batch dimensions
+           || test_matmul_invalid_shape(RandomMat(6, 3, 2), RandomMat(5, 6, 3), 0)
+           || test_matmul_invalid_shape(RandomMat(6, 3, 2), RandomMat(6, 5, 3), 1)
+           || test_matmul_invalid_shape(RandomMat(6, 3, 2, 4), RandomMat(5, 6, 3, 4), 0)
+           || test_matmul_invalid_shape(RandomMat(6, 3, 2, 4), RandomMat(5, 6, 2, 5), 0);
+}
+
 int main()
 {
     SRAND(7767517);
 
     return 0
+           || test_matmul_invalid_shapes()
            || test_matmul_0()
            || test_matmul_1()
            || test_matmul_2()

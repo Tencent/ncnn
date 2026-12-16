@@ -56,6 +56,12 @@ int MatMul_mips::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
     const Mat& B = bottom_blobs[1];
     Mat& top_blob = top_blobs[0];
 
+    if (check_matmul_inputs(A, B, transB) != 0)
+    {
+        NCNN_LOGE("MatMul invalid input shapes");
+        return -1;
+    }
+
     const int Adims = A.dims;
     const int Bdims = B.dims;
     const int max_ABdims = std::max(Adims, Bdims);
