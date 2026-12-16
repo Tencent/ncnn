@@ -74,11 +74,13 @@ int MatMul::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_
     const Mat& B = bottom_blobs[1];
     Mat& top_blob = top_blobs[0];
 
+#if NCNN_VALIDATION
     if (check_matmul_inputs(A, B, transB) != 0)
     {
         NCNN_LOGE("MatMul invalid input shapes");
         return -1;
     }
+#endif // NCNN_VALIDATION
 
     const int Adims = A.dims;
     const int Bdims = B.dims;

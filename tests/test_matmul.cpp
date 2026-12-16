@@ -219,6 +219,7 @@ static int test_matmul_15()
            || test_matmul_transb(RandomMat(14, 20, 8, 18), RandomMat(14, 9, 8, 18));
 }
 
+#if NCNN_VALIDATION
 static int test_matmul_invalid_shape(const ncnn::Mat& a, const ncnn::Mat& b, int transB)
 {
     ncnn::Layer* op = ncnn::create_layer_cpu(ncnn::layer_to_index("MatMul"));
@@ -268,13 +269,16 @@ static int test_matmul_invalid_shapes()
            || test_matmul_invalid_shape(RandomMat(6, 3, 2, 4), RandomMat(5, 6, 3, 4), 0)
            || test_matmul_invalid_shape(RandomMat(6, 3, 2, 4), RandomMat(5, 6, 2, 5), 0);
 }
+#endif // NCNN_VALIDATION
 
 int main()
 {
     SRAND(7767517);
 
     return 0
+#if NCNN_VALIDATION
            || test_matmul_invalid_shapes()
+#endif // NCNN_VALIDATION
            || test_matmul_0()
            || test_matmul_1()
            || test_matmul_2()

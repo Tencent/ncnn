@@ -8,6 +8,7 @@
 
 namespace ncnn {
 
+#if NCNN_VALIDATION
 static inline int check_matmul_inputs(const Mat& A, const Mat& B, int transB)
 {
     // check that the reduction dimension (K) agrees between A and B
@@ -43,6 +44,7 @@ static inline int check_matmul_inputs(const Mat& A, const Mat& B, int transB)
 
     return 0;
 }
+#endif // NCNN_VALIDATION
 
 class MatMul : public Layer
 {
