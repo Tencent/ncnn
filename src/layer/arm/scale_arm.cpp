@@ -16,6 +16,10 @@
 
 namespace ncnn {
 
+#if (__ARM_FEATURE_MVE & 2)
+#include "scale_fp16s.h"
+#endif // (__ARM_FEATURE_MVE & 2)
+
 Scale_arm::Scale_arm()
 {
 #if __ARM_NEON
@@ -35,100 +39,6 @@ Scale_arm::Scale_arm()
 #endif // __ARM_FEATURE_SVE
 }
 
-#if (__ARM_FEATURE_MVE & 2)
-template<bool bf16>
-static int scale_16s(Mat& bottom_top_blob, const Mat& scale_blob, int bias_term, const Mat& bias_data, const Option& opt)
-{
-    const bool scale_16bit = scale_blob.elembits() == 16;
-    int dims = bottom_top_blob.dims;
-    if (dims == 1)
-    {
-        int w = bottom_top_blob.w;
-        unsigned short* ptr = bottom_top_blob;
-        for (int i = 0; i < w; i += 4)
-        {
-            mve_pred16_t _mask = vctp32q(w - i);
-            float32x4_t _p = load_16s<bf16>(ptr + i);
-            float32x4_t _s = scale_16bit ? load_16s<bf16>((const unsigned short*)scale_blob + i) : vld1q_f32((const float*)scale_blob + i);
-            if (bias_term)
-                _p = vfmaq_f32(vld1q_f32((const float*)bias_data + i), _p, _s);
-            else
-                _p = vmulq_f32(_p, _s);
-            store_16s<bf16>(ptr + i, _p, _mask);
-        }
-        return 0;
-    }
-
-    int channels = dims == 2 ? bottom_top_blob.h : bottom_top_blob.c;
-    int size = dims == 2 ? bottom_top_blob.w : bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
-
-    #pragma omp parallel for num_threads(opt.num_threads)
-    for (int q = 0; q < channels; q++)
-    {
-        float s;
-        if (scale_16bit)
-            s = bf16 ? bfloat16_to_float32(((const unsigned short*)scale_blob)[q]) : (float)((const __fp16*)scale_blob)[q];
-        else
-            s = scale_blob[q];
-
-        if (!bf16 && opt.use_fp16_arithmetic)
-        {
-            __fp16* ptr = dims == 2 ? bottom_top_blob.row<__fp16>(q) : (__fp16*)bottom_top_blob.channel(q);
-            if (bias_term)
-            {
-                float16x8_t _s = vdupq_n_f16(s);
-                const __fp16 bias = bias_data[q];
-                for (int i = 0; i < size; i += 8)
-                {
-                    mve_pred16_t _mask = vctp16q(size - i);
-                    float16x8_t _p = vld1q_f16(ptr + i);
-                    _p = vfmasq_n_f16(_p, _s, bias);
-                    vst1q_p_f16(ptr + i, _p, _mask);
-                }
-            }
-            else
-            {
-                for (int i = 0; i < size; i += 8)
-                {
-                    mve_pred16_t _mask = vctp16q(size - i);
-                    float16x8_t _p = vld1q_f16(ptr + i);
-                    _p = vmulq_n_f16(_p, s);
-                    vst1q_p_f16(ptr + i, _p, _mask);
-                }
-            }
-        }
-        else
-        {
-            unsigned short* ptr = dims == 2 ? bottom_top_blob.row<unsigned short>(q) : (unsigned short*)bottom_top_blob.channel(q);
-            if (bias_term)
-            {
-                float32x4_t _s = vdupq_n_f32(s);
-                const float bias = bias_data[q];
-                for (int i = 0; i < size; i += 4)
-                {
-                    mve_pred16_t _mask = vctp32q(size - i);
-                    float32x4_t _p = load_16s<bf16>(ptr + i);
-                    _p = vfmasq_n_f32(_p, _s, bias);
-                    store_16s<bf16>(ptr + i, _p, _mask);
-                }
-            }
-            else
-            {
-                for (int i = 0; i < size; i += 4)
-                {
-                    mve_pred16_t _mask = vctp32q(size - i);
-                    float32x4_t _p = load_16s<bf16>(ptr + i);
-                    _p = vmulq_n_f32(_p, s);
-                    store_16s<bf16>(ptr + i, _p, _mask);
-                }
-            }
-        }
-    }
-
-    return 0;
-}
-#endif // (__ARM_FEATURE_MVE & 2)
-
 int Scale_arm::forward_inplace(std::vector<Mat>& bottom_top_blobs, const Option& opt) const
 {
     Mat& bottom_top_blob = bottom_top_blobs[0];
@@ -136,11 +46,18 @@ int Scale_arm::forward_inplace(std::vector<Mat>& bottom_top_blobs, const Option&
 
 #if (__ARM_FEATURE_MVE & 2)
     int elembits = bottom_top_blob.elembits();
-    if (opt.use_fp16_storage && elembits == 16)
-        return scale_16s<false>(bottom_top_blob, scale_blob, bias_term, bias_data, opt);
+
+    if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
+    {
+        if (opt.use_fp16_arithmetic)
+            return forward_inplace_fp16sa(bottom_top_blobs, opt);
+        else
+            return forward_inplace_fp16s(bottom_top_blobs, opt);
+    }
+
 #if NCNN_BF16
     if (opt.use_bf16_storage && elembits == 16)
-        return scale_16s<true>(bottom_top_blob, scale_blob, bias_term, bias_data, opt);
+        return forward_inplace_bf16s(bottom_top_blobs, opt);
 #endif
 #endif // (__ARM_FEATURE_MVE & 2)
 
@@ -376,5 +293,84 @@ int Scale_arm::forward_inplace(std::vector<Mat>& bottom_top_blobs, const Option&
 
     return 0;
 }
+
+#if (__ARM_FEATURE_MVE & 2)
+int Scale_arm::forward_inplace_fp16s(std::vector<Mat>& bottom_top_blobs, const Option& opt) const
+{
+    return scale_fp16s(bottom_top_blobs[0], bottom_top_blobs[1], bias_term, bias_data, opt);
+}
+
+int Scale_arm::forward_inplace_fp16sa(std::vector<Mat>& bottom_top_blobs, const Option& opt) const
+{
+    return scale_fp16sa(bottom_top_blobs[0], bottom_top_blobs[1], bias_term, bias_data, opt);
+}
+#endif // (__ARM_FEATURE_MVE & 2)
+
+#if NCNN_BF16 && (__ARM_FEATURE_MVE & 2)
+int Scale_arm::forward_inplace_bf16s(std::vector<Mat>& bottom_top_blobs, const Option& opt) const
+{
+    Mat& bottom_top_blob = bottom_top_blobs[0];
+    const Mat& scale_blob = bottom_top_blobs[1];
+
+    const bool scale_16bit = scale_blob.elembits() == 16;
+    int dims = bottom_top_blob.dims;
+    if (dims == 1)
+    {
+        int w = bottom_top_blob.w;
+        unsigned short* ptr = bottom_top_blob;
+        for (int i = 0; i < w; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(w - i);
+            float32x4_t _p = load_bf16(ptr + i);
+            float32x4_t _s = scale_16bit ? load_bf16((const unsigned short*)scale_blob + i) : vld1q_f32((const float*)scale_blob + i);
+            if (bias_term)
+                _p = vfmaq_f32(vld1q_f32((const float*)bias_data + i), _p, _s);
+            else
+                _p = vmulq_f32(_p, _s);
+            store_bf16(ptr + i, _p, _mask);
+        }
+        return 0;
+    }
+
+    int channels = dims == 2 ? bottom_top_blob.h : bottom_top_blob.c;
+    int size = dims == 2 ? bottom_top_blob.w : bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < channels; q++)
+    {
+        float s;
+        if (scale_16bit)
+            s = bfloat16_to_float32(((const unsigned short*)scale_blob)[q]);
+        else
+            s = scale_blob[q];
+
+        unsigned short* ptr = dims == 2 ? bottom_top_blob.row<unsigned short>(q) : (unsigned short*)bottom_top_blob.channel(q);
+        if (bias_term)
+        {
+            float32x4_t _s = vdupq_n_f32(s);
+            const float bias = bias_data[q];
+            for (int i = 0; i < size; i += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - i);
+                float32x4_t _p = load_bf16(ptr + i);
+                _p = vfmasq_n_f32(_p, _s, bias);
+                store_bf16(ptr + i, _p, _mask);
+            }
+        }
+        else
+        {
+            for (int i = 0; i < size; i += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - i);
+                float32x4_t _p = load_bf16(ptr + i);
+                _p = vmulq_n_f32(_p, s);
+                store_bf16(ptr + i, _p, _mask);
+            }
+        }
+    }
+
+    return 0;
+}
+#endif // NCNN_BF16 && (__ARM_FEATURE_MVE & 2)
 
 } // namespace ncnn

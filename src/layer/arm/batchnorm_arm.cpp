@@ -16,7 +16,7 @@
 
 namespace ncnn {
 
-#if NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 #include "batchnorm_fp16s.h"
 #endif
 
@@ -43,73 +43,11 @@ BatchNorm_arm::BatchNorm_arm()
 #endif
 }
 
-#if (__ARM_FEATURE_MVE & 2)
-template<bool bf16>
-static int batchnorm_16s(Mat& bottom_top_blob, const Mat& a_data, const Mat& b_data, const Option& opt)
-{
-    int dims = bottom_top_blob.dims;
-    if (dims == 1)
-    {
-        int w = bottom_top_blob.w;
-        unsigned short* ptr = bottom_top_blob;
-        for (int i = 0; i < w; i += 4)
-        {
-            mve_pred16_t _mask = vctp32q(w - i);
-            float32x4_t _p = load_16s<bf16>(ptr + i);
-            float32x4_t _a = vld1q_f32((const float*)a_data + i);
-            float32x4_t _b = vld1q_f32((const float*)b_data + i);
-            _p = vfmaq_f32(_a, _p, _b);
-            store_16s<bf16>(ptr + i, _p, _mask);
-        }
-        return 0;
-    }
-
-    int channels = dims == 2 ? bottom_top_blob.h : bottom_top_blob.c;
-    int size = dims == 2 ? bottom_top_blob.w : bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
-
-    #pragma omp parallel for num_threads(opt.num_threads)
-    for (int q = 0; q < channels; q++)
-    {
-        if (!bf16 && opt.use_fp16_arithmetic)
-        {
-            __fp16* ptr = dims == 2 ? bottom_top_blob.row<__fp16>(q) : (__fp16*)bottom_top_blob.channel(q);
-            const __fp16 a = a_data[q];
-            float16x8_t _b = vdupq_n_f16(b_data[q]);
-            for (int i = 0; i < size; i += 8)
-            {
-                mve_pred16_t _mask = vctp16q(size - i);
-                float16x8_t _p = vld1q_f16(ptr + i);
-                _p = vfmasq_n_f16(_p, _b, a);
-                vst1q_p_f16(ptr + i, _p, _mask);
-            }
-        }
-        else
-        {
-            unsigned short* ptr = dims == 2 ? bottom_top_blob.row<unsigned short>(q) : (unsigned short*)bottom_top_blob.channel(q);
-            const float a = a_data[q];
-            float32x4_t _b = vdupq_n_f32(b_data[q]);
-            for (int i = 0; i < size; i += 4)
-            {
-                mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = load_16s<bf16>(ptr + i);
-                _p = vfmasq_n_f32(_p, _b, a);
-                store_16s<bf16>(ptr + i, _p, _mask);
-            }
-        }
-    }
-
-    return 0;
-}
-#endif // (__ARM_FEATURE_MVE & 2)
-
 int BatchNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 {
     int elembits = bottom_top_blob.elembits();
 
-#if (__ARM_FEATURE_MVE & 2)
-    if (opt.use_fp16_storage && elembits == 16)
-        return batchnorm_16s<false>(bottom_top_blob, a_data, b_data, opt);
-#elif NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
     if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
     {
         if (opt.use_fp16_arithmetic)
@@ -340,7 +278,7 @@ int BatchNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
     return 0;
 }
 
-#if NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 int BatchNorm_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
 {
     return batchnorm_fp16s(bottom_top_blob, a_data, b_data, opt);
@@ -350,14 +288,11 @@ int BatchNorm_arm::forward_inplace_fp16sa(Mat& bottom_top_blob, const Option& op
 {
     return batchnorm_fp16sa(bottom_top_blob, a_data, b_data, opt);
 }
-#endif // NCNN_ARM82
+#endif // NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 
 #if NCNN_BF16
 int BatchNorm_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) const
 {
-#if (__ARM_FEATURE_MVE & 2)
-    return batchnorm_16s<true>(bottom_top_blob, a_data, b_data, opt);
-#else
     int dims = bottom_top_blob.dims;
     int elempack = bottom_top_blob.elempack;
 
@@ -443,11 +378,23 @@ int BatchNorm_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt
 
         unsigned short* ptr = bottom_top_blob;
 
+#if (__ARM_FEATURE_MVE & 2)
+        for (int i = 0; i < w; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(w - i);
+            float32x4_t _p = load_bf16(ptr + i);
+            float32x4_t _a = vld1q_f32((const float*)a_data + i);
+            float32x4_t _b = vld1q_f32((const float*)b_data + i);
+            _p = vfmaq_f32(_a, _p, _b);
+            store_bf16(ptr + i, _p, _mask);
+        }
+#else
         #pragma omp parallel for num_threads(opt.num_threads)
         for (int i = 0; i < w; i++)
         {
             ptr[i] = float32_to_bfloat16(b_data[i] * bfloat16_to_float32(ptr[i]) + a_data[i]);
         }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     if (dims == 2)
@@ -477,12 +424,23 @@ int BatchNorm_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt
                 ptr += 4;
             }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+            float32x4_t _b = vdupq_n_f32(b);
+            for (; j < w; j += 4)
+            {
+                mve_pred16_t _mask = vctp32q(w - j);
+                float32x4_t _p = load_bf16(ptr + j);
+                _p = vfmasq_n_f32(_p, _b, a);
+                store_bf16(ptr + j, _p, _mask);
+            }
+#else
             for (; j < w; j++)
             {
                 *ptr = float32_to_bfloat16(b * bfloat16_to_float32(*ptr) + a);
 
                 ptr++;
             }
+#endif // (__ARM_FEATURE_MVE & 2)
         }
     }
 
@@ -516,17 +474,27 @@ int BatchNorm_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt
                 ptr += 4;
             }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+            float32x4_t _b = vdupq_n_f32(b);
+            for (; j < size; j += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - j);
+                float32x4_t _p = load_bf16(ptr + j);
+                _p = vfmasq_n_f32(_p, _b, a);
+                store_bf16(ptr + j, _p, _mask);
+            }
+#else
             for (; j < size; j++)
             {
                 *ptr = float32_to_bfloat16(b * bfloat16_to_float32(*ptr) + a);
 
                 ptr++;
             }
+#endif // (__ARM_FEATURE_MVE & 2)
         }
     }
 
     return 0;
-#endif // (__ARM_FEATURE_MVE & 2)
 }
 #endif // NCNN_BF16
 

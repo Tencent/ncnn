@@ -15,6 +15,10 @@
 
 namespace ncnn {
 
+#if (__ARM_FEATURE_MVE & 2)
+#include "bias_fp16s.h"
+#endif // (__ARM_FEATURE_MVE & 2)
+
 Bias_arm::Bias_arm()
 {
 #if (__ARM_FEATURE_MVE & 2)
@@ -25,55 +29,22 @@ Bias_arm::Bias_arm()
 #endif // (__ARM_FEATURE_MVE & 2)
 }
 
-#if (__ARM_FEATURE_MVE & 2)
-template<bool bf16>
-static int bias_16s(Mat& bottom_top_blob, const Mat& bias_data, const Option& opt)
-{
-    int channels = bottom_top_blob.c;
-    int size = bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
-
-    #pragma omp parallel for num_threads(opt.num_threads)
-    for (int q = 0; q < channels; q++)
-    {
-        if (!bf16 && opt.use_fp16_arithmetic)
-        {
-            __fp16* ptr = bottom_top_blob.channel(q);
-            const __fp16 bias = bias_data[q];
-            for (int i = 0; i < size; i += 8)
-            {
-                mve_pred16_t _mask = vctp16q(size - i);
-                float16x8_t _p = vld1q_f16(ptr + i);
-                _p = vaddq_n_f16(_p, bias);
-                vst1q_p_f16(ptr + i, _p, _mask);
-            }
-        }
-        else
-        {
-            unsigned short* ptr = bottom_top_blob.channel(q);
-            const float bias = bias_data[q];
-            for (int i = 0; i < size; i += 4)
-            {
-                mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = load_16s<bf16>(ptr + i);
-                _p = vaddq_n_f32(_p, bias);
-                store_16s<bf16>(ptr + i, _p, _mask);
-            }
-        }
-    }
-
-    return 0;
-}
-#endif // (__ARM_FEATURE_MVE & 2)
-
 int Bias_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 {
 #if (__ARM_FEATURE_MVE & 2)
     int elembits = bottom_top_blob.elembits();
-    if (opt.use_fp16_storage && elembits == 16)
-        return bias_16s<false>(bottom_top_blob, bias_data, opt);
+
+    if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
+    {
+        if (opt.use_fp16_arithmetic)
+            return forward_inplace_fp16sa(bottom_top_blob, opt);
+        else
+            return forward_inplace_fp16s(bottom_top_blob, opt);
+    }
+
 #if NCNN_BF16
     if (opt.use_bf16_storage && elembits == 16)
-        return bias_16s<true>(bottom_top_blob, bias_data, opt);
+        return forward_inplace_bf16s(bottom_top_blob, opt);
 #endif
 #endif // (__ARM_FEATURE_MVE & 2)
 
@@ -123,5 +94,41 @@ int Bias_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 
     return 0;
 }
+
+#if (__ARM_FEATURE_MVE & 2)
+int Bias_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
+{
+    return bias_fp16s(bottom_top_blob, bias_data, opt);
+}
+
+int Bias_arm::forward_inplace_fp16sa(Mat& bottom_top_blob, const Option& opt) const
+{
+    return bias_fp16sa(bottom_top_blob, bias_data, opt);
+}
+#endif // (__ARM_FEATURE_MVE & 2)
+
+#if NCNN_BF16 && (__ARM_FEATURE_MVE & 2)
+int Bias_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) const
+{
+    int channels = bottom_top_blob.c;
+    int size = bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < channels; q++)
+    {
+        unsigned short* ptr = bottom_top_blob.channel(q);
+        const float bias = bias_data[q];
+        for (int i = 0; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = load_bf16(ptr + i);
+            _p = vaddq_n_f32(_p, bias);
+            store_bf16(ptr + i, _p, _mask);
+        }
+    }
+
+    return 0;
+}
+#endif // NCNN_BF16 && (__ARM_FEATURE_MVE & 2)
 
 } // namespace ncnn

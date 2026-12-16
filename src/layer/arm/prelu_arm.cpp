@@ -16,7 +16,7 @@
 
 namespace ncnn {
 
-#if NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 #include "prelu_fp16s.h"
 #endif
 
@@ -43,73 +43,11 @@ PReLU_arm::PReLU_arm()
 #endif
 }
 
-#if (__ARM_FEATURE_MVE & 2)
-template<bool bf16>
-static int prelu_16s(Mat& bottom_top_blob, int num_slope, const Mat& slope_data, const Option& opt)
-{
-    int dims = bottom_top_blob.dims;
-    if (dims == 1 && num_slope > 1)
-    {
-        int w = bottom_top_blob.w;
-        unsigned short* ptr = bottom_top_blob;
-        for (int i = 0; i < w; i += 4)
-        {
-            mve_pred16_t _mask = vctp32q(w - i);
-            float32x4_t _p = load_16s<bf16>(ptr + i);
-            float32x4_t _slope = vld1q_f32((const float*)slope_data + i);
-            mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
-            _p = vmulq_m_f32(_p, _p, _slope, _lemask);
-            store_16s<bf16>(ptr + i, _p, _mask);
-        }
-        return 0;
-    }
-
-    int channels = dims == 2 ? bottom_top_blob.h : bottom_top_blob.c;
-    int size = dims == 2 ? bottom_top_blob.w : bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
-
-    #pragma omp parallel for num_threads(opt.num_threads)
-    for (int q = 0; q < channels; q++)
-    {
-        if (!bf16 && opt.use_fp16_arithmetic)
-        {
-            __fp16* ptr = dims == 2 ? bottom_top_blob.row<__fp16>(q) : (__fp16*)bottom_top_blob.channel(q);
-            const __fp16 slope = num_slope > 1 ? slope_data[q] : slope_data[0];
-            for (int i = 0; i < size; i += 8)
-            {
-                mve_pred16_t _mask = vctp16q(size - i);
-                float16x8_t _p = vld1q_f16(ptr + i);
-                mve_pred16_t _lemask = vcmpleq_n_f16(_p, 0.f);
-                _p = vmulq_m_n_f16(_p, _p, slope, _lemask);
-                vst1q_p_f16(ptr + i, _p, _mask);
-            }
-        }
-        else
-        {
-            unsigned short* ptr = dims == 2 ? bottom_top_blob.row<unsigned short>(q) : (unsigned short*)bottom_top_blob.channel(q);
-            const float slope = num_slope > 1 ? slope_data[q] : slope_data[0];
-            for (int i = 0; i < size; i += 4)
-            {
-                mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = load_16s<bf16>(ptr + i);
-                mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
-                _p = vmulq_m_n_f32(_p, _p, slope, _lemask);
-                store_16s<bf16>(ptr + i, _p, _mask);
-            }
-        }
-    }
-
-    return 0;
-}
-#endif // (__ARM_FEATURE_MVE & 2)
-
 int PReLU_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 {
     int elembits = bottom_top_blob.elembits();
 
-#if (__ARM_FEATURE_MVE & 2)
-    if (opt.use_fp16_storage && elembits == 16)
-        return prelu_16s<false>(bottom_top_blob, num_slope, slope_data, opt);
-#elif NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
     if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
     {
         if (opt.use_fp16_arithmetic)
@@ -400,7 +338,7 @@ int PReLU_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
     return 0;
 }
 
-#if NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 int PReLU_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
 {
     return prelu_fp16s(bottom_top_blob, num_slope, slope_data, opt);
@@ -410,14 +348,11 @@ int PReLU_arm::forward_inplace_fp16sa(Mat& bottom_top_blob, const Option& opt) c
 {
     return prelu_fp16sa(bottom_top_blob, num_slope, slope_data, opt);
 }
-#endif // NCNN_ARM82
+#endif // NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 
 #if NCNN_BF16
 int PReLU_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) const
 {
-#if (__ARM_FEATURE_MVE & 2)
-    return prelu_16s<true>(bottom_top_blob, num_slope, slope_data, opt);
-#else
     int dims = bottom_top_blob.dims;
     int elempack = bottom_top_blob.elempack;
 
@@ -530,6 +465,17 @@ int PReLU_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) co
         {
             const float* slope = slope_data;
 
+#if (__ARM_FEATURE_MVE & 2)
+            for (int i = 0; i < w; i += 4)
+            {
+                mve_pred16_t _mask = vctp32q(w - i);
+                float32x4_t _p = load_bf16(ptr + i);
+                float32x4_t _slope = vld1q_f32(slope + i);
+                mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
+                _p = vmulq_m_f32(_p, _p, _slope, _lemask);
+                store_bf16(ptr + i, _p, _mask);
+            }
+#else
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int i = 0; i < w; i++)
             {
@@ -537,11 +483,22 @@ int PReLU_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) co
                 if (v < 0.f)
                     ptr[i] = float32_to_bfloat16(v * slope[i]);
             }
+#endif // (__ARM_FEATURE_MVE & 2)
         }
         else
         {
             const float slope = slope_data[0];
 
+#if (__ARM_FEATURE_MVE & 2)
+            for (int i = 0; i < w; i += 4)
+            {
+                mve_pred16_t _mask = vctp32q(w - i);
+                float32x4_t _p = load_bf16(ptr + i);
+                mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
+                _p = vmulq_m_n_f32(_p, _p, slope, _lemask);
+                store_bf16(ptr + i, _p, _mask);
+            }
+#else
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int i = 0; i < w; i++)
             {
@@ -549,6 +506,7 @@ int PReLU_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) co
                 if (v < 0.f)
                     ptr[i] = float32_to_bfloat16(v * slope);
             }
+#endif // (__ARM_FEATURE_MVE & 2)
         }
     }
 
@@ -580,6 +538,16 @@ int PReLU_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) co
                 ptr += 4;
             }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+            for (; j < w; j += 4)
+            {
+                mve_pred16_t _mask = vctp32q(w - j);
+                float32x4_t _p = load_bf16(ptr + j);
+                mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
+                _p = vmulq_m_n_f32(_p, _p, slope, _lemask);
+                store_bf16(ptr + j, _p, _mask);
+            }
+#else
             for (; j < w; j++)
             {
                 float v = bfloat16_to_float32(*ptr);
@@ -588,6 +556,7 @@ int PReLU_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) co
 
                 ptr++;
             }
+#endif // (__ARM_FEATURE_MVE & 2)
         }
     }
 
@@ -622,6 +591,16 @@ int PReLU_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) co
                 ptr += 4;
             }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+            for (; j < size; j += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - j);
+                float32x4_t _p = load_bf16(ptr + j);
+                mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
+                _p = vmulq_m_n_f32(_p, _p, slope, _lemask);
+                store_bf16(ptr + j, _p, _mask);
+            }
+#else
             for (; j < size; j++)
             {
                 float v = bfloat16_to_float32(*ptr);
@@ -630,11 +609,11 @@ int PReLU_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) co
 
                 ptr++;
             }
+#endif // (__ARM_FEATURE_MVE & 2)
         }
     }
 
     return 0;
-#endif // (__ARM_FEATURE_MVE & 2)
 }
 #endif // NCNN_BF16
 

@@ -17,7 +17,7 @@
 
 namespace ncnn {
 
-#if NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 #include "eltwise_fp16s.h"
 #endif
 
@@ -39,196 +39,11 @@ Eltwise_arm::Eltwise_arm()
 #endif
 }
 
-#if (__ARM_FEATURE_MVE & 2)
-template<bool bf16>
-static int eltwise_16s(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, int op_type, const Mat& coeffs, const Option& opt)
-{
-    const int n = (int)bottom_blobs.size();
-    const Mat& bottom_blob = bottom_blobs[0];
-    const Mat& bottom_blob1 = bottom_blobs[1];
-    int channels = bottom_blob.c;
-    int size = bottom_blob.w * bottom_blob.h * bottom_blob.d;
-
-    Mat& top_blob = top_blobs[0];
-    top_blob.create_like(bottom_blob, opt.blob_allocator);
-    if (top_blob.empty())
-        return -100;
-
-    #pragma omp parallel for num_threads(opt.num_threads)
-    for (int q = 0; q < channels; q++)
-    {
-        if (!bf16 && opt.use_fp16_arithmetic)
-        {
-            const __fp16* ptr = bottom_blob.channel(q);
-            const __fp16* ptr1 = bottom_blob1.channel(q);
-            __fp16* outptr = top_blob.channel(q);
-            if (op_type == Eltwise::Operation_PROD)
-            {
-                for (int i = 0; i < size; i += 8)
-                {
-                    mve_pred16_t _mask = vctp16q(size - i);
-                    float16x8_t _p = vld1q_f16(ptr + i);
-                    float16x8_t _p1 = vld1q_f16(ptr1 + i);
-                    _p = vmulq_f16(_p, _p1);
-                    for (int b = 2; b < n; b++)
-                    {
-                        const Mat& blob = bottom_blobs[b];
-                        const __fp16* ptrb = (const __fp16*)blob + q * blob.cstep;
-                        float16x8_t _pb = vld1q_f16(ptrb + i);
-                        _p = vmulq_f16(_p, _pb);
-                    }
-                    vst1q_p_f16(outptr + i, _p, _mask);
-                }
-            }
-            else if (op_type == Eltwise::Operation_SUM && coeffs.w == 0)
-            {
-                for (int i = 0; i < size; i += 8)
-                {
-                    mve_pred16_t _mask = vctp16q(size - i);
-                    float16x8_t _p = vld1q_f16(ptr + i);
-                    float16x8_t _p1 = vld1q_f16(ptr1 + i);
-                    _p = vaddq_f16(_p, _p1);
-                    for (int b = 2; b < n; b++)
-                    {
-                        const Mat& blob = bottom_blobs[b];
-                        const __fp16* ptrb = (const __fp16*)blob + q * blob.cstep;
-                        float16x8_t _pb = vld1q_f16(ptrb + i);
-                        _p = vaddq_f16(_p, _pb);
-                    }
-                    vst1q_p_f16(outptr + i, _p, _mask);
-                }
-            }
-            else if (op_type == Eltwise::Operation_SUM)
-            {
-                for (int i = 0; i < size; i += 8)
-                {
-                    mve_pred16_t _mask = vctp16q(size - i);
-                    float16x8_t _p = vld1q_f16(ptr + i);
-                    _p = vmulq_n_f16(_p, coeffs[0]);
-                    float16x8_t _p1 = vld1q_f16(ptr1 + i);
-                    _p = vfmaq_n_f16(_p, _p1, coeffs[1]);
-                    for (int b = 2; b < n; b++)
-                    {
-                        const Mat& blob = bottom_blobs[b];
-                        const __fp16* ptrb = (const __fp16*)blob + q * blob.cstep;
-                        float16x8_t _pb = vld1q_f16(ptrb + i);
-                        _p = vfmaq_n_f16(_p, _pb, coeffs[b]);
-                    }
-                    vst1q_p_f16(outptr + i, _p, _mask);
-                }
-            }
-            else if (op_type == Eltwise::Operation_MAX)
-            {
-                for (int i = 0; i < size; i += 8)
-                {
-                    mve_pred16_t _mask = vctp16q(size - i);
-                    float16x8_t _p = vld1q_f16(ptr + i);
-                    float16x8_t _p1 = vld1q_f16(ptr1 + i);
-                    _p = vmaxnmq_f16(_p, _p1);
-                    for (int b = 2; b < n; b++)
-                    {
-                        const Mat& blob = bottom_blobs[b];
-                        const __fp16* ptrb = (const __fp16*)blob + q * blob.cstep;
-                        float16x8_t _pb = vld1q_f16(ptrb + i);
-                        _p = vmaxnmq_f16(_p, _pb);
-                    }
-                    vst1q_p_f16(outptr + i, _p, _mask);
-                }
-            }
-        }
-        else
-        {
-            const unsigned short* ptr = bottom_blob.channel(q);
-            const unsigned short* ptr1 = bottom_blob1.channel(q);
-            unsigned short* outptr = top_blob.channel(q);
-            if (op_type == Eltwise::Operation_PROD)
-            {
-                for (int i = 0; i < size; i += 4)
-                {
-                    mve_pred16_t _mask = vctp32q(size - i);
-                    float32x4_t _p = load_16s<bf16>(ptr + i);
-                    float32x4_t _p1 = load_16s<bf16>(ptr1 + i);
-                    _p = vmulq_f32(_p, _p1);
-                    for (int b = 2; b < n; b++)
-                    {
-                        const Mat& blob = bottom_blobs[b];
-                        const unsigned short* ptrb = (const unsigned short*)blob + q * blob.cstep;
-                        float32x4_t _pb = load_16s<bf16>(ptrb + i);
-                        _p = vmulq_f32(_p, _pb);
-                    }
-                    store_16s<bf16>(outptr + i, _p, _mask);
-                }
-            }
-            else if (op_type == Eltwise::Operation_SUM && coeffs.w == 0)
-            {
-                for (int i = 0; i < size; i += 4)
-                {
-                    mve_pred16_t _mask = vctp32q(size - i);
-                    float32x4_t _p = load_16s<bf16>(ptr + i);
-                    float32x4_t _p1 = load_16s<bf16>(ptr1 + i);
-                    _p = vaddq_f32(_p, _p1);
-                    for (int b = 2; b < n; b++)
-                    {
-                        const Mat& blob = bottom_blobs[b];
-                        const unsigned short* ptrb = (const unsigned short*)blob + q * blob.cstep;
-                        float32x4_t _pb = load_16s<bf16>(ptrb + i);
-                        _p = vaddq_f32(_p, _pb);
-                    }
-                    store_16s<bf16>(outptr + i, _p, _mask);
-                }
-            }
-            else if (op_type == Eltwise::Operation_SUM)
-            {
-                for (int i = 0; i < size; i += 4)
-                {
-                    mve_pred16_t _mask = vctp32q(size - i);
-                    float32x4_t _p = load_16s<bf16>(ptr + i);
-                    _p = vmulq_n_f32(_p, coeffs[0]);
-                    float32x4_t _p1 = load_16s<bf16>(ptr1 + i);
-                    _p = vfmaq_n_f32(_p, _p1, coeffs[1]);
-                    for (int b = 2; b < n; b++)
-                    {
-                        const Mat& blob = bottom_blobs[b];
-                        const unsigned short* ptrb = (const unsigned short*)blob + q * blob.cstep;
-                        float32x4_t _pb = load_16s<bf16>(ptrb + i);
-                        _p = vfmaq_n_f32(_p, _pb, coeffs[b]);
-                    }
-                    store_16s<bf16>(outptr + i, _p, _mask);
-                }
-            }
-            else if (op_type == Eltwise::Operation_MAX)
-            {
-                for (int i = 0; i < size; i += 4)
-                {
-                    mve_pred16_t _mask = vctp32q(size - i);
-                    float32x4_t _p = load_16s<bf16>(ptr + i);
-                    float32x4_t _p1 = load_16s<bf16>(ptr1 + i);
-                    _p = vmaxnmq_f32(_p, _p1);
-                    for (int b = 2; b < n; b++)
-                    {
-                        const Mat& blob = bottom_blobs[b];
-                        const unsigned short* ptrb = (const unsigned short*)blob + q * blob.cstep;
-                        float32x4_t _pb = load_16s<bf16>(ptrb + i);
-                        _p = vmaxnmq_f32(_p, _pb);
-                    }
-                    store_16s<bf16>(outptr + i, _p, _mask);
-                }
-            }
-        }
-    }
-
-    return 0;
-}
-#endif // (__ARM_FEATURE_MVE & 2)
-
 int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
     int elembits = bottom_blobs[0].elembits();
 
-#if (__ARM_FEATURE_MVE & 2)
-    if (opt.use_fp16_storage && elembits == 16)
-        return eltwise_16s<false>(bottom_blobs, top_blobs, op_type, coeffs, opt);
-#elif NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
     if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
     {
         if (opt.use_fp16_arithmetic)
@@ -747,7 +562,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
     return 0;
 }
 
-#if NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 int Eltwise_arm::forward_fp16s(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
     const Mat& bottom_blob = bottom_blobs[0];
@@ -767,14 +582,11 @@ int Eltwise_arm::forward_fp16sa(const std::vector<Mat>& bottom_blobs, std::vecto
 
     return eltwise_fp16sa(bottom_blobs, top_blobs[0], op_type, coeffs, opt);
 }
-#endif // NCNN_ARM82
+#endif // NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 
 #if NCNN_BF16
 int Eltwise_arm::forward_bf16s(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
-#if (__ARM_FEATURE_MVE & 2)
-    return eltwise_16s<true>(bottom_blobs, top_blobs, op_type, coeffs, opt);
-#else
     const Mat& bottom_blob = bottom_blobs[0];
     int w = bottom_blob.w;
     int h = bottom_blob.h;
@@ -788,6 +600,93 @@ int Eltwise_arm::forward_bf16s(const std::vector<Mat>& bottom_blobs, std::vector
     if (top_blob.empty())
         return -100;
 
+#if (__ARM_FEATURE_MVE & 2)
+    const int n = (int)bottom_blobs.size();
+    const Mat& bottom_blob1 = bottom_blobs[1];
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < channels; q++)
+    {
+        const unsigned short* ptr = bottom_blob.channel(q);
+        const unsigned short* ptr1 = bottom_blob1.channel(q);
+        unsigned short* outptr = top_blob.channel(q);
+        if (op_type == Operation_PROD)
+        {
+            for (int i = 0; i < size; i += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - i);
+                float32x4_t _p = load_bf16(ptr + i);
+                float32x4_t _p1 = load_bf16(ptr1 + i);
+                _p = vmulq_f32(_p, _p1);
+                for (int b = 2; b < n; b++)
+                {
+                    const Mat& blob = bottom_blobs[b];
+                    const unsigned short* ptrb = (const unsigned short*)blob + q * blob.cstep;
+                    float32x4_t _pb = load_bf16(ptrb + i);
+                    _p = vmulq_f32(_p, _pb);
+                }
+                store_bf16(outptr + i, _p, _mask);
+            }
+        }
+        else if (op_type == Operation_SUM && coeffs.w == 0)
+        {
+            for (int i = 0; i < size; i += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - i);
+                float32x4_t _p = load_bf16(ptr + i);
+                float32x4_t _p1 = load_bf16(ptr1 + i);
+                _p = vaddq_f32(_p, _p1);
+                for (int b = 2; b < n; b++)
+                {
+                    const Mat& blob = bottom_blobs[b];
+                    const unsigned short* ptrb = (const unsigned short*)blob + q * blob.cstep;
+                    float32x4_t _pb = load_bf16(ptrb + i);
+                    _p = vaddq_f32(_p, _pb);
+                }
+                store_bf16(outptr + i, _p, _mask);
+            }
+        }
+        else if (op_type == Operation_SUM)
+        {
+            for (int i = 0; i < size; i += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - i);
+                float32x4_t _p = load_bf16(ptr + i);
+                _p = vmulq_n_f32(_p, coeffs[0]);
+                float32x4_t _p1 = load_bf16(ptr1 + i);
+                _p = vfmaq_n_f32(_p, _p1, coeffs[1]);
+                for (int b = 2; b < n; b++)
+                {
+                    const Mat& blob = bottom_blobs[b];
+                    const unsigned short* ptrb = (const unsigned short*)blob + q * blob.cstep;
+                    float32x4_t _pb = load_bf16(ptrb + i);
+                    _p = vfmaq_n_f32(_p, _pb, coeffs[b]);
+                }
+                store_bf16(outptr + i, _p, _mask);
+            }
+        }
+        else if (op_type == Operation_MAX)
+        {
+            for (int i = 0; i < size; i += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - i);
+                float32x4_t _p = load_bf16(ptr + i);
+                float32x4_t _p1 = load_bf16(ptr1 + i);
+                _p = vmaxnmq_f32(_p, _p1);
+                for (int b = 2; b < n; b++)
+                {
+                    const Mat& blob = bottom_blobs[b];
+                    const unsigned short* ptrb = (const unsigned short*)blob + q * blob.cstep;
+                    float32x4_t _pb = load_bf16(ptrb + i);
+                    _p = vmaxnmq_f32(_p, _pb);
+                }
+                store_bf16(outptr + i, _p, _mask);
+            }
+        }
+    }
+
+    return 0;
+#else
     if (bottom_blobs.size() == 2)
     {
         // fast path without fp32 accumulator

@@ -20,7 +20,7 @@
 
 namespace ncnn {
 
-#if NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 #include "clip_fp16s.h"
 #endif
 
@@ -45,58 +45,11 @@ Clip_arm::Clip_arm()
 #endif
 }
 
-#if (__ARM_FEATURE_MVE & 2)
-template<bool bf16>
-static int clip_16s(Mat& bottom_top_blob, float min, float max, const Option& opt)
-{
-    int channels = bottom_top_blob.c;
-    int size = bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
-
-    #pragma omp parallel for num_threads(opt.num_threads)
-    for (int q = 0; q < channels; q++)
-    {
-        if (!bf16)
-        {
-            __fp16* ptr = bottom_top_blob.channel(q);
-            float16x8_t _min = vdupq_n_f16(min);
-            float16x8_t _max = vdupq_n_f16(max);
-            for (int i = 0; i < size; i += 8)
-            {
-                mve_pred16_t _mask = vctp16q(size - i);
-                float16x8_t _p = vld1q_f16(ptr + i);
-                _p = vmaxnmq_f16(_p, _min);
-                _p = vminnmq_f16(_p, _max);
-                vst1q_p_f16(ptr + i, _p, _mask);
-            }
-        }
-        else
-        {
-            unsigned short* ptr = bottom_top_blob.channel(q);
-            float32x4_t _min = vdupq_n_f32(min);
-            float32x4_t _max = vdupq_n_f32(max);
-            for (int i = 0; i < size; i += 4)
-            {
-                mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = load_16s<bf16>(ptr + i);
-                _p = vmaxnmq_f32(_p, _min);
-                _p = vminnmq_f32(_p, _max);
-                store_16s<bf16>(ptr + i, _p, _mask);
-            }
-        }
-    }
-
-    return 0;
-}
-#endif // (__ARM_FEATURE_MVE & 2)
-
 int Clip_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 {
     int elembits = bottom_top_blob.elembits();
 
-#if (__ARM_FEATURE_MVE & 2)
-    if (opt.use_fp16_storage && elembits == 16)
-        return clip_16s<false>(bottom_top_blob, min, max, opt);
-#elif NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
     if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
         return forward_inplace_fp16s(bottom_top_blob, opt);
 #endif
@@ -274,19 +227,16 @@ int Clip_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
     return 0;
 }
 
-#if NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 int Clip_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
 {
     return clip_fp16s(bottom_top_blob, min, max, opt);
 }
-#endif // NCNN_ARM82
+#endif // NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 
 #if NCNN_BF16
 int Clip_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) const
 {
-#if (__ARM_FEATURE_MVE & 2)
-    return clip_16s<true>(bottom_top_blob, min, max, opt);
-#else
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
     int d = bottom_top_blob.d;
@@ -444,6 +394,18 @@ int Clip_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
             ptr += 4;
         }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        float32x4_t _min = vdupq_n_f32(min);
+        float32x4_t _max = vdupq_n_f32(max);
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = load_bf16(ptr + i);
+            _p = vmaxnmq_f32(_p, _min);
+            _p = vminnmq_f32(_p, _max);
+            store_bf16(ptr + i, _p, _mask);
+        }
+#else
         for (; i < size; i++)
         {
             float v = bfloat16_to_float32(*ptr);
@@ -456,11 +418,11 @@ int Clip_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
             *ptr = float32_to_bfloat16(v);
             ptr++;
         }
+#endif // (__ARM_FEATURE_MVE & 2)
 #endif // __ARM_FEATURE_SVE
     }
 
     return 0;
-#endif // (__ARM_FEATURE_MVE & 2)
 }
 #endif // NCNN_BF16
 

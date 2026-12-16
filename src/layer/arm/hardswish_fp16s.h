@@ -1,7 +1,7 @@
 // Copyright 2022 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC && !(__ARM_FEATURE_MVE & 2)
 int hardswish_fp16s_asimdhp(Mat& bottom_top_blob, float alpha, float beta, float lower, float upper, const Option& opt);
 int hardswish_fp16sa_asimdhp(Mat& bottom_top_blob, float alpha, float beta, float lower, float upper, const Option& opt);
 #endif
@@ -66,6 +66,31 @@ static int hardswish_fp16s(Mat& bottom_top_blob, float alpha, float beta, float 
             *ptr = (__fp16)v;
 
             ptr++;
+        }
+    }
+
+    return 0;
+#elif (__ARM_FEATURE_MVE & 2)
+    int channels = bottom_top_blob.c;
+    int size = bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < channels; q++)
+    {
+        __fp16* ptr = bottom_top_blob.channel(q);
+        float32x4_t _zero = vdupq_n_f32(0.f);
+        float32x4_t _one = vdupq_n_f32(1.f);
+        const float a = alpha;
+        float32x4_t _beta = vdupq_n_f32(beta);
+        for (int i = 0; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = load_fp16(ptr + i);
+            float32x4_t _ans = vfmaq_n_f32(_beta, _p, a);
+            _ans = vmaxnmq_f32(_ans, _zero);
+            _ans = vminnmq_f32(_ans, _one);
+            _p = vmulq_f32(_p, _ans);
+            store_fp16(ptr + i, _p, _mask);
         }
     }
 
@@ -209,6 +234,31 @@ static int hardswish_fp16sa(Mat& bottom_top_blob, float alpha, float beta, float
             *ptr = v;
 
             ptr++;
+        }
+    }
+
+    return 0;
+#elif (__ARM_FEATURE_MVE & 2)
+    int channels = bottom_top_blob.c;
+    int size = bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < channels; q++)
+    {
+        __fp16* ptr = bottom_top_blob.channel(q);
+        float16x8_t _zero = vdupq_n_f16(0.f);
+        float16x8_t _one = vdupq_n_f16(1.f);
+        const __fp16 a = alpha;
+        float16x8_t _beta = vdupq_n_f16(beta);
+        for (int i = 0; i < size; i += 8)
+        {
+            mve_pred16_t _mask = vctp16q(size - i);
+            float16x8_t _p = vld1q_f16(ptr + i);
+            float16x8_t _ans = vfmaq_n_f16(_beta, _p, a);
+            _ans = vmaxnmq_f16(_ans, _zero);
+            _ans = vminnmq_f16(_ans, _one);
+            _p = vmulq_f16(_p, _ans);
+            vst1q_p_f16(ptr + i, _p, _mask);
         }
     }
 

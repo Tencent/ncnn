@@ -20,7 +20,7 @@
 
 namespace ncnn {
 
-#if NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 #include "hardsigmoid_fp16s.h"
 #endif
 
@@ -42,64 +42,11 @@ HardSigmoid_arm::HardSigmoid_arm()
 #endif
 }
 
-#if (__ARM_FEATURE_MVE & 2)
-template<bool bf16>
-static int hardsigmoid_16s(Mat& bottom_top_blob, float alpha, float beta, const Option& opt)
-{
-    int channels = bottom_top_blob.c;
-    int size = bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
-
-    #pragma omp parallel for num_threads(opt.num_threads)
-    for (int q = 0; q < channels; q++)
-    {
-        if (!bf16 && opt.use_fp16_arithmetic)
-        {
-            __fp16* ptr = bottom_top_blob.channel(q);
-            float16x8_t _zero = vdupq_n_f16(0.f);
-            float16x8_t _one = vdupq_n_f16(1.f);
-            float16x8_t _alpha = vdupq_n_f16(alpha);
-            const __fp16 b = beta;
-            for (int i = 0; i < size; i += 8)
-            {
-                mve_pred16_t _mask = vctp16q(size - i);
-                float16x8_t _p = vld1q_f16(ptr + i);
-                _p = vfmasq_n_f16(_p, _alpha, b);
-                _p = vmaxnmq_f16(_p, _zero);
-                _p = vminnmq_f16(_p, _one);
-                vst1q_p_f16(ptr + i, _p, _mask);
-            }
-        }
-        else
-        {
-            unsigned short* ptr = bottom_top_blob.channel(q);
-            float32x4_t _zero = vdupq_n_f32(0.f);
-            float32x4_t _one = vdupq_n_f32(1.f);
-            float32x4_t _alpha = vdupq_n_f32(alpha);
-            const float b = beta;
-            for (int i = 0; i < size; i += 4)
-            {
-                mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = load_16s<bf16>(ptr + i);
-                _p = vfmasq_n_f32(_p, _alpha, b);
-                _p = vmaxnmq_f32(_p, _zero);
-                _p = vminnmq_f32(_p, _one);
-                store_16s<bf16>(ptr + i, _p, _mask);
-            }
-        }
-    }
-
-    return 0;
-}
-#endif // (__ARM_FEATURE_MVE & 2)
-
 int HardSigmoid_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 {
     int elembits = bottom_top_blob.elembits();
 
-#if (__ARM_FEATURE_MVE & 2)
-    if (opt.use_fp16_storage && elembits == 16)
-        return hardsigmoid_16s<false>(bottom_top_blob, alpha, beta, opt);
-#elif NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
     if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
     {
         if (opt.use_fp16_arithmetic)
@@ -272,7 +219,7 @@ int HardSigmoid_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) co
     return 0;
 }
 
-#if NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 int HardSigmoid_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
 {
     return hardsigmoid_fp16s(bottom_top_blob, alpha, beta, lower, upper, opt);
@@ -282,14 +229,11 @@ int HardSigmoid_arm::forward_inplace_fp16sa(Mat& bottom_top_blob, const Option& 
 {
     return hardsigmoid_fp16sa(bottom_top_blob, alpha, beta, lower, upper, opt);
 }
-#endif // NCNN_ARM82
+#endif // NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 
 #if NCNN_BF16
 int HardSigmoid_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) const
 {
-#if (__ARM_FEATURE_MVE & 2)
-    return hardsigmoid_16s<true>(bottom_top_blob, alpha, beta, opt);
-#else
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
     int d = bottom_top_blob.d;
@@ -435,6 +379,21 @@ int HardSigmoid_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& o
             ptr += 4;
         }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        float32x4_t _zero = vdupq_n_f32(0.f);
+        float32x4_t _one = vdupq_n_f32(1.f);
+        float32x4_t _alpha = vdupq_n_f32(alpha);
+        const float b = beta;
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = load_bf16(ptr + i);
+            _p = vfmasq_n_f32(_p, _alpha, b);
+            _p = vmaxnmq_f32(_p, _zero);
+            _p = vminnmq_f32(_p, _one);
+            store_bf16(ptr + i, _p, _mask);
+        }
+#else
         for (; i < size; i++)
         {
             float v = bfloat16_to_float32(*ptr);
@@ -448,10 +407,10 @@ int HardSigmoid_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& o
 
             ptr++;
         }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     return 0;
-#endif // (__ARM_FEATURE_MVE & 2)
 }
 #endif // NCNN_BF16
 

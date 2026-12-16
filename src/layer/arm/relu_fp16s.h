@@ -1,7 +1,7 @@
 // Copyright 2022 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC && !(__ARM_FEATURE_MVE & 2)
 int relu_fp16s_asimdhp(Mat& bottom_top_blob, float slope, const Option& opt);
 #endif
 
@@ -192,7 +192,73 @@ static int relu_fp16s(Mat& bottom_top_blob, float slope, const Option& opt)
     }
 
     return 0;
+#elif (__ARM_FEATURE_MVE & 2)
+    int channels = bottom_top_blob.c;
+    int size = bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
+
+    if (slope == 0.f)
+    {
+        #pragma omp parallel for num_threads(opt.num_threads)
+        for (int q = 0; q < channels; q++)
+        {
+            short* ptr = bottom_top_blob.channel(q);
+            int16x8_t _zero = vdupq_n_s16(0);
+            for (int i = 0; i < size; i += 8)
+            {
+                mve_pred16_t _mask = vctp16q(size - i);
+                int16x8_t _p = vld1q_s16(ptr + i);
+                _p = vmaxq_s16(_p, _zero);
+                vst1q_p_s16(ptr + i, _p, _mask);
+            }
+        }
+    }
+    else
+    {
+        #pragma omp parallel for num_threads(opt.num_threads)
+        for (int q = 0; q < channels; q++)
+        {
+            __fp16* ptr = bottom_top_blob.channel(q);
+            for (int i = 0; i < size; i += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - i);
+                float32x4_t _p = load_fp16(ptr + i);
+                mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
+                _p = vmulq_m_n_f32(_p, _p, slope, _lemask);
+                store_fp16(ptr + i, _p, _mask);
+            }
+        }
+    }
+
+    return 0;
 #else
     return relu_fp16s_asimdhp(bottom_top_blob, slope, opt);
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
+
+#if (__ARM_FEATURE_MVE & 2)
+static int relu_fp16sa(Mat& bottom_top_blob, float slope, const Option& opt)
+{
+    if (slope == 0.f)
+        return relu_fp16s(bottom_top_blob, slope, opt);
+
+    int channels = bottom_top_blob.c;
+    int size = bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < channels; q++)
+    {
+        __fp16* ptr = bottom_top_blob.channel(q);
+        const __fp16 s = slope;
+        for (int i = 0; i < size; i += 8)
+        {
+            mve_pred16_t _mask = vctp16q(size - i);
+            float16x8_t _p = vld1q_f16(ptr + i);
+            mve_pred16_t _lemask = vcmpleq_n_f16(_p, 0.f);
+            _p = vmulq_m_n_f16(_p, _p, s, _lemask);
+            vst1q_p_f16(ptr + i, _p, _mask);
+        }
+    }
+
+    return 0;
+}
+#endif // (__ARM_FEATURE_MVE & 2)

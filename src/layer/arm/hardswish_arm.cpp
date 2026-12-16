@@ -20,7 +20,7 @@
 
 namespace ncnn {
 
-#if NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 #include "hardswish_fp16s.h"
 #endif
 
@@ -42,66 +42,11 @@ HardSwish_arm::HardSwish_arm()
 #endif
 }
 
-#if (__ARM_FEATURE_MVE & 2)
-template<bool bf16>
-static int hardswish_16s(Mat& bottom_top_blob, float alpha, float beta, const Option& opt)
-{
-    int channels = bottom_top_blob.c;
-    int size = bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
-
-    #pragma omp parallel for num_threads(opt.num_threads)
-    for (int q = 0; q < channels; q++)
-    {
-        if (!bf16 && opt.use_fp16_arithmetic)
-        {
-            __fp16* ptr = bottom_top_blob.channel(q);
-            float16x8_t _zero = vdupq_n_f16(0.f);
-            float16x8_t _one = vdupq_n_f16(1.f);
-            const __fp16 a = alpha;
-            float16x8_t _beta = vdupq_n_f16(beta);
-            for (int i = 0; i < size; i += 8)
-            {
-                mve_pred16_t _mask = vctp16q(size - i);
-                float16x8_t _p = vld1q_f16(ptr + i);
-                float16x8_t _ans = vfmaq_n_f16(_beta, _p, a);
-                _ans = vmaxnmq_f16(_ans, _zero);
-                _ans = vminnmq_f16(_ans, _one);
-                _p = vmulq_f16(_p, _ans);
-                vst1q_p_f16(ptr + i, _p, _mask);
-            }
-        }
-        else
-        {
-            unsigned short* ptr = bottom_top_blob.channel(q);
-            float32x4_t _zero = vdupq_n_f32(0.f);
-            float32x4_t _one = vdupq_n_f32(1.f);
-            const float a = alpha;
-            float32x4_t _beta = vdupq_n_f32(beta);
-            for (int i = 0; i < size; i += 4)
-            {
-                mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = load_16s<bf16>(ptr + i);
-                float32x4_t _ans = vfmaq_n_f32(_beta, _p, a);
-                _ans = vmaxnmq_f32(_ans, _zero);
-                _ans = vminnmq_f32(_ans, _one);
-                _p = vmulq_f32(_p, _ans);
-                store_16s<bf16>(ptr + i, _p, _mask);
-            }
-        }
-    }
-
-    return 0;
-}
-#endif // (__ARM_FEATURE_MVE & 2)
-
 int HardSwish_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 {
     int elembits = bottom_top_blob.elembits();
 
-#if (__ARM_FEATURE_MVE & 2)
-    if (opt.use_fp16_storage && elembits == 16)
-        return hardswish_16s<false>(bottom_top_blob, alpha, beta, opt);
-#elif NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
     if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
     {
         if (opt.use_fp16_arithmetic)
@@ -290,7 +235,7 @@ int HardSwish_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
     return 0;
 }
 
-#if NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 int HardSwish_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
 {
     return hardswish_fp16s(bottom_top_blob, alpha, beta, lower, upper, opt);
@@ -300,14 +245,11 @@ int HardSwish_arm::forward_inplace_fp16sa(Mat& bottom_top_blob, const Option& op
 {
     return hardswish_fp16sa(bottom_top_blob, alpha, beta, lower, upper, opt);
 }
-#endif // NCNN_ARM82
+#endif // NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 
 #if NCNN_BF16
 int HardSwish_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) const
 {
-#if (__ARM_FEATURE_MVE & 2)
-    return hardswish_16s<true>(bottom_top_blob, alpha, beta, opt);
-#else
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
     int d = bottom_top_blob.d;
@@ -468,6 +410,22 @@ int HardSwish_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt
             ptr += 4;
         }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        float32x4_t _zero = vdupq_n_f32(0.f);
+        float32x4_t _one = vdupq_n_f32(1.f);
+        const float a = alpha;
+        float32x4_t _beta = vdupq_n_f32(beta);
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = load_bf16(ptr + i);
+            float32x4_t _ans = vfmaq_n_f32(_beta, _p, a);
+            _ans = vmaxnmq_f32(_ans, _zero);
+            _ans = vminnmq_f32(_ans, _one);
+            _p = vmulq_f32(_p, _ans);
+            store_bf16(ptr + i, _p, _mask);
+        }
+#else
         for (; i < size; i++)
         {
             float v = bfloat16_to_float32(*ptr);
@@ -481,10 +439,10 @@ int HardSwish_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt
 
             ptr++;
         }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     return 0;
-#endif // (__ARM_FEATURE_MVE & 2)
 }
 #endif // NCNN_BF16
 

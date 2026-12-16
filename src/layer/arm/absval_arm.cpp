@@ -19,51 +19,43 @@ AbsVal_arm::AbsVal_arm()
     support_packing = true;
 #endif // __ARM_NEON
 
-#if (__ARM_FEATURE_MVE & 2)
+#if __ARM_FEATURE_MVE
     support_fp16_storage = true;
 #if NCNN_BF16
     support_bf16_storage = true;
 #endif
-#endif // (__ARM_FEATURE_MVE & 2)
+#endif // __ARM_FEATURE_MVE
 }
-
-#if (__ARM_FEATURE_MVE & 2)
-static int absval_16s(Mat& bottom_top_blob, const Option& opt)
-{
-    int channels = bottom_top_blob.c;
-    int size = bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
-
-    #pragma omp parallel for num_threads(opt.num_threads)
-    for (int q = 0; q < channels; q++)
-    {
-        unsigned short* ptr = bottom_top_blob.channel(q);
-        uint16x8_t _mask_abs = vdupq_n_u16(0x7fff);
-        for (int i = 0; i < size; i += 8)
-        {
-            mve_pred16_t _mask = vctp16q(size - i);
-            uint16x8_t _p = vld1q_u16(ptr + i);
-            _p = vandq_u16(_p, _mask_abs);
-            vst1q_p_u16(ptr + i, _p, _mask);
-        }
-    }
-
-    return 0;
-}
-#endif // (__ARM_FEATURE_MVE & 2)
 
 int AbsVal_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 {
-#if (__ARM_FEATURE_MVE & 2)
-    if (bottom_top_blob.elembits() == 16)
-        return absval_16s(bottom_top_blob, opt);
-#endif // (__ARM_FEATURE_MVE & 2)
-
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
     int d = bottom_top_blob.d;
     int channels = bottom_top_blob.c;
     int elempack = bottom_top_blob.elempack;
     int size = w * h * d * elempack;
+
+#if __ARM_FEATURE_MVE
+    if (bottom_top_blob.elembits() == 16)
+    {
+        // fp16 and bf16 share the sign bit
+        #pragma omp parallel for num_threads(opt.num_threads)
+        for (int q = 0; q < channels; q++)
+        {
+            unsigned short* ptr = bottom_top_blob.channel(q);
+            uint16x8_t _abs_mask = vdupq_n_u16(0x7fff);
+            for (int i = 0; i < size; i += 8)
+            {
+                mve_pred16_t _mask = vctp16q(size - i);
+                uint16x8_t _p = vld1q_u16(ptr + i);
+                _p = vandq_u16(_p, _abs_mask);
+                vst1q_p_u16(ptr + i, _p, _mask);
+            }
+        }
+        return 0;
+    }
+#endif // __ARM_FEATURE_MVE
 
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int q = 0; q < channels; q++)
@@ -134,13 +126,14 @@ int AbsVal_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             ptr += 4;
         }
 #endif // __ARM_NEON
-#if (__ARM_FEATURE_MVE & 2)
+#if __ARM_FEATURE_MVE
+        uint32x4_t _abs_mask = vdupq_n_u32(0x7fffffff);
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);
-            float32x4_t _p = vld1q_f32(ptr + i);
-            _p = vabsq_f32(_p);
-            vst1q_p_f32(ptr + i, _p, _mask);
+            uint32x4_t _p = vld1q_u32((const uint32_t*)ptr + i);
+            _p = vandq_u32(_p, _abs_mask);
+            vst1q_p_u32((uint32_t*)ptr + i, _p, _mask);
         }
 #else
         for (; i < size; i++)
@@ -149,7 +142,7 @@ int AbsVal_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 
             ptr++;
         }
-#endif // (__ARM_FEATURE_MVE & 2)
+#endif // __ARM_FEATURE_MVE
     }
 
     return 0;

@@ -1,7 +1,7 @@
 // Copyright 2022 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC && !(__ARM_FEATURE_MVE & 2)
 int prelu_fp16s_asimdhp(Mat& bottom_top_blob, int num_slope, const Mat& slope_data, const Option& opt);
 int prelu_fp16sa_asimdhp(Mat& bottom_top_blob, int num_slope, const Mat& slope_data, const Option& opt);
 #endif
@@ -215,6 +215,43 @@ static int prelu_fp16s(Mat& bottom_top_blob, int num_slope, const Mat& slope_dat
 
                 ptr++;
             }
+        }
+    }
+
+    return 0;
+#elif (__ARM_FEATURE_MVE & 2)
+    int dims = bottom_top_blob.dims;
+    if (dims == 1 && num_slope > 1)
+    {
+        int w = bottom_top_blob.w;
+        __fp16* ptr = bottom_top_blob;
+        for (int i = 0; i < w; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(w - i);
+            float32x4_t _p = load_fp16(ptr + i);
+            float32x4_t _slope = vld1q_f32((const float*)slope_data + i);
+            mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
+            _p = vmulq_m_f32(_p, _p, _slope, _lemask);
+            store_fp16(ptr + i, _p, _mask);
+        }
+        return 0;
+    }
+
+    int channels = dims == 2 ? bottom_top_blob.h : bottom_top_blob.c;
+    int size = dims == 2 ? bottom_top_blob.w : bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < channels; q++)
+    {
+        __fp16* ptr = dims == 2 ? bottom_top_blob.row<__fp16>(q) : (__fp16*)bottom_top_blob.channel(q);
+        const float slope = num_slope > 1 ? slope_data[q] : slope_data[0];
+        for (int i = 0; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = load_fp16(ptr + i);
+            mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
+            _p = vmulq_m_n_f32(_p, _p, slope, _lemask);
+            store_fp16(ptr + i, _p, _mask);
         }
     }
 
@@ -545,6 +582,30 @@ static int prelu_fp16sa(Mat& bottom_top_blob, int num_slope, const Mat& slope_da
 
                 ptr++;
             }
+        }
+    }
+
+    return 0;
+#elif (__ARM_FEATURE_MVE & 2)
+    int dims = bottom_top_blob.dims;
+    if (dims == 1 && num_slope > 1)
+        return prelu_fp16s(bottom_top_blob, num_slope, slope_data, opt);
+
+    int channels = dims == 2 ? bottom_top_blob.h : bottom_top_blob.c;
+    int size = dims == 2 ? bottom_top_blob.w : bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < channels; q++)
+    {
+        __fp16* ptr = dims == 2 ? bottom_top_blob.row<__fp16>(q) : (__fp16*)bottom_top_blob.channel(q);
+        const __fp16 slope = num_slope > 1 ? slope_data[q] : slope_data[0];
+        for (int i = 0; i < size; i += 8)
+        {
+            mve_pred16_t _mask = vctp16q(size - i);
+            float16x8_t _p = vld1q_f16(ptr + i);
+            mve_pred16_t _lemask = vcmpleq_n_f16(_p, 0.f);
+            _p = vmulq_m_n_f16(_p, _p, slope, _lemask);
+            vst1q_p_f16(ptr + i, _p, _mask);
         }
     }
 

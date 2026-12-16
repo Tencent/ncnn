@@ -1,7 +1,7 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC && !(__ARM_FEATURE_MVE & 2)
 int clip_fp16s_asimdhp(Mat& bottom_top_blob, float min, float max, const Option& opt);
 #endif
 
@@ -149,6 +149,27 @@ static int clip_fp16s(Mat& bottom_top_blob, float min, float max, const Option& 
             ptr++;
         }
 #endif // __ARM_FEATURE_SVE
+    }
+
+    return 0;
+#elif (__ARM_FEATURE_MVE & 2)
+    int channels = bottom_top_blob.c;
+    int size = bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < channels; q++)
+    {
+        __fp16* ptr = bottom_top_blob.channel(q);
+        float16x8_t _min = vdupq_n_f16(min);
+        float16x8_t _max = vdupq_n_f16(max);
+        for (int i = 0; i < size; i += 8)
+        {
+            mve_pred16_t _mask = vctp16q(size - i);
+            float16x8_t _p = vld1q_f16(ptr + i);
+            _p = vmaxnmq_f16(_p, _min);
+            _p = vminnmq_f16(_p, _max);
+            vst1q_p_f16(ptr + i, _p, _mask);
+        }
     }
 
     return 0;
