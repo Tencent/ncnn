@@ -330,44 +330,44 @@ static void export_yolo(FILE* pyfp)
 typedef void (*CaffePythonHelper)(FILE*);
 
 static const std::map<std::string, CaffePythonHelper> caffe_python_helpers = {
-    {"caffe.ArgMax", export_argmax},
-    {"caffe.DetectionOutput", export_detectionoutput},
-    {"caffe.PSROIPooling", export_roi},
-    {"caffe.Power", export_power},
-    {"caffe.PriorBox", export_priorbox},
-    {"caffe.Proposal", export_proposal},
-    {"caffe.ROIAlign", export_roi},
-    {"caffe.ROIPooling", export_roi},
-    {"caffe.YoloDetectionOutput", export_yolo},
-    {"caffe.Yolov3DetectionOutput", export_yolo}
+{"caffe.ArgMax", export_argmax},
+{"caffe.DetectionOutput", export_detectionoutput},
+{"caffe.PSROIPooling", export_roi},
+{"caffe.Power", export_power},
+{"caffe.PriorBox", export_priorbox},
+{"caffe.Proposal", export_proposal},
+{"caffe.ROIAlign", export_roi},
+{"caffe.ROIPooling", export_roi},
+{"caffe.YoloDetectionOutput", export_yolo},
+{"caffe.Yolov3DetectionOutput", export_yolo}
 };
 
 bool has_caffe_python_helper(const std::string& type)
 {
-    return caffe_python_helpers.count(type) != 0;
+return caffe_python_helpers.count(type) != 0;
 }
 
 void export_caffe_python(const Graph& graph, FILE* pyfp)
 {
-    std::set<CaffePythonHelper> exported;
-    for (const Operator* op : graph.ops)
-    {
-        auto it = caffe_python_helpers.find(op->type);
-        if (it == caffe_python_helpers.end())
-            continue;
+std::set<CaffePythonHelper> exported;
+for (const Operator* op : graph.ops)
+{
+auto it = caffe_python_helpers.find(op->type);
+if (it == caffe_python_helpers.end())
+continue;
 
-        if (exported.empty())
-            fprintf(pyfp, "class caffe:\n");
+if (exported.empty())
+fprintf(pyfp, "class caffe:\n");
 
-        CaffePythonHelper helper = it->second;
-        if (helper == export_argmax || helper == export_detectionoutput || helper == export_proposal || helper == export_yolo)
-        {
-            if (exported.insert(export_argsort).second)
-                export_argsort(pyfp);
-        }
-        if (exported.insert(helper).second)
-            helper(pyfp);
-    }
+CaffePythonHelper helper = it->second;
+if (helper == export_argmax || helper == export_detectionoutput || helper == export_proposal || helper == export_yolo)
+{
+if (exported.insert(export_argsort).second)
+export_argsort(pyfp);
+}
+if (exported.insert(helper).second)
+helper(pyfp);
+}
 }
 
 } // namespace pnnx
