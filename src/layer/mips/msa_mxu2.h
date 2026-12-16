@@ -56,9 +56,8 @@
 #define __msa_clti_s_b(a, i) ((i) == 0 ? _mx128_cltz_b(a) : _mx128_clts_b((a), _mx128_li_b(i)))
 #define __msa_clti_s_h(a, i) ((i) == 0 ? _mx128_cltz_h(a) : _mx128_clts_h((a), _mx128_li_h(i)))
 
-#define __msa_sll_w   _mx128_sll_w
 #define __msa_slli_w  _mx128_slli_w
-#define __msa_srl_w   _mx128_srl_w
+#define __msa_srli_w  _mx128_srli_w
 #define __msa_srlri_w _mx128_srlri_w
 #define __msa_srai_b  _mx128_srai_b
 #define __msa_srai_h  _mx128_srai_h

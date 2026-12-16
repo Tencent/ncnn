@@ -794,8 +794,8 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                 }
                 for (; kk < max_kk; kk++)
                 {
-                    v4i32 _pA0 = (v4i32)__msa_fill_d(*(const int64_t*)pA);
-                    v4i32 _pA1 = (v4i32)__msa_fill_d(*(const int64_t*)(pA + 4));
+                    v4i32 _pA0 = __msa_fill_d_ptr(pA);
+                    v4i32 _pA1 = __msa_fill_d_ptr(pA + 4);
                     v4i32 _pB = (v4i32)__msa_fill_h(pB[0]);
 
                     v4i32 _sl0 = (v4i32)__msa_mulv_h((v8i16)_pA0, (v8i16)_pB);
@@ -1164,7 +1164,7 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                 }
                 for (; kk < max_kk; kk++)
                 {
-                    v4i32 _pA = (v4i32)__msa_fill_d(*(const int64_t*)pA);
+                    v4i32 _pA = __msa_fill_d_ptr(pA);
                     v4i32 _pB = (v4i32)__msa_fill_h(pB[0]);
 
                     v4i32 _sl = (v4i32)__msa_mulv_h((v8i16)_pA, (v8i16)_pB);
@@ -1304,7 +1304,7 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                 {
                     v4i32 _pA0 = (v4i32)__msa_fill_h(pA[0]);
                     v4i32 _pA1 = (v4i32)__msa_fill_h(pA[1]);
-                    v4i32 _pB = (v4i32)__msa_fill_d(*(const int64_t*)pB);
+                    v4i32 _pB = __msa_fill_d_ptr(pB);
                     v4i32 _sl0 = (v4i32)__msa_mulv_h((v8i16)_pA0, (v8i16)_pB);
                     v4i32 _sh0 = (v4i32)__msa_mulhi_s_h((v8i16)_pA0, (v8i16)_pB);
                     v4i32 _sl1 = (v4i32)__msa_mulv_h((v8i16)_pA1, (v8i16)_pB);
@@ -1654,7 +1654,7 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                 for (; kk < max_kk; kk++)
                 {
                     v4i32 _pA = (v4i32)__msa_fill_h(pA[0]);
-                    v4i32 _pB = (v4i32)__msa_fill_d(*(const int64_t*)pB);
+                    v4i32 _pB = __msa_fill_d_ptr(pB);
                     v4i32 _sl = (v4i32)__msa_mulv_h((v8i16)_pA, (v8i16)_pB);
                     v4i32 _sh = (v4i32)__msa_mulhi_s_h((v8i16)_pA, (v8i16)_pB);
                     v4i32 _s0 = (v4i32)__msa_ilvr_h((v8i16)_sh, (v8i16)_sl);

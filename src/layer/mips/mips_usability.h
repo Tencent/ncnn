@@ -220,8 +220,13 @@ static NCNN_FORCEINLINE v4i32 __msa_loadl_d(const void* ptr)
 static NCNN_FORCEINLINE void __msa_storel_d(const v4i32& v, void* ptr)
 {
     // Store low 64 bits only; callers must not require the upper 64 bits.
+#if __mips64
     int64_t val = __msa_copy_s_d((v2i64)v, 0);
     memcpy(ptr, &val, sizeof(int64_t));
+#else
+    int32_t val[2] = {__msa_copy_s_w(v, 0), __msa_copy_s_w(v, 1)};
+    memcpy(ptr, val, sizeof(val));
+#endif
 }
 
 static NCNN_FORCEINLINE v4i32 __msa_fill_d_ptr(const void* ptr)
@@ -231,11 +236,12 @@ static NCNN_FORCEINLINE v4i32 __msa_fill_d_ptr(const void* ptr)
     memcpy(&val, ptr, sizeof(int64_t));
     return (v4i32)__msa_fill_d(val);
 #else
-    int32_t val[2];
-    memcpy(val, ptr, sizeof(int64_t));
-    v4i32 _v = __msa_fill_w(val[0]);
-    _v = __msa_insert_w(_v, 1, val[1]);
+    v4i32 _v = __msa_loadl_d(ptr);
+#if __mips_mxu2
+    return (v4i32)_mx128_repi_d((v2i64)_v, 0);
+#else
     return (v4i32)__msa_ilvr_d((v2i64)_v, (v2i64)_v);
+#endif
 #endif
 }
 

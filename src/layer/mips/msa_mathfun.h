@@ -28,12 +28,6 @@
 #ifndef MSA_MATHFUN_H
 #define MSA_MATHFUN_H
 
-#if __mips_mxu2
-#include "msa_mxu2.h"
-#else
-#include <msa.h>
-#endif // __mips_mxu2
-
 #include "mips_usability.h"
 
 _MIPS_FLOAT_CONST(c_0, 0.0f);
@@ -70,7 +64,7 @@ static NCNN_FORCEINLINE v4f32 log_ps(v4f32 x)
 
     v4i32 ux = (v4i32)(x);
 
-    v4i32 emm0 = __msa_srl_w(ux, (v4i32)__msa_fill_w(23));
+    v4i32 emm0 = __msa_srli_w(ux, 23);
 
     /* keep only the fractional part */
     ux = (v4i32)__msa_and_v((v16u8)ux, (v16u8)__msa_fill_w(c_inv_mant_mask_msa));
@@ -182,7 +176,7 @@ static NCNN_FORCEINLINE v4f32 exp_ps(v4f32 x)
     v4i32 mm;
     mm = __msa_ftrunc_s_w(fx);
     mm = __msa_addv_w(mm, __msa_fill_w(0x7f));
-    mm = __msa_sll_w(mm, __msa_fill_w(23));
+    mm = __msa_slli_w(mm, 23);
 
     y = __msa_fmul_w(y, (v4f32)mm);
     return y;
