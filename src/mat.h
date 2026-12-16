@@ -15,13 +15,13 @@
 #include <immintrin.h>
 #endif
 #endif
-#if __mips_msa
+#if __mips_msa || __mips_mxu2
 #if __mips_mxu2
 #include <mxu2.h>
 #else
 #include <msa.h>
 #endif // __mips_mxu2
-#endif // __mips_msa
+#endif // __mips_msa || __mips_mxu2
 #if __loongarch_sx
 #include <lsxintrin.h>
 #endif
@@ -137,9 +137,9 @@ public:
     void fill(const __m128& _v);
     void fill(const __m128i& _v);
 #endif // __SSE2__
-#if __mips_msa
+#if __mips_msa || __mips_mxu2
     void fill(v4f32 _v);
-#endif // __mips_msa
+#endif // __mips_msa || __mips_mxu2
 #if __loongarch_sx
     void fill(__m128 _v);
 #endif //__loongarch_sx
@@ -1427,7 +1427,7 @@ NCNN_FORCEINLINE void Mat::fill(const __m128i& _v)
 }
 #endif // __SSE2__
 
-#if __mips_msa
+#if __mips_msa || __mips_mxu2
 NCNN_FORCEINLINE void Mat::fill(v4f32 _v)
 {
     size_t size = total();
@@ -1445,7 +1445,7 @@ NCNN_FORCEINLINE void Mat::fill(v4f32 _v)
         ptr += 4;
     }
 }
-#endif // __mips_msa
+#endif // __mips_msa || __mips_mxu2
 
 #if __loongarch_sx
 NCNN_FORCEINLINE void Mat::fill(__m128 _v)

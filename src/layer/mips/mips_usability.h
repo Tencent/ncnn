@@ -256,9 +256,13 @@ static NCNN_FORCEINLINE float __msa_reduce_fmax_w(v4f32 _v)
     // swap within pair: {max(f1,f3), max(f0,f2), ...}
     _s = (v4f32)__msa_shf_w((v4i32)_v, _MSA_SHUFFLE(2, 3, 0, 1));
     _v = __msa_fmax_w(_v, _s); // {max(f0,f1,f2,f3), ...}
+#if __mips_mxu2
+    return _mx128_mtfpu_w(_v, 0);
+#else
     float result;
     memcpy(&result, &_v, sizeof(float));
     return result;
+#endif
 }
 
 static NCNN_FORCEINLINE float __msa_reduce_fadd_w(v4f32 _v)
@@ -270,9 +274,13 @@ static NCNN_FORCEINLINE float __msa_reduce_fadd_w(v4f32 _v)
     // swap within pair: {f1+f3, f0+f2, ...}
     _s = (v4f32)__msa_shf_w((v4i32)_v, _MSA_SHUFFLE(2, 3, 0, 1));
     _v = __msa_fadd_w(_v, _s); // {f0+f1+f2+f3, ...}
+#if __mips_mxu2
+    return _mx128_mtfpu_w(_v, 0);
+#else
     float result;
     memcpy(&result, &_v, sizeof(float));
     return result;
+#endif
 }
 
 static NCNN_FORCEINLINE int __msa_reduce_add_w(v4i32 _v)
