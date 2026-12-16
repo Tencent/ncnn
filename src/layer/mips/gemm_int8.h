@@ -3442,13 +3442,13 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                         "s32m2i    xr10, %4                    \n"
                         "s32m2i    xr12, %5                    \n"
                         "s32m2i    xr14, %6                    \n"
-                        : "+&r"(pA),     // %0
-                        "+&r"(pB),       // %1
-                        "+&r"(nn),       // %2
-                        "+r"(sum00),     // %3
-                        "+r"(sum01),     // %4
-                        "+r"(sum10),     // %5
-                        "+r"(sum11)      // %6
+                        : "+&r"(pA),      // %0
+                        "+&r"(pB),      // %1
+                        "+&r"(nn),      // %2
+                        "+r"(sum00),    // %3
+                        "+r"(sum01),    // %4
+                        "+r"(sum10),    // %5
+                        "+r"(sum11)     // %6
                         : "r"(0x80808080) // %7
                         : "memory");
                 }
@@ -3506,14 +3506,14 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                         "s32m2i    xr10, %5                    \n"
                         "s32m2i    xr12, %6                    \n"
                         "s32m2i    xr14, %7                    \n"
-                        : "+&r"(pA),     // %0
-                        "+&r"(pB),       // %1
-                        "+&r"(nn),       // %2
-                        "=&r"(tmp),      // %3
-                        "+r"(sum00),     // %4
-                        "+r"(sum01),     // %5
-                        "+r"(sum10),     // %6
-                        "+r"(sum11)      // %7
+                        : "+&r"(pA),      // %0
+                        "+&r"(pB),      // %1
+                        "+&r"(nn),      // %2
+                        "=&r"(tmp),     // %3
+                        "+r"(sum00),    // %4
+                        "+r"(sum01),    // %5
+                        "+r"(sum10),    // %6
+                        "+r"(sum11)     // %7
                         : "r"(0x80808080) // %8
                         : "memory");
                 }
@@ -3709,12 +3709,12 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                     "d32add    xr10, xr10, xr11, xr0, 0    \n"
                     "s32m2i    xr8, %4                     \n"
                     "s32m2i    xr10, %5                    \n"
-                    : "+&r"(pA),     // %0
-                    "+&r"(pB),       // %1
-                    "+&r"(nn),       // %2
-                    "=&r"(tmp),      // %3
-                    "+r"(sum0),      // %4
-                    "+r"(sum1)       // %5
+                    : "+&r"(pA),      // %0
+                    "+&r"(pB),      // %1
+                    "+&r"(nn),      // %2
+                    "=&r"(tmp),     // %3
+                    "+r"(sum0),     // %4
+                    "+r"(sum1)      // %5
                     : "r"(0x80808080) // %6
                     : "memory");
             }
@@ -4077,12 +4077,12 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                     "d32add    xr10, xr10, xr11, xr0, 0    \n"
                     "s32m2i    xr8, %4                     \n"
                     "s32m2i    xr10, %5                    \n"
-                    : "+&r"(pA),     // %0
-                    "+&r"(pB),       // %1
-                    "+&r"(nn),       // %2
-                    "=&r"(tmp),      // %3
-                    "+r"(sum0),      // %4
-                    "+r"(sum1)       // %5
+                    : "+&r"(pA),      // %0
+                    "+&r"(pB),      // %1
+                    "+&r"(nn),      // %2
+                    "=&r"(tmp),     // %3
+                    "+r"(sum0),     // %4
+                    "+r"(sum1)      // %5
                     : "r"(0x80808080) // %6
                     : "memory");
             }
@@ -4244,11 +4244,11 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
 
                     "d32add    xr8, xr8, xr9, xr0, 0       \n"
                     "s32m2i    xr8, %4                     \n"
-                    : "+&r"(pA),     // %0
-                    "+&r"(pB),       // %1
-                    "+&r"(nn),       // %2
-                    "=&r"(tmp),      // %3
-                    "+r"(sum)        // %4
+                    : "+&r"(pA),      // %0
+                    "+&r"(pB),      // %1
+                    "+&r"(nn),      // %2
+                    "=&r"(tmp),     // %3
+                    "+r"(sum)       // %4
                     : "r"(0x80808080) // %5
                     : "memory");
             }
