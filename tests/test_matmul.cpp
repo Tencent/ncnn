@@ -263,6 +263,11 @@ static int test_matmul_invalid_shapes()
            || test_matmul_invalid_shape(RandomMat(8, 2), RandomMat(4, 2), 1)
            || test_matmul_invalid_shape(RandomMat(8, 2), RandomMat(4), 0)
            || test_matmul_invalid_shape(RandomMat(8, 2), RandomMat(4), 1)
+           // mismatched K on batched inputs
+           || test_matmul_invalid_shape(RandomMat(6, 3, 2), RandomMat(5, 7, 2), 0)
+           || test_matmul_invalid_shape(RandomMat(6, 3, 2), RandomMat(7, 6, 2), 1)
+           || test_matmul_invalid_shape(RandomMat(6, 3, 2, 4), RandomMat(5, 7, 2, 4), 0)
+           || test_matmul_invalid_shape(RandomMat(6, 3, 2, 4), RandomMat(7, 6, 2, 4), 1)
            // incompatible batch dimensions
            || test_matmul_invalid_shape(RandomMat(6, 3, 2), RandomMat(5, 6, 3), 0)
            || test_matmul_invalid_shape(RandomMat(6, 3, 2), RandomMat(6, 5, 3), 1)
