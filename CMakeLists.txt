@@ -388,7 +388,8 @@ if((IOS AND CMAKE_OSX_ARCHITECTURES MATCHES "arm")
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(mips)")
     set(NCNN_TARGET_ARCH mips)
 
-    check_cxx_compiler_flag("-mmsa" NCNN_COMPILER_SUPPORT_MIPS_MSA)
+    set(CMAKE_REQUIRED_FLAGS "-mmsa")
+    check_cxx_source_compiles("#include <stdint.h>\n#include <msa.h>\nv4f32 test(v4f32 s, v4f32 a, v4f32 b) { return __msa_fmadd_w(s, a, b); }" NCNN_COMPILER_SUPPORT_MIPS_MSA)
 
     if(NCNN_GNU_INLINE_ASM)
         set(CMAKE_REQUIRED_FLAGS "-mmxu")
@@ -398,10 +399,15 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(mips)")
             #endif
             void test(const int* p)
             {
-                asm volatile("s32ldd xr2, %0, 0" : : "r"(p));
+                int cr;
+                asm volatile("s32m2i xr16, %0" : "=r"(cr));
+                asm volatile("s32i2m xr16, %0" : : "r"(cr | 1));
+                asm volatile("s32ldi xr2, %0, 4" : "+r"(p));
+                asm volatile("s32xor xr3, xr3, xr5");
                 asm volatile("q8mulsu xr1, xr2, xr3, xr4");
                 asm volatile("q8macsu xr1, xr2, xr3, xr4, 3");
                 asm volatile("d16asum xr5, xr1, xr4, xr6, 0");
+                asm volatile("d32add xr5, xr5, xr6, xr0, 0");
             }
         ]=] NCNN_COMPILER_SUPPORT_MIPS_MXU)
     endif()
@@ -425,6 +431,10 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(mips)")
         option(NCNN_MMI "optimize mips platform with loongson mmi extension" ON)
     else()
         message(WARNING "The compiler does not support loongson mmi extension. NCNN_MMI will be OFF.")
+    endif()
+    if(NOT NCNN_RUNTIME_CPU AND NCNN_MXU)
+        set(NCNN_MSA OFF)
+        set(NCNN_MMI OFF)
     endif()
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(loongarch64|loongarch32)")
     set(NCNN_TARGET_ARCH loongarch)

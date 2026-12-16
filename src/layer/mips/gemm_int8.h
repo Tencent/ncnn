@@ -5,7 +5,7 @@
 void gemm_transB_packed_tile_int8_mxu(const Mat& AT_tile, const Mat& BT_tile, Mat& topT_tile, int i, int max_ii, int j, int max_jj, int k, int max_kk);
 #endif
 
-#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
+#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
 void pack_A_tile_int8_loongson_mmi(const Mat& A, Mat& AT, int i, int max_ii, int k, int max_kk);
 void transpose_pack_A_tile_int8_loongson_mmi(const Mat& A, Mat& AT, int i, int max_ii, int k, int max_kk);
 void pack_B_tile_int8_loongson_mmi(const Mat& B, Mat& BT, int j, int max_jj, int k, int max_kk);
@@ -19,7 +19,7 @@ void gemm_transB_packed_tile_int8_loongson_mmi(const Mat& AT_tile, const Mat& BT
 
 static void pack_A_tile_int8(const Mat& A, Mat& AT, int i, int max_ii, int k, int max_kk)
 {
-#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
+#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
     if (ncnn::cpu_support_loongson_mmi())
     {
         pack_A_tile_int8_loongson_mmi(A, AT, i, max_ii, k, max_kk);
@@ -278,7 +278,7 @@ static void pack_A_tile_int8(const Mat& A, Mat& AT, int i, int max_ii, int k, in
 
 static void transpose_pack_A_tile_int8(const Mat& A, Mat& AT, int i, int max_ii, int k, int max_kk)
 {
-#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
+#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
     if (ncnn::cpu_support_loongson_mmi())
     {
         transpose_pack_A_tile_int8_loongson_mmi(A, AT, i, max_ii, k, max_kk);
@@ -420,7 +420,7 @@ static void transpose_pack_A_tile_int8(const Mat& A, Mat& AT, int i, int max_ii,
 
 static void pack_B_tile_int8(const Mat& B, Mat& BT, int j, int max_jj, int k, int max_kk)
 {
-#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
+#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
     if (ncnn::cpu_support_loongson_mmi())
     {
         pack_B_tile_int8_loongson_mmi(B, BT, j, max_jj, k, max_kk);
@@ -679,7 +679,7 @@ static void pack_B_tile_int8(const Mat& B, Mat& BT, int j, int max_jj, int k, in
 
 static void transpose_pack_B_tile_int8(const Mat& B, Mat& BT, int j, int max_jj, int k, int max_kk)
 {
-#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
+#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
     if (ncnn::cpu_support_loongson_mmi())
     {
         transpose_pack_B_tile_int8_loongson_mmi(B, BT, j, max_jj, k, max_kk);
@@ -923,7 +923,7 @@ static void transpose_compute_A_tile_fp32_int8_scales(const Mat& A, Mat& scales,
 
 static void pack_A_tile_fp32_to_int8(const Mat& A, Mat& AT, int i, int max_ii, int k, int max_kk, const Mat& scales)
 {
-#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
+#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
     if (A.elempack == 1 && ncnn::cpu_support_loongson_mmi())
     {
         pack_A_tile_fp32_to_int8_loongson_mmi(A, AT, i, max_ii, k, max_kk, scales);
@@ -1215,7 +1215,7 @@ static void pack_A_tile_fp32_to_int8(const Mat& A, Mat& AT, int i, int max_ii, i
 
 static void transpose_pack_A_tile_fp32_to_int8(const Mat& A, Mat& AT, int i, int max_ii, int k, int max_kk, const Mat& scales)
 {
-#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
+#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
     if (A.elempack == 1 && ncnn::cpu_support_loongson_mmi())
     {
         transpose_pack_A_tile_fp32_to_int8_loongson_mmi(A, AT, i, max_ii, k, max_kk, scales);
@@ -1559,7 +1559,7 @@ static void compute_B_int8_scale(const Mat& B, float& scale)
 
 static void pack_B_tile_fp32_to_int8(const Mat& B, Mat& BT, int j, int max_jj, int k, int max_kk, float scale)
 {
-#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
+#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
     if (B.elempack == 1 && ncnn::cpu_support_loongson_mmi())
     {
         pack_B_tile_fp32_to_int8_loongson_mmi(B, BT, j, max_jj, k, max_kk, scale);
@@ -1822,7 +1822,7 @@ static void pack_B_tile_fp32_to_int8(const Mat& B, Mat& BT, int j, int max_jj, i
 
 static void transpose_pack_B_tile_fp32_to_int8(const Mat& B, Mat& BT, int j, int max_jj, int k, int max_kk, float scale)
 {
-#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
+#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
     if (B.elempack == 1 && ncnn::cpu_support_loongson_mmi())
     {
         transpose_pack_B_tile_fp32_to_int8_loongson_mmi(B, BT, j, max_jj, k, max_kk, scale);
@@ -2091,7 +2091,7 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
     }
 #endif
 
-#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
+#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
     if (ncnn::cpu_support_loongson_mmi())
     {
         gemm_transB_packed_tile_int8_loongson_mmi(AT_tile, BT_tile, topT_tile, i, max_ii, j, max_jj, k, max_kk);
@@ -3407,13 +3407,14 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                         "s32i2m    xr14, %6                    \n"
                         "s32i2m    xr15, $0                    \n"
 
+                        "addiu     %0, %0, -4                  \n"
+                        "addiu     %1, %1, -4                  \n"
+
                         "0:                                    \n"
-                        "s32ldd    xr1, %0, 0                  \n"
-                        "s32ldd    xr2, %0, 4                  \n"
-                        "addiu     %0, %0, 8                   \n"
-                        "s32ldd    xr3, %1, 0                  \n"
-                        "s32ldd    xr4, %1, 4                  \n"
-                        "addiu     %1, %1, 8                   \n"
+                        "s32ldi    xr1, %0, 4                  \n"
+                        "s32ldi    xr2, %0, 4                  \n"
+                        "s32ldi    xr3, %1, 4                  \n"
+                        "s32ldi    xr4, %1, 4                  \n"
 
                         "s32xor    xr3, xr3, xr5               \n"
                         "q8mulsu   xr6, xr1, xr3, xr7          \n"
@@ -3429,10 +3430,16 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                         "d16asum   xr12, xr6, xr7, xr13, 0     \n"
                         "q8mulsu   xr6, xr2, xr4, xr7          \n"
                         "q8macsu   xr6, xr2, xr5, xr7, 3       \n"
-                        "d16asum   xr14, xr6, xr7, xr15, 0     \n"
 
                         "addiu     %2, %2, -1                  \n"
+                        ".set push                             \n"
+                        ".set noreorder                        \n"
                         "bnez      %2, 0b                      \n"
+                        "d16asum   xr14, xr6, xr7, xr15, 0     \n"
+                        ".set pop                              \n"
+
+                        "addiu     %0, %0, 4                   \n"
+                        "addiu     %1, %1, 4                   \n"
 
                         "d32add    xr8, xr8, xr9, xr0, 0       \n"
                         "d32add    xr10, xr10, xr11, xr0, 0    \n"
@@ -3477,7 +3484,6 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                         "s32i2m    xr3, %3                     \n"
                         "ulw       %3, 4(%1)                   \n"
                         "s32i2m    xr4, %3                     \n"
-                        "addiu     %1, %1, 8                   \n"
 
                         "s32xor    xr3, xr3, xr5               \n"
                         "q8mulsu   xr6, xr1, xr3, xr7          \n"
@@ -3496,6 +3502,7 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                         "d16asum   xr14, xr6, xr7, xr15, 0     \n"
 
                         "addiu     %2, %2, -1                  \n"
+                        "addiu     %1, %1, 8                   \n"
                         "bnez      %2, 0b                      \n"
 
                         "d32add    xr8, xr8, xr9, xr0, 0       \n"
@@ -3692,7 +3699,6 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                     "addiu     %0, %0, 8                   \n"
                     "ulw       %3, 0(%1)                   \n"
                     "s32i2m    xr3, %3                     \n"
-                    "addiu     %1, %1, 4                   \n"
 
                     "s32xor    xr3, xr3, xr5               \n"
                     "q8mulsu   xr6, xr1, xr3, xr7          \n"
@@ -3703,6 +3709,7 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                     "d16asum   xr10, xr6, xr7, xr11, 0     \n"
 
                     "addiu     %2, %2, -1                  \n"
+                    "addiu     %1, %1, 4                   \n"
                     "bnez      %2, 0b                      \n"
 
                     "d32add    xr8, xr8, xr9, xr0, 0       \n"
@@ -4058,7 +4065,6 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                     "s32i2m    xr3, %3                     \n"
                     "ulw       %3, 4(%1)                   \n"
                     "s32i2m    xr4, %3                     \n"
-                    "addiu     %1, %1, 8                   \n"
 
                     "s32xor    xr3, xr3, xr5               \n"
                     "q8mulsu   xr6, xr1, xr3, xr7          \n"
@@ -4071,6 +4077,7 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                     "d16asum   xr10, xr6, xr7, xr11, 0     \n"
 
                     "addiu     %2, %2, -1                  \n"
+                    "addiu     %1, %1, 8                   \n"
                     "bnez      %2, 0b                      \n"
 
                     "d32add    xr8, xr8, xr9, xr0, 0       \n"
@@ -4232,7 +4239,6 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                     "addiu     %0, %0, 4                   \n"
                     "ulw       %3, 0(%1)                   \n"
                     "s32i2m    xr3, %3                     \n"
-                    "addiu     %1, %1, 4                   \n"
 
                     "s32xor    xr3, xr3, xr5               \n"
                     "q8mulsu   xr6, xr1, xr3, xr7          \n"
@@ -4240,6 +4246,7 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                     "d16asum   xr8, xr6, xr7, xr9, 0       \n"
 
                     "addiu     %2, %2, -1                  \n"
+                    "addiu     %1, %1, 4                   \n"
                     "bnez      %2, 0b                      \n"
 
                     "d32add    xr8, xr8, xr9, xr0, 0       \n"
