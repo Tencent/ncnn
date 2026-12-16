@@ -342,13 +342,13 @@ int Scale_arm::forward_inplace_bf16s(std::vector<Mat>& bottom_top_blobs, const O
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);
-            float32x4_t _p = load_bf16(ptr + i);
-            float32x4_t _s = scale_16bit ? load_bf16((const unsigned short*)scale_blob + i) : vld1q_z_f32((const float*)scale_blob + i, _mask);
+            float32x4_t _p = bfloat2float(vldrhq_u32(ptr + i));
+            float32x4_t _s = scale_16bit ? bfloat2float(vldrhq_u32((const unsigned short*)scale_blob + i)) : vld1q_z_f32((const float*)scale_blob + i, _mask);
             if (bias_term)
                 _p = vfmaq_f32(vld1q_z_f32((const float*)bias_data + i, _mask), _p, _s);
             else
                 _p = vmulq_f32(_p, _s);
-            store_bf16(ptr + i, _p, _mask);
+            vstrhq_p_u32(ptr + i, float2bfloat(_p), _mask);
         }
 #else
         for (; i < size; i++)
@@ -399,9 +399,9 @@ int Scale_arm::forward_inplace_bf16s(std::vector<Mat>& bottom_top_blobs, const O
             for (; i < size; i += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = load_bf16(ptr + i);
+                float32x4_t _p = bfloat2float(vldrhq_u32(ptr + i));
                 _p = vfmasq_n_f32(_p, _s, bias);
-                store_bf16(ptr + i, _p, _mask);
+                vstrhq_p_u32(ptr + i, float2bfloat(_p), _mask);
             }
 #else
             for (; i < size; i++)
@@ -425,9 +425,9 @@ int Scale_arm::forward_inplace_bf16s(std::vector<Mat>& bottom_top_blobs, const O
             for (; i < size; i += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = load_bf16(ptr + i);
+                float32x4_t _p = bfloat2float(vldrhq_u32(ptr + i));
                 _p = vmulq_n_f32(_p, s);
-                store_bf16(ptr + i, _p, _mask);
+                vstrhq_p_u32(ptr + i, float2bfloat(_p), _mask);
             }
 #else
             for (; i < size; i++)

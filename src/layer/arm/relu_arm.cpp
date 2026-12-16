@@ -562,10 +562,10 @@ int ReLU_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
             for (; i < size; i += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = load_bf16(ptr + i);
+                float32x4_t _p = bfloat2float(vldrhq_u32(ptr + i));
                 mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
                 _p = vmulq_m_n_f32(_p, _p, s, _lemask);
-                store_bf16(ptr + i, _p, _mask);
+                vstrhq_p_u32(ptr + i, float2bfloat(_p), _mask);
             }
 #else
             for (; i < size; i++)

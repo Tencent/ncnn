@@ -30,12 +30,12 @@ static int hardswish_fp16s(Mat& bottom_top_blob, float alpha, float beta, float 
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);
-            float32x4_t _p = load_fp16(ptr + i);
+            float32x4_t _p = fp162float(vldrhq_u32((const unsigned short*)ptr + i));
             float32x4_t _ans = vfmaq_n_f32(_beta, _p, alpha);
             _ans = vmaxnmq_f32(_ans, _zero);
             _ans = vminnmq_f32(_ans, _one);
             _p = vmulq_f32(_p, _ans);
-            store_fp16(ptr + i, _p, _mask);
+            vstrhq_p_u32((unsigned short*)ptr + i, float2fp16(_p), _mask);
         }
 #else
         float32x4_t _alpha = vdupq_n_f32(alpha);

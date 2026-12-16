@@ -878,27 +878,23 @@ static inline void transpose12x4_ph(float16x4_t& _r0l, float16x4_t& _r0m, float1
 #if (__ARM_FEATURE_MVE & 2)
 #include <arm_mve.h>
 
-static inline float32x4_t load_fp16(const __fp16* ptr)
+static inline uint32x4_t float2bfloat(float32x4_t _v)
 {
-    uint32x4_t _p = vldrhq_u32((const unsigned short*)ptr);
-    return vcvtbq_f32_f16(vreinterpretq_f16_u32(_p));
+    return vrshrq_n_u32(vreinterpretq_u32_f32(_v), 16);
+}
+static inline float32x4_t bfloat2float(uint32x4_t _v)
+{
+    return vreinterpretq_f32_u32(vshlq_n_u32(_v, 16));
 }
 
-static inline void store_fp16(__fp16* ptr, float32x4_t _p, mve_pred16_t _mask)
+static inline uint32x4_t float2fp16(float32x4_t _v)
 {
-    float16x8_t _h = vcvtbq_f16_f32(vreinterpretq_f16_f32(_p), _p);
-    vstrhq_p_u32((unsigned short*)ptr, vreinterpretq_u32_f16(_h), _mask);
+    float16x8_t _h = vcvtbq_f16_f32(vreinterpretq_f16_f32(_v), _v);
+    return vreinterpretq_u32_f16(_h);
 }
-
-static inline float32x4_t load_bf16(const unsigned short* ptr)
+static inline float32x4_t fp162float(uint32x4_t _v)
 {
-    uint32x4_t _p = vldrhq_u32(ptr);
-    return vreinterpretq_f32_u32(vshlq_n_u32(_p, 16));
-}
-
-static inline void store_bf16(unsigned short* ptr, float32x4_t _p, mve_pred16_t _mask)
-{
-    vstrhq_p_u32(ptr, vrshrq_n_u32(vreinterpretq_u32_f32(_p), 16), _mask);
+    return vcvtbq_f32_f16(vreinterpretq_f16_u32(_v));
 }
 #endif // (__ARM_FEATURE_MVE & 2)
 

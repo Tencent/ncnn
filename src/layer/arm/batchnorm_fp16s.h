@@ -99,11 +99,11 @@ static int batchnorm_fp16s(Mat& bottom_top_blob, const Mat& a_data, const Mat& b
         for (int i = 0; i < w; i += 4)
         {
             mve_pred16_t _mask = vctp32q(w - i);
-            float32x4_t _p = load_fp16(ptr + i);
+            float32x4_t _p = fp162float(vldrhq_u32((const unsigned short*)ptr + i));
             float32x4_t _a = vld1q_f32((const float*)a_data + i);
             float32x4_t _b = vld1q_f32((const float*)b_data + i);
             _p = vfmaq_f32(_a, _p, _b);
-            store_fp16(ptr + i, _p, _mask);
+            vstrhq_p_u32((unsigned short*)ptr + i, float2fp16(_p), _mask);
         }
 #else
         #pragma omp parallel for num_threads(opt.num_threads)
@@ -133,9 +133,9 @@ static int batchnorm_fp16s(Mat& bottom_top_blob, const Mat& a_data, const Mat& b
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);
-            float32x4_t _p = load_fp16(ptr + i);
+            float32x4_t _p = fp162float(vldrhq_u32((const unsigned short*)ptr + i));
             _p = vfmasq_n_f32(_p, _b, a);
-            store_fp16(ptr + i, _p, _mask);
+            vstrhq_p_u32((unsigned short*)ptr + i, float2fp16(_p), _mask);
         }
 #else
         float32x4_t _a = vdupq_n_f32(a);

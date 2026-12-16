@@ -418,12 +418,12 @@ int HardSwish_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);
-            float32x4_t _p = load_bf16(ptr + i);
+            float32x4_t _p = bfloat2float(vldrhq_u32(ptr + i));
             float32x4_t _ans = vfmaq_n_f32(_beta, _p, a);
             _ans = vmaxnmq_f32(_ans, _zero);
             _ans = vminnmq_f32(_ans, _one);
             _p = vmulq_f32(_p, _ans);
-            store_bf16(ptr + i, _p, _mask);
+            vstrhq_p_u32(ptr + i, float2bfloat(_p), _mask);
         }
 #else
         for (; i < size; i++)
