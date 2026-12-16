@@ -2084,7 +2084,7 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
     // NCNN_LOGE("gemm_transB_packed_tile_int8 %d %d %d %d %d %d", i, max_ii, j, max_jj, k, max_kk);
 
 #if NCNN_RUNTIME_CPU && NCNN_MXU && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
-    if (ncnn::cpu_support_mips_mxu())
+    if (max_kk >= 4 && ncnn::cpu_support_mips_mxu())
     {
         gemm_transB_packed_tile_int8_mxu(AT_tile, BT_tile, topT_tile, i, max_ii, j, max_jj, k, max_kk);
         return;
@@ -3683,47 +3683,96 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
             {
                 kk = nn * 4;
 
-                int tmp;
-                asm volatile(
-                    "s32i2m    xr5, %6                     \n"
-                    "s32i2m    xr8, %4                     \n"
-                    "s32i2m    xr9, $0                     \n"
-                    "s32i2m    xr10, %5                    \n"
-                    "s32i2m    xr11, $0                    \n"
+                if ((((uintptr_t)pA | (uintptr_t)pB) & 3) == 0)
+                {
+                    asm volatile(
+                        "s32i2m    xr5, %5                     \n"
+                        "s32i2m    xr8, %3                     \n"
+                        "s32i2m    xr9, $0                     \n"
+                        "s32i2m    xr10, %4                    \n"
+                        "s32i2m    xr11, $0                    \n"
 
-                    "0:                                    \n"
-                    "ulw       %3, 0(%0)                   \n"
-                    "s32i2m    xr1, %3                     \n"
-                    "ulw       %3, 4(%0)                   \n"
-                    "s32i2m    xr2, %3                     \n"
-                    "addiu     %0, %0, 8                   \n"
-                    "ulw       %3, 0(%1)                   \n"
-                    "s32i2m    xr3, %3                     \n"
+                        "addiu     %0, %0, -4                  \n"
+                        "addiu     %1, %1, -4                  \n"
 
-                    "s32xor    xr3, xr3, xr5               \n"
-                    "q8mulsu   xr6, xr1, xr3, xr7          \n"
-                    "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
-                    "d16asum   xr8, xr6, xr7, xr9, 0       \n"
-                    "q8mulsu   xr6, xr2, xr3, xr7          \n"
-                    "q8macsu   xr6, xr2, xr5, xr7, 3       \n"
-                    "d16asum   xr10, xr6, xr7, xr11, 0     \n"
+                        "0:                                    \n"
+                        "s32ldi    xr1, %0, 4                  \n"
+                        "s32ldi    xr2, %0, 4                  \n"
+                        "s32ldi    xr3, %1, 4                  \n"
 
-                    "addiu     %2, %2, -1                  \n"
-                    "addiu     %1, %1, 4                   \n"
-                    "bnez      %2, 0b                      \n"
+                        "s32xor    xr3, xr3, xr5               \n"
+                        "q8mulsu   xr6, xr1, xr3, xr7          \n"
+                        "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
+                        "d16asum   xr8, xr6, xr7, xr9, 0       \n"
+                        "q8mulsu   xr6, xr2, xr3, xr7          \n"
+                        "q8macsu   xr6, xr2, xr5, xr7, 3       \n"
 
-                    "d32add    xr8, xr8, xr9, xr0, 0       \n"
-                    "d32add    xr10, xr10, xr11, xr0, 0    \n"
-                    "s32m2i    xr8, %4                     \n"
-                    "s32m2i    xr10, %5                    \n"
-                    : "+&r"(pA),      // %0
-                    "+&r"(pB),      // %1
-                    "+&r"(nn),      // %2
-                    "=&r"(tmp),     // %3
-                    "+r"(sum0),     // %4
-                    "+r"(sum1)      // %5
-                    : "r"(0x80808080) // %6
-                    : "memory");
+                        "addiu     %2, %2, -1                  \n"
+                        ".set push                             \n"
+                        ".set noreorder                        \n"
+                        "bnez      %2, 0b                      \n"
+                        "d16asum   xr10, xr6, xr7, xr11, 0     \n"
+                        ".set pop                              \n"
+
+                        "addiu     %0, %0, 4                   \n"
+                        "addiu     %1, %1, 4                   \n"
+
+                        "d32add    xr8, xr8, xr9, xr0, 0       \n"
+                        "d32add    xr10, xr10, xr11, xr0, 0    \n"
+                        "s32m2i    xr8, %3                     \n"
+                        "s32m2i    xr10, %4                    \n"
+                        : "+&r"(pA),      // %0
+                        "+&r"(pB),      // %1
+                        "+&r"(nn),      // %2
+                        "+r"(sum0),     // %3
+                        "+r"(sum1)      // %4
+                        : "r"(0x80808080) // %5
+                        : "memory");
+                }
+                else
+                {
+                    int tmp;
+                    asm volatile(
+                        "s32i2m    xr5, %6                     \n"
+                        "s32i2m    xr8, %4                     \n"
+                        "s32i2m    xr9, $0                     \n"
+                        "s32i2m    xr10, %5                    \n"
+                        "s32i2m    xr11, $0                    \n"
+
+                        "0:                                    \n"
+                        "ulw       %3, 0(%0)                   \n"
+                        "s32i2m    xr1, %3                     \n"
+                        "ulw       %3, 4(%0)                   \n"
+                        "s32i2m    xr2, %3                     \n"
+                        "addiu     %0, %0, 8                   \n"
+                        "ulw       %3, 0(%1)                   \n"
+                        "s32i2m    xr3, %3                     \n"
+
+                        "s32xor    xr3, xr3, xr5               \n"
+                        "q8mulsu   xr6, xr1, xr3, xr7          \n"
+                        "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
+                        "d16asum   xr8, xr6, xr7, xr9, 0       \n"
+                        "q8mulsu   xr6, xr2, xr3, xr7          \n"
+                        "q8macsu   xr6, xr2, xr5, xr7, 3       \n"
+                        "d16asum   xr10, xr6, xr7, xr11, 0     \n"
+
+                        "addiu     %2, %2, -1                  \n"
+                        "addiu     %1, %1, 4                   \n"
+                        "bnez      %2, 0b                      \n"
+
+                        "d32add    xr8, xr8, xr9, xr0, 0       \n"
+                        "d32add    xr10, xr10, xr11, xr0, 0    \n"
+                        "s32m2i    xr8, %4                     \n"
+                        "s32m2i    xr10, %5                    \n"
+                        : "+&r"(pA),      // %0
+                        "+&r"(pB),      // %1
+                        "+&r"(nn),      // %2
+                        "=&r"(tmp),     // %3
+                        "+r"(sum0),     // %4
+                        "+r"(sum1)      // %5
+                        : "r"(0x80808080) // %6
+                        : "memory");
+                }
             }
 #else
             for (; kk + 3 < max_kk; kk += 4)
@@ -4049,49 +4098,100 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
             {
                 kk = nn * 4;
 
-                int tmp;
-                asm volatile(
-                    "s32i2m    xr5, %6                     \n"
-                    "s32i2m    xr8, %4                     \n"
-                    "s32i2m    xr9, $0                     \n"
-                    "s32i2m    xr10, %5                    \n"
-                    "s32i2m    xr11, $0                    \n"
+                if ((((uintptr_t)pA | (uintptr_t)pB) & 3) == 0)
+                {
+                    asm volatile(
+                        "s32i2m    xr5, %5                     \n"
+                        "s32i2m    xr8, %3                     \n"
+                        "s32i2m    xr9, $0                     \n"
+                        "s32i2m    xr10, %4                    \n"
+                        "s32i2m    xr11, $0                    \n"
 
-                    "0:                                    \n"
-                    "ulw       %3, 0(%0)                   \n"
-                    "s32i2m    xr1, %3                     \n"
-                    "addiu     %0, %0, 4                   \n"
-                    "ulw       %3, 0(%1)                   \n"
-                    "s32i2m    xr3, %3                     \n"
-                    "ulw       %3, 4(%1)                   \n"
-                    "s32i2m    xr4, %3                     \n"
+                        "addiu     %0, %0, -4                  \n"
+                        "addiu     %1, %1, -4                  \n"
 
-                    "s32xor    xr3, xr3, xr5               \n"
-                    "q8mulsu   xr6, xr1, xr3, xr7          \n"
-                    "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
-                    "d16asum   xr8, xr6, xr7, xr9, 0       \n"
+                        "0:                                    \n"
+                        "s32ldi    xr1, %0, 4                  \n"
+                        "s32ldi    xr3, %1, 4                  \n"
+                        "s32ldi    xr4, %1, 4                  \n"
 
-                    "s32xor    xr4, xr4, xr5               \n"
-                    "q8mulsu   xr6, xr1, xr4, xr7          \n"
-                    "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
-                    "d16asum   xr10, xr6, xr7, xr11, 0     \n"
+                        "s32xor    xr3, xr3, xr5               \n"
+                        "q8mulsu   xr6, xr1, xr3, xr7          \n"
+                        "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
+                        "d16asum   xr8, xr6, xr7, xr9, 0       \n"
 
-                    "addiu     %2, %2, -1                  \n"
-                    "addiu     %1, %1, 8                   \n"
-                    "bnez      %2, 0b                      \n"
+                        "s32xor    xr4, xr4, xr5               \n"
+                        "q8mulsu   xr6, xr1, xr4, xr7          \n"
+                        "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
 
-                    "d32add    xr8, xr8, xr9, xr0, 0       \n"
-                    "d32add    xr10, xr10, xr11, xr0, 0    \n"
-                    "s32m2i    xr8, %4                     \n"
-                    "s32m2i    xr10, %5                    \n"
-                    : "+&r"(pA),      // %0
-                    "+&r"(pB),      // %1
-                    "+&r"(nn),      // %2
-                    "=&r"(tmp),     // %3
-                    "+r"(sum0),     // %4
-                    "+r"(sum1)      // %5
-                    : "r"(0x80808080) // %6
-                    : "memory");
+                        "addiu     %2, %2, -1                  \n"
+                        ".set push                             \n"
+                        ".set noreorder                        \n"
+                        "bnez      %2, 0b                      \n"
+                        "d16asum   xr10, xr6, xr7, xr11, 0     \n"
+                        ".set pop                              \n"
+
+                        "addiu     %0, %0, 4                   \n"
+                        "addiu     %1, %1, 4                   \n"
+
+                        "d32add    xr8, xr8, xr9, xr0, 0       \n"
+                        "d32add    xr10, xr10, xr11, xr0, 0    \n"
+                        "s32m2i    xr8, %3                     \n"
+                        "s32m2i    xr10, %4                    \n"
+                        : "+&r"(pA),      // %0
+                        "+&r"(pB),      // %1
+                        "+&r"(nn),      // %2
+                        "+r"(sum0),     // %3
+                        "+r"(sum1)      // %4
+                        : "r"(0x80808080) // %5
+                        : "memory");
+                }
+                else
+                {
+                    int tmp;
+                    asm volatile(
+                        "s32i2m    xr5, %6                     \n"
+                        "s32i2m    xr8, %4                     \n"
+                        "s32i2m    xr9, $0                     \n"
+                        "s32i2m    xr10, %5                    \n"
+                        "s32i2m    xr11, $0                    \n"
+
+                        "0:                                    \n"
+                        "ulw       %3, 0(%0)                   \n"
+                        "s32i2m    xr1, %3                     \n"
+                        "addiu     %0, %0, 4                   \n"
+                        "ulw       %3, 0(%1)                   \n"
+                        "s32i2m    xr3, %3                     \n"
+                        "ulw       %3, 4(%1)                   \n"
+                        "s32i2m    xr4, %3                     \n"
+
+                        "s32xor    xr3, xr3, xr5               \n"
+                        "q8mulsu   xr6, xr1, xr3, xr7          \n"
+                        "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
+                        "d16asum   xr8, xr6, xr7, xr9, 0       \n"
+
+                        "s32xor    xr4, xr4, xr5               \n"
+                        "q8mulsu   xr6, xr1, xr4, xr7          \n"
+                        "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
+                        "d16asum   xr10, xr6, xr7, xr11, 0     \n"
+
+                        "addiu     %2, %2, -1                  \n"
+                        "addiu     %1, %1, 8                   \n"
+                        "bnez      %2, 0b                      \n"
+
+                        "d32add    xr8, xr8, xr9, xr0, 0       \n"
+                        "d32add    xr10, xr10, xr11, xr0, 0    \n"
+                        "s32m2i    xr8, %4                     \n"
+                        "s32m2i    xr10, %5                    \n"
+                        : "+&r"(pA),      // %0
+                        "+&r"(pB),      // %1
+                        "+&r"(nn),      // %2
+                        "=&r"(tmp),     // %3
+                        "+r"(sum0),     // %4
+                        "+r"(sum1)      // %5
+                        : "r"(0x80808080) // %6
+                        : "memory");
+                }
             }
 #else
             for (; kk + 3 < max_kk; kk += 4)
@@ -4227,37 +4327,77 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
             {
                 kk = nn * 4;
 
-                int tmp;
-                asm volatile(
-                    "s32i2m    xr5, %5                     \n"
-                    "s32i2m    xr8, %4                     \n"
-                    "s32i2m    xr9, $0                     \n"
+                if ((((uintptr_t)pA | (uintptr_t)pB) & 3) == 0)
+                {
+                    asm volatile(
+                        "s32i2m    xr5, %4                     \n"
+                        "s32i2m    xr8, %3                     \n"
+                        "s32i2m    xr9, $0                     \n"
 
-                    "0:                                    \n"
-                    "ulw       %3, 0(%0)                   \n"
-                    "s32i2m    xr1, %3                     \n"
-                    "addiu     %0, %0, 4                   \n"
-                    "ulw       %3, 0(%1)                   \n"
-                    "s32i2m    xr3, %3                     \n"
+                        "addiu     %0, %0, -4                  \n"
+                        "addiu     %1, %1, -4                  \n"
 
-                    "s32xor    xr3, xr3, xr5               \n"
-                    "q8mulsu   xr6, xr1, xr3, xr7          \n"
-                    "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
-                    "d16asum   xr8, xr6, xr7, xr9, 0       \n"
+                        "0:                                    \n"
+                        "s32ldi    xr1, %0, 4                  \n"
+                        "s32ldi    xr3, %1, 4                  \n"
 
-                    "addiu     %2, %2, -1                  \n"
-                    "addiu     %1, %1, 4                   \n"
-                    "bnez      %2, 0b                      \n"
+                        "s32xor    xr3, xr3, xr5               \n"
+                        "q8mulsu   xr6, xr1, xr3, xr7          \n"
+                        "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
 
-                    "d32add    xr8, xr8, xr9, xr0, 0       \n"
-                    "s32m2i    xr8, %4                     \n"
-                    : "+&r"(pA),      // %0
-                    "+&r"(pB),      // %1
-                    "+&r"(nn),      // %2
-                    "=&r"(tmp),     // %3
-                    "+r"(sum)       // %4
-                    : "r"(0x80808080) // %5
-                    : "memory");
+                        "addiu     %2, %2, -1                  \n"
+                        ".set push                             \n"
+                        ".set noreorder                        \n"
+                        "bnez      %2, 0b                      \n"
+                        "d16asum   xr8, xr6, xr7, xr9, 0       \n"
+                        ".set pop                              \n"
+
+                        "addiu     %0, %0, 4                   \n"
+                        "addiu     %1, %1, 4                   \n"
+
+                        "d32add    xr8, xr8, xr9, xr0, 0       \n"
+                        "s32m2i    xr8, %3                     \n"
+                        : "+&r"(pA),      // %0
+                        "+&r"(pB),      // %1
+                        "+&r"(nn),      // %2
+                        "+r"(sum)       // %3
+                        : "r"(0x80808080) // %4
+                        : "memory");
+                }
+                else
+                {
+                    int tmp;
+                    asm volatile(
+                        "s32i2m    xr5, %5                     \n"
+                        "s32i2m    xr8, %4                     \n"
+                        "s32i2m    xr9, $0                     \n"
+
+                        "0:                                    \n"
+                        "ulw       %3, 0(%0)                   \n"
+                        "s32i2m    xr1, %3                     \n"
+                        "addiu     %0, %0, 4                   \n"
+                        "ulw       %3, 0(%1)                   \n"
+                        "s32i2m    xr3, %3                     \n"
+
+                        "s32xor    xr3, xr3, xr5               \n"
+                        "q8mulsu   xr6, xr1, xr3, xr7          \n"
+                        "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
+                        "d16asum   xr8, xr6, xr7, xr9, 0       \n"
+
+                        "addiu     %2, %2, -1                  \n"
+                        "addiu     %1, %1, 4                   \n"
+                        "bnez      %2, 0b                      \n"
+
+                        "d32add    xr8, xr8, xr9, xr0, 0       \n"
+                        "s32m2i    xr8, %4                     \n"
+                        : "+&r"(pA),      // %0
+                        "+&r"(pB),      // %1
+                        "+&r"(nn),      // %2
+                        "=&r"(tmp),     // %3
+                        "+r"(sum)       // %4
+                        : "r"(0x80808080) // %5
+                        : "memory");
+                }
             }
 #else
             for (; kk + 3 < max_kk; kk += 4)

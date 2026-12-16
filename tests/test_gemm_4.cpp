@@ -216,7 +216,7 @@ static int test_gemm_int8(int M, int N, int K, int TILE_M, int TILE_N, int TILE_
     int ret = test_layer_opt("Gemm", pd, weights, opt, a, 1, 0.001, flag);
     if (ret != 0)
     {
-        fprintf(stderr, "test_gemm_int8 failed M=%d N=%d K=%d TILE_M=%d TILE_N=%d TILE_K=%d alpha=%f transA=%d transB=%d output_transpose=%d\n", M, N, K, TILE_M, TILE_N, TILE_K, alpha, transA, transB, output_transpose);
+        fprintf(stderr, "test_gemm_int8 failed M=%d N=%d K=%d TILE_M=%d TILE_N=%d TILE_K=%d alpha=%f transA=%d transB=%d output_transpose=%d pack=%d\n", M, N, K, TILE_M, TILE_N, TILE_K, alpha, transA, transB, output_transpose, use_packing_layout);
     }
 
     return ret;
@@ -329,8 +329,9 @@ int main()
     }
 
     // pack1 with odd tile widths and split k
-    if (test_gemm_int8(5, 3, 13, 6, 3, 6, 1.f, 0, 0, 0, TEST_LAYER_DISABLE_GPU_TESTING, false)
-            || test_gemm_int8(5, 5, 15, 6, 5, 10, 1.f, 1, 1, 1, TEST_LAYER_DISABLE_GPU_TESTING, false))
+    if (test_gemm_int8(5, 3, 13, 6, 3, 6, 1.f, 0, 0, 0, TEST_LAYER_DISABLE_GPU_TESTING, false) != 0)
+        return -1;
+    if (test_gemm_int8(5, 5, 15, 6, 5, 10, 1.f, 1, 1, 1, TEST_LAYER_DISABLE_GPU_TESTING, false) != 0)
         return -1;
 #else
     // test nothing for non-int8 build
