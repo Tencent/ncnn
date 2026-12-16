@@ -101,9 +101,9 @@ static int scale_fp16s(Mat& bottom_top_blob, const Mat& scale_blob, int bias_ter
         {
             mve_pred16_t _mask = vctp32q(w - i);
             float32x4_t _p = load_fp16(ptr + i);
-            float32x4_t _s = scale_16bit ? load_fp16((const __fp16*)scale_blob + i) : vld1q_f32((const float*)scale_blob + i);
+            float32x4_t _s = scale_16bit ? load_fp16((const __fp16*)scale_blob + i) : vld1q_z_f32((const float*)scale_blob + i, _mask);
             if (bias_term)
-                _p = vfmaq_f32(vld1q_f32((const float*)bias_data + i), _p, _s);
+                _p = vfmaq_f32(vld1q_z_f32((const float*)bias_data + i, _mask), _p, _s);
             else
                 _p = vmulq_f32(_p, _s);
             store_fp16(ptr + i, _p, _mask);

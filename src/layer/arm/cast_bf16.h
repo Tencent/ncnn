@@ -64,7 +64,7 @@ static void cast_fp32_to_bf16(const Mat& bottom_blob, Mat& top_blob, const Optio
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);
-            uint32x4_t _p = vld1q_u32((const uint32_t*)ptr + i);
+            uint32x4_t _p = vld1q_z_u32((const uint32_t*)ptr + i, _mask);
             vstrhq_p_u32(outptr + i, vrshrq_n_u32(_p, 16), _mask);
         }
 #elif __ARM_NEON
@@ -258,7 +258,7 @@ static void cast_bf16_to_fp32(const Mat& bottom_blob, Mat& top_blob, const Optio
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);
-            uint32x4_t _p = vldrhq_u32(ptr + i);
+            uint32x4_t _p = vldrhq_z_u32(ptr + i, _mask);
             vst1q_p_u32((uint32_t*)outptr + i, vshlq_n_u32(_p, 16), _mask);
         }
 #elif __ARM_NEON

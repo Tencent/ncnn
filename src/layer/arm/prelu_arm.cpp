@@ -470,7 +470,7 @@ int PReLU_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) co
             {
                 mve_pred16_t _mask = vctp32q(w - i);
                 float32x4_t _p = load_bf16(ptr + i);
-                float32x4_t _slope = vld1q_f32(slope + i);
+                float32x4_t _slope = vld1q_z_f32(slope + i, _mask);
                 mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
                 _p = vmulq_m_f32(_p, _p, _slope, _lemask);
                 store_bf16(ptr + i, _p, _mask);
