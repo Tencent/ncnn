@@ -427,6 +427,18 @@ static int convert_to_optimal_layout(const ncnn::Mat& a, ncnn::Mat& a4, ncnn::Ma
 
         int dst_elempack = 1;
 
+        // clang-format off
+        // *INDENT-OFF*
+#if NCNN_ARM86SVE
+        const int vlenb = ncnn::cpu_arm_sve_vlenb();
+        if (vlenb > 16 && (elembits == 32 || elembits == 16 || elembits == 8))
+        {
+            const int packn = vlenb * 8 / elembits;
+            if (elemcount % packn == 0)
+                dst_elempack = packn;
+        }
+        else
+#endif // NCNN_ARM86SVE
         if (elembits == 32)
         {
 #if NCNN_AVX512
@@ -455,7 +467,7 @@ static int convert_to_optimal_layout(const ncnn::Mat& a, ncnn::Mat& a4, ncnn::Ma
                 dst_elempack = 4;
 #endif
         }
-        if (elembits == 16)
+        else if (elembits == 16)
         {
 #if NCNN_ARM82
             if (elemcount % 8 == 0 && ncnn::cpu_support_arm_asimdhp() && opt.use_fp16_arithmetic && op->support_fp16_storage)
@@ -500,7 +512,7 @@ static int convert_to_optimal_layout(const ncnn::Mat& a, ncnn::Mat& a4, ncnn::Ma
                 dst_elempack = 4;
 #endif
         }
-        if (elembits == 8)
+        else if (elembits == 8)
         {
 #if NCNN_RVV || NCNN_XTHEADVECTOR
             const int packn = ncnn::cpu_riscv_vlenb() / 1;
@@ -511,6 +523,8 @@ static int convert_to_optimal_layout(const ncnn::Mat& a, ncnn::Mat& a4, ncnn::Ma
                 dst_elempack = 8;
 #endif
         }
+        // *INDENT-ON*
+        // clang-format on
 
         if (flag & TEST_LAYER_ENABLE_FORCE_INPUT_PACK8)
             dst_elempack = 8;
@@ -519,6 +533,13 @@ static int convert_to_optimal_layout(const ncnn::Mat& a, ncnn::Mat& a4, ncnn::Ma
         int any_elempack = dst_elempack;
         if (op->support_any_packing)
         {
+            // clang-format off
+            // *INDENT-OFF*
+#if NCNN_ARM86SVE
+            if (vlenb > 16)
+                any_elempack = 1;
+            else
+#endif // NCNN_ARM86SVE
             if (elembits == 32)
             {
 #if NCNN_AVX512
@@ -547,7 +568,7 @@ static int convert_to_optimal_layout(const ncnn::Mat& a, ncnn::Mat& a4, ncnn::Ma
                     any_elempack = 1;
 #endif
             }
-            if (elembits == 16)
+            else if (elembits == 16)
             {
 #if NCNN_ARM82
                 if (elemcount % 8 == 0 && ncnn::cpu_support_arm_asimdhp() && opt.use_fp16_arithmetic && op->support_fp16_storage)
@@ -593,7 +614,7 @@ static int convert_to_optimal_layout(const ncnn::Mat& a, ncnn::Mat& a4, ncnn::Ma
                     any_elempack = 1;
 #endif
             }
-            if (elembits == 8)
+            else if (elembits == 8)
             {
 #if NCNN_RVV || NCNN_XTHEADVECTOR
                 const int packn = ncnn::cpu_riscv_vlenb() / 1;
@@ -604,6 +625,8 @@ static int convert_to_optimal_layout(const ncnn::Mat& a, ncnn::Mat& a4, ncnn::Ma
                     any_elempack = 1;
 #endif
             }
+            // *INDENT-ON*
+            // clang-format on
 
             if (flag & TEST_LAYER_ENABLE_FORCE_INPUT_PACK8)
                 any_elempack = 8;

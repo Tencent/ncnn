@@ -5,6 +5,60 @@
 
 #include "layer_type.h"
 
+#if NCNN_ARM82
+static int test_gemm_fp16sa_scale(float alpha, float beta, int constantC, float expected)
+{
+    ncnn::ParamDict pd;
+    pd.set(0, alpha);
+    pd.set(1, beta);
+    pd.set(6, constantC);
+    pd.set(10, 0);
+
+    std::vector<ncnn::Mat> a(2);
+    a[0].create(1, 1);
+    a[1].create(1, 1);
+    a[0][0] = 0.25f;
+    a[1][0] = 0.25f;
+
+    ncnn::Mat C(1);
+    C[0] = 0.75f;
+    std::vector<ncnn::Mat> weights;
+    if (constantC)
+        weights.push_back(C);
+    else
+        a.push_back(C);
+
+    ncnn::Option opt;
+    opt.use_packing_layout = false;
+    opt.use_fp16_storage = true;
+    opt.use_fp16_arithmetic = true;
+
+    std::vector<ncnn::Mat> c;
+    int ret = test_layer_cpu(ncnn::LayerType::Gemm, pd, weights, opt, a, 1, c, std::vector<ncnn::Mat>(), 0);
+    if (ret != 0 || c[0][0] != expected)
+    {
+        fprintf(stderr, "test_gemm_fp16sa_scale failed alpha=%f beta=%f constantC=%d expected=%f\n", alpha, beta, constantC, expected);
+        return -1;
+    }
+
+    return 0;
+}
+
+static int test_gemm_fp16sa_scale()
+{
+    if (!ncnn::cpu_support_arm_asimdhp())
+        return 0;
+
+    // keep alpha and beta in fp32 for both constant and dynamic C
+    return 0
+           || test_gemm_fp16sa_scale(65536.f, 1.f, 0, 53248.f)
+           || test_gemm_fp16sa_scale(1.f, 65536.f, 1, 49152.f)
+           || test_gemm_fp16sa_scale(1.f, 65536.f, 0, 49152.f)
+           || test_gemm_fp16sa_scale(1.f, 1.1f, 1, 0.8876953125f)
+           || test_gemm_fp16sa_scale(1.f, 1.1f, 0, 0.8876953125f);
+}
+#endif // NCNN_ARM82
+
 static float test_gemm_pow2(int exponent)
 {
     union
@@ -331,6 +385,9 @@ int main()
     SRAND(7767517);
 
     return 0
+#if NCNN_ARM82
+           || test_gemm_fp16sa_scale()
+#endif // NCNN_ARM82
            || test_gemm_bf16_coopmat()
 #if NCNN_VULKAN
            || test_gemm_bf16_gpu()

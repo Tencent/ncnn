@@ -6,6 +6,10 @@
 
 #include "arm_usability.h"
 
+#if __ARM_FEATURE_SVE
+#include <arm_sve.h>
+#endif // __ARM_FEATURE_SVE
+
 namespace ncnn {
 
 #if NCNN_BF16
