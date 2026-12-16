@@ -268,6 +268,7 @@ static int g_cpu_support_x86_avx512_fp16;
 
 #if defined __ANDROID__ || defined __linux__
 #if __mips__
+static int g_cpu_support_mips_mxu;
 static int g_cpu_support_mips_mxu2;
 #endif // __mips__
 #if __riscv
@@ -2329,6 +2330,7 @@ static void initialize_global_cpu_info()
 
 #if defined __ANDROID__ || defined __linux__
 #if __mips__
+    g_cpu_support_mips_mxu = ruapu_supports("mxu");
     g_cpu_support_mips_mxu2 = ruapu_supports("mxu2");
 #endif // __mips__
 #if __riscv
@@ -2933,6 +2935,20 @@ int cpu_support_mips_msa()
 #if defined __ANDROID__ || defined __linux__
 #if __mips__
     return g_hwcaps & HWCAP_MIPS_MSA;
+#else
+    return 0;
+#endif
+#else
+    return 0;
+#endif
+}
+
+int cpu_support_mips_mxu()
+{
+    try_initialize_global_cpu_info();
+#if defined __ANDROID__ || defined __linux__
+#if __mips__
+    return g_cpu_support_mips_mxu;
 #else
     return 0;
 #endif
