@@ -83,18 +83,18 @@ static int dropout_fp16sa(Mat& bottom_top_blob, float scale, const Option& opt)
         const __fp16 s = scale;
 
         int i = 0;
-
+        float16x8_t _scale = vdupq_n_f16(s);
         for (; i + 7 < size; i += 8)
         {
             float16x8_t _p = vld1q_f16(ptr);
-            _p = vmulq_n_f16(_p, s);
+            _p = vmulq_f16(_p, _scale);
             vst1q_f16(ptr, _p);
             ptr += 8;
         }
         for (; i + 3 < size; i += 4)
         {
             float16x4_t _p = vld1_f16(ptr);
-            _p = vmul_n_f16(_p, s);
+            _p = vmul_f16(_p, vget_low_f16(_scale));
             vst1_f16(ptr, _p);
             ptr += 4;
         }
