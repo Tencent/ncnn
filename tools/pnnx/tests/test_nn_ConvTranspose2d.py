@@ -1,7 +1,6 @@
 # Copyright 2021 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
-import os
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -52,20 +51,20 @@ def test():
 
     a = net(x)
 
-    if hasattr(torch.jit, 'trace'):
-        # export torchscript
-        mod = torch.jit.trace(net, x)
-        mod.save("test_nn_ConvTranspose2d.pt")
+    # export torchscript
+    mod = torch.jit.trace(net, x)
+    mod.save("test_nn_ConvTranspose2d.pt")
 
-        # torchscript to pnnx
-        os.system("../src/pnnx test_nn_ConvTranspose2d.pt inputshape=[1,12,10,10]")
+    # torchscript to pnnx
+    import os
+    os.system("../src/pnnx test_nn_ConvTranspose2d.pt inputshape=[1,12,10,10]")
 
-        # pnnx inference
-        import test_nn_ConvTranspose2d_pnnx
-        b = test_nn_ConvTranspose2d_pnnx.test_inference()
+    # pnnx inference
+    import test_nn_ConvTranspose2d_pnnx
+    b = test_nn_ConvTranspose2d_pnnx.test_inference()
 
-        if not (torch.allclose(a, b, 1e-3, 1e-3)):
-            return False
+    if not (torch.allclose(a, b, 1e-3, 1e-3)):
+        return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
