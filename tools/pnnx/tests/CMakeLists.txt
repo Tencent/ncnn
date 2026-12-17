@@ -427,7 +427,7 @@ pnnx_add_test(transformers_xlnet_attention)
 
 add_subdirectory(ncnn)
 
-if(PNNX_CAFFE2PNNX)
+if(PROTOBUF_FOUND)
     add_subdirectory(caffe)
 endif()
 

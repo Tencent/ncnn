@@ -9,7 +9,7 @@ protobuf 有关的报错，一般都是两个原因：
 1. 需要的 pb 没安装/`FindProtobuf.cmake`不存在，最终 `find_package` 失败
 2. 系统不止一套 pb，导致 bin/lib/include 三者不匹配
 
-pnnx 默认自动检测 protobuf。配置时指定 `-DPNNX_CAFFE2PNNX=ON` 可以在依赖缺失或不兼容时直接看到错误。
+pnnx 的 Caffe 导入和 ONNX 导出共用同一套 protobuf。CMake 找到兼容的 protobuf 后，会输出 `Building with caffe2pnnx` 和 `Building with onnx-zero`。ONNX 导入还需要 ONNX Runtime。
 
 ## （推荐）通用处理办法
 
@@ -26,7 +26,6 @@ $ make && make install
 
 ```bash
 cmake -S tools/pnnx -B build-pnnx \
-    -DPNNX_CAFFE2PNNX=ON \
     -DCMAKE_PREFIX_PATH=/path/to/install \
     -DProtobuf_PROTOC_EXECUTABLE=/path/to/install/bin/protoc
 cmake --build build-pnnx

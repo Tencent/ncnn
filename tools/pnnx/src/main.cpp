@@ -483,7 +483,7 @@ int main(int argc, char** argv)
         if (ret != 0)
             return ret;
 #else
-        fprintf(stderr, "pnnx build without Caffe support, rebuild with PNNX_CAFFE2PNNX=ON\n");
+        fprintf(stderr, "pnnx build without Caffe support, rebuild with protobuf support\n");
         return -1;
 #endif
     }

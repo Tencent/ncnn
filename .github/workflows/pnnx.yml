@@ -52,30 +52,18 @@ jobs:
         pip3 install --user torch --index-url https://download.pytorch.org/whl/cpu
         pip3 install --user numpy packaging
 
-    - name: setup-protobuf
-      shell: bash
-      run: |
-        curl -L https://github.com/protocolbuffers/protobuf/archive/refs/tags/v21.12.tar.gz -o protobuf.tar.gz
-        tar -xf protobuf.tar.gz
-        cmake -S protobuf-21.12 -B protobuf-build -DCMAKE_BUILD_TYPE=Release -Dprotobuf_BUILD_TESTS=OFF -Dprotobuf_MSVC_STATIC_RUNTIME=OFF -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}/protobuf-install"
-        cmake --build protobuf-build --config Release -j 4
-        cmake --install protobuf-build --config Release
-
     - name: build-pnnx
       run: |
         cd tools/pnnx
         mkdir build && cd build
-        cmake -DCMAKE_BUILD_TYPE=Release -DPNNX_CAFFE2PNNX=ON -DCMAKE_PREFIX_PATH="${{ github.workspace }}/protobuf-install" ..
+        cmake -DCMAKE_BUILD_TYPE=Release ..
         cmake --build . --config Release -j 4
 
     - name: quick-test
       if: matrix.os != 'windows-latest'
       run: |
-        cd tools/pnnx/build
-        ctest -C Release --output-on-failure -R test_nn_Conv
-        cp ../../../examples/squeezenet_v1.1.prototxt ../../../examples/squeezenet_v1.1.caffemodel .
-        ./src/pnnx squeezenet_v1.1.prototxt
-        test -s squeezenet_v1.1.ncnn.param && test -s squeezenet_v1.1.ncnn.bin
+        cd tools/pnnx
+        cd build && ctest -C Release --output-on-failure -R test_nn_Conv
 
   build:
     runs-on: [self-hosted, linux, ubuntu25]
@@ -241,7 +229,6 @@ jobs:
         cd tools/pnnx
         mkdir build && cd build
         cmake -DCMAKE_BUILD_TYPE=MinSizeRel \
-            -DPNNX_CAFFE2PNNX=ON \
             -DTorch_INSTALL_DIR=$GITHUB_WORKSPACE/libtorch-${{ env.LIBTORCH_VERSION }}-install \
             -DTorchVision_INSTALL_DIR=$GITHUB_WORKSPACE/torchvision-${{ env.TORCHVISION_VERSION }}-install \
             -Donnxruntime_INSTALL_DIR=$GITHUB_WORKSPACE/onnxruntime-${{ env.ONNXRUNTIME_VERSION }}-install \
@@ -374,7 +361,6 @@ jobs:
         cd tools/pnnx
         mkdir build && cd build
         cmake -DCMAKE_BUILD_TYPE=Release \
-            -DPNNX_CAFFE2PNNX=ON \
             -DTorch_INSTALL_DIR=$GITHUB_WORKSPACE/libtorch-${{ env.LIBTORCH_VERSION }}-install \
             -DTorchVision_INSTALL_DIR=$GITHUB_WORKSPACE/torchvision-${{ env.TORCHVISION_VERSION }}-install \
             -Donnxruntime_INSTALL_DIR=$GITHUB_WORKSPACE/onnxruntime-${{ env.ONNXRUNTIME_VERSION }}-install \

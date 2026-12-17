@@ -169,8 +169,10 @@ equivalence for these boundary inputs.
 ## Build and test
 
 Install a C++ compiler, CMake, Torch, protobuf development files and a compatible
-`protoc`. The default `-DPNNX_CAFFE2PNNX=AUTO` enables Caffe when these
-dependencies are available. Use `ON` to require them or `OFF` to skip Caffe.
+`protoc`. Caffe import and ONNX export share the protobuf installation
+detected by pnnx. When CMake finds a compatible protobuf, it enables both
+and reports `Building with caffe2pnnx` and `Building with onnx-zero`.
+Only ONNX import requires ONNX Runtime.
 The tests need Python Torch, NumPy and ncnn bindings built from this checkout.
 Enable ArgMax in the runtime. For the ncnn Python package, set
 `EXTRA_CMAKE_ARGS="-DWITH_LAYER_argmax=ON"` when
@@ -181,7 +183,6 @@ From the repository root:
 ```sh
 cmake -S tools/pnnx -B build-pnnx-caffe \
   -DTorch_INSTALL_DIR=/absolute/path/to/python/site-packages/torch \
-  -DPNNX_CAFFE2PNNX=ON \
   -DCAFFE_TEST_MODEL_DIR="$PWD/examples" \
   -DPython3_EXECUTABLE=/absolute/path/to/python3
 cmake --build build-pnnx-caffe -j4
