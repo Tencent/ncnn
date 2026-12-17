@@ -1610,6 +1610,34 @@ static std::string make_index_expression(const Operator* op)
     return r.empty() ? "..." : r;
 }
 
+static void write_python_input(FILE* pyfp, const std::string& input_name, const Operand* r, const std::vector<int>& shape)
+{
+    if (type_is_integer(r->type))
+    {
+        fprintf(pyfp, "    %s = torch.randint(%d, (", input_name.c_str(), r->randint_high());
+        for (size_t i = 0; i < shape.size(); i++)
+        {
+            fprintf(pyfp, "%d", shape[i]);
+            if (i + 1 != shape.size() || shape.size() == 1)
+                fprintf(pyfp, ", ");
+        }
+        fprintf(pyfp, "), dtype=%s)\n", type_to_dtype_string(r->type));
+    }
+    else
+    {
+        fprintf(pyfp, "    %s = torch.rand(", input_name.c_str());
+        if (shape.empty())
+            fprintf(pyfp, "(), ");
+        for (size_t i = 0; i < shape.size(); i++)
+        {
+            fprintf(pyfp, "%d, ", shape[i]);
+        }
+        fprintf(pyfp, "dtype=%s)\n", type_to_dtype_string(r->type));
+    }
+    if (r->params.count("__sample_row"))
+        fprintf(pyfp, "    %s.view(%d, -1)[:] = torch.tensor(%s)\n", input_name.c_str(), r->shape[0], Parameter::encode_to_string(r->params.at("__sample_row")).c_str());
+}
+
 int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, const std::vector<std::vector<int64_t> >& input_shapes, const ModelStat& model_stat)
 {
     FILE* pyfp = fopen(pypath.c_str(), "wb");
@@ -2689,28 +2717,7 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, con
 
             const Operand* r = op->outputs[0];
             std::string input_name = std::string("v_") + sanitize_identifier(r->name);
-            if (type_is_integer(r->type))
-            {
-                fprintf(pyfp, "    %s = torch.randint(%d, (", input_name.c_str(), r->randint_high());
-                for (size_t i = 0; i < r->shape.size(); i++)
-                {
-                    fprintf(pyfp, "%d", r->shape[i]);
-                    if (i + 1 != r->shape.size() || r->shape.size() == 1)
-                        fprintf(pyfp, ", ");
-                }
-                fprintf(pyfp, "), dtype=%s)\n", type_to_dtype_string(r->type));
-            }
-            else
-            {
-                fprintf(pyfp, "    %s = torch.rand(", input_name.c_str());
-                if (r->shape.empty())
-                    fprintf(pyfp, "(), ");
-                for (size_t i = 0; i < r->shape.size(); i++)
-                {
-                    fprintf(pyfp, "%d, ", r->shape[i]);
-                }
-                fprintf(pyfp, "dtype=%s)\n", type_to_dtype_string(r->type));
-            }
+            write_python_input(pyfp, input_name, r, r->shape);
 
             input_names.push_back(input_name);
         }
@@ -2757,28 +2764,7 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, con
 
             const Operand* r = op->outputs[0];
             std::string input_name = std::string("v_") + sanitize_identifier(r->name);
-            if (type_is_integer(r->type))
-            {
-                fprintf(pyfp, "    %s = torch.randint(%d, (", input_name.c_str(), r->randint_high());
-                for (size_t i = 0; i < r->shape.size(); i++)
-                {
-                    fprintf(pyfp, "%d", r->shape[i]);
-                    if (i + 1 != r->shape.size() || r->shape.size() == 1)
-                        fprintf(pyfp, ", ");
-                }
-                fprintf(pyfp, "), dtype=%s)\n", type_to_dtype_string(r->type));
-            }
-            else
-            {
-                fprintf(pyfp, "    %s = torch.rand(", input_name.c_str());
-                if (r->shape.empty())
-                    fprintf(pyfp, "(), ");
-                for (size_t i = 0; i < r->shape.size(); i++)
-                {
-                    fprintf(pyfp, "%d, ", r->shape[i]);
-                }
-                fprintf(pyfp, "dtype=%s)\n", type_to_dtype_string(r->type));
-            }
+            write_python_input(pyfp, input_name, r, r->shape);
 
             input_names.push_back(input_name);
         }
@@ -2881,28 +2867,7 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, con
 
             const Operand* r = op->outputs[0];
             std::string input_name = std::string("v_") + sanitize_identifier(r->name);
-            if (type_is_integer(r->type))
-            {
-                fprintf(pyfp, "    %s = torch.randint(%d, (", input_name.c_str(), r->randint_high());
-                for (size_t i = 0; i < r->shape.size(); i++)
-                {
-                    fprintf(pyfp, "%d", r->shape[i]);
-                    if (i + 1 != r->shape.size() || r->shape.size() == 1)
-                        fprintf(pyfp, ", ");
-                }
-                fprintf(pyfp, "), dtype=%s)\n", type_to_dtype_string(r->type));
-            }
-            else
-            {
-                fprintf(pyfp, "    %s = torch.rand(", input_name.c_str());
-                if (r->shape.empty())
-                    fprintf(pyfp, "(), ");
-                for (size_t i = 0; i < r->shape.size(); i++)
-                {
-                    fprintf(pyfp, "%d, ", r->shape[i]);
-                }
-                fprintf(pyfp, "dtype=%s)\n", type_to_dtype_string(r->type));
-            }
+            write_python_input(pyfp, input_name, r, r->shape);
 
             input_names.push_back(input_name);
         }
@@ -2974,34 +2939,9 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, con
             }
 
             std::string input_name = std::string("v_") + sanitize_identifier(r->name);
-            if (type_is_integer(r->type))
-            {
-                fprintf(pyfp, "    %s = torch.randint(%d, (", input_name.c_str(), r->randint_high());
-                for (size_t i = 0; i < input_shape.size(); i++)
-                {
-                    int dimsize = input_shape[i];
-                    if (dimsize == -1)
-                        dimsize = 128; // try with a good default
-                    fprintf(pyfp, "%d", dimsize);
-                    if (i + 1 != input_shape.size() || input_shape.size() == 1)
-                        fprintf(pyfp, ", ");
-                }
-                fprintf(pyfp, "), dtype=%s)\n", type_to_dtype_string(r->type));
-            }
-            else
-            {
-                fprintf(pyfp, "    %s = torch.rand(", input_name.c_str());
-                if (input_shape.empty())
-                    fprintf(pyfp, "(), ");
-                for (size_t i = 0; i < input_shape.size(); i++)
-                {
-                    int dimsize = input_shape[i];
-                    if (dimsize == -1)
-                        dimsize = 128; // try with a good default
-                    fprintf(pyfp, "%d, ", dimsize);
-                }
-                fprintf(pyfp, "dtype=%s)\n", type_to_dtype_string(r->type));
-            }
+            // try with a good default for dynamic dimensions
+            std::replace(input_shape.begin(), input_shape.end(), -1, 128);
+            write_python_input(pyfp, input_name, r, input_shape);
 
             input_names.push_back(input_name);
         }

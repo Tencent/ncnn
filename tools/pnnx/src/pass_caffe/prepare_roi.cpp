@@ -5,6 +5,7 @@
 
 #include "parameter.h"
 
+#include <algorithm>
 #include <cmath>
 #include <stdio.h>
 
@@ -70,6 +71,20 @@ int prepare_roi(Operator* op)
     {
         fprintf(stderr, "caffe layer %s (%s): pooled dimensions/channels must be positive and spatial_scale finite and positive; pooled=%dx%d channels=%d spatial_scale=%g\n", op->name.c_str(), op->type.c_str(), pooled_h, pooled_w, channels, spatial_scale);
         return -1;
+    }
+
+    if (rois->producer->type == "pnnx.Input")
+    {
+        // use a box inside every feature map sharing this input
+        float x = (feature->shape[3] - 1) / std::max(spatial_scale, 1.f);
+        float y = (feature->shape[2] - 1) / std::max(spatial_scale, 1.f);
+        if (rois->params.count("__sample_row"))
+        {
+            const std::vector<float>& row = rois->params.at("__sample_row").af;
+            x = std::min(x, row[3]);
+            y = std::min(y, row[4]);
+        }
+        rois->params["__sample_row"] = std::vector<float>{0.f, 0.f, 0.f, x, y};
     }
 
     const int count = rois->shape[0];

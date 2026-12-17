@@ -418,6 +418,8 @@ int save_ncnn(const Graph& g, const std::string& parampath, const std::string& b
                 }
                 fprintf(pyfp, "dtype=%s)\n", type_to_dtype_string(r->type));
             }
+            if (r->params.count("__sample_row"))
+                fprintf(pyfp, "    %s.view(%d, -1)[:] = torch.tensor(%s)\n", input_name.c_str(), r->shape[0], Parameter::encode_to_string(r->params.at("__sample_row")).c_str());
         }
 
         fprintf(pyfp, "    out = []\n");

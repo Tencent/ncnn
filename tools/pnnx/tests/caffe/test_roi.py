@@ -11,7 +11,7 @@ import subprocess
 
 import torch
 
-from test_utils import compare, convert, inference, inputs, layer
+from test_utils import compare, convert, inference, inputs, layer, load_module
 
 
 def reference(feature, rois, position_sensitive):
@@ -107,6 +107,20 @@ def test(args):
         results.append(compare(prefix + '/torch', pytorch[0], ref, 0))
         results.append(compare(prefix + '/ncnn', actual[0], ref, 0))
 
+    proto = inputs([feature.shape, rois.shape])
+    proto += layer('roi', 'ROIPooling', ['data0', 'data1'], ['regions'], 'roi_pooling_param { pooled_h: 3 pooled_w: 3 }')
+    proto += layer('pool', 'Pooling', ['regions'], ['out'], 'pooling_param { pool: AVE kernel_size: 2 stride: 2 }')
+    Path('roi_pool.prototxt').write_text(proto)
+    Path('roi_pool.caffemodel').write_bytes(b'')
+    regions = torch.stack([torch.nn.functional.adaptive_max_pool2d(feature[0, :, i:i + 4, i:i + 4], 3) for i in range(2)])
+    ref = torch.nn.functional.avg_pool2d(regions, 2, 2, ceil_mode=True)
+    for level in range(3):
+        prefix = 'roi_pool_%d' % level
+        convert(pnnx, 'roi_pool.prototxt', prefix, optlevel=level)
+        pytorch, actual = inference(prefix, [feature, rois], [0, None])
+        results.append(compare(prefix + '/torch', pytorch[0], ref, 0))
+        results.append(compare(prefix + '/ncnn', actual[0], ref, 0))
+
     for kind, params, ps in [
         ('ROIPooling', 'roi_pooling_param { pooled_h: 2 pooled_w: 2 spatial_scale: 1 }', False),
         ('PSROIPooling', 'psroi_pooling_param { output_dim: 2 group_size: 2 spatial_scale: 1 }', True),
@@ -133,6 +147,9 @@ def test(args):
             # the leading ROI dimension is retained by both execution paths
             results.append(compare(prefix + '/torch', pytorch[0], ref, 0))
             results.append(compare(prefix + '/ncnn', actual[0], ref, fp16))
+            example = load_module(prefix + '_pnnx').test_inference()
+            native = load_module(prefix + '_ncnn').test_inference()
+            results.append(compare(prefix + '/example', native, example, fp16))
         single = kind + '_single'
         proto = inputs([feature.shape, rois[:1].shape]) + layer('roi', kind, ['data0', 'data1'], ['out'], params)
         Path(single + '.prototxt').write_text(proto)
