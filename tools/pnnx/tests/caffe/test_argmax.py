@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import argparse
-import json
 import os
 from pathlib import Path
 import shutil
@@ -68,7 +67,6 @@ def test(args):
         for values in (False, True):
             cases.append(('vector_k%d_values%d' % (top_k, values), vector, top_k, values, 1, None))
     has_argmax = ncnn.create_layer('ArgMax') is not None
-    results = []
     skipped = 0
     for name, value, top_k, values, axis, params in cases:
         if params is None:
@@ -85,7 +83,7 @@ def test(args):
             with torch.no_grad():
                 pytorch = module.Model().eval()(value)
             assert pytorch.dtype == torch.float32
-            results.append(compare(prefix + '/torch', pytorch, ref, 0))
+            compare(prefix + '/torch', pytorch, ref, 0)
             if not values:
                 assert torch.equal(pytorch, ref)
             elif axis is None:
@@ -101,7 +99,7 @@ def test(args):
 
             native = ncnn_inference(prefix + '.ncnn.param', prefix + '.ncnn.bin', value)
             assert native.dtype == torch.float32
-            results.append(compare(prefix + '/ncnn', native, ref[0], fp16))
+            compare(prefix + '/ncnn', native, ref[0], fp16)
             if not values:
                 assert torch.equal(native, ref[0])
             elif axis is None:
@@ -110,7 +108,6 @@ def test(args):
     if skipped:
         print('skipped %d native inference checks because ncnn was built without ArgMax' % skipped)
 
-    diagnostics = []
     for name, shape, params in [
         ('unaligned_flat', (1, 3, 2, 3), 'argmax_param { top_k: 18 }'),
         ('unaligned_negative', (1, 3, 1, 3), 'argmax_param { top_k: 1 }'),
@@ -122,20 +119,14 @@ def test(args):
         proto = input_layer(shape) + layer('argmax', 'ArgMax', ['data'], ['out'], params)
         Path(name + '.prototxt').write_text(proto)
         Path(name + '.caffemodel').write_bytes(b'')
-        result = subprocess.run([pnnx, name + '.prototxt', 'optlevel=2'], capture_output=True, text=True)
+        result = subprocess.run([pnnx, name + '.prototxt'], capture_output=True, text=True)
         assert result.returncode != 0 and 'ArgMax' in result.stderr, result.stderr
         if name.startswith('unaligned'):
             assert 'allocation padding' in result.stderr and 'argmax' in result.stderr, result.stderr
-        diagnostics.append(dict(name=name + '/diagnostic', passed=True))
-    report = dict(results=results, passed=sum(r['passed'] for r in results),
-                  failed=sum(not r['passed'] for r in results), skipped=skipped,
-                  diagnostics=diagnostics, diagnostics_passed=len(diagnostics))
-    Path('results.json').write_text(json.dumps(report, indent=2) + '\n')
-    return report['failed'] == 0
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--pnnx', required=True)
     parser.add_argument('--output-dir', required=True)
-    exit(0 if test(parser.parse_args()) else 1)
+    test(parser.parse_args())

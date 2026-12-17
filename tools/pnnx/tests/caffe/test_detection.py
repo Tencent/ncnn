@@ -3,10 +3,8 @@
 
 import argparse
 import importlib.util
-import json
 import math
 import os
-import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -155,28 +153,23 @@ def test(args):
                                    [0., 1., .8, .4875, .5125, .7375, .7625]]]])
         name = 'detection_layout_rank%d_rank%d' % (location_rank, confidence_rank)
         cases.append((name, proto, values, expected, expected[0, 0, :, 1:]))
-    results = []
-    runtime_warnings = 0
     for name, proto, values, ref_torch, ref_ncnn in cases:
-        if args.filter and not re.search(args.filter, name):
-            continue
         Path(name + '.prototxt').write_text(proto)
         Path(name + '.caffemodel').write_bytes(b'')
         for fp16 in (0, 1):
             prefix = name + '_fp%d' % fp16
             if name == 'detection_unnormalized_confidence':
-                result = subprocess.run([pnnx, name + '.prototxt', 'optlevel=2', 'fp16=%d' % fp16],
+                result = subprocess.run([pnnx, name + '.prototxt', 'fp16=%d' % fp16],
                                         capture_output=True, text=True)
                 assert result.returncode == 0, result.stderr
                 assert 'warning:' in result.stderr and 'DetectionOutput' in result.stderr, result.stderr
                 assert 'normalized class probabilities' in result.stderr and 'unsupported' in result.stderr, result.stderr
-                runtime_warnings += 1
                 continue
             convert(pnnx, name + '.prototxt', prefix, fp16)
             pytorch, actual = inference(prefix, values)
             assert len(pytorch) == len(actual) == 1
-            results.append(compare(prefix + '/torch', pytorch[0], ref_torch, 0))
-            results.append(compare(prefix + '/ncnn', actual[0], ref_ncnn, fp16))
+            compare(prefix + '/torch', pytorch[0], ref_torch, 0)
+            compare(prefix + '/ncnn', actual[0], ref_ncnn, fp16)
             if not name.startswith('prior') and ref_ncnn.numel():
                 # check that the generated helper describes native
                 # [R,6] detections without an extra axis
@@ -185,7 +178,7 @@ def test(args):
                 spec.loader.exec_module(module)
                 with mock.patch.object(module.torch, 'rand', side_effect=values):
                     generated = module.test_inference()
-                results.append(compare(prefix + '/ncnn_python', generated, ref_ncnn, fp16))
+                compare(prefix + '/ncnn_python', generated, ref_ncnn, fp16)
             if not name.startswith('prior'):
                 # batch IDs and class indices are discrete, not tolerance based
                 assert torch.equal(pytorch[0][..., :2], ref_torch[..., :2])
@@ -193,8 +186,6 @@ def test(args):
                     assert torch.equal(actual[0][:, 0], ref_ncnn[:, 0])
     # legacy serialization ignored these options; reject unsupported semantics
     # explicitly instead of treating the old converter's silent output as truth
-    diagnostics_passed = 0
-    diagnostics_skipped = 0
     for name, options in [
         ('reject_code_type_default', ''),
         ('reject_code_type_corner', 'code_type: CORNER'),
@@ -203,31 +194,19 @@ def test(args):
         ('reject_variance_encoded', 'code_type: CENTER_SIZE variance_encoded_in_target: true'),
         ('reject_eta', 'code_type: CENTER_SIZE nms_param { eta: 0.5 }'),
     ]:
-        if args.filter and not re.search(args.filter, name):
-            diagnostics_skipped += 1
-            continue
         model = inputs([(1, 4), (1, 2), (1, 2, 4)])
         model += layer('unsupported_detection', 'DetectionOutput', ['data0', 'data1', 'data2'], ['out'],
                        'detection_output_param { num_classes: 2 %s }' % options)
         Path(name + '.prototxt').write_text(model)
         Path(name + '.caffemodel').write_bytes(b'')
-        result = subprocess.run([pnnx, name + '.prototxt', 'optlevel=2'], capture_output=True, text=True)
+        result = subprocess.run([pnnx, name + '.prototxt'], capture_output=True, text=True)
         assert result.returncode != 0, name
         assert 'unsupported_detection' in result.stderr and 'DetectionOutput' in result.stderr, result.stderr
         print(name + ': diagnostic passed')
-        diagnostics_passed += 1
-    report = dict(results=results, passed=sum(r['passed'] for r in results),
-                  failed=sum(not r['passed'] for r in results),
-                  skipped=sum(bool(args.filter and not re.search(args.filter, c[0])) for c in cases),
-                  diagnostics_passed=diagnostics_passed, diagnostics_skipped=diagnostics_skipped,
-                  runtime_warnings_passed=runtime_warnings)
-    Path('results.json').write_text(json.dumps(report, indent=2) + '\n')
-    return report['failed'] == 0
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--pnnx', required=True)
     parser.add_argument('--output-dir', required=True)
-    parser.add_argument('--filter', help='Run matching fixture names')
-    exit(0 if test(parser.parse_args()) else 1)
+    test(parser.parse_args())

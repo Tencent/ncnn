@@ -2,16 +2,14 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import argparse
-import json
 from itertools import product
 import os
 from pathlib import Path
 import shutil
-import subprocess
 
 import torch
 
-from test_utils import compare, inference, inputs, layer
+from test_utils import compare, convert, inference, inputs, layer
 
 
 def test(args):
@@ -58,7 +56,6 @@ def test(args):
             boxes.append([0., 48., 16., 64., 32.])
         reference = [torch.tensor(boxes), torch.full((len(boxes), 1), .9)]
         cases.append((name, [tie_scores, tie_deltas, values[2]], reference))
-    results = []
     for (case, values, reference), count in product(cases, (1, 2)):
         name = 'proposal_%s_%d' % (case, count)
         native = [reference[0][:, None, 1:], reference[1][:, None]]
@@ -69,10 +66,7 @@ def test(args):
         Path(name + '.caffemodel').write_bytes(b'')
         for fp16 in (0, 1):
             prefix = name + '_fp%d' % fp16
-            conversion = subprocess.run([pnnx, name + '.prototxt', 'optlevel=2', 'fp16=%d' % fp16,
-                 'pnnxparam=' + prefix + '.pnnx.param', 'pnnxbin=' + prefix + '.pnnx.bin',
-                 'pnnxpy=' + prefix + '_pnnx.py', 'ncnnparam=' + prefix + '.ncnn.param',
-                 'ncnnbin=' + prefix + '.ncnn.bin', 'ncnnpy=' + prefix + '_ncnn.py'], capture_output=True, text=True, check=True)
+            conversion = convert(pnnx, name + '.prototxt', prefix, fp16, capture_output=True)
             assert 'caffe layer proposal (caffe.Python)' in conversion.stderr, conversion.stderr
             assert 'exclusive NMS' in conversion.stderr and 'empty candidates may fail' in conversion.stderr, conversion.stderr
             # both native outputs carry regions without an implicit batch
@@ -84,23 +78,16 @@ def test(args):
             if case != 'clipped':
                 # runtime-value-dependent legacy limitations are warnings, not
                 # numerical compatibility claims against the Caffe reference
-                results.append(dict(name=prefix + '/legacy_warning', passed=True, diagnostic=True))
                 continue
             pytorch, actual = inference(prefix, values)
             assert len(pytorch) == len(actual) == count
             for i in range(count):
-                results.append(compare(prefix + '/torch/%d' % i, pytorch[i], reference[i], 0))
-                results.append(compare(prefix + '/ncnn/%d' % i, actual[i], native[i], fp16))
-    report = dict(results=results, passed=sum(r['passed'] for r in results),
-                  numerical_passed=sum(r['passed'] and not r.get('diagnostic', False) for r in results),
-                  diagnostic_passed=sum(r['passed'] and r.get('diagnostic', False) for r in results),
-                  failed=sum(not r['passed'] for r in results), skipped=0)
-    Path('results.json').write_text(json.dumps(report, indent=2) + '\n')
-    return report['failed'] == 0
+                compare(prefix + '/torch/%d' % i, pytorch[i], reference[i], 0)
+                compare(prefix + '/ncnn/%d' % i, actual[i], native[i], fp16)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--pnnx', required=True)
     parser.add_argument('--output-dir', required=True)
-    exit(0 if test(parser.parse_args()) else 1)
+    test(parser.parse_args())

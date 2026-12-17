@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import argparse
-import json
 import os
 from pathlib import Path
 import shutil
@@ -22,7 +21,7 @@ def compare_power(name, actual, expected, fp16):
     assert torch.equal(torch.isposinf(actual), torch.isposinf(expected)), name
     assert torch.equal(torch.isneginf(actual), torch.isneginf(expected)), name
     finite = torch.isfinite(expected)
-    return compare(name, actual[finite], expected[finite], fp16)
+    compare(name, actual[finite], expected[finite], fp16)
 
 
 def test(args):
@@ -43,7 +42,6 @@ def test(args):
         cases.append((positive, power, .5, .25))
         cases.append((signed, power, 1., 0.))
 
-    results = []
     for i, (value, power, scale, shift) in enumerate(cases):
         name = 'power_%d' % i
         params = 'power_param { power: %.9g scale: %.9g shift: %.9g }' % (power, scale, shift)
@@ -59,17 +57,12 @@ def test(args):
             convert(pnnx, name + '.prototxt', prefix, fp16)
             pytorch, native = inference(prefix, value)
             assert len(pytorch) == len(native) == 1
-            results.append(compare_power(prefix + '/torch', pytorch[0], ref, 0))
-            results.append(compare_power(prefix + '/ncnn', native[0], ref[0], fp16))
-
-    report = dict(results=results, passed=sum(r['passed'] for r in results),
-                  failed=sum(not r['passed'] for r in results), skipped=0)
-    Path('results.json').write_text(json.dumps(report, indent=2) + '\n')
-    return report['failed'] == 0
+            compare_power(prefix + '/torch', pytorch[0], ref, 0)
+            compare_power(prefix + '/ncnn', native[0], ref[0], fp16)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--pnnx', required=True)
     parser.add_argument('--output-dir', required=True)
-    exit(0 if test(parser.parse_args()) else 1)
+    test(parser.parse_args())

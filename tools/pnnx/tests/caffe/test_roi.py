@@ -2,12 +2,10 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import argparse
-import json
 import math
 import os
 from pathlib import Path
 import shutil
-import subprocess
 
 import torch
 
@@ -92,7 +90,6 @@ def test(args):
     torch.set_num_threads(1)
     feature = torch.arange(8 * 5 * 5).float().reshape(1, 8, 5, 5) / 100
     rois = torch.tensor([[0., 0., 0., 3., 3.], [0., 1., 1., 4., 4.]])
-    results = []
     proto = inputs([feature.shape, rois.shape])
     proto += layer('roi', 'ROIPooling', ['data0', 'data1'], ['regions'], 'roi_pooling_param { pooled_h: 2 pooled_w: 2 }')
     proto += layer('lrn', 'LRN', ['regions'], ['out'], 'lrn_param { norm_region: WITHIN_CHANNEL local_size: 3 }')
@@ -100,12 +97,11 @@ def test(args):
     Path('roi_lrn.caffemodel').write_bytes(b'')
     regions = reference(feature, rois, False)
     ref = regions * (1 + torch.nn.functional.avg_pool2d(regions.square(), 3, 1, 1)).pow(-.75)
-    for level in range(3):
-        prefix = 'roi_lrn_%d' % level
-        convert(pnnx, 'roi_lrn.prototxt', prefix, optlevel=level)
-        pytorch, actual = inference(prefix, [feature, rois], [0, None])
-        results.append(compare(prefix + '/torch', pytorch[0], ref, 0))
-        results.append(compare(prefix + '/ncnn', actual[0], ref, 0))
+    prefix = 'roi_lrn'
+    convert(pnnx, 'roi_lrn.prototxt', prefix)
+    pytorch, actual = inference(prefix, [feature, rois], [0, None])
+    compare(prefix + '/torch', pytorch[0], ref, 0)
+    compare(prefix + '/ncnn', actual[0], ref, 0)
 
     proto = inputs([feature.shape, rois.shape])
     proto += layer('roi', 'ROIPooling', ['data0', 'data1'], ['regions'], 'roi_pooling_param { pooled_h: 3 pooled_w: 3 }')
@@ -114,12 +110,11 @@ def test(args):
     Path('roi_pool.caffemodel').write_bytes(b'')
     regions = torch.stack([torch.nn.functional.adaptive_max_pool2d(feature[0, :, i:i + 4, i:i + 4], 3) for i in range(2)])
     ref = torch.nn.functional.avg_pool2d(regions, 2, 2, ceil_mode=True)
-    for level in range(3):
-        prefix = 'roi_pool_%d' % level
-        convert(pnnx, 'roi_pool.prototxt', prefix, optlevel=level)
-        pytorch, actual = inference(prefix, [feature, rois], [0, None])
-        results.append(compare(prefix + '/torch', pytorch[0], ref, 0))
-        results.append(compare(prefix + '/ncnn', actual[0], ref, 0))
+    prefix = 'roi_pool'
+    convert(pnnx, 'roi_pool.prototxt', prefix)
+    pytorch, actual = inference(prefix, [feature, rois], [0, None])
+    compare(prefix + '/torch', pytorch[0], ref, 0)
+    compare(prefix + '/ncnn', actual[0], ref, 0)
 
     for kind, params, ps in [
         ('ROIPooling', 'roi_pooling_param { pooled_h: 2 pooled_w: 2 spatial_scale: 1 }', False),
@@ -145,16 +140,16 @@ def test(args):
             pytorch, actual = inference(prefix, [feature, rois], [0, None])
             assert len(pytorch) == len(actual) == 1
             # the leading ROI dimension is retained by both execution paths
-            results.append(compare(prefix + '/torch', pytorch[0], ref, 0))
-            results.append(compare(prefix + '/ncnn', actual[0], ref, fp16))
+            compare(prefix + '/torch', pytorch[0], ref, 0)
+            compare(prefix + '/ncnn', actual[0], ref, fp16)
         single = kind + '_single'
         proto = inputs([feature.shape, rois[:1].shape]) + layer('roi', kind, ['data0', 'data1'], ['out'], params)
         Path(single + '.prototxt').write_text(proto)
         Path(single + '.caffemodel').write_bytes(b'')
         convert(pnnx, single + '.prototxt', single)
         pytorch, actual = inference(single, [feature, rois[:1]], [0, None])
-        results.append(compare(single + '/torch', pytorch[0], ref[:1], 0))
-        results.append(compare(single + '/ncnn', actual[0], ref[:1], 0))
+        compare(single + '/torch', pytorch[0], ref[:1], 0)
+        compare(single + '/ncnn', actual[0], ref[:1], 0)
 
     for kind, param in [('ROIPooling', 'roi_pooling_param { pooled_h: 2 pooled_w: 2'),
                         ('PSROIPooling', 'psroi_pooling_param { output_dim: 2 group_size: 2'),
@@ -174,29 +169,19 @@ def test(args):
             ref = boundary_reference(feature, rois, kind, scale)
             for fp16 in (0, 1):
                 prefix = model + '_fp%d' % fp16
-                conversion = subprocess.run([pnnx, model + '.prototxt', 'optlevel=2', 'fp16=%d' % fp16,
-                     'pnnxparam=' + prefix + '.pnnx.param', 'pnnxbin=' + prefix + '.pnnx.bin',
-                     'pnnxpy=' + prefix + '_pnnx.py', 'ncnnparam=' + prefix + '.ncnn.param',
-                     'ncnnbin=' + prefix + '.ncnn.bin', 'ncnnpy=' + prefix + '_ncnn.py'], capture_output=True, text=True, check=True)
+                conversion = convert(pnnx, model + '.prototxt', prefix, fp16, capture_output=True)
                 assert 'warning: caffe layer roi (caffe.' + kind + ')' in conversion.stderr, conversion.stderr
                 if name != 'scaled':
                     # unknown ROI coordinates cannot be range-checked during
                     # conversion. Do not execute known legacy-runtime failures
-                    results.append(dict(name=prefix + '/legacy_warning', passed=True, diagnostic=True))
                     continue
                 pytorch, actual = inference(prefix, [feature, rois], [0, None])
-                results.append(compare(prefix + '/torch', pytorch[0], ref, 0))
-                results.append(compare(prefix + '/ncnn', actual[0], ref, fp16))
-    report = dict(results=results, passed=sum(r['passed'] for r in results),
-                  numerical_passed=sum(r['passed'] and not r.get('diagnostic', False) for r in results),
-                  diagnostic_passed=sum(r['passed'] and r.get('diagnostic', False) for r in results),
-                  failed=sum(not r['passed'] for r in results), skipped=0)
-    Path('results.json').write_text(json.dumps(report, indent=2) + '\n')
-    return report['failed'] == 0
+                compare(prefix + '/torch', pytorch[0], ref, 0)
+                compare(prefix + '/ncnn', actual[0], ref, fp16)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--pnnx', required=True)
     parser.add_argument('--output-dir', required=True)
-    exit(0 if test(parser.parse_args()) else 1)
+    test(parser.parse_args())

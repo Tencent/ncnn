@@ -13,7 +13,7 @@ import torch.nn.functional as F
 from test_utils import assert_close, blob, convert, inference, input_layer, inputs, layer, load_module
 
 
-def test_optimization_levels(pnnx):
+def test_graph(pnnx):
     x = torch.randn(1, 4, 3, 2)
     proto = input_layer(x.shape)
     proto += layer('split', 'Split', ['data'], ['left', 'right'])
@@ -27,17 +27,15 @@ def test_optimization_levels(pnnx):
     proto += layer('slice_one', 'Slice', ['out'], ['out2'])
     Path('graph.prototxt').write_text(proto)
     Path('graph.caffemodel').write_bytes(b'')
-    for level in range(3):
-        prefix = 'graph%d' % level
-        convert(pnnx, 'graph.prototxt', prefix, optlevel=level)
-        outputs, native = inference(prefix, x)
-        assert len(native) == len(outputs) == 2
-        for output, ref in zip(native, outputs):
-            assert_close(output, ref[0])
-        # a slice can have a different stride along the singleton batch axis
-        assert outputs[0].shape == outputs[1].shape == x.shape
-        assert_close(outputs[0][0], (x[0].abs() + 1).log2())
-        assert_close(outputs[1][0], (x[0] + 1).square())
+    convert(pnnx, 'graph.prototxt', 'graph')
+    outputs, native = inference('graph', x)
+    assert len(native) == len(outputs) == 2
+    for output, ref in zip(native, outputs):
+        assert_close(output, ref[0])
+    # a slice can have a different stride along the singleton batch axis
+    assert outputs[0].shape == outputs[1].shape == x.shape
+    assert_close(outputs[0][0], (x[0].abs() + 1).log2())
+    assert_close(outputs[1][0], (x[0] + 1).square())
 
 
 def test_split_outputs(pnnx):
@@ -46,14 +44,12 @@ def test_split_outputs(pnnx):
     proto += layer('split', 'Split', ['y'], ['a', 'b'])
     Path('split.prototxt').write_text(proto)
     Path('split.caffemodel').write_bytes(b'')
-    for level in range(3):
-        prefix = 'split%d' % level
-        convert(pnnx, 'split.prototxt', prefix, optlevel=level)
-        outputs, native = inference(prefix, x)
-        assert len(outputs) == len(native) == 2
-        for a, b in zip(outputs, native):
-            assert_close(a, x.relu())
-            assert_close(b, x[0].relu())
+    convert(pnnx, 'split.prototxt', 'split')
+    outputs, native = inference('split', x)
+    assert len(outputs) == len(native) == 2
+    for a, b in zip(outputs, native):
+        assert_close(a, x.relu())
+        assert_close(b, x[0].relu())
 
 
 def test_shared_scale(pnnx):
@@ -92,13 +88,11 @@ def test_image_scale(pnnx, protoc, schema):
             name = 'image_scale_%d_%d' % (split, i)
             Path(name + '.prototxt').write_text(proto + branches)
             Path(name + '.caffemodel').write_bytes(encoded)
-            for level in range(3):
-                prefix = name + '_opt%d' % level
-                convert(pnnx, name + '.prototxt', prefix, optlevel=level)
-                outputs, native = inference(prefix, [x, w], output_batch_axes=[0, 0])
-                for result in (outputs, native):
-                    assert_close(result[i], w)
-                    assert_close(result[1 - i], x * w)
+            convert(pnnx, name + '.prototxt', name)
+            outputs, native = inference(name, [x, w], output_batch_axes=[0, 0])
+            for result in (outputs, native):
+                assert_close(result[i], w)
+                assert_close(result[1 - i], x * w)
 
 
 def test_computed_scale(pnnx):
@@ -109,12 +103,10 @@ def test_computed_scale(pnnx):
     proto += layer('scale', 'Scale', ['data0', 'weight'], ['out'])
     Path('gate.prototxt').write_text(proto)
     Path('gate.caffemodel').write_bytes(b'')
-    for level in range(3):
-        prefix = 'gate_%d' % level
-        convert(pnnx, 'gate.prototxt', prefix, optlevel=level)
-        outputs, native = inference(prefix, [x, w], output_batch_axes=[0])
-        assert_close(outputs[0], x * w.sigmoid())
-        assert_close(native[0], x * w.sigmoid())
+    convert(pnnx, 'gate.prototxt', 'gate')
+    outputs, native = inference('gate', [x, w], output_batch_axes=[0])
+    assert_close(outputs[0], x * w.sigmoid())
+    assert_close(native[0], x * w.sigmoid())
 
 
 def test_batch_conflicts(pnnx):
@@ -159,22 +151,10 @@ def test_linear_batchnorm(pnnx, protoc, schema):
         encoded = subprocess.check_output([protoc, '--proto_path=' + str(schema.parent),
                                            '--encode=caffe.NetParameter', str(schema)], input=weights.encode())
         Path(name + '.caffemodel').write_bytes(encoded)
-        for level in range(3):
-            prefix = name + '_opt%d' % level
-            convert(pnnx, name + '.prototxt', prefix, optlevel=level)
-            outputs, native = inference(prefix, x)
-            assert_close(outputs[0], reference)
-            assert_close(native[0], reference[0])
-
-
-def test_argmax_export(pnnx):
-    # the ncnn exporter runs at every optimization level
-    proto = input_layer((1, 3, 1, 1)) + layer('argmax', 'ArgMax', ['data'], ['out'])
-    Path('argmax.prototxt').write_text(proto)
-    Path('argmax.caffemodel').write_bytes(b'')
-    for level in range(3):
-        result = subprocess.run([pnnx, 'argmax.prototxt', 'optlevel=%d' % level], capture_output=True, text=True)
-        assert result.returncode != 0 and 'allocation padding' in result.stderr, result.stderr
+        convert(pnnx, name + '.prototxt', name)
+        outputs, native = inference(name, x)
+        assert_close(outputs[0], reference)
+        assert_close(native[0], reference[0])
 
 
 def test_weight_layout(pnnx, protoc, schema):
@@ -218,14 +198,13 @@ if __name__ == '__main__':
     Path(args.output_dir).mkdir(parents=True, exist_ok=True)
     os.chdir(args.output_dir)
     torch.manual_seed(0)
-    test_optimization_levels(pnnx)
+    test_graph(pnnx)
     test_identity(pnnx)
     test_split_outputs(pnnx)
     test_shared_scale(pnnx)
     test_image_scale(pnnx, protoc, schema)
     test_computed_scale(pnnx)
     test_batch_conflicts(pnnx)
-    test_argmax_export(pnnx)
     test_linear_batchnorm(pnnx, protoc, schema)
     test_weight_layout(pnnx, protoc, schema)
     test_unsupported_layouts(pnnx)

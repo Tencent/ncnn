@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import argparse
-import json
 import os
 from pathlib import Path
 import shutil
@@ -64,7 +63,6 @@ def test(args):
     proto += layer('concat', 'Concat', ['a-b', 'a b'], ['class'], 'concat_param { axis: 1 }')
     cases.append(('identifier_characters', proto, '', [x], [torch.cat((x.relu(), -x), dim=1)]))
 
-    results = []
     for name, proto, weights, values, references in cases:
         Path(name + '.prototxt').write_text(proto)
         encoded = subprocess.run([protoc, '--proto_path=' + str(schema.parent), '--encode=caffe.NetParameter', str(schema)],
@@ -76,12 +74,8 @@ def test(args):
             pytorch, actual = inference(prefix, values)
             assert len(pytorch) == len(actual) == len(references)
             for i, reference in enumerate(references):
-                results.append(compare(prefix + '/torch/%d' % i, pytorch[i], reference, 0))
-                results.append(compare(prefix + '/ncnn/%d' % i, actual[i], reference[0], fp16))
-    report = dict(results=results, passed=sum(r['passed'] for r in results),
-                  failed=sum(not r['passed'] for r in results), skipped=0)
-    Path('results.json').write_text(json.dumps(report, indent=2) + '\n')
-    return report['failed'] == 0
+                compare(prefix + '/torch/%d' % i, pytorch[i], reference, 0)
+                compare(prefix + '/ncnn/%d' % i, actual[i], reference[0], fp16)
 
 
 if __name__ == '__main__':
@@ -90,4 +84,4 @@ if __name__ == '__main__':
     parser.add_argument('--protoc', required=True)
     parser.add_argument('--schema', required=True)
     parser.add_argument('--output-dir', required=True)
-    exit(0 if test(parser.parse_args()) else 1)
+    test(parser.parse_args())

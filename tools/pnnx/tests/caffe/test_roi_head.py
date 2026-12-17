@@ -3,7 +3,6 @@
 
 import argparse
 from itertools import product
-import json
 import os
 from pathlib import Path
 import shutil
@@ -24,7 +23,6 @@ def test(args):
     os.chdir(output)
     torch.set_num_threads(1)
     torch.manual_seed(0)
-    results = []
     for kind, explicit in product(('ROIPooling', 'PSROIPooling', 'ROIAlign'), (False, True)):
         channels = 1 if kind == 'PSROIPooling' else 4
         width = channels * 4
@@ -58,19 +56,11 @@ def test(args):
                                  input=model.encode(), stdout=subprocess.PIPE, check=True).stdout
         Path(name + '.caffemodel').write_bytes(encoded)
         for fp16 in (0, 1):
-            prefix = name + '_fp%d' % fp16
-            result = subprocess.run([pnnx, name + '.prototxt', 'optlevel=2', 'fp16=%d' % fp16],
+            result = subprocess.run([pnnx, name + '.prototxt', 'fp16=%d' % fp16],
                                     capture_output=True, text=True)
             assert result.returncode != 0, result.stderr
             assert 'caffe layer proposal (caffe.Python)' in result.stderr, result.stderr
             assert 'unsupported runtime multi-ROI support' in result.stderr, result.stderr
-            results.append(dict(name=prefix + '/dynamic_roi_diagnostic', passed=True, diagnostic=True))
-    report = dict(results=results, passed=sum(r['passed'] for r in results),
-                  numerical_passed=sum(r['passed'] and not r.get('diagnostic', False) for r in results),
-                  diagnostic_passed=sum(r['passed'] and r.get('diagnostic', False) for r in results),
-                  failed=sum(not r['passed'] for r in results), skipped=0)
-    Path('results.json').write_text(json.dumps(report, indent=2) + '\n')
-    return report['failed'] == 0
 
 
 if __name__ == '__main__':
@@ -79,4 +69,4 @@ if __name__ == '__main__':
     parser.add_argument('--protoc', required=True)
     parser.add_argument('--schema', required=True)
     parser.add_argument('--output-dir', required=True)
-    exit(0 if test(parser.parse_args()) else 1)
+    test(parser.parse_args())

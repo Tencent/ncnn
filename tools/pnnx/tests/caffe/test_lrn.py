@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import argparse
-import json
 import os
 from pathlib import Path
 import shutil
@@ -43,7 +42,6 @@ def test(args):
     output.mkdir(parents=True, exist_ok=True)
     os.chdir(output)
     torch.set_num_threads(1)
-    results = []
     for shape in ((1, 3, 2, 4), (1, 1, 1, 1)):
         x = torch.linspace(-1.2, 1.8, int(np.prod(shape))).reshape(shape)
         for within in (False, True):
@@ -61,8 +59,8 @@ def test(args):
                         convert(pnnx, name + '.prototxt', prefix, fp16)
                         pytorch, native = inference(prefix, x)
                         assert len(pytorch) == len(native) == 1
-                        results.append(compare(prefix + '/torch', pytorch[0], ref, 0))
-                        results.append(compare(prefix + '/ncnn', native[0], ref[0], fp16))
+                        compare(prefix + '/torch', pytorch[0], ref, 0)
+                        compare(prefix + '/ncnn', native[0], ref[0], fp16)
 
     for region in ('WITHIN_CHANNEL', 'ACROSS_CHANNELS'):
         name = region + '_even_size'
@@ -70,17 +68,12 @@ def test(args):
             'lrn_param { norm_region: %s local_size: 2 }' % region)
         Path(name + '.prototxt').write_text(proto)
         Path(name + '.caffemodel').write_bytes(b'')
-        result = subprocess.run([pnnx, name + '.prototxt', 'optlevel=2'], capture_output=True, text=True)
+        result = subprocess.run([pnnx, name + '.prototxt'], capture_output=True, text=True)
         assert result.returncode != 0 and 'LRN' in result.stderr, result.stderr
-        results.append(dict(name=name + '/diagnostic', passed=True))
-    report = dict(results=results, passed=sum(r['passed'] for r in results),
-                  failed=sum(not r['passed'] for r in results), skipped=0)
-    Path('results.json').write_text(json.dumps(report, indent=2) + '\n')
-    return report['failed'] == 0
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--pnnx', required=True)
     parser.add_argument('--output-dir', required=True)
-    exit(0 if test(parser.parse_args()) else 1)
+    test(parser.parse_args())

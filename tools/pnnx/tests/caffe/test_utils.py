@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import importlib.util
-import json
 import subprocess
 
 import ncnn
@@ -39,11 +38,12 @@ def inputs(shapes):
         for i, shape in enumerate(shapes))
 
 
-def convert(pnnx, model, prefix, fp16=0, optlevel=2, options=()):
-    run([pnnx, model, 'optlevel=%d' % optlevel, 'fp16=%d' % fp16,
-         'pnnxparam=' + prefix + '.pnnx.param', 'pnnxbin=' + prefix + '.pnnx.bin',
-         'pnnxpy=' + prefix + '_pnnx.py', 'ncnnparam=' + prefix + '.ncnn.param',
-         'ncnnbin=' + prefix + '.ncnn.bin', 'ncnnpy=' + prefix + '_ncnn.py', *options])
+def convert(pnnx, model, prefix, fp16=0, options=(), capture_output=False):
+    command = [pnnx, model, 'fp16=%d' % fp16,
+               'pnnxparam=' + prefix + '.pnnx.param', 'pnnxbin=' + prefix + '.pnnx.bin',
+               'pnnxpy=' + prefix + '_pnnx.py', 'ncnnparam=' + prefix + '.ncnn.param',
+               'ncnnbin=' + prefix + '.ncnn.bin', 'ncnnpy=' + prefix + '_ncnn.py', *options]
+    return subprocess.run(command, check=True, capture_output=capture_output, text=True)
 
 
 def load_module(path):
@@ -114,18 +114,8 @@ def inference(prefix, x, batch_axes=None, output_batch_axes=None):
     return pytorch, actual
 
 
-def run(command):
-    print('+ ' + ' '.join(str(x) for x in command), flush=True)
-    subprocess.run(command, check=True)
-
-
 def compare(name, actual, reference, fp16):
     assert actual.shape == reference.shape, (name, actual.shape, reference.shape)
     assert torch.isfinite(actual).all() and torch.isfinite(reference).all(), name
     atol, rtol = (1e-3, 1e-2) if fp16 else (1e-5, 1e-4)
-    error = (actual - reference).abs()
-    passed = bool(torch.all(error <= atol + rtol * reference.abs()))
-    result = dict(name=name, shape=list(actual.shape), max_abs_error=error.max().item() if error.numel() else 0.,
-                  atol=atol, rtol=rtol, passed=passed)
-    print(json.dumps(result), flush=True)
-    return result
+    assert_close(actual, reference, atol=atol, rtol=rtol, msg=name)

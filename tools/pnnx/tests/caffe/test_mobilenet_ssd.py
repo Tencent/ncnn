@@ -3,7 +3,6 @@
 
 import argparse
 import hashlib
-import json
 import os
 from pathlib import Path
 import shutil
@@ -37,12 +36,10 @@ def test(args):
     value = (cv2.resize(image, (300, 300)) - 127.5) * .007843
     x = torch.from_numpy(value.astype(np.float32).transpose(2, 0, 1).copy()).unsqueeze(0)
     os.chdir(output)
-    np.save('input.npy', x.numpy())
     torch.set_num_threads(1)
     # complete fp32 output from the original converter at ncnn 974dda373
     # label, confidence, xmin, ymin, xmax, ymax
     reference = torch.tensor([[15., 0.979482114, 0.028621614, 0.032767624, 0.993520319, 1.00186980]])
-    results = []
     for fp16 in (0, 1):
         prefix = 'mobilenet_ssd_fp%d' % fp16
         convert(pnnx, 'mobilenet_ssd.prototxt', prefix, fp16)
@@ -58,14 +55,9 @@ def test(args):
         assert actual.shape == pytorch.shape == reference.shape
         assert torch.equal(actual[:, 0], reference[:, 0])
         assert torch.equal(pytorch[:, 0], reference[:, 0])
-        results.append(compare(prefix + '/ncnn_vs_reference', actual, reference, fp16))
-        results.append(compare(prefix + '/torch_vs_reference', pytorch, reference, 0))
-        results.append(compare(prefix + '/ncnn_vs_torch', actual, pytorch, fp16))
-    report = dict(input='upstream images/000001.jpg; BGR resize 300x300; (x-127.5)*0.007843',
-                  results=results, passed=sum(r['passed'] for r in results),
-                  failed=sum(not r['passed'] for r in results), skipped=0)
-    Path('results.json').write_text(json.dumps(report, indent=2) + '\n')
-    return report['failed'] == 0
+        compare(prefix + '/ncnn_vs_reference', actual, reference, fp16)
+        compare(prefix + '/torch_vs_reference', pytorch, reference, 0)
+        compare(prefix + '/ncnn_vs_torch', actual, pytorch, fp16)
 
 
 if __name__ == '__main__':
@@ -73,4 +65,4 @@ if __name__ == '__main__':
     parser.add_argument('--pnnx', required=True)
     parser.add_argument('--model-dir', required=True)
     parser.add_argument('--output-dir', required=True)
-    exit(0 if test(parser.parse_args()) else 1)
+    test(parser.parse_args())

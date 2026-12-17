@@ -2,10 +2,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import argparse
-import json
 import math
 import os
-import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -558,7 +556,7 @@ def layout_cases(x):
     return cases
 
 
-def test_invalid_models(pnnx, x, results):
+def test_invalid_models(pnnx, x):
     # invalid inputs must fail as Caffe input, without falling back to ONNX
     errors = [('missing', None, None), ('malformed', 'layer {', b''),
               ('missing_weights', input_layer(x.shape), None),
@@ -592,7 +590,7 @@ def test_invalid_models(pnnx, x, results):
             Path(name + '.prototxt').write_text(proto)
         if weights is not None:
             Path(name + '.caffemodel').write_bytes(weights)
-        result = subprocess.run([pnnx, name + '.prototxt', 'optlevel=2'], capture_output=True, text=True)
+        result = subprocess.run([pnnx, name + '.prototxt'], capture_output=True, text=True)
         assert result.returncode != 0, (name, result.stdout, result.stderr)
         assert 'caffe' in result.stderr.lower(), (name, result.stderr)
         if name == 'unsupported':
@@ -604,10 +602,9 @@ def test_invalid_models(pnnx, x, results):
                 assert 'invalid_op' in result.stderr and 'caffe.' + kind in result.stderr, result.stderr
                 assert reason in result.stderr, result.stderr
                 assert result.stderr.count('caffe layer invalid_op') == 1, result.stderr
-        results.append(dict(name=name, passed=True))
 
 
-def test_model_path(pnnx, x, results):
+def test_model_path(pnnx, x):
     directory = Path('models.测试 with spaces')
     directory.mkdir(exist_ok=True)
     path = directory / 'network.v1.prototxt'
@@ -617,8 +614,8 @@ def test_model_path(pnnx, x, results):
     convert(pnnx, str(path), prefix)
     pytorch, actual = inference(prefix, x)
     assert len(pytorch) == len(actual) == 1
-    results.append(compare(prefix + '/torch', pytorch[0], x.relu(), 0))
-    results.append(compare(prefix + '/ncnn', actual[0], x[0].relu(), 0))
+    compare(prefix + '/torch', pytorch[0], x.relu(), 0)
+    compare(prefix + '/ncnn', actual[0], x[0].relu(), 0)
 
 
 def test(args):
@@ -641,10 +638,7 @@ def test(args):
     cases.extend(pointwise_cases(x))
     cases.extend(layout_cases(x))
 
-    results = []
     for name, proto, weights, value, reference, options in cases:
-        if args.filter and not re.search(args.filter, name):
-            continue
         Path(name + '.prototxt').write_text(proto)
         encoded = subprocess.run([protoc, '--proto_path=' + str(schema.parent), '--encode=caffe.NetParameter', str(schema)],
                                  input=weights.encode(), stdout=subprocess.PIPE, check=True).stdout
@@ -659,18 +653,12 @@ def test(args):
                 if name.startswith('Threshold'):
                     assert pytorch[i].dtype == ref.dtype == torch.float32
                     assert actual[i].dtype == torch.float32
-                results.append(compare(prefix + '/torch/%d' % i, pytorch[i], ref, 0))
+                compare(prefix + '/torch/%d' % i, pytorch[i], ref, 0)
                 # ncnn omits precisely the leading batch dimension
-                results.append(compare(prefix + '/ncnn/%d' % i, actual[i], ref[0], fp16))
+                compare(prefix + '/ncnn/%d' % i, actual[i], ref[0], fp16)
 
-    test_invalid_models(pnnx, x, results)
-    test_model_path(pnnx, x, results)
-
-    report = dict(results=results, passed=sum(r['passed'] for r in results),
-                  failed=sum(not r['passed'] for r in results),
-                  skipped=sum(bool(args.filter and not re.search(args.filter, c[0])) for c in cases))
-    Path('results.json').write_text(json.dumps(report, indent=2) + '\n')
-    return report['failed'] == 0
+    test_invalid_models(pnnx, x)
+    test_model_path(pnnx, x)
 
 
 if __name__ == '__main__':
@@ -679,5 +667,4 @@ if __name__ == '__main__':
     parser.add_argument('--protoc', required=True)
     parser.add_argument('--schema', required=True)
     parser.add_argument('--output-dir', required=True)
-    parser.add_argument('--filter', help='Run matching model names for debugging; omitted cases are reported as skipped')
-    exit(0 if test(parser.parse_args()) else 1)
+    test(parser.parse_args())

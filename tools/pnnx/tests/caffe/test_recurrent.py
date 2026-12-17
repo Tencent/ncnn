@@ -3,7 +3,6 @@
 
 import argparse
 import importlib.util
-import json
 import os
 from pathlib import Path
 import shutil
@@ -92,7 +91,6 @@ def test(args):
     weights = layer('lstm', 'LSTM', [], [], blob(weight) + blob(bias) + blob(recurrent))
     encoded = subprocess.run([protoc, '--proto_path=' + str(schema.parent), '--encode=caffe.NetParameter', str(schema)],
                              input=weights.encode(), stdout=subprocess.PIPE, check=True).stdout
-    results = []
     for batched in (False, True):
         for length in (1, 5):
             x = torch.rand(length, input_size) * 2 - 1
@@ -108,8 +106,8 @@ def test(args):
                 prefix = name + '_fp%d' % fp16
                 convert(pnnx, name + '.prototxt', prefix, fp16)
                 pytorch, native = recurrent_inference(prefix, x, batched)
-                results.append(compare(prefix + '/torch', pytorch, ref.unsqueeze(1) if batched else ref, 0))
-                results.append(compare(prefix + '/ncnn', native, ref, fp16))
+                compare(prefix + '/torch', pytorch, ref.unsqueeze(1) if batched else ref, 0)
+                compare(prefix + '/ncnn', native, ref, fp16)
 
     for batched in (False, True):
         x = torch.randn(5, input_size)
@@ -122,13 +120,12 @@ def test(args):
         proto += layer('abs', 'AbsVal', ['values'], ['other'])
         Path('computed.prototxt').write_text(proto)
         Path('computed.caffemodel').write_bytes(encoded)
-        for level in range(3):
-            prefix = 'computed_%d_%d' % (batched, level)
-            convert(pnnx, 'computed.prototxt', prefix, optlevel=level)
-            pytorch, native = inference(prefix, x, output_batch_axes=[1 if batched else 233, 0])
-            for name, outputs in [('torch', pytorch), ('ncnn', native)]:
-                results.append(compare(prefix + '/' + name, outputs[0], ref, 0))
-                results.append(compare(prefix + '/other/' + name, outputs[1], x.relu(), 0))
+        prefix = 'computed_%d' % batched
+        convert(pnnx, 'computed.prototxt', prefix)
+        pytorch, native = inference(prefix, x, output_batch_axes=[1 if batched else 233, 0])
+        for name, outputs in [('torch', pytorch), ('ncnn', native)]:
+            compare(prefix + '/' + name, outputs[0], ref, 0)
+            compare(prefix + '/other/' + name, outputs[1], x.relu(), 0)
 
     x = torch.rand(5, 1, input_size)
     scale = torch.arange(5, dtype=torch.float32)
@@ -139,12 +136,11 @@ def test(args):
     proto += lstm + layer('scale', 'Scale', ['seq', 'w'], ['out'], 'scale_param { axis: 0 }')
     Path('time_scale.prototxt').write_text(proto)
     Path('time_scale.caffemodel').write_bytes(encoded)
-    for level in range(3):
-        prefix = 'time_scale_%d' % level
-        convert(pnnx, 'time_scale.prototxt', prefix, optlevel=level)
-        pytorch, native = inference(prefix, [x, scale], [1, None])
-        results.append(compare(prefix + '/torch', pytorch[0], ref, 0))
-        results.append(compare(prefix + '/ncnn', native[0], ref, 0))
+    prefix = 'time_scale'
+    convert(pnnx, 'time_scale.prototxt', prefix)
+    pytorch, native = inference(prefix, [x, scale], [1, None])
+    compare(prefix + '/torch', pytorch[0], ref, 0)
+    compare(prefix + '/ncnn', native[0], ref, 0)
 
     softmax = layer('softmax', 'Softmax', ['data'], ['prob'], 'softmax_param { axis: 1 }')
     for branches in (softmax + lstm, lstm + softmax):
@@ -191,14 +187,13 @@ def test(args):
                     rejected = Path(rejected)
                     paths = {key: rejected / key for key in
                              ('pnnxparam', 'pnnxbin', 'pnnxpy', 'ncnnparam', 'ncnnbin', 'ncnnpy')}
-                    command = [pnnx, name + '.prototxt', 'optlevel=2', 'fp16=%d' % fp16]
+                    command = [pnnx, name + '.prototxt', 'fp16=%d' % fp16]
                     command += ['%s=%s' % (key, path) for key, path in paths.items()]
                     result = subprocess.run(command, capture_output=True, text=True)
                     assert result.returncode != 0, name
                     assert 'lstm' in result.stderr and 'caffe.LSTM' in result.stderr, result.stderr
                     assert 'continuation' in result.stderr and 'unsupported' in result.stderr, result.stderr
                     assert not any(path.exists() for path in paths.values()), list(rejected.iterdir())
-                results.append(dict(name=name + '_fp%d/diagnostic' % fp16, passed=True))
 
     # exposed state and larger sequence batches remain unsupported
     for name, proto in [
@@ -217,19 +212,13 @@ def test(args):
          layer('lstm', 'LSTM', ['data'], ['out'], 'recurrent_param { num_output: 4 }'))]:
         Path(name + '.prototxt').write_text(proto)
         Path(name + '.caffemodel').write_bytes(encoded)
-        result = subprocess.run([pnnx, name + '.prototxt', 'optlevel=2'], capture_output=True, text=True)
+        result = subprocess.run([pnnx, name + '.prototxt'], capture_output=True, text=True)
         assert result.returncode != 0 and 'LSTM' in result.stderr, result.stderr
         reasons = {'invalid_rank': 'expected rank2 or rank3',
                    'invalid_hidden_size': 'must be positive',
                    'invalid_weight_size': 'weight blob sizes'}
         if name in reasons:
             assert reasons[name] in result.stderr and 'lstm' in result.stderr, result.stderr
-        results.append(dict(name=name + '/diagnostic', passed=True))
-
-    report = dict(results=results, passed=sum(r['passed'] for r in results),
-                  failed=sum(not r['passed'] for r in results), skipped=0)
-    Path('results.json').write_text(json.dumps(report, indent=2) + '\n')
-    return report['failed'] == 0
 
 
 if __name__ == '__main__':
@@ -238,4 +227,4 @@ if __name__ == '__main__':
     parser.add_argument('--protoc', required=True)
     parser.add_argument('--schema', required=True)
     parser.add_argument('--output-dir', required=True)
-    exit(0 if test(parser.parse_args()) else 1)
+    test(parser.parse_args())

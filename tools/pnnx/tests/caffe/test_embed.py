@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import argparse
-import json
 import os
 from pathlib import Path
 import shutil
@@ -15,7 +14,6 @@ from test_utils import blob, compare, convert, inference, input_layer, layer
 
 def test_consumers(pnnx, protoc, schema):
     weight = torch.tensor([[-1., .5, 2.], [.25, -2., 1.5], [1., -.25, -1.]])
-    results = []
     for batched in (False, True):
         x = torch.tensor([0, 2], dtype=torch.int32)
         if batched:
@@ -90,9 +88,8 @@ def test_consumers(pnnx, protoc, schema):
                 convert(pnnx, name + '.prototxt', prefix, fp16)
                 pytorch, actual = inference(prefix, x, [0 if batched else None])
                 assert len(pytorch) == len(actual) == 1
-                results.append(compare(prefix + '/torch', pytorch[0], expected, 0))
-                results.append(compare(prefix + '/ncnn', actual[0], expected[0] if output_batched else expected, fp16))
-    return results
+                compare(prefix + '/torch', pytorch[0], expected, 0)
+                compare(prefix + '/ncnn', actual[0], expected[0] if output_batched else expected, fp16)
 
 
 def test(args):
@@ -106,7 +103,6 @@ def test(args):
     torch.set_num_threads(1)
     torch.manual_seed(0)
     weight, bias = torch.rand(7, 5), torch.rand(5)
-    results = []
     for batched in (False, True):
         for use_bias in (False, True):
             # caffe's float-valued integer indices become explicit int32 values
@@ -128,8 +124,8 @@ def test(args):
                 convert(pnnx, name + '.prototxt', prefix, fp16)
                 pytorch, actual = inference(prefix, x, [0 if batched else None])
                 assert len(pytorch) == len(actual) == 1
-                results.append(compare(prefix + '/torch', pytorch[0], ref, 0))
-                results.append(compare(prefix + '/ncnn', actual[0], ref[0] if batched else ref, fp16))
+                compare(prefix + '/torch', pytorch[0], ref, 0)
+                compare(prefix + '/ncnn', actual[0], ref[0] if batched else ref, fp16)
     for batched in (False, True):
         for routing in ('shared', 'split', 'nested_split'):
             x = torch.tensor([0, 6, 3, 0], dtype=torch.int32)
@@ -163,8 +159,8 @@ def test(args):
                 pytorch, actual = inference(prefix, x, [0 if batched else None])
                 assert len(pytorch) == len(actual) == len(references)
                 for i, ref in enumerate(references):
-                    results.append(compare(prefix + '/torch/%d' % i, pytorch[i], ref, 0))
-                    results.append(compare(prefix + '/ncnn/%d' % i, actual[i], ref[0] if batched else ref, fp16))
+                    compare(prefix + '/torch/%d' % i, pytorch[i], ref, 0)
+                    compare(prefix + '/ncnn/%d' % i, actual[i], ref[0] if batched else ref, fp16)
     # an identity-looking floating-point computation must not silently become
     # an integer-storage path. Reject mixed consumers before adapting the input
     for routing in ('computed', 'mixed', 'mixed_split'):
@@ -186,15 +182,10 @@ def test(args):
                                  input=weights.encode(), stdout=subprocess.PIPE, check=True).stdout
         Path(name + '.prototxt').write_text(proto)
         Path(name + '.caffemodel').write_bytes(encoded)
-        result = subprocess.run([pnnx, name + '.prototxt', 'optlevel=2', 'fp16=0'], capture_output=True, text=True)
+        result = subprocess.run([pnnx, name + '.prototxt', 'fp16=0'], capture_output=True, text=True)
         assert result.returncode != 0, (name, result.stdout, result.stderr)
         assert 'indices' in result.stderr and 'floating' in result.stderr, (name, result.stderr)
-        results.append(dict(name=name, passed=True))
-    results += test_consumers(pnnx, protoc, schema)
-    report = dict(results=results, passed=sum(r['passed'] for r in results),
-                  failed=sum(not r['passed'] for r in results), skipped=0)
-    Path('results.json').write_text(json.dumps(report, indent=2) + '\n')
-    return report['failed'] == 0
+    test_consumers(pnnx, protoc, schema)
 
 
 if __name__ == '__main__':
@@ -203,4 +194,4 @@ if __name__ == '__main__':
     parser.add_argument('--protoc', required=True)
     parser.add_argument('--schema', required=True)
     parser.add_argument('--output-dir', required=True)
-    exit(0 if test(parser.parse_args()) else 1)
+    test(parser.parse_args())
