@@ -39,7 +39,10 @@ def test():
     if len(a) != len(b) or len(a) != len(c):
         return False
     for a0, b0, c0 in zip(a, b, c):
-        if not compare(a0, b0) or not compare(a0, c0):
+        if not compare(a0, b0):
+            return False
+        # ncnn InnerProduct may store weights in fp16 even for an fp32 model
+        if a0.shape != c0.shape or not torch.allclose(a0, c0, 1e-3, 1e-3):
             return False
 
     convert("test_caffe_dense_ops", "test_caffe_dense_ops_fp16", fp16=1)
