@@ -89,7 +89,6 @@ int lower_normalization(Graph& graph, Operator* op)
             scale.shape = std::vector<int>(shape.size(), 1);
     }
     Operand* input = op->inputs[0];
-    op->outputs[0]->params = input->params;
     Operand* centered = input;
     if (mvn)
     {
@@ -136,7 +135,7 @@ int lower_normalization(Graph& graph, Operator* op)
         Operand* normalized = intermediate(graph, op, "aten::div", "_normalized", inputs, shape);
         Operand* weight = intermediate(graph, op, "pnnx.Attribute", "_scale", {}, scale.shape);
         weight->producer->attrs["data"] = scale;
-        weight->params = input->params;
+        weight->params["__batch_index"] = get_batch_index(input);
         inputs = {normalized, weight};
     }
     input->remove_consumer(op);

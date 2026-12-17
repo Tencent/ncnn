@@ -104,13 +104,9 @@ static int prepare_layer(Graph& graph, Operator* op)
     return -1;
 }
 
-static int input_batch_index(const Operator* op, size_t i)
+static int required_batch_index(const Operator* op, size_t i)
 {
     const int rank = (int)op->inputs[i]->shape.size();
-    if (op->type == "caffe.LSTM" && i == 0)
-        return rank == 2 ? 233 : 1;
-    if (op->type == "caffe.Scale" && i == 1)
-        return 233;
     if (op->type == "caffe.ROIPooling" || op->type == "caffe.PSROIPooling" || op->type == "caffe.ROIAlign")
         return i == 0 ? 0 : 233;
     if (op->type == "caffe.Python" && i == 2)
@@ -119,6 +115,25 @@ static int input_batch_index(const Operator* op, size_t i)
         return 0;
 
     return -1;
+}
+
+static int graph_input_batch_index(const Operator* op, size_t i)
+{
+    const std::string& type = op->type;
+    const int rank = (int)op->inputs[i]->shape.size();
+    if (type == "caffe.LSTM" && i == 0)
+        return rank == 2 ? 233 : 1;
+    if (type == "caffe.Scale" && i == 1)
+        return 233;
+    if (rank == 4)
+    {
+        if (type == "caffe.Convolution" || type == "caffe.ConvolutionDepthwise" || type == "caffe.DepthwiseConvolution" || type == "caffe.Deconvolution")
+            return 0;
+        if (type == "caffe.Pooling" || type == "caffe.BatchNorm" || type == "caffe.Interp" || type == "caffe.Reorg" || type == "caffe.ShuffleChannel" || type == "caffe.LRN")
+            return 0;
+    }
+
+    return required_batch_index(op, i);
 }
 
 static int prepare_input_batch_indices(Graph& graph)
@@ -133,7 +148,14 @@ static int prepare_input_batch_indices(Graph& graph)
             if (input->producer->type != "pnnx.Input")
                 continue;
 
-            const int batch_index = input_batch_index(op, i);
+            // a scale weight defaults to unbatched but can share an image input
+            if (op->type == "caffe.Scale" && i == 1 && input->shape.size() == 4)
+            {
+                input->params["__batch_index"] = 233;
+                continue;
+            }
+
+            const int batch_index = graph_input_batch_index(op, i);
             if (batch_index == -1)
                 continue;
 
@@ -167,7 +189,7 @@ int prepare_graph(Graph& graph)
         // a computed tensor already has a layout fixed by its producer
         for (size_t i = 0; i < op->inputs.size(); i++)
         {
-            const int batch_index = input_batch_index(op, i);
+            const int batch_index = required_batch_index(op, i);
             if (batch_index != -1 && batch_index != get_batch_index(op->inputs[i]))
             {
                 fprintf(stderr, "caffe layer %s (%s): incompatible batch axis for input %s\n", op->name.c_str(), op->type.c_str(), op->inputs[i]->name.c_str());

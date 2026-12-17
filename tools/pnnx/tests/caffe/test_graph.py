@@ -75,6 +75,48 @@ def test_shared_scale(pnnx):
         assert_close(native[1 - i], x[0] * w)
 
 
+def test_image_scale(pnnx, protoc, schema):
+    x = torch.rand(2, 3, 2, 2, 3)
+    w = torch.rand(3, 2, 2, 3)
+    weights = layer('conv', 'Convolution', [], [], blob(torch.eye(2).reshape(2, 2, 1, 1)))
+    encoded = subprocess.check_output([protoc, '--proto_path=' + str(schema.parent),
+                                       '--encode=caffe.NetParameter', str(schema)], input=weights.encode())
+    for split in (False, True):
+        proto = inputs([x.shape, w.shape])
+        if split:
+            proto += layer('split', 'Split', ['data1'], ['image', 'weight'])
+        conv = layer('conv', 'Convolution', ['image' if split else 'data1'], ['conv'],
+                     'convolution_param { num_output: 2 kernel_size: 1 bias_term: false }')
+        scale = layer('scale', 'Scale', ['data0', 'weight' if split else 'data1'], ['out'])
+        for i, branches in enumerate((conv + scale, scale + conv)):
+            name = 'image_scale_%d_%d' % (split, i)
+            Path(name + '.prototxt').write_text(proto + branches)
+            Path(name + '.caffemodel').write_bytes(encoded)
+            for level in range(3):
+                prefix = name + '_opt%d' % level
+                convert(pnnx, name + '.prototxt', prefix, optlevel=level)
+                outputs, native = inference(prefix, [x, w], output_batch_axes=[0, 0])
+                for result in (outputs, native):
+                    assert_close(result[i], w)
+                    assert_close(result[1 - i], x * w)
+
+
+def test_computed_scale(pnnx):
+    x = torch.rand(4, 1, 2, 3)
+    w = torch.randn(1, 2, 3)
+    proto = inputs([x.shape, w.shape])
+    proto += layer('sigmoid', 'Sigmoid', ['data1'], ['weight'])
+    proto += layer('scale', 'Scale', ['data0', 'weight'], ['out'])
+    Path('gate.prototxt').write_text(proto)
+    Path('gate.caffemodel').write_bytes(b'')
+    for level in range(3):
+        prefix = 'gate_%d' % level
+        convert(pnnx, 'gate.prototxt', prefix, optlevel=level)
+        outputs, native = inference(prefix, [x, w], output_batch_axes=[0])
+        assert_close(outputs[0], x * w.sigmoid())
+        assert_close(native[0], x * w.sigmoid())
+
+
 def test_batch_conflicts(pnnx):
     proto = inputs([(1, 1, 2, 3), (2, 3)])
     scale = layer('scale', 'Scale', ['data0', 'data1'], ['out'], 'scale_param { axis: 2 }')
@@ -182,6 +224,8 @@ if __name__ == '__main__':
     test_identity(pnnx)
     test_split_outputs(pnnx)
     test_shared_scale(pnnx)
+    test_image_scale(pnnx, protoc, schema)
+    test_computed_scale(pnnx)
     test_batch_conflicts(pnnx)
     test_argmax_export(pnnx)
     test_linear_batchnorm(pnnx, protoc, schema)

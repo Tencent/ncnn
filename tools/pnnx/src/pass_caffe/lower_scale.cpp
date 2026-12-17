@@ -145,12 +145,19 @@ static int lower_broadcast_scale(Graph& graph, Operator* op)
     Operand* weight;
     if (dynamic)
     {
-        // the scale tensor has no batch axis
         Operand* scale = op->inputs[1];
+        const int scale_batch_index = get_batch_index(scale);
+        if (scale_batch_index != 233 && scale_batch_index != 0)
+        {
+            fprintf(stderr, "caffe layer %s (%s): unsupported scale input batch axis %d\n", op->name.c_str(), op->type.c_str(), scale_batch_index);
+            return -1;
+        }
         Operator* reshape = graph.new_operator_before("Tensor.reshape", op->name + "_reshape", op);
         std::vector<int> weight_shape = broadcast;
-        // right-aligned broadcasting must keep the axes before a sequence batch
-        if (batch_index < axis)
+        // keep a singleton batch when the weight already carries a batch axis
+        // otherwise a same-shape reshape could lose the layout change
+        const bool batched = batch_index == 0 && scale_batch_index == 0;
+        if (!batched && batch_index < axis)
             weight_shape.erase(weight_shape.begin() + batch_index);
         reshape->params["shape"] = weight_shape;
         reshape->inputs = {scale};
@@ -160,7 +167,7 @@ static int lower_broadcast_scale(Graph& graph, Operator* op)
         weight->producer = reshape;
         weight->shape = reshape->params.at("shape").ai;
         weight->type = scale->type;
-        weight->params["__batch_index"] = 233;
+        weight->params["__batch_index"] = batched ? 0 : 233;
     }
     else
     {

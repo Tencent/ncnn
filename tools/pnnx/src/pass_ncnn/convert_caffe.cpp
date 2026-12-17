@@ -82,6 +82,27 @@ int convert_caffe(Graph& graph)
             // ncnn consumes a single box per layer
             expand_roi(graph, op);
         }
+        else if (op->type == "nn.LSTM")
+        {
+            Operand* input = op->inputs[0];
+            if (input->shape.size() != 3 || (input->params.count("__batch_index") && input->params.at("__batch_index").i == 1))
+                continue;
+
+            // isolate the sequence batch after level5 has removed same-shape reshapes
+            Operator* reshape = graph.new_operator_before("Tensor.reshape", op->name + "_batch", op);
+            Operand* out = graph.new_operand(op->name + "_batch");
+            reshape->params["shape"] = input->shape;
+            reshape->inputs = {input};
+            reshape->outputs = {out};
+            out->producer = reshape;
+            out->shape = input->shape;
+            out->type = input->type;
+            out->params["__batch_index"] = 1;
+            out->consumers.push_back(op);
+            input->remove_consumer(op);
+            input->consumers.push_back(reshape);
+            op->inputs[0] = out;
+        }
         else if (op->type == "caffe.ArgMax")
         {
             // native argmax includes allocation padding in its input length

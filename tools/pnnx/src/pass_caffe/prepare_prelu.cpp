@@ -25,7 +25,6 @@ int prepare_prelu(Graph& graph, Operator* op)
     }
     const std::vector<int> shape = op->inputs[0]->shape;
     op->outputs[0]->shape = shape;
-    op->outputs[0]->params = op->inputs[0]->params;
     const int channels = get_bool(op, "channel_shared", false) ? 1 : shape.size() > 1 ? shape[1] : 0;
     if (channels <= 0 || op->attrs.size() != 1 || !op->attrs.count("0") || op->attrs.at("0").elemcount() != channels)
     {
@@ -35,7 +34,7 @@ int prepare_prelu(Graph& graph, Operator* op)
     op->attrs.at("0").shape = {channels};
 
     Operand* input = op->inputs[0];
-    if (input->params.count("__batch_index") && input->params.at("__batch_index").i != 0)
+    if (get_batch_index(input) != 0)
     {
         // express channel-wise PReLU without assuming a leading batch axis
         Operator* slope = graph.new_operator_before("pnnx.Attribute", op->name + "_slope", op);
@@ -48,7 +47,7 @@ int prepare_prelu(Graph& graph, Operator* op)
         weight->producer = slope;
         weight->shape = slope->attrs.at("data").shape;
         weight->type = 1;
-        weight->params = input->params;
+        weight->params["__batch_index"] = get_batch_index(input);
 
         Operator* constant = graph.new_operator_before("prim::Constant", op->name + "_zero", op);
         constant->params["value"] = 0.f;
@@ -70,7 +69,7 @@ int prepare_prelu(Graph& graph, Operator* op)
             r->producer = clamp;
             r->shape = shape;
             r->type = 1;
-            r->params = input->params;
+            r->params["__batch_index"] = get_batch_index(input);
             parts[i] = r;
         }
         Operator* mul = graph.new_operator_before("aten::mul", op->name + "_scaled", op);
@@ -82,7 +81,7 @@ int prepare_prelu(Graph& graph, Operator* op)
         scaled->producer = mul;
         scaled->shape = shape;
         scaled->type = 1;
-        scaled->params = input->params;
+        scaled->params["__batch_index"] = get_batch_index(input);
 
         input->remove_consumer(op);
         op->inputs = {parts[0], scaled};

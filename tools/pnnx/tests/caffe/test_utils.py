@@ -73,7 +73,7 @@ def ncnn_inference(param, weight, x):
             return torch.from_numpy(np.array(out).copy())
 
 
-def inference(prefix, x, batch_axes=None):
+def inference(prefix, x, batch_axes=None, output_batch_axes=None):
     inputs = list(x) if isinstance(x, (tuple, list)) else [x]
     if batch_axes is None:
         batch_axes = [0] * len(inputs)
@@ -90,15 +90,27 @@ def inference(prefix, x, batch_axes=None):
         assert net.load_param(prefix + '.ncnn.param') == 0
         assert net.load_model(prefix + '.ncnn.bin') == 0
         assert len(net.input_names()) == len(inputs)
+        names = net.output_names()
+        if output_batch_axes is not None:
+            # keep all samples and restore the output axes in graph order
+            assert len(output_batch_axes) == len(names) == len(pytorch)
+            names = ['out%d' % i for i in range(len(pytorch))]
         actual = []
         with net.create_extractor() as ex:
             for name, value, axis in zip(net.input_names(), inputs, batch_axes):
-                tensor = value.select(axis, 0) if axis is not None else value
-                assert ex.input(name, ncnn.Mat(tensor.numpy()).clone()) == 0
-            for name in net.output_names():
+                if output_batch_axes is None:
+                    tensor = value.select(axis, 0) if axis is not None else value
+                    mat = ncnn.Mat(tensor.numpy())
+                else:
+                    mat = ncnn.Mat(value.numpy(), batch_index=axis if axis is not None else 233)
+                assert ex.input(name, mat.clone()) == 0
+            for i, name in enumerate(names):
                 ret, out = ex.extract(name)
                 assert ret == 0
-                actual.append(torch.from_numpy(np.array(out).copy()) if out.dims else torch.empty(0))
+                if output_batch_axes is None:
+                    actual.append(torch.from_numpy(np.array(out).copy()) if out.dims else torch.empty(0))
+                else:
+                    actual.append(torch.from_numpy(out.numpy(batch_index=output_batch_axes[i]).copy()))
     return pytorch, actual
 
 

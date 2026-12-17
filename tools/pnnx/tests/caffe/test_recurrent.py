@@ -111,6 +111,25 @@ def test(args):
                 results.append(compare(prefix + '/torch', pytorch, ref.unsqueeze(1) if batched else ref, 0))
                 results.append(compare(prefix + '/ncnn', native, ref, fp16))
 
+    for batched in (False, True):
+        x = torch.randn(5, input_size)
+        ref = reference(x.relu().numpy(), weight.numpy(), bias.numpy(), recurrent.numpy())
+        if batched:
+            x = x.unsqueeze(1)
+            ref = ref.unsqueeze(1)
+        proto = input_layer(x.shape) + layer('relu', 'ReLU', ['data'], ['values'])
+        proto += layer('lstm', 'LSTM', ['values'], ['out'], 'recurrent_param { num_output: 4 }')
+        proto += layer('abs', 'AbsVal', ['values'], ['other'])
+        Path('computed.prototxt').write_text(proto)
+        Path('computed.caffemodel').write_bytes(encoded)
+        for level in range(3):
+            prefix = 'computed_%d_%d' % (batched, level)
+            convert(pnnx, 'computed.prototxt', prefix, optlevel=level)
+            pytorch, native = inference(prefix, x, output_batch_axes=[1 if batched else 233, 0])
+            for name, outputs in [('torch', pytorch), ('ncnn', native)]:
+                results.append(compare(prefix + '/' + name, outputs[0], ref, 0))
+                results.append(compare(prefix + '/other/' + name, outputs[1], x.relu(), 0))
+
     x = torch.rand(5, 1, input_size)
     scale = torch.arange(5, dtype=torch.float32)
     ref = reference(x[:, 0].numpy(), weight.numpy(), bias.numpy(), recurrent.numpy())

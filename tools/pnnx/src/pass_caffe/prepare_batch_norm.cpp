@@ -26,7 +26,6 @@ int prepare_batch_norm(Graph& graph, Operator* op)
     }
     const std::vector<int>& shape = op->inputs[0]->shape;
     op->outputs[0]->shape = shape;
-    op->outputs[0]->params = op->inputs[0]->params;
     if (shape.size() < 2 || shape.size() > 5)
     {
         fprintf(stderr, "caffe layer %s (%s): expected input rank 2 through 5, got %zu\n", op->name.c_str(), op->type.c_str(), shape.size());
@@ -84,7 +83,7 @@ int prepare_batch_norm(Graph& graph, Operator* op)
     op->attrs["0"] = Attribute({channels}, mean);
     op->attrs["1"] = Attribute({channels}, var);
     Operand* input = op->inputs[0];
-    if (input->params.count("__batch_index") && input->params.at("__batch_index").i != 0)
+    if (get_batch_index(input) != 0)
     {
         // use broadcast affine values when the leading dimension is not a batch
         std::vector<float> weight(channels);
@@ -107,7 +106,7 @@ int prepare_batch_norm(Graph& graph, Operator* op)
             r->producer = attr;
             r->shape = broadcast;
             r->type = 1;
-            r->params = input->params;
+            r->params["__batch_index"] = get_batch_index(input);
             values[i] = r;
         }
         Operator* mul = graph.new_operator_before("aten::mul", op->name + "_scaled", op);
@@ -119,7 +118,7 @@ int prepare_batch_norm(Graph& graph, Operator* op)
         scaled->producer = mul;
         scaled->shape = shape;
         scaled->type = 1;
-        scaled->params = input->params;
+        scaled->params["__batch_index"] = get_batch_index(input);
 
         input->remove_consumer(op);
         op->inputs = {scaled, values[1]};
