@@ -322,9 +322,38 @@ jobs:
     - name: build
       run: |
         mkdir build && cd build
+        cat > simplegcov.js <<'JS'
+        Module['preRun'] = Module['preRun'] || [];
+        Module['preRun'].push(function() {
+            const fs = require('fs');
+            const path = require('path');
+            const build = path.dirname(__dirname);
+            const output = fs.mkdtempSync(path.join(build, 'gcov.'));
+
+            // keep each test's gcda files next to the matching gcno files
+            for (const dir of ['src', 'tests'])
+            {
+                const root = path.join(build, dir);
+                for (const file of fs.readdirSync(root, {recursive: true}))
+                {
+                    if (!file.endsWith('.gcno'))
+                        continue;
+
+                    const target = path.join(output, dir, file);
+                    fs.mkdirSync(path.dirname(target), {recursive: true});
+                    fs.linkSync(path.join(root, file), target);
+                }
+            }
+
+            // llvm embeds absolute paths in the instrumented objects
+            FS.mkdirTree(build);
+            FS.mount(NODEFS, {root: output}, build);
+        });
+        JS
+
         emcmake cmake -G Ninja -DCMAKE_BUILD_TYPE=Debug \
           -DCMAKE_CXX_FLAGS_DEBUG="-O1 -gline-tables-only" \
-          -DCMAKE_EXE_LINKER_FLAGS="-sERROR_ON_WASM_CHANGES_AFTER_LINK -sWASM_BIGINT" \
+          -DCMAKE_EXE_LINKER_FLAGS="-sERROR_ON_WASM_CHANGES_AFTER_LINK -sWASM_BIGINT -lnodefs.js --pre-js $PWD/simplegcov.js" \
           -DNCNN_THREADS=OFF -DNCNN_OPENMP=OFF -DNCNN_RUNTIME_CPU=OFF \
           -DNCNN_SSE2=OFF -DNCNN_AVX2=OFF -DNCNN_AVX=OFF \
           -DNCNN_BUILD_TESTS=ON -DNCNN_COVERAGE=ON -DNCNN_SIMPLEGCOV=ON ..
@@ -375,7 +404,16 @@ jobs:
     - name: test
       run: |
         cd build
-        TESTS_EXECUTABLE_LOADER=qemu-arm TESTS_EXECUTABLE_LOADER_ARGUMENTS="-cpu;cortex-m55" ctest --output-on-failure -j $(nproc)
+        # keep parallel test streams separate and preserve relative paths to examples
+        cat > run-mve.sh <<'SH'
+        #!/bin/sh
+        set -e
+        cd "$(mktemp -d ../gcov.XXXXXX)"
+        qemu-arm -cpu cortex-m55 "$@"
+        test -s coverage.gcfn
+        SH
+        chmod +x run-mve.sh
+        TESTS_EXECUTABLE_LOADER="$PWD/run-mve.sh" ctest --output-on-failure -j $(nproc)
 
     - name: lcov-collect
       run: |

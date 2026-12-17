@@ -7,27 +7,17 @@ endif()
 add_library(ncnntestutil STATIC testutil.cpp)
 target_link_libraries(ncnntestutil PUBLIC ncnn)
 
-set(ncnn_test_command ${CMAKE_COMMAND})
-if(NCNN_COVERAGE AND NCNN_SIMPLEGCOV)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
-        set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -lnodefs.js --pre-js \"${CMAKE_CURRENT_SOURCE_DIR}/simplegcov.js\"")
-        set_property(TARGET ncnntestutil APPEND PROPERTY INTERFACE_LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/simplegcov.js")
-    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        list(APPEND ncnn_test_command -DTEST_GCOV=ON)
-    endif()
-endif()
-
 macro(ncnn_add_test name)
     add_executable(test_${name} test_${name}.cpp)
     target_link_libraries(test_${name} PRIVATE ncnntestutil ncnn)
 
     if(${ARGC} GREATER 1)
         foreach(i ${ARGN})
-            add_test(NAME test_${name}_${i} COMMAND ${ncnn_test_command} -DTEST_EXECUTABLE=$<TARGET_FILE:test_${name}> -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/run_test.cmake)
+            add_test(NAME test_${name}_${i} COMMAND ${CMAKE_COMMAND} -DTEST_EXECUTABLE=$<TARGET_FILE:test_${name}> -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/run_test.cmake)
             set_tests_properties(test_${name}_${i} PROPERTIES ENVIRONMENT "TESTS_ARGUMENTS=${i}" COST 1)
         endforeach()
     else()
-        add_test(NAME test_${name} COMMAND ${ncnn_test_command} -DTEST_EXECUTABLE=$<TARGET_FILE:test_${name}> -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/run_test.cmake)
+        add_test(NAME test_${name} COMMAND ${CMAKE_COMMAND} -DTEST_EXECUTABLE=$<TARGET_FILE:test_${name}> -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/run_test.cmake)
     endif()
 
     # add test to a virtual project group
@@ -46,7 +36,7 @@ macro(ncnn_add_layer_test class)
             add_executable(${test_filename} ${test_file})
             target_link_libraries(${test_filename} PRIVATE ncnntestutil ncnn)
 
-            add_test(NAME ${test_filename} COMMAND ${ncnn_test_command} -DTEST_EXECUTABLE=$<TARGET_FILE:${test_filename}> -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/run_test.cmake)
+            add_test(NAME ${test_filename} COMMAND ${CMAKE_COMMAND} -DTEST_EXECUTABLE=$<TARGET_FILE:${test_filename}> -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/run_test.cmake)
 
             # add test to a virtual project group
             set_property(TARGET ${test_filename} PROPERTY FOLDER "tests")
