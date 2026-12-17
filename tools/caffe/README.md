@@ -4,6 +4,10 @@ Use [pnnx](https://github.com/pnnx/pnnx) to convert Caffe models to ncnn.
 It replaces the standalone `caffe2ncnn` tool. You can convert a model without
 installing Caffe.
 
+pnnx supports the Caffe V2 format (`layer`). For older models using `layers`,
+upgrade the network with Caffe's `upgrade_net_proto_text` and the weights
+with `upgrade_net_proto_binary` before conversion.
+
 ## Convert a model
 
 Place the deployment network and trained weights in the same directory with
