@@ -308,6 +308,48 @@ jobs:
         binary: /data/action/osd/codecov
         files: build/lcov.info
 
+  wasm-clang:
+    runs-on: ubuntu-latest
+    container: debian:trixie-slim
+    steps:
+    - name: emscripten
+      run: |
+        apt-get update
+        apt-get install -y --no-install-recommends git ca-certificates curl gnupg cmake ninja-build emscripten lcov
+
+    - uses: actions/checkout@v7
+
+    - name: build
+      run: |
+        mkdir build && cd build
+        emcmake cmake -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+          -DCMAKE_CXX_FLAGS_DEBUG="-O1 -gline-tables-only" \
+          -DCMAKE_EXE_LINKER_FLAGS="-sERROR_ON_WASM_CHANGES_AFTER_LINK -sWASM_BIGINT" \
+          -DNCNN_THREADS=OFF -DNCNN_OPENMP=OFF -DNCNN_RUNTIME_CPU=OFF \
+          -DNCNN_SSE2=OFF -DNCNN_AVX2=OFF -DNCNN_AVX=OFF \
+          -DNCNN_BUILD_TESTS=ON -DNCNN_COVERAGE=ON -DNCNN_SIMPLEGCOV=ON ..
+        cmake --build . --target tests/all -j $(nproc)
+
+    - name: test
+      run: |
+        cd build
+        TESTS_EXECUTABLE_LOADER=node ctest --output-on-failure -j $(nproc)
+
+    - name: lcov-collect
+      run: |
+        cd build
+        # llvm reports line zero for compiler-generated global initializers
+        lcov --gcov-tool llvm-cov-19 --gcov-tool gcov --rc derive_function_end_line=0 --ignore-errors format \
+          --include "$GITHUB_WORKSPACE/src/*" -d 'gcov.*' -c -j $(nproc) -o lcov.info
+
+    - name: codecov
+      uses: codecov/codecov-action@v6
+      with:
+        token: ${{ secrets.CODECOV_TOKEN }}
+        disable_search: true
+        plugins: noop
+        files: build/lcov.info
+
   elf-gcc-arm-mve:
     runs-on: ubuntu-latest
     container: debian:trixie-slim
@@ -333,16 +375,7 @@ jobs:
     - name: test
       run: |
         cd build
-        # keep parallel test streams separate and preserve relative paths to examples
-        cat > run-mve.sh <<'SH'
-        #!/bin/sh
-        set -e
-        cd "$(mktemp -d ../gcov.XXXXXX)"
-        qemu-arm -cpu cortex-m55 "$@"
-        test -s coverage.gcfn
-        SH
-        chmod +x run-mve.sh
-        TESTS_EXECUTABLE_LOADER="$PWD/run-mve.sh" ctest --output-on-failure -j $(nproc)
+        TESTS_EXECUTABLE_LOADER=qemu-arm TESTS_EXECUTABLE_LOADER_ARGUMENTS="-cpu;cortex-m55" ctest --output-on-failure -j $(nproc)
 
     - name: lcov-collect
       run: |

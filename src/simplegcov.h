@@ -10,6 +10,8 @@
 
 #include <stdint.h>
 
+// keep the output of each run separate and merge the counters on the host
+
 #ifdef __cplusplus
 extern "C" {
 #endif
