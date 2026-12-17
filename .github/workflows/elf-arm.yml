@@ -31,20 +31,19 @@ permissions:
 jobs:
   arm:
     runs-on: ubuntu-latest
-    container: debian:trixie-slim
     strategy:
       fail-fast: false
       matrix:
         cpu: [cortex-m0, cortex-m0plus, cortex-m3, cortex-m4, cortex-m7, cortex-m33, cortex-m55+nomve.fp, cortex-m55, cortex-m85]
     steps:
-    - name: arm-gnu-toolchain
-      run: |
-        apt-get update
-        apt-get install -y --no-install-recommends git ca-certificates cmake ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi
-
     - uses: actions/checkout@v7
       with:
         persist-credentials: false
+
+    - name: arm-gnu-toolchain
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi
 
     - name: build
       if: matrix.cpu == 'cortex-m85'
@@ -56,7 +55,7 @@ jobs:
     - name: build tests
       if: matrix.cpu != 'cortex-m85'
       run: |
-        apt-get install -y --no-install-recommends qemu-user
+        sudo apt-get install -y --no-install-recommends qemu-user
         mkdir build && cd build
 
         case "${{ matrix.cpu }}" in

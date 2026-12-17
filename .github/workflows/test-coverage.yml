@@ -388,14 +388,13 @@ jobs:
 
   elf-gcc-arm-mve:
     runs-on: ubuntu-latest
-    container: debian:trixie-slim
     steps:
+    - uses: actions/checkout@v7
+
     - name: arm-gnu-toolchain
       run: |
-        apt-get update
-        apt-get install -y --no-install-recommends git ca-certificates curl gnupg cmake ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi qemu-user lcov
-
-    - uses: actions/checkout@v7
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi qemu-user lcov
 
     - name: build
       run: |
