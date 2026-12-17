@@ -7,7 +7,6 @@ namespace pnnx {
 
 namespace caffe2pnnx {
 
-int prepare_power(Operator* op);
 void lower_power(Graph& graph);
 
 } // namespace caffe2pnnx

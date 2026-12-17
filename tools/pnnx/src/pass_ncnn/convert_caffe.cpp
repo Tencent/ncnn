@@ -186,7 +186,7 @@ int convert_caffe(Graph& graph, const std::vector<std::string>& module_operators
             if (input->shape.size() == 3 && (!input->params.count("__batch_index") || input->params.at("__batch_index").i != 1))
                 reshape_input(graph, op, input->shape, 1);
         }
-        else if ((op->type == "nn.Embedding" || op->type == "F.embedding") && op->inputs[0]->shape.size() == 1)
+        else if (op->type == "nn.Embedding" && op->inputs[0]->shape.size() == 1)
         {
             batch_embedding(graph, op);
         }

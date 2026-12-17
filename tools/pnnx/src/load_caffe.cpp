@@ -293,12 +293,6 @@ int load_caffe(const std::string& caffeprotopath, Graph& g,
     }
 
     std::map<std::string, Operand*> blobs;
-    std::set<std::string> blob_names;
-    for (int i = 0; i < net.input_size(); i++)
-        blob_names.insert(net.input(i));
-    for (int i = 0; i < net.layer_size(); i++)
-        for (int j = 0; j < net.layer(i).top_size(); j++)
-            blob_names.insert(net.layer(i).top(j));
     std::vector<std::pair<std::string, std::vector<int64_t> > > input_defs;
     if ((net.input_shape_size() && net.input_shape_size() != net.input_size()) || (net.input_dim_size() && net.input_dim_size() != net.input_size() * 4) || (net.input_shape_size() && net.input_dim_size()))
     {
@@ -390,11 +384,7 @@ int load_caffe(const std::string& caffeprotopath, Graph& g,
             fprintf(stderr, "caffe input shape is unknown for %s; provide inputshape\n", name.c_str());
             return -1;
         }
-        std::string input_name = "input" + std::to_string(i);
-        while (layer_names.count(input_name))
-            input_name += "_input";
-        layer_names.insert(input_name);
-        Operator* op = g.new_operator("pnnx.Input", input_name);
+        Operator* op = g.new_operator("pnnx.Input", "input" + std::to_string(i));
         Operand* r = g.new_operand(name);
         r->producer = op;
         r->type = 1;
@@ -447,11 +437,6 @@ int load_caffe(const std::string& caffeprotopath, Graph& g,
                     fprintf(stderr, "caffe layer %s (%s) duplicates top %s\n", layer.name().c_str(), layer.type().c_str(), name.c_str());
                     return -1;
                 }
-                std::string version_name = name + "_caffe_" + std::to_string(g.operands.size());
-                while (blob_names.count(version_name))
-                    version_name += "_inplace";
-                blob_names.insert(version_name);
-                it->second->name = version_name;
             }
             Operand* r = g.new_operand(name);
             r->producer = op;
@@ -504,22 +489,12 @@ int load_caffe(const std::string& caffeprotopath, Graph& g,
     }
 
     // resolve outputs before eliminating Silence and inplace identities
-    const std::vector<Operand*> operands = g.operands;
     int output_index = 0;
-    for (Operand* r : operands)
+    for (Operand* r : g.operands)
     {
         if (!r->consumers.empty())
             continue;
-        bool final_version = false;
-        for (const auto& it : blobs)
-            final_version |= it.second == r;
-        if (!final_version)
-            continue;
-        std::string output_name = "output" + std::to_string(output_index++);
-        while (layer_names.count(output_name))
-            output_name += "_output";
-        layer_names.insert(output_name);
-        Operator* op = g.new_operator("pnnx.Output", output_name);
+        Operator* op = g.new_operator("pnnx.Output", "output" + std::to_string(output_index++));
         op->inputs.push_back(r);
         r->consumers.push_back(op);
     }
@@ -548,7 +523,7 @@ int load_caffe(const std::string& caffeprotopath, Graph& g,
     for (size_t i = 0; i < g.ops.size(); i++)
         g.ops[i]->name = caffe_identifier(g.ops[i]->name, i);
     for (size_t i = 0; i < g.operands.size(); i++)
-        g.operands[i]->name = caffe_identifier(g.operands[i]->name, i);
+        g.operands[i]->name = std::to_string(i);
 
     return 0;
 }

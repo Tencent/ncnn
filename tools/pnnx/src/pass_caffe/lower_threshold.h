@@ -7,7 +7,6 @@ namespace pnnx {
 
 namespace caffe2pnnx {
 
-int prepare_threshold(Operator* op);
 void lower_threshold(Graph& graph);
 
 } // namespace caffe2pnnx

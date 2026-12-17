@@ -12,8 +12,6 @@
 #include "pass_caffe/lower_threshold.h"
 #include "pass_caffe/prepare_embed.h"
 #include "pass_caffe/prepare_graph.h"
-#include "pass_level3.h"
-#include "pass_level4.h"
 
 namespace pnnx {
 
@@ -35,7 +33,7 @@ int pass_caffe(Graph& graph)
     return 0;
 }
 
-int prepare_caffe_export(Graph& graph, int optlevel, bool& export_onnx)
+int prepare_caffe_export(const Graph& graph, bool& export_onnx)
 {
     for (const Operator* op : graph.ops)
     {
@@ -54,13 +52,6 @@ int prepare_caffe_export(Graph& graph, int optlevel, bool& export_onnx)
 
     if (!export_onnx)
         fprintf(stderr, "Caffe extension operators are not supported by ONNX export, skip saving onnx\n");
-
-    // lower tensor lists and arithmetic expressions even at optlevel 0
-    if (optlevel < 1)
-    {
-        pass_level3(graph, {}, "");
-        pass_level4(graph);
-    }
 
     return 0;
 }

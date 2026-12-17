@@ -65,9 +65,9 @@ int prepare_embed(Operator* op)
         fprintf(stderr, "caffe layer %s (%s): require positive input_dim/num_output and int32 rank1/2 indices; input_dim=%d num_output=%d dtype=%d rank=%zu\n", op->name.c_str(), op->type.c_str(), vocabulary, outputs, input->type, input->shape.size());
         return -1;
     }
-    if (op->attrs.size() != (bias ? 2u : 1u) || !op->attrs.count("0") || op->attrs.at("0").elemcount() != (int64_t)vocabulary * outputs)
+    if (op->attrs.size() != (bias ? 2u : 1u) || op->attrs.at("0").elemcount() != (int64_t)vocabulary * outputs)
     {
-        fprintf(stderr, "caffe layer %s (%s): bias_term=%d requires %d blobs and weight elements=%lld; got blobs=%zu weight elements=%lld (-1 means missing)\n", op->name.c_str(), op->type.c_str(), bias, bias ? 2 : 1, (long long)vocabulary * outputs, op->attrs.size(), op->attrs.count("0") ? (long long)op->attrs.at("0").elemcount() : -1LL);
+        fprintf(stderr, "caffe layer %s (%s): bias_term=%d requires %d blobs and weight elements=%lld; got blobs=%zu weight elements=%lld (-1 means missing)\n", op->name.c_str(), op->type.c_str(), bias, bias ? 2 : 1, (long long)vocabulary * outputs, op->attrs.size(), op->attrs.empty() ? -1LL : (long long)op->attrs.at("0").elemcount());
         return -1;
     }
     Attribute weight = op->attrs.at("0");
@@ -75,17 +75,14 @@ int prepare_embed(Operator* op)
     Attribute bias_data;
     if (bias)
     {
-        if (!op->attrs.count("1") || op->attrs.at("1").elemcount() != outputs)
+        if (op->attrs.at("1").elemcount() != outputs)
         {
-            fprintf(stderr, "caffe layer %s (%s): bias blob 1 elements=%lld (-1 means missing), expected %d\n", op->name.c_str(), op->type.c_str(), op->attrs.count("1") ? (long long)op->attrs.at("1").elemcount() : -1LL, outputs);
+            fprintf(stderr, "caffe layer %s (%s): bias blob 1 elements=%lld, expected %d\n", op->name.c_str(), op->type.c_str(), (long long)op->attrs.at("1").elemcount(), outputs);
             return -1;
         }
         bias_data = op->attrs.at("1");
         bias_data.shape = {outputs};
     }
-    // embed indices use integer storage at the model boundary in ncnn
-    input->type = 4;
-    const int batch_index = get_batch_index(input);
     std::vector<int> shape = input->shape;
     shape.push_back(outputs);
     op->params.clear();
@@ -95,7 +92,6 @@ int prepare_embed(Operator* op)
     if (bias)
         op->attrs["1"] = bias_data;
     op->outputs[0]->shape = shape;
-    op->outputs[0]->params["__batch_index"] = batch_index;
     return 0;
 }
 

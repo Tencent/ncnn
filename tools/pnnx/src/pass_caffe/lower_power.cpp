@@ -6,38 +6,9 @@
 #include "parameter.h"
 #include "pass_level2.h"
 
-#include <stdio.h>
-
 namespace pnnx {
 
 namespace caffe2pnnx {
-
-int prepare_power(Operator* op)
-{
-    if (op->inputs.size() != 1 || op->outputs.size() != 1)
-    {
-        fprintf(stderr, "caffe layer %s (%s): expected one input and one output, got %zu and %zu\n", op->name.c_str(), op->type.c_str(), op->inputs.size(), op->outputs.size());
-        return -1;
-    }
-    if (!has_known_shape(op->inputs[0]))
-    {
-        fprintf(stderr, "caffe layer %s (%s): input shape is unknown; provide inputshape\n", op->name.c_str(), op->type.c_str());
-        return -1;
-    }
-    const std::vector<int> shape = op->inputs[0]->shape;
-    op->outputs[0]->shape = shape;
-    const float power = get_float(op, "power", 1.f);
-    const float scale = get_float(op, "scale", 1.f);
-    const float shift = get_float(op, "shift", 0.f);
-    op->params.clear();
-    op->params["power"] = power;
-    op->params["scale"] = scale;
-    op->params["shift"] = shift;
-    // fixed integer powers are rewritten after source shape propagation
-    // other exponents retain the native Power path for negative-base powf
-    op->outputs[0]->params = op->inputs[0]->params;
-    return 0;
-}
 
 class lower_power_1_pass : public GraphRewriterPass
 {

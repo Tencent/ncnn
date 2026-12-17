@@ -99,7 +99,6 @@ int lower_argmax(Operator* op)
         op->params["shape"] = output_shape;
     }
     op->outputs[0]->shape = output_shape;
-    op->outputs[0]->type = 1;
     op->outputs[0]->params["__batch_index"] = output_shape.size() == 1 ? 233 : 0;
     return 0;
 }

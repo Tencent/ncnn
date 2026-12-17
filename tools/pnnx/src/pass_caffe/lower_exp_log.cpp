@@ -7,41 +7,10 @@
 #include "pass_level2.h"
 
 #include <cmath>
-#include <stdio.h>
 
 namespace pnnx {
 
 namespace caffe2pnnx {
-
-int prepare_exp_log(Operator* op)
-{
-    if (op->inputs.size() != 1 || op->outputs.size() != 1)
-    {
-        fprintf(stderr, "caffe layer %s (%s): expected one input and one output, got %zu and %zu\n", op->name.c_str(), op->type.c_str(), op->inputs.size(), op->outputs.size());
-        return -1;
-    }
-    if (!has_known_shape(op->inputs[0]))
-    {
-        fprintf(stderr, "caffe layer %s (%s): input shape is unknown; provide inputshape\n", op->name.c_str(), op->type.c_str());
-        return -1;
-    }
-    const bool exp = op->type == "caffe.Exp";
-    const float base = get_float(op, "base", -1.f);
-    const float scale = get_float(op, "scale", 1.f);
-    const float shift = get_float(op, "shift", 0.f);
-    if (base != -1.f && (base <= 0.f || (!exp && base == 1.f)))
-    {
-        fprintf(stderr, "caffe layer %s (%s): base must be -1 or positive, and Log base cannot be 1; got %g\n", op->name.c_str(), op->type.c_str(), base);
-        return -1;
-    }
-    op->outputs[0]->shape = op->inputs[0]->shape;
-    op->params.clear();
-    op->params["base"] = base;
-    op->params["scale"] = scale;
-    op->params["shift"] = shift;
-    op->outputs[0]->params = op->inputs[0]->params;
-    return 0;
-}
 
 class lower_exp_pass : public GraphRewriterPass
 {

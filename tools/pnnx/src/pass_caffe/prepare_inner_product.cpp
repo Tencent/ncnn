@@ -46,11 +46,6 @@ int prepare_inner_product(Graph& graph, Operator* op)
         fprintf(stderr, "caffe layer %s (%s): bias_term=%d requires %d weight blobs, got %zu\n", op->name.c_str(), op->type.c_str(), bias, bias ? 2 : 1, op->attrs.size());
         return -1;
     }
-    if (op->attrs.find("0") == op->attrs.end())
-    {
-        fprintf(stderr, "caffe layer %s (%s): missing weight blob 0\n", op->name.c_str(), op->type.c_str());
-        return -1;
-    }
     int features = 1;
     for (size_t i = axis; i < shape.size(); i++)
     {
@@ -85,11 +80,6 @@ int prepare_inner_product(Graph& graph, Operator* op)
     Attribute bias_data;
     if (bias)
     {
-        if (op->attrs.find("1") == op->attrs.end())
-        {
-            fprintf(stderr, "caffe layer %s (%s): bias_term=true requires bias blob 1\n", op->name.c_str(), op->type.c_str());
-            return -1;
-        }
         if (op->attrs.at("1").elemcount() != outputs)
         {
             fprintf(stderr, "caffe layer %s (%s): bias blob 1 has %lld elements, expected %d\n", op->name.c_str(), op->type.c_str(), (long long)op->attrs.at("1").elemcount(), outputs);

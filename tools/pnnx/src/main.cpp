@@ -568,7 +568,7 @@ int main(int argc, char** argv)
 
 #if BUILD_CAFFE2PNNX
     bool export_onnx = true;
-    if (is_caffe && pnnx::prepare_caffe_export(pnnx_graph, optlevel, export_onnx) != 0)
+    if (is_caffe && pnnx::prepare_caffe_export(pnnx_graph, export_onnx) != 0)
         return -1;
 #endif
 

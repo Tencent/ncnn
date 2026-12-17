@@ -56,7 +56,7 @@ int lower_lstm(Graph& graph, Operator* op)
         fprintf(stderr, "caffe layer %s (%s): sequence length=%d input_size=%d num_output=%d must be positive\n", op->name.c_str(), op->type.c_str(), shape[0], input_size, hidden_size);
         return -1;
     }
-    if (op->attrs.size() != 3 || !op->attrs.count("0") || !op->attrs.count("1") || !op->attrs.count("2"))
+    if (op->attrs.size() != 3)
     {
         fprintf(stderr, "caffe layer %s (%s): expected input weight, bias and recurrent weight blobs 0/1/2, got %zu blobs\n", op->name.c_str(), op->type.c_str(), op->attrs.size());
         return -1;

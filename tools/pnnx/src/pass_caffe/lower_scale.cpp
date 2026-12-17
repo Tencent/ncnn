@@ -37,11 +37,6 @@ static int prepare_channel_scale(Operator* op)
         fprintf(stderr, "caffe layer %s (%s): bias_term=%d requires %d affine blobs, got %zu\n", op->name.c_str(), op->type.c_str(), bias, bias ? 2 : 1, op->attrs.size());
         return -1;
     }
-    if (!op->attrs.count("0"))
-    {
-        fprintf(stderr, "caffe layer %s (%s): missing scale blob 0\n", op->name.c_str(), op->type.c_str());
-        return -1;
-    }
     if (op->attrs.at("0").elemcount() != channels)
     {
         fprintf(stderr, "caffe layer %s (%s): scale blob 0 has %lld elements, expected %d channels\n", op->name.c_str(), op->type.c_str(), (long long)op->attrs.at("0").elemcount(), channels);
@@ -52,11 +47,6 @@ static int prepare_channel_scale(Operator* op)
     Attribute bias_data({channels}, std::vector<float>(channels, 0.f));
     if (bias)
     {
-        if (!op->attrs.count("1"))
-        {
-            fprintf(stderr, "caffe layer %s (%s): bias_term=true requires bias blob 1\n", op->name.c_str(), op->type.c_str());
-            return -1;
-        }
         if (op->attrs.at("1").elemcount() != channels)
         {
             fprintf(stderr, "caffe layer %s (%s): bias blob 1 has %lld elements, expected %d channels\n", op->name.c_str(), op->type.c_str(), (long long)op->attrs.at("1").elemcount(), channels);
@@ -130,11 +120,6 @@ static int lower_broadcast_scale(Graph& graph, Operator* op)
     }
     for (size_t i = 0; i < op->attrs.size(); i++)
     {
-        if (!op->attrs.count(std::to_string(i)))
-        {
-            fprintf(stderr, "caffe layer %s (%s): missing affine blob %zu\n", op->name.c_str(), op->type.c_str(), i);
-            return -1;
-        }
         if (op->attrs.at(std::to_string(i)).elemcount() != count)
         {
             fprintf(stderr, "caffe layer %s (%s): affine blob %zu has %lld elements, expected %d\n", op->name.c_str(), op->type.c_str(), i, (long long)op->attrs.at(std::to_string(i)).elemcount(), count);

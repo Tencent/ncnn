@@ -41,11 +41,6 @@ int prepare_batch_norm(Graph& graph, Operator* op)
         fprintf(stderr, "caffe layer %s (%s): expected 2 or 3 statistic blobs, got %zu\n", op->name.c_str(), op->type.c_str(), op->attrs.size());
         return -1;
     }
-    if (!op->attrs.count("0") || !op->attrs.count("1"))
-    {
-        fprintf(stderr, "caffe layer %s (%s): missing mean blob 0 or variance blob 1 (present=%d,%d)\n", op->name.c_str(), op->type.c_str(), (int)op->attrs.count("0"), (int)op->attrs.count("1"));
-        return -1;
-    }
     if (!get_bool(op, "use_global_stats", true))
     {
         fprintf(stderr, "caffe layer %s (%s): use_global_stats=false is not supported for inference\n", op->name.c_str(), op->type.c_str());
@@ -55,11 +50,6 @@ int prepare_batch_norm(Graph& graph, Operator* op)
     if (op->attrs.at("0").elemcount() != channels || op->attrs.at("1").elemcount() != channels)
     {
         fprintf(stderr, "caffe layer %s (%s): mean/variance blobs have %lld/%lld elements, expected %d each\n", op->name.c_str(), op->type.c_str(), (long long)op->attrs.at("0").elemcount(), (long long)op->attrs.at("1").elemcount(), channels);
-        return -1;
-    }
-    if (op->attrs.size() == 3 && !op->attrs.count("2"))
-    {
-        fprintf(stderr, "caffe layer %s (%s): missing statistic scale-factor blob 2\n", op->name.c_str(), op->type.c_str());
         return -1;
     }
     if (op->attrs.size() == 3 && op->attrs.at("2").elemcount() != 1)

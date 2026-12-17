@@ -7,7 +7,6 @@ namespace pnnx {
 
 namespace caffe2pnnx {
 
-int prepare_exp_log(Operator* op);
 void lower_exp_log(Graph& graph);
 
 } // namespace caffe2pnnx

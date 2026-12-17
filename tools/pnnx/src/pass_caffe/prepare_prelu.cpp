@@ -26,9 +26,9 @@ int prepare_prelu(Graph& graph, Operator* op)
     const std::vector<int> shape = op->inputs[0]->shape;
     op->outputs[0]->shape = shape;
     const int channels = get_bool(op, "channel_shared", false) ? 1 : shape.size() > 1 ? shape[1] : 0;
-    if (channels <= 0 || op->attrs.size() != 1 || !op->attrs.count("0") || op->attrs.at("0").elemcount() != channels)
+    if (channels <= 0 || op->attrs.size() != 1 || op->attrs.at("0").elemcount() != channels)
     {
-        fprintf(stderr, "caffe layer %s (%s): PReLU requires positive channel count and one matching slope blob 0; channels=%d blobs=%zu slope elements=%lld (-1 means missing)\n", op->name.c_str(), op->type.c_str(), channels, op->attrs.size(), op->attrs.count("0") ? (long long)op->attrs.at("0").elemcount() : -1LL);
+        fprintf(stderr, "caffe layer %s (%s): PReLU requires positive channel count and one matching slope blob 0; channels=%d blobs=%zu slope elements=%lld (-1 means missing)\n", op->name.c_str(), op->type.c_str(), channels, op->attrs.size(), op->attrs.empty() ? -1LL : (long long)op->attrs.at("0").elemcount());
         return -1;
     }
     op->attrs.at("0").shape = {channels};

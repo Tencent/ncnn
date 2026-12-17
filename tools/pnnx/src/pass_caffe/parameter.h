@@ -12,12 +12,6 @@ namespace pnnx {
 
 namespace caffe2pnnx {
 
-static inline bool has_known_shape(const Operand* operand)
-{
-    // an earlier layer may have inferred a scalar
-    return !operand->shape.empty() || operand->params.count("__caffe_shape_known") != 0;
-}
-
 static inline int get_batch_index(const Operand* operand)
 {
     auto it = operand->params.find("__batch_index");

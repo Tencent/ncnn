@@ -78,9 +78,9 @@ int lower_normalization(Graph& graph, Operator* op)
     {
         const bool shared = get_bool(op, "channel_shared", true);
         const int channels = shared ? 1 : shape[1];
-        if (op->attrs.size() != 1 || !op->attrs.count("0") || op->attrs.at("0").elemcount() != channels)
+        if (op->attrs.size() != 1 || op->attrs.at("0").elemcount() != channels)
         {
-            fprintf(stderr, "caffe layer %s (%s): Normalize requires one scale blob 0 with %d elements (channel_shared=%d); blobs=%zu scale_elements=%lld (-1 means missing)\n", op->name.c_str(), op->type.c_str(), channels, shared, op->attrs.size(), op->attrs.count("0") ? (long long)op->attrs.at("0").elemcount() : -1LL);
+            fprintf(stderr, "caffe layer %s (%s): Normalize requires one scale blob 0 with %d elements (channel_shared=%d); blobs=%zu scale_elements=%lld (-1 means missing)\n", op->name.c_str(), op->type.c_str(), channels, shared, op->attrs.size(), op->attrs.empty() ? -1LL : (long long)op->attrs.at("0").elemcount());
             return -1;
         }
         scale = op->attrs.at("0");

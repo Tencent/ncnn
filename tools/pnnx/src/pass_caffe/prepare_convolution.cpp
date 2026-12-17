@@ -70,7 +70,7 @@ int prepare_convolution(Operator* op)
             fprintf(stderr, "caffe layer %s (%s): invalid spatial dimension %d kernel=%d stride=%d dilation=%d pad=%d\n", op->name.c_str(), op->type.c_str(), i, kernel[i], stride[i], dilation[i], pad[i]);
             return -1;
         }
-    if (op->attrs.size() != (bias ? 2u : 1u) || op->attrs.find("0") == op->attrs.end())
+    if (op->attrs.size() != (bias ? 2u : 1u))
     {
         fprintf(stderr, "caffe layer %s (%s): bias_term=%d requires %d blobs including weight blob 0, got %zu blobs\n", op->name.c_str(), op->type.c_str(), bias, bias ? 2 : 1, op->attrs.size());
         return -1;
@@ -101,9 +101,9 @@ int prepare_convolution(Operator* op)
     Attribute bias_data;
     if (bias)
     {
-        if (op->attrs.find("1") == op->attrs.end() || op->attrs.at("1").elemcount() != outputs)
+        if (op->attrs.at("1").elemcount() != outputs)
         {
-            fprintf(stderr, "caffe layer %s (%s): bias blob 1 has %lld elements (-1 means missing), expected %d\n", op->name.c_str(), op->type.c_str(), op->attrs.count("1") ? (long long)op->attrs.at("1").elemcount() : -1LL, outputs);
+            fprintf(stderr, "caffe layer %s (%s): bias blob 1 has %lld elements, expected %d\n", op->name.c_str(), op->type.c_str(), (long long)op->attrs.at("1").elemcount(), outputs);
             return -1;
         }
         bias_data = op->attrs.at("1");

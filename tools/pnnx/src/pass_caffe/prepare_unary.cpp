@@ -201,13 +201,7 @@ int prepare_unary(Operator* op)
         return -1;
     }
     const std::string& type = op->type;
-    const Operand* input = op->inputs[0];
-    if (!has_known_shape(input))
-    {
-        fprintf(stderr, "caffe layer %s (%s): input shape is unknown; provide inputshape\n", op->name.c_str(), type.c_str());
-        return -1;
-    }
-    op->outputs[0]->shape = input->shape;
+    op->outputs[0]->shape = op->inputs[0]->shape;
 
     if (type == "caffe.Dropout")
         return prepare_dropout(op);
@@ -224,7 +218,34 @@ int prepare_unary(Operator* op)
     if (type == "caffe.Tile")
         return prepare_tile(op);
 
-    if (type == "caffe.AbsVal" || type == "caffe.Sigmoid" || type == "caffe.TanH")
+    if (type == "caffe.Exp" || type == "caffe.Log" || type == "caffe.Power")
+    {
+        if (type == "caffe.Power")
+        {
+            if (!op->has_param("power"))
+                op->params["power"] = 1.f;
+        }
+        else
+        {
+            const float base = get_float(op, "base", -1.f);
+            if (base != -1.f && (base <= 0.f || (type == "caffe.Log" && base == 1.f)))
+            {
+                fprintf(stderr, "caffe layer %s (%s): base must be -1 or positive, and Log base cannot be 1; got %g\n", op->name.c_str(), type.c_str(), base);
+                return -1;
+            }
+            op->params["base"] = base;
+        }
+        if (!op->has_param("scale"))
+            op->params["scale"] = 1.f;
+        if (!op->has_param("shift"))
+            op->params["shift"] = 0.f;
+    }
+    else if (type == "caffe.Threshold")
+    {
+        if (!op->has_param("threshold"))
+            op->params["threshold"] = 0.f;
+    }
+    else if (type == "caffe.AbsVal" || type == "caffe.Sigmoid" || type == "caffe.TanH")
     {
         op->type = type == "caffe.AbsVal" ? "aten::abs" : type == "caffe.Sigmoid" ? "aten::sigmoid" : "aten::tanh";
         op->params.clear();

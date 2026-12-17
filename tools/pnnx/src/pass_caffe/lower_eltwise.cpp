@@ -30,22 +30,15 @@ static Operand* arithmetic(Graph& graph, Operator* before, const char* type, con
         input->consumers.push_back(op);
     Operand* output = graph.new_operand(op->name);
     output->producer = op;
-    output->type = 1;
-    if (tensor)
-    {
-        output->shape = tensor->shape;
-        output->type = tensor->type;
-        output->params = tensor->params;
-    }
+    output->shape = tensor->shape;
+    output->type = tensor->type;
+    output->params = tensor->params;
     op->outputs.push_back(output);
     return output;
 }
 
 static void replace_arithmetic(Operator* op, const char* type, const std::vector<Operand*>& inputs)
 {
-    op->outputs[0]->shape = op->inputs[0]->shape;
-    op->outputs[0]->type = op->inputs[0]->type;
-    op->outputs[0]->params = op->inputs[0]->params;
     for (Operand* input : op->inputs)
         input->remove_consumer(op);
     op->type = type;
@@ -58,9 +51,9 @@ static void replace_arithmetic(Operator* op, const char* type, const std::vector
 
 int lower_eltwise(Graph& graph, Operator* op)
 {
-    if (op->inputs.empty() || op->outputs.size() != 1 || !has_known_shape(op->inputs[0]))
+    if (op->inputs.empty() || op->outputs.size() != 1)
     {
-        fprintf(stderr, "caffe layer %s (%s): Eltwise requires nonempty inputs, one output and known shape; inputs=%zu outputs=%zu input_rank=%zu (provide inputshape if unknown)\n", op->name.c_str(), op->type.c_str(), op->inputs.size(), op->outputs.size(), op->inputs.empty() ? 0u : op->inputs[0]->shape.size());
+        fprintf(stderr, "caffe layer %s (%s): expected nonempty inputs and one output, got %zu and %zu\n", op->name.c_str(), op->type.c_str(), op->inputs.size(), op->outputs.size());
         return -1;
     }
     const std::vector<int> shape = op->inputs[0]->shape;
@@ -74,11 +67,6 @@ int lower_eltwise(Graph& graph, Operator* op)
     }
     for (Operand* input : op->inputs)
     {
-        if (!has_known_shape(input))
-        {
-            fprintf(stderr, "caffe layer %s (%s): input %s shape is unknown; provide inputshape\n", op->name.c_str(), op->type.c_str(), input->name.c_str());
-            return -1;
-        }
         if (get_batch_index(input) != get_batch_index(op->inputs[0]))
         {
             fprintf(stderr, "caffe layer %s (%s): input %s has a different batch axis from %s\n", op->name.c_str(), op->type.c_str(), input->name.c_str(), op->inputs[0]->name.c_str());

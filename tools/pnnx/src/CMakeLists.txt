@@ -818,7 +818,6 @@ if(PROTOBUF_FOUND)
 
     add_library(caffe2pnnx OBJECT ${caffe2pnnx_SRCS})
     target_link_libraries(caffe2pnnx PRIVATE caffeproto)
-    target_compile_definitions(caffe2pnnx PRIVATE BUILD_CAFFE2PNNX)
     target_compile_options(caffe2pnnx PUBLIC "${TORCH_CXX_FLAGS}")
 
     message(STATUS "Building with caffe2pnnx")

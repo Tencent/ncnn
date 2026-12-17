@@ -5,19 +5,15 @@
 
 #include "eliminate_split.h"
 #include "lower_argmax.h"
-#include "lower_bnll.h"
 #include "lower_concat.h"
 #include "lower_crop.h"
 #include "lower_eltwise.h"
-#include "lower_exp_log.h"
 #include "lower_lrn.h"
 #include "lower_lstm.h"
 #include "lower_normalization.h"
-#include "lower_power.h"
 #include "lower_proposal.h"
 #include "lower_reduction.h"
 #include "lower_scale.h"
-#include "lower_threshold.h"
 #include "parameter.h"
 #include "prepare_batch_norm.h"
 #include "prepare_convolution.h"
@@ -62,12 +58,6 @@ static int prepare_layer(Graph& graph, Operator* op)
         return prepare_batch_norm(graph, op);
     if (type == "caffe.Scale" || type == "caffe.BN")
         return lower_scale(graph, op);
-    if (type == "caffe.Exp" || type == "caffe.Log")
-        return prepare_exp_log(op);
-    if (type == "caffe.Threshold")
-        return prepare_threshold(op);
-    if (type == "caffe.BNLL")
-        return prepare_bnll(op);
     if (type == "caffe.ROIPooling" || type == "caffe.PSROIPooling" || type == "caffe.ROIAlign")
         return prepare_roi(op);
     if (type == "caffe.Python")
@@ -80,8 +70,6 @@ static int prepare_layer(Graph& graph, Operator* op)
         return lower_argmax(op);
     if (type == "caffe.YoloDetectionOutput" || type == "caffe.Yolov3DetectionOutput")
         return prepare_yolo(op);
-    if (type == "caffe.Power")
-        return prepare_power(op);
     if (type == "caffe.LRN")
         return lower_lrn(graph, op);
     if (type == "caffe.Slice")
@@ -94,7 +82,8 @@ static int prepare_layer(Graph& graph, Operator* op)
         return prepare_prelu(graph, op);
     if (type == "caffe.Reshape")
         return prepare_reshape(op);
-    if (type == "caffe.Dropout" || type == "caffe.Flatten" || type == "caffe.Permute" || type == "caffe.Reorg"
+    if (type == "caffe.Exp" || type == "caffe.Log" || type == "caffe.Power" || type == "caffe.Threshold" || type == "caffe.BNLL"
+            || type == "caffe.Dropout" || type == "caffe.Flatten" || type == "caffe.Permute" || type == "caffe.Reorg"
             || type == "caffe.ShuffleChannel" || type == "caffe.Softmax" || type == "caffe.Tile"
             || type == "caffe.ELU" || type == "caffe.ReLU6" || type == "caffe.ReLU"
             || type == "caffe.Sigmoid" || type == "caffe.TanH" || type == "caffe.AbsVal")
@@ -207,22 +196,10 @@ int prepare_graph(Graph& graph)
         if (prepare_layer(graph, op) != 0)
             return -1;
 
-        // a single-output slice, concat or singleton reduction can become an identity
+        // bypass layers reduced to an identity
         if (op->type == "caffe.Split")
-        {
             bypass_split(graph, op);
-            continue;
-        }
-
-        for (Operand* r : op->outputs)
-        {
-            r->type = 1;
-            r->params["__caffe_shape_known"] = true;
-        }
     }
-
-    for (Operand* r : graph.operands)
-        r->params.erase("__caffe_shape_known");
 
     return 0;
 }
