@@ -1,26 +1,21 @@
-// Xavier Hsinyuan is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2021 Xavier Hsinyuan <thelastlinex@hotmail.com>. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2021 Xavier Hsinyuan <thelastlinex@hotmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "absval_riscv.h"
 
 #if __riscv_vector
 #include <riscv_vector.h>
+#include "rvv_mathfun.h"
 #endif // __riscv_vector
 
 #include "cpu.h"
+#include "riscv_usability.h"
 
 namespace ncnn {
+
+#if NCNN_BF16
+#include "absval_bf16s.h"
+#endif
 
 AbsVal_riscv::AbsVal_riscv()
 {
@@ -34,6 +29,9 @@ AbsVal_riscv::AbsVal_riscv()
     support_fp16_storage = cpu_support_riscv_zfh();
 #endif
 #endif
+#if NCNN_BF16
+    support_bf16_storage = true;
+#endif
 }
 
 #if __riscv_vector
@@ -45,13 +43,20 @@ static inline vfloat32m8_t __riscv_vfabs_v_f32m8_absval(vfloat32m8_t op1, size_t
 
 int AbsVal_riscv::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 {
-#if NCNN_ZFH
+#if NCNN_ZFH || NCNN_BF16
     int elembits = bottom_top_blob.elembits();
+#endif
 
-    if (opt.use_fp16_storage && elembits == 16)
+#if NCNN_ZFH
+    if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
     {
         return forward_inplace_fp16s(bottom_top_blob, opt);
     }
+#endif
+
+#if NCNN_BF16
+    if (opt.use_bf16_storage && elembits == 16)
+        return forward_inplace_bf16s(bottom_top_blob, opt);
 #endif
 
     int w = bottom_top_blob.w;
@@ -91,5 +96,13 @@ int AbsVal_riscv::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 
     return 0;
 }
+
+#if NCNN_BF16
+int AbsVal_riscv::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) const
+{
+    absval_bf16s(bottom_top_blob, opt);
+    return 0;
+}
+#endif // NCNN_BF16
 
 } // namespace ncnn

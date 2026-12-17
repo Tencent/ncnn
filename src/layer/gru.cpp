@@ -1,18 +1,9 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2021 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2021 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "gru.h"
+
+#include <limits.h>
 
 namespace ncnn {
 
@@ -28,6 +19,19 @@ int GRU::load_param(const ParamDict& pd)
     weight_data_size = pd.get(1, 0);
     direction = pd.get(2, 0);
     int8_scale_term = pd.get(8, 0);
+
+#if NCNN_VALIDATION
+    if (num_output <= 0)
+        return -1;
+
+    const int num_directions = direction == 2 ? 2 : 1;
+    if (direction < 0 || direction > 2 || num_output > INT_MAX / 3 / num_directions)
+        return -1;
+
+    const int rows = num_output * 3 * num_directions;
+    if (weight_data_size <= 0 || weight_data_size % rows != 0 || num_output > INT_MAX / rows)
+        return -1;
+#endif // NCNN_VALIDATION
 
     if (int8_scale_term)
     {

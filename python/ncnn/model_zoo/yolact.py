@@ -1,23 +1,12 @@
-# Tencent is pleased to support the open source community by making ncnn available.
-#
-# Copyright (C) 2020 THL A29 Limited, a Tencent company. All rights reserved.
-#
-# Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-# in compliance with the License. You may obtain a copy of the License at
-#
-# https://opensource.org/licenses/BSD-3-Clause
-#
-# Unless required by applicable law or agreed to in writing, software distributed
-# under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-# CONDITIONS OF ANY KIND, either express or implied. See the License for the
-# specific language governing permissions and limitations under the License.
+# Copyright 2020 Tencent
+# SPDX-License-Identifier: BSD-3-Clause
 
 from math import sqrt
 import numpy as np
-import cv2
 import ncnn
 from .model_store import get_model_file
 from ..utils.functional import sigmoid, nms
+from ..utils._opencv import _require_cv2
 
 
 class Yolact:
@@ -148,6 +137,8 @@ class Yolact:
         self.net = None
 
     def __call__(self, img):
+        cv2 = _require_cv2()
+
         img_h = img.shape[0]
         img_w = img.shape[1]
 
@@ -233,7 +224,7 @@ class Yolact:
             b_h = prior_h * exp(loc_h)
 
         Note that loc is inputed as [(s(x)-.5)/conv_w, (s(y)-.5)/conv_h, w, h]
-        while priors are inputed as [x, y, w, h] where each coordinate
+        while priors are inputted as [x, y, w, h] where each coordinate
         is relative to size of the image (even sigmoid(x)). We do this
         in the network by dividing by the 'cell size', which is just
         the size of the convouts.
@@ -283,7 +274,7 @@ class Yolact:
         classes = np.argmax(cur_scores, axis=1)
         conf_scores = cur_scores[range(cur_scores.shape[0]), classes]
 
-        # filte by confidence_threshold
+        # filter by confidence_threshold
         keep = conf_scores > self.confidence_threshold
         conf_scores = conf_scores[keep]
         classes = classes[keep]

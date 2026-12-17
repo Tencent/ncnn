@@ -1,0 +1,249 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
+
+layout(constant_id = 0) const int op = 0;
+layout(constant_id = 1) const int local_size_x = 256;
+layout(constant_id = 2) const int stage = 0;
+
+#define STAGE_CONTIGUOUS 0
+#define STAGE_PARTIAL    1
+#define STAGE_FINAL      2
+#define TILE_SIZE        4096
+#define FLT_MAX_VALUE    3.402823466e+38f
+#define FLT_MIN_VALUE    1.175494351e-38f
+#define NEG_INF          uintBitsToFloat(0xff800000u)
+
+layout(binding = 0) writeonly buffer top_blob { sfp top_blob_data[]; };
+layout(binding = 1) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
+layout(binding = 2) buffer partials_blob { float partials_data[]; };
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+layout(binding = 3) readonly buffer bottom_blob_vec4 { sfpvec4 bottom_blob_vec4_data[]; };
+#endif
+
+layout(push_constant) uniform parameter
+{
+    int reduce_size;
+    int input_plane;
+    int input_cstep;
+    int output_plane;
+    int output_cstep;
+    int tiles;
+    float coeff;
+} p;
+
+shared float partials[2][local_size_x];
+
+float init_acc()
+{
+    if (op == 6) return 1.f;
+    if (op == 4) return -FLT_MAX_VALUE;
+    if (op == 5) return FLT_MAX_VALUE;
+    return 0.f;
+}
+
+float element_accum(float acc, float v)
+{
+    if (op == 0 || op == 3 || op == 9) return acc + v;
+    if (op == 1 || op == 7) return acc + abs(v);
+    if (op == 2 || op == 8) return acc + v * v;
+    if (op == 4) return max(acc, v);
+    if (op == 5) return min(acc, v);
+    if (op == 6) return acc * v;
+    return acc + v;
+}
+
+float combine_accum(float a, float b)
+{
+    if (op == 4) return max(a, b);
+    if (op == 5) return min(a, b);
+    if (op == 6) return a * b;
+    return a + b;
+}
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+float subgroup_reduce_acc(float v)
+{
+    if (op == 4) return subgroupMax(v);
+    if (op == 5) return subgroupMin(v);
+    if (op == 6) return subgroupMul(v);
+    return subgroupAdd(v);
+}
+#endif
+
+float finalize_out(float outv)
+{
+    if (op == 9) outv = log(outv);
+    if (op == 8) outv = sqrt(outv < FLT_MIN_VALUE ? 0.f : outv);
+    if (p.coeff != 1.f) outv = outv * p.coeff;
+    return outv;
+}
+
+float load_value(int t, int base, int partial_base)
+{
+    if (stage == STAGE_FINAL)
+        return partials_data[partial_base + t];
+
+    if (p.input_plane != 0 && p.reduce_size > p.input_plane && p.input_cstep != p.input_plane)
+        return float(buffer_ld1(bottom_blob_data, t / p.input_plane * p.input_cstep + t % p.input_plane));
+
+    return float(buffer_ld1(bottom_blob_data, base + t));
+}
+
+float workgroup_reduce(float v, int tid, int pass, bool maximum, bool broadcast, out bool writer)
+{
+    writer = tid == 0;
+    int count = local_size_x;
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    v = maximum ? subgroupMax(v) : subgroup_reduce_acc(v);
+    if (gl_NumSubgroups == 1)
+    {
+        writer = subgroupElect();
+        return v;
+    }
+
+    count = int(gl_NumSubgroups);
+    if (subgroupElect())
+        partials[pass][gl_SubgroupID] = v;
+#else
+    partials[pass][tid] = v;
+#endif
+    barrier();
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    if (int(gl_SubgroupSize) >= count)
+    {
+        // subgroup lane IDs need not be dense when the subgroup is partially active
+        if (writer)
+        {
+            v = partials[pass][0];
+            for (int i = 1; i < count; i++)
+                v = maximum ? max(v, partials[pass][i]) : combine_accum(v, partials[pass][i]);
+            if (broadcast)
+                partials[pass][local_size_x - 1] = v;
+        }
+        if (!broadcast)
+            return v;
+
+        barrier();
+        return partials[pass][local_size_x - 1];
+    }
+#endif
+
+    for (int n = count; n > 1; n = (n + 1) / 2)
+    {
+        const int half_count = (n + 1) / 2;
+        if (tid < n / 2)
+        {
+            const float a = partials[pass][tid];
+            const float b = partials[pass][tid + half_count];
+            partials[pass][tid] = maximum ? max(a, b) : combine_accum(a, b);
+        }
+        barrier();
+    }
+
+    return partials[pass][0];
+}
+
+void main()
+{
+    const int out_index = int(gl_WorkGroupID.y);
+    const int tid = int(gl_LocalInvocationID.x);
+    const int tile = int(gl_WorkGroupID.x);
+    const int rows_per_channel = p.input_plane / p.reduce_size;
+    int base = 0;
+    if (stage != STAGE_FINAL && rows_per_channel > 0)
+        base = out_index / rows_per_channel * p.input_cstep + out_index % rows_per_channel * p.reduce_size;
+
+    const int partial_base = out_index * p.tiles;
+    const int start = stage == STAGE_PARTIAL ? tile * TILE_SIZE : 0;
+    const int end = stage == STAGE_PARTIAL ? start + min(TILE_SIZE, p.reduce_size - start)
+                    : stage == STAGE_FINAL ? p.tiles
+                                           : p.reduce_size;
+
+    int scalar_start = start;
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+    int vectors = 0;
+    int vector_base = 0;
+    const bool contiguous_input = p.input_plane == 0 || p.reduce_size <= p.input_plane || p.input_cstep == p.input_plane;
+    if (stage != STAGE_FINAL && op != 6 && contiguous_input && (base & 3) == 0)
+    {
+        // process complete workgroup tiles with vector loads
+        vectors = (end - start) / (local_size_x * 4) * local_size_x;
+        vector_base = (base + start) / 4;
+        scalar_start += vectors * 4;
+    }
+#endif
+
+    float outv;
+    bool writer;
+    if (op == 10)
+    {
+        float vmax = NEG_INF;
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+        for (int i = tid; i < vectors; i += local_size_x)
+        {
+            const vec4 v = vec4(buffer_ld4(bottom_blob_vec4_data, vector_base + i));
+            const vec2 m = max(v.rg, v.ba);
+            vmax = max(vmax, max(m.r, m.g));
+        }
+#endif
+        for (int t = scalar_start + tid; t < end; t += local_size_x)
+            vmax = max(vmax, load_value(t, base, partial_base));
+
+        const float shift = workgroup_reduce(vmax, tid, 0, true, true, writer);
+        if (isinf(shift))
+        {
+            outv = shift;
+        }
+        else
+        {
+            float sum = 0.f;
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+            for (int i = tid; i < vectors; i += local_size_x)
+            {
+                const vec4 v = exp(vec4(buffer_ld4(bottom_blob_vec4_data, vector_base + i)) - shift);
+                sum += (v.r + v.g) + (v.b + v.a);
+            }
+#endif
+            for (int t = scalar_start + tid; t < end; t += local_size_x)
+                sum += exp(load_value(t, base, partial_base) - shift);
+
+            outv = shift + log(workgroup_reduce(sum, tid, 1, false, false, writer));
+        }
+    }
+    else
+    {
+        float acc = init_acc();
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+        for (int i = tid; i < vectors; i += local_size_x)
+        {
+            const vec4 v = vec4(buffer_ld4(bottom_blob_vec4_data, vector_base + i));
+            acc = element_accum(acc, v.r);
+            acc = element_accum(acc, v.g);
+            acc = element_accum(acc, v.b);
+            acc = element_accum(acc, v.a);
+        }
+#endif
+        for (int t = scalar_start + tid; t < end; t += local_size_x)
+        {
+            const float v = load_value(t, base, partial_base);
+            acc = stage == STAGE_FINAL ? combine_accum(acc, v) : element_accum(acc, v);
+        }
+        outv = workgroup_reduce(acc, tid, 0, false, false, writer);
+    }
+
+    if (writer)
+    {
+        if (stage == STAGE_PARTIAL)
+            partials_data[partial_base + tile] = outv;
+        else
+            buffer_st1(top_blob_data, out_index / p.output_plane * p.output_cstep + out_index % p.output_plane, afp(finalize_out(outv)));
+    }
+}

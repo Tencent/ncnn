@@ -1,23 +1,15 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2021 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2021 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "ir.h"
+#include "model_stat.h"
 
 #include <limits.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -74,7 +66,7 @@ static const char* type_to_numpy_string(int type)
     if (type == 6) return "int16";
     if (type == 7) return "int8";
     if (type == 8) return "uint8";
-    if (type == 9) return "bool8";
+    if (type == 9) return "bool";
     if (type == 10) return "csingle";
     if (type == 11) return "cdouble";
     if (type == 12) return "chalf";
@@ -194,7 +186,7 @@ size_t Attribute::elemsize() const
 int Attribute::elemcount() const
 {
     if (shape.empty())
-        return 0;
+        return type == 0 ? 0 : 1;
 
     int size = shape[0];
     for (size_t i = 1; i < shape.size(); i++)
@@ -231,6 +223,16 @@ std::vector<float> Attribute::get_float32_data() const
             v[i] = float16_to_float32(p[i]);
         }
     }
+    else if (type == 13)
+    {
+        for (size_t i = 0; i < v.size(); i++)
+        {
+            uint16_t bits;
+            memcpy(&bits, data.data() + i * 2, 2);
+            const uint32_t fbits = (uint32_t)bits << 16;
+            memcpy(&v[i], &fbits, 4);
+        }
+    }
     else
     {
         fprintf(stderr, "cannot convert type %d to float32 data\n", type);
@@ -263,6 +265,18 @@ void Attribute::set_float32_data(const std::vector<float>& newdata)
         for (size_t i = 0; i < newdata.size(); i++)
         {
             p[i] = float32_to_float16(newdata[i]);
+        }
+    }
+    else if (type == 13)
+    {
+        for (size_t i = 0; i < newdata.size(); i++)
+        {
+            uint32_t bits;
+            memcpy(&bits, &newdata[i], 4);
+            // Round to nearest, ties to even, and keep NaN distinct from infinity.
+            uint16_t b = (bits & 0x7fffffff) > 0x7f800000 ? (uint16_t)((bits >> 16) | 0x40)
+                         : (uint16_t)((bits + 0x7fff + ((bits >> 16) & 1)) >> 16);
+            memcpy(data.data() + i * 2, &b, 2);
         }
     }
     else
@@ -337,8 +351,32 @@ Parameter Parameter::parse_from_string(const std::string& value)
     Parameter p;
     p.type = 0;
 
-    if (value == "None" || value == "()" || value == "[]")
+    if (value.empty() || value == "None")
     {
+        return p;
+    }
+
+    if (value == "()" || value == "[]" || value == "[]f" || value == "[]s" || value == "[]c")
+    {
+        p.type = 5;
+        if (value == "[]f")
+            p.type = 6;
+        else if (value == "[]s")
+            p.type = 7;
+        else if (value == "[]c")
+            p.type = 11;
+        return p;
+    }
+
+    if (value == "nan" || value == "inf" || value == "-inf")
+    {
+        p.type = 3;
+        if (value == "nan")
+            p.f = std::numeric_limits<float>::quiet_NaN();
+        else if (value == "inf")
+            p.f = std::numeric_limits<float>::infinity();
+        else
+            p.f = -std::numeric_limits<float>::infinity();
         return p;
     }
 
@@ -424,9 +462,7 @@ std::string Parameter::encode_to_string(const Parameter& param)
     }
     if (param.type == 3)
     {
-        char buf[64];
-        sprintf(buf, "%e", param.f);
-        return std::string(buf);
+        return float_to_string(param.f);
     }
     if (param.type == 4)
     {
@@ -446,12 +482,12 @@ std::string Parameter::encode_to_string(const Parameter& param)
     }
     if (param.type == 6)
     {
+        if (param.af.empty())
+            return "[]f";
         std::string s("(");
         for (size_t i = 0; i < param.af.size(); i++)
         {
-            char buf[64];
-            sprintf(buf, "%e", param.af[i]);
-            s += std::string(buf);
+            s += float_to_string(param.af[i]);
             if (i + 1 != param.af.size())
                 s += std::string(",");
         }
@@ -460,6 +496,8 @@ std::string Parameter::encode_to_string(const Parameter& param)
     }
     if (param.type == 7)
     {
+        if (param.as.empty())
+            return "[]s";
         std::string s("(");
         for (size_t i = 0; i < param.as.size(); i++)
         {
@@ -473,16 +511,18 @@ std::string Parameter::encode_to_string(const Parameter& param)
     if (param.type == 10)
     {
         char buf[128];
-        sprintf(buf, "%e+%ej", param.c.real(), param.c.imag());
+        snprintf(buf, 128, "%e+%ej", param.c.real(), param.c.imag());
         return std::string(buf);
     }
     if (param.type == 11)
     {
+        if (param.ac.empty())
+            return "[]c";
         std::string s("(");
         for (size_t i = 0; i < param.ac.size(); i++)
         {
             char buf[128];
-            sprintf(buf, "%e+%ej", param.ac[i].real(), param.ac[i].imag());
+            snprintf(buf, 128, "%e+%ej", param.ac[i].real(), param.ac[i].imag());
             s += std::string(buf);
             if (i + 1 != param.ac.size())
                 s += std::string(",");
@@ -539,10 +579,14 @@ Graph::Graph()
 Graph::~Graph()
 {
     for (auto x : ops)
+    {
         delete x;
+    }
 
     for (auto x : operands)
+    {
         delete x;
+    }
 
     ops.clear();
     operands.clear();
@@ -559,6 +603,11 @@ Graph& Graph::operator=(const Graph& /*rhs*/)
 
 static void load_parameter(Operator* op, const std::string& key, const std::string& value)
 {
+    if (op->type == "pnnx.Expression" && key == "expr")
+    {
+        op->params[key] = value;
+        return;
+    }
     op->params[key] = Parameter::parse_from_string(value);
 }
 
@@ -569,7 +618,7 @@ static void load_input_key(Operator* op, const std::string& key, const std::stri
     for (size_t i = 0; i < op->inputs.size(); i++)
     {
         const Operand* oprand = op->inputs[i];
-        if (oprand->name == value)
+        if (oprand->name == value && op->inputnames[i].empty())
         {
             op->inputnames[i] = key;
             break;
@@ -817,7 +866,7 @@ int Graph::save(const std::string& parampath, const std::string& binpath)
     StoreZipWriter szw;
     if (szw.open(binpath) != 0)
     {
-        fprintf(stderr, "open failed\n");
+        fclose(paramfp);
         return -1;
     }
 
@@ -867,7 +916,11 @@ int Graph::save(const std::string& parampath, const std::string& binpath)
             fprintf(paramfp, type_to_string(attr.type));
 
             std::string filename = op->name + "." + it.first;
-            szw.write_file(filename, attr.data.data(), attr.data.size());
+            if (szw.write_file(filename, attr.data.data(), attr.data.size()) != 0)
+            {
+                fclose(paramfp);
+                return -1;
+            }
         }
 
         if (op->inputnames.size() == op->inputs.size())
@@ -939,7 +992,14 @@ int Graph::save(const std::string& parampath, const std::string& binpath)
         fprintf(paramfp, "\n");
     }
 
-    fclose(paramfp);
+    const bool write_error = ferror(paramfp);
+    const int param_close = fclose(paramfp);
+    const int bin_close = szw.close();
+    if (write_error || param_close != 0 || bin_close != 0)
+    {
+        fprintf(stderr, "write %s or %s failed\n", parampath.c_str(), binpath.c_str());
+        return -1;
+    }
 
     return 0;
 }
@@ -954,6 +1014,38 @@ static std::string sanitize_identifier(const std::string& s)
     }
 
     return ss;
+}
+
+static bool token_is_complex(const std::string& t)
+{
+    // 2.000000e+00+3.000000e+00j
+    if (t[t.size() - 1] != 'j')
+        return false;
+
+    return true;
+}
+
+static bool token_is_literal(const std::string& t)
+{
+    if (t == "float('inf')" || t == "float('-inf')" || t == "float('nan')")
+        return true;
+
+    if (token_is_complex(t))
+        return true;
+
+    std::istringstream iss(t);
+    float f;
+    iss >> std::noskipws >> f;
+    return iss.eof() && !iss.fail();
+}
+
+static std::string float_to_python(float f)
+{
+    if (std::isnan(f))
+        return "float('nan')";
+    if (std::isinf(f))
+        return f < 0 ? "float('-inf')" : "float('inf')";
+    return float_to_string(f);
 }
 
 static std::string expand_expression(const Operator* op)
@@ -1032,9 +1124,11 @@ static std::string expand_expression(const Operator* op)
                  || t == "cosh"
                  || t == "erf"
                  || t == "exp"
+                 || t == "expm1"
                  || t == "floor"
                  || t == "log"
                  || t == "log10"
+                 || t == "log1p"
                  || t == "neg"
                  || t == "reciprocal"
                  || t == "round"
@@ -1065,9 +1159,11 @@ static std::string expand_expression(const Operator* op)
             if (t == "cosh") unaryop = "torch.cosh";
             if (t == "erf") unaryop = "torch.erf";
             if (t == "exp") unaryop = "torch.exp";
+            if (t == "expm1") unaryop = "torch.expm1";
             if (t == "floor") unaryop = "torch.floor";
             if (t == "log") unaryop = "torch.log";
             if (t == "log10") unaryop = "torch.log10";
+            if (t == "log1p") unaryop = "torch.log1p";
             if (t == "neg") unaryop = "-";
             if (t == "reciprocal") unaryop = "torch.reciprocal";
             if (t == "round") unaryop = "torch.round";
@@ -1111,7 +1207,27 @@ static std::string expand_expression(const Operator* op)
             std::string b = exprstack.top();
             exprstack.pop();
 
+            if (t == "max" || t == "min")
+            {
+                if (token_is_literal(a))
+                    a = std::string("torch.tensor(") + a + ")";
+                if (token_is_literal(b))
+                    b = std::string("torch.tensor(") + b + ")";
+            }
+
             std::string r = binaryop + "(" + a + ", " + b + ")";
+            exprstack.push(r);
+        }
+        else if (t == "div_floor" || t == "div_trunc")
+        {
+            // Keep explicit div rounding separate from the floor_divide operator.
+            std::string a = exprstack.top();
+            exprstack.pop();
+            std::string b = exprstack.top();
+            exprstack.pop();
+
+            const char* mode = t == "div_floor" ? "floor" : "trunc";
+            std::string r = "torch.div(" + a + ", " + b + ", rounding_mode='" + mode + "')";
             exprstack.push(r);
         }
         else if (t == "add"
@@ -1124,7 +1240,13 @@ static std::string expand_expression(const Operator* op)
                  || t == "or"
                  || t == "xor"
                  || t == "lshift"
-                 || t == "rshift")
+                 || t == "rshift"
+                 || t == "eq"
+                 || t == "ne"
+                 || t == "lt"
+                 || t == "le"
+                 || t == "gt"
+                 || t == "ge")
         {
             std::string binaryop;
             if (t == "add") binaryop = "+";
@@ -1138,6 +1260,12 @@ static std::string expand_expression(const Operator* op)
             if (t == "xor") binaryop = "^";
             if (t == "lshift") binaryop = "<<";
             if (t == "rshift") binaryop = ">>";
+            if (t == "eq") binaryop = "==";
+            if (t == "ne") binaryop = "!=";
+            if (t == "lt") binaryop = "<";
+            if (t == "le") binaryop = "<=";
+            if (t == "gt") binaryop = ">";
+            if (t == "ge") binaryop = ">=";
 
             std::string a = exprstack.top();
             exprstack.pop();
@@ -1182,11 +1310,27 @@ static std::string expand_expression(const Operator* op)
         else
         {
             // literal
-            if (t[t.size() - 1] == 'j')
+            if (t == "inf" || t == "-inf" || t == "nan")
+            {
+                exprstack.push("float('" + t + "')");
+            }
+            else if (t[t.size() - 1] == 'j')
             {
                 // complex
-                std::string r = std::string("(") + t + ")";
-                exprstack.push(r);
+                if (t.find("inf") != std::string::npos || t.find("nan") != std::string::npos)
+                {
+                    char* imag;
+                    strtod(t.c_str(), &imag);
+                    const std::string real = t.substr(0, imag - t.c_str());
+                    if (*imag == '+')
+                        imag++;
+                    exprstack.push("complex(float('" + real + "'), float('" + std::string(imag, t.c_str() + t.size() - 1 - imag) + "'))");
+                }
+                else
+                {
+                    std::string r = std::string("(") + t + ")";
+                    exprstack.push(r);
+                }
             }
             else
             {
@@ -1421,29 +1565,46 @@ static std::string make_slice_expression(const Operator* op)
 
 static std::string make_index_expression(const Operator* op)
 {
-    fprintf(stderr, "make_index_expression %s\n", op->name.c_str());
-
-    std::string index_expr = op->params.at("expr").s;
+    std::string index_expr = op->inputs.size() == 2 ? expand_expression(op->inputs[1]->producer) : op->params.at("expr").s;
 
     // strip out-most [ ] pair
     index_expr = index_expr.substr(1, index_expr.size() - 2);
 
-    // None,None,   ->   ...,
-    bool leading_none = false;
-    while (index_expr.substr(0, 5) == "None,")
+    std::string r;
+    size_t start = 0;
+    int depth = 0;
+    for (size_t i = 0; i <= index_expr.size(); i++)
     {
-        leading_none = true;
-        index_expr = index_expr.substr(5);
-    }
-    if (leading_none)
-    {
-        index_expr = "...," + index_expr;
+        if (i != index_expr.size())
+        {
+            const char c = index_expr[i];
+            if (c == '[' || c == '(')
+                depth++;
+            if (c == ']' || c == ')')
+                depth--;
+            if (c != ',' || depth != 0)
+                continue;
+        }
+
+        std::string index = index_expr.substr(start, i - start);
+        const size_t first = index.find_first_not_of(" \t");
+        if (first != std::string::npos)
+        {
+            index = index.substr(first, index.find_last_not_of(" \t") - first + 1);
+            // ATen None consumes one dimension; it is not a Python new axis.
+            if (index == "None")
+                index = ":";
+            if (!r.empty())
+                r += ", ";
+            r += index;
+        }
+        start = i + 1;
     }
 
-    return index_expr;
+    return r.empty() ? "..." : r;
 }
 
-int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
+int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, const std::vector<std::vector<int64_t> >& input_shapes, const ModelStat& model_stat)
 {
     FILE* pyfp = fopen(pypath.c_str(), "wb");
     if (!pyfp)
@@ -1451,6 +1612,16 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
         fprintf(stderr, "fopen %s failed\n", pypath.c_str());
         return -1;
     }
+
+    const std::string input_shapes_stat = format_model_stat_input_shapes(*this);
+    const std::string flops = format_model_stat_ops(model_stat.flops);
+    const std::string memops = format_model_stat_ops(model_stat.memops);
+
+    fprintf(pyfp, "# pnnx model stat\n");
+    fprintf(pyfp, "# model inputshape = %s\n", input_shapes_stat.c_str());
+    fprintf(pyfp, "# FLOPS = %s\n", flops.c_str());
+    fprintf(pyfp, "# memory OPS = %s\n", memops.c_str());
+    fprintf(pyfp, "\n");
 
     fprintf(pyfp, "import os\n");
     fprintf(pyfp, "import numpy as np\n");
@@ -1516,7 +1687,8 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
                 }
                 if (param.type == 3)
                 {
-                    fprintf(pyfp, "%f", param.f);
+                    std::string fs = float_to_python(param.f);
+                    fprintf(pyfp, "%s", fs.c_str());
                 }
                 if (param.type == 4)
                 {
@@ -1556,7 +1728,8 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
                     fprintf(pyfp, "(");
                     for (size_t i = 0; i < param.af.size(); i++)
                     {
-                        fprintf(pyfp, "%f", param.af[i]);
+                        std::string afs = float_to_python(param.af[i]);
+                        fprintf(pyfp, "%s", afs.c_str());
                         if (i + 1 != param.af.size() || param.af.size() == 1)
                             fprintf(pyfp, ",");
                     }
@@ -1627,7 +1800,8 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
                 }
 
                 fprintf(pyfp, "        self.%s.set_weight_bias(self_%s_weight, self_%s_bias)\n", sanitize_identifier(op->name).c_str(), sanitize_identifier(op->name).c_str(), sanitize_identifier(op->name).c_str());
-                fprintf(pyfp, "        self.%s.scale = %f\n", sanitize_identifier(op->name).c_str(), op->params.at("scale").f);
+                std::string scale_str = float_to_python(op->params.at("scale").f);
+                fprintf(pyfp, "        self.%s.scale = %s\n", sanitize_identifier(op->name).c_str(), scale_str.c_str());
                 fprintf(pyfp, "        self.%s.zero_point = %d\n", sanitize_identifier(op->name).c_str(), op->params.at("zero_point").i);
 
                 continue;
@@ -1674,14 +1848,14 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
             bool is_running_mean_var = false;
             {
                 const Operand* r = op->outputs[0];
-                if (r->consumers.size() == 1)
+                for (const Operator* op2 : r->consumers)
                 {
-                    const Operator* op2 = r->consumers[0];
-                    if (op2->type == "F.batch_norm" || op2->type == "F.instance_norm")
+                    if ((op2->type == "F.batch_norm" || op2->type == "F.instance_norm") && op2->inputs.size() >= 3)
                     {
                         if (r == op2->inputs[1] || r == op2->inputs[2])
                         {
                             is_running_mean_var = true;
+                            break;
                         }
                     }
                 }
@@ -1696,14 +1870,14 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
 
             if (is_empty)
             {
-                fprintf(pyfp, "        self.%s_%s = torch.from_numpy(np.empty((", sanitize_identifier(op->name).c_str(), sanitize_identifier(key).c_str());
+                fprintf(pyfp, "        self.%s_%s = torch.empty((", sanitize_identifier(op->name).c_str(), sanitize_identifier(key).c_str());
 
                 for (size_t i = 0; i < attr.shape.size(); i++)
                 {
                     fprintf(pyfp, "%d,", attr.shape[i]);
                 }
 
-                fprintf(pyfp, "), dtype='%s'))\n", type_to_numpy_string(attr.type));
+                fprintf(pyfp, "), dtype=%s)\n", type_to_dtype_string(attr.type));
             }
             else
             {
@@ -1746,9 +1920,9 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
         fprintf(pyfp, "        fd, tmppath = tempfile.mkstemp()\n");
         fprintf(pyfp, "        with os.fdopen(fd, 'wb') as tmpf, archive.open(key) as keyfile:\n");
         fprintf(pyfp, "            tmpf.write(keyfile.read())\n");
-        fprintf(pyfp, "        m = np.memmap(tmppath, dtype=dtype, mode='r', shape=shape).copy()\n");
+        fprintf(pyfp, "        m = np.memmap(tmppath, dtype='uint16' if dtype == 'bfloat16' else dtype, mode='r', shape=shape).copy()\n");
         fprintf(pyfp, "        os.remove(tmppath)\n");
-        fprintf(pyfp, "        return torch.from_numpy(m)\n");
+        fprintf(pyfp, "        return torch.from_numpy(m).view(torch.bfloat16) if dtype == 'bfloat16' else torch.from_numpy(m)\n");
     }
 
     fprintf(pyfp, "\n");
@@ -1813,16 +1987,8 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
             else if (op->type == "Tensor.index")
             {
                 // index expr
-                if (op->inputs.size() == 2)
-                {
-                    std::string expanded_expr = expand_expression(op->inputs[1]->producer);
-                    fprintf(pyfp, "v_%s = v_%s[%s]\n", sanitize_identifier(op->outputs[0]->name).c_str(), sanitize_identifier(op->inputs[0]->name).c_str(), expanded_expr.c_str());
-                }
-                else
-                {
-                    std::string index_expr = make_index_expression(op);
-                    fprintf(pyfp, "v_%s = v_%s[%s]\n", sanitize_identifier(op->outputs[0]->name).c_str(), sanitize_identifier(op->inputs[0]->name).c_str(), index_expr.c_str());
-                }
+                std::string index_expr = make_index_expression(op);
+                fprintf(pyfp, "v_%s = v_%s[%s]\n", sanitize_identifier(op->outputs[0]->name).c_str(), sanitize_identifier(op->inputs[0]->name).c_str(), index_expr.c_str());
             }
             else if (op->type == "Tensor.expand")
             {
@@ -1834,30 +2000,42 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
                 }
                 else
                 {
-                    const std::vector<int>& shape = op->params.at("shape").ai;
-                    for (size_t i = 0; i < shape.size(); i++)
+                    const std::vector<int>& sizes = op->params.at("sizes").ai;
+                    for (size_t i = 0; i < sizes.size(); i++)
                     {
-                        fprintf(pyfp, "%d", shape[i]);
-                        if (i + 1 != shape.size())
+                        fprintf(pyfp, "%d", sizes[i]);
+                        if (i + 1 != sizes.size())
                             fprintf(pyfp, ", ");
                     }
                 }
                 fprintf(pyfp, ")\n");
             }
-            else if (op->type == "Tensor.view" || op->type == "Tensor.reshape")
+            else if (op->type == "Tensor.reshape")
             {
-                // view reshape
+                // reshape
                 fprintf(pyfp, "v_%s = v_%s.%s(", sanitize_identifier(op->outputs[0]->name).c_str(), sanitize_identifier(op->inputs[0]->name).c_str(), op->type.substr(7).c_str());
                 if (op->inputs.size() == 2)
                 {
-                    fprintf(pyfp, "*v_%s", sanitize_identifier(op->inputs[1]->name).c_str());
+                    // A tuple accepts both shape tensors and Python lists, including
+                    // the empty shape for a scalar (argument unpacking does not).
+                    fprintf(pyfp, "tuple(v_%s)", sanitize_identifier(op->inputs[1]->name).c_str());
                 }
                 else
                 {
                     const std::vector<int>& shape = op->params.at("shape").ai;
+                    if (shape.empty())
+                        fprintf(pyfp, "()");
                     for (size_t i = 0; i < shape.size(); i++)
                     {
-                        fprintf(pyfp, "%d", shape[i]);
+                        if (shape[i] == 0)
+                        {
+                            // torch does not support numpy style reference
+                            fprintf(pyfp, "v_%s.size(%d)", sanitize_identifier(op->inputs[0]->name).c_str(), (int)i);
+                        }
+                        else
+                        {
+                            fprintf(pyfp, "%d", shape[i]);
+                        }
                         if (i + 1 != shape.size())
                             fprintf(pyfp, ", ");
                     }
@@ -1866,7 +2044,7 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
             }
             else if (op->type == "Tensor.repeat")
             {
-                // view reshape
+                // repeat
                 fprintf(pyfp, "v_%s = v_%s.%s(", sanitize_identifier(op->outputs[0]->name).c_str(), sanitize_identifier(op->inputs[0]->name).c_str(), op->type.substr(7).c_str());
                 if (op->inputs.size() == 2)
                 {
@@ -1919,6 +2097,73 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
                 }
                 fprintf(pyfp, ")\n");
             }
+            else if (op->type == "torch.unsqueeze")
+            {
+                fprintf(pyfp, "v_%s = v_%s", sanitize_identifier(op->outputs[0]->name).c_str(), sanitize_identifier(op->inputs[0]->name).c_str());
+
+                if (op->params.at("dim").type == 2)
+                {
+                    const int dim = op->params.at("dim").i;
+                    fprintf(pyfp, ".unsqueeze(%d)", dim);
+                }
+                else
+                {
+                    // multiple dims, sort to -1,-2,-3,...,0,1,2,3.... and unroll
+                    std::vector<int> dims = op->params.at("dim").ai;
+                    std::sort(dims.begin(), dims.end(), [](int a, int b) {
+                        if (a < 0 && b >= 0) return true;
+                        if (a >= 0 && b < 0) return false;
+                        if (a < 0 && b < 0) return a > b;
+                        return a < b;
+                    });
+                    for (size_t i = 0; i < dims.size(); i++)
+                    {
+                        int dim = dims[i];
+                        fprintf(pyfp, ".unsqueeze(%d)", dim);
+                    }
+                }
+
+                fprintf(pyfp, "\n");
+            }
+            else if (op->type == "torch.prod")
+            {
+                fprintf(pyfp, "v_%s = ", sanitize_identifier(op->outputs[0]->name).c_str());
+
+                if (!op->has_param("dim") || op->params.at("dim").type == 0)
+                {
+                    fprintf(pyfp, "torch.prod(input=v_%s)", sanitize_identifier(op->inputs[0]->name).c_str());
+                }
+                else if (op->params.at("dim").type == 2)
+                {
+                    const int dim = op->params.at("dim").i;
+                    const bool keepdim = op->params.at("keepdim").b;
+                    fprintf(pyfp, "torch.prod(input=v_%s, dim=%d, keepdim=%s)", sanitize_identifier(op->inputs[0]->name).c_str(), dim, keepdim ? "True" : "False");
+                }
+                else
+                {
+                    // multiple dims, sort to ...,-3,-2,-1,...,3,2,1,0 and unroll
+                    std::vector<int> dims = op->params.at("dim").ai;
+                    const bool keepdim = op->params.at("keepdim").b;
+                    std::sort(dims.begin(), dims.end(), [](int a, int b) {
+                        if (a < 0 && b >= 0) return true;
+                        if (a >= 0 && b < 0) return false;
+                        if (a < 0 && b < 0) return a < b;
+                        return a > b;
+                    });
+                    for (size_t i = 0; i < dims.size(); i++)
+                    {
+                        fprintf(pyfp, "torch.prod(input=");
+                    }
+                    fprintf(pyfp, "v_%s", sanitize_identifier(op->inputs[0]->name).c_str());
+                    for (size_t i = 0; i < dims.size(); i++)
+                    {
+                        int dim = dims[i];
+                        fprintf(pyfp, ", dim=%d, keepdim=%s)", dim, keepdim ? "True" : "False");
+                    }
+                }
+
+                fprintf(pyfp, "\n");
+            }
             else if (op->type == "prim::TupleUnpack")
             {
                 for (size_t i = 0; i < op->outputs.size(); i++)
@@ -1944,7 +2189,7 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
                 for (size_t i = 0; i < op->outputs.size(); i++)
                 {
                     fprintf(pyfp, "v_%s", sanitize_identifier(op->outputs[i]->name).c_str());
-                    if (i + 1 != op->outputs.size())
+                    if (i + 1 != op->outputs.size() || op->outputs.size() == 1)
                         fprintf(pyfp, ", ");
                 }
                 fprintf(pyfp, " = v_%s\n", sanitize_identifier(op->inputs[0]->name).c_str());
@@ -2114,7 +2359,7 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
                         fprintf(pyfp, ", ");
                 }
 
-                if (op->type == "torch.max" || op->type == "torch.max")
+                if (op->type == "torch.max" || op->type == "torch.min")
                 {
                     if (op->has_param("dim") && op->outputs.size() == 1)
                     {
@@ -2162,13 +2407,15 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
                 }
                 else
                 {
-                    fprintf(pyfp, " = %s(", op->type.c_str());
+                    // The native group norm permits singleton groups rejected by F.group_norm.
+                    fprintf(pyfp, " = %s(", op->type == "F.group_norm" ? "torch.group_norm" : op->type.c_str());
 
                     if (op->inputnames.size() == op->inputs.size())
                     {
                         for (size_t i = 0; i < op->inputs.size(); i++)
                         {
-                            if (!op->inputnames[i].empty())
+                            bool is_input = i == 0 && op->inputnames[0] == "input";
+                            if (!op->inputnames[i].empty() && !is_input)
                                 continue;
 
                             fprintf(pyfp, "v_%s", sanitize_identifier(op->inputs[i]->name).c_str());
@@ -2178,7 +2425,8 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
 
                         for (size_t i = 0; i < op->inputs.size(); i++)
                         {
-                            if (op->inputnames[i].empty())
+                            bool is_input = i == 0 && op->inputnames[0] == "input";
+                            if (op->inputnames[i].empty() || is_input)
                                 continue;
 
                             fprintf(pyfp, "%s=v_%s", op->inputnames[i].c_str(), sanitize_identifier(op->inputs[i]->name).c_str());
@@ -2221,10 +2469,18 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
 
                     i++;
 
+                    bool scalar_as_tensor = false;
+                    if ((op->type == "Tensor.index_put" && it.first == "values")
+                            || (op->type == "torch.where" && it.first == "input")
+                            || (op->type == "torch.where" && it.first == "other"))
+                    {
+                        scalar_as_tensor = true;
+                    }
+
                     const Parameter& param = it.second;
                     if (param.type == 0)
                     {
-                        if (op->type == "Tensor.index_put" && it.first == "values")
+                        if (scalar_as_tensor)
                         {
                             fprintf(pyfp, "torch.tensor(False)");
                         }
@@ -2242,7 +2498,7 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
                     }
                     if (param.type == 2)
                     {
-                        if (op->type == "Tensor.index_put" && it.first == "values")
+                        if (scalar_as_tensor)
                         {
                             fprintf(pyfp, "torch.tensor(%d)", param.i);
                         }
@@ -2253,20 +2509,18 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
                     }
                     if (param.type == 3)
                     {
-                        if (op->type == "Tensor.index_put" && it.first == "values")
-                        {
-                            if (param.f == (int)param.f)
-                                fprintf(pyfp, "torch.tensor(%.1f)", param.f);
-                            else
-                                fprintf(pyfp, "torch.tensor(%g)", param.f);
-                        }
+                        if (scalar_as_tensor)
+                            fprintf(pyfp, "torch.tensor(");
+
+                        if (!std::isfinite(param.f))
+                            fprintf(pyfp, "%s", float_to_python(param.f).c_str());
+                        else if (param.f == (int)param.f)
+                            fprintf(pyfp, "%.1f", param.f);
                         else
-                        {
-                            if (param.f == (int)param.f)
-                                fprintf(pyfp, "%.1f", param.f);
-                            else
-                                fprintf(pyfp, "%g", param.f);
-                        }
+                            fprintf(pyfp, "%g", param.f);
+
+                        if (scalar_as_tensor)
+                            fprintf(pyfp, ")");
                     }
                     if (param.type == 4)
                     {
@@ -2274,7 +2528,7 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
                         {
                             fprintf(pyfp, "%s", param.s.c_str());
                         }
-                        else if (op->type == "Tensor.index_put" && it.first == "values")
+                        else if (scalar_as_tensor)
                         {
                             if (param.s == "inf" || param.s == "-inf")
                             {
@@ -2324,10 +2578,8 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
                         fprintf(pyfp, "(");
                         for (size_t i = 0; i < param.af.size(); i++)
                         {
-                            if (param.af[i] == (int)param.af[i])
-                                fprintf(pyfp, "%.1f", param.af[i]);
-                            else
-                                fprintf(pyfp, "%g", param.af[i]);
+                            std::string afs = float_to_python(param.af[i]);
+                            fprintf(pyfp, "%s", afs.c_str());
                             if (i + 1 != param.af.size() || param.af.size() == 1)
                                 fprintf(pyfp, ",");
                         }
@@ -2353,14 +2605,20 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
                     }
                     if (param.type == 10)
                     {
-                        fprintf(pyfp, "(%f%+fj)", param.c.real(), param.c.imag());
+                        if (!std::isfinite(param.c.real()) || !std::isfinite(param.c.imag()))
+                            fprintf(pyfp, "complex(%s, %s)", float_to_python(param.c.real()).c_str(), float_to_python(param.c.imag()).c_str());
+                        else
+                            fprintf(pyfp, "(%f%+fj)", param.c.real(), param.c.imag());
                     }
                     if (param.type == 11)
                     {
                         fprintf(pyfp, "(");
                         for (size_t i = 0; i < param.ac.size(); i++)
                         {
-                            fprintf(pyfp, "(%f%+fj)", param.ac[i].real(), param.ac[i].imag());
+                            if (!std::isfinite(param.ac[i].real()) || !std::isfinite(param.ac[i].imag()))
+                                fprintf(pyfp, "complex(%s, %s)", float_to_python(param.ac[i].real()).c_str(), float_to_python(param.ac[i].imag()).c_str());
+                            else
+                                fprintf(pyfp, "(%f%+fj)", param.ac[i].real(), param.ac[i].imag());
                             if (i + 1 != param.ac.size() || param.ac.size() == 1)
                                 fprintf(pyfp, ",");
                         }
@@ -2423,7 +2681,7 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
             std::string input_name = std::string("v_") + sanitize_identifier(r->name);
             if (type_is_integer(r->type))
             {
-                fprintf(pyfp, "    %s = torch.randint(10, (", input_name.c_str());
+                fprintf(pyfp, "    %s = torch.randint(%d, (", input_name.c_str(), r->type == 9 ? 2 : 10);
                 for (size_t i = 0; i < r->shape.size(); i++)
                 {
                     fprintf(pyfp, "%d", r->shape[i]);
@@ -2435,6 +2693,8 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
             else
             {
                 fprintf(pyfp, "    %s = torch.rand(", input_name.c_str());
+                if (r->shape.empty())
+                    fprintf(pyfp, "(), ");
                 for (size_t i = 0; i < r->shape.size(); i++)
                 {
                     fprintf(pyfp, "%d, ", r->shape[i]);
@@ -2489,7 +2749,7 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
             std::string input_name = std::string("v_") + sanitize_identifier(r->name);
             if (type_is_integer(r->type))
             {
-                fprintf(pyfp, "    %s = torch.randint(10, (", input_name.c_str());
+                fprintf(pyfp, "    %s = torch.randint(%d, (", input_name.c_str(), r->type == 9 ? 2 : 10);
                 for (size_t i = 0; i < r->shape.size(); i++)
                 {
                     fprintf(pyfp, "%d", r->shape[i]);
@@ -2501,6 +2761,8 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
             else
             {
                 fprintf(pyfp, "    %s = torch.rand(", input_name.c_str());
+                if (r->shape.empty())
+                    fprintf(pyfp, "(), ");
                 for (size_t i = 0; i < r->shape.size(); i++)
                 {
                     fprintf(pyfp, "%d, ", r->shape[i]);
@@ -2592,9 +2854,9 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
 
     fprintf(pyfp, "\n");
 
-    // test inference
+    // export pnnx
     {
-        fprintf(pyfp, "def test_inference():\n");
+        fprintf(pyfp, "def export_pnnx():\n");
         fprintf(pyfp, "    net = Model()\n");
         fprintf(pyfp, "    net.float()\n");
         fprintf(pyfp, "    net.eval()\n");
@@ -2611,7 +2873,7 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
             std::string input_name = std::string("v_") + sanitize_identifier(r->name);
             if (type_is_integer(r->type))
             {
-                fprintf(pyfp, "    %s = torch.randint(10, (", input_name.c_str());
+                fprintf(pyfp, "    %s = torch.randint(%d, (", input_name.c_str(), r->type == 9 ? 2 : 10);
                 for (size_t i = 0; i < r->shape.size(); i++)
                 {
                     fprintf(pyfp, "%d", r->shape[i]);
@@ -2623,9 +2885,110 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath)
             else
             {
                 fprintf(pyfp, "    %s = torch.rand(", input_name.c_str());
+                if (r->shape.empty())
+                    fprintf(pyfp, "(), ");
                 for (size_t i = 0; i < r->shape.size(); i++)
                 {
                     fprintf(pyfp, "%d, ", r->shape[i]);
+                }
+                fprintf(pyfp, "dtype=%s)\n", type_to_dtype_string(r->type));
+            }
+
+            input_names.push_back(input_name);
+        }
+
+        fprintf(pyfp, "\n");
+
+        fprintf(pyfp, "    import pnnx\n");
+        if (input_names.size() == 1)
+        {
+            fprintf(pyfp, "    pnnx.export(net, \"%s.pt\", %s)\n", pypath.c_str(), input_names[0].c_str());
+        }
+        else
+        {
+            fprintf(pyfp, "    pnnx.export(net, \"%s.pt\", (", pypath.c_str());
+
+            for (size_t i = 0; i < input_names.size(); i++)
+            {
+                fprintf(pyfp, "%s", input_names[i].c_str());
+                if (i + 1 != input_names.size())
+                    fprintf(pyfp, ", ");
+            }
+
+            fprintf(pyfp, "))\n");
+        }
+    }
+
+    fprintf(pyfp, "\n");
+
+    // export ncnn
+    {
+        fprintf(pyfp, "def export_ncnn():\n");
+        fprintf(pyfp, "    export_pnnx()\n");
+    }
+
+    fprintf(pyfp, "\n");
+
+    // test inference
+    {
+        fprintf(pyfp, "@torch.no_grad()\n");
+        fprintf(pyfp, "def test_inference():\n");
+        fprintf(pyfp, "    net = Model()\n");
+        fprintf(pyfp, "    net.float()\n");
+        fprintf(pyfp, "    net.eval()\n");
+        fprintf(pyfp, "\n");
+        fprintf(pyfp, "    torch.manual_seed(0)\n");
+
+        int input_shapes_i = 0;
+
+        std::vector<std::string> input_names;
+        for (const Operator* op : ops)
+        {
+            if (op->type != "pnnx.Input")
+                continue;
+
+            const Operand* r = op->outputs[0];
+
+            std::vector<int> input_shape;
+            if (input_shapes.empty())
+            {
+                input_shape = r->shape;
+            }
+            else
+            {
+                const std::vector<int64_t>& s = input_shapes[input_shapes_i++];
+                for (int64_t d : s)
+                {
+                    input_shape.push_back((int)d);
+                }
+            }
+
+            std::string input_name = std::string("v_") + sanitize_identifier(r->name);
+            if (type_is_integer(r->type))
+            {
+                fprintf(pyfp, "    %s = torch.randint(%d, (", input_name.c_str(), r->type == 9 ? 2 : 10);
+                for (size_t i = 0; i < input_shape.size(); i++)
+                {
+                    int dimsize = input_shape[i];
+                    if (dimsize == -1)
+                        dimsize = 128; // try with a good default
+                    fprintf(pyfp, "%d", dimsize);
+                    if (i + 1 != input_shape.size() || input_shape.size() == 1)
+                        fprintf(pyfp, ", ");
+                }
+                fprintf(pyfp, "), dtype=%s)\n", type_to_dtype_string(r->type));
+            }
+            else
+            {
+                fprintf(pyfp, "    %s = torch.rand(", input_name.c_str());
+                if (input_shape.empty())
+                    fprintf(pyfp, "(), ");
+                for (size_t i = 0; i < input_shape.size(); i++)
+                {
+                    int dimsize = input_shape[i];
+                    if (dimsize == -1)
+                        dimsize = 128; // try with a good default
+                    fprintf(pyfp, "%d, ", dimsize);
                 }
                 fprintf(pyfp, "dtype=%s)\n", type_to_dtype_string(r->type));
             }

@@ -16,9 +16,15 @@ git submodule update --init
   - [Verification](#verification)
 - [Build for Windows x64 using Visual Studio Community 2017](#build-for-windows-x64-using-visual-studio-community-2017)
 - [Build for Windows x64 using MinGW-w64](#build-for-windows-x64-using-mingw-w64)
+- [Build for Windows XP (x86)](#build-for-windows-xp-x86)
+  - [Using MinGW-w64](#using-mingw-w64)
+  - [Using Clang](#using-clang)
+  - [Using Visual Studio (MSVC)](#using-visual-studio-msvc)
 - [Build for macOS](#build-for-macos)
 - [Build for ARM Cortex-A family with cross-compiling](#build-for-arm-cortex-a-family-with-cross-compiling)
+- [Build for ARM Cortex-M with arm-none-eabi](#build-for-arm-cortex-m-with-arm-none-eabi)
 - [Build for Hisilicon platform with cross-compiling](#build-for-hisilicon-platform-with-cross-compiling)
+- [Build for AnyCloud platform with cross-compiling](#build-for-AnyCloud-platform-with-cross-compiling)
 - [Build for Android](#build-for-android)
 - [Build for iOS on macOS with xcode](#build-for-ios-on-macos-with-xcode)
 - [Build for WebAssembly](#build-for-webassembly)
@@ -40,33 +46,20 @@ Install required build dependencies:
 * g++
 * cmake
 * protocol buffer (protobuf) headers files and protobuf compiler
-* glslang
 * (optional) LLVM OpenMP header files # If building with Clang, and multithreaded CPU inference is desired
-* (optional) vulkan header files and loader library # If building with Vulkan, without simplevk
 * (optional) opencv  # For building examples
 
 Generally if you have Intel, AMD or Nvidia GPU from last 10 years, Vulkan can be easily used.
 
 On some systems there are no Vulkan drivers easily available at the moment (October 2020), so you might need to disable use of Vulkan on them. This applies to Raspberry Pi 3 (but there is experimental open source Vulkan driver in the works, which is not ready yet). Nvidia Tegra series devices (like Nvidia Jetson) should support Vulkan. Ensure you have most recent software installed for best experience.
 
-On Debian 10+, Ubuntu 20.04+, or Raspberry Pi OS, you can install all required dependencies using:
+On Debian, Ubuntu, or Raspberry Pi OS, you can install all required dependencies using:
 ```shell
-sudo apt install build-essential git cmake libprotobuf-dev protobuf-compiler libomp-dev libvulkan-dev vulkan-tools libopencv-dev
-```
-On earlier Debian or Ubuntu, you can install all required dependencies using:
-```shell
-sudo apt install build-essential git cmake libprotobuf-dev protobuf-compiler libomp-dev libvulkan-dev vulkan-utils libopencv-dev
+sudo apt install build-essential git cmake libprotobuf-dev protobuf-compiler libomp-dev libopencv-dev
 ```
 On Redhat or Centos, you can install all required dependencies using:
 ```shell
-sudo yum install build-essential git cmake libprotobuf-dev protobuf-compiler libvulkan-dev vulkan-utils libopencv-dev
-```
-To use Vulkan backend install Vulkan header files, a vulkan driver loader, GLSL to SPIR-V compiler and vulkaninfo tool. Preferably from your distribution repositories. Alternatively download and install full Vulkan SDK (about 200MB in size; it contains all header files, documentation and prebuilt loader, as well some extra tools and source code of everything) from https://vulkan.lunarg.com/sdk/home
-
-```shell
-wget https://sdk.lunarg.com/sdk/download/1.2.189.0/linux/vulkansdk-linux-x86_64-1.2.189.0.tar.gz?Human=true -O vulkansdk-linux-x86_64-1.2.189.0.tar.gz
-tar -xf vulkansdk-linux-x86_64-1.2.189.0.tar.gz
-export VULKAN_SDK=$(pwd)/1.2.189.0/x86_64
+sudo dnf install gcc-c++ git cmake protobuf-devel protobuf-compiler opencv-devel
 ```
 
 To use Vulkan after building ncnn later, you will also need to have Vulkan driver for your GPU. For AMD and Intel GPUs these can be found in Mesa graphics driver, which usually is installed by default on all distros (i.e. `sudo apt install mesa-vulkan-drivers` on Debian/Ubuntu). For Nvidia GPUs the proprietary Nvidia driver must be downloaded and installed (some distros will allow easier installation in some way). After installing Vulkan driver, confirm Vulkan libraries and driver are working, by using `vulkaninfo` or `vulkaninfo | grep deviceType`, it should list GPU device type. If there are more than one GPU installed (including the case of integrated GPU and discrete GPU, commonly found in laptops), you might need to note the order of devices to use later on.
@@ -193,7 +186,7 @@ Start the command prompt: `Start → Programs → Visual Studio 2017 → Visual 
 
 > You can also search `x64 Native Tools Command Prompt for VS 2017` directly.
 
-Download protobuf-3.11.2 from https://github.com/google/protobuf/archive/v3.11.2.zip
+Download protobuf-3.11.2 from https://github.com/protocolbuffers/protobuf/archive/v3.11.2.zip
 
 Build protobuf library:
 
@@ -205,7 +198,6 @@ cmake -A x64 -DCMAKE_INSTALL_PREFIX=%cd%/install -Dprotobuf_BUILD_TESTS=OFF -Dpr
 cmake --build . --config Release -j 2
 cmake --build . --config Release --target install
 ```
-(optional) Download and install Vulkan SDK from https://vulkan.lunarg.com/sdk/home
 
 Build ncnn library (replace `<protobuf-root-dir>` with a proper path):
 
@@ -276,6 +268,57 @@ cmake --build . --config Release --target install
 
 ***
 
+### Build for Windows XP (x86)
+
+> **Note:** Windows XP support is provided through collaborative contributions from [@Sugar-Baby](https://github.com/Sugar-Baby) and [@AtomAlpaca](https://github.com/AtomAlpaca).
+
+#### Using MinGW-w64
+
+Download mingw toolchain targeting 32 bit from [sourceforge](https://jaist.dl.sourceforge.net/project/mingw-w64/Toolchains%20targetting%20Win32/Personal%20Builds/mingw-builds/8.1.0/threads-posix/dwarf/i686-8.1.0-release-posix-dwarf-rt_v6-rev0.7z), extract and add environment variable named `MINGW32_ROOT_PATH` valued by `<your-path-to-mingw-root-path>`, and add `<your-path-to-mingw-root-path>/bin` to `PATH`.
+
+```shell
+mkdir build
+cd build
+cmake -DCMAKE_TOOLCHAIN_FILE="../toolchains/windows-xp-mingw.toolchain.cmake" -DNCNN_WINXP=ON -DNCNN_SIMPLEOCV=ON -DNCNN_AVX=OFF .. -G "MinGW Makefiles"
+cmake --build . --config Release -j 4
+cmake --build . --config Release --target install
+```
+
+#### Using Clang
+
+Clang requires libraries from mingw. Configure mingw toolchain targeting 32-bit as described in the [MinGW-w64 section](#using-mingw-w64).
+
+Install Clang 6.0 or later.
+
+```shell
+mkdir build
+cd build
+cmake -DCMAKE_TOOLCHAIN_FILE="../toolchains/windows-xp-clang.toolchain.cmake" -DNCNN_WINXP=ON -DNCNN_SIMPLEOCV=ON -DNCNN_AVX=OFF .. -G "MinGW Makefiles"
+cmake --build . --config Release -j 4
+cmake --build . --config Release --target install
+```
+
+#### Using Visual Studio (MSVC)
+
+Install v141_xp toolset for Windows XP:
+
+1. Bring up the Visual Studio installer (Tools → Get Tools and Features)
+2. Select Desktop development with C++
+3. Select Windows XP support for C++ from the Summary section
+4. Click Modify
+
+```shell
+mkdir build
+cd build
+cmake -A WIN32 -G "Visual Studio 17 2022" -T v141_xp -DNCNN_WINXP=ON -DNCNN_SIMPLEOCV=ON -DNCNN_OPENMP=OFF -DNCNN_AVX=OFF -DNCNN_BUILD_WITH_STATIC_CRT=ON -DCMAKE_TOOLCHAIN_FILE="../toolchains/windows-xp-msvc.toolchain.cmake" ..
+cmake --build . --config Release -j 4
+cmake --build . --config Release --target install
+```
+
+**Note:** The MSVC toolchain uses the `v141_xp` platform toolset for Windows XP compatibility. Vulkan is disabled for XP compatibility, and advanced CPU features (AVX, AVX2, AVX512) are disabled to ensure compatibility with older processors.
+
+***
+
 ### Build for macOS
 
 We've published ncnn to [brew](https://formulae.brew.sh/formula/ncnn#default) now, you can just use following method to install ncnn if you have the Xcode Command Line Tools installed.
@@ -340,6 +383,7 @@ mkdir -p build-arm-linux-gnueabi
 cd build-arm-linux-gnueabi
 cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/arm-linux-gnueabi.toolchain.cmake ..
 make -j$(nproc)
+make install
 ```
 
 AArch32 target with hard float (arm-linux-gnueabihf)
@@ -349,6 +393,7 @@ mkdir -p build-arm-linux-gnueabihf
 cd build-arm-linux-gnueabihf
 cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/arm-linux-gnueabihf.toolchain.cmake ..
 make -j$(nproc)
+make install
 ```
 
 AArch64 GNU/Linux target (aarch64-linux-gnu)
@@ -358,12 +403,33 @@ mkdir -p build-aarch64-linux-gnu
 cd build-aarch64-linux-gnu
 cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/aarch64-linux-gnu.toolchain.cmake ..
 make -j$(nproc)
+make install
 ```
 
 ***
 
+### Build for ARM Cortex-M with arm-none-eabi
+
+Install the Arm GNU Toolchain for bare-metal targets. On Debian, install `gcc-arm-none-eabi` and `libnewlib-arm-none-eabi`.
+
+```shell
+cd <ncnn-root-dir>
+mkdir -p build-arm-none-eabi
+cd build-arm-none-eabi
+cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/arm-none-eabi.toolchain.cmake -DARM_CPU=cortex-m55 -DNCNN_STDIO=OFF -DNCNN_STRING=OFF ..
+cmake --build . -j $(nproc)
+cmake --install .
+```
+
+Set `ARM_CPU` and `ARM_FLOAT_ABI` to match the firmware. The defaults are `cortex-m55` and `hard`. Use `-DARM_FLOAT_ABI=soft` for `cortex-m0`, `cortex-m0plus` and `cortex-m3`. The toolchain uses ncnn's minimal STL and disables threading, OpenMP and runtime CPU dispatch.
+
+The [elf-arm workflow](../../.github/workflows/elf-arm.yml) builds for Cortex-M0, M0+, M3, M4, M7, M33, M55 and M85. It runs the full test suite on all targets except M85 using `qemu-arm` and newlib semihosting. The M0+ build runs on QEMU's Cortex-M0 model because both implement Armv6-M. Use your board's startup code and linker script for deployment.
+
+***
+
 ### Build for Hisilicon platform with cross-compiling
-Download and install Hisilicon SDK. The toolchain should be in `/opt/hisi-linux/x86-arm`
+Download and install Hisilicon SDK. The toolchain should be in `/opt/hisi-linux/x86-arm` 
+new version of Hisilicon toolchain should be in `/opt/linux/x86-arm/` 
 
 ```shell
 cd <ncnn-root-dir>
@@ -375,6 +441,24 @@ cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/hisiv300.toolchain.cmake ..
 cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/hisiv500.toolchain.cmake ..
 cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/himix100.toolchain.cmake ..
 cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/himix200.toolchain.cmake ..
+cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/himix210.toolchain.cmake ..
+
+make -j$(nproc)
+make install
+```
+
+***
+
+### Build for AnyCloud platform with cross-compiling
+Download and install AnyCloud SDK. And load env to set toolchain can access in shell
+
+```shell
+cd <ncnn-root-dir>
+mkdir -p build
+cd build
+
+# Choose one cmake toolchain file depends on your target platform
+cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/anykav500.toolchain.cmake ..
 
 make -j$(nproc)
 make install
@@ -392,7 +476,7 @@ unzip android-ndk-r21d-linux-x86_64.zip
 export ANDROID_NDK=<your-ndk-root-path>
 ```
 
-(optional) remove the hardcoded debug flag in Android NDK [android-ndk issue](https://github.com/android-ndk/ndk/issues/243)
+(optional) remove the hardcoded debug flag in Android NDK [android-ndk issue](https://github.com/android/ndk/issues/243)
 ```
 # open $ANDROID_NDK/build/cmake/android.toolchain.cmake for ndk < r23
 # or $ANDROID_NDK/build/cmake/android-legacy.toolchain.cmake for ndk >= r23
@@ -579,7 +663,7 @@ ln -s A glslang.framework/Versions/Current
 ln -s Versions/Current/Headers glslang.framework/Headers
 ln -s Versions/Current/Resources glslang.framework/Resources
 ln -s Versions/Current/glslang glslang.framework/glslang
-libtool -static build-ios/install/lib/libglslang.a build-ios/install/lib/libMachineIndependent.a build-ios/install/lib/libGenericCodeGen.a build-ios/install/lib/libSPIRV.a build-ios/install/lib/libOGLCompiler.a build-ios/install/lib/libOSDependent.a -o build-ios/install/lib/libglslang_combined.a
+libtool -static build-ios/install/lib/libglslang.a build-ios/install/lib/libSPIRV.a -o build-ios/install/lib/libglslang_combined.a
 lipo -create build-ios/install/lib/libglslang_combined.a -o glslang.framework/Versions/A/glslang
 cp -r build/install/include/glslang glslang.framework/Versions/A/Headers/
 sed -e 's/__NAME__/glslang/g' -e 's/__IDENTIFIER__/org.khronos.glslang/g' -e 's/__VERSION__/1.0/g' Info.plist > glslang.framework/Versions/A/Resources/Info.plist
@@ -667,19 +751,19 @@ Pick `build-XYZ/install` folder for further usage.
 
 ### Build for AllWinner D1
 
-Download c906 toolchain package from https://www.xrvm.cn/community/download?id=4382928864901402624
+Download c906 toolchain package from https://www.xrvm.cn/community/download?id=4453617141140230144
 
 ```shell
-tar -xf Xuantie-900-gcc-linux-6.6.0-glibc-x86_64-V3.0.1-20241120.tar.gz
-export RISCV_ROOT_PATH=/home/nihui/osd/Xuantie-900-gcc-linux-6.6.0-glibc-x86_64-V3.0.1
+tar -xf Xuantie-900-gcc-linux-6.6.0-glibc-x86_64-V3.1.0-20250522.tar.gz
+export RISCV_ROOT_PATH=/home/nihui/osd/Xuantie-900-gcc-linux-6.6.0-glibc-x86_64-V3.1.0
 ```
 
 Build ncnn with riscv-v vector and simpleocv enabled:
 ```shell
 mkdir -p build-c906
 cd build-c906
-cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/c906-v226.toolchain.cmake \
-    -DCMAKE_BUILD_TYPE=release -DNCNN_OPENMP=OFF -DNCNN_THREADS=OFF -DNCNN_RUNTIME_CPU=OFF -DNCNN_RVV=OFF -DNCNN_XTHEADVECTOR=ON -DNCNN_ZFH=ON \
+cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/c906-v310.toolchain.cmake \
+    -DCMAKE_BUILD_TYPE=release -DNCNN_OPENMP=OFF -DNCNN_THREADS=OFF -DNCNN_RUNTIME_CPU=OFF -DNCNN_RVV=OFF -DNCNN_XTHEADVECTOR=ON -DNCNN_ZFH=ON -DNCNN_ZVFH=OFF \
     -DNCNN_SIMPLEOCV=ON -DNCNN_BUILD_EXAMPLES=ON ..
 cmake --build . -j 4
 cmake --build . --target install
@@ -692,40 +776,6 @@ You can upload binary inside `build-c906/examples` folder and run on D1 board fo
 ***
 
 ### Build for Loongson 2K1000
-
-For gcc version < 8.5, you need to fix msa.h header for workaround msa fmadd/fmsub/maddv/msubv bug.
-
-Open ```/usr/lib/gcc/mips64el-linux-gnuabi64/8/include/msa.h```, find ```__msa_fmadd``` and ```__msa_fmsub``` and apply changes as the following
-```c
-// #define __msa_fmadd_w __builtin_msa_fmadd_w
-// #define __msa_fmadd_d __builtin_msa_fmadd_d
-// #define __msa_fmsub_w __builtin_msa_fmsub_w
-// #define __msa_fmsub_d __builtin_msa_fmsub_d
-#define __msa_fmadd_w(a, b, c) __builtin_msa_fmadd_w(c, b, a)
-#define __msa_fmadd_d(a, b, c) __builtin_msa_fmadd_d(c, b, a)
-#define __msa_fmsub_w(a, b, c) __builtin_msa_fmsub_w(c, b, a)
-#define __msa_fmsub_d(a, b, c) __builtin_msa_fmsub_d(c, b, a)
-```
-
-find ```__msa_maddv``` and ```__msa_msubv``` and apply changes as the following
-```c
-// #define __msa_maddv_b __builtin_msa_maddv_b
-// #define __msa_maddv_h __builtin_msa_maddv_h
-// #define __msa_maddv_w __builtin_msa_maddv_w
-// #define __msa_maddv_d __builtin_msa_maddv_d
-// #define __msa_msubv_b __builtin_msa_msubv_b
-// #define __msa_msubv_h __builtin_msa_msubv_h
-// #define __msa_msubv_w __builtin_msa_msubv_w
-// #define __msa_msubv_d __builtin_msa_msubv_d
-#define __msa_maddv_b(a, b, c) __builtin_msa_maddv_b(c, b, a)
-#define __msa_maddv_h(a, b, c) __builtin_msa_maddv_h(c, b, a)
-#define __msa_maddv_w(a, b, c) __builtin_msa_maddv_w(c, b, a)
-#define __msa_maddv_d(a, b, c) __builtin_msa_maddv_d(c, b, a)
-#define __msa_msubv_b(a, b, c) __builtin_msa_msubv_b(c, b, a)
-#define __msa_msubv_h(a, b, c) __builtin_msa_msubv_h(c, b, a)
-#define __msa_msubv_w(a, b, c) __builtin_msa_msubv_w(c, b, a)
-#define __msa_msubv_d(a, b, c) __builtin_msa_msubv_d(c, b, a)
-```
 
 Build ncnn with mips msa and simpleocv enabled:
 ```shell
@@ -780,21 +830,27 @@ cd ../examples
 
 ### Build for QNX
 
-Set QNX environment variables
+Request license and download SDP from QNX Software Center: https://www.qnx.com/products/everywhere/ .
 
-```shell
-export QNX_HOST=/opt/qnx710/host/linux/x86_64
-export QNX_TARGET=/opt/qnx710/target/qnx7
+Setup QNX environment by invoking SDP's bundled script:
+
+on Windows, open cmd and run
+```batch
+call C:\Users\zz\qnx800\qnxsdp-env.bat
 ```
 
-Create ld link to solve 'cannot find ld' issue
+on Linux, use /bin/bash and run
+```shell
+source /home/zz/qnx800/qnxsdp-env.sh
+```
 
+If it gives error `cannot find ld` on Linux, solve it by creating link file:
 ```shell
 cd ${QNX_HOST}/usr/bin/
 ln -s aarch64-unknown-nto-qnx7.1.0-ld ld
 ```
 
-Build ncnn with cmake
+Build ncnn with cmake in same shell:
 
 ```shell
 git clone https://github.com/Tencent/ncnn.git
@@ -802,7 +858,7 @@ cd ncnn
 git submodule update --init
 mkdir -p build-qnx
 cd build-qnx
-cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=../toolchains/qnx710.toolchain.cmake ..
+cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=../toolchains/aarch64-qnx.toolchain.cmake ..
 make -j$(nproc)
 make install
 ```
@@ -878,10 +934,8 @@ cd build
 export HM_SDK=/opt/ohos-sdk/linux
 
 # Choose HarmonyOS sdk cmake toolchain file.
-# If you want to enable vulkan, set -DNCNN_VULKAN=ON
-# The HarmonyOS sdk does not support openmp, use ncnn simpleomp instead.
 # Cross-compiling with CMake must use the one provided by the HarmonyOS SDK; otherwise, it won't recognize parameters like OHOS_PLATFORM, leading to compilation errors.
-${HM_SDK}/native/build-tools/cmake/bin/cmake -DOHOS_STL=c++_static -DOHOS_ARCH=arm64-v8a -DOHOS_PLATFORM=OHOS -DCMAKE_TOOLCHAIN_FILE=${HM_SDK}/native/build/cmake/ohos.toolchain.cmake -DNCNN_VULKAN=ON -DNCNN_SIMPLEOMP=ON ..
+${HM_SDK}/native/build-tools/cmake/bin/cmake -DOHOS_ARCH=arm64-v8a -DCMAKE_TOOLCHAIN_FILE=${HM_SDK}/native/build/cmake/ohos.toolchain.cmake -DNCNN_VULKAN=ON ..
 
 make -j$(nproc)
 make install
@@ -898,8 +952,13 @@ git submodule update --init --recursive
 ```
 Install esp-idf sdk and configure the environment
 ```shell
-sudo sh install.sh
+./install.sh
 source export.sh
+```
+And for Windows, you should use:
+```bash
+install.bat # or `install.ps1`
+export.bat
 ```
 Note: python>=3.8, cmake>=3.24.0
 

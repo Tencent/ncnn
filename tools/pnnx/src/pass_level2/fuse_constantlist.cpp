@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2024 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2024 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "fuse_constantlist.h"
 
@@ -24,8 +13,7 @@ void fuse_constantlist(Graph& graph)
     // from prim::Constant * N - prim::ListConstruct
     //   to prim::Constant (x0,x1,...)
 
-    // from prim::Constant * 0 - prim::ListConstruct
-    //   to prim::Constant None
+    // Keep zero-input lists: their element type is not recoverable here.
 
     for (;;)
     {
@@ -38,11 +26,7 @@ void fuse_constantlist(Graph& graph)
                 continue;
 
             if (op->inputs.empty())
-            {
-                op->type = "prim::Constant";
-                op->params["value"] = Parameter();
                 continue;
-            }
 
             bool is_constant_list = true;
             std::vector<int> constants_i;
@@ -107,11 +91,18 @@ void fuse_constantlist(Graph& graph)
 
             for (auto x : op->inputs)
             {
+                x->remove_consumer(op);
+                if (!x->consumers.empty())
+                    continue;
                 graph.ops.erase(std::find(graph.ops.begin(), graph.ops.end(), x->producer));
+                delete x->producer;
                 graph.operands.erase(std::find(graph.operands.begin(), graph.operands.end(), x));
+                delete x;
             }
 
             op->inputs.clear();
+
+            break;
         }
 
         if (!need_eliminate)

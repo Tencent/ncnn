@@ -1,17 +1,6 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2019 BUG1989. All rights reserved.
-// Copyright (C) 2018 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2018 Tencent
+// Copyright 2019 BUG1989
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "quantize_arm.h"
 
@@ -19,11 +8,19 @@
 #include <arm_neon.h>
 #endif // __ARM_NEON
 
+#if __ARM_FEATURE_SVE
+#include <arm_sve.h>
+#endif // __ARM_FEATURE_SVE
+
 #include "arm_usability.h"
 
 #include "cpu.h"
 
 namespace ncnn {
+
+#if NCNN_ARM82
+#include "quantize_fp16s.h"
+#endif
 
 Quantize_arm::Quantize_arm()
 {
@@ -33,6 +30,11 @@ Quantize_arm::Quantize_arm()
     support_fp16_storage = cpu_support_arm_asimdhp();
 #endif
 #endif // __ARM_NEON
+
+#if __ARM_FEATURE_SVE
+    if (cpu_arm_sve_vlenb() != 16)
+        support_packing = false;
+#endif // __ARM_FEATURE_SVE
 
 #if NCNN_BF16
     support_bf16_storage = true;
@@ -241,6 +243,7 @@ int Quantize_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& o
     const int dims = bottom_blob.dims;
     const int w = bottom_blob.w;
     const int h = bottom_blob.h;
+    const int d = bottom_blob.d;
     const int channels = bottom_blob.c;
     const int elempack = bottom_blob.elempack;
 
@@ -252,7 +255,12 @@ int Quantize_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& o
         {
             out_elempack = w * elempack % 8 == 0 ? 8 : 1;
         }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         const int outw = w * elempack / out_elempack;
         const size_t out_elemsize = out_elempack * 1u;
 
@@ -287,7 +295,12 @@ int Quantize_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& o
         {
             out_elempack = h * elempack % 8 == 0 ? 8 : 1;
         }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         const int outh = h * elempack / out_elempack;
         const size_t out_elemsize = out_elempack * 1u;
 
@@ -342,7 +355,7 @@ int Quantize_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& o
         }
     }
 
-    if (dims == 3)
+    if (dims == 3 || dims == 4)
     {
         int out_elempack = 1;
 #if __ARM_NEON
@@ -350,11 +363,19 @@ int Quantize_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& o
         {
             out_elempack = channels * elempack % 8 == 0 ? 8 : 1;
         }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         const int outc = channels * elempack / out_elempack;
         const size_t out_elemsize = out_elempack * 1u;
 
-        top_blob.create(w, h, outc, out_elemsize, out_elempack, opt.blob_allocator);
+        if (dims == 3)
+            top_blob.create(w, h, outc, out_elemsize, out_elempack, opt.blob_allocator);
+        else
+            top_blob.create(w, h, d, outc, out_elemsize, out_elempack, opt.blob_allocator);
         if (top_blob.empty())
             return -100;
 
@@ -370,7 +391,7 @@ int Quantize_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& o
 
                 const Mat scale_data_q = scale_data_size > 1 ? scale_data.range(q * out_elempack, out_elempack) : scale_data;
 
-                quantize_pack4to8(ptr0, ptr1, s8ptr, scale_data_q, w * h);
+                quantize_pack4to8(ptr0, ptr1, s8ptr, scale_data_q, w * h * d);
             }
         }
         if (elempack == 4 && out_elempack == 1)
@@ -386,7 +407,7 @@ int Quantize_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& o
 
                 const Mat scale_data_q = scale_data_size > 1 ? scale_data.range(q * elempack, elempack) : scale_data;
 
-                quantize_pack4to1(ptr, s8ptr0, s8ptr1, s8ptr2, s8ptr3, scale_data_q, w * h);
+                quantize_pack4to1(ptr, s8ptr0, s8ptr1, s8ptr2, s8ptr3, scale_data_q, w * h * d);
             }
         }
 #endif // __ARM_NEON
@@ -400,13 +421,349 @@ int Quantize_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& o
 
                 const Mat scale_data_q = scale_data_size > 1 ? scale_data.range(q * elempack, elempack) : scale_data;
 
-                quantize(ptr, s8ptr, scale_data_q, w * h, elempack);
+                quantize(ptr, s8ptr, scale_data_q, w * h * d, elempack);
             }
         }
     }
 
     return 0;
 }
+
+#if NCNN_ARM82
+int Quantize_arm::forward_fp16s(const Mat& bottom_blob, Mat& top_blob, const Option& opt) const
+{
+    const int dims = bottom_blob.dims;
+    const int w = bottom_blob.w;
+    const int h = bottom_blob.h;
+    const int d = bottom_blob.d;
+    const int channels = bottom_blob.c;
+    const int elempack = bottom_blob.elempack;
+
+    if (dims == 1)
+    {
+        int out_elempack = 1;
+        if (opt.use_packing_layout)
+        {
+            out_elempack = w * elempack % 8 == 0 ? 8 : 1;
+        }
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
+        const int outw = w * elempack / out_elempack;
+        const size_t out_elemsize = out_elempack * 1u;
+
+        top_blob.create(outw, out_elemsize, out_elempack, opt.blob_allocator);
+        if (top_blob.empty())
+            return -100;
+
+        const int wp = std::max(1, w / opt.num_threads);
+        const int nn_w = (w + wp - 1) / wp;
+
+        #pragma omp parallel for num_threads(opt.num_threads)
+        for (int ii = 0; ii < nn_w; ii++)
+        {
+            const int i = ii * wp;
+
+            const unsigned short* ptr = (const unsigned short*)bottom_blob + i * elempack;
+            signed char* s8ptr = (signed char*)top_blob + i * elempack;
+
+            // assert scale_data_size == 1
+
+            const int size = std::min(w - i, wp) * elempack;
+
+            quantize_fp16s(ptr, s8ptr, scale_data, size, 1);
+        }
+    }
+
+    if (dims == 2)
+    {
+        int out_elempack = 1;
+        if (opt.use_packing_layout)
+        {
+            out_elempack = h * elempack % 8 == 0 ? 8 : 1;
+        }
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
+        const int outh = h * elempack / out_elempack;
+        const size_t out_elemsize = out_elempack * 1u;
+
+        top_blob.create(w, outh, out_elemsize, out_elempack, opt.blob_allocator);
+        if (top_blob.empty())
+            return -100;
+
+        if (elempack == 4 && out_elempack == 8)
+        {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int i = 0; i < outh; i++)
+            {
+                const unsigned short* ptr0 = bottom_blob.row<const unsigned short>(i * 2);
+                const unsigned short* ptr1 = bottom_blob.row<const unsigned short>(i * 2 + 1);
+                signed char* s8ptr = top_blob.row<signed char>(i);
+
+                const Mat scale_data_i = scale_data_size > 1 ? scale_data.range(i * out_elempack, out_elempack) : scale_data;
+
+                quantize_pack4to8_fp16s(ptr0, ptr1, s8ptr, scale_data_i, w);
+            }
+        }
+        if (elempack == 4 && out_elempack == 1)
+        {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int i = 0; i < h; i++)
+            {
+                const unsigned short* ptr = bottom_blob.row<const unsigned short>(i);
+                signed char* s8ptr0 = top_blob.row<signed char>(i * 4);
+                signed char* s8ptr1 = top_blob.row<signed char>(i * 4 + 1);
+                signed char* s8ptr2 = top_blob.row<signed char>(i * 4 + 2);
+                signed char* s8ptr3 = top_blob.row<signed char>(i * 4 + 3);
+
+                const Mat scale_data_i = scale_data_size > 1 ? scale_data.range(i * elempack, elempack) : scale_data;
+
+                quantize_pack4to1_fp16s(ptr, s8ptr0, s8ptr1, s8ptr2, s8ptr3, scale_data_i, w);
+            }
+        }
+        if (elempack == out_elempack)
+        {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int i = 0; i < h; i++)
+            {
+                const unsigned short* ptr = bottom_blob.row<const unsigned short>(i);
+                signed char* s8ptr = top_blob.row<signed char>(i);
+
+                const Mat scale_data_i = scale_data_size > 1 ? scale_data.range(i * elempack, elempack) : scale_data;
+
+                quantize_fp16s(ptr, s8ptr, scale_data_i, w, elempack);
+            }
+        }
+    }
+
+    if (dims == 3 || dims == 4)
+    {
+        int out_elempack = 1;
+        if (opt.use_packing_layout)
+        {
+            out_elempack = channels * elempack % 8 == 0 ? 8 : 1;
+        }
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
+        const int outc = channels * elempack / out_elempack;
+        const size_t out_elemsize = out_elempack * 1u;
+
+        if (dims == 3)
+            top_blob.create(w, h, outc, out_elemsize, out_elempack, opt.blob_allocator);
+        else
+            top_blob.create(w, h, d, outc, out_elemsize, out_elempack, opt.blob_allocator);
+        if (top_blob.empty())
+            return -100;
+
+        if (elempack == 4 && out_elempack == 8)
+        {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < outc; q++)
+            {
+                const unsigned short* ptr0 = bottom_blob.channel(q * 2);
+                const unsigned short* ptr1 = bottom_blob.channel(q * 2 + 1);
+                signed char* s8ptr = top_blob.channel(q);
+
+                const Mat scale_data_q = scale_data_size > 1 ? scale_data.range(q * out_elempack, out_elempack) : scale_data;
+
+                quantize_pack4to8_fp16s(ptr0, ptr1, s8ptr, scale_data_q, w * h * d);
+            }
+        }
+        if (elempack == 4 && out_elempack == 1)
+        {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < channels; q++)
+            {
+                const unsigned short* ptr = bottom_blob.channel(q);
+                signed char* s8ptr0 = top_blob.channel(q * 4);
+                signed char* s8ptr1 = top_blob.channel(q * 4 + 1);
+                signed char* s8ptr2 = top_blob.channel(q * 4 + 2);
+                signed char* s8ptr3 = top_blob.channel(q * 4 + 3);
+
+                const Mat scale_data_q = scale_data_size > 1 ? scale_data.range(q * elempack, elempack) : scale_data;
+
+                quantize_pack4to1_fp16s(ptr, s8ptr0, s8ptr1, s8ptr2, s8ptr3, scale_data_q, w * h * d);
+            }
+        }
+        if (elempack == out_elempack)
+        {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < channels; q++)
+            {
+                const unsigned short* ptr = bottom_blob.channel(q);
+                signed char* s8ptr = top_blob.channel(q);
+
+                const Mat scale_data_q = scale_data_size > 1 ? scale_data.range(q * elempack, elempack) : scale_data;
+
+                quantize_fp16s(ptr, s8ptr, scale_data_q, w * h * d, elempack);
+            }
+        }
+    }
+
+    return 0;
+}
+
+int Quantize_arm::forward_fp16sa(const Mat& bottom_blob, Mat& top_blob, const Option& opt) const
+{
+    const int dims = bottom_blob.dims;
+    const int w = bottom_blob.w;
+    const int h = bottom_blob.h;
+    const int d = bottom_blob.d;
+    const int channels = bottom_blob.c;
+    const int elempack = bottom_blob.elempack;
+
+    if (dims == 1)
+    {
+        int out_elempack = 1;
+        if (opt.use_packing_layout)
+        {
+            out_elempack = w * elempack % 8 == 0 ? 8 : 1;
+        }
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
+        const int outw = w * elempack / out_elempack;
+        const size_t out_elemsize = out_elempack * 1u;
+
+        top_blob.create(outw, out_elemsize, out_elempack, opt.blob_allocator);
+        if (top_blob.empty())
+            return -100;
+
+        const int wp = std::max(1, w / opt.num_threads);
+        const int nn_w = (w + wp - 1) / wp;
+
+        #pragma omp parallel for num_threads(opt.num_threads)
+        for (int ii = 0; ii < nn_w; ii++)
+        {
+            const int i = ii * wp;
+
+            const unsigned short* ptr = (const unsigned short*)bottom_blob + i * elempack;
+            signed char* s8ptr = (signed char*)top_blob + i * elempack;
+
+            // assert scale_data_size == 1
+
+            const int size = std::min(w - i, wp) * elempack;
+
+            quantize_fp16sa(ptr, s8ptr, scale_data, size, 1);
+        }
+    }
+
+    if (dims == 2)
+    {
+        int out_elempack = 1;
+        if (opt.use_packing_layout)
+        {
+            out_elempack = h * elempack % 8 == 0 ? 8 : 1;
+        }
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
+        const int outh = h * elempack / out_elempack;
+        const size_t out_elemsize = out_elempack * 1u;
+
+        top_blob.create(w, outh, out_elemsize, out_elempack, opt.blob_allocator);
+        if (top_blob.empty())
+            return -100;
+
+        if (elempack == 4 && out_elempack == 1)
+        {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int i = 0; i < h; i++)
+            {
+                const unsigned short* ptr = bottom_blob.row<const unsigned short>(i);
+                signed char* s8ptr0 = top_blob.row<signed char>(i * 4);
+                signed char* s8ptr1 = top_blob.row<signed char>(i * 4 + 1);
+                signed char* s8ptr2 = top_blob.row<signed char>(i * 4 + 2);
+                signed char* s8ptr3 = top_blob.row<signed char>(i * 4 + 3);
+
+                const Mat scale_data_i = scale_data_size > 1 ? scale_data.range(i * elempack, elempack) : scale_data;
+
+                quantize_pack4to1_fp16sa(ptr, s8ptr0, s8ptr1, s8ptr2, s8ptr3, scale_data_i, w);
+            }
+        }
+        if (elempack == out_elempack)
+        {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int i = 0; i < h; i++)
+            {
+                const unsigned short* ptr = bottom_blob.row<const unsigned short>(i);
+                signed char* s8ptr = top_blob.row<signed char>(i);
+
+                const Mat scale_data_i = scale_data_size > 1 ? scale_data.range(i * elempack, elempack) : scale_data;
+
+                quantize_fp16sa(ptr, s8ptr, scale_data_i, w, elempack);
+            }
+        }
+    }
+
+    if (dims == 3 || dims == 4)
+    {
+        int out_elempack = 1;
+        if (opt.use_packing_layout)
+        {
+            out_elempack = channels * elempack % 8 == 0 ? 8 : 1;
+        }
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
+        const int outc = channels * elempack / out_elempack;
+        const size_t out_elemsize = out_elempack * 1u;
+
+        if (dims == 3)
+            top_blob.create(w, h, outc, out_elemsize, out_elempack, opt.blob_allocator);
+        else
+            top_blob.create(w, h, d, outc, out_elemsize, out_elempack, opt.blob_allocator);
+        if (top_blob.empty())
+            return -100;
+
+        if (elempack == 4 && out_elempack == 1)
+        {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < channels; q++)
+            {
+                const unsigned short* ptr = bottom_blob.channel(q);
+                signed char* s8ptr0 = top_blob.channel(q * 4);
+                signed char* s8ptr1 = top_blob.channel(q * 4 + 1);
+                signed char* s8ptr2 = top_blob.channel(q * 4 + 2);
+                signed char* s8ptr3 = top_blob.channel(q * 4 + 3);
+
+                const Mat scale_data_q = scale_data_size > 1 ? scale_data.range(q * elempack, elempack) : scale_data;
+
+                quantize_pack4to1_fp16sa(ptr, s8ptr0, s8ptr1, s8ptr2, s8ptr3, scale_data_q, w * h * d);
+            }
+        }
+        if (elempack == out_elempack)
+        {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < channels; q++)
+            {
+                const unsigned short* ptr = bottom_blob.channel(q);
+                signed char* s8ptr = top_blob.channel(q);
+
+                const Mat scale_data_q = scale_data_size > 1 ? scale_data.range(q * elempack, elempack) : scale_data;
+
+                quantize_fp16sa(ptr, s8ptr, scale_data_q, w * h * d, elempack);
+            }
+        }
+    }
+
+    return 0;
+}
+#endif // NCNN_ARM82
 
 #if NCNN_BF16
 static void quantize_bf16s(const unsigned short* ptr, signed char* s8ptr, const Mat& scale_data, int elemcount, int elempack)
@@ -603,6 +960,7 @@ int Quantize_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, const Opt
     const int dims = bottom_blob.dims;
     const int w = bottom_blob.w;
     const int h = bottom_blob.h;
+    const int d = bottom_blob.d;
     const int channels = bottom_blob.c;
     const int elempack = bottom_blob.elempack;
 
@@ -614,7 +972,12 @@ int Quantize_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, const Opt
         {
             out_elempack = w * elempack % 8 == 0 ? 8 : 1;
         }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         const int outw = w * elempack / out_elempack;
         const size_t out_elemsize = out_elempack * 1u;
 
@@ -649,7 +1012,12 @@ int Quantize_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, const Opt
         {
             out_elempack = h * elempack % 8 == 0 ? 8 : 1;
         }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         const int outh = h * elempack / out_elempack;
         const size_t out_elemsize = out_elempack * 1u;
 
@@ -704,7 +1072,7 @@ int Quantize_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, const Opt
         }
     }
 
-    if (dims == 3)
+    if (dims == 3 || dims == 4)
     {
         int out_elempack = 1;
 #if __ARM_NEON
@@ -712,11 +1080,19 @@ int Quantize_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, const Opt
         {
             out_elempack = channels * elempack % 8 == 0 ? 8 : 1;
         }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+        // TODO use native vlen packing
+        if (svcntb() != 16)
+            out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
         const int outc = channels * elempack / out_elempack;
         const size_t out_elemsize = out_elempack * 1u;
 
-        top_blob.create(w, h, outc, out_elemsize, out_elempack, opt.blob_allocator);
+        if (dims == 3)
+            top_blob.create(w, h, outc, out_elemsize, out_elempack, opt.blob_allocator);
+        else
+            top_blob.create(w, h, d, outc, out_elemsize, out_elempack, opt.blob_allocator);
         if (top_blob.empty())
             return -100;
 
@@ -732,7 +1108,7 @@ int Quantize_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, const Opt
 
                 const Mat scale_data_q = scale_data_size > 1 ? scale_data.range(q * out_elempack, out_elempack) : scale_data;
 
-                quantize_pack4to8_bf16s(ptr0, ptr1, s8ptr, scale_data_q, w * h);
+                quantize_pack4to8_bf16s(ptr0, ptr1, s8ptr, scale_data_q, w * h * d);
             }
         }
         if (elempack == 4 && out_elempack == 1)
@@ -748,7 +1124,7 @@ int Quantize_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, const Opt
 
                 const Mat scale_data_q = scale_data_size > 1 ? scale_data.range(q * elempack, elempack) : scale_data;
 
-                quantize_pack4to1_bf16s(ptr, s8ptr0, s8ptr1, s8ptr2, s8ptr3, scale_data_q, w * h);
+                quantize_pack4to1_bf16s(ptr, s8ptr0, s8ptr1, s8ptr2, s8ptr3, scale_data_q, w * h * d);
             }
         }
 #endif // __ARM_NEON
@@ -762,7 +1138,7 @@ int Quantize_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, const Opt
 
                 const Mat scale_data_q = scale_data_size > 1 ? scale_data.range(q * elempack, elempack) : scale_data;
 
-                quantize_bf16s(ptr, s8ptr, scale_data_q, w * h, elempack);
+                quantize_bf16s(ptr, s8ptr, scale_data_q, w * h * d, elempack);
             }
         }
     }

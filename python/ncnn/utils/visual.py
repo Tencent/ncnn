@@ -1,22 +1,13 @@
-# Tencent is pleased to support the open source community by making ncnn available.
-#
-# Copyright (C) 2020 THL A29 Limited, a Tencent company. All rights reserved.
-#
-# Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-# in compliance with the License. You may obtain a copy of the License at
-#
-# https://opensource.org/licenses/BSD-3-Clause
-#
-# Unless required by applicable law or agreed to in writing, software distributed
-# under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-# CONDITIONS OF ANY KIND, either express or implied. See the License for the
-# specific language governing permissions and limitations under the License.
+# Copyright 2020 Tencent
+# SPDX-License-Identifier: BSD-3-Clause
 
 import numpy as np
-import cv2
+from ._opencv import _require_cv2
 
 
 def draw_detection_objects(image, class_names, objects, min_prob=0.0):
+    cv2 = _require_cv2()
+
     for obj in objects:
         if obj.prob < min_prob:
             continue
@@ -74,6 +65,8 @@ def print_topk(cls_scores, topk):
 
 
 def draw_faceobjects(image, faceobjects):
+    cv2 = _require_cv2()
+
     for obj in faceobjects:
         print(
             "%.5f at %.2f %.2f %.2f x %.2f"
@@ -156,6 +149,8 @@ def draw_faceobjects(image, faceobjects):
 
 
 def draw_pose(image, keypoints):
+    cv2 = _require_cv2()
+
     # draw bone
     joint_pairs = [
         (0, 1),

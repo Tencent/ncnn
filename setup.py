@@ -3,7 +3,9 @@ import os
 import sys
 import time
 import re
+import shutil
 import subprocess
+import sysconfig
 
 from setuptools import setup, find_packages, Extension
 from setuptools.command.build_ext import build_ext
@@ -18,7 +20,7 @@ def find_version():
     version_minor = re.findall(r"NCNN_VERSION_MINOR (.+?)", version_file)
 
     if version_major and version_minor:
-        ncnn_version = time.strftime("%Y%m%d", time.localtime())
+        ncnn_version = time.strftime("%Y%m%d", time.gmtime())
 
         return version_major[0] + "." + version_minor[0] + "." + ncnn_version
     raise RuntimeError("Unable to find version string.")
@@ -37,6 +39,7 @@ OpenMP_libomp_LIBRARY = os.environ.get("OpenMP_libomp_LIBRARY", "")
 ENABLE_BITCODE = os.environ.get("ENABLE_BITCODE", "")
 ENABLE_ARC = os.environ.get("ENABLE_ARC", "")
 ENABLE_VISIBILITY = os.environ.get("ENABLE_VISIBILITY", "")
+EXTRA_CMAKE_ARGS = os.getenv("EXTRA_CMAKE_ARGS", "").split()
 
 # Parse variables from command line with setup.py install
 class InstallCommand(install):
@@ -85,13 +88,17 @@ class CMakeBuild(build_ext):
         # Can be set with Conda-Build, for example.
         cmake_generator = os.environ.get("CMAKE_GENERATOR", "")
 
-        # Set Python_EXECUTABLE instead if you use PYBIND11_FINDPYTHON
+        # pybind11 v3 defaults to CMake's FindPython, which honors Python_EXECUTABLE
+        # (not the legacy PYTHON_EXECUTABLE). Pass both so the right interpreter
+        # is picked up regardless of which finder pybind11 ends up using.
         # EXAMPLE_VERSION_INFO shows you how to pass a value into the C++ code
         # from Python.
         cmake_args = [
             "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY={}".format(extdir),
             "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY_RELEASE={}".format(extdir),
             "-DPYTHON_EXECUTABLE={}".format(sys.executable),
+            "-DPython_EXECUTABLE={}".format(sys.executable),
+            "-DPython3_EXECUTABLE={}".format(sys.executable),
             "-DCMAKE_BUILD_TYPE={}".format(cfg),  # not used on MSVC, but no harm
             "-DNCNN_PYTHON=ON",
             "-DNCNN_VULKAN=ON",
@@ -101,6 +108,52 @@ class CMakeBuild(build_ext):
             "-DNCNN_BUILD_EXAMPLES=OFF",
             "-DNCNN_BUILD_TOOLS=OFF",
         ]
+        if sys.platform == "android":
+            # use target python headers and library from cibuildwheel's sysconfig
+            # preserve its generated android toolchain and compiler flags
+            cmake_args += [
+                "-DPython_INCLUDE_DIR={}".format(sysconfig.get_path("include")),
+                "-DPython_LIBRARY={}".format(os.path.join(
+                    sysconfig.get_config_var("LIBDIR"),
+                    sysconfig.get_config_var("LDLIBRARY"),
+                )),
+            ]
+        elif sys.platform == "ios":
+            # use the selected target python framework and native xcode compilers
+            # cross-venv compiler wrappers may otherwise select the host macos sdk
+            arch, sdk = sys.implementation._multiarch.rsplit("-", 1)
+            deployment_target = os.environ.get("IPHONEOS_DEPLOYMENT_TARGET", "14.0")
+            sdk_path = subprocess.check_output(
+                ["xcrun", "--sdk", sdk, "--show-sdk-path"], text=True
+            ).strip()
+            cmake_args += [
+                "-DCMAKE_SYSTEM_NAME=iOS",
+                "-DCMAKE_SYSTEM_VERSION=" + deployment_target,
+                "-DCMAKE_OSX_SYSROOT=" + sdk_path,
+                "-DCMAKE_OSX_ARCHITECTURES=" + arch,
+                "-DCMAKE_SYSTEM_PROCESSOR=" + arch,
+                "-DCMAKE_OSX_DEPLOYMENT_TARGET=" + deployment_target,
+                "-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY",
+                "-DCMAKE_FIND_ROOT_PATH=" + sys.base_prefix,
+                "-DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER",
+                "-DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY",
+                "-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY",
+                "-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY",
+                "-DPYBIND11_USE_CROSSCOMPILING=ON",
+                "-DPython_ROOT_DIR=" + sys.base_prefix,
+                "-DPython_INCLUDE_DIR=" + sysconfig.get_path("include"),
+                "-DPython_FIND_IMPLEMENTATIONS=CPython",
+                "-DPython_FIND_FRAMEWORK=NEVER",
+                "-DPython_FIND_REGISTRY=NEVER",
+                "-DPYTHON_MODULE_EXTENSION=" + sysconfig.get_config_var("EXT_SUFFIX"),
+                "-DPYTHON_MODULE_DEBUG_POSTFIX=",
+                "-DPYTHON_IS_DEBUG=OFF",
+            ]
+            for language, compiler in (("C", "clang"), ("CXX", "clang++")):
+                compiler_path = subprocess.check_output(
+                    ["xcrun", "--sdk", sdk, "--find", compiler], text=True
+                ).strip()
+                cmake_args.append("-DCMAKE_{}_COMPILER={}".format(language, compiler_path))
         if Vulkan_LIBRARY != "":
             cmake_args.append("-DVulkan_LIBRARY=" + Vulkan_LIBRARY)
         if CMAKE_TOOLCHAIN_FILE != "":
@@ -127,6 +180,8 @@ class CMakeBuild(build_ext):
             cmake_args.append("-DENABLE_ARC=" + ENABLE_ARC)
         if ENABLE_VISIBILITY != "":
             cmake_args.append("-DENABLE_VISIBILITY=" + ENABLE_VISIBILITY)
+
+        cmake_args += EXTRA_CMAKE_ARGS
 
         build_args = []
 
@@ -159,7 +214,9 @@ class CMakeBuild(build_ext):
                 # CMake 3.12+ only.
                 build_args += ["-j{}".format(self.parallel)]
             else:
-                build_args += ["-j4"]
+                # Automatically set parallel jobs based on CPU core count
+                cpu_count = os.cpu_count() or 1
+                build_args += ["-j{}".format(cpu_count)]
 
         if not os.path.exists(self.build_temp):
             os.makedirs(self.build_temp)
@@ -175,7 +232,12 @@ class CMakeBuild(build_ext):
 if sys.version_info < (3, 0):
     sys.exit("Sorry, Python < 3.0 is not supported")
 
-requirements = ["numpy", "tqdm", "requests", "portalocker", "opencv-python"]
+requirements = ["numpy", "tqdm", "requests", "portalocker"]
+setup_requires = []
+if shutil.which("cmake") is None:
+    setup_requires += ["cmake>=3.12"]
+if shutil.which("ninja") is None:
+    setup_requires += ["ninja; sys_platform != 'win32'"]
 
 with io.open("README.md", encoding="utf-8") as h:
     long_description = h.read()
@@ -199,14 +261,22 @@ setup(
         "Programming Language :: Python :: 3.8",
         "Programming Language :: Python :: 3.9",
         "Programming Language :: Python :: 3.10",
+        "Programming Language :: Python :: 3.11",
+        "Programming Language :: Python :: 3.12",
+        "Programming Language :: Python :: 3.13",
+        "Programming Language :: Python :: 3.14",
+        "Programming Language :: Python :: 3.15",
         "License :: OSI Approved :: BSD License",
         "Operating System :: OS Independent",
+        "Topic :: Scientific/Engineering :: Artificial Intelligence",
     ],
     license="BSD-3",
     python_requires=">=3.5",
     packages=find_packages("python"),
     package_dir={"": "python"},
+    setup_requires=setup_requires,
     install_requires=requirements,
+    extras_require={"opencv": ["opencv-python"]},
     ext_modules=[CMakeExtension("ncnn")],
     cmdclass={'install': InstallCommand, "build_ext": CMakeBuild},
 )

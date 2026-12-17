@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2021 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2021 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #ifndef RISCV_USABILITY_H
 #define RISCV_USABILITY_H
@@ -19,7 +8,184 @@
 #include <riscv_vector.h>
 #endif // __riscv_vector
 
+static inline signed char float2int8(float v)
+{
+    int int32 = (int)roundf(v);
+    if (int32 > 127) return 127;
+    if (int32 < -127) return -127;
+    return (signed char)int32;
+}
+
 #if __riscv_vector
+static inline vint8m2_t float2int8(vfloat32m8_t v, size_t vl)
+{
+    vint32m8_t v32 = __riscv_vfcvt_x_f_v_i32m8_rm(v, __RISCV_FRM_RMM, vl);
+    v32 = __riscv_vmax_vx_i32m8(v32, -127, vl);
+    v32 = __riscv_vmin_vx_i32m8(v32, 127, vl);
+    vint16m4_t v16 = __riscv_vnclip_wx_i16m4(v32, 0, __RISCV_VXRM_RNU, vl);
+    return __riscv_vnclip_wx_i8m2(v16, 0, __RISCV_VXRM_RNU, vl);
+}
+
+static inline vint8m1_t float2int8(vfloat32m4_t v, size_t vl)
+{
+    vint32m4_t v32 = __riscv_vfcvt_x_f_v_i32m4_rm(v, __RISCV_FRM_RMM, vl);
+    v32 = __riscv_vmax_vx_i32m4(v32, -127, vl);
+    v32 = __riscv_vmin_vx_i32m4(v32, 127, vl);
+    vint16m2_t v16 = __riscv_vnclip_wx_i16m2(v32, 0, __RISCV_VXRM_RNU, vl);
+    return __riscv_vnclip_wx_i8m1(v16, 0, __RISCV_VXRM_RNU, vl);
+}
+
+static inline vint8m1_t float2int8(vfloat32m1_t v, size_t vl)
+{
+    vint32m1_t v32 = __riscv_vfcvt_x_f_v_i32m1_rm(v, __RISCV_FRM_RMM, vl);
+    v32 = __riscv_vmax_vx_i32m1(v32, -127, vl);
+    v32 = __riscv_vmin_vx_i32m1(v32, 127, vl);
+    vint32m4_t v32x4 = __riscv_vundefined_i32m4();
+    v32x4 = __riscv_vset_v_i32m1_i32m4(v32x4, 0, v32);
+    vint16m2_t v16 = __riscv_vnclip_wx_i16m2(v32x4, 0, __RISCV_VXRM_RNU, vl);
+    return __riscv_vnclip_wx_i8m1(v16, 0, __RISCV_VXRM_RNU, vl);
+}
+
+static inline vint8m2_t float2int8relu(vfloat32m8_t v, size_t vl)
+{
+    vint32m8_t v32 = __riscv_vfcvt_x_f_v_i32m8_rm(v, __RISCV_FRM_RMM, vl);
+    v32 = __riscv_vmax_vx_i32m8(v32, 0, vl);
+    v32 = __riscv_vmin_vx_i32m8(v32, 127, vl);
+    vint16m4_t v16 = __riscv_vnclip_wx_i16m4(v32, 0, __RISCV_VXRM_RNU, vl);
+    return __riscv_vnclip_wx_i8m2(v16, 0, __RISCV_VXRM_RNU, vl);
+}
+
+static inline vint8m1_t float2int8relu(vfloat32m4_t v, size_t vl)
+{
+    vint32m4_t v32 = __riscv_vfcvt_x_f_v_i32m4_rm(v, __RISCV_FRM_RMM, vl);
+    v32 = __riscv_vmax_vx_i32m4(v32, 0, vl);
+    v32 = __riscv_vmin_vx_i32m4(v32, 127, vl);
+    vint16m2_t v16 = __riscv_vnclip_wx_i16m2(v32, 0, __RISCV_VXRM_RNU, vl);
+    return __riscv_vnclip_wx_i8m1(v16, 0, __RISCV_VXRM_RNU, vl);
+}
+
+static inline vint8m2_t float2int8leakyrelu(vfloat32m8_t v, float slope, size_t vl)
+{
+    vfloat32m8_t v_pos = __riscv_vfmax_vf_f32m8(v, 0.f, vl);
+    vfloat32m8_t v_neg = __riscv_vfmin_vf_f32m8(v, 0.f, vl);
+    vfloat32m8_t v_leakyrelu = __riscv_vfadd_vv_f32m8(v_pos, __riscv_vfmul_vf_f32m8(v_neg, slope, vl), vl);
+    return float2int8(v_leakyrelu, vl);
+}
+
+static inline vint8m1_t float2int8leakyrelu(vfloat32m4_t v, float slope, size_t vl)
+{
+    vfloat32m4_t v_pos = __riscv_vfmax_vf_f32m4(v, 0.f, vl);
+    vfloat32m4_t v_neg = __riscv_vfmin_vf_f32m4(v, 0.f, vl);
+    vfloat32m4_t v_leakyrelu = __riscv_vfadd_vv_f32m4(v_pos, __riscv_vfmul_vf_f32m4(v_neg, slope, vl), vl);
+    return float2int8(v_leakyrelu, vl);
+}
+
+#if __riscv_zvfh
+static inline vint8m4_t float2int8(vfloat16m8_t v, size_t vl)
+{
+    vint16m8_t v16 = __riscv_vfcvt_x_f_v_i16m8_rm(v, __RISCV_FRM_RMM, vl);
+    v16 = __riscv_vmax_vx_i16m8(v16, -127, vl);
+    v16 = __riscv_vmin_vx_i16m8(v16, 127, vl);
+    return __riscv_vnclip_wx_i8m4(v16, 0, __RISCV_VXRM_RNU, vl);
+}
+static inline vint8m2_t float2int8(vfloat16m4_t v, size_t vl)
+{
+    vint16m4_t v16 = __riscv_vfcvt_x_f_v_i16m4_rm(v, __RISCV_FRM_RMM, vl);
+    v16 = __riscv_vmax_vx_i16m4(v16, -127, vl);
+    v16 = __riscv_vmin_vx_i16m4(v16, 127, vl);
+    return __riscv_vnclip_wx_i8m2(v16, 0, __RISCV_VXRM_RNU, vl);
+}
+
+static inline vint8m1_t float2int8(vfloat16m2_t v, size_t vl)
+{
+    vint16m2_t v16 = __riscv_vfcvt_x_f_v_i16m2_rm(v, __RISCV_FRM_RMM, vl);
+    v16 = __riscv_vmax_vx_i16m2(v16, -127, vl);
+    v16 = __riscv_vmin_vx_i16m2(v16, 127, vl);
+    return __riscv_vnclip_wx_i8m1(v16, 0, __RISCV_VXRM_RNU, vl);
+}
+#endif // __riscv_zvfh
+
+static inline vfloat32m4_t int82float_rvv(vint8m1_t v, size_t vl)
+{
+#if __riscv_xtheadvector
+    vint16m2_t v16 = __riscv_vwadd_vx_i16m2(v, 0, vl);
+    vint32m4_t v32 = __riscv_vwadd_vx_i32m4(v16, 0, vl);
+#else
+    vint32m4_t v32 = __riscv_vsext_vf4_i32m4(v, vl);
+#endif // __riscv_xtheadvector
+    return __riscv_vfcvt_f_x_v_f32m4(v32, vl);
+}
+
+// the XTheadVector path requires FXCR.BF16 enabled and FRM=RNE for narrowing
+static inline vuint16m1_t float2bfloat_rvv(vfloat32m2_t v, size_t vl)
+{
+#if NCNN_ZVFBFMIN && __riscv_zvfbfmin
+    return __riscv_vreinterpret_v_bf16m1_u16m1(__riscv_vfncvtbf16_f_f_w_bf16m1_rm(v, __RISCV_FRM_RNE, vl));
+#elif __riscv_xtheadvector
+    return __riscv_vreinterpret_v_f16m1_u16m1(__riscv_vfncvt_f_f_w_f16m1(v, vl));
+#else
+    return __riscv_vnclipu_wx_u16m1(__riscv_vreinterpret_v_f32m2_u32m2(v), 16, __RISCV_VXRM_RNE, vl);
+#endif
+}
+
+static inline vuint16m2_t float2bfloat_rvv(vfloat32m4_t v, size_t vl)
+{
+#if NCNN_ZVFBFMIN && __riscv_zvfbfmin
+    return __riscv_vreinterpret_v_bf16m2_u16m2(__riscv_vfncvtbf16_f_f_w_bf16m2_rm(v, __RISCV_FRM_RNE, vl));
+#elif __riscv_xtheadvector
+    return __riscv_vreinterpret_v_f16m2_u16m2(__riscv_vfncvt_f_f_w_f16m2(v, vl));
+#else
+    return __riscv_vnclipu_wx_u16m2(__riscv_vreinterpret_v_f32m4_u32m4(v), 16, __RISCV_VXRM_RNE, vl);
+#endif
+}
+
+static inline vuint16m4_t float2bfloat_rvv(vfloat32m8_t v, size_t vl)
+{
+#if NCNN_ZVFBFMIN && __riscv_zvfbfmin
+    return __riscv_vreinterpret_v_bf16m4_u16m4(__riscv_vfncvtbf16_f_f_w_bf16m4_rm(v, __RISCV_FRM_RNE, vl));
+#elif __riscv_xtheadvector
+    return __riscv_vreinterpret_v_f16m4_u16m4(__riscv_vfncvt_f_f_w_f16m4(v, vl));
+#else
+    return __riscv_vnclipu_wx_u16m4(__riscv_vreinterpret_v_f32m8_u32m8(v), 16, __RISCV_VXRM_RNE, vl);
+#endif
+}
+
+#if NCNN_BF16
+static inline vfloat32m2_t bfloat2float_rvv(vuint16m1_t v, size_t vl)
+{
+#if NCNN_ZVFBFMIN && __riscv_zvfbfmin
+    return __riscv_vfwcvtbf16_f_f_v_f32m2(__riscv_vreinterpret_v_u16m1_bf16m1(v), vl);
+#elif __riscv_xtheadvector
+    return __riscv_vfwcvt_f_f_v_f32m2(__riscv_vreinterpret_v_u16m1_f16m1(v), vl);
+#else
+    return __riscv_vreinterpret_v_u32m2_f32m2(__riscv_vsll_vx_u32m2(__riscv_vwcvtu_x_x_v_u32m2(v, vl), 16, vl));
+#endif
+}
+
+static inline vfloat32m4_t bfloat2float_rvv(vuint16m2_t v, size_t vl)
+{
+#if NCNN_ZVFBFMIN && __riscv_zvfbfmin
+    return __riscv_vfwcvtbf16_f_f_v_f32m4(__riscv_vreinterpret_v_u16m2_bf16m2(v), vl);
+#elif __riscv_xtheadvector
+    return __riscv_vfwcvt_f_f_v_f32m4(__riscv_vreinterpret_v_u16m2_f16m2(v), vl);
+#else
+    return __riscv_vreinterpret_v_u32m4_f32m4(__riscv_vsll_vx_u32m4(__riscv_vwcvtu_x_x_v_u32m4(v, vl), 16, vl));
+#endif
+}
+
+static inline vfloat32m8_t bfloat2float_rvv(vuint16m4_t v, size_t vl)
+{
+#if NCNN_ZVFBFMIN && __riscv_zvfbfmin
+    return __riscv_vfwcvtbf16_f_f_v_f32m8(__riscv_vreinterpret_v_u16m4_bf16m4(v), vl);
+#elif __riscv_xtheadvector
+    return __riscv_vfwcvt_f_f_v_f32m8(__riscv_vreinterpret_v_u16m4_f16m4(v), vl);
+#else
+    return __riscv_vreinterpret_v_u32m8_f32m8(__riscv_vsll_vx_u32m8(__riscv_vwcvtu_x_x_v_u32m8(v, vl), 16, vl));
+#endif
+}
+
+#endif // NCNN_BF16
+
 static inline int csrr_vl()
 {
     int a = 0;
@@ -49,6 +215,28 @@ static inline int csrr_vlenb()
                  : "memory");
     return a;
 }
+
+#if __riscv_xtheadvector
+static inline unsigned long csrr_fxcr()
+{
+    unsigned long a = 0;
+    asm volatile("csrr %0, 0x800"
+                 : "=r"(a)
+                 :
+                 : "memory");
+    return a;
+}
+
+static inline unsigned long csrrw_fxcr(unsigned long value)
+{
+    unsigned long a = 0;
+    asm volatile("csrrw %0, 0x800, %1"
+                 : "=r"(a)
+                 : "r"(value)
+                 : "memory", "frm");
+    return a;
+}
+#endif // __riscv_xtheadvector
 
 static inline vfloat32m8_t __riscv_vle32_v_f32m8_f32m1(const float* ptr)
 {
@@ -343,6 +531,6 @@ static inline void transpose8x4_ps(vfloat32m1_t& _r0l, vfloat32m1_t& _r0h,
     _r3l = __riscv_vle32_v_f32m1(ptr + 6 * 4, vl);
     _r3h = __riscv_vle32_v_f32m1(ptr + 7 * 4, vl);
 }
-#endif
+#endif // __riscv_vector
 
 #endif // RISCV_USABILITY_H

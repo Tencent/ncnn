@@ -1,16 +1,5 @@
-// yala is pleased to support the open source community by making ncnn available.
-//
-//
-// Copyright (C) 2022 yala <zhaojunchao@loongson.cn>;<junchao82@qq.com>. All rights reserved.
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2022 yala <zhaojunchao@loongson.cn>;<junchao82@qq.com>
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "requantize_loongarch.h"
 
@@ -27,6 +16,7 @@ Requantize_loongarch::Requantize_loongarch()
 {
 #if __loongarch_sx
     support_packing = true;
+    support_any_packing = true;
 #endif
 }
 
@@ -329,7 +319,7 @@ static void requantize(const int* intptr, signed char* ptr, const Mat& scale_in_
         return;
     }
 
-    if (activation_type == 2 && activation_params[0] > 0.f)
+    if (activation_type == 2 && activation_params[0] > 0.f && activation_params[0] <= 1.f)
     {
         const float slope = activation_params[0];
         requantize_leakyrelu(intptr, ptr, scale_in_data, bias_data, scale_out_data, slope, elemcount, elempack);
@@ -382,8 +372,8 @@ static void requantize(const int* intptr, signed char* ptr, const Mat& scale_in_
             __m128 _v1 = __lsx_vffint_s_w(__lsx_vld(intptr + 4, 0));
             _v0 = __lsx_vfmul_s(_v0, _scale_in0);
             _v1 = __lsx_vfmul_s(_v1, _scale_in1);
-            _v0 = activation_ps(_v0, activation_type, activation_params);
-            _v1 = activation_ps(_v1, activation_type, activation_params);
+            _v0 = activation_lsx(_v0, activation_type, activation_params);
+            _v1 = activation_lsx(_v1, activation_type, activation_params);
             _v0 = __lsx_vfmul_s(_v0, _scale_out0);
             _v1 = __lsx_vfmul_s(_v1, _scale_out1);
             *((int64_t*)ptr) = float2int8(_v0, _v1);
@@ -394,7 +384,7 @@ static void requantize(const int* intptr, signed char* ptr, const Mat& scale_in_
         {
             __m128 _v = __lsx_vffint_s_w(__lsx_vld(intptr, 0));
             _v = __lsx_vfmul_s(_v, _scale_in0);
-            _v = activation_ps(_v, activation_type, activation_params);
+            _v = activation_lsx(_v, activation_type, activation_params);
             _v = __lsx_vfmul_s(_v, _scale_out0);
             v16i8 v = (v16i8)float2int8(_v);
             ptr[0] = v[0];
@@ -439,8 +429,8 @@ static void requantize(const int* intptr, signed char* ptr, const Mat& scale_in_
             __m128 _v1 = __lsx_vffint_s_w(__lsx_vld(intptr + 4, 0));
             _v0 = __lsx_vfmadd_s(_v0, _scale_in0, _bias0);
             _v1 = __lsx_vfmadd_s(_v1, _scale_in1, _bias1);
-            _v0 = activation_ps(_v0, activation_type, activation_params);
-            _v1 = activation_ps(_v1, activation_type, activation_params);
+            _v0 = activation_lsx(_v0, activation_type, activation_params);
+            _v1 = activation_lsx(_v1, activation_type, activation_params);
             _v0 = __lsx_vfmul_s(_v0, _scale_out0);
             _v1 = __lsx_vfmul_s(_v1, _scale_out1);
             *((int64_t*)ptr) = float2int8(_v0, _v1);
@@ -451,7 +441,7 @@ static void requantize(const int* intptr, signed char* ptr, const Mat& scale_in_
         {
             __m128 _v = __lsx_vffint_s_w(__lsx_vld(intptr, 0));
             _v = __lsx_vfmadd_s(_v, _scale_in0, _bias0);
-            _v = activation_ps(_v, activation_type, activation_params);
+            _v = activation_lsx(_v, activation_type, activation_params);
             _v = __lsx_vfmul_s(_v, _scale_out0);
             v16i8 v = (v16i8)float2int8(_v);
             ptr[0] = v[0];
@@ -478,6 +468,7 @@ int Requantize_loongarch::forward(const Mat& bottom_blob, Mat& top_blob, const O
     const int dims = bottom_blob.dims;
     const int w = bottom_blob.w;
     const int h = bottom_blob.h;
+    const int d = bottom_blob.d;
     const int channels = bottom_blob.c;
     const int elempack = bottom_blob.elempack;
     const size_t out_elemsize = elempack * 1u;
@@ -529,9 +520,12 @@ int Requantize_loongarch::forward(const Mat& bottom_blob, Mat& top_blob, const O
         }
     }
 
-    if (dims == 3)
+    if (dims == 3 || dims == 4)
     {
-        top_blob.create(w, h, channels, out_elemsize, elempack, opt.blob_allocator);
+        if (dims == 3)
+            top_blob.create(w, h, channels, out_elemsize, elempack, opt.blob_allocator);
+        else
+            top_blob.create(w, h, d, channels, out_elemsize, elempack, opt.blob_allocator);
         if (top_blob.empty())
             return -100;
 
@@ -545,7 +539,7 @@ int Requantize_loongarch::forward(const Mat& bottom_blob, Mat& top_blob, const O
             const Mat bias_data_q = bias_data_size > 1 ? bias_data.range(q * elempack, elempack) : bias_data;
             const Mat scale_out_data_q = scale_out_data_size > 1 ? scale_out_data.range(q * elempack, elempack) : scale_out_data;
 
-            requantize(intptr, ptr, scale_in_data_q, bias_data_q, scale_out_data_q, activation_type, activation_params, w * h, elempack);
+            requantize(intptr, ptr, scale_in_data_q, bias_data_q, scale_out_data_q, activation_type, activation_params, w * h * d, elempack);
         }
     }
 

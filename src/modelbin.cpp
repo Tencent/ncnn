@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2017 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2017 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "modelbin.h"
 
@@ -160,10 +149,10 @@ Mat ModelBinFromDataReader::load(int w, int type) const
 
             return m;
         }
-        else if (flag_struct.tag == 0x000D4B38)
+        else if (flag_struct.tag == 0x01348B83)
         {
-            // int8 data
-            size_t align_data_size = alignSize(w, 4);
+            // bfloat16 data
+            size_t align_data_size = alignSize(w * sizeof(unsigned short), 4);
 
 #if !__BIG_ENDIAN__
             // try reference data
@@ -171,28 +160,36 @@ Mat ModelBinFromDataReader::load(int w, int type) const
             nread = d->dr.reference(align_data_size, &refbuf);
             if (nread == align_data_size)
             {
-                m = Mat(w, (void*)refbuf, (size_t)1u);
+                m = Mat::from_bfloat16((const unsigned short*)refbuf, w);
             }
             else
 #endif
             {
-                std::vector<signed char> int8_weights;
-                int8_weights.resize(align_data_size);
-                nread = d->dr.read(&int8_weights[0], align_data_size);
+                std::vector<unsigned short> bfloat16_weights;
+                bfloat16_weights.resize(align_data_size);
+                nread = d->dr.read(&bfloat16_weights[0], align_data_size);
                 if (nread != align_data_size)
                 {
-                    NCNN_LOGE("ModelBin read int8_weights failed %zd", nread);
+                    NCNN_LOGE("ModelBin read bfloat16_weights failed %zd", nread);
                     return Mat();
                 }
 
-                m.create(w, (size_t)1u);
-                if (m.empty())
-                    return m;
+#if __BIG_ENDIAN__
+                for (int i = 0; i < w; i++)
+                {
+                    swap_endianness_16(&bfloat16_weights[i]);
+                }
+#endif
 
-                memcpy(m.data, &int8_weights[0], w);
+                m = Mat::from_bfloat16(&bfloat16_weights[0], w);
             }
 
             return m;
+        }
+        else if (flag_struct.tag == 0x000D4B38)
+        {
+            // int8 data
+            return ModelBinFromDataReader::load(w, 3);
         }
         else if (flag_struct.tag == 0x0002C056)
         {
@@ -335,6 +332,36 @@ Mat ModelBinFromDataReader::load(int w, int type) const
                 swap_endianness_32((float*)m + i);
             }
 #endif
+        }
+
+        return m;
+    }
+    else if (type == 3 || type == 4 || type == 6 || type == 8)
+    {
+        size_t align_data_size = alignSize(w, 4);
+
+#if !__BIG_ENDIAN__
+        // try reference data
+        const void* refbuf = 0;
+        size_t nread = d->dr.reference(align_data_size, &refbuf);
+        if (nread == align_data_size)
+        {
+            m = Mat(w, (void*)refbuf, (size_t)1u);
+        }
+        else
+#endif
+        {
+            m.create(w, (size_t)1u);
+            if (m.empty())
+                return m;
+
+            // Mat allocates space for the four-byte-aligned weight data
+            size_t nread = d->dr.read(m.data, align_data_size);
+            if (nread != align_data_size)
+            {
+                NCNN_LOGE("ModelBin read weight_data failed %zd", nread);
+                return Mat();
+            }
         }
 
         return m;

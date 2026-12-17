@@ -1,22 +1,11 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2023 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2023 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #if NCNN_RUNTIME_CPU && NCNN_AVX512VNNI && __AVX512F__ && !__AVX512VNNI__
 void convolution_packed_int8_avx512vnni(const Mat& bottom_blob, Mat& top_blob, const Mat& weight_data_tm, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, const Option& opt);
 #endif
 
-#if NCNN_RUNTIME_CPU && NCNN_AVXVNNI && __AVX2__ && !__AVXVNNI__ && !__AVX512VNNI__
+#if NCNN_RUNTIME_CPU && NCNN_AVXVNNI && __AVX2__ && !__AVX512F__ && !__AVXVNNI__ && !__AVX512VNNI__
 void convolution_packed_int8_avxvnni(const Mat& bottom_blob, Mat& top_blob, const Mat& weight_data_tm, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, const Option& opt);
 #endif
 
@@ -286,16 +275,13 @@ static void convolution_transform_kernel_packed_int8(const Mat& kernel, Mat& ker
         {
             __m128i _vindex0 = _mm_setr_epi32(0, maxk, inch * maxk, inch * maxk + maxk);
             __m128i _vindex1 = _mm_add_epi32(_vindex0, _mm_set1_epi32(inch * maxk * 2));
-            __m256i _vindex01 = _mm256_inserti128_si256(_mm256_castsi128_si256(_vindex0), _vindex1, 1);
+            __m256i _vindex01 = combine4x2_epi32(_vindex0, _vindex1);
             __m256i _vindex23 = _mm256_add_epi32(_vindex01, _mm256_set1_epi32(inch * maxk * 4));
             __m512i _vindex = _mm512_inserti64x4(_mm512_castsi256_si512(_vindex01), _vindex23, 1);
             for (int k = 0; k < maxk; k++)
             {
-                __m128i _w0 = _mm512_cvtepi32_epi8(_mm512_i32gather_epi32(_vindex, (const int*)(kptr0 + k), 1));
-                __m128i _w1 = _mm512_cvtepi32_epi8(_mm512_i32gather_epi32(_vindex, (const int*)(kptr8 + k), 1));
-
-                _mm_storeu_si128((__m128i*)g00, _w0);
-                _mm_storeu_si128((__m128i*)(g00 + 16), _w1);
+                _mm512_mask_cvtepi32_storeu_epi8(g00, (__mmask16)-1, _mm512_i32gather_epi32(_vindex, (const int*)(kptr0 + k), 1));
+                _mm512_mask_cvtepi32_storeu_epi8(g00 + 16, (__mmask16)-1, _mm512_i32gather_epi32(_vindex, (const int*)(kptr8 + k), 1));
                 g00 += 32;
             }
 
@@ -308,8 +294,7 @@ static void convolution_transform_kernel_packed_int8(const Mat& kernel, Mat& ker
             _vindex = _mm512_mullo_epi32(_vindex, _mm512_set1_epi32(inch * maxk));
             for (int k = 0; k < maxk; k++)
             {
-                __m128i _w0 = _mm512_cvtepi32_epi8(_mm512_i32gather_epi32(_vindex, (const int*)(kptr0 + k), 1));
-                _mm_storeu_si128((__m128i*)g00, _w0);
+                _mm512_mask_cvtepi32_storeu_epi8(g00, (__mmask16)-1, _mm512_i32gather_epi32(_vindex, (const int*)(kptr0 + k), 1));
                 g00 += 16;
             }
         }
@@ -430,26 +415,26 @@ static void convolution_transform_kernel_packed_int8(const Mat& kernel, Mat& ker
         {
             __m128i _vindex0 = _mm_setr_epi32(0, maxk, inch * maxk, inch * maxk + maxk);
             __m128i _vindex1 = _mm_add_epi32(_vindex0, _mm_set1_epi32(inch * maxk * 2));
-            __m256i _vindex01 = _mm256_inserti128_si256(_mm256_castsi128_si256(_vindex0), _vindex1, 1);
+            __m256i _vindex01 = combine4x2_epi32(_vindex0, _vindex1);
 #if __AVX512F__
             __m256i _vindex23 = _mm256_add_epi32(_vindex01, _mm256_set1_epi32(inch * maxk * 4));
             __m512i _vindex = _mm512_inserti64x4(_mm512_castsi256_si512(_vindex01), _vindex23, 1);
 #else
             __m128i _sindex8 = _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-            __m256i _sindex88 = _mm256_inserti128_si256(_mm256_castsi128_si256(_sindex8), _sindex8, 1);
+            __m256i _sindex88 = combine4x2_epi32(_sindex8, _sindex8);
 #endif
             for (int k = 0; k < maxk; k++)
             {
 #if __AVX512F__
-                __m128i _w0 = _mm512_cvtepi32_epi8(_mm512_i32gather_epi32(_vindex, (const int*)(kptr0 + k), 1));
+                _mm512_mask_cvtepi32_storeu_epi8(g00, (__mmask16)-1, _mm512_i32gather_epi32(_vindex, (const int*)(kptr0 + k), 1));
 #else
                 __m256i _w01 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)(kptr0 + k), _vindex01, 1), _sindex88);
                 __m256i _w23 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)(kptr4 + k), _vindex01, 1), _sindex88);
                 __m128i _w01xx = _mm_unpacklo_epi32(_mm256_extracti128_si256(_w01, 0), _mm256_extracti128_si256(_w01, 1));
                 __m128i _w23xx = _mm_unpacklo_epi32(_mm256_extracti128_si256(_w23, 0), _mm256_extracti128_si256(_w23, 1));
                 __m128i _w0 = _mm_unpacklo_epi64(_w01xx, _w23xx);
-#endif
                 _mm_storeu_si128((__m128i*)g00, _w0);
+#endif
                 g00 += 16;
             }
 
@@ -462,18 +447,18 @@ static void convolution_transform_kernel_packed_int8(const Mat& kernel, Mat& ker
             _vindex = _mm256_mullo_epi32(_vindex, _mm256_set1_epi32(inch * maxk));
 #if !__AVX512F__
             __m128i _sindex8 = _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-            __m256i _sindex88 = _mm256_inserti128_si256(_mm256_castsi128_si256(_sindex8), _sindex8, 1);
+            __m256i _sindex88 = combine4x2_epi32(_sindex8, _sindex8);
 #endif
             for (int k = 0; k < maxk; k++)
             {
                 __m256i _w32 = _mm256_i32gather_epi32((const int*)(kptr0 + k), _vindex, 1);
 #if __AVX512F__
-                __m128i _w0 = _mm256_cvtepi32_epi8(_w32);
+                _mm256_mask_cvtepi32_storeu_epi8(g00, (__mmask8)-1, _w32);
 #else
                 __m256i _w01 = _mm256_shuffle_epi8(_w32, _sindex88);
                 __m128i _w0 = _mm_unpacklo_epi32(_mm256_extracti128_si256(_w01, 0), _mm256_extracti128_si256(_w01, 1));
-#endif
                 _mm_storel_epi64((__m128i*)g00, _w0);
+#endif
                 g00 += 8;
             }
         }
@@ -568,18 +553,17 @@ static void convolution_transform_kernel_packed_int8(const Mat& kernel, Mat& ker
 #if __AVX2__
             __m128i _vindex0 = _mm_setr_epi32(0, maxk, inch * maxk, inch * maxk + maxk);
             __m128i _vindex1 = _mm_add_epi32(_vindex0, _mm_set1_epi32(inch * maxk * 2));
-            __m256i _vindex01 = _mm256_inserti128_si256(_mm256_castsi128_si256(_vindex0), _vindex1, 1);
+            __m256i _vindex01 = combine4x2_epi32(_vindex0, _vindex1);
 #if !__AVX512F__
             __m128i _sindex8 = _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-            __m256i _sindex88 = _mm256_inserti128_si256(_mm256_castsi128_si256(_sindex8), _sindex8, 1);
+            __m256i _sindex88 = combine4x2_epi32(_sindex8, _sindex8);
 #endif
 #endif
 
             for (int k = 0; k < maxk; k++)
             {
 #if __AVX512F__
-                __m128i _w0 = _mm256_cvtepi32_epi8(_mm256_i32gather_epi32((const int*)(kptr0 + k), _vindex01, 1));
-                _mm_storel_epi64((__m128i*)g00, _w0);
+                _mm256_mask_cvtepi32_storeu_epi8(g00, (__mmask8)-1, _mm256_i32gather_epi32((const int*)(kptr0 + k), _vindex01, 1));
 #elif __AVX2__
                 __m256i _w01 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)(kptr0 + k), _vindex01, 1), _sindex88);
                 __m128i _w0 = _mm_unpacklo_epi32(_mm256_extracti128_si256(_w01, 0), _mm256_extracti128_si256(_w01, 1));
@@ -619,8 +603,7 @@ static void convolution_transform_kernel_packed_int8(const Mat& kernel, Mat& ker
             for (int k = 0; k < maxk; k++)
             {
 #if __AVX512F__
-                __m128i _w0 = _mm_cvtepi32_epi8(_mm_i32gather_epi32((const int*)(kptr0 + k), _vindex, 1));
-                _mm_store_ss((float*)g00, _mm_castsi128_ps(_w0));
+                _mm_mask_cvtepi32_storeu_epi8(g00, (__mmask8)-1, _mm_i32gather_epi32((const int*)(kptr0 + k), _vindex, 1));
 #elif __AVX2__
                 __m128i _w0 = _mm_shuffle_epi8(_mm_i32gather_epi32((const int*)(kptr0 + k), _vindex, 1), _sindex8);
                 _mm_store_ss((float*)g00, _mm_castsi128_ps(_w0));
@@ -665,11 +648,8 @@ static void convolution_transform_kernel_packed_int8(const Mat& kernel, Mat& ker
 
             for (int k = 0; k < maxk; k++)
             {
-                __m128i _w0 = _mm512_cvtepi32_epi8(_mm512_i32gather_epi32(_vindex, (const int*)(kptr0 + k), 1));
-                __m128i _w1 = _mm512_cvtepi32_epi8(_mm512_i32gather_epi32(_vindex, (const int*)(kptr1 + k), 1));
-
-                _mm_storeu_si128((__m128i*)g00, _w0);
-                _mm_storeu_si128((__m128i*)(g00 + 16), _w1);
+                _mm512_mask_cvtepi32_storeu_epi8(g00, (__mmask16)-1, _mm512_i32gather_epi32(_vindex, (const int*)(kptr0 + k), 1));
+                _mm512_mask_cvtepi32_storeu_epi8(g00 + 16, (__mmask16)-1, _mm512_i32gather_epi32(_vindex, (const int*)(kptr1 + k), 1));
                 g00 += 32;
             }
 
@@ -687,15 +667,14 @@ static void convolution_transform_kernel_packed_int8(const Mat& kernel, Mat& ker
             __m512i _vindex = _mm512_inserti64x4(_mm512_castsi256_si512(_vindex0), _vindex1, 1);
 #else
             __m128i _sindex8 = _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-            __m256i _sindex88 = _mm256_inserti128_si256(_mm256_castsi128_si256(_sindex8), _sindex8, 1);
+            __m256i _sindex88 = combine4x2_epi32(_sindex8, _sindex8);
 #endif
 #endif
 
             for (int k = 0; k < maxk; k++)
             {
 #if __AVX512F__
-                __m128i _w0 = _mm512_cvtepi32_epi8(_mm512_i32gather_epi32(_vindex, (const int*)(kptr0 + k), 1));
-                _mm_storeu_si128((__m128i*)g00, _w0);
+                _mm512_mask_cvtepi32_storeu_epi8(g00, (__mmask16)-1, _mm512_i32gather_epi32(_vindex, (const int*)(kptr0 + k), 1));
 #elif __AVX2__
                 __m256i _w00 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)(kptr0 + k), _vindex0, 1), _sindex88);
                 __m256i _w11 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)(kptr1 + k), _vindex0, 1), _sindex88);
@@ -743,8 +722,7 @@ static void convolution_transform_kernel_packed_int8(const Mat& kernel, Mat& ker
             for (int k = 0; k < maxk; k++)
             {
 #if __AVX512F__
-                __m128i _w0 = _mm_cvtepi32_epi8(_mm_i32gather_epi32((const int*)(kptr0 + k), _vindex, 1));
-                _mm_store_ss((float*)g00, _mm_castsi128_ps(_w0));
+                _mm_mask_cvtepi32_storeu_epi8(g00, (__mmask8)-1, _mm_i32gather_epi32((const int*)(kptr0 + k), _vindex, 1));
 #elif __AVX2__
                 __m128i _w0 = _mm_shuffle_epi8(_mm_i32gather_epi32((const int*)(kptr0 + k), _vindex, 1), _sindex8);
                 _mm_store_ss((float*)g00, _mm_castsi128_ps(_w0));
@@ -800,9 +778,7 @@ static void convolution_transform_kernel_packed_int8(const Mat& kernel, Mat& ker
 
             for (int k = 0; k < maxk; k++)
             {
-                __m128i _w0 = _mm512_cvtepi32_epi8(_mm512_i32gather_epi32(_vindex, (const int*)(kptr + k), 1));
-
-                _mm_storeu_si128((__m128i*)g00, _w0);
+                _mm512_mask_cvtepi32_storeu_epi8(g00, (__mmask16)-1, _mm512_i32gather_epi32(_vindex, (const int*)(kptr + k), 1));
                 g00 += 16;
             }
 
@@ -816,15 +792,13 @@ static void convolution_transform_kernel_packed_int8(const Mat& kernel, Mat& ker
             _vindex = _mm256_mullo_epi32(_vindex, _mm256_set1_epi32(maxk));
 #if !__AVX512F__
             __m128i _sindex8 = _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-            __m256i _sindex88 = _mm256_inserti128_si256(_mm256_castsi128_si256(_sindex8), _sindex8, 1);
+            __m256i _sindex88 = combine4x2_epi32(_sindex8, _sindex8);
 #endif
 #endif
             for (int k = 0; k < maxk; k++)
             {
 #if __AVX512F__
-                __m128i _w0 = _mm256_cvtepi32_epi8(_mm256_i32gather_epi32((const int*)(kptr + k), _vindex, 1));
-
-                _mm_storel_epi64((__m128i*)g00, _w0);
+                _mm256_mask_cvtepi32_storeu_epi8(g00, (__mmask8)-1, _mm256_i32gather_epi32((const int*)(kptr + k), _vindex, 1));
                 g00 += 8;
 #elif __AVX2__
                 __m256i _w00 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)(kptr + k), _vindex, 1), _sindex88);
@@ -883,7 +857,7 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
     }
 #endif
 
-#if NCNN_RUNTIME_CPU && NCNN_AVXVNNI && __AVX2__ && !__AVXVNNI__ && !__AVX512VNNI__
+#if NCNN_RUNTIME_CPU && NCNN_AVXVNNI && __AVX2__ && !__AVX512F__ && !__AVXVNNI__ && !__AVX512VNNI__
     if (ncnn::cpu_support_x86_avx_vnni())
     {
         convolution_packed_int8_avxvnni(bottom_blob, top_blob, weight_data_tm, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, opt);
@@ -911,7 +885,7 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
     const int elempack = bottom_blob.elempack;
     const int inch = bottom_blob.c * elempack;
 
-    const int N = bottom_blob.cstep * elempack;
+    const size_t N = bottom_blob.cstep * elempack;
 
     const int outw = top_blob.w;
     const int outh = top_blob.h;
@@ -953,8 +927,8 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
         // shadowed variable for less openmp task args
         const int outw = top_blob.w;
         const int outh = top_blob.h;
-        const int N = bottom_blob.cstep * elempack;
-        const int M = top_blob.cstep * out_elempack;
+        const size_t N = bottom_blob.cstep * elempack;
+        const size_t M = top_blob.cstep * out_elempack;
 
         int* outptr = top_blob.channel(p / out_elempack);
 
@@ -1706,8 +1680,8 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
         // shadowed variable for less openmp task args
         const int outw = top_blob.w;
         const int outh = top_blob.h;
-        const int N = bottom_blob.cstep * elempack;
-        const int M = top_blob.cstep * out_elempack;
+        const size_t N = bottom_blob.cstep * elempack;
+        const size_t M = top_blob.cstep * out_elempack;
 
         int* outptr = top_blob.channel(p / out_elempack);
 
@@ -1890,7 +1864,7 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                         _r3 = _mm256_cvtepi32_epi8(_mm256_i32gather_epi32((const int*)r3s, _vindex, 1));
 #else
                         __m128i _sindex8 = _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-                        __m256i _sindex88 = _mm256_inserti128_si256(_mm256_castsi128_si256(_sindex8), _sindex8, 1);
+                        __m256i _sindex88 = combine4x2_epi32(_sindex8, _sindex8);
                         __m256i _val0_32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r0s, _vindex, 1), _sindex88);
                         __m256i _val1_32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r1s, _vindex, 1), _sindex88);
                         __m256i _val2_32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r2s, _vindex, 1), _sindex88);
@@ -1921,10 +1895,10 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                     __m256i _w3 = _mm256_cvtepi8_epi16(_mm256_extracti128_si256(_w23, 1));
 
                     // 01234567 -> 01010101 01010101
-                    __m256i _rr0 = _mm256_inserti128_si256(_mm256_castsi128_si256(_r0), _r0, 1);
-                    __m256i _rr1 = _mm256_inserti128_si256(_mm256_castsi128_si256(_r1), _r1, 1);
-                    __m256i _rr2 = _mm256_inserti128_si256(_mm256_castsi128_si256(_r2), _r2, 1);
-                    __m256i _rr3 = _mm256_inserti128_si256(_mm256_castsi128_si256(_r3), _r3, 1);
+                    __m256i _rr0 = combine4x2_epi32(_r0, _r0);
+                    __m256i _rr1 = combine4x2_epi32(_r1, _r1);
+                    __m256i _rr2 = combine4x2_epi32(_r2, _r2);
+                    __m256i _rr3 = combine4x2_epi32(_r3, _r3);
 
                     _sum0 = _mm256_comp_dpwssd_epi32(_sum0, _mm256_shuffle_epi32(_rr0, _MM_SHUFFLE(0, 0, 0, 0)), _w0);
                     _sum1 = _mm256_comp_dpwssd_epi32(_sum1, _mm256_shuffle_epi32(_rr1, _MM_SHUFFLE(0, 0, 0, 0)), _w0);
@@ -2047,14 +2021,20 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                 _mm256_i32scatter_epi32(outptr + 2, _vindex, _sum2, sizeof(int));
                 _mm256_i32scatter_epi32(outptr + 3, _vindex, _sum3, sizeof(int));
 #else
-                int sum0[8];
-                int sum1[8];
-                int sum2[8];
-                int sum3[8];
-                _mm256_storeu_si256((__m256i*)sum0, _sum0);
-                _mm256_storeu_si256((__m256i*)sum1, _sum1);
-                _mm256_storeu_si256((__m256i*)sum2, _sum2);
-                _mm256_storeu_si256((__m256i*)sum3, _sum3);
+#ifdef _MSC_VER
+                __declspec(align(32))
+#else
+                __attribute__((aligned(32)))
+#endif
+                int sumbuf[32];
+                int* sum0 = sumbuf;
+                int* sum1 = sumbuf + 8;
+                int* sum2 = sumbuf + 16;
+                int* sum3 = sumbuf + 24;
+                _mm256_store_si256((__m256i*)sum0, _sum0);
+                _mm256_store_si256((__m256i*)sum1, _sum1);
+                _mm256_store_si256((__m256i*)sum2, _sum2);
+                _mm256_store_si256((__m256i*)sum3, _sum3);
 
                 outptr[0] = sum0[0];
                 outptr[1] = sum1[0];
@@ -2222,7 +2202,7 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                         _r1 = _mm256_cvtepi32_epi8(_mm256_i32gather_epi32((const int*)r1s, _vindex, 1));
 #else
                         __m128i _sindex8 = _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-                        __m256i _sindex88 = _mm256_inserti128_si256(_mm256_castsi128_si256(_sindex8), _sindex8, 1);
+                        __m256i _sindex88 = combine4x2_epi32(_sindex8, _sindex8);
                         __m256i _val0_32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r0s, _vindex, 1), _sindex88);
                         __m256i _val1_32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r1s, _vindex, 1), _sindex88);
                         _r0 = _mm_unpacklo_epi32(_mm256_extracti128_si256(_val0_32, 0), _mm256_extracti128_si256(_val0_32, 1));
@@ -2245,8 +2225,8 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                     __m256i _w3 = _mm256_cvtepi8_epi16(_mm256_extracti128_si256(_w23, 1));
 
                     // 01234567 -> 01010101 01010101
-                    __m256i _rr0 = _mm256_inserti128_si256(_mm256_castsi128_si256(_r0), _r0, 1);
-                    __m256i _rr1 = _mm256_inserti128_si256(_mm256_castsi128_si256(_r1), _r1, 1);
+                    __m256i _rr0 = combine4x2_epi32(_r0, _r0);
+                    __m256i _rr1 = combine4x2_epi32(_r1, _r1);
 
                     _sum0 = _mm256_comp_dpwssd_epi32(_sum0, _mm256_shuffle_epi32(_rr0, _MM_SHUFFLE(0, 0, 0, 0)), _w0);
                     _sum1 = _mm256_comp_dpwssd_epi32(_sum1, _mm256_shuffle_epi32(_rr1, _MM_SHUFFLE(0, 0, 0, 0)), _w0);
@@ -2336,10 +2316,16 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                 _mm256_i32scatter_epi32(outptr, _vindex, _sum0, sizeof(int));
                 _mm256_i32scatter_epi32(outptr + 1, _vindex, _sum1, sizeof(int));
 #else
-                int sum0[8];
-                int sum1[8];
-                _mm256_storeu_si256((__m256i*)sum0, _sum0);
-                _mm256_storeu_si256((__m256i*)sum1, _sum1);
+#ifdef _MSC_VER
+                __declspec(align(32))
+#else
+                __attribute__((aligned(32)))
+#endif
+                int sumbuf[16];
+                int* sum0 = sumbuf;
+                int* sum1 = sumbuf + 8;
+                _mm256_store_si256((__m256i*)sum0, _sum0);
+                _mm256_store_si256((__m256i*)sum1, _sum1);
 
                 outptr[0] = sum0[0];
                 outptr[1] = sum1[0];
@@ -2465,7 +2451,7 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                             _r0 = _mm256_cvtepi32_epi8(_mm256_i32gather_epi32((const int*)r0s, _vindex, 1));
 #else
                             __m128i _sindex8 = _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-                            __m256i _sindex88 = _mm256_inserti128_si256(_mm256_castsi128_si256(_sindex8), _sindex8, 1);
+                            __m256i _sindex88 = combine4x2_epi32(_sindex8, _sindex8);
                             __m256i _val32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r0s, _vindex, 1), _sindex88);
                             _r0 = _mm_unpacklo_epi32(_mm256_extracti128_si256(_val32, 0), _mm256_extracti128_si256(_val32, 1));
 #endif // __AVX512F__
@@ -2484,7 +2470,7 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                         __m256i _w3 = _mm256_cvtepi8_epi16(_mm256_extracti128_si256(_w23, 1));
 
                         // 01234567 -> 01010101 01010101
-                        __m256i _rr0 = _mm256_inserti128_si256(_mm256_castsi128_si256(_r0), _r0, 1);
+                        __m256i _rr0 = combine4x2_epi32(_r0, _r0);
 
                         _sum0 = _mm256_comp_dpwssd_epi32(_sum0, _mm256_shuffle_epi32(_rr0, _MM_SHUFFLE(0, 0, 0, 0)), _w0);
                         _sum1 = _mm256_comp_dpwssd_epi32(_sum1, _mm256_shuffle_epi32(_rr0, _MM_SHUFFLE(1, 1, 1, 1)), _w1);
@@ -2557,8 +2543,13 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                 _vindex = _mm256_mullo_epi32(_vindex, _mm256_set1_epi32(M));
                 _mm256_i32scatter_epi32(outptr, _vindex, _sum0, sizeof(int));
 #else
+#ifdef _MSC_VER
+                __declspec(align(32))
+#else
+                __attribute__((aligned(32)))
+#endif
                 int sum[8];
-                _mm256_storeu_si256((__m256i*)sum, _sum0);
+                _mm256_store_si256((__m256i*)sum, _sum0);
 
                 outptr[0] = sum[0];
                 outptr[M] = sum[1];
@@ -2586,8 +2577,8 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
         // shadowed variable for less openmp task args
         const int outw = top_blob.w;
         const int outh = top_blob.h;
-        const int N = bottom_blob.cstep * elempack;
-        const int M = top_blob.cstep * out_elempack;
+        const size_t N = bottom_blob.cstep * elempack;
+        const size_t M = top_blob.cstep * out_elempack;
 
         int* outptr = top_blob.channel(p / out_elempack);
 
@@ -2777,7 +2768,7 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                             _r3 = _mm256_cvtepi32_epi8(_mm256_i32gather_epi32((const int*)r3s, _vindex, 1));
 #else
                             __m128i _sindex8 = _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-                            __m256i _sindex88 = _mm256_inserti128_si256(_mm256_castsi128_si256(_sindex8), _sindex8, 1);
+                            __m256i _sindex88 = combine4x2_epi32(_sindex8, _sindex8);
                             __m256i _val0_32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r0s, _vindex, 1), _sindex88);
                             __m256i _val1_32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r1s, _vindex, 1), _sindex88);
                             __m256i _val2_32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r2s, _vindex, 1), _sindex88);
@@ -2813,10 +2804,10 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                         __m256i _w1 = _mm256_cvtepi8_epi16(_mm256_extracti128_si256(_w, 1));
 
                         // 01234567 -> 01010101 23232323
-                        __m256i _rr0 = _mm256_inserti128_si256(_mm256_castsi128_si256(_r0), _mm_shuffle_epi32(_r0, _MM_SHUFFLE(2, 3, 0, 1)), 1);
-                        __m256i _rr1 = _mm256_inserti128_si256(_mm256_castsi128_si256(_r1), _mm_shuffle_epi32(_r1, _MM_SHUFFLE(2, 3, 0, 1)), 1);
-                        __m256i _rr2 = _mm256_inserti128_si256(_mm256_castsi128_si256(_r2), _mm_shuffle_epi32(_r2, _MM_SHUFFLE(2, 3, 0, 1)), 1);
-                        __m256i _rr3 = _mm256_inserti128_si256(_mm256_castsi128_si256(_r3), _mm_shuffle_epi32(_r3, _MM_SHUFFLE(2, 3, 0, 1)), 1);
+                        __m256i _rr0 = combine4x2_epi32(_r0, _mm_shuffle_epi32(_r0, _MM_SHUFFLE(2, 3, 0, 1)));
+                        __m256i _rr1 = combine4x2_epi32(_r1, _mm_shuffle_epi32(_r1, _MM_SHUFFLE(2, 3, 0, 1)));
+                        __m256i _rr2 = combine4x2_epi32(_r2, _mm_shuffle_epi32(_r2, _MM_SHUFFLE(2, 3, 0, 1)));
+                        __m256i _rr3 = combine4x2_epi32(_r3, _mm_shuffle_epi32(_r3, _MM_SHUFFLE(2, 3, 0, 1)));
 
                         _sum00 = _mm256_comp_dpwssd_epi32(_sum00, _mm256_shuffle_epi32(_rr0, _MM_SHUFFLE(0, 0, 0, 0)), _w0);
                         _sum11 = _mm256_comp_dpwssd_epi32(_sum11, _mm256_shuffle_epi32(_rr1, _MM_SHUFFLE(0, 0, 0, 0)), _w0);
@@ -2983,14 +2974,20 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                 _mm_i32scatter_epi32(outptr + 2, _vindex, _sum2, sizeof(int));
                 _mm_i32scatter_epi32(outptr + 3, _vindex, _sum3, sizeof(int));
 #else
-                int sum0[4];
-                int sum1[4];
-                int sum2[4];
-                int sum3[4];
-                _mm_storeu_si128((__m128i*)sum0, _sum0);
-                _mm_storeu_si128((__m128i*)sum1, _sum1);
-                _mm_storeu_si128((__m128i*)sum2, _sum2);
-                _mm_storeu_si128((__m128i*)sum3, _sum3);
+#ifdef _MSC_VER
+                __declspec(align(16))
+#else
+                __attribute__((aligned(16)))
+#endif
+                int sumbuf[16];
+                int* sum0 = sumbuf;
+                int* sum1 = sumbuf + 4;
+                int* sum2 = sumbuf + 8;
+                int* sum3 = sumbuf + 12;
+                _mm_store_si128((__m128i*)sum0, _sum0);
+                _mm_store_si128((__m128i*)sum1, _sum1);
+                _mm_store_si128((__m128i*)sum2, _sum2);
+                _mm_store_si128((__m128i*)sum3, _sum3);
 
                 outptr[0] = sum0[0];
                 outptr[1] = sum1[0];
@@ -3151,7 +3148,7 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                             _r1 = _mm256_cvtepi32_epi8(_mm256_i32gather_epi32((const int*)r1s, _vindex, 1));
 #else
                             __m128i _sindex8 = _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-                            __m256i _sindex88 = _mm256_inserti128_si256(_mm256_castsi128_si256(_sindex8), _sindex8, 1);
+                            __m256i _sindex88 = combine4x2_epi32(_sindex8, _sindex8);
                             __m256i _val0_32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r0s, _vindex, 1), _sindex88);
                             __m256i _val1_32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r1s, _vindex, 1), _sindex88);
                             _r0 = _mm_unpacklo_epi32(_mm256_extracti128_si256(_val0_32, 0), _mm256_extracti128_si256(_val0_32, 1));
@@ -3177,8 +3174,8 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                         __m256i _w1 = _mm256_cvtepi8_epi16(_mm256_extracti128_si256(_w, 1));
 
                         // 01234567 -> 01010101 23232323
-                        __m256i _rr0 = _mm256_inserti128_si256(_mm256_castsi128_si256(_r0), _mm_shuffle_epi32(_r0, _MM_SHUFFLE(2, 3, 0, 1)), 1);
-                        __m256i _rr1 = _mm256_inserti128_si256(_mm256_castsi128_si256(_r1), _mm_shuffle_epi32(_r1, _MM_SHUFFLE(2, 3, 0, 1)), 1);
+                        __m256i _rr0 = combine4x2_epi32(_r0, _mm_shuffle_epi32(_r0, _MM_SHUFFLE(2, 3, 0, 1)));
+                        __m256i _rr1 = combine4x2_epi32(_r1, _mm_shuffle_epi32(_r1, _MM_SHUFFLE(2, 3, 0, 1)));
 
                         _sum00 = _mm256_comp_dpwssd_epi32(_sum00, _mm256_shuffle_epi32(_rr0, _MM_SHUFFLE(0, 0, 0, 0)), _w0);
                         _sum11 = _mm256_comp_dpwssd_epi32(_sum11, _mm256_shuffle_epi32(_rr1, _MM_SHUFFLE(0, 0, 0, 0)), _w0);
@@ -3308,10 +3305,16 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                 _mm_i32scatter_epi32(outptr, _vindex, _sum0, sizeof(int));
                 _mm_i32scatter_epi32(outptr + 1, _vindex, _sum1, sizeof(int));
 #else
-                int sum0[4];
-                int sum1[4];
-                _mm_storeu_si128((__m128i*)sum0, _sum0);
-                _mm_storeu_si128((__m128i*)sum1, _sum1);
+#ifdef _MSC_VER
+                __declspec(align(16))
+#else
+                __attribute__((aligned(16)))
+#endif
+                int sumbuf[8];
+                int* sum0 = sumbuf;
+                int* sum1 = sumbuf + 4;
+                _mm_store_si128((__m128i*)sum0, _sum0);
+                _mm_store_si128((__m128i*)sum1, _sum1);
 
                 outptr[0] = sum0[0];
                 outptr[1] = sum1[0];
@@ -3430,7 +3433,7 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                             _r0 = _mm256_cvtepi32_epi8(_mm256_i32gather_epi32((const int*)r0s, _vindex, 1));
 #else
                             __m128i _sindex8 = _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-                            __m256i _sindex88 = _mm256_inserti128_si256(_mm256_castsi128_si256(_sindex8), _sindex8, 1);
+                            __m256i _sindex88 = combine4x2_epi32(_sindex8, _sindex8);
                             __m256i _val32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r0s, _vindex, 1), _sindex88);
                             _r0 = _mm_unpacklo_epi32(_mm256_extracti128_si256(_val32, 0), _mm256_extracti128_si256(_val32, 1));
 #endif // __AVX512F__
@@ -3451,7 +3454,7 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                         __m256i _w1 = _mm256_cvtepi8_epi16(_mm256_extracti128_si256(_w, 1));
 
                         // 01234567 -> 01010101 23232323
-                        __m256i _rr0 = _mm256_inserti128_si256(_mm256_castsi128_si256(_r0), _mm_shuffle_epi32(_r0, _MM_SHUFFLE(2, 3, 0, 1)), 1);
+                        __m256i _rr0 = combine4x2_epi32(_r0, _mm_shuffle_epi32(_r0, _MM_SHUFFLE(2, 3, 0, 1)));
 
                         _sum00 = _mm256_comp_dpwssd_epi32(_sum00, _mm256_shuffle_epi32(_rr0, _MM_SHUFFLE(0, 0, 0, 0)), _w0);
                         _sum11 = _mm256_comp_dpwssd_epi32(_sum11, _mm256_shuffle_epi32(_rr0, _MM_SHUFFLE(2, 2, 2, 2)), _w1);
@@ -3557,8 +3560,13 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                 _vindex = _mm_mullo_epi32(_vindex, _mm_set1_epi32(M));
                 _mm_i32scatter_epi32(outptr, _vindex, _sum0, sizeof(int));
 #else
+#ifdef _MSC_VER
+                __declspec(align(16))
+#else
+                __attribute__((aligned(16)))
+#endif
                 int sum[4];
-                _mm_storeu_si128((__m128i*)sum, _sum0);
+                _mm_store_si128((__m128i*)sum, _sum0);
 
                 outptr[0] = sum[0];
                 outptr[M] = sum[1];
@@ -3582,7 +3590,7 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
         // shadowed variable for less openmp task args
         const int outw = top_blob.w;
         const int outh = top_blob.h;
-        const int N = bottom_blob.cstep * elempack;
+        const size_t N = bottom_blob.cstep * elempack;
 
         int* outptr0 = top_blob.channel(p);
         int* outptr1 = top_blob.channel(p + 1);
@@ -3752,7 +3760,7 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                             _r3 = _mm256_cvtepi32_epi8(_mm256_i32gather_epi32((const int*)r3s, _vindex, 1));
 #else
                             __m128i _sindex8 = _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-                            __m256i _sindex88 = _mm256_inserti128_si256(_mm256_castsi128_si256(_sindex8), _sindex8, 1);
+                            __m256i _sindex88 = combine4x2_epi32(_sindex8, _sindex8);
                             __m256i _val0_32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r0s, _vindex, 1), _sindex88);
                             __m256i _val1_32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r1s, _vindex, 1), _sindex88);
                             __m256i _val2_32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r2s, _vindex, 1), _sindex88);
@@ -3784,10 +3792,10 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
 
                         __m128i _w01 = _mm_load_si128((const __m128i*)kptr);
 #if __AVX2__
-                        __m256i _valval0 = _mm256_inserti128_si256(_mm256_castsi128_si256(_r0), _r0, 1);
-                        __m256i _valval1 = _mm256_inserti128_si256(_mm256_castsi128_si256(_r1), _r1, 1);
-                        __m256i _valval2 = _mm256_inserti128_si256(_mm256_castsi128_si256(_r2), _r2, 1);
-                        __m256i _valval3 = _mm256_inserti128_si256(_mm256_castsi128_si256(_r3), _r3, 1);
+                        __m256i _valval0 = combine4x2_epi32(_r0, _r0);
+                        __m256i _valval1 = combine4x2_epi32(_r1, _r1);
+                        __m256i _valval2 = combine4x2_epi32(_r2, _r2);
+                        __m256i _valval3 = combine4x2_epi32(_r3, _r3);
 
                         __m256i _w = _mm256_cvtepi8_epi16(_w01);
 
@@ -4035,7 +4043,7 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                             _r1 = _mm256_cvtepi32_epi8(_mm256_i32gather_epi32((const int*)r1s, _vindex, 1));
 #else
                             __m128i _sindex8 = _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-                            __m256i _sindex88 = _mm256_inserti128_si256(_mm256_castsi128_si256(_sindex8), _sindex8, 1);
+                            __m256i _sindex88 = combine4x2_epi32(_sindex8, _sindex8);
                             __m256i _val0_32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r0s, _vindex, 1), _sindex88);
                             __m256i _val1_32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r1s, _vindex, 1), _sindex88);
                             _r0 = _mm_unpacklo_epi32(_mm256_extracti128_si256(_val0_32, 0), _mm256_extracti128_si256(_val0_32, 1));
@@ -4059,8 +4067,8 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
 #if __AVX2__
                         __m256i _w = _mm256_cvtepi8_epi16(_w01);
 
-                        __m256i _valval0 = _mm256_inserti128_si256(_mm256_castsi128_si256(_r0), _r0, 1);
-                        __m256i _valval1 = _mm256_inserti128_si256(_mm256_castsi128_si256(_r1), _r1, 1);
+                        __m256i _valval0 = combine4x2_epi32(_r0, _r0);
+                        __m256i _valval1 = combine4x2_epi32(_r1, _r1);
 
                         _sum0 = _mm256_comp_dpwssd_epi32(_sum0, _valval0, _w);
                         _sum1 = _mm256_comp_dpwssd_epi32(_sum1, _valval1, _w);
@@ -4240,7 +4248,7 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                             _r0 = _mm256_cvtepi32_epi8(_mm256_i32gather_epi32((const int*)r0s, _vindex, 1));
 #else
                             __m128i _sindex8 = _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-                            __m256i _sindex88 = _mm256_inserti128_si256(_mm256_castsi128_si256(_sindex8), _sindex8, 1);
+                            __m256i _sindex88 = combine4x2_epi32(_sindex8, _sindex8);
                             __m256i _val32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r0s, _vindex, 1), _sindex88);
                             _r0 = _mm_unpacklo_epi32(_mm256_extracti128_si256(_val32, 0), _mm256_extracti128_si256(_val32, 1));
 #endif // __AVX512F__
@@ -4259,7 +4267,7 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
 #if __AVX2__
                         __m256i _w = _mm256_cvtepi8_epi16(_w01);
 
-                        __m256i _rr0 = _mm256_inserti128_si256(_mm256_castsi128_si256(_r0), _r0, 1);
+                        __m256i _rr0 = combine4x2_epi32(_r0, _r0);
 
                         _sum = _mm256_comp_dpwssd_epi32(_sum, _rr0, _w);
 #else  // __AVX2__
@@ -4476,7 +4484,7 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                             _r3 = _mm256_cvtepi32_epi8(_mm256_i32gather_epi32((const int*)r3s, _vindex, 1));
 #else
                             __m128i _sindex8 = _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-                            __m256i _sindex88 = _mm256_inserti128_si256(_mm256_castsi128_si256(_sindex8), _sindex8, 1);
+                            __m256i _sindex88 = combine4x2_epi32(_sindex8, _sindex8);
 
                             __m256i _val0_32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r0s, _vindex, 1), _sindex88);
                             __m256i _val1_32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r1s, _vindex, 1), _sindex88);
@@ -4716,7 +4724,7 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                             _r1 = _mm256_cvtepi32_epi8(_mm256_i32gather_epi32((const int*)r1s, _vindex, 1));
 #else
                             __m128i _sindex8 = _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-                            __m256i _sindex88 = _mm256_inserti128_si256(_mm256_castsi128_si256(_sindex8), _sindex8, 1);
+                            __m256i _sindex88 = combine4x2_epi32(_sindex8, _sindex8);
 
                             __m256i _val0_32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r0s, _vindex, 1), _sindex88);
                             __m256i _val1_32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r1s, _vindex, 1), _sindex88);
@@ -4885,7 +4893,7 @@ static void convolution_packed_int8(const Mat& bottom_blob, Mat& top_blob, const
                             _r0 = _mm256_cvtepi32_epi8(_mm256_i32gather_epi32((const int*)r0s, _vindex, 1));
 #else
                             __m128i _sindex8 = _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-                            __m256i _sindex88 = _mm256_inserti128_si256(_mm256_castsi128_si256(_sindex8), _sindex8, 1);
+                            __m256i _sindex88 = combine4x2_epi32(_sindex8, _sindex8);
                             __m256i _val32 = _mm256_shuffle_epi8(_mm256_i32gather_epi32((const int*)r0s, _vindex, 1), _sindex88);
                             _r0 = _mm_unpacklo_epi32(_mm256_extracti128_si256(_val32, 0), _mm256_extracti128_si256(_val32, 1));
 #endif // __AVX512F__

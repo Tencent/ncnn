@@ -1,28 +1,17 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2022 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2022 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #if NCNN_RUNTIME_CPU && NCNN_VFPV4 && __ARM_NEON && !(__ARM_FP & 2)
-void cast_fp32_to_fp16_neon_vfpv4(const Mat& bottom_blob, Mat& top_blob, const Option& opt);
-void cast_fp16_to_fp32_neon_vfpv4(const Mat& bottom_blob, Mat& top_blob, const Option& opt);
+void cast_fp32_to_fp16_vfpv4(const Mat& bottom_blob, Mat& top_blob, const Option& opt);
+void cast_fp16_to_fp32_vfpv4(const Mat& bottom_blob, Mat& top_blob, const Option& opt);
 #endif
 
-static void cast_fp32_to_fp16_neon(const Mat& bottom_blob, Mat& top_blob, const Option& opt)
+static void cast_fp32_to_fp16(const Mat& bottom_blob, Mat& top_blob, const Option& opt)
 {
 #if NCNN_RUNTIME_CPU && NCNN_VFPV4 && __ARM_NEON && !(__ARM_FP & 2)
     if (ncnn::cpu_support_arm_vfpv4())
     {
-        cast_fp32_to_fp16_neon_vfpv4(bottom_blob, top_blob, opt);
+        cast_fp32_to_fp16_vfpv4(bottom_blob, top_blob, opt);
         return;
     }
 #endif
@@ -32,17 +21,41 @@ static void cast_fp32_to_fp16_neon(const Mat& bottom_blob, Mat& top_blob, const 
     const int d = bottom_blob.d;
     const int channels = bottom_blob.c;
     const int elempack = bottom_blob.elempack;
+    const int batch = bottom_blob.n;
 
     const int size = w * h * d * elempack;
 
+    const int total_bc = batch * channels;
     #pragma omp parallel for num_threads(opt.num_threads)
-    for (int q = 0; q < channels; q++)
+    for (int bc = 0; bc < total_bc; bc++)
     {
-        const float* ptr = bottom_blob.channel(q);
-        unsigned short* outptr = top_blob.channel(q);
+        int b = bc / channels;
+        int q = bc % channels;
+        const float* ptr = bottom_blob.batch(b).channel(q);
+        unsigned short* outptr = top_blob.batch(b).channel(q);
 
         int i = 0;
-#if (__ARM_FP & 2)
+#if __ARM_FEATURE_SVE
+        const int packn_h = svcnth();
+        const int packn_w = svcntw();
+        const svbool_t _pg32 = svptrue_b32();
+        const svbool_t _pg16 = svptrue_b16();
+        for (; i + packn_h <= size; i += packn_h)
+        {
+            svfloat32_t _p0 = svld1_f32(_pg32, ptr + i);
+            svfloat32_t _p1 = svld1_f32(_pg32, ptr + i + packn_w);
+            svfloat16_t _p0_fp16 = svcvt_f16_f32_x(_pg32, _p0);
+            svfloat16_t _p1_fp16 = svcvt_f16_f32_x(_pg32, _p1);
+            svst1_f16(_pg16, (__fp16*)outptr + i, svuzp1_f16(_p0_fp16, _p1_fp16));
+        }
+        for (; i < size; i += packn_w)
+        {
+            const svbool_t _pg = svwhilelt_b32((unsigned int)i, (unsigned int)size);
+            svfloat32_t _p = svld1_f32(_pg, ptr + i);
+            svfloat16_t _p_fp16 = svcvt_f16_f32_x(_pg, _p);
+            svst1h_u32(_pg, outptr + i, svreinterpret_u32_f16(_p_fp16));
+        }
+#elif __ARM_NEON && (__ARM_FP & 2)
         for (; i + 15 < size; i += 16)
         {
 #if NCNN_GNU_INLINE_ASM
@@ -167,7 +180,7 @@ static void cast_fp32_to_fp16_neon(const Mat& bottom_blob, Mat& top_blob, const 
             outptr += 4;
 #endif // NCNN_GNU_INLINE_ASM
         }
-#endif // (__ARM_FP & 2)
+#endif // __ARM_FEATURE_SVE
         for (; i < size; i++)
         {
             *outptr++ = float32_to_float16(*ptr++);
@@ -175,12 +188,12 @@ static void cast_fp32_to_fp16_neon(const Mat& bottom_blob, Mat& top_blob, const 
     }
 }
 
-static void cast_fp16_to_fp32_neon(const Mat& bottom_blob, Mat& top_blob, const Option& opt)
+static void cast_fp16_to_fp32(const Mat& bottom_blob, Mat& top_blob, const Option& opt)
 {
 #if NCNN_RUNTIME_CPU && NCNN_VFPV4 && __ARM_NEON && !(__ARM_FP & 2)
     if (ncnn::cpu_support_arm_vfpv4())
     {
-        cast_fp16_to_fp32_neon_vfpv4(bottom_blob, top_blob, opt);
+        cast_fp16_to_fp32_vfpv4(bottom_blob, top_blob, opt);
         return;
     }
 #endif
@@ -190,17 +203,42 @@ static void cast_fp16_to_fp32_neon(const Mat& bottom_blob, Mat& top_blob, const 
     const int d = bottom_blob.d;
     const int channels = bottom_blob.c;
     const int elempack = bottom_blob.elempack;
+    const int batch = bottom_blob.n;
 
     const int size = w * h * d * elempack;
 
+    const int total_bc = batch * channels;
     #pragma omp parallel for num_threads(opt.num_threads)
-    for (int q = 0; q < channels; q++)
+    for (int bc = 0; bc < total_bc; bc++)
     {
-        const unsigned short* ptr = bottom_blob.channel(q);
-        float* outptr = top_blob.channel(q);
+        int b = bc / channels;
+        int q = bc % channels;
+        const unsigned short* ptr = bottom_blob.batch(b).channel(q);
+        float* outptr = top_blob.batch(b).channel(q);
 
         int i = 0;
-#if (__ARM_FP & 2)
+#if __ARM_FEATURE_SVE
+        const int packn_h = svcnth();
+        const int packn_w = svcntw();
+        const svbool_t _pg32 = svptrue_b32();
+        const svbool_t _pg16 = svptrue_b16();
+        const svfloat16_t _zero = svdup_n_f16(0.f);
+        for (; i + packn_h <= size; i += packn_h)
+        {
+            svfloat16_t _p_fp16 = svld1_f16(_pg16, (const __fp16*)ptr + i);
+            svfloat32_t _p0 = svcvt_f32_f16_x(_pg32, svzip1_f16(_p_fp16, _zero));
+            svfloat32_t _p1 = svcvt_f32_f16_x(_pg32, svzip2_f16(_p_fp16, _zero));
+            svst1_f32(_pg32, outptr + i, _p0);
+            svst1_f32(_pg32, outptr + i + packn_w, _p1);
+        }
+        for (; i < size; i += packn_w)
+        {
+            const svbool_t _pg = svwhilelt_b32((unsigned int)i, (unsigned int)size);
+            svfloat16_t _p_fp16 = svreinterpret_f16_u32(svld1uh_u32(_pg, ptr + i));
+            svfloat32_t _p = svcvt_f32_f16_x(_pg, _p_fp16);
+            svst1_f32(_pg, outptr + i, _p);
+        }
+#elif __ARM_NEON && (__ARM_FP & 2)
         for (; i + 15 < size; i += 16)
         {
 #if NCNN_GNU_INLINE_ASM
@@ -316,7 +354,7 @@ static void cast_fp16_to_fp32_neon(const Mat& bottom_blob, Mat& top_blob, const 
             outptr += 4;
 #endif // NCNN_GNU_INLINE_ASM
         }
-#endif // (__ARM_FP & 2)
+#endif // __ARM_FEATURE_SVE
         for (; i < size; i++)
         {
             *outptr++ = float16_to_float32(*ptr++);

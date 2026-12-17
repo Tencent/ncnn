@@ -27,17 +27,17 @@ permissions:
 jobs:
   build:
     name: ESP32
-    runs-on: ubuntu-20.04
+    runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: true
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: '3.8'
+          python-version: '3.10'
 
       - name: Install dependencies
         run: |
@@ -45,7 +45,7 @@ jobs:
           sudo apt-get install -y cmake ninja-build ccache
             
       - name: Checkout ESP-IDF
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: espressif/esp-idf
           path: esp-idf-install

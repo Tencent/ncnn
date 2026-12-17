@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2017 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2017 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "permute.h"
 
@@ -26,7 +15,91 @@ int Permute::load_param(const ParamDict& pd)
 {
     order_type = pd.get(0, 0);
 
+#if NCNN_VALIDATION
+    if (order_type < 0 || order_type > 23)
+        return -1;
+#endif // NCNN_VALIDATION
+
     return 0;
+}
+
+static const int permute_axes_2d[2][2] = {
+    {0, 1},
+    {1, 0}
+};
+
+static const int permute_axes_3d[6][3] = {
+    {0, 1, 3},
+    {1, 0, 3},
+    {0, 3, 1},
+    {3, 0, 1},
+    {1, 3, 0},
+    {3, 1, 0}
+};
+
+static const int permute_axes_4d[24][4] = {
+    {0, 1, 2, 3},
+    {1, 0, 2, 3},
+    {0, 2, 1, 3},
+    {2, 0, 1, 3},
+    {1, 2, 0, 3},
+    {2, 1, 0, 3},
+    {0, 1, 3, 2},
+    {1, 0, 3, 2},
+    {0, 3, 1, 2},
+    {3, 0, 1, 2},
+    {1, 3, 0, 2},
+    {3, 1, 0, 2},
+    {0, 2, 3, 1},
+    {2, 0, 3, 1},
+    {0, 3, 2, 1},
+    {3, 0, 2, 1},
+    {2, 3, 0, 1},
+    {3, 2, 0, 1},
+    {1, 2, 3, 0},
+    {2, 1, 3, 0},
+    {1, 3, 2, 0},
+    {3, 1, 2, 0},
+    {2, 3, 1, 0},
+    {3, 2, 1, 0}
+};
+
+Mat Permute::get_permuted_shape(const Mat& bottom_shape) const
+{
+    const int dims = bottom_shape.dims;
+    if (dims == 1)
+        return bottom_shape;
+
+    const int shape[4] = {bottom_shape.w, bottom_shape.h, bottom_shape.d, bottom_shape.c};
+
+    if (dims == 2)
+    {
+        if (order_type < 0 || order_type > 1)
+            return Mat();
+
+        const int* axes = permute_axes_2d[order_type];
+        return Mat(shape[axes[0]], shape[axes[1]], (void*)0, bottom_shape.elemsize, bottom_shape.elempack, bottom_shape.n);
+    }
+
+    if (dims == 3)
+    {
+        if (order_type < 0 || order_type > 5)
+            return Mat();
+
+        const int* axes = permute_axes_3d[order_type];
+        return Mat(shape[axes[0]], shape[axes[1]], shape[axes[2]], (void*)0, bottom_shape.elemsize, bottom_shape.elempack, bottom_shape.n);
+    }
+
+    if (dims == 4)
+    {
+        if (order_type < 0 || order_type > 23)
+            return Mat();
+
+        const int* axes = permute_axes_4d[order_type];
+        return Mat(shape[axes[0]], shape[axes[1]], shape[axes[2]], shape[axes[3]], (void*)0, bottom_shape.elemsize, bottom_shape.elempack, bottom_shape.n);
+    }
+
+    return Mat();
 }
 
 int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) const
@@ -39,11 +112,20 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
 
     int dims = bottom_blob.dims;
 
-    if (dims == 1)
+    if (dims == 1 || order_type == 0)
     {
         top_blob = bottom_blob;
         return 0;
     }
+
+    Mat out_shape = get_permuted_shape(bottom_blob.shape());
+    if (out_shape.dims == 0)
+        return -1;
+
+    out_shape.elemsize = elemsize;
+    top_blob.create_like(out_shape, opt.blob_allocator);
+    if (top_blob.empty())
+        return -100;
 
     if (dims == 2)
     {
@@ -51,16 +133,8 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         // 0 = w h
         // 1 = h w
 
-        if (order_type == 0)
-        {
-            top_blob = bottom_blob;
-        }
         if (order_type == 1)
         {
-            top_blob.create(h, w, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             float* outptr = top_blob;
 
             for (int i = 0; i < w; i++)
@@ -83,16 +157,8 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         // 4 = h c w
         // 5 = c h w
 
-        if (order_type == 0)
-        {
-            top_blob = bottom_blob;
-        }
         if (order_type == 1)
         {
-            top_blob.create(h, w, channels, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < channels; q++)
             {
@@ -110,10 +176,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 2)
         {
-            top_blob.create(w, channels, h, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < h; q++)
             {
@@ -132,10 +194,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 3)
         {
-            top_blob.create(channels, w, h, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < h; q++)
             {
@@ -152,10 +210,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 4)
         {
-            top_blob.create(h, channels, w, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < w; q++)
             {
@@ -174,10 +228,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 5)
         {
-            top_blob.create(channels, h, w, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < w; q++)
             {
@@ -222,16 +272,8 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         //22 = d c h w
         //23 = c d h w
 
-        if (order_type == 0)
-        {
-            top_blob = bottom_blob;
-        }
         if (order_type == 1)
         {
-            top_blob.create(h, w, d, channels, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < channels; q++)
             {
@@ -253,10 +295,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 2)
         {
-            top_blob.create(w, d, h, channels, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < channels; q++)
             {
@@ -278,10 +316,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 3)
         {
-            top_blob.create(d, w, h, channels, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < channels; q++)
             {
@@ -302,10 +336,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 4)
         {
-            top_blob.create(h, d, w, channels, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < channels; q++)
             {
@@ -327,10 +357,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 5)
         {
-            top_blob.create(d, h, w, channels, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < channels; q++)
             {
@@ -351,10 +377,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 6)
         {
-            top_blob.create(w, h, channels, d, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < d; q++)
             {
@@ -376,10 +398,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 7)
         {
-            top_blob.create(h, w, channels, d, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < d; q++)
             {
@@ -401,10 +419,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 8)
         {
-            top_blob.create(w, channels, h, d, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < d; q++)
             {
@@ -426,10 +440,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 9)
         {
-            top_blob.create(channels, w, h, d, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < d; q++)
             {
@@ -449,10 +459,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 10)
         {
-            top_blob.create(h, channels, w, d, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < d; q++)
             {
@@ -474,10 +480,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 11)
         {
-            top_blob.create(channels, h, w, d, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < d; q++)
             {
@@ -497,10 +499,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 12)
         {
-            top_blob.create(w, d, channels, h, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < h; q++)
             {
@@ -522,10 +520,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 13)
         {
-            top_blob.create(d, w, channels, h, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < h; q++)
             {
@@ -547,10 +541,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 14)
         {
-            top_blob.create(w, channels, d, h, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < h; q++)
             {
@@ -572,10 +562,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 15)
         {
-            top_blob.create(channels, w, d, h, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < h; q++)
             {
@@ -595,10 +581,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 16)
         {
-            top_blob.create(d, channels, w, h, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < h; q++)
             {
@@ -620,10 +602,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 17)
         {
-            top_blob.create(channels, d, w, h, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < h; q++)
             {
@@ -643,10 +621,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 18)
         {
-            top_blob.create(h, d, channels, w, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < w; q++)
             {
@@ -668,10 +642,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 19)
         {
-            top_blob.create(d, h, channels, w, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < w; q++)
             {
@@ -693,10 +663,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 20)
         {
-            top_blob.create(h, channels, d, w, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < w; q++)
             {
@@ -718,10 +684,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 21)
         {
-            top_blob.create(channels, h, d, w, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < w; q++)
             {
@@ -741,10 +703,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 22)
         {
-            top_blob.create(d, channels, h, w, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < w; q++)
             {
@@ -766,10 +724,6 @@ int Permute::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
         }
         if (order_type == 23)
         {
-            top_blob.create(channels, d, h, w, elemsize, opt.blob_allocator);
-            if (top_blob.empty())
-                return -100;
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < w; q++)
             {

@@ -1,19 +1,12 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2019 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2019 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "datareader.h"
 
+#include <ctype.h>
+#if NCNN_STRING
+#include <stdio.h>
+#endif
 #include <string.h>
 
 namespace ncnn {
@@ -91,15 +84,27 @@ class DataReaderFromMemoryPrivate
 {
 public:
     DataReaderFromMemoryPrivate(const unsigned char*& _mem)
-        : mem(_mem)
+        : mem(_mem), remaining(0), bounded(false)
     {
     }
     const unsigned char*& mem;
+    size_t remaining;
+    bool bounded;
+#if NCNN_STRING
+    std::vector<char> text;
+#endif
 };
 
 DataReaderFromMemory::DataReaderFromMemory(const unsigned char*& _mem)
     : DataReader(), d(new DataReaderFromMemoryPrivate(_mem))
 {
+}
+
+DataReaderFromMemory::DataReaderFromMemory(const unsigned char*& _mem, size_t mem_size)
+    : DataReader(), d(new DataReaderFromMemoryPrivate(_mem))
+{
+    d->remaining = mem_size;
+    d->bounded = true;
 }
 
 DataReaderFromMemory::~DataReaderFromMemory()
@@ -120,14 +125,33 @@ DataReaderFromMemory& DataReaderFromMemory::operator=(const DataReaderFromMemory
 #if NCNN_STRING
 int DataReaderFromMemory::scan(const char* format, void* p) const
 {
+    if (d->bounded && d->remaining == 0)
+        return 0;
+
+    const char* mem = (const char*)d->mem;
+    if (d->bounded)
+    {
+        // prepare bounded text once because the input may not be null-terminated
+        if (d->text.empty())
+        {
+            d->text.resize(d->remaining + 1);
+            memcpy(&d->text[0], mem, d->remaining);
+            d->text[d->remaining] = 0;
+        }
+        mem = &d->text[d->text.size() - d->remaining - 1];
+    }
+
     size_t fmtlen = strlen(format);
 
-    char* format_with_n = new char[fmtlen + 4];
-    sprintf(format_with_n, "%s%%n", format);
+    const size_t nlen = fmtlen + 4;
+    char* format_with_n = new char[nlen];
+    snprintf(format_with_n, nlen, "%s%%n", format);
 
     int nconsumed = 0;
-    int nscan = sscanf((const char*)d->mem, format_with_n, p, &nconsumed);
+    int nscan = sscanf(mem, format_with_n, p, &nconsumed);
     d->mem += nconsumed;
+    if (d->bounded)
+        d->remaining -= nconsumed;
 
     delete[] format_with_n;
 
@@ -137,15 +161,31 @@ int DataReaderFromMemory::scan(const char* format, void* p) const
 
 size_t DataReaderFromMemory::read(void* buf, size_t size) const
 {
-    memcpy(buf, d->mem, size);
-    d->mem += size;
+    if (d->bounded && size > d->remaining)
+        size = d->remaining;
+
+    if (size != 0)
+    {
+        memcpy(buf, d->mem, size);
+        d->mem += size;
+        if (d->bounded)
+            d->remaining -= size;
+    }
     return size;
 }
 
 size_t DataReaderFromMemory::reference(size_t size, const void** buf) const
 {
+    if (d->bounded && size > d->remaining)
+        return 0;
+
     *buf = d->mem;
-    d->mem += size;
+    if (size != 0)
+    {
+        d->mem += size;
+        if (d->bounded)
+            d->remaining -= size;
+    }
     return size;
 }
 
@@ -192,13 +232,29 @@ int DataReaderFromAndroidAsset::scan(const char* format, void* p) const
         d->mem += pos;
     }
 
+    // asset internal buffer may not be NULL-terminated
+    // create a NULL-terminated string for sscanf
+    std::string line;
+    {
+        off64_t remain_length = AAsset_getRemainingLength64(d->asset);
+        // include all leading whitespace and the following line in the buffer
+        // sscanf decides whether the conversion consumes that whitespace
+        size_t offset = 0;
+        while (offset < (size_t)remain_length && isspace(d->mem[offset]))
+            offset++;
+        const char* newline_pos = (const char*)memchr(d->mem + offset, '\n', (size_t)remain_length - offset);
+
+        size_t line_length = newline_pos ? newline_pos - (const char*)d->mem : (size_t)remain_length;
+        line = std::string((const char*)d->mem, line_length);
+    }
+
     int fmtlen = strlen(format);
 
     char* format_with_n = new char[fmtlen + 3];
     sprintf(format_with_n, "%s%%n", format);
 
     int nconsumed = 0;
-    int nscan = sscanf((const char*)d->mem, format_with_n, p, &nconsumed);
+    int nscan = sscanf(line.c_str(), format_with_n, p, &nconsumed);
     d->mem += nconsumed;
 
     delete[] format_with_n;

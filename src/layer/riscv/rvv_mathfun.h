@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2021 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2021 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #ifndef RVV_MATHFUN_H
 #define RVV_MATHFUN_H
@@ -117,6 +106,58 @@ _RVV_FLOAT32_LOG_OP(8, 4)
 #define c_cephes_exp_p4 1.6666665459E-1
 #define c_cephes_exp_p5 5.0000001201E-1
 
+#if __riscv_xtheadvector
+#define _RVV_FLOAT32_EXP_OP(LMUL, MLEN)                                                                   \
+    static inline vfloat32m##LMUL##_t exp_ps(vfloat32m##LMUL##_t x, size_t vl)                            \
+    {                                                                                                     \
+        vfloat32m##LMUL##_t tmp, fx;                                                                      \
+                                                                                                          \
+        x = __riscv_vfmin_vf_f32m##LMUL(x, c_exp_hi, vl);                                                 \
+        x = __riscv_vfmax_vf_f32m##LMUL(x, c_exp_lo, vl);                                                 \
+                                                                                                          \
+        /* express exp(x) as exp(g + n*log(2)) */                                                         \
+        fx = __riscv_vfmacc_vf_f32m##LMUL(__riscv_vfmv_v_f_f32m##LMUL(0.5f, vl), c_cephes_LOG2EF, x, vl); \
+                                                                                                          \
+        /* perform a floorf for XTheadVector */                                                           \
+        /* floorx = xi - (xi > x) */                                                                      \
+        vint32m##LMUL##_t xi = __riscv_vfcvt_x_f_v_i32m##LMUL(fx, vl);                                    \
+        vfloat32m##LMUL##_t xf = __riscv_vfcvt_f_x_v_f32m##LMUL(xi, vl);                                  \
+        vbool##MLEN##_t _floormask = __riscv_vmfgt_vv_f32m##LMUL##_b##MLEN(xf, fx, vl);                   \
+        xi = __riscv_vsub_vx_i32m##LMUL##_mu(_floormask, xi, xi, 1, vl);                                  \
+        fx = __riscv_vfcvt_f_x_v_f32m##LMUL(xi, vl);                                                      \
+                                                                                                          \
+        tmp = __riscv_vfmul_vf_f32m##LMUL(fx, c_cephes_exp_C1, vl);                                       \
+        vfloat32m##LMUL##_t z = __riscv_vfmul_vf_f32m##LMUL(fx, c_cephes_exp_C2, vl);                     \
+        x = __riscv_vfsub_vv_f32m##LMUL(x, tmp, vl);                                                      \
+        x = __riscv_vfsub_vv_f32m##LMUL(x, z, vl);                                                        \
+                                                                                                          \
+        vfloat32m##LMUL##_t y = __riscv_vfmul_vf_f32m##LMUL(x, c_cephes_exp_p0, vl);                      \
+        z = __riscv_vfmul_vv_f32m##LMUL(x, x, vl);                                                        \
+                                                                                                          \
+        y = __riscv_vfadd_vf_f32m##LMUL(y, c_cephes_exp_p1, vl);                                          \
+        y = __riscv_vfmul_vv_f32m##LMUL(y, x, vl);                                                        \
+        y = __riscv_vfadd_vf_f32m##LMUL(y, c_cephes_exp_p2, vl);                                          \
+        y = __riscv_vfmul_vv_f32m##LMUL(y, x, vl);                                                        \
+        y = __riscv_vfadd_vf_f32m##LMUL(y, c_cephes_exp_p3, vl);                                          \
+        y = __riscv_vfmul_vv_f32m##LMUL(y, x, vl);                                                        \
+        y = __riscv_vfadd_vf_f32m##LMUL(y, c_cephes_exp_p4, vl);                                          \
+        y = __riscv_vfmul_vv_f32m##LMUL(y, x, vl);                                                        \
+        y = __riscv_vfadd_vf_f32m##LMUL(y, c_cephes_exp_p5, vl);                                          \
+                                                                                                          \
+        y = __riscv_vfmul_vv_f32m##LMUL(y, z, vl);                                                        \
+        y = __riscv_vfadd_vv_f32m##LMUL(y, x, vl);                                                        \
+        y = __riscv_vfadd_vf_f32m##LMUL(y, 1.f, vl);                                                      \
+                                                                                                          \
+        /* build 2^n */                                                                                   \
+        vint32m##LMUL##_t mm = __riscv_vfcvt_x_f_v_i32m##LMUL(fx, vl);                                    \
+        mm = __riscv_vadd_vx_i32m##LMUL(mm, 0x7f, vl);                                                    \
+        mm = __riscv_vsll_vx_i32m##LMUL(mm, 23, vl);                                                      \
+        vfloat32m##LMUL##_t pow2n = __riscv_vreinterpret_v_i32m##LMUL##_f32m##LMUL(mm);                   \
+                                                                                                          \
+        y = __riscv_vfmul_vv_f32m##LMUL(y, pow2n, vl);                                                    \
+        return y;                                                                                         \
+    }
+#else
 #define _RVV_FLOAT32_EXP_OP(LMUL, MLEN)                                                                   \
     static inline vfloat32m##LMUL##_t exp_ps(vfloat32m##LMUL##_t x, size_t vl)                            \
     {                                                                                                     \
@@ -166,6 +207,7 @@ _RVV_FLOAT32_LOG_OP(8, 4)
         y = __riscv_vfmul_vv_f32m##LMUL(y, pow2n, vl);                                                    \
         return y;                                                                                         \
     }
+#endif
 
 _RVV_FLOAT32_EXP_OP(1, 32)
 _RVV_FLOAT32_EXP_OP(2, 16)
@@ -404,6 +446,24 @@ _RVV_FLOAT32_SIGMOID_OP(8, 4)
  * is preserved.
  * ====================================================
  */
+// coefficients for approximation to erf
+#define c_erf_threshold 0.927734375f // 475/512
+// large branch (t > 0.927734375f)
+#define c_erf_c0 -1.72853470e-5f
+#define c_erf_c1 3.83197126e-4f
+#define c_erf_c2 -3.88396438e-3f
+#define c_erf_c3 2.42546219e-2f
+#define c_erf_c4 -1.06777877e-1f
+#define c_erf_c5 -6.34846687e-1f
+#define c_erf_c6 -1.28717512e-1f
+// small branch (t <= 0.927734375f)
+#define c_erf_s0 -5.96761703e-4f
+#define c_erf_s1 4.99119423e-3f
+#define c_erf_s2 -2.67681349e-2f
+#define c_erf_s3 1.12819925e-1f
+#define c_erf_s4 -3.76125336e-1f
+#define c_erf_s5 1.28379166e-1f
+
 #define c_erfc_erx_f 8.4506291151e-01f /* 0x3f58560b */
 // Coefficients for approximation to  erf on [00.84375]
 #define c_erfc_efx  1.2837916613e-01f /* 0x3e0375d4 */
@@ -492,6 +552,48 @@ _RVV_FLOAT32_FMA_HELPER(4)
 _RVV_FLOAT32_FMA_HELPER(2)
 _RVV_FLOAT32_FMA_HELPER(1)
 
+#define _RVV_FLOAT32_ERF_OP(LMUL, MLEN)                                                                                                                                                                                                           \
+    static inline vfloat32m##LMUL##_t erf_ps(vfloat32m##LMUL##_t x, size_t vl)                                                                                                                                                                    \
+    {                                                                                                                                                                                                                                             \
+        vfloat32m##LMUL##_t t = __riscv_vfsgnjx_vv_f32m##LMUL(x, x, vl);                                                                                                                                                                          \
+        vfloat32m##LMUL##_t s = __riscv_vfmul_vv_f32m##LMUL(x, x, vl);                                                                                                                                                                            \
+                                                                                                                                                                                                                                                  \
+        vfloat32m##LMUL##_t r;                                                                                                                                                                                                                    \
+        vbool##MLEN##_t large_mask = __riscv_vmfgt_vf_f32m##LMUL##_b##MLEN(t, c_erf_threshold, vl);                                                                                                                                               \
+                                                                                                                                                                                                                                                  \
+        vfloat32m##LMUL##_t r_large;                                                                                                                                                                                                              \
+        r_large = __riscv_vfmv_v_f_f32m##LMUL(c_erf_c1, vl);                                                                                                                                                                                      \
+        r_large = __riscv_vfmadd_vf_f32m##LMUL(t, c_erf_c0, r_large, vl);                                                                                                                                                                         \
+        vfloat32m##LMUL##_t u = __riscv_vfmv_v_f_f32m##LMUL(c_erf_c3, vl);                                                                                                                                                                        \
+        u = __riscv_vfmadd_vf_f32m##LMUL(t, c_erf_c2, u, vl);                                                                                                                                                                                     \
+        r_large = __riscv_vfmadd_vv_f32m##LMUL(r_large, s, u, vl);                                                                                                                                                                                \
+        r_large = __riscv_vfmadd_vv_f32m##LMUL(r_large, t, __riscv_vfmv_v_f_f32m##LMUL(c_erf_c4, vl), vl);                                                                                                                                        \
+        r_large = __riscv_vfmadd_vv_f32m##LMUL(r_large, t, __riscv_vfmv_v_f_f32m##LMUL(c_erf_c5, vl), vl);                                                                                                                                        \
+        r_large = __riscv_vfmadd_vv_f32m##LMUL(r_large, t, __riscv_vfmv_v_f_f32m##LMUL(c_erf_c6, vl), vl);                                                                                                                                        \
+        r_large = __riscv_vfmadd_vv_f32m##LMUL(r_large, t, __riscv_vfneg_v_f32m##LMUL(t, vl), vl);                                                                                                                                                \
+        r_large = __riscv_vfsub_vf_f32m##LMUL(exp_ps(r_large, vl), 1.0f, vl);                                                                                                                                                                     \
+        vfloat32m##LMUL##_t sign_x = __riscv_vreinterpret_v_u32m##LMUL##_f32m##LMUL(__riscv_vand_vx_u32m##LMUL(__riscv_vreinterpret_v_f32m##LMUL##_u32m##LMUL(x), 0x80000000, vl));                                                               \
+        r_large = __riscv_vreinterpret_v_u32m##LMUL##_f32m##LMUL(__riscv_vor_vv_u32m##LMUL(__riscv_vreinterpret_v_f32m##LMUL##_u32m##LMUL(__riscv_vfabs_v_f32m##LMUL(r_large, vl)), __riscv_vreinterpret_v_f32m##LMUL##_u32m##LMUL(sign_x), vl)); \
+                                                                                                                                                                                                                                                  \
+        vfloat32m##LMUL##_t r_small;                                                                                                                                                                                                              \
+        r_small = __riscv_vfmv_v_f_f32m##LMUL(c_erf_s0, vl);                                                                                                                                                                                      \
+        r_small = __riscv_vfmadd_vv_f32m##LMUL(r_small, s, __riscv_vfmv_v_f_f32m##LMUL(c_erf_s1, vl), vl);                                                                                                                                        \
+        r_small = __riscv_vfmadd_vv_f32m##LMUL(r_small, s, __riscv_vfmv_v_f_f32m##LMUL(c_erf_s2, vl), vl);                                                                                                                                        \
+        r_small = __riscv_vfmadd_vv_f32m##LMUL(r_small, s, __riscv_vfmv_v_f_f32m##LMUL(c_erf_s3, vl), vl);                                                                                                                                        \
+        r_small = __riscv_vfmadd_vv_f32m##LMUL(r_small, s, __riscv_vfmv_v_f_f32m##LMUL(c_erf_s4, vl), vl);                                                                                                                                        \
+        r_small = __riscv_vfmadd_vv_f32m##LMUL(r_small, s, __riscv_vfmv_v_f_f32m##LMUL(c_erf_s5, vl), vl);                                                                                                                                        \
+        r_small = __riscv_vfmadd_vv_f32m##LMUL(r_small, x, x, vl);                                                                                                                                                                                \
+                                                                                                                                                                                                                                                  \
+        r = __riscv_vmerge_vvm_f32m##LMUL(r_small, r_large, large_mask, vl);                                                                                                                                                                      \
+                                                                                                                                                                                                                                                  \
+        return r;                                                                                                                                                                                                                                 \
+    }
+
+_RVV_FLOAT32_ERF_OP(1, 32)
+_RVV_FLOAT32_ERF_OP(2, 16)
+_RVV_FLOAT32_ERF_OP(4, 8)
+_RVV_FLOAT32_ERF_OP(8, 4)
+
 #define _RVV_FLOAT32_ERFC_OP(LMUL, MLEN)                                                                                                                                                                                                                                                                                                                                                                   \
     static inline vfloat32m##LMUL##_t erfc_ps(vfloat32m##LMUL##_t x, size_t vl)                                                                                                                                                                                                                                                                                                                            \
     {                                                                                                                                                                                                                                                                                                                                                                                                      \
@@ -568,7 +670,7 @@ _RVV_FLOAT32_ERFC_OP(8, 4)
         __riscv_vse32_v_f32m##LMUL(tmpy.data(), b, vl);                                                          \
         for (size_t i = 0; i < vl; i++)                                                                          \
         {                                                                                                        \
-            tmpx[i] = atan2(tmpx[i], tmpy[i]);                                                                   \
+            tmpx[i] = atan2f(tmpx[i], tmpy[i]);                                                                  \
         }                                                                                                        \
         return __riscv_vle32_v_f32m##LMUL(tmpx.data(), vl);                                                      \
     }
@@ -577,5 +679,271 @@ _RVV_FLOAT32_ATAN2_OP(1, 32)
 _RVV_FLOAT32_ATAN2_OP(2, 16)
 _RVV_FLOAT32_ATAN2_OP(4, 8)
 _RVV_FLOAT32_ATAN2_OP(8, 4)
+
+/* fmod(a,b) = a - trunc(a/b)*b  (trunc toward 0) */
+#if __riscv_xtheadvector
+// simulate trunc with floor positives and ceil negative
+// xi = round(x)
+// floorx = xi - (xi > x)
+// ceilx = xi + (xi < x)
+// truncx = x >= 0 ? floorx : ceilx
+#define _RVV_FLOAT32_FMOD_OP(LMUL, MLEN)                                                               \
+    static inline vfloat32m##LMUL##_t fmod_ps(vfloat32m##LMUL##_t a, vfloat32m##LMUL##_t b, size_t vl) \
+    {                                                                                                  \
+        vfloat32m##LMUL##_t q = __riscv_vfdiv_vv_f32m##LMUL(a, b, vl);                                 \
+        vint32m##LMUL##_t qi = __riscv_vfcvt_x_f_v_i32m##LMUL(q, vl);                                  \
+        vfloat32m##LMUL##_t qf = __riscv_vfcvt_f_x_v_f32m##LMUL(qi, vl);                               \
+        vbool##MLEN##_t _floormask = __riscv_vmfgt_vv_f32m##LMUL##_b##MLEN(qf, q, vl);                 \
+        vint32m##LMUL##_t _floorx = __riscv_vsub_vx_i32m##LMUL##_mu(_floormask, qi, qi, 1, vl);        \
+        vbool##MLEN##_t _ceilmask = __riscv_vmflt_vv_f32m##LMUL##_b##MLEN(qf, q, vl);                  \
+        vint32m##LMUL##_t _ceilx = __riscv_vadd_vx_i32m##LMUL##_mu(_ceilmask, qi, qi, 1, vl);          \
+        vbool##MLEN##_t _negative = __riscv_vmflt_vf_f32m##LMUL##_b##MLEN(q, 0.f, vl);                 \
+        vint32m##LMUL##_t trunc_qi = __riscv_vmerge_vvm_i32m##LMUL(_floorx, _ceilx, _negative, vl);    \
+        vfloat32m##LMUL##_t trunc_q = __riscv_vfcvt_f_x_v_f32m##LMUL(trunc_qi, vl);                    \
+        return __riscv_vfsub_vv_f32m##LMUL(a, __riscv_vfmul_vv_f32m##LMUL(trunc_q, b, vl), vl);        \
+    }
+#else
+#define _RVV_FLOAT32_FMOD_OP(LMUL, MLEN)                                                               \
+    static inline vfloat32m##LMUL##_t fmod_ps(vfloat32m##LMUL##_t a, vfloat32m##LMUL##_t b, size_t vl) \
+    {                                                                                                  \
+        vfloat32m##LMUL##_t q = __riscv_vfdiv_vv_f32m##LMUL(a, b, vl);                                 \
+        vint32m##LMUL##_t qi = __riscv_vfcvt_rtz_x_f_v_i32m##LMUL(q, vl);                              \
+        vfloat32m##LMUL##_t qf = __riscv_vfcvt_f_x_v_f32m##LMUL(qi, vl);                               \
+        return __riscv_vfsub_vv_f32m##LMUL(a, __riscv_vfmul_vv_f32m##LMUL(qf, b, vl), vl);             \
+    }
+#endif
+
+_RVV_FLOAT32_FMOD_OP(1, 32)
+_RVV_FLOAT32_FMOD_OP(2, 16)
+_RVV_FLOAT32_FMOD_OP(4, 8)
+_RVV_FLOAT32_FMOD_OP(8, 4)
+
+/* round to nearest, ties to even (banker's rounding) */
+#define _RVV_FLOAT32_ROUND_OP(LMUL, MLEN)                                                                           \
+    static inline vfloat32m##LMUL##_t round_ps(vfloat32m##LMUL##_t x, size_t vl)                                    \
+    {                                                                                                               \
+        vfloat32m##LMUL##_t absx = __riscv_vfsgnjx_vv_f32m##LMUL(x, x, vl);                                         \
+        vfloat32m##LMUL##_t half = __riscv_vfmv_v_f_f32m##LMUL(0.5f, vl);                                           \
+        vint32m##LMUL##_t xi = __riscv_vfcvt_x_f_v_i32m##LMUL(absx, vl);                                            \
+        vfloat32m##LMUL##_t xf = __riscv_vfcvt_f_x_v_f32m##LMUL(xi, vl);                                            \
+        vfloat32m##LMUL##_t diff = __riscv_vfsub_vv_f32m##LMUL(absx, xf, vl);                                       \
+        vbool##MLEN##_t diff_gt_half = __riscv_vmfgt_vv_f32m##LMUL##_b##MLEN(diff, half, vl);                       \
+        vbool##MLEN##_t diff_eq_half = __riscv_vmfeq_vv_f32m##LMUL##_b##MLEN(diff, half, vl);                       \
+        vint32m##LMUL##_t one_i = __riscv_vmv_v_x_i32m##LMUL(1, vl);                                                \
+        vint32m##LMUL##_t xi_and_1 = __riscv_vand_vv_i32m##LMUL(xi, one_i, vl);                                     \
+        vbool##MLEN##_t is_odd = __riscv_vmsne_vx_i32m##LMUL##_b##MLEN(xi_and_1, 0, vl);                            \
+        vbool##MLEN##_t round_up = __riscv_vmor_mm_b##MLEN(diff_gt_half,                                            \
+                                                           __riscv_vmand_mm_b##MLEN(diff_eq_half, is_odd, vl), vl); \
+        vfloat32m##LMUL##_t one = __riscv_vfmv_v_f_f32m##LMUL(1.f, vl);                                             \
+        vfloat32m##LMUL##_t rounded = __riscv_vfadd_vv_f32m##LMUL##_mu(round_up, xf, xf, one, vl);                  \
+        return __riscv_vfsgnj_vv_f32m##LMUL(rounded, x, vl);                                                        \
+    }
+
+_RVV_FLOAT32_ROUND_OP(1, 32)
+_RVV_FLOAT32_ROUND_OP(2, 16)
+_RVV_FLOAT32_ROUND_OP(4, 8)
+_RVV_FLOAT32_ROUND_OP(8, 4)
+
+/* logaddexp(a,b) = max(a,b) + log1p(exp(min(a,b) - max(a,b))) */
+#define _RVV_FLOAT32_LOGADDEXP_OP(LMUL, MLEN)                                                               \
+    static inline vfloat32m##LMUL##_t logaddexp_ps(vfloat32m##LMUL##_t a, vfloat32m##LMUL##_t b, size_t vl) \
+    {                                                                                                       \
+        vfloat32m##LMUL##_t max_xy = __riscv_vfmax_vv_f32m##LMUL(a, b, vl);                                 \
+        vfloat32m##LMUL##_t min_xy = __riscv_vfmin_vv_f32m##LMUL(a, b, vl);                                 \
+        vfloat32m##LMUL##_t diff = __riscv_vfsub_vv_f32m##LMUL(min_xy, max_xy, vl);                         \
+        vfloat32m##LMUL##_t exp_diff = exp_ps(diff, vl);                                                    \
+        vfloat32m##LMUL##_t one = __riscv_vfmv_v_f_f32m##LMUL(1.f, vl);                                     \
+        vfloat32m##LMUL##_t one_plus_exp = __riscv_vfadd_vv_f32m##LMUL(one, exp_diff, vl);                  \
+        vfloat32m##LMUL##_t log_result = log_ps(one_plus_exp, vl);                                          \
+        return __riscv_vfadd_vv_f32m##LMUL(max_xy, log_result, vl);                                         \
+    }
+
+_RVV_FLOAT32_LOGADDEXP_OP(1, 32)
+_RVV_FLOAT32_LOGADDEXP_OP(2, 16)
+_RVV_FLOAT32_LOGADDEXP_OP(4, 8)
+_RVV_FLOAT32_LOGADDEXP_OP(8, 4)
+
+#define _RVV_FLOAT32_ABS_OP(LMUL, MLEN)                                        \
+    static inline vfloat32m##LMUL##_t abs_ps(vfloat32m##LMUL##_t x, size_t vl) \
+    {                                                                          \
+        return __riscv_vfsgnjx_vv_f32m##LMUL(x, x, vl);                        \
+    }
+
+_RVV_FLOAT32_ABS_OP(1, 32)
+_RVV_FLOAT32_ABS_OP(2, 16)
+_RVV_FLOAT32_ABS_OP(4, 8)
+_RVV_FLOAT32_ABS_OP(8, 4)
+
+#define _RVV_FLOAT32_EXPM1_OP(LMUL, MLEN)                                                       \
+    static inline vfloat32m##LMUL##_t expm1_ps(vfloat32m##LMUL##_t x, size_t vl)                \
+    {                                                                                           \
+        vfloat32m##LMUL##_t x2 = __riscv_vfmul_vv_f32m##LMUL(x, x, vl);                         \
+        vfloat32m##LMUL##_t poly = __riscv_vfadd_vv_f32m##LMUL(                                 \
+            x,                                                                                  \
+            __riscv_vfmul_vv_f32m##LMUL(                                                        \
+                x2,                                                                             \
+                __riscv_vfadd_vv_f32m##LMUL(                                                    \
+                    __riscv_vfmv_v_f_f32m##LMUL(0.5f, vl),                                      \
+                    __riscv_vfmul_vf_f32m##LMUL(x, 1.0f / 6.0f, vl), vl),                       \
+                vl),                                                                            \
+            vl);                                                                                \
+        vfloat32m##LMUL##_t y = __riscv_vfsub_vf_f32m##LMUL(exp_ps(x, vl), 1.f, vl);            \
+        vbool##MLEN##_t mask = __riscv_vmflt_vf_f32m##LMUL##_b##MLEN(abs_ps(x, vl), 1e-4f, vl); \
+        return __riscv_vmerge_vvm_f32m##LMUL(y, poly, mask, vl);                                \
+    }
+
+_RVV_FLOAT32_EXPM1_OP(1, 32)
+_RVV_FLOAT32_EXPM1_OP(2, 16)
+_RVV_FLOAT32_EXPM1_OP(4, 8)
+_RVV_FLOAT32_EXPM1_OP(8, 4)
+
+#define _RVV_FLOAT32_LOG1P_OP(LMUL, MLEN)                                                       \
+    static inline vfloat32m##LMUL##_t log1p_ps(vfloat32m##LMUL##_t x, size_t vl)                \
+    {                                                                                           \
+        vfloat32m##LMUL##_t x2 = __riscv_vfmul_vv_f32m##LMUL(x, x, vl);                         \
+        vfloat32m##LMUL##_t poly = __riscv_vfadd_vv_f32m##LMUL(                                 \
+            x,                                                                                  \
+            __riscv_vfmul_vv_f32m##LMUL(                                                        \
+                x2,                                                                             \
+                __riscv_vfadd_vv_f32m##LMUL(                                                    \
+                    __riscv_vfmv_v_f_f32m##LMUL(-0.5f, vl),                                     \
+                    __riscv_vfmul_vf_f32m##LMUL(x, 1.0f / 3.0f, vl), vl),                       \
+                vl),                                                                            \
+            vl);                                                                                \
+        vfloat32m##LMUL##_t y = log_ps(__riscv_vfadd_vf_f32m##LMUL(x, 1.f, vl), vl);            \
+        vbool##MLEN##_t mask = __riscv_vmflt_vf_f32m##LMUL##_b##MLEN(abs_ps(x, vl), 1e-4f, vl); \
+        return __riscv_vmerge_vvm_f32m##LMUL(y, poly, mask, vl);                                \
+    }
+
+_RVV_FLOAT32_LOG1P_OP(1, 32)
+_RVV_FLOAT32_LOG1P_OP(2, 16)
+_RVV_FLOAT32_LOG1P_OP(4, 8)
+_RVV_FLOAT32_LOG1P_OP(8, 4)
+
+#define _RVV_FLOAT32_SINH_OP(LMUL, MLEN)                                                          \
+    static inline vfloat32m##LMUL##_t sinh_ps(vfloat32m##LMUL##_t x, size_t vl)                   \
+    {                                                                                             \
+        vfloat32m##LMUL##_t expm1_x = expm1_ps(x, vl);                                            \
+        vfloat32m##LMUL##_t expm1_neg_x = expm1_ps(__riscv_vfneg_v_f32m##LMUL(x, vl), vl);        \
+        return __riscv_vfmul_vf_f32m##LMUL(__riscv_vfsub_vv_f32m##LMUL(expm1_x, expm1_neg_x, vl), \
+                                           0.5f, vl);                                             \
+    }
+
+_RVV_FLOAT32_SINH_OP(1, 32)
+_RVV_FLOAT32_SINH_OP(2, 16)
+_RVV_FLOAT32_SINH_OP(4, 8)
+_RVV_FLOAT32_SINH_OP(8, 4)
+
+#define _RVV_FLOAT32_ASINH_OP(LMUL, MLEN)                                                                   \
+    static inline vfloat32m##LMUL##_t asinh_ps(vfloat32m##LMUL##_t x, size_t vl)                            \
+    {                                                                                                       \
+        vfloat32m##LMUL##_t ax = abs_ps(x, vl);                                                             \
+        vfloat32m##LMUL##_t x2 = __riscv_vfmul_vv_f32m##LMUL(ax, ax, vl);                                   \
+        vfloat32m##LMUL##_t y = log_ps(                                                                     \
+            __riscv_vfadd_vv_f32m##LMUL(                                                                    \
+                ax,                                                                                         \
+                __riscv_vfsqrt_v_f32m##LMUL(__riscv_vfadd_vf_f32m##LMUL(x2, 1.f, vl), vl), vl),             \
+            vl);                                                                                            \
+        vfloat32m##LMUL##_t y_large = __riscv_vfadd_vf_f32m##LMUL(log_ps(ax, vl), 0.6931471805599453f, vl); \
+        vbool##MLEN##_t mask = __riscv_vmfgt_vf_f32m##LMUL##_b##MLEN(ax, 1e19f, vl);                        \
+        y = __riscv_vmerge_vvm_f32m##LMUL(y, y_large, mask, vl);                                            \
+        return __riscv_vfsgnj_vv_f32m##LMUL(y, x, vl);                                                      \
+    }
+
+_RVV_FLOAT32_ASINH_OP(1, 32)
+_RVV_FLOAT32_ASINH_OP(2, 16)
+_RVV_FLOAT32_ASINH_OP(4, 8)
+_RVV_FLOAT32_ASINH_OP(8, 4)
+
+#define _RVV_FLOAT32_COSH_OP(LMUL, MLEN)                                                      \
+    static inline vfloat32m##LMUL##_t cosh_ps(vfloat32m##LMUL##_t x, size_t vl)               \
+    {                                                                                         \
+        vfloat32m##LMUL##_t exp_x = exp_ps(x, vl);                                            \
+        vfloat32m##LMUL##_t exp_neg_x = exp_ps(__riscv_vfneg_v_f32m##LMUL(x, vl), vl);        \
+        return __riscv_vfmul_vf_f32m##LMUL(__riscv_vfadd_vv_f32m##LMUL(exp_x, exp_neg_x, vl), \
+                                           0.5f, vl);                                         \
+    }
+
+_RVV_FLOAT32_COSH_OP(1, 32)
+_RVV_FLOAT32_COSH_OP(2, 16)
+_RVV_FLOAT32_COSH_OP(4, 8)
+_RVV_FLOAT32_COSH_OP(8, 4)
+
+#define _RVV_FLOAT32_ACOSH_OP(LMUL, MLEN)                                                                  \
+    static inline vfloat32m##LMUL##_t acosh_ps(vfloat32m##LMUL##_t x, size_t vl)                           \
+    {                                                                                                      \
+        vfloat32m##LMUL##_t one = __riscv_vfmv_v_f_f32m##LMUL(1.f, vl);                                    \
+        vfloat32m##LMUL##_t y = log_ps(                                                                    \
+            __riscv_vfadd_vv_f32m##LMUL(                                                                   \
+                x,                                                                                         \
+                __riscv_vfmul_vv_f32m##LMUL(                                                               \
+                    __riscv_vfsqrt_v_f32m##LMUL(__riscv_vfsub_vv_f32m##LMUL(x, one, vl), vl),              \
+                    __riscv_vfsqrt_v_f32m##LMUL(__riscv_vfadd_vv_f32m##LMUL(x, one, vl), vl), vl),         \
+                vl),                                                                                       \
+            vl);                                                                                           \
+        vfloat32m##LMUL##_t y_large = __riscv_vfadd_vf_f32m##LMUL(log_ps(x, vl), 0.6931471805599453f, vl); \
+        vbool##MLEN##_t mask = __riscv_vmfgt_vf_f32m##LMUL##_b##MLEN(x, 1e19f, vl);                        \
+        return __riscv_vmerge_vvm_f32m##LMUL(y, y_large, mask, vl);                                        \
+    }
+
+_RVV_FLOAT32_ACOSH_OP(1, 32)
+_RVV_FLOAT32_ACOSH_OP(2, 16)
+_RVV_FLOAT32_ACOSH_OP(4, 8)
+_RVV_FLOAT32_ACOSH_OP(8, 4)
+
+#define _RVV_FLOAT32_ATANH_OP(LMUL, MLEN)                                                                \
+    static inline vfloat32m##LMUL##_t atanh_ps(vfloat32m##LMUL##_t x, size_t vl)                         \
+    {                                                                                                    \
+        vfloat32m##LMUL##_t log_pos = log1p_ps(x, vl);                                                   \
+        vfloat32m##LMUL##_t log_neg = log1p_ps(__riscv_vfneg_v_f32m##LMUL(x, vl), vl);                   \
+        return __riscv_vfmul_vf_f32m##LMUL(__riscv_vfsub_vv_f32m##LMUL(log_pos, log_neg, vl), 0.5f, vl); \
+    }
+
+_RVV_FLOAT32_ATANH_OP(1, 32)
+_RVV_FLOAT32_ATANH_OP(2, 16)
+_RVV_FLOAT32_ATANH_OP(4, 8)
+_RVV_FLOAT32_ATANH_OP(8, 4)
+
+/* floor */
+#define _RVV_FLOAT32_FLOOR_OP(LMUL, MLEN)                                               \
+    static inline vfloat32m##LMUL##_t floor_ps(vfloat32m##LMUL##_t x, size_t vl)        \
+    {                                                                                   \
+        vint32m##LMUL##_t xi = __riscv_vfcvt_x_f_v_i32m##LMUL(x, vl);                   \
+        vfloat32m##LMUL##_t xf = __riscv_vfcvt_f_x_v_f32m##LMUL(xi, vl);                \
+        vbool##MLEN##_t need_adjust = __riscv_vmfgt_vv_f32m##LMUL##_b##MLEN(xf, x, vl); \
+        vfloat32m##LMUL##_t one = __riscv_vfmv_v_f_f32m##LMUL(1.f, vl);                 \
+        return __riscv_vfsub_vv_f32m##LMUL##_mu(need_adjust, xf, xf, one, vl);          \
+    }
+
+_RVV_FLOAT32_FLOOR_OP(1, 32)
+_RVV_FLOAT32_FLOOR_OP(2, 16)
+_RVV_FLOAT32_FLOOR_OP(4, 8)
+_RVV_FLOAT32_FLOOR_OP(8, 4)
+
+#define _RVV_FLOAT32_FLOOR_DIVIDE_OP(LMUL, MLEN)                                                               \
+    static inline vfloat32m##LMUL##_t floor_divide_ps(vfloat32m##LMUL##_t a, vfloat32m##LMUL##_t b, size_t vl) \
+    {                                                                                                          \
+        vfloat32m##LMUL##_t q = __riscv_vfdiv_vv_f32m##LMUL(a, b, vl);                                         \
+        return floor_ps(q, vl);                                                                                \
+    }
+
+_RVV_FLOAT32_FLOOR_DIVIDE_OP(1, 32)
+_RVV_FLOAT32_FLOOR_DIVIDE_OP(2, 16)
+_RVV_FLOAT32_FLOOR_DIVIDE_OP(4, 8)
+_RVV_FLOAT32_FLOOR_DIVIDE_OP(8, 4)
+
+/* remainder(a,b) = a - round(a/b) * b */
+#define _RVV_FLOAT32_REMAINDER_OP(LMUL, MLEN)                                                               \
+    static inline vfloat32m##LMUL##_t remainder_ps(vfloat32m##LMUL##_t a, vfloat32m##LMUL##_t b, size_t vl) \
+    {                                                                                                       \
+        vfloat32m##LMUL##_t q = __riscv_vfdiv_vv_f32m##LMUL(a, b, vl);                                      \
+        vfloat32m##LMUL##_t rq = round_ps(q, vl);                                                           \
+        return __riscv_vfsub_vv_f32m##LMUL(a, __riscv_vfmul_vv_f32m##LMUL(rq, b, vl), vl);                  \
+    }
+
+_RVV_FLOAT32_REMAINDER_OP(1, 32)
+_RVV_FLOAT32_REMAINDER_OP(2, 16)
+_RVV_FLOAT32_REMAINDER_OP(4, 8)
+_RVV_FLOAT32_REMAINDER_OP(8, 4)
 
 #endif // RVV_MATHFUN_H

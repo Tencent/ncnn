@@ -1,19 +1,15 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2023 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2023 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+void convolution1d_transform_kernel_packed_fp16s_asimdhp(const Mat& kernel, Mat& kernel_tm, int inh, int outh, int kernel_w);
+void convolution1d_packed_fp16s_asimdhp(const Mat& bottom_blob, Mat& top_blob, const Mat& weight_data_tm, const Mat& bias_data, int kernel_w, int dilation_w, int stride_w, int activation_type, const Mat& activation_params, const Option& opt);
+void convolution1d_packed_fp16sa_asimdhp(const Mat& bottom_blob, Mat& top_blob, const Mat& weight_data_tm, const Mat& bias_data, int kernel_w, int dilation_w, int stride_w, int activation_type, const Mat& activation_params, const Option& opt);
+#endif
 
 static void convolution1d_transform_kernel_packed_fp16s(const Mat& kernel, Mat& kernel_tm, int inh, int outh, int kernel_w)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     // src = kw-inh-outh
     // dst = pb-pa-kw-inh/pa-outh/pb
 
@@ -449,10 +445,14 @@ static void convolution1d_transform_kernel_packed_fp16s(const Mat& kernel, Mat& 
             }
         }
     }
+#else
+    convolution1d_transform_kernel_packed_fp16s_asimdhp(kernel, kernel_tm, inh, outh, kernel_w);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static void convolution1d_packed_fp16s(const Mat& bottom_blob, Mat& top_blob, const Mat& weight_data_tm, const Mat& bias_data, int kernel_w, int dilation_w, int stride_w, int activation_type, const Mat& activation_params, const Option& opt)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     const int elempack = bottom_blob.elempack;
     const int inh = bottom_blob.h * elempack;
 
@@ -1198,10 +1198,14 @@ static void convolution1d_packed_fp16s(const Mat& bottom_blob, Mat& top_blob, co
             outptr += 1;
         }
     }
+#else
+    convolution1d_packed_fp16s_asimdhp(bottom_blob, top_blob, weight_data_tm, bias_data, kernel_w, dilation_w, stride_w, activation_type, activation_params, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }
 
 static void convolution1d_packed_fp16sa(const Mat& bottom_blob, Mat& top_blob, const Mat& weight_data_tm, const Mat& bias_data, int kernel_w, int dilation_w, int stride_w, int activation_type, const Mat& activation_params, const Option& opt)
 {
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
     const int elempack = bottom_blob.elempack;
     const int inh = bottom_blob.h * elempack;
 
@@ -1880,4 +1884,7 @@ static void convolution1d_packed_fp16sa(const Mat& bottom_blob, Mat& top_blob, c
             outptr += 1;
         }
     }
+#else
+    convolution1d_packed_fp16sa_asimdhp(bottom_blob, top_blob, weight_data_tm, bias_data, kernel_w, dilation_w, stride_w, activation_type, activation_params, opt);
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 }

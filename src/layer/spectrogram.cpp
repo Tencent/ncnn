@@ -1,18 +1,9 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2024 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2024 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "spectrogram.h"
+
+#include <limits.h>
 
 namespace ncnn {
 
@@ -34,9 +25,29 @@ int Spectrogram::load_param(const ParamDict& pd)
     normalized = pd.get(7, 0);
     onesided = pd.get(8, 1);
 
-    // assert winlen <= n_fft
+#if NCNN_VALIDATION
+    if (power < 0 || power > 2)
+        return -1;
+
+    if (center == 1 && (pad_type < 0 || pad_type > 2))
+        return -1;
+
+    if (n_fft <= 0 || winlen <= 0 || winlen > n_fft)
+        return -1;
+
+    if (hoplen <= 0 || window_type < 0 || window_type > 2 || normalized < 0 || normalized > 2 || (normalized == 2 && n_fft == INT_MAX))
+        return -1;
+
+    // leave room for Mat alignment, the reference count and fastMalloc overhead
+    const size_t max_window_size = ((size_t)-1 - 15 - sizeof(int) - sizeof(void*) - NCNN_MALLOC_ALIGN - NCNN_MALLOC_OVERREAD) / sizeof(float);
+    if ((size_t)n_fft + (normalized == 2 ? 1 : 0) > max_window_size)
+        return -1;
+#endif // NCNN_VALIDATION
+
     // generate window
     window_data.create(normalized == 2 ? n_fft + 1 : n_fft);
+    if (window_data.empty())
+        return -100;
     {
         float* p = window_data;
         for (int i = 0; i < (n_fft - winlen) / 2; i++)

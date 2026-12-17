@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2017 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2017 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #ifndef LAYER_EMBED_H
 #define LAYER_EMBED_H
@@ -38,7 +27,11 @@ public:
 
     int weight_data_size;
 
-    int int8_scale_term;
+    union
+    {
+        int quantize_term;
+        int int8_scale_term;
+    };
 
     // model
     Mat weight_data;
@@ -46,6 +39,11 @@ public:
 
 #if NCNN_INT8
     float weight_data_int8_scale;
+#endif
+
+#if NCNN_WEIGHT_QUANT
+    // Q8_0 multipliers, num_output / 32 little-endian fp16 values per row as raw bytes
+    Mat weight_data_q8_descales;
 #endif
 };
 

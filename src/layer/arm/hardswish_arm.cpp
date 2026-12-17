@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2017 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2017 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "hardswish_arm.h"
 
@@ -18,10 +7,22 @@
 #include <arm_neon.h>
 #endif // __ARM_NEON
 
+#if __ARM_FEATURE_MVE
+#include <arm_mve.h>
+#endif // __ARM_FEATURE_MVE
+
 #include "arm_usability.h"
 #include "cpu.h"
 
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#include "neon_mathfun_fp16s.h"
+#endif
+
 namespace ncnn {
+
+#if NCNN_ARM82
+#include "hardswish_fp16s.h"
+#endif
 
 HardSwish_arm::HardSwish_arm()
 {
@@ -197,6 +198,22 @@ int HardSwish_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
             ptr += 4;
         }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        float32x4_t _zero = vdupq_n_f32(0.f);
+        float32x4_t _one = vdupq_n_f32(1.f);
+        const float a = alpha;
+        float32x4_t _beta = vdupq_n_f32(beta);
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = vld1q_f32(ptr + i);
+            float32x4_t _ans = vfmaq_n_f32(_beta, _p, a);
+            _ans = vmaxnmq_f32(_ans, _zero);
+            _ans = vminnmq_f32(_ans, _one);
+            _p = vmulq_f32(_ans, _p);
+            vst1q_p_f32(ptr + i, _p, _mask);
+        }
+#else
         for (; i < size; i++)
         {
             if (*ptr < lower)
@@ -208,10 +225,23 @@ int HardSwish_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
 
             ptr++;
         }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     return 0;
 }
+
+#if NCNN_ARM82
+int HardSwish_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
+{
+    return hardswish_fp16s(bottom_top_blob, alpha, beta, lower, upper, opt);
+}
+
+int HardSwish_arm::forward_inplace_fp16sa(Mat& bottom_top_blob, const Option& opt) const
+{
+    return hardswish_fp16sa(bottom_top_blob, alpha, beta, lower, upper, opt);
+}
+#endif // NCNN_ARM82
 
 #if NCNN_BF16
 int HardSwish_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) const
@@ -265,10 +295,10 @@ int HardSwish_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt
                 "fmul   v1.4s, v5.4s, v1.4s     \n"
                 "fmul   v2.4s, v6.4s, v2.4s     \n"
                 "fmul   v3.4s, v7.4s, v3.4s     \n"
-                "shrn   v0.4h, v0.4s, #16       \n"
-                "shrn   v1.4h, v1.4s, #16       \n"
-                "shrn   v2.4h, v2.4s, #16       \n"
-                "shrn   v3.4h, v3.4s, #16       \n"
+                "rshrn  v0.4h, v0.4s, #16       \n"
+                "rshrn  v1.4h, v1.4s, #16       \n"
+                "rshrn  v2.4h, v2.4s, #16       \n"
+                "rshrn  v3.4h, v3.4s, #16       \n"
                 "st1    {v0.4h, v1.4h, v2.4h, v3.4h}, [%0], #32 \n"
                 : "=r"(ptr) // %0
                 : "0"(ptr),
@@ -305,10 +335,10 @@ int HardSwish_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt
                 "vmul.f32   q1, q5, q1      \n"
                 "vmul.f32   q2, q6, q2      \n"
                 "vmul.f32   q3, q7, q3      \n"
-                "vshrn.u32  d0, q0, #16     \n"
-                "vshrn.u32  d1, q1, #16     \n"
-                "vshrn.u32  d2, q2, #16     \n"
-                "vshrn.u32  d3, q3, #16     \n"
+                "vrshrn.u32 d0, q0, #16     \n"
+                "vrshrn.u32 d1, q1, #16     \n"
+                "vrshrn.u32 d2, q2, #16     \n"
+                "vrshrn.u32 d3, q3, #16     \n"
                 "vst1.u16   {d0-d3}, [%0]!  \n"
                 : "=r"(ptr) // %0
                 : "0"(ptr),

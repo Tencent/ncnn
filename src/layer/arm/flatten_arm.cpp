@@ -1,22 +1,15 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2019 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2019 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "flatten_arm.h"
 
 #if __ARM_NEON
 #include <arm_neon.h>
 #endif // __ARM_NEON
+
+#if __ARM_FEATURE_SVE
+#include <arm_sve.h>
+#endif // __ARM_FEATURE_SVE
 
 #include "cpu.h"
 
@@ -30,6 +23,11 @@ Flatten_arm::Flatten_arm()
     support_fp16_storage = cpu_support_arm_asimdhp();
 #endif
 #endif // __ARM_NEON
+
+#if __ARM_FEATURE_SVE
+    if (cpu_arm_sve_vlenb() != 16)
+        support_packing = false;
+#endif // __ARM_FEATURE_SVE
 
 #if NCNN_BF16
     support_bf16_storage = true;
@@ -77,7 +75,12 @@ int Flatten_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
     {
         out_elempack = total % 4 == 0 ? 4 : 1;
     }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
     size_t out_elemsize = elemsize / elempack * out_elempack;
 
     if (out_elempack == 1)
@@ -91,7 +94,7 @@ int Flatten_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
         top_blob.dims = 1;
         top_blob.w = total / out_elempack;
         top_blob.h = 1;
-        top_blob.cstep = top_blob.w;
+        top_blob.cstep = bottom_blob.cstep / out_elempack;
         top_blob.elemsize = out_elemsize;
         top_blob.elempack = out_elempack;
         return 0;
@@ -245,7 +248,12 @@ int Flatten_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
         out_elempack = total % 4 == 0 ? 4 : 1;
 #endif
     }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
     size_t out_elemsize = elemsize / elempack * out_elempack;
 
     if (out_elempack == 1)
@@ -259,7 +267,7 @@ int Flatten_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
         top_blob.dims = 1;
         top_blob.w = total / out_elempack;
         top_blob.h = 1;
-        top_blob.cstep = top_blob.w;
+        top_blob.cstep = bottom_blob.cstep / out_elempack;
         top_blob.elemsize = out_elemsize;
         top_blob.elempack = out_elempack;
         return 0;
@@ -528,6 +536,11 @@ int Flatten_arm::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Optio
     {
         out_elempack = total % 8 == 0 ? 8 : 1;
     }
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
     size_t out_elemsize = elemsize / elempack * out_elempack;
 
     if (out_elempack == 1)
@@ -541,7 +554,7 @@ int Flatten_arm::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Optio
         top_blob.dims = 1;
         top_blob.w = total / out_elempack;
         top_blob.h = 1;
-        top_blob.cstep = top_blob.w;
+        top_blob.cstep = bottom_blob.cstep / out_elempack;
         top_blob.elemsize = out_elemsize;
         top_blob.elempack = out_elempack;
         return 0;

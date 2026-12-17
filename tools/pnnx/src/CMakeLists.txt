@@ -3,14 +3,17 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR})
 
 set(pnnx_pass_level0_SRCS
     pass_level0/constant_unpooling.cpp
-    pass_level0/convert_half_to_float.cpp
+    pass_level0/normalize_module_dtype.cpp
     pass_level0/inline_block.cpp
+    pass_level0/normalize_dtype.cpp
     pass_level0/reset_device.cpp
     pass_level0/flatten_input.cpp
     pass_level0/shape_inference.cpp
 )
 
 set(pnnx_pass_level1_SRCS
+    pass_level1/fuse_module_pass.cpp
+
     pass_level1/nn_AdaptiveAvgPool1d.cpp
     pass_level1/nn_AdaptiveAvgPool2d.cpp
     pass_level1/nn_AdaptiveAvgPool3d.cpp
@@ -108,6 +111,7 @@ set(pnnx_pass_level1_SRCS
 )
 
 set(pnnx_pass_level2_SRCS
+    pass_level2/eliminate_contiguous.cpp
     pass_level2/eliminate_size_numtotensor_int.cpp
     pass_level2/functionize.cpp
     pass_level2/fuse_constantlist.cpp
@@ -185,7 +189,6 @@ set(pnnx_pass_level2_SRCS
     pass_level2/F_upsample_bilinear.cpp
     pass_level2/F_upsample_nearest.cpp
     pass_level2/F_upsample.cpp
-    pass_level2/Tensor_contiguous.cpp
     pass_level2/Tensor_copy.cpp
     pass_level2/Tensor_expand.cpp
     pass_level2/Tensor_expand_as.cpp
@@ -199,18 +202,20 @@ set(pnnx_pass_level2_SRCS
     pass_level2/Tensor_permute.cpp
     pass_level2/Tensor_repeat.cpp
     pass_level2/Tensor_reshape.cpp
+    pass_level2/Tensor_reshape_as.cpp
     pass_level2/Tensor_select.cpp
     pass_level2/Tensor_size.cpp
     pass_level2/Tensor_slice.cpp
     pass_level2/Tensor_to.cpp
     pass_level2/Tensor_type_as.cpp
-    pass_level2/Tensor_view.cpp
+    pass_level2/Tensor_unflatten.cpp
     pass_level2/torch_addmm.cpp
     pass_level2/torch_amax.cpp
     pass_level2/torch_amin.cpp
     pass_level2/torch_arange.cpp
     pass_level2/torch_argmax.cpp
     pass_level2/torch_argmin.cpp
+    pass_level2/torch_as_strided.cpp
     pass_level2/torch_baddbmm.cpp
     pass_level2/torch_bmm.cpp
     pass_level2/torch_bitwise_not.cpp
@@ -240,10 +245,16 @@ set(pnnx_pass_level2_SRCS
     pass_level2/torch_gather.cpp
     pass_level2/torch_ge.cpp
     pass_level2/torch_gt.cpp
+    pass_level2/torch_hamming_window.cpp
+    pass_level2/torch_hann_window.cpp
     pass_level2/torch_imag.cpp
     pass_level2/torch_index_select.cpp
     pass_level2/torch_le.cpp
     pass_level2/torch_lgamma.cpp
+    pass_level2/torch_logical_not.cpp
+    pass_level2/torch_logical_and.cpp
+    pass_level2/torch_logical_or.cpp
+    pass_level2/torch_logical_xor.cpp
     pass_level2/torch_logsumexp.cpp
     pass_level2/torch_lt.cpp
     pass_level2/torch_masked_select.cpp
@@ -279,11 +290,13 @@ set(pnnx_pass_level2_SRCS
     pass_level2/torch_tile.cpp
     pass_level2/torch_topk.cpp
     pass_level2/torch_transpose.cpp
+    pass_level2/torch_tril.cpp
     pass_level2/torch_unbind.cpp
     pass_level2/torch_unsqueeze.cpp
     pass_level2/torch_var.cpp
     pass_level2/torch_view_as_complex.cpp
     pass_level2/torch_view_as_real.cpp
+    pass_level2/torch_weight_norm.cpp
     pass_level2/torch_where.cpp
     pass_level2/torch_zeros.cpp
     pass_level2/torch_zeros_like.cpp
@@ -313,6 +326,7 @@ set(pnnx_pass_level2_SRCS
     pass_level2/torchaudio_F_inverse_spectrogram.cpp
     pass_level2/torchaudio_F_spectrogram.cpp
 
+    pass_level2/nn_ChannelShuffle.cpp
     pass_level2/nn_GRU.cpp
     pass_level2/nn_LSTM.cpp
     pass_level2/nn_RNN.cpp
@@ -321,6 +335,7 @@ set(pnnx_pass_level2_SRCS
 set(pnnx_pass_level3_SRCS
     pass_level3/assign_unique_name.cpp
     pass_level3/eliminate_noop_math.cpp
+    pass_level3/eliminate_squeeze_unsqueeze_pair.cpp
     pass_level3/eliminate_tuple_pair.cpp
     pass_level3/expand_quantization_modules.cpp
     pass_level3/fuse_opnto1_tensors.cpp
@@ -336,6 +351,7 @@ set(pnnx_pass_level3_SRCS
 )
 
 set(pnnx_pass_level4_SRCS
+    pass_level4/attribute_pooling.cpp
     pass_level4/canonicalize.cpp
     pass_level4/dead_code_elimination.cpp
     pass_level4/fuse_custom_op.cpp
@@ -353,11 +369,13 @@ set(pnnx_pass_level5_SRCS
     pass_level5/eliminate_noop_pad.cpp
     pass_level5/eliminate_noop_upsample.cpp
     pass_level5/eliminate_noop_slice.cpp
-    pass_level5/eliminate_noop_view_reshape.cpp
+    pass_level5/eliminate_noop_permute.cpp
+    pass_level5/eliminate_noop_reshape.cpp
     pass_level5/eliminate_reshape_shape_expression.cpp
     pass_level5/eliminate_type_as.cpp
     pass_level5/eval_expression.cpp
     pass_level5/fold_constants.cpp
+    pass_level5/fuse_adjacent_permute.cpp
     pass_level5/fuse_adjacent_reshape.cpp
     pass_level5/fuse_channel_shuffle.cpp
     pass_level5/fuse_constant_expression.cpp
@@ -367,13 +385,14 @@ set(pnnx_pass_level5_SRCS
     pass_level5/fuse_convtranspose1d_batchnorm1d.cpp
     pass_level5/fuse_convtranspose2d_batchnorm2d.cpp
     pass_level5/fuse_convtranspose3d_batchnorm3d.cpp
-    pass_level5/fuse_contiguous_view.cpp
     pass_level5/fuse_linear_batchnorm1d.cpp
     pass_level5/fuse_pad_conv1d.cpp
     pass_level5/fuse_pad_conv2d.cpp
+    pass_level5/fuse_pixel_shuffle.cpp
     pass_level5/fuse_pixel_unshuffle.cpp
     pass_level5/fuse_layernorm.cpp
     pass_level5/fuse_multiheadattention.cpp
+    pass_level5/fuse_multiheadattention_sameqkv.cpp
     pass_level5/fuse_rmsnorm.cpp
     pass_level5/fuse_scaled_dot_product_attention.cpp
     pass_level5/fuse_select_to_unbind.cpp
@@ -392,16 +411,21 @@ set(pnnx_pass_level5_SRCS
     pass_level5/fuse_static_linear.cpp
     pass_level5/fuse_static_prelu.cpp
     pass_level5/fuse_static_rmsnorm.cpp
+    pass_level5/fuse_transformers_multiheadattention.cpp
+    pass_level5/fuse_transformers_scaled_dot_product_attention.cpp
     pass_level5/normalize_einsum_equation.cpp
     pass_level5/unroll_rnn_op.cpp
 )
 
 set(pnnx_pass_ncnn_SRCS
     pass_ncnn/convert_attribute.cpp
+    pass_ncnn/convert_batch_layout.cpp
     pass_ncnn/convert_custom_op.cpp
     pass_ncnn/convert_module_op.cpp
     pass_ncnn/convert_half_to_float.cpp
     pass_ncnn/convert_input.cpp
+    pass_ncnn/convert_reshape_interp_expression.cpp
+    pass_ncnn/convert_slice_expression.cpp
     pass_ncnn/convert_torch_cat.cpp
     pass_ncnn/convert_torch_chunk.cpp
     pass_ncnn/convert_torch_einsum.cpp
@@ -415,12 +439,14 @@ set(pnnx_pass_ncnn_SRCS
     pass_ncnn/eliminate_output.cpp
     pass_ncnn/expand_expression.cpp
     pass_ncnn/fuse_convert_shufflechannel_slice.cpp
+    pass_ncnn/fuse_convert_rotaryembed.cpp
+    pass_ncnn/fuse_convert_swiglu.cpp
     pass_ncnn/insert_split.cpp
     pass_ncnn/chain_multi_output.cpp
+    pass_ncnn/reshape_shape.cpp
     pass_ncnn/solve_batch_index.cpp
 
     pass_ncnn/eliminate_noop.cpp
-    pass_ncnn/eliminate_tail_reshape_permute.cpp
     pass_ncnn/fuse_convolution_activation.cpp
     pass_ncnn/fuse_convolution1d_activation.cpp
     pass_ncnn/fuse_convolutiondepthwise_activation.cpp
@@ -428,12 +454,15 @@ set(pnnx_pass_ncnn_SRCS
     pass_ncnn/fuse_deconvolution_activation.cpp
     pass_ncnn/fuse_deconvolutiondepthwise_activation.cpp
     pass_ncnn/fuse_innerproduct_activation.cpp
+    pass_ncnn/fuse_padding_convolution.cpp
+    pass_ncnn/fuse_padding_convolutiondepthwise.cpp
     pass_ncnn/fuse_transpose_matmul.cpp
     pass_ncnn/fuse_binaryop_eltwise.cpp
+    pass_ncnn/eliminate_reshape_binaryop_broadcast.cpp
     pass_ncnn/insert_reshape_numpy_binaryop_broadcast.cpp
     pass_ncnn/insert_reshape_linear.cpp
     pass_ncnn/insert_reshape_pooling.cpp
-    pass_ncnn/insert_reshape_global_pooling.cpp
+    pass_ncnn/legalize_global_pooling_layout.cpp
 
     pass_ncnn/F_adaptive_avg_pool1d.cpp
     pass_ncnn/F_adaptive_avg_pool2d.cpp
@@ -459,6 +488,7 @@ set(pnnx_pass_ncnn_SRCS
     pass_ncnn/F_glu.cpp
     pass_ncnn/F_grid_sample.cpp
     pass_ncnn/F_group_norm.cpp
+    pass_ncnn/F_hardshrink.cpp
     pass_ncnn/F_hardsigmoid.cpp
     pass_ncnn/F_hardswish.cpp
     pass_ncnn/F_hardtanh.cpp
@@ -487,6 +517,8 @@ set(pnnx_pass_ncnn_SRCS
     pass_ncnn/F_sigmoid.cpp
     pass_ncnn/F_silu.cpp
     pass_ncnn/F_softmax.cpp
+    pass_ncnn/F_softplus.cpp
+    pass_ncnn/F_softshrink.cpp
     pass_ncnn/F_tanh.cpp
     pass_ncnn/F_unfold.cpp
     pass_ncnn/F_upsample_bilinear.cpp
@@ -522,10 +554,12 @@ set(pnnx_pass_ncnn_SRCS
     pass_ncnn/nn_GLU.cpp
     pass_ncnn/nn_GroupNorm.cpp
     pass_ncnn/nn_GRU.cpp
+    pass_ncnn/nn_Hardshrink.cpp
     pass_ncnn/nn_Hardsigmoid.cpp
     pass_ncnn/nn_Hardswish.cpp
     pass_ncnn/nn_Hardtanh.cpp
     pass_ncnn/nn_InstanceNorm2d.cpp
+    pass_ncnn/nn_InstanceNorm3d.cpp
     pass_ncnn/nn_LayerNorm.cpp
     pass_ncnn/nn_LeakyReLU.cpp
     pass_ncnn/nn_Linear.cpp
@@ -555,17 +589,21 @@ set(pnnx_pass_ncnn_SRCS
     pass_ncnn/nn_SiLU.cpp
     pass_ncnn/nn_Softmax.cpp
     pass_ncnn/nn_Softmax2d.cpp
+    pass_ncnn/nn_Softshrink.cpp
+    pass_ncnn/nn_Softplus.cpp
     pass_ncnn/nn_Tanh.cpp
     pass_ncnn/nn_Unfold.cpp
     pass_ncnn/nn_Upsample.cpp
     pass_ncnn/nn_UpsamplingBilinear2d.cpp
     pass_ncnn/nn_UpsamplingNearest2d.cpp
     pass_ncnn/nn_ZeroPad2d.cpp
-    pass_ncnn/Tensor_contiguous.cpp
+    pass_ncnn/Tensor_expand.cpp
     pass_ncnn/Tensor_permute.cpp
     pass_ncnn/Tensor_reshape.cpp
+    pass_ncnn/Tensor_reshape_as.cpp
     pass_ncnn/Tensor_repeat.cpp
-    pass_ncnn/Tensor_view.cpp
+    pass_ncnn/Tensor_to.cpp
+    pass_ncnn/Tensor_unflatten.cpp
     pass_ncnn/torch_addmm.cpp
     pass_ncnn/torch_amax.cpp
     pass_ncnn/torch_amin.cpp
@@ -575,6 +613,7 @@ set(pnnx_pass_ncnn_SRCS
     pass_ncnn/torch_cumsum.cpp
     pass_ncnn/torch_diag.cpp
     pass_ncnn/torch_flatten.cpp
+    pass_ncnn/torch_flip.cpp
     pass_ncnn/torch_istft.cpp
     pass_ncnn/torch_logsumexp.cpp
     pass_ncnn/torch_matmul.cpp
@@ -598,7 +637,7 @@ set(pnnx_pass_ncnn_SRCS
 )
 
 if(PROTOBUF_FOUND)
-    if(DEFINED PROTOBUF_VERSION AND PROTOBUF_VERSION VERSION_GREATER_EQUAL 3.22)
+    if(DEFINED PROTOBUF_VERSION AND PROTOBUF_VERSION VERSION_GREATER_EQUAL 3.22 AND CMAKE_CXX_STANDARD LESS 17)
         set(CMAKE_CXX_STANDARD 17)
     endif()
 
@@ -643,6 +682,27 @@ set(torch2pnnx_SRCS
     load_torchscript.cpp
 )
 
+if(Torch_VERSION VERSION_GREATER_EQUAL "2.11")
+    set(pnnx_pass_pt2_SRCS
+        pass_pt2/fold_constants.cpp
+        pass_pt2/normalize_arguments.cpp
+        pass_pt2/normalize_as_strided.cpp
+        pass_pt2/normalize_scalar.cpp
+        pass_pt2/normalize_mutation.cpp
+        pass_pt2/normalize_dtype.cpp
+        pass_pt2/pt2_operator.cpp
+        pass_pt2/pt2_tensor.cpp
+    )
+
+    list(APPEND torch2pnnx_SRCS
+        load_pt2.cpp
+        json.cpp
+        pass_pt2.cpp
+        ${pnnx_pass_pt2_SRCS}
+    )
+    set_property(SOURCE main.cpp APPEND PROPERTY COMPILE_DEFINITIONS BUILD_PT22PNNX)
+endif()
+
 add_library(torch2pnnx OBJECT ${torch2pnnx_SRCS})
 target_compile_definitions(torch2pnnx PRIVATE BUILD_TORCH2PNNX)
 target_compile_options(torch2pnnx PUBLIC "${TORCH_CXX_FLAGS}")
@@ -683,21 +743,6 @@ if(onnxruntime_FOUND)
         pass_onnx/model_stat.cpp
         pass_onnx/shape_inference.cpp
         pass_onnx/fuse_constant_as_attribute.cpp
-
-        pass_onnx/nn_AdaptiveAvgPool2d.cpp
-        pass_onnx/nn_AdaptiveAvgPool3d.cpp
-        pass_onnx/nn_AvgPool2d.cpp
-        pass_onnx/nn_AvgPool3d.cpp
-        pass_onnx/nn_BatchNorm2d.cpp
-        pass_onnx/nn_BatchNorm3d.cpp
-        pass_onnx/nn_Conv2d.cpp
-        pass_onnx/nn_Conv3d.cpp
-        pass_onnx/nn_GELU.cpp
-        pass_onnx/nn_LayerNorm.cpp
-        pass_onnx/nn_Linear.cpp
-        pass_onnx/nn_MaxPool2d.cpp
-        pass_onnx/nn_MaxPool3d.cpp
-        pass_onnx/nn_MultiheadAttention.cpp
     )
 
     set(onnx2pnnx_SRCS
@@ -709,6 +754,9 @@ if(onnxruntime_FOUND)
     add_library(onnx2pnnx OBJECT ${onnx2pnnx_SRCS})
     target_link_libraries(onnx2pnnx PRIVATE onnxruntime::onnxruntime)
     target_compile_definitions(onnx2pnnx PRIVATE BUILD_ONNX2PNNX)
+    if(NOT WIN32)
+        target_compile_definitions(onnx2pnnx PRIVATE _FILE_OFFSET_BITS=64)
+    endif()
 
     message(STATUS "Building with onnx2pnnx")
 else()
@@ -745,7 +793,9 @@ endif()
 set(pnnx_SRCS
     main.cpp
     ir.cpp
+    model_stat.cpp
     storezip.cpp
+    torch_alias.cpp
     utils.cpp
 
     pass_level2.cpp
@@ -765,7 +815,11 @@ set(pnnx_SRCS
 
 add_executable(pnnx ${pnnx_SRCS})
 
-set_property(SOURCE main.cpp APPEND PROPERTY COMPILE_DEFINITIONS BUILD_TORCH2PNNX)
+if(NOT WIN32)
+    target_compile_definitions(pnnx PRIVATE _FILE_OFFSET_BITS=64)
+endif()
+
+set_property(SOURCE main.cpp utils.cpp APPEND PROPERTY COMPILE_DEFINITIONS BUILD_TORCH2PNNX)
 target_link_libraries(pnnx PRIVATE torch2pnnx)
 
 if(TorchVision_FOUND)

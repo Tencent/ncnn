@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2021 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2021 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "deconvolutiondepthwise_riscv.h"
 
@@ -407,6 +396,8 @@ int DeconvolutionDepthWise_riscv::forward(const Mat& bottom_blob, Mat& top_blob,
             Option opt_p = opt;
             opt_p.blob_allocator = opt.workspace_allocator;
             convert_packing(bottom_blob, bottom_blob_unpacked, 1, opt_p);
+            if (bottom_blob_unpacked.empty())
+                return -100;
         }
 
         Mat top_blob_bordered_unpacked = top_blob_bordered;
@@ -428,13 +419,17 @@ int DeconvolutionDepthWise_riscv::forward(const Mat& bottom_blob, Mat& top_blob,
             opt_g.blob_allocator = top_blob_bordered_unpacked.allocator;
 
             // forward
-            op->forward(bottom_blob_g, top_blob_bordered_g, opt_g);
+            int ret = op->forward(bottom_blob_g, top_blob_bordered_g, opt_g);
+            if (ret != 0)
+                return ret;
         }
 
         // packing
         if (out_g_elempack < out_elempack)
         {
             convert_packing(top_blob_bordered_unpacked, top_blob_bordered, 4, opt);
+            if (top_blob_bordered.empty())
+                return -100;
         }
         else
         {
@@ -465,14 +460,14 @@ int DeconvolutionDepthWise_riscv::forward(const std::vector<Mat>& bottom_blobs, 
     if (weight_data_flattened.empty())
         return -100;
 
-#if NCNN_RVV
-    if (opt.use_fp16_storage && cpu_support_riscv_zvfh() && weight_data_flattened.elembits() == 16)
+#if NCNN_ZFH
+    if (opt.use_fp16_storage && support_fp16_storage && weight_data_flattened.elembits() == 16)
     {
         Mat weight_data_flattened_fp32;
         cast_float16_to_float32(weight_data_flattened, weight_data_flattened_fp32, opt);
         weight_data_flattened = weight_data_flattened_fp32;
     }
-#endif // NCNN_RVV
+#endif // NCNN_ZFH
 
     // weight_data_flattened as pack1
     weight_data_flattened.w *= weight_data_flattened.elempack;
@@ -516,14 +511,14 @@ int DeconvolutionDepthWise_riscv::forward(const std::vector<Mat>& bottom_blobs, 
         if (bias_data_flattened.empty())
             return -100;
 
-#if NCNN_RVV
-        if (opt.use_fp16_storage && cpu_support_riscv_zvfh() && bias_data_flattened.elembits() == 16)
+#if NCNN_ZFH
+        if (opt.use_fp16_storage && support_fp16_storage && bias_data_flattened.elembits() == 16)
         {
             Mat bias_data_flattened_fp32;
             cast_float16_to_float32(bias_data_flattened, bias_data_flattened_fp32, opt);
             bias_data_flattened = bias_data_flattened_fp32;
         }
-#endif // NCNN_RVV
+#endif // NCNN_ZFH
 
         // bias_data_flattened as pack1
         bias_data_flattened.w *= bias_data_flattened.elempack;

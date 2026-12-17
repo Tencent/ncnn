@@ -1,18 +1,11 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2024 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2024 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "testutil.h"
+
+#include "layer_type.h"
+
+#include <limits.h>
 
 static int test_inversespectrogram(int frames, int freqs, int n_fft, int returns, int hoplen, int winlen, int window_type, int center, int normalized)
 {
@@ -48,9 +41,96 @@ static int test_inversespectrogram_0()
            || test_inversespectrogram(124, 28, 55, 2, 12, 55, 1, 1, 2);
 }
 
+#if NCNN_VALIDATION
+static int test_inversespectrogram_load_param()
+{
+    ncnn::ParamDict base;
+    base.set(0, 16);
+    if (test_layer_param(ncnn::LayerType::InverseSpectrogram, base, 0) != 0)
+        return -1;
+
+    int ret = 0
+              || test_layer_param(ncnn::LayerType::InverseSpectrogram, base, 0, 0, -1)
+              || test_layer_param(ncnn::LayerType::InverseSpectrogram, base, 0, -1, -1)
+              || test_layer_param(ncnn::LayerType::InverseSpectrogram, base, 3, 0, -1)
+              || test_layer_param(ncnn::LayerType::InverseSpectrogram, base, 3, -1, -1)
+              || test_layer_param(ncnn::LayerType::InverseSpectrogram, base, 3, 17, -1)
+              || test_layer_param(ncnn::LayerType::InverseSpectrogram, base, 2, 0, -1)
+              || test_layer_param(ncnn::LayerType::InverseSpectrogram, base, 4, 3, -1)
+              || test_layer_param(ncnn::LayerType::InverseSpectrogram, base, 7, 3, -1);
+    if (ret != 0)
+        return ret;
+
+    {
+        ncnn::ParamDict pd = base;
+        pd.set(0, INT_MAX);
+        pd.set(7, 2);
+        if (test_layer_param(ncnn::LayerType::InverseSpectrogram, pd, -1) != 0)
+            return -1;
+    }
+
+    {
+        ncnn::ParamDict pd = base;
+        pd.set(0, 1);
+        pd.set(7, 2);
+        pd.set(2, 1); // a one-sample FFT is valid with an explicit hop length
+        if (test_layer_param(ncnn::LayerType::InverseSpectrogram, pd, 0) != 0)
+            return -1;
+    }
+
+    if (sizeof(size_t) == 4)
+    {
+        // window allocation overflows on 32-bit platforms
+        const int n_ffts[] = {0x40000001, 0x40000000, 0x3fffffff, INT_MAX};
+        for (int i = 0; i < 4; i++)
+        {
+            for (int normalized = 0; normalized <= 2; normalized++)
+            {
+                ncnn::ParamDict pd = base;
+                pd.set(0, n_ffts[i]);
+                pd.set(7, normalized);
+                if (test_layer_param(ncnn::LayerType::InverseSpectrogram, pd, -1) != 0)
+                    return -1;
+            }
+        }
+    }
+
+    return 0;
+}
+
+static int test_inversespectrogram_load_param_type()
+{
+    ncnn::ParamDict base;
+    base.set(0, 16);
+    if (test_layer_param(ncnn::LayerType::InverseSpectrogram, base, 0) != 0)
+        return -1;
+
+    for (int i = 0; i <= 2; i++)
+    {
+        if (test_layer_param(ncnn::LayerType::InverseSpectrogram, base, 1, i, 0) != 0)
+            return -1;
+    }
+
+    const int invalid[] = {-1, 3, INT_MIN, INT_MAX};
+    for (int i = 0; i < 4; i++)
+    {
+        if (test_layer_param(ncnn::LayerType::InverseSpectrogram, base, 1, invalid[i], -1) != 0)
+            return -1;
+    }
+
+    return 0;
+}
+#endif // NCNN_VALIDATION
+
 int main()
 {
     SRAND(7767517);
 
-    return test_inversespectrogram_0();
+    return 0
+           || test_inversespectrogram_0()
+#if NCNN_VALIDATION
+           || test_inversespectrogram_load_param()
+           || test_inversespectrogram_load_param_type()
+#endif // NCNN_VALIDATION
+           ;
 }

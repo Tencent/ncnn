@@ -1,22 +1,12 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2021 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2021 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "fuse_expression.h"
 
 #include <algorithm>
 
 #include "storezip.h"
+#include "utils.h"
 
 namespace pnnx {
 
@@ -115,7 +105,7 @@ static bool operand_maybe_tensor(const Operand* operand)
         return operand_maybe_tensor(op->inputs[0]);
     }
 
-    if (op->type == "Tensor.to" || op->type == "aten::detach")
+    if (op->type == "Tensor.to" || op->type == "aten::detach" || op->type == "aten::alias")
     {
         return operand_maybe_tensor(op->inputs[0]);
     }
@@ -137,9 +127,11 @@ static bool operand_maybe_tensor(const Operand* operand)
             || op->type == "aten::cosh"
             || op->type == "aten::erf"
             || op->type == "aten::exp"
+            || op->type == "aten::expm1"
             || op->type == "aten::floor"
             || op->type == "aten::log"
             || op->type == "aten::log10"
+            || op->type == "aten::log1p"
             || op->type == "aten::neg"
             || op->type == "aten::reciprocal"
             || op->type == "aten::round"
@@ -188,7 +180,93 @@ static bool operand_maybe_tensor(const Operand* operand)
     return true;
 }
 
-static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, std::vector<Operand*>& inputs, const std::set<std::string>& foldable_constants, StoreZipReader& zip, bool checksubgraph = true)
+static std::set<const Operand*> collect_layout_observers(const Graph& graph)
+{
+    std::set<const Operand*> operands;
+    for (int i = (int)graph.ops.size() - 1; i >= 0; i--)
+    {
+        const Operator* op = graph.ops[i];
+        const std::string& type = op->type;
+        bool observes_layout = type == "torch.as_strided" || type == "torch.view_as_complex"
+                               || type == "aten::as_strided" || type == "aten::view_as_complex"
+                               || type == "aten::stride" || type == "aten::storage_offset" || type == "aten::is_contiguous"
+                               || type == "Tensor.stride" || type == "Tensor.storage_offset" || type == "Tensor.is_contiguous";
+        // opaque modules may inspect storage; follow layout dependencies through value ops
+        if (type.compare(0, 3, "nn.") != 0 && type.compare(0, 2, "F.") != 0
+                && type.compare(0, 7, "Tensor.") != 0 && type.compare(0, 6, "torch.") != 0
+                && type.compare(0, 5, "pnnx.") != 0 && type.compare(0, 6, "aten::") != 0
+                && type.compare(0, 6, "prim::") != 0)
+            observes_layout = true;
+        for (const Operand* output : op->outputs)
+        {
+            observes_layout |= operands.count(output) != 0;
+        }
+        if (observes_layout)
+            operands.insert(op->inputs.begin(), op->inputs.end());
+    }
+    return operands;
+}
+
+static bool can_fuse_tensor_to(const Operator* op, const std::set<const Operand*>& layout_observers)
+{
+    // after functionize, preserve copies and layouts only for storage observers
+    if (layout_observers.count(op->outputs[0]))
+    {
+        if (op->has_param("copy"))
+        {
+            const Parameter& copy = op->params.at("copy");
+            if (copy.type != 1 || copy.b)
+                return false;
+        }
+        if (op->has_param("memory_format"))
+        {
+            const Parameter& format = op->params.at("memory_format");
+            if (format.type != 0 && (format.type != 4 || format.s != "torch.preserve_format"))
+                return false;
+        }
+    }
+
+    const bool noop = op->outputs[0]->type != -1 && op->inputs[0]->type == op->outputs[0]->type;
+    return noop || !operand_maybe_tensor(op->outputs[0]);
+}
+
+static bool can_inline_tensor_scalar(const Operand* operand, int type)
+{
+    // expression literals use FP32; retain double Tensors
+    if (type == 2)
+        return false;
+
+    // inline scalar Tensors only beside a ranked Tensor of the same dtype
+    // keep Tensor returns and scalar promotion intact
+    for (const Operator* consumer : operand->consumers)
+    {
+        if (consumer->type != "aten::add" && consumer->type != "aten::sub" && consumer->type != "aten::rsub"
+                && consumer->type != "aten::mul" && consumer->type != "aten::div" && consumer->type != "aten::floor_divide"
+                && consumer->type != "aten::remainder" && consumer->type != "aten::pow")
+            return false;
+
+        bool tensor_input = false;
+        for (const Operand* input : consumer->inputs)
+        {
+            if (input == operand)
+                continue;
+            // scalar constants may have type -1; unknown Tensor dtypes still need checking
+            if (input->producer->type == "prim::Constant" && !operand_maybe_tensor(input))
+                continue;
+            if (input->type != type)
+                return false;
+            if (!input->shape.empty() && input->producer->type != "pnnx.Attribute")
+                tensor_input = true;
+        }
+        if (!tensor_input)
+            return false;
+    }
+
+    return !operand->consumers.empty();
+}
+
+static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, std::vector<Operand*>& inputs, const std::set<std::string>& foldable_constants, const std::set<const Operand*>& layout_observers, StoreZipReader& zip,
+                            bool checksubgraph = true)
 {
     Operator* op = operand->producer;
 
@@ -217,14 +295,12 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
         else if (param.type == 2)
         {
             char tmp[32];
-            sprintf(tmp, "%d", param.i);
+            snprintf(tmp, 32, "%d", param.i);
             expr += tmp;
         }
         else if (param.type == 3)
         {
-            char tmp[32];
-            sprintf(tmp, "%e", param.f);
-            expr += tmp;
+            expr += float_to_string(param.f);
         }
         else if (param.type == 4)
         {
@@ -237,7 +313,7 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
             for (int i = 0; i < (int)param.ai.size(); i++)
             {
                 char tmp[32];
-                sprintf(tmp, "%d", param.ai[i]);
+                snprintf(tmp, 32, "%d", param.ai[i]);
                 expr += tmp;
                 if (i != (int)param.ai.size() - 1)
                     expr += ",";
@@ -250,9 +326,7 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
             expr += "[";
             for (int i = 0; i < (int)param.af.size(); i++)
             {
-                char tmp[32];
-                sprintf(tmp, "%e", param.af[i]);
-                expr += tmp;
+                expr += float_to_string(param.af[i]);
                 if (i != (int)param.af.size() - 1)
                     expr += ",";
             }
@@ -261,7 +335,7 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
         else if (param.type == 10)
         {
             char tmp[32];
-            sprintf(tmp, "%e%+ej", param.c.real(), param.c.imag());
+            snprintf(tmp, 32, "%e%+ej", param.c.real(), param.c.imag());
             expr += tmp;
         }
         else
@@ -274,56 +348,51 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
         // fprintf(stderr, "operand pnnx.Attribute %s\n", operand->name.c_str());
 
         const Attribute& data = op->attrs["data"];
-        if (data.shape.size() == 1 && data.shape[0] == 1 && data.type != -1)
+        if ((data.shape.empty() || (data.shape.size() == 1 && data.shape[0] == 1)) && data.type != -1)
         {
-            if (data.type == 0)
+            if (!can_inline_tensor_scalar(operand, data.type))
+                goto DEFAULT;
+
+            if (data.type == 1)
             {
-                expr += "None";
-            }
-            else if (data.type == 1)
-            {
-                char tmp[32];
-                sprintf(tmp, "%e", ((const float*)data.data.data())[0]);
-                expr += tmp;
+                expr += float_to_string(((const float*)data.data.data())[0]);
             }
             else if (data.type == 2)
             {
-                char tmp[32];
-                sprintf(tmp, "%e", ((const double*)data.data.data())[0]);
-                expr += tmp;
+                expr += double_to_string(((const double*)data.data.data())[0]);
             }
             else if (data.type == 4)
             {
                 char tmp[32];
-                sprintf(tmp, "%d", ((const int*)data.data.data())[0]);
+                snprintf(tmp, 32, "%d", ((const int*)data.data.data())[0]);
                 expr += tmp;
             }
             else if (data.type == 5)
             {
                 int64_t v = ((const int64_t*)data.data.data())[0];
-                if (v == std::numeric_limits<int64_t>::max()) v = INT_MAX;
-                if (v == std::numeric_limits<int64_t>::min()) v = INT_MIN;
+                if (v < INT_MIN || v > INT_MAX)
+                    goto DEFAULT;
 
                 char tmp[32];
-                sprintf(tmp, "%d", (int)v);
+                snprintf(tmp, 32, "%d", (int)v);
                 expr += tmp;
             }
             else if (data.type == 6)
             {
                 char tmp[32];
-                sprintf(tmp, "%d", ((const short*)data.data.data())[0]);
+                snprintf(tmp, 32, "%d", ((const short*)data.data.data())[0]);
                 expr += tmp;
             }
             else if (data.type == 7)
             {
                 char tmp[32];
-                sprintf(tmp, "%d", ((const signed char*)data.data.data())[0]);
+                snprintf(tmp, 32, "%d", ((const signed char*)data.data.data())[0]);
                 expr += tmp;
             }
             else if (data.type == 8)
             {
                 char tmp[32];
-                sprintf(tmp, "%u", ((const unsigned char*)data.data.data())[0]);
+                snprintf(tmp, 32, "%u", ((const unsigned char*)data.data.data())[0]);
                 expr += tmp;
             }
             else if (data.type == 9)
@@ -333,7 +402,7 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
             else
             {
                 // unsupported type
-                fprintf(stderr, "fuse expression got unsupported scalar type %d\n", data.type);
+                goto DEFAULT;
             }
         }
         else
@@ -353,6 +422,9 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
 
             if (data.shape.size() == 1 && data.type != -1)
             {
+                if (!can_inline_tensor_scalar(operand, data.type))
+                    goto DEFAULT;
+
                 // resolve scalar i
                 int si = 0;
                 for (size_t i = 0; i < op->outputs.size(); i++)
@@ -370,48 +442,44 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
                 }
                 else if (data.type == 1)
                 {
-                    char tmp[32];
-                    sprintf(tmp, "%e", ((const float*)data.data.data())[si]);
-                    expr += tmp;
+                    expr += float_to_string(((const float*)data.data.data())[si]);
                 }
                 else if (data.type == 2)
                 {
-                    char tmp[32];
-                    sprintf(tmp, "%e", ((const double*)data.data.data())[si]);
-                    expr += tmp;
+                    expr += double_to_string(((const double*)data.data.data())[si]);
                 }
                 else if (data.type == 4)
                 {
                     char tmp[32];
-                    sprintf(tmp, "%d", ((const int*)data.data.data())[si]);
+                    snprintf(tmp, 32, "%d", ((const int*)data.data.data())[si]);
                     expr += tmp;
                 }
                 else if (data.type == 5)
                 {
                     int64_t v = ((const int64_t*)data.data.data())[si];
-                    if (v == std::numeric_limits<int64_t>::max()) v = INT_MAX;
-                    if (v == std::numeric_limits<int64_t>::min()) v = INT_MIN;
+                    if (v < INT_MIN || v > INT_MAX)
+                        goto DEFAULT;
 
                     char tmp[32];
-                    sprintf(tmp, "%d", (int)v);
+                    snprintf(tmp, 32, "%d", (int)v);
                     expr += tmp;
                 }
                 else if (data.type == 6)
                 {
                     char tmp[32];
-                    sprintf(tmp, "%d", ((const short*)data.data.data())[si]);
+                    snprintf(tmp, 32, "%d", ((const short*)data.data.data())[si]);
                     expr += tmp;
                 }
                 else if (data.type == 7)
                 {
                     char tmp[32];
-                    sprintf(tmp, "%d", ((const signed char*)data.data.data())[si]);
+                    snprintf(tmp, 32, "%d", ((const signed char*)data.data.data())[si]);
                     expr += tmp;
                 }
                 else if (data.type == 8)
                 {
                     char tmp[32];
-                    sprintf(tmp, "%u", ((const unsigned char*)data.data.data())[si]);
+                    snprintf(tmp, 32, "%u", ((const unsigned char*)data.data.data())[si]);
                     expr += tmp;
                 }
                 else if (data.type == 9)
@@ -436,6 +504,9 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
 
         if (operand->shape.size() == 0 && operand->type != -1)
         {
+            if (!can_inline_tensor_scalar(operand, operand->type))
+                goto DEFAULT;
+
             // fuse literal constant into expression
             if (operand->type == 0)
             {
@@ -446,18 +517,14 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
                 float v;
                 zip.read_file(operand->name, (char*)&v);
 
-                char tmp[32];
-                sprintf(tmp, "%e", v);
-                expr += tmp;
+                expr += float_to_string(v);
             }
             else if (operand->type == 2)
             {
                 double v;
                 zip.read_file(operand->name, (char*)&v);
 
-                char tmp[32];
-                sprintf(tmp, "%e", v);
-                expr += tmp;
+                expr += double_to_string(v);
             }
             else if (operand->type == 4)
             {
@@ -465,7 +532,7 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
                 zip.read_file(operand->name, (char*)&v);
 
                 char tmp[32];
-                sprintf(tmp, "%d", v);
+                snprintf(tmp, 32, "%d", v);
                 expr += tmp;
             }
             else if (operand->type == 5)
@@ -473,11 +540,11 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
                 int64_t v;
                 zip.read_file(operand->name, (char*)&v);
 
-                if (v == std::numeric_limits<int64_t>::max()) v = INT_MAX;
-                if (v == std::numeric_limits<int64_t>::min()) v = INT_MIN;
+                if (v < INT_MIN || v > INT_MAX)
+                    goto DEFAULT;
 
                 char tmp[32];
-                sprintf(tmp, "%ld", v);
+                snprintf(tmp, 32, "%d", (int)v);
                 expr += tmp;
             }
             else if (operand->type == 6)
@@ -486,7 +553,7 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
                 zip.read_file(operand->name, (char*)&v);
 
                 char tmp[32];
-                sprintf(tmp, "%d", v);
+                snprintf(tmp, 32, "%d", v);
                 expr += tmp;
             }
             else if (operand->type == 7)
@@ -495,7 +562,7 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
                 zip.read_file(operand->name, (char*)&v);
 
                 char tmp[32];
-                sprintf(tmp, "%d", v);
+                snprintf(tmp, 32, "%d", v);
                 expr += tmp;
             }
             else if (operand->type == 8)
@@ -504,7 +571,7 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
                 zip.read_file(operand->name, (char*)&v);
 
                 char tmp[32];
-                sprintf(tmp, "%u", v);
+                snprintf(tmp, 32, "%u", v);
                 expr += tmp;
             }
             else if (operand->type == 9)
@@ -522,7 +589,7 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
                 {
                     // tensor
                     char tmp[32];
-                    sprintf(tmp, "@%d", (int)inputs.size());
+                    snprintf(tmp, 32, "@%d", (int)inputs.size());
                     expr += tmp;
 
                     inputs.push_back(operand);
@@ -531,7 +598,7 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
                 {
                     // tensor
                     char tmp[32];
-                    sprintf(tmp, "@%d", (int)(it - inputs.begin()));
+                    snprintf(tmp, 32, "@%d", (int)(it - inputs.begin()));
                     expr += tmp;
                 }
             }
@@ -543,19 +610,19 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
     }
     else if (op->type == "prim::NumToTensor")
     {
-        fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, zip);
+        fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, layout_observers, zip);
     }
     else if (op->type == "prim::ListConstruct")
     {
         expr += "[";
         for (int i = 0; i < (int)op->inputs.size() - 1; i++)
         {
-            fuse_expression(graph, op->inputs[i], expr, inputs, foldable_constants, zip);
+            fuse_expression(graph, op->inputs[i], expr, inputs, foldable_constants, layout_observers, zip);
             expr += ",";
         }
         if (op->inputs.size() > 0)
         {
-            fuse_expression(graph, op->inputs[op->inputs.size() - 1], expr, inputs, foldable_constants, zip);
+            fuse_expression(graph, op->inputs[op->inputs.size() - 1], expr, inputs, foldable_constants, layout_observers, zip);
         }
         expr += "]";
     }
@@ -563,14 +630,14 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
     {
         if (op->inputs.size() == 1)
         {
-            fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, zip);
+            fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, layout_observers, zip);
         }
         else // if (op->inputs.size() == 2)
         {
             expr += "size(";
-            fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, zip);
+            fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, layout_observers, zip);
             expr += ",";
-            fuse_expression(graph, op->inputs[1], expr, inputs, foldable_constants, zip);
+            fuse_expression(graph, op->inputs[1], expr, inputs, foldable_constants, layout_observers, zip);
             expr += ")";
         }
     }
@@ -580,14 +647,14 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
         {
             const int dim = op->params.at("dim").i;
             expr += "size(";
-            fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, zip);
+            fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, layout_observers, zip);
             expr += ",";
             expr += std::to_string(dim);
             expr += ")";
         }
         else
         {
-            fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, zip);
+            fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, layout_observers, zip);
         }
     }
     else if (op->type == "Tensor.slice" && !operand_maybe_tensor(operand))
@@ -600,7 +667,7 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
         for (int i = start; i < end; i++)
         {
             expr += "size(";
-            fuse_expression(graph, op_shape->inputs[0], expr, inputs, foldable_constants, zip);
+            fuse_expression(graph, op_shape->inputs[0], expr, inputs, foldable_constants, layout_observers, zip);
             expr += ",";
             expr += std::to_string(i);
             expr += ")";
@@ -611,15 +678,18 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
     else if (op->type == "aten::Int")
     {
         expr += "int(";
-        fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, zip);
+        fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, layout_observers, zip);
         expr += ")";
     }
     else if (op->type == "Tensor.to")
     {
+        if (!can_fuse_tensor_to(op, layout_observers))
+            goto DEFAULT;
+
         bool noop_type_cast = (op->outputs[0]->type != -1) && (op->inputs[0]->type == op->outputs[0]->type);
         if (noop_type_cast)
         {
-            fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, zip);
+            fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, layout_observers, zip);
         }
         else if (!operand_maybe_tensor(operand))
         {
@@ -627,7 +697,7 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
 
             // torch.xxx
             expr += dtype + "(";
-            fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, zip);
+            fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, layout_observers, zip);
             expr += ")";
         }
         else
@@ -635,9 +705,9 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
             goto DEFAULT;
         }
     }
-    else if (op->type == "aten::detach" || op->type == "aten::ScalarImplicit")
+    else if (op->type == "aten::detach" || op->type == "aten::alias" || op->type == "aten::ScalarImplicit")
     {
-        fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, zip);
+        fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, layout_observers, zip);
     }
     else if (op->type == "aten::abs"
              || op->type == "aten::acos"
@@ -651,9 +721,11 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
              || op->type == "aten::cosh"
              || op->type == "aten::erf"
              || op->type == "aten::exp"
+             || op->type == "aten::expm1"
              || op->type == "aten::floor"
              || op->type == "aten::log"
              || op->type == "aten::log10"
+             || op->type == "aten::log1p"
              || op->type == "aten::neg"
              || op->type == "aten::reciprocal"
              || op->type == "aten::round"
@@ -671,7 +743,7 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
 
         expr += mathop;
         expr += "(";
-        fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, zip);
+        fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, layout_observers, zip);
         expr += ")";
     }
     else if (op->type == "aten::atan2"
@@ -690,9 +762,9 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
 
         expr += mathop;
         expr += "(";
-        fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, zip);
+        fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, layout_observers, zip);
         expr += ",";
-        fuse_expression(graph, op->inputs[1], expr, inputs, foldable_constants, zip);
+        fuse_expression(graph, op->inputs[1], expr, inputs, foldable_constants, layout_observers, zip);
         expr += ")";
     }
     else if (op->type == "aten::__and__" || op->type == "aten::__or__" || op->type == "aten::__xor__" || op->type == "aten::__lshift__" || op->type == "aten::__rshift__")
@@ -701,9 +773,9 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
 
         expr += mathop;
         expr += "(";
-        fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, zip);
+        fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, layout_observers, zip);
         expr += ",";
-        fuse_expression(graph, op->inputs[1], expr, inputs, foldable_constants, zip);
+        fuse_expression(graph, op->inputs[1], expr, inputs, foldable_constants, layout_observers, zip);
         expr += ")";
     }
     else if (op->type == "aten::add" || op->type == "aten::sub")
@@ -712,11 +784,11 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
 
         expr += mathop;
         expr += "(";
-        fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, zip);
+        fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, layout_observers, zip);
         expr += ",";
 
         std::string expr1;
-        fuse_expression(graph, op->inputs[1], expr1, inputs, foldable_constants, zip);
+        fuse_expression(graph, op->inputs[1], expr1, inputs, foldable_constants, layout_observers, zip);
 
         if (op->inputs.size() == 2)
         {
@@ -725,7 +797,7 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
         else // if (op->inputs.size() == 3)
         {
             std::string expr2;
-            fuse_expression(graph, op->inputs[2], expr2, inputs, foldable_constants, zip);
+            fuse_expression(graph, op->inputs[2], expr2, inputs, foldable_constants, layout_observers, zip);
 
             if (expr2 == "1")
             {
@@ -733,7 +805,6 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
             }
             else
             {
-                expr += ",";
                 expr += "mul(";
                 expr += expr1;
                 expr += ",";
@@ -748,7 +819,7 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
     {
         expr += "sub(";
         std::string expr1;
-        fuse_expression(graph, op->inputs[1], expr1, inputs, foldable_constants, zip);
+        fuse_expression(graph, op->inputs[1], expr1, inputs, foldable_constants, layout_observers, zip);
 
         if (op->inputs.size() == 2)
         {
@@ -757,7 +828,7 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
         else // if (op->inputs.size() == 3)
         {
             std::string expr2;
-            fuse_expression(graph, op->inputs[2], expr2, inputs, foldable_constants, zip);
+            fuse_expression(graph, op->inputs[2], expr2, inputs, foldable_constants, layout_observers, zip);
 
             if (expr2 == "1")
             {
@@ -765,7 +836,6 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
             }
             else
             {
-                expr += ",";
                 expr += "mul(";
                 expr += expr1;
                 expr += ",";
@@ -775,18 +845,22 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
         }
 
         expr += ",";
-        fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, zip);
+        fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, layout_observers, zip);
         expr += ")";
     }
     else if (op->type == "aten::div")
     {
         std::string rounding_mode;
         if (op->inputs.size() == 3)
-            fuse_expression(graph, op->inputs[2], rounding_mode, inputs, foldable_constants, zip);
+            fuse_expression(graph, op->inputs[2], rounding_mode, inputs, foldable_constants, layout_observers, zip);
 
-        if (rounding_mode == "trunc")
+        if (rounding_mode == "floor")
         {
-            expr += "floor_divide";
+            expr += "div_floor";
+        }
+        else if (rounding_mode == "trunc")
+        {
+            expr += "div_trunc";
         }
         else
         {
@@ -794,9 +868,9 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
         }
 
         expr += "(";
-        fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, zip);
+        fuse_expression(graph, op->inputs[0], expr, inputs, foldable_constants, layout_observers, zip);
         expr += ",";
-        fuse_expression(graph, op->inputs[1], expr, inputs, foldable_constants, zip);
+        fuse_expression(graph, op->inputs[1], expr, inputs, foldable_constants, layout_observers, zip);
         expr += ")";
     }
     else
@@ -812,7 +886,7 @@ DEFAULT:
     {
         // tensor
         char tmp[32];
-        sprintf(tmp, "@%d", (int)inputs.size());
+        snprintf(tmp, 32, "@%d", (int)inputs.size());
         expr += tmp;
 
         inputs.push_back(operand);
@@ -821,15 +895,20 @@ DEFAULT:
     {
         // tensor
         char tmp[32];
-        sprintf(tmp, "@%d", (int)(it - inputs.begin()));
+        snprintf(tmp, 32, "@%d", (int)(it - inputs.begin()));
         expr += tmp;
     }
 }
 
 void fuse_expression(Graph& graph, const std::set<std::string>& foldable_constants, const std::string& foldable_constants_zippath)
 {
+    const std::set<const Operand*> layout_observers = collect_layout_observers(graph);
+
     StoreZipReader zip;
-    zip.open(foldable_constants_zippath);
+    if (!foldable_constants.empty())
+    {
+        zip.open(foldable_constants_zippath);
+    }
 
     int pnnx_expr_index = 0;
 
@@ -868,12 +947,9 @@ void fuse_expression(Graph& graph, const std::set<std::string>& foldable_constan
             }
             if (op->type == "Tensor.to")
             {
-                // fuse noop type cast only
-                bool noop_to = (op->outputs[0]->type != -1) && (op->inputs[0]->type == op->outputs[0]->type);
-                bool is_scalar = !operand_maybe_tensor(op->outputs[0]);
-                need_fuse = noop_to || is_scalar;
+                need_fuse = can_fuse_tensor_to(op, layout_observers);
             }
-            if (op->type == "aten::detach" || op->type == "aten::ScalarImplicit")
+            if (op->type == "aten::detach" || op->type == "aten::alias" || op->type == "aten::ScalarImplicit")
             {
                 need_fuse = true;
             }
@@ -892,11 +968,13 @@ void fuse_expression(Graph& graph, const std::set<std::string>& foldable_constan
                     || op->type == "aten::div"
                     || op->type == "aten::erf"
                     || op->type == "aten::exp"
+                    || op->type == "aten::expm1"
                     || op->type == "aten::floor"
                     || op->type == "aten::floor_divide"
                     || op->type == "aten::fmod"
                     || op->type == "aten::log"
                     || op->type == "aten::log10"
+                    || op->type == "aten::log1p"
                     || op->type == "aten::logaddexp"
                     || op->type == "aten::max"
                     || op->type == "aten::maximum"
@@ -931,12 +1009,12 @@ void fuse_expression(Graph& graph, const std::set<std::string>& foldable_constan
             {
                 std::string expr;
                 std::vector<Operand*> inputs;
-                fuse_expression(graph, op->outputs[0], expr, inputs, foldable_constants, zip, false);
+                fuse_expression(graph, op->outputs[0], expr, inputs, foldable_constants, layout_observers, zip, false);
                 //                 fprintf(stderr, "expr = %s\n", expr.c_str());
 
                 // lets rewrite graph
                 char name[32];
-                sprintf(name, "pnnx_expr_%d", pnnx_expr_index++);
+                snprintf(name, 32, "pnnx_expr_%d", pnnx_expr_index++);
 
                 op->type = "pnnx.Expression";
                 op->name = name;

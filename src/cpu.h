@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2017 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2017 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #ifndef NCNN_CPU_H
 #define NCNN_CPU_H
@@ -58,33 +47,37 @@ NCNN_EXPORT int cpu_support_arm_edsp();
 NCNN_EXPORT int cpu_support_arm_neon();
 // vfpv4 = armv7 fp16 + fma
 NCNN_EXPORT int cpu_support_arm_vfpv4();
-// asimdhp = aarch64 asimd half precision
+// asimdhp = armv8.2 asimd half precision
 NCNN_EXPORT int cpu_support_arm_asimdhp();
 // cpuid = aarch64 cpuid info
 NCNN_EXPORT int cpu_support_arm_cpuid();
-// asimddp = aarch64 asimd dot product
+// asimddp = armv8.2 asimd dot product
 NCNN_EXPORT int cpu_support_arm_asimddp();
-// asimdfhm = aarch64 asimd fhm
+// asimdfhm = armv8.2 asimd fhm
 NCNN_EXPORT int cpu_support_arm_asimdfhm();
-// bf16 = aarch64 bf16
+// bf16 = armv8.4 bf16
 NCNN_EXPORT int cpu_support_arm_bf16();
-// i8mm = aarch64 i8mm
+// i8mm = armv8.4 i8mm
 NCNN_EXPORT int cpu_support_arm_i8mm();
-// sve = aarch64 sve
+// sve = armv8.6 sve
 NCNN_EXPORT int cpu_support_arm_sve();
-// sve2 = aarch64 sve2
+// sve vector length in bytes
+NCNN_EXPORT int cpu_arm_sve_vlenb();
+// sve2 = armv8.6 sve2
 NCNN_EXPORT int cpu_support_arm_sve2();
-// svebf16 = aarch64 svebf16
+// svebf16 = armv8.6 svebf16
 NCNN_EXPORT int cpu_support_arm_svebf16();
-// svei8mm = aarch64 svei8mm
+// svei8mm = armv8.6 svei8mm
 NCNN_EXPORT int cpu_support_arm_svei8mm();
-// svef32mm = aarch64 svef32mm
+// svef32mm = armv8.6 svef32mm
 NCNN_EXPORT int cpu_support_arm_svef32mm();
 
 // avx = x86 avx
 NCNN_EXPORT int cpu_support_x86_avx();
 // fma = x86 fma
 NCNN_EXPORT int cpu_support_x86_fma();
+// fma4 = x86 fma4
+NCNN_EXPORT int cpu_support_x86_fma4();
 // xop = x86 xop
 NCNN_EXPORT int cpu_support_x86_xop();
 // f16c = x86 f16c
@@ -113,8 +106,12 @@ NCNN_EXPORT int cpu_support_loongarch_lsx();
 // lasx = loongarch lasx
 NCNN_EXPORT int cpu_support_loongarch_lasx();
 
-// msa = mips mas
+// msa = mips simd architecture
 NCNN_EXPORT int cpu_support_mips_msa();
+// mxu = ingenic mxu
+NCNN_EXPORT int cpu_support_mips_mxu();
+// mxu2 = ingenic 128-bit simd
+NCNN_EXPORT int cpu_support_mips_mxu2();
 // mmi = loongson mmi
 NCNN_EXPORT int cpu_support_loongson_mmi();
 
@@ -124,6 +121,14 @@ NCNN_EXPORT int cpu_support_riscv_v();
 NCNN_EXPORT int cpu_support_riscv_zfh();
 // zvfh = riscv vector half-precision float
 NCNN_EXPORT int cpu_support_riscv_zvfh();
+// zvfbfmin = riscv vector bfloat16 conversion
+NCNN_EXPORT int cpu_support_riscv_zvfbfmin();
+// zvfbfwma = riscv vector bfloat16 widening multiply-accumulate
+NCNN_EXPORT int cpu_support_riscv_zvfbfwma();
+// xsmtvdot = spacemit vector dot product
+NCNN_EXPORT int cpu_support_riscv_xsmtvdot();
+// xsmtvdotii = spacemit sliding window vector dot product
+NCNN_EXPORT int cpu_support_riscv_xsmtvdotii();
 // xtheadvector = riscv xtheadvector
 NCNN_EXPORT int cpu_support_riscv_xtheadvector();
 // vlenb = riscv vector length in bytes

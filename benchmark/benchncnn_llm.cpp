@@ -1,0 +1,616 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#include <float.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "benchmark.h"
+#include "cpu.h"
+#include "datareader.h"
+#include "gpu.h"
+#include "layer.h"
+#include "layer_type.h"
+#include "net.h"
+
+#if NCNN_VULKAN
+#include "command.h"
+#endif // NCNN_VULKAN
+
+#include "benchncnn_llm_param_data.h"
+
+#ifndef NCNN_SIMPLESTL
+#include <vector>
+#endif
+
+class DataReaderFromEmpty : public ncnn::DataReader
+{
+public:
+    virtual int scan(const char* /*format*/, void* /*p*/) const
+    {
+        return 0;
+    }
+
+    virtual size_t read(void* buf, size_t size) const
+    {
+        memset(buf, 0, size);
+        return size;
+    }
+};
+
+static int g_warmup_loop_count = 8;
+static int g_loop_count = 4;
+static bool g_enable_cooling_down = true;
+
+static ncnn::UnlockedPoolAllocator g_blob_pool_allocator;
+static ncnn::PoolAllocator g_workspace_pool_allocator;
+
+#if NCNN_VULKAN
+static ncnn::VulkanDevice* g_vkdev = 0;
+static ncnn::VkAllocator* g_blob_vkallocator = 0;
+static ncnn::VkAllocator* g_staging_vkallocator = 0;
+#endif // NCNN_VULKAN
+
+struct CacheIndexes
+{
+    std::vector<int> input_indexes;
+    std::vector<int> output_indexes;
+};
+
+struct ModelConfig
+{
+    const char* name;
+    const char* decoder_param_data;
+    const char* proj_out_param_data;
+    int hidden_size;
+    int rope_half_dim;
+};
+
+#if NCNN_WEIGHT_QUANT
+static void make_q8_0_param(const char* param_data, std::vector<char>& param_data_q8_0)
+{
+    // All Gemm layers in the built-in LLMs have transposed constant weights and K divisible by 32.
+    const char q8_0_param[] = " 18=900";
+    const char* line = param_data;
+    while (*line)
+    {
+        const char* line_end = strchr(line, '\n');
+        if (!line_end)
+            line_end = line + strlen(line);
+
+        size_t len = line_end - line;
+        if (len > 0 && line[len - 1] == '\r')
+            len--;
+
+        const bool gemm = strncmp(line, "Gemm ", 5) == 0;
+        const size_t offset = param_data_q8_0.size();
+        param_data_q8_0.resize(offset + len + (gemm ? sizeof(q8_0_param) - 1 : 0));
+        memcpy(param_data_q8_0.data() + offset, line, len);
+        if (gemm)
+            memcpy(param_data_q8_0.data() + offset + len, q8_0_param, sizeof(q8_0_param) - 1);
+
+        param_data_q8_0.push_back('\n');
+        line = *line_end ? line_end + 1 : line_end;
+    }
+
+    param_data_q8_0.push_back('\0');
+}
+#endif // NCNN_WEIGHT_QUANT
+
+static void resolve_cache_indexes(const ncnn::Net& net, CacheIndexes& cache_indexes)
+{
+    const std::vector<ncnn::Layer*>& layers = net.layers();
+    for (size_t i = 0; i < layers.size(); i++)
+    {
+        const ncnn::Layer* op = layers[i];
+
+        if (op->typeindex == ncnn::LayerType::SDPA && op->tops.size() == 3)
+        {
+            cache_indexes.input_indexes.push_back(op->bottoms[op->bottoms.size() - 2]);
+            cache_indexes.input_indexes.push_back(op->bottoms[op->bottoms.size() - 1]);
+            cache_indexes.output_indexes.push_back(op->tops[op->tops.size() - 2]);
+            cache_indexes.output_indexes.push_back(op->tops[op->tops.size() - 1]);
+        }
+    }
+}
+
+static void make_attention_mask(int cur_seqlen, int past_seqlen, ncnn::Mat& attention_mask)
+{
+    const int dst_seqlen = past_seqlen + cur_seqlen;
+
+    attention_mask.create(dst_seqlen, cur_seqlen);
+    attention_mask.fill(0.f);
+
+    for (int i = 0; i < cur_seqlen; i++)
+    {
+        float* row = attention_mask.row(i);
+        for (int j = past_seqlen + i + 1; j < dst_seqlen; j++)
+        {
+            row[j] = -10000.f;
+        }
+    }
+}
+
+static void make_rope_cache(int half_dim, int seqlen, ncnn::Mat& cos_cache, ncnn::Mat& sin_cache)
+{
+    cos_cache.create(half_dim, seqlen);
+    sin_cache.create(half_dim, seqlen);
+
+    cos_cache.fill(1.f);
+    sin_cache.fill(0.f);
+}
+
+static int run_decoder_once(ncnn::Net& decoder, ncnn::Net& proj_out, const CacheIndexes& cache_indexes, const ncnn::Mat& token_embeds, const ncnn::Mat& attention_mask, const ncnn::Mat& cos_cache, const ncnn::Mat& sin_cache, std::vector<ncnn::Mat>& cache, ncnn::Allocator* kvcache_allocator, int kvcache_max_seqlen_hint)
+{
+    const int cur_seqlen = token_embeds.h;
+
+    ncnn::Extractor ex = decoder.create_extractor();
+    ex.set_kvcache_allocator(kvcache_allocator);
+    ex.set_kvcache_max_seqlen_hint(kvcache_max_seqlen_hint);
+    ex.input("in0", token_embeds);
+    ex.input("in1", attention_mask);
+    ex.input("in2", cos_cache);
+    ex.input("in3", sin_cache);
+
+    for (size_t i = 0; i < cache.size(); i++)
+    {
+        ex.input(cache_indexes.input_indexes[i], cache[i]);
+        cache[i].release();
+    }
+
+    cache.resize(cache_indexes.output_indexes.size());
+    for (size_t i = 0; i < cache_indexes.output_indexes.size(); i++)
+    {
+        int ret = ex.extract(cache_indexes.output_indexes[i], cache[i], 1);
+        if (ret != 0)
+            return ret;
+    }
+
+    ncnn::Mat hidden;
+    int ret = ex.extract("out0", hidden);
+    if (ret != 0)
+        return ret;
+
+    ncnn::Mat last_hidden = hidden;
+    if (cur_seqlen > 1)
+    {
+        last_hidden = hidden.row_range(cur_seqlen - 1, 1).clone();
+    }
+
+    ncnn::Extractor ex2 = proj_out.create_extractor();
+    ex2.input("in0", last_hidden);
+
+    ncnn::Mat logits;
+    return ex2.extract("out0", logits);
+}
+
+#if NCNN_VULKAN
+static int run_decoder_once_vulkan(ncnn::Net& decoder, ncnn::Net& proj_out, const CacheIndexes& cache_indexes, const ncnn::Mat& token_embeds, const ncnn::Mat& attention_mask, const ncnn::Mat& cos_cache, const ncnn::Mat& sin_cache, std::vector<ncnn::VkMat>& cache, ncnn::VkAllocator* kvcache_vkallocator, int kvcache_max_seqlen_hint)
+{
+    const int cur_seqlen = token_embeds.h;
+
+    ncnn::Extractor ex = decoder.create_extractor();
+    ex.set_kvcache_vkallocator(kvcache_vkallocator);
+    ex.set_kvcache_max_seqlen_hint(kvcache_max_seqlen_hint);
+    ex.input("in0", token_embeds);
+    ex.input("in1", attention_mask);
+    ex.input("in2", cos_cache);
+    ex.input("in3", sin_cache);
+
+    for (size_t i = 0; i < cache.size(); i++)
+    {
+        ex.input(cache_indexes.input_indexes[i], cache[i]);
+        cache[i].release();
+    }
+
+    ncnn::Mat hidden;
+    int ret = ex.extract("out0", hidden);
+    if (ret != 0)
+        return ret;
+
+    ncnn::VkCompute cmd(g_vkdev);
+    cache.resize(cache_indexes.output_indexes.size());
+    for (size_t i = 0; i < cache_indexes.output_indexes.size(); i++)
+    {
+        ret = ex.extract(cache_indexes.output_indexes[i], cache[i], cmd);
+        if (ret != 0)
+            return ret;
+    }
+
+    ret = cmd.submit_and_wait();
+    if (ret != 0)
+        return ret;
+
+    ncnn::Mat last_hidden = hidden;
+    if (cur_seqlen > 1)
+    {
+        last_hidden = hidden.row_range(cur_seqlen - 1, 1).clone();
+    }
+
+    ncnn::Extractor ex2 = proj_out.create_extractor();
+    ex2.input("in0", last_hidden);
+
+    ncnn::Mat logits;
+    return ex2.extract("out0", logits);
+}
+#endif // NCNN_VULKAN
+
+static int benchmark_cpu(ncnn::Net& decoder, ncnn::Net& proj_out, const CacheIndexes& cache_indexes, const ncnn::Mat& prefill_embeddings, const ncnn::Mat& prefill_attention_mask, const ncnn::Mat& prefill_cos_cache, const ncnn::Mat& prefill_sin_cache, const ncnn::Mat& decode_embedding, const ncnn::Mat& decode_attention_mask, const ncnn::Mat& decode_cos_cache, const ncnn::Mat& decode_sin_cache, ncnn::Allocator* kvcache_allocator, int kvcache_max_seqlen_hint, double& prefill_tps, double& decode_tps)
+{
+    double time_min = DBL_MAX;
+
+    for (int i = 0; i < g_warmup_loop_count + g_loop_count; i++)
+    {
+        std::vector<ncnn::Mat> cache;
+
+        double start = ncnn::get_current_time();
+        int ret = run_decoder_once(decoder, proj_out, cache_indexes, prefill_embeddings, prefill_attention_mask, prefill_cos_cache, prefill_sin_cache, cache, kvcache_allocator, kvcache_max_seqlen_hint);
+        double end = ncnn::get_current_time();
+
+        for (size_t j = 0; j < cache.size(); j++)
+            cache[j].release();
+
+        if (ret != 0)
+            return ret;
+
+        if (i >= g_warmup_loop_count)
+        {
+            const double time = end - start;
+            if (time < time_min)
+                time_min = time;
+        }
+    }
+
+    prefill_tps = prefill_embeddings.h * 1000.0 / time_min;
+
+    time_min = DBL_MAX;
+
+    for (int i = 0; i < g_warmup_loop_count + g_loop_count; i++)
+    {
+        std::vector<ncnn::Mat> cache;
+
+        int ret = run_decoder_once(decoder, proj_out, cache_indexes, prefill_embeddings, prefill_attention_mask, prefill_cos_cache, prefill_sin_cache, cache, kvcache_allocator, kvcache_max_seqlen_hint);
+        if (ret != 0)
+        {
+            for (size_t j = 0; j < cache.size(); j++)
+                cache[j].release();
+            return ret;
+        }
+
+        double start = ncnn::get_current_time();
+        ret = run_decoder_once(decoder, proj_out, cache_indexes, decode_embedding, decode_attention_mask, decode_cos_cache, decode_sin_cache, cache, kvcache_allocator, kvcache_max_seqlen_hint);
+        double end = ncnn::get_current_time();
+
+        for (size_t j = 0; j < cache.size(); j++)
+            cache[j].release();
+
+        if (ret != 0)
+            return ret;
+
+        if (i >= g_warmup_loop_count)
+        {
+            const double time = end - start;
+            if (time < time_min)
+                time_min = time;
+        }
+    }
+
+    decode_tps = 1000.0 / time_min;
+
+    return 0;
+}
+
+#if NCNN_VULKAN
+static int benchmark_vulkan(ncnn::Net& decoder, ncnn::Net& proj_out, const CacheIndexes& cache_indexes, const ncnn::Mat& prefill_embeddings, const ncnn::Mat& prefill_attention_mask, const ncnn::Mat& prefill_cos_cache, const ncnn::Mat& prefill_sin_cache, const ncnn::Mat& decode_embedding, const ncnn::Mat& decode_attention_mask, const ncnn::Mat& decode_cos_cache, const ncnn::Mat& decode_sin_cache, ncnn::VkAllocator* kvcache_vkallocator, int kvcache_max_seqlen_hint, double& prefill_tps, double& decode_tps)
+{
+    double time_min = DBL_MAX;
+
+    for (int i = 0; i < g_warmup_loop_count + g_loop_count; i++)
+    {
+        std::vector<ncnn::VkMat> cache;
+
+        double start = ncnn::get_current_time();
+        int ret = run_decoder_once_vulkan(decoder, proj_out, cache_indexes, prefill_embeddings, prefill_attention_mask, prefill_cos_cache, prefill_sin_cache, cache, kvcache_vkallocator, kvcache_max_seqlen_hint);
+        double end = ncnn::get_current_time();
+
+        for (size_t j = 0; j < cache.size(); j++)
+            cache[j].release();
+
+        if (ret != 0)
+            return ret;
+
+        if (i >= g_warmup_loop_count)
+        {
+            const double time = end - start;
+            if (time < time_min)
+                time_min = time;
+        }
+    }
+
+    prefill_tps = prefill_embeddings.h * 1000.0 / time_min;
+
+    time_min = DBL_MAX;
+
+    for (int i = 0; i < g_warmup_loop_count + g_loop_count; i++)
+    {
+        std::vector<ncnn::VkMat> cache;
+
+        int ret = run_decoder_once_vulkan(decoder, proj_out, cache_indexes, prefill_embeddings, prefill_attention_mask, prefill_cos_cache, prefill_sin_cache, cache, kvcache_vkallocator, kvcache_max_seqlen_hint);
+        if (ret != 0)
+        {
+            for (size_t j = 0; j < cache.size(); j++)
+                cache[j].release();
+            return ret;
+        }
+
+        double start = ncnn::get_current_time();
+        ret = run_decoder_once_vulkan(decoder, proj_out, cache_indexes, decode_embedding, decode_attention_mask, decode_cos_cache, decode_sin_cache, cache, kvcache_vkallocator, kvcache_max_seqlen_hint);
+        double end = ncnn::get_current_time();
+
+        for (size_t j = 0; j < cache.size(); j++)
+            cache[j].release();
+
+        if (ret != 0)
+            return ret;
+
+        if (i >= g_warmup_loop_count)
+        {
+            const double time = end - start;
+            if (time < time_min)
+                time_min = time;
+        }
+    }
+
+    decode_tps = 1000.0 / time_min;
+
+    return 0;
+}
+#endif // NCNN_VULKAN
+
+static int load_net(ncnn::Net& net, const char* param_data, bool q8_0, const ncnn::Option& opt)
+{
+    net.opt = opt;
+
+#if NCNN_VULKAN
+    if (net.opt.use_vulkan_compute)
+    {
+        net.set_vulkan_device(g_vkdev);
+    }
+#endif // NCNN_VULKAN
+
+#if NCNN_WEIGHT_QUANT
+    std::vector<char> param_data_q8_0;
+    if (q8_0)
+    {
+        make_q8_0_param(param_data, param_data_q8_0);
+        param_data = param_data_q8_0.data();
+    }
+#else
+    (void)q8_0;
+#endif
+
+    int ret = net.load_param_mem(param_data);
+    if (ret != 0)
+        return ret;
+
+    DataReaderFromEmpty dr;
+    return net.load_model(dr);
+}
+
+static int benchmark_model(const ModelConfig& config, bool q8_0, const ncnn::Option& opt)
+{
+    g_blob_pool_allocator.clear();
+    g_workspace_pool_allocator.clear();
+
+#if NCNN_VULKAN
+    if (opt.use_vulkan_compute)
+    {
+        g_blob_vkallocator->clear();
+        g_staging_vkallocator->clear();
+    }
+#endif // NCNN_VULKAN
+
+    ncnn::Net decoder;
+    int ret = load_net(decoder, config.decoder_param_data, q8_0, opt);
+    if (ret != 0)
+        return ret;
+
+    ncnn::Net proj_out;
+    ret = load_net(proj_out, config.proj_out_param_data, q8_0, opt);
+    if (ret != 0)
+        return ret;
+
+    CacheIndexes cache_indexes;
+    resolve_cache_indexes(decoder, cache_indexes);
+
+    const int prefill_len = 256;
+
+    ncnn::Mat prefill_embeddings(config.hidden_size, prefill_len);
+    ncnn::Mat decode_embedding(config.hidden_size, 1);
+    prefill_embeddings.fill(0.01f);
+    decode_embedding.fill(0.01f);
+
+    ncnn::Mat prefill_attention_mask;
+    make_attention_mask(prefill_len, 0, prefill_attention_mask);
+    ncnn::Mat prefill_cos_cache;
+    ncnn::Mat prefill_sin_cache;
+    make_rope_cache(config.rope_half_dim, prefill_len, prefill_cos_cache, prefill_sin_cache);
+
+    ncnn::Mat decode_attention_mask;
+    make_attention_mask(1, prefill_len, decode_attention_mask);
+    ncnn::Mat decode_cos_cache;
+    ncnn::Mat decode_sin_cache;
+    make_rope_cache(config.rope_half_dim, 1, decode_cos_cache, decode_sin_cache);
+
+    if (g_enable_cooling_down)
+    {
+        ncnn::sleep(10 * 1000);
+    }
+
+    double prefill_tps;
+    double decode_tps;
+
+#if NCNN_VULKAN
+    if (opt.use_vulkan_compute)
+    {
+        ncnn::VkBlobAllocator kvcache_vkallocator(g_vkdev);
+        ret = benchmark_vulkan(decoder, proj_out, cache_indexes, prefill_embeddings, prefill_attention_mask, prefill_cos_cache, prefill_sin_cache, decode_embedding, decode_attention_mask, decode_cos_cache, decode_sin_cache, &kvcache_vkallocator, prefill_len + 1, prefill_tps, decode_tps);
+    }
+    else
+#endif // NCNN_VULKAN
+    {
+        ncnn::UnlockedPoolAllocator kvcache_allocator;
+        kvcache_allocator.set_size_compare_ratio(0.f);
+        ret = benchmark_cpu(decoder, proj_out, cache_indexes, prefill_embeddings, prefill_attention_mask, prefill_cos_cache, prefill_sin_cache, decode_embedding, decode_attention_mask, decode_cos_cache, decode_sin_cache, &kvcache_allocator, prefill_len + 1, prefill_tps, decode_tps);
+    }
+
+    if (ret != 0)
+        return ret;
+
+    const char* suffix = q8_0 ? "_q8_0" : "";
+    fprintf(stderr, "%*s%s  %12.2f  %12.2f\n", 30 - (int)strlen(suffix), config.name, suffix, prefill_tps, decode_tps);
+
+    return 0;
+}
+
+static void show_usage()
+{
+    fprintf(stderr, "Usage: benchncnn_llm [loop count] [num threads] [powersave] [gpu device] [cooling down]\n");
+}
+
+int main(int argc, char** argv)
+{
+    int loop_count = 4;
+    int num_threads = ncnn::get_physical_big_cpu_count();
+    int powersave = 2;
+    int gpu_device = -1;
+    int cooling_down = 1;
+
+    for (int i = 1; i < argc; i++)
+    {
+        if (argv[i][0] == '-' && argv[i][1] == 'h')
+        {
+            show_usage();
+            return -1;
+        }
+
+        if (strcmp(argv[i], "--help") == 0)
+        {
+            show_usage();
+            return -1;
+        }
+    }
+
+    if (argc >= 2)
+    {
+        loop_count = atoi(argv[1]);
+    }
+    if (argc >= 3)
+    {
+        num_threads = atoi(argv[2]);
+    }
+    if (argc >= 4)
+    {
+        powersave = atoi(argv[3]);
+    }
+    if (argc >= 5)
+    {
+        gpu_device = atoi(argv[4]);
+    }
+    if (argc >= 6)
+    {
+        cooling_down = atoi(argv[5]);
+    }
+
+    const bool use_vulkan_compute = gpu_device != -1;
+
+    g_enable_cooling_down = cooling_down != 0;
+    g_loop_count = loop_count;
+
+    g_blob_pool_allocator.set_size_compare_ratio(0.f);
+    g_workspace_pool_allocator.set_size_compare_ratio(0.f);
+
+#if NCNN_VULKAN
+    if (use_vulkan_compute)
+    {
+        g_warmup_loop_count = 10;
+
+        g_vkdev = ncnn::get_gpu_device(gpu_device);
+
+        g_blob_vkallocator = new ncnn::VkBlobAllocator(g_vkdev);
+        g_staging_vkallocator = new ncnn::VkStagingAllocator(g_vkdev);
+    }
+#endif // NCNN_VULKAN
+
+    ncnn::set_cpu_powersave(powersave);
+
+    ncnn::set_omp_dynamic(0);
+    ncnn::set_omp_num_threads(num_threads);
+
+    ncnn::Option opt;
+    opt.lightmode = true;
+    opt.num_threads = num_threads;
+    opt.blob_allocator = &g_blob_pool_allocator;
+    opt.workspace_allocator = &g_workspace_pool_allocator;
+#if NCNN_VULKAN
+    opt.blob_vkallocator = g_blob_vkallocator;
+    opt.workspace_vkallocator = g_blob_vkallocator;
+    opt.staging_vkallocator = g_staging_vkallocator;
+#endif // NCNN_VULKAN
+    opt.use_winograd_convolution = true;
+    opt.use_sgemm_convolution = true;
+    opt.use_int8_inference = true;
+    opt.use_vulkan_compute = use_vulkan_compute;
+    opt.use_bf16_packed = true;
+    opt.use_bf16_storage = true;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_int8_storage = true;
+    opt.use_int8_arithmetic = true;
+    opt.use_packing_layout = true;
+
+    fprintf(stderr, "loop_count = %d\n", g_loop_count);
+    fprintf(stderr, "num_threads = %d\n", num_threads);
+    fprintf(stderr, "powersave = %d\n", ncnn::get_cpu_powersave());
+    fprintf(stderr, "gpu_device = %d\n", gpu_device);
+    fprintf(stderr, "cooling_down = %d\n", (int)g_enable_cooling_down);
+    fprintf(stderr, "%30s  %12s  %12s\n", "model", "prefill tps", "decode tps");
+
+    const ModelConfig models[] = {
+        {"hunyuan_0.5b", hunyuan_0_5b_instruct_decoder_ncnn_param_data, hunyuan_0_5b_instruct_proj_out_ncnn_param_data, 1024, 64},
+        {"minicpm4_0.5b", minicpm4_0_5b_decoder_ncnn_param_data, minicpm4_0_5b_proj_out_ncnn_param_data, 1024, 32},
+        {"qwen2.5_0.5b", qwen2_5_0_5b_decoder_ncnn_param_data, qwen2_5_0_5b_proj_out_ncnn_param_data, 896, 32},
+        {"qwen3_0.6b", qwen3_0_6b_decoder_ncnn_param_data, qwen3_0_6b_proj_out_ncnn_param_data, 1024, 64},
+        {"llama3.2_1b", llama3_2_1b_decoder_ncnn_param_data, llama3_2_1b_proj_out_ncnn_param_data, 2048, 32},
+        {"tinyllama_1.1b", tinyllama_1_1b_decoder_ncnn_param_data, tinyllama_1_1b_proj_out_ncnn_param_data, 2048, 32},
+        {"youtu_llm_2b", youtu_llm_2b_decoder_ncnn_param_data, youtu_llm_2b_proj_out_ncnn_param_data, 2048, 64},
+    };
+
+    for (size_t i = 0; i < sizeof(models) / sizeof(models[0]); i++)
+    {
+        int ret = benchmark_model(models[i], false, opt);
+        if (ret != 0)
+        {
+            fprintf(stderr, "benchmark %s failed %d\n", models[i].name, ret);
+            return ret;
+        }
+
+#if NCNN_WEIGHT_QUANT
+        ret = benchmark_model(models[i], true, opt);
+        if (ret != 0)
+        {
+            fprintf(stderr, "benchmark %s_q8_0 failed %d\n", models[i].name, ret);
+            return ret;
+        }
+#endif // NCNN_WEIGHT_QUANT
+    }
+
+#if NCNN_VULKAN
+    delete g_blob_vkallocator;
+    delete g_staging_vkallocator;
+#endif // NCNN_VULKAN
+
+    return 0;
+}

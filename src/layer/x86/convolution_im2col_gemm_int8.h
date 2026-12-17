@@ -1,26 +1,15 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2023 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2023 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #if NCNN_RUNTIME_CPU && NCNN_AVX512VNNI && __AVX512F__ && !__AVX512VNNI__
 void convolution_im2col_input_tile_int8_avx512vnni(const Mat& bottom_blob, Mat& B, int j, int max_jj, int k, int max_kk, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h);
 #endif
 
-#if NCNN_RUNTIME_CPU && NCNN_AVXVNNIINT8 && __AVX__ && !__AVXVNNIINT8__ && !__AVX512VNNI__
+#if NCNN_RUNTIME_CPU && NCNN_AVXVNNIINT8 && __AVX__ && !__AVX512F__ && !__AVXVNNIINT8__ && !__AVX512VNNI__
 void convolution_im2col_input_tile_int8_avxvnniint8(const Mat& bottom_blob, Mat& B, int j, int max_jj, int k, int max_kk, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h);
 #endif
 
-#if NCNN_RUNTIME_CPU && NCNN_AVXVNNI && __AVX__ && !__AVXVNNI__ && !__AVX512VNNI__
+#if NCNN_RUNTIME_CPU && NCNN_AVXVNNI && __AVX__ && !__AVX512F__ && !__AVXVNNI__ && !__AVX512VNNI__
 void convolution_im2col_input_tile_int8_avxvnni(const Mat& bottom_blob, Mat& B, int j, int max_jj, int k, int max_kk, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h);
 #endif
 
@@ -29,14 +18,9 @@ void convolution_im2col_input_tile_int8_avx2(const Mat& bottom_blob, Mat& B, int
 void unpack_output_tile_int32_avx2(const Mat& topT, Mat& top_blob, int i, int max_ii, int j, int max_jj);
 #endif
 
-#if NCNN_RUNTIME_CPU && NCNN_XOP && __SSE2__ && !__XOP__ && !__AVX2__ && !__AVXVNNI__ && !__AVX512VNNI__
-#endif
-
 // gemm_x86.h
 #if NCNN_RUNTIME_CPU && __AVX512F__
 namespace Gemm_x86_avx512_utility {
-#elif NCNN_RUNTIME_CPU && __FMA__
-namespace Gemm_x86_fma_utility {
 #elif NCNN_RUNTIME_CPU && __AVX__
 namespace Gemm_x86_avx_utility {
 #else
@@ -52,8 +36,6 @@ static void convolution_im2col_pack_A_tile_int8(const Mat& A, Mat& AT, int i, in
 
 #if NCNN_RUNTIME_CPU && __AVX512F__
     Gemm_x86_avx512_utility::pack_A_tile_int8(A, AT, i, max_ii, k, max_kk);
-#elif NCNN_RUNTIME_CPU && __FMA__
-    Gemm_x86_fma_utility::pack_A_tile_int8(A, AT, i, max_ii, k, max_kk);
 #elif NCNN_RUNTIME_CPU && __AVX__
     Gemm_x86_avx_utility::pack_A_tile_int8(A, AT, i, max_ii, k, max_kk);
 #else
@@ -67,8 +49,6 @@ static void convolution_gemm_transB_packed_tile_int8(const Mat& AT_tile, const M
 
 #if NCNN_RUNTIME_CPU && __AVX512F__
     Gemm_x86_avx512_utility::gemm_transB_packed_tile_int8(AT_tile, BT_tile, topT_tile, i, max_ii, j, max_jj, k, max_kk);
-#elif NCNN_RUNTIME_CPU && __FMA__
-    Gemm_x86_fma_utility::gemm_transB_packed_tile_int8(AT_tile, BT_tile, topT_tile, i, max_ii, j, max_jj, k, max_kk);
 #elif NCNN_RUNTIME_CPU && __AVX__
     Gemm_x86_avx_utility::gemm_transB_packed_tile_int8(AT_tile, BT_tile, topT_tile, i, max_ii, j, max_jj, k, max_kk);
 #else
@@ -102,7 +82,7 @@ static void convolution_im2col_gemm_get_optimal_tile_mnk_int8(int M, int N, int 
 #elif __AVX__
         TILE_K = std::max(8, tile_size / 8 * 8);
 #elif __SSE2__
-        TILE_K = std::max(4, tile_size / 4 * 4);
+        TILE_K = std::max(8, tile_size / 8 * 8);
 #else
         TILE_K = std::max(2, tile_size / 2 * 2);
 #endif
@@ -113,7 +93,7 @@ static void convolution_im2col_gemm_get_optimal_tile_mnk_int8(int M, int N, int 
 #elif __AVX__
         TILE_K = std::min(TILE_K, ((K + nn_K - 1) / nn_K + 7) / 8 * 8);
 #elif __SSE2__
-        TILE_K = std::min(TILE_K, ((K + nn_K - 1) / nn_K + 3) / 4 * 4);
+        TILE_K = std::min(TILE_K, ((K + nn_K - 1) / nn_K + 7) / 8 * 8);
 #else
         TILE_K = std::min(TILE_K, ((K + nn_K - 1) / nn_K + 1) / 2 * 2);
 #endif
@@ -208,7 +188,7 @@ static void convolution_im2col_gemm_get_optimal_tile_mnk_int8(int M, int N, int 
 static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blob, Mat& B, int j, int max_jj, int k, int max_kk)
 {
     const int elempack = bottom_blob.elempack;
-    const int cstep = (int)bottom_blob.cstep;
+    const size_t cstep = bottom_blob.cstep;
 
     // NCNN_LOGE("convolution_im2col_input_tile_conv1x1s1d1_int8  %d %d %d %d  @%d", j, max_jj, k, max_kk, elempack);
 
@@ -267,8 +247,8 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
                 __m128i _r6 = _mm_unpackhi_epi32(_t4, _t5);
                 __m128i _r7 = _mm_unpackhi_epi32(_t6, _t7);
 
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 __m128i _v127 = _mm_set1_epi8(127);
                 _r0 = _mm_add_epi8(_r0, _v127);
                 _r1 = _mm_add_epi8(_r1, _v127);
@@ -278,7 +258,7 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
                 _r5 = _mm_add_epi8(_r5, _v127);
                 _r6 = _mm_add_epi8(_r6, _v127);
                 _r7 = _mm_add_epi8(_r7, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 
 #else  // __AVX512VNNI__ || __AVXVNNI__
                 __m128i _t0 = _mm_unpacklo_epi16(_r01, _r23);
@@ -340,14 +320,14 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
                 // 22222222
                 // 33333333
                 transpose16x4_epi8(_r0, _r1, _r2, _r3);
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 __m128i _v127 = _mm_set1_epi8(127);
                 _r0 = _mm_add_epi8(_r0, _v127);
                 _r1 = _mm_add_epi8(_r1, _v127);
                 _r2 = _mm_add_epi8(_r2, _v127);
                 _r3 = _mm_add_epi8(_r3, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
                 _mm_storeu_si128((__m128i*)pp, _r0);
                 _mm_storeu_si128((__m128i*)(pp + 16), _r1);
                 _mm_storeu_si128((__m128i*)(pp + 32), _r2);
@@ -385,10 +365,10 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
             int kk = 0;
             for (; kk < max_kk / 8; kk++)
             {
-                __m128i _r01 = _mm_load_si128((const __m128i*)p0);
-                __m128i _r23 = _mm_load_si128((const __m128i*)(p0 + 16));
-                __m128i _r45 = _mm_load_si128((const __m128i*)(p0 + 32));
-                __m128i _r67 = _mm_load_si128((const __m128i*)(p0 + 48));
+                __m128i _r01 = _mm_loadu_si128((const __m128i*)p0);
+                __m128i _r23 = _mm_loadu_si128((const __m128i*)(p0 + 16));
+                __m128i _r45 = _mm_loadu_si128((const __m128i*)(p0 + 32));
+                __m128i _r67 = _mm_loadu_si128((const __m128i*)(p0 + 48));
 
 #if __AVX512VNNI__ || __AVXVNNI__
                 // 0011
@@ -409,14 +389,14 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
                 __m128i _r2 = _mm_unpackhi_epi32(_t0, _t1);
                 __m128i _r3 = _mm_unpackhi_epi32(_t2, _t3);
 
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 __m128i _v127 = _mm_set1_epi8(127);
                 _r0 = _mm_add_epi8(_r0, _v127);
                 _r1 = _mm_add_epi8(_r1, _v127);
                 _r2 = _mm_add_epi8(_r2, _v127);
                 _r3 = _mm_add_epi8(_r3, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 
 #else  // __AVX512VNNI__ || __AVXVNNI__
                 __m128i _t0 = _mm_unpacklo_epi16(_r01, _r23);
@@ -467,12 +447,12 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
                 // 23232323
                 _r0 = _mm_unpacklo_epi16(_r01, _r23);
                 _r1 = _mm_unpackhi_epi16(_r01, _r23);
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 __m128i _v127 = _mm_set1_epi8(127);
                 _r0 = _mm_add_epi8(_r0, _v127);
                 _r1 = _mm_add_epi8(_r1, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
                 _mm_storeu_si128((__m128i*)pp, _r0);
                 _mm_storeu_si128((__m128i*)(pp + 16), _r1);
                 pp += 32;
@@ -506,8 +486,8 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
             int kk = 0;
             for (; kk < max_kk / 8; kk++)
             {
-                __m128i _r01 = _mm_load_si128((const __m128i*)p0);
-                __m128i _r23 = _mm_load_si128((const __m128i*)(p0 + 16));
+                __m128i _r01 = _mm_loadu_si128((const __m128i*)p0);
+                __m128i _r23 = _mm_loadu_si128((const __m128i*)(p0 + 16));
 
 #if __AVX512VNNI__ || __AVXVNNI__
                 __m128i _t0 = _mm_unpacklo_epi32(_r01, _r23);
@@ -516,12 +496,12 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
                 __m128i _r0 = _mm_unpacklo_epi32(_t0, _t1);
                 __m128i _r1 = _mm_unpackhi_epi32(_t0, _t1);
 
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 __m128i _v127 = _mm_set1_epi8(127);
                 _r0 = _mm_add_epi8(_r0, _v127);
                 _r1 = _mm_add_epi8(_r1, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 
 #else  // __AVX512VNNI__ || __AVXVNNI__
                 __m128i _t0 = _mm_unpacklo_epi16(_r01, _r23);
@@ -547,7 +527,7 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
 #if __AVX512VNNI__ || __AVXVNNI__
             for (; kk + 3 < max_kk; kk += 4)
             {
-#if __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp[0] = p0[0];
                 pp[1] = p0[cstep];
                 pp[2] = p0[cstep * 2];
@@ -564,7 +544,7 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
                 pp[13] = p0[cstep + 3];
                 pp[14] = p0[cstep * 2 + 3];
                 pp[15] = p0[cstep * 3 + 3];
-#else  // __AVXVNNIINT8__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp[0] = p0[0] + 127;
                 pp[1] = p0[cstep] + 127;
                 pp[2] = p0[cstep * 2] + 127;
@@ -581,7 +561,7 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
                 pp[13] = p0[cstep + 3] + 127;
                 pp[14] = p0[cstep * 2 + 3] + 127;
                 pp[15] = p0[cstep * 3 + 3] + 127;
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp += 16;
                 p0 += cstep * 4;
             }
@@ -625,10 +605,10 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
                 __m128i _r1 = _mm_loadl_epi64((const __m128i*)(p0 + 8));
 #if __AVX512VNNI__ || __AVXVNNI__
                 __m128i _r01 = _mm_unpacklo_epi32(_r0, _r1);
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 _r01 = _mm_add_epi8(_r01, _mm_set1_epi8(127));
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 #else  // __AVX512VNNI__ || __AVXVNNI__
                 __m128i _r01 = _mm_unpacklo_epi16(_r0, _r1);
 #endif // __AVX512VNNI__ || __AVXVNNI__
@@ -648,7 +628,7 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
 #if __AVX512VNNI__ || __AVXVNNI__
             for (; kk + 3 < max_kk; kk += 4)
             {
-#if __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp[0] = p0[0];
                 pp[1] = p0[cstep];
                 pp[2] = p0[cstep * 2];
@@ -657,7 +637,7 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
                 pp[5] = p0[cstep + 1];
                 pp[6] = p0[cstep * 2 + 1];
                 pp[7] = p0[cstep * 3 + 1];
-#else  // __AVXVNNIINT8__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp[0] = p0[0] + 127;
                 pp[1] = p0[cstep] + 127;
                 pp[2] = p0[cstep * 2] + 127;
@@ -666,7 +646,7 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
                 pp[5] = p0[cstep + 1] + 127;
                 pp[6] = p0[cstep * 2 + 1] + 127;
                 pp[7] = p0[cstep * 3 + 1] + 127;
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp += 8;
                 p0 += cstep * 4;
             }
@@ -702,11 +682,11 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
             {
                 __m128i _r0 = _mm_loadl_epi64((const __m128i*)p0);
 #if __AVX512VNNI__ || __AVXVNNI__
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 __m128i _v127 = _mm_set1_epi8(127);
                 _r0 = _mm_add_epi8(_r0, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 #endif // __AVX512VNNI__ || __AVXVNNI__
                 _mm_storel_epi64((__m128i*)pp, _r0);
                 pp += 8;
@@ -724,17 +704,17 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
 #if __AVX512VNNI__ || __AVXVNNI__
             for (; kk + 3 < max_kk; kk += 4)
             {
-#if __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp[0] = p0[0];
                 pp[1] = p0[cstep];
                 pp[2] = p0[cstep * 2];
                 pp[3] = p0[cstep * 3];
-#else  // __AVXVNNIINT8__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp[0] = p0[0] + 127;
                 pp[1] = p0[cstep] + 127;
                 pp[2] = p0[cstep * 2] + 127;
                 pp[3] = p0[cstep * 3] + 127;
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp += 4;
                 p0 += cstep * 4;
             }
@@ -754,7 +734,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
 {
     const int w = bottom_blob.w;
     // const int channels = bottom_blob.c;
-    const int cstep = (int)bottom_blob.cstep;
+    const size_t cstep = bottom_blob.cstep;
     const int elempack = bottom_blob.elempack;
 
     const int kernel_extent_w = dilation_w * (kernel_w - 1) + 1;
@@ -837,7 +817,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
 
                     transpose16x4_epi8(_p0, _p1, _p2, _p3);
 
-#if __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
 #else
                     __m128i _v127 = _mm_set1_epi8(127);
                     _p0 = _mm_add_epi8(_p0, _v127);
@@ -865,8 +845,8 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int v0 = uv0 % kernel_w;
                     int v1 = uv1 % kernel_w;
 
-                    int offset0 = dxy_offset + p0 * cstep + u0 * dilation_h * w + v0 * dilation_w;
-                    int offset1 = dxy_offset + p1 * cstep + u1 * dilation_h * w + v1 * dilation_w;
+                    size_t offset0 = dxy_offset + p0 * cstep + (size_t)(u0 * dilation_h * w + v0 * dilation_w);
+                    size_t offset1 = dxy_offset + p1 * cstep + (size_t)(u1 * dilation_h * w + v1 * dilation_w);
 
                     __m128i _p0 = _mm_loadu_si128((const __m128i*)((const signed char*)bottom_blob + offset0));
                     __m128i _p1 = _mm_loadu_si128((const __m128i*)((const signed char*)bottom_blob + offset1));
@@ -885,7 +865,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int u0 = uv0 / kernel_w;
                     int v0 = uv0 % kernel_w;
 
-                    int offset0 = dxy_offset + p0 * cstep + u0 * dilation_h * w + v0 * dilation_w;
+                    size_t offset0 = dxy_offset + p0 * cstep + (size_t)(u0 * dilation_h * w + v0 * dilation_w);
 
                     __m128i _p0 = _mm_loadu_si128((const __m128i*)((const signed char*)bottom_blob + offset0));
 
@@ -904,7 +884,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int u = uv / kernel_w;
                     int v = uv % kernel_w;
 
-                    int offset = (dxy_offset + p * cstep + u * dilation_h * w + v * dilation_w) * 8;
+                    size_t offset = (dxy_offset + p * cstep + (size_t)(u * dilation_h * w + v * dilation_w)) * 8;
 
                     __m512i _r0 = _mm512_loadu_si512((const __m512i*)((const signed char*)bottom_blob + offset));
                     __m512i _r1 = _mm512_loadu_si512((const __m512i*)((const signed char*)bottom_blob + offset + 64));
@@ -944,12 +924,12 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     _r0 = _r2;
                     _r1 = _r3;
 
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                     __m512i _v127 = _mm512_set1_epi8(127);
                     _r0 = _mm512_add_epi8(_r0, _v127);
                     _r1 = _mm512_add_epi8(_r1, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 #else  // __AVX512VNNI__ || __AVXVNNI__
 
                     // 00001111 22223333 44445555 66667777
@@ -1042,7 +1022,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
 
                     transpose16x4_epi8(_p0, _p1, _p2, _p3);
 
-#if __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
 #else
                     __m128i _v127 = _mm_set1_epi8(127);
                     _p0 = _mm_add_epi8(_p0, _v127);
@@ -1070,8 +1050,8 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int v0 = uv0 % kernel_w;
                     int v1 = uv1 % kernel_w;
 
-                    int puv_offset0 = p0 * cstep + u0 * dilation_h * w + v0 * dilation_w;
-                    int puv_offset1 = p1 * cstep + u1 * dilation_h * w + v1 * dilation_w;
+                    size_t puv_offset0 = p0 * cstep + (size_t)(u0 * dilation_h * w + v0 * dilation_w);
+                    size_t puv_offset1 = p1 * cstep + (size_t)(u1 * dilation_h * w + v1 * dilation_w);
 
                     __m512i _vindex0 = _mm512_add_epi32(_dxy_offset, _mm512_set1_epi32(puv_offset0));
                     __m512i _vindex1 = _mm512_add_epi32(_dxy_offset, _mm512_set1_epi32(puv_offset1));
@@ -1093,13 +1073,11 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int u0 = uv0 / kernel_w;
                     int v0 = uv0 % kernel_w;
 
-                    int puv_offset0 = p0 * cstep + u0 * dilation_h * w + v0 * dilation_w;
+                    size_t puv_offset0 = p0 * cstep + (size_t)(u0 * dilation_h * w + v0 * dilation_w);
 
                     __m512i _vindex0 = _mm512_add_epi32(_dxy_offset, _mm512_set1_epi32(puv_offset0));
 
-                    __m128i _p0 = _mm512_cvtepi32_epi8(_mm512_i32gather_epi32(_vindex0, bottom_blob, sizeof(signed char)));
-
-                    _mm_store_si128((__m128i*)pp, _p0);
+                    _mm512_mask_cvtepi32_storeu_epi8(pp, (__mmask16)-1, _mm512_i32gather_epi32(_vindex0, bottom_blob, sizeof(signed char)));
 
                     pp += 16;
                 }
@@ -1114,7 +1092,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int u = uv / kernel_w;
                     int v = uv % kernel_w;
 
-                    int puv_offset = p * cstep + u * dilation_h * w + v * dilation_w;
+                    size_t puv_offset = p * cstep + (size_t)(u * dilation_h * w + v * dilation_w);
 
                     __m512i _vindex = _mm512_add_epi32(_dxy_offset, _mm512_set1_epi32(puv_offset));
 
@@ -1158,12 +1136,12 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     _r0 = _r2;
                     _r1 = _r3;
 
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                     __m512i _v127 = _mm512_set1_epi8(127);
                     _r0 = _mm512_add_epi8(_r0, _v127);
                     _r1 = _mm512_add_epi8(_r1, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 #else  // __AVX512VNNI__ || __AVXVNNI__
 
                     // 00001111 22223333 44445555 66667777
@@ -1321,7 +1299,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
 
                     _p0 = _mm256_shuffle_epi8(_p0, _mm256_setr_epi8(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15, 0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15));
 
-#if __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
 #else
                     __m256i _v127 = _mm256_set1_epi8(127);
                     _p0 = _mm256_add_epi8(_p0, _v127);
@@ -1342,8 +1320,8 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int v0 = uv0 % kernel_w;
                     int v1 = uv1 % kernel_w;
 
-                    int offset0 = dxy_offset + p0 * cstep + u0 * dilation_h * w + v0 * dilation_w;
-                    int offset1 = dxy_offset + p1 * cstep + u1 * dilation_h * w + v1 * dilation_w;
+                    size_t offset0 = dxy_offset + p0 * cstep + (size_t)(u0 * dilation_h * w + v0 * dilation_w);
+                    size_t offset1 = dxy_offset + p1 * cstep + (size_t)(u1 * dilation_h * w + v1 * dilation_w);
 
                     __m128i _p0 = _mm_loadl_epi64((const __m128i*)((const signed char*)bottom_blob + offset0));
                     __m128i _p1 = _mm_loadl_epi64((const __m128i*)((const signed char*)bottom_blob + offset1));
@@ -1359,7 +1337,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int u0 = uv0 / kernel_w;
                     int v0 = uv0 % kernel_w;
 
-                    int offset0 = dxy_offset + p0 * cstep + u0 * dilation_h * w + v0 * dilation_w;
+                    size_t offset0 = dxy_offset + p0 * cstep + (size_t)(u0 * dilation_h * w + v0 * dilation_w);
 
                     __m128i _r0 = _mm_loadl_epi64((const __m128i*)((const signed char*)bottom_blob + offset0));
                     _mm_storel_epi64((__m128i*)pp, _r0);
@@ -1376,7 +1354,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int u = uv / kernel_w;
                     int v = uv % kernel_w;
 
-                    int offset = (dxy_offset + p * cstep + u * dilation_h * w + v * dilation_w) * 8;
+                    size_t offset = (dxy_offset + p * cstep + (size_t)(u * dilation_h * w + v * dilation_w)) * 8;
 
 #if __AVX2__
                     __m256i _r0 = _mm256_loadu_si256((const __m256i*)((const signed char*)bottom_blob + offset));
@@ -1402,12 +1380,12 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     _r0 = _mm256_permute4x64_epi64(_r0, _MM_SHUFFLE(3, 1, 2, 0));
                     _r1 = _mm256_permute4x64_epi64(_r1, _MM_SHUFFLE(3, 1, 2, 0));
 
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                     __m256i _v127 = _mm256_set1_epi8(127);
                     _r0 = _mm256_add_epi8(_r0, _v127);
                     _r1 = _mm256_add_epi8(_r1, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 
 #else // __AVX512VNNI__ || __AVXVNNI__
 
@@ -1534,14 +1512,14 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     _p0 = _mm_unpacklo_epi16(_p01, _p23);
                     _p1 = _mm_unpackhi_epi16(_p01, _p23);
 
-#if __AVXVNNIINT8__
-#else // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else // __AVXVNNIINT8__ && !__AVX512VNNI__
 
                     __m128i _v127 = _mm_set1_epi8(127);
                     _p0 = _mm_add_epi8(_p0, _v127);
                     _p1 = _mm_add_epi8(_p1, _v127);
 
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 
                     _mm_storeu_si128((__m128i*)pp, _p0);
                     _mm_storeu_si128((__m128i*)(pp + 16), _p1);
@@ -1560,8 +1538,8 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int v0 = uv0 % kernel_w;
                     int v1 = uv1 % kernel_w;
 
-                    int puv_offset0 = p0 * cstep + u0 * dilation_h * w + v0 * dilation_w;
-                    int puv_offset1 = p1 * cstep + u1 * dilation_h * w + v1 * dilation_w;
+                    size_t puv_offset0 = p0 * cstep + (size_t)(u0 * dilation_h * w + v0 * dilation_w);
+                    size_t puv_offset1 = p1 * cstep + (size_t)(u1 * dilation_h * w + v1 * dilation_w);
 
 #if __AVX2__
                     __m256i _vindex0 = _mm256_add_epi32(_dxy_offset, _mm256_set1_epi32(puv_offset0));
@@ -1581,14 +1559,20 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     __m128i _vindex2 = _mm_add_epi32(_dxy_offset0, _mm_set1_epi32(puv_offset1));
                     __m128i _vindex3 = _mm_add_epi32(_dxy_offset1, _mm_set1_epi32(puv_offset1));
 
-                    int offsets0[4];
-                    int offsets1[4];
-                    int offsets2[4];
-                    int offsets3[4];
-                    _mm_storeu_si128((__m128i*)offsets0, _vindex0);
-                    _mm_storeu_si128((__m128i*)offsets1, _vindex1);
-                    _mm_storeu_si128((__m128i*)offsets2, _vindex2);
-                    _mm_storeu_si128((__m128i*)offsets3, _vindex3);
+#ifdef _MSC_VER
+                    __declspec(align(16))
+#else
+                    __attribute__((aligned(16)))
+#endif
+                    int offsetsbuf[16];
+                    int* offsets0 = offsetsbuf;
+                    int* offsets1 = offsetsbuf + 4;
+                    int* offsets2 = offsetsbuf + 8;
+                    int* offsets3 = offsetsbuf + 12;
+                    _mm_store_si128((__m128i*)offsets0, _vindex0);
+                    _mm_store_si128((__m128i*)offsets1, _vindex1);
+                    _mm_store_si128((__m128i*)offsets2, _vindex2);
+                    _mm_store_si128((__m128i*)offsets3, _vindex3);
 
                     pp[0] = ((const signed char*)bottom_blob)[offsets0[0]];
                     pp[1] = ((const signed char*)bottom_blob)[offsets2[0]];
@@ -1618,24 +1602,34 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int u0 = uv0 / kernel_w;
                     int v0 = uv0 % kernel_w;
 
-                    int puv_offset0 = p0 * cstep + u0 * dilation_h * w + v0 * dilation_w;
+                    size_t puv_offset0 = p0 * cstep + (size_t)(u0 * dilation_h * w + v0 * dilation_w);
 
 #if __AVX2__
                     __m256i _vindex0 = _mm256_add_epi32(_dxy_offset, _mm256_set1_epi32(puv_offset0));
 
+#if __AVX512F__
+                    _mm256_mask_cvtepi32_storeu_epi8(pp, (__mmask8)-1, _mm256_i32gather_epi32((const int*)bottom_blob, _vindex0, sizeof(signed char)));
+#else
                     __m128i _p0 = _mm256_comp_cvtepi32_epi8(_mm256_i32gather_epi32((const int*)bottom_blob, _vindex0, sizeof(signed char)));
 
                     _mm_storel_epi64((__m128i*)pp, _p0);
+#endif
 
 #else // __AVX2__
 
                     __m128i _vindex0 = _mm_add_epi32(_dxy_offset0, _mm_set1_epi32(puv_offset0));
                     __m128i _vindex1 = _mm_add_epi32(_dxy_offset1, _mm_set1_epi32(puv_offset0));
 
-                    int offsets0[4];
-                    int offsets1[4];
-                    _mm_storeu_si128((__m128i*)offsets0, _vindex0);
-                    _mm_storeu_si128((__m128i*)offsets1, _vindex1);
+#ifdef _MSC_VER
+                    __declspec(align(16))
+#else
+                    __attribute__((aligned(16)))
+#endif
+                    int offsetsbuf[8];
+                    int* offsets0 = offsetsbuf;
+                    int* offsets1 = offsetsbuf + 4;
+                    _mm_store_si128((__m128i*)offsets0, _vindex0);
+                    _mm_store_si128((__m128i*)offsets1, _vindex1);
 
                     pp[0] = ((const signed char*)bottom_blob)[offsets0[0]];
                     pp[1] = ((const signed char*)bottom_blob)[offsets0[1]];
@@ -1661,7 +1655,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int u = uv / kernel_w;
                     int v = uv % kernel_w;
 
-                    int puv_offset = p * cstep + u * dilation_h * w + v * dilation_w;
+                    size_t puv_offset = p * cstep + (size_t)(u * dilation_h * w + v * dilation_w);
 
 #if __AVX2__
                     __m256i _vindex = _mm256_add_epi32(_dxy_offset, _mm256_set1_epi32(puv_offset));
@@ -1691,12 +1685,12 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     _r0 = _mm256_permute4x64_epi64(_r0, _MM_SHUFFLE(3, 1, 2, 0));
                     _r1 = _mm256_permute4x64_epi64(_r1, _MM_SHUFFLE(3, 1, 2, 0));
 
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                     __m256i _v127 = _mm256_set1_epi8(127);
                     _r0 = _mm256_add_epi8(_r0, _v127);
                     _r1 = _mm256_add_epi8(_r1, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 
 #else // __AVX512VNNI__ || __AVXVNNI__
 
@@ -1728,7 +1722,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
 
                     _mm256_storeu_si256((__m256i*)pp, _r0);
                     _mm256_storeu_si256((__m256i*)(pp + 32), _r1);
-#else  // __AVX2__
+#else // __AVX2__
 
                     __m128i _vindex0 = _mm_add_epi32(_dxy_offset0, _mm_set1_epi32(puv_offset));
                     __m128i _vindex1 = _mm_add_epi32(_dxy_offset1, _mm_set1_epi32(puv_offset));
@@ -1736,10 +1730,16 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     _vindex0 = _mm_comp_mullo_epi32(_vindex0, _mm_set1_epi32(8));
                     _vindex1 = _mm_comp_mullo_epi32(_vindex1, _mm_set1_epi32(8));
 
-                    int offsets0[4];
-                    int offsets1[4];
-                    _mm_storeu_si128((__m128i*)offsets0, _vindex0);
-                    _mm_storeu_si128((__m128i*)offsets1, _vindex1);
+#ifdef _MSC_VER
+                    __declspec(align(16))
+#else
+                    __attribute__((aligned(16)))
+#endif
+                    int offsetsbuf[8];
+                    int* offsets0 = offsetsbuf;
+                    int* offsets1 = offsetsbuf + 4;
+                    _mm_store_si128((__m128i*)offsets0, _vindex0);
+                    _mm_store_si128((__m128i*)offsets1, _vindex1);
 
                     __m128i _r0 = _mm_loadl_epi64((const __m128i*)((const signed char*)bottom_blob + offsets0[0]));
                     __m128i _r1 = _mm_loadl_epi64((const __m128i*)((const signed char*)bottom_blob + offsets0[1]));
@@ -1828,7 +1828,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
 
                     _r0 = _mm_shuffle_epi8(_r0, _mm_setr_epi8(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15));
 
-#if __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
 #else
                     __m128i _v127 = _mm_set1_epi8(127);
                     _r0 = _mm_add_epi8(_r0, _v127);
@@ -1849,8 +1849,8 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int v0 = uv0 % kernel_w;
                     int v1 = uv1 % kernel_w;
 
-                    int offset0 = dxy_offset + p0 * cstep + u0 * dilation_h * w + v0 * dilation_w;
-                    int offset1 = dxy_offset + p1 * cstep + u1 * dilation_h * w + v1 * dilation_w;
+                    size_t offset0 = dxy_offset + p0 * cstep + (size_t)(u0 * dilation_h * w + v0 * dilation_w);
+                    size_t offset1 = dxy_offset + p1 * cstep + (size_t)(u1 * dilation_h * w + v1 * dilation_w);
 
                     __m128i _r0 = _mm_loadl_epi64((const __m128i*)((const signed char*)bottom_blob + offset0));
                     __m128i _r1 = _mm_loadl_epi64((const __m128i*)((const signed char*)bottom_blob + offset1));
@@ -1865,7 +1865,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int u0 = uv0 / kernel_w;
                     int v0 = uv0 % kernel_w;
 
-                    int offset0 = dxy_offset + p0 * cstep + u0 * dilation_h * w + v0 * dilation_w;
+                    size_t offset0 = dxy_offset + p0 * cstep + (size_t)(u0 * dilation_h * w + v0 * dilation_w);
 
                     pp[0] = ((const signed char*)bottom_blob)[offset0];
                     pp[1] = ((const signed char*)bottom_blob)[offset0 + 1];
@@ -1885,7 +1885,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int u = uv / kernel_w;
                     int v = uv % kernel_w;
 
-                    int offset = (dxy_offset + p * cstep + u * dilation_h * w + v * dilation_w) * 8;
+                    size_t offset = (dxy_offset + p * cstep + (size_t)(u * dilation_h * w + v * dilation_w)) * 8;
 
                     __m128i _r0 = _mm_loadu_si128((const __m128i*)((const signed char*)bottom_blob + offset));
                     __m128i _r1 = _mm_loadu_si128((const __m128i*)((const signed char*)bottom_blob + offset + 16));
@@ -1907,12 +1907,12 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     // 0123
                     // 0123
 
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                     __m128i _v127 = _mm_set1_epi8(127);
                     _r0 = _mm_add_epi8(_r0, _v127);
                     _r1 = _mm_add_epi8(_r1, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 
 #else // __AVX512VNNI__ || __AVXVNNI__
 
@@ -1982,11 +1982,11 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
 
                     __m128i _p0123 = _mm_unpacklo_epi16(_p01, _p23);
 
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                     __m128i _v127 = _mm_set1_epi8(127);
                     _p0123 = _mm_add_epi8(_p0123, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 
                     _mm_storeu_si128((__m128i*)pp, _p0123);
 
@@ -2004,8 +2004,8 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int v0 = uv0 % kernel_w;
                     int v1 = uv1 % kernel_w;
 
-                    int puv_offset0 = p0 * cstep + u0 * dilation_h * w + v0 * dilation_w;
-                    int puv_offset1 = p1 * cstep + u1 * dilation_h * w + v1 * dilation_w;
+                    size_t puv_offset0 = p0 * cstep + (size_t)(u0 * dilation_h * w + v0 * dilation_w);
+                    size_t puv_offset1 = p1 * cstep + (size_t)(u1 * dilation_h * w + v1 * dilation_w);
 
                     __m128i _vindex0 = _mm_add_epi32(_dxy_offset, _mm_set1_epi32(puv_offset0));
                     __m128i _vindex1 = _mm_add_epi32(_dxy_offset, _mm_set1_epi32(puv_offset1));
@@ -2018,10 +2018,16 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
 
                     _mm_storel_epi64((__m128i*)pp, _p01);
 #else
-                    int offsets0[4];
-                    int offsets1[4];
-                    _mm_storeu_si128((__m128i*)offsets0, _vindex0);
-                    _mm_storeu_si128((__m128i*)offsets1, _vindex1);
+#ifdef _MSC_VER
+                    __declspec(align(16))
+#else
+                    __attribute__((aligned(16)))
+#endif
+                    int offsetsbuf[8];
+                    int* offsets0 = offsetsbuf;
+                    int* offsets1 = offsetsbuf + 4;
+                    _mm_store_si128((__m128i*)offsets0, _vindex0);
+                    _mm_store_si128((__m128i*)offsets1, _vindex1);
 
                     pp[0] = ((const signed char*)bottom_blob)[offsets0[0]];
                     pp[1] = ((const signed char*)bottom_blob)[offsets1[0]];
@@ -2042,17 +2048,26 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int u = uv / kernel_w;
                     int v = uv % kernel_w;
 
-                    int puv_offset = p * cstep + u * dilation_h * w + v * dilation_w;
+                    size_t puv_offset = p * cstep + (size_t)(u * dilation_h * w + v * dilation_w);
 
                     __m128i _vindex0 = _mm_add_epi32(_dxy_offset, _mm_set1_epi32(puv_offset));
 
 #if __AVX2__
+#if __AVX512F__
+                    _mm_mask_cvtepi32_storeu_epi8(pp, (__mmask8)-1, _mm_i32gather_epi32((const int*)bottom_blob, _vindex0, sizeof(signed char)));
+#else
                     __m128i _p0 = _mm_comp_cvtepi32_epi8(_mm_i32gather_epi32((const int*)bottom_blob, _vindex0, sizeof(signed char)));
 
                     _mm_store_ss((float*)pp, _mm_castsi128_ps(_p0));
+#endif
 #else
+#ifdef _MSC_VER
+                    __declspec(align(16))
+#else
+                    __attribute__((aligned(16)))
+#endif
                     int offsets[4];
-                    _mm_storeu_si128((__m128i*)offsets, _vindex0);
+                    _mm_store_si128((__m128i*)offsets, _vindex0);
 
                     pp[0] = ((const signed char*)bottom_blob)[offsets[0]];
                     pp[1] = ((const signed char*)bottom_blob)[offsets[1]];
@@ -2073,7 +2088,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int u = uv / kernel_w;
                     int v = uv % kernel_w;
 
-                    int puv_offset = p * cstep + u * dilation_h * w + v * dilation_w;
+                    size_t puv_offset = p * cstep + (size_t)(u * dilation_h * w + v * dilation_w);
 
                     __m128i _vindex = _mm_add_epi32(_dxy_offset, _mm_set1_epi32(puv_offset));
 
@@ -2087,11 +2102,11 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     _r01 = _mm256_shuffle_epi32(_r01, _MM_SHUFFLE(3, 1, 2, 0));
                     _r01 = _mm256_permute4x64_epi64(_r01, _MM_SHUFFLE(3, 1, 2, 0));
 
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                     __m256i _v127 = _mm256_set1_epi8(127);
                     _r01 = _mm256_add_epi8(_r01, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 
 #else // __AVX512VNNI__ || __AVXVNNI__
 
@@ -2111,10 +2126,15 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
 
                     _mm256_storeu_si256((__m256i*)pp, _r01);
 
-#else  // __AVX2__
+#else // __AVX2__
 
+#ifdef _MSC_VER
+                    __declspec(align(16))
+#else
+                    __attribute__((aligned(16)))
+#endif
                     int offsets[4];
-                    _mm_storeu_si128((__m128i*)offsets, _vindex);
+                    _mm_store_si128((__m128i*)offsets, _vindex);
 
                     __m128i _r0 = _mm_loadl_epi64((const __m128i*)((const signed char*)bottom_blob + offsets[0]));
                     __m128i _r1 = _mm_loadl_epi64((const __m128i*)((const signed char*)bottom_blob + offsets[1]));
@@ -2188,14 +2208,14 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
 
                     _r0 = _mm_shuffle_epi8(_r0, _mm_setr_epi8(0, 2, 4, 6, 1, 3, 5, 7, 0, 0, 0, 0, 0, 0, 0, 0));
 
-#if __AVXVNNIINT8__
-#else // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else // __AVXVNNIINT8__ && !__AVX512VNNI__
 
                     __m128i _v127 = _mm_set1_epi8(127);
 
                     _r0 = _mm_add_epi8(_r0, _v127);
 
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 
                     _mm_storel_epi64((__m128i*)pp, _r0);
 
@@ -2213,8 +2233,8 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int v0 = uv0 % kernel_w;
                     int v1 = uv1 % kernel_w;
 
-                    int offset0 = dxy_offset + p0 * cstep + u0 * dilation_h * w + v0 * dilation_w;
-                    int offset1 = dxy_offset + p1 * cstep + u1 * dilation_h * w + v1 * dilation_w;
+                    size_t offset0 = dxy_offset + p0 * cstep + (size_t)(u0 * dilation_h * w + v0 * dilation_w);
+                    size_t offset1 = dxy_offset + p1 * cstep + (size_t)(u1 * dilation_h * w + v1 * dilation_w);
 
                     const signed char* sptr0 = (const signed char*)bottom_blob + offset0;
                     const signed char* sptr1 = (const signed char*)bottom_blob + offset1;
@@ -2233,7 +2253,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int u0 = uv0 / kernel_w;
                     int v0 = uv0 % kernel_w;
 
-                    int offset0 = dxy_offset + p0 * cstep + u0 * dilation_h * w + v0 * dilation_w;
+                    size_t offset0 = dxy_offset + p0 * cstep + (size_t)(u0 * dilation_h * w + v0 * dilation_w);
 
                     const signed char* sptr0 = (const signed char*)bottom_blob + offset0;
 
@@ -2253,7 +2273,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int u = uv / kernel_w;
                     int v = uv % kernel_w;
 
-                    int offset = (dxy_offset + p * cstep + u * dilation_h * w + v * dilation_w) * 8;
+                    size_t offset = (dxy_offset + p * cstep + (size_t)(u * dilation_h * w + v * dilation_w)) * 8;
 
                     const signed char* sptr = (const signed char*)bottom_blob + offset;
 
@@ -2261,10 +2281,10 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
 
 #if __AVX512VNNI__ || __AVXVNNI__
                     _r0 = _mm_shuffle_epi32(_r0, _MM_SHUFFLE(3, 1, 2, 0));
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                     _r0 = _mm_add_epi8(_r0, _mm_set1_epi8(127));
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 #else  // __AVX512VNNI__ || __AVXVNNI__
 
                     // 00001111
@@ -2304,8 +2324,13 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                         _puv_offset = _mm_add_epi32(_p, _mm_add_epi32(_u, _v));
                     }
 
+#ifdef _MSC_VER
+                    __declspec(align(16))
+#else
+                    __attribute__((aligned(16)))
+#endif
                     int puv_offset[4];
-                    _mm_storeu_si128((__m128i*)puv_offset, _puv_offset);
+                    _mm_store_si128((__m128i*)puv_offset, _puv_offset);
 
                     int offset00 = dxy_offset0 + puv_offset[0];
                     int offset01 = dxy_offset1 + puv_offset[0];
@@ -2325,7 +2350,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     const signed char* sptr30 = (const signed char*)bottom_blob + offset30;
                     const signed char* sptr31 = (const signed char*)bottom_blob + offset31;
 
-#if __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
                     pp[0] = sptr00[0];
                     pp[1] = sptr10[0];
                     pp[2] = sptr20[0];
@@ -2334,7 +2359,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     pp[5] = sptr11[0];
                     pp[6] = sptr21[0];
                     pp[7] = sptr31[0];
-#else  // __AVXVNNIINT8__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                     pp[0] = sptr00[0] + 127;
                     pp[1] = sptr10[0] + 127;
                     pp[2] = sptr20[0] + 127;
@@ -2343,7 +2368,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     pp[5] = sptr11[0] + 127;
                     pp[6] = sptr21[0] + 127;
                     pp[7] = sptr31[0] + 127;
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
                     pp += 8;
                 }
 #endif // __AVX512VNNI__ || __AVXVNNI__
@@ -2358,8 +2383,8 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int v0 = uv0 % kernel_w;
                     int v1 = uv1 % kernel_w;
 
-                    int puv_offset0 = p0 * cstep + u0 * dilation_h * w + v0 * dilation_w;
-                    int puv_offset1 = p1 * cstep + u1 * dilation_h * w + v1 * dilation_w;
+                    size_t puv_offset0 = p0 * cstep + (size_t)(u0 * dilation_h * w + v0 * dilation_w);
+                    size_t puv_offset1 = p1 * cstep + (size_t)(u1 * dilation_h * w + v1 * dilation_w);
 
                     int offset00 = dxy_offset0 + puv_offset0;
                     int offset01 = dxy_offset1 + puv_offset0;
@@ -2385,8 +2410,8 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int u = uv / kernel_w;
                     int v = uv % kernel_w;
 
-                    int offset0 = dxy_offset0 + p * cstep + u * dilation_h * w + v * dilation_w;
-                    int offset1 = dxy_offset1 + p * cstep + u * dilation_h * w + v * dilation_w;
+                    size_t offset0 = dxy_offset0 + p * cstep + (size_t)(u * dilation_h * w + v * dilation_w);
+                    size_t offset1 = dxy_offset1 + p * cstep + (size_t)(u * dilation_h * w + v * dilation_w);
 
                     const signed char* sptr00 = (const signed char*)bottom_blob + offset0;
                     const signed char* sptr01 = (const signed char*)bottom_blob + offset1;
@@ -2406,8 +2431,8 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     int u = uv / kernel_w;
                     int v = uv % kernel_w;
 
-                    int offset0 = (dxy_offset0 + p * cstep + u * dilation_h * w + v * dilation_w) * 8;
-                    int offset1 = (dxy_offset1 + p * cstep + u * dilation_h * w + v * dilation_w) * 8;
+                    size_t offset0 = (dxy_offset0 + p * cstep + (size_t)(u * dilation_h * w + v * dilation_w)) * 8;
+                    size_t offset1 = (dxy_offset1 + p * cstep + (size_t)(u * dilation_h * w + v * dilation_w)) * 8;
 
                     const signed char* sptr0 = (const signed char*)bottom_blob + offset0;
                     const signed char* sptr1 = (const signed char*)bottom_blob + offset1;
@@ -2416,10 +2441,10 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     __m128i _r1 = _mm_loadl_epi64((const __m128i*)sptr1);
 #if __AVX512VNNI__ || __AVXVNNI__
                     __m128i _r01 = _mm_unpacklo_epi32(_r0, _r1);
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                     _r01 = _mm_add_epi8(_r01, _mm_set1_epi8(127));
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 #else  // __AVX512VNNI__ || __AVXVNNI__
                     __m128i _r01 = _mm_unpacklo_epi16(_r0, _r1);
 #endif // __AVX512VNNI__ || __AVXVNNI__
@@ -2464,8 +2489,13 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     _puv_offset = _mm_add_epi32(_p, _mm_add_epi32(_u, _v));
                 }
 
+#ifdef _MSC_VER
+                __declspec(align(16))
+#else
+                __attribute__((aligned(16)))
+#endif
                 int puv_offset[4];
-                _mm_storeu_si128((__m128i*)puv_offset, _puv_offset);
+                _mm_store_si128((__m128i*)puv_offset, _puv_offset);
 
                 int offset0 = dxy_offset + puv_offset[0];
                 int offset1 = dxy_offset + puv_offset[1];
@@ -2477,17 +2507,17 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                 const signed char* sptr2 = (const signed char*)bottom_blob + offset2;
                 const signed char* sptr3 = (const signed char*)bottom_blob + offset3;
 
-#if __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp[0] = sptr0[0];
                 pp[1] = sptr1[0];
                 pp[2] = sptr2[0];
                 pp[3] = sptr3[0];
-#else  // __AVXVNNIINT8__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp[0] = sptr0[0] + 127;
                 pp[1] = sptr1[0] + 127;
                 pp[2] = sptr2[0] + 127;
                 pp[3] = sptr3[0] + 127;
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp += 4;
             }
 #endif // __AVX512VNNI__ || __AVXVNNI__
@@ -2502,8 +2532,8 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                 int v0 = uv0 % kernel_w;
                 int v1 = uv1 % kernel_w;
 
-                int offset0 = dxy_offset + p0 * cstep + u0 * dilation_h * w + v0 * dilation_w;
-                int offset1 = dxy_offset + p1 * cstep + u1 * dilation_h * w + v1 * dilation_w;
+                size_t offset0 = dxy_offset + p0 * cstep + (size_t)(u0 * dilation_h * w + v0 * dilation_w);
+                size_t offset1 = dxy_offset + p1 * cstep + (size_t)(u1 * dilation_h * w + v1 * dilation_w);
 
                 const signed char* sptr0 = (const signed char*)bottom_blob + offset0;
                 const signed char* sptr1 = (const signed char*)bottom_blob + offset1;
@@ -2520,7 +2550,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                 int u = uv / kernel_w;
                 int v = uv % kernel_w;
 
-                int offset = dxy_offset + p * cstep + u * dilation_h * w + v * dilation_w;
+                size_t offset = dxy_offset + p * cstep + (size_t)(u * dilation_h * w + v * dilation_w);
 
                 const signed char* sptr0 = (const signed char*)bottom_blob + offset;
 
@@ -2539,16 +2569,16 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                 int u = uv / kernel_w;
                 int v = uv % kernel_w;
 
-                int offset = (dxy_offset + p * cstep + u * dilation_h * w + v * dilation_w) * 8;
+                size_t offset = (dxy_offset + p * cstep + (size_t)(u * dilation_h * w + v * dilation_w)) * 8;
 
                 const signed char* sptr = (const signed char*)bottom_blob + offset;
 
                 __m128i _r0 = _mm_loadl_epi64((const __m128i*)sptr);
 #if __AVX512VNNI__ || __AVXVNNI__
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 _r0 = _mm_add_epi8(_r0, _mm_set1_epi8(127));
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 #endif // __AVX512VNNI__ || __AVXVNNI__
                 _mm_storel_epi64((__m128i*)pp, _r0);
                 pp += 8;
@@ -2568,7 +2598,7 @@ static void convolution_im2col_input_tile_int8(const Mat& bottom_blob, Mat& B, i
     }
 #endif
 
-#if NCNN_RUNTIME_CPU && NCNN_AVXVNNIINT8 && __AVX__ && !__AVXVNNIINT8__ && !__AVX512VNNI__
+#if NCNN_RUNTIME_CPU && NCNN_AVXVNNIINT8 && __AVX__ && !__AVX512F__ && !__AVXVNNIINT8__ && !__AVX512VNNI__
     if (ncnn::cpu_support_x86_avx_vnni_int8())
     {
         convolution_im2col_input_tile_int8_avxvnniint8(bottom_blob, B, j, max_jj, k, max_kk, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h);
@@ -2576,7 +2606,7 @@ static void convolution_im2col_input_tile_int8(const Mat& bottom_blob, Mat& B, i
     }
 #endif
 
-#if NCNN_RUNTIME_CPU && NCNN_AVXVNNI && __AVX__ && !__AVXVNNI__ && !__AVXVNNIINT8__ && !__AVX512VNNI__
+#if NCNN_RUNTIME_CPU && NCNN_AVXVNNI && __AVX__ && !__AVX512F__ && !__AVXVNNI__ && !__AVXVNNIINT8__ && !__AVX512VNNI__
     if (ncnn::cpu_support_x86_avx_vnni())
     {
         convolution_im2col_input_tile_int8_avxvnni(bottom_blob, B, j, max_jj, k, max_kk, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h);
@@ -2655,15 +2685,24 @@ static void convolution_im2col_gemm_transform_kernel_int8(const Mat& kernel, Mat
         }
     }
 
-#if NCNN_AVX512VNNI || NCNN_AVXVNNI
     bool has_w_shift = false;
     if (TILE_K >= 4)
     {
-        has_w_shift = ncnn::cpu_support_x86_avx512_vnni() || ncnn::cpu_support_x86_avx_vnni();
-#if NCNN_AVXVNNIINT8
+#if __AVX512VNNI__ || (__AVXVNNI__ && !__AVXVNNIINT8__)
+        has_w_shift = true;
+#endif
+#if NCNN_RUNTIME_CPU && NCNN_AVX512VNNI && __AVX512F__ && !__AVX512VNNI__
+        if (ncnn::cpu_support_x86_avx512_vnni())
+            has_w_shift = true;
+#endif
+#if NCNN_RUNTIME_CPU && NCNN_AVXVNNI && __AVX__ && !__AVX512F__ && !__AVXVNNI__ && !__AVXVNNIINT8__ && !__AVX512VNNI__
+        if (ncnn::cpu_support_x86_avx_vnni())
+            has_w_shift = true;
+#endif
+#if NCNN_RUNTIME_CPU && NCNN_AVXVNNIINT8 && __AVX__ && !__AVX512F__ && !__AVXVNNIINT8__ && !__AVX512VNNI__
         if (ncnn::cpu_support_x86_avx_vnni_int8())
             has_w_shift = false;
-#endif // NCNN_AVXVNNIINT8
+#endif
     }
     if (has_w_shift)
     {
@@ -2671,7 +2710,6 @@ static void convolution_im2col_gemm_transform_kernel_int8(const Mat& kernel, Mat
         AT.create((TILE_K + w_shift_count * 4) * TILE_M, (K + TILE_K - 1) / TILE_K, (M + TILE_M - 1) / TILE_M, (size_t)1u, 1);
     }
     else
-#endif // NCNN_AVX512VNNI || NCNN_AVXVNNI
     {
         AT.create(TILE_K * TILE_M, (K + TILE_K - 1) / TILE_K, (M + TILE_M - 1) / TILE_M, (size_t)1u, 1);
     }
@@ -2705,8 +2743,8 @@ static void unpack_output_tile_int32(const Mat& topT, Mat& top_blob, int i, int 
 #endif
 
     const int out_elempack = top_blob.elempack;
-    // const int out_hstep = top_blob.dims == 3 ? (int)top_blob.cstep : top_blob.w;
-    const int out_hstep = top_blob.cstep;
+    // const size_t out_hstep = top_blob.dims == 3 ? top_blob.cstep : (size_t)top_blob.w;
+    const size_t out_hstep = top_blob.cstep;
 
     // NCNN_LOGE("unpack_output_tile_int32_to_fp32  %d %d %d %d   @%d", i, max_ii, j, max_jj, out_elempack);
 
@@ -3905,10 +3943,16 @@ static void unpack_output_tile_int32(const Mat& topT, Mat& top_blob, int i, int 
                     _mm256_i32scatter_epi32(p0, _vindex, _f0, sizeof(int));
                     _mm256_i32scatter_epi32(p0 + 1, _vindex, _f1, sizeof(int));
 #else
-                    int sum0[8];
-                    int sum1[8];
-                    _mm256_storeu_si256((__m256i*)sum0, _f0);
-                    _mm256_storeu_si256((__m256i*)sum1, _f1);
+#ifdef _MSC_VER
+                    __declspec(align(32))
+#else
+                    __attribute__((aligned(32)))
+#endif
+                    int sumbuf[16];
+                    int* sum0 = sumbuf;
+                    int* sum1 = sumbuf + 8;
+                    _mm256_store_si256((__m256i*)sum0, _f0);
+                    _mm256_store_si256((__m256i*)sum1, _f1);
 
                     p0[0] = sum0[0];
                     p0[1] = sum1[0];
@@ -3962,8 +4006,13 @@ static void unpack_output_tile_int32(const Mat& topT, Mat& top_blob, int i, int 
                     __m256i _vindex = _mm256_mullo_epi32(_mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7), _mm256_set1_epi32(out_hstep));
                     _mm256_i32scatter_epi32(p0, _vindex, _f0, sizeof(int));
 #else
+#ifdef _MSC_VER
+                    __declspec(align(32))
+#else
+                    __attribute__((aligned(32)))
+#endif
                     int sum0[8];
-                    _mm256_storeu_si256((__m256i*)sum0, _f0);
+                    _mm256_store_si256((__m256i*)sum0, _f0);
                     p0[0] = sum0[0];
                     p0[out_hstep] = sum0[1];
                     p0[out_hstep * 2] = sum0[2];
@@ -4238,10 +4287,16 @@ static void unpack_output_tile_int32(const Mat& topT, Mat& top_blob, int i, int 
                     _mm_i32scatter_epi32(p0, _vindex, _f0, sizeof(int));
                     _mm_i32scatter_epi32(p0 + 1, _vindex, _f1, sizeof(int));
 #else
-                    int sum0[4];
-                    int sum1[4];
-                    _mm_storeu_si128((__m128i*)sum0, _f0);
-                    _mm_storeu_si128((__m128i*)sum1, _f1);
+#ifdef _MSC_VER
+                    __declspec(align(16))
+#else
+                    __attribute__((aligned(16)))
+#endif
+                    int sumbuf[8];
+                    int* sum0 = sumbuf;
+                    int* sum1 = sumbuf + 4;
+                    _mm_store_si128((__m128i*)sum0, _f0);
+                    _mm_store_si128((__m128i*)sum1, _f1);
 
                     p0[0] = sum0[0];
                     p0[1] = sum1[0];
@@ -4274,8 +4329,13 @@ static void unpack_output_tile_int32(const Mat& topT, Mat& top_blob, int i, int 
                     __m128i _vindex = _mm_mullo_epi32(_mm_setr_epi32(0, 1, 2, 3), _mm_set1_epi32(out_hstep));
                     _mm_i32scatter_epi32(p0, _vindex, _f0, sizeof(int));
 #else
+#ifdef _MSC_VER
+                    __declspec(align(16))
+#else
+                    __attribute__((aligned(16)))
+#endif
                     int sum0[4];
-                    _mm_storeu_si128((__m128i*)sum0, _f0);
+                    _mm_store_si128((__m128i*)sum0, _f0);
                     p0[0] = sum0[0];
                     p0[out_hstep] = sum0[1];
                     p0[out_hstep * 2] = sum0[2];

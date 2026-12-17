@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2020 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2020 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #ifndef LAYER_GEMM_H
 #define LAYER_GEMM_H
@@ -33,6 +22,15 @@ public:
     virtual int forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 
 protected:
+    int resolve_broadcast_type_C(const Mat& C, int M, int N) const;
+
+#if NCNN_WEIGHT_QUANT
+    int forward_wq(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
+
+    bool is_block_int8() const;
+    bool use_wq_int8(const Option& opt) const;
+#endif
+
 #if NCNN_INT8
     int forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 #endif
@@ -55,11 +53,23 @@ public:
     int output_elemtype; // 0=auto 1=fp32
     int output_transpose;
 
-    int int8_scale_term;
+    union
+    {
+        int quantize_term;
+        int int8_scale_term;
+    };
 
     int constant_TILE_M;
     int constant_TILE_N;
     int constant_TILE_K;
+    int weight_rotation; // regular Hadamard group size, 0=none
+
+#if NCNN_WEIGHT_QUANT
+    int weight_bits;       // 0=unquantized or legacy int8, 4/6/8=quantized B
+    int weight_block_size; // 0=per output channel
+    int weight_scale_type; // 0=fp32 divisor 1=fp32 multiplier 2=fp16 multiplier
+    bool weight_has_input_scale;
+#endif // NCNN_WEIGHT_QUANT
 
     // constant A / B / C
     Mat A_data;
@@ -69,6 +79,18 @@ public:
 #if NCNN_INT8
     Mat A_data_int8_scales;
     float B_data_int8_scale;
+#endif
+
+#if NCNN_WEIGHT_QUANT
+    // block quantized constant B, one divisor per block as with the int8 scales
+    Mat B_data_quantize_scales;
+    // block quantized constant B with input scale, multiplied with A along K
+    Mat B_data_input_scales;
+
+    // quantize_term 900-902, these are multipliers as stored by the source format
+    // 900 keeps K / 32 little-endian fp16 values per output row as raw bytes [K / 32 * 2, N]
+    // 901 and 902 keep one fp32 value per output row [1, N]
+    Mat B_data_descales;
 #endif
 };
 

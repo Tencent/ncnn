@@ -140,6 +140,48 @@ Parameters:
 
 `moduleop` (Optional): list of modules to keep as one big operator, separated by ",". for example, `models.common.Focus,models.yolo.Detect`
 
+Both TorchScript and ExportedProgram conversion normalize floating-point inputs, weights and computations to FP32, including FP16, BF16 and FP64 models. Complex tensors use FP32 components (`complex64`); integer and bool operations retain their types. Floating-point weights in `pnnx.bin` are stored as FP32. The `fp16` option controls final ncnn and ONNX weight storage, not frontend computation precision. Dtype reinterpretation with `view(dtype)` is unsupported.
+
+# PyTorch ExportedProgram (.pt2)
+
+The converter also reads single-model `torch.export.save()` raw-storage archives produced by PyTorch 2.11 through 2.15. The frontend requires a build with LibTorch 2.11 or newer; older builds retain TorchScript conversion.
+
+```python
+program = torch.export.export(model.eval(), example_inputs)
+torch.export.save(program, "model.pt2")
+```
+
+```sh
+pnnx model.pt2 fp16=0
+```
+
+Static input shapes and dtypes come from the archive. The Python package also accepts `pnnx.convert("model.pt2", fp16=False)` without repeating them.
+
+Dynamic inputs require concrete samples through `inputshape` or `input`. A single sample specializes the input dimensions and known dependent shapes, enabling constant shape calculations and static optimization. Supply `inputshape2` or `input2` to retain the exported dynamic dimensions. Both samples must satisfy shared dimensions and range constraints.
+
+```sh
+pnnx model.pt2 inputshape=[2,3,224,224] fp16=0
+pnnx model.pt2 inputshape=[2,3,224,224] inputshape2=[4,3,224,224] fp16=0
+```
+
+The frontend supports CPU dense-strided inference with parameters, buffers, lifted tensors, storage views, specialized scalar inputs, and Tensor leaves from standard tuple/list/dict interfaces. Use the default optimization level of 2. Deterministic constant tensor subgraphs, including common factories, windows and masks, are folded before the public optimization passes. Uninitialized allocations and values involved in mutation remain runtime operations. Exported guards and runtime assertions are discarded; callers must satisfy the original model constraints and any specialized input shapes. Dynamic control flow is rejected.
+
+Legacy archive layouts, compressed model payloads, pickle weights, custom objects/operators/PyTrees, sparse or quantized tensors, non-Tensor outputs, external state writes, training and random operations are not supported. Raw exported programs do not need `run_decompositions()` before conversion. Local in-place operations are supported when their storage and alias relationships can be preserved; unsupported mutations are diagnosed during conversion.
+
+Scalar comparisons require representable thresholds under FP32 normalization. Storage-dependent operations such as `as_strided` require a provably valid layout. Alias effects needed by in-place operations are preserved, but Python tensor identity, output storage aliases and gradients are not part of the converted model's interface.
+
+The ncnn backend has narrower operator and dtype support than pnnx Python. Conversion uses the existing backend passes and diagnostics; successful pnnx Python inference does not imply that the generated ncnn model is supported.
+
+Run the focused tests from the pnnx build directory:
+
+```sh
+ctest --output-on-failure -j 4 -R '^test_pt2_'
+```
+
+The focused `tests/pt2` suite is registered only for builds with LibTorch 2.11 or newer, and its scripts require Python PyTorch 2.11 or newer. These tests compare generated Python results with PyTorch references and run supported models through ncnn.
+
+Root-directory operator tests retain their TorchScript checks and enable the additional pt2 checks based only on the Python PyTorch version (2.11 or newer). They do not check the converter's build version; pairing newer Python PyTorch with an older LibTorch build will fail at the pt2 step rather than skip it.
+
 # The pnnx.param format
 
 ### example
@@ -172,6 +214,8 @@ pnnx.Output     output      1 0 2
 * input operands : name list of all the input blob names, separated by space
 * output operands : name list of all the output blob names, separated by space
 * operator params : key=value pair list, separated by space, operator weights are prefixed by ```@``` symbol, tensor shapes are prefixed by ```#``` symbol, input parameter keys are prefixed by ```$```
+
+Parameter values preserve `None` separately from empty lists. Integer lists use `(1,2,3)` and an empty integer list uses `()` or `[]`. Typed empty float, string and complex lists use `[]f`, `[]s` and `[]c`, respectively, so their element types survive parsing and graph rewrites. Floating-point values also accept `nan`, `inf` and `-inf`.
 
 # The pnnx.bin format
 
@@ -498,7 +542,7 @@ TORCH_LIBRARY(upfirdn2d_op, m) {
 |nn.GroupNorm               | :heavy_check_mark: | :heavy_check_mark: |
 |nn.GRU                     | :heavy_check_mark: | :heavy_check_mark: |
 |nn.GRUCell                 |   |
-|nn.Hardshrink              | :heavy_check_mark: |
+|nn.Hardshrink              | :heavy_check_mark: | :heavy_check_mark: |
 |nn.Hardsigmoid             | :heavy_check_mark: | :heavy_check_mark: |
 |nn.Hardswish               | :heavy_check_mark: | :heavy_check_mark: |
 |nn.Hardtanh                | :heavy_check_mark: | :heavy_check_mark: |
@@ -545,6 +589,7 @@ TORCH_LIBRARY(upfirdn2d_op, m) {
 |nn.ReplicationPad1d        | :heavy_check_mark: | :heavy_check_mark: |
 |nn.ReplicationPad2d        | :heavy_check_mark: | :heavy_check_mark: |
 |nn.ReplicationPad3d        | :heavy_check_mark: |
+|nn.RMSNorm                 | :heavy_check_mark: | :heavy_check_mark: |
 |nn.RNN                     | :heavy_check_mark: | :heavy_check_mark:* |
 |nn.RNNBase                 |   |
 |nn.RNNCell                 |   |
@@ -556,7 +601,7 @@ TORCH_LIBRARY(upfirdn2d_op, m) {
 |nn.Softmax2d               | :heavy_check_mark: | :heavy_check_mark: |
 |nn.Softmin                 | :heavy_check_mark: |
 |nn.Softplus                | :heavy_check_mark: |
-|nn.Softshrink              | :heavy_check_mark: |
+|nn.Softshrink              | :heavy_check_mark: | :heavy_check_mark: |
 |nn.Softsign                | :heavy_check_mark: |
 |nn.SyncBatchNorm           |   |
 |nn.Tanh                    | :heavy_check_mark: | :heavy_check_mark: |
@@ -602,7 +647,6 @@ TORCH_LIBRARY(upfirdn2d_op, m) {
 |F.dropout2d                | :heavy_check_mark: | :heavy_check_mark: |
 |F.dropout3d                | :heavy_check_mark: | :heavy_check_mark: |
 |F.elu                      | :heavy_check_mark: | :heavy_check_mark: |
-|F.elu_                     | :heavy_check_mark: | :heavy_check_mark: |
 |F.embedding                | :heavy_check_mark: | :heavy_check_mark: |
 |F.embedding_bag            |  |
 |F.feature_alpha_dropout    | :heavy_check_mark: | :heavy_check_mark: |
@@ -614,16 +658,14 @@ TORCH_LIBRARY(upfirdn2d_op, m) {
 |F.grid_sample              | :heavy_check_mark: | :heavy_check_mark: |
 |F.group_norm               | :heavy_check_mark: | :heavy_check_mark: |
 |F.gumbel_softmax           |  |
-|F.hardshrink               | :heavy_check_mark: |
+|F.hardshrink               | :heavy_check_mark: | :heavy_check_mark: |
 |F.hardsigmoid              | :heavy_check_mark: | :heavy_check_mark: |
 |F.hardswish                | :heavy_check_mark: | :heavy_check_mark: |
 |F.hardtanh                 | :heavy_check_mark: | :heavy_check_mark: |
-|F.hardtanh_                | :heavy_check_mark: | :heavy_check_mark: |
 |F.instance_norm            | :heavy_check_mark: | :heavy_check_mark: |
 |F.interpolate              | :heavy_check_mark: | :heavy_check_mark: |
 |F.layer_norm               | :heavy_check_mark: | :heavy_check_mark: |
 |F.leaky_relu               | :heavy_check_mark: | :heavy_check_mark: |
-|F.leaky_relu_              | :heavy_check_mark: | :heavy_check_mark: |
 |F.linear                   | :heavy_check_mark: | :heavy_check_mark:* |
 |F.local_response_norm      | :heavy_check_mark: | :heavy_check_mark: |
 |F.logsigmoid               | :heavy_check_mark: | :heavy_check_mark: |
@@ -646,10 +688,9 @@ TORCH_LIBRARY(upfirdn2d_op, m) {
 |F.pixel_unshuffle          | :heavy_check_mark: | :heavy_check_mark: |
 |F.prelu                    | :heavy_check_mark: | :heavy_check_mark: |
 |F.relu                     | :heavy_check_mark: | :heavy_check_mark: |
-|F.relu_                    | :heavy_check_mark: | :heavy_check_mark: |
 |F.relu6                    | :heavy_check_mark: | :heavy_check_mark: |
+|F.rms_norm                 | :heavy_check_mark: | :heavy_check_mark: |
 |F.rrelu                    | :heavy_check_mark: |
-|F.rrelu_                   | :heavy_check_mark: |
 |F.scaled_dot_product_attention | :heavy_check_mark: |                |
 |F.selu                     | :heavy_check_mark: | :heavy_check_mark: |
 |F.sigmoid                  | :heavy_check_mark: | :heavy_check_mark: |
@@ -657,13 +698,98 @@ TORCH_LIBRARY(upfirdn2d_op, m) {
 |F.softmax                  | :heavy_check_mark: | :heavy_check_mark: |
 |F.softmin                  | :heavy_check_mark: |
 |F.softplus                 | :heavy_check_mark: |
-|F.softshrink               | :heavy_check_mark: |
+|F.softshrink               | :heavy_check_mark: | :heavy_check_mark: |
 |F.softsign                 | :heavy_check_mark: |
 |F.tanh                     | :heavy_check_mark: | :heavy_check_mark: |
 |F.tanhshrink               | :heavy_check_mark: |
 |F.threshold                | :heavy_check_mark: |
-|F.threshold_               | :heavy_check_mark: |
 |F.unfold                   | :heavy_check_mark: | :heavy_check_mark: |
 |F.upsample                 | :heavy_check_mark: | :heavy_check_mark: |
 |F.upsample_bilinear        | :heavy_check_mark: | :heavy_check_mark: |
 |F.upsample_nearest         | :heavy_check_mark: | :heavy_check_mark: |
+
+# Supported ONNX operator status
+
+| onnx        | Is Supported | Export to ncnn | Note |
+|---------------------------|----|---|---|
+|Abs                        | :heavy_check_mark: | :heavy_check_mark: |
+|Acos                       | :heavy_check_mark: | :heavy_check_mark: |
+|Add                        | :heavy_check_mark: | :heavy_check_mark: |
+|Asin                       | :heavy_check_mark: | :heavy_check_mark: |
+|Atan                       | :heavy_check_mark: | :heavy_check_mark: |
+|AveragePool                | :heavy_check_mark: | :heavy_check_mark: |
+|BatchNormalization         | :heavy_check_mark: | :heavy_check_mark: | only training_mode=0 |
+|Ceil                       | :heavy_check_mark: | :heavy_check_mark: |
+|Celu                       | :heavy_check_mark: | :heavy_check_mark: |
+|Clip                       | :heavy_check_mark: | :heavy_check_mark: |
+|Concat                     | :heavy_check_mark: | :heavy_check_mark: |
+|Constant                   | :heavy_check_mark: | :heavy_check_mark: |
+|Conv                       | :heavy_check_mark: | :heavy_check_mark: |
+|ConvTranspose              | :heavy_check_mark: | :heavy_check_mark: | no auto_pad=SAME |
+|Cos                        | :heavy_check_mark: | :heavy_check_mark: |
+|DepthToSpace               | :heavy_check_mark: | :heavy_check_mark: | only mode='CRD' |
+|Div                        | :heavy_check_mark: | :heavy_check_mark: |
+|Dropout                    | :heavy_check_mark: | :heavy_check_mark: |
+|Elu                        | :heavy_check_mark: | :heavy_check_mark: |
+|Erf                        |  |
+|Exp                        | :heavy_check_mark: | :heavy_check_mark: |
+|Flatten                    | :heavy_check_mark: | :heavy_check_mark: |
+|Floor                      | :heavy_check_mark: | :heavy_check_mark: |
+|GRU                        | :heavy_check_mark: | :heavy_check_mark: | with post squeeze/transpose+reshape |
+|Gelu                       | :heavy_check_mark: | :heavy_check_mark: |
+|Gemm                       | :heavy_check_mark: | :heavy_check_mark: |
+|GlobalAveragePool          | :heavy_check_mark: | :heavy_check_mark: |
+|GlobalMaxPool              | :heavy_check_mark: | :heavy_check_mark: |
+|GroupNormalization         | :heavy_check_mark: | :heavy_check_mark: |
+|HardSigmoid                | :heavy_check_mark: | :heavy_check_mark: |
+|HardSwish                  | :heavy_check_mark: | :heavy_check_mark: |
+|InstanceNormalization      | :heavy_check_mark: | :heavy_check_mark: |
+|LRN                        | :heavy_check_mark: | :heavy_check_mark: |
+|LSTM                       | :heavy_check_mark: | :heavy_check_mark: | with post squeeze/transpose+reshape |
+|LayerNormalization         | :heavy_check_mark: | :heavy_check_mark: |
+|LeakyRelu                  | :heavy_check_mark: | :heavy_check_mark: |
+|Log                        | :heavy_check_mark: | :heavy_check_mark: |
+|LogSoftmax                 | :heavy_check_mark: | :heavy_check_mark: |
+|MatMul                     | :heavy_check_mark: | :heavy_check_mark: |
+|Max                        | :heavy_check_mark: | :heavy_check_mark: |
+|MaxPool                    | :heavy_check_mark: | :heavy_check_mark: |
+|Min                        | :heavy_check_mark: | :heavy_check_mark: |
+|Mish                       | :heavy_check_mark: | :heavy_check_mark: |
+|Mul                        | :heavy_check_mark: | :heavy_check_mark: |
+|Neg                        | :heavy_check_mark: | :heavy_check_mark: |
+|PRelu                      | :heavy_check_mark: | :heavy_check_mark: |
+|Pad                        | :heavy_check_mark: | :heavy_check_mark: |
+|Pow                        | :heavy_check_mark: | :heavy_check_mark: |
+|RNN                        | :heavy_check_mark: | :heavy_check_mark: | with post squeeze/transpose+reshape |
+|Reciprocal                 | :heavy_check_mark: | :heavy_check_mark: |
+|ReduceL1                   | :heavy_check_mark: | :heavy_check_mark: |
+|ReduceL2                   | :heavy_check_mark: | :heavy_check_mark: |
+|ReduceLogSum               | :heavy_check_mark: | :heavy_check_mark: |
+|ReduceLogSumExp            | :heavy_check_mark: | :heavy_check_mark: |
+|ReduceMax                  | :heavy_check_mark: | :heavy_check_mark: |
+|ReduceMean                 | :heavy_check_mark: | :heavy_check_mark: |
+|ReduceMin                  | :heavy_check_mark: | :heavy_check_mark: |
+|ReduceProd                 | :heavy_check_mark: | :heavy_check_mark: | unroll axes |
+|ReduceSum                  | :heavy_check_mark: | :heavy_check_mark: |
+|ReduceSumSquare            | :heavy_check_mark: | :heavy_check_mark: |
+|Relu                       | :heavy_check_mark: | :heavy_check_mark: |
+|Reshape                    | :heavy_check_mark: | :heavy_check_mark: |
+|Resize                     | :heavy_check_mark: | :heavy_check_mark: |
+|RMSNormalization           | :heavy_check_mark: | :heavy_check_mark: |
+|Selu                       | :heavy_check_mark: | :heavy_check_mark: |
+|Shrink                     | :heavy_check_mark: | :heavy_check_mark: | only bias==0/lambda |
+|Sigmoid                    | :heavy_check_mark: | :heavy_check_mark: |
+|Sin                        | :heavy_check_mark: | :heavy_check_mark: |
+|Slice                      | :heavy_check_mark: | :heavy_check_mark: |
+|Softmax                    | :heavy_check_mark: | :heavy_check_mark: |
+|Softplus                   | :heavy_check_mark: | :heavy_check_mark: |
+|Split                      | :heavy_check_mark: | :heavy_check_mark: |
+|Sqrt                       | :heavy_check_mark: | :heavy_check_mark: |
+|Squeeze                    | :heavy_check_mark: | :heavy_check_mark: |
+|Sub                        | :heavy_check_mark: | :heavy_check_mark: |
+|Sum                        | :heavy_check_mark: | :heavy_check_mark: |
+|Tan                        | :heavy_check_mark: | :heavy_check_mark: |
+|Tanh                       | :heavy_check_mark: | :heavy_check_mark: |
+|Transpose                  | :heavy_check_mark: | :heavy_check_mark: |
+|Unsqueeze                  | :heavy_check_mark: | :heavy_check_mark: | unroll axes |
+|Upsample                   |  |

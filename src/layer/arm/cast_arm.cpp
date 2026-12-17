@@ -1,22 +1,15 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2019 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2019 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "cast_arm.h"
 
 #if __ARM_NEON
 #include <arm_neon.h>
 #endif // __ARM_NEON
+
+#if __ARM_FEATURE_SVE
+#include <arm_sve.h>
+#endif // __ARM_FEATURE_SVE
 
 #include "arm_usability.h"
 #include "cpu.h"
@@ -29,6 +22,9 @@ namespace ncnn {
 Cast_arm::Cast_arm()
 {
     support_packing = true;
+#if __ARM_FEATURE_SVE
+    support_any_packing = true;
+#endif // __ARM_FEATURE_SVE
 #if NCNN_ARM82
     support_fp16_storage = cpu_support_arm_asimdhp();
 #endif
@@ -51,14 +47,17 @@ int Cast_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) 
     int dims = bottom_blob.dims;
     size_t elemsize = bottom_blob.elemsize;
     int elempack = bottom_blob.elempack;
+    int batch = bottom_blob.n;
 
     size_t out_elemsize = elemsize;
     if (type_to == 1)
     {
+#if !__ARM_FEATURE_SVE
         if (type_from == 3)
         {
-            Cast::forward(bottom_blob, top_blob, opt);
+            return Cast::forward(bottom_blob, top_blob, opt);
         }
+#endif // !__ARM_FEATURE_SVE
 
         // float32
         out_elemsize = 4 * elempack;
@@ -80,21 +79,13 @@ int Cast_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) 
     }
 
     if (dims == 1)
-    {
-        top_blob.create(w, out_elemsize, elempack, opt.blob_allocator);
-    }
+        top_blob.create(w, out_elemsize, elempack, batch, opt.blob_allocator);
     else if (dims == 2)
-    {
-        top_blob.create(w, h, out_elemsize, elempack, opt.blob_allocator);
-    }
+        top_blob.create(w, h, out_elemsize, elempack, batch, opt.blob_allocator);
     else if (dims == 3)
-    {
-        top_blob.create(w, h, channels, out_elemsize, elempack, opt.blob_allocator);
-    }
+        top_blob.create(w, h, channels, out_elemsize, elempack, batch, opt.blob_allocator);
     else if (dims == 4)
-    {
-        top_blob.create(w, h, d, channels, out_elemsize, elempack, opt.blob_allocator);
-    }
+        top_blob.create(w, h, d, channels, out_elemsize, elempack, batch, opt.blob_allocator);
     if (top_blob.empty())
         return -100;
 
@@ -102,37 +93,50 @@ int Cast_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) 
 
     if (type_from == 1 && type_to == 2)
     {
-        cast_fp32_to_fp16_neon(bottom_blob, top_blob, opt);
+        cast_fp32_to_fp16(bottom_blob, top_blob, opt);
     }
 
     if (type_from == 2 && type_to == 1)
     {
-        cast_fp16_to_fp32_neon(bottom_blob, top_blob, opt);
+        cast_fp16_to_fp32(bottom_blob, top_blob, opt);
     }
 
     if (type_from == 3 && type_to == 1)
     {
+        const int total_bc = batch * channels;
         #pragma omp parallel for num_threads(opt.num_threads)
-        for (int q = 0; q < channels; q++)
+        for (int bc = 0; bc < total_bc; bc++)
         {
-            const signed char* ptr = bottom_blob.channel(q);
-            float* outptr = top_blob.channel(q);
+            int b = bc / channels;
+            int q = bc % channels;
+            const signed char* ptr = bottom_blob.batch(b).channel(q);
+            float* outptr = top_blob.batch(b).channel(q);
 
+#if __ARM_FEATURE_SVE
+            const int packn = svcntw();
+            for (int i = 0; i < size; i += packn)
+            {
+                const svbool_t _pg = svwhilelt_b32((unsigned int)i, (unsigned int)size);
+                svint32_t _p = svld1sb_s32(_pg, ptr + i);
+                svst1_f32(_pg, outptr + i, svcvt_f32_s32_x(_pg, _p));
+            }
+#else
             for (int i = 0; i < size; i++)
             {
                 outptr[i] = (float)ptr[i];
             }
+#endif // __ARM_FEATURE_SVE
         }
     }
 
     if (type_from == 1 && type_to == 4)
     {
-        cast_fp32_to_bf16_neon(bottom_blob, top_blob, opt);
+        cast_fp32_to_bf16(bottom_blob, top_blob, opt);
     }
 
     if (type_from == 4 && type_to == 1)
     {
-        cast_bf16_to_fp32_neon(bottom_blob, top_blob, opt);
+        cast_bf16_to_fp32(bottom_blob, top_blob, opt);
     }
 
     return 0;

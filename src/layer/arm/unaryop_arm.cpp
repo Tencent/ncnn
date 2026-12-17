@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2019 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2019 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "unaryop_arm.h"
 
@@ -20,13 +9,25 @@
 #if __ARM_NEON
 #include <arm_neon.h>
 #include "neon_mathfun.h"
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#include "neon_mathfun_fp16s.h"
+#endif
 #endif // __ARM_NEON
+
+#if (__ARM_FEATURE_MVE & 2)
+#include <arm_mve.h>
+#include "mve_mathfun.h"
+#endif // (__ARM_FEATURE_MVE & 2)
 
 #include "arm_usability.h"
 
 #include "cpu.h"
 
 namespace ncnn {
+
+#if NCNN_ARM82
+#include "unaryop_fp16s.h"
+#endif
 
 UnaryOp_arm::UnaryOp_arm()
 {
@@ -79,11 +80,21 @@ static int unary_op_inplace(Mat& a, const Option& opt)
             ptr += 4;
         }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = vld1q_f32(ptr + i);
+            _p = op.func_pack4(_p);
+            vst1q_p_f32(ptr + i, _p, _mask);
+        }
+#else
         for (; i < size; i++)
         {
             *ptr = op.func(*ptr);
             ptr++;
         }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     return 0;
@@ -97,12 +108,12 @@ struct unary_op_abs
     {
         return (float)fabsf(x);
     }
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
     float32x4_t func_pack4(const float32x4_t& x) const
     {
         return vabsq_f32(x);
     }
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 };
 
 struct unary_op_neg
@@ -111,12 +122,12 @@ struct unary_op_neg
     {
         return -x;
     }
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
     float32x4_t func_pack4(const float32x4_t& x) const
     {
         return vnegq_f32(x);
     }
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 };
 
 struct unary_op_floor
@@ -125,18 +136,18 @@ struct unary_op_floor
     {
         return (float)floorf(x);
     }
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
     float32x4_t func_pack4(const float32x4_t& x) const
     {
-#if __aarch64__
+#if __aarch64__ || (__ARM_FEATURE_MVE & 2)
         return vrndmq_f32(x);
-#else  // __aarch64__
+#else  // __aarch64__ || (__ARM_FEATURE_MVE & 2)
         int32x4_t _xi = vcvtq_s32_f32(x);
         uint32x4_t _mask = vcgtq_f32(vcvtq_f32_s32(_xi), x);
         return vcvtq_f32_s32(vaddq_s32(_xi, vreinterpretq_s32_u32(_mask)));
-#endif // __aarch64__
+#endif // __aarch64__ || (__ARM_FEATURE_MVE & 2)
     }
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 };
 
 struct unary_op_ceil
@@ -145,18 +156,18 @@ struct unary_op_ceil
     {
         return (float)ceilf(x);
     }
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
     float32x4_t func_pack4(const float32x4_t& x) const
     {
-#if __aarch64__
+#if __aarch64__ || (__ARM_FEATURE_MVE & 2)
         return vrndpq_f32(x);
-#else  // __aarch64__
+#else  // __aarch64__ || (__ARM_FEATURE_MVE & 2)
         int32x4_t _xi = vcvtq_s32_f32(x);
         uint32x4_t _mask = vcgtq_f32(x, vcvtq_f32_s32(_xi));
         return vcvtq_f32_s32(vsubq_s32(_xi, vreinterpretq_s32_u32(_mask)));
-#endif // __aarch64__
+#endif // __aarch64__ || (__ARM_FEATURE_MVE & 2)
     }
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 };
 
 struct unary_op_square
@@ -165,12 +176,12 @@ struct unary_op_square
     {
         return x * x;
     }
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
     float32x4_t func_pack4(const float32x4_t& x) const
     {
         return vmulq_f32(x, x);
     }
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 };
 
 struct unary_op_sqrt
@@ -179,19 +190,12 @@ struct unary_op_sqrt
     {
         return (float)sqrtf(x);
     }
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
     float32x4_t func_pack4(const float32x4_t& x) const
     {
-#if __aarch64__
-        return vsqrtq_f32(x);
-#else
-        float32x4_t _reciprocal = vrsqrteq_f32(x);
-        _reciprocal = vmulq_f32(vrsqrtsq_f32(vmulq_f32(x, _reciprocal), _reciprocal), _reciprocal);
-        // _reciprocal = vmulq_f32(vrsqrtsq_f32(vmulq_f32(x, _reciprocal), _reciprocal), _reciprocal);
-        return vmulq_f32(x, _reciprocal);
-#endif
+        return sqrt_ps(x);
     }
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 };
 
 struct unary_op_rsqrt
@@ -208,6 +212,11 @@ struct unary_op_rsqrt
         // _reciprocal = vmulq_f32(vrsqrtsq_f32(vmulq_f32(x, _reciprocal), _reciprocal), _reciprocal);
         return _reciprocal;
     }
+#elif (__ARM_FEATURE_MVE & 2)
+    float32x4_t func_pack4(const float32x4_t& x) const
+    {
+        return rsqrt_ps(x);
+    }
 #endif // __ARM_NEON
 };
 
@@ -217,12 +226,12 @@ struct unary_op_exp
     {
         return (float)expf(x);
     }
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
     float32x4_t func_pack4(const float32x4_t& x) const
     {
         return exp_ps(x);
     }
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 };
 
 struct unary_op_log
@@ -231,12 +240,12 @@ struct unary_op_log
     {
         return (float)logf(x);
     }
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
     float32x4_t func_pack4(const float32x4_t& x) const
     {
         return log_ps(x);
     }
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 };
 
 struct unary_op_sin
@@ -245,12 +254,12 @@ struct unary_op_sin
     {
         return (float)sinf(x);
     }
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
     float32x4_t func_pack4(const float32x4_t& x) const
     {
         return sin_ps(x);
     }
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 };
 
 struct unary_op_cos
@@ -259,12 +268,12 @@ struct unary_op_cos
     {
         return (float)cosf(x);
     }
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
     float32x4_t func_pack4(const float32x4_t& x) const
     {
         return cos_ps(x);
     }
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 };
 
 struct unary_op_tan
@@ -273,12 +282,12 @@ struct unary_op_tan
     {
         return (float)tanf(x);
     }
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
     float32x4_t func_pack4(const float32x4_t& x) const
     {
         return tan_ps(x);
     }
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 };
 
 struct unary_op_asin
@@ -287,12 +296,12 @@ struct unary_op_asin
     {
         return (float)asinf(x);
     }
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
     float32x4_t func_pack4(const float32x4_t& x) const
     {
         return asin_ps(x);
     }
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 };
 
 struct unary_op_acos
@@ -301,12 +310,12 @@ struct unary_op_acos
     {
         return (float)acosf(x);
     }
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
     float32x4_t func_pack4(const float32x4_t& x) const
     {
         return acos_ps(x);
     }
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 };
 
 struct unary_op_atan
@@ -327,6 +336,11 @@ struct unary_op_atan
         tmp[3] = atanf(tmp[3]);
         return vld1q_f32(tmp);
     }
+#elif (__ARM_FEATURE_MVE & 2)
+    float32x4_t func_pack4(const float32x4_t& x) const
+    {
+        return atan_ps(x);
+    }
 #endif // __ARM_NEON
 };
 
@@ -344,6 +358,11 @@ struct unary_op_reciprocal
         // _reciprocal = vmulq_f32(vrecpsq_f32(x, _reciprocal), _reciprocal);
         return _reciprocal;
     }
+#elif (__ARM_FEATURE_MVE & 2)
+    float32x4_t func_pack4(const float32x4_t& x) const
+    {
+        return reciprocal_ps(x);
+    }
 #endif // __ARM_NEON
 };
 
@@ -353,12 +372,12 @@ struct unary_op_tanh
     {
         return (float)tanhf(x);
     }
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
     float32x4_t func_pack4(const float32x4_t& x) const
     {
         return tanh_ps(x);
     }
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 };
 
 struct unary_op_log10
@@ -367,12 +386,12 @@ struct unary_op_log10
     {
         return (float)log10f(x);
     }
-#if __ARM_NEON
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
     float32x4_t func_pack4(const float32x4_t& x) const
     {
-        return vmulq_f32(log_ps(x), vdupq_n_f32(0.434294481903));
+        return vmulq_n_f32(log_ps(x), 0.434294481903f);
     }
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 };
 
 struct unary_op_round
@@ -412,15 +431,12 @@ struct unary_op_round
         return y;
 #endif
     }
-#if __ARM_NEON
-#if __aarch64__
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
     float32x4_t func_pack4(const float32x4_t& x) const
     {
+#if __aarch64__ || (__ARM_FEATURE_MVE & 2)
         return vrndnq_f32(x);
-    }
-#else
-    float32x4_t func_pack4(const float32x4_t& x) const
-    {
+#else // __aarch64__ || (__ARM_FEATURE_MVE & 2)
 #if NCNN_GNU_INLINE_ASM
         float32x4_t y;
         float32x4_t _magic = vdupq_n_f32(12582912.f); // 1.5 * 2^23
@@ -447,10 +463,10 @@ struct unary_op_round
 #endif
         float32x4_t y = vld1q_f32(tmp);
         return y;
-#endif
+#endif // NCNN_GNU_INLINE_ASM
+#endif // __aarch64__ || (__ARM_FEATURE_MVE & 2)
     }
-#endif
-#endif // __ARM_NEON
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 };
 
 struct unary_op_trunc
@@ -459,16 +475,138 @@ struct unary_op_trunc
     {
         return (float)truncf(x);
     }
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+    float32x4_t func_pack4(const float32x4_t& x) const
+    {
+#if __aarch64__ || (__ARM_FEATURE_MVE & 2)
+        return vrndq_f32(x);
+#else  // __aarch64__ || (__ARM_FEATURE_MVE & 2)
+        return vcvtq_f32_s32(vcvtq_s32_f32(x));
+#endif // __aarch64__ || (__ARM_FEATURE_MVE & 2)
+    }
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+};
+
+struct unary_op_sign
+{
+    float func(const float& x) const
+    {
+        return x > 0.f ? 1.f : x < 0.f ? -1.f : 0.f;
+    }
 #if __ARM_NEON
     float32x4_t func_pack4(const float32x4_t& x) const
     {
-#if __aarch64__
-        return vrndq_f32(x);
-#else
-        return vcvtq_f32_s32(vcvtq_s32_f32(x));
-#endif
+        float32x4_t zero = vdupq_n_f32(0.f);
+        float32x4_t one = vdupq_n_f32(1.f);
+        uint32x4_t pos = vcgtq_f32(x, zero);
+        uint32x4_t neg = vcltq_f32(x, zero);
+        return vsubq_f32(vreinterpretq_f32_u32(vandq_u32(pos, vreinterpretq_u32_f32(one))), vreinterpretq_f32_u32(vandq_u32(neg, vreinterpretq_u32_f32(one))));
+    }
+#elif (__ARM_FEATURE_MVE & 2)
+    float32x4_t func_pack4(const float32x4_t& x) const
+    {
+        float32x4_t _p = vpselq_f32(vdupq_n_f32(1.f), vdupq_n_f32(0.f), vcmpgtq_n_f32(x, 0.f));
+        return vpselq_f32(vdupq_n_f32(-1.f), _p, vcmpltq_n_f32(x, 0.f));
     }
 #endif // __ARM_NEON
+};
+
+struct unary_op_expm1
+{
+    float func(const float& x) const
+    {
+        return (float)expm1f(x);
+    }
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+    float32x4_t func_pack4(const float32x4_t& x) const
+    {
+        return expm1_ps(x);
+    }
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+};
+
+struct unary_op_sinh
+{
+    float func(const float& x) const
+    {
+        return (float)sinhf(x);
+    }
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+    float32x4_t func_pack4(const float32x4_t& x) const
+    {
+        return sinh_ps(x);
+    }
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+};
+
+struct unary_op_asinh
+{
+    float func(const float& x) const
+    {
+        return (float)asinhf(x);
+    }
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+    float32x4_t func_pack4(const float32x4_t& x) const
+    {
+        return asinh_ps(x);
+    }
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+};
+
+struct unary_op_cosh
+{
+    float func(const float& x) const
+    {
+        return (float)coshf(x);
+    }
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+    float32x4_t func_pack4(const float32x4_t& x) const
+    {
+        return cosh_ps(x);
+    }
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+};
+
+struct unary_op_acosh
+{
+    float func(const float& x) const
+    {
+        return (float)acoshf(x);
+    }
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+    float32x4_t func_pack4(const float32x4_t& x) const
+    {
+        return acosh_ps(x);
+    }
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+};
+
+struct unary_op_atanh
+{
+    float func(const float& x) const
+    {
+        return (float)atanhf(x);
+    }
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+    float32x4_t func_pack4(const float32x4_t& x) const
+    {
+        return atanh_ps(x);
+    }
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+};
+
+struct unary_op_log1p
+{
+    float func(const float& x) const
+    {
+        return (float)log1pf(x);
+    }
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+    float32x4_t func_pack4(const float32x4_t& x) const
+    {
+        return log1p_ps(x);
+    }
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
 };
 
 } // namespace UnaryOp_arm_functor
@@ -549,8 +687,39 @@ int UnaryOp_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
     if (op_type == Operation_TRUNC)
         return unary_op_inplace<unary_op_trunc>(bottom_top_blob, opt);
 
+    if (op_type == Operation_SIGN)
+        return unary_op_inplace<unary_op_sign>(bottom_top_blob, opt);
+
+    if (op_type == Operation_EXPM1)
+        return unary_op_inplace<unary_op_expm1>(bottom_top_blob, opt);
+
+    if (op_type == Operation_SINH)
+        return unary_op_inplace<unary_op_sinh>(bottom_top_blob, opt);
+
+    if (op_type == Operation_ASINH)
+        return unary_op_inplace<unary_op_asinh>(bottom_top_blob, opt);
+
+    if (op_type == Operation_COSH)
+        return unary_op_inplace<unary_op_cosh>(bottom_top_blob, opt);
+
+    if (op_type == Operation_ACOSH)
+        return unary_op_inplace<unary_op_acosh>(bottom_top_blob, opt);
+
+    if (op_type == Operation_ATANH)
+        return unary_op_inplace<unary_op_atanh>(bottom_top_blob, opt);
+
+    if (op_type == Operation_LOG1P)
+        return unary_op_inplace<unary_op_log1p>(bottom_top_blob, opt);
+
     return 0;
 }
+
+#if NCNN_ARM82
+int UnaryOp_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
+{
+    return unaryop_fp16s(bottom_top_blob, op_type, opt);
+}
+#endif // NCNN_ARM82
 
 #if NCNN_BF16
 template<typename Op>
@@ -684,6 +853,30 @@ int UnaryOp_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) 
 
     if (op_type == Operation_TRUNC)
         return unary_op_inplace_bf16s<unary_op_trunc>(bottom_top_blob, opt);
+
+    if (op_type == Operation_SIGN)
+        return unary_op_inplace_bf16s<unary_op_sign>(bottom_top_blob, opt);
+
+    if (op_type == Operation_EXPM1)
+        return unary_op_inplace_bf16s<unary_op_expm1>(bottom_top_blob, opt);
+
+    if (op_type == Operation_SINH)
+        return unary_op_inplace_bf16s<unary_op_sinh>(bottom_top_blob, opt);
+
+    if (op_type == Operation_ASINH)
+        return unary_op_inplace_bf16s<unary_op_asinh>(bottom_top_blob, opt);
+
+    if (op_type == Operation_COSH)
+        return unary_op_inplace_bf16s<unary_op_cosh>(bottom_top_blob, opt);
+
+    if (op_type == Operation_ACOSH)
+        return unary_op_inplace_bf16s<unary_op_acosh>(bottom_top_blob, opt);
+
+    if (op_type == Operation_ATANH)
+        return unary_op_inplace_bf16s<unary_op_atanh>(bottom_top_blob, opt);
+
+    if (op_type == Operation_LOG1P)
+        return unary_op_inplace_bf16s<unary_op_log1p>(bottom_top_blob, opt);
 
     return 0;
 }

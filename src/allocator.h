@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2018 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2018 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #ifndef NCNN_ALLOCATOR_H
 #define NCNN_ALLOCATOR_H
@@ -67,8 +56,8 @@ static NCNN_FORCEINLINE size_t alignSize(size_t sz, int n)
 static NCNN_FORCEINLINE void* fastMalloc(size_t size)
 {
 #if _MSC_VER
-    return _aligned_malloc(size, NCNN_MALLOC_ALIGN);
-#elif (defined(__unix__) || defined(__APPLE__)) && _POSIX_C_SOURCE >= 200112L || (__ANDROID__ && __ANDROID_API__ >= 17)
+    return _aligned_malloc(size + NCNN_MALLOC_OVERREAD, NCNN_MALLOC_ALIGN);
+#elif ((defined(__unix__) || defined(__APPLE__)) && !defined(__ANDROID__)) || (__ANDROID__ && __ANDROID_API__ >= 17)
     void* ptr = 0;
     if (posix_memalign(&ptr, NCNN_MALLOC_ALIGN, size + NCNN_MALLOC_OVERREAD))
         ptr = 0;
@@ -91,7 +80,7 @@ static NCNN_FORCEINLINE void fastFree(void* ptr)
     {
 #if _MSC_VER
         _aligned_free(ptr);
-#elif (defined(__unix__) || defined(__APPLE__)) && _POSIX_C_SOURCE >= 200112L || (__ANDROID__ && __ANDROID_API__ >= 17)
+#elif ((defined(__unix__) || defined(__APPLE__)) && !defined(__ANDROID__)) || (__ANDROID__ && __ANDROID_API__ >= 17)
         free(ptr);
 #elif __ANDROID__ && __ANDROID_API__ < 17
         free(ptr);
@@ -232,12 +221,21 @@ public:
     VkDeviceMemory memory;
     void* mapped_ptr;
 
+    uint32_t memory_type_index;
+
     // buffer state, modified by command functions internally
     mutable VkAccessFlags access_flags;
     mutable VkPipelineStageFlags stage_flags;
 
     // initialize and modified by mat
     int refcount;
+
+    // storage type assigned by allocator
+    // 0 = device buffer
+    // 1 = host buffer
+    // 2 = cpu memory
+    // 3 = file mapping
+    int storage_type;
 };
 
 class NCNN_EXPORT VkImageMemory
@@ -254,6 +252,8 @@ public:
 
     VkDeviceMemory memory;
     void* mapped_ptr;
+
+    uint32_t memory_type_index;
 
     // the base offset assigned by allocator
     size_t bind_offset;
@@ -294,11 +294,16 @@ public:
     uint32_t reserved_type_index;
     bool mappable;
     bool coherent;
+    // HOST_CACHED. Reading write-combined (uncached) memory from the CPU is
+    // ~30x slower than cached, so downloads must not memcpy out of it.
+    bool cached;
 
 protected:
     VkBuffer create_buffer(size_t size, VkBufferUsageFlags usage);
+    VkBuffer create_import_host_buffer(size_t size, VkBufferUsageFlags usage);
     VkDeviceMemory allocate_memory(size_t size, uint32_t memory_type_index);
     VkDeviceMemory allocate_dedicated_memory(size_t size, uint32_t memory_type_index, VkImage image, VkBuffer buffer);
+    VkDeviceMemory allocate_import_host_memory(size_t size, uint32_t memory_type_index, void* host_ptr);
 
     VkImage create_image(int width, int height, int depth, VkFormat format, VkImageTiling tiling, VkImageUsageFlags usage);
     VkImageView create_imageview(VkImage image, VkFormat format);
@@ -332,8 +337,26 @@ class VkWeightAllocatorPrivate;
 class NCNN_EXPORT VkWeightAllocator : public VkAllocator
 {
 public:
-    explicit VkWeightAllocator(const VulkanDevice* vkdev, size_t preferred_block_size = 8 * 1024 * 1024); // 8M
+    explicit VkWeightAllocator(const VulkanDevice* vkdev, bool prefer_host_memory = false, size_t preferred_block_size = 8 * 1024 * 1024); // 8M
+    explicit VkWeightAllocator(const VulkanDevice* vkdev, size_t preferred_block_size)
+        : VkWeightAllocator(vkdev, false, preferred_block_size)
+    {
+    }
     virtual ~VkWeightAllocator();
+
+    // UTF-8, set before allocating weights; null or empty uses the system directory
+    void set_weight_file_directory(const char* path);
+
+    // configure before allocating weights
+    void set_weights_in_disk(bool enable);
+    // limit resident allocations, placing weights in loading order; zero disables a tier
+    void set_weight_memory_limit(size_t device_memory_limit, size_t host_memory_limit);
+
+    // flush and seal file weights after uploads complete
+    int finalize_weights();
+
+    // actual resident Vulkan and CPU host allocations, including padding; excludes temporary weights and file mappings
+    void get_weight_memory_usage(uint64_t& device_bytes, uint64_t& host_bytes) const;
 
 public:
     // release all blocks immediately
@@ -345,11 +368,15 @@ public:
     virtual VkImageMemory* fastMalloc(int w, int h, int c, size_t elemsize, int elempack);
     virtual void fastFree(VkImageMemory* ptr);
 
+    virtual int flush(VkBufferMemory* ptr);
+    virtual int invalidate(VkBufferMemory* ptr);
+
 private:
     VkWeightAllocator(const VkWeightAllocator&);
     VkWeightAllocator& operator=(const VkWeightAllocator&);
 
 private:
+    friend class VkWeightAllocatorPrivate;
     VkWeightAllocatorPrivate* const d;
 };
 

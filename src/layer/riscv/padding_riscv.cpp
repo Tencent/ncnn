@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2021 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2021 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "padding_riscv.h"
 
@@ -88,7 +77,7 @@ int Padding_riscv::forward(const Mat& bottom_blob, Mat& top_blob, const Option& 
         return forward_int8(bottom_blob, top_blob, opt);
 
 #if NCNN_ZFH
-    if (opt.use_fp16_storage && elembits == 16)
+    if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
         return forward_bf16s_fp16s(bottom_blob, top_blob, opt);
 #endif
 
@@ -244,13 +233,18 @@ int Padding_riscv::forward(const Mat& bottom_blob, Mat& top_blob, const Option& 
         opt_pack1.blob_allocator = opt.workspace_allocator;
 
         convert_packing(bottom_blob, bottom_blob_unpacked, 1, opt_pack1);
+        if (bottom_blob_unpacked.empty())
+            return -100;
     }
 
     Mat top_blob_unpacked;
     int ret = Padding::forward(bottom_blob_unpacked, top_blob_unpacked, opt);
 
     if (ret != 0)
+    {
+        top_blob.release();
         return ret;
+    }
 
     int out_elempack = 1;
 #if __riscv_vector
@@ -261,6 +255,8 @@ int Padding_riscv::forward(const Mat& bottom_blob, Mat& top_blob, const Option& 
 #endif
 
     convert_packing(top_blob_unpacked, top_blob, out_elempack, opt);
+    if (top_blob.empty())
+        return -100;
 
     return 0;
 }
@@ -300,7 +296,7 @@ int Padding_riscv::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, co
                 // *INDENT-OFF*
                 vuint16m1_t pad_value;
 #if NCNN_ZFH
-                if (opt.use_fp16_storage)
+                if (support_fp16_storage && opt.use_fp16_storage)
                 {
                     pad_value = __riscv_vmv_v_x_u16m1(value_fp16, vl);
                 }
@@ -341,7 +337,7 @@ int Padding_riscv::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, co
                 // *INDENT-OFF*
                 vuint16m1_t pad_value;
 #if NCNN_ZFH
-                if (opt.use_fp16_storage)
+                if (support_fp16_storage && opt.use_fp16_storage)
                 {
                     pad_value = __riscv_vmv_v_x_u16m1(value_fp16, vl);
                 }
@@ -389,7 +385,7 @@ int Padding_riscv::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, co
                     // *INDENT-OFF*
                     vuint16m1_t pad_value;
 #if NCNN_ZFH
-                    if (opt.use_fp16_storage)
+                    if (support_fp16_storage && opt.use_fp16_storage)
                     {
                         pad_value = per_channel_pad_data_size ? __riscv_vle16_v_u16m1((const unsigned short*)per_channel_pad_data_fp16 + q * packn, vl) : __riscv_vmv_v_x_u16m1(value_fp16, vl);
                     }
@@ -447,7 +443,7 @@ int Padding_riscv::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, co
                     // *INDENT-OFF*
                     vuint16m1_t pad_value;
 #if NCNN_ZFH
-                    if (opt.use_fp16_storage)
+                    if (support_fp16_storage && opt.use_fp16_storage)
                     {
                         pad_value = per_channel_pad_data_size ? __riscv_vle16_v_u16m1((const unsigned short*)per_channel_pad_data_fp16 + q * packn, vl) : __riscv_vmv_v_x_u16m1(value_fp16, vl);
                     }
@@ -495,12 +491,17 @@ int Padding_riscv::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, co
         opt_pack1.blob_allocator = opt.workspace_allocator;
 
         convert_packing(bottom_blob, bottom_blob_unpacked, 1, opt_pack1);
+        if (bottom_blob_unpacked.empty())
+            return -100;
     }
 
     Mat top_blob_unpacked;
     int ret = Padding::forward(bottom_blob_unpacked, top_blob_unpacked, opt);
     if (ret != 0)
+    {
+        top_blob.release();
         return ret;
+    }
 
     int out_elempack = 1;
 #if __riscv_vector
@@ -511,6 +512,8 @@ int Padding_riscv::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, co
 #endif
 
     convert_packing(top_blob_unpacked, top_blob, out_elempack, opt);
+    if (top_blob.empty())
+        return -100;
 
     return 0;
 }
@@ -669,12 +672,17 @@ int Padding_riscv::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Opt
         opt_pack1.blob_allocator = opt.workspace_allocator;
 
         convert_packing(bottom_blob, bottom_blob_unpacked, 1, opt_pack1);
+        if (bottom_blob_unpacked.empty())
+            return -100;
     }
 
     Mat top_blob_unpacked;
     int ret = Padding::forward(bottom_blob_unpacked, top_blob_unpacked, opt);
     if (ret != 0)
+    {
+        top_blob.release();
         return ret;
+    }
 
     int out_elempack = 1;
 #if __riscv_vector
@@ -685,6 +693,8 @@ int Padding_riscv::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Opt
 #endif
 
     convert_packing(top_blob_unpacked, top_blob, out_elempack, opt);
+    if (top_blob.empty())
+        return -100;
 
     return 0;
 }

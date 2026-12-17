@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2024 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2024 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "layernorm_arm.h"
 
@@ -24,6 +13,10 @@
 
 namespace ncnn {
 
+#if NCNN_ARM82
+#include "layernorm_fp16s.h"
+#endif
+
 LayerNorm_arm::LayerNorm_arm()
 {
 #if __ARM_NEON
@@ -32,6 +25,11 @@ LayerNorm_arm::LayerNorm_arm()
     support_fp16_storage = cpu_support_arm_asimdhp();
 #endif
 #endif // __ARM_NEON
+
+#if __ARM_FEATURE_SVE
+    if (cpu_arm_sve_vlenb() != 16)
+        support_packing = false;
+#endif // __ARM_FEATURE_SVE
 
 #if NCNN_BF16
     support_bf16_storage = true;
@@ -229,6 +227,7 @@ int LayerNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
     const int dims = bottom_top_blob.dims;
     const int w = bottom_top_blob.w;
     const int h = bottom_top_blob.h;
+    const int d = bottom_top_blob.d;
     const int channels = bottom_top_blob.c;
     const int elempack = bottom_top_blob.elempack;
 
@@ -277,8 +276,55 @@ int LayerNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
         }
     }
 
+    if (dims == 4)
+    {
+        if (affine_size == w)
+        {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < channels; q++)
+            {
+                for (int z = 0; z < d; z++)
+                {
+                    for (int i = 0; i < h; i++)
+                    {
+                        float* ptr = bottom_top_blob.channel(q).depth(z).row(i);
+                        layernorm(ptr, gamma_data, beta_data, eps, w, elempack);
+                    }
+                }
+            }
+        }
+        else if (affine_size == w * h)
+        {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < channels; q++)
+            {
+                for (int z = 0; z < d; z++)
+                {
+                    float* ptr = bottom_top_blob.channel(q).depth(z);
+                    layernorm(ptr, gamma_data, beta_data, eps, w * h, elempack);
+                }
+            }
+        }
+        else // if (affine_size == w * h * d)
+        {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < channels; q++)
+            {
+                float* ptr = bottom_top_blob.channel(q);
+                layernorm(ptr, gamma_data, beta_data, eps, w * h * d, elempack);
+            }
+        }
+    }
+
     return 0;
 }
+
+#if NCNN_ARM82
+int LayerNorm_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
+{
+    return layernorm_inplace_fp16s(bottom_top_blob, affine_size, eps, gamma_data, beta_data, opt);
+}
+#endif // NCNN_ARM82
 
 #if NCNN_BF16
 static void layernorm_bf16s(unsigned short* ptr, const float* gamma_ptr, const float* beta_ptr, float eps, int elemcount, int elempack)
@@ -462,6 +508,7 @@ int LayerNorm_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt
     const int dims = bottom_top_blob.dims;
     const int w = bottom_top_blob.w;
     const int h = bottom_top_blob.h;
+    const int d = bottom_top_blob.d;
     const int channels = bottom_top_blob.c;
     const int elempack = bottom_top_blob.elempack;
 
@@ -506,6 +553,46 @@ int LayerNorm_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt
             {
                 unsigned short* ptr = bottom_top_blob.channel(q);
                 layernorm_bf16s(ptr, gamma_data, beta_data, eps, w * h, elempack);
+            }
+        }
+    }
+
+    if (dims == 4)
+    {
+        if (affine_size == w)
+        {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < channels; q++)
+            {
+                for (int z = 0; z < d; z++)
+                {
+                    for (int i = 0; i < h; i++)
+                    {
+                        unsigned short* ptr = bottom_top_blob.channel(q).depth(z).row<unsigned short>(i);
+                        layernorm_bf16s(ptr, gamma_data, beta_data, eps, w, elempack);
+                    }
+                }
+            }
+        }
+        else if (affine_size == w * h)
+        {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < channels; q++)
+            {
+                for (int z = 0; z < d; z++)
+                {
+                    unsigned short* ptr = bottom_top_blob.channel(q).depth(z);
+                    layernorm_bf16s(ptr, gamma_data, beta_data, eps, w * h, elempack);
+                }
+            }
+        }
+        else // if (affine_size == w * h * d)
+        {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < channels; q++)
+            {
+                unsigned short* ptr = bottom_top_blob.channel(q);
+                layernorm_bf16s(ptr, gamma_data, beta_data, eps, w * h * d, elempack);
             }
         }
     }

@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2024 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2024 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "unaryop_riscv.h"
 
@@ -53,6 +42,47 @@ static int unary_op_inplace_fp16s(Mat& a, const Option& opt)
             vfloat16m8_t _p = __riscv_vle16_v_f16m8(ptr, vl);
             _p = op(_p, vl);
             __riscv_vse16_v_f16m8(ptr, _p, vl);
+
+            ptr += vl;
+            n -= vl;
+        }
+#else  // __riscv_zvfh
+        for (int i = 0; i < size; i++)
+        {
+            ptr[i] = op(ptr[i]);
+        }
+#endif // __riscv_zvfh
+    }
+
+    return 0;
+}
+
+template<typename Op>
+static int unary_op_inplace_fp16s_m4(Mat& a, const Option& opt)
+{
+    Op op;
+
+    int w = a.w;
+    int h = a.h;
+    int d = a.d;
+    int channels = a.c;
+    int size = w * h * d;
+    int elempack = a.elempack;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < channels; q++)
+    {
+        __fp16* ptr = a.channel(q);
+
+#if __riscv_zvfh
+        int n = size * elempack;
+        while (n > 0)
+        {
+            size_t vl = __riscv_vsetvl_e16m4(n);
+
+            vfloat16m4_t _p = __riscv_vle16_v_f16m4(ptr, vl);
+            _p = op(_p, vl);
+            __riscv_vse16_v_f16m4(ptr, _p, vl);
 
             ptr += vl;
             n -= vl;
@@ -215,7 +245,7 @@ struct unary_op_log_fp16s
 struct unary_op_sin_fp16s
 {
 #if __riscv_zvfh
-    vfloat16m8_t operator()(const vfloat16m8_t& x, const size_t& vl) const
+    vfloat16m4_t operator()(const vfloat16m4_t& x, const size_t& vl) const
     {
         return sin_ps(x, vl);
     }
@@ -230,7 +260,7 @@ struct unary_op_sin_fp16s
 struct unary_op_cos_fp16s
 {
 #if __riscv_zvfh
-    vfloat16m8_t operator()(const vfloat16m8_t& x, const size_t& vl) const
+    vfloat16m4_t operator()(const vfloat16m4_t& x, const size_t& vl) const
     {
         return cos_ps(x, vl);
     }
@@ -245,16 +275,21 @@ struct unary_op_cos_fp16s
 struct unary_op_tan_fp16s
 {
 #if __riscv_zvfh
-    vfloat16m8_t operator()(const vfloat16m8_t& x, const size_t& vl) const
+    vfloat16m4_t operator()(const vfloat16m4_t& x, const size_t& vl) const
     {
-        // TODO rvv optimize
+#if __riscv_xtheadvector
         std::vector<__fp16> tmp(vl);
-        __riscv_vse16_v_f16m8(tmp.data(), x, vl);
+        __riscv_vse16_v_f16m4(tmp.data(), x, vl);
         for (size_t i = 0; i < vl; i++)
         {
             tmp[i] = (__fp16)tanf((float)tmp[i]);
         }
-        return __riscv_vle16_v_f16m8(tmp.data(), vl);
+        return __riscv_vle16_v_f16m4(tmp.data(), vl);
+#else
+        vfloat16m4_t sin_x, cos_x;
+        sincos_ps(x, &sin_x, &cos_x, vl);
+        return __riscv_vfdiv_vv_f16m4(sin_x, cos_x, vl);
+#endif
     }
 #else  // __riscv_zvfh
     __fp16 operator()(const __fp16& x) const
@@ -281,7 +316,7 @@ struct unary_op_asin_fp16s
 #else  // __riscv_zvfh
     __fp16 operator()(const __fp16& x) const
     {
-        return (__fp16)asin((float)x);
+        return (__fp16)asinf((float)x);
     }
 #endif // __riscv_zvfh
 };
@@ -303,7 +338,7 @@ struct unary_op_acos_fp16s
 #else  // __riscv_zvfh
     __fp16 operator()(const __fp16& x) const
     {
-        return (__fp16)acos((float)x);
+        return (__fp16)acosf((float)x);
     }
 #endif // __riscv_zvfh
 };
@@ -325,7 +360,7 @@ struct unary_op_atan_fp16s
 #else  // __riscv_zvfh
     __fp16 operator()(const __fp16& x) const
     {
-        return (__fp16)atan((float)x);
+        return (__fp16)atanf((float)x);
     }
 #endif // __riscv_zvfh
 };
@@ -428,6 +463,130 @@ struct unary_op_trunc_fp16s
 #endif // __riscv_zvfh
 };
 
+struct unary_op_sign_fp16s
+{
+#if __riscv_zvfh
+    vfloat16m8_t operator()(const vfloat16m8_t& x, const size_t& vl) const
+    {
+        vbool2_t pos = __riscv_vmfgt_vf_f16m8_b2(x, (__fp16)0.f, vl);
+        vbool2_t neg = __riscv_vmflt_vf_f16m8_b2(x, (__fp16)0.f, vl);
+        vfloat16m8_t zero = __riscv_vfmv_v_f_f16m8((__fp16)0.f, vl);
+        zero = __riscv_vfmerge_vfm_f16m8(zero, (__fp16)1.f, pos, vl);
+        return __riscv_vfmerge_vfm_f16m8(zero, (__fp16)-1.f, neg, vl);
+    }
+#else
+    __fp16 operator()(const __fp16& x) const
+    {
+        return x > (__fp16)0.f ? (__fp16)1.f : x < (__fp16)0.f ? (__fp16)-1.f : (__fp16)0.f;
+    }
+#endif
+};
+
+struct unary_op_expm1_fp16s
+{
+#if __riscv_zvfh
+    vfloat16m8_t operator()(const vfloat16m8_t& x, const size_t& vl) const
+    {
+        return expm1_ps(x, vl);
+    }
+#else
+    __fp16 operator()(const __fp16& x) const
+    {
+        return (__fp16)expm1f((float)x);
+    }
+#endif
+};
+
+struct unary_op_sinh_fp16s
+{
+#if __riscv_zvfh
+    vfloat16m4_t operator()(const vfloat16m4_t& x, const size_t& vl) const
+    {
+        return sinh_ps(x, vl);
+    }
+#else
+    __fp16 operator()(const __fp16& x) const
+    {
+        return (__fp16)sinhf((float)x);
+    }
+#endif
+};
+
+struct unary_op_asinh_fp16s
+{
+#if __riscv_zvfh
+    vfloat16m4_t operator()(const vfloat16m4_t& x, const size_t& vl) const
+    {
+        return asinh_ps(x, vl);
+    }
+#else
+    __fp16 operator()(const __fp16& x) const
+    {
+        return (__fp16)asinhf((float)x);
+    }
+#endif
+};
+
+struct unary_op_cosh_fp16s
+{
+#if __riscv_zvfh
+    vfloat16m4_t operator()(const vfloat16m4_t& x, const size_t& vl) const
+    {
+        return cosh_ps(x, vl);
+    }
+#else
+    __fp16 operator()(const __fp16& x) const
+    {
+        return (__fp16)coshf((float)x);
+    }
+#endif
+};
+
+struct unary_op_acosh_fp16s
+{
+#if __riscv_zvfh
+    vfloat16m4_t operator()(const vfloat16m4_t& x, const size_t& vl) const
+    {
+        return acosh_ps(x, vl);
+    }
+#else
+    __fp16 operator()(const __fp16& x) const
+    {
+        return (__fp16)acoshf((float)x);
+    }
+#endif
+};
+
+struct unary_op_atanh_fp16s
+{
+#if __riscv_zvfh
+    vfloat16m4_t operator()(const vfloat16m4_t& x, const size_t& vl) const
+    {
+        return atanh_ps(x, vl);
+    }
+#else
+    __fp16 operator()(const __fp16& x) const
+    {
+        return (__fp16)atanhf((float)x);
+    }
+#endif
+};
+
+struct unary_op_log1p_fp16s
+{
+#if __riscv_zvfh
+    vfloat16m4_t operator()(const vfloat16m4_t& x, const size_t& vl) const
+    {
+        return log1p_ps(x, vl);
+    }
+#else
+    __fp16 operator()(const __fp16& x) const
+    {
+        return (__fp16)log1pf((float)x);
+    }
+#endif
+};
+
 } // namespace UnaryOp_riscv_functor
 
 int UnaryOp_riscv::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
@@ -462,13 +621,13 @@ int UnaryOp_riscv::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt
         return unary_op_inplace_fp16s<unary_op_log_fp16s>(bottom_top_blob, opt);
 
     if (op_type == Operation_SIN)
-        return unary_op_inplace_fp16s<unary_op_sin_fp16s>(bottom_top_blob, opt);
+        return unary_op_inplace_fp16s_m4<unary_op_sin_fp16s>(bottom_top_blob, opt);
 
     if (op_type == Operation_COS)
-        return unary_op_inplace_fp16s<unary_op_cos_fp16s>(bottom_top_blob, opt);
+        return unary_op_inplace_fp16s_m4<unary_op_cos_fp16s>(bottom_top_blob, opt);
 
     if (op_type == Operation_TAN)
-        return unary_op_inplace_fp16s<unary_op_tan_fp16s>(bottom_top_blob, opt);
+        return unary_op_inplace_fp16s_m4<unary_op_tan_fp16s>(bottom_top_blob, opt);
 
     if (op_type == Operation_ASIN)
         return unary_op_inplace_fp16s<unary_op_asin_fp16s>(bottom_top_blob, opt);
@@ -504,6 +663,30 @@ int UnaryOp_riscv::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt
 
     if (op_type == Operation_TRUNC)
         return unary_op_inplace_fp16s<unary_op_trunc_fp16s>(bottom_top_blob, opt);
+
+    if (op_type == Operation_SIGN)
+        return unary_op_inplace_fp16s<unary_op_sign_fp16s>(bottom_top_blob, opt);
+
+    if (op_type == Operation_EXPM1)
+        return unary_op_inplace_fp16s<unary_op_expm1_fp16s>(bottom_top_blob, opt);
+
+    if (op_type == Operation_SINH)
+        return unary_op_inplace_fp16s_m4<unary_op_sinh_fp16s>(bottom_top_blob, opt);
+
+    if (op_type == Operation_ASINH)
+        return unary_op_inplace_fp16s_m4<unary_op_asinh_fp16s>(bottom_top_blob, opt);
+
+    if (op_type == Operation_COSH)
+        return unary_op_inplace_fp16s_m4<unary_op_cosh_fp16s>(bottom_top_blob, opt);
+
+    if (op_type == Operation_ACOSH)
+        return unary_op_inplace_fp16s_m4<unary_op_acosh_fp16s>(bottom_top_blob, opt);
+
+    if (op_type == Operation_ATANH)
+        return unary_op_inplace_fp16s_m4<unary_op_atanh_fp16s>(bottom_top_blob, opt);
+
+    if (op_type == Operation_LOG1P)
+        return unary_op_inplace_fp16s_m4<unary_op_log1p_fp16s>(bottom_top_blob, opt);
 
     return 0;
 }

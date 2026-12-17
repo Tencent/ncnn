@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2018 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2018 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "allocator.h"
 
@@ -366,6 +355,7 @@ VkAllocator::VkAllocator(const VulkanDevice* _vkdev)
     reserved_type_index = (uint32_t)-1;
     mappable = false;
     coherent = false;
+    cached = false;
 }
 
 VkAllocator::~VkAllocator()
@@ -454,6 +444,34 @@ VkBuffer VkAllocator::create_buffer(size_t size, VkBufferUsageFlags usage)
     return buffer;
 }
 
+VkBuffer VkAllocator::create_import_host_buffer(size_t size, VkBufferUsageFlags usage)
+{
+    VkExternalMemoryBufferCreateInfo externalMemoryBufferCreateInfo;
+    externalMemoryBufferCreateInfo.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
+    externalMemoryBufferCreateInfo.pNext = 0;
+    externalMemoryBufferCreateInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+
+    VkBufferCreateInfo bufferCreateInfo;
+    bufferCreateInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bufferCreateInfo.pNext = &externalMemoryBufferCreateInfo;
+    bufferCreateInfo.flags = 0;
+    bufferCreateInfo.size = size;
+    bufferCreateInfo.usage = usage;
+    bufferCreateInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    bufferCreateInfo.queueFamilyIndexCount = 0;
+    bufferCreateInfo.pQueueFamilyIndices = 0;
+
+    VkBuffer buffer = 0;
+    VkResult ret = vkCreateBuffer(vkdev->vkdevice(), &bufferCreateInfo, 0, &buffer);
+    if (ret != VK_SUCCESS)
+    {
+        NCNN_LOGE("vkCreateBuffer failed %d", ret);
+        return 0;
+    }
+
+    return buffer;
+}
+
 VkDeviceMemory VkAllocator::allocate_memory(size_t size, uint32_t memory_type_index)
 {
     VkMemoryAllocateInfo memoryAllocateInfo;
@@ -487,6 +505,32 @@ VkDeviceMemory VkAllocator::allocate_dedicated_memory(size_t size, uint32_t memo
     memoryDedicatedAllocateInfo.image = image;
     memoryDedicatedAllocateInfo.buffer = buffer;
     memoryAllocateInfo.pNext = &memoryDedicatedAllocateInfo;
+
+    VkDeviceMemory memory = 0;
+    VkResult ret = vkAllocateMemory(vkdev->vkdevice(), &memoryAllocateInfo, 0, &memory);
+    if (ret != VK_SUCCESS)
+    {
+        NCNN_LOGE("vkAllocateMemory failed %d", ret);
+        return 0;
+    }
+
+    return memory;
+}
+
+VkDeviceMemory VkAllocator::allocate_import_host_memory(size_t size, uint32_t memory_type_index, void* host_ptr)
+{
+    VkMemoryAllocateInfo memoryAllocateInfo;
+    memoryAllocateInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    memoryAllocateInfo.pNext = 0;
+    memoryAllocateInfo.allocationSize = size;
+    memoryAllocateInfo.memoryTypeIndex = memory_type_index;
+
+    VkImportMemoryHostPointerInfoEXT importMemoryHostPointerInfo;
+    importMemoryHostPointerInfo.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT;
+    importMemoryHostPointerInfo.pNext = 0;
+    importMemoryHostPointerInfo.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+    importMemoryHostPointerInfo.pHostPointer = host_ptr;
+    memoryAllocateInfo.pNext = &importMemoryHostPointerInfo;
 
     VkDeviceMemory memory = 0;
     VkResult ret = vkAllocateMemory(vkdev->vkdevice(), &memoryAllocateInfo, 0, &memory);
@@ -578,6 +622,28 @@ static inline size_t least_common_multiple(size_t a, size_t b)
     return lcm;
 }
 
+// fastMalloc() with alignment parameter and no malloc overread
+static void* fastMalloc_with_alignment(size_t size, size_t alignment)
+{
+#if _MSC_VER
+    return _aligned_malloc(size, alignment);
+#elif ((defined(__unix__) || defined(__APPLE__)) && !defined(__ANDROID__)) || (__ANDROID__ && __ANDROID_API__ >= 17)
+    void* ptr = 0;
+    if (posix_memalign(&ptr, alignment, size))
+        ptr = 0;
+    return ptr;
+#elif __ANDROID__ && __ANDROID_API__ < 17
+    return memalign(alignment, size);
+#else
+    unsigned char* udata = (unsigned char*)malloc(size + sizeof(void*) + alignment);
+    if (!udata)
+        return 0;
+    unsigned char** adata = alignPtr((unsigned char**)udata + 1, alignment);
+    adata[-1] = udata;
+    return adata;
+#endif
+}
+
 class VkBlobAllocatorPrivate
 {
 public:
@@ -604,6 +670,12 @@ VkBlobAllocator::VkBlobAllocator(const VulkanDevice* _vkdev, size_t preferred_bl
         // least common multiple for memory_map_alignment and buffer_offset_alignment and non_coherent_atom_size
         d->buffer_offset_alignment = least_common_multiple(d->buffer_offset_alignment, vkdev->info.memory_map_alignment());
         d->buffer_offset_alignment = least_common_multiple(d->buffer_offset_alignment, vkdev->info.non_coherent_atom_size());
+    }
+
+    if (vkdev->info.support_VK_KHR_robustness2() || vkdev->info.support_VK_EXT_robustness2())
+    {
+        size_t robust_storage_buffer_access_size_alignment = vkdev->info.queryRobustness2Properties().robustStorageBufferAccessSizeAlignment;
+        d->buffer_offset_alignment = least_common_multiple(d->buffer_offset_alignment, robust_storage_buffer_access_size_alignment);
     }
 
     d->block_size = alignSize(preferred_block_size, d->buffer_offset_alignment);
@@ -698,8 +770,11 @@ VkBufferMemory* VkBlobAllocator::fastMalloc(size_t size)
             ptr->memory = d->buffer_blocks[i]->memory;
             ptr->capacity = aligned_size;
             ptr->mapped_ptr = d->buffer_blocks[i]->mapped_ptr;
-            ptr->access_flags = 0;
-            ptr->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+            ptr->memory_type_index = d->buffer_blocks[i]->memory_type_index;
+            // the spare range may still be accessed by recorded commands of its previous owner
+            ptr->access_flags = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+            ptr->stage_flags = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+            ptr->storage_type = 0;
 
             // adjust buffer_budgets
             if (budget_size == aligned_size)
@@ -741,7 +816,7 @@ VkBufferMemory* VkBlobAllocator::fastMalloc(size_t size)
 
             // on amd integrated gpu, there is a faster and larger device-only heap
             uint32_t device_local_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-            const VkPhysicalDeviceMemoryProperties& memory_properties = vkdev->info.physical_device_memory_properties();
+            const VkPhysicalDeviceMemoryProperties& memory_properties = vkdev->info.physicalDeviceMemoryProperties();
             uint32_t buffer_heap_index = memory_properties.memoryTypes[buffer_memory_type_index].heapIndex;
             uint32_t device_local_heap_index = memory_properties.memoryTypes[device_local_memory_type_index].heapIndex;
             if (device_local_heap_index < buffer_heap_index && memory_properties.memoryHeaps[device_local_heap_index].size > memory_properties.memoryHeaps[buffer_heap_index].size)
@@ -757,9 +832,16 @@ VkBufferMemory* VkBlobAllocator::fastMalloc(size_t size)
 
         mappable = vkdev->is_mappable(buffer_memory_type_index);
         coherent = vkdev->is_coherent(buffer_memory_type_index);
+        cached = vkdev->is_cached(buffer_memory_type_index);
     }
 
     block->memory = allocate_memory(memoryRequirements.size, buffer_memory_type_index);
+    if (!block->memory)
+    {
+        vkDestroyBuffer(vkdev->vkdevice(), block->buffer, 0);
+        delete block;
+        return 0;
+    }
 
     // ignore memoryRequirements.alignment as we always bind at zero offset
     vkBindBufferMemory(vkdev->vkdevice(), block->buffer, block->memory, 0);
@@ -769,6 +851,9 @@ VkBufferMemory* VkBlobAllocator::fastMalloc(size_t size)
     {
         vkMapMemory(vkdev->vkdevice(), block->memory, 0, new_block_size, 0, &block->mapped_ptr);
     }
+
+    block->memory_type_index = buffer_memory_type_index;
+    block->storage_type = 0;
 
     d->buffer_blocks.push_back(block);
 
@@ -780,8 +865,10 @@ VkBufferMemory* VkBlobAllocator::fastMalloc(size_t size)
     ptr->memory = block->memory;
     ptr->capacity = aligned_size;
     ptr->mapped_ptr = block->mapped_ptr;
+    ptr->memory_type_index = block->memory_type_index;
     ptr->access_flags = 0;
     ptr->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+    ptr->storage_type = 0;
 
     // adjust buffer_budgets
     std::list<std::pair<size_t, size_t> > budget;
@@ -892,6 +979,13 @@ VkImageMemory* VkBlobAllocator::fastMalloc(int w, int h, int c, size_t elemsize,
         if (elempack == 4) format = VK_FORMAT_R16G16B16A16_SFLOAT;
         if (elempack == 8) format = VK_FORMAT_R16G16B16A16_SFLOAT;
     }
+    if (elemsize / elempack == 1)
+    {
+        // int8
+        if (elempack == 1) format = VK_FORMAT_R8_SINT;
+        if (elempack == 4) format = VK_FORMAT_R8G8B8A8_SINT;
+        if (elempack == 8) format = VK_FORMAT_R8G8B8A8_SINT;
+    }
 
     // resolve image width height depth
     int width = w;
@@ -957,12 +1051,14 @@ VkImageMemory* VkBlobAllocator::fastMalloc(int w, int h, int c, size_t elemsize,
 
             // do not allow host access to optimal tiling image
             ptr->mapped_ptr = 0;
+            ptr->memory_type_index = image_memory_type_index;
 
             ptr->imageview = create_imageview(ptr->image, format);
 
-            ptr->access_flags = 0;
+            // the spare range may still be accessed by recorded commands of its previous owner
+            ptr->access_flags = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
             ptr->image_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-            ptr->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+            ptr->stage_flags = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
             ptr->command_refcount = 0;
 
             if (bind_base_offset != bind_offset)
@@ -1003,7 +1099,7 @@ VkImageMemory* VkBlobAllocator::fastMalloc(int w, int h, int c, size_t elemsize,
 
             // on amd integrated gpu, there is a faster and larger device-only heap
             uint32_t device_local_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-            const VkPhysicalDeviceMemoryProperties& memory_properties = vkdev->info.physical_device_memory_properties();
+            const VkPhysicalDeviceMemoryProperties& memory_properties = vkdev->info.physicalDeviceMemoryProperties();
             uint32_t buffer_heap_index = memory_properties.memoryTypes[image_memory_type_index].heapIndex;
             uint32_t device_local_heap_index = memory_properties.memoryTypes[device_local_memory_type_index].heapIndex;
             if (device_local_heap_index < buffer_heap_index && memory_properties.memoryHeaps[device_local_heap_index].size > memory_properties.memoryHeaps[buffer_heap_index].size)
@@ -1019,6 +1115,7 @@ VkImageMemory* VkBlobAllocator::fastMalloc(int w, int h, int c, size_t elemsize,
 
         mappable = vkdev->is_mappable(image_memory_type_index);
         coherent = vkdev->is_coherent(image_memory_type_index);
+        cached = vkdev->is_cached(image_memory_type_index);
     }
 
     // create new block
@@ -1032,6 +1129,12 @@ VkImageMemory* VkBlobAllocator::fastMalloc(int w, int h, int c, size_t elemsize,
 
     // bind at memory offset
     ptr->memory = allocate_memory(new_block_size, image_memory_type_index);
+    if (!ptr->memory)
+    {
+        vkDestroyImage(vkdev->vkdevice(), ptr->image, 0);
+        delete ptr;
+        return 0;
+    }
     ptr->bind_offset = 0;
     ptr->bind_capacity = aligned_size;
 
@@ -1040,6 +1143,7 @@ VkImageMemory* VkBlobAllocator::fastMalloc(int w, int h, int c, size_t elemsize,
 
     // do not allow host access to optimal tiling image
     ptr->mapped_ptr = 0;
+    ptr->memory_type_index = image_memory_type_index;
 
     ptr->imageview = create_imageview(ptr->image, format);
 
@@ -1146,11 +1250,169 @@ void VkBlobAllocator::fastFree(VkImageMemory* ptr)
     }
 }
 
+static inline bool is_unified_weight_memory(const VulkanDevice* vkdev)
+{
+    // validate mapped device-local memory against the actual buffer requirements when allocating
+    return vkdev->info.type() == 1 || vkdev->info.type() == 3;
+}
+
+class WeightFile
+{
+public:
+    WeightFile();
+    ~WeightFile();
+
+    void set_directory(const char* path);
+    bool has_directory() const;
+    int open();
+    void clear();
+    int reserve(size_t size, size_t alignment, void*& data);
+    int finalize();
+
+private:
+    WeightFile(const WeightFile&);
+    WeightFile& operator=(const WeightFile&);
+
+private:
+    std::string directory;
+    TemporaryFile file;
+    bool open_failed;
+    uint64_t file_size;
+    std::vector<TemporaryFile::Mapping> mappings;
+};
+
+WeightFile::WeightFile()
+{
+    open_failed = false;
+    file_size = 0;
+}
+
+WeightFile::~WeightFile()
+{
+    clear();
+}
+
+void WeightFile::set_directory(const char* path)
+{
+    directory.clear();
+    if (path)
+        directory = path;
+
+    open_failed = false;
+}
+
+bool WeightFile::has_directory() const
+{
+    return !directory.empty();
+}
+
+int WeightFile::open()
+{
+    if (file.is_open())
+        return 0;
+
+    // do not retry and log again for every weight
+    if (open_failed)
+        return -1;
+
+    int ret = file.open(directory.c_str());
+    if (ret != 0)
+    {
+        NCNN_LOGE("create weight file failed");
+        open_failed = true;
+    }
+
+    return ret;
+}
+
+void WeightFile::clear()
+{
+    for (size_t i = 0; i < mappings.size(); i++)
+    {
+        TemporaryFile::unmap(mappings[i]);
+    }
+    mappings.clear();
+
+    file.close();
+    open_failed = false;
+    file_size = 0;
+}
+
+int WeightFile::reserve(size_t size, size_t alignment, void*& data)
+{
+    data = 0;
+
+    uint64_t padding = (alignment - file_size % alignment) % alignment;
+    uint64_t offset = file_size + padding;
+    uint64_t end = offset + size;
+
+    int ret = file.reserve(end);
+    if (ret != 0)
+        return ret;
+
+    TemporaryFile::Mapping m;
+    ret = file.map(offset, size, m);
+    if (ret != 0)
+        return ret;
+
+    // each view remains at the same address while later allocations grow the file
+    mappings.push_back(m);
+    file_size = end;
+    data = m.data;
+
+    return 0;
+}
+
+int WeightFile::finalize()
+{
+    for (size_t i = 0; i < mappings.size(); i++)
+    {
+        int ret = TemporaryFile::flush_readonly(mappings[i]);
+        if (ret != 0)
+        {
+            NCNN_LOGE("finalize weight file failed");
+            return ret;
+        }
+    }
+
+    for (size_t i = 0; i < mappings.size(); i++)
+    {
+        TemporaryFile::release_pages(mappings[i]);
+    }
+
+    return 0;
+}
+
+// allocator owns backing blocks, VkMat owns views
+class VkWeightBufferMemory : public VkBufferMemory
+{
+public:
+    VkWeightBufferMemory()
+    {
+        file_index = (size_t)-1;
+    }
+
+    size_t file_index;
+};
+
 class VkWeightAllocatorPrivate
 {
 public:
+    explicit VkWeightAllocatorPrivate(VkWeightAllocator* _allocator);
+
+    size_t weight_buffer_size_limit(bool host) const;
+    int create_weight_buffer(size_t size, bool host, VkBuffer* buffer, VkMemoryRequirements* memoryRequirements) const;
+    int query_weight_buffer_memory_size(size_t size, bool host, size_t* allocation_size) const;
+    int fit_weight_buffer_size(size_t memory_limit, bool host, size_t* capacity) const;
+    int allocate_cpu_memory(size_t size, size_t memory_limit, VkBufferMemory** ptr);
+    int allocate_resident(size_t size, int storage_type, VkBufferMemory** ptr);
+
+public:
+    VkWeightAllocator* const allocator;
+
     size_t block_size;
     size_t buffer_offset_alignment;
+    size_t host_import_alignment;
     size_t bind_memory_offset_alignment;
     std::vector<size_t> buffer_block_free_spaces;
     std::vector<VkBufferMemory*> buffer_blocks;
@@ -1158,25 +1420,385 @@ public:
     std::vector<size_t> image_memory_block_free_spaces;
     std::vector<VkDeviceMemory> image_memory_blocks;
     std::vector<VkDeviceMemory> dedicated_image_memory_blocks;
+
+    bool prefer_host_memory;
+    bool use_weights_in_disk;
+    WeightFile file;
+    std::vector<VkBufferMemory*> file_weights;
+    bool finalized;
+    size_t memory_limits[2];
+    uint64_t allocated_sizes[2];
+    std::vector<VkBufferMemory*> resident_blocks[2];
+    size_t resident_free[2];
+    // allocation failed, later weights go to the next tier
+    bool resident_exhausted[2];
+    std::vector<VkBufferMemory*> cpu_memory_blocks;
+    size_t cpu_memory_free;
+#if !defined(_WIN32)
+    std::vector<void*> host_ptrs;
+#endif
 };
 
-VkWeightAllocator::VkWeightAllocator(const VulkanDevice* _vkdev, size_t preferred_block_size)
-    : VkAllocator(_vkdev), d(new VkWeightAllocatorPrivate)
+VkWeightAllocatorPrivate::VkWeightAllocatorPrivate(VkWeightAllocator* _allocator)
+    : allocator(_allocator)
 {
-    d->buffer_offset_alignment = vkdev->info.buffer_offset_alignment();
+}
+
+size_t VkWeightAllocatorPrivate::weight_buffer_size_limit(bool host) const
+{
+    const VulkanDevice* vkdev = allocator->vkdev;
+
+    VkDeviceSize limit = (size_t)-1;
+    if (vkdev->info.max_buffer_size())
+        limit = std::min(limit, vkdev->info.max_buffer_size());
+    if (vkdev->info.max_memory_allocation_size())
+        limit = std::min(limit, vkdev->info.max_memory_allocation_size());
+
+    VkMemoryPropertyFlags required = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    if (host)
+        required = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    if (!host && is_unified_weight_memory(vkdev))
+        required |= VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+
+    VkDeviceSize heap_size = 0;
+    const VkPhysicalDeviceMemoryProperties& memory_properties = vkdev->info.physicalDeviceMemoryProperties();
+    for (uint32_t i = 0; i < memory_properties.memoryTypeCount; i++)
+    {
+        const VkMemoryType& type = memory_properties.memoryTypes[i];
+        const VkMemoryHeap& heap = memory_properties.memoryHeaps[type.heapIndex];
+        if ((type.propertyFlags & required) != required || (host && vkdev->info.type() == 0 && (heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)))
+            continue;
+
+        heap_size = std::max(heap_size, heap.size);
+    }
+
+    limit = std::min(limit, heap_size);
+    return round_down((size_t)limit, buffer_offset_alignment);
+}
+
+int VkWeightAllocatorPrivate::create_weight_buffer(size_t size, bool host, VkBuffer* buffer, VkMemoryRequirements* memoryRequirements) const
+{
+    const VulkanDevice* vkdev = allocator->vkdev;
+
+    size_t aligned_size = alignSize(size, buffer_offset_alignment);
+    if (aligned_size > weight_buffer_size_limit(host))
+        return -1;
+
+    *buffer = allocator->create_buffer(aligned_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    if (!*buffer)
+        return -100;
+
+    vkGetBufferMemoryRequirements(vkdev->vkdevice(), *buffer, memoryRequirements);
+    return 0;
+}
+
+int VkWeightAllocatorPrivate::query_weight_buffer_memory_size(size_t size, bool host, size_t* allocation_size) const
+{
+    const VulkanDevice* vkdev = allocator->vkdev;
+
+    *allocation_size = 0;
+    if (!size)
+        return 0;
+
+    VkBuffer buffer = 0;
+    VkMemoryRequirements memoryRequirements;
+    int ret = create_weight_buffer(size, host, &buffer, &memoryRequirements);
+    if (ret != 0)
+        return ret;
+
+    *allocation_size = (size_t)memoryRequirements.size;
+    vkDestroyBuffer(vkdev->vkdevice(), buffer, 0);
+    return 0;
+}
+
+// fit buffer capacity to memory requirements, including padding
+int VkWeightAllocatorPrivate::fit_weight_buffer_size(size_t memory_limit, bool host, size_t* capacity) const
+{
+    size_t limit = weight_buffer_size_limit(host);
+    if (memory_limit)
+        limit = std::min(limit, memory_limit);
+    limit = round_down(limit, buffer_offset_alignment);
+
+    if (*capacity > limit)
+        *capacity = limit;
+
+    while (*capacity)
+    {
+        size_t allocation;
+        int ret = query_weight_buffer_memory_size(*capacity, host, &allocation);
+        if (ret != 0)
+            return ret;
+
+        if (allocation <= limit)
+            return 0;
+
+        size_t shrink = alignSize(allocation - limit, buffer_offset_alignment);
+        if (shrink >= *capacity)
+            return -1;
+
+        *capacity -= shrink;
+    }
+
+    return -1;
+}
+
+int VkWeightAllocatorPrivate::allocate_cpu_memory(size_t size, size_t memory_limit, VkBufferMemory** ptr)
+{
+    *ptr = 0;
+
+    size_t aligned_size = alignSize(size, buffer_offset_alignment);
+
+    if (aligned_size > cpu_memory_free)
+    {
+        size_t capacity = std::max(aligned_size, block_size);
+        if (memory_limit)
+        {
+            if (allocated_sizes[1] >= memory_limit)
+                return 0;
+
+            size_t available = memory_limit - (size_t)allocated_sizes[1];
+            capacity = std::min(capacity, round_down(available, buffer_offset_alignment));
+            if (capacity < aligned_size)
+                return 0;
+        }
+
+        void* cpu_ptr = fastMalloc_with_alignment(capacity, std::max(buffer_offset_alignment, sizeof(void*)));
+        if (!cpu_ptr)
+        {
+            NCNN_LOGE("allocate cpu weight memory failed %lu", (unsigned long)capacity);
+            return -100;
+        }
+
+        VkBufferMemory* block = new VkBufferMemory;
+        block->buffer = 0;
+        block->offset = 0;
+        block->capacity = capacity;
+        block->memory = 0;
+        block->mapped_ptr = cpu_ptr;
+        block->memory_type_index = (uint32_t)-1;
+        block->access_flags = VK_ACCESS_HOST_WRITE_BIT;
+        block->stage_flags = VK_PIPELINE_STAGE_HOST_BIT;
+        block->refcount = 0;
+        block->storage_type = 2;
+
+        cpu_memory_blocks.push_back(block);
+        cpu_memory_free = capacity;
+        allocated_sizes[1] += capacity;
+    }
+
+    // return sub buffer
+    const VkBufferMemory* block = cpu_memory_blocks.back();
+    VkWeightBufferMemory* sub_ptr = new VkWeightBufferMemory;
+    sub_ptr->buffer = block->buffer;
+    sub_ptr->offset = block->capacity - cpu_memory_free;
+    sub_ptr->capacity = aligned_size;
+    sub_ptr->memory = block->memory;
+    sub_ptr->mapped_ptr = block->mapped_ptr;
+    sub_ptr->memory_type_index = block->memory_type_index;
+    sub_ptr->access_flags = block->access_flags;
+    sub_ptr->stage_flags = block->stage_flags;
+    sub_ptr->storage_type = block->storage_type;
+
+    cpu_memory_free -= aligned_size;
+    *ptr = sub_ptr;
+
+    return 0;
+}
+
+int VkWeightAllocatorPrivate::allocate_resident(size_t size, int storage_type, VkBufferMemory** ptr)
+{
+    const VulkanDevice* vkdev = allocator->vkdev;
+
+    *ptr = 0;
+    size_t aligned_size = alignSize(size, buffer_offset_alignment);
+    size_t& free_size = resident_free[storage_type];
+    std::vector<VkBufferMemory*>& blocks = resident_blocks[storage_type];
+
+    if (aligned_size > free_size)
+    {
+        if (resident_exhausted[storage_type])
+            return 0;
+
+        bool unified = is_unified_weight_memory(vkdev);
+        bool allow_cpu_memory = storage_type == 1 || unified;
+        size_t host_limit = unified ? memory_limits[0] - (size_t)allocated_sizes[0] : memory_limits[1];
+        if (allow_cpu_memory && !cpu_memory_blocks.empty())
+        {
+            if (host_limit == 0)
+                return 0;
+
+            return allocate_cpu_memory(size, host_limit, ptr);
+        }
+
+        uint64_t used = unified ? allocated_sizes[0] + allocated_sizes[1] : allocated_sizes[storage_type];
+        if (used >= memory_limits[storage_type])
+            return 0;
+
+        size_t available = memory_limits[storage_type] - (size_t)used;
+        if (aligned_size > available)
+            return 0;
+
+        size_t capacity = std::min(available, std::max(aligned_size, block_size));
+        int ret = fit_weight_buffer_size(available, storage_type == 1, &capacity);
+        if (ret != 0 || capacity < aligned_size)
+        {
+            if (allow_cpu_memory)
+                return allocate_cpu_memory(size, host_limit, ptr);
+
+            return 0;
+        }
+
+        // create buffer
+        VkBufferMemory* block = new VkBufferMemory;
+        block->buffer = 0;
+        block->memory = 0;
+        block->mapped_ptr = 0;
+
+        VkMemoryRequirements memoryRequirements;
+        ret = create_weight_buffer(capacity, !unified && storage_type == 1, &block->buffer, &memoryRequirements);
+        if (ret != 0)
+        {
+            delete block;
+
+            if (allow_cpu_memory)
+                return allocate_cpu_memory(size, host_limit, ptr);
+
+            return -100;
+        }
+
+        if (memoryRequirements.size > available)
+        {
+            vkDestroyBuffer(vkdev->vkdevice(), block->buffer, 0);
+            delete block;
+
+            if (allow_cpu_memory)
+                return allocate_cpu_memory(size, host_limit, ptr);
+
+            return -100;
+        }
+
+        // find memory type
+        VkMemoryPropertyFlags required = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+        VkMemoryPropertyFlags preferred = 0;
+        VkMemoryPropertyFlags avoided = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+        if (unified)
+        {
+            required |= VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+            preferred = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+            avoided = 0;
+        }
+        else if (storage_type == 1)
+        {
+            required = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+            preferred = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+            avoided = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+        }
+
+        uint32_t memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, required, preferred, avoided);
+        const VkPhysicalDeviceMemoryProperties& memory_properties = vkdev->info.physicalDeviceMemoryProperties();
+        if (memory_type_index == (uint32_t)-1 || (!unified && storage_type == 1 && (memory_properties.memoryHeaps[memory_properties.memoryTypes[memory_type_index].heapIndex].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)))
+        {
+            NCNN_LOGE("no suitable weight memory type for storage %d", storage_type);
+            vkDestroyBuffer(vkdev->vkdevice(), block->buffer, 0);
+            delete block;
+
+            if (allow_cpu_memory)
+                return allocate_cpu_memory(size, host_limit, ptr);
+
+            return -100;
+        }
+
+        block->offset = 0;
+        block->capacity = capacity;
+        block->memory_type_index = memory_type_index;
+        block->access_flags = 0;
+        block->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        block->refcount = 0;
+        block->storage_type = storage_type;
+        if (unified)
+            block->storage_type = 0;
+
+        block->memory = allocator->allocate_memory(memoryRequirements.size, block->memory_type_index);
+        if (!block->memory)
+        {
+            vkDestroyBuffer(vkdev->vkdevice(), block->buffer, 0);
+            delete block;
+
+            if (allow_cpu_memory)
+                return allocate_cpu_memory(size, host_limit, ptr);
+
+            return -100;
+        }
+
+        // ignore memoryRequirements.alignment as we always bind at zero offset
+        vkBindBufferMemory(vkdev->vkdevice(), block->buffer, block->memory, 0);
+
+        if (vkdev->is_mappable(block->memory_type_index))
+        {
+            vkMapMemory(vkdev->vkdevice(), block->memory, 0, VK_WHOLE_SIZE, 0, &block->mapped_ptr);
+        }
+
+        allocated_sizes[storage_type] += (size_t)memoryRequirements.size;
+        blocks.push_back(block);
+        free_size = block->capacity;
+    }
+
+    // return sub buffer
+    const VkBufferMemory* block = blocks.back();
+    VkWeightBufferMemory* sub_ptr = new VkWeightBufferMemory;
+    sub_ptr->buffer = block->buffer;
+    sub_ptr->offset = block->capacity - free_size;
+    sub_ptr->capacity = aligned_size;
+    sub_ptr->memory = block->memory;
+    sub_ptr->mapped_ptr = block->mapped_ptr;
+    sub_ptr->memory_type_index = block->memory_type_index;
+    sub_ptr->access_flags = block->access_flags;
+    sub_ptr->stage_flags = block->stage_flags;
+    sub_ptr->storage_type = block->storage_type;
+
+    free_size -= aligned_size;
+    *ptr = sub_ptr;
+
+    return 0;
+}
+
+VkWeightAllocator::VkWeightAllocator(const VulkanDevice* _vkdev, bool _prefer_host_memory, size_t preferred_block_size)
+    : VkAllocator(_vkdev), d(new VkWeightAllocatorPrivate(this))
+{
+    d->buffer_offset_alignment = least_common_multiple(vkdev->info.buffer_offset_alignment(), 4);
+    d->buffer_offset_alignment = least_common_multiple(d->buffer_offset_alignment, vkdev->info.non_coherent_atom_size());
     d->bind_memory_offset_alignment = vkdev->info.buffer_image_granularity();
 
     if (vkdev->info.type() == 1)
     {
         // on integrated gpu, there may be device local only memory too, eg. AMD APU
         // assuming larger alignment always keeps us safe :)
-
-        // least common multiple for memory_map_alignment and buffer_offset_alignment and non_coherent_atom_size
         d->buffer_offset_alignment = least_common_multiple(d->buffer_offset_alignment, vkdev->info.memory_map_alignment());
-        d->buffer_offset_alignment = least_common_multiple(d->buffer_offset_alignment, vkdev->info.non_coherent_atom_size());
+    }
+
+    if (vkdev->info.support_VK_KHR_robustness2() || vkdev->info.support_VK_EXT_robustness2())
+    {
+        size_t robust_storage_buffer_access_size_alignment = vkdev->info.queryRobustness2Properties().robustStorageBufferAccessSizeAlignment;
+        d->buffer_offset_alignment = least_common_multiple(d->buffer_offset_alignment, robust_storage_buffer_access_size_alignment);
+    }
+
+    d->host_import_alignment = d->buffer_offset_alignment;
+    if (_prefer_host_memory && vkdev->info.support_VK_EXT_external_memory_host())
+    {
+        size_t min_imported_host_pointer_alignment = vkdev->info.queryExternalMemoryHostProperties().minImportedHostPointerAlignment;
+        d->host_import_alignment = least_common_multiple(d->host_import_alignment, min_imported_host_pointer_alignment);
     }
 
     d->block_size = alignSize(preferred_block_size, d->buffer_offset_alignment);
+
+    d->prefer_host_memory = _prefer_host_memory;
+    d->use_weights_in_disk = false;
+    d->finalized = false;
+    d->memory_limits[0] = d->memory_limits[1] = 0;
+    d->allocated_sizes[0] = d->allocated_sizes[1] = 0;
+    d->resident_free[0] = d->resident_free[1] = 0;
+    d->resident_exhausted[0] = d->resident_exhausted[1] = false;
+    d->cpu_memory_free = 0;
 }
 
 VkWeightAllocator::~VkWeightAllocator()
@@ -1198,6 +1820,40 @@ VkWeightAllocator& VkWeightAllocator::operator=(const VkWeightAllocator&)
 
 void VkWeightAllocator::clear()
 {
+    d->file.clear();
+    d->file_weights.clear();
+    d->finalized = false;
+
+    for (size_t i = 0; i < d->cpu_memory_blocks.size(); i++)
+    {
+        VkBufferMemory* ptr = d->cpu_memory_blocks[i];
+
+        ncnn::fastFree(ptr->mapped_ptr);
+
+        delete ptr;
+    }
+    d->cpu_memory_blocks.clear();
+    d->cpu_memory_free = 0;
+
+    for (int type = 0; type < 2; type++)
+    {
+        for (size_t i = 0; i < d->resident_blocks[type].size(); i++)
+        {
+            VkBufferMemory* ptr = d->resident_blocks[type][i];
+
+            if (ptr->mapped_ptr)
+                vkUnmapMemory(vkdev->vkdevice(), ptr->memory);
+
+            vkDestroyBuffer(vkdev->vkdevice(), ptr->buffer, 0);
+            vkFreeMemory(vkdev->vkdevice(), ptr->memory, 0);
+
+            delete ptr;
+        }
+        d->resident_blocks[type].clear();
+        d->resident_free[type] = 0;
+        d->resident_exhausted[type] = false;
+    }
+
     //     NCNN_LOGE("VkWeightAllocator %lu %lu", d->buffer_blocks.size(), d->dedicated_buffer_blocks.size());
 
     d->buffer_block_free_spaces.clear();
@@ -1206,7 +1862,7 @@ void VkWeightAllocator::clear()
     {
         VkBufferMemory* ptr = d->buffer_blocks[i];
 
-        if (mappable)
+        if (ptr->mapped_ptr)
             vkUnmapMemory(vkdev->vkdevice(), ptr->memory);
 
         vkDestroyBuffer(vkdev->vkdevice(), ptr->buffer, 0);
@@ -1220,7 +1876,7 @@ void VkWeightAllocator::clear()
     {
         VkBufferMemory* ptr = d->dedicated_buffer_blocks[i];
 
-        if (mappable)
+        if (ptr->mapped_ptr)
             vkUnmapMemory(vkdev->vkdevice(), ptr->memory);
 
         vkDestroyBuffer(vkdev->vkdevice(), ptr->buffer, 0);
@@ -1247,10 +1903,137 @@ void VkWeightAllocator::clear()
         vkFreeMemory(vkdev->vkdevice(), memory, 0);
     }
     d->dedicated_image_memory_blocks.clear();
+
+#if !defined(_WIN32)
+    for (size_t i = 0; i < d->host_ptrs.size(); i++)
+    {
+        void* host_ptr = d->host_ptrs[i];
+
+        ncnn::fastFree(host_ptr);
+    }
+    d->host_ptrs.clear();
+#endif
+    d->allocated_sizes[0] = 0;
+    d->allocated_sizes[1] = 0;
+}
+
+void VkWeightAllocator::set_weight_file_directory(const char* path)
+{
+    d->file.set_directory(path);
+}
+
+void VkWeightAllocator::set_weights_in_disk(bool enable)
+{
+    d->use_weights_in_disk = enable;
+}
+
+void VkWeightAllocator::set_weight_memory_limit(size_t device_memory_limit, size_t host_memory_limit)
+{
+    if (is_unified_weight_memory(vkdev))
+    {
+        // one resident tier, the smaller positive limit applies
+        device_memory_limit = device_memory_limit && host_memory_limit ? std::min(device_memory_limit, host_memory_limit) : std::max(device_memory_limit, host_memory_limit);
+        host_memory_limit = 0;
+    }
+    d->memory_limits[0] = device_memory_limit;
+    d->memory_limits[1] = host_memory_limit;
+}
+
+void VkWeightAllocator::get_weight_memory_usage(uint64_t& device_bytes, uint64_t& host_bytes) const
+{
+    device_bytes = d->allocated_sizes[0];
+    host_bytes = d->allocated_sizes[1];
+}
+
+int VkWeightAllocator::finalize_weights()
+{
+    if (d->finalized)
+        return 0;
+
+    int ret = d->file.finalize();
+    if (ret != 0)
+        return ret;
+
+    for (size_t i = 0; i < d->file_weights.size(); i++)
+    {
+        VkBufferMemory* ptr = d->file_weights[i];
+        if (!ptr)
+            continue;
+
+        ptr->access_flags = VK_ACCESS_HOST_READ_BIT;
+        ptr->stage_flags = VK_PIPELINE_STAGE_HOST_BIT;
+    }
+
+    d->finalized = true;
+    return 0;
 }
 
 VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
 {
+    if (d->use_weights_in_disk && (d->memory_limits[0] || d->memory_limits[1]))
+    {
+        // fill device, host and disk in loading order
+        for (int type = 0; type < 2; type++)
+        {
+            if (!d->memory_limits[type])
+                continue;
+
+            VkBufferMemory* ptr = 0;
+            int ret = d->allocate_resident(size, type, &ptr);
+            if (ret != 0)
+            {
+                NCNN_LOGE("weight allocator fallback from %s memory", type == 0 ? "device" : "host");
+                d->resident_exhausted[type] = true;
+                continue;
+            }
+            if (ptr)
+                return ptr;
+        }
+    }
+    if (d->use_weights_in_disk)
+    {
+        int ret = d->file.open();
+        if (ret != 0)
+        {
+            if (d->file.has_directory() || d->memory_limits[0] || d->memory_limits[1])
+                return 0;
+
+            NCNN_LOGE("disk weights unavailable, using resident weights");
+            d->use_weights_in_disk = false;
+        }
+    }
+    if (d->use_weights_in_disk)
+    {
+        // the file is sealed by finalize_weights()
+        if (d->finalized)
+            return 0;
+
+        size_t aligned_size = alignSize(size, d->buffer_offset_alignment);
+        void* mapped_ptr = 0;
+        int ret = d->file.reserve(aligned_size, d->buffer_offset_alignment, mapped_ptr);
+        if (ret != 0)
+        {
+            NCNN_LOGE("reserve weight file failed");
+            return 0;
+        }
+        memset((unsigned char*)mapped_ptr + size, 0, aligned_size - size);
+
+        VkWeightBufferMemory* ptr = new VkWeightBufferMemory;
+        ptr->buffer = 0;
+        ptr->offset = 0;
+        ptr->capacity = aligned_size;
+        ptr->memory = 0;
+        ptr->mapped_ptr = mapped_ptr;
+        ptr->memory_type_index = (uint32_t)-1;
+        ptr->access_flags = VK_ACCESS_HOST_WRITE_BIT;
+        ptr->stage_flags = VK_PIPELINE_STAGE_HOST_BIT;
+        ptr->storage_type = 3;
+        ptr->file_index = d->file_weights.size();
+
+        d->file_weights.push_back(ptr);
+        return ptr;
+    }
+
     //     NCNN_LOGE("VkWeightAllocator fastMalloc %lu", size);
 
     size_t aligned_size = alignSize(size, d->buffer_offset_alignment);
@@ -1266,13 +2049,17 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
             size_t block_offset = d->block_size - free_size;
 
             // return sub buffer
-            VkBufferMemory* ptr = new VkBufferMemory;
+            VkBufferMemory* ptr = new VkWeightBufferMemory;
 
             ptr->buffer = d->buffer_blocks[i]->buffer;
             ptr->offset = block_offset;
             ptr->memory = d->buffer_blocks[i]->memory;
             ptr->capacity = aligned_size;
             ptr->mapped_ptr = d->buffer_blocks[i]->mapped_ptr;
+            ptr->memory_type_index = d->buffer_blocks[i]->memory_type_index;
+            ptr->storage_type = 0;
+            if (!vkdev->is_device_local(ptr->memory_type_index))
+                ptr->storage_type = 1;
             ptr->access_flags = 0;
             ptr->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
 
@@ -1282,15 +2069,43 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
         }
     }
 
+    if (!d->cpu_memory_blocks.empty())
+    {
+        VkBufferMemory* ptr = 0;
+        d->allocate_cpu_memory(size, 0, &ptr);
+        return ptr;
+    }
+
     size_t new_block_size = std::max(d->block_size, aligned_size);
 
     // create new block
     VkBufferMemory* block = new VkBufferMemory;
+    block->memory = 0;
 
-    block->buffer = create_buffer(new_block_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+#if !defined(_WIN32)
+    if (d->prefer_host_memory && vkdev->info.support_VK_EXT_external_memory_host())
+    {
+        block->buffer = create_import_host_buffer(new_block_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    }
+    else
+#endif
+    {
+        block->buffer = create_buffer(new_block_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    }
+    if (!block->buffer)
+    {
+        delete block;
+
+        if (!d->prefer_host_memory)
+            return 0;
+
+        VkBufferMemory* ptr = 0;
+        d->allocate_cpu_memory(size, 0, &ptr);
+        return ptr;
+    }
     block->offset = 0;
 
-    if (vkdev->info.support_VK_KHR_get_memory_requirements2() && vkdev->info.support_VK_KHR_dedicated_allocation())
+    if (vkdev->info.support_VK_KHR_get_memory_requirements2() && vkdev->info.support_VK_KHR_dedicated_allocation() && !d->prefer_host_memory)
     {
         VkBufferMemoryRequirementsInfo2KHR bufferMemoryRequirementsInfo2;
         bufferMemoryRequirementsInfo2.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2_KHR;
@@ -1322,7 +2137,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
 
                     // on amd integrated gpu, there is a faster and larger device-only heap
                     uint32_t device_local_memory_type_index = vkdev->find_memory_index(memoryRequirements2.memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-                    const VkPhysicalDeviceMemoryProperties& memory_properties = vkdev->info.physical_device_memory_properties();
+                    const VkPhysicalDeviceMemoryProperties& memory_properties = vkdev->info.physicalDeviceMemoryProperties();
                     uint32_t buffer_heap_index = memory_properties.memoryTypes[buffer_memory_type_index].heapIndex;
                     uint32_t device_local_heap_index = memory_properties.memoryTypes[device_local_memory_type_index].heapIndex;
                     if (device_local_heap_index < buffer_heap_index && memory_properties.memoryHeaps[device_local_heap_index].size > memory_properties.memoryHeaps[buffer_heap_index].size)
@@ -1333,14 +2148,28 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
                 else
                 {
                     // discrete gpu, device local
-                    buffer_memory_type_index = vkdev->find_memory_index(memoryRequirements2.memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+                    if (vkdev->info.type() != 0 && vkdev->info.resizable_bar_enabled())
+                    {
+                        buffer_memory_type_index = vkdev->find_memory_index(memoryRequirements2.memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+                    }
+                    else
+                    {
+                        buffer_memory_type_index = vkdev->find_memory_index(memoryRequirements2.memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+                    }
                 }
 
                 mappable = vkdev->is_mappable(buffer_memory_type_index);
                 coherent = vkdev->is_coherent(buffer_memory_type_index);
+                cached = vkdev->is_cached(buffer_memory_type_index);
             }
 
             block->memory = allocate_dedicated_memory(memoryRequirements2.memoryRequirements.size, buffer_memory_type_index, 0, block->buffer);
+            if (!block->memory)
+            {
+                vkDestroyBuffer(vkdev->vkdevice(), block->buffer, 0);
+                delete block;
+                return 0;
+            }
 
             // ignore memoryRequirements2.memoryRequirements.alignment as we always bind at zero offset
             vkBindBufferMemory(vkdev->vkdevice(), block->buffer, block->memory, 0);
@@ -1351,16 +2180,27 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
                 vkMapMemory(vkdev->vkdevice(), block->memory, 0, new_block_size, 0, &block->mapped_ptr);
             }
 
+            block->memory_type_index = buffer_memory_type_index;
+
+            block->storage_type = 0;
+            if (!vkdev->is_device_local(block->memory_type_index))
+                block->storage_type = 1;
+
             d->dedicated_buffer_blocks.push_back(block);
+            d->allocated_sizes[block->storage_type] += memoryRequirements2.memoryRequirements.size;
 
             // return sub buffer
-            VkBufferMemory* ptr = new VkBufferMemory;
+            VkBufferMemory* ptr = new VkWeightBufferMemory;
 
             ptr->buffer = block->buffer;
             ptr->offset = 0;
             ptr->memory = block->memory;
             ptr->capacity = new_block_size;
             ptr->mapped_ptr = block->mapped_ptr;
+            ptr->memory_type_index = block->memory_type_index;
+            ptr->storage_type = 0;
+            if (!vkdev->is_device_local(ptr->memory_type_index))
+                ptr->storage_type = 1;
             ptr->access_flags = 0;
             ptr->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
 
@@ -1371,35 +2211,127 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
     VkMemoryRequirements memoryRequirements;
     vkGetBufferMemoryRequirements(vkdev->vkdevice(), block->buffer, &memoryRequirements);
 
-    // setup memory type and alignment
-    if (buffer_memory_type_index == (uint32_t)-1)
-    {
-        if (vkdev->info.type() == 1)
-        {
-            // integrated gpu, prefer unified memory
-            buffer_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 0);
+    size_t allocation_size = memoryRequirements.size;
 
-            // on amd integrated gpu, there is a faster and larger device-only heap
-            uint32_t device_local_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-            const VkPhysicalDeviceMemoryProperties& memory_properties = vkdev->info.physical_device_memory_properties();
-            uint32_t buffer_heap_index = memory_properties.memoryTypes[buffer_memory_type_index].heapIndex;
-            uint32_t device_local_heap_index = memory_properties.memoryTypes[device_local_memory_type_index].heapIndex;
-            if (device_local_heap_index < buffer_heap_index && memory_properties.memoryHeaps[device_local_heap_index].size > memory_properties.memoryHeaps[buffer_heap_index].size)
+    if (d->prefer_host_memory)
+    {
+#if !defined(_WIN32)
+        if (vkdev->info.support_VK_EXT_external_memory_host())
+        {
+            size_t import_size = alignSize(memoryRequirements.size, d->host_import_alignment);
+            void* host_ptr = fastMalloc_with_alignment(import_size, d->host_import_alignment);
+
+            if (host_ptr)
             {
-                buffer_memory_type_index = device_local_memory_type_index;
+                VkMemoryHostPointerPropertiesEXT pointerProperties;
+                pointerProperties.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT;
+                pointerProperties.pNext = 0;
+                VkResult ret = vkdev->vkGetMemoryHostPointerPropertiesEXT(vkdev->vkdevice(), VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, host_ptr, &pointerProperties);
+                if (ret != VK_SUCCESS)
+                {
+                    NCNN_LOGE("vkGetMemoryHostPointerPropertiesEXT failed %d", ret);
+                    ncnn::fastFree(host_ptr);
+                    vkDestroyBuffer(vkdev->vkdevice(), block->buffer, 0);
+                    delete block;
+
+                    VkBufferMemory* ptr = 0;
+                    d->allocate_cpu_memory(size, 0, &ptr);
+                    return ptr;
+                }
+
+                // setup memory type and alignment
+                if (buffer_memory_type_index == (uint32_t)-1)
+                {
+                    buffer_memory_type_index = vkdev->find_memory_index(pointerProperties.memoryTypeBits & memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+                }
+                if (buffer_memory_type_index != (uint32_t)-1 && (vkdev->info.type() != 0 || !vkdev->is_device_local(buffer_memory_type_index)))
+                {
+                    mappable = vkdev->is_mappable(buffer_memory_type_index);
+                    coherent = vkdev->is_coherent(buffer_memory_type_index);
+                    cached = vkdev->is_cached(buffer_memory_type_index);
+                    block->memory = allocate_import_host_memory(import_size, buffer_memory_type_index, host_ptr);
+                }
+
+                if (!block->memory)
+                {
+                    ncnn::fastFree(host_ptr);
+                }
+                else
+                {
+                    allocation_size = import_size;
+                    d->host_ptrs.push_back(host_ptr);
+                }
             }
         }
         else
+#endif // !defined(_WIN32)
         {
-            // discrete gpu, device local
-            buffer_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+            // setup memory type and alignment
+            if (buffer_memory_type_index == (uint32_t)-1)
+            {
+                buffer_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            }
+            if (buffer_memory_type_index != (uint32_t)-1 && (vkdev->info.type() != 0 || !vkdev->is_device_local(buffer_memory_type_index)))
+            {
+                mappable = vkdev->is_mappable(buffer_memory_type_index);
+                coherent = vkdev->is_coherent(buffer_memory_type_index);
+                cached = vkdev->is_cached(buffer_memory_type_index);
+                block->memory = allocate_memory(memoryRequirements.size, buffer_memory_type_index);
+            }
+        }
+    }
+    if (!d->prefer_host_memory)
+    {
+        // setup memory type and alignment
+        if (buffer_memory_type_index == (uint32_t)-1)
+        {
+            if (vkdev->info.type() == 1)
+            {
+                // integrated gpu, prefer unified memory
+                buffer_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 0);
+
+                // on amd integrated gpu, there is a faster and larger device-only heap
+                uint32_t device_local_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+                const VkPhysicalDeviceMemoryProperties& memory_properties = vkdev->info.physicalDeviceMemoryProperties();
+                uint32_t buffer_heap_index = memory_properties.memoryTypes[buffer_memory_type_index].heapIndex;
+                uint32_t device_local_heap_index = memory_properties.memoryTypes[device_local_memory_type_index].heapIndex;
+                if (device_local_heap_index < buffer_heap_index && memory_properties.memoryHeaps[device_local_heap_index].size > memory_properties.memoryHeaps[buffer_heap_index].size)
+                {
+                    buffer_memory_type_index = device_local_memory_type_index;
+                }
+            }
+            else
+            {
+                // discrete gpu, device local
+                if (vkdev->info.type() != 0 && vkdev->info.resizable_bar_enabled())
+                {
+                    buffer_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+                }
+                else
+                {
+                    buffer_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+                }
+            }
+
+            mappable = vkdev->is_mappable(buffer_memory_type_index);
+            coherent = vkdev->is_coherent(buffer_memory_type_index);
+            cached = vkdev->is_cached(buffer_memory_type_index);
         }
 
-        mappable = vkdev->is_mappable(buffer_memory_type_index);
-        coherent = vkdev->is_coherent(buffer_memory_type_index);
+        block->memory = allocate_memory(memoryRequirements.size, buffer_memory_type_index);
     }
+    if (!block->memory)
+    {
+        vkDestroyBuffer(vkdev->vkdevice(), block->buffer, 0);
+        delete block;
 
-    block->memory = allocate_memory(memoryRequirements.size, buffer_memory_type_index);
+        if (!d->prefer_host_memory)
+            return 0;
+
+        VkBufferMemory* ptr = 0;
+        d->allocate_cpu_memory(size, 0, &ptr);
+        return ptr;
+    }
 
     // ignore memoryRequirements.alignment as we always bind at zero offset
     vkBindBufferMemory(vkdev->vkdevice(), block->buffer, block->memory, 0);
@@ -1412,18 +2344,28 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
         vkMapMemory(vkdev->vkdevice(), block->memory, 0, new_block_size, 0, &block->mapped_ptr);
     }
 
+    block->memory_type_index = buffer_memory_type_index;
+    block->storage_type = 0;
+    if (!vkdev->is_device_local(block->memory_type_index))
+        block->storage_type = 1;
+
     d->buffer_blocks.push_back(block);
+    d->allocated_sizes[block->storage_type] += allocation_size;
 
     d->buffer_block_free_spaces.push_back(new_block_size - aligned_size);
 
     // return sub buffer
-    VkBufferMemory* ptr = new VkBufferMemory;
+    VkBufferMemory* ptr = new VkWeightBufferMemory;
 
     ptr->buffer = block->buffer;
     ptr->offset = 0;
     ptr->memory = block->memory;
     ptr->capacity = aligned_size;
     ptr->mapped_ptr = block->mapped_ptr;
+    ptr->memory_type_index = block->memory_type_index;
+    ptr->storage_type = 0;
+    if (!vkdev->is_device_local(ptr->memory_type_index))
+        ptr->storage_type = 1;
     ptr->access_flags = 0;
     ptr->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
 
@@ -1432,13 +2374,72 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
 
 void VkWeightAllocator::fastFree(VkBufferMemory* ptr)
 {
-    //     NCNN_LOGE("VkWeightAllocator F %p", ptr->buffer);
+    VkWeightBufferMemory* wptr = static_cast<VkWeightBufferMemory*>(ptr);
+    if (wptr->file_index != (size_t)-1)
+        d->file_weights[wptr->file_index] = 0;
 
-    delete ptr;
+    delete wptr;
+}
+
+int VkWeightAllocator::flush(VkBufferMemory* ptr)
+{
+    // cpu memory needs no flush, file mappings are flushed by finalize_weights()
+    if (ptr->storage_type == 2 || ptr->storage_type == 3)
+        return 0;
+
+    if (vkdev->is_coherent(ptr->memory_type_index))
+        return 0;
+
+    VkMappedMemoryRange mappedMemoryRange;
+    mappedMemoryRange.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+    mappedMemoryRange.pNext = 0;
+    mappedMemoryRange.memory = ptr->memory;
+    mappedMemoryRange.offset = round_down(ptr->offset, vkdev->info.non_coherent_atom_size());
+    mappedMemoryRange.size = round_up(ptr->offset + ptr->capacity, vkdev->info.non_coherent_atom_size()) - mappedMemoryRange.offset;
+
+    VkResult ret = vkFlushMappedMemoryRanges(vkdev->vkdevice(), 1, &mappedMemoryRange);
+    if (ret != VK_SUCCESS)
+    {
+        NCNN_LOGE("vkFlushMappedMemoryRanges failed %d", ret);
+        return -1;
+    }
+
+    return 0;
+}
+
+int VkWeightAllocator::invalidate(VkBufferMemory* ptr)
+{
+    // cpu memory and file mappings need no invalidate
+    if (ptr->storage_type == 2 || ptr->storage_type == 3)
+        return 0;
+
+    if (vkdev->is_coherent(ptr->memory_type_index))
+        return 0;
+
+    VkMappedMemoryRange mappedMemoryRange;
+    mappedMemoryRange.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+    mappedMemoryRange.pNext = 0;
+    mappedMemoryRange.memory = ptr->memory;
+    mappedMemoryRange.offset = round_down(ptr->offset, vkdev->info.non_coherent_atom_size());
+    mappedMemoryRange.size = round_up(ptr->offset + ptr->capacity, vkdev->info.non_coherent_atom_size()) - mappedMemoryRange.offset;
+
+    VkResult ret = vkInvalidateMappedMemoryRanges(vkdev->vkdevice(), 1, &mappedMemoryRange);
+    if (ret != VK_SUCCESS)
+    {
+        NCNN_LOGE("vkInvalidateMappedMemoryRanges failed %d", ret);
+        return -1;
+    }
+
+    return 0;
 }
 
 VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsize, int elempack)
 {
+    if (d->memory_limits[0] || d->memory_limits[1])
+    {
+        NCNN_LOGE("image weights are not supported with a disk weight memory limit");
+        return 0;
+    }
     if (elempack != 1 && elempack != 4 && elempack != 8 && elempack != 16 && elempack != 32 && elempack != 64)
     {
         NCNN_LOGE("elempack must be 1 4 8 16 32 64");
@@ -1468,6 +2469,16 @@ VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsiz
         if (elempack == 32) format = VK_FORMAT_R16G16B16A16_SFLOAT;
         if (elempack == 64) format = VK_FORMAT_R16G16B16A16_SFLOAT;
     }
+    if (elemsize / elempack == 1)
+    {
+        // int8
+        if (elempack == 1) format = VK_FORMAT_R8_SINT;
+        if (elempack == 4) format = VK_FORMAT_R8G8B8A8_SINT;
+        if (elempack == 8) format = VK_FORMAT_R8G8B8A8_SINT;
+        if (elempack == 16) format = VK_FORMAT_R8G8B8A8_SINT;
+        if (elempack == 32) format = VK_FORMAT_R8G8B8A8_SINT;
+        if (elempack == 64) format = VK_FORMAT_R8G8B8A8_SINT;
+    }
 
     // resolve image width height depth
     int width = w;
@@ -1495,7 +2506,7 @@ VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsiz
     ptr->depth = depth;
     ptr->format = format;
 
-    if (vkdev->info.support_VK_KHR_get_memory_requirements2() && vkdev->info.support_VK_KHR_dedicated_allocation())
+    if (vkdev->info.support_VK_KHR_get_memory_requirements2() && vkdev->info.support_VK_KHR_dedicated_allocation() && !d->prefer_host_memory)
     {
         VkImageMemoryRequirementsInfo2KHR imageMemoryRequirementsInfo2;
         imageMemoryRequirementsInfo2.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2_KHR;
@@ -1527,7 +2538,7 @@ VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsiz
 
                     // on amd integrated gpu, there is a faster and larger device-only heap
                     uint32_t device_local_memory_type_index = vkdev->find_memory_index(memoryRequirements2.memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-                    const VkPhysicalDeviceMemoryProperties& memory_properties = vkdev->info.physical_device_memory_properties();
+                    const VkPhysicalDeviceMemoryProperties& memory_properties = vkdev->info.physicalDeviceMemoryProperties();
                     uint32_t buffer_heap_index = memory_properties.memoryTypes[image_memory_type_index].heapIndex;
                     uint32_t device_local_heap_index = memory_properties.memoryTypes[device_local_memory_type_index].heapIndex;
                     if (device_local_heap_index < buffer_heap_index && memory_properties.memoryHeaps[device_local_heap_index].size > memory_properties.memoryHeaps[buffer_heap_index].size)
@@ -1538,15 +2549,29 @@ VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsiz
                 else
                 {
                     // discrete gpu, device local
-                    image_memory_type_index = vkdev->find_memory_index(memoryRequirements2.memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+                    if (vkdev->info.type() != 0 && vkdev->info.resizable_bar_enabled())
+                    {
+                        image_memory_type_index = vkdev->find_memory_index(memoryRequirements2.memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+                    }
+                    else
+                    {
+                        image_memory_type_index = vkdev->find_memory_index(memoryRequirements2.memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+                    }
                 }
 
                 mappable = vkdev->is_mappable(image_memory_type_index);
                 coherent = vkdev->is_coherent(image_memory_type_index);
+                cached = vkdev->is_cached(image_memory_type_index);
             }
 
             // bind memory
             ptr->memory = allocate_dedicated_memory(memoryRequirements2.memoryRequirements.size, image_memory_type_index, ptr->image, 0);
+            if (!ptr->memory)
+            {
+                vkDestroyImage(vkdev->vkdevice(), ptr->image, 0);
+                delete ptr;
+                return 0;
+            }
             ptr->bind_offset = 0;
             ptr->bind_capacity = memoryRequirements2.memoryRequirements.size;
 
@@ -1555,6 +2580,7 @@ VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsiz
 
             // do not allow host access to optimal tiling image
             ptr->mapped_ptr = 0;
+            ptr->memory_type_index = image_memory_type_index;
 
             ptr->imageview = create_imageview(ptr->image, format);
 
@@ -1564,6 +2590,7 @@ VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsiz
             ptr->command_refcount = 0;
 
             d->dedicated_image_memory_blocks.push_back(ptr->memory);
+            d->allocated_sizes[vkdev->is_device_local(ptr->memory_type_index) ? 0 : 1] += memoryRequirements2.memoryRequirements.size;
 
             return ptr;
         }
@@ -1596,6 +2623,7 @@ VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsiz
 
             // do not allow host access to optimal tiling image
             ptr->mapped_ptr = 0;
+            ptr->memory_type_index = image_memory_type_index;
 
             ptr->imageview = create_imageview(ptr->image, format);
 
@@ -1621,39 +2649,138 @@ VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsiz
         }
     }
 
-    // setup memory type and alignment
-    if (image_memory_type_index == (uint32_t)-1)
-    {
-        if (vkdev->info.type() == 1)
-        {
-            // integrated gpu, prefer unified memory
-            image_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 0);
+    // create new block
+    size_t new_block_size = std::max(d->block_size, aligned_size);
+    size_t allocation_size = new_block_size;
 
-            // on amd integrated gpu, there is a faster and larger device-only heap
-            uint32_t device_local_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-            const VkPhysicalDeviceMemoryProperties& memory_properties = vkdev->info.physical_device_memory_properties();
-            uint32_t buffer_heap_index = memory_properties.memoryTypes[image_memory_type_index].heapIndex;
-            uint32_t device_local_heap_index = memory_properties.memoryTypes[device_local_memory_type_index].heapIndex;
-            if (device_local_heap_index < buffer_heap_index && memory_properties.memoryHeaps[device_local_heap_index].size > memory_properties.memoryHeaps[buffer_heap_index].size)
+    if (d->prefer_host_memory)
+    {
+#if !defined(_WIN32)
+        if (vkdev->info.support_VK_EXT_external_memory_host())
+        {
+            size_t import_size = alignSize(new_block_size, d->host_import_alignment);
+            void* host_ptr = fastMalloc_with_alignment(import_size, d->host_import_alignment);
+
+            if (host_ptr)
             {
-                image_memory_type_index = device_local_memory_type_index;
+                VkMemoryHostPointerPropertiesEXT pointerProperties;
+                pointerProperties.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT;
+                pointerProperties.pNext = 0;
+                VkResult ret = vkdev->vkGetMemoryHostPointerPropertiesEXT(vkdev->vkdevice(), VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, host_ptr, &pointerProperties);
+                if (ret != VK_SUCCESS)
+                {
+                    NCNN_LOGE("vkGetMemoryHostPointerPropertiesEXT failed %d", ret);
+                    ncnn::fastFree(host_ptr);
+                    vkDestroyImage(vkdev->vkdevice(), ptr->image, 0);
+                    delete ptr;
+                    return 0;
+                }
+
+                // setup memory type and alignment
+                if (image_memory_type_index == (uint32_t)-1)
+                {
+                    image_memory_type_index = vkdev->find_memory_index(pointerProperties.memoryTypeBits, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+
+                    mappable = vkdev->is_mappable(image_memory_type_index);
+                    coherent = vkdev->is_coherent(image_memory_type_index);
+                    cached = vkdev->is_cached(image_memory_type_index);
+                }
+
+                ptr->memory = allocate_import_host_memory(import_size, image_memory_type_index, host_ptr);
+                if (!ptr->memory)
+                {
+                    // oom
+                    ncnn::fastFree(host_ptr);
+                    d->prefer_host_memory = false;
+                }
+                else
+                {
+                    allocation_size = import_size;
+                    d->host_ptrs.push_back(host_ptr);
+                }
+            }
+            else
+            {
+                // oom
+                d->prefer_host_memory = false;
             }
         }
         else
+#endif // !defined(_WIN32)
         {
-            // discrete gpu, device local
-            image_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+            // setup memory type and alignment
+            if (image_memory_type_index == (uint32_t)-1)
+            {
+                image_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+
+                mappable = vkdev->is_mappable(image_memory_type_index);
+                coherent = vkdev->is_coherent(image_memory_type_index);
+                cached = vkdev->is_cached(image_memory_type_index);
+            }
+
+            // bind at memory offset
+            ptr->memory = allocate_memory(new_block_size, image_memory_type_index);
+            if (!ptr->memory)
+            {
+                // oom
+                d->prefer_host_memory = false;
+            }
         }
 
-        mappable = vkdev->is_mappable(image_memory_type_index);
-        coherent = vkdev->is_coherent(image_memory_type_index);
+        if (!d->prefer_host_memory)
+        {
+            NCNN_LOGE("weight allocator fallback to device memory");
+            buffer_memory_type_index = (uint32_t)-1;
+            image_memory_type_index = (uint32_t)-1;
+        }
     }
+    if (!d->prefer_host_memory)
+    {
+        // setup memory type and alignment
+        if (image_memory_type_index == (uint32_t)-1)
+        {
+            if (vkdev->info.type() == 1)
+            {
+                // integrated gpu, prefer unified memory
+                image_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 0);
 
-    // create new block
-    size_t new_block_size = std::max(d->block_size, aligned_size);
+                // on amd integrated gpu, there is a faster and larger device-only heap
+                uint32_t device_local_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+                const VkPhysicalDeviceMemoryProperties& memory_properties = vkdev->info.physicalDeviceMemoryProperties();
+                uint32_t buffer_heap_index = memory_properties.memoryTypes[image_memory_type_index].heapIndex;
+                uint32_t device_local_heap_index = memory_properties.memoryTypes[device_local_memory_type_index].heapIndex;
+                if (device_local_heap_index < buffer_heap_index && memory_properties.memoryHeaps[device_local_heap_index].size > memory_properties.memoryHeaps[buffer_heap_index].size)
+                {
+                    image_memory_type_index = device_local_memory_type_index;
+                }
+            }
+            else
+            {
+                // discrete gpu, device local
+                if (vkdev->info.type() != 0 && vkdev->info.resizable_bar_enabled())
+                {
+                    image_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+                }
+                else
+                {
+                    image_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+                }
+            }
 
-    // bind at memory offset
-    ptr->memory = allocate_memory(new_block_size, image_memory_type_index);
+            mappable = vkdev->is_mappable(image_memory_type_index);
+            coherent = vkdev->is_coherent(image_memory_type_index);
+            cached = vkdev->is_cached(image_memory_type_index);
+        }
+
+        // bind at memory offset
+        ptr->memory = allocate_memory(new_block_size, image_memory_type_index);
+    }
+    if (!ptr->memory)
+    {
+        vkDestroyImage(vkdev->vkdevice(), ptr->image, 0);
+        delete ptr;
+        return 0;
+    }
     ptr->bind_offset = 0;
     ptr->bind_capacity = aligned_size;
 
@@ -1662,6 +2789,7 @@ VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsiz
 
     // do not allow host access to optimal tiling image
     ptr->mapped_ptr = 0;
+    ptr->memory_type_index = image_memory_type_index;
 
     ptr->imageview = create_imageview(ptr->image, format);
 
@@ -1671,6 +2799,7 @@ VkImageMemory* VkWeightAllocator::fastMalloc(int w, int h, int c, size_t elemsiz
     ptr->command_refcount = 0;
 
     d->image_memory_blocks.push_back(ptr->memory);
+    d->allocated_sizes[vkdev->is_device_local(ptr->memory_type_index) ? 0 : 1] += allocation_size;
     d->image_memory_block_free_spaces.push_back(new_block_size - aligned_size);
 
     return ptr;
@@ -1788,6 +2917,12 @@ VkBufferMemory* VkStagingAllocator::fastMalloc(size_t size)
     }
 
     ptr->memory = allocate_memory(memoryRequirements.size, buffer_memory_type_index);
+    if (!ptr->memory)
+    {
+        vkDestroyBuffer(vkdev->vkdevice(), ptr->buffer, 0);
+        delete ptr;
+        return 0;
+    }
 
     // ignore memoryRequirements.alignment as we always bind at zero offset
     vkBindBufferMemory(vkdev->vkdevice(), ptr->buffer, ptr->memory, 0);
@@ -1796,8 +2931,11 @@ VkBufferMemory* VkStagingAllocator::fastMalloc(size_t size)
 
     vkMapMemory(vkdev->vkdevice(), ptr->memory, 0, size, 0, &ptr->mapped_ptr);
 
+    ptr->memory_type_index = buffer_memory_type_index;
+
     ptr->access_flags = 0;
     ptr->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+    ptr->storage_type = 0;
 
     //     NCNN_LOGE("VkStagingAllocator M %p %lu", ptr->buffer, size);
 
@@ -1831,6 +2969,7 @@ VkImageMemory* VkStagingAllocator::fastMalloc(int w, int h, int c, size_t elemsi
     ptr->bind_capacity = size;
 
     ptr->mapped_ptr = malloc(size);
+    ptr->memory_type_index = (uint32_t)-1;
 
     ptr->imageview = 0;
 
@@ -1897,6 +3036,12 @@ VkBufferMemory* VkWeightStagingAllocator::fastMalloc(size_t size)
     }
 
     ptr->memory = allocate_memory(memoryRequirements.size, buffer_memory_type_index);
+    if (!ptr->memory)
+    {
+        vkDestroyBuffer(vkdev->vkdevice(), ptr->buffer, 0);
+        delete ptr;
+        return 0;
+    }
 
     // ignore memoryRequirements.alignment as we always bind at zero offset
     vkBindBufferMemory(vkdev->vkdevice(), ptr->buffer, ptr->memory, 0);
@@ -1905,8 +3050,11 @@ VkBufferMemory* VkWeightStagingAllocator::fastMalloc(size_t size)
 
     vkMapMemory(vkdev->vkdevice(), ptr->memory, 0, size, 0, &ptr->mapped_ptr);
 
+    ptr->memory_type_index = buffer_memory_type_index;
+
     ptr->access_flags = 0;
     ptr->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+    ptr->storage_type = 0;
 
     //     NCNN_LOGE("VkWeightStagingAllocator M %p %lu", ptr->buffer, size);
 
@@ -2093,6 +3241,8 @@ VkImageMemory* VkAndroidHardwareBufferImageAllocator::fastMalloc(int /*w*/, int 
     ptr->image = image;
     ptr->memory = memory;
     ptr->imageview = imageview;
+    ptr->mapped_ptr = 0;
+    ptr->memory_type_index = (uint32_t)-1;
     ptr->access_flags = 0;
     ptr->image_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     ptr->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;

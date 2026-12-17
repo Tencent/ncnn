@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2019 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2019 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "packing_arm.h"
 
@@ -18,13 +7,254 @@
 #include <arm_neon.h>
 #endif // __ARM_NEON
 
+#if __ARM_FEATURE_SVE
+#include <arm_sve.h>
+#endif // __ARM_FEATURE_SVE
+
+#include "arm_usability.h"
 #include "cpu.h"
 
 namespace ncnn {
 
+#if __ARM_FEATURE_SVE
+static NCNN_FORCEINLINE void pack1ton_fp32_sve(const float* ptr, float* outptr, size_t size, size_t stride)
+{
+    const int packn = svcntw();
+
+    size_t i = 0;
+    for (; i + 3 < size; i += 4)
+    {
+        for (int p = 0; p < packn; p += 4)
+        {
+            float32x4_t _p0 = vld1q_f32(ptr + (p + 0) * stride + i);
+            float32x4_t _p1 = vld1q_f32(ptr + (p + 1) * stride + i);
+            float32x4_t _p2 = vld1q_f32(ptr + (p + 2) * stride + i);
+            float32x4_t _p3 = vld1q_f32(ptr + (p + 3) * stride + i);
+
+            transpose4x4_ps(_p0, _p1, _p2, _p3);
+
+            float* outptr0 = outptr + i * packn + p;
+            vst1q_f32(outptr0, _p0);
+            vst1q_f32(outptr0 + packn, _p1);
+            vst1q_f32(outptr0 + packn * 2, _p2);
+            vst1q_f32(outptr0 + packn * 3, _p3);
+        }
+    }
+    for (; i < size; i++)
+    {
+        float* outptr0 = outptr + i * packn;
+        const float* ptr0 = ptr + i;
+
+        for (int p = 0; p < packn; p++)
+            outptr0[p] = ptr0[p * stride];
+    }
+}
+
+static NCNN_FORCEINLINE void packnto1_fp32_sve(const float* ptr, float* outptr, size_t size, size_t stride)
+{
+    const int packn = svcntw();
+
+    size_t i = 0;
+    for (; i + 3 < size; i += 4)
+    {
+        for (int p = 0; p < packn; p += 4)
+        {
+            const float* ptr0 = ptr + i * packn + p;
+            float32x4_t _p0 = vld1q_f32(ptr0);
+            float32x4_t _p1 = vld1q_f32(ptr0 + packn);
+            float32x4_t _p2 = vld1q_f32(ptr0 + packn * 2);
+            float32x4_t _p3 = vld1q_f32(ptr0 + packn * 3);
+
+            transpose4x4_ps(_p0, _p1, _p2, _p3);
+
+            vst1q_f32(outptr + (p + 0) * stride + i, _p0);
+            vst1q_f32(outptr + (p + 1) * stride + i, _p1);
+            vst1q_f32(outptr + (p + 2) * stride + i, _p2);
+            vst1q_f32(outptr + (p + 3) * stride + i, _p3);
+        }
+    }
+    for (; i < size; i++)
+    {
+        const float* ptr0 = ptr + i * packn;
+        float* outptr0 = outptr + i;
+
+        for (int p = 0; p < packn; p++)
+            outptr0[p * stride] = ptr0[p];
+    }
+}
+
+static NCNN_FORCEINLINE void pack1ton_int16_sve(const unsigned short* ptr, unsigned short* outptr, size_t size, size_t stride)
+{
+    const int packn = svcnth();
+
+    size_t i = 0;
+    for (; i + 7 < size; i += 8)
+    {
+        for (int p = 0; p < packn; p += 8)
+        {
+            uint16x8_t _p0 = vld1q_u16(ptr + (p + 0) * stride + i);
+            uint16x8_t _p1 = vld1q_u16(ptr + (p + 1) * stride + i);
+            uint16x8_t _p2 = vld1q_u16(ptr + (p + 2) * stride + i);
+            uint16x8_t _p3 = vld1q_u16(ptr + (p + 3) * stride + i);
+            uint16x8_t _p4 = vld1q_u16(ptr + (p + 4) * stride + i);
+            uint16x8_t _p5 = vld1q_u16(ptr + (p + 5) * stride + i);
+            uint16x8_t _p6 = vld1q_u16(ptr + (p + 6) * stride + i);
+            uint16x8_t _p7 = vld1q_u16(ptr + (p + 7) * stride + i);
+
+            transpose8x8_u16(_p0, _p1, _p2, _p3, _p4, _p5, _p6, _p7);
+
+            unsigned short* outptr0 = outptr + i * packn + p;
+            vst1q_u16(outptr0, _p0);
+            vst1q_u16(outptr0 + packn, _p1);
+            vst1q_u16(outptr0 + packn * 2, _p2);
+            vst1q_u16(outptr0 + packn * 3, _p3);
+            vst1q_u16(outptr0 + packn * 4, _p4);
+            vst1q_u16(outptr0 + packn * 5, _p5);
+            vst1q_u16(outptr0 + packn * 6, _p6);
+            vst1q_u16(outptr0 + packn * 7, _p7);
+        }
+    }
+    for (; i < size; i++)
+    {
+        unsigned short* outptr0 = outptr + i * packn;
+        const unsigned short* ptr0 = ptr + i;
+
+        for (int p = 0; p < packn; p++)
+            outptr0[p] = ptr0[p * stride];
+    }
+}
+
+static NCNN_FORCEINLINE void packnto1_int16_sve(const unsigned short* ptr, unsigned short* outptr, size_t size, size_t stride)
+{
+    const int packn = svcnth();
+
+    size_t i = 0;
+    for (; i + 7 < size; i += 8)
+    {
+        for (int p = 0; p < packn; p += 8)
+        {
+            const unsigned short* ptr0 = ptr + i * packn + p;
+            uint16x8_t _p0 = vld1q_u16(ptr0);
+            uint16x8_t _p1 = vld1q_u16(ptr0 + packn);
+            uint16x8_t _p2 = vld1q_u16(ptr0 + packn * 2);
+            uint16x8_t _p3 = vld1q_u16(ptr0 + packn * 3);
+            uint16x8_t _p4 = vld1q_u16(ptr0 + packn * 4);
+            uint16x8_t _p5 = vld1q_u16(ptr0 + packn * 5);
+            uint16x8_t _p6 = vld1q_u16(ptr0 + packn * 6);
+            uint16x8_t _p7 = vld1q_u16(ptr0 + packn * 7);
+
+            transpose8x8_u16(_p0, _p1, _p2, _p3, _p4, _p5, _p6, _p7);
+
+            vst1q_u16(outptr + (p + 0) * stride + i, _p0);
+            vst1q_u16(outptr + (p + 1) * stride + i, _p1);
+            vst1q_u16(outptr + (p + 2) * stride + i, _p2);
+            vst1q_u16(outptr + (p + 3) * stride + i, _p3);
+            vst1q_u16(outptr + (p + 4) * stride + i, _p4);
+            vst1q_u16(outptr + (p + 5) * stride + i, _p5);
+            vst1q_u16(outptr + (p + 6) * stride + i, _p6);
+            vst1q_u16(outptr + (p + 7) * stride + i, _p7);
+        }
+    }
+    for (; i < size; i++)
+    {
+        const unsigned short* ptr0 = ptr + i * packn;
+        unsigned short* outptr0 = outptr + i;
+
+        for (int p = 0; p < packn; p++)
+            outptr0[p * stride] = ptr0[p];
+    }
+}
+
+static NCNN_FORCEINLINE void pack1ton_int8_sve(const signed char* ptr, signed char* outptr, size_t size, size_t stride)
+{
+    const int packn = svcntb();
+
+    size_t i = 0;
+    for (; i + 7 < size; i += 8)
+    {
+        for (int p = 0; p < packn; p += 8)
+        {
+            int8x8_t _p0 = vld1_s8(ptr + (p + 0) * stride + i);
+            int8x8_t _p1 = vld1_s8(ptr + (p + 1) * stride + i);
+            int8x8_t _p2 = vld1_s8(ptr + (p + 2) * stride + i);
+            int8x8_t _p3 = vld1_s8(ptr + (p + 3) * stride + i);
+            int8x8_t _p4 = vld1_s8(ptr + (p + 4) * stride + i);
+            int8x8_t _p5 = vld1_s8(ptr + (p + 5) * stride + i);
+            int8x8_t _p6 = vld1_s8(ptr + (p + 6) * stride + i);
+            int8x8_t _p7 = vld1_s8(ptr + (p + 7) * stride + i);
+
+            transpose8x8_s8(_p0, _p1, _p2, _p3, _p4, _p5, _p6, _p7);
+
+            signed char* outptr0 = outptr + i * packn + p;
+            vst1_s8(outptr0, _p0);
+            vst1_s8(outptr0 + packn, _p1);
+            vst1_s8(outptr0 + packn * 2, _p2);
+            vst1_s8(outptr0 + packn * 3, _p3);
+            vst1_s8(outptr0 + packn * 4, _p4);
+            vst1_s8(outptr0 + packn * 5, _p5);
+            vst1_s8(outptr0 + packn * 6, _p6);
+            vst1_s8(outptr0 + packn * 7, _p7);
+        }
+    }
+    for (; i < size; i++)
+    {
+        signed char* outptr0 = outptr + i * packn;
+        const signed char* ptr0 = ptr + i;
+
+        for (int p = 0; p < packn; p++)
+            outptr0[p] = ptr0[p * stride];
+    }
+}
+
+static NCNN_FORCEINLINE void packnto1_int8_sve(const signed char* ptr, signed char* outptr, size_t size, size_t stride)
+{
+    const int packn = svcntb();
+
+    size_t i = 0;
+    for (; i + 7 < size; i += 8)
+    {
+        for (int p = 0; p < packn; p += 8)
+        {
+            const signed char* ptr0 = ptr + i * packn + p;
+            int8x8_t _p0 = vld1_s8(ptr0);
+            int8x8_t _p1 = vld1_s8(ptr0 + packn);
+            int8x8_t _p2 = vld1_s8(ptr0 + packn * 2);
+            int8x8_t _p3 = vld1_s8(ptr0 + packn * 3);
+            int8x8_t _p4 = vld1_s8(ptr0 + packn * 4);
+            int8x8_t _p5 = vld1_s8(ptr0 + packn * 5);
+            int8x8_t _p6 = vld1_s8(ptr0 + packn * 6);
+            int8x8_t _p7 = vld1_s8(ptr0 + packn * 7);
+
+            transpose8x8_s8(_p0, _p1, _p2, _p3, _p4, _p5, _p6, _p7);
+
+            vst1_s8(outptr + (p + 0) * stride + i, _p0);
+            vst1_s8(outptr + (p + 1) * stride + i, _p1);
+            vst1_s8(outptr + (p + 2) * stride + i, _p2);
+            vst1_s8(outptr + (p + 3) * stride + i, _p3);
+            vst1_s8(outptr + (p + 4) * stride + i, _p4);
+            vst1_s8(outptr + (p + 5) * stride + i, _p5);
+            vst1_s8(outptr + (p + 6) * stride + i, _p6);
+            vst1_s8(outptr + (p + 7) * stride + i, _p7);
+        }
+    }
+    for (; i < size; i++)
+    {
+        const signed char* ptr0 = ptr + i * packn;
+        signed char* outptr0 = outptr + i;
+
+        for (int p = 0; p < packn; p++)
+            outptr0[p * stride] = ptr0[p];
+    }
+}
+
+#endif // __ARM_FEATURE_SVE
+
 Packing_arm::Packing_arm()
 {
     support_packing = true;
+#if __ARM_FEATURE_SVE
+    support_any_packing = true;
+#endif // __ARM_FEATURE_SVE
 #if NCNN_ARM82
     support_fp16_storage = cpu_support_arm_asimdhp();
 #endif
@@ -67,10 +297,18 @@ int Packing_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
         return 0;
     }
 
-    bool pack1to4 = elempack == 1 && out_elempack == 4;
-    bool pack4to1 = elempack == 4 && out_elempack == 1;
+#if __ARM_FEATURE_SVE
+    const int packn = svcntw();
+    bool pack1ton = elempack == 1 && out_elempack == packn;
+    bool packnto1 = elempack == packn && out_elempack == 1;
+#else
+    bool pack1ton = false;
+    bool packnto1 = false;
+#endif // __ARM_FEATURE_SVE
+    bool pack1to4 = !pack1ton && elempack == 1 && out_elempack == 4;
+    bool pack4to1 = !packnto1 && elempack == 4 && out_elempack == 1;
 
-    if (!pack1to4 && !pack4to1)
+    if (!pack1to4 && !pack4to1 && !pack1ton && !packnto1)
     {
         return Packing::forward(bottom_blob, top_blob, opt);
     }
@@ -80,6 +318,7 @@ int Packing_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
     int d = bottom_blob.d;
     int channels = bottom_blob.c;
     int dims = bottom_blob.dims;
+    int batch = bottom_blob.n;
 
     if (!use_padding)
     {
@@ -105,9 +344,12 @@ int Packing_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
     {
         top_blob = bottom_blob;
         top_blob.w = w * elempack / out_elempack;
-        top_blob.cstep = w * elempack / out_elempack;
+        top_blob.cstep = bottom_blob.cstep * elempack / out_elempack;
         top_blob.elemsize = elemsize / elempack * out_elempack;
         top_blob.elempack = out_elempack;
+#if NCNN_BATCH
+        top_blob.nstep = bottom_blob.nstep * elempack / out_elempack;
+#endif
         return 0;
     }
 
@@ -116,21 +358,54 @@ int Packing_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
         int outh = h * elempack / out_elempack;
         size_t out_elemsize = elemsize / elempack * out_elempack;
 
-        top_blob.create(w, outh, out_elemsize, out_elempack, opt.blob_allocator);
+        top_blob.create(w, outh, out_elemsize, out_elempack, batch, opt.blob_allocator);
         if (top_blob.empty())
             return -100;
 
+#if __ARM_FEATURE_SVE
+        if (pack1ton)
+        {
+            const int total_bi = batch * outh;
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int bi = 0; bi < total_bi; bi++)
+            {
+                int b = bi / outh;
+                int i = bi % outh;
+                const float* ptr = bottom_blob.batch(b).row(i * packn);
+                float* outptr = top_blob.batch(b).row(i);
+
+                pack1ton_fp32_sve(ptr, outptr, w, w);
+            }
+        }
+        if (packnto1)
+        {
+            const int total_bi = batch * h;
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int bi = 0; bi < total_bi; bi++)
+            {
+                int b = bi / h;
+                int i = bi % h;
+                const float* ptr = bottom_blob.batch(b).row(i);
+                float* outptr = top_blob.batch(b).row(i * packn);
+
+                packnto1_fp32_sve(ptr, outptr, w, w);
+            }
+        }
+#endif // __ARM_FEATURE_SVE
         if (pack1to4)
         {
+            const int total_bi = batch * outh;
             #pragma omp parallel for num_threads(opt.num_threads)
-            for (int i = 0; i < outh; i++)
+            for (int bi = 0; bi < total_bi; bi++)
             {
-                const float* r0 = bottom_blob.row(i * 4);
-                const float* r1 = bottom_blob.row(i * 4 + 1);
-                const float* r2 = bottom_blob.row(i * 4 + 2);
-                const float* r3 = bottom_blob.row(i * 4 + 3);
+                int b = bi / outh;
+                int i = bi % outh;
+                const float* r0 = bottom_blob.batch(b).row(i * 4);
+                const float* r1 = bottom_blob.batch(b).row(i * 4 + 1);
+                const float* r2 = bottom_blob.batch(b).row(i * 4 + 2);
+                const float* r3 = bottom_blob.batch(b).row(i * 4 + 3);
 
-                float* outptr = top_blob.row(i);
+                float* outptr = top_blob.batch(b).row(i);
 
                 int j = 0;
 #if __ARM_NEON
@@ -163,15 +438,18 @@ int Packing_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
         }
         if (pack4to1)
         {
+            const int total_bi = batch * h;
             #pragma omp parallel for num_threads(opt.num_threads)
-            for (int i = 0; i < h; i++)
+            for (int bi = 0; bi < total_bi; bi++)
             {
-                const float* r0 = bottom_blob.row(i);
+                int b = bi / h;
+                int i = bi % h;
+                const float* r0 = bottom_blob.batch(b).row(i);
 
-                float* outptr0 = top_blob.row(i * 4);
-                float* outptr1 = top_blob.row(i * 4 + 1);
-                float* outptr2 = top_blob.row(i * 4 + 2);
-                float* outptr3 = top_blob.row(i * 4 + 3);
+                float* outptr0 = top_blob.batch(b).row(i * 4);
+                float* outptr1 = top_blob.batch(b).row(i * 4 + 1);
+                float* outptr2 = top_blob.batch(b).row(i * 4 + 2);
+                float* outptr3 = top_blob.batch(b).row(i * 4 + 3);
 
                 int j = 0;
 #if __ARM_NEON
@@ -212,23 +490,56 @@ int Packing_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
         size_t out_elemsize = elemsize / elempack * out_elempack;
 
         if (dims == 3)
-            top_blob.create(w, h, outc, out_elemsize, out_elempack, opt.blob_allocator);
-        else // if (dims == 4)
-            top_blob.create(w, h, d, outc, out_elemsize, out_elempack, opt.blob_allocator);
+            top_blob.create(w, h, outc, out_elemsize, out_elempack, batch, opt.blob_allocator);
+        else
+            top_blob.create(w, h, d, outc, out_elemsize, out_elempack, batch, opt.blob_allocator);
         if (top_blob.empty())
             return -100;
 
+#if __ARM_FEATURE_SVE
+        if (pack1ton)
+        {
+            const int total_bq = batch * outc;
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int bq = 0; bq < total_bq; bq++)
+            {
+                int b = bq / outc;
+                int q = bq % outc;
+                const float* ptr = bottom_blob.batch(b).channel(q * packn);
+                float* outptr = top_blob.batch(b).channel(q);
+
+                pack1ton_fp32_sve(ptr, outptr, size, bottom_blob.cstep);
+            }
+        }
+        if (packnto1)
+        {
+            const int total_bq = batch * channels;
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int bq = 0; bq < total_bq; bq++)
+            {
+                int b = bq / channels;
+                int q = bq % channels;
+                const float* ptr = bottom_blob.batch(b).channel(q);
+                float* outptr = top_blob.batch(b).channel(q * packn);
+
+                packnto1_fp32_sve(ptr, outptr, size, top_blob.cstep);
+            }
+        }
+#endif // __ARM_FEATURE_SVE
         if (pack1to4)
         {
+            const int total_bq = batch * outc;
             #pragma omp parallel for num_threads(opt.num_threads)
-            for (int q = 0; q < outc; q++)
+            for (int bq = 0; bq < total_bq; bq++)
             {
-                const float* r0 = bottom_blob.channel(q * 4);
-                const float* r1 = bottom_blob.channel(q * 4 + 1);
-                const float* r2 = bottom_blob.channel(q * 4 + 2);
-                const float* r3 = bottom_blob.channel(q * 4 + 3);
+                int b = bq / outc;
+                int q = bq % outc;
+                const float* r0 = bottom_blob.batch(b).channel(q * 4);
+                const float* r1 = bottom_blob.batch(b).channel(q * 4 + 1);
+                const float* r2 = bottom_blob.batch(b).channel(q * 4 + 2);
+                const float* r3 = bottom_blob.batch(b).channel(q * 4 + 3);
 
-                float* outptr = top_blob.channel(q);
+                float* outptr = top_blob.batch(b).channel(q);
 
                 int i = 0;
 #if __ARM_NEON
@@ -261,15 +572,18 @@ int Packing_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
         }
         if (pack4to1)
         {
+            const int total_bq = batch * channels;
             #pragma omp parallel for num_threads(opt.num_threads)
-            for (int q = 0; q < channels; q++)
+            for (int bq = 0; bq < total_bq; bq++)
             {
-                const float* r0 = bottom_blob.channel(q);
+                int b = bq / channels;
+                int q = bq % channels;
+                const float* r0 = bottom_blob.batch(b).channel(q);
 
-                float* outptr0 = top_blob.channel(q * 4);
-                float* outptr1 = top_blob.channel(q * 4 + 1);
-                float* outptr2 = top_blob.channel(q * 4 + 2);
-                float* outptr3 = top_blob.channel(q * 4 + 3);
+                float* outptr0 = top_blob.batch(b).channel(q * 4);
+                float* outptr1 = top_blob.batch(b).channel(q * 4 + 1);
+                float* outptr2 = top_blob.batch(b).channel(q * 4 + 2);
+                float* outptr3 = top_blob.batch(b).channel(q * 4 + 3);
 
                 int i = 0;
 #if __ARM_NEON
@@ -322,14 +636,22 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
         return 0;
     }
 
+#if __ARM_FEATURE_SVE
+    const int packn = svcnth();
+    bool pack1ton = elempack == 1 && out_elempack == packn;
+    bool packnto1 = elempack == packn && out_elempack == 1;
+#else
+    bool pack1ton = false;
+    bool packnto1 = false;
+#endif // __ARM_FEATURE_SVE
     bool pack1to4 = elempack == 1 && out_elempack == 4;
     bool pack4to1 = elempack == 4 && out_elempack == 1;
-    bool pack1to8 = elempack == 1 && out_elempack == 8;
-    bool pack8to1 = elempack == 8 && out_elempack == 1;
+    bool pack1to8 = !pack1ton && elempack == 1 && out_elempack == 8;
+    bool pack8to1 = !packnto1 && elempack == 8 && out_elempack == 1;
     bool pack4to8 = elempack == 4 && out_elempack == 8;
     bool pack8to4 = elempack == 8 && out_elempack == 4;
 
-    if (!pack1to4 && !pack4to1 && !pack1to8 && !pack8to1 && !pack4to8 && !pack8to4)
+    if (!pack1to4 && !pack4to1 && !pack1to8 && !pack8to1 && !pack4to8 && !pack8to4 && !pack1ton && !packnto1)
     {
         return Packing::forward(bottom_blob, top_blob, opt);
     }
@@ -339,6 +661,7 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
     int d = bottom_blob.d;
     int channels = bottom_blob.c;
     int dims = bottom_blob.dims;
+    int batch = bottom_blob.n;
 
     if (!use_padding)
     {
@@ -364,9 +687,12 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
     {
         top_blob = bottom_blob;
         top_blob.w = w * elempack / out_elempack;
-        top_blob.cstep = w * elempack / out_elempack;
+        top_blob.cstep = bottom_blob.cstep * elempack / out_elempack;
         top_blob.elemsize = elemsize / elempack * out_elempack;
         top_blob.elempack = out_elempack;
+#if NCNN_BATCH
+        top_blob.nstep = bottom_blob.nstep * elempack / out_elempack;
+#endif
         return 0;
     }
 
@@ -375,21 +701,54 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
         int outh = h * elempack / out_elempack;
         size_t out_elemsize = elemsize / elempack * out_elempack;
 
-        top_blob.create(w, outh, out_elemsize, out_elempack, opt.blob_allocator);
+        top_blob.create(w, outh, out_elemsize, out_elempack, batch, opt.blob_allocator);
         if (top_blob.empty())
             return -100;
 
+#if __ARM_FEATURE_SVE
+        if (pack1ton)
+        {
+            const int total_bi = batch * outh;
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int bi = 0; bi < total_bi; bi++)
+            {
+                int b = bi / outh;
+                int i = bi % outh;
+                const unsigned short* ptr = bottom_blob.batch(b).row<const unsigned short>(i * packn);
+                unsigned short* outptr = top_blob.batch(b).row<unsigned short>(i);
+
+                pack1ton_int16_sve(ptr, outptr, w, w);
+            }
+        }
+        if (packnto1)
+        {
+            const int total_bi = batch * h;
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int bi = 0; bi < total_bi; bi++)
+            {
+                int b = bi / h;
+                int i = bi % h;
+                const unsigned short* ptr = bottom_blob.batch(b).row<const unsigned short>(i);
+                unsigned short* outptr = top_blob.batch(b).row<unsigned short>(i * packn);
+
+                packnto1_int16_sve(ptr, outptr, w, w);
+            }
+        }
+#endif // __ARM_FEATURE_SVE
         if (pack1to4)
         {
+            const int total_bi = batch * outh;
             #pragma omp parallel for num_threads(opt.num_threads)
-            for (int i = 0; i < outh; i++)
+            for (int bi = 0; bi < total_bi; bi++)
             {
-                const unsigned short* r0 = bottom_blob.row<const unsigned short>(i * 4);
-                const unsigned short* r1 = bottom_blob.row<const unsigned short>(i * 4 + 1);
-                const unsigned short* r2 = bottom_blob.row<const unsigned short>(i * 4 + 2);
-                const unsigned short* r3 = bottom_blob.row<const unsigned short>(i * 4 + 3);
+                int b = bi / outh;
+                int i = bi % outh;
+                const unsigned short* r0 = bottom_blob.batch(b).row<const unsigned short>(i * 4);
+                const unsigned short* r1 = bottom_blob.batch(b).row<const unsigned short>(i * 4 + 1);
+                const unsigned short* r2 = bottom_blob.batch(b).row<const unsigned short>(i * 4 + 2);
+                const unsigned short* r3 = bottom_blob.batch(b).row<const unsigned short>(i * 4 + 3);
 
-                unsigned short* outptr = top_blob.row<unsigned short>(i);
+                unsigned short* outptr = top_blob.batch(b).row<unsigned short>(i);
 
                 int j = 0;
 #if __ARM_NEON
@@ -422,15 +781,18 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
         }
         if (pack4to1)
         {
+            const int total_bi = batch * h;
             #pragma omp parallel for num_threads(opt.num_threads)
-            for (int i = 0; i < h; i++)
+            for (int bi = 0; bi < total_bi; bi++)
             {
-                const unsigned short* r0 = bottom_blob.row<const unsigned short>(i);
+                int b = bi / h;
+                int i = bi % h;
+                const unsigned short* r0 = bottom_blob.batch(b).row<const unsigned short>(i);
 
-                unsigned short* outptr0 = top_blob.row<unsigned short>(i * 4);
-                unsigned short* outptr1 = top_blob.row<unsigned short>(i * 4 + 1);
-                unsigned short* outptr2 = top_blob.row<unsigned short>(i * 4 + 2);
-                unsigned short* outptr3 = top_blob.row<unsigned short>(i * 4 + 3);
+                unsigned short* outptr0 = top_blob.batch(b).row<unsigned short>(i * 4);
+                unsigned short* outptr1 = top_blob.batch(b).row<unsigned short>(i * 4 + 1);
+                unsigned short* outptr2 = top_blob.batch(b).row<unsigned short>(i * 4 + 2);
+                unsigned short* outptr3 = top_blob.batch(b).row<unsigned short>(i * 4 + 3);
 
                 int j = 0;
 #if __ARM_NEON
@@ -462,19 +824,22 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
         }
         if (pack1to8)
         {
+            const int total_bi = batch * outh;
             #pragma omp parallel for num_threads(opt.num_threads)
-            for (int i = 0; i < outh; i++)
+            for (int bi = 0; bi < total_bi; bi++)
             {
-                const unsigned short* r0 = bottom_blob.row<const unsigned short>(i * 8);
-                const unsigned short* r1 = bottom_blob.row<const unsigned short>(i * 8 + 1);
-                const unsigned short* r2 = bottom_blob.row<const unsigned short>(i * 8 + 2);
-                const unsigned short* r3 = bottom_blob.row<const unsigned short>(i * 8 + 3);
-                const unsigned short* r4 = bottom_blob.row<const unsigned short>(i * 8 + 4);
-                const unsigned short* r5 = bottom_blob.row<const unsigned short>(i * 8 + 5);
-                const unsigned short* r6 = bottom_blob.row<const unsigned short>(i * 8 + 6);
-                const unsigned short* r7 = bottom_blob.row<const unsigned short>(i * 8 + 7);
+                int b = bi / outh;
+                int i = bi % outh;
+                const unsigned short* r0 = bottom_blob.batch(b).row<const unsigned short>(i * 8);
+                const unsigned short* r1 = bottom_blob.batch(b).row<const unsigned short>(i * 8 + 1);
+                const unsigned short* r2 = bottom_blob.batch(b).row<const unsigned short>(i * 8 + 2);
+                const unsigned short* r3 = bottom_blob.batch(b).row<const unsigned short>(i * 8 + 3);
+                const unsigned short* r4 = bottom_blob.batch(b).row<const unsigned short>(i * 8 + 4);
+                const unsigned short* r5 = bottom_blob.batch(b).row<const unsigned short>(i * 8 + 5);
+                const unsigned short* r6 = bottom_blob.batch(b).row<const unsigned short>(i * 8 + 6);
+                const unsigned short* r7 = bottom_blob.batch(b).row<const unsigned short>(i * 8 + 7);
 
-                unsigned short* outptr = top_blob.row<unsigned short>(i);
+                unsigned short* outptr = top_blob.batch(b).row<unsigned short>(i);
 
                 int j = 0;
 #if __ARM_NEON
@@ -626,19 +991,22 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
         }
         if (pack8to1)
         {
+            const int total_bi = batch * h;
             #pragma omp parallel for num_threads(opt.num_threads)
-            for (int i = 0; i < h; i++)
+            for (int bi = 0; bi < total_bi; bi++)
             {
-                const unsigned short* r0 = bottom_blob.row<const unsigned short>(i);
+                int b = bi / h;
+                int i = bi % h;
+                const unsigned short* r0 = bottom_blob.batch(b).row<const unsigned short>(i);
 
-                unsigned short* outptr0 = top_blob.row<unsigned short>(i * 8);
-                unsigned short* outptr1 = top_blob.row<unsigned short>(i * 8 + 1);
-                unsigned short* outptr2 = top_blob.row<unsigned short>(i * 8 + 2);
-                unsigned short* outptr3 = top_blob.row<unsigned short>(i * 8 + 3);
-                unsigned short* outptr4 = top_blob.row<unsigned short>(i * 8 + 4);
-                unsigned short* outptr5 = top_blob.row<unsigned short>(i * 8 + 5);
-                unsigned short* outptr6 = top_blob.row<unsigned short>(i * 8 + 6);
-                unsigned short* outptr7 = top_blob.row<unsigned short>(i * 8 + 7);
+                unsigned short* outptr0 = top_blob.batch(b).row<unsigned short>(i * 8);
+                unsigned short* outptr1 = top_blob.batch(b).row<unsigned short>(i * 8 + 1);
+                unsigned short* outptr2 = top_blob.batch(b).row<unsigned short>(i * 8 + 2);
+                unsigned short* outptr3 = top_blob.batch(b).row<unsigned short>(i * 8 + 3);
+                unsigned short* outptr4 = top_blob.batch(b).row<unsigned short>(i * 8 + 4);
+                unsigned short* outptr5 = top_blob.batch(b).row<unsigned short>(i * 8 + 5);
+                unsigned short* outptr6 = top_blob.batch(b).row<unsigned short>(i * 8 + 6);
+                unsigned short* outptr7 = top_blob.batch(b).row<unsigned short>(i * 8 + 7);
 
                 int j = 0;
 #if __ARM_NEON
@@ -780,13 +1148,16 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
         }
         if (pack4to8)
         {
+            const int total_bi = batch * outh;
             #pragma omp parallel for num_threads(opt.num_threads)
-            for (int i = 0; i < outh; i++)
+            for (int bi = 0; bi < total_bi; bi++)
             {
-                const unsigned short* r0 = bottom_blob.row<const unsigned short>(i * 2);
-                const unsigned short* r1 = bottom_blob.row<const unsigned short>(i * 2 + 1);
+                int b = bi / outh;
+                int i = bi % outh;
+                const unsigned short* r0 = bottom_blob.batch(b).row<const unsigned short>(i * 2);
+                const unsigned short* r1 = bottom_blob.batch(b).row<const unsigned short>(i * 2 + 1);
 
-                unsigned short* outptr = top_blob.row<unsigned short>(i);
+                unsigned short* outptr = top_blob.batch(b).row<unsigned short>(i);
 
                 int j = 0;
 #if NCNN_GNU_INLINE_ASM
@@ -847,13 +1218,16 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
         }
         if (pack8to4)
         {
+            const int total_bi = batch * h;
             #pragma omp parallel for num_threads(opt.num_threads)
-            for (int i = 0; i < h; i++)
+            for (int bi = 0; bi < total_bi; bi++)
             {
-                const unsigned short* r0 = bottom_blob.row<const unsigned short>(i);
+                int b = bi / h;
+                int i = bi % h;
+                const unsigned short* r0 = bottom_blob.batch(b).row<const unsigned short>(i);
 
-                unsigned short* outptr0 = top_blob.row<unsigned short>(i * 2);
-                unsigned short* outptr1 = top_blob.row<unsigned short>(i * 2 + 1);
+                unsigned short* outptr0 = top_blob.batch(b).row<unsigned short>(i * 2);
+                unsigned short* outptr1 = top_blob.batch(b).row<unsigned short>(i * 2 + 1);
 
                 int j = 0;
 #if NCNN_GNU_INLINE_ASM
@@ -923,23 +1297,56 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
         size_t out_elemsize = elemsize / elempack * out_elempack;
 
         if (dims == 3)
-            top_blob.create(w, h, outc, out_elemsize, out_elempack, opt.blob_allocator);
-        else // if (dims == 4)
-            top_blob.create(w, h, d, outc, out_elemsize, out_elempack, opt.blob_allocator);
+            top_blob.create(w, h, outc, out_elemsize, out_elempack, batch, opt.blob_allocator);
+        else
+            top_blob.create(w, h, d, outc, out_elemsize, out_elempack, batch, opt.blob_allocator);
         if (top_blob.empty())
             return -100;
 
+#if __ARM_FEATURE_SVE
+        if (pack1ton)
+        {
+            const int total_bq = batch * outc;
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int bq = 0; bq < total_bq; bq++)
+            {
+                int b = bq / outc;
+                int q = bq % outc;
+                const unsigned short* ptr = bottom_blob.batch(b).channel(q * packn);
+                unsigned short* outptr = top_blob.batch(b).channel(q);
+
+                pack1ton_int16_sve(ptr, outptr, size, bottom_blob.cstep);
+            }
+        }
+        if (packnto1)
+        {
+            const int total_bq = batch * channels;
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int bq = 0; bq < total_bq; bq++)
+            {
+                int b = bq / channels;
+                int q = bq % channels;
+                const unsigned short* ptr = bottom_blob.batch(b).channel(q);
+                unsigned short* outptr = top_blob.batch(b).channel(q * packn);
+
+                packnto1_int16_sve(ptr, outptr, size, top_blob.cstep);
+            }
+        }
+#endif // __ARM_FEATURE_SVE
         if (pack1to4)
         {
+            const int total_bq = batch * outc;
             #pragma omp parallel for num_threads(opt.num_threads)
-            for (int q = 0; q < outc; q++)
+            for (int bq = 0; bq < total_bq; bq++)
             {
-                const unsigned short* r0 = bottom_blob.channel(q * 4);
-                const unsigned short* r1 = bottom_blob.channel(q * 4 + 1);
-                const unsigned short* r2 = bottom_blob.channel(q * 4 + 2);
-                const unsigned short* r3 = bottom_blob.channel(q * 4 + 3);
+                int b = bq / outc;
+                int q = bq % outc;
+                const unsigned short* r0 = bottom_blob.batch(b).channel(q * 4);
+                const unsigned short* r1 = bottom_blob.batch(b).channel(q * 4 + 1);
+                const unsigned short* r2 = bottom_blob.batch(b).channel(q * 4 + 2);
+                const unsigned short* r3 = bottom_blob.batch(b).channel(q * 4 + 3);
 
-                unsigned short* outptr = top_blob.channel(q);
+                unsigned short* outptr = top_blob.batch(b).channel(q);
 
                 int i = 0;
 #if __ARM_NEON
@@ -972,15 +1379,18 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
         }
         if (pack4to1)
         {
+            const int total_bq = batch * channels;
             #pragma omp parallel for num_threads(opt.num_threads)
-            for (int q = 0; q < channels; q++)
+            for (int bq = 0; bq < total_bq; bq++)
             {
-                const unsigned short* r0 = bottom_blob.channel(q);
+                int b = bq / channels;
+                int q = bq % channels;
+                const unsigned short* r0 = bottom_blob.batch(b).channel(q);
 
-                unsigned short* outptr0 = top_blob.channel(q * 4);
-                unsigned short* outptr1 = top_blob.channel(q * 4 + 1);
-                unsigned short* outptr2 = top_blob.channel(q * 4 + 2);
-                unsigned short* outptr3 = top_blob.channel(q * 4 + 3);
+                unsigned short* outptr0 = top_blob.batch(b).channel(q * 4);
+                unsigned short* outptr1 = top_blob.batch(b).channel(q * 4 + 1);
+                unsigned short* outptr2 = top_blob.batch(b).channel(q * 4 + 2);
+                unsigned short* outptr3 = top_blob.batch(b).channel(q * 4 + 3);
 
                 int i = 0;
 #if __ARM_NEON
@@ -1012,19 +1422,22 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
         }
         if (pack1to8)
         {
+            const int total_bq = batch * outc;
             #pragma omp parallel for num_threads(opt.num_threads)
-            for (int q = 0; q < outc; q++)
+            for (int bq = 0; bq < total_bq; bq++)
             {
-                const unsigned short* r0 = bottom_blob.channel(q * 8);
-                const unsigned short* r1 = bottom_blob.channel(q * 8 + 1);
-                const unsigned short* r2 = bottom_blob.channel(q * 8 + 2);
-                const unsigned short* r3 = bottom_blob.channel(q * 8 + 3);
-                const unsigned short* r4 = bottom_blob.channel(q * 8 + 4);
-                const unsigned short* r5 = bottom_blob.channel(q * 8 + 5);
-                const unsigned short* r6 = bottom_blob.channel(q * 8 + 6);
-                const unsigned short* r7 = bottom_blob.channel(q * 8 + 7);
+                int b = bq / outc;
+                int q = bq % outc;
+                const unsigned short* r0 = bottom_blob.batch(b).channel(q * 8);
+                const unsigned short* r1 = bottom_blob.batch(b).channel(q * 8 + 1);
+                const unsigned short* r2 = bottom_blob.batch(b).channel(q * 8 + 2);
+                const unsigned short* r3 = bottom_blob.batch(b).channel(q * 8 + 3);
+                const unsigned short* r4 = bottom_blob.batch(b).channel(q * 8 + 4);
+                const unsigned short* r5 = bottom_blob.batch(b).channel(q * 8 + 5);
+                const unsigned short* r6 = bottom_blob.batch(b).channel(q * 8 + 6);
+                const unsigned short* r7 = bottom_blob.batch(b).channel(q * 8 + 7);
 
-                unsigned short* outptr = top_blob.channel(q);
+                unsigned short* outptr = top_blob.batch(b).channel(q);
 
                 int i = 0;
 #if __ARM_NEON
@@ -1176,19 +1589,22 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
         }
         if (pack8to1)
         {
+            const int total_bq = batch * channels;
             #pragma omp parallel for num_threads(opt.num_threads)
-            for (int q = 0; q < channels; q++)
+            for (int bq = 0; bq < total_bq; bq++)
             {
-                const unsigned short* r0 = bottom_blob.channel(q);
+                int b = bq / channels;
+                int q = bq % channels;
+                const unsigned short* r0 = bottom_blob.batch(b).channel(q);
 
-                unsigned short* outptr0 = top_blob.channel(q * 8);
-                unsigned short* outptr1 = top_blob.channel(q * 8 + 1);
-                unsigned short* outptr2 = top_blob.channel(q * 8 + 2);
-                unsigned short* outptr3 = top_blob.channel(q * 8 + 3);
-                unsigned short* outptr4 = top_blob.channel(q * 8 + 4);
-                unsigned short* outptr5 = top_blob.channel(q * 8 + 5);
-                unsigned short* outptr6 = top_blob.channel(q * 8 + 6);
-                unsigned short* outptr7 = top_blob.channel(q * 8 + 7);
+                unsigned short* outptr0 = top_blob.batch(b).channel(q * 8);
+                unsigned short* outptr1 = top_blob.batch(b).channel(q * 8 + 1);
+                unsigned short* outptr2 = top_blob.batch(b).channel(q * 8 + 2);
+                unsigned short* outptr3 = top_blob.batch(b).channel(q * 8 + 3);
+                unsigned short* outptr4 = top_blob.batch(b).channel(q * 8 + 4);
+                unsigned short* outptr5 = top_blob.batch(b).channel(q * 8 + 5);
+                unsigned short* outptr6 = top_blob.batch(b).channel(q * 8 + 6);
+                unsigned short* outptr7 = top_blob.batch(b).channel(q * 8 + 7);
 
                 int i = 0;
 #if __ARM_NEON
@@ -1330,13 +1746,16 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
         }
         if (pack4to8)
         {
+            const int total_bq = batch * outc;
             #pragma omp parallel for num_threads(opt.num_threads)
-            for (int q = 0; q < outc; q++)
+            for (int bq = 0; bq < total_bq; bq++)
             {
-                const unsigned short* r0 = bottom_blob.channel(q * 2);
-                const unsigned short* r1 = bottom_blob.channel(q * 2 + 1);
+                int b = bq / outc;
+                int q = bq % outc;
+                const unsigned short* r0 = bottom_blob.batch(b).channel(q * 2);
+                const unsigned short* r1 = bottom_blob.batch(b).channel(q * 2 + 1);
 
-                unsigned short* outptr = top_blob.channel(q);
+                unsigned short* outptr = top_blob.batch(b).channel(q);
 
                 int i = 0;
 #if NCNN_GNU_INLINE_ASM
@@ -1397,13 +1816,16 @@ int Packing_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob, cons
         }
         if (pack8to4)
         {
+            const int total_bq = batch * channels;
             #pragma omp parallel for num_threads(opt.num_threads)
-            for (int q = 0; q < channels; q++)
+            for (int bq = 0; bq < total_bq; bq++)
             {
-                const unsigned short* r0 = bottom_blob.channel(q);
+                int b = bq / channels;
+                int q = bq % channels;
+                const unsigned short* r0 = bottom_blob.batch(b).channel(q);
 
-                unsigned short* outptr0 = top_blob.channel(q * 2);
-                unsigned short* outptr1 = top_blob.channel(q * 2 + 1);
+                unsigned short* outptr0 = top_blob.batch(b).channel(q * 2);
+                unsigned short* outptr1 = top_blob.batch(b).channel(q * 2 + 1);
 
                 int i = 0;
 #if NCNN_GNU_INLINE_ASM
@@ -1485,10 +1907,18 @@ int Packing_arm::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Optio
         return 0;
     }
 
+#if __ARM_FEATURE_SVE
+    const int packn = svcntb();
+    bool pack1ton = elempack == 1 && out_elempack == packn;
+    bool packnto1 = elempack == packn && out_elempack == 1;
+#else
+    bool pack1ton = false;
+    bool packnto1 = false;
+#endif // __ARM_FEATURE_SVE
     bool pack1to8 = elempack == 1 && out_elempack == 8;
     bool pack8to1 = elempack == 8 && out_elempack == 1;
 
-    if (!pack1to8 && !pack8to1)
+    if (!pack1to8 && !pack8to1 && !pack1ton && !packnto1)
     {
         return Packing::forward(bottom_blob, top_blob, opt);
     }
@@ -1498,6 +1928,7 @@ int Packing_arm::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Optio
     int d = bottom_blob.d;
     int channels = bottom_blob.c;
     int dims = bottom_blob.dims;
+    int batch = bottom_blob.n;
 
     if (!use_padding)
     {
@@ -1523,9 +1954,12 @@ int Packing_arm::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Optio
     {
         top_blob = bottom_blob;
         top_blob.w = w * elempack / out_elempack;
-        top_blob.cstep = w * elempack / out_elempack;
+        top_blob.cstep = bottom_blob.cstep * elempack / out_elempack;
         top_blob.elemsize = elemsize / elempack * out_elempack;
         top_blob.elempack = out_elempack;
+#if NCNN_BATCH
+        top_blob.nstep = bottom_blob.nstep * elempack / out_elempack;
+#endif
         return 0;
     }
 
@@ -1534,25 +1968,58 @@ int Packing_arm::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Optio
         int outh = h * elempack / out_elempack;
         size_t out_elemsize = elemsize / elempack * out_elempack;
 
-        top_blob.create(w, outh, out_elemsize, out_elempack, opt.blob_allocator);
+        top_blob.create(w, outh, out_elemsize, out_elempack, batch, opt.blob_allocator);
         if (top_blob.empty())
             return -100;
 
+#if __ARM_FEATURE_SVE
+        if (pack1ton)
+        {
+            const int total_bi = batch * outh;
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int bi = 0; bi < total_bi; bi++)
+            {
+                int b = bi / outh;
+                int i = bi % outh;
+                const signed char* ptr = bottom_blob.batch(b).row<const signed char>(i * packn);
+                signed char* outptr = top_blob.batch(b).row<signed char>(i);
+
+                pack1ton_int8_sve(ptr, outptr, w, w);
+            }
+        }
+        if (packnto1)
+        {
+            const int total_bi = batch * h;
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int bi = 0; bi < total_bi; bi++)
+            {
+                int b = bi / h;
+                int i = bi % h;
+                const signed char* ptr = bottom_blob.batch(b).row<const signed char>(i);
+                signed char* outptr = top_blob.batch(b).row<signed char>(i * packn);
+
+                packnto1_int8_sve(ptr, outptr, w, w);
+            }
+        }
+#endif // __ARM_FEATURE_SVE
         if (pack1to8)
         {
+            const int total_bi = batch * outh;
             #pragma omp parallel for num_threads(opt.num_threads)
-            for (int i = 0; i < outh; i++)
+            for (int bi = 0; bi < total_bi; bi++)
             {
-                const signed char* r0 = bottom_blob.row<const signed char>(i * 8);
-                const signed char* r1 = bottom_blob.row<const signed char>(i * 8 + 1);
-                const signed char* r2 = bottom_blob.row<const signed char>(i * 8 + 2);
-                const signed char* r3 = bottom_blob.row<const signed char>(i * 8 + 3);
-                const signed char* r4 = bottom_blob.row<const signed char>(i * 8 + 4);
-                const signed char* r5 = bottom_blob.row<const signed char>(i * 8 + 5);
-                const signed char* r6 = bottom_blob.row<const signed char>(i * 8 + 6);
-                const signed char* r7 = bottom_blob.row<const signed char>(i * 8 + 7);
+                int b = bi / outh;
+                int i = bi % outh;
+                const signed char* r0 = bottom_blob.batch(b).row<const signed char>(i * 8);
+                const signed char* r1 = bottom_blob.batch(b).row<const signed char>(i * 8 + 1);
+                const signed char* r2 = bottom_blob.batch(b).row<const signed char>(i * 8 + 2);
+                const signed char* r3 = bottom_blob.batch(b).row<const signed char>(i * 8 + 3);
+                const signed char* r4 = bottom_blob.batch(b).row<const signed char>(i * 8 + 4);
+                const signed char* r5 = bottom_blob.batch(b).row<const signed char>(i * 8 + 5);
+                const signed char* r6 = bottom_blob.batch(b).row<const signed char>(i * 8 + 6);
+                const signed char* r7 = bottom_blob.batch(b).row<const signed char>(i * 8 + 7);
 
-                signed char* outptr = top_blob.row<signed char>(i);
+                signed char* outptr = top_blob.batch(b).row<signed char>(i);
 
                 int j = 0;
                 for (; j < w; j++)
@@ -1572,19 +2039,22 @@ int Packing_arm::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Optio
         }
         if (pack8to1)
         {
+            const int total_bi = batch * h;
             #pragma omp parallel for num_threads(opt.num_threads)
-            for (int i = 0; i < h; i++)
+            for (int bi = 0; bi < total_bi; bi++)
             {
-                const signed char* r0 = bottom_blob.row<const signed char>(i);
+                int b = bi / h;
+                int i = bi % h;
+                const signed char* r0 = bottom_blob.batch(b).row<const signed char>(i);
 
-                signed char* outptr0 = top_blob.row<signed char>(i * 8);
-                signed char* outptr1 = top_blob.row<signed char>(i * 8 + 1);
-                signed char* outptr2 = top_blob.row<signed char>(i * 8 + 2);
-                signed char* outptr3 = top_blob.row<signed char>(i * 8 + 3);
-                signed char* outptr4 = top_blob.row<signed char>(i * 8 + 4);
-                signed char* outptr5 = top_blob.row<signed char>(i * 8 + 5);
-                signed char* outptr6 = top_blob.row<signed char>(i * 8 + 6);
-                signed char* outptr7 = top_blob.row<signed char>(i * 8 + 7);
+                signed char* outptr0 = top_blob.batch(b).row<signed char>(i * 8);
+                signed char* outptr1 = top_blob.batch(b).row<signed char>(i * 8 + 1);
+                signed char* outptr2 = top_blob.batch(b).row<signed char>(i * 8 + 2);
+                signed char* outptr3 = top_blob.batch(b).row<signed char>(i * 8 + 3);
+                signed char* outptr4 = top_blob.batch(b).row<signed char>(i * 8 + 4);
+                signed char* outptr5 = top_blob.batch(b).row<signed char>(i * 8 + 5);
+                signed char* outptr6 = top_blob.batch(b).row<signed char>(i * 8 + 6);
+                signed char* outptr7 = top_blob.batch(b).row<signed char>(i * 8 + 7);
 
                 int j = 0;
                 for (; j < w; j++)
@@ -1613,27 +2083,60 @@ int Packing_arm::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Optio
         size_t out_elemsize = elemsize / elempack * out_elempack;
 
         if (dims == 3)
-            top_blob.create(w, h, outc, out_elemsize, out_elempack, opt.blob_allocator);
-        else // if (dims == 4)
-            top_blob.create(w, h, d, outc, out_elemsize, out_elempack, opt.blob_allocator);
+            top_blob.create(w, h, outc, out_elemsize, out_elempack, batch, opt.blob_allocator);
+        else
+            top_blob.create(w, h, d, outc, out_elemsize, out_elempack, batch, opt.blob_allocator);
         if (top_blob.empty())
             return -100;
 
+#if __ARM_FEATURE_SVE
+        if (pack1ton)
+        {
+            const int total_bq = batch * outc;
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int bq = 0; bq < total_bq; bq++)
+            {
+                int b = bq / outc;
+                int q = bq % outc;
+                const signed char* ptr = bottom_blob.batch(b).channel(q * packn);
+                signed char* outptr = top_blob.batch(b).channel(q);
+
+                pack1ton_int8_sve(ptr, outptr, size, bottom_blob.cstep);
+            }
+        }
+        if (packnto1)
+        {
+            const int total_bq = batch * channels;
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int bq = 0; bq < total_bq; bq++)
+            {
+                int b = bq / channels;
+                int q = bq % channels;
+                const signed char* ptr = bottom_blob.batch(b).channel(q);
+                signed char* outptr = top_blob.batch(b).channel(q * packn);
+
+                packnto1_int8_sve(ptr, outptr, size, top_blob.cstep);
+            }
+        }
+#endif // __ARM_FEATURE_SVE
         if (pack1to8)
         {
+            const int total_bq = batch * outc;
             #pragma omp parallel for num_threads(opt.num_threads)
-            for (int q = 0; q < outc; q++)
+            for (int bq = 0; bq < total_bq; bq++)
             {
-                const signed char* r0 = bottom_blob.channel(q * 8);
-                const signed char* r1 = bottom_blob.channel(q * 8 + 1);
-                const signed char* r2 = bottom_blob.channel(q * 8 + 2);
-                const signed char* r3 = bottom_blob.channel(q * 8 + 3);
-                const signed char* r4 = bottom_blob.channel(q * 8 + 4);
-                const signed char* r5 = bottom_blob.channel(q * 8 + 5);
-                const signed char* r6 = bottom_blob.channel(q * 8 + 6);
-                const signed char* r7 = bottom_blob.channel(q * 8 + 7);
+                int b = bq / outc;
+                int q = bq % outc;
+                const signed char* r0 = bottom_blob.batch(b).channel(q * 8);
+                const signed char* r1 = bottom_blob.batch(b).channel(q * 8 + 1);
+                const signed char* r2 = bottom_blob.batch(b).channel(q * 8 + 2);
+                const signed char* r3 = bottom_blob.batch(b).channel(q * 8 + 3);
+                const signed char* r4 = bottom_blob.batch(b).channel(q * 8 + 4);
+                const signed char* r5 = bottom_blob.batch(b).channel(q * 8 + 5);
+                const signed char* r6 = bottom_blob.batch(b).channel(q * 8 + 6);
+                const signed char* r7 = bottom_blob.batch(b).channel(q * 8 + 7);
 
-                signed char* outptr = top_blob.channel(q);
+                signed char* outptr = top_blob.batch(b).channel(q);
 
                 int i = 0;
                 for (; i < size; i++)
@@ -1653,19 +2156,22 @@ int Packing_arm::forward_int8(const Mat& bottom_blob, Mat& top_blob, const Optio
         }
         if (pack8to1)
         {
+            const int total_bq = batch * channels;
             #pragma omp parallel for num_threads(opt.num_threads)
-            for (int q = 0; q < channels; q++)
+            for (int bq = 0; bq < total_bq; bq++)
             {
-                const signed char* r0 = bottom_blob.channel(q);
+                int b = bq / channels;
+                int q = bq % channels;
+                const signed char* r0 = bottom_blob.batch(b).channel(q);
 
-                signed char* outptr0 = top_blob.channel(q * 8);
-                signed char* outptr1 = top_blob.channel(q * 8 + 1);
-                signed char* outptr2 = top_blob.channel(q * 8 + 2);
-                signed char* outptr3 = top_blob.channel(q * 8 + 3);
-                signed char* outptr4 = top_blob.channel(q * 8 + 4);
-                signed char* outptr5 = top_blob.channel(q * 8 + 5);
-                signed char* outptr6 = top_blob.channel(q * 8 + 6);
-                signed char* outptr7 = top_blob.channel(q * 8 + 7);
+                signed char* outptr0 = top_blob.batch(b).channel(q * 8);
+                signed char* outptr1 = top_blob.batch(b).channel(q * 8 + 1);
+                signed char* outptr2 = top_blob.batch(b).channel(q * 8 + 2);
+                signed char* outptr3 = top_blob.batch(b).channel(q * 8 + 3);
+                signed char* outptr4 = top_blob.batch(b).channel(q * 8 + 4);
+                signed char* outptr5 = top_blob.batch(b).channel(q * 8 + 5);
+                signed char* outptr6 = top_blob.batch(b).channel(q * 8 + 6);
+                signed char* outptr7 = top_blob.batch(b).channel(q * 8 + 7);
 
                 int i = 0;
                 for (; i < size; i++)

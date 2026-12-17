@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2021 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2021 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "cast_riscv.h"
 
@@ -19,8 +8,13 @@
 #endif // __riscv_vector
 
 #include "cpu.h"
+#include "riscv_usability.h"
 
 namespace ncnn {
+
+#if NCNN_BF16
+#include "cast_bf16.h"
+#endif
 
 Cast_riscv::Cast_riscv()
 {
@@ -44,6 +38,7 @@ int Cast_riscv::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt
     int dims = bottom_blob.dims;
     size_t elemsize = bottom_blob.elemsize;
     int elempack = bottom_blob.elempack;
+    int batch = bottom_blob.n;
 
     size_t out_elemsize = elemsize;
     if (type_to == 1)
@@ -68,21 +63,13 @@ int Cast_riscv::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt
     }
 
     if (dims == 1)
-    {
-        top_blob.create(w, out_elemsize, elempack, opt.blob_allocator);
-    }
+        top_blob.create(w, out_elemsize, elempack, batch, opt.blob_allocator);
     else if (dims == 2)
-    {
-        top_blob.create(w, h, out_elemsize, elempack, opt.blob_allocator);
-    }
+        top_blob.create(w, h, out_elemsize, elempack, batch, opt.blob_allocator);
     else if (dims == 3)
-    {
-        top_blob.create(w, h, channels, out_elemsize, elempack, opt.blob_allocator);
-    }
+        top_blob.create(w, h, channels, out_elemsize, elempack, batch, opt.blob_allocator);
     else if (dims == 4)
-    {
-        top_blob.create(w, h, d, channels, out_elemsize, elempack, opt.blob_allocator);
-    }
+        top_blob.create(w, h, d, channels, out_elemsize, elempack, batch, opt.blob_allocator);
     if (top_blob.empty())
         return -100;
 
@@ -116,13 +103,30 @@ int Cast_riscv::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt
     }
 #endif // NCNN_ZFH
 
+#if NCNN_BF16
+    if (type_from == 1 && type_to == 4)
+    {
+        cast_fp32_to_bf16(bottom_blob, top_blob, opt);
+        return 0;
+    }
+
+    if (type_from == 4 && type_to == 1)
+    {
+        cast_bf16_to_fp32(bottom_blob, top_blob, opt);
+        return 0;
+    }
+#endif // NCNN_BF16
+
     if (type_from == 3 && type_to == 1)
     {
+        const int total_bc = batch * channels;
         #pragma omp parallel for num_threads(opt.num_threads)
-        for (int q = 0; q < channels; q++)
+        for (int bc = 0; bc < total_bc; bc++)
         {
-            const signed char* ptr = bottom_blob.channel(q);
-            float* outptr = top_blob.channel(q);
+            int b = bc / channels;
+            int q = bc % channels;
+            const signed char* ptr = bottom_blob.batch(b).channel(q);
+            float* outptr = top_blob.batch(b).channel(q);
 
             for (int i = 0; i < size; i++)
             {

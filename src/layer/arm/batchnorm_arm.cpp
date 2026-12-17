@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2017 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2017 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "batchnorm_arm.h"
 
@@ -18,10 +7,18 @@
 #include <arm_neon.h>
 #endif // __ARM_NEON
 
+#if __ARM_FEATURE_MVE
+#include <arm_mve.h>
+#endif // __ARM_FEATURE_MVE
+
 #include "arm_usability.h"
 #include "cpu.h"
 
 namespace ncnn {
+
+#if NCNN_ARM82
+#include "batchnorm_fp16s.h"
+#endif
 
 BatchNorm_arm::BatchNorm_arm()
 {
@@ -31,6 +28,11 @@ BatchNorm_arm::BatchNorm_arm()
     support_fp16_storage = cpu_support_arm_asimdhp();
 #endif
 #endif // __ARM_NEON
+
+#if __ARM_FEATURE_SVE
+    if (cpu_arm_sve_vlenb() != 16)
+        support_packing = false;
+#endif // __ARM_FEATURE_SVE
 
 #if NCNN_BF16
     support_bf16_storage = true;
@@ -175,12 +177,23 @@ int BatchNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
                 ptr += 4;
             }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+            float32x4_t _b = vdupq_n_f32(b);
+            for (; j < w; j += 4)
+            {
+                mve_pred16_t _mask = vctp32q(w - j);
+                float32x4_t _p = vld1q_f32(ptr + j);
+                _p = vfmasq_n_f32(_p, _b, a);
+                vst1q_p_f32(ptr + j, _p, _mask);
+            }
+#else
             for (; j < w; j++)
             {
                 *ptr = b * *ptr + a;
 
                 ptr++;
             }
+#endif // (__ARM_FEATURE_MVE & 2)
         }
     }
 
@@ -239,16 +252,39 @@ int BatchNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
                 ptr += 4;
             }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+            float32x4_t _b = vdupq_n_f32(b);
+            for (; j < size; j += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - j);
+                float32x4_t _p = vld1q_f32(ptr + j);
+                _p = vfmasq_n_f32(_p, _b, a);
+                vst1q_p_f32(ptr + j, _p, _mask);
+            }
+#else
             for (; j < size; j++)
             {
                 *ptr = b * *ptr + a;
                 ptr++;
             }
+#endif // (__ARM_FEATURE_MVE & 2)
         }
     }
 
     return 0;
 }
+
+#if NCNN_ARM82
+int BatchNorm_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
+{
+    return batchnorm_fp16s(bottom_top_blob, a_data, b_data, opt);
+}
+
+int BatchNorm_arm::forward_inplace_fp16sa(Mat& bottom_top_blob, const Option& opt) const
+{
+    return batchnorm_fp16sa(bottom_top_blob, a_data, b_data, opt);
+}
+#endif // NCNN_ARM82
 
 #if NCNN_BF16
 int BatchNorm_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) const

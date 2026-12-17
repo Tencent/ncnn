@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2023 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2023 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 template<GridSample::PaddingMode pd, bool align_corner>
 void gridsample_2d_bicubic_compute_blob(const Mat& src, const Mat& grid, Mat& offset_value, int permute_fusion)
@@ -36,8 +25,8 @@ void gridsample_2d_bicubic_compute_blob(const Mat& src, const Mat& grid, Mat& of
 
                 transpose2x8_ps(gx, gy);
 
-                gx = unormalize(_mm256_set1_ps(src.w), gx);
-                gy = unormalize(_mm256_set1_ps(src.h), gy);
+                gx = unormalize(_mm256_set1_ps((float)src.w), gx);
+                gy = unormalize(_mm256_set1_ps((float)src.h), gy);
 
                 __m256 gx_floor = _mm256_floor_ps(gx);
                 __m256 gy_floor = _mm256_floor_ps(gy);
@@ -50,29 +39,29 @@ void gridsample_2d_bicubic_compute_blob(const Mat& src, const Mat& grid, Mat& of
                 __m256 gx2 = _mm256_add_ps(gx_floor, _mm256_set1_ps(1));
                 __m256 gx3 = _mm256_add_ps(gx2, _mm256_set1_ps(1));
 
-                gx0 = get_coord(_mm256_set1_ps(src.w), gx0);
-                gx1 = get_coord(_mm256_set1_ps(src.w), gx1);
-                gx2 = get_coord(_mm256_set1_ps(src.w), gx2);
-                gx3 = get_coord(_mm256_set1_ps(src.w), gx3);
+                gx0 = get_coord(_mm256_set1_ps((float)src.w), gx0);
+                gx1 = get_coord(_mm256_set1_ps((float)src.w), gx1);
+                gx2 = get_coord(_mm256_set1_ps((float)src.w), gx2);
+                gx3 = get_coord(_mm256_set1_ps((float)src.w), gx3);
 
-                __m256 x0_in_range = _mm256_and_ps(_mm256_cmp_ps(gx0, _mm256_set1_ps(-1), _CMP_GT_OS), _mm256_cmp_ps(_mm256_set1_ps(src.w), gx0, _CMP_GT_OS));
-                __m256 x1_in_range = _mm256_and_ps(_mm256_cmp_ps(gx1, _mm256_set1_ps(-1), _CMP_GT_OS), _mm256_cmp_ps(_mm256_set1_ps(src.w), gx1, _CMP_GT_OS));
-                __m256 x2_in_range = _mm256_and_ps(_mm256_cmp_ps(gx2, _mm256_set1_ps(-1), _CMP_GT_OS), _mm256_cmp_ps(_mm256_set1_ps(src.w), gx2, _CMP_GT_OS));
-                __m256 x3_in_range = _mm256_and_ps(_mm256_cmp_ps(gx3, _mm256_set1_ps(-1), _CMP_GT_OS), _mm256_cmp_ps(_mm256_set1_ps(src.w), gx3, _CMP_GT_OS));
+                __m256 x0_in_range = _mm256_and_ps(_mm256_cmp_ps(gx0, _mm256_set1_ps(-1), _CMP_GT_OS), _mm256_cmp_ps(_mm256_set1_ps((float)src.w), gx0, _CMP_GT_OS));
+                __m256 x1_in_range = _mm256_and_ps(_mm256_cmp_ps(gx1, _mm256_set1_ps(-1), _CMP_GT_OS), _mm256_cmp_ps(_mm256_set1_ps((float)src.w), gx1, _CMP_GT_OS));
+                __m256 x2_in_range = _mm256_and_ps(_mm256_cmp_ps(gx2, _mm256_set1_ps(-1), _CMP_GT_OS), _mm256_cmp_ps(_mm256_set1_ps((float)src.w), gx2, _CMP_GT_OS));
+                __m256 x3_in_range = _mm256_and_ps(_mm256_cmp_ps(gx3, _mm256_set1_ps(-1), _CMP_GT_OS), _mm256_cmp_ps(_mm256_set1_ps((float)src.w), gx3, _CMP_GT_OS));
                 __m256 v0_offset_f[4], v1_offset_f[4], v2_offset_f[4], v3_offset_f[4];
                 for (int i = 0; i < 4; i++)
                 {
                     gy = _mm256_add_ps(gy_floor, _mm256_set1_ps(-1.0f + i));
-                    gy = get_coord(_mm256_set1_ps(src.h), gy);
+                    gy = get_coord(_mm256_set1_ps((float)src.h), gy);
 
-                    __m256 y_in_range = _mm256_and_ps(_mm256_cmp_ps(gy, _mm256_set1_ps(-1), _CMP_GT_OS), _mm256_cmp_ps(_mm256_set1_ps(src.h), gy, _CMP_GT_OS));
+                    __m256 y_in_range = _mm256_and_ps(_mm256_cmp_ps(gy, _mm256_set1_ps(-1), _CMP_GT_OS), _mm256_cmp_ps(_mm256_set1_ps((float)src.h), gy, _CMP_GT_OS));
 
-                    __m256 gy_offset = _mm256_mul_ps(gy, _mm256_set1_ps(src.w));
+                    __m256 gy_offset = _mm256_mul_ps(gy, _mm256_set1_ps((float)src.w));
 
-                    v0_offset_f[i] = _mm256_mul_ps(_mm256_add_ps(gy_offset, gx0), _mm256_set1_ps(src.elempack));
-                    v1_offset_f[i] = _mm256_mul_ps(_mm256_add_ps(gy_offset, gx1), _mm256_set1_ps(src.elempack));
-                    v2_offset_f[i] = _mm256_mul_ps(_mm256_add_ps(gy_offset, gx2), _mm256_set1_ps(src.elempack));
-                    v3_offset_f[i] = _mm256_mul_ps(_mm256_add_ps(gy_offset, gx3), _mm256_set1_ps(src.elempack));
+                    v0_offset_f[i] = _mm256_mul_ps(_mm256_add_ps(gy_offset, gx0), _mm256_set1_ps((float)src.elempack));
+                    v1_offset_f[i] = _mm256_mul_ps(_mm256_add_ps(gy_offset, gx1), _mm256_set1_ps((float)src.elempack));
+                    v2_offset_f[i] = _mm256_mul_ps(_mm256_add_ps(gy_offset, gx2), _mm256_set1_ps((float)src.elempack));
+                    v3_offset_f[i] = _mm256_mul_ps(_mm256_add_ps(gy_offset, gx3), _mm256_set1_ps((float)src.elempack));
 
                     v0_offset_f[i] = _mm256_blendv_ps(_mm256_set1_ps(-1.0f), v0_offset_f[i], _mm256_and_ps(x0_in_range, y_in_range));
                     v1_offset_f[i] = _mm256_blendv_ps(_mm256_set1_ps(-1.0f), v1_offset_f[i], _mm256_and_ps(x1_in_range, y_in_range));
@@ -111,8 +100,8 @@ void gridsample_2d_bicubic_compute_blob(const Mat& src, const Mat& grid, Mat& of
                 sample_x = unormalize(src.w, sample_x);
                 sample_y = unormalize(src.h, sample_y);
 
-                int x1 = floorf(sample_x);
-                int y1 = floorf(sample_y);
+                int x1 = (int)floorf(sample_x);
+                int y1 = (int)floorf(sample_y);
                 int x0 = x1 - 1;
                 int x2 = x1 + 1;
                 int x3 = x1 + 2;
@@ -120,10 +109,10 @@ void gridsample_2d_bicubic_compute_blob(const Mat& src, const Mat& grid, Mat& of
                 offset_value_ptr[0] = sample_x - static_cast<float>(x1);
                 offset_value_ptr[1] = sample_y - static_cast<float>(y1);
 
-                x1 = get_coord(src.w, x1);
-                x0 = get_coord(src.w, x0);
-                x2 = get_coord(src.w, x2);
-                x3 = get_coord(src.w, x3);
+                x1 = (int)get_coord(src.w, (float)x1);
+                x0 = (int)get_coord(src.w, (float)x0);
+                x2 = (int)get_coord(src.w, (float)x2);
+                x3 = (int)get_coord(src.w, (float)x3);
 
                 bool x1_in_range = (x1 > -1) & (x1 < src.w);
                 bool x0_in_range = (x0 > -1) & (x0 < src.w);
@@ -135,7 +124,7 @@ void gridsample_2d_bicubic_compute_blob(const Mat& src, const Mat& grid, Mat& of
                 for (int i = 0; i < 4; i++)
                 {
                     int gy = y1 + i - 1;
-                    gy = get_coord(src.h, gy);
+                    gy = (int)get_coord(src.h, (float)gy);
                     int offset_y = gy * src.w;
 
                     bool y_in_range = (gy > -1) & (gy < src.h);
@@ -145,10 +134,10 @@ void gridsample_2d_bicubic_compute_blob(const Mat& src, const Mat& grid, Mat& of
                     bool v2_in_bound = (x2_in_range & y_in_range);
                     bool v3_in_bound = (x3_in_range & y_in_range);
 
-                    offset_ptr[0] = v0_in_bound ? (offset_y + x0) * src.elempack : -1.0;
-                    offset_ptr[1] = v1_in_bound ? (offset_y + x1) * src.elempack : -1.0;
-                    offset_ptr[2] = v2_in_bound ? (offset_y + x2) * src.elempack : -1.0;
-                    offset_ptr[3] = v3_in_bound ? (offset_y + x3) * src.elempack : -1.0;
+                    offset_ptr[0] = v0_in_bound ? (offset_y + x0) * src.elempack : -1;
+                    offset_ptr[1] = v1_in_bound ? (offset_y + x1) * src.elempack : -1;
+                    offset_ptr[2] = v2_in_bound ? (offset_y + x2) * src.elempack : -1;
+                    offset_ptr[3] = v3_in_bound ? (offset_y + x3) * src.elempack : -1;
 
                     offset_ptr += 4;
                 }
@@ -170,8 +159,8 @@ void gridsample_2d_bicubic_compute_blob(const Mat& src, const Mat& grid, Mat& of
             __m256 gx = _mm256_loadu_ps(gridptr_x);
             __m256 gy = _mm256_loadu_ps(gridptr_y);
 
-            gx = unormalize(_mm256_set1_ps(src.w), gx);
-            gy = unormalize(_mm256_set1_ps(src.h), gy);
+            gx = unormalize(_mm256_set1_ps((float)src.w), gx);
+            gy = unormalize(_mm256_set1_ps((float)src.h), gy);
 
             __m256 gx_floor = _mm256_floor_ps(gx);
             __m256 gy_floor = _mm256_floor_ps(gy);
@@ -184,30 +173,30 @@ void gridsample_2d_bicubic_compute_blob(const Mat& src, const Mat& grid, Mat& of
             __m256 gx2 = _mm256_add_ps(gx_floor, _mm256_set1_ps(1));
             __m256 gx3 = _mm256_add_ps(gx2, _mm256_set1_ps(1));
 
-            gx0 = get_coord(_mm256_set1_ps(src.w), gx0);
-            gx1 = get_coord(_mm256_set1_ps(src.w), gx1);
-            gx2 = get_coord(_mm256_set1_ps(src.w), gx2);
-            gx3 = get_coord(_mm256_set1_ps(src.w), gx3);
+            gx0 = get_coord(_mm256_set1_ps((float)src.w), gx0);
+            gx1 = get_coord(_mm256_set1_ps((float)src.w), gx1);
+            gx2 = get_coord(_mm256_set1_ps((float)src.w), gx2);
+            gx3 = get_coord(_mm256_set1_ps((float)src.w), gx3);
 
-            __m256 x0_in_range = _mm256_and_ps(_mm256_cmp_ps(gx0, _mm256_set1_ps(-1), _CMP_GT_OS), _mm256_cmp_ps(_mm256_set1_ps(src.w), gx0, _CMP_GT_OS));
-            __m256 x1_in_range = _mm256_and_ps(_mm256_cmp_ps(gx1, _mm256_set1_ps(-1), _CMP_GT_OS), _mm256_cmp_ps(_mm256_set1_ps(src.w), gx1, _CMP_GT_OS));
-            __m256 x2_in_range = _mm256_and_ps(_mm256_cmp_ps(gx2, _mm256_set1_ps(-1), _CMP_GT_OS), _mm256_cmp_ps(_mm256_set1_ps(src.w), gx2, _CMP_GT_OS));
-            __m256 x3_in_range = _mm256_and_ps(_mm256_cmp_ps(gx3, _mm256_set1_ps(-1), _CMP_GT_OS), _mm256_cmp_ps(_mm256_set1_ps(src.w), gx3, _CMP_GT_OS));
+            __m256 x0_in_range = _mm256_and_ps(_mm256_cmp_ps(gx0, _mm256_set1_ps(-1), _CMP_GT_OS), _mm256_cmp_ps(_mm256_set1_ps((float)src.w), gx0, _CMP_GT_OS));
+            __m256 x1_in_range = _mm256_and_ps(_mm256_cmp_ps(gx1, _mm256_set1_ps(-1), _CMP_GT_OS), _mm256_cmp_ps(_mm256_set1_ps((float)src.w), gx1, _CMP_GT_OS));
+            __m256 x2_in_range = _mm256_and_ps(_mm256_cmp_ps(gx2, _mm256_set1_ps(-1), _CMP_GT_OS), _mm256_cmp_ps(_mm256_set1_ps((float)src.w), gx2, _CMP_GT_OS));
+            __m256 x3_in_range = _mm256_and_ps(_mm256_cmp_ps(gx3, _mm256_set1_ps(-1), _CMP_GT_OS), _mm256_cmp_ps(_mm256_set1_ps((float)src.w), gx3, _CMP_GT_OS));
 
             __m256 v0_offset_f[4], v1_offset_f[4], v2_offset_f[4], v3_offset_f[4];
             for (int i = 0; i < 4; i++)
             {
                 gy = _mm256_add_ps(gy_floor, _mm256_set1_ps(-1.0f + i));
-                gy = get_coord(_mm256_set1_ps(src.h), gy);
+                gy = get_coord(_mm256_set1_ps((float)src.h), gy);
 
-                __m256 y_in_range = _mm256_and_ps(_mm256_cmp_ps(gy, _mm256_set1_ps(-1), _CMP_GT_OS), _mm256_cmp_ps(_mm256_set1_ps(src.h), gy, _CMP_GT_OS));
+                __m256 y_in_range = _mm256_and_ps(_mm256_cmp_ps(gy, _mm256_set1_ps(-1), _CMP_GT_OS), _mm256_cmp_ps(_mm256_set1_ps((float)src.h), gy, _CMP_GT_OS));
 
-                __m256 gy_offset = _mm256_mul_ps(gy, _mm256_set1_ps(src.w));
+                __m256 gy_offset = _mm256_mul_ps(gy, _mm256_set1_ps((float)src.w));
 
-                v0_offset_f[i] = _mm256_mul_ps(_mm256_add_ps(gy_offset, gx0), _mm256_set1_ps(src.elempack));
-                v1_offset_f[i] = _mm256_mul_ps(_mm256_add_ps(gy_offset, gx1), _mm256_set1_ps(src.elempack));
-                v2_offset_f[i] = _mm256_mul_ps(_mm256_add_ps(gy_offset, gx2), _mm256_set1_ps(src.elempack));
-                v3_offset_f[i] = _mm256_mul_ps(_mm256_add_ps(gy_offset, gx3), _mm256_set1_ps(src.elempack));
+                v0_offset_f[i] = _mm256_mul_ps(_mm256_add_ps(gy_offset, gx0), _mm256_set1_ps((float)src.elempack));
+                v1_offset_f[i] = _mm256_mul_ps(_mm256_add_ps(gy_offset, gx1), _mm256_set1_ps((float)src.elempack));
+                v2_offset_f[i] = _mm256_mul_ps(_mm256_add_ps(gy_offset, gx2), _mm256_set1_ps((float)src.elempack));
+                v3_offset_f[i] = _mm256_mul_ps(_mm256_add_ps(gy_offset, gx3), _mm256_set1_ps((float)src.elempack));
 
                 v0_offset_f[i] = _mm256_blendv_ps(_mm256_set1_ps(-1.0f), v0_offset_f[i], _mm256_and_ps(x0_in_range, y_in_range));
                 v1_offset_f[i] = _mm256_blendv_ps(_mm256_set1_ps(-1.0f), v1_offset_f[i], _mm256_and_ps(x1_in_range, y_in_range));
@@ -248,8 +237,8 @@ void gridsample_2d_bicubic_compute_blob(const Mat& src, const Mat& grid, Mat& of
             sample_x = unormalize(src.w, sample_x);
             sample_y = unormalize(src.h, sample_y);
 
-            int x1 = floorf(sample_x);
-            int y1 = floorf(sample_y);
+            int x1 = (int)floorf(sample_x);
+            int y1 = (int)floorf(sample_y);
             int x0 = x1 - 1;
             int x2 = x1 + 1;
             int x3 = x1 + 2;
@@ -257,10 +246,10 @@ void gridsample_2d_bicubic_compute_blob(const Mat& src, const Mat& grid, Mat& of
             offset_value_ptr[0] = sample_x - static_cast<float>(x1);
             offset_value_ptr[1] = sample_y - static_cast<float>(y1);
 
-            x1 = get_coord(src.w, x1);
-            x0 = get_coord(src.w, x0);
-            x2 = get_coord(src.w, x2);
-            x3 = get_coord(src.w, x3);
+            x1 = (int)get_coord(src.w, (float)x1);
+            x0 = (int)get_coord(src.w, (float)x0);
+            x2 = (int)get_coord(src.w, (float)x2);
+            x3 = (int)get_coord(src.w, (float)x3);
 
             bool x1_in_range = (x1 > -1) & (x1 < src.w);
             bool x0_in_range = (x0 > -1) & (x0 < src.w);
@@ -272,7 +261,7 @@ void gridsample_2d_bicubic_compute_blob(const Mat& src, const Mat& grid, Mat& of
             for (int i = 0; i < 4; i++)
             {
                 int gy = y1 + i - 1;
-                gy = get_coord(src.h, gy);
+                gy = (int)get_coord(src.h, (float)gy);
                 int offset_y = gy * src.w;
 
                 bool y_in_range = (gy > -1) & (gy < src.h);
@@ -282,10 +271,10 @@ void gridsample_2d_bicubic_compute_blob(const Mat& src, const Mat& grid, Mat& of
                 bool v2_in_bound = (x2_in_range & y_in_range);
                 bool v3_in_bound = (x3_in_range & y_in_range);
 
-                offset_ptr[0] = v0_in_bound ? (offset_y + x0) * src.elempack : -1.0;
-                offset_ptr[1] = v1_in_bound ? (offset_y + x1) * src.elempack : -1.0;
-                offset_ptr[2] = v2_in_bound ? (offset_y + x2) * src.elempack : -1.0;
-                offset_ptr[3] = v3_in_bound ? (offset_y + x3) * src.elempack : -1.0;
+                offset_ptr[0] = v0_in_bound ? (offset_y + x0) * src.elempack : -1;
+                offset_ptr[1] = v1_in_bound ? (offset_y + x1) * src.elempack : -1;
+                offset_ptr[2] = v2_in_bound ? (offset_y + x2) * src.elempack : -1;
+                offset_ptr[3] = v3_in_bound ? (offset_y + x3) * src.elempack : -1;
 
                 offset_ptr += 4;
             }

@@ -1,20 +1,13 @@
-# Tencent is pleased to support the open source community by making ncnn available.
-#
-# Copyright (C) 2021 THL A29 Limited, a Tencent company. All rights reserved.
-#
-# Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-# in compliance with the License. You may obtain a copy of the License at
-#
-# https://opensource.org/licenses/BSD-3-Clause
-#
-# Unless required by applicable law or agreed to in writing, software distributed
-# under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-# CONDITIONS OF ANY KIND, either express or implied. See the License for the
-# specific language governing permissions and limitations under the License.
+# Copyright 2021 Tencent
+# SPDX-License-Identifier: BSD-3-Clause
+
+import os
+import subprocess
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -75,14 +68,25 @@ def test():
     mod.save("test_F_instance_norm.pt")
 
     # torchscript to pnnx
-    import os
     os.system("../src/pnnx test_F_instance_norm.pt inputshape=[1,12,24],[2,3,12,16],[1,10,12,16,24],[12],[12],[12],[12],[3],[3],[3],[3],[10],[10],[10],[10]")
 
     # pnnx inference
     import test_F_instance_norm_pnnx
-    b0, b1, b2 = test_F_instance_norm_pnnx.test_inference()
+    ts_b0, ts_b1, ts_b2 = test_F_instance_norm_pnnx.test_inference()
 
-    return torch.equal(a0, b0) and torch.equal(a1, b1) and torch.equal(a2, b2)
+    if not (torch.equal(a0, ts_b0) and torch.equal(a1, ts_b1) and torch.equal(a2, ts_b2)):
+        return False
+
+    if version.parse(torch.__version__) < version.parse('2.11'):
+        return True
+
+    # export exported program
+    ep = torch.export.export(net, (x, y, z, m0, v0, w0, b0, m1, v1, w1, b1, m2, v2, w2, b2))
+    torch.export.save(ep, "test_F_instance_norm_export.pt2")
+
+    # use_input_stats=True updates external running statistics even in eval mode.
+    result = subprocess.run(['../src/pnnx', 'test_F_instance_norm_export.pt2', 'fp16=0'], capture_output=True, text=True, timeout=90)
+    return result.returncode > 0 and 'running statistics update' in result.stderr
 
 if __name__ == "__main__":
     if test():

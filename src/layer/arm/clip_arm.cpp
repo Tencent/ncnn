@@ -1,32 +1,36 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2017 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2017 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "clip_arm.h"
 
-#ifdef __ARM_NEON
+#if __ARM_NEON
 #include <arm_neon.h>
 #endif // __ARM_NEON
+
+#if __ARM_FEATURE_SVE
+#include <arm_sve.h>
+#endif // __ARM_FEATURE_SVE
+
+#if __ARM_FEATURE_MVE
+#include <arm_mve.h>
+#endif // __ARM_FEATURE_MVE
 
 #include "arm_usability.h"
 #include "cpu.h"
 
 namespace ncnn {
 
+#if NCNN_ARM82
+#include "clip_fp16s.h"
+#endif
+
 Clip_arm::Clip_arm()
 {
 #if __ARM_NEON
     support_packing = true;
+#if __ARM_FEATURE_SVE
+    support_any_packing = true;
+#endif // __ARM_FEATURE_SVE
 #if NCNN_ARM82
     support_fp16_storage = cpu_support_arm_asimdhp();
 #endif
@@ -64,6 +68,48 @@ int Clip_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
         float* ptr = bottom_top_blob.channel(q);
 
         int i = 0;
+#if __ARM_FEATURE_SVE
+        const int packn = svcntw();
+        const svbool_t _pg = svptrue_b32();
+        const svfloat32_t _min = svdup_n_f32(min);
+        const svfloat32_t _max = svdup_n_f32(max);
+        for (; i + packn * 4 <= size; i += packn * 4)
+        {
+            svfloat32_t _p0 = svld1_f32(_pg, ptr);
+            svfloat32_t _p1 = svld1_f32(_pg, ptr + packn);
+            svfloat32_t _p2 = svld1_f32(_pg, ptr + packn * 2);
+            svfloat32_t _p3 = svld1_f32(_pg, ptr + packn * 3);
+            _p0 = svmax_f32_x(_pg, _p0, _min);
+            _p1 = svmax_f32_x(_pg, _p1, _min);
+            _p2 = svmax_f32_x(_pg, _p2, _min);
+            _p3 = svmax_f32_x(_pg, _p3, _min);
+            _p0 = svmin_f32_x(_pg, _p0, _max);
+            _p1 = svmin_f32_x(_pg, _p1, _max);
+            _p2 = svmin_f32_x(_pg, _p2, _max);
+            _p3 = svmin_f32_x(_pg, _p3, _max);
+            svst1_f32(_pg, ptr, _p0);
+            svst1_f32(_pg, ptr + packn, _p1);
+            svst1_f32(_pg, ptr + packn * 2, _p2);
+            svst1_f32(_pg, ptr + packn * 3, _p3);
+            ptr += packn * 4;
+        }
+        for (; i + packn <= size; i += packn)
+        {
+            svfloat32_t _p = svld1_f32(_pg, ptr);
+            _p = svmax_f32_x(_pg, _p, _min);
+            _p = svmin_f32_x(_pg, _p, _max);
+            svst1_f32(_pg, ptr, _p);
+            ptr += packn;
+        }
+        if (i < size)
+        {
+            const svbool_t _pg1 = svwhilelt_b32((unsigned int)i, (unsigned int)size);
+            svfloat32_t _p = svld1_f32(_pg1, ptr);
+            _p = svmax_f32_x(_pg1, _p, _min);
+            _p = svmin_f32_x(_pg1, _p, _max);
+            svst1_f32(_pg1, ptr, _p);
+        }
+#else // __ARM_FEATURE_SVE
 #if __ARM_NEON
         float32x4_t _min = vdupq_n_f32(min);
         float32x4_t _max = vdupq_n_f32(max);
@@ -148,6 +194,18 @@ int Clip_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             ptr += 4;
         }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        float32x4_t _min = vdupq_n_f32(min);
+        float32x4_t _max = vdupq_n_f32(max);
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = vld1q_f32(ptr + i);
+            _p = vmaxnmq_f32(_p, _min);
+            _p = vminnmq_f32(_p, _max);
+            vst1q_p_f32(ptr + i, _p, _mask);
+        }
+#else
         for (; i < size; i++)
         {
             if (*ptr < min)
@@ -158,10 +216,19 @@ int Clip_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 
             ptr++;
         }
+#endif // (__ARM_FEATURE_MVE & 2)
+#endif // __ARM_FEATURE_SVE
     }
 
     return 0;
 }
+
+#if NCNN_ARM82
+int Clip_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
+{
+    return clip_fp16s(bottom_top_blob, min, max, opt);
+}
+#endif // NCNN_ARM82
 
 #if NCNN_BF16
 int Clip_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) const
@@ -179,6 +246,47 @@ int Clip_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
         unsigned short* ptr = bottom_top_blob.channel(q);
 
         int i = 0;
+#if __ARM_FEATURE_SVE
+        const int packn = svcnth();
+        const svbool_t _pg16 = svptrue_b16();
+        const svbool_t _pg32 = svptrue_b32();
+        const svfloat32_t _min = svdup_n_f32(min);
+        const svfloat32_t _max = svdup_n_f32(max);
+        for (; i + packn <= size; i += packn)
+        {
+            svuint16_t _p = svld1_u16(_pg16, ptr);
+            svuint32_t _p0 = svlsl_n_u32_x(_pg32, svunpklo_u32(_p), 16);
+            svuint32_t _p1 = svlsl_n_u32_x(_pg32, svunpkhi_u32(_p), 16);
+            svfloat32_t _p0f = svreinterpret_f32_u32(_p0);
+            svfloat32_t _p1f = svreinterpret_f32_u32(_p1);
+            _p0f = svmax_f32_x(_pg32, _p0f, _min);
+            _p1f = svmax_f32_x(_pg32, _p1f, _min);
+            _p0f = svmin_f32_x(_pg32, _p0f, _max);
+            _p1f = svmin_f32_x(_pg32, _p1f, _max);
+            _p0 = svlsr_n_u32_x(_pg32, svadd_n_u32_x(_pg32, svreinterpret_u32_f32(_p0f), 0x8000), 16);
+            _p1 = svlsr_n_u32_x(_pg32, svadd_n_u32_x(_pg32, svreinterpret_u32_f32(_p1f), 0x8000), 16);
+            _p = svuzp1_u16(svreinterpret_u16_u32(_p0), svreinterpret_u16_u32(_p1));
+            svst1_u16(_pg16, ptr, _p);
+            ptr += packn;
+        }
+        if (i < size)
+        {
+            const svbool_t _pg1 = svwhilelt_b16((unsigned int)i, (unsigned int)size);
+            svuint16_t _p = svld1_u16(_pg1, ptr);
+            svuint32_t _p0 = svlsl_n_u32_x(_pg32, svunpklo_u32(_p), 16);
+            svuint32_t _p1 = svlsl_n_u32_x(_pg32, svunpkhi_u32(_p), 16);
+            svfloat32_t _p0f = svreinterpret_f32_u32(_p0);
+            svfloat32_t _p1f = svreinterpret_f32_u32(_p1);
+            _p0f = svmax_f32_x(_pg32, _p0f, _min);
+            _p1f = svmax_f32_x(_pg32, _p1f, _min);
+            _p0f = svmin_f32_x(_pg32, _p0f, _max);
+            _p1f = svmin_f32_x(_pg32, _p1f, _max);
+            _p0 = svlsr_n_u32_x(_pg32, svadd_n_u32_x(_pg32, svreinterpret_u32_f32(_p0f), 0x8000), 16);
+            _p1 = svlsr_n_u32_x(_pg32, svadd_n_u32_x(_pg32, svreinterpret_u32_f32(_p1f), 0x8000), 16);
+            _p = svuzp1_u16(svreinterpret_u16_u32(_p0), svreinterpret_u16_u32(_p1));
+            svst1_u16(_pg1, ptr, _p);
+        }
+#else // __ARM_FEATURE_SVE
 #if __ARM_NEON
         float32x4_t _min = vdupq_n_f32(min);
         float32x4_t _max = vdupq_n_f32(max);
@@ -201,10 +309,10 @@ int Clip_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
                 "fmin   v1.4s, v1.4s, %3.4s     \n"
                 "fmin   v2.4s, v2.4s, %3.4s     \n"
                 "fmin   v3.4s, v3.4s, %3.4s     \n"
-                "shrn   v0.4h, v0.4s, #16       \n"
-                "shrn   v1.4h, v1.4s, #16       \n"
-                "shrn   v2.4h, v2.4s, #16       \n"
-                "shrn   v3.4h, v3.4s, #16       \n"
+                "rshrn  v0.4h, v0.4s, #16       \n"
+                "rshrn  v1.4h, v1.4s, #16       \n"
+                "rshrn  v2.4h, v2.4s, #16       \n"
+                "rshrn  v3.4h, v3.4s, #16       \n"
                 "st1    {v0.4h, v1.4h, v2.4h, v3.4h}, [%0], #32 \n"
                 : "=r"(ptr) // %0
                 : "0"(ptr),
@@ -227,10 +335,10 @@ int Clip_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
                 "vmin.f32   q1, q1, %q3     \n"
                 "vmin.f32   q2, q2, %q3     \n"
                 "vmin.f32   q3, q3, %q3     \n"
-                "vshrn.u32  d0, q0, #16     \n"
-                "vshrn.u32  d1, q1, #16     \n"
-                "vshrn.u32  d2, q2, #16     \n"
-                "vshrn.u32  d3, q3, #16     \n"
+                "vrshrn.u32 d0, q0, #16     \n"
+                "vrshrn.u32 d1, q1, #16     \n"
+                "vrshrn.u32 d2, q2, #16     \n"
+                "vrshrn.u32 d3, q3, #16     \n"
                 "vst1.u16   {d0-d3}, [%0]!  \n"
                 : "=r"(ptr) // %0
                 : "0"(ptr),
@@ -294,6 +402,7 @@ int Clip_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
             *ptr = float32_to_bfloat16(v);
             ptr++;
         }
+#endif // __ARM_FEATURE_SVE
     }
 
     return 0;

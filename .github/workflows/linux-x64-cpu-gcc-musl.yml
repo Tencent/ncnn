@@ -14,6 +14,8 @@ on:
     - 'tools/**'
     - '!tools/pnnx/**'
     - 'examples/**'
+    - 'benchmark/**'
+    - '!benchmark/README.md'
   pull_request:
     branches: [master]
     paths:
@@ -28,6 +30,8 @@ on:
     - 'tools/**'
     - '!tools/pnnx/**'
     - 'examples/**'
+    - 'benchmark/**'
+    - '!benchmark/README.md'
 concurrency:
   group: linux-x64-cpu-gcc-musl-${{ github.ref }}
   cancel-in-progress: true
@@ -37,31 +41,18 @@ permissions:
 jobs:
   linux-gcc-musl:
     runs-on: ubuntu-latest
+    container: alpine:3.24
     steps:
-    - uses: jirutka/setup-alpine@v1
-      with:
-        packages: >
-          cmake
-          clang
-          clang-dev
-          make
-          gcc
-          g++
-          libc-dev
-          linux-headers
-
-    - uses: actions/checkout@v4
+    - name: install dependencies
+      run: apk add --no-cache git cmake make gcc g++ libc-dev linux-headers
+    - uses: actions/checkout@v7
     - name: build
-      shell: alpine.sh {0}
       run: |
-        mkdir build && cd build
-        cmake -DNCNN_BUILD_TESTS=ON ..
-        cmake --build . -j $(nproc)
+        cmake -S . -B build -DNCNN_BUILD_TESTS=ON
+        cmake --build build -j "$(nproc)"
     - name: test
-      shell: alpine.sh {0}
-      run: cd build && ctest --output-on-failure -j $(nproc)
+      run: ctest --test-dir build --output-on-failure -j "$(nproc)"
     - name: build-shared
       run: |
-        mkdir build-shared && cd build-shared
-        cmake -DNCNN_SHARED_LIB=ON ..
-        cmake --build . -j $(nproc)
+        cmake -S . -B build-shared -DNCNN_SHARED_LIB=ON
+        cmake --build build-shared -j "$(nproc)"

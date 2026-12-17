@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2019 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2019 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "option.h"
 
@@ -21,14 +10,23 @@ namespace ncnn {
 Option::Option()
 {
     lightmode = true;
+    use_reserved_m0 = false;
+    use_subgroup_ops = true;
+    use_reserved_0 = false;
+
     num_threads = get_physical_big_cpu_count();
     blob_allocator = 0;
     workspace_allocator = 0;
+    kvcache_allocator = 0;
+    kvcache_max_seqlen_hint = 0;
 
 #if NCNN_VULKAN
     blob_vkallocator = 0;
     workspace_vkallocator = 0;
     staging_vkallocator = 0;
+    kvcache_vkallocator = 0;
+    weight_device_memory_limit = 0;
+    weight_host_memory_limit = 0;
     pipeline_cache = 0;
 #endif // NCNN_VULKAN
 
@@ -46,23 +44,22 @@ Option::Option()
     use_fp16_arithmetic = true;
     use_int8_packed = true;
     use_int8_storage = true;
-    use_int8_arithmetic = false;
+    use_int8_arithmetic = true;
 
     use_packing_layout = true;
 
-    use_shader_pack8 = false;
+    vulkan_device_index = -1;
+    use_bf16_packed = false;
 
-    use_subgroup_basic = false;
-    use_subgroup_vote = false;
-    use_subgroup_ballot = false;
-    use_subgroup_shuffle = false;
-
-    use_image_storage = false;
     use_tensor_storage = false;
+    use_weights_in_disk = false;
 
-    use_reserved_0 = false;
+    use_weights_in_host_memory = false;
 
     flush_denormals = 3;
+    use_reserved_2f = false;
+    use_reserved_3f = false;
+    use_mapped_model_loading = false;
 
     use_local_pool_allocator = true;
 
@@ -77,6 +74,10 @@ Option::Option()
 
     use_fp16_uniform = true;
     use_int8_uniform = true;
+
+    use_int16_packed = true;
+    use_int16_storage = true;
+    use_reserved_11 = false;
 }
 
 } // namespace ncnn

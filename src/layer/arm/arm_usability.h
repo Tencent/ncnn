@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2021 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2021 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #ifndef ARM_USABILITY_H
 #define ARM_USABILITY_H
@@ -28,7 +17,11 @@ static inline signed char float2int8(float v)
 
 static inline uint16x4_t float2bfloat(float32x4_t _v)
 {
-    return vshrn_n_u32(vreinterpretq_u32_f32(_v), 16);
+#if __ARM_FEATURE_BF16_VECTOR_ARITHMETIC
+    return (uint16x4_t)vcvt_bf16_f32(_v);
+#else
+    return vrshrn_n_u32(vreinterpretq_u32_f32(_v), 16);
+#endif
 }
 static inline float32x4_t bfloat2float(uint16x4_t _v)
 {
@@ -85,45 +78,126 @@ static inline int8x8_t float2int8relu(float32x4_t _vlow, float32x4_t _vhigh)
 
 static inline int8x8_t float2int8leakyrelu(float32x4_t _vlow, float32x4_t _vhigh, float32x4_t _slope)
 {
-    float32x4_t _vlow_leaky = vmulq_f32(_vlow, _slope);
-    float32x4_t _vhigh_leaky = vmulq_f32(_vhigh, _slope);
-#if __aarch64__
-    int32x4_t _vlow32 = vcvtaq_s32_f32(_vlow);
-    int32x4_t _vhigh32 = vcvtaq_s32_f32(_vhigh);
-    int32x4_t _vlow32_leaky = vcvtaq_s32_f32(_vlow_leaky);
-    int32x4_t _vhigh32_leaky = vcvtaq_s32_f32(_vhigh_leaky);
-#else
-    // vcvtq_s32_f32 is round to zero
-    // simulate round to nearest via +/-0.5
-    float32x4_t _p5 = vdupq_n_f32(0.5f);
-    int32x4_t _signmask = vdupq_n_s32(1 << 31);
-    int32x4_t _signlow = vandq_s32(vreinterpretq_s32_f32(_vlow), _signmask);
-    int32x4_t _signhigh = vandq_s32(vreinterpretq_s32_f32(_vhigh), _signmask);
-    float32x4_t _p5low = vreinterpretq_f32_s32(vorrq_s32(vreinterpretq_s32_f32(_p5), _signlow));
-    float32x4_t _p5high = vreinterpretq_f32_s32(vorrq_s32(vreinterpretq_s32_f32(_p5), _signhigh));
-    float32x4_t _vlow5 = vaddq_f32(_vlow, _p5low);
-    float32x4_t _vhigh5 = vaddq_f32(_vhigh, _p5high);
-    int32x4_t _vlow32 = vcvtq_s32_f32(_vlow5);
-    int32x4_t _vhigh32 = vcvtq_s32_f32(_vhigh5);
-
-    int32x4_t _signlow_leaky = vandq_s32(vreinterpretq_s32_f32(_vlow_leaky), _signmask);
-    int32x4_t _signhigh_leaky = vandq_s32(vreinterpretq_s32_f32(_vhigh_leaky), _signmask);
-    float32x4_t _p5low_leaky = vreinterpretq_f32_s32(vorrq_s32(vreinterpretq_s32_f32(_p5), _signlow_leaky));
-    float32x4_t _p5high_leaky = vreinterpretq_f32_s32(vorrq_s32(vreinterpretq_s32_f32(_p5), _signhigh_leaky));
-    float32x4_t _vlow5_leaky = vaddq_f32(_vlow_leaky, _p5low_leaky);
-    float32x4_t _vhigh5_leaky = vaddq_f32(_vhigh_leaky, _p5high_leaky);
-    int32x4_t _vlow32_leaky = vcvtq_s32_f32(_vlow5_leaky);
-    int32x4_t _vhigh32_leaky = vcvtq_s32_f32(_vhigh5_leaky);
-#endif
-    int16x8_t _v16 = vcombine_s16(vqmovn_s32(_vlow32), vqmovn_s32(_vhigh32));
-    int16x8_t _v16_leaky = vcombine_s16(vqmovn_s32(_vlow32_leaky), vqmovn_s32(_vhigh32_leaky));
-    int8x8_t _v8 = vqmovn_s16(_v16);
-    int8x8_t _v8_leaky = vqmovn_s16(_v16_leaky);
-    return vmax_s8(_v8, _v8_leaky);
+    // leakyrelu(v) = max(v, v * slope) for 0 < slope <= 1
+    _vlow = vmaxq_f32(_vlow, vmulq_f32(_vlow, _slope));
+    _vhigh = vmaxq_f32(_vhigh, vmulq_f32(_vhigh, _slope));
+    return float2int8(_vlow, _vhigh);
 }
 
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 #if defined(_MSC_VER) && !defined(__clang__)
+// MSVC arm64 has no native scalar __fp16 type.  Its fp16 NEON intrinsics
+// accept the SDK __n16 storage type, and building fp16 scalar constants
+// through vcvt_f16_f32(vdupq_n_f32(...)) can even trigger compiler ICEs.
+//
+// Keep this conversion local to the ARM usability shim instead of using
+// ncnn::float32_to_float16 from mat.cpp:
+//  - arm_usability.h is a low-level header included outside the ncnn namespace
+//    and should not depend on an exported runtime symbol from mat.cpp.
+//  - the mat.cpp helper is a storage conversion that flushes fp16 subnormals
+//    to zero and does not implement exact round-to-nearest-even, while fp16
+//    NEON constants should match hardware fcvt behavior.
+// With NCNN_FORCEINLINE, MSVC folds literal inputs to immediate half
+// bit-patterns, so vdup*_n_f16(1.f) becomes movi/dup instead of a conversion.
+static NCNN_FORCEINLINE unsigned short ncnn_float32_to_float16_msvc(float value)
+{
+    union
+    {
+        unsigned int u;
+        float f;
+    } tmp;
+
+    tmp.f = value;
+
+    unsigned int sign = (tmp.u >> 16) & 0x8000;
+    unsigned int exponent = (tmp.u >> 23) & 0xff;
+    unsigned int significand = tmp.u & 0x7fffff;
+
+    if (exponent == 0xff)
+    {
+        if (significand)
+        {
+            significand >>= 13;
+            return (unsigned short)(sign | 0x7c00 | significand | (significand == 0));
+        }
+
+        return (unsigned short)(sign | 0x7c00);
+    }
+
+    int newexp = (int)exponent + (-127 + 15);
+    if (newexp >= 31)
+    {
+        return (unsigned short)(sign | 0x7c00);
+    }
+    if (newexp <= 0)
+    {
+        if (newexp < -10)
+            return (unsigned short)sign;
+
+        significand |= 0x800000;
+        int shift = 14 - newexp;
+        unsigned int fp16 = significand >> shift;
+        unsigned int round_bit = 1u << (shift - 1);
+        unsigned int remainder = significand & (round_bit - 1);
+        if ((significand & round_bit) && (remainder || (fp16 & 1)))
+            fp16++;
+
+        return (unsigned short)(sign | fp16);
+    }
+
+    unsigned int fp16 = sign | ((unsigned int)newexp << 10) | (significand >> 13);
+    unsigned int round_bit = 0x1000;
+    unsigned int remainder = significand & (round_bit - 1);
+    if ((significand & round_bit) && (remainder || (fp16 & 1)))
+        fp16++;
+
+    return (unsigned short)fp16;
+}
+
+static NCNN_FORCEINLINE float ncnn_float16_to_float32_msvc(unsigned short value)
+{
+    unsigned int sign = (value & 0x8000) >> 15;
+    unsigned int exponent = (value & 0x7c00) >> 10;
+    unsigned int significand = value & 0x03ff;
+
+    union
+    {
+        unsigned int u;
+        float f;
+    } tmp;
+
+    if (exponent == 0)
+    {
+        if (significand == 0)
+        {
+            tmp.u = sign << 31;
+        }
+        else
+        {
+            exponent = 0;
+            while ((significand & 0x200) == 0)
+            {
+                significand <<= 1;
+                exponent++;
+            }
+            significand <<= 1;
+            significand &= 0x3ff;
+            int newexp = -(int)exponent + (-15 + 127);
+            tmp.u = (sign << 31) | ((unsigned int)newexp << 23) | (significand << 13);
+        }
+    }
+    else if (exponent == 0x1f)
+    {
+        tmp.u = (sign << 31) | (0xff << 23) | (significand << 13);
+    }
+    else
+    {
+        tmp.u = (sign << 31) | ((exponent + (-15 + 127)) << 23) | (significand << 13);
+    }
+
+    return tmp.f;
+}
+
 struct __fp16
 {
     __fp16()
@@ -133,7 +207,7 @@ struct __fp16
 
     __fp16(float f32)
     {
-        _u16 = vget_lane_u16(vreinterpretq_u16_f16(vcvt_f16_f32(vdupq_n_f32(f32))), 0);
+        _u16 = ncnn_float32_to_float16_msvc(f32);
     }
 
     __fp16(__n16 n16)
@@ -143,14 +217,14 @@ struct __fp16
 
     operator const float() const
     {
-        return vgetq_lane_f32(vcvt_f32_f16(vreinterpretq_f16_u16(vdup_n_u16(_u16))), 0);
+        return ncnn_float16_to_float32_msvc(_u16);
     }
 
     __fp16& operator+=(const __fp16& b)
     {
         float a = (float)*this;
         float f32 = (a + (float)b);
-        _u16 = vget_lane_u16(vreinterpretq_u16_f16(vcvt_f16_f32(vdupq_n_f32(f32))), 0);
+        _u16 = ncnn_float32_to_float16_msvc(f32);
         return *this;
     }
 
@@ -158,7 +232,7 @@ struct __fp16
     {
         float a = (float)*this;
         float f32 = (a - (float)b);
-        _u16 = vget_lane_u16(vreinterpretq_u16_f16(vcvt_f16_f32(vdupq_n_f32(f32))), 0);
+        _u16 = ncnn_float32_to_float16_msvc(f32);
         return *this;
     }
 
@@ -166,7 +240,7 @@ struct __fp16
     {
         float a = (float)*this;
         float f32 = (a * (float)b);
-        _u16 = vget_lane_u16(vreinterpretq_u16_f16(vcvt_f16_f32(vdupq_n_f32(f32))), 0);
+        _u16 = ncnn_float32_to_float16_msvc(f32);
         return *this;
     }
 
@@ -174,12 +248,22 @@ struct __fp16
     {
         float a = (float)*this;
         float f32 = (a / (float)b);
-        _u16 = vget_lane_u16(vreinterpretq_u16_f16(vcvt_f16_f32(vdupq_n_f32(f32))), 0);
+        _u16 = ncnn_float32_to_float16_msvc(f32);
         return *this;
     }
 
     unsigned short _u16;
 };
+
+static NCNN_FORCEINLINE float16x4_t vdup_n_f16(float f32)
+{
+    return vreinterpret_f16_u16(vdup_n_u16(ncnn_float32_to_float16_msvc(f32)));
+}
+
+static NCNN_FORCEINLINE float16x8_t vdupq_n_f16(float f32)
+{
+    return vreinterpretq_f16_u16(vdupq_n_u16(ncnn_float32_to_float16_msvc(f32)));
+}
 
 static inline __fp16 operator-(const __fp16& a)
 {
@@ -264,6 +348,30 @@ static inline int8x8_t float2int8(float16x8_t _v)
     return vmax_s8(_v8, vdup_n_s8(-127));
 }
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+
+static inline void transpose8x8_s8(int8x8_t& _r0, int8x8_t& _r1, int8x8_t& _r2, int8x8_t& _r3, int8x8_t& _r4, int8x8_t& _r5, int8x8_t& _r6, int8x8_t& _r7)
+{
+    int8x8x2_t _r01t = vtrn_s8(_r0, _r1);
+    int8x8x2_t _r23t = vtrn_s8(_r2, _r3);
+    int8x8x2_t _r45t = vtrn_s8(_r4, _r5);
+    int8x8x2_t _r67t = vtrn_s8(_r6, _r7);
+    int16x4x2_t _r02tt = vtrn_s16(vreinterpret_s16_s8(_r01t.val[0]), vreinterpret_s16_s8(_r23t.val[0]));
+    int16x4x2_t _r13tt = vtrn_s16(vreinterpret_s16_s8(_r01t.val[1]), vreinterpret_s16_s8(_r23t.val[1]));
+    int16x4x2_t _r46tt = vtrn_s16(vreinterpret_s16_s8(_r45t.val[0]), vreinterpret_s16_s8(_r67t.val[0]));
+    int16x4x2_t _r57tt = vtrn_s16(vreinterpret_s16_s8(_r45t.val[1]), vreinterpret_s16_s8(_r67t.val[1]));
+    int32x2x2_t _r04ttt = vtrn_s32(vreinterpret_s32_s16(_r02tt.val[0]), vreinterpret_s32_s16(_r46tt.val[0]));
+    int32x2x2_t _r15ttt = vtrn_s32(vreinterpret_s32_s16(_r13tt.val[0]), vreinterpret_s32_s16(_r57tt.val[0]));
+    int32x2x2_t _r26ttt = vtrn_s32(vreinterpret_s32_s16(_r02tt.val[1]), vreinterpret_s32_s16(_r46tt.val[1]));
+    int32x2x2_t _r37ttt = vtrn_s32(vreinterpret_s32_s16(_r13tt.val[1]), vreinterpret_s32_s16(_r57tt.val[1]));
+    _r0 = vreinterpret_s8_s32(_r04ttt.val[0]);
+    _r1 = vreinterpret_s8_s32(_r15ttt.val[0]);
+    _r2 = vreinterpret_s8_s32(_r26ttt.val[0]);
+    _r3 = vreinterpret_s8_s32(_r37ttt.val[0]);
+    _r4 = vreinterpret_s8_s32(_r04ttt.val[1]);
+    _r5 = vreinterpret_s8_s32(_r15ttt.val[1]);
+    _r6 = vreinterpret_s8_s32(_r26ttt.val[1]);
+    _r7 = vreinterpret_s8_s32(_r37ttt.val[1]);
+}
 
 static inline void transpose4x4_u16(uint16x4_t& _r0, uint16x4_t& _r1, uint16x4_t& _r2, uint16x4_t& _r3)
 {

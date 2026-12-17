@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2020 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2020 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 static void convdw3x3s1_pack8_fp16sa_neon(const Mat& bottom_blob, Mat& top_blob, const Mat& kernel, const Mat& _bias, const Option& opt)
 {
@@ -792,8 +781,8 @@ static void convdw3x3s2_pack8_fp16sa_neon(const Mat& bottom_blob, Mat& top_blob,
                     "fmla   v30.8h, %10.8h, v14.8h      \n"
                     "fmla   v31.8h, %10.8h, v16.8h      \n"
 
-                    "prfm   pldl1keep, [%1, #128]       \n"
-                    "ld1    {v21.8h}, [%1]              \n" // r14
+                    "prfm   pldl1keep, [%2, #128]       \n"
+                    "ld1    {v21.8h}, [%2]              \n" // r14
 
                     "fmla   v28.8h, %11.8h, v17.8h      \n"
                     "fmla   v29.8h, %11.8h, v19.8h      \n"
@@ -807,8 +796,8 @@ static void convdw3x3s2_pack8_fp16sa_neon(const Mat& bottom_blob, Mat& top_blob,
                     "fmla   v28.8h, %13.8h, v19.8h      \n"
                     "fmla   v29.8h, %13.8h, v21.8h      \n"
 
-                    "prfm   pldl1keep, [%1, #128]       \n"
-                    "ld1    {v26.8h}, [%1]              \n" // r24
+                    "prfm   pldl1keep, [%3, #128]       \n"
+                    "ld1    {v26.8h}, [%3]              \n" // r24
 
                     "fmla   v30.8h, %14.8h, v22.8h      \n"
                     "fmla   v31.8h, %14.8h, v24.8h      \n"

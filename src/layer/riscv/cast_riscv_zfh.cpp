@@ -1,16 +1,5 @@
-// Tencent is pleased to support the open source community by making ncnn available.
-//
-// Copyright (C) 2024 THL A29 Limited, a Tencent company. All rights reserved.
-//
-// Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
-// in compliance with the License. You may obtain a copy of the License at
-//
-// https://opensource.org/licenses/BSD-3-Clause
-//
-// Unless required by applicable law or agreed to in writing, software distributed
-// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-// CONDITIONS OF ANY KIND, either express or implied. See the License for the
-// specific language governing permissions and limitations under the License.
+// Copyright 2024 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "cast_riscv.h"
 
@@ -26,14 +15,18 @@ void Cast_riscv::cast_fp32_to_fp16(const Mat& bottom_blob, Mat& top_blob, const 
 
     const int size = w * h * d * elempack;
 
+    const int batch = bottom_blob.n;
+    const int total_bc = batch * channels;
     #pragma omp parallel for num_threads(opt.num_threads)
-    for (int q = 0; q < channels; q++)
+    for (int bc = 0; bc < total_bc; bc++)
     {
-        const float* ptr = bottom_blob.channel(q);
+        int b = bc / channels;
+        int q = bc % channels;
+        const float* ptr = bottom_blob.batch(b).channel(q);
 #if __riscv_zfh
-        __fp16* outptr = top_blob.channel(q);
+        __fp16* outptr = top_blob.batch(b).channel(q);
 #else
-        unsigned short* outptr = top_blob.channel(q);
+        unsigned short* outptr = top_blob.batch(b).channel(q);
 #endif
 
 #if __riscv_zvfh
@@ -73,15 +66,19 @@ void Cast_riscv::cast_fp16_to_fp32(const Mat& bottom_blob, Mat& top_blob, const 
 
     const int size = w * h * d * elempack;
 
+    const int batch = bottom_blob.n;
+    const int total_bc = batch * channels;
     #pragma omp parallel for num_threads(opt.num_threads)
-    for (int q = 0; q < channels; q++)
+    for (int bc = 0; bc < total_bc; bc++)
     {
+        int b = bc / channels;
+        int q = bc % channels;
 #if __riscv_zfh
-        const __fp16* ptr = bottom_blob.channel(q);
+        const __fp16* ptr = bottom_blob.batch(b).channel(q);
 #else
-        const unsigned short* ptr = bottom_blob.channel(q);
+        const unsigned short* ptr = bottom_blob.batch(b).channel(q);
 #endif
-        float* outptr = top_blob.channel(q);
+        float* outptr = top_blob.batch(b).channel(q);
 
 #if __riscv_zvfh
         int n = size;
