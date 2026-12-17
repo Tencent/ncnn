@@ -42,6 +42,12 @@ jobs:
 
     - name: arm-gnu-toolchain
       run: |
+        # qemu 10.2 incorrectly requires word alignment for mve vld2.8 and vst2.8
+        . /etc/os-release
+        if [[ "$VERSION_CODENAME" == resolute && "${{ matrix.cpu }}" == cortex-m55* ]]; then
+          echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble universe' | sudo tee /etc/apt/sources.list.d/noble-qemu.list
+          printf 'Package: qemu-user\nPin: release n=noble\nPin-Priority: 1001\n\nPackage: *\nPin: release n=noble\nPin-Priority: -1\n' | sudo tee /etc/apt/preferences.d/noble-qemu
+        fi
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi
 
