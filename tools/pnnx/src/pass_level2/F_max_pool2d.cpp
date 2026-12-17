@@ -575,7 +575,7 @@ pnnx.Output             output      1 0 out
         op->params["kernel_size"] = captured_params.at("op_0.kernel_size");
         op->params["stride"] = captured_params.at("op_0.stride");
         op->params["padding"] = captured_params.at("op_0.pad");
-        op->params["ceil_mode"] = true;
+        op->params["ceil_mode"] = captured_params.at("op_0.ceil_mode");
         op->params["dilation"] = std::vector<int>{1, 1};
         op->params["return_indices"] = false;
     }

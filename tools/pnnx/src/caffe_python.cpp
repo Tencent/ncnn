@@ -308,7 +308,12 @@ static void export_yolo(FILE* pyfp)
             intersection = (upper - lower).clamp(min=0).prod(dim=-1)
             union = areas[index] + areas[rest] - intersection
             # these legacy layers suppress boxes across classes
-            suppress = intersection > nms_threshold * union if mask is not None else intersection / union > nms_threshold
+            if mask is None:
+                # keep the v2 division comparison for positive areas
+                safe_union = torch.where(union == 0, torch.ones_like(union), union)
+                suppress = (union != 0) & (intersection / safe_union > nms_threshold)
+            else:
+                suppress = intersection > nms_threshold * union
             order = rest[~suppress]
         indices = torch.stack(kept) if kept else torch.empty(0, dtype=torch.long, device=boxes.device)
         return torch.cat((labels[indices, None].to(boxes.dtype), scores[indices, None], boxes[indices]), dim=1)
@@ -324,50 +329,51 @@ static void export_yolo(FILE* pyfp)
 )PY", pyfp);
 }
 
-// *INDENT-ON*
 // clang-format on
 
 typedef void (*CaffePythonHelper)(FILE*);
 
 static const std::map<std::string, CaffePythonHelper> caffe_python_helpers = {
-{"caffe.ArgMax", export_argmax},
-{"caffe.DetectionOutput", export_detectionoutput},
-{"caffe.PSROIPooling", export_roi},
-{"caffe.Power", export_power},
-{"caffe.PriorBox", export_priorbox},
-{"caffe.Proposal", export_proposal},
-{"caffe.ROIAlign", export_roi},
-{"caffe.ROIPooling", export_roi},
-{"caffe.YoloDetectionOutput", export_yolo},
-{"caffe.Yolov3DetectionOutput", export_yolo}
+    {"caffe.ArgMax", export_argmax},
+    {"caffe.DetectionOutput", export_detectionoutput},
+    {"caffe.PSROIPooling", export_roi},
+    {"caffe.Power", export_power},
+    {"caffe.PriorBox", export_priorbox},
+    {"caffe.Proposal", export_proposal},
+    {"caffe.ROIAlign", export_roi},
+    {"caffe.ROIPooling", export_roi},
+    {"caffe.YoloDetectionOutput", export_yolo},
+    {"caffe.Yolov3DetectionOutput", export_yolo}
 };
 
 bool has_caffe_python_helper(const std::string& type)
 {
-return caffe_python_helpers.count(type) != 0;
+    return caffe_python_helpers.count(type) != 0;
 }
 
 void export_caffe_python(const Graph& graph, FILE* pyfp)
 {
-std::set<CaffePythonHelper> exported;
-for (const Operator* op : graph.ops)
-{
-auto it = caffe_python_helpers.find(op->type);
-if (it == caffe_python_helpers.end())
-continue;
+    std::set<CaffePythonHelper> exported;
+    for (const Operator* op : graph.ops)
+    {
+        auto it = caffe_python_helpers.find(op->type);
+        if (it == caffe_python_helpers.end())
+            continue;
 
-if (exported.empty())
-fprintf(pyfp, "class caffe:\n");
+        if (exported.empty())
+            fprintf(pyfp, "class caffe:\n");
 
-CaffePythonHelper helper = it->second;
-if (helper == export_argmax || helper == export_detectionoutput || helper == export_proposal || helper == export_yolo)
-{
-if (exported.insert(export_argsort).second)
-export_argsort(pyfp);
+        CaffePythonHelper helper = it->second;
+        if (helper == export_argmax || helper == export_detectionoutput || helper == export_proposal || helper == export_yolo)
+        {
+            if (exported.insert(export_argsort).second)
+                export_argsort(pyfp);
+        }
+        if (exported.insert(helper).second)
+            helper(pyfp);
+    }
 }
-if (exported.insert(helper).second)
-helper(pyfp);
-}
-}
+
+// *INDENT-ON*
 
 } // namespace pnnx

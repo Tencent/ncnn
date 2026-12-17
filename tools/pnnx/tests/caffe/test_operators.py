@@ -55,6 +55,10 @@ def convolution_cases(x):
         weights = layer('conv', kind, [], [], blob(weight) + blob(bias))
         reference = torch.cat([F.conv2d(x, weight, bias, padding=1, groups=groups).relu(), x], 1)
         cases.append((kind + str(groups), proto, weights, x, [reference], []))
+        if kind == 'ConvolutionDepthwise':
+            weights = layer('data', 'Data', [], []) * 2
+            weights += layer('conv', 'Convolution', [], [], blob(weight) + blob(bias))
+            cases.append(('depthwise_alias', proto, weights, x, [reference], []))
     for groups in (1, 2):
         weight = torch.rand(4, 6 // groups, 3, 3) - .5
         bias = torch.rand(6) - .5
@@ -200,6 +204,12 @@ def normalization_cases(x):
 
 def pooling_cases(x):
     cases = []
+    for mode in ('CEIL', 'FLOOR'):
+        for method in ('MAX', 'AVE'):
+            proto = input_layer(x.shape) + layer('pool', 'Pooling', ['data'], ['out'],
+                'pooling_param { pool: %s kernel_size: 3 stride: 2 round_mode: %s }' % (method, mode))
+            pool = F.max_pool2d if method == 'MAX' else F.avg_pool2d
+            cases.append(('pool_' + method + mode, proto, '', x, [pool(x, 3, 2, ceil_mode=mode == 'CEIL')], []))
     for average in (False, True):
         for shape in ((1, 4, 7, 8), (1, 4, 8, 7)):
             value = torch.rand(shape) * 2 - 1

@@ -91,8 +91,13 @@ int prepare_convolution(Operator* op)
         fprintf(stderr, "caffe layer %s (%s): weight blob 0 has %lld elements, expected %lld\n", op->name.c_str(), op->type.c_str(), (long long)weight.elemcount(), weight_count);
         return -1;
     }
-    weight.shape = transpose ? std::vector<int> {channels, outputs / groups, kernel[0], kernel[1]} :
-                   std::vector<int> {outputs, channels / groups, kernel[0], kernel[1]};
+    const int weight_channels = transpose ? outputs / groups : channels / groups;
+    const std::vector<int> weight_shape = {transpose ? channels : outputs, weight_channels, kernel[0], kernel[1]};
+    if (weight.shape != weight_shape)
+    {
+        fprintf(stderr, "caffe layer %s (%s): expected weight shape [%d,%d,%d,%d]\n", op->name.c_str(), op->type.c_str(), weight_shape[0], weight_shape[1], weight_shape[2], weight_shape[3]);
+        return -1;
+    }
     Attribute bias_data;
     if (bias)
     {

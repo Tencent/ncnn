@@ -6,6 +6,7 @@
 #include "parameter.h"
 
 #include <cmath>
+#include <limits.h>
 #include <stdio.h>
 
 namespace pnnx {
@@ -118,6 +119,7 @@ int lower_reduction(Graph& graph, Operator* op)
         constant->params["value"] = coeff;
         Operand* scale = graph.new_operand(constant->name);
         scale->producer = constant;
+        scale->type = 1;
         constant->outputs.push_back(scale);
         scale->consumers.push_back(op);
         op->inputs.push_back(scale);

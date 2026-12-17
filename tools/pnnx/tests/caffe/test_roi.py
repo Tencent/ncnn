@@ -93,6 +93,20 @@ def test(args):
     feature = torch.arange(8 * 5 * 5).float().reshape(1, 8, 5, 5) / 100
     rois = torch.tensor([[0., 0., 0., 3., 3.], [0., 1., 1., 4., 4.]])
     results = []
+    proto = inputs([feature.shape, rois.shape])
+    proto += layer('roi', 'ROIPooling', ['data0', 'data1'], ['regions'], 'roi_pooling_param { pooled_h: 2 pooled_w: 2 }')
+    proto += layer('lrn', 'LRN', ['regions'], ['out'], 'lrn_param { norm_region: WITHIN_CHANNEL local_size: 3 }')
+    Path('roi_lrn.prototxt').write_text(proto)
+    Path('roi_lrn.caffemodel').write_bytes(b'')
+    regions = reference(feature, rois, False)
+    ref = regions * (1 + torch.nn.functional.avg_pool2d(regions.square(), 3, 1, 1)).pow(-.75)
+    for level in range(3):
+        prefix = 'roi_lrn_%d' % level
+        convert(pnnx, 'roi_lrn.prototxt', prefix, optlevel=level)
+        pytorch, actual = inference(prefix, [feature, rois], [0, None])
+        results.append(compare(prefix + '/torch', pytorch[0], ref, 0))
+        results.append(compare(prefix + '/ncnn', actual[0], ref, 0))
+
     for kind, params, ps in [
         ('ROIPooling', 'roi_pooling_param { pooled_h: 2 pooled_w: 2 spatial_scale: 1 }', False),
         ('PSROIPooling', 'psroi_pooling_param { output_dim: 2 group_size: 2 spatial_scale: 1 }', True),

@@ -14,7 +14,7 @@ import ncnn
 import numpy as np
 import torch
 
-from test_utils import blob, compare, convert, input_layer, layer
+from test_utils import blob, compare, convert, inference, input_layer, layer
 
 
 def reference(x, weight, bias, recurrent):
@@ -37,7 +37,7 @@ def reference(x, weight, bias, recurrent):
     return torch.from_numpy(np.stack(sequence))
 
 
-def inference(prefix, x, batched):
+def recurrent_inference(prefix, x, batched):
     spec = importlib.util.spec_from_file_location(prefix, prefix + '_pnnx.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -107,9 +107,41 @@ def test(args):
             for fp16 in (0, 1):
                 prefix = name + '_fp%d' % fp16
                 convert(pnnx, name + '.prototxt', prefix, fp16)
-                pytorch, native = inference(prefix, x, batched)
+                pytorch, native = recurrent_inference(prefix, x, batched)
                 results.append(compare(prefix + '/torch', pytorch, ref.unsqueeze(1) if batched else ref, 0))
                 results.append(compare(prefix + '/ncnn', native, ref, fp16))
+
+    x = torch.rand(5, 1, input_size)
+    scale = torch.arange(5, dtype=torch.float32)
+    ref = reference(x[:, 0].numpy(), weight.numpy(), bias.numpy(), recurrent.numpy())
+    ref = ref.unsqueeze(1) * scale.reshape(5, 1, 1)
+    lstm = layer('lstm', 'LSTM', ['data'], ['seq'], 'recurrent_param { num_output: 4 }')
+    proto = input_layer(x.shape) + layer('weight', 'Input', [], ['w'], 'input_param { shape { dim: 5 } }')
+    proto += lstm + layer('scale', 'Scale', ['seq', 'w'], ['out'], 'scale_param { axis: 0 }')
+    Path('time_scale.prototxt').write_text(proto)
+    Path('time_scale.caffemodel').write_bytes(encoded)
+    for level in range(3):
+        prefix = 'time_scale_%d' % level
+        convert(pnnx, 'time_scale.prototxt', prefix, optlevel=level)
+        pytorch, native = inference(prefix, [x, scale], [1, None])
+        results.append(compare(prefix + '/torch', pytorch[0], ref, 0))
+        results.append(compare(prefix + '/ncnn', native[0], ref, 0))
+
+    softmax = layer('softmax', 'Softmax', ['data'], ['prob'], 'softmax_param { axis: 1 }')
+    for branches in (softmax + lstm, lstm + softmax):
+        Path('shared.prototxt').write_text(input_layer(x.shape) + branches)
+        Path('shared.caffemodel').write_bytes(encoded)
+        result = subprocess.run([pnnx, 'shared.prototxt'], capture_output=True, text=True)
+        assert result.returncode != 0 and 'non-batch' in result.stderr, result.stderr
+
+    proto = input_layer(x.shape) + layer('values', 'Input', [], ['values'],
+        'input_param { shape { dim: 1 dim: 5 dim: 1 dim: 3 } }')
+    scale = layer('scale', 'Scale', ['values', 'data'], ['out'])
+    for branches in (scale + lstm, lstm + scale):
+        Path('conflict.prototxt').write_text(proto + branches)
+        Path('conflict.caffemodel').write_bytes(encoded)
+        result = subprocess.run([pnnx, 'conflict.prototxt'], capture_output=True, text=True)
+        assert result.returncode != 0 and 'conflicting batch axes' in result.stderr, result.stderr
 
     for kind, params in [('Concat', 'concat_param { axis: 1 }'), ('Tile', 'tile_param { axis: 1 tiles: 2 }')]:
         proto = input_layer((5, 1, input_size))

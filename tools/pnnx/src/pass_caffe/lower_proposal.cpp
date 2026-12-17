@@ -6,6 +6,8 @@
 #include "parameter.h"
 
 #include <ctype.h>
+#include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 namespace pnnx {
@@ -143,9 +145,6 @@ int lower_proposal(Operator* op)
     op->params.clear();
     op->params["feat_stride"] = feat_stride;
     op->params["return_scores"] = op->outputs.size() == 2;
-    op->inputs[0]->params["__batch_index"] = 0;
-    op->inputs[1]->params["__batch_index"] = 0;
-    op->inputs[2]->params["__batch_index"] = info.size() == 2 ? 0 : 233;
     op->outputs[0]->shape = {-1, 5};
     op->outputs[0]->params["__batch_index"] = 233;
     if (op->outputs.size() == 2)

@@ -28,15 +28,18 @@ ROI differences depend on input values and produce warnings; see the limits belo
 ## Conversion flow
 
 `load_caffe.cpp` reads the network and blobs using `src/caffe.proto`.
-It builds the source graph with `caffe.*` operators, ordered inputs and outputs,
-and in-place blob connections.
+It matches trained layers by name, skips entries without blobs and accepts
+the Convolution and depthwise aliases when the weight layout matches the
+deployment layer. It builds the source graph with `caffe.*` operators, ordered
+inputs and outputs, and in-place blob connections.
 The loader imports only explicitly set fields from the matching parameter message.
 `softmax_param.axis` becomes `axis`, while nested names such as
 `nms_param.top_k` remain qualified.
 
 `pass_caffe.cpp` removes Split aliases and identifies integer Embed inputs.
-`pass_caffe/prepare_graph.cpp` then visits source layers in execution order,
-propagating shapes and batch axes. Its helpers validate parameters and blobs.
+`pass_caffe/prepare_graph.cpp` resolves input batch axes across consumers
+before visiting source layers in execution order to propagate shapes and
+layouts. Its helpers validate parameters and blobs.
 Arithmetic rewrites use `aten::*`, `prim::Constant` and `pnnx.Attribute` nodes
 for expression fusion in level3.
 
@@ -72,7 +75,7 @@ contracts described below.
 | BN, Scale | Learned affine weights or a second scale input; axis/num_axes broadcasting and optional bias |
 | ReLU, ReLU6, ELU, PReLU | Negative slope, clipping, alpha and shared/per-channel PReLU slopes |
 | AbsVal, Sigmoid, TanH, BNLL | Common unary operators and stable softplus arithmetic |
-| Pooling | MAX/AVE, global pooling, rectangular geometry and Caffe ceil-window semantics |
+| Pooling | MAX/AVE, global pooling, rectangular geometry, CEIL and FLOOR rounding |
 | Concat, Eltwise | Negative axes and legacy concat_dim; PROD/SUM/MAX and ordered SUM coefficients |
 | Flatten, Reshape, Permute | Partial flattening, 0/-1 reshape dimensions, axis/num_axes and non-batch permutations |
 | Slice | Explicit slice points or equal splits, including multiple tops |
@@ -94,6 +97,9 @@ contracts described below.
 
 ## Input and operator limits
 
+- Each model input needs a nonempty static shape from the network or
+  `inputshape`. A shared input must have a consistent batch axis across all
+  branches. Dynamic Scale weights and ROI coordinates have no batch axis.
 - Embed inputs use int32 storage. Convert Caffe's float-valued indices to integer
   values before inference. Index inputs may be shared by Embed layers directly
   or through Split; computed floating-point indices and branches shared with
@@ -115,9 +121,11 @@ contracts described below.
 
 Caffe [PoolingLayer](https://github.com/BVLC/caffe/blob/master/src/caffe/layers/pooling_layer.cpp)
 removes a trailing window wholly in padding when padding is configured in either
-direction. Without configured padding, MAX pooling retains empty ceil windows
-and returns `-FLT_MAX`. Explicit padding and floor pooling preserve this geometry;
-AVE divisors include configured padding but exclude extra ceil-tail cells.
+direction. The default `round_mode` is `CEIL`. With no configured padding,
+MAX pooling retains empty ceil windows and returns `-FLT_MAX`. AVE pooling
+rejects empty windows. Its divisors include configured padding and exclude
+extra cells added for the final ceil window. Use `round_mode: FLOOR` to omit
+partial windows.
 
 The PSPNet [Interp layer](https://github.com/hszhao/PSPNet/blob/master/src/caffe/layers/interp_layer.cpp)
 uses `floor((size - 1) / shrink_factor) + 1` and

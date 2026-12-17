@@ -26,6 +26,7 @@ int prepare_pooling(Operator* op)
         return -1;
     }
     const int method = get_int(op, "pool", 0);
+    const bool ceil_mode = get_int(op, "round_mode", 0) == 0;
     const bool global = get_bool(op, "global_pooling", false);
     if (method != 0 && method != 1)
     {
@@ -68,7 +69,11 @@ int prepare_pooling(Operator* op)
         // caffe removes the last window if it starts entirely in padding
         const int64_t padded_size = (int64_t)shape[i + 2] + 2 * (int64_t)pad[i];
         const int64_t numerator = padded_size - kernel[i];
-        int64_t out = (numerator >= 0 ? (numerator + stride[i] - 1) / stride[i] : numerator / stride[i]) + 1;
+        int64_t out = numerator / stride[i] + 1;
+        if (ceil_mode && numerator % stride[i] > 0)
+            out++;
+        if (!ceil_mode && numerator % stride[i] < 0)
+            out--;
         if ((pad[0] || pad[1]) && (out - 1) * stride[i] >= (int64_t)shape[i + 2] + pad[i])
         {
             out--;
@@ -92,12 +97,18 @@ int prepare_pooling(Operator* op)
     // torch drops fully empty ceil windows even without configured padding
     // caffe max pooling keeps them and returns -FLT_MAX
     const bool empty_window = (shape[2] - 1) * stride[0] >= input_shape[2] + pad[0] || (shape[3] - 1) * stride[1] >= input_shape[3] + pad[1];
+    if (method == 1 && empty_window)
+    {
+        fprintf(stderr, "caffe layer %s (%s): AVE pooling with an empty window is unsupported\n", op->name.c_str(), op->type.c_str());
+        return -1;
+    }
     const bool explicit_padding = !global && (clipped_window || empty_window || pad[0] > kernel[0] / 2 || pad[1] > kernel[1] / 2 || (method == 1 && (tail_h || tail_w)));
 
     // prepare Caffe's output geometry once; level2 constructs the pool graph
     op->params.clear();
     op->params["pool"] = method;
     op->params["global_pooling"] = global;
+    op->params["ceil_mode"] = ceil_mode;
     op->params["kernel_size"] = kernel;
     op->params["stride"] = stride;
     op->params["pad"] = pad;

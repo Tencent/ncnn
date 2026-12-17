@@ -3,6 +3,8 @@
 
 #include "pass_ncnn.h"
 
+#include <limits.h>
+
 namespace pnnx {
 
 namespace ncnn {

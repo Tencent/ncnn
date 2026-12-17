@@ -147,10 +147,10 @@ static int lower_broadcast_scale(Graph& graph, Operator* op)
     {
         // the scale tensor has no batch axis
         Operand* scale = op->inputs[1];
-        scale->params["__batch_index"] = 233;
         Operator* reshape = graph.new_operator_before("Tensor.reshape", op->name + "_reshape", op);
         std::vector<int> weight_shape = broadcast;
-        if (batch_index != 233)
+        // right-aligned broadcasting must keep the axes before a sequence batch
+        if (batch_index < axis)
             weight_shape.erase(weight_shape.begin() + batch_index);
         reshape->params["shape"] = weight_shape;
         reshape->inputs = {scale};

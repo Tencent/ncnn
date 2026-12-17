@@ -5,6 +5,7 @@
 
 #include "parameter.h"
 
+#include <limits.h>
 #include <stdio.h>
 
 #include <cmath>
@@ -12,6 +13,22 @@
 namespace pnnx {
 
 namespace caffe2pnnx {
+
+static Operand* reshape_lrn(Graph& graph, Operator* before, const char* suffix, Operand* input, const std::vector<int>& shape)
+{
+    Operator* reshape = graph.new_operator_before("Tensor.reshape", before->name + suffix, before);
+    reshape->params["shape"] = shape;
+    reshape->inputs.push_back(input);
+    input->consumers.push_back(reshape);
+
+    Operand* output = graph.new_operand(reshape->name);
+    output->producer = reshape;
+    output->shape = shape;
+    output->type = input->type;
+    output->params["__batch_index"] = 233;
+    reshape->outputs.push_back(output);
+    return output;
+}
 
 static int lower_lrn_within_channel(Graph& graph, Operator* op)
 {
@@ -46,6 +63,7 @@ static int lower_lrn_within_channel(Graph& graph, Operator* op)
     }
 
     Operand* input = op->inputs[0];
+    const int batch_index = get_batch_index(input);
     Operator* square = graph.new_operator_before("aten::mul", op->name + "_square", op);
     square->inputs.push_back(input);
     input->consumers.push_back(square);
@@ -55,8 +73,12 @@ static int lower_lrn_within_channel(Graph& graph, Operator* op)
     squared->producer = square;
     squared->shape = shape;
     squared->type = 1;
-    squared->params["__batch_index"] = 0;
+    squared->params["__batch_index"] = batch_index;
     square->outputs.push_back(squared);
+
+    // pool each roi and channel independently without treating the roi count as a batch
+    if (batch_index == 233)
+        squared = reshape_lrn(graph, op, "_flatten", squared, {shape[0] * shape[1], shape[2], shape[3]});
 
     // caffe averages squared spatial windows including all declared padding
     // with an odd kernel and stride 1 there is no partial ceil window
@@ -71,13 +93,15 @@ static int lower_lrn_within_channel(Graph& graph, Operator* op)
     squared->consumers.push_back(pool);
     Operand* average = graph.new_operand(op->name + "_average");
     average->producer = pool;
-    average->shape = shape;
+    average->shape = squared->shape;
     average->type = 1;
-    average->params["__batch_index"] = 0;
+    average->params["__batch_index"] = batch_index;
     pool->outputs.push_back(average);
 
-    // bvlc caffe uses a fixed shift of 1 for WITHIN_CHANNEL; k is only used
-    // by ACROSS_CHANNELS. Preserve this distinction for nondefault k too
+    if (batch_index == 233)
+        average = reshape_lrn(graph, op, "_restore", average, shape);
+
+    // caffe uses a fixed shift of 1 for WITHIN_CHANNEL and k for ACROSS_CHANNELS
     Operand* factor = average;
     const char* types[] = {"aten::mul", "aten::add", "aten::pow"};
     const char* suffixes[] = {"_scale", "_shift", "_power"};
@@ -99,7 +123,7 @@ static int lower_lrn_within_channel(Graph& graph, Operator* op)
         factor->producer = arithmetic;
         factor->shape = shape;
         factor->type = 1;
-        factor->params["__batch_index"] = 0;
+        factor->params["__batch_index"] = batch_index;
         arithmetic->outputs.push_back(factor);
     }
     op->type = "aten::mul";
@@ -107,7 +131,7 @@ static int lower_lrn_within_channel(Graph& graph, Operator* op)
     op->inputs.push_back(factor);
     factor->consumers.push_back(op);
     op->outputs[0]->shape = shape;
-    op->outputs[0]->params["__batch_index"] = 0;
+    op->outputs[0]->params["__batch_index"] = batch_index;
     return 0;
 }
 

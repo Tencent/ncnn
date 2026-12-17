@@ -86,7 +86,6 @@ int lower_lstm(Graph& graph, Operator* op)
     op->attrs["bias_hh_l0"] = Attribute({4 * hidden_size}, std::vector<float>(4 * hidden_size, 0.f));
 
     const int batch_index = shape.size() == 2 ? 233 : 1;
-    op->inputs[0]->params["__batch_index"] = batch_index;
     op->outputs[0]->params["__batch_index"] = batch_index;
     op->outputs[0]->shape = shape;
     op->outputs[0]->shape.back() = hidden_size;

@@ -4,6 +4,7 @@
 #include "eliminate_split.h"
 
 #include <algorithm>
+#include <stdio.h>
 
 namespace pnnx {
 

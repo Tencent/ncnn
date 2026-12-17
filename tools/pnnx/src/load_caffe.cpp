@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <google/protobuf/io/coded_stream.h>
+#include <google/protobuf/io/zero_copy_stream_impl.h>
 #include <google/protobuf/text_format.h>
 
 #include "caffe.pb.h"
@@ -225,6 +227,27 @@ static int load_caffe_blob(const caffe::BlobProto& blob, Attribute& attr)
     return 0;
 }
 
+static bool load_caffe_weights(const std::string& path, caffe::NetParameter& weights)
+{
+    std::ifstream fs(path.c_str(), std::ios::binary);
+    if (!fs)
+        return false;
+
+    google::protobuf::io::IstreamInputStream input(&fs);
+    google::protobuf::io::CodedInputStream codedstr(&input);
+#if GOOGLE_PROTOBUF_VERSION >= 3011000
+    codedstr.SetTotalBytesLimit(INT_MAX);
+#else
+    codedstr.SetTotalBytesLimit(INT_MAX, INT_MAX / 2);
+#endif
+    return weights.ParseFromCodedStream(&codedstr) && codedstr.ConsumedEntireMessage() && !fs.bad();
+}
+
+static bool is_caffe_convolution(const std::string& type)
+{
+    return type == "Convolution" || type == "ConvolutionDepthwise" || type == "DepthwiseConvolution";
+}
+
 int load_caffe(const std::string& caffeprotopath, Graph& g,
                const std::vector<std::vector<int64_t> >& input_shapes,
                const std::vector<std::string>& input_types)
@@ -244,9 +267,8 @@ int load_caffe(const std::string& caffeprotopath, Graph& g,
         fprintf(stderr, "parse caffe prototxt %s failed\n", caffeprotopath.c_str());
         return -1;
     }
-    std::ifstream modelfile(caffemodelpath.c_str(), std::ios::binary);
     caffe::NetParameter weights;
-    if (!modelfile || !weights.ParseFromIstream(&modelfile))
+    if (!load_caffe_weights(caffemodelpath, weights))
     {
         fprintf(stderr, "open or parse caffe weights %s failed\n", caffemodelpath.c_str());
         return -1;
@@ -260,6 +282,9 @@ int load_caffe(const std::string& caffeprotopath, Graph& g,
     for (int i = 0; i < weights.layer_size(); i++)
     {
         const caffe::LayerParameter& layer = weights.layer(i);
+        if (layer.blobs_size() == 0)
+            continue;
+
         if (!weight_layers.insert(std::make_pair(layer.name(), &layer)).second)
         {
             fprintf(stderr, "duplicate caffe weight layer %s (%s)\n", layer.name().c_str(), layer.type().c_str());
@@ -360,6 +385,11 @@ int load_caffe(const std::string& caffeprotopath, Graph& g,
             fprintf(stderr, "duplicate caffe input or unsupported input type for %s (expected f32)\n", name.c_str());
             return -1;
         }
+        if (shape.empty())
+        {
+            fprintf(stderr, "caffe input shape is unknown for %s; provide inputshape\n", name.c_str());
+            return -1;
+        }
         std::string input_name = "input" + std::to_string(i);
         while (layer_names.count(input_name))
             input_name += "_input";
@@ -455,7 +485,7 @@ int load_caffe(const std::string& caffeprotopath, Graph& g,
         if (weight_it != weight_layers.end())
         {
             weight_layer = weight_it->second;
-            if (weight_layer->type() != layer.type())
+            if (weight_layer->type() != layer.type() && !(is_caffe_convolution(weight_layer->type()) && is_caffe_convolution(layer.type())))
             {
                 fprintf(stderr, "caffe layer %s (%s) weight layer type mismatch %s\n", layer.name().c_str(), layer.type().c_str(), weight_layer->type().c_str());
                 return -1;

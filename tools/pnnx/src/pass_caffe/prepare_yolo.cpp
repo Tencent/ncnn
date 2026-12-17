@@ -5,6 +5,7 @@
 
 #include "parameter.h"
 
+#include <limits.h>
 #include <stdio.h>
 
 #include <cmath>
@@ -59,7 +60,6 @@ int prepare_yolo(Operator* op)
             fprintf(stderr, "caffe layer %s (%s): input %s requires shape [1,%d,H>0,W>0]; got rank=%zu N=%d C=%d H=%d W=%d\n", op->name.c_str(), op->type.c_str(), r->name.c_str(), boxes * (classes + 5), r->shape.size(), r->shape.size() == 4 ? r->shape[0] : 0, r->shape.size() == 4 ? r->shape[1] : 0, r->shape.size() == 4 ? r->shape[2] : 0, r->shape.size() == 4 ? r->shape[3] : 0);
             return -1;
         }
-        r->params["__batch_index"] = 0;
     }
     std::vector<int> mask;
     std::vector<int> scales;

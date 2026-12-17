@@ -132,7 +132,8 @@ def test(args):
     unknown_eltwise = 'input: "unknown"\n' + input_layer(x.shape)
     unknown_eltwise += layer('reduce', 'Reduction', ['data'], ['reduced'])
     unknown_eltwise += layer('sum', 'Eltwise', ['reduced', 'unknown'], ['out'])
-    for name, proto in [('unknown_shape_split', unknown_split), ('unknown_shape_eltwise', unknown_eltwise)]:
+    for name, proto in [('unknown_shape_split', unknown_split), ('unknown_shape_eltwise', unknown_eltwise),
+                        ('unknown_input', 'input: "data"'), ('unknown_layer', layer('in', 'Input', [], ['data']))]:
         Path(name + '.prototxt').write_text(proto)
         Path(name + '.caffemodel').write_bytes(b'')
         result = subprocess.run([pnnx, name + '.prototxt'], capture_output=True, text=True)

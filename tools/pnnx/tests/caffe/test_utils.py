@@ -93,7 +93,7 @@ def inference(prefix, x, batch_axes=None):
         actual = []
         with net.create_extractor() as ex:
             for name, value, axis in zip(net.input_names(), inputs, batch_axes):
-                tensor = value[0] if axis == 0 else value
+                tensor = value.select(axis, 0) if axis is not None else value
                 assert ex.input(name, ncnn.Mat(tensor.numpy()).clone()) == 0
             for name in net.output_names():
                 ret, out = ex.extract(name)

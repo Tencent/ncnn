@@ -7,6 +7,7 @@
 
 #include <float.h>
 #include <cmath>
+#include <limits.h>
 #include <stdio.h>
 
 namespace pnnx {
@@ -246,9 +247,6 @@ int prepare_detection(Graph& graph, Operator* op)
                 return -1;
             }
         }
-        for (Operand* r : op->inputs)
-            r->params["__batch_index"] = 0;
-
         // native DetectionOutput reads contiguous location and confidence data
         // flatten higher-rank inputs to remove ncnn channel alignment padding
         for (int i = 0; i < 2; i++)

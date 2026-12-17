@@ -88,8 +88,7 @@ int prepare_embed(Operator* op)
     }
     // embed indices use integer storage at the model boundary in ncnn
     input->type = 4;
-    const int batch_index = input->shape.size() == 2 ? 0 : 233;
-    input->params["__batch_index"] = batch_index;
+    const int batch_index = get_batch_index(input);
     std::vector<int> shape = input->shape;
     shape.push_back(outputs);
     op->params.clear();

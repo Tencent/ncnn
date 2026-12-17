@@ -33,6 +33,8 @@
 #include "prepare_unary.h"
 #include "prepare_yolo.h"
 
+#include <stdio.h>
+
 namespace pnnx {
 
 namespace caffe2pnnx {
@@ -102,14 +104,76 @@ static int prepare_layer(Graph& graph, Operator* op)
     return -1;
 }
 
+static int input_batch_index(const Operator* op, size_t i)
+{
+    const int rank = (int)op->inputs[i]->shape.size();
+    if (op->type == "caffe.LSTM" && i == 0)
+        return rank == 2 ? 233 : 1;
+    if (op->type == "caffe.Scale" && i == 1)
+        return 233;
+    if (op->type == "caffe.ROIPooling" || op->type == "caffe.PSROIPooling" || op->type == "caffe.ROIAlign")
+        return i == 0 ? 0 : 233;
+    if (op->type == "caffe.Python" && i == 2)
+        return rank == 2 ? 0 : 233;
+    if (op->type == "caffe.Python" || op->type == "caffe.DetectionOutput" || op->type == "caffe.YoloDetectionOutput" || op->type == "caffe.Yolov3DetectionOutput")
+        return 0;
+
+    return -1;
+}
+
+static int prepare_input_batch_indices(Graph& graph)
+{
+    // resolve all uses before a sibling layer can propagate the default layout
+    std::map<Operand*, int> indices;
+    for (Operator* op : graph.ops)
+    {
+        for (size_t i = 0; i < op->inputs.size(); i++)
+        {
+            Operand* input = op->inputs[i];
+            if (input->producer->type != "pnnx.Input")
+                continue;
+
+            const int batch_index = input_batch_index(op, i);
+            if (batch_index == -1)
+                continue;
+
+            if (indices.count(input) && indices.at(input) != batch_index)
+            {
+                fprintf(stderr, "caffe layer %s (%s): conflicting batch axes for input %s\n", op->name.c_str(), op->type.c_str(), input->name.c_str());
+                return -1;
+            }
+            indices[input] = batch_index;
+        }
+    }
+
+    for (const auto& it : indices)
+        it.first->params["__batch_index"] = it.second;
+
+    return 0;
+}
+
 int prepare_graph(Graph& graph)
 {
+    if (prepare_input_batch_indices(graph) != 0)
+        return -1;
+
     // visit only source layers in execution order, skipping newly inserted operators
     const std::vector<Operator*> ops = graph.ops;
     for (Operator* op : ops)
     {
         if (op->type.compare(0, 6, "caffe.") != 0)
             continue;
+
+        // a computed tensor already has a layout fixed by its producer
+        for (size_t i = 0; i < op->inputs.size(); i++)
+        {
+            const int batch_index = input_batch_index(op, i);
+            if (batch_index != -1 && batch_index != get_batch_index(op->inputs[i]))
+            {
+                fprintf(stderr, "caffe layer %s (%s): incompatible batch axis for input %s\n", op->name.c_str(), op->type.c_str(), op->inputs[i]->name.c_str());
+                return -1;
+            }
+        }
 
         // preserve the source layout unless the layer explicitly changes it
         if (!op->inputs.empty())

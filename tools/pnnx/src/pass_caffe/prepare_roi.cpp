@@ -6,6 +6,7 @@
 #include "parameter.h"
 
 #include <cmath>
+#include <stdio.h>
 
 namespace pnnx {
 
@@ -72,8 +73,6 @@ int prepare_roi(Operator* op)
     }
 
     const int count = rois->shape[0];
-    feature->params["__batch_index"] = 0;
-    rois->params["__batch_index"] = 233;
     op->params.clear();
     op->params["pooled_h"] = pooled_h;
     op->params["pooled_w"] = pooled_w;

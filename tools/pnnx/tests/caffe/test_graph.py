@@ -10,7 +10,7 @@ import subprocess
 import torch
 import torch.nn.functional as F
 
-from test_utils import assert_close, blob, convert, inference, input_layer, layer, load_module
+from test_utils import assert_close, blob, convert, inference, input_layer, inputs, layer, load_module
 
 
 def test_optimization_levels(pnnx):
@@ -34,8 +34,54 @@ def test_optimization_levels(pnnx):
         assert len(native) == len(outputs) == 2
         for output, ref in zip(native, outputs):
             assert_close(output, ref[0])
-        assert_close(outputs[0], (x.abs() + 1).log2())
-        assert_close(outputs[1], (x + 1).square())
+        # a slice can have a different stride along the singleton batch axis
+        assert outputs[0].shape == outputs[1].shape == x.shape
+        assert_close(outputs[0][0], (x[0].abs() + 1).log2())
+        assert_close(outputs[1][0], (x[0] + 1).square())
+
+
+def test_split_outputs(pnnx):
+    x = torch.randn(1, 3, 4, 5)
+    proto = input_layer(x.shape) + layer('relu', 'ReLU', ['data'], ['y'])
+    proto += layer('split', 'Split', ['y'], ['a', 'b'])
+    Path('split.prototxt').write_text(proto)
+    Path('split.caffemodel').write_bytes(b'')
+    for level in range(3):
+        convert(pnnx, 'split.prototxt', 'split', optlevel=level)
+        outputs, native = inference('split', x)
+        assert len(outputs) == len(native) == 2
+        for a, b in zip(outputs, native):
+            assert_close(a, x.relu())
+            assert_close(b, x[0].relu())
+
+
+def test_shared_scale(pnnx):
+    x = torch.rand(1, 1, 2, 3)
+    w = torch.rand(2, 3)
+    scale = layer('scale', 'Scale', ['data0', 'data1'], ['out'], 'scale_param { axis: 2 }')
+    softmax = layer('softmax', 'Softmax', ['data1'], ['prob'], 'softmax_param { axis: 0 }')
+    for i, branches in enumerate((softmax + scale, scale + softmax)):
+        Path('shared.prototxt').write_text(inputs([x.shape, w.shape]) + branches)
+        Path('shared.caffemodel').write_bytes(b'')
+        convert(pnnx, 'shared.prototxt', 'shared')
+        outputs, native = inference('shared', [x, w], [0, None])
+        assert len(outputs) == len(native) == 2
+        assert_close(outputs[i], w.softmax(0))
+        assert_close(native[i], w.softmax(0))
+        assert_close(outputs[1 - i], x * w)
+        assert_close(native[1 - i], x[0] * w)
+
+
+def test_batch_conflicts(pnnx):
+    proto = inputs([(1, 1, 2, 3), (2, 3)])
+    scale = layer('scale', 'Scale', ['data0', 'data1'], ['out'], 'scale_param { axis: 2 }')
+    other = layer('other', 'Input', [], ['other'], 'input_param { shape { dim: 2 dim: 3 } }')
+    eltwise = layer('sum', 'Eltwise', ['data1', 'other'], ['sum'])
+    for branches in (eltwise + scale, scale + eltwise):
+        Path('conflict.prototxt').write_text(proto + other + branches)
+        Path('conflict.caffemodel').write_bytes(b'')
+        result = subprocess.run([pnnx, 'conflict.prototxt'], capture_output=True, text=True)
+        assert result.returncode != 0 and 'different batch axis' in result.stderr, result.stderr
 
 
 def test_identity(pnnx):
@@ -88,10 +134,24 @@ def test_argmax_export(pnnx):
         assert result.returncode != 0 and 'allocation padding' in result.stderr, result.stderr
 
 
+def test_weight_layout(pnnx, protoc, schema):
+    proto = input_layer((1, 2, 3, 3)) + layer('conv', 'Convolution', ['data'], ['out'],
+        'convolution_param { num_output: 4 kernel_size: 1 bias_term: false }')
+    weights = layer('conv', 'Convolution', [], [], blob(torch.ones(2, 4, 1, 1)))
+    Path('layout.prototxt').write_text(proto)
+    encoded = subprocess.check_output([protoc, '--proto_path=' + str(schema.parent),
+                                       '--encode=caffe.NetParameter', str(schema)], input=weights.encode())
+    Path('layout.caffemodel').write_bytes(encoded)
+    result = subprocess.run([pnnx, 'layout.prototxt'], capture_output=True, text=True)
+    assert result.returncode != 0 and 'weight shape' in result.stderr, result.stderr
+
+
 def test_unsupported_layouts(pnnx):
     for shape, kind, params, diagnostic in [
         ((1, 4, 4, 4), 'Reorg', 'reorg_param { stride: 2 reverse: true }', 'reverse Reorg'),
         ((1, 536870912, 2, 2), 'Reorg', 'reorg_param { stride: 2 }', 'channel count'),
+        ((1, 1, 4, 4), 'Pooling', 'pooling_param { pool: AVE kernel_size: 2 stride: 4 }', 'empty window'),
+        ((1, 1, 4, 4), 'Pooling', 'pooling_param { pool: AVE kernel_size: 2 stride: 5 }', 'empty window'),
         ((1, 3, 4), 'LRN', '', 'rank=4'),
         ((1, 2, 3, 4, 5, 6), 'Permute', 'permute_param { order: 0 order: 2 }', 'four non-batch'),
     ]:
@@ -117,6 +177,10 @@ if __name__ == '__main__':
     torch.manual_seed(0)
     test_optimization_levels(pnnx)
     test_identity(pnnx)
+    test_split_outputs(pnnx)
+    test_shared_scale(pnnx)
+    test_batch_conflicts(pnnx)
     test_argmax_export(pnnx)
     test_linear_batchnorm(pnnx, protoc, schema)
+    test_weight_layout(pnnx, protoc, schema)
     test_unsupported_layouts(pnnx)

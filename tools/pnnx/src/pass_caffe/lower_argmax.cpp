@@ -6,6 +6,7 @@
 #include "parameter.h"
 
 #include <algorithm>
+#include <limits.h>
 #include <stdio.h>
 
 namespace pnnx {

@@ -79,6 +79,11 @@ int lower_eltwise(Graph& graph, Operator* op)
             fprintf(stderr, "caffe layer %s (%s): input %s shape is unknown; provide inputshape\n", op->name.c_str(), op->type.c_str(), input->name.c_str());
             return -1;
         }
+        if (get_batch_index(input) != get_batch_index(op->inputs[0]))
+        {
+            fprintf(stderr, "caffe layer %s (%s): input %s has a different batch axis from %s\n", op->name.c_str(), op->type.c_str(), input->name.c_str(), op->inputs[0]->name.c_str());
+            return -1;
+        }
         if (input->shape.size() != shape.size())
         {
             fprintf(stderr, "caffe layer %s (%s): input %s rank %zu differs from first input rank %zu; broadcasting is unsupported\n", op->name.c_str(), op->type.c_str(), input->name.c_str(), input->shape.size(), shape.size());
