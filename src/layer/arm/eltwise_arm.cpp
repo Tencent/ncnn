@@ -115,10 +115,14 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
             for (; i < size; i += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = vld1q_f32(ptr + i);
-                float32x4_t _q = vld1q_f32(ptr1 + i);
+                float32x4_t _p = vld1q_f32(ptr);
+                float32x4_t _q = vld1q_f32(ptr1);
                 _p = vmulq_f32(_p, _q);
-                vst1q_p_f32(outptr + i, _p, _mask);
+                vst1q_p_f32(outptr, _p, _mask);
+
+                ptr += 4;
+                ptr1 += 4;
+                outptr += 4;
             }
 #else
             for (; i < size; i++)
@@ -172,10 +176,13 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                 for (; i < size; i += 4)
                 {
                     mve_pred16_t _mask = vctp32q(size - i);
-                    float32x4_t _p = vld1q_f32(outptr + i);
-                    float32x4_t _q = vld1q_f32(ptr + i);
+                    float32x4_t _p = vld1q_f32(outptr);
+                    float32x4_t _q = vld1q_f32(ptr);
                     _p = vmulq_f32(_p, _q);
-                    vst1q_p_f32(outptr + i, _p, _mask);
+                    vst1q_p_f32(outptr, _p, _mask);
+
+                    ptr += 4;
+                    outptr += 4;
                 }
 #else
                 for (; i < size; i++)
@@ -235,10 +242,14 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                 for (; i < size; i += 4)
                 {
                     mve_pred16_t _mask = vctp32q(size - i);
-                    float32x4_t _p = vld1q_f32(ptr + i);
-                    float32x4_t _q = vld1q_f32(ptr1 + i);
+                    float32x4_t _p = vld1q_f32(ptr);
+                    float32x4_t _q = vld1q_f32(ptr1);
                     _p = vaddq_f32(_p, _q);
-                    vst1q_p_f32(outptr + i, _p, _mask);
+                    vst1q_p_f32(outptr, _p, _mask);
+
+                    ptr += 4;
+                    ptr1 += 4;
+                    outptr += 4;
                 }
 #else
                 for (; i < size; i++)
@@ -292,10 +303,13 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                     for (; i < size; i += 4)
                     {
                         mve_pred16_t _mask = vctp32q(size - i);
-                        float32x4_t _p = vld1q_f32(outptr + i);
-                        float32x4_t _q = vld1q_f32(ptr + i);
+                        float32x4_t _p = vld1q_f32(outptr);
+                        float32x4_t _q = vld1q_f32(ptr);
                         _p = vaddq_f32(_p, _q);
-                        vst1q_p_f32(outptr + i, _p, _mask);
+                        vst1q_p_f32(outptr, _p, _mask);
+
+                        ptr += 4;
+                        outptr += 4;
                     }
 #else
                     for (; i < size; i++)
@@ -361,11 +375,15 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                 for (; i < size; i += 4)
                 {
                     mve_pred16_t _mask = vctp32q(size - i);
-                    float32x4_t _p = vld1q_f32(ptr + i);
-                    float32x4_t _q = vld1q_f32(ptr1 + i);
+                    float32x4_t _p = vld1q_f32(ptr);
+                    float32x4_t _q = vld1q_f32(ptr1);
                     _p = vmulq_n_f32(_p, coeff0);
                     _p = vfmaq_n_f32(_p, _q, coeff1);
-                    vst1q_p_f32(outptr + i, _p, _mask);
+                    vst1q_p_f32(outptr, _p, _mask);
+
+                    ptr += 4;
+                    ptr1 += 4;
+                    outptr += 4;
                 }
 #else
                 for (; i < size; i++)
@@ -422,10 +440,13 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                     for (; i < size; i += 4)
                     {
                         mve_pred16_t _mask = vctp32q(size - i);
-                        float32x4_t _p = vld1q_f32(outptr + i);
-                        float32x4_t _q = vld1q_f32(ptr + i);
+                        float32x4_t _p = vld1q_f32(outptr);
+                        float32x4_t _q = vld1q_f32(ptr);
                         _p = vfmaq_n_f32(_p, _q, coeff);
-                        vst1q_p_f32(outptr + i, _p, _mask);
+                        vst1q_p_f32(outptr, _p, _mask);
+
+                        ptr += 4;
+                        outptr += 4;
                     }
 #else
                     for (; i < size; i++)
@@ -484,10 +505,14 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
             for (; i < size; i += 4)
             {
                 mve_pred16_t _mask = vctp32q(size - i);
-                float32x4_t _p = vld1q_f32(ptr + i);
-                float32x4_t _q = vld1q_f32(ptr1 + i);
+                float32x4_t _p = vld1q_f32(ptr);
+                float32x4_t _q = vld1q_f32(ptr1);
                 _p = vmaxnmq_f32(_p, _q);
-                vst1q_p_f32(outptr + i, _p, _mask);
+                vst1q_p_f32(outptr, _p, _mask);
+
+                ptr += 4;
+                ptr1 += 4;
+                outptr += 4;
             }
 #else
             for (; i < size; i++)
@@ -541,10 +566,13 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                 for (; i < size; i += 4)
                 {
                     mve_pred16_t _mask = vctp32q(size - i);
-                    float32x4_t _p = vld1q_f32(outptr + i);
-                    float32x4_t _q = vld1q_f32(ptr + i);
+                    float32x4_t _p = vld1q_f32(outptr);
+                    float32x4_t _q = vld1q_f32(ptr);
                     _p = vmaxnmq_f32(_p, _q);
-                    vst1q_p_f32(outptr + i, _p, _mask);
+                    vst1q_p_f32(outptr, _p, _mask);
+
+                    ptr += 4;
+                    outptr += 4;
                 }
 #else
                 for (; i < size; i++)

@@ -950,6 +950,16 @@ static int test_storage_featmask_builtin()
 
     int ret = 0;
 
+    ncnn::Layer* cast = ncnn::create_layer_cpu(ncnn::LayerType::Cast);
+    if (cast && cast->support_fp16_storage && cast->support_bf16_storage)
+    {
+        ret = ret || test_storage_featmask_builtin("cast_fp16", "7767517\n3 3\nInput in 0 1 in\nCast cast0 1 1 in mid 0=1 1=2\nCast cast1 1 1 mid out 0=2 1=1\n", none, in, 0.f, 0);
+#if NCNN_BF16
+        ret = ret || test_storage_featmask_builtin("cast_bf16", "7767517\n3 3\nInput in 0 1 in\nCast cast0 1 1 in mid 0=1 1=4\nCast cast1 1 1 mid out 0=4 1=1\n", none, in, 0.f, 0);
+#endif
+    }
+    delete cast;
+
     // fp16 masked producer, unmasked consumer
     if (has_relu && has_unaryop)
         ret = ret || test_storage_featmask_builtin("relu_31=2_unaryop", "7767517\n3 3\nInput in 0 1 in\nReLU relu 1 1 in mid 31=2\nUnaryOp sq 1 1 mid out 0=4\n", none, in, 0.01f, 0);

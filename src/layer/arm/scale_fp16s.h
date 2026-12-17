@@ -185,12 +185,15 @@ static int scale_fp16sa(Mat& bottom_top_blob, const Mat& scale_blob, int bias_te
     if (dims == 1)
     {
 #if (__ARM_FEATURE_MVE & 2)
-        return scale_fp16s(bottom_top_blob, scale_blob, bias_term, bias_data, opt);
-#else
+        if (!scale_16bit || bias_term)
+            return scale_fp16s(bottom_top_blob, scale_blob, bias_term, bias_data, opt);
+#endif
+
         int size = bottom_top_blob.w * elempack;
         __fp16* ptr = bottom_top_blob;
 
         int i = 0;
+#if __ARM_NEON
         for (; i + 7 < size; i += 8)
         {
             float16x8_t _p = vld1q_f16(ptr);
@@ -236,6 +239,21 @@ static int scale_fp16sa(Mat& bottom_top_blob, const Mat& scale_blob, int bias_te
 
             ptr += 4;
         }
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        const __fp16* scale = scale_blob;
+        for (; i < size; i += 8)
+        {
+            mve_pred16_t _mask = vctp16q(size - i);
+            float16x8_t _p = vld1q_f16(ptr);
+            float16x8_t _s = vld1q_z_f16(scale, _mask);
+            _p = vmulq_f16(_p, _s);
+            vst1q_p_f16(ptr, _p, _mask);
+
+            ptr += 8;
+            scale += 8;
+        }
+#else
         for (; i < size; i++)
         {
             const __fp16 s = scale_16bit ? ((const __fp16*)scale_blob)[i] : (__fp16)scale_blob[i];
@@ -246,9 +264,9 @@ static int scale_fp16sa(Mat& bottom_top_blob, const Mat& scale_blob, int bias_te
 
             ptr++;
         }
+#endif // (__ARM_FEATURE_MVE & 2)
 
         return 0;
-#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     int w = bottom_top_blob.w;
@@ -262,6 +280,7 @@ static int scale_fp16sa(Mat& bottom_top_blob, const Mat& scale_blob, int bias_te
     {
         __fp16* ptr = dims == 2 ? bottom_top_blob.row<__fp16>(q) : (__fp16*)bottom_top_blob.channel(q);
 
+        const __fp16 s = scale_16bit ? ((const __fp16*)scale_blob)[q] : (__fp16)scale_blob[q];
 #if __ARM_NEON
         float16x8_t _s;
         if (elempack == 8)
@@ -288,11 +307,8 @@ static int scale_fp16sa(Mat& bottom_top_blob, const Mat& scale_blob, int bias_te
         }
         else
         {
-            const __fp16 s = scale_16bit ? ((const __fp16*)scale_blob)[q] : (__fp16)scale_blob[q];
             _s = vdupq_n_f16(s);
         }
-#elif (__ARM_FEATURE_MVE & 2)
-        const __fp16 s = scale_16bit ? ((const __fp16*)scale_blob)[q] : (__fp16)scale_blob[q];
 #endif // __ARM_NEON
 
         int i = 0;
