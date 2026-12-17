@@ -639,6 +639,9 @@ static int test_storage_packing(int storage_type)
     if (storage_type == 2)
     {
         bool support_fp16 = false;
+#if (__ARM_FEATURE_MVE & 2)
+        support_fp16 = true;
+#endif
 #if NCNN_ARM82
         support_fp16 = support_fp16 || ncnn::cpu_support_arm_asimdhp();
 #endif
@@ -946,6 +949,16 @@ static int test_storage_featmask_builtin()
         conv_weights.push_back(((i * 5) % 11) * 0.01f - 0.05f);
 
     int ret = 0;
+
+    ncnn::Layer* cast = ncnn::create_layer_cpu(ncnn::LayerType::Cast);
+    if (cast && cast->support_fp16_storage && cast->support_bf16_storage)
+    {
+        ret = ret || test_storage_featmask_builtin("cast_fp16", "7767517\n3 3\nInput in 0 1 in\nCast cast0 1 1 in mid 0=1 1=2\nCast cast1 1 1 mid out 0=2 1=1\n", none, in, 0.f, 0);
+#if NCNN_BF16
+        ret = ret || test_storage_featmask_builtin("cast_bf16", "7767517\n3 3\nInput in 0 1 in\nCast cast0 1 1 in mid 0=1 1=4\nCast cast1 1 1 mid out 0=4 1=1\n", none, in, 0.f, 0);
+#endif
+    }
+    delete cast;
 
     // fp16 masked producer, unmasked consumer
     if (has_relu && has_unaryop)

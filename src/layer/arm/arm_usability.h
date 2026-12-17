@@ -875,4 +875,27 @@ static inline void transpose12x4_ph(float16x4_t& _r0l, float16x4_t& _r0m, float1
 #endif // __aarch64__
 #endif // __ARM_NEON
 
+#if (__ARM_FEATURE_MVE & 2)
+#include <arm_mve.h>
+
+static inline uint32x4_t float2bfloat(float32x4_t _v)
+{
+    return vrshrq_n_u32(vreinterpretq_u32_f32(_v), 16);
+}
+static inline float32x4_t bfloat2float(uint32x4_t _v)
+{
+    return vreinterpretq_f32_u32(vshlq_n_u32(_v, 16));
+}
+
+static inline uint32x4_t float2half(float32x4_t _v)
+{
+    float16x8_t _h = vcvtbq_f16_f32(vuninitializedq_f16(), _v);
+    return vreinterpretq_u32_f16(_h);
+}
+static inline float32x4_t half2float(uint32x4_t _v)
+{
+    return vcvtbq_f32_f16(vreinterpretq_f16_u32(_v));
+}
+#endif // (__ARM_FEATURE_MVE & 2)
+
 #endif // ARM_USABILITY_H

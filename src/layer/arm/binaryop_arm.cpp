@@ -63,10 +63,13 @@ static void binary_op_vector_no_broadcast(const float* ptr, const float* ptr1, f
     for (; i < size; i += 4)
     {
         mve_pred16_t _mask = vctp32q(size - i);
-        float32x4_t _p = vld1q_f32(ptr + i);
-        float32x4_t _b = vld1q_f32(ptr1 + i);
+        float32x4_t _p = vld1q_f32(ptr);
+        float32x4_t _b = vld1q_f32(ptr1);
         float32x4_t _outp = op(_p, _b);
-        vst1q_p_f32(outptr + i, _outp, _mask);
+        vst1q_p_f32(outptr, _outp, _mask);
+        ptr += 4;
+        ptr1 += 4;
+        outptr += 4;
     }
 #else
     for (; i < size; i++)
@@ -103,9 +106,11 @@ static void binary_op_vector_broadcast_b(const float* ptr, const float* ptr1, fl
     for (; i < size; i += 4)
     {
         mve_pred16_t _mask = vctp32q(size - i);
-        float32x4_t _p = vld1q_f32(ptr + i);
+        float32x4_t _p = vld1q_f32(ptr);
         float32x4_t _outp = op(_p, _b);
-        vst1q_p_f32(outptr + i, _outp, _mask);
+        vst1q_p_f32(outptr, _outp, _mask);
+        ptr += 4;
+        outptr += 4;
     }
 #else
     for (; i < size; i++)
@@ -141,9 +146,11 @@ static void binary_op_vector_broadcast_a(const float* ptr, const float* ptr1, fl
     for (; i < size; i += 4)
     {
         mve_pred16_t _mask = vctp32q(size - i);
-        float32x4_t _b = vld1q_f32(ptr1 + i);
+        float32x4_t _b = vld1q_f32(ptr1);
         float32x4_t _outp = op(_a, _b);
-        vst1q_p_f32(outptr + i, _outp, _mask);
+        vst1q_p_f32(outptr, _outp, _mask);
+        ptr1 += 4;
+        outptr += 4;
     }
 #else
     for (; i < size; i++)

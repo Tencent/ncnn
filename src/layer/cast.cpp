@@ -17,6 +17,12 @@ int Cast::load_param(const ParamDict& pd)
     type_from = pd.get(0, 0);
     type_to = pd.get(1, 0);
 
+    if (type_from == 1)
+    {
+        support_fp16_storage = false;
+        support_bf16_storage = false;
+    }
+
     return 0;
 }
 
