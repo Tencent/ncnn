@@ -37,6 +37,7 @@
 #if BUILD_CAFFE2PNNX
 #include "load_caffe.h"
 #include "pass_caffe.h"
+#include "pass_ncnn/convert_caffe.h"
 #endif
 
 #include "model_stat.h"
@@ -362,8 +363,6 @@ int main(int argc, char** argv)
         if (eqs == NULL)
         {
             fprintf(stderr, "unrecognized arg %s\n", kv);
-            if (is_caffe)
-                return -1;
             continue;
         }
 
@@ -558,11 +557,6 @@ int main(int argc, char** argv)
         pnnx::pass_level4(pnnx_graph);
     }
 
-#if BUILD_CAFFE2PNNX
-    if (is_caffe && pnnx::finish_caffe(pnnx_graph, optlevel) != 0)
-        return -1;
-#endif
-
     // pnnx_graph.save("debug2.param", "debug2.bin");
 
     if (optlevel >= 2)
@@ -571,6 +565,12 @@ int main(int argc, char** argv)
 
         pnnx::pass_level5(pnnx_graph, foldable_constants, foldable_constants_zippath);
     }
+
+#if BUILD_CAFFE2PNNX
+    bool export_onnx = true;
+    if (is_caffe && pnnx::prepare_caffe_export(pnnx_graph, optlevel, export_onnx) != 0)
+        return -1;
+#endif
 
     // delete foldable_constants_zippath
     remove(foldable_constants_zippath.c_str());
@@ -582,12 +582,11 @@ int main(int argc, char** argv)
     if (pnnx_graph.save(pnnxparampath, pnnxbinpath) != 0)
         return -1;
 
-    if (pnnx_graph.python(pnnxpypath, pnnxbinpath, input_shapes, model_stat) != 0)
-        return -1;
+    pnnx_graph.python(pnnxpypath, pnnxbinpath, input_shapes, model_stat);
 
 #if BUILD_PNNX2ONNX
-    if (pnnx::save_onnx(pnnx_graph, pnnxonnxpath.c_str(), fp16) != 0)
-        fprintf(stderr, "Optional ONNX export failed for %s\n", pnnxonnxpath.c_str());
+    if (export_onnx)
+        pnnx::save_onnx(pnnx_graph, pnnxonnxpath.c_str(), fp16);
 #else
     fprintf(stderr, "pnnx build without onnx-zero support, skip saving onnx\n");
 #endif
@@ -596,11 +595,19 @@ int main(int argc, char** argv)
     {
         fprintf(stderr, "############# pass_ncnn\n");
 
-        if (pnnx::pass_ncnn(pnnx_graph, module_operators, is_caffe) != 0)
-            return -1;
+#if BUILD_CAFFE2PNNX
+        if (is_caffe)
+        {
+            if (pnnx::ncnn::convert_caffe(pnnx_graph, module_operators) != 0)
+                return -1;
+        }
+        else
+#endif
+        {
+            pnnx::pass_ncnn(pnnx_graph, module_operators);
+        }
 
-        if (pnnx::save_ncnn(pnnx_graph, ncnnparampath, ncnnbinpath, ncnnpypath, input_shapes, fp16) != 0)
-            return -1;
+        pnnx::save_ncnn(pnnx_graph, ncnnparampath, ncnnbinpath, ncnnpypath, input_shapes, fp16);
     }
 
     fprintf(stderr, "model inputshape = %s\n", input_shapes_stat.c_str());

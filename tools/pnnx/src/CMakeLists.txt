@@ -806,7 +806,6 @@ if(PROTOBUF_FOUND)
 
     list(APPEND pnnx_pass_ncnn_SRCS
         pass_ncnn/convert_caffe.cpp
-        pass_ncnn/convert_caffe_yolo.cpp
         pass_ncnn/caffe_PriorBox.cpp
         pass_ncnn/caffe_ArgMax.cpp
         pass_ncnn/caffe_Power.cpp
@@ -898,7 +897,7 @@ endif()
 
 if(PROTOBUF_FOUND)
     set_property(SOURCE main.cpp APPEND PROPERTY COMPILE_DEFINITIONS BUILD_PNNX2ONNX)
-    set_property(SOURCE main.cpp ir.cpp pass_ncnn.cpp APPEND PROPERTY COMPILE_DEFINITIONS BUILD_CAFFE2PNNX)
+    set_property(SOURCE main.cpp ir.cpp APPEND PROPERTY COMPILE_DEFINITIONS BUILD_CAFFE2PNNX)
     target_link_libraries(pnnx PRIVATE pnnx2onnx caffe2pnnx caffeproto)
 endif()
 

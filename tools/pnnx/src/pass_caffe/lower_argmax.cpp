@@ -85,6 +85,13 @@ int lower_argmax(Operator* op)
             fprintf(stderr, "caffe layer %s (%s): per-axis indices or top-k values with multiple slices are not supported\n", op->name.c_str(), op->type.c_str());
             return -1;
         }
+        // native argmax includes allocation padding in its input length
+        if (count % 4 != 0)
+        {
+            fprintf(stderr, "caffe layer %s (%s): ncnn ArgMax includes allocation padding, expected a multiple of four float32 elements, got %lld\n", op->name.c_str(), op->type.c_str(), (long long)count);
+            return -1;
+        }
+        fprintf(stderr, "warning: caffe layer %s (%s): the exported model requires the ArgMax layer, which is disabled by default in ncnn\n", op->name.c_str(), op->type.c_str());
         op->params.clear();
         op->params["top_k"] = top_k;
         // 0: indices, 1: values, 2: indices followed by values

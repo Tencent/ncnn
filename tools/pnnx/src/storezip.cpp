@@ -559,9 +559,6 @@ int StoreZipWriter::open(const std::string& path)
 
 int StoreZipWriter::write_file(const std::string& name, const char* data, uint64_t size)
 {
-    if (!fp)
-        return -1;
-
     const int64_t offset = zip_tell(fp);
     if (offset < 0)
     {

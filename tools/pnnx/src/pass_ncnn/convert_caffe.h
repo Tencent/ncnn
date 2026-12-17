@@ -10,7 +10,7 @@ namespace pnnx {
 
 namespace ncnn {
 
-int convert_caffe(Graph& graph);
+int convert_caffe(Graph& graph, const std::vector<std::string>& module_operators);
 
 } // namespace ncnn
 

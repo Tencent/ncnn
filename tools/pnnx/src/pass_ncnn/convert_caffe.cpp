@@ -3,6 +3,8 @@
 
 #include "convert_caffe.h"
 
+#include "pass_ncnn.h"
+
 #include <stdio.h>
 
 namespace pnnx {
@@ -72,52 +74,140 @@ static void expand_roi(Graph& graph, Operator* op)
     }
 }
 
-int convert_caffe(Graph& graph)
+static void reshape_input(Graph& graph, Operator* op, const std::vector<int>& shape, int batch_index)
 {
+    Operand* input = op->inputs[0];
+    Operator* reshape = graph.new_operator_before("Tensor.reshape", op->name + "_batch", op);
+    Operand* out = graph.new_operand(reshape->name);
+    reshape->params["shape"] = shape;
+    reshape->inputs = {input};
+    reshape->outputs = {out};
+    out->producer = reshape;
+    out->shape = shape;
+    out->type = input->type;
+    out->params["__batch_index"] = batch_index;
+    out->consumers.push_back(op);
+    input->remove_consumer(op);
+    input->consumers.push_back(reshape);
+    op->inputs[0] = out;
+}
+
+static void batch_embedding(Graph& graph, Operator* op)
+{
+    // ncnn embedding expects a leading batch axis
+    const int length = op->inputs[0]->shape[0];
+    reshape_input(graph, op, {1, length}, 0);
+
+    Operand* output = op->outputs[0];
+    Operator* reshape = graph.new_operator_after("Tensor.reshape", op->name + "_unbatch", op);
+    Operand* batched = graph.new_operand(reshape->name);
+    batched->shape = {1, length, output->shape.back()};
+    batched->type = output->type;
+    batched->params["__batch_index"] = 0;
+    batched->producer = op;
+    batched->consumers.push_back(reshape);
+    op->outputs[0] = batched;
+    reshape->params["shape"] = output->shape;
+    reshape->inputs = {batched};
+    reshape->outputs = {output};
+    output->producer = reshape;
+    output->params["__batch_index"] = 233;
+}
+
+static void convert_yolo(Operator* op)
+{
+    const bool v3 = op->type == "caffe.Yolov3DetectionOutput";
+    const std::map<std::string, Parameter> params = op->params;
+    op->type = v3 ? "Yolov3DetectionOutput" : "YoloDetectionOutput";
+    op->params.clear();
+    op->params["0"] = params.at("num_classes");
+    op->params["1"] = params.at("num_box");
+    op->params["2"] = params.at("confidence_threshold");
+    op->params["3"] = params.at("nms_threshold");
+    op->params["4"] = params.at("biases");
+    if (v3)
+    {
+        const std::vector<int>& mask = params.at("mask").ai;
+        const std::vector<int>& scales = params.at("anchors_scale").ai;
+        op->params["5"] = std::vector<float>(mask.begin(), mask.end());
+        op->params["6"] = std::vector<float>(scales.begin(), scales.end());
+    }
+}
+
+static void preserve_outputs(Graph& graph)
+{
+    // canonicalization names graph outputs out0, out1, ... and internal blobs by number
+    int index = 0;
+    const std::vector<Operand*> operands = graph.operands;
+    for (Operand* r : operands)
+    {
+        if (!r->consumers.empty())
+            continue;
+
+        if (r->name.compare(0, 3, "out") != 0)
+        {
+            // consume unused tops discarded by caffe Silence
+            Operator* silence = graph.new_operator("Noop", "silence_" + std::to_string(index++));
+            silence->inputs.push_back(r);
+            r->consumers.push_back(silence);
+        }
+        else if (r->producer->type == "Input")
+        {
+            // an identity network needs distinct input and output names
+            Operator* input = r->producer;
+            Operator* identity = graph.new_operator("Noop", "identity_" + r->name);
+            Operand* in = graph.new_operand(input->name);
+            in->type = r->type;
+            in->shape = r->shape;
+            in->params = r->params;
+            in->producer = input;
+            in->consumers.push_back(identity);
+            input->outputs[0] = in;
+            identity->inputs = {in};
+            identity->outputs = {r};
+            r->producer = identity;
+        }
+    }
+}
+
+int convert_caffe(Graph& graph, const std::vector<std::string>& module_operators)
+{
+    // adapt only the ncnn graph after pnnx export and shape optimizations
     const std::vector<Operator*> ops = graph.ops;
     for (Operator* op : ops)
     {
         if (op->type == "caffe.ROIPooling" || op->type == "caffe.PSROIPooling" || op->type == "caffe.ROIAlign")
         {
-            // ncnn consumes a single box per layer
             expand_roi(graph, op);
         }
         else if (op->type == "nn.LSTM")
         {
             Operand* input = op->inputs[0];
-            if (input->shape.size() != 3 || (input->params.count("__batch_index") && input->params.at("__batch_index").i == 1))
-                continue;
-
-            // isolate the sequence batch after level5 has removed same-shape reshapes
-            Operator* reshape = graph.new_operator_before("Tensor.reshape", op->name + "_batch", op);
-            Operand* out = graph.new_operand(op->name + "_batch");
-            reshape->params["shape"] = input->shape;
-            reshape->inputs = {input};
-            reshape->outputs = {out};
-            out->producer = reshape;
-            out->shape = input->shape;
-            out->type = input->type;
-            out->params["__batch_index"] = 1;
-            out->consumers.push_back(op);
-            input->remove_consumer(op);
-            input->consumers.push_back(reshape);
-            op->inputs[0] = out;
+            if (input->shape.size() == 3 && (!input->params.count("__batch_index") || input->params.at("__batch_index").i != 1))
+                reshape_input(graph, op, input->shape, 1);
         }
-        else if (op->type == "caffe.ArgMax")
+        else if ((op->type == "nn.Embedding" || op->type == "F.embedding") && op->inputs[0]->shape.size() == 1)
         {
-            // native argmax includes allocation padding in its input length
-            int64_t count = 1;
-            for (int dim : op->inputs[0]->shape)
-                count *= dim;
-            if (count % 4 != 0)
-            {
-                fprintf(stderr, "caffe layer %s (%s): ncnn ArgMax includes allocation padding, expected a multiple of four float32 elements, got %lld\n", op->name.c_str(), op->type.c_str(), (long long)count);
-                return -1;
-            }
-            fprintf(stderr, "warning: caffe layer %s (%s): the exported model requires the ArgMax layer, which is disabled by default in ncnn\n", op->name.c_str(), op->type.c_str());
+            batch_embedding(graph, op);
         }
     }
 
+    pass_ncnn(graph, module_operators);
+
+    for (Operator* op : graph.ops)
+    {
+        // yolo accepts a variable number of feature maps
+        if (op->type == "caffe.YoloDetectionOutput" || op->type == "caffe.Yolov3DetectionOutput")
+            convert_yolo(op);
+
+        if (op->type.find_first_of(".:") != std::string::npos || (op->type == "Concat" && op->has_param("0") && op->params.at("0").i == -233))
+        {
+            fprintf(stderr, "caffe layer %s (%s) cannot be lowered to ncnn\n", op->name.c_str(), op->type.c_str());
+            return -1;
+        }
+    }
+
+    preserve_outputs(graph);
     return 0;
 }
 

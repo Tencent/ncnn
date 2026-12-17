@@ -30,6 +30,10 @@ model. Quote the argument to keep the shell from expanding the brackets.
 pnnx model.prototxt 'inputshape=[1,3,224,224]'
 ```
 
+The generated Python examples use random input data. For models with
+`Embed` or ROI layers, supply valid vocabulary indices or region coordinates
+before running the examples. Use image index 0 for each region.
+
 ## Try SqueezeNet
 
 The [examples](../../examples) directory contains a matching pair of Caffe

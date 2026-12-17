@@ -6,6 +6,7 @@
 #include "parameter.h"
 #include "pass_level2.h"
 
+#include <cmath>
 #include <stdio.h>
 
 namespace pnnx {
@@ -165,14 +166,13 @@ public:
     const char* replace_pattern_graph() const
     {
         return R"PNNXIR(7767517
-10 9
+9 8
 pnnx.Input              input           0 1 input
 prim::Constant          scale           0 1 scale value=%scale
 prim::Constant          shift           0 1 shift value=%shift
 aten::mul               mul             2 1 input scale scaled
 aten::add               affine          2 1 scaled shift affine
-prim::Constant          base            0 1 base value=%base
-aten::log               log_base        1 1 base log_base
+prim::Constant          log_base        0 1 log_base
 aten::log               log             1 1 affine log
 aten::div               div             2 1 log log_base out
 pnnx.Output             output          1 0 out
@@ -187,7 +187,8 @@ pnnx.Output             output          1 0 out
     void write(const std::map<std::string, Operator*>& ops, const std::map<std::string, Parameter>& captured_params, const std::map<std::string, Attribute>& captured_attrs) const
     {
         GraphRewriterPass::write(ops, captured_params, captured_attrs);
-        for (const char* name : {"scale", "shift", "base", "log_base"})
+        ops.at("log_base")->params["value"] = std::log(captured_params.at("base").f);
+        for (const char* name : {"scale", "shift", "log_base"})
             ops.at(name)->outputs[0]->type = 1;
 
         set_intermediate_shapes(ops, ops.at("mul")->inputs[0], {"mul", "affine", "log"});

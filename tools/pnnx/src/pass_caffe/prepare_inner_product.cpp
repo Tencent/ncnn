@@ -114,18 +114,19 @@ int prepare_inner_product(Graph& graph, Operator* op)
         r->type = 1;
         r->shape.assign(shape.begin(), shape.begin() + axis);
         r->shape.push_back(features);
-        if (input->params.find("__batch_index") != input->params.end())
-            r->params["__batch_index"] = input->params.at("__batch_index");
+        r->params["__batch_index"] = get_batch_index(input);
         op->inputs[0] = r;
     }
-    // keep the source node until level2 constructs the functional linear graph
+    // inner product always has static weights
+    op->type = "nn.Linear";
     op->params.clear();
-    op->params["num_output"] = outputs;
-    op->params["bias_term"] = bias;
+    op->params["in_features"] = features;
+    op->params["out_features"] = outputs;
+    op->params["bias"] = bias;
     op->attrs.clear();
-    op->attrs["0"] = weight;
+    op->attrs["weight"] = weight;
     if (bias)
-        op->attrs["1"] = bias_data;
+        op->attrs["bias"] = bias_data;
     op->outputs[0]->shape.assign(shape.begin(), shape.begin() + axis);
     op->outputs[0]->shape.push_back(outputs);
     return 0;

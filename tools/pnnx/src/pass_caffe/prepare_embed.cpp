@@ -30,9 +30,6 @@ int prepare_embed_indices(Graph& graph)
             return -1;
         }
         roots.insert(input);
-        const int vocabulary = get_int(op, "input_dim", 0);
-        if (!input->params.count("__index_upper_bound") || vocabulary < input->params.at("__index_upper_bound").i)
-            input->params["__index_upper_bound"] = vocabulary;
     }
 
     for (Operand* input : roots)

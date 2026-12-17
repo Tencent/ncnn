@@ -75,6 +75,9 @@ def test(args):
                  'ncnnbin=' + prefix + '.ncnn.bin', 'ncnnpy=' + prefix + '_ncnn.py'], capture_output=True, text=True, check=True)
             assert 'caffe layer proposal (caffe.Python)' in conversion.stderr, conversion.stderr
             assert 'exclusive NMS' in conversion.stderr and 'empty candidates may fail' in conversion.stderr, conversion.stderr
+            # both native outputs carry regions without an implicit batch
+            script = Path(prefix + '_ncnn.py').read_text()
+            assert script.count('.numpy(batch_index=233)') == count
             for text in Path(prefix + '.ncnn.param').read_text().splitlines():
                 if text.startswith('Proposal '):
                     assert ' 6=' not in text and ' 7=' not in text, text

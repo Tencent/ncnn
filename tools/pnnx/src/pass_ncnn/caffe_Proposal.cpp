@@ -41,11 +41,15 @@ pnnx.Output             output      1 0 out
         op->params["4"] = 0.7f;
         op->params["5"] = 16;
         op->outputs[0]->shape = {-1, 1, 4};
-        op->outputs[0]->params["__batch_index"] = 233;
+        // native proposal returns explicit regions with no batch axis
+        for (Operand* r : op->outputs)
+        {
+            r->params["__batch_index"] = 233;
+            r->params["__ncnn_batch_axis"] = 233;
+        }
         if (op->outputs.size() == 2)
         {
             op->outputs[1]->shape = {-1, 1, 1};
-            op->outputs[1]->params["__batch_index"] = 233;
         }
     }
 };

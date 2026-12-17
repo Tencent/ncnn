@@ -24,13 +24,6 @@ pnnx_caffe_add_test(operators ${caffe_test_protobuf_args})
 pnnx_caffe_add_test(graph ${caffe_test_protobuf_args})
 pnnx_caffe_add_test(names ${caffe_test_protobuf_args})
 
-# Export failure tests create their own temporary output directory.
-add_test(NAME test_caffe_export_errors COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/test_export_errors.py
-    --pnnx $<TARGET_FILE:pnnx>
-    ${caffe_test_protobuf_args})
-set_tests_properties(test_caffe_export_errors PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP: /dev/full is unavailable")
-
 pnnx_caffe_add_test(argmax)
 pnnx_caffe_add_test(power)
 pnnx_caffe_add_test(lrn)

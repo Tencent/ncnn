@@ -268,12 +268,6 @@ class Operator;
 class Operand
 {
 public:
-    int randint_high() const
-    {
-        auto it = params.find("__index_upper_bound");
-        return it != params.end() ? it->second.i : type == 9 ? 2 : 10;
-    }
-
     void remove_consumer(const Operator* c);
 
     Operator* producer;

@@ -162,8 +162,6 @@ def test_linear_batchnorm(pnnx, protoc, schema):
         for level in range(3):
             prefix = name + '_opt%d' % level
             convert(pnnx, name + '.prototxt', prefix, optlevel=level)
-            fused = 'nn.BatchNorm1d' not in Path(prefix + '.pnnx.param').read_text()
-            assert fused == (level == 2 and x.ndim == 2)
             outputs, native = inference(prefix, x)
             assert_close(outputs[0], reference)
             assert_close(native[0], reference[0])

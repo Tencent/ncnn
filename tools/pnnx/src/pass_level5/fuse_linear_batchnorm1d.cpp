@@ -34,13 +34,6 @@ pnnx.Output             output      1 0 out
         return "linearbn1d";
     }
 
-    bool match(const std::map<std::string, const Operator*>& matched_operators, const std::map<std::string, Parameter>& captured_params, const std::map<std::string, Attribute>& /*captured_attrs*/) const
-    {
-        // linear operates on the last dimension and batchnorm1d on dimension 1
-        return matched_operators.at("op_0")->outputs[0]->shape.size() == 2
-               && captured_params.at("out_features").i == captured_params.at("num_features").i;
-    }
-
     void write(Operator* op, const std::map<std::string, Parameter>& captured_params, const std::map<std::string, Attribute>& captured_attrs) const
     {
         op->params["in_features"] = captured_params.at("in_features");

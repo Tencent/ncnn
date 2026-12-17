@@ -83,7 +83,7 @@ int save_ncnn(const Graph& g, const std::string& parampath, const std::string& b
     FILE* binfp = fopen(binpath.c_str(), "wb");
     if (!binfp)
     {
-        fprintf(stderr, "fopen %s failed; output files may be incomplete\n", binpath.c_str());
+        fprintf(stderr, "fopen %s failed\n", binpath.c_str());
         fclose(paramfp);
         return -1;
     }
@@ -342,16 +342,8 @@ int save_ncnn(const Graph& g, const std::string& parampath, const std::string& b
         fprintf(paramfp, "\n");
     }
 
-    int ret = ferror(paramfp) || ferror(binfp) ? -1 : 0;
-    if (fclose(paramfp) != 0)
-        ret = -1;
-    if (fclose(binfp) != 0)
-        ret = -1;
-    if (ret != 0)
-    {
-        fprintf(stderr, "write or close %s / %s failed; output files may be incomplete\n", parampath.c_str(), binpath.c_str());
-        return -1;
-    }
+    fclose(paramfp);
+    fclose(binfp);
 
     FILE* pyfp = fopen(pypath.c_str(), "wb");
     if (!pyfp)
@@ -394,7 +386,7 @@ int save_ncnn(const Graph& g, const std::string& parampath, const std::string& b
 
             if (type_is_integer(r->type))
             {
-                fprintf(pyfp, "    %s = torch.randint(%d, (", input_name.c_str(), r->randint_high());
+                fprintf(pyfp, "    %s = torch.randint(10, (", input_name.c_str());
                 for (size_t i = 0; i < input_shape.size(); i++)
                 {
                     int dimsize = input_shape[i];
@@ -418,8 +410,6 @@ int save_ncnn(const Graph& g, const std::string& parampath, const std::string& b
                 }
                 fprintf(pyfp, "dtype=%s)\n", type_to_dtype_string(r->type));
             }
-            if (r->params.count("__sample_row"))
-                fprintf(pyfp, "    %s.view(%d, -1)[:] = torch.tensor(%s)\n", input_name.c_str(), r->shape[0], Parameter::encode_to_string(r->params.at("__sample_row")).c_str());
         }
 
         fprintf(pyfp, "    out = []\n");
@@ -482,13 +472,9 @@ int save_ncnn(const Graph& g, const std::string& parampath, const std::string& b
         fprintf(pyfp, "    print(test_inference())\n");
     }
 
-    ret = ferror(pyfp) ? -1 : 0;
-    if (fclose(pyfp) != 0)
-        ret = -1;
-    if (ret != 0)
-        fprintf(stderr, "write or close %s failed; output file may be incomplete\n", pypath.c_str());
+    fclose(pyfp);
 
-    return ret;
+    return 0;
 }
 
 } // namespace pnnx

@@ -431,10 +431,6 @@ if(PROTOBUF_FOUND)
     add_subdirectory(caffe)
 endif()
 
-if(PNNX_TNN2PNNX)
-    add_subdirectory(tnn)
-endif()
-
 if(onnxruntime_FOUND)
     add_subdirectory(onnx)
 endif()

@@ -9,7 +9,7 @@
 namespace pnnx {
 
 int pass_caffe(Graph& graph);
-int finish_caffe(Graph& graph, int optlevel);
+int prepare_caffe_export(Graph& graph, int optlevel, bool& export_onnx);
 
 } // namespace pnnx
 

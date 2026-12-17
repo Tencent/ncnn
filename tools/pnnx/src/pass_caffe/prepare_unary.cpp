@@ -4,6 +4,7 @@
 #include "prepare_unary.h"
 
 #include "parameter.h"
+#include "utils.h"
 
 #include <cmath>
 #include <limits.h>
@@ -20,6 +21,17 @@ static int prepare_dropout(Operator* op)
     {
         fprintf(stderr, "caffe layer %s (%s): dropout_ratio must be in [0,1), got %g\n", op->name.c_str(), op->type.c_str(), ratio);
         return -1;
+    }
+    if (get_bool(op, "scale_train", true))
+    {
+        // inference dropout is an identity when training already scaled the values
+        op->type = "caffe.Split";
+    }
+    else
+    {
+        op->type = "pnnx.Expression";
+        op->params.clear();
+        op->params["expr"] = "mul(@0," + float_to_string(1.f - ratio) + ")";
     }
     return 0;
 }

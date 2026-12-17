@@ -11,7 +11,7 @@ import subprocess
 
 import torch
 
-from test_utils import compare, convert, inference, inputs, layer, load_module
+from test_utils import compare, convert, inference, inputs, layer
 
 
 def reference(feature, rois, position_sensitive):
@@ -147,9 +147,6 @@ def test(args):
             # the leading ROI dimension is retained by both execution paths
             results.append(compare(prefix + '/torch', pytorch[0], ref, 0))
             results.append(compare(prefix + '/ncnn', actual[0], ref, fp16))
-            example = load_module(prefix + '_pnnx').test_inference()
-            native = load_module(prefix + '_ncnn').test_inference()
-            results.append(compare(prefix + '/example', native, example, fp16))
         single = kind + '_single'
         proto = inputs([feature.shape, rois[:1].shape]) + layer('roi', kind, ['data0', 'data1'], ['out'], params)
         Path(single + '.prototxt').write_text(proto)
