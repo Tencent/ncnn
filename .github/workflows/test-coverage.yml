@@ -335,18 +335,14 @@ jobs:
             const build = path.dirname(__dirname);
             const output = fs.mkdtempSync(path.join(build, 'gcov.'));
 
-            // keep each test's gcda files next to the matching gcno files
+            // create the output directories for this test's gcda files
             for (const dir of ['src', 'tests'])
             {
                 const root = path.join(build, dir);
                 for (const file of fs.readdirSync(root, {recursive: true}))
                 {
-                    if (!file.endsWith('.gcno'))
-                        continue;
-
-                    const target = path.join(output, dir, file);
-                    fs.mkdirSync(path.dirname(target), {recursive: true});
-                    fs.linkSync(path.join(root, file), target);
+                    if (file.endsWith('.gcno'))
+                        fs.mkdirSync(path.join(output, dir, path.dirname(file)), {recursive: true});
                 }
             }
 
@@ -376,7 +372,8 @@ jobs:
         cd build
         # llvm reports line zero for compiler-generated global initializers
         lcov --gcov-tool "$EMSDK/upstream/bin/llvm-cov" --gcov-tool gcov --rc derive_function_end_line=0 --ignore-errors format \
-          --include "$GITHUB_WORKSPACE/src/*" -d 'gcov.*' -c -j $(nproc) -o lcov.info
+          --build-directory . --include "$GITHUB_WORKSPACE/src/*" -d 'gcov.*' -c -j $(nproc) -o lcov.info
+        lcov --summary lcov.info --rc derive_function_end_line=0
 
     - name: codecov
       uses: codecov/codecov-action@v6

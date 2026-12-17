@@ -97,6 +97,9 @@ void llvm_gcda_summary_info()
 
 void llvm_gcda_end_file()
 {
+    const uint32_t end[] = {0, 0};
+    dump(end, sizeof(end));
+
     if (fclose(gcda))
         abort();
 
@@ -200,6 +203,8 @@ void __gcov_exit()
 
     gcda = 0;
 }
+#else
+#error simplegcov requires clang or gcc
 #endif // __clang__
 
 #endif // NCNN_SIMPLEGCOV

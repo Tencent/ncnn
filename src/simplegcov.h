@@ -18,7 +18,7 @@ extern "C" {
 
 #if __clang__
 // llvm writes one gcda file per translation unit at exit
-typedef void (*llvm_gcov_callback)();
+typedef void (*llvm_gcov_callback)(void);
 
 NCNN_EXPORT void llvm_gcov_init(llvm_gcov_callback writeout, llvm_gcov_callback flush);
 
@@ -28,9 +28,9 @@ NCNN_EXPORT void llvm_gcda_emit_function(uint32_t ident, uint32_t func_checksum,
 
 NCNN_EXPORT void llvm_gcda_emit_arcs(uint32_t num_counters, uint64_t* counters);
 
-NCNN_EXPORT void llvm_gcda_summary_info();
+NCNN_EXPORT void llvm_gcda_summary_info(void);
 
-NCNN_EXPORT void llvm_gcda_end_file();
+NCNN_EXPORT void llvm_gcda_end_file(void);
 #elif __GNUC__
 // gcc writes coverage.gcfn for gcov-tool merge-stream
 struct gcov_info;
