@@ -310,17 +310,22 @@ jobs:
 
   wasm-clang:
     runs-on: ubuntu-latest
-    container: debian:trixie-slim
+    env:
+      EMSCRIPTEN_VERSION: 6.0.12
     steps:
-    - name: emscripten
-      run: |
-        apt-get update
-        apt-get install -y --no-install-recommends git ca-certificates curl gnupg cmake ninja-build emscripten lcov
-
     - uses: actions/checkout@v7
+    - name: emsdk
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y lcov ninja-build
+        git clone https://github.com/emscripten-core/emsdk.git
+        cd emsdk
+        ./emsdk install $EMSCRIPTEN_VERSION
+        ./emsdk activate $EMSCRIPTEN_VERSION
 
     - name: build
       run: |
+        source emsdk/emsdk_env.sh
         mkdir build && cd build
         cat > simplegcov.js <<'JS'
         Module['preRun'] = Module['preRun'] || [];
@@ -351,7 +356,7 @@ jobs:
         });
         JS
 
-        emcmake cmake -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+        cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=$EMSDK/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake -DCMAKE_BUILD_TYPE=Debug \
           -DCMAKE_CXX_FLAGS_DEBUG="-O1 -gline-tables-only" \
           -DCMAKE_EXE_LINKER_FLAGS="-sERROR_ON_WASM_CHANGES_AFTER_LINK -sWASM_BIGINT -lnodefs.js --pre-js $PWD/simplegcov.js" \
           -DNCNN_THREADS=OFF -DNCNN_OPENMP=OFF -DNCNN_RUNTIME_CPU=OFF \
@@ -361,14 +366,16 @@ jobs:
 
     - name: test
       run: |
+        source emsdk/emsdk_env.sh
         cd build
-        TESTS_EXECUTABLE_LOADER=node ctest --output-on-failure -j $(nproc)
+        TESTS_EXECUTABLE_LOADER="$EMSDK_NODE" ctest --output-on-failure -j $(nproc)
 
     - name: lcov-collect
       run: |
+        source emsdk/emsdk_env.sh
         cd build
         # llvm reports line zero for compiler-generated global initializers
-        lcov --gcov-tool llvm-cov-19 --gcov-tool gcov --rc derive_function_end_line=0 --ignore-errors format \
+        lcov --gcov-tool "$EMSDK/upstream/bin/llvm-cov" --gcov-tool gcov --rc derive_function_end_line=0 --ignore-errors format \
           --include "$GITHUB_WORKSPACE/src/*" -d 'gcov.*' -c -j $(nproc) -o lcov.info
 
     - name: codecov
