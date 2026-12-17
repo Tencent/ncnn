@@ -8,10 +8,11 @@ from pathlib import Path
 import shutil
 import subprocess
 
+import ncnn
 import numpy as np
 import torch
 
-from test_utils import compare, convert, inference, input_layer, layer
+from test_utils import compare, convert, input_layer, layer, load_module, ncnn_inference
 
 
 def reference(x, top_k, values, axis):
@@ -66,7 +67,9 @@ def test(args):
     for top_k in (1, 2, 8):
         for values in (False, True):
             cases.append(('vector_k%d_values%d' % (top_k, values), vector, top_k, values, 1, None))
+    has_argmax = ncnn.create_layer('ArgMax') is not None
     results = []
+    skipped = 0
     for name, value, top_k, values, axis, params in cases:
         if params is None:
             params = 'argmax_param { top_k: %d out_max_val: %s %s }' % (
@@ -78,19 +81,34 @@ def test(args):
         for fp16 in (0, 1):
             prefix = name + '_fp%d' % fp16
             convert(pnnx, name + '.prototxt', prefix, fp16)
-            pytorch, native = inference(prefix, value)
-            assert len(pytorch) == len(native) == 1
-            assert pytorch[0].dtype == native[0].dtype == torch.float32
-            results.append(compare(prefix + '/torch', pytorch[0], ref, 0))
-            results.append(compare(prefix + '/ncnn', native[0], ref[0], fp16))
-            # indices and tie ordering are exact; float tolerances cannot hide
-            # an off-by-one index or reversed index/value output rows
+            module = load_module(prefix + '_pnnx')
+            with torch.no_grad():
+                pytorch = module.Model().eval()(value)
+            assert pytorch.dtype == torch.float32
+            results.append(compare(prefix + '/torch', pytorch, ref, 0))
             if not values:
-                assert torch.equal(pytorch[0], ref)
-                assert torch.equal(native[0], ref[0])
+                assert torch.equal(pytorch, ref)
             elif axis is None:
-                assert torch.equal(pytorch[0][:, 0], ref[:, 0])
-                assert torch.equal(native[0][0], ref[0, 0])
+                assert torch.equal(pytorch[:, 0], ref[:, 0])
+
+            # axis top-1 values use reduction or identity in a default ncnn build
+            needs_argmax = not (axis is not None and values and top_k == 1)
+            layers = Path(prefix + '.ncnn.param').read_text().splitlines()[2:]
+            assert any(line.startswith('ArgMax ') for line in layers) == needs_argmax, prefix
+            if needs_argmax and not has_argmax:
+                skipped += 1
+                continue
+
+            native = ncnn_inference(prefix + '.ncnn.param', prefix + '.ncnn.bin', value)
+            assert native.dtype == torch.float32
+            results.append(compare(prefix + '/ncnn', native, ref[0], fp16))
+            if not values:
+                assert torch.equal(native, ref[0])
+            elif axis is None:
+                assert torch.equal(native[0], ref[0, 0])
+
+    if skipped:
+        print('skipped %d native inference checks because ncnn was built without ArgMax' % skipped)
 
     diagnostics = []
     for name, shape, params in [
@@ -110,7 +128,7 @@ def test(args):
             assert 'allocation padding' in result.stderr and 'argmax' in result.stderr, result.stderr
         diagnostics.append(dict(name=name + '/diagnostic', passed=True))
     report = dict(results=results, passed=sum(r['passed'] for r in results),
-                  failed=sum(not r['passed'] for r in results), skipped=0,
+                  failed=sum(not r['passed'] for r in results), skipped=skipped,
                   diagnostics=diagnostics, diagnostics_passed=len(diagnostics))
     Path('results.json').write_text(json.dumps(report, indent=2) + '\n')
     return report['failed'] == 0

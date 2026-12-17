@@ -3,6 +3,8 @@
 
 #include "convert_caffe.h"
 
+#include <stdio.h>
+
 namespace pnnx {
 
 namespace ncnn {
@@ -91,6 +93,7 @@ int convert_caffe(Graph& graph)
                 fprintf(stderr, "caffe layer %s (%s): ncnn ArgMax includes allocation padding, expected a multiple of four float32 elements, got %lld\n", op->name.c_str(), op->type.c_str(), (long long)count);
                 return -1;
             }
+            fprintf(stderr, "warning: caffe layer %s (%s): the exported model requires the ArgMax layer, which is disabled by default in ncnn\n", op->name.c_str(), op->type.c_str());
         }
     }
 

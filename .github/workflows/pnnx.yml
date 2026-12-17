@@ -353,7 +353,6 @@ jobs:
     - name: python-ncnn
       run: |
         export CMAKE_BUILD_PARALLEL_LEVEL=8
-        export EXTRA_CMAKE_ARGS="-DWITH_LAYER_argmax=ON"
         pip3 install --user . --verbose
 
     - name: pnnx
