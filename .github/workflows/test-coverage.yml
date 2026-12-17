@@ -761,6 +761,13 @@ jobs:
             qemu: qemu-aarch64-static
             qemu-args: "-L;/usr/aarch64-linux-gnu"
 
+          - arch: aarch64-armv9.2
+            toolchain: aarch64-linux-gnu.toolchain.cmake
+            extra-cmake-args: -DNCNN_ARM86SVE=ON
+            qemu: qemu-aarch64-static
+            qemu-args: "-L;/usr/aarch64-linux-gnu;-cpu;max,sve128=on"
+            qemu-args-openmp: "-L;/usr/aarch64-linux-gnu;-cpu;max,sve256=on"
+
           - arch: mipsisa32r6el
             toolchain: mipsisa32r6el-linux-gnu.toolchain.cmake
             extra-cmake-args: -DNCNN_MSA=OFF -DNCNN_MMI=OFF
@@ -840,7 +847,7 @@ jobs:
         export OMP_THREAD_LIMIT=1
         export OMP_NUM_THREADS=1
         cd build-openmp
-        TESTS_EXECUTABLE_LOADER=${{ matrix.qemu }} TESTS_EXECUTABLE_LOADER_ARGUMENTS="${{ matrix.qemu-args }}" ctest --output-on-failure -j 8
+        TESTS_EXECUTABLE_LOADER=${{ matrix.qemu }} TESTS_EXECUTABLE_LOADER_ARGUMENTS="${{ matrix.qemu-args-openmp || matrix.qemu-args }}" ctest --output-on-failure -j 8
 
     - name: lcov-collect-openmp
       run: |
