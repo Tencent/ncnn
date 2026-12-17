@@ -580,7 +580,8 @@ pnnx.Output             output      1 0 out
         Operator* correction = ops.at("correction");
         correction->outputs[0]->shape = correction->attrs.at("data").shape;
         correction->outputs[0]->type = correction->attrs.at("data").type;
-        correction->outputs[0]->params["__batch_index"] = 0;
+        if (pooled->params.find("__batch_index") != pooled->params.end())
+            correction->outputs[0]->params["__batch_index"] = pooled->params.at("__batch_index");
     }
 };
 

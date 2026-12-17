@@ -118,4 +118,4 @@ def compare(name, actual, reference, fp16):
     assert actual.shape == reference.shape, (name, actual.shape, reference.shape)
     assert torch.isfinite(actual).all() and torch.isfinite(reference).all(), name
     atol, rtol = (1e-3, 1e-2) if fp16 else (1e-5, 1e-4)
-    assert_close(actual, reference, atol=atol, rtol=rtol, msg=name)
+    assert torch.allclose(actual, reference, atol=atol, rtol=rtol), name

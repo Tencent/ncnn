@@ -51,6 +51,16 @@ def test_split_outputs(pnnx):
         assert_close(a, x.relu())
         assert_close(b, x[0].relu())
 
+    proto = input_layer(x.shape) + layer('split', 'Split', ['data'], ['a', 'b'])
+    proto += layer('relu', 'ReLU', ['b'], ['y'])
+    Path('shared_input.prototxt').write_text(proto)
+    Path('shared_input.caffemodel').write_bytes(b'')
+    convert(pnnx, 'shared_input.prototxt', 'shared_input')
+    outputs, native = inference('shared_input', x, output_batch_axes=[0, 0])
+    for result in (outputs, native):
+        assert_close(result[0], x)
+        assert_close(result[1], x.relu())
+
 
 def test_shared_scale(pnnx):
     x = torch.rand(1, 1, 2, 3)
