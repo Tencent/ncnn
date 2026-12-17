@@ -633,7 +633,7 @@ cmake --build . -j$(nproc)
 | --- | --- | --- |
 | PyTorch | `pnnx.export(model, "model.pt", (input_tensor,))` or `pnnx model.pt inputshape=[...]` | [pnnx](tools/pnnx), [PyTorch / ONNX guide](https://github.com/Tencent/ncnn/wiki/use-ncnn-with-pytorch-or-onnx) |
 | ONNX | `pnnx model.onnx` | [pnnx](tools/pnnx), [onnx tools](tools/onnx) |
-| Caffe | `pnnx model.prototxt` with `model.caffemodel` in the same directory | [Caffe frontend](tools/pnnx/CAFFE.md), [AlexNet tutorial](docs/how-to-use-and-FAQ/use-ncnn-with-alexnet.md) |
+| Caffe | `pnnx model.prototxt` with `model.caffemodel` in the same directory | [Caffe conversion guide](tools/caffe/README.md), [AlexNet tutorial](docs/how-to-use-and-FAQ/use-ncnn-with-alexnet.md) |
 | ncnn model optimization | `ncnnoptimize model.param model.bin new.param new.bin flag` | [quantization](tools/quantize), [model file spec](https://github.com/Tencent/ncnn/wiki/param-and-model-file-structure) |
 | Legacy MXNet / Darknet | Use compatibility converters when maintaining older models | [mxnet](tools/mxnet), [darknet](tools/darknet) |
 

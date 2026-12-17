@@ -19,7 +19,7 @@ def test(args):
     pnnx = shutil.which(args.pnnx)
     assert pnnx, 'pnnx executable is required'
     source = Path(args.model_dir).resolve()
-    # pin the external fixture to the revision documented in CAFFE.md
+    # https://github.com/chuanqi305/MobileNet-SSD/tree/bb17b6c3eef36d80be441ae8e5339be66e8e3b7a
     hashes = {
         'deploy.prototxt': '2d180f723b3109e21f8287f6b3c691390d07b60eed998327cd3259ffa0e50608',
         'mobilenet_iter_73000.caffemodel': '52eed8be80522c152a17fb56740de705b79881bde1a167e0e747310523685fc7',
