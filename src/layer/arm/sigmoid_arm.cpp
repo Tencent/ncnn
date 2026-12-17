@@ -114,9 +114,10 @@ int Sigmoid_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);
-            float32x4_t _p = vld1q_f32(ptr + i);
+            float32x4_t _p = vld1q_f32(ptr);
             _p = sigmoid_ps(_p);
-            vst1q_p_f32(ptr + i, _p, _mask);
+            vst1q_p_f32(ptr, _p, _mask);
+            ptr += 4;
         }
 #else
         for (; i < size; i++)

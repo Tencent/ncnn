@@ -60,6 +60,16 @@ static void cast_fp32_to_bf16(const Mat& bottom_blob, Mat& top_blob, const Optio
             _p = svlsr_n_u32_x(_pg, svadd_n_u32_x(_pg, _p, 0x8000), 16);
             svst1h_u32(_pg, (unsigned short*)outptr + i, _p);
         }
+#elif __ARM_FEATURE_MVE
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            uint32x4_t _p = vld1q_z_u32((const uint32_t*)ptr, _mask);
+            vstrhq_p_u32(outptr, vrshrq_n_u32(_p, 16), _mask);
+
+            ptr += 4;
+            outptr += 4;
+        }
 #elif __ARM_NEON
         for (; i + 15 < size; i += 16)
         {
@@ -246,6 +256,16 @@ static void cast_bf16_to_fp32(const Mat& bottom_blob, Mat& top_blob, const Optio
             const svbool_t _pg = svwhilelt_b32((unsigned int)i, (unsigned int)size);
             svuint32_t _p = svld1uh_u32(_pg, (const unsigned short*)ptr + i);
             svst1_f32(_pg, outptr + i, svreinterpret_f32_u32(svlsl_n_u32_x(_pg, _p, 16)));
+        }
+#elif __ARM_FEATURE_MVE
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            uint32x4_t _p = vldrhq_z_u32(ptr, _mask);
+            vst1q_p_u32((uint32_t*)outptr, vshlq_n_u32(_p, 16), _mask);
+
+            ptr += 4;
+            outptr += 4;
         }
 #elif __ARM_NEON
         for (; i + 15 < size; i += 16)
