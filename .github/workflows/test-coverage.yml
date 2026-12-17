@@ -354,7 +354,7 @@ jobs:
 
         cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=$EMSDK/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake -DCMAKE_BUILD_TYPE=Debug \
           -DCMAKE_CXX_FLAGS_DEBUG="-O1 -gline-tables-only" \
-          -DCMAKE_EXE_LINKER_FLAGS="-sERROR_ON_WASM_CHANGES_AFTER_LINK -sWASM_BIGINT -lnodefs.js --pre-js $PWD/simplegcov.js" \
+          -DCMAKE_EXE_LINKER_FLAGS="-sERROR_ON_WASM_CHANGES_AFTER_LINK -lnodefs.js --pre-js $PWD/simplegcov.js" \
           -DNCNN_THREADS=OFF -DNCNN_OPENMP=OFF -DNCNN_RUNTIME_CPU=OFF \
           -DNCNN_SSE2=OFF -DNCNN_AVX2=OFF -DNCNN_AVX=OFF \
           -DNCNN_BUILD_TESTS=ON -DNCNN_COVERAGE=ON -DNCNN_SIMPLEGCOV=ON ..

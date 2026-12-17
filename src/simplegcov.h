@@ -20,7 +20,7 @@ extern "C" {
 // llvm writes one gcda file per translation unit at exit
 typedef void (*llvm_gcov_callback)(void);
 
-NCNN_EXPORT void llvm_gcov_init(llvm_gcov_callback writeout, llvm_gcov_callback flush);
+NCNN_EXPORT void llvm_gcov_init(llvm_gcov_callback writeout, llvm_gcov_callback reset);
 
 NCNN_EXPORT void llvm_gcda_start_file(const char* orig_filename, uint32_t version, uint32_t checksum);
 
