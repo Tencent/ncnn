@@ -343,8 +343,7 @@ static const std::map<std::string, CaffePythonHelper> caffe_python_helpers = {
     {"caffe.ROIAlign", export_roi},
     {"caffe.ROIPooling", export_roi},
     {"caffe.YoloDetectionOutput", export_yolo},
-    {"caffe.Yolov3DetectionOutput", export_yolo}
-};
+    {"caffe.Yolov3DetectionOutput", export_yolo}};
 
 bool has_caffe_python_helper(const std::string& type)
 {
