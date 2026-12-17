@@ -84,7 +84,7 @@ int prepare_roi(Operator* op)
             x = std::min(x, row[3]);
             y = std::min(y, row[4]);
         }
-        rois->params["__sample_row"] = std::vector<float>{0.f, 0.f, 0.f, x, y};
+        rois->params["__sample_row"] = std::vector<float> {0.f, 0.f, 0.f, x, y};
     }
 
     const int count = rois->shape[0];
