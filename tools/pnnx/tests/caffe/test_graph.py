@@ -47,8 +47,9 @@ def test_split_outputs(pnnx):
     Path('split.prototxt').write_text(proto)
     Path('split.caffemodel').write_bytes(b'')
     for level in range(3):
-        convert(pnnx, 'split.prototxt', 'split', optlevel=level)
-        outputs, native = inference('split', x)
+        prefix = 'split%d' % level
+        convert(pnnx, 'split.prototxt', prefix, optlevel=level)
+        outputs, native = inference(prefix, x)
         assert len(outputs) == len(native) == 2
         for a, b in zip(outputs, native):
             assert_close(a, x.relu())
@@ -61,10 +62,12 @@ def test_shared_scale(pnnx):
     scale = layer('scale', 'Scale', ['data0', 'data1'], ['out'], 'scale_param { axis: 2 }')
     softmax = layer('softmax', 'Softmax', ['data1'], ['prob'], 'softmax_param { axis: 0 }')
     for i, branches in enumerate((softmax + scale, scale + softmax)):
-        Path('shared.prototxt').write_text(inputs([x.shape, w.shape]) + branches)
-        Path('shared.caffemodel').write_bytes(b'')
-        convert(pnnx, 'shared.prototxt', 'shared')
-        outputs, native = inference('shared', [x, w], [0, None])
+        # equal-sized modules written in the same second can reuse stale bytecode
+        prefix = 'shared%d' % i
+        Path(prefix + '.prototxt').write_text(inputs([x.shape, w.shape]) + branches)
+        Path(prefix + '.caffemodel').write_bytes(b'')
+        convert(pnnx, prefix + '.prototxt', prefix)
+        outputs, native = inference(prefix, [x, w], [0, None])
         assert len(outputs) == len(native) == 2
         assert_close(outputs[i], w.softmax(0))
         assert_close(native[i], w.softmax(0))
