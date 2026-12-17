@@ -65,14 +65,17 @@ jobs:
       run: |
         cd tools/pnnx
         mkdir build && cd build
-        cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="${{ github.workspace }}/protobuf-install" ..
+        cmake -DCMAKE_BUILD_TYPE=Release -DPNNX_CAFFE2PNNX=ON -DCMAKE_PREFIX_PATH="${{ github.workspace }}/protobuf-install" ..
         cmake --build . --config Release -j 4
 
     - name: quick-test
       if: matrix.os != 'windows-latest'
       run: |
-        cd tools/pnnx
-        cd build && ctest -C Release --output-on-failure -R test_nn_Conv
+        cd tools/pnnx/build
+        ctest -C Release --output-on-failure -R test_nn_Conv
+        cp ../../../examples/squeezenet_v1.1.prototxt ../../../examples/squeezenet_v1.1.caffemodel .
+        ./src/pnnx squeezenet_v1.1.prototxt
+        test -s squeezenet_v1.1.ncnn.param && test -s squeezenet_v1.1.ncnn.bin
 
   build:
     runs-on: [self-hosted, linux, ubuntu25]
