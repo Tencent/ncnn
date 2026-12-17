@@ -3,7 +3,7 @@
 
 #include "platform.h"
 
-#if NCNN_COVERAGE && NCNN_SIMPLEGCOV
+#if NCNN_SIMPLEGCOV
 
 #include "simplegcov.h"
 
@@ -202,4 +202,4 @@ void __gcov_exit()
 }
 #endif // __clang__
 
-#endif // NCNN_COVERAGE && NCNN_SIMPLEGCOV
+#endif // NCNN_SIMPLEGCOV

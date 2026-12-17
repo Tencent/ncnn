@@ -6,7 +6,7 @@
 
 #include "platform.h"
 
-#if NCNN_COVERAGE && NCNN_SIMPLEGCOV
+#if NCNN_SIMPLEGCOV
 
 #include <stdint.h>
 
@@ -42,6 +42,6 @@ NCNN_EXPORT void __gcov_merge_add(int64_t* counters, unsigned num);
 }
 #endif
 
-#endif // NCNN_COVERAGE && NCNN_SIMPLEGCOV
+#endif // NCNN_SIMPLEGCOV
 
 #endif // NCNN_SIMPLEGCOV_H
