@@ -308,6 +308,59 @@ jobs:
         binary: /data/action/osd/codecov
         files: build/lcov.info
 
+  elf-gcc-arm-mve:
+    runs-on: ubuntu-latest
+    container: debian:trixie-slim
+    steps:
+    - name: arm-gnu-toolchain
+      run: |
+        apt-get update
+        apt-get install -y --no-install-recommends git ca-certificates curl gnupg cmake ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi qemu-user lcov
+
+    - uses: actions/checkout@v7
+
+    - name: build
+      run: |
+        mkdir build && cd build
+        # reserve extra heap space for tests that exceed the qemu semihosting heap
+        echo 'SECTIONS { .heap (NOLOAD) : { end = .; . += 256M; } } INSERT AFTER .noinit;' > heap.ld
+
+        cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=../toolchains/arm-none-eabi.toolchain.cmake -DARM_CPU=cortex-m55 -DCMAKE_BUILD_TYPE=debug \
+          -DNCNN_BUILD_TESTS=ON -DNCNN_COVERAGE=ON -DNCNN_SIMPLEGCOV=ON \
+          -DCMAKE_EXE_LINKER_FLAGS="-nostdlib++ --specs=rdimon.specs -Wl,-Ttext-segment=0x10000,-T,$PWD/heap.ld" ..
+        cmake --build . -j $(nproc)
+
+    - name: test
+      run: |
+        cd build
+        # keep parallel test streams separate and preserve relative paths to examples
+        cat > run-mve.sh <<'SH'
+        #!/bin/sh
+        set -e
+        cd "$(mktemp -d ../gcov.XXXXXX)"
+        qemu-arm -cpu cortex-m55 "$@"
+        test -s coverage.gcfn
+        SH
+        chmod +x run-mve.sh
+        TESTS_EXECUTABLE_LOADER="$PWD/run-mve.sh" ctest --output-on-failure -j $(nproc)
+
+    - name: lcov-collect
+      run: |
+        cd build
+        for file in gcov.*/coverage.gcfn; do
+          arm-none-eabi-gcov-tool merge-stream "$file"
+        done
+        lcov --gcov-tool arm-none-eabi-gcov --include "$GITHUB_WORKSPACE/src/*" -d ./src -c -o lcov.info
+        lcov --summary lcov.info
+
+    - name: codecov
+      uses: codecov/codecov-action@v6
+      with:
+        token: ${{ secrets.CODECOV_TOKEN }}
+        disable_search: true
+        plugins: noop
+        files: build/lcov.info
+
   linux-gcc-mips-mxu:
     runs-on: ubuntu-latest
     env:
