@@ -112,12 +112,6 @@ else()
     option(NCNN_BUILD_EXAMPLES "build examples" ON)
 endif()
 
-if(NCNN_SIMPLEGCOV AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Generic")
-    # hosted libgcov already provides __gcov_init and __gcov_exit
-    message(STATUS "Using system libgcov, NCNN_SIMPLEGCOV will be turned off.")
-    set(NCNN_SIMPLEGCOV OFF)
-endif()
-
 if(NCNN_SHARED_LIB)
     if(NCNN_ENABLE_LTO)
         # enable global link time optimization

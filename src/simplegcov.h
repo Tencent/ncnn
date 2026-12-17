@@ -30,11 +30,12 @@ NCNN_EXPORT void llvm_gcda_summary_info();
 
 NCNN_EXPORT void llvm_gcda_end_file();
 #elif __GNUC__
-// bare-metal gcc writes coverage.gcfn for gcov-tool merge-stream
+// gcc writes coverage.gcfn for gcov-tool merge-stream
 struct gcov_info;
 
 NCNN_EXPORT void __gcov_init(struct gcov_info* info);
 NCNN_EXPORT void __gcov_exit(void);
+NCNN_EXPORT void __gcov_merge_add(int64_t* counters, unsigned num);
 #endif
 
 #ifdef __cplusplus
