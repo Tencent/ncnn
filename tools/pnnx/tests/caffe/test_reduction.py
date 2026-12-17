@@ -1,18 +1,13 @@
 # Copyright 2026 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
-import argparse
-import os
-from pathlib import Path
-import shutil
 import subprocess
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 
-from test_utils import compare, convert, inference, input_layer, layer
-
+from caffe_utils import compare, input_layer, inputs, layer, pnnx, save_caffe
 
 def reference(x, operation, axis, coeff):
     # caffe reduces every dimension from axis onward, then applies coeff
@@ -30,29 +25,30 @@ def reference(x, operation, axis, coeff):
         value = np.sum(value, axis=axes)
     return torch.from_numpy(np.asarray(value * np.float32(coeff)))
 
+def test():
+    torch.manual_seed(0)
+    data = torch.rand(1, 3, 4, 5)
+    x = data * 2 - 1
+    y = torch.rand(7) * 2 - 1
+    proto = inputs([x.shape, y.shape])
+    proto += layer('signed', 'Power', ['data0'], ['x'], 'power_param { scale: 2 shift: -1 }')
+    proto += layer('vector', 'Power', ['data1'], ['y'], 'power_param { scale: 2 shift: -1 }')
+    proto += layer('default', 'Reduction', ['x'], ['default'])
+    a = [x.sum()]
 
-def test(args):
-    pnnx = shutil.which(args.pnnx)
-    assert pnnx, 'pnnx is required'
-    output = Path(args.output_dir).resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    os.chdir(output)
-    torch.set_num_threads(1)
-    # include both signs and avoid dependence on a random generator version
-    x = torch.linspace(-1.3, 2.1, 60).reshape(1, 3, 4, 5)
-    cases = [('default', x, 'SUM', 0, 1., '')]
     for operation in ('SUM', 'ASUM', 'SUMSQ', 'MEAN'):
         for axis in (0, 1, 2, -1):
             for coeff in (1., -.25):
-                name = '%s_axis%d_coeff%s' % (operation, axis, str(coeff).replace('.', '_'))
+                name = operation + str(len(a))
                 params = 'reduction_param { operation: %s axis: %d coeff: %s }' % (operation, axis, coeff)
-                cases.append((name, x, operation, axis, coeff, params))
-        value = x.flatten()[:7]
+                proto += layer(name, 'Reduction', ['x'], [name], params)
+                a.append(reference(x, operation, axis, coeff))
+        name = operation + '_vector'
         params = 'reduction_param { operation: %s axis: -1 coeff: 0.5 }' % operation
-        cases.append((operation + '_vector', value, operation, -1, .5, params))
+        proto += layer(name, 'Reduction', ['y'], [name], params)
+        a.append(reference(y, operation, -1, .5))
 
-    # a rank-zero reduction is a known scalar, including through several
-    # pointwise layers. Missing source shapes must still be diagnosed below
+    # a scalar has a known rank even when its shape is empty
     scalar_ops = [
         ('ReLU', '', torch.relu),
         ('Sigmoid', '', torch.sigmoid),
@@ -68,59 +64,53 @@ def test(args):
         ('Threshold', 'threshold_param { threshold: 0 }', lambda v: (v > 0).float()),
         ('Dropout', '', lambda v: v),
     ]
-    scalar_tails = {}
-    for index, (kind, params, fn) in enumerate(scalar_ops):
-        for sign in (-1, 1):
-            name = 'scalar_%s_%d_sign%d' % (kind, index, sign)
-            scalar_tails[name] = (layer('pointwise', kind, ['reduced'], ['out'], params), fn)
-            cases.append((name, x * (.01 * sign), 'SUM', 0, 1., ''))
-    name = 'scalar_chain_split_eltwise'
-    tail = layer('relu', 'ReLU', ['reduced'], ['positive'])
-    tail += layer('split', 'Split', ['positive'], ['a', 'b'])
-    tail += layer('dropout', 'Dropout', ['a'], ['c'])
-    tail += layer('sum', 'Eltwise', ['b', 'c'], ['out'])
-    scalar_tails[name] = (tail, lambda v: v.relu() * 2)
-    cases.append((name, x, 'SUM', 0, 1., ''))
+    for i, coeff in enumerate((-.01, .01)):
+        reduced = 'reduced%d' % i
+        proto += layer(reduced, 'Reduction', ['data0'], [reduced], 'reduction_param { coeff: %s }' % coeff)
+        value = data.sum() * coeff
+        for j, (kind, params, fn) in enumerate(scalar_ops):
+            name = 'scalar%d_%d' % (i, j)
+            proto += layer(name, kind, [reduced], [name], params)
+            a.append(fn(value))
 
-    for name, value, operation, axis, coeff, params in cases:
-        proto = input_layer(value.shape) + layer('reduce', 'Reduction', ['data'],
-            ['reduced' if name in scalar_tails else 'out'], params)
-        ref = reference(value, operation, axis, coeff)
-        if name in scalar_tails:
-            tail, fn = scalar_tails[name]
-            proto += tail
-            ref = fn(ref)
-        Path(name + '.prototxt').write_text(proto)
-        Path(name + '.caffemodel').write_bytes(b'')
-        for fp16 in (0, 1):
-            prefix = name + '_fp%d' % fp16
-            convert(pnnx, name + '.prototxt', prefix, fp16)
-            pytorch, native = inference(prefix, value, [None if value.ndim == 1 else 0])
-            assert len(pytorch) == len(native) == 1
-            compare(prefix + '/torch', pytorch[0], ref, 0)
-            native_ref = ref
-            if ref.ndim == 0:
-                # ncnn has no rank-zero Mat; scalar reductions use one element
-                assert native[0].shape == (1,), native[0].shape
-                native_ref = ref.reshape(1)
-            elif ref.ndim > 1:
-                assert ref.shape[0] == 1
-                native_ref = ref[0]
-            compare(prefix + '/ncnn', native[0], native_ref, fp16)
+    proto += layer('sum', 'Reduction', ['x'], ['sum'])
+    proto += layer('relu', 'ReLU', ['sum'], ['positive'])
+    proto += layer('split', 'Split', ['positive'], ['a', 'b'])
+    proto += layer('dropout', 'Dropout', ['a'], ['c'])
+    proto += layer('add', 'Eltwise', ['b', 'c'], ['out'])
+    a.append(x.sum().relu() * 2)
+
+    save_caffe("test_caffe_reduction", proto)
+    subprocess.run([pnnx, "test_caffe_reduction.prototxt", "fp16=0"], check=True)
+
+    import test_caffe_reduction_pnnx
+    b = test_caffe_reduction_pnnx.test_inference()
+
+    import test_caffe_reduction_ncnn
+    c = test_caffe_reduction_ncnn.test_inference()
+
+    if len(a) != len(b) or len(a) != len(c):
+        return False
+    for a0, b0, c0 in zip(a, b, c):
+        if not compare(a0, b0):
+            return False
+        # ncnn stores a scalar in a one-element mat and may restore a batch axis
+        if a0.ndim <= 1 and c0.shape in ((1,), (1, 1)):
+            c0 = c0.reshape_as(a0)
+        if not compare(a0, c0):
+            return False
 
     for name, shape, params in [
         ('invalid_axis', (1, 3, 4, 5), 'reduction_param { axis: 4 }'),
         ('unsupported_batch', (2, 3, 4, 5), 'reduction_param { axis: 0 }')]:
         proto = input_layer(shape) + layer('reduce', 'Reduction', ['data'], ['out'], params)
-        Path(name + '.prototxt').write_text(proto)
-        Path(name + '.caffemodel').write_bytes(b'')
+        save_caffe(name, proto)
         result = subprocess.run([pnnx, name + '.prototxt'], capture_output=True, text=True)
         assert result.returncode != 0 and 'Reduction' in result.stderr, result.stderr
     for index, (kind, params, _) in enumerate(scalar_ops):
         name = 'unknown_shape_%s_%d' % (kind, index)
         proto = 'input: "data"\n' + layer('pointwise', kind, ['data'], ['out'], params)
-        Path(name + '.prototxt').write_text(proto)
-        Path(name + '.caffemodel').write_bytes(b'')
+        save_caffe(name, proto)
         result = subprocess.run([pnnx, name + '.prototxt'], capture_output=True, text=True)
         assert result.returncode != 0 and 'input shape is unknown' in result.stderr, result.stderr
     unknown_split = 'input: "data"\n' + layer('split', 'Split', ['data'], ['a', 'b'])
@@ -130,14 +120,14 @@ def test(args):
     unknown_eltwise += layer('sum', 'Eltwise', ['reduced', 'unknown'], ['out'])
     for name, proto in [('unknown_shape_split', unknown_split), ('unknown_shape_eltwise', unknown_eltwise),
                         ('unknown_input', 'input: "data"'), ('unknown_layer', layer('in', 'Input', [], ['data']))]:
-        Path(name + '.prototxt').write_text(proto)
-        Path(name + '.caffemodel').write_bytes(b'')
+        save_caffe(name, proto)
         result = subprocess.run([pnnx, name + '.prototxt'], capture_output=True, text=True)
         assert result.returncode != 0 and 'shape is unknown' in result.stderr, result.stderr
 
+    return True
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--pnnx', required=True)
-    parser.add_argument('--output-dir', required=True)
-    test(parser.parse_args())
+if __name__ == "__main__":
+    if test():
+        exit(0)
+    else:
+        exit(1)

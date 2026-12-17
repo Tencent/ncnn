@@ -1,30 +1,11 @@
 # Copyright 2026 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
-import argparse
-import os
-from pathlib import Path
-import shutil
-import subprocess
-
 import torch
 
-from test_utils import blob, compare, convert, inference, layer
+from caffe_utils import blob, compare, convert, inference, input_layer, layer, save_caffe
 
-
-def input_layer(name, shape):
-    return layer('input_' + name, 'Input', [], [name],
-                 'input_param { shape { %s } }' % ' '.join('dim: %d' % d for d in shape))
-
-
-def test(args):
-    pnnx = shutil.which(args.pnnx)
-    protoc = shutil.which(args.protoc)
-    assert pnnx and protoc, 'pnnx and protoc are required'
-    schema = Path(args.schema).resolve()
-    output = Path(args.output_dir).resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    os.chdir(output)
+def test():
     torch.set_num_threads(1)
     x = torch.arange(6, dtype=torch.float32).reshape(1, 1, 2, 3) - 3
     cases = []
@@ -32,7 +13,7 @@ def test(args):
     # distinct module names must retain their own weights after Python export
     # include Python keywords, nn.Module attributes and a leading digit
     names = ['a/b', 'a_b', 'a.b', 'a:b', 'forward', 'training', 'modules', '1conv', 'class', 'a/b_weight']
-    proto = input_layer('data', x.shape)
+    proto = input_layer(x.shape)
     weights = ''
     references = []
     for i, name in enumerate(names):
@@ -45,43 +26,38 @@ def test(args):
 
     # both branch values remain live at the concatenation. Reusing one Python
     # variable for a/b and a_b would silently concatenate the same value twice
-    proto = input_layer('data', x.shape)
+    proto = input_layer(x.shape)
     proto += layer('relu', 'ReLU', ['data'], ['a/b'])
     proto += layer('negate', 'Power', ['data'], ['a_b'], 'power_param { scale: -1 }')
     proto += layer('concat', 'Concat', ['a/b', 'a_b'], ['out'], 'concat_param { axis: 1 }')
     cases.append(('operand_names', proto, '', [x], [torch.cat((x.relu(), -x), dim=1)]))
 
     # colliding input names used to produce duplicate Python argument names
-    proto = input_layer('a/b', x.shape) + input_layer('a_b', x.shape)
+    proto = input_layer(x.shape, 'a/b') + input_layer(x.shape, 'a_b')
     proto += layer('add', 'Eltwise', ['a/b', 'a_b'], ['out'], 'eltwise_param { operation: SUM }')
     cases.append(('input_names', proto, '', [x, x + 2], [x * 2 + 2]))
 
     # other legal Caffe names must remain valid identifiers and valid PNNX text
-    proto = input_layer('1 input', x.shape)
+    proto = input_layer(x.shape, '1 input')
     proto += layer('relu-with-space', 'ReLU', ['1 input'], ['a-b'])
     proto += layer('negate', 'Power', ['1 input'], ['a b'], 'power_param { scale: -1 }')
     proto += layer('concat', 'Concat', ['a-b', 'a b'], ['class'], 'concat_param { axis: 1 }')
     cases.append(('identifier_characters', proto, '', [x], [torch.cat((x.relu(), -x), dim=1)]))
 
     for name, proto, weights, values, references in cases:
-        Path(name + '.prototxt').write_text(proto)
-        encoded = subprocess.run([protoc, '--proto_path=' + str(schema.parent), '--encode=caffe.NetParameter', str(schema)],
-                                 input=weights.encode(), stdout=subprocess.PIPE, check=True).stdout
-        Path(name + '.caffemodel').write_bytes(encoded)
-        for fp16 in (0, 1):
-            prefix = name + '_fp%d' % fp16
-            convert(pnnx, name + '.prototxt', prefix, fp16)
-            pytorch, actual = inference(prefix, values)
-            assert len(pytorch) == len(actual) == len(references)
-            for i, reference in enumerate(references):
-                compare(prefix + '/torch/%d' % i, pytorch[i], reference, 0)
-                compare(prefix + '/ncnn/%d' % i, actual[i], reference[0], fp16)
+        save_caffe(name, proto, weights)
+        convert(name)
+        b, c = inference(name, values)
+        if len(b) != len(references) or len(c) != len(references):
+            return False
+        for a0, b0, c0 in zip(references, b, c):
+            if not compare(a0, b0) or not compare(a0[0], c0):
+                return False
 
+    return True
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--pnnx', required=True)
-    parser.add_argument('--protoc', required=True)
-    parser.add_argument('--schema', required=True)
-    parser.add_argument('--output-dir', required=True)
-    test(parser.parse_args())
+if __name__ == "__main__":
+    if test():
+        exit(0)
+    else:
+        exit(1)

@@ -1,43 +1,44 @@
 set(CAFFE_TEST_MODEL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../examples" CACHE PATH "Directory containing the Caffe and ncnn SqueezeNet examples")
 set(CAFFE_SSD_MODEL_DIR "" CACHE PATH "Optional external MobileNet-SSD source fixture directory")
 
-macro(pnnx_caffe_add_test name)
-    add_test(NAME test_caffe_${name} COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_${name}.py
-        --pnnx $<TARGET_FILE:pnnx>
-        ${ARGN}
-        --output-dir ${CMAKE_CURRENT_BINARY_DIR}/${name})
-endmacro()
-
 if(TARGET protobuf::protoc)
     set(caffe_test_protoc $<TARGET_FILE:protobuf::protoc>)
 else()
     set(caffe_test_protoc ${PROTOBUF_PROTOC_EXECUTABLE})
 endif()
-set(caffe_test_protobuf_args
-    --protoc ${caffe_test_protoc}
-    --schema ${CMAKE_CURRENT_SOURCE_DIR}/../../src/caffe.proto)
 
-pnnx_caffe_add_test(squeezenet
-    --model-dir ${CAFFE_TEST_MODEL_DIR})
-pnnx_caffe_add_test(operators ${caffe_test_protobuf_args})
-pnnx_caffe_add_test(graph ${caffe_test_protobuf_args})
-pnnx_caffe_add_test(names ${caffe_test_protobuf_args})
+macro(pnnx_caffe_add_test name)
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${name})
+    add_test(NAME test_caffe_${name} COMMAND ${CMAKE_COMMAND} -DPYTHON_EXECUTABLE=${Python3_EXECUTABLE} -DPYTHON_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/test_${name}.py -P ${CMAKE_CURRENT_SOURCE_DIR}/../run_test.cmake)
+    set_tests_properties(test_caffe_${name} PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${name}"
+        ENVIRONMENT "PNNX=$<TARGET_FILE:pnnx>;PROTOC=${caffe_test_protoc}")
+endmacro()
 
+pnnx_caffe_add_test(activation_ops)
+pnnx_caffe_add_test(conv_ops)
+pnnx_caffe_add_test(dense_ops)
+pnnx_caffe_add_test(layout_ops)
+pnnx_caffe_add_test(math_ops)
+pnnx_caffe_add_test(normalize_ops)
+pnnx_caffe_add_test(pool_ops)
+pnnx_caffe_add_test(scale)
 pnnx_caffe_add_test(argmax)
-pnnx_caffe_add_test(power)
 pnnx_caffe_add_test(lrn)
 pnnx_caffe_add_test(reduction)
-pnnx_caffe_add_test(recurrent ${caffe_test_protobuf_args})
-pnnx_caffe_add_test(embed ${caffe_test_protobuf_args})
+pnnx_caffe_add_test(lstm)
+pnnx_caffe_add_test(embed)
 pnnx_caffe_add_test(detection)
 pnnx_caffe_add_test(roi)
 pnnx_caffe_add_test(proposal)
-pnnx_caffe_add_test(proposal_roi)
-pnnx_caffe_add_test(roi_head ${caffe_test_protobuf_args})
 pnnx_caffe_add_test(yolo)
+pnnx_caffe_add_test(graph)
+pnnx_caffe_add_test(load)
+pnnx_caffe_add_test(names)
+pnnx_caffe_add_test(squeezenet)
+set_property(TEST test_caffe_squeezenet APPEND PROPERTY ENVIRONMENT "CAFFE_TEST_MODEL_DIR=${CAFFE_TEST_MODEL_DIR}")
 
 if(CAFFE_SSD_MODEL_DIR)
-    pnnx_caffe_add_test(mobilenet_ssd
-        --model-dir ${CAFFE_SSD_MODEL_DIR})
+    pnnx_caffe_add_test(mobilenet_ssd)
+    set_property(TEST test_caffe_mobilenet_ssd APPEND PROPERTY ENVIRONMENT "CAFFE_SSD_MODEL_DIR=${CAFFE_SSD_MODEL_DIR}")
 endif()

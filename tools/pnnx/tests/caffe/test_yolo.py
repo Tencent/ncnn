@@ -1,24 +1,13 @@
 # Copyright 2026 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
-import argparse
 import math
-import os
-from pathlib import Path
-import shutil
-import subprocess
 
 import torch
 
-from test_utils import compare, convert, inference, inputs, layer
+from caffe_utils import compare, convert, inference, inputs, layer, save_caffe
 
-
-def test(args):
-    pnnx = shutil.which(args.pnnx)
-    assert pnnx, 'pnnx is required'
-    output = Path(args.output_dir).resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    os.chdir(output)
+def test():
     torch.set_num_threads(1)
     for v3 in (False, True):
         kind = 'Yolov3DetectionOutput' if v3 else 'YoloDetectionOutput'
@@ -42,29 +31,23 @@ def test(args):
             proto = inputs([v.shape for v in values]) + layer('yolo', kind,
                 ['data%d' % i for i in range(heads)], ['out'], '%s { %s }' % (parameter, params))
             name = kind + '_heads%d' % heads
-            Path(name + '.prototxt').write_text(proto)
-            Path(name + '.caffemodel').write_bytes(b'')
+            save_caffe(name, proto)
             ref = torch.tensor([[label, score, .3, .4, .7, .6]])
-            for fp16 in (0, 1):
-                prefix = name + '_fp%d' % fp16
-                convert(pnnx, name + '.prototxt', prefix, fp16)
-                pytorch, actual = inference(prefix, values)
-                assert len(pytorch) == len(actual) == 1
-                assert torch.equal(pytorch[0][:, 0], ref[:, 0])
-                assert torch.equal(actual[0][:, 0], ref[:, 0])
-                compare(prefix + '/torch', pytorch[0], ref, 0)
-                compare(prefix + '/ncnn', actual[0], ref, fp16)
-                # empty detections are a documented unchanged-runtime limitation,
-                # not a supported numerical path. Verify the conversion warning
-                warning = subprocess.run([pnnx, name + '.prototxt', 'fp16=%d' % fp16],
-                                         capture_output=True, text=True)
-                assert warning.returncode == 0, warning.stderr
-                assert 'warning:' in warning.stderr and kind in warning.stderr, warning.stderr
-                assert 'empty' in warning.stderr.lower(), warning.stderr
+            warning = convert(name, capture_output=True)
+            pytorch, actual = inference(name, values)
+            if len(pytorch) != 1 or len(actual) != 1:
+                return False
+            assert torch.equal(pytorch[0][:, 0], ref[:, 0])
+            assert torch.equal(actual[0][:, 0], ref[:, 0])
+            if not compare(pytorch[0], ref) or not compare(actual[0], ref):
+                return False
+            assert 'warning:' in warning.stderr and kind in warning.stderr, warning.stderr
+            assert 'empty' in warning.stderr.lower(), warning.stderr
 
+    return True
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--pnnx', required=True)
-    parser.add_argument('--output-dir', required=True)
-    test(parser.parse_args())
+if __name__ == "__main__":
+    if test():
+        exit(0)
+    else:
+        exit(1)

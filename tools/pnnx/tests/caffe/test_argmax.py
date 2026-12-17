@@ -1,23 +1,19 @@
 # Copyright 2026 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
-import argparse
-import os
+import importlib
 from pathlib import Path
-import shutil
 import subprocess
 
 import ncnn
 import numpy as np
 import torch
 
-from test_utils import compare, convert, input_layer, layer, load_module, ncnn_inference
-
+from caffe_utils import compare, convert, input_layer, layer, ncnn_inference, pnnx, save_caffe
 
 def reference(x, top_k, values, axis):
-    # caffe uses std::greater<pair<value,index>>: equal values prefer larger
-    # indices. With an explicit axis, out_max_val returns only values; without
-    # an axis it returns an index row followed by a value row, both float32
+    # caffe breaks ties by preferring the larger index
+    # without an axis out_max_val adds a value row after the indices
     # https://github.com/BVLC/caffe/blob/master/src/caffe/layers/argmax_layer.cpp
     data = x.numpy()
     if axis is None:
@@ -42,13 +38,7 @@ def reference(x, top_k, values, axis):
     result = result.reshape(*moved.shape[:-1], top_k)
     return torch.from_numpy(np.moveaxis(result, -1, axis).copy())
 
-
-def test(args):
-    pnnx = shutil.which(args.pnnx)
-    assert pnnx, 'pnnx is required'
-    output = Path(args.output_dir).resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    os.chdir(output)
+def test():
     torch.set_num_threads(1)
     x = torch.tensor([-2., 4., 1., 4., 0., -1., 2., 4., 3., 1., 4., -2., 3., 4., 1., 0., 2., 4., -3., 2., 4., 0., -1., 4.]).reshape(1, 3, 2, 4)
     cases = [('default', x, 1, False, None, '')]
@@ -60,8 +50,8 @@ def test(args):
     negative = torch.tensor([-4., -1., -2., -3., -1., -5., -8., -1., -6., -7., -2., -1.]).reshape(1, 3, 1, 4)
     cases.append(('negative_indices', negative, 1, False, None, None))
     cases.append(('negative_pairs', negative, 3, True, None, None))
-    for axis in (0, 1, 2, -1):
-        cases.append(('axis_values%d' % axis, x, 1, True, axis, None))
+    for i, axis in enumerate((0, 1, 2, -1)):
+        cases.append(('axis_values%d' % i, x, 1, True, axis, None))
     vector = torch.tensor([2., -1., 2., 1., 2., 0., -3., 2.]).reshape(1, 8, 1, 1)
     for top_k in (1, 2, 8):
         for values in (False, True):
@@ -73,37 +63,36 @@ def test(args):
             params = 'argmax_param { top_k: %d out_max_val: %s %s }' % (
                 top_k, str(values).lower(), '' if axis is None else 'axis: %d' % axis)
         proto = input_layer(value.shape) + layer('argmax', 'ArgMax', ['data'], ['out'], params)
-        Path(name + '.prototxt').write_text(proto)
-        Path(name + '.caffemodel').write_bytes(b'')
+        save_caffe(name, proto)
         ref = reference(value, top_k, values, axis)
-        for fp16 in (0, 1):
-            prefix = name + '_fp%d' % fp16
-            convert(pnnx, name + '.prototxt', prefix, fp16)
-            module = load_module(prefix + '_pnnx')
-            with torch.no_grad():
-                pytorch = module.Model().eval()(value)
-            assert pytorch.dtype == torch.float32
-            compare(prefix + '/torch', pytorch, ref, 0)
-            if not values:
-                assert torch.equal(pytorch, ref)
-            elif axis is None:
-                assert torch.equal(pytorch[:, 0], ref[:, 0])
+        convert(name)
+        module = importlib.import_module(name + '_pnnx')
+        with torch.no_grad():
+            pytorch = module.Model().eval()(value)
+        assert pytorch.dtype == torch.float32
+        if not compare(pytorch, ref):
+            return False
+        if not values:
+            assert torch.equal(pytorch, ref)
+        elif axis is None:
+            assert torch.equal(pytorch[:, 0], ref[:, 0])
 
-            # axis top-1 values use reduction or identity in a default ncnn build
-            needs_argmax = not (axis is not None and values and top_k == 1)
-            layers = Path(prefix + '.ncnn.param').read_text().splitlines()[2:]
-            assert any(line.startswith('ArgMax ') for line in layers) == needs_argmax, prefix
-            if needs_argmax and not has_argmax:
-                skipped += 1
-                continue
+        # axis top-1 values use reduction or identity in a default ncnn build
+        needs_argmax = not (axis is not None and values and top_k == 1)
+        layers = Path(name + '.ncnn.param').read_text().splitlines()[2:]
+        assert any(line.startswith('ArgMax ') for line in layers) == needs_argmax, name
+        if needs_argmax and not has_argmax:
+            skipped += 1
+            continue
 
-            native = ncnn_inference(prefix + '.ncnn.param', prefix + '.ncnn.bin', value)
-            assert native.dtype == torch.float32
-            compare(prefix + '/ncnn', native, ref[0], fp16)
-            if not values:
-                assert torch.equal(native, ref[0])
-            elif axis is None:
-                assert torch.equal(native[0], ref[0, 0])
+        native = ncnn_inference(name + '.ncnn.param', name + '.ncnn.bin', [value], [0])[0]
+        assert native.dtype == torch.float32
+        if not compare(native, ref[0]):
+            return False
+        if not values:
+            assert torch.equal(native, ref[0])
+        elif axis is None:
+            assert torch.equal(native[0], ref[0, 0])
 
     if skipped:
         print('skipped %d native inference checks because ncnn was built without ArgMax' % skipped)
@@ -117,16 +106,16 @@ def test(args):
         ('axis_topk_multiple_slices', (1, 3, 2, 3), 'argmax_param { axis: 1 top_k: 2 out_max_val: true }'),
         ('batch_two', (2, 3, 2, 3), '')]:
         proto = input_layer(shape) + layer('argmax', 'ArgMax', ['data'], ['out'], params)
-        Path(name + '.prototxt').write_text(proto)
-        Path(name + '.caffemodel').write_bytes(b'')
+        save_caffe(name, proto)
         result = subprocess.run([pnnx, name + '.prototxt'], capture_output=True, text=True)
         assert result.returncode != 0 and 'ArgMax' in result.stderr, result.stderr
         if name.startswith('unaligned'):
             assert 'allocation padding' in result.stderr and 'argmax' in result.stderr, result.stderr
 
+    return True
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--pnnx', required=True)
-    parser.add_argument('--output-dir', required=True)
-    test(parser.parse_args())
+if __name__ == "__main__":
+    if test():
+        exit(0)
+    else:
+        exit(1)

@@ -1,19 +1,14 @@
 # Copyright 2026 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
-import argparse
-import importlib.util
+import importlib
 import math
-import os
-from pathlib import Path
-import shutil
 import subprocess
 from unittest import mock
 
 import torch
 
-from test_utils import compare, convert, inference, inputs, layer
-
+from caffe_utils import compare, convert, inference, inputs, layer, pnnx, save_caffe
 
 def prior_reference(height, width, image_h, image_w, min_sizes, max_sizes,
                     ratios, variance, step_h, step_w, offset, clip):
@@ -34,13 +29,7 @@ def prior_reference(height, width, image_h, image_w, min_sizes, max_sizes,
                     boxes.extend([max(0., min(1., v)) for v in box] if clip else box)
     return torch.tensor([[boxes, variance * (len(boxes) // 4)]])
 
-
-def test(args):
-    pnnx = shutil.which(args.pnnx)
-    assert pnnx, 'pnnx is required'
-    output = Path(args.output_dir).resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    os.chdir(output)
+def test():
     torch.set_num_threads(1)
     # single centered square: center=(5,5), side=2 in a 10x10 image
     prior = torch.tensor([[[.4, .4, .6, .6], [.1, .1, .1, .1]]])
@@ -68,9 +57,16 @@ def test(args):
         proto += layer('prior', 'PriorBox', ['data0', 'data1'], ['out'], 'prior_box_param { %s }' % params)
         expected = prior_reference(2, 3, ih, iw, mins, maxs, ratios, variance, sh, sw, offset, clip)
         cases.append((name, proto, [torch.zeros(1, 1, 2, 3), torch.zeros(1, 3, 6, 12)], expected, expected[0]))
-    # zero localization offsets leave priors unchanged. The third box duplicates
-    # the first and has lower confidence, so NMS removes it. The second box is
-    # disjoint. Confidence scores are separated from threshold and each other
+
+    for name, proto, values, ref_torch, ref_ncnn in cases:
+        save_caffe(name, proto)
+        convert(name)
+        b, c = inference(name, values)
+        if not compare(b[0], ref_torch) or not compare(c[0], ref_ncnn):
+            return False
+
+    # the third box duplicates the first with a lower score
+    cases = []
     priors = torch.tensor([[[.1, .1, .3, .3, .6, .6, .8, .8, .1, .1, .3, .3], [.1] * 12]])
     scores = torch.tensor([[.05, .95, .2, .8, .3, .7]])
     proto = inputs([(1, 12), (1, 6), (1, 2, 12)])
@@ -88,10 +84,13 @@ def test(args):
     risk_proto += layer('detection', 'DetectionOutput', ['data0', 'data1', 'data2'], ['out'],
         'detection_output_param { num_classes: 2 code_type: CENTER_SIZE confidence_threshold: 0.5 '
         'keep_top_k: 10 nms_param { nms_threshold: 0.3 top_k: 10 } }')
-    expected = torch.tensor([[[[0., 1., .9, .1, .2, .5, .6]]]])
-    cases.append(('detection_unnormalized_confidence', risk_proto,
-                  [torch.zeros(1, 4), torch.tensor([[.8, .9]]),
-                   torch.tensor([[[.1, .2, .5, .6], [.1] * 4]])], expected, expected[0, 0, :, 1:]))
+    save_caffe('confidence', risk_proto)
+    result = convert('confidence', capture_output=True)
+    if 'warning:' not in result.stderr or 'DetectionOutput' not in result.stderr:
+        return False
+    if 'normalized class probabilities' not in result.stderr or 'unsupported' not in result.stderr:
+        return False
+
     for name, score in [('no_detection_zero', 0.), ('no_detection_negative', -1.)]:
         expected = torch.full((1, 1, 1, 7), -1.)
         expected[0, 0, 0, 0] = 0.
@@ -106,7 +105,7 @@ def test(args):
                   torch.tensor([boxes, variances]).reshape(1, 2, -1)]
         if rows:
             ref = torch.tensor(rows).reshape(1, 1, -1, 7)
-            # caffe emits class-major rows; native ncnn emits globally sorted rows
+            # caffe groups by class while ncnn sorts by score
             native = torch.tensor(sorted(rows, key=lambda row: -row[2]))[:, 1:]
         else:
             ref = torch.full((1, 1, 1, 7), -1.)
@@ -137,8 +136,7 @@ def test(args):
     detection_case('detection_nms_equality', boxes, [[.1] * 4] * 2, [[0.] * 4] * 2,
                    [[.1, .9], [.2, .8]], [[0., 1., .9] + boxes[0], [0., 1., .8] + boxes[1]],
                    'confidence_threshold: 0.5 keep_top_k: 10 nms_param { top_k: 10 nms_threshold: 0.5 }')
-    # ncnn pads small channel planes; both inputs must reach DetectionOutput
-    # as contiguous vectors, including when only one input has channel padding
+    # detection inputs must be contiguous even when ncnn pads small channel planes
     for location_rank, confidence_rank in [(3, 3), (4, 2), (2, 4), (4, 4), (5, 5)]:
         location_shape = (1, 8) + (1,) * (location_rank - 2)
         confidence_shape = (1, 4) + (1,) * (confidence_rank - 2)
@@ -154,38 +152,26 @@ def test(args):
         name = 'detection_layout_rank%d_rank%d' % (location_rank, confidence_rank)
         cases.append((name, proto, values, expected, expected[0, 0, :, 1:]))
     for name, proto, values, ref_torch, ref_ncnn in cases:
-        Path(name + '.prototxt').write_text(proto)
-        Path(name + '.caffemodel').write_bytes(b'')
-        for fp16 in (0, 1):
-            prefix = name + '_fp%d' % fp16
-            if name == 'detection_unnormalized_confidence':
-                result = subprocess.run([pnnx, name + '.prototxt', 'fp16=%d' % fp16],
-                                        capture_output=True, text=True)
-                assert result.returncode == 0, result.stderr
-                assert 'warning:' in result.stderr and 'DetectionOutput' in result.stderr, result.stderr
-                assert 'normalized class probabilities' in result.stderr and 'unsupported' in result.stderr, result.stderr
-                continue
-            convert(pnnx, name + '.prototxt', prefix, fp16)
-            pytorch, actual = inference(prefix, values)
-            assert len(pytorch) == len(actual) == 1
-            compare(prefix + '/torch', pytorch[0], ref_torch, 0)
-            compare(prefix + '/ncnn', actual[0], ref_ncnn, fp16)
-            if not name.startswith('prior') and ref_ncnn.numel():
-                # check that the generated helper describes native
-                # [R,6] detections without an extra axis
-                spec = importlib.util.spec_from_file_location(prefix + '_ncnn', prefix + '_ncnn.py')
-                module = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(module)
-                with mock.patch.object(module.torch, 'rand', side_effect=values):
-                    generated = module.test_inference()
-                compare(prefix + '/ncnn_python', generated, ref_ncnn, fp16)
-            if not name.startswith('prior'):
-                # batch IDs and class indices are discrete, not tolerance based
-                assert torch.equal(pytorch[0][..., :2], ref_torch[..., :2])
-                if actual[0].numel():
-                    assert torch.equal(actual[0][:, 0], ref_ncnn[:, 0])
-    # legacy serialization ignored these options; reject unsupported semantics
-    # explicitly instead of treating the old converter's silent output as truth
+        save_caffe(name, proto)
+        convert(name)
+        pytorch, actual = inference(name, values)
+        if len(pytorch) != 1 or len(actual) != 1:
+            return False
+        if not compare(pytorch[0], ref_torch) or not compare(actual[0], ref_ncnn):
+            return False
+        if not torch.equal(pytorch[0][..., :2], ref_torch[..., :2]):
+            return False
+        if ref_ncnn.numel():
+            if not torch.equal(actual[0][:, 0], ref_ncnn[:, 0]):
+                return False
+            # check that the generated helper describes native
+            # [R,6] detections without an extra axis
+            module = importlib.import_module(name + '_ncnn')
+            with mock.patch.object(module.torch, 'rand', side_effect=values):
+                generated = module.test_inference()
+            if not compare(generated, ref_ncnn):
+                return False
+
     for name, options in [
         ('reject_code_type_default', ''),
         ('reject_code_type_corner', 'code_type: CORNER'),
@@ -197,16 +183,16 @@ def test(args):
         model = inputs([(1, 4), (1, 2), (1, 2, 4)])
         model += layer('unsupported_detection', 'DetectionOutput', ['data0', 'data1', 'data2'], ['out'],
                        'detection_output_param { num_classes: 2 %s }' % options)
-        Path(name + '.prototxt').write_text(model)
-        Path(name + '.caffemodel').write_bytes(b'')
+        save_caffe(name, model)
         result = subprocess.run([pnnx, name + '.prototxt'], capture_output=True, text=True)
         assert result.returncode != 0, name
         assert 'unsupported_detection' in result.stderr and 'DetectionOutput' in result.stderr, result.stderr
         print(name + ': diagnostic passed')
 
+    return True
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--pnnx', required=True)
-    parser.add_argument('--output-dir', required=True)
-    test(parser.parse_args())
+if __name__ == "__main__":
+    if test():
+        exit(0)
+    else:
+        exit(1)

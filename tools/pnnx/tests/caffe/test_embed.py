@@ -1,18 +1,13 @@
 # Copyright 2026 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
-import argparse
-import os
-from pathlib import Path
-import shutil
 import subprocess
 
 import torch
 
-from test_utils import blob, compare, convert, inference, input_layer, layer
+from caffe_utils import blob, compare, convert, inference, input_layer, layer, pnnx, save_caffe
 
-
-def test_consumers(pnnx, protoc, schema):
+def test_consumers():
     weight = torch.tensor([[-1., .5, 2.], [.25, -2., 1.5], [1., -.25, -1.]])
     for batched in (False, True):
         x = torch.tensor([0, 2], dtype=torch.int32)
@@ -79,27 +74,19 @@ def test_consumers(pnnx, protoc, schema):
 
         for name, tail, data, expected, output_batched in cases:
             name = 'embed_consumer_%d_%s' % (batched, name)
-            Path(name + '.prototxt').write_text(base + tail)
-            encoded = subprocess.run([protoc, '--proto_path=' + str(schema.parent), '--encode=caffe.NetParameter', str(schema)],
-                                     input=(weights + data).encode(), stdout=subprocess.PIPE, check=True).stdout
-            Path(name + '.caffemodel').write_bytes(encoded)
+            save_caffe(name, base + tail, weights + data)
             for fp16 in (0, 1):
                 prefix = name + '_fp%d' % fp16
-                convert(pnnx, name + '.prototxt', prefix, fp16)
+                convert(name, prefix, fp16)
                 pytorch, actual = inference(prefix, x, [0 if batched else None])
-                assert len(pytorch) == len(actual) == 1
-                compare(prefix + '/torch', pytorch[0], expected, 0)
-                compare(prefix + '/ncnn', actual[0], expected[0] if output_batched else expected, fp16)
+                if len(pytorch) != 1 or len(actual) != 1:
+                    return False
+                if not compare(pytorch[0], expected) or not compare(actual[0], expected[0] if output_batched else expected, fp16):
+                    return False
 
+    return True
 
-def test(args):
-    pnnx = shutil.which(args.pnnx)
-    protoc = shutil.which(args.protoc)
-    assert pnnx and protoc, 'pnnx and protoc are required'
-    schema = Path(args.schema).resolve()
-    output = Path(args.output_dir).resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    os.chdir(output)
+def test():
     torch.set_num_threads(1)
     torch.manual_seed(0)
     weight, bias = torch.rand(7, 5), torch.rand(5)
@@ -115,17 +102,15 @@ def test(args):
             params = 'embed_param { input_dim: 7 num_output: 5 bias_term: %s }' % str(use_bias).lower()
             proto = input_layer(x.shape) + layer('embed', 'Embed', ['data'], ['out'], params)
             weights = layer('embed', 'Embed', [], [], blob(weight) + (blob(bias) if use_bias else ''))
-            encoded = subprocess.run([protoc, '--proto_path=' + str(schema.parent), '--encode=caffe.NetParameter', str(schema)],
-                                     input=weights.encode(), stdout=subprocess.PIPE, check=True).stdout
-            Path(name + '.prototxt').write_text(proto)
-            Path(name + '.caffemodel').write_bytes(encoded)
+            save_caffe(name, proto, weights)
             for fp16 in (0, 1):
                 prefix = name + '_fp%d' % fp16
-                convert(pnnx, name + '.prototxt', prefix, fp16)
+                convert(name, prefix, fp16)
                 pytorch, actual = inference(prefix, x, [0 if batched else None])
-                assert len(pytorch) == len(actual) == 1
-                compare(prefix + '/torch', pytorch[0], ref, 0)
-                compare(prefix + '/ncnn', actual[0], ref[0] if batched else ref, fp16)
+                if len(pytorch) != 1 or len(actual) != 1:
+                    return False
+                if not compare(pytorch[0], ref) or not compare(actual[0], ref[0] if batched else ref, fp16):
+                    return False
     for batched in (False, True):
         for routing in ('shared', 'split', 'nested_split'):
             x = torch.tensor([0, 6, 3, 0], dtype=torch.int32)
@@ -149,18 +134,16 @@ def test(args):
                 proto += layer('embed%d' % i, 'Embed', [bottom], ['out%d' % i], params)
                 weights += layer('embed%d' % i, 'Embed', [], [], blob(table) + (blob(bias) if use_bias else ''))
                 references.append(table[x.long()] + (bias if use_bias else 0.))
-            encoded = subprocess.run([protoc, '--proto_path=' + str(schema.parent), '--encode=caffe.NetParameter', str(schema)],
-                                     input=weights.encode(), stdout=subprocess.PIPE, check=True).stdout
-            Path(name + '.prototxt').write_text(proto)
-            Path(name + '.caffemodel').write_bytes(encoded)
+            save_caffe(name, proto, weights)
             for fp16 in (0, 1):
                 prefix = name + '_fp%d' % fp16
-                convert(pnnx, name + '.prototxt', prefix, fp16)
+                convert(name, prefix, fp16)
                 pytorch, actual = inference(prefix, x, [0 if batched else None])
-                assert len(pytorch) == len(actual) == len(references)
+                if len(pytorch) != len(references) or len(actual) != len(references):
+                    return False
                 for i, ref in enumerate(references):
-                    compare(prefix + '/torch/%d' % i, pytorch[i], ref, 0)
-                    compare(prefix + '/ncnn/%d' % i, actual[i], ref[0] if batched else ref, fp16)
+                    if not compare(pytorch[i], ref) or not compare(actual[i], ref[0] if batched else ref, fp16):
+                        return False
     # an identity-looking floating-point computation must not silently become
     # an integer-storage path. Reject mixed consumers before adapting the input
     for routing in ('computed', 'mixed', 'mixed_split'):
@@ -178,20 +161,17 @@ def test(args):
             bottom = 'indices'
         proto += layer('embed', 'Embed', [bottom], ['out'], 'embed_param { input_dim: 7 num_output: 5 bias_term: false }')
         weights = layer('embed', 'Embed', [], [], blob(weight))
-        encoded = subprocess.run([protoc, '--proto_path=' + str(schema.parent), '--encode=caffe.NetParameter', str(schema)],
-                                 input=weights.encode(), stdout=subprocess.PIPE, check=True).stdout
-        Path(name + '.prototxt').write_text(proto)
-        Path(name + '.caffemodel').write_bytes(encoded)
+        save_caffe(name, proto, weights)
         result = subprocess.run([pnnx, name + '.prototxt', 'fp16=0'], capture_output=True, text=True)
         assert result.returncode != 0, (name, result.stdout, result.stderr)
         assert 'indices' in result.stderr and 'floating' in result.stderr, (name, result.stderr)
-    test_consumers(pnnx, protoc, schema)
+    if not test_consumers():
+        return False
 
+    return True
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--pnnx', required=True)
-    parser.add_argument('--protoc', required=True)
-    parser.add_argument('--schema', required=True)
-    parser.add_argument('--output-dir', required=True)
-    test(parser.parse_args())
+if __name__ == "__main__":
+    if test():
+        exit(0)
+    else:
+        exit(1)

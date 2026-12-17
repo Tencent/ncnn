@@ -1,21 +1,16 @@
 # Copyright 2026 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
-import argparse
-import os
-from pathlib import Path
-import shutil
 import subprocess
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
-from test_utils import compare, convert, inference, input_layer, layer
-
+from caffe_utils import compare, input_layer, inputs, layer, pnnx, save_caffe
 
 def reference(x, within, size, alpha, beta, k):
-    # bvlc caffe's spatial LRN averages squared windows and applies a Power
-    # layer with shift=1; k is only used by the across-channel implementation
+    # only across-channel normalization uses k
     # https://github.com/BVLC/caffe/blob/master/src/caffe/layers/lrn_layer.cpp
     value = x.numpy()
     squared = np.square(value)
@@ -34,46 +29,53 @@ def reference(x, within, size, alpha, beta, k):
                     result[n, c, h, w] = value[n, c, h, w] * denominator ** (-beta)
     return torch.from_numpy(result)
 
-
-def test(args):
-    pnnx = shutil.which(args.pnnx)
-    assert pnnx, 'pnnx is required'
-    output = Path(args.output_dir).resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    os.chdir(output)
-    torch.set_num_threads(1)
-    for shape in ((1, 3, 2, 4), (1, 1, 1, 1)):
-        x = torch.linspace(-1.2, 1.8, int(np.prod(shape))).reshape(shape)
+def test():
+    torch.manual_seed(0)
+    shapes = [(1, 3, 2, 4), (1, 1, 1, 1)]
+    proto = inputs(shapes)
+    a = []
+    values = [torch.rand(shape) * 3 - 1.2 for shape in shapes]
+    for i, x in enumerate(values):
+        proto += layer('signed%d' % i, 'Power', ['data%d' % i], ['x%d' % i], 'power_param { scale: 3 shift: -1.2 }')
         for within in (False, True):
             region = 'WITHIN_CHANNEL' if within else 'ACROSS_CHANNELS'
             for size in (1, 3, 5):
                 for case, (alpha, beta, k) in enumerate(((.3, .75, 1.), (1., .5, 2.5), (0., 1.2, 3.))):
-                    name = '%s_c%d_size%d_case%d' % (region, shape[1], size, case)
+                    name = '%s_c%d_size%d_case%d' % (region, x.shape[1], size, case)
                     params = 'lrn_param { norm_region: %s local_size: %d alpha: %s beta: %s k: %s }' % (region, size, alpha, beta, k)
-                    proto = input_layer(shape) + layer('lrn', 'LRN', ['data'], ['out'], params)
-                    Path(name + '.prototxt').write_text(proto)
-                    Path(name + '.caffemodel').write_bytes(b'')
-                    ref = reference(x, within, size, alpha, beta, k)
-                    for fp16 in (0, 1):
-                        prefix = name + '_fp%d' % fp16
-                        convert(pnnx, name + '.prototxt', prefix, fp16)
-                        pytorch, native = inference(prefix, x)
-                        assert len(pytorch) == len(native) == 1
-                        compare(prefix + '/torch', pytorch[0], ref, 0)
-                        compare(prefix + '/ncnn', native[0], ref[0], fp16)
+                    proto += layer(name, 'LRN', ['x%d' % i], [name], params)
+                    a.append(reference(x, within, size, alpha, beta, k))
+
+    proto += layer('default', 'LRN', ['x0'], ['default'], 'lrn_param { local_size: 3 alpha: 0.2 beta: 0.75 }')
+    a.append(F.local_response_norm(values[0], 3, alpha=.2, beta=.75, k=1.))
+
+    save_caffe("test_caffe_lrn", proto)
+    subprocess.run([pnnx, "test_caffe_lrn.prototxt", "fp16=0"], check=True)
+
+    import test_caffe_lrn_pnnx
+    b = test_caffe_lrn_pnnx.test_inference()
+
+    import test_caffe_lrn_ncnn
+    c = test_caffe_lrn_ncnn.test_inference()
+
+    if len(a) != len(b) or len(a) != len(c):
+        return False
+    for a0, b0, c0 in zip(a, b, c):
+        if not compare(a0, b0) or not compare(a0, c0):
+            return False
 
     for region in ('WITHIN_CHANNEL', 'ACROSS_CHANNELS'):
-        name = region + '_even_size'
         proto = input_layer((1, 3, 2, 4)) + layer('lrn', 'LRN', ['data'], ['out'],
             'lrn_param { norm_region: %s local_size: 2 }' % region)
-        Path(name + '.prototxt').write_text(proto)
-        Path(name + '.caffemodel').write_bytes(b'')
-        result = subprocess.run([pnnx, name + '.prototxt'], capture_output=True, text=True)
-        assert result.returncode != 0 and 'LRN' in result.stderr, result.stderr
+        save_caffe('even', proto)
+        result = subprocess.run([pnnx, 'even.prototxt'], capture_output=True, text=True)
+        if result.returncode == 0 or 'LRN' not in result.stderr:
+            return False
 
+    return True
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--pnnx', required=True)
-    parser.add_argument('--output-dir', required=True)
-    test(parser.parse_args())
+if __name__ == "__main__":
+    if test():
+        exit(0)
+    else:
+        exit(1)

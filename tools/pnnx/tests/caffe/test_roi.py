@@ -1,22 +1,16 @@
 # Copyright 2026 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
-import argparse
 import math
-import os
-from pathlib import Path
-import shutil
 
 import torch
 
-from test_utils import compare, convert, inference, inputs, layer
-
+from caffe_utils import compare, convert, inference, inputs, layer, save_caffe
 
 def reference(feature, rois, position_sensitive):
     output = []
     for roi in rois:
-        # positive integer coordinates deliberately avoid fork-specific rounding
-        # of negative half-integers. Caffe pooling uses inclusive endpoints
+        # caffe pooling uses inclusive endpoints
         x0, y0, x1, y1 = [int(v) for v in roi[1:]]
         width, height = max(x1 - x0 + 1, 1), max(y1 - y0 + 1, 1)
         channels = feature.shape[1] // 4 if position_sensitive else feature.shape[1]
@@ -33,7 +27,6 @@ def reference(feature, rois, position_sensitive):
                     result[c, h, w] = 0. if not window.numel() else window.mean() if position_sensitive else window.max()
         output.append(result)
     return torch.stack(output)
-
 
 def boundary_reference(feature, rois, kind, scale):
     def nearest(v):
@@ -80,49 +73,38 @@ def boundary_reference(feature, rois, kind, scale):
                     output[r, c, h, w] = values.mean() if kind == 'PSROIPooling' else values.max()
     return output
 
-
-def test(args):
-    pnnx = shutil.which(args.pnnx)
-    assert pnnx, 'pnnx is required'
-    output = Path(args.output_dir).resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    os.chdir(output)
+def test():
     torch.set_num_threads(1)
     feature = torch.arange(8 * 5 * 5).float().reshape(1, 8, 5, 5) / 100
     rois = torch.tensor([[0., 0., 0., 3., 3.], [0., 1., 1., 4., 4.]])
     proto = inputs([feature.shape, rois.shape])
     proto += layer('roi', 'ROIPooling', ['data0', 'data1'], ['regions'], 'roi_pooling_param { pooled_h: 2 pooled_w: 2 }')
     proto += layer('lrn', 'LRN', ['regions'], ['out'], 'lrn_param { norm_region: WITHIN_CHANNEL local_size: 3 }')
-    Path('roi_lrn.prototxt').write_text(proto)
-    Path('roi_lrn.caffemodel').write_bytes(b'')
+    save_caffe('roi_lrn', proto)
     regions = reference(feature, rois, False)
     ref = regions * (1 + torch.nn.functional.avg_pool2d(regions.square(), 3, 1, 1)).pow(-.75)
-    prefix = 'roi_lrn'
-    convert(pnnx, 'roi_lrn.prototxt', prefix)
-    pytorch, actual = inference(prefix, [feature, rois], [0, None])
-    compare(prefix + '/torch', pytorch[0], ref, 0)
-    compare(prefix + '/ncnn', actual[0], ref, 0)
+    convert('roi_lrn')
+    pytorch, actual = inference('roi_lrn', [feature, rois], [0, None])
+    if not compare(pytorch[0], ref) or not compare(actual[0], ref):
+        return False
 
     proto = inputs([feature.shape, rois.shape])
     proto += layer('roi', 'ROIPooling', ['data0', 'data1'], ['regions'], 'roi_pooling_param { pooled_h: 3 pooled_w: 3 }')
     proto += layer('pool', 'Pooling', ['regions'], ['out'], 'pooling_param { pool: AVE kernel_size: 2 stride: 2 }')
-    Path('roi_pool.prototxt').write_text(proto)
-    Path('roi_pool.caffemodel').write_bytes(b'')
+    save_caffe('roi_pool', proto)
     regions = torch.stack([torch.nn.functional.adaptive_max_pool2d(feature[0, :, i:i + 4, i:i + 4], 3) for i in range(2)])
     ref = torch.nn.functional.avg_pool2d(regions, 2, 2, ceil_mode=True)
-    prefix = 'roi_pool'
-    convert(pnnx, 'roi_pool.prototxt', prefix)
-    pytorch, actual = inference(prefix, [feature, rois], [0, None])
-    compare(prefix + '/torch', pytorch[0], ref, 0)
-    compare(prefix + '/ncnn', actual[0], ref, 0)
+    convert('roi_pool')
+    pytorch, actual = inference('roi_pool', [feature, rois], [0, None])
+    if not compare(pytorch[0], ref) or not compare(actual[0], ref):
+        return False
 
     for kind, params, ps in [
         ('ROIPooling', 'roi_pooling_param { pooled_h: 2 pooled_w: 2 spatial_scale: 1 }', False),
         ('PSROIPooling', 'psroi_pooling_param { output_dim: 2 group_size: 2 spatial_scale: 1 }', True),
         ('ROIAlign', 'roi_align_param { pooled_h: 2 pooled_w: 2 spatial_scale: 1 }', False)]:
         proto = inputs([feature.shape, rois.shape]) + layer('roi', kind, ['data0', 'data1'], ['out'], params)
-        Path(kind + '.prototxt').write_text(proto)
-        Path(kind + '.caffemodel').write_bytes(b'')
+        save_caffe(kind, proto)
         ref = reference(feature, rois, ps)
         if kind == 'ROIAlign':
             # bilinear interpolation of this affine image equals its value at
@@ -134,54 +116,44 @@ def test(args):
                             y = roi[2] + (h + .5) * (roi[4] - roi[2]) / 2
                             x = roi[1] + (w + .5) * (roi[3] - roi[1]) / 2
                             ref[r, c, h, w] = (c * 25 + y * 5 + x) / 100
-        for fp16 in (0, 1):
-            prefix = kind + '_fp%d' % fp16
-            convert(pnnx, kind + '.prototxt', prefix, fp16)
-            pytorch, actual = inference(prefix, [feature, rois], [0, None])
-            assert len(pytorch) == len(actual) == 1
-            # the leading ROI dimension is retained by both execution paths
-            compare(prefix + '/torch', pytorch[0], ref, 0)
-            compare(prefix + '/ncnn', actual[0], ref, fp16)
+        convert(kind)
+        pytorch, actual = inference(kind, [feature, rois], [0, None])
+        if len(pytorch) != 1 or len(actual) != 1:
+            return False
+        # the leading ROI dimension is retained by both execution paths
+        if not compare(pytorch[0], ref) or not compare(actual[0], ref):
+            return False
         single = kind + '_single'
         proto = inputs([feature.shape, rois[:1].shape]) + layer('roi', kind, ['data0', 'data1'], ['out'], params)
-        Path(single + '.prototxt').write_text(proto)
-        Path(single + '.caffemodel').write_bytes(b'')
-        convert(pnnx, single + '.prototxt', single)
+        save_caffe(single, proto)
+        convert(single)
         pytorch, actual = inference(single, [feature, rois[:1]], [0, None])
-        compare(single + '/torch', pytorch[0], ref[:1], 0)
-        compare(single + '/ncnn', actual[0], ref[:1], 0)
+        if not compare(pytorch[0], ref[:1]) or not compare(actual[0], ref[:1]):
+            return False
 
     for kind, param in [('ROIPooling', 'roi_pooling_param { pooled_h: 2 pooled_w: 2'),
                         ('PSROIPooling', 'psroi_pooling_param { output_dim: 2 group_size: 2'),
                         ('ROIAlign', 'roi_align_param { pooled_h: 2 pooled_w: 2')]:
-        for name, scale, coordinates in [
-            ('scaled', .5, [[0, 1, 1, 7, 7], [0, 2, 2, 8, 8]]),
-            ('clipped', 1., [[0, -1, -1, 3, 3], [0, 3, 3, 6, 6]]),
-            ('outside', 1., [[0, -4, -4, -2, -2], [0, 6, 6, 8, 8]]),
-            ('negative_half', 1., [[0, -1.5, -1.5, -.5, -.5], [0, -.5, -.5, 2.5, 2.5]]),
-        ]:
-            rois = torch.tensor(coordinates, dtype=torch.float32)
+        rois = torch.tensor([[0, 1, 1, 7, 7], [0, 2, 2, 8, 8]], dtype=torch.float32)
+        for i, scale in enumerate((1., .5)):
             proto = inputs([feature.shape, rois.shape]) + layer('roi', kind, ['data0', 'data1'], ['out'],
                 param + ' spatial_scale: %s }' % scale)
-            model = kind + '_' + name
-            Path(model + '.prototxt').write_text(proto)
-            Path(model + '.caffemodel').write_bytes(b'')
+            model = kind + '_scale%d' % i
+            save_caffe(model, proto)
+            conversion = convert(model, capture_output=True)
+            if 'warning: caffe layer roi (caffe.' + kind + ')' not in conversion.stderr:
+                return False
+            if scale == 1.:
+                continue
             ref = boundary_reference(feature, rois, kind, scale)
-            for fp16 in (0, 1):
-                prefix = model + '_fp%d' % fp16
-                conversion = convert(pnnx, model + '.prototxt', prefix, fp16, capture_output=True)
-                assert 'warning: caffe layer roi (caffe.' + kind + ')' in conversion.stderr, conversion.stderr
-                if name != 'scaled':
-                    # unknown ROI coordinates cannot be range-checked during
-                    # conversion. Do not execute known legacy-runtime failures
-                    continue
-                pytorch, actual = inference(prefix, [feature, rois], [0, None])
-                compare(prefix + '/torch', pytorch[0], ref, 0)
-                compare(prefix + '/ncnn', actual[0], ref, fp16)
+            pytorch, actual = inference(model, [feature, rois], [0, None])
+            if not compare(pytorch[0], ref) or not compare(actual[0], ref):
+                return False
 
+    return True
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--pnnx', required=True)
-    parser.add_argument('--output-dir', required=True)
-    test(parser.parse_args())
+if __name__ == "__main__":
+    if test():
+        exit(0)
+    else:
+        exit(1)

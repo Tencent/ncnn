@@ -1,11 +1,8 @@
 # Copyright 2026 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
-import argparse
-import importlib.util
-import os
+import importlib
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 
@@ -13,8 +10,7 @@ import ncnn
 import numpy as np
 import torch
 
-from test_utils import blob, compare, convert, inference, input_layer, layer
-
+from caffe_utils import blob, compare, convert, encode_weights, inference, input_layer, layer, pnnx, save_caffe
 
 def reference(x, weight, bias, recurrent):
     # independent step equations and original IFOG storage order, following
@@ -35,17 +31,13 @@ def reference(x, weight, bias, recurrent):
         sequence.append(h.copy())
     return torch.from_numpy(np.stack(sequence))
 
-
 def recurrent_inference(prefix, x, batched):
-    spec = importlib.util.spec_from_file_location(prefix, prefix + '_pnnx.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = importlib.import_module(prefix + '_pnnx')
     with torch.no_grad():
         model = module.Model().eval()
-        args = (x,)
-        result = model(*args)
+        result = model(x)
         # repeated inference must start from zero state, not carry hidden state
-        repeated = model(*args)
+        repeated = model(x)
         assert repeated.dtype == result.dtype and repeated.device == result.device
         assert torch.equal(repeated, result)
     with ncnn.Net() as net:
@@ -54,16 +46,19 @@ def recurrent_inference(prefix, x, batched):
         net.opt.use_fp16_packed = False
         net.opt.use_fp16_storage = False
         net.opt.use_fp16_arithmetic = False
-        assert net.load_param(prefix + '.ncnn.param') == 0
-        assert net.load_model(prefix + '.ncnn.bin') == 0
+        if net.load_param(prefix + '.ncnn.param') != 0:
+            raise RuntimeError(prefix)
+        if net.load_model(prefix + '.ncnn.bin') != 0:
+            raise RuntimeError(prefix)
         assert len(net.input_names()) == 1
         assert len(net.output_names()) == 1
         previous = None
-        for repeat in range(2):
+        for _ in range(2):
             with net.create_extractor() as ex:
-                # ncnn's sequence is T,I; remove only the known singleton N axis
+                # remove the singleton batch axis for ncnn
                 value = x[:, 0] if batched else x
-                assert ex.input(net.input_names()[0], ncnn.Mat(value.numpy()).clone()) == 0
+                if ex.input(net.input_names()[0], ncnn.Mat(value.numpy()).clone()) != 0:
+                    raise RuntimeError(prefix)
                 ret, output = ex.extract(net.output_names()[0])
                 assert ret == 0
                 actual = torch.from_numpy(np.array(output).copy())
@@ -73,15 +68,7 @@ def recurrent_inference(prefix, x, batched):
             previous = actual
     return result, actual
 
-
-def test(args):
-    pnnx = shutil.which(args.pnnx)
-    protoc = shutil.which(args.protoc)
-    assert pnnx and protoc, 'pnnx and protoc are required'
-    schema = Path(args.schema).resolve()
-    output = Path(args.output_dir).resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    os.chdir(output)
+def test():
     torch.set_num_threads(1)
     torch.manual_seed(13)
     input_size, hidden_size = 3, 4
@@ -89,8 +76,7 @@ def test(args):
     bias = torch.rand(4 * hidden_size) - .5
     recurrent = torch.rand(4 * hidden_size, hidden_size) - .5
     weights = layer('lstm', 'LSTM', [], [], blob(weight) + blob(bias) + blob(recurrent))
-    encoded = subprocess.run([protoc, '--proto_path=' + str(schema.parent), '--encode=caffe.NetParameter', str(schema)],
-                             input=weights.encode(), stdout=subprocess.PIPE, check=True).stdout
+    encoded = encode_weights(weights)
     for batched in (False, True):
         for length in (1, 5):
             x = torch.rand(length, input_size) * 2 - 1
@@ -100,14 +86,13 @@ def test(args):
             name = 'lstm_%d_%d' % (batched, length)
             proto = input_layer(x.shape) + layer('lstm', 'LSTM', ['data'], ['out'],
                 'recurrent_param { num_output: %d }' % hidden_size)
-            Path(name + '.prototxt').write_text(proto)
-            Path(name + '.caffemodel').write_bytes(encoded)
+            save_caffe(name, proto, encoded)
             for fp16 in (0, 1):
                 prefix = name + '_fp%d' % fp16
-                convert(pnnx, name + '.prototxt', prefix, fp16)
+                convert(name, prefix, fp16)
                 pytorch, native = recurrent_inference(prefix, x, batched)
-                compare(prefix + '/torch', pytorch, ref.unsqueeze(1) if batched else ref, 0)
-                compare(prefix + '/ncnn', native, ref, fp16)
+                if not compare(pytorch, ref.unsqueeze(1) if batched else ref) or not compare(native, ref, fp16):
+                    return False
 
     for batched in (False, True):
         x = torch.randn(5, input_size)
@@ -118,14 +103,13 @@ def test(args):
         proto = input_layer(x.shape) + layer('relu', 'ReLU', ['data'], ['values'])
         proto += layer('lstm', 'LSTM', ['values'], ['out'], 'recurrent_param { num_output: 4 }')
         proto += layer('abs', 'AbsVal', ['values'], ['other'])
-        Path('computed.prototxt').write_text(proto)
-        Path('computed.caffemodel').write_bytes(encoded)
+        save_caffe('computed', proto, encoded)
         prefix = 'computed_%d' % batched
-        convert(pnnx, 'computed.prototxt', prefix)
+        convert('computed', prefix)
         pytorch, native = inference(prefix, x, output_batch_axes=[1 if batched else 233, 0])
-        for name, outputs in [('torch', pytorch), ('ncnn', native)]:
-            compare(prefix + '/' + name, outputs[0], ref, 0)
-            compare(prefix + '/other/' + name, outputs[1], x.relu(), 0)
+        for outputs in (pytorch, native):
+            if not compare(outputs[0], ref) or not compare(outputs[1], x.relu()):
+                return False
 
     x = torch.rand(5, 1, input_size)
     scale = torch.arange(5, dtype=torch.float32)
@@ -134,18 +118,15 @@ def test(args):
     lstm = layer('lstm', 'LSTM', ['data'], ['seq'], 'recurrent_param { num_output: 4 }')
     proto = input_layer(x.shape) + layer('weight', 'Input', [], ['w'], 'input_param { shape { dim: 5 } }')
     proto += lstm + layer('scale', 'Scale', ['seq', 'w'], ['out'], 'scale_param { axis: 0 }')
-    Path('time_scale.prototxt').write_text(proto)
-    Path('time_scale.caffemodel').write_bytes(encoded)
-    prefix = 'time_scale'
-    convert(pnnx, 'time_scale.prototxt', prefix)
-    pytorch, native = inference(prefix, [x, scale], [1, None])
-    compare(prefix + '/torch', pytorch[0], ref, 0)
-    compare(prefix + '/ncnn', native[0], ref, 0)
+    save_caffe('time_scale', proto, encoded)
+    convert('time_scale')
+    pytorch, native = inference('time_scale', [x, scale], [1, None])
+    if not compare(pytorch[0], ref) or not compare(native[0], ref):
+        return False
 
     softmax = layer('softmax', 'Softmax', ['data'], ['prob'], 'softmax_param { axis: 1 }')
     for branches in (softmax + lstm, lstm + softmax):
-        Path('shared.prototxt').write_text(input_layer(x.shape) + branches)
-        Path('shared.caffemodel').write_bytes(encoded)
+        save_caffe('shared', input_layer(x.shape) + branches, encoded)
         result = subprocess.run([pnnx, 'shared.prototxt'], capture_output=True, text=True)
         assert result.returncode != 0 and 'non-batch' in result.stderr, result.stderr
 
@@ -153,8 +134,7 @@ def test(args):
         'input_param { shape { dim: 1 dim: 5 dim: 1 dim: 3 } }')
     scale = layer('scale', 'Scale', ['values', 'data'], ['out'])
     for branches in (scale + lstm, lstm + scale):
-        Path('conflict.prototxt').write_text(proto + branches)
-        Path('conflict.caffemodel').write_bytes(encoded)
+        save_caffe('conflict', proto + branches, encoded)
         result = subprocess.run([pnnx, 'conflict.prototxt'], capture_output=True, text=True)
         assert result.returncode != 0 and 'conflicting batch axes' in result.stderr, result.stderr
 
@@ -162,8 +142,7 @@ def test(args):
         proto = input_layer((5, 1, input_size))
         proto += layer('lstm', 'LSTM', ['data'], ['seq'], 'recurrent_param { num_output: 4 }')
         proto += layer('invalid', kind, ['seq', 'seq'] if kind == 'Concat' else ['seq'], ['out'], params)
-        Path('batch_axis.prototxt').write_text(proto)
-        Path('batch_axis.caffemodel').write_bytes(encoded)
+        save_caffe('batch_axis', proto, encoded)
         result = subprocess.run([pnnx, 'batch_axis.prototxt'], capture_output=True, text=True)
         assert result.returncode != 0 and 'batch' in result.stderr and 'invalid' in result.stderr, result.stderr
 
@@ -178,22 +157,14 @@ def test(args):
             proto += layer('continuation_input', 'Input', [], ['cont'],
                            'input_param { shape { %s } }' % ' '.join('dim: %d' % d for d in mask_shape))
             proto += layer('lstm', 'LSTM', ['data', 'cont'], ['out'], 'recurrent_param { num_output: 4 }')
-            Path(name + '.prototxt').write_text(proto)
-            Path(name + '.caffemodel').write_bytes(encoded)
-            for fp16 in (0, 1):
-                # fresh directory avoids confusing stale successful exports with
-                # artifacts from this rejected conversion
-                with tempfile.TemporaryDirectory(prefix=name + '_', dir=output) as rejected:
-                    rejected = Path(rejected)
-                    paths = {key: rejected / key for key in
-                             ('pnnxparam', 'pnnxbin', 'pnnxpy', 'ncnnparam', 'ncnnbin', 'ncnnpy')}
-                    command = [pnnx, name + '.prototxt', 'fp16=%d' % fp16]
-                    command += ['%s=%s' % (key, path) for key, path in paths.items()]
-                    result = subprocess.run(command, capture_output=True, text=True)
-                    assert result.returncode != 0, name
-                    assert 'lstm' in result.stderr and 'caffe.LSTM' in result.stderr, result.stderr
-                    assert 'continuation' in result.stderr and 'unsupported' in result.stderr, result.stderr
-                    assert not any(path.exists() for path in paths.values()), list(rejected.iterdir())
+            save_caffe(name, proto, encoded)
+            with tempfile.TemporaryDirectory() as directory:
+                result = subprocess.run([pnnx, str(Path(name + '.prototxt').resolve())],
+                                        cwd=directory, capture_output=True, text=True)
+                assert result.returncode != 0, name
+                assert 'lstm' in result.stderr and 'caffe.LSTM' in result.stderr, result.stderr
+                assert 'continuation' in result.stderr and 'unsupported' in result.stderr, result.stderr
+                assert not any(Path(directory).iterdir())
 
     # exposed state and larger sequence batches remain unsupported
     for name, proto in [
@@ -210,8 +181,7 @@ def test(args):
          layer('lstm', 'LSTM', ['data'], ['out'], 'recurrent_param { num_output: 0 }')),
         ('invalid_weight_size', input_layer((5, input_size + 1)) +
          layer('lstm', 'LSTM', ['data'], ['out'], 'recurrent_param { num_output: 4 }'))]:
-        Path(name + '.prototxt').write_text(proto)
-        Path(name + '.caffemodel').write_bytes(encoded)
+        save_caffe(name, proto, encoded)
         result = subprocess.run([pnnx, name + '.prototxt'], capture_output=True, text=True)
         assert result.returncode != 0 and 'LSTM' in result.stderr, result.stderr
         reasons = {'invalid_rank': 'expected rank2 or rank3',
@@ -220,11 +190,10 @@ def test(args):
         if name in reasons:
             assert reasons[name] in result.stderr and 'lstm' in result.stderr, result.stderr
 
+    return True
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--pnnx', required=True)
-    parser.add_argument('--protoc', required=True)
-    parser.add_argument('--schema', required=True)
-    parser.add_argument('--output-dir', required=True)
-    test(parser.parse_args())
+if __name__ == "__main__":
+    if test():
+        exit(0)
+    else:
+        exit(1)
