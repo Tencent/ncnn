@@ -4,11 +4,54 @@
 #include "fuse_expression.h"
 
 #include <algorithm>
+#include <limits>
 
 #include "storezip.h"
 #include "utils.h"
 
 namespace pnnx {
+
+static bool get_round_decimals(const Operator* op, int& decimals)
+{
+    if (op->inputs.size() == 1)
+    {
+        decimals = 0;
+        return true;
+    }
+
+    if (op->inputs.size() != 2 || op->inputs[1]->producer->type != "prim::Constant")
+        return false;
+
+    const Parameter& value = op->inputs[1]->producer->params.at("value");
+    if (value.type != 2)
+        return false;
+
+    decimals = value.i;
+    return true;
+}
+
+static int get_scaled_round_decimals(const Operator* op)
+{
+    if (op->type != "aten::round" || op->inputs.empty())
+        return 0;
+
+    int decimals = 0;
+    const int max_scale_exponent = std::numeric_limits<float>::max_exponent10;
+    if (!get_round_decimals(op, decimals) || decimals < -max_scale_exponent || decimals > max_scale_exponent)
+        return 0;
+
+    return decimals;
+}
+
+static std::string make_round_decimals_expression(const std::string& input, int decimals)
+{
+    const int exponent = decimals > 0 ? decimals : -decimals;
+    const std::string scale = "1e" + std::to_string(exponent);
+    if (decimals > 0)
+        return "div(round(mul(" + input + "," + scale + "))," + scale + ")";
+
+    return "mul(round(div(" + input + "," + scale + "))," + scale + ")";
+}
 
 static bool operand_maybe_shape_tensor(const Operand* operand)
 {
@@ -271,6 +314,10 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
     Operator* op = operand->producer;
 
     // fprintf(stderr, "fuse_expression %s %s\n", op->type.c_str(), operand->name.c_str());
+
+    // Keep both scale operations and round together so ncnn can run just these in fp32.
+    if (checksubgraph && get_scaled_round_decimals(op) != 0)
+        goto DEFAULT;
 
     if (checksubgraph && operand_maybe_tensor(operand))
     {
@@ -739,6 +786,21 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
              || op->type == "aten::tanh"
              || op->type == "aten::trunc")
     {
+        if (op->type == "aten::round")
+        {
+            const int max_scale_exponent = std::numeric_limits<float>::max_exponent10;
+            int decimals = 0;
+            if (!get_round_decimals(op, decimals))
+            {
+                fprintf(stderr, "unsupported torch.round non-constant decimals, ignoring decimals\n");
+            }
+            else if (decimals < -max_scale_exponent || decimals > max_scale_exponent)
+            {
+                // Expression scale literals are parsed as floats.
+                fprintf(stderr, "unsupported torch.round decimals=%d outside expression scale range, ignoring decimals\n", decimals);
+            }
+        }
+
         std::string mathop = op->type.substr(6);
 
         expr += mathop;
@@ -1009,7 +1071,16 @@ void fuse_expression(Graph& graph, const std::set<std::string>& foldable_constan
             {
                 std::string expr;
                 std::vector<Operand*> inputs;
-                fuse_expression(graph, op->outputs[0], expr, inputs, foldable_constants, layout_observers, zip, false);
+                const int scaled_round_decimals = get_scaled_round_decimals(op);
+                if (scaled_round_decimals != 0)
+                {
+                    inputs.push_back(op->inputs[0]);
+                    expr = make_round_decimals_expression("@0", scaled_round_decimals);
+                }
+                else
+                {
+                    fuse_expression(graph, op->outputs[0], expr, inputs, foldable_constants, layout_observers, zip, false);
+                }
                 //                 fprintf(stderr, "expr = %s\n", expr.c_str());
 
                 // lets rewrite graph
@@ -1023,6 +1094,12 @@ void fuse_expression(Graph& graph, const std::set<std::string>& foldable_constan
                 op->attrs.clear();
 
                 op->params["expr"] = expr;
+                if (scaled_round_decimals != 0)
+                {
+                    // The Python writer uses the low-precision tag for float16 and bfloat16.
+                    const int type = inputs[0]->type;
+                    op->params[type == 3 || type == 13 ? "low_precision_round_decimals" : "round_decimals"] = scaled_round_decimals;
+                }
 
                 // fix input output
                 for (Operand* operand : op->inputs)
