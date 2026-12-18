@@ -1,0 +1,87 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+#extension GL_EXT_control_flow_attributes : require
+
+#extension GL_KHR_shader_subgroup_basic : require
+
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_NV_cooperative_matrix2 : require
+
+layout(constant_id = 0) const uint BM = 32;
+layout(constant_id = 1) const uint BN = 64;
+layout(constant_id = 2) const uint BK = 64;
+layout(constant_id = 3) const uint UNROLL_K = 4;
+
+// each uint holds two bf16 values, tensor strides and offsets count bf16 elements
+layout(binding = 0) writeonly buffer top_blob { uint top_blob_data[]; };
+layout(binding = 1) readonly buffer A_blob { uint A_blob_data[]; };
+layout(binding = 2) readonly buffer B_blob { uint B_blob_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    uint M;
+    uint N;
+    uint K;
+    uint A_hstep;
+} p;
+
+void main()
+{
+    // one workgroup accumulates a BM x BN output tile in fp32
+    // A[BM, BK] * transpose(B[BN, BK]) -> sum[BM, BN]
+    const uint row = gl_WorkGroupID.x * BM;
+    const uint col = gl_WorkGroupID.y * BN;
+
+    // a 3d input uses cstep between rows, zero fill the last partial M tile
+    tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> layout_a = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+    layout_a = setTensorLayoutDimensionNV(layout_a, p.M, p.K);
+    layout_a = setTensorLayoutStrideNV(layout_a, p.A_hstep, 1);
+
+    // N and K are tile aligned, the stride masks expose this alignment to the compiler
+    tensorLayoutNV<2, gl_CooperativeMatrixClampModeUndefinedNV> layout_b = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeUndefinedNV);
+    layout_b = setTensorLayoutDimensionNV(layout_b, p.N, p.K);
+    layout_b = setTensorLayoutStrideNV(layout_b, p.K & ~(BK - 1u), 1);
+
+    // transpose on load so both tile sizes can share the original row-major B
+    tensorViewNV<2, false, 1, 0> transpose_b = createTensorViewNV(2, false, 1, 0);
+
+    coopmat<bfloat16_t, gl_ScopeWorkgroup, BM, BK, gl_MatrixUseA> A;
+    coopmat<bfloat16_t, gl_ScopeWorkgroup, BK, BN, gl_MatrixUseB> B;
+    coopmat<float, gl_ScopeWorkgroup, BM, BN, gl_MatrixUseAccumulator> sum = coopmat<float, gl_ScopeWorkgroup, BM, BN, gl_MatrixUseAccumulator>(0.f);
+
+    // unroll full groups of K tiles for short sequences
+    const uint unroll_end = UNROLL_K > 1 ? (p.K & ~(BK * UNROLL_K - 1u)) : 0u;
+    uint k = 0;
+    [[dont_unroll]] for (; k < unroll_end; k += BK * UNROLL_K)
+    {
+        [[unroll]] for (uint i = 0; i < UNROLL_K; i++)
+        {
+            const uint kk = k + i * BK;
+            coopMatLoadTensorNV(A, A_blob_data, 0, sliceTensorLayoutNV(layout_a, int(row), BM, int(kk), BK));
+            coopMatLoadTensorNV(B, B_blob_data, 0, sliceTensorLayoutNV(layout_b, int(col), BN, int(kk), BK), transpose_b);
+            sum = coopMatMulAdd(A, B, sum);
+        }
+    }
+
+    // remaining K tiles, or all tiles when UNROLL_K is 1
+    [[dont_unroll]] for (; k < p.K; k += BK)
+    {
+        coopMatLoadTensorNV(A, A_blob_data, 0, sliceTensorLayoutNV(layout_a, int(row), BM, int(k), BK));
+        coopMatLoadTensorNV(B, B_blob_data, 0, sliceTensorLayoutNV(layout_b, int(col), BN, int(k), BK), transpose_b);
+        sum = coopMatMulAdd(A, B, sum);
+    }
+
+    // discard stores past the last output row
+    tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> layout_out = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+    layout_out = setTensorLayoutDimensionNV(layout_out, p.M, p.N);
+    layout_out = setTensorLayoutStrideNV(layout_out, p.N & ~(BN - 1u), 1);
+
+    // convert to the bf16 A type for the store to avoid requiring a bf16 accumulator
+    coopmat<bfloat16_t, gl_ScopeWorkgroup, BM, BN, gl_MatrixUseA> result = coopmat<bfloat16_t, gl_ScopeWorkgroup, BM, BN, gl_MatrixUseA>(sum);
+    coopMatStoreTensorNV(result, top_blob_data, 0, sliceTensorLayoutNV(layout_out, int(row), BM, int(col), BN));
+}
