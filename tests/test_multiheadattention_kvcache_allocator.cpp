@@ -136,6 +136,11 @@ static int test_multiheadattention_kvcache_extractor(int cross)
             weights[i * (1 + 1024 + 32) + 1 + j * 32 + j] = i == 2 ? -1.f : 1.f;
     }
 
+#if __BIG_ENDIAN__
+    for (size_t i = 0; i < weights.size(); i++)
+        ncnn::swap_endianness_32(&weights[i]);
+#endif
+
     ncnn::Net net;
     net.opt.num_threads = 2;
     net.opt.use_vulkan_compute = false;
