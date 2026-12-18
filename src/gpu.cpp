@@ -4944,8 +4944,9 @@ static void inject_local_size_xyz(const uint32_t* code, size_t size, uint32_t lo
                 }
             }
         }
-        else if (op == 54 && inject_local_size_constants) // OpFunction
+        else if ((op == 4456 || op == 54) && inject_local_size_constants) // OpTypeCooperativeMatrixKHR or OpFunction
         {
+            // workgroup-scope cooperative matrices require the LocalSizeId constants before the type
             // adreno needs LocalSizeId to reference specialization constants
             if (uint_type_id == (uint32_t)-1)
             {
