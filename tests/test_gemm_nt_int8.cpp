@@ -534,12 +534,12 @@ int main()
     {
         const ncnn::GpuInfo& info = ncnn::get_gpu_info(ncnn::get_default_gpu_index());
         if (test_gemm_int8_zero_lanes(false, false) || test_gemm_int8_zero_lanes(false, true)
-            || test_gemm_int8_small_rows(0, false) || test_gemm_int8_small_rows(1, false))
+                || test_gemm_int8_small_rows(0, false) || test_gemm_int8_small_rows(1, false))
             return -1;
         if (info.support_int8_cooperative_matrix() && info.support_int8_arithmetic())
         {
             if (test_gemm_int8_zero_lanes(true, false) || test_gemm_int8_zero_lanes(true, true)
-                || test_gemm_int8_small_rows(0, true) || test_gemm_int8_small_rows(1, true))
+                    || test_gemm_int8_small_rows(0, true) || test_gemm_int8_small_rows(1, true))
                 return -1;
         }
         else
