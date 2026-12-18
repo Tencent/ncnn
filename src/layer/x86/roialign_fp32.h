@@ -1,6 +1,8 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
+namespace {
+
 // adapted from detectron2
 // https://github.com/facebookresearch/detectron2/blob/master/detectron2/layers/csrc/ROIAlign/ROIAlign_cpu.cpp
 template<typename T>
@@ -16,8 +18,10 @@ struct PreCalc
     T w4;
 };
 
+} // namespace
+
 template<typename T>
-void detectron2_pre_calc_for_bilinear_interpolate(
+static void detectron2_pre_calc_for_bilinear_interpolate(
     const int height,
     const int width,
     const int pooled_height,
@@ -120,7 +124,7 @@ void detectron2_pre_calc_for_bilinear_interpolate(
 }
 
 template<typename T>
-void original_pre_calc_for_bilinear_interpolate(
+static void original_pre_calc_for_bilinear_interpolate(
     const int height,
     const int width,
     const int pooled_height,

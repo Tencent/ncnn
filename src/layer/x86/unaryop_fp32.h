@@ -1,11 +1,11 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-namespace unaryop_x86_functor {
+namespace {
 
 #include "unaryop_functor.h"
 
-} // namespace unaryop_x86_functor
+} // namespace
 
 #if NCNN_RUNTIME_CPU && NCNN_FMA && __AVX__ && !__FMA__ && !__FMA4__
 int unaryop_fp32_fma(Mat& bottom_top_blob, int op_type, const Option& opt);
@@ -89,7 +89,6 @@ static int unaryop_fp32(Mat& bottom_top_blob, int op_type, const Option& opt)
         return unaryop_fp32_fma4(bottom_top_blob, op_type, opt);
 #endif
 
-    using namespace unaryop_x86_functor;
     if (op_type == UnaryOp::Operation_ABS)
         return unary_op_inplace<unary_op_abs>(bottom_top_blob, opt);
 

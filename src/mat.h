@@ -385,6 +385,9 @@ public:
 #else
     static const int n = 1;
 #endif // NCNN_BATCH
+
+private:
+    void release_data();
 };
 
 #if NCNN_VULKAN
@@ -1224,7 +1227,8 @@ NCNN_FORCEINLINE Mat::Mat(int _w, int _h, int _d, int _c, void* _data, size_t _e
 
 NCNN_FORCEINLINE Mat::~Mat()
 {
-    release();
+    // no need to reset fields on destruction
+    release_data();
 }
 
 NCNN_FORCEINLINE void Mat::fill(float _v)
@@ -1586,7 +1590,7 @@ NCNN_FORCEINLINE void Mat::addref()
         NCNN_XADD(refcount, 1);
 }
 
-NCNN_FORCEINLINE void Mat::release()
+NCNN_FORCEINLINE void Mat::release_data()
 {
     if (refcount && NCNN_XADD(refcount, -1) == 1)
     {
@@ -1595,6 +1599,11 @@ NCNN_FORCEINLINE void Mat::release()
         else
             fastFree(data);
     }
+}
+
+NCNN_FORCEINLINE void Mat::release()
+{
+    release_data();
 
     data = 0;
 

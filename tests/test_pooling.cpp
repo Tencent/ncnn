@@ -77,6 +77,10 @@ static int test_pooling_0()
         }
     }
 
+    // exercise the generic packed offset table on cpus without avx
+    if (test_pooling(9, 9, 8, 0, 5, 1, 0, 0, 0, 0, 0, 0) != 0)
+        return -1;
+
     // generic kernel geometry is independent of padding and channel packing
     static const int geometry[][3] = {
         {2, 1, 0},

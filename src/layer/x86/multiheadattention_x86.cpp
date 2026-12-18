@@ -994,14 +994,14 @@ int MultiHeadAttention_x86::forward(const std::vector<Mat>& bottom_blobs, std::v
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int i = 0; i < num_heads; i++)
     {
-        std::vector<Mat> qk_bottom_blobs(2);
+        std::vector<Mat> qk_bottom_blobs(attn_mask ? 3 : 2);
         qk_bottom_blobs[0] = q_affine.row_range(i * embed_dim_per_head, embed_dim_per_head);
         qk_bottom_blobs[1] = kv_cache ? cached_xk_blob.channel(i) : k_affine.row_range(i * embed_dim_per_head, embed_dim_per_head);
         if (attn_mask)
         {
             const int mask_channel = attn_mask_blob_unpacked.c == 1 ? 0 : i;
             const Mat& maskm = attn_mask_blob_unpacked.dims == 3 ? attn_mask_blob_unpacked.channel(mask_channel) : attn_mask_blob_unpacked;
-            qk_bottom_blobs.push_back(maskm);
+            qk_bottom_blobs[2] = maskm;
         }
         std::vector<Mat> qk_top_blobs(1);
         qk_top_blobs[0] = qk_cross.row_range(i * src_seqlen, src_seqlen);
