@@ -337,12 +337,78 @@ static int test_gemm_bf16_fallback_columns()
     return ret;
 }
 
+static int test_gemm_bf16_cm2(int M, int N, int K, int A_h = 0)
+{
+    std::vector<ncnn::Mat> a(1);
+    if (A_h)
+        a[0].create(K, A_h, M);
+    else
+        a[0].create(K, M);
+
+    // one exact integer product per K tile
+    a[0].fill(0.f);
+    for (int i = 0; i < M; i++)
+    {
+        float* ptr = A_h ? (float*)a[0].channel(i) : a[0].row(i);
+        for (int k = 0; k < K; k += 64)
+            ptr[k + (i + k / 64) % 64] = k % 128 == 0 ? 1.f : -2.f;
+    }
+
+    std::vector<ncnn::Mat> weights(1, ncnn::Mat(K, N));
+    for (int j = 0; j < N; j++)
+    {
+        float* ptr = weights[0].row(j);
+        for (int k = 0; k < K; k++)
+            ptr[k] = (float)((j * 3 + k * 7) % 17 - 8);
+    }
+
+    ncnn::ParamDict pd;
+    pd.set(3, 1);
+    pd.set(5, 1);
+    pd.set(6, 1);
+    pd.set(8, N);
+    pd.set(9, K);
+    pd.set(10, -1);
+
+    ncnn::Option opt = gemm_bf16_option();
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = true;
+
+    int ret = compare_gemm_bf16_gpu(pd, weights, a, opt);
+    if (ret != 0)
+    {
+        fprintf(stderr, "test_gemm_bf16_cm2 failed M=%d N=%d K=%d A_h=%d\n", M, N, K, A_h);
+    }
+
+    return ret;
+}
+
+static int test_gemm_bf16_cm2()
+{
+    return 0
+           || test_gemm_bf16_cm2(1, 1024, 1024)
+           // both M tiles and the remainder of the unrolled K loop
+           || test_gemm_bf16_cm2(32, 1024, 896)
+           || test_gemm_bf16_cm2(33, 1024, 896)
+           || test_gemm_bf16_cm2(65, 896, 896)
+           || test_gemm_bf16_cm2(132, 1024, 896)
+           // the first row of each channel, with cstep larger than K
+           || test_gemm_bf16_cm2(4, 1024, 896, 2);
+}
+
 static int test_gemm_bf16_gpu()
 {
     if (ncnn::get_gpu_count() == 0)
         return 0;
 
     const ncnn::GpuInfo& info = ncnn::get_gpu_info();
+    if (info.support_VK_NV_cooperative_matrix2() && info.support_bf16_storage() && info.support_bf16_cooperative_matrix())
+    {
+        int ret = test_gemm_bf16_cm2();
+        if (ret != 0)
+            return ret;
+    }
+
     if (!info.support_bf16_packed() || !info.support_cooperative_matrix() || !info.support_fp16_arithmetic())
         return 0;
 
