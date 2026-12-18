@@ -260,16 +260,25 @@ static int test_extractor_kvcache()
            ;
 }
 
-static int test_kvcache_branch(int use_packing_layout)
+static int test_kvcache_branch(int use_packing_layout, int storage_type)
 {
     ncnn::Net net;
     net.opt.use_vulkan_compute = false;
     net.opt.use_packing_layout = use_packing_layout;
-    net.opt.use_fp16_storage = false;
+    net.opt.use_fp16_packed = false;
+    net.opt.use_fp16_storage = storage_type == 3;
+    net.opt.use_fp16_arithmetic = false;
+    net.opt.use_bf16_storage = storage_type == 1;
     net.opt.num_threads = 2;
     if (net.load_param_mem(sdpa_param) != 0)
         return -1;
     net.load_model((const unsigned char*)empty_model);
+
+    const ncnn::Layer* sdpa = net.layers().back();
+    if (storage_type == 1 && !sdpa->support_bf16_storage)
+        return 0;
+    if (storage_type == 3 && !sdpa->support_fp16_storage)
+        return 0;
 
     ncnn::Mat key[2];
     ncnn::Mat value[2];
@@ -277,9 +286,15 @@ static int test_kvcache_branch(int use_packing_layout)
     if (run_sdpa_step(net, output, key[0], value[0], 13, 0, 0, 0, 0) != 0)
         return -1;
 
+    const int elembits = storage_type == 0 ? 32 : 16;
+    if (key[0].elembits() != elembits || value[0].elembits() != elembits)
+        return -1;
+
     key[1] = ncnn::clone_kvcache(key[0]);
     value[1] = ncnn::clone_kvcache(value[0]);
     if (key[1].empty() || value[1].empty() || key[1].data == key[0].data || value[1].data == value[0].data)
+        return -1;
+    if (key[1].cstep != key[0].cstep || value[1].cstep != value[0].cstep)
         return -1;
 
     // interleave two continuations and compare with a replay of each branch
@@ -300,7 +315,7 @@ static int test_kvcache_branch(int use_packing_layout)
                 || run_sdpa_step(net, output, key[i], value[i], 1, 15, 3, 0, 1) != 0
                 || CompareMat(expected, output, 0.001f) != 0)
         {
-            fprintf(stderr, "test_kvcache_branch failed packing=%d branch=%d\n", use_packing_layout, i);
+            fprintf(stderr, "test_kvcache_branch failed packing=%d storage_type=%d branch=%d\n", use_packing_layout, storage_type, i);
             return -1;
         }
     }
@@ -391,7 +406,7 @@ static int test_kvcache_batch_rejected()
 #endif // NCNN_BATCH
 
 #if NCNN_VULKAN
-static int test_vulkan_extractor_kvcache(int use_fp16_storage, int mask_type)
+static int test_vulkan_extractor_kvcache(int use_fp16_storage, int mask_type, int num_kv_heads)
 {
     ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
     if (!vkdev)
@@ -415,13 +430,13 @@ static int test_vulkan_extractor_kvcache(int use_fp16_storage, int mask_type)
     ncnn::Mat key_cache;
     ncnn::Mat value_cache;
     std::vector<ncnn::Mat> reference_outputs;
-    int ret = run_extractor_kvcache(0, 1, reference_outputs, 0, 4, 2, 8, 6, 32, mask_type);
+    int ret = run_extractor_kvcache(0, 1, reference_outputs, 0, 4, num_kv_heads, 8, 6, 32, mask_type);
 
     int past_seqlen = 0;
     for (int i = 0; ret == 0 && i < append_count; i++)
     {
         ncnn::Mat output;
-        ret = run_sdpa_step(net, output, key_cache, value_cache, append_lengths[i], past_seqlen, i, 0, 1, 0, 4, 2, 8, 6, 32, mask_type);
+        ret = run_sdpa_step(net, output, key_cache, value_cache, append_lengths[i], past_seqlen, i, 0, 1, 0, 4, num_kv_heads, 8, 6, 32, mask_type);
         if (ret == 0 && CompareMat(reference_outputs[i], output, use_fp16_storage ? 0.01f : 0.001f) != 0)
             ret = -1;
 
@@ -429,7 +444,7 @@ static int test_vulkan_extractor_kvcache(int use_fp16_storage, int mask_type)
     }
 
     if (ret != 0)
-        fprintf(stderr, "test_vulkan_extractor_kvcache failed fp16=%d mask=%d ret=%d\n", use_fp16_storage, mask_type, ret);
+        fprintf(stderr, "test_vulkan_extractor_kvcache failed fp16=%d mask=%d kvhead=%d ret=%d\n", use_fp16_storage, mask_type, num_kv_heads, ret);
 
     return ret;
 }
@@ -568,15 +583,24 @@ int main()
 {
     return 0
            || test_extractor_kvcache()
-           || test_kvcache_branch(0)
-           || test_kvcache_branch(1)
+           || test_kvcache_branch(0, 0)
+           || test_kvcache_branch(1, 0)
+#if NCNN_BF16
+           || test_kvcache_branch(0, 1)
+           || test_kvcache_branch(1, 1)
+#endif // NCNN_BF16
+#if NCNN_ARM82
+           || test_kvcache_branch(0, 3)
+           || test_kvcache_branch(1, 3)
+#endif // NCNN_ARM82
            || test_kvcache_allocator_alias()
 #if NCNN_BATCH
            || test_kvcache_batch_rejected()
 #endif
 #if NCNN_VULKAN
-           || test_vulkan_extractor_kvcache(0, 0)
-           || test_vulkan_extractor_kvcache(1, 1)
+           || test_vulkan_extractor_kvcache(0, 0, 2)
+           || test_vulkan_extractor_kvcache(0, 0, 4)
+           || test_vulkan_extractor_kvcache(1, 1, 2)
            || test_external_vulkan_kvcache()
 #endif
            ;

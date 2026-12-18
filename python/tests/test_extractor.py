@@ -1,8 +1,10 @@
 # Copyright 2021 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
+import math
 import threading
 import time
+import weakref
 
 import pytest
 
@@ -150,21 +152,24 @@ def test_extractor_kvcache():
         "Input k_input 0 1 k\n"
         "Input v_input 0 1 v\n"
         "Input cache_input 0 2 past_k past_v\n"
-        "SDPA sdpa 5 3 q k v past_k past_v out out_k out_v 7=1\n"
+        "SDPA sdpa 5 3 q k v past_k past_v out out_k out_v 6=0.125 7=1\n"
     ) == 0
     assert net.load_model(ncnn.DataReaderFromEmpty()) == 0
 
     key = value = None
-    for length in (5, 1):
+    for start, length in ((0, 5), (5, 1)):
         with net.create_extractor() as ex:
             ex.set_kvcache_max_seqlen_hint(32)
             q = ncnn.Mat((8, length, 2))
-            kv = ncnn.Mat((8, length, 1))
-            q.fill(0.0)
-            kv.fill(float(length))
+            k = ncnn.Mat((8, length, 1))
+            v = ncnn.Mat((8, length, 1))
+            q.fill(1.0)
+            for i in range(length):
+                k.row_range(i, 1).fill((start + i) * 0.25)
+                v.row_range(i, 1).fill(float(start + i + 1))
             ex.input("q", q)
-            ex.input("k", kv)
-            ex.input("v", kv)
+            ex.input("k", k)
+            ex.input("v", v)
             if key is not None:
                 ex.input("past_k", key)
                 ex.input("past_v", value)
@@ -177,4 +182,13 @@ def test_extractor_kvcache():
             key = ncnn.clone_kvcache(key)
 
     assert key.h == value.h == 6
-    assert abs(output[0] - 26.0 / 6) < 0.001
+    weights = [math.exp(i * 0.25) for i in range(6)]
+    expected = sum((i + 1) * w for i, w in enumerate(weights)) / sum(weights)
+    assert abs(output[0] - expected) < 0.001
+
+    allocator = ncnn.PoolAllocator()
+    allocator_ref = weakref.ref(allocator)
+    clone = ncnn.clone_kvcache(key, allocator)
+    del allocator
+    assert allocator_ref() is not None
+    assert clone.cstep == key.cstep

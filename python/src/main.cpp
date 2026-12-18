@@ -128,16 +128,19 @@ public:
     int custom_layer_registry_size;
 };
 
-static Mat extract_output(const Mat& feat, int type)
+static py::tuple extract_output(int ret, const Mat& feat, int type)
 {
-    if (type == 1)
-        return feat;
+    if (ret != 0 || feat.empty() || type == 1)
+        return py::make_tuple(ret, Mat(feat));
 
     // keep reserved rows when copying a cache out of an extractor
+    Mat output;
     if (feat.dims == 3 && feat.cstep * feat.elemsize > ncnn::alignSize((size_t)feat.w * feat.h * feat.elemsize, 16))
-        return ncnn::clone_kvcache(feat);
+        output = ncnn::clone_kvcache(feat);
+    else
+        output = feat.clone();
 
-    return feat.clone();
+    return py::make_tuple(output.empty() ? -100 : 0, Mat(output));
 }
 
 PYBIND11_MODULE(ncnn, m)
@@ -980,7 +983,7 @@ PYBIND11_MODULE(ncnn, m)
     .value("PIXEL_BGRA2GRAY", ncnn::Mat::PixelType::PIXEL_BGRA2GRAY)
     .value("PIXEL_BGRA2RGBA", ncnn::Mat::PixelType::PIXEL_BGRA2RGBA);
 
-    m.def("clone_kvcache", &ncnn::clone_kvcache, py::arg("cache"), py::arg("allocator") = nullptr);
+    m.def("clone_kvcache", &ncnn::clone_kvcache, py::arg("cache"), py::arg("allocator") = nullptr, py::keep_alive<0, 2>());
 
     py::class_<Extractor>(m, "Extractor")
     .def("__enter__", [](Extractor& ex) -> Extractor& { return ex; })
@@ -1004,7 +1007,7 @@ PYBIND11_MODULE(ncnn, m)
             py::gil_scoped_release release;
             ret = ex.extract(blob_name, feat, type);
         }
-        return py::make_tuple(ret, extract_output(feat, type));
+        return extract_output(ret, feat, type);
     },
     py::arg("blob_name"), py::arg("type") = 0)
 #endif
@@ -1018,7 +1021,7 @@ PYBIND11_MODULE(ncnn, m)
             py::gil_scoped_release release;
             ret = ex.extract(blob_index, feat, type);
         }
-        return py::make_tuple(ret, extract_output(feat, type));
+        return extract_output(ret, feat, type);
     },
     py::arg("blob_index"), py::arg("type") = 0);
 

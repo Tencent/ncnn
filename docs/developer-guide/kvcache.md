@@ -42,7 +42,7 @@ The caching strategy is fundamentally different for self-attention and cross-att
 
 Treat each K and V as an opaque handle. Feed the pair back to the same layer of the same network. Start with empty caches when changing the model, CPU instruction set, backend, storage precision or packing options. The buffers have no format tag and cannot serve as a portable file format.
 
-For a layer with `7=1`, the last two inputs carry past K and V. The first output is the attention result and the next two outputs carry updated K and V. The extractor skips ordinary input packing and casting on the two cache ports. The allocator only controls allocation lifetime and reuse.
+For a layer with `7=1`, the last two inputs carry past K and V. The first output is the attention result and the next two outputs carry updated K and V. The extractor skips ordinary packing and casting on the two CPU cache ports. Vulkan keeps native pack1 caches and unpacks a pack4 cache uploaded from a host `Mat`. The allocator only controls allocation lifetime and reuse.
 
 Use `ex.extract(index, cache, 1)` for cache outputs. This preserves storage precision, allocator and capacity. Direct C++ extraction of these outputs also preserves the layout with the default type. Python tuple extraction makes a copy by default. Pass `type=1` in a decode loop to reuse the buffers.
 
@@ -352,7 +352,7 @@ if (other_k.empty() || other_v.empty())
     return -100;
 ```
 
-`clone_kvcache` copies the entire CPU allocation including its reserved rows. An ordinary `Mat::clone()` may omit part of the final packed panel. Pass the destination session allocator as the second argument if needed. The same helper is available in Python.
+`clone_kvcache` copies the entire CPU allocation including its reserved rows. An ordinary `Mat::clone()` may omit part of the final packed panel. Pass the destination session allocator as the second argument if needed. In Python, the returned `Mat` keeps a reference to that allocator. Keep the allocator alive separately if other handles share the same storage.
 
 For multi-token prediction or speculative decoding on a single CPU branch, save the prefix length before verification. Supply the appropriate attention mask for the proposed tokens. After verification, shorten each updated self-attention pair to the accepted prefix before appending again.
 
@@ -378,13 +378,13 @@ On NEON, a K element at token `j` and dimension `d` occupies offset `(j / 4) * 4
 
 ### tiled attention
 
-The ARM kernel groups query rows belonging to one KV head. During prefill, a tile normally holds adjacent tokens. During grouped-query decode, the same tile holds up to four query heads. The query length and the appended KV length may differ. Each row selects its own mask row, with optional head broadcasting.
+The ARM kernel groups query rows belonging to one KV head. During prefill, a tile normally holds adjacent tokens. During grouped-query decode, the same tile holds up to four query heads. The query length and the appended KV length may differ. A mask can share one row across queries or one channel across heads. A finite offset shared by every key in a row cancels in softmax. A one-dimensional mask of length equal to the key count applies across keys, including when the query and key counts match.
 
 For every key tile the kernel computes scaled scores, adds the mask and updates the running maximum `m`. It rescales the old exponential sum and weighted output by `exp(old_m - m)`, adds the current tile contributions and normalizes once after the last tile. All three running quantities use FP32. FP16 storage yields FP16 output. FP32 and BF16 storage yield FP32 output.
 
-The temporary storage per active ARM worker is `4 * (head_dim + tile_n + value_dim)` floats plus allocation alignment. It contains the scaled query, the current score tile and the output accumulator. No full query-by-key score matrix is required. The INT8 GEMM path remains separate.
+Each active ARM worker reserves `TILE_M * (head_dim + TILE_N + value_dim)` floats plus allocation alignment. `TILE_M` is one when a KV head serves a single query row and four otherwise. The workspace holds the scaled query, the current score tile and the output accumulator. No full query-by-key score matrix is required. The INT8 GEMM path remains separate.
 
-On x86, prefill and decode consume the same native panels. Short appends use the source row directly. Decode reserves at most one workspace per active task or worker. A full OpenMP team can serve a small number of tasks without indexing a small workspace by a large thread id. SimpleOMP limits the team to the task count.
+On x86, prefill and decode consume the same native panels. Single-token appends read the source row directly. Chunks shorter than a panel use the tile packers serially per head and can span two panels. Larger appends distribute panels across workers. Decode reserves at most one workspace per active task or worker. A full OpenMP team can serve a small number of tasks without indexing a small workspace by a large thread id. SimpleOMP limits the team to the task count.
 
 ### extending the backend
 

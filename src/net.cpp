@@ -1127,8 +1127,8 @@ int NetPrivate::do_forward_layer(const Layer* layer, std::vector<VkMat>& blob_ma
                 bottom_blobs[i] = bottom_blob_ref;
             }
 
-            // the last two inputs carry the previous cache in its native layout
-            if (i + 2 >= bottom_blobs.size() && is_kvcache_layer(layer))
+            // native caches are pack1, a cache uploaded from mat may need unpacking
+            if (i + 2 >= bottom_blobs.size() && is_kvcache_layer(layer) && bottom_blobs[i].elempack == 1)
                 continue;
 
             int ret = convert_layout(bottom_blobs[i], layer, cmd, opt);

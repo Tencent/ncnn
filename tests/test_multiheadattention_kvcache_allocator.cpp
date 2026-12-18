@@ -128,12 +128,12 @@ static int test_multiheadattention_kvcache_extractor(int cross)
                         "Input cache_input 0 2 past_k past_v\n"
                         "MultiHeadAttention mha 3 3 q past_k past_v out out_k out_v 0=32 1=4 2=1024 7=1\n";
 
-    // identity projections
+    // identity projections except for v = -x
     std::vector<float> weights(4 * (1 + 1024 + 32), 0.f);
     for (int i = 0; i < 4; i++)
     {
         for (int j = 0; j < 32; j++)
-            weights[i * (1 + 1024 + 32) + 1 + j * 32 + j] = 1.f;
+            weights[i * (1 + 1024 + 32) + 1 + j * 32 + j] = i == 2 ? -1.f : 1.f;
     }
 
     ncnn::Net net;
@@ -148,8 +148,7 @@ static int test_multiheadattention_kvcache_extractor(int cross)
     ncnn::UnlockedPoolAllocator allocator;
     ncnn::Mat key;
     ncnn::Mat value;
-    ncnn::Mat k = RandomMat(32, 7);
-    ncnn::Mat expected;
+    ncnn::Mat x = RandomMat(32, cross ? 7 : 3);
     for (int i = 0; i < 3; i++)
     {
         ncnn::Extractor ex = net.create_extractor();
@@ -157,9 +156,12 @@ static int test_multiheadattention_kvcache_extractor(int cross)
         if (i == 2)
             ex.set_kvcache_allocator(&allocator);
 
-        ex.input("q", RandomMat(32, 1));
+        ex.input("q", cross ? RandomMat(32, 1) : x.row_range(i, 1));
         if (cross)
-            ex.input("k", k);
+        {
+            // later encoder inputs must not replace the cached projections
+            ex.input("k", i == 0 ? x : RandomMat(32, 7));
+        }
         if (i > 0)
         {
             ex.input("past_k", key);
@@ -170,19 +172,29 @@ static int test_multiheadattention_kvcache_extractor(int cross)
         const void* value_data = value.data;
         if (ex.extract("out_k", key) != 0 || ex.extract("out_v", value) != 0)
             return -1;
-        if (key.h != (cross ? 7 : i + 1) || value.h != key.h)
-            return -1;
         if (i == 1 && (key.data != key_data || value.data != value_data))
             return -1;
         if (i == 2 && (key.allocator != &allocator || value.allocator != &allocator))
             return -1;
-        if (cross)
+
+        const int seqlen = cross ? 7 : i + 1;
+        ncnn::Mat expected_key(8, seqlen, 4);
+        ncnn::Mat expected_value(8, seqlen, 4);
+        for (int q = 0; q < 4; q++)
         {
-            if (i == 0)
-                expected = key.clone();
-            else if (CompareMat(expected, key, 0.001f) != 0 || CompareMat(expected, value, 0.001f) != 0)
-                return -1;
+            ncnn::Mat k = expected_key.channel(q);
+            ncnn::Mat v = expected_value.channel(q);
+            for (int j = 0; j < seqlen; j++)
+            {
+                for (int d = 0; d < 8; d++)
+                {
+                    k.row(j)[d] = x.row(j)[q * 8 + d];
+                    v.row(j)[d] = -x.row(j)[q * 8 + d];
+                }
+            }
         }
+        if (CompareMat(expected_key, key, 0.001f) != 0 || CompareMat(expected_value, value, 0.001f) != 0)
+            return -1;
     }
 
     return 0;

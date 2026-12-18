@@ -518,13 +518,14 @@ int Whisper::transcribe(const std::vector<short>& samples, const char* lang, std
     for (;;)
     {
         std::vector<Result> candidates;
+        std::vector<std::vector<ncnn::Mat> > next_kvcache(beams.size());
 
         for (size_t i = 0; i < beams.size(); i++)
         {
             const Result& beam = beams[i];
 
             ncnn::Mat logits;
-            std::vector<ncnn::Mat> out_kvcache;
+            std::vector<ncnn::Mat>& out_kvcache = next_kvcache[i];
             if (step == 0)
             {
                 run_decoder_prefill(beam.ids, encoder_states, logits, out_kvcache);
@@ -555,8 +556,6 @@ int Whisper::transcribe(const std::vector<short>& samples, const char* lang, std
                 candidate.ids.push_back(next_id);
                 candidate.score = beam.score + next_id_score;
                 candidate.parent = i;
-                if (next_id != token_endoftext)
-                    candidate.kvcache = out_kvcache;
 
                 candidates.push_back(candidate);
             }
@@ -567,7 +566,6 @@ int Whisper::transcribe(const std::vector<short>& samples, const char* lang, std
             return a.score > b.score;
         });
 
-        std::vector<int> used(beams.size(), 0);
         beams.clear();
         for (size_t i = 0; i < candidates.size(); i++)
         {
@@ -580,21 +578,6 @@ int Whisper::transcribe(const std::vector<short>& samples, const char* lang, std
             else if (beams.size() < beam_size)
             {
                 beams.push_back(candidate);
-                if (used[candidate.parent])
-                {
-                    // only self attention appends to the decoder prefix
-                    Result& beam = beams.back();
-                    for (size_t j = 0; j < beam.kvcache.size(); j++)
-                    {
-                        if (beam.kvcache[j].h == (int)beam.ids.size() - 1)
-                        {
-                            beam.kvcache[j] = ncnn::clone_kvcache(beam.kvcache[j]);
-                            if (beam.kvcache[j].empty())
-                                return -100;
-                        }
-                    }
-                }
-                used[candidate.parent] = 1;
             }
         }
 
@@ -608,6 +591,28 @@ int Whisper::transcribe(const std::vector<short>& samples, const char* lang, std
         if (finished_beams.size() >= max_candidates)
         {
             break;
+        }
+
+        // only surviving siblings need independent self attention caches
+        bool used[beam_size] = {};
+        for (size_t i = 0; i < beams.size(); i++)
+        {
+            Result& beam = beams[i];
+            beam.kvcache = next_kvcache[beam.parent];
+            if (!used[beam.parent])
+            {
+                used[beam.parent] = true;
+                continue;
+            }
+
+            // each whisper decoder block has self k/v followed by cross k/v
+            for (size_t j = 0; j < beam.kvcache.size(); j += 4)
+            {
+                beam.kvcache[j] = ncnn::clone_kvcache(beam.kvcache[j]);
+                beam.kvcache[j + 1] = ncnn::clone_kvcache(beam.kvcache[j + 1]);
+                if (beam.kvcache[j].empty() || beam.kvcache[j + 1].empty())
+                    return -100;
+            }
         }
     }
 
