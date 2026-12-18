@@ -384,7 +384,9 @@ For every key tile the kernel computes scaled scores, adds the mask and updates 
 
 Each active ARM worker reserves `TILE_M * (head_dim + TILE_N + value_dim)` floats plus allocation alignment. `TILE_M` is one when a KV head serves a single query row and four otherwise. The workspace holds the scaled query, the current score tile and the output accumulator. No full query-by-key score matrix is required. The INT8 GEMM path remains separate.
 
-On x86, prefill and decode consume the same native panels. Single-token appends read the source row directly. Chunks shorter than a panel use the tile packers serially per head and can span two panels. Larger appends distribute panels across workers. Decode reserves at most one workspace per active task or worker. A full OpenMP team can serve a small number of tasks without indexing a small workspace by a large thread id. SimpleOMP limits the team to the task count.
+On x86, prefill and decode consume the same native panels. Single-token appends read the source row directly. Chunks shorter than a panel use the tile packers serially per head and can span two panels. Larger appends distribute panels across workers.
+
+ARM and x86 linear caches skip OpenMP for appends of fewer than four tokens or a single KV head. ARM also does this for packed K. During decode, both backends keep the full OpenMP team and reserve one workspace per task or worker, whichever is fewer. When each task has its own workspace, the task index selects the slot. SimpleOMP limits the team to the task count. ARM runs a single attention task directly.
 
 ### extending the backend
 

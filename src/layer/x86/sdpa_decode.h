@@ -30,18 +30,6 @@ static int sdpa_decode_get_optimal_tile_q(int num_query_heads_per_kv_head)
     return 1;
 }
 
-static int sdpa_get_num_threads(int num_threads, int num_tasks)
-{
-#if NCNN_SIMPLEOMP
-    // simpleomp keeps a fixed pool, a smaller team only wakes fewer threads
-    return std::min(std::max(num_threads, 1), num_tasks);
-#else
-    // keep the full team for the next parallel region
-    (void)num_tasks;
-    return std::max(num_threads, 1);
-#endif
-}
-
 static int sdpa_decode_get_optimal_tile_n(int head_dim, int value_dim, int key_seqlen, int query_storage_size, int key_storage_size, int value_storage_size, int mask_storage_size, int TILE_Q)
 {
 #if __AVX512F__

@@ -74,3 +74,23 @@ static void sdpa_append_key(const Mat& key, Mat& cache, int past_seqlen)
     }
 }
 #endif // __ARM_NEON
+
+static inline void sdpa_append_kvcache_head(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int q, int past_seqlen, bool packed_key)
+{
+    Mat key_head = cached_key.channel(q);
+    Mat value_head = cached_value.channel(q);
+#if __ARM_NEON
+    if (packed_key)
+    {
+        if (cur_key.elembits() == 32)
+            sdpa_append_key<float>(cur_key.channel(q), key_head, past_seqlen);
+        else
+            sdpa_append_key<unsigned short>(cur_key.channel(q), key_head, past_seqlen);
+    }
+    else
+#endif // __ARM_NEON
+    {
+        memcpy(key_head.row<unsigned char>(past_seqlen), cur_key.channel(q), (size_t)cur_key.w * cur_key.h * cur_key.elemsize);
+    }
+    memcpy(value_head.row<unsigned char>(past_seqlen), cur_value.channel(q), (size_t)cur_value.w * cur_value.h * cur_value.elemsize);
+}

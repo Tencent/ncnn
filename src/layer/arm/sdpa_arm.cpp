@@ -226,26 +226,21 @@ int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
         if (retv != 0)
             return retv;
 
-        const int nT = cur_seqlen >= 4 ? std::min(opt.num_threads, num_group) : 1;
-        #pragma omp parallel for num_threads(nT)
-        for (int q = 0; q < num_group; q++)
+        if (cur_seqlen < 4 || num_group == 1 || opt.num_threads == 1)
         {
-            Mat key_head = cached_key.channel(q);
-            Mat value_head = cached_value.channel(q);
-#if __ARM_NEON
-            if (packed_key)
+            for (int q = 0; q < num_group; q++)
             {
-                if (cur_key.elembits() == 32)
-                    sdpa_append_key<float>(cur_key.channel(q), key_head, past_seqlen);
-                else
-                    sdpa_append_key<unsigned short>(cur_key.channel(q), key_head, past_seqlen);
+                sdpa_append_kvcache_head(cur_key, cur_value, cached_key, cached_value, q, past_seqlen, packed_key);
             }
-            else
-#endif // __ARM_NEON
+        }
+        else
+        {
+            const int nT = sdpa_get_num_threads(opt.num_threads, num_group);
+            #pragma omp parallel for num_threads(nT)
+            for (int q = 0; q < num_group; q++)
             {
-                memcpy(key_head.row<unsigned char>(past_seqlen), cur_key.channel(q), (size_t)embed_dim * cur_seqlen * cur_key.elemsize);
+                sdpa_append_kvcache_head(cur_key, cur_value, cached_key, cached_value, q, past_seqlen, packed_key);
             }
-            memcpy(value_head.row<unsigned char>(past_seqlen), cur_value.channel(q), (size_t)out_embed_dim * cur_seqlen * cur_value.elemsize);
         }
 
         key = cached_key;

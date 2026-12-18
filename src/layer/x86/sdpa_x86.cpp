@@ -153,6 +153,14 @@ int SDPA_x86::destroy_pipeline(const Option& _opt)
     return 0;
 }
 
+static inline void sdpa_append_kvcache_head(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int q, int past_seqlen)
+{
+    Mat key_head = cached_key.channel(q);
+    Mat value_head = cached_value.channel(q);
+    memcpy(key_head.row<unsigned char>(past_seqlen), cur_key.channel(q), (size_t)cur_key.w * cur_key.h * cur_key.elemsize);
+    memcpy(value_head.row<unsigned char>(past_seqlen), cur_value.channel(q), (size_t)cur_value.w * cur_value.h * cur_value.elemsize);
+}
+
 int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& _opt) const
 {
 #if NCNN_BATCH
@@ -212,14 +220,21 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
         if (retv != 0)
             return retv;
 
-        const int nT = cur_seqlen >= 4 ? std::min(opt.num_threads, num_group) : 1;
-        #pragma omp parallel for num_threads(nT)
-        for (int q = 0; q < num_group; q++)
+        if (cur_seqlen < 4 || num_group == 1 || opt.num_threads == 1)
         {
-            Mat key_head = cached_key.channel(q);
-            Mat value_head = cached_value.channel(q);
-            memcpy(key_head.row<unsigned char>(past_seqlen), cur_key.channel(q), (size_t)embed_dim * cur_seqlen * cur_key.elemsize);
-            memcpy(value_head.row<unsigned char>(past_seqlen), cur_value.channel(q), (size_t)out_embed_dim * cur_seqlen * cur_value.elemsize);
+            for (int q = 0; q < num_group; q++)
+            {
+                sdpa_append_kvcache_head(cur_key, cur_value, cached_key, cached_value, q, past_seqlen);
+            }
+        }
+        else
+        {
+            const int nT = sdpa_get_num_threads(opt.num_threads, num_group);
+            #pragma omp parallel for num_threads(nT)
+            for (int q = 0; q < num_group; q++)
+            {
+                sdpa_append_kvcache_head(cur_key, cur_value, cached_key, cached_value, q, past_seqlen);
+            }
         }
 
         key = cached_key;

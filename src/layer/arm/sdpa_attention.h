@@ -150,10 +150,18 @@ static void sdpa_attention_1(const float* qptr, const Mat& key_head, const Mat& 
                     int d = 0;
                     for (; d + 3 < head_dim; d += 4)
                     {
-                        _s0 = sdpa_fmaq(_s0, sdpa_load4(pK), vld1q_dup_f32(pQ));
-                        _s1 = sdpa_fmaq(_s1, sdpa_load4(pK + 4), vld1q_dup_f32(pQ + 1));
-                        _s2 = sdpa_fmaq(_s2, sdpa_load4(pK + 8), vld1q_dup_f32(pQ + 2));
-                        _s3 = sdpa_fmaq(_s3, sdpa_load4(pK + 12), vld1q_dup_f32(pQ + 3));
+                        float32x4_t _q = vld1q_f32(pQ);
+#if __aarch64__
+                        _s0 = vfmaq_laneq_f32(_s0, sdpa_load4(pK), _q, 0);
+                        _s1 = vfmaq_laneq_f32(_s1, sdpa_load4(pK + 4), _q, 1);
+                        _s2 = vfmaq_laneq_f32(_s2, sdpa_load4(pK + 8), _q, 2);
+                        _s3 = vfmaq_laneq_f32(_s3, sdpa_load4(pK + 12), _q, 3);
+#else
+                        _s0 = vmlaq_lane_f32(_s0, sdpa_load4(pK), vget_low_f32(_q), 0);
+                        _s1 = vmlaq_lane_f32(_s1, sdpa_load4(pK + 4), vget_low_f32(_q), 1);
+                        _s2 = vmlaq_lane_f32(_s2, sdpa_load4(pK + 8), vget_high_f32(_q), 0);
+                        _s3 = vmlaq_lane_f32(_s3, sdpa_load4(pK + 12), vget_high_f32(_q), 1);
+#endif
                         pQ += 4;
                         pK += 16;
                     }
@@ -874,10 +882,18 @@ static void sdpa_attention_4(const float* qT, const Mat& key_head, const Mat& va
                 for (int j = 0; j < max_jj; j++)
                 {
                     float32x4_t _p = vld1q_f32(scoreT + j * 4);
-                    _o0 = sdpa_fmaq(_o0, _p, sdpa_load4_dup(pV));
-                    _o1 = sdpa_fmaq(_o1, _p, sdpa_load4_dup(pV + 1));
-                    _o2 = sdpa_fmaq(_o2, _p, sdpa_load4_dup(pV + 2));
-                    _o3 = sdpa_fmaq(_o3, _p, sdpa_load4_dup(pV + 3));
+                    float32x4_t _v = sdpa_load4(pV);
+#if __aarch64__
+                    _o0 = vfmaq_laneq_f32(_o0, _p, _v, 0);
+                    _o1 = vfmaq_laneq_f32(_o1, _p, _v, 1);
+                    _o2 = vfmaq_laneq_f32(_o2, _p, _v, 2);
+                    _o3 = vfmaq_laneq_f32(_o3, _p, _v, 3);
+#else
+                    _o0 = vmlaq_lane_f32(_o0, _p, vget_low_f32(_v), 0);
+                    _o1 = vmlaq_lane_f32(_o1, _p, vget_low_f32(_v), 1);
+                    _o2 = vmlaq_lane_f32(_o2, _p, vget_high_f32(_v), 0);
+                    _o3 = vmlaq_lane_f32(_o3, _p, vget_high_f32(_v), 1);
+#endif
                     pV += value_dim;
                 }
 
@@ -959,6 +975,66 @@ static void sdpa_attention_4(const float* qT, const Mat& key_head, const Mat& va
 }
 
 template<typename T, typename TO>
+static void sdpa_attention_tile(const Mat& query, const Mat& key_head, const Mat& value_head, const Mat& attn_mask_blob, Mat& top_blob, float scale, bool packed_key, int q0, int i, int max_ii, int TILE_N, float* qbuf)
+{
+    const int head_dim = query.w;
+    const int TILE_M = max_ii == 1 ? 1 : 4;
+    float* score = qbuf + TILE_M * head_dim;
+    float* out = score + TILE_M * TILE_N;
+
+    // prefill shares kv across tokens, decode shares kv across query heads
+    const T* qptrs[4];
+    const T* maskptrs[4];
+    TO* outptrs[4];
+    for (int ii = 0; ii < max_ii; ii++)
+    {
+        const int q = q0 + (i + ii) / query.h;
+        const int y = (i + ii) % query.h;
+        qptrs[ii] = query.channel(q).row<const T>(y);
+        maskptrs[ii] = sdpa_get_mask_ptr<T>(attn_mask_blob, q, y, key_head.h);
+        outptrs[ii] = top_blob.channel(q).row<TO>(y);
+    }
+
+    if (max_ii == 1)
+    {
+        for (int d = 0; d < head_dim; d++)
+            qbuf[d] = sdpa_cvt(qptrs[0][d]) * scale;
+
+        sdpa_attention_1<T, TO>(qbuf, key_head, value_head, maskptrs[0], outptrs[0], TILE_N, score, out, packed_key);
+        return;
+    }
+
+    for (int ii = max_ii; ii < 4; ii++)
+    {
+        qptrs[ii] = qptrs[0];
+        maskptrs[ii] = maskptrs[0];
+    }
+
+    int d = 0;
+#if __ARM_NEON
+    for (; d + 3 < head_dim; d += 4)
+    {
+        float32x4_t _q0 = vmulq_n_f32(sdpa_load4(qptrs[0] + d), scale);
+        float32x4_t _q1 = vmulq_n_f32(sdpa_load4(qptrs[1] + d), scale);
+        float32x4_t _q2 = vmulq_n_f32(sdpa_load4(qptrs[2] + d), scale);
+        float32x4_t _q3 = vmulq_n_f32(sdpa_load4(qptrs[3] + d), scale);
+        transpose4x4_ps(_q0, _q1, _q2, _q3);
+        vst1q_f32(qbuf + d * 4, _q0);
+        vst1q_f32(qbuf + d * 4 + 4, _q1);
+        vst1q_f32(qbuf + d * 4 + 8, _q2);
+        vst1q_f32(qbuf + d * 4 + 12, _q3);
+    }
+#endif // __ARM_NEON
+    for (; d < head_dim; d++)
+    {
+        for (int ii = 0; ii < 4; ii++)
+            qbuf[d * 4 + ii] = sdpa_cvt(qptrs[ii][d]) * scale;
+    }
+
+    sdpa_attention_4<T, TO>(qbuf, key_head, value_head, maskptrs, outptrs, TILE_N, score, out, packed_key, max_ii);
+}
+
+template<typename T, typename TO>
 static int sdpa_attention(const Mat& query, const Mat& key, const Mat& value, const Mat& attn_mask_blob, Mat& top_blob, float scale, bool packed_key, const Option& opt)
 {
     const int head_dim = query.w;
@@ -968,13 +1044,20 @@ static int sdpa_attention(const Mat& query, const Mat& key, const Mat& value, co
     const int TILE_M = rows == 1 ? 1 : 4;
     const int nn_i = (rows + TILE_M - 1) / TILE_M;
     const int num_tasks = key.c * nn_i;
-    const int nT = std::min(opt.num_threads, num_tasks);
+    const int nT = query.h == 1 ? sdpa_get_num_threads(opt.num_threads, num_tasks) : std::min(opt.num_threads, num_tasks);
+    const int num_workspaces = std::min(nT, num_tasks);
     const int TILE_N = sdpa_get_optimal_tile_n(value_dim, key.h);
 
-    // scaled query, scores and output accumulator for each worker
-    Mat workspace(TILE_M * (head_dim + TILE_N + value_dim), 1, nT, 4u, opt.workspace_allocator);
+    // scaled query, scores and output accumulator for each active task or worker
+    Mat workspace(TILE_M * (head_dim + TILE_N + value_dim), 1, num_workspaces, 4u, opt.workspace_allocator);
     if (workspace.empty())
         return -100;
+
+    if (num_tasks == 1)
+    {
+        sdpa_attention_tile<T, TO>(query, key.channel(0), value.channel(0), attn_mask_blob, top_blob, scale, packed_key, 0, 0, rows, TILE_N, workspace);
+        return 0;
+    }
 
     #pragma omp parallel for num_threads(nT)
     for (int task = 0; task < num_tasks; task++)
@@ -983,63 +1066,8 @@ static int sdpa_attention(const Mat& query, const Mat& key, const Mat& value, co
         const int i = task % nn_i * TILE_M;
         const int max_ii = std::min(rows - i, TILE_M);
 
-        float* qbuf = workspace.channel(get_omp_thread_num());
-        float* score = qbuf + TILE_M * head_dim;
-        float* out = score + TILE_M * TILE_N;
-
-        const Mat key_head = key.channel(g);
-        const Mat value_head = value.channel(g);
-
-        // prefill shares kv across tokens, decode shares kv across query heads
-        const T* qptrs[4];
-        const T* maskptrs[4];
-        TO* outptrs[4];
-        for (int ii = 0; ii < max_ii; ii++)
-        {
-            const int q = g * num_heads_per_group + (i + ii) / query.h;
-            const int y = (i + ii) % query.h;
-            qptrs[ii] = query.channel(q).row<const T>(y);
-            maskptrs[ii] = sdpa_get_mask_ptr<T>(attn_mask_blob, q, y, key.h);
-            outptrs[ii] = top_blob.channel(q).row<TO>(y);
-        }
-
-        if (max_ii == 1)
-        {
-            for (int d = 0; d < head_dim; d++)
-                qbuf[d] = sdpa_cvt(qptrs[0][d]) * scale;
-
-            sdpa_attention_1<T, TO>(qbuf, key_head, value_head, maskptrs[0], outptrs[0], TILE_N, score, out, packed_key);
-            continue;
-        }
-
-        for (int ii = max_ii; ii < 4; ii++)
-        {
-            qptrs[ii] = qptrs[0];
-            maskptrs[ii] = maskptrs[0];
-        }
-
-        int d = 0;
-#if __ARM_NEON
-        for (; d + 3 < head_dim; d += 4)
-        {
-            float32x4_t _q0 = vmulq_n_f32(sdpa_load4(qptrs[0] + d), scale);
-            float32x4_t _q1 = vmulq_n_f32(sdpa_load4(qptrs[1] + d), scale);
-            float32x4_t _q2 = vmulq_n_f32(sdpa_load4(qptrs[2] + d), scale);
-            float32x4_t _q3 = vmulq_n_f32(sdpa_load4(qptrs[3] + d), scale);
-            transpose4x4_ps(_q0, _q1, _q2, _q3);
-            vst1q_f32(qbuf + d * 4, _q0);
-            vst1q_f32(qbuf + d * 4 + 4, _q1);
-            vst1q_f32(qbuf + d * 4 + 8, _q2);
-            vst1q_f32(qbuf + d * 4 + 12, _q3);
-        }
-#endif // __ARM_NEON
-        for (; d < head_dim; d++)
-        {
-            for (int ii = 0; ii < 4; ii++)
-                qbuf[d * 4 + ii] = sdpa_cvt(qptrs[ii][d]) * scale;
-        }
-
-        sdpa_attention_4<T, TO>(qbuf, key_head, value_head, maskptrs, outptrs, TILE_N, score, out, packed_key, max_ii);
+        float* qbuf = workspace.channel(num_tasks <= nT ? task : get_omp_thread_num());
+        sdpa_attention_tile<T, TO>(query, key.channel(g), value.channel(g), attn_mask_blob, top_blob, scale, packed_key, g * num_heads_per_group, i, max_ii, TILE_N, qbuf);
     }
 
     return 0;
