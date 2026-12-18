@@ -233,6 +233,8 @@ static int test_matmul_16()
 
     ret |= test_matmul_transb(RandomMat(13, 7, 1), RandomMat(13, 19, 1));
     ret |= test_matmul_transb(RandomMat(13, 7, 5, 1), RandomMat(13, 19, 5, 1));
+    ret |= test_matmul_transb(RandomMat(13, 7, 1, 5), RandomMat(13, 19, 1, 5)); // d=1, c=5
+    ret |= test_matmul_transb(RandomMat(13, 7, 1, 1), RandomMat(13, 19, 1, 1)); // d=1, c=1
     return ret;
 }
 
