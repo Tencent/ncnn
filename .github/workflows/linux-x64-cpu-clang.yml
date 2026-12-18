@@ -75,11 +75,6 @@ jobs:
         cmake --build . -j $(nproc)
     - name: test-avx2
       run: cd build-avx2 && ctest --output-on-failure -j $(nproc)
-    - name: test runtime dispatch without AVX
-      run: |
-        sudo apt-get install -y qemu-user
-        cd build-avx2
-        bash ../tests/test_x86_noavx.sh avx512
     - name: build-avx
       env:
         CC: clang
@@ -110,6 +105,24 @@ jobs:
         cmake --build . -j $(nproc)
     - name: test-noint8
       run: cd build-noint8 && ctest --output-on-failure -j $(nproc)
+
+  linux-clang-noavx:
+    # the amd64v3 runtime libraries on ubuntu-26.04 require AVX2
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v7
+    - name: install qemu
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y qemu-user
+    - name: test runtime dispatch without AVX
+      env:
+        CC: clang-18
+        CXX: clang++-18
+      run: |
+        mkdir build && cd build
+        cmake -DNCNN_AVX2=ON -DNCNN_AVX512=ON -DNCNN_BUILD_TESTS=ON -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_BENCHMARK=OFF ..
+        bash ../tests/test_x86_noavx.sh avx512
 
   linux-clang-simplestl:
     runs-on: ubuntu-latest
