@@ -5,7 +5,33 @@ import subprocess
 
 import torch
 
-from common import blob, encode_weights, inputs, layer, pnnx, save_caffe
+from common import encode_weights, pnnx, save_caffe, weight_layer
+
+prototxt = """
+input: "data0" input_shape { dim: 1 dim: 4 dim: 7 dim: 8 }
+input: "data1" input_shape { dim: 1 dim: 4 }
+input: "data2" input_shape { dim: 1 dim: 4 dim: 7 }
+input: "data3" input_shape { dim: 4 }
+input: "data4" input_shape { dim: 7 dim: 8 }
+
+layer { name: "scale0" type: "Scale" bottom: "data0" top: "scale0" scale_param { axis: 0 num_axes: 0 bias_term: false } }
+layer { name: "scale1" type: "Scale" bottom: "data0" top: "scale1" scale_param { axis: 2 num_axes: 2 bias_term: false } }
+layer { name: "channel0" type: "Scale" bottom: "data0" top: "channel0" }
+layer { name: "channel1" type: "Scale" bottom: "data0" top: "channel1" scale_param { bias_term: true } }
+layer { name: "channel2" type: "Scale" bottom: "data1" top: "channel2" }
+layer { name: "channel3" type: "Scale" bottom: "data1" top: "channel3" scale_param { bias_term: true } }
+layer { name: "channel4" type: "Scale" bottom: "data2" top: "channel4" }
+layer { name: "channel5" type: "Scale" bottom: "data2" top: "channel5" scale_param { bias_term: true } }
+
+layer { name: "dynamic" type: "Scale" bottom: "data0" bottom: "data3" top: "dynamic" scale_param { axis: 1 bias_term: false } }
+layer { name: "spatial0" type: "Scale" bottom: "data0" top: "spatial0"
+    scale_param { axis: -2 num_axes: -1 bias_term: false } }
+layer { name: "spatial1" type: "Scale" bottom: "data0" top: "spatial1" scale_param { axis: -2 num_axes: -1 bias_term: true } }
+layer { name: "spatial2" type: "Scale" bottom: "data0" bottom: "data4" top: "spatial2"
+    scale_param { axis: -2 num_axes: -1 bias_term: false } }
+layer { name: "spatial3" type: "Scale" bottom: "data0" bottom: "data4" top: "spatial3"
+    scale_param { axis: -2 num_axes: -1 bias_term: true } }
+"""
 
 def test():
     torch.manual_seed(0)
@@ -14,51 +40,53 @@ def test():
     z = torch.rand(1, 4, 7)
     channel = torch.rand(4)
     spatial = torch.rand(7, 8)
-    proto = inputs([x.shape, y.shape, z.shape, channel.shape, spatial.shape])
-    weights = ''
-    a = []
 
-    for i, (axis, w) in enumerate([(0, torch.tensor(.7)), (2, torch.rand(7, 8))]):
-        name = 'scale%d' % i
-        params = 'scale_param { axis: %d num_axes: %d bias_term: false }' % (axis, w.ndim)
-        proto += layer(name, 'Scale', ['data0'], [name], params)
-        weights += layer(name, 'Scale', [], [], blob(w))
-        a.append(x * w)
+    w = torch.rand(4)
+    bias = torch.rand(4)
+    k = torch.rand(7, 8)
+    offset = torch.rand(7, 8)
+    weights = weight_layer("scale0", "Scale", torch.tensor(.7))
+    weights += weight_layer("scale1", "Scale", k)
+    weights += weight_layer("channel0", "Scale", w)
+    weights += weight_layer("channel1", "Scale", w, bias)
+    weights += weight_layer("channel2", "Scale", w)
+    weights += weight_layer("channel3", "Scale", w, bias)
+    weights += weight_layer("channel4", "Scale", w)
+    weights += weight_layer("channel5", "Scale", w, bias)
+    weights += weight_layer("spatial0", "Scale", k)
+    weights += weight_layer("spatial1", "Scale", k, offset)
+    weights += weight_layer("spatial3", "Scale", offset)
 
-    for i, value in enumerate((x, y, z)):
-        for bias in (False, True):
-            name = 'channel%d_%d' % (i, bias)
-            w = torch.rand(4)
-            b = torch.rand(4) - .5
-            params = 'scale_param { bias_term: true }' if bias else ''
-            proto += layer(name, 'Scale', ['data%d' % i], [name], params)
-            weights += layer(name, 'Scale', [], [], blob(w) + (blob(b) if bias else ''))
-            shape = (1, 4) + (1,) * (value.ndim - 2)
-            a.append(value * w.reshape(shape) + (b.reshape(shape) if bias else 0))
+    # reference inference
+    a = (
+        x * .7,
+        x * k,
+        x * w[:, None, None],
+        x * w[:, None, None] + bias[:, None, None],
+        y * w,
+        y * w + bias,
+        z * w[:, None],
+        z * w[:, None] + bias[:, None],
 
-    proto += layer('dynamic', 'Scale', ['data0', 'data3'], ['dynamic'], 'scale_param { axis: 1 bias_term: false }')
-    a.append(x * channel.reshape(1, 4, 1, 1))
+        x * channel[:, None, None],
+        x * k,
+        x * k + offset,
+        x * spatial,
+        x * spatial + offset,
+    )
 
-    for dynamic in (False, True):
-        for bias in (False, True):
-            name = 'spatial%d_%d' % (dynamic, bias)
-            w = spatial if dynamic else torch.rand(7, 8)
-            b = torch.rand(7, 8) - .5
-            bottom = ['data0', 'data4'] if dynamic else ['data0']
-            params = 'scale_param { axis: -2 num_axes: -1 bias_term: %s }' % str(bias).lower()
-            proto += layer(name, 'Scale', bottom, [name], params)
-            blobs = ('' if dynamic else blob(w)) + (blob(b) if bias else '')
-            if blobs:
-                weights += layer(name, 'Scale', [], [], blobs)
-            a.append(x * w + b if bias else x * w)
-
+    # save caffe
     weights = encode_weights(weights)
-    save_caffe("test_caffe_scale", proto, weights)
+    save_caffe("test_caffe_scale", prototxt, weights)
+
+    # caffe to pnnx and ncnn
     subprocess.run([pnnx, "test_caffe_scale.prototxt", "fp16=0"], check=True)
 
+    # pnnx inference
     import test_caffe_scale_pnnx
     b = test_caffe_scale_pnnx.test_inference()
 
+    # ncnn inference
     import test_caffe_scale_ncnn
     c = test_caffe_scale_ncnn.test_inference()
 
@@ -70,7 +98,8 @@ def test():
         if not torch.allclose(a0, b0, 1e-4, 1e-5) or not torch.allclose(a0, c0, 1e-4, 1e-5):
             return False
 
-    save_caffe("test_caffe_scale_fp16", proto, weights)
+    # ncnn fp16 inference
+    save_caffe("test_caffe_scale_fp16", prototxt, weights)
     subprocess.run([pnnx, "test_caffe_scale_fp16.prototxt", "fp16=1"], check=True)
 
     import test_caffe_scale_fp16_ncnn

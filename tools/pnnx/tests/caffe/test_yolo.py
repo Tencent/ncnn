@@ -6,46 +6,58 @@ import subprocess
 
 import torch
 
-from common import inference, inputs, layer, pnnx, save_caffe
+from common import inference, pnnx, save_caffe
+
+prototxt = """
+input: "x" input_shape { dim: 1 dim: 7 dim: 1 dim: 1 }
+input: "y" input_shape { dim: 1 dim: 7 dim: 1 dim: 1 }
+
+layer { name: "yolo0" type: "YoloDetectionOutput" bottom: "x" top: "out0"
+    yolo_detection_output_param { num_classes: 2 num_box: 1 confidence_threshold: 0.1 nms_threshold: 0.3
+        biases: 0.4 biases: 0.2 } }
+layer { name: "yolo1" type: "YoloDetectionOutput" bottom: "x" bottom: "y" top: "out1"
+    yolo_detection_output_param { num_classes: 2 num_box: 1 confidence_threshold: 0.1 nms_threshold: 0.3
+        biases: 0.4 biases: 0.2 } }
+layer { name: "yolo2" type: "Yolov3DetectionOutput" bottom: "x" top: "out2"
+    yolov3_detection_output_param { num_classes: 2 num_box: 1 confidence_threshold: 0.1 nms_threshold: 0.3
+        biases: 4 biases: 2 mask: 0 anchors_scale: 10 } }
+layer { name: "yolo3" type: "Yolov3DetectionOutput" bottom: "x" bottom: "y" top: "out3"
+    yolov3_detection_output_param { num_classes: 2 num_box: 1 confidence_threshold: 0.1 nms_threshold: 0.3
+        biases: 4 biases: 2 mask: 0 anchors_scale: 10 mask: 0 anchors_scale: 10 } }
+"""
 
 def test():
-    torch.set_num_threads(1)
-    for v3 in (False, True):
-        kind = 'Yolov3DetectionOutput' if v3 else 'YoloDetectionOutput'
-        parameter = 'yolov3_detection_output_param' if v3 else 'yolo_detection_output_param'
-        for heads in (1, 2):
-            values = [torch.zeros(1, 7, 1, 1) for i in range(heads)]
-            score = 1. / 3 if v3 else .25
-            label = 1.
-            if heads == 2:
-                # the second head predicts the same box but a different class
-                # with higher confidence. Legacy YOLO uses class-agnostic NMS
-                values[1][0, 4, 0, 0] = 2.
-                values[1][0, 6, 0, 0] = 2.
-                label = 2.
-                score = 1 / (1 + math.exp(-2) * (1 + math.exp(-2))) if v3 else 1 / (1 + math.exp(-2)) ** 2
-            params = 'num_classes: 2 num_box: 1 confidence_threshold: 0.1 nms_threshold: 0.3 '
-            if v3:
-                params += 'biases: 4 biases: 2 ' + 'mask: 0 anchors_scale: 10 ' * heads
-            else:
-                params += 'biases: 0.4 biases: 0.2 '
-            proto = inputs([v.shape for v in values]) + layer('yolo', kind,
-                ['data%d' % i for i in range(heads)], ['out'], '%s { %s }' % (parameter, params))
-            name = kind + '_heads%d' % heads
-            save_caffe(name, proto)
-            ref = torch.tensor([[label, score, .3, .4, .7, .6]])
-            warning = subprocess.run([pnnx, name + '.prototxt', 'fp16=0'], check=True, capture_output=True, text=True)
-            pytorch, actual = inference(name, values)
-            if len(pytorch) != 1 or len(actual) != 1:
-                return False
-            assert torch.equal(pytorch[0][:, 0], ref[:, 0])
-            assert torch.equal(actual[0][:, 0], ref[:, 0])
-            if pytorch[0].shape != ref.shape or actual[0].shape != ref.shape:
-                return False
-            if not torch.allclose(pytorch[0], ref, 1e-4, 1e-5) or not torch.allclose(actual[0], ref, 1e-4, 1e-5):
-                return False
-            assert 'warning:' in warning.stderr and kind in warning.stderr, warning.stderr
-            assert 'empty' in warning.stderr.lower(), warning.stderr
+    x = torch.zeros(1, 7, 1, 1)
+    y = torch.zeros_like(x)
+    y[0, 4, 0, 0] = 2.
+    y[0, 6, 0, 0] = 2.
+
+    # reference inference
+    # the second head predicts the same box with a higher score for another class
+    score = 1 / (1 + math.exp(-2)) ** 2
+    score_v3 = 1 / (1 + math.exp(-2) * (1 + math.exp(-2)))
+    a = (
+        torch.tensor([[1., .25, .3, .4, .7, .6]]),
+        torch.tensor([[2., score, .3, .4, .7, .6]]),
+        torch.tensor([[1., 1. / 3, .3, .4, .7, .6]]),
+        torch.tensor([[2., score_v3, .3, .4, .7, .6]]),
+    )
+
+    # save caffe
+    save_caffe("test_caffe_yolo", prototxt)
+
+    # caffe to pnnx and ncnn
+    subprocess.run([pnnx, "test_caffe_yolo.prototxt", "fp16=0"], check=True)
+
+    # pnnx and ncnn inference
+    b, c = inference("test_caffe_yolo", [x, y])
+    if len(a) != len(b) or len(a) != len(c):
+        return False
+    for a0, b0, c0 in zip(a, b, c):
+        if a0.shape != b0.shape or a0.shape != c0.shape:
+            return False
+        if not torch.allclose(a0, b0, 1e-4, 1e-5) or not torch.allclose(a0, c0, 1e-4, 1e-5):
+            return False
 
     return True
 

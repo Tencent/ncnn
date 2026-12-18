@@ -6,84 +6,140 @@ import subprocess
 import torch
 import torch.nn.functional as F
 
-from common import blob, encode_weights, inputs, layer, pnnx, save_caffe
+from common import encode_weights, pnnx, save_caffe, weight_layer
+
+prototxt = """
+input: "data0" input_shape { dim: 1 dim: 4 dim: 7 dim: 8 }
+input: "data1" input_shape { dim: 1 dim: 4 }
+input: "data2" input_shape { dim: 1 dim: 4 dim: 7 }
+
+layer { name: "signed" type: "Power" bottom: "data0" top: "x" power_param { scale: 2 shift: -1 } }
+layer { name: "prelu0" type: "PReLU" bottom: "x" top: "prelu0" prelu_param { channel_shared: false } }
+layer { name: "prelu1" type: "PReLU" bottom: "x" top: "prelu1" prelu_param { channel_shared: true } }
+
+layer { name: "affine0" type: "BN" bottom: "data0" top: "affine0" }
+layer { name: "affine1" type: "BN" bottom: "data1" top: "affine1" }
+layer { name: "affine2" type: "BN" bottom: "data2" top: "affine2" }
+
+layer { name: "norm0" type: "Normalize" bottom: "data0" top: "norm0"
+    norm_param { across_spatial: false channel_shared: false eps: 0.001 } }
+layer { name: "norm1" type: "Normalize" bottom: "data0" top: "norm1"
+    norm_param { across_spatial: false channel_shared: true eps: 0.001 } }
+layer { name: "norm2" type: "Normalize" bottom: "data0" top: "norm2"
+    norm_param { across_spatial: true channel_shared: false eps: 0.001 } }
+layer { name: "norm3" type: "Normalize" bottom: "data0" top: "norm3"
+    norm_param { across_spatial: true channel_shared: true eps: 0.001 } }
+layer { name: "norm4" type: "Normalize" bottom: "data1" top: "norm4"
+    norm_param { across_spatial: true channel_shared: true eps: 0.001 } }
+layer { name: "norm5" type: "Normalize" bottom: "data2" top: "norm5"
+    norm_param { across_spatial: true channel_shared: true eps: 0.001 } }
+
+layer { name: "mvn0" type: "MVN" bottom: "data0" top: "mvn0"
+    mvn_param { across_channels: false normalize_variance: false eps: 0.001 } }
+layer { name: "mvn1" type: "MVN" bottom: "data0" top: "mvn1"
+    mvn_param { across_channels: false normalize_variance: true eps: 0.001 } }
+layer { name: "mvn2" type: "MVN" bottom: "data0" top: "mvn2"
+    mvn_param { across_channels: true normalize_variance: false eps: 0.001 } }
+layer { name: "mvn3" type: "MVN" bottom: "data0" top: "mvn3"
+    mvn_param { across_channels: true normalize_variance: true eps: 0.001 } }
+layer { name: "mvn4" type: "MVN" bottom: "data1" top: "mvn4"
+    mvn_param { across_channels: true normalize_variance: true eps: 0.001 } }
+layer { name: "mvn5" type: "MVN" bottom: "data2" top: "mvn5"
+    mvn_param { across_channels: true normalize_variance: true eps: 0.001 } }
+
+layer { name: "bn0" type: "BatchNorm" bottom: "x" top: "bn0" batch_norm_param { eps: 0.001 } }
+layer { name: "scale0" type: "Scale" bottom: "bn0" top: "scale0" scale_param { axis: 1 num_axes: 1 bias_term: true } }
+layer { name: "bn1" type: "BatchNorm" bottom: "x" top: "bn1" batch_norm_param { eps: 0.001 } }
+layer { name: "scale1" type: "Scale" bottom: "bn1" top: "scale1" scale_param { axis: 1 num_axes: 1 bias_term: true } }
+layer { name: "conv" type: "Convolution" bottom: "x" top: "conv" convolution_param { num_output: 4 kernel_size: 3 pad: 1 } }
+layer { name: "bn2" type: "BatchNorm" bottom: "conv" top: "bn2" batch_norm_param { eps: 0.001 } }
+layer { name: "scale2" type: "Scale" bottom: "bn2" top: "scale2" scale_param { axis: 1 num_axes: 1 bias_term: true } }
+"""
+
+def normalize(x, dim):
+    return x / (x.square().sum(dim, keepdim=True) + .001).sqrt()
+
+def mvn(x, dim):
+    return (x - x.mean(dim, keepdim=True)) / (x.var(dim, unbiased=False, keepdim=True).sqrt() + .001)
 
 def test():
     torch.manual_seed(0)
-    values = [torch.rand(1, 4, 7, 8), torch.rand(1, 4), torch.rand(1, 4, 7)]
-    proto = inputs([v.shape for v in values])
-    proto += layer('signed', 'Power', ['data0'], ['x'], 'power_param { scale: 2 shift: -1 }')
-    x = values[0] * 2 - 1
-    weights = ''
-    a = []
+    x = torch.rand(1, 4, 7, 8)
+    y = torch.rand(1, 4)
+    z = torch.rand(1, 4, 7)
 
-    for shared in (False, True):
-        name = 'prelu%d' % shared
-        slope = torch.rand(1 if shared else 4)
-        proto += layer(name, 'PReLU', ['x'], [name], 'prelu_param { channel_shared: %s }' % str(shared).lower())
-        weights += layer(name, 'PReLU', [], [], blob(slope))
-        a.append(F.prelu(x, slope))
+    slope = torch.rand(4)
+    shared = torch.rand(1)
+    w = torch.tensor([-1.5, 0., .25, 2.])
+    bias = torch.tensor([.5, -.75, 1., -.25])
+    weights = weight_layer("prelu0", "PReLU", slope)
+    weights += weight_layer("prelu1", "PReLU", shared)
+    weights += weight_layer("affine0", "BN", w, bias)
+    weights += weight_layer("affine1", "BN", w, bias)
+    weights += weight_layer("affine2", "BN", w, bias)
 
-    for i, v in enumerate(values):
-        shape = (1, -1) + (1,) * (v.ndim - 2)
-        scale = torch.tensor([-1.5, 0., .25, 2.])
-        bias = torch.tensor([.5, -.75, 1., -.25])
-        name = 'affine%d' % i
-        bottom = ['data%d' % i]
-        proto += layer(name, 'BN', bottom, [name])
-        weights += layer(name, 'BN', [], [], blob(scale) + blob(bias))
-        a.append(v * scale.reshape(shape) + bias.reshape(shape))
+    weights += weight_layer("norm0", "Normalize", w)
+    weights += weight_layer("norm1", "Normalize", shared)
+    weights += weight_layer("norm2", "Normalize", w)
+    weights += weight_layer("norm3", "Normalize", shared)
+    weights += weight_layer("norm4", "Normalize", torch.tensor([-.75]))
+    weights += weight_layer("norm5", "Normalize", torch.tensor([1.25]))
 
-        for across in (False, True) if i == 0 else (True,):
-            dims = tuple(range(1, v.ndim)) if across else (1,)
-            scales = [torch.rand(4), torch.rand(1)] if i == 0 else [torch.tensor([-.75]), torch.tensor([1.25])]
-            for j, scale in enumerate(scales):
-                name = 'norm%d_%d_%d' % (i, across, j)
-                params = 'norm_param { across_spatial: %s channel_shared: %s eps: 0.001 }' % (
-                    str(across).lower(), str(scale.numel() == 1).lower())
-                proto += layer(name, 'Normalize', bottom, [name], params)
-                weights += layer(name, 'Normalize', [], [], blob(scale))
-                a.append(v / torch.sqrt(v.square().sum(dims, keepdim=True) + .001) * scale.reshape(shape))
+    mean = torch.rand(4)
+    var = torch.rand(4) + .5
+    scale = torch.rand(4)
+    offset = torch.rand(4)
+    kernel = torch.rand(4, 4, 3, 3) - .5
+    shift = torch.rand(4) - .5
+    weights += weight_layer("bn0", "BatchNorm", mean, var, torch.zeros(1))
+    weights += weight_layer("scale0", "Scale", scale, offset)
+    weights += weight_layer("bn1", "BatchNorm", mean, var, torch.tensor([2.]))
+    weights += weight_layer("scale1", "Scale", scale, offset)
+    weights += weight_layer("conv", "Convolution", kernel, shift)
+    weights += weight_layer("bn2", "BatchNorm", mean, var, torch.tensor([2.]))
+    weights += weight_layer("scale2", "Scale", scale, offset)
 
-            dims = tuple(range(1 if across else 2, v.ndim))
-            for variance in (False, True):
-                name = 'mvn%d_%d_%d' % (i, across, variance)
-                params = 'mvn_param { across_channels: %s normalize_variance: %s eps: 0.001 }' % (
-                    str(across).lower(), str(variance).lower())
-                proto += layer(name, 'MVN', bottom, [name], params)
-                y = v - v.mean(dims, keepdim=True)
-                if variance:
-                    y /= v.var(dims, unbiased=False, keepdim=True).sqrt() + .001
-                a.append(y)
+    # reference inference
+    signed = x * 2 - 1
+    conv = F.conv2d(signed, kernel, shift, padding=1)
+    a = (
+        F.prelu(signed, slope),
+        F.prelu(signed, shared),
+        x * w[:, None, None] + bias[:, None, None],
+        y * w + bias,
+        z * w[:, None] + bias[:, None],
 
-    mean, var = torch.rand(4), torch.rand(4) + .5
-    scale, bias = torch.rand(4), torch.rand(4)
-    for i, (factor, conv) in enumerate([(0., False), (2., False), (2., True)]):
-        bottom = 'x'
-        y = x
-        if conv:
-            w = torch.rand(4, 4, 3, 3) - .5
-            b = torch.rand(4) - .5
-            proto += layer('conv', 'Convolution', ['x'], ['conv'], 'convolution_param { num_output: 4 kernel_size: 3 pad: 1 }')
-            weights += layer('conv', 'Convolution', [], [], blob(w) + blob(b))
-            bottom = 'conv'
-            y = F.conv2d(x, w, b, padding=1)
-        bn = 'bn%d' % i
-        name = 'scale%d' % i
-        proto += layer(bn, 'BatchNorm', [bottom], [bn], 'batch_norm_param { eps: 0.001 }')
-        proto += layer(name, 'Scale', [bn], [name], 'scale_param { axis: 1 num_axes: 1 bias_term: true }')
-        weights += layer(bn, 'BatchNorm', [], [], blob(mean) + blob(var) + blob(torch.tensor([factor])))
-        weights += layer(name, 'Scale', [], [], blob(scale) + blob(bias))
-        m = 1. / factor if factor else 0.
-        a.append(F.batch_norm(y, mean * m, var * m, scale, bias, eps=.001))
+        normalize(x, 1) * w[:, None, None],
+        normalize(x, 1) * shared,
+        normalize(x, (1, 2, 3)) * w[:, None, None],
+        normalize(x, (1, 2, 3)) * shared,
+        normalize(y, 1) * -.75,
+        normalize(z, (1, 2)) * 1.25,
 
+        x - x.mean((2, 3), keepdim=True),
+        mvn(x, (2, 3)),
+        x - x.mean((1, 2, 3), keepdim=True),
+        mvn(x, (1, 2, 3)),
+        mvn(y, 1),
+        mvn(z, (1, 2)),
+
+        F.batch_norm(signed, mean * 0, var * 0, scale, offset, eps=.001),
+        F.batch_norm(signed, mean / 2, var / 2, scale, offset, eps=.001),
+        F.batch_norm(conv, mean / 2, var / 2, scale, offset, eps=.001),
+    )
+
+    # save caffe
     weights = encode_weights(weights)
-    save_caffe("test_caffe_normalize_ops", proto, weights)
+    save_caffe("test_caffe_normalize_ops", prototxt, weights)
+
+    # caffe to pnnx and ncnn
     subprocess.run([pnnx, "test_caffe_normalize_ops.prototxt", "fp16=0"], check=True)
 
+    # pnnx inference
     import test_caffe_normalize_ops_pnnx
     b = test_caffe_normalize_ops_pnnx.test_inference()
 
+    # ncnn inference
     import test_caffe_normalize_ops_ncnn
     c = test_caffe_normalize_ops_ncnn.test_inference()
 
@@ -95,7 +151,8 @@ def test():
         if not torch.allclose(a0, b0, 1e-4, 1e-5) or not torch.allclose(a0, c0, 1e-4, 1e-5):
             return False
 
-    save_caffe("test_caffe_normalize_ops_fp16", proto, weights)
+    # ncnn fp16 inference
+    save_caffe("test_caffe_normalize_ops_fp16", prototxt, weights)
     subprocess.run([pnnx, "test_caffe_normalize_ops_fp16.prototxt", "fp16=1"], check=True)
 
     import test_caffe_normalize_ops_fp16_ncnn

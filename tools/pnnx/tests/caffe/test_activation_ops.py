@@ -6,65 +6,95 @@ import subprocess
 import torch
 import torch.nn.functional as F
 
-from common import input_layer, layer, pnnx, save_caffe
+from common import pnnx, save_caffe
+
+prototxt = """
+input: "data" input_shape { dim: 1 dim: 4 dim: 7 dim: 8 }
+layer { name: "signed" type: "Power" bottom: "data" top: "x" power_param { scale: 16 shift: -8 } }
+
+layer { name: "relu_default" type: "ReLU" bottom: "x" top: "relu_default" }
+layer { name: "relu_zero_slope" type: "ReLU" bottom: "x" top: "relu_zero_slope" relu_param { negative_slope: 0 engine: CAFFE } }
+layer { name: "relu_leaky" type: "ReLU" bottom: "x" top: "relu_leaky" relu_param { negative_slope: 0.2 engine: CAFFE } }
+layer { name: "elu_default" type: "ELU" bottom: "x" top: "elu_default" }
+layer { name: "elu" type: "ELU" bottom: "x" top: "elu" elu_param { alpha: 0.3 } }
+layer { name: "relu6" type: "ReLU6" bottom: "x" top: "relu6" }
+layer { name: "abs" type: "AbsVal" bottom: "x" top: "abs" }
+layer { name: "sigmoid" type: "Sigmoid" bottom: "x" top: "sigmoid" }
+layer { name: "tanh" type: "TanH" bottom: "x" top: "tanh" }
+layer { name: "sigmoid_engine" type: "Sigmoid" bottom: "x" top: "sigmoid_engine" sigmoid_param { engine: CAFFE } }
+layer { name: "tanh_engine" type: "TanH" bottom: "x" top: "tanh_engine" tanh_param { engine: CAFFE } }
+
+layer { name: "softmax_default" type: "Softmax" bottom: "x" top: "softmax_default" }
+layer { name: "softmax_engine" type: "Softmax" bottom: "x" top: "softmax_engine" softmax_param { axis: 2 engine: CAFFE } }
+layer { name: "softmax_parameter_scope" type: "Softmax" bottom: "x" top: "softmax_parameter_scope"
+    softmax_param { axis: 2 }
+    concat_param { axis: 1 }
+    slice_param { slice_dim: 3 } }
+layer { name: "softmax_negative_axis" type: "Softmax" bottom: "x" top: "softmax_negative_axis" softmax_param { axis: -1 } }
+
+layer { name: "bnll" type: "BNLL" bottom: "x" top: "bnll" }
+layer { name: "large" type: "Power" bottom: "x" top: "large" power_param { scale: 12.5 } }
+layer { name: "bnll_large" type: "BNLL" bottom: "large" top: "bnll_large" }
+layer { name: "threshold" type: "Threshold" bottom: "x" top: "threshold" threshold_param { threshold: 0.2 } }
+layer { name: "clip0" type: "ReLU" bottom: "x" top: "clip0" }
+layer { name: "shift0" type: "Power" bottom: "clip0" top: "shift0" power_param { shift: 0.0 } }
+layer { name: "boundary0" type: "Threshold" bottom: "shift0" top: "boundary0" threshold_param { threshold: 0.0 } }
+layer { name: "clip1" type: "ReLU" bottom: "x" top: "clip1" }
+layer { name: "shift1" type: "Power" bottom: "clip1" top: "shift1" power_param { shift: 0.25 } }
+layer { name: "boundary1" type: "Threshold" bottom: "shift1" top: "boundary1" threshold_param { threshold: 0.25 } }
+
+layer { name: "softplus_first" type: "BNLL" bottom: "x" top: "soft" }
+layer { name: "softplus_second" type: "BNLL" bottom: "soft" top: "soft" }
+layer { name: "threshold_first" type: "Threshold" bottom: "soft" top: "mask" threshold_param { threshold: 1 } }
+layer { name: "threshold_second" type: "Threshold" bottom: "mask" top: "mask" threshold_param { threshold: 0.5 } }
+layer { name: "multiply" type: "Eltwise" bottom: "soft" bottom: "mask" top: "masked" eltwise_param { operation: PROD } }
+layer { name: "flatten" type: "Flatten" bottom: "masked" top: "out" flatten_param { axis: 1 } }
+"""
 
 def test():
     torch.manual_seed(0)
-    x = torch.rand(1, 4, 7, 8)
-    proto = input_layer(x.shape)
-    a = []
+    x = torch.rand(1, 4, 7, 8) * 16 - 8
 
-    proto += layer('signed', 'Power', ['data'], ['x'], 'power_param { scale: 16 shift: -8 }')
-    x = x * 16 - 8
-    for name, kind, params, ref in [
-        ('relu_default', 'ReLU', '', F.relu(x)),
-        ('relu_zero_slope', 'ReLU', 'relu_param { negative_slope: 0 engine: CAFFE }', F.relu(x)),
-        ('relu_leaky', 'ReLU', 'relu_param { negative_slope: 0.2 engine: CAFFE }', F.leaky_relu(x, .2)),
-        ('elu_default', 'ELU', '', F.elu(x)),
-        ('softmax_default', 'Softmax', '', F.softmax(x, dim=1)),
-        ('softmax_engine', 'Softmax', 'softmax_param { axis: 2 engine: CAFFE }', F.softmax(x, dim=2)),
-        ('softmax_parameter_scope', 'Softmax',
-         'softmax_param { axis: 2 } concat_param { axis: 1 } slice_param { slice_dim: 3 }', F.softmax(x, dim=2)),
-        ('sigmoid_engine', 'Sigmoid', 'sigmoid_param { engine: CAFFE }', x.sigmoid()),
-        ('tanh_engine', 'TanH', 'tanh_param { engine: CAFFE }', x.tanh()),
-        ('softmax_negative_axis', 'Softmax', 'softmax_param { axis: -1 }', F.softmax(x, dim=-1)),
-        ('elu', 'ELU', 'elu_param { alpha: 0.3 }', F.elu(x, .3)),
-        ('relu6', 'ReLU6', '', F.relu6(x)),
-        ('abs', 'AbsVal', '', x.abs()),
-        ('sigmoid', 'Sigmoid', '', x.sigmoid()),
-        ('tanh', 'TanH', '', x.tanh()),
-        ('bnll', 'BNLL', '', F.softplus(x)),
-        ('threshold', 'Threshold', 'threshold_param { threshold: 0.2 }', (x > .2).float())]:
-        proto += layer(name, kind, ['x'], [name], params)
-        a.append(ref)
-
-    proto += layer('large', 'Power', ['x'], ['large'], 'power_param { scale: 12.5 }')
-    proto += layer('bnll_large', 'BNLL', ['large'], ['bnll_large'])
-    a.append(F.softplus(x * 12.5))
-
-    for i, threshold in enumerate((0., .25)):
-        name = 'boundary%d' % i
-        proto += layer('clip%d' % i, 'ReLU', ['x'], ['clip%d' % i])
-        proto += layer('shift%d' % i, 'Power', ['clip%d' % i], ['shift%d' % i], 'power_param { shift: %s }' % threshold)
-        proto += layer(name, 'Threshold', ['shift%d' % i], [name], 'threshold_param { threshold: %s }' % threshold)
-        a.append((x > 0).float())
-
-    proto += layer('softplus_first', 'BNLL', ['x'], ['soft'])
-    proto += layer('softplus_second', 'BNLL', ['soft'], ['soft'])
-    proto += layer('threshold_first', 'Threshold', ['soft'], ['mask'], 'threshold_param { threshold: 1 }')
-    proto += layer('threshold_second', 'Threshold', ['mask'], ['mask'], 'threshold_param { threshold: 0.5 }')
-    proto += layer('multiply', 'Eltwise', ['soft', 'mask'], ['masked'], 'eltwise_param { operation: PROD }')
-    proto += layer('flatten', 'Flatten', ['masked'], ['out'], 'flatten_param { axis: 1 }')
+    # reference inference
     soft = F.softplus(F.softplus(x))
     mask = ((soft > 1.).float() > .5).float()
-    a.append((soft * mask).flatten(1))
+    a = (
+        F.relu(x),
+        F.relu(x),
+        F.leaky_relu(x, .2),
+        F.elu(x),
+        F.elu(x, .3),
+        F.relu6(x),
+        x.abs(),
+        x.sigmoid(),
+        x.tanh(),
+        x.sigmoid(),
+        x.tanh(),
 
-    save_caffe("test_caffe_activation_ops", proto)
+        F.softmax(x, dim=1),
+        F.softmax(x, dim=2),
+        F.softmax(x, dim=2),
+        F.softmax(x, dim=-1),
+
+        F.softplus(x),
+        F.softplus(x * 12.5),
+        (x > .2).float(),
+        (x > 0).float(),
+        (x > 0).float(),
+        (soft * mask).flatten(1),
+    )
+
+    # save caffe
+    save_caffe("test_caffe_activation_ops", prototxt)
+
+    # caffe to pnnx and ncnn
     subprocess.run([pnnx, "test_caffe_activation_ops.prototxt", "fp16=0"], check=True)
 
+    # pnnx inference
     import test_caffe_activation_ops_pnnx
     b = test_caffe_activation_ops_pnnx.test_inference()
 
+    # ncnn inference
     import test_caffe_activation_ops_ncnn
     c = test_caffe_activation_ops_ncnn.test_inference()
 

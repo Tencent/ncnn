@@ -16,17 +16,12 @@ def blob(value):
         ' '.join('dim: %d' % d for d in value.shape),
         ' '.join('data: %.9g' % d for d in value.flatten().tolist()))
 
-def layer(name, kind, bottom, top, params=''):
-    return 'layer { name: "%s" type: "%s" %s %s %s }\n' % (
-        name, kind, ' '.join('bottom: "%s"' % b for b in bottom),
-        ' '.join('top: "%s"' % t for t in top), params)
+def weight_layer(name, kind, *values):
+    return 'layer { name: "%s" type: "%s" %s }\n' % (name, kind, ' '.join(blob(v) for v in values))
 
-def input_layer(shape, name='data'):
-    return layer('input_' + name, 'Input', [], [name],
-                 'input_param { shape { %s } }' % ' '.join('dim: %d' % d for d in shape))
-
-def inputs(shapes):
-    return ''.join(input_layer(shape, 'data%d' % i) for i, shape in enumerate(shapes))
+def input_layer(shape, name="data"):
+    dims = " ".join("dim: %d" % d for d in shape)
+    return 'layer { name: "input_%s" type: "Input" top: "%s" input_param { shape { %s } } }\n' % (name, name, dims)
 
 def encode_weights(weights):
     protoc = os.environ.get("PROTOC", "protoc")
@@ -35,8 +30,6 @@ def encode_weights(weights):
                                     "--encode=caffe.NetParameter", str(schema)], input=weights.encode())
 
 def save_caffe(name, proto, weights=b""):
-    if isinstance(weights, str):
-        weights = encode_weights(weights) if weights else b""
     Path(name + ".prototxt").write_text(proto)
     Path(name + ".caffemodel").write_bytes(weights)
 

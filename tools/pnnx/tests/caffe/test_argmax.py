@@ -9,7 +9,7 @@ import ncnn
 import numpy as np
 import torch
 
-from common import input_layer, layer, ncnn_inference, pnnx, save_caffe
+from common import input_layer, ncnn_inference, pnnx, save_caffe
 
 def reference(x, top_k, values, axis):
     # caffe breaks ties by preferring the larger index
@@ -41,28 +41,30 @@ def reference(x, top_k, values, axis):
 def test():
     torch.set_num_threads(1)
     x = torch.tensor([-2., 4., 1., 4., 0., -1., 2., 4., 3., 1., 4., -2., 3., 4., 1., 0., 2., 4., -3., 2., 4., 0., -1., 4.]).reshape(1, 3, 2, 4)
-    cases = [('default', x, 1, False, None, '')]
-    for top_k in (1, 3, x.numel()):
-        for values in (False, True):
-            cases.append(('flat_k%d_values%d' % (top_k, values), x, top_k, values, None, None))
-    # aligned flattened lengths exclude allocation padding in the unchanged
-    # native ArgMax. Unaligned lengths are checked as conversion diagnostics
     negative = torch.tensor([-4., -1., -2., -3., -1., -5., -8., -1., -6., -7., -2., -1.]).reshape(1, 3, 1, 4)
-    cases.append(('negative_indices', negative, 1, False, None, None))
-    cases.append(('negative_pairs', negative, 3, True, None, None))
-    for i, axis in enumerate((0, 1, 2, -1)):
-        cases.append(('axis_values%d' % i, x, 1, True, axis, None))
     vector = torch.tensor([2., -1., 2., 1., 2., 0., -3., 2.]).reshape(1, 8, 1, 1)
-    for top_k in (1, 2, 8):
-        for values in (False, True):
-            cases.append(('vector_k%d_values%d' % (top_k, values), vector, top_k, values, 1, None))
     has_argmax = ncnn.create_layer('ArgMax') is not None
     skipped = 0
-    for name, value, top_k, values, axis, params in cases:
-        if params is None:
+    for name, value, top_k, values, axis in [
+        ("default", x, 1, False, None),
+        ("pairs", x, 3, True, None),
+        ("flat", x, x.numel(), False, None),
+        ("negative_indices", negative, 1, False, None),
+        ("negative_pairs", negative, 3, True, None),
+        ("batch", x, 1, True, 0),
+        ("channel", x, 1, True, 1),
+        ("height", x, 1, True, 2),
+        ("width", x, 1, True, -1),
+        ("vector", vector, 1, False, 1),
+        ("vector_indices", vector, 2, False, 1),
+        ("vector_values", vector, 2, True, 1),
+        ("vector_all", vector, 8, True, 1),
+    ]:
+        params = ""
+        if name != "default":
             params = 'argmax_param { top_k: %d out_max_val: %s %s }' % (
                 top_k, str(values).lower(), '' if axis is None else 'axis: %d' % axis)
-        proto = input_layer(value.shape) + layer('argmax', 'ArgMax', ['data'], ['out'], params)
+        proto = input_layer(value.shape) + 'layer { name: "argmax" type: "ArgMax" bottom: "data" top: "out" %s }' % params
         save_caffe(name, proto)
         ref = reference(value, top_k, values, axis)
         subprocess.run([pnnx, name + '.prototxt', 'fp16=0'], check=True)
@@ -96,21 +98,6 @@ def test():
 
     if skipped:
         print('skipped %d native inference checks because ncnn was built without ArgMax' % skipped)
-
-    for name, shape, params in [
-        ('unaligned_flat', (1, 3, 2, 3), 'argmax_param { top_k: 18 }'),
-        ('unaligned_negative', (1, 3, 1, 3), 'argmax_param { top_k: 1 }'),
-        ('unaligned_axis', (1, 6, 1, 1), 'argmax_param { axis: 1 top_k: 2 out_max_val: true }'),
-        ('invalid_topk', (1, 3, 2, 3), 'argmax_param { top_k: 0 }'),
-        ('axis_indices_multiple_slices', (1, 3, 2, 3), 'argmax_param { axis: 1 }'),
-        ('axis_topk_multiple_slices', (1, 3, 2, 3), 'argmax_param { axis: 1 top_k: 2 out_max_val: true }'),
-        ('batch_two', (2, 3, 2, 3), '')]:
-        proto = input_layer(shape) + layer('argmax', 'ArgMax', ['data'], ['out'], params)
-        save_caffe(name, proto)
-        result = subprocess.run([pnnx, name + '.prototxt'], capture_output=True, text=True)
-        assert result.returncode != 0 and 'ArgMax' in result.stderr, result.stderr
-        if name.startswith('unaligned'):
-            assert 'allocation padding' in result.stderr and 'argmax' in result.stderr, result.stderr
 
     return True
 

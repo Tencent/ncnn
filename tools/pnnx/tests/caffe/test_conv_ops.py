@@ -6,68 +6,119 @@ import subprocess
 import torch
 import torch.nn.functional as F
 
-from common import blob, encode_weights, input_layer, layer, pnnx, save_caffe
+from common import encode_weights, pnnx, save_caffe, weight_layer
+
+prototxt = """
+input: "data" input_shape { dim: 1 dim: 4 dim: 7 dim: 8 }
+
+layer { name: "conv0" type: "Convolution" bottom: "data" top: "conv0"
+    convolution_param { num_output: 4 kernel_size: 3 pad: 1 group: 1 } }
+layer { name: "relu0" type: "ReLU" bottom: "conv0" top: "conv0" }
+layer { name: "cat0" type: "Concat" bottom: "conv0" bottom: "data" top: "cat0" concat_param { axis: 1 } }
+layer { name: "conv1" type: "Convolution" bottom: "data" top: "conv1"
+    convolution_param { num_output: 4 kernel_size: 3 pad: 1 group: 2 } }
+layer { name: "relu1" type: "ReLU" bottom: "conv1" top: "conv1" }
+layer { name: "cat1" type: "Concat" bottom: "conv1" bottom: "data" top: "cat1" concat_param { axis: 1 } }
+layer { name: "conv2" type: "ConvolutionDepthwise" bottom: "data" top: "conv2"
+    convolution_param { num_output: 4 kernel_size: 3 pad: 1 group: 4 } }
+layer { name: "relu2" type: "ReLU" bottom: "conv2" top: "conv2" }
+layer { name: "cat2" type: "Concat" bottom: "conv2" bottom: "data" top: "cat2" concat_param { axis: 1 } }
+layer { name: "conv3" type: "DepthwiseConvolution" bottom: "data" top: "conv3"
+    convolution_param { num_output: 4 kernel_size: 3 pad: 1 group: 4 } }
+layer { name: "relu3" type: "ReLU" bottom: "conv3" top: "conv3" }
+layer { name: "cat3" type: "Concat" bottom: "conv3" bottom: "data" top: "cat3" concat_param { axis: 1 } }
+layer { name: "conv4" type: "ConvolutionDepthwise" bottom: "data" top: "conv4"
+    convolution_param { num_output: 4 kernel_size: 3 pad: 1 group: 4 } }
+layer { name: "relu4" type: "ReLU" bottom: "conv4" top: "conv4" }
+layer { name: "cat4" type: "Concat" bottom: "conv4" bottom: "data" top: "cat4" concat_param { axis: 1 } }
+
+layer { name: "rect" type: "Convolution" bottom: "data" top: "rect"
+    convolution_param { num_output: 6 kernel_h: 2 kernel_w: 3 stride_h: 2 stride_w: 1 pad_h: 1 pad_w: 2 dilation: 2 bias_term: false } }
+
+layer { name: "deconv0" type: "Deconvolution" bottom: "data" top: "deconv0"
+    convolution_param { num_output: 6 kernel_size: 3 group: 1 } }
+layer { name: "deconv1" type: "Deconvolution" bottom: "data" top: "deconv1"
+    convolution_param { num_output: 6 kernel_size: 3 group: 1 stride: 2 pad: 1 } }
+layer { name: "deconv2" type: "Deconvolution" bottom: "data" top: "deconv2"
+    convolution_param { num_output: 6 kernel_size: 3 group: 2 stride: 2 pad: 1 } }
+layer { name: "deconv3" type: "Deconvolution" bottom: "data" top: "deconv3"
+    convolution_param { num_output: 4 kernel_size: 3 group: 4 } }
+
+layer { name: "deconv4" type: "Deconvolution" bottom: "data" top: "deconv4"
+    convolution_param { num_output: 6 kernel_h: 2 kernel_w: 3 stride_h: 2 stride_w: 1 pad_h: 1 pad_w: 1 bias_term: false group: 1 dilation: 1 } }
+layer { name: "deconv5" type: "Deconvolution" bottom: "data" top: "deconv5"
+    convolution_param { num_output: 6 kernel_h: 2 kernel_w: 3 stride_h: 1 stride_w: 1 pad_h: 0 pad_w: 1 bias_term: false group: 1 dilation: 1 } }
+layer { name: "deconv6" type: "Deconvolution" bottom: "data" top: "deconv6"
+    convolution_param { num_output: 6 kernel_h: 2 kernel_w: 3 stride_h: 2 stride_w: 1 pad_h: 1 pad_w: 1 bias_term: false group: 2 dilation: 2 } }
+"""
 
 def test():
     torch.manual_seed(0)
     x = torch.rand(1, 4, 7, 8)
-    proto = input_layer(x.shape)
-    a = []
 
-    # training snapshots can contain multiple data layers with the same name
-    weights = layer('data', 'Data', [], []) * 2
-    for i, (kind, groups, weight_type) in enumerate([
-        ('Convolution', 1, 'Convolution'),
-        ('Convolution', 2, 'Convolution'),
-        ('ConvolutionDepthwise', 4, 'ConvolutionDepthwise'),
-        ('DepthwiseConvolution', 4, 'DepthwiseConvolution'),
-        ('ConvolutionDepthwise', 4, 'Convolution')]):
-        name = 'conv%d' % i
-        w = torch.rand(4, 4 // groups, 3, 3) - .5
-        b = torch.rand(4) - .5
-        params = 'convolution_param { num_output: 4 kernel_size: 3 pad: 1 group: %d }' % groups
-        proto += layer(name, kind, ['data'], [name], params)
-        proto += layer('relu%d' % i, 'ReLU', [name], [name])
-        proto += layer('cat%d' % i, 'Concat', [name, 'data'], ['cat%d' % i], 'concat_param { axis: 1 }')
-        weights += layer(name, weight_type, [], [], blob(w) + blob(b))
-        a.append(torch.cat([F.conv2d(x, w, b, padding=1, groups=groups).relu(), x], 1))
+    # convolution weights
+    w0 = torch.rand(4, 4, 3, 3) - .5
+    w1 = torch.rand(4, 2, 3, 3) - .5
+    w2 = torch.rand(4, 1, 3, 3) - .5
+    w3 = torch.rand(6, 4, 2, 3) - .5
+    bias = torch.rand(4) - .5
 
-    w = torch.rand(6, 4, 2, 3) - .5
-    proto += layer('rect', 'Convolution', ['data'], ['rect'],
-                   'convolution_param { num_output: 6 kernel_h: 2 kernel_w: 3 stride_h: 2 stride_w: 1 '
-                   'pad_h: 1 pad_w: 2 dilation: 2 bias_term: false }')
-    weights += layer('rect', 'Convolution', [], [], blob(w))
-    a.append(F.conv2d(x, w, stride=(2, 1), padding=(1, 2), dilation=2))
+    # snapshots may contain two data layers with the same name
+    weights = 'layer { name: "data" type: "Data" }' * 2
+    weights += weight_layer("conv0", "Convolution", w0, bias)
+    weights += weight_layer("conv1", "Convolution", w1, bias)
+    weights += weight_layer("conv2", "ConvolutionDepthwise", w2, bias)
+    weights += weight_layer("conv3", "DepthwiseConvolution", w2, bias)
+    weights += weight_layer("conv4", "Convolution", w2, bias)
+    weights += weight_layer("rect", "Convolution", w3)
 
-    for groups in (1, 2, 4):
-        channels = 4 if groups == 4 else 6
-        for stride in (1, 2):
-            name = 'deconv%d_%d' % (groups, stride)
-            w = torch.rand(4, channels // groups, 3, 3) - .5
-            b = torch.rand(channels) - .5
-            params = 'convolution_param { num_output: %d kernel_size: 3 group: %d %s }' % (
-                channels, groups, 'stride: 2 pad: 1' if stride == 2 else '')
-            proto += layer(name, 'Deconvolution', ['data'], [name], params)
-            weights += layer(name, 'Deconvolution', [], [], blob(w) + blob(b))
-            a.append(F.conv_transpose2d(x, w, b, stride=stride, padding=stride - 1, groups=groups))
+    # deconvolution weights
+    d0 = torch.rand(4, 6, 3, 3) - .5
+    d1 = torch.rand(4, 3, 3, 3) - .5
+    d2 = torch.rand(4, 6, 2, 3) - .5
+    d3 = torch.rand(4, 3, 2, 3) - .5
+    b = torch.rand(6) - .5
+    weights += weight_layer("deconv0", "Deconvolution", d0, b)
+    weights += weight_layer("deconv1", "Deconvolution", d0, b)
+    weights += weight_layer("deconv2", "Deconvolution", d1, b)
+    weights += weight_layer("deconv3", "Deconvolution", w2, bias)
+    weights += weight_layer("deconv4", "Deconvolution", d2)
+    weights += weight_layer("deconv5", "Deconvolution", d2)
+    weights += weight_layer("deconv6", "Deconvolution", d3)
 
-    for groups in (1, 2):
-        for stride, pad, dilation in [(2, 1, 1), (2, 1, 2), (1, 0, 1)]:
-            name = 'deconv_rect%d_%d_%d' % (groups, stride, dilation)
-            w = torch.rand(4, 6 // groups, 2, 3) - .5
-            params = ('convolution_param { num_output: 6 kernel_h: 2 kernel_w: 3 stride_h: %d stride_w: 1 '
-                      'pad_h: %d pad_w: 1 bias_term: false group: %d dilation: %d }' % (stride, pad, groups, dilation))
-            proto += layer(name, 'Deconvolution', ['data'], [name], params)
-            weights += layer(name, 'Deconvolution', [], [], blob(w))
-            a.append(F.conv_transpose2d(x, w, stride=(stride, 1), padding=(pad, 1), groups=groups, dilation=dilation))
+    # reference inference
+    y = F.conv2d(x, w0, bias, padding=1)
+    z = F.conv2d(x, w1, bias, padding=1, groups=2)
+    dw = F.conv2d(x, w2, bias, padding=1, groups=4)
+    a = (
+        torch.cat((y.relu(), x), 1),
+        torch.cat((z.relu(), x), 1),
+        torch.cat((dw.relu(), x), 1),
+        torch.cat((dw.relu(), x), 1),
+        torch.cat((dw.relu(), x), 1),
+        F.conv2d(x, w3, stride=(2, 1), padding=(1, 2), dilation=2),
 
+        F.conv_transpose2d(x, d0, b),
+        F.conv_transpose2d(x, d0, b, stride=2, padding=1),
+        F.conv_transpose2d(x, d1, b, stride=2, padding=1, groups=2),
+        F.conv_transpose2d(x, w2, bias, groups=4),
+        F.conv_transpose2d(x, d2, stride=(2, 1), padding=1),
+        F.conv_transpose2d(x, d2, padding=(0, 1)),
+        F.conv_transpose2d(x, d3, stride=(2, 1), padding=1, groups=2, dilation=2),
+    )
+
+    # save caffe
     weights = encode_weights(weights)
-    save_caffe("test_caffe_conv_ops", proto, weights)
+    save_caffe("test_caffe_conv_ops", prototxt, weights)
+
+    # caffe to pnnx and ncnn
     subprocess.run([pnnx, "test_caffe_conv_ops.prototxt", "fp16=0"], check=True)
 
+    # pnnx inference
     import test_caffe_conv_ops_pnnx
     b = test_caffe_conv_ops_pnnx.test_inference()
 
+    # ncnn inference
     import test_caffe_conv_ops_ncnn
     c = test_caffe_conv_ops_ncnn.test_inference()
 
@@ -79,7 +130,8 @@ def test():
         if not torch.allclose(a0, b0, 1e-4, 1e-5) or not torch.allclose(a0, c0, 1e-4, 1e-5):
             return False
 
-    save_caffe("test_caffe_conv_ops_fp16", proto, weights)
+    # ncnn fp16 inference
+    save_caffe("test_caffe_conv_ops_fp16", prototxt, weights)
     subprocess.run([pnnx, "test_caffe_conv_ops_fp16.prototxt", "fp16=1"], check=True)
 
     import test_caffe_conv_ops_fp16_ncnn

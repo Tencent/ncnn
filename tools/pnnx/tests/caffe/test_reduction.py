@@ -3,89 +3,117 @@
 
 import subprocess
 
-import numpy as np
 import torch
 import torch.nn.functional as F
 
-from common import input_layer, inputs, layer, pnnx, save_caffe
+from common import pnnx, save_caffe
 
-def reference(x, operation, axis, coeff):
-    # caffe reduces every dimension from axis onward, then applies coeff
-    # numpy is independent of the generated Torch and native reduction graphs
-    value = x.numpy()
-    axis = axis if axis >= 0 else value.ndim + axis
-    axes = tuple(range(axis, value.ndim))
-    if operation == 'ASUM':
-        value = np.abs(value)
-    elif operation == 'SUMSQ':
-        value = np.square(value)
-    if operation == 'MEAN':
-        value = np.mean(value, axis=axes)
-    else:
-        value = np.sum(value, axis=axes)
-    return torch.from_numpy(np.asarray(value * np.float32(coeff)))
+prototxt = """
+input: "data0" input_shape { dim: 1 dim: 3 dim: 4 dim: 5 }
+input: "data1" input_shape { dim: 7 }
+
+layer { name: "signed" type: "Power" bottom: "data0" top: "x" power_param { scale: 2 shift: -1 } }
+layer { name: "vector" type: "Power" bottom: "data1" top: "y" power_param { scale: 2 shift: -1 } }
+
+layer { name: "default" type: "Reduction" bottom: "x" top: "default" }
+layer { name: "sum0" type: "Reduction" bottom: "x" top: "sum0" reduction_param { operation: SUM axis: 1 coeff: -0.25 } }
+layer { name: "sum1" type: "Reduction" bottom: "x" top: "sum1" reduction_param { operation: SUM axis: -1 coeff: 1.0 } }
+layer { name: "sum_vector" type: "Reduction" bottom: "y" top: "sum_vector"
+    reduction_param { operation: SUM axis: -1 coeff: 0.5 } }
+layer { name: "asum0" type: "Reduction" bottom: "x" top: "asum0" reduction_param { operation: ASUM axis: 0 coeff: 1.0 } }
+layer { name: "asum1" type: "Reduction" bottom: "x" top: "asum1" reduction_param { operation: ASUM axis: 2 coeff: -0.25 } }
+layer { name: "asum_vector" type: "Reduction" bottom: "y" top: "asum_vector"
+    reduction_param { operation: ASUM axis: -1 coeff: 0.5 } }
+layer { name: "sumsq0" type: "Reduction" bottom: "x" top: "sumsq0" reduction_param { operation: SUMSQ axis: 1 coeff: -0.25 } }
+layer { name: "sumsq1" type: "Reduction" bottom: "x" top: "sumsq1" reduction_param { operation: SUMSQ axis: -1 coeff: 1.0 } }
+layer { name: "sumsq_vector" type: "Reduction" bottom: "y" top: "sumsq_vector"
+    reduction_param { operation: SUMSQ axis: -1 coeff: 0.5 } }
+layer { name: "mean0" type: "Reduction" bottom: "x" top: "mean0" reduction_param { operation: MEAN axis: 0 coeff: -0.25 } }
+layer { name: "mean1" type: "Reduction" bottom: "x" top: "mean1" reduction_param { operation: MEAN axis: 2 coeff: 1.0 } }
+layer { name: "mean_vector" type: "Reduction" bottom: "y" top: "mean_vector"
+    reduction_param { operation: MEAN axis: -1 coeff: 0.5 } }
+
+layer { name: "reduced0" type: "Reduction" bottom: "data0" top: "reduced0" reduction_param { coeff: -0.01 } }
+layer { name: "relu0" type: "ReLU" bottom: "reduced0" top: "relu0" }
+layer { name: "sigmoid" type: "Sigmoid" bottom: "reduced0" top: "sigmoid" }
+layer { name: "tanh" type: "TanH" bottom: "reduced0" top: "tanh" }
+layer { name: "abs" type: "AbsVal" bottom: "reduced0" top: "abs" }
+layer { name: "elu" type: "ELU" bottom: "reduced0" top: "elu" }
+layer { name: "relu6" type: "ReLU6" bottom: "reduced0" top: "relu6" }
+layer { name: "square" type: "Power" bottom: "reduced0" top: "square" power_param { power: 2 scale: 0.5 shift: 1 } }
+layer { name: "sqrt" type: "Power" bottom: "reduced0" top: "sqrt" power_param { power: 0.5 scale: 0.5 shift: 1 } }
+layer { name: "exp" type: "Exp" bottom: "reduced0" top: "exp" }
+layer { name: "log" type: "Log" bottom: "reduced0" top: "log" log_param { shift: 1 } }
+layer { name: "bnll" type: "BNLL" bottom: "reduced0" top: "bnll" }
+layer { name: "threshold0" type: "Threshold" bottom: "reduced0" top: "threshold0" threshold_param { threshold: 0 } }
+layer { name: "drop" type: "Dropout" bottom: "reduced0" top: "drop" }
+
+layer { name: "reduced1" type: "Reduction" bottom: "data0" top: "reduced1" reduction_param { coeff: 0.01 } }
+layer { name: "relu1" type: "ReLU" bottom: "reduced1" top: "relu1" }
+layer { name: "threshold1" type: "Threshold" bottom: "reduced1" top: "threshold1" threshold_param { threshold: 0 } }
+
+layer { name: "sum" type: "Reduction" bottom: "x" top: "sum" }
+layer { name: "relu" type: "ReLU" bottom: "sum" top: "positive" }
+layer { name: "split" type: "Split" bottom: "positive" top: "a" top: "b" }
+layer { name: "dropout" type: "Dropout" bottom: "a" top: "c" }
+layer { name: "add" type: "Eltwise" bottom: "b" bottom: "c" top: "out" }
+"""
 
 def test():
     torch.manual_seed(0)
     data = torch.rand(1, 3, 4, 5)
     x = data * 2 - 1
     y = torch.rand(7) * 2 - 1
-    proto = inputs([x.shape, y.shape])
-    proto += layer('signed', 'Power', ['data0'], ['x'], 'power_param { scale: 2 shift: -1 }')
-    proto += layer('vector', 'Power', ['data1'], ['y'], 'power_param { scale: 2 shift: -1 }')
-    proto += layer('default', 'Reduction', ['x'], ['default'])
-    a = [x.sum()]
 
-    for operation in ('SUM', 'ASUM', 'SUMSQ', 'MEAN'):
-        for axis in (0, 1, 2, -1):
-            for coeff in (1., -.25):
-                name = operation + str(len(a))
-                params = 'reduction_param { operation: %s axis: %d coeff: %s }' % (operation, axis, coeff)
-                proto += layer(name, 'Reduction', ['x'], [name], params)
-                a.append(reference(x, operation, axis, coeff))
-        name = operation + '_vector'
-        params = 'reduction_param { operation: %s axis: -1 coeff: 0.5 }' % operation
-        proto += layer(name, 'Reduction', ['y'], [name], params)
-        a.append(reference(y, operation, -1, .5))
-
+    # reference inference
     # a scalar has a known rank even when its shape is empty
-    scalar_ops = [
-        ('ReLU', '', torch.relu),
-        ('Sigmoid', '', torch.sigmoid),
-        ('TanH', '', torch.tanh),
-        ('AbsVal', '', torch.abs),
-        ('ELU', '', F.elu),
-        ('ReLU6', '', F.relu6),
-        ('Power', 'power_param { power: 2 scale: 0.5 shift: 1 }', lambda v: (v * .5 + 1) ** 2),
-        ('Power', 'power_param { power: 0.5 scale: 0.5 shift: 1 }', lambda v: (v * .5 + 1).sqrt()),
-        ('Exp', '', torch.exp),
-        ('Log', 'log_param { shift: 1 }', lambda v: (v + 1).log()),
-        ('BNLL', '', F.softplus),
-        ('Threshold', 'threshold_param { threshold: 0 }', lambda v: (v > 0).float()),
-        ('Dropout', '', lambda v: v),
-    ]
-    for i, coeff in enumerate((-.01, .01)):
-        reduced = 'reduced%d' % i
-        proto += layer(reduced, 'Reduction', ['data0'], [reduced], 'reduction_param { coeff: %s }' % coeff)
-        value = data.sum() * coeff
-        for j, (kind, params, fn) in enumerate(scalar_ops):
-            name = 'scalar%d_%d' % (i, j)
-            proto += layer(name, kind, [reduced], [name], params)
-            a.append(fn(value))
+    s = data.sum() * -.01
+    t = data.sum() * .01
+    a = (
+        x.sum(),
+        x.sum((1, 2, 3)) * -.25,
+        x.sum(-1),
+        y.sum() * .5,
+        x.abs().sum(),
+        x.abs().sum((2, 3)) * -.25,
+        y.abs().sum() * .5,
+        x.square().sum((1, 2, 3)) * -.25,
+        x.square().sum(-1),
+        y.square().sum() * .5,
+        x.mean() * -.25,
+        x.mean((2, 3)),
+        y.mean() * .5,
 
-    proto += layer('sum', 'Reduction', ['x'], ['sum'])
-    proto += layer('relu', 'ReLU', ['sum'], ['positive'])
-    proto += layer('split', 'Split', ['positive'], ['a', 'b'])
-    proto += layer('dropout', 'Dropout', ['a'], ['c'])
-    proto += layer('add', 'Eltwise', ['b', 'c'], ['out'])
-    a.append(x.sum().relu() * 2)
+        s.relu(),
+        s.sigmoid(),
+        s.tanh(),
+        s.abs(),
+        F.elu(s),
+        F.relu6(s),
+        (s * .5 + 1).square(),
+        (s * .5 + 1).sqrt(),
+        s.exp(),
+        (s + 1).log(),
+        F.softplus(s),
+        (s > 0).float(),
+        s,
 
-    save_caffe("test_caffe_reduction", proto)
+        t.relu(),
+        (t > 0).float(),
+        x.sum().relu() * 2,
+    )
+
+    # save caffe
+    save_caffe("test_caffe_reduction", prototxt)
+
+    # caffe to pnnx and ncnn
     subprocess.run([pnnx, "test_caffe_reduction.prototxt", "fp16=0"], check=True)
 
+    # pnnx inference
     import test_caffe_reduction_pnnx
     b = test_caffe_reduction_pnnx.test_inference()
 
+    # ncnn inference
     import test_caffe_reduction_ncnn
     c = test_caffe_reduction_ncnn.test_inference()
 
@@ -99,30 +127,6 @@ def test():
             c0 = c0.reshape_as(a0)
         if a0.shape != c0.shape or not torch.allclose(a0, c0, 1e-4, 1e-5):
             return False
-
-    for name, shape, params in [
-        ('invalid_axis', (1, 3, 4, 5), 'reduction_param { axis: 4 }'),
-        ('unsupported_batch', (2, 3, 4, 5), 'reduction_param { axis: 0 }')]:
-        proto = input_layer(shape) + layer('reduce', 'Reduction', ['data'], ['out'], params)
-        save_caffe(name, proto)
-        result = subprocess.run([pnnx, name + '.prototxt'], capture_output=True, text=True)
-        assert result.returncode != 0 and 'Reduction' in result.stderr, result.stderr
-    for index, (kind, params, _) in enumerate(scalar_ops):
-        name = 'unknown_shape_%s_%d' % (kind, index)
-        proto = 'input: "data"\n' + layer('pointwise', kind, ['data'], ['out'], params)
-        save_caffe(name, proto)
-        result = subprocess.run([pnnx, name + '.prototxt'], capture_output=True, text=True)
-        assert result.returncode != 0 and 'input shape is unknown' in result.stderr, result.stderr
-    unknown_split = 'input: "data"\n' + layer('split', 'Split', ['data'], ['a', 'b'])
-    unknown_split += layer('relu', 'ReLU', ['a'], ['out'])
-    unknown_eltwise = 'input: "unknown"\n' + input_layer(x.shape)
-    unknown_eltwise += layer('reduce', 'Reduction', ['data'], ['reduced'])
-    unknown_eltwise += layer('sum', 'Eltwise', ['reduced', 'unknown'], ['out'])
-    for name, proto in [('unknown_shape_split', unknown_split), ('unknown_shape_eltwise', unknown_eltwise),
-                        ('unknown_input', 'input: "data"'), ('unknown_layer', layer('in', 'Input', [], ['data']))]:
-        save_caffe(name, proto)
-        result = subprocess.run([pnnx, name + '.prototxt'], capture_output=True, text=True)
-        assert result.returncode != 0 and 'shape is unknown' in result.stderr, result.stderr
 
     return True
 

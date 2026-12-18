@@ -5,58 +5,83 @@ import subprocess
 
 import torch
 
-from common import blob, inference, input_layer, layer, pnnx, save_caffe
+from common import encode_weights, pnnx, save_caffe, weight_layer
+
+prototxt = """
+input: "a/b" input_shape { dim: 1 dim: 1 dim: 2 dim: 3 }
+input: "a_b" input_shape { dim: 1 dim: 1 dim: 2 dim: 3 }
+input: "1 input" input_shape { dim: 1 dim: 1 dim: 2 dim: 3 }
+
+layer { name: "signed" type: "Power" bottom: "1 input" top: "data" power_param { scale: 2 shift: -1 } }
+layer { name: "a/b" type: "Convolution" bottom: "data" top: "out0" convolution_param { num_output: 1 kernel_size: 1 } }
+layer { name: "a_b" type: "Convolution" bottom: "data" top: "out1" convolution_param { num_output: 1 kernel_size: 1 } }
+layer { name: "a.b" type: "Convolution" bottom: "data" top: "out2" convolution_param { num_output: 1 kernel_size: 1 } }
+layer { name: "a:b" type: "Convolution" bottom: "data" top: "out3" convolution_param { num_output: 1 kernel_size: 1 } }
+layer { name: "forward" type: "Convolution" bottom: "data" top: "out4" convolution_param { num_output: 1 kernel_size: 1 } }
+layer { name: "training" type: "Convolution" bottom: "data" top: "out5" convolution_param { num_output: 1 kernel_size: 1 } }
+layer { name: "modules" type: "Convolution" bottom: "data" top: "out6" convolution_param { num_output: 1 kernel_size: 1 } }
+layer { name: "1conv" type: "Convolution" bottom: "data" top: "out7" convolution_param { num_output: 1 kernel_size: 1 } }
+layer { name: "class" type: "Convolution" bottom: "data" top: "out8" convolution_param { num_output: 1 kernel_size: 1 } }
+layer { name: "a/b_weight" type: "Convolution" bottom: "data" top: "out9" convolution_param { num_output: 1 kernel_size: 1 } }
+
+layer { name: "add" type: "Eltwise" bottom: "a/b" bottom: "a_b" top: "sum" }
+layer { name: "relu-with-space" type: "ReLU" bottom: "data" top: "a-b" }
+layer { name: "negate" type: "Power" bottom: "data" top: "a b" power_param { scale: -1 } }
+layer { name: "concat" type: "Concat" bottom: "a-b" bottom: "a b" top: "class" }
+"""
 
 def test():
-    torch.set_num_threads(1)
-    x = torch.arange(6, dtype=torch.float32).reshape(1, 1, 2, 3) - 3
-    cases = []
+    torch.manual_seed(0)
+    x = torch.rand(1, 1, 2, 3)
+    y = torch.rand(1, 1, 2, 3)
+    z = torch.rand(1, 1, 2, 3) * 2 - 1
 
-    # distinct module names must retain their own weights after Python export
-    # include Python keywords, nn.Module attributes and a leading digit
-    names = ['a/b', 'a_b', 'a.b', 'a:b', 'forward', 'training', 'modules', '1conv', 'class', 'a/b_weight']
-    proto = input_layer(x.shape)
-    weights = ''
-    references = []
+    # names that collide after sanitizing or shadow python module attributes
+    names = ["a/b", "a_b", "a.b", "a:b", "forward", "training", "modules", "1conv", "class", "a/b_weight"]
+    weights = ""
     for i, name in enumerate(names):
-        proto += layer(name, 'Convolution', ['data'], ['out%d' % i],
-                       'convolution_param { num_output: 1 kernel_size: 1 bias_term: true }')
-        weights += layer(name, 'Convolution', [], [],
-                         blob(torch.full((1, 1, 1, 1), float(i + 1))) + blob(torch.tensor([float(i)])))
-        references.append(x * (i + 1) + i)
-    cases.append(('module_names', proto, weights, [x], references))
+        w = torch.full((1, 1, 1, 1), float(i + 1))
+        bias = torch.tensor([float(i)])
+        weights += weight_layer(name, "Convolution", w, bias)
 
-    # both branch values remain live at the concatenation. Reusing one Python
-    # variable for a/b and a_b would silently concatenate the same value twice
-    proto = input_layer(x.shape)
-    proto += layer('relu', 'ReLU', ['data'], ['a/b'])
-    proto += layer('negate', 'Power', ['data'], ['a_b'], 'power_param { scale: -1 }')
-    proto += layer('concat', 'Concat', ['a/b', 'a_b'], ['out'], 'concat_param { axis: 1 }')
-    cases.append(('operand_names', proto, '', [x], [torch.cat((x.relu(), -x), dim=1)]))
+    # reference inference
+    a = tuple(z * (i + 1) + i for i in range(len(names)))
+    a += (x + y, torch.cat((z.relu(), -z), dim=1))
 
-    # colliding input names used to produce duplicate Python argument names
-    proto = input_layer(x.shape, 'a/b') + input_layer(x.shape, 'a_b')
-    proto += layer('add', 'Eltwise', ['a/b', 'a_b'], ['out'], 'eltwise_param { operation: SUM }')
-    cases.append(('input_names', proto, '', [x, x + 2], [x * 2 + 2]))
+    # save caffe
+    weights = encode_weights(weights)
+    save_caffe("test_caffe_names", prototxt, weights)
 
-    # other legal Caffe names must remain valid identifiers and valid PNNX text
-    proto = input_layer(x.shape, '1 input')
-    proto += layer('relu-with-space', 'ReLU', ['1 input'], ['a-b'])
-    proto += layer('negate', 'Power', ['1 input'], ['a b'], 'power_param { scale: -1 }')
-    proto += layer('concat', 'Concat', ['a-b', 'a b'], ['class'], 'concat_param { axis: 1 }')
-    cases.append(('identifier_characters', proto, '', [x], [torch.cat((x.relu(), -x), dim=1)]))
+    # caffe to pnnx and ncnn
+    subprocess.run([pnnx, "test_caffe_names.prototxt", "fp16=0"], check=True)
 
-    for name, proto, weights, values, references in cases:
-        save_caffe(name, proto, weights)
-        subprocess.run([pnnx, name + '.prototxt', 'fp16=0'], check=True)
-        b, c = inference(name, values)
-        if len(b) != len(references) or len(c) != len(references):
+    # pnnx inference
+    import test_caffe_names_pnnx
+    b = test_caffe_names_pnnx.test_inference()
+
+    # ncnn inference
+    import test_caffe_names_ncnn
+    c = test_caffe_names_ncnn.test_inference()
+
+    if len(a) != len(b) or len(a) != len(c):
+        return False
+    for a0, b0, c0 in zip(a, b, c):
+        if a0.shape != b0.shape or a0.shape != c0.shape:
             return False
-        for a0, b0, c0 in zip(references, b, c):
-            if a0.shape != b0.shape or a0[0].shape != c0.shape:
-                return False
-            if not torch.allclose(a0, b0, 1e-4, 1e-5) or not torch.allclose(a0[0], c0, 1e-4, 1e-5):
-                return False
+        if not torch.allclose(a0, b0, 1e-4, 1e-5) or not torch.allclose(a0, c0, 1e-4, 1e-5):
+            return False
+
+    # ncnn fp16 inference
+    save_caffe("test_caffe_names_fp16", prototxt, weights)
+    subprocess.run([pnnx, "test_caffe_names_fp16.prototxt", "fp16=1"], check=True)
+
+    import test_caffe_names_fp16_ncnn
+    c = test_caffe_names_fp16_ncnn.test_inference()
+    if len(a) != len(c):
+        return False
+    for a0, c0 in zip(a, c):
+        if a0.shape != c0.shape or not torch.allclose(a0, c0, 1e-2, 1e-3):
+            return False
 
     return True
 

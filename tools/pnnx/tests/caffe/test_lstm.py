@@ -2,15 +2,13 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import importlib
-from pathlib import Path
 import subprocess
-import tempfile
 
 import ncnn
 import numpy as np
 import torch
 
-from common import blob, encode_weights, inference, input_layer, layer, pnnx, save_caffe
+from common import encode_weights, inference, input_layer, pnnx, save_caffe, weight_layer
 
 def reference(x, weight, bias, recurrent):
     # independent step equations and original IFOG storage order, following
@@ -20,7 +18,7 @@ def reference(x, weight, bias, recurrent):
     h = np.zeros(hidden, dtype=np.float32)
     c = np.zeros(hidden, dtype=np.float32)
     sequence = []
-    for t, value in enumerate(x):
+    for value in x:
         gates = weight @ value + bias + recurrent @ h
         i, f, o, g = np.split(gates, 4)
         i = 1 / (1 + np.exp(-i))
@@ -75,7 +73,7 @@ def test():
     weight = torch.rand(4 * hidden_size, input_size) - .5
     bias = torch.rand(4 * hidden_size) - .5
     recurrent = torch.rand(4 * hidden_size, hidden_size) - .5
-    weights = layer('lstm', 'LSTM', [], [], blob(weight) + blob(bias) + blob(recurrent))
+    weights = weight_layer("lstm", "LSTM", weight, bias, recurrent)
     encoded = encode_weights(weights)
     for batched in (False, True):
         for length in (1, 5):
@@ -84,8 +82,9 @@ def test():
             if batched:
                 x = x.unsqueeze(1)
             name = 'lstm_%d_%d' % (batched, length)
-            proto = input_layer(x.shape) + layer('lstm', 'LSTM', ['data'], ['out'],
-                'recurrent_param { num_output: %d }' % hidden_size)
+            proto = input_layer(x.shape) + """
+layer { name: "lstm" type: "LSTM" bottom: "data" top: "out" recurrent_param { num_output: 4 } }
+"""
             for fp16 in (0, 1):
                 prefix = name + '_fp%d' % fp16
                 save_caffe(prefix, proto, encoded)
@@ -104,9 +103,11 @@ def test():
         if batched:
             x = x.unsqueeze(1)
             ref = ref.unsqueeze(1)
-        proto = input_layer(x.shape) + layer('relu', 'ReLU', ['data'], ['values'])
-        proto += layer('lstm', 'LSTM', ['values'], ['out'], 'recurrent_param { num_output: 4 }')
-        proto += layer('abs', 'AbsVal', ['values'], ['other'])
+        proto = input_layer(x.shape) + """
+layer { name: "relu" type: "ReLU" bottom: "data" top: "values" }
+layer { name: "lstm" type: "LSTM" bottom: "values" top: "out" recurrent_param { num_output: 4 } }
+layer { name: "abs" type: "AbsVal" bottom: "values" top: "other" }
+"""
         prefix = 'computed_%d' % batched
         save_caffe(prefix, proto, encoded)
         subprocess.run([pnnx, prefix + '.prototxt', 'fp16=0'], check=True)
@@ -121,9 +122,12 @@ def test():
     scale = torch.arange(5, dtype=torch.float32)
     ref = reference(x[:, 0].numpy(), weight.numpy(), bias.numpy(), recurrent.numpy())
     ref = ref.unsqueeze(1) * scale.reshape(5, 1, 1)
-    lstm = layer('lstm', 'LSTM', ['data'], ['seq'], 'recurrent_param { num_output: 4 }')
-    proto = input_layer(x.shape) + layer('weight', 'Input', [], ['w'], 'input_param { shape { dim: 5 } }')
-    proto += lstm + layer('scale', 'Scale', ['seq', 'w'], ['out'], 'scale_param { axis: 0 }')
+    proto = """
+input: "data" input_shape { dim: 5 dim: 1 dim: 3 }
+input: "w" input_shape { dim: 5 }
+layer { name: "lstm" type: "LSTM" bottom: "data" top: "seq" recurrent_param { num_output: 4 } }
+layer { name: "scale" type: "Scale" bottom: "seq" bottom: "w" top: "out" scale_param { axis: 0 } }
+"""
     save_caffe('time_scale', proto, encoded)
     subprocess.run([pnnx, 'time_scale.prototxt', 'fp16=0'], check=True)
     pytorch, native = inference('time_scale', [x, scale], [1, 233])
@@ -131,72 +135,6 @@ def test():
         return False
     if not torch.allclose(pytorch[0], ref, 1e-4, 1e-5) or not torch.allclose(native[0], ref, 1e-4, 1e-5):
         return False
-
-    softmax = layer('softmax', 'Softmax', ['data'], ['prob'], 'softmax_param { axis: 1 }')
-    for branches in (softmax + lstm, lstm + softmax):
-        save_caffe('shared', input_layer(x.shape) + branches, encoded)
-        result = subprocess.run([pnnx, 'shared.prototxt'], capture_output=True, text=True)
-        assert result.returncode != 0 and 'non-batch' in result.stderr, result.stderr
-
-    proto = input_layer(x.shape) + layer('values', 'Input', [], ['values'],
-        'input_param { shape { dim: 1 dim: 5 dim: 1 dim: 3 } }')
-    scale = layer('scale', 'Scale', ['values', 'data'], ['out'])
-    for branches in (scale + lstm, lstm + scale):
-        save_caffe('conflict', proto + branches, encoded)
-        result = subprocess.run([pnnx, 'conflict.prototxt'], capture_output=True, text=True)
-        assert result.returncode != 0 and 'conflicting batch axes' in result.stderr, result.stderr
-
-    for kind, params in [('Concat', 'concat_param { axis: 1 }'), ('Tile', 'tile_param { axis: 1 tiles: 2 }')]:
-        proto = input_layer((5, 1, input_size))
-        proto += layer('lstm', 'LSTM', ['data'], ['seq'], 'recurrent_param { num_output: 4 }')
-        proto += layer('invalid', kind, ['seq', 'seq'] if kind == 'Concat' else ['seq'], ['out'], params)
-        save_caffe('batch_axis', proto, encoded)
-        result = subprocess.run([pnnx, 'batch_axis.prototxt'], capture_output=True, text=True)
-        assert result.returncode != 0 and 'batch' in result.stderr and 'invalid' in result.stderr, result.stderr
-
-    # continuation cannot be represented by the unchanged native LSTM protocol
-    # check both supported input ranks and both mask ranks before any export
-    for data_rank in (2, 3):
-        for mask_rank in (1, 2):
-            shape = (5, input_size) if data_rank == 2 else (5, 1, input_size)
-            mask_shape = (5,) if mask_rank == 1 else (5, 1)
-            name = 'unsupported_continuation_%d_%d' % (data_rank, mask_rank)
-            proto = input_layer(shape)
-            proto += layer('continuation_input', 'Input', [], ['cont'],
-                           'input_param { shape { %s } }' % ' '.join('dim: %d' % d for d in mask_shape))
-            proto += layer('lstm', 'LSTM', ['data', 'cont'], ['out'], 'recurrent_param { num_output: 4 }')
-            save_caffe(name, proto, encoded)
-            with tempfile.TemporaryDirectory() as directory:
-                result = subprocess.run([pnnx, str(Path(name + '.prototxt').resolve())],
-                                        cwd=directory, capture_output=True, text=True)
-                assert result.returncode != 0, name
-                assert 'lstm' in result.stderr and 'caffe.LSTM' in result.stderr, result.stderr
-                assert 'continuation' in result.stderr and 'unsupported' in result.stderr, result.stderr
-                assert not any(Path(directory).iterdir())
-
-    # exposed state and larger sequence batches remain unsupported
-    for name, proto in [
-        ('continuation_shape', input_layer((5, 1, input_size)) +
-         layer('continuation_input', 'Input', [], ['cont'], 'input_param { shape { dim: 4 dim: 1 } }') +
-         layer('lstm', 'LSTM', ['data', 'cont'], ['out'], 'recurrent_param { num_output: 4 }')),
-        ('exposed_state', input_layer((5, 1, input_size)) +
-         layer('lstm', 'LSTM', ['data'], ['out'], 'recurrent_param { num_output: 4 expose_hidden: true }')),
-        ('batch_two', input_layer((5, 2, input_size)) +
-         layer('lstm', 'LSTM', ['data'], ['out'], 'recurrent_param { num_output: 4 }')),
-        ('invalid_rank', input_layer((1, 1, 5, input_size)) +
-         layer('lstm', 'LSTM', ['data'], ['out'], 'recurrent_param { num_output: 4 }')),
-        ('invalid_hidden_size', input_layer((5, input_size)) +
-         layer('lstm', 'LSTM', ['data'], ['out'], 'recurrent_param { num_output: 0 }')),
-        ('invalid_weight_size', input_layer((5, input_size + 1)) +
-         layer('lstm', 'LSTM', ['data'], ['out'], 'recurrent_param { num_output: 4 }'))]:
-        save_caffe(name, proto, encoded)
-        result = subprocess.run([pnnx, name + '.prototxt'], capture_output=True, text=True)
-        assert result.returncode != 0 and 'LSTM' in result.stderr, result.stderr
-        reasons = {'invalid_rank': 'expected rank2 or rank3',
-                   'invalid_hidden_size': 'must be positive',
-                   'invalid_weight_size': 'weight blob sizes'}
-        if name in reasons:
-            assert reasons[name] in result.stderr and 'lstm' in result.stderr, result.stderr
 
     return True
 

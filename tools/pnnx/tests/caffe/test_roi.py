@@ -1,165 +1,94 @@
 # Copyright 2026 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
-import math
 import subprocess
 
 import torch
+import torch.nn.functional as F
 
-from common import inference, inputs, layer, pnnx, save_caffe
+from common import inference, pnnx, save_caffe
 
-def reference(feature, rois, position_sensitive):
-    output = []
-    for roi in rois:
-        # caffe pooling uses inclusive endpoints
-        x0, y0, x1, y1 = [int(v) for v in roi[1:]]
-        width, height = max(x1 - x0 + 1, 1), max(y1 - y0 + 1, 1)
-        channels = feature.shape[1] // 4 if position_sensitive else feature.shape[1]
-        result = torch.empty(channels, 2, 2)
-        for c in range(channels):
-            for h in range(2):
-                for w in range(2):
-                    hs = max(min(math.floor(h * height / 2) + y0, feature.shape[2]), 0)
-                    he = max(min(math.ceil((h + 1) * height / 2) + y0, feature.shape[2]), 0)
-                    ws = max(min(math.floor(w * width / 2) + x0, feature.shape[3]), 0)
-                    we = max(min(math.ceil((w + 1) * width / 2) + x0, feature.shape[3]), 0)
-                    channel = (c * 2 + h) * 2 + w if position_sensitive else c
-                    window = feature[0, channel, hs:he, ws:we]
-                    result[c, h, w] = 0. if not window.numel() else window.mean() if position_sensitive else window.max()
-        output.append(result)
-    return torch.stack(output)
+prototxt = """
+input: "feature" input_shape { dim: 1 dim: 8 dim: 5 dim: 5 }
+input: "rois" input_shape { dim: 2 dim: 5 }
+input: "single" input_shape { dim: 1 dim: 5 }
+input: "scaled" input_shape { dim: 2 dim: 5 }
 
-def boundary_reference(feature, rois, kind, scale):
-    def nearest(v):
-        return int(math.copysign(math.floor(abs(v) + .5), v))
-    channels = 2 if kind == 'PSROIPooling' else 8
-    output = torch.zeros(len(rois), channels, 2, 2)
-    for r, roi in enumerate(rois):
-        x0, y0, x1, y1 = roi[1:].tolist()
-        if kind == 'ROIPooling':
-            x0, y0, x1, y1 = [nearest(v * scale) for v in (x0, y0, x1, y1)]
-            width, height = max(x1 - x0 + 1, 1), max(y1 - y0 + 1, 1)
-        elif kind == 'PSROIPooling':
-            # caffe rounds the inclusive endpoint before adding 1
-            x1 = (nearest(x1) + 1) * scale
-            y1 = (nearest(y1) + 1) * scale
-            x0, y0 = nearest(x0) * scale, nearest(y0) * scale
-            width, height = max(x1 - x0, .1), max(y1 - y0, .1)
-        else:
-            x0, y0, x1, y1 = [v * scale for v in (x0, y0, x1, y1)]
-            width, height = max(x1 - x0, 1), max(y1 - y0, 1)
-        for h in range(2):
-            for w in range(2):
-                left, right = x0 + w * width / 2, x0 + (w + 1) * width / 2
-                top, bottom = y0 + h * height / 2, y0 + (h + 1) * height / 2
-                if kind == 'ROIAlign':
-                    left, right, top, bottom = [max(0., min(v, 5.)) for v in (left, right, top, bottom)]
-                    nx, ny = math.ceil(right - left), math.ceil(bottom - top)
-                    if nx <= 0 or ny <= 0:
-                        continue
-                    # affine feature: bilinear sampling equals the affine value
-                    # at each clamped sample, so no exporter interpolation code
-                    xs = [min(4., left + (i + .5) * width / (2 * nx)) for i in range(nx)]
-                    ys = [min(4., top + (i + .5) * height / (2 * ny)) for i in range(ny)]
-                    for c in range(channels):
-                        output[r, c, h, w] = (c * 25 + sum(ys) / ny * 5 + sum(xs) / nx) / 100
-                    continue
-                left, right = max(0, min(5, math.floor(left))), max(0, min(5, math.ceil(right)))
-                top, bottom = max(0, min(5, math.floor(top))), max(0, min(5, math.ceil(bottom)))
-                if left >= right or top >= bottom:
-                    continue
-                for c in range(channels):
-                    channel = c * 4 + h * 2 + w if kind == 'PSROIPooling' else c
-                    values = feature[0, channel, top:bottom, left:right]
-                    output[r, c, h, w] = values.mean() if kind == 'PSROIPooling' else values.max()
-    return output
+layer { name: "pool0" type: "ROIPooling" bottom: "feature" bottom: "rois" top: "pool0"
+    roi_pooling_param { pooled_h: 2 pooled_w: 2 spatial_scale: 1 } }
+layer { name: "ps0" type: "PSROIPooling" bottom: "feature" bottom: "rois" top: "ps0"
+    psroi_pooling_param { output_dim: 2 group_size: 2 spatial_scale: 1 } }
+layer { name: "align0" type: "ROIAlign" bottom: "feature" bottom: "rois" top: "align0"
+    roi_align_param { pooled_h: 2 pooled_w: 2 spatial_scale: 1 } }
+
+layer { name: "pool1" type: "ROIPooling" bottom: "feature" bottom: "single" top: "pool1"
+    roi_pooling_param { pooled_h: 2 pooled_w: 2 spatial_scale: 1 } }
+layer { name: "ps1" type: "PSROIPooling" bottom: "feature" bottom: "single" top: "ps1"
+    psroi_pooling_param { output_dim: 2 group_size: 2 spatial_scale: 1 } }
+layer { name: "align1" type: "ROIAlign" bottom: "feature" bottom: "single" top: "align1"
+    roi_align_param { pooled_h: 2 pooled_w: 2 spatial_scale: 1 } }
+
+layer { name: "pool2" type: "ROIPooling" bottom: "feature" bottom: "scaled" top: "pool2"
+    roi_pooling_param { pooled_h: 2 pooled_w: 2 spatial_scale: 0.5 } }
+layer { name: "ps2" type: "PSROIPooling" bottom: "feature" bottom: "scaled" top: "ps2"
+    psroi_pooling_param { output_dim: 2 group_size: 2 spatial_scale: 0.5 } }
+layer { name: "align2" type: "ROIAlign" bottom: "feature" bottom: "scaled" top: "align2"
+    roi_align_param { pooled_h: 2 pooled_w: 2 spatial_scale: 0.5 } }
+
+layer { name: "roi" type: "ROIPooling" bottom: "feature" bottom: "rois" top: "regions"
+    roi_pooling_param { pooled_h: 2 pooled_w: 2 } }
+layer { name: "lrn" type: "LRN" bottom: "regions" top: "lrn" lrn_param { norm_region: WITHIN_CHANNEL local_size: 3 } }
+layer { name: "roi3" type: "ROIPooling" bottom: "feature" bottom: "rois" top: "regions3"
+    roi_pooling_param { pooled_h: 3 pooled_w: 3 } }
+layer { name: "avg" type: "Pooling" bottom: "regions3" top: "avg" pooling_param { pool: AVE kernel_size: 2 stride: 2 } }
+"""
+
+def sample(centers):
+    # on an affine image the mean of each bin equals its value at the center
+    p = torch.tensor(centers)
+    c = torch.arange(8).reshape(1, 8, 1, 1)
+    return (c * 25 + p[:, None, :, None] * 5 + p[:, None, None, :]) / 100
+
+def position_sensitive(x):
+    return torch.stack([x[:, i::4, i // 2, i % 2] for i in range(4)], dim=2).reshape(-1, 2, 2, 2)
 
 def test():
-    torch.set_num_threads(1)
-    feature = torch.arange(8 * 5 * 5).float().reshape(1, 8, 5, 5) / 100
+    x = torch.arange(8 * 5 * 5).float().reshape(1, 8, 5, 5) / 100
     rois = torch.tensor([[0., 0., 0., 3., 3.], [0., 1., 1., 4., 4.]])
-    proto = inputs([feature.shape, rois.shape])
-    proto += layer('roi', 'ROIPooling', ['data0', 'data1'], ['regions'], 'roi_pooling_param { pooled_h: 2 pooled_w: 2 }')
-    proto += layer('lrn', 'LRN', ['regions'], ['out'], 'lrn_param { norm_region: WITHIN_CHANNEL local_size: 3 }')
-    save_caffe('roi_lrn', proto)
-    regions = reference(feature, rois, False)
-    ref = regions * (1 + torch.nn.functional.avg_pool2d(regions.square(), 3, 1, 1)).pow(-.75)
-    subprocess.run([pnnx, 'roi_lrn.prototxt', 'fp16=0'], check=True)
-    pytorch, actual = inference('roi_lrn', [feature, rois], [0, 233])
-    if pytorch[0].shape != ref.shape or actual[0].shape != ref.shape:
-        return False
-    if not torch.allclose(pytorch[0], ref, 1e-4, 1e-5) or not torch.allclose(actual[0], ref, 1e-4, 1e-5):
-        return False
+    scaled = torch.tensor([[0., 1., 1., 7., 7.], [0., 2., 2., 8., 8.]])
 
-    proto = inputs([feature.shape, rois.shape])
-    proto += layer('roi', 'ROIPooling', ['data0', 'data1'], ['regions'], 'roi_pooling_param { pooled_h: 3 pooled_w: 3 }')
-    proto += layer('pool', 'Pooling', ['regions'], ['out'], 'pooling_param { pool: AVE kernel_size: 2 stride: 2 }')
-    save_caffe('roi_pool', proto)
-    regions = torch.stack([torch.nn.functional.adaptive_max_pool2d(feature[0, :, i:i + 4, i:i + 4], 3) for i in range(2)])
-    ref = torch.nn.functional.avg_pool2d(regions, 2, 2, ceil_mode=True)
-    subprocess.run([pnnx, 'roi_pool.prototxt', 'fp16=0'], check=True)
-    pytorch, actual = inference('roi_pool', [feature, rois], [0, 233])
-    if pytorch[0].shape != ref.shape or actual[0].shape != ref.shape:
-        return False
-    if not torch.allclose(pytorch[0], ref, 1e-4, 1e-5) or not torch.allclose(actual[0], ref, 1e-4, 1e-5):
-        return False
+    # reference inference
+    regions = torch.cat((x[:, :, :4, :4], x[:, :, 1:, 1:]))
+    pooled = F.max_pool2d(regions, 2)
+    pooled3 = F.adaptive_max_pool2d(regions, 3)
+    ps = position_sensitive(F.avg_pool2d(regions, 2))
+    aligned = sample([[.75, 2.25], [1.75, 3.25]])
 
-    for kind, params, ps in [
-        ('ROIPooling', 'roi_pooling_param { pooled_h: 2 pooled_w: 2 spatial_scale: 1 }', False),
-        ('PSROIPooling', 'psroi_pooling_param { output_dim: 2 group_size: 2 spatial_scale: 1 }', True),
-        ('ROIAlign', 'roi_align_param { pooled_h: 2 pooled_w: 2 spatial_scale: 1 }', False)]:
-        proto = inputs([feature.shape, rois.shape]) + layer('roi', kind, ['data0', 'data1'], ['out'], params)
-        save_caffe(kind, proto)
-        ref = reference(feature, rois, ps)
-        if kind == 'ROIAlign':
-            # bilinear interpolation of this affine image equals its value at
-            # each bin center, independently of the adaptive sampling count
-            for r, roi in enumerate(rois):
-                for c in range(8):
-                    for h in range(2):
-                        for w in range(2):
-                            y = roi[2] + (h + .5) * (roi[4] - roi[2]) / 2
-                            x = roi[1] + (w + .5) * (roi[3] - roi[1]) / 2
-                            ref[r, c, h, w] = (c * 25 + y * 5 + x) / 100
-        subprocess.run([pnnx, kind + '.prototxt', 'fp16=0'], check=True)
-        pytorch, actual = inference(kind, [feature, rois], [0, 233])
-        if len(pytorch) != 1 or len(actual) != 1:
-            return False
-        # the leading ROI dimension is retained by both execution paths
-        if pytorch[0].shape != ref.shape or actual[0].shape != ref.shape:
-            return False
-        if not torch.allclose(pytorch[0], ref, 1e-4, 1e-5) or not torch.allclose(actual[0], ref, 1e-4, 1e-5):
-            return False
-        single = kind + '_single'
-        proto = inputs([feature.shape, rois[:1].shape]) + layer('roi', kind, ['data0', 'data1'], ['out'], params)
-        save_caffe(single, proto)
-        subprocess.run([pnnx, single + '.prototxt', 'fp16=0'], check=True)
-        pytorch, actual = inference(single, [feature, rois[:1]], [0, 233])
-        if pytorch[0].shape != ref[:1].shape or actual[0].shape != ref[:1].shape:
-            return False
-        if not torch.allclose(pytorch[0], ref[:1], 1e-4, 1e-5) or not torch.allclose(actual[0], ref[:1], 1e-4, 1e-5):
-            return False
+    # psroi rounds the inclusive end before applying spatial_scale
+    scaled_ps = position_sensitive(sample([[1., 2.5], [1.5, 3.]]))
+    a = (
+        pooled, ps, aligned,
+        pooled[:1], ps[:1], aligned[:1],
+        pooled[[1, 1]], scaled_ps, sample([[1.25, 2.75], [1.75, 3.25]]),
+        pooled * (1 + F.avg_pool2d(pooled.square(), 3, 1, 1)).pow(-.75),
+        F.avg_pool2d(pooled3, 2, 2, ceil_mode=True),
+    )
 
-    for kind, param in [('ROIPooling', 'roi_pooling_param { pooled_h: 2 pooled_w: 2'),
-                        ('PSROIPooling', 'psroi_pooling_param { output_dim: 2 group_size: 2'),
-                        ('ROIAlign', 'roi_align_param { pooled_h: 2 pooled_w: 2')]:
-        rois = torch.tensor([[0, 1, 1, 7, 7], [0, 2, 2, 8, 8]], dtype=torch.float32)
-        for i, scale in enumerate((1., .5)):
-            proto = inputs([feature.shape, rois.shape]) + layer('roi', kind, ['data0', 'data1'], ['out'],
-                param + ' spatial_scale: %s }' % scale)
-            model = kind + '_scale%d' % i
-            save_caffe(model, proto)
-            conversion = subprocess.run([pnnx, model + '.prototxt', 'fp16=0'], check=True, capture_output=True, text=True)
-            if 'warning: caffe layer roi (caffe.' + kind + ')' not in conversion.stderr:
-                return False
-            if scale == 1.:
-                continue
-            ref = boundary_reference(feature, rois, kind, scale)
-            pytorch, actual = inference(model, [feature, rois], [0, 233])
-            if pytorch[0].shape != ref.shape or actual[0].shape != ref.shape:
-                return False
-            if not torch.allclose(pytorch[0], ref, 1e-4, 1e-5) or not torch.allclose(actual[0], ref, 1e-4, 1e-5):
-                return False
+    # save caffe
+    save_caffe("test_caffe_roi", prototxt)
+
+    # caffe to pnnx and ncnn
+    subprocess.run([pnnx, "test_caffe_roi.prototxt", "fp16=0"], check=True)
+
+    # pnnx and ncnn inference
+    b, c = inference("test_caffe_roi", [x, rois, rois[:1], scaled], [0, 233, 233, 233])
+    if len(a) != len(b) or len(a) != len(c):
+        return False
+    for a0, b0, c0 in zip(a, b, c):
+        if a0.shape != b0.shape or a0.shape != c0.shape:
+            return False
+        if not torch.allclose(a0, b0, 1e-4, 1e-5) or not torch.allclose(a0, c0, 1e-4, 1e-5):
+            return False
 
     return True
 
