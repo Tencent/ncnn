@@ -20,9 +20,7 @@ http://dl.caffe.berkeleyvision.org/bvlc_alexnet.caffemodel
 
 ### convert to ncnn model
 
-Convert old caffe prototxt and caffemodel to new ones using tools in caffe
-
-because the ncnn convert tool needs the new format
+For older Caffe models, upgrade the network and weights with the Caffe tools.
 ```
 upgrade_net_proto_text [old prototxt] [new prototxt]
 upgrade_net_proto_binary [old caffemodel] [new caffemodel]
@@ -37,9 +35,9 @@ layer {
   input_param { shape: { dim: 1 dim: 3 dim: 227 dim: 227 } }
 }
 ```
-Use caffe2ncnn tool to convert caffe model to ncnn model
+Rename the weights to `deploy.caffemodel` and put them next to `deploy.prototxt`. Run pnnx with Caffe support.
 ```
-caffe2ncnn deploy.prototxt bvlc_alexnet.caffemodel alexnet.param alexnet.bin
+pnnx deploy.prototxt ncnnparam=alexnet.param ncnnbin=alexnet.bin fp16=0
 ```
 
 ### strip visible string
@@ -103,8 +101,8 @@ Execute the network inference and retrieve the result
 ncnn::Mat in;// input blob as above
 ncnn::Mat out;
 ncnn::Extractor ex = net.create_extractor();
-ex.input("data", in);
-ex.extract("prob", out);
+ex.input("in0", in);
+ex.extract("out0", out);
 ```
 If you load model with binary param.bin file, you should use the enum value in alexnet.id.h file instead of the blob name
 ```cpp
@@ -113,8 +111,8 @@ If you load model with binary param.bin file, you should use the enum value in a
 ncnn::Mat in;// input blob as above
 ncnn::Mat out;
 ncnn::Extractor ex = net.create_extractor();
-ex.input(alexnet_param_id::BLOB_data, in);
-ex.extract(alexnet_param_id::BLOB_prob, out);
+ex.input(alexnet_param_id::BLOB_in0, in);
+ex.extract(alexnet_param_id::BLOB_out0, out);
 ```
 Read the data in the output Mat. Iterate data to get all classification scores.
 ```cpp

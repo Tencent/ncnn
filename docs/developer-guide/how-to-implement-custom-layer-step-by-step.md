@@ -299,7 +299,7 @@ int MyLayer::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 ```
 
 # step7 integrate with ncnn library
-you may probably need to modify caffe2ncnn or mxnet2ncnn etc. to write your layer specific parameters and weights into ncnn param and model file
+You may need to extend the pnnx Caffe frontend and ncnn exporter or the MXNet converter to write the parameters and weights for your custom layer.
 
 the param and model file structure [param-and-model-file-structure](param-and-model-file-structure)
 
