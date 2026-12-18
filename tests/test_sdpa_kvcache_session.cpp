@@ -260,6 +260,19 @@ static int test_extractor_kvcache()
            ;
 }
 
+static int test_clone_kvcache()
+{
+    ncnn::Mat a(4, 3, 2, 2);
+    a.channel(0).fill(1.f);
+    a.channel(1).fill(2.f);
+
+    ncnn::Mat b = ncnn::clone_kvcache(a);
+    if (b.data == a.data || b.cstep != a.cstep)
+        return -1;
+
+    return CompareMat(a, b, 0.f);
+}
+
 static int test_kvcache_branch(int use_packing_layout, int storage_type)
 {
     ncnn::Net net;
@@ -583,6 +596,7 @@ int main()
 {
     return 0
            || test_extractor_kvcache()
+           || test_clone_kvcache()
            || test_kvcache_branch(0, 0)
            || test_kvcache_branch(1, 0)
 #if NCNN_BF16
