@@ -77,7 +77,7 @@ static int test_pooling_0()
         }
     }
 
-    // Exercise the generic packed offset table on CPUs without AVX.
+    // exercise the generic packed offset table on cpus without avx
     if (test_pooling(9, 9, 8, 0, 5, 1, 0, 0, 0, 0, 0, 0) != 0)
         return -1;
 

@@ -17,7 +17,7 @@ struct PreCalc
 };
 
 template<typename T>
-void detectron2_pre_calc_for_bilinear_interpolate(
+static void detectron2_pre_calc_for_bilinear_interpolate(
     const int height,
     const int width,
     const int pooled_height,
@@ -120,7 +120,7 @@ void detectron2_pre_calc_for_bilinear_interpolate(
 }
 
 template<typename T>
-void original_pre_calc_for_bilinear_interpolate(
+static void original_pre_calc_for_bilinear_interpolate(
     const int height,
     const int width,
     const int pooled_height,

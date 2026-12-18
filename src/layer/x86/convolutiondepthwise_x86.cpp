@@ -358,11 +358,11 @@ int ConvolutionDepthWise_x86::forward(const Mat& bottom_blob, Mat& top_blob, con
                 const int maxk = kernel_w * kernel_h;
 
                 // kernel offsets
-                Mat offsets(maxk, (size_t)sizeof(int), opt.workspace_allocator);
-                if (offsets.empty())
+                Mat _space_ofs(maxk, 4u, opt.workspace_allocator);
+                if (_space_ofs.empty())
                     return -100;
 
-                int* space_ofs = offsets;
+                int* space_ofs = _space_ofs;
                 {
                     int p1 = 0;
                     int p2 = 0;
@@ -531,11 +531,11 @@ int ConvolutionDepthWise_x86::forward(const Mat& bottom_blob, Mat& top_blob, con
                 const int maxk = kernel_w * kernel_h;
 
                 // kernel offsets
-                Mat offsets(maxk, (size_t)sizeof(int), opt.workspace_allocator);
-                if (offsets.empty())
+                Mat _space_ofs(maxk, 4u, opt.workspace_allocator);
+                if (_space_ofs.empty())
                     return -100;
 
-                int* space_ofs = offsets;
+                int* space_ofs = _space_ofs;
                 {
                     int p1 = 0;
                     int p2 = 0;
@@ -884,11 +884,11 @@ int ConvolutionDepthWise_x86::forward_int8_x86(const Mat& bottom_blob, Mat& top_
                 const int maxk = kernel_w * kernel_h;
 
                 // kernel offsets
-                Mat offsets(maxk, (size_t)sizeof(int), opt.workspace_allocator);
-                if (offsets.empty())
+                Mat _space_ofs(maxk, 4u, opt.workspace_allocator);
+                if (_space_ofs.empty())
                     return -100;
 
-                int* space_ofs = offsets;
+                int* space_ofs = _space_ofs;
                 {
                     int p1 = 0;
                     int p2 = 0;
@@ -1006,7 +1006,10 @@ int ConvolutionDepthWise_x86::forward_int8_x86(const Mat& bottom_blob, Mat& top_
             {
                 if (use_int8_requantize)
                 {
-                    std::vector<float> requantize_scales;
+                    Mat requantize_scales(group * 2, 4u, opt.workspace_allocator);
+                    if (requantize_scales.empty())
+                        return -100;
+
                     for (int g = 0; g < group; g++)
                     {
                         float scale_in;
@@ -1017,20 +1020,23 @@ int ConvolutionDepthWise_x86::forward_int8_x86(const Mat& bottom_blob, Mat& top_
 
                         float scale_out = top_blob_int8_scales[g];
 
-                        requantize_scales.push_back(scale_in);
-                        requantize_scales.push_back(scale_out);
+                        requantize_scales[g * 2] = scale_in;
+                        requantize_scales[g * 2 + 1] = scale_out;
                     }
 
                     convdw3x3s1_int8_requant_sse(bottom_blob_bordered, top_blob, weight_data_tm, bias_data, requantize_scales, opt);
                 }
                 else
                 {
-                    std::vector<float> dequantize_scales;
+                    Mat dequantize_scales(group, 4u, opt.workspace_allocator);
+                    if (dequantize_scales.empty())
+                        return -100;
+
                     for (int g = 0; g < group; g++)
                     {
                         float top_rescale = 1.f / (bottom_blob_int8_scales[g] * weight_data_int8_scales[g]);
 
-                        dequantize_scales.push_back(top_rescale);
+                        dequantize_scales[g] = top_rescale;
                     }
 
                     convdw3x3s1_int8_dequant_sse(bottom_blob_bordered, top_blob, weight_data_tm, bias_data, dequantize_scales, opt);
@@ -1045,7 +1051,10 @@ int ConvolutionDepthWise_x86::forward_int8_x86(const Mat& bottom_blob, Mat& top_
             {
                 if (use_int8_requantize)
                 {
-                    std::vector<float> requantize_scales;
+                    Mat requantize_scales(group * 2, 4u, opt.workspace_allocator);
+                    if (requantize_scales.empty())
+                        return -100;
+
                     for (int g = 0; g < group; g++)
                     {
                         float scale_in;
@@ -1056,20 +1065,23 @@ int ConvolutionDepthWise_x86::forward_int8_x86(const Mat& bottom_blob, Mat& top_
 
                         float scale_out = top_blob_int8_scales[g];
 
-                        requantize_scales.push_back(scale_in);
-                        requantize_scales.push_back(scale_out);
+                        requantize_scales[g * 2] = scale_in;
+                        requantize_scales[g * 2 + 1] = scale_out;
                     }
 
                     convdw3x3s2_int8_requant_sse(bottom_blob_bordered, top_blob, weight_data_tm, bias_data, requantize_scales, opt);
                 }
                 else
                 {
-                    std::vector<float> dequantize_scales;
+                    Mat dequantize_scales(group, 4u, opt.workspace_allocator);
+                    if (dequantize_scales.empty())
+                        return -100;
+
                     for (int g = 0; g < group; g++)
                     {
                         float top_rescale = 1.f / (bottom_blob_int8_scales[g] * weight_data_int8_scales[g]);
 
-                        dequantize_scales.push_back(top_rescale);
+                        dequantize_scales[g] = top_rescale;
                     }
 
                     convdw3x3s2_int8_dequant_sse(bottom_blob_bordered, top_blob, weight_data_tm, bias_data, dequantize_scales, opt);
@@ -1085,11 +1097,11 @@ int ConvolutionDepthWise_x86::forward_int8_x86(const Mat& bottom_blob, Mat& top_
                 const int maxk = kernel_w * kernel_h;
 
                 // kernel offsets
-                Mat offsets(maxk, (size_t)sizeof(int), opt.workspace_allocator);
-                if (offsets.empty())
+                Mat _space_ofs(maxk, 4u, opt.workspace_allocator);
+                if (_space_ofs.empty())
                     return -100;
 
-                int* space_ofs = offsets;
+                int* space_ofs = _space_ofs;
                 {
                     int p1 = 0;
                     int p2 = 0;

@@ -1,13 +1,11 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-namespace reduction_x86_functor {
-
 namespace {
-#include "reduction_functor.h"
-}
 
-} // namespace reduction_x86_functor
+#include "reduction_functor.h"
+
+} // namespace
 
 #if NCNN_RUNTIME_CPU && NCNN_FMA && __AVX__ && !__AVX512F__ && !__FMA__ && !__FMA4__
 int reduction_fp32_fma(const Mat& a, Mat& b, bool reduce_w, bool reduce_h, bool reduce_d, bool reduce_c, int operation, const Option& opt);
@@ -420,8 +418,6 @@ static void reduction_vector_addlog(const float* ptr, float* outptr, int size)
 
 static int reduction_logsumexp(const Mat& a, Mat& b, bool reduce_w, bool reduce_h, bool reduce_d, bool reduce_c, const Option& opt)
 {
-    using namespace reduction_x86_functor;
-
     // subtracting the max keeps every exp argument non-positive
     int ret = reduction_op<reduction_op_max, reduction_op_max>(a, b, reduce_w, reduce_h, reduce_d, reduce_c, -FLT_MAX, opt);
     if (ret != 0)
@@ -560,8 +556,6 @@ static int reduction_fp32(const Mat& a, Mat& b, bool reduce_w, bool reduce_h, bo
     if (ncnn::cpu_support_x86_fma4())
         return reduction_fp32_fma4(a, b, reduce_w, reduce_h, reduce_d, reduce_c, operation, opt);
 #endif
-
-    using namespace reduction_x86_functor;
 
     if (operation == Reduction::ReductionOp_SUM || operation == Reduction::ReductionOp_MEAN || operation == Reduction::ReductionOp_LogSum)
         return reduction_op<reduction_op_add, reduction_op_add>(a, b, reduce_w, reduce_h, reduce_d, reduce_c, 0.f, opt);

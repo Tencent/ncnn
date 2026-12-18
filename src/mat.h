@@ -1227,7 +1227,7 @@ NCNN_FORCEINLINE Mat::Mat(int _w, int _h, int _d, int _c, void* _data, size_t _e
 
 NCNN_FORCEINLINE Mat::~Mat()
 {
-    // Resetting dead fields can introduce AVX stores in shared destructors.
+    // no need to reset fields on destruction
     release_data();
 }
 

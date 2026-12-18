@@ -1,8 +1,6 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include "kernel_offsets.h"
-
 #if NCNN_RUNTIME_CPU && NCNN_FMA && __AVX__ && !__FMA__ && !__FMA4__
 void convolutiondepthwise_packed8_fma(const Mat& bottom_blob, Mat& top_blob, const Mat& weight_data, const Mat& bias_data, int bias_term, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, const Option& opt);
 #endif
@@ -34,8 +32,7 @@ static void convolutiondepthwise_packed8(const Mat& bottom_blob, Mat& top_blob, 
     const int maxk = kernel_w * kernel_h;
 
     // kernel offsets
-    KernelOffsets offsets(maxk);
-    int* space_ofs = offsets.data;
+    int* space_ofs = new int[maxk];
     {
         int p1 = 0;
         int p2 = 0;
@@ -85,4 +82,6 @@ static void convolutiondepthwise_packed8(const Mat& bottom_blob, Mat& top_blob, 
             outptr += outw * 8;
         }
     }
+
+    delete[] space_ofs;
 }

@@ -79,8 +79,7 @@ jobs:
       run: |
         sudo apt-get install -y qemu-user
         cd build-avx2
-        TESTS_EXECUTABLE_LOADER=qemu-x86_64 TESTS_EXECUTABLE_LOADER_ARGUMENTS="-cpu;Nehalem" \
-          ctest --output-on-failure -j $(nproc) -R '^test_(pooling|convolution|convolutiondepthwise|lrn|binaryop|unaryop|reduction|gemm|sdpa|sdpa_oom|multiheadattention|net)$'
+        bash ../tests/test_x86_noavx.sh avx512
     - name: build-avx
       env:
         CC: clang

@@ -73,6 +73,11 @@ jobs:
         cmake --build . -j $(nproc)
     - name: test-avx2
       run: cd build-avx2 && ctest --output-on-failure -j $(nproc)
+    - name: test runtime dispatch without AVX
+      run: |
+        sudo apt-get install -y qemu-user
+        cd build-avx2
+        bash ../tests/test_x86_noavx.sh avx
     - name: build-avx
       run: |
         mkdir build-avx && cd build-avx

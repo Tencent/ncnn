@@ -8,13 +8,11 @@ void binary_op_vector_fma(const float* ptr, const float* ptr1, float* outptr, in
 void binary_op_vector_fma4(const float* ptr, const float* ptr1, float* outptr, int aw, int bw, int ap, int bp, int op_type);
 #endif
 
-namespace binaryop_x86_functor {
-
 namespace {
-#include "binaryop_functor.h"
-}
 
-} // namespace binaryop_x86_functor
+#include "binaryop_functor.h"
+
+} // namespace
 
 template<typename Op>
 static void binary_op_vector_no_broadcast(const float* ptr, const float* ptr1, float* outptr, int size)
@@ -468,7 +466,6 @@ static void binary_op_vector(const float* ptr, const float* ptr1, float* outptr,
         return;
     }
 #endif
-    using namespace binaryop_x86_functor;
 
     if (op_type == BinaryOp::Operation_ADD) return binary_op_vector<binary_op_add>(ptr, ptr1, outptr, aw, bw, ap, bp);
     if (op_type == BinaryOp::Operation_SUB) return binary_op_vector<binary_op_sub>(ptr, ptr1, outptr, aw, bw, ap, bp);

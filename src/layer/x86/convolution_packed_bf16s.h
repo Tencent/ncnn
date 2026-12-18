@@ -1,8 +1,6 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include "kernel_offsets.h"
-
 #if NCNN_RUNTIME_CPU && NCNN_AVX512BF16 && __AVX512F__ && !__AVX512BF16__
 void convolution_transform_kernel_packed_bf16s_avx512bf16(const Mat& kernel, Mat& kernel_tm, int inch, int outch, int kernel_w, int kernel_h);
 void convolution_packed_bf16s_avx512bf16(const Mat& bottom_blob, Mat& top_blob, const Mat& weight_data_tm, const Mat& bias_data, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int activation_type, const Mat& activation_params, const Option& opt);
@@ -1161,8 +1159,7 @@ static void convolution_packed_bf16s(const Mat& bottom_blob, Mat& top_blob, cons
     const int maxk = kernel_w * kernel_h;
 
     // kernel offsets
-    KernelOffsets offsets(maxk);
-    int* space_ofs = offsets.data;
+    int* space_ofs = new int[maxk];
     {
         int p1 = 0;
         int p2 = 0;
@@ -2952,4 +2949,6 @@ static void convolution_packed_bf16s(const Mat& bottom_blob, Mat& top_blob, cons
             }
         }
     }
+
+    delete[] space_ofs;
 }

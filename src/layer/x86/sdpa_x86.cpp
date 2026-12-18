@@ -274,11 +274,11 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
     if (qk_cross.empty())
         return -100;
 
-    Mat status(num_heads, (size_t)sizeof(int), opt.workspace_allocator);
-    if (status.empty())
+    Mat _ret(num_heads, 4u, opt.workspace_allocator);
+    if (_ret.empty())
         return -100;
 
-    int* head_ret = status;
+    int* ret = _ret;
 
     // Dynamic Scale Calculation and Beta Correction
     Layer* _qk_gemm = qk_gemm;
@@ -340,7 +340,7 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
         Option opt1 = opt;
         opt1.num_threads = 1;
         opt1.blob_allocator = qk_cross.allocator;
-        head_ret[i] = _qk_gemm->forward(qk_bottom_blobs, qk_top_blobs, opt1);
+        ret[i] = _qk_gemm->forward(qk_bottom_blobs, qk_top_blobs, opt1);
     }
 
     if (scale == 0.f)
@@ -355,8 +355,8 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
 
     for (int i = 0; i < num_heads; i++)
     {
-        if (head_ret[i] != 0)
-            return head_ret[i];
+        if (ret[i] != 0)
+            return ret[i];
     }
 
     // 2. Softmax
@@ -388,13 +388,13 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
 
         Option opt1 = opt;
         opt1.num_threads = 1;
-        head_ret[i] = qkv_gemm->forward(qkv_bottom_blobs, qkv_top_blobs, opt1);
+        ret[i] = qkv_gemm->forward(qkv_bottom_blobs, qkv_top_blobs, opt1);
     }
 
     for (int i = 0; i < num_heads; i++)
     {
-        if (head_ret[i] != 0)
-            return head_ret[i];
+        if (ret[i] != 0)
+            return ret[i];
     }
 
     value_fp32.release();

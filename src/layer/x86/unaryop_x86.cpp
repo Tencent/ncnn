@@ -107,7 +107,6 @@ static int unaryop_bf16s(Mat& bottom_top_blob, int op_type, const Option& opt)
     }
 #endif
 
-    using namespace unaryop_x86_functor;
     if (op_type == UnaryOp::Operation_ABS)
         return unary_op_inplace_bf16s<unary_op_abs>(bottom_top_blob, opt);
 

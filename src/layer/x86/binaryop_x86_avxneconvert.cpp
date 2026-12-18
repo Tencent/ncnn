@@ -14,18 +14,16 @@ namespace ncnn {
 
 #if NCNN_BF16
 
-namespace BinaryOp_x86_functor {
+namespace {
 
 #include "binaryop_functor.h"
 
-} // namespace BinaryOp_x86_functor
+} // namespace
 
 #include "binaryop_bf16s.h"
 
 void binary_op_vector_bf16s_avxneconvert(const unsigned short* ptr, const unsigned short* ptr1, unsigned short* outptr, int aw, int bw, int ap, int bp, int op_type)
 {
-    using namespace BinaryOp_x86_functor;
-
     if (op_type == BinaryOp::Operation_ADD) return binary_op_vector_bf16s<binary_op_add>(ptr, ptr1, outptr, aw, bw, ap, bp);
     if (op_type == BinaryOp::Operation_SUB) return binary_op_vector_bf16s<binary_op_sub>(ptr, ptr1, outptr, aw, bw, ap, bp);
     if (op_type == BinaryOp::Operation_MUL) return binary_op_vector_bf16s<binary_op_mul>(ptr, ptr1, outptr, aw, bw, ap, bp);

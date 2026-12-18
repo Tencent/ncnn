@@ -176,12 +176,15 @@ int Pooling_x86::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
         const int maxk = kernel_w * kernel_h;
 
         // kernel offsets
-        Mat offsets(maxk, (size_t)sizeof(int), opt.workspace_allocator);
-        if (offsets.empty())
-            return -100;
-
-        int* space_ofs = offsets;
+        Mat _space_ofs;
+        int* space_ofs = 0;
+        if (pooling_type == PoolMethod_MAX || avgpool_count_include_pad)
         {
+            _space_ofs.create(maxk, 4u, opt.workspace_allocator);
+            if (_space_ofs.empty())
+                return -100;
+
+            space_ofs = _space_ofs;
             int p1 = 0;
             int p2 = 0;
             int gap = w - kernel_w;
@@ -416,12 +419,15 @@ int Pooling_x86::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
         const int maxk = kernel_w * kernel_h;
 
         // kernel offsets
-        Mat offsets(maxk, (size_t)sizeof(int), opt.workspace_allocator);
-        if (offsets.empty())
-            return -100;
-
-        int* space_ofs = offsets;
+        Mat _space_ofs;
+        int* space_ofs = 0;
+        if (pooling_type == PoolMethod_MAX || avgpool_count_include_pad)
         {
+            _space_ofs.create(maxk, 4u, opt.workspace_allocator);
+            if (_space_ofs.empty())
+                return -100;
+
+            space_ofs = _space_ofs;
             int p1 = 0;
             int p2 = 0;
             int gap = w - kernel_w;
@@ -658,12 +664,15 @@ int Pooling_x86::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
         const int maxk = kernel_w * kernel_h;
 
         // kernel offsets
-        Mat offsets(maxk, (size_t)sizeof(int), opt.workspace_allocator);
-        if (offsets.empty())
-            return -100;
-
-        int* space_ofs = offsets;
+        Mat _space_ofs;
+        int* space_ofs = 0;
+        if (pooling_type == PoolMethod_MAX || avgpool_count_include_pad)
         {
+            _space_ofs.create(maxk, 4u, opt.workspace_allocator);
+            if (_space_ofs.empty())
+                return -100;
+
+            space_ofs = _space_ofs;
             int p1 = 0;
             int p2 = 0;
             int gap = w - kernel_w;
@@ -904,13 +913,38 @@ int Pooling_x86::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, const Opti
     if (top_blob.empty())
         return -100;
 
+    // kernel offsets
+    Mat _space_ofs;
+    int* space_ofs = 0;
+    if (pooling_type == PoolMethod_MAX || avgpool_count_include_pad)
+    {
+        _space_ofs.create(kernel_w * kernel_h, 4u, opt.workspace_allocator);
+        if (_space_ofs.empty())
+            return -100;
+
+        space_ofs = _space_ofs;
+        int p1 = 0;
+        int p2 = 0;
+        int gap = w - kernel_w;
+        for (int i = 0; i < kernel_h; i++)
+        {
+            for (int j = 0; j < kernel_w; j++)
+            {
+                space_ofs[p1] = p2;
+                p1++;
+                p2++;
+            }
+            p2 += gap;
+        }
+    }
+
     if (pooling_type == PoolMethod_MAX)
     {
-        pooling_max_bf16s(bottom_blob_bordered, top_blob, kernel_w, kernel_h, stride_w, stride_h, opt);
+        pooling_max_bf16s(bottom_blob_bordered, top_blob, kernel_w, kernel_h, stride_w, stride_h, space_ofs, opt);
     }
     else if (pooling_type == PoolMethod_AVE)
     {
-        pooling_avg_bf16s(bottom_blob_bordered, bottom_blob, top_blob, kernel_w, kernel_h, stride_w, stride_h, pad_left, pad_right, pad_top, pad_bottom, pad_mode, avgpool_count_include_pad, opt);
+        pooling_avg_bf16s(bottom_blob_bordered, bottom_blob, top_blob, kernel_w, kernel_h, stride_w, stride_h, pad_left, pad_right, pad_top, pad_bottom, pad_mode, avgpool_count_include_pad, space_ofs, opt);
     }
 
     return 0;
