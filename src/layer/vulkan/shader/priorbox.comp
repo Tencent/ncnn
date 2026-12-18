@@ -49,8 +49,8 @@ void main()
     if (gx >= num_min_size || gy >= psc(w) || gz >= psc(h))
         return;
 
-    // anchor and variance
-    int v_offset = (gz * psc(w) + gy) * num_prior + gx;
+    // anchor and variance, each min size owns num_prior / num_min_size consecutive priors
+    int v_offset = (gz * psc(w) + gy) * num_prior + gx * (num_prior / num_min_size);
     int var_offset = psc(w) * psc(h) * num_prior + v_offset;
 
     afp center_x = (afp(gy) + afp(offset)) * afp(p.step_w);
