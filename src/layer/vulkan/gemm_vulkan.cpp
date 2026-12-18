@@ -279,6 +279,10 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
         int ret = create_pipeline_bf16_cm2(opt);
         if (ret == 0)
         {
+            // Net unpack A for the row-major cm2 load
+            support_vulkan_packing = false;
+            support_vulkan_any_packing = false;
+
             if (opt.lightmode)
                 B_data.release();
 
@@ -1146,6 +1150,12 @@ int Gemm_vulkan::destroy_pipeline(const Option& /*opt*/)
     delete pipeline_gemm_pack4;
     pipeline_gemm_pack4 = 0;
 
+    if (pipeline_gemm_cm2[0])
+    {
+        support_vulkan_packing = true;
+        support_vulkan_any_packing = true;
+    }
+
     for (int i = 0; i < 2; i++)
     {
         delete pipeline_gemm_cm2[i];
@@ -1704,19 +1714,11 @@ int Gemm_vulkan::create_pipeline_bf16_cm2(const Option& opt)
 
 int Gemm_vulkan::forward_bf16_cm2(const VkMat& bottom_blob, VkMat& top_blob, VkCompute& cmd, const Option& opt) const
 {
-    VkMat A;
-    if (bottom_blob.elempack == 1)
-    {
-        A = bottom_blob;
-    }
-    else
-    {
-        Option opt_pack1 = opt;
-        opt_pack1.blob_vkallocator = opt.workspace_vkallocator;
-        vkdev->convert_packing(bottom_blob, A, 1, cmd, opt_pack1);
-    }
+    const VkMat& A = bottom_blob;
     if (A.empty())
         return -100;
+    if (A.elempack != 1)
+        return -1;
 
     const int M = constantM ? constantM : A.dims == 3 ? A.c : A.h;
     const int N = constantN;
