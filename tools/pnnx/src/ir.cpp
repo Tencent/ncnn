@@ -19,7 +19,7 @@
 #include "utils.h"
 
 #if BUILD_CAFFE2PNNX
-#include "caffe_python.h"
+#include "pass_caffe.h"
 #endif
 
 namespace pnnx {

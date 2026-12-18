@@ -3,8 +3,6 @@
 
 #include "pass_caffe.h"
 
-#include "caffe_python.h"
-
 #include "pass_caffe/eliminate_split.h"
 #include "pass_caffe/lower_bnll.h"
 #include "pass_caffe/lower_exp_log.h"
@@ -30,29 +28,6 @@ int pass_caffe(Graph& graph)
     caffe2pnnx::lower_threshold(graph);
     caffe2pnnx::lower_bnll(graph);
     caffe2pnnx::lower_power(graph);
-    return 0;
-}
-
-int prepare_caffe_export(const Graph& graph, bool& export_onnx)
-{
-    for (const Operator* op : graph.ops)
-    {
-        if (op->type.compare(0, 6, "caffe.") != 0)
-            continue;
-
-        if (has_caffe_python_helper(op->type))
-        {
-            export_onnx = false;
-            continue;
-        }
-
-        fprintf(stderr, "caffe layer %s (%s): operator was not converted by level2\n", op->name.c_str(), op->type.c_str());
-        return -1;
-    }
-
-    if (!export_onnx)
-        fprintf(stderr, "Caffe extension operators are not supported by ONNX export, skip saving onnx\n");
-
     return 0;
 }
 

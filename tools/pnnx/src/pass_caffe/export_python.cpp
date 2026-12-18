@@ -1,7 +1,7 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include "caffe_python.h"
+#include "pass_caffe.h"
 
 namespace pnnx {
 
@@ -345,9 +345,27 @@ static const std::map<std::string, CaffePythonHelper> caffe_python_helpers = {
     {"caffe.YoloDetectionOutput", export_yolo},
     {"caffe.Yolov3DetectionOutput", export_yolo}};
 
-bool has_caffe_python_helper(const std::string& type)
+int prepare_caffe_export(const Graph& graph, bool& export_onnx)
 {
-    return caffe_python_helpers.count(type) != 0;
+    for (const Operator* op : graph.ops)
+    {
+        if (op->type.compare(0, 6, "caffe.") != 0)
+            continue;
+
+        if (caffe_python_helpers.count(op->type))
+        {
+            export_onnx = false;
+            continue;
+        }
+
+        fprintf(stderr, "caffe layer %s (%s): operator was not converted by level2\n", op->name.c_str(), op->type.c_str());
+        return -1;
+    }
+
+    if (!export_onnx)
+        fprintf(stderr, "Caffe extension operators are not supported by ONNX export, skip saving onnx\n");
+
+    return 0;
 }
 
 void export_caffe_python(const Graph& graph, FILE* pyfp)

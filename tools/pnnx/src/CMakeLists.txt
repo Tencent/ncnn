@@ -773,6 +773,7 @@ if(PROTOBUF_FOUND)
         load_caffe.cpp
         pass_caffe.cpp
         pass_caffe/eliminate_split.cpp
+        pass_caffe/export_python.cpp
         pass_caffe/lower_argmax.cpp
         pass_caffe/lower_bnll.cpp
         pass_caffe/lower_concat.cpp
@@ -801,7 +802,6 @@ if(PROTOBUF_FOUND)
         pass_caffe/prepare_slice.cpp
         pass_caffe/prepare_unary.cpp
         pass_caffe/prepare_yolo.cpp
-        caffe_python.cpp
     )
 
     list(APPEND pnnx_pass_ncnn_SRCS
