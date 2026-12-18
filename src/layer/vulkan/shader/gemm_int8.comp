@@ -40,6 +40,18 @@ shared ivec4 tmp_a[8][LOCAL_MEMORY_UNROLL_K4 + PAD];
 shared ivec4 tmp_b[8][LOCAL_MEMORY_UNROLL_K4 + PAD];
 #endif
 
+vec4 restore_gemm_scale(vec4 acc, vec4 a, float b)
+{
+    ivec4 ea, er;
+    int eb;
+    const vec4 ma = frexp(abs(a), ea);
+    const float mb = frexp(b, eb);
+    const vec4 adjust = mix(vec4(1.f), vec4(1.f / 127.f), lessThan(a, vec4(0.f)));
+    precise vec4 mantissa = ((acc * ma) * mb) * adjust;
+    const vec4 norm = frexp(mantissa, er);
+    return ldexp(norm, ea + ivec4(eb) + er);
+}
+
 void main()
 {
     const int gx = int(gl_GlobalInvocationID.x);
@@ -196,6 +208,8 @@ void main()
     vec4 sumfp2 = vec4(sum2) * descale.b;
     vec4 sumfp3 = vec4(sum3) * descale.a;
 
+    const vec4 a_sc = A_descales_data[gy];
+    const float b_sc = B_descale_data[0];
     const int broadcast_type_C = constantC == 1 ? constant_broadcast_type_C : p.broadcast_type_C;
     if (broadcast_type_C == 0)
     {
@@ -267,6 +281,90 @@ void main()
         sumfp1 *= alpha;
         sumfp2 *= alpha;
         sumfp3 *= alpha;
+    }
+
+    if (b_sc != 0.f && (any(lessThan(mix(a_sc, vec4(1.f), equal(a_sc, vec4(0.f))), vec4(1.1e-19))) || b_sc < 1.1e-19))
+    {
+        vec4 rare_sumfp0 = restore_gemm_scale(vec4(sum0), vec4(a_sc.r), b_sc);
+        vec4 rare_sumfp1 = restore_gemm_scale(vec4(sum1), vec4(a_sc.g), b_sc);
+        vec4 rare_sumfp2 = restore_gemm_scale(vec4(sum2), vec4(a_sc.b), b_sc);
+        vec4 rare_sumfp3 = restore_gemm_scale(vec4(sum3), vec4(a_sc.a), b_sc);
+        if (broadcast_type_C == 0)
+        {
+            const float c = float(buffer_ld1(C_blob_data, 0)) * beta;
+            rare_sumfp0 += c;
+            rare_sumfp1 += c;
+            rare_sumfp2 += c;
+            rare_sumfp3 += c;
+        }
+        if (broadcast_type_C == 1 || broadcast_type_C == 2)
+        {
+            if (gy4.r < p.M) rare_sumfp0 += float(buffer_ld1(C_blob_data, gy4.r)) * beta;
+            if (gy4.g < p.M) rare_sumfp1 += float(buffer_ld1(C_blob_data, gy4.g)) * beta;
+            if (gy4.b < p.M) rare_sumfp2 += float(buffer_ld1(C_blob_data, gy4.b)) * beta;
+            if (gy4.a < p.M) rare_sumfp3 += float(buffer_ld1(C_blob_data, gy4.a)) * beta;
+        }
+        if (broadcast_type_C == 3)
+        {
+            if (gy4.r < p.M)
+            {
+                const int ci = gy4.r * p.N + gx * 4;
+                rare_sumfp0.r += float(buffer_ld1(C_blob_data, ci + 0)) * beta;
+                if (gx4.g < p.N) rare_sumfp0.g += float(buffer_ld1(C_blob_data, ci + 1)) * beta;
+                if (gx4.b < p.N) rare_sumfp0.b += float(buffer_ld1(C_blob_data, ci + 2)) * beta;
+                if (gx4.a < p.N) rare_sumfp0.a += float(buffer_ld1(C_blob_data, ci + 3)) * beta;
+            }
+            if (gy4.g < p.M)
+            {
+                const int ci = gy4.g * p.N + gx * 4;
+                rare_sumfp1.r += float(buffer_ld1(C_blob_data, ci + 0)) * beta;
+                if (gx4.g < p.N) rare_sumfp1.g += float(buffer_ld1(C_blob_data, ci + 1)) * beta;
+                if (gx4.b < p.N) rare_sumfp1.b += float(buffer_ld1(C_blob_data, ci + 2)) * beta;
+                if (gx4.a < p.N) rare_sumfp1.a += float(buffer_ld1(C_blob_data, ci + 3)) * beta;
+            }
+            if (gy4.b < p.M)
+            {
+                const int ci = gy4.b * p.N + gx * 4;
+                rare_sumfp2.r += float(buffer_ld1(C_blob_data, ci + 0)) * beta;
+                if (gx4.g < p.N) rare_sumfp2.g += float(buffer_ld1(C_blob_data, ci + 1)) * beta;
+                if (gx4.b < p.N) rare_sumfp2.b += float(buffer_ld1(C_blob_data, ci + 2)) * beta;
+                if (gx4.a < p.N) rare_sumfp2.a += float(buffer_ld1(C_blob_data, ci + 3)) * beta;
+            }
+            if (gy4.a < p.M)
+            {
+                const int ci = gy4.a * p.N + gx * 4;
+                rare_sumfp3.r += float(buffer_ld1(C_blob_data, ci + 0)) * beta;
+                if (gx4.g < p.N) rare_sumfp3.g += float(buffer_ld1(C_blob_data, ci + 1)) * beta;
+                if (gx4.b < p.N) rare_sumfp3.b += float(buffer_ld1(C_blob_data, ci + 2)) * beta;
+                if (gx4.a < p.N) rare_sumfp3.a += float(buffer_ld1(C_blob_data, ci + 3)) * beta;
+            }
+        }
+        if (broadcast_type_C == 4)
+        {
+            vec4 c = vec4(0.f);
+            c.r = float(buffer_ld1(C_blob_data, gx4.r));
+            if (gx4.g < p.N) c.g = float(buffer_ld1(C_blob_data, gx4.g));
+            if (gx4.b < p.N) c.b = float(buffer_ld1(C_blob_data, gx4.b));
+            if (gx4.a < p.N) c.a = float(buffer_ld1(C_blob_data, gx4.a));
+
+            rare_sumfp0 += c * beta;
+            rare_sumfp1 += c * beta;
+            rare_sumfp2 += c * beta;
+            rare_sumfp3 += c * beta;
+        }
+
+        if (alpha != 1.f)
+        {
+            rare_sumfp0 *= alpha;
+            rare_sumfp1 *= alpha;
+            rare_sumfp2 *= alpha;
+            rare_sumfp3 *= alpha;
+        }
+
+        if (a_sc.r != 0.f && (a_sc.r < 1.1e-19 || b_sc < 1.1e-19)) sumfp0 = rare_sumfp0;
+        if (a_sc.g != 0.f && (a_sc.g < 1.1e-19 || b_sc < 1.1e-19)) sumfp1 = rare_sumfp1;
+        if (a_sc.b != 0.f && (a_sc.b < 1.1e-19 || b_sc < 1.1e-19)) sumfp2 = rare_sumfp2;
+        if (a_sc.a != 0.f && (a_sc.a < 1.1e-19 || b_sc < 1.1e-19)) sumfp3 = rare_sumfp3;
     }
 
     if (output_transpose == 1)

@@ -81,6 +81,19 @@ shared int tmp_a[UNROLL_WG_M][UNROLL_SG_K * UNROLL_SG_M * M * Kd4p];
 shared int tmp_b[UNROLL_WG_N][UNROLL_SG_K * UNROLL_SG_N * K * Nd4p];
 shared ivec4 tmp_o[UNROLL_WG_N * UNROLL_WG_M][UNROLL_SG_N * UNROLL_SG_M * M * Nd4];
 
+vec4 restore_gemm_scale(vec4 acc, vec4 a, float b)
+{
+    ivec4 ea, er;
+    int eb;
+    const vec4 ma = frexp(abs(a), ea);
+    const float mb = frexp(b, eb);
+    const vec4 adjust = mix(vec4(1.f), vec4(1.f / 127.f), lessThan(a, vec4(0.f)));
+    precise vec4 mantissa = ((acc * ma) * mb) * adjust;
+    const vec4 norm = frexp(mantissa, er);
+    return ldexp(norm, ea + ivec4(eb) + er);
+}
+
+
 void main()
 {
     // neither gl_SubgroupSize nor gl_WorkGroupSize.x is a constant
@@ -495,37 +508,74 @@ void main()
                 {
                     ivec4 sumi = tmp_o[sgi][siq];
                     const uvec4 gm4 = gm * 4 + uvec4(0, 1, 2, 3);
-                    vec4 sumfp = vec4(sumi) * A_descales_data[gm] * B_descale_data[0];
+                    if (!(any(lessThan(A_descales_data[gm], vec4(1.1e-19))) || B_descale_data[0] < 1.1e-19))
+                    {
+                        vec4 sumfp = vec4(sumi) * A_descales_data[gm] * B_descale_data[0];
 
-                    if (broadcast_type_C == 0)
-                    {
-                        sumfp += vec4(float(buffer_ld1(C_blob_data, 0)) * beta);
-                    }
-                    if (broadcast_type_C == 1 || broadcast_type_C == 2)
-                    {
-                        sumfp.r += float(buffer_ld1(C_blob_data, gm4.r)) * beta;
-                        if (gm4.g < psc(GM)) sumfp.g += float(buffer_ld1(C_blob_data, gm4.g)) * beta;
-                        if (gm4.b < psc(GM)) sumfp.b += float(buffer_ld1(C_blob_data, gm4.b)) * beta;
-                        if (gm4.a < psc(GM)) sumfp.a += float(buffer_ld1(C_blob_data, gm4.a)) * beta;
-                    }
-                    if (broadcast_type_C == 3)
-                    {
-                        sumfp.r += float(buffer_ld1(C_blob_data, gm4.r * psc(GN) + gn)) * beta;
-                        if (gm4.g < psc(GM)) sumfp.g += float(buffer_ld1(C_blob_data, gm4.g * psc(GN) + gn)) * beta;
-                        if (gm4.b < psc(GM)) sumfp.b += float(buffer_ld1(C_blob_data, gm4.b * psc(GN) + gn)) * beta;
-                        if (gm4.a < psc(GM)) sumfp.a += float(buffer_ld1(C_blob_data, gm4.a * psc(GN) + gn)) * beta;
-                    }
-                    if (broadcast_type_C == 4)
-                    {
-                        sumfp += vec4(float(buffer_ld1(C_blob_data, gn)) * beta);
-                    }
+                        if (broadcast_type_C == 0)
+                        {
+                            sumfp += vec4(float(buffer_ld1(C_blob_data, 0)) * beta);
+                        }
+                        if (broadcast_type_C == 1 || broadcast_type_C == 2)
+                        {
+                            sumfp.r += float(buffer_ld1(C_blob_data, gm4.r)) * beta;
+                            if (gm4.g < psc(GM)) sumfp.g += float(buffer_ld1(C_blob_data, gm4.g)) * beta;
+                            if (gm4.b < psc(GM)) sumfp.b += float(buffer_ld1(C_blob_data, gm4.b)) * beta;
+                            if (gm4.a < psc(GM)) sumfp.a += float(buffer_ld1(C_blob_data, gm4.a)) * beta;
+                        }
+                        if (broadcast_type_C == 3)
+                        {
+                            sumfp.r += float(buffer_ld1(C_blob_data, gm4.r * psc(GN) + gn)) * beta;
+                            if (gm4.g < psc(GM)) sumfp.g += float(buffer_ld1(C_blob_data, gm4.g * psc(GN) + gn)) * beta;
+                            if (gm4.b < psc(GM)) sumfp.b += float(buffer_ld1(C_blob_data, gm4.b * psc(GN) + gn)) * beta;
+                            if (gm4.a < psc(GM)) sumfp.a += float(buffer_ld1(C_blob_data, gm4.a * psc(GN) + gn)) * beta;
+                        }
+                        if (broadcast_type_C == 4)
+                        {
+                            sumfp += vec4(float(buffer_ld1(C_blob_data, gn)) * beta);
+                        }
 
-                    if (alpha != 1.f)
-                    {
-                        sumfp *= alpha;
-                    }
+                        if (alpha != 1.f)
+                        {
+                            sumfp *= alpha;
+                        }
 
-                    buffer_st4(top_blob_data_4, gm * p.outhstep + gn, afpvec4(sumfp));
+                        buffer_st4(top_blob_data_4, gm * p.outhstep + gn, afpvec4(sumfp));
+                    }
+                    else
+                    {
+                        vec4 sumfp = restore_gemm_scale(vec4(sumi), vec4(A_descales_data[gm]), B_descale_data[0]);
+
+                        if (broadcast_type_C == 0)
+                        {
+                            sumfp += vec4(float(buffer_ld1(C_blob_data, 0)) * beta);
+                        }
+                        if (broadcast_type_C == 1 || broadcast_type_C == 2)
+                        {
+                            sumfp.r += float(buffer_ld1(C_blob_data, gm4.r)) * beta;
+                            if (gm4.g < psc(GM)) sumfp.g += float(buffer_ld1(C_blob_data, gm4.g)) * beta;
+                            if (gm4.b < psc(GM)) sumfp.b += float(buffer_ld1(C_blob_data, gm4.b)) * beta;
+                            if (gm4.a < psc(GM)) sumfp.a += float(buffer_ld1(C_blob_data, gm4.a)) * beta;
+                        }
+                        if (broadcast_type_C == 3)
+                        {
+                            sumfp.r += float(buffer_ld1(C_blob_data, gm4.r * psc(GN) + gn)) * beta;
+                            if (gm4.g < psc(GM)) sumfp.g += float(buffer_ld1(C_blob_data, gm4.g * psc(GN) + gn)) * beta;
+                            if (gm4.b < psc(GM)) sumfp.b += float(buffer_ld1(C_blob_data, gm4.b * psc(GN) + gn)) * beta;
+                            if (gm4.a < psc(GM)) sumfp.a += float(buffer_ld1(C_blob_data, gm4.a * psc(GN) + gn)) * beta;
+                        }
+                        if (broadcast_type_C == 4)
+                        {
+                            sumfp += vec4(float(buffer_ld1(C_blob_data, gn)) * beta);
+                        }
+
+                        if (alpha != 1.f)
+                        {
+                            sumfp *= alpha;
+                        }
+
+                        buffer_st4(top_blob_data_4, gm * p.outhstep + gn, afpvec4(sumfp));
+                    }
                 }
             }
         }
@@ -553,56 +603,113 @@ void main()
                 if (gm < psc(GM) && gn < psc(GN))
                 {
                     ivec4 sumi = tmp_o[sgi][siq];
-                    vec4 sumfp = vec4(sumi) * A_descales_data[gm / 4][int(gm % 4)] * B_descale_data[0];
+                    if (!(A_descales_data[gm / 4][int(gm % 4)] < 1.1e-19 || B_descale_data[0] < 1.1e-19))
+                    {
+                        vec4 sumfp = vec4(sumi) * A_descales_data[gm / 4][int(gm % 4)] * B_descale_data[0];
 
-                    if (broadcast_type_C == 0)
-                    {
-                        sumfp += vec4(float(buffer_ld1(C_blob_data, 0)) * beta);
-                    }
-                    if (broadcast_type_C == 1 || broadcast_type_C == 2)
-                    {
-                        sumfp += vec4(float(buffer_ld1(C_blob_data, gm)) * beta);
-                    }
-                    if (broadcast_type_C == 3)
-                    {
-                        sumfp.r += float(buffer_ld1(C_blob_data, gm * psc(GN) + gn)) * beta;
-                        if (gn + 1 < psc(GN)) sumfp.g += float(buffer_ld1(C_blob_data, gm * psc(GN) + gn + 1)) * beta;
-                        if (gn + 2 < psc(GN)) sumfp.b += float(buffer_ld1(C_blob_data, gm * psc(GN) + gn + 2)) * beta;
-                        if (gn + 3 < psc(GN)) sumfp.a += float(buffer_ld1(C_blob_data, gm * psc(GN) + gn + 3)) * beta;
-                    }
-                    if (broadcast_type_C == 4)
-                    {
-                        sumfp.r += float(buffer_ld1(C_blob_data, gn)) * beta;
-                        if (gn + 1 < psc(GN)) sumfp.g += float(buffer_ld1(C_blob_data, gn + 1)) * beta;
-                        if (gn + 2 < psc(GN)) sumfp.b += float(buffer_ld1(C_blob_data, gn + 2)) * beta;
-                        if (gn + 3 < psc(GN)) sumfp.a += float(buffer_ld1(C_blob_data, gn + 3)) * beta;
-                    }
-
-                    if (alpha != 1.f)
-                    {
-                        sumfp *= alpha;
-                    }
-
-                    if (output_transpose == 1)
-                    {
-                        if (psc(out_elempack) == 4)
+                        if (broadcast_type_C == 0)
                         {
-                            buffer_st4(top_blob_data_4, (gn / 4) * p.outhstep + gm, afpvec4(sumfp));
+                            sumfp += vec4(float(buffer_ld1(C_blob_data, 0)) * beta);
+                        }
+                        if (broadcast_type_C == 1 || broadcast_type_C == 2)
+                        {
+                            sumfp += vec4(float(buffer_ld1(C_blob_data, gm)) * beta);
+                        }
+                        if (broadcast_type_C == 3)
+                        {
+                            sumfp.r += float(buffer_ld1(C_blob_data, gm * psc(GN) + gn)) * beta;
+                            if (gn + 1 < psc(GN)) sumfp.g += float(buffer_ld1(C_blob_data, gm * psc(GN) + gn + 1)) * beta;
+                            if (gn + 2 < psc(GN)) sumfp.b += float(buffer_ld1(C_blob_data, gm * psc(GN) + gn + 2)) * beta;
+                            if (gn + 3 < psc(GN)) sumfp.a += float(buffer_ld1(C_blob_data, gm * psc(GN) + gn + 3)) * beta;
+                        }
+                        if (broadcast_type_C == 4)
+                        {
+                            sumfp.r += float(buffer_ld1(C_blob_data, gn)) * beta;
+                            if (gn + 1 < psc(GN)) sumfp.g += float(buffer_ld1(C_blob_data, gn + 1)) * beta;
+                            if (gn + 2 < psc(GN)) sumfp.b += float(buffer_ld1(C_blob_data, gn + 2)) * beta;
+                            if (gn + 3 < psc(GN)) sumfp.a += float(buffer_ld1(C_blob_data, gn + 3)) * beta;
+                        }
+
+                        if (alpha != 1.f)
+                        {
+                            sumfp *= alpha;
+                        }
+
+                        if (output_transpose == 1)
+                        {
+                            if (psc(out_elempack) == 4)
+                            {
+                                buffer_st4(top_blob_data_4, (gn / 4) * p.outhstep + gm, afpvec4(sumfp));
+                            }
+                            else
+                            {
+                                buffer_st1(top_blob_data, gn * p.outhstep + gm, sumfp.r);
+                                if (gn + 1 < psc(GN)) buffer_st1(top_blob_data, (gn + 1) * p.outhstep + gm, sumfp.g);
+                                if (gn + 2 < psc(GN)) buffer_st1(top_blob_data, (gn + 2) * p.outhstep + gm, sumfp.b);
+                                if (gn + 3 < psc(GN)) buffer_st1(top_blob_data, (gn + 3) * p.outhstep + gm, sumfp.a);
+                            }
                         }
                         else
                         {
-                            buffer_st1(top_blob_data, gn * p.outhstep + gm, sumfp.r);
-                            if (gn + 1 < psc(GN)) buffer_st1(top_blob_data, (gn + 1) * p.outhstep + gm, sumfp.g);
-                            if (gn + 2 < psc(GN)) buffer_st1(top_blob_data, (gn + 2) * p.outhstep + gm, sumfp.b);
-                            if (gn + 3 < psc(GN)) buffer_st1(top_blob_data, (gn + 3) * p.outhstep + gm, sumfp.a);
+                            buffer_st1(top_blob_data, gm * p.outhstep + gn, sumfp.r);
+                            if (gn + 1 < psc(GN)) buffer_st1(top_blob_data, gm * p.outhstep + gn + 1, sumfp.g);
+                            if (gn + 2 < psc(GN)) buffer_st1(top_blob_data, gm * p.outhstep + gn + 2, sumfp.b);
+                            if (gn + 3 < psc(GN)) buffer_st1(top_blob_data, gm * p.outhstep + gn + 3, sumfp.a);
                         }
                     }
                     else
                     {
-                        buffer_st1(top_blob_data, gm * p.outhstep + gn, sumfp.r);
-                        if (gn + 1 < psc(GN)) buffer_st1(top_blob_data, gm * p.outhstep + gn + 1, sumfp.g);
-                        if (gn + 2 < psc(GN)) buffer_st1(top_blob_data, gm * p.outhstep + gn + 2, sumfp.b);
-                        if (gn + 3 < psc(GN)) buffer_st1(top_blob_data, gm * p.outhstep + gn + 3, sumfp.a);
+                        vec4 sumfp = restore_gemm_scale(vec4(sumi), vec4(A_descales_data[gm / 4][int(gm % 4)]), B_descale_data[0]);
+
+                        if (broadcast_type_C == 0)
+                        {
+                            sumfp += vec4(float(buffer_ld1(C_blob_data, 0)) * beta);
+                        }
+                        if (broadcast_type_C == 1 || broadcast_type_C == 2)
+                        {
+                            sumfp += vec4(float(buffer_ld1(C_blob_data, gm)) * beta);
+                        }
+                        if (broadcast_type_C == 3)
+                        {
+                            sumfp.r += float(buffer_ld1(C_blob_data, gm * psc(GN) + gn)) * beta;
+                            if (gn + 1 < psc(GN)) sumfp.g += float(buffer_ld1(C_blob_data, gm * psc(GN) + gn + 1)) * beta;
+                            if (gn + 2 < psc(GN)) sumfp.b += float(buffer_ld1(C_blob_data, gm * psc(GN) + gn + 2)) * beta;
+                            if (gn + 3 < psc(GN)) sumfp.a += float(buffer_ld1(C_blob_data, gm * psc(GN) + gn + 3)) * beta;
+                        }
+                        if (broadcast_type_C == 4)
+                        {
+                            sumfp.r += float(buffer_ld1(C_blob_data, gn)) * beta;
+                            if (gn + 1 < psc(GN)) sumfp.g += float(buffer_ld1(C_blob_data, gn + 1)) * beta;
+                            if (gn + 2 < psc(GN)) sumfp.b += float(buffer_ld1(C_blob_data, gn + 2)) * beta;
+                            if (gn + 3 < psc(GN)) sumfp.a += float(buffer_ld1(C_blob_data, gn + 3)) * beta;
+                        }
+
+                        if (alpha != 1.f)
+                        {
+                            sumfp *= alpha;
+                        }
+
+                        if (output_transpose == 1)
+                        {
+                            if (psc(out_elempack) == 4)
+                            {
+                                buffer_st4(top_blob_data_4, (gn / 4) * p.outhstep + gm, afpvec4(sumfp));
+                            }
+                            else
+                            {
+                                buffer_st1(top_blob_data, gn * p.outhstep + gm, sumfp.r);
+                                if (gn + 1 < psc(GN)) buffer_st1(top_blob_data, (gn + 1) * p.outhstep + gm, sumfp.g);
+                                if (gn + 2 < psc(GN)) buffer_st1(top_blob_data, (gn + 2) * p.outhstep + gm, sumfp.b);
+                                if (gn + 3 < psc(GN)) buffer_st1(top_blob_data, (gn + 3) * p.outhstep + gm, sumfp.a);
+                            }
+                        }
+                        else
+                        {
+                            buffer_st1(top_blob_data, gm * p.outhstep + gn, sumfp.r);
+                            if (gn + 1 < psc(GN)) buffer_st1(top_blob_data, gm * p.outhstep + gn + 1, sumfp.g);
+                            if (gn + 2 < psc(GN)) buffer_st1(top_blob_data, gm * p.outhstep + gn + 2, sumfp.b);
+                            if (gn + 3 < psc(GN)) buffer_st1(top_blob_data, gm * p.outhstep + gn + 3, sumfp.a);
+                        }
                     }
                 }
             }

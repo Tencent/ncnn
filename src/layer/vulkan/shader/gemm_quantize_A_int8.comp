@@ -36,16 +36,34 @@ void main()
     float absmax = 0.f;
     if (i < p.M)
     {
-        for (int k = 0; k < p.K; k++)
+        // Split the serial max dependency over four independent accumulators.
+        vec4 maxima = vec4(0.f);
+        const int k4 = p.K / 4 * 4;
+        const int first = transA == 1 ? i : i * p.A_hstep;
+        const int stride = transA == 1 ? p.A_hstep : 1;
+        for (int k = 0; k < k4; k += 4)
         {
-            const int ai = transA == 1 ? k * p.A_hstep + i : i * p.A_hstep + k;
-            const float v = float(buffer_ld1(A_blob_data, ai));
-            absmax = max(absmax, abs(v));
+            const int ai = first + k * stride;
+            const vec4 values = vec4(float(buffer_ld1(A_blob_data, ai)),
+                                     float(buffer_ld1(A_blob_data, ai + stride)),
+                                     float(buffer_ld1(A_blob_data, ai + 2 * stride)),
+                                     float(buffer_ld1(A_blob_data, ai + 3 * stride)));
+            maxima = max(maxima, abs(values));
+        }
+        const vec2 pairmax = max(maxima.xy, maxima.zw);
+        absmax = max(pairmax.x, pairmax.y);
+        for (int k = k4; k < p.K; k++)
+        {
+            absmax = max(absmax, abs(float(buffer_ld1(A_blob_data, first + k * stride))));
         }
     }
 
-    const float scale = absmax == 0.f ? 1.f : 127.f / absmax;
-    A_descales_data[i] = absmax == 0.f ? 0.f : absmax * (1.f / 127.f);
+    // Scale up tiny rows before forming the reciprocal to keep it finite.
+    const bool tiny = absmax > 0.f && absmax < 4e-37;
+    const float boost = tiny ? 16777216.f : 1.f;
+    precise float scale = absmax == 0.f ? 1.f : 127.f / (absmax * boost);
+    // Negative entries encode the row maximum, not the descale.
+    A_descales_data[i] = absmax == 0.f ? 0.f : (absmax < 1.5e-36 ? -absmax : absmax * (1.f / 127.f));
 
     const int Kd4 = CM_K / 4;
 #if ncnn_VK_KHR_cooperative_matrix
@@ -73,22 +91,22 @@ void main()
                     if (gk + 0 < p.K)
                     {
                         const int ai = transA == 1 ? (gk + 0) * p.A_hstep + i : i * p.A_hstep + gk + 0;
-                        v.r = float2int8(float(buffer_ld1(A_blob_data, ai)) * scale);
+                        v.r = float2int8((float(buffer_ld1(A_blob_data, ai)) * boost) * scale);
                     }
                     if (gk + 1 < p.K)
                     {
                         const int ai = transA == 1 ? (gk + 1) * p.A_hstep + i : i * p.A_hstep + gk + 1;
-                        v.g = float2int8(float(buffer_ld1(A_blob_data, ai)) * scale);
+                        v.g = float2int8((float(buffer_ld1(A_blob_data, ai)) * boost) * scale);
                     }
                     if (gk + 2 < p.K)
                     {
                         const int ai = transA == 1 ? (gk + 2) * p.A_hstep + i : i * p.A_hstep + gk + 2;
-                        v.b = float2int8(float(buffer_ld1(A_blob_data, ai)) * scale);
+                        v.b = float2int8((float(buffer_ld1(A_blob_data, ai)) * boost) * scale);
                     }
                     if (gk + 3 < p.K)
                     {
                         const int ai = transA == 1 ? (gk + 3) * p.A_hstep + i : i * p.A_hstep + gk + 3;
-                        v.a = float2int8(float(buffer_ld1(A_blob_data, ai)) * scale);
+                        v.a = float2int8((float(buffer_ld1(A_blob_data, ai)) * boost) * scale);
                     }
                 }
 
