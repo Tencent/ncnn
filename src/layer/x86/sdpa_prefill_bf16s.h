@@ -848,14 +848,14 @@ static void sdpa_pack_value_tile_bf16s(const Mat& value, Mat& packed_value, int 
     }
 }
 
-static void sdpa_append_kvcache_token_bf16s(const Mat& key, const Mat& value, Mat& cached_key, Mat& cached_value, int src_index, int token_index, int panel_width)
+static void sdpa_append_kvcache_token_bf16s(const Mat& key, const Mat& value, Mat& cached_key, Mat& cached_value, int token_index, int panel_width)
 {
     const int panel_id = token_index / panel_width;
     const int token_lane = token_index % panel_width;
 
     for (int g = 0; g < key.c; g++)
     {
-        const unsigned short* kptr = key.channel(g).row<const unsigned short>(src_index);
+        const unsigned short* kptr = key.channel(g);
         unsigned short* kpanel = (unsigned short*)cached_key.channel(g) + (size_t)panel_id * key.w * panel_width;
         int d = 0;
         unsigned short* kpp;
@@ -876,7 +876,7 @@ static void sdpa_append_kvcache_token_bf16s(const Mat& key, const Mat& value, Ma
             kpp += panel_width;
         }
 
-        const unsigned short* vptr = value.channel(g).row<const unsigned short>(src_index);
+        const unsigned short* vptr = value.channel(g);
         unsigned short* vpanel = (unsigned short*)cached_value.channel(g) + (size_t)panel_id * value.w * panel_width;
         int vd = 0;
         unsigned short* vpp;

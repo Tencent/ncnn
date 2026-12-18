@@ -4,7 +4,6 @@
 #include "sdpa_x86.h"
 
 #include <float.h>
-#include <limits.h>
 
 #if __SSE2__
 #include <emmintrin.h>
@@ -48,7 +47,7 @@ int SDPA_x86::create_pipeline(const Option& _opt)
     Option opt = _opt;
     if (int8_scale_term)
     {
-        opt.use_packing_layout = false; // TODO enable packing
+        opt.use_packing_layout = false;
         support_bf16_storage = false;
     }
 
@@ -128,9 +127,7 @@ int SDPA_x86::destroy_pipeline(const Option& _opt)
 {
     Option opt = _opt;
     if (int8_scale_term)
-    {
-        opt.use_packing_layout = false; // TODO enable packing
-    }
+        opt.use_packing_layout = false;
 
     if (qk_softmax)
     {
@@ -165,9 +162,7 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
 
     Option opt = _opt;
     if (int8_scale_term)
-    {
-        opt.use_packing_layout = false; // TODO enable packing
-    }
+        opt.use_packing_layout = false;
 
     const Mat& query = bottom_blobs[0];
     const Mat& cur_key = bottom_blobs[1];
@@ -217,7 +212,8 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
         if (retv != 0)
             return retv;
 
-        #pragma omp parallel for num_threads(opt.num_threads) if (cur_seqlen >= 4)
+        const int nT = cur_seqlen >= 4 ? std::min(opt.num_threads, num_group) : 1;
+        #pragma omp parallel for num_threads(nT)
         for (int q = 0; q < num_group; q++)
         {
             Mat key_head = cached_key.channel(q);

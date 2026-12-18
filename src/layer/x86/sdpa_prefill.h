@@ -910,14 +910,14 @@ static void sdpa_pack_computation_value(const Mat& packed_value, Mat& computatio
     }
 }
 
-static void sdpa_append_kvcache_token(const Mat& key, const Mat& value, Mat& cached_key, Mat& cached_value, int src_index, int token_index, int panel_width)
+static void sdpa_append_kvcache_token(const Mat& key, const Mat& value, Mat& cached_key, Mat& cached_value, int token_index, int panel_width)
 {
     const int panel_id = token_index / panel_width;
     const int token_lane = token_index % panel_width;
 
     for (int g = 0; g < key.c; g++)
     {
-        const float* kptr = key.channel(g).row<const float>(src_index);
+        const float* kptr = key.channel(g);
         float* kpp = (float*)cached_key.channel(g) + (size_t)panel_id * key.w * panel_width + token_lane;
         int d = 0;
         for (; d + 1 < key.w; d += 2)
@@ -933,7 +933,7 @@ static void sdpa_append_kvcache_token(const Mat& key, const Mat& value, Mat& cac
             kpp += panel_width;
         }
 
-        const float* vptr = value.channel(g).row<const float>(src_index);
+        const float* vptr = value.channel(g);
         float* vpanel = (float*)cached_value.channel(g) + (size_t)panel_id * value.w * panel_width;
         d = 0;
         float* vpp;
