@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import math
+import subprocess
 
 import torch
 
-from caffe_utils import compare, convert, inference, inputs, layer, save_caffe
+from common import inference, inputs, layer, pnnx, save_caffe
 
 def test():
     torch.set_num_threads(1)
@@ -33,13 +34,15 @@ def test():
             name = kind + '_heads%d' % heads
             save_caffe(name, proto)
             ref = torch.tensor([[label, score, .3, .4, .7, .6]])
-            warning = convert(name, capture_output=True)
+            warning = subprocess.run([pnnx, name + '.prototxt', 'fp16=0'], check=True, capture_output=True, text=True)
             pytorch, actual = inference(name, values)
             if len(pytorch) != 1 or len(actual) != 1:
                 return False
             assert torch.equal(pytorch[0][:, 0], ref[:, 0])
             assert torch.equal(actual[0][:, 0], ref[:, 0])
-            if not compare(pytorch[0], ref) or not compare(actual[0], ref):
+            if pytorch[0].shape != ref.shape or actual[0].shape != ref.shape:
+                return False
+            if not torch.allclose(pytorch[0], ref, 1e-4, 1e-5) or not torch.allclose(actual[0], ref, 1e-4, 1e-5):
                 return False
             assert 'warning:' in warning.stderr and kind in warning.stderr, warning.stderr
             assert 'empty' in warning.stderr.lower(), warning.stderr

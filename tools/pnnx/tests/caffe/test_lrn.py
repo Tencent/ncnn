@@ -7,7 +7,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from caffe_utils import compare, input_layer, inputs, layer, pnnx, save_caffe
+from common import input_layer, inputs, layer, pnnx, save_caffe
 
 def reference(x, within, size, alpha, beta, k):
     # only across-channel normalization uses k
@@ -61,7 +61,9 @@ def test():
     if len(a) != len(b) or len(a) != len(c):
         return False
     for a0, b0, c0 in zip(a, b, c):
-        if not compare(a0, b0) or not compare(a0, c0):
+        if a0.shape != b0.shape or a0.shape != c0.shape:
+            return False
+        if not torch.allclose(a0, b0, 1e-4, 1e-5) or not torch.allclose(a0, c0, 1e-4, 1e-5):
             return False
 
     for region in ('WITHIN_CHANNEL', 'ACROSS_CHANNELS'):

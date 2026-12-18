@@ -10,7 +10,7 @@ import ncnn
 import numpy as np
 import torch
 
-from caffe_utils import blob, compare, convert, encode_weights, inference, input_layer, layer, pnnx, save_caffe
+from common import blob, encode_weights, inference, input_layer, layer, pnnx, save_caffe
 
 def reference(x, weight, bias, recurrent):
     # independent step equations and original IFOG storage order, following
@@ -86,12 +86,16 @@ def test():
             name = 'lstm_%d_%d' % (batched, length)
             proto = input_layer(x.shape) + layer('lstm', 'LSTM', ['data'], ['out'],
                 'recurrent_param { num_output: %d }' % hidden_size)
-            save_caffe(name, proto, encoded)
             for fp16 in (0, 1):
                 prefix = name + '_fp%d' % fp16
-                convert(name, prefix, fp16)
+                save_caffe(prefix, proto, encoded)
+                subprocess.run([pnnx, prefix + '.prototxt', 'fp16=%d' % fp16], check=True)
+                rtol, atol = (1e-2, 1e-3) if fp16 else (1e-4, 1e-5)
                 pytorch, native = recurrent_inference(prefix, x, batched)
-                if not compare(pytorch, ref.unsqueeze(1) if batched else ref) or not compare(native, ref, fp16):
+                expected = ref.unsqueeze(1) if batched else ref
+                if pytorch.shape != expected.shape or native.shape != ref.shape:
+                    return False
+                if not torch.allclose(pytorch, expected, 1e-4, 1e-5) or not torch.allclose(native, ref, rtol, atol):
                     return False
 
     for batched in (False, True):
@@ -103,12 +107,14 @@ def test():
         proto = input_layer(x.shape) + layer('relu', 'ReLU', ['data'], ['values'])
         proto += layer('lstm', 'LSTM', ['values'], ['out'], 'recurrent_param { num_output: 4 }')
         proto += layer('abs', 'AbsVal', ['values'], ['other'])
-        save_caffe('computed', proto, encoded)
         prefix = 'computed_%d' % batched
-        convert('computed', prefix)
-        pytorch, native = inference(prefix, x, output_batch_axes=[1 if batched else 233, 0])
+        save_caffe(prefix, proto, encoded)
+        subprocess.run([pnnx, prefix + '.prototxt', 'fp16=0'], check=True)
+        pytorch, native = inference(prefix, [x], output_batch_axes=[1 if batched else 233, 0])
         for outputs in (pytorch, native):
-            if not compare(outputs[0], ref) or not compare(outputs[1], x.relu()):
+            if outputs[0].shape != ref.shape or outputs[1].shape != x.shape:
+                return False
+            if not torch.allclose(outputs[0], ref, 1e-4, 1e-5) or not torch.allclose(outputs[1], x.relu(), 1e-4, 1e-5):
                 return False
 
     x = torch.rand(5, 1, input_size)
@@ -119,9 +125,11 @@ def test():
     proto = input_layer(x.shape) + layer('weight', 'Input', [], ['w'], 'input_param { shape { dim: 5 } }')
     proto += lstm + layer('scale', 'Scale', ['seq', 'w'], ['out'], 'scale_param { axis: 0 }')
     save_caffe('time_scale', proto, encoded)
-    convert('time_scale')
-    pytorch, native = inference('time_scale', [x, scale], [1, None])
-    if not compare(pytorch[0], ref) or not compare(native[0], ref):
+    subprocess.run([pnnx, 'time_scale.prototxt', 'fp16=0'], check=True)
+    pytorch, native = inference('time_scale', [x, scale], [1, 233])
+    if pytorch[0].shape != ref.shape or native[0].shape != ref.shape:
+        return False
+    if not torch.allclose(pytorch[0], ref, 1e-4, 1e-5) or not torch.allclose(native[0], ref, 1e-4, 1e-5):
         return False
 
     softmax = layer('softmax', 'Softmax', ['data'], ['prob'], 'softmax_param { axis: 1 }')

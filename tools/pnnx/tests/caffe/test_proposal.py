@@ -7,7 +7,7 @@ import subprocess
 
 import torch
 
-from caffe_utils import blob, compare, convert, inference, inputs, layer, pnnx, save_caffe
+from common import blob, inference, inputs, layer, pnnx, save_caffe
 
 def test():
     torch.set_num_threads(1)
@@ -23,7 +23,7 @@ def test():
         proto += layer('proposal', 'Python', ['data0', 'data1', 'data2'], ['rois', 'scores'][:count],
             'python_param { module: "rpn.proposal_layer" layer: "ProposalLayer" param_str: "\'feat_stride\': 16" }')
         save_caffe(name, proto)
-        conversion = convert(name, capture_output=True)
+        conversion = subprocess.run([pnnx, name + '.prototxt', 'fp16=0'], check=True, capture_output=True, text=True)
         assert 'caffe layer proposal (caffe.Python)' in conversion.stderr, conversion.stderr
         assert 'exclusive NMS' in conversion.stderr and 'empty candidates may fail' in conversion.stderr, conversion.stderr
         # both native outputs carry regions without an implicit batch
@@ -38,7 +38,9 @@ def test():
         if len(pytorch) != count or len(actual) != count:
             return False
         for i in range(count):
-            if not compare(pytorch[i], reference[i]) or not compare(actual[i], native[i]):
+            if pytorch[i].shape != reference[i].shape or actual[i].shape != native[i].shape:
+                return False
+            if not torch.allclose(pytorch[i], reference[i], 1e-4, 1e-5) or not torch.allclose(actual[i], native[i], 1e-4, 1e-5):
                 return False
 
     # proposal scores and deltas determine the box count only at runtime

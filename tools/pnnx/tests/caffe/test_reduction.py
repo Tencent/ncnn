@@ -7,7 +7,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from caffe_utils import compare, input_layer, inputs, layer, pnnx, save_caffe
+from common import input_layer, inputs, layer, pnnx, save_caffe
 
 def reference(x, operation, axis, coeff):
     # caffe reduces every dimension from axis onward, then applies coeff
@@ -92,12 +92,12 @@ def test():
     if len(a) != len(b) or len(a) != len(c):
         return False
     for a0, b0, c0 in zip(a, b, c):
-        if not compare(a0, b0):
+        if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-5):
             return False
         # ncnn stores a scalar in a one-element mat and may restore a batch axis
         if a0.ndim <= 1 and c0.shape in ((1,), (1, 1)):
             c0 = c0.reshape_as(a0)
-        if not compare(a0, c0):
+        if a0.shape != c0.shape or not torch.allclose(a0, c0, 1e-4, 1e-5):
             return False
 
     for name, shape, params in [

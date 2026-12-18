@@ -9,7 +9,7 @@ import ncnn
 import numpy as np
 import torch
 
-from caffe_utils import compare, convert, input_layer, layer, ncnn_inference, pnnx, save_caffe
+from common import input_layer, layer, ncnn_inference, pnnx, save_caffe
 
 def reference(x, top_k, values, axis):
     # caffe breaks ties by preferring the larger index
@@ -65,12 +65,12 @@ def test():
         proto = input_layer(value.shape) + layer('argmax', 'ArgMax', ['data'], ['out'], params)
         save_caffe(name, proto)
         ref = reference(value, top_k, values, axis)
-        convert(name)
+        subprocess.run([pnnx, name + '.prototxt', 'fp16=0'], check=True)
         module = importlib.import_module(name + '_pnnx')
         with torch.no_grad():
             pytorch = module.Model().eval()(value)
         assert pytorch.dtype == torch.float32
-        if not compare(pytorch, ref):
+        if pytorch.shape != ref.shape or not torch.allclose(pytorch, ref, 1e-4, 1e-5):
             return False
         if not values:
             assert torch.equal(pytorch, ref)
@@ -87,7 +87,7 @@ def test():
 
         native = ncnn_inference(name + '.ncnn.param', name + '.ncnn.bin', [value], [0])[0]
         assert native.dtype == torch.float32
-        if not compare(native, ref[0]):
+        if native.shape != ref[0].shape or not torch.allclose(native, ref[0], 1e-4, 1e-5):
             return False
         if not values:
             assert torch.equal(native, ref[0])

@@ -5,12 +5,13 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import subprocess
 
 import cv2
 import numpy as np
 import torch
 
-from caffe_utils import compare, convert, inference
+from common import inference, pnnx
 
 def test():
     source = Path(os.environ["CAFFE_SSD_MODEL_DIR"])
@@ -22,8 +23,6 @@ def test():
     }
     for name, expected in hashes.items():
         assert hashlib.sha256((source / name).read_bytes()).hexdigest() == expected, name
-    shutil.copyfile(source / 'deploy.prototxt', 'mobilenet_ssd.prototxt')
-    shutil.copyfile(source / 'mobilenet_iter_73000.caffemodel', 'mobilenet_ssd.caffemodel')
     # follow the upstream demo.py preprocessing, retaining BGR order
     image = cv2.imread(str(source / 'images' / '000001.jpg'))
     assert image is not None, 'MobileNet-SSD sample image 000001.jpg is required'
@@ -35,8 +34,10 @@ def test():
     reference = torch.tensor([[15., 0.979482114, 0.028621614, 0.032767624, 0.993520319, 1.00186980]])
     for fp16 in (0, 1):
         prefix = 'mobilenet_ssd_fp%d' % fp16
-        convert('mobilenet_ssd', prefix, fp16)
-        b, c = inference(prefix, x)
+        shutil.copyfile(source / 'deploy.prototxt', prefix + '.prototxt')
+        shutil.copyfile(source / 'mobilenet_iter_73000.caffemodel', prefix + '.caffemodel')
+        subprocess.run([pnnx, prefix + '.prototxt', 'fp16=%d' % fp16], check=True)
+        b, c = inference(prefix, [x])
         pytorch, actual = b[0], c[0]
         assert pytorch.ndim == 4 and pytorch.shape[:2] == (1, 1) and pytorch.shape[-1] == 7
         assert torch.equal(pytorch[0, 0, :, 0], torch.zeros(pytorch.shape[2]))
@@ -45,9 +46,10 @@ def test():
         assert actual.shape == pytorch.shape == reference.shape
         assert torch.equal(actual[:, 0], reference[:, 0])
         assert torch.equal(pytorch[:, 0], reference[:, 0])
-        if not compare(actual, reference, fp16) or not compare(pytorch, reference):
+        rtol, atol = (1e-2, 1e-3) if fp16 else (1e-4, 1e-5)
+        if not torch.allclose(pytorch, reference, 1e-4, 1e-5):
             return False
-        if not compare(actual, pytorch, fp16):
+        if not torch.allclose(actual, reference, rtol, atol) or not torch.allclose(actual, pytorch, rtol, atol):
             return False
 
     return True

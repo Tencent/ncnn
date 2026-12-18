@@ -6,7 +6,7 @@ import subprocess
 
 import torch
 
-from caffe_utils import compare, convert, inference, input_layer, layer, pnnx, save_caffe
+from common import inference, input_layer, layer, pnnx, save_caffe
 
 def test_invalid_models(x):
     # invalid inputs must fail as Caffe input, without falling back to ONNX
@@ -65,12 +65,15 @@ def test_model_path(x):
     path = directory / 'network.v1.prototxt'
     path.write_text(input_layer(x.shape) + layer('relu', 'ReLU', ['data'], ['out']))
     path.with_suffix('.caffemodel').write_bytes(b'')
-    prefix = 'path_case'
-    convert(str(path.with_suffix('')), prefix)
-    pytorch, actual = inference(prefix, x)
+    subprocess.run([pnnx, str(path), 'fp16=0', 'pnnxpy=path_case_pnnx.py',
+                    'ncnnparam=path_case.ncnn.param', 'ncnnbin=path_case.ncnn.bin'], check=True)
+    pytorch, actual = inference('path_case', [x])
     if len(pytorch) != 1 or len(actual) != 1:
         return False
-    if not compare(pytorch[0], x.relu()) or not compare(actual[0], x[0].relu()):
+    a = x.relu()
+    if pytorch[0].shape != a.shape or actual[0].shape != a[0].shape:
+        return False
+    if not torch.allclose(pytorch[0], a, 1e-4, 1e-5) or not torch.allclose(actual[0], a[0], 1e-4, 1e-5):
         return False
 
     return True
@@ -87,28 +90,35 @@ def test():
     proto += layer('leaky', 'ReLU', ['relu'], ['relu'], 'relu_param { negative_slope: 0.1 }')
     proto += layer('cat', 'Concat', ['data', 'relu'], ['out'], 'concat_param { axis: 1 }')
     save_caffe('override', proto)
-    convert('override', options=['inputshape=[1,4,7,8]'])
-    b, c = inference('override', x)
+    subprocess.run([pnnx, 'override.prototxt', 'fp16=0', 'inputshape=[1,4,7,8]'], check=True)
+    b, c = inference('override', [x])
     a = torch.cat([x, x.relu()], 1)
-    if not compare(a, b[0]) or not compare(a[0], c[0]):
+    if a.shape != b[0].shape or a[0].shape != c[0].shape:
+        return False
+    if not torch.allclose(a, b[0], 1e-4, 1e-5) or not torch.allclose(a[0], c[0], 1e-4, 1e-5):
         return False
 
     proto = 'input: "data" input_shape { dim: 1 dim: 4 dim: 7 dim: 8 }'
     proto += layer('dropout', 'Dropout', ['data'], ['out'], 'dropout_param { dropout_ratio: 0.75 }')
     proto += layer('training', 'NotACaffeOperator', ['training_data'], ['training_output'], 'include { phase: TRAIN }')
     save_caffe('phase', proto)
-    convert('phase')
-    b, c = inference('phase', x)
-    if not compare(x, b[0]) or not compare(x[0], c[0]):
+    subprocess.run([pnnx, 'phase.prototxt', 'fp16=0'], check=True)
+    b, c = inference('phase', [x])
+    if x.shape != b[0].shape or x[0].shape != c[0].shape:
+        return False
+    if not torch.allclose(x, b[0], 1e-4, 1e-5) or not torch.allclose(x[0], c[0], 1e-4, 1e-5):
         return False
 
     proto = layer('memory', 'MemoryData', [], ['data'],
                   'memory_data_param { batch_size: 1 channels: 4 height: 7 width: 8 }')
     proto += layer('relu', 'ReLU', ['data'], ['out'])
     save_caffe('memory', proto)
-    convert('memory')
-    b, c = inference('memory', x)
-    if not compare(x.relu(), b[0]) or not compare(x[0].relu(), c[0]):
+    subprocess.run([pnnx, 'memory.prototxt', 'fp16=0'], check=True)
+    b, c = inference('memory', [x])
+    a = x.relu()
+    if a.shape != b[0].shape or a[0].shape != c[0].shape:
+        return False
+    if not torch.allclose(a, b[0], 1e-4, 1e-5) or not torch.allclose(a[0], c[0], 1e-4, 1e-5):
         return False
 
     return True

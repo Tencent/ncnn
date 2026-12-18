@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import math
+import subprocess
 
 import torch
 
-from caffe_utils import compare, convert, inference, inputs, layer, save_caffe
+from common import inference, inputs, layer, pnnx, save_caffe
 
 def reference(feature, rois, position_sensitive):
     output = []
@@ -83,9 +84,11 @@ def test():
     save_caffe('roi_lrn', proto)
     regions = reference(feature, rois, False)
     ref = regions * (1 + torch.nn.functional.avg_pool2d(regions.square(), 3, 1, 1)).pow(-.75)
-    convert('roi_lrn')
-    pytorch, actual = inference('roi_lrn', [feature, rois], [0, None])
-    if not compare(pytorch[0], ref) or not compare(actual[0], ref):
+    subprocess.run([pnnx, 'roi_lrn.prototxt', 'fp16=0'], check=True)
+    pytorch, actual = inference('roi_lrn', [feature, rois], [0, 233])
+    if pytorch[0].shape != ref.shape or actual[0].shape != ref.shape:
+        return False
+    if not torch.allclose(pytorch[0], ref, 1e-4, 1e-5) or not torch.allclose(actual[0], ref, 1e-4, 1e-5):
         return False
 
     proto = inputs([feature.shape, rois.shape])
@@ -94,9 +97,11 @@ def test():
     save_caffe('roi_pool', proto)
     regions = torch.stack([torch.nn.functional.adaptive_max_pool2d(feature[0, :, i:i + 4, i:i + 4], 3) for i in range(2)])
     ref = torch.nn.functional.avg_pool2d(regions, 2, 2, ceil_mode=True)
-    convert('roi_pool')
-    pytorch, actual = inference('roi_pool', [feature, rois], [0, None])
-    if not compare(pytorch[0], ref) or not compare(actual[0], ref):
+    subprocess.run([pnnx, 'roi_pool.prototxt', 'fp16=0'], check=True)
+    pytorch, actual = inference('roi_pool', [feature, rois], [0, 233])
+    if pytorch[0].shape != ref.shape or actual[0].shape != ref.shape:
+        return False
+    if not torch.allclose(pytorch[0], ref, 1e-4, 1e-5) or not torch.allclose(actual[0], ref, 1e-4, 1e-5):
         return False
 
     for kind, params, ps in [
@@ -116,19 +121,23 @@ def test():
                             y = roi[2] + (h + .5) * (roi[4] - roi[2]) / 2
                             x = roi[1] + (w + .5) * (roi[3] - roi[1]) / 2
                             ref[r, c, h, w] = (c * 25 + y * 5 + x) / 100
-        convert(kind)
-        pytorch, actual = inference(kind, [feature, rois], [0, None])
+        subprocess.run([pnnx, kind + '.prototxt', 'fp16=0'], check=True)
+        pytorch, actual = inference(kind, [feature, rois], [0, 233])
         if len(pytorch) != 1 or len(actual) != 1:
             return False
         # the leading ROI dimension is retained by both execution paths
-        if not compare(pytorch[0], ref) or not compare(actual[0], ref):
+        if pytorch[0].shape != ref.shape or actual[0].shape != ref.shape:
+            return False
+        if not torch.allclose(pytorch[0], ref, 1e-4, 1e-5) or not torch.allclose(actual[0], ref, 1e-4, 1e-5):
             return False
         single = kind + '_single'
         proto = inputs([feature.shape, rois[:1].shape]) + layer('roi', kind, ['data0', 'data1'], ['out'], params)
         save_caffe(single, proto)
-        convert(single)
-        pytorch, actual = inference(single, [feature, rois[:1]], [0, None])
-        if not compare(pytorch[0], ref[:1]) or not compare(actual[0], ref[:1]):
+        subprocess.run([pnnx, single + '.prototxt', 'fp16=0'], check=True)
+        pytorch, actual = inference(single, [feature, rois[:1]], [0, 233])
+        if pytorch[0].shape != ref[:1].shape or actual[0].shape != ref[:1].shape:
+            return False
+        if not torch.allclose(pytorch[0], ref[:1], 1e-4, 1e-5) or not torch.allclose(actual[0], ref[:1], 1e-4, 1e-5):
             return False
 
     for kind, param in [('ROIPooling', 'roi_pooling_param { pooled_h: 2 pooled_w: 2'),
@@ -140,14 +149,16 @@ def test():
                 param + ' spatial_scale: %s }' % scale)
             model = kind + '_scale%d' % i
             save_caffe(model, proto)
-            conversion = convert(model, capture_output=True)
+            conversion = subprocess.run([pnnx, model + '.prototxt', 'fp16=0'], check=True, capture_output=True, text=True)
             if 'warning: caffe layer roi (caffe.' + kind + ')' not in conversion.stderr:
                 return False
             if scale == 1.:
                 continue
             ref = boundary_reference(feature, rois, kind, scale)
-            pytorch, actual = inference(model, [feature, rois], [0, None])
-            if not compare(pytorch[0], ref) or not compare(actual[0], ref):
+            pytorch, actual = inference(model, [feature, rois], [0, 233])
+            if pytorch[0].shape != ref.shape or actual[0].shape != ref.shape:
+                return False
+            if not torch.allclose(pytorch[0], ref, 1e-4, 1e-5) or not torch.allclose(actual[0], ref, 1e-4, 1e-5):
                 return False
 
     return True

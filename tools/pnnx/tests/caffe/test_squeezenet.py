@@ -4,16 +4,14 @@
 import os
 from pathlib import Path
 import shutil
+import subprocess
 
 import torch
 
-from caffe_utils import compare, convert, inference, ncnn_inference
+from common import inference, ncnn_inference, pnnx
 
 def test():
     source = Path(os.environ["CAFFE_TEST_MODEL_DIR"])
-    for suffix in ('prototxt', 'caffemodel'):
-        name = 'squeezenet_v1.1.' + suffix
-        shutil.copyfile(source / name, name)
     torch.set_num_threads(1)
     # use the same BGR mean subtraction as examples/squeezenet.cpp
     torch.manual_seed(0)
@@ -23,8 +21,10 @@ def test():
     assert reference.shape == (1000,), reference.shape
     for fp16 in (0, 1):
         prefix = 'squeezenet_fp%d' % (16 if fp16 else 32)
-        convert('squeezenet_v1.1', prefix, fp16)
-        b, c = inference(prefix, x)
+        for suffix in ('.prototxt', '.caffemodel'):
+            shutil.copyfile(source / ('squeezenet_v1.1' + suffix), prefix + suffix)
+        subprocess.run([pnnx, prefix + '.prototxt', 'fp16=%d' % fp16], check=True)
+        b, c = inference(prefix, [x])
         pytorch, actual = b[0], c[0]
         # the example flattens the singleton spatial dimensions after global pooling
         assert actual.shape == (1000, 1, 1), actual.shape
@@ -32,9 +32,10 @@ def test():
         assert isinstance(pytorch, torch.Tensor)
         assert pytorch.shape == (1, 1000, 1, 1), pytorch.shape
         pytorch = pytorch[0, :, 0, 0]
-        if not compare(actual, reference, fp16) or not compare(pytorch, reference):
+        rtol, atol = (1e-2, 1e-3) if fp16 else (1e-4, 1e-5)
+        if not torch.allclose(pytorch, reference, 1e-4, 1e-5):
             return False
-        if not compare(actual, pytorch, fp16):
+        if not torch.allclose(actual, reference, rtol, atol) or not torch.allclose(actual, pytorch, rtol, atol):
             return False
 
     return True

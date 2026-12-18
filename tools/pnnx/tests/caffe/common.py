@@ -40,14 +40,6 @@ def save_caffe(name, proto, weights=b""):
     Path(name + ".prototxt").write_text(proto)
     Path(name + ".caffemodel").write_bytes(weights)
 
-def convert(name, prefix=None, fp16=0, options=(), capture_output=False):
-    command = [pnnx, name + ".prototxt", "fp16=%d" % fp16, *options]
-    if prefix:
-        command += ["pnnxparam=" + prefix + ".pnnx.param", "pnnxbin=" + prefix + ".pnnx.bin",
-                    "pnnxpy=" + prefix + "_pnnx.py", "ncnnparam=" + prefix + ".ncnn.param",
-                    "ncnnbin=" + prefix + ".ncnn.bin", "ncnnpy=" + prefix + "_ncnn.py"]
-    return subprocess.run(command, check=True, capture_output=capture_output, text=True)
-
 def ncnn_inference(param, weight, inputs, input_batch_axes, output_batch_axes=None):
     with ncnn.Net() as net:
         net.opt.num_threads = 1
@@ -60,8 +52,9 @@ def ncnn_inference(param, weight, inputs, input_batch_axes, output_batch_axes=No
             raise ValueError("input count mismatch")
 
         names = net.output_names()
-        if output_batch_axes is not None:
-            # restore the batch axes in graph output order
+        if output_batch_axes is None:
+            output_batch_axes = [233] * len(names)
+        else:
             if len(names) != len(output_batch_axes):
                 raise ValueError("output count mismatch")
             names = ["out%d" % i for i in range(len(names))]
@@ -69,34 +62,22 @@ def ncnn_inference(param, weight, inputs, input_batch_axes, output_batch_axes=No
         outputs = []
         with net.create_extractor() as ex:
             for name, x, axis in zip(net.input_names(), inputs, input_batch_axes):
-                if output_batch_axes is None:
-                    x = x.select(axis, 0) if axis is not None else x
-                    axis = 233
-                if ex.input(name, ncnn.Mat(x.numpy(), batch_index=axis if axis is not None else 233).clone()) != 0:
+                if ex.input(name, ncnn.Mat(x.numpy(), batch_index=axis).clone()) != 0:
                     raise RuntimeError("failed to set " + name)
-            for i, name in enumerate(names):
+            for name, axis in zip(names, output_batch_axes):
                 ret, out = ex.extract(name)
                 if ret != 0:
                     raise RuntimeError("failed to extract " + name)
-                axis = output_batch_axes[i] if output_batch_axes is not None else 233
                 outputs.append(torch.from_numpy(out.numpy(batch_index=axis).copy()) if out.dims else torch.empty(0))
-        return outputs
+    return outputs
 
-def inference(prefix, x, batch_axes=None, output_batch_axes=None):
-    inputs = x if isinstance(x, (tuple, list)) else [x]
-    if batch_axes is None:
-        batch_axes = [0] * len(inputs)
-    module = importlib.import_module(prefix + "_pnnx")
+def inference(name, inputs, input_batch_axes=None, output_batch_axes=None):
+    if input_batch_axes is None:
+        input_batch_axes = [0] * len(inputs)
+    module = importlib.import_module(name + "_pnnx")
     with torch.no_grad():
         b = module.Model().eval()(*inputs)
-    if not isinstance(b, (tuple, list)):
+    if isinstance(b, torch.Tensor):
         b = [b]
-    c = ncnn_inference(prefix + ".ncnn.param", prefix + ".ncnn.bin", inputs, batch_axes, output_batch_axes)
+    c = ncnn_inference(name + ".ncnn.param", name + ".ncnn.bin", inputs, input_batch_axes, output_batch_axes)
     return b, c
-
-def compare(a, b, fp16=0):
-    if a.shape != b.shape:
-        return False
-    if fp16:
-        return torch.allclose(a, b, rtol=1e-2, atol=1e-3)
-    return torch.allclose(a, b, rtol=1e-4, atol=1e-5)

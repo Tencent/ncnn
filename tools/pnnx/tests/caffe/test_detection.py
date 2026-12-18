@@ -8,7 +8,7 @@ from unittest import mock
 
 import torch
 
-from caffe_utils import compare, convert, inference, inputs, layer, pnnx, save_caffe
+from common import inference, inputs, layer, pnnx, save_caffe
 
 def prior_reference(height, width, image_h, image_w, min_sizes, max_sizes,
                     ratios, variance, step_h, step_w, offset, clip):
@@ -60,9 +60,11 @@ def test():
 
     for name, proto, values, ref_torch, ref_ncnn in cases:
         save_caffe(name, proto)
-        convert(name)
+        subprocess.run([pnnx, name + '.prototxt', 'fp16=0'], check=True)
         b, c = inference(name, values)
-        if not compare(b[0], ref_torch) or not compare(c[0], ref_ncnn):
+        if b[0].shape != ref_torch.shape or c[0].shape != ref_ncnn.shape:
+            return False
+        if not torch.allclose(b[0], ref_torch, 1e-4, 1e-5) or not torch.allclose(c[0], ref_ncnn, 1e-4, 1e-5):
             return False
 
     # the third box duplicates the first with a lower score
@@ -85,7 +87,7 @@ def test():
         'detection_output_param { num_classes: 2 code_type: CENTER_SIZE confidence_threshold: 0.5 '
         'keep_top_k: 10 nms_param { nms_threshold: 0.3 top_k: 10 } }')
     save_caffe('confidence', risk_proto)
-    result = convert('confidence', capture_output=True)
+    result = subprocess.run([pnnx, 'confidence.prototxt', 'fp16=0'], check=True, capture_output=True, text=True)
     if 'warning:' not in result.stderr or 'DetectionOutput' not in result.stderr:
         return False
     if 'normalized class probabilities' not in result.stderr or 'unsupported' not in result.stderr:
@@ -153,11 +155,13 @@ def test():
         cases.append((name, proto, values, expected, expected[0, 0, :, 1:]))
     for name, proto, values, ref_torch, ref_ncnn in cases:
         save_caffe(name, proto)
-        convert(name)
+        subprocess.run([pnnx, name + '.prototxt', 'fp16=0'], check=True)
         pytorch, actual = inference(name, values)
         if len(pytorch) != 1 or len(actual) != 1:
             return False
-        if not compare(pytorch[0], ref_torch) or not compare(actual[0], ref_ncnn):
+        if pytorch[0].shape != ref_torch.shape or actual[0].shape != ref_ncnn.shape:
+            return False
+        if not torch.allclose(pytorch[0], ref_torch, 1e-4, 1e-5) or not torch.allclose(actual[0], ref_ncnn, 1e-4, 1e-5):
             return False
         if not torch.equal(pytorch[0][..., :2], ref_torch[..., :2]):
             return False
@@ -169,7 +173,7 @@ def test():
             module = importlib.import_module(name + '_ncnn')
             with mock.patch.object(module.torch, 'rand', side_effect=values):
                 generated = module.test_inference()
-            if not compare(generated, ref_ncnn):
+            if generated.shape != ref_ncnn.shape or not torch.allclose(generated, ref_ncnn, 1e-4, 1e-5):
                 return False
 
     for name, options in [

@@ -6,7 +6,7 @@ import subprocess
 import torch
 import torch.nn.functional as F
 
-from caffe_utils import blob, compare, convert, encode_weights, inference, input_layer, inputs, layer, pnnx, save_caffe
+from common import blob, encode_weights, inference, input_layer, inputs, layer, pnnx, save_caffe
 
 def test_branches():
     x = torch.randn(1, 4, 3, 2)
@@ -21,17 +21,16 @@ def test_branches():
     proto += layer('cat_one', 'Concat', ['b'], ['out'])
     proto += layer('slice_one', 'Slice', ['out'], ['out2'])
     save_caffe('graph', proto)
-    convert('graph')
-    outputs, native = inference('graph', x)
+    subprocess.run([pnnx, 'graph.prototxt', 'fp16=0'], check=True)
+    outputs, native = inference('graph', [x])
     if len(native) != 2 or len(outputs) != 2:
         return False
-    for output, ref in zip(native, outputs):
-        if not compare(output, ref[0]):
+    refs = [(x.abs() + 1).log2(), (x + 1).square()]
+    for a0, b0, c0 in zip(refs, outputs, native):
+        if a0.shape != b0.shape or a0[0].shape != c0.shape:
             return False
-    # a slice can have a different stride along the singleton batch axis
-    assert outputs[0].shape == outputs[1].shape == x.shape
-    if not compare(outputs[0][0], (x[0].abs() + 1).log2()) or not compare(outputs[1][0], (x[0] + 1).square()):
-        return False
+        if not torch.allclose(a0, b0, 1e-4, 1e-5) or not torch.allclose(a0[0], c0, 1e-4, 1e-5):
+            return False
 
     return True
 
@@ -40,21 +39,26 @@ def test_split_outputs():
     proto = input_layer(x.shape) + layer('relu', 'ReLU', ['data'], ['y'])
     proto += layer('split', 'Split', ['y'], ['a', 'b'])
     save_caffe('split', proto)
-    convert('split')
-    outputs, native = inference('split', x)
+    subprocess.run([pnnx, 'split.prototxt', 'fp16=0'], check=True)
+    outputs, native = inference('split', [x])
     if len(outputs) != 2 or len(native) != 2:
         return False
+    y = x.relu()
     for a, b in zip(outputs, native):
-        if not compare(a, x.relu()) or not compare(b, x[0].relu()):
+        if a.shape != y.shape or b.shape != y[0].shape:
+            return False
+        if not torch.allclose(a, y, 1e-4, 1e-5) or not torch.allclose(b, y[0], 1e-4, 1e-5):
             return False
 
     proto = input_layer(x.shape) + layer('split', 'Split', ['data'], ['a', 'b'])
     proto += layer('relu', 'ReLU', ['b'], ['y'])
     save_caffe('shared_input', proto)
-    convert('shared_input')
-    outputs, native = inference('shared_input', x, output_batch_axes=[0, 0])
+    subprocess.run([pnnx, 'shared_input.prototxt', 'fp16=0'], check=True)
+    outputs, native = inference('shared_input', [x], output_batch_axes=[0, 0])
     for result in (outputs, native):
-        if not compare(result[0], x) or not compare(result[1], x.relu()):
+        if result[0].shape != x.shape or result[1].shape != y.shape:
+            return False
+        if not torch.allclose(result[0], x, 1e-4, 1e-5) or not torch.allclose(result[1], y, 1e-4, 1e-5):
             return False
 
     return True
@@ -68,13 +72,19 @@ def test_shared_scale():
         # equal-sized modules written in the same second can reuse stale bytecode
         prefix = 'shared%d' % i
         save_caffe(prefix, inputs([x.shape, w.shape]) + branches)
-        convert(prefix)
-        outputs, native = inference(prefix, [x, w], [0, None])
+        subprocess.run([pnnx, prefix + '.prototxt', 'fp16=0'], check=True)
+        outputs, native = inference(prefix, [x, w], [0, 233])
         if len(outputs) != 2 or len(native) != 2:
             return False
-        if not compare(outputs[i], w.softmax(0)) or not compare(native[i], w.softmax(0)):
+        prob = w.softmax(0)
+        if outputs[i].shape != prob.shape or native[i].shape != prob.shape:
             return False
-        if not compare(outputs[1 - i], x * w) or not compare(native[1 - i], x[0] * w):
+        if not torch.allclose(outputs[i], prob, 1e-4, 1e-5) or not torch.allclose(native[i], prob, 1e-4, 1e-5):
+            return False
+        ref = x * w
+        if outputs[1 - i].shape != ref.shape or native[1 - i].shape != ref[0].shape:
+            return False
+        if not torch.allclose(outputs[1 - i], ref, 1e-4, 1e-5) or not torch.allclose(native[1 - i], ref[0], 1e-4, 1e-5):
             return False
 
     return True
@@ -84,6 +94,7 @@ def test_image_scale():
     w = torch.rand(3, 2, 2, 3)
     weights = layer('conv', 'Convolution', [], [], blob(torch.eye(2).reshape(2, 2, 1, 1)))
     encoded = encode_weights(weights)
+    ref = x * w
     for split in (False, True):
         proto = inputs([x.shape, w.shape])
         if split:
@@ -94,10 +105,12 @@ def test_image_scale():
         for i, branches in enumerate((conv + scale, scale + conv)):
             name = 'image_scale_%d_%d' % (split, i)
             save_caffe(name, proto + branches, encoded)
-            convert(name)
+            subprocess.run([pnnx, name + '.prototxt', 'fp16=0'], check=True)
             outputs, native = inference(name, [x, w], output_batch_axes=[0, 0])
             for result in (outputs, native):
-                if not compare(result[i], w) or not compare(result[1 - i], x * w):
+                if result[i].shape != w.shape or result[1 - i].shape != ref.shape:
+                    return False
+                if not torch.allclose(result[i], w, 1e-4, 1e-5) or not torch.allclose(result[1 - i], ref, 1e-4, 1e-5):
                     return False
 
     return True
@@ -109,9 +122,12 @@ def test_computed_scale():
     proto += layer('sigmoid', 'Sigmoid', ['data1'], ['weight'])
     proto += layer('scale', 'Scale', ['data0', 'weight'], ['out'])
     save_caffe('gate', proto)
-    convert('gate')
+    subprocess.run([pnnx, 'gate.prototxt', 'fp16=0'], check=True)
     outputs, native = inference('gate', [x, w], output_batch_axes=[0])
-    if not compare(outputs[0], x * w.sigmoid()) or not compare(native[0], x * w.sigmoid()):
+    ref = x * w.sigmoid()
+    if outputs[0].shape != ref.shape or native[0].shape != ref.shape:
+        return False
+    if not torch.allclose(outputs[0], ref, 1e-4, 1e-5) or not torch.allclose(native[0], ref, 1e-4, 1e-5):
         return False
 
     return True
@@ -131,10 +147,14 @@ def test_batch_conflicts():
 def test_identity():
     proto = input_layer((1, 3, 4, 5)) + layer('drop', 'Dropout', ['data'], ['out'])
     save_caffe('identity', proto)
-    convert('identity')
+    subprocess.run([pnnx, 'identity.prototxt', 'fp16=0'], check=True)
+
     import identity_pnnx
+    b = identity_pnnx.test_inference()
+
     import identity_ncnn
-    return compare(identity_pnnx.test_inference(), identity_ncnn.test_inference())
+    c = identity_ncnn.test_inference()
+    return b.shape == c.shape and torch.allclose(b, c, 1e-4, 1e-5)
 
 def test_linear_batchnorm():
     for shape, features in [((1, 4), 5), ((1, 3, 4), 5), ((1, 3, 4), 3)]:
@@ -153,9 +173,11 @@ def test_linear_batchnorm():
         weights = layer('fc', 'InnerProduct', [], [], blob(weight) + blob(bias))
         weights += layer('bn', 'BatchNorm', [], [], blob(mean) + blob(var) + blob(torch.ones(1)))
         save_caffe(name, proto, weights)
-        convert(name)
-        outputs, native = inference(name, x)
-        if not compare(outputs[0], reference) or not compare(native[0], reference[0]):
+        subprocess.run([pnnx, name + '.prototxt', 'fp16=0'], check=True)
+        outputs, native = inference(name, [x])
+        if outputs[0].shape != reference.shape or native[0].shape != reference[0].shape:
+            return False
+        if not torch.allclose(outputs[0], reference, 1e-4, 1e-5) or not torch.allclose(native[0], reference[0], 1e-4, 1e-5):
             return False
 
     return True

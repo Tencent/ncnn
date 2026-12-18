@@ -6,7 +6,7 @@ import subprocess
 import torch
 import torch.nn.functional as F
 
-from caffe_utils import blob, compare, convert, input_layer, layer, pnnx, save_caffe
+from common import blob, encode_weights, input_layer, layer, pnnx, save_caffe
 
 def test():
     torch.manual_seed(0)
@@ -61,6 +61,7 @@ def test():
             weights += layer(name, 'Deconvolution', [], [], blob(w))
             a.append(F.conv_transpose2d(x, w, stride=(stride, 1), padding=(pad, 1), groups=groups, dilation=dilation))
 
+    weights = encode_weights(weights)
     save_caffe("test_caffe_conv_ops", proto, weights)
     subprocess.run([pnnx, "test_caffe_conv_ops.prototxt", "fp16=0"], check=True)
 
@@ -73,16 +74,20 @@ def test():
     if len(a) != len(b) or len(a) != len(c):
         return False
     for a0, b0, c0 in zip(a, b, c):
-        if not compare(a0, b0) or not compare(a0, c0):
+        if a0.shape != b0.shape or a0.shape != c0.shape:
+            return False
+        if not torch.allclose(a0, b0, 1e-4, 1e-5) or not torch.allclose(a0, c0, 1e-4, 1e-5):
             return False
 
-    convert("test_caffe_conv_ops", "test_caffe_conv_ops_fp16", fp16=1)
+    save_caffe("test_caffe_conv_ops_fp16", proto, weights)
+    subprocess.run([pnnx, "test_caffe_conv_ops_fp16.prototxt", "fp16=1"], check=True)
+
     import test_caffe_conv_ops_fp16_ncnn
     c = test_caffe_conv_ops_fp16_ncnn.test_inference()
     if len(a) != len(c):
         return False
     for a0, c0 in zip(a, c):
-        if not compare(a0, c0, 1):
+        if a0.shape != c0.shape or not torch.allclose(a0, c0, 1e-2, 1e-3):
             return False
 
     return True

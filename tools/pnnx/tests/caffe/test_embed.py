@@ -5,7 +5,27 @@ import subprocess
 
 import torch
 
-from caffe_utils import blob, compare, convert, inference, input_layer, layer, pnnx, save_caffe
+from common import blob, encode_weights, inference, input_layer, layer, pnnx, save_caffe
+
+def check_embed(name, proto, weights, x, references, output_batched):
+    weights = encode_weights(weights)
+    for fp16 in (0, 1):
+        prefix = name + '_fp%d' % fp16
+        save_caffe(prefix, proto, weights)
+        subprocess.run([pnnx, prefix + '.prototxt', 'fp16=%d' % fp16], check=True)
+        b, c = inference(prefix, [x], [0 if x.ndim == 2 else 233])
+        if len(b) != len(references) or len(c) != len(references):
+            return False
+        rtol, atol = (1e-2, 1e-3) if fp16 else (1e-4, 1e-5)
+        for a0, b0, c0 in zip(references, b, c):
+            if b0.shape != a0.shape or not torch.allclose(b0, a0, 1e-4, 1e-5):
+                return False
+            if output_batched:
+                a0 = a0[0]
+            if c0.shape != a0.shape or not torch.allclose(c0, a0, rtol, atol):
+                return False
+
+    return True
 
 def test_consumers():
     weight = torch.tensor([[-1., .5, 2.], [.25, -2., 1.5], [1., -.25, -1.]])
@@ -74,15 +94,8 @@ def test_consumers():
 
         for name, tail, data, expected, output_batched in cases:
             name = 'embed_consumer_%d_%s' % (batched, name)
-            save_caffe(name, base + tail, weights + data)
-            for fp16 in (0, 1):
-                prefix = name + '_fp%d' % fp16
-                convert(name, prefix, fp16)
-                pytorch, actual = inference(prefix, x, [0 if batched else None])
-                if len(pytorch) != 1 or len(actual) != 1:
-                    return False
-                if not compare(pytorch[0], expected) or not compare(actual[0], expected[0] if output_batched else expected, fp16):
-                    return False
+            if not check_embed(name, base + tail, weights + data, x, [expected], output_batched):
+                return False
 
     return True
 
@@ -102,15 +115,8 @@ def test():
             params = 'embed_param { input_dim: 7 num_output: 5 bias_term: %s }' % str(use_bias).lower()
             proto = input_layer(x.shape) + layer('embed', 'Embed', ['data'], ['out'], params)
             weights = layer('embed', 'Embed', [], [], blob(weight) + (blob(bias) if use_bias else ''))
-            save_caffe(name, proto, weights)
-            for fp16 in (0, 1):
-                prefix = name + '_fp%d' % fp16
-                convert(name, prefix, fp16)
-                pytorch, actual = inference(prefix, x, [0 if batched else None])
-                if len(pytorch) != 1 or len(actual) != 1:
-                    return False
-                if not compare(pytorch[0], ref) or not compare(actual[0], ref[0] if batched else ref, fp16):
-                    return False
+            if not check_embed(name, proto, weights, x, [ref], batched):
+                return False
     for batched in (False, True):
         for routing in ('shared', 'split', 'nested_split'):
             x = torch.tensor([0, 6, 3, 0], dtype=torch.int32)
@@ -134,16 +140,8 @@ def test():
                 proto += layer('embed%d' % i, 'Embed', [bottom], ['out%d' % i], params)
                 weights += layer('embed%d' % i, 'Embed', [], [], blob(table) + (blob(bias) if use_bias else ''))
                 references.append(table[x.long()] + (bias if use_bias else 0.))
-            save_caffe(name, proto, weights)
-            for fp16 in (0, 1):
-                prefix = name + '_fp%d' % fp16
-                convert(name, prefix, fp16)
-                pytorch, actual = inference(prefix, x, [0 if batched else None])
-                if len(pytorch) != len(references) or len(actual) != len(references):
-                    return False
-                for i, ref in enumerate(references):
-                    if not compare(pytorch[i], ref) or not compare(actual[i], ref[0] if batched else ref, fp16):
-                        return False
+            if not check_embed(name, proto, weights, x, references, batched):
+                return False
     # an identity-looking floating-point computation must not silently become
     # an integer-storage path. Reject mixed consumers before adapting the input
     for routing in ('computed', 'mixed', 'mixed_split'):

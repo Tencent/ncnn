@@ -1,9 +1,11 @@
 # Copyright 2026 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
+import subprocess
+
 import torch
 
-from caffe_utils import blob, compare, convert, inference, input_layer, layer, save_caffe
+from common import blob, inference, input_layer, layer, pnnx, save_caffe
 
 def test():
     torch.set_num_threads(1)
@@ -46,12 +48,14 @@ def test():
 
     for name, proto, weights, values, references in cases:
         save_caffe(name, proto, weights)
-        convert(name)
+        subprocess.run([pnnx, name + '.prototxt', 'fp16=0'], check=True)
         b, c = inference(name, values)
         if len(b) != len(references) or len(c) != len(references):
             return False
         for a0, b0, c0 in zip(references, b, c):
-            if not compare(a0, b0) or not compare(a0[0], c0):
+            if a0.shape != b0.shape or a0[0].shape != c0.shape:
+                return False
+            if not torch.allclose(a0, b0, 1e-4, 1e-5) or not torch.allclose(a0[0], c0, 1e-4, 1e-5):
                 return False
 
     return True
