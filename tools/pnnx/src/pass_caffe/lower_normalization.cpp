@@ -107,29 +107,26 @@ int lower_normalization(Graph& graph, Operator* op)
         }
         centered = intermediate(graph, op, "aten::sub", "_center", {input, mean}, shape);
     }
-    std::vector<Operand*> inputs = {centered};
-    if (!mvn || variance)
+
+    Operand* square = intermediate(graph, op, "aten::mul", "_square", {centered, centered}, shape);
+    Operand* sum = intermediate(graph, op, mvn ? "torch.mean" : "torch.sum", "_reduce", {square}, reduced);
+    sum->producer->params["dim"] = dims;
+    sum->producer->params["keepdim"] = true;
+    Operand* epsilon = intermediate(graph, op, "prim::Constant", "_eps", {}, {});
+    epsilon->producer->params["value"] = eps;
+    Operand* denominator;
+    if (mvn)
     {
-        Operand* square = intermediate(graph, op, "aten::mul", "_square", {centered, centered}, shape);
-        Operand* sum = intermediate(graph, op, mvn ? "torch.mean" : "torch.sum", "_reduce", {square}, reduced);
-        sum->producer->params["dim"] = dims;
-        sum->producer->params["keepdim"] = true;
-        Operand* epsilon = intermediate(graph, op, "prim::Constant", "_eps", {}, {});
-        epsilon->producer->params["value"] = eps;
-        epsilon->params["__batch_index"] = 233;
-        Operand* denominator;
-        if (mvn)
-        {
-            Operand* root = intermediate(graph, op, "aten::sqrt", "_sqrt", {sum}, reduced);
-            denominator = intermediate(graph, op, "aten::add", "_denominator", {root, epsilon}, reduced);
-        }
-        else
-        {
-            Operand* shifted = intermediate(graph, op, "aten::add", "_shift", {sum, epsilon}, reduced);
-            denominator = intermediate(graph, op, "aten::sqrt", "_denominator", {shifted}, reduced);
-        }
-        inputs.push_back(denominator);
+        Operand* root = intermediate(graph, op, "aten::sqrt", "_sqrt", {sum}, reduced);
+        denominator = intermediate(graph, op, "aten::add", "_denominator", {root, epsilon}, reduced);
     }
+    else
+    {
+        Operand* shifted = intermediate(graph, op, "aten::add", "_shift", {sum, epsilon}, reduced);
+        denominator = intermediate(graph, op, "aten::sqrt", "_denominator", {shifted}, reduced);
+    }
+
+    std::vector<Operand*> inputs = {centered, denominator};
     if (!mvn)
     {
         Operand* normalized = intermediate(graph, op, "aten::div", "_normalized", inputs, shape);

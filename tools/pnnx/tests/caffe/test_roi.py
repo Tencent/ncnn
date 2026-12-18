@@ -1,10 +1,12 @@
 # Copyright 2026 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
+from unittest import mock
+
 import torch
 import torch.nn.functional as F
 
-from common import inference, save_caffe
+from common import encode_weights, save_caffe, weight_layer
 
 prototxt = """
 input: "feature" input_shape { dim: 1 dim: 8 dim: 5 dim: 5 }
@@ -21,6 +23,8 @@ layer { name: "align0" type: "ROIAlign" bottom: "feature" bottom: "rois" top: "a
 
 layer { name: "pool1" type: "ROIPooling" bottom: "feature" bottom: "single" top: "pool1"
     roi_pooling_param { pooled_h: 2 pooled_w: 2 spatial_scale: 1 } }
+layer { name: "conv" type: "Convolution" bottom: "pool1" top: "conv"
+    convolution_param { num_output: 1 kernel_size: 1 bias_term: false } }
 layer { name: "ps1" type: "PSROIPooling" bottom: "feature" bottom: "single" top: "ps1"
     psroi_pooling_param { output_dim: 2 group_size: 2 spatial_scale: 1 } }
 layer { name: "align1" type: "ROIAlign" bottom: "feature" bottom: "single" top: "align1"
@@ -54,6 +58,7 @@ def test():
     x = torch.arange(8 * 5 * 5).float().reshape(1, 8, 5, 5) / 100
     rois = torch.tensor([[0., 0., 0., 3., 3.], [0., 1., 1., 4., 4.]])
     scaled = torch.tensor([[0., 1., 1., 7., 7.], [0., 2., 2., 8., 8.]])
+    weight = torch.arange(1, 9).float().reshape(1, 8, 1, 1)
 
     # reference inference
     regions = torch.cat((x[:, :, :4, :4], x[:, :, 1:, 1:]))
@@ -66,22 +71,31 @@ def test():
     scaled_ps = position_sensitive(sample([[1., 2.5], [1.5, 3.]]))
     a = (
         pooled, ps, aligned,
-        pooled[:1], ps[:1], aligned[:1],
+        F.conv2d(pooled[:1], weight), ps[:1], aligned[:1],
         pooled[[1, 1]], scaled_ps, sample([[1.25, 2.75], [1.75, 3.25]]),
         pooled * (1 + F.avg_pool2d(pooled.square(), 3, 1, 1)).pow(-.75),
         F.avg_pool2d(pooled3, 2, 2, ceil_mode=True),
     )
 
     # save caffe
-    save_caffe("test_caffe_roi", prototxt)
+    weights = weight_layer("conv", "Convolution", weight)
+    save_caffe("test_caffe_roi", prototxt, encode_weights(weights))
 
     # caffe to pnnx and ncnn
     import os
     if os.system("../../src/pnnx test_caffe_roi.prototxt fp16=0") != 0:
         return False
 
-    # pnnx and ncnn inference
-    b, c = inference("test_caffe_roi", [x, rois, rois[:1], scaled], [0, 233, 233, 233])
+    # pnnx inference
+    import test_caffe_roi_pnnx
+    with torch.no_grad():
+        b = test_caffe_roi_pnnx.Model().eval()(x, rois, rois[:1], scaled)
+
+    # ncnn inference
+    import test_caffe_roi_ncnn
+    with mock.patch.object(torch, "rand", side_effect=[x, rois, rois[:1], scaled]):
+        c = test_caffe_roi_ncnn.test_inference()
+
     if len(a) != len(b) or len(a) != len(c):
         return False
     for a0, b0, c0 in zip(a, b, c):

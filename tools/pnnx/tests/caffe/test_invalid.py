@@ -137,6 +137,18 @@ def test_lstm():
     return True
 
 def test_detection():
+    prior = 'layer { name: "prior" type: "PriorBox" bottom: "feature" bottom: "image" top: "out" prior_box_param { min_size: 2 } }'
+    for n, m in [(2, 1), (1, 2), (2, 2)]:
+        proto = input_layer((n, 8, 2, 2), "feature") + input_layer((m, 3, 8, 8), "image")
+        if not rejected(proto + prior, "PriorBox"):
+            return False
+
+    # even a single region has no image batch axis
+    proto = input_layer((1, 3, 8, 8), "image") + input_layer((1, 5), "rois")
+    proto += 'layer { name: "roi" type: "ROIPooling" bottom: "image" bottom: "rois" top: "feature" roi_pooling_param { pooled_h: 2 pooled_w: 2 } }'
+    if not rejected(proto + prior, "incompatible batch axis"):
+        return False
+
     for params in [
         "", "code_type: CORNER", "code_type: CENTER_SIZE share_location: false",
         "code_type: CENTER_SIZE background_label_id: 1",

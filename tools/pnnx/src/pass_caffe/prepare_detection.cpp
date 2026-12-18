@@ -29,6 +29,11 @@ int prepare_detection(Graph& graph, Operator* op)
             fprintf(stderr, "caffe layer %s (%s): PriorBox requires two rank-4 inputs; inputs=%zu feature_rank=%zu image_rank=%zu\n", op->name.c_str(), op->type.c_str(), op->inputs.size(), op->inputs.empty() ? 0u : op->inputs[0]->shape.size(), op->inputs.size() < 2 ? 0u : op->inputs[1]->shape.size());
             return -1;
         }
+        if (op->inputs[0]->shape[0] != 1 || op->inputs[1]->shape[0] != 1)
+        {
+            fprintf(stderr, "caffe layer %s (%s): PriorBox requires batch size 1 for both inputs, got %d and %d\n", op->name.c_str(), op->type.c_str(), op->inputs[0]->shape[0], op->inputs[1]->shape[0]);
+            return -1;
+        }
         const std::vector<float> min_sizes = get_parameter(op, "min_size", std::vector<float>()).af;
         const std::vector<float> max_sizes = get_parameter(op, "max_size", std::vector<float>()).af;
         if (min_sizes.empty() || (!max_sizes.empty() && max_sizes.size() != min_sizes.size()))

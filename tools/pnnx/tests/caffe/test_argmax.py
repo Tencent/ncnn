@@ -38,6 +38,33 @@ def reference(x, top_k, values, axis):
     result = result.reshape(*moved.shape[:-1], top_k)
     return torch.from_numpy(np.moveaxis(result, -1, axis).copy())
 
+def test_unbatched():
+    proto = """
+input: "data" input_shape { dim: 4 }
+layer { name: "reshape" type: "Reshape" bottom: "data" top: "x" reshape_param { shape { dim: 1 dim: 4 } } }
+layer { name: "argmax" type: "ArgMax" bottom: "x" top: "out" argmax_param { top_k: 2 } }
+"""
+    torch.manual_seed(0)
+    a = reference(torch.rand(1, 4), 2, False, None)
+
+    save_caffe("test_caffe_argmax_unbatched", proto)
+    if os.system("../../src/pnnx test_caffe_argmax_unbatched.prototxt fp16=0") != 0:
+        return False
+
+    import test_caffe_argmax_unbatched_pnnx
+    b = test_caffe_argmax_unbatched_pnnx.test_inference()
+    if not torch.equal(a, b):
+        return False
+
+    if ncnn.create_layer('ArgMax') is None:
+        # the final reshape must retain all three dimensions
+        layers = Path("test_caffe_argmax_unbatched.ncnn.param").read_text().splitlines()
+        return layers[-1].startswith('Reshape ') and {'0=2', '1=1', '2=1'}.issubset(layers[-1].split())
+
+    import test_caffe_argmax_unbatched_ncnn
+    c = test_caffe_argmax_unbatched_ncnn.test_inference()
+    return torch.equal(a, c)
+
 def test():
     torch.set_num_threads(1)
     x = torch.tensor([-2., 4., 1., 4., 0., -1., 2., 4., 3., 1., 4., -2., 3., 4., 1., 0., 2., 4., -3., 2., 4., 0., -1., 4.]).reshape(1, 3, 2, 4)
@@ -101,7 +128,7 @@ def test():
     if skipped:
         print('skipped %d native inference checks because ncnn was built without ArgMax' % skipped)
 
-    return True
+    return test_unbatched()
 
 if __name__ == "__main__":
     if test():

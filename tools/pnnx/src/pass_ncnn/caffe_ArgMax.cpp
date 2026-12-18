@@ -36,9 +36,9 @@ pnnx.Output             output      1 0 out
     {
         GraphRewriterPass::write(ops, captured_params, captured_attrs);
         std::vector<int> shape = captured_params.at("shape").ai;
-        if (shape.size() > 1)
-            shape.erase(shape.begin());
         Operator* reshape = ops.at("reshape");
+        if (shape.size() > 1 && reshape->outputs[0]->params.at("__ncnn_batch_axis").i != 233)
+            shape.erase(shape.begin());
         reshape->params["0"] = shape.back();
         if (shape.size() >= 2)
             reshape->params["1"] = shape[shape.size() - 2];

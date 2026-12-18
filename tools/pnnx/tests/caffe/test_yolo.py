@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import math
+from unittest import mock
 
 import torch
 
-from common import inference, save_caffe
+from common import save_caffe
 
 prototxt = """
 input: "x" input_shape { dim: 1 dim: 7 dim: 1 dim: 1 }
@@ -50,8 +51,16 @@ def test():
     if os.system("../../src/pnnx test_caffe_yolo.prototxt fp16=0") != 0:
         return False
 
-    # pnnx and ncnn inference
-    b, c = inference("test_caffe_yolo", [x, y])
+    # pnnx inference
+    import test_caffe_yolo_pnnx
+    with torch.no_grad():
+        b = test_caffe_yolo_pnnx.Model().eval()(x, y)
+
+    # ncnn inference
+    import test_caffe_yolo_ncnn
+    with mock.patch.object(torch, "rand", side_effect=[x, y]):
+        c = test_caffe_yolo_ncnn.test_inference()
+
     if len(a) != len(b) or len(a) != len(c):
         return False
     for a0, b0, c0 in zip(a, b, c):

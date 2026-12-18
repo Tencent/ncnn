@@ -100,7 +100,7 @@ static int required_batch_index(const Operator* op, size_t i)
         return i == 0 ? 0 : 233;
     if (op->type == "caffe.Python" && i == 2)
         return rank == 2 ? 0 : 233;
-    if (op->type == "caffe.Python" || op->type == "caffe.DetectionOutput" || op->type == "caffe.YoloDetectionOutput" || op->type == "caffe.Yolov3DetectionOutput")
+    if (op->type == "caffe.Python" || op->type == "caffe.PriorBox" || op->type == "caffe.DetectionOutput" || op->type == "caffe.YoloDetectionOutput" || op->type == "caffe.Yolov3DetectionOutput")
         return 0;
 
     return -1;

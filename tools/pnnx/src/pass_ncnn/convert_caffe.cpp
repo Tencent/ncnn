@@ -41,8 +41,17 @@ static void expand_roi(Graph& graph, Operator* op)
     const std::string type = op->type;
     op->inputs.clear();
     op->params.clear();
-    op->type = count == 1 ? "torch.unsqueeze" : "torch.stack";
-    op->params["dim"] = 0;
+    if (count == 1)
+    {
+        // keep the region count as an explicit dimension
+        op->type = "Tensor.reshape";
+        op->params["shape"] = shape;
+    }
+    else
+    {
+        op->type = "torch.stack";
+        op->params["dim"] = 0;
+    }
     for (int i = 0; i < count; i++)
     {
         const std::string name = op->name + "_roi" + std::to_string(i);
@@ -132,6 +141,8 @@ static void convert_yolo(Operator* op)
         op->params["5"] = std::vector<float>(mask.begin(), mask.end());
         op->params["6"] = std::vector<float>(scales.begin(), scales.end());
     }
+    op->outputs[0]->params["__batch_index"] = 233;
+    op->outputs[0]->params["__ncnn_batch_axis"] = 233;
 }
 
 static void preserve_outputs(Graph& graph)
