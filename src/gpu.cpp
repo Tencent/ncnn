@@ -49,6 +49,41 @@ void record_shader_coverage_barrier(const VulkanShaderCoverage* coverage, VkComm
 // global
 static Mutex g_instance_lock;
 
+#if defined _WIN32
+// When ncnn is linked into a dll (the python module, a shared ncnn build ...),
+// its atexit handlers and static destructors run from DLL_PROCESS_DETACH while the process exits.
+// The vulkan icd dlls are loaded after ncnn, so the loader has detached them before us
+// and calling into the driver at that point crashes. Skip the teardown then, the os reclaims everything.
+typedef BOOLEAN(NTAPI* PFN_RtlDllShutdownInProgress)();
+static PFN_RtlDllShutdownInProgress g_RtlDllShutdownInProgress = 0;
+
+static void resolve_dll_shutdown_check()
+{
+    // resolve it while the loader is in a normal state, not at exit
+    if (g_RtlDllShutdownInProgress)
+        return;
+
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (ntdll)
+        g_RtlDllShutdownInProgress = (PFN_RtlDllShutdownInProgress)GetProcAddress(ntdll, "RtlDllShutdownInProgress");
+}
+
+static bool is_dll_shutdown_in_progress()
+{
+    return g_RtlDllShutdownInProgress && g_RtlDllShutdownInProgress();
+}
+#endif // _WIN32
+
+static void destroy_gpu_instance_on_exit()
+{
+#if defined _WIN32
+    if (is_dll_shutdown_in_progress())
+        return;
+#endif // _WIN32
+
+    destroy_gpu_instance();
+}
+
 class __ncnn_vulkan_instance_holder
 {
 public:
@@ -73,7 +108,7 @@ public:
 
     ~__ncnn_vulkan_instance_holder()
     {
-        destroy_gpu_instance();
+        destroy_gpu_instance_on_exit();
     }
 
     operator VkInstance()
@@ -3079,6 +3114,11 @@ int create_gpu_instance(const char* driver_path)
 
     g_instance.created = 1;
 
+#if defined _WIN32
+    // before anything that may return early, the holder destructor needs it too
+    resolve_dll_shutdown_check();
+#endif // _WIN32
+
     // NCNN_LOGE("create_gpu_instance");
 
 #if NCNN_SIMPLEVK
@@ -3686,7 +3726,7 @@ int create_gpu_instance(const char* driver_path)
     static int destroy_gpu_instance_atexit_registered = 0;
     if (!destroy_gpu_instance_atexit_registered)
     {
-        atexit(destroy_gpu_instance);
+        atexit(destroy_gpu_instance_on_exit);
         destroy_gpu_instance_atexit_registered = 1;
     }
 
