@@ -157,11 +157,30 @@ int Pooling_x86::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
         if (top_blob.empty())
             return -100;
 
+        if (pooling_type == PoolMethod_MAX)
+        {
+            if (kernel_w == 2 && kernel_h == 2 && stride_w == 2 && stride_h == 2)
+            {
+                pooling2x2s2_max_pack16_avx512(bottom_blob_bordered, top_blob, opt);
+
+                return 0;
+            }
+            if (kernel_w == 3 && kernel_h == 3 && stride_w == 2 && stride_h == 2)
+            {
+                pooling3x3s2_max_pack16_avx512(bottom_blob_bordered, top_blob, opt);
+
+                return 0;
+            }
+        }
+
         const int maxk = kernel_w * kernel_h;
 
         // kernel offsets
-        std::vector<int> _space_ofs(maxk);
-        int* space_ofs = &_space_ofs[0];
+        Mat offsets(maxk, (size_t)sizeof(int), opt.workspace_allocator);
+        if (offsets.empty())
+            return -100;
+
+        int* space_ofs = offsets;
         {
             int p1 = 0;
             int p2 = 0;
@@ -177,21 +196,9 @@ int Pooling_x86::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
                 p2 += gap;
             }
         }
+
         if (pooling_type == PoolMethod_MAX)
         {
-            if (kernel_w == 2 && kernel_h == 2 && stride_w == 2 && stride_h == 2)
-            {
-                pooling2x2s2_max_pack16_avx512(bottom_blob_bordered, top_blob, opt);
-
-                return 0;
-            }
-            if (kernel_w == 3 && kernel_h == 3 && stride_w == 2 && stride_h == 2)
-            {
-                pooling3x3s2_max_pack16_avx512(bottom_blob_bordered, top_blob, opt);
-
-                return 0;
-            }
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < channels; q++)
             {
@@ -390,11 +397,30 @@ int Pooling_x86::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
         if (top_blob.empty())
             return -100;
 
+        if (pooling_type == PoolMethod_MAX)
+        {
+            if (kernel_w == 2 && kernel_h == 2 && stride_w == 2 && stride_h == 2)
+            {
+                pooling2x2s2_max_pack8_avx(bottom_blob_bordered, top_blob, opt);
+
+                return 0;
+            }
+            if (kernel_w == 3 && kernel_h == 3 && stride_w == 2 && stride_h == 2)
+            {
+                pooling3x3s2_max_pack8_avx(bottom_blob_bordered, top_blob, opt);
+
+                return 0;
+            }
+        }
+
         const int maxk = kernel_w * kernel_h;
 
         // kernel offsets
-        std::vector<int> _space_ofs(maxk);
-        int* space_ofs = &_space_ofs[0];
+        Mat offsets(maxk, (size_t)sizeof(int), opt.workspace_allocator);
+        if (offsets.empty())
+            return -100;
+
+        int* space_ofs = offsets;
         {
             int p1 = 0;
             int p2 = 0;
@@ -410,21 +436,9 @@ int Pooling_x86::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
                 p2 += gap;
             }
         }
+
         if (pooling_type == PoolMethod_MAX)
         {
-            if (kernel_w == 2 && kernel_h == 2 && stride_w == 2 && stride_h == 2)
-            {
-                pooling2x2s2_max_pack8_avx(bottom_blob_bordered, top_blob, opt);
-
-                return 0;
-            }
-            if (kernel_w == 3 && kernel_h == 3 && stride_w == 2 && stride_h == 2)
-            {
-                pooling3x3s2_max_pack8_avx(bottom_blob_bordered, top_blob, opt);
-
-                return 0;
-            }
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < channels; q++)
             {
@@ -625,11 +639,30 @@ int Pooling_x86::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
         if (top_blob.empty())
             return -100;
 
+        if (pooling_type == PoolMethod_MAX)
+        {
+            if (kernel_w == 2 && kernel_h == 2 && stride_w == 2 && stride_h == 2)
+            {
+                pooling2x2s2_max_pack4_sse(bottom_blob_bordered, top_blob, opt);
+
+                return 0;
+            }
+            if (kernel_w == 3 && kernel_h == 3 && stride_w == 2 && stride_h == 2)
+            {
+                pooling3x3s2_max_pack4_sse(bottom_blob_bordered, top_blob, opt);
+
+                return 0;
+            }
+        }
+
         const int maxk = kernel_w * kernel_h;
 
         // kernel offsets
-        std::vector<int> _space_ofs(maxk);
-        int* space_ofs = &_space_ofs[0];
+        Mat offsets(maxk, (size_t)sizeof(int), opt.workspace_allocator);
+        if (offsets.empty())
+            return -100;
+
+        int* space_ofs = offsets;
         {
             int p1 = 0;
             int p2 = 0;
@@ -645,21 +678,9 @@ int Pooling_x86::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
                 p2 += gap;
             }
         }
+
         if (pooling_type == PoolMethod_MAX)
         {
-            if (kernel_w == 2 && kernel_h == 2 && stride_w == 2 && stride_h == 2)
-            {
-                pooling2x2s2_max_pack4_sse(bottom_blob_bordered, top_blob, opt);
-
-                return 0;
-            }
-            if (kernel_w == 3 && kernel_h == 3 && stride_w == 2 && stride_h == 2)
-            {
-                pooling3x3s2_max_pack4_sse(bottom_blob_bordered, top_blob, opt);
-
-                return 0;
-            }
-
             #pragma omp parallel for num_threads(opt.num_threads)
             for (int q = 0; q < channels; q++)
             {

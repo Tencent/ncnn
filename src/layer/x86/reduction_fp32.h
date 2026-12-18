@@ -3,7 +3,9 @@
 
 namespace reduction_x86_functor {
 
+namespace {
 #include "reduction_functor.h"
+}
 
 } // namespace reduction_x86_functor
 

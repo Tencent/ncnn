@@ -1,6 +1,8 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include "kernel_offsets.h"
+
 #if NCNN_RUNTIME_CPU && NCNN_AVX512BF16 && __AVX512F__ && !__AVX512BF16__
 void pooling_global_max_bf16s_avx512bf16(const Mat& bottom_blob, Mat& top_blob, const Option& opt);
 void pooling_global_avg_bf16s_avx512bf16(const Mat& bottom_blob, Mat& top_blob, const Option& opt);
@@ -317,8 +319,8 @@ static void pooling_max_bf16s(const Mat& bottom_blob_bordered, Mat& top_blob, in
     const int maxk = kernel_w * kernel_h;
 
     // kernel offsets
-    std::vector<int> _space_ofs(maxk);
-    int* space_ofs = &_space_ofs[0];
+    KernelOffsets offsets(maxk);
+    int* space_ofs = offsets.data;
     {
         int p1 = 0;
         int p2 = 0;
@@ -504,8 +506,8 @@ static void pooling_avg_bf16s(const Mat& bottom_blob_bordered, const Mat& bottom
     const int maxk = kernel_w * kernel_h;
 
     // kernel offsets
-    std::vector<int> _space_ofs(maxk);
-    int* space_ofs = &_space_ofs[0];
+    KernelOffsets offsets(maxk);
+    int* space_ofs = offsets.data;
     {
         int p1 = 0;
         int p2 = 0;

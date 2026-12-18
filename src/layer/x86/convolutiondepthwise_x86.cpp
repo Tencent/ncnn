@@ -358,8 +358,11 @@ int ConvolutionDepthWise_x86::forward(const Mat& bottom_blob, Mat& top_blob, con
                 const int maxk = kernel_w * kernel_h;
 
                 // kernel offsets
-                std::vector<int> _space_ofs(maxk);
-                int* space_ofs = &_space_ofs[0];
+                Mat offsets(maxk, (size_t)sizeof(int), opt.workspace_allocator);
+                if (offsets.empty())
+                    return -100;
+
+                int* space_ofs = offsets;
                 {
                     int p1 = 0;
                     int p2 = 0;
@@ -528,8 +531,11 @@ int ConvolutionDepthWise_x86::forward(const Mat& bottom_blob, Mat& top_blob, con
                 const int maxk = kernel_w * kernel_h;
 
                 // kernel offsets
-                std::vector<int> _space_ofs(maxk);
-                int* space_ofs = &_space_ofs[0];
+                Mat offsets(maxk, (size_t)sizeof(int), opt.workspace_allocator);
+                if (offsets.empty())
+                    return -100;
+
+                int* space_ofs = offsets;
                 {
                     int p1 = 0;
                     int p2 = 0;
@@ -878,8 +884,11 @@ int ConvolutionDepthWise_x86::forward_int8_x86(const Mat& bottom_blob, Mat& top_
                 const int maxk = kernel_w * kernel_h;
 
                 // kernel offsets
-                std::vector<int> _space_ofs(maxk);
-                int* space_ofs = &_space_ofs[0];
+                Mat offsets(maxk, (size_t)sizeof(int), opt.workspace_allocator);
+                if (offsets.empty())
+                    return -100;
+
+                int* space_ofs = offsets;
                 {
                     int p1 = 0;
                     int p2 = 0;
@@ -1076,8 +1085,11 @@ int ConvolutionDepthWise_x86::forward_int8_x86(const Mat& bottom_blob, Mat& top_
                 const int maxk = kernel_w * kernel_h;
 
                 // kernel offsets
-                std::vector<int> _space_ofs(maxk);
-                int* space_ofs = &_space_ofs[0];
+                Mat offsets(maxk, (size_t)sizeof(int), opt.workspace_allocator);
+                if (offsets.empty())
+                    return -100;
+
+                int* space_ofs = offsets;
                 {
                     int p1 = 0;
                     int p2 = 0;

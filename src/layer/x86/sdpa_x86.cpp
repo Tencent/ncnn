@@ -274,7 +274,11 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
     if (qk_cross.empty())
         return -100;
 
-    std::vector<int> retqks(num_heads);
+    Mat status(num_heads, (size_t)sizeof(int), opt.workspace_allocator);
+    if (status.empty())
+        return -100;
+
+    int* head_ret = status;
 
     // Dynamic Scale Calculation and Beta Correction
     Layer* _qk_gemm = qk_gemm;
@@ -314,9 +318,9 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
     for (int i = 0; i < num_heads; i++)
     {
         // 1. Q * K^T
-        std::vector<Mat> qk_bottom_blobs;
-        qk_bottom_blobs.push_back(query.channel(i));                     // Q: [Seq, Embed]
-        qk_bottom_blobs.push_back(key.channel(i / num_heads_per_group)); // K: [DstSeq, Embed]
+        std::vector<Mat> qk_bottom_blobs(attn_mask ? 3 : 2);
+        qk_bottom_blobs[0] = query.channel(i);                     // Q: [Seq, Embed]
+        qk_bottom_blobs[1] = key.channel(i / num_heads_per_group); // K: [DstSeq, Embed]
 
         if (attn_mask)
         {
@@ -327,7 +331,7 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
                 // If c > 1, pick i-th head mask. If c == 1, pick 0-th (broadcast)
                 maskm = maskm.channel(maskm.c > 1 ? i : 0);
             }
-            qk_bottom_blobs.push_back(maskm);
+            qk_bottom_blobs[2] = maskm;
         }
 
         std::vector<Mat> qk_top_blobs(1);
@@ -336,7 +340,7 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
         Option opt1 = opt;
         opt1.num_threads = 1;
         opt1.blob_allocator = qk_cross.allocator;
-        retqks[i] = _qk_gemm->forward(qk_bottom_blobs, qk_top_blobs, opt1);
+        head_ret[i] = _qk_gemm->forward(qk_bottom_blobs, qk_top_blobs, opt1);
     }
 
     if (scale == 0.f)
@@ -351,8 +355,8 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
 
     for (int i = 0; i < num_heads; i++)
     {
-        if (retqks[i] != 0)
-            return retqks[i];
+        if (head_ret[i] != 0)
+            return head_ret[i];
     }
 
     // 2. Softmax
@@ -372,8 +376,6 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
 #endif
 
     // 3. Attn * V
-    std::vector<int> retqkvs(num_heads);
-
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int i = 0; i < num_heads; i++)
     {
@@ -386,13 +388,13 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
 
         Option opt1 = opt;
         opt1.num_threads = 1;
-        retqkvs[i] = qkv_gemm->forward(qkv_bottom_blobs, qkv_top_blobs, opt1);
+        head_ret[i] = qkv_gemm->forward(qkv_bottom_blobs, qkv_top_blobs, opt1);
     }
 
     for (int i = 0; i < num_heads; i++)
     {
-        if (retqkvs[i] != 0)
-            return retqkvs[i];
+        if (head_ret[i] != 0)
+            return head_ret[i];
     }
 
     value_fp32.release();

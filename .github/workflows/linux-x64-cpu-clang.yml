@@ -75,6 +75,12 @@ jobs:
         cmake --build . -j $(nproc)
     - name: test-avx2
       run: cd build-avx2 && ctest --output-on-failure -j $(nproc)
+    - name: test runtime dispatch without AVX
+      run: |
+        sudo apt-get install -y qemu-user
+        cd build-avx2
+        TESTS_EXECUTABLE_LOADER=qemu-x86_64 TESTS_EXECUTABLE_LOADER_ARGUMENTS="-cpu;Nehalem" \
+          ctest --output-on-failure -j $(nproc) -R '^test_(pooling|convolution|convolutiondepthwise|lrn|binaryop|unaryop|reduction|gemm|sdpa|sdpa_oom|multiheadattention|net)$'
     - name: build-avx
       env:
         CC: clang

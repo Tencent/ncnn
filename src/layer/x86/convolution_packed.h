@@ -1,6 +1,8 @@
 // Copyright 2023 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include "kernel_offsets.h"
+
 #if NCNN_RUNTIME_CPU && NCNN_FMA && __AVX__ && !__FMA__ && !__FMA4__
 void convolution_packed_fma(const Mat& bottom_blob, Mat& top_blob, const Mat& weight_data_tm, const Mat& bias_data, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int activation_type, const Mat& activation_params, const Option& opt);
 #endif
@@ -1099,8 +1101,8 @@ static void convolution_packed(const Mat& bottom_blob, Mat& top_blob, const Mat&
     const int maxk = kernel_w * kernel_h;
 
     // kernel offsets
-    std::vector<int> _space_ofs(maxk);
-    int* space_ofs = &_space_ofs[0];
+    KernelOffsets offsets(maxk);
+    int* space_ofs = offsets.data;
     {
         int p1 = 0;
         int p2 = 0;

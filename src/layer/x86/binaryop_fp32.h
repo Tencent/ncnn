@@ -10,7 +10,9 @@ void binary_op_vector_fma4(const float* ptr, const float* ptr1, float* outptr, i
 
 namespace binaryop_x86_functor {
 
+namespace {
 #include "binaryop_functor.h"
+}
 
 } // namespace binaryop_x86_functor
 

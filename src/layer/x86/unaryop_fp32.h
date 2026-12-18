@@ -3,7 +3,9 @@
 
 namespace unaryop_x86_functor {
 
+namespace {
 #include "unaryop_functor.h"
+}
 
 } // namespace unaryop_x86_functor
 
