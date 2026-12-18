@@ -8,11 +8,8 @@ else()
 endif()
 
 macro(pnnx_caffe_add_test name)
-    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${name})
     add_test(NAME test_caffe_${name} COMMAND ${CMAKE_COMMAND} -DPYTHON_EXECUTABLE=${Python3_EXECUTABLE} -DPYTHON_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/test_${name}.py -P ${CMAKE_CURRENT_SOURCE_DIR}/../run_test.cmake)
-    set_tests_properties(test_caffe_${name} PROPERTIES
-        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${name}"
-        ENVIRONMENT "PNNX=$<TARGET_FILE:pnnx>;PROTOC=${caffe_test_protoc}")
+    set_tests_properties(test_caffe_${name} PROPERTIES ENVIRONMENT "PROTOC=${caffe_test_protoc}")
 endmacro()
 
 pnnx_caffe_add_test(activation_ops)

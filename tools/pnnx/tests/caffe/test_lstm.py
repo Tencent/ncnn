@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import importlib
-import subprocess
+import os
 
 import ncnn
 import numpy as np
 import torch
 
-from common import encode_weights, inference, input_layer, pnnx, save_caffe, weight_layer
+from common import encode_weights, inference, input_layer, save_caffe, weight_layer
 
 def reference(x, weight, bias, recurrent):
     # independent step equations and original IFOG storage order, following
@@ -88,7 +88,8 @@ layer { name: "lstm" type: "LSTM" bottom: "data" top: "out" recurrent_param { nu
             for fp16 in (0, 1):
                 prefix = name + '_fp%d' % fp16
                 save_caffe(prefix, proto, encoded)
-                subprocess.run([pnnx, prefix + '.prototxt', 'fp16=%d' % fp16], check=True)
+                if os.system("../../src/pnnx %s.prototxt fp16=%d" % (prefix, fp16)) != 0:
+                    return False
                 rtol, atol = (1e-2, 1e-3) if fp16 else (1e-4, 1e-5)
                 pytorch, native = recurrent_inference(prefix, x, batched)
                 expected = ref.unsqueeze(1) if batched else ref
@@ -108,9 +109,10 @@ layer { name: "relu" type: "ReLU" bottom: "data" top: "values" }
 layer { name: "lstm" type: "LSTM" bottom: "values" top: "out" recurrent_param { num_output: 4 } }
 layer { name: "abs" type: "AbsVal" bottom: "values" top: "other" }
 """
-        prefix = 'computed_%d' % batched
+        prefix = 'lstm_computed_%d' % batched
         save_caffe(prefix, proto, encoded)
-        subprocess.run([pnnx, prefix + '.prototxt', 'fp16=0'], check=True)
+        if os.system("../../src/pnnx %s.prototxt fp16=0" % prefix) != 0:
+            return False
         pytorch, native = inference(prefix, [x], output_batch_axes=[1 if batched else 233, 0])
         for outputs in (pytorch, native):
             if outputs[0].shape != ref.shape or outputs[1].shape != x.shape:
@@ -129,7 +131,8 @@ layer { name: "lstm" type: "LSTM" bottom: "data" top: "seq" recurrent_param { nu
 layer { name: "scale" type: "Scale" bottom: "seq" bottom: "w" top: "out" scale_param { axis: 0 } }
 """
     save_caffe('time_scale', proto, encoded)
-    subprocess.run([pnnx, 'time_scale.prototxt', 'fp16=0'], check=True)
+    if os.system("../../src/pnnx time_scale.prototxt fp16=0") != 0:
+        return False
     pytorch, native = inference('time_scale', [x, scale], [1, 233])
     if pytorch[0].shape != ref.shape or native[0].shape != ref.shape:
         return False

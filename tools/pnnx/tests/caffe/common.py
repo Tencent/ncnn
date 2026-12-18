@@ -9,8 +9,6 @@ import subprocess
 import ncnn
 import torch
 
-pnnx = os.environ.get("PNNX", "../../src/pnnx")
-
 def blob(value):
     return 'blobs { shape { %s } %s }' % (
         ' '.join('dim: %d' % d for d in value.shape),

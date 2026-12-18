@@ -1,12 +1,10 @@
 # Copyright 2026 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
-import subprocess
-
 import torch
 import torch.nn.functional as F
 
-from common import inference, pnnx, save_caffe
+from common import inference, save_caffe
 
 prototxt = """
 input: "feature" input_shape { dim: 1 dim: 8 dim: 5 dim: 5 }
@@ -78,7 +76,9 @@ def test():
     save_caffe("test_caffe_roi", prototxt)
 
     # caffe to pnnx and ncnn
-    subprocess.run([pnnx, "test_caffe_roi.prototxt", "fp16=0"], check=True)
+    import os
+    if os.system("../../src/pnnx test_caffe_roi.prototxt fp16=0") != 0:
+        return False
 
     # pnnx and ncnn inference
     b, c = inference("test_caffe_roi", [x, rois, rois[:1], scaled], [0, 233, 233, 233])

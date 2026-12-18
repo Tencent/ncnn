@@ -4,11 +4,10 @@
 import os
 from pathlib import Path
 import shutil
-import subprocess
 
 import torch
 
-from common import inference, ncnn_inference, pnnx
+from common import inference, ncnn_inference
 
 def test():
     source = Path(os.environ["CAFFE_TEST_MODEL_DIR"])
@@ -23,7 +22,8 @@ def test():
         prefix = 'squeezenet_fp%d' % (16 if fp16 else 32)
         for suffix in ('.prototxt', '.caffemodel'):
             shutil.copyfile(source / ('squeezenet_v1.1' + suffix), prefix + suffix)
-        subprocess.run([pnnx, prefix + '.prototxt', 'fp16=%d' % fp16], check=True)
+        if os.system("../../src/pnnx %s.prototxt fp16=%d" % (prefix, fp16)) != 0:
+            return False
         b, c = inference(prefix, [x])
         pytorch, actual = b[0], c[0]
         # the example flattens the singleton spatial dimensions after global pooling

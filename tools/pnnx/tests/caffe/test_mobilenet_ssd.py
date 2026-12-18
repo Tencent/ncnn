@@ -5,13 +5,12 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
-import subprocess
 
 import cv2
 import numpy as np
 import torch
 
-from common import inference, pnnx
+from common import inference
 
 def test():
     source = Path(os.environ["CAFFE_SSD_MODEL_DIR"])
@@ -36,7 +35,8 @@ def test():
         prefix = 'mobilenet_ssd_fp%d' % fp16
         shutil.copyfile(source / 'deploy.prototxt', prefix + '.prototxt')
         shutil.copyfile(source / 'mobilenet_iter_73000.caffemodel', prefix + '.caffemodel')
-        subprocess.run([pnnx, prefix + '.prototxt', 'fp16=%d' % fp16], check=True)
+        if os.system("../../src/pnnx %s.prototxt fp16=%d" % (prefix, fp16)) != 0:
+            return False
         b, c = inference(prefix, [x])
         pytorch, actual = b[0], c[0]
         assert pytorch.ndim == 4 and pytorch.shape[:2] == (1, 1) and pytorch.shape[-1] == 7

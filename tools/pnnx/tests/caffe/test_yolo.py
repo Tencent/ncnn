@@ -2,11 +2,10 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import math
-import subprocess
 
 import torch
 
-from common import inference, pnnx, save_caffe
+from common import inference, save_caffe
 
 prototxt = """
 input: "x" input_shape { dim: 1 dim: 7 dim: 1 dim: 1 }
@@ -47,7 +46,9 @@ def test():
     save_caffe("test_caffe_yolo", prototxt)
 
     # caffe to pnnx and ncnn
-    subprocess.run([pnnx, "test_caffe_yolo.prototxt", "fp16=0"], check=True)
+    import os
+    if os.system("../../src/pnnx test_caffe_yolo.prototxt fp16=0") != 0:
+        return False
 
     # pnnx and ncnn inference
     b, c = inference("test_caffe_yolo", [x, y])

@@ -3,12 +3,11 @@
 
 import importlib
 import math
-import subprocess
 from unittest import mock
 
 import torch
 
-from common import inference, input_layer, pnnx, save_caffe
+from common import inference, input_layer, save_caffe
 
 prototxt = """
 layer { name: "detection" type: "DetectionOutput" bottom: "loc" bottom: "conf" bottom: "prior" top: "out"
@@ -27,10 +26,13 @@ def test_detection(name, loc, conf, prior, rows, params=""):
     # save caffe
     proto = input_layer(loc.shape, "loc") + input_layer(conf.shape, "conf") + input_layer(prior.shape, "prior")
     classes = conf.numel() // (loc.numel() // 4)
+    name = "test_caffe_detection_" + name
     save_caffe(name, proto + prototxt % (classes, params))
 
     # caffe to pnnx and ncnn
-    subprocess.run([pnnx, name + ".prototxt", "fp16=0"], check=True)
+    import os
+    if os.system("../../src/pnnx %s.prototxt fp16=0" % name) != 0:
+        return False
 
     # pnnx and ncnn inference
     b, c = inference(name, [loc, conf, prior])
@@ -55,7 +57,7 @@ def test():
     conf = torch.tensor([[.05, .95, .2, .8, .3, .7]])
     rows = [[0., 1., .95, .1, .1, .3, .3], [0., 1., .8, .6, .6, .8, .8]]
     params = "keep_top_k: 10 nms_param { nms_threshold: 0.3 top_k: 10 }"
-    if not test_detection("detection", loc, conf, prior, rows, params):
+    if not test_detection("nms_duplicate", loc, conf, prior, rows, params):
         return False
 
     # scores equal to the confidence threshold are discarded

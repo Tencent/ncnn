@@ -1,11 +1,11 @@
 # Copyright 2026 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
-import subprocess
+import os
 
 import torch
 
-from common import inference, pnnx, save_caffe
+from common import inference, save_caffe
 
 prototxt = """
 input: "scores" input_shape { dim: 1 dim: 18 dim: 1 dim: %d }
@@ -30,7 +30,8 @@ def test():
         name = "proposal_%d_%d" % (locations, count)
         proto = prototxt % (locations, locations, 'top: "prob"' if count == 2 else "")
         save_caffe(name, proto)
-        subprocess.run([pnnx, name + ".prototxt", "fp16=0"], check=True)
+        if os.system("../../src/pnnx %s.prototxt fp16=0" % name) != 0:
+            return False
 
         b, c = inference(name, [scores, deltas, info])
         if len(b) != count or len(c) != count:

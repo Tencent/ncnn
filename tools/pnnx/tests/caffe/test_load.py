@@ -1,12 +1,13 @@
 # Copyright 2026 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
+import os
 from pathlib import Path
 import subprocess
 
 import torch
 
-from common import inference, pnnx, save_caffe
+from common import inference, save_caffe
 
 def test_invalid_models():
     # invalid caffe input must fail without falling back to onnx
@@ -26,7 +27,7 @@ def test_invalid_models():
             Path(name + ".prototxt").write_text(proto)
         if weights is not None:
             Path(name + ".caffemodel").write_bytes(weights)
-        result = subprocess.run([pnnx, name + ".prototxt"], capture_output=True, text=True)
+        result = subprocess.run(["../../src/pnnx", name + ".prototxt"], capture_output=True, text=True)
         if result.returncode <= 0 or "caffe" not in result.stderr.lower():
             return False
         if name == "unsupported" and result.stderr.count("unsupported operator type") != 1:
@@ -44,7 +45,7 @@ def test_invalid_models():
         'layer { name: "sum" type: "Eltwise" bottom: "reduced" bottom: "unknown" top: "out" }',
     ]:
         save_caffe("unknown", proto)
-        result = subprocess.run([pnnx, "unknown.prototxt"], capture_output=True, text=True)
+        result = subprocess.run(["../../src/pnnx", "unknown.prototxt"], capture_output=True, text=True)
         if result.returncode <= 0 or "shape is unknown" not in result.stderr:
             return False
 
@@ -59,7 +60,7 @@ layer { name: "in" type: "Input" top: "data" input_param { shape { dim: 1 dim: 4
 layer { name: "relu" type: "ReLU" bottom: "data" top: "out" }
 """)
     path.with_suffix('.caffemodel').write_bytes(b'')
-    subprocess.run([pnnx, str(path), 'fp16=0', 'pnnxpy=path_case_pnnx.py',
+    subprocess.run(['../../src/pnnx', str(path), 'fp16=0', 'pnnxpy=path_case_pnnx.py',
                     'ncnnparam=path_case.ncnn.param', 'ncnnbin=path_case.ncnn.bin'], check=True)
     pytorch, actual = inference('path_case', [x])
     if len(pytorch) != 1 or len(actual) != 1:
@@ -87,7 +88,8 @@ layer { name: "leaky" type: "ReLU" bottom: "relu" top: "relu" relu_param { negat
 layer { name: "cat" type: "Concat" bottom: "data" bottom: "relu" top: "out" concat_param { axis: 1 } }
 """
     save_caffe('override', proto)
-    subprocess.run([pnnx, 'override.prototxt', 'fp16=0', 'inputshape=[1,4,7,8]'], check=True)
+    if os.system("../../src/pnnx override.prototxt fp16=0 inputshape=[1,4,7,8]") != 0:
+        return False
     b, c = inference('override', [x])
     a = torch.cat([x, x.relu()], 1)
     if a.shape != b[0].shape or a[0].shape != c[0].shape:
@@ -101,7 +103,8 @@ layer { name: "dropout" type: "Dropout" bottom: "data" top: "out" dropout_param 
 layer { name: "training" type: "NotACaffeOperator" bottom: "training_data" top: "training_output" include { phase: TRAIN } }
 """
     save_caffe('phase', proto)
-    subprocess.run([pnnx, 'phase.prototxt', 'fp16=0'], check=True)
+    if os.system("../../src/pnnx phase.prototxt fp16=0") != 0:
+        return False
     b, c = inference('phase', [x])
     if x.shape != b[0].shape or x[0].shape != c[0].shape:
         return False
@@ -113,7 +116,8 @@ layer { name: "memory" type: "MemoryData" top: "data" memory_data_param { batch_
 layer { name: "relu" type: "ReLU" bottom: "data" top: "out" }
 """
     save_caffe('memory', proto)
-    subprocess.run([pnnx, 'memory.prototxt', 'fp16=0'], check=True)
+    if os.system("../../src/pnnx memory.prototxt fp16=0") != 0:
+        return False
     b, c = inference('memory', [x])
     a = x.relu()
     if a.shape != b[0].shape or a[0].shape != c[0].shape:

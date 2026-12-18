@@ -1,12 +1,10 @@
 # Copyright 2026 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
-import subprocess
-
 import torch
 import torch.nn.functional as F
 
-from common import encode_weights, pnnx, save_caffe, weight_layer
+from common import encode_weights, save_caffe, weight_layer
 
 prototxt = """
 input: "data" input_shape { dim: 1 dim: 4 dim: 7 dim: 8 }
@@ -112,7 +110,9 @@ def test():
     save_caffe("test_caffe_conv_ops", prototxt, weights)
 
     # caffe to pnnx and ncnn
-    subprocess.run([pnnx, "test_caffe_conv_ops.prototxt", "fp16=0"], check=True)
+    import os
+    if os.system("../../src/pnnx test_caffe_conv_ops.prototxt fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_caffe_conv_ops_pnnx
@@ -132,7 +132,8 @@ def test():
 
     # ncnn fp16 inference
     save_caffe("test_caffe_conv_ops_fp16", prototxt, weights)
-    subprocess.run([pnnx, "test_caffe_conv_ops_fp16.prototxt", "fp16=1"], check=True)
+    if os.system("../../src/pnnx test_caffe_conv_ops_fp16.prototxt fp16=1") != 0:
+        return False
 
     import test_caffe_conv_ops_fp16_ncnn
     c = test_caffe_conv_ops_fp16_ncnn.test_inference()

@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import importlib
+import os
 from pathlib import Path
-import subprocess
 
 import ncnn
 import numpy as np
 import torch
 
-from common import input_layer, ncnn_inference, pnnx, save_caffe
+from common import input_layer, ncnn_inference, save_caffe
 
 def reference(x, top_k, values, axis):
     # caffe breaks ties by preferring the larger index
@@ -65,9 +65,11 @@ def test():
             params = 'argmax_param { top_k: %d out_max_val: %s %s }' % (
                 top_k, str(values).lower(), '' if axis is None else 'axis: %d' % axis)
         proto = input_layer(value.shape) + 'layer { name: "argmax" type: "ArgMax" bottom: "data" top: "out" %s }' % params
+        name = "test_caffe_argmax_" + name
         save_caffe(name, proto)
         ref = reference(value, top_k, values, axis)
-        subprocess.run([pnnx, name + '.prototxt', 'fp16=0'], check=True)
+        if os.system("../../src/pnnx %s.prototxt fp16=0" % name) != 0:
+            return False
         module = importlib.import_module(name + '_pnnx')
         with torch.no_grad():
             pytorch = module.Model().eval()(value)

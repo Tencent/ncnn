@@ -1,12 +1,10 @@
 # Copyright 2026 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
-import subprocess
-
 import torch
 import torch.nn.functional as F
 
-from common import pnnx, save_caffe
+from common import save_caffe
 
 prototxt = """
 input: "data" input_shape { dim: 1 dim: 4 dim: 7 dim: 8 }
@@ -88,7 +86,9 @@ def test():
     save_caffe("test_caffe_activation_ops", prototxt)
 
     # caffe to pnnx and ncnn
-    subprocess.run([pnnx, "test_caffe_activation_ops.prototxt", "fp16=0"], check=True)
+    import os
+    if os.system("../../src/pnnx test_caffe_activation_ops.prototxt fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_caffe_activation_ops_pnnx

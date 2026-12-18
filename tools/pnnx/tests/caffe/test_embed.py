@@ -1,12 +1,12 @@
 # Copyright 2026 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
-import subprocess
+import os
 
 import torch
 import torch.nn.functional as F
 
-from common import encode_weights, inference, input_layer, pnnx, save_caffe, weight_layer
+from common import encode_weights, inference, input_layer, save_caffe, weight_layer
 
 prototxt = """
 layer { name: "split" type: "Split" bottom: "data" top: "left" top: "right" }
@@ -62,9 +62,10 @@ layer { name: "norm" type: "Normalize" bottom: "x" top: "norm"
 def test_embed(name, proto, weights, x, a, axes):
     weights = encode_weights(weights)
     for fp16 in (0, 1):
-        prefix = name + "_fp%d" % fp16
+        prefix = "test_caffe_%s_fp%d" % (name, fp16)
         save_caffe(prefix, input_layer(x.shape) + proto, weights)
-        subprocess.run([pnnx, prefix + ".prototxt", "fp16=%d" % fp16], check=True)
+        if os.system("../../src/pnnx %s.prototxt fp16=%d" % (prefix, fp16)) != 0:
+            return False
 
         b, c = inference(prefix, [x], [0 if x.ndim == 2 else 233], axes)
         if len(a) != len(b) or len(a) != len(c):
@@ -118,7 +119,7 @@ def test_consumers(x, axis):
     )
     # reduction removes the batch axis, the other outputs retain it
     axes = [233] * 12 + [axis] * 7
-    return test_embed("consumers%d" % x.ndim, consumers, weights, x, a, axes)
+    return test_embed("embed_consumers%d" % x.ndim, consumers, weights, x, a, axes)
 
 def test():
     torch.manual_seed(0)

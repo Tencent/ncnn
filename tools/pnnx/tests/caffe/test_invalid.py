@@ -7,10 +7,11 @@ import tempfile
 
 import torch
 
-from common import encode_weights, input_layer, pnnx, save_caffe, weight_layer
+from common import encode_weights, input_layer, save_caffe, weight_layer
 
 def rejected(prototxt, reason, weights=b""):
     save_caffe("invalid", prototxt, weights)
+    pnnx = str(Path("../../src/pnnx").resolve())
     with tempfile.TemporaryDirectory() as directory:
         result = subprocess.run([pnnx, str(Path("invalid.prototxt").resolve())],
                                 cwd=directory, capture_output=True, text=True)
