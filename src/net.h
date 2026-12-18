@@ -265,6 +265,9 @@ private:
     ExtractorPrivate* const d;
 };
 
+// make an independent copy of a cpu kv cache for another decoding branch
+NCNN_EXPORT Mat clone_kvcache(const Mat& cache, Allocator* allocator = 0);
+
 } // namespace ncnn
 
 #endif // NCNN_NET_H

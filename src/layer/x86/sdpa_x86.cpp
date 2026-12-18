@@ -4,7 +4,6 @@
 #include "sdpa_x86.h"
 
 #include <float.h>
-#include <limits.h>
 
 #if __SSE2__
 #include <emmintrin.h>
@@ -48,7 +47,7 @@ int SDPA_x86::create_pipeline(const Option& _opt)
     Option opt = _opt;
     if (int8_scale_term)
     {
-        opt.use_packing_layout = false; // TODO enable packing
+        opt.use_packing_layout = false;
         support_bf16_storage = false;
     }
 
@@ -128,9 +127,7 @@ int SDPA_x86::destroy_pipeline(const Option& _opt)
 {
     Option opt = _opt;
     if (int8_scale_term)
-    {
-        opt.use_packing_layout = false; // TODO enable packing
-    }
+        opt.use_packing_layout = false;
 
     if (qk_softmax)
     {
@@ -156,6 +153,14 @@ int SDPA_x86::destroy_pipeline(const Option& _opt)
     return 0;
 }
 
+static inline void sdpa_append_kvcache_head(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int q, int past_seqlen)
+{
+    Mat key_head = cached_key.channel(q);
+    Mat value_head = cached_value.channel(q);
+    memcpy(key_head.row<unsigned char>(past_seqlen), cur_key.channel(q), (size_t)cur_key.w * cur_key.h * cur_key.elemsize);
+    memcpy(value_head.row<unsigned char>(past_seqlen), cur_value.channel(q), (size_t)cur_value.w * cur_value.h * cur_value.elemsize);
+}
+
 int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& _opt) const
 {
 #if NCNN_BATCH
@@ -165,9 +170,7 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
 
     Option opt = _opt;
     if (int8_scale_term)
-    {
-        opt.use_packing_layout = false; // TODO enable packing
-    }
+        opt.use_packing_layout = false;
 
     const Mat& query = bottom_blobs[0];
     const Mat& cur_key = bottom_blobs[1];
@@ -200,6 +203,49 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
     const bool optimized_storage = fp32;
 #endif
 
+    const bool packed_kv = kv_cache && optimized_storage && opt.use_packing_layout;
+    Mat key;
+    Mat value;
+
+    if (kv_cache && !packed_kv)
+    {
+        Mat& cached_key = top_blobs[1];
+        Mat& cached_value = top_blobs[2];
+
+        int retk = create_or_grow_kvcache(past_key, cached_key, dst_seqlen, num_group, embed_dim, cur_key.elemsize, 1, opt);
+        if (retk != 0)
+            return retk;
+
+        int retv = create_or_grow_kvcache(past_value, cached_value, dst_seqlen, num_group, out_embed_dim, cur_value.elemsize, 1, opt);
+        if (retv != 0)
+            return retv;
+
+        if (cur_seqlen < 4 || num_group == 1 || opt.num_threads == 1)
+        {
+            for (int q = 0; q < num_group; q++)
+            {
+                sdpa_append_kvcache_head(cur_key, cur_value, cached_key, cached_value, q, past_seqlen);
+            }
+        }
+        else
+        {
+            const int nT = sdpa_get_num_threads(opt.num_threads, num_group);
+            #pragma omp parallel for num_threads(nT)
+            for (int q = 0; q < num_group; q++)
+            {
+                sdpa_append_kvcache_head(cur_key, cur_value, cached_key, cached_value, q, past_seqlen);
+            }
+        }
+
+        key = cached_key;
+        value = cached_value;
+    }
+    else
+    {
+        key = cur_key;
+        value = cur_value;
+    }
+
     if (optimized_storage)
     {
         Mat& top_blob = top_blobs[0];
@@ -210,57 +256,23 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
         const float _scale = scale == 0.f ? 1.f / sqrtf(embed_dim) : scale;
         if (fp32)
         {
-            if (kv_cache)
+            if (packed_kv)
                 return sdpa_kvcache(query, past_key, past_value, cur_key, cur_value, top_blobs[1], top_blobs[2], attn_mask_blob, top_blob, _scale, opt);
 
             if (src_seqlen == 1)
-                return sdpa_decode(query, cur_key, cur_value, attn_mask_blob, top_blob, _scale, opt);
+                return sdpa_decode(query, key, value, attn_mask_blob, top_blob, _scale, opt);
 
-            return sdpa_prefill(query, cur_key, cur_value, attn_mask_blob, top_blob, _scale, opt);
+            return sdpa_prefill(query, key, value, attn_mask_blob, top_blob, _scale, opt);
         }
 #if NCNN_BF16
-        if (kv_cache)
+        if (packed_kv)
             return sdpa_kvcache_bf16s(query, past_key, past_value, cur_key, cur_value, top_blobs[1], top_blobs[2], attn_mask_blob, top_blob, _scale, opt);
 
         if (src_seqlen == 1)
-            return sdpa_decode_bf16s(query, cur_key, cur_value, attn_mask_blob, top_blob, _scale, opt);
+            return sdpa_decode_bf16s(query, key, value, attn_mask_blob, top_blob, _scale, opt);
 
-        return sdpa_prefill_bf16s(query, cur_key, cur_value, attn_mask_blob, top_blob, _scale, opt);
+        return sdpa_prefill_bf16s(query, key, value, attn_mask_blob, top_blob, _scale, opt);
 #endif // NCNN_BF16
-    }
-
-    Mat key;
-    Mat value;
-
-    if (kv_cache)
-    {
-        Mat& cached_key = top_blobs[1];
-        Mat& cached_value = top_blobs[2];
-
-        int retk = sdpa_create_or_grow_kvcache(past_key, cached_key, dst_seqlen, num_group, embed_dim, cur_key.elemsize, 1, opt);
-        if (retk != 0)
-            return retk;
-
-        int retv = sdpa_create_or_grow_kvcache(past_value, cached_value, dst_seqlen, num_group, out_embed_dim, cur_value.elemsize, 1, opt);
-        if (retv != 0)
-            return retv;
-
-        #pragma omp parallel for num_threads(opt.num_threads)
-        for (int q = 0; q < num_group; q++)
-        {
-            Mat key_head = cached_key.channel(q);
-            Mat value_head = cached_value.channel(q);
-            memcpy(key_head.row(past_seqlen), cur_key.channel(q), (size_t)embed_dim * cur_seqlen * cur_key.elemsize);
-            memcpy(value_head.row(past_seqlen), cur_value.channel(q), (size_t)out_embed_dim * cur_seqlen * cur_value.elemsize);
-        }
-
-        key = cached_key;
-        value = cached_value;
-    }
-    else
-    {
-        key = cur_key;
-        value = cur_value;
     }
 
     const int num_heads_per_group = num_heads / num_group;

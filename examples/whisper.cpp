@@ -287,6 +287,7 @@ class Result
 public:
     std::vector<int> ids;
     float score;
+    size_t parent;
 
     std::vector<ncnn::Mat> kvcache;
 };
@@ -517,13 +518,14 @@ int Whisper::transcribe(const std::vector<short>& samples, const char* lang, std
     for (;;)
     {
         std::vector<Result> candidates;
+        std::vector<std::vector<ncnn::Mat> > next_kvcache(beams.size());
 
         for (size_t i = 0; i < beams.size(); i++)
         {
             const Result& beam = beams[i];
 
             ncnn::Mat logits;
-            std::vector<ncnn::Mat> out_kvcache;
+            std::vector<ncnn::Mat>& out_kvcache = next_kvcache[i];
             if (step == 0)
             {
                 run_decoder_prefill(beam.ids, encoder_states, logits, out_kvcache);
@@ -553,7 +555,7 @@ int Whisper::transcribe(const std::vector<short>& samples, const char* lang, std
                 candidate.ids = beam.ids;
                 candidate.ids.push_back(next_id);
                 candidate.score = beam.score + next_id_score;
-                candidate.kvcache = out_kvcache;
+                candidate.parent = i;
 
                 candidates.push_back(candidate);
             }
@@ -573,15 +575,10 @@ int Whisper::transcribe(const std::vector<short>& samples, const char* lang, std
             {
                 finished_beams.push_back(candidate);
             }
-            else
+            else if (beams.size() < beam_size)
             {
                 beams.push_back(candidate);
             }
-        }
-
-        if (beams.size() > beam_size)
-        {
-            beams.resize(beam_size);
         }
 
         step++;
@@ -594,6 +591,28 @@ int Whisper::transcribe(const std::vector<short>& samples, const char* lang, std
         if (finished_beams.size() >= max_candidates)
         {
             break;
+        }
+
+        // only surviving siblings need independent self attention caches
+        bool used[beam_size] = {};
+        for (size_t i = 0; i < beams.size(); i++)
+        {
+            Result& beam = beams[i];
+            beam.kvcache = next_kvcache[beam.parent];
+            if (!used[beam.parent])
+            {
+                used[beam.parent] = true;
+                continue;
+            }
+
+            // each whisper decoder block has self k/v followed by cross k/v
+            for (size_t j = 0; j < beam.kvcache.size(); j += 4)
+            {
+                beam.kvcache[j] = ncnn::clone_kvcache(beam.kvcache[j]);
+                beam.kvcache[j + 1] = ncnn::clone_kvcache(beam.kvcache[j + 1]);
+                if (beam.kvcache[j].empty() || beam.kvcache[j + 1].empty())
+                    return -100;
+            }
         }
     }
 
