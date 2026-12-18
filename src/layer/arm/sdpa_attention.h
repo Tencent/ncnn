@@ -92,10 +92,17 @@ static int sdpa_get_optimal_tile_n(int value_dim, int key_seqlen)
 }
 
 template<typename T>
-static const T* sdpa_get_mask_ptr(const Mat& attn_mask_blob, int q, int i)
+static const T* sdpa_get_mask_ptr(const Mat& attn_mask_blob, int q, int i, int key_seqlen)
 {
     if (attn_mask_blob.empty())
         return 0;
+
+    // a uniform offset across keys cancels in softmax
+    if (attn_mask_blob.w == 1 || (attn_mask_blob.dims == 1 && attn_mask_blob.w != key_seqlen))
+        return 0;
+
+    if (attn_mask_blob.h == 1)
+        i = 0;
 
     if (attn_mask_blob.c > 1)
         return attn_mask_blob.channel(q).row<const T>(i);
@@ -105,9 +112,9 @@ static const T* sdpa_get_mask_ptr(const Mat& attn_mask_blob, int q, int i)
 
 // one query row
 // qptr[head_dim] is already multiplied by scale
-// workspace: score[block_n] out[value_dim]
+// workspace: score[TILE_N] out[value_dim]
 template<typename T, typename TO>
-static void sdpa_attention_1(const float* qptr, const Mat& key_head, const Mat& value_head, const T* maskptr, TO* outptr, int block_n, float* score, float* out, bool packed_key)
+static void sdpa_attention_1(const float* qptr, const Mat& key_head, const Mat& value_head, const T* maskptr, TO* outptr, int TILE_N, float* score, float* out, bool packed_key)
 {
     const int head_dim = key_head.w;
     const int value_dim = value_head.w;
@@ -117,9 +124,9 @@ static void sdpa_attention_1(const float* qptr, const Mat& key_head, const Mat& 
     float l = 0.f;
     memset(out, 0, value_dim * sizeof(float));
 
-    for (int n = 0; n < key_seqlen; n += block_n)
+    for (int n = 0; n < key_seqlen; n += TILE_N)
     {
-        const int max_jj = std::min(key_seqlen - n, block_n);
+        const int max_jj = std::min(key_seqlen - n, TILE_N);
 
         // qk
         float block_max = -FLT_MAX;
@@ -135,6 +142,7 @@ static void sdpa_attention_1(const float* qptr, const Mat& key_head, const Mat& 
                 for (; j < max_jj; j += 4)
                 {
                     const T* pK = kptr + (size_t)j * head_dim;
+                    const float* pQ = qptr;
                     float32x4_t _s0 = vdupq_n_f32(0.f);
                     float32x4_t _s1 = vdupq_n_f32(0.f);
                     float32x4_t _s2 = vdupq_n_f32(0.f);
@@ -142,15 +150,17 @@ static void sdpa_attention_1(const float* qptr, const Mat& key_head, const Mat& 
                     int d = 0;
                     for (; d + 3 < head_dim; d += 4)
                     {
-                        _s0 = sdpa_fmaq(_s0, sdpa_load4(pK), vdupq_n_f32(qptr[d]));
-                        _s1 = sdpa_fmaq(_s1, sdpa_load4(pK + 4), vdupq_n_f32(qptr[d + 1]));
-                        _s2 = sdpa_fmaq(_s2, sdpa_load4(pK + 8), vdupq_n_f32(qptr[d + 2]));
-                        _s3 = sdpa_fmaq(_s3, sdpa_load4(pK + 12), vdupq_n_f32(qptr[d + 3]));
+                        _s0 = sdpa_fmaq(_s0, sdpa_load4(pK), vld1q_dup_f32(pQ));
+                        _s1 = sdpa_fmaq(_s1, sdpa_load4(pK + 4), vld1q_dup_f32(pQ + 1));
+                        _s2 = sdpa_fmaq(_s2, sdpa_load4(pK + 8), vld1q_dup_f32(pQ + 2));
+                        _s3 = sdpa_fmaq(_s3, sdpa_load4(pK + 12), vld1q_dup_f32(pQ + 3));
+                        pQ += 4;
                         pK += 16;
                     }
                     for (; d < head_dim; d++)
                     {
-                        _s0 = sdpa_fmaq(_s0, sdpa_load4(pK), vdupq_n_f32(qptr[d]));
+                        _s0 = sdpa_fmaq(_s0, sdpa_load4(pK), vld1q_dup_f32(pQ));
+                        pQ++;
                         pK += 4;
                     }
                     float32x4_t _r = vaddq_f32(vaddq_f32(_s0, _s1), vaddq_f32(_s2, _s3));
@@ -320,7 +330,7 @@ static void sdpa_attention_1(const float* qptr, const Mat& key_head, const Mat& 
         float alpha;
         {
             const float m_new = std::max(m, block_max);
-            alpha = l == 0.f ? 0.f : expf(m - m_new);
+            alpha = n == 0 ? 0.f : expf(m - m_new);
 
             float sum = 0.f;
             int j = 0;
@@ -466,7 +476,7 @@ static void sdpa_attention_1(const float* qptr, const Mat& key_head, const Mat& 
         }
     }
 
-    const float inv_l = l == 0.f ? 0.f : 1.f / l;
+    const float inv_l = 1.f / l;
 
     int d = 0;
 #if __ARM_NEON
@@ -485,9 +495,9 @@ static void sdpa_attention_1(const float* qptr, const Mat& key_head, const Mat& 
 // four query rows sharing one kv head
 // qT[head_dim][4] is already multiplied by scale
 // maskptrs[4] are per query mask rows, or all null
-// workspace: scoreT[block_n][4] outT[value_dim][4]
+// workspace: scoreT[TILE_N][4] outT[value_dim][4]
 template<typename T, typename TO>
-static void sdpa_attention_4(const float* qT, const Mat& key_head, const Mat& value_head, const T* const* maskptrs, TO* const* outptrs, int block_n, float* scoreT, float* outT, bool packed_key, int max_ii)
+static void sdpa_attention_4(const float* qT, const Mat& key_head, const Mat& value_head, const T* const* maskptrs, TO* const* outptrs, int TILE_N, float* scoreT, float* outT, bool packed_key, int max_ii)
 {
     const int head_dim = key_head.w;
     const int value_dim = value_head.w;
@@ -504,9 +514,9 @@ static void sdpa_attention_4(const float* qT, const Mat& key_head, const Mat& va
 #endif
     memset(outT, 0, value_dim * 4 * sizeof(float));
 
-    for (int n = 0; n < key_seqlen; n += block_n)
+    for (int n = 0; n < key_seqlen; n += TILE_N)
     {
-        const int max_jj = std::min(key_seqlen - n, block_n);
+        const int max_jj = std::min(key_seqlen - n, TILE_N);
 
         // qk, scoreT[j][4]
 #if __ARM_NEON
@@ -533,7 +543,35 @@ static void sdpa_attention_4(const float* qT, const Mat& key_head, const Mat& va
                     _r1 = vdupq_n_f32(0.f);
                     _r2 = vdupq_n_f32(0.f);
                     _r3 = vdupq_n_f32(0.f);
-                    for (int d = 0; d < head_dim; d++)
+                    int d = 0;
+#if __aarch64__
+                    float32x4_t _s0 = vdupq_n_f32(0.f);
+                    float32x4_t _s1 = vdupq_n_f32(0.f);
+                    float32x4_t _s2 = vdupq_n_f32(0.f);
+                    float32x4_t _s3 = vdupq_n_f32(0.f);
+                    for (; d + 1 < head_dim; d += 2)
+                    {
+                        float32x4_t _q0 = vld1q_f32(pQ);
+                        float32x4_t _q1 = vld1q_f32(pQ + 4);
+                        float32x4_t _k0 = sdpa_load4(pK);
+                        float32x4_t _k1 = sdpa_load4(pK + 4);
+                        _r0 = vfmaq_laneq_f32(_r0, _q0, _k0, 0);
+                        _r1 = vfmaq_laneq_f32(_r1, _q0, _k0, 1);
+                        _r2 = vfmaq_laneq_f32(_r2, _q0, _k0, 2);
+                        _r3 = vfmaq_laneq_f32(_r3, _q0, _k0, 3);
+                        _s0 = vfmaq_laneq_f32(_s0, _q1, _k1, 0);
+                        _s1 = vfmaq_laneq_f32(_s1, _q1, _k1, 1);
+                        _s2 = vfmaq_laneq_f32(_s2, _q1, _k1, 2);
+                        _s3 = vfmaq_laneq_f32(_s3, _q1, _k1, 3);
+                        pQ += 8;
+                        pK += 8;
+                    }
+                    _r0 = vaddq_f32(_r0, _s0);
+                    _r1 = vaddq_f32(_r1, _s1);
+                    _r2 = vaddq_f32(_r2, _s2);
+                    _r3 = vaddq_f32(_r3, _s3);
+#endif // __aarch64__
+                    for (; d < head_dim; d++)
                     {
                         float32x4_t _q = vld1q_f32(pQ);
                         float32x4_t _k = sdpa_load4(pK);
@@ -717,10 +755,10 @@ static void sdpa_attention_4(const float* qT, const Mat& key_head, const Mat& va
         {
             float32x4_t _m_new = vmaxq_f32(_m, _block_max);
 
-            // alpha is 0 for heads that have no history yet
-            uint32x4_t _active = vmvnq_u32(vceqq_f32(_l, vdupq_n_f32(0.f)));
-            _alpha = exp_ps(vreinterpretq_f32_u32(vandq_u32(_active, vreinterpretq_u32_f32(vsubq_f32(_m, _m_new)))));
-            _alpha = vreinterpretq_f32_u32(vandq_u32(_active, vreinterpretq_u32_f32(_alpha)));
+            if (n == 0)
+                _alpha = vdupq_n_f32(0.f);
+            else
+                _alpha = exp_ps(vsubq_f32(_m, _m_new));
 
             float32x4_t _sum = vdupq_n_f32(0.f);
             for (int j = 0; j < max_jj; j++)
@@ -738,7 +776,7 @@ static void sdpa_attention_4(const float* qT, const Mat& key_head, const Mat& va
         for (int h = 0; h < 4; h++)
         {
             const float m_new = std::max(m[h], block_max[h]);
-            alpha[h] = l[h] == 0.f ? 0.f : expf(m[h] - m_new);
+            alpha[h] = n == 0 ? 0.f : expf(m[h] - m_new);
 
             float sum = 0.f;
             for (int j = 0; j < max_jj; j++)
@@ -891,7 +929,7 @@ static void sdpa_attention_4(const float* qT, const Mat& key_head, const Mat& va
 #endif
     for (int h = 0; h < 4; h++)
     {
-        inv_l[h] = l[h] == 0.f ? 0.f : 1.f / l[h];
+        inv_l[h] = 1.f / l[h];
     }
 
     int d = 0;
@@ -927,13 +965,14 @@ static int sdpa_attention(const Mat& query, const Mat& key, const Mat& value, co
     const int value_dim = value.w;
     const int num_heads_per_group = query.c / key.c;
     const int rows = num_heads_per_group * query.h;
-    const int nn_i = (rows + 3) / 4;
+    const int TILE_M = rows == 1 ? 1 : 4;
+    const int nn_i = (rows + TILE_M - 1) / TILE_M;
     const int num_tasks = key.c * nn_i;
     const int nT = std::min(opt.num_threads, num_tasks);
-    const int block_n = sdpa_get_optimal_tile_n(value_dim, key.h);
+    const int TILE_N = sdpa_get_optimal_tile_n(value_dim, key.h);
 
     // scaled query, scores and output accumulator for each worker
-    Mat workspace(4 * (head_dim + block_n + value_dim), 1, nT, 4u, opt.workspace_allocator);
+    Mat workspace(TILE_M * (head_dim + TILE_N + value_dim), 1, nT, 4u, opt.workspace_allocator);
     if (workspace.empty())
         return -100;
 
@@ -941,12 +980,12 @@ static int sdpa_attention(const Mat& query, const Mat& key, const Mat& value, co
     for (int task = 0; task < num_tasks; task++)
     {
         const int g = task / nn_i;
-        const int i = task % nn_i * 4;
-        const int max_ii = std::min(rows - i, 4);
+        const int i = task % nn_i * TILE_M;
+        const int max_ii = std::min(rows - i, TILE_M);
 
         float* qbuf = workspace.channel(get_omp_thread_num());
-        float* score = qbuf + 4 * head_dim;
-        float* out = score + 4 * block_n;
+        float* score = qbuf + TILE_M * head_dim;
+        float* out = score + TILE_M * TILE_N;
 
         const Mat key_head = key.channel(g);
         const Mat value_head = value.channel(g);
@@ -960,7 +999,7 @@ static int sdpa_attention(const Mat& query, const Mat& key, const Mat& value, co
             const int q = g * num_heads_per_group + (i + ii) / query.h;
             const int y = (i + ii) % query.h;
             qptrs[ii] = query.channel(q).row<const T>(y);
-            maskptrs[ii] = sdpa_get_mask_ptr<T>(attn_mask_blob, q, y);
+            maskptrs[ii] = sdpa_get_mask_ptr<T>(attn_mask_blob, q, y, key.h);
             outptrs[ii] = top_blob.channel(q).row<TO>(y);
         }
 
@@ -969,7 +1008,7 @@ static int sdpa_attention(const Mat& query, const Mat& key, const Mat& value, co
             for (int d = 0; d < head_dim; d++)
                 qbuf[d] = sdpa_cvt(qptrs[0][d]) * scale;
 
-            sdpa_attention_1<T, TO>(qbuf, key_head, value_head, maskptrs[0], outptrs[0], block_n, score, out, packed_key);
+            sdpa_attention_1<T, TO>(qbuf, key_head, value_head, maskptrs[0], outptrs[0], TILE_N, score, out, packed_key);
             continue;
         }
 
@@ -1000,7 +1039,7 @@ static int sdpa_attention(const Mat& query, const Mat& key, const Mat& value, co
                 qbuf[d * 4 + ii] = sdpa_cvt(qptrs[ii][d]) * scale;
         }
 
-        sdpa_attention_4<T, TO>(qbuf, key_head, value_head, maskptrs, outptrs, block_n, score, out, packed_key, max_ii);
+        sdpa_attention_4<T, TO>(qbuf, key_head, value_head, maskptrs, outptrs, TILE_N, score, out, packed_key, max_ii);
     }
 
     return 0;

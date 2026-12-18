@@ -43,7 +43,7 @@ static inline void sdpa_store4(__fp16* p, float32x4_t _v)
 
 #include "sdpa_attention.h"
 
-int SDPA_arm::forward_fp16s(const Mat& query, const Mat& key, const Mat& value, const Mat& attn_mask_blob, Mat& top_blob, float scale, bool packed_key, const Option& opt) const
+int sdpa_attention_fp16s_asimdhp(const Mat& query, const Mat& key, const Mat& value, const Mat& attn_mask_blob, Mat& top_blob, float scale, bool packed_key, const Option& opt)
 {
     return sdpa_attention<__fp16, __fp16>(query, key, value, attn_mask_blob, top_blob, scale, packed_key, opt);
 }

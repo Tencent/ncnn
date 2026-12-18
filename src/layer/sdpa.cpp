@@ -4,7 +4,6 @@
 #include "sdpa.h"
 
 #include <float.h>
-#include <limits.h>
 
 #include "cpu.h"
 

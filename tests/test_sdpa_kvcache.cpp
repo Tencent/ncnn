@@ -85,6 +85,20 @@ static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num
             reference_mask = RandomMat(dst_seqlen, src_seqlen, 1);
         if (mask_type == 3)
             reference_mask = RandomMat(dst_seqlen, src_seqlen, num_heads);
+        if (mask_type == 4)
+            reference_mask = RandomMat(dst_seqlen, 1);
+        if (mask_type == 5)
+            reference_mask = RandomMat(dst_seqlen, 1, num_heads);
+        if (mask_type == 6)
+            reference_mask = RandomMat(1, src_seqlen);
+        if (mask_type == 7)
+            reference_mask = RandomMat(1, src_seqlen, num_heads);
+        if (mask_type == 8)
+            reference_mask = RandomMat(1, 1);
+        if (mask_type == 9)
+            reference_mask = RandomMat(dst_seqlen);
+        if (mask_type == 10)
+            reference_mask = RandomMat(src_seqlen);
 
         ncnn::Mat query = reference_query;
         ncnn::Mat key = reference_key_current;
@@ -133,6 +147,28 @@ static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num
             key = key_fp16;
             value = value_fp16;
             mask = mask_fp16;
+        }
+
+        if (mask_type >= 4)
+        {
+            // expand the mask only for the naive reference
+            if (mask_type == 10)
+                reference_mask = reference_mask.reshape(1, src_seqlen);
+
+            ncnn::Mat expanded_mask(dst_seqlen, src_seqlen, reference_mask.c);
+            for (int q = 0; q < reference_mask.c; q++)
+            {
+                const ncnn::Mat m = reference_mask.c > 1 ? reference_mask.channel(q) : reference_mask;
+                ncnn::Mat out = expanded_mask.channel(q);
+                for (int y = 0; y < src_seqlen; y++)
+                {
+                    const float* ptr = m.row(m.h == 1 ? 0 : y);
+                    float* outptr = out.row(y);
+                    for (int x = 0; x < dst_seqlen; x++)
+                        outptr[x] = ptr[m.w == 1 ? 0 : x];
+                }
+            }
+            reference_mask = expanded_mask;
         }
 
         std::vector<ncnn::Mat> reference_bottoms;
@@ -215,6 +251,19 @@ static int test_sdpa_0()
            || test_sdpa_kvcache(37, 29, 15, 3, 2, 0, 4)
            || test_sdpa_kvcache(63, 47, 31, 1, 3, 0, 4)
            || test_sdpa_kvcache(64, 64, 16, 1, 0, 0)
+#if __arm__ || __aarch64__
+           || test_sdpa_kvcache(17, 65, 2, 2, 4, 0, 1, 0, 137)
+           || test_sdpa_kvcache(17, 65, 5, 1, 5, 0, 1, 1, 137)
+           || test_sdpa_kvcache(17, 13, 2, 2, 6, 0)
+           || test_sdpa_kvcache(17, 13, 5, 1, 7, 0)
+           || test_sdpa_kvcache(17, 65, 1, 1, 8, 0, 1, 1, 137)
+           || test_sdpa_kvcache(17, 13, 5, 1, 9, 0)
+           || test_sdpa_kvcache(17, 13, 5, 1, 10, 0, 1, 0, 17)
+#if NCNN_BF16
+           || test_sdpa_kvcache(17, 13, 5, 1, 5, 1)
+#endif
+           || test_sdpa_kvcache(17, 13, 5, 1, 7, 3)
+#endif
 #if NCNN_BF16
            || test_sdpa_kvcache(19, 33, 2, 1, 3, 1, 4, 0, 261)
            || test_sdpa_kvcache(17, 65, 5, 1, 3, 1, 4, 1, 137)

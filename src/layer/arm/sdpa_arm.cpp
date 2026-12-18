@@ -16,6 +16,10 @@
 
 namespace ncnn {
 
+#if NCNN_ARM82
+int sdpa_attention_fp16s_asimdhp(const Mat& query, const Mat& key, const Mat& value, const Mat& attn_mask_blob, Mat& top_blob, float scale, bool packed_key, const Option& opt);
+#endif
+
 #if NCNN_BF16
 static inline float sdpa_cvt(unsigned short v)
 {
@@ -144,9 +148,7 @@ int SDPA_arm::destroy_pipeline(const Option& _opt)
     opt.use_bf16_storage &= support_bf16_storage;
 
     if (int8_scale_term)
-    {
-        opt.use_packing_layout = false; // TODO enable packing
-    }
+        opt.use_packing_layout = false;
 
     if (qk_softmax)
     {
@@ -184,9 +186,7 @@ int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
     opt.use_bf16_storage &= support_bf16_storage;
 
     if (int8_scale_term)
-    {
-        opt.use_packing_layout = false; // TODO enable packing
-    }
+        opt.use_packing_layout = false;
 
     const Mat& query = bottom_blobs[0];
     const Mat& cur_key = bottom_blobs[1];
@@ -226,7 +226,8 @@ int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
         if (retv != 0)
             return retv;
 
-        #pragma omp parallel for num_threads(opt.num_threads) if (cur_seqlen >= 4)
+        const int nT = cur_seqlen >= 4 ? std::min(opt.num_threads, num_group) : 1;
+        #pragma omp parallel for num_threads(nT)
         for (int q = 0; q < num_group; q++)
         {
             Mat key_head = cached_key.channel(q);
@@ -266,7 +267,7 @@ int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
 
 #if NCNN_ARM82
         if (opt.use_fp16_storage && query.elembits() == 16)
-            return forward_fp16s(query, key, value, attn_mask_blob, top_blob, _scale, packed_key, opt);
+            return sdpa_attention_fp16s_asimdhp(query, key, value, attn_mask_blob, top_blob, _scale, packed_key, opt);
 #endif
 #if NCNN_BF16
         if (opt.use_bf16_storage && query.elembits() == 16)
