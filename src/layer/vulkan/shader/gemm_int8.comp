@@ -49,7 +49,10 @@ vec4 restore_gemm_scale(vec4 acc, vec4 a, float b)
     const vec4 adjust = mix(vec4(1.f), vec4(1.f / 127.f), lessThan(a, vec4(0.f)));
     precise vec4 mantissa = ((acc * ma) * mb) * adjust;
     const vec4 norm = frexp(mantissa, er);
-    return ldexp(norm, ea + ivec4(eb) + er);
+    // Zero lanes can share this path with tiny rows and large scale exponents.
+    // Keep their Ldexp exponent within its defined FP32 range.
+    const ivec4 exponent = mix(ea + ivec4(eb) + er, ivec4(0), equal(norm, vec4(0.f)));
+    return ldexp(norm, exponent);
 }
 
 void main()
@@ -207,6 +210,17 @@ void main()
     vec4 sumfp1 = vec4(sum1) * descale.g;
     vec4 sumfp2 = vec4(sum2) * descale.b;
     vec4 sumfp3 = vec4(sum3) * descale.a;
+
+    // Even finite input scales can overflow when multiplied together.
+    // An exactly cancelling integer dot product must still be zero before bias.
+    const bvec4 overflow = isinf(descale);
+    if (any(overflow))
+    {
+        if (overflow.r) sumfp0 = mix(sumfp0, vec4(0.f), equal(sum0, ivec4(0)));
+        if (overflow.g) sumfp1 = mix(sumfp1, vec4(0.f), equal(sum1, ivec4(0)));
+        if (overflow.b) sumfp2 = mix(sumfp2, vec4(0.f), equal(sum2, ivec4(0)));
+        if (overflow.a) sumfp3 = mix(sumfp3, vec4(0.f), equal(sum3, ivec4(0)));
+    }
 
     const vec4 a_sc = A_descales_data[gy];
     const float b_sc = B_descale_data[0];

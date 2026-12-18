@@ -90,7 +90,10 @@ vec4 restore_gemm_scale(vec4 acc, vec4 a, float b)
     const vec4 adjust = mix(vec4(1.f), vec4(1.f / 127.f), lessThan(a, vec4(0.f)));
     precise vec4 mantissa = ((acc * ma) * mb) * adjust;
     const vec4 norm = frexp(mantissa, er);
-    return ldexp(norm, ea + ivec4(eb) + er);
+    // Zero lanes can share this path with tiny rows and large scale exponents.
+    // Keep their Ldexp exponent within its defined FP32 range.
+    const ivec4 exponent = mix(ea + ivec4(eb) + er, ivec4(0), equal(norm, vec4(0.f)));
+    return ldexp(norm, exponent);
 }
 
 void main()
