@@ -7,12 +7,12 @@
 [![codecov](https://img.shields.io/codecov/c/github/Tencent/ncnn/master?style=for-the-badge)](https://codecov.io/gh/Tencent/ncnn)
 
 ncnn is a high-performance neural network inference framework optimized for mobile, embedded, and desktop deployment.
-It has no third-party runtime dependencies, runs across CPU and Vulkan GPU backends, and provides tools such as pnnx for converting PyTorch and ONNX models to ncnn.
+It has no third-party runtime dependencies, runs across CPU and Vulkan GPU backends, and provides tools such as pnnx for converting PyTorch, ONNX and Caffe models to ncnn.
 Developers can deploy deep learning models efficiently on phones, PCs, browsers, and edge devices.
 ncnn is currently being used in many Tencent applications, such as QQ, Qzone, WeChat, Pitu, and so on.
 
 ncnn 是一个面向移动端、嵌入式和桌面端部署优化的高性能神经网络推理框架。
-ncnn 无第三方运行时依赖，支持 CPU 和 Vulkan GPU 后端，并提供 pnnx 等工具将 PyTorch 和 ONNX 模型转换为 ncnn 模型。
+ncnn 无第三方运行时依赖，支持 CPU 和 Vulkan GPU 后端，并提供 pnnx 等工具将 PyTorch、ONNX 和 Caffe 模型转换为 ncnn 模型。
 基于 ncnn，开发者可以将深度学习模型高效部署到手机、PC、浏览器和边缘设备上。
 ncnn 目前已在腾讯多款应用中使用，如：QQ，Qzone，微信，天天 P 图等。
 
@@ -633,8 +633,9 @@ cmake --build . -j$(nproc)
 | --- | --- | --- |
 | PyTorch | `pnnx.export(model, "model.pt", (input_tensor,))` or `pnnx model.pt inputshape=[...]` | [pnnx](tools/pnnx), [PyTorch / ONNX guide](https://github.com/Tencent/ncnn/wiki/use-ncnn-with-pytorch-or-onnx) |
 | ONNX | `pnnx model.onnx` | [pnnx](tools/pnnx), [onnx tools](tools/onnx) |
+| Caffe | `pnnx model.prototxt` with `model.caffemodel` in the same directory | [Caffe conversion guide](tools/caffe/README.md), [AlexNet tutorial](docs/how-to-use-and-FAQ/use-ncnn-with-alexnet.md) |
 | ncnn model optimization | `ncnnoptimize model.param model.bin new.param new.bin flag` | [quantization](tools/quantize), [model file spec](https://github.com/Tencent/ncnn/wiki/param-and-model-file-structure) |
-| Legacy Caffe / MXNet / Darknet | Use compatibility converters when maintaining older models | [caffe](tools/caffe), [mxnet](tools/mxnet), [darknet](tools/darknet), [AlexNet legacy tutorial](https://github.com/Tencent/ncnn/wiki/use-ncnn-with-alexnet) |
+| Legacy MXNet / Darknet | Use compatibility converters when maintaining older models | [mxnet](tools/mxnet), [darknet](tools/darknet) |
 
 Use [Netron](https://netron.app) to inspect `.param`, `.onnx`, and `.pnnx.param` graphs.
 
@@ -648,7 +649,7 @@ Use [Netron](https://netron.app) to inspect `.param`, `.onnx`, and `.pnnx.param`
 - Vulkan GPU acceleration for supported platforms.
 - Low memory footprint with explicit blob/workspace allocator design.
 - Supports multi-input, multi-output, and multi-branch graphs.
-- PyTorch and ONNX conversion through pnnx, plus legacy converter support for older model formats.
+- PyTorch, ONNX and Caffe conversion through pnnx, plus legacy converter support for older model formats.
 - Supports fp16 storage/arithmetic paths, int8 quantized inference, model optimization, and custom layers.
 - Direct memory reference loading for `.param` and `.bin` models.
 

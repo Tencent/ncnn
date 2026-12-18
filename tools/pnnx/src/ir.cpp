@@ -18,6 +18,10 @@
 #include "storezip.h"
 #include "utils.h"
 
+#if BUILD_CAFFE2PNNX
+#include "pass_caffe.h"
+#endif
+
 namespace pnnx {
 
 static bool type_is_integer(int type)
@@ -1636,6 +1640,10 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, con
     fprintf(pyfp, "    pass\n");
 
     fprintf(pyfp, "\n");
+
+#if BUILD_CAFFE2PNNX
+    export_caffe_python(*this, pyfp);
+#endif
 
     fprintf(pyfp, "class Model(nn.Module):\n");
     fprintf(pyfp, "    def __init__(self):\n");
