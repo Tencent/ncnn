@@ -93,7 +93,6 @@ vec4 restore_gemm_scale(vec4 acc, vec4 a, float b)
     return ldexp(norm, ea + ivec4(eb) + er);
 }
 
-
 void main()
 {
     // neither gl_SubgroupSize nor gl_WorkGroupSize.x is a constant

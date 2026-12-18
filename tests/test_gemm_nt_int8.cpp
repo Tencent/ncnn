@@ -367,16 +367,16 @@ static int test_gemm_int8_small_rows(int transA, bool cooperative)
     const float b_scales[] = {1.f, 1e20f};
 
     ncnn::ParamDict pd;
-    pd.set(0, 1.f);   // alpha
+    pd.set(0, 1.f); // alpha
     pd.set(2, transA);
-    pd.set(3, 1);     // transB
-    pd.set(6, 1);     // no runtime bias
+    pd.set(3, 1); // transB
+    pd.set(6, 1); // no runtime bias
     pd.set(7, M);
     pd.set(8, N);
     pd.set(9, K);
     pd.set(10, -1);
-    pd.set(13, 0);    // FP32 output
-    pd.set(18, 2);    // INT8 Gemm
+    pd.set(13, 0); // FP32 output
+    pd.set(18, 2); // INT8 Gemm
 
     ncnn::Option opt;
     opt.use_vulkan_compute = true;
