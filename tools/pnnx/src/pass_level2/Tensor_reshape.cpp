@@ -116,6 +116,50 @@ pnnx.Output             output      1 0 out
 
 REGISTER_GLOBAL_PNNX_GRAPH_REWRITER_PASS(Tensor_reshape_onnx_1, 61)
 
+// a gather of consecutive indices on a flattened tensor is a reshape
+class Tensor_reshape_onnx_2 : public GraphRewriterPass
+{
+public:
+    const char* match_pattern_graph() const
+    {
+        return R"PNNXIR(7767517
+4 3
+pnnx.Input              input       0 1 input
+pnnx.Attribute          op_0        0 1 index @data
+Gather                  op_1        2 1 input index out axis=0
+pnnx.Output             output      1 0 out
+)PNNXIR";
+    }
+
+    const char* type_str() const
+    {
+        return "Tensor.reshape";
+    }
+
+    bool match(const std::map<std::string, const Operator*>& matched_operators, const std::map<std::string, Parameter>& /*captured_params*/, const std::map<std::string, Attribute>& captured_attrs) const
+    {
+        const Attribute& index = captured_attrs.at("op_0.data");
+        if (index.type != 5 || matched_operators.at("op_1")->inputs[0]->shape != std::vector<int>{index.elemcount()})
+            return false;
+
+        const int64_t* p = (const int64_t*)index.data.data();
+        for (int i = 0; i < index.elemcount(); i++)
+        {
+            if (p[i] != i)
+                return false;
+        }
+
+        return true;
+    }
+
+    void write(Operator* op, const std::map<std::string, Parameter>& /*captured_params*/, const std::map<std::string, Attribute>& captured_attrs) const
+    {
+        op->params["shape"] = captured_attrs.at("op_0.data").shape;
+    }
+};
+
+REGISTER_GLOBAL_PNNX_GRAPH_REWRITER_PASS(Tensor_reshape_onnx_2, 61)
+
 class Tensor_reshape_tnn : public GraphRewriterPass
 {
 public:
