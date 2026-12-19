@@ -18,6 +18,7 @@ class Model(nn.Module):
         t = F.scaled_dot_product_attention(q5, k5, v5, attn_mask=m5)
         r = F.scaled_dot_product_attention(q6, k6, v6)
         s = F.scaled_dot_product_attention(q7, k7, v7)
+        sm = F.scaled_dot_product_attention(q7, k7, v7, attn_mask=m5)
 
         if version.parse(torch.__version__) >= version.parse('2.5'):
             z = F.scaled_dot_product_attention(q, k2, v2, enable_gqa=True)
@@ -30,7 +31,7 @@ class Model(nn.Module):
             v2_stack = v2.clone().repeat_interleave(q.size(-3)//v2.size(-3), -3)
             z2 = F.scaled_dot_product_attention(q, k2_stack, v2_stack, attn_mask=m2)
 
-        return x, y, z, z2, w, u, t, r, s
+        return x, y, z, z2, w, u, t, r, s, sm
 
 def test():
     if version.parse(torch.__version__) < version.parse('2.0'):
@@ -74,7 +75,8 @@ def test():
         mod.save("test_F_scaled_dot_product_attention.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_F_scaled_dot_product_attention.pt inputshape=[1,8,128,64],[1,8,48,64],[1,8,48,77],[1,8,128,48],[1,2,48,64],[1,2,48,77],[1,1,128,48],[2,4,16,8],[2,4,7,8],[2,4,7,9],[4,16,8],[4,7,8],[4,7,9],[2,4,16,8],[4,7,8],[4,7,9],[16,7],[4,16,8],[2,4,7,8],[2,4,7,9],[16,8],[7,8],[7,9]")
+        if os.system("../../src/pnnx test_F_scaled_dot_product_attention.pt inputshape=[1,8,128,64],[1,8,48,64],[1,8,48,77],[1,8,128,48],[1,2,48,64],[1,2,48,77],[1,1,128,48],[2,4,16,8],[2,4,7,8],[2,4,7,9],[4,16,8],[4,7,8],[4,7,9],[2,4,16,8],[4,7,8],[4,7,9],[16,7],[4,16,8],[2,4,7,8],[2,4,7,9],[16,8],[7,8],[7,9]") != 0:
+            return False
 
         # ncnn inference
         import test_F_scaled_dot_product_attention_ncnn
@@ -83,7 +85,7 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-3, 1e-3):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -102,7 +104,7 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-3, 1e-3):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
                 return False
 
     return True

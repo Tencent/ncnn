@@ -51,7 +51,55 @@ class Model(nn.Module):
             outputs.append(self.up_recompute_nearest(y))
         return tuple(outputs)
 
+class DynamicScale(nn.Module):
+    def forward(self, x):
+        a = F.interpolate(x, scale_factor=0.29, mode='bilinear', align_corners=False, recompute_scale_factor=True)
+        b = F.interpolate(x, scale_factor=0.7, mode='bilinear', align_corners=False, recompute_scale_factor=True)
+        c = F.interpolate(x, scale_factor=0.99999999, mode='bilinear', align_corners=False, recompute_scale_factor=True)
+        return a, b, c
+
+def test_dynamic_scale():
+    import os
+    import ncnn
+
+    net = DynamicScale().eval()
+    x = torch.rand(1, 3, 90, 100)
+    x2 = torch.rand(1, 3, 91, 101)
+    dynamic_shapes = ({2: torch.export.Dim.AUTO, 3: torch.export.Dim.AUTO},)
+    ep = torch.export.export(net, (x,), dynamic_shapes=dynamic_shapes)
+    torch.export.save(ep, "test_dynamic_scale.pt2")
+    if os.system("../../src/pnnx test_dynamic_scale.pt2 inputshape=[1,3,90,100] inputshape2=[1,3,91,101]") != 0:
+        return False
+
+    import test_dynamic_scale_pnnx
+    model = test_dynamic_scale_pnnx.Model().eval()
+    with ncnn.Net() as converted:
+        if converted.load_param("test_dynamic_scale.ncnn.param") != 0 or converted.load_model("test_dynamic_scale.ncnn.bin") != 0:
+            return False
+
+        for data in (x, x2):
+            a = net(data)
+            b = model(data)
+            if len(a) != len(b):
+                return False
+            with converted.create_extractor() as ex:
+                if ex.input("in0", ncnn.Mat(data.numpy(), batch_index=0).clone()) != 0:
+                    return False
+                for i, ref in enumerate(a):
+                    if ref.shape != b[i].shape or not torch.allclose(ref, b[i], 1e-4, 1e-4):
+                        return False
+                    ret, out = ex.extract("out%d" % i)
+                    if ret != 0:
+                        return False
+                    c = torch.from_numpy(out.numpy(batch_index=0))
+                    if ref.shape != c.shape or not torch.allclose(ref, c, 1e-4, 1e-4):
+                        return False
+    return True
+
 def test(pt2):
+    if pt2 and not test_dynamic_scale():
+        return False
+
     net = Model()
     net.eval()
     torch.manual_seed(0)

@@ -7,6 +7,37 @@
 
 namespace pnnx {
 
+static bool is_rnn_zero_state(const Operator* op, int i)
+{
+    const Operator* state = op->inputs[i]->producer;
+    if (state->type == "pnnx.Attribute")
+    {
+        for (char v : state->attrs.at("data").data)
+        {
+            if (v != 0)
+                return false;
+        }
+
+        return true;
+    }
+
+    if (state->type != "torch.zeros" && state->type != "Tensor.new_zeros")
+        return false;
+
+    const std::vector<int>& shape = op->inputs[0]->shape;
+    const int layers = op->params.at("num_layers").i * (op->params.at("bidirectional").b ? 2 : 1);
+    int hidden_size = op->params.at("hidden_size").i;
+    if (i == 1 && op->has_param("proj_size") && op->params.at("proj_size").i > 0)
+        hidden_size = op->params.at("proj_size").i;
+
+    if (shape.size() == 3)
+        return op->inputs[i]->shape == std::vector<int> {layers, shape[op->params.at("batch_first").b ? 0 : 1], hidden_size};
+    if (shape.size() == 2)
+        return op->inputs[i]->shape == std::vector<int> {layers, hidden_size};
+
+    return false;
+}
+
 // torch.export makes the default zero states explicit
 void eliminate_rnn_zero_state(Graph& graph)
 {
@@ -18,43 +49,7 @@ void eliminate_rnn_zero_state(Graph& graph)
         if (op->inputs.size() != (op->type == "nn.LSTM" ? 3 : 2))
             continue;
 
-        bool zero_state = true;
-        for (size_t i = 1; i < op->inputs.size(); i++)
-        {
-            const Operator* state = op->inputs[i]->producer;
-            if (state->type == "torch.zeros" || state->type == "Tensor.new_zeros")
-            {
-                const std::vector<int>& shape = op->inputs[0]->shape;
-                const int layers = op->params.at("num_layers").i * (op->params.at("bidirectional").b ? 2 : 1);
-                int hidden_size = op->params.at("hidden_size").i;
-                if (i == 1 && op->has_param("proj_size") && op->params.at("proj_size").i > 0)
-                    hidden_size = op->params.at("proj_size").i;
-
-                if (shape.size() == 3 && op->inputs[i]->shape == std::vector<int> {layers, shape[op->params.at("batch_first").b ? 0 : 1], hidden_size})
-                    continue;
-                if (shape.size() == 2 && op->inputs[i]->shape == std::vector<int> {layers, hidden_size})
-                    continue;
-            }
-
-            if (state->type != "pnnx.Attribute")
-            {
-                zero_state = false;
-                break;
-            }
-
-            for (char v : state->attrs.at("data").data)
-            {
-                if (v != 0)
-                {
-                    zero_state = false;
-                    break;
-                }
-            }
-            if (!zero_state)
-                break;
-        }
-
-        if (!zero_state)
+        if (!is_rnn_zero_state(op, 1) || (op->type == "nn.LSTM" && !is_rnn_zero_state(op, 2)))
             continue;
 
         for (size_t i = 1; i < op->inputs.size(); i++)

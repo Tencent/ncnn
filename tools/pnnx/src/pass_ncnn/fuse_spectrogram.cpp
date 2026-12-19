@@ -124,8 +124,6 @@ static const Operator* get_spectrogram_stft(const Operand* spec, const Operand*&
     const Operator* stft = spec->producer;
     if (stft->type != "torch.stft" || stft->inputs.size() != 2 || !stft->params.at("return_complex").b || spec->shape.size() != 3)
         return 0;
-    if (norm && (stft->params.at("normalized").b || !is_window_norm(stft->inputs[1], norm)))
-        return 0;
 
     return stft;
 }
@@ -301,6 +299,13 @@ pnnx.Output             output      1 0 out
         if (!stft)
             return false;
 
+        if (norm && (stft->params.at("normalized").b || !is_window_norm(stft->inputs[1], norm)))
+            return false;
+
+        // division by a singleton tensor may add leading dimensions
+        if (op->type == "pnnx.Expression" && op->inputs[0]->shape != op->outputs[0]->shape)
+            return false;
+
         const Operator* pad = 0;
         const Operand* input = get_spectrogram_input(stft, op->inputs[0], pad);
         if (!input || input->shape.empty())
@@ -461,6 +466,14 @@ pnnx.Output             output      1 0 out
         if (shape->type != "pnnx.Expression" || shape->inputs.size() != 1)
             return false;
 
+        const Operator* op = matched_operators.at("op_0");
+        if (op->inputs.size() == 2)
+        {
+            const Operator* stft = matched_operators.at("stft");
+            if (op->inputs[0]->shape != op->outputs[0]->shape || captured_params.at("normalized").b || !is_window_norm(stft->inputs[1], op->inputs[1]))
+                return false;
+        }
+
         // magnitude commutes with reshape, keep both pack and unpack intact
         return match_spectrogram_power(captured_params);
     }
@@ -497,6 +510,58 @@ pnnx.Output             output      1 0 out
     }
 };
 
+class fuse_spectrogram_dynamic_pass_2 : public fuse_spectrogram_dynamic_pass
+{
+public:
+    const char* match_pattern_graph() const
+    {
+        return R"PNNXIR(7767517
+8 7
+pnnx.Input              input_0     0 1 input
+pnnx.Input              input_1     0 1 window
+pnnx.Input              input_2     0 1 shape
+pnnx.Input              input_3     0 1 norm
+torch.stft              stft        2 1 input window a n_fft=%n_fft hop_length=%hop_length win_length=%win_length center=%center pad_mode=%pad_mode normalized=%normalized onesided=%onesided return_complex=True #a=(%batch,%freq,%frames)
+Tensor.reshape          unpack      2 1 a shape b
+pnnx.Expression         op_0        2 1 b norm out expr=abs(div(@0,@1))
+pnnx.Output             output      1 0 out
+)PNNXIR";
+    }
+
+    const char* replace_pattern_graph() const
+    {
+        return R"PNNXIR(7767517
+7 6
+pnnx.Input              input_0     0 1 input
+pnnx.Input              input_1     0 1 window
+pnnx.Input              input_2     0 1 shape
+pnnx.Input              input_3     0 1 norm
+torchaudio.functional.spectrogram spectrogram 2 1 input window a n_fft=%n_fft hop_length=%hop_length win_length=%win_length center=%center pad_mode=%pad_mode normalized=window onesided=%onesided pad=0 #a=(%batch,%freq,%frames)
+Tensor.reshape          unpack      2 1 a shape out
+pnnx.Output             output      1 0 out
+)PNNXIR";
+    }
+};
+
+class fuse_spectrogram_dynamic_pass_3 : public fuse_spectrogram_dynamic_pass_2
+{
+public:
+    const char* match_pattern_graph() const
+    {
+        return R"PNNXIR(7767517
+8 7
+pnnx.Input              input_0     0 1 input
+pnnx.Input              input_1     0 1 window
+pnnx.Input              input_2     0 1 shape
+pnnx.Input              input_3     0 1 norm
+torch.stft              stft        2 1 input window a n_fft=%n_fft hop_length=%hop_length win_length=%win_length center=%center pad_mode=%pad_mode normalized=%normalized onesided=%onesided return_complex=True #a=(%batch,%freq,%frames)
+Tensor.reshape          unpack      2 1 a shape b
+pnnx.Expression         op_0        2 1 b norm out expr=pow(abs(div(@0,@1)),%power)
+pnnx.Output             output      1 0 out
+)PNNXIR";
+    }
+};
+
 void fuse_spectrogram(Graph& graph)
 {
     fuse_inverse_spectrogram_pass a;
@@ -508,6 +573,8 @@ void fuse_spectrogram(Graph& graph)
     fuse_spectrogram_pass_4 b4;
     fuse_spectrogram_dynamic_pass c;
     fuse_spectrogram_dynamic_pass_1 c1;
+    fuse_spectrogram_dynamic_pass_2 c2;
+    fuse_spectrogram_dynamic_pass_3 c3;
     int opindex = 0;
 
     pnnx_graph_rewrite(graph, &a, opindex);
@@ -519,6 +586,8 @@ void fuse_spectrogram(Graph& graph)
     pnnx_graph_rewrite(graph, &b4, opindex);
     pnnx_graph_rewrite(graph, &c, opindex);
     pnnx_graph_rewrite(graph, &c1, opindex);
+    pnnx_graph_rewrite(graph, &c2, opindex);
+    pnnx_graph_rewrite(graph, &c3, opindex);
 }
 
 } // namespace ncnn

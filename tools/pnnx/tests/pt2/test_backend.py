@@ -46,6 +46,17 @@ class DynamicPad(torch.nn.Module):
         return y.reshape(x.size(0), x.size(1), y.size(-2), y.size(-1)).abs()
 
 
+class WindowNorm(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer('window', torch.hann_window(32))
+        self.register_buffer('norm', self.window.norm().reshape(1, 1, 1))
+
+    def forward(self, x):
+        y = torch.stft(x.reshape(1, 128), 32, 8, window=self.window, return_complex=True)
+        return (y.reshape(17, 17) / self.norm).abs().pow(2)
+
+
 class InverseSpectrogram(torch.nn.Module):
     def forward(self, x):
         y = torch.view_as_complex(x).reshape(1, 17, 17)
@@ -63,7 +74,9 @@ def check_spectrogram():
     net = load_module(pathlib.Path(name + '_pnnx.py')).Model().eval()
     for shape in ((2, 3, 128), (3, 4, 160)):
         x = torch.rand(*shape)
-        if not torch.allclose(net(x), DynamicPad()(x), 1e-4, 1e-4):
+        a = net(x)
+        b = DynamicPad()(x)
+        if a.shape != b.shape or not torch.allclose(a, b, 1e-4, 1e-4):
             return False
     param = pathlib.Path(name + '.ncnn.param').read_text()
     if any(line.startswith('Spectrogram ') and '5=1' in line.split() for line in param.splitlines()):
@@ -71,6 +84,23 @@ def check_spectrogram():
     if 'F.pad ' not in param:
         torch.manual_seed(0)
         ref = DynamicPad()(torch.rand(2, 3, 128))
+        out = load_module(pathlib.Path(name + '_ncnn.py')).test_inference()
+        if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+            return False
+
+    # window normalization broadcasts a new leading dimension
+    name = 'test_pt2_backend_window_norm'
+    torch.manual_seed(0)
+    x = torch.rand(128)
+    model = WindowNorm().eval()
+    ep = torch.export.export(model, (x,))
+    torch.export.save(ep, name + '.pt2')
+    subprocess.run(['../../src/pnnx', name + '.pt2', 'fp16=0'], check=True)
+    ref = model(x)
+    out = load_module(pathlib.Path(name + '_pnnx.py')).Model().eval()(x)
+    if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+        return False
+    if 'torch.stft ' not in pathlib.Path(name + '.ncnn.param').read_text():
         out = load_module(pathlib.Path(name + '_ncnn.py')).test_inference()
         if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
             return False

@@ -31,6 +31,11 @@ class Model(nn.Module):
         return out0, out1, out2, out3, out4, out5, out6, out7, out8
 
 class ModelPT2(Model):
+    def __init__(self):
+        super(ModelPT2, self).__init__()
+        self.register_buffer("window", torch.hann_window(32))
+        self.register_buffer("norm", self.window.norm())
+
     def forward(self, x, y, z):
         outputs = super().forward(x, y, z)
 
@@ -40,7 +45,11 @@ class ModelPT2(Model):
         b = torch.stft(packed, 32, 8, window=torch.hann_window(32), center=False, return_complex=True)
         a = a.reshape(x.size(1), x.size(0), a.size(1), a.size(2)).abs().pow(2)
         b = b.reshape(x.size(1), x.size(0), b.size(1), b.size(2)).abs()
-        return outputs + (a, b)
+        c = torch.stft(packed, 32, 4, window=self.window, center=True, return_complex=True)
+        d = torch.stft(packed, 32, 4, window=self.window, center=False, return_complex=True)
+        c = (c.reshape(x.size(1), x.size(0), c.size(1), c.size(2)) / self.norm).abs().pow(2)
+        d = (d.reshape(x.size(1), x.size(0), d.size(1), d.size(2)) / self.norm).abs()
+        return outputs + (a, b, c, d)
 
 class Spectrogram(nn.Module):
     def forward(self, x):

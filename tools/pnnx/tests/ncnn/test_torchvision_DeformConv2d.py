@@ -31,6 +31,15 @@ class Functional(nn.Module):
         b = torchvision.ops.deform_conv2d(x, offset, weight, bias, mask=mask)
         return a, b
 
+class OffsetGroups(nn.Module):
+    def __init__(self):
+        super(OffsetGroups, self).__init__()
+        self.conv0 = torchvision.ops.DeformConv2d(4, 5, 3, bias=False)
+        self.conv1 = torchvision.ops.DeformConv2d(4, 5, 3)
+
+    def forward(self, x, offset, mask):
+        return self.conv0(x, offset), self.conv1(x, offset, mask)
+
 def test_functional():
     import os
 
@@ -47,7 +56,27 @@ def test_functional():
     if len(a) != len(b):
         return False
     for ref, out in zip(a, b):
-        if not torch.allclose(ref, out, 1e-4, 1e-4):
+        if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+            return False
+
+    # weight groups and offset groups are independent
+    net = OffsetGroups().eval()
+    inputs = (torch.rand(1, 4, 8, 8), torch.rand(1, 36, 6, 6), torch.rand(1, 18, 6, 6))
+    ep = torch.export.export(net, inputs)
+    torch.export.save(ep, "test_deformconv2d_offset_groups.pt2")
+    if os.system("../../src/pnnx test_deformconv2d_offset_groups.pt2 fp16=0") != 0:
+        return False
+
+    import test_deformconv2d_offset_groups_pnnx
+    a = net(*inputs)
+    b = test_deformconv2d_offset_groups_pnnx.Model().eval()(*inputs)
+    if len(a) != len(b):
+        return False
+    for ref, out in zip(a, b):
+        if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+            return False
+    with open("test_deformconv2d_offset_groups.ncnn.param") as f:
+        if any(line.startswith("DeformableConv2D ") for line in f):
             return False
 
     net = torchvision.ops.DeformConv2d(4, 4, 3, bias=False).eval()
@@ -62,7 +91,9 @@ def test_functional():
     with open("test_torchvision_DeformConv2d_nobias.ncnn.param") as f:
         if not any(line.startswith("DeformableConv2D ") and "5=0" in line.split() for line in f):
             return False
-    return torch.allclose(net(*inputs), test_torchvision_DeformConv2d_nobias_ncnn.test_inference(), 1e-4, 1e-4)
+    a = net(*inputs)
+    b = test_torchvision_DeformConv2d_nobias_ncnn.test_inference()
+    return a.shape == b.shape and torch.allclose(a, b, 1e-4, 1e-4)
 
 def test():
     net = Model().half().float()
@@ -81,12 +112,15 @@ def test():
         mod.save("test_torchvision_DeformConv2d.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_torchvision_DeformConv2d.pt inputshape=[1,12,64,64]")
+        if os.system("../../src/pnnx test_torchvision_DeformConv2d.pt inputshape=[1,12,64,64]") != 0:
+            return False
 
         # ncnn inference
         import test_torchvision_DeformConv2d_ncnn
         b0, b1 = test_torchvision_DeformConv2d_ncnn.test_inference()
 
+        if a0.shape != b0.shape or a1.shape != b1.shape:
+            return False
         if not (torch.allclose(a0, b0, 1e-4, 1e-4) and torch.allclose(a1, b1, 1e-4, 1e-4)):
             return False
 
@@ -106,6 +140,8 @@ def test():
         import test_torchvision_DeformConv2d_export_ncnn
         b0, b1 = test_torchvision_DeformConv2d_export_ncnn.test_inference()
 
+        if a0.shape != b0.shape or a1.shape != b1.shape:
+            return False
         if not (torch.allclose(a0, b0, 1e-4, 1e-4) and torch.allclose(a1, b1, 1e-4, 1e-4)):
             return False
 

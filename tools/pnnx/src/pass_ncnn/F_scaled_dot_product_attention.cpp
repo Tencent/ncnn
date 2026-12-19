@@ -337,6 +337,81 @@ pnnx.Output             output      1 0 out
 
 REGISTER_GLOBAL_PNNX_NCNN_GRAPH_REWRITER_PASS(F_scaled_dot_product_attention_fb_mask, 31)
 
+// ncnn sdpa always outputs the head dimension
+class F_scaled_dot_product_attention_fb_2d : public F_scaled_dot_product_attention_fb
+{
+public:
+    const char* match_pattern_graph() const
+    {
+        return R"PNNXIR(7767517
+5 5
+pnnx.Input              input_0     0 1 query
+pnnx.Input              input_1     0 1 key
+pnnx.Input              input_2     0 1 value
+F.scaled_dot_product_attention sdpa 3 1 query key value out %*=%* #out=(?,?)
+pnnx.Output             output      1 0 out
+)PNNXIR";
+    }
+
+    const char* replace_pattern_graph() const
+    {
+        return R"PNNXIR(7767517
+6 5
+pnnx.Input              input_0     0 1 query
+pnnx.Input              input_1     0 1 key
+pnnx.Input              input_2     0 1 value
+SDPA                    sdpa        3 1 query key value a
+Squeeze                 squeeze     1 1 a out 3=(0)
+pnnx.Output             output      1 0 out
+)PNNXIR";
+    }
+
+    void write(const std::map<std::string, Operator*>& ops, const std::map<std::string, Parameter>& captured_params) const
+    {
+        F_scaled_dot_product_attention_fb::write(ops.at("sdpa"), captured_params);
+    }
+};
+
+REGISTER_GLOBAL_PNNX_NCNN_GRAPH_REWRITER_PASS(F_scaled_dot_product_attention_fb_2d, 30)
+
+class F_scaled_dot_product_attention_fb_mask_2d : public F_scaled_dot_product_attention_fb_mask
+{
+public:
+    const char* match_pattern_graph() const
+    {
+        return R"PNNXIR(7767517
+6 6
+pnnx.Input              input_0     0 1 query
+pnnx.Input              input_1     0 1 key
+pnnx.Input              input_2     0 1 value
+pnnx.Input              input_3     0 1 attn_mask
+F.scaled_dot_product_attention sdpa 4 1 query key value attn_mask out %*=%* #out=(?,?)
+pnnx.Output             output      1 0 out
+)PNNXIR";
+    }
+
+    const char* replace_pattern_graph() const
+    {
+        return R"PNNXIR(7767517
+7 6
+pnnx.Input              input_0     0 1 query
+pnnx.Input              input_1     0 1 key
+pnnx.Input              input_2     0 1 value
+pnnx.Input              input_3     0 1 attn_mask
+SDPA                    sdpa        4 1 query key value attn_mask a
+Squeeze                 squeeze     1 1 a out 3=(0)
+pnnx.Output             output      1 0 out
+)PNNXIR";
+    }
+
+    void write(const std::map<std::string, Operator*>& ops, const std::map<std::string, Parameter>& captured_params) const
+    {
+        F_scaled_dot_product_attention_fb_mask::write(ops.at("sdpa"), captured_params);
+    }
+};
+
+REGISTER_GLOBAL_PNNX_NCNN_GRAPH_REWRITER_PASS(F_scaled_dot_product_attention_fb_mask_2d, 30)
+
 class F_scaled_dot_product_attention_fb_gqa : public F_scaled_dot_product_attention_fb
 {
 public:

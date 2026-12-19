@@ -31,6 +31,26 @@ pnnx.Output             output      1 0 out
         return "deformconv2d";
     }
 
+    bool match(const std::map<std::string, const Operator*>& matched_operators, const std::map<std::string, Parameter>& captured_params, const std::map<std::string, Attribute>& /*captured_attrs*/) const
+    {
+        // ncnn supports a single offset group
+        const Operator* op = matched_operators.at("op_0");
+        const std::vector<int>& kernel_size = captured_params.at("kernel_size").ai;
+        const int maxk = kernel_size[0] * kernel_size[1];
+        const std::vector<int>& offset_shape = op->inputs[1]->shape;
+        if (offset_shape.size() != 4 || offset_shape[1] != 2 * maxk)
+            return false;
+
+        if (op->inputs.size() == 3)
+        {
+            const std::vector<int>& mask_shape = op->inputs[2]->shape;
+            if (mask_shape.size() != 4 || mask_shape[1] != maxk)
+                return false;
+        }
+
+        return true;
+    }
+
     void write(Operator* op, const std::map<std::string, Parameter>& captured_params, const std::map<std::string, Attribute>& captured_attrs) const
     {
         bool bias = false;

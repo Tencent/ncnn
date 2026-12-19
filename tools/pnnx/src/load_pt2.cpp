@@ -10,6 +10,7 @@
 #include "pass_pt2.h"
 #include "torch_alias.h"
 #include "storezip.h"
+#include "utils.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1291,6 +1292,10 @@ public:
             Operand* r = load_argument(a.value, type, a.name, precise);
             if (!r)
                 return -1;
+            // keep the serialized scale of a symbolic size until expression fusion
+            if ((target == "math.trunc" || bound.outputs[0].get("as_sym_float")) && floating_constants.count(r))
+                r->producer->params["value"] = double_to_string(floating_constants.at(r));
+
             inputs.push_back(r);
         }
         // symbolic sizes are already scalars in shape expressions

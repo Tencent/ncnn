@@ -88,21 +88,8 @@ def test():
         if version.parse(torch.__version__) >= version.parse('2.11'):
             # export exported program
             if dynamic:
-                dynamic_shapes = {
-                    'x': {2: torch.export.Dim('x_length', min=7, max=9)},
-                    'y': {2: torch.export.Dim('y_height', min=7, max=9), 3: torch.export.Dim('y_width', min=7, max=11)},
-                    'z': {2: torch.export.Dim('z_height', min=2, max=3), 3: torch.export.Dim('z_width', min=2, max=3)},
-                }
-                try:
-                    ep = torch.export.export(net, inputs, dynamic_shapes=dynamic_shapes)
-                except torch._dynamo.exc.UserError as e:
-                    # scale_factor=0.2 crosses output width 1 -> 2 for these inputs;
-                    # export specializes the align_corners=True branch to width 1.
-                    if 'Constraints violated (y_width)' not in str(e) or 'math.trunc(0.2*' not in str(e):
-                        raise
-                    print('skip pt2 dynamic export: torch', torch.__version__,
-                          'input shapes', [tuple(x.shape) for x in inputs], [tuple(x.shape) for x in inputs2], e)
-                    continue
+                dynamic_shapes = ({2: torch.export.Dim.AUTO}, {2: torch.export.Dim.AUTO, 3: torch.export.Dim.AUTO}, {2: torch.export.Dim.AUTO, 3: torch.export.Dim.AUTO})
+                ep = torch.export.export(net, inputs, dynamic_shapes=dynamic_shapes)
             else:
                 ep = torch.export.export(net, inputs)
             torch.export.save(ep, name + '_export.pt2')
@@ -111,7 +98,8 @@ def test():
             command = '../src/pnnx ' + name + '_export.pt2 fp16=0'
             if dynamic:
                 command += ' inputshape=[1,3,7],[1,3,7,7],[1,3,2,3] inputshape2=[1,3,9],[1,3,9,11],[1,3,3,2]'
-            os.system(command)
+            if os.system(command) != 0:
+                return False
 
             # pnnx inference
             exported = importlib.import_module(name + '_export_pnnx')

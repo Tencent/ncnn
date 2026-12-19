@@ -1150,7 +1150,8 @@ static std::string expand_expression(const Operator* op)
                  || t == "torch.long")
         {
             std::string unaryop = t;
-            if (t == "int") unaryop = ""; // but the explicit int() causes troubles in tracing
+            // keep int for scalar sizes and avoid tracing a tensor as a python constant
+            if (t == "int" && op->outputs[0]->type != 0) unaryop = "";
             if (t == "abs") unaryop = "torch.abs";
             if (t == "acos") unaryop = "torch.acos";
             if (t == "acosh") unaryop = "torch.acosh";
@@ -1610,7 +1611,7 @@ static std::string make_index_expression(const Operator* op)
 
 static bool is_module(const Operator* op)
 {
-    return op->type.substr(0, 3) == "nn." || (op->type.substr(0, 16) == "torchvision.ops." && op->type != "torchvision.ops.deform_conv2d");
+    return op->type.substr(0, 3) == "nn." || (op->type.substr(0, 16) == "torchvision.ops." && op->type[16] >= 'A' && op->type[16] <= 'Z');
 }
 
 int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, const std::vector<std::vector<int64_t> >& input_shapes, const ModelStat& model_stat)
@@ -2464,10 +2465,6 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, con
                 int i = 0;
                 for (const auto& it : op->params)
                 {
-                    // torchvision infers groups from the input and weight
-                    if (op->type == "torchvision.ops.deform_conv2d" && it.first == "groups")
-                        continue;
-
                     if (op->type.substr(0, 7) == "Tensor." && i == 0)
                     {
                         fprintf(pyfp, "%s=", it.first.c_str());

@@ -37,6 +37,14 @@ class Model(nn.Module):
 
         return x, y, z, w, q
 
+class CircularPad(nn.Module):
+    def forward(self, x):
+        a = F.pad(x, (233, 3), mode='circular')
+        b = F.pad(x, (233, 0), mode='circular')
+        c = F.pad(x, (0, 8), mode='circular')
+        d = F.pad(x, (0, 0), mode='circular')
+        return a, b, c, d
+
 def test():
     net = Model()
     net.eval()
@@ -58,7 +66,8 @@ def test():
         mod.save("test_F_pad.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_F_pad.pt inputshape=[1,16],[1,2,16],[1,3,12,16],[3,4,12,16],[2,3,5,7]")
+        if os.system("../../src/pnnx test_F_pad.pt inputshape=[1,16],[1,2,16],[1,3,12,16],[3,4,12,16],[2,3,5,7]") != 0:
+            return False
 
         # ncnn inference
         import test_F_pad_ncnn
@@ -67,7 +76,7 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -86,7 +95,24 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+                return False
+
+        torch.manual_seed(0)
+        net = CircularPad().eval()
+        x = torch.rand(2, 3, 512)
+        ep = torch.export.export(net, (x,))
+        torch.export.save(ep, "test_F_pad_circular.pt2")
+        if os.system("../../src/pnnx test_F_pad_circular.pt2") != 0:
+            return False
+
+        import test_F_pad_circular_ncnn
+        a = net(x)
+        b = test_F_pad_circular_ncnn.test_inference()
+        if len(a) != len(b):
+            return False
+        for ref, out in zip(a, b):
+            if not torch.equal(ref, out):
                 return False
 
     return True

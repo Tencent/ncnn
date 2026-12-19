@@ -98,7 +98,7 @@ pnnx.Output             output      1 0 out
         return R"PNNXIR(7767517
 5 4
 pnnx.Input              input       0 1 input
-Crop                    tail        1 1 input a 10=(-233) 11=(-1)
+Crop                    tail        1 1 input a
 Crop                    head        1 1 input b 9=(0) 10=(%right) 11=(-1)
 Concat                  concat      3 1 a input b out 0=-1
 pnnx.Output             output      1 0 out
@@ -113,11 +113,60 @@ pnnx.Output             output      1 0 out
     void write(const std::map<std::string, Operator*>& ops, const std::map<std::string, Parameter>& captured_params) const
     {
         GraphRewriterPass::write(ops, captured_params);
-        ops.at("tail")->params["9"] = std::vector<int>{-captured_params.at("left").i};
+        if (ops.count("tail"))
+        {
+            // a negative start of -233 means the beginning of the axis in crop
+            Operator* tail = ops.at("tail");
+            tail->params["19"] = "-(0w," + std::to_string(captured_params.at("left").i) + ")";
+            tail->params["20"] = "0w";
+            tail->params["21"] = "-1";
+        }
+    }
+};
+
+class F_pad_circular_1 : public F_pad_circular
+{
+public:
+    const char* replace_pattern_graph() const
+    {
+        return R"PNNXIR(7767517
+4 3
+pnnx.Input              input       0 1 input
+Crop                    tail        1 1 input a
+Concat                  concat      2 1 a input out 0=-1
+pnnx.Output             output      1 0 out
+)PNNXIR";
+    }
+
+    bool match(const std::map<std::string, Parameter>& captured_params) const
+    {
+        return captured_params.at("left").i > 0 && captured_params.at("right").i == 0;
+    }
+};
+
+class F_pad_circular_2 : public F_pad_circular
+{
+public:
+    const char* replace_pattern_graph() const
+    {
+        return R"PNNXIR(7767517
+4 3
+pnnx.Input              input       0 1 input
+Crop                    head        1 1 input a 9=(0) 10=(%right) 11=(-1)
+Concat                  concat      2 1 input a out 0=-1
+pnnx.Output             output      1 0 out
+)PNNXIR";
+    }
+
+    bool match(const std::map<std::string, Parameter>& captured_params) const
+    {
+        return captured_params.at("left").i == 0 && captured_params.at("right").i > 0;
     }
 };
 
 REGISTER_GLOBAL_PNNX_NCNN_GRAPH_REWRITER_PASS(F_pad_circular, 20)
+REGISTER_GLOBAL_PNNX_NCNN_GRAPH_REWRITER_PASS(F_pad_circular_1, 20)
+REGISTER_GLOBAL_PNNX_NCNN_GRAPH_REWRITER_PASS(F_pad_circular_2, 20)
 
 class F_pad_1 : public GraphRewriterPass
 {

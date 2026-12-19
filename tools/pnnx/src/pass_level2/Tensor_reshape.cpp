@@ -139,11 +139,12 @@ pnnx.Output             output      1 0 out
     bool match(const std::map<std::string, const Operator*>& matched_operators, const std::map<std::string, Parameter>& /*captured_params*/, const std::map<std::string, Attribute>& captured_attrs) const
     {
         const Attribute& index = captured_attrs.at("op_0.data");
-        if (index.type != 5 || matched_operators.at("op_1")->inputs[0]->shape != std::vector<int>{index.elemcount()})
+        const int count = index.elemcount();
+        if (index.type != 5 || matched_operators.at("op_1")->inputs[0]->shape != std::vector<int>{count})
             return false;
 
         const int64_t* p = (const int64_t*)index.data.data();
-        for (int i = 0; i < index.elemcount(); i++)
+        for (int i = 0; i < count; i++)
         {
             if (p[i] != i)
                 return false;
