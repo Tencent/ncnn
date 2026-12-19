@@ -31,13 +31,12 @@ int InverseSpectrogram_vulkan::create_pipeline(const Option& opt)
     }
 
     {
-        pipeline_inversespectrogram = new Pipeline(vkdev);
-        pipeline_inversespectrogram->set_local_size_xyz(std::min(n_fft, 128), 1, 1);
-
-        std::vector<vk_specialization_type> specializations(3);
+        std::vector<vk_specialization_type> specializations(2);
         specializations[0].i = n_fft;
         specializations[1].i = fft_stages;
-        specializations[2].i = pipeline_inversespectrogram->local_size_x();
+
+        pipeline_inversespectrogram = new Pipeline(vkdev);
+        pipeline_inversespectrogram->set_local_size_xyz(std::min(n_fft, 128), 1, 1);
         int ret = pipeline_inversespectrogram->create(LayerShaderType::inversespectrogram, opt, specializations);
         if (ret != 0)
             return ret;
@@ -147,10 +146,11 @@ int InverseSpectrogram_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob
         bindings[2] = twiddle_data_gpu;
         bindings[3] = signal;
 
-        std::vector<vk_constant_type> constants(3);
+        std::vector<vk_constant_type> constants(4);
         constants[0].i = freqs;
         constants[1].i = (int)bottom_blob.cstep;
         constants[2].i = elempack;
+        constants[3].i = pipeline_inversespectrogram->local_size_x();
 
         VkMat dispatcher;
         dispatcher.w = pipeline_inversespectrogram->local_size_x();
