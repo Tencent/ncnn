@@ -3,8 +3,6 @@
 
 #version 450
 
-layout(constant_id = 0) const int local_size_x = 128;
-
 layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
 
 layout(push_constant) uniform parameter
@@ -18,7 +16,7 @@ layout(push_constant) uniform parameter
     int parallel;
 } p;
 
-shared vec4 partials[2][local_size_x];
+shared vec4 partials[2][128];
 
 void main()
 {
@@ -60,7 +58,8 @@ void main()
 
     // Carry the last prefix of each tile into the next tile in fp32.
     const int tid = int(gl_LocalInvocationID.x);
-    for (int i = 0; i < p.scan_size; i += local_size_x)
+    const int block_size = partials[0].length();
+    for (int i = 0; i < p.scan_size; i += block_size)
     {
         const int index = base + (i + tid) * p.scan_stride;
         vec4 v = vec4(0.f);
@@ -80,7 +79,7 @@ void main()
         barrier();
 
         int pass = 0;
-        for (int offset = 1; offset < local_size_x; offset *= 2)
+        for (int offset = 1; offset < block_size; offset *= 2)
         {
             if (tid >= offset)
                 total += partials[pass][tid - offset];
@@ -97,7 +96,7 @@ void main()
         if (i + tid < p.scan_size)
             buffer_st4(bottom_top_blob_data, index, afpvec4(sum + v));
 
-        sum += partials[pass][local_size_x - 1];
+        sum += partials[pass][block_size - 1];
         barrier();
     }
 }

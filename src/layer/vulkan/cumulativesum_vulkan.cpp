@@ -18,11 +18,10 @@ CumulativeSum_vulkan::CumulativeSum_vulkan()
 
 int CumulativeSum_vulkan::create_pipeline(const Option& opt)
 {
+    std::vector<vk_specialization_type> specializations(0);
+
     pipeline_cumulativesum = new Pipeline(vkdev);
     pipeline_cumulativesum->set_local_size_xyz(128, 1, 1);
-
-    std::vector<vk_specialization_type> specializations(1);
-    specializations[0].i = pipeline_cumulativesum->local_size_x();
     int ret = pipeline_cumulativesum->create(LayerShaderType::cumulativesum, opt, specializations);
     if (ret != 0)
         return ret;
