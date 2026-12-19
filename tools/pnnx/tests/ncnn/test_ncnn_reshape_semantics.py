@@ -175,14 +175,6 @@ def test_flatten(pt2, name, model, shapes, batch_axis, expected_params):
     fields = reshapes[0]
     param_start = 4 + int(fields[2]) + int(fields[3])
     params = dict(x.split("=", 1) for x in fields[param_start:])
-    if pt2:
-        # pt2 preserves symbolic products even if both samples flatten to six
-        if name == "static_flatten":
-            expected_params = {"6": '"4,*(0c,0h)"'}
-        if name == "mixed_flatten":
-            expected_params = {"6": '"0w,*(0c,0h)"'}
-        if name == "batch_flatten":
-            expected_params = {"6": '"0w,4,*(0c,0n)"', "12": "0", "13": "0"}
     if params != expected_params:
         print(name, "unexpected flatten parameters", params)
         return False
@@ -247,12 +239,15 @@ def test(pt2):
         if not run_case(pt2, name, model, shapes, input_batch_axes, output_batch_axes):
             return False
 
-    # varying input dimensions can still produce a static flattened dimension
-    if not test_flatten(pt2, "static_flatten", PartialFlatten(), [((2, 3, 4),), ((3, 2, 4),), ((1, 6, 4),)], 233, {"0": "4", "1": "6"}):
+    # pt2 preserves symbolic products even if both samples flatten to six
+    expected_params = {"6": '"4,*(0c,0h)"'} if pt2 else {"0": "4", "1": "6"}
+    if not test_flatten(pt2, "static_flatten", PartialFlatten(), [((2, 3, 4),), ((3, 2, 4),), ((1, 6, 4),)], 233, expected_params):
         return False
-    if not test_flatten(pt2, "mixed_flatten", PartialFlatten(), [((2, 3, 4),), ((3, 2, 5),), ((1, 6, 7),)], 233, {"6": '"0w,6"'}):
+    expected_params = {"6": '"0w,*(0c,0h)"'} if pt2 else {"6": '"0w,6"'}
+    if not test_flatten(pt2, "mixed_flatten", PartialFlatten(), [((2, 3, 4),), ((3, 2, 5),), ((1, 6, 7),)], 233, expected_params):
         return False
-    if not test_flatten(pt2, "batch_flatten", BatchFlatten(), [((2, 3, 4, 5),), ((3, 2, 4, 7),), ((1, 6, 4, 9),)], 0, {"6": '"0w,4,6"', "12": "0", "13": "0"}):
+    expected_params = {"6": '"0w,4,*(0c,0n)"', "12": "0", "13": "0"} if pt2 else {"6": '"0w,4,6"', "12": "0", "13": "0"}
+    if not test_flatten(pt2, "batch_flatten", BatchFlatten(), [((2, 3, 4, 5),), ((3, 2, 4, 7),), ((1, 6, 4, 9),)], 0, expected_params):
         return False
 
     return test_unsupported_reference(pt2)

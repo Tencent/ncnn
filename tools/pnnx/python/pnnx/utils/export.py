@@ -39,8 +39,20 @@ def export(model, ptpath, inputs = None, inputs2 = None, input_shapes = None, in
                                    for x, shape in zip(args, input_shapes2))
 
             # export specializes dimensions of size zero or one
-            if inputs2 is not None and any(x.shape[i] < 2 for x, dims in zip(args, dynamic_shapes) for i in dims):
-                args = args2
+            if any(x.shape[i] < 2 for x, dims in zip(args, dynamic_shapes) for i in dims):
+                if inputs2 is not None and all(x.shape[i] >= 2 for x, dims in zip(args2, dynamic_shapes) for i in dims):
+                    args = args2
+                else:
+                    samples = []
+                    for x, shape, dims in zip(args, input_shapes2, dynamic_shapes):
+                        size = list(x.shape)
+                        for i in dims:
+                            if size[i] < 2:
+                                size[i] = max(2, shape[i])
+                        if size != list(x.shape):
+                            x = x.expand(size).contiguous() if x.numel() else x.new_zeros(size)
+                        samples.append(x)
+                    args = tuple(samples)
 
         ep = torch.export.export(model, args, dynamic_shapes=dynamic_shapes)
         torch.export.save(ep, ptpath)

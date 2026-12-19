@@ -144,7 +144,7 @@ def convert(ptpath, inputs = None, inputs2 = None, input_shapes = None, input_ty
         if not (fp16 is True):
             command_list.append("fp16=0")
 
-    subprocess.run(command_list, stdout=subprocess.PIPE, text=True, cwd=os.getcwd())
+    subprocess.run(command_list, stdout=subprocess.PIPE, text=True, cwd=os.getcwd(), check=True)
 
     # return pnnx model
     if pnnxpy is None:

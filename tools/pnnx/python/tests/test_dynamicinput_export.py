@@ -59,3 +59,13 @@ def test_export_pt2_shapes():
     net_pnnx = pnnx.export(net, "test_F_relu_batch.pt2", x, x2)
     assert torch.equal(net(x), net_pnnx(x))
     assert torch.equal(net(x2), net_pnnx(x2))
+
+    net_pnnx = pnnx.export(net, "test_F_relu_batch_shapes.pt2", input_shapes=[1, 16], input_types="f32",
+                           input_shapes2=[3, 16], input_types2="f32")
+    assert torch.equal(net(x), net_pnnx(x))
+    assert torch.equal(net(x2), net_pnnx(x2))
+
+    x2 = torch.rand(3, 1)
+    net_pnnx = pnnx.export(net, "test_F_relu_mixed.pt2", x, x2)
+    for t in (x, x2, torch.rand(4, 8)):
+        assert torch.equal(net(t), net_pnnx(t))

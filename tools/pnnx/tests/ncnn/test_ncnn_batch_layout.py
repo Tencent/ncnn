@@ -538,7 +538,7 @@ def has_batch_reshape_param(name, input_axis=0, output_axis=0, layer_prefix=None
     return False
 
 
-def run_model(pt2, name, net, inputs, inputs2=None, input_batch_axes=(0,), output_batch_axes=(0,)):
+def run_model(pt2, name, net, inputs, inputs2=None, input_batch_axes=(0,), output_batch_axes=(0,), defer_guards=False):
     net.eval()
 
     if not isinstance(inputs, tuple):
@@ -548,8 +548,6 @@ def run_model(pt2, name, net, inputs, inputs2=None, input_batch_axes=(0,), outpu
 
     if pt2:
         dynamic_shapes = tuple({i: torch.export.Dim.AUTO for i in range(x.dim()) if x.shape[i] != y.shape[i]} for x, y in zip(inputs, inputs2)) if inputs2 is not None else None
-        # keep the reshape_as product constraint in the graph
-        defer_guards = isinstance(net, ModelSameBatchAxisReshapeCompat)
         ep = torch.export.export(net, inputs, dynamic_shapes=dynamic_shapes, prefer_deferred_runtime_asserts_over_guards=defer_guards)
         torch.export.save(ep, name + ".pt2")
     else:
@@ -770,7 +768,8 @@ def test(pt2):
     x2 = torch.rand(4, 3, 6, 7)
     y2 = torch.rand(4, 3, 42)
     name = "test_ncnn_batch_layout_same_batch_axis_reshape_compat"
-    if not run_model(pt2, name, ModelSameBatchAxisReshapeCompat(), (x, y), (x2, y2), input_batch_axes=(0, 233), output_batch_axes=(0, 0, 0)):
+    # keep the reshape_as product constraint in the graph
+    if not run_model(pt2, name, ModelSameBatchAxisReshapeCompat(), (x, y), (x2, y2), input_batch_axes=(0, 233), output_batch_axes=(0, 0, 0), defer_guards=True):
         return False
     if not has_batch_reshape_param(name):
         return False
