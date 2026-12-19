@@ -514,10 +514,11 @@ static int bind_operator(const JsonValue& node, const c10::FunctionSchema& schem
 // torchvision operators are not registered in standalone libtorch
 static int bind_torchvision_operator(const JsonValue& node, const std::string& target, Pt2Operator& op)
 {
+    const auto tensor = c10::TensorType::get();
+    const auto integer = c10::IntType::get();
+
     if (target == "torch.ops.torchvision.roi_align.default")
     {
-        const auto tensor = c10::TensorType::get();
-        const auto integer = c10::IntType::get();
         op.type = "torchvision::roi_align";
         std::vector<c10::Argument> arguments;
         arguments.emplace_back("input", tensor);
@@ -532,8 +533,6 @@ static int bind_torchvision_operator(const JsonValue& node, const std::string& t
     }
     if (target == "torch.ops.torchvision.deform_conv2d.default")
     {
-        const auto tensor = c10::TensorType::get();
-        const auto integer = c10::IntType::get();
         op.type = "torchvision::deform_conv2d";
         std::vector<c10::Argument> arguments;
         arguments.emplace_back("input", tensor);

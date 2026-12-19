@@ -265,7 +265,7 @@ public:
     const char* match_pattern_graph() const
     {
         return R"PNNXIR(7767517
-5 5
+5 4
 pnnx.Input              input_0     0 1 query
 pnnx.Input              input_1     0 1 key
 pnnx.Input              input_2     0 1 value
@@ -317,7 +317,7 @@ public:
     const char* match_pattern_graph() const
     {
         return R"PNNXIR(7767517
-6 6
+6 5
 pnnx.Input              input_0     0 1 query
 pnnx.Input              input_1     0 1 key
 pnnx.Input              input_2     0 1 value
@@ -344,7 +344,7 @@ public:
     const char* match_pattern_graph() const
     {
         return R"PNNXIR(7767517
-5 5
+5 4
 pnnx.Input              input_0     0 1 query
 pnnx.Input              input_1     0 1 key
 pnnx.Input              input_2     0 1 value
@@ -380,7 +380,7 @@ public:
     const char* match_pattern_graph() const
     {
         return R"PNNXIR(7767517
-6 6
+6 5
 pnnx.Input              input_0     0 1 query
 pnnx.Input              input_1     0 1 key
 pnnx.Input              input_2     0 1 value
@@ -418,7 +418,7 @@ public:
     const char* match_pattern_graph() const
     {
         return R"PNNXIR(7767517
-7 7
+7 6
 pnnx.Input              input_0     0 1 query
 pnnx.Input              input_1     0 1 key
 pnnx.Input              input_2     0 1 value
@@ -438,7 +438,7 @@ public:
     const char* match_pattern_graph() const
     {
         return R"PNNXIR(7767517
-8 8
+8 7
 pnnx.Input              input_0     0 1 query
 pnnx.Input              input_1     0 1 key
 pnnx.Input              input_2     0 1 value

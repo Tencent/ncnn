@@ -181,17 +181,17 @@ static void fold_split(Graph& graph, Operator* unpack, const std::set<const Oper
         return;
 
     int remaining = weight.shape[0];
-    size_t j = 0;
-    for (; j < sizes.size(); j++)
+    for (size_t j = 0; j < sizes.size(); j++)
     {
         Operand* out = unpack->outputs[j];
         std::vector<int> shape = weight.shape;
         shape[0] = sizes[j];
         if (sizes[j] <= 0 || sizes[j] > remaining || shape != out->shape || mutable_inputs.count(out))
-            break;
+            return;
+
         remaining -= sizes[j];
     }
-    if (j != sizes.size() || remaining != 0)
+    if (remaining != 0)
         return;
 
     size_t offset = 0;

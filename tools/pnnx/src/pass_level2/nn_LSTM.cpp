@@ -18,7 +18,7 @@ pnnx.Input              input_1     0 1 hx
 pnnx.Input              input_2     0 1 weights
 prim::Constant          op_0        0 1 has_biases value=%has_biases
 prim::Constant          op_1        0 1 num_layers value=%num_layers
-prim::Constant          op_2        0 1 dropout value=%dropout
+prim::Constant          op_2        0 1 dropout value=*
 prim::Constant          op_3        0 1 train value=False
 prim::Constant          op_4        0 1 bidirectional value=%bidirectional
 prim::Constant          op_5        0 1 batch_first value=%batch_first

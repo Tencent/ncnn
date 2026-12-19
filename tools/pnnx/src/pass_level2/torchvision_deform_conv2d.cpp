@@ -23,8 +23,8 @@ prim::Constant          op_2        0 1 pad_h value=%pad_h
 prim::Constant          op_3        0 1 pad_w value=%pad_w
 prim::Constant          op_4        0 1 dilation_h value=%dilation_h
 prim::Constant          op_5        0 1 dilation_w value=%dilation_w
-prim::Constant          op_6        0 1 groups value=%groups
-prim::Constant          op_7        0 1 offset_groups value=%offset_groups
+prim::Constant          op_6        0 1 groups value=*
+prim::Constant          op_7        0 1 offset_groups value=*
 prim::Constant          op_8        0 1 use_mask value=%use_mask
 torchvision::deform_conv2d op_9     14 1 input weight offset mask bias stride_h stride_w pad_h pad_w dilation_h dilation_w groups offset_groups use_mask out
 pnnx.Output             output      1 0 out
