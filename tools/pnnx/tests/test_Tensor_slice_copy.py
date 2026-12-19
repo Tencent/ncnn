@@ -41,23 +41,25 @@ def test():
 
     a = net(x, y, z, w)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z, w))
-    mod.save("test_Tensor_slice_copy.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_Tensor_slice_copy.pt inputshape=[18,15,19,20],[15,19,20],[19,20],[120]")
 
-    # pnnx inference
-    import test_Tensor_slice_copy_pnnx
-    b = test_Tensor_slice_copy_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z, w))
+        mod.save("test_Tensor_slice_copy.pt")
 
-    if len(a) != len(b):
-        return False
-    for a0, b0 in zip(a, b):
-        if not torch.equal(a0, b0):
+        # torchscript to pnnx
+        os.system("../src/pnnx test_Tensor_slice_copy.pt inputshape=[18,15,19,20],[15,19,20],[19,20],[120]")
+
+        # pnnx inference
+        import test_Tensor_slice_copy_pnnx
+        b = test_Tensor_slice_copy_pnnx.test_inference()
+
+        if len(a) != len(b):
             return False
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

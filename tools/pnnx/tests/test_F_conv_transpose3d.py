@@ -35,20 +35,22 @@ def test():
 
     a0, a1 = net(x, w0, w1, b1, y)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, w0, w1, b1, y))
-    mod.save("test_F_conv_transpose3d.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_F_conv_transpose3d.pt inputshape=[1,12,10,12,14],[12,16,3,2,3],[16,8,5,4,5],[16],[1,6,4,5,6]")
 
-    # pnnx inference
-    import test_F_conv_transpose3d_pnnx
-    b0, ts_b1 = test_F_conv_transpose3d_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, w0, w1, b1, y))
+        mod.save("test_F_conv_transpose3d.pt")
 
-    if not (torch.equal(a0, b0) and torch.equal(a1, ts_b1)):
-        return False
+        # torchscript to pnnx
+        os.system("../src/pnnx test_F_conv_transpose3d.pt inputshape=[1,12,10,12,14],[12,16,3,2,3],[16,8,5,4,5],[16],[1,6,4,5,6]")
+
+        # pnnx inference
+        import test_F_conv_transpose3d_pnnx
+        b0, ts_b1 = test_F_conv_transpose3d_pnnx.test_inference()
+
+        if not (torch.equal(a0, b0) and torch.equal(a1, ts_b1)):
+            return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

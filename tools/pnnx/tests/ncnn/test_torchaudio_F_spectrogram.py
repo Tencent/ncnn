@@ -34,21 +34,41 @@ def test():
 
     a = net(x, y)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y))
-    mod.save("test_torchaudio_F_spectrogram.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_torchaudio_F_spectrogram.pt inputshape=[2560],[1000]")
 
-    # ncnn inference
-    import test_torchaudio_F_spectrogram_ncnn
-    b = test_torchaudio_F_spectrogram_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y))
+        mod.save("test_torchaudio_F_spectrogram.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-3, 1e-3):
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_torchaudio_F_spectrogram.pt inputshape=[2560],[1000]")
+
+        # ncnn inference
+        import test_torchaudio_F_spectrogram_ncnn
+        b = test_torchaudio_F_spectrogram_ncnn.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-3, 1e-3):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export exported program
+        ep = torch.export.export(net, (x, y))
+        torch.export.save(ep, "test_torchaudio_F_spectrogram_export.pt2")
+
+        # exported program to pnnx
+        if os.system("../../src/pnnx test_torchaudio_F_spectrogram_export.pt2 inputshape=[2560],[1000]") != 0:
             return False
+
+        # ncnn inference
+        import test_torchaudio_F_spectrogram_export_ncnn
+        b = test_torchaudio_F_spectrogram_export_ncnn.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-3, 1e-3):
+                return False
+
     return True
 
 if __name__ == "__main__":

@@ -66,20 +66,22 @@ def test():
 
     a = net(x)
 
-    # export torchscript
-    mod = torch.jit.trace(net, x)
-    mod.save("test_pnnx_fuse_conv3d_batchnorm3d.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_pnnx_fuse_conv3d_batchnorm3d.pt inputshape=[1,12,64,64,64]")
 
-    # pnnx inference
-    import test_pnnx_fuse_conv3d_batchnorm3d_pnnx
-    b = test_pnnx_fuse_conv3d_batchnorm3d_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, x)
+        mod.save("test_pnnx_fuse_conv3d_batchnorm3d.pt")
 
-    if not (torch.allclose(a, b, 1e-4, 1e-4)):
-        return False
+        # torchscript to pnnx
+        os.system("../src/pnnx test_pnnx_fuse_conv3d_batchnorm3d.pt inputshape=[1,12,64,64,64]")
+
+        # pnnx inference
+        import test_pnnx_fuse_conv3d_batchnorm3d_pnnx
+        b = test_pnnx_fuse_conv3d_batchnorm3d_pnnx.test_inference()
+
+        if not (torch.allclose(a, b, 1e-4, 1e-4)):
+            return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

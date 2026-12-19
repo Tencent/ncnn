@@ -28,21 +28,41 @@ def test():
 
     a = net(x, q)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, q))
-    mod.save("test_F_unfold.pt")
-
-    # torchscript to ncnn
     import os
-    os.system("../../src/pnnx test_F_unfold.pt inputshape=[1,12,64,64],[2,12,64,64]")
 
-    # ncnn inference
-    import test_F_unfold_ncnn
-    b = test_F_unfold_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, q))
+        mod.save("test_F_unfold.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        # torchscript to ncnn
+        os.system("../../src/pnnx test_F_unfold.pt inputshape=[1,12,64,64],[2,12,64,64]")
+
+        # ncnn inference
+        import test_F_unfold_ncnn
+        b = test_F_unfold_ncnn.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export exported program
+        ep = torch.export.export(net, (x, q))
+        torch.export.save(ep, "test_F_unfold_export.pt2")
+
+        # exported program to ncnn
+        if os.system("../../src/pnnx test_F_unfold_export.pt2 inputshape=[1,12,64,64],[2,12,64,64]") != 0:
             return False
+
+        # ncnn inference
+        import test_F_unfold_export_ncnn
+        b = test_F_unfold_export_ncnn.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
     return True
 
 if __name__ == "__main__":

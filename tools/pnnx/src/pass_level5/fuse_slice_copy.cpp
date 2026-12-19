@@ -243,6 +243,49 @@ void fuse_slice_copy(Graph& graph)
             break;
     }
 
+    // concatenate two adjacent writes covering a new tensor
+    for (Operator* op : graph.ops)
+    {
+        if (op->type != "pnnx.SliceCopy" || op->inputs.size() != 2)
+            continue;
+
+        Operator* first = op->inputs[0]->producer;
+        if (first->type != "pnnx.SliceCopy" || first->inputs.size() != 2 || first->inputs[0]->producer->type != "Tensor.new_empty")
+            continue;
+
+        std::vector<SliceIndex> a;
+        std::vector<SliceIndex> b;
+        if (!get_slice_indices(first, a) || !get_slice_indices(op, b) || a.size() != 1 || b.size() != 1)
+            continue;
+        const int dim = a[0].dim;
+        if (dim != b[0].dim || a[0].step != 1 || b[0].step != 1 || a[0].start != 0 || a[0].end != b[0].start || b[0].end != INT_MAX)
+            continue;
+
+        Operand* x = first->inputs[1];
+        Operand* y = op->inputs[1];
+        const Operand* dst = first->inputs[0];
+        if (x->type != dst->type || y->type != dst->type || a[0].end <= 0 || a[0].end >= dst->shape[dim])
+            continue;
+
+        std::vector<int> shape = dst->shape;
+        if (std::find(shape.begin(), shape.end(), -1) != shape.end())
+            continue;
+        shape[dim] = a[0].end;
+        if (x->shape != shape)
+            continue;
+        shape[dim] = dst->shape[dim] - a[0].end;
+        if (y->shape != shape)
+            continue;
+
+        op->inputs[0]->remove_consumer(op);
+        op->inputs[0] = x;
+        x->consumers.push_back(op);
+        op->inputnames.clear();
+        op->type = "torch.cat";
+        op->params.clear();
+        op->params["dim"] = dim;
+    }
+
     const std::vector<Operator*> copies = graph.ops;
     for (Operator* op : copies)
     {

@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -61,21 +62,41 @@ def test():
 
     a = net(a0, a1, b0, b1, c0, c1, d0, d1, e0, e1, f0, f1, g0, g1, h0, h1, i0, i1, j0, j1, k0, k1, l0, l1, q0, q1)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (a0, a1, b0, b1, c0, c1, d0, d1, e0, e1, f0, f1, g0, g1, h0, h1, i0, i1, j0, j1, k0, k1, l0, l1, q0, q1))
-    mod.save("test_ncnn_fuse_transpose_matmul.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_ncnn_fuse_transpose_matmul.pt inputshape=[14],[6,14],[13],[7,4,13],[15],[5,7,9,15],[23,14],[25,14],[4,5],[10,40,5],[14,6],[2,4,20,6],[10,23,14],[5,14],[7,8,13,14],[35,14],[10,23,14],[10,5,14],[10,13,18],[3,1,8,18],[1,5,23,11],[8,1,9,11],[6,9,13,14],[6,9,15,14],[2,3,5,7],[2,3,4,7]")
 
-    # ncnn inference
-    import test_ncnn_fuse_transpose_matmul_ncnn
-    b = test_ncnn_fuse_transpose_matmul_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (a0, a1, b0, b1, c0, c1, d0, d1, e0, e1, f0, f1, g0, g1, h0, h1, i0, i1, j0, j1, k0, k1, l0, l1, q0, q1))
+        mod.save("test_ncnn_fuse_transpose_matmul.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_ncnn_fuse_transpose_matmul.pt inputshape=[14],[6,14],[13],[7,4,13],[15],[5,7,9,15],[23,14],[25,14],[4,5],[10,40,5],[14,6],[2,4,20,6],[10,23,14],[5,14],[7,8,13,14],[35,14],[10,23,14],[10,5,14],[10,13,18],[3,1,8,18],[1,5,23,11],[8,1,9,11],[6,9,13,14],[6,9,15,14],[2,3,5,7],[2,3,4,7]")
+
+        # ncnn inference
+        import test_ncnn_fuse_transpose_matmul_ncnn
+        b = test_ncnn_fuse_transpose_matmul_ncnn.test_inference()
+
+        for a0, ts_b0 in zip(a, b):
+            if not torch.allclose(a0, ts_b0, 1e-4, 1e-4):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export exported program
+        ep = torch.export.export(net, (a0, a1, b0, b1, c0, c1, d0, d1, e0, e1, f0, f1, g0, g1, h0, h1, i0, i1, j0, j1, k0, k1, l0, l1, q0, q1))
+        torch.export.save(ep, "test_ncnn_fuse_transpose_matmul_export.pt2")
+
+        # exported program to pnnx
+        if os.system("../../src/pnnx test_ncnn_fuse_transpose_matmul_export.pt2 inputshape=[14],[6,14],[13],[7,4,13],[15],[5,7,9,15],[23,14],[25,14],[4,5],[10,40,5],[14,6],[2,4,20,6],[10,23,14],[5,14],[7,8,13,14],[35,14],[10,23,14],[10,5,14],[10,13,18],[3,1,8,18],[1,5,23,11],[8,1,9,11],[6,9,13,14],[6,9,15,14],[2,3,5,7],[2,3,4,7]") != 0:
             return False
+
+        # ncnn inference
+        import test_ncnn_fuse_transpose_matmul_export_ncnn
+        b = test_ncnn_fuse_transpose_matmul_export_ncnn.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
     return True
 
 if __name__ == "__main__":

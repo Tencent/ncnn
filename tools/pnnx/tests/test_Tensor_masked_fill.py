@@ -25,20 +25,22 @@ def test():
 
     a = net(x, y)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y))
-    mod.save("test_Tensor_masked_fill.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_Tensor_masked_fill.pt inputshape=[6,16],[6,16]")
 
-    # pnnx inference
-    import test_Tensor_masked_fill_pnnx
-    b = test_Tensor_masked_fill_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y))
+        mod.save("test_Tensor_masked_fill.pt")
 
-    if not torch.equal(a, b):
-        return False
+        # torchscript to pnnx
+        os.system("../src/pnnx test_Tensor_masked_fill.pt inputshape=[6,16],[6,16]")
+
+        # pnnx inference
+        import test_Tensor_masked_fill_pnnx
+        b = test_Tensor_masked_fill_pnnx.test_inference()
+
+        if not torch.equal(a, b):
+            return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

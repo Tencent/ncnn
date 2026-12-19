@@ -34,23 +34,25 @@ def test():
 
     a = net(a0, a1, a2, b0, b1, b2, c1)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (a0, a1, a2, b0, b1, b2, c1))
-    mod.save("test_torch_addmm.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_torch_addmm.pt inputshape=[13,1],[13,16],[16,23],[7,33],[7,26],[26,33],[16,48]")
 
-    # pnnx inference
-    import test_torch_addmm_pnnx
-    b = test_torch_addmm_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (a0, a1, a2, b0, b1, b2, c1))
+        mod.save("test_torch_addmm.pt")
 
-    if len(a) != len(b):
-        return False
-    for a_out, b_out in zip(a, b):
-        if not torch.equal(a_out, b_out):
+        # torchscript to pnnx
+        os.system("../src/pnnx test_torch_addmm.pt inputshape=[13,1],[13,16],[16,23],[7,33],[7,26],[26,33],[16,48]")
+
+        # pnnx inference
+        import test_torch_addmm_pnnx
+        b = test_torch_addmm_pnnx.test_inference()
+
+        if len(a) != len(b):
             return False
+        for a_out, b_out in zip(a, b):
+            if not torch.equal(a_out, b_out):
+                return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

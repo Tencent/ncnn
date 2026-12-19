@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -42,21 +43,41 @@ def test():
 
     a = net(x, y, z, w, q)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z, w, q))
-    mod.save("test_Tensor_slice_copy.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_Tensor_slice_copy.pt inputshape=[18,15,19,20],[15,19,20],[19,20],[120],[2,3,6,12]")
 
-    # ncnn inference
-    import test_Tensor_slice_copy_ncnn
-    b = test_Tensor_slice_copy_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z, w, q))
+        mod.save("test_Tensor_slice_copy.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_Tensor_slice_copy.pt inputshape=[18,15,19,20],[15,19,20],[19,20],[120],[2,3,6,12]")
+
+        # ncnn inference
+        import test_Tensor_slice_copy_ncnn
+        b = test_Tensor_slice_copy_ncnn.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export exported program
+        ep = torch.export.export(net, (x, y, z, w, q))
+        torch.export.save(ep, "test_Tensor_slice_copy_export.pt2")
+
+        # exported program to pnnx
+        if os.system("../../src/pnnx test_Tensor_slice_copy_export.pt2 inputshape=[18,15,19,20],[15,19,20],[19,20],[120],[2,3,6,12]") != 0:
             return False
+
+        # ncnn inference
+        import test_Tensor_slice_copy_export_ncnn
+        b = test_Tensor_slice_copy_export_ncnn.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
     return True
 
 if __name__ == "__main__":

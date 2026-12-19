@@ -50,20 +50,21 @@ def run_case(name, model, shapes):
             data.append(torch.arange(count, dtype=torch.float32).reshape(shape))
         inputs.append(tuple(data))
 
-    torch.jit.trace(model, inputs[0]).save(name + ".pt")
     # conversion samples cover the dynamic extents used by the third sample
     shape0 = ",".join(str(list(s)).replace(" ", "") for s in shapes[0])
     shape1 = ",".join(str(list(s)).replace(" ", "") for s in shapes[1])
-    pnnxcmd = "../src/pnnx " + name + ".pt inputshape=" + shape0 + " inputshape2=" + shape1
-    if os.system(pnnxcmd) != 0:
-        return False
-
-    pnnxpy = __import__(name + "_pnnx")
-    converted = pnnxpy.Model().eval()
-    for data in inputs:
-        if not compare(model(*data), converted(*data)):
-            print(name, "pnnx inputs", [tuple(x.shape) for x in data])
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        torch.jit.trace(model, inputs[0]).save(name + ".pt")
+        pnnxcmd = "../src/pnnx " + name + ".pt inputshape=" + shape0 + " inputshape2=" + shape1
+        if os.system(pnnxcmd) != 0:
             return False
+
+        pnnxpy = __import__(name + "_pnnx")
+        converted = pnnxpy.Model().eval()
+        for data in inputs:
+            if not compare(model(*data), converted(*data)):
+                print(name, "pnnx inputs", [tuple(x.shape) for x in data])
+                return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
@@ -105,7 +106,7 @@ def test():
     for name, model, shapes in cases:
         if not run_case(name, model, shapes):
             return False
-        if name == "static_infer":
+        if name == "static_infer" and version.parse(torch.__version__) < version.parse('2.16'):
             with open("test_pnnx_reshape_semantics_" + name + ".pnnx.param") as f:
                 reshapes = [line for line in f if line.startswith("Tensor.reshape ")]
             if len(reshapes) != 1 or "shape=(2,12)" not in reshapes[0]:

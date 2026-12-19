@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -68,21 +69,41 @@ def test():
 
     a = net(x, y)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y))
-    mod.save("test_nn_GRU.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_nn_GRU.pt inputshape=[1,10,32],[1,12,25]")
 
-    # ncnn inference
-    import test_nn_GRU_ncnn
-    b = test_nn_GRU_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y))
+        mod.save("test_nn_GRU.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-3, 1e-3):
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_nn_GRU.pt inputshape=[1,10,32],[1,12,25]")
+
+        # ncnn inference
+        import test_nn_GRU_ncnn
+        b = test_nn_GRU_ncnn.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-3, 1e-3):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export exported program
+        ep = torch.export.export(net, (x, y))
+        torch.export.save(ep, "test_nn_GRU_export.pt2")
+
+        # exported program to pnnx
+        if os.system("../../src/pnnx test_nn_GRU_export.pt2 inputshape=[1,10,32],[1,12,25]") != 0:
             return False
+
+        # ncnn inference
+        import test_nn_GRU_export_ncnn
+        b = test_nn_GRU_export_ncnn.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-3, 1e-3):
+                return False
+
     return test_batch()
 
 def test_batch():
@@ -95,21 +116,41 @@ def test_batch():
 
     a = net(x, y)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y))
-    mod.save("test_nn_GRU_batch.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_nn_GRU_batch.pt inputshape=[2,4,8],[2,5,7]")
 
-    # ncnn inference
-    import test_nn_GRU_batch_ncnn
-    b = test_nn_GRU_batch_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y))
+        mod.save("test_nn_GRU_batch.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-3, 1e-3):
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_nn_GRU_batch.pt inputshape=[2,4,8],[2,5,7]")
+
+        # ncnn inference
+        import test_nn_GRU_batch_ncnn
+        b = test_nn_GRU_batch_ncnn.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-3, 1e-3):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export exported program
+        ep = torch.export.export(net, (x, y))
+        torch.export.save(ep, "test_nn_GRU_batch_export.pt2")
+
+        # exported program to pnnx
+        if os.system("../../src/pnnx test_nn_GRU_batch_export.pt2 inputshape=[2,4,8],[2,5,7]") != 0:
             return False
+
+        # ncnn inference
+        import test_nn_GRU_batch_export_ncnn
+        b = test_nn_GRU_batch_export_ncnn.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-3, 1e-3):
+                return False
+
     return True
 
 if __name__ == "__main__":

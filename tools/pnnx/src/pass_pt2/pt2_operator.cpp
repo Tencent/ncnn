@@ -520,6 +520,28 @@ int bind_pt2_operator(const JsonValue& node, Pt2Operator& op)
         fprintf(stderr, "pnnx: pt2 operator: pt2 node target must be a string\n");
         return -1;
     }
+    // torchvision operators are not registered in standalone libtorch
+    if (target->s == "torch.ops.torchvision.roi_align.default")
+    {
+        const auto tensor = c10::TensorType::get();
+        const auto integer = c10::IntType::get();
+        op.type = "torchvision::roi_align";
+        const c10::FunctionSchema schema(op.type, "",
+        {{"input", tensor}, {"rois", tensor}, {"spatial_scale", c10::FloatType::get()}, {"pooled_height", integer}, {"pooled_width", integer}, {"sampling_ratio", integer}, {"aligned", c10::BoolType::get()}},
+        {{"", tensor}});
+        return bind_operator(node, schema, op);
+    }
+    if (target->s == "torch.ops.torchvision.deform_conv2d.default")
+    {
+        const auto tensor = c10::TensorType::get();
+        const auto integer = c10::IntType::get();
+        op.type = "torchvision::deform_conv2d";
+        const c10::FunctionSchema schema(op.type, "",
+        {{"input", tensor}, {"weight", tensor}, {"offset", tensor}, {"mask", tensor}, {"bias", tensor}, {"stride_h", integer}, {"stride_w", integer}, {"pad_h", integer}, {"pad_w", integer}, {"dilation_h", integer}, {"dilation_w", integer}, {"groups", integer}, {"offset_groups", integer}, {"use_mask", c10::BoolType::get()}},
+        {{"", tensor}});
+        return bind_operator(node, schema, op);
+    }
+
     const std::string prefix = "torch.ops.aten.";
     const size_t dot = target->s.rfind('.');
     if (target->s.compare(0, prefix.size(), prefix) != 0 || dot < prefix.size()

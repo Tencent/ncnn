@@ -98,27 +98,29 @@ def test():
 
     a = net(xq, xk, xv, z, zmask, yq, yk, yv, ymask, ymask2)
 
-    # export torchscript
-    print(torch.__version__)
-    if version.parse(torch.__version__) >= version.parse('1.12.0'):
-        mod = torch.jit.trace(net, (xq, xk, xv, z, zmask, yq, yk, yv, ymask, ymask2), check_trace=False)
-    else:
-        mod = torch.jit.trace(net, (xq, xk, xv, z, zmask, yq, yk, yv, ymask, ymask2))
-    mod.save("test_nn_MultiheadAttention.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_nn_MultiheadAttention.pt inputshape=[20,1,64],[20,1,64],[20,1,64],[30,1,32],[30,30],[15,1,40],[24,1,30],[24,1,20],[15,24],[10,15,24]")
 
-    # pnnx inference
-    import test_nn_MultiheadAttention_pnnx
-    b = test_nn_MultiheadAttention_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        print(torch.__version__)
+        if version.parse(torch.__version__) >= version.parse('1.12.0'):
+            mod = torch.jit.trace(net, (xq, xk, xv, z, zmask, yq, yk, yv, ymask, ymask2), check_trace=False)
+        else:
+            mod = torch.jit.trace(net, (xq, xk, xv, z, zmask, yq, yk, yv, ymask, ymask2))
+        mod.save("test_nn_MultiheadAttention.pt")
 
-    if len(a) != len(b):
-        return False
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        # torchscript to pnnx
+        os.system("../src/pnnx test_nn_MultiheadAttention.pt inputshape=[20,1,64],[20,1,64],[20,1,64],[30,1,32],[30,30],[15,1,40],[24,1,30],[24,1,20],[15,24],[10,15,24]")
+
+        # pnnx inference
+        import test_nn_MultiheadAttention_pnnx
+        b = test_nn_MultiheadAttention_pnnx.test_inference()
+
+        if len(a) != len(b):
             return False
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

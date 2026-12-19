@@ -42,23 +42,25 @@ def test():
 
     a = net(x, y)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y))
-    mod.save("test_nn_LSTM.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_nn_LSTM.pt inputshape=[10,1,32],[1,12,25]")
 
-    # pnnx inference
-    import test_nn_LSTM_pnnx
-    b = test_nn_LSTM_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y))
+        mod.save("test_nn_LSTM.pt")
 
-    if len(a) != len(b):
-        return False
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        # torchscript to pnnx
+        os.system("../src/pnnx test_nn_LSTM.pt inputshape=[10,1,32],[1,12,25]")
+
+        # pnnx inference
+        import test_nn_LSTM_pnnx
+        b = test_nn_LSTM_pnnx.test_inference()
+
+        if len(a) != len(b):
             return False
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

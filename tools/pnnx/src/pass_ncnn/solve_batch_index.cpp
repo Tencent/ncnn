@@ -11,6 +11,9 @@ namespace ncnn {
 
 static bool is_known_operator_with_batch_index_0(const Operator* op)
 {
+    if (op->type == "F.pad" && op->inputs[0]->shape.size() == 5 && op->has_param("pad") && op->params.at("pad").ai.size() == 6)
+        return true;
+
     static const char* operator_with_batch_index_0[] = {
         "F.adaptive_avg_pool1d",
         "F.adaptive_avg_pool2d",

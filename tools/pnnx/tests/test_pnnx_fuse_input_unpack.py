@@ -30,21 +30,23 @@ def test():
 
     a = net(x, y, z)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z))
-    mod.save("test_pnnx_pnnx_fuse_input_unpack.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_pnnx_pnnx_fuse_input_unpack.pt inputshape=[2,3,4],[2,3,4],[2,3,4],[2,3,4],[2,3,4],[2,3,4]")
 
-    # pnnx inference
-    import test_pnnx_pnnx_fuse_input_unpack_pnnx
-    b = test_pnnx_pnnx_fuse_input_unpack_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z))
+        mod.save("test_pnnx_pnnx_fuse_input_unpack.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.equal(a0, b0):
-            return False
+        # torchscript to pnnx
+        os.system("../src/pnnx test_pnnx_pnnx_fuse_input_unpack.pt inputshape=[2,3,4],[2,3,4],[2,3,4],[2,3,4],[2,3,4],[2,3,4]")
+
+        # pnnx inference
+        import test_pnnx_pnnx_fuse_input_unpack_pnnx
+        b = test_pnnx_pnnx_fuse_input_unpack_pnnx.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

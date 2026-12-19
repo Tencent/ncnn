@@ -36,23 +36,25 @@ def test():
 
     a = net(x, y, z)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z))
-    mod.save("test_torch_cumsum.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_torch_cumsum.pt inputshape=[2,3,16],[5,9],[14]")
 
-    # pnnx inference
-    import test_torch_cumsum_pnnx
-    b = test_torch_cumsum_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z))
+        mod.save("test_torch_cumsum.pt")
 
-    if len(a) != len(b):
-        return False
-    for a0, b0 in zip(a, b):
-        if not torch.equal(a0, b0):
+        # torchscript to pnnx
+        os.system("../src/pnnx test_torch_cumsum.pt inputshape=[2,3,16],[5,9],[14]")
+
+        # pnnx inference
+        import test_torch_cumsum_pnnx
+        b = test_torch_cumsum_pnnx.test_inference()
+
+        if len(a) != len(b):
             return False
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

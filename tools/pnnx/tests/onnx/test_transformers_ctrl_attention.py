@@ -9,14 +9,19 @@ from packaging import version
 if version.parse(torch.__version__) < version.parse('2.1'):
     exit(0)
 
+from transformers import CTRLConfig
 from transformers.models.ctrl.modeling_ctrl import MultiHeadAttention
 
 class Model(nn.Module):
     def __init__(self):
         super(Model, self).__init__()
 
-        self.attn0 = MultiHeadAttention(d_model_size=192, num_heads=16)
-        self.attn1 = MultiHeadAttention(d_model_size=66, num_heads=11)
+        if hasattr(MultiHeadAttention, 'split_into_heads'):
+            self.attn0 = MultiHeadAttention(d_model_size=192, num_heads=16)
+            self.attn1 = MultiHeadAttention(d_model_size=66, num_heads=11)
+        else:
+            self.attn0 = MultiHeadAttention(CTRLConfig(n_embd=192, n_head=16))
+            self.attn1 = MultiHeadAttention(CTRLConfig(n_embd=66, n_head=11))
 
     def forward(self, x, y):
         out0 = self.attn0(x, x, x, mask=None, attention_mask=None, head_mask=None, use_cache=False, output_attentions=True)

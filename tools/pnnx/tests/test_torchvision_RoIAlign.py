@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import torch
+from packaging import version
 import torch.nn as nn
 import torch.nn.functional as F
 import torchvision
@@ -26,19 +27,41 @@ def test():
 
     a = net(x)
 
-    # export torchscript
-    mod = torch.jit.trace(net, x)
-    mod.save("test_torchvision_RoIAlign.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_torchvision_RoIAlign.pt inputshape=[1,12,64,64]")
 
-    # pnnx inference
-    import test_torchvision_RoIAlign_pnnx
-    b = test_torchvision_RoIAlign_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, x)
+        mod.save("test_torchvision_RoIAlign.pt")
 
-    return torch.equal(a, b)
+        # torchscript to pnnx
+        if os.system("../src/pnnx test_torchvision_RoIAlign.pt inputshape=[1,12,64,64]") != 0:
+            return False
+
+        # pnnx inference
+        import test_torchvision_RoIAlign_pnnx
+        b = test_torchvision_RoIAlign_pnnx.test_inference()
+
+        if not (torch.equal(a, b)):
+            return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export exported program
+        ep = torch.export.export(net, (x,))
+        torch.export.save(ep, "test_torchvision_RoIAlign_export.pt2")
+
+        # exported program to pnnx
+        if os.system("../src/pnnx test_torchvision_RoIAlign_export.pt2 inputshape=[1,12,64,64]") != 0:
+            return False
+
+        # pnnx inference
+        import test_torchvision_RoIAlign_export_pnnx
+        b = test_torchvision_RoIAlign_export_pnnx.test_inference()
+
+        if not (torch.equal(a, b)):
+            return False
+
+    return True
 
 if __name__ == "__main__":
     if test():

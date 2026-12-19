@@ -38,38 +38,75 @@ def test():
     inputs = (torch.rand(2, 3, 128), torch.rand(2, 3, 2, 128), torch.rand(8, 64))
     inputs2 = (torch.rand(3, 4, 160), torch.rand(3, 2, 4, 160), torch.rand(10, 80))
 
-    # export torchscript
-    mod = torch.jit.trace(net, inputs)
-    mod.save("test_torchaudio_F_spectrogram_batch.pt")
-
-    # torchscript to pnnx
     import os
-    if os.system("../../src/pnnx test_torchaudio_F_spectrogram_batch.pt inputshape=[2,3,128],[2,3,2,128],[8,64] inputshape2=[3,4,160],[3,2,4,160],[10,80] fp16=0") != 0:
-        return False
 
-    # ncnn inference
-    import ncnn
-    with ncnn.Net() as ncnn_net:
-        ncnn_net.opt.num_threads = 2
-        if ncnn_net.load_param("test_torchaudio_F_spectrogram_batch.ncnn.param") != 0 or ncnn_net.load_model("test_torchaudio_F_spectrogram_batch.ncnn.bin") != 0:
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, inputs)
+        mod.save("test_torchaudio_F_spectrogram_batch.pt")
+
+        # torchscript to pnnx
+        if os.system("../../src/pnnx test_torchaudio_F_spectrogram_batch.pt inputshape=[2,3,128],[2,3,2,128],[8,64] inputshape2=[3,4,160],[3,2,4,160],[10,80] fp16=0") != 0:
             return False
-        for input_index, args in enumerate((inputs, inputs2)):
-            a = net(*args)
-            with ncnn_net.create_extractor() as ex:
-                for i, x in enumerate(args):
-                    if ex.input("in%d" % i, ncnn.Mat(x.numpy(), batch_index=0).clone()) != 0:
-                        return False
-                for i, a0 in enumerate(a):
-                    ret, out = ex.extract("out%d" % i)
-                    if ret != 0:
-                        return False
-                    b0 = torch.from_numpy(out.numpy(batch_index=0).copy())
-                    if a0.shape != b0.shape:
-                        print("input set %d output %d shape mismatch: torch %s ncnn %s" % (input_index, i, tuple(a0.shape), tuple(b0.shape)))
-                        return False
-                    if not torch.allclose(a0, b0, 1e-3, 1e-3):
-                        print("input set %d output %d shape %s max error %g" % (input_index, i, tuple(a0.shape), (a0 - b0).abs().max().item()))
-                        return False
+
+        # ncnn inference
+        import ncnn
+        with ncnn.Net() as ncnn_net:
+            ncnn_net.opt.num_threads = 2
+            if ncnn_net.load_param("test_torchaudio_F_spectrogram_batch.ncnn.param") != 0 or ncnn_net.load_model("test_torchaudio_F_spectrogram_batch.ncnn.bin") != 0:
+                return False
+            for input_index, args in enumerate((inputs, inputs2)):
+                a = net(*args)
+                with ncnn_net.create_extractor() as ex:
+                    for i, x in enumerate(args):
+                        if ex.input("in%d" % i, ncnn.Mat(x.numpy(), batch_index=0).clone()) != 0:
+                            return False
+                    for i, a0 in enumerate(a):
+                        ret, out = ex.extract("out%d" % i)
+                        if ret != 0:
+                            return False
+                        b0 = torch.from_numpy(out.numpy(batch_index=0).copy())
+                        if a0.shape != b0.shape:
+                            print("input set %d output %d shape mismatch: torch %s ncnn %s" % (input_index, i, tuple(a0.shape), tuple(b0.shape)))
+                            return False
+                        if not torch.allclose(a0, b0, 1e-3, 1e-3):
+                            print("input set %d output %d shape %s max error %g" % (input_index, i, tuple(a0.shape), (a0 - b0).abs().max().item()))
+                            return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export exported program
+        dynamic_shapes = ({0: torch.export.Dim.AUTO, 1: torch.export.Dim.AUTO, 2: torch.export.Dim.AUTO}, {0: torch.export.Dim.AUTO, 1: torch.export.Dim.AUTO, 2: torch.export.Dim.AUTO, 3: torch.export.Dim.AUTO}, {0: torch.export.Dim.AUTO, 1: torch.export.Dim.AUTO})
+        ep = torch.export.export(net, inputs, dynamic_shapes=dynamic_shapes).run_decompositions({})
+        torch.export.save(ep, "test_torchaudio_F_spectrogram_batch_export.pt2")
+
+        # exported program to pnnx
+        if os.system("../../src/pnnx test_torchaudio_F_spectrogram_batch_export.pt2 inputshape=[2,3,128],[2,3,2,128],[8,64] inputshape2=[3,4,160],[3,2,4,160],[10,80] fp16=0") != 0:
+            return False
+
+        # ncnn inference
+        import ncnn
+        with ncnn.Net() as ncnn_net:
+            ncnn_net.opt.num_threads = 2
+            if ncnn_net.load_param("test_torchaudio_F_spectrogram_batch_export.ncnn.param") != 0 or ncnn_net.load_model("test_torchaudio_F_spectrogram_batch_export.ncnn.bin") != 0:
+                return False
+            for input_index, args in enumerate((inputs, inputs2)):
+                a = net(*args)
+                with ncnn_net.create_extractor() as ex:
+                    for i, x in enumerate(args):
+                        if ex.input("in%d" % i, ncnn.Mat(x.numpy(), batch_index=0).clone()) != 0:
+                            return False
+                    for i, a0 in enumerate(a):
+                        ret, out = ex.extract("out%d" % i)
+                        if ret != 0:
+                            return False
+                        b0 = torch.from_numpy(out.numpy(batch_index=0).copy())
+                        if a0.shape != b0.shape:
+                            print("input set %d output %d shape mismatch: torch %s ncnn %s" % (input_index, i, tuple(a0.shape), tuple(b0.shape)))
+                            return False
+                        if not torch.allclose(a0, b0, 1e-3, 1e-3):
+                            print("input set %d output %d shape %s max error %g" % (input_index, i, tuple(a0.shape), (a0 - b0).abs().max().item()))
+                            return False
+
     return True
 
 if __name__ == "__main__":

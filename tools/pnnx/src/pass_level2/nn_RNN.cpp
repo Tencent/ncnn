@@ -107,7 +107,6 @@ pnnx.Output             output_1    1 0 outh
         op->params["bias"] = bias;
         op->params["batch_first"] = captured_params.at("batch_first");
         op->params["bidirectional"] = captured_params.at("bidirectional");
-        op->params["dropout"] = captured_params.at("dropout");
         op->params["nonlinearity"] = "tanh";
 
         // ATen uses layer-major, then forward/reverse order. Its gate order

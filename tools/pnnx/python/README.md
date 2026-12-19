@@ -94,7 +94,7 @@ opt_net = pnnx.convert("resnet18.pt", x)
 
 `model` (torch.nn.Model): model to be exported.
 
-`ptpath` (str): the torchscript name.
+`ptpath` (str): output model path. Use a `.pt2` suffix for `torch.export` with PyTorch 2.11 or later. PyTorch 2.16 and later use `torch.export` for all output paths. Earlier versions default to TorchScript.
 
 `inputs` (torch.Tensor of list of torch.Tensor) expected inputs of the model.
 
@@ -161,6 +161,6 @@ and weight initialization code.
 
 2. pnnx.convert
 
-`ptpath` (str): torchscript model to be converted.
+`ptpath` (str): TorchScript or PT2 model to be converted.
 
 Other parameters are consistent with `pnnx.export`

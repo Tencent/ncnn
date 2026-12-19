@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import torch
+from packaging import version
 import torchvision.models as models
 
 def test():
@@ -13,19 +14,40 @@ def test():
 
     a = net(x)
 
-    # export torchscript
-    mod = torch.jit.trace(net, x)
-    mod.save("test_shufflenet_v2_x1_0.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_shufflenet_v2_x1_0.pt inputshape=[1,3,224,224]")
 
-    # ncnn inference
-    import test_shufflenet_v2_x1_0_ncnn
-    b = test_shufflenet_v2_x1_0_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, x)
+        mod.save("test_shufflenet_v2_x1_0.pt")
 
-    return torch.allclose(a, b, 1e-2, 1e-2)
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_shufflenet_v2_x1_0.pt inputshape=[1,3,224,224]")
+
+        # ncnn inference
+        import test_shufflenet_v2_x1_0_ncnn
+        b = test_shufflenet_v2_x1_0_ncnn.test_inference()
+
+        if not torch.allclose(a, b, 1e-2, 1e-2):
+            return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export exported program
+        ep = torch.export.export(net, (x,))
+        torch.export.save(ep, "test_shufflenet_v2_x1_0_export.pt2")
+
+        # exported program to pnnx
+        if os.system("../../src/pnnx test_shufflenet_v2_x1_0_export.pt2 inputshape=[1,3,224,224]") != 0:
+            return False
+
+        # ncnn inference
+        import test_shufflenet_v2_x1_0_export_ncnn
+        b = test_shufflenet_v2_x1_0_export_ncnn.test_inference()
+
+        if not torch.allclose(a, b, 1e-2, 1e-2):
+            return False
+
+    return True
 
 if __name__ == "__main__":
     if test():
