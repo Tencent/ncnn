@@ -3538,7 +3538,43 @@ int Gemm_x86::create_pipeline(const Option& opt)
 {
 #if NCNN_WEIGHT_QUANT
     if (is_k_quant() || weight_group_size)
+    {
+        // keep the codes packed and decode one tile at a time
+        CT_data = C_data;
+        BT_data = B_data;
+        BT_data_descales = B_data_descales;
+        if (weight_group_size && !weight_scale_fp32)
+        {
+            // one table of 16 levels for each fp8 e4m3 scale
+            BT_data_codebook.create(16, 256, (size_t)1u);
+            if (BT_data_codebook.empty())
+                return -100;
+
+            for (int g = 0; g < 256; g++)
+            {
+                const int e = (g >> 3) & 15;
+                const int m = g & 7;
+                const float v = e == 0 ? m * (1.f / 512) : (8 + m) * (1 << e) * (1.f / 1024);
+                const float scale = g & 128 ? -v : v;
+                signed char* ptr = BT_data_codebook.row<signed char>(g);
+                for (int i = 0; i < 16; i++)
+                    ptr[i] = (signed char)nearbyintf(std::max(-127.f, std::min(127.f, B_data_codebook[i] * scale)));
+            }
+        }
+        else
+        {
+            BT_data_codebook = B_data_codebook;
+        }
+
+        if (opt.lightmode)
+        {
+            B_data.release();
+            B_data_descales.release();
+            B_data_codebook.release();
+        }
+
         return 0;
+    }
 
     if (weight_bits)
     {
@@ -3704,9 +3740,6 @@ int Gemm_x86::create_pipeline(const Option& opt)
 int Gemm_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
 #if NCNN_WEIGHT_QUANT
-    if (is_k_quant() || weight_group_size)
-        return forward_wq(bottom_blobs, top_blobs, opt);
-
     if (weight_bits)
     {
         if (use_wq_int8(opt))
@@ -5872,7 +5905,108 @@ int Gemm_x86::create_pipeline_wq_fp32(const Option& opt)
     return 0;
 }
 
-static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_descales, const Mat& input_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int N, int K,
+static inline void unpack_B_codebook(const unsigned char* ptr, const Mat& rel_scales, const Mat& codebook, signed char* outptr, int j, int k, int size, int group_size)
+{
+    while (size > 0)
+    {
+        const int g = k / group_size;
+        const int n = std::min(size, group_size - k % group_size);
+        if (rel_scales.elemsize == 1u)
+        {
+            const signed char* table = codebook.row<const signed char>(rel_scales.row<const unsigned char>(j)[g]);
+            int i = 0;
+#if __SSSE3__
+            for (; i + 15 < n; i += 16)
+            {
+                __m128i _p = _mm_loadl_epi64((const __m128i*)ptr);
+                __m128i _index = _mm_and_si128(_mm_unpacklo_epi8(_p, _mm_srli_epi16(_p, 4)), _mm_set1_epi8(15));
+                __m128i _table = _mm_load_si128((const __m128i*)table);
+                _mm_storeu_si128((__m128i*)outptr, _mm_shuffle_epi8(_table, _index));
+                ptr += 8;
+                outptr += 16;
+            }
+#endif
+            for (; i < n; i += 2)
+            {
+                const int v = *ptr++;
+                *outptr++ = table[v & 15];
+                *outptr++ = table[v >> 4];
+            }
+        }
+        else
+        {
+            const float scale = rel_scales.row(j)[g];
+            for (int i = 0; i < n; i += 2)
+            {
+                const int v = *ptr++;
+                *outptr++ = (signed char)nearbyintf(std::max(-127.f, std::min(127.f, codebook[v & 15] * scale)));
+                *outptr++ = (signed char)nearbyintf(std::max(-127.f, std::min(127.f, codebook[v >> 4] * scale)));
+            }
+        }
+        k += n;
+        size -= n;
+    }
+}
+
+static void dequantize_B_tile_wq(const Mat& B, const Mat& B_descales, const Mat& B_rel_scales, const Mat& codebook, Mat& B_tile, int j, int max_jj, int k, int max_kk, int K, int weight_bits)
+{
+    for (int jj = 0; jj < max_jj; jj++)
+    {
+        const unsigned char* ptr = B.row<const unsigned char>(j + jj) + (size_t)k * weight_bits / 8;
+        const float* descales = B_descales.row(j + jj);
+        float* outptr = B_tile.row(jj);
+        if (!codebook.empty())
+        {
+            const int group_size = K / B_rel_scales.w;
+            for (int kk = 0; kk < max_kk; kk += 256)
+            {
+                const int size = std::min(256, max_kk - kk);
+                signed char b[256];
+                unpack_B_codebook(ptr + kk / 2, B_rel_scales, codebook, b, j + jj, k + kk, size, group_size);
+                for (int t = 0; t < size; t++)
+                    outptr[kk + t] = b[t] * descales[0];
+            }
+        }
+        else if (weight_bits == 4)
+        {
+            const unsigned char* scales = B_rel_scales.row<const unsigned char>(j + jj) + k / 16;
+            for (int kk = 0; kk < max_kk; kk += 32)
+            {
+                const int g = (k + kk) / 256;
+                const float d = descales[g * 2] * scales[0];
+                const float m = descales[g * 2 + 1] * scales[1];
+                scales += 2;
+                for (int t = 0; t < 32; t += 2)
+                {
+                    const int v = *ptr++;
+                    outptr[t] = (v & 15) * d - m;
+                    outptr[t + 1] = (v >> 4) * d - m;
+                }
+                outptr += 32;
+            }
+        }
+        else
+        {
+            const signed char* scales = B_rel_scales.row<const signed char>(j + jj) + k / 16;
+            for (int kk = 0; kk < max_kk; kk += 16)
+            {
+                const float d = descales[(k + kk) / 256] * *scales++;
+                for (int t = 0; t < 16; t += 4)
+                {
+                    const uint32_t v = unpack_int6x4(ptr);
+                    outptr[t] = (signed char)v * d;
+                    outptr[t + 1] = (signed char)(v >> 8) * d;
+                    outptr[t + 2] = (signed char)(v >> 16) * d;
+                    outptr[t + 3] = (signed char)(v >> 24) * d;
+                    ptr += 3;
+                }
+                outptr += 16;
+            }
+        }
+    }
+}
+
+static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_descales, const Mat& B_rel_scales, const Mat& codebook, const Mat& input_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int N, int K,
                                int transA, int rotation, int output_transpose, float alpha, int weight_bits, int block_size, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, const Option& opt)
 {
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
@@ -5881,7 +6015,12 @@ static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_descal
     int TILE_M, TILE_N, TILE_K;
     get_optimal_tile_mnk_wq_fp32(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
 
-    if (rotation)
+    if (!B_rel_scales.empty())
+    {
+        const int group = rotation ? std::max(16, rotation) : block_size;
+        TILE_K = std::max(group, TILE_K / group * group);
+    }
+    else if (rotation)
         TILE_K = std::max(rotation, TILE_K / rotation * rotation);
 
     const int nn_M = (M + TILE_M - 1) / TILE_M;
@@ -5896,6 +6035,13 @@ static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_descal
 
     Mat AT((int)(tile_m * tile_k), nn_K, nn_M, (size_t)4u, opt.workspace_allocator);
     Mat BT_dequantized((int)(tile_n * tile_k), 1, nT_B, (size_t)4u, opt.workspace_allocator);
+    Mat B_unpacked;
+    if (!B_rel_scales.empty())
+    {
+        B_unpacked.create((int)tile_k, (int)tile_n, nT_B, (size_t)4u, opt.workspace_allocator);
+        if (B_unpacked.empty())
+            return -100;
+    }
     if (AT.empty() || BT_dequantized.empty())
         return -100;
 
@@ -5909,7 +6055,7 @@ static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_descal
     }
 
     const int nn_MK = nn_M * nn_K;
-    const int nT_A = std::min(nT, nn_MK);
+    const int nT_A = nn_MK < nT ? 1 : nT;
     const float* scales = input_scales;
     Mat A_tiles;
     if (rotation || scales)
@@ -5978,7 +6124,13 @@ static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_descal
             const int max_kk = std::min(TILE_K, K - k);
             const bool k_end = ppk + 1 == nn_K;
 
-            if (weight_bits == 4)
+            if (!B_rel_scales.empty())
+            {
+                Mat B_tile = B_unpacked.channel(tid);
+                dequantize_B_tile_wq(BT, BT_descales, B_rel_scales, codebook, B_tile, j, max_jj, k, max_kk, K, weight_bits);
+                pack_B_tile(B_tile, BT_tile, 0, max_jj, 0, max_kk);
+            }
+            else if (weight_bits == 4)
                 dequantize_B_tile_int4s(BT, BT_descales, BT_tile, j, max_jj, k, max_kk, block_size);
             else if (weight_bits == 6)
                 dequantize_B_tile_int6s(BT, BT_descales, BT_tile, j, max_jj, k, max_kk, block_size);
@@ -6031,7 +6183,7 @@ int Gemm_x86::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector<
     Mat C = constantC ? CT_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
     const int broadcast_type_C = resolve_broadcast_type_C(C, M, N);
 
-    if (!constantC && broadcast_type_C != -1 && beta != 1.f)
+    if ((!constantC || !B_data_rel_scales.empty()) && broadcast_type_C != -1 && beta != 1.f)
     {
         Mat C2;
         C2.create_like(C, opt.workspace_allocator);
@@ -6057,7 +6209,7 @@ int Gemm_x86::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector<
     if (top_blob.empty())
         return -100;
 
-    int ret = gemm_BT_x86_wq_fp32(A, BT_data, BT_data_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, transA, weight_rotation, output_transpose, alpha,
+    int ret = gemm_BT_x86_wq_fp32(A, BT_data, BT_data_descales, B_data_rel_scales, BT_data_codebook, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, transA, weight_rotation, output_transpose, alpha,
                                   weight_bits, block_size, constant_TILE_M, constant_TILE_N, constant_TILE_K, opt);
     if (ret != 0)
         return ret;
@@ -6377,6 +6529,265 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
     return 0;
 }
 
+static int gemm_BT_x86_codebook_int8(const Mat& A, const Mat& B, const Mat& B_descales, const Mat& B_rel_scales, const Mat& codebook, const Mat& C, Mat& top_blob, int broadcast_type_C, int K,
+                                     int transA, int rotation, int output_transpose, float alpha, float beta, const Option& opt)
+{
+    const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
+    const int N = B.h;
+    const int group_size = K / B_rel_scales.w;
+    const int TILE_M = 16;
+    const int TILE_N = 16;
+    const int nn_M = (M + TILE_M - 1) / TILE_M;
+    const int nn_N = (N + TILE_N - 1) / TILE_N;
+    const int nT_A = nn_M < opt.num_threads ? 1 : opt.num_threads;
+    const int nT_B = std::min(opt.num_threads, nn_N);
+
+    Mat AT(K, TILE_M, nn_M, (size_t)1u, opt.workspace_allocator);
+    Mat AT_descales(1, TILE_M, nn_M, (size_t)4u, opt.workspace_allocator);
+    Mat A_rotated(K, TILE_M, nT_A, (size_t)4u, opt.workspace_allocator);
+    if (AT.empty() || AT_descales.empty() || A_rotated.empty())
+        return -100;
+
+    #pragma omp parallel for num_threads(nT_A)
+    for (int ppi = 0; ppi < nn_M; ppi++)
+    {
+        const int i = ppi * TILE_M;
+        const int max_ii = std::min(TILE_M, M - i);
+        Mat A_tile = A_rotated.channel(get_omp_thread_num());
+        Mat AT_tile = AT.channel(ppi);
+        Mat AT_descales_tile = AT_descales.channel(ppi);
+        convrot_quantize_A_tile_wq_int8(A, A_tile, AT_tile, AT_descales_tile, i, max_ii, transA, rotation);
+    }
+
+    // decode and pack each panel once for all M tiles
+    Mat B_int8(K, TILE_N, nT_B, (size_t)1u, opt.workspace_allocator);
+    Mat BT(K + 4, TILE_N, nT_B, (size_t)1u, opt.workspace_allocator);
+    Mat BT_descales(1, TILE_N, nT_B, (size_t)4u, opt.workspace_allocator);
+    Mat topT(TILE_M * TILE_N, 1, nT_B, (size_t)4u, opt.workspace_allocator);
+    if (B_int8.empty() || BT.empty() || BT_descales.empty() || topT.empty())
+        return -100;
+
+    #pragma omp parallel for num_threads(nT_B)
+    for (int ppj = 0; ppj < nn_N; ppj++)
+    {
+        const int j = ppj * TILE_N;
+        const int max_jj = std::min(TILE_N, N - j);
+        const int tid = get_omp_thread_num();
+        Mat B_tile = B_int8.channel(tid);
+        for (int jj = 0; jj < max_jj; jj++)
+        {
+            const unsigned char* ptr = B.row<const unsigned char>(j + jj);
+            signed char* outptr = B_tile.row<signed char>(jj);
+            unpack_B_codebook(ptr, B_rel_scales, codebook, outptr, j + jj, 0, K, group_size);
+        }
+
+        Mat BT_tile = BT.channel(tid);
+        Mat BT_descales_tile = BT_descales.channel(tid);
+        pack_B_tile_wq_int8(B_tile, B_descales.row_range(j, max_jj), BT_tile, BT_descales_tile, 0, max_jj, K, K, 1);
+
+        Mat topT_tile = topT.channel(tid);
+        for (int ppi = 0; ppi < nn_M; ppi++)
+        {
+            const int i = ppi * TILE_M;
+            const int max_ii = std::min(TILE_M, M - i);
+            Mat AT_tile = AT.channel(ppi);
+            Mat AT_descales_tile = AT_descales.channel(ppi);
+            gemm_transB_packed_tile_wq_int8(AT_tile, AT_descales_tile, BT_tile, BT_descales_tile, topT_tile, max_ii, max_jj, 0, K, K);
+            unpack_output_tile_wq_int8(topT_tile, C, top_blob, broadcast_type_C, i, max_ii, j, max_jj, alpha, beta, 1, output_transpose);
+        }
+    }
+
+    return 0;
+}
+
+static inline int dot_qk_int8(const signed char* a, const signed char* b, int n)
+{
+#if __SSE2__
+    __m128i _sum = _mm_setzero_si128();
+    for (int i = 0; i < n; i += 16)
+    {
+        __m128i _a = _mm_loadu_si128((const __m128i*)(a + i));
+        __m128i _b = _mm_loadu_si128((const __m128i*)(b + i));
+#if __AVX512VNNI__ || __AVXVNNI__
+        _sum = _mm_comp_dpbusd_epi32(_sum, _mm_abs_epi8(_a), _mm_sign_epi8(_b, _a));
+#elif __SSSE3__
+        __m128i _s = _mm_maddubs_epi16(_mm_abs_epi8(_a), _mm_sign_epi8(_b, _a));
+        _sum = _mm_add_epi32(_sum, _mm_madd_epi16(_s, _mm_set1_epi16(1)));
+#else
+        __m128i _al = _mm_srai_epi16(_mm_unpacklo_epi8(_a, _a), 8);
+        __m128i _ah = _mm_srai_epi16(_mm_unpackhi_epi8(_a, _a), 8);
+        __m128i _bl = _mm_srai_epi16(_mm_unpacklo_epi8(_b, _b), 8);
+        __m128i _bh = _mm_srai_epi16(_mm_unpackhi_epi8(_b, _b), 8);
+        _sum = _mm_add_epi32(_sum, _mm_madd_epi16(_al, _bl));
+        _sum = _mm_add_epi32(_sum, _mm_madd_epi16(_ah, _bh));
+#endif
+    }
+    return _mm_reduce_add_epi32(_sum);
+#else
+    int sum = 0;
+    for (int i = 0; i < n; i++)
+        sum += a[i] * b[i];
+    return sum;
+#endif
+}
+
+static int gemm_BT_x86_qk_int8(const Mat& A, const Mat& B, const Mat& B_descales, const Mat& B_rel_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int K, int weight_bits,
+                               int transA, int output_transpose, float alpha, float beta, const Option& opt)
+{
+    const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
+    const int N = B.h;
+    const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
+    const size_t out_hstep = top_blob.dims == 3 ? top_blob.cstep : (size_t)top_blob.w;
+    const int blocks = (K + 255) / 256;
+
+    Mat A_int8(K, M, (size_t)1u, opt.workspace_allocator);
+    Mat A_descales(blocks, M, (size_t)4u, opt.workspace_allocator);
+    if (A_int8.empty() || A_descales.empty())
+        return -100;
+
+    Mat A_sums;
+    if (weight_bits == 4)
+    {
+        A_sums.create(K / 32, M, (size_t)4u, opt.workspace_allocator);
+        if (A_sums.empty())
+            return -100;
+    }
+
+    const int nT = M < opt.num_threads ? 1 : opt.num_threads;
+    #pragma omp parallel for num_threads(nT)
+    for (int i = 0; i < M; i++)
+    {
+        signed char* outptr = A_int8.row<signed char>(i);
+        float* descales = A_descales.row(i);
+        for (int k = 0; k < K; k += 256)
+        {
+            const int max_kk = std::min(K - k, 256);
+            float tmp[256];
+            const float* ptr = tmp;
+            if (transA)
+            {
+                for (int kk = 0; kk < max_kk; kk++)
+                    tmp[kk] = A[(k + kk) * A_hstep + i];
+            }
+            else
+            {
+                ptr = (const float*)A + i * A_hstep + k;
+            }
+
+            float absmax = 0.f;
+            for (int kk = 0; kk < max_kk; kk++)
+                absmax = std::max(absmax, fabsf(ptr[kk]));
+
+            const float scale = absmax == 0.f ? 1.f : 127.f / absmax;
+            for (int kk = 0; kk < max_kk; kk++)
+                outptr[k + kk] = float2int8(ptr[kk] * scale);
+
+            *descales++ = absmax / 127.f;
+        }
+
+        // the minimum term is shared by all output channels
+        if (weight_bits == 4)
+        {
+            int* sums = A_sums.row<int>(i);
+            for (int k = 0; k < K; k += 32)
+            {
+                int sum = 0;
+                for (int kk = 0; kk < 32; kk++)
+                    sum += outptr[k + kk];
+                *sums++ = sum;
+            }
+        }
+    }
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int j = 0; j < N; j++)
+    {
+        const float* descales = B_descales.row(j);
+        for (int i = 0; i < M; i += 8)
+        {
+            const int max_ii = std::min(M - i, 8);
+            float sum[8] = {0.f};
+            const unsigned char* ptr = B.row<const unsigned char>(j);
+            if (weight_bits == 4)
+            {
+                const unsigned char* scales = B_rel_scales.row<const unsigned char>(j);
+                for (int k = 0; k < K; k += 32)
+                {
+                    const int g = k / 256;
+                    const float d = descales[g * 2] * scales[0];
+                    const float m = descales[g * 2 + 1] * scales[1];
+                    scales += 2;
+
+                    signed char b[32];
+#if __SSE2__
+                    __m128i _p = _mm_loadu_si128((const __m128i*)ptr);
+                    __m128i _lo = _mm_and_si128(_p, _mm_set1_epi8(15));
+                    __m128i _hi = _mm_and_si128(_mm_srli_epi16(_p, 4), _mm_set1_epi8(15));
+                    _mm_storeu_si128((__m128i*)b, _mm_unpacklo_epi8(_lo, _hi));
+                    _mm_storeu_si128((__m128i*)(b + 16), _mm_unpackhi_epi8(_lo, _hi));
+#else
+                    for (int t = 0; t < 16; t++)
+                    {
+                        b[t * 2] = ptr[t] & 15;
+                        b[t * 2 + 1] = ptr[t] >> 4;
+                    }
+#endif
+                    ptr += 16;
+                    for (int ii = 0; ii < max_ii; ii++)
+                    {
+                        const signed char* pA = A_int8.row<const signed char>(i + ii) + k;
+                        const int asum = A_sums.row<const int>(i + ii)[k / 32];
+                        sum[ii] += (dot_qk_int8(pA, b, 32) * d - asum * m) * A_descales.row(i + ii)[g];
+                    }
+                }
+            }
+            else
+            {
+                const signed char* scales = B_rel_scales.row<const signed char>(j);
+                for (int k = 0; k < K; k += 16)
+                {
+                    const int g = k / 256;
+                    const float d = descales[g] * *scales++;
+
+                    signed char b[16];
+                    for (int t = 0; t < 16; t += 4)
+                    {
+                        const uint32_t v = unpack_int6x4(ptr);
+                        b[t] = (signed char)v;
+                        b[t + 1] = (signed char)(v >> 8);
+                        b[t + 2] = (signed char)(v >> 16);
+                        b[t + 3] = (signed char)(v >> 24);
+                        ptr += 3;
+                    }
+                    for (int ii = 0; ii < max_ii; ii++)
+                    {
+                        const signed char* pA = A_int8.row<const signed char>(i + ii) + k;
+                        sum[ii] += dot_qk_int8(pA, b, 16) * d * A_descales.row(i + ii)[g];
+                    }
+                }
+            }
+
+            for (int ii = 0; ii < max_ii; ii++)
+            {
+                float c = 0.f;
+                if (broadcast_type_C == 0)
+                    c = C[0];
+                if (broadcast_type_C == 1 || broadcast_type_C == 2)
+                    c = C[i + ii];
+                if (broadcast_type_C == 3)
+                    c = C.row(i + ii)[j];
+                if (broadcast_type_C == 4)
+                    c = C[j];
+
+                const size_t offset = output_transpose ? j * out_hstep + i + ii : (i + ii) * out_hstep + j;
+                top_blob[offset] = (sum[ii] + beta * c) * alpha;
+            }
+        }
+    }
+
+    return 0;
+}
+
 int Gemm_x86::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
     const Mat& A = bottom_blobs[0];
@@ -6438,7 +6849,7 @@ int Gemm_x86::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
 #else
         const bool native_pack = out_elempack == 1;
 #endif
-        if (!native_pack)
+        if (!native_pack || (out_elempack != 1 && !B_data_rel_scales.empty()))
         {
             out_elempack = 1;
             repack_output = true;
@@ -6457,7 +6868,13 @@ int Gemm_x86::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
     if (top_blob.empty())
         return -100;
 
-    int ret = gemm_BT_x86_wq_int8(A, BT_data, BT_data_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, block_size, weight_bits, transA, weight_rotation, output_transpose, alpha, beta,
+    int ret;
+    if (is_k_quant())
+        ret = gemm_BT_x86_qk_int8(A, BT_data, BT_data_descales, B_data_rel_scales, C, top_blob, broadcast_type_C, K, weight_bits, transA, output_transpose, alpha, beta, opt);
+    else if (weight_group_size)
+        ret = gemm_BT_x86_codebook_int8(A, BT_data, BT_data_descales, B_data_rel_scales, BT_data_codebook, C, top_blob, broadcast_type_C, K, transA, weight_rotation, output_transpose, alpha, beta, opt);
+    else
+        ret = gemm_BT_x86_wq_int8(A, BT_data, BT_data_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, block_size, weight_bits, transA, weight_rotation, output_transpose, alpha, beta,
                                   constant_TILE_M, constant_TILE_N, constant_TILE_K, output_elemtype, opt);
     if (ret != 0)
         return ret;

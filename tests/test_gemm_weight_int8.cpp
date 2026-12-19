@@ -57,6 +57,8 @@ static int test_gemm_weight_packed(int quantize_term, int M, int N, int K, const
     const int block_size = native_wq ? 32 << (quantize_term % 10) : quantize_term == 903 ? 32 : convrot ? K : 256;
     const int has_input_scale = native_wq && quantize_term >= 430;
     ncnn::ParamDict pd = make_gemm_param(quantize_term, N, K);
+    pd.set(0, 0.5f);
+    pd.set(1, 2.f);
     pd.set(2, transA);
     pd.set(10, 4);
     pd.set(14, output_transpose);
@@ -224,6 +226,8 @@ static int test_gemm_weight_packed_cpu()
            || test_gemm_weight_packed(905, 81, 13, 272, opt_int8, 1, 0)
            || test_gemm_weight_packed(905, 73, 9, 528, opt, 0, 1)
            || test_gemm_weight_packed(906, 65, 7, 64, opt_int8, 0, 1)
+           || test_gemm_weight_packed(906, 17, 19, 864, opt_int8, 1, 1, 0, 48)
+           || test_gemm_weight_packed(907, 17, 19, 864, opt, 0, 1, 1, 48)
            || test_gemm_weight_packed(907, 73, 9, 48, opt, 1, 0);
 }
 
