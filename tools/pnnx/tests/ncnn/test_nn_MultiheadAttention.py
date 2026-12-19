@@ -19,9 +19,9 @@ class Model(nn.Module):
             self.attention_1_1 = nn.MultiheadAttention(embed_dim=40, num_heads=4, kdim=30, vdim=20, batch_first=True)
 
     def forward(self, xq, xk, xv, yq, yk, yv, xmask, ymask, zq):
-        x0, _ = self.attention_0_0(xq, xq, xq if self.need_weights else xq.clone(), need_weights=self.need_weights)
+        x0, _ = self.attention_0_0(xq, xq, xq, need_weights=self.need_weights)
         x1, _ = self.attention_0_0(xq, xk, xv, need_weights=self.need_weights)
-        x2, _ = self.attention_0_0(xq, xk, xk if self.need_weights else xk.clone(), attn_mask=xmask, need_weights=self.need_weights)
+        x2, _ = self.attention_0_0(xq, xk, xk, attn_mask=xmask, need_weights=self.need_weights)
         x3, _ = self.attention_0_1(yq, yk, yv, attn_mask=ymask, need_weights=self.need_weights)
 
         if version.parse(torch.__version__) < version.parse('1.9'):
@@ -34,11 +34,11 @@ class Model(nn.Module):
         yk = yk.transpose(0, 1)
         yv = yv.transpose(0, 1)
 
-        y0, _ = self.attention_1_0(xq, xq, xq if self.need_weights else xq.clone(), need_weights=self.need_weights)
+        y0, _ = self.attention_1_0(xq, xq, xq, need_weights=self.need_weights)
         y1, _ = self.attention_1_0(xq, xk, xv, need_weights=self.need_weights)
-        y2, _ = self.attention_1_0(xq, xk, xk if self.need_weights else xk.clone(), attn_mask=xmask, need_weights=self.need_weights)
+        y2, _ = self.attention_1_0(xq, xk, xk, attn_mask=xmask, need_weights=self.need_weights)
         y3, _ = self.attention_1_1(yq, yk, yv, attn_mask=ymask, need_weights=self.need_weights)
-        z0, _ = self.attention_1_0(zq, zq, zq if self.need_weights else zq.clone(), need_weights=self.need_weights)
+        z0, _ = self.attention_1_0(zq, zq, zq, need_weights=self.need_weights)
 
         return x0, x1, x2, x3, y0, y1, y2, y3, z0
 
@@ -86,8 +86,9 @@ def test():
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
         # export exported program
-        # export separate qkv projections and scaled dot product attention
+        # exercise packed qkv, packed kv and separate projections with sdpa
         net.need_weights = False
+        a = net(xq, xk, xv, yq, yk, yv, xmask, ymask, zq)
         ep = torch.export.export(net, (xq, xk, xv, yq, yk, yv, xmask, ymask, zq))
         torch.export.save(ep, "test_nn_MultiheadAttention_export.pt2")
 

@@ -526,9 +526,15 @@ int bind_pt2_operator(const JsonValue& node, Pt2Operator& op)
         const auto tensor = c10::TensorType::get();
         const auto integer = c10::IntType::get();
         op.type = "torchvision::roi_align";
-        const c10::FunctionSchema schema(op.type, "",
-        {{"input", tensor}, {"rois", tensor}, {"spatial_scale", c10::FloatType::get()}, {"pooled_height", integer}, {"pooled_width", integer}, {"sampling_ratio", integer}, {"aligned", c10::BoolType::get()}},
-        {{"", tensor}});
+        std::vector<c10::Argument> arguments;
+        arguments.emplace_back("input", tensor);
+        arguments.emplace_back("rois", tensor);
+        arguments.emplace_back("spatial_scale", c10::FloatType::get());
+        arguments.emplace_back("pooled_height", integer);
+        arguments.emplace_back("pooled_width", integer);
+        arguments.emplace_back("sampling_ratio", integer);
+        arguments.emplace_back("aligned", c10::BoolType::get());
+        const c10::FunctionSchema schema(op.type, "", arguments, {{"", tensor}});
         return bind_operator(node, schema, op);
     }
     if (target->s == "torch.ops.torchvision.deform_conv2d.default")
@@ -536,9 +542,22 @@ int bind_pt2_operator(const JsonValue& node, Pt2Operator& op)
         const auto tensor = c10::TensorType::get();
         const auto integer = c10::IntType::get();
         op.type = "torchvision::deform_conv2d";
-        const c10::FunctionSchema schema(op.type, "",
-        {{"input", tensor}, {"weight", tensor}, {"offset", tensor}, {"mask", tensor}, {"bias", tensor}, {"stride_h", integer}, {"stride_w", integer}, {"pad_h", integer}, {"pad_w", integer}, {"dilation_h", integer}, {"dilation_w", integer}, {"groups", integer}, {"offset_groups", integer}, {"use_mask", c10::BoolType::get()}},
-        {{"", tensor}});
+        std::vector<c10::Argument> arguments;
+        arguments.emplace_back("input", tensor);
+        arguments.emplace_back("weight", tensor);
+        arguments.emplace_back("offset", tensor);
+        arguments.emplace_back("mask", tensor);
+        arguments.emplace_back("bias", tensor);
+        arguments.emplace_back("stride_h", integer);
+        arguments.emplace_back("stride_w", integer);
+        arguments.emplace_back("pad_h", integer);
+        arguments.emplace_back("pad_w", integer);
+        arguments.emplace_back("dilation_h", integer);
+        arguments.emplace_back("dilation_w", integer);
+        arguments.emplace_back("groups", integer);
+        arguments.emplace_back("offset_groups", integer);
+        arguments.emplace_back("use_mask", c10::BoolType::get());
+        const c10::FunctionSchema schema(op.type, "", arguments, {{"", tensor}});
         return bind_operator(node, schema, op);
     }
 

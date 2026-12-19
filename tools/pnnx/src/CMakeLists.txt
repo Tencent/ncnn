@@ -325,6 +325,8 @@ set(pnnx_pass_level2_SRCS
 
     pass_level2/torchaudio_F_inverse_spectrogram.cpp
     pass_level2/torchaudio_F_spectrogram.cpp
+    pass_level2/torchvision_RoIAlign.cpp
+    pass_level2/torchvision_deform_conv2d.cpp
 
     pass_level2/nn_ChannelShuffle.cpp
     pass_level2/nn_GRU.cpp
@@ -396,6 +398,7 @@ set(pnnx_pass_level5_SRCS
     pass_level5/fuse_rmsnorm.cpp
     pass_level5/fuse_scaled_dot_product_attention.cpp
     pass_level5/fuse_select_to_unbind.cpp
+    pass_level5/fuse_unbind_to_chunk.cpp
     pass_level5/fuse_silu.cpp
     pass_level5/fuse_slice_copy.cpp
     pass_level5/fuse_slice_indices.cpp
@@ -404,6 +407,7 @@ set(pnnx_pass_level5_SRCS
     pass_level5/fuse_static_batchnorm.cpp
     pass_level5/fuse_static_conv.cpp
     pass_level5/fuse_static_convtranspose.cpp
+    pass_level5/fuse_static_deformconv2d.cpp
     pass_level5/fuse_static_embedding.cpp
     pass_level5/fuse_static_groupnorm.cpp
     pass_level5/fuse_static_instancenorm.cpp

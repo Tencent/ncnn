@@ -54,7 +54,6 @@
 #include "pass_level4/canonicalize.h"
 #include "pass_level5/attribute_unpooling.h"
 #include "pass_level5/eliminate_maxpool_indices.h"
-#include "pass_level4/dead_code_elimination.h"
 #include "pass_level5/unroll_rnn_op.h"
 
 namespace pnnx {
@@ -79,6 +78,7 @@ NcnnGraphRewriterPassRegister::~NcnnGraphRewriterPassRegister()
 
 void pass_ncnn(Graph& g, const std::vector<std::string>& module_operators)
 {
+    eliminate_rnn_zero_state(g);
     unroll_rnn_op(g);
     ncnn::fuse_spectrogram(g);
     dead_code_elimination(g);

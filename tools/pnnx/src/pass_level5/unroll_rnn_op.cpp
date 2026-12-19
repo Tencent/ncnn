@@ -7,6 +7,49 @@
 
 namespace pnnx {
 
+// torch.export makes the default zero states explicit
+void eliminate_rnn_zero_state(Graph& graph)
+{
+    for (Operator* op : graph.ops)
+    {
+        if (op->type != "nn.RNN" && op->type != "nn.LSTM" && op->type != "nn.GRU")
+            continue;
+
+        if (op->inputs.size() == 1)
+            continue;
+
+        bool zero_state = true;
+        for (size_t i = 1; i < op->inputs.size(); i++)
+        {
+            const Operator* state = op->inputs[i]->producer;
+            if (state->type != "pnnx.Attribute")
+            {
+                zero_state = false;
+                break;
+            }
+
+            for (char v : state->attrs.at("data").data)
+            {
+                if (v != 0)
+                {
+                    zero_state = false;
+                    break;
+                }
+            }
+            if (!zero_state)
+                break;
+        }
+
+        if (!zero_state)
+            continue;
+
+        for (size_t i = 1; i < op->inputs.size(); i++)
+            op->inputs[i]->remove_consumer(op);
+        op->inputs.resize(1);
+        op->inputnames.clear();
+    }
+}
+
 void unroll_rnn_op(Graph& graph)
 {
     while (1)
@@ -19,30 +62,6 @@ void unroll_rnn_op(Graph& graph)
 
             if (op->type != "nn.RNN" && op->type != "nn.LSTM" && op->type != "nn.GRU")
                 continue;
-
-            // torch.export makes the default zero states explicit
-            bool zero_state = op->inputs.size() > 1;
-            for (size_t j = 1; j < op->inputs.size(); j++)
-            {
-                const Operator* state = op->inputs[j]->producer;
-                if (state->type != "pnnx.Attribute")
-                {
-                    zero_state = false;
-                    break;
-                }
-                const std::vector<char>& data = state->attrs.at("data").data;
-                if (std::any_of(data.begin(), data.end(), [](char v) {
-                return v != 0;
-            }))
-                zero_state = false;
-            }
-            if (zero_state)
-            {
-                for (size_t j = 1; j < op->inputs.size(); j++)
-                    op->inputs[j]->remove_consumer(op);
-                op->inputs.resize(1);
-                op->inputnames.clear();
-            }
 
             int num_layers = op->params["num_layers"].i;
             if (num_layers == 1)

@@ -21,6 +21,17 @@ class Factories(torch.nn.Module):
                 x + x.new_full((4, 4), 1e-6))
 
 
+class PackedWeight(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer('weight', torch.arange(24, dtype=torch.float32).reshape(6, 4))
+
+    def forward(self, x):
+        a, b, c = self.weight.chunk(3, dim=0)
+        d, e = self.weight.split([2, 4], dim=0)
+        return x + a, x + b, x + c, x + d, e
+
+
 class ShapeFactory(torch.nn.Module):
     def forward(self, x):
         n = x.shape[0]
@@ -164,6 +175,11 @@ def test():
     if any(op in param for op in ('torch.ones ', 'torch.full ', 'torch.arange ', 'torch.hann_window ', 'torch.triu ', 'Tensor.to ')):
         return False
     if not equal(load(Path(prefix + '_ncnn.py')).test_inference(), net(x)):
+        return False
+
+    prefix, _ = convert('packed_weight', PackedWeight(), x[:2])
+    result = subprocess.run(['../../src/pnnx', prefix + '.pt2', 'optlevel=0'], capture_output=True, text=True)
+    if result.returncode != 0 or 'prim::ListUnpack ' in Path(prefix + '.pnnx.param').read_text():
         return False
 
     for name, net in [('activation', Activation()), ('copy_source', CopySource())]:
