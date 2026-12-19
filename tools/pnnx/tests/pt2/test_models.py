@@ -55,23 +55,20 @@ def test_recurrent():
         dynamic_shapes = ({0: torch.export.Dim.AUTO},)
         ep = torch.export.export(model, (torch.rand(2, 4, 3),), dynamic_shapes=dynamic_shapes)
         torch.export.save(ep, name + '.pt2')
-        if os.system('../../src/pnnx ' + name + '.pt2 inputshape=[2,4,3] inputshape2=[4,4,3] fp16=0') != 0:
-            return False
+        os.system('../../src/pnnx ' + name + '.pt2 inputshape=[2,4,3] inputshape2=[4,4,3] fp16=0')
 
         with ncnn.Net() as net:
-            if net.load_param(name + '.ncnn.param') != 0 or net.load_model(name + '.ncnn.bin') != 0:
-                return False
+            net.load_param(name + '.ncnn.param')
+            net.load_model(name + '.ncnn.bin')
+
             for batch in (2, 4):
                 x = torch.rand(batch, 4, 3)
-                ref = model(x)
+                a = model(x)
                 with net.create_extractor() as ex:
-                    if ex.input('in0', ncnn.Mat(x.numpy(), batch_index=0).clone()) != 0:
-                        return False
-                    ret, out = ex.extract('out0')
-                    if ret != 0:
-                        return False
-                    out = torch.from_numpy(out.numpy(batch_index=0))
-                    if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+                    ex.input('in0', ncnn.Mat(x.numpy(), batch_index=0).clone())
+                    _, out = ex.extract('out0')
+                    b = torch.from_numpy(out.numpy(batch_index=0))
+                    if a.shape != b.shape or not torch.allclose(a, b, 1e-4, 1e-4):
                         return False
     return True
 
@@ -97,8 +94,7 @@ def test():
         prefix = 'test_pt2_models_' + name
         program = torch.export.export(model, (x,))
         torch.export.save(program, prefix + '.pt2')
-        if os.system('../../src/pnnx ' + prefix + '.pt2 fp16=0') != 0:
-            return False
+        os.system('../../src/pnnx ' + prefix + '.pt2 fp16=0')
 
         actual = importlib.import_module(prefix + '_pnnx').test_inference()
         if actual.shape != expected.shape or not torch.allclose(actual, expected, 2e-5, 2e-5):

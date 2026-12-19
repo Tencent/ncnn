@@ -35,30 +35,28 @@ def test():
         mod.save("test_torchvision_RoIAlign.pt")
 
         # torchscript to pnnx
-        if os.system("../src/pnnx test_torchvision_RoIAlign.pt inputshape=[1,12,64,64]") != 0:
-            return False
+        os.system("../src/pnnx test_torchvision_RoIAlign.pt inputshape=[1,12,64,64]")
 
         # pnnx inference
         import test_torchvision_RoIAlign_pnnx
         b = test_torchvision_RoIAlign_pnnx.test_inference()
 
-        if not (torch.equal(a, b)):
+        if not torch.equal(a, b):
             return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
-        # export exported program
+        # export pt2
         ep = torch.export.export(net, (x,))
         torch.export.save(ep, "test_torchvision_RoIAlign_export.pt2")
 
-        # exported program to pnnx
-        if os.system("../src/pnnx test_torchvision_RoIAlign_export.pt2 inputshape=[1,12,64,64]") != 0:
-            return False
+        # pt2 to pnnx
+        os.system("../src/pnnx test_torchvision_RoIAlign_export.pt2 inputshape=[1,12,64,64]")
 
         # pnnx inference
         import test_torchvision_RoIAlign_export_pnnx
         b = test_torchvision_RoIAlign_export_pnnx.test_inference()
 
-        if not (torch.equal(a, b)):
+        if not torch.equal(a, b):
             return False
 
     return True

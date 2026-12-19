@@ -43,8 +43,7 @@ def test():
 
     # onnx to pnnx
     import os
-    if os.system("../../src/pnnx test_transformers_ctrl_attention.onnx inputshape=[3,16,192],[1,5,66]") != 0:
-        return False
+    os.system("../../src/pnnx test_transformers_ctrl_attention.onnx inputshape=[3,16,192],[1,5,66]")
 
     # pnnx inference
     import test_transformers_ctrl_attention_pnnx

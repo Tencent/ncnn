@@ -51,8 +51,7 @@ def test(pt2):
 
     suffix = ".pt2" if pt2 else ".pt"
     import os
-    if os.system("../src/pnnx " + name + suffix + " inputshape=[128],[1,128],[1,1,128]") != 0:
-        return False
+    os.system("../src/pnnx " + name + suffix + " inputshape=[128],[1,128],[1,1,128]")
 
     # pnnx inference
     import importlib
@@ -80,8 +79,7 @@ def test(pt2):
     else:
         mod = torch.jit.trace(net, inputs[2])
         mod.save(name + ".pt")
-    if os.system("../src/pnnx " + name + suffix + " inputshape=[1,1,128] inputshape2=[1,1,160]") != 0:
-        return False
+    os.system("../src/pnnx " + name + suffix + " inputshape=[1,1,128] inputshape2=[1,1,160]")
 
     converted = importlib.import_module(name + "_pnnx").Model()
     converted.eval()

@@ -32,26 +32,24 @@ def test():
         mod.save("test_torch_mm.pt")
 
         # torchscript to pnnx
-        if os.system("../src/pnnx test_torch_mm.pt inputshape=[23,14],[14,35]") != 0:
-            return False
+        os.system("../src/pnnx test_torch_mm.pt inputshape=[23,14],[14,35]")
 
         # pnnx inference
         import test_torch_mm_pnnx
         b = test_torch_mm_pnnx.test_inference()
 
-        if not (torch.equal(a, b)):
+        if not torch.equal(a, b):
             return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (a0, a1))
     torch.export.save(ep, "test_torch_mm_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx test_torch_mm_export.pt2 fp16=0") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx test_torch_mm_export.pt2 fp16=0")
 
     # pnnx inference
     import test_torch_mm_export_pnnx

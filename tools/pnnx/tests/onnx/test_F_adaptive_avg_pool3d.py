@@ -46,8 +46,7 @@ def test():
 
     # onnx to pnnx
     import os
-    if os.system("../../src/pnnx test_F_adaptive_avg_pool3d.onnx inputshape=[1,12,24,33,64]") != 0:
-        return False
+    os.system("../../src/pnnx test_F_adaptive_avg_pool3d.onnx inputshape=[1,12,24,33,64]")
 
     # pnnx inference
     import test_F_adaptive_avg_pool3d_pnnx

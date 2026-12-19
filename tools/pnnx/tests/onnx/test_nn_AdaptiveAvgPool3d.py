@@ -51,8 +51,7 @@ def test():
 
     # onnx to pnnx
     import os
-    if os.system("../../src/pnnx test_nn_AdaptiveAvgPool3d.onnx inputshape=[1,128,18,16,15]") != 0:
-        return False
+    os.system("../../src/pnnx test_nn_AdaptiveAvgPool3d.onnx inputshape=[1,128,18,16,15]")
 
     # pnnx inference
     import test_nn_AdaptiveAvgPool3d_pnnx

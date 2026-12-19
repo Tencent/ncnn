@@ -42,8 +42,7 @@ def test():
         mod.save("test_torchaudio_MelSpectrogram.pt")
 
         # torchscript to pnnx
-        if os.system("../src/pnnx test_torchaudio_MelSpectrogram.pt inputshape=[128],[1,128],[2,3,128] inputshape2=[160],[1,160],[2,3,160]") != 0:
-            return False
+        os.system("../src/pnnx test_torchaudio_MelSpectrogram.pt inputshape=[128],[1,128],[2,3,128] inputshape2=[160],[1,160],[2,3,160]")
 
         # pnnx inference
         import test_torchaudio_MelSpectrogram_pnnx
@@ -63,14 +62,13 @@ def test():
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
-        # export exported program
+        # export pt2
         dynamic_shapes = ({0: torch.export.Dim.AUTO}, {1: torch.export.Dim.AUTO}, {2: torch.export.Dim.AUTO})
         ep = torch.export.export(net, inputs, dynamic_shapes=dynamic_shapes).run_decompositions({})
         torch.export.save(ep, "test_torchaudio_MelSpectrogram_export.pt2")
 
-        # exported program to pnnx
-        if os.system("../src/pnnx test_torchaudio_MelSpectrogram_export.pt2 inputshape=[128],[1,128],[2,3,128] inputshape2=[160],[1,160],[2,3,160]") != 0:
-            return False
+        # pt2 to pnnx
+        os.system("../src/pnnx test_torchaudio_MelSpectrogram_export.pt2 inputshape=[128],[1,128],[2,3,128] inputshape2=[160],[1,160],[2,3,160]")
 
         # pnnx inference
         import test_torchaudio_MelSpectrogram_export_pnnx

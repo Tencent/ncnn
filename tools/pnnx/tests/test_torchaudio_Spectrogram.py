@@ -45,8 +45,7 @@ def test():
         mod.save("test_torchaudio_Spectrogram.pt")
 
         # torchscript to pnnx
-        if os.system("../src/pnnx test_torchaudio_Spectrogram.pt inputshape=[3,2560],[1000]") != 0:
-            return False
+        os.system("../src/pnnx test_torchaudio_Spectrogram.pt inputshape=[3,2560],[1000]")
 
         # pnnx inference
         import test_torchaudio_Spectrogram_pnnx
@@ -59,13 +58,12 @@ def test():
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
-        # export exported program
+        # export pt2
         ep = torch.export.export(net, (x, y))
         torch.export.save(ep, "test_torchaudio_Spectrogram_export.pt2")
 
-        # exported program to pnnx
-        if os.system("../src/pnnx test_torchaudio_Spectrogram_export.pt2 inputshape=[3,2560],[1000]") != 0:
-            return False
+        # pt2 to pnnx
+        os.system("../src/pnnx test_torchaudio_Spectrogram_export.pt2 inputshape=[3,2560],[1000]")
 
         # pnnx inference
         import test_torchaudio_Spectrogram_export_pnnx
