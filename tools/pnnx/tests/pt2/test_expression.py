@@ -166,6 +166,9 @@ def test():
     if not check('lifted_clone', Lifted(), f32):
         return False
 
+    if not hasattr(torch.jit, 'trace'):
+        return True
+
     # TorchScript shape inference stores constant subgraph results in the
     # foldable-constant zip, independently of Attribute and unbind scalarization.
     for i, value in enumerate((2**40 + 3, -2**40 - 3, 2**63 - 1, -2**63)):

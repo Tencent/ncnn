@@ -192,6 +192,9 @@ def test():
     if not check_reject('test_pt2_archive_bad_size.pt2', 'entry data outside file'):
         return False
 
+    if not hasattr(torch.jit, 'trace'):
+        return True
+
     # Names under extra/ do not turn a TorchScript archive into a pt2 archive.
     traced = torch.jit.trace(Model(), x)
     traced.save('test_pt2_archive_extra_marker.pt', _extra_files={'archive_format': 'pt2', 'models/model.json': '{}'})
