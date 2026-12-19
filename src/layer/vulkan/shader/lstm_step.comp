@@ -6,7 +6,6 @@
 layout(constant_id = 0) const int hidden_size = 1;
 layout(constant_id = 1) const int num_output = 1;
 layout(constant_id = 2) const int direction = 0;
-layout(constant_id = 3) const int local_size_x = 1;
 
 layout(binding = 0) readonly buffer gates_blob { vec4 gates_data[]; };
 layout(binding = 1) writeonly buffer top_blob { sfp top_blob_data[]; };
@@ -23,6 +22,7 @@ layout(push_constant) uniform parameter
     int elempack;
     int has_initial_state;
     int output_state;
+    int step;
 } p;
 
 shared float hidden[num_output];
@@ -37,10 +37,10 @@ void main()
     const bool reverse = direction == 1 || dr == 1;
     const int outw = direction == 2 ? num_output * 2 : num_output;
 
-    for (int q = tid; q < num_output; q += local_size_x)
+    for (int q = tid; q < num_output; q += p.step)
         hidden[q] = p.has_initial_state == 1 ? float(buffer_ld1(hidden_in_data, dr * num_output + q)) : 0.f;
 
-    for (int q = tid; q < hidden_size; q += local_size_x)
+    for (int q = tid; q < hidden_size; q += p.step)
         cell[q] = p.has_initial_state == 1 ? float(buffer_ld1(cell_in_data, dr * hidden_size + q)) : 0.f;
 
     barrier();
@@ -50,7 +50,7 @@ void main()
         const int ti = reverse ? p.T - 1 - t : t;
         const int offset = (dr * p.T + ti) * hidden_size;
 
-        for (int q = tid; q < hidden_size; q += local_size_x)
+        for (int q = tid; q < hidden_size; q += p.step)
         {
             vec4 gates = gates_data[offset + q];
 
@@ -69,7 +69,7 @@ void main()
         // Finish reading the previous hidden state before replacing it.
         barrier();
 
-        for (int q = tid; q < num_output; q += local_size_x)
+        for (int q = tid; q < num_output; q += p.step)
         {
             float h;
             if (num_output == hidden_size)
@@ -94,10 +94,10 @@ void main()
 
     if (p.output_state == 1)
     {
-        for (int q = tid; q < num_output; q += local_size_x)
+        for (int q = tid; q < num_output; q += p.step)
             buffer_st1(hidden_out_data, dr * num_output + q, afp(hidden[q]));
 
-        for (int q = tid; q < hidden_size; q += local_size_x)
+        for (int q = tid; q < hidden_size; q += p.step)
             buffer_st1(cell_out_data, dr * hidden_size + q, afp(cell[q]));
     }
 }

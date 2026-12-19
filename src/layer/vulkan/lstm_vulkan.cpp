@@ -63,14 +63,13 @@ int LSTM_vulkan::create_pipeline(const Option& opt)
         local_size_x = std::min(local_size_x, (int)vkdev->info.max_workgroup_size_x());
         local_size_x = std::min(local_size_x, (int)vkdev->info.max_workgroup_invocations());
 
-        pipeline_lstm_step = new Pipeline(vkdev);
-        pipeline_lstm_step->set_local_size_xyz(local_size_x, 1, 1);
-
-        std::vector<vk_specialization_type> specializations(4);
+        std::vector<vk_specialization_type> specializations(3);
         specializations[0].i = hidden_size;
         specializations[1].i = num_output;
         specializations[2].i = direction;
-        specializations[3].i = pipeline_lstm_step->local_size_x();
+
+        pipeline_lstm_step = new Pipeline(vkdev);
+        pipeline_lstm_step->set_local_size_xyz(local_size_x, 1, 1);
         int ret = pipeline_lstm_step->create(LayerShaderType::lstm_step, opt, specializations);
         if (ret != 0)
             return ret;
@@ -247,11 +246,12 @@ int LSTM_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkM
             bindings[7] = top_blobs[2];
         }
 
-        std::vector<vk_constant_type> constants(4);
+        std::vector<vk_constant_type> constants(5);
         constants[0].i = T;
         constants[1].i = elempack;
         constants[2].i = bottom_blobs.size() == 3;
         constants[3].i = top_blobs.size() == 3;
+        constants[4].i = pipeline_lstm_step->local_size_x();
 
         VkMat dispatcher;
         dispatcher.w = pipeline_lstm_step->local_size_x();
