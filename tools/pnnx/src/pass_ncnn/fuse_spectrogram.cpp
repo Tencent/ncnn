@@ -239,10 +239,14 @@ static bool match_spectrogram_shape(const Operand* input, const Operand* spec, c
         if (!get_spectrogram_shape(pack, input, dims))
             return false;
 
-        std::string length = "size(@0," + std::to_string(axes.back()) + ")";
+        const std::string length = "size(@0," + std::to_string(axes.back()) + ")";
         if (padding)
-            length = "add(" + std::to_string(padding) + "," + length + ")";
-        if (dims.back() != length)
+        {
+            const std::string p = std::to_string(padding);
+            if (dims.back() != "add(" + p + "," + length + ")" && dims.back() != "add(" + length + "," + p + ")")
+                return false;
+        }
+        else if (dims.back() != length)
             return false;
     }
 
