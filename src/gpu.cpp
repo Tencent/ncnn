@@ -6098,6 +6098,11 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
         option_defines.append("NCNN_shader_local_memory", 1);
     }
 
+    if (opt.use_fp32_cooperative_matrix_bf16)
+    {
+        option_defines.append("NCNN_fp32_cooperative_matrix_bf16", 1);
+    }
+
 #if __APPLE__
     option_defines.append("NCNN_moltenvk", 1);
 #endif

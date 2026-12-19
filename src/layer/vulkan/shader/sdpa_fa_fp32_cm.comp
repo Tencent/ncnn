@@ -1,0 +1,940 @@
+// Copyright 2026 Futz12 <pchar.cn>
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+#extension GL_EXT_control_flow_attributes : require
+
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#if NCNN_fp32_cooperative_matrix_bf16
+#extension GL_EXT_bfloat16 : require
+#else
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#endif
+#if ncnn_VK_KHR_cooperative_matrix
+#extension GL_KHR_cooperative_matrix : require
+#elif ncnn_VK_NV_cooperative_matrix
+#extension GL_NV_cooperative_matrix : require
+#endif
+
+// cooperative matrix conversions and reductions
+#if ncnn_VK_KHR_cooperative_matrix && ((ncnn_VK_EXT_cooperative_matrix_maintenance1 && GL_EXT_cooperative_matrix_maintenance1) || (!ncnn_VK_EXT_cooperative_matrix_maintenance1 && ncnn_VK_NV_cooperative_matrix2 && GL_NV_cooperative_matrix2 && ncnn_maintenance4))
+#define coopmat_conversions ncnn_cooperativeMatrixConversions
+#define coopmat_reductions  (ncnn_cooperativeMatrixReductions && ncnn_cooperativeMatrixPerElementOperations)
+
+#if coopmat_conversions || coopmat_reductions
+#if ncnn_VK_EXT_cooperative_matrix_maintenance1
+#extension GL_EXT_cooperative_matrix_maintenance1 : require
+#elif ncnn_VK_NV_cooperative_matrix2
+#extension GL_NV_cooperative_matrix2 : require
+#endif
+#endif
+#endif
+
+#if ncnn_vendorID == 0x5143 || ncnn_vendorID == 0x13b5
+// adreno and mali use stride * 2 for 16-bit matrices in 32-bit buffers
+const uint coopmat_16bit_stride_scale = 2;
+#else
+const uint coopmat_16bit_stride_scale = 1;
+#endif
+
+layout(constant_id = 0) const int attn_mask = 0;
+
+layout(constant_id = 1 + 0) const uint M = 1;
+layout(constant_id = 1 + 1) const uint N = 1;
+layout(constant_id = 1 + 2) const uint K = 1;
+layout(constant_id = 1 + 3) const uint subgroup_size = 32;
+layout(constant_id = 1 + 4) const uint UNROLL_SG_M = 2;
+layout(constant_id = 1 + 5) const uint UNROLL_WG_M = 2;
+layout(constant_id = 1 + 6) const uint MAX_OUT_CHUNKS = 8;
+layout(constant_id = 1 + 7) const uint UNROLL_P_N = 4;
+
+layout(binding = 0) readonly buffer Q_blob { vec4 Q_blob_data[]; };
+layout(binding = 1) readonly buffer K_blob { vec4 K_blob_data[]; };
+layout(binding = 2) readonly buffer V_blob { vec4 V_blob_data[]; };
+layout(binding = 3) writeonly buffer top_blob { float top_blob_data[]; };
+layout(binding = 4) readonly buffer attn_mask_blob { float attn_mask_blob_data[]; };
+layout(binding = 4) readonly buffer attn_mask_blob_4 { vec4 attn_mask_blob_data_4[]; };
+
+layout(push_constant) uniform parameter
+{
+    float scale;
+    uint src_seqlen;
+    uint dst_seqlen;
+    uint embed_dim;
+    uint out_embed_dim;
+    uint num_heads;
+    uint attn_mask_dims;
+    uint num_heads_per_group;
+    uint Q_cstep;
+    uint K_cstep;
+    uint V_cstep;
+    uint out_cstep;
+    uint mask_cstep;
+} p;
+
+const uint block_m = UNROLL_WG_M * M;
+const uint block_n = UNROLL_P_N * N;
+const uint local_size = subgroup_size * UNROLL_WG_M;
+
+// Q, K and V share a panel. Batch the K/V loads when the panel fits.
+const uint q_stride = K / 4;
+const uint q_size = block_m * q_stride;
+#if NCNN_fp32_cooperative_matrix_bf16
+const uint input_size = 6;
+#else
+const uint input_size = 4;
+#endif
+#if coopmat_conversions && coopmat_reductions
+// Scores and probabilities stay in registers. Only partial output tiles need scratch.
+const uint scratch_bytes = block_m * N * 4;
+#else
+const uint scratch_bytes = block_m * ((input_size + 4) * block_n + 8);
+#endif
+const uint panel_bytes = ncnn_maxComputeSharedMemorySize - scratch_bytes;
+#if NCNN_fp32_cooperative_matrix_bf16
+// Limit the live K/V panel to two chunks for the three bf16 components.
+const uint chunks = MAX_OUT_CHUNKS > 2 ? 2 : MAX_OUT_CHUNKS;
+#else
+const uint chunks = MAX_OUT_CHUNKS > 4 ? (MAX_OUT_CHUNKS + 1) / 2 : MAX_OUT_CHUNKS;
+#endif
+const uint kv_chunks = block_n * (chunks * K + 8) * input_size <= panel_bytes ? chunks : 1;
+const uint kv_words = kv_chunks * K / 4;
+const uint kv_stride = block_n * (kv_chunks * K + 8) * input_size <= panel_bytes ? kv_words + 2 : kv_words;
+const uint kv_size = block_n * kv_stride;
+const uint kv_loads = (block_n * kv_words + local_size - 1) / local_size;
+const uint panel_size = q_size > kv_size ? q_size : kv_size;
+
+shared uvec2 tmp_panel0[panel_size];
+shared uvec2 tmp_panel1[panel_size];
+#if NCNN_fp32_cooperative_matrix_bf16
+shared uvec2 tmp_panel2[panel_size];
+#endif
+#if !coopmat_conversions
+shared uvec2 tmp_p0[block_m * block_n / 4];
+shared uvec2 tmp_p1[block_m * block_n / 4];
+#if NCNN_fp32_cooperative_matrix_bf16
+shared uvec2 tmp_p2[block_m * block_n / 4];
+#endif
+#endif
+
+#if coopmat_conversions && coopmat_reductions
+shared uvec4 tmp_s[block_m * N / 4];
+#else
+shared uvec4 tmp_s[block_m * block_n / 4];
+#endif
+#if !coopmat_reductions
+shared float smem_correction[block_m];
+shared float smem_inv_sum[block_m];
+
+// Assign one group of lanes to each row, with each lane holding four scores.
+const uint row_lanes = N >= 4 ? N / 4 : 1;
+const uint rows_per_step = subgroup_size / row_lanes;
+const uint row_steps = (M + rows_per_step - 1) / rows_per_step;
+#endif
+
+#if NCNN_fp32_cooperative_matrix_bf16
+#if coopmat_conversions
+float round_bf16(float v)
+{
+    const uint bits = floatBitsToUint(v);
+    return uintBitsToFloat((bits + 0x7fffu + ((bits >> 16) & 1u)) & 0xffff0000u);
+}
+#endif
+
+// Round to nearest even once. Keep the high bits in place for the fp32
+// subtraction and pack the same bits in pairs for the cooperative loads.
+uvec2 round_bf16(vec4 v, out vec4 rounded)
+{
+    const uvec4 bits = floatBitsToUint(v);
+    const uvec4 h = (bits + 0x7fffu + ((bits >> 16) & 1u)) & 0xffff0000u;
+    rounded = uintBitsToFloat(h);
+    return (h.xz >> 16) | h.yw;
+}
+
+void split_bf16_x3(vec4 x, out uvec2 b0, out uvec2 b1, out uvec2 b2)
+{
+    vec4 h;
+    vec4 m;
+    b0 = round_bf16(x, h);
+    precise vec4 r1 = x - h;
+    b1 = round_bf16(r1, m);
+    precise vec4 r2 = r1 - m;
+
+    // After two bf16 roundings the remaining significand fits in bf16.
+    // Pack both pairs directly from the fp32 bits.
+    const uvec4 bits = floatBitsToUint(r2);
+    b2 = (bits.xz >> 16) | (bits.yw & 0xffff0000u);
+}
+#else
+// x = hi + lo / 2048. Scale before the second rounding to retain small residuals.
+void split_fp16(vec4 x, out uvec2 hi, out uvec2 lo)
+{
+    hi = uvec2(packHalf2x16(x.xy), packHalf2x16(x.zw));
+
+    // Flip both half signs before unpacking to prevent unpack(pack(x)) contraction.
+    const uvec2 neg_hi = hi ^ 0x80008000u;
+    precise vec4 residual = x + vec4(unpackHalf2x16(neg_hi.x), unpackHalf2x16(neg_hi.y));
+    lo = uvec2(packHalf2x16(residual.xy * 2048.f), packHalf2x16(residual.zw * 2048.f));
+}
+#endif
+
+#if coopmat_reductions
+float coopmat_reduce_max(const in float a, const in float b)
+{
+    return max(a, b);
+}
+
+float coopmat_reduce_add(const in float a, const in float b)
+{
+    return a + b;
+}
+
+float coopmat_apply_mask(const in uint row, const in uint col, const in float value, const in uint row_base, const in uint col_base, const in uint mask_base)
+{
+    const uint gm = row_base + row;
+    const uint gn = col_base + col;
+    if (gm >= p.src_seqlen || gn >= p.dst_seqlen)
+        return -1.f / 0.f;
+
+    if (attn_mask != 0)
+        return value + attn_mask_blob_data[mask_base + gm * p.dst_seqlen + gn];
+
+    return value;
+}
+
+float coopmat_max(const in uint row, const in uint col, const in float a, const in float b)
+{
+    return max(a, b);
+}
+
+float coopmat_correction(const in uint row, const in uint col, const in float old_max, const in float new_max)
+{
+    return exp(old_max - new_max);
+}
+
+float coopmat_softmax(const in uint row, const in uint col, const in float value, const in float row_max)
+{
+    return exp(value - row_max);
+}
+#endif
+
+#if !coopmat_conversions
+void store_p(uint idx, vec4 prob)
+{
+#if NCNN_fp32_cooperative_matrix_bf16
+    uvec2 s0;
+    uvec2 s1;
+    uvec2 s2;
+    split_bf16_x3(prob, s0, s1, s2);
+    tmp_p0[idx] = s0;
+    tmp_p1[idx] = s1;
+    tmp_p2[idx] = s2;
+#else
+    uvec2 hi;
+    uvec2 lo;
+    split_fp16(prob, hi, lo);
+    tmp_p0[idx] = hi;
+    tmp_p1[idx] = lo;
+#endif
+}
+#endif
+
+void attention(uint row_base)
+{
+    const uint li = gl_LocalInvocationID.x;
+#if ncnn_vendorID == 0x5143
+    // adreno corrupts the subgroup invocation index in cooperative matrix shaders
+    const uint si = li % subgroup_size;
+    const uint sgi = li / subgroup_size;
+#else
+    const uint si = gl_SubgroupInvocationID;
+    const uint sgi = gl_SubgroupID;
+#endif
+    const uint head = gl_WorkGroupID.z;
+    const uint kv_head = head / p.num_heads_per_group;
+    const uint q_base = head * p.Q_cstep;
+    const uint k_base = kv_head * p.K_cstep;
+    const uint v_base = kv_head * p.V_cstep;
+    const uint out_base = head * p.out_cstep;
+    const uint mask_base = p.attn_mask_dims == 3 ? head * p.mask_cstep : 0;
+
+#if NCNN_fp32_cooperative_matrix_bf16
+    coopmat<bfloat16_t, gl_ScopeSubgroup, M, K, gl_MatrixUseA> q0[MAX_OUT_CHUNKS];
+    coopmat<bfloat16_t, gl_ScopeSubgroup, M, K, gl_MatrixUseA> q1[MAX_OUT_CHUNKS];
+    coopmat<bfloat16_t, gl_ScopeSubgroup, M, K, gl_MatrixUseA> q2[MAX_OUT_CHUNKS];
+#elif ncnn_VK_KHR_cooperative_matrix
+    coopmat<float16_t, gl_ScopeSubgroup, M, K, gl_MatrixUseA> q_hi[MAX_OUT_CHUNKS];
+    coopmat<float16_t, gl_ScopeSubgroup, M, K, gl_MatrixUseA> q_lo[MAX_OUT_CHUNKS];
+#elif ncnn_VK_NV_cooperative_matrix
+    fcoopmatNV<16, gl_ScopeSubgroup, M, K> q_hi[MAX_OUT_CHUNKS];
+    fcoopmatNV<16, gl_ScopeSubgroup, M, K> q_lo[MAX_OUT_CHUNKS];
+#endif
+#if ncnn_VK_KHR_cooperative_matrix
+    const coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator> zero = coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator>(0.f);
+    coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator> om[MAX_OUT_CHUNKS];
+#elif ncnn_VK_NV_cooperative_matrix
+    const fcoopmatNV<32, gl_ScopeSubgroup, M, N> zero = fcoopmatNV<32, gl_ScopeSubgroup, M, N>(0.f);
+    fcoopmatNV<32, gl_ScopeSubgroup, M, N> om[MAX_OUT_CHUNKS];
+#endif
+
+#if ncnn_VK_KHR_cooperative_matrix && ncnn_driverID == 1 && ncnn_VK_KHR_external_memory_win32
+    // avoid an AMD Windows compiler crash during accumulator initialization
+    om[0] = zero;
+    if (MAX_OUT_CHUNKS > 1)
+        om[1] = zero;
+    if (MAX_OUT_CHUNKS > 2)
+        om[2] = zero;
+    if (MAX_OUT_CHUNKS > 3)
+        om[3] = zero;
+    if (MAX_OUT_CHUNKS > 4)
+        om[4] = zero;
+    if (MAX_OUT_CHUNKS > 5)
+        om[5] = zero;
+    if (MAX_OUT_CHUNKS > 6)
+        om[6] = zero;
+    if (MAX_OUT_CHUNKS > 7)
+        om[7] = zero;
+#else
+    [[unroll]] for (uint c = 0; c < MAX_OUT_CHUNKS; c++)
+    {
+        om[c] = zero;
+    }
+#endif
+
+#if coopmat_reductions
+    coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator> row_maxm = coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator>(-3.402823466e+38f);
+    coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator> row_summ = zero;
+#else
+    const uint col = (si % row_lanes) * 4;
+    const uint row = si / row_lanes;
+    float row_max[row_steps];
+    float row_sum[row_steps];
+    [[unroll]] for (uint r = 0; r < row_steps; r++)
+    {
+        row_max[r] = -3.402823466e+38f;
+        row_sum[r] = 0.f;
+    }
+#endif
+
+    for (uint j = 0; j < p.dst_seqlen; j += block_n)
+    {
+#if ncnn_VK_KHR_cooperative_matrix
+        coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator> qkm[UNROLL_P_N];
+#if !NCNN_fp32_cooperative_matrix_bf16
+        coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator> qk_residual[UNROLL_P_N];
+#endif
+#elif ncnn_VK_NV_cooperative_matrix
+        fcoopmatNV<32, gl_ScopeSubgroup, M, N> qkm[UNROLL_P_N];
+        fcoopmatNV<32, gl_ScopeSubgroup, M, N> qk_residual[UNROLL_P_N];
+#endif
+        [[unroll]] for (uint n = 0; n < UNROLL_P_N; n++)
+        {
+            qkm[n] = zero;
+#if !NCNN_fp32_cooperative_matrix_bf16
+            qk_residual[n] = zero;
+#endif
+        }
+
+        // Cache Q across key tiles when it fits. Process wider heads in groups.
+        for (uint qk = 0; qk < p.embed_dim; qk += MAX_OUT_CHUNKS * K)
+        {
+            if (j == 0 || p.embed_dim > MAX_OUT_CHUNKS * K)
+            {
+                [[unroll]] for (uint z = 0; z < MAX_OUT_CHUNKS; z++)
+                {
+                    if (qk + z * K >= p.embed_dim)
+                        continue;
+
+                    barrier();
+
+                    [[unroll]] for (uint i = li; i < q_size; i += local_size)
+                    {
+                        const uint m = row_base + i / q_stride;
+                        const uint k = qk + z * K + (i % q_stride) * 4;
+                        vec4 val = vec4(0.f);
+                        if (m < p.src_seqlen && k < p.embed_dim)
+                            val = Q_blob_data[(q_base + m * p.embed_dim + k) / 4] * p.scale;
+
+#if NCNN_fp32_cooperative_matrix_bf16
+                        uvec2 s0;
+                        uvec2 s1;
+                        uvec2 s2;
+                        split_bf16_x3(val, s0, s1, s2);
+                        tmp_panel0[i] = s0;
+                        tmp_panel1[i] = s1;
+                        tmp_panel2[i] = s2;
+#else
+                        uvec2 hi;
+                        uvec2 lo;
+                        split_fp16(val, hi, lo);
+                        tmp_panel0[i] = hi;
+                        tmp_panel1[i] = lo;
+#endif
+                    }
+
+                    barrier();
+
+                    const uint offset = sgi * M * q_stride;
+#if NCNN_fp32_cooperative_matrix_bf16
+                    coopMatLoad(q0[z], tmp_panel0, offset, q_stride * coopmat_16bit_stride_scale, gl_CooperativeMatrixLayoutRowMajor);
+                    coopMatLoad(q1[z], tmp_panel1, offset, q_stride * coopmat_16bit_stride_scale, gl_CooperativeMatrixLayoutRowMajor);
+                    coopMatLoad(q2[z], tmp_panel2, offset, q_stride * coopmat_16bit_stride_scale, gl_CooperativeMatrixLayoutRowMajor);
+#elif ncnn_VK_KHR_cooperative_matrix
+                    coopMatLoad(q_hi[z], tmp_panel0, offset, q_stride * coopmat_16bit_stride_scale, gl_CooperativeMatrixLayoutRowMajor);
+                    coopMatLoad(q_lo[z], tmp_panel1, offset, q_stride * coopmat_16bit_stride_scale, gl_CooperativeMatrixLayoutRowMajor);
+#elif ncnn_VK_NV_cooperative_matrix
+                    coopMatLoadNV(q_hi[z], tmp_panel0, offset, q_stride, false);
+                    coopMatLoadNV(q_lo[z], tmp_panel1, offset, q_stride, false);
+#endif
+                }
+            }
+
+            // K and V share the same storage and use different matrix layouts.
+            [[unroll]] for (uint z = 0; z < MAX_OUT_CHUNKS; z += kv_chunks)
+            {
+                if (qk + z * K >= p.embed_dim)
+                    continue;
+
+                vec4 panel[kv_loads];
+                [[unroll]] for (uint t = 0; t < kv_loads; t++)
+                {
+                    const uint i = t * local_size + li;
+                    const uint n = j + i / kv_words;
+                    panel[t] = vec4(0.f);
+                    const uint k = qk + z * K + (i % kv_words) * 4;
+                    if (i < block_n * kv_words && n < p.dst_seqlen && k < p.embed_dim)
+                        panel[t] = K_blob_data[(k_base + n * p.embed_dim + k) >> 2];
+                }
+
+                barrier();
+
+                [[unroll]] for (uint t = 0; t < kv_loads; t++)
+                {
+                    const uint i = t * local_size + li;
+                    if (i < block_n * kv_words)
+                    {
+                        const uint idx = i / kv_words * kv_stride + i % kv_words;
+#if NCNN_fp32_cooperative_matrix_bf16
+                        uvec2 s0;
+                        uvec2 s1;
+                        uvec2 s2;
+                        split_bf16_x3(panel[t], s0, s1, s2);
+                        tmp_panel0[idx] = s0;
+                        tmp_panel1[idx] = s1;
+                        tmp_panel2[idx] = s2;
+#else
+                        uvec2 hi;
+                        uvec2 lo;
+                        split_fp16(panel[t], hi, lo);
+                        tmp_panel0[idx] = hi;
+                        tmp_panel1[idx] = lo;
+#endif
+                    }
+                }
+
+                barrier();
+
+                [[unroll]] for (uint c = 0; c < kv_chunks; c++)
+                {
+                    if (z + c >= MAX_OUT_CHUNKS || qk + (z + c) * K >= p.embed_dim)
+                        continue;
+
+                    [[unroll]] for (uint n = 0; n < UNROLL_P_N; n++)
+                    {
+                        if (n != 0 && j + n * N >= p.dst_seqlen)
+                            continue;
+
+#if NCNN_fp32_cooperative_matrix_bf16
+                        coopmat<bfloat16_t, gl_ScopeSubgroup, K, N, gl_MatrixUseB> k0;
+                        coopmat<bfloat16_t, gl_ScopeSubgroup, K, N, gl_MatrixUseB> k1;
+                        coopmat<bfloat16_t, gl_ScopeSubgroup, K, N, gl_MatrixUseB> k2;
+                        coopMatLoad(k0, tmp_panel0, n * N * kv_stride + c * K / 4, kv_stride * coopmat_16bit_stride_scale, gl_CooperativeMatrixLayoutColumnMajor);
+                        coopMatLoad(k1, tmp_panel1, n * N * kv_stride + c * K / 4, kv_stride * coopmat_16bit_stride_scale, gl_CooperativeMatrixLayoutColumnMajor);
+                        coopMatLoad(k2, tmp_panel2, n * N * kv_stride + c * K / 4, kv_stride * coopmat_16bit_stride_scale, gl_CooperativeMatrixLayoutColumnMajor);
+#elif ncnn_VK_KHR_cooperative_matrix
+                        coopmat<float16_t, gl_ScopeSubgroup, K, N, gl_MatrixUseB> k_hi;
+                        coopmat<float16_t, gl_ScopeSubgroup, K, N, gl_MatrixUseB> k_lo;
+                        coopMatLoad(k_hi, tmp_panel0, n * N * kv_stride + c * K / 4, kv_stride * coopmat_16bit_stride_scale, gl_CooperativeMatrixLayoutColumnMajor);
+                        coopMatLoad(k_lo, tmp_panel1, n * N * kv_stride + c * K / 4, kv_stride * coopmat_16bit_stride_scale, gl_CooperativeMatrixLayoutColumnMajor);
+#elif ncnn_VK_NV_cooperative_matrix
+                        fcoopmatNV<16, gl_ScopeSubgroup, K, N> k_hi;
+                        fcoopmatNV<16, gl_ScopeSubgroup, K, N> k_lo;
+                        coopMatLoadNV(k_hi, tmp_panel0, n * N * kv_stride + c * K / 4, kv_stride, true);
+                        coopMatLoadNV(k_lo, tmp_panel1, n * N * kv_stride + c * K / 4, kv_stride, true);
+#endif
+#if NCNN_fp32_cooperative_matrix_bf16
+                        // Accumulate the small residual products first, then add the tile in fp32.
+                        coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator> tile = coopMatMulAdd(q2[z + c], k0, zero);
+                        tile = coopMatMulAdd(q1[z + c], k1, tile);
+                        tile = coopMatMulAdd(q0[z + c], k2, tile);
+                        tile = coopMatMulAdd(q1[z + c], k0, tile);
+                        tile = coopMatMulAdd(q0[z + c], k1, tile);
+                        tile = coopMatMulAdd(q0[z + c], k0, tile);
+                        qkm[n] += tile;
+#elif ncnn_VK_KHR_cooperative_matrix
+                        qk_residual[n] = coopMatMulAdd(q_lo[z + c], k_hi, qk_residual[n]);
+                        qk_residual[n] = coopMatMulAdd(q_hi[z + c], k_lo, qk_residual[n]);
+                        coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator> high = coopMatMulAdd(q_hi[z + c], k_hi, zero);
+                        qkm[n] += high;
+#elif ncnn_VK_NV_cooperative_matrix
+                        qk_residual[n] = coopMatMulAddNV(q_lo[z + c], k_hi, qk_residual[n]);
+                        qk_residual[n] = coopMatMulAddNV(q_hi[z + c], k_lo, qk_residual[n]);
+                        fcoopmatNV<32, gl_ScopeSubgroup, M, N> high = coopMatMulAddNV(q_hi[z + c], k_hi, zero);
+                        qkm[n] += high;
+#endif
+                    }
+                }
+            }
+        }
+
+#if !NCNN_fp32_cooperative_matrix_bf16
+        // Apply the fp16 residual scale once per score tile before softmax.
+        [[unroll]] for (uint n = 0; n < UNROLL_P_N; n++)
+        {
+            qkm[n] += qk_residual[n] * (1.f / 2048.f);
+        }
+#endif
+
+#if coopmat_reductions
+        // The last key block may have fewer than block_n scores.
+        if (attn_mask != 0 || j + block_n > p.dst_seqlen)
+        {
+            [[unroll]] for (uint n = 0; n < UNROLL_P_N; n++)
+            {
+#if ncnn_VK_EXT_cooperative_matrix_maintenance1
+                coopMatPerElementEXT(qkm[n], qkm[n], coopmat_apply_mask, row_base + sgi * M, j + n * N, mask_base);
+#elif ncnn_VK_NV_cooperative_matrix2
+                coopMatPerElementNV(qkm[n], qkm[n], coopmat_apply_mask, row_base + sgi * M, j + n * N, mask_base);
+#endif
+            }
+        }
+
+        // Online softmax in accumulator fragments. Reduce the sum only once at the end.
+        coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator> tile_maxm = qkm[0];
+        [[unroll]] for (uint n = 1; n < UNROLL_P_N; n++)
+        {
+#if ncnn_VK_EXT_cooperative_matrix_maintenance1
+            coopMatPerElementEXT(tile_maxm, tile_maxm, coopmat_max, qkm[n]);
+#elif ncnn_VK_NV_cooperative_matrix2
+            coopMatPerElementNV(tile_maxm, tile_maxm, coopmat_max, qkm[n]);
+#endif
+        }
+
+        coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator> new_maxm;
+        coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator> cc;
+#if ncnn_VK_EXT_cooperative_matrix_maintenance1
+        coopMatReduceEXT(new_maxm, tile_maxm, gl_CooperativeMatrixReduceRowEXT, coopmat_reduce_max);
+        coopMatPerElementEXT(new_maxm, new_maxm, coopmat_max, row_maxm);
+        coopMatPerElementEXT(cc, row_maxm, coopmat_correction, new_maxm);
+#elif ncnn_VK_NV_cooperative_matrix2
+        coopMatReduceNV(new_maxm, tile_maxm, gl_CooperativeMatrixReduceRowNV, coopmat_reduce_max);
+        coopMatPerElementNV(new_maxm, new_maxm, coopmat_max, row_maxm);
+        coopMatPerElementNV(cc, row_maxm, coopmat_correction, new_maxm);
+#endif
+        row_maxm = new_maxm;
+        row_summ = row_summ * cc;
+        [[unroll]] for (uint n = 0; n < UNROLL_P_N; n++)
+        {
+#if ncnn_VK_EXT_cooperative_matrix_maintenance1
+            coopMatPerElementEXT(qkm[n], qkm[n], coopmat_softmax, new_maxm);
+#elif ncnn_VK_NV_cooperative_matrix2
+            coopMatPerElementNV(qkm[n], qkm[n], coopmat_softmax, new_maxm);
+#endif
+            row_summ += qkm[n];
+#if !coopmat_conversions
+            coopMatStore(qkm[n], tmp_s, (sgi * M * block_n + n * N) / 4, block_n / 4, gl_CooperativeMatrixLayoutRowMajor);
+#endif
+        }
+
+#if !coopmat_conversions
+        subgroupBarrier();
+        [[unroll]] for (uint i = si; i < M * block_n / 4; i += subgroup_size)
+        {
+            const uint idx = sgi * M * block_n / 4 + i;
+            store_p(idx, uintBitsToFloat(tmp_s[idx]));
+        }
+        subgroupBarrier();
+#endif
+#else
+        [[unroll]] for (uint n = 0; n < UNROLL_P_N; n++)
+        {
+#if ncnn_VK_KHR_cooperative_matrix
+            coopMatStore(qkm[n], tmp_s, (sgi * M * block_n + n * N) / 4, block_n / 4, gl_CooperativeMatrixLayoutRowMajor);
+#elif ncnn_VK_NV_cooperative_matrix
+            coopMatStoreNV(qkm[n], tmp_s, (sgi * M * block_n + n * N) / 4, block_n / 4, false);
+#endif
+        }
+
+        subgroupBarrier();
+
+        // Online softmax. Keep the unrounded probabilities for the denominator.
+        [[unroll]] for (uint r = 0; r < row_steps; r++)
+        {
+            const uint tile_row = row + r * rows_per_step;
+            if (tile_row >= M)
+                continue;
+
+            const uint m = sgi * M + tile_row;
+            const uint gm = row_base + m;
+            vec4 logits[UNROLL_P_N];
+            float new_max = row_max[r];
+            [[unroll]] for (uint n = 0; n < UNROLL_P_N; n++)
+            {
+                const uint x = col + n * N;
+                vec4 score = uintBitsToFloat(tmp_s[(m * block_n + x) / 4]);
+                if (attn_mask != 0 && p.dst_seqlen % 4 == 0 && j + block_n <= p.dst_seqlen)
+                {
+                    if (gm < p.src_seqlen)
+                        score += attn_mask_blob_data_4[(mask_base + gm * p.dst_seqlen + j + x) / 4];
+                }
+                else if (attn_mask != 0 || j + block_n > p.dst_seqlen)
+                {
+                    [[unroll]] for (uint e = 0; e < 4; e++)
+                    {
+                        const uint gn = j + x + e;
+                        if (gn >= p.dst_seqlen)
+                            score[e] = -1.f / 0.f;
+                        else if (attn_mask != 0 && gm < p.src_seqlen)
+                            score[e] += attn_mask_blob_data[mask_base + gm * p.dst_seqlen + gn];
+                    }
+                }
+
+                logits[n] = score;
+                new_max = max(new_max, max(max(score.x, score.y), max(score.z, score.w)));
+            }
+
+            [[unroll]] for (uint lane = 1; lane < row_lanes; lane *= 2)
+            {
+                new_max = max(new_max, subgroupShuffleXor(new_max, lane));
+            }
+            const float correction = exp(row_max[r] - new_max);
+            row_max[r] = new_max;
+
+            vec4 partial_sum = vec4(0.f);
+            [[unroll]] for (uint n = 0; n < UNROLL_P_N; n++)
+            {
+                const vec4 prob = exp(logits[n] - new_max);
+                partial_sum += prob;
+                const uint idx = (m * block_n + col + n * N) / 4;
+#if coopmat_conversions
+                tmp_s[idx] = floatBitsToUint(prob);
+#else
+                store_p(idx, prob);
+#endif
+            }
+
+            const float sum = (partial_sum.x + partial_sum.y) + (partial_sum.z + partial_sum.w);
+            row_sum[r] = row_sum[r] * correction + sum;
+            if (col == 0)
+                smem_correction[m] = correction;
+        }
+
+        subgroupBarrier();
+
+#if ncnn_VK_KHR_cooperative_matrix
+        coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator> cc;
+        coopMatLoad(cc, smem_correction, sgi * M, 0, gl_CooperativeMatrixLayoutColumnMajor);
+#endif
+#endif
+
+#if NCNN_fp32_cooperative_matrix_bf16
+        coopmat<bfloat16_t, gl_ScopeSubgroup, M, K, gl_MatrixUseA> p0[UNROLL_P_N];
+        coopmat<bfloat16_t, gl_ScopeSubgroup, M, K, gl_MatrixUseA> p1[UNROLL_P_N];
+        coopmat<bfloat16_t, gl_ScopeSubgroup, M, K, gl_MatrixUseA> p2[UNROLL_P_N];
+        [[unroll]] for (uint n = 0; n < UNROLL_P_N; n++)
+        {
+#if coopmat_conversions
+#if !coopmat_reductions
+            coopMatLoad(qkm[n], tmp_s, (sgi * M * block_n + n * N) / 4, block_n / 4, gl_CooperativeMatrixLayoutRowMajor);
+#endif
+            coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator> h;
+            coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator> m;
+            [[unroll]] for (uint i = 0; i < qkm[n].length(); i++)
+            {
+                h[i] = round_bf16(qkm[n][i]);
+                precise float r1 = qkm[n][i] - h[i];
+                m[i] = round_bf16(r1);
+                precise float r2 = r1 - m[i];
+#if ncnn_vendorID == 0x1002
+                qkm[n][i] = round_bf16(r2);
+#else
+                qkm[n][i] = r2;
+#endif
+            }
+            p0[n] = coopmat<bfloat16_t, gl_ScopeSubgroup, M, K, gl_MatrixUseA>(h);
+            p1[n] = coopmat<bfloat16_t, gl_ScopeSubgroup, M, K, gl_MatrixUseA>(m);
+            p2[n] = coopmat<bfloat16_t, gl_ScopeSubgroup, M, K, gl_MatrixUseA>(qkm[n]);
+#else
+            const uint offset = (sgi * M * block_n + n * N) / 4;
+            coopMatLoad(p0[n], tmp_p0, offset, block_n / 4 * coopmat_16bit_stride_scale, gl_CooperativeMatrixLayoutRowMajor);
+            coopMatLoad(p1[n], tmp_p1, offset, block_n / 4 * coopmat_16bit_stride_scale, gl_CooperativeMatrixLayoutRowMajor);
+            coopMatLoad(p2[n], tmp_p2, offset, block_n / 4 * coopmat_16bit_stride_scale, gl_CooperativeMatrixLayoutRowMajor);
+#endif
+        }
+#elif ncnn_VK_KHR_cooperative_matrix
+        coopmat<float16_t, gl_ScopeSubgroup, M, K, gl_MatrixUseA> p_hi[UNROLL_P_N];
+        coopmat<float16_t, gl_ScopeSubgroup, M, K, gl_MatrixUseA> p_lo[UNROLL_P_N];
+        [[unroll]] for (uint n = 0; n < UNROLL_P_N; n++)
+        {
+#if coopmat_conversions
+#if !coopmat_reductions
+            coopMatLoad(qkm[n], tmp_s, (sgi * M * block_n + n * N) / 4, block_n / 4, gl_CooperativeMatrixLayoutRowMajor);
+#endif
+            coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator> residual;
+            [[unroll]] for (uint i = 0; i < qkm[n].length(); i++)
+            {
+                // Round the nonnegative probability to the fp16 grid in fp32.
+                // Clamp the exponent for subnormals so the spacing stays at 2^-24.
+                const float x = qkm[n][i];
+                const uint exponent = max(floatBitsToUint(x) & 0x7f800000u, 0x38800000u);
+                const float bias = uintBitsToFloat(exponent + (13u << 23));
+                precise float hi = (x + bias) - bias;
+                precise float r = x - hi;
+                qkm[n][i] = hi;
+                residual[i] = r * 2048.f;
+            }
+            p_hi[n] = coopmat<float16_t, gl_ScopeSubgroup, M, K, gl_MatrixUseA>(qkm[n]);
+            p_lo[n] = coopmat<float16_t, gl_ScopeSubgroup, M, K, gl_MatrixUseA>(residual);
+#else
+            const uint offset = (sgi * M * block_n + n * N) / 4;
+            coopMatLoad(p_hi[n], tmp_p0, offset, block_n / 4 * coopmat_16bit_stride_scale, gl_CooperativeMatrixLayoutRowMajor);
+            coopMatLoad(p_lo[n], tmp_p1, offset, block_n / 4 * coopmat_16bit_stride_scale, gl_CooperativeMatrixLayoutRowMajor);
+#endif
+        }
+#elif ncnn_VK_NV_cooperative_matrix
+        fcoopmatNV<16, gl_ScopeSubgroup, M, K> p_hi[UNROLL_P_N];
+        fcoopmatNV<16, gl_ScopeSubgroup, M, K> p_lo[UNROLL_P_N];
+        [[unroll]] for (uint n = 0; n < UNROLL_P_N; n++)
+        {
+            const uint offset = (sgi * M * block_n + n * N) / 4;
+            coopMatLoadNV(p_hi[n], tmp_p0, offset, block_n / 4, false);
+            coopMatLoadNV(p_lo[n], tmp_p1, offset, block_n / 4, false);
+        }
+#endif
+
+        // Rescale the previous result once per key tile, then add the PV products.
+        [[unroll]] for (uint z = 0; z < MAX_OUT_CHUNKS; z += kv_chunks)
+        {
+            vec4 panel[kv_loads];
+            [[unroll]] for (uint t = 0; t < kv_loads; t++)
+            {
+                const uint i = t * local_size + li;
+                const uint n = j + i / kv_words;
+                panel[t] = vec4(0.f);
+                const uint d = z * N + (i % kv_words) * 4;
+                if (i < block_n * kv_words && n < p.dst_seqlen && d < p.out_embed_dim)
+                    panel[t] = V_blob_data[(v_base + n * p.out_embed_dim + d) >> 2];
+            }
+
+            barrier();
+
+            [[unroll]] for (uint t = 0; t < kv_loads; t++)
+            {
+                const uint i = t * local_size + li;
+                if (i < block_n * kv_words)
+                {
+                    const uint idx = i / kv_words * kv_stride + i % kv_words;
+#if NCNN_fp32_cooperative_matrix_bf16
+                    uvec2 s0;
+                    uvec2 s1;
+                    uvec2 s2;
+                    split_bf16_x3(panel[t], s0, s1, s2);
+                    tmp_panel0[idx] = s0;
+                    tmp_panel1[idx] = s1;
+                    tmp_panel2[idx] = s2;
+#else
+                    uvec2 hi;
+                    uvec2 lo;
+                    split_fp16(panel[t], hi, lo);
+                    tmp_panel0[idx] = hi;
+                    tmp_panel1[idx] = lo;
+#endif
+                }
+            }
+
+            barrier();
+
+            [[unroll]] for (uint c = 0; c < kv_chunks; c++)
+            {
+                if (z + c >= MAX_OUT_CHUNKS)
+                    continue;
+
+#if ncnn_VK_KHR_cooperative_matrix
+                om[z + c] = om[z + c] * cc;
+#if !NCNN_fp32_cooperative_matrix_bf16
+                coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator> pv_residual = zero;
+#endif
+#elif ncnn_VK_NV_cooperative_matrix
+                // VK_NV_cooperative_matrix has no element-wise matrix multiply.
+                const uint tmp_offset = sgi * M * block_n;
+                subgroupBarrier();
+                coopMatStoreNV(om[z + c], tmp_s, tmp_offset / 4, N / 4, false);
+                subgroupBarrier();
+                [[unroll]] for (uint idx = si; idx < M * N / 4; idx += subgroup_size)
+                {
+                    const uint r = idx / (N / 4);
+                    const vec4 v = uintBitsToFloat(tmp_s[tmp_offset / 4 + idx]);
+                    tmp_s[tmp_offset / 4 + idx] = floatBitsToUint(v * smem_correction[sgi * M + r]);
+                }
+                subgroupBarrier();
+                coopMatLoadNV(om[z + c], tmp_s, tmp_offset / 4, N / 4, false);
+                subgroupBarrier();
+                fcoopmatNV<32, gl_ScopeSubgroup, M, N> pv_residual = zero;
+#endif
+
+                [[unroll]] for (uint n = 0; n < UNROLL_P_N; n++)
+                {
+                    if (n != 0 && j + n * N >= p.dst_seqlen)
+                        continue;
+
+#if NCNN_fp32_cooperative_matrix_bf16
+                    coopmat<bfloat16_t, gl_ScopeSubgroup, K, N, gl_MatrixUseB> v0;
+                    coopmat<bfloat16_t, gl_ScopeSubgroup, K, N, gl_MatrixUseB> v1;
+                    coopmat<bfloat16_t, gl_ScopeSubgroup, K, N, gl_MatrixUseB> v2;
+                    coopMatLoad(v0, tmp_panel0, n * N * kv_stride + c * K / 4, kv_stride * coopmat_16bit_stride_scale, gl_CooperativeMatrixLayoutRowMajor);
+                    coopMatLoad(v1, tmp_panel1, n * N * kv_stride + c * K / 4, kv_stride * coopmat_16bit_stride_scale, gl_CooperativeMatrixLayoutRowMajor);
+                    coopMatLoad(v2, tmp_panel2, n * N * kv_stride + c * K / 4, kv_stride * coopmat_16bit_stride_scale, gl_CooperativeMatrixLayoutRowMajor);
+#elif ncnn_VK_KHR_cooperative_matrix
+                    coopmat<float16_t, gl_ScopeSubgroup, K, N, gl_MatrixUseB> v_hi;
+                    coopmat<float16_t, gl_ScopeSubgroup, K, N, gl_MatrixUseB> v_lo;
+                    coopMatLoad(v_hi, tmp_panel0, n * N * kv_stride + c * K / 4, kv_stride * coopmat_16bit_stride_scale, gl_CooperativeMatrixLayoutRowMajor);
+                    coopMatLoad(v_lo, tmp_panel1, n * N * kv_stride + c * K / 4, kv_stride * coopmat_16bit_stride_scale, gl_CooperativeMatrixLayoutRowMajor);
+#elif ncnn_VK_NV_cooperative_matrix
+                    fcoopmatNV<16, gl_ScopeSubgroup, K, N> v_hi;
+                    fcoopmatNV<16, gl_ScopeSubgroup, K, N> v_lo;
+                    coopMatLoadNV(v_hi, tmp_panel0, n * N * kv_stride + c * K / 4, kv_stride, false);
+                    coopMatLoadNV(v_lo, tmp_panel1, n * N * kv_stride + c * K / 4, kv_stride, false);
+#endif
+#if NCNN_fp32_cooperative_matrix_bf16
+                    // Accumulate the small residual products first, then add the tile in fp32.
+                    coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator> tile = coopMatMulAdd(p2[n], v0, zero);
+                    tile = coopMatMulAdd(p1[n], v1, tile);
+                    tile = coopMatMulAdd(p0[n], v2, tile);
+                    tile = coopMatMulAdd(p1[n], v0, tile);
+                    tile = coopMatMulAdd(p0[n], v1, tile);
+                    tile = coopMatMulAdd(p0[n], v0, tile);
+                    om[z + c] += tile;
+#elif ncnn_VK_KHR_cooperative_matrix
+                    pv_residual = coopMatMulAdd(p_lo[n], v_hi, pv_residual);
+                    pv_residual = coopMatMulAdd(p_hi[n], v_lo, pv_residual);
+                    coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator> high = coopMatMulAdd(p_hi[n], v_hi, zero);
+                    om[z + c] += high;
+#elif ncnn_VK_NV_cooperative_matrix
+                    pv_residual = coopMatMulAddNV(p_lo[n], v_hi, pv_residual);
+                    pv_residual = coopMatMulAddNV(p_hi[n], v_lo, pv_residual);
+                    fcoopmatNV<32, gl_ScopeSubgroup, M, N> high = coopMatMulAddNV(p_hi[n], v_hi, zero);
+                    om[z + c] += high;
+#endif
+                }
+
+#if !NCNN_fp32_cooperative_matrix_bf16
+                // Finish the correction before the next online softmax update.
+                om[z + c] += pv_residual * (1.f / 2048.f);
+#endif
+            }
+        }
+    }
+
+#if coopmat_reductions
+    coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator> inv_sum;
+#if ncnn_VK_EXT_cooperative_matrix_maintenance1
+    coopMatReduceEXT(inv_sum, row_summ, gl_CooperativeMatrixReduceRowEXT, coopmat_reduce_add);
+#elif ncnn_VK_NV_cooperative_matrix2
+    coopMatReduceNV(inv_sum, row_summ, gl_CooperativeMatrixReduceRowNV, coopmat_reduce_add);
+#endif
+    [[unroll]] for (uint i = 0; i < inv_sum.length(); i++)
+    {
+        inv_sum[i] = inv_sum[i] > 0.f ? 1.f / inv_sum[i] : 0.f;
+    }
+#else
+    // Reduce the per-lane sums after the last key tile.
+    [[unroll]] for (uint r = 0; r < row_steps; r++)
+    {
+        float sum = row_sum[r];
+        [[unroll]] for (uint lane = 1; lane < row_lanes; lane *= 2)
+        {
+            sum += subgroupShuffleXor(sum, lane);
+        }
+
+        const uint tile_row = row + r * rows_per_step;
+        if (col == 0 && tile_row < M)
+            smem_inv_sum[sgi * M + tile_row] = sum > 0.f ? 1.f / sum : 0.f;
+    }
+
+    subgroupBarrier();
+
+    // Normalize in registers. Only the final partial tile needs a guarded scatter.
+#if ncnn_VK_KHR_cooperative_matrix
+    coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator> inv_sum;
+    coopMatLoad(inv_sum, smem_inv_sum, sgi * M, 0, gl_CooperativeMatrixLayoutColumnMajor);
+#endif
+#endif
+
+#if ncnn_VK_KHR_cooperative_matrix
+    [[unroll]] for (uint c = 0; c < MAX_OUT_CHUNKS; c++)
+    {
+        if (c * N >= p.out_embed_dim)
+            continue;
+
+        om[c] = om[c] * inv_sum;
+
+        const uint m = row_base + sgi * M;
+        if (m + M <= p.src_seqlen && (c + 1) * N <= p.out_embed_dim)
+        {
+            const uint offset = out_base + m * p.out_embed_dim + c * N;
+            coopMatStore(om[c], top_blob_data, offset, p.out_embed_dim, gl_CooperativeMatrixLayoutRowMajor);
+        }
+        else if (m < p.src_seqlen)
+        {
+            const uint offset = sgi * M * N;
+            subgroupBarrier();
+            coopMatStore(om[c], tmp_s, offset / 4, N / 4, gl_CooperativeMatrixLayoutRowMajor);
+            subgroupBarrier();
+
+            [[unroll]] for (uint i = si; i < M * N; i += subgroup_size)
+            {
+                const uint gm = m + i / N;
+                const uint gn = c * N + i % N;
+                if (gm < p.src_seqlen && gn < p.out_embed_dim)
+                    top_blob_data[out_base + gm * p.out_embed_dim + gn] = uintBitsToFloat(tmp_s[(offset + i) / 4][i % 4]);
+            }
+        }
+    }
+#elif ncnn_VK_NV_cooperative_matrix
+    const uint out_offset = sgi * M * block_n;
+    [[unroll]] for (uint c = 0; c < MAX_OUT_CHUNKS; c++)
+    {
+        subgroupBarrier();
+        coopMatStoreNV(om[c], tmp_s, out_offset / 4, N / 4, false);
+        subgroupBarrier();
+
+        [[unroll]] for (uint i = si; i < M * N; i += subgroup_size)
+        {
+            const uint r = i / N;
+            const uint gm = row_base + sgi * M + r;
+            const uint gn = c * N + i % N;
+            if (gm < p.src_seqlen && gn < p.out_embed_dim)
+                top_blob_data[out_base + gm * p.out_embed_dim + gn] = uintBitsToFloat(tmp_s[(out_offset + i) / 4][i % 4]) * smem_inv_sum[sgi * M + r];
+        }
+        subgroupBarrier();
+    }
+#endif
+}
+
+void main()
+{
+    // Finish one M tile per subgroup before reusing its query and output registers.
+    [[dont_unroll]] for (uint i = 0; i < UNROLL_SG_M; i++)
+    {
+        const uint row_base = (gl_WorkGroupID.x * UNROLL_SG_M + i) * block_m;
+        if (row_base >= p.src_seqlen)
+            break;
+
+        attention(row_base);
+    }
+}
