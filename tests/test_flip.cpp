@@ -67,7 +67,7 @@ static int test_flip(const ncnn::Mat& a, const std::vector<int>& axes_array)
 
     std::vector<ncnn::Mat> weights(0);
 
-    int ret = test_layer("Flip", pd, weights, a);
+    int ret = test_layer("Flip", pd, weights, a, 0.f);
     if (ret != 0)
     {
         fprintf(stderr, "test_flip failed a.dims=%d a=(%d %d %d %d)", a.dims, a.w, a.h, a.d, a.c);
@@ -135,7 +135,10 @@ static int test_flip_0()
     return 0
            || test_flip_nd(a)
            || test_flip_nd(b)
-           || test_flip_nd(c);
+           || test_flip_nd(c)
+           || test_flip(a, std::vector<int>())
+           || test_flip(a, IntArray(-4, -2, -1))
+           || test_flip(c, IntArray(1, -3, -1));
 }
 
 static int test_flip_1()
@@ -147,7 +150,8 @@ static int test_flip_1()
     return 0
            || test_flip_nd(a)
            || test_flip_nd(b)
-           || test_flip_nd(c);
+           || test_flip_nd(c)
+           || test_flip(RandomMat(3, 5, 4), IntArray(-3, -1));
 }
 
 static int test_flip_2()
@@ -159,7 +163,8 @@ static int test_flip_2()
     return 0
            || test_flip_nd(a)
            || test_flip_nd(b)
-           || test_flip_nd(c);
+           || test_flip_nd(c)
+           || test_flip(RandomMat(5, 4), IntArray(-2));
 }
 
 static int test_flip_3()
@@ -171,7 +176,8 @@ static int test_flip_3()
     return 0
            || test_flip_nd(a)
            || test_flip_nd(b)
-           || test_flip_nd(c);
+           || test_flip_nd(c)
+           || test_flip(RandomMat(4), IntArray(-1));
 }
 
 static ncnn::Mat param_int_array(int size, int value)
