@@ -20,13 +20,8 @@ public:
     virtual int forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, const Option& opt) const;
 
 public:
-    Pipeline* pipeline_cumulativesum_blockscan;
-    Pipeline* pipeline_cumulativesum_blocksums_scan;
-    Pipeline* pipeline_cumulativesum_addoffset;
-
-    Pipeline* pipeline_cumulativesum_blockscan_pack4;
-    Pipeline* pipeline_cumulativesum_blocksums_scan_pack4;
-    Pipeline* pipeline_cumulativesum_addoffset_pack4;
+    Pipeline* pipeline_cumulativesum;
+    Pipeline* pipeline_cumulativesum_pack4;
 };
 
 } // namespace ncnn
