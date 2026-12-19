@@ -37,12 +37,20 @@ int GRU_vulkan::create_pipeline(const Option& opt)
     const int max_threads = (int)std::min(vkdev->info.max_workgroup_size_x(), vkdev->info.max_workgroup_invocations()) / subgroup_size * subgroup_size;
     const int local_size_x = num_output <= max_threads ? num_output : std::min(128, max_threads);
 
+    // Exchange hidden units in registers when one full subgroup owns a direction.
+    const uint32_t required_subgroup_ops = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
+    Option opt_pipeline = opt;
+    opt_pipeline.use_subgroup_ops = opt.use_subgroup_ops && num_output <= std::min(subgroup_size, 32)
+                                    && vkdev->info.queryMaintenance4Features().maintenance4 && vkdev->info.support_subgroup_size_control()
+                                    && (vkdev->info.querySubgroupSizeControlProperties().requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT)
+                                    && (vkdev->info.support_subgroup_ops() & required_subgroup_ops) == required_subgroup_ops;
+
     std::vector<vk_specialization_type> specializations(1);
     specializations[0].i = num_output <= max_threads ? num_output : 1;
 
     pipeline_gru_step = new Pipeline(vkdev);
     pipeline_gru_step->set_local_size_xyz(local_size_x, 1, 1);
-    int ret = pipeline_gru_step->create(LayerShaderType::gru_step, opt, specializations);
+    int ret = pipeline_gru_step->create(LayerShaderType::gru_step, opt_pipeline, specializations);
     if (ret != 0)
         return ret;
 
@@ -50,7 +58,7 @@ int GRU_vulkan::create_pipeline(const Option& opt)
     {
         pipeline_gru_step_pack4 = new Pipeline(vkdev);
         pipeline_gru_step_pack4->set_local_size_xyz(local_size_x, 1, 1);
-        return pipeline_gru_step_pack4->create(LayerShaderType::gru_step_pack4, opt, specializations);
+        return pipeline_gru_step_pack4->create(LayerShaderType::gru_step_pack4, opt_pipeline, specializations);
     }
 
     return 0;

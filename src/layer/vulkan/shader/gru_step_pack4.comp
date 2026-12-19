@@ -3,6 +3,12 @@
 
 #version 450
 
+#if NCNN_subgroup_ops
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#endif
+
 layout(constant_id = 0) const int hidden_size = 1;
 
 layout(binding = 0) readonly buffer bottom_blob { sfpvec4 bottom_blob_data[]; };
@@ -28,11 +34,18 @@ layout(push_constant) uniform parameter
     int phase;
 } p;
 
+#if !NCNN_subgroup_ops
 shared float hidden[hidden_size];
+#endif
 
 void main()
 {
+#if NCNN_subgroup_ops
+    int q = int(gl_SubgroupInvocationID);
+    vec3 weight_hc[hidden_size];
+#else
     int q = int(gl_GlobalInvocationID.x);
+#endif
     int d = int(gl_GlobalInvocationID.y);
 
     bool reverse = p.direction == 1 || d == 1;
@@ -55,6 +68,18 @@ void main()
         bias.y = float(buffer_ld1(bias_c_data, b + p.num_output));
         bias.z = float(buffer_ld1(bias_c_data, b + 2 * p.num_output));
         bias.w = float(buffer_ld1(bias_c_data, b + 3 * p.num_output));
+
+#if NCNN_subgroup_ops
+        // Reuse the three recurrent gate weights across time steps.
+        int w = offset * 3 * hidden_size + q;
+        [[unroll]] for (int i = 0; i < hidden_size; i++)
+        {
+            weight_hc[i].x = float(buffer_ld1(weight_hc_data, w));
+            weight_hc[i].y = float(buffer_ld1(weight_hc_data, w + hidden_size));
+            weight_hc[i].z = float(buffer_ld1(weight_hc_data, w + 2 * hidden_size));
+            w += 3 * hidden_size;
+        }
+#endif
     }
 
     // Pack four input projections, then update the recurrent state in time order.
@@ -80,14 +105,20 @@ void main()
         vec4 result;
         for (int j = 0; j < 4; j++)
         {
+#if !NCNN_subgroup_ops
             if (q < p.num_output)
                 hidden[q] = h;
             barrier();
+#endif
 
             if (q < p.num_output)
             {
                 int lane = reverse ? 3 - j : j;
                 vec3 x = vec3(r[lane], u[lane], bias.w);
+#if NCNN_subgroup_ops
+                [[unroll]] for (int i = 0; i < hidden_size; i++)
+                    x += weight_hc[i] * subgroupShuffle(h, uint(i));
+#else
                 int w = offset * 3 * p.num_output + q;
                 for (int i = 0; i < p.num_output; i++)
                 {
@@ -97,13 +128,16 @@ void main()
                     x.z += float(buffer_ld1(weight_hc_data, w + 2 * p.num_output)) * v;
                     w += 3 * p.num_output;
                 }
+#endif
 
                 vec2 ru = 1.f / (1.f + exp(-x.xy));
                 h = mix(tanh(n[lane] + ru.x * x.z), h, ru.y);
                 result[lane] = h;
             }
 
+#if !NCNN_subgroup_ops
             barrier();
+#endif
         }
 
         if (q < p.num_output)
