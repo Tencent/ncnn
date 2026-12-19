@@ -28,6 +28,38 @@ class ConstantIndices(torch.nn.Module):
         return self.embedding(self.indices) + x
 
 
+class DynamicPad(torch.nn.Module):
+    def forward(self, x):
+        y = torch.nn.functional.pad(x, (x.size(1), x.size(1)))
+        y = torch.stft(y.reshape(-1, y.size(-1)), 32, 8, window=torch.hann_window(32), center=False, return_complex=True)
+        return y.reshape(x.size(0), x.size(1), y.size(-2), y.size(-1)).abs()
+
+
+class InverseSpectrogram(torch.nn.Module):
+    def forward(self, x):
+        y = torch.view_as_complex(x).reshape(1, 17, 17)
+        y = torch.istft(y, 32, 8, window=torch.hann_window(32), length=120)
+        return y.reshape(-1)
+
+
+def check_spectrogram():
+    # dynamic padding is not the fixed center padding inserted by stft
+    name = 'test_pt2_backend_stft_pad'
+    dynamic_shapes = ({0: torch.export.Dim.AUTO, 1: torch.export.Dim.AUTO, 2: torch.export.Dim.AUTO},)
+    ep = torch.export.export(DynamicPad(), (torch.zeros(2, 3, 128),), dynamic_shapes=dynamic_shapes)
+    torch.export.save(ep, name + '.pt2')
+    subprocess.run(['../../src/pnnx', name + '.pt2', 'inputshape=[2,3,128]', 'inputshape2=[3,4,160]'], check=True)
+    if 'F.pad ' not in pathlib.Path(name + '.ncnn.param').read_text():
+        return False
+
+    # inverse spectrogram does not implement explicit length
+    name = 'test_pt2_backend_istft_length'
+    ep = torch.export.export(InverseSpectrogram(), (torch.zeros(17, 17, 2),))
+    torch.export.save(ep, name + '.pt2')
+    subprocess.run(['../../src/pnnx', name + '.pt2'], check=True)
+    return 'torch.istft ' in pathlib.Path(name + '.ncnn.param').read_text()
+
+
 def load_module(path):
     spec = importlib.util.spec_from_file_location(path.stem, path)
     module = importlib.util.module_from_spec(spec)
@@ -85,6 +117,9 @@ def test():
         return True
 
     torch.set_num_threads(1)
+    if not check_spectrogram():
+        return False
+
     torch.manual_seed(0)
     x = torch.rand(2, 4)
     if not check('half_weight', HalfWeight(), x):

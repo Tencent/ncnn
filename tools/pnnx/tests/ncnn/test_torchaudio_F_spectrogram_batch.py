@@ -30,6 +30,18 @@ class Model(nn.Module):
             out8 = torch.view_as_real(out8)
         return out0, out1, out2, out3, out4, out5, out6, out7, out8
 
+class ModelPT2(Model):
+    def forward(self, x, y, z):
+        outputs = super().forward(x, y, z)
+
+        # changing the order of two dynamic dimensions must preserve the reshape
+        packed = x.reshape(-1, x.size(2))
+        a = torch.stft(packed, 32, 8, window=torch.hann_window(32), center=True, return_complex=True)
+        b = torch.stft(packed, 32, 8, window=torch.hann_window(32), center=False, return_complex=True)
+        a = a.reshape(x.size(1), x.size(0), a.size(1), a.size(2)).abs().pow(2)
+        b = b.reshape(x.size(1), x.size(0), b.size(1), b.size(2)).abs()
+        return outputs + (a, b)
+
 def test():
     net = Model()
     net.eval()
@@ -75,6 +87,7 @@ def test():
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
         # export exported program
+        net = ModelPT2().eval()
         dynamic_shapes = ({0: torch.export.Dim.AUTO, 1: torch.export.Dim.AUTO, 2: torch.export.Dim.AUTO}, {0: torch.export.Dim.AUTO, 1: torch.export.Dim.AUTO, 2: torch.export.Dim.AUTO, 3: torch.export.Dim.AUTO}, {0: torch.export.Dim.AUTO, 1: torch.export.Dim.AUTO})
         ep = torch.export.export(net, inputs, dynamic_shapes=dynamic_shapes).run_decompositions({})
         torch.export.save(ep, "test_torchaudio_F_spectrogram_batch_export.pt2")
