@@ -31,7 +31,13 @@ def test():
 
     # export onnx
     if version.parse(torch.__version__) >= version.parse('2.16'):
-        from onnx_export import adaptive_avg_pool3d
+        from onnxscript import opset18 as op
+
+        # the output sizes divide the input sizes evenly
+        def adaptive_avg_pool3d(self, output_size: list[int]):
+            kernel_size = [i // o for i, o in zip(self.shape[-3:], output_size)]
+            return op.AveragePool(self, kernel_shape=kernel_size, strides=kernel_size)
+
         torch.onnx.export(net, (x,), "test_F_adaptive_avg_pool3d.onnx", custom_translation_table={torch.ops.aten._adaptive_avg_pool3d.default: adaptive_avg_pool3d})
     elif version.parse(torch.__version__) >= version.parse('2.9'):
         torch.onnx.export(net, (x,), "test_F_adaptive_avg_pool3d.onnx", dynamo=False)
