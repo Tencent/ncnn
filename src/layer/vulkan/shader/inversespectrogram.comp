@@ -1,0 +1,101 @@
+// Copyright 2026 Futz12 <pchar.cn>
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int n_fft = 1;
+layout(constant_id = 1) const int fft_stages = 0;
+layout(constant_id = 2) const int local_size_x = 128;
+
+layout(binding = 0) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
+layout(binding = 1) readonly buffer bottom_blob_pack4 { sfpvec4 bottom_blob_pack4_data[]; };
+layout(binding = 2) readonly buffer twiddle_blob { vec2 twiddle_data[]; };
+layout(binding = 3) writeonly buffer signal_blob { vec2 signal_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int freqs;
+    int cstep;
+    int elempack;
+} p;
+
+shared vec2 tmp[1 << fft_stages];
+
+vec2 complex_mul(vec2 a, vec2 b)
+{
+    return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+}
+
+vec2 load_bin(int frame, int k)
+{
+    if (p.elempack == 4)
+    {
+        const int i = k / 4 * p.cstep + frame * 2;
+        const vec4 re = vec4(buffer_ld4(bottom_blob_pack4_data, i));
+        const vec4 im = vec4(buffer_ld4(bottom_blob_pack4_data, i + 1));
+        return vec2(re[k % 4], im[k % 4]);
+    }
+
+    const int i = k * p.cstep + frame * 2;
+    return vec2(buffer_ld1(bottom_blob_data, i), buffer_ld1(bottom_blob_data, i + 1));
+}
+
+void main()
+{
+    const int frame = int(gl_WorkGroupID.y);
+    const int tid = int(gl_LocalInvocationID.x);
+
+    if (fft_stages == 0)
+    {
+        // Direct inverse DFT for arbitrary lengths or limited shared memory.
+        for (int m = tid; m < n_fft; m += local_size_x)
+        {
+            vec2 sum = vec2(0.f);
+            int phase = 0;
+            for (int k = 0; k < p.freqs; k++)
+            {
+                const vec2 v = complex_mul(load_bin(frame, k), twiddle_data[phase]);
+                if (p.freqs != n_fft && k > 0 && k * 2 < n_fft)
+                    sum.x += 2.f * v.x;
+                else
+                    sum += v;
+
+                phase += m;
+                if (phase >= n_fft)
+                    phase -= n_fft;
+            }
+            signal_data[frame * n_fft + m] = sum;
+        }
+        return;
+    }
+
+    // One radix-2 inverse transform per workgroup.
+    for (int k = tid; k < n_fft; k += local_size_x)
+    {
+        const bool mirror = k >= p.freqs;
+        vec2 v = load_bin(frame, mirror ? n_fft - k : k);
+        if (mirror)
+            v.y = -v.y;
+
+        tmp[bitfieldReverse(uint(k)) >> (32 - fft_stages)] = v;
+    }
+    barrier();
+
+    for (int stage = 0; stage < fft_stages; stage++)
+    {
+        const int span = 1 << stage;
+        for (int i = tid; i < n_fft / 2; i += local_size_x)
+        {
+            const int k = i & (span - 1);
+            const int a = 2 * i - k;
+            const vec2 even = tmp[a];
+            const vec2 odd = complex_mul(tmp[a + span], twiddle_data[k << (fft_stages - stage - 1)]);
+            tmp[a] = even + odd;
+            tmp[a + span] = even - odd;
+        }
+        barrier();
+    }
+
+    for (int m = tid; m < n_fft; m += local_size_x)
+        signal_data[frame * n_fft + m] = tmp[m];
+}

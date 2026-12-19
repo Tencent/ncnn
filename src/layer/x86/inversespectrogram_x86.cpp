@@ -6,6 +6,7 @@
 #include "cpu.h"
 #include "layer_type.h"
 
+#include <limits.h>
 #include <math.h>
 
 namespace ncnn {
@@ -21,6 +22,17 @@ int InverseSpectrogram_x86::load_param(const ParamDict& pd)
     if (ret != 0)
         return ret;
 
+    if (n_fft <= 0)
+        return -1;
+
+    // Fall back to the reference transform if the convolution weights cannot be represented.
+    if (n_fft > INT_MAX / 4 / n_fft || (size_t)n_fft > (size_t)-1 / sizeof(float) / 4 / n_fft)
+        return 0;
+
+    conv1d = create_layer_cpu(LayerType::Convolution1D);
+    if (!conv1d)
+        return 0;
+
     // istft per-frame idft: tap m of frame j gets
     // re += (sp_re[k] * cos(2*pi*k*m/n_fft) - sp_im[k] * sin(2*pi*k*m/n_fft)) / n_fft * window[m] * norm
     // im += (sp_re[k] * sin(2*pi*k*m/n_fft) + sp_im[k] * cos(2*pi*k*m/n_fft)) / n_fft * window[m] * norm
@@ -30,7 +42,7 @@ int InverseSpectrogram_x86::load_param(const ParamDict& pd)
 
     float norm = 1.f;
     if (normalized == 1)
-        norm = sqrt((float)n_fft);
+        norm = sqrtf((float)n_fft);
     if (normalized == 2)
         norm = window_data[n_fft];
 
@@ -38,6 +50,13 @@ int InverseSpectrogram_x86::load_param(const ParamDict& pd)
     // out_ch [0, n_fft) = re taps, out_ch [n_fft, 2*n_fft) = im taps
     // in_ch [0, n_fft) = sp_re, in_ch [n_fft, 2*n_fft) = sp_im
     idft_weight.create(num_output * num_input);
+    if (idft_weight.empty())
+    {
+        delete conv1d;
+        conv1d = 0;
+        return -100;
+    }
+
     {
         float* weight = idft_weight;
         for (int m = 0; m < n_fft; m++)
@@ -55,9 +74,6 @@ int InverseSpectrogram_x86::load_param(const ParamDict& pd)
         }
     }
 
-    conv1d = create_layer_cpu(LayerType::Convolution1D);
-    if (!conv1d)
-        return -100;
     {
         ParamDict pd_conv;
         pd_conv.set(0, num_output);             // num_output
@@ -112,13 +128,13 @@ int InverseSpectrogram_x86::destroy_pipeline(const Option& opt)
 
 int InverseSpectrogram_x86::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) const
 {
-    // https://github.com/librosa/librosa/blob/main/librosa/core/spectrum.py#L630
+    if (!conv1d)
+        return InverseSpectrogram::forward(bottom_blob, top_blob, opt);
 
     const int frames = bottom_blob.h;
     const int freqs = bottom_blob.c;
-    // assert freqs == n_fft or freqs == n_fft / 2 + 1
-
-    const int onesided = freqs == n_fft / 2 + 1 ? 1 : 0;
+    if (freqs != n_fft && freqs != n_fft / 2 + 1)
+        return -1;
 
     const size_t elemsize = bottom_blob.elemsize;
 
