@@ -1,0 +1,77 @@
+// Copyright 2026 Futz12 <pchar.cn>
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int local_size_x = 128;
+
+layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int axis;
+    int scan_size;
+    int scan_stride;
+    int lines_per_channel;
+    int cstep;
+    int lines;
+    int parallel;
+} p;
+
+shared float partials[2][local_size_x];
+
+void main()
+{
+    const int line = p.parallel == 0 ? int(gl_GlobalInvocationID.x) : int(gl_WorkGroupID.y);
+    if (line >= p.lines)
+        return;
+
+    int base = line;
+    if (p.axis != 0)
+    {
+        const int q = line / p.lines_per_channel;
+        const int r = line % p.lines_per_channel;
+        base = q * p.cstep + r / p.scan_stride * p.scan_size * p.scan_stride + r % p.scan_stride;
+    }
+
+    float sum = 0.f;
+    if (p.parallel == 0)
+    {
+        for (int i = 0; i < p.scan_size; i++)
+        {
+            const int index = base + i * p.scan_stride;
+            sum += float(buffer_ld1(bottom_top_blob_data, index));
+            buffer_st1(bottom_top_blob_data, index, afp(sum));
+        }
+        return;
+    }
+
+    // Carry the last prefix of each tile into the next tile in fp32.
+    const int tid = int(gl_LocalInvocationID.x);
+    for (int i = 0; i < p.scan_size; i += local_size_x)
+    {
+        const int index = base + (i + tid) * p.scan_stride;
+        float v = 0.f;
+        if (i + tid < p.scan_size)
+            v = float(buffer_ld1(bottom_top_blob_data, index));
+
+        partials[0][tid] = v;
+        barrier();
+
+        int pass = 0;
+        for (int offset = 1; offset < local_size_x; offset *= 2)
+        {
+            if (tid >= offset)
+                v += partials[pass][tid - offset];
+            pass = 1 - pass;
+            partials[pass][tid] = v;
+            barrier();
+        }
+
+        if (i + tid < p.scan_size)
+            buffer_st1(bottom_top_blob_data, index, afp(sum + v));
+
+        sum += partials[pass][local_size_x - 1];
+        barrier();
+    }
+}
