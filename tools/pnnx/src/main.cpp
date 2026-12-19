@@ -98,48 +98,30 @@ static void parse_shape_list(char* s, std::vector<std::vector<int64_t> >& shapes
     shapes.clear();
     types.clear();
 
-    char* pch = strtok(s, "[]");
+    char* pch = strtok(s, "[");
     while (pch != NULL)
     {
-        // assign user data type
-        if (!types.empty() && (pch[0] == 'b' || pch[0] == 'f' || pch[0] == 'i' || pch[0] == 'u' || pch[0] == 'c'))
+        std::vector<int64_t> shape;
+        int v;
+        int nconsumed;
+        while (sscanf(pch, "%d%n", &v, &nconsumed) == 1)
+        {
+            shape.push_back(v);
+            pch += nconsumed;
+            if (*pch != ',')
+                break;
+            pch++;
+        }
+
+        // [] denotes a scalar tensor
+        if (*pch == ']' || !shape.empty())
         {
             char type[32];
-            int nscan = sscanf(pch, "%31[^,]", type);
-            if (nscan == 1)
-            {
-                types[types.size() - 1] = std::string(type);
-            }
+            shapes.push_back(shape);
+            types.push_back(sscanf(pch, "]%31[^,]", type) == 1 ? type : "f32");
         }
 
-        // parse a,b,c
-        int v;
-        int nconsumed = 0;
-        int nscan = sscanf(pch, "%d%n", &v, &nconsumed);
-        if (nscan == 1)
-        {
-            // ok we get shape
-            pch += nconsumed;
-
-            std::vector<int64_t> s;
-            s.push_back(v);
-
-            nscan = sscanf(pch, ",%d%n", &v, &nconsumed);
-            while (nscan == 1)
-            {
-                pch += nconsumed;
-
-                s.push_back(v);
-
-                nscan = sscanf(pch, ",%d%n", &v, &nconsumed);
-            }
-
-            // shape end
-            shapes.push_back(s);
-            types.push_back("f32");
-        }
-
-        pch = strtok(NULL, "[]");
+        pch = strtok(NULL, "[");
     }
 }
 

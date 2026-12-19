@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import torch
+from .utils import input_types_dict
 
 def export(model, ptpath, inputs = None, inputs2 = None, input_shapes = None, input_types = None,
            input_shapes2 = None, input_types2 = None, device = None, customop = None,
@@ -13,20 +14,26 @@ def export(model, ptpath, inputs = None, inputs2 = None, input_shapes = None, in
     if not (input_shapes is None) and (input_types is None):
         raise Exception("when input_shapes is specified, then input_types should be specified correspondingly.")
 
-    model.eval()
     if ptpath.endswith('.pt2') or not hasattr(torch.jit, 'trace'):
+        # the pt2 loader expects cpu tensor metadata
+        if any(x.is_cuda for x in model.parameters()) or any(x.is_cuda for x in model.buffers()):
+            import copy
+            model = copy.deepcopy(model).cpu()
+
+        model.eval()
+        device = 'cpu'
         if inputs is None:
-            if isinstance(input_shapes[0], int):
+            if not input_shapes or isinstance(input_shapes[0], int):
                 input_shapes = [input_shapes]
             if isinstance(input_types, str):
                 input_types = [input_types]
-            dtypes = {'f32': torch.float32, 'f64': torch.float64, 'f16': torch.float16, 'bf16': torch.bfloat16,
-                      'u8': torch.uint8, 'i8': torch.int8, 'i16': torch.int16, 'i32': torch.int32, 'i64': torch.int64,
-                      'c32': torch.complex32, 'c64': torch.complex64, 'c128': torch.complex128, 'bool': torch.bool}
-            inputs = [torch.zeros(shape, dtype=dtypes[t], device='cuda' if device == 'gpu' else 'cpu')
-                      for shape, t in zip(input_shapes, input_types)]
+            if len(input_shapes) != len(input_types):
+                raise ValueError("input_shapes and input_types should have the same length")
+            dtypes = input_types_dict()
+            inputs = [torch.zeros(shape, dtype=dtypes[t], device='cpu') for shape, t in zip(input_shapes, input_types)]
 
         args = (inputs,) if isinstance(inputs, torch.Tensor) else tuple(inputs)
+        args = tuple(x.cpu() for x in args)
         if inputs2 is not None:
             args2 = (inputs2,) if isinstance(inputs2, torch.Tensor) else tuple(inputs2)
             input_shapes2 = [list(x.shape) for x in args2]
@@ -35,13 +42,15 @@ def export(model, ptpath, inputs = None, inputs2 = None, input_shapes = None, in
 
         dynamic_shapes = None
         if input_shapes2:
+            if len(args) != len(input_shapes2) or any(x.dim() != len(shape) for x, shape in zip(args, input_shapes2)):
+                raise ValueError("alternative inputs should have the same count and ranks")
             dynamic_shapes = tuple({i: torch.export.Dim.AUTO for i, size in enumerate(x.shape) if size != shape[i]}
                                    for x, shape in zip(args, input_shapes2))
 
             # export specializes dimensions of size zero or one
             if any(x.shape[i] < 2 for x, dims in zip(args, dynamic_shapes) for i in dims):
                 if inputs2 is not None and all(x.shape[i] >= 2 for x, dims in zip(args2, dynamic_shapes) for i in dims):
-                    args = args2
+                    args = tuple(x.cpu() for x in args2)
                 else:
                     samples = []
                     for x, shape, dims in zip(args, input_shapes2, dynamic_shapes):
@@ -57,6 +66,7 @@ def export(model, ptpath, inputs = None, inputs2 = None, input_shapes = None, in
         ep = torch.export.export(model, args, dynamic_shapes=dynamic_shapes)
         torch.export.save(ep, ptpath)
     else:
+        model.eval()
         mod = torch.jit.trace(model, inputs, check_trace=check_trace)
         mod.save(ptpath)
 

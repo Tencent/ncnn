@@ -13,65 +13,24 @@ def check_type(data, dataname, types, typesname):
         return True
 
 def get_shape_from_inputs(inputs):
-    shapes = []
-    for item in inputs:
-        sub_shapes = []
-        for l in item.shape:
-            sub_shapes.append(l)
-        shapes.append(sub_shapes)
-    return shapes
+    return [list(x.shape) for x in inputs]
 
-def input_torch_type_to_str(tensor):
-    if tensor.dtype == torch.float32 or tensor.dtype == torch.float:
-        return "f32"
-    if tensor.dtype == torch.float64 or tensor.dtype == torch.double:
-        return "f64"
-    if tensor.dtype == torch.float16 or tensor.dtype == torch.half:
-        return "f16"
-    if tensor.dtype == torch.bfloat16:
-        return "bf16"
-    if tensor.dtype == torch.uint8:
-        return "u8"
-    if tensor.dtype == torch.int8:
-        return "i8"
-    if tensor.dtype == torch.int16 or tensor.dtype == torch.short:
-        return "i16"
-    if tensor.dtype == torch.int32 or tensor.dtype == torch.int:
-        return "i32"
-    if tensor.dtype == torch.int64 or tensor.dtype == torch.long:
-        return "i64"
-    if tensor.dtype == torch.complex32:
-        return "c32"
-    if tensor.dtype == torch.complex64:
-        return "c64"
-    if tensor.dtype == torch.complex128:
-        return "c128"
-
-    return "f32"
-
-def get_type_from_inputs(inputs):
-    types = []
-    for item in inputs:
-        types.append(input_torch_type_to_str(item))
+def input_types_dict():
+    types = {'f32': torch.float32, 'f64': torch.float64, 'f16': torch.float16, 'bf16': torch.bfloat16,
+             'u8': torch.uint8, 'i8': torch.int8, 'i16': torch.int16, 'i32': torch.int32, 'i64': torch.int64,
+             'c64': torch.complex64, 'c128': torch.complex128, 'bool': torch.bool}
+    if hasattr(torch, 'complex32'):
+        types['c32'] = torch.complex32
     return types
 
-def generate_inputs_arg(inputs, input_shapes):
-    generated_arg = ""
-    for i in range(0, len(inputs) - 1):
-        generated_arg += "["
-        for j in range(0, len(inputs[i]) - 1):
-            generated_arg += str(inputs[i][j]) + ','
-        generated_arg += str(inputs[i][-1])
-        generated_arg += "]"
-        generated_arg += input_shapes[i]
-        generated_arg += ","
-    generated_arg += "["
-    for j in range(0, len(inputs[-1]) - 1):
-        generated_arg += str(inputs[-1][j]) + ','
-    generated_arg += str(inputs[-1][-1])
-    generated_arg += "]"
-    generated_arg += input_shapes[-1]
-    return generated_arg
+def get_type_from_inputs(inputs):
+    types = {dtype: name for name, dtype in input_types_dict().items()}
+    return [types[x.dtype] for x in inputs]
+
+def generate_inputs_arg(shapes, types):
+    if len(shapes) != len(types):
+        raise ValueError("input shapes and types should have the same length")
+    return ','.join('[' + ','.join(map(str, shape)) + ']' + t for shape, t in zip(shapes, types))
 
 def str_in_list_to_str(input_list):
     generated_str = ""

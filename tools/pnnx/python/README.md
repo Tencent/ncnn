@@ -112,6 +112,8 @@ for example, "f32" for the model with only 1 input, ["f32", "f32"] for the model
 |   f32    | torch.float32 or torch.float    |
 |   f64    | torch.float64 or torch.double   |
 |   f16    | torch.float16 or torch.half     |
+|   bf16   | torch.bfloat16                  |
+|   bool   | torch.bool                      |
 |    u8    | torch.uint8                     |
 |    i8    | torch.int8                      |
 |   i16    | torch.int16 or torch.short      |
@@ -125,9 +127,9 @@ for example, "f32" for the model with only 1 input, ["f32", "f32"] for the model
 the format is identical to `input_shapes`. Usually, it is used with input_shapes to resolve dynamic shape (-1)
 in model graph.
 
-`input_types2` (Optional, str or list of str) types of alternative model inputs.
+`input_types2` (Optional, str or list of str) types of alternative model inputs. Defaults to the types of the first inputs.
 
-`device` (Optional, str, default="cpu") device type for the input in TorchScript model, cpu or gpu.
+`device` (Optional, str, default="cpu") device type for the input in TorchScript model, cpu or gpu. PT2 export uses CPU inputs and makes a CPU copy of a CUDA model, leaving the original model on its device.
 
 `customop` (Optional, str or list of str) list of Torch extensions (dynamic library) for custom operators.
 For example, "/home/nihui/.cache/torch_extensions/fused/fused.so" or 

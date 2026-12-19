@@ -65,6 +65,10 @@ def test_export_pt2_shapes():
     assert torch.equal(net(x), net_pnnx(x))
     assert torch.equal(net(x2), net_pnnx(x2))
 
+    net_pnnx = pnnx.export(net, "test_F_relu_batch_default.pt2", x, input_shapes2=[3, 16])
+    assert torch.equal(net(x), net_pnnx(x))
+    assert torch.equal(net(x2), net_pnnx(x2))
+
     x2 = torch.rand(3, 1)
     net_pnnx = pnnx.export(net, "test_F_relu_mixed.pt2", x, x2)
     for t in (x, x2, torch.rand(4, 8)):
