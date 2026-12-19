@@ -3,7 +3,7 @@
 
 #version 450
 
-layout(constant_id = 0) const int local_size_x = 64;
+layout(constant_id = 0) const int hidden_size = 1;
 
 layout(binding = 0) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
 layout(binding = 1) writeonly buffer top_blob { sfp top_blob_data[]; };
@@ -28,7 +28,7 @@ layout(push_constant) uniform parameter
     int phase;
 } p;
 
-shared float hidden[local_size_x];
+shared float hidden[hidden_size];
 
 void main()
 {
@@ -57,7 +57,7 @@ void main()
         bias.w = float(buffer_ld1(bias_c_data, b + 3 * p.num_output));
     }
 
-    bool single_group = p.num_output <= local_size_x;
+    const bool single_group = p.num_output == hidden_size;
     for (int t = p.start; t < p.start + p.steps; t++)
     {
         int ti = reverse ? p.T - 1 - t : t;
@@ -82,7 +82,8 @@ void main()
 
         if (single_group)
         {
-            hidden[q] = h;
+            if (q < p.num_output)
+                hidden[q] = h;
             barrier();
         }
 

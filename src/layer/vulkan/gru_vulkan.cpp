@@ -37,11 +37,11 @@ int GRU_vulkan::create_pipeline(const Option& opt)
     const int max_threads = (int)std::min(vkdev->info.max_workgroup_size_x(), vkdev->info.max_workgroup_invocations()) / subgroup_size * subgroup_size;
     const int local_size_x = num_output <= max_threads ? num_output : std::min(128, max_threads);
 
+    std::vector<vk_specialization_type> specializations(1);
+    specializations[0].i = num_output <= max_threads ? num_output : 1;
+
     pipeline_gru_step = new Pipeline(vkdev);
     pipeline_gru_step->set_local_size_xyz(local_size_x, 1, 1);
-
-    std::vector<vk_specialization_type> specializations(1);
-    specializations[0].u32 = pipeline_gru_step->local_size_x();
     int ret = pipeline_gru_step->create(LayerShaderType::gru_step, opt, specializations);
     if (ret != 0)
         return ret;
