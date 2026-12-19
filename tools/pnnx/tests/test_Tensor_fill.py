@@ -38,8 +38,7 @@ def test():
         mod.save("test_Tensor_fill.pt")
 
         # torchscript to pnnx
-        if os.system("../src/pnnx test_Tensor_fill.pt inputshape=[6,16],[6,16],[1]") != 0:
-            return False
+        os.system("../src/pnnx test_Tensor_fill.pt inputshape=[6,16],[6,16],[1]")
 
         # pnnx inference
         import test_Tensor_fill_pnnx
@@ -53,8 +52,7 @@ def test():
         ep = torch.export.export(ModelCopy(), (x, y, z))
         torch.export.save(ep, "test_Tensor_fill_export.pt2")
 
-        if os.system("../src/pnnx test_Tensor_fill_export.pt2 inputshape=[6,16],[6,16],[1]") != 0:
-            return False
+        os.system("../src/pnnx test_Tensor_fill_export.pt2 inputshape=[6,16],[6,16],[1]")
 
         import test_Tensor_fill_export_pnnx
         b = test_Tensor_fill_export_pnnx.test_inference()

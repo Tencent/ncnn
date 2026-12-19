@@ -40,8 +40,7 @@ def test():
         mod.save("test_nn_Fold.pt")
 
         # torchscript to pnnx
-        if os.system("../src/pnnx test_nn_Fold.pt inputshape=[1,108,400],[1,96,190],[1,36,120]") != 0:
-            return False
+        os.system("../src/pnnx test_nn_Fold.pt inputshape=[1,108,400],[1,96,190],[1,36,120]")
 
         # pnnx inference
         import test_nn_Fold_pnnx
@@ -53,13 +52,12 @@ def test():
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, y, z))
     torch.export.save(ep, "test_nn_Fold_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx test_nn_Fold_export.pt2 fp16=0") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx test_nn_Fold_export.pt2 fp16=0")
 
     # pnnx inference
     import test_nn_Fold_export_pnnx

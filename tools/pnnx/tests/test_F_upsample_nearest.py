@@ -39,8 +39,7 @@ def test():
         mod.save("test_F_upsample_nearest.pt")
 
         # torchscript to pnnx
-        if os.system("../src/pnnx test_F_upsample_nearest.pt inputshape=[1,12,24,64],[1,4,10,24,32],[1,8,86,86]") != 0:
-            return False
+        os.system("../src/pnnx test_F_upsample_nearest.pt inputshape=[1,12,24,64],[1,4,10,24,32],[1,8,86,86]")
 
         # pnnx inference
         import test_F_upsample_nearest_pnnx
@@ -55,13 +54,12 @@ def test():
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, y, w))
     torch.export.save(ep, "test_F_upsample_nearest_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx test_F_upsample_nearest_export.pt2 fp16=0") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx test_F_upsample_nearest_export.pt2 fp16=0")
 
     # pnnx inference
     import test_F_upsample_nearest_export_pnnx

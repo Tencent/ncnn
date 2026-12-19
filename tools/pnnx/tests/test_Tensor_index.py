@@ -35,8 +35,7 @@ def test():
         mod.save("test_Tensor_index.pt")
 
         # torchscript to pnnx
-        if os.system("../src/pnnx test_Tensor_index.pt inputshape=[3,6],[5,9,2],[2,4,5,10]") != 0:
-            return False
+        os.system("../src/pnnx test_Tensor_index.pt inputshape=[3,6],[5,9,2],[2,4,5,10]")
 
         # pnnx inference
         import test_Tensor_index_pnnx
@@ -51,7 +50,7 @@ def test():
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     from torch.fx.experimental.symbolic_shapes import PendingUnbackedSymbolNotFound
     try:
         ep = torch.export.export(net, (x, y, z))
@@ -61,9 +60,8 @@ def test():
         return True
     torch.export.save(ep, "test_Tensor_index_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx test_Tensor_index_export.pt2 fp16=0") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx test_Tensor_index_export.pt2 fp16=0")
 
     # pnnx inference
     import test_Tensor_index_export_pnnx

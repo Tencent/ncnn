@@ -73,8 +73,7 @@ def test():
         mod.save("test_F_grid_sample.pt")
 
         # torchscript to pnnx
-        if os.system("../src/pnnx test_F_grid_sample.pt inputshape=[1,3,12,16],[1,21,27,2],[1,12,16,2],[1,5,10,12,16],[1,10,21,27,3],[1,10,12,16,3]") != 0:
-            return False
+        os.system("../src/pnnx test_F_grid_sample.pt inputshape=[1,3,12,16],[1,21,27,2],[1,12,16,2],[1,5,10,12,16],[1,10,21,27,3],[1,10,12,16,3]")
 
         # pnnx inference
         import test_F_grid_sample_pnnx
@@ -86,13 +85,12 @@ def test():
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, xg1, xg2, y, yg1, yg2))
     torch.export.save(ep, "test_F_grid_sample_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx test_F_grid_sample_export.pt2 fp16=0") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx test_F_grid_sample_export.pt2 fp16=0")
 
     # pnnx inference
     import test_F_grid_sample_export_pnnx

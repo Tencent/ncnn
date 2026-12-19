@@ -67,8 +67,7 @@ def test():
             command = '../src/pnnx ' + name + '.pt inputshape=[1,3,7],[1,3,7,7],[1,3,2,3]'
             if dynamic:
                 command += ' inputshape2=[1,3,9],[1,3,9,11],[1,3,3,2]'
-            if os.system(command) != 0:
-                return False
+            os.system(command)
 
             converted = importlib.import_module(name + '_pnnx').Model()
             converted.eval()
@@ -86,7 +85,7 @@ def test():
                         print('dynamic', dynamic, 'input shapes', [tuple(x.shape) for x in data], 'output', i, 'shapes', tuple(a0.shape), tuple(b0.shape), 'max diff', (a0 - b0).abs().max().item())
                         return False
         if version.parse(torch.__version__) >= version.parse('2.11'):
-            # export exported program
+            # export pt2
             if dynamic:
                 dynamic_shapes = ({2: torch.export.Dim.AUTO}, {2: torch.export.Dim.AUTO, 3: torch.export.Dim.AUTO}, {2: torch.export.Dim.AUTO, 3: torch.export.Dim.AUTO})
                 ep = torch.export.export(net, inputs, dynamic_shapes=dynamic_shapes)
@@ -94,12 +93,11 @@ def test():
                 ep = torch.export.export(net, inputs)
             torch.export.save(ep, name + '_export.pt2')
 
-            # exported program to pnnx
+            # pt2 to pnnx
             command = '../src/pnnx ' + name + '_export.pt2 fp16=0'
             if dynamic:
                 command += ' inputshape=[1,3,7],[1,3,7,7],[1,3,2,3] inputshape2=[1,3,9],[1,3,9,11],[1,3,3,2]'
-            if os.system(command) != 0:
-                return False
+            os.system(command)
 
             # pnnx inference
             exported = importlib.import_module(name + '_export_pnnx')

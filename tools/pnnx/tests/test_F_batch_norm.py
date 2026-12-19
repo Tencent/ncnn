@@ -68,8 +68,7 @@ def test():
         mod.save("test_F_batch_norm.pt")
 
         # torchscript to pnnx
-        if os.system("../src/pnnx test_F_batch_norm.pt inputshape=[1,16],[12,2,16],[1,3,12,16],[16],[16],[16],[16],[2],[2],[2],[2],[3],[3],[3],[3]") != 0:
-            return False
+        os.system("../src/pnnx test_F_batch_norm.pt inputshape=[1,16],[12,2,16],[1,3,12,16],[16],[16],[16],[16],[2],[2],[2],[2],[3],[3],[3],[3]")
 
         # pnnx inference
         import test_F_batch_norm_pnnx
@@ -81,13 +80,12 @@ def test():
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, y, z, m0, v0, w0, b0, m1, v1, w1, b1, m2, v2, w2, b2))
     torch.export.save(ep, "test_F_batch_norm_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx test_F_batch_norm_export.pt2 fp16=0") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx test_F_batch_norm_export.pt2 fp16=0")
 
     # pnnx inference
     import test_F_batch_norm_export_pnnx

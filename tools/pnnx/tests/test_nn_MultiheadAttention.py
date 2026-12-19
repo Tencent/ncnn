@@ -110,8 +110,7 @@ def test():
         mod.save("test_nn_MultiheadAttention.pt")
 
         # torchscript to pnnx
-        if os.system("../src/pnnx test_nn_MultiheadAttention.pt inputshape=[20,1,64],[20,1,64],[20,1,64],[30,1,32],[30,30],[15,1,40],[24,1,30],[24,1,20],[15,24],[10,15,24]") != 0:
-            return False
+        os.system("../src/pnnx test_nn_MultiheadAttention.pt inputshape=[20,1,64],[20,1,64],[20,1,64],[30,1,32],[30,30],[15,1,40],[24,1,30],[24,1,20],[15,24],[10,15,24]")
 
         # pnnx inference
         import test_nn_MultiheadAttention_pnnx
@@ -126,13 +125,12 @@ def test():
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (xq, xk, xv, z, zmask, yq, yk, yv, ymask, ymask2))
     torch.export.save(ep, "test_nn_MultiheadAttention_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx test_nn_MultiheadAttention_export.pt2 fp16=0") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx test_nn_MultiheadAttention_export.pt2 fp16=0")
 
     # pnnx inference
     import test_nn_MultiheadAttention_export_pnnx

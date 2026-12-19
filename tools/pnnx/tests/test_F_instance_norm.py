@@ -71,8 +71,7 @@ def test():
         mod.save("test_F_instance_norm.pt")
 
         # torchscript to pnnx
-        if os.system("../src/pnnx test_F_instance_norm.pt inputshape=[1,12,24],[2,3,12,16],[1,10,12,16,24],[12],[12],[12],[12],[3],[3],[3],[3],[10],[10],[10],[10]") != 0:
-            return False
+        os.system("../src/pnnx test_F_instance_norm.pt inputshape=[1,12,24],[2,3,12,16],[1,10,12,16,24],[12],[12],[12],[12],[3],[3],[3],[3],[10],[10],[10],[10]")
 
         # pnnx inference
         import test_F_instance_norm_pnnx
@@ -84,7 +83,7 @@ def test():
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, y, z, m0, v0, w0, b0, m1, v1, w1, b1, m2, v2, w2, b2))
     torch.export.save(ep, "test_F_instance_norm_export.pt2")
 

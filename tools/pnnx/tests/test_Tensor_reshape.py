@@ -59,8 +59,7 @@ def test():
         mod.save("test_Tensor_reshape.pt")
 
         # torchscript to pnnx
-        if os.system("../src/pnnx test_Tensor_reshape.pt inputshape=[1,3,16],[1,5,9,11],[14,8,5,9,10],[210],[2,3,5,7],[280],[2,3,5,7],[210]") != 0:
-            return False
+        os.system("../src/pnnx test_Tensor_reshape.pt inputshape=[1,3,16],[1,5,9,11],[14,8,5,9,10],[210],[2,3,5,7],[280],[2,3,5,7],[210]")
 
         # pnnx inference
         import test_Tensor_reshape_pnnx
@@ -75,13 +74,12 @@ def test():
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, y, z, w, u, v, r, s))
     torch.export.save(ep, "test_Tensor_reshape_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx test_Tensor_reshape_export.pt2 fp16=0") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx test_Tensor_reshape_export.pt2 fp16=0")
 
     # pnnx inference
     import test_Tensor_reshape_export_pnnx

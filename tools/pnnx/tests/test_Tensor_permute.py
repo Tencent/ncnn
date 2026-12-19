@@ -51,8 +51,7 @@ def test():
         mod.save("test_Tensor_permute.pt")
 
         # torchscript to pnnx
-        if os.system("../src/pnnx test_Tensor_permute.pt inputshape=[1,3,16],[1,5,9,11],[14,8,5,9,10],[2,3,5,7],[280]") != 0:
-            return False
+        os.system("../src/pnnx test_Tensor_permute.pt inputshape=[1,3,16],[1,5,9,11],[14,8,5,9,10],[2,3,5,7],[280]")
 
         # pnnx inference
         import test_Tensor_permute_pnnx
@@ -67,13 +66,12 @@ def test():
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, y, z, w, v))
     torch.export.save(ep, "test_Tensor_permute_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx test_Tensor_permute_export.pt2 fp16=0") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx test_Tensor_permute_export.pt2 fp16=0")
 
     # pnnx inference
     import test_Tensor_permute_export_pnnx

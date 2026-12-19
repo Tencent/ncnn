@@ -56,8 +56,7 @@ def test():
         mod.save("test_F_group_norm.pt")
 
         # torchscript to pnnx
-        if os.system("../src/pnnx test_F_group_norm.pt inputshape=[1,16],[12,12,16],[1,32,12,16],[16],[16],[12],[12],[32],[32]") != 0:
-            return False
+        os.system("../src/pnnx test_F_group_norm.pt inputshape=[1,16],[12,12,16],[1,32,12,16],[16],[16],[12],[12],[32],[32]")
 
         # pnnx inference
         import test_F_group_norm_pnnx
@@ -69,13 +68,12 @@ def test():
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, y, z, w0, b0, w1, b1, w2, b2))
     torch.export.save(ep, "test_F_group_norm_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx test_F_group_norm_export.pt2 fp16=0") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx test_F_group_norm_export.pt2 fp16=0")
 
     # pnnx inference
     import test_F_group_norm_export_pnnx

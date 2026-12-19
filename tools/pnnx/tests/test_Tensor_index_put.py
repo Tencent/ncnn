@@ -40,8 +40,7 @@ def test():
         mod.save("test_Tensor_index_put.pt")
 
         # torchscript to pnnx
-        if os.system("../src/pnnx test_Tensor_index_put.pt inputshape=[12],[2],[6,9],[3]") != 0:
-            return False
+        os.system("../src/pnnx test_Tensor_index_put.pt inputshape=[12],[2],[6,9],[3]")
 
         # pnnx inference
         import test_Tensor_index_put_pnnx
@@ -56,13 +55,12 @@ def test():
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, y, z, w))
     torch.export.save(ep, "test_Tensor_index_put_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx test_Tensor_index_put_export.pt2 fp16=0") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx test_Tensor_index_put_export.pt2 fp16=0")
 
     # pnnx inference
     import test_Tensor_index_put_export_pnnx

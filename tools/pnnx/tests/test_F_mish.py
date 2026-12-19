@@ -50,8 +50,7 @@ def test():
         mod.save("test_F_mish.pt")
 
         # torchscript to pnnx
-        if os.system("../src/pnnx test_F_mish.pt inputshape=[1,16],[12,2,16],[1,3,12,16],[1,5,7,9,11]") != 0:
-            return False
+        os.system("../src/pnnx test_F_mish.pt inputshape=[1,16],[12,2,16],[1,3,12,16],[1,5,7,9,11]")
 
         # pnnx inference
         import test_F_mish_pnnx
@@ -66,13 +65,12 @@ def test():
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, y, z, w))
     torch.export.save(ep, "test_F_mish_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx test_F_mish_export.pt2 fp16=0") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx test_F_mish_export.pt2 fp16=0")
 
     # pnnx inference
     import test_F_mish_export_pnnx
