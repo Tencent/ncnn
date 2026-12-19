@@ -44,6 +44,8 @@ static int test_spectrogram_0()
            || test_spectrogram(128, 32, 1, 8, 32, 2, 1, 0, 1, 0)
            || test_spectrogram(96, 14, 2, 3, 11, 2, 1, 1, 2, 1)
            || test_spectrogram(259, 128, 0, 32, 128, 1, 0, 0, 2, 1)
+           || test_spectrogram(1024, 256, 0, 64, 256, 1, 1, 2, 0, 0)
+           || test_spectrogram(1025, 512, 1, 128, 512, 2, 1, 1, 1, 1)
            || test_spectrogram(124, 55, 2, 12, 55, 1, 1, 2, 2, 0);
 }
 

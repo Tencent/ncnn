@@ -3,6 +3,11 @@
 
 #version 450
 
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_shuffle
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_shuffle : enable
+#endif
+
 layout(constant_id = 0) const int n_fft = 1;
 layout(constant_id = 1) const int hoplen = 1;
 layout(constant_id = 2) const int power = 0;
@@ -74,15 +79,53 @@ void main()
 
     if (fft_stages != 0)
     {
-        // Bit-reversed input for in-place radix-2 butterflies.
-        for (int k = tid; k < n_fft; k += p.step)
+        int first_stage = 0;
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_shuffle
+        // Keep a pair of values per lane until the butterflies span subgroups.
+        if (gl_NumSubgroups * gl_SubgroupSize == p.step && n_fft >= 2 * gl_SubgroupSize)
         {
-            uint index = bitfieldReverse(uint(k)) >> (32 - fft_stages);
-            tmp[index] = vec2(windowed_sample(base, k), 0.f);
+            const int width = int(gl_SubgroupSize);
+            const int lane = int(gl_SubgroupID * gl_SubgroupSize + gl_SubgroupInvocationID);
+            first_stage = findMSB(width) + 1;
+            for (int k = lane; k < n_fft / 2; k += p.step)
+            {
+                const int index = int(bitfieldReverse(uint(2 * k)) >> (32 - fft_stages));
+                float x = windowed_sample(base, index);
+                float y = windowed_sample(base, index + n_fft / 2);
+                vec2 a = vec2(x + y, 0.f);
+                vec2 b = vec2(x - y, 0.f);
+                for (int stage = 1; stage < first_stage; stage++)
+                {
+                    int stride = 1 << stage;
+                    // Exchange the inner two values of each pair of butterflies.
+                    bool upper = (k & (stride / 2)) != 0;
+                    vec2 v = subgroupShuffleXor(upper ? a : b, stride / 2);
+                    a = upper ? v : a;
+                    b = upper ? b : v;
+                    int j = k & (stride - 1);
+                    vec2 w = twiddle_data[j << (fft_stages - stage - 1)].xy;
+                    vec2 t = vec2(w.x * b.x - w.y * b.y, w.x * b.y + w.y * b.x);
+                    b = a - t;
+                    a += t;
+                }
+                int i = 2 * k - (k & (width - 1));
+                tmp[i] = a;
+                tmp[i + width] = b;
+            }
+        }
+        else
+#endif
+        {
+            // Bit-reversed input for in-place radix-2 butterflies.
+            for (int k = tid; k < n_fft; k += p.step)
+            {
+                uint index = bitfieldReverse(uint(k)) >> (32 - fft_stages);
+                tmp[index] = vec2(windowed_sample(base, k), 0.f);
+            }
         }
         barrier();
 
-        for (int stage = 0; stage < fft_stages; stage++)
+        for (int stage = first_stage; stage < fft_stages; stage++)
         {
             int stride = 1 << stage;
             for (int k = tid; k < n_fft / 2; k += p.step)
