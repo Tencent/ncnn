@@ -99,7 +99,7 @@ def test():
         import test_F_grid_sample_ncnn
         b0, b1, b2, b3, b4 = test_F_grid_sample_ncnn.test_inference()
 
-        if not torch.allclose(a0, b0, 1e-6, 1e-6) and torch.allclose(a1, b1, 1e-6, 1e-6) and torch.allclose(a2, b2, 1e-6, 1e-6) and torch.allclose(a3, b3, 1e-6, 1e-6) and torch.allclose(a4, b4, 1e-6, 1e-6):
+        if not (torch.allclose(a0, b0, 1e-6, 1e-6) and torch.allclose(a1, b1, 1e-6, 1e-6) and torch.allclose(a2, b2, 1e-6, 1e-6) and torch.allclose(a3, b3, 1e-6, 1e-6) and torch.allclose(a4, b4, 1e-6, 1e-6)):
             return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -115,7 +115,7 @@ def test():
         import test_F_grid_sample_export_ncnn
         b0, b1, b2, b3, b4 = test_F_grid_sample_export_ncnn.test_inference()
 
-        if not torch.allclose(a0, b0, 1e-6, 1e-6) and torch.allclose(a1, b1, 1e-6, 1e-6) and torch.allclose(a2, b2, 1e-6, 1e-6) and torch.allclose(a3, b3, 1e-6, 1e-6) and torch.allclose(a4, b4, 1e-6, 1e-6):
+        if not (torch.allclose(a0, b0, 1e-6, 1e-6) and torch.allclose(a1, b1, 1e-6, 1e-6) and torch.allclose(a2, b2, 1e-6, 1e-6) and torch.allclose(a3, b3, 1e-6, 1e-6) and torch.allclose(a4, b4, 1e-6, 1e-6)):
             return False
 
     return True

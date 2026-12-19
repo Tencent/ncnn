@@ -42,9 +42,11 @@ def test():
         import test_F_adaptive_avg_pool3d_ncnn
         b = test_F_adaptive_avg_pool3d_ncnn.test_inference()
 
-        for a0, b0 in zip(a, b):
-            b0 = b0.reshape_as(a0)
-            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        if len(a) != len(b):
+            return False
+        for ref, out in zip(a, b):
+            out = out.reshape_as(ref)
+            if not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -60,9 +62,11 @@ def test():
         import test_F_adaptive_avg_pool3d_export_ncnn
         b = test_F_adaptive_avg_pool3d_export_ncnn.test_inference()
 
-        for a0, b0 in zip(a, b):
-            b0 = b0.reshape_as(a0)
-            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        if len(a) != len(b):
+            return False
+        for ref, out in zip(a, b):
+            out = out.reshape_as(ref)
+            if not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     return True

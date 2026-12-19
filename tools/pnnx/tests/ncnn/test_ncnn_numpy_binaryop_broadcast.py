@@ -234,11 +234,13 @@ def test():
         import test_ncnn_numpy_binaryop_broadcast_ncnn
         b = test_ncnn_numpy_binaryop_broadcast_ncnn.test_inference()
 
-        for a0, b0 in zip(a, b):
+        if len(a) != len(b):
+            return False
+        for ref, out in zip(a, b):
             # allclose may auto broadcast compare
-            if a0.shape != b0.shape:
+            if ref.shape != out.shape:
                 return False
-            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+            if not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -254,11 +256,13 @@ def test():
         import test_ncnn_numpy_binaryop_broadcast_export_ncnn
         b = test_ncnn_numpy_binaryop_broadcast_export_ncnn.test_inference()
 
-        for a0, b0 in zip(a, b):
+        if len(a) != len(b):
+            return False
+        for ref, out in zip(a, b):
             # allclose may auto broadcast compare
-            if a0.shape != b0.shape:
+            if ref.shape != out.shape:
                 return False
-            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+            if not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     return True

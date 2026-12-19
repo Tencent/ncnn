@@ -44,7 +44,7 @@ def test():
         import test_nn_PixelUnshuffle_ncnn
         b0, b1 = test_nn_PixelUnshuffle_ncnn.test_inference()
 
-        if not torch.allclose(a0, b0, 1e-4, 1e-4) and torch.allclose(a1, b1, 1e-4, 1e-4):
+        if not (torch.allclose(a0, b0, 1e-4, 1e-4) and torch.allclose(a1, b1, 1e-4, 1e-4)):
             return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -60,7 +60,7 @@ def test():
         import test_nn_PixelUnshuffle_export_ncnn
         b0, b1 = test_nn_PixelUnshuffle_export_ncnn.test_inference()
 
-        if not torch.allclose(a0, b0, 1e-4, 1e-4) and torch.allclose(a1, b1, 1e-4, 1e-4):
+        if not (torch.allclose(a0, b0, 1e-4, 1e-4) and torch.allclose(a1, b1, 1e-4, 1e-4)):
             return False
 
     return True

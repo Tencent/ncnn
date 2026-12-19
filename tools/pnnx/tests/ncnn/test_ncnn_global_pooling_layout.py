@@ -195,8 +195,10 @@ def compare(a, b):
         if len(a) != len(b):
             return False
 
-        for a0, b0 in zip(a, b):
-            if not torch.allclose(a0, b0, 1e-3, 1e-3):
+        if len(a) != len(b):
+            return False
+        for ref, out in zip(a, b):
+            if not torch.allclose(ref, out, 1e-3, 1e-3):
                 return False
         return True
 

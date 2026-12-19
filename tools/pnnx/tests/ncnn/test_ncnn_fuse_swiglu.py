@@ -57,8 +57,10 @@ def test():
         b = test_ncnn_fuse_swiglu_ncnn.test_inference()
 
         assert len(a) == len(b)
-        for a0, b0 in zip(a, b):
-            if not torch.allclose(a0, b0, 1e-3, 1e-3):
+        if len(a) != len(b):
+            return False
+        for ref, out in zip(a, b):
+            if not torch.allclose(ref, out, 1e-3, 1e-3):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -84,8 +86,10 @@ def test():
         b = test_ncnn_fuse_swiglu_export_ncnn.test_inference()
 
         assert len(a) == len(b)
-        for a0, b0 in zip(a, b):
-            if not torch.allclose(a0, b0, 1e-3, 1e-3):
+        if len(a) != len(b):
+            return False
+        for ref, out in zip(a, b):
+            if not torch.allclose(ref, out, 1e-3, 1e-3):
                 return False
 
     return True

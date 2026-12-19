@@ -52,7 +52,7 @@ def test():
         import test_nn_ChannelShuffle_ncnn
         b0, b1, b2, b3 = test_nn_ChannelShuffle_ncnn.test_inference()
 
-        if not torch.allclose(a0, b0, 1e-4, 1e-4) and torch.allclose(a1, b1, 1e-4, 1e-4) and torch.allclose(a2, b2, 1e-4, 1e-4) and torch.allclose(a3, b3, 1e-4, 1e-4):
+        if not (torch.allclose(a0, b0, 1e-4, 1e-4) and torch.allclose(a1, b1, 1e-4, 1e-4) and torch.allclose(a2, b2, 1e-4, 1e-4) and torch.allclose(a3, b3, 1e-4, 1e-4)):
             return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -68,7 +68,7 @@ def test():
         import test_nn_ChannelShuffle_export_ncnn
         b0, b1, b2, b3 = test_nn_ChannelShuffle_export_ncnn.test_inference()
 
-        if not torch.allclose(a0, b0, 1e-4, 1e-4) and torch.allclose(a1, b1, 1e-4, 1e-4) and torch.allclose(a2, b2, 1e-4, 1e-4) and torch.allclose(a3, b3, 1e-4, 1e-4):
+        if not (torch.allclose(a0, b0, 1e-4, 1e-4) and torch.allclose(a1, b1, 1e-4, 1e-4) and torch.allclose(a2, b2, 1e-4, 1e-4) and torch.allclose(a3, b3, 1e-4, 1e-4)):
             return False
 
     return True

@@ -42,7 +42,7 @@ def test():
     y = torch.rand(1, 6, 25)
     q = torch.rand(2, 12, 52)
 
-    a0, a1, a2 = net(x, w0, w1, b1, y, q)
+    a = net(x, w0, w1, b1, y, q)
 
     import os
 
@@ -56,10 +56,13 @@ def test():
 
         # ncnn inference
         import test_F_conv1d_ncnn
-        b0, ts_b1, b2 = test_F_conv1d_ncnn.test_inference()
+        b = test_F_conv1d_ncnn.test_inference()
 
-        if not torch.allclose(a0, b0, 1e-4, 1e-4) and torch.allclose(a1, ts_b1, 1e-4, 1e-4) and torch.allclose(a2, b2, 1e-4, 1e-4):
+        if len(a) != len(b):
             return False
+        for ref, out in zip(a, b):
+            if not torch.allclose(ref, out, 1e-4, 1e-4):
+                return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
         # export exported program
@@ -72,10 +75,13 @@ def test():
 
         # ncnn inference
         import test_F_conv1d_export_ncnn
-        b0, b1, b2 = test_F_conv1d_export_ncnn.test_inference()
+        b = test_F_conv1d_export_ncnn.test_inference()
 
-        if not torch.allclose(a0, b0, 1e-4, 1e-4) and torch.allclose(a1, b1, 1e-4, 1e-4) and torch.allclose(a2, b2, 1e-4, 1e-4):
+        if len(a) != len(b):
             return False
+        for ref, out in zip(a, b):
+            if not torch.allclose(ref, out, 1e-4, 1e-4):
+                return False
 
     return True
 

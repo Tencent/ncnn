@@ -50,8 +50,10 @@ def test():
         import test_torch_sum_ncnn
         b = test_torch_sum_ncnn.test_inference()
 
-        for a0, b0 in zip(a, b):
-            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        if len(a) != len(b):
+            return False
+        for ref, out in zip(a, b):
+            if not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -67,8 +69,10 @@ def test():
         import test_torch_sum_export_ncnn
         b = test_torch_sum_export_ncnn.test_inference()
 
-        for a0, b0 in zip(a, b):
-            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        if len(a) != len(b):
+            return False
+        for ref, out in zip(a, b):
+            if not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     return test_batch()
@@ -96,8 +100,10 @@ def test_batch():
         import test_torch_sum_batch_ncnn
         b = test_torch_sum_batch_ncnn.test_inference()
 
-        for a0, b0 in zip(a, b):
-            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        if len(a) != len(b):
+            return False
+        for ref, out in zip(a, b):
+            if not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -113,8 +119,10 @@ def test_batch():
         import test_torch_sum_batch_export_ncnn
         b = test_torch_sum_batch_export_ncnn.test_inference()
 
-        for a0, b0 in zip(a, b):
-            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        if len(a) != len(b):
+            return False
+        for ref, out in zip(a, b):
+            if not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     return True
