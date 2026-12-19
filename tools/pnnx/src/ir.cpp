@@ -1277,6 +1277,14 @@ static std::string expand_expression(const Operator* op)
             std::string b = exprstack.top();
             exprstack.pop();
 
+            // scale symbolic sizes in float before integer conversion
+            if (t == "mul" && i > 0 && tokens[i - 1] == "int" && op->outputs[0]->type == 0
+                && ((token_is_literal(a) && a.find_first_of(".eE") != std::string::npos) || (token_is_literal(b) && b.find_first_of(".eE") != std::string::npos)))
+            {
+                exprstack.push("np.multiply(" + a + ", " + b + ", dtype=np.float32)");
+                continue;
+            }
+
             std::string r = std::string("(") + a + " " + binaryop + " " + b + ")";
             exprstack.push(r);
         }
@@ -1611,7 +1619,7 @@ static std::string make_index_expression(const Operator* op)
 
 static bool is_module(const Operator* op)
 {
-    return op->type.substr(0, 3) == "nn." || (op->type.substr(0, 16) == "torchvision.ops." && op->type[16] >= 'A' && op->type[16] <= 'Z');
+    return op->type.compare(0, 3, "nn.") == 0 || (op->type.compare(0, 16, "torchvision.ops.") == 0 && op->type[16] >= 'A' && op->type[16] <= 'Z');
 }
 
 int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, const std::vector<std::vector<int64_t> >& input_shapes, const ModelStat& model_stat)

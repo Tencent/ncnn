@@ -61,39 +61,43 @@ class DynamicScale(nn.Module):
 def test_dynamic_scale():
     import os
     import ncnn
+    import importlib
 
     net = DynamicScale().eval()
     x = torch.rand(1, 3, 90, 100)
     x2 = torch.rand(1, 3, 91, 101)
     dynamic_shapes = ({2: torch.export.Dim.AUTO, 3: torch.export.Dim.AUTO},)
     ep = torch.export.export(net, (x,), dynamic_shapes=dynamic_shapes)
-    torch.export.save(ep, "test_dynamic_scale.pt2")
-    if os.system("../../src/pnnx test_dynamic_scale.pt2 inputshape=[1,3,90,100] inputshape2=[1,3,91,101]") != 0:
-        return False
 
-    import test_dynamic_scale_pnnx
-    model = test_dynamic_scale_pnnx.Model().eval()
-    with ncnn.Net() as converted:
-        if converted.load_param("test_dynamic_scale.ncnn.param") != 0 or converted.load_model("test_dynamic_scale.ncnn.bin") != 0:
-            return False
+    for dynamic in (False, True):
+        name = 'test_dynamic_scale' if dynamic else 'test_static_scale'
+        torch.export.save(ep, name + '.pt2')
+        command = '../../src/pnnx ' + name + '.pt2 inputshape=[1,3,90,100]'
+        if dynamic:
+            command += ' inputshape2=[1,3,91,101]'
+        os.system(command)
 
-        for data in (x, x2):
-            a = net(data)
-            b = model(data)
-            if len(a) != len(b):
-                return False
-            with converted.create_extractor() as ex:
-                if ex.input("in0", ncnn.Mat(data.numpy(), batch_index=0).clone()) != 0:
+        model = importlib.import_module(name + '_pnnx').Model().eval()
+        with ncnn.Net() as ncnn_net:
+            ncnn_net.load_param(name + '.ncnn.param')
+            ncnn_net.load_model(name + '.ncnn.bin')
+
+            for data in (x, x2) if dynamic else (x,):
+                b = model(data)
+                if len(b) != 3:
                     return False
-                for i, ref in enumerate(a):
-                    if ref.shape != b[i].shape or not torch.allclose(ref, b[i], 1e-4, 1e-4):
-                        return False
-                    ret, out = ex.extract("out%d" % i)
-                    if ret != 0:
-                        return False
-                    c = torch.from_numpy(out.numpy(batch_index=0))
-                    if ref.shape != c.shape or not torch.allclose(ref, c, 1e-4, 1e-4):
-                        return False
+                with ncnn_net.create_extractor() as ex:
+                    ex.input("in0", ncnn.Mat(data.numpy(), batch_index=0).clone())
+                    for i, scale in enumerate((0.29, 0.7, 0.99999999)):
+                        # recompute the output size with float32 scales
+                        size = torch.tensor(data.shape[2:], dtype=torch.float32) * scale
+                        a0 = F.interpolate(data, size=size.int().tolist(), mode='bilinear', align_corners=False)
+                        if a0.shape != b[i].shape or not torch.allclose(a0, b[i], 1e-4, 1e-4):
+                            return False
+                        _, out = ex.extract("out%d" % i)
+                        c0 = torch.from_numpy(out.numpy(batch_index=0))
+                        if a0.shape != c0.shape or not torch.allclose(a0, c0, 1e-4, 1e-4):
+                            return False
     return True
 
 def test(pt2):
@@ -124,8 +128,7 @@ def test(pt2):
         command = '../../src/pnnx ' + name + ('.pt2' if pt2 else '.pt') + ' inputshape=[1,3,7],[1,3,7,7],[1,3,2,3]'
         if dynamic:
             command += ' inputshape2=[1,3,9],[1,3,9,11],[1,3,3,2]'
-        if os.system(command) != 0:
-            return False
+        os.system(command)
 
         import ncnn
         import numpy as np

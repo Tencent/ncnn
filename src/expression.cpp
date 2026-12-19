@@ -67,7 +67,7 @@ struct typed_value
     union
     {
         int i;
-        double f; // keep shape scales in double until the integer conversion
+        float f;
     };
 
     typed_value()
@@ -78,7 +78,7 @@ struct typed_value
         : type(0), i(_i)
     {
     }
-    typed_value(double _f)
+    typed_value(float _f)
         : type(1), f(_f)
     {
     }
@@ -241,10 +241,10 @@ int eval_list_expression(const std::string& expr, const std::vector<Mat>& blobs,
             }
             else
             {
-                const double a = ta.type == 0 ? ta.i : ta.f;
-                const double b = tb.type == 0 ? tb.i : tb.f;
+                const float a = ta.type == 0 ? ta.i : ta.f;
+                const float b = tb.type == 0 ? tb.i : tb.f;
 
-                double r = 0.0;
+                float r = 0.f;
                 if (t == "+")
                 {
                     r = a + b;
@@ -259,7 +259,7 @@ int eval_list_expression(const std::string& expr, const std::vector<Mat>& blobs,
                 }
                 else if (t == "//")
                 {
-                    r = floor(a / b);
+                    r = floorf(a / b);
                 }
                 else if (t == "max")
                 {
@@ -302,12 +302,12 @@ int eval_list_expression(const std::string& expr, const std::vector<Mat>& blobs,
             }
             else
             {
-                const double a = ta.f;
+                const float a = ta.f;
 
-                double r = 0;
+                float r = 0;
                 if (t == "abs")
                 {
-                    r = fabs(a);
+                    r = fabsf(a);
                 }
                 else if (t == "neg")
                 {
@@ -315,7 +315,7 @@ int eval_list_expression(const std::string& expr, const std::vector<Mat>& blobs,
                 }
                 else if (t == "sign")
                 {
-                    r = a > 0.0 ? 1 : (a == 0.0 ? 0 : -1);
+                    r = a > 0.f ? 1 : (a == 0.f ? 0 : -1);
                 }
                 else // if (t == "square")
                 {
@@ -336,7 +336,7 @@ int eval_list_expression(const std::string& expr, const std::vector<Mat>& blobs,
             }
             else
             {
-                const double a = ta.f;
+                const float a = ta.f;
 
                 int r = 0;
                 if (t == "trunc")
@@ -556,9 +556,9 @@ int eval_list_expression(const std::string& expr, const std::vector<Mat>& blobs,
         {
             // literal
             int vi;
-            double vf;
+            float vf;
             int nscani = sscanf(t.c_str(), "%d", &vi);
-            int nscanf = sscanf(t.c_str(), "%lf", &vf);
+            int nscanf = sscanf(t.c_str(), "%f", &vf);
             if (nscani == 1 && nscanf == 1 && vi == vf)
             {
                 exprstack.push(vi);

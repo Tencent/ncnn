@@ -825,13 +825,7 @@ static std::string eval_expression(const Operator* op)
             }
             else if (token_is_literal(t))
             {
-                // preserve double literals that would change when printed as float
-                const double d = strtod(t.c_str(), 0);
-                const float f = (float)d;
-                if ((double)f != d && float_to_string(f) != t)
-                    exprstack.push(typed_expr(t, 1));
-                else
-                    exprstack.push(f);
+                exprstack.push(std::stof(t));
             }
             else
             {
