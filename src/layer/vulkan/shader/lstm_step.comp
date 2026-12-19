@@ -3,6 +3,12 @@
 
 #version 450
 
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_shuffle
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_shuffle : enable
+#endif
+
 layout(constant_id = 0) const int hidden_size = 1;
 layout(constant_id = 1) const int num_output = 1;
 layout(constant_id = 2) const int direction = 0;
@@ -36,6 +42,73 @@ void main()
     const int dr = int(gl_WorkGroupID.y);
     const bool reverse = direction == 1 || dr == 1;
     const int outw = direction == 2 ? num_output * 2 : num_output;
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_shuffle
+    if (gl_SubgroupSize >= 16 && gl_NumSubgroups * gl_SubgroupSize == p.step)
+    {
+        // Four adjacent outputs share four slices of the recurrent matrix.
+        const int id = int(gl_SubgroupID * gl_SubgroupSize + gl_SubgroupInvocationID);
+        const int q = id / 16 * 4 + id % 4;
+        const int lane = id / 4 % 4;
+        const int index = dr * num_output + q;
+        const int w = dr * num_output * hidden_size + q;
+        float h = 0.f;
+        float c = 0.f;
+        if (lane == 0 && p.has_initial_state == 1)
+        {
+            h = float(buffer_ld1(hidden_in_data, index));
+            c = float(buffer_ld1(cell_in_data, index));
+        }
+
+        // Keep the recurrent weights in registers across steps, limiting register pressure for wide states.
+        const int cached = num_output > 96 ? 24 : num_output / 4;
+        vec4 weights[cached];
+        [[unroll]] for (int i = 0; i < cached; i++)
+            weights[i] = vec4(buffer_ld4(weight_hc_data, w + (i * 4 + lane) * hidden_size));
+
+        for (int t = 0; t < p.T; t++)
+        {
+            // Alternate two state buffers so there is only one barrier per step.
+            if (lane == 0)
+            {
+                if (t % 2 == 0)
+                    hidden[q] = h;
+                else
+                    tmp_hidden[q] = h;
+            }
+            barrier();
+
+            const int ti = reverse ? p.T - 1 - t : t;
+            vec4 gates = lane == 0 ? gates_data[(dr * p.T + ti) * hidden_size + q] : vec4(0.f);
+            [[unroll]] for (int i = 0; i < num_output / 4; i++)
+            {
+                const int k = i * 4 + lane;
+                float v = t % 2 == 0 ? hidden[k] : tmp_hidden[k];
+                vec4 weight = i < cached ? weights[i] : vec4(buffer_ld4(weight_hc_data, w + k * hidden_size));
+                gates += weight * v;
+            }
+            gates += subgroupShuffleXor(gates, 4);
+            gates += subgroupShuffleXor(gates, 8);
+
+            if (lane == 0)
+            {
+                vec3 IFO = 1.f / (1.f + exp(-gates.rgb));
+                float G = tanh(gates.a);
+                c = IFO.g * c + IFO.r * G;
+                h = IFO.b * tanh(c);
+                const int out_index = (ti / p.elempack * outw + index) * p.elempack + ti % p.elempack;
+                buffer_st1(top_blob_data, out_index, afp(h));
+            }
+        }
+
+        if (lane == 0 && p.output_state == 1)
+        {
+            buffer_st1(hidden_out_data, index, afp(h));
+            buffer_st1(cell_out_data, index, afp(c));
+        }
+        return;
+    }
+#endif
 
     for (int q = tid; q < num_output; q += p.step)
         hidden[q] = p.has_initial_state == 1 ? float(buffer_ld1(hidden_in_data, dr * num_output + q)) : 0.f;

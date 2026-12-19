@@ -200,6 +200,8 @@ static int test_lstm_1()
            || test_lstm_with_hidden(2, 5, 17, 0, 15)
            || test_lstm_with_hidden(5, 4, 7, 2, 11)
            || test_lstm_with_hidden(3, 4, 513, 1)
+           || test_lstm_with_hidden(7, 4, 64, 2)
+           || test_lstm_with_hidden(5, 7, 128, 1)
            || test_lstm_with_hidden(7, 65, 9, 0)
 
            || test_lstm_with_hidden_input(4, 4, 1, 2)

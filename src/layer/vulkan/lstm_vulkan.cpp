@@ -59,9 +59,16 @@ int LSTM_vulkan::create_pipeline(const Option& opt)
     }
 
     {
-        int local_size_x = std::min(std::max(hidden_size, num_output), 512);
-        local_size_x = std::min(local_size_x, (int)vkdev->info.max_workgroup_size_x());
-        local_size_x = std::min(local_size_x, (int)vkdev->info.max_workgroup_invocations());
+        // Split each recurrent dot product across four lanes when the state fits.
+        const int max_threads = std::min(512, (int)std::min(vkdev->info.max_workgroup_size_x(), vkdev->info.max_workgroup_invocations()));
+        const int subgroup_size = vkdev->info.subgroup_size();
+        const uint32_t required_subgroup_ops = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
+        Option opt_step = opt;
+        opt_step.use_subgroup_ops = opt.use_subgroup_ops && subgroup_size >= 16 && subgroup_size <= 128
+                                    && (vkdev->info.support_subgroup_ops() & required_subgroup_ops) == required_subgroup_ops
+                                    && num_output == hidden_size && num_output >= 64 && num_output <= max_threads / 4
+                                    && num_output * 4 % subgroup_size == 0 && num_output * 4 / subgroup_size <= (int)vkdev->info.max_compute_workgroup_subgroups();
+        const int local_size_x = opt_step.use_subgroup_ops ? num_output * 4 : std::min(std::max(hidden_size, num_output), max_threads);
 
         std::vector<vk_specialization_type> specializations(3);
         specializations[0].i = hidden_size;
@@ -70,7 +77,7 @@ int LSTM_vulkan::create_pipeline(const Option& opt)
 
         pipeline_lstm_step = new Pipeline(vkdev);
         pipeline_lstm_step->set_local_size_xyz(local_size_x, 1, 1);
-        int ret = pipeline_lstm_step->create(LayerShaderType::lstm_step, opt, specializations);
+        int ret = pipeline_lstm_step->create(LayerShaderType::lstm_step, opt_step, specializations);
         if (ret != 0)
             return ret;
     }
