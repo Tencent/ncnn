@@ -35,12 +35,15 @@ def test():
         mod.save("test_torch_view_as_real.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_torch_view_as_real.pt inputshape=[1,3,16]c64,[1,5,9,11]c64,[14,8,5,9,10]c64")
+        if os.system("../src/pnnx test_torch_view_as_real.pt inputshape=[1,3,16]c64,[1,5,9,11]c64,[14,8,5,9,10]c64") != 0:
+            return False
 
         # pnnx inference
         import test_torch_view_as_real_pnnx
         b = test_torch_view_as_real_pnnx.test_inference()
 
+        if len(a) != len(b):
+            return False
         for a0, b0 in zip(a, b):
             if not torch.equal(a0, b0):
                 return False
@@ -53,7 +56,8 @@ def test():
     torch.export.save(ep, "test_torch_view_as_real_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_torch_view_as_real_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_torch_view_as_real_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_torch_view_as_real_export_pnnx

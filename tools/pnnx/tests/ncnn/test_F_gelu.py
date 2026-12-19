@@ -49,7 +49,8 @@ def test():
         mod.save("test_F_gelu.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_F_gelu.pt inputshape=[16],[2,16],[3,12,16],[5,7,9,11],[2,3,5,7]")
+        if os.system("../../src/pnnx test_F_gelu.pt inputshape=[16],[2,16],[3,12,16],[5,7,9,11],[2,3,5,7]") != 0:
+            return False
 
         # ncnn inference
         import test_F_gelu_ncnn
@@ -58,7 +59,7 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -77,7 +78,7 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     return True

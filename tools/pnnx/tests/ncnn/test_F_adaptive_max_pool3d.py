@@ -36,7 +36,8 @@ def test():
         mod.save("test_F_adaptive_max_pool3d.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_F_adaptive_max_pool3d.pt inputshape=[1,12,24,33,64],[2,12,24,33,64]")
+        if os.system("../../src/pnnx test_F_adaptive_max_pool3d.pt inputshape=[1,12,24,33,64],[2,12,24,33,64]") != 0:
+            return False
 
         # ncnn inference
         import test_F_adaptive_max_pool3d_ncnn
@@ -46,7 +47,7 @@ def test():
             return False
         for ref, out in zip(a, b):
             out = out.reshape_as(ref)
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -66,7 +67,7 @@ def test():
             return False
         for ref, out in zip(a, b):
             out = out.reshape_as(ref)
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     return True

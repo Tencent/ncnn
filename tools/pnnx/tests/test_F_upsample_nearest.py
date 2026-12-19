@@ -39,12 +39,15 @@ def test():
         mod.save("test_F_upsample_nearest.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_F_upsample_nearest.pt inputshape=[1,12,24,64],[1,4,10,24,32],[1,8,86,86]")
+        if os.system("../src/pnnx test_F_upsample_nearest.pt inputshape=[1,12,24,64],[1,4,10,24,32],[1,8,86,86]") != 0:
+            return False
 
         # pnnx inference
         import test_F_upsample_nearest_pnnx
         b = test_F_upsample_nearest_pnnx.test_inference()
 
+        if len(a) != len(b):
+            return False
         for a0, b0 in zip(a, b):
             if not torch.equal(a0, b0):
                 return False
@@ -57,7 +60,8 @@ def test():
     torch.export.save(ep, "test_F_upsample_nearest_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_F_upsample_nearest_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_F_upsample_nearest_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_F_upsample_nearest_export_pnnx

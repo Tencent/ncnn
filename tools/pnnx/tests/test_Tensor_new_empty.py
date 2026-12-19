@@ -35,7 +35,8 @@ def test():
         mod.save("test_Tensor_new_empty.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_Tensor_new_empty.pt inputshape=[1,16]")
+        if os.system("../src/pnnx test_Tensor_new_empty.pt inputshape=[1,16]") != 0:
+            return False
 
         # pnnx inference
         import test_Tensor_new_empty_pnnx
@@ -56,7 +57,8 @@ def test():
     torch.export.save(ep, "test_Tensor_new_empty_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_Tensor_new_empty_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_Tensor_new_empty_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_Tensor_new_empty_export_pnnx

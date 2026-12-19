@@ -35,12 +35,15 @@ def test():
         mod.save("test_pnnx_fuse_adjacent_reshape.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_pnnx_fuse_adjacent_reshape.pt inputshape=[8],[9,10],[8,9,10]")
+        if os.system("../src/pnnx test_pnnx_fuse_adjacent_reshape.pt inputshape=[8],[9,10],[8,9,10]") != 0:
+            return False
 
         # pnnx inference
         import test_pnnx_fuse_adjacent_reshape_pnnx
         b = test_pnnx_fuse_adjacent_reshape_pnnx.test_inference()
 
+        if len(a) != len(b):
+            return False
         for a0, b0 in zip(a, b):
             if not torch.equal(a0, b0):
                 return False
@@ -53,7 +56,8 @@ def test():
     torch.export.save(ep, "test_pnnx_fuse_adjacent_reshape_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_pnnx_fuse_adjacent_reshape_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_pnnx_fuse_adjacent_reshape_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_pnnx_fuse_adjacent_reshape_export_pnnx

@@ -40,14 +40,17 @@ def test():
 
     # onnx to pnnx
     import os
-    os.system("../../src/pnnx test_F_adaptive_avg_pool3d.onnx inputshape=[1,12,24,33,64]")
+    if os.system("../../src/pnnx test_F_adaptive_avg_pool3d.onnx inputshape=[1,12,24,33,64]") != 0:
+        return False
 
     # pnnx inference
     import test_F_adaptive_avg_pool3d_pnnx
     b = test_F_adaptive_avg_pool3d_pnnx.test_inference()
 
+    if len(a) != len(b):
+        return False
     for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
             return False
     return True
 

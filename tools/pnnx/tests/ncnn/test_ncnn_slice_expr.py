@@ -61,7 +61,8 @@ def test():
         mod.save("test_ncnn_slice_expr.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_ncnn_slice_expr.pt inputshape=[128],[64,16],[1,3,39,16],[2,3,39,16] inputshape2=[256],[32,128],[1,3,15,33],[2,3,15,33]")
+        if os.system("../../src/pnnx test_ncnn_slice_expr.pt inputshape=[128],[64,16],[1,3,39,16],[2,3,39,16] inputshape2=[256],[32,128],[1,3,15,33],[2,3,15,33]") != 0:
+            return False
 
         # ncnn inference
         import numpy as np
@@ -82,7 +83,7 @@ def test():
                 _, out1 = ex.extract("out1")
                 _, out4 = ex.extract("out4")
                 b0.append(torch.from_numpy(np.array(out0)))
-                b0.append(torch.from_numpy(np.array(out1)).unsqueeze(0))
+                b0.append(torch.from_numpy(np.array(out1)))
                 b0.append(torch.from_numpy(out4.numpy(batch_index=0)))
 
             with ncnn_net.create_extractor() as ex:
@@ -95,21 +96,25 @@ def test():
                 _, out1 = ex.extract("out1")
                 _, out4 = ex.extract("out4")
                 b1.append(torch.from_numpy(np.array(out0)))
-                b1.append(torch.from_numpy(np.array(out1)).unsqueeze(0))
+                b1.append(torch.from_numpy(np.array(out1)))
                 b1.append(torch.from_numpy(out4.numpy(batch_index=0)))
 
+        if len(a0) != 5 or len(b0) != 3:
+            return False
         for aa, bb in zip(a0[:2], b0[:2]):
-            if not torch.allclose(aa, bb, 1e-4, 1e-4):
+            if aa.shape != bb.shape or not torch.allclose(aa, bb, 1e-4, 1e-4):
                 return False
 
-        if not torch.allclose(a0[4], b0[2], 1e-4, 1e-4):
+        if a0[4].shape != b0[2].shape or not torch.allclose(a0[4], b0[2], 1e-4, 1e-4):
             return False
 
+        if len(a1) != 5 or len(b1) != 3:
+            return False
         for aa, bb in zip(a1[:2], b1[:2]):
-            if not torch.allclose(aa, bb, 1e-4, 1e-4):
+            if aa.shape != bb.shape or not torch.allclose(aa, bb, 1e-4, 1e-4):
                 return False
 
-        if not torch.allclose(a1[4], b1[2], 1e-4, 1e-4):
+        if a1[4].shape != b1[2].shape or not torch.allclose(a1[4], b1[2], 1e-4, 1e-4):
             return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -141,7 +146,7 @@ def test():
                 _, out1 = ex.extract("out1")
                 _, out4 = ex.extract("out4")
                 b0.append(torch.from_numpy(np.array(out0)))
-                b0.append(torch.from_numpy(np.array(out1)).unsqueeze(0))
+                b0.append(torch.from_numpy(np.array(out1)))
                 b0.append(torch.from_numpy(out4.numpy(batch_index=0)))
 
             with net.create_extractor() as ex:
@@ -154,21 +159,25 @@ def test():
                 _, out1 = ex.extract("out1")
                 _, out4 = ex.extract("out4")
                 b1.append(torch.from_numpy(np.array(out0)))
-                b1.append(torch.from_numpy(np.array(out1)).unsqueeze(0))
+                b1.append(torch.from_numpy(np.array(out1)))
                 b1.append(torch.from_numpy(out4.numpy(batch_index=0)))
 
+        if len(a0) != 5 or len(b0) != 3:
+            return False
         for aa, bb in zip(a0[:2], b0[:2]):
-            if not torch.allclose(aa, bb, 1e-4, 1e-4):
+            if aa.shape != bb.shape or not torch.allclose(aa, bb, 1e-4, 1e-4):
                 return False
 
-        if not torch.allclose(a0[4], b0[2], 1e-4, 1e-4):
+        if a0[4].shape != b0[2].shape or not torch.allclose(a0[4], b0[2], 1e-4, 1e-4):
             return False
 
+        if len(a1) != 5 or len(b1) != 3:
+            return False
         for aa, bb in zip(a1[:2], b1[:2]):
-            if not torch.allclose(aa, bb, 1e-4, 1e-4):
+            if aa.shape != bb.shape or not torch.allclose(aa, bb, 1e-4, 1e-4):
                 return False
 
-        if not torch.allclose(a1[4], b1[2], 1e-4, 1e-4):
+        if a1[4].shape != b1[2].shape or not torch.allclose(a1[4], b1[2], 1e-4, 1e-4):
             return False
 
     return True

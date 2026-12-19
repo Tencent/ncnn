@@ -55,7 +55,8 @@ def test():
         mod.save("test_ncnn_interp_expr.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_ncnn_interp_expr.pt inputshape=[1,13,120],[1,3,32,32],[1,1,64,48],[2,13,120],[2,3,32,32],[2,1,64,48] inputshape2=[1,15,40],[1,5,14,12],[1,2,50,44],[2,15,40],[2,5,14,12],[2,2,50,44]")
+        if os.system("../../src/pnnx test_ncnn_interp_expr.pt inputshape=[1,13,120],[1,3,32,32],[1,1,64,48],[2,13,120],[2,3,32,32],[2,1,64,48] inputshape2=[1,15,40],[1,5,14,12],[1,2,50,44],[2,15,40],[2,5,14,12],[2,2,50,44]") != 0:
+            return False
 
         # ncnn inference
         import numpy as np
@@ -124,12 +125,16 @@ def test():
                 b1.append(torch.from_numpy(out8.numpy(batch_index=0)))
                 b1.append(torch.from_numpy(out9.numpy(batch_index=0)))
 
+        if len(a0) != len(b0):
+            return False
         for aa, bb in zip(a0, b0):
-            if not torch.allclose(aa, bb, 1e-4, 1e-4):
+            if aa.shape != bb.shape or not torch.allclose(aa, bb, 1e-4, 1e-4):
                 return False
 
+        if len(a1) != len(b1):
+            return False
         for aa, bb in zip(a1, b1):
-            if not torch.allclose(aa, bb, 1e-4, 1e-4):
+            if aa.shape != bb.shape or not torch.allclose(aa, bb, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -209,12 +214,16 @@ def test():
                 b1.append(torch.from_numpy(out8.numpy(batch_index=0)))
                 b1.append(torch.from_numpy(out9.numpy(batch_index=0)))
 
+        if len(a0) != len(b0):
+            return False
         for aa, bb in zip(a0, b0):
-            if not torch.allclose(aa, bb, 1e-4, 1e-4):
+            if aa.shape != bb.shape or not torch.allclose(aa, bb, 1e-4, 1e-4):
                 return False
 
+        if len(a1) != len(b1):
+            return False
         for aa, bb in zip(a1, b1):
-            if not torch.allclose(aa, bb, 1e-4, 1e-4):
+            if aa.shape != bb.shape or not torch.allclose(aa, bb, 1e-4, 1e-4):
                 return False
 
     return True

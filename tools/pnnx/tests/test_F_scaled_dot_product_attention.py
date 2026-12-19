@@ -51,12 +51,15 @@ def test():
         mod.save("test_F_scaled_dot_product_attention.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_F_scaled_dot_product_attention.pt inputshape=[3,8,128,64],[3,8,48,64],[3,8,48,77],[3,8,128,48],[3,2,48,64],[3,2,48,77],[3,1,128,48]")
+        if os.system("../src/pnnx test_F_scaled_dot_product_attention.pt inputshape=[3,8,128,64],[3,8,48,64],[3,8,48,77],[3,8,128,48],[3,2,48,64],[3,2,48,77],[3,1,128,48]") != 0:
+            return False
 
         # pnnx inference
         import test_F_scaled_dot_product_attention_pnnx
         b = test_F_scaled_dot_product_attention_pnnx.test_inference()
 
+        if len(a) != len(b):
+            return False
         for a0, b0 in zip(a, b):
             if not torch.equal(a0, b0):
                 return False
@@ -69,7 +72,8 @@ def test():
     torch.export.save(ep, "test_F_scaled_dot_product_attention_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_F_scaled_dot_product_attention_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_F_scaled_dot_product_attention_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_F_scaled_dot_product_attention_export_pnnx

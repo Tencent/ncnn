@@ -34,7 +34,8 @@ def test():
         mod.save("test_torch_diag.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_torch_diag.pt inputshape=[7],[5,5],[4,8]")
+        if os.system("../src/pnnx test_torch_diag.pt inputshape=[7],[5,5],[4,8]") != 0:
+            return False
 
         # pnnx inference
         import test_torch_diag_pnnx
@@ -54,7 +55,8 @@ def test():
     torch.export.save(ep, "test_torch_diag_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_torch_diag_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_torch_diag_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_torch_diag_export_pnnx

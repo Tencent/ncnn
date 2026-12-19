@@ -39,7 +39,8 @@ def test():
         mod.save("test_torch_chunk.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_torch_chunk.pt inputshape=[4,16],[5,9,11],[14,5,9,10],[2,6,5,8]")
+        if os.system("../../src/pnnx test_torch_chunk.pt inputshape=[4,16],[5,9,11],[14,5,9,10],[2,6,5,8]") != 0:
+            return False
 
         # ncnn inference
         import test_torch_chunk_ncnn

@@ -51,7 +51,8 @@ def test():
         mod.save("test_Tensor_unflatten.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_Tensor_unflatten.pt inputshape=[16],[9,12],[8,9,10],[2,12,5,7]")
+        if os.system("../../src/pnnx test_Tensor_unflatten.pt inputshape=[16],[9,12],[8,9,10],[2,12,5,7]") != 0:
+            return False
 
         # ncnn inference
         import test_Tensor_unflatten_ncnn
@@ -95,7 +96,8 @@ def test():
         mod.save("test_Tensor_unflatten_middle_batch.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_Tensor_unflatten_middle_batch.pt inputshape=[6,5,7]")
+        if os.system("../../src/pnnx test_Tensor_unflatten_middle_batch.pt inputshape=[6,5,7]") != 0:
+            return False
 
         import test_Tensor_unflatten_middle_batch_ncnn
         b = test_Tensor_unflatten_middle_batch_ncnn.test_inference()

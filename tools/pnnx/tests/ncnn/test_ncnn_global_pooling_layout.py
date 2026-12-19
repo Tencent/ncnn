@@ -198,11 +198,11 @@ def compare(a, b):
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-3, 1e-3):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
                 return False
         return True
 
-    return torch.allclose(a, b, 1e-3, 1e-3)
+    return a.shape == b.shape and torch.allclose(a, b, 1e-3, 1e-3)
 
 
 def run_model(pt2, name, net, x, inputshape):

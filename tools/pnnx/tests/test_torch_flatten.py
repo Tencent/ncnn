@@ -41,7 +41,8 @@ def test():
         mod.save("test_torch_flatten.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_torch_flatten.pt inputshape=[1,3,16],[1,5,9,11],[14,8,5,9,10],[2,3,5,7]")
+        if os.system("../src/pnnx test_torch_flatten.pt inputshape=[1,3,16],[1,5,9,11],[14,8,5,9,10],[2,3,5,7]") != 0:
+            return False
 
         # pnnx inference
         import test_torch_flatten_pnnx
@@ -61,7 +62,8 @@ def test():
     torch.export.save(ep, "test_torch_flatten_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_torch_flatten_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_torch_flatten_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_torch_flatten_export_pnnx

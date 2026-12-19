@@ -52,7 +52,8 @@ def test():
         mod.save("test_torch_unbind.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_torch_unbind.pt inputshape=[3,16],[5,9,11],[2,3,5,7]")
+        if os.system("../../src/pnnx test_torch_unbind.pt inputshape=[3,16],[5,9,11],[2,3,5,7]") != 0:
+            return False
 
         # ncnn inference
         import test_torch_unbind_ncnn

@@ -46,7 +46,8 @@ def test():
         mod.save("test_torch_squeeze.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_torch_squeeze.pt inputshape=[1,16],[3,1],[5,1,11],[5,9,1,33],[2,3,1,5],[1,3,1,5]")
+        if os.system("../../src/pnnx test_torch_squeeze.pt inputshape=[1,16],[3,1],[5,1,11],[5,9,1,33],[2,3,1,5],[1,3,1,5]") != 0:
+            return False
 
         # ncnn inference
         import test_torch_squeeze_ncnn
@@ -55,7 +56,7 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-3, 1e-3):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -74,7 +75,7 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-3, 1e-3):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
                 return False
 
     return True

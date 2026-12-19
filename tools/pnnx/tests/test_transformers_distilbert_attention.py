@@ -67,16 +67,20 @@ def test():
 
         # torchscript to pnnx
         if version.parse(transformers.__version__) < version.parse('5.0'):
-            os.system("../src/pnnx test_transformers_distilbert_attention.pt inputshape=[3,16,192],[1,5,66],[3,16],[1,5]")
+            if os.system("../src/pnnx test_transformers_distilbert_attention.pt inputshape=[3,16,192],[1,5,66],[3,16],[1,5]") != 0:
+                return False
         else:
-            os.system("../src/pnnx test_transformers_distilbert_attention.pt inputshape=[3,16,192],[1,5,66],[3,1,16,16],[1,1,5,5]")
+            if os.system("../src/pnnx test_transformers_distilbert_attention.pt inputshape=[3,16,192],[1,5,66],[3,1,16,16],[1,1,5,5]") != 0:
+                return False
 
         # pnnx inference
         import test_transformers_distilbert_attention_pnnx
         b = test_transformers_distilbert_attention_pnnx.test_inference()
 
+        if len(a) != len(b):
+            return False
         for a0, b0 in zip(a, b):
-            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
@@ -87,7 +91,8 @@ def test():
     torch.export.save(ep, "test_transformers_distilbert_attention_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_transformers_distilbert_attention_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_transformers_distilbert_attention_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_transformers_distilbert_attention_export_pnnx
@@ -96,7 +101,7 @@ def test():
     if len(a) != len(b):
         return False
     for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
             return False
     return True
 

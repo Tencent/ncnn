@@ -39,7 +39,8 @@ def test():
         mod.save("test_nn_PixelShuffle.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_nn_PixelShuffle.pt inputshape=[1,128,6,8],[1,12,192,7,9]")
+        if os.system("../src/pnnx test_nn_PixelShuffle.pt inputshape=[1,128,6,8],[1,12,192,7,9]") != 0:
+            return False
 
         # pnnx inference
         import test_nn_PixelShuffle_pnnx
@@ -56,7 +57,8 @@ def test():
     torch.export.save(ep, "test_nn_PixelShuffle_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_nn_PixelShuffle_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_nn_PixelShuffle_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_nn_PixelShuffle_export_pnnx

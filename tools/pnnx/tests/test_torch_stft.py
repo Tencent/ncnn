@@ -35,14 +35,17 @@ def test():
         mod.save("test_torch_stft.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_torch_stft.pt inputshape=[3,2560],[1000]")
+        if os.system("../src/pnnx test_torch_stft.pt inputshape=[3,2560],[1000]") != 0:
+            return False
 
         # pnnx inference
         import test_torch_stft_pnnx
         b = test_torch_stft_pnnx.test_inference()
 
+        if len(a) != len(b):
+            return False
         for a0, b0 in zip(a, b):
-            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
@@ -53,7 +56,8 @@ def test():
     torch.export.save(ep, "test_torch_stft_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_torch_stft_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_torch_stft_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_torch_stft_export_pnnx

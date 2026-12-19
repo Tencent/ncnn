@@ -44,7 +44,8 @@ def test():
         mod.save("test_torch_mean.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_torch_mean.pt inputshape=[3,16],[5,9,11],[8,5,9,10]")
+        if os.system("../../src/pnnx test_torch_mean.pt inputshape=[3,16],[5,9,11],[8,5,9,10]") != 0:
+            return False
 
         # ncnn inference
         import test_torch_mean_ncnn
@@ -53,7 +54,7 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -72,7 +73,7 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     return test_batch()
@@ -94,7 +95,8 @@ def test_batch():
         mod.save("test_torch_mean_batch.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_torch_mean_batch.pt inputshape=[2,3,5,7]")
+        if os.system("../../src/pnnx test_torch_mean_batch.pt inputshape=[2,3,5,7]") != 0:
+            return False
 
         # ncnn inference
         import test_torch_mean_batch_ncnn
@@ -103,7 +105,7 @@ def test_batch():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -122,7 +124,7 @@ def test_batch():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     return True

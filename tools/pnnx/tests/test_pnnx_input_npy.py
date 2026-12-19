@@ -10,6 +10,8 @@ from packaging import version
 
 
 def _allclose(a, b):
+    if len(a) != len(b):
+        return False
     for a0, b0 in zip(a, b):
         if a0.shape != b0.shape:
             return False
@@ -67,7 +69,8 @@ def _test_basic():
     torch.export.save(ep, "test_pnnx_input_npy_basic_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_pnnx_input_npy_basic_export.pt2 fp16=0 input=test_pnnx_input_npy_basic_x.npy,test_pnnx_input_npy_basic_y.npy")
+    if os.system("../src/pnnx test_pnnx_input_npy_basic_export.pt2 fp16=0 input=test_pnnx_input_npy_basic_x.npy,test_pnnx_input_npy_basic_y.npy") != 0:
+        return False
 
     # pnnx inference
     import test_pnnx_input_npy_basic_export_pnnx
@@ -141,7 +144,8 @@ def _test_input2():
     torch.export.save(ep, "test_pnnx_input_npy_input2_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_pnnx_input_npy_input2_export.pt2 fp16=0 input=test_pnnx_input_npy_input2_x0.npy,test_pnnx_input_npy_input2_y0.npy input2=test_pnnx_input_npy_input2_x1.npy,test_pnnx_input_npy_input2_y1.npy")
+    if os.system("../src/pnnx test_pnnx_input_npy_input2_export.pt2 fp16=0 input=test_pnnx_input_npy_input2_x0.npy,test_pnnx_input_npy_input2_y0.npy input2=test_pnnx_input_npy_input2_x1.npy,test_pnnx_input_npy_input2_y1.npy") != 0:
+        return False
 
     # pnnx inference
     import test_pnnx_input_npy_input2_export_pnnx
@@ -200,7 +204,8 @@ def _test_int64():
     torch.export.save(ep, "test_pnnx_input_npy_int64_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_pnnx_input_npy_int64_export.pt2 fp16=0 input=test_pnnx_input_npy_int64_x.npy,test_pnnx_input_npy_int64_y.npy")
+    if os.system("../src/pnnx test_pnnx_input_npy_int64_export.pt2 fp16=0 input=test_pnnx_input_npy_int64_x.npy,test_pnnx_input_npy_int64_y.npy") != 0:
+        return False
 
     # pnnx inference
     import test_pnnx_input_npy_int64_export_pnnx
@@ -256,7 +261,8 @@ def _test_embedding():
     torch.export.save(ep, "test_pnnx_input_npy_embedding_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_pnnx_input_npy_embedding_export.pt2 fp16=0 input=test_pnnx_input_npy_embedding_x.npy")
+    if os.system("../src/pnnx test_pnnx_input_npy_embedding_export.pt2 fp16=0 input=test_pnnx_input_npy_embedding_x.npy") != 0:
+        return False
 
     # pnnx inference
     import test_pnnx_input_npy_embedding_export_pnnx

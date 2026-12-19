@@ -35,12 +35,15 @@ def test():
         mod.save("test_torch_squeeze.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_torch_squeeze.pt inputshape=[1,1,16],[1,5,1,11],[14,8,5,9,1]")
+        if os.system("../src/pnnx test_torch_squeeze.pt inputshape=[1,1,16],[1,5,1,11],[14,8,5,9,1]") != 0:
+            return False
 
         # pnnx inference
         import test_torch_squeeze_pnnx
         b = test_torch_squeeze_pnnx.test_inference()
 
+        if len(a) != len(b):
+            return False
         for a0, b0 in zip(a, b):
             if not torch.equal(a0, b0):
                 return False
@@ -53,7 +56,8 @@ def test():
     torch.export.save(ep, "test_torch_squeeze_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_torch_squeeze_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_torch_squeeze_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_torch_squeeze_export_pnnx

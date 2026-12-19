@@ -43,7 +43,8 @@ def test():
         mod.save("test_ncnn_fuse_binaryop_eltwise.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_ncnn_fuse_binaryop_eltwise.pt inputshape=[14],[14],[23,14],[23,14],[20,15,9],[20,15,9],[2,3,4,5],[2,3,4,5]")
+        if os.system("../../src/pnnx test_ncnn_fuse_binaryop_eltwise.pt inputshape=[14],[14],[23,14],[23,14],[20,15,9],[20,15,9],[2,3,4,5],[2,3,4,5]") != 0:
+            return False
 
         # ncnn inference
         import test_ncnn_fuse_binaryop_eltwise_ncnn
@@ -52,7 +53,7 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -71,7 +72,7 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     return True

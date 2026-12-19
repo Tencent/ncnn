@@ -45,7 +45,8 @@ def test():
         mod.save("test_F_hardshrink.pt")
 
         # torchscript to ncnn
-        os.system("../../src/pnnx test_F_hardshrink.pt inputshape=[16],[2,16],[3,12,16],[5,7,9,11],[2,3,5,7]")
+        if os.system("../../src/pnnx test_F_hardshrink.pt inputshape=[16],[2,16],[3,12,16],[5,7,9,11],[2,3,5,7]") != 0:
+            return False
 
         # ncnn inference
         import test_F_hardshrink_ncnn
@@ -54,7 +55,7 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 print(ref)
                 print(out)
                 return False
@@ -75,7 +76,7 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 print(ref)
                 print(out)
                 return False

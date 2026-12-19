@@ -155,7 +155,8 @@ def test():
         mod.save("test_nn_Upsample.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_nn_Upsample.pt inputshape=[1,3,32],[1,3,32,32],[1,3,32,32,32],[1,8,12,12]")
+        if os.system("../src/pnnx test_nn_Upsample.pt inputshape=[1,3,32],[1,3,32,32],[1,3,32,32,32],[1,8,12,12]") != 0:
+            return False
 
         # pnnx inference
         import test_nn_Upsample_pnnx
@@ -175,7 +176,8 @@ def test():
     torch.export.save(ep, "test_nn_Upsample_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_nn_Upsample_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_nn_Upsample_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_nn_Upsample_export_pnnx

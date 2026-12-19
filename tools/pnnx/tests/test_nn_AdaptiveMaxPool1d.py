@@ -35,7 +35,8 @@ def test():
         mod.save("test_nn_AdaptiveMaxPool1d.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_nn_AdaptiveMaxPool1d.pt inputshape=[1,128,13]")
+        if os.system("../src/pnnx test_nn_AdaptiveMaxPool1d.pt inputshape=[1,128,13]") != 0:
+            return False
 
         # pnnx inference
         import test_nn_AdaptiveMaxPool1d_pnnx
@@ -52,7 +53,8 @@ def test():
     torch.export.save(ep, "test_nn_AdaptiveMaxPool1d_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_nn_AdaptiveMaxPool1d_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_nn_AdaptiveMaxPool1d_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_nn_AdaptiveMaxPool1d_export_pnnx

@@ -41,7 +41,8 @@ def test():
         mod.save("test_nn_InstanceNorm3d.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_nn_InstanceNorm3d.pt inputshape=[1,12,24,32,64]")
+        if os.system("../src/pnnx test_nn_InstanceNorm3d.pt inputshape=[1,12,24,32,64]") != 0:
+            return False
 
         # pnnx inference
         import test_nn_InstanceNorm3d_pnnx
@@ -58,7 +59,8 @@ def test():
     torch.export.save(ep, "test_nn_InstanceNorm3d_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_nn_InstanceNorm3d_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_nn_InstanceNorm3d_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_nn_InstanceNorm3d_export_pnnx

@@ -133,7 +133,8 @@ def test():
         mod.save("test_torch_einsum.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_torch_einsum.pt inputshape=[4,4],[5],[4],[3,2,5],[3,5,4],[2,3,4,5],[2,5],[3,5,4],[2,4],[2,3,5,7],[11,3,17,5]")
+        if os.system("../src/pnnx test_torch_einsum.pt inputshape=[4,4],[5],[4],[3,2,5],[3,5,4],[2,3,4,5],[2,5],[3,5,4],[2,4],[2,3,5,7],[11,3,17,5]") != 0:
+            return False
 
         # pnnx inference
         import test_torch_einsum_pnnx
@@ -156,7 +157,8 @@ def test():
     torch.export.save(ep, "test_torch_einsum_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_torch_einsum_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_torch_einsum_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_torch_einsum_export_pnnx

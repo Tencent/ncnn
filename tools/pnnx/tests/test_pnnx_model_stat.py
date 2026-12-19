@@ -352,7 +352,7 @@ def _allclose(a, b):
     if not torch.is_floating_point(a):
         return torch.equal(a, b)
 
-    return torch.allclose(a, b, 1e-4, 1e-4)
+    return a.shape == b.shape and torch.allclose(a, b, 1e-4, 1e-4)
 
 
 def _run_case(name, net, inputs, inputshape, expected_inputshape, expected_flops, expected_memops):
@@ -406,7 +406,8 @@ def _run_case(name, net, inputs, inputshape, expected_inputshape, expected_flops
     torch.export.save(ep, name + "_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx " + name + "_export.pt2 fp16=0")
+    if os.system("../src/pnnx " + name + "_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     pnnx_export = __import__(name + "_export_pnnx")

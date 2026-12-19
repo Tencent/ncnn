@@ -34,12 +34,15 @@ def test():
         mod.save("test_F_adaptive_max_pool2d.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_F_adaptive_max_pool2d.pt inputshape=[1,12,24,64]")
+        if os.system("../src/pnnx test_F_adaptive_max_pool2d.pt inputshape=[1,12,24,64]") != 0:
+            return False
 
         # pnnx inference
         import test_F_adaptive_max_pool2d_pnnx
         b = test_F_adaptive_max_pool2d_pnnx.test_inference()
 
+        if len(a) != len(b):
+            return False
         for a0, b0 in zip(a, b):
             if not torch.equal(a0, b0):
                 return False
@@ -52,7 +55,8 @@ def test():
     torch.export.save(ep, "test_F_adaptive_max_pool2d_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_F_adaptive_max_pool2d_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_F_adaptive_max_pool2d_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_F_adaptive_max_pool2d_export_pnnx

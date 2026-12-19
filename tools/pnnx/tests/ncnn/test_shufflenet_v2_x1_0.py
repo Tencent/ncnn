@@ -22,13 +22,14 @@ def test():
         mod.save("test_shufflenet_v2_x1_0.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_shufflenet_v2_x1_0.pt inputshape=[1,3,224,224]")
+        if os.system("../../src/pnnx test_shufflenet_v2_x1_0.pt inputshape=[1,3,224,224]") != 0:
+            return False
 
         # ncnn inference
         import test_shufflenet_v2_x1_0_ncnn
         b = test_shufflenet_v2_x1_0_ncnn.test_inference()
 
-        if not torch.allclose(a, b, 1e-2, 1e-2):
+        if a.shape != b.shape or not torch.allclose(a, b, 1e-2, 1e-2):
             return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -44,7 +45,7 @@ def test():
         import test_shufflenet_v2_x1_0_export_ncnn
         b = test_shufflenet_v2_x1_0_export_ncnn.test_inference()
 
-        if not torch.allclose(a, b, 1e-2, 1e-2):
+        if a.shape != b.shape or not torch.allclose(a, b, 1e-2, 1e-2):
             return False
 
     return True

@@ -36,6 +36,8 @@ class ModelLastDimBroadcast(nn.Module):
 
 
 def compare(a, b):
+    if len(a) != len(b):
+        return False
     for a0, b0 in zip(a, b):
         if a0.shape != b0.shape:
             return False

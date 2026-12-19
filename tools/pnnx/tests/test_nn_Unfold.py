@@ -38,7 +38,8 @@ def test():
         mod.save("test_nn_Unfold.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_nn_Unfold.pt inputshape=[1,12,64,64]")
+        if os.system("../src/pnnx test_nn_Unfold.pt inputshape=[1,12,64,64]") != 0:
+            return False
 
         # pnnx inference
         import test_nn_Unfold_pnnx
@@ -55,7 +56,8 @@ def test():
     torch.export.save(ep, "test_nn_Unfold_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_nn_Unfold_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_nn_Unfold_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_nn_Unfold_export_pnnx

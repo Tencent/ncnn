@@ -62,14 +62,17 @@ def test():
         mod.save("test_F_hardsigmoid.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_F_hardsigmoid.pt inputshape=[1,16],[12,2,16],[1,3,12,16],[1,5,7,9,11]")
+        if os.system("../src/pnnx test_F_hardsigmoid.pt inputshape=[1,16],[12,2,16],[1,3,12,16],[1,5,7,9,11]") != 0:
+            return False
 
         # pnnx inference
         import test_F_hardsigmoid_pnnx
         b = test_F_hardsigmoid_pnnx.test_inference()
 
+        if len(a) != len(b):
+            return False
         for a0, b0 in zip(a, b):
-            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
@@ -80,7 +83,8 @@ def test():
     torch.export.save(ep, "test_F_hardsigmoid_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_F_hardsigmoid_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_F_hardsigmoid_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_F_hardsigmoid_export_pnnx
@@ -89,7 +93,7 @@ def test():
     if len(a) != len(c):
         return False
     for a0, c0 in zip(a, c):
-        if not torch.allclose(a0, c0, 1e-4, 1e-4):
+        if a0.shape != c0.shape or not torch.allclose(a0, c0, 1e-4, 1e-4):
             return False
     return True
 

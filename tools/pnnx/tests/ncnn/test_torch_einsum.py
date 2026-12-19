@@ -178,7 +178,8 @@ def test():
         mod.save("test_torch_einsum.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_torch_einsum.pt inputshape=[4,4],[5],[4],[3,2,5],[3,5,4],[2,3,4,5],[2,5],[3,5,4],[2,4],[2,3,5,7],[11,3,17,5],[2,3,5,7],[2,3,7,4]")
+        if os.system("../../src/pnnx test_torch_einsum.pt inputshape=[4,4],[5],[4],[3,2,5],[3,5,4],[2,3,4,5],[2,5],[3,5,4],[2,4],[2,3,5,7],[11,3,17,5],[2,3,5,7],[2,3,7,4]") != 0:
+            return False
 
         # ncnn inference
         import test_torch_einsum_ncnn
@@ -187,7 +188,10 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            # ncnn represents a scalar as a one-element vector
+            if ref.dim() == 0:
+                ref = ref.reshape(1)
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -206,7 +210,10 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            # ncnn represents a scalar as a one-element vector
+            if ref.dim() == 0:
+                ref = ref.reshape(1)
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     return True

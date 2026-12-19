@@ -47,7 +47,8 @@ def test():
 
         # torchscript to pnnx
 
-        os.system("../src/pnnx test_nn_GLU.pt inputshape=[18],[12,16],[24,28,34]")
+        if os.system("../src/pnnx test_nn_GLU.pt inputshape=[18],[12,16],[24,28,34]") != 0:
+            return False
 
         # pnnx inference
         import test_nn_GLU_pnnx
@@ -72,7 +73,8 @@ def test():
     torch.export.save(ep, "test_nn_GLU_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_nn_GLU_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_nn_GLU_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_nn_GLU_export_pnnx

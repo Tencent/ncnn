@@ -72,13 +72,14 @@ def test():
         mod.save("test_nn_Conv3d.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_nn_Conv3d.pt inputshape=[1,12,48,48,64]")
+        if os.system("../../src/pnnx test_nn_Conv3d.pt inputshape=[1,12,48,48,64]") != 0:
+            return False
 
         # ncnn inference
         import test_nn_Conv3d_ncnn
         b = test_nn_Conv3d_ncnn.test_inference()
 
-        if not torch.allclose(a, b, 1e-3, 1e-3):
+        if a.shape != b.shape or not torch.allclose(a, b, 1e-3, 1e-3):
             return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -94,7 +95,7 @@ def test():
         import test_nn_Conv3d_export_ncnn
         b = test_nn_Conv3d_export_ncnn.test_inference()
 
-        if not torch.allclose(a, b, 1e-3, 1e-3):
+        if a.shape != b.shape or not torch.allclose(a, b, 1e-3, 1e-3):
             return False
 
     return test_batch()
@@ -116,13 +117,14 @@ def test_batch():
         mod.save("test_nn_Conv3d_batch.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_nn_Conv3d_batch.pt inputshape=[2,3,5,7,9]")
+        if os.system("../../src/pnnx test_nn_Conv3d_batch.pt inputshape=[2,3,5,7,9]") != 0:
+            return False
 
         # ncnn inference
         import test_nn_Conv3d_batch_ncnn
         b = test_nn_Conv3d_batch_ncnn.test_inference()
 
-        if not torch.allclose(a, b, 1e-3, 1e-3):
+        if a.shape != b.shape or not torch.allclose(a, b, 1e-3, 1e-3):
             return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -138,7 +140,7 @@ def test_batch():
         import test_nn_Conv3d_batch_export_ncnn
         b = test_nn_Conv3d_batch_export_ncnn.test_inference()
 
-        if not torch.allclose(a, b, 1e-3, 1e-3):
+        if a.shape != b.shape or not torch.allclose(a, b, 1e-3, 1e-3):
             return False
 
     return True

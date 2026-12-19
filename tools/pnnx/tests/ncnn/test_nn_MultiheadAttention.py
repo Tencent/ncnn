@@ -72,7 +72,8 @@ def test():
         mod.save("test_nn_MultiheadAttention.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_nn_MultiheadAttention.pt inputshape=[20,1,64],[20,1,64],[20,1,64],[15,1,40],[24,1,30],[24,1,20],[20,20],[4,15,24],[2,9,64]")
+        if os.system("../../src/pnnx test_nn_MultiheadAttention.pt inputshape=[20,1,64],[20,1,64],[20,1,64],[15,1,40],[24,1,30],[24,1,20],[20,20],[4,15,24],[2,9,64]") != 0:
+            return False
 
         # ncnn inference
         import test_nn_MultiheadAttention_ncnn
@@ -81,7 +82,7 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 print(ref)
                 print(out)
                 return False
@@ -105,7 +106,7 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 print(ref)
                 print(out)
                 return False

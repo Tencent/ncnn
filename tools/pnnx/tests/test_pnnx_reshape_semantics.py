@@ -83,7 +83,8 @@ def run_case(name, model, shapes):
     torch.export.save(ep, name + "_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx " + name + "_export.pt2 fp16=0 inputshape=" + shape0 + " inputshape2=" + shape1)
+    if os.system("../src/pnnx " + name + "_export.pt2 fp16=0 inputshape=" + shape0 + " inputshape2=" + shape1) != 0:
+        return False
 
     # pnnx inference
     pnnx_export = __import__(name + "_export_pnnx")

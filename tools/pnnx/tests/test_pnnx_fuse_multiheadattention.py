@@ -488,7 +488,8 @@ def test():
         mod.save("test_pnnx_fuse_multiheadattention.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_pnnx_fuse_multiheadattention.pt inputshape=[1,20,64],[1,20,17],[1,64,6,6]")
+        if os.system("../src/pnnx test_pnnx_fuse_multiheadattention.pt inputshape=[1,20,64],[1,20,17],[1,64,6,6]") != 0:
+            return False
 
         # pnnx inference
         import test_pnnx_fuse_multiheadattention_pnnx
@@ -500,8 +501,10 @@ def test():
         else:
             b = test_pnnx_fuse_multiheadattention_pnnx.test_inference()
 
+        if len(a) != len(b):
+            return False
         for a0, b0 in zip(a, b):
-            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
@@ -512,7 +515,8 @@ def test():
     torch.export.save(ep, "test_pnnx_fuse_multiheadattention_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_pnnx_fuse_multiheadattention_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_pnnx_fuse_multiheadattention_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_pnnx_fuse_multiheadattention_export_pnnx
@@ -521,7 +525,7 @@ def test():
     if len(a) != len(b):
         return False
     for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
             return False
     return True
 

@@ -86,12 +86,15 @@ def test():
         mod.save("test_F_rms_norm.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_F_rms_norm.pt inputshape=[1,12,24],[2,3,12,16],[1,10,12,16,24],[24],[12,16],[24],[3,22,66]")
+        if os.system("../src/pnnx test_F_rms_norm.pt inputshape=[1,12,24],[2,3,12,16],[1,10,12,16,24],[24],[12,16],[24],[3,22,66]") != 0:
+            return False
 
         # pnnx inference
         import test_F_rms_norm_pnnx
         b = test_F_rms_norm_pnnx.test_inference()
 
+        if len(a) != len(b):
+            return False
         for a0, b0 in zip(a, b):
             if not torch.equal(a0, b0):
                 return False
@@ -104,7 +107,8 @@ def test():
     torch.export.save(ep, "test_F_rms_norm_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_F_rms_norm_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_F_rms_norm_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_F_rms_norm_export_pnnx

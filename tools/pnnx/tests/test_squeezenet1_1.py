@@ -23,9 +23,11 @@ def test():
 
         # torchscript to pnnx
         if version.parse(torch.__version__) >= version.parse('2.0'):
-            os.system("../src/pnnx test_squeezenet1_1.pt")
+            if os.system("../src/pnnx test_squeezenet1_1.pt") != 0:
+                return False
         else:
-            os.system("../src/pnnx test_squeezenet1_1.pt inputshape=[1,3,224,224]")
+            if os.system("../src/pnnx test_squeezenet1_1.pt inputshape=[1,3,224,224]") != 0:
+                return False
 
         # pnnx inference
         import test_squeezenet1_1_pnnx
@@ -42,7 +44,8 @@ def test():
     torch.export.save(ep, "test_squeezenet1_1_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_squeezenet1_1_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_squeezenet1_1_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_squeezenet1_1_export_pnnx

@@ -43,14 +43,17 @@ def test():
 
     # onnx to pnnx
     import os
-    os.system("../../src/pnnx test_transformers_ctrl_attention.onnx inputshape=[3,16,192],[1,5,66]")
+    if os.system("../../src/pnnx test_transformers_ctrl_attention.onnx inputshape=[3,16,192],[1,5,66]") != 0:
+        return False
 
     # pnnx inference
     import test_transformers_ctrl_attention_pnnx
     b = test_transformers_ctrl_attention_pnnx.test_inference()
 
+    if len(a) != len(b):
+        return False
     for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
             return False
     return True
 

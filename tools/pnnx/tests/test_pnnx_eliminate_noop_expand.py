@@ -164,12 +164,15 @@ def test():
         mod.save("test_pnnx_eliminate_noop_expand.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_pnnx_eliminate_noop_expand.pt inputshape=[5],[1],[7,5],[1,5],[7,1],[1,1],[4,7,5],[1,7,5],[4,1,5],[4,7,1],[1,1,5],[1,7,1],[4,1,1],[1,1,1],[6,4,7,5],[1,4,7,5],[6,1,7,5],[6,4,1,5],[6,4,7,1],[1,1,7,5],[1,4,1,5],[1,4,7,1],[6,1,1,5],[6,1,7,1],[6,4,1,1],[1,1,1,5],[1,1,7,1],[1,4,1,1],[6,1,1,1],[1,1,1,1]")
+        if os.system("../src/pnnx test_pnnx_eliminate_noop_expand.pt inputshape=[5],[1],[7,5],[1,5],[7,1],[1,1],[4,7,5],[1,7,5],[4,1,5],[4,7,1],[1,1,5],[1,7,1],[4,1,1],[1,1,1],[6,4,7,5],[1,4,7,5],[6,1,7,5],[6,4,1,5],[6,4,7,1],[1,1,7,5],[1,4,1,5],[1,4,7,1],[6,1,1,5],[6,1,7,1],[6,4,1,1],[1,1,1,5],[1,1,7,1],[1,4,1,1],[6,1,1,1],[1,1,1,1]") != 0:
+            return False
 
         # pnnx inference
         import test_pnnx_eliminate_noop_expand_pnnx
         b = test_pnnx_eliminate_noop_expand_pnnx.test_inference()
 
+        if len(a) != len(b):
+            return False
         for a0, b0 in zip(a, b):
             # allclose may auto broadcast compare
             if a0.shape != b0.shape:
@@ -185,7 +188,8 @@ def test():
     torch.export.save(ep, "test_pnnx_eliminate_noop_expand_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_pnnx_eliminate_noop_expand_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_pnnx_eliminate_noop_expand_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_pnnx_eliminate_noop_expand_export_pnnx

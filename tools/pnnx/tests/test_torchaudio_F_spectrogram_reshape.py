@@ -60,6 +60,8 @@ def test(pt2):
     converted.eval()
     a = net(*inputs)
     b = converted(*inputs)
+    if len(a) != len(b):
+        return False
     for a0, b0 in zip(a, b):
         if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
             return False

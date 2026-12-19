@@ -32,7 +32,8 @@ def test():
         mod.save("test_F_upsample_bilinear.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_F_upsample_bilinear.pt inputshape=[1,12,24,64]")
+        if os.system("../src/pnnx test_F_upsample_bilinear.pt inputshape=[1,12,24,64]") != 0:
+            return False
 
         # pnnx inference
         import test_F_upsample_bilinear_pnnx
@@ -49,7 +50,8 @@ def test():
     torch.export.save(ep, "test_F_upsample_bilinear_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_F_upsample_bilinear_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_F_upsample_bilinear_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_F_upsample_bilinear_export_pnnx

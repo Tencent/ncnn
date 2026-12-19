@@ -49,7 +49,8 @@ def test():
     ep = torch.export.export(net, (x,))
     path = pathlib.Path('test_pt2_archive.pt2')
     torch.export.save(ep, path)
-    os.system('../../src/pnnx test_pt2_archive.pt2 fp16=0')
+    if os.system('../../src/pnnx test_pt2_archive.pt2 fp16=0') != 0:
+        return False
 
     import test_pt2_archive_pnnx
     b = test_pt2_archive_pnnx.test_inference()
@@ -100,7 +101,8 @@ def test():
             archive.writestr(key, data)
         for i in range(65535 - len(entries)):
             archive.writestr('%s/extra/%d' % (root, i), b'')
-    os.system('../../src/pnnx test_pt2_archive_65535.pt2 fp16=0')
+    if os.system('../../src/pnnx test_pt2_archive_65535.pt2 fp16=0') != 0:
+        return False
     import test_pt2_archive_65535_pnnx
     if not torch.equal(test_pt2_archive_65535_pnnx.test_inference(), a):
         return False

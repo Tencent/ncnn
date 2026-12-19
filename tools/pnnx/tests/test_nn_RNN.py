@@ -50,7 +50,8 @@ def test():
         mod.save("test_nn_RNN.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_nn_RNN.pt inputshape=[10,1,32],[1,12,25]")
+        if os.system("../src/pnnx test_nn_RNN.pt inputshape=[10,1,32],[1,12,25]") != 0:
+            return False
 
         # pnnx inference
         import test_nn_RNN_pnnx
@@ -70,7 +71,8 @@ def test():
     torch.export.save(ep, "test_nn_RNN_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_nn_RNN_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_nn_RNN_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_nn_RNN_export_pnnx

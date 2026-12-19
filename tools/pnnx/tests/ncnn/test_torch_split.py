@@ -39,7 +39,8 @@ def test():
         mod.save("test_torch_split.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_torch_split.pt inputshape=[1,3,16],[1,5,9,11],[14,8,5,9],[2,6,5,8]")
+        if os.system("../../src/pnnx test_torch_split.pt inputshape=[1,3,16],[1,5,9,11],[14,8,5,9],[2,6,5,8]") != 0:
+            return False
 
         # ncnn inference
         import test_torch_split_ncnn

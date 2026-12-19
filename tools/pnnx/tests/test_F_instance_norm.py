@@ -71,7 +71,8 @@ def test():
         mod.save("test_F_instance_norm.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_F_instance_norm.pt inputshape=[1,12,24],[2,3,12,16],[1,10,12,16,24],[12],[12],[12],[12],[3],[3],[3],[3],[10],[10],[10],[10]")
+        if os.system("../src/pnnx test_F_instance_norm.pt inputshape=[1,12,24],[2,3,12,16],[1,10,12,16,24],[12],[12],[12],[12],[3],[3],[3],[3],[10],[10],[10],[10]") != 0:
+            return False
 
         # pnnx inference
         import test_F_instance_norm_pnnx

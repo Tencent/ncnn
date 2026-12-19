@@ -122,11 +122,11 @@ def run_model(pt2, name, net, x0, x1):
         print(name)
         print(a1.shape, b1.shape)
         return False
-    if not torch.allclose(a0, b0, 1e-3, 1e-3):
+    if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-3, 1e-3):
         print(name)
         print((a0 - b0).abs().max())
         return False
-    if not torch.allclose(a1, b1, 1e-3, 1e-3):
+    if a1.shape != b1.shape or not torch.allclose(a1, b1, 1e-3, 1e-3):
         print(name)
         print((a1 - b1).abs().max())
         return False

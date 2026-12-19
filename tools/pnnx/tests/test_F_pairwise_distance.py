@@ -35,7 +35,8 @@ def test():
         mod.save("test_F_pairwise_distance.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_F_pairwise_distance.pt inputshape=[12,128,128],[12,128,128]")
+        if os.system("../src/pnnx test_F_pairwise_distance.pt inputshape=[12,128,128],[12,128,128]") != 0:
+            return False
 
         # pnnx inference
         import test_F_pairwise_distance_pnnx
@@ -52,7 +53,8 @@ def test():
     torch.export.save(ep, "test_F_pairwise_distance_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_F_pairwise_distance_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_F_pairwise_distance_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_F_pairwise_distance_export_pnnx

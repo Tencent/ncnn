@@ -93,12 +93,15 @@ def test():
         mod.save("test_F_grid_sample.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_F_grid_sample.pt inputshape=[1,3,12,16],[1,21,27,2],[1,12,16,2],[1,2,21,27],[1,2,12,16],[1,5,10,12,16],[1,10,21,27,3],[1,10,12,16,3],[1,3,10,21,27],[1,3,10,12,16],[2,3,12,16],[2,21,27,2]")
+        if os.system("../../src/pnnx test_F_grid_sample.pt inputshape=[1,3,12,16],[1,21,27,2],[1,12,16,2],[1,2,21,27],[1,2,12,16],[1,5,10,12,16],[1,10,21,27,3],[1,10,12,16,3],[1,3,10,21,27],[1,3,10,12,16],[2,3,12,16],[2,21,27,2]") != 0:
+            return False
 
         # ncnn inference
         import test_F_grid_sample_ncnn
         b0, b1, b2, b3, b4 = test_F_grid_sample_ncnn.test_inference()
 
+        if a0.shape != b0.shape or a1.shape != b1.shape or a2.shape != b2.shape or a3.shape != b3.shape or a4.shape != b4.shape:
+            return False
         if not (torch.allclose(a0, b0, 1e-6, 1e-6) and torch.allclose(a1, b1, 1e-6, 1e-6) and torch.allclose(a2, b2, 1e-6, 1e-6) and torch.allclose(a3, b3, 1e-6, 1e-6) and torch.allclose(a4, b4, 1e-6, 1e-6)):
             return False
 
@@ -115,6 +118,8 @@ def test():
         import test_F_grid_sample_export_ncnn
         b0, b1, b2, b3, b4 = test_F_grid_sample_export_ncnn.test_inference()
 
+        if a0.shape != b0.shape or a1.shape != b1.shape or a2.shape != b2.shape or a3.shape != b3.shape or a4.shape != b4.shape:
+            return False
         if not (torch.allclose(a0, b0, 1e-6, 1e-6) and torch.allclose(a1, b1, 1e-6, 1e-6) and torch.allclose(a2, b2, 1e-6, 1e-6) and torch.allclose(a3, b3, 1e-6, 1e-6) and torch.allclose(a4, b4, 1e-6, 1e-6)):
             return False
 

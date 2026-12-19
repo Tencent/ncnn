@@ -97,7 +97,8 @@ def test():
         prefix = 'test_pt2_models_' + name
         program = torch.export.export(model, (x,))
         torch.export.save(program, prefix + '.pt2')
-        os.system('../../src/pnnx ' + prefix + '.pt2 fp16=0')
+        if os.system('../../src/pnnx ' + prefix + '.pt2 fp16=0') != 0:
+            return False
 
         actual = importlib.import_module(prefix + '_pnnx').test_inference()
         if actual.shape != expected.shape or not torch.allclose(actual, expected, 2e-5, 2e-5):

@@ -51,7 +51,8 @@ def test():
         mod.save("test_torch_slice_scatter.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_torch_slice_scatter.pt inputshape=[8,8],[2,8],[8,4],[2,3,5,8],[2,1,5,8],[2,3,5,1]")
+        if os.system("../../src/pnnx test_torch_slice_scatter.pt inputshape=[8,8],[2,8],[8,4],[2,3,5,8],[2,1,5,8],[2,3,5,1]") != 0:
+            return False
 
         # ncnn inference
         import test_torch_slice_scatter_ncnn

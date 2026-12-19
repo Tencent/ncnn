@@ -48,7 +48,8 @@ def test():
         mod.save("test_pnnx_fuse_pixel_unshuffle.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_pnnx_fuse_pixel_unshuffle.pt inputshape=[1,3,128,128]")
+        if os.system("../src/pnnx test_pnnx_fuse_pixel_unshuffle.pt inputshape=[1,3,128,128]") != 0:
+            return False
 
         # pnnx inference
         import test_pnnx_fuse_pixel_unshuffle_pnnx
@@ -65,7 +66,8 @@ def test():
     torch.export.save(ep, "test_pnnx_fuse_pixel_unshuffle_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_pnnx_fuse_pixel_unshuffle_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_pnnx_fuse_pixel_unshuffle_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_pnnx_fuse_pixel_unshuffle_export_pnnx

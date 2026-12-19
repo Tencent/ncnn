@@ -35,7 +35,8 @@ def test():
         mod.save("test_torch_fft_ifft.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_torch_fft_ifft.pt inputshape=[1,3,120,120],[1,100,2,120],[1,20,20]")
+        if os.system("../src/pnnx test_torch_fft_ifft.pt inputshape=[1,3,120,120],[1,100,2,120],[1,20,20]") != 0:
+            return False
 
         # pnnx inference
         import test_torch_fft_ifft_pnnx
@@ -55,7 +56,8 @@ def test():
     torch.export.save(ep, "test_torch_fft_ifft_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_torch_fft_ifft_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_torch_fft_ifft_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_torch_fft_ifft_export_pnnx

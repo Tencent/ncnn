@@ -35,7 +35,8 @@ def test():
         mod.save("test_torch_diag.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_torch_diag.pt inputshape=[7],[5,5],[4,8]")
+        if os.system("../../src/pnnx test_torch_diag.pt inputshape=[7],[5,5],[4,8]") != 0:
+            return False
 
         # ncnn inference
         import test_torch_diag_ncnn

@@ -44,9 +44,12 @@ def test():
             mod.save(prefix + '.pt')
             types = {'float': 'f32', 'half': 'f16', 'bf16': 'bf16', 'int': 'i32', 'long': 'i64'}
             shape = '[2,4]' + types[name]
-            os.system('../src/pnnx ' + prefix + '.pt inputshape=' + shape + ',' + shape + ' fp16=0')
+            if os.system('../src/pnnx ' + prefix + '.pt inputshape=' + shape + ',' + shape + ' fp16=0') != 0:
+                return False
             converted = importlib.import_module(prefix + '_pnnx').Model().eval()
             actual = converted(x, y)
+            if len(actual) != len(expected):
+                return False
             for a, b in zip(actual, expected):
                 if a.dtype != b.dtype or a.shape != b.shape or not torch.equal(a, b):
                     return False
@@ -56,9 +59,12 @@ def test():
 
         program = torch.export.export(model, (x, y))
         torch.export.save(program, prefix + '_export.pt2')
-        os.system('../src/pnnx ' + prefix + '_export.pt2 fp16=0')
+        if os.system('../src/pnnx ' + prefix + '_export.pt2 fp16=0') != 0:
+            return False
         converted = importlib.import_module(prefix + '_export_pnnx').Model().eval()
         actual = converted(x, y)
+        if len(actual) != len(expected):
+            return False
         for a, b in zip(actual, expected):
             if a.dtype != b.dtype or a.shape != b.shape or not torch.equal(a, b):
                 return False
@@ -70,11 +76,16 @@ def test():
         x2 = torch.rand(1, 3, 8)
         mod = torch.jit.trace(model, x)
         mod.save('test_pnnx_div_rounding_shape.pt')
-        os.system('../src/pnnx test_pnnx_div_rounding_shape.pt inputshape=[1,2,6] inputshape2=[1,3,8] fp16=0')
+        if os.system('../src/pnnx test_pnnx_div_rounding_shape.pt inputshape=[1,2,6] inputshape2=[1,3,8] fp16=0') != 0:
+            return False
         import test_pnnx_div_rounding_shape_pnnx
         converted = test_pnnx_div_rounding_shape_pnnx.Model().eval()
         for value in (x, x2):
-            for a, b in zip(converted(value), model(value)):
+            actual = converted(value)
+            expected = model(value)
+            if len(actual) != len(expected):
+                return False
+            for a, b in zip(actual, expected):
                 if a.dtype != b.dtype or a.shape != b.shape or not torch.equal(a, b):
                     return False
     return True

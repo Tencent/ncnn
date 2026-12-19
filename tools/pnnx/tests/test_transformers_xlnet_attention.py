@@ -62,14 +62,17 @@ def test():
         mod.save("test_transformers_xlnet_attention.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_transformers_xlnet_attention.pt inputshape=[16,3,192],[32,3,192],[16,16,3,12]")
+        if os.system("../src/pnnx test_transformers_xlnet_attention.pt inputshape=[16,3,192],[32,3,192],[16,16,3,12]") != 0:
+            return False
 
         # pnnx inference
         import test_transformers_xlnet_attention_pnnx
         b = test_transformers_xlnet_attention_pnnx.test_inference()
 
+        if len(a) != len(b):
+            return False
         for a0, b0 in zip(a, b):
-            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
@@ -80,7 +83,8 @@ def test():
     torch.export.save(ep, "test_transformers_xlnet_attention_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_transformers_xlnet_attention_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_transformers_xlnet_attention_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_transformers_xlnet_attention_export_pnnx
@@ -89,7 +93,7 @@ def test():
     if len(a) != len(b):
         return False
     for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
             return False
     return True
 

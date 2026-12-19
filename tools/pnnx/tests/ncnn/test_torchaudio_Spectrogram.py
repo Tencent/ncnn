@@ -47,7 +47,8 @@ def test():
         mod.save("test_torchaudio_Spectrogram.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_torchaudio_Spectrogram.pt inputshape=[2560],[1000]")
+        if os.system("../../src/pnnx test_torchaudio_Spectrogram.pt inputshape=[2560],[1000]") != 0:
+            return False
 
         # ncnn inference
         import test_torchaudio_Spectrogram_ncnn
@@ -56,7 +57,7 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-3, 1e-3):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -75,7 +76,7 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-3, 1e-3):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
                 return False
 
     return True

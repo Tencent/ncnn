@@ -58,7 +58,8 @@ def test():
         mod.save("test_ncnn_reshape_expr.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_ncnn_reshape_expr.pt inputshape=[128],[64,16],[1,3,39,16] inputshape2=[256],[32,128],[1,3,15,33]")
+        if os.system("../../src/pnnx test_ncnn_reshape_expr.pt inputshape=[128],[64,16],[1,3,39,16] inputshape2=[256],[32,128],[1,3,15,33]") != 0:
+            return False
 
         # ncnn inference
         import numpy as np
@@ -89,12 +90,16 @@ def test():
                 b1.append(torch.from_numpy(np.array(out0)))
                 b1.append(torch.from_numpy(np.array(out1)).unsqueeze(0))
 
+        if len(a0) != len(b0):
+            return False
         for aa, bb in zip(a0, b0):
-            if not torch.allclose(aa, bb, 1e-4, 1e-4):
+            if aa.shape != bb.shape or not torch.allclose(aa, bb, 1e-4, 1e-4):
                 return False
 
+        if len(a1) != len(b1):
+            return False
         for aa, bb in zip(a1, b1):
-            if not torch.allclose(aa, bb, 1e-4, 1e-4):
+            if aa.shape != bb.shape or not torch.allclose(aa, bb, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -136,12 +141,16 @@ def test():
                 b1.append(torch.from_numpy(np.array(out0)))
                 b1.append(torch.from_numpy(np.array(out1)).unsqueeze(0))
 
+        if len(a0) != len(b0):
+            return False
         for aa, bb in zip(a0, b0):
-            if not torch.allclose(aa, bb, 1e-4, 1e-4):
+            if aa.shape != bb.shape or not torch.allclose(aa, bb, 1e-4, 1e-4):
                 return False
 
+        if len(a1) != len(b1):
+            return False
         for aa, bb in zip(a1, b1):
-            if not torch.allclose(aa, bb, 1e-4, 1e-4):
+            if aa.shape != bb.shape or not torch.allclose(aa, bb, 1e-4, 1e-4):
                 return False
 
     return True

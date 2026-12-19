@@ -26,13 +26,14 @@ def test():
         mod.save("test_convnext_tiny.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_convnext_tiny.pt inputshape=[1,3,224,224]")
+        if os.system("../../src/pnnx test_convnext_tiny.pt inputshape=[1,3,224,224]") != 0:
+            return False
 
         # ncnn inference
         import test_convnext_tiny_ncnn
         b = test_convnext_tiny_ncnn.test_inference()
 
-        if not torch.allclose(a, b, 1e-3, 1e-3):
+        if a.shape != b.shape or not torch.allclose(a, b, 1e-3, 1e-3):
             return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -48,7 +49,7 @@ def test():
         import test_convnext_tiny_export_ncnn
         b = test_convnext_tiny_export_ncnn.test_inference()
 
-        if not torch.allclose(a, b, 1e-3, 1e-3):
+        if a.shape != b.shape or not torch.allclose(a, b, 1e-3, 1e-3):
             return False
 
     return True

@@ -59,7 +59,8 @@ def test():
         mod.save("test_torch_cumsum.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_torch_cumsum.pt inputshape=[2,3,16],[5,9],[3],[2,3,4,5],[2,3,4,5]")
+        if os.system("../../src/pnnx test_torch_cumsum.pt inputshape=[2,3,16],[5,9],[3],[2,3,4,5],[2,3,4,5]") != 0:
+            return False
 
         # ncnn inference
         import test_torch_cumsum_ncnn
@@ -68,7 +69,7 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -87,7 +88,7 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     return True

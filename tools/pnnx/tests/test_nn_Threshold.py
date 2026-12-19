@@ -44,7 +44,8 @@ def test():
         mod.save("test_nn_Threshold.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_nn_Threshold.pt inputshape=[1,12],[1,12,64],[1,12,24,64],[1,12,24,32,64]")
+        if os.system("../src/pnnx test_nn_Threshold.pt inputshape=[1,12],[1,12,64],[1,12,24,64],[1,12,24,32,64]") != 0:
+            return False
 
         # pnnx inference
         import test_nn_Threshold_pnnx
@@ -61,7 +62,8 @@ def test():
     torch.export.save(ep, "test_nn_Threshold_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_nn_Threshold_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_nn_Threshold_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_nn_Threshold_export_pnnx

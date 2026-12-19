@@ -31,7 +31,8 @@ def test():
         mod.save("test_torch_mv.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_torch_mv.pt inputshape=[2,3],[3]")
+        if os.system("../src/pnnx test_torch_mv.pt inputshape=[2,3],[3]") != 0:
+            return False
 
         # pnnx inference
         import test_torch_mv_pnnx
@@ -48,7 +49,8 @@ def test():
     torch.export.save(ep, "test_torch_mv_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_torch_mv_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_torch_mv_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_torch_mv_export_pnnx

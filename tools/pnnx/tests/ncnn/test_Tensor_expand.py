@@ -45,7 +45,8 @@ def test():
         mod.save("test_Tensor_expand.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_Tensor_expand.pt inputshape=[1],[3,1,1],[8,1,9,1],[2,3,1,1],[1,3,1]")
+        if os.system("../../src/pnnx test_Tensor_expand.pt inputshape=[1],[3,1,1],[8,1,9,1],[2,3,1,1],[1,3,1]") != 0:
+            return False
 
         # ncnn inference
         import test_Tensor_expand_ncnn

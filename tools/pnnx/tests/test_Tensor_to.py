@@ -116,7 +116,8 @@ def test():
         mod.save("test_Tensor_to.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_Tensor_to.pt inputshape=[3,16],[1,13]i32")
+        if os.system("../src/pnnx test_Tensor_to.pt inputshape=[3,16],[1,13]i32") != 0:
+            return False
 
         # pnnx inference
         import test_Tensor_to_pnnx
@@ -136,7 +137,8 @@ def test():
     torch.export.save(ep, "test_Tensor_to_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_Tensor_to_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_Tensor_to_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_Tensor_to_export_pnnx

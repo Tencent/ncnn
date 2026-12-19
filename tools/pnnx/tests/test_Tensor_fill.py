@@ -38,7 +38,8 @@ def test():
         mod.save("test_Tensor_fill.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_Tensor_fill.pt inputshape=[6,16],[6,16],[1]")
+        if os.system("../src/pnnx test_Tensor_fill.pt inputshape=[6,16],[6,16],[1]") != 0:
+            return False
 
         # pnnx inference
         import test_Tensor_fill_pnnx

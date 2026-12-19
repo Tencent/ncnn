@@ -44,12 +44,15 @@ def test():
         mod.save("test_nn_BatchNorm2d.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_nn_BatchNorm2d.pt inputshape=[1,32,12,64],[1,11,1,1],[2,32,12,64]")
+        if os.system("../../src/pnnx test_nn_BatchNorm2d.pt inputshape=[1,32,12,64],[1,11,1,1],[2,32,12,64]") != 0:
+            return False
 
         # ncnn inference
         import test_nn_BatchNorm2d_ncnn
         b0, b1, b2 = test_nn_BatchNorm2d_ncnn.test_inference()
 
+        if a0.shape != b0.shape or a1.shape != b1.shape or a2.shape != b2.shape:
+            return False
         if not (torch.allclose(a0, b0, 1e-4, 1e-4) and torch.allclose(a1, b1, 1e-4, 1e-4) and torch.allclose(a2, b2, 1e-4, 1e-4)):
             return False
 
@@ -66,6 +69,8 @@ def test():
         import test_nn_BatchNorm2d_export_ncnn
         b0, b1, b2 = test_nn_BatchNorm2d_export_ncnn.test_inference()
 
+        if a0.shape != b0.shape or a1.shape != b1.shape or a2.shape != b2.shape:
+            return False
         if not (torch.allclose(a0, b0, 1e-4, 1e-4) and torch.allclose(a1, b1, 1e-4, 1e-4) and torch.allclose(a2, b2, 1e-4, 1e-4)):
             return False
 

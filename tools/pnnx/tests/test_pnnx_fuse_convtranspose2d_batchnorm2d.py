@@ -64,12 +64,15 @@ def test():
         mod.save("test_pnnx_fuse_convtranspose2d_batchnorm2d.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_pnnx_fuse_convtranspose2d_batchnorm2d.pt inputshape=[1,12,10,10]")
+        if os.system("../src/pnnx test_pnnx_fuse_convtranspose2d_batchnorm2d.pt inputshape=[1,12,10,10]") != 0:
+            return False
 
         # pnnx inference
         import test_pnnx_fuse_convtranspose2d_batchnorm2d_pnnx
         b = test_pnnx_fuse_convtranspose2d_batchnorm2d_pnnx.test_inference()
 
+        if a.shape != b.shape:
+            return False
         if not (torch.allclose(a, b, 1e-4, 1e-4)):
             return False
 
@@ -81,13 +84,14 @@ def test():
     torch.export.save(ep, "test_pnnx_fuse_convtranspose2d_batchnorm2d_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_pnnx_fuse_convtranspose2d_batchnorm2d_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_pnnx_fuse_convtranspose2d_batchnorm2d_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_pnnx_fuse_convtranspose2d_batchnorm2d_export_pnnx
     b = test_pnnx_fuse_convtranspose2d_batchnorm2d_export_pnnx.test_inference()
 
-    return torch.allclose(a, b, 1e-4, 1e-4)
+    return a.shape == b.shape and torch.allclose(a, b, 1e-4, 1e-4)
 
 if __name__ == "__main__":
     if test():

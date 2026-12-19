@@ -46,12 +46,15 @@ def test():
         mod.save("test_pnnx_fuse_select_to_unbind.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_pnnx_fuse_select_to_unbind.pt inputshape=[3,4,5]")
+        if os.system("../src/pnnx test_pnnx_fuse_select_to_unbind.pt inputshape=[3,4,5]") != 0:
+            return False
 
         # pnnx inference
         import test_pnnx_fuse_select_to_unbind_pnnx
         b = test_pnnx_fuse_select_to_unbind_pnnx.test_inference()
 
+        if len(a) != len(b):
+            return False
         for a0, b0 in zip(a, b):
             if not torch.equal(a0, b0):
                 return False
@@ -64,7 +67,8 @@ def test():
     torch.export.save(ep, "test_pnnx_fuse_select_to_unbind_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_pnnx_fuse_select_to_unbind_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_pnnx_fuse_select_to_unbind_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_pnnx_fuse_select_to_unbind_export_pnnx

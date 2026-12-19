@@ -38,12 +38,15 @@ def test():
         mod.save("test_nn_PixelUnshuffle.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_nn_PixelUnshuffle.pt inputshape=[1,3,128,128],[2,3,128,128]")
+        if os.system("../../src/pnnx test_nn_PixelUnshuffle.pt inputshape=[1,3,128,128],[2,3,128,128]") != 0:
+            return False
 
         # ncnn inference
         import test_nn_PixelUnshuffle_ncnn
         b0, b1 = test_nn_PixelUnshuffle_ncnn.test_inference()
 
+        if a0.shape != b0.shape or a1.shape != b1.shape:
+            return False
         if not (torch.allclose(a0, b0, 1e-4, 1e-4) and torch.allclose(a1, b1, 1e-4, 1e-4)):
             return False
 
@@ -60,6 +63,8 @@ def test():
         import test_nn_PixelUnshuffle_export_ncnn
         b0, b1 = test_nn_PixelUnshuffle_export_ncnn.test_inference()
 
+        if a0.shape != b0.shape or a1.shape != b1.shape:
+            return False
         if not (torch.allclose(a0, b0, 1e-4, 1e-4) and torch.allclose(a1, b1, 1e-4, 1e-4)):
             return False
 

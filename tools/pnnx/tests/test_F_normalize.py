@@ -40,7 +40,8 @@ def test():
         mod.save("test_F_normalize.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_F_normalize.pt inputshape=[1,24,64],[1,12,24,64],[1,12,16,24,64]")
+        if os.system("../src/pnnx test_F_normalize.pt inputshape=[1,24,64],[1,12,24,64],[1,12,16,24,64]") != 0:
+            return False
 
         # pnnx inference
         import test_F_normalize_pnnx
@@ -57,7 +58,8 @@ def test():
     torch.export.save(ep, "test_F_normalize_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_F_normalize_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_F_normalize_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_F_normalize_export_pnnx

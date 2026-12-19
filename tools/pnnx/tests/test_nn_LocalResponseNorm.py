@@ -47,7 +47,8 @@ def test():
         mod.save("test_nn_LocalResponseNorm.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_nn_LocalResponseNorm.pt inputshape=[1,24,64],[1,12,24,64],[1,12,16,24,64]")
+        if os.system("../src/pnnx test_nn_LocalResponseNorm.pt inputshape=[1,24,64],[1,12,24,64],[1,12,16,24,64]") != 0:
+            return False
 
         # pnnx inference
         import test_nn_LocalResponseNorm_pnnx
@@ -64,7 +65,8 @@ def test():
     torch.export.save(ep, "test_nn_LocalResponseNorm_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_nn_LocalResponseNorm_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_nn_LocalResponseNorm_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_nn_LocalResponseNorm_export_pnnx

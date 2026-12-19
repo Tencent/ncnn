@@ -33,7 +33,8 @@ def test():
         mod.save("test_F_dropout2d.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_F_dropout2d.pt inputshape=[1,12,2,16],[1,3,12,16]")
+        if os.system("../src/pnnx test_F_dropout2d.pt inputshape=[1,12,2,16],[1,3,12,16]") != 0:
+            return False
 
         # pnnx inference
         import test_F_dropout2d_pnnx
@@ -50,7 +51,8 @@ def test():
     torch.export.save(ep, "test_F_dropout2d_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_F_dropout2d_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_F_dropout2d_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_F_dropout2d_export_pnnx

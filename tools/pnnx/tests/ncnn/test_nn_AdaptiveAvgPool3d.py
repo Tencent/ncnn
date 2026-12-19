@@ -41,7 +41,8 @@ def test():
         mod.save("test_nn_AdaptiveAvgPool3d.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_nn_AdaptiveAvgPool3d.pt inputshape=[1,128,13,13,13],[2,128,13,13,13]")
+        if os.system("../../src/pnnx test_nn_AdaptiveAvgPool3d.pt inputshape=[1,128,13,13,13],[2,128,13,13,13]") != 0:
+            return False
 
         # ncnn inference
         import test_nn_AdaptiveAvgPool3d_ncnn
@@ -51,7 +52,7 @@ def test():
             return False
         for ref, out in zip(a, b):
             out = out.reshape_as(ref)
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -71,7 +72,7 @@ def test():
             return False
         for ref, out in zip(a, b):
             out = out.reshape_as(ref)
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
     return True

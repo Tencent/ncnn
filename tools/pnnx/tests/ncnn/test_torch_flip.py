@@ -76,7 +76,8 @@ def test():
         mod.save("test_torch_flip.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_torch_flip.pt inputshape=[36],[14,17],[13,14,15],[48,12,16,17]")
+        if os.system("../../src/pnnx test_torch_flip.pt inputshape=[36],[14,17],[13,14,15],[48,12,16,17]") != 0:
+            return False
 
         # ncnn inference
         import test_torch_flip_ncnn
@@ -126,7 +127,8 @@ def test_batch():
         mod.save("test_torch_flip_batch.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_torch_flip_batch.pt inputshape=[2,3,5,7]")
+        if os.system("../../src/pnnx test_torch_flip_batch.pt inputshape=[2,3,5,7]") != 0:
+            return False
 
         # ncnn inference
         import test_torch_flip_batch_ncnn

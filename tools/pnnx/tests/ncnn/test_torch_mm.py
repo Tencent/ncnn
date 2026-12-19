@@ -32,13 +32,14 @@ def test():
         mod.save("test_torch_mm.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_torch_mm.pt inputshape=[23,14],[14,35]")
+        if os.system("../../src/pnnx test_torch_mm.pt inputshape=[23,14],[14,35]") != 0:
+            return False
 
         # ncnn inference
         import test_torch_mm_ncnn
         b = test_torch_mm_ncnn.test_inference()
 
-        if not torch.allclose(a, b, 1e-4, 1e-4):
+        if a.shape != b.shape or not torch.allclose(a, b, 1e-4, 1e-4):
             return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -54,7 +55,7 @@ def test():
         import test_torch_mm_export_ncnn
         b = test_torch_mm_export_ncnn.test_inference()
 
-        if not torch.allclose(a, b, 1e-4, 1e-4):
+        if a.shape != b.shape or not torch.allclose(a, b, 1e-4, 1e-4):
             return False
 
     return True

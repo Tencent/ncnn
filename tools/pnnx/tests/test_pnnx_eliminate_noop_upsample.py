@@ -47,7 +47,8 @@ def test():
         mod.save("test_pnnx_eliminate_noop_upsample.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_pnnx_eliminate_noop_upsample.pt inputshape=[1,15,12,52]")
+        if os.system("../src/pnnx test_pnnx_eliminate_noop_upsample.pt inputshape=[1,15,12,52]") != 0:
+            return False
 
         # pnnx inference
         import test_pnnx_eliminate_noop_upsample_pnnx
@@ -64,7 +65,8 @@ def test():
     torch.export.save(ep, "test_pnnx_eliminate_noop_upsample_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_pnnx_eliminate_noop_upsample_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_pnnx_eliminate_noop_upsample_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_pnnx_eliminate_noop_upsample_export_pnnx

@@ -77,7 +77,8 @@ def test():
         mod.save("test_nn_LSTM.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_nn_LSTM.pt inputshape=[1,10,32],[1,12,25]")
+        if os.system("../../src/pnnx test_nn_LSTM.pt inputshape=[1,10,32],[1,12,25]") != 0:
+            return False
 
         # ncnn inference
         import test_nn_LSTM_ncnn
@@ -86,7 +87,7 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-3, 1e-3):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -105,7 +106,7 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-3, 1e-3):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
                 return False
 
     return test_batch()
@@ -128,7 +129,8 @@ def test_batch():
         mod.save("test_nn_LSTM_batch.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_nn_LSTM_batch.pt inputshape=[2,4,8],[2,5,7]")
+        if os.system("../../src/pnnx test_nn_LSTM_batch.pt inputshape=[2,4,8],[2,5,7]") != 0:
+            return False
 
         # ncnn inference
         import test_nn_LSTM_batch_ncnn
@@ -137,7 +139,7 @@ def test_batch():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-3, 1e-3):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -156,7 +158,7 @@ def test_batch():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            if not torch.allclose(ref, out, 1e-3, 1e-3):
+            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
                 return False
 
     return True

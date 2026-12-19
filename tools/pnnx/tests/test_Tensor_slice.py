@@ -41,7 +41,8 @@ def test():
         mod.save("test_Tensor_slice.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_Tensor_slice.pt inputshape=[1,13,26],[1,15,19,21],[14,18,15,19,20]")
+        if os.system("../src/pnnx test_Tensor_slice.pt inputshape=[1,13,26],[1,15,19,21],[14,18,15,19,20]") != 0:
+            return False
 
         # pnnx inference
         import test_Tensor_slice_pnnx
@@ -61,7 +62,8 @@ def test():
     torch.export.save(ep, "test_Tensor_slice_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_Tensor_slice_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_Tensor_slice_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_Tensor_slice_export_pnnx

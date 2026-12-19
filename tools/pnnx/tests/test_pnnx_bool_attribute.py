@@ -66,7 +66,8 @@ def test_bool_attribute(shape, fp16):
     torch.export.save(ep, name + ".pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx " + name + ".pt2 fp16=0")
+    if os.system("../src/pnnx " + name + ".pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     pnnx_export = __import__(name + "_pnnx")

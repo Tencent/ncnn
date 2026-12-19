@@ -43,7 +43,8 @@ def test():
         mod.save("test_F_conv_transpose1d.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_F_conv_transpose1d.pt inputshape=[1,12,22],[12,16,3],[16,8,5],[16],[1,6,5]")
+        if os.system("../src/pnnx test_F_conv_transpose1d.pt inputshape=[1,12,22],[12,16,3],[16,8,5],[16],[1,6,5]") != 0:
+            return False
 
         # pnnx inference
         import test_F_conv_transpose1d_pnnx
@@ -60,7 +61,8 @@ def test():
     torch.export.save(ep, "test_F_conv_transpose1d_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_F_conv_transpose1d_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_F_conv_transpose1d_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_F_conv_transpose1d_export_pnnx

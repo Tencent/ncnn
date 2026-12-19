@@ -53,8 +53,10 @@ def test():
         import test_torchaudio_InverseSpectrogram_pnnx
         b = test_torchaudio_InverseSpectrogram_pnnx.test_inference()
 
+        if len(a) != len(b):
+            return False
         for a0, b0 in zip(a, b):
-            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
@@ -70,8 +72,10 @@ def test():
         import test_torchaudio_InverseSpectrogram_export_pnnx
         b = test_torchaudio_InverseSpectrogram_export_pnnx.test_inference()
 
+        if len(a) != len(b):
+            return False
         for a0, b0 in zip(a, b):
-            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
                 return False
 
     return True

@@ -46,12 +46,13 @@ def test():
         mod = torch.jit.trace(net, x)
         mod.save("test_pnnx_fuse_asymmetric_pad_conv2d.pt")
 
-        os.system("../src/pnnx test_pnnx_fuse_asymmetric_pad_conv2d.pt inputshape=[1,4,56,56]")
+        if os.system("../src/pnnx test_pnnx_fuse_asymmetric_pad_conv2d.pt inputshape=[1,4,56,56]") != 0:
+            return False
 
         import test_pnnx_fuse_asymmetric_pad_conv2d_pnnx
         b = test_pnnx_fuse_asymmetric_pad_conv2d_pnnx.test_inference()
 
-        if not torch.allclose(a, b, 1e-4, 1e-4):
+        if a.shape != b.shape or not torch.allclose(a, b, 1e-4, 1e-4):
             return False
 
         with open("test_pnnx_fuse_asymmetric_pad_conv2d.pnnx.param", "r") as f:
@@ -78,7 +79,8 @@ def test():
     torch.export.save(ep, "test_pnnx_fuse_asymmetric_pad_conv2d_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_pnnx_fuse_asymmetric_pad_conv2d_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_pnnx_fuse_asymmetric_pad_conv2d_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_pnnx_fuse_asymmetric_pad_conv2d_export_pnnx

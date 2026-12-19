@@ -36,7 +36,8 @@ def test():
         mod.save("test_F_embedding.pt")
 
         # torchscript to pnnx
-        os.system("../src/pnnx test_F_embedding.pt inputshape=[1,13]i32,[10,128],[1,11]i32")
+        if os.system("../src/pnnx test_F_embedding.pt inputshape=[1,13]i32,[10,128],[1,11]i32") != 0:
+            return False
 
         # pnnx inference
         import test_F_embedding_pnnx
@@ -53,7 +54,8 @@ def test():
     torch.export.save(ep, "test_F_embedding_export.pt2")
 
     # exported program to pnnx
-    os.system("../src/pnnx test_F_embedding_export.pt2 fp16=0")
+    if os.system("../src/pnnx test_F_embedding_export.pt2 fp16=0") != 0:
+        return False
 
     # pnnx inference
     import test_F_embedding_export_pnnx
