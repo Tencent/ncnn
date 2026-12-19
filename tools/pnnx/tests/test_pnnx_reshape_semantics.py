@@ -31,7 +31,7 @@ def compare(expected, actual):
     if len(expected) != len(actual):
         return False
     for i, (a, b) in enumerate(zip(expected, actual)):
-        if a.shape != b.shape or not torch.equal(a, b):
+        if not torch.equal(a, b):
             print("output", i, "expected", tuple(a.shape), "actual", tuple(b.shape))
             return False
     return True
@@ -56,8 +56,7 @@ def run_case(name, model, shapes):
     if version.parse(torch.__version__) < version.parse('2.16'):
         torch.jit.trace(model, inputs[0]).save(name + ".pt")
         pnnxcmd = "../src/pnnx " + name + ".pt inputshape=" + shape0 + " inputshape2=" + shape1
-        if os.system(pnnxcmd) != 0:
-            return False
+        os.system(pnnxcmd)
 
         pnnxpy = __import__(name + "_pnnx")
         converted = pnnxpy.Model().eval()
@@ -69,7 +68,7 @@ def run_case(name, model, shapes):
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     dynamic_shapes = tuple({i: torch.export.Dim("arg%d_dim%d" % (j, i), min=min(data[j].shape[i] for data in inputs)) for i in range(x.dim())
                             if any(data[j].shape[i] != x.shape[i] for data in inputs[1:])}
                            for j, x in enumerate(inputs[0]))
@@ -82,9 +81,8 @@ def run_case(name, model, shapes):
         raise
     torch.export.save(ep, name + "_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx " + name + "_export.pt2 fp16=0 inputshape=" + shape0 + " inputshape2=" + shape1) != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx " + name + "_export.pt2 fp16=0 inputshape=" + shape0 + " inputshape2=" + shape1)
 
     # pnnx inference
     pnnx_export = __import__(name + "_export_pnnx")

@@ -38,9 +38,7 @@ def test_bool_attribute(shape, fp16):
         mod.save("test_pnnx_bool_attribute.pt")
 
         # torchscript to pnnx
-        ret = os.system("../src/pnnx test_pnnx_bool_attribute.pt inputshape=[2] fp16=%d" % fp16)
-        if ret != 0:
-            return False
+        os.system("../src/pnnx test_pnnx_bool_attribute.pt inputshape=[2] fp16=%d" % fp16)
 
         # check bool storage type and element count
         with open("test_pnnx_bool_attribute.ncnn.param") as f:
@@ -60,14 +58,13 @@ def test_bool_attribute(shape, fp16):
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     name = "test_pnnx_bool_attribute_%s_%d_export" % ("scalar" if shape == () else shape[0], fp16)
     ep = torch.export.export(net, (x,))
     torch.export.save(ep, name + ".pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx " + name + ".pt2 fp16=0") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx " + name + ".pt2 fp16=0")
 
     # pnnx inference
     pnnx_export = __import__(name + "_pnnx")

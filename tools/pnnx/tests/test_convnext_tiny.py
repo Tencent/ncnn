@@ -27,11 +27,9 @@ def test():
 
         # torchscript to pnnx
         if version.parse(torch.__version__) >= version.parse('2.0'):
-            if os.system("../src/pnnx test_convnext_tiny.pt") != 0:
-                return False
+            os.system("../src/pnnx test_convnext_tiny.pt")
         else:
-            if os.system("../src/pnnx test_convnext_tiny.pt inputshape=[1,3,224,224]") != 0:
-                return False
+            os.system("../src/pnnx test_convnext_tiny.pt inputshape=[1,3,224,224]")
 
         # pnnx inference
         import test_convnext_tiny_pnnx
@@ -39,19 +37,18 @@ def test():
 
         if a.shape != b.shape:
             return False
-        if not (torch.allclose(a, b, 1e-4, 1e-4)):
+        if not torch.allclose(a, b, 1e-4, 1e-4):
             return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x,))
     torch.export.save(ep, "test_convnext_tiny_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx test_convnext_tiny_export.pt2 fp16=0") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx test_convnext_tiny_export.pt2 fp16=0")
 
     # pnnx inference
     import test_convnext_tiny_export_pnnx

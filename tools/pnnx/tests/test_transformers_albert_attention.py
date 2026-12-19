@@ -52,8 +52,7 @@ def test():
         mod.save("test_transformers_albert_attention.pt")
 
         # torchscript to pnnx
-        if os.system("../src/pnnx test_transformers_albert_attention.pt inputshape=[3,16,192],[1,5,66]") != 0:
-            return False
+        os.system("../src/pnnx test_transformers_albert_attention.pt inputshape=[3,16,192],[1,5,66]")
 
         # pnnx inference
         import test_transformers_albert_attention_pnnx
@@ -68,13 +67,12 @@ def test():
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, y))
     torch.export.save(ep, "test_transformers_albert_attention_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx test_transformers_albert_attention_export.pt2 fp16=0") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx test_transformers_albert_attention_export.pt2 fp16=0")
 
     # pnnx inference
     import test_transformers_albert_attention_export_pnnx

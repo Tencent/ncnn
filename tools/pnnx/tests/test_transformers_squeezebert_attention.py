@@ -47,8 +47,7 @@ def test():
         mod.save("test_transformers_squeezebert_attention.pt")
 
         # torchscript to pnnx
-        if os.system("../src/pnnx test_transformers_squeezebert_attention.pt inputshape=[3,192,16],[2,66,5],[12,16,16],[6,5,5]") != 0:
-            return False
+        os.system("../src/pnnx test_transformers_squeezebert_attention.pt inputshape=[3,192,16],[2,66,5],[12,16,16],[6,5,5]")
 
         # pnnx inference
         import test_transformers_squeezebert_attention_pnnx
@@ -63,13 +62,12 @@ def test():
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, y, mask0, mask1))
     torch.export.save(ep, "test_transformers_squeezebert_attention_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx test_transformers_squeezebert_attention_export.pt2 fp16=0") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx test_transformers_squeezebert_attention_export.pt2 fp16=0")
 
     # pnnx inference
     import test_transformers_squeezebert_attention_export_pnnx

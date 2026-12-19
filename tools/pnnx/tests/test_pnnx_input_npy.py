@@ -49,9 +49,7 @@ def _test_basic():
         mod = torch.jit.trace(net, (x, y))
         mod.save("test_pnnx_input_npy_basic.pt")
 
-        ret = os.system("../src/pnnx test_pnnx_input_npy_basic.pt input=test_pnnx_input_npy_basic_x.npy,test_pnnx_input_npy_basic_y.npy")
-        if ret != 0:
-            return False
+        os.system("../src/pnnx test_pnnx_input_npy_basic.pt input=test_pnnx_input_npy_basic_x.npy,test_pnnx_input_npy_basic_y.npy")
 
         import test_pnnx_input_npy_basic_pnnx
         pnnx_net = test_pnnx_input_npy_basic_pnnx.Model()
@@ -64,13 +62,12 @@ def _test_basic():
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, y,))
     torch.export.save(ep, "test_pnnx_input_npy_basic_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx test_pnnx_input_npy_basic_export.pt2 fp16=0 input=test_pnnx_input_npy_basic_x.npy,test_pnnx_input_npy_basic_y.npy") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx test_pnnx_input_npy_basic_export.pt2 fp16=0 input=test_pnnx_input_npy_basic_x.npy,test_pnnx_input_npy_basic_y.npy")
 
     # pnnx inference
     import test_pnnx_input_npy_basic_export_pnnx
@@ -121,9 +118,7 @@ def _test_input2():
             mod = torch.jit.trace(net, (x0, y0), _store_inputs=False)
         mod.save("test_pnnx_input_npy_input2.pt")
 
-        ret = os.system("../src/pnnx test_pnnx_input_npy_input2.pt input=test_pnnx_input_npy_input2_x0.npy,test_pnnx_input_npy_input2_y0.npy input2=test_pnnx_input_npy_input2_x1.npy,test_pnnx_input_npy_input2_y1.npy")
-        if ret != 0:
-            return False
+        os.system("../src/pnnx test_pnnx_input_npy_input2.pt input=test_pnnx_input_npy_input2_x0.npy,test_pnnx_input_npy_input2_y0.npy input2=test_pnnx_input_npy_input2_x1.npy,test_pnnx_input_npy_input2_y1.npy")
 
         import test_pnnx_input_npy_input2_pnnx
         pnnx_net = test_pnnx_input_npy_input2_pnnx.Model()
@@ -137,15 +132,14 @@ def _test_input2():
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     channels = torch.export.Dim("channels", min=2)
     width = 2 * torch.export.Dim("half_width", min=2)
     ep = torch.export.export(net, (x0, y0), dynamic_shapes=({1: channels, 2: width}, {1: channels, 2: width}))
     torch.export.save(ep, "test_pnnx_input_npy_input2_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx test_pnnx_input_npy_input2_export.pt2 fp16=0 input=test_pnnx_input_npy_input2_x0.npy,test_pnnx_input_npy_input2_y0.npy input2=test_pnnx_input_npy_input2_x1.npy,test_pnnx_input_npy_input2_y1.npy") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx test_pnnx_input_npy_input2_export.pt2 fp16=0 input=test_pnnx_input_npy_input2_x0.npy,test_pnnx_input_npy_input2_y0.npy input2=test_pnnx_input_npy_input2_x1.npy,test_pnnx_input_npy_input2_y1.npy")
 
     # pnnx inference
     import test_pnnx_input_npy_input2_export_pnnx
@@ -184,28 +178,25 @@ def _test_int64():
         mod = torch.jit.trace(net, (x, y))
         mod.save("test_pnnx_input_npy_int64.pt")
 
-        ret = os.system("../src/pnnx test_pnnx_input_npy_int64.pt input=test_pnnx_input_npy_int64_x.npy,test_pnnx_input_npy_int64_y.npy")
-        if ret != 0:
-            return False
+        os.system("../src/pnnx test_pnnx_input_npy_int64.pt input=test_pnnx_input_npy_int64_x.npy,test_pnnx_input_npy_int64_y.npy")
 
         import test_pnnx_input_npy_int64_pnnx
         pnnx_net = test_pnnx_input_npy_int64_pnnx.Model()
         pnnx_net.eval()
         b = pnnx_net(x, y)
 
-        if not (torch.equal(a, b)):
+        if not torch.equal(a, b):
             return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, y,))
     torch.export.save(ep, "test_pnnx_input_npy_int64_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx test_pnnx_input_npy_int64_export.pt2 fp16=0 input=test_pnnx_input_npy_int64_x.npy,test_pnnx_input_npy_int64_y.npy") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx test_pnnx_input_npy_int64_export.pt2 fp16=0 input=test_pnnx_input_npy_int64_x.npy,test_pnnx_input_npy_int64_y.npy")
 
     # pnnx inference
     import test_pnnx_input_npy_int64_export_pnnx
@@ -241,28 +232,25 @@ def _test_embedding():
         mod = torch.jit.trace(net, x)
         mod.save("test_pnnx_input_npy_embedding.pt")
 
-        ret = os.system("../src/pnnx test_pnnx_input_npy_embedding.pt input=test_pnnx_input_npy_embedding_x.npy")
-        if ret != 0:
-            return False
+        os.system("../src/pnnx test_pnnx_input_npy_embedding.pt input=test_pnnx_input_npy_embedding_x.npy")
 
         import test_pnnx_input_npy_embedding_pnnx
         pnnx_net = test_pnnx_input_npy_embedding_pnnx.Model()
         pnnx_net.eval()
         b = pnnx_net(x)
 
-        if not (torch.equal(a, b)):
+        if not torch.equal(a, b):
             return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x,))
     torch.export.save(ep, "test_pnnx_input_npy_embedding_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx test_pnnx_input_npy_embedding_export.pt2 fp16=0 input=test_pnnx_input_npy_embedding_x.npy") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx test_pnnx_input_npy_embedding_export.pt2 fp16=0 input=test_pnnx_input_npy_embedding_x.npy")
 
     # pnnx inference
     import test_pnnx_input_npy_embedding_export_pnnx

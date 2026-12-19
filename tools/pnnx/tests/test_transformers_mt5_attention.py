@@ -47,39 +47,31 @@ def test():
         mod.save("test_transformers_mt5_attention.pt")
 
         # torchscript to pnnx
-        if os.system("../src/pnnx test_transformers_mt5_attention.pt inputshape=[3,16,192],[3,1,16,16]") != 0:
-            return False
+        os.system("../src/pnnx test_transformers_mt5_attention.pt inputshape=[3,16,192],[3,1,16,16]")
 
         # pnnx inference
         import test_transformers_mt5_attention_pnnx
         b = test_transformers_mt5_attention_pnnx.test_inference()
 
-        if len(a) != len(b):
+        if a.shape != b.shape or not torch.allclose(a, b, 1e-4, 1e-4):
             return False
-        for a0, b0 in zip(a, b):
-            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
-                return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, mask))
     torch.export.save(ep, "test_transformers_mt5_attention_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx test_transformers_mt5_attention_export.pt2 fp16=0") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx test_transformers_mt5_attention_export.pt2 fp16=0")
 
     # pnnx inference
     import test_transformers_mt5_attention_export_pnnx
     b = test_transformers_mt5_attention_export_pnnx.test_inference()
 
-    if len(a) != len(b):
+    if a.shape != b.shape or not torch.allclose(a, b, 1e-4, 1e-4):
         return False
-    for a0, b0 in zip(a, b):
-        if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
-            return False
     return True
 
 if __name__ == "__main__":

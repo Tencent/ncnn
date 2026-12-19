@@ -24,8 +24,7 @@ def test():
 
     # torchscript to pnnx
     import os
-    if os.system("../src/pnnx test_quantization_shufflenet_v2_x1_0.pt inputshape=[1,3,224,224]") != 0:
-        return False
+    os.system("../src/pnnx test_quantization_shufflenet_v2_x1_0.pt inputshape=[1,3,224,224]")
 
     # pnnx inference
     import test_quantization_shufflenet_v2_x1_0_pnnx

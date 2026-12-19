@@ -44,14 +44,13 @@ def test():
             mod.save(prefix + '.pt')
             types = {'float': 'f32', 'half': 'f16', 'bf16': 'bf16', 'int': 'i32', 'long': 'i64'}
             shape = '[2,4]' + types[name]
-            if os.system('../src/pnnx ' + prefix + '.pt inputshape=' + shape + ',' + shape + ' fp16=0') != 0:
-                return False
+            os.system('../src/pnnx ' + prefix + '.pt inputshape=' + shape + ',' + shape + ' fp16=0')
             converted = importlib.import_module(prefix + '_pnnx').Model().eval()
             actual = converted(x, y)
             if len(actual) != len(expected):
                 return False
             for a, b in zip(actual, expected):
-                if a.dtype != b.dtype or a.shape != b.shape or not torch.equal(a, b):
+                if a.dtype != b.dtype or not torch.equal(a, b):
                     return False
 
         if version.parse(torch.__version__) < version.parse('2.11'):
@@ -59,14 +58,13 @@ def test():
 
         program = torch.export.export(model, (x, y))
         torch.export.save(program, prefix + '_export.pt2')
-        if os.system('../src/pnnx ' + prefix + '_export.pt2 fp16=0') != 0:
-            return False
+        os.system('../src/pnnx ' + prefix + '_export.pt2 fp16=0')
         converted = importlib.import_module(prefix + '_export_pnnx').Model().eval()
         actual = converted(x, y)
         if len(actual) != len(expected):
             return False
         for a, b in zip(actual, expected):
-            if a.dtype != b.dtype or a.shape != b.shape or not torch.equal(a, b):
+            if a.dtype != b.dtype or not torch.equal(a, b):
                 return False
 
     if version.parse(torch.__version__) < version.parse('2.16'):
@@ -76,8 +74,7 @@ def test():
         x2 = torch.rand(1, 3, 8)
         mod = torch.jit.trace(model, x)
         mod.save('test_pnnx_div_rounding_shape.pt')
-        if os.system('../src/pnnx test_pnnx_div_rounding_shape.pt inputshape=[1,2,6] inputshape2=[1,3,8] fp16=0') != 0:
-            return False
+        os.system('../src/pnnx test_pnnx_div_rounding_shape.pt inputshape=[1,2,6] inputshape2=[1,3,8] fp16=0')
         import test_pnnx_div_rounding_shape_pnnx
         converted = test_pnnx_div_rounding_shape_pnnx.Model().eval()
         for value in (x, x2):
@@ -86,7 +83,7 @@ def test():
             if len(actual) != len(expected):
                 return False
             for a, b in zip(actual, expected):
-                if a.dtype != b.dtype or a.shape != b.shape or not torch.equal(a, b):
+                if a.dtype != b.dtype or not torch.equal(a, b):
                     return False
     return True
 

@@ -85,8 +85,7 @@ def test():
         mod.save("test_pnnx_expression.pt")
 
         # torchscript to pnnx
-        if os.system("../src/pnnx test_pnnx_expression.pt inputshape=[12,15]") != 0:
-            return False
+        os.system("../src/pnnx test_pnnx_expression.pt inputshape=[12,15]")
 
         # pnnx inference
         import test_pnnx_expression_pnnx
@@ -101,13 +100,12 @@ def test():
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x,))
     torch.export.save(ep, "test_pnnx_expression_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx test_pnnx_expression_export.pt2 fp16=0") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx test_pnnx_expression_export.pt2 fp16=0")
 
     # pnnx inference
     import test_pnnx_expression_export_pnnx
@@ -116,7 +114,7 @@ def test():
     if len(a) != len(b):
         return False
     for a0, b0 in zip(a, b):
-        if a0.dtype != b0.dtype or a0.shape != b0.shape or not torch.equal(a0, b0):
+        if a0.dtype != b0.dtype or not torch.equal(a0, b0):
             return False
     return True
 

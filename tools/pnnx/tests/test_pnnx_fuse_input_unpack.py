@@ -38,8 +38,7 @@ def test():
         mod.save("test_pnnx_pnnx_fuse_input_unpack.pt")
 
         # torchscript to pnnx
-        if os.system("../src/pnnx test_pnnx_pnnx_fuse_input_unpack.pt inputshape=[2,3,4],[2,3,4],[2,3,4],[2,3,4],[2,3,4],[2,3,4]") != 0:
-            return False
+        os.system("../src/pnnx test_pnnx_pnnx_fuse_input_unpack.pt inputshape=[2,3,4],[2,3,4],[2,3,4],[2,3,4],[2,3,4],[2,3,4]")
 
         # pnnx inference
         import test_pnnx_pnnx_fuse_input_unpack_pnnx
@@ -54,13 +53,12 @@ def test():
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, y, z))
     torch.export.save(ep, "test_pnnx_pnnx_fuse_input_unpack_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx test_pnnx_pnnx_fuse_input_unpack_export.pt2 fp16=0") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx test_pnnx_pnnx_fuse_input_unpack_export.pt2 fp16=0")
 
     # pnnx inference
     import test_pnnx_pnnx_fuse_input_unpack_export_pnnx

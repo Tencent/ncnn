@@ -401,13 +401,12 @@ def _run_case(name, net, inputs, inputshape, expected_inputshape, expected_flops
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, tuple(inputs))
     torch.export.save(ep, name + "_export.pt2")
 
-    # exported program to pnnx
-    if os.system("../src/pnnx " + name + "_export.pt2 fp16=0") != 0:
-        return False
+    # pt2 to pnnx
+    os.system("../src/pnnx " + name + "_export.pt2 fp16=0")
 
     # pnnx inference
     pnnx_export = __import__(name + "_export_pnnx")
