@@ -31,9 +31,9 @@ static bool is_rnn_zero_state(const Operator* op, int i)
         hidden_size = op->params.at("proj_size").i;
 
     if (shape.size() == 3)
-        return op->inputs[i]->shape == std::vector<int>{layers, shape[op->params.at("batch_first").b ? 0 : 1], hidden_size};
+        return op->inputs[i]->shape == std::vector<int> {layers, shape[op->params.at("batch_first").b ? 0 : 1], hidden_size};
     if (shape.size() == 2)
-        return op->inputs[i]->shape == std::vector<int>{layers, hidden_size};
+        return op->inputs[i]->shape == std::vector<int> {layers, hidden_size};
 
     return false;
 }

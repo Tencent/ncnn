@@ -1279,7 +1279,7 @@ static std::string expand_expression(const Operator* op)
 
             // scale symbolic sizes in float before integer conversion
             if (t == "mul" && i > 0 && tokens[i - 1] == "int" && op->outputs[0]->type == 0
-                && ((token_is_literal(a) && a.find_first_of(".eE") != std::string::npos) || (token_is_literal(b) && b.find_first_of(".eE") != std::string::npos)))
+                    && ((token_is_literal(a) && a.find_first_of(".eE") != std::string::npos) || (token_is_literal(b) && b.find_first_of(".eE") != std::string::npos)))
             {
                 exprstack.push("np.multiply(" + a + ", " + b + ", dtype=np.float32)");
                 continue;
