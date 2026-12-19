@@ -225,8 +225,10 @@ int fold_pt2_constants(Graph& graph, const std::map<Operator*, std::string>& tar
                          && scalar_type(op->inputs[0]->type) != at::ScalarType::Undefined)
                 {
                     const std::vector<int>& shape = op->inputs[0]->shape;
-                    if (shape.empty() || std::any_of(shape.begin(), shape.end(), [](int d) { return d < 0; }))
-                        break;
+                    if (shape.empty() || std::any_of(shape.begin(), shape.end(), [](int d) {
+                    return d < 0;
+                }))
+                    break;
 
                     value = at::empty({}, at::TensorOptions().dtype(scalar_type(op->inputs[0]->type))).expand(std::vector<int64_t>(shape.begin(), shape.end()));
                 }

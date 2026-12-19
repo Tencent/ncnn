@@ -31,8 +31,10 @@ void unroll_rnn_op(Graph& graph)
                     break;
                 }
                 const std::vector<char>& data = state->attrs.at("data").data;
-                if (std::any_of(data.begin(), data.end(), [](char v) { return v != 0; }))
-                    zero_state = false;
+                if (std::any_of(data.begin(), data.end(), [](char v) {
+                return v != 0;
+            }))
+                zero_state = false;
             }
             if (zero_state)
             {

@@ -60,7 +60,7 @@ void fuse_spectrogram(Graph& graph)
 
             Operand* input = pack->inputs[0];
             const std::vector<int>& shape = input->shape;
-            if (pack->outputs[0]->shape != std::vector<int>{1, shape[0], shape[1]})
+            if (pack->outputs[0]->shape != std::vector<int> {1, shape[0], shape[1]})
                 continue;
             const Operator* mul = input->producer;
             const bool normalized = mul->type == "pnnx.Expression" && mul->params.at("expr").s == "mul(@0,@1)" && is_window_norm(istft->inputs[1], mul->inputs[1]);
@@ -137,7 +137,7 @@ void fuse_spectrogram(Graph& graph)
         // torch.stft implements center by padding the packed waveform
         const Operator* pad = input->producer;
         const int half_fft = stft->params.at("n_fft").i / 2;
-        const bool center = pad->type == "F.pad" && pad->params.at("pad").ai == std::vector<int>{half_fft, half_fft}
+        const bool center = pad->type == "F.pad" && pad->params.at("pad").ai == std::vector<int> {half_fft, half_fft}
                             && pad->inputs[0]->producer->type == "Tensor.reshape" && pad->inputs[0]->shape.size() == 3;
         if (center)
         {

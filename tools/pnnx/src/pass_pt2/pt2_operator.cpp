@@ -527,10 +527,8 @@ int bind_pt2_operator(const JsonValue& node, Pt2Operator& op)
         const auto integer = c10::IntType::get();
         op.type = "torchvision::roi_align";
         const c10::FunctionSchema schema(op.type, "",
-                                         {{"input", tensor}, {"rois", tensor}, {"spatial_scale", c10::FloatType::get()},
-                                          {"pooled_height", integer}, {"pooled_width", integer}, {"sampling_ratio", integer},
-                                          {"aligned", c10::BoolType::get()}},
-                                         {{"", tensor}});
+        {{"input", tensor}, {"rois", tensor}, {"spatial_scale", c10::FloatType::get()}, {"pooled_height", integer}, {"pooled_width", integer}, {"sampling_ratio", integer}, {"aligned", c10::BoolType::get()}},
+        {{"", tensor}});
         return bind_operator(node, schema, op);
     }
     if (target->s == "torch.ops.torchvision.deform_conv2d.default")
@@ -539,11 +537,8 @@ int bind_pt2_operator(const JsonValue& node, Pt2Operator& op)
         const auto integer = c10::IntType::get();
         op.type = "torchvision::deform_conv2d";
         const c10::FunctionSchema schema(op.type, "",
-                                         {{"input", tensor}, {"weight", tensor}, {"offset", tensor}, {"mask", tensor}, {"bias", tensor},
-                                          {"stride_h", integer}, {"stride_w", integer}, {"pad_h", integer}, {"pad_w", integer},
-                                          {"dilation_h", integer}, {"dilation_w", integer}, {"groups", integer}, {"offset_groups", integer},
-                                          {"use_mask", c10::BoolType::get()}},
-                                         {{"", tensor}});
+        {{"input", tensor}, {"weight", tensor}, {"offset", tensor}, {"mask", tensor}, {"bias", tensor}, {"stride_h", integer}, {"stride_w", integer}, {"pad_h", integer}, {"pad_w", integer}, {"dilation_h", integer}, {"dilation_w", integer}, {"groups", integer}, {"offset_groups", integer}, {"use_mask", c10::BoolType::get()}},
+        {{"", tensor}});
         return bind_operator(node, schema, op);
     }
 
