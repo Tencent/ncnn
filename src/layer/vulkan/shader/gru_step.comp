@@ -3,128 +3,124 @@
 
 #version 450
 
+layout(constant_id = 0) const int local_size_x = 64;
+
 layout(binding = 0) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
-layout(binding = 1) readonly buffer weight_xc_blob { sfp weight_xc_data[]; };
-layout(binding = 2) readonly buffer bias_c_blob { sfp bias_c_data[]; };
-layout(binding = 3) readonly buffer weight_hc_blob { sfp weight_hc_data[]; };
-layout(binding = 4) readonly buffer hidden_prev_blob { sfp hidden_prev_data[]; };
-layout(binding = 5) writeonly buffer hidden_next_blob { sfp hidden_next_data[]; };
-layout(binding = 6) writeonly buffer top_blob { sfp top_blob_data[]; };
-layout(binding = 7) readonly buffer hidden_init_blob { sfp hidden_init_data[]; };
+layout(binding = 1) writeonly buffer top_blob { sfp top_blob_data[]; };
+layout(binding = 2) readonly buffer weight_xc_blob { sfp weight_xc_data[]; };
+layout(binding = 3) readonly buffer bias_c_blob { sfp bias_c_data[]; };
+layout(binding = 4) readonly buffer weight_hc_blob { sfp weight_hc_data[]; };
+layout(binding = 5) readonly buffer hidden_in_blob { sfp hidden_in_data[]; };
+layout(binding = 6) writeonly buffer hidden_out_blob { sfp hidden_out_data[]; };
+layout(binding = 7) buffer state_blob { float state_data[]; };
 
 layout(push_constant) uniform parameter
 {
     int size;
+    int T;
     int num_output;
-    int ti;
-    int outw;
-    int out_offset;
-    int dir;
-    int wxc_dir_stride;
-    int whc_dir_stride;
-    int bias_dir_stride;
-    int bottom_step;
-    int hidden_offset;
-    int init_mode;
+    int direction;
+    int elempack;
+    int has_hidden_in;
+    int has_hidden_out;
+    int start;
+    int steps;
+    int phase;
 } p;
+
+shared float hidden[local_size_x];
 
 void main()
 {
     int q = int(gl_GlobalInvocationID.x);
+    int d = int(gl_GlobalInvocationID.y);
 
-    if (q >= p.num_output)
-        return;
+    bool reverse = p.direction == 1 || d == 1;
+    int outw = p.num_output * (p.direction == 2 ? 2 : 1);
+    int offset = d * p.num_output;
+    int prev = p.phase * outw + offset;
+    int next = (1 - p.phase) * outw + offset;
 
-    int x_offset = p.ti * p.bottom_step;
-
-    int wxc_base = p.dir * p.wxc_dir_stride;
-    int whc_base = p.dir * p.whc_dir_stride;
-    int bias_base = p.dir * p.bias_dir_stride;
-
-    int bias_r = bias_base + 0 * p.num_output + q;
-    int bias_u = bias_base + 1 * p.num_output + q;
-    int bias_wn = bias_base + 2 * p.num_output + q;
-    int bias_bn = bias_base + 3 * p.num_output + q;
-
-    int wxc_r = wxc_base + (0 * p.num_output + q) * p.size;
-    int wxc_u = wxc_base + (1 * p.num_output + q) * p.size;
-    int wxc_n = wxc_base + (2 * p.num_output + q) * p.size;
-
-    int whc_r = whc_base + (0 * p.num_output + q) * p.num_output;
-    int whc_u = whc_base + (1 * p.num_output + q) * p.num_output;
-    int whc_n = whc_base + (2 * p.num_output + q) * p.num_output;
-
-    afp r = buffer_ld1(bias_c_data, bias_r);
-    afp u = buffer_ld1(bias_c_data, bias_u);
-
-    for (int i = 0; i < p.size; i++)
+    float h = 0.f;
+    vec4 bias = vec4(0.f);
+    if (q < p.num_output)
     {
-        afp xi = buffer_ld1(bottom_blob_data, x_offset + i);
-        r += buffer_ld1(weight_xc_data, wxc_r + i) * xi;
-        u += buffer_ld1(weight_xc_data, wxc_u + i) * xi;
+        if (p.start > 0)
+            h = state_data[prev + q];
+        else if (p.has_hidden_in != 0)
+            h = float(buffer_ld1(hidden_in_data, offset + q));
+
+        int b = offset * 4 + q;
+        bias.x = float(buffer_ld1(bias_c_data, b));
+        bias.y = float(buffer_ld1(bias_c_data, b + p.num_output));
+        bias.z = float(buffer_ld1(bias_c_data, b + 2 * p.num_output));
+        bias.w = float(buffer_ld1(bias_c_data, b + 3 * p.num_output));
     }
 
-    if (p.init_mode == 0)
+    bool single_group = p.num_output <= local_size_x;
+    for (int t = p.start; t < p.start + p.steps; t++)
     {
-        for (int i = 0; i < p.num_output; i++)
+        int ti = reverse ? p.T - 1 - t : t;
+        int row = ti / p.elempack;
+        int lane = ti % p.elempack;
+
+        vec3 x = bias.xyz;
+        if (q < p.num_output)
         {
-            afp hi = buffer_ld1(hidden_prev_data, p.hidden_offset + i);
-            r += buffer_ld1(weight_hc_data, whc_r + i) * hi;
-            u += buffer_ld1(weight_hc_data, whc_u + i) * hi;
+            int xi = row * p.size * p.elempack + lane;
+            int w = offset * 3 * p.size + q;
+            for (int i = 0; i < p.size; i++)
+            {
+                float v = float(buffer_ld1(bottom_blob_data, xi));
+                x.x += float(buffer_ld1(weight_xc_data, w)) * v;
+                x.y += float(buffer_ld1(weight_xc_data, w + p.num_output)) * v;
+                x.z += float(buffer_ld1(weight_xc_data, w + 2 * p.num_output)) * v;
+                w += 3 * p.num_output;
+                xi += p.elempack;
+            }
         }
-    }
-    else if (p.init_mode == 2)
-    {
-        for (int i = 0; i < p.num_output; i++)
+
+        if (single_group)
         {
-            afp hi = buffer_ld1(hidden_init_data, p.hidden_offset + i);
-            r += buffer_ld1(weight_hc_data, whc_r + i) * hi;
-            u += buffer_ld1(weight_hc_data, whc_u + i) * hi;
+            hidden[q] = h;
+            barrier();
         }
-    }
 
-    r = 1.f / (1.f + exp(-r));
-    u = 1.f / (1.f + exp(-u));
-
-    afp n = buffer_ld1(bias_c_data, bias_bn);
-
-    if (p.init_mode == 0)
-    {
-        for (int i = 0; i < p.num_output; i++)
+        if (q < p.num_output)
         {
-            afp hi = buffer_ld1(hidden_prev_data, p.hidden_offset + i);
-            n += buffer_ld1(weight_hc_data, whc_n + i) * hi;
+            float n = bias.w;
+            int w = offset * 3 * p.num_output + q;
+            for (int i = 0; i < p.num_output; i++)
+            {
+                float v = 0.f;
+                if (single_group)
+                    v = hidden[i];
+                else if (p.start > 0)
+                    v = state_data[prev + i];
+                else if (p.has_hidden_in != 0)
+                    v = float(buffer_ld1(hidden_in_data, offset + i));
+
+                x.x += float(buffer_ld1(weight_hc_data, w)) * v;
+                x.y += float(buffer_ld1(weight_hc_data, w + p.num_output)) * v;
+                n += float(buffer_ld1(weight_hc_data, w + 2 * p.num_output)) * v;
+                w += 3 * p.num_output;
+            }
+
+            vec2 ru = 1.f / (1.f + exp(-x.xy));
+            h = mix(tanh(x.z + ru.x * n), h, ru.y);
+            int out_index = (row * outw + offset + q) * p.elempack + lane;
+            buffer_st1(top_blob_data, out_index, afp(h));
         }
+
+        if (single_group)
+            barrier();
     }
-    else if (p.init_mode == 2)
+
+    if (q < p.num_output)
     {
-        for (int i = 0; i < p.num_output; i++)
-        {
-            afp hi = buffer_ld1(hidden_init_data, p.hidden_offset + i);
-            n += buffer_ld1(weight_hc_data, whc_n + i) * hi;
-        }
+        if (p.start + p.steps < p.T)
+            state_data[next + q] = h;
+        else if (p.has_hidden_out != 0)
+            buffer_st1(hidden_out_data, offset + q, afp(h));
     }
-
-    n = buffer_ld1(bias_c_data, bias_wn) + r * n;
-
-    for (int i = 0; i < p.size; i++)
-    {
-        afp xi = buffer_ld1(bottom_blob_data, x_offset + i);
-        n += buffer_ld1(weight_xc_data, wxc_n + i) * xi;
-    }
-
-    n = tanh(n);
-
-    afp hprev_q = 0.f;
-    if (p.init_mode == 0)
-        hprev_q = buffer_ld1(hidden_prev_data, p.hidden_offset + q);
-    else if (p.init_mode == 2)
-        hprev_q = buffer_ld1(hidden_init_data, p.hidden_offset + q);
-
-    afp h = (1.f - u) * n + u * hprev_q;
-
-    buffer_st1(hidden_next_data, p.hidden_offset + q, h);
-
-    int out_index = p.ti * p.outw + p.out_offset + q;
-    buffer_st1(top_blob_data, out_index, h);
 }
