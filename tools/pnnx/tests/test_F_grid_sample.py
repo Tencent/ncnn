@@ -65,20 +65,22 @@ def test():
 
     a0, a1 = net(x, xg1, xg2, y, yg1, yg2)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, xg1, xg2, y, yg1, yg2))
-    mod.save("test_F_grid_sample.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_F_grid_sample.pt inputshape=[1,3,12,16],[1,21,27,2],[1,12,16,2],[1,5,10,12,16],[1,10,21,27,3],[1,10,12,16,3]")
 
-    # pnnx inference
-    import test_F_grid_sample_pnnx
-    b0, b1 = test_F_grid_sample_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, xg1, xg2, y, yg1, yg2))
+        mod.save("test_F_grid_sample.pt")
 
-    if not (torch.equal(a0, b0) and torch.equal(a1, b1)):
-        return False
+        # torchscript to pnnx
+        os.system("../src/pnnx test_F_grid_sample.pt inputshape=[1,3,12,16],[1,21,27,2],[1,12,16,2],[1,5,10,12,16],[1,10,21,27,3],[1,10,12,16,3]")
+
+        # pnnx inference
+        import test_F_grid_sample_pnnx
+        b0, b1 = test_F_grid_sample_pnnx.test_inference()
+
+        if not (torch.equal(a0, b0) and torch.equal(a1, b1)):
+            return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

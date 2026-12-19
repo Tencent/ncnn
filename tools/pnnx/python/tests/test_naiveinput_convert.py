@@ -26,11 +26,22 @@ def test_export():
 
     a0 = net(x)
 
-    mod = torch.jit.trace(net, x)
-    mod.save("test_F_relu_nconvert.pt")
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        mod = torch.jit.trace(net, x)
+        mod.save("test_F_relu_nconvert.pt")
 
-    net2 = pnnx.convert("test_F_relu_nconvert.pt", x)
+        net2 = pnnx.convert("test_F_relu_nconvert.pt", x)
 
-    b0 = net2(x)
+        b0 = net2(x)
 
-    assert torch.equal(a0, b0)
+        assert torch.equal(a0, b0)
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        ep = torch.export.export(net, (x,))
+        torch.export.save(ep, "test_F_relu_nconvert.pt2")
+
+        net2 = pnnx.convert("test_F_relu_nconvert.pt2", x)
+
+        b0 = net2(x)
+
+        assert torch.equal(a0, b0)

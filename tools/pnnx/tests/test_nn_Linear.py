@@ -47,24 +47,26 @@ def test():
 
     a = net(x, y, z)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z))
-    mod.save("test_nn_Linear.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_nn_Linear.pt inputshape=[1,64],[12,64],[1,3,12,64]")
 
-    # pnnx inference
-    import test_nn_Linear_pnnx
-    b = test_nn_Linear_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z))
+        mod.save("test_nn_Linear.pt")
 
-    if len(a) != len(b):
-        return False
-    for a0, b0 in zip(a, b):
-        b0 = b0.reshape_as(a0)
-        if not torch.allclose(a0, b0, 1e-3, 1e-3):
+        # torchscript to pnnx
+        os.system("../src/pnnx test_nn_Linear.pt inputshape=[1,64],[12,64],[1,3,12,64]")
+
+        # pnnx inference
+        import test_nn_Linear_pnnx
+        b = test_nn_Linear_pnnx.test_inference()
+
+        if len(a) != len(b):
             return False
+        for a0, b0 in zip(a, b):
+            b0 = b0.reshape_as(a0)
+            if not torch.allclose(a0, b0, 1e-3, 1e-3):
+                return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

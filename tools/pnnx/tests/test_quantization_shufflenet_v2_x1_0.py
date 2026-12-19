@@ -2,9 +2,14 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import torch
+from packaging import version
 import torchvision.models as models
 
 def test():
+    # eager quantized modules require torchscript
+    if version.parse(torch.__version__) >= version.parse('2.16'):
+        return True
+
     net = models.quantization.shufflenet_v2_x1_0(quantize=True)
     net.eval()
 

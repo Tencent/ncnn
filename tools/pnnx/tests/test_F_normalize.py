@@ -32,20 +32,22 @@ def test():
 
     a0, a1, a2 = net(x, y, z)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z))
-    mod.save("test_F_normalize.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_F_normalize.pt inputshape=[1,24,64],[1,12,24,64],[1,12,16,24,64]")
 
-    # pnnx inference
-    import test_F_normalize_pnnx
-    b0, b1, b2 = test_F_normalize_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z))
+        mod.save("test_F_normalize.pt")
 
-    if not (torch.equal(a0, b0) and torch.equal(a1, b1) and torch.equal(a2, b2)):
-        return False
+        # torchscript to pnnx
+        os.system("../src/pnnx test_F_normalize.pt inputshape=[1,24,64],[1,12,24,64],[1,12,16,24,64]")
+
+        # pnnx inference
+        import test_F_normalize_pnnx
+        b0, b1, b2 = test_F_normalize_pnnx.test_inference()
+
+        if not (torch.equal(a0, b0) and torch.equal(a1, b1) and torch.equal(a2, b2)):
+            return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

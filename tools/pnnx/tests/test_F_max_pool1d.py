@@ -39,21 +39,23 @@ def test():
 
     a = net(x, y)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y))
-    mod.save("test_F_max_pool1d.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_F_max_pool1d.pt inputshape=[1,12,128],[12,128]")
 
-    # pnnx inference
-    import test_F_max_pool1d_pnnx
-    b = test_F_max_pool1d_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y))
+        mod.save("test_F_max_pool1d.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.equal(a0, b0):
-            return False
+        # torchscript to pnnx
+        os.system("../src/pnnx test_F_max_pool1d.pt inputshape=[1,12,128],[12,128]")
+
+        # pnnx inference
+        import test_F_max_pool1d_pnnx
+        b = test_F_max_pool1d_pnnx.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

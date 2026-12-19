@@ -28,20 +28,22 @@ def test():
 
     a0, a1 = net(x, y)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y))
-    mod.save("test_nn_Dropout3d.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_nn_Dropout3d.pt inputshape=[1,12,6,8,16],[1,3,4,5,6]")
 
-    # pnnx inference
-    import test_nn_Dropout3d_pnnx
-    b0, b1 = test_nn_Dropout3d_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y))
+        mod.save("test_nn_Dropout3d.pt")
 
-    if not (torch.equal(a0, b0) and torch.equal(a1, b1)):
-        return False
+        # torchscript to pnnx
+        os.system("../src/pnnx test_nn_Dropout3d.pt inputshape=[1,12,6,8,16],[1,3,4,5,6]")
+
+        # pnnx inference
+        import test_nn_Dropout3d_pnnx
+        b0, b1 = test_nn_Dropout3d_pnnx.test_inference()
+
+        if not (torch.equal(a0, b0) and torch.equal(a1, b1)):
+            return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

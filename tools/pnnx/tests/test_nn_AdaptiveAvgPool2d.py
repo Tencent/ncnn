@@ -31,23 +31,25 @@ def test():
 
     a = net(x)
 
-    # export torchscript
-    mod = torch.jit.trace(net, x)
-    mod.save("test_nn_AdaptiveAvgPool2d.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_nn_AdaptiveAvgPool2d.pt inputshape=[1,128,13,13]")
 
-    # pnnx inference
-    import test_nn_AdaptiveAvgPool2d_pnnx
-    b = test_nn_AdaptiveAvgPool2d_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, x)
+        mod.save("test_nn_AdaptiveAvgPool2d.pt")
 
-    if len(a) != len(b):
-        return False
-    for a0, b0 in zip(a, b):
-        if not torch.equal(a0, b0):
+        # torchscript to pnnx
+        os.system("../src/pnnx test_nn_AdaptiveAvgPool2d.pt inputshape=[1,128,13,13]")
+
+        # pnnx inference
+        import test_nn_AdaptiveAvgPool2d_pnnx
+        b = test_nn_AdaptiveAvgPool2d_pnnx.test_inference()
+
+        if len(a) != len(b):
             return False
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

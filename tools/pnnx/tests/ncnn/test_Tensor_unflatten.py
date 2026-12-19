@@ -43,21 +43,40 @@ def test():
 
     a = net(x, y, z, q)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z, q))
-    mod.save("test_Tensor_unflatten.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_Tensor_unflatten.pt inputshape=[16],[9,12],[8,9,10],[2,12,5,7]")
 
-    # ncnn inference
-    import test_Tensor_unflatten_ncnn
-    b = test_Tensor_unflatten_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z, q))
+        mod.save("test_Tensor_unflatten.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.equal(a0, b0):
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_Tensor_unflatten.pt inputshape=[16],[9,12],[8,9,10],[2,12,5,7]")
+
+        # ncnn inference
+        import test_Tensor_unflatten_ncnn
+        b = test_Tensor_unflatten_ncnn.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export exported program
+        ep = torch.export.export(net, (x, y, z, q))
+        torch.export.save(ep, "test_Tensor_unflatten_export.pt2")
+
+        # exported program to pnnx
+        if os.system("../../src/pnnx test_Tensor_unflatten_export.pt2 inputshape=[16],[9,12],[8,9,10],[2,12,5,7]") != 0:
             return False
+
+        # ncnn inference
+        import test_Tensor_unflatten_export_ncnn
+        b = test_Tensor_unflatten_export_ncnn.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                return False
 
     net = ModelMiddleBatch()
     net.eval()
@@ -66,18 +85,34 @@ def test():
     x = torch.rand(6, 5, 7)
     a = net(x)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x,))
-    mod.save("test_Tensor_unflatten_middle_batch.pt")
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x,))
+        mod.save("test_Tensor_unflatten_middle_batch.pt")
 
-    # torchscript to pnnx
-    os.system("../../src/pnnx test_Tensor_unflatten_middle_batch.pt inputshape=[6,5,7]")
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_Tensor_unflatten_middle_batch.pt inputshape=[6,5,7]")
 
-    import test_Tensor_unflatten_middle_batch_ncnn
-    b = test_Tensor_unflatten_middle_batch_ncnn.test_inference()
+        import test_Tensor_unflatten_middle_batch_ncnn
+        b = test_Tensor_unflatten_middle_batch_ncnn.test_inference()
 
-    if not torch.equal(a, b):
-        return False
+        if not torch.equal(a, b):
+            return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export exported program
+        ep = torch.export.export(net, (x,))
+        torch.export.save(ep, "test_Tensor_unflatten_middle_batch_export.pt2")
+
+        # exported program to pnnx
+        if os.system("../../src/pnnx test_Tensor_unflatten_middle_batch_export.pt2 inputshape=[6,5,7]") != 0:
+            return False
+
+        import test_Tensor_unflatten_middle_batch_export_ncnn
+        b = test_Tensor_unflatten_middle_batch_export_ncnn.test_inference()
+
+        if not torch.equal(a, b):
+            return False
 
     return True
 

@@ -51,21 +51,29 @@ class Model(nn.Module):
             outputs.append(self.up_recompute_nearest(y))
         return tuple(outputs)
 
-def test():
+def test(pt2):
     net = Model()
     net.eval()
     torch.manual_seed(0)
     inputs = (torch.rand(1, 3, 7), torch.rand(1, 3, 7, 7), torch.rand(1, 3, 2, 3))
     inputs2 = (torch.rand(1, 3, 9), torch.rand(1, 3, 9, 11), torch.rand(1, 3, 3, 2))
 
-    mod = torch.jit.trace(net, inputs)
+    if not pt2:
+        mod = torch.jit.trace(net, inputs)
 
     import os
     for dynamic in [False, True]:
         name = 'test_F_interpolate_scale_factor_dynamic' if dynamic else 'test_F_interpolate_scale_factor_static'
-        mod.save(name + '.pt')
+        if pt2:
+            dynamic_shapes = None
+            if dynamic:
+                dynamic_shapes = ({2: torch.export.Dim.AUTO}, {2: torch.export.Dim.AUTO, 3: torch.export.Dim.AUTO}, {2: torch.export.Dim.AUTO, 3: torch.export.Dim.AUTO})
+            ep = torch.export.export(net, inputs, dynamic_shapes=dynamic_shapes)
+            torch.export.save(ep, name + '.pt2')
+        else:
+            mod.save(name + '.pt')
 
-        command = '../../src/pnnx ' + name + '.pt inputshape=[1,3,7],[1,3,7,7],[1,3,2,3]'
+        command = '../../src/pnnx ' + name + ('.pt2' if pt2 else '.pt') + ' inputshape=[1,3,7],[1,3,7,7],[1,3,2,3]'
         if dynamic:
             command += ' inputshape2=[1,3,9],[1,3,9,11],[1,3,3,2]'
         if os.system(command) != 0:
@@ -105,7 +113,7 @@ def test():
     return True
 
 if __name__ == '__main__':
-    if test():
-        exit(0)
-    else:
+    if version.parse(torch.__version__) < version.parse('2.16') and not test(False):
+        exit(1)
+    if version.parse(torch.__version__) >= version.parse('2.11') and not test(True):
         exit(1)

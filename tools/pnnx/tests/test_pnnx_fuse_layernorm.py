@@ -39,20 +39,22 @@ def test():
 
     a0 = net(x)
 
-    # export torchscript
-    mod = torch.jit.trace(net, x)
-    mod.save("test_pnnx_fuse_layernorm.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_pnnx_fuse_layernorm.pt inputshape=[1,64,16,16]")
 
-    # pnnx inference
-    import test_pnnx_fuse_layernorm_pnnx
-    b0 = test_pnnx_fuse_layernorm_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, x)
+        mod.save("test_pnnx_fuse_layernorm.pt")
 
-    if not (torch.allclose(a0, b0, 1e-4, 1e-4)):
-        return False
+        # torchscript to pnnx
+        os.system("../src/pnnx test_pnnx_fuse_layernorm.pt inputshape=[1,64,16,16]")
+
+        # pnnx inference
+        import test_pnnx_fuse_layernorm_pnnx
+        b0 = test_pnnx_fuse_layernorm_pnnx.test_inference()
+
+        if not (torch.allclose(a0, b0, 1e-4, 1e-4)):
+            return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

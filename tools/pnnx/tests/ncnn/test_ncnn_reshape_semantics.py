@@ -69,7 +69,7 @@ class PartialFlatten(nn.Module):
 class BatchFlatten(nn.Module):
     def forward(self, x):
         x = F.max_pool2d(x, 1).flatten(0, 1)
-        return F.max_pool1d(x, 1)
+        return F.max_pool1d(x, 1, return_indices=True)[0]
 
 
 class IntermediateUnflatten(nn.Module):
@@ -86,7 +86,7 @@ class UnflattenReference(nn.Module):
 class IntermediateBatchLayout(nn.Module):
     def forward(self, x):
         x = F.max_pool2d(x, 1).flatten(0, 1)
-        x = F.max_pool1d(x, 1)
+        x = F.max_pool1d(x, 1, return_indices=True)[0]
         return x.transpose(0, 1).flatten(1, 2)
 
 
@@ -104,7 +104,7 @@ def compare(expected, actual):
     return True
 
 
-def run_case(name, model, shapes, input_batch_axes, output_batch_axes):
+def run_case(pt2, name, model, shapes, input_batch_axes, output_batch_axes):
     name = "test_ncnn_reshape_semantics_" + name
     model.eval()
     inputs = []
@@ -117,11 +117,20 @@ def run_case(name, model, shapes, input_batch_axes, output_batch_axes):
             data.append(torch.arange(count, dtype=torch.float32).reshape(shape))
         inputs.append(tuple(data))
 
-    torch.jit.trace(model, inputs[0]).save(name + ".pt")
+    if pt2:
+        dynamic_shapes = tuple({i: torch.export.Dim.AUTO for i in range(x.dim()) if any(data[j].shape[i] != x.shape[i] for data in inputs[1:])} for j, x in enumerate(inputs[0]))
+        example = inputs[0]
+        if isinstance(model, (InferDimension, AdjacentInfer)):
+            example = (torch.rand(3, 6, 6),)
+            dynamic_shapes = ({0: torch.export.Dim.AUTO, 1: 2 * torch.export.Dim("half_width", min=1)},)
+        ep = torch.export.export(model, example, dynamic_shapes=dynamic_shapes)
+        torch.export.save(ep, name + ".pt2")
+    else:
+        torch.jit.trace(model, inputs[0]).save(name + ".pt")
     # conversion samples cover the dynamic extents used by the third sample
     shape0 = ",".join(str(list(s)).replace(" ", "") for s in shapes[0])
     shape1 = ",".join(str(list(s)).replace(" ", "") for s in shapes[1])
-    pnnxcmd = "../../src/pnnx " + name + ".pt inputshape=" + shape0 + " inputshape2=" + shape1
+    pnnxcmd = "../../src/pnnx " + name + (".pt2" if pt2 else ".pt") + " inputshape=" + shape0 + " inputshape2=" + shape1
     if os.system(pnnxcmd) != 0:
         return False
 
@@ -155,8 +164,8 @@ def run_case(name, model, shapes, input_batch_axes, output_batch_axes):
     return True
 
 
-def test_flatten(name, model, shapes, batch_axis, expected_params):
-    if not run_case(name, model, shapes, (batch_axis,), (batch_axis,)):
+def test_flatten(pt2, name, model, shapes, batch_axis, expected_params):
+    if not run_case(pt2, name, model, shapes, (batch_axis,), (batch_axis,)):
         return False
     with open("test_ncnn_reshape_semantics_" + name + ".ncnn.param") as f:
         reshapes = [line.split() for line in f if line.startswith("Reshape ") and line.split()[1].startswith("flatten_")]
@@ -166,18 +175,31 @@ def test_flatten(name, model, shapes, batch_axis, expected_params):
     fields = reshapes[0]
     param_start = 4 + int(fields[2]) + int(fields[3])
     params = dict(x.split("=", 1) for x in fields[param_start:])
+    if pt2:
+        # pt2 preserves symbolic products even if both samples flatten to six
+        if name == "static_flatten":
+            expected_params = {"6": '"4,*(0c,0h)"'}
+        if name == "mixed_flatten":
+            expected_params = {"6": '"0w,*(0c,0h)"'}
+        if name == "batch_flatten":
+            expected_params = {"6": '"0w,4,*(0c,0n)"', "12": "0", "13": "0"}
     if params != expected_params:
         print(name, "unexpected flatten parameters", params)
         return False
     return True
 
 
-def test_unsupported_reference():
+def test_unsupported_reference(pt2):
     name = "test_ncnn_reshape_semantics_unsupported_reference"
     model = UnsupportedReference().eval()
     inputs = (torch.zeros(2, 3, 4), torch.zeros(2, 1, 1, 1, 1))
-    torch.jit.trace(model, inputs).save(name + ".pt")
-    pnnxcmd = "../../src/pnnx " + name + ".pt inputshape=[2,3,4],[2,1,1,1,1] inputshape2=[3,4,5],[3,1,1,1,1]"
+    if pt2:
+        dynamic_shapes = ({0: torch.export.Dim.AUTO, 1: torch.export.Dim.AUTO, 2: torch.export.Dim.AUTO}, {0: torch.export.Dim.AUTO})
+        ep = torch.export.export(model, inputs, dynamic_shapes=dynamic_shapes)
+        torch.export.save(ep, name + ".pt2")
+    else:
+        torch.jit.trace(model, inputs).save(name + ".pt")
+    pnnxcmd = "../../src/pnnx " + name + (".pt2" if pt2 else ".pt") + " inputshape=[2,3,4],[2,1,1,1,1] inputshape2=[3,4,5],[3,1,1,1,1]"
     if os.system(pnnxcmd) != 0:
         return False
 
@@ -194,7 +216,7 @@ def test_unsupported_reference():
     return True
 
 
-def test():
+def test(pt2):
     reference_shapes = [((24,), (2, 1)), ((36,), (3, 1)), ((48,), (4, 1))]
     infer_shapes = [((2, 2, 6),), ((1, 6, 6),), ((3, 2, 6),)]
     static_infer_shapes = [((2, 2, 6),), ((1, 4, 6),), ((4, 1, 6),)]
@@ -222,22 +244,22 @@ def test():
         cases.append(("unflatten", IntermediateUnflatten(), [((2, 3, 4),), ((3, 4, 4),), ((4, 2, 4),)], (233,), (233,)))
         cases.append(("unflatten_reference", UnflattenReference(), [((24, 2), (2, 3, 1)), ((36, 2), (3, 4, 1)), ((48, 2), (4, 2, 1))], (233, 233), (233,)))
     for name, model, shapes, input_batch_axes, output_batch_axes in cases:
-        if not run_case(name, model, shapes, input_batch_axes, output_batch_axes):
+        if not run_case(pt2, name, model, shapes, input_batch_axes, output_batch_axes):
             return False
 
     # varying input dimensions can still produce a static flattened dimension
-    if not test_flatten("static_flatten", PartialFlatten(), [((2, 3, 4),), ((3, 2, 4),), ((1, 6, 4),)], 233, {"0": "4", "1": "6"}):
+    if not test_flatten(pt2, "static_flatten", PartialFlatten(), [((2, 3, 4),), ((3, 2, 4),), ((1, 6, 4),)], 233, {"0": "4", "1": "6"}):
         return False
-    if not test_flatten("mixed_flatten", PartialFlatten(), [((2, 3, 4),), ((3, 2, 5),), ((1, 6, 7),)], 233, {"6": '"0w,6"'}):
+    if not test_flatten(pt2, "mixed_flatten", PartialFlatten(), [((2, 3, 4),), ((3, 2, 5),), ((1, 6, 7),)], 233, {"6": '"0w,6"'}):
         return False
-    if not test_flatten("batch_flatten", BatchFlatten(), [((2, 3, 4, 5),), ((3, 2, 4, 7),), ((1, 6, 4, 9),)], 0, {"6": '"0w,4,6"', "12": "0", "13": "0"}):
+    if not test_flatten(pt2, "batch_flatten", BatchFlatten(), [((2, 3, 4, 5),), ((3, 2, 4, 7),), ((1, 6, 4, 9),)], 0, {"6": '"0w,4,6"', "12": "0", "13": "0"}):
         return False
 
-    return test_unsupported_reference()
+    return test_unsupported_reference(pt2)
 
 
 if __name__ == "__main__":
-    if test():
-        exit(0)
-    else:
+    if version.parse(torch.__version__) < version.parse('2.16') and not test(False):
+        exit(1)
+    if version.parse(torch.__version__) >= version.parse('2.11') and not test(True):
         exit(1)

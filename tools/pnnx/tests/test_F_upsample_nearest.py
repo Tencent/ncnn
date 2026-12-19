@@ -31,21 +31,23 @@ def test():
 
     a = net(x, y, w)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, w))
-    mod.save("test_F_upsample_nearest.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_F_upsample_nearest.pt inputshape=[1,12,24,64],[1,4,10,24,32],[1,8,86,86]")
 
-    # pnnx inference
-    import test_F_upsample_nearest_pnnx
-    b = test_F_upsample_nearest_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, w))
+        mod.save("test_F_upsample_nearest.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.equal(a0, b0):
-            return False
+        # torchscript to pnnx
+        os.system("../src/pnnx test_F_upsample_nearest.pt inputshape=[1,12,24,64],[1,4,10,24,32],[1,8,86,86]")
+
+        # pnnx inference
+        import test_F_upsample_nearest_pnnx
+        b = test_F_upsample_nearest_pnnx.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

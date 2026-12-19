@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -33,21 +34,41 @@ def test():
 
     a = net(x)
 
-    # export torchscript
-    mod = torch.jit.trace(net, x)
-    mod.save("test_ncnn_fuse_shufflechannel_slice.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_ncnn_fuse_shufflechannel_slice.pt inputshape=[1,14,5,6]")
 
-    # ncnn inference
-    import test_ncnn_fuse_shufflechannel_slice_ncnn
-    b = test_ncnn_fuse_shufflechannel_slice_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, x)
+        mod.save("test_ncnn_fuse_shufflechannel_slice.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_ncnn_fuse_shufflechannel_slice.pt inputshape=[1,14,5,6]")
+
+        # ncnn inference
+        import test_ncnn_fuse_shufflechannel_slice_ncnn
+        b = test_ncnn_fuse_shufflechannel_slice_ncnn.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export exported program
+        ep = torch.export.export(net, (x,))
+        torch.export.save(ep, "test_ncnn_fuse_shufflechannel_slice_export.pt2")
+
+        # exported program to pnnx
+        if os.system("../../src/pnnx test_ncnn_fuse_shufflechannel_slice_export.pt2 inputshape=[1,14,5,6]") != 0:
             return False
+
+        # ncnn inference
+        import test_ncnn_fuse_shufflechannel_slice_export_ncnn
+        b = test_ncnn_fuse_shufflechannel_slice_export_ncnn.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
     return True
 
 if __name__ == "__main__":

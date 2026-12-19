@@ -76,21 +76,24 @@ def no_batch_reshape_param(name):
     return True
 
 
-def run_model(name, net, x0, x1):
+def run_model(pt2, name, net, x0, x1):
     net.eval()
 
     a0 = net(x0)
     a1 = net(x1)
 
-    # export torchscript
-    mod = torch.jit.trace(net, x0)
-    mod.save(name + ".pt")
+    if pt2:
+        dynamic_shapes = ({i: torch.export.Dim.AUTO for i in range(x0.dim()) if x0.shape[i] != x1.shape[i]},)
+        ep = torch.export.export(net, (x0,), dynamic_shapes=dynamic_shapes)
+        torch.export.save(ep, name + ".pt2")
+    else:
+        mod = torch.jit.trace(net, x0)
+        mod.save(name + ".pt")
 
-    # torchscript to pnnx
     import os
     inputshape = str(list(x0.shape)).replace(" ", "")
     inputshape2 = str(list(x1.shape)).replace(" ", "")
-    if os.system("../../src/pnnx " + name + ".pt inputshape=" + inputshape + " inputshape2=" + inputshape2) != 0:
+    if os.system("../../src/pnnx " + name + (".pt2" if pt2 else ".pt") + " inputshape=" + inputshape + " inputshape2=" + inputshape2) != 0:
         return False
 
     # ncnn inference
@@ -131,7 +134,7 @@ def run_model(name, net, x0, x1):
     return True
 
 
-def test():
+def test(pt2):
     torch.manual_seed(0)
 
     net = Model().half().float()
@@ -141,7 +144,7 @@ def test():
 
     x1 = torch.rand(1, 3, 64, 64)
 
-    if not run_model("test_ncnn_solve_batch_index", net, x0, x1):
+    if not run_model(pt2, "test_ncnn_solve_batch_index", net, x0, x1):
         return False
 
     torch.manual_seed(0)
@@ -153,7 +156,7 @@ def test():
 
     x1 = torch.rand(2, 3, 64, 64)
 
-    if not run_model("test_ncnn_solve_batch_index_batch2", net, x0, x1):
+    if not run_model(pt2, "test_ncnn_solve_batch_index_batch2", net, x0, x1):
         return False
 
     torch.manual_seed(0)
@@ -165,7 +168,7 @@ def test():
 
     x1 = torch.rand(2, 3, 9, 11)
 
-    if not run_model("test_ncnn_solve_batch_index_flatten_dynamic_expr", net, x0, x1):
+    if not run_model(pt2, "test_ncnn_solve_batch_index_flatten_dynamic_expr", net, x0, x1):
         return False
     if not no_batch_reshape_param("test_ncnn_solve_batch_index_flatten_dynamic_expr"):
         return False
@@ -179,15 +182,20 @@ def test():
 
     x1 = torch.rand(2, 3, 9, 11)
 
-    if not run_model("test_ncnn_solve_batch_index_reshape_dynamic_expr_compat", net, x0, x1):
+    if not run_model(pt2, "test_ncnn_solve_batch_index_reshape_dynamic_expr_compat", net, x0, x1):
         return False
-    if not no_batch_reshape_param("test_ncnn_solve_batch_index_reshape_dynamic_expr_compat"):
+    if pt2:
+        # pt2 references the original input shape across the pooling layer
+        with open("test_ncnn_solve_batch_index_reshape_dynamic_expr_compat.ncnn.param") as f:
+            if not any(line.startswith("Reshape ") and " 12=0 " in line and " 13=0 " in line for line in f):
+                return False
+    elif not no_batch_reshape_param("test_ncnn_solve_batch_index_reshape_dynamic_expr_compat"):
         return False
 
     return True
 
 if __name__ == "__main__":
-    if test():
-        exit(0)
-    else:
+    if version.parse(torch.__version__) < version.parse('2.16') and not test(False):
+        exit(1)
+    if version.parse(torch.__version__) >= version.parse('2.11') and not test(True):
         exit(1)

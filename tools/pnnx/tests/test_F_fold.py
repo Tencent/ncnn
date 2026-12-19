@@ -28,20 +28,22 @@ def test():
 
     a0, a1, a2 = net(x, y, z)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z))
-    mod.save("test_F_fold.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_F_fold.pt inputshape=[1,108,400],[1,96,190],[1,36,120]")
 
-    # pnnx inference
-    import test_F_fold_pnnx
-    b0, b1, b2 = test_F_fold_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z))
+        mod.save("test_F_fold.pt")
 
-    if not (torch.equal(a0, b0) and torch.equal(a1, b1) and torch.equal(a2, b2)):
-        return False
+        # torchscript to pnnx
+        os.system("../src/pnnx test_F_fold.pt inputshape=[1,108,400],[1,96,190],[1,36,120]")
+
+        # pnnx inference
+        import test_F_fold_pnnx
+        b0, b1, b2 = test_F_fold_pnnx.test_inference()
+
+        if not (torch.equal(a0, b0) and torch.equal(a1, b1) and torch.equal(a2, b2)):
+            return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

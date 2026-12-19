@@ -27,24 +27,26 @@ def test():
 
     a = net(x)
 
-    # export torchscript
-    mod = torch.jit.trace(net, x)
-    mod.save("test_Tensor_new_full.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_Tensor_new_full.pt inputshape=[1,16]")
 
-    # pnnx inference
-    import test_Tensor_new_full_pnnx
-    b = test_Tensor_new_full_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, x)
+        mod.save("test_Tensor_new_full.pt")
 
-    # test shape only for uninitialized data
-    if len(a) != len(b):
-        return False
-    for a0, b0 in zip(a, b):
-        if not a0.shape == b0.shape:
+        # torchscript to pnnx
+        os.system("../src/pnnx test_Tensor_new_full.pt inputshape=[1,16]")
+
+        # pnnx inference
+        import test_Tensor_new_full_pnnx
+        b = test_Tensor_new_full_pnnx.test_inference()
+
+        # test shape only for uninitialized data
+        if len(a) != len(b):
             return False
+        for a0, b0 in zip(a, b):
+            if not a0.shape == b0.shape:
+                return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

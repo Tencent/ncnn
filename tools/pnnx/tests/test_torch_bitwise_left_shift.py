@@ -27,20 +27,22 @@ def test():
 
     a = net(x, y)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y))
-    mod.save("test_torch_bitwise_left_shift.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_torch_bitwise_left_shift.pt inputshape=[3,16]i32,[3,16]i32")
 
-    # pnnx inference
-    import test_torch_bitwise_left_shift_pnnx
-    b = test_torch_bitwise_left_shift_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y))
+        mod.save("test_torch_bitwise_left_shift.pt")
 
-    if not (torch.equal(a, b)):
-        return False
+        # torchscript to pnnx
+        os.system("../src/pnnx test_torch_bitwise_left_shift.pt inputshape=[3,16]i32,[3,16]i32")
+
+        # pnnx inference
+        import test_torch_bitwise_left_shift_pnnx
+        b = test_torch_bitwise_left_shift_pnnx.test_inference()
+
+        if not (torch.equal(a, b)):
+            return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

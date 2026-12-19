@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -34,21 +35,41 @@ def test():
 
     a = net(x, y, z, w, q0, q1)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z, w, q0, q1))
-    mod.save("test_torch_pow.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_torch_pow.pt inputshape=[3,16],[3,16],[5,9,3],[2,3,4,5],[2,3,4,5],[2,3,4,5]")
 
-    # ncnn inference
-    import test_torch_pow_ncnn
-    b = test_torch_pow_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z, w, q0, q1))
+        mod.save("test_torch_pow.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_torch_pow.pt inputshape=[3,16],[3,16],[5,9,3],[2,3,4,5],[2,3,4,5],[2,3,4,5]")
+
+        # ncnn inference
+        import test_torch_pow_ncnn
+        b = test_torch_pow_ncnn.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export exported program
+        ep = torch.export.export(net, (x, y, z, w, q0, q1))
+        torch.export.save(ep, "test_torch_pow_export.pt2")
+
+        # exported program to pnnx
+        if os.system("../../src/pnnx test_torch_pow_export.pt2 inputshape=[3,16],[3,16],[5,9,3],[2,3,4,5],[2,3,4,5],[2,3,4,5]") != 0:
             return False
+
+        # ncnn inference
+        import test_torch_pow_export_ncnn
+        b = test_torch_pow_export_ncnn.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
     return True
 
 if __name__ == "__main__":

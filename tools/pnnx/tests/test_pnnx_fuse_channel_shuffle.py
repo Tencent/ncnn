@@ -151,21 +151,23 @@ def test():
 
     a = net(x)
 
-    # export torchscript
-    mod = torch.jit.trace(net, x)
-    mod.save("test_pnnx_channel_shuffle.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_pnnx_channel_shuffle.pt inputshape=[1,8,16,16]")
 
-    # pnnx inference
-    import test_pnnx_channel_shuffle_pnnx
-    b = test_pnnx_channel_shuffle_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, x)
+        mod.save("test_pnnx_channel_shuffle.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
-            return False
+        # torchscript to pnnx
+        os.system("../src/pnnx test_pnnx_channel_shuffle.pt inputshape=[1,8,16,16]")
+
+        # pnnx inference
+        import test_pnnx_channel_shuffle_pnnx
+        b = test_pnnx_channel_shuffle_pnnx.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

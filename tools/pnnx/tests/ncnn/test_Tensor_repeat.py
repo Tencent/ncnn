@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -33,21 +34,41 @@ def test():
 
     a = net(x, y, z, w)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z, w))
-    mod.save("test_Tensor_repeat.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_Tensor_repeat.pt inputshape=[3,16],[5,9,11],[8,5,9,10],[2,3,5,1]")
 
-    # ncnn inference
-    import test_Tensor_repeat_ncnn
-    b = test_Tensor_repeat_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z, w))
+        mod.save("test_Tensor_repeat.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.equal(a0, b0):
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_Tensor_repeat.pt inputshape=[3,16],[5,9,11],[8,5,9,10],[2,3,5,1]")
+
+        # ncnn inference
+        import test_Tensor_repeat_ncnn
+        b = test_Tensor_repeat_ncnn.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export exported program
+        ep = torch.export.export(net, (x, y, z, w))
+        torch.export.save(ep, "test_Tensor_repeat_export.pt2")
+
+        # exported program to pnnx
+        if os.system("../../src/pnnx test_Tensor_repeat_export.pt2 inputshape=[3,16],[5,9,11],[8,5,9,10],[2,3,5,1]") != 0:
             return False
+
+        # ncnn inference
+        import test_Tensor_repeat_export_ncnn
+        b = test_Tensor_repeat_export_ncnn.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                return False
+
     return True
 
 if __name__ == "__main__":

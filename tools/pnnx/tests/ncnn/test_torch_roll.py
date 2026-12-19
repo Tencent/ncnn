@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -30,24 +31,47 @@ def test():
 
     a = net(x, y, z, q)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z, q))
-    mod.save("test_torch_roll.pt")
-
-    # torchscript to ncnn
     import os
-    os.system("../../src/pnnx test_torch_roll.pt inputshape=[3,16],[5,9,11],[8,5,9,10],[2,3,5,7]")
 
-    # ncnn inference
-    import test_torch_roll_ncnn
-    b = test_torch_roll_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z, q))
+        mod.save("test_torch_roll.pt")
 
-    print(x)
-    for a0, b0 in zip(a, b):
-        if not torch.equal(a0, b0):
-            print(a0)
-            print(b0)
+        # torchscript to ncnn
+        os.system("../../src/pnnx test_torch_roll.pt inputshape=[3,16],[5,9,11],[8,5,9,10],[2,3,5,7]")
+
+        # ncnn inference
+        import test_torch_roll_ncnn
+        b = test_torch_roll_ncnn.test_inference()
+
+        print(x)
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                print(a0)
+                print(b0)
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export exported program
+        ep = torch.export.export(net, (x, y, z, q))
+        torch.export.save(ep, "test_torch_roll_export.pt2")
+
+        # exported program to ncnn
+        if os.system("../../src/pnnx test_torch_roll_export.pt2 inputshape=[3,16],[5,9,11],[8,5,9,10],[2,3,5,7]") != 0:
             return False
+
+        # ncnn inference
+        import test_torch_roll_export_ncnn
+        b = test_torch_roll_export_ncnn.test_inference()
+
+        print(x)
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                print(a0)
+                print(b0)
+                return False
+
     return True
 
 if __name__ == "__main__":

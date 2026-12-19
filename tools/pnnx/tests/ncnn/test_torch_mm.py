@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -23,19 +24,40 @@ def test():
 
     a = net(a0, a1)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (a0, a1))
-    mod.save("test_torch_mm.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_torch_mm.pt inputshape=[23,14],[14,35]")
 
-    # ncnn inference
-    import test_torch_mm_ncnn
-    b = test_torch_mm_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (a0, a1))
+        mod.save("test_torch_mm.pt")
 
-    return torch.allclose(a, b, 1e-4, 1e-4)
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_torch_mm.pt inputshape=[23,14],[14,35]")
+
+        # ncnn inference
+        import test_torch_mm_ncnn
+        b = test_torch_mm_ncnn.test_inference()
+
+        if not torch.allclose(a, b, 1e-4, 1e-4):
+            return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export exported program
+        ep = torch.export.export(net, (a0, a1))
+        torch.export.save(ep, "test_torch_mm_export.pt2")
+
+        # exported program to pnnx
+        if os.system("../../src/pnnx test_torch_mm_export.pt2 inputshape=[23,14],[14,35]") != 0:
+            return False
+
+        # ncnn inference
+        import test_torch_mm_export_ncnn
+        b = test_torch_mm_export_ncnn.test_inference()
+
+        if not torch.allclose(a, b, 1e-4, 1e-4):
+            return False
+
+    return True
 
 if __name__ == "__main__":
     if test():

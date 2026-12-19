@@ -54,35 +54,37 @@ def test():
     inputs = (torch.rand(1, 3, 7), torch.rand(1, 3, 7, 7), torch.rand(1, 3, 2, 3))
     inputs2 = (torch.rand(1, 3, 9), torch.rand(1, 3, 9, 11), torch.rand(1, 3, 3, 2))
 
-    mod = torch.jit.trace(net, inputs)
+    import importlib
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        mod = torch.jit.trace(net, inputs)
 
     import os
     for dynamic in [False, True]:
         name = 'test_F_interpolate_scale_factor_dynamic' if dynamic else 'test_F_interpolate_scale_factor_static'
-        mod.save(name + '.pt')
+        if version.parse(torch.__version__) < version.parse('2.16'):
+            mod.save(name + '.pt')
 
-        command = '../src/pnnx ' + name + '.pt inputshape=[1,3,7],[1,3,7,7],[1,3,2,3]'
-        if dynamic:
-            command += ' inputshape2=[1,3,9],[1,3,9,11],[1,3,3,2]'
-        if os.system(command) != 0:
-            return False
-
-        import importlib
-        converted = importlib.import_module(name + '_pnnx').Model()
-        converted.eval()
-        for data in [inputs, inputs2] if dynamic else [inputs]:
-            a = net(*data)
-            b = converted(*data)
-            if len(a) != len(b):
-                print('dynamic', dynamic, 'input shapes', [tuple(x.shape) for x in data], 'output count', len(a), len(b))
+            command = '../src/pnnx ' + name + '.pt inputshape=[1,3,7],[1,3,7,7],[1,3,2,3]'
+            if dynamic:
+                command += ' inputshape2=[1,3,9],[1,3,9,11],[1,3,3,2]'
+            if os.system(command) != 0:
                 return False
-            for i, (a0, b0) in enumerate(zip(a, b)):
-                if a0.shape != b0.shape:
-                    print('dynamic', dynamic, 'input shapes', [tuple(x.shape) for x in data], 'output', i, 'shape mismatch', tuple(a0.shape), tuple(b0.shape))
+
+            converted = importlib.import_module(name + '_pnnx').Model()
+            converted.eval()
+            for data in [inputs, inputs2] if dynamic else [inputs]:
+                a = net(*data)
+                b = converted(*data)
+                if len(a) != len(b):
+                    print('dynamic', dynamic, 'input shapes', [tuple(x.shape) for x in data], 'output count', len(a), len(b))
                     return False
-                if not torch.allclose(a0, b0, 1e-4, 1e-4):
-                    print('dynamic', dynamic, 'input shapes', [tuple(x.shape) for x in data], 'output', i, 'shapes', tuple(a0.shape), tuple(b0.shape), 'max diff', (a0 - b0).abs().max().item())
-                    return False
+                for i, (a0, b0) in enumerate(zip(a, b)):
+                    if a0.shape != b0.shape:
+                        print('dynamic', dynamic, 'input shapes', [tuple(x.shape) for x in data], 'output', i, 'shape mismatch', tuple(a0.shape), tuple(b0.shape))
+                        return False
+                    if not torch.allclose(a0, b0, 1e-4, 1e-4):
+                        print('dynamic', dynamic, 'input shapes', [tuple(x.shape) for x in data], 'output', i, 'shapes', tuple(a0.shape), tuple(b0.shape), 'max diff', (a0 - b0).abs().max().item())
+                        return False
         if version.parse(torch.__version__) >= version.parse('2.11'):
             # export exported program
             if dynamic:

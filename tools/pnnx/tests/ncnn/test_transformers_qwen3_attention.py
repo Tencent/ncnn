@@ -42,19 +42,40 @@ def test():
 
     a = net(x, mask0)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, mask0))
-    mod.save("test_transformers_qwen3_attention.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_transformers_qwen3_attention.pt inputshape=[1,16,192],[1,1,16,16] fp16=0")
 
-    # ncnn inference
-    import test_transformers_qwen3_attention_ncnn
-    b = test_transformers_qwen3_attention_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, mask0))
+        mod.save("test_transformers_qwen3_attention.pt")
 
-    return torch.allclose(a, b, 1e-4, 1e-4)
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_transformers_qwen3_attention.pt inputshape=[1,16,192],[1,1,16,16] fp16=0")
+
+        # ncnn inference
+        import test_transformers_qwen3_attention_ncnn
+        b = test_transformers_qwen3_attention_ncnn.test_inference()
+
+        if not torch.allclose(a, b, 1e-4, 1e-4):
+            return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export exported program
+        ep = torch.export.export(net, (x, mask0))
+        torch.export.save(ep, "test_transformers_qwen3_attention_export.pt2")
+
+        # exported program to pnnx
+        if os.system("../../src/pnnx test_transformers_qwen3_attention_export.pt2 inputshape=[1,16,192],[1,1,16,16] fp16=0") != 0:
+            return False
+
+        # ncnn inference
+        import test_transformers_qwen3_attention_export_ncnn
+        b = test_transformers_qwen3_attention_export_ncnn.test_inference()
+
+        if not torch.allclose(a, b, 1e-4, 1e-4):
+            return False
+
+    return True
 
 if __name__ == "__main__":
     if test():

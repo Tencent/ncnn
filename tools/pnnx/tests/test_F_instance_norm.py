@@ -63,19 +63,22 @@ def test():
 
     a0, a1, a2 = net(x, y, z, m0, v0, w0, b0, m1, v1, w1, b1, m2, v2, w2, b2)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z, m0, v0, w0, b0, m1, v1, w1, b1, m2, v2, w2, b2))
-    mod.save("test_F_instance_norm.pt")
+    import os
 
-    # torchscript to pnnx
-    os.system("../src/pnnx test_F_instance_norm.pt inputshape=[1,12,24],[2,3,12,16],[1,10,12,16,24],[12],[12],[12],[12],[3],[3],[3],[3],[10],[10],[10],[10]")
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z, m0, v0, w0, b0, m1, v1, w1, b1, m2, v2, w2, b2))
+        mod.save("test_F_instance_norm.pt")
 
-    # pnnx inference
-    import test_F_instance_norm_pnnx
-    ts_b0, ts_b1, ts_b2 = test_F_instance_norm_pnnx.test_inference()
+        # torchscript to pnnx
+        os.system("../src/pnnx test_F_instance_norm.pt inputshape=[1,12,24],[2,3,12,16],[1,10,12,16,24],[12],[12],[12],[12],[3],[3],[3],[3],[10],[10],[10],[10]")
 
-    if not (torch.equal(a0, ts_b0) and torch.equal(a1, ts_b1) and torch.equal(a2, ts_b2)):
-        return False
+        # pnnx inference
+        import test_F_instance_norm_pnnx
+        ts_b0, ts_b1, ts_b2 = test_F_instance_norm_pnnx.test_inference()
+
+        if not (torch.equal(a0, ts_b0) and torch.equal(a1, ts_b1) and torch.equal(a2, ts_b2)):
+            return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

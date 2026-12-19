@@ -5,6 +5,7 @@ import os
 import ncnn
 import torch
 import torch.nn as nn
+from packaging import version
 import torch.nn.functional as F
 
 
@@ -202,15 +203,20 @@ def compare(a, b):
     return torch.allclose(a, b, 1e-3, 1e-3)
 
 
-def run_model(name, net, x, inputshape):
+def run_model(pt2, name, net, x, inputshape):
     net.eval()
 
     a = net(x)
 
-    mod = torch.jit.trace(net, x)
-    mod.save(name + ".pt")
+    if pt2:
+        name += "_export"
+        ep = torch.export.export(net, (x,))
+        torch.export.save(ep, name + ".pt2")
+    else:
+        mod = torch.jit.trace(net, x)
+        mod.save(name + ".pt")
 
-    if os.system("../../src/pnnx " + name + ".pt inputshape=" + inputshape) != 0:
+    if os.system("../../src/pnnx " + name + (".pt2" if pt2 else ".pt") + " inputshape=" + inputshape) != 0:
         return False
 
     ncnn = __import__(name + "_ncnn")
@@ -219,15 +225,21 @@ def run_model(name, net, x, inputshape):
     return compare(a, b)
 
 
-def run_model_dynamic(name, net, x, inputshape, inputshape2):
+def run_model_dynamic(pt2, name, net, x, inputshape, inputshape2):
     net.eval()
 
     a = net(x)
 
-    mod = torch.jit.trace(net, x)
-    mod.save(name + ".pt")
+    if pt2:
+        name += "_export"
+        dynamic_shapes = ({i: torch.export.Dim.AUTO for i in range(x.dim())},)
+        ep = torch.export.export(net, (x,), dynamic_shapes=dynamic_shapes)
+        torch.export.save(ep, name + ".pt2")
+    else:
+        mod = torch.jit.trace(net, x)
+        mod.save(name + ".pt")
 
-    if os.system("../../src/pnnx " + name + ".pt inputshape=" + inputshape + " inputshape2=" + inputshape2) != 0:
+    if os.system("../../src/pnnx " + name + (".pt2" if pt2 else ".pt") + " inputshape=" + inputshape + " inputshape2=" + inputshape2) != 0:
         return False
 
     ncnn = __import__(name + "_ncnn")
@@ -236,15 +248,20 @@ def run_model_dynamic(name, net, x, inputshape, inputshape2):
     return compare(a, b)
 
 
-def run_pnnx_without_inputshape(name, net, x):
+def run_pnnx_without_inputshape(pt2, name, net, x):
     net.eval()
 
     a = net(x)
 
-    mod = torch.jit.trace(net, x)
-    mod.save(name + ".pt")
+    if pt2:
+        name += "_export"
+        ep = torch.export.export(net, (x,))
+        torch.export.save(ep, name + ".pt2")
+    else:
+        mod = torch.jit.trace(net, x)
+        mod.save(name + ".pt")
 
-    if os.system("../../src/pnnx " + name + ".pt") != 0:
+    if os.system("../../src/pnnx " + name + (".pt2" if pt2 else ".pt")) != 0:
         return False
 
     with ncnn.Net() as ncnn_net:
@@ -267,7 +284,7 @@ def run_pnnx_without_inputshape(name, net, x):
     return compare(a, b)
 
 
-def test():
+def test(pt2):
     torch.manual_seed(0)
     x = torch.rand(2, 4, 5, 7)
 
@@ -277,48 +294,48 @@ def test():
     torch.manual_seed(0)
     z = torch.rand(2, 4, 3, 5, 7)
 
-    if not run_model("test_ncnn_global_pooling_layout_direct", ModelDirectPool(), x, "[2,4,5,7]"):
+    if not run_model(pt2, "test_ncnn_global_pooling_layout_direct", ModelDirectPool(), x, "[2,4,5,7]"):
         return False
-    if not run_model("test_ncnn_global_pooling_layout_direct_linear", ModelDirectLinear(), x, "[2,4,5,7]"):
+    if not run_model(pt2, "test_ncnn_global_pooling_layout_direct_linear", ModelDirectLinear(), x, "[2,4,5,7]"):
         return False
-    if not run_model("test_ncnn_global_pooling_layout_direct_unbatched", ModelDirectPool(), y, "[4,5,7]"):
+    if not run_model(pt2, "test_ncnn_global_pooling_layout_direct_unbatched", ModelDirectPool(), y, "[4,5,7]"):
         return False
-    if not run_model("test_ncnn_global_pooling_layout_flatten_linear", ModelFlattenLinear(), x, "[2,4,5,7]"):
+    if not run_model(pt2, "test_ncnn_global_pooling_layout_flatten_linear", ModelFlattenLinear(), x, "[2,4,5,7]"):
         return False
-    if not run_model("test_ncnn_global_pooling_layout_maxpool_linear", ModelMaxPoolLinear(), x, "[2,4,5,7]"):
+    if not run_model(pt2, "test_ncnn_global_pooling_layout_maxpool_linear", ModelMaxPoolLinear(), x, "[2,4,5,7]"):
         return False
-    if not run_model("test_ncnn_global_pooling_layout_3d_linear", ModelPool3dLinear(), z, "[2,4,3,5,7]"):
+    if not run_model(pt2, "test_ncnn_global_pooling_layout_3d_linear", ModelPool3dLinear(), z, "[2,4,3,5,7]"):
         return False
-    if not run_model_dynamic("test_ncnn_global_pooling_layout_3d_direct_dynamic", ModelDirectPool3d(), z, "[2,4,3,5,7]", "[3,6,4,6,8]"):
+    if not run_model_dynamic(pt2, "test_ncnn_global_pooling_layout_3d_direct_dynamic", ModelDirectPool3d(), z, "[2,4,3,5,7]", "[3,6,4,6,8]"):
         return False
-    if not run_model("test_ncnn_global_pooling_layout_f_linear", ModelFLinear(), x, "[2,4,5,7]"):
+    if not run_model(pt2, "test_ncnn_global_pooling_layout_f_linear", ModelFLinear(), x, "[2,4,5,7]"):
         return False
-    if not run_model("test_ncnn_global_pooling_layout_se", ModelSE(), x, "[2,4,5,7]"):
+    if not run_model(pt2, "test_ncnn_global_pooling_layout_se", ModelSE(), x, "[2,4,5,7]"):
         return False
-    if not run_model("test_ncnn_global_pooling_layout_permute", ModelPermuteFallback(), x, "[2,4,5,7]"):
+    if not run_model(pt2, "test_ncnn_global_pooling_layout_permute", ModelPermuteFallback(), x, "[2,4,5,7]"):
         return False
-    if not run_model("test_ncnn_global_pooling_layout_slice", ModelSliceFallback(), x, "[2,4,5,7]"):
+    if not run_model(pt2, "test_ncnn_global_pooling_layout_slice", ModelSliceFallback(), x, "[2,4,5,7]"):
         return False
-    if not run_model("test_ncnn_global_pooling_layout_reshape", ModelReshapeFallback(), x, "[2,4,5,7]"):
+    if not run_model(pt2, "test_ncnn_global_pooling_layout_reshape", ModelReshapeFallback(), x, "[2,4,5,7]"):
         return False
-    if not run_model("test_ncnn_global_pooling_layout_multi_fallback", ModelMultiFallback(), x, "[2,4,5,7]"):
+    if not run_model(pt2, "test_ncnn_global_pooling_layout_multi_fallback", ModelMultiFallback(), x, "[2,4,5,7]"):
         return False
-    if not run_model("test_ncnn_global_pooling_layout_multi_conv_fallback", ModelMultiConvFallback(), x, "[2,4,5,7]"):
+    if not run_model(pt2, "test_ncnn_global_pooling_layout_multi_conv_fallback", ModelMultiConvFallback(), x, "[2,4,5,7]"):
         return False
-    if not run_model("test_ncnn_global_pooling_layout_output_fallback", ModelOutputFallback(), x, "[2,4,5,7]"):
+    if not run_model(pt2, "test_ncnn_global_pooling_layout_output_fallback", ModelOutputFallback(), x, "[2,4,5,7]"):
         return False
-    if not run_model("test_ncnn_global_pooling_layout_depthwise", ModelDepthWiseFallback(), x, "[2,4,5,7]"):
+    if not run_model(pt2, "test_ncnn_global_pooling_layout_depthwise", ModelDepthWiseFallback(), x, "[2,4,5,7]"):
         return False
-    if not run_model("test_ncnn_global_pooling_layout_non1x1_conv", ModelNon1x1ConvFallback(), x, "[2,4,5,7]"):
+    if not run_model(pt2, "test_ncnn_global_pooling_layout_non1x1_conv", ModelNon1x1ConvFallback(), x, "[2,4,5,7]"):
         return False
-    if not run_pnnx_without_inputshape("test_ncnn_global_pooling_layout_no_inputshape", ModelSE(), x):
+    if not run_pnnx_without_inputshape(pt2, "test_ncnn_global_pooling_layout_no_inputshape", ModelSE(), x):
         return False
 
     return True
 
 
 if __name__ == "__main__":
-    if test():
-        exit(0)
-    else:
+    if version.parse(torch.__version__) < version.parse('2.16') and not test(False):
+        exit(1)
+    if version.parse(torch.__version__) >= version.parse('2.11') and not test(True):
         exit(1)

@@ -9,14 +9,19 @@ from packaging import version
 if version.parse(torch.__version__) < version.parse('2.1'):
     exit(0)
 
+from transformers import CTRLConfig
 from transformers.models.ctrl.modeling_ctrl import MultiHeadAttention
 
 class Model(nn.Module):
     def __init__(self):
         super(Model, self).__init__()
 
-        self.attn0 = MultiHeadAttention(d_model_size=192, num_heads=16)
-        self.attn1 = MultiHeadAttention(d_model_size=66, num_heads=11)
+        if hasattr(MultiHeadAttention, 'split_into_heads'):
+            self.attn0 = MultiHeadAttention(d_model_size=192, num_heads=16)
+            self.attn1 = MultiHeadAttention(d_model_size=66, num_heads=11)
+        else:
+            self.attn0 = MultiHeadAttention(CTRLConfig(n_embd=192, n_head=16))
+            self.attn1 = MultiHeadAttention(CTRLConfig(n_embd=66, n_head=11))
 
     def forward(self, x, y):
         out0 = self.attn0(x, x, x, mask=None, attention_mask=None, head_mask=None, use_cache=False, output_attentions=True)
@@ -33,21 +38,23 @@ def test():
 
     a = net(x, y)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y))
-    mod.save("test_transformers_ctrl_attention.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_transformers_ctrl_attention.pt inputshape=[3,16,192],[1,5,66]")
 
-    # pnnx inference
-    import test_transformers_ctrl_attention_pnnx
-    b = test_transformers_ctrl_attention_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y))
+        mod.save("test_transformers_ctrl_attention.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
-            return False
+        # torchscript to pnnx
+        os.system("../src/pnnx test_transformers_ctrl_attention.pt inputshape=[3,16,192],[1,5,66]")
+
+        # pnnx inference
+        import test_transformers_ctrl_attention_pnnx
+        b = test_transformers_ctrl_attention_pnnx.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

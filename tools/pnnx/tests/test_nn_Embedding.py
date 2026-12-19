@@ -25,20 +25,22 @@ def test():
 
     a = net(x)
 
-    # export torchscript
-    mod = torch.jit.trace(net, x)
-    mod.save("test_nn_Embedding.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_nn_Embedding.pt inputshape=[1,13]i32")
 
-    # pnnx inference
-    import test_nn_Embedding_pnnx
-    b = test_nn_Embedding_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, x)
+        mod.save("test_nn_Embedding.pt")
 
-    if not (torch.equal(a, b)):
-        return False
+        # torchscript to pnnx
+        os.system("../src/pnnx test_nn_Embedding.pt inputshape=[1,13]i32")
+
+        # pnnx inference
+        import test_nn_Embedding_pnnx
+        b = test_nn_Embedding_pnnx.test_inference()
+
+        if not (torch.equal(a, b)):
+            return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

@@ -363,37 +363,40 @@ def _run_case(name, net, inputs, inputshape, expected_inputshape, expected_flops
 
     a = net(*inputs)
 
-    # export torchscript
-    mod = torch.jit.trace(net, inputs)
-    mod.save(name + ".pt")
+    import os
 
-    # torchscript to pnnx
-    cmd = ["../src/pnnx", name + ".pt", "inputshape=" + inputshape]
-    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
-    if p.returncode != 0:
-        sys.stderr.write(p.stdout)
-        sys.stderr.write(p.stderr)
-        return False
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, inputs)
+        mod.save(name + ".pt")
 
-    if not _check_stat_text(p.stdout + p.stderr, expected_inputshape, expected_flops, expected_memops):
-        sys.stderr.write(p.stdout)
-        sys.stderr.write(p.stderr)
-        return False
+        # torchscript to pnnx
+        cmd = ["../src/pnnx", name + ".pt", "inputshape=" + inputshape]
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        if p.returncode != 0:
+            sys.stderr.write(p.stdout)
+            sys.stderr.write(p.stderr)
+            return False
 
-    with open(name + "_pnnx.py", "r") as f:
-        pnnx_py = f.read()
+        if not _check_stat_text(p.stdout + p.stderr, expected_inputshape, expected_flops, expected_memops):
+            sys.stderr.write(p.stdout)
+            sys.stderr.write(p.stderr)
+            return False
 
-    if "# pnnx model stat" not in pnnx_py:
-        return False
-    if not _check_stat_text(pnnx_py, expected_inputshape, expected_flops, expected_memops):
-        return False
+        with open(name + "_pnnx.py", "r") as f:
+            pnnx_py = f.read()
 
-    # pnnx inference
-    pnnx_module = __import__(name + "_pnnx")
-    b = pnnx_module.test_inference()
+        if "# pnnx model stat" not in pnnx_py:
+            return False
+        if not _check_stat_text(pnnx_py, expected_inputshape, expected_flops, expected_memops):
+            return False
 
-    if not _allclose(a, b):
-        return False
+        # pnnx inference
+        pnnx_module = __import__(name + "_pnnx")
+        b = pnnx_module.test_inference()
+
+        if not _allclose(a, b):
+            return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

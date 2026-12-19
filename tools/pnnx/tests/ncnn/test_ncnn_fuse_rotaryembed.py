@@ -3,6 +3,7 @@
 
 import torch
 import torch.nn as nn
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -41,28 +42,54 @@ def test():
 
     a = net(x, cos0, sin0, y, cos1, sin1)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, cos0, sin0, y, cos1, sin1))
-    mod.save("test_ncnn_fuse_rotaryembed.pt")
-
-    # torchscript to pnnx
     import os
-    if os.system("../../src/pnnx test_ncnn_fuse_rotaryembed.pt inputshape=[4,5,16],[5,16],[5,16],[3,7,24],[7,24],[7,24] fp16=0") != 0:
-        return False
 
-    # both rope expressions must be fused for this test to exercise RotaryEmbed
-    with open("test_ncnn_fuse_rotaryembed.ncnn.param") as f:
-        layers = [line.split()[0] for line in f.readlines()[2:] if line.strip()]
-    assert layers.count("RotaryEmbed") == 2
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, cos0, sin0, y, cos1, sin1))
+        mod.save("test_ncnn_fuse_rotaryembed.pt")
 
-    # ncnn inference
-    import test_ncnn_fuse_rotaryembed_ncnn
-    b = test_ncnn_fuse_rotaryembed_ncnn.test_inference()
-
-    assert len(a) == len(b)
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        # torchscript to pnnx
+        if os.system("../../src/pnnx test_ncnn_fuse_rotaryembed.pt inputshape=[4,5,16],[5,16],[5,16],[3,7,24],[7,24],[7,24] fp16=0") != 0:
             return False
+
+        # both rope expressions must be fused for this test to exercise RotaryEmbed
+        with open("test_ncnn_fuse_rotaryembed.ncnn.param") as f:
+            layers = [line.split()[0] for line in f.readlines()[2:] if line.strip()]
+        assert layers.count("RotaryEmbed") == 2
+
+        # ncnn inference
+        import test_ncnn_fuse_rotaryembed_ncnn
+        b = test_ncnn_fuse_rotaryembed_ncnn.test_inference()
+
+        assert len(a) == len(b)
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export exported program
+        ep = torch.export.export(net, (x, cos0, sin0, y, cos1, sin1))
+        torch.export.save(ep, "test_ncnn_fuse_rotaryembed_export.pt2")
+
+        # exported program to pnnx
+        if os.system("../../src/pnnx test_ncnn_fuse_rotaryembed_export.pt2 inputshape=[4,5,16],[5,16],[5,16],[3,7,24],[7,24],[7,24] fp16=0") != 0:
+            return False
+
+        # both rope expressions must be fused for this test to exercise RotaryEmbed
+        with open("test_ncnn_fuse_rotaryembed_export.ncnn.param") as f:
+            layers = [line.split()[0] for line in f.readlines()[2:] if line.strip()]
+        assert layers.count("RotaryEmbed") == 2
+
+        # ncnn inference
+        import test_ncnn_fuse_rotaryembed_export_ncnn
+        b = test_ncnn_fuse_rotaryembed_export_ncnn.test_inference()
+
+        assert len(a) == len(b)
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
     return True
 
 if __name__ == "__main__":

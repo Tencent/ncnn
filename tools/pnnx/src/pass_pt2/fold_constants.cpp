@@ -161,7 +161,7 @@ int fold_pt2_constants(Graph& graph, const std::map<Operator*, std::string>& tar
     // allocations, random generators, layout queries and mutations are excluded.
     static const std::set<std::string> foldable = {
         "aten::arange", "aten::linspace", "aten::logspace", "aten::eye",
-        "aten::ones", "aten::zeros", "aten::full", "aten::full_like", "aten::scalar_tensor", "aten::new_ones", "aten::new_zeros", "aten::new_full",
+        "aten::ones", "aten::zeros", "aten::ones_like", "aten::zeros_like", "aten::full", "aten::full_like", "aten::scalar_tensor", "aten::new_ones", "aten::new_zeros", "aten::new_full",
         "aten::hann_window", "aten::hamming_window", "aten::blackman_window", "aten::bartlett_window", "aten::kaiser_window",
         "aten::add", "aten::sub", "aten::rsub", "aten::mul", "aten::div", "aten::floor_divide", "aten::remainder", "aten::fmod", "aten::pow",
         "aten::neg", "aten::abs", "aten::sqrt", "aten::exp", "aten::log", "aten::sin", "aten::cos",
@@ -221,6 +221,15 @@ int fold_pt2_constants(Graph& graph, const std::map<Operator*, std::string>& tar
                     // These factories use only the source dtype and device.
                     value = at::empty({0}, at::TensorOptions().dtype(scalar_type(op->inputs[0]->type)));
                 }
+                else if (i == 0 && (op->type == "aten::ones_like" || op->type == "aten::zeros_like")
+                         && scalar_type(op->inputs[0]->type) != at::ScalarType::Undefined)
+                {
+                    const std::vector<int>& shape = op->inputs[0]->shape;
+                    if (shape.empty() || std::any_of(shape.begin(), shape.end(), [](int d) { return d < 0; }))
+                        break;
+
+                    value = at::empty({}, at::TensorOptions().dtype(scalar_type(op->inputs[0]->type))).expand(std::vector<int64_t>(shape.begin(), shape.end()));
+                }
                 else if (!constant_value(op->inputs[i], arguments[i].type(), floating_constants, value))
                     break;
                 stack.push_back(value);
@@ -266,6 +275,59 @@ int fold_pt2_constants(Graph& graph, const std::map<Operator*, std::string>& tar
             // A missing CPU kernel or an unsupported constant argument leaves
             // the original operator available to the regular conversion passes.
         }
+    }
+
+    // split packed projection weights along the leading dimension
+    for (Operator* op : std::vector<Operator*>(graph.ops))
+    {
+        if (op->type != "aten::chunk" && op->type != "aten::split_with_sizes")
+            continue;
+        if (op->inputs.size() != 3 || op->inputs[0]->producer->type != "pnnx.Attribute"
+                || op->inputs[1]->producer->type != "prim::Constant" || op->inputs[2]->producer->type != "prim::Constant"
+                || op->inputs[2]->producer->params.at("value").i != 0 || op->outputs[0]->consumers.size() != 1)
+            continue;
+        Operator* unpack = op->outputs[0]->consumers[0];
+        if (unpack->type != "prim::ListUnpack")
+            continue;
+        const Attribute& weight = op->inputs[0]->producer->attrs.at("data");
+        if (weight.shape.empty() || weight.shape[0] <= 0)
+            continue;
+        const size_t stride = weight.data.size() / weight.shape[0];
+        const Parameter& split = op->inputs[1]->producer->params.at("value");
+        std::vector<int> sizes = split.ai;
+        if (op->type == "aten::chunk" && split.i > 0 && weight.shape[0] % split.i == 0 && (size_t)split.i == unpack->outputs.size())
+            sizes.assign(split.i, weight.shape[0] / split.i);
+        if (sizes.size() != unpack->outputs.size())
+            continue;
+
+        int remaining = weight.shape[0];
+        size_t j = 0;
+        for (; j < sizes.size(); j++)
+        {
+            Operand* out = unpack->outputs[j];
+            std::vector<int> shape = weight.shape;
+            shape[0] = sizes[j];
+            if (sizes[j] <= 0 || sizes[j] > remaining || shape != out->shape || mutable_inputs.count(out))
+                break;
+            remaining -= sizes[j];
+        }
+        if (j != sizes.size() || remaining != 0)
+            continue;
+
+        size_t offset = 0;
+        for (size_t i = 0; i < sizes.size(); i++)
+        {
+            Operand* out = unpack->outputs[i];
+            Operator* attr = graph.new_operator_before("pnnx.Attribute", op->name + "_" + std::to_string(i), unpack);
+            attr->outputs.push_back(out);
+            out->producer = attr;
+            Attribute& data = attr->attrs["data"];
+            data.type = weight.type;
+            data.shape = out->shape;
+            data.data.assign(weight.data.begin() + offset, weight.data.begin() + offset + sizes[i] * stride);
+            offset += sizes[i] * stride;
+        }
+        unpack->outputs.clear();
     }
 
     // A float32 Parameter must not change an integer factory's fill value.

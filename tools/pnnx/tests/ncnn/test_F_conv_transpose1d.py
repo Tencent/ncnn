@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -37,19 +38,40 @@ def test():
 
     a0, a1, a2 = net(x, w0, w1, b1, y, q)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, w0, w1, b1, y, q))
-    mod.save("test_F_conv_transpose1d.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_F_conv_transpose1d.pt inputshape=[1,12,22],[12,16,3],[16,8,5],[16],[1,6,5],[2,12,22]")
 
-    # ncnn inference
-    import test_F_conv_transpose1d_ncnn
-    b0, b1, b2 = test_F_conv_transpose1d_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, w0, w1, b1, y, q))
+        mod.save("test_F_conv_transpose1d.pt")
 
-    return torch.allclose(a0, b0, 1e-4, 1e-4) and torch.allclose(a1, b1, 1e-4, 1e-4) and torch.allclose(a2, b2, 1e-4, 1e-4)
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_F_conv_transpose1d.pt inputshape=[1,12,22],[12,16,3],[16,8,5],[16],[1,6,5],[2,12,22]")
+
+        # ncnn inference
+        import test_F_conv_transpose1d_ncnn
+        b0, ts_b1, b2 = test_F_conv_transpose1d_ncnn.test_inference()
+
+        if not torch.allclose(a0, b0, 1e-4, 1e-4) and torch.allclose(a1, ts_b1, 1e-4, 1e-4) and torch.allclose(a2, b2, 1e-4, 1e-4):
+            return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export exported program
+        ep = torch.export.export(net, (x, w0, w1, b1, y, q))
+        torch.export.save(ep, "test_F_conv_transpose1d_export.pt2")
+
+        # exported program to pnnx
+        if os.system("../../src/pnnx test_F_conv_transpose1d_export.pt2 inputshape=[1,12,22],[12,16,3],[16,8,5],[16],[1,6,5],[2,12,22]") != 0:
+            return False
+
+        # ncnn inference
+        import test_F_conv_transpose1d_export_ncnn
+        b0, b1, b2 = test_F_conv_transpose1d_export_ncnn.test_inference()
+
+        if not torch.allclose(a0, b0, 1e-4, 1e-4) and torch.allclose(a1, b1, 1e-4, 1e-4) and torch.allclose(a2, b2, 1e-4, 1e-4):
+            return False
+
+    return True
 
 if __name__ == "__main__":
     if test():

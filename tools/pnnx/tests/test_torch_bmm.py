@@ -24,20 +24,22 @@ def test():
 
     a = net(a0, a1)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (a0, a1))
-    mod.save("test_torch_bmm.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_torch_bmm.pt inputshape=[10,23,14],[10,14,5]")
 
-    # pnnx inference
-    import test_torch_bmm_pnnx
-    b = test_torch_bmm_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (a0, a1))
+        mod.save("test_torch_bmm.pt")
 
-    if not (torch.equal(a, b)):
-        return False
+        # torchscript to pnnx
+        os.system("../src/pnnx test_torch_bmm.pt inputshape=[10,23,14],[10,14,5]")
+
+        # pnnx inference
+        import test_torch_bmm_pnnx
+        b = test_torch_bmm_pnnx.test_inference()
+
+        if not (torch.equal(a, b)):
+            return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

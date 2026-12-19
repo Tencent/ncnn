@@ -27,21 +27,23 @@ def test():
 
     a = net(x, y0, y1, z)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y0, y1, z))
-    mod.save("test_torch_scatter_add.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_torch_scatter_add.pt inputshape=[13,15],[1,15]i64,[12,15]i64,[12,15]")
 
-    # pnnx inference
-    import test_torch_scatter_add_pnnx
-    b = test_torch_scatter_add_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y0, y1, z))
+        mod.save("test_torch_scatter_add.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.equal(a0, b0):
-            return False
+        # torchscript to pnnx
+        os.system("../src/pnnx test_torch_scatter_add.pt inputshape=[13,15],[1,15]i64,[12,15]i64,[12,15]")
+
+        # pnnx inference
+        import test_torch_scatter_add_pnnx
+        b = test_torch_scatter_add_pnnx.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True

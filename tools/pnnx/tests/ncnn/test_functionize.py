@@ -310,7 +310,9 @@ def run(binary, frontend, model, inputs, copies, crops, second=None, extra=(), n
 
 def test():
     binary = str(Path('../../src/pnnx').resolve())
-    frontends = ['torchscript']
+    frontends = []
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        frontends.append('torchscript')
     if version.parse(torch.__version__) >= version.parse('2.11'):
         frontends.append('pt2')
     cwd = os.getcwd()

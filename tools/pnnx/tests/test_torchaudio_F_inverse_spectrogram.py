@@ -33,21 +33,42 @@ def test():
 
     a = net(x, y, z, w)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z, w))
-    mod.save("test_torchaudio_F_inverse_spectrogram.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_torchaudio_F_inverse_spectrogram.pt inputshape=[3,33,161]c64,[1,65,77]c64,[257,8]c64,[512,4]c64")
 
-    # pnnx inference
-    import test_torchaudio_F_inverse_spectrogram_pnnx
-    b = test_torchaudio_F_inverse_spectrogram_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z, w))
+        mod.save("test_torchaudio_F_inverse_spectrogram.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        # torchscript to pnnx
+        if os.system("../src/pnnx test_torchaudio_F_inverse_spectrogram.pt inputshape=[3,33,161]c64,[1,65,77]c64,[257,8]c64,[512,4]c64") != 0:
             return False
+
+        # pnnx inference
+        import test_torchaudio_F_inverse_spectrogram_pnnx
+        b = test_torchaudio_F_inverse_spectrogram_pnnx.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export exported program
+        ep = torch.export.export(net, (x, y, z, w))
+        torch.export.save(ep, "test_torchaudio_F_inverse_spectrogram_export.pt2")
+
+        # exported program to pnnx
+        if os.system("../src/pnnx test_torchaudio_F_inverse_spectrogram_export.pt2 inputshape=[3,33,161]c64,[1,65,77]c64,[257,8]c64,[512,4]c64") != 0:
+            return False
+
+        # pnnx inference
+        import test_torchaudio_F_inverse_spectrogram_export_pnnx
+        b = test_torchaudio_F_inverse_spectrogram_export_pnnx.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
     return True
 
 if __name__ == "__main__":

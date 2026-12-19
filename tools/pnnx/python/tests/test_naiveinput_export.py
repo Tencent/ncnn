@@ -31,3 +31,10 @@ def test_export():
     b0 = net_pnnx(x)
 
     assert torch.equal(a0, b0)
+
+    if version.parse('2.11') <= version.parse(torch.__version__) < version.parse('2.16'):
+        net_pnnx = pnnx.export(net, "test_F_relu_nexport.pt2", x)
+
+        b0 = net_pnnx(x)
+
+        assert torch.equal(a0, b0)

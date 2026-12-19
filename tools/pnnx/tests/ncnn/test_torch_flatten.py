@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -34,21 +35,42 @@ def test():
 
     a = net(x, y, z, w, u)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z, w, u))
-    mod.save("test_torch_flatten.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_torch_flatten.pt inputshape=[3,16],[5,9,11],[8,5,9,10],[2,3,5,7],[2,3,5,7] inputshape2=[3,16],[5,9,11],[8,5,9,10],[2,3,5,7],[2,4,6,8]")
 
-    # ncnn inference
-    import test_torch_flatten_ncnn
-    b = test_torch_flatten_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z, w, u))
+        mod.save("test_torch_flatten.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-3, 1e-3):
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_torch_flatten.pt inputshape=[3,16],[5,9,11],[8,5,9,10],[2,3,5,7],[2,3,5,7] inputshape2=[3,16],[5,9,11],[8,5,9,10],[2,3,5,7],[2,4,6,8]")
+
+        # ncnn inference
+        import test_torch_flatten_ncnn
+        b = test_torch_flatten_ncnn.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-3, 1e-3):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export exported program
+        dynamic_shapes = ({}, {}, {}, {}, {1: torch.export.Dim.AUTO, 2: torch.export.Dim.AUTO, 3: torch.export.Dim.AUTO})
+        ep = torch.export.export(net, (x, y, z, w, u), dynamic_shapes=dynamic_shapes)
+        torch.export.save(ep, "test_torch_flatten_export.pt2")
+
+        # exported program to pnnx
+        if os.system("../../src/pnnx test_torch_flatten_export.pt2 inputshape=[3,16],[5,9,11],[8,5,9,10],[2,3,5,7],[2,3,5,7] inputshape2=[3,16],[5,9,11],[8,5,9,10],[2,3,5,7],[2,4,6,8]") != 0:
             return False
+
+        # ncnn inference
+        import test_torch_flatten_export_ncnn
+        b = test_torch_flatten_export_ncnn.test_inference()
+
+        for a0, b0 in zip(a, b):
+            if not torch.allclose(a0, b0, 1e-3, 1e-3):
+                return False
+
     return True
 
 if __name__ == "__main__":
