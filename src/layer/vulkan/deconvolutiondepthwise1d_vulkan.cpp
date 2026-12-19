@@ -169,10 +169,13 @@ int DeconvolutionDepthWise1D_vulkan::forward(const VkMat& bottom_blob, VkMat& to
     constants[1].i = outw;
     constants[2].i = front_cut;
 
+    // Keep each workgroup on one stride phase so all lanes use the same taps.
+    const int phases = bottom_blob.h * bottom_blob.elempack > group && outw / stride_w >= (int)pipeline_deconvolutiondepthwise1d->local_size_x() ? stride_w : 1;
+
     VkMat dispatcher;
-    dispatcher.w = outw;
+    dispatcher.w = (outw - 1) / phases + 1;
     dispatcher.h = num_output / out_elempack_g;
-    dispatcher.c = 1;
+    dispatcher.c = phases;
 
     cmd.record_pipeline(pipeline_deconvolutiondepthwise1d, bindings, constants, dispatcher);
 

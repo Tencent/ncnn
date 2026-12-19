@@ -37,6 +37,8 @@ void main()
 {
     int gx = int(gl_GlobalInvocationID.x);
     int gy = int(gl_GlobalInvocationID.y);
+    if (channels_g > 1 && stride_w > 1)
+        gx = gx * int(gl_NumWorkGroups.z) + int(gl_WorkGroupID.z);
 
     if (gx >= psc(outw) || gy >= outc)
         return;
