@@ -3,6 +3,11 @@
 
 #version 450
 
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
+
 layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
 
 layout(push_constant) uniform parameter
@@ -45,14 +50,48 @@ void main()
     }
 
     // Carry the last prefix of each tile into the next tile in fp32.
-    const int tid = int(gl_LocalInvocationID.x);
     const int block_size = partials[0].length();
+    int tid = int(gl_LocalInvocationID.x);
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    // Order complete subgroups by subgroup id, independent of local invocation order.
+    const bool full_subgroups = gl_NumSubgroups * gl_SubgroupSize == block_size;
+    if (full_subgroups)
+        tid = int(gl_SubgroupID * gl_SubgroupSize + gl_SubgroupInvocationID);
+    int slot = 0;
+#endif
+
     for (int i = 0; i < p.scan_size; i += block_size)
     {
         const int index = base + (i + tid) * p.scan_stride;
         float v = 0.f;
         if (i + tid < p.scan_size)
             v = float(buffer_ld1(bottom_top_blob_data, index));
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+        if (full_subgroups)
+        {
+            v = subgroupInclusiveAdd(v);
+
+            // Alternate slots so the next tile can start without a second barrier.
+            if (gl_SubgroupInvocationID + 1 == gl_SubgroupSize)
+                partials[slot][gl_SubgroupID] = v;
+            barrier();
+
+            float total = 0.f;
+            for (uint j = 0; j < gl_NumSubgroups; j++)
+            {
+                if (j == gl_SubgroupID)
+                    v += total;
+                total += partials[slot][j];
+            }
+            slot = 1 - slot;
+
+            if (i + tid < p.scan_size)
+                buffer_st1(bottom_top_blob_data, index, afp(sum + v));
+            sum += total;
+            continue;
+        }
+#endif
 
         partials[0][tid] = v;
         barrier();
