@@ -1,0 +1,76 @@
+// Copyright 2026 Futz12 <pchar.cn>
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+#extension GL_GOOGLE_include_directive : enable
+#include "vulkan_activation.comp"
+
+layout(constant_id = 0) const int kernel_w = 1;
+layout(constant_id = 1) const int dilation_w = 1;
+layout(constant_id = 2) const int stride_w = 1;
+layout(constant_id = 3) const int bias_term = 0;
+layout(constant_id = 4) const int activation_type = 0;
+layout(constant_id = 5) const float activation_param_0 = 0;
+layout(constant_id = 6) const float activation_param_1 = 0;
+layout(constant_id = 7) const int channels_g = 1;
+layout(constant_id = 8) const int num_output_g = 1;
+layout(constant_id = 9) const int elempack = 1;
+layout(constant_id = 10) const int out_elempack = 1;
+layout(constant_id = 11) const int outc = 1;
+layout(constant_id = 12) const int w = 0;
+layout(constant_id = 13) const int outw = 0;
+
+layout(binding = 0) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
+layout(binding = 1) writeonly buffer top_blob { sfpvec4 top_blob_data[]; };
+layout(binding = 2) readonly buffer weight_blob { sfpvec4 weight_data[]; };
+layout(binding = 3) readonly buffer bias_blob { sfpvec4 bias_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int w;
+    int outw;
+    int front_cut;
+} p;
+
+void main()
+{
+    int gx = int(gl_GlobalInvocationID.x);
+    int gy = int(gl_GlobalInvocationID.y);
+
+    if (gx >= psc(outw) || gy >= outc)
+        return;
+
+    afpvec4 sum = afpvec4(0.f);
+    if (bias_term == 1)
+        sum = buffer_ld4(bias_data, gy);
+
+    const int g = gy * 4 / num_output_g;
+    const int x0 = gx + p.front_cut - (kernel_w - 1) * dilation_w;
+    for (int k = 0; k < kernel_w; k++)
+    {
+        int sxs = x0 + k * dilation_w;
+        if (sxs < 0 || sxs % stride_w != 0)
+            continue;
+
+        int sx = sxs / stride_w;
+        if (sx >= psc(w))
+            break;
+
+        int w_offset = (gy * kernel_w + k) * channels_g;
+        for (int q = 0; q < channels_g; q++)
+        {
+            // A pack4 row can straddle group boundaries.
+            int c = g * channels_g + q;
+            int vi = (c / elempack * psc(w) + sx) * elempack + c % elempack;
+            afp v = buffer_ld1(bottom_blob_data, vi);
+            afpvec4 wt = buffer_ld4(weight_data, w_offset + q);
+            sum += v * wt;
+        }
+    }
+
+    sum = activation_afpvec4(sum, activation_type, activation_param_0, activation_param_1);
+
+    const int gi = gy * psc(outw) + gx;
+    buffer_st4(top_blob_data, gi, sum);
+}
