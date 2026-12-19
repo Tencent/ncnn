@@ -1,0 +1,65 @@
+// Copyright 2026 Futz12 <pchar.cn>
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int size = 1;
+layout(constant_id = 1) const int hidden_size = 1;
+
+layout(binding = 0) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
+layout(binding = 1) readonly buffer bottom_blob_pack4 { sfpvec4 bottom_blob_data_pack4[]; };
+layout(binding = 2) readonly buffer weight_xc_blob { sfpvec4 weight_xc_data[]; };
+layout(binding = 3) writeonly buffer gates_blob { vec4 gates_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int h;
+    int elempack;
+} p;
+
+void main()
+{
+    const int q = int(gl_GlobalInvocationID.x);
+    const int t = int(gl_GlobalInvocationID.y);
+    const int dr = int(gl_GlobalInvocationID.z);
+
+    if (q >= hidden_size || t >= p.h)
+        return;
+
+    const int w = dr * (size + 1) * hidden_size + q;
+    const int offset = (dr * p.h + t) * p.elempack * hidden_size + q;
+
+    vec4 sum = vec4(buffer_ld4(weight_xc_data, w));
+    if (p.elempack == 4)
+    {
+        // Four consecutive time steps share the gate weights.
+        vec4 sum1 = sum;
+        vec4 sum2 = sum;
+        vec4 sum3 = sum;
+
+        for (int i = 0; i < size; i++)
+        {
+            vec4 x = vec4(buffer_ld4(bottom_blob_data_pack4, t * size + i));
+            vec4 weight = vec4(buffer_ld4(weight_xc_data, w + (i + 1) * hidden_size));
+            sum += weight * x.r;
+            sum1 += weight * x.g;
+            sum2 += weight * x.b;
+            sum3 += weight * x.a;
+        }
+
+        gates_data[offset] = sum;
+        gates_data[offset + hidden_size] = sum1;
+        gates_data[offset + hidden_size * 2] = sum2;
+        gates_data[offset + hidden_size * 3] = sum3;
+    }
+    else
+    {
+        for (int i = 0; i < size; i++)
+        {
+            float x = float(buffer_ld1(bottom_blob_data, t * size + i));
+            sum += vec4(buffer_ld4(weight_xc_data, w + (i + 1) * hidden_size)) * x;
+        }
+
+        gates_data[offset] = sum;
+    }
+}
