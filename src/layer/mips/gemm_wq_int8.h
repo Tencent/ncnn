@@ -2468,7 +2468,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                     __builtin_prefetch(pB + 16);
                     v16i8 _pA0 = __msa_ld_b(pA, 0);
                     v16i8 _pA1 = __msa_ld_b(pA + 16, 0);
-                    v16i8 _pB = (v16i8)__msa_fill_w(*(const int*)pB);
+                    v16i8 _pB = (v16i8)__msa_fill_w_ptr(pB);
                     _sum0 = __msa_dpadd_s_w(_sum0, __msa_dotp_s_h(_pA0, _pB), _one);
                     _sum1 = __msa_dpadd_s_w(_sum1, __msa_dotp_s_h(_pA1, _pB), _one);
                     pA += 32;
@@ -2696,7 +2696,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                     __builtin_prefetch(pA + 32);
                     __builtin_prefetch(pB + 16);
                     v16i8 _pA = __msa_ld_b(pA, 0);
-                    v16i8 _pB0 = (v16i8)__msa_fill_w(*(const int*)pB);
+                    v16i8 _pB0 = (v16i8)__msa_fill_w_ptr(pB);
                     _sum0 = __msa_dpadd_s_w(_sum0, __msa_dotp_s_h(_pA, _pB0), _one);
                     pA += 16;
                     pB += 4;
@@ -3077,11 +3077,11 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                     {
                         __builtin_prefetch(pA + 32);
                         __builtin_prefetch(pB + 64);
-                        v16i8 _pA = (v16i8)__msa_fill_w(*(const int*)pA);
+                        v16i8 _pA = (v16i8)__msa_fill_w_ptr(pA);
                         v16i8 _pB0 = __msa_ld_b(pB, 0);
                         _sum0 = __msa_dpadd_s_w(_sum0, __msa_dotp_s_h(_pA, _pB0), _one);
 
-                        _pA = (v16i8)__msa_fill_w(*(const int*)(pA + 4));
+                        _pA = (v16i8)__msa_fill_w_ptr(pA + 4);
                         _pB0 = __msa_ld_b(pB + 16, 0);
                         _sum1 = __msa_dpadd_s_w(_sum1, __msa_dotp_s_h(_pA, _pB0), _one);
                         pA += 8;
@@ -3093,7 +3093,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 {
                     __builtin_prefetch(pA + 32);
                     __builtin_prefetch(pB + 32);
-                    v16i8 _pA = (v16i8)__msa_fill_w(*(const int*)pA);
+                    v16i8 _pA = (v16i8)__msa_fill_w_ptr(pA);
                     v16i8 _pB0 = __msa_ld_b(pB, 0);
                     _sum0 = __msa_dpadd_s_w(_sum0, __msa_dotp_s_h(_pA, _pB0), _one);
                     pA += 4;

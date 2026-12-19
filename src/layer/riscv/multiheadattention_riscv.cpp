@@ -26,7 +26,7 @@ MultiHeadAttention_riscv::MultiHeadAttention_riscv()
 }
 
 #if NCNN_WEIGHT_QUANT
-int MultiHeadAttention_riscv::create_pipeline_wq_int8(const Option& _opt)
+int MultiHeadAttention_riscv::create_pipeline_wq(const Option& _opt)
 {
     if (q_gemm)
         return 0;
@@ -375,15 +375,7 @@ int MultiHeadAttention_riscv::create_pipeline(const Option& _opt)
 {
 #if NCNN_WEIGHT_QUANT
     if (weight_block_quantize)
-    {
-        if (!use_wq_gemm())
-        {
-            support_packing = false;
-            return MultiHeadAttention::create_pipeline(_opt);
-        }
-
-        return create_pipeline_wq_int8(_opt);
-    }
+        return create_pipeline_wq(_opt);
 #endif
 
     Option opt = _opt;
@@ -746,11 +738,6 @@ int MultiHeadAttention_riscv::create_pipeline(const Option& _opt)
 
 int MultiHeadAttention_riscv::destroy_pipeline(const Option& _opt)
 {
-#if NCNN_WEIGHT_QUANT
-    if (weight_block_quantize && !use_wq_gemm())
-        return MultiHeadAttention::destroy_pipeline(_opt);
-#endif
-
     Option opt = _opt;
     opt.use_fp16_packed = false;
     opt.use_fp16_storage = false;
@@ -829,11 +816,6 @@ int MultiHeadAttention_riscv::forward(const std::vector<Mat>& bottom_blobs, std:
     if (kv_cache && bottom_blobs[0].n > 1)
         return -1;
 #endif // NCNN_BATCH
-
-#if NCNN_WEIGHT_QUANT
-    if (weight_block_quantize && !use_wq_gemm())
-        return MultiHeadAttention::forward(bottom_blobs, top_blobs, _opt);
-#endif
 
     int q_blob_i = 0;
     int k_blob_i = 0;

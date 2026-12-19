@@ -87,7 +87,8 @@ int load_b_int8(int n, int k)
         return i8buffer_sm4(B_int8_data, n * p.K4 + k);
 
     const uint v = uint(i8buffer_sm4(B_int8_data, n * ((p.K4 + 1) / 2) + k / 2)) >> ((k % 2) * 16);
-    return packInt4x8(decode_codebook(v, n, k));
+    const ivec4 q = decode_codebook(v, n, k);
+    return packInt4x8(q);
 }
 
 shared int tmp_a[CM_M * CM_K4p];

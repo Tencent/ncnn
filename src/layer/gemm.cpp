@@ -844,6 +844,30 @@ static inline signed char requantize_int8(float v)
     return (signed char)nearbyintf(std::max(-127.f, std::min(v, 127.f)));
 }
 
+int Gemm::create_codebook(Mat& codebook) const
+{
+    if (weight_scale_fp32)
+    {
+        codebook = B_data_codebook;
+        return 0;
+    }
+
+    // one table of 16 levels for each fp8 e4m3 scale
+    codebook.create(16, 256, (size_t)1u);
+    if (codebook.empty())
+        return -100;
+
+    for (int g = 0; g < 256; g++)
+    {
+        const float scale = float8_e4m3_to_float32((unsigned char)g);
+        signed char* ptr = codebook.row<signed char>(g);
+        for (int i = 0; i < 16; i++)
+            ptr[i] = requantize_int8(B_data_codebook[i] * scale);
+    }
+
+    return 0;
+}
+
 bool Gemm::is_block_int8() const
 {
     return weight_bits == 8 && weight_scale_type == 0;
@@ -918,12 +942,20 @@ int Gemm::forward_wq(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top
     const size_t A2_hstep = A2.dims == 3 ? A2.cstep : (size_t)A2.w;
     Mat A_int8;
     Mat A_descales;
+    Mat A_sums;
     if (use_int8)
     {
         A_int8.create(K, M, (size_t)1u, opt.workspace_allocator);
         A_descales.create((K - 1) / block_size_A + 1, M, (size_t)4u, opt.workspace_allocator);
         if (A_int8.empty() || A_descales.empty())
             return -100;
+
+        if (quantize_term == 904)
+        {
+            A_sums.create(K / 32, M, (size_t)4u, opt.workspace_allocator);
+            if (A_sums.empty())
+                return -100;
+        }
 
         #pragma omp parallel for num_threads(opt.num_threads)
         for (int i = 0; i < M; i++)
@@ -943,6 +975,19 @@ int Gemm::forward_wq(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top
                     outptr[kk] = float2int8(ptr[kk] * scale);
 
                 *descales++ = absmax / 127.f;
+            }
+
+            // q4_k shares the activation sums across all output channels
+            if (quantize_term == 904)
+            {
+                int* sums = A_sums.row<int>(i);
+                for (int k = 0; k < K; k += 32)
+                {
+                    int sum = 0;
+                    for (int kk = 0; kk < 32; kk++)
+                        sum += outptr[k + kk];
+                    *sums++ = sum;
+                }
             }
         }
     }
@@ -1039,13 +1084,7 @@ int Gemm::forward_wq(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top
                     for (int kk = k; kk < kend; kk++)
                         dot += ptrA[kk] * ptrB[kk];
 
-                    int asum = 0;
-                    if (quantize_term == 904)
-                    {
-                        for (int kk = k; kk < kend; kk++)
-                            asum += ptrA[kk];
-                    }
-
+                    const int asum = quantize_term == 904 ? A_sums.row<const int>(i)[g] : 0;
                     sum += (dot * d - asum * m) * A_descales.row(i)[k / block_size_A];
                 }
                 else

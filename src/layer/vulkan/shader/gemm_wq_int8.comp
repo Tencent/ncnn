@@ -70,10 +70,13 @@ int load_b_int8(int n, int k)
         return i8buffer_sm4(B_int8_data, n * p.K4 + k);
 
     const uint v = uint(i8buffer_sm4(B_int8_data, n * ((p.K4 + 1) / 2) + k / 2)) >> ((k % 2) * 16);
+    ivec4 q;
     if (group_size == 0)
-        return packInt4x8(ivec4(bitfieldExtract(int(v), 0, 4), bitfieldExtract(int(v), 4, 4), bitfieldExtract(int(v), 8, 4), bitfieldExtract(int(v), 12, 4)));
+        q = ivec4(bitfieldExtract(int(v), 0, 4), bitfieldExtract(int(v), 4, 4), bitfieldExtract(int(v), 8, 4), bitfieldExtract(int(v), 12, 4));
+    else
+        q = decode_codebook(v, n, k);
 
-    return packInt4x8(decode_codebook(v, n, k));
+    return packInt4x8(q);
 }
 
 #if NCNN_shader_local_memory

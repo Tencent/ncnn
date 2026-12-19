@@ -4462,27 +4462,11 @@ int Gemm_mips::create_pipeline(const Option& opt)
         // keep the codes packed and decode one tile at a time
         BT_data = B_data;
         BT_data_descales = B_data_descales;
-        if (weight_group_size && !weight_scale_fp32)
+        if (weight_group_size)
         {
-            // one table of 16 levels for each fp8 e4m3 scale
-            BT_data_codebook.create(16, 256, (size_t)1u);
-            if (BT_data_codebook.empty())
-                return -100;
-
-            for (int g = 0; g < 256; g++)
-            {
-                const int e = (g >> 3) & 15;
-                const int m = g & 7;
-                const float v = e == 0 ? m * (1.f / 512) : (8 + m) * (1 << e) * (1.f / 1024);
-                const float scale = g & 128 ? -v : v;
-                signed char* ptr = BT_data_codebook.row<signed char>(g);
-                for (int i = 0; i < 16; i++)
-                    ptr[i] = (signed char)nearbyintf(std::max(-127.f, std::min(127.f, B_data_codebook[i] * scale)));
-            }
-        }
-        else
-        {
-            BT_data_codebook = B_data_codebook;
+            int ret = create_codebook(BT_data_codebook);
+            if (ret != 0)
+                return ret;
         }
 
         if (opt.lightmode)
@@ -5976,9 +5960,15 @@ static inline void unpack_B_codebook(const unsigned char* ptr, const Mat& rel_sc
 #if __mips_msa
             for (; i + 15 < n; i += 16)
             {
-                v16i8 _index = __msa_srli_b(load_int4x16(ptr), 4);
                 v16i8 _table = __msa_ld_b((void*)table, 0);
+#if __mips_mxu2
+                // shufv interleaves the two source vectors
+                v16i8 _index = __msa_srli_b(load_int4x16(ptr), 3);
+                __msa_st_b(_mx128_shufv(_table, _table, _index), outptr, 0);
+#else
+                v16i8 _index = __msa_srli_b(load_int4x16(ptr), 4);
                 __msa_st_b(__msa_vshf_b(_index, _table, _table), outptr, 0);
+#endif // __mips_mxu2
                 ptr += 8;
                 outptr += 16;
             }

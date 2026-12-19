@@ -6,15 +6,6 @@ static inline unsigned char get_int4_code(const unsigned char* ptr, int k)
     return (ptr[k / 2] >> ((k & 1) * 4)) & 15;
 }
 
-// interleave the low and high halves of a panel
-static inline void pack_int4_pair(unsigned char* ptr, int n)
-{
-    unsigned char tmp[16];
-    for (int i = 0; i < n; i++)
-        tmp[i] = get_int4_code(ptr, i) | (get_int4_code(ptr, i + n) << 4);
-    memcpy(ptr, tmp, n);
-}
-
 // use the high nibble for signed int8 dot products
 static inline signed char unpack_int4_high(const unsigned char* ptr, size_t k)
 {
@@ -34,6 +25,12 @@ static inline uint32_t load_int4_u32(const unsigned char* ptr)
 }
 
 #if __loongarch_sx
+static inline void pack_int4_pair(unsigned char* pp, unsigned char a, unsigned char b)
+{
+    pp[0] = (a & 15) | (b << 4);
+    pp[1] = (a >> 4) | (b & 0xf0);
+}
+
 static inline __m128i load_int4x16(const unsigned char* ptr)
 {
     __m128i _p = __lsx_vldrepl_d(ptr, 0);
@@ -133,23 +130,14 @@ static void pack_B_tile_wq_int4(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             }
             for (; kk + 3 < max_kk; kk += 4)
             {
-                pp[0] = p0[0];
-                pp[1] = p0[1];
-                pp[2] = p1[0];
-                pp[3] = p1[1];
-                pp[4] = p2[0];
-                pp[5] = p2[1];
-                pp[6] = p3[0];
-                pp[7] = p3[1];
-                pp[8] = p4[0];
-                pp[9] = p4[1];
-                pp[10] = p5[0];
-                pp[11] = p5[1];
-                pp[12] = p6[0];
-                pp[13] = p6[1];
-                pp[14] = p7[0];
-                pp[15] = p7[1];
-                pack_int4_pair(pp, 16);
+                pack_int4_pair(pp, p0[0], p4[0]);
+                pack_int4_pair(pp + 2, p0[1], p4[1]);
+                pack_int4_pair(pp + 4, p1[0], p5[0]);
+                pack_int4_pair(pp + 6, p1[1], p5[1]);
+                pack_int4_pair(pp + 8, p2[0], p6[0]);
+                pack_int4_pair(pp + 10, p2[1], p6[1]);
+                pack_int4_pair(pp + 12, p3[0], p7[0]);
+                pack_int4_pair(pp + 14, p3[1], p7[1]);
                 pp += 16;
                 p0 += 2;
                 p1 += 2;
@@ -234,15 +222,10 @@ static void pack_B_tile_wq_int4(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             }
             for (; kk + 3 < max_kk; kk += 4)
             {
-                pp[0] = p0[0];
-                pp[1] = p0[1];
-                pp[2] = p1[0];
-                pp[3] = p1[1];
-                pp[4] = p2[0];
-                pp[5] = p2[1];
-                pp[6] = p3[0];
-                pp[7] = p3[1];
-                pack_int4_pair(pp, 8);
+                pack_int4_pair(pp, p0[0], p2[0]);
+                pack_int4_pair(pp + 2, p0[1], p2[1]);
+                pack_int4_pair(pp + 4, p1[0], p3[0]);
+                pack_int4_pair(pp + 6, p1[1], p3[1]);
                 pp += 8;
                 p0 += 2;
                 p1 += 2;

@@ -1,20 +1,6 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-static inline unsigned char get_int4_code(const unsigned char* ptr, int k)
-{
-    return (ptr[k / 2] >> ((k & 1) * 4)) & 15;
-}
-
-// interleave the low and high halves of a panel
-static inline void pack_int4_pair(unsigned char* ptr, int n)
-{
-    unsigned char tmp[16];
-    for (int i = 0; i < n; i++)
-        tmp[i] = get_int4_code(ptr, i) | (get_int4_code(ptr, i + n) << 4);
-    memcpy(ptr, tmp, n);
-}
-
 // use the high nibble for signed int8 dot products
 static inline signed char unpack_int4_high(const unsigned char* ptr, size_t k)
 {
@@ -32,6 +18,12 @@ void gemm_transB_packed_tile_wq_int4_asimddp(const Mat& AT_tile, const Mat& AT_d
 #endif
 
 #if __ARM_NEON
+static inline void pack_int4_pair(unsigned char* pp, unsigned char a, unsigned char b)
+{
+    pp[0] = (a & 15) | (b << 4);
+    pp[1] = (a >> 4) | (b & 0xf0);
+}
+
 static inline uint8x16_t pack_int4x16_pair(uint8x8_t _a, uint8x8_t _b)
 {
     uint8x8_t _lo = vsli_n_u8(_a, _b, 4);
@@ -157,53 +149,43 @@ static void pack_B_tile_wq_int4(const Mat& B, const Mat& B_scales, Mat& BT_tile,
                 p2 += 8;
                 p3 += 8;
             }
-#if __ARM_FEATURE_DOTPROD
-#if __ARM_FEATURE_MATMUL_INT8
+#if __ARM_FEATURE_DOTPROD && __ARM_FEATURE_MATMUL_INT8
             for (; kk + 7 < max_kk; kk += 8)
             {
-                pp[0] = p0[0];
-                pp[1] = p0[1];
-                pp[2] = p0[2];
-                pp[3] = p0[3];
-                pp[4] = p1[0];
-                pp[5] = p1[1];
-                pp[6] = p1[2];
-                pp[7] = p1[3];
-                pp[8] = p2[0];
-                pp[9] = p2[1];
-                pp[10] = p2[2];
-                pp[11] = p2[3];
-                pp[12] = p3[0];
-                pp[13] = p3[1];
-                pp[14] = p3[2];
-                pp[15] = p3[3];
-                pack_int4_pair(pp, 8);
-                pack_int4_pair(pp + 8, 8);
+                pack_int4_pair(pp, p0[0], p1[0]);
+                pack_int4_pair(pp + 2, p0[1], p1[1]);
+                pack_int4_pair(pp + 4, p0[2], p1[2]);
+                pack_int4_pair(pp + 6, p0[3], p1[3]);
+                pack_int4_pair(pp + 8, p2[0], p3[0]);
+                pack_int4_pair(pp + 10, p2[1], p3[1]);
+                pack_int4_pair(pp + 12, p2[2], p3[2]);
+                pack_int4_pair(pp + 14, p2[3], p3[3]);
                 pp += 16;
                 p0 += 4;
                 p1 += 4;
                 p2 += 4;
                 p3 += 4;
             }
-#endif // __ARM_FEATURE_MATMUL_INT8
+#endif // __ARM_FEATURE_DOTPROD && __ARM_FEATURE_MATMUL_INT8
             for (; kk + 3 < max_kk; kk += 4)
             {
-                pp[0] = p0[0];
-                pp[1] = p0[1];
-                pp[2] = p1[0];
-                pp[3] = p1[1];
-                pp[4] = p2[0];
-                pp[5] = p2[1];
-                pp[6] = p3[0];
-                pp[7] = p3[1];
-                pack_int4_pair(pp, 8);
+#if __ARM_FEATURE_DOTPROD
+                pack_int4_pair(pp, p0[0], p2[0]);
+                pack_int4_pair(pp + 2, p0[1], p2[1]);
+                pack_int4_pair(pp + 4, p1[0], p3[0]);
+                pack_int4_pair(pp + 6, p1[1], p3[1]);
+#else  // __ARM_FEATURE_DOTPROD
+                pack_int4_pair(pp, p0[0], p0[1]);
+                pack_int4_pair(pp + 2, p1[0], p1[1]);
+                pack_int4_pair(pp + 4, p2[0], p2[1]);
+                pack_int4_pair(pp + 6, p3[0], p3[1]);
+#endif // __ARM_FEATURE_DOTPROD
                 pp += 8;
                 p0 += 2;
                 p1 += 2;
                 p2 += 2;
                 p3 += 2;
             }
-#endif // __ARM_FEATURE_DOTPROD
             for (; kk + 1 < max_kk; kk += 2)
             {
                 pp[0] = p0[0];

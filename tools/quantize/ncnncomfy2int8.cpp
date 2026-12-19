@@ -443,6 +443,13 @@ int NetComfy::import_weights(Safetensors& checkpoint, TensorMappings& mapping, b
         ncnn::Mat B_codebook;
         if (has_codebook)
         {
+            Safetensor correction;
+            if (checkpoint.find(source.name + ".weight_correction", correction))
+            {
+                fprintf(stderr, "unsupported weight_correction for %s\n", source.name.c_str());
+                return -1;
+            }
+
             const int groups = K / config->second.group_size;
             if (!read_codebook_scales(checkpoint, source.name, weights.shape[0], first_row, N, groups, B_rel_scales, B_codebook))
             {

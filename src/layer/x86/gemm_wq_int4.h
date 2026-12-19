@@ -393,6 +393,10 @@ static void pack_B_tile_wq_int4(const Mat& B, const Mat& B_scales, Mat& BT_tile,
     }
 }
 
+#if __AVX512VNNI__ && defined(_M_IX86) && _MSC_VER == 1916
+// work around msvc 2017 x86 internal compiler error C1001
+#pragma optimize("", off)
+#endif
 static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_descales_tile, const Mat& BT_tile, const Mat& BT_descales_tile, Mat& topT_tile, int max_ii, int max_jj, int k, int max_kk, int block_size)
 {
 #if NCNN_RUNTIME_CPU && NCNN_AVX512VNNI && __AVX512F__ && !__AVX512VNNI__
@@ -2664,3 +2668,6 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
         pAT_descales += A_descales_hstep;
     }
 }
+#if __AVX512VNNI__ && defined(_M_IX86) && _MSC_VER == 1916
+#pragma optimize("", on)
+#endif

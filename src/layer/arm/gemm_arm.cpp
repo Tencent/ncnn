@@ -5758,34 +5758,39 @@ static int gemm_AT_BT_arm_fp16sa(const Mat& AT, const Mat& BT, const Mat& C, Mat
 int Gemm_arm::create_pipeline(const Option& opt)
 {
 #if NCNN_WEIGHT_QUANT
+    // pre-multiply constant C with beta
+    if (weight_bits && !use_wq_int8(opt) && constantC && constant_broadcast_type_C != -1)
+    {
+        if (beta == 1.f)
+        {
+            CT_data = C_data;
+        }
+        else
+        {
+            CT_data.create_like(C_data);
+            if (CT_data.empty())
+                return -100;
+
+            const int size = C_data.w * C_data.h;
+            for (int i = 0; i < size; i++)
+                CT_data[i] = C_data[i] * beta;
+        }
+
+        if (opt.lightmode)
+            C_data.release();
+    }
+
     if (is_k_quant() || weight_group_size)
     {
         // keep the codes packed and decode one tile at a time
         input_elemtype = 1;
-        CT_data = C_data;
         BT_data = B_data;
         BT_data_descales = B_data_descales;
-        if (weight_group_size && !weight_scale_fp32)
+        if (weight_group_size)
         {
-            // one table of 16 levels for each fp8 e4m3 scale
-            BT_data_codebook.create(16, 256, (size_t)1u);
-            if (BT_data_codebook.empty())
-                return -100;
-
-            for (int g = 0; g < 256; g++)
-            {
-                const int e = (g >> 3) & 15;
-                const int m = g & 7;
-                const float v = e == 0 ? m * (1.f / 512) : (8 + m) * (1 << e) * (1.f / 1024);
-                const float scale = g & 128 ? -v : v;
-                signed char* ptr = BT_data_codebook.row<signed char>(g);
-                for (int i = 0; i < 16; i++)
-                    ptr[i] = (signed char)nearbyintf(std::max(-127.f, std::min(127.f, B_data_codebook[i] * scale)));
-            }
-        }
-        else
-        {
-            BT_data_codebook = B_data_codebook;
+            int ret = create_codebook(BT_data_codebook);
+            if (ret != 0)
+                return ret;
         }
 
         if (opt.lightmode)
@@ -8921,31 +8926,6 @@ int Gemm_arm::create_pipeline_wq_fp32(const Option& opt)
             pack_B_tile_int8s(B_data, B_scales, BT_data, BT_data_descales, j, max_jj, K, weight_scale_type);
     }
 
-    // pre-multiply constant C with beta
-    if (constantC && constant_broadcast_type_C != -1)
-    {
-        if (beta == 1.f)
-        {
-            CT_data = C_data;
-        }
-        else
-        {
-            Mat C2;
-            C2.create_like(C_data);
-            if (C2.empty())
-                return -100;
-
-            const int size = C_data.w * C_data.h;
-            for (int i = 0; i < size; i++)
-                C2[i] = C_data[i] * beta;
-
-            CT_data = C2;
-        }
-
-        if (opt.lightmode)
-            C_data.release();
-    }
-
     if (opt.lightmode)
     {
         B_data.release();
@@ -9267,7 +9247,7 @@ int Gemm_arm::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector<
     Mat C = constantC ? CT_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
     const int broadcast_type_C = resolve_broadcast_type_C(C, M, N);
 
-    if ((!constantC || !B_data_rel_scales.empty()) && broadcast_type_C != -1 && beta != 1.f)
+    if (!constantC && broadcast_type_C != -1 && beta != 1.f)
     {
         Mat C2;
         C2.create_like(C, opt.workspace_allocator);

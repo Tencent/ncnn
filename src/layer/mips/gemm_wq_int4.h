@@ -6,15 +6,6 @@ static inline unsigned char get_int4_code(const unsigned char* ptr, int k)
     return (ptr[k / 2] >> ((k & 1) * 4)) & 15;
 }
 
-// interleave the low and high halves of a panel
-static inline void pack_int4_pair(unsigned char* ptr, int n)
-{
-    unsigned char tmp[16];
-    for (int i = 0; i < n; i++)
-        tmp[i] = get_int4_code(ptr, i) | (get_int4_code(ptr, i + n) << 4);
-    memcpy(ptr, tmp, n);
-}
-
 // use the high nibble for signed int8 dot products
 static inline signed char unpack_int4_high(const unsigned char* ptr, size_t k)
 {
@@ -22,6 +13,12 @@ static inline signed char unpack_int4_high(const unsigned char* ptr, size_t k)
 }
 
 #if __mips_msa
+static inline void pack_int4_pair(unsigned char* pp, unsigned char a, unsigned char b)
+{
+    pp[0] = (a & 15) | (b << 4);
+    pp[1] = (a >> 4) | (b & 0xf0);
+}
+
 static inline v16i8 load_int4x2(const unsigned char* ptr)
 {
     v16i8 _p = __msa_fill_b((signed char)ptr[0]);
@@ -107,15 +104,10 @@ static void pack_B_tile_wq_int4(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             }
             for (; kk + 3 < max_kk; kk += 4)
             {
-                pp[0] = p0[0];
-                pp[1] = p0[1];
-                pp[2] = p1[0];
-                pp[3] = p1[1];
-                pp[4] = p2[0];
-                pp[5] = p2[1];
-                pp[6] = p3[0];
-                pp[7] = p3[1];
-                pack_int4_pair(pp, 8);
+                pack_int4_pair(pp, p0[0], p2[0]);
+                pack_int4_pair(pp + 2, p0[1], p2[1]);
+                pack_int4_pair(pp + 4, p1[0], p3[0]);
+                pack_int4_pair(pp + 6, p1[1], p3[1]);
                 pp += 8;
                 p0 += 2;
                 p1 += 2;
@@ -1068,11 +1060,11 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                     {
                         __builtin_prefetch(pA + 32);
                         __builtin_prefetch(pB + 64);
-                        v16i8 _pA = (v16i8)__msa_fill_w(*(const int*)pA);
+                        v16i8 _pA = (v16i8)__msa_fill_w_ptr(pA);
                         v16i8 _pB0 = load_int4x16_pair(pB);
                         _sum0 = __msa_dpadd_s_w(_sum0, __msa_dotp_s_h(_pA, _pB0), _one);
 
-                        _pA = (v16i8)__msa_fill_w(*(const int*)(pA + 4));
+                        _pA = (v16i8)__msa_fill_w_ptr(pA + 4);
                         _pB0 = load_int4x16_pair(pB + 8);
                         _sum1 = __msa_dpadd_s_w(_sum1, __msa_dotp_s_h(_pA, _pB0), _one);
                         pA += 8;
@@ -1084,7 +1076,7 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 {
                     __builtin_prefetch(pA + 32);
                     __builtin_prefetch(pB + 32);
-                    v16i8 _pA = (v16i8)__msa_fill_w(*(const int*)pA);
+                    v16i8 _pA = (v16i8)__msa_fill_w_ptr(pA);
                     v16i8 _pB0 = load_int4x16_pair(pB);
                     _sum0 = __msa_dpadd_s_w(_sum0, __msa_dotp_s_h(_pA, _pB0), _one);
                     pA += 4;

@@ -223,6 +223,57 @@ static inline float choose_weight_scale(const float* ptr, int size, int weight_b
     return best_scale;
 }
 
+static inline int float2int_q4_0(float v)
+{
+    return std::max(0, std::min(15, (int)(v + 8.5f))) - 8;
+}
+
+static inline unsigned short ggml_fp16_multiplier(float d)
+{
+    // keep subnormal multipliers
+    if (fabsf(d) < 1.f / 16384)
+        return (d < 0.f ? 0x8000 : 0) | (unsigned short)nearbyintf(fabsf(d) * 16777216.f);
+
+    return ncnn::float32_to_float16(d);
+}
+
+static inline float choose_q4_0_descale(const float* ptr, float vmax)
+{
+    // try both signs as q4_0 has one more negative level
+    float best_d = vmax / -8.f;
+    float best_error = -1.f;
+    for (int i = 0; i < 2; i++)
+    {
+        const float d0 = vmax / (i == 0 ? -8.f : 7.f);
+        const int search_steps = 20;
+        for (int s = 0; s <= search_steps; s++)
+        {
+            const float d = d0 * (1.f - 0.5f * s / search_steps);
+            const unsigned short h = ggml_fp16_multiplier(d);
+            if ((h & 0x7fff) == 0x7c00)
+                continue;
+
+            const float descale = ncnn::float16_to_float32(h);
+            const float scale = 1.f / d;
+            float error = 0.f;
+            for (int j = 0; j < 32; j++)
+            {
+                const int q = float2int_q4_0(ptr[j] * scale);
+                const float diff = ptr[j] - q * descale;
+                error += diff * diff;
+            }
+
+            if (best_error < 0.f || error < best_error)
+            {
+                best_error = error;
+                best_d = d;
+            }
+        }
+    }
+
+    return best_d;
+}
+
 static inline int quantize_weight_data_ggml(const ncnn::Mat& weight_data, int K, int N, int transB, int weight_bits, int method, ncnn::Mat& weight_data_quantized, ncnn::Mat& weight_data_descales, int num_threads)
 {
     weight_data_quantized.create(weight_bits == 4 ? K / 2 : K, N, (size_t)1u);
@@ -265,12 +316,9 @@ static inline int quantize_weight_data_ggml(const ncnn::Mat& weight_data, int K,
             // map the largest magnitude to -8 in q4_0
             float d = weight_bits == 4 ? vmax / -8.f : absmax / 127.f;
             if (absmax != 0.f && method == LLM_QUANT_METHOD_MSECLIP)
-                d = 1.f / choose_weight_scale(w, 32, weight_bits, method, absmax);
+                d = weight_bits == 4 ? choose_q4_0_descale(w, vmax) : 1.f / choose_weight_scale(w, 32, 8, method, absmax);
 
-            // keep the little-endian fp16 multiplier, including subnormals
-            unsigned short h = ncnn::float32_to_float16(d);
-            if (fabsf(d) < 1.f / 16384)
-                h = (d < 0.f ? 0x8000 : 0) | (unsigned short)nearbyintf(fabsf(d) * 16777216.f);
+            const unsigned short h = ggml_fp16_multiplier(d);
             if ((h & 0x7fff) == 0x7c00)
             {
                 #pragma omp atomic
@@ -286,9 +334,9 @@ static inline int quantize_weight_data_ggml(const ncnn::Mat& weight_data, int K,
             {
                 for (int j = 0; j < 32; j += 2)
                 {
-                    int v0 = std::max(0, std::min(15, (int)(w[j] * scale + 8.5f)));
-                    int v1 = std::max(0, std::min(15, (int)(w[j + 1] * scale + 8.5f)));
-                    *qptr++ = (signed char)((v0 | (v1 << 4)) ^ 0x88);
+                    const int q0 = float2int_q4_0(w[j] * scale);
+                    const int q1 = float2int_q4_0(w[j + 1] * scale);
+                    *qptr++ = (signed char)((q0 & 15) | ((q1 & 15) << 4));
                 }
             }
             else

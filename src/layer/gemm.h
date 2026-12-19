@@ -27,6 +27,8 @@ protected:
 #if NCNN_WEIGHT_QUANT
     int forward_wq(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 
+    int create_codebook(Mat& codebook) const;
+
     bool is_block_int8() const;
     bool is_k_quant() const;
     bool use_wq_int8(const Option& opt) const;

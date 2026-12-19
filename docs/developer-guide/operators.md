@@ -1643,7 +1643,7 @@ y = affine(out)
 | v_weight_data_input_scales| float | [vdim] for block quantized weight with input scale |
 | out_weight_data_input_scales| float | [embed_dim] for block quantized weight with input scale |
 
-Block quantized MultiHeadAttention stores q/k/v/out weights as tagged int8 bytes. The block modes match Gemm. Modes 420–422 and 430–432 use dynamic W4A8 for the q/k/v/out projections when `use_int8_inference` is enabled. The other INT4 modes and all INT6 modes use floating-point activations. INT8 projections always use per-block W8A8. QK, softmax, PV, KV-cache storage, and the fp32 output contract are unchanged.
+Block quantized MultiHeadAttention stores each q/k/v/out weight matrix as untagged packed rows followed by its FP32 bias. Each row occupies `ceil(K * weight_bits / 8)` bytes. Each matrix is padded to a multiple of four bytes. The block modes match Gemm. Modes 420–422 and 430–432 use dynamic W4A8 for the q/k/v/out projections when `use_int8_inference` is enabled. The other INT4 modes and all INT6 modes use floating-point activations. INT8 projections always use per-block W8A8. QK, softmax, PV, KV-cache storage, and the fp32 output contract are unchanged.
 
 # MVN
 ```

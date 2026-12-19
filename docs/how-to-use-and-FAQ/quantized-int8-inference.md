@@ -285,7 +285,7 @@ gemm_2 block.qkv 2048
 
 Unmapped layers keep their weights from `in.bin`. Pass `-` in its place when the mapping supplies all weights. Use `storage=fp16` or `storage=bf16` to change the precision of tagged floating-point weights. The default is `storage=fp32`.
 
-The converter reads each module's `.comfy_quant` metadata and supports `int8_tensorwise` and `asym_w4a8_int8`. For W4A8 it imports packed `.weight` codes, FP32 `.weight_s_channel`, FP8 E4M3 or FP32 `.weight_s_rel`, and an optional 16-entry `.weight_codebook`. Without a codebook, code `q` maps to `q - 8`. The defaults are `convrot_groupsize=256` and `group_size=16`.
+The converter reads each module's `.comfy_quant` metadata and supports `int8_tensorwise` and `asym_w4a8_int8`. For W4A8 it imports packed `.weight` codes, FP32 `.weight_s_channel`, FP8 E4M3 or FP32 `.weight_s_rel`, and an optional 16-entry `.weight_codebook`. Without a codebook, code `q` maps to `q - 8`. The defaults are `convrot_groupsize=256` and `group_size=16`. The converter rejects checkpoints with a per-group additive `.weight_correction`, which modes 906 and 907 cannot represent.
 
 The runtime rotates each input row along K. It reconstructs INT8 weights from the codebook and relative scale as needed, keeping the weights packed in memory. Mode 906 uses dynamic per-row INT8 activations on CPU and on Vulkan devices with an accelerated INT8 dot product or cooperative matrix. Other Vulkan devices use floating-point activations. Set `net.opt.use_int8_inference = false` to use floating-point activations explicitly. Checkpoints with `full_precision_matrix_mult=true` select mode 907 and always use floating-point activations.
 

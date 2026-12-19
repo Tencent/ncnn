@@ -8,13 +8,6 @@
 
 namespace ncnn {
 
-#if NCNN_WEIGHT_QUANT
-bool MultiHeadAttention::use_wq_gemm() const
-{
-    return weight_bits == 8 || weight_dynamic_int8;
-}
-#endif // NCNN_WEIGHT_QUANT
-
 MultiHeadAttention::MultiHeadAttention()
 {
     weight_block_quantize = 0;
@@ -289,7 +282,7 @@ int MultiHeadAttention::forward(const std::vector<Mat>& bottom_blobs, std::vecto
 #if NCNN_WEIGHT_QUANT
     if (weight_block_quantize)
     {
-        return forward_weight_block_quantize(bottom_blobs, top_blobs, opt);
+        return forward_wq(bottom_blobs, top_blobs, opt);
     }
 #endif
 
@@ -664,12 +657,13 @@ static int mha_gemm_transB_wq(const Mat& A, int transA, const Mat& BT, const Mat
     }
 
     #pragma omp parallel for num_threads(opt.num_threads)
-    for (int i = 0; i < M; i++)
+    for (int j = 0; j < N; j++)
     {
-        for (int j = 0; j < N; j++)
+        const unsigned char* ptrB = BT.row<const unsigned char>(j);
+        const float* scales = BT_scales.row(j);
+
+        for (int i = 0; i < M; i++)
         {
-            const unsigned char* ptrB = BT.row<const unsigned char>(j);
-            const float* scales = BT_scales.row(j);
             float sum = C[j];
             for (int k = 0; k < K; k += block_size)
             {
@@ -707,7 +701,7 @@ static int mha_gemm_transB_wq(const Mat& A, int transA, const Mat& BT, const Mat
     return 0;
 }
 
-int MultiHeadAttention::forward_weight_block_quantize(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
+int MultiHeadAttention::forward_wq(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
     int q_blob_i = 0;
     int k_blob_i = 0;

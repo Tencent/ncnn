@@ -3537,33 +3537,38 @@ static int gemm_AT_BT_x86(const Mat& AT, const Mat& BT, const Mat& C, Mat& top_b
 int Gemm_x86::create_pipeline(const Option& opt)
 {
 #if NCNN_WEIGHT_QUANT
-    if (is_k_quant() || weight_group_size)
+    // pre-multiply constant C with beta
+    if (weight_bits && !use_wq_int8(opt) && constantC && constant_broadcast_type_C != -1)
     {
-        // keep the codes packed and decode one tile at a time
-        CT_data = C_data;
-        BT_data = B_data;
-        BT_data_descales = B_data_descales;
-        if (weight_group_size && !weight_scale_fp32)
+        if (beta == 1.f)
         {
-            // one table of 16 levels for each fp8 e4m3 scale
-            BT_data_codebook.create(16, 256, (size_t)1u);
-            if (BT_data_codebook.empty())
-                return -100;
-
-            for (int g = 0; g < 256; g++)
-            {
-                const int e = (g >> 3) & 15;
-                const int m = g & 7;
-                const float v = e == 0 ? m * (1.f / 512) : (8 + m) * (1 << e) * (1.f / 1024);
-                const float scale = g & 128 ? -v : v;
-                signed char* ptr = BT_data_codebook.row<signed char>(g);
-                for (int i = 0; i < 16; i++)
-                    ptr[i] = (signed char)nearbyintf(std::max(-127.f, std::min(127.f, B_data_codebook[i] * scale)));
-            }
+            CT_data = C_data;
         }
         else
         {
-            BT_data_codebook = B_data_codebook;
+            CT_data.create_like(C_data);
+            if (CT_data.empty())
+                return -100;
+
+            const int size = C_data.w * C_data.h;
+            for (int i = 0; i < size; i++)
+                CT_data[i] = C_data[i] * beta;
+        }
+
+        if (opt.lightmode)
+            C_data.release();
+    }
+
+    if (is_k_quant() || weight_group_size)
+    {
+        // keep the codes packed and decode one tile at a time
+        BT_data = B_data;
+        BT_data_descales = B_data_descales;
+        if (weight_group_size)
+        {
+            int ret = create_codebook(BT_data_codebook);
+            if (ret != 0)
+                return ret;
         }
 
         if (opt.lightmode)
@@ -5870,31 +5875,6 @@ int Gemm_x86::create_pipeline_wq_fp32(const Option& opt)
             pack_B_tile_int8s(B_data, B_scales, BT_data, BT_data_descales, j, max_jj, K, weight_scale_type);
     }
 
-    // pre-multiply constant C with beta
-    if (constantC && constant_broadcast_type_C != -1)
-    {
-        if (beta == 1.f)
-        {
-            CT_data = C_data;
-        }
-        else
-        {
-            Mat C2;
-            C2.create_like(C_data);
-            if (C2.empty())
-                return -100;
-
-            const int size = C_data.w * C_data.h;
-            for (int i = 0; i < size; i++)
-                C2[i] = C_data[i] * beta;
-
-            CT_data = C2;
-        }
-
-        if (opt.lightmode)
-            C_data.release();
-    }
-
     if (opt.lightmode)
     {
         B_data.release();
@@ -6183,7 +6163,7 @@ int Gemm_x86::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector<
     Mat C = constantC ? CT_data : bottom_blobs.size() == 2 ? bottom_blobs[1] : Mat();
     const int broadcast_type_C = resolve_broadcast_type_C(C, M, N);
 
-    if ((!constantC || !B_data_rel_scales.empty()) && broadcast_type_C != -1 && beta != 1.f)
+    if (!constantC && broadcast_type_C != -1 && beta != 1.f)
     {
         Mat C2;
         C2.create_like(C, opt.workspace_allocator);
@@ -6600,20 +6580,29 @@ static int gemm_BT_x86_codebook_int8(const Mat& A, const Mat& B, const Mat& B_de
     return 0;
 }
 
-static inline int dot_qk_int8(const signed char* a, const signed char* b, int n)
+static inline int dot_qk_int8(const signed char* a, const signed char* b, int weight_bits)
 {
+    const int n = weight_bits == 4 ? 32 : 16;
 #if __SSE2__
     __m128i _sum = _mm_setzero_si128();
     for (int i = 0; i < n; i += 16)
     {
         __m128i _a = _mm_loadu_si128((const __m128i*)(a + i));
         __m128i _b = _mm_loadu_si128((const __m128i*)(b + i));
+#if __SSSE3__
+        // q4_k codes are already unsigned
+        if (weight_bits == 6)
+        {
+            _a = _mm_sign_epi8(_a, _b);
+            _b = _mm_abs_epi8(_b);
+        }
 #if __AVX512VNNI__ || __AVXVNNI__
-        _sum = _mm_comp_dpbusd_epi32(_sum, _mm_abs_epi8(_a), _mm_sign_epi8(_b, _a));
-#elif __SSSE3__
-        __m128i _s = _mm_maddubs_epi16(_mm_abs_epi8(_a), _mm_sign_epi8(_b, _a));
-        _sum = _mm_add_epi32(_sum, _mm_madd_epi16(_s, _mm_set1_epi16(1)));
+        _sum = _mm_comp_dpbusd_epi32(_sum, _b, _a);
 #else
+        __m128i _s = _mm_maddubs_epi16(_b, _a);
+        _sum = _mm_add_epi32(_sum, _mm_madd_epi16(_s, _mm_set1_epi16(1)));
+#endif
+#else // __SSSE3__
         __m128i _al = _mm_srai_epi16(_mm_unpacklo_epi8(_a, _a), 8);
         __m128i _ah = _mm_srai_epi16(_mm_unpackhi_epi8(_a, _a), 8);
         __m128i _bl = _mm_srai_epi16(_mm_unpacklo_epi8(_b, _b), 8);
@@ -6737,7 +6726,7 @@ static int gemm_BT_x86_qk_int8(const Mat& A, const Mat& B, const Mat& B_descales
                     {
                         const signed char* pA = A_int8.row<const signed char>(i + ii) + k;
                         const int asum = A_sums.row<const int>(i + ii)[k / 32];
-                        sum[ii] += (dot_qk_int8(pA, b, 32) * d - asum * m) * A_descales.row(i + ii)[g];
+                        sum[ii] += (dot_qk_int8(pA, b, 4) * d - asum * m) * A_descales.row(i + ii)[g];
                     }
                 }
             }
@@ -6762,7 +6751,7 @@ static int gemm_BT_x86_qk_int8(const Mat& A, const Mat& B, const Mat& B_descales
                     for (int ii = 0; ii < max_ii; ii++)
                     {
                         const signed char* pA = A_int8.row<const signed char>(i + ii) + k;
-                        sum[ii] += dot_qk_int8(pA, b, 16) * d * A_descales.row(i + ii)[g];
+                        sum[ii] += dot_qk_int8(pA, b, 6) * d * A_descales.row(i + ii)[g];
                     }
                 }
             }
