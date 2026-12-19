@@ -10,7 +10,6 @@ layout(constant_id = 3) const int freqs = 1;
 layout(constant_id = 4) const int padding = 0;
 layout(constant_id = 5) const int pad_type = 0;
 layout(constant_id = 6) const int fft_stages = 0;
-layout(constant_id = 7) const int local_size_x = 1;
 
 layout(binding = 0) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
 layout(binding = 1) buffer top_blob { sfp top_blob_data[]; };
@@ -22,6 +21,7 @@ layout(push_constant) uniform parameter
     int size;
     int frames;
     int outcstep;
+    int step;
 } p;
 
 shared vec2 tmp[1 << fft_stages];
@@ -75,7 +75,7 @@ void main()
     if (fft_stages != 0)
     {
         // Bit-reversed input for in-place radix-2 butterflies.
-        for (int k = tid; k < n_fft; k += local_size_x)
+        for (int k = tid; k < n_fft; k += p.step)
         {
             uint index = bitfieldReverse(uint(k)) >> (32 - fft_stages);
             tmp[index] = vec2(windowed_sample(base, k), 0.f);
@@ -85,7 +85,7 @@ void main()
         for (int stage = 0; stage < fft_stages; stage++)
         {
             int stride = 1 << stage;
-            for (int k = tid; k < n_fft / 2; k += local_size_x)
+            for (int k = tid; k < n_fft / 2; k += p.step)
             {
                 int j = k & (stride - 1);
                 int i = 2 * k - j;
@@ -101,7 +101,7 @@ void main()
     }
 
     const int out_elempack = freqs % 4 == 0 ? 4 : 1;
-    for (int i = tid; i < freqs / out_elempack; i += local_size_x)
+    for (int i = tid; i < freqs / out_elempack; i += p.step)
     {
         int offset = power == 0 ? i * p.outcstep + frame * 2 : i * p.frames + frame;
         if (out_elempack == 4)

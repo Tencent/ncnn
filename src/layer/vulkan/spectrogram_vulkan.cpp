@@ -30,10 +30,7 @@ int Spectrogram_vulkan::create_pipeline(const Option& opt)
 
     const int freqs = onesided ? n_fft / 2 + 1 : n_fft;
 
-    pipeline_spectrogram = new Pipeline(vkdev);
-    pipeline_spectrogram->set_local_size_xyz(std::min(n_fft, 128), 1, 1);
-
-    std::vector<vk_specialization_type> specializations(8);
+    std::vector<vk_specialization_type> specializations(7);
     specializations[0].i = n_fft;
     specializations[1].i = hoplen;
     specializations[2].i = power;
@@ -41,7 +38,9 @@ int Spectrogram_vulkan::create_pipeline(const Option& opt)
     specializations[4].i = center == 1 ? n_fft / 2 : 0;
     specializations[5].i = pad_type;
     specializations[6].i = fft_stages;
-    specializations[7].i = pipeline_spectrogram->local_size_x();
+
+    pipeline_spectrogram = new Pipeline(vkdev);
+    pipeline_spectrogram->set_local_size_xyz(std::min(n_fft, 128), 1, 1);
     return pipeline_spectrogram->create(LayerShaderType::spectrogram, opt, specializations);
 }
 
@@ -120,10 +119,11 @@ int Spectrogram_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCom
     bindings[out_elempack == 4 ? 2 : 1] = top_blob;
     bindings[3] = twiddle_data_gpu;
 
-    std::vector<vk_constant_type> constants(3);
+    std::vector<vk_constant_type> constants(4);
     constants[0].i = size;
     constants[1].i = frames;
     constants[2].i = (int)top_blob.cstep;
+    constants[3].i = pipeline_spectrogram->local_size_x();
 
     // One workgroup per frame. Split long signals across both grid dimensions.
     VkMat dispatcher;
