@@ -30,6 +30,10 @@ static int test_glu_4d()
            || test_glu(RandomMat(5, 7, 6, 3), -3)
            || test_glu(RandomMat(5, 8, 3, 3), -2)
            || test_glu(RandomMat(10, 7, 3, 3), -1)
+           || test_glu(RandomMat(5, 7, 3, 8), -3)
+           || test_glu(RandomMat(5, 7, 3, 8), -2)
+           || test_glu(RandomMat(5, 7, 3, 9), -4)
+           || test_glu(RandomMat(5, 7, 3, 4), 0)
            || test_glu(RandomMat(5, 7, 3, 12), 0)
            || test_glu(RandomMat(5, 7, 3, 48), -4);
 }
@@ -72,6 +76,7 @@ static int test_glu_2()
            || test_glu(RandomMat(128), 0)
            || test_glu(RandomMat(12), 0)
            || test_glu(RandomMat(48), 0)
+           || test_glu(RandomMat(17), -1)
            || test_glu(RandomMat(7), 0);
 }
 
