@@ -133,12 +133,12 @@ shared float tmp_b2[b_shared * 2];
 #endif
 
 #if NCNN_fp32_cooperative_matrix_bf16
-// Round to nearest even once. Keep the high bits in place for the fp32
-// subtraction and pack the same bits in pairs for the cooperative loads.
+// Use round-to-nearest with ties away from zero for the shared panels.
+// Keep the rounded bits for both the fp32 subtraction and the packed loads.
 uvec2 round_bf16(vec4 v, out vec4 rounded)
 {
     const uvec4 bits = floatBitsToUint(v);
-    const uvec4 h = (bits + 0x7fffu + ((bits >> 16) & 1u)) & 0xffff0000u;
+    const uvec4 h = (bits + 0x8000u) & 0xffff0000u;
     rounded = uintBitsToFloat(h);
     return (h.xz >> 16) | h.yw;
 }
