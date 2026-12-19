@@ -13,8 +13,6 @@ class Spectrogram_vulkan : public Spectrogram
 public:
     Spectrogram_vulkan();
 
-    virtual int load_param(const ParamDict& pd);
-
     virtual int create_pipeline(const Option& opt);
     virtual int destroy_pipeline(const Option& opt);
 
@@ -24,13 +22,7 @@ public:
     virtual int forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompute& cmd, const Option& opt) const;
 
 public:
-    // stft as conv: kernel=n_fft stride=hoplen, dft basis as weight
-    // row i = real basis of bin i, row freqs_onesided + i = imag basis
-    Mat dft_weight;
-    VkMat weight_data_gpu;
-
-    // center border (constant / replicate / reflect)
-    Layer* padding;
+    VkMat twiddle_data_gpu;
 
     Pipeline* pipeline_spectrogram;
 };

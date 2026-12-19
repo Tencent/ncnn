@@ -1,0 +1,141 @@
+// Copyright 2026 Futz12 <pchar.cn>
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int n_fft = 1;
+layout(constant_id = 1) const int hoplen = 1;
+layout(constant_id = 2) const int power = 0;
+layout(constant_id = 3) const int freqs = 1;
+layout(constant_id = 4) const int padding = 0;
+layout(constant_id = 5) const int pad_type = 0;
+layout(constant_id = 6) const int fft_stages = 0;
+layout(constant_id = 7) const int local_size_x = 1;
+
+layout(binding = 0) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
+layout(binding = 1) buffer top_blob { sfp top_blob_data[]; };
+layout(binding = 2) writeonly buffer top_blob_pack4 { sfpvec4 top_blob_data_pack4[]; };
+layout(binding = 3) readonly buffer twiddle_blob { vec4 twiddle_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int size;
+    int frames;
+    int outcstep;
+} p;
+
+shared vec2 tmp[1 << fft_stages];
+
+float windowed_sample(int base, int k)
+{
+    // Both pack1 and pack4 store the 1d signal in sample order.
+    int x = base + k;
+    if (x < 0 || x >= p.size)
+    {
+        if (pad_type == 0)
+            return 0.f;
+        if (pad_type == 1 || p.size == 1)
+            x = clamp(x, 0, p.size - 1);
+        else
+        {
+            x = abs(x) % (2 * (p.size - 1));
+            x = p.size - 1 - abs(x - (p.size - 1));
+        }
+    }
+    return float(buffer_ld1(bottom_blob_data, x)) * twiddle_data[k].z;
+}
+
+vec2 frequency_bin(int base, int bin)
+{
+    if (fft_stages != 0)
+        return tmp[bin];
+
+    // Direct DFT for other lengths, including transforms too large for shared memory.
+    vec2 sum = vec2(0.f);
+    int phase = 0;
+    for (int k = 0; k < n_fft; k++)
+    {
+        sum += windowed_sample(base, k) * twiddle_data[phase].xy;
+        phase += bin;
+        if (phase >= n_fft)
+            phase -= n_fft;
+    }
+    return sum;
+}
+
+void main()
+{
+    const int frame = int(gl_WorkGroupID.z * gl_NumWorkGroups.y + gl_WorkGroupID.y);
+    if (frame >= p.frames)
+        return;
+
+    const int base = frame * hoplen - padding;
+    const int tid = int(gl_LocalInvocationID.x);
+
+    if (fft_stages != 0)
+    {
+        // Bit-reversed input for in-place radix-2 butterflies.
+        for (int k = tid; k < n_fft; k += local_size_x)
+        {
+            uint index = bitfieldReverse(uint(k)) >> (32 - fft_stages);
+            tmp[index] = vec2(windowed_sample(base, k), 0.f);
+        }
+        barrier();
+
+        for (int stage = 0; stage < fft_stages; stage++)
+        {
+            int stride = 1 << stage;
+            for (int k = tid; k < n_fft / 2; k += local_size_x)
+            {
+                int j = k & (stride - 1);
+                int i = 2 * k - j;
+                vec2 a = tmp[i];
+                vec2 b = tmp[i + stride];
+                vec2 w = twiddle_data[j << (fft_stages - stage - 1)].xy;
+                vec2 t = vec2(w.x * b.x - w.y * b.y, w.x * b.y + w.y * b.x);
+                tmp[i] = a + t;
+                tmp[i + stride] = a - t;
+            }
+            barrier();
+        }
+    }
+
+    const int out_elempack = freqs % 4 == 0 ? 4 : 1;
+    for (int i = tid; i < freqs / out_elempack; i += local_size_x)
+    {
+        int offset = power == 0 ? i * p.outcstep + frame * 2 : i * p.frames + frame;
+        if (out_elempack == 4)
+        {
+            vec2 a = frequency_bin(base, i * 4);
+            vec2 b = frequency_bin(base, i * 4 + 1);
+            vec2 c = frequency_bin(base, i * 4 + 2);
+            vec2 d = frequency_bin(base, i * 4 + 3);
+            vec4 re = vec4(a.x, b.x, c.x, d.x);
+            vec4 im = vec4(a.y, b.y, c.y, d.y);
+            if (power == 0)
+            {
+                buffer_st4(top_blob_data_pack4, offset, afpvec4(re));
+                buffer_st4(top_blob_data_pack4, offset + 1, afpvec4(im));
+            }
+            else
+            {
+                vec4 v = re * re + im * im;
+                buffer_st4(top_blob_data_pack4, offset, afpvec4(power == 1 ? sqrt(v) : v));
+            }
+        }
+        else
+        {
+            vec2 z = frequency_bin(base, i);
+            if (power == 0)
+            {
+                buffer_st1(top_blob_data, offset, afp(z.x));
+                buffer_st1(top_blob_data, offset + 1, afp(z.y));
+            }
+            else
+            {
+                float v = dot(z, z);
+                buffer_st1(top_blob_data, offset, afp(power == 1 ? sqrt(v) : v));
+            }
+        }
+    }
+}

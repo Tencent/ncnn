@@ -6,6 +6,7 @@
 #include "cpu.h"
 #include "layer_type.h"
 
+#include <limits.h>
 #include <math.h>
 
 namespace ncnn {
@@ -25,6 +26,10 @@ int Spectrogram_x86::load_param(const ParamDict& pd)
     // re[i] = sum_k x[k] * window[k] * cos(2*pi*i*k/n_fft) * norm
     // im[i] = sum_k x[k] * (-window[k] * sin(2*pi*i*k/n_fft)) * norm
     const int freqs_onesided = n_fft / 2 + 1;
+    const uint64_t weight_count = (uint64_t)freqs_onesided * 2 * n_fft;
+    if (weight_count > INT_MAX || weight_count > ((size_t)-1 - NCNN_MALLOC_ALIGN - NCNN_MALLOC_OVERREAD - sizeof(void*) - sizeof(int) - 15) / sizeof(float))
+        return 0;
+
     const int num_output = freqs_onesided * 2;
 
     float norm = 1.f;
@@ -34,6 +39,8 @@ int Spectrogram_x86::load_param(const ParamDict& pd)
         norm = window_data[n_fft];
 
     dft_weight.create(num_output * n_fft);
+    if (dft_weight.empty())
+        return -100;
     {
         // planar: row i = re_i, row freqs_onesided + i = im_i
         float* weight = dft_weight;
@@ -52,7 +59,10 @@ int Spectrogram_x86::load_param(const ParamDict& pd)
 
     conv1d = create_layer_cpu(LayerType::Convolution1D);
     if (!conv1d)
-        return -100;
+    {
+        dft_weight.release();
+        return 0;
+    }
     {
         ParamDict pd_conv;
         pd_conv.set(0, num_output);         // num_output
@@ -107,7 +117,8 @@ int Spectrogram_x86::destroy_pipeline(const Option& opt)
 
 int Spectrogram_x86::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) const
 {
-    // https://pytorch.org/audio/stable/generated/torchaudio.functional.spectrogram.html
+    if (!conv1d)
+        return Spectrogram::forward(bottom_blob, top_blob, opt);
 
     Mat bottom_blob_bordered = bottom_blob;
     if (center == 1)
