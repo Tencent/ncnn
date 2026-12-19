@@ -165,4 +165,8 @@ and weight initialization code.
 
 `ptpath` (str): TorchScript or PT2 model to be converted.
 
-Other parameters are consistent with `pnnx.export`
+For a static PT2 model, input shapes and types can be read from the archive regardless of the file extension.
+For a dynamic model, supply input tensors or concrete shapes and types.
+Use `input_shapes=[]` and `input_types="f32"` for a single scalar, or two empty lists for no inputs.
+
+Other parameters are consistent with `pnnx.export`.

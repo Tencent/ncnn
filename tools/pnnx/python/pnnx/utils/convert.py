@@ -32,13 +32,13 @@ def convert(ptpath, inputs = None, inputs2 = None, input_shapes = None, input_ty
     if inputs is not None:
         input_shapes = get_shape_from_inputs(inputs)
         input_types = get_type_from_inputs(inputs)
-    elif input_shapes is None and input_types is None and ptpath.endswith('.pt2'):
+    elif input_shapes is None and input_types is None:
         input_shapes = []
         input_types = []
     elif input_shapes is None or input_types is None:
         raise ValueError("input_shapes and input_types should be specified together.")
 
-    if input_shapes and isinstance(input_shapes[0], int):
+    if input_types and (not input_shapes or isinstance(input_shapes[0], int)):
         input_shapes = [input_shapes]
     if isinstance(input_types, str):
         input_types = [input_types]
@@ -46,6 +46,8 @@ def convert(ptpath, inputs = None, inputs2 = None, input_shapes = None, input_ty
     if inputs2 is not None:
         input_shapes2 = get_shape_from_inputs(inputs2)
         input_types2 = get_type_from_inputs(inputs2)
+    elif input_shapes2 == [] and input_types2:
+        input_shapes2 = [[]]
     elif input_shapes2 and isinstance(input_shapes2[0], int):
         input_shapes2 = [input_shapes2]
     if input_types2 is None:
@@ -66,10 +68,10 @@ def convert(ptpath, inputs = None, inputs2 = None, input_shapes = None, input_ty
     if optlevel is None:
         optlevel = 2
 
-    input_arg1 = generate_inputs_arg(input_shapes, input_types)
-    command_list = [EXEC_PATH, ptpath, "inputshape=" + input_arg1,
-                    "device=" + device,
-                    "optlevel=" + str(optlevel)]
+    command_list = [EXEC_PATH, ptpath, "device=" + device, "optlevel=" + str(optlevel)]
+    if input_shapes or input_types:
+        input_arg1 = generate_inputs_arg(input_shapes, input_types)
+        command_list.append("inputshape=" + input_arg1)
     if input_shapes2:
         input_arg2 = generate_inputs_arg(input_shapes2, input_types2)
         command_list.append("inputshape2=" + input_arg2)

@@ -23,7 +23,7 @@ def export(model, ptpath, inputs = None, inputs2 = None, input_shapes = None, in
         model.eval()
         device = 'cpu'
         if inputs is None:
-            if not input_shapes or isinstance(input_shapes[0], int):
+            if input_types and (not input_shapes or isinstance(input_shapes[0], int)):
                 input_shapes = [input_shapes]
             if isinstance(input_types, str):
                 input_types = [input_types]
@@ -33,7 +33,6 @@ def export(model, ptpath, inputs = None, inputs2 = None, input_shapes = None, in
             inputs = [torch.zeros(shape, dtype=dtypes[t], device='cpu') for shape, t in zip(input_shapes, input_types)]
 
         args = (inputs,) if isinstance(inputs, torch.Tensor) else tuple(inputs)
-        args = tuple(x.cpu() for x in args)
         if inputs2 is not None:
             args2 = (inputs2,) if isinstance(inputs2, torch.Tensor) else tuple(inputs2)
             input_shapes2 = [list(x.shape) for x in args2]
@@ -42,15 +41,20 @@ def export(model, ptpath, inputs = None, inputs2 = None, input_shapes = None, in
 
         dynamic_shapes = None
         if input_shapes2:
-            if len(args) != len(input_shapes2) or any(x.dim() != len(shape) for x, shape in zip(args, input_shapes2)):
-                raise ValueError("alternative inputs should have the same count and ranks")
-            dynamic_shapes = tuple({i: torch.export.Dim.AUTO for i, size in enumerate(x.shape) if size != shape[i]}
-                                   for x, shape in zip(args, input_shapes2))
+            if len(args) != len(input_shapes2):
+                raise ValueError("alternative inputs should have the same count")
+            dynamic_shapes = []
+            for x, shape in zip(args, input_shapes2):
+                if x.dim() != len(shape):
+                    raise ValueError("alternative inputs should have the same ranks")
+                dims = {i: torch.export.Dim.AUTO for i in range(x.dim()) if x.size(i) != shape[i]}
+                dynamic_shapes.append(dims)
+            dynamic_shapes = tuple(dynamic_shapes)
 
             # export specializes dimensions of size zero or one
-            if any(x.shape[i] < 2 for x, dims in zip(args, dynamic_shapes) for i in dims):
-                if inputs2 is not None and all(x.shape[i] >= 2 for x, dims in zip(args2, dynamic_shapes) for i in dims):
-                    args = tuple(x.cpu() for x in args2)
+            if any(x.size(i) < 2 for x, dims in zip(args, dynamic_shapes) for i in dims):
+                if inputs2 is not None and all(x.size(i) >= 2 for x, dims in zip(args2, dynamic_shapes) for i in dims):
+                    args = args2
                 else:
                     samples = []
                     for x, shape, dims in zip(args, input_shapes2, dynamic_shapes):
@@ -63,6 +67,7 @@ def export(model, ptpath, inputs = None, inputs2 = None, input_shapes = None, in
                         samples.append(x)
                     args = tuple(samples)
 
+        args = tuple(x.cpu() for x in args)
         ep = torch.export.export(model, args, dynamic_shapes=dynamic_shapes)
         torch.export.save(ep, ptpath)
     else:

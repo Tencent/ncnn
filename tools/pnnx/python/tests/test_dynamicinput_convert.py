@@ -17,7 +17,7 @@ class Model(nn.Module):
         x = F.relu(x)
         return x
 
-def test_export():
+def test_convert():
     net = Model()
     net.eval()
 

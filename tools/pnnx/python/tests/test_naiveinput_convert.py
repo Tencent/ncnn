@@ -17,7 +17,7 @@ class Model(nn.Module):
         x = F.relu(x)
         return x
 
-def test_export():
+def test_convert():
     net = Model()
     net.eval()
 
@@ -45,3 +45,23 @@ def test_export():
         b0 = net2(x)
 
         assert torch.equal(a0, b0)
+
+def test_convert_scalar():
+    if version.parse(torch.__version__) < version.parse('2.11'):
+        return
+
+    net = Model().eval()
+    x = torch.tensor(1.5)
+    a = net(x)
+
+    ep = torch.export.export(net, (x,))
+    torch.export.save(ep, "test_scalar_convert.pt2")
+    net2 = pnnx.convert("test_scalar_convert.pt2", input_shapes=[], input_types="f32")
+    assert torch.equal(a, net2(x))
+    net2 = pnnx.convert("test_scalar_convert.pt2", input_shapes=[], input_types=["f32"])
+    assert torch.equal(a, net2(x))
+
+    for path in ("test_scalar_convert.pt", "test_scalar_convert"):
+        torch.export.save(ep, path)
+        net2 = pnnx.convert(path)
+        assert torch.equal(a, net2(x))
