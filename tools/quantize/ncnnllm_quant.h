@@ -53,13 +53,14 @@ static inline int llm_quant_method_from_string(const char* method)
     return -1;
 }
 
-static inline int llm_weight_block_quantize_term(int weight_bits, int block_size, bool input_scale = false)
+static inline int llm_weight_block_quantize_term(int weight_bits, int block_size, bool has_input_scale = false, bool use_w4a8 = false)
 {
-    const int block_size_code = block_size == 32 ? 0 : block_size == 64 ? 1 : block_size == 128 ? 2 : -1;
-    if ((weight_bits != 4 && weight_bits != 6 && weight_bits != 8) || block_size_code < 0)
+    const int block = block_size == 32 ? 0 : block_size == 64 ? 1 : block_size == 128 ? 2 : -1;
+    if ((weight_bits != 4 && weight_bits != 6 && weight_bits != 8) || block < 0)
         return 0;
 
-    return weight_bits * 100 + (input_scale ? 10 : 0) + block_size_code;
+    const int format = (weight_bits == 4 && use_w4a8 ? 2 : 0) + (has_input_scale ? 1 : 0);
+    return weight_bits * 100 + format * 10 + block;
 }
 
 static inline int llm_weight_quantize_packed_k_bytes(int constantK, int weight_bits)
@@ -222,9 +223,9 @@ static inline float choose_weight_scale(const float* ptr, int size, int weight_b
     return best_scale;
 }
 
-static inline int quantize_weight_data_q8_0(const ncnn::Mat& weight_data, int K, int N, int transB, int method, ncnn::Mat& weight_data_quantized, ncnn::Mat& weight_data_descales, int num_threads)
+static inline int quantize_weight_data_ggml(const ncnn::Mat& weight_data, int K, int N, int transB, int weight_bits, int method, ncnn::Mat& weight_data_quantized, ncnn::Mat& weight_data_descales, int num_threads)
 {
-    weight_data_quantized.create(K, N, (size_t)1u);
+    weight_data_quantized.create(weight_bits == 4 ? K / 2 : K, N, (size_t)1u);
     if (weight_data_quantized.empty())
         return -100;
 
@@ -251,16 +252,26 @@ static inline int quantize_weight_data_q8_0(const ncnn::Mat& weight_data, int K,
             }
 
             float absmax = 0.f;
+            float vmax = 0.f;
             for (int j = 0; j < 32; j++)
-                absmax = std::max(absmax, fabsf(w[j]));
+            {
+                if (fabsf(w[j]) > absmax)
+                {
+                    absmax = fabsf(w[j]);
+                    vmax = w[j];
+                }
+            }
 
-            float d = absmax / 127.f;
+            // map the largest magnitude to -8 in q4_0
+            float d = weight_bits == 4 ? vmax / -8.f : absmax / 127.f;
             if (absmax != 0.f && method == LLM_QUANT_METHOD_MSECLIP)
-                d = 1.f / choose_weight_scale(w, 32, 8, method, absmax);
+                d = 1.f / choose_weight_scale(w, 32, weight_bits, method, absmax);
 
-            // Q8_0 keeps the little-endian fp16 multiplier, including subnormals
-            const unsigned short h = d < 1.f / 16384 ? (unsigned short)nearbyintf(d * 16777216.f) : ncnn::float32_to_float16(d);
-            if (h == 0x7c00)
+            // keep the little-endian fp16 multiplier, including subnormals
+            unsigned short h = ncnn::float32_to_float16(d);
+            if (fabsf(d) < 1.f / 16384)
+                h = (d < 0.f ? 0x8000 : 0) | (unsigned short)nearbyintf(fabsf(d) * 16777216.f);
+            if ((h & 0x7fff) == 0x7c00)
             {
                 #pragma omp atomic
                 overflow++;
@@ -271,14 +282,26 @@ static inline int quantize_weight_data_q8_0(const ncnn::Mat& weight_data, int K,
             *dptr++ = (unsigned char)(h >> 8);
 
             const float scale = d == 0.f ? 0.f : 1.f / d;
-            for (int j = 0; j < 32; j++)
-                *qptr++ = (signed char)float2int_weight(w[j] * scale, 8);
+            if (weight_bits == 4)
+            {
+                for (int j = 0; j < 32; j += 2)
+                {
+                    int v0 = std::max(0, std::min(15, (int)(w[j] * scale + 8.5f)));
+                    int v1 = std::max(0, std::min(15, (int)(w[j + 1] * scale + 8.5f)));
+                    *qptr++ = (signed char)((v0 | (v1 << 4)) ^ 0x88);
+                }
+            }
+            else
+            {
+                for (int j = 0; j < 32; j++)
+                    *qptr++ = (signed char)float2int_weight(w[j] * scale, 8);
+            }
         }
     }
 
     if (overflow)
     {
-        fprintf(stderr, "Q8_0 multiplier exceeds the fp16 range\n");
+        fprintf(stderr, "Q%d_0 multiplier exceeds the fp16 range\n", weight_bits);
         return -1;
     }
 

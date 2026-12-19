@@ -17,6 +17,39 @@ void transpose_quantize_A_tile_wq_int8_loongson_mmi(const Mat& A, Mat& AT_tile, 
 void gemm_transB_packed_tile_wq_int8_loongson_mmi(const Mat& AT_tile, const Mat& AT_descales_tile, const Mat& BT_tile, const Mat& BT_descales_tile, Mat& topT_tile, int max_ii, int max_jj, int k, int max_kk, int block_size);
 #endif
 
+static inline void pack_B_tile_descales(const Mat& B_scales, float* pd, int j, int max_jj, int weight_scale_type, float scale = 1.f)
+{
+    if (weight_scale_type == 2)
+    {
+        // unpack little-endian fp16 multipliers in the same order as B
+        for (int jj = 0; jj < max_jj; jj++)
+        {
+            const unsigned char* ptr = B_scales.row<const unsigned char>(j + jj);
+            for (int g = 0; g < B_scales.w / 2; g++)
+            {
+                pd[(size_t)g * max_jj + jj] = scale * float16_to_float32(ptr[0] | (ptr[1] << 8));
+                ptr += 2;
+            }
+        }
+        return;
+    }
+
+    if (weight_scale_type == 1)
+    {
+        const float* ptr = B_scales.row(j);
+        for (int jj = 0; jj < max_jj; jj++)
+            pd[jj] = scale * ptr[jj];
+        return;
+    }
+
+    for (int jj = 0; jj < max_jj; jj++)
+    {
+        const float* ptr = B_scales.row(j + jj);
+        for (int g = 0; g < B_scales.w; g++)
+            pd[(size_t)g * max_jj + jj] = scale / ptr[g];
+    }
+}
+
 // group-major, output-major within each K4/K1 fragment
 static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size, int weight_scale_type)
 {

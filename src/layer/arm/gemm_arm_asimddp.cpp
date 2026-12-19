@@ -135,8 +135,18 @@ void transpose_unpack_output_tile_int32_to_bf16_asimddp(const Mat& topT, const M
 #endif // NCNN_INT8
 
 #if NCNN_WEIGHT_QUANT
-#include "gemm_wq.h"
 #include "gemm_wq_int8.h"
+#include "gemm_wq_int4.h"
+
+void pack_B_tile_wq_int4_asimddp(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size, int weight_scale_type)
+{
+    pack_B_tile_wq_int4(B, B_scales, BT_tile, BT_descales_tile, j, max_jj, K, block_size, weight_scale_type);
+}
+
+void gemm_transB_packed_tile_wq_int4_asimddp(const Mat& AT_tile, const Mat& AT_descales_tile, const Mat& BT_tile, const Mat& BT_descales_tile, Mat& topT_tile, int max_ii, int max_jj, int k, int max_kk, int block_size)
+{
+    gemm_transB_packed_tile_wq_int4(AT_tile, AT_descales_tile, BT_tile, BT_descales_tile, topT_tile, max_ii, max_jj, k, max_kk, block_size);
+}
 #if NCNN_VFPV4
 #include "gemm_wq_int8_fp16s.h"
 #endif

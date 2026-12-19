@@ -92,9 +92,12 @@ static int test_embed_1()
 #endif // NCNN_INT8
 
 #if NCNN_WEIGHT_QUANT
-static int test_embed_q8_0(int bias)
+static int test_embed_ggml(int term, int num_output, int bias)
 {
-    const int num_output = 64;
+    const bool k_quant = term == 904 || term == 905;
+    const int block_size = k_quant ? 256 : 32;
+    const int block_count = (num_output - 1) / block_size + 1;
+    const int weight_bits = term == 900 ? 8 : term == 905 ? 6 : 4;
     const int input_dim = 3;
     const int weight_size = num_output * input_dim;
     const float scales[] = {0.5f, -1.f, 2.f, 0.5f, 0.f, 1.f};
@@ -104,30 +107,72 @@ static int test_embed_q8_0(int bias)
     pd.set(1, input_dim);
     pd.set(2, bias);
     pd.set(3, weight_size);
-    pd.set(18, 900);
+    pd.set(18, term);
 
-    std::vector<ncnn::Mat> weights(bias ? 3 : 2);
-    weights[0].create(weight_size, (size_t)1u);
+    std::vector<ncnn::Mat> weights(2 + bias + k_quant);
+    weights[0].create(weight_size * weight_bits / 8, (size_t)1u);
+    weights[0].fill<unsigned char>(0);
     if (bias)
     {
         weights[1].create(num_output);
         weights[1].fill(0.5f);
     }
-    weights.back().create(weight_size / 32 * 2, (size_t)1u);
-
-    signed char* codes = weights[0];
-    unsigned char* descales = weights.back();
-    ncnn::Mat unpacked_weights(weight_size);
-    for (int i = 0; i < weight_size / 32; i++)
+    ncnn::Mat& descales = weights[1 + bias];
+    if (k_quant)
     {
-        const unsigned short fp16 = ncnn::float32_to_float16(scales[i]);
-        descales[i * 2] = (unsigned char)fp16;
-        descales[i * 2 + 1] = (unsigned char)(fp16 >> 8);
+        descales.create(input_dim * block_count * (term == 904 ? 2 : 1));
+        weights.back().create(weight_size / 16, (size_t)1u);
+        for (int i = 0; i < input_dim * block_count; i++)
+        {
+            if (term == 904)
+            {
+                descales[i * 2] = scales[i % 6];
+                descales[i * 2 + 1] = 0.5f;
+            }
+            else
+            {
+                descales[i] = scales[i % 6];
+            }
+        }
+        signed char* rel_scales = weights.back();
+        for (int i = 0; i < weight_size / 16; i++)
+            rel_scales[i] = (signed char)(term == 904 ? (i * 11 + 7) % 64 : i % 17 - 8);
     }
+    else
+    {
+        descales.create(input_dim * block_count * 2, (size_t)1u);
+        unsigned char* ptr = descales;
+        for (int i = 0; i < input_dim * block_count; i++)
+        {
+            const unsigned short fp16 = ncnn::float32_to_float16(scales[i % 6]);
+            *ptr++ = (unsigned char)fp16;
+            *ptr++ = (unsigned char)(fp16 >> 8);
+        }
+    }
+
+    unsigned char* codes = weights[0];
+    ncnn::Mat unpacked_weights(weight_size);
     for (int i = 0; i < weight_size; i++)
     {
-        codes[i] = (signed char)(i - weight_size / 2);
-        unpacked_weights[i] = codes[i] * scales[i / 32];
+        const int g = i / num_output * block_count + i % num_output / block_size;
+        int q = (i * 7 + g) % (1 << weight_bits);
+        if (term != 904)
+            q -= 1 << (weight_bits - 1);
+        for (int b = 0; b < weight_bits; b++)
+        {
+            const int bit = i * weight_bits + b;
+            codes[bit / 8] |= ((q >> b) & 1) << (bit % 8);
+        }
+        const float v = q * scales[g % 6];
+        if (term == 904)
+        {
+            const int t = i / 32 * 2;
+            unpacked_weights[i] = v * ((t * 11 + 7) % 64) - 0.5f * ((t * 11 + 18) % 64);
+        }
+        else if (term == 905)
+            unpacked_weights[i] = v * (i / 16 % 17 - 8);
+        else
+            unpacked_weights[i] = v;
     }
 
     ncnn::Mat a(4);
@@ -151,7 +196,7 @@ static int test_embed_q8_0(int bias)
     {
         pd.set(18, 0);
         weights[0] = unpacked_weights;
-        weights.pop_back();
+        weights.resize(1 + bias);
         ncnn::Mat ref;
         ret = test_layer_naive(type, pd, weights, a, ref, 0);
         if (ret == 0)
@@ -159,7 +204,7 @@ static int test_embed_q8_0(int bias)
     }
 
     if (ret != 0)
-        fprintf(stderr, "test_embed_q8_0 failed bias=%d\n", bias);
+        fprintf(stderr, "test_embed_ggml failed term=%d num_output=%d bias=%d\n", term, num_output, bias);
     return ret;
 }
 
@@ -234,8 +279,16 @@ int main()
            || test_embed_1()
 #endif
 #if NCNN_WEIGHT_QUANT
-           || test_embed_q8_0(0)
-           || test_embed_q8_0(1)
+           || test_embed_ggml(900, 64, 0)
+           || test_embed_ggml(900, 64, 1)
+           || test_embed_ggml(903, 64, 0)
+           || test_embed_ggml(903, 64, 1)
+           || test_embed_ggml(904, 32, 0)
+           || test_embed_ggml(904, 512, 1)
+           || test_embed_ggml(904, 896, 1)
+           || test_embed_ggml(905, 16, 0)
+           || test_embed_ggml(905, 272, 1)
+           || test_embed_ggml(905, 512, 1)
            || test_embed_q8_0_model()
 #endif
            ;

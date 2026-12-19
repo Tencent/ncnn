@@ -3537,6 +3537,9 @@ static int gemm_AT_BT_x86(const Mat& AT, const Mat& BT, const Mat& C, Mat& top_b
 int Gemm_x86::create_pipeline(const Option& opt)
 {
 #if NCNN_WEIGHT_QUANT
+    if (is_k_quant() || weight_group_size)
+        return 0;
+
     if (weight_bits)
     {
         if (use_wq_int8(opt))
@@ -3701,6 +3704,9 @@ int Gemm_x86::create_pipeline(const Option& opt)
 int Gemm_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
 #if NCNN_WEIGHT_QUANT
+    if (is_k_quant() || weight_group_size)
+        return forward_wq(bottom_blobs, top_blobs, opt);
+
     if (weight_bits)
     {
         if (use_wq_int8(opt))
@@ -5663,12 +5669,11 @@ int Gemm_x86::forward_bf16s(const std::vector<Mat>& bottom_blobs, std::vector<Ma
 #endif // NCNN_BF16
 
 #if NCNN_WEIGHT_QUANT
-#include "gemm_wq.h"
-#include "gemm_wq_x86.h"
 #if NCNN_BF16
 #include "gemm_wq_int8_bf16s.h"
 #endif // NCNN_BF16
 #include "gemm_wq_int8.h"
+#include "gemm_wq_int4.h"
 #include "gemm_int4s.h"
 #include "gemm_int6s.h"
 #include "gemm_int8s.h"
@@ -5816,6 +5821,7 @@ int Gemm_x86::create_pipeline_wq_fp32(const Option& opt)
         return -100;
     }
 
+    const Mat& B_scales = weight_scale_type == 0 ? B_data_quantize_scales : B_data_descales;
     const int nn_N = (N + TILE_N - 1) / TILE_N;
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int ppj = 0; ppj < nn_N; ppj++)
@@ -5824,19 +5830,33 @@ int Gemm_x86::create_pipeline_wq_fp32(const Option& opt)
         const int max_jj = std::min(N - j, TILE_N);
 
         if (weight_bits == 4)
-            pack_B_tile_int4s(B_data, B_data_quantize_scales, BT_data, BT_data_descales, j, max_jj, K);
+            pack_B_tile_int4s(B_data, B_scales, BT_data, BT_data_descales, j, max_jj, K, weight_scale_type);
         else if (weight_bits == 6)
-            pack_B_tile_int6s(B_data, B_data_quantize_scales, BT_data, BT_data_descales, j, max_jj, K);
+            pack_B_tile_int6s(B_data, B_scales, BT_data, BT_data_descales, j, max_jj, K);
         else
-            pack_B_tile_int8s(B_data, B_data_descales, BT_data, BT_data_descales, j, max_jj, K, weight_scale_type);
+            pack_B_tile_int8s(B_data, B_scales, BT_data, BT_data_descales, j, max_jj, K, weight_scale_type);
     }
 
     // pre-multiply constant C with beta
     if (constantC && constant_broadcast_type_C != -1)
     {
-        CT_data = beta == 1.f ? C_data : scale_C_wq(C_data, beta, 0);
-        if (CT_data.empty())
-            return -100;
+        if (beta == 1.f)
+        {
+            CT_data = C_data;
+        }
+        else
+        {
+            Mat C2;
+            C2.create_like(C_data);
+            if (C2.empty())
+                return -100;
+
+            const int size = C_data.w * C_data.h;
+            for (int i = 0; i < size; i++)
+                C2[i] = C_data[i] * beta;
+
+            CT_data = C2;
+        }
 
         if (opt.lightmode)
             C_data.release();
@@ -6013,9 +6033,16 @@ int Gemm_x86::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector<
 
     if (!constantC && broadcast_type_C != -1 && beta != 1.f)
     {
-        C = scale_C_wq(C, beta, opt.workspace_allocator);
-        if (C.empty())
+        Mat C2;
+        C2.create_like(C, opt.workspace_allocator);
+        if (C2.empty())
             return -100;
+
+        const int size = C.w * C.h;
+        for (int i = 0; i < size; i++)
+            C2[i] = C[i] * beta;
+
+        C = C2;
     }
 
     const int outw = output_transpose ? M : N;
@@ -6054,7 +6081,7 @@ int Gemm_x86::create_pipeline_wq_int8(const Option& opt)
     const int block_size = weight_block_size ? weight_block_size : K;
     const int block_count = (K - 1) / block_size + 1;
 
-    // match pack_B_tile_wq_int8 when reserving space for activation shifts
+    // reserve space for activation shifts in packed int8 and int4 weights
     bool has_a_shift = false;
 #if __AVX512F__
 #if __AVX512VNNI__
@@ -6076,7 +6103,7 @@ int Gemm_x86::create_pipeline_wq_int8(const Option& opt)
 #endif // !__AVXVNNIINT8__
 #endif // __AVX512F__
     const int shift_count = has_a_shift && block_size >= 4 ? K / block_size + (K % block_size >= 4) : 0;
-    const int BT_hstep = (int)alignSize(K, 4) + shift_count * 4;
+    const int BT_hstep = (int)alignSize(B_data.w, 4) + shift_count * 4;
 
     int TILE_M, TILE_N, TILE_K;
     get_optimal_tile_mnk_wq_int8(0, N, K, block_size, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, opt.num_threads);
@@ -6103,7 +6130,10 @@ int Gemm_x86::create_pipeline_wq_int8(const Option& opt)
         Mat BT_tile = BT_data.row_range(j, max_jj);
         Mat BT_descales_tile = BT_data_descales.row_range(j, max_jj);
 
-        pack_B_tile_wq_int8(B_data, B_scales, BT_tile, BT_descales_tile, j, max_jj, K, block_size, weight_scale_type);
+        if (weight_bits == 4)
+            pack_B_tile_wq_int4(B_data, B_scales, BT_tile, BT_descales_tile, j, max_jj, K, block_size, weight_scale_type);
+        else
+            pack_B_tile_wq_int8(B_data, B_scales, BT_tile, BT_descales_tile, j, max_jj, K, block_size, weight_scale_type);
     }
 
     if (opt.lightmode)
@@ -6137,6 +6167,7 @@ struct gemm_x86_wq_int8_omp_args
     int TILE_N;
     int TILE_K;
     int block_size;
+    int weight_bits;
     int broadcast_type_C;
     int transA;
     int rotation;
@@ -6146,7 +6177,7 @@ struct gemm_x86_wq_int8_omp_args
     int output_elemtype;
 };
 
-static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descales, const Mat& input_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int N, int K, int block_size, int transA, int rotation, int output_transpose, float alpha, float beta, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, int output_elemtype, const Option& opt)
+static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descales, const Mat& input_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int N, int K, int block_size, int weight_bits, int transA, int rotation, int output_transpose, float alpha, float beta, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, int output_elemtype, const Option& opt)
 {
     const int nT = opt.num_threads;
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h) * A.elempack;
@@ -6180,7 +6211,7 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
     if (topT.empty())
         return -100;
 
-    const struct gemm_x86_wq_int8_omp_args args = {TILE_M, TILE_N, TILE_K, block_size, broadcast_type_C, transA, rotation, output_transpose, alpha, beta, output_elemtype};
+    const struct gemm_x86_wq_int8_omp_args args = {TILE_M, TILE_N, TILE_K, block_size, weight_bits, broadcast_type_C, transA, rotation, output_transpose, alpha, beta, output_elemtype};
 
     if (nT > nn_M)
     {
@@ -6231,6 +6262,7 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
             const int TILE_N = args.TILE_N;
             const int TILE_K = args.TILE_K;
             const int block_size = args.block_size;
+            const int weight_bits = args.weight_bits;
             const int broadcast_type_C = args.broadcast_type_C;
             const int output_transpose = args.output_transpose;
             const float alpha = args.alpha;
@@ -6259,7 +6291,10 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
                 Mat AT_tile(max_kk, tile_m, AT_channel.row<signed char>(k), (size_t)1u);
                 Mat AT_descales_tile(local_block_count, tile_m, AT_descales_channel.row<float>(k / block_size), (size_t)4u);
 
-                gemm_transB_packed_tile_wq_int8(AT_tile, AT_descales_tile, BT_tile, BT_descales_tile, topT_tile, max_ii, max_jj, k, max_kk, block_size);
+                if (weight_bits == 4)
+                    gemm_transB_packed_tile_wq_int4(AT_tile, AT_descales_tile, BT_tile, BT_descales_tile, topT_tile, max_ii, max_jj, k, max_kk, block_size);
+                else
+                    gemm_transB_packed_tile_wq_int8(AT_tile, AT_descales_tile, BT_tile, BT_descales_tile, topT_tile, max_ii, max_jj, k, max_kk, block_size);
             }
 
             unpack_output_tile_wq_int8(topT_tile, C, top_blob, broadcast_type_C, i, max_ii, j, max_jj, alpha, beta, output_elemtype, output_transpose);
@@ -6280,6 +6315,7 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
             const int TILE_N = args.TILE_N;
             const int TILE_K = args.TILE_K;
             const int block_size = args.block_size;
+            const int weight_bits = args.weight_bits;
             const int broadcast_type_C = args.broadcast_type_C;
             const int transA = args.transA;
             const int rotation = args.rotation;
@@ -6327,7 +6363,10 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
                     Mat AT_tile(max_kk, tile_m, AT_channel.row<signed char>(k), (size_t)1u);
                     Mat AT_descales_tile(local_block_count, tile_m, AT_descales_channel.row<float>(k / block_size), (size_t)4u);
 
-                    gemm_transB_packed_tile_wq_int8(AT_tile, AT_descales_tile, BT_tile, BT_descales_tile, topT_tile, max_ii, max_jj, k, max_kk, block_size);
+                    if (weight_bits == 4)
+                        gemm_transB_packed_tile_wq_int4(AT_tile, AT_descales_tile, BT_tile, BT_descales_tile, topT_tile, max_ii, max_jj, k, max_kk, block_size);
+                    else
+                        gemm_transB_packed_tile_wq_int8(AT_tile, AT_descales_tile, BT_tile, BT_descales_tile, topT_tile, max_ii, max_jj, k, max_kk, block_size);
                 }
 
                 unpack_output_tile_wq_int8(topT_tile, C, top_blob, broadcast_type_C, i, max_ii, j, max_jj, alpha, beta, output_elemtype, output_transpose);
@@ -6418,7 +6457,7 @@ int Gemm_x86::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
     if (top_blob.empty())
         return -100;
 
-    int ret = gemm_BT_x86_wq_int8(A, BT_data, BT_data_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, block_size, transA, weight_rotation, output_transpose, alpha, beta,
+    int ret = gemm_BT_x86_wq_int8(A, BT_data, BT_data_descales, B_data_input_scales, C, top_blob, broadcast_type_C, N, K, block_size, weight_bits, transA, weight_rotation, output_transpose, alpha, beta,
                                   constant_TILE_M, constant_TILE_N, constant_TILE_K, output_elemtype, opt);
     if (ret != 0)
         return ret;

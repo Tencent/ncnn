@@ -22,14 +22,16 @@ layout(constant_id = 2) const int transA = 0;
 layout(constant_id = 3) const int output_transpose = 0;
 layout(constant_id = 4) const int weight_bits = 8;
 layout(constant_id = 5) const int block_size = 0;
-layout(constant_id = 6) const int fp16_descales = 0;
+layout(constant_id = 6) const int descale_type = 0;
 layout(constant_id = 7) const int has_input_scale = 0;
-layout(constant_id = 8) const int CM_M = 16;
-layout(constant_id = 9) const int CM_N = 16;
-layout(constant_id = 10) const int CM_K = 16;
-layout(constant_id = 11) const int subgroup_size = 32;
-layout(constant_id = 12) const int UNROLL_SG_M = 2;
-layout(constant_id = 13) const int UNROLL_SG_N = 2;
+layout(constant_id = 8) const int group_size = 0;
+layout(constant_id = 9) const int scale_fp32 = 0;
+layout(constant_id = 10) const int CM_M = 16;
+layout(constant_id = 11) const int CM_N = 16;
+layout(constant_id = 12) const int CM_K = 16;
+layout(constant_id = 13) const int subgroup_size = 32;
+layout(constant_id = 14) const int UNROLL_SG_M = 2;
+layout(constant_id = 15) const int UNROLL_SG_N = 2;
 
 const int CM_K4 = CM_K / 4;
 
@@ -55,24 +57,31 @@ layout(push_constant) uniform parameter
     int B_rows;
 } p;
 
-shared uvec2 tmp_a[UNROLL_SG_M * CM_M * CM_K4];
-shared uvec2 tmp_b[UNROLL_SG_N * CM_N * CM_K4];
-shared float tmp_out[CM_M * CM_N];
-
-float load_a(int m, int k)
+// per-channel multipliers, 16 codebook entries and relative group scales
+ivec4 decode_codebook(uint v, int n, int k)
 {
-    if (m >= p.M || k >= p.K)
-        return 0.f;
+    const int g = n * (p.K / group_size) + k / group_size;
+    const int offset = p.B_rows + 16;
+    float scale;
+    if (scale_fp32 == 1)
+    {
+        scale = uintBitsToFloat(B_descales_data[offset + g]);
+    }
+    else
+    {
+        const uint s = bitfieldExtract(B_descales_data[offset + g / 4], (g % 4) * 8, 8);
+        const int e = int(s >> 3) & 15;
+        const int m = int(s) & 7;
+        scale = e == 0 ? float(m) / 512.f : float((8 + m) << e) / 1024.f;
+        if ((s & 128u) != 0u)
+            scale = -scale;
+    }
 
-    const float scale = has_input_scale == 1 ? input_scales_data[k] : 1.f;
-    const int row = transA == 1 ? k : m;
-    const int col = transA == 1 ? m : k;
-    if (p.A_elempack == 1)
-        return float(buffer_ld1(A_blob_data, row * p.A_hstep + col)) * scale;
+    vec4 levels;
+    for (int i = 0; i < 4; i++)
+        levels[i] = uintBitsToFloat(B_descales_data[p.B_rows + int(bitfieldExtract(v, i * 4, 4))]);
 
-    const int index = p.A_elempack == 4 ? ((row >> 2) * p.A_hstep + col) * 4 + (row & 3)
-                                        : (row / p.A_elempack * p.A_hstep + col) * p.A_elempack + row % p.A_elempack;
-    return float(buffer_ld1(A_blob_data, index)) * scale;
+    return ivec4(clamp(roundEven(levels * scale), -127.f, 127.f));
 }
 
 vec4 load_b4(int n, int k)
@@ -95,6 +104,16 @@ vec4 load_b4(int n, int k)
         if (shift + 4 * weight_bits > 32 && word + 1 < p.B_hstep)
             packed |= B_blob_data[index + 1] << (32 - shift);
 
+        if (group_size != 0)
+            return vec4(decode_codebook(packed, n, k));
+
+        if (descale_type == 2)
+        {
+            const int g = (n * (p.K / 32) + k / 32) * 2;
+            const vec4 codes = vec4(bitfieldExtract(packed, 0, 4), bitfieldExtract(packed, 4, 4), bitfieldExtract(packed, 8, 4), bitfieldExtract(packed, 12, 4));
+            return codes * uintBitsToFloat(B_descales_data[g]) - uintBitsToFloat(B_descales_data[g + 1]);
+        }
+
         q = vec4(bitfieldExtract(int(packed), 0, weight_bits),
                  bitfieldExtract(int(packed), weight_bits, weight_bits),
                  bitfieldExtract(int(packed), 2 * weight_bits, weight_bits),
@@ -106,10 +125,30 @@ vec4 load_b4(int n, int k)
     {
         const int groups = (p.K - 1) / block_size + 1;
         const int g = n * groups + k / block_size;
-        const float d = fp16_descales == 1 ? unpackHalf2x16(B_descales_data[g / 2])[g % 2] : uintBitsToFloat(B_descales_data[g]);
+        const float d = descale_type == 1 ? unpackHalf2x16(B_descales_data[g / 2])[g % 2] : uintBitsToFloat(B_descales_data[g]);
         q *= d;
     }
     return q;
+}
+
+shared uvec2 tmp_a[UNROLL_SG_M * CM_M * CM_K4];
+shared uvec2 tmp_b[UNROLL_SG_N * CM_N * CM_K4];
+shared float tmp_out[CM_M * CM_N];
+
+float load_a(int m, int k)
+{
+    if (m >= p.M || k >= p.K)
+        return 0.f;
+
+    const float scale = has_input_scale == 1 ? input_scales_data[k] : 1.f;
+    const int row = transA == 1 ? k : m;
+    const int col = transA == 1 ? m : k;
+    if (p.A_elempack == 1)
+        return float(buffer_ld1(A_blob_data, row * p.A_hstep + col)) * scale;
+
+    const int index = p.A_elempack == 4 ? ((row >> 2) * p.A_hstep + col) * 4 + (row & 3)
+                                        : (row / p.A_elempack * p.A_hstep + col) * p.A_elempack + row % p.A_elempack;
+    return float(buffer_ld1(A_blob_data, index)) * scale;
 }
 
 float load_c(int m, int n)

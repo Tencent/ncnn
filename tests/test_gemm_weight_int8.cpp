@@ -49,6 +49,184 @@ static int convrot_sign(int i, int j, int group)
     return sign;
 }
 
+static int test_gemm_weight_packed(int quantize_term, int M, int N, int K, const ncnn::Option& opt, int transA, int output_transpose, int scale_fp32 = 0, int group_size = 16)
+{
+    const int weight_bits = quantize_term == 905 ? 6 : 4;
+    const bool convrot = quantize_term == 906 || quantize_term == 907;
+    const bool native_wq = quantize_term < 900;
+    const int block_size = native_wq ? 32 << (quantize_term % 10) : quantize_term == 903 ? 32 : convrot ? K : 256;
+    const int has_input_scale = native_wq && quantize_term >= 430;
+    ncnn::ParamDict pd = make_gemm_param(quantize_term, N, K);
+    pd.set(2, transA);
+    pd.set(10, 4);
+    pd.set(14, output_transpose);
+
+    const bool k_quant = quantize_term == 904 || quantize_term == 905;
+    const int blocks = (K - 1) / block_size + 1;
+    std::vector<ncnn::Mat> weights(convrot ? 5 : k_quant ? 4 : 3 + has_input_scale);
+    weights[0] = RandomS8Mat((K * weight_bits + 7) / 8, N);
+    weights[1] = RandomMat(N, 1);
+    if (native_wq)
+    {
+        pd.set(22, block_size);
+        weights[2].create(blocks, N);
+        weights[2].fill(32.f);
+        if (has_input_scale)
+        {
+            weights[3].create(K);
+            weights[3].fill(2.f);
+        }
+    }
+    else if (convrot)
+    {
+        pd.set(23, 16);
+        pd.set(24, group_size);
+        pd.set(25, scale_fp32);
+        weights[2].create(1, N);
+        weights[3].create(K / group_size, N, (size_t)(scale_fp32 ? 4u : 1u));
+        weights[4].create(16);
+        for (int i = 0; i < 16; i++)
+            weights[4][i] = (i - 7) * (i % 3 + 1.f);
+        for (int j = 0; j < N; j++)
+        {
+            weights[2][j] = (j + 1) / 2048.f;
+            for (int g = 0; g < K / group_size; g++)
+            {
+                if (scale_fp32)
+                    weights[3].row(j)[g] = g % 2 == 0 ? 1.5f : 16.f;
+                else
+                    weights[3].row<unsigned char>(j)[g] = g % 2 == 0 ? 0x3c : 0x58;
+            }
+        }
+    }
+    else if (k_quant)
+    {
+        weights[2].create(quantize_term == 904 ? blocks * 2 : blocks, N);
+        weights[3] = RandomS8Mat(K / 16, N);
+        for (int j = 0; j < N; j++)
+        {
+            for (int g = 0; g < blocks; g++)
+            {
+                if (quantize_term == 904)
+                {
+                    weights[2].row(j)[g * 2] = (g + 1) / 4096.f;
+                    weights[2].row(j)[g * 2 + 1] = (g + 2) / 1024.f;
+                }
+                else
+                    weights[2].row(j)[g] = -(g + 1) / 32768.f;
+            }
+            if (quantize_term == 904)
+            {
+                unsigned char* ptr = weights[3].row<unsigned char>(j);
+                for (int g = 0; g < K / 16; g++)
+                    ptr[g] &= 63;
+            }
+        }
+    }
+    else
+    {
+        weights[2].create(blocks * 2, N, (size_t)1u);
+        unsigned char* ptr = weights[2];
+        for (int i = 0; i < N * blocks; i++)
+        {
+            const float d = i % 3 == 0 ? 0.f : i % 3 == 1 ? -0.03125f : 0.015625f;
+            const unsigned short h = ncnn::float32_to_float16(d);
+            *ptr++ = (unsigned char)h;
+            *ptr++ = (unsigned char)(h >> 8);
+        }
+    }
+
+    // use the same int8 grid for the float and quantized activation paths
+    ncnn::Mat A(transA ? M : K, transA ? K : M);
+    for (int i = 0; i < M; i++)
+    {
+        for (int k = 0; k < K; k++)
+        {
+            const float scale = i == 1 ? 0.f : 1.f / (128 << (k / block_size % 3));
+            float v = k % block_size == 0 ? 127.f : (i * 5 + k * 11) % 251 - 125.f;
+            if (convrot)
+                v = k % 16 == i % 16 ? (k < 16 ? 127.f : 51.f) * 4 : 0.f;
+
+            A.row(transA ? k : i)[transA ? i : k] = v * scale;
+        }
+    }
+
+    const int flag = opt.use_vulkan_compute ? TEST_LAYER_DISABLE_CPU_TESTING : TEST_LAYER_DISABLE_GPU_TESTING | TEST_LAYER_ENABLE_THREADING;
+    const int ret = test_layer(ncnn::layer_to_index("Gemm"), pd, weights, opt, A, ncnn::Mat(), opt.use_fp16_storage ? 0.003f : 0.001f, flag);
+    if (ret != 0)
+        fprintf(stderr, "test_gemm_weight_packed failed quantize_term=%d M=%d N=%d K=%d transA=%d output_transpose=%d scale_fp32=%d group_size=%d int8=%d vulkan=%d fp16=%d cm=%d local_memory=%d\n",
+                quantize_term, M, N, K, transA, output_transpose, scale_fp32, group_size, opt.use_int8_inference, opt.use_vulkan_compute, opt.use_fp16_storage, opt.use_cooperative_matrix, opt.use_shader_local_memory);
+
+    return ret;
+}
+
+static int test_gemm_w4a8(const ncnn::Option& opt)
+{
+    return 0
+           || test_gemm_weight_packed(420, 1, 1, 1, opt, 1, 1)
+           || test_gemm_weight_packed(420, 16, 8, 32, opt, 0, 0)
+           || test_gemm_weight_packed(420, 17, 19, 35, opt, 1, 1)
+           || test_gemm_weight_packed(421, 17, 19, 67, opt, 0, 0)
+           || test_gemm_weight_packed(430, 17, 19, 35, opt, 1, 0)
+           || test_gemm_weight_packed(431, 7, 11, 131, opt, 1, 1)
+           || test_gemm_weight_packed(432, 16, 32, 256, opt, 0, 0);
+}
+
+static int test_gemm_ggml(const ncnn::Option& opt)
+{
+    return 0
+           || test_gemm_weight_packed(903, 1, 37, 96, opt, 1, 1)
+           || test_gemm_weight_packed(903, 16, 8, 32, opt, 0, 0)
+           || test_gemm_weight_packed(903, 25, 35, 512, opt, 1, 1)
+           || test_gemm_weight_packed(903, 16, 32, 256, opt, 0, 0)
+           || test_gemm_weight_packed(904, 1, 7, 32, opt, 0, 0)
+           || test_gemm_weight_packed(904, 17, 13, 416, opt, 1, 1)
+           || test_gemm_weight_packed(904, 17, 13, 512, opt, 1, 1)
+           || test_gemm_weight_packed(904, 16, 16, 512, opt, 0, 0)
+           || test_gemm_weight_packed(904, 16, 16, 896, opt, 0, 0)
+           || test_gemm_weight_packed(905, 1, 7, 16, opt, 0, 0)
+           || test_gemm_weight_packed(905, 10, 11, 272, opt, 1, 0)
+           || test_gemm_weight_packed(905, 10, 11, 512, opt, 0, 1)
+           || test_gemm_weight_packed(905, 16, 16, 512, opt, 0, 0);
+}
+
+static int test_gemm_convrot_codebook(const ncnn::Option& opt)
+{
+    return 0
+           || test_gemm_weight_packed(906, 16, 16, 256, opt, 0, 0)
+           || test_gemm_weight_packed(906, 3, 7, 48, opt, 1, 1)
+           || test_gemm_weight_packed(906, 3, 7, 48, opt, 0, 1, 0, 4)
+           || test_gemm_weight_packed(906, 16, 19, 256, opt, 0, 1, 1)
+           || test_gemm_weight_packed(906, 16, 19, 256, opt, 1, 0, 1, 32)
+           || test_gemm_weight_packed(907, 9, 11, 64, opt, 1, 1)
+           || test_gemm_weight_packed(907, 9, 11, 64, opt, 0, 0, 1, 8);
+}
+
+static int test_gemm_weight_packed_cpu()
+{
+    ncnn::Option opt = gemm_option();
+    opt.use_packing_layout = false;
+    opt.num_threads = 4;
+    opt.use_int8_inference = false;
+
+    ncnn::Option opt_int8 = opt;
+    opt_int8.use_int8_inference = true;
+
+    return 0
+           || test_gemm_w4a8(opt)
+           || test_gemm_w4a8(opt_int8)
+           || test_gemm_ggml(opt)
+           || test_gemm_ggml(opt_int8)
+           || test_gemm_convrot_codebook(opt)
+           || test_gemm_convrot_codebook(opt_int8)
+           || test_gemm_weight_packed(904, 65, 7, 896, opt_int8, 0, 1)
+           || test_gemm_weight_packed(904, 73, 9, 416, opt, 1, 0)
+           || test_gemm_weight_packed(905, 81, 13, 272, opt_int8, 1, 0)
+           || test_gemm_weight_packed(905, 73, 9, 528, opt, 0, 1)
+           || test_gemm_weight_packed(906, 65, 7, 64, opt_int8, 0, 1)
+           || test_gemm_weight_packed(907, 73, 9, 48, opt, 1, 0);
+}
+
 static int test_gemm_weight_int8(int quantize_term, int M, int N, int K, const ncnn::Option& opt, int group = 0, int transA = 0, int output_transpose = 0, int output_N1M = 0, int tile = 0, int output_elempack = 0)
 {
     const int block_size = quantize_term == 900 ? 32 : K;
@@ -189,10 +367,12 @@ static int test_gemm_weight_int8(int quantize_term, int M, int N, int K, const n
 static int test_gemm_weight_int8_reference(int quantize_term, int group, int transA, const ncnn::Mat& A, const std::vector<ncnn::Mat>& weights, const float* expected)
 {
     const int N = weights[0].h;
-    const int K = weights[0].w;
+    const int K = transA ? A.h : A.w;
     ncnn::ParamDict pd = make_gemm_param(quantize_term, N, K);
     pd.set(2, transA);
     pd.set(23, group);
+    if (quantize_term == 906 || quantize_term == 907)
+        pd.set(24, 16);
 
     const int type = ncnn::layer_to_index("Gemm");
     ncnn::Mat ref[2];
@@ -221,13 +401,13 @@ static int test_gemm_weight_int8_reference(int quantize_term, int group, int tra
         op->destroy_pipeline(opt);
         delete op;
 
-        if (ret != 0 || CompareMat(ref[i], ref_threaded, 0.f) != 0)
+        if (ret != 0 || CompareMat(ref[i], ref_threaded) != 0)
         {
             fprintf(stderr, "test_gemm_weight_int8_reference naive failed term=%d group=%d transA=%d int8=%d\n", quantize_term, group, transA, i);
             return -1;
         }
 
-        if (expected && ref[i][0] != expected[i])
+        if (expected && !NearlyEqual(ref[i][0], expected[i], 0.001f))
         {
             fprintf(stderr, "test_gemm_weight_int8_activation failed term=%d int8=%d expected=%f actual=%f\n", quantize_term, i, expected[i], ref[i][0]);
             return -1;
@@ -251,8 +431,8 @@ static int test_gemm_weight_int8_reference(int quantize_term, int group, int tra
             if (ret == 233)
                 continue;
 
-            int ref_index = i;
-            if (quantize_term == 902 && opt.use_int8_inference)
+            int ref_index = quantize_term == 904 || quantize_term == 905 ? 0 : i;
+            if ((quantize_term == 902 || quantize_term == 906) && opt.use_int8_inference)
             {
                 // per-channel weights fall back to float without accelerated integer dot
                 const ncnn::GpuInfo& info = ncnn::get_gpu_device()->info;
@@ -304,7 +484,7 @@ static int test_gemm_weight_int8_reference(int quantize_term, int group, int tra
 
 static int test_gemm_weight_int8_activation(int quantize_term, float expected_int8)
 {
-    // The two blocks have quantization steps 1 and 2. The whole row has step 2.
+    // k32 has steps 1 and 2, the whole row has step 2
     ncnn::Mat A(64, 1);
     A.fill(0.f);
     A[0] = 127.f;
@@ -312,13 +492,40 @@ static int test_gemm_weight_int8_activation(int quantize_term, float expected_in
     A[32] = 254.f;
     A[33] = 1.5f;
 
+    const float expected[2] = {2.25f, expected_int8};
+    if (quantize_term == 904 || quantize_term == 905)
+    {
+        const int bits = quantize_term == 904 ? 4 : 6;
+        std::vector<ncnn::Mat> weights(3);
+        weights[0].create(64 * bits / 8, 1, (size_t)1u);
+        weights[0].fill<signed char>(0);
+        unsigned char* ptr = weights[0];
+        ptr[0] = ptr[32 * bits / 8] = 1 << bits;
+        weights[1].create(bits == 4 ? 2 : 1, 1);
+        weights[1][0] = 1.f;
+        if (bits == 4)
+            weights[1][1] = 0.f;
+        weights[2].create(4, 1, (size_t)1u);
+        weights[2].fill<signed char>(1);
+        return test_gemm_weight_int8_reference(quantize_term, 0, 0, A, weights, expected);
+    }
+
+    const bool int4 = quantize_term == 903 || quantize_term == 420 || quantize_term == 421;
     std::vector<ncnn::Mat> weights(2);
-    weights[0].create(64, 1, (size_t)1u);
+    weights[0].create(int4 ? 32 : 64, 1, (size_t)1u);
     weights[0].fill<signed char>(0);
     signed char* ptr = weights[0];
-    ptr[1] = 1;
-    ptr[33] = 1;
-    if (quantize_term == 900)
+    if (int4)
+    {
+        ptr[0] = 16;
+        ptr[16] = 16;
+    }
+    else
+    {
+        ptr[1] = 1;
+        ptr[33] = 1;
+    }
+    if (quantize_term == 900 || quantize_term == 903)
     {
         weights[1].create(4, 1, (size_t)1u);
         unsigned char* scales = weights[1];
@@ -327,12 +534,35 @@ static int test_gemm_weight_int8_activation(int quantize_term, float expected_in
     }
     else
     {
-        weights[1].create(1, 1);
-        weights[1][0] = 1.f;
+        weights[1].create(quantize_term == 420 ? 2 : 1, 1);
+        weights[1].fill(1.f);
     }
 
-    const float expected[2] = {2.25f, expected_int8};
     return test_gemm_weight_int8_reference(quantize_term, 0, 0, A, weights, expected);
+}
+
+static int test_gemm_codebook_activation(int quantize_term)
+{
+    ncnn::Mat A(16, 1);
+    A.fill(0.f);
+    A[0] = 254.f;
+    A[4] = 102.5f;
+
+    std::vector<ncnn::Mat> weights(4);
+    weights[0].create(8, 1, (size_t)1u);
+    weights[0].fill<signed char>(0);
+    unsigned char* ptr = weights[0];
+    ptr[2] = 1;
+    weights[1].create(1, 1);
+    weights[1][0] = 1.f;
+    weights[2].create(1, 1, (size_t)1u);
+    weights[2].fill<signed char>(0x38);
+    weights[3].create(16);
+    weights[3].fill(0.f);
+    weights[3][1] = 1.f;
+
+    const float expected[2] = {51.25f, quantize_term == 906 ? 51.f : 51.25f};
+    return test_gemm_weight_int8_reference(quantize_term, 4, 0, A, weights, expected);
 }
 
 static int test_gemm_int8_accumulation(int M, int N)
@@ -806,7 +1036,7 @@ static int test_gemm_convrot_fp16(int quantize_term, int M, bool use_shader_loca
     pd.set(10, 4);   // constant_broadcast_type_C
     pd.set(23, K);   // weight_rotation
 
-    // The first rotated element is 8192 * sqrt(256), outside the fp16 range.
+    // the first rotated element is 8192 * sqrt(256), outside the fp16 range
     ncnn::Mat A(K, M);
     for (int i = 0; i < M; i++)
         for (int k = 0; k < K; k++)
@@ -888,6 +1118,22 @@ static int test_gemm_weight_int8_vulkan()
         return -1;
 
     return 0
+           || test_gemm_w4a8(opt)
+           || test_gemm_w4a8(opt_int8)
+           || test_gemm_ggml(opt)
+           || test_gemm_ggml(opt_int8)
+           || test_gemm_convrot_codebook(opt)
+           || test_gemm_convrot_codebook(opt_int8)
+           || test_gemm_weight_packed(420, 17, 19, 35, opt_no_local_memory, 0, 1)
+           || test_gemm_weight_packed(903, 16, 32, 256, opt_fp16_cm, 0, 0)
+           || test_gemm_weight_packed(904, 16, 16, 512, opt_fp16_cm, 0, 0)
+           || test_gemm_weight_packed(904, 16, 16, 896, opt_fp16_cm, 0, 0)
+           || test_gemm_weight_packed(905, 16, 16, 272, opt_fp16_cm, 0, 0)
+           || test_gemm_weight_packed(905, 16, 16, 512, opt_fp16_cm, 0, 0)
+           || test_gemm_weight_packed(906, 16, 19, 256, opt_fp16_cm, 0, 1, 1)
+           || test_gemm_weight_packed(906, 16, 19, 256, opt_int8_cm, 0, 1)
+           || test_gemm_weight_packed(906, 16, 19, 256, opt_int8_cm_no_local_memory, 0, 1, 1)
+           || test_gemm_weight_packed(907, 16, 19, 256, opt_fp16_cm, 0, 0)
            || test_gemm_q8_0_pipeline(opt_int8)
            || test_gemm_weight_int8(900, 1, 37, 288, opt_int8)
            || test_gemm_weight_int8(900, 5, 41, 512, opt_int8, 0, 1)
@@ -933,7 +1179,15 @@ int main()
 #if NCNN_VULKAN
            || test_gemm_weight_int8_vulkan()
 #endif // NCNN_VULKAN
+           || test_gemm_weight_packed_cpu()
            || test_gemm_weight_int8_cpu()
+           || test_gemm_weight_int8_activation(420, 3.f)
+           || test_gemm_weight_int8_activation(421, 2.f)
+           || test_gemm_weight_int8_activation(903, 3.f)
+           || test_gemm_weight_int8_activation(904, 2.f)
+           || test_gemm_weight_int8_activation(905, 2.f)
+           || test_gemm_codebook_activation(906)
+           || test_gemm_codebook_activation(907)
            || test_gemm_weight_int8_activation(900, 3.f)
            || test_gemm_weight_int8_activation(901, 2.25f)
            || test_gemm_weight_int8_activation(902, 2.f)

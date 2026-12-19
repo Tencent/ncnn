@@ -221,6 +221,15 @@ static int test_multiheadattention_block_quant(const ncnn::ParamDict& pd, const 
     if (bits == 8)
         return test_layer("MultiHeadAttention", pd, weights, inputs, top_blob_count, 0.001f, TEST_LAYER_DISABLE_GPU_TESTING | TEST_LAYER_ENABLE_THREADING);
 
+    if (bits == 4)
+    {
+        ncnn::ParamDict pd_w4a8 = pd;
+        pd_w4a8.set(18, pd.get(18, 0) + 20);
+        int ret = test_layer("MultiHeadAttention", pd_w4a8, weights, inputs, top_blob_count, 0.001f, TEST_LAYER_DISABLE_GPU_TESTING | TEST_LAYER_ENABLE_THREADING);
+        if (ret != 0)
+            return ret;
+    }
+
     ncnn::ParamDict ref_pd = pd;
     ref_pd.set(18, 0);
 
@@ -244,14 +253,12 @@ static int test_multiheadattention_block_quant(const ncnn::ParamDict& pd, const 
     return 0;
 }
 
-static int test_multiheadattention_block_quant(int qdim, int kdim, int vdim, int embed_dim, int num_heads, int bits, int block_size, int attn_mask, int has_input_scale, int zero_input_group = 0)
+static int test_multiheadattention_block_quant(int qdim, int kdim, int vdim, int embed_dim, int num_heads, int bits, int block_size, int attn_mask, int has_input_scale, int zero_input_group = 0, int src_seqlen = 5, int dst_seqlen = 6)
 {
     std::vector<ncnn::Mat> weights;
     std::vector<ncnn::Mat> ref_weights;
     make_mha_weights(qdim, kdim, vdim, embed_dim, bits, block_size, has_input_scale, weights, ref_weights);
 
-    const int src_seqlen = 5;
-    const int dst_seqlen = 6;
     std::vector<ncnn::Mat> as(3);
     if (bits == 8)
     {
@@ -302,7 +309,7 @@ static int test_multiheadattention_block_quant(int qdim, int kdim, int vdim, int
     const int ret = test_multiheadattention_block_quant(pd, weights, ref_weights, as, 1, bits);
     if (ret != 0)
     {
-        fprintf(stderr, "test_multiheadattention_block_quant failed qdim=%d kdim=%d vdim=%d embed_dim=%d heads=%d bits=%d block=%d mask=%d input_scale=%d zero=%d\n", qdim, kdim, vdim, embed_dim, num_heads, bits, block_size, attn_mask, has_input_scale, zero_input_group);
+        fprintf(stderr, "test_multiheadattention_block_quant failed qdim=%d kdim=%d vdim=%d embed_dim=%d heads=%d bits=%d block=%d mask=%d input_scale=%d zero=%d src_seqlen=%d dst_seqlen=%d\n", qdim, kdim, vdim, embed_dim, num_heads, bits, block_size, attn_mask, has_input_scale, zero_input_group, src_seqlen, dst_seqlen);
     }
 
     return ret;
@@ -503,11 +510,13 @@ static int test_multiheadattention_block_quant_0()
 {
     return 0
            || test_multiheadattention_block_quant(13, 9, 11, 8, 2, 4, 32, 0, 0)
+           || test_multiheadattention_block_quant(35, 33, 31, 32, 4, 4, 32, 1, 1)
            || test_multiheadattention_block_quant(10, 10, 10, 8, 2, 6, 64, 1, 0)
            || test_multiheadattention_block_quant(12, 7, 9, 8, 2, 8, 128, 0, 0)
            || test_multiheadattention_block_quant(35, 33, 31, 32, 4, 8, 32, 1, 0)
            || test_multiheadattention_block_quant(65, 33, 49, 64, 4, 8, 64, 0, 1)
-           || test_multiheadattention_block_quant(129, 129, 129, 128, 8, 8, 128, 1, 1, 1);
+           || test_multiheadattention_block_quant(129, 129, 129, 128, 8, 8, 128, 1, 1, 1)
+           || test_multiheadattention_block_quant(17, 19, 15, 16, 2, 4, 32, 1, 1, 0, 35, 17);
 }
 
 static int test_multiheadattention_block_quant_1()

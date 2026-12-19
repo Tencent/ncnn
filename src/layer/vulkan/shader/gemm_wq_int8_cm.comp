@@ -25,6 +25,8 @@ layout(constant_id = 3) const int CM_M = 16;
 layout(constant_id = 4) const int CM_N = 16;
 layout(constant_id = 5) const int CM_K = 32;
 layout(constant_id = 6) const int subgroup_size = 32;
+layout(constant_id = 7) const int group_size = 0;
+layout(constant_id = 8) const int scale_fp32 = 0;
 
 const int CM_K4 = CM_K / 4;
 #if ncnn_VK_KHR_cooperative_matrix
@@ -36,7 +38,7 @@ const int CM_K4p = CM_K4;
 layout(binding = 0) readonly buffer A_int8_blob { sint8vec4 A_int8_data[]; };
 layout(binding = 1) readonly buffer B_int8_blob { sint8vec4 B_int8_data[]; };
 layout(binding = 2) readonly buffer A_descales_blob { float A_descales_data[]; };
-layout(binding = 3) readonly buffer B_descales_blob { float B_descales_data[]; };
+layout(binding = 3) readonly buffer B_descales_blob { uint B_descales_data[]; };
 layout(binding = 4) readonly buffer C_blob { sfp C_blob_data[]; };
 layout(binding = 5) writeonly buffer top_blob { sfp top_blob_data[]; };
 
@@ -51,6 +53,42 @@ layout(push_constant) uniform parameter
     int N_offset;
     int B_rows;
 } p;
+
+// per-channel multipliers, 16 codebook entries and relative group scales
+ivec4 decode_codebook(uint v, int n, int k)
+{
+    const int g = n * (p.K4 * 4 / group_size) + k * 4 / group_size;
+    const int offset = p.B_rows + 16;
+    float scale;
+    if (scale_fp32 == 1)
+    {
+        scale = uintBitsToFloat(B_descales_data[offset + g]);
+    }
+    else
+    {
+        const uint s = bitfieldExtract(B_descales_data[offset + g / 4], (g % 4) * 8, 8);
+        const int e = int(s >> 3) & 15;
+        const int m = int(s) & 7;
+        scale = e == 0 ? float(m) / 512.f : float((8 + m) << e) / 1024.f;
+        if ((s & 128u) != 0u)
+            scale = -scale;
+    }
+
+    vec4 levels;
+    for (int i = 0; i < 4; i++)
+        levels[i] = uintBitsToFloat(B_descales_data[p.B_rows + int(bitfieldExtract(v, i * 4, 4))]);
+
+    return ivec4(clamp(roundEven(levels * scale), -127.f, 127.f));
+}
+
+int load_b_int8(int n, int k)
+{
+    if (group_size == 0)
+        return i8buffer_sm4(B_int8_data, n * p.K4 + k);
+
+    const uint v = uint(i8buffer_sm4(B_int8_data, n * ((p.K4 + 1) / 2) + k / 2)) >> ((k % 2) * 16);
+    return packInt4x8(decode_codebook(v, n, k));
+}
 
 shared int tmp_a[CM_M * CM_K4p];
 shared int tmp_b[CM_N * CM_K4p];
@@ -84,7 +122,7 @@ void main()
         {
             const int n = n0 + i / CM_K4;
             const int k = k4 + i % CM_K4;
-            tmp_b[(i / CM_K4) * CM_K4p + i % CM_K4] = n < p.B_rows && k < p.K4 ? i8buffer_sm4(B_int8_data, n * p.K4 + k) : 0;
+            tmp_b[(i / CM_K4) * CM_K4p + i % CM_K4] = n < p.B_rows && k < p.K4 ? load_b_int8(n, k) : 0;
         }
         barrier();
 
@@ -116,7 +154,7 @@ void main()
         if (m >= p.M || n >= p.B_rows)
             continue;
 
-        float value = float(tmp_out[i]) * A_descales_data[m] * B_descales_data[n];
+        float value = float(tmp_out[i]) * A_descales_data[m] * uintBitsToFloat(B_descales_data[n]);
         if (p.broadcast_type_C == 0)
             value += beta * float(buffer_ld1(C_blob_data, 0));
         if (p.broadcast_type_C == 1 || p.broadcast_type_C == 2)

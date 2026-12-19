@@ -175,6 +175,7 @@ static const pnnx::JsonValue* find_quant_option(const pnnx::JsonValue& config, c
 struct QuantConfig
 {
     int rotation;
+    int group_size;
     int quantize_term;
 };
 
@@ -193,7 +194,7 @@ static bool load_quant_config(Safetensors& checkpoint, const std::string& name, 
         return false;
 
     const pnnx::JsonValue* format = config.get("format");
-    if (!format || format->type != pnnx::JsonValue::String || format->s != "int8_tensorwise")
+    if (!format || format->type != pnnx::JsonValue::String || (format->s != "int8_tensorwise" && format->s != "asym_w4a8_int8"))
         return false;
 
     const pnnx::JsonValue* convrot = find_quant_option(config, "convrot");
@@ -202,8 +203,23 @@ static bool load_quant_config(Safetensors& checkpoint, const std::string& name, 
             || (full_precision && full_precision->type != pnnx::JsonValue::Bool))
         return false;
 
+    const bool has_codebook = format->s == "asym_w4a8_int8";
+    qc.group_size = 0;
+    if (has_codebook)
+    {
+        const pnnx::JsonValue* group_size = find_quant_option(config, "group_size");
+        if (group_size && (group_size->type != pnnx::JsonValue::Int || group_size->i < 4 || group_size->i > K))
+            return false;
+
+        const int group = group_size ? (int)group_size->i : 16;
+        if (K % 16 != 0 || K % group != 0 || (16 % group != 0 && group % 16 != 0))
+            return false;
+
+        qc.group_size = group;
+    }
+
     int rotation = 0;
-    if (convrot && convrot->b)
+    if (has_codebook || (convrot && convrot->b))
     {
         const pnnx::JsonValue* groupsize = find_quant_option(config, "convrot_groupsize");
         if (groupsize && (groupsize->type != pnnx::JsonValue::Int || groupsize->i <= 0 || groupsize->i > INT_MAX))
@@ -217,7 +233,10 @@ static bool load_quant_config(Safetensors& checkpoint, const std::string& name, 
             return false;
     }
     qc.rotation = rotation;
-    qc.quantize_term = full_precision && full_precision->b ? 901 : 902;
+    if (has_codebook)
+        qc.quantize_term = full_precision && full_precision->b ? 907 : 906;
+    else
+        qc.quantize_term = full_precision && full_precision->b ? 901 : 902;
 
     return true;
 }
@@ -294,6 +313,45 @@ static bool read_float_vector(Safetensors& checkpoint, const Safetensor& tensor,
     return true;
 }
 
+static bool read_codebook_scales(Safetensors& checkpoint, const std::string& name, int64_t rows, int64_t first_row, int N, int groups, ncnn::Mat& scales, ncnn::Mat& codebook)
+{
+    Safetensor rel;
+    if (!checkpoint.find(name + ".weight_s_rel", rel) || rel.shape.size() != 2 || rel.shape[0] != rows || rel.shape[1] != groups)
+        return false;
+
+    const bool fp32 = rel.dtype == "F32";
+    if (!fp32 && rel.dtype != "F8_E4M3" && rel.dtype != "F8_E4M3FN" && rel.dtype != "U8")
+        return false;
+
+    const size_t elemsize = fp32 ? 4u : 1u;
+    const size_t stride = groups * elemsize;
+    if (rel.size % stride != 0 || rel.size / stride != (uint64_t)rows)
+        return false;
+
+    scales.create(groups, N, elemsize);
+    if (scales.empty() || !checkpoint.read(rel, first_row * stride, scales.data, N * stride))
+        return false;
+#if __BIG_ENDIAN__
+    if (fp32)
+    {
+        for (int i = 0; i < N * groups; i++)
+            ncnn::swap_endianness_32((float*)scales + i);
+    }
+#endif
+
+    Safetensor cb;
+    if (checkpoint.find(name + ".weight_codebook", cb))
+        return read_float_vector(checkpoint, cb, 16, 0, 16, codebook);
+
+    codebook.create(16);
+    if (codebook.empty())
+        return false;
+    for (int i = 0; i < 16; i++)
+        codebook[i] = (float)(i - 8);
+
+    return true;
+}
+
 class NetComfy : public ModelWriter
 {
 public:
@@ -352,43 +410,57 @@ int NetComfy::import_weights(Safetensors& checkpoint, TensorMappings& mapping, b
         }
 
         const int64_t first_row = source.first_row;
-        Safetensor weights;
-        if (!checkpoint.find(source.name + ".weight", weights) || weights.dtype != "I8" || weights.shape.size() != 2 || weights.shape[1] != K || weights.size % K != 0
-                || weights.size / K != (uint64_t)weights.shape[0] || first_row + N > weights.shape[0])
-        {
-            fprintf(stderr, "missing or invalid weight %s for layer %s [%d,%d]\n", source.name.c_str(), layer->name.c_str(), N, K);
-            return -1;
-        }
-
         std::map<std::string, QuantConfig>::const_iterator config = quant_configs.find(source.name);
         if (config == quant_configs.end())
         {
             QuantConfig qc;
             if (!load_quant_config(checkpoint, source.name + ".comfy_quant", K, qc))
             {
-                fprintf(stderr, "missing or invalid int8_tensorwise metadata for %s\n", source.name.c_str());
+                fprintf(stderr, "missing or invalid quantization metadata for %s\n", source.name.c_str());
                 return -1;
             }
             config = quant_configs.insert(std::make_pair(source.name, qc)).first;
         }
         const int rotation = config->second.rotation;
         const int quantize_term = config->second.quantize_term;
-        if (quantize_term == 902 && K > INT_MAX / (128 * 128))
+        const bool has_codebook = config->second.group_size != 0;
+        const int row_bytes = has_codebook ? K / 2 : K;
+        Safetensor weights;
+        if (!checkpoint.find(source.name + ".weight", weights) || (weights.dtype != "I8" && (!has_codebook || weights.dtype != "U8")) || weights.shape.size() != 2 || weights.shape[1] != row_bytes || weights.size % row_bytes != 0
+                || weights.size / row_bytes != (uint64_t)weights.shape[0] || first_row + N > weights.shape[0])
         {
-            fprintf(stderr, "layer %s exceeds the INT32 accumulation range for W8A8\n", layer->name.c_str());
+            fprintf(stderr, "missing or invalid weight %s for layer %s [%d,%d]\n", source.name.c_str(), layer->name.c_str(), N, K);
             return -1;
+        }
+
+        if ((quantize_term == 902 || quantize_term == 906) && K > INT_MAX / (128 * 128))
+        {
+            fprintf(stderr, "layer %s exceeds the int32 accumulation range\n", layer->name.c_str());
+            return -1;
+        }
+
+        ncnn::Mat B_rel_scales;
+        ncnn::Mat B_codebook;
+        if (has_codebook)
+        {
+            const int groups = K / config->second.group_size;
+            if (!read_codebook_scales(checkpoint, source.name, weights.shape[0], first_row, N, groups, B_rel_scales, B_codebook))
+            {
+                fprintf(stderr, "missing or invalid codebook scales for %s\n", source.name.c_str());
+                return -1;
+            }
         }
 
         Safetensor source_scales;
         ncnn::Mat B_descales;
-        if (!checkpoint.find(source.name + ".weight_scale", source_scales) || !read_descales(checkpoint, source_scales, weights.shape[0], first_row, N, rotation, B_descales))
+        if (!checkpoint.find(source.name + (has_codebook ? ".weight_s_channel" : ".weight_scale"), source_scales) || !read_descales(checkpoint, source_scales, weights.shape[0], first_row, N, rotation, B_descales))
         {
             fprintf(stderr, "missing or invalid int8 scales for %s\n", source.name.c_str());
             return -1;
         }
 
-        ncnn::Mat codes(K, N, (size_t)1u);
-        if (codes.empty() || !checkpoint.read(weights, (uint64_t)first_row * K, codes.data, (size_t)K * N))
+        ncnn::Mat codes(row_bytes, N, (size_t)1u);
+        if (codes.empty() || !checkpoint.read(weights, (uint64_t)first_row * row_bytes, codes.data, (size_t)row_bytes * N))
         {
             fprintf(stderr, "cannot read int8 weights for %s\n", source.name.c_str());
             return -1;
@@ -405,12 +477,19 @@ int NetComfy::import_weights(Safetensors& checkpoint, TensorMappings& mapping, b
 
         gemm->B_data = codes;
         gemm->B_data_descales = B_descales;
+        if (has_codebook)
+        {
+            gemm->weight_group_size = config->second.group_size;
+            gemm->weight_scale_fp32 = B_rel_scales.elemsize == 4;
+            gemm->B_data_rel_scales = B_rel_scales;
+            gemm->B_data_codebook = B_codebook;
+        }
         if (has_bias)
             gemm->C_data = bias.reshape(N, 1);
         gemm->quantize_term = quantize_term;
         gemm->weight_rotation = rotation;
         fprintf(stderr, "%s <- %s rows %zu..%zu, rotation=%d, %s\n", layer->name.c_str(), source.name.c_str(), (size_t)first_row, (size_t)(first_row + N - 1), rotation,
-                quantize_term == 901 ? "weight-only" : "W8A8");
+                quantize_term == 901 || quantize_term == 907 ? "weight-only" : has_codebook ? "W4A8" : "W8A8");
     }
 
     if (!mapping.empty())

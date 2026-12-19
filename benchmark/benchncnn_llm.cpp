@@ -67,11 +67,18 @@ struct ModelConfig
     int rope_half_dim;
 };
 
-#if NCNN_WEIGHT_QUANT
-static void make_q8_0_param(const char* param_data, std::vector<char>& param_data_q8_0)
+struct WeightConfig
 {
-    // All Gemm layers in the built-in LLMs have transposed constant weights and K divisible by 32.
-    const char q8_0_param[] = " 18=900";
+    int quantize_term;
+    const char* suffix;
+};
+
+#if NCNN_WEIGHT_QUANT
+static void make_wq_param(const char* param_data, int quantize_term, std::vector<char>& param_data_wq)
+{
+    char wq_param[32];
+    const size_t wq_param_size = snprintf(wq_param, sizeof(wq_param), " 18=%d", quantize_term);
+
     const char* line = param_data;
     while (*line)
     {
@@ -84,17 +91,17 @@ static void make_q8_0_param(const char* param_data, std::vector<char>& param_dat
             len--;
 
         const bool gemm = strncmp(line, "Gemm ", 5) == 0;
-        const size_t offset = param_data_q8_0.size();
-        param_data_q8_0.resize(offset + len + (gemm ? sizeof(q8_0_param) - 1 : 0));
-        memcpy(param_data_q8_0.data() + offset, line, len);
+        const size_t offset = param_data_wq.size();
+        param_data_wq.resize(offset + len + (gemm ? wq_param_size : 0));
+        memcpy(param_data_wq.data() + offset, line, len);
         if (gemm)
-            memcpy(param_data_q8_0.data() + offset + len, q8_0_param, sizeof(q8_0_param) - 1);
+            memcpy(param_data_wq.data() + offset + len, wq_param, wq_param_size);
 
-        param_data_q8_0.push_back('\n');
+        param_data_wq.push_back('\n');
         line = *line_end ? line_end + 1 : line_end;
     }
 
-    param_data_q8_0.push_back('\0');
+    param_data_wq.push_back('\0');
 }
 #endif // NCNN_WEIGHT_QUANT
 
@@ -368,7 +375,7 @@ static int benchmark_vulkan(ncnn::Net& decoder, ncnn::Net& proj_out, const Cache
 }
 #endif // NCNN_VULKAN
 
-static int load_net(ncnn::Net& net, const char* param_data, bool q8_0, const ncnn::Option& opt)
+static int load_net(ncnn::Net& net, const char* param_data, int quantize_term, const ncnn::Option& opt)
 {
     net.opt = opt;
 
@@ -380,14 +387,14 @@ static int load_net(ncnn::Net& net, const char* param_data, bool q8_0, const ncn
 #endif // NCNN_VULKAN
 
 #if NCNN_WEIGHT_QUANT
-    std::vector<char> param_data_q8_0;
-    if (q8_0)
+    std::vector<char> param_data_wq;
+    if (quantize_term)
     {
-        make_q8_0_param(param_data, param_data_q8_0);
-        param_data = param_data_q8_0.data();
+        make_wq_param(param_data, quantize_term, param_data_wq);
+        param_data = param_data_wq.data();
     }
 #else
-    (void)q8_0;
+    (void)quantize_term;
 #endif
 
     int ret = net.load_param_mem(param_data);
@@ -398,7 +405,7 @@ static int load_net(ncnn::Net& net, const char* param_data, bool q8_0, const ncn
     return net.load_model(dr);
 }
 
-static int benchmark_model(const ModelConfig& config, bool q8_0, const ncnn::Option& opt)
+static int benchmark_model(const ModelConfig& config, const WeightConfig& weight, const ncnn::Option& opt)
 {
     g_blob_pool_allocator.clear();
     g_workspace_pool_allocator.clear();
@@ -412,12 +419,12 @@ static int benchmark_model(const ModelConfig& config, bool q8_0, const ncnn::Opt
 #endif // NCNN_VULKAN
 
     ncnn::Net decoder;
-    int ret = load_net(decoder, config.decoder_param_data, q8_0, opt);
+    int ret = load_net(decoder, config.decoder_param_data, weight.quantize_term, opt);
     if (ret != 0)
         return ret;
 
     ncnn::Net proj_out;
-    ret = load_net(proj_out, config.proj_out_param_data, q8_0, opt);
+    ret = load_net(proj_out, config.proj_out_param_data, weight.quantize_term, opt);
     if (ret != 0)
         return ret;
 
@@ -468,8 +475,7 @@ static int benchmark_model(const ModelConfig& config, bool q8_0, const ncnn::Opt
     if (ret != 0)
         return ret;
 
-    const char* suffix = q8_0 ? "_q8_0" : "";
-    fprintf(stderr, "%*s%s  %12.2f  %12.2f\n", 30 - (int)strlen(suffix), config.name, suffix, prefill_tps, decode_tps);
+    fprintf(stderr, "%*s%s  %12.2f  %12.2f\n", 30 - (int)strlen(weight.suffix), config.name, weight.suffix, prefill_tps, decode_tps);
 
     return 0;
 }
@@ -588,23 +594,26 @@ int main(int argc, char** argv)
         {"youtu_llm_2b", youtu_llm_2b_decoder_ncnn_param_data, youtu_llm_2b_proj_out_ncnn_param_data, 2048, 64},
     };
 
+    const WeightConfig weights[] = {
+        {0, ""},
+#if NCNN_WEIGHT_QUANT
+        {900, "_q8_0"},
+        {903, "_q4_0"},
+        {904, "_q4_k"},
+#endif // NCNN_WEIGHT_QUANT
+    };
+
     for (size_t i = 0; i < sizeof(models) / sizeof(models[0]); i++)
     {
-        int ret = benchmark_model(models[i], false, opt);
-        if (ret != 0)
+        for (size_t j = 0; j < sizeof(weights) / sizeof(weights[0]); j++)
         {
-            fprintf(stderr, "benchmark %s failed %d\n", models[i].name, ret);
-            return ret;
+            int ret = benchmark_model(models[i], weights[j], opt);
+            if (ret != 0)
+            {
+                fprintf(stderr, "benchmark %s%s failed %d\n", models[i].name, weights[j].suffix, ret);
+                return ret;
+            }
         }
-
-#if NCNN_WEIGHT_QUANT
-        ret = benchmark_model(models[i], true, opt);
-        if (ret != 0)
-        {
-            fprintf(stderr, "benchmark %s_q8_0 failed %d\n", models[i].name, ret);
-            return ret;
-        }
-#endif // NCNN_WEIGHT_QUANT
     }
 
 #if NCNN_VULKAN

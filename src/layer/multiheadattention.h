@@ -26,9 +26,9 @@ protected:
 
     int create_or_grow_kvcache(const Mat& cache, Mat& new_cache, int new_seqlen, int num_kv_head, int head_dim, size_t elemsize, int elempack, const Option& opt) const;
 
-    int get_weight_block_quantize_params(int& weight_bits, int& block_size, bool& has_input_scale) const;
-
 #if NCNN_WEIGHT_QUANT
+    bool use_wq_gemm() const;
+
     int forward_weight_block_quantize(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 #endif
 
@@ -52,6 +52,12 @@ public:
         int int8_scale_term;
     };
     int weight_block_quantize;
+#if NCNN_WEIGHT_QUANT
+    int weight_bits;
+    int weight_block_size;
+    bool weight_has_input_scale;
+    bool weight_dynamic_int8;
+#endif
 
     Mat q_weight_data;
     Mat q_bias_data;

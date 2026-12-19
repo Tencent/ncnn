@@ -11,6 +11,10 @@ layout(constant_id = 0) const float alpha = 1.f;
 layout(constant_id = 1) const float beta = 1.f;
 layout(constant_id = 2) const int output_transpose = 0;
 layout(constant_id = 3) const int block_size = 0;
+layout(constant_id = 4) const int weight_bits = 8;
+layout(constant_id = 5) const int group_size = 0;
+layout(constant_id = 6) const int scale_fp32 = 0;
+layout(constant_id = 7) const int descale_fp16 = 0;
 
 #define LOCAL_MEMORY_UNROLL_K4 8
 
@@ -33,6 +37,45 @@ layout(push_constant) uniform parameter
     int B_rows;
 } p;
 
+// per-channel multipliers, 16 codebook entries and relative group scales
+ivec4 decode_codebook(uint v, int n, int k)
+{
+    const int g = n * (p.K4 * 4 / group_size) + k * 4 / group_size;
+    const int offset = p.B_rows + 16;
+    float scale;
+    if (scale_fp32 == 1)
+    {
+        scale = uintBitsToFloat(B_descales_data[offset + g]);
+    }
+    else
+    {
+        const uint s = bitfieldExtract(B_descales_data[offset + g / 4], (g % 4) * 8, 8);
+        const int e = int(s >> 3) & 15;
+        const int m = int(s) & 7;
+        scale = e == 0 ? float(m) / 512.f : float((8 + m) << e) / 1024.f;
+        if ((s & 128u) != 0u)
+            scale = -scale;
+    }
+
+    vec4 levels;
+    for (int i = 0; i < 4; i++)
+        levels[i] = uintBitsToFloat(B_descales_data[p.B_rows + int(bitfieldExtract(v, i * 4, 4))]);
+
+    return ivec4(clamp(roundEven(levels * scale), -127.f, 127.f));
+}
+
+int load_b_int8(int n, int k)
+{
+    if (weight_bits == 8)
+        return i8buffer_sm4(B_int8_data, n * p.K4 + k);
+
+    const uint v = uint(i8buffer_sm4(B_int8_data, n * ((p.K4 + 1) / 2) + k / 2)) >> ((k % 2) * 16);
+    if (group_size == 0)
+        return packInt4x8(ivec4(bitfieldExtract(int(v), 0, 4), bitfieldExtract(int(v), 4, 4), bitfieldExtract(int(v), 8, 4), bitfieldExtract(int(v), 12, 4)));
+
+    return packInt4x8(decode_codebook(v, n, k));
+}
+
 #if NCNN_shader_local_memory
 // avoid bank conflict
 #define PAD 1
@@ -52,7 +95,7 @@ int dot4(int a, int b)
 
 float load_b_descale(int g)
 {
-    if (block_size == 32)
+    if (descale_fp16 == 1)
         return unpackHalf2x16(B_descales_data[g / 2])[g % 2];
     return uintBitsToFloat(B_descales_data[g]);
 }
@@ -79,7 +122,7 @@ void main()
         if (k4 + ly < p.K4)
         {
             for (int j = 0; j < 4 && n + j < p.B_rows; j++)
-                b[j] = i8buffer_sm4(B_int8_data, (n + j) * p.K4 + k4 + ly);
+                b[j] = load_b_int8(n + j, k4 + ly);
         }
         tmp_b[lx][ly] = b;
         barrier();
@@ -96,15 +139,16 @@ void main()
             const int at = i8buffer_sm4(A_int8_data, m * p.K4 + k4 + i);
             ivec4 bt = ivec4(0);
             for (int j = 0; j < 4 && n + j < p.B_rows; j++)
-                bt[j] = i8buffer_sm4(B_int8_data, (n + j) * p.K4 + k4 + i);
+                bt[j] = load_b_int8(n + j, k4 + i);
             sum += ivec4(dot4(at, bt.r), dot4(at, bt.g), dot4(at, bt.b), dot4(at, bt.a));
         }
 #endif
-        // one Q8_0 block per iteration, A and B use the same K group
-        if (block_size == 32 && m < p.M && n < p.B_rows)
+        // apply the two multipliers at the end of each block
+        const int next_k4 = k4 + LOCAL_MEMORY_UNROLL_K4;
+        if (block_size != 0 && (next_k4 >= p.K4 || (next_k4 * 4) % block_size == 0) && m < p.M && n < p.B_rows)
         {
-            const int groups = p.K4 / LOCAL_MEMORY_UNROLL_K4;
-            const int g = k4 / LOCAL_MEMORY_UNROLL_K4;
+            const int groups = (p.K4 - 1) / (block_size / 4) + 1;
+            const int g = k4 / (block_size / 4);
             const float descale_a = A_descales_data[m * groups + g];
             vec4 descale_b = vec4(0.f);
             for (int j = 0; j < 4 && n + j < p.B_rows; j++)
@@ -124,7 +168,7 @@ void main()
 
     for (int j = 0; j < 4 && n + j < p.B_rows; j++)
     {
-        float value = block_size == 32 ? acc[j] : float(sum[j]) * A_descales_data[m] * load_b_descale(n + j);
+        float value = block_size != 0 ? acc[j] : float(sum[j]) * A_descales_data[m] * load_b_descale(n + j);
         const int nj = n + j + p.N_offset;
         if (p.broadcast_type_C == 0)
             value += beta * float(buffer_ld1(C_blob_data, 0));

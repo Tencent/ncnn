@@ -374,14 +374,7 @@ int MultiHeadAttention_mips::create_pipeline(const Option& _opt)
 #if NCNN_WEIGHT_QUANT
     if (weight_block_quantize)
     {
-        int weight_bits;
-        int block_size;
-        bool has_input_scale;
-        const int ret = get_weight_block_quantize_params(weight_bits, block_size, has_input_scale);
-        if (ret != 0)
-            return ret;
-
-        if (weight_bits != 8)
+        if (!use_wq_gemm())
             return MultiHeadAttention::create_pipeline(_opt);
 
         return create_pipeline_wq_int8(_opt);
@@ -614,18 +607,10 @@ int MultiHeadAttention_mips::create_pipeline(const Option& _opt)
 
 int MultiHeadAttention_mips::destroy_pipeline(const Option& _opt)
 {
-    if (weight_block_quantize)
-    {
-        int weight_bits;
-        int block_size;
-        bool has_input_scale;
-        const int ret = get_weight_block_quantize_params(weight_bits, block_size, has_input_scale);
-        if (ret != 0)
-            return ret;
-
-        if (weight_bits != 8)
-            return MultiHeadAttention::destroy_pipeline(_opt);
-    }
+#if NCNN_WEIGHT_QUANT
+    if (weight_block_quantize && !use_wq_gemm())
+        return MultiHeadAttention::destroy_pipeline(_opt);
+#endif
 
     Option opt = _opt;
     if (int8_scale_term && !weight_block_quantize)
@@ -702,18 +687,8 @@ int MultiHeadAttention_mips::forward(const std::vector<Mat>& bottom_blobs, std::
 #endif // NCNN_BATCH
 
 #if NCNN_WEIGHT_QUANT
-    if (weight_block_quantize)
-    {
-        int weight_bits;
-        int block_size;
-        bool has_input_scale;
-        const int ret = get_weight_block_quantize_params(weight_bits, block_size, has_input_scale);
-        if (ret != 0)
-            return ret;
-
-        if (weight_bits != 8)
-            return MultiHeadAttention::forward(bottom_blobs, top_blobs, _opt);
-    }
+    if (weight_block_quantize && !use_wq_gemm())
+        return MultiHeadAttention::forward(bottom_blobs, top_blobs, _opt);
 #endif
 
     int q_blob_i = 0;

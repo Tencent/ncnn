@@ -133,6 +133,15 @@ macro(ncnn_add_layer class)
         file(GLOB NCNN_SHADER_SRCS "layer/vulkan/shader/${name}.comp")
         file(GLOB NCNN_SHADER_SUBSRCS "layer/vulkan/shader/${name}_*.comp")
         list(APPEND NCNN_SHADER_SRCS ${NCNN_SHADER_SUBSRCS})
+        if(NOT NCNN_WEIGHT_QUANT AND name STREQUAL "gemm")
+            list(REMOVE_ITEM NCNN_SHADER_SRCS
+                ${CMAKE_CURRENT_SOURCE_DIR}/layer/vulkan/shader/gemm_convrot.comp
+                ${CMAKE_CURRENT_SOURCE_DIR}/layer/vulkan/shader/gemm_quantize_A_wq_int8.comp
+                ${CMAKE_CURRENT_SOURCE_DIR}/layer/vulkan/shader/gemm_wq.comp
+                ${CMAKE_CURRENT_SOURCE_DIR}/layer/vulkan/shader/gemm_wq_cm.comp
+                ${CMAKE_CURRENT_SOURCE_DIR}/layer/vulkan/shader/gemm_wq_int8.comp
+                ${CMAKE_CURRENT_SOURCE_DIR}/layer/vulkan/shader/gemm_wq_int8_cm.comp)
+        endif()
         if(NOT NCNN_BATCH AND name STREQUAL "reshape")
             list(REMOVE_ITEM NCNN_SHADER_SRCS
                 ${CMAKE_CURRENT_SOURCE_DIR}/layer/vulkan/shader/reshape_batch_reorder.comp
