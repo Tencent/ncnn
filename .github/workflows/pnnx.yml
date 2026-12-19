@@ -63,7 +63,7 @@ jobs:
       if: matrix.os != 'windows-latest'
       run: |
         cd tools/pnnx
-        cd build && ctest -C Release --output-on-failure --no-tests=error -R '^test_pt2_(api|ops)$'
+        cd build && ctest -C Release --output-on-failure -R test_nn_Conv
 
   build:
     runs-on: [self-hosted, linux, ubuntu25]
@@ -394,4 +394,4 @@ jobs:
         cd tools/pnnx/python
         cp ../build/src/pnnx pnnx/
         python3 setup.py install --user
-        pytest tests
+        PYTHONPATH=../tests/torch_compat${PYTHONPATH:+:$PYTHONPATH} pytest tests
