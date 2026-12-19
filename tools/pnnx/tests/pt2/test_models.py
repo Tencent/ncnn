@@ -34,6 +34,48 @@ class Attention(torch.nn.Module):
         return self.norm(x + a @ self.v(x))
 
 
+class Recurrent(torch.nn.Module):
+    def __init__(self, layer, explicit):
+        super().__init__()
+        self.rnn = layer(3, 5, batch_first=True)
+        self.explicit = explicit
+
+    def forward(self, x):
+        if self.explicit:
+            return self.rnn(x, x.new_zeros(1, x.size(0), 5))[0]
+        return self.rnn(x)[0]
+
+
+def test_recurrent():
+    import ncnn
+
+    for layer, explicit in [(torch.nn.RNN, False), (torch.nn.GRU, False), (torch.nn.LSTM, False), (torch.nn.GRU, True)]:
+        model = Recurrent(layer, explicit).eval()
+        name = 'test_pt2_models_' + layer.__name__ + ('_explicit' if explicit else '')
+        dynamic_shapes = ({0: torch.export.Dim.AUTO},)
+        ep = torch.export.export(model, (torch.rand(2, 4, 3),), dynamic_shapes=dynamic_shapes)
+        torch.export.save(ep, name + '.pt2')
+        if os.system('../../src/pnnx ' + name + '.pt2 inputshape=[2,4,3] inputshape2=[4,4,3] fp16=0') != 0:
+            return False
+
+        with ncnn.Net() as net:
+            if net.load_param(name + '.ncnn.param') != 0 or net.load_model(name + '.ncnn.bin') != 0:
+                return False
+            for batch in (2, 4):
+                x = torch.rand(batch, 4, 3)
+                ref = model(x)
+                with net.create_extractor() as ex:
+                    if ex.input('in0', ncnn.Mat(x.numpy(), batch_index=0).clone()) != 0:
+                        return False
+                    ret, out = ex.extract('out0')
+                    if ret != 0:
+                        return False
+                    out = torch.from_numpy(out.numpy(batch_index=0))
+                    if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+                        return False
+    return True
+
+
 def test():
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
@@ -64,7 +106,7 @@ def test():
         actual = importlib.import_module(prefix + '_ncnn').test_inference()
         if actual.shape != expected.shape or not torch.allclose(actual, expected, 1e-3, 1e-4):
             return False
-    return True
+    return test_recurrent()
 
 
 if __name__ == '__main__':

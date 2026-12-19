@@ -1608,6 +1608,11 @@ static std::string make_index_expression(const Operator* op)
     return r.empty() ? "..." : r;
 }
 
+static bool is_module(const Operator* op)
+{
+    return op->type.substr(0, 3) == "nn." || (op->type.substr(0, 16) == "torchvision.ops." && op->type != "torchvision.ops.deform_conv2d");
+}
+
 int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, const std::vector<std::vector<int64_t> >& input_shapes, const ModelStat& model_stat)
 {
     FILE* pyfp = fopen(pypath.c_str(), "wb");
@@ -1655,7 +1660,7 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, con
     {
         for (const Operator* op : ops)
         {
-            if (op->type.substr(0, 3) != "nn." && op->type.substr(0, 16) != "torchvision.ops.")
+            if (!is_module(op))
                 continue;
 
             fprintf(pyfp, "        self.%s = %s(", sanitize_identifier(op->name).c_str(), op->type.c_str());
@@ -1779,7 +1784,7 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, con
 
         for (const Operator* op : ops)
         {
-            if (op->type.substr(0, 3) != "nn." && op->type.substr(0, 16) != "torchvision.ops.")
+            if (!is_module(op))
                 continue;
 
             if (op->type == "nn.quantized.Conv2d" || op->type == "nn.quantized.Linear")
@@ -1958,6 +1963,9 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, con
                 continue;
 
             if (op->type == "pnnx.SliceIndexes")
+                continue;
+
+            if (op->type == "prim::Constant" && op->outputs[0]->consumers.empty())
                 continue;
 
             fprintf(pyfp, "        ");
@@ -2334,7 +2342,7 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, con
                 }
                 fprintf(pyfp, ")\n");
             }
-            else if (op->type.substr(0, 3) == "nn." || op->type.substr(0, 16) == "torchvision.ops.")
+            else if (is_module(op))
             {
                 // self.xxx()
                 for (size_t i = 0; i < op->outputs.size(); i++)
@@ -2456,6 +2464,10 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, con
                 int i = 0;
                 for (const auto& it : op->params)
                 {
+                    // torchvision infers groups from the input and weight
+                    if (op->type == "torchvision.ops.deform_conv2d" && it.first == "groups")
+                        continue;
+
                     if (op->type.substr(0, 7) == "Tensor." && i == 0)
                     {
                         fprintf(pyfp, "%s=", it.first.c_str());

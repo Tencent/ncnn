@@ -42,6 +42,60 @@ class ModelPT2(Model):
         b = b.reshape(x.size(1), x.size(0), b.size(1), b.size(2)).abs()
         return outputs + (a, b)
 
+class Spectrogram(nn.Module):
+    def forward(self, x):
+        window = torch.hann_window(32)
+        a = torchaudio.functional.spectrogram(x, 0, window, 32, 8, 32, 2, "window")
+        b = torchaudio.functional.spectrogram(x, 0, window, 32, 8, 32, 2, False, pad_mode="circular")
+        c = torchaudio.functional.spectrogram(x.reshape(6, 128), 0, window, 32, 8, 32, 2, False)
+        return a, b, c
+
+class SpectrogramReshape(nn.Module):
+    def forward(self, x):
+        y = torch.nn.functional.avg_pool1d(x, 2)
+        z = torch.stft(y.reshape(-1, y.size(1)), 32, 8, window=torch.hann_window(32), return_complex=True)
+        return z.reshape(x.size(0) * 17, 1, z.size(-1)).abs(), y
+
+def test_spectrogram():
+    import os
+
+    torch.manual_seed(0)
+    x = torch.rand(2, 3, 128)
+    net = Spectrogram().eval()
+    a = net(x)
+    ep = torch.export.export(net, (x,))
+    torch.export.save(ep, "test_spectrogram.pt2")
+    if os.system("../../src/pnnx test_spectrogram.pt2 fp16=0") != 0:
+        return False
+
+    import test_spectrogram_ncnn
+    b = test_spectrogram_ncnn.test_inference()
+    if len(a) != len(b):
+        return False
+    for ref, out in zip(a, b):
+        if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+            return False
+
+    # avg_pool1d consumes a waveform without a batch axis
+    torch.manual_seed(0)
+    x = torch.rand(3, 128)
+    net = SpectrogramReshape().eval()
+    a = net(x)
+    dynamic_shapes = ({0: torch.export.Dim.AUTO, 1: torch.export.Dim.AUTO},)
+    ep = torch.export.export(net, (x,), dynamic_shapes=dynamic_shapes)
+    torch.export.save(ep, "test_spectrogram_reshape.pt2")
+    if os.system("../../src/pnnx test_spectrogram_reshape.pt2 inputshape=[3,128] inputshape2=[4,160] fp16=0") != 0:
+        return False
+
+    import test_spectrogram_reshape_ncnn
+    b = test_spectrogram_reshape_ncnn.test_inference()
+    if len(a) != len(b):
+        return False
+    for ref, out in zip(a, b):
+        if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+            return False
+    return True
+
 def test():
     net = Model()
     net.eval()
@@ -86,6 +140,9 @@ def test():
                             return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
+        if not test_spectrogram():
+            return False
+
         # export exported program
         net = ModelPT2().eval()
         dynamic_shapes = ({0: torch.export.Dim.AUTO, 1: torch.export.Dim.AUTO, 2: torch.export.Dim.AUTO}, {0: torch.export.Dim.AUTO, 1: torch.export.Dim.AUTO, 2: torch.export.Dim.AUTO, 3: torch.export.Dim.AUTO}, {0: torch.export.Dim.AUTO, 1: torch.export.Dim.AUTO})

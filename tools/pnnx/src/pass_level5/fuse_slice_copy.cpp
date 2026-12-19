@@ -258,13 +258,13 @@ void fuse_slice_copy(Graph& graph)
         if (!get_slice_indices(first, a) || !get_slice_indices(op, b) || a.size() != 1 || b.size() != 1)
             continue;
         const int dim = a[0].dim;
-        if (dim != b[0].dim || a[0].step != 1 || b[0].step != 1 || a[0].start != 0 || a[0].end != b[0].start || b[0].end != INT_MAX)
+        if (dim != b[0].dim || a[0].step != 1 || b[0].step != 1 || a[0].start != 0 || a[0].end != b[0].start)
             continue;
 
         Operand* x = first->inputs[1];
         Operand* y = op->inputs[1];
         const Operand* dst = first->inputs[0];
-        if (x->type != dst->type || y->type != dst->type || a[0].end <= 0 || a[0].end >= dst->shape[dim])
+        if (x->type != dst->type || y->type != dst->type || a[0].end <= 0 || a[0].end >= dst->shape[dim] || b[0].end < dst->shape[dim])
             continue;
 
         std::vector<int> shape = dst->shape;
@@ -289,7 +289,7 @@ void fuse_slice_copy(Graph& graph)
     const std::vector<Operator*> copies = graph.ops;
     for (Operator* op : copies)
     {
-        if (op->type != "pnnx.SliceCopy")
+        if (op->type != "pnnx.SliceCopy" || op->outputs[0]->consumers.empty())
             continue;
 
         Operand* parent = op->inputs[0];

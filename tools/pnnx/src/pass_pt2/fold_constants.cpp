@@ -163,15 +163,19 @@ static void fold_split(Graph& graph, Operator* unpack, const std::set<const Oper
         return;
     if (op->inputs.size() != 3 || op->inputs[0]->producer->type != "pnnx.Attribute"
             || op->inputs[1]->producer->type != "prim::Constant" || op->inputs[2]->producer->type != "prim::Constant"
-            || op->inputs[2]->producer->params.at("value").i != 0 || op->outputs[0]->consumers.size() != 1)
+            || op->outputs[0]->consumers.size() != 1)
         return;
     const Attribute& weight = op->inputs[0]->producer->attrs.at("data");
     if (weight.shape.empty() || weight.shape[0] <= 0)
         return;
+    const Parameter& dim = op->inputs[2]->producer->params.at("value");
+    if (dim.type != 2 || (dim.i != 0 && dim.i != -(int)weight.shape.size()))
+        return;
+
     const size_t stride = weight.data.size() / weight.shape[0];
     const Parameter& split = op->inputs[1]->producer->params.at("value");
     std::vector<int> sizes = split.ai;
-    if (op->type == "aten::chunk" && split.i > 0 && weight.shape[0] % split.i == 0 && (size_t)split.i == unpack->outputs.size())
+    if (op->type == "aten::chunk" && split.type == 2 && split.i > 0 && weight.shape[0] % split.i == 0 && (size_t)split.i == unpack->outputs.size())
         sizes.assign(split.i, weight.shape[0] / split.i);
     if (sizes.size() != unpack->outputs.size())
         return;
@@ -282,7 +286,7 @@ int fold_pt2_constants(Graph& graph, const std::map<Operator*, std::string>& tar
                     // These factories use only the source dtype and device.
                     value = at::empty({0}, at::TensorOptions().dtype(scalar_type(op->inputs[0]->type)));
                 }
-                else if (i == 0 && (op->type == "aten::ones_like" || op->type == "aten::zeros_like")
+                else if (i == 0 && (op->type == "aten::ones_like" || op->type == "aten::zeros_like" || op->type == "aten::full_like")
                          && scalar_type(op->inputs[0]->type) != at::ScalarType::Undefined)
                 {
                     const std::vector<int>& shape = op->inputs[0]->shape;

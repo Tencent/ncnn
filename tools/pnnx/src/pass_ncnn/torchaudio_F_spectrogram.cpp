@@ -77,19 +77,33 @@ pnnx.Output             output      1 0 out
 
     bool match(const std::map<std::string, Parameter>& captured_params) const
     {
-        return captured_params.at("pad").type == 2 && captured_params.at("pad").i > 0;
+        if (captured_params.at("pad").type == 2 && captured_params.at("pad").i > 0)
+            return true;
+
+        return captured_params.at("center").b && captured_params.at("pad_mode").s == "circular";
     }
 
     void write(const std::map<std::string, Operator*>& ops, const std::map<std::string, Parameter>& captured_params) const
     {
         GraphRewriterPass::write(ops, captured_params);
+        int pad = captured_params.at("pad").i;
+        if (pad == 0)
+        {
+            // circular padding is not a native spectrogram pad mode
+            pad = captured_params.at("n_fft").i / 2;
+            ops.at("op_0")->params["mode"] = "circular";
+            ops.at("op_0")->params["pad"] = {pad, pad};
+            ops.at("op_0")->params["value"] = Parameter();
+            ops.at("op_1")->params["center"] = false;
+        }
+
         const Operand* input = ops.at("op_0")->inputs[0];
         Operand* padded = ops.at("op_0")->outputs[0];
         padded->type = input->type;
         padded->shape = input->shape;
         padded->params = input->params;
         if (!padded->shape.empty() && padded->shape.back() > 0)
-            padded->shape.back() += captured_params.at("pad").i * 2;
+            padded->shape.back() += pad * 2;
     }
 };
 
@@ -130,6 +144,10 @@ pnnx.Output             output      1 0 out
 
     bool match(const std::map<std::string, Parameter>& captured_params, const std::map<std::string, Attribute>& captured_attrs) const
     {
+        const std::string& pad_mode = captured_params.at("pad_mode").s;
+        if (captured_params.at("center").b && pad_mode != "constant" && pad_mode != "replicate" && pad_mode != "reflect")
+            return false;
+
         if (captured_params.at("power").type != 0)
             return false;
 
@@ -144,8 +162,6 @@ pnnx.Output             output      1 0 out
         const int window_type = detect_window_type(window_data);
 
         const std::string& pad_mode = captured_params.at("pad_mode").s;
-        if (captured_params.at("center").type == 1 && captured_params.at("center").b && pad_mode != "constant" && pad_mode != "replicate" && pad_mode != "reflect")
-            fprintf(stderr, "unsupported torchaudio.functional.spectrogram pad_mode %s\n", pad_mode.c_str());
         int pad_type = 2;
         if (pad_mode == "constant")
             pad_type = 0;
@@ -215,6 +231,10 @@ pnnx.Output             output      1 0 out
 
     bool match(const std::map<std::string, Parameter>& captured_params, const std::map<std::string, Attribute>& captured_attrs) const
     {
+        const std::string& pad_mode = captured_params.at("pad_mode").s;
+        if (captured_params.at("center").b && pad_mode != "constant" && pad_mode != "replicate" && pad_mode != "reflect")
+            return false;
+
         if (captured_params.at("power").type == 0)
             return false;
 
@@ -229,8 +249,6 @@ pnnx.Output             output      1 0 out
         const int window_type = detect_window_type(window_data);
 
         const std::string& pad_mode = captured_params.at("pad_mode").s;
-        if (captured_params.at("center").type == 1 && captured_params.at("center").b && pad_mode != "constant" && pad_mode != "replicate" && pad_mode != "reflect")
-            fprintf(stderr, "unsupported torchaudio.functional.spectrogram pad_mode %s\n", pad_mode.c_str());
         int pad_type = 2;
         if (pad_mode == "constant")
             pad_type = 0;

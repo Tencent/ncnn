@@ -25,6 +25,45 @@ class Model(nn.Module):
         x2 = self.conv_3(x, offset, mask)
         return x1, x2
 
+class Functional(nn.Module):
+    def forward(self, x, offset, weight, bias, mask):
+        a = torchvision.ops.deform_conv2d(x, offset, weight, bias)
+        b = torchvision.ops.deform_conv2d(x, offset, weight, bias, mask=mask)
+        return a, b
+
+def test_functional():
+    import os
+
+    net = Functional().eval()
+    inputs = (torch.rand(1, 4, 8, 8), torch.rand(1, 18, 6, 6), torch.rand(4, 2, 3, 3), torch.rand(4), torch.rand(1, 9, 6, 6))
+    ep = torch.export.export(net, inputs)
+    torch.export.save(ep, "test_torchvision_deform_conv2d.pt2")
+    if os.system("../../src/pnnx test_torchvision_deform_conv2d.pt2 optlevel=0") != 0:
+        return False
+
+    import test_torchvision_deform_conv2d_pnnx
+    a = net(*inputs)
+    b = test_torchvision_deform_conv2d_pnnx.Model().eval()(*inputs)
+    if len(a) != len(b):
+        return False
+    for ref, out in zip(a, b):
+        if not torch.allclose(ref, out, 1e-4, 1e-4):
+            return False
+
+    net = torchvision.ops.DeformConv2d(4, 4, 3, bias=False).eval()
+    torch.manual_seed(0)
+    inputs = (torch.rand(1, 4, 8, 8), torch.rand(1, 18, 6, 6))
+    ep = torch.export.export(net, inputs)
+    torch.export.save(ep, "test_torchvision_DeformConv2d_nobias.pt2")
+    if os.system("../../src/pnnx test_torchvision_DeformConv2d_nobias.pt2 fp16=0") != 0:
+        return False
+
+    import test_torchvision_DeformConv2d_nobias_ncnn
+    with open("test_torchvision_DeformConv2d_nobias.ncnn.param") as f:
+        if not any(line.startswith("DeformableConv2D ") and "5=0" in line.split() for line in f):
+            return False
+    return torch.allclose(net(*inputs), test_torchvision_DeformConv2d_nobias_ncnn.test_inference(), 1e-4, 1e-4)
+
 def test():
     net = Model().half().float()
     net.eval()
@@ -52,6 +91,9 @@ def test():
             return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
+        if not test_functional():
+            return False
+
         # export exported program
         ep = torch.export.export(net, (x,))
         torch.export.save(ep, "test_torchvision_DeformConv2d_export.pt2")

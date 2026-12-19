@@ -61,6 +61,7 @@ static bool is_known_operator_with_batch_index_0(const Operator* op)
         "torch.stft",
         "torchaudio.functional.inverse_spectrogram",
         "torchaudio.functional.spectrogram",
+        "torchvision.ops.DeformConv2d",
 
         "nn.AdaptiveAvgPool1d",
         "nn.AdaptiveAvgPool2d",
@@ -153,6 +154,8 @@ static int get_known_operator_batch_index(const Operator* op)
     {
         if (input_rank == 1)
             return 233;
+        if (input_rank == 2 && op->inputs[0]->params.count("__batch_index"))
+            return op->inputs[0]->params.at("__batch_index").i;
     }
     if (op->type == "torch.istft" || op->type == "torchaudio.functional.inverse_spectrogram")
     {
@@ -1371,9 +1374,10 @@ void solve_batch_index(Graph& graph)
             {
                 op->inputs[1]->params["__batch_index"] = batch_index;
             }
-            if (op->type == std::string("torch.bmm"))
+            if (op->type == "torch.bmm" || op->type == "torchvision.ops.DeformConv2d")
             {
-                op->inputs[1]->params["__batch_index"] = batch_index;
+                for (size_t i = 1; i < op->inputs.size(); i++)
+                    op->inputs[i]->params["__batch_index"] = batch_index;
             }
 
             op->inputs[0]->params["__batch_index"] = batch_index;
@@ -1430,6 +1434,27 @@ void solve_batch_index(Graph& graph)
         {
             solve_batch_index_forward(r);
         }
+    }
+
+    // a symbolic spectrogram unpack may change the leading dimensions
+    for (Operator* op : graph.ops)
+    {
+        if (op->type != "Tensor.reshape" || op->inputs.size() != 2 || op->inputs[0]->producer->type != "torchaudio.functional.spectrogram")
+            continue;
+
+        Operator* shape = op->inputs[1]->producer;
+        if (shape->type != "pnnx.Expression" || shape->inputs.size() != 1)
+            continue;
+
+        Operand* input = shape->inputs[0];
+        Operand* output = op->outputs[0];
+        if (input->shape.size() < 2 || output->shape.size() != input->shape.size() + 1)
+            continue;
+
+        if (!input->params.count("__batch_index"))
+            input->params["__batch_index"] = 0;
+        if (!output->params.count("__batch_index"))
+            output->params["__batch_index"] = input->params.at("__batch_index");
     }
 
     // always treat 1-dim tensor as no batch axis

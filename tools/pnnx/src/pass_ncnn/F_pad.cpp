@@ -80,6 +80,45 @@ pnnx.Output             output      1 0 out
 
 REGISTER_GLOBAL_PNNX_NCNN_GRAPH_REWRITER_PASS(F_pad, 20)
 
+class F_pad_circular : public GraphRewriterPass
+{
+public:
+    const char* match_pattern_graph() const
+    {
+        return R"PNNXIR(7767517
+3 2
+pnnx.Input              input       0 1 input
+F.pad                   op_0        1 1 input out pad=(%left,%right) mode=circular value=*
+pnnx.Output             output      1 0 out
+)PNNXIR";
+    }
+
+    const char* replace_pattern_graph() const
+    {
+        return R"PNNXIR(7767517
+5 4
+pnnx.Input              input       0 1 input
+Crop                    tail        1 1 input a 10=(-233) 11=(-1)
+Crop                    head        1 1 input b 9=(0) 10=(%right) 11=(-1)
+Concat                  concat      3 1 a input b out 0=-1
+pnnx.Output             output      1 0 out
+)PNNXIR";
+    }
+
+    bool match(const std::map<std::string, Parameter>& captured_params) const
+    {
+        return captured_params.at("left").i > 0 && captured_params.at("right").i > 0;
+    }
+
+    void write(const std::map<std::string, Operator*>& ops, const std::map<std::string, Parameter>& captured_params) const
+    {
+        GraphRewriterPass::write(ops, captured_params);
+        ops.at("tail")->params["9"] = std::vector<int>{-captured_params.at("left").i};
+    }
+};
+
+REGISTER_GLOBAL_PNNX_NCNN_GRAPH_REWRITER_PASS(F_pad_circular, 20)
+
 class F_pad_1 : public GraphRewriterPass
 {
 public:
@@ -105,6 +144,10 @@ pnnx.Output             output      1 0 out
 
     bool match(const std::map<std::string, Parameter>& captured_params) const
     {
+        const std::string& mode = captured_params.at("mode").s;
+        if (mode != "constant" && mode != "replicate" && mode != "reflect")
+            return false;
+
         const std::vector<int>& pad = captured_params.at("pad").ai;
         for (int x : pad)
         {
@@ -119,8 +162,6 @@ pnnx.Output             output      1 0 out
     {
         const std::vector<int>& pad = captured_params.at("pad").ai;
         const std::string& mode = captured_params.at("mode").s;
-        if (mode != "constant" && mode != "replicate" && mode != "reflect")
-            fprintf(stderr, "unsupported F.pad mode %s\n", mode.c_str());
 
         if (pad.size() == 2)
         {
@@ -251,6 +292,10 @@ pnnx.Output             output      1 0 out
 
     bool match(const std::map<std::string, Parameter>& captured_params) const
     {
+        const std::string& mode = captured_params.at("mode").s;
+        if (mode != "constant" && mode != "replicate" && mode != "reflect")
+            return false;
+
         const std::vector<int>& pad = captured_params.at("pad").ai;
         for (int x : pad)
         {
@@ -263,10 +308,6 @@ pnnx.Output             output      1 0 out
 
     void write(Operator* op, const std::map<std::string, Parameter>& captured_params) const
     {
-        const std::string& mode = captured_params.at("mode").s;
-        if (mode != "constant" && mode != "replicate" && mode != "reflect")
-            fprintf(stderr, "unsupported F.pad mode %s\n", mode.c_str());
-
         const std::vector<int>& pad = captured_params.at("pad").ai;
 
         std::vector<int> starts;
