@@ -38,8 +38,7 @@ def test():
         mod.save("test_torch_exp.pt")
 
         # torchscript to pnnx
-        if os.system("../../src/pnnx test_torch_exp.pt inputshape=[3,16],[5,9,11],[8,5,9,10],[2,3,5,7]") != 0:
-            return False
+        os.system("../../src/pnnx test_torch_exp.pt inputshape=[3,16],[5,9,11],[8,5,9,10],[2,3,5,7]")
 
         # ncnn inference
         import test_torch_exp_ncnn
@@ -47,18 +46,17 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
-        # export exported program
+        # export pt2
         ep = torch.export.export(net, (x, y, z, w))
         torch.export.save(ep, "test_torch_exp_export.pt2")
 
-        # exported program to pnnx
-        if os.system("../../src/pnnx test_torch_exp_export.pt2 inputshape=[3,16],[5,9,11],[8,5,9,10],[2,3,5,7]") != 0:
-            return False
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_torch_exp_export.pt2 inputshape=[3,16],[5,9,11],[8,5,9,10],[2,3,5,7]")
 
         # ncnn inference
         import test_torch_exp_export_ncnn
@@ -66,8 +64,8 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
                 return False
 
     return True

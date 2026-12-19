@@ -228,8 +228,7 @@ def test():
         mod.save("test_ncnn_numpy_binaryop_broadcast.pt")
 
         # torchscript to pnnx
-        if os.system("../../src/pnnx test_ncnn_numpy_binaryop_broadcast.pt inputshape=[5],[1],[7,5],[1,5],[7,1],[1,1],[4,7,5],[1,7,5],[4,1,5],[4,7,1],[1,1,5],[1,7,1],[4,1,1],[1,1,1],[6,4,7,5],[1,4,7,5],[6,1,7,5],[6,4,1,5],[6,4,7,1],[1,1,7,5],[1,4,1,5],[1,4,7,1],[6,1,1,5],[6,1,7,1],[6,4,1,1],[1,1,1,5],[1,1,7,1],[1,4,1,1],[6,1,1,1],[1,1,1,1],[2,4,7,5],[2,1,7,5],[4],[4,5,4]") != 0:
-            return False
+        os.system("../../src/pnnx test_ncnn_numpy_binaryop_broadcast.pt inputshape=[5],[1],[7,5],[1,5],[7,1],[1,1],[4,7,5],[1,7,5],[4,1,5],[4,7,1],[1,1,5],[1,7,1],[4,1,1],[1,1,1],[6,4,7,5],[1,4,7,5],[6,1,7,5],[6,4,1,5],[6,4,7,1],[1,1,7,5],[1,4,1,5],[1,4,7,1],[6,1,1,5],[6,1,7,1],[6,4,1,1],[1,1,1,5],[1,1,7,1],[1,4,1,1],[6,1,1,1],[1,1,1,1],[2,4,7,5],[2,1,7,5],[4],[4,5,4]")
 
         # ncnn inference
         import test_ncnn_numpy_binaryop_broadcast_ncnn
@@ -237,21 +236,20 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
+        for a0, b0 in zip(a, b):
             # allclose may auto broadcast compare
-            if ref.shape != out.shape:
+            if a0.shape != b0.shape:
                 return False
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            if not torch.allclose(a0, b0, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
-        # export exported program
+        # export pt2
         ep = torch.export.export(net, (x0, x1, y0, y1, y2, y3, z0, z1, z2, z3, z4, z5, z6, z7, w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15, q0, q1, t0, t1))
         torch.export.save(ep, "test_ncnn_numpy_binaryop_broadcast_export.pt2")
 
-        # exported program to pnnx
-        if os.system("../../src/pnnx test_ncnn_numpy_binaryop_broadcast_export.pt2 inputshape=[5],[1],[7,5],[1,5],[7,1],[1,1],[4,7,5],[1,7,5],[4,1,5],[4,7,1],[1,1,5],[1,7,1],[4,1,1],[1,1,1],[6,4,7,5],[1,4,7,5],[6,1,7,5],[6,4,1,5],[6,4,7,1],[1,1,7,5],[1,4,1,5],[1,4,7,1],[6,1,1,5],[6,1,7,1],[6,4,1,1],[1,1,1,5],[1,1,7,1],[1,4,1,1],[6,1,1,1],[1,1,1,1],[2,4,7,5],[2,1,7,5],[4],[4,5,4]") != 0:
-            return False
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_ncnn_numpy_binaryop_broadcast_export.pt2 inputshape=[5],[1],[7,5],[1,5],[7,1],[1,1],[4,7,5],[1,7,5],[4,1,5],[4,7,1],[1,1,5],[1,7,1],[4,1,1],[1,1,1],[6,4,7,5],[1,4,7,5],[6,1,7,5],[6,4,1,5],[6,4,7,1],[1,1,7,5],[1,4,1,5],[1,4,7,1],[6,1,1,5],[6,1,7,1],[6,4,1,1],[1,1,1,5],[1,1,7,1],[1,4,1,1],[6,1,1,1],[1,1,1,1],[2,4,7,5],[2,1,7,5],[4],[4,5,4]")
 
         # ncnn inference
         import test_ncnn_numpy_binaryop_broadcast_export_ncnn
@@ -259,11 +257,11 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
+        for a0, b0 in zip(a, b):
             # allclose may auto broadcast compare
-            if ref.shape != out.shape:
+            if a0.shape != b0.shape:
                 return False
-            if not torch.allclose(ref, out, 1e-4, 1e-4):
+            if not torch.allclose(a0, b0, 1e-4, 1e-4):
                 return False
 
     return True

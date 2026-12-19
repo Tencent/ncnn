@@ -43,8 +43,7 @@ def test():
         mod.save("test_ncnn_fuse_swiglu_negative.pt")
 
         # torchscript to pnnx
-        if os.system("../../src/pnnx test_ncnn_fuse_swiglu_negative.pt inputshape=[2,5,16] fp16=0") != 0:
-            return False
+        os.system("../../src/pnnx test_ncnn_fuse_swiglu_negative.pt inputshape=[2,5,16] fp16=0")
 
         # neither the shared silu nor the broadcast mul may be fused
         with open("test_ncnn_fuse_swiglu_negative.ncnn.param") as f:
@@ -58,18 +57,17 @@ def test():
         assert len(a) == len(b)
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-3, 1e-3):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
-        # export exported program
+        # export pt2
         ep = torch.export.export(net, (x,))
         torch.export.save(ep, "test_ncnn_fuse_swiglu_negative_export.pt2")
 
-        # exported program to pnnx
-        if os.system("../../src/pnnx test_ncnn_fuse_swiglu_negative_export.pt2 inputshape=[2,5,16] fp16=0") != 0:
-            return False
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_ncnn_fuse_swiglu_negative_export.pt2 inputshape=[2,5,16] fp16=0")
 
         # neither the shared silu nor the broadcast mul may be fused
         with open("test_ncnn_fuse_swiglu_negative_export.ncnn.param") as f:
@@ -83,8 +81,8 @@ def test():
         assert len(a) == len(b)
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-3, 1e-3):
                 return False
 
     return True

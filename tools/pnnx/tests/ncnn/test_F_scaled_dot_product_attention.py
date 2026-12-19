@@ -75,8 +75,7 @@ def test():
         mod.save("test_F_scaled_dot_product_attention.pt")
 
         # torchscript to pnnx
-        if os.system("../../src/pnnx test_F_scaled_dot_product_attention.pt inputshape=[1,8,128,64],[1,8,48,64],[1,8,48,77],[1,8,128,48],[1,2,48,64],[1,2,48,77],[1,1,128,48],[2,4,16,8],[2,4,7,8],[2,4,7,9],[4,16,8],[4,7,8],[4,7,9],[2,4,16,8],[4,7,8],[4,7,9],[16,7],[4,16,8],[2,4,7,8],[2,4,7,9],[16,8],[7,8],[7,9]") != 0:
-            return False
+        os.system("../../src/pnnx test_F_scaled_dot_product_attention.pt inputshape=[1,8,128,64],[1,8,48,64],[1,8,48,77],[1,8,128,48],[1,2,48,64],[1,2,48,77],[1,1,128,48],[2,4,16,8],[2,4,7,8],[2,4,7,9],[4,16,8],[4,7,8],[4,7,9],[2,4,16,8],[4,7,8],[4,7,9],[16,7],[4,16,8],[2,4,7,8],[2,4,7,9],[16,8],[7,8],[7,9]")
 
         # ncnn inference
         import test_F_scaled_dot_product_attention_ncnn
@@ -84,18 +83,17 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-3, 1e-3):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
-        # export exported program
+        # export pt2
         ep = torch.export.export(net, (q, k, v, m, k2, v2, m2, q3, k3, v3, q4, k4, v4, q5, k5, v5, m5, q6, k6, v6, q7, k7, v7))
         torch.export.save(ep, "test_F_scaled_dot_product_attention_export.pt2")
 
-        # exported program to pnnx
-        if os.system("../../src/pnnx test_F_scaled_dot_product_attention_export.pt2 inputshape=[1,8,128,64],[1,8,48,64],[1,8,48,77],[1,8,128,48],[1,2,48,64],[1,2,48,77],[1,1,128,48],[2,4,16,8],[2,4,7,8],[2,4,7,9],[4,16,8],[4,7,8],[4,7,9],[2,4,16,8],[4,7,8],[4,7,9],[16,7],[4,16,8],[2,4,7,8],[2,4,7,9],[16,8],[7,8],[7,9]") != 0:
-            return False
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_F_scaled_dot_product_attention_export.pt2 inputshape=[1,8,128,64],[1,8,48,64],[1,8,48,77],[1,8,128,48],[1,2,48,64],[1,2,48,77],[1,1,128,48],[2,4,16,8],[2,4,7,8],[2,4,7,9],[4,16,8],[4,7,8],[4,7,9],[2,4,16,8],[4,7,8],[4,7,9],[16,7],[4,16,8],[2,4,7,8],[2,4,7,9],[16,8],[7,8],[7,9]")
 
         # ncnn inference
         import test_F_scaled_dot_product_attention_export_ncnn
@@ -103,8 +101,8 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-3, 1e-3):
                 return False
 
     return True

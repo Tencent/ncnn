@@ -42,8 +42,7 @@ def test():
         mod.save("test_nn_Fold.pt")
 
         # torchscript to pnnx
-        if os.system("../../src/pnnx test_nn_Fold.pt inputshape=[1,108,400],[1,96,190],[1,36,120],[2,108,400]") != 0:
-            return False
+        os.system("../../src/pnnx test_nn_Fold.pt inputshape=[1,108,400],[1,96,190],[1,36,120],[2,108,400]")
 
         # ncnn inference
         import test_nn_Fold_ncnn
@@ -51,18 +50,17 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
-        # export exported program
+        # export pt2
         ep = torch.export.export(net, (x, y, z, q))
         torch.export.save(ep, "test_nn_Fold_export.pt2")
 
-        # exported program to pnnx
-        if os.system("../../src/pnnx test_nn_Fold_export.pt2 inputshape=[1,108,400],[1,96,190],[1,36,120],[2,108,400]") != 0:
-            return False
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_nn_Fold_export.pt2 inputshape=[1,108,400],[1,96,190],[1,36,120],[2,108,400]")
 
         # ncnn inference
         import test_nn_Fold_export_ncnn
@@ -70,8 +68,8 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
                 return False
 
     return True

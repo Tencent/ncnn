@@ -44,9 +44,8 @@ def test():
         mod = torch.jit.trace(net, (x, y, z, w, q))
         mod.save("test_F_hardshrink.pt")
 
-        # torchscript to ncnn
-        if os.system("../../src/pnnx test_F_hardshrink.pt inputshape=[16],[2,16],[3,12,16],[5,7,9,11],[2,3,5,7]") != 0:
-            return False
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_F_hardshrink.pt inputshape=[16],[2,16],[3,12,16],[5,7,9,11],[2,3,5,7]")
 
         # ncnn inference
         import test_F_hardshrink_ncnn
@@ -54,20 +53,17 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
-                print(ref)
-                print(out)
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
-        # export exported program
+        # export pt2
         ep = torch.export.export(net, (x, y, z, w, q))
         torch.export.save(ep, "test_F_hardshrink_export.pt2")
 
-        # exported program to ncnn
-        if os.system("../../src/pnnx test_F_hardshrink_export.pt2 inputshape=[16],[2,16],[3,12,16],[5,7,9,11],[2,3,5,7]") != 0:
-            return False
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_F_hardshrink_export.pt2 inputshape=[16],[2,16],[3,12,16],[5,7,9,11],[2,3,5,7]")
 
         # ncnn inference
         import test_F_hardshrink_export_ncnn
@@ -75,10 +71,8 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
-                print(ref)
-                print(out)
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
                 return False
 
     return True

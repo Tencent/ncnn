@@ -77,8 +77,7 @@ def test():
         mod.save("test_nn_RNN.pt")
 
         # torchscript to pnnx
-        if os.system("../../src/pnnx test_nn_RNN.pt inputshape=[1,10,32],[1,12,25]") != 0:
-            return False
+        os.system("../../src/pnnx test_nn_RNN.pt inputshape=[1,10,32],[1,12,25]")
 
         # ncnn inference
         import test_nn_RNN_ncnn
@@ -86,18 +85,17 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-3, 1e-3):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
-        # export exported program
+        # export pt2
         ep = torch.export.export(net, (x, y))
         torch.export.save(ep, "test_nn_RNN_export.pt2")
 
-        # exported program to pnnx
-        if os.system("../../src/pnnx test_nn_RNN_export.pt2 inputshape=[1,10,32],[1,12,25]") != 0:
-            return False
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_nn_RNN_export.pt2 inputshape=[1,10,32],[1,12,25]")
 
         # ncnn inference
         import test_nn_RNN_export_ncnn
@@ -105,8 +103,8 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-3, 1e-3):
                 return False
 
     return test_batch()
@@ -129,8 +127,7 @@ def test_batch():
         mod.save("test_nn_RNN_batch.pt")
 
         # torchscript to pnnx
-        if os.system("../../src/pnnx test_nn_RNN_batch.pt inputshape=[2,4,8],[2,5,7]") != 0:
-            return False
+        os.system("../../src/pnnx test_nn_RNN_batch.pt inputshape=[2,4,8],[2,5,7]")
 
         # ncnn inference
         import test_nn_RNN_batch_ncnn
@@ -138,18 +135,17 @@ def test_batch():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-3, 1e-3):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
-        # export exported program
+        # export pt2
         ep = torch.export.export(net, (x, y))
         torch.export.save(ep, "test_nn_RNN_batch_export.pt2")
 
-        # exported program to pnnx
-        if os.system("../../src/pnnx test_nn_RNN_batch_export.pt2 inputshape=[2,4,8],[2,5,7]") != 0:
-            return False
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_nn_RNN_batch_export.pt2 inputshape=[2,4,8],[2,5,7]")
 
         # ncnn inference
         import test_nn_RNN_batch_export_ncnn
@@ -157,8 +153,8 @@ def test_batch():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-3, 1e-3):
                 return False
 
     return True

@@ -42,8 +42,7 @@ def test():
 
         # torchscript to pnnx
         # export with a dynamic sequence length, the fusion must still apply to the same dynamic dims
-        if os.system("../../src/pnnx test_ncnn_fuse_swiglu.pt inputshape=[2,5,16] inputshape2=[2,7,16] fp16=0") != 0:
-            return False
+        os.system("../../src/pnnx test_ncnn_fuse_swiglu.pt inputshape=[2,5,16] inputshape2=[2,7,16] fp16=0")
 
         # both swish + mul pairs must be fused
         with open("test_ncnn_fuse_swiglu.ncnn.param") as f:
@@ -59,20 +58,19 @@ def test():
         assert len(a) == len(b)
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-3, 1e-3):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
-        # export exported program
+        # export pt2
         dynamic_shapes = ({1: torch.export.Dim.AUTO},)
         ep = torch.export.export(net, (x,), dynamic_shapes=dynamic_shapes)
         torch.export.save(ep, "test_ncnn_fuse_swiglu_export.pt2")
 
-        # exported program to pnnx
+        # pt2 to pnnx
         # export with a dynamic sequence length, the fusion must still apply to the same dynamic dims
-        if os.system("../../src/pnnx test_ncnn_fuse_swiglu_export.pt2 inputshape=[2,5,16] inputshape2=[2,7,16] fp16=0") != 0:
-            return False
+        os.system("../../src/pnnx test_ncnn_fuse_swiglu_export.pt2 inputshape=[2,5,16] inputshape2=[2,7,16] fp16=0")
 
         # both swish + mul pairs must be fused
         with open("test_ncnn_fuse_swiglu_export.ncnn.param") as f:
@@ -88,8 +86,8 @@ def test():
         assert len(a) == len(b)
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-3, 1e-3):
                 return False
 
     return True

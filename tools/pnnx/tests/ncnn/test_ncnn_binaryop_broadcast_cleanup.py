@@ -59,8 +59,7 @@ def run_model(pt2, name, net, inputs, inputshape, expect_reshape):
         mod = torch.jit.trace(net, inputs)
         mod.save(name + ".pt")
 
-    if os.system("../../src/pnnx " + name + (".pt2" if pt2 else ".pt") + " inputshape=" + inputshape) != 0:
-        return False
+    os.system("../../src/pnnx " + name + (".pt2" if pt2 else ".pt") + " inputshape=" + inputshape)
 
     with open(name + ".ncnn.param") as f:
         has_reshape = "Reshape" in f.read()

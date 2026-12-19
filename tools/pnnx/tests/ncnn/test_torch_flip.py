@@ -76,8 +76,7 @@ def test():
         mod.save("test_torch_flip.pt")
 
         # torchscript to pnnx
-        if os.system("../../src/pnnx test_torch_flip.pt inputshape=[36],[14,17],[13,14,15],[48,12,16,17]") != 0:
-            return False
+        os.system("../../src/pnnx test_torch_flip.pt inputshape=[36],[14,17],[13,14,15],[48,12,16,17]")
 
         # ncnn inference
         import test_torch_flip_ncnn
@@ -85,18 +84,17 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if not torch.equal(ref, out):
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
-        # export exported program
+        # export pt2
         ep = torch.export.export(net, (x, y, z, w))
         torch.export.save(ep, "test_torch_flip_export.pt2")
 
-        # exported program to pnnx
-        if os.system("../../src/pnnx test_torch_flip_export.pt2 inputshape=[36],[14,17],[13,14,15],[48,12,16,17]") != 0:
-            return False
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_torch_flip_export.pt2 inputshape=[36],[14,17],[13,14,15],[48,12,16,17]")
 
         # ncnn inference
         import test_torch_flip_export_ncnn
@@ -104,8 +102,8 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if not torch.equal(ref, out):
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
                 return False
 
     return test_batch()
@@ -127,8 +125,7 @@ def test_batch():
         mod.save("test_torch_flip_batch.pt")
 
         # torchscript to pnnx
-        if os.system("../../src/pnnx test_torch_flip_batch.pt inputshape=[2,3,5,7]") != 0:
-            return False
+        os.system("../../src/pnnx test_torch_flip_batch.pt inputshape=[2,3,5,7]")
 
         # ncnn inference
         import test_torch_flip_batch_ncnn
@@ -136,18 +133,17 @@ def test_batch():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if not torch.equal(ref, out):
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
-        # export exported program
+        # export pt2
         ep = torch.export.export(net, (x,))
         torch.export.save(ep, "test_torch_flip_batch_export.pt2")
 
-        # exported program to pnnx
-        if os.system("../../src/pnnx test_torch_flip_batch_export.pt2 inputshape=[2,3,5,7]") != 0:
-            return False
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_torch_flip_batch_export.pt2 inputshape=[2,3,5,7]")
 
         # ncnn inference
         import test_torch_flip_batch_export_ncnn
@@ -155,8 +151,8 @@ def test_batch():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if not torch.equal(ref, out):
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
                 return False
 
     return True

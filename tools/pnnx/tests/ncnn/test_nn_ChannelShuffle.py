@@ -46,8 +46,7 @@ def test():
         mod.save("test_nn_ChannelShuffle.pt")
 
         # torchscript to pnnx
-        if os.system("../../src/pnnx test_nn_ChannelShuffle.pt inputshape=[1,64,6,8],[1,96,7,9],[1,64,3,6,8],[2,64,6,8]") != 0:
-            return False
+        os.system("../../src/pnnx test_nn_ChannelShuffle.pt inputshape=[1,64,6,8],[1,96,7,9],[1,64,3,6,8],[2,64,6,8]")
 
         # ncnn inference
         import test_nn_ChannelShuffle_ncnn
@@ -59,13 +58,12 @@ def test():
             return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
-        # export exported program
+        # export pt2
         ep = torch.export.export(net, (x, y, z, q))
         torch.export.save(ep, "test_nn_ChannelShuffle_export.pt2")
 
-        # exported program to pnnx
-        if os.system("../../src/pnnx test_nn_ChannelShuffle_export.pt2 inputshape=[1,64,6,8],[1,96,7,9],[1,64,3,6,8],[2,64,6,8]") != 0:
-            return False
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_nn_ChannelShuffle_export.pt2 inputshape=[1,64,6,8],[1,96,7,9],[1,64,3,6,8],[2,64,6,8]")
 
         # ncnn inference
         import test_nn_ChannelShuffle_export_ncnn

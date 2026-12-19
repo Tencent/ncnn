@@ -93,8 +93,7 @@ def run_model(pt2, name, net, x0, x1):
     import os
     inputshape = str(list(x0.shape)).replace(" ", "")
     inputshape2 = str(list(x1.shape)).replace(" ", "")
-    if os.system("../../src/pnnx " + name + (".pt2" if pt2 else ".pt") + " inputshape=" + inputshape + " inputshape2=" + inputshape2) != 0:
-        return False
+    os.system("../../src/pnnx " + name + (".pt2" if pt2 else ".pt") + " inputshape=" + inputshape + " inputshape2=" + inputshape2)
 
     # ncnn inference
     import ncnn

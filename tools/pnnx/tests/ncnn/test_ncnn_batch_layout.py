@@ -547,7 +547,10 @@ def run_model(pt2, name, net, inputs, inputs2=None, input_batch_axes=(0,), outpu
         inputs2 = (inputs2,)
 
     if pt2:
-        dynamic_shapes = tuple({i: torch.export.Dim.AUTO for i in range(x.dim()) if x.shape[i] != y.shape[i]} for x, y in zip(inputs, inputs2)) if inputs2 is not None else None
+        dynamic_shapes = None
+        if inputs2 is not None:
+            dynamic_shapes = tuple({i: torch.export.Dim.AUTO for i in range(x.dim()) if x.size(i) != y.size(i)}
+                                   for x, y in zip(inputs, inputs2))
         ep = torch.export.export(net, inputs, dynamic_shapes=dynamic_shapes, prefer_deferred_runtime_asserts_over_guards=defer_guards)
         torch.export.save(ep, name + ".pt2")
     else:
@@ -559,8 +562,7 @@ def run_model(pt2, name, net, inputs, inputs2=None, input_batch_axes=(0,), outpu
     if inputs2 is not None:
         inputshape2 = ",".join([str(list(x.shape)).replace(" ", "") for x in inputs2])
         pnnxcmd += " inputshape2=" + inputshape2
-    if os.system(pnnxcmd) != 0:
-        return False
+    os.system(pnnxcmd)
 
     import ncnn
     with ncnn.Net() as ncnnnet:

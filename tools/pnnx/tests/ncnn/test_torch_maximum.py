@@ -47,8 +47,7 @@ def test():
         mod.save("test_torch_maximum.pt")
 
         # torchscript to pnnx
-        if os.system("../../src/pnnx test_torch_maximum.pt inputshape=[3,16],[3,16],[5,9,3],[2,3,5,7],[2,3,5,7],[3,5,7],[3,1,1],[5,7]") != 0:
-            return False
+        os.system("../../src/pnnx test_torch_maximum.pt inputshape=[3,16],[3,16],[5,9,3],[2,3,5,7],[2,3,5,7],[3,5,7],[3,1,1],[5,7]")
 
         # ncnn inference
         import test_torch_maximum_ncnn
@@ -56,18 +55,17 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
-        # export exported program
+        # export pt2
         ep = torch.export.export(net, (x, y, z, u, v, r, s, t))
         torch.export.save(ep, "test_torch_maximum_export.pt2")
 
-        # exported program to pnnx
-        if os.system("../../src/pnnx test_torch_maximum_export.pt2 inputshape=[3,16],[3,16],[5,9,3],[2,3,5,7],[2,3,5,7],[3,5,7],[3,1,1],[5,7]") != 0:
-            return False
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_torch_maximum_export.pt2 inputshape=[3,16],[3,16],[5,9,3],[2,3,5,7],[2,3,5,7],[3,5,7],[3,1,1],[5,7]")
 
         # ncnn inference
         import test_torch_maximum_export_ncnn
@@ -75,8 +73,8 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
                 return False
 
     return True

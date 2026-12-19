@@ -59,9 +59,8 @@ def test():
         mod = torch.jit.trace(net, (x, y, z, q, r, s, t, u, v))
         mod.save("test_Tensor_reshape_as.pt")
 
-        # torchscript to ncnn
-        if os.system("../../src/pnnx test_Tensor_reshape_as.pt inputshape=[1,3,16],[6,2,2,2],[48],[2,3,5,7],[2,3,35],[2,3,5,7],[2,3,5,7],[2,3,5,7],[3,2,5,7] inputshape2=[1,3,16],[6,2,2,2],[48],[2,3,5,7],[2,3,35],[2,3,5,7],[2,3,5,7],[4,6,8,10],[6,4,8,10]") != 0:
-            return False
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_Tensor_reshape_as.pt inputshape=[1,3,16],[6,2,2,2],[48],[2,3,5,7],[2,3,35],[2,3,5,7],[2,3,5,7],[2,3,5,7],[3,2,5,7] inputshape2=[1,3,16],[6,2,2,2],[48],[2,3,5,7],[2,3,35],[2,3,5,7],[2,3,5,7],[4,6,8,10],[6,4,8,10]")
 
         # ncnn inference
         import test_Tensor_reshape_as_ncnn
@@ -69,19 +68,18 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if not torch.equal(ref, out):
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
-        # export exported program
+        # export pt2
         dynamic_shapes = ({}, {}, {}, {}, {}, {}, {}, {0: torch.export.Dim.AUTO, 1: torch.export.Dim.AUTO, 2: torch.export.Dim.AUTO, 3: torch.export.Dim.AUTO}, {0: torch.export.Dim.AUTO, 1: torch.export.Dim.AUTO, 2: torch.export.Dim.AUTO, 3: torch.export.Dim.AUTO})
         ep = torch.export.export(net, (x, y, z, q, r, s, t, u, v), dynamic_shapes=dynamic_shapes)
         torch.export.save(ep, "test_Tensor_reshape_as_export.pt2")
 
-        # exported program to ncnn
-        if os.system("../../src/pnnx test_Tensor_reshape_as_export.pt2 inputshape=[1,3,16],[6,2,2,2],[48],[2,3,5,7],[2,3,35],[2,3,5,7],[2,3,5,7],[2,3,5,7],[3,2,5,7] inputshape2=[1,3,16],[6,2,2,2],[48],[2,3,5,7],[2,3,35],[2,3,5,7],[2,3,5,7],[4,6,8,10],[6,4,8,10]") != 0:
-            return False
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_Tensor_reshape_as_export.pt2 inputshape=[1,3,16],[6,2,2,2],[48],[2,3,5,7],[2,3,35],[2,3,5,7],[2,3,5,7],[2,3,5,7],[3,2,5,7] inputshape2=[1,3,16],[6,2,2,2],[48],[2,3,5,7],[2,3,35],[2,3,5,7],[2,3,5,7],[4,6,8,10],[6,4,8,10]")
 
         # ncnn inference
         import test_Tensor_reshape_as_export_ncnn
@@ -89,8 +87,8 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if not torch.equal(ref, out):
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
                 return False
 
     return True

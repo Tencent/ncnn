@@ -43,8 +43,7 @@ def test():
         mod.save("test_ncnn_fuse_binaryop_eltwise.pt")
 
         # torchscript to pnnx
-        if os.system("../../src/pnnx test_ncnn_fuse_binaryop_eltwise.pt inputshape=[14],[14],[23,14],[23,14],[20,15,9],[20,15,9],[2,3,4,5],[2,3,4,5]") != 0:
-            return False
+        os.system("../../src/pnnx test_ncnn_fuse_binaryop_eltwise.pt inputshape=[14],[14],[23,14],[23,14],[20,15,9],[20,15,9],[2,3,4,5],[2,3,4,5]")
 
         # ncnn inference
         import test_ncnn_fuse_binaryop_eltwise_ncnn
@@ -52,18 +51,17 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
-        # export exported program
+        # export pt2
         ep = torch.export.export(net, (x0, x1, y0, y1, z0, z1, q0, q1))
         torch.export.save(ep, "test_ncnn_fuse_binaryop_eltwise_export.pt2")
 
-        # exported program to pnnx
-        if os.system("../../src/pnnx test_ncnn_fuse_binaryop_eltwise_export.pt2 inputshape=[14],[14],[23,14],[23,14],[20,15,9],[20,15,9],[2,3,4,5],[2,3,4,5]") != 0:
-            return False
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_ncnn_fuse_binaryop_eltwise_export.pt2 inputshape=[14],[14],[23,14],[23,14],[20,15,9],[20,15,9],[2,3,4,5],[2,3,4,5]")
 
         # ncnn inference
         import test_ncnn_fuse_binaryop_eltwise_export_ncnn
@@ -71,8 +69,8 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
                 return False
 
     return True

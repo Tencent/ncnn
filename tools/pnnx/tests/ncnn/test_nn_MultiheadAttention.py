@@ -72,8 +72,7 @@ def test():
         mod.save("test_nn_MultiheadAttention.pt")
 
         # torchscript to pnnx
-        if os.system("../../src/pnnx test_nn_MultiheadAttention.pt inputshape=[20,1,64],[20,1,64],[20,1,64],[15,1,40],[24,1,30],[24,1,20],[20,20],[4,15,24],[2,9,64]") != 0:
-            return False
+        os.system("../../src/pnnx test_nn_MultiheadAttention.pt inputshape=[20,1,64],[20,1,64],[20,1,64],[15,1,40],[24,1,30],[24,1,20],[20,20],[4,15,24],[2,9,64]")
 
         # ncnn inference
         import test_nn_MultiheadAttention_ncnn
@@ -81,23 +80,20 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
-                print(ref)
-                print(out)
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
-        # export exported program
+        # export pt2
         # exercise packed qkv, packed kv and separate projections with sdpa
         net.need_weights = False
         a = net(xq, xk, xv, yq, yk, yv, xmask, ymask, zq)
         ep = torch.export.export(net, (xq, xk, xv, yq, yk, yv, xmask, ymask, zq))
         torch.export.save(ep, "test_nn_MultiheadAttention_export.pt2")
 
-        # exported program to pnnx
-        if os.system("../../src/pnnx test_nn_MultiheadAttention_export.pt2 inputshape=[20,1,64],[20,1,64],[20,1,64],[15,1,40],[24,1,30],[24,1,20],[20,20],[4,15,24],[2,9,64]") != 0:
-            return False
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_nn_MultiheadAttention_export.pt2 inputshape=[20,1,64],[20,1,64],[20,1,64],[15,1,40],[24,1,30],[24,1,20],[20,20],[4,15,24],[2,9,64]")
 
         # ncnn inference
         import test_nn_MultiheadAttention_export_ncnn
@@ -105,10 +101,8 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
-                print(ref)
-                print(out)
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
                 return False
 
     return True

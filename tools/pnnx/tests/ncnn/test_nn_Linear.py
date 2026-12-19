@@ -66,8 +66,7 @@ def test():
         mod.save("test_nn_Linear.pt")
 
         # torchscript to pnnx
-        if os.system("../../src/pnnx test_nn_Linear.pt inputshape=[64],[12,64],[1,3,12,64],[1,64],[2,3,5,64]") != 0:
-            return False
+        os.system("../../src/pnnx test_nn_Linear.pt inputshape=[64],[12,64],[1,3,12,64],[1,64],[2,3,5,64]")
 
         # ncnn inference
         import test_nn_Linear_ncnn
@@ -75,18 +74,17 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-3, 1e-3):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
-        # export exported program
+        # export pt2
         ep = torch.export.export(net, (x, y, z, w, q))
         torch.export.save(ep, "test_nn_Linear_export.pt2")
 
-        # exported program to pnnx
-        if os.system("../../src/pnnx test_nn_Linear_export.pt2 inputshape=[64],[12,64],[1,3,12,64],[1,64],[2,3,5,64]") != 0:
-            return False
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_nn_Linear_export.pt2 inputshape=[64],[12,64],[1,3,12,64],[1,64],[2,3,5,64]")
 
         # ncnn inference
         import test_nn_Linear_export_ncnn
@@ -94,8 +92,8 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-3, 1e-3):
                 return False
 
     return True

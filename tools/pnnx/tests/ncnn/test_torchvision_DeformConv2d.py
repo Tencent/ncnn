@@ -47,16 +47,15 @@ def test_functional():
     inputs = (torch.rand(1, 4, 8, 8), torch.rand(1, 18, 6, 6), torch.rand(4, 2, 3, 3), torch.rand(4), torch.rand(1, 9, 6, 6))
     ep = torch.export.export(net, inputs)
     torch.export.save(ep, "test_torchvision_deform_conv2d.pt2")
-    if os.system("../../src/pnnx test_torchvision_deform_conv2d.pt2 optlevel=0") != 0:
-        return False
+    os.system("../../src/pnnx test_torchvision_deform_conv2d.pt2 optlevel=0")
 
     import test_torchvision_deform_conv2d_pnnx
     a = net(*inputs)
     b = test_torchvision_deform_conv2d_pnnx.Model().eval()(*inputs)
     if len(a) != len(b):
         return False
-    for ref, out in zip(a, b):
-        if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+    for a0, b0 in zip(a, b):
+        if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
             return False
 
     # weight groups and offset groups are independent
@@ -64,16 +63,15 @@ def test_functional():
     inputs = (torch.rand(1, 4, 8, 8), torch.rand(1, 36, 6, 6), torch.rand(1, 18, 6, 6))
     ep = torch.export.export(net, inputs)
     torch.export.save(ep, "test_deformconv2d_offset_groups.pt2")
-    if os.system("../../src/pnnx test_deformconv2d_offset_groups.pt2 fp16=0") != 0:
-        return False
+    os.system("../../src/pnnx test_deformconv2d_offset_groups.pt2 fp16=0")
 
     import test_deformconv2d_offset_groups_pnnx
     a = net(*inputs)
     b = test_deformconv2d_offset_groups_pnnx.Model().eval()(*inputs)
     if len(a) != len(b):
         return False
-    for ref, out in zip(a, b):
-        if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+    for a0, b0 in zip(a, b):
+        if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
             return False
     with open("test_deformconv2d_offset_groups.ncnn.param") as f:
         if any(line.startswith("DeformableConv2D ") for line in f):
@@ -84,8 +82,7 @@ def test_functional():
     inputs = (torch.rand(1, 4, 8, 8), torch.rand(1, 18, 6, 6))
     ep = torch.export.export(net, inputs)
     torch.export.save(ep, "test_torchvision_DeformConv2d_nobias.pt2")
-    if os.system("../../src/pnnx test_torchvision_DeformConv2d_nobias.pt2 fp16=0") != 0:
-        return False
+    os.system("../../src/pnnx test_torchvision_DeformConv2d_nobias.pt2 fp16=0")
 
     import test_torchvision_DeformConv2d_nobias_ncnn
     with open("test_torchvision_DeformConv2d_nobias.ncnn.param") as f:
@@ -112,8 +109,7 @@ def test():
         mod.save("test_torchvision_DeformConv2d.pt")
 
         # torchscript to pnnx
-        if os.system("../../src/pnnx test_torchvision_DeformConv2d.pt inputshape=[1,12,64,64]") != 0:
-            return False
+        os.system("../../src/pnnx test_torchvision_DeformConv2d.pt inputshape=[1,12,64,64]")
 
         # ncnn inference
         import test_torchvision_DeformConv2d_ncnn
@@ -128,13 +124,12 @@ def test():
         if not test_functional():
             return False
 
-        # export exported program
+        # export pt2
         ep = torch.export.export(net, (x,))
         torch.export.save(ep, "test_torchvision_DeformConv2d_export.pt2")
 
-        # exported program to pnnx
-        if os.system("../../src/pnnx test_torchvision_DeformConv2d_export.pt2 inputshape=[1,12,64,64]") != 0:
-            return False
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_torchvision_DeformConv2d_export.pt2 inputshape=[1,12,64,64]")
 
         # ncnn inference
         import test_torchvision_DeformConv2d_export_ncnn

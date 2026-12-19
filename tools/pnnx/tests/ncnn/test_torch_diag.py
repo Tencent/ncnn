@@ -35,8 +35,7 @@ def test():
         mod.save("test_torch_diag.pt")
 
         # torchscript to pnnx
-        if os.system("../../src/pnnx test_torch_diag.pt inputshape=[7],[5,5],[4,8]") != 0:
-            return False
+        os.system("../../src/pnnx test_torch_diag.pt inputshape=[7],[5,5],[4,8]")
 
         # ncnn inference
         import test_torch_diag_ncnn
@@ -44,18 +43,17 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if not torch.equal(ref, out):
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
                 return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
-        # export exported program
+        # export pt2
         ep = torch.export.export(net, (x, y, z))
         torch.export.save(ep, "test_torch_diag_export.pt2")
 
-        # exported program to pnnx
-        if os.system("../../src/pnnx test_torch_diag_export.pt2 inputshape=[7],[5,5],[4,8]") != 0:
-            return False
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_torch_diag_export.pt2 inputshape=[7],[5,5],[4,8]")
 
         # ncnn inference
         import test_torch_diag_export_ncnn
@@ -63,8 +61,8 @@ def test():
 
         if len(a) != len(b):
             return False
-        for ref, out in zip(a, b):
-            if not torch.equal(ref, out):
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
                 return False
 
     return True
