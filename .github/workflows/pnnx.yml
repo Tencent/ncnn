@@ -49,7 +49,7 @@ jobs:
     - name: setup-pytorch
       run: |
         python3 -m pip config set global.break-system-packages true
-        pip3 install --user torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+        pip3 install --user torch --index-url https://download.pytorch.org/whl/cpu
         pip3 install --user numpy packaging
 
     - name: build-pnnx
@@ -63,7 +63,7 @@ jobs:
       if: matrix.os != 'windows-latest'
       run: |
         cd tools/pnnx
-        cd build && ctest -C Release --output-on-failure -R test_nn_Conv
+        cd build && ctest -C Release --output-on-failure --no-tests=error -R '^test_pt2_(api|ops)$'
 
   build:
     runs-on: [self-hosted, linux, ubuntu25]
