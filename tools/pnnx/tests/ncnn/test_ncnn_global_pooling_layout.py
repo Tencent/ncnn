@@ -9,6 +9,11 @@ from packaging import version
 import torch.nn.functional as F
 
 
+class ModelDirectPool1d(nn.Module):
+    def forward(self, x):
+        return F.adaptive_avg_pool1d(x, 1), F.adaptive_max_pool1d(x, 1)
+
+
 class ModelDirectPool(nn.Module):
     def __init__(self):
         super(ModelDirectPool, self).__init__()
@@ -194,9 +199,6 @@ def compare(a, b):
             return False
         if len(a) != len(b):
             return False
-
-        if len(a) != len(b):
-            return False
         for ref, out in zip(a, b):
             if ref.shape != out.shape or not torch.allclose(ref, out, 1e-3, 1e-3):
                 return False
@@ -288,6 +290,9 @@ def run_pnnx_without_inputshape(pt2, name, net, x):
 
 def test(pt2):
     torch.manual_seed(0)
+    x1d = torch.rand(2, 4, 5)
+
+    torch.manual_seed(0)
     x = torch.rand(2, 4, 5, 7)
 
     torch.manual_seed(0)
@@ -296,6 +301,10 @@ def test(pt2):
     torch.manual_seed(0)
     z = torch.rand(2, 4, 3, 5, 7)
 
+    if not run_model(pt2, "test_ncnn_global_pooling_layout_1d", ModelDirectPool1d(), x1d, "[2,4,5]"):
+        return False
+    if not run_model(pt2, "test_ncnn_global_pooling_layout_1d_unbatched", ModelDirectPool1d(), x1d[0], "[4,5]"):
+        return False
     if not run_model(pt2, "test_ncnn_global_pooling_layout_direct", ModelDirectPool(), x, "[2,4,5,7]"):
         return False
     if not run_model(pt2, "test_ncnn_global_pooling_layout_direct_linear", ModelDirectLinear(), x, "[2,4,5,7]"):

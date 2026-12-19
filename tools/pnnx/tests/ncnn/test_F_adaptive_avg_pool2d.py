@@ -46,7 +46,6 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            out = out.reshape_as(ref)
             if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 
@@ -66,7 +65,6 @@ def test():
         if len(a) != len(b):
             return False
         for ref, out in zip(a, b):
-            out = out.reshape_as(ref)
             if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
                 return False
 

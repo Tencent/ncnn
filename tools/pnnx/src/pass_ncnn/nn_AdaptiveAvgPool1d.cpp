@@ -15,7 +15,7 @@ public:
         return R"PNNXIR(7767517
 3 2
 pnnx.Input              input       0 1 input
-nn.AdaptiveAvgPool1d    op_0        1 1 input out output_size=1
+nn.AdaptiveAvgPool1d    op_0        1 1 input out output_size=(1)
 pnnx.Output             output      1 0 out
 )PNNXIR";
     }
@@ -66,7 +66,8 @@ pnnx.Output             output      1 0 out
     {
         op->params["0"] = 1;
         op->params["7"] = 1;
-        op->params["8"] = captured_params.at("output_size").ai[0];
+        const Parameter& output_size = captured_params.at("output_size");
+        op->params["8"] = output_size.type == 2 ? output_size.i : output_size.ai[0];
     }
 };
 
