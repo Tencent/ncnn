@@ -1,0 +1,119 @@
+// Copyright 2026 Futz12 <pchar.cn>
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int local_size_x = 64;
+
+layout(binding = 0) readonly buffer bottom_blob { sfpvec4 bottom_blob_data[]; };
+layout(binding = 1) writeonly buffer top_blob { sfpvec4 top_blob_data[]; };
+layout(binding = 2) readonly buffer weight_xc_blob { sfp weight_xc_data[]; };
+layout(binding = 3) readonly buffer bias_c_blob { sfp bias_c_data[]; };
+layout(binding = 4) readonly buffer weight_hc_blob { sfp weight_hc_data[]; };
+layout(binding = 5) readonly buffer hidden_in_blob { sfp hidden_in_data[]; };
+layout(binding = 6) writeonly buffer hidden_out_blob { sfp hidden_out_data[]; };
+layout(binding = 7) buffer state_blob { float state_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int size;
+    int T;
+    int num_output;
+    int direction;
+    int elempack;
+    int has_hidden_in;
+    int has_hidden_out;
+    int start;
+    int steps;
+    int phase;
+} p;
+
+shared float hidden[local_size_x];
+
+void main()
+{
+    int q = int(gl_GlobalInvocationID.x);
+    int d = int(gl_GlobalInvocationID.y);
+
+    bool reverse = p.direction == 1 || d == 1;
+    int outw = p.num_output * (p.direction == 2 ? 2 : 1);
+    int offset = d * p.num_output;
+    int prev = p.phase * outw + offset;
+    int next = (1 - p.phase) * outw + offset;
+
+    float h = 0.f;
+    vec4 bias = vec4(0.f);
+    if (q < p.num_output)
+    {
+        if (p.start > 0)
+            h = state_data[prev + q];
+        else if (p.has_hidden_in != 0)
+            h = float(buffer_ld1(hidden_in_data, offset + q));
+
+        int b = offset * 4 + q;
+        bias.x = float(buffer_ld1(bias_c_data, b));
+        bias.y = float(buffer_ld1(bias_c_data, b + p.num_output));
+        bias.z = float(buffer_ld1(bias_c_data, b + 2 * p.num_output));
+        bias.w = float(buffer_ld1(bias_c_data, b + 3 * p.num_output));
+    }
+
+    // Pack four input projections, then update the recurrent state in time order.
+    for (int t = p.start; t < p.start + p.steps; t += 4)
+    {
+        int row = (reverse ? p.T - 1 - t : t) / 4;
+        vec4 r = vec4(bias.x);
+        vec4 u = vec4(bias.y);
+        vec4 n = vec4(bias.z);
+        if (q < p.num_output)
+        {
+            int w = offset * 3 * p.size + q;
+            for (int i = 0; i < p.size; i++)
+            {
+                vec4 v = vec4(buffer_ld4(bottom_blob_data, row * p.size + i));
+                r += float(buffer_ld1(weight_xc_data, w)) * v;
+                u += float(buffer_ld1(weight_xc_data, w + p.num_output)) * v;
+                n += float(buffer_ld1(weight_xc_data, w + 2 * p.num_output)) * v;
+                w += 3 * p.num_output;
+            }
+        }
+
+        vec4 result;
+        for (int j = 0; j < 4; j++)
+        {
+            hidden[q] = h;
+            barrier();
+
+            if (q < p.num_output)
+            {
+                int lane = reverse ? 3 - j : j;
+                vec3 x = vec3(r[lane], u[lane], bias.w);
+                int w = offset * 3 * p.num_output + q;
+                for (int i = 0; i < p.num_output; i++)
+                {
+                    float v = hidden[i];
+                    x.x += float(buffer_ld1(weight_hc_data, w)) * v;
+                    x.y += float(buffer_ld1(weight_hc_data, w + p.num_output)) * v;
+                    x.z += float(buffer_ld1(weight_hc_data, w + 2 * p.num_output)) * v;
+                    w += 3 * p.num_output;
+                }
+
+                vec2 ru = 1.f / (1.f + exp(-x.xy));
+                h = mix(tanh(n[lane] + ru.x * x.z), h, ru.y);
+                result[lane] = h;
+            }
+
+            barrier();
+        }
+
+        if (q < p.num_output)
+            buffer_st4(top_blob_data, row * outw + offset + q, afpvec4(result));
+    }
+
+    if (q < p.num_output)
+    {
+        if (p.start + p.steps < p.T)
+            state_data[next + q] = h;
+        else if (p.has_hidden_out != 0)
+            buffer_st1(hidden_out_data, offset + q, afp(h));
+    }
+}

@@ -580,6 +580,8 @@ int main()
            || test_gru_1()
            || test_gru_2()
            || test_gru_3()
+           || test_gru_with_hidden(7, 65, 3, 1)
+           || test_gru_with_hidden(5, 132, 6, 2)
 #if NCNN_INT8
            || test_gru_4()
            || test_gru_5()
