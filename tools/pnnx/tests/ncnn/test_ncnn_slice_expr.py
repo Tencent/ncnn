@@ -6,6 +6,12 @@ import torch.nn as nn
 import torch.nn.functional as F
 from packaging import version
 
+def floor_divide(a, b):
+    # tensor // truncates towards zero before torch 1.13
+    if isinstance(a, torch.Tensor) and version.parse(torch.__version__) < version.parse('1.13'):
+        return torch.div(a, b, rounding_mode='floor')
+    return a // b
+
 class Model(nn.Module):
     def __init__(self):
         super(Model, self).__init__()
@@ -20,10 +26,10 @@ class Model(nn.Module):
         out1 = out1.clone() * 3.3
 
         z = self.conv0(z)
-        out2 = z[:,x.size(0)//64-y.size(1)//128,z.size(3)-3:-z.size(2)//7,z.size(2)//3]
+        out2 = z[:,x.size(0)//64-y.size(1)//128,z.size(3)-3:floor_divide(-z.size(2), 7),z.size(2)//3]
         out2 = out2.clone() * 1.5
 
-        out3 = z[...,x.size(0)//128:-z.size(2)//10,z.size(3)//8:-z.size(3)//8]
+        out3 = z[...,x.size(0)//128:floor_divide(-z.size(2), 10),z.size(3)//8:floor_divide(-z.size(3), 8)]
         out3 = out3.clone() * -10
 
         q = self.conv0(q)
