@@ -598,7 +598,6 @@ int main(int argc, char** argv)
         {0, ""},
 #if NCNN_WEIGHT_QUANT
         {900, "_q8_0"},
-        {903, "_q4_0"},
         {904, "_q4_k"},
 #endif // NCNN_WEIGHT_QUANT
     };

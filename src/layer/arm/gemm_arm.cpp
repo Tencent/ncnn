@@ -40,7 +40,6 @@ namespace ncnn {
 #endif // NCNN_INT8
 
 #if NCNN_WEIGHT_QUANT
-#include "gemm_wq.h"
 #if NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
 #include "gemm_wq_bf16s.h"
 #endif // NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
@@ -5762,7 +5761,7 @@ int Gemm_arm::create_pipeline(const Option& opt)
     // pre-multiply constant C with beta
     if (weight_bits && !use_wq_int8(opt) && constantC && constant_broadcast_type_C != -1)
     {
-        CT_data = beta == 1.f ? C_data : scale_C_wq(C_data, beta, 0);
+        CT_data = beta == 1.f ? C_data : scale_C_wq(C_data, 0);
         if (CT_data.empty())
             return -100;
     }
@@ -9239,7 +9238,7 @@ int Gemm_arm::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector<
 
     if (!constantC && broadcast_type_C != -1 && beta != 1.f)
     {
-        C = scale_C_wq(C, beta, opt.workspace_allocator);
+        C = scale_C_wq(C, opt.workspace_allocator);
         if (C.empty())
             return -100;
     }

@@ -789,8 +789,6 @@ int Gemm::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
 #endif // NCNN_INT8
 
 #if NCNN_WEIGHT_QUANT
-#include "gemm_wq.h"
-
 static void convrot(float* ptr, int K, int group)
 {
     // kronecker powers of the normalized regular 4x4 hadamard matrix
@@ -875,6 +873,17 @@ static inline signed char requantize_int8(float v)
     return (signed char)nearbyintf(std::max(-127.f, std::min(v, 127.f)));
 }
 
+static inline int unpack_int6(const unsigned char* ptr, int k)
+{
+    const size_t offset = (size_t)(k / 4) * 3 + k % 4 * 6 / 8;
+    const int shift = k % 4 * 6 % 8;
+    unsigned int v = ptr[offset];
+    if (shift > 2)
+        v |= (unsigned int)ptr[offset + 1] << 8;
+    const int w = (v >> shift) & 63;
+    return (w ^ 32) - 32;
+}
+
 static void unpack_B_row_wq(const Mat& B, const Mat& B_rel_scales, const Mat& codebook, signed char* outptr, int j, int K, int weight_bits, int group_size, int quantize_term)
 {
     const unsigned char* ptr = B.row<const unsigned char>(j);
@@ -953,6 +962,23 @@ int Gemm::create_codebook(Mat& codebook) const
 
     codebook = table;
     return 0;
+}
+
+Mat Gemm::scale_C_wq(const Mat& C, Allocator* allocator) const
+{
+    Mat C2;
+    C2.create_like(C, allocator);
+    if (C2.empty())
+        return C2;
+
+    // mapped weights may not have trailing padding
+    const size_t size = (size_t)C.w * C.h;
+    for (size_t i = 0; i < size; i++)
+    {
+        C2[i] = C[i] * beta;
+    }
+
+    return C2;
 }
 
 bool Gemm::is_block_int8() const

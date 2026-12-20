@@ -32,8 +32,8 @@ Usage
 
 `benchncnn_llm` benchmarks 256-token prefill and cached single-token decode
 using zero-filled weights. With `NCNN_WEIGHT_QUANT` enabled, each model is
-followed by its `_q8_0`, `_q4_0` and `_q4_k` variants on both CPU and Vulkan.
-Q8_0 and Q4_0 use one FP16 multiplier per 32 weights. The `_q4_k` variant
+followed by its `_q8_0` and `_q4_k` variants on both CPU and Vulkan.
+Q8_0 uses one FP16 multiplier per 32 weights. The `_q4_k` variant
 uses Q4_K for every Gemm in the decoder and output projection. For example,
 each K=896 row in Qwen2.5-0.5B has three blocks of 256 weights and a final
 block of 128 weights.

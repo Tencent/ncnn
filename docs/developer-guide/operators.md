@@ -1156,7 +1156,7 @@ y = (gemm(a, b) + c * beta) * alpha
 | 12        | output_elempack | int | 0         |                   |
 | 13        | output_elemtype | int | 0         |                   |
 | 14        | output_transpose | int| 0         |                   |
-| 18        | quantize_term | int | 0         | 0=no quant, nonzero below 400 except 4, 5 and 6=legacy int8, 4xx/6xx/8xx=block quantization, 900–907=GGML or channel-wise formats described below |
+| 18        | quantize_term | int | 0         | 0=no quant, nonzero below 400 except 4, 5 and 6=legacy int8, 4xx/6xx/8xx=block quantization, 900–907=Q8_0, Q4_0, Q4_K, Q6_K or channel-wise formats described below |
 | 20        | constant_TILE_M | int | 0         |                   |
 | 21        | constant_TILE_N | int | 0         |                   |
 | 22        | constant_TILE_K | int | 0         |                   |

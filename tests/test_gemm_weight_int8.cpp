@@ -175,18 +175,28 @@ static int test_gemm_w4a8(const ncnn::Option& opt)
            || test_gemm_weight_packed(432, 16, 32, 256, opt, 0, 0);
 }
 
-static int test_gemm_ggml(const ncnn::Option& opt)
+static int test_gemm_q4_0(const ncnn::Option& opt)
 {
     return 0
            || test_gemm_weight_packed(903, 1, 37, 96, opt, 1, 1)
            || test_gemm_weight_packed(903, 16, 8, 32, opt, 0, 0)
            || test_gemm_weight_packed(903, 25, 35, 512, opt, 1, 1)
-           || test_gemm_weight_packed(903, 16, 32, 256, opt, 0, 0)
+           || test_gemm_weight_packed(903, 16, 32, 256, opt, 0, 0);
+}
+
+static int test_gemm_q4_k(const ncnn::Option& opt)
+{
+    return 0
            || test_gemm_weight_packed(904, 1, 7, 32, opt, 0, 0)
            || test_gemm_weight_packed(904, 17, 13, 416, opt, 1, 1)
            || test_gemm_weight_packed(904, 17, 13, 512, opt, 1, 1)
            || test_gemm_weight_packed(904, 16, 16, 512, opt, 0, 0)
-           || test_gemm_weight_packed(904, 16, 16, 896, opt, 0, 0)
+           || test_gemm_weight_packed(904, 16, 16, 896, opt, 0, 0);
+}
+
+static int test_gemm_q6_k(const ncnn::Option& opt)
+{
+    return 0
            || test_gemm_weight_packed(905, 1, 7, 16, opt, 0, 0)
            || test_gemm_weight_packed(905, 10, 11, 272, opt, 1, 0)
            || test_gemm_weight_packed(905, 10, 11, 512, opt, 0, 1)
@@ -218,8 +228,12 @@ static int test_gemm_weight_packed_cpu()
     return 0
            || test_gemm_w4a8(opt)
            || test_gemm_w4a8(opt_int8)
-           || test_gemm_ggml(opt)
-           || test_gemm_ggml(opt_int8)
+           || test_gemm_q4_0(opt)
+           || test_gemm_q4_k(opt)
+           || test_gemm_q6_k(opt)
+           || test_gemm_q4_0(opt_int8)
+           || test_gemm_q4_k(opt_int8)
+           || test_gemm_q6_k(opt_int8)
            || test_gemm_convrot_codebook(opt)
            || test_gemm_convrot_codebook(opt_int8)
            || test_gemm_weight_packed(904, 65, 7, 896, opt_int8, 0, 1)
@@ -1125,8 +1139,12 @@ static int test_gemm_weight_int8_vulkan()
     return 0
            || test_gemm_w4a8(opt)
            || test_gemm_w4a8(opt_int8)
-           || test_gemm_ggml(opt)
-           || test_gemm_ggml(opt_int8)
+           || test_gemm_q4_0(opt)
+           || test_gemm_q4_k(opt)
+           || test_gemm_q6_k(opt)
+           || test_gemm_q4_0(opt_int8)
+           || test_gemm_q4_k(opt_int8)
+           || test_gemm_q6_k(opt_int8)
            || test_gemm_convrot_codebook(opt)
            || test_gemm_convrot_codebook(opt_int8)
            || test_gemm_weight_packed(420, 17, 19, 35, opt_no_local_memory, 0, 1)

@@ -1923,7 +1923,7 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             ncnn::Embed* op_default = (ncnn::Embed*)layer_default;
 
 #if NCNN_WEIGHT_QUANT || NCNN_INT8
-            const bool weight_ggml = op->quantize_term == 900 || op->quantize_term == 903 || op->quantize_term == 904 || op->quantize_term == 905;
+            const bool weight_with_descales = op->quantize_term == 900 || op->quantize_term == 903 || op->quantize_term == 904 || op->quantize_term == 905;
 #endif // NCNN_WEIGHT_QUANT || NCNN_INT8
 
             fprintf_param_value(" 0=%d", num_output)
@@ -1933,7 +1933,7 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             fprintf_param_value(" 18=%d", quantize_term)
 
 #if NCNN_WEIGHT_QUANT
-            if (weight_ggml)
+            if (weight_with_descales)
             {
                 fwrite_weight_data(op->weight_data, bp, false);
             }
@@ -1949,14 +1949,14 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             }
 
 #if NCNN_WEIGHT_QUANT
-            if (weight_ggml)
+            if (weight_with_descales)
                 fwrite_weight_data(op->weight_data_descales, bp, false);
             if (op->quantize_term == 904 || op->quantize_term == 905)
                 fwrite_weight_data(op->weight_data_rel_scales, bp, false);
 #endif // NCNN_WEIGHT_QUANT
 #if NCNN_INT8
             // write int8_scale data
-            if (op->quantize_term && !weight_ggml)
+            if (op->quantize_term && !weight_with_descales)
             {
                 ncnn::Mat weight_data_int8_scales(1);
                 weight_data_int8_scales[0] = op->weight_data_int8_scale;

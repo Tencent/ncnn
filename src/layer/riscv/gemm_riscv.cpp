@@ -18,10 +18,6 @@ namespace ncnn {
 #include "gemm_bf16s.h"
 #endif
 
-#if NCNN_WEIGHT_QUANT
-#include "gemm_wq.h"
-#endif // NCNN_WEIGHT_QUANT
-
 Gemm_riscv::Gemm_riscv()
 {
 #if __riscv_vector
@@ -3034,7 +3030,7 @@ int Gemm_riscv::create_pipeline(const Option& opt)
     // pre-multiply constant C with beta
     if (weight_bits && !use_wq_int8(opt) && constantC && constant_broadcast_type_C != -1)
     {
-        CT_data = beta == 1.f ? C_data : scale_C_wq(C_data, beta, 0);
+        CT_data = beta == 1.f ? C_data : scale_C_wq(C_data, 0);
         if (CT_data.empty())
             return -100;
     }
@@ -3456,7 +3452,6 @@ int Gemm_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& 
 }
 
 #if NCNN_WEIGHT_QUANT
-#include "gemm_wq_riscv.h"
 #include "gemm_wq_int8.h"
 #include "gemm_wq_int4.h"
 #include "gemm_int4s.h"
@@ -3909,7 +3904,7 @@ int Gemm_riscv::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vecto
 
     if (!constantC && broadcast_type_C != -1 && beta != 1.f)
     {
-        C = scale_C_wq(C, beta, opt.workspace_allocator);
+        C = scale_C_wq(C, opt.workspace_allocator);
         if (C.empty())
             return -100;
     }

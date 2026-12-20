@@ -68,7 +68,7 @@ static void pack_B_tile_wq_int4(const Mat& B, const Mat& B_scales, Mat& BT_tile,
     for (; use_nr8 && jj + 7 < max_jj; jj += 8)
     {
         unsigned char* pp = BT_tile.row<unsigned char>(jj);
-        pack_B_tile_descales_riscv(B_scales, pd, j + jj, 8, weight_scale_type, 0.0625f);
+        pack_B_tile_descales(B_scales, pd, j + jj, 8, weight_scale_type, 0.0625f);
         pd += block_count * 8;
 
         const unsigned char* p0 = B.row<const unsigned char>(j + jj);
@@ -114,7 +114,7 @@ static void pack_B_tile_wq_int4(const Mat& B, const Mat& B_scales, Mat& BT_tile,
     for (; jj + 3 < max_jj; jj += 4)
     {
         unsigned char* pp = BT_tile.row<unsigned char>(jj);
-        pack_B_tile_descales_riscv(B_scales, pd, j + jj, 4, weight_scale_type, 0.0625f);
+        pack_B_tile_descales(B_scales, pd, j + jj, 4, weight_scale_type, 0.0625f);
         pd += block_count * 4;
 
         const unsigned char* p0 = B.row<const unsigned char>(j + jj);
@@ -188,7 +188,7 @@ static void pack_B_tile_wq_int4(const Mat& B, const Mat& B_scales, Mat& BT_tile,
     for (; jj + 1 < max_jj; jj += 2)
     {
         unsigned char* pp = BT_tile.row<unsigned char>(jj);
-        pack_B_tile_descales_riscv(B_scales, pd, j + jj, 2, weight_scale_type, 0.0625f);
+        pack_B_tile_descales(B_scales, pd, j + jj, 2, weight_scale_type, 0.0625f);
         pd += block_count * 2;
 
         const unsigned char* p0 = B.row<const unsigned char>(j + jj);
@@ -252,7 +252,7 @@ static void pack_B_tile_wq_int4(const Mat& B, const Mat& B_scales, Mat& BT_tile,
     for (; jj < max_jj; jj++)
     {
         unsigned char* pp = BT_tile.row<unsigned char>(jj);
-        pack_B_tile_descales_riscv(B_scales, pd, j + jj, 1, weight_scale_type, 0.0625f);
+        pack_B_tile_descales(B_scales, pd, j + jj, 1, weight_scale_type, 0.0625f);
         pd += block_count;
 
         const unsigned char* p0 = B.row<const unsigned char>(j + jj);

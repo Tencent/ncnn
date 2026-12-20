@@ -28,6 +28,7 @@ protected:
     int forward_wq(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 
     int create_codebook(Mat& codebook) const;
+    Mat scale_C_wq(const Mat& C, Allocator* allocator) const;
 
     bool is_block_int8() const;
     bool is_k_quant() const;

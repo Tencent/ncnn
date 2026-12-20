@@ -179,7 +179,7 @@ static void embed_int8(const Mat& bottom_blob, const Mat& weight_data, float wei
 #endif // NCNN_INT8
 
 #if NCNN_WEIGHT_QUANT
-static void embed_ggml(int quantize_term, const Mat& bottom_blob, const Mat& weight_data, const Mat& descales, const Mat& rel_scales, const Mat& bias_data, Mat& top_blob, int input_dim, const Option& opt)
+static void embed_wq(int quantize_term, const Mat& bottom_blob, const Mat& weight_data, const Mat& descales, const Mat& rel_scales, const Mat& bias_data, Mat& top_blob, int input_dim, const Option& opt)
 {
     const int num_output = top_blob.w;
     const int words = top_blob.h;
@@ -293,7 +293,7 @@ int Embed::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) con
 #if NCNN_WEIGHT_QUANT
     if (quantize_term >= 900)
     {
-        embed_ggml(quantize_term, bottom_blob, weight_data, weight_data_descales, weight_data_rel_scales, bias_data, top_blob, input_dim, opt);
+        embed_wq(quantize_term, bottom_blob, weight_data, weight_data_descales, weight_data_rel_scales, bias_data, top_blob, input_dim, opt);
         return 0;
     }
 #endif // NCNN_WEIGHT_QUANT

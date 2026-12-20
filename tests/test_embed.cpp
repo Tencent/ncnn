@@ -92,7 +92,7 @@ static int test_embed_1()
 #endif // NCNN_INT8
 
 #if NCNN_WEIGHT_QUANT
-static int test_embed_ggml(int term, int num_output, int bias)
+static int test_embed_wq(int term, int num_output, int bias)
 {
     const bool k_quant = term == 904 || term == 905;
     const int block_size = k_quant ? 256 : 32;
@@ -204,7 +204,7 @@ static int test_embed_ggml(int term, int num_output, int bias)
     }
 
     if (ret != 0)
-        fprintf(stderr, "test_embed_ggml failed term=%d num_output=%d bias=%d\n", term, num_output, bias);
+        fprintf(stderr, "test_embed_wq failed term=%d num_output=%d bias=%d\n", term, num_output, bias);
     return ret;
 }
 
@@ -279,16 +279,16 @@ int main()
            || test_embed_1()
 #endif
 #if NCNN_WEIGHT_QUANT
-           || test_embed_ggml(900, 64, 0)
-           || test_embed_ggml(900, 64, 1)
-           || test_embed_ggml(903, 64, 0)
-           || test_embed_ggml(903, 64, 1)
-           || test_embed_ggml(904, 32, 0)
-           || test_embed_ggml(904, 512, 1)
-           || test_embed_ggml(904, 896, 1)
-           || test_embed_ggml(905, 16, 0)
-           || test_embed_ggml(905, 272, 1)
-           || test_embed_ggml(905, 512, 1)
+           || test_embed_wq(900, 64, 0)
+           || test_embed_wq(900, 64, 1)
+           || test_embed_wq(903, 64, 0)
+           || test_embed_wq(903, 64, 1)
+           || test_embed_wq(904, 32, 0)
+           || test_embed_wq(904, 512, 1)
+           || test_embed_wq(904, 896, 1)
+           || test_embed_wq(905, 16, 0)
+           || test_embed_wq(905, 272, 1)
+           || test_embed_wq(905, 512, 1)
            || test_embed_q8_0_model()
 #endif
            ;

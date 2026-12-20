@@ -8721,7 +8721,6 @@ int Gemm_loongarch::forward_bf16s(const std::vector<Mat>& bottom_blobs, std::vec
 #endif
 
 #if NCNN_WEIGHT_QUANT
-#include "gemm_wq.h"
 #if NCNN_BF16
 #include "gemm_wq_int8_bf16s.h"
 #endif

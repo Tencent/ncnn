@@ -276,7 +276,7 @@ static int make_input_scaled_weight(const ncnn::Mat& weight_data, const ncnn::Ma
 class NetQuantize : public ModelWriter
 {
 public:
-    int quantize_ggml(int weight_bits, int method);
+    int quantize_q4_0_q8_0(int weight_bits, int method);
     int quantize_gemm(int block_size, int weight_bits, int method, bool use_w4a8);
     int quantize_gemm_from_table(std::map<std::string, LLMWeightScale>& llm_scale_table, bool use_w4a8);
     int quantize_multiheadattention(int block_size, int weight_bits, int method, bool use_w4a8);
@@ -437,7 +437,7 @@ static int llm_table_row_to_input_scales(const char* key, const LLMWeightScale& 
     return 0;
 }
 
-int NetQuantize::quantize_ggml(int weight_bits, int method)
+int NetQuantize::quantize_q4_0_q8_0(int weight_bits, int method)
 {
     int quantized_count = 0;
     for (size_t i = 0; i < layers.size(); i++)
@@ -457,7 +457,7 @@ int NetQuantize::quantize_ggml(int weight_bits, int method)
 
             ncnn::Mat codes;
             ncnn::Mat descales;
-            int ret = quantize_weight_data_ggml(op->B_data, K, N, op->transB, weight_bits, method, codes, descales, opt.num_threads);
+            int ret = quantize_weight_data_q4_0_q8_0(op->B_data, K, N, op->transB, weight_bits, method, codes, descales, opt.num_threads);
             if (ret != 0)
                 return ret;
 
@@ -480,7 +480,7 @@ int NetQuantize::quantize_ggml(int weight_bits, int method)
 
             ncnn::Mat codes;
             ncnn::Mat descales;
-            int ret = quantize_weight_data_ggml(op->weight_data, K, N, 1, weight_bits, method, codes, descales, opt.num_threads);
+            int ret = quantize_weight_data_q4_0_q8_0(op->weight_data, K, N, 1, weight_bits, method, codes, descales, opt.num_threads);
             if (ret != 0)
                 return ret;
 
@@ -931,7 +931,7 @@ int main(int argc, char** argv)
     if (!check_output_paths(outparam, outbin, inparam, inbin, tablepath))
         return -1;
 
-    int ggml_bits = 0;
+    int format_bits = 0;
     bool has_act_option = false;
     bool use_w4a8 = false;
     int weight_bits = 0;
@@ -956,9 +956,9 @@ int main(int argc, char** argv)
         if (strcmp(key, "format") == 0)
         {
             if (strcmp(value, "q4_0") == 0)
-                ggml_bits = 4;
+                format_bits = 4;
             else if (strcmp(value, "q8_0") == 0)
-                ggml_bits = 8;
+                format_bits = 8;
             else
             {
                 fprintf(stderr, "unsupported format=%s\n", value);
@@ -1001,10 +1001,10 @@ int main(int argc, char** argv)
     }
 
     if (!weight_bits)
-        weight_bits = ggml_bits ? ggml_bits : 6;
+        weight_bits = format_bits ? format_bits : 6;
     if (!block_size)
-        block_size = ggml_bits ? 32 : 64;
-    if (ggml_bits && (tablepath || has_act_option || weight_bits != ggml_bits || block_size != 32))
+        block_size = format_bits ? 32 : 64;
+    if (format_bits && (tablepath || has_act_option || weight_bits != format_bits || block_size != 32))
     {
         print_usage(argv[0]);
         return -1;
@@ -1089,9 +1089,9 @@ int main(int argc, char** argv)
             return -1;
         }
     }
-    else if (ggml_bits)
+    else if (format_bits)
     {
-        if (quantizer.quantize_ggml(ggml_bits, quantize_method) != 0)
+        if (quantizer.quantize_q4_0_q8_0(format_bits, quantize_method) != 0)
             return -1;
     }
     else if (quantizer.quantize_gemm(block_size, weight_bits, quantize_method, use_w4a8) != 0)
