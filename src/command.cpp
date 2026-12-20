@@ -5,7 +5,10 @@
 
 #if NCNN_VULKAN
 
+#include "layer.h"
+#include "layer_type.h"
 #include "option.h"
+#include "paramdict.h"
 #include "pipeline.h"
 
 namespace ncnn {
@@ -3432,37 +3435,76 @@ VkTransfer::~VkTransfer()
     delete d;
 }
 
+// Narrow fp32 weights straight into an already-mapped destination.
+// Cast::forward() allocates its own top_blob through opt.blob_allocator, but
+// Mat::create() returns early when the blob already has the requested shape,
+// elemsize, elempack and allocator -- so handing it a header that wraps the
+// mapped pointer (allocator == 0, blob_allocator cleared) makes the cast write
+// in place instead of into a fresh buffer we would then have to copy.
+static int vktransfer_cast_into(const Mat& src, Mat& dst, int type_to, const Option& opt)
+{
+    Layer* cast = create_layer_cpu(LayerType::Cast);
+    if (!cast)
+        return -1;
+
+    ParamDict pd;
+    pd.set(0, 1); // from float32
+    pd.set(1, type_to);
+    cast->load_param(pd);
+
+    Option copt = opt;
+    copt.blob_allocator = 0;
+
+    cast->create_pipeline(copt);
+    int ret = cast->forward(src, dst, copt);
+    cast->destroy_pipeline(copt);
+
+    delete cast;
+    return ret;
+}
+
 void VkTransfer::record_upload(const Mat& src, VkMat& dst, const Option& opt, bool flatten)
 {
     //     NCNN_LOGE("record_upload src = %d | %d %d %d @ %d", src.dims, src.w, src.h, src.c, src.elempack);
 
     // NOTE keep the hack here ?
+    // Decide whether the fp32 source has to be narrowed before it reaches the
+    // device. The narrowing itself is deferred: for a flattened (dims == 1)
+    // blob it is folded into the copy below, which saves one full-size
+    // temporary allocation and one full-size memcpy per weight tensor.
+    int cast_to = 0;
     if (src.elembits() == 32)
     {
         if (opt.use_bf16_storage || opt.use_bf16_packed)
-        {
-            Mat src_bf16;
-            cast_float32_to_bfloat16(src, src_bf16, opt);
-
-            record_upload(src_bf16, dst, opt, flatten);
-
-            return;
-        }
+            cast_to = 4; // bfloat16
         else if (opt.use_fp16_storage || opt.use_fp16_packed)
-        {
-            Mat src_fp16;
-            cast_float32_to_float16(src, src_fp16, opt);
-
-            record_upload(src_fp16, dst, opt, flatten);
-
-            return;
-        }
+            cast_to = 2; // float16
     }
 
     Mat src_flattened = flatten ? src.reshape(src.w * src.h * src.d * src.c) : src;
 
+    if (cast_to && src_flattened.dims != 1)
+    {
+        // An externally owned buffer cannot be relied on to share Mat::create's
+        // channel stride, so keep the original two-step path here.
+        Mat src_narrow;
+        if (cast_to == 4)
+            cast_float32_to_bfloat16(src_flattened, src_narrow, opt);
+        else
+            cast_float32_to_float16(src_flattened, src_narrow, opt);
+
+        record_upload(src_narrow, dst, opt, false);
+
+        return;
+    }
+
+    // shape the destination as the data will finally land, without allocating
+    Mat dst_shape = src_flattened;
+    if (cast_to)
+        dst_shape.elemsize = src_flattened.elemsize / 2;
+
     // create dst
-    dst.create_like(src_flattened, opt.blob_vkallocator);
+    dst.create_like(dst_shape, opt.blob_vkallocator);
 
     if (dst.empty())
         return;
@@ -3474,12 +3516,21 @@ void VkTransfer::record_upload(const Mat& src, VkMat& dst, const Option& opt, bo
     }
     if (dst.mapped_ptr())
     {
-        // memcpy src_flattened to device
+        // copy src_flattened to device, narrowing on the way when needed
         for (int b = 0; b < src_flattened.n; b++)
         {
             const Mat src_b = src_flattened.batch(b);
             VkMat dst_b = dst.batch(b);
-            memcpy(dst_b.mapped_ptr(), src_b.data, src_b.total() * src_b.elemsize);
+            if (cast_to)
+            {
+                Mat dst_wrap(dst_b.w, dst_b.mapped_ptr(), dst_shape.elemsize, dst_shape.elempack, (Allocator*)0);
+                if (vktransfer_cast_into(src_b, dst_wrap, cast_to, opt) != 0)
+                    return;
+            }
+            else
+            {
+                memcpy(dst_b.mapped_ptr(), src_b.data, src_b.total() * src_b.elemsize);
+            }
         }
 
         // file mappings are flushed by finalize_weights()
@@ -3517,19 +3568,28 @@ void VkTransfer::record_upload(const Mat& src, VkMat& dst, const Option& opt, bo
 
     // create staging
     VkMat dst_staging;
-    dst_staging.create_like(src_flattened, opt.staging_vkallocator);
+    dst_staging.create_like(dst_shape, opt.staging_vkallocator);
     if (dst_staging.empty())
     {
         dst.release();
         return;
     }
 
-    // memcpy src_flattened to staging
+    // copy src_flattened to staging, narrowing on the way when needed
     for (int b = 0; b < src_flattened.n; b++)
     {
         const Mat src_b = src_flattened.batch(b);
         VkMat staging_b = dst_staging.batch(b);
-        memcpy(staging_b.mapped_ptr(), src_b.data, src_b.total() * src_b.elemsize);
+        if (cast_to)
+        {
+            Mat staging_wrap(staging_b.w, staging_b.mapped_ptr(), dst_shape.elemsize, dst_shape.elempack, (Allocator*)0);
+            if (vktransfer_cast_into(src_b, staging_wrap, cast_to, opt) != 0)
+                return;
+        }
+        else
+        {
+            memcpy(staging_b.mapped_ptr(), src_b.data, src_b.total() * src_b.elemsize);
+        }
     }
     dst_staging.allocator->flush(dst_staging.data);
 
