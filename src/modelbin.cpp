@@ -131,8 +131,11 @@ Mat ModelBinFromDataReader::load(int w, int type) const
                 // align_data_size is a byte count, so a vector of unsigned
                 // short allocates and zero-fills twice as much as is needed,
                 // and read() overwrites all of it immediately anyway
+                // NOTE align_data_size is always a multiple of 4, so sizing the
+                // scratch buffer in 4-byte elements keeps the element count well
+                // inside int range for any w that could be loaded at all
                 Mat float16_buffer;
-                float16_buffer.create((int)align_data_size, (size_t)1u);
+                float16_buffer.create((int)(align_data_size / 4), (size_t)4u);
                 if (float16_buffer.empty())
                     return Mat();
                 unsigned short* float16_weights = (unsigned short*)float16_buffer.data;
@@ -174,8 +177,11 @@ Mat ModelBinFromDataReader::load(int w, int type) const
                 // align_data_size is a byte count, so a vector of unsigned
                 // short allocates and zero-fills twice as much as is needed,
                 // and read() overwrites all of it immediately anyway
+                // NOTE align_data_size is always a multiple of 4, so sizing the
+                // scratch buffer in 4-byte elements keeps the element count well
+                // inside int range for any w that could be loaded at all
                 Mat bfloat16_buffer;
-                bfloat16_buffer.create((int)align_data_size, (size_t)1u);
+                bfloat16_buffer.create((int)(align_data_size / 4), (size_t)4u);
                 if (bfloat16_buffer.empty())
                     return Mat();
                 unsigned short* bfloat16_weights = (unsigned short*)bfloat16_buffer.data;

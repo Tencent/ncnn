@@ -3481,22 +3481,23 @@ void VkTransfer::record_upload(const Mat& src, VkMat& dst, const Option& opt, bo
             cast_to = 2; // float16
     }
 
-    Mat src_flattened = flatten ? src.reshape(src.w * src.h * src.d * src.c) : src;
-
-    if (cast_to && src_flattened.dims != 1)
+    if (cast_to && src.dims != 1)
     {
-        // An externally owned buffer cannot be relied on to share Mat::create's
-        // channel stride, so keep the original two-step path here.
+        // Keep the original two-step path for multi-channel sources: the cast
+        // kernels parallelize over channels, and an externally owned buffer
+        // cannot be relied on to share Mat::create's channel stride either.
         Mat src_narrow;
         if (cast_to == 4)
-            cast_float32_to_bfloat16(src_flattened, src_narrow, opt);
+            cast_float32_to_bfloat16(src, src_narrow, opt);
         else
-            cast_float32_to_float16(src_flattened, src_narrow, opt);
+            cast_float32_to_float16(src, src_narrow, opt);
 
-        record_upload(src_narrow, dst, opt, false);
+        record_upload(src_narrow, dst, opt, flatten);
 
         return;
     }
+
+    Mat src_flattened = flatten ? src.reshape(src.w * src.h * src.d * src.c) : src;
 
     // shape the destination as the data will finally land, without allocating
     Mat dst_shape = src_flattened;
