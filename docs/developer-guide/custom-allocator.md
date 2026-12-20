@@ -29,9 +29,9 @@ the two allocator types in ncnn
 
     used to allocate memory for internal temporary use in layer implementation, such as the temp blob after padding in convolution
 
-by default, all Extractor instance use the two allocator in the default option
-You can alter them by ncnn::set_default_option()
-or you can set them per Extractor by Extractor::set_blob_allocator()/Extractor::set_workspace_allocator()
+An Extractor copies `net.opt` when it is created.
+Set `net.opt.blob_allocator` and `net.opt.workspace_allocator` before calling `net.create_extractor()`.
+To set the allocators for one Extractor, use `Extractor::set_blob_allocator()` and `Extractor::set_workspace_allocator()`.
 
 blob allocator is guaranteed to be called in-order in layer implementation during each Extractor lifecycle
 while workspace allocator may be called synchronously
