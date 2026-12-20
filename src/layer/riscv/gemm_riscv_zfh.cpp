@@ -18,6 +18,8 @@ namespace ncnn {
 #include "gemm_fp16s.h"
 #include "gemm_fp16sa.h"
 #if NCNN_WEIGHT_QUANT
+#include "gemm_wq.h"
+#include "gemm_wq_riscv.h"
 #include "gemm_wq_int8.h"
 #include "gemm_wq_int8_fp16s.h"
 

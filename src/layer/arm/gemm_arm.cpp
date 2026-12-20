@@ -40,6 +40,7 @@ namespace ncnn {
 #endif // NCNN_INT8
 
 #if NCNN_WEIGHT_QUANT
+#include "gemm_wq.h"
 #if NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
 #include "gemm_wq_bf16s.h"
 #endif // NCNN_BF16 && NCNN_ARM84BF16 && __aarch64__ && __ARM_NEON
@@ -5761,23 +5762,9 @@ int Gemm_arm::create_pipeline(const Option& opt)
     // pre-multiply constant C with beta
     if (weight_bits && !use_wq_int8(opt) && constantC && constant_broadcast_type_C != -1)
     {
-        if (beta == 1.f)
-        {
-            CT_data = C_data;
-        }
-        else
-        {
-            CT_data.create_like(C_data);
-            if (CT_data.empty())
-                return -100;
-
-            const int size = C_data.w * C_data.h;
-            for (int i = 0; i < size; i++)
-                CT_data[i] = C_data[i] * beta;
-        }
-
-        if (opt.lightmode)
-            C_data.release();
+        CT_data = beta == 1.f ? C_data : scale_C_wq(C_data, beta, 0);
+        if (CT_data.empty())
+            return -100;
     }
 
     if (is_k_quant() || weight_group_size)
@@ -5795,6 +5782,8 @@ int Gemm_arm::create_pipeline(const Option& opt)
 
         if (opt.lightmode)
         {
+            if (!use_wq_int8(opt))
+                C_data.release();
             B_data.release();
             B_data_descales.release();
             B_data_codebook.release();
@@ -8928,6 +8917,7 @@ int Gemm_arm::create_pipeline_wq_fp32(const Option& opt)
 
     if (opt.lightmode)
     {
+        C_data.release();
         B_data.release();
         B_data_quantize_scales.release();
         B_data_descales.release();
@@ -9072,7 +9062,7 @@ static int gemm_BT_arm_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_descal
     Mat B_unpacked;
     if (!B_rel_scales.empty())
     {
-        B_unpacked.create((int)tile_k, (int)tile_n, nT_B, (size_t)4u, opt.workspace_allocator);
+        B_unpacked.create(tile_k, tile_n, nT_B, (size_t)4u, opt.workspace_allocator);
         if (B_unpacked.empty())
             return -100;
     }
@@ -9249,16 +9239,9 @@ int Gemm_arm::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector<
 
     if (!constantC && broadcast_type_C != -1 && beta != 1.f)
     {
-        Mat C2;
-        C2.create_like(C, opt.workspace_allocator);
-        if (C2.empty())
+        C = scale_C_wq(C, beta, opt.workspace_allocator);
+        if (C.empty())
             return -100;
-
-        const int size = C.w * C.h;
-        for (int i = 0; i < size; i++)
-            C2[i] = C[i] * beta;
-
-        C = C2;
     }
 
     const int outw = output_transpose ? M : N;
@@ -9591,6 +9574,8 @@ static int gemm_BT_arm_codebook_int8(const Mat& A, const Mat& B, const Mat& B_de
         convrot_quantize_A_tile_wq_int8(A, A_tile, AT_tile, AT_descales_tile, i, max_ii, transA, rotation);
     }
 
+    A_rotated.release();
+
     // decode and pack each panel once for all M tiles
     Mat B_int8(K, TILE_N, nT_B, (size_t)1u, opt.workspace_allocator);
     Mat BT(K, TILE_N, nT_B, (size_t)1u, opt.workspace_allocator);
@@ -9898,7 +9883,7 @@ int Gemm_arm::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector<
 #else
         const bool native_pack = out_elempack == 1;
 #endif
-        if (!native_pack || (out_elempack != 1 && !B_data_rel_scales.empty()))
+        if (!native_pack || (out_elempack != 1 && (is_k_quant() || weight_group_size)))
         {
             out_elempack = 1;
             repack_output = true;

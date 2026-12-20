@@ -57,6 +57,26 @@ layout(push_constant) uniform parameter
     int B_rows;
 } p;
 
+shared uvec2 tmp_a[UNROLL_SG_M * CM_M * CM_K4];
+shared uvec2 tmp_b[UNROLL_SG_N * CM_N * CM_K4];
+shared float tmp_out[CM_M * CM_N];
+
+float load_a(int m, int k)
+{
+    if (m >= p.M || k >= p.K)
+        return 0.f;
+
+    const float scale = has_input_scale == 1 ? input_scales_data[k] : 1.f;
+    const int row = transA == 1 ? k : m;
+    const int col = transA == 1 ? m : k;
+    if (p.A_elempack == 1)
+        return float(buffer_ld1(A_blob_data, row * p.A_hstep + col)) * scale;
+
+    const int index = p.A_elempack == 4 ? ((row >> 2) * p.A_hstep + col) * 4 + (row & 3)
+                                        : (row / p.A_elempack * p.A_hstep + col) * p.A_elempack + row % p.A_elempack;
+    return float(buffer_ld1(A_blob_data, index)) * scale;
+}
+
 // per-channel multipliers, 16 codebook entries and relative group scales
 ivec4 decode_codebook(uint v, int n, int k)
 {
@@ -129,26 +149,6 @@ vec4 load_b4(int n, int k)
         q *= d;
     }
     return q;
-}
-
-shared uvec2 tmp_a[UNROLL_SG_M * CM_M * CM_K4];
-shared uvec2 tmp_b[UNROLL_SG_N * CM_N * CM_K4];
-shared float tmp_out[CM_M * CM_N];
-
-float load_a(int m, int k)
-{
-    if (m >= p.M || k >= p.K)
-        return 0.f;
-
-    const float scale = has_input_scale == 1 ? input_scales_data[k] : 1.f;
-    const int row = transA == 1 ? k : m;
-    const int col = transA == 1 ? m : k;
-    if (p.A_elempack == 1)
-        return float(buffer_ld1(A_blob_data, row * p.A_hstep + col)) * scale;
-
-    const int index = p.A_elempack == 4 ? ((row >> 2) * p.A_hstep + col) * 4 + (row & 3)
-                                        : (row / p.A_elempack * p.A_hstep + col) * p.A_elempack + row % p.A_elempack;
-    return float(buffer_ld1(A_blob_data, index)) * scale;
 }
 
 float load_c(int m, int n)

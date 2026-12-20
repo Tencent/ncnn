@@ -37,6 +37,13 @@ layout(push_constant) uniform parameter
     int B_rows;
 } p;
 
+#if NCNN_shader_local_memory
+// avoid bank conflict
+#define PAD 1
+shared int tmp_a[8][LOCAL_MEMORY_UNROLL_K4 + PAD];
+shared ivec4 tmp_b[8][LOCAL_MEMORY_UNROLL_K4 + PAD];
+#endif
+
 // per-channel multipliers, 16 codebook entries and relative group scales
 ivec4 decode_codebook(uint v, int n, int k)
 {
@@ -78,13 +85,6 @@ int load_b_int8(int n, int k)
 
     return packInt4x8(q);
 }
-
-#if NCNN_shader_local_memory
-// avoid bank conflict
-#define PAD 1
-shared int tmp_a[8][LOCAL_MEMORY_UNROLL_K4 + PAD];
-shared ivec4 tmp_b[8][LOCAL_MEMORY_UNROLL_K4 + PAD];
-#endif
 
 int dot4(int a, int b)
 {

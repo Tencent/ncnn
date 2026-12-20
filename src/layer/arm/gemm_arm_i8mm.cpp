@@ -105,6 +105,7 @@ void transpose_pack_B_tile_bf16_to_int8_i8mm(const Mat& B, Mat& BT, int j, int m
 #endif // NCNN_INT8
 
 #if NCNN_WEIGHT_QUANT
+#include "gemm_wq.h"
 #include "gemm_wq_int8.h"
 #include "gemm_wq_int4.h"
 

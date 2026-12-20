@@ -68,7 +68,7 @@ static void pack_B_tile_wq_int4(const Mat& B, const Mat& B_scales, Mat& BT_tile,
     for (; use_nr8 && jj + 7 < max_jj; jj += 8)
     {
         unsigned char* pp = BT_tile.row<unsigned char>(jj);
-        pack_B_tile_descales(B_scales, pd, j + jj, 8, weight_scale_type, 0.0625f);
+        pack_B_tile_descales_riscv(B_scales, pd, j + jj, 8, weight_scale_type, 0.0625f);
         pd += block_count * 8;
 
         const unsigned char* p0 = B.row<const unsigned char>(j + jj);
@@ -114,7 +114,7 @@ static void pack_B_tile_wq_int4(const Mat& B, const Mat& B_scales, Mat& BT_tile,
     for (; jj + 3 < max_jj; jj += 4)
     {
         unsigned char* pp = BT_tile.row<unsigned char>(jj);
-        pack_B_tile_descales(B_scales, pd, j + jj, 4, weight_scale_type, 0.0625f);
+        pack_B_tile_descales_riscv(B_scales, pd, j + jj, 4, weight_scale_type, 0.0625f);
         pd += block_count * 4;
 
         const unsigned char* p0 = B.row<const unsigned char>(j + jj);
@@ -188,7 +188,7 @@ static void pack_B_tile_wq_int4(const Mat& B, const Mat& B_scales, Mat& BT_tile,
     for (; jj + 1 < max_jj; jj += 2)
     {
         unsigned char* pp = BT_tile.row<unsigned char>(jj);
-        pack_B_tile_descales(B_scales, pd, j + jj, 2, weight_scale_type, 0.0625f);
+        pack_B_tile_descales_riscv(B_scales, pd, j + jj, 2, weight_scale_type, 0.0625f);
         pd += block_count * 2;
 
         const unsigned char* p0 = B.row<const unsigned char>(j + jj);
@@ -252,7 +252,7 @@ static void pack_B_tile_wq_int4(const Mat& B, const Mat& B_scales, Mat& BT_tile,
     for (; jj < max_jj; jj++)
     {
         unsigned char* pp = BT_tile.row<unsigned char>(jj);
-        pack_B_tile_descales(B_scales, pd, j + jj, 1, weight_scale_type, 0.0625f);
+        pack_B_tile_descales_riscv(B_scales, pd, j + jj, 1, weight_scale_type, 0.0625f);
         pd += block_count;
 
         const unsigned char* p0 = B.row<const unsigned char>(j + jj);
@@ -703,7 +703,7 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 int kk = 0;
                 for (; kk + 3 < max_kk0; kk += 4)
                 {
-                    const uint32_t b = (unsigned char)unpack_int4_high(pB, 0) | ((unsigned char)unpack_int4_high(pB, 1) << 8) | ((unsigned char)unpack_int4_high(pB, 2) << 16) | ((uint32_t)(unsigned char)unpack_int4_high(pB, 3) << 24);
+                    const uint32_t b = load_int4_u32(pB);
                     vint16m2_t _a16 = __riscv_vwadd_vx_i16m2(__riscv_vle8_v_i8m1(pA, vl), 0, vl);
                     vint32m4_t _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
                     vint32m1_t _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);

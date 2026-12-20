@@ -65,6 +65,8 @@ void gemm_transB_packed_tile_int8_avxvnniint8(const Mat& AT_tile, const Mat& BT_
 #endif // NCNN_INT8
 
 #if NCNN_WEIGHT_QUANT
+#include "gemm_wq.h"
+#include "gemm_wq_x86.h"
 #if NCNN_BF16
 #include "gemm_wq_int8_bf16s.h"
 #endif

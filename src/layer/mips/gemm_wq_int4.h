@@ -279,9 +279,9 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
 
                 for (; kk < max_kk0; kk++)
                 {
-                    v8i16 _pA0 = (v8i16)__msa_fill_w(*(const int*)pA);
+                    v8i16 _pA0 = (v8i16)__msa_fill_w_ptr(pA);
                     _pA0 = (v8i16)__msa_ilvr_b(__msa_clti_s_b((v16i8)_pA0, 0), (v16i8)_pA0);
-                    v8i16 _pA1 = (v8i16)__msa_fill_w(*(const int*)(pA + 4));
+                    v8i16 _pA1 = (v8i16)__msa_fill_w_ptr(pA + 4);
                     _pA1 = (v8i16)__msa_ilvr_b(__msa_clti_s_b((v16i8)_pA1, 0), (v16i8)_pA1);
                     v8i16 _pA0r = __msa_shf_h(_pA0, _MSA_SHUFFLE(1, 0, 3, 2));
                     v8i16 _pA1r = __msa_shf_h(_pA1, _MSA_SHUFFLE(1, 0, 3, 2));
@@ -398,9 +398,9 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
 
                 for (; kk < max_kk0; kk++)
                 {
-                    v8i16 _pA0 = (v8i16)__msa_fill_w(*(const int*)pA);
+                    v8i16 _pA0 = (v8i16)__msa_fill_w_ptr(pA);
                     _pA0 = (v8i16)__msa_ilvr_b(__msa_clti_s_b((v16i8)_pA0, 0), (v16i8)_pA0);
-                    v8i16 _pA1 = (v8i16)__msa_fill_w(*(const int*)(pA + 4));
+                    v8i16 _pA1 = (v8i16)__msa_fill_w_ptr(pA + 4);
                     _pA1 = (v8i16)__msa_ilvr_b(__msa_clti_s_b((v16i8)_pA1, 0), (v16i8)_pA1);
                     int b01 = (unsigned char)unpack_int4_high(pB, 0) | ((unsigned char)unpack_int4_high(pB, 1) << 8);
                     v8i16 _pB0 = (v8i16)__msa_fill_w(b01);
@@ -587,7 +587,7 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 }
                 for (; kk < max_kk0; kk++)
                 {
-                    v8i16 _pA = (v8i16)__msa_fill_w(*(const int*)pA);
+                    v8i16 _pA = (v8i16)__msa_fill_w_ptr(pA);
                     _pA = (v8i16)__msa_ilvr_b(__msa_clti_s_b((v16i8)_pA, 0), (v16i8)_pA);
                     v8i16 _pAr = __msa_shf_h(_pA, _MSA_SHUFFLE(1, 0, 3, 2));
                     v8i16 _pB0 = (v8i16)load_int4x4(pB);
@@ -666,7 +666,7 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 }
                 for (; kk < max_kk0; kk++)
                 {
-                    v8i16 _pA = (v8i16)__msa_fill_w(*(const int*)pA);
+                    v8i16 _pA = (v8i16)__msa_fill_w_ptr(pA);
                     _pA = (v8i16)__msa_ilvr_b(__msa_clti_s_b((v16i8)_pA, 0), (v16i8)_pA);
                     v16i8 _pB8 = load_int4x2(pB);
                     v8i16 _pB0 = (v8i16)__msa_ilvr_b(__msa_clti_s_b(_pB8, 0), _pB8);
@@ -727,12 +727,12 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 }
                 for (; kk + 1 < max_kk0; kk += 2)
                 {
-                    v8i16 _pA = (v8i16)__msa_fill_w(*(const int*)pA);
+                    v8i16 _pA = (v8i16)__msa_fill_w_ptr(pA);
                     _pA = (v8i16)__msa_ilvr_b(__msa_clti_s_b((v16i8)_pA, 0), (v16i8)_pA);
                     v8i16 _pB0 = __msa_fill_h(unpack_int4_high(pB, 0));
                     v8i16 _s0 = __msa_mulv_h(_pA, _pB0);
                     _sum0 = __msa_addv_w(_sum0, (v4i32)__msa_ilvr_h(__msa_clti_s_h(_s0, 0), _s0));
-                    _pA = (v8i16)__msa_fill_w(*(const int*)(pA + 4));
+                    _pA = (v8i16)__msa_fill_w_ptr(pA + 4);
                     _pA = (v8i16)__msa_ilvr_b(__msa_clti_s_b((v16i8)_pA, 0), (v16i8)_pA);
                     _pB0 = __msa_fill_h(unpack_int4_high(pB, 1));
                     _s0 = __msa_mulv_h(_pA, _pB0);
@@ -742,7 +742,7 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 }
                 for (; kk < max_kk0; kk++)
                 {
-                    v8i16 _pA = (v8i16)__msa_fill_w(*(const int*)pA);
+                    v8i16 _pA = (v8i16)__msa_fill_w_ptr(pA);
                     _pA = (v8i16)__msa_ilvr_b(__msa_clti_s_b((v16i8)_pA, 0), (v16i8)_pA);
                     v8i16 _pB0 = __msa_fill_h(unpack_int4_high(pB, 0));
                     v8i16 _s0 = __msa_mulv_h(_pA, _pB0);

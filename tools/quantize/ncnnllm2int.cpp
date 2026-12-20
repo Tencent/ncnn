@@ -968,7 +968,10 @@ int main(int argc, char** argv)
         else if (strcmp(key, "act") == 0)
         {
             if (strcmp(value, "int8") != 0 && strcmp(value, "float") != 0)
+            {
+                fprintf(stderr, "unsupported act=%s\n", value);
                 return -1;
+            }
             has_act_option = true;
             use_w4a8 = strcmp(value, "int8") == 0;
         }

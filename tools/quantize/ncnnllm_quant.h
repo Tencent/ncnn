@@ -294,11 +294,11 @@ static inline int quantize_weight_data_ggml(const ncnn::Mat& weight_data, int K,
         for (int k = 0; k < K; k += 32)
         {
             float tmp[32];
-            const float* w = ptr + n * K + k;
+            const float* w = ptr + (size_t)n * K + k;
             if (!transB)
             {
                 for (int j = 0; j < 32; j++)
-                    tmp[j] = ptr[(k + j) * N + n];
+                    tmp[j] = ptr[(size_t)(k + j) * N + n];
                 w = tmp;
             }
 

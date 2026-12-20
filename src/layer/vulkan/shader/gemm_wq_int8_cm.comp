@@ -54,6 +54,10 @@ layout(push_constant) uniform parameter
     int B_rows;
 } p;
 
+shared int tmp_a[CM_M * CM_K4p];
+shared int tmp_b[CM_N * CM_K4p];
+shared int tmp_out[CM_M * CM_N];
+
 // per-channel multipliers, 16 codebook entries and relative group scales
 ivec4 decode_codebook(uint v, int n, int k)
 {
@@ -90,10 +94,6 @@ int load_b_int8(int n, int k)
     const ivec4 q = decode_codebook(v, n, k);
     return packInt4x8(q);
 }
-
-shared int tmp_a[CM_M * CM_K4p];
-shared int tmp_b[CM_N * CM_K4p];
-shared int tmp_out[CM_M * CM_N];
 
 void main()
 {

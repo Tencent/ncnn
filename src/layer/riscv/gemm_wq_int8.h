@@ -1,54 +1,6 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-static inline void pack_B_tile_descales(const Mat& B_scales, float* pd, int j, int max_jj, int weight_scale_type, float scale = 1.f)
-{
-#if __riscv_vector
-    if (weight_scale_type == 0 && max_jj >= 4 && max_jj <= (int)csrr_vlenb() / 4)
-    {
-        const size_t vl = __riscv_vsetvl_e32m1(max_jj);
-        const float* ptr = B_scales.row(j);
-        for (int g = 0; g < B_scales.w; g++)
-        {
-            vfloat32m1_t _scale = __riscv_vlse32_v_f32m1(ptr + g, (ptrdiff_t)B_scales.w * sizeof(float), vl);
-            __riscv_vse32_v_f32m1(pd, __riscv_vfrdiv_vf_f32m1(_scale, scale, vl), vl);
-            pd += max_jj;
-        }
-        return;
-    }
-#endif // __riscv_vector
-
-    if (weight_scale_type == 2)
-    {
-        // unpack little-endian fp16 multipliers in the same order as B
-        for (int jj = 0; jj < max_jj; jj++)
-        {
-            const unsigned char* ptr = B_scales.row<const unsigned char>(j + jj);
-            for (int g = 0; g < B_scales.w / 2; g++)
-            {
-                pd[(size_t)g * max_jj + jj] = scale * float16_to_float32(ptr[0] | (ptr[1] << 8));
-                ptr += 2;
-            }
-        }
-        return;
-    }
-
-    if (weight_scale_type == 1)
-    {
-        const float* ptr = B_scales.row(j);
-        for (int jj = 0; jj < max_jj; jj++)
-            pd[jj] = scale * ptr[jj];
-        return;
-    }
-
-    for (int jj = 0; jj < max_jj; jj++)
-    {
-        const float* ptr = B_scales.row(j + jj);
-        for (int g = 0; g < B_scales.w; g++)
-            pd[(size_t)g * max_jj + jj] = scale / ptr[g];
-    }
-}
-
 // output-major tile, block-major within each output tile
 static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size, int weight_scale_type)
 {
@@ -93,7 +45,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             }
         }
 
-        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 8, weight_scale_type);
+        pack_B_tile_descales_riscv(B_scales, BT_descales_tile.row(jj), j + jj, 8, weight_scale_type);
     }
 #endif // __riscv_vector
     for (; jj + 3 < max_jj; jj += 4)
@@ -149,7 +101,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             }
         }
 
-        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 4, weight_scale_type);
+        pack_B_tile_descales_riscv(B_scales, BT_descales_tile.row(jj), j + jj, 4, weight_scale_type);
     }
     for (; jj + 1 < max_jj; jj += 2)
     {
@@ -194,7 +146,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
             }
         }
 
-        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 2, weight_scale_type);
+        pack_B_tile_descales_riscv(B_scales, BT_descales_tile.row(jj), j + jj, 2, weight_scale_type);
     }
     for (; jj < max_jj; jj++)
     {
@@ -202,7 +154,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
         memcpy(pp, p0, K);
         pp += K;
 
-        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 1, weight_scale_type);
+        pack_B_tile_descales_riscv(B_scales, BT_descales_tile.row(jj), j + jj, 1, weight_scale_type);
     }
 }
 

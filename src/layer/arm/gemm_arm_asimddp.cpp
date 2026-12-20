@@ -135,6 +135,7 @@ void transpose_unpack_output_tile_int32_to_bf16_asimddp(const Mat& topT, const M
 #endif // NCNN_INT8
 
 #if NCNN_WEIGHT_QUANT
+#include "gemm_wq.h"
 #include "gemm_wq_int8.h"
 #include "gemm_wq_int4.h"
 

@@ -1,39 +1,6 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-static inline void pack_B_tile_descales(const Mat& B_scales, float* pd, int j, int max_jj, int weight_scale_type, float scale = 1.f)
-{
-    if (weight_scale_type == 2)
-    {
-        // unpack little-endian fp16 multipliers in the same order as B
-        for (int jj = 0; jj < max_jj; jj++)
-        {
-            const unsigned char* ptr = B_scales.row<const unsigned char>(j + jj);
-            for (int g = 0; g < B_scales.w / 2; g++)
-            {
-                pd[(size_t)g * max_jj + jj] = scale * float16_to_float32(ptr[0] | (ptr[1] << 8));
-                ptr += 2;
-            }
-        }
-        return;
-    }
-
-    if (weight_scale_type == 1)
-    {
-        const float* ptr = B_scales.row(j);
-        for (int jj = 0; jj < max_jj; jj++)
-            pd[jj] = scale * ptr[jj];
-        return;
-    }
-
-    for (int jj = 0; jj < max_jj; jj++)
-    {
-        const float* ptr = B_scales.row(j + jj);
-        for (int g = 0; g < B_scales.w; g++)
-            pd[(size_t)g * max_jj + jj] = scale / ptr[g];
-    }
-}
-
 static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size, int weight_scale_type)
 {
     const int block_count = BT_descales_tile.w;

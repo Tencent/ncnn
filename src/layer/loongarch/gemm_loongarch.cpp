@@ -8721,6 +8721,7 @@ int Gemm_loongarch::forward_bf16s(const std::vector<Mat>& bottom_blobs, std::vec
 #endif
 
 #if NCNN_WEIGHT_QUANT
+#include "gemm_wq.h"
 #if NCNN_BF16
 #include "gemm_wq_int8_bf16s.h"
 #endif
@@ -9042,7 +9043,7 @@ static int gemm_BT_loongarch_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_
     Mat B_unpacked;
     if (!B_rel_scales.empty())
     {
-        B_unpacked.create((int)tile_k, (int)tile_n, nT_B, (size_t)4u, opt.workspace_allocator);
+        B_unpacked.create(tile_k, tile_n, nT_B, (size_t)4u, opt.workspace_allocator);
         if (B_unpacked.empty())
             return -100;
     }
@@ -9499,6 +9500,8 @@ static int gemm_BT_loongarch_codebook_int8(const Mat& A, const Mat& B, const Mat
         convrot_quantize_A_tile_wq_int8(A, A_tile, AT_tile, AT_descales_tile, i, max_ii, transA, rotation);
     }
 
+    A_rotated.release();
+
     // decode and pack each panel once for all M tiles
     Mat B_int8(K, TILE_N, nT_B, (size_t)1u, opt.workspace_allocator);
     Mat BT(K, TILE_N, nT_B, (size_t)1u, opt.workspace_allocator);
@@ -9783,7 +9786,7 @@ int Gemm_loongarch::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::v
 #else
         const bool native_pack = out_elempack == 1;
 #endif
-        if (!native_pack || (out_elempack != 1 && !B_data_rel_scales.empty()))
+        if (!native_pack || (out_elempack != 1 && (is_k_quant() || weight_group_size)))
         {
             out_elempack = 1;
             repack_output = true;
