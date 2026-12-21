@@ -31,6 +31,66 @@ static void sdpa_pack_kvcache_panels(const Mat& cur_key, const Mat& cur_value, M
     }
 }
 
+static void sdpa_pack_kvcache(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int past_seqlen, int panel_width, const Option& opt)
+{
+    const int num_kv_heads = cur_key.c;
+    const int first_panel = past_seqlen / panel_width;
+    const int num_panels = (past_seqlen % panel_width + cur_key.h + panel_width - 1) / panel_width;
+    if (cur_key.h < panel_width)
+    {
+        // a short chunk touches at most two panels per head
+        for (int g = 0; g < num_kv_heads; g++)
+        {
+            sdpa_pack_kvcache_panels(cur_key, cur_value, cached_key, cached_value, g, past_seqlen, panel_width, first_panel, first_panel + num_panels);
+        }
+
+        return;
+    }
+
+    const int num_panel_tasks = std::min(num_panels, std::max(1, (opt.num_threads + num_kv_heads - 1) / num_kv_heads));
+    const int num_tasks = num_kv_heads * num_panel_tasks;
+    const int nT = sdpa_get_num_threads(opt.num_threads, num_tasks);
+
+    #pragma omp parallel for num_threads(nT)
+    for (int task_id = 0; task_id < num_tasks; task_id++)
+    {
+        const int g = task_id / num_panel_tasks;
+        const int panel_task_id = task_id % num_panel_tasks;
+        const int panel_begin_id = first_panel + panel_task_id * num_panels / num_panel_tasks;
+        const int panel_end_id = first_panel + (panel_task_id + 1) * num_panels / num_panel_tasks;
+        sdpa_pack_kvcache_panels(cur_key, cur_value, cached_key, cached_value, g, past_seqlen, panel_width, panel_begin_id, panel_end_id);
+    }
+}
+
+static int sdpa_prefill(const Mat& query, const Mat& key, const Mat& value, const Mat& attn_mask, Mat& top_blob, float scale, const Option& opt)
+{
+#if __AVX512F__
+    const int panel_width = 16;
+#elif __AVX__
+    const int panel_width = 8;
+#elif __SSE2__
+    const int panel_width = 4;
+#else
+    const int panel_width = 2;
+#endif
+    const int capacity = (key.h + panel_width - 1) / panel_width * panel_width;
+
+    Mat packed_key(key.w, capacity, key.c, 4u, 1, opt.workspace_allocator);
+    if (packed_key.empty())
+        return -100;
+
+    Mat packed_value(value.w, capacity, value.c, 4u, 1, opt.workspace_allocator);
+    if (packed_value.empty())
+        return -100;
+
+    packed_key.h = key.h;
+    packed_value.h = value.h;
+
+    sdpa_pack_kvcache(key, value, packed_key, packed_value, 0, panel_width, opt);
+
+    return sdpa_prefill_packed(query, packed_key, packed_value, attn_mask, top_blob, scale, opt);
+}
+
 static int sdpa_append_kvcache(const Mat& past_key, const Mat& past_value, const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, const Option& opt)
 {
     const int past_seqlen = past_key.empty() ? 0 : past_key.h;
@@ -65,33 +125,7 @@ static int sdpa_append_kvcache(const Mat& past_key, const Mat& past_value, const
         return 0;
     }
 
-    const int num_kv_heads = cur_key.c;
-    const int first_panel = past_seqlen / panel_width;
-    const int num_panels = (past_seqlen % panel_width + cur_key.h + panel_width - 1) / panel_width;
-    if (cur_key.h < panel_width)
-    {
-        // a short chunk touches at most two panels per head
-        for (int g = 0; g < num_kv_heads; g++)
-        {
-            sdpa_pack_kvcache_panels(cur_key, cur_value, cached_key, cached_value, g, past_seqlen, panel_width, first_panel, first_panel + num_panels);
-        }
-
-        return 0;
-    }
-
-    const int num_panel_tasks = std::min(num_panels, std::max(1, (opt.num_threads + num_kv_heads - 1) / num_kv_heads));
-    const int num_tasks = num_kv_heads * num_panel_tasks;
-    const int nT = sdpa_get_num_threads(opt.num_threads, num_tasks);
-
-    #pragma omp parallel for num_threads(nT)
-    for (int task_id = 0; task_id < num_tasks; task_id++)
-    {
-        const int g = task_id / num_panel_tasks;
-        const int panel_task_id = task_id % num_panel_tasks;
-        const int panel_begin_id = first_panel + panel_task_id * num_panels / num_panel_tasks;
-        const int panel_end_id = first_panel + (panel_task_id + 1) * num_panels / num_panel_tasks;
-        sdpa_pack_kvcache_panels(cur_key, cur_value, cached_key, cached_value, g, past_seqlen, panel_width, panel_begin_id, panel_end_id);
-    }
+    sdpa_pack_kvcache(cur_key, cur_value, cached_key, cached_value, past_seqlen, panel_width, opt);
 
     return 0;
 }

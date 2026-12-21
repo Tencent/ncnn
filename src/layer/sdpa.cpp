@@ -89,14 +89,7 @@ int SDPA::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_bl
         if (retv != 0)
             return retv;
 
-        #pragma omp parallel for num_threads(opt.num_threads)
-        for (int q = 0; q < num_group; q++)
-        {
-            Mat key_head = cached_key.channel(q);
-            Mat value_head = cached_value.channel(q);
-            memcpy(key_head.row(past_seqlen), cur_key.channel(q), (size_t)embed_dim * cur_seqlen * cur_key.elemsize);
-            memcpy(value_head.row(past_seqlen), cur_value.channel(q), (size_t)out_embed_dim * cur_seqlen * cur_value.elemsize);
-        }
+        sdpa_append_kvcache_linear(cur_key, cur_value, cached_key, cached_value, past_seqlen, opt);
 
         key = cached_key;
         value = cached_value;
@@ -331,14 +324,7 @@ int SDPA::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
         if (retv != 0)
             return retv;
 
-        #pragma omp parallel for num_threads(opt.num_threads)
-        for (int q = 0; q < num_group; q++)
-        {
-            Mat key_head = cached_key.channel(q);
-            Mat value_head = cached_value.channel(q);
-            memcpy(key_head.row(past_seqlen), cur_key.channel(q), (size_t)embed_dim * cur_seqlen * cur_key.elemsize);
-            memcpy(value_head.row(past_seqlen), cur_value.channel(q), (size_t)out_embed_dim * cur_seqlen * cur_value.elemsize);
-        }
+        sdpa_append_kvcache_linear(cur_key, cur_value, cached_key, cached_value, past_seqlen, opt);
 
         key = cached_key;
         value = cached_value;

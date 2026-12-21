@@ -14,14 +14,7 @@ static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num
         return -1;
     }
 
-    if (storage_type == 1 && !op->support_bf16_storage)
-    {
-        delete reference;
-        delete op;
-        return 0;
-    }
-
-    if (storage_type == 3 && !op->support_fp16_storage)
+    if ((storage_type == 1 && !op->support_bf16_storage) || (storage_type == 3 && !op->support_fp16_storage))
     {
         delete reference;
         delete op;
@@ -58,7 +51,7 @@ static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num
     ncnn::Mat reference_value;
     ncnn::Mat key_cache;
     ncnn::Mat value_cache;
-    const int append_lengths[] = {prefill_seqlen, 1, 1, 1, 1, 5, 17, 3, 1};
+    const int append_lengths[] = {prefill_seqlen, 1, 1, 1, 1, 5, 17, 3, 1, 2, 4};
     const int append_count = sizeof(append_lengths) / sizeof(append_lengths[0]);
 
     for (int i = 0; ret == 0 && i < append_count; i++)
@@ -73,7 +66,7 @@ static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num
         }
 
         const int cur_seqlen = append_lengths[i];
-        const int src_seqlen = std::min(cur_seqlen, 13);
+        const int src_seqlen = std::min(cur_seqlen, mask_type >= 4 ? 35 : 13);
         const int dst_seqlen = reference_key.h + cur_seqlen;
         ncnn::Mat reference_query = RandomMat(head_dim, src_seqlen, num_heads);
         ncnn::Mat reference_key_current = RandomMat(head_dim, cur_seqlen, num_kv_heads);
@@ -81,23 +74,23 @@ static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num
         ncnn::Mat reference_mask;
         if (mask_type == 1)
             reference_mask = RandomMat(dst_seqlen, src_seqlen);
-        if (mask_type == 2)
+        else if (mask_type == 2)
             reference_mask = RandomMat(dst_seqlen, src_seqlen, 1);
-        if (mask_type == 3)
+        else if (mask_type == 3)
             reference_mask = RandomMat(dst_seqlen, src_seqlen, num_heads);
-        if (mask_type == 4)
+        else if (mask_type == 4)
             reference_mask = RandomMat(dst_seqlen, 1);
-        if (mask_type == 5)
+        else if (mask_type == 5)
             reference_mask = RandomMat(dst_seqlen, 1, num_heads);
-        if (mask_type == 6)
+        else if (mask_type == 6)
             reference_mask = RandomMat(1, src_seqlen);
-        if (mask_type == 7)
+        else if (mask_type == 7)
             reference_mask = RandomMat(1, src_seqlen, num_heads);
-        if (mask_type == 8)
+        else if (mask_type == 8)
             reference_mask = RandomMat(1, 1);
-        if (mask_type == 9)
+        else if (mask_type == 9)
             reference_mask = RandomMat(dst_seqlen);
-        if (mask_type == 10)
+        else if (mask_type == 10)
             reference_mask = RandomMat(src_seqlen);
 
         ncnn::Mat query = reference_query;
@@ -152,7 +145,7 @@ static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num
         if (mask_type >= 4)
         {
             // expand the mask only for the naive reference
-            if (mask_type == 10)
+            if (mask_type == 10 && src_seqlen != dst_seqlen)
                 reference_mask = reference_mask.reshape(1, src_seqlen);
 
             ncnn::Mat expanded_mask(dst_seqlen, src_seqlen, reference_mask.c);
@@ -251,7 +244,7 @@ static int test_sdpa_0()
            || test_sdpa_kvcache(37, 29, 15, 3, 2, 0, 4)
            || test_sdpa_kvcache(63, 47, 31, 1, 3, 0, 4)
            || test_sdpa_kvcache(64, 64, 16, 1, 0, 0)
-#if __arm__ || __aarch64__
+#if __arm__ || __aarch64__ || __i386__ || __x86_64__ || defined(_M_ARM) || defined(_M_ARM64) || defined(_M_IX86) || defined(_M_X64)
            || test_sdpa_kvcache(17, 65, 2, 2, 4, 0, 1, 0, 137)
            || test_sdpa_kvcache(17, 65, 5, 1, 5, 0, 1, 1, 137)
            || test_sdpa_kvcache(17, 13, 2, 2, 6, 0)
@@ -259,8 +252,14 @@ static int test_sdpa_0()
            || test_sdpa_kvcache(17, 65, 1, 1, 8, 0, 1, 1, 137)
            || test_sdpa_kvcache(17, 13, 5, 1, 9, 0)
            || test_sdpa_kvcache(17, 13, 5, 1, 10, 0, 1, 0, 17)
+           || test_sdpa_kvcache(17, 13, 5, 1, 10, 0)
+           || test_sdpa_kvcache(17, 13, 10, 2, 5, 0, 4, 0)
+           || test_sdpa_kvcache(17, 13, 10, 2, 3, 0, 4, 0)
 #if NCNN_BF16
-           || test_sdpa_kvcache(17, 13, 5, 1, 5, 1)
+           || test_sdpa_kvcache(17, 13, 5, 1, 5, 1, 1, 1, 37)
+           || test_sdpa_kvcache(17, 13, 10, 2, 3, 1, 4, 0)
+           || test_sdpa_kvcache(17, 13, 5, 1, 9, 1, 1, 0)
+           || test_sdpa_kvcache(17, 13, 5, 1, 10, 1)
 #endif
            || test_sdpa_kvcache(17, 13, 5, 1, 7, 3)
 #endif

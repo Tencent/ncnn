@@ -35,7 +35,7 @@ static inline int kvcache_capacity(int current_capacity, int new_seqlen, int max
 }
 
 // h is the logical length, cstep includes the reserved rows of each head
-static inline int create_or_grow_kvcache(const Mat& cache, Mat& new_cache, int new_seqlen, int num_kv_head, int head_dim, size_t elemsize, int elempack, const Option& opt, int panel_width = 1)
+static inline int create_or_grow_kvcache(const Mat& cache, Mat& new_cache, int new_seqlen, int num_kv_heads, int head_dim, size_t elemsize, int elempack, const Option& opt, int panel_width = 1)
 {
     if (!cache.empty())
     {
@@ -43,7 +43,7 @@ static inline int create_or_grow_kvcache(const Mat& cache, Mat& new_cache, int n
         if (elemsize == 0)
             elemsize = cache.elemsize;
 
-        if (cache.w != head_dim || cache.c != num_kv_head || cache.elemsize != elemsize)
+        if (cache.w != head_dim || cache.c != num_kv_heads || cache.elemsize != elemsize)
             return -1;
     }
 
@@ -65,7 +65,7 @@ static inline int create_or_grow_kvcache(const Mat& cache, Mat& new_cache, int n
         capacity = (capacity + panel_width - 1) / panel_width * panel_width;
     }
 
-    Mat m(head_dim, capacity, num_kv_head, elemsize, elempack, allocator);
+    Mat m(head_dim, capacity, num_kv_heads, elemsize, elempack, allocator);
     if (m.empty())
         return -100;
 
@@ -87,6 +87,47 @@ static inline int create_or_grow_kvcache(const Mat& cache, Mat& new_cache, int n
     new_cache = m;
 
     return 0;
+}
+
+static inline int sdpa_get_num_threads(int num_threads, int num_tasks)
+{
+#if NCNN_SIMPLEOMP
+    // limit simpleomp threads to active tasks
+    return std::min(std::max(num_threads, 1), num_tasks);
+#else
+    // keep the full team for the next parallel region
+    (void)num_tasks;
+    return std::max(num_threads, 1);
+#endif
+}
+
+static inline void sdpa_append_kvcache_head(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int q, int past_seqlen)
+{
+    Mat key_head = cached_key.channel(q);
+    Mat value_head = cached_value.channel(q);
+    memcpy(key_head.row<unsigned char>(past_seqlen), cur_key.channel(q), (size_t)cur_key.w * cur_key.h * cur_key.elemsize);
+    memcpy(value_head.row<unsigned char>(past_seqlen), cur_value.channel(q), (size_t)cur_value.w * cur_value.h * cur_value.elemsize);
+}
+
+static inline void sdpa_append_kvcache_linear(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int past_seqlen, const Option& opt)
+{
+    const int num_kv_heads = cur_key.c;
+    if (cur_key.h < 4 || num_kv_heads == 1 || opt.num_threads == 1)
+    {
+        for (int q = 0; q < num_kv_heads; q++)
+        {
+            sdpa_append_kvcache_head(cur_key, cur_value, cached_key, cached_value, q, past_seqlen);
+        }
+    }
+    else
+    {
+        const int nT = sdpa_get_num_threads(opt.num_threads, num_kv_heads);
+        #pragma omp parallel for num_threads(nT)
+        for (int q = 0; q < num_kv_heads; q++)
+        {
+            sdpa_append_kvcache_head(cur_key, cur_value, cached_key, cached_value, q, past_seqlen);
+        }
+    }
 }
 
 } // namespace ncnn

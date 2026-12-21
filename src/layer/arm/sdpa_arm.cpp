@@ -226,22 +226,12 @@ int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
         if (retv != 0)
             return retv;
 
-        if (cur_seqlen < 4 || num_group == 1 || opt.num_threads == 1)
-        {
-            for (int q = 0; q < num_group; q++)
-            {
-                sdpa_append_kvcache_head(cur_key, cur_value, cached_key, cached_value, q, past_seqlen, packed_key);
-            }
-        }
+#if __ARM_NEON
+        if (packed_key)
+            sdpa_append_kvcache_packed(cur_key, cur_value, cached_key, cached_value, past_seqlen, opt);
         else
-        {
-            const int nT = sdpa_get_num_threads(opt.num_threads, num_group);
-            #pragma omp parallel for num_threads(nT)
-            for (int q = 0; q < num_group; q++)
-            {
-                sdpa_append_kvcache_head(cur_key, cur_value, cached_key, cached_value, q, past_seqlen, packed_key);
-            }
-        }
+#endif // __ARM_NEON
+            sdpa_append_kvcache_linear(cur_key, cur_value, cached_key, cached_value, past_seqlen, opt);
 
         key = cached_key;
         value = cached_value;

@@ -31,18 +31,6 @@ public:
     int int8_scale_term;
 };
 
-static inline int sdpa_get_num_threads(int num_threads, int num_tasks)
-{
-#if NCNN_SIMPLEOMP
-    // simpleomp keeps a fixed pool, a smaller team only wakes fewer threads
-    return std::min(std::max(num_threads, 1), num_tasks);
-#else
-    // keep the full team for the next parallel region
-    (void)num_tasks;
-    return std::max(num_threads, 1);
-#endif
-}
-
 } // namespace ncnn
 
 #endif // LAYER_SDPA_H

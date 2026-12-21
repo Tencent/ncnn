@@ -60,24 +60,13 @@ static inline float sdpa_reduce_add(float32x4_t _v)
     return vget_lane_f32(_s, 0);
 #endif
 }
-
-static inline float sdpa_reduce_max(float32x4_t _v)
-{
-#if __aarch64__
-    return vmaxvq_f32(_v);
-#else
-    float32x2_t _m = vmax_f32(vget_low_f32(_v), vget_high_f32(_v));
-    _m = vpmax_f32(_m, _m);
-    return vget_lane_f32(_m, 0);
-#endif
-}
 #endif // __ARM_NEON
 
-static int sdpa_get_optimal_tile_n(int value_dim, int key_seqlen)
+static int sdpa_get_optimal_tile_n(int value_dim, int key_seqlen, int elemsize)
 {
     // keep one block of values in l1 across the pv loops
     const int value_block_size = 32 * 1024;
-    int TILE_N = value_block_size / (value_dim * (int)sizeof(float));
+    int TILE_N = value_block_size / (value_dim * elemsize);
     TILE_N = std::max(8, std::min(TILE_N, 512)) / 8 * 8;
 
     if (key_seqlen > 0)
@@ -114,7 +103,7 @@ static const T* sdpa_get_mask_ptr(const Mat& attn_mask_blob, int q, int i, int k
 // qptr[head_dim] is already multiplied by scale
 // workspace: score[TILE_N] out[value_dim]
 template<typename T, typename TO>
-static void sdpa_attention_1(const float* qptr, const Mat& key_head, const Mat& value_head, const T* maskptr, TO* outptr, int TILE_N, float* score, float* out, bool packed_key)
+static void sdpa_attention_tile_1(const float* qptr, const Mat& key_head, const Mat& value_head, const T* maskptr, TO* outptr, int TILE_N, float* score, float* out, bool packed_key)
 {
     const int head_dim = key_head.w;
     const int value_dim = value_head.w;
@@ -303,7 +292,13 @@ static void sdpa_attention_1(const float* qptr, const Mat& key_head, const Mat& 
                 vst1q_f32(score + j, _r);
                 _max = vmaxq_f32(_max, _r);
             }
-            block_max = sdpa_reduce_max(_max);
+#if __aarch64__
+            block_max = vmaxvq_f32(_max);
+#else
+            float32x2_t _max2 = vmax_f32(vget_low_f32(_max), vget_high_f32(_max));
+            _max2 = vpmax_f32(_max2, _max2);
+            block_max = vget_lane_f32(_max2, 0);
+#endif
 #else
             (void)packed_key;
 #endif // __ARM_NEON
@@ -338,7 +333,11 @@ static void sdpa_attention_1(const float* qptr, const Mat& key_head, const Mat& 
         float alpha;
         {
             const float m_new = std::max(m, block_max);
-            alpha = n == 0 ? 0.f : expf(m - m_new);
+            alpha = 1.f;
+            if (n == 0)
+                alpha = 0.f;
+            else if (block_max > m)
+                alpha = expf(m - block_max);
 
             float sum = 0.f;
             int j = 0;
@@ -505,7 +504,7 @@ static void sdpa_attention_1(const float* qptr, const Mat& key_head, const Mat& 
 // maskptrs[4] are per query mask rows, or all null
 // workspace: scoreT[TILE_N][4] outT[value_dim][4]
 template<typename T, typename TO>
-static void sdpa_attention_4(const float* qT, const Mat& key_head, const Mat& value_head, const T* const* maskptrs, TO* const* outptrs, int TILE_N, float* scoreT, float* outT, bool packed_key, int max_ii)
+static void sdpa_attention_tile_4(const float* qT, const Mat& key_head, const Mat& value_head, const T* const* maskptrs, TO* const* outptrs, int TILE_N, float* scoreT, float* outT, bool packed_key, int max_ii)
 {
     const int head_dim = key_head.w;
     const int value_dim = value_head.w;
@@ -741,7 +740,7 @@ static void sdpa_attention_4(const float* qT, const Mat& key_head, const Mat& va
             for (; j < max_jj; j++)
             {
                 const T* k0 = kptr + (size_t)j * head_dim;
-                for (int h = 0; h < 4; h++)
+                for (int h = 0; h < max_ii; h++)
                 {
                     float sum = 0.f;
                     for (int d = 0; d < head_dim; d++)
@@ -781,10 +780,14 @@ static void sdpa_attention_4(const float* qT, const Mat& key_head, const Mat& va
         }
 #else  // __ARM_NEON
         float alpha[4];
-        for (int h = 0; h < 4; h++)
+        for (int h = 0; h < max_ii; h++)
         {
             const float m_new = std::max(m[h], block_max[h]);
-            alpha[h] = n == 0 ? 0.f : expf(m[h] - m_new);
+            alpha[h] = 1.f;
+            if (n == 0)
+                alpha[h] = 0.f;
+            else if (block_max[h] > m[h])
+                alpha[h] = expf(m[h] - block_max[h]);
 
             float sum = 0.f;
             for (int j = 0; j < max_jj; j++)
@@ -919,7 +922,7 @@ static void sdpa_attention_4(const float* qT, const Mat& key_head, const Mat& va
 #else  // __ARM_NEON
             for (; d < value_dim; d++)
             {
-                for (int h = 0; h < 4; h++)
+                for (int h = 0; h < max_ii; h++)
                 {
                     float o = outT[d * 4 + h] * alpha[h];
 
@@ -943,7 +946,7 @@ static void sdpa_attention_4(const float* qT, const Mat& key_head, const Mat& va
     float l[4];
     vst1q_f32(l, _l);
 #endif
-    for (int h = 0; h < 4; h++)
+    for (int h = 0; h < max_ii; h++)
     {
         inv_l[h] = 1.f / l[h];
     }
@@ -997,10 +1000,19 @@ static void sdpa_attention_tile(const Mat& query, const Mat& key_head, const Mat
 
     if (max_ii == 1)
     {
-        for (int d = 0; d < head_dim; d++)
+        int d = 0;
+#if __ARM_NEON
+        for (; d + 3 < head_dim; d += 4)
+        {
+            float32x4_t _q = sdpa_load4(qptrs[0] + d);
+            _q = vmulq_n_f32(_q, scale);
+            vst1q_f32(qbuf + d, _q);
+        }
+#endif // __ARM_NEON
+        for (; d < head_dim; d++)
             qbuf[d] = sdpa_cvt(qptrs[0][d]) * scale;
 
-        sdpa_attention_1<T, TO>(qbuf, key_head, value_head, maskptrs[0], outptrs[0], TILE_N, score, out, packed_key);
+        sdpa_attention_tile_1<T, TO>(qbuf, key_head, value_head, maskptrs[0], outptrs[0], TILE_N, score, out, packed_key);
         return;
     }
 
@@ -1031,7 +1043,7 @@ static void sdpa_attention_tile(const Mat& query, const Mat& key_head, const Mat
             qbuf[d * 4 + ii] = sdpa_cvt(qptrs[ii][d]) * scale;
     }
 
-    sdpa_attention_4<T, TO>(qbuf, key_head, value_head, maskptrs, outptrs, TILE_N, score, out, packed_key, max_ii);
+    sdpa_attention_tile_4<T, TO>(qbuf, key_head, value_head, maskptrs, outptrs, TILE_N, score, out, packed_key, max_ii);
 }
 
 template<typename T, typename TO>
@@ -1039,16 +1051,16 @@ static int sdpa_attention(const Mat& query, const Mat& key, const Mat& value, co
 {
     const int head_dim = query.w;
     const int value_dim = value.w;
-    const int num_heads_per_group = query.c / key.c;
-    const int rows = num_heads_per_group * query.h;
+    const int num_query_heads_per_kv_head = query.c / key.c;
+    const int rows = num_query_heads_per_kv_head * query.h;
     const int TILE_M = rows == 1 ? 1 : 4;
     const int nn_i = (rows + TILE_M - 1) / TILE_M;
     const int num_tasks = key.c * nn_i;
     const int nT = query.h == 1 ? sdpa_get_num_threads(opt.num_threads, num_tasks) : std::min(opt.num_threads, num_tasks);
     const int num_workspaces = std::min(nT, num_tasks);
-    const int TILE_N = sdpa_get_optimal_tile_n(value_dim, key.h);
+    const int TILE_N = sdpa_get_optimal_tile_n(value_dim, key.h, sizeof(T));
 
-    // scaled query, scores and output accumulator for each active task or worker
+    // scaled query, scores and output accumulator
     Mat workspace(TILE_M * (head_dim + TILE_N + value_dim), 1, num_workspaces, 4u, opt.workspace_allocator);
     if (workspace.empty())
         return -100;
@@ -1060,14 +1072,14 @@ static int sdpa_attention(const Mat& query, const Mat& key, const Mat& value, co
     }
 
     #pragma omp parallel for num_threads(nT)
-    for (int task = 0; task < num_tasks; task++)
+    for (int task_id = 0; task_id < num_tasks; task_id++)
     {
-        const int g = task / nn_i;
-        const int i = task % nn_i * TILE_M;
+        const int g = task_id / nn_i;
+        const int i = task_id % nn_i * TILE_M;
         const int max_ii = std::min(rows - i, TILE_M);
 
-        float* qbuf = workspace.channel(num_tasks <= nT ? task : get_omp_thread_num());
-        sdpa_attention_tile<T, TO>(query, key.channel(g), value.channel(g), attn_mask_blob, top_blob, scale, packed_key, g * num_heads_per_group, i, max_ii, TILE_N, qbuf);
+        float* qbuf = workspace.channel(num_tasks <= nT ? task_id : get_omp_thread_num());
+        sdpa_attention_tile<T, TO>(query, key.channel(g), value.channel(g), attn_mask_blob, top_blob, scale, packed_key, g * num_query_heads_per_kv_head, i, max_ii, TILE_N, qbuf);
     }
 
     return 0;
