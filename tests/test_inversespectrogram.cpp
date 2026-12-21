@@ -35,6 +35,13 @@ static int test_inversespectrogram_0()
 {
     return 0
            || test_inversespectrogram(17, 1, 1, 0, 1, 1, 0, 1, 0)
+           || test_inversespectrogram(9, 17, 32, 0, 8, 32, 1, 1, 0)
+           || test_inversespectrogram(10, 16, 16, 1, 4, 12, 2, 1, 1)
+           || test_inversespectrogram(10, 32, 32, 2, 7, 31, 0, 1, 2)
+           || test_inversespectrogram(13, 8, 15, 0, 5, 15, 0, 0, 0)
+           || test_inversespectrogram(5, 129, 256, 1, 64, 256, 1, 1, 0)
+           || test_inversespectrogram(5, 64, 64, 0, 16, 64, 1, 1, 1)
+           || test_inversespectrogram(3, 257, 512, 0, 128, 512, 1, 1, 0)
            || test_inversespectrogram(39, 9, 17, 0, 7, 15, 0, 0, 1)
            || test_inversespectrogram(128, 6, 10, 0, 2, 7, 1, 1, 1)
            || test_inversespectrogram(255, 17, 17, 1, 14, 17, 2, 0, 0)
