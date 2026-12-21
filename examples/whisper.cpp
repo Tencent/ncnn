@@ -323,6 +323,7 @@ protected:
 protected:
     std::vector<int> kv_cache_indexes;
     std::vector<int> out_kv_cache_indexes;
+    std::vector<int> self_kv_cache_indexes;
 };
 
 int Whisper::load()
@@ -401,6 +402,17 @@ int Whisper::load()
 
         if (output_count == 3)
         {
+            // cross attention shares the encoder states from in1
+            int k = mha->bottoms[1];
+            int producer = decoder.blobs()[k].producer;
+            while (producer >= 0 && decoder.layers()[producer]->typeindex == ncnn::LayerType::Split)
+            {
+                k = decoder.layers()[producer]->bottoms[0];
+                producer = decoder.blobs()[k].producer;
+            }
+            if (decoder.blobs()[k].name != "in1")
+                self_kv_cache_indexes.push_back((int)kv_cache_indexes.size());
+
             kv_cache_indexes.push_back(mha->bottoms[input_count - 2]);
             kv_cache_indexes.push_back(mha->bottoms[input_count - 1]);
             out_kv_cache_indexes.push_back(mha->tops[output_count - 2]);
@@ -605,12 +617,12 @@ int Whisper::transcribe(const std::vector<short>& samples, const char* lang, std
                 continue;
             }
 
-            // each whisper decoder block has self k/v followed by cross k/v
-            for (size_t j = 0; j < beam.kvcache.size(); j += 4)
+            for (size_t j = 0; j < self_kv_cache_indexes.size(); j++)
             {
-                beam.kvcache[j] = ncnn::clone_kvcache(beam.kvcache[j]);
-                beam.kvcache[j + 1] = ncnn::clone_kvcache(beam.kvcache[j + 1]);
-                if (beam.kvcache[j].empty() || beam.kvcache[j + 1].empty())
+                const int k = self_kv_cache_indexes[j];
+                beam.kvcache[k] = ncnn::clone_kvcache(beam.kvcache[k]);
+                beam.kvcache[k + 1] = ncnn::clone_kvcache(beam.kvcache[k + 1]);
+                if (beam.kvcache[k].empty() || beam.kvcache[k + 1].empty())
                     return -100;
             }
         }
@@ -952,7 +964,12 @@ int main(int argc, char** argv)
 
     // transcribe audio to text
     std::string text;
-    whisper.transcribe(samples, lang.c_str(), text);
+    ret = whisper.transcribe(samples, lang.c_str(), text);
+    if (ret != 0)
+    {
+        fprintf(stderr, "transcribe failed %d\n", ret);
+        return ret;
+    }
     fprintf(stderr, "text = %s\n", text.c_str());
 
     return 0;

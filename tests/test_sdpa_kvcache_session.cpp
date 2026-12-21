@@ -262,6 +262,19 @@ static int test_extractor_kvcache()
 
 static int test_clone_kvcache()
 {
+    // include reserved rows and the partial panel in the copy
+    ncnn::Mat cache(7, 32, 2);
+    for (size_t i = 0; i < cache.total(); i++)
+        cache[i] = (float)i;
+    cache.h = 13;
+
+    ncnn::Mat copy = ncnn::clone_kvcache(cache);
+    if (copy.empty() || copy.data == cache.data || copy.h != cache.h || copy.cstep != cache.cstep)
+        return -1;
+
+    if (memcmp(copy.data, cache.data, cache.total() * cache.elemsize) != 0)
+        return -1;
+
     ncnn::Mat a(4, 3, 2, 2);
     a.channel(0).fill(1.f);
     a.channel(1).fill(2.f);

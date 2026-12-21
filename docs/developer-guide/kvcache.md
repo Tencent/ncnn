@@ -378,20 +378,16 @@ On NEON, a K element at token `j` and dimension `d` occupies offset `(j / 4) * 4
 
 ### tiled attention
 
-The ARM kernel groups query rows belonging to one KV head. During prefill, a tile normally holds adjacent tokens. During grouped-query decode, the same tile holds up to four query heads. The query length and the appended KV length may differ. A mask can share one row across queries or one channel across heads. A finite offset shared by every key in a row cancels in softmax. A one-dimensional mask of length equal to the key count applies across keys, including when the query and key counts match.
+The ARM kernel groups query rows belonging to one KV head. During prefill, a tile normally holds adjacent tokens. During grouped-query decode, the same tile holds up to four query heads. The query length and the appended KV length may differ. On ARM and x86, a mask can share one row across queries or one channel across heads. A finite offset shared by every key in a row cancels in softmax. A one-dimensional mask of length equal to the key count applies across keys, including when the query and key counts match.
 
 For every key tile the kernel computes scaled scores, adds the mask and updates the running maximum `m`. It rescales the old exponential sum and weighted output by `exp(old_m - m)`, adds the current tile contributions and normalizes once after the last tile. All three running quantities use FP32. FP16 storage yields FP16 output. FP32 and BF16 storage yield FP32 output.
 
 Each active ARM worker reserves `TILE_M * (head_dim + TILE_N + value_dim)` floats plus allocation alignment. `TILE_M` is one when a KV head serves a single query row and four otherwise. The workspace holds the scaled query, the current score tile and the output accumulator. No full query-by-key score matrix is required. The INT8 GEMM path remains separate.
 
-On x86, prefill and decode consume the same native panels. Single-token appends read the source row directly. Chunks shorter than a panel use the tile packers serially per head and can span two panels. Larger appends distribute panels across workers.
+On x86, packed prefill and decode consume the same native panels. A broadcast mask needs at most one full query block and one tail block during prefill. Packed decode only packs the current key tile of the mask. With a linear cache and an existing prefix, queries of up to four rows use the decode kernel directly. Single-token appends read the source row directly. Chunks shorter than a panel use the tile packers serially per head and can span two panels. Larger appends distribute panels across workers.
 
 ARM and x86 linear caches skip OpenMP for appends of fewer than four tokens or a single KV head. ARM also does this for packed K. During decode, both backends keep the full OpenMP team and reserve one workspace per task or worker, whichever is fewer. When each task has its own workspace, the task index selects the slot. SimpleOMP limits the team to the task count. ARM runs a single attention task directly.
 
-### extending the backend
+### regression tests
 
-Keep the logical ports and session lifetime independent of the kernel. To evaluate K8 or packed V on ARM, update the append routine and both score and value readers together. Compare prefill, decode and short verification chunks separately on hardware. Include aligned and partial panels, GQA ratios, cache growth, allocation bytes and tokens per second. Split-KV can merge per-split maxima, sums and weighted outputs using the same rescaling rule.
-
-MHA can reuse the attention kernel after projection while retaining its static cross-attention rule. RVV, LSX, LASX and MSA can choose independent panel widths and load orders. Quantized caches need scales and a block format. Paged caches need page ownership, lookup and branch-copy rules. Those formats will require their own storage and copy implementations before they can use the same layer ports.
-
-Exercise these changes with `test_sdpa`, `test_sdpa_kvcache`, `test_sdpa_kvcache_session`, `test_sdpa_oom`, `test_multiheadattention_kvcache` and `test_multiheadattention_kvcache_allocator`. Compare attention outputs with independent reference histories across growth, partial acceptance and interleaved branches.
+Check cache behavior with `test_sdpa`, `test_sdpa_kvcache`, `test_sdpa_kvcache_session`, `test_sdpa_oom`, `test_multiheadattention_kvcache` and `test_multiheadattention_kvcache_allocator`. Compare attention outputs with independent reference histories across growth, partial acceptance and interleaved branches.

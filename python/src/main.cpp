@@ -135,10 +135,13 @@ static py::tuple extract_output(int ret, const Mat& feat, int type)
 
     // keep reserved rows when copying a cache out of an extractor
     Mat output;
-    if (feat.dims == 3 && feat.cstep * feat.elemsize > ncnn::alignSize((size_t)feat.w * feat.h * feat.elemsize, 16))
-        output = ncnn::clone_kvcache(feat);
-    else
-        output = feat.clone();
+    {
+        py::gil_scoped_release release;
+        if (feat.dims == 3 && feat.cstep * feat.elemsize > ncnn::alignSize((size_t)feat.w * feat.h * feat.elemsize, 16))
+            output = ncnn::clone_kvcache(feat);
+        else
+            output = feat.clone();
+    }
 
     return py::make_tuple(output.empty() ? -100 : 0, Mat(output));
 }
@@ -983,7 +986,7 @@ PYBIND11_MODULE(ncnn, m)
     .value("PIXEL_BGRA2GRAY", ncnn::Mat::PixelType::PIXEL_BGRA2GRAY)
     .value("PIXEL_BGRA2RGBA", ncnn::Mat::PixelType::PIXEL_BGRA2RGBA);
 
-    m.def("clone_kvcache", &ncnn::clone_kvcache, py::arg("cache"), py::arg("allocator") = nullptr, py::keep_alive<0, 2>());
+    m.def("clone_kvcache", &ncnn::clone_kvcache, py::arg("cache"), py::arg("allocator") = nullptr, py::keep_alive<0, 2>(), py::call_guard<py::gil_scoped_release>());
 
     py::class_<Extractor>(m, "Extractor")
     .def("__enter__", [](Extractor& ex) -> Extractor& { return ex; })
