@@ -358,7 +358,7 @@ pnnx.Output             output      1 0 out
         {
             // level2 already folded the pack and unpack
             if (!packed || !norm || stft->inputs.size() != 2 || stft->params.at("power").type != 0
-                    || !(stft->params.at("normalized") == Parameter(false)))
+                || !(stft->params.at("normalized") == Parameter(false)))
                 return false;
         }
         else
