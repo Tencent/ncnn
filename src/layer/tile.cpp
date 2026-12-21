@@ -134,8 +134,9 @@ int Tile::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) cons
 
     int outw = w * repeat_w;
     int outh = h * repeat_h;
-    int outd = d * repeat_d;
-    int outc = channels * repeat_c;
+    const bool dims_promotion = dims == 3 && repeats_num == 4;
+    int outd = dims_promotion ? channels * repeat_d : d * repeat_d;
+    int outc = dims_promotion ? repeat_c : channels * repeat_c;
     if (outdims == 1)
     {
         top_blob.create(outw, elemsize, opt.blob_allocator);
@@ -154,6 +155,29 @@ int Tile::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) cons
     }
     if (top_blob.empty())
         return -100;
+
+    if (dims_promotion)
+    {
+        #pragma omp parallel for num_threads(opt.num_threads)
+        for (int q = 0; q < outc; q++)
+        {
+            for (int z = 0; z < outd; z++)
+            {
+                for (int y = 0; y < outh; y++)
+                {
+                    const float* ptr = bottom_blob.channel(z % channels).row(y % h);
+                    float* outptr = top_blob.channel(q).depth(z).row(y);
+
+                    for (int p = 0; p < repeat_w; p++)
+                    {
+                        memcpy(outptr + p * w, ptr, w * sizeof(float));
+                    }
+                }
+            }
+        }
+
+        return 0;
+    }
 
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int q = 0; q < channels; q++)
