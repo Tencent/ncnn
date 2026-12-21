@@ -133,15 +133,15 @@ void convert_sdpa(Graph& graph)
         Operator* mul = graph.new_operator_after("BinaryOp", op->name + "_mask_output", op);
         mul->params["0"] = 2;
         Operand* out = op->outputs[0];
-        Operand* a = graph.new_operand(op->name + "_out");
-        a->type = out->type;
-        a->shape = out->shape;
-        a->params = out->params;
-        op->outputs[0] = a;
-        a->producer = op;
-        a->consumers.push_back(mul);
+        Operand* sdpa_out = graph.new_operand(op->name + "_out");
+        sdpa_out->type = out->type;
+        sdpa_out->shape = out->shape;
+        sdpa_out->params = out->params;
+        op->outputs[0] = sdpa_out;
+        sdpa_out->producer = op;
+        sdpa_out->consumers.push_back(mul);
         row->consumers.push_back(mul);
-        mul->inputs = {a, row};
+        mul->inputs = {sdpa_out, row};
         mul->outputs.push_back(out);
         out->producer = mul;
     }

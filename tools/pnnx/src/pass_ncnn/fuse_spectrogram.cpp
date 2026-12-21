@@ -297,15 +297,6 @@ static bool match_spectrogram_shape(const Operand* input, const Operand* spec, c
     return true;
 }
 
-static bool match_spectrogram_power(const std::map<std::string, Parameter>& captured_params)
-{
-    if (!captured_params.count("power"))
-        return true;
-
-    const Parameter& power = captured_params.at("power");
-    return (power.type == 2 && power.i == 2) || (power.type == 3 && power.f == 2.f);
-}
-
 class fuse_spectrogram_pass : public GraphRewriterPass
 {
 public:
@@ -326,8 +317,12 @@ pnnx.Output             output      1 0 out
 
     bool match(const std::map<std::string, const Operator*>& matched_operators, const std::map<std::string, Parameter>& captured_params, const std::map<std::string, Attribute>& /*captured_attrs*/) const
     {
-        if (!match_spectrogram_power(captured_params))
-            return false;
+        if (captured_params.count("power"))
+        {
+            const Parameter& power = captured_params.at("power");
+            if (!(power == Parameter(2) || power == Parameter(2.f)))
+                return false;
+        }
 
         const Operator* op = matched_operators.at("op_0");
         const Operand* norm = op->inputs.size() == 2 ? op->inputs[1] : 0;
@@ -487,8 +482,12 @@ pnnx.Output             output      1 0 out
 
     bool match(const std::map<std::string, const Operator*>& matched_operators, const std::map<std::string, Parameter>& captured_params, const std::map<std::string, Attribute>& /*captured_attrs*/) const
     {
-        if (!match_spectrogram_power(captured_params))
-            return false;
+        if (captured_params.count("power"))
+        {
+            const Parameter& power = captured_params.at("power");
+            if (!(power == Parameter(2) || power == Parameter(2.f)))
+                return false;
+        }
 
         const Operator* op = matched_operators.at("op_0");
         const Operator* unpack = op->inputs[0]->producer;

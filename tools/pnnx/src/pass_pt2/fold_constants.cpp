@@ -158,25 +158,34 @@ static bool fold_shape_expression(Operator* op)
 // split packed projection weights along the leading dimension
 static void fold_split(Graph& graph, Operator* unpack, const std::set<const Operand*>& mutable_inputs)
 {
-    Operator* op = unpack->inputs[0]->producer;
-    if (op->type != "aten::chunk" && op->type != "aten::split_with_sizes")
+    Operator* split = unpack->inputs[0]->producer;
+    if (split->type != "aten::chunk" && split->type != "aten::split_with_sizes")
         return;
-    if (op->inputs.size() != 3 || op->inputs[0]->producer->type != "pnnx.Attribute"
-            || op->inputs[1]->producer->type != "prim::Constant" || op->inputs[2]->producer->type != "prim::Constant"
-            || op->outputs[0]->consumers.size() != 1)
+    if (split->inputs.size() != 3 || split->outputs[0]->consumers.size() != 1)
         return;
-    const Attribute& weight = op->inputs[0]->producer->attrs.at("data");
+    if (split->inputs[0]->producer->type != "pnnx.Attribute"
+        || split->inputs[1]->producer->type != "prim::Constant"
+        || split->inputs[2]->producer->type != "prim::Constant")
+        return;
+
+    const Attribute& weight = split->inputs[0]->producer->attrs.at("data");
     if (weight.shape.empty() || weight.shape[0] <= 0)
         return;
-    const Parameter& dim = op->inputs[2]->producer->params.at("value");
+
+    const Parameter& dim = split->inputs[2]->producer->params.at("value");
     if (dim.type != 2 || (dim.i != 0 && dim.i != -(int)weight.shape.size()))
         return;
 
-    const size_t stride = weight.data.size() / weight.shape[0];
-    const Parameter& split = op->inputs[1]->producer->params.at("value");
-    std::vector<int> sizes = split.ai;
-    if (op->type == "aten::chunk" && split.type == 2 && split.i > 0 && weight.shape[0] % split.i == 0 && (size_t)split.i == unpack->outputs.size())
-        sizes.assign(split.i, weight.shape[0] / split.i);
+    const Parameter& split_size = split->inputs[1]->producer->params.at("value");
+    std::vector<int> sizes = split_size.ai;
+    if (split->type == "aten::chunk" && split_size.type == 2)
+    {
+        const int chunks = split_size.i;
+        if (chunks <= 0 || weight.shape[0] % chunks != 0 || (size_t)chunks != unpack->outputs.size())
+            return;
+
+        sizes.assign(chunks, weight.shape[0] / chunks);
+    }
     if (sizes.size() != unpack->outputs.size())
         return;
 
@@ -194,11 +203,12 @@ static void fold_split(Graph& graph, Operator* unpack, const std::set<const Oper
     if (remaining != 0)
         return;
 
+    const size_t stride = weight.data.size() / weight.shape[0];
     size_t offset = 0;
     for (size_t i = 0; i < sizes.size(); i++)
     {
         Operand* out = unpack->outputs[i];
-        Operator* attr = graph.new_operator_before("pnnx.Attribute", op->name + "_" + std::to_string(i), unpack);
+        Operator* attr = graph.new_operator_before("pnnx.Attribute", split->name + "_" + std::to_string(i), unpack);
         attr->outputs.push_back(out);
         out->producer = attr;
         Attribute& data = attr->attrs["data"];
@@ -208,15 +218,15 @@ static void fold_split(Graph& graph, Operator* unpack, const std::set<const Oper
         offset += sizes[i] * stride;
     }
 
-    for (Operand* input : op->inputs)
-        input->remove_consumer(op);
+    for (Operand* input : split->inputs)
+        input->remove_consumer(split);
 
-    Operand* list = op->outputs[0];
+    Operand* list = split->outputs[0];
     graph.operands.erase(std::find(graph.operands.begin(), graph.operands.end(), list));
-    graph.ops.erase(std::find(graph.ops.begin(), graph.ops.end(), op));
+    graph.ops.erase(std::find(graph.ops.begin(), graph.ops.end(), split));
     graph.ops.erase(std::find(graph.ops.begin(), graph.ops.end(), unpack));
     delete list;
-    delete op;
+    delete split;
     delete unpack;
 }
 
@@ -279,12 +289,12 @@ int fold_pt2_constants(Graph& graph, const std::map<Operator*, std::string>& tar
 
         // x + full_like(x, v) only needs a scalar
         Operand* out = op->outputs[0];
-        if ((op->type == "aten::ones_like" || op->type == "aten::zeros_like" || op->type == "aten::full_like")
-                && out->type == 1 && op->inputs[0]->type == 1 && out->consumers.size() == 1)
+        const bool is_like = op->type == "aten::ones_like" || op->type == "aten::zeros_like" || op->type == "aten::full_like";
+        if (is_like && out->type == 1 && op->inputs[0]->type == 1 && out->consumers.size() == 1)
         {
             const Operator* binary = out->consumers[0];
             if ((binary->type == "aten::add" || binary->type == "aten::sub" || binary->type == "aten::mul" || binary->type == "aten::div")
-                    && binary->inputs[0] == op->inputs[0] && binary->inputs[1] == out)
+                && binary->inputs[0] == op->inputs[0] && binary->inputs[1] == out)
             {
                 Parameter fill = op->type == "aten::ones_like" ? 1.f : 0.f;
                 if (op->type == "aten::full_like")
@@ -323,8 +333,7 @@ int fold_pt2_constants(Graph& graph, const std::map<Operator*, std::string>& tar
                     // These factories use only the source dtype and device.
                     value = at::empty({0}, at::TensorOptions().dtype(scalar_type(op->inputs[0]->type)));
                 }
-                else if (i == 0 && op->inputs[0]->producer->type != "pnnx.Attribute"
-                         && (op->type == "aten::ones_like" || op->type == "aten::zeros_like" || op->type == "aten::full_like")
+                else if (i == 0 && is_like && op->inputs[0]->producer->type != "pnnx.Attribute"
                          && scalar_type(op->inputs[0]->type) != at::ScalarType::Undefined)
                 {
                     const std::vector<int>& shape = op->inputs[0]->shape;

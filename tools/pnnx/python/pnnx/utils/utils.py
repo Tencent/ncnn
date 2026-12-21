@@ -27,9 +27,16 @@ def get_type_from_inputs(inputs):
     types = {dtype: name for name, dtype in input_types_dict().items()}
     return [types[x.dtype] for x in inputs]
 
-def generate_inputs_arg(shapes, types):
+def normalize_input_shapes(shapes, types):
+    if isinstance(types, str):
+        types = [types]
+    if types and (not shapes or isinstance(shapes[0], int)):
+        shapes = [shapes]
     if len(shapes) != len(types):
         raise ValueError("input shapes and types should have the same length")
+    return shapes, types
+
+def generate_inputs_arg(shapes, types):
     return ','.join('[' + ','.join(map(str, shape)) + ']' + t for shape, t in zip(shapes, types))
 
 def str_in_list_to_str(input_list):

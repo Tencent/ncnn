@@ -3,7 +3,7 @@
 
 import torch
 import os
-from .utils import check_type, get_shape_from_inputs, get_type_from_inputs, generate_inputs_arg, str_in_list_to_str
+from .utils import check_type, get_shape_from_inputs, get_type_from_inputs, normalize_input_shapes, generate_inputs_arg, str_in_list_to_str
 import subprocess
 from .. import EXEC_PATH
 
@@ -37,21 +37,16 @@ def convert(ptpath, inputs = None, inputs2 = None, input_shapes = None, input_ty
         input_types = []
     elif input_shapes is None or input_types is None:
         raise ValueError("input_shapes and input_types should be specified together")
-
-    if input_types and (not input_shapes or isinstance(input_shapes[0], int)):
-        input_shapes = [input_shapes]
-    if isinstance(input_types, str):
-        input_types = [input_types]
+    else:
+        input_shapes, input_types = normalize_input_shapes(input_shapes, input_types)
 
     if inputs2 is not None:
         input_shapes2 = get_shape_from_inputs(inputs2)
         input_types2 = get_type_from_inputs(inputs2)
-    if input_types2 is None:
-        input_types2 = input_types
-    if input_shapes2 is not None and input_types2 and (not input_shapes2 or isinstance(input_shapes2[0], int)):
-        input_shapes2 = [input_shapes2]
-    if isinstance(input_types2, str):
-        input_types2 = [input_types2]
+    elif input_shapes2 is not None:
+        if input_types2 is None:
+            input_types2 = input_types
+        input_shapes2, input_types2 = normalize_input_shapes(input_shapes2, input_types2)
 
     if customop is None:
         customop = []
@@ -67,7 +62,7 @@ def convert(ptpath, inputs = None, inputs2 = None, input_shapes = None, input_ty
         optlevel = 2
 
     command_list = [EXEC_PATH, ptpath, "device=" + device, "optlevel=" + str(optlevel)]
-    if input_shapes or input_types:
+    if input_shapes:
         input_arg1 = generate_inputs_arg(input_shapes, input_types)
         command_list.append("inputshape=" + input_arg1)
     if input_shapes2:

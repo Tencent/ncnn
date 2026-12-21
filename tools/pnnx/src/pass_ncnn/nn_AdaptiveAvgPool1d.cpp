@@ -66,8 +66,7 @@ pnnx.Output             output      1 0 out
     {
         op->params["0"] = 1;
         op->params["7"] = 1;
-        const Parameter& output_size = captured_params.at("output_size");
-        op->params["8"] = output_size.type == 2 ? output_size.i : output_size.ai[0];
+        op->params["8"] = captured_params.at("output_size").ai[0];
     }
 };
 

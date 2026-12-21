@@ -1209,8 +1209,7 @@ def test():
                         failures.append(label)
                         print('FAIL', label, error)
             if 'torchscript' in frontends:
-                # Tracing can omit resize_ entirely; scripting retains all of
-                # these storage mutations for the rejection check.
+                # use scripting to preserve resize_ and other storage mutations
                 for operation in ('resize', 'resize_as', 'set', 'as_strided'):
                     run_case(binary, StorageMutation(operation), 'storage_' + operation, 'torchscript_script',
                              rejection='changes tensor metadata or storage')

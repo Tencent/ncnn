@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import torch
-from .utils import input_types_dict
+from .utils import get_shape_from_inputs, input_types_dict, normalize_input_shapes
 
 def export(model, ptpath, inputs = None, inputs2 = None, input_shapes = None, input_types = None,
            input_shapes2 = None, input_types2 = None, device = None, customop = None,
@@ -16,12 +16,7 @@ def export(model, ptpath, inputs = None, inputs2 = None, input_shapes = None, in
 
     pt2 = ptpath.endswith('.pt2') or not hasattr(torch.jit, 'trace')
     if inputs is None:
-        if input_types and (not input_shapes or isinstance(input_shapes[0], int)):
-            input_shapes = [input_shapes]
-        if isinstance(input_types, str):
-            input_types = [input_types]
-        if len(input_shapes) != len(input_types):
-            raise ValueError("input_shapes and input_types should have the same length")
+        input_shapes, input_types = normalize_input_shapes(input_shapes, input_types)
         dtypes = input_types_dict()
         inputs = [torch.zeros(shape, dtype=dtypes[t], device='cpu' if pt2 else device) for shape, t in zip(input_shapes, input_types)]
 
@@ -36,7 +31,7 @@ def export(model, ptpath, inputs = None, inputs2 = None, input_shapes = None, in
         args = (inputs,) if isinstance(inputs, torch.Tensor) else tuple(inputs)
         if inputs2 is not None:
             args2 = (inputs2,) if isinstance(inputs2, torch.Tensor) else tuple(inputs2)
-            input_shapes2 = [list(x.shape) for x in args2]
+            input_shapes2 = get_shape_from_inputs(args2)
         elif input_shapes2 is not None and (not input_shapes2 or isinstance(input_shapes2[0], int)):
             input_shapes2 = [input_shapes2]
 
@@ -82,4 +77,7 @@ def export(model, ptpath, inputs = None, inputs2 = None, input_shapes = None, in
         mod.save(ptpath)
 
     from . import convert
-    return convert(ptpath, inputs, inputs2, input_shapes, input_types, input_shapes2, input_types2, device, customop, moduleop, optlevel, pnnxparam, pnnxbin, pnnxpy, pnnxonnx, ncnnparam, ncnnbin, ncnnpy, fp16)
+    return convert(ptpath, inputs, inputs2, input_shapes2=input_shapes2, input_types2=input_types2,
+                   device=device, customop=customop, moduleop=moduleop, optlevel=optlevel,
+                   pnnxparam=pnnxparam, pnnxbin=pnnxbin, pnnxpy=pnnxpy, pnnxonnx=pnnxonnx,
+                   ncnnparam=ncnnparam, ncnnbin=ncnnbin, ncnnpy=ncnnpy, fp16=fp16)
