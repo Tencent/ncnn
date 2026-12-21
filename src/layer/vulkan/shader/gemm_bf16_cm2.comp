@@ -16,6 +16,7 @@ layout(constant_id = 0) const uint BM = 32;
 layout(constant_id = 1) const uint BN = 64;
 layout(constant_id = 2) const uint BK = 64;
 layout(constant_id = 3) const uint UNROLL_K = 4;
+layout(constant_id = 4) const uint out_elempack = 1;
 
 // each uint holds two bf16 values, tensor strides and offsets count bf16 elements
 layout(binding = 0) writeonly buffer top_blob { uint top_blob_data[]; };
@@ -28,8 +29,6 @@ layout(push_constant) uniform parameter
     uint N;
     uint K;
     uint A_hstep;
-    uint A_elempack;
-    uint out_elempack;
 } p;
 
 void main()
@@ -43,11 +42,6 @@ void main()
     tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> layout_a = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
     layout_a = setTensorLayoutDimensionNV(layout_a, p.M, p.K);
     layout_a = setTensorLayoutStrideNV(layout_a, p.A_hstep, 1);
-
-    // split the row into pack index and lane, with the lane contiguous in memory
-    tensorLayoutNV<3, gl_CooperativeMatrixClampModeConstantNV> layout_a4 = createTensorLayoutNV(3, gl_CooperativeMatrixClampModeConstantNV);
-    layout_a4 = setTensorLayoutDimensionNV(layout_a4, p.M / 4, 4, p.K);
-    layout_a4 = setTensorLayoutStrideNV(layout_a4, p.A_hstep * 4, 1, 4);
 
     // expose tile-aligned strides to the compiler
     tensorLayoutNV<2, gl_CooperativeMatrixClampModeUndefinedNV> layout_b = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeUndefinedNV);
@@ -69,10 +63,7 @@ void main()
         [[unroll]] for (uint i = 0; i < UNROLL_K; i++)
         {
             const uint kk = k + i * BK;
-            if (p.A_elempack == 4)
-                coopMatLoadTensorNV(A, A_blob_data, 0, sliceTensorLayoutNV(layout_a4, row / 4, BM / 4, 0, 4, kk, BK));
-            else
-                coopMatLoadTensorNV(A, A_blob_data, 0, sliceTensorLayoutNV(layout_a, row, BM, kk, BK));
+            coopMatLoadTensorNV(A, A_blob_data, 0, sliceTensorLayoutNV(layout_a, row, BM, kk, BK));
             coopMatLoadTensorNV(B, B_blob_data, 0, sliceTensorLayoutNV(layout_b, col, BN, kk, BK), transpose_b);
             sum = coopMatMulAdd(A, B, sum);
         }
@@ -81,10 +72,7 @@ void main()
     // remaining K tiles, or all tiles when UNROLL_K is 1
     [[dont_unroll]] for (; k < p.K; k += BK)
     {
-        if (p.A_elempack == 4)
-            coopMatLoadTensorNV(A, A_blob_data, 0, sliceTensorLayoutNV(layout_a4, row / 4, BM / 4, 0, 4, k, BK));
-        else
-            coopMatLoadTensorNV(A, A_blob_data, 0, sliceTensorLayoutNV(layout_a, row, BM, k, BK));
+        coopMatLoadTensorNV(A, A_blob_data, 0, sliceTensorLayoutNV(layout_a, row, BM, k, BK));
         coopMatLoadTensorNV(B, B_blob_data, 0, sliceTensorLayoutNV(layout_b, col, BN, k, BK), transpose_b);
         sum = coopMatMulAdd(A, B, sum);
     }
@@ -94,7 +82,7 @@ void main()
 
     // discard stores past the last output row
     const uint out_hstep = p.N & ~(BN - 1u);
-    if (p.out_elempack == 4)
+    if (out_elempack == 4)
     {
         tensorLayoutNV<3, gl_CooperativeMatrixClampModeConstantNV> layout_out = createTensorLayoutNV(3, gl_CooperativeMatrixClampModeConstantNV);
         layout_out = setTensorLayoutDimensionNV(layout_out, p.M / 4, 4, p.N);

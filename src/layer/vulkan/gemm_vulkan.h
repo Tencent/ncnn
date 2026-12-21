@@ -50,7 +50,7 @@ public:
 
     Pipeline* pipeline_gemm;
     Pipeline* pipeline_gemm_pack4;
-    Pipeline* pipeline_gemm_cm2[2];
+    Pipeline* pipeline_gemm_cm2[4];
 
 #if NCNN_WEIGHT_QUANT
     std::vector<VkMat> B_data_packed_gpu;

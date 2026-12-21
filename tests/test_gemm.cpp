@@ -411,9 +411,10 @@ static int test_gemm_bf16_cm2(int M, int N, int K, int output_elempack = 0, int 
     if (ret == 0)
         ret = op->create_pipeline(opt);
 
-    // a successful fallback to subgroup gemm would leave both pipelines empty
+    // a successful fallback to subgroup gemm would leave the cm2 pipelines empty
     const ncnn::Gemm_vulkan* gemm = static_cast<const ncnn::Gemm_vulkan*>(op);
-    if (!gemm->pipeline_gemm_cm2[0] || !gemm->pipeline_gemm_cm2[1])
+    if (!gemm->pipeline_gemm_cm2[0] || !gemm->pipeline_gemm_cm2[1]
+            || (output_elempack != 1 && (!gemm->pipeline_gemm_cm2[2] || !gemm->pipeline_gemm_cm2[3])))
     {
         fprintf(stderr, "missing bf16 cm2 pipelines\n");
         ret = -1;

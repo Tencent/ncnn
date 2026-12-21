@@ -174,8 +174,8 @@ Gemm_vulkan::Gemm_vulkan()
 
     pipeline_gemm = 0;
     pipeline_gemm_pack4 = 0;
-    pipeline_gemm_cm2[0] = 0;
-    pipeline_gemm_cm2[1] = 0;
+    for (int i = 0; i < 4; i++)
+        pipeline_gemm_cm2[i] = 0;
 #if NCNN_WEIGHT_QUANT
     pipeline_gemm_wq = 0;
     pipeline_gemm_wq_cm = 0;
@@ -1145,7 +1145,7 @@ int Gemm_vulkan::destroy_pipeline(const Option& /*opt*/)
     delete pipeline_gemm_pack4;
     pipeline_gemm_pack4 = 0;
 
-    for (int i = 0; i < 2; i++)
+    for (int i = 0; i < 4; i++)
     {
         delete pipeline_gemm_cm2[i];
         pipeline_gemm_cm2[i] = 0;
@@ -1392,22 +1392,31 @@ int Gemm_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkM
 
     if (pipeline_gemm_cm2[0])
     {
+        // unpack once instead of permuting A in every N tile
+        VkMat A_unpacked = A;
+        if (A_elempack == 4)
+        {
+            Option opt_pack = opt;
+            opt_pack.blob_vkallocator = opt.workspace_vkallocator;
+            vkdev->convert_packing(A, A_unpacked, 1, cmd, opt_pack);
+            if (A_unpacked.empty())
+                return -100;
+        }
+
         std::vector<VkMat> bindings(3);
         bindings[0] = top_blob;
-        bindings[1] = A;
+        bindings[1] = A_unpacked;
         bindings[2] = B;
 
-        std::vector<vk_constant_type> constants(6);
+        std::vector<vk_constant_type> constants(4);
         constants[0].u32 = M;
         constants[1].u32 = N;
         constants[2].u32 = K;
-        constants[3].u32 = A.dims == 3 ? A.cstep : A.dims == 2 ? A.w : K;
-        constants[4].u32 = A_elempack;
-        constants[5].u32 = out_elempack;
+        constants[3].u32 = A_unpacked.dims == 3 ? A_unpacked.cstep : A_unpacked.dims == 2 ? A_unpacked.w : K;
 
         const int index = M <= coopmat_M ? 0 : 1;
         const int block_m = coopmat_M * (index + 1);
-        const Pipeline* pipeline = pipeline_gemm_cm2[index];
+        const Pipeline* pipeline = pipeline_gemm_cm2[index + (out_elempack == 4 ? 2 : 0)];
 
         VkMat dispatcher;
         dispatcher.w = ((M + block_m - 1) / block_m) * pipeline->local_size_x();
@@ -1651,13 +1660,14 @@ int Gemm_vulkan::create_pipeline_bf16_cm2(const Option& opt)
     if (!vkdev->info.support_bf16_cooperative_matrix_workgroup(block_m, block_n, block_k, local_size))
         return -1;
 
-    std::vector<vk_specialization_type> specializations(4);
+    std::vector<vk_specialization_type> specializations(5);
     specializations[1].u32 = block_n;
     specializations[2].u32 = block_k;
-    for (int i = 0; i < 2; i++)
+    for (int i = 0; i < (output_elempack == 1 ? 2 : 4); i++)
     {
-        specializations[0].u32 = block_m * (i + 1);
-        specializations[3].u32 = i == 0 ? 4 : 1;
+        specializations[0].u32 = block_m * (i % 2 + 1);
+        specializations[3].u32 = i % 2 == 0 ? 4 : 1;
+        specializations[4].u32 = i < 2 ? 1 : 4;
 
         pipeline_gemm_cm2[i] = new Pipeline(vkdev);
         pipeline_gemm_cm2[i]->set_subgroup_size(subgroup_size);
