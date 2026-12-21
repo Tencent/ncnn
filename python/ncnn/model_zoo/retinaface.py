@@ -157,10 +157,7 @@ class RetinaFace:
         num_ratio = ratios.w
         num_scale = scales.w
 
-        # anchors = ncnn.Mat()
-        # anchors.create(w=4, h=num_ratio * num_scale)
-
-        anchors_np = np.zeros((2, 4), dtype=np.float32)
+        anchors = ncnn.Mat(4, num_ratio * num_scale)
 
         cx = base_size * 0.5
         cy = base_size * 0.5
@@ -177,14 +174,13 @@ class RetinaFace:
                 rs_w = r_w * scale
                 rs_h = r_h * scale
 
-                anchor = anchors_np[i * num_scale + j]
+                anchor = anchors.row(i * num_scale + j)
 
                 anchor[0] = cx - rs_w * 0.5
                 anchor[1] = cy - rs_h * 0.5
                 anchor[2] = cx + rs_w * 0.5
                 anchor[3] = cy + rs_h * 0.5
 
-        anchors = ncnn.Mat(anchors_np)
         return anchors
 
     def generate_proposals(
