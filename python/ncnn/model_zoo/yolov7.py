@@ -67,17 +67,12 @@ def NMS(detections, iou_thresh=0.45):
         detByClasses[det.label].append(det)
 
     #for each class find the values to keep
-    for key, dets in detByClasses.items():
-        for i in range(len(dets)):
-            keep = 1
-            #keep unless a higher priority det has IOU > thresh
-            for j in range(i+1,len(dets)):
-                iou = IOU(dets[i], dets[j])
-                if iou > iou_thresh:
-                    keep = 0
-                    break
-            if keep:
-                cleanDetections.append(dets[i])
+    for dets in detByClasses.values():
+        kept = []
+        for det in reversed(dets):
+            if all(IOU(det, other) <= iou_thresh for other in kept):
+                kept.append(det)
+        cleanDetections.extend(reversed(kept))
 
     #return cleaner list of Detect_Object values
     return cleanDetections
