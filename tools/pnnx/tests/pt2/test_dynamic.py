@@ -39,6 +39,11 @@ class Scalar(torch.nn.Module):
         return x + size, torch.full((3,), size), x + torch.sym_int(size * 0.29), x + torch.sym_int(0.7 * size), a, b, c
 
 
+class BoolScalar(torch.nn.Module):
+    def forward(self, x):
+        return x + torch.sym_int(torch.sym_float(x.size(0)) * 0.5)
+
+
 def test():
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
@@ -144,6 +149,20 @@ def test():
     end = torch.tensor(data.size(2), dtype=torch.float32) * 0.7 - 0.5
     if not torch.equal(converted(data)[5], data + end.int()):
         return False
+
+    net = BoolScalar().eval()
+    x = torch.rand(6, 3) > 0.5
+    ep = torch.export.export(net, (x,), dynamic_shapes=({0: torch.export.Dim.AUTO},))
+    torch.export.save(ep, 'test_pt2_dynamic_bool_scalar.pt2')
+    os.system('../../src/pnnx test_pt2_dynamic_bool_scalar.pt2 inputshape=[6,3]bool inputshape2=[4,3]bool')
+
+    import test_pt2_dynamic_bool_scalar_pnnx
+    converted = test_pt2_dynamic_bool_scalar_pnnx.Model().eval()
+    for data in (x, x[:4]):
+        a = net(data)
+        b = converted(data)
+        if a.dtype != b.dtype or not torch.equal(a, b):
+            return False
 
     return True
 

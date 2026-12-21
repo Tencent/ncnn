@@ -230,7 +230,22 @@ static bool match_spectrogram_shape(const Operand* input, const Operand* spec, c
         return false;
     const bool dynamic_unpack = unpack->type == "Tensor.reshape" && unpack->inputs.size() == 2;
     if (!dynamic_unpack && pack->inputs.size() == 1 && padded_pack->inputs.size() == 1)
-        return true;
+    {
+        if (input->shape.back() >= 0)
+            return true;
+
+        // a reshape with inferred length must preserve the number of waveforms
+        int64_t waveforms = 1;
+        for (int i = 0; i < rank - 1; i++)
+        {
+            if (input->shape[i] <= 0)
+                return false;
+
+            waveforms *= input->shape[i];
+        }
+
+        return waveforms == stft->inputs[0]->shape[0] && (!pad || waveforms == pad->inputs[0]->shape[1]);
+    }
 
     int padding = 0;
     if (input->producer->type == "F.pad" && input->producer->has_param("pad") && input->producer->params.at("pad").ai.size() == 2)

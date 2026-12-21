@@ -1186,7 +1186,7 @@ static std::string expand_expression(const Operator* op)
 
             if (t == "int" && a.find("torch.scalar_tensor(") != std::string::npos)
             {
-                exprstack.push(a + ".int()");
+                exprstack.push(a + ".long()");
                 continue;
             }
 

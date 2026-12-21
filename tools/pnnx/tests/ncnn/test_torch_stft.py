@@ -23,6 +23,46 @@ class Model(nn.Module):
         out4 = torch.view_as_real(out4)
         return out0, out1, out2, out3, out4
 
+class ModelReshape(nn.Module):
+    def forward(self, x):
+        # splitting each waveform in two changes the number of frames
+        x = x.reshape(4, -1)
+        x = torch.stft(x, n_fft=16, hop_length=4, window=torch.hann_window(16), center=False, return_complex=True)
+        return x.reshape(2, 9, -1).abs()
+
+def test_reshape(pt2):
+    import os
+    import ncnn
+
+    net = ModelReshape().eval()
+    x = torch.rand(2, 128)
+    x2 = torch.rand(2, 160)
+
+    if pt2:
+        name = "test_torch_stft_reshape_export"
+        ep = torch.export.export(net, (x,), dynamic_shapes=({1: torch.export.Dim.AUTO},))
+        torch.export.save(ep, name + ".pt2")
+    else:
+        name = "test_torch_stft_reshape"
+        mod = torch.jit.trace(net, x)
+        mod.save(name + ".pt")
+
+    os.system("../../src/pnnx " + name + (".pt2" if pt2 else ".pt") + " inputshape=[2,128] inputshape2=[2,160] fp16=0")
+
+    with ncnn.Net() as ncnn_net:
+        ncnn_net.load_param(name + ".ncnn.param")
+        ncnn_net.load_model(name + ".ncnn.bin")
+
+        for data in (x, x2):
+            a = net(data)
+            with ncnn_net.create_extractor() as ex:
+                ex.input("in0", ncnn.Mat(data.numpy()).clone())
+                _, out = ex.extract("out0")
+                b = torch.from_numpy(out.numpy())
+                if a.shape != b.shape or not torch.allclose(a, b, 1e-4, 1e-4):
+                    return False
+    return True
+
 def test():
     net = Model()
     net.eval()
@@ -54,6 +94,9 @@ def test():
             if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-3, 1e-3):
                 return False
 
+        if not test_reshape(False):
+            return False
+
     if version.parse(torch.__version__) >= version.parse('2.11'):
         # export pt2
         ep = torch.export.export(net, (x, y, q))
@@ -71,6 +114,9 @@ def test():
         for a0, b0 in zip(a, b):
             if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-3, 1e-3):
                 return False
+
+        if not test_reshape(True):
+            return False
 
     return True
 
