@@ -90,9 +90,14 @@ def check_spectrogram():
         if a.shape != b.shape or not torch.allclose(a, b, 1e-4, 1e-4):
             return False
     param = pathlib.Path(name + '.ncnn.param').read_text()
+    if 'Spectrogram ' not in param:
+        return False
     if any(line.startswith('Spectrogram ') and '5=1' in line.split() for line in param.splitlines()):
         return False
-    if 'F.pad ' not in param:
+    if 'F.pad ' in param:
+        if 'pnnx.Expression ' not in param:
+            return False
+    else:
         torch.manual_seed(0)
         ref = DynamicPad()(torch.rand(2, 3, 128))
         out = load_module(pathlib.Path(name + '_ncnn.py')).test_inference()
@@ -111,7 +116,11 @@ def check_spectrogram():
     out = load_module(pathlib.Path(name + '_pnnx.py')).Model().eval()(x)
     if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
         return False
-    if 'torch.stft ' not in pathlib.Path(name + '.ncnn.param').read_text():
+    param = pathlib.Path(name + '.ncnn.param').read_text()
+    if 'torch.stft ' in param:
+        if 'BinaryOp ' not in param or 'Spectrogram ' in param:
+            return False
+    else:
         out = load_module(pathlib.Path(name + '_ncnn.py')).test_inference()
         if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
             return False
@@ -127,7 +136,11 @@ def check_spectrogram():
     out = load_module(pathlib.Path(name + '_pnnx.py')).Model().eval()(x)
     if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
         return False
-    if 'torch.istft ' not in pathlib.Path(name + '.ncnn.param').read_text():
+    param = pathlib.Path(name + '.ncnn.param').read_text()
+    if 'torch.istft ' in param:
+        if 'torch.view_as_complex ' not in param or 'InverseSpectrogram ' in param:
+            return False
+    else:
         out = load_module(pathlib.Path(name + '_ncnn.py')).test_inference()
         if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
             return False

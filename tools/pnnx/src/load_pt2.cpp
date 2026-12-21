@@ -1162,8 +1162,15 @@ public:
         bool shape_comparison = false;
         if (target.compare(0, 10, "_operator.") == 0 || target == "torch.sym_float" || target == "math.trunc")
         {
-            const std::string kind = target == "torch.sym_float" ? "Float" : target == "math.trunc" ? "Int" : target.substr(10);
-            const bool unary = kind == "neg" || target == "torch.sym_float" || target == "math.trunc";
+            std::string kind;
+            if (target == "torch.sym_float")
+                kind = "Float";
+            else if (target == "math.trunc")
+                kind = "Int";
+            else
+                kind = target.substr(10);
+
+            const bool unary = kind == "neg" || kind == "Float" || kind == "Int";
             shape_comparison = kind == "ge" || kind == "gt" || kind == "le" || kind == "lt" || kind == "eq" || kind == "ne";
             const bool boolean = kind == "or_";
             if (!shape_comparison && !boolean && !unary && kind != "add" && kind != "sub" && kind != "mul" && kind != "floordiv")
@@ -1181,8 +1188,13 @@ public:
             const JsonValue* out = get_field(serialized, "outputs", JsonValue::Array);
             if (!in || !out)
                 return -1;
-            const bool floating = kind == "Float" || (kind == "mul" && out->a.size() == 1 && out->a[0].get("as_sym_float"));
-            const char* output_type = shape_comparison || boolean ? "as_sym_bool" : floating ? "as_sym_float" : "as_sym_int";
+            const bool arithmetic = kind == "add" || kind == "sub" || kind == "mul" || kind == "neg";
+            const bool floating = kind == "Float" || (arithmetic && out->a.size() == 1 && out->a[0].get("as_sym_float"));
+            const char* output_type = "as_sym_int";
+            if (shape_comparison || boolean)
+                output_type = "as_sym_bool";
+            else if (floating)
+                output_type = "as_sym_float";
             if (in->a.size() != (unary ? 1u : 2u) || out->a.size() != 1 || !out->a[0].get(output_type))
             {
                 fprintf(stderr, "pnnx: pt2 load: %s: invalid symbolic operator signature\n", context.c_str());
@@ -1293,13 +1305,13 @@ public:
                 return -1;
             inputs.push_back(r);
         }
-        // a floating scale already promotes the symbolic size
-        if (target == "_operator.mul")
+        // a floating literal already promotes the symbolic size
+        if (target == "_operator.mul" || target == "_operator.add" || target == "_operator.sub")
         {
             for (int i = 0; i < 2; i++)
             {
-                const Operator* scale = inputs[1 - i]->producer;
-                if (inputs[i]->producer->type == "torch.sym_float" && scale->type == "prim::Constant" && scale->params.at("value").type == 3)
+                const Operator* literal = inputs[1 - i]->producer;
+                if (inputs[i]->producer->type == "torch.sym_float" && literal->type == "prim::Constant" && literal->params.at("value").type == 3)
                     inputs[i] = inputs[i]->producer->inputs[0];
             }
         }

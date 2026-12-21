@@ -33,7 +33,10 @@ class TensorArguments(torch.nn.Module):
 class Scalar(torch.nn.Module):
     def forward(self, x):
         size = torch.sym_float(x.size(2))
-        return x + size, torch.full((3,), size), x + torch.sym_int(size * 0.29), x + torch.sym_int(0.7 * size)
+        a = x + torch.sym_int(size * 0.29 + 0.6)
+        b = x + torch.sym_int(0.7 * size - 0.5)
+        c = x + torch.sym_int(-size + 3.5)
+        return x + size, torch.full((3,), size), x + torch.sym_int(size * 0.29), x + torch.sym_int(0.7 * size), a, b, c
 
 
 def test():
@@ -135,6 +138,12 @@ def test():
         for a0, b0 in zip(a, b):
             if a0.dtype != b0.dtype or not torch.equal(a0, b0):
                 return False
+
+    # apply the scale and offset in float32 before truncation
+    data = torch.ones(2, 3, 45, dtype=torch.int32)
+    end = torch.tensor(data.size(2), dtype=torch.float32) * 0.7 - 0.5
+    if not torch.equal(converted(data)[5], data + end.int()):
+        return False
 
     return True
 

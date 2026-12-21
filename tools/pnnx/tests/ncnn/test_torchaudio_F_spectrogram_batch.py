@@ -61,6 +61,23 @@ class Spectrogram(nn.Module):
         e = torch.view_as_real(d / window.norm())
         return a, b, c, e
 
+class SpectrogramMagnitude(nn.Module):
+    def forward(self, x):
+        window = torch.hann_window(32)
+        a = torchaudio.functional.spectrogram(x, 0, window, 32, 8, 32, None, "window", center=False)
+        b = torchaudio.functional.spectrogram(x, 0, window, 32, 8, 32, 1, "window", center=False)
+        c = torchaudio.functional.spectrogram(x, 0, window, 32, 8, 32, 2, "window", center=False)
+        d = torchaudio.functional.spectrogram(x, 0, window, 32, 8, 32, 2, False)
+        e = torchaudio.functional.spectrogram(x, 0, window, 32, 4, 32, 1, False)
+
+        # keep the reshape when the leading dimensions change order
+        packed = x.reshape(-1, x.size(2))
+        f = torch.stft(packed, 32, 8, window=window, center=False, return_complex=True)
+        g = torch.stft(packed, 32, 4, window=window, center=True, return_complex=True)
+        f = f.reshape(x.size(1), x.size(0), f.size(1), f.size(2)).abs()
+        g = (g.reshape(x.size(1), x.size(0), g.size(1), g.size(2)) / window.norm()).abs().pow(2)
+        return torch.view_as_real(a), b, c, (d + 1e-5).log(), e * 3, f, g
+
 class SpectrogramReshape(nn.Module):
     def forward(self, x):
         y = torch.nn.functional.avg_pool1d(x, 2)
@@ -81,6 +98,20 @@ def test_spectrogram():
 
     import test_spectrogram_ncnn
     b = test_spectrogram_ncnn.test_inference()
+    if len(a) != len(b):
+        return False
+    for a0, b0 in zip(a, b):
+        if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+            return False
+
+    net = SpectrogramMagnitude().eval()
+    a = net(x)
+    ep = torch.export.export(net, (x,))
+    torch.export.save(ep, "test_spectrogram_magnitude.pt2")
+    os.system("../../src/pnnx test_spectrogram_magnitude.pt2 fp16=0")
+
+    import test_spectrogram_magnitude_ncnn
+    b = test_spectrogram_magnitude_ncnn.test_inference()
     if len(a) != len(b):
         return False
     for a0, b0 in zip(a, b):

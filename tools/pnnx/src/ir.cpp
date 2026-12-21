@@ -1091,6 +1091,7 @@ static std::string expand_expression(const Operator* op)
     }
 
     // scan and stack
+    const bool has_int = expr.find("int(") != std::string::npos;
     std::stack<std::string> exprstack;
     for (int i = (int)tokens.size() - 1; i >= 0; i--)
     {
@@ -1182,6 +1183,12 @@ static std::string expand_expression(const Operator* op)
 
             std::string a = exprstack.top();
             exprstack.pop();
+
+            if (t == "int" && a.find("torch.scalar_tensor(") != std::string::npos)
+            {
+                exprstack.push(a + ".int()");
+                continue;
+            }
 
             // keep integer conversions of sizes inside tensor expressions
             if (t == "int" && op->outputs[0]->type != 0 && a.find(".size(") == std::string::npos)
@@ -1279,17 +1286,15 @@ static std::string expand_expression(const Operator* op)
             std::string b = exprstack.top();
             exprstack.pop();
 
-            // keep size scaling in float32 when exporting the generated model
-            if (t == "mul" && i > 0 && tokens[i - 1] == "int")
+            // keep size scaling and offsets in float32 until the integer cast
+            if (has_int && (t == "mul" || t == "add" || t == "sub"))
             {
-                if (token_is_literal(a))
-                    std::swap(a, b);
-                if (a.find(".size(") != std::string::npos && token_is_literal(b) && b.find_first_of(".eE") != std::string::npos)
-                {
-                    exprstack.push("(torch.scalar_tensor(" + a + ", dtype=torch.float32) * " + b + ").int()");
-                    i--;
-                    continue;
-                }
+                const bool reverse = token_is_literal(a);
+                std::string& size = reverse ? b : a;
+                const std::string& literal = reverse ? a : b;
+                if (size.find(".size(") != std::string::npos && size.find("torch.scalar_tensor(") == std::string::npos
+                    && token_is_literal(literal) && literal.find_first_of(".eE") != std::string::npos)
+                    size = "torch.scalar_tensor(" + size + ", dtype=torch.float32)";
             }
 
             std::string r = std::string("(") + a + " " + binaryop + " " + b + ")";

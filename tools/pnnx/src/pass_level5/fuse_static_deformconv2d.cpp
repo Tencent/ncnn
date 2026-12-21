@@ -5,8 +5,6 @@
 
 #include "pass_level2.h"
 
-#include <algorithm>
-
 namespace pnnx {
 
 class fuse_static_deformconv2d_pass : public GraphRewriterPass
@@ -53,12 +51,14 @@ pnnx.Output             output      1 0 out
         op->params["groups"] = in_channels / in_channels_per_group;
 
         // torchvision supplies a zero tensor for bias=False
-        const std::vector<char>& bias = op->attrs.at("bias").data;
-        if (std::all_of(bias.begin(), bias.end(), [](char v) { return v == 0; }))
+        for (char v : op->attrs.at("bias").data)
         {
-            op->params["bias"] = false;
-            op->attrs.erase("bias");
+            if (v != 0)
+                return;
         }
+
+        op->params["bias"] = false;
+        op->attrs.erase("bias");
     }
 };
 
