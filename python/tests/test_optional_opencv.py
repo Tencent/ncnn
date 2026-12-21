@@ -112,9 +112,11 @@ def test_missing_opencv_python35(monkeypatch):
         require_cv2()
 
 
-def test_yolact_with_opencv(monkeypatch):
+@pytest.mark.parametrize("num_dets", [0, 1, 2])
+def test_yolact_with_opencv(monkeypatch, num_dets):
     cv2 = Mock()
-    cv2.resize.return_value = np.ones((2, 2, 2))
+    # OpenCV returns a 2D array when resizing a single channel.
+    cv2.resize.return_value = np.ones((3, 4) if num_dets == 1 else (3, 4, num_dets))
     monkeypatch.setitem(sys.modules, "cv2", cv2)
     model = Yolact.__new__(Yolact)
     model.target_size = 2
@@ -125,9 +127,15 @@ def test_yolact_with_opencv(monkeypatch):
         0, np.ones((2, 2, 2))
     )
     model.make_priors = Mock(return_value=[])
-    model.detect = Mock(return_value=([], np.ones((2, 2)), [], []))
-    boxes, masks, classes, scores = model(np.zeros((2, 2, 3), dtype=np.uint8))
-    cv2.resize.assert_called_once()
-    assert cv2.resize.call_args.args[1] == (2, 2)
-    assert masks.shape == (2, 2, 2)
+    coefficients = np.ones((num_dets, 2)) if num_dets else np.array([])
+    model.detect = Mock(return_value=([], coefficients, [], []))
+    boxes, masks, classes, scores = model(np.zeros((3, 4, 3), dtype=np.uint8))
+    if num_dets:
+        cv2.resize.assert_called_once()
+        assert cv2.resize.call_args.args[0].shape == (2, 2, num_dets)
+        assert cv2.resize.call_args.args[1] == (4, 3)
+    else:
+        cv2.resize.assert_not_called()
+    assert masks.shape == (num_dets, 3, 4)
+    assert masks.dtype == np.bool_
     assert masks.all()
