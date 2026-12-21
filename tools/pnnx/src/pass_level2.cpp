@@ -9,6 +9,8 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "utils.h"
+
 #include "pass_level2/eliminate_contiguous.h"
 #include "pass_level2/eliminate_size_numtotensor_int.h"
 #include "pass_level2/functionize.h"
@@ -408,7 +410,7 @@ static bool match_parameter(const Parameter& a, const Parameter& b, std::map<std
                 if (a.type != 6)
                     return false;
 
-                if (a.af[i] != std::stof(elem))
+                if (a.af[i] != string_to_float(elem))
                     return false;
             }
             else

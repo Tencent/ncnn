@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <stack>
 
+#include "utils.h"
+
 namespace pnnx {
 
 namespace ncnn {
@@ -243,7 +245,7 @@ static std::string expand_expression(Graph& graph, const Operator* op, int& pnnx
                 op_binary_inb->consumers.push_back(op_binary);
 
                 op_binary->params["1"] = 1; // with_scalar
-                op_binary->params["2"] = std::stof(a);
+                op_binary->params["2"] = string_to_float(a);
 
                 Operand* op_binary_out = graph.new_operand(op->name + "_" + r);
                 op_binary_out->producer = op_binary;
@@ -259,9 +261,9 @@ static std::string expand_expression(Graph& graph, const Operator* op, int& pnnx
                 op_binary_ina->consumers.push_back(op_binary);
 
                 op_binary->params["1"] = 1; // with_scalar
-                op_binary->params["2"] = std::stof(b);
+                op_binary->params["2"] = string_to_float(b);
 
-                if (t == "pow" && std::stof(b) == 2)
+                if (t == "pow" && string_to_float(b) == 2)
                 {
                     // replace pow 2 with square
                     op_binary->type = "UnaryOp";

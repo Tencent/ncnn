@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include <algorithm>
+#include <exception>
 #include <string>
 #include <vector>
 
@@ -563,7 +564,15 @@ int main(int argc, char** argv)
     {
         fprintf(stderr, "############# pass_level5\n");
 
-        pnnx::pass_level5(pnnx_graph, foldable_constants, foldable_constants_zippath);
+        try
+        {
+            pnnx::pass_level5(pnnx_graph, foldable_constants, foldable_constants_zippath);
+        }
+        catch (const std::exception& e)
+        {
+            fprintf(stderr, "pass_level5 failed: %s\n", e.what());
+            return -1;
+        }
     }
 
 #if BUILD_CAFFE2PNNX
@@ -595,19 +604,31 @@ int main(int argc, char** argv)
     {
         fprintf(stderr, "############# pass_ncnn\n");
 
+        try
+        {
 #if BUILD_CAFFE2PNNX
-        if (is_caffe)
-        {
-            if (pnnx::ncnn::convert_caffe(pnnx_graph, module_operators) != 0)
-                return -1;
-        }
-        else
+            if (is_caffe)
+            {
+                if (pnnx::ncnn::convert_caffe(pnnx_graph, module_operators) != 0)
+                    return -1;
+            }
+            else
 #endif
-        {
-            pnnx::pass_ncnn(pnnx_graph, module_operators);
-        }
+            {
+                pnnx::pass_ncnn(pnnx_graph, module_operators);
+            }
 
-        pnnx::save_ncnn(pnnx_graph, ncnnparampath, ncnnbinpath, ncnnpypath, input_shapes, fp16);
+            if (pnnx::save_ncnn(pnnx_graph, ncnnparampath, ncnnbinpath, ncnnpypath, input_shapes, fp16) != 0)
+            {
+                fprintf(stderr, "save ncnn failed\n");
+                return -1;
+            }
+        }
+        catch (const std::exception& e)
+        {
+            fprintf(stderr, "pass_ncnn failed: %s\n", e.what());
+            return -1;
+        }
     }
 
     fprintf(stderr, "model inputshape = %s\n", input_shapes_stat.c_str());

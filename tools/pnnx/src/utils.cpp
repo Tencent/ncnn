@@ -4,14 +4,17 @@
 #include "utils.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include <algorithm>
+#include <cmath>
 #include <math.h>
 #include <limits>
+#include <stdexcept>
 #include <string>
 
 #if BUILD_TORCH2PNNX
@@ -224,6 +227,25 @@ std::string float_to_string(float f)
     }
 
     return std::string(buffer);
+}
+
+float string_to_float(const std::string& str)
+{
+    if (str.empty())
+        throw std::invalid_argument("stof");
+
+    errno = 0;
+    char* endptr = 0;
+    const float v = strtof(str.c_str(), &endptr);
+    if (endptr == str.c_str())
+        throw std::invalid_argument("stof");
+
+    // strtof sets ERANGE on overflow and on underflow. Subnormal results are
+    // valid float32 values; only reject overflow to inf.
+    if (errno == ERANGE && !std::isfinite(v))
+        throw std::out_of_range("stof");
+
+    return v;
 }
 
 std::string double_to_string(double d)
