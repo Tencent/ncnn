@@ -5986,8 +5986,8 @@ static inline void unpack_B_codebook(const unsigned char* ptr, const Mat& rel_sc
             for (int i = 0; i < n; i += 2)
             {
                 const int v = *ptr++;
-                *outptr++ = (signed char)nearbyintf(std::max(-127.f, std::min(127.f, codebook[v & 15] * scale)));
-                *outptr++ = (signed char)nearbyintf(std::max(-127.f, std::min(127.f, codebook[v >> 4] * scale)));
+                *outptr++ = float2int8_rne(codebook[v & 15] * scale);
+                *outptr++ = float2int8_rne(codebook[v >> 4] * scale);
             }
         }
         k += n;
@@ -6547,7 +6547,7 @@ static int gemm_BT_mips_codebook_int8(const Mat& A, const Mat& B, const Mat& B_d
     const int TILE_N = 4;
     const int nn_M = (M + TILE_M - 1) / TILE_M;
     const int nn_N = (N + TILE_N - 1) / TILE_N;
-    const int nT_A = nn_M < opt.num_threads ? 1 : opt.num_threads;
+    const int nT_A = std::min(opt.num_threads, nn_M);
     const int nT_B = std::min(opt.num_threads, nn_N);
 
     Mat AT(K, TILE_M, nn_M, (size_t)1u, opt.workspace_allocator);
@@ -6610,7 +6610,7 @@ static int gemm_BT_mips_codebook_int8(const Mat& A, const Mat& B, const Mat& B_d
     return 0;
 }
 
-static inline int dot_qk_int8(const signed char* a, const signed char* b, int n)
+static inline int dot_k_quant_int8(const signed char* a, const signed char* b, int n)
 {
 #if __mips_msa
     v4i32 _sum = __msa_fill_w(0);
@@ -6629,8 +6629,8 @@ static inline int dot_qk_int8(const signed char* a, const signed char* b, int n)
 #endif
 }
 
-static int gemm_BT_mips_qk_int8(const Mat& A, const Mat& B, const Mat& B_descales, const Mat& B_rel_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int K, int weight_bits,
-                                int transA, int output_transpose, float alpha, float beta, const Option& opt)
+static int gemm_BT_mips_k_quant_int8(const Mat& A, const Mat& B, const Mat& B_descales, const Mat& B_rel_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int K, int weight_bits,
+                                     int transA, int output_transpose, float alpha, float beta, const Option& opt)
 {
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
     const int N = B.h;
@@ -6651,7 +6651,7 @@ static int gemm_BT_mips_qk_int8(const Mat& A, const Mat& B, const Mat& B_descale
             return -100;
     }
 
-    const int nT = M < opt.num_threads ? 1 : opt.num_threads;
+    const int nT = std::min(opt.num_threads, M);
     #pragma omp parallel for num_threads(nT)
     for (int i = 0; i < M; i++)
     {
@@ -6735,7 +6735,7 @@ static int gemm_BT_mips_qk_int8(const Mat& A, const Mat& B, const Mat& B_descale
                     {
                         const signed char* pA = A_int8.row<const signed char>(i + ii) + k;
                         const int asum = A_sums.row<const int>(i + ii)[k / 32];
-                        sum[ii] += (dot_qk_int8(pA, b, 32) * d - asum * m) * A_descales.row(i + ii)[g];
+                        sum[ii] += (dot_k_quant_int8(pA, b, 32) * d - asum * m) * A_descales.row(i + ii)[g];
                     }
                 }
             }
@@ -6760,7 +6760,7 @@ static int gemm_BT_mips_qk_int8(const Mat& A, const Mat& B, const Mat& B_descale
                     for (int ii = 0; ii < max_ii; ii++)
                     {
                         const signed char* pA = A_int8.row<const signed char>(i + ii) + k;
-                        sum[ii] += dot_qk_int8(pA, b, 16) * d * A_descales.row(i + ii)[g];
+                        sum[ii] += dot_k_quant_int8(pA, b, 16) * d * A_descales.row(i + ii)[g];
                     }
                 }
             }
@@ -6868,7 +6868,7 @@ int Gemm_mips::forward_wq_int8(const std::vector<Mat>& bottom_blobs, std::vector
 
     int ret;
     if (is_k_quant())
-        ret = gemm_BT_mips_qk_int8(A, BT_data, BT_data_descales, B_data_rel_scales, C, top_blob, broadcast_type_C, K, weight_bits, transA, output_transpose, alpha, beta, opt);
+        ret = gemm_BT_mips_k_quant_int8(A, BT_data, BT_data_descales, B_data_rel_scales, C, top_blob, broadcast_type_C, K, weight_bits, transA, output_transpose, alpha, beta, opt);
     else if (weight_group_size)
         ret = gemm_BT_mips_codebook_int8(A, BT_data, BT_data_descales, B_data_rel_scales, BT_data_codebook, C, top_blob, broadcast_type_C, K, transA, weight_rotation, output_transpose, alpha, beta, opt);
     else

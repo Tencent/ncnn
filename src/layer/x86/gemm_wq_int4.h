@@ -280,12 +280,10 @@ static void pack_B_tile_wq_int4(const Mat& B, const Mat& B_scales, Mat& BT_tile,
         for (int g = 0; g < block_count; g++)
         {
             const int max_kk = std::min(K - g * block_size, block_size);
-#if __SSE2__
 #if __AVX512VNNI__ || (!__AVX512F__ && __AVXVNNI__ && !__AVXVNNIINT8__)
             __m128i _v127 = _mm_set1_epi8(127);
             __m128i _a_shift = _mm_setzero_si128();
 #endif // __AVX512VNNI__ || (!__AVX512F__ && __AVXVNNI__ && !__AVXVNNIINT8__)
-#endif // __SSE2__
             int kk = 0;
 #if __SSE2__
 #if __AVX512VNNI__ || (!__AVX512F__ && (__AVXVNNI__ || __AVXVNNIINT8__))
@@ -315,8 +313,6 @@ static void pack_B_tile_wq_int4(const Mat& B, const Mat& B_scales, Mat& BT_tile,
                 pp[1] = *p1++;
                 pp += 2;
             }
-#endif // __SSE2__
-#if __SSE2__
             for (; kk < max_kk; kk++)
             {
                 *pp++ = (p0[0] & 15) | (p1[0] & 15) << 4;
@@ -353,12 +349,10 @@ static void pack_B_tile_wq_int4(const Mat& B, const Mat& B_scales, Mat& BT_tile,
         for (int g = 0; g < block_count; g++)
         {
             const int max_kk = std::min(K - g * block_size, block_size);
-#if __SSE2__
 #if __AVX512VNNI__ || (!__AVX512F__ && __AVXVNNI__ && !__AVXVNNIINT8__)
             __m128i _v127 = _mm_set1_epi8(127);
             __m128i _a_shift = _mm_setzero_si128();
 #endif // __AVX512VNNI__ || (!__AVX512F__ && __AVXVNNI__ && !__AVXVNNIINT8__)
-#endif // __SSE2__
             int kk = 0;
 #if __SSE2__
 #if __AVX512VNNI__ || (!__AVX512F__ && (__AVXVNNI__ || __AVXVNNIINT8__))

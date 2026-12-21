@@ -188,7 +188,7 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
 }
 
 #if __riscv_vector && defined(__SPACEMIT_COMPILER) && !defined(__clang__)
-// FIXME SpacemiT GCC miscompiles tail columns when inlined on X60
+// workaround gcc miscompilation of inlined tail columns on spacemit x60
 __attribute__((noinline))
 #endif
 static void

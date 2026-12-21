@@ -391,7 +391,10 @@ static int test_gemm_weight_int8_reference(int quantize_term, int group, int tra
     pd.set(2, transA);
     pd.set(23, group);
     if (quantize_term == 906 || quantize_term == 907)
+    {
         pd.set(24, 16);
+        pd.set(25, weights[2].elemsize == 4u ? 1 : 0);
+    }
 
     const int type = ncnn::layer_to_index("Gemm");
     ncnn::Mat ref[2];
@@ -558,6 +561,69 @@ static int test_gemm_weight_int8_activation(int quantize_term, float expected_in
     }
 
     return test_gemm_weight_int8_reference(quantize_term, 0, 0, A, weights, expected);
+}
+
+static int test_gemm_w4a8_input_scale(int quantize_term, int transA)
+{
+    const int block_size = 32 << (quantize_term % 10);
+    const int K = block_size + 3;
+    ncnn::Mat A(transA ? 1 : K, transA ? K : 1);
+    A.fill(0.f);
+    A[0] = 63.5f;
+    A[1] = 1.5f;
+    A[block_size] = 127.f;
+    A[block_size + 1] = 0.75f;
+
+    std::vector<ncnn::Mat> weights(3);
+    weights[0].create((K + 1) / 2, 1, (size_t)1u);
+    weights[0].fill<signed char>(0);
+    signed char* ptr = weights[0];
+    ptr[0] = ptr[block_size / 2] = 16;
+    weights[1].create(2, 1);
+    weights[1].fill(1.f);
+    weights[2].create(K);
+    weights[2].fill(2.f);
+    weights[2][1] = 0.5f;
+
+    // the scaled values 0.75 and 1.5 round to 1 and 2 in separate blocks
+    const float expected[2] = {2.25f, 3.f};
+    return test_gemm_weight_int8_reference(quantize_term, 0, transA, A, weights, expected);
+}
+
+static int test_gemm_codebook_rounding(int quantize_term, int scale_fp32)
+{
+    ncnn::Mat A(16, 1);
+    A.fill(1.f);
+
+    std::vector<ncnn::Mat> weights(4);
+    weights[0].create(8, 1, (size_t)1u);
+    weights[0].fill<unsigned char>(0x9a);
+    unsigned char* ptr = weights[0];
+    ptr[0] = 0x7a;
+    weights[1].create(1, 1);
+    weights[1][0] = 1.f;
+    weights[2].create(1, 1, scale_fp32 ? (size_t)4u : (size_t)1u);
+    if (scale_fp32)
+        weights[2][0] = 1.5f;
+    else
+        weights[2].fill<unsigned char>(0x3c);
+    weights[3].create(16);
+    weights[3].fill(0.f);
+    weights[3][7] = -1.f;
+    weights[3][9] = 1.f;
+    weights[3][10] = 3.f;
+
+    // eight 4.5, seven 1.5 and one -1.5 round to 4, 2 and -2
+    const float expected[2] = {44.f, 44.f};
+#ifdef FE_TOWARDZERO
+    const int old_rm = fegetround();
+    fesetround(FE_TOWARDZERO);
+#endif
+    int ret = test_gemm_weight_int8_reference(quantize_term, 16, 0, A, weights, expected);
+#ifdef FE_TOWARDZERO
+    fesetround(old_rm);
+#endif
+    return ret;
 }
 
 static int test_gemm_codebook_activation(int quantize_term)
@@ -1214,6 +1280,13 @@ int main()
            || test_gemm_weight_int8_activation(903, 3.f)
            || test_gemm_weight_int8_activation(904, 2.f)
            || test_gemm_weight_int8_activation(905, 2.f)
+           || test_gemm_w4a8_input_scale(430, 0)
+           || test_gemm_w4a8_input_scale(431, 1)
+           || test_gemm_w4a8_input_scale(432, 0)
+           || test_gemm_codebook_rounding(906, 0)
+           || test_gemm_codebook_rounding(906, 1)
+           || test_gemm_codebook_rounding(907, 0)
+           || test_gemm_codebook_rounding(907, 1)
            || test_gemm_codebook_activation(906)
            || test_gemm_codebook_activation(907)
            || test_gemm_weight_int8_activation(900, 3.f)

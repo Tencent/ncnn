@@ -137,6 +137,12 @@ void transpose_unpack_output_tile_int32_to_bf16_asimddp(const Mat& topT, const M
 #if NCNN_WEIGHT_QUANT
 #include "gemm_wq_int8.h"
 #include "gemm_wq_int4.h"
+#include "gemm_wq_k_quant.h"
+
+void gemm_transB_k_quant_int8_asimddp(const Mat& A_int8, const Mat& A_descales, const Mat& A_sums, const Mat& B, const Mat& B_descales, const Mat& B_rel_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int weight_bits, int output_transpose, float alpha, float beta, int nT)
+{
+    gemm_transB_k_quant_int8(A_int8, A_descales, A_sums, B, B_descales, B_rel_scales, C, top_blob, broadcast_type_C, weight_bits, output_transpose, alpha, beta, nT);
+}
 
 void pack_B_tile_wq_int4_asimddp(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size, int weight_scale_type)
 {

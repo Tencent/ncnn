@@ -232,11 +232,16 @@ static int test_multiheadattention_block_quant(const ncnn::ParamDict& pd, const 
     opt.use_bf16_storage = false;
 
     std::vector<ncnn::Mat> refs;
-    test_layer_naive(ncnn::layer_to_index("MultiHeadAttention"), ref_pd, ref_weights, inputs, top_blob_count, refs, TEST_LAYER_DISABLE_GPU_TESTING);
+    int ret = test_layer_naive(ncnn::layer_to_index("MultiHeadAttention"), ref_pd, ref_weights, inputs, top_blob_count, refs, TEST_LAYER_DISABLE_GPU_TESTING);
+    if (ret != 0)
+        return ret;
+
     for (int t = 0; t < 2; t++)
     {
         std::vector<ncnn::Mat> outputs;
-        test_layer_cpu(ncnn::layer_to_index("MultiHeadAttention"), pd, weights, opt, inputs, top_blob_count, outputs, std::vector<ncnn::Mat>(), TEST_LAYER_DISABLE_GPU_TESTING | (t ? TEST_LAYER_ENABLE_THREADING : 0));
+        ret = test_layer_cpu(ncnn::layer_to_index("MultiHeadAttention"), pd, weights, opt, inputs, top_blob_count, outputs, std::vector<ncnn::Mat>(), TEST_LAYER_DISABLE_GPU_TESTING | (t ? TEST_LAYER_ENABLE_THREADING : 0));
+        if (ret != 0)
+            return ret;
         if (CompareMat(outputs, refs, 0.001f) != 0)
             return -1;
     }
@@ -245,13 +250,15 @@ static int test_multiheadattention_block_quant(const ncnn::ParamDict& pd, const 
     {
         ncnn::ParamDict pd_w4a8 = pd;
         pd_w4a8.set(18, pd.get(18, 0) + 20);
-        int ret = test_layer("MultiHeadAttention", pd_w4a8, weights, inputs, top_blob_count, 0.001f, TEST_LAYER_DISABLE_GPU_TESTING | TEST_LAYER_ENABLE_THREADING);
+        ret = test_layer("MultiHeadAttention", pd_w4a8, weights, inputs, top_blob_count, 0.001f, TEST_LAYER_DISABLE_GPU_TESTING | TEST_LAYER_ENABLE_THREADING);
         if (ret != 0)
             return ret;
 
         opt.use_int8_inference = false;
         std::vector<ncnn::Mat> outputs;
-        test_layer_cpu(ncnn::layer_to_index("MultiHeadAttention"), pd_w4a8, weights, opt, inputs, top_blob_count, outputs, std::vector<ncnn::Mat>(), TEST_LAYER_DISABLE_GPU_TESTING);
+        ret = test_layer_cpu(ncnn::layer_to_index("MultiHeadAttention"), pd_w4a8, weights, opt, inputs, top_blob_count, outputs, std::vector<ncnn::Mat>(), TEST_LAYER_DISABLE_GPU_TESTING);
+        if (ret != 0)
+            return ret;
         if (CompareMat(outputs, refs, 0.001f) != 0)
             return -1;
     }

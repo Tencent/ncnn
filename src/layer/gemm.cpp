@@ -868,11 +868,6 @@ static inline float float8_e4m3_to_float32(unsigned char v)
     return v & 128 ? -x : x;
 }
 
-static inline signed char requantize_int8(float v)
-{
-    return (signed char)nearbyintf(std::max(-127.f, std::min(v, 127.f)));
-}
-
 static inline int unpack_int6(const unsigned char* ptr, int k)
 {
     const size_t offset = (size_t)(k / 4) * 3 + k % 4 * 6 / 8;
@@ -896,7 +891,7 @@ static void unpack_B_row_wq(const Mat& B, const Mat& B_rel_scales, const Mat& co
             for (int kk = k; kk < k + group_size; kk++)
             {
                 const int q = (ptr[kk / 2] >> (kk % 2 * 4)) & 15;
-                outptr[kk] = requantize_int8(codebook[q] * scale);
+                outptr[kk] = float2int8_rne(codebook[q] * scale);
             }
         }
     }
@@ -957,7 +952,7 @@ int Gemm::create_codebook(Mat& codebook) const
         const float scale = float8_e4m3_to_float32((unsigned char)g);
         signed char* ptr = table.row<signed char>(g);
         for (int i = 0; i < 16; i++)
-            ptr[i] = requantize_int8(B_data_codebook[i] * scale);
+            ptr[i] = float2int8_rne(B_data_codebook[i] * scale);
     }
 
     codebook = table;
@@ -1025,71 +1020,34 @@ int Gemm::forward_wq(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top
     const size_t out_hstep = top_blob.dims == 3 ? top_blob.cstep : (size_t)top_blob.w;
 
     const bool need_A_rows = transA || weight_has_input_scale || weight_rotation;
-    const int nT_A = M < opt.num_threads ? 1 : opt.num_threads;
+    // int8 weights need no unpacking, so only keep one activation row per thread
+    const int nT_A = std::min(M, opt.num_threads);
+    const int TILE_M = weight_bits == 8 && (need_A_rows || use_int8) ? nT_A : M;
     Mat A2;
     if (need_A_rows)
     {
-        A2.create(K, use_int8 ? nT_A : M, (size_t)4u, opt.workspace_allocator);
+        A2.create(K, use_int8 ? nT_A : TILE_M, (size_t)4u, opt.workspace_allocator);
         if (A2.empty())
             return -100;
     }
-    else if (!use_int8)
-    {
-        A2 = A;
-    }
 
-    const size_t A2_hstep = A2.dims == 3 ? A2.cstep : (size_t)A2.w;
     Mat A_int8;
     Mat A_descales;
     Mat A_sums;
     if (use_int8)
     {
-        A_int8.create(K, M, (size_t)1u, opt.workspace_allocator);
-        A_descales.create((K - 1) / block_size_A + 1, M, (size_t)4u, opt.workspace_allocator);
+        A_int8.create(K, TILE_M, (size_t)1u, opt.workspace_allocator);
+        A_descales.create((K - 1) / block_size_A + 1, TILE_M, (size_t)4u, opt.workspace_allocator);
         if (A_int8.empty() || A_descales.empty())
             return -100;
 
         if (quantize_term == 904)
         {
-            A_sums.create(K / 32, M, (size_t)4u, opt.workspace_allocator);
+            A_sums.create(K / 32, TILE_M, (size_t)4u, opt.workspace_allocator);
             if (A_sums.empty())
                 return -100;
         }
     }
-
-    if (need_A_rows || use_int8)
-    {
-        #pragma omp parallel for num_threads(nT_A)
-        for (int i = 0; i < M; i++)
-        {
-            const float* ptrA = (const float*)A + (transA ? i : i * A_hstep);
-            if (need_A_rows)
-            {
-                float* ptr = A2.row(use_int8 ? get_omp_thread_num() : i);
-                for (int k = 0; k < K; k++)
-                {
-                    float v = ptrA[transA ? k * A_hstep : k];
-                    if (weight_has_input_scale)
-                        v *= B_data_input_scales[k];
-                    ptr[k] = v;
-                }
-
-                if (weight_rotation)
-                    convrot(ptr, K, weight_rotation);
-
-                ptrA = ptr;
-            }
-
-            if (use_int8)
-            {
-                int* sums = quantize_term == 904 ? A_sums.row<int>(i) : 0;
-                quantize_A_row_int8(ptrA, A_int8.row<signed char>(i), A_descales.row(i), sums, K, block_size_A);
-            }
-        }
-    }
-
-    if (use_int8)
-        A2.release();
 
     const Mat& B_scales = weight_scale_type == 0 ? B_data_quantize_scales : B_data_descales;
     Mat B_int8;
@@ -1100,49 +1058,86 @@ int Gemm::forward_wq(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top
             return -100;
     }
 
-    #pragma omp parallel for num_threads(opt.num_threads)
-    for (int j = 0; j < N; j++)
+    for (int i0 = 0; i0 < M; i0 += TILE_M)
     {
-        const signed char* ptrB = B_data.row<const signed char>(j);
-        if (weight_bits != 8)
+        const int max_ii = std::min(M - i0, TILE_M);
+        if (need_A_rows || use_int8)
         {
-            signed char* outptr = B_int8.row<signed char>(get_omp_thread_num());
-            unpack_B_row_wq(B_data, B_data_rel_scales, B_data_codebook, outptr, j, K, weight_bits, weight_group_size, quantize_term);
-            ptrB = outptr;
-        }
-
-        for (int i = 0; i < M; i++)
-        {
-            float sum = get_C_wq(C, broadcast_type_C, i, j, N) * beta;
-            for (int k = 0; k < K; k += block_size)
+            #pragma omp parallel for num_threads(nT_A)
+            for (int ii = 0; ii < max_ii; ii++)
             {
-                const int g = k / block_size;
-                const int kend = std::min(k + block_size, K);
+                const int i = i0 + ii;
+                const float* ptrA = (const float*)A + (transA ? i : i * A_hstep);
+                if (need_A_rows)
+                {
+                    float* ptr = A2.row(use_int8 ? get_omp_thread_num() : ii);
+                    for (int k = 0; k < K; k++)
+                    {
+                        float v = ptrA[transA ? k * A_hstep : k];
+                        if (weight_has_input_scale)
+                            v *= B_data_input_scales[k];
+                        ptr[k] = v;
+                    }
 
-                float m;
-                const float d = get_B_descale_wq(B_scales, B_data_rel_scales, weight_scale_type, quantize_term, j, k, g, m);
+                    if (weight_rotation)
+                        convrot(ptr, K, weight_rotation);
+
+                    ptrA = ptr;
+                }
+
                 if (use_int8)
                 {
-                    const signed char* ptrA = A_int8.row<const signed char>(i);
-                    int dot = 0;
-                    for (int kk = k; kk < kend; kk++)
-                        dot += ptrA[kk] * ptrB[kk];
-
-                    const int asum = quantize_term == 904 ? A_sums.row<const int>(i)[g] : 0;
-                    sum += (dot * d - asum * m) * A_descales.row(i)[k / block_size_A];
-                }
-                else
-                {
-                    const float* ptrA = (const float*)A2 + i * A2_hstep;
-                    for (int kk = k; kk < kend; kk++)
-                        sum += ptrA[kk] * (ptrB[kk] * d - m);
+                    int* sums = quantize_term == 904 ? A_sums.row<int>(ii) : 0;
+                    quantize_A_row_int8(ptrA, A_int8.row<signed char>(ii), A_descales.row(ii), sums, K, block_size_A);
                 }
             }
+        }
 
-            if (output_transpose)
-                top_blob[j * out_hstep + i] = sum * alpha;
-            else
-                top_blob[i * out_hstep + j] = sum * alpha;
+        #pragma omp parallel for num_threads(opt.num_threads)
+        for (int j = 0; j < N; j++)
+        {
+            const signed char* ptrB = B_data.row<const signed char>(j);
+            if (weight_bits != 8)
+            {
+                signed char* outptr = B_int8.row<signed char>(get_omp_thread_num());
+                unpack_B_row_wq(B_data, B_data_rel_scales, B_data_codebook, outptr, j, K, weight_bits, weight_group_size, quantize_term);
+                ptrB = outptr;
+            }
+
+            for (int ii = 0; ii < max_ii; ii++)
+            {
+                const int i = i0 + ii;
+                float sum = get_C_wq(C, broadcast_type_C, i, j, N) * beta;
+                for (int k = 0; k < K; k += block_size)
+                {
+                    const int g = k / block_size;
+                    const int kend = std::min(k + block_size, K);
+
+                    float m;
+                    const float d = get_B_descale_wq(B_scales, B_data_rel_scales, weight_scale_type, quantize_term, j, k, g, m);
+                    if (use_int8)
+                    {
+                        const signed char* ptrA = A_int8.row<const signed char>(ii);
+                        int dot = 0;
+                        for (int kk = k; kk < kend; kk++)
+                            dot += ptrA[kk] * ptrB[kk];
+
+                        const int asum = quantize_term == 904 ? A_sums.row<const int>(ii)[g] : 0;
+                        sum += (dot * d - asum * m) * A_descales.row(ii)[k / block_size_A];
+                    }
+                    else
+                    {
+                        const float* ptrA = need_A_rows ? A2.row(ii) : (const float*)A + i * A_hstep;
+                        for (int kk = k; kk < kend; kk++)
+                            sum += ptrA[kk] * (ptrB[kk] * d - m);
+                    }
+                }
+
+                if (output_transpose)
+                    top_blob[j * out_hstep + i] = sum * alpha;
+                else
+                    top_blob[i * out_hstep + j] = sum * alpha;
+            }
         }
     }
 

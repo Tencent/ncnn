@@ -104,6 +104,18 @@ public:
 #endif
 };
 
+#if NCNN_WEIGHT_QUANT
+// round codebook levels to nearest even regardless of the current rounding mode
+static inline signed char float2int8_rne(float v)
+{
+    const float a = std::min(fabsf(v), 127.f);
+    int q = (int)a;
+    if (a > q + 0.5f || (a == q + 0.5f && (q & 1)))
+        q++;
+    return (signed char)(v < 0.f ? -q : q);
+}
+#endif // NCNN_WEIGHT_QUANT
+
 } // namespace ncnn
 
 #endif // LAYER_GEMM_H

@@ -185,23 +185,32 @@ def test_gguf(work, gguf, optimize, has_rmsnorm):
 
 def test_gguf_k(work, gguf, optimize):
     # high bits of the last four scale/min pairs share bytes with the first four
-    q4 = struct.pack('<2e', 0.5, 0.25) + bytes.fromhex('c1 82 43 04 85 46 07 c8 91 a2 b3 c4') + b'\x21' * 128
     scales = bytes([1, 5, 2, 6, 3, 7, 4, 8, 49, 41, 34, 26, 19, 11, 4, 60])
-    packed4 = (b'\x11' * 16 + b'\x22' * 16) * 4 + struct.pack('<2f', 0.5, 0.25) + scales
+    q4 = q6 = packed4 = packed6 = d4 = d6 = scales6 = b''
+    for g in range(4):
+        # two blocks in each of two rows, with different codes in each half
+        d = (g + 1) / 8
+        v = [(i * 7 + i // 16 + g) % 16 for i in range(256)]
+        q4 += struct.pack('<2e', d, 0.25) + bytes.fromhex('c1 82 43 04 85 46 07 c8 91 a2 b3 c4')
+        q4 += bytes(v[k + i] | v[k + i + 32] << 4 for k in range(0, 256, 64) for i in range(32))
+        packed4 += bytes(v[i] | v[i + 1] << 4 for i in range(0, 256, 2))
+        d4 += struct.pack('<2f', d, 0.25)
 
-    # the four 32-weight groups use successive pairs of high bits
-    q6 = (b'\x31' * 32 + b'\x42' * 32) * 2 + b'\xe4' * 64 + bytes(range(16)) + struct.pack('<e', -0.5)
-    packed6 = b''
-    for v in (-31, -14, 3, 20):
-        group = sum((v & 63) << (6 * i) for i in range(32))
-        packed6 += group.to_bytes(24, 'little')
-    packed6 = packed6 * 2 + struct.pack('<f', -0.5) + bytes(range(16))
+        # each byte of high bits spans four groups of 32 weights
+        v = [(i * 13 + i // 32 + g) % 64 for i in range(256)]
+        q6 += bytes((v[k + i] & 15) | (v[k + i + 64] & 15) << 4 for k in (0, 128) for i in range(64))
+        q6 += bytes(sum((v[k + i + j * 32] >> 4) << (2 * j) for j in range(4)) for k in (0, 128) for i in range(32))
+        scale = bytes(range(g * 16, g * 16 + 16))
+        q6 += scale + struct.pack('<e', -d)
+        packed6 += sum((q ^ 32) << (6 * i) for i, q in enumerate(v)).to_bytes(192, 'little')
+        d6 += struct.pack('<f', -d)
+        scales6 += scale
 
-    (work / 'in.param').write_text(header + 'Gemm g 1 1 x y 3=1 5=1 6=1 8=1 9=256 10=-1\n')
-    (work / 'embed.param').write_text(header + 'Embed g 1 1 x y 0=256 1=1 3=256\n')
+    (work / 'in.param').write_text(header + 'Gemm g 1 1 x y 3=1 5=1 6=1 8=2 9=512 10=-1\n')
+    (work / 'embed.param').write_text(header + 'Embed g 1 1 x y 0=512 1=2 3=1024\n')
     (work / 'map').write_text('g w\n')
-    for dtype, mode, block, expected in [(12, 904, q4, packed4), (14, 905, q6, packed6)]:
-        data = struct.pack('<4sIQQQ1sIQQIQ', b'GGUF', 3, 1, 0, 1, b'w', 2, 256, 1, dtype, 0)
+    for dtype, mode, block, expected in [(12, 904, q4, packed4 + d4 + scales * 4), (14, 905, q6, packed6 + d6 + scales6)]:
+        data = struct.pack('<4sIQQQ1sIQQIQ', b'GGUF', 3, 1, 0, 1, b'w', 2, 512, 2, dtype, 0)
         (work / 'in.gguf').write_bytes(data.ljust(96, b'\0') + block)
         for param in ('in.param', 'embed.param'):
             run(work, gguf, 'in.gguf', param, 'out.param', 'out.bin', 'map')

@@ -6,6 +6,8 @@
 #include <float.h>
 #include <limits.h>
 
+#include "cpu.h"
+
 namespace ncnn {
 
 MultiHeadAttention::MultiHeadAttention()
@@ -596,22 +598,6 @@ static inline signed char float2int8(float v)
 #endif // NCNN_INT8 || NCNN_WEIGHT_QUANT
 
 #if NCNN_WEIGHT_QUANT
-static inline int unpack_weight(const unsigned char* ptr, int k, int bits)
-{
-    if (bits == 8)
-        return (signed char)ptr[k];
-
-    const size_t bit = (size_t)k * bits;
-    const int shift = bit % 8;
-    int v = ptr[bit / 8];
-    if (shift + bits > 8)
-        v |= ptr[bit / 8 + 1] << 8;
-
-    const int q = (v >> shift) & ((1 << bits) - 1);
-    const int sign = 1 << (bits - 1);
-    return (q ^ sign) - sign;
-}
-
 static int mha_gemm_transB_wq(const Mat& A, int transA, const Mat& BT, const Mat& BT_scales, const Mat& input_scales, const Mat& C, Mat& top_blob, int block_size, int weight_bits, bool use_int8, float alpha, int output_transpose, const Option& opt)
 {
     const int M = transA ? A.w : A.h;
@@ -627,7 +613,8 @@ static int mha_gemm_transB_wq(const Mat& A, int transA, const Mat& BT, const Mat
         if (A_int8.empty() || A_descales.empty())
             return -100;
 
-        #pragma omp parallel for num_threads(opt.num_threads)
+        const int nT = std::min(M, opt.num_threads);
+        #pragma omp parallel for num_threads(nT)
         for (int i = 0; i < M; i++)
         {
             signed char* outptr = A_int8.row<signed char>(i);
@@ -656,10 +643,47 @@ static int mha_gemm_transB_wq(const Mat& A, int transA, const Mat& BT, const Mat
         }
     }
 
-    #pragma omp parallel for num_threads(opt.num_threads)
+    const int nT = std::min(N, opt.num_threads);
+    Mat B_int8;
+    if (weight_bits != 8)
+    {
+        B_int8.create(K, nT, (size_t)1u, opt.workspace_allocator);
+        if (B_int8.empty())
+            return -100;
+    }
+
+    #pragma omp parallel for num_threads(nT)
     for (int j = 0; j < N; j++)
     {
-        const unsigned char* ptrB = BT.row<const unsigned char>(j);
+        const signed char* ptrB = BT.row<const signed char>(j);
+        if (weight_bits != 8)
+        {
+            const unsigned char* ptr = BT.row<const unsigned char>(j);
+            signed char* outptr = B_int8.row<signed char>(get_omp_thread_num());
+            if (weight_bits == 4)
+            {
+                for (int k = 0; k < K; k++)
+                {
+                    const int q = (ptr[k / 2] >> (k % 2 * 4)) & 15;
+                    outptr[k] = (q ^ 8) - 8;
+                }
+            }
+            else
+            {
+                for (int k = 0; k < K; k++)
+                {
+                    const size_t bit = (size_t)k * 6;
+                    const int shift = bit % 8;
+                    int v = ptr[bit / 8];
+                    if (shift > 2)
+                        v |= ptr[bit / 8 + 1] << 8;
+                    const int q = (v >> shift) & 63;
+                    outptr[k] = (q ^ 32) - 32;
+                }
+            }
+            ptrB = outptr;
+        }
+
         const float* scales = BT_scales.row(j);
 
         for (int i = 0; i < M; i++)
@@ -674,7 +698,7 @@ static int mha_gemm_transB_wq(const Mat& A, int transA, const Mat& BT, const Mat
                     const signed char* ptrA = A_int8.row<const signed char>(i);
                     int dot = 0;
                     for (int kk = k; kk < kend; kk++)
-                        dot += ptrA[kk] * unpack_weight(ptrB, kk, weight_bits);
+                        dot += ptrA[kk] * ptrB[kk];
 
                     sum += dot * A_descales.row(i)[g] / scales[g];
                 }
@@ -686,7 +710,7 @@ static int mha_gemm_transB_wq(const Mat& A, int transA, const Mat& BT, const Mat
                         float v = transA ? A.row(kk)[i] : A.row(i)[kk];
                         if (!input_scales.empty())
                             v *= input_scales[kk];
-                        sum += v * (unpack_weight(ptrB, kk, weight_bits) * descale);
+                        sum += v * (ptrB[kk] * descale);
                     }
                 }
             }
