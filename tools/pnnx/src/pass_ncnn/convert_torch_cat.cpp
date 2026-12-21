@@ -7,6 +7,20 @@ namespace pnnx {
 
 namespace ncnn {
 
+static bool is_empty_operand(const Operand* operand)
+{
+    if (operand->shape.empty())
+        return false;
+
+    for (int dim : operand->shape)
+    {
+        if (dim == 0)
+            return true;
+    }
+
+    return false;
+}
+
 void convert_torch_cat(Graph& graph)
 {
     int op_index = 0;
@@ -14,6 +28,37 @@ void convert_torch_cat(Graph& graph)
     for (Operator* op : graph.ops)
     {
         if (op->type != "torch.cat")
+            continue;
+
+        // ncnn cannot represent a zero-size Mat. Drop zero-element inputs
+        // before lowering, but keep at least one non-empty input.
+        if (op->inputs.size() > 1)
+        {
+            int nonempty_count = 0;
+            for (const Operand* input : op->inputs)
+            {
+                if (!is_empty_operand(input))
+                    nonempty_count += 1;
+            }
+
+            if (nonempty_count > 0)
+            {
+                for (size_t j = 0; j < op->inputs.size();)
+                {
+                    if (is_empty_operand(op->inputs[j]))
+                    {
+                        op->inputs[j]->remove_consumer(op);
+                        op->inputs.erase(op->inputs.begin() + j);
+                    }
+                    else
+                    {
+                        j += 1;
+                    }
+                }
+            }
+        }
+
+        if (op->inputs.empty())
             continue;
 
         op->type = "Concat";
