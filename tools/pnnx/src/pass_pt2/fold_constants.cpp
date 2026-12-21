@@ -186,7 +186,7 @@ static void fold_split(Graph& graph, Operator* unpack, const std::set<const Oper
 
         sizes.assign(chunks, weight.shape[0] / chunks);
     }
-    if (sizes.size() != unpack->outputs.size())
+    else if (sizes.size() != unpack->outputs.size())
         return;
 
     int remaining = weight.shape[0];

@@ -1986,9 +1986,6 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, con
             if (op->type == "pnnx.SliceIndexes")
                 continue;
 
-            if (op->type == "prim::Constant" && op->outputs[0]->consumers.empty())
-                continue;
-
             fprintf(pyfp, "        ");
 
             if (op->type == "pnnx.Expression")

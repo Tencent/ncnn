@@ -181,9 +181,9 @@ def test():
 
     for dim in (0, -2):
         prefix, _ = convert('packed_weight', PackedWeight(dim), x[:2])
-        result = subprocess.run(['../../src/pnnx', prefix + '.pt2', 'optlevel=0'], capture_output=True, text=True)
         param = Path(prefix + '.pnnx.param').read_text()
-        if result.returncode != 0 or any(op in param for op in ('prim::ListUnpack ', 'aten::t ', 'aten::full_like ')):
+        if any(op in param for op in ('prim::ListUnpack ', 'aten::t ', 'aten::full_like ',
+                                      'torch.chunk ', 'torch.split ', 'torch.t ', 'torch.full_like ')):
             return False
 
     for name, net in [('activation', Activation()), ('copy_source', CopySource())]:

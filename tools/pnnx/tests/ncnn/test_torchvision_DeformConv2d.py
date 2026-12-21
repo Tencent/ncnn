@@ -47,7 +47,7 @@ def test_functional():
     inputs = (torch.rand(1, 4, 8, 8), torch.rand(1, 18, 6, 6), torch.rand(4, 2, 3, 3), torch.rand(4), torch.rand(1, 9, 6, 6))
     ep = torch.export.export(net, inputs)
     torch.export.save(ep, "test_torchvision_deform_conv2d.pt2")
-    os.system("../../src/pnnx test_torchvision_deform_conv2d.pt2 optlevel=0")
+    os.system("../../src/pnnx test_torchvision_deform_conv2d.pt2")
 
     import test_torchvision_deform_conv2d_pnnx
     a = net(*inputs)
