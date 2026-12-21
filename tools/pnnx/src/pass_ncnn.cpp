@@ -79,8 +79,8 @@ NcnnGraphRewriterPassRegister::~NcnnGraphRewriterPassRegister()
 
 void pass_ncnn(Graph& g, const std::vector<std::string>& module_operators)
 {
-    eliminate_rnn_zero_state(g);
     unroll_rnn_op(g);
+
     ncnn::fuse_spectrogram(g);
     dead_code_elimination(g);
 

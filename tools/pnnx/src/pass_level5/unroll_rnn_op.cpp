@@ -24,9 +24,9 @@ static bool is_rnn_zero_state(const Operator* op, int i)
     return state->type == "torch.zeros" || state->type == "Tensor.new_zeros";
 }
 
-// torch.export makes the default zero states explicit
-void eliminate_rnn_zero_state(Graph& graph)
+void unroll_rnn_op(Graph& graph)
 {
+    // torch.export makes the default zero states explicit
     for (Operator* op : graph.ops)
     {
         if (op->type != "nn.RNN" && op->type != "nn.LSTM" && op->type != "nn.GRU")
@@ -43,10 +43,7 @@ void eliminate_rnn_zero_state(Graph& graph)
         op->inputs.resize(1);
         op->inputnames.clear();
     }
-}
 
-void unroll_rnn_op(Graph& graph)
-{
     while (1)
     {
         bool matched = false;

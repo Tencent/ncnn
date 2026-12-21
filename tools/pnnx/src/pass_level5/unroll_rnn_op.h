@@ -5,7 +5,6 @@
 
 namespace pnnx {
 
-void eliminate_rnn_zero_state(Graph& graph);
 void unroll_rnn_op(Graph& graph);
 
 } // namespace pnnx
