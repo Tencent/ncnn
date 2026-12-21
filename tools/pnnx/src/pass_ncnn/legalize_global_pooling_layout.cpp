@@ -357,7 +357,7 @@ void legalize_global_pooling_layout(Graph& graph)
         if (op->type == "F.adaptive_avg_pool1d" || op->type == "F.adaptive_max_pool1d" || op->type == "nn.AdaptiveAvgPool1d" || op->type == "nn.AdaptiveMaxPool1d")
         {
             if (op->has_param("output_size") && op->params.at("output_size").type == 2)
-                op->params["output_size"] = std::vector<int>{op->params.at("output_size").i};
+                op->params["output_size"] = std::vector<int> {op->params.at("output_size").i};
         }
 
         if (!is_global_pooling(op))

@@ -117,7 +117,7 @@ void convert_sdpa(Graph& graph)
         Operator* valid = graph.new_operator_before("Reduction", op->name + "_valid", op);
         valid->params["0"] = 4;
         valid->params["1"] = 0;
-        valid->params["3"] = std::vector<int>{-1};
+        valid->params["3"] = std::vector<int> {-1};
         valid->params["4"] = 1;
         valid->params["5"] = 1;
         Operand* row = graph.new_operand(valid->name);
