@@ -5,6 +5,11 @@
 
 #include "layer_type.h"
 
+#if NCNN_VULKAN
+#include "command.h"
+#include "layer/vulkan/gemm_vulkan.h"
+#endif
+
 #if NCNN_ARM82
 static int test_gemm_fp16sa_scale(float alpha, float beta, int constantC, float expected)
 {
@@ -337,48 +342,120 @@ static int test_gemm_bf16_fallback_columns()
     return ret;
 }
 
-static int test_gemm_bf16_cm2(int M, int N, int K, int A_h = 0)
+static int test_gemm_bf16_cm2(int M, int N, int K, int output_elempack = 0, int A_h = 1)
 {
-    std::vector<ncnn::Mat> a(1);
-    if (A_h)
-        a[0].create(K, A_h, M);
+    ncnn::Mat A;
+    if (A_h == 0)
+        A.create(K * M);
+    else if (A_h == 1)
+        A.create(K, M);
     else
-        a[0].create(K, M);
+        A.create(K, A_h, M);
 
-    // one exact integer product per K tile
-    a[0].fill(0.f);
-    for (int i = 0; i < M; i++)
-    {
-        float* ptr = A_h ? (float*)a[0].channel(i) : a[0].row(i);
-        for (int k = 0; k < K; k += 64)
-            ptr[k + (i + k / 64) % 64] = k % 128 == 0 ? 1.f : -2.f;
-    }
-
-    std::vector<ncnn::Mat> weights(1, ncnn::Mat(K, N));
+    ncnn::Mat B(K, N);
     for (int j = 0; j < N; j++)
     {
-        float* ptr = weights[0].row(j);
+        float* ptr = B.row(j);
         for (int k = 0; k < K; k++)
             ptr[k] = (float)((j * 3 + k * 7) % 17 - 8);
+    }
+
+    // one exact integer product per K tile, with different rows across M tiles
+    ncnn::Mat expected(N, M);
+    A.fill(0.f);
+    expected.fill(0.f);
+    for (int i = 0; i < M; i++)
+    {
+        float* ptr = A.dims == 3 ? (float*)A.channel(i) : (float*)A + i * K;
+        float* outptr = expected.row(i);
+        for (int k = 0; k < K; k += 64)
+        {
+            const int kk = k + (i + i / 64 + k / 64) % 64;
+            ptr[kk] = k % 128 == 0 ? 1.f : -2.f;
+            for (int j = 0; j < N; j++)
+                outptr[j] += ptr[kk] * B.row(j)[kk];
+        }
     }
 
     ncnn::ParamDict pd;
     pd.set(3, 1);
     pd.set(5, 1);
     pd.set(6, 1);
+    pd.set(7, A.dims == 1 ? M : 0);
     pd.set(8, N);
     pd.set(9, K);
     pd.set(10, -1);
+    pd.set(12, output_elempack);
+
+    const ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
+    ncnn::VkWeightAllocator weight(vkdev);
+    ncnn::VkWeightStagingAllocator weight_staging(vkdev);
+    ncnn::VkBlobAllocator blob(vkdev);
+    ncnn::VkStagingAllocator staging(vkdev);
 
     ncnn::Option opt = gemm_bf16_option();
+    opt.use_vulkan_compute = true;
     opt.use_bf16_packed = false;
     opt.use_bf16_storage = true;
+    opt.blob_vkallocator = &weight;
+    opt.staging_vkallocator = &weight_staging;
 
-    int ret = compare_gemm_bf16_gpu(pd, weights, a, opt);
-    if (ret != 0)
+    ncnn::Layer* op = ncnn::create_layer_vulkan(ncnn::LayerType::Gemm);
+    if (!op)
+        return -1;
+
+    op->vkdev = vkdev;
+    int ret = op->load_param(pd);
+    if (ret == 0)
+        ret = op->load_model(ncnn::ModelBinFromMatArray(&B));
+    if (ret == 0)
+        ret = op->create_pipeline(opt);
+
+    // a successful fallback to subgroup gemm would leave both pipelines empty
+    const ncnn::Gemm_vulkan* gemm = static_cast<const ncnn::Gemm_vulkan*>(op);
+    if (!gemm->pipeline_gemm_cm2[0] || !gemm->pipeline_gemm_cm2[1])
     {
-        fprintf(stderr, "test_gemm_bf16_cm2 failed M=%d N=%d K=%d A_h=%d\n", M, N, K, A_h);
+        fprintf(stderr, "missing bf16 cm2 pipelines\n");
+        ret = -1;
     }
+
+    if (ret == 0)
+    {
+        ncnn::VkTransfer cmd(vkdev);
+        ret = op->upload_model(cmd, opt);
+        if (ret == 0)
+            ret = cmd.submit_and_wait();
+    }
+
+    if (ret == 0)
+    {
+        opt.blob_vkallocator = &blob;
+        opt.workspace_vkallocator = &blob;
+        opt.staging_vkallocator = &staging;
+
+        ncnn::VkCompute cmd(vkdev);
+        ncnn::VkMat A_gpu;
+        ncnn::VkMat out_gpu;
+        cmd.record_upload(A, A_gpu, opt);
+        ret = op->forward(A_gpu, out_gpu, cmd, opt);
+        const int out_elempack = output_elempack ? output_elempack : M % 4 == 0 ? 4 : 1;
+        if (ret == 0 && out_gpu.elempack != out_elempack)
+            ret = -1;
+        if (ret == 0)
+        {
+            ncnn::Mat actual;
+            cmd.record_download(out_gpu, actual, opt);
+            ret = cmd.submit_and_wait();
+            if (ret == 0)
+                ret = CompareMat(expected, actual, 0.f);
+        }
+    }
+
+    op->destroy_pipeline(opt);
+    delete op;
+
+    if (ret != 0)
+        fprintf(stderr, "test_gemm_bf16_cm2 failed M=%d N=%d K=%d output_elempack=%d A_h=%d\n", M, N, K, output_elempack, A_h);
 
     return ret;
 }
@@ -388,12 +465,17 @@ static int test_gemm_bf16_cm2()
     return 0
            || test_gemm_bf16_cm2(1, 1024, 1024)
            // both M tiles and the remainder of the unrolled K loop
-           || test_gemm_bf16_cm2(32, 1024, 896)
+           || test_gemm_bf16_cm2(31, 896, 960)
+           || test_gemm_bf16_cm2(32, 1024, 896, 4)
            || test_gemm_bf16_cm2(33, 1024, 896)
+           || test_gemm_bf16_cm2(64, 896, 896)
            || test_gemm_bf16_cm2(65, 896, 896)
+           || test_gemm_bf16_cm2(128, 896, 896, 1)
            || test_gemm_bf16_cm2(132, 1024, 896)
-           // the first row of each channel, with cstep larger than K
-           || test_gemm_bf16_cm2(4, 1024, 896, 2);
+           // flattened rows and the first row of each channel with cstep larger than K
+           || test_gemm_bf16_cm2(4, 896, 896, 0, 0)
+           || test_gemm_bf16_cm2(4, 1024, 896, 0, 2)
+           || test_gemm_bf16_cm2(5, 1024, 896, 0, 2);
 }
 
 static int test_gemm_bf16_gpu()
@@ -402,7 +484,7 @@ static int test_gemm_bf16_gpu()
         return 0;
 
     const ncnn::GpuInfo& info = ncnn::get_gpu_info();
-    if (info.support_VK_NV_cooperative_matrix2() && info.support_bf16_storage() && info.support_bf16_cooperative_matrix())
+    if (info.support_bf16_cooperative_matrix_workgroup(32, 64, 64, 128))
     {
         int ret = test_gemm_bf16_cm2();
         if (ret != 0)

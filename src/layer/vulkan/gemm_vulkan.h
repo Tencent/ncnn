@@ -25,7 +25,6 @@ public:
 
 protected:
     int create_pipeline_bf16_cm2(const Option& opt);
-    int forward_bf16_cm2(const VkMat& bottom_blob, VkMat& top_blob, VkCompute& cmd, const Option& opt) const;
 
 #if NCNN_WEIGHT_QUANT
     int create_pipeline_wq(const Option& opt);

@@ -260,6 +260,21 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
         C_data_packed = C_data;
     }
 
+    // try workgroup tiles before packing B for the subgroup path
+    if (opt.use_bf16_storage && opt.use_cooperative_matrix && vkdev->info.support_VK_NV_cooperative_matrix2()
+            && !constantA && constantB && constantC && constant_broadcast_type_C == -1
+            && !transA && transB && alpha == 1.f && !output_transpose && !output_N1M && output_elemtype == 0
+            && (output_elempack == 0 || output_elempack == 1 || output_elempack == 4))
+    {
+        if (create_pipeline_bf16_cm2(opt) == 0)
+        {
+            if (opt.lightmode)
+                B_data.release();
+
+            return 0;
+        }
+    }
+
     const bool use_bf16 = opt.use_bf16_storage || opt.use_bf16_packed;
     use_cooperative_matrix = vkdev->info.support_cooperative_matrix() && opt.use_cooperative_matrix && !use_bf16 && (opt.use_fp16_storage || opt.use_fp16_packed);
 
@@ -268,26 +283,6 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
     {
         use_cooperative_matrix = true;
         use_bf16_cooperative_matrix = true;
-    }
-
-    // try workgroup tiles before packing B for the subgroup path
-    if (use_bf16_cooperative_matrix && vkdev->info.support_VK_NV_cooperative_matrix2()
-            && !constantA && constantB && constantC && constant_broadcast_type_C == -1
-            && !transA && transB && alpha == 1.f && !output_transpose && !output_N1M && output_elemtype == 0
-            && (output_elempack == 0 || output_elempack == 1 || output_elempack == 4))
-    {
-        int ret = create_pipeline_bf16_cm2(opt);
-        if (ret == 0)
-        {
-            // Net unpack A for the row-major cm2 load
-            support_vulkan_packing = false;
-            support_vulkan_any_packing = false;
-
-            if (opt.lightmode)
-                B_data.release();
-
-            return 0;
-        }
     }
 
     const uint32_t support_subgroup_ops = vkdev->info.support_subgroup_ops();
@@ -1150,12 +1145,6 @@ int Gemm_vulkan::destroy_pipeline(const Option& /*opt*/)
     delete pipeline_gemm_pack4;
     pipeline_gemm_pack4 = 0;
 
-    if (pipeline_gemm_cm2[0])
-    {
-        support_vulkan_packing = true;
-        support_vulkan_any_packing = true;
-    }
-
     for (int i = 0; i < 2; i++)
     {
         delete pipeline_gemm_cm2[i];
@@ -1296,13 +1285,11 @@ int Gemm_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkM
     }
 #endif
 
-    if (pipeline_gemm_cm2[0])
-        return forward_bf16_cm2(bottom_blobs[0], top_blobs[0], cmd, opt);
-
     const VkMat& A = constantA ? A_data_gpu : bottom_blobs[0];
     const VkMat& B = constantB ? B_data_gpu : constantA ? bottom_blobs[0] : bottom_blobs[1];
 
-    const int A_elempack = A.elempack;
+    // a flattened matrix packs consecutive K elements
+    const int A_elempack = pipeline_gemm_cm2[0] && A.dims == 1 ? 1 : A.elempack;
     const int B_elempack = B.elempack;
     const int M = constantM ? constantM : transA ? A.w : (A.dims == 3 ? A.c * A_elempack : A.h * A_elempack);
     const int K = constantK ? constantK : transA ? (A.dims == 3 ? A.c * A_elempack : A.h * A_elempack) : A.w;
@@ -1373,13 +1360,13 @@ int Gemm_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkM
         }
     }
 
-    size_t elemsize = A.elemsize / A_elempack;
+    size_t elemsize = A.elemsize / A.elempack;
 
     int out_elempack = 1;
     {
         int outh = output_transpose ? N : M;
         out_elempack = outh % 4 == 0 ? 4 : 1;
-        if (output_elempack)
+        if (output_elempack && (!pipeline_gemm_cm2[0] || outh % 4 == 0))
             out_elempack = output_elempack;
     }
 
@@ -1403,7 +1390,32 @@ int Gemm_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkM
     if (top_blob.empty())
         return -100;
 
-    if (use_bf16_cooperative_matrix_emulation)
+    if (pipeline_gemm_cm2[0])
+    {
+        std::vector<VkMat> bindings(3);
+        bindings[0] = top_blob;
+        bindings[1] = A;
+        bindings[2] = B;
+
+        std::vector<vk_constant_type> constants(6);
+        constants[0].u32 = M;
+        constants[1].u32 = N;
+        constants[2].u32 = K;
+        constants[3].u32 = A.dims == 3 ? A.cstep : A.dims == 2 ? A.w : K;
+        constants[4].u32 = A_elempack;
+        constants[5].u32 = out_elempack;
+
+        const int index = M <= coopmat_M ? 0 : 1;
+        const int block_m = coopmat_M * (index + 1);
+        const Pipeline* pipeline = pipeline_gemm_cm2[index];
+
+        VkMat dispatcher;
+        dispatcher.w = ((M + block_m - 1) / block_m) * pipeline->local_size_x();
+        dispatcher.h = N / coopmat_N;
+        dispatcher.c = 1;
+        cmd.record_pipeline(pipeline, bindings, constants, dispatcher);
+    }
+    else if (use_bf16_cooperative_matrix_emulation)
     {
         const int block_m = coopmat_M * UNROLL_SG_M * UNROLL_WG_M;
         const int block_n = coopmat_N * UNROLL_SG_N * UNROLL_WG_N;
@@ -1623,62 +1635,20 @@ int Gemm_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompute& c
 
 int Gemm_vulkan::create_pipeline_bf16_cm2(const Option& opt)
 {
-    const GpuInfo& info = vkdev->info;
+    // prefer subgroup cooperative matrix for small projections
+    if (constantN < 896 || constantK < 896)
+        return -1;
 
-    // both tile sizes share the original row-major B
     const int block_m = 32;
     const int block_n = 64;
     const int block_k = 64;
-
-    // keep small projections and partial N or K tiles on the subgroup path
-    if (constantN < 896 || constantK < 896 || constantN % block_n != 0 || constantK % block_k != 0)
+    if (constantN % block_n != 0 || constantK % block_k != 0)
         return -1;
 
-    if (!info.queryMaintenance4Features().maintenance4 || !info.queryShaderBfloat16Features().shaderBFloat16CooperativeMatrix)
-        return -1;
-
-    const uint32_t subgroup_size = info.subgroup_size();
-    if (subgroup_size != 32 || !(info.support_subgroup_ops() & VK_SUBGROUP_FEATURE_BASIC_BIT))
-        return -1;
-
+    // any granularity dividing 32 also divides 64, and N and K already require dimension 64
+    const uint32_t subgroup_size = 32;
     const uint32_t local_size = subgroup_size * 4;
-    if (local_size > info.max_workgroup_invocations() || local_size > info.max_workgroup_size_x() || info.max_compute_workgroup_subgroups() < 4)
-        return -1;
-
-    const VkPhysicalDeviceCooperativeMatrix2FeaturesNV& features = info.queryCooperativeMatrix2FeaturesNV();
-    if (!features.cooperativeMatrixWorkgroupScope || !features.cooperativeMatrixFlexibleDimensions
-            || !features.cooperativeMatrixTensorAddressing || !features.cooperativeMatrixConversions)
-        return -1;
-
-    const VkPhysicalDeviceCooperativeMatrix2PropertiesNV& properties = info.queryCooperativeMatrix2PropertiesNV();
-    const uint32_t max_block_size = std::max(block_m * 2, std::max(block_n, block_k));
-    if (properties.cooperativeMatrixFlexibleDimensionsMaxDimension < max_block_size
-            || properties.cooperativeMatrixWorkgroupScopeMaxWorkgroupSize < local_size
-            || properties.cooperativeMatrixWorkgroupScopeReservedSharedMemory > info.max_shared_memory_size())
-        return -1;
-
-    bool supported = false;
-    const std::vector<VkCooperativeMatrixFlexibleDimensionsPropertiesNV>& types = info.queryCooperativeMatrixFlexibleDimensionsSubPropertiesNV();
-    for (size_t i = 0; i < types.size(); i++)
-    {
-        const VkCooperativeMatrixFlexibleDimensionsPropertiesNV& cmp = types[i];
-        if (cmp.scope != VK_SCOPE_WORKGROUP_KHR || cmp.workgroupInvocations != local_size || cmp.saturatingAccumulation)
-            continue;
-
-        if (cmp.AType != VK_COMPONENT_TYPE_BFLOAT16_KHR || cmp.BType != VK_COMPONENT_TYPE_BFLOAT16_KHR
-                || cmp.CType != VK_COMPONENT_TYPE_FLOAT32_KHR || cmp.ResultType != VK_COMPONENT_TYPE_FLOAT32_KHR)
-            continue;
-
-        if (cmp.MGranularity == 0 || cmp.NGranularity == 0 || cmp.KGranularity == 0)
-            continue;
-
-        if (block_m % cmp.MGranularity == 0 && block_n % cmp.NGranularity == 0 && block_k % cmp.KGranularity == 0)
-        {
-            supported = true;
-            break;
-        }
-    }
-    if (!supported)
+    if (!vkdev->info.support_bf16_cooperative_matrix_workgroup(block_m, block_n, block_k, local_size))
         return -1;
 
     std::vector<vk_specialization_type> specializations(4);
@@ -1706,57 +1676,7 @@ int Gemm_vulkan::create_pipeline_bf16_cm2(const Option& opt)
 
     coopmat_M = block_m;
     coopmat_N = block_n;
-    coopmat_K = block_k;
-    coopmat_subgroup_size = subgroup_size;
 
-    return 0;
-}
-
-int Gemm_vulkan::forward_bf16_cm2(const VkMat& bottom_blob, VkMat& top_blob, VkCompute& cmd, const Option& opt) const
-{
-    const VkMat& A = bottom_blob;
-    if (A.empty())
-        return -100;
-    if (A.elempack != 1)
-        return -1;
-
-    const int M = constantM ? constantM : A.dims == 3 ? A.c : A.h;
-    const int N = constantN;
-    const int K = constantK;
-
-    const int out_elempack = output_elempack == 1 || M % 4 != 0 ? 1 : 4;
-    VkMat out(N, M, A.elemsize, 1, out_elempack == 1 ? opt.blob_vkallocator : opt.workspace_vkallocator);
-    if (out.empty())
-        return -100;
-
-    std::vector<VkMat> bindings(3);
-    bindings[0] = out;
-    bindings[1] = A;
-    bindings[2] = B_data_gpu;
-
-    std::vector<vk_constant_type> constants(4);
-    constants[0].u32 = M;
-    constants[1].u32 = N;
-    constants[2].u32 = K;
-    constants[3].u32 = A.dims == 3 ? (uint32_t)A.cstep : A.w;
-
-    const int index = M <= coopmat_M ? 0 : 1;
-    const int block_m = coopmat_M * (index + 1);
-    const Pipeline* pipeline = pipeline_gemm_cm2[index];
-
-    VkMat dispatcher;
-    dispatcher.w = ((M - 1) / block_m + 1) * pipeline->local_size_x();
-    dispatcher.h = N / coopmat_N;
-    dispatcher.c = 1;
-    cmd.record_pipeline(pipeline, bindings, constants, dispatcher);
-
-    if (out_elempack == 4)
-    {
-        vkdev->convert_packing(out, top_blob, out_elempack, cmd, opt);
-        return top_blob.empty() ? -100 : 0;
-    }
-
-    top_blob = out;
     return 0;
 }
 
