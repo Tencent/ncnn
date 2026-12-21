@@ -100,6 +100,9 @@ void pass_ncnn(Graph& g, const std::vector<std::string>& module_operators)
 
     ncnn::convert_half_to_float(g);
 
+    // broadcast the row mask across attention heads in the following pass
+    ncnn::convert_sdpa(g);
+
     ncnn::insert_reshape_numpy_binaryop_broadcast(g);
     ncnn::insert_reshape_pooling(g);
     ncnn::legalize_global_pooling_layout(g);
@@ -107,7 +110,6 @@ void pass_ncnn(Graph& g, const std::vector<std::string>& module_operators)
 
     ncnn::fuse_convert_shufflechannel_slice(g);
 
-    ncnn::convert_sdpa(g);
     ncnn::convert_torch_cat(g);
     ncnn::convert_torch_chunk(g);
     ncnn::convert_torch_stack(g);

@@ -52,6 +52,12 @@ class DynamicMask(nn.Module):
         b = F.scaled_dot_product_attention(q, k, v, col)
         return a, b
 
+class SharedMask(nn.Module):
+    def forward(self, x, y, mask):
+        a = F.scaled_dot_product_attention(x, x, x, mask)
+        b = F.scaled_dot_product_attention(y, y, y, mask)
+        return a, b
+
 def test():
     if version.parse(torch.__version__) < version.parse('2.0'):
         return True
@@ -161,6 +167,33 @@ def test():
                         b0 = torch.from_numpy(out.numpy())
                         if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
                             return False
+
+        # a fully masked row must be zero for every head, even when heads == length
+        net = SharedMask().eval()
+        inputs = (torch.rand(2, 4, 4, 5), torch.rand(2, 4, 5), torch.ones(4, 4, dtype=torch.bool))
+        inputs2 = (torch.rand(2, 4, 7, 5), torch.rand(2, 7, 5), torch.ones(7, 7, dtype=torch.bool))
+        ep = torch.export.export(net, inputs, dynamic_shapes=({2: dim}, {1: dim}, {0: dim, 1: dim}))
+        torch.export.save(ep, "test_sdpa_shared_mask.pt2")
+        os.system("../../src/pnnx test_sdpa_shared_mask.pt2 inputshape=[2,4,4,5],[2,4,5],[4,4]bool inputshape2=[2,4,7,5],[2,7,5],[7,7]bool fp16=0")
+
+        with ncnn.Net() as ncnn_net:
+            ncnn_net.load_param("test_sdpa_shared_mask.ncnn.param")
+            ncnn_net.load_model("test_sdpa_shared_mask.ncnn.bin")
+            for x, y, mask in (inputs, inputs2):
+                mask[1] = False
+                a, b = net(x, y, mask)
+                with ncnn_net.create_extractor() as ex:
+                    ex.input("in0", ncnn.Mat(x.numpy(), batch_index=0).clone())
+                    ex.input("in1", ncnn.Mat(y.numpy()).clone())
+                    ex.input("in2", ncnn.Mat(mask.numpy()).clone())
+                    _, out0 = ex.extract("out0")
+                    _, out1 = ex.extract("out1")
+                    c = torch.from_numpy(out0.numpy(batch_index=0))
+                    d = torch.from_numpy(out1.numpy())
+                    if a.shape != c.shape or not torch.allclose(a, c, 1e-4, 1e-4):
+                        return False
+                    if b.shape != d.shape or not torch.allclose(b, d, 1e-4, 1e-4):
+                        return False
 
     return True
 
