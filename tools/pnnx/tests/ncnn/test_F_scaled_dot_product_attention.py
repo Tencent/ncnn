@@ -33,6 +33,25 @@ class Model(nn.Module):
 
         return x, y, z, z2, w, u, t, r, s, sm
 
+class Mask(nn.Module):
+    def __init__(self):
+        super(Mask, self).__init__()
+        self.register_buffer("mask", torch.tensor([[True, False, True], [False, False, False]]))
+
+    def forward(self, q, k, v, row, col, mask):
+        a = F.scaled_dot_product_attention(q, k, v, scale=0.0)
+        b = F.scaled_dot_product_attention(q, k, v, row)
+        c = F.scaled_dot_product_attention(q, k, v, col)
+        d = F.scaled_dot_product_attention(q, k, v, mask)
+        e = F.scaled_dot_product_attention(q, k, v, self.mask)
+        return a, b, c, d, e
+
+class DynamicMask(nn.Module):
+    def forward(self, q, k, v, row, col):
+        a = F.scaled_dot_product_attention(q, k, v, row)
+        b = F.scaled_dot_product_attention(q, k, v, col)
+        return a, b
+
 def test():
     if version.parse(torch.__version__) < version.parse('2.0'):
         return True
@@ -104,6 +123,44 @@ def test():
         for a0, b0 in zip(a, b):
             if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-3, 1e-3):
                 return False
+
+        net = Mask().eval()
+        torch.manual_seed(0)
+        inputs = (torch.rand(2, 8), torch.rand(3, 8), torch.rand(3, 5), torch.rand(1, 3), torch.rand(2, 1), torch.randint(2, (2, 3), dtype=torch.bool))
+        ep = torch.export.export(net, inputs)
+        torch.export.save(ep, "test_sdpa_mask.pt2")
+        os.system("../../src/pnnx test_sdpa_mask.pt2 fp16=0")
+
+        import test_sdpa_mask_ncnn
+        a = net(*inputs)
+        b = test_sdpa_mask_ncnn.test_inference()
+        if len(a) != len(b):
+            return False
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
+        import ncnn
+        net = DynamicMask().eval()
+        inputs = (torch.rand(4, 8), torch.rand(6, 8), torch.rand(6, 5), torch.rand(1, 6), torch.randint(2, (4, 1), dtype=torch.bool))
+        inputs2 = (torch.rand(7, 8), torch.rand(9, 8), torch.rand(9, 5), torch.rand(1, 9), torch.randint(2, (7, 1), dtype=torch.bool))
+        dim = torch.export.Dim.AUTO
+        ep = torch.export.export(net, inputs, dynamic_shapes=({0: dim}, {0: dim}, {0: dim}, {1: dim}, {0: dim}))
+        torch.export.save(ep, "test_sdpa_dynamic_mask.pt2")
+        os.system("../../src/pnnx test_sdpa_dynamic_mask.pt2 inputshape=[4,8],[6,8],[6,5],[1,6],[4,1]bool inputshape2=[7,8],[9,8],[9,5],[1,9],[7,1]bool fp16=0")
+
+        with ncnn.Net() as ncnn_net:
+            ncnn_net.load_param("test_sdpa_dynamic_mask.ncnn.param")
+            ncnn_net.load_model("test_sdpa_dynamic_mask.ncnn.bin")
+            for data in (inputs, inputs2):
+                with ncnn_net.create_extractor() as ex:
+                    for i, x in enumerate(data):
+                        ex.input("in%d" % i, ncnn.Mat(x.numpy()).clone())
+                    for i, a0 in enumerate(net(*data)):
+                        _, out = ex.extract("out%d" % i)
+                        b0 = torch.from_numpy(out.numpy())
+                        if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                            return False
 
     return True
 

@@ -21,21 +21,7 @@ static bool is_rnn_zero_state(const Operator* op, int i)
         return true;
     }
 
-    if (state->type != "torch.zeros" && state->type != "Tensor.new_zeros")
-        return false;
-
-    const std::vector<int>& shape = op->inputs[0]->shape;
-    const int layers = op->params.at("num_layers").i * (op->params.at("bidirectional").b ? 2 : 1);
-    int hidden_size = op->params.at("hidden_size").i;
-    if (i == 1 && op->has_param("proj_size") && op->params.at("proj_size").i > 0)
-        hidden_size = op->params.at("proj_size").i;
-
-    if (shape.size() == 3)
-        return op->inputs[i]->shape == std::vector<int> {layers, shape[op->params.at("batch_first").b ? 0 : 1], hidden_size};
-    if (shape.size() == 2)
-        return op->inputs[i]->shape == std::vector<int> {layers, hidden_size};
-
-    return false;
+    return state->type == "torch.zeros" || state->type == "Tensor.new_zeros";
 }
 
 // torch.export makes the default zero states explicit

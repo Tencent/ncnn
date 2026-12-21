@@ -9,6 +9,17 @@ import torch
 from packaging import version
 
 
+class Identity(torch.nn.Module):
+    def forward(self, x):
+        return x * torch.ones_like(x)
+
+
+class Like(torch.nn.Module):
+    def forward(self, x):
+        y = x + torch.ones_like(x)
+        return y + torch.full_like(y, 2.25)
+
+
 class HalfWeight(torch.nn.Module):
     def __init__(self):
         super().__init__()
@@ -189,6 +200,12 @@ def test():
 
     torch.manual_seed(0)
     x = torch.rand(2, 4)
+    if not check('identity', Identity(), x):
+        return False
+    if not check('like', Like(), x):
+        return False
+    if pathlib.Path('test_pt2_backend_like.ncnn.bin').stat().st_size != 0:
+        return False
     if not check('half_weight', HalfWeight(), x):
         return False
     for dtype in (torch.int32, torch.int64):

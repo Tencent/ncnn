@@ -61,7 +61,6 @@ def test():
         import test_ncnn_fuse_rotaryembed_ncnn
         b = test_ncnn_fuse_rotaryembed_ncnn.test_inference()
 
-        assert len(a) == len(b)
         if len(a) != len(b):
             return False
         for a0, b0 in zip(a, b):
@@ -85,7 +84,6 @@ def test():
         import test_ncnn_fuse_rotaryembed_export_ncnn
         b = test_ncnn_fuse_rotaryembed_export_ncnn.test_inference()
 
-        assert len(a) == len(b)
         if len(a) != len(b):
             return False
         for a0, b0 in zip(a, b):

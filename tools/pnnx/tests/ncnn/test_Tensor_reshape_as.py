@@ -74,7 +74,8 @@ def test():
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
         # export pt2
-        dynamic_shapes = ({}, {}, {}, {}, {}, {}, {}, {0: torch.export.Dim.AUTO, 1: torch.export.Dim.AUTO, 2: torch.export.Dim.AUTO, 3: torch.export.Dim.AUTO}, {0: torch.export.Dim.AUTO, 1: torch.export.Dim.AUTO, 2: torch.export.Dim.AUTO, 3: torch.export.Dim.AUTO})
+        dims = {i: torch.export.Dim.AUTO for i in range(4)}
+        dynamic_shapes = ({}, {}, {}, {}, {}, {}, {}, dims, dims)
         ep = torch.export.export(net, (x, y, z, q, r, s, t, u, v), dynamic_shapes=dynamic_shapes)
         torch.export.save(ep, "test_Tensor_reshape_as_export.pt2")
 

@@ -1452,9 +1452,15 @@ void solve_batch_index(Graph& graph)
             continue;
 
         if (!input->params.count("__batch_index"))
+        {
             input->params["__batch_index"] = 0;
+            solve_batch_index_backward(input);
+        }
         if (!output->params.count("__batch_index"))
+        {
             output->params["__batch_index"] = input->params.at("__batch_index");
+            solve_batch_index_forward(output);
+        }
     }
 
     // always treat 1-dim tensor as no batch axis

@@ -514,8 +514,8 @@ static int bind_operator(const JsonValue& node, const c10::FunctionSchema& schem
 // torchvision operators are not registered in standalone libtorch
 static int bind_torchvision_operator(const JsonValue& node, const std::string& target, Pt2Operator& op)
 {
-    const auto tensor = c10::TensorType::get();
-    const auto integer = c10::IntType::get();
+    const c10::TypePtr tensor = c10::TensorType::get();
+    const c10::TypePtr integer = c10::IntType::get();
 
     if (target == "torch.ops.torchvision.roi_align.default")
     {

@@ -91,9 +91,18 @@ pnnx.Output             output      1 0 out
         {
             // circular padding is not a native spectrogram pad mode
             pad = captured_params.at("n_fft").i / 2;
-            ops.at("op_0")->params["mode"] = "circular";
-            ops.at("op_0")->params["pad"] = {pad, pad};
-            ops.at("op_0")->params["value"] = Parameter();
+            Operator* op = ops.at("op_0");
+            if (pad == 0)
+            {
+                op->type = "Noop";
+                op->params.clear();
+            }
+            else
+            {
+                op->params["mode"] = "circular";
+                op->params["pad"] = {pad, pad};
+                op->params["value"] = Parameter();
+            }
             ops.at("op_1")->params["center"] = false;
         }
 

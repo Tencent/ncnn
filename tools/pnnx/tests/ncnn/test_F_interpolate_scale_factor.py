@@ -78,6 +78,20 @@ def test_dynamic_scale():
         os.system(command)
 
         model = importlib.import_module(name + '_pnnx').Model().eval()
+        if dynamic:
+            models = [torch.export.export(model, (x,), dynamic_shapes=dynamic_shapes).module()]
+            if hasattr(torch.jit, 'trace'):
+                models.append(torch.jit.trace(model, x))
+            for data in (x, x2):
+                a = model(data)
+                for exported in models:
+                    b = exported(data)
+                    if len(a) != len(b):
+                        return False
+                    for a0, b0 in zip(a, b):
+                        if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                            return False
+
         with ncnn.Net() as ncnn_net:
             ncnn_net.load_param(name + '.ncnn.param')
             ncnn_net.load_model(name + '.ncnn.bin')

@@ -10,6 +10,7 @@
 #include "pass_ncnn/convert_half_to_float.h"
 #include "pass_ncnn/convert_input.h"
 #include "pass_ncnn/convert_reshape_interp_expression.h"
+#include "pass_ncnn/convert_sdpa.h"
 #include "pass_ncnn/convert_slice_expression.h"
 #include "pass_ncnn/convert_torch_cat.h"
 #include "pass_ncnn/convert_torch_chunk.h"
@@ -106,6 +107,7 @@ void pass_ncnn(Graph& g, const std::vector<std::string>& module_operators)
 
     ncnn::fuse_convert_shufflechannel_slice(g);
 
+    ncnn::convert_sdpa(g);
     ncnn::convert_torch_cat(g);
     ncnn::convert_torch_chunk(g);
     ncnn::convert_torch_stack(g);

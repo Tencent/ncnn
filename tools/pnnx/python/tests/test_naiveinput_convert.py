@@ -61,6 +61,9 @@ def test_convert_scalar():
     net2 = pnnx.convert("test_scalar_convert.pt2", input_shapes=[], input_types=["f32"])
     assert torch.equal(a, net2(x))
 
+    net2 = pnnx.convert("test_scalar_convert.pt2", input_shapes=[], input_types="f32", input_shapes2=[])
+    assert torch.equal(a, net2(x))
+
     for path in ("test_scalar_convert.pt", "test_scalar_convert"):
         torch.export.save(ep, path)
         net2 = pnnx.convert(path)

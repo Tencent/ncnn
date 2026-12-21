@@ -236,7 +236,7 @@ int fold_pt2_constants(Graph& graph, const std::map<Operator*, std::string>& tar
         "aten::tril", "aten::triu", "aten::clone", "aten::_to_copy", "aten::to",
         "aten::reshape", "aten::view", "aten::unsqueeze", "aten::squeeze", "aten::transpose", "aten::permute", "aten::t",
         "aten::slice", "aten::select", "aten::expand", "aten::repeat", "aten::cat", "aten::stack",
-        "aten::matmul", "aten::mm", "aten::bmm", "aten::sum", "aten::prod", "aten::mean", "aten::cumsum", "aten::cumprod"
+        "aten::matmul", "aten::mm", "aten::bmm", "aten::linalg_vector_norm", "aten::sum", "aten::prod", "aten::mean", "aten::cumsum", "aten::cumprod"
     };
 
     // Keep alias-producing ancestors of mutations intact for functionize.
@@ -255,14 +255,51 @@ int fold_pt2_constants(Graph& graph, const std::map<Operator*, std::string>& tar
     }
 
     at::NoGradGuard guard;
-    for (Operator* op : graph.ops)
+    const std::vector<Operator*> ops = graph.ops;
+    for (Operator* op : ops)
     {
+        if (op->type == "prim::ListUnpack")
+        {
+            fold_split(graph, op, mutable_inputs);
+            continue;
+        }
         if (op->outputs.size() != 1 || mutable_inputs.count(op->outputs[0]))
             continue;
         if (fold_size(op) || fold_shape_expression(op))
             continue;
+        if (op->type == "torch.sym_float" && op->inputs[0]->producer->type == "prim::Constant")
+        {
+            const Parameter& value = op->inputs[0]->producer->params.at("value");
+            if (value.type == 2)
+                replace_constant(op, (float)value.i);
+            continue;
+        }
         if (!foldable.count(op->type) || !targets.count(op) || op->outputs[0]->type == 0)
             continue;
+
+        // x + full_like(x, v) only needs a scalar
+        Operand* out = op->outputs[0];
+        if ((op->type == "aten::ones_like" || op->type == "aten::zeros_like" || op->type == "aten::full_like")
+                && out->type == 1 && op->inputs[0]->type == 1 && out->consumers.size() == 1)
+        {
+            const Operator* binary = out->consumers[0];
+            if ((binary->type == "aten::add" || binary->type == "aten::sub" || binary->type == "aten::mul" || binary->type == "aten::div")
+                    && binary->inputs[0] == op->inputs[0] && binary->inputs[1] == out)
+            {
+                Parameter fill = op->type == "aten::ones_like" ? 1.f : 0.f;
+                if (op->type == "aten::full_like")
+                {
+                    if (op->inputs[1]->producer->type != "prim::Constant")
+                        continue;
+                    fill = op->inputs[1]->producer->params.at("value");
+                }
+                replace_constant(op, fill);
+                out->type = 0;
+                out->shape.clear();
+                continue;
+            }
+        }
+
         std::string target = targets.at(op);
         if (target == "torch.ops.aten.lift_fresh_copy.default")
             target = "torch.ops.aten.clone.default";
@@ -286,7 +323,8 @@ int fold_pt2_constants(Graph& graph, const std::map<Operator*, std::string>& tar
                     // These factories use only the source dtype and device.
                     value = at::empty({0}, at::TensorOptions().dtype(scalar_type(op->inputs[0]->type)));
                 }
-                else if (i == 0 && (op->type == "aten::ones_like" || op->type == "aten::zeros_like" || op->type == "aten::full_like")
+                else if (i == 0 && op->inputs[0]->producer->type != "pnnx.Attribute"
+                         && (op->type == "aten::ones_like" || op->type == "aten::zeros_like" || op->type == "aten::full_like")
                          && scalar_type(op->inputs[0]->type) != at::ScalarType::Undefined)
                 {
                     const std::vector<int>& shape = op->inputs[0]->shape;
@@ -340,12 +378,6 @@ int fold_pt2_constants(Graph& graph, const std::map<Operator*, std::string>& tar
             // A missing CPU kernel or an unsupported constant argument leaves
             // the original operator available to the regular conversion passes.
         }
-    }
-
-    for (Operator* op : std::vector<Operator*>(graph.ops))
-    {
-        if (op->type == "prim::ListUnpack")
-            fold_split(graph, op, mutable_inputs);
     }
 
     // A float32 Parameter must not change an integer factory's fill value.

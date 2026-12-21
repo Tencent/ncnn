@@ -36,7 +36,7 @@ def convert(ptpath, inputs = None, inputs2 = None, input_shapes = None, input_ty
         input_shapes = []
         input_types = []
     elif input_shapes is None or input_types is None:
-        raise ValueError("input_shapes and input_types should be specified together.")
+        raise ValueError("input_shapes and input_types should be specified together")
 
     if input_types and (not input_shapes or isinstance(input_shapes[0], int)):
         input_shapes = [input_shapes]
@@ -46,13 +46,11 @@ def convert(ptpath, inputs = None, inputs2 = None, input_shapes = None, input_ty
     if inputs2 is not None:
         input_shapes2 = get_shape_from_inputs(inputs2)
         input_types2 = get_type_from_inputs(inputs2)
-    elif input_shapes2 == [] and input_types2:
-        input_shapes2 = [[]]
-    elif input_shapes2 and isinstance(input_shapes2[0], int):
-        input_shapes2 = [input_shapes2]
     if input_types2 is None:
         input_types2 = input_types
-    elif isinstance(input_types2, str):
+    if input_shapes2 is not None and input_types2 and (not input_shapes2 or isinstance(input_shapes2[0], int)):
+        input_shapes2 = [input_shapes2]
+    if isinstance(input_types2, str):
         input_types2 = [input_types2]
 
     if customop is None:

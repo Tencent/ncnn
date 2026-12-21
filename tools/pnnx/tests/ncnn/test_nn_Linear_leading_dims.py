@@ -60,8 +60,9 @@ def test():
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
         # export pt2
-        dynamic_shapes = tuple({i: torch.export.Dim.AUTO for i in range(x.dim()) if x.size(i) != y.size(i)}
-                               for x, y in zip(inputs, inputs2))
+        d2 = {0: torch.export.Dim.AUTO, 1: torch.export.Dim.AUTO}
+        d3 = {0: torch.export.Dim.AUTO, 1: torch.export.Dim.AUTO, 2: torch.export.Dim.AUTO}
+        dynamic_shapes = (d2, d3, d3)
         ep = torch.export.export(net, inputs2, dynamic_shapes=dynamic_shapes)
         torch.export.save(ep, "test_nn_Linear_leading_dims_export.pt2")
 

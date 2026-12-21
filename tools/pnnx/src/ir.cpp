@@ -1150,8 +1150,6 @@ static std::string expand_expression(const Operator* op)
                  || t == "torch.long")
         {
             std::string unaryop = t;
-            // keep int for scalar sizes and avoid tracing a tensor as a python constant
-            if (t == "int" && op->outputs[0]->type != 0) unaryop = "";
             if (t == "abs") unaryop = "torch.abs";
             if (t == "acos") unaryop = "torch.acos";
             if (t == "acosh") unaryop = "torch.acosh";
@@ -1184,6 +1182,10 @@ static std::string expand_expression(const Operator* op)
 
             std::string a = exprstack.top();
             exprstack.pop();
+
+            // keep integer conversions of sizes inside tensor expressions
+            if (t == "int" && op->outputs[0]->type != 0 && a.find(".size(") == std::string::npos)
+                unaryop.clear();
 
             std::string r = unaryop + "(" + a + ")";
             exprstack.push(r);
@@ -1277,12 +1279,17 @@ static std::string expand_expression(const Operator* op)
             std::string b = exprstack.top();
             exprstack.pop();
 
-            // scale symbolic sizes in float before integer conversion
-            if (t == "mul" && i > 0 && tokens[i - 1] == "int" && op->outputs[0]->type == 0
-                    && ((token_is_literal(a) && a.find_first_of(".eE") != std::string::npos) || (token_is_literal(b) && b.find_first_of(".eE") != std::string::npos)))
+            // keep size scaling in float32 when exporting the generated model
+            if (t == "mul" && i > 0 && tokens[i - 1] == "int")
             {
-                exprstack.push("np.multiply(" + a + ", " + b + ", dtype=np.float32)");
-                continue;
+                if (token_is_literal(a))
+                    std::swap(a, b);
+                if (a.find(".size(") != std::string::npos && token_is_literal(b) && b.find_first_of(".eE") != std::string::npos)
+                {
+                    exprstack.push("(torch.scalar_tensor(" + a + ", dtype=torch.float32) * " + b + ").int()");
+                    i--;
+                    continue;
+                }
             }
 
             std::string r = std::string("(") + a + " " + binaryop + " " + b + ")";

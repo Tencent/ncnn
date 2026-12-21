@@ -96,6 +96,26 @@ pnnx.Output             output      1 0 out
     const char* replace_pattern_graph() const
     {
         return R"PNNXIR(7767517
+4 3
+pnnx.Input              input       0 1 input
+Crop                    head        1 1 input a 9=(0) 10=(%right) 11=(-1)
+Concat                  concat      2 1 input a out 0=-1
+pnnx.Output             output      1 0 out
+)PNNXIR";
+    }
+
+    bool match(const std::map<std::string, Parameter>& captured_params) const
+    {
+        return captured_params.at("left").i == 0 && captured_params.at("right").i > 0;
+    }
+};
+
+class F_pad_circular_1 : public F_pad_circular
+{
+public:
+    const char* replace_pattern_graph() const
+    {
+        return R"PNNXIR(7767517
 5 4
 pnnx.Input              input       0 1 input
 Crop                    tail        1 1 input a
@@ -113,18 +133,16 @@ pnnx.Output             output      1 0 out
     void write(const std::map<std::string, Operator*>& ops, const std::map<std::string, Parameter>& captured_params) const
     {
         GraphRewriterPass::write(ops, captured_params);
-        if (ops.count("tail"))
-        {
-            // a negative start of -233 means the beginning of the axis in crop
-            Operator* tail = ops.at("tail");
-            tail->params["19"] = "-(0w," + std::to_string(captured_params.at("left").i) + ")";
-            tail->params["20"] = "0w";
-            tail->params["21"] = "-1";
-        }
+
+        // a negative start of -233 means the beginning of the axis in crop
+        Operator* tail = ops.at("tail");
+        tail->params["19"] = "-(0w," + std::to_string(captured_params.at("left").i) + ")";
+        tail->params["20"] = "0w";
+        tail->params["21"] = "-1";
     }
 };
 
-class F_pad_circular_1 : public F_pad_circular
+class F_pad_circular_2 : public F_pad_circular_1
 {
 public:
     const char* replace_pattern_graph() const
@@ -141,26 +159,6 @@ pnnx.Output             output      1 0 out
     bool match(const std::map<std::string, Parameter>& captured_params) const
     {
         return captured_params.at("left").i > 0 && captured_params.at("right").i == 0;
-    }
-};
-
-class F_pad_circular_2 : public F_pad_circular
-{
-public:
-    const char* replace_pattern_graph() const
-    {
-        return R"PNNXIR(7767517
-4 3
-pnnx.Input              input       0 1 input
-Crop                    head        1 1 input a 9=(0) 10=(%right) 11=(-1)
-Concat                  concat      2 1 input a out 0=-1
-pnnx.Output             output      1 0 out
-)PNNXIR";
-    }
-
-    bool match(const std::map<std::string, Parameter>& captured_params) const
-    {
-        return captured_params.at("left").i == 0 && captured_params.at("right").i > 0;
     }
 };
 
@@ -316,7 +314,7 @@ pnnx.Output             output      1 0 out
 
 REGISTER_GLOBAL_PNNX_NCNN_GRAPH_REWRITER_PASS(F_pad_2, 20)
 
-class F_pad_3 : public GraphRewriterPass
+class F_pad_3 : public F_pad_2
 {
 public:
     const char* match_pattern_graph() const
@@ -329,62 +327,13 @@ pnnx.Output             output      1 0 out
 )PNNXIR";
     }
 
-    const char* type_str() const
-    {
-        return "Padding";
-    }
-
-    const char* name_str() const
-    {
-        return "pad";
-    }
-
     bool match(const std::map<std::string, Parameter>& captured_params) const
     {
         const std::string& mode = captured_params.at("mode").s;
         if (mode != "constant" && mode != "replicate" && mode != "reflect")
             return false;
 
-        const std::vector<int>& pad = captured_params.at("pad").ai;
-        for (int x : pad)
-        {
-            if (x < 0)
-                return false;
-        }
-
-        return true;
-    }
-
-    void write(Operator* op, const std::map<std::string, Parameter>& captured_params) const
-    {
-        const std::vector<int>& pad = captured_params.at("pad").ai;
-
-        std::vector<int> starts;
-        std::vector<int> ends;
-        std::vector<int> axes;
-
-        if (pad.size() == 2)
-        {
-            starts = {-pad[0]};
-            ends = {pad[1]};
-            axes = {-1};
-        }
-        else if (pad.size() == 4)
-        {
-            starts = {-pad[2], -pad[0]};
-            ends = {pad[3], pad[1]};
-            axes = {-2, -1};
-        }
-        else if (pad.size() == 6)
-        {
-            starts = {-pad[4], -pad[2], -pad[0]};
-            ends = {pad[5], pad[3], pad[1]};
-            axes = {-3, -2, -1};
-        }
-
-        op->params["9"] = starts;
-        op->params["10"] = ends;
-        op->params["11"] = axes;
+        return F_pad_2::match(captured_params);
     }
 };
 

@@ -58,10 +58,17 @@ def test():
 
     shutil.copyfile(path, 'test_pt2_archive_renamed.bin')
     os.system('../../src/pnnx test_pt2_archive_renamed.bin fp16=0')
+    import test_pt2_archive_renamed_pnnx
+    if not torch.equal(test_pt2_archive_renamed_pnnx.test_inference(), a):
+        return False
+
     for minor in (17, 18, 19, 20):
         dest = 'test_pt2_archive_schema_8_%d.pt2' % minor
         rewrite_archive(path, dest, lambda p, e: p['schema_version'].update(minor=minor))
         os.system('../../src/pnnx %s fp16=0' % dest)
+        model = __import__('test_pt2_archive_schema_8_%d_pnnx' % minor)
+        if not torch.equal(model.test_inference(), a):
+            return False
 
     # Guards are metadata for the original input contract, not runtime operators.
     rewrite_archive(path, 'test_pt2_archive_guards.pt2', lambda p, e: p.update(guards_code=['x.size()[0] > 1']))

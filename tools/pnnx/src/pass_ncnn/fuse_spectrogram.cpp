@@ -26,7 +26,7 @@ static bool is_window_norm(const Operand* window, const Operand* norm)
     for (float x : window->producer->attrs.at("data").get_float32_data())
         sum += x * x;
 
-    return fabs(sqrt(sum) - value[0]) < 0.00001f * value[0];
+    return fabsf(sqrtf(sum) - value[0]) < 0.00001f * value[0];
 }
 
 class fuse_inverse_spectrogram_pass : public GraphRewriterPass
@@ -50,21 +50,16 @@ pnnx.Output             output      1 0 out
         return "torchaudio.functional.inverse_spectrogram";
     }
 
-    bool match(const std::map<std::string, const Operator*>& matched_operators, const std::map<std::string, Parameter>& captured_params, const std::map<std::string, Attribute>& /*captured_attrs*/) const
+    bool match_shape(const std::map<std::string, const Operator*>& matched_operators) const
     {
         const Operator* pack = matched_operators.at("pack");
         const std::vector<int>& shape = pack->inputs[0]->shape;
-        if (shape.size() != 2 || pack->outputs[0]->shape != std::vector<int>{1, shape[0], shape[1]} || matched_operators.at("unpack")->outputs[0]->shape.size() != 1)
-            return false;
+        return shape.size() == 2 && pack->outputs[0]->shape == std::vector<int>{1, shape[0], shape[1]} && matched_operators.at("unpack")->outputs[0]->shape.size() == 1;
+    }
 
-        if (matched_operators.count("mul"))
-        {
-            const Operator* mul = matched_operators.at("mul");
-            return !captured_params.at("normalized").b && mul->inputs[0]->producer->type == "torch.view_as_complex"
-                   && is_window_norm(matched_operators.at("istft")->inputs[1], mul->inputs[1]);
-        }
-
-        return pack->inputs[0]->producer->type == "torch.view_as_complex";
+    bool match(const std::map<std::string, const Operator*>& matched_operators, const std::map<std::string, Parameter>& /*captured_params*/, const std::map<std::string, Attribute>& /*captured_attrs*/) const
+    {
+        return match_shape(matched_operators) && matched_operators.at("pack")->inputs[0]->producer->type == "torch.view_as_complex";
     }
 
     void write(Operator* op, const std::map<std::string, Parameter>& captured_params) const
@@ -73,14 +68,7 @@ pnnx.Output             output      1 0 out
 
         op->params["length"] = Parameter();
         op->params["pad"] = 0;
-        if (op->inputs.size() == 3)
-        {
-            op->inputs[2]->remove_consumer(op);
-            op->inputs.resize(2);
-            op->inputnames.resize(2);
-            op->params["normalized"] = "window";
-        }
-        else if (captured_params.at("normalized").b)
+        if (captured_params.at("normalized").b)
             op->params["normalized"] = "frame_length";
     }
 };
@@ -102,11 +90,29 @@ Tensor.reshape          unpack      1 1 waveform out shape=*
 pnnx.Output             output      1 0 out
 )PNNXIR";
     }
+
+    bool match(const std::map<std::string, const Operator*>& matched_operators, const std::map<std::string, Parameter>& captured_params, const std::map<std::string, Attribute>& /*captured_attrs*/) const
+    {
+        const Operator* mul = matched_operators.at("mul");
+        return match_shape(matched_operators) && !captured_params.at("normalized").b && mul->inputs[0]->producer->type == "torch.view_as_complex"
+               && is_window_norm(matched_operators.at("istft")->inputs[1], mul->inputs[1]);
+    }
+
+    void write(Operator* op, const std::map<std::string, Parameter>& captured_params) const
+    {
+        fuse_inverse_spectrogram_pass::write(op, captured_params);
+
+        op->inputs[2]->remove_consumer(op);
+        op->inputs.resize(2);
+        op->inputnames.clear();
+        op->params["normalized"] = "window";
+    }
 };
 
 // the packed waveform and window can be shared by several stft operators
-static const Operator* get_spectrogram_stft(const Operand* spec, const Operand*& norm)
+static Operand* get_spectrogram_input(const Operand* output, const Operator*& stft, const Operator*& pad, const Operand*& norm)
 {
+    const Operand* spec = output;
     while (spec->producer->type == "Tensor.reshape")
         spec = spec->producer->inputs[0];
 
@@ -121,21 +127,19 @@ static const Operator* get_spectrogram_stft(const Operand* spec, const Operand*&
             spec = spec->producer->inputs[0];
     }
 
-    const Operator* stft = spec->producer;
+    stft = spec->producer;
     if (stft->type != "torch.stft" || stft->inputs.size() != 2 || !stft->params.at("return_complex").b || spec->shape.size() != 3)
         return 0;
 
-    return stft;
-}
+    if (stft->has_param("align_to_window"))
+        return 0;
 
-static Operand* get_spectrogram_input(const Operator* stft, const Operand* spec, const Operator*& pad)
-{
     const Operator* pack = stft->inputs[0]->producer;
     if (pack->type != "Tensor.reshape" || pack->outputs[0]->shape.size() != 2)
         return 0;
 
     // without an unpack the packed waveform itself is the input
-    if (spec == stft->outputs[0])
+    if (output == spec || (output->producer->type == "pnnx.Expression" && output->producer->inputs[0] == spec))
         return stft->inputs[0];
 
     Operand* input = pack->inputs[0];
@@ -161,7 +165,7 @@ static Operand* get_spectrogram_input(const Operator* stft, const Operand* spec,
         if (input->shape.size() == 2 && (input->producer->type == "Tensor.reshape" || input->producer->type == "aten::_unsafe_view"))
         {
             Operand* waveform = input->producer->inputs[0];
-            if (waveform->shape.size() + 1 == spec->shape.size() && !waveform->shape.empty() && waveform->shape.back() == input->shape.back())
+            if (waveform->shape.size() + 1 == output->shape.size() && !waveform->shape.empty() && waveform->shape.back() == input->shape.back())
                 input = waveform;
         }
         if (input->producer->type == "torch.clone")
@@ -185,6 +189,20 @@ static bool get_spectrogram_shape(const Operator* reshape, const Operand* input,
     return dims.size() == reshape->outputs[0]->shape.size();
 }
 
+static bool match_spectrogram_length(const Operator* reshape, const Operand* input, int axis, int padding)
+{
+    std::vector<std::string> dims;
+    if (reshape->inputs.size() != 2 || !get_spectrogram_shape(reshape, input, dims))
+        return false;
+
+    const std::string length = "size(@0," + std::to_string(axis) + ")";
+    if (!padding)
+        return dims.back() == length;
+
+    const std::string p = std::to_string(padding);
+    return dims.back() == "add(" + p + "," + length + ")" || dims.back() == "add(" + length + "," + p + ")";
+}
+
 // unknown dimensions must come from the same waveform axes
 static bool match_spectrogram_shape(const Operand* input, const Operand* spec, const Operator* stft, const Operator* pad)
 {
@@ -197,8 +215,11 @@ static bool match_spectrogram_shape(const Operand* input, const Operand* spec, c
         unpack = unpack->inputs[0]->producer;
 
     const Operator* pack = (pad ? pad->inputs[0] : stft->inputs[0])->producer;
+    const Operator* padded_pack = stft->inputs[0]->producer;
+    if (pad && padded_pack->outputs[0]->shape.back() != pad->outputs[0]->shape.back())
+        return false;
     const bool dynamic_unpack = unpack->type == "Tensor.reshape" && unpack->inputs.size() == 2;
-    if (!dynamic_unpack && pack->inputs.size() == 1)
+    if (!dynamic_unpack && pack->inputs.size() == 1 && padded_pack->inputs.size() == 1)
         return true;
 
     int padding = 0;
@@ -233,21 +254,22 @@ static bool match_spectrogram_shape(const Operand* input, const Operand* spec, c
     if ((int)input->shape.size() != rank)
         return false;
 
-    if (pack->inputs.size() == 2 && input->shape[axes.back()] < 0)
+    if (input->shape[axes.back()] < 0)
     {
-        std::vector<std::string> dims;
-        if (!get_spectrogram_shape(pack, input, dims))
+        if (!match_spectrogram_length(pack, input, axes.back(), padding))
             return false;
 
-        const std::string length = "size(@0," + std::to_string(axes.back()) + ")";
-        if (padding)
+        if (pad)
         {
-            const std::string p = std::to_string(padding);
-            if (dims.back() != "add(" + p + "," + length + ")" && dims.back() != "add(" + length + "," + p + ")")
+            const std::vector<int>& pads = pad->params.at("pad").ai;
+            if (!match_spectrogram_length(padded_pack, input, axes.back(), padding + pads[0] + pads[1]))
+                return false;
+
+            const Operator* outer = pack->inputs[0]->producer;
+            if ((outer->type == "Tensor.reshape" || outer->type == "aten::_unsafe_view") && outer->outputs[0] != input
+                && !match_spectrogram_length(outer, input, axes.back(), padding))
                 return false;
         }
-        else if (dims.back() != length)
-            return false;
     }
 
     if (!dynamic_unpack)
@@ -299,8 +321,10 @@ pnnx.Output             output      1 0 out
 
         const Operator* op = matched_operators.at("op_0");
         const Operand* norm = op->inputs.size() == 2 ? op->inputs[1] : 0;
-        const Operator* stft = get_spectrogram_stft(op->inputs[0], norm);
-        if (!stft)
+        const Operator* stft = 0;
+        const Operator* pad = 0;
+        const Operand* input = get_spectrogram_input(op->inputs[0], stft, pad, norm);
+        if (!input || input->shape.empty())
             return false;
 
         if (norm && (stft->params.at("normalized").b || !is_window_norm(stft->inputs[1], norm)))
@@ -308,11 +332,6 @@ pnnx.Output             output      1 0 out
 
         // division by a singleton tensor may add leading dimensions
         if (op->type == "pnnx.Expression" && op->inputs[0]->shape != op->outputs[0]->shape)
-            return false;
-
-        const Operator* pad = 0;
-        const Operand* input = get_spectrogram_input(stft, op->inputs[0], pad);
-        if (!input || input->shape.empty())
             return false;
 
         const std::vector<int>& shape = stft->outputs[0]->shape;
@@ -328,9 +347,9 @@ pnnx.Output             output      1 0 out
     void write(Operator* op, const std::map<std::string, Parameter>& captured_params) const
     {
         const Operand* norm = op->inputs.size() == 2 ? op->inputs[1] : 0;
-        const Operator* stft = get_spectrogram_stft(op->inputs[0], norm);
+        const Operator* stft = 0;
         const Operator* pad = 0;
-        Operand* input = get_spectrogram_input(stft, op->inputs[0], pad);
+        Operand* input = get_spectrogram_input(op->inputs[0], stft, pad, norm);
         for (Operand* r : op->inputs)
             r->remove_consumer(op);
         op->inputs = {input, stft->inputs[1]};
@@ -470,14 +489,6 @@ pnnx.Output             output      1 0 out
         if (shape->type != "pnnx.Expression" || shape->inputs.size() != 1)
             return false;
 
-        const Operator* op = matched_operators.at("op_0");
-        if (op->inputs.size() == 2)
-        {
-            const Operator* stft = matched_operators.at("stft");
-            if (op->inputs[0]->shape != op->outputs[0]->shape || captured_params.at("normalized").b || !is_window_norm(stft->inputs[1], op->inputs[1]))
-                return false;
-        }
-
         // magnitude commutes with reshape, keep both pack and unpack intact
         return match_spectrogram_power(captured_params);
     }
@@ -544,6 +555,16 @@ torchaudio.functional.spectrogram spectrogram 2 1 input window a n_fft=%n_fft ho
 Tensor.reshape          unpack      2 1 a shape out
 pnnx.Output             output      1 0 out
 )PNNXIR";
+    }
+
+    bool match(const std::map<std::string, const Operator*>& matched_operators, const std::map<std::string, Parameter>& captured_params, const std::map<std::string, Attribute>& captured_attrs) const
+    {
+        if (!fuse_spectrogram_dynamic_pass::match(matched_operators, captured_params, captured_attrs))
+            return false;
+
+        const Operator* op = matched_operators.at("op_0");
+        const Operator* stft = matched_operators.at("stft");
+        return op->inputs[0]->shape == op->outputs[0]->shape && !captured_params.at("normalized").b && is_window_norm(stft->inputs[1], op->inputs[1]);
     }
 };
 

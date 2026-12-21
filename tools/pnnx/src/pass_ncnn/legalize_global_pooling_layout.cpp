@@ -315,7 +315,7 @@ static bool is_spatial_broadcast(const Operand* a, const Operand* b)
 
     if (a_batch_axis == 0 && b_batch_axis == 0)
     {
-        if (a->shape.size() != 2 || b->shape.size() < 4)
+        if (a->shape.size() != 2 || b->shape.size() < 3)
             return false;
 
         return a->shape[0] == b->shape[0] && a->shape[1] == b->shape[1];
@@ -323,7 +323,7 @@ static bool is_spatial_broadcast(const Operand* a, const Operand* b)
 
     if (a_batch_axis == 233 && b_batch_axis == 233)
     {
-        if (a->shape.size() != 1 || b->shape.size() < 3)
+        if (a->shape.size() != 1 || b->shape.size() < 2)
             return false;
 
         return a->shape[0] == b->shape[0];
@@ -353,6 +353,13 @@ void legalize_global_pooling_layout(Graph& graph)
 
     for (Operator* op : graph.ops)
     {
+        // use the same output size for layout legalization and pooling patterns
+        if (op->type == "F.adaptive_avg_pool1d" || op->type == "F.adaptive_max_pool1d" || op->type == "nn.AdaptiveAvgPool1d" || op->type == "nn.AdaptiveMaxPool1d")
+        {
+            if (op->has_param("output_size") && op->params.at("output_size").type == 2)
+                op->params["output_size"] = std::vector<int>{op->params.at("output_size").i};
+        }
+
         if (!is_global_pooling(op))
             continue;
         if (op->outputs.empty())

@@ -25,12 +25,13 @@ class PackedWeight(torch.nn.Module):
     def __init__(self, dim):
         super().__init__()
         self.dim = dim
+        self.register_buffer('scale', torch.tensor(1.))
         self.register_buffer('weight', torch.arange(24, dtype=torch.float32).reshape(6, 4))
 
     def forward(self, x):
         a, b, c = self.weight.chunk(3, dim=self.dim)
         d, e = self.weight.split([2, 4], dim=self.dim)
-        return x + a, x + b, x + c, x + d, e
+        return x + a, x + b, x + c, x + d, e, a.t(), x + torch.full_like(self.scale, 2.)
 
 
 class ShapeFactory(torch.nn.Module):
@@ -181,7 +182,8 @@ def test():
     for dim in (0, -2):
         prefix, _ = convert('packed_weight', PackedWeight(dim), x[:2])
         result = subprocess.run(['../../src/pnnx', prefix + '.pt2', 'optlevel=0'], capture_output=True, text=True)
-        if result.returncode != 0 or 'prim::ListUnpack ' in Path(prefix + '.pnnx.param').read_text():
+        param = Path(prefix + '.pnnx.param').read_text()
+        if result.returncode != 0 or any(op in param for op in ('prim::ListUnpack ', 'aten::t ', 'aten::full_like ')):
             return False
 
     for name, net in [('activation', Activation()), ('copy_source', CopySource())]:

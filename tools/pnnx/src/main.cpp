@@ -104,7 +104,7 @@ static void parse_shape_list(char* s, std::vector<std::vector<int64_t> >& shapes
         std::vector<int64_t> shape;
         int v;
         int nconsumed;
-        while (sscanf(pch, "%d%n", &v, &nconsumed) == 1)
+        while (sscanf(pch, "%d %n", &v, &nconsumed) == 1)
         {
             shape.push_back(v);
             pch += nconsumed;
@@ -113,6 +113,7 @@ static void parse_shape_list(char* s, std::vector<std::vector<int64_t> >& shapes
             pch++;
         }
 
+        pch += strspn(pch, " \t");
         // [] denotes a scalar tensor
         if (*pch == ']' || !shape.empty())
         {

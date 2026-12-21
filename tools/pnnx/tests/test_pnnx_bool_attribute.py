@@ -23,6 +23,23 @@ class Model(nn.Module):
         # fold the comparison into a bool constant
         return x + 1, self.values > 0
 
+def check_bool_attribute(name, mask):
+    # check bool storage type and element count
+    with open(name + ".ncnn.param") as f:
+        constants = [line.split() for line in f if line.startswith("MemoryData ")]
+    if len(constants) != 1:
+        return False
+    params = constants[0][5:]
+    if "21=3" not in params or "0=%d" % len(mask) not in params:
+        return False
+
+    # check raw bool bytes and zero padding to 4bytes
+    with open(name + ".ncnn.bin", "rb") as f:
+        data = f.read()
+    if data != mask + bytes((-len(mask)) % 4):
+        return False
+    return True
+
 def test_bool_attribute(shape, fp16):
     net = Model(shape)
     net.eval()
@@ -40,19 +57,7 @@ def test_bool_attribute(shape, fp16):
         # torchscript to pnnx
         os.system("../src/pnnx test_pnnx_bool_attribute.pt inputshape=[2] fp16=%d" % fp16)
 
-        # check bool storage type and element count
-        with open("test_pnnx_bool_attribute.ncnn.param") as f:
-            constants = [line.split() for line in f if line.startswith("MemoryData ")]
-        if len(constants) != 1:
-            return False
-        params = constants[0][5:]
-        if "21=3" not in params or "0=%d" % len(mask) not in params:
-            return False
-
-        # check raw bool bytes and zero padding to 4bytes
-        with open("test_pnnx_bool_attribute.ncnn.bin", "rb") as f:
-            data = f.read()
-        if data != mask + bytes((-len(mask)) % 4):
+        if not check_bool_attribute("test_pnnx_bool_attribute", mask):
             return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
@@ -64,7 +69,9 @@ def test_bool_attribute(shape, fp16):
     torch.export.save(ep, name + ".pt2")
 
     # pt2 to pnnx
-    os.system("../src/pnnx " + name + ".pt2 fp16=0")
+    os.system("../src/pnnx " + name + ".pt2 fp16=%d" % fp16)
+    if not check_bool_attribute(name, mask):
+        return False
 
     # pnnx inference
     pnnx_export = __import__(name + "_pnnx")

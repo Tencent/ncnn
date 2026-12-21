@@ -1293,9 +1293,16 @@ public:
                 return -1;
             inputs.push_back(r);
         }
-        // symbolic sizes are already scalars in shape expressions
-        if (target == "torch.sym_float")
-            return define_value(value_name(bound.outputs[0]), inputs[0], false);
+        // a floating scale already promotes the symbolic size
+        if (target == "_operator.mul")
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                const Operator* scale = inputs[1 - i]->producer;
+                if (inputs[i]->producer->type == "torch.sym_float" && scale->type == "prim::Constant" && scale->params.at("value").type == 3)
+                    inputs[i] = inputs[i]->producer->inputs[0];
+            }
+        }
 
         // keep one Tensor operand to preserve bool arithmetic and scalar Tensor returns
         bool has_tensor = false;
@@ -1362,6 +1369,8 @@ public:
             const int dtype = normalize_pt2_scalar_type(pt2_scalar_type(output_type));
             inputs = {inputs[0], new_constant(dtype), new_constant(false), new_constant(true), new_constant(Parameter())};
         }
+        if (type == "aten::Float")
+            normalized = "torch.sym_float";
         if (type == "aten::sym_size")
             normalized = "aten::size";
         if (type == "aten::lift_fresh_copy")

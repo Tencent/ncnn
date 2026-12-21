@@ -53,19 +53,7 @@ pnnx.Output             output      1 0 out
 
     void write(Operator* op, const std::map<std::string, Parameter>& captured_params, const std::map<std::string, Attribute>& captured_attrs) const
     {
-        bool bias = false;
-        if (captured_params.at("bias").b)
-        {
-            for (char v : captured_attrs.at("op_0.bias").data)
-            {
-                if (v != 0)
-                {
-                    bias = true;
-                    break;
-                }
-            }
-        }
-
+        const bool bias = captured_params.at("bias").b;
         op->params["0"] = captured_params.at("out_channels");
         op->params["1"] = captured_params.at("kernel_size").ai[1];
         op->params["11"] = captured_params.at("kernel_size").ai[0];

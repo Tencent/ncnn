@@ -30,6 +30,12 @@ class TensorArguments(torch.nn.Module):
         return x + n, n - x, x * n, x / n, torch.ops.aten.add.Tensor(n, 2)
 
 
+class Scalar(torch.nn.Module):
+    def forward(self, x):
+        size = torch.sym_float(x.size(2))
+        return x + size, torch.full((3,), size), x + torch.sym_int(size * 0.29), x + torch.sym_int(0.7 * size)
+
+
 def test():
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
@@ -56,7 +62,7 @@ def test():
 
     for options, message in (
         ([], 'require concrete'),
-        (['inputshape=[9,3,4],[9,3,4]'], 'above range'),
+        (['inputshape=[ 9, 3 ,4 ],[9,3,4]'], 'above range'),
         (['inputshape=[3,3,4],[4,3,4]'], 'shared input symbol mismatch'),
     ):
         result = subprocess.run(['../../src/pnnx', 'test_pt2_dynamic.pt2', 'fp16=0', *options], capture_output=True, text=True)
@@ -112,6 +118,24 @@ def test():
         b = converted(x0)
         if a.shape != b.shape or not torch.equal(a, b):
             return False
+
+    net = Scalar().eval()
+    x = torch.ones(2, 3, 101, dtype=torch.int32)
+    ep = torch.export.export(net, (x,), dynamic_shapes=({2: torch.export.Dim.AUTO},))
+    torch.export.save(ep, 'test_pt2_dynamic_scalar.pt2')
+    os.system('../../src/pnnx test_pt2_dynamic_scalar.pt2 inputshape=[2,3,101]i32 inputshape2=[2,3,91]i32')
+
+    import test_pt2_dynamic_scalar_pnnx
+    converted = test_pt2_dynamic_scalar_pnnx.Model().eval()
+    for data in (x, torch.ones(2, 3, 91, dtype=torch.int32)):
+        a = net(data)
+        b = converted(data)
+        if len(a) != len(b):
+            return False
+        for a0, b0 in zip(a, b):
+            if a0.dtype != b0.dtype or not torch.equal(a0, b0):
+                return False
+
     return True
 
 

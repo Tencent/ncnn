@@ -43,7 +43,9 @@ class CircularPad(nn.Module):
         b = F.pad(x, (233, 0), mode='circular')
         c = F.pad(x, (0, 8), mode='circular')
         d = F.pad(x, (0, 0), mode='circular')
-        return a, b, c, d
+        e = F.pad(x, (-3, 0), mode='reflect')
+        f = F.pad(x, (-2, -3), mode='replicate')
+        return a, b, c, d, e, f
 
 def test():
     net = Model()

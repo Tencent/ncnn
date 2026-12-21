@@ -57,7 +57,9 @@ class Spectrogram(nn.Module):
         a = torchaudio.functional.spectrogram(x, 0, window, 32, 8, 32, 2, "window")
         b = torchaudio.functional.spectrogram(x, 0, window, 32, 8, 32, 2, False, pad_mode="circular")
         c = torchaudio.functional.spectrogram(x.reshape(6, 128), 0, window, 32, 8, 32, 2, False)
-        return a, b, c
+        d = torch.stft(x.reshape(6, 128), 32, 8, window=window, center=False, return_complex=True)
+        e = torch.view_as_real(d / window.norm())
+        return a, b, c, e
 
 class SpectrogramReshape(nn.Module):
     def forward(self, x):

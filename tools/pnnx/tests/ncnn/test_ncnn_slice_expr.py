@@ -39,6 +39,12 @@ class Model(nn.Module):
         return out0, out1, out2, out3, out4
 
 def test_ncnn(name, net, inputs, inputs2):
+    pnnx_model = __import__(name + "_pnnx").Model().eval()
+    a = net(*inputs2)[2]
+    b = pnnx_model(*inputs2)[2]
+    if a.numel() != 0 or not torch.equal(a, b):
+        return False
+
     import ncnn
     with ncnn.Net() as ncnn_net:
         ncnn_net.load_param(name + ".ncnn.param")
@@ -54,7 +60,7 @@ def test_ncnn(name, net, inputs, inputs2):
 
                 for i, a0 in enumerate(a):
                     # the second input produces an empty slice for out2
-                    if args is inputs2 and i == 2 and a0.numel() == 0:
+                    if i == 2 and a0.numel() == 0:
                         continue
                     _, out = ex.extract("out%d" % i)
                     b0 = torch.from_numpy(out.numpy(batch_index=233 if i < 2 else 0))
@@ -98,8 +104,10 @@ def test():
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
         # export pt2
-        dynamic_shapes = tuple({i: torch.export.Dim.AUTO for i in range(x.dim()) if x.size(i) != y.size(i)}
-                               for x, y in zip(inputs, inputs2))
+        d1 = {0: torch.export.Dim.AUTO}
+        d2 = {0: torch.export.Dim.AUTO, 1: torch.export.Dim.AUTO}
+        d4 = {2: torch.export.Dim.AUTO, 3: torch.export.Dim.AUTO}
+        dynamic_shapes = (d1, d2, d4, d4)
         ep = torch.export.export(net, inputs, dynamic_shapes=dynamic_shapes)
         torch.export.save(ep, "test_ncnn_slice_expr_export.pt2")
 

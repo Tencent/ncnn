@@ -17,6 +17,10 @@ class Model(nn.Module):
         x = F.relu(x)
         return x
 
+class Pair(nn.Module):
+    def forward(self, x, y):
+        return x.relu(), y.relu()
+
 def test_export():
     net = Model()
     net.eval()
@@ -73,3 +77,16 @@ def test_export_pt2_shapes():
     net_pnnx = pnnx.export(net, "test_F_relu_mixed.pt2", x, x2)
     for t in (x, x2, torch.rand(4, 8)):
         assert torch.equal(net(t), net_pnnx(t))
+
+    # use the complete second sample when the first batch is specialized
+    args = (torch.rand(1, 4), torch.rand(2, 4))
+    args2 = (torch.rand(3, 4), torch.rand(6, 4))
+    net = Pair().eval()
+    net_pnnx = pnnx.export(net, "test_pair.pt2", args, args2)
+    ep = torch.export.load("test_pair.pt2")
+    for a, b in zip(ep.example_inputs[0], args2):
+        assert torch.equal(a, b)
+    for data in (args, args2):
+        a, b = net(*data)
+        c, d = net_pnnx(*data)
+        assert torch.equal(a, c) and torch.equal(b, d)

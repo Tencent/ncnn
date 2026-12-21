@@ -5,6 +5,8 @@
 
 #include "pass_level2.h"
 
+#include <algorithm>
+
 namespace pnnx {
 
 class fuse_static_deformconv2d_pass : public GraphRewriterPass
@@ -38,7 +40,7 @@ pnnx.Output             output      1 0 out
     {
         const int in_channels = captured_params.at("in_channels").i;
         const int in_channels_per_group = captured_params.at("in_channels_per_group").i;
-        return in_channels > 0 && in_channels_per_group > 0 && in_channels % in_channels_per_group == 0;
+        return in_channels > 0 && in_channels_per_group > 0;
     }
 
     void write(const std::map<std::string, Operator*>& ops, const std::map<std::string, Parameter>& captured_params, const std::map<std::string, Attribute>& captured_attrs) const
@@ -47,7 +49,16 @@ pnnx.Output             output      1 0 out
 
         const int in_channels = captured_params.at("in_channels").i;
         const int in_channels_per_group = captured_params.at("in_channels_per_group").i;
-        ops.at("deformconv")->params["groups"] = in_channels / in_channels_per_group;
+        Operator* op = ops.at("deformconv");
+        op->params["groups"] = in_channels / in_channels_per_group;
+
+        // torchvision supplies a zero tensor for bias=False
+        const std::vector<char>& bias = op->attrs.at("bias").data;
+        if (std::all_of(bias.begin(), bias.end(), [](char v) { return v == 0; }))
+        {
+            op->params["bias"] = false;
+            op->attrs.erase("bias");
+        }
     }
 };
 
