@@ -1293,7 +1293,7 @@ static std::string expand_expression(const Operator* op)
                 std::string& size = reverse ? b : a;
                 const std::string& literal = reverse ? a : b;
                 if (size.find(".size(") != std::string::npos && size.find("torch.scalar_tensor(") == std::string::npos
-                    && token_is_literal(literal) && literal.find_first_of(".eE") != std::string::npos)
+                        && token_is_literal(literal) && literal.find_first_of(".eE") != std::string::npos)
                     size = "torch.scalar_tensor(" + size + ", dtype=torch.float32)";
             }
 
