@@ -9564,7 +9564,7 @@ static inline int dot_k_quant_int8(const signed char* a, const signed char* b, i
 }
 
 static int gemm_BT_loongarch_k_quant_int8(const Mat& A, const Mat& B, const Mat& B_descales, const Mat& B_rel_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int K, int weight_bits,
-                                          int transA, int output_transpose, float alpha, float beta, const Option& opt)
+        int transA, int output_transpose, float alpha, float beta, const Option& opt)
 {
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
     const int N = B.h;
