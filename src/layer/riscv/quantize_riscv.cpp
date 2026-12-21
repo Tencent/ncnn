@@ -126,7 +126,7 @@ static void quantize_packnto1(const float* ptr, signed char* s8ptr, const Mat& s
     int n = elemcount * vlm1;
     while (n > 0)
     {
-        size_t vl = __riscv_vsetvl_e32m8(n);
+        size_t vl = __riscv_vsetvl_e32m8(std::min((size_t)n, vlm8));
         vfloat32m8_t v32 = __riscv_vle32_v_f32m8(ptr, vl);
         v32 = __riscv_vfmul_vv_f32m8(v32, _scale, vl);
         __riscv_vse8_v_i8m2(tmp, float2int8(v32, vl), vl);
