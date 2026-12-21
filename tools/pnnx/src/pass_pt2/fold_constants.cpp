@@ -164,8 +164,8 @@ static void fold_split(Graph& graph, Operator* unpack, const std::set<const Oper
     if (split->inputs.size() != 3 || split->outputs[0]->consumers.size() != 1)
         return;
     if (split->inputs[0]->producer->type != "pnnx.Attribute"
-        || split->inputs[1]->producer->type != "prim::Constant"
-        || split->inputs[2]->producer->type != "prim::Constant")
+            || split->inputs[1]->producer->type != "prim::Constant"
+            || split->inputs[2]->producer->type != "prim::Constant")
         return;
 
     const Attribute& weight = split->inputs[0]->producer->attrs.at("data");
@@ -294,7 +294,7 @@ int fold_pt2_constants(Graph& graph, const std::map<Operator*, std::string>& tar
         {
             const Operator* binary = out->consumers[0];
             if ((binary->type == "aten::add" || binary->type == "aten::sub" || binary->type == "aten::mul" || binary->type == "aten::div")
-                && binary->inputs[0] == op->inputs[0] && binary->inputs[1] == out)
+                    && binary->inputs[0] == op->inputs[0] && binary->inputs[1] == out)
             {
                 Parameter fill = op->type == "aten::ones_like" ? 1.f : 0.f;
                 if (op->type == "aten::full_like")
