@@ -166,7 +166,8 @@ int Quantize_riscv::forward(const Mat& bottom_blob, Mat& top_blob, const Option&
 
 #if __riscv_vector
     const int packn_s8 = cpu_riscv_vlenb();
-    const int packn = packn_s8 / 4;
+    // Prepacked input can reach this layer even when runtime detection disables output packing.
+    const int packn = elempack > 1 ? (int)__riscv_vsetvlmax_e32m1() : 0;
 #endif
     if (dims == 1)
     {
