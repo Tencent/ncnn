@@ -352,23 +352,10 @@ def _allclose(a, b):
     if not torch.is_floating_point(a):
         return torch.equal(a, b)
 
-    return torch.allclose(a, b, 1e-4, 1e-4)
+    return a.shape == b.shape and torch.allclose(a, b, 1e-4, 1e-4)
 
 
-def _run_case(name, net, inputs, inputshape, expected_inputshape, expected_flops, expected_memops):
-    net.eval()
-
-    torch.manual_seed(0)
-    inputs = tuple(_make_input(spec) for spec in inputs)
-
-    a = net(*inputs)
-
-    # export torchscript
-    mod = torch.jit.trace(net, inputs)
-    mod.save(name + ".pt")
-
-    # torchscript to pnnx
-    cmd = ["../src/pnnx", name + ".pt", "inputshape=" + inputshape]
+def _check_model_stat(cmd, name, expected_inputshape, expected_flops, expected_memops):
     p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     if p.returncode != 0:
         sys.stderr.write(p.stdout)
@@ -387,23 +374,48 @@ def _run_case(name, net, inputs, inputshape, expected_inputshape, expected_flops
         return False
     if not _check_stat_text(pnnx_py, expected_inputshape, expected_flops, expected_memops):
         return False
+    return True
 
-    # pnnx inference
-    pnnx_module = __import__(name + "_pnnx")
-    b = pnnx_module.test_inference()
 
-    if not _allclose(a, b):
-        return False
+def _run_case(name, net, inputs, inputshape, expected_inputshape, expected_flops, expected_memops, pt2_stats=None):
+    net.eval()
+
+    torch.manual_seed(0)
+    inputs = tuple(_make_input(spec) for spec in inputs)
+
+    a = net(*inputs)
+
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, inputs)
+        mod.save(name + ".pt")
+
+        # torchscript to pnnx
+        cmd = ["../src/pnnx", name + ".pt", "inputshape=" + inputshape]
+        if not _check_model_stat(cmd, name, expected_inputshape, expected_flops, expected_memops):
+            return False
+
+        # pnnx inference
+        pnnx_module = __import__(name + "_pnnx")
+        b = pnnx_module.test_inference()
+
+        if not _allclose(a, b):
+            return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, tuple(inputs))
     torch.export.save(ep, name + "_export.pt2")
 
-    # exported program to pnnx
-    os.system("../src/pnnx " + name + "_export.pt2 fp16=0")
+    # pt2 to pnnx
+    cmd = ["../src/pnnx", name + "_export.pt2", "fp16=0"]
+    # pt2 may decompose a module into several operators
+    if pt2_stats is not None:
+        expected_flops, expected_memops = pt2_stats
+    if not _check_model_stat(cmd, name + "_export", expected_inputshape, expected_flops, expected_memops):
+        return False
 
     # pnnx inference
     pnnx_export = __import__(name + "_export_pnnx")
@@ -487,20 +499,20 @@ def test():
     if not _run_case("test_pnnx_model_stat_multihead_attention_mask", MultiheadAttentionMaskModel(),
                      ((3, 1, 4), (3, 3)),
                      "[3,1,4],[3,3]", "[3,1,4]f32,[3,3]f32",
-                     684, 155):
+                     684, 155, (684, 227)):
         return False
 
     if not _run_case("test_pnnx_model_stat_multihead_attention_extra", MultiheadAttentionExtraModel(),
                      ((3, 1, 4),),
                      "[3,1,4]", "[3,1,4]f32",
-                     822, 166):
+                     822, 166, (822, 390)):
         return False
 
     if version.parse(torch.__version__) >= version.parse('1.12'):
         if not _run_case("test_pnnx_model_stat_multihead_attention_unbatched", UnbatchedMultiheadAttentionModel(),
                          ((3, 4),),
                          "[3,4]", "[3,4]f32",
-                         666, 146):
+                         666, 146, (666, 242)):
             return False
 
     if not _run_case("test_pnnx_model_stat_normalize", NormalizeModel(),
@@ -521,7 +533,7 @@ def test():
                      ((1, 4, 2, 2), (1, 1, 4, 4), (2, 3), (2, 3)),
                      "[1,4,2,2],[1,1,4,4],[2,3],[2,3]",
                      "[1,4,2,2]f32,[1,1,4,4]f32,[2,3]f32,[2,3]f32",
-                     fused_functional_flops, fused_functional_memops):
+                     fused_functional_flops, fused_functional_memops, (324, 206)):
         return False
 
     if not _run_case("test_pnnx_model_stat_fold", FoldModel(),
@@ -553,7 +565,7 @@ def test():
         if not _run_case("test_pnnx_model_stat_lstm_unbatched", UnbatchedLSTMModel(),
                          ((2, 3),),
                          "[2,3]", "[2,3]f32",
-                         528, 134):
+                         528, 134, (528, 142)):
             return False
 
     if hasattr(F, "scaled_dot_product_attention"):

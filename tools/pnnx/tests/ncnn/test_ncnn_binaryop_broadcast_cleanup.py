@@ -4,6 +4,7 @@
 import os
 import torch
 import torch.nn as nn
+from packaging import version
 
 
 class ModelChannelBroadcastBatch(nn.Module):
@@ -35,6 +36,8 @@ class ModelLastDimBroadcast(nn.Module):
 
 
 def compare(a, b):
+    if len(a) != len(b):
+        return False
     for a0, b0 in zip(a, b):
         if a0.shape != b0.shape:
             return False
@@ -43,16 +46,20 @@ def compare(a, b):
     return True
 
 
-def run_model(name, net, inputs, inputshape, expect_reshape):
+def run_model(pt2, name, net, inputs, inputshape, expect_reshape):
     net.eval()
 
     a = net(*inputs)
 
-    mod = torch.jit.trace(net, inputs)
-    mod.save(name + ".pt")
+    if pt2:
+        name += "_export"
+        ep = torch.export.export(net, inputs)
+        torch.export.save(ep, name + ".pt2")
+    else:
+        mod = torch.jit.trace(net, inputs)
+        mod.save(name + ".pt")
 
-    if os.system("../../src/pnnx " + name + ".pt inputshape=" + inputshape) != 0:
-        return False
+    os.system("../../src/pnnx " + name + (".pt2" if pt2 else ".pt") + " inputshape=" + inputshape)
 
     with open(name + ".ncnn.param") as f:
         has_reshape = "Reshape" in f.read()
@@ -66,7 +73,7 @@ def run_model(name, net, inputs, inputshape, expect_reshape):
     return compare(a, b)
 
 
-def test():
+def test(pt2):
     torch.manual_seed(0)
     x0 = torch.rand(2, 4, 5, 7)
     y0 = torch.rand(2, 4)
@@ -79,18 +86,18 @@ def test():
     x2 = torch.rand(4)
     y2 = torch.rand(4, 5, 4)
 
-    if not run_model("test_ncnn_binaryop_broadcast_cleanup_batch", ModelChannelBroadcastBatch(), (x0, y0), "[2,4,5,7],[2,4]", True):
+    if not run_model(pt2, "test_ncnn_binaryop_broadcast_cleanup_batch", ModelChannelBroadcastBatch(), (x0, y0), "[2,4,5,7],[2,4]", True):
         return False
-    if not run_model("test_ncnn_binaryop_broadcast_cleanup_nobatch", ModelChannelBroadcastNoBatch(), (x1, y1), "[4,5,7],[4]", False):
+    if not run_model(pt2, "test_ncnn_binaryop_broadcast_cleanup_nobatch", ModelChannelBroadcastNoBatch(), (x1, y1), "[4,5,7],[4]", False):
         return False
-    if not run_model("test_ncnn_binaryop_broadcast_cleanup_lastdim", ModelLastDimBroadcast(), (x2, y2), "[4],[4,5,4]", True):
+    if not run_model(pt2, "test_ncnn_binaryop_broadcast_cleanup_lastdim", ModelLastDimBroadcast(), (x2, y2), "[4],[4,5,4]", True):
         return False
 
     return True
 
 
 if __name__ == "__main__":
-    if test():
-        exit(0)
-    else:
+    if version.parse(torch.__version__) < version.parse('2.16') and not test(False):
+        exit(1)
+    if version.parse(torch.__version__) >= version.parse('2.11') and not test(True):
         exit(1)

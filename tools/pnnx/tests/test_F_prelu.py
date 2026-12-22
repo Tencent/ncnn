@@ -46,29 +46,31 @@ def test():
 
     a0, a1, a2, a3 = net(x, y, z, w, w0, w1, w2, w3)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z, w, w0, w1, w2, w3))
-    mod.save("test_F_prelu.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_F_prelu.pt inputshape=[1,16],[12,2,16],[1,3,12,16],[1,5,7,9,11],[16],[2],[3],[1]")
 
-    # pnnx inference
-    import test_F_prelu_pnnx
-    b0, b1, b2, b3 = test_F_prelu_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z, w, w0, w1, w2, w3))
+        mod.save("test_F_prelu.pt")
 
-    if not (torch.equal(a0, b0) and torch.equal(a1, b1) and torch.equal(a2, b2) and torch.equal(a3, b3)):
-        return False
+        # torchscript to pnnx
+        os.system("../src/pnnx test_F_prelu.pt inputshape=[1,16],[12,2,16],[1,3,12,16],[1,5,7,9,11],[16],[2],[3],[1]")
+
+        # pnnx inference
+        import test_F_prelu_pnnx
+        b0, b1, b2, b3 = test_F_prelu_pnnx.test_inference()
+
+        if not (torch.equal(a0, b0) and torch.equal(a1, b1) and torch.equal(a2, b2) and torch.equal(a3, b3)):
+            return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, y, z, w, w0, w1, w2, w3))
     torch.export.save(ep, "test_F_prelu_export.pt2")
 
-    # exported program to pnnx
+    # pt2 to pnnx
     os.system("../src/pnnx test_F_prelu_export.pt2 fp16=0")
 
     # pnnx inference

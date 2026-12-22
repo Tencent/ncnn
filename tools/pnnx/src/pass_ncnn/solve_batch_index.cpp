@@ -11,6 +11,9 @@ namespace ncnn {
 
 static bool is_known_operator_with_batch_index_0(const Operator* op)
 {
+    if (op->type == "F.pad" && op->inputs[0]->shape.size() == 5 && op->has_param("pad") && op->params.at("pad").ai.size() == 6)
+        return true;
+
     static const char* operator_with_batch_index_0[] = {
         "F.adaptive_avg_pool1d",
         "F.adaptive_avg_pool2d",
@@ -58,6 +61,7 @@ static bool is_known_operator_with_batch_index_0(const Operator* op)
         "torch.stft",
         "torchaudio.functional.inverse_spectrogram",
         "torchaudio.functional.spectrogram",
+        "torchvision.ops.DeformConv2d",
 
         "nn.AdaptiveAvgPool1d",
         "nn.AdaptiveAvgPool2d",
@@ -150,6 +154,8 @@ static int get_known_operator_batch_index(const Operator* op)
     {
         if (input_rank == 1)
             return 233;
+        if (input_rank == 2 && op->inputs[0]->params.count("__batch_index"))
+            return op->inputs[0]->params.at("__batch_index").i;
     }
     if (op->type == "torch.istft" || op->type == "torchaudio.functional.inverse_spectrogram")
     {
@@ -1360,6 +1366,24 @@ void solve_batch_index(Graph& graph)
             continue;
         }
 
+        // the unpacked spectrogram takes its batch axis from the waveform
+        if (op->type == "Tensor.reshape" && op->inputs.size() == 2 && op->inputs[0]->producer->type == "torchaudio.functional.spectrogram")
+        {
+            const Operator* shape = op->inputs[1]->producer;
+            if (shape->type != "pnnx.Expression" || shape->inputs.size() != 1)
+                continue;
+
+            Operand* input = shape->inputs[0];
+            Operand* output = op->outputs[0];
+            if (input->shape.size() >= 2 && output->shape.size() == input->shape.size() + 1)
+            {
+                if (!input->params.count("__batch_index"))
+                    input->params["__batch_index"] = 0;
+                output->params["__batch_index"] = input->params.at("__batch_index");
+            }
+            continue;
+        }
+
         if (is_known_operator_with_batch_index_0(op))
         {
             const int batch_index = get_known_operator_batch_index(op);
@@ -1368,9 +1392,10 @@ void solve_batch_index(Graph& graph)
             {
                 op->inputs[1]->params["__batch_index"] = batch_index;
             }
-            if (op->type == std::string("torch.bmm"))
+            if (op->type == "torch.bmm" || op->type == "torchvision.ops.DeformConv2d")
             {
-                op->inputs[1]->params["__batch_index"] = batch_index;
+                for (size_t i = 1; i < op->inputs.size(); i++)
+                    op->inputs[i]->params["__batch_index"] = batch_index;
             }
 
             op->inputs[0]->params["__batch_index"] = batch_index;

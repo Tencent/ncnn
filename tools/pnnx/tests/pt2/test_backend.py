@@ -9,6 +9,23 @@ import torch
 from packaging import version
 
 
+class Identity(torch.nn.Module):
+    def forward(self, x):
+        return x * torch.ones_like(x)
+
+
+class Like(torch.nn.Module):
+    def forward(self, x):
+        y = x + torch.ones_like(x)
+        return y + torch.full_like(y, 2.25)
+
+
+class FullLike(torch.nn.Module):
+    def forward(self, x):
+        y = x - torch.full_like(x, True)
+        return y * torch.full_like(y, 3)
+
+
 class HalfWeight(torch.nn.Module):
     def __init__(self):
         super().__init__()
@@ -26,6 +43,114 @@ class ConstantIndices(torch.nn.Module):
 
     def forward(self, x):
         return self.embedding(self.indices) + x
+
+
+class SliceCopy(torch.nn.Module):
+    def forward(self, x):
+        a = x.new_empty(2, 7, 4)
+        a[:, :3] = x[:, :3]
+        a[:, 3:7] = x[:, 3:]
+        b = x.new_empty(2, 7, 4)
+        b[:, :4] = x[:, 3:]
+        b[:, 4:11] = x[:, :3]
+        return a + b
+
+
+class DynamicPad(torch.nn.Module):
+    def forward(self, x):
+        y = torch.nn.functional.pad(x, (x.size(1), x.size(1)))
+        y = torch.stft(y.reshape(-1, y.size(-1)), 32, 8, window=torch.hann_window(32), center=False, return_complex=True)
+        return y.reshape(x.size(0), x.size(1), y.size(-2), y.size(-1)).abs()
+
+
+class WindowNorm(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer('window', torch.hann_window(32))
+        self.register_buffer('norm', self.window.norm().reshape(1, 1, 1))
+
+    def forward(self, x):
+        y = torch.stft(x.reshape(1, 128), 32, 8, window=self.window, return_complex=True)
+        return (y.reshape(17, 17) / self.norm).abs().pow(2)
+
+
+class InverseSpectrogram(torch.nn.Module):
+    def forward(self, x):
+        y = torch.view_as_complex(x).reshape(1, 17, 17)
+        y = torch.istft(y, 32, 8, window=torch.hann_window(32), length=120)
+        return y.reshape(-1)
+
+
+def check_spectrogram():
+    # dynamic padding is not the fixed center padding inserted by stft
+    name = 'test_pt2_backend_stft_pad'
+    dynamic_shapes = ({0: torch.export.Dim.AUTO, 1: torch.export.Dim.AUTO, 2: torch.export.Dim.AUTO},)
+    ep = torch.export.export(DynamicPad(), (torch.zeros(2, 3, 128),), dynamic_shapes=dynamic_shapes)
+    torch.export.save(ep, name + '.pt2')
+    subprocess.run(['../../src/pnnx', name + '.pt2', 'inputshape=[2,3,128]', 'inputshape2=[3,4,160]'], check=True)
+    net = load_module(pathlib.Path(name + '_pnnx.py')).Model().eval()
+    for shape in ((2, 3, 128), (3, 4, 160)):
+        x = torch.rand(*shape)
+        a = net(x)
+        b = DynamicPad()(x)
+        if a.shape != b.shape or not torch.allclose(a, b, 1e-4, 1e-4):
+            return False
+    param = pathlib.Path(name + '.ncnn.param').read_text()
+    if 'Spectrogram ' not in param:
+        return False
+    if any(line.startswith('Spectrogram ') and '5=1' in line.split() for line in param.splitlines()):
+        return False
+    if 'F.pad ' in param:
+        if 'pnnx.Expression ' not in param:
+            return False
+    else:
+        torch.manual_seed(0)
+        ref = DynamicPad()(torch.rand(2, 3, 128))
+        out = load_module(pathlib.Path(name + '_ncnn.py')).test_inference()
+        if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+            return False
+
+    # window normalization broadcasts a new leading dimension
+    name = 'test_pt2_backend_window_norm'
+    torch.manual_seed(0)
+    x = torch.rand(128)
+    model = WindowNorm().eval()
+    ep = torch.export.export(model, (x,))
+    torch.export.save(ep, name + '.pt2')
+    subprocess.run(['../../src/pnnx', name + '.pt2', 'fp16=0'], check=True)
+    ref = model(x)
+    out = load_module(pathlib.Path(name + '_pnnx.py')).Model().eval()(x)
+    if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+        return False
+    param = pathlib.Path(name + '.ncnn.param').read_text()
+    if 'torch.stft ' in param:
+        if 'BinaryOp ' not in param or 'Spectrogram ' in param:
+            return False
+    else:
+        out = load_module(pathlib.Path(name + '_ncnn.py')).test_inference()
+        if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+            return False
+
+    # inverse spectrogram does not implement explicit length
+    name = 'test_pt2_backend_istft_length'
+    ep = torch.export.export(InverseSpectrogram(), (torch.zeros(17, 17, 2),))
+    torch.export.save(ep, name + '.pt2')
+    subprocess.run(['../../src/pnnx', name + '.pt2'], check=True)
+    torch.manual_seed(0)
+    x = torch.rand(17, 17, 2)
+    ref = InverseSpectrogram()(x)
+    out = load_module(pathlib.Path(name + '_pnnx.py')).Model().eval()(x)
+    if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+        return False
+    param = pathlib.Path(name + '.ncnn.param').read_text()
+    if 'torch.istft ' in param:
+        if 'torch.view_as_complex ' not in param or 'InverseSpectrogram ' in param:
+            return False
+    else:
+        out = load_module(pathlib.Path(name + '_ncnn.py')).test_inference()
+        if ref.shape != out.shape or not torch.allclose(ref, out, 1e-4, 1e-4):
+            return False
+    return True
 
 
 def load_module(path):
@@ -85,8 +210,23 @@ def test():
         return True
 
     torch.set_num_threads(1)
+    if not check_spectrogram():
+        return False
+
+    torch.manual_seed(0)
+    if not check('slice_copy', SliceCopy(), torch.rand(2, 7, 4)):
+        return False
+
     torch.manual_seed(0)
     x = torch.rand(2, 4)
+    if not check('identity', Identity(), x):
+        return False
+    if not check('like', Like(), x):
+        return False
+    if pathlib.Path('test_pt2_backend_like.ncnn.bin').stat().st_size != 0:
+        return False
+    if not check('full_like', FullLike(), x):
+        return False
     if not check('half_weight', HalfWeight(), x):
         return False
     for dtype in (torch.int32, torch.int64):

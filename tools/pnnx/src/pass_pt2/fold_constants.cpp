@@ -155,13 +155,88 @@ static bool fold_shape_expression(Operator* op)
     return true;
 }
 
+// split packed projection weights along the leading dimension
+static void fold_split(Graph& graph, Operator* unpack, const std::set<const Operand*>& mutable_inputs)
+{
+    Operator* split = unpack->inputs[0]->producer;
+    if (split->type != "aten::chunk" && split->type != "aten::split_with_sizes")
+        return;
+    if (split->inputs.size() != 3 || split->outputs[0]->consumers.size() != 1)
+        return;
+    if (split->inputs[0]->producer->type != "pnnx.Attribute"
+            || split->inputs[1]->producer->type != "prim::Constant"
+            || split->inputs[2]->producer->type != "prim::Constant")
+        return;
+
+    const Attribute& weight = split->inputs[0]->producer->attrs.at("data");
+    if (weight.shape.empty() || weight.shape[0] <= 0)
+        return;
+
+    const Parameter& dim = split->inputs[2]->producer->params.at("value");
+    if (dim.type != 2 || (dim.i != 0 && dim.i != -(int)weight.shape.size()))
+        return;
+
+    const Parameter& split_size = split->inputs[1]->producer->params.at("value");
+    std::vector<int> sizes = split_size.ai;
+    if (split->type == "aten::chunk" && split_size.type == 2)
+    {
+        const int chunks = split_size.i;
+        if (chunks <= 0 || weight.shape[0] % chunks != 0 || (size_t)chunks != unpack->outputs.size())
+            return;
+
+        sizes.assign(chunks, weight.shape[0] / chunks);
+    }
+    else if (sizes.size() != unpack->outputs.size())
+        return;
+
+    int remaining = weight.shape[0];
+    for (size_t j = 0; j < sizes.size(); j++)
+    {
+        Operand* out = unpack->outputs[j];
+        std::vector<int> shape = weight.shape;
+        shape[0] = sizes[j];
+        if (sizes[j] <= 0 || sizes[j] > remaining || shape != out->shape || mutable_inputs.count(out))
+            return;
+
+        remaining -= sizes[j];
+    }
+    if (remaining != 0)
+        return;
+
+    const size_t stride = weight.data.size() / weight.shape[0];
+    size_t offset = 0;
+    for (size_t i = 0; i < sizes.size(); i++)
+    {
+        Operand* out = unpack->outputs[i];
+        Operator* attr = graph.new_operator_before("pnnx.Attribute", split->name + "_" + std::to_string(i), unpack);
+        attr->outputs.push_back(out);
+        out->producer = attr;
+        Attribute& data = attr->attrs["data"];
+        data.type = weight.type;
+        data.shape = out->shape;
+        data.data.assign(weight.data.begin() + offset, weight.data.begin() + offset + sizes[i] * stride);
+        offset += sizes[i] * stride;
+    }
+
+    for (Operand* input : split->inputs)
+        input->remove_consumer(split);
+
+    Operand* list = split->outputs[0];
+    graph.operands.erase(std::find(graph.operands.begin(), graph.operands.end(), list));
+    graph.ops.erase(std::find(graph.ops.begin(), graph.ops.end(), split));
+    graph.ops.erase(std::find(graph.ops.begin(), graph.ops.end(), unpack));
+    delete list;
+    delete split;
+    delete unpack;
+}
+
 int fold_pt2_constants(Graph& graph, const std::map<Operator*, std::string>& targets, const std::map<const Operand*, double>& floating_constants)
 {
     // Only deterministic value operations are evaluated. In particular, empty
     // allocations, random generators, layout queries and mutations are excluded.
     static const std::set<std::string> foldable = {
         "aten::arange", "aten::linspace", "aten::logspace", "aten::eye",
-        "aten::ones", "aten::zeros", "aten::full", "aten::full_like", "aten::scalar_tensor", "aten::new_ones", "aten::new_zeros", "aten::new_full",
+        "aten::ones", "aten::zeros", "aten::ones_like", "aten::zeros_like", "aten::full", "aten::full_like", "aten::scalar_tensor", "aten::new_ones", "aten::new_zeros", "aten::new_full",
         "aten::hann_window", "aten::hamming_window", "aten::blackman_window", "aten::bartlett_window", "aten::kaiser_window",
         "aten::add", "aten::sub", "aten::rsub", "aten::mul", "aten::div", "aten::floor_divide", "aten::remainder", "aten::fmod", "aten::pow",
         "aten::neg", "aten::abs", "aten::sqrt", "aten::exp", "aten::log", "aten::sin", "aten::cos",
@@ -171,7 +246,7 @@ int fold_pt2_constants(Graph& graph, const std::map<Operator*, std::string>& tar
         "aten::tril", "aten::triu", "aten::clone", "aten::_to_copy", "aten::to",
         "aten::reshape", "aten::view", "aten::unsqueeze", "aten::squeeze", "aten::transpose", "aten::permute", "aten::t",
         "aten::slice", "aten::select", "aten::expand", "aten::repeat", "aten::cat", "aten::stack",
-        "aten::matmul", "aten::mm", "aten::bmm", "aten::sum", "aten::prod", "aten::mean", "aten::cumsum", "aten::cumprod"
+        "aten::matmul", "aten::mm", "aten::bmm", "aten::linalg_vector_norm", "aten::sum", "aten::prod", "aten::mean", "aten::cumsum", "aten::cumprod"
     };
 
     // Keep alias-producing ancestors of mutations intact for functionize.
@@ -190,14 +265,59 @@ int fold_pt2_constants(Graph& graph, const std::map<Operator*, std::string>& tar
     }
 
     at::NoGradGuard guard;
-    for (Operator* op : graph.ops)
+    const std::vector<Operator*> ops = graph.ops;
+    for (Operator* op : ops)
     {
+        if (op->type == "prim::ListUnpack")
+        {
+            fold_split(graph, op, mutable_inputs);
+            continue;
+        }
         if (op->outputs.size() != 1 || mutable_inputs.count(op->outputs[0]))
             continue;
         if (fold_size(op) || fold_shape_expression(op))
             continue;
+        if (op->type == "torch.sym_float" && op->inputs[0]->producer->type == "prim::Constant")
+        {
+            const Parameter& value = op->inputs[0]->producer->params.at("value");
+            if (value.type == 2)
+                replace_constant(op, (float)value.i);
+            continue;
+        }
         if (!foldable.count(op->type) || !targets.count(op) || op->outputs[0]->type == 0)
             continue;
+
+        // x + full_like(x, v) only needs a scalar
+        Operand* out = op->outputs[0];
+        const bool is_like = op->type == "aten::ones_like" || op->type == "aten::zeros_like" || op->type == "aten::full_like";
+        if (is_like && out->type == 1 && op->inputs[0]->type == 1 && out->consumers.size() == 1)
+        {
+            const Operator* binary = out->consumers[0];
+            if ((binary->type == "aten::add" || binary->type == "aten::sub" || binary->type == "aten::mul" || binary->type == "aten::div")
+                    && binary->inputs[0] == op->inputs[0] && binary->inputs[1] == out)
+            {
+                float fill = op->type == "aten::ones_like" ? 1.f : 0.f;
+                if (op->type == "aten::full_like")
+                {
+                    if (op->inputs[1]->producer->type != "prim::Constant")
+                        continue;
+                    const Parameter& value = op->inputs[1]->producer->params.at("value");
+                    if (value.type == 1)
+                        fill = value.b ? 1.f : 0.f;
+                    else if (value.type == 2)
+                        fill = (float)value.i;
+                    else if (value.type == 3)
+                        fill = value.f;
+                    else
+                        continue;
+                }
+                replace_constant(op, fill);
+                out->type = 0;
+                out->shape.clear();
+                continue;
+            }
+        }
+
         std::string target = targets.at(op);
         if (target == "torch.ops.aten.lift_fresh_copy.default")
             target = "torch.ops.aten.clone.default";
@@ -220,6 +340,15 @@ int fold_pt2_constants(Graph& graph, const std::map<Operator*, std::string>& tar
                 {
                     // These factories use only the source dtype and device.
                     value = at::empty({0}, at::TensorOptions().dtype(scalar_type(op->inputs[0]->type)));
+                }
+                else if (i == 0 && is_like && op->inputs[0]->producer->type != "pnnx.Attribute"
+                         && scalar_type(op->inputs[0]->type) != at::ScalarType::Undefined)
+                {
+                    const std::vector<int>& shape = op->inputs[0]->shape;
+                    if (shape.empty() || *std::min_element(shape.begin(), shape.end()) < 0)
+                        break;
+
+                    value = at::empty({}, at::TensorOptions().dtype(scalar_type(op->inputs[0]->type))).expand(std::vector<int64_t>(shape.begin(), shape.end()));
                 }
                 else if (!constant_value(op->inputs[i], arguments[i].type(), floating_constants, value))
                     break;

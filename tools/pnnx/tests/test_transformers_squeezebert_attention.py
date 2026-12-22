@@ -39,30 +39,34 @@ def test():
 
     a = net(x, y, mask0, mask1)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, mask0, mask1))
-    mod.save("test_transformers_squeezebert_attention.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_transformers_squeezebert_attention.pt inputshape=[3,192,16],[2,66,5],[12,16,16],[6,5,5]")
 
-    # pnnx inference
-    import test_transformers_squeezebert_attention_pnnx
-    b = test_transformers_squeezebert_attention_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, mask0, mask1))
+        mod.save("test_transformers_squeezebert_attention.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        # torchscript to pnnx
+        os.system("../src/pnnx test_transformers_squeezebert_attention.pt inputshape=[3,192,16],[2,66,5],[12,16,16],[6,5,5]")
+
+        # pnnx inference
+        import test_transformers_squeezebert_attention_pnnx
+        b = test_transformers_squeezebert_attention_pnnx.test_inference()
+
+        if len(a) != len(b):
             return False
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, y, mask0, mask1))
     torch.export.save(ep, "test_transformers_squeezebert_attention_export.pt2")
 
-    # exported program to pnnx
+    # pt2 to pnnx
     os.system("../src/pnnx test_transformers_squeezebert_attention_export.pt2 fp16=0")
 
     # pnnx inference
@@ -72,7 +76,7 @@ def test():
     if len(a) != len(b):
         return False
     for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
             return False
     return True
 

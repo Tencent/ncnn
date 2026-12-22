@@ -38,38 +38,40 @@ def test():
 
     x0, y0, y1, z0, z1, z2 = net(x, y, z)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z))
-    mod.save("test_nn_GLU.pt")
-
-    # torchscript to pnnx
     import os
 
-    os.system("../src/pnnx test_nn_GLU.pt inputshape=[18],[12,16],[24,28,34]")
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z))
+        mod.save("test_nn_GLU.pt")
 
-    # pnnx inference
-    import test_nn_GLU_pnnx
+        # torchscript to pnnx
 
-    x0p, y0p, y1p, z0p, z1p, z2p = test_nn_GLU_pnnx.test_inference()
+        os.system("../src/pnnx test_nn_GLU.pt inputshape=[18],[12,16],[24,28,34]")
 
-    if not (
-        torch.equal(x0, x0p)
-        and torch.equal(y0, y0p)
-        and torch.equal(y1, y1p)
-        and torch.equal(z0, z0p)
-        and torch.equal(z1, z1p)
-        and torch.equal(z2, z2p)
-    ):
-        return False
+        # pnnx inference
+        import test_nn_GLU_pnnx
+
+        x0p, y0p, y1p, z0p, z1p, z2p = test_nn_GLU_pnnx.test_inference()
+
+        if not (
+            torch.equal(x0, x0p)
+            and torch.equal(y0, y0p)
+            and torch.equal(y1, y1p)
+            and torch.equal(z0, z0p)
+            and torch.equal(z1, z1p)
+            and torch.equal(z2, z2p)
+        ):
+            return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, y, z))
     torch.export.save(ep, "test_nn_GLU_export.pt2")
 
-    # exported program to pnnx
+    # pt2 to pnnx
     os.system("../src/pnnx test_nn_GLU_export.pt2 fp16=0")
 
     # pnnx inference

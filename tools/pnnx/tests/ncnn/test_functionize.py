@@ -310,7 +310,9 @@ def run(binary, frontend, model, inputs, copies, crops, second=None, extra=(), n
 
 def test():
     binary = str(Path('../../src/pnnx').resolve())
-    frontends = ['torchscript']
+    frontends = []
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        frontends.append('torchscript')
     if version.parse(torch.__version__) >= version.parse('2.11'):
         frontends.append('pt2')
     cwd = os.getcwd()
@@ -384,7 +386,10 @@ def test():
                 for dtype in (torch.float16, torch.bfloat16):
                     model = FloatingModules(dtype).eval()
                     reference = copy.deepcopy(model).float().eval()
-                    for actual, expected in zip(model(*inputs), reference(*inputs)):
+                    outputs = model(*inputs)
+                    refs = reference(*inputs)
+                    assert len(outputs) == len(refs)
+                    for actual, expected in zip(outputs, refs):
                         assert actual.dtype == expected.dtype == torch.float32
                         assert torch.equal(actual, expected)
                     params = []

@@ -18,7 +18,7 @@ pnnx.Input              input_1     0 1 hx
 pnnx.Input              input_2     0 1 weights
 prim::Constant          op_0        0 1 has_biases value=%has_biases
 prim::Constant          op_1        0 1 num_layers value=%num_layers
-prim::Constant          op_2        0 1 dropout value=%dropout
+prim::Constant          op_2        0 1 dropout value=*
 prim::Constant          op_3        0 1 train value=False
 prim::Constant          op_4        0 1 bidirectional value=%bidirectional
 prim::Constant          op_5        0 1 batch_first value=%batch_first
@@ -108,7 +108,6 @@ pnnx.Output             output_1    1 0 outh
         op->params["bias"] = bias;
         op->params["batch_first"] = captured_params.at("batch_first");
         op->params["bidirectional"] = captured_params.at("bidirectional");
-        op->params["dropout"] = captured_params.at("dropout");
 
         // ATen uses layer-major, then forward/reverse order. Its gate order
         // already matches the nn module, so the tensor payloads stay unchanged.
