@@ -16,7 +16,7 @@ namespace ncnn {
 Quantize_riscv::Quantize_riscv()
 {
 #if __riscv_vector
-    support_packing = cpu_support_riscv_v() != 0;
+    support_packing = cpu_riscv_vlenb() > 0;
 #endif // __riscv_vector
 
 #if NCNN_ZFH
