@@ -50,7 +50,8 @@ class DynamicMask(nn.Module):
     def forward(self, q, k, v, row, col):
         a = F.scaled_dot_product_attention(q, k, v, row)
         b = F.scaled_dot_product_attention(q, k, v, col)
-        return a, b
+        c = F.scaled_dot_product_attention(q, k, v, row[:, :1])
+        return a, b, c
 
 class SharedMask(nn.Module):
     def forward(self, x, y, mask):

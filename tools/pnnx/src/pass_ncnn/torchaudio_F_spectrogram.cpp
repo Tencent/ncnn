@@ -49,6 +49,17 @@ static int detect_window_type(const std::vector<float>& window_data)
     return -1;
 }
 
+static void set_pad_shape(Operator* op, int pad)
+{
+    const Operand* input = op->inputs[0];
+    Operand* padded = op->outputs[0];
+    padded->type = input->type;
+    padded->shape = input->shape;
+    padded->params = input->params;
+    if (!padded->shape.empty() && padded->shape.back() > 0)
+        padded->shape.back() += pad * 2;
+}
+
 class torchaudio_F_spectrogram_pad : public GraphRewriterPass
 {
 public:
@@ -77,46 +88,58 @@ pnnx.Output             output      1 0 out
 
     bool match(const std::map<std::string, Parameter>& captured_params) const
     {
-        if (captured_params.at("pad").type == 2 && captured_params.at("pad").i > 0)
-            return true;
-
-        return captured_params.at("center").b && captured_params.at("pad_mode").s == "circular";
+        return captured_params.at("pad").type == 2 && captured_params.at("pad").i > 0;
     }
 
     void write(const std::map<std::string, Operator*>& ops, const std::map<std::string, Parameter>& captured_params) const
     {
         GraphRewriterPass::write(ops, captured_params);
-        int pad = captured_params.at("pad").i;
-        if (pad == 0)
-        {
-            // circular padding is not a native spectrogram pad mode
-            pad = captured_params.at("n_fft").i / 2;
-            Operator* op = ops.at("op_0");
-            if (pad == 0)
-            {
-                op->type = "Noop";
-                op->params.clear();
-            }
-            else
-            {
-                op->params["mode"] = "circular";
-                op->params["pad"] = {pad, pad};
-                op->params["value"] = Parameter();
-            }
-            ops.at("op_1")->params["center"] = false;
-        }
-
-        const Operand* input = ops.at("op_0")->inputs[0];
-        Operand* padded = ops.at("op_0")->outputs[0];
-        padded->type = input->type;
-        padded->shape = input->shape;
-        padded->params = input->params;
-        if (!padded->shape.empty() && padded->shape.back() > 0)
-            padded->shape.back() += pad * 2;
+        set_pad_shape(ops.at("op_0"), captured_params.at("pad").i);
     }
 };
 
 REGISTER_GLOBAL_PNNX_NCNN_GRAPH_REWRITER_PASS(torchaudio_F_spectrogram_pad, 10)
+
+class torchaudio_F_spectrogram_pad_1 : public GraphRewriterPass
+{
+public:
+    const char* match_pattern_graph() const
+    {
+        return R"PNNXIR(7767517
+4 3
+pnnx.Input              input_0     0 1 input
+pnnx.Input              input_1     0 1 window
+torchaudio.functional.spectrogram op_1 2 1 input window out n_fft=%n_fft hop_length=%hop_length win_length=%win_length onesided=%onesided power=%power normalized=%normalized center=True pad=0 pad_mode=circular
+pnnx.Output             output      1 0 out
+)PNNXIR";
+    }
+
+    const char* replace_pattern_graph() const
+    {
+        return R"PNNXIR(7767517
+5 4
+pnnx.Input              input_0     0 1 input
+pnnx.Input              input_1     0 1 window
+F.pad                   op_0        1 1 input a mode=circular value=None
+torchaudio.functional.spectrogram op_1 2 1 a window out n_fft=%n_fft hop_length=%hop_length win_length=%win_length onesided=%onesided power=%power normalized=%normalized center=False pad=0 pad_mode=circular
+pnnx.Output             output      1 0 out
+)PNNXIR";
+    }
+
+    void write(const std::map<std::string, Operator*>& ops, const std::map<std::string, Parameter>& captured_params) const
+    {
+        GraphRewriterPass::write(ops, captured_params);
+
+        const int pad = captured_params.at("n_fft").i / 2;
+        Operator* op = ops.at("op_0");
+        op->params["pad"] = {pad, pad};
+        if (pad == 0)
+            op->params["mode"] = "constant";
+        set_pad_shape(op, pad);
+    }
+};
+
+REGISTER_GLOBAL_PNNX_NCNN_GRAPH_REWRITER_PASS(torchaudio_F_spectrogram_pad_1, 11)
 
 class torchaudio_F_spectrogram : public GraphRewriterPass
 {

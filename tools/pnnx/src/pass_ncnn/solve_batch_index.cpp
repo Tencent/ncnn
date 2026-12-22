@@ -1366,6 +1366,24 @@ void solve_batch_index(Graph& graph)
             continue;
         }
 
+        // the unpacked spectrogram takes its batch axis from the waveform
+        if (op->type == "Tensor.reshape" && op->inputs.size() == 2 && op->inputs[0]->producer->type == "torchaudio.functional.spectrogram")
+        {
+            const Operator* shape = op->inputs[1]->producer;
+            if (shape->type != "pnnx.Expression" || shape->inputs.size() != 1)
+                continue;
+
+            Operand* input = shape->inputs[0];
+            Operand* output = op->outputs[0];
+            if (input->shape.size() >= 2 && output->shape.size() == input->shape.size() + 1)
+            {
+                if (!input->params.count("__batch_index"))
+                    input->params["__batch_index"] = 0;
+                output->params["__batch_index"] = input->params.at("__batch_index");
+            }
+            continue;
+        }
+
         if (is_known_operator_with_batch_index_0(op))
         {
             const int batch_index = get_known_operator_batch_index(op);
@@ -1433,33 +1451,6 @@ void solve_batch_index(Graph& graph)
         for (Operand* r : op->outputs)
         {
             solve_batch_index_forward(r);
-        }
-    }
-
-    // a symbolic spectrogram unpack may change the leading dimensions
-    for (Operator* op : graph.ops)
-    {
-        if (op->type != "Tensor.reshape" || op->inputs.size() != 2 || op->inputs[0]->producer->type != "torchaudio.functional.spectrogram")
-            continue;
-
-        Operator* shape = op->inputs[1]->producer;
-        if (shape->type != "pnnx.Expression" || shape->inputs.size() != 1)
-            continue;
-
-        Operand* input = shape->inputs[0];
-        Operand* output = op->outputs[0];
-        if (input->shape.size() < 2 || output->shape.size() != input->shape.size() + 1)
-            continue;
-
-        if (!input->params.count("__batch_index"))
-        {
-            input->params["__batch_index"] = 0;
-            solve_batch_index_backward(input);
-        }
-        if (!output->params.count("__batch_index"))
-        {
-            output->params["__batch_index"] = input->params.at("__batch_index");
-            solve_batch_index_forward(output);
         }
     }
 

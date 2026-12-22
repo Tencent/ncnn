@@ -90,3 +90,14 @@ def test_export_pt2_shapes():
         a, b = net(*data)
         c, d = net_pnnx(*data)
         assert torch.equal(a, c) and torch.equal(b, d)
+
+    # the second input needs its original batch to stay dynamic
+    args2 = (torch.rand(3, 4), torch.rand(1, 4))
+    net_pnnx = pnnx.export(net, "test_pair_mixed.pt2", args, args2)
+    ep = torch.export.load("test_pair_mixed.pt2")
+    x, y = ep.example_inputs[0]
+    assert torch.equal(x, args2[0]) and torch.equal(y, args[1])
+    for data in (args, args2, (torch.rand(4, 4), torch.rand(5, 4))):
+        a, b = net(*data)
+        c, d = net_pnnx(*data)
+        assert torch.equal(a, c) and torch.equal(b, d)

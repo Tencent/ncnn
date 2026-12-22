@@ -20,6 +20,12 @@ class Like(torch.nn.Module):
         return y + torch.full_like(y, 2.25)
 
 
+class FullLike(torch.nn.Module):
+    def forward(self, x):
+        y = x - torch.full_like(x, True)
+        return y * torch.full_like(y, 3)
+
+
 class HalfWeight(torch.nn.Module):
     def __init__(self):
         super().__init__()
@@ -218,6 +224,8 @@ def test():
     if not check('like', Like(), x):
         return False
     if pathlib.Path('test_pt2_backend_like.ncnn.bin').stat().st_size != 0:
+        return False
+    if not check('full_like', FullLike(), x):
         return False
     if not check('half_weight', HalfWeight(), x):
         return False

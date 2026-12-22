@@ -78,6 +78,11 @@ void convert_sdpa(Graph& graph)
                 reshape->params["0"] = 0;
                 reshape->params["1"] = rank == 1 ? 1 : 0;
                 reshape->params["2"] = 1;
+
+                Operand* reshaped = reshape->outputs[0];
+                reshaped->shape = {1, rows, cols};
+                if (rank == 3)
+                    reshaped->shape.insert(reshaped->shape.begin(), mask->shape[0]);
             }
             Operator* interp = insert_sdpa_input(graph, op, 3, "Interp", "_expand_mask");
             interp->params["0"] = 1;
@@ -86,6 +91,11 @@ void convert_sdpa(Graph& graph)
             interp->inputs.push_back(op->inputs[1]);
             op->inputs[0]->consumers.push_back(interp);
             op->inputs[1]->consumers.push_back(interp);
+
+            Operand* expanded = interp->outputs[0];
+            const int dims = (int)expanded->shape.size();
+            expanded->shape[dims - 2] = qlen;
+            expanded->shape[dims - 1] = klen;
         }
         else if (rank == 1 || (rows == 1 && qlen > 1) || (cols == 1 && klen > 1))
         {

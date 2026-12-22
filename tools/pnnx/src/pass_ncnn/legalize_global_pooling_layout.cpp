@@ -41,6 +41,9 @@ static bool is_global_pooling(const Operator* op)
         if (!op->has_param("output_size"))
             return false;
 
+        if (op->params.at("output_size").type == 2)
+            return op->params.at("output_size").i == 1;
+
         const std::vector<int>& output_size = op->params.at("output_size").ai;
         return output_size == std::vector<int> {1} || output_size == std::vector<int> {1, 1} || output_size == std::vector<int> {1, 1, 1};
     }
@@ -353,13 +356,6 @@ void legalize_global_pooling_layout(Graph& graph)
 
     for (Operator* op : graph.ops)
     {
-        // use the same output size for layout legalization and pooling patterns
-        if (op->type == "F.adaptive_avg_pool1d" || op->type == "F.adaptive_max_pool1d" || op->type == "nn.AdaptiveAvgPool1d" || op->type == "nn.AdaptiveMaxPool1d")
-        {
-            if (op->has_param("output_size") && op->params.at("output_size").type == 2)
-                op->params["output_size"] = std::vector<int> {op->params.at("output_size").i};
-        }
-
         if (!is_global_pooling(op))
             continue;
         if (op->outputs.empty())

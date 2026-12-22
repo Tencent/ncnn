@@ -10,9 +10,11 @@ class Model(nn.Module):
     def __init__(self):
         super(Model, self).__init__()
 
-    def forward(self, x, y, z):
+    def forward(self, x, y, z=None):
         x = x[[2, 1], [0, 1]]
         y = y[..., [1, 0]]
+        if z is None:
+            return x, y
         z = z[[True, False], [False, False, True, False]]
         return x, y, z
 
@@ -54,10 +56,10 @@ def test():
     from torch.fx.experimental.symbolic_shapes import PendingUnbackedSymbolNotFound
     try:
         ep = torch.export.export(net, (x, y, z))
-    except PendingUnbackedSymbolNotFound as e:
-        # Multiple boolean indices leave an unbound dynamic size in torch.export.
-        print(f"skip pt2 export: upstream boolean indexing limitation: {e}")
-        return True
+    except PendingUnbackedSymbolNotFound:
+        # multiple boolean indices leave an unbound size in torch.export
+        ep = torch.export.export(net, (x, y))
+        a = a[:2]
     torch.export.save(ep, "test_Tensor_index_export.pt2")
 
     # pt2 to pnnx

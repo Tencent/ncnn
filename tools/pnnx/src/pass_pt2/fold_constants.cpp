@@ -296,12 +296,20 @@ int fold_pt2_constants(Graph& graph, const std::map<Operator*, std::string>& tar
             if ((binary->type == "aten::add" || binary->type == "aten::sub" || binary->type == "aten::mul" || binary->type == "aten::div")
                     && binary->inputs[0] == op->inputs[0] && binary->inputs[1] == out)
             {
-                Parameter fill = op->type == "aten::ones_like" ? 1.f : 0.f;
+                float fill = op->type == "aten::ones_like" ? 1.f : 0.f;
                 if (op->type == "aten::full_like")
                 {
                     if (op->inputs[1]->producer->type != "prim::Constant")
                         continue;
-                    fill = op->inputs[1]->producer->params.at("value");
+                    const Parameter& value = op->inputs[1]->producer->params.at("value");
+                    if (value.type == 1)
+                        fill = value.b ? 1.f : 0.f;
+                    else if (value.type == 2)
+                        fill = (float)value.i;
+                    else if (value.type == 3)
+                        fill = value.f;
+                    else
+                        continue;
                 }
                 replace_constant(op, fill);
                 out->type = 0;

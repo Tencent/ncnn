@@ -9,6 +9,7 @@ from packaging import version
 if version.parse(torch.__version__) < version.parse('2.1'):
     exit(0)
 
+import transformers
 from transformers import DeepseekV3Config
 from transformers.models.deepseek_v3.modeling_deepseek_v3 import DeepseekV3Attention, DeepseekV3RotaryEmbedding
 
@@ -17,8 +18,8 @@ class Model(nn.Module):
         super(Model, self).__init__()
 
         config = DeepseekV3Config(hidden_size=192, num_attention_heads=16, num_key_value_heads=16, q_lora_rank=64, kv_lora_rank=128, attn_implementation='sdpa')
-        # interleaved rotary embedding uses strided slices in recent transformers
-        if hasattr(DeepseekV3Attention, "expand_kv"):
+        # transformers 5.11 uses strided slices for interleaved rotary embedding
+        if version.parse(transformers.__version__) >= version.parse('5.11'):
             config.rope_interleave = False
         self.rotary_emb = DeepseekV3RotaryEmbedding(config)
         self.attn0 = DeepseekV3Attention(config, layer_idx=1)

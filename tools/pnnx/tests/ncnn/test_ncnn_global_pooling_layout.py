@@ -11,7 +11,11 @@ from packaging import version
 
 class ModelDirectPool1d(nn.Module):
     def forward(self, x):
-        return F.adaptive_avg_pool1d(x, 1), F.adaptive_max_pool1d(x, 1)
+        a = F.adaptive_avg_pool1d(x, 1)
+        b = F.adaptive_max_pool1d(x, 1)
+        c = F.adaptive_avg_pool1d(x, (3,))
+        d = F.adaptive_max_pool1d(x, (3,))
+        return a, b, c, d
 
 
 class ModelDirectPool(nn.Module):

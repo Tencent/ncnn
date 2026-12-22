@@ -75,14 +75,17 @@ def run_case(name, model, shapes):
     try:
         ep = torch.export.export(model, inputs[0], dynamic_shapes=dynamic_shapes)
     except torch._dynamo.exc.UserError as e:
-        if name.endswith("_static_infer") and "specialized it to be a constant (2)" in str(e):
-            print("pt2 export skipped: PyTorch specializes the second dimension of reshape(-1, 12):", e)
-            return True
-        raise
+        if not name.endswith("_static_infer") or "specialized it to be a constant (2)" not in str(e):
+            raise
+        dynamic_shapes = None
+        ep = torch.export.export(model, inputs[0])
     torch.export.save(ep, name + "_export.pt2")
 
     # pt2 to pnnx
-    os.system("../src/pnnx " + name + "_export.pt2 fp16=0 inputshape=" + shape0 + " inputshape2=" + shape1)
+    pnnxcmd = "../src/pnnx " + name + "_export.pt2 fp16=0"
+    if dynamic_shapes:
+        pnnxcmd += " inputshape=" + shape0 + " inputshape2=" + shape1
+    os.system(pnnxcmd)
 
     # pnnx inference
     pnnx_export = __import__(name + "_export_pnnx")
@@ -105,8 +108,16 @@ def test():
     for name, model, shapes in cases:
         if not run_case(name, model, shapes):
             return False
-        if name == "static_infer" and version.parse(torch.__version__) < version.parse('2.16'):
-            with open("test_pnnx_reshape_semantics_" + name + ".pnnx.param") as f:
+        if name != "static_infer":
+            continue
+
+        paths = []
+        if version.parse(torch.__version__) < version.parse('2.16'):
+            paths.append("test_pnnx_reshape_semantics_static_infer.pnnx.param")
+        if version.parse(torch.__version__) >= version.parse('2.11'):
+            paths.append("test_pnnx_reshape_semantics_static_infer_export.pnnx.param")
+        for path in paths:
+            with open(path) as f:
                 reshapes = [line for line in f if line.startswith("Tensor.reshape ")]
             if len(reshapes) != 1 or "shape=(2,12)" not in reshapes[0]:
                 print(name, "static output shape was not folded")

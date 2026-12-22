@@ -9,12 +9,15 @@ from packaging import version
 import torch.nn.functional as F
 
 class Model(nn.Module):
-    def __init__(self):
+    def __init__(self, float_step=True):
         super(Model, self).__init__()
+        self.float_step = float_step
 
     def forward(self, x):
         out0 = torch.arange(x[0])
         out1 = torch.arange(x[1], 33, dtype=None)
+        if not self.float_step:
+            return out0, out1
         out2 = torch.arange(x[3], x[4], x[6] * 0.1, dtype=torch.float)
         return out0, out1, out2
 
@@ -55,11 +58,11 @@ def test():
     try:
         ep = torch.export.export(net, (x,))
     except GuardOnDataDependentSymNode as e:
-        # torch.export cannot guard the sign of a data-dependent floating step.
+        # torch.export cannot always guard the sign of a floating step
         if not re.search(r'data-dependent expression zuf\d+ > 0\.0\b', str(e)) or 'in arange)' not in str(e):
             raise
-        print(f"skip pt2 export: upstream arange floating step limitation: {e}")
-        return True
+        ep = torch.export.export(Model(False).eval(), (x,))
+        a = a[:2]
     torch.export.save(ep, "test_torch_arange_export.pt2")
 
     # pt2 to pnnx
