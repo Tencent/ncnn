@@ -6400,11 +6400,6 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             DD_APPEND_FEATURE(shaderFloat8)
             DD_APPEND_FEATURE(shaderFloat8CooperativeMatrix)
         }
-        if (info.support_VK_EXT_shader_long_vector())
-        {
-            const VkPhysicalDeviceShaderLongVectorFeaturesEXT& features = info.queryShaderLongVectorFeatures();
-            DD_APPEND_FEATURE(longVector)
-        }
         if (info.support_VK_EXT_shader_ocp_microscaling_types())
         {
             const VkPhysicalDeviceShaderOCPMicroscalingTypesFeaturesEXT& features = info.queryShaderOCPMicroscalingTypesFeatures();
@@ -6429,6 +6424,11 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
         {
             const VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR& features = info.queryShaderIntegerDotProductFeatures();
             DD_APPEND_FEATURE(shaderIntegerDotProduct)
+        }
+        if (info.support_VK_EXT_shader_long_vector())
+        {
+            const VkPhysicalDeviceShaderLongVectorFeaturesEXT& features = info.queryShaderLongVectorFeatures();
+            DD_APPEND_FEATURE(longVector)
         }
         if (info.support_VK_EXT_shader_split_barrier())
         {
@@ -6723,6 +6723,11 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             const VkPhysicalDeviceShaderLongVectorPropertiesEXT& properties = info.queryShaderLongVectorProperties();
             DD_APPEND_PROPERTY(maxVectorComponents)
         }
+        if (info.support_VK_EXT_shader_split_barrier())
+        {
+            const VkPhysicalDeviceShaderSplitBarrierPropertiesEXT& properties = info.queryShaderSplitBarrierProperties();
+            DD_APPEND_PROPERTY(splitBarrierReservedSharedMemory)
+        }
         if (info.support_VK_EXT_subgroup_size_control())
         {
             const VkPhysicalDeviceSubgroupSizeControlPropertiesEXT& properties = info.querySubgroupSizeControlProperties();
@@ -6730,11 +6735,6 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             DD_APPEND_PROPERTY(maxSubgroupSize)
             DD_APPEND_PROPERTY(maxComputeWorkgroupSubgroups)
             DD_APPEND_PROPERTY(requiredSubgroupSizeStages)
-        }
-        if (info.support_VK_EXT_shader_split_barrier())
-        {
-            const VkPhysicalDeviceShaderSplitBarrierPropertiesEXT& properties = info.queryShaderSplitBarrierProperties();
-            DD_APPEND_PROPERTY(splitBarrierReservedSharedMemory)
         }
 
 #if ENABLE_VALIDATION_LAYER
