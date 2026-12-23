@@ -7,6 +7,22 @@
 #include <stdio.h>
 #include <string.h>
 
+static int test_synchronization2()
+{
+    ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
+
+    if (!vkdev->info.querySynchronization2Features().synchronization2)
+        return 0;
+
+    if (!vkdev->vkCmdPipelineBarrier2KHR || !vkdev->vkQueueSubmit2KHR)
+    {
+        fprintf(stderr, "test_synchronization2 failed missing entry points\n");
+        return -1;
+    }
+
+    return 0;
+}
+
 static int test_compile_spirv_module(const char* source, int expected, int comp_data_size = -1)
 {
     const int source_size = strlen(source);
@@ -28,19 +44,6 @@ static int test_compile_spirv_module(const char* source, int expected, int comp_
     if (ret != expected)
     {
         fprintf(stderr, "test_compile_spirv_module failed ret=%d expected=%d comp_data_size=%d source=%s\n", ret, expected, comp_data_size, source);
-        return -1;
-    }
-
-    return 0;
-}
-
-static int test_synchronization2()
-{
-    ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
-
-    if (vkdev->info.querySynchronization2Features().synchronization2 && (!vkdev->vkCmdPipelineBarrier2KHR || !vkdev->vkQueueSubmit2KHR))
-    {
-        fprintf(stderr, "missing synchronization2 entry points\n");
         return -1;
     }
 
@@ -81,8 +84,10 @@ int main()
     if (ncnn::get_gpu_count() == 0)
         return 0;
 
+    if (test_synchronization2() != 0)
+        return -1;
+
     return 0
-           || test_synchronization2()
            || test_compile_spirv_module_0()
            || test_compile_spirv_module_1();
 }

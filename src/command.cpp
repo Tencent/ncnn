@@ -50,10 +50,17 @@ static void cmd_pipeline_barrier(const VulkanDevice* vkdev, VkCommandBuffer comm
         barriers2[i].size = barriers[i].size;
     }
 
-    VkDependencyInfoKHR dependencyInfo = {};
+    VkDependencyInfoKHR dependencyInfo;
     dependencyInfo.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO_KHR;
+    dependencyInfo.pNext = 0;
+    dependencyInfo.dependencyFlags = 0;
+    dependencyInfo.memoryBarrierCount = 0;
+    dependencyInfo.pMemoryBarriers = 0;
     dependencyInfo.bufferMemoryBarrierCount = count;
     dependencyInfo.pBufferMemoryBarriers = barriers2;
+    dependencyInfo.imageMemoryBarrierCount = 0;
+    dependencyInfo.pImageMemoryBarriers = 0;
+
     vkdev->vkCmdPipelineBarrier2KHR(command_buffer, &dependencyInfo);
 }
 
@@ -87,10 +94,17 @@ static void cmd_pipeline_barrier(const VulkanDevice* vkdev, VkCommandBuffer comm
         barriers2[i].subresourceRange = barriers[i].subresourceRange;
     }
 
-    VkDependencyInfoKHR dependencyInfo = {};
+    VkDependencyInfoKHR dependencyInfo;
     dependencyInfo.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO_KHR;
+    dependencyInfo.pNext = 0;
+    dependencyInfo.dependencyFlags = 0;
+    dependencyInfo.memoryBarrierCount = 0;
+    dependencyInfo.pMemoryBarriers = 0;
+    dependencyInfo.bufferMemoryBarrierCount = 0;
+    dependencyInfo.pBufferMemoryBarriers = 0;
     dependencyInfo.imageMemoryBarrierCount = count;
     dependencyInfo.pImageMemoryBarriers = barriers2;
+
     vkdev->vkCmdPipelineBarrier2KHR(command_buffer, &dependencyInfo);
 }
 
@@ -100,10 +114,10 @@ static VkResult queue_submit(const VulkanDevice* vkdev, VkQueue queue, uint32_t 
     if (!vkdev->vkQueueSubmit2KHR || submit_count > 2)
         return vkQueueSubmit(queue, submit_count, submits, fence);
 
-    VkSubmitInfo2KHR submitInfos[2] = {};
-    VkCommandBufferSubmitInfoKHR commandBufferInfos[2] = {};
-    VkSemaphoreSubmitInfoKHR waits[2][4] = {};
-    VkSemaphoreSubmitInfoKHR signals[2][2] = {};
+    VkSubmitInfo2KHR submitInfos[2];
+    VkCommandBufferSubmitInfoKHR commandBufferInfos[2];
+    VkSemaphoreSubmitInfoKHR waits[2][4];
+    VkSemaphoreSubmitInfoKHR signals[2][2];
 
     for (uint32_t i = 0; i < submit_count; i++)
     {
@@ -114,30 +128,40 @@ static VkResult queue_submit(const VulkanDevice* vkdev, VkQueue queue, uint32_t 
         for (uint32_t j = 0; j < submit.waitSemaphoreCount; j++)
         {
             waits[i][j].sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO_KHR;
+            waits[i][j].pNext = 0;
             waits[i][j].semaphore = submit.pWaitSemaphores[j];
+            waits[i][j].value = 0;
             waits[i][j].stageMask = submit.pWaitDstStageMask[j];
+            waits[i][j].deviceIndex = 0;
         }
 
         if (submit.commandBufferCount)
         {
             commandBufferInfos[i].sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO_KHR;
+            commandBufferInfos[i].pNext = 0;
             commandBufferInfos[i].commandBuffer = submit.pCommandBuffers[0];
+            commandBufferInfos[i].deviceMask = 0;
         }
 
         for (uint32_t j = 0; j < submit.signalSemaphoreCount; j++)
         {
             signals[i][j].sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO_KHR;
+            signals[i][j].pNext = 0;
             signals[i][j].semaphore = submit.pSignalSemaphores[j];
+            signals[i][j].value = 0;
             signals[i][j].stageMask = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+            signals[i][j].deviceIndex = 0;
         }
 
         submitInfos[i].sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2_KHR;
+        submitInfos[i].pNext = 0;
+        submitInfos[i].flags = 0;
         submitInfos[i].waitSemaphoreInfoCount = submit.waitSemaphoreCount;
-        submitInfos[i].pWaitSemaphoreInfos = waits[i];
+        submitInfos[i].pWaitSemaphoreInfos = submit.waitSemaphoreCount ? waits[i] : 0;
         submitInfos[i].commandBufferInfoCount = submit.commandBufferCount;
-        submitInfos[i].pCommandBufferInfos = &commandBufferInfos[i];
+        submitInfos[i].pCommandBufferInfos = submit.commandBufferCount ? &commandBufferInfos[i] : 0;
         submitInfos[i].signalSemaphoreInfoCount = submit.signalSemaphoreCount;
-        submitInfos[i].pSignalSemaphoreInfos = signals[i];
+        submitInfos[i].pSignalSemaphoreInfos = submit.signalSemaphoreCount ? signals[i] : 0;
     }
 
     return vkdev->vkQueueSubmit2KHR(queue, submit_count, submitInfos, fence);
