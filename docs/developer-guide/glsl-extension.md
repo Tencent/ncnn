@@ -375,6 +375,34 @@ void main()
 }
 ```
 
+- give the compiler optimization hints (`VK_KHR_shader_expect_assume`)
+
+`ncnn_expect(val, expected)` returns `val` and tells the compiler which value is likely. In the example below, most invocations are in bounds. The bounds check still works for the last workgroup.
+
+`ncnn_assume(cond)` tells the compiler that `cond` is always true at this point. The host must ensure that `p.w` is positive before dispatch. A false assumption leads to undefined behavior.
+
+When the device exposes `VK_KHR_shader_expect_assume` with `shaderExpectAssume` enabled and glslang supports `GL_EXT_expect_assume` (14.1 or later), these macros expand to `expectEXT` and `assumeEXT`. Otherwise, `ncnn_expect` expands to `(val)` and `ncnn_assume` expands to nothing. Keep `expected` and `cond` free of side effects.
+
+```c
+layout (push_constant) uniform parameter
+{
+    uint w;
+    uint size;
+} p;
+
+layout (binding = 0) writeonly buffer top_blob { uint top_blob_data[]; };
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (ncnn_expect(i >= p.size, false))
+        return;
+
+    ncnn_assume(p.w > 0u);
+    top_blob_data[i] = i % p.w;
+}
+```
+
 # platform macros
 
 judge if the current platform is moltenvk, for enabling some platform-specific workaround

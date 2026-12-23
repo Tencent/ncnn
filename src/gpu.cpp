@@ -394,6 +394,7 @@ public:
     int support_VK_KHR_robustness2;
     int support_VK_KHR_sampler_ycbcr_conversion;
     int support_VK_KHR_shader_bfloat16;
+    int support_VK_KHR_shader_expect_assume;
     int support_VK_KHR_shader_float16_int8;
     int support_VK_KHR_shader_float_controls;
     int support_VK_KHR_shader_float_controls2;
@@ -447,6 +448,7 @@ public:
     VkPhysicalDeviceMaintenance4FeaturesKHR queryMaintenance4Features;
     VkPhysicalDeviceRobustness2FeaturesKHR queryRobustness2Features;
     VkPhysicalDeviceShaderBfloat16FeaturesKHR queryShaderBfloat16Features;
+    VkPhysicalDeviceShaderExpectAssumeFeaturesKHR queryShaderExpectAssumeFeatures;
     VkPhysicalDeviceShaderFloat8FeaturesEXT queryShaderFloat8Features;
     VkPhysicalDeviceShaderOCPMicroscalingTypesFeaturesEXT queryShaderOCPMicroscalingTypesFeatures;
     VkPhysicalDeviceShaderFloatControls2FeaturesKHR queryShaderFloatControls2Features;
@@ -790,6 +792,7 @@ int GpuInfoPrivate::query_extensions()
     support_VK_KHR_robustness2 = 0;
     support_VK_KHR_sampler_ycbcr_conversion = 0;
     support_VK_KHR_shader_bfloat16 = 0;
+    support_VK_KHR_shader_expect_assume = 0;
     support_VK_KHR_shader_float16_int8 = 0;
     support_VK_KHR_shader_float_controls = 0;
     support_VK_KHR_shader_float_controls2 = 0;
@@ -874,6 +877,8 @@ int GpuInfoPrivate::query_extensions()
             support_VK_KHR_sampler_ycbcr_conversion = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_shader_bfloat16") == 0)
             support_VK_KHR_shader_bfloat16 = exp.specVersion;
+        else if (strcmp(exp.extensionName, "VK_KHR_shader_expect_assume") == 0)
+            support_VK_KHR_shader_expect_assume = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_shader_float16_int8") == 0)
             support_VK_KHR_shader_float16_int8 = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_shader_float_controls") == 0)
@@ -979,6 +984,7 @@ int GpuInfoPrivate::query_extensions()
             support_VK_KHR_push_descriptor = 0;
             support_VK_KHR_robustness2 = 0;
             support_VK_KHR_shader_bfloat16 = 0;
+            support_VK_KHR_shader_expect_assume = 0;
             support_VK_KHR_shader_float16_int8 = 0;
             support_VK_KHR_shader_float_controls = 0;
             support_VK_KHR_shader_fma = 0;
@@ -1199,6 +1205,16 @@ void GpuInfoPrivate::query_extension_features()
     {
         queryShaderBfloat16Features.pNext = queryExtensionFeatures;
         queryExtensionFeatures = &queryShaderBfloat16Features;
+    }
+
+    // query shader expect assume
+    memset(&queryShaderExpectAssumeFeatures, 0, sizeof(queryShaderExpectAssumeFeatures));
+    queryShaderExpectAssumeFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_EXPECT_ASSUME_FEATURES_KHR;
+    queryShaderExpectAssumeFeatures.pNext = 0;
+    if (support_VK_KHR_shader_expect_assume)
+    {
+        queryShaderExpectAssumeFeatures.pNext = queryExtensionFeatures;
+        queryExtensionFeatures = &queryShaderExpectAssumeFeatures;
     }
 
     // query float8
@@ -2501,6 +2517,11 @@ int GpuInfo::support_VK_KHR_shader_bfloat16() const
     return d->support_VK_KHR_shader_bfloat16;
 }
 
+int GpuInfo::support_VK_KHR_shader_expect_assume() const
+{
+    return d->support_VK_KHR_shader_expect_assume;
+}
+
 int GpuInfo::support_VK_KHR_shader_float16_int8() const
 {
     return d->support_VK_KHR_shader_float16_int8;
@@ -2751,6 +2772,11 @@ const VkPhysicalDeviceSubgroupSizeControlFeaturesEXT& GpuInfo::querySubgroupSize
 const VkPhysicalDeviceShaderBfloat16FeaturesKHR& GpuInfo::queryShaderBfloat16Features() const
 {
     return d->queryShaderBfloat16Features;
+}
+
+const VkPhysicalDeviceShaderExpectAssumeFeaturesKHR& GpuInfo::queryShaderExpectAssumeFeatures() const
+{
+    return d->queryShaderExpectAssumeFeatures;
 }
 
 const VkPhysicalDeviceShaderFloat8FeaturesEXT& GpuInfo::queryShaderFloat8Features() const
@@ -4466,6 +4492,8 @@ VulkanDevice::VulkanDevice(int device_index)
         enabledExtensions.push_back("VK_KHR_sampler_ycbcr_conversion");
     if (info.support_VK_KHR_shader_bfloat16())
         enabledExtensions.push_back("VK_KHR_shader_bfloat16");
+    if (info.support_VK_KHR_shader_expect_assume())
+        enabledExtensions.push_back("VK_KHR_shader_expect_assume");
     if (info.support_VK_KHR_shader_float16_int8())
         enabledExtensions.push_back("VK_KHR_shader_float16_int8");
     if (info.support_VK_KHR_shader_float_controls())
@@ -6204,6 +6232,12 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
     const bool support_fp16_storage = info.support_fp16_storage();
     const bool support_shader_int64 = info.physicalDevicefeatures().shaderInt64;
     const bool support_shader_int16 = info.physicalDevicefeatures().shaderInt16;
+    bool support_shader_expect_assume = info.queryShaderExpectAssumeFeatures().shaderExpectAssume;
+#if NCNN_SYSTEM_GLSLANG
+    const glslang::Version version = glslang::GetVersion();
+    if (version.major < 14 || (version.major == 14 && version.minor < 1))
+        support_shader_expect_assume = false;
+#endif // NCNN_SYSTEM_GLSLANG
 
     if (opt.use_bf16_storage)
     {
@@ -6443,6 +6477,11 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             DD_APPEND_FEATURE(shaderBFloat16Type)
             DD_APPEND_FEATURE(shaderBFloat16DotProduct)
             DD_APPEND_FEATURE(shaderBFloat16CooperativeMatrix)
+        }
+        if (support_shader_expect_assume)
+        {
+            const VkPhysicalDeviceShaderExpectAssumeFeaturesKHR& features = info.queryShaderExpectAssumeFeatures();
+            DD_APPEND_FEATURE(shaderExpectAssume)
         }
         if (info.support_VK_EXT_shader_float8())
         {
@@ -6918,6 +6957,10 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
     if (opt.use_int8_arithmetic)
     {
         custom_exts += "#extension GL_EXT_shader_explicit_arithmetic_types_int8: require\n";
+    }
+    if (support_shader_expect_assume)
+    {
+        custom_exts += "#extension GL_EXT_expect_assume: require\n";
     }
 #if ENABLE_VALIDATION_LAYER
     {
