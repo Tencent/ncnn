@@ -1172,10 +1172,11 @@ void GpuInfoPrivate::query_extension_features()
     }
 
     // query shader expect assume
+    const bool support_VK_VERSION_1_4 = g_instance.instance_api_version >= VK_MAKE_VERSION(1, 4, 0) && physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 4, 0);
     memset(&queryShaderExpectAssumeFeatures, 0, sizeof(queryShaderExpectAssumeFeatures));
     queryShaderExpectAssumeFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_EXPECT_ASSUME_FEATURES_KHR;
     queryShaderExpectAssumeFeatures.pNext = 0;
-    if (support_VK_KHR_shader_expect_assume || (g_instance.instance_api_version >= VK_MAKE_VERSION(1, 4, 0) && physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 4, 0)))
+    if (support_VK_KHR_shader_expect_assume || support_VK_VERSION_1_4)
     {
         queryShaderExpectAssumeFeatures.pNext = queryExtensionFeatures;
         queryExtensionFeatures = &queryShaderExpectAssumeFeatures;
@@ -4289,6 +4290,7 @@ VulkanDevice::VulkanDevice(int device_index)
     try_create_gpu_instance();
 
     std::vector<const char*> enabledExtensions;
+    const bool support_VK_VERSION_1_4 = g_instance.instance_api_version >= VK_MAKE_VERSION(1, 4, 0) && info.api_version() >= VK_MAKE_VERSION(1, 4, 0);
     if (info.support_VK_KHR_8bit_storage())
         enabledExtensions.push_back("VK_KHR_8bit_storage");
     if (info.support_VK_KHR_16bit_storage())
@@ -4331,7 +4333,7 @@ VulkanDevice::VulkanDevice(int device_index)
         enabledExtensions.push_back("VK_KHR_sampler_ycbcr_conversion");
     if (info.support_VK_KHR_shader_bfloat16())
         enabledExtensions.push_back("VK_KHR_shader_bfloat16");
-    if (info.support_VK_KHR_shader_expect_assume() && (g_instance.instance_api_version < VK_MAKE_VERSION(1, 4, 0) || info.api_version() < VK_MAKE_VERSION(1, 4, 0)))
+    if (info.support_VK_KHR_shader_expect_assume() && !support_VK_VERSION_1_4)
         enabledExtensions.push_back("VK_KHR_shader_expect_assume");
     if (info.support_VK_KHR_shader_float16_int8())
         enabledExtensions.push_back("VK_KHR_shader_float16_int8");
@@ -6061,6 +6063,12 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
     const bool support_fp16_storage = info.support_fp16_storage();
     const bool support_shader_int64 = info.physicalDevicefeatures().shaderInt64;
     const bool support_shader_int16 = info.physicalDevicefeatures().shaderInt16;
+    bool support_shader_expect_assume = info.queryShaderExpectAssumeFeatures().shaderExpectAssume;
+#if NCNN_SYSTEM_GLSLANG
+    const glslang::Version version = glslang::GetVersion();
+    if (version.major < 14 || (version.major == 14 && version.minor < 1))
+        support_shader_expect_assume = false;
+#endif // NCNN_SYSTEM_GLSLANG
 
     if (opt.use_bf16_storage)
     {
@@ -6301,6 +6309,7 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             DD_APPEND_FEATURE(shaderBFloat16DotProduct)
             DD_APPEND_FEATURE(shaderBFloat16CooperativeMatrix)
         }
+        if (support_shader_expect_assume)
         {
             const VkPhysicalDeviceShaderExpectAssumeFeaturesKHR& features = info.queryShaderExpectAssumeFeatures();
             DD_APPEND_FEATURE(shaderExpectAssume)
@@ -6749,13 +6758,13 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
         custom_exts += "#extension GL_EXT_shader_8bit_storage: require\n";
         custom_exts += "#pragma use_storage_buffer\n";
     }
-    if (info.queryShaderExpectAssumeFeatures().shaderExpectAssume)
-    {
-        custom_exts += "#extension GL_EXT_expect_assume : enable\n";
-    }
     if (opt.use_int8_arithmetic)
     {
         custom_exts += "#extension GL_EXT_shader_explicit_arithmetic_types_int8: require\n";
+    }
+    if (support_shader_expect_assume)
+    {
+        custom_exts += "#extension GL_EXT_expect_assume: require\n";
     }
 #if ENABLE_VALIDATION_LAYER
     {

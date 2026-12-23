@@ -366,7 +366,7 @@ void main()
 
 `ncnn_assume(cond)` tells the compiler that `cond` is always true at this point. The host must ensure that `p.w` is positive before dispatch. A false assumption leads to undefined behavior.
 
-When `ncnn_shaderExpectAssume` is nonzero and the compiler defines `GL_EXT_expect_assume`, these macros expand to `expectEXT` and `assumeEXT`. Otherwise, `ncnn_expect` expands to `(val)` and `ncnn_assume` expands to nothing. Keep `expected` and `cond` free of side effects.
+When the device supports `shaderExpectAssume` and glslang supports `GL_EXT_expect_assume` (14.1 or later), these macros expand to `expectEXT` and `assumeEXT`. Otherwise, `ncnn_expect` expands to `(val)` and `ncnn_assume` expands to nothing. Keep `expected` and `cond` free of side effects.
 
 ```c
 layout (push_constant) uniform parameter

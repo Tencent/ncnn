@@ -34,6 +34,24 @@ static int test_compile_spirv_module(const char* source, int expected, int comp_
     return 0;
 }
 
+static int test_shader_expect_assume()
+{
+    const char* shader = "#version 450\n"
+                         "layout(local_size_x = 1) in;\n"
+                         "layout(push_constant) uniform parameter { uint w; uint size; } p;\n"
+                         "layout(binding = 0) writeonly buffer top_blob { uint top_blob_data[]; };\n"
+                         "void main()\n"
+                         "{\n"
+                         "    uint i = gl_GlobalInvocationID.x;\n"
+                         "    if (ncnn_expect(i >= p.size, false))\n"
+                         "        return;\n"
+                         "    ncnn_assume(p.w > 0u);\n"
+                         "    top_blob_data[i] = i % p.w;\n"
+                         "}\n";
+
+    return test_compile_spirv_module(shader, 0);
+}
+
 static int test_compile_spirv_module_0()
 {
     return 0
@@ -42,7 +60,6 @@ static int test_compile_spirv_module_0()
            || test_compile_spirv_module("#version 450\r\nlayout(local_size_x = 1) in;\r\nvoid main() {}", 0)
            || test_compile_spirv_module("#version 450\rlayout(local_size_x = 1) in;\rvoid main() {}", 0)
            || test_compile_spirv_module("// leading comment\n#version\t450\n \t\r\nlayout(local_size_x = 1) in;\nvoid main() {}", 0)
-           || test_compile_spirv_module("#version 450\nlayout(local_size_x = 1) in;\nvoid main() { uint i = gl_LocalInvocationIndex; ncnn_assume(i < 1u); if (ncnn_expect(i == 0u, true)) return; }", 0)
            || test_compile_spirv_module("#version 450\n", 0)
            || test_compile_spirv_module("#version 450\n \t\r\n", 0)
            || test_compile_spirv_module("#version 450\n   #error outside source", 0, 13);
@@ -70,6 +87,7 @@ int main()
         return 0;
 
     return 0
+           || test_shader_expect_assume()
            || test_compile_spirv_module_0()
            || test_compile_spirv_module_1();
 }

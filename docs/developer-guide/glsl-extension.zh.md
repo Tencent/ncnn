@@ -366,7 +366,7 @@ void main()
 
 `ncnn_assume(cond)` 告知编译器，执行到此处时 `cond` 一定为真。下例要求主机端在调度前保证 `p.w` 大于零。如果假设不成立，行为未定义。
 
-当 `ncnn_shaderExpectAssume` 非零且编译器预定义了 `GL_EXT_expect_assume` 时，这两个宏分别展开为 `expectEXT` 和 `assumeEXT`。否则，`ncnn_expect` 展开为 `(val)`，`ncnn_assume` 展开为空。请避免在 `expected` 和 `cond` 中使用有副作用的表达式。
+当设备支持 `shaderExpectAssume` 且 glslang 支持 `GL_EXT_expect_assume`（14.1 及以上版本）时，这两个宏分别展开为 `expectEXT` 和 `assumeEXT`。否则，`ncnn_expect` 展开为 `(val)`，`ncnn_assume` 展开为空。请避免在 `expected` 和 `cond` 中使用有副作用的表达式。
 
 ```c
 layout (push_constant) uniform parameter
