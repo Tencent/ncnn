@@ -453,9 +453,79 @@ static int run_sdpa_vulkan_step(ncnn::Net& net, ncnn::Mat& output, ncnn::VkMat& 
     return 0;
 }
 
-static int test_external_vulkan_kvcache()
+// Exercise the same extractor API with page-sized heads and a soft limit.
+static int test_sparse_vulkan_kvcache(ncnn::Net& net, ncnn::VkBlobAllocator& pool, const ncnn::Option& opt)
 {
-    ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
+    ncnn::VkBufferMemory* sparse_key = 0;
+    ncnn::VkBufferMemory* sparse_value = 0;
+    const int hints[] = {1024, 1024, 1, 1024}; // reuse, no spare capacity, forced dense
+    for (int run = 0; run < 4; run++)
+    {
+        if (run == 2)
+            pool.clear();
+        if (run == 3)
+            pool.set_sparse_kvcache(false);
+
+        ncnn::VkMat key, value;
+        ncnn::Mat expected(64, 1025, 2);
+        const int lengths[] = {1, 1, 256, 257, 512, 513, 769, 1024, 1025};
+        for (int i = 0; i < 9; i++)
+        {
+            const int past = key.h;
+            const int length = lengths[i];
+            ncnn::Mat input = RandomMat(64, length - past, 2);
+            for (int c = 0; c < 2; c++)
+                memcpy(expected.channel(c).row(past), input.channel(c).data, input.cstep * sizeof(float));
+
+            ncnn::VkCompute cmd(net.vulkan_device());
+            ncnn::VkMat x, next_key, next_value;
+            cmd.record_clone(input, x, opt);
+            ncnn::Extractor ex = net.create_extractor();
+            ex.set_kvcache_vkallocator(&pool);
+            ex.set_kvcache_max_seqlen_hint(hints[run]);
+            ex.set_blob_vkallocator(opt.blob_vkallocator);
+            ex.set_workspace_vkallocator(opt.workspace_vkallocator);
+            ex.set_staging_vkallocator(opt.staging_vkallocator);
+            if (ex.input("q", x) || ex.input("k", x) || ex.input("v", x)
+                    || (past && (ex.input("past_k", key) || ex.input("past_v", value)))
+                    || ex.extract("out_k", next_key, cmd) || ex.extract("out_v", next_value, cmd))
+                return -1;
+            if (i == 0)
+            {
+                // The next recording must recover unsubmitted page bindings.
+                if (cmd.reset() != 0)
+                    return -1;
+                continue;
+            }
+
+            ncnn::Mat actual;
+            cmd.record_clone(next_key, actual, opt);
+            if (cmd.submit_and_wait() || actual.empty() || actual.w != 64 || actual.h != length || actual.c != 2 || actual.elemsize != sizeof(float))
+                return -1;
+            if (!past && run == 0)
+            {
+                sparse_key = next_key.data->storage_type == 4 ? next_key.data : 0;
+                sparse_value = next_value.data->storage_type == 4 ? next_value.data : 0;
+            }
+            if (!past && run == 1 && ((sparse_key && next_key.data != sparse_key) || (sparse_value && next_value.data != sparse_value)))
+                return -1;
+            if (past && length <= hints[run] && (key.data != next_key.data || value.data != next_value.data))
+                return -1;
+            if ((run >= 2 || length > hints[run]) && (next_key.data->storage_type || next_value.data->storage_type))
+                return -1;
+            for (int c = 0; c < 2; c++)
+                if (memcmp(actual.channel(c).data, expected.channel(c).data, actual.cstep * sizeof(float)))
+                    return -1;
+            key = next_key;
+            value = next_value;
+        }
+    }
+    return 0;
+}
+
+static int test_external_vulkan_kvcache(int index)
+{
+    ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device(index);
     if (!vkdev)
         return 0;
 
@@ -508,16 +578,36 @@ static int test_external_vulkan_kvcache()
     key_cache.release();
     value_cache.release();
 
+    if (result == 0)
+    {
+        kvcache_vkallocator.clear();
+        ncnn::Option opt = net.opt;
+        opt.blob_vkallocator = opt.workspace_vkallocator = &blob_vkallocator;
+        opt.staging_vkallocator = &staging_vkallocator;
+        result = test_sparse_vulkan_kvcache(net, kvcache_vkallocator, opt);
+    }
+
     if (result != 0)
         fprintf(stderr, "test_external_vulkan_kvcache failed ret=%d\n", result);
 
     return result;
 }
 
+static int test_external_vulkan_kvcache()
+{
+    for (int i = 0; i < ncnn::get_gpu_count(); i++)
+        if (test_external_vulkan_kvcache(i) != 0)
+            return -1;
+    return 0;
+}
+
 #endif // NCNN_VULKAN
 
 int main()
 {
+#if NCNN_VULKAN && defined(_WIN32)
+    atexit(ncnn::destroy_gpu_instance);
+#endif
     return 0
            || test_extractor_kvcache()
            || test_kvcache_allocator_alias()

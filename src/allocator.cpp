@@ -356,6 +356,7 @@ VkAllocator::VkAllocator(const VulkanDevice* _vkdev)
     mappable = false;
     coherent = false;
     cached = false;
+    use_sparse_kvcache = false;
 }
 
 VkAllocator::~VkAllocator()
@@ -644,9 +645,12 @@ static void* fastMalloc_with_alignment(size_t size, size_t alignment)
 #endif
 }
 
+class VkSparseKVCache;
+
 class VkBlobAllocatorPrivate
 {
 public:
+    VkSparseKVCache* sparse;
     size_t block_size;
     size_t buffer_offset_alignment;
     size_t bind_memory_offset_alignment;
@@ -656,9 +660,331 @@ public:
     std::vector<VkDeviceMemory> image_memory_blocks;
 };
 
+struct VkSparseBlock : VkBufferMemory
+{
+    VkSparseBuffer* owner;
+    size_t reserved;
+};
+
+struct VkSparseBuffer
+{
+    VkSparseKVCache* pool;
+    VkBuffer buffer;
+    size_t stride;
+    std::vector<VkSparseBlock> blocks;
+    std::vector<VkSparseMemoryBind> pending;
+};
+
+class VkSparseKVCache
+{
+public:
+    static VkSparseKVCache* get(VkAllocator* base);
+    ~VkSparseKVCache();
+    VkSparseBlock* acquire(VkDeviceSize stride, int heads, VkDeviceSize used);
+    int grow(VkSparseBlock* block, size_t used, int heads);
+
+    VkBlobAllocator* allocator;
+    PFN_vkQueueBindSparse queue_bind;
+    VkDeviceSize page_size;
+    uint32_t memory_type_index;
+    uint64_t virtual_bytes;
+    std::vector<VkSparseBuffer*> buffers;
+    std::vector<VkDeviceMemory> slabs;
+    size_t slab_used;
+    size_t slab_size;
+};
+
+VkSparseKVCache* VkSparseKVCache::get(VkAllocator* base)
+{
+    if (!base->use_sparse_kvcache)
+        return 0;
+
+    VkBlobAllocator* allocator = static_cast<VkBlobAllocator*>(base);
+    VkSparseKVCache*& pool = allocator->d->sparse;
+    if (pool)
+        return pool;
+
+    const VulkanDevice* vkdev = allocator->vkdev;
+    const VkPhysicalDeviceFeatures& features = vkdev->info.physicalDevicefeatures();
+    PFN_vkQueueBindSparse bind = 0;
+    if (features.sparseBinding && features.sparseResidencyBuffer)
+    {
+        const uint32_t family = vkdev->info.compute_queue_family_index();
+        uint32_t count = family + 1;
+        std::vector<VkQueueFamilyProperties> queues(count);
+        vkGetPhysicalDeviceQueueFamilyProperties(vkdev->info.physicalDevice(), &count, queues.data());
+        if (family < count && (queues[family].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT))
+            bind = (PFN_vkQueueBindSparse)vkGetDeviceProcAddr(vkdev->vkdevice(), "vkQueueBindSparse");
+    }
+
+    if (!bind)
+    {
+        base->use_sparse_kvcache = false;
+        return 0;
+    }
+
+    pool = new VkSparseKVCache();
+    pool->allocator = allocator;
+    pool->queue_bind = bind;
+    return pool;
+}
+
+VkSparseKVCache::~VkSparseKVCache()
+{
+    VkDevice device = allocator->vkdev->vkdevice();
+    for (size_t i = 0; i < buffers.size(); i++)
+    {
+        vkDestroyBuffer(device, buffers[i]->buffer, 0);
+        delete buffers[i];
+    }
+    for (size_t i = 0; i < slabs.size(); i++)
+        vkFreeMemory(device, slabs[i], 0);
+}
+
+VkSparseBlock* VkSparseKVCache::acquire(VkDeviceSize stride, int heads, VkDeviceSize used)
+{
+    const VulkanDevice* vkdev = allocator->vkdev;
+    const VkPhysicalDeviceLimits& limits = vkdev->info.physicalDeviceProperties().limits;
+    // The 32-bit descriptor range also bounds the shader index for 16/32-bit elements.
+    if (memory_type_index == (uint32_t)-1 || stride % 16 || stride > limits.maxStorageBufferRange / heads)
+        return 0;
+
+    const size_t bytes = (size_t)stride * heads;
+    for (size_t i = 0; i < buffers.size(); i++)
+    {
+        VkSparseBuffer& buffer = *buffers[i];
+        if (buffer.stride != stride || buffer.blocks[0].capacity != bytes)
+            continue;
+        for (size_t j = 0; j < buffer.blocks.size(); j++)
+        {
+            if (buffer.blocks[j].refcount == 0)
+                return &buffer.blocks[j];
+        }
+    }
+
+    VkDeviceSize available = limits.sparseAddressSpaceSize - virtual_bytes;
+    if (vkdev->info.max_buffer_size())
+        available = std::min(available, vkdev->info.max_buffer_size());
+    if (bytes > available)
+        return 0;
+
+    if (page_size && (stride % page_size || stride - used < page_size))
+        return 0;
+
+    // A sparse page also satisfies the storage buffer offset alignment.
+    const VkDeviceSize budget = std::min(available, (VkDeviceSize)1024 * 1024 * 1024);
+    size_t slots = std::max((size_t)1, std::min((size_t)64, (size_t)(budget / bytes)));
+
+    VkBufferCreateInfo bufferCreateInfo = {};
+    bufferCreateInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bufferCreateInfo.flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT;
+    bufferCreateInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    bufferCreateInfo.size = bytes * slots;
+
+    VkBuffer buffer;
+    while (vkCreateBuffer(vkdev->vkdevice(), &bufferCreateInfo, 0, &buffer) != VK_SUCCESS)
+    {
+        if (slots == 1)
+            return 0;
+        slots = 1;
+        bufferCreateInfo.size = bytes;
+    }
+
+    // All sparse buffers in this pool use the same flags and usage, so
+    // their alignment and memory type bits are independent of buffer size.
+    if (!page_size)
+    {
+        VkMemoryRequirements memoryRequirements;
+        vkGetBufferMemoryRequirements(vkdev->vkdevice(), buffer, &memoryRequirements);
+        page_size = memoryRequirements.alignment;
+        memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, 0);
+        if (memory_type_index == (uint32_t)-1 || !page_size || stride % page_size || stride - used < page_size)
+        {
+            vkDestroyBuffer(vkdev->vkdevice(), buffer, 0);
+            return 0;
+        }
+    }
+
+    VkSparseBuffer* owner = new VkSparseBuffer;
+    owner->pool = this;
+    owner->buffer = buffer;
+    owner->stride = (size_t)stride;
+    // Size once. The VkMat refcounts point directly into these slots.
+    owner->blocks.resize(slots);
+    for (size_t i = 0; i < slots; i++)
+    {
+        VkSparseBlock& block = owner->blocks[i];
+        block.owner = owner;
+        block.buffer = buffer;
+        block.offset = i * bytes;
+        block.capacity = bytes;
+        block.memory_type_index = memory_type_index;
+        block.stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        block.storage_type = 4;
+    }
+    buffers.push_back(owner);
+    virtual_bytes += bufferCreateInfo.size;
+    return &owner->blocks[0];
+}
+
+// 0 prepared, 1 use normal capacity logic, negative error
+int prepare_sparse_kvcache(const VkMat& cache, VkMat& out, int length, int heads, int width, size_t elemsize, int elempack, const Option& opt)
+{
+    VkAllocator* allocator = opt.kvcache_vkallocator;
+    const bool first = cache.empty();
+    if (!allocator || (!first && (cache.allocator != allocator || cache.data->storage_type != 4)))
+        return 1;
+
+    const VkDeviceSize row_size = (VkDeviceSize)width * elemsize;
+    const VkDeviceSize used = row_size * length;
+    VkSparseBlock* block = 0;
+    const int hint = opt.kvcache_max_seqlen_hint;
+    int capacity = hint > 0 ? hint : 32768;
+    if (first)
+    {
+        if (length <= 0 || heads <= 0 || width <= 0 || elempack != 1 || (elemsize != 2 && elemsize != 4) || capacity <= length)
+            return 1;
+
+        VkSparseKVCache* pool = VkSparseKVCache::get(allocator);
+        if (!pool)
+            return 1;
+
+        // Only reduce the default reservation. An explicit hint fixes the head stride.
+        for (; capacity > length; capacity /= 2)
+        {
+            block = pool->acquire(row_size * capacity, heads, used);
+            if (block || hint > 0 || capacity == 8192)
+                break;
+        }
+        if (!block)
+            return 1;
+    }
+    else
+    {
+        block = static_cast<VkSparseBlock*>(cache.data);
+        if (length <= 0 || width <= 0 || cache.w != width || cache.c != heads || cache.elemsize != elemsize || cache.elempack != elempack)
+            return -1;
+        if (used > block->owner->stride)
+            return 1;
+    }
+
+    if (used > block->reserved && block->owner->pool->grow(block, (size_t)used, heads) != 0)
+        return first ? 1 : -100;
+
+    if (first)
+    {
+        out = VkMat(width, capacity, heads, block, elemsize, elempack, allocator);
+        out.refcount = &block->refcount;
+        *out.refcount = 1;
+    }
+    else
+    {
+        out = cache;
+    }
+    out.h = length;
+    return 0;
+}
+
+int VkSparseKVCache::grow(VkSparseBlock* block, size_t used, int heads)
+{
+    VkSparseBuffer* buffer = block->owner;
+    const size_t target = round_up(used, (size_t)page_size);
+    size_t chunk = target - block->reserved;
+    const size_t bytes = chunk * heads;
+    if (bytes > slab_size - slab_used)
+    {
+        const VkDeviceSize max_alloc = allocator->vkdev->info.max_memory_allocation_size();
+        if (max_alloc && bytes > max_alloc)
+            return -100;
+        size_t size = std::max(bytes, allocator->d->block_size);
+        if (max_alloc && size > max_alloc)
+            size = bytes;
+        VkDeviceMemory mem = allocator->allocate_memory(size, memory_type_index);
+        if (!mem)
+            return -100;
+        slabs.push_back(mem);
+        slab_used = 0;
+        slab_size = size;
+    }
+
+    // Stagger adjacent KV slots across page boundaries. Bind two pages per
+    // head in one range only when the extra page fits in the current slab.
+    const size_t slot = block - buffer->blocks.data();
+    if (block->reserved && chunk == page_size && target < buffer->stride
+            && bytes <= (slab_size - slab_used) / 2 && (slot + target / chunk) % 2 == 1)
+        chunk *= 2;
+
+    const size_t first = buffer->pending.size();
+    buffer->pending.resize(first + heads);
+    for (int h = 0; h < heads; h++)
+    {
+        VkSparseMemoryBind& range = buffer->pending[first + h];
+        range.resourceOffset = block->offset + h * buffer->stride + block->reserved;
+        range.size = chunk;
+        range.memory = slabs.back();
+        range.memoryOffset = slab_used + h * chunk;
+    }
+    slab_used += chunk * heads;
+    block->reserved += chunk;
+    return 0;
+}
+
+void record_sparse_binding(const VkBufferMemory* ptr, std::vector<VkSparseBuffer*>& pending)
+{
+    VkSparseBuffer* buffer = static_cast<const VkSparseBlock*>(ptr)->owner;
+    if (buffer->pending.empty())
+        return;
+    for (size_t i = pending.size(); i > 0; i--)
+        if (pending[i - 1] == buffer)
+            return;
+
+    pending.push_back(buffer);
+}
+
+int submit_sparse_bindings(const VulkanDevice* vkdev, VkFence fence, std::vector<VkSparseBuffer*>& pending)
+{
+    std::vector<VkSparseBufferMemoryBindInfo> groups(pending.size());
+    VkBindSparseInfo bindInfo = {};
+    bindInfo.sType = VK_STRUCTURE_TYPE_BIND_SPARSE_INFO;
+    bindInfo.pBufferBinds = groups.data();
+    for (size_t i = 0; i < pending.size(); i++)
+    {
+        const VkSparseBuffer* buffer = pending[i];
+        if (buffer->pending.empty())
+            continue;
+
+        VkSparseBufferMemoryBindInfo& group = groups[bindInfo.bufferBindCount++];
+        group.buffer = buffer->buffer;
+        group.bindCount = (uint32_t)buffer->pending.size();
+        group.pBinds = buffer->pending.data();
+    }
+
+    if (bindInfo.bufferBindCount)
+    {
+        // Reuse the compute fence before the command buffer is submitted.
+        if (vkResetFences(vkdev->vkdevice(), 1, &fence) != VK_SUCCESS)
+            return -1;
+        const uint32_t family = vkdev->info.compute_queue_family_index();
+        VkQueue queue = vkdev->acquire_queue(family);
+        if (!queue)
+            return -1;
+        VkResult ret = pending[0]->pool->queue_bind(queue, 1, &bindInfo, fence);
+        vkdev->reclaim_queue(family, queue);
+        if (ret != VK_SUCCESS || vkWaitForFences(vkdev->vkdevice(), 1, &fence, VK_TRUE, (uint64_t)-1) != VK_SUCCESS)
+            return -1;
+    }
+
+    for (size_t i = 0; i < pending.size(); i++)
+        pending[i]->pending.clear();
+    pending.clear();
+    return 0;
+}
+
 VkBlobAllocator::VkBlobAllocator(const VulkanDevice* _vkdev, size_t preferred_block_size)
     : VkAllocator(_vkdev), d(new VkBlobAllocatorPrivate)
 {
+    use_sparse_kvcache = true;
+    d->sparse = 0;
     d->buffer_offset_alignment = vkdev->info.buffer_offset_alignment();
     d->bind_memory_offset_alignment = vkdev->info.buffer_image_granularity();
 
@@ -702,6 +1028,9 @@ void VkBlobAllocator::clear()
 {
     //     NCNN_LOGE("VkBlobAllocator %lu", buffer_blocks.size());
 
+    delete d->sparse;
+    d->sparse = 0;
+
     for (size_t i = 0; i < d->buffer_blocks.size(); i++)
     {
         VkBufferMemory* ptr = d->buffer_blocks[i];
@@ -741,6 +1070,11 @@ void VkBlobAllocator::clear()
     d->image_memory_blocks.clear();
 
     d->image_memory_budgets.clear();
+}
+
+void VkBlobAllocator::set_sparse_kvcache(bool enable)
+{
+    use_sparse_kvcache = enable;
 }
 
 VkBufferMemory* VkBlobAllocator::fastMalloc(size_t size)
@@ -886,6 +1220,10 @@ VkBufferMemory* VkBlobAllocator::fastMalloc(size_t size)
 void VkBlobAllocator::fastFree(VkBufferMemory* ptr)
 {
     //     NCNN_LOGE("VkBlobAllocator F %p +%lu %lu", ptr->buffer, ptr->offset, ptr->capacity);
+
+    // Sparse blocks stay in the pool and are reused when refcount reaches zero.
+    if (ptr->storage_type == 4)
+        return;
 
     const int buffer_block_count = d->buffer_blocks.size();
 

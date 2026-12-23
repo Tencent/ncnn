@@ -523,6 +523,10 @@ int SDPA_vulkan::create_or_grow_kvcache(const VkMat& cache, VkMat& new_cache, in
         return 0;
     }
 
+    int ret = prepare_sparse_kvcache(cache, new_cache, new_seqlen, num_kv_head, head_dim, elemsize, elempack, opt);
+    if (ret <= 0)
+        return ret;
+
     VkAllocator* allocator = opt.kvcache_vkallocator ? opt.kvcache_vkallocator : opt.blob_vkallocator;
     if (opt.kvcache_vkallocator && !cache.empty() && cache.allocator == allocator)
     {
