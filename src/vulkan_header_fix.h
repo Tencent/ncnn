@@ -1185,6 +1185,117 @@ typedef PFN_vkGetBufferOpaqueCaptureAddress PFN_vkGetBufferOpaqueCaptureAddressK
 typedef PFN_vkGetDeviceMemoryOpaqueCaptureAddress PFN_vkGetDeviceMemoryOpaqueCaptureAddressKHR;
 #endif // VK_KHR_buffer_device_address
 
+#if !defined(VK_KHR_copy_memory_indirect) && !defined(VK_KHR_device_address_commands)
+typedef struct VkStridedDeviceAddressRangeKHR
+{
+    VkDeviceAddress address;
+    VkDeviceSize size;
+    VkDeviceSize stride;
+} VkStridedDeviceAddressRangeKHR;
+#endif // !VK_KHR_copy_memory_indirect && !VK_KHR_device_address_commands
+
+#ifndef VK_KHR_copy_memory_indirect
+#define VK_KHR_copy_memory_indirect                                           1
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COPY_MEMORY_INDIRECT_FEATURES_KHR   (VkStructureType)1000549000
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COPY_MEMORY_INDIRECT_PROPERTIES_KHR (VkStructureType)1000426001
+#define VK_STRUCTURE_TYPE_COPY_MEMORY_INDIRECT_INFO_KHR                       (VkStructureType)1000549002
+#define VK_STRUCTURE_TYPE_COPY_MEMORY_TO_IMAGE_INDIRECT_INFO_KHR              (VkStructureType)1000549003
+static const VkFormatFeatureFlagBits2 VK_FORMAT_FEATURE_2_COPY_IMAGE_INDIRECT_DST_BIT_KHR = 0x800000000000000ULL;
+typedef enum VkAddressCopyFlagBitsKHR
+{
+    VK_ADDRESS_COPY_DEVICE_LOCAL_BIT_KHR = 0x00000001,
+    VK_ADDRESS_COPY_SPARSE_BIT_KHR = 0x00000002,
+    VK_ADDRESS_COPY_PROTECTED_BIT_KHR = 0x00000004,
+    VK_ADDRESS_COPY_FLAG_BITS_MAX_ENUM_KHR = 0x7FFFFFFF
+} VkAddressCopyFlagBitsKHR;
+typedef VkFlags VkAddressCopyFlagsKHR;
+typedef struct VkCopyMemoryIndirectCommandKHR
+{
+    VkDeviceAddress srcAddress;
+    VkDeviceAddress dstAddress;
+    VkDeviceSize size;
+} VkCopyMemoryIndirectCommandKHR;
+typedef struct VkCopyMemoryIndirectInfoKHR
+{
+    VkStructureType sType;
+    const void* pNext;
+    VkAddressCopyFlagsKHR srcCopyFlags;
+    VkAddressCopyFlagsKHR dstCopyFlags;
+    uint32_t copyCount;
+    VkStridedDeviceAddressRangeKHR copyAddressRange;
+} VkCopyMemoryIndirectInfoKHR;
+typedef struct VkCopyMemoryToImageIndirectCommandKHR
+{
+    VkDeviceAddress srcAddress;
+    uint32_t bufferRowLength;
+    uint32_t bufferImageHeight;
+    VkImageSubresourceLayers imageSubresource;
+    VkOffset3D imageOffset;
+    VkExtent3D imageExtent;
+} VkCopyMemoryToImageIndirectCommandKHR;
+typedef struct VkCopyMemoryToImageIndirectInfoKHR
+{
+    VkStructureType sType;
+    const void* pNext;
+    VkAddressCopyFlagsKHR srcCopyFlags;
+    uint32_t copyCount;
+    VkStridedDeviceAddressRangeKHR copyAddressRange;
+    VkImage dstImage;
+    VkImageLayout dstImageLayout;
+    const VkImageSubresourceLayers* pImageSubresources;
+} VkCopyMemoryToImageIndirectInfoKHR;
+typedef struct VkPhysicalDeviceCopyMemoryIndirectFeaturesKHR
+{
+    VkStructureType sType;
+    void* pNext;
+    VkBool32 indirectMemoryCopy;
+    VkBool32 indirectMemoryToImageCopy;
+} VkPhysicalDeviceCopyMemoryIndirectFeaturesKHR;
+typedef struct VkPhysicalDeviceCopyMemoryIndirectPropertiesKHR
+{
+    VkStructureType sType;
+    void* pNext;
+    VkQueueFlags supportedQueues;
+} VkPhysicalDeviceCopyMemoryIndirectPropertiesKHR;
+typedef void(VKAPI_PTR* PFN_vkCmdCopyMemoryIndirectKHR)(VkCommandBuffer commandBuffer, const VkCopyMemoryIndirectInfoKHR* pCopyMemoryIndirectInfo);
+typedef void(VKAPI_PTR* PFN_vkCmdCopyMemoryToImageIndirectKHR)(VkCommandBuffer commandBuffer, const VkCopyMemoryToImageIndirectInfoKHR* pCopyMemoryToImageIndirectInfo);
+#endif // VK_KHR_copy_memory_indirect
+
+#ifndef VK_NV_copy_memory_indirect
+#define VK_NV_copy_memory_indirect                                           1
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COPY_MEMORY_INDIRECT_FEATURES_NV   (VkStructureType)1000426000
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COPY_MEMORY_INDIRECT_PROPERTIES_NV (VkStructureType)1000426001
+typedef struct VkCopyMemoryIndirectCommandNV
+{
+    VkDeviceAddress srcAddress;
+    VkDeviceAddress dstAddress;
+    VkDeviceSize size;
+} VkCopyMemoryIndirectCommandNV;
+typedef struct VkCopyMemoryToImageIndirectCommandNV
+{
+    VkDeviceAddress srcAddress;
+    uint32_t bufferRowLength;
+    uint32_t bufferImageHeight;
+    VkImageSubresourceLayers imageSubresource;
+    VkOffset3D imageOffset;
+    VkExtent3D imageExtent;
+} VkCopyMemoryToImageIndirectCommandNV;
+typedef struct VkPhysicalDeviceCopyMemoryIndirectFeaturesNV
+{
+    VkStructureType sType;
+    void* pNext;
+    VkBool32 indirectCopy;
+} VkPhysicalDeviceCopyMemoryIndirectFeaturesNV;
+typedef struct VkPhysicalDeviceCopyMemoryIndirectPropertiesNV
+{
+    VkStructureType sType;
+    void* pNext;
+    VkQueueFlags supportedQueues;
+} VkPhysicalDeviceCopyMemoryIndirectPropertiesNV;
+typedef void(VKAPI_PTR* PFN_vkCmdCopyMemoryIndirectNV)(VkCommandBuffer commandBuffer, VkDeviceAddress copyBufferAddress, uint32_t copyCount, uint32_t stride);
+typedef void(VKAPI_PTR* PFN_vkCmdCopyMemoryToImageIndirectNV)(VkCommandBuffer commandBuffer, VkDeviceAddress copyBufferAddress, uint32_t copyCount, uint32_t stride, VkImage dstImage, VkImageLayout dstImageLayout, const VkImageSubresourceLayers* pImageSubresources);
+#endif // VK_NV_copy_memory_indirect
+
 #ifndef VK_KHR_portability_enumeration
 #define VK_KHR_portability_enumeration 1
 typedef enum VkInstanceCreateFlagBits
@@ -1829,116 +1940,5 @@ typedef struct VkPhysicalDeviceExternalMemoryHostPropertiesEXT
 } VkPhysicalDeviceExternalMemoryHostPropertiesEXT;
 typedef VkResult(VKAPI_PTR* PFN_vkGetMemoryHostPointerPropertiesEXT)(VkDevice device, VkExternalMemoryHandleTypeFlagBits handleType, const void* pHostPointer, VkMemoryHostPointerPropertiesEXT* pMemoryHostPointerProperties);
 #endif // VK_EXT_external_memory_host
-
-#if !defined(VK_KHR_copy_memory_indirect) && !defined(VK_KHR_device_address_commands)
-typedef struct VkStridedDeviceAddressRangeKHR
-{
-    VkDeviceAddress address;
-    VkDeviceSize size;
-    VkDeviceSize stride;
-} VkStridedDeviceAddressRangeKHR;
-#endif // !VK_KHR_copy_memory_indirect && !VK_KHR_device_address_commands
-
-#ifndef VK_KHR_copy_memory_indirect
-#define VK_KHR_copy_memory_indirect                                           1
-#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COPY_MEMORY_INDIRECT_FEATURES_KHR   (VkStructureType)1000549000
-#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COPY_MEMORY_INDIRECT_PROPERTIES_KHR (VkStructureType)1000426001
-#define VK_STRUCTURE_TYPE_COPY_MEMORY_INDIRECT_INFO_KHR                       (VkStructureType)1000549002
-#define VK_STRUCTURE_TYPE_COPY_MEMORY_TO_IMAGE_INDIRECT_INFO_KHR              (VkStructureType)1000549003
-static const VkFormatFeatureFlagBits2 VK_FORMAT_FEATURE_2_COPY_IMAGE_INDIRECT_DST_BIT_KHR = 0x800000000000000ULL;
-typedef enum VkAddressCopyFlagBitsKHR
-{
-    VK_ADDRESS_COPY_DEVICE_LOCAL_BIT_KHR = 0x00000001,
-    VK_ADDRESS_COPY_SPARSE_BIT_KHR = 0x00000002,
-    VK_ADDRESS_COPY_PROTECTED_BIT_KHR = 0x00000004,
-    VK_ADDRESS_COPY_FLAG_BITS_MAX_ENUM_KHR = 0x7FFFFFFF
-} VkAddressCopyFlagBitsKHR;
-typedef VkFlags VkAddressCopyFlagsKHR;
-typedef struct VkCopyMemoryIndirectCommandKHR
-{
-    VkDeviceAddress srcAddress;
-    VkDeviceAddress dstAddress;
-    VkDeviceSize size;
-} VkCopyMemoryIndirectCommandKHR;
-typedef struct VkCopyMemoryIndirectInfoKHR
-{
-    VkStructureType sType;
-    const void* pNext;
-    VkAddressCopyFlagsKHR srcCopyFlags;
-    VkAddressCopyFlagsKHR dstCopyFlags;
-    uint32_t copyCount;
-    VkStridedDeviceAddressRangeKHR copyAddressRange;
-} VkCopyMemoryIndirectInfoKHR;
-typedef struct VkCopyMemoryToImageIndirectCommandKHR
-{
-    VkDeviceAddress srcAddress;
-    uint32_t bufferRowLength;
-    uint32_t bufferImageHeight;
-    VkImageSubresourceLayers imageSubresource;
-    VkOffset3D imageOffset;
-    VkExtent3D imageExtent;
-} VkCopyMemoryToImageIndirectCommandKHR;
-typedef struct VkCopyMemoryToImageIndirectInfoKHR
-{
-    VkStructureType sType;
-    const void* pNext;
-    VkAddressCopyFlagsKHR srcCopyFlags;
-    uint32_t copyCount;
-    VkStridedDeviceAddressRangeKHR copyAddressRange;
-    VkImage dstImage;
-    VkImageLayout dstImageLayout;
-    const VkImageSubresourceLayers* pImageSubresources;
-} VkCopyMemoryToImageIndirectInfoKHR;
-typedef struct VkPhysicalDeviceCopyMemoryIndirectFeaturesKHR
-{
-    VkStructureType sType;
-    void* pNext;
-    VkBool32 indirectMemoryCopy;
-    VkBool32 indirectMemoryToImageCopy;
-} VkPhysicalDeviceCopyMemoryIndirectFeaturesKHR;
-typedef struct VkPhysicalDeviceCopyMemoryIndirectPropertiesKHR
-{
-    VkStructureType sType;
-    void* pNext;
-    VkQueueFlags supportedQueues;
-} VkPhysicalDeviceCopyMemoryIndirectPropertiesKHR;
-typedef void(VKAPI_PTR* PFN_vkCmdCopyMemoryIndirectKHR)(VkCommandBuffer commandBuffer, const VkCopyMemoryIndirectInfoKHR* pCopyMemoryIndirectInfo);
-typedef void(VKAPI_PTR* PFN_vkCmdCopyMemoryToImageIndirectKHR)(VkCommandBuffer commandBuffer, const VkCopyMemoryToImageIndirectInfoKHR* pCopyMemoryToImageIndirectInfo);
-#endif // VK_KHR_copy_memory_indirect
-
-#ifndef VK_NV_copy_memory_indirect
-#define VK_NV_copy_memory_indirect                                           1
-#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COPY_MEMORY_INDIRECT_FEATURES_NV   (VkStructureType)1000426000
-#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COPY_MEMORY_INDIRECT_PROPERTIES_NV (VkStructureType)1000426001
-typedef struct VkCopyMemoryIndirectCommandNV
-{
-    VkDeviceAddress srcAddress;
-    VkDeviceAddress dstAddress;
-    VkDeviceSize size;
-} VkCopyMemoryIndirectCommandNV;
-typedef struct VkCopyMemoryToImageIndirectCommandNV
-{
-    VkDeviceAddress srcAddress;
-    uint32_t bufferRowLength;
-    uint32_t bufferImageHeight;
-    VkImageSubresourceLayers imageSubresource;
-    VkOffset3D imageOffset;
-    VkExtent3D imageExtent;
-} VkCopyMemoryToImageIndirectCommandNV;
-typedef struct VkPhysicalDeviceCopyMemoryIndirectFeaturesNV
-{
-    VkStructureType sType;
-    void* pNext;
-    VkBool32 indirectCopy;
-} VkPhysicalDeviceCopyMemoryIndirectFeaturesNV;
-typedef struct VkPhysicalDeviceCopyMemoryIndirectPropertiesNV
-{
-    VkStructureType sType;
-    void* pNext;
-    VkQueueFlags supportedQueues;
-} VkPhysicalDeviceCopyMemoryIndirectPropertiesNV;
-typedef void(VKAPI_PTR* PFN_vkCmdCopyMemoryIndirectNV)(VkCommandBuffer commandBuffer, VkDeviceAddress copyBufferAddress, uint32_t copyCount, uint32_t stride);
-typedef void(VKAPI_PTR* PFN_vkCmdCopyMemoryToImageIndirectNV)(VkCommandBuffer commandBuffer, VkDeviceAddress copyBufferAddress, uint32_t copyCount, uint32_t stride, VkImage dstImage, VkImageLayout dstImageLayout, const VkImageSubresourceLayers* pImageSubresources);
-#endif // VK_NV_copy_memory_indirect
 
 #endif // NCNN_VULKAN_HEADER_FIX_H

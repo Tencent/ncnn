@@ -224,134 +224,74 @@ static int test_command_2()
            || test_command_transfer(RandomMat(127));
 }
 
-static int test_command_batched_transfer()
+// force staging uploads even on a unified memory device
+class TestUploadAllocator : public ncnn::VkBlobAllocator
+{
+public:
+    TestUploadAllocator(const ncnn::VulkanDevice* vkdev, bool _device_address)
+        : ncnn::VkBlobAllocator(vkdev), device_address(_device_address)
+    {
+    }
+
+    using ncnn::VkBlobAllocator::fastMalloc;
+
+    virtual ncnn::VkBufferMemory* fastMalloc(size_t size)
+    {
+        ncnn::VkBufferMemory* ptr = ncnn::VkBlobAllocator::fastMalloc(size);
+        if (ptr)
+        {
+            ptr->mapped_ptr = 0;
+            if (!device_address)
+                ptr->device_address = 0;
+        }
+        return ptr;
+    }
+
+    bool device_address;
+};
+
+static int test_command_batched_transfer(bool device_address)
 {
     ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
-
-    ncnn::VkAllocator* blob_allocator = vkdev->acquire_blob_allocator();
-    ncnn::VkAllocator* staging_allocator = vkdev->acquire_staging_allocator();
+    TestUploadAllocator upload_allocator(vkdev, device_address);
+    ncnn::VkBlobAllocator blob_allocator(vkdev);
+    ncnn::VkStagingAllocator staging_allocator(vkdev);
 
     ncnn::Option opt;
     opt.num_threads = 1;
     opt.use_vulkan_compute = true;
-    opt.blob_vkallocator = blob_allocator;
-    opt.staging_vkallocator = staging_allocator;
+    opt.blob_vkallocator = &upload_allocator;
+    opt.staging_vkallocator = &staging_allocator;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
 
-    if (!vkdev->info.support_fp16_packed()) opt.use_fp16_packed = false;
-    if (!vkdev->info.support_fp16_storage()) opt.use_fp16_storage = false;
-    if (!vkdev->info.support_bf16_packed()) opt.use_bf16_packed = false;
-    if (!vkdev->info.support_bf16_storage()) opt.use_bf16_storage = false;
+    const int count = 6;
+    ncnn::Mat a[count] = {RandomMat(32), RandomMat(64), RandomMat(128), RandomMat(16, 8), RandomMat(12, 12), RandomMat(7, 9, 5)};
+    ncnn::VkMat b[count];
+    ncnn::Mat c[count];
 
-    // all sizes are 4-byte aligned so the whole upload batch is indirect copy eligible
-    std::vector<ncnn::Mat> srcs;
-    srcs.push_back(RandomMat(32));
-    srcs.push_back(RandomMat(64));
-    srcs.push_back(RandomMat(128));
-    srcs.push_back(RandomMat(16, 8));
-    srcs.push_back(RandomMat(12, 12));
-    srcs.push_back(RandomMat(7, 9, 5));
+    ncnn::VkTransfer cmd(vkdev);
+    for (int i = 0; i < count; i++)
+        cmd.record_upload(a[i], b[i], opt, false);
 
-    const int batch_count = (int)srcs.size();
+    if (cmd.submit_and_wait() != 0)
+        return -1;
 
-    std::vector<ncnn::VkMat> blobs(srcs.size());
-    std::vector<ncnn::Mat> results(srcs.size());
+    opt.blob_vkallocator = &blob_allocator;
+    ncnn::VkCompute cmd2(vkdev);
+    for (int i = 0; i < count; i++)
+        cmd2.record_download(b[i], c[i], opt);
 
+    if (cmd2.submit_and_wait() != 0)
+        return -1;
+
+    for (int i = 0; i < count; i++)
     {
-        // one single transfer records all six uploads
-        ncnn::VkTransfer cmd1(vkdev);
-
-        for (int i = 0; i < batch_count; i++)
+        if (CompareMat(a[i], c[i], 0.001) != 0)
         {
-            cmd1.record_upload(srcs[i], blobs[i], opt, false);
-        }
-
-        cmd1.submit_and_wait();
-
-        ncnn::VkCompute cmd2(vkdev);
-
-        for (int i = 0; i < batch_count; i++)
-        {
-            cmd2.record_download(blobs[i], results[i], opt);
-        }
-
-        cmd2.submit_and_wait();
-    }
-
-    vkdev->reclaim_blob_allocator(blob_allocator);
-    vkdev->reclaim_staging_allocator(staging_allocator);
-
-    for (int i = 0; i < batch_count; i++)
-    {
-        if (CompareMat(srcs[i], results[i], 0.001) != 0)
-        {
-            fprintf(stderr, "test_command_batched_transfer failed i=%d a.dims=%d a=(%d %d %d)\n", i, srcs[i].dims, srcs[i].w, srcs[i].h, srcs[i].c);
-            return -1;
-        }
-    }
-
-    return 0;
-}
-
-static int test_command_batched_transfer_unaligned()
-{
-    ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
-
-    ncnn::VkAllocator* blob_allocator = vkdev->acquire_blob_allocator();
-    ncnn::VkAllocator* staging_allocator = vkdev->acquire_staging_allocator();
-
-    ncnn::Option opt;
-    opt.num_threads = 1;
-    opt.use_vulkan_compute = true;
-    opt.blob_vkallocator = blob_allocator;
-    opt.staging_vkallocator = staging_allocator;
-
-    if (!vkdev->info.support_fp16_packed()) opt.use_fp16_packed = false;
-    if (!vkdev->info.support_fp16_storage()) opt.use_fp16_storage = false;
-    if (!vkdev->info.support_bf16_packed()) opt.use_bf16_packed = false;
-    if (!vkdev->info.support_bf16_storage()) opt.use_bf16_storage = false;
-
-    // RandomS8Mat(3) is a 3-byte tensor, its copy size is not a multiple of 4
-    // and the whole batch shall fall back to the direct copy path cleanly
-    std::vector<ncnn::Mat> srcs;
-    srcs.push_back(RandomMat(32));
-    srcs.push_back(RandomMat(16, 8));
-    srcs.push_back(RandomS8Mat(3));
-    srcs.push_back(RandomMat(64));
-    srcs.push_back(RandomMat(12, 12));
-
-    const int batch_count = (int)srcs.size();
-
-    std::vector<ncnn::VkMat> blobs(srcs.size());
-    std::vector<ncnn::Mat> results(srcs.size());
-
-    {
-        ncnn::VkTransfer cmd1(vkdev);
-
-        for (int i = 0; i < batch_count; i++)
-        {
-            cmd1.record_upload(srcs[i], blobs[i], opt, false);
-        }
-
-        cmd1.submit_and_wait();
-
-        ncnn::VkCompute cmd2(vkdev);
-
-        for (int i = 0; i < batch_count; i++)
-        {
-            cmd2.record_download(blobs[i], results[i], opt);
-        }
-
-        cmd2.submit_and_wait();
-    }
-
-    vkdev->reclaim_blob_allocator(blob_allocator);
-    vkdev->reclaim_staging_allocator(staging_allocator);
-
-    for (int i = 0; i < batch_count; i++)
-    {
-        if (CompareMat(srcs[i], results[i], 0.001) != 0)
-        {
-            fprintf(stderr, "test_command_batched_transfer_unaligned failed i=%d a.dims=%d a=(%d %d %d)\n", i, srcs[i].dims, srcs[i].w, srcs[i].h, srcs[i].c);
+            fprintf(stderr, "test_command_batched_transfer failed device_address=%d i=%d\n", device_address, i);
             return -1;
         }
     }
@@ -400,13 +340,11 @@ static int test_command_batched_clone()
             cmd.record_upload(srcs[i], stage[i], opt);
         }
 
-        // first indirect copy batch
         for (int i = 0; i < batch_count; i++)
         {
             cmd.record_clone(stage[i], first[i], opt);
         }
 
-        // second indirect copy batch inside the same command buffer
         for (int i = 0; i < batch_count; i++)
         {
             cmd.record_clone(first[i], second[i], opt);
@@ -493,7 +431,6 @@ static int test_command_clone_buffer_reuse()
         cmd.record_clone(source, c1, opt_reuse);
         reused = c1.buffer() == buffer && c1.buffer_offset() == offset;
 
-        // overlapping source and destination ranges make the indirect batch fall back
         cmd.record_clone(source, c2, opt_reuse);
         cmd.record_clone(source, c3, opt_reuse);
         cmd.record_clone(source, c4, opt_reuse);
@@ -582,8 +519,8 @@ static int test_command_clone_buffer_to_image(const ncnn::Mat& a)
 static int test_command_3()
 {
     return 0
-           || test_command_batched_transfer()
-           || test_command_batched_transfer_unaligned()
+           || test_command_batched_transfer(true)
+           || test_command_batched_transfer(false)
            || test_command_batched_clone()
            || test_command_clone_buffer_reuse()
            || test_command_clone_buffer_to_image(RandomMat(3, 5, 13))

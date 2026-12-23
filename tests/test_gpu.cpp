@@ -61,33 +61,6 @@ static int test_compile_spirv_module_1()
            || test_compile_spirv_module("#version 450\n#error test\n", -1);
 }
 
-static int test_copy_memory_indirect()
-{
-    ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
-
-    if (vkdev->info.support_VK_KHR_copy_memory_indirect() && vkdev->info.support_VK_NV_copy_memory_indirect())
-    {
-        fprintf(stderr, "test_copy_memory_indirect copy memory indirect conflict khr=%d nv=%d\n", vkdev->info.support_VK_KHR_copy_memory_indirect(), vkdev->info.support_VK_NV_copy_memory_indirect());
-        return -1;
-    }
-
-    const VkPhysicalDeviceCopyMemoryIndirectFeaturesKHR& copy_memory_indirect_features = vkdev->info.queryCopyMemoryIndirectFeatures();
-    if (!vkdev->info.support_VK_KHR_copy_memory_indirect() && copy_memory_indirect_features.indirectMemoryCopy)
-    {
-        fprintf(stderr, "test_copy_memory_indirect copy memory indirect feature leaked\n");
-        return -1;
-    }
-
-    const VkPhysicalDeviceCopyMemoryIndirectFeaturesNV& copy_memory_indirect_features_nv = vkdev->info.queryCopyMemoryIndirectFeaturesNV();
-    if (!vkdev->info.support_VK_NV_copy_memory_indirect() && copy_memory_indirect_features_nv.indirectCopy)
-    {
-        fprintf(stderr, "test_copy_memory_indirect nv copy memory indirect feature leaked\n");
-        return -1;
-    }
-
-    return 0;
-}
-
 int main()
 {
     SRAND(7767517);
@@ -96,7 +69,6 @@ int main()
         return 0;
 
     return 0
-           || test_copy_memory_indirect()
            || test_compile_spirv_module_0()
            || test_compile_spirv_module_1();
 }

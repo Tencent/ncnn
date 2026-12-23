@@ -260,6 +260,8 @@ public:
     uint32_t compute_queue_family_index() const;
     uint32_t transfer_queue_family_index() const;
 
+    VkQueueFlags compute_queue_flags() const;
+    VkQueueFlags transfer_queue_flags() const;
     uint32_t compute_queue_count() const;
     uint32_t transfer_queue_count() const;
 

@@ -8,502 +8,13 @@
 #include "option.h"
 #include "pipeline.h"
 
+#include <limits.h>
+
 namespace ncnn {
 
 static inline bool is_deferred_buffer(const VkBufferMemory* memory)
 {
     return memory && memory->storage_type != 0;
-}
-
-static VkDeviceAddress get_buffer_device_address(const VulkanDevice* vkdev, VkBuffer buffer, size_t offset)
-{
-    if (!vkdev->vkGetBufferDeviceAddressKHR || !vkdev->info.queryBufferDeviceAddressFeatures().bufferDeviceAddress || !buffer)
-        return 0;
-
-    VkBufferDeviceAddressInfoKHR info;
-    info.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO_KHR;
-    info.pNext = 0;
-    info.buffer = buffer;
-
-    const VkDeviceAddress base = vkdev->vkGetBufferDeviceAddressKHR(vkdev->vkdevice(), &info);
-    if (base == 0 || (uint64_t)offset > (uint64_t)-1 - (uint64_t)base)
-        return 0;
-
-    return base + (VkDeviceAddress)offset;
-}
-
-static VkQueueFlags query_queue_family_flags(const VulkanDevice* vkdev, uint32_t queue_family_index)
-{
-    uint32_t queue_family_property_count = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties(vkdev->info.physicalDevice(), &queue_family_property_count, 0);
-    if (queue_family_property_count == 0 || queue_family_index >= queue_family_property_count)
-        return 0;
-
-    std::vector<VkQueueFamilyProperties> queue_family_properties(queue_family_property_count);
-    vkGetPhysicalDeviceQueueFamilyProperties(vkdev->info.physicalDevice(), &queue_family_property_count, &queue_family_properties[0]);
-
-    return queue_family_properties[queue_family_index].queueFlags;
-}
-
-static bool ranges_overlap(uint64_t a, uint64_t size_a, uint64_t b, uint64_t size_b)
-{
-    return a < b + size_b && b < a + size_a;
-}
-
-// host visible staging storage for indirect copy command arrays
-class IndirectCopyBufferPool
-{
-public:
-    struct Chunk
-    {
-        VkBuffer buffer;
-        VkDeviceMemory memory;
-        void* mapped_ptr;
-        VkDeviceAddress device_address;
-        size_t capacity;
-        bool coherent;
-    };
-
-    IndirectCopyBufferPool()
-    {
-        cursor = 0;
-        clear_chunk(active);
-    }
-
-    void clear_chunk(Chunk& chunk)
-    {
-        chunk.buffer = 0;
-        chunk.memory = 0;
-        chunk.mapped_ptr = 0;
-        chunk.device_address = 0;
-        chunk.capacity = 0;
-        chunk.coherent = true;
-    }
-
-    void destroy_chunk(const VulkanDevice* vkdev, Chunk& chunk)
-    {
-        if (chunk.buffer == 0 && chunk.memory == 0)
-        {
-            clear_chunk(chunk);
-            return;
-        }
-
-        if (chunk.mapped_ptr)
-        {
-            vkUnmapMemory(vkdev->vkdevice(), chunk.memory);
-        }
-        if (chunk.buffer)
-        {
-            vkDestroyBuffer(vkdev->vkdevice(), chunk.buffer, 0);
-        }
-        if (chunk.memory)
-        {
-            vkFreeMemory(vkdev->vkdevice(), chunk.memory, 0);
-        }
-
-        clear_chunk(chunk);
-    }
-
-    bool allocate_bytes(const VulkanDevice* vkdev, size_t bytes, size_t alignment, VkBuffer& out_buffer, size_t& out_offset, VkDeviceAddress& out_address, void*& out_ptr, bool& out_coherent, VkDeviceMemory& out_memory)
-    {
-        if (bytes == 0)
-            return false;
-
-        if (alignment < 4)
-            alignment = 4;
-
-        const size_t aligned_cursor = alignSize(cursor, (int)alignment);
-
-        if (active.buffer == 0 || aligned_cursor + bytes > active.capacity)
-        {
-            // the previous chunk may still be read by a submitted command
-            if (active.buffer != 0)
-            {
-                retired.push_back(active);
-                clear_chunk(active);
-            }
-
-            Chunk chunk;
-            clear_chunk(chunk);
-            chunk.capacity = std::max((size_t)4096, alignSize(bytes, 4096));
-
-            VkBufferCreateInfo bufferCreateInfo;
-            bufferCreateInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-            bufferCreateInfo.pNext = 0;
-            bufferCreateInfo.flags = 0;
-            bufferCreateInfo.size = chunk.capacity;
-            bufferCreateInfo.usage = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-            bufferCreateInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-            bufferCreateInfo.queueFamilyIndexCount = 0;
-            bufferCreateInfo.pQueueFamilyIndices = 0;
-
-            VkResult ret = vkCreateBuffer(vkdev->vkdevice(), &bufferCreateInfo, 0, &chunk.buffer);
-            if (ret != VK_SUCCESS)
-            {
-                NCNN_LOGE("vkCreateBuffer failed %d", ret);
-                return false;
-            }
-
-            VkMemoryRequirements memoryRequirements;
-            vkGetBufferMemoryRequirements(vkdev->vkdevice(), chunk.buffer, &memoryRequirements);
-
-            uint32_t memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-            if (memory_type_index == (uint32_t)-1)
-                memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 0, 0);
-            if (memory_type_index == (uint32_t)-1)
-            {
-                NCNN_LOGE("no host visible memory type for the indirect copy buffer");
-                destroy_chunk(vkdev, chunk);
-                return false;
-            }
-
-            VkMemoryAllocateFlagsInfoKHR memoryAllocateFlagsInfo;
-            memoryAllocateFlagsInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO_KHR;
-            memoryAllocateFlagsInfo.pNext = 0;
-            memoryAllocateFlagsInfo.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT_KHR;
-            memoryAllocateFlagsInfo.deviceMask = 0;
-
-            VkMemoryAllocateInfo memoryAllocateInfo;
-            memoryAllocateInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-            memoryAllocateInfo.pNext = &memoryAllocateFlagsInfo;
-            memoryAllocateInfo.allocationSize = memoryRequirements.size;
-            memoryAllocateInfo.memoryTypeIndex = memory_type_index;
-
-            ret = vkAllocateMemory(vkdev->vkdevice(), &memoryAllocateInfo, 0, &chunk.memory);
-            if (ret != VK_SUCCESS)
-            {
-                NCNN_LOGE("vkAllocateMemory failed %d", ret);
-                destroy_chunk(vkdev, chunk);
-                return false;
-            }
-
-            ret = vkBindBufferMemory(vkdev->vkdevice(), chunk.buffer, chunk.memory, 0);
-            if (ret != VK_SUCCESS)
-            {
-                NCNN_LOGE("vkBindBufferMemory failed %d", ret);
-                destroy_chunk(vkdev, chunk);
-                return false;
-            }
-
-            ret = vkMapMemory(vkdev->vkdevice(), chunk.memory, 0, VK_WHOLE_SIZE, 0, &chunk.mapped_ptr);
-            if (ret != VK_SUCCESS)
-            {
-                NCNN_LOGE("vkMapMemory failed %d", ret);
-                chunk.mapped_ptr = 0;
-                destroy_chunk(vkdev, chunk);
-                return false;
-            }
-
-            chunk.coherent = vkdev->is_coherent(memory_type_index);
-            chunk.device_address = get_buffer_device_address(vkdev, chunk.buffer, 0);
-            if (chunk.device_address == 0 || chunk.device_address % 4 != 0)
-            {
-                destroy_chunk(vkdev, chunk);
-                return false;
-            }
-
-            active = chunk;
-            cursor = 0;
-        }
-
-        const size_t offset = alignSize(cursor, (int)alignment);
-        if (offset + bytes > active.capacity)
-            return false;
-
-        cursor = offset + bytes;
-
-        out_buffer = active.buffer;
-        out_offset = offset;
-        out_address = active.device_address + (VkDeviceAddress)offset;
-        out_ptr = (unsigned char*)active.mapped_ptr + offset;
-        out_coherent = active.coherent;
-        out_memory = active.memory;
-
-        return true;
-    }
-
-    void flush_range(const VulkanDevice* vkdev, VkDeviceMemory memory, size_t offset, size_t size, size_t capacity, bool coherent) const
-    {
-        if (coherent || memory == 0 || size == 0)
-            return;
-
-        const size_t atom = vkdev->info.non_coherent_atom_size();
-        if (atom == 0)
-            return;
-
-        VkMappedMemoryRange mappedMemoryRange;
-        mappedMemoryRange.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
-        mappedMemoryRange.pNext = 0;
-        mappedMemoryRange.memory = memory;
-        mappedMemoryRange.offset = offset / atom * atom;
-        if (alignSize(offset + size, (int)atom) >= capacity)
-            mappedMemoryRange.size = VK_WHOLE_SIZE;
-        else
-            mappedMemoryRange.size = alignSize(offset + size, (int)atom) - mappedMemoryRange.offset;
-
-        VkResult ret = vkFlushMappedMemoryRanges(vkdev->vkdevice(), 1, &mappedMemoryRange);
-        if (ret != VK_SUCCESS)
-        {
-            NCNN_LOGE("vkFlushMappedMemoryRanges failed %d", ret);
-        }
-    }
-
-    void reset(const VulkanDevice* vkdev)
-    {
-        cursor = 0;
-
-        for (size_t i = 0; i < retired.size(); i++)
-        {
-            destroy_chunk(vkdev, retired[i]);
-        }
-        retired.clear();
-    }
-
-    void destroy(const VulkanDevice* vkdev)
-    {
-        reset(vkdev);
-        destroy_chunk(vkdev, active);
-    }
-
-    Chunk active;
-    std::vector<Chunk> retired;
-    size_t cursor;
-};
-
-// synchronize the host written command array with the indirect copy stage reading it
-static void cmd_indirect_copy_descriptor_barrier(VkCommandBuffer command_buffer, VkBuffer buffer, size_t offset, size_t size)
-{
-    VkBufferMemoryBarrier barrier;
-    barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-    barrier.pNext = 0;
-    barrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.buffer = buffer;
-    barrier.offset = offset;
-    barrier.size = size;
-
-    vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, 0, 1, &barrier, 0, 0);
-}
-
-struct IndirectBufferCopyItem
-{
-    VkBuffer src;
-    size_t src_offset;
-    VkBuffer dst;
-    size_t dst_offset;
-    size_t size;
-};
-
-// batching small copies through the indirect path only pays off above a few copies
-#define NCNN_INDIRECT_COPY_BATCH_THRESHOLD 4
-
-static bool try_record_indirect_buffer_copies(const VulkanDevice* vkdev, VkCommandBuffer command_buffer, VkQueueFlags queue_flags, IndirectCopyBufferPool& pool, const std::vector<IndirectBufferCopyItem>& items)
-{
-    if (items.size() < NCNN_INDIRECT_COPY_BATCH_THRESHOLD)
-        return false;
-
-    const bool use_khr = vkdev->vkCmdCopyMemoryIndirectKHR != 0 && vkdev->info.support_VK_KHR_copy_memory_indirect() && vkdev->info.queryCopyMemoryIndirectFeatures().indirectMemoryCopy;
-    const bool use_nv = !use_khr && vkdev->vkCmdCopyMemoryIndirectNV != 0 && vkdev->info.support_VK_NV_copy_memory_indirect() && vkdev->info.queryCopyMemoryIndirectFeaturesNV().indirectCopy;
-    if (!use_khr && !use_nv)
-        return false;
-
-    // VUID-vkCmdCopyMemoryIndirectKHR-commandBuffer-10936
-    if ((queue_flags & vkdev->info.queryCopyMemoryIndirectProperties().supportedQueues) == 0)
-        return false;
-
-    const size_t command_count = items.size();
-    std::vector<VkCopyMemoryIndirectCommandKHR> commands(command_count);
-
-    for (size_t i = 0; i < command_count; i++)
-    {
-        const IndirectBufferCopyItem& item = items[i];
-        if (item.size == 0 || item.size % 4 != 0)
-            return false;
-
-        const VkDeviceAddress src_address = get_buffer_device_address(vkdev, item.src, item.src_offset);
-        const VkDeviceAddress dst_address = get_buffer_device_address(vkdev, item.dst, item.dst_offset);
-        if (src_address == 0 || dst_address == 0)
-            return false;
-        if (src_address % 4 != 0 || dst_address % 4 != 0)
-            return false;
-        if ((uint64_t)src_address > (uint64_t)-1 - (uint64_t)item.size)
-            return false;
-        if ((uint64_t)dst_address > (uint64_t)-1 - (uint64_t)item.size)
-            return false;
-
-        commands[i].srcAddress = src_address;
-        commands[i].dstAddress = dst_address;
-        commands[i].size = (VkDeviceSize)item.size;
-    }
-
-    // VUID-VkCopyMemoryIndirectInfoKHR-copyAddressRange-10945
-    for (size_t i = 0; i < command_count; i++)
-    {
-        for (size_t j = 0; j < command_count; j++)
-        {
-            if (ranges_overlap(commands[i].srcAddress, commands[i].size, commands[j].dstAddress, commands[j].size))
-                return false;
-            if (i < j && ranges_overlap(commands[i].dstAddress, commands[i].size, commands[j].dstAddress, commands[j].size))
-                return false;
-        }
-    }
-
-    const size_t commands_size = command_count * sizeof(VkCopyMemoryIndirectCommandKHR);
-
-    VkBuffer descriptor_buffer;
-    size_t descriptor_offset;
-    VkDeviceAddress descriptor_address;
-    void* descriptor_ptr;
-    bool descriptor_coherent;
-    VkDeviceMemory descriptor_memory;
-    if (!pool.allocate_bytes(vkdev, commands_size, 16, descriptor_buffer, descriptor_offset, descriptor_address, descriptor_ptr, descriptor_coherent, descriptor_memory))
-        return false;
-
-    if ((uint64_t)descriptor_address % 4 != 0)
-        return false;
-
-    memcpy(descriptor_ptr, &commands[0], commands_size);
-    pool.flush_range(vkdev, descriptor_memory, descriptor_offset, commands_size, pool.active.capacity, descriptor_coherent);
-
-    cmd_indirect_copy_descriptor_barrier(command_buffer, descriptor_buffer, descriptor_offset, commands_size);
-
-    if (use_khr)
-    {
-        VkCopyMemoryIndirectInfoKHR info;
-        info.sType = VK_STRUCTURE_TYPE_COPY_MEMORY_INDIRECT_INFO_KHR;
-        info.pNext = 0;
-        info.srcCopyFlags = 0;
-        info.dstCopyFlags = 0;
-        info.copyCount = (uint32_t)command_count;
-        info.copyAddressRange.address = descriptor_address;
-        info.copyAddressRange.size = (VkDeviceSize)commands_size;
-        info.copyAddressRange.stride = (VkDeviceSize)sizeof(VkCopyMemoryIndirectCommandKHR);
-
-        vkdev->vkCmdCopyMemoryIndirectKHR(command_buffer, &info);
-    }
-    else
-    {
-        vkdev->vkCmdCopyMemoryIndirectNV(command_buffer, descriptor_address, (uint32_t)command_count, (uint32_t)sizeof(VkCopyMemoryIndirectCommandNV));
-    }
-
-    return true;
-}
-
-static bool try_record_indirect_buffer_to_image_copy(const VulkanDevice* vkdev, VkCommandBuffer command_buffer, VkQueueFlags queue_flags, IndirectCopyBufferPool& pool, VkBuffer src_buffer, VkImage dst_image, VkFormat dst_format, size_t dst_elemsize, uint32_t dst_depth, VkImageLayout dst_layout, uint32_t region_count, const VkBufferImageCopy* regions)
-{
-    if (region_count < NCNN_INDIRECT_COPY_BATCH_THRESHOLD)
-        return false;
-
-    if (vkdev->vkCmdCopyMemoryToImageIndirectKHR == 0 || !vkdev->info.support_VK_KHR_copy_memory_indirect() || !vkdev->info.queryCopyMemoryIndirectFeatures().indirectMemoryToImageCopy)
-        return false;
-
-    if ((queue_flags & vkdev->info.queryCopyMemoryIndirectProperties().supportedQueues) == 0)
-        return false;
-
-    if (vkGetPhysicalDeviceFormatProperties2KHR == 0)
-        return false;
-
-    // VK_FORMAT_FEATURE_2_COPY_IMAGE_INDIRECT_DST_BIT_KHR lives in the 64bit feature set
-    VkFormatProperties3KHR formatProperties3;
-    memset(&formatProperties3, 0, sizeof(formatProperties3));
-    formatProperties3.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3_KHR;
-    formatProperties3.pNext = 0;
-
-    VkFormatProperties2KHR formatProperties2;
-    memset(&formatProperties2, 0, sizeof(formatProperties2));
-    formatProperties2.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2_KHR;
-    formatProperties2.pNext = &formatProperties3;
-
-    vkGetPhysicalDeviceFormatProperties2KHR(vkdev->info.physicalDevice(), dst_format, &formatProperties2);
-
-    const VkFormatFeatureFlags2 required_format_features = VK_FORMAT_FEATURE_2_COPY_IMAGE_INDIRECT_DST_BIT_KHR | VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT_KHR;
-    if ((formatProperties3.optimalTilingFeatures & required_format_features) != required_format_features)
-        return false;
-
-    const VkDeviceAddress src_base = get_buffer_device_address(vkdev, src_buffer, 0);
-    if (src_base == 0)
-        return false;
-
-    const size_t src_align = dst_elemsize > 4 ? dst_elemsize : (size_t)4;
-
-    std::vector<VkCopyMemoryToImageIndirectCommandKHR> commands(region_count);
-    std::vector<VkImageSubresourceLayers> subresources(region_count);
-
-    for (uint32_t i = 0; i < region_count; i++)
-    {
-        const VkBufferImageCopy& region = regions[i];
-        if ((uint64_t)region.bufferOffset > (uint64_t)-1 - (uint64_t)src_base)
-            return false;
-
-        const VkDeviceAddress src_address = src_base + region.bufferOffset;
-        if (src_address % src_align != 0)
-            return false;
-
-        if (region.imageOffset.z < 0 || region.imageExtent.depth == 0 || (uint32_t)region.imageOffset.z + region.imageExtent.depth > dst_depth)
-            return false;
-
-        // VkImageMat allocates VK_IMAGE_TYPE_3D images, where vkCmdCopyMemoryToImageIndirectKHR
-        // requires the starting slice and slice count in imageSubresource.baseArrayLayer/layerCount
-        VkImageSubresourceLayers subresource = region.imageSubresource;
-        subresource.baseArrayLayer = (uint32_t)region.imageOffset.z;
-        subresource.layerCount = region.imageExtent.depth;
-
-        commands[i].srcAddress = src_address;
-        commands[i].bufferRowLength = region.bufferRowLength;
-        commands[i].bufferImageHeight = region.bufferImageHeight;
-        commands[i].imageSubresource = subresource;
-        commands[i].imageOffset = region.imageOffset;
-        commands[i].imageExtent = region.imageExtent;
-
-        subresources[i] = subresource;
-    }
-
-    const size_t commands_size = (size_t)region_count * sizeof(VkCopyMemoryToImageIndirectCommandKHR);
-
-    VkBuffer descriptor_buffer;
-    size_t descriptor_offset;
-    VkDeviceAddress descriptor_address;
-    void* descriptor_ptr;
-    bool descriptor_coherent;
-    VkDeviceMemory descriptor_memory;
-    if (!pool.allocate_bytes(vkdev, commands_size, 16, descriptor_buffer, descriptor_offset, descriptor_address, descriptor_ptr, descriptor_coherent, descriptor_memory))
-        return false;
-
-    if ((uint64_t)descriptor_address % 4 != 0)
-        return false;
-
-    memcpy(descriptor_ptr, &commands[0], commands_size);
-    pool.flush_range(vkdev, descriptor_memory, descriptor_offset, commands_size, pool.active.capacity, descriptor_coherent);
-
-    cmd_indirect_copy_descriptor_barrier(command_buffer, descriptor_buffer, descriptor_offset, commands_size);
-
-    VkCopyMemoryToImageIndirectInfoKHR info;
-    info.sType = VK_STRUCTURE_TYPE_COPY_MEMORY_TO_IMAGE_INDIRECT_INFO_KHR;
-    info.pNext = 0;
-    info.srcCopyFlags = 0;
-    info.copyCount = region_count;
-    info.copyAddressRange.address = descriptor_address;
-    info.copyAddressRange.size = (VkDeviceSize)commands_size;
-    info.copyAddressRange.stride = (VkDeviceSize)sizeof(VkCopyMemoryToImageIndirectCommandKHR);
-    info.dstImage = dst_image;
-    info.dstImageLayout = dst_layout;
-    info.pImageSubresources = &subresources[0];
-
-    vkdev->vkCmdCopyMemoryToImageIndirectKHR(command_buffer, &info);
-
-    // ensure all indirect 3D image slice writes complete before subsequent copy or shader reads
-    {
-        VkMemoryBarrier memoryBarrier;
-        memoryBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-        memoryBarrier.pNext = 0;
-        memoryBarrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-        memoryBarrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-        vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &memoryBarrier, 0, 0, 0, 0);
-    }
-
-    return true;
 }
 
 class VkComputeWeightAllocator : public VkBlobAllocator
@@ -523,6 +34,252 @@ public:
         return VkBlobAllocator::fastMalloc(alignSize(size, alignment));
     }
 };
+
+struct BufferCopy
+{
+    VkBuffer src;
+    VkBuffer dst;
+    VkBufferCopy region;
+    VkDeviceAddress src_address;
+    VkDeviceAddress dst_address;
+};
+
+static inline BufferCopy make_buffer_copy(const VkMat& src, const VkMat& dst, size_t size)
+{
+    BufferCopy copy;
+    copy.src = src.buffer();
+    copy.dst = dst.buffer();
+    copy.region.srcOffset = src.buffer_offset();
+    copy.region.dstOffset = dst.buffer_offset();
+    copy.region.size = size;
+    copy.src_address = src.data->device_address;
+    copy.dst_address = dst.data->device_address;
+    return copy;
+}
+
+struct BufferToImageCopy
+{
+    VkBuffer src;
+    VkDeviceAddress src_address;
+    VkImage dst;
+    VkFormat format;
+    size_t elemsize;
+    uint32_t region_count;
+    const VkBufferImageCopy* regions;
+};
+
+struct CopyRange
+{
+    VkDeviceAddress begin;
+    VkDeviceAddress end;
+    bool write;
+};
+
+static int compare_copy_range(const void* a, const void* b)
+{
+    const CopyRange* x = (const CopyRange*)a;
+    const CopyRange* y = (const CopyRange*)b;
+    return x->begin < y->begin ? -1 : x->begin > y->begin;
+}
+
+// keep command arrays alive until the corresponding fence signals
+class IndirectCopy : public VkStagingAllocator
+{
+public:
+    explicit IndirectCopy(const VulkanDevice* vkdev)
+        : VkStagingAllocator(vkdev)
+    {
+    }
+
+    void reset()
+    {
+        buffers.clear();
+    }
+
+    bool support_buffer_copy(VkQueueFlags flags) const
+    {
+        return (flags & vkdev->info.queryCopyMemoryIndirectProperties().supportedQueues)
+               && ((vkdev->vkCmdCopyMemoryIndirectKHR && vkdev->info.queryCopyMemoryIndirectFeatures().indirectMemoryCopy)
+                   || (vkdev->vkCmdCopyMemoryIndirectNV && vkdev->info.queryCopyMemoryIndirectFeaturesNV().indirectCopy));
+    }
+
+    void record_copies(VkCommandBuffer command_buffer, VkQueueFlags flags, const std::vector<BufferCopy>& copies)
+    {
+        if (support_buffer_copy(flags) && record_buffer_copy(command_buffer, copies))
+            return;
+
+        for (size_t i = 0; i < copies.size(); i++)
+            vkCmdCopyBuffer(command_buffer, copies[i].src, copies[i].dst, 1, &copies[i].region);
+    }
+
+    void record_image_copy(VkCommandBuffer command_buffer, const BufferToImageCopy& copy)
+    {
+        if (!record_buffer_to_image(command_buffer, copy))
+            vkCmdCopyBufferToImage(command_buffer, copy.src, copy.dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copy.region_count, copy.regions);
+    }
+
+private:
+    bool record_buffer_copy(VkCommandBuffer command_buffer, const std::vector<BufferCopy>& copies);
+    bool record_buffer_to_image(VkCommandBuffer command_buffer, const BufferToImageCopy& copy);
+
+    std::vector<VkMat> buffers;
+};
+
+bool IndirectCopy::record_buffer_copy(VkCommandBuffer command_buffer, const std::vector<BufferCopy>& copies)
+{
+    if (copies.size() < 4 || copies.size() > (size_t)INT_MAX / sizeof(VkCopyMemoryIndirectCommandKHR))
+        return false;
+
+    const uint32_t count = (uint32_t)copies.size();
+    std::vector<CopyRange> ranges(count * 2);
+    for (uint32_t i = 0; i < count; i++)
+    {
+        const BufferCopy& copy = copies[i];
+        if (!copy.src_address || !copy.dst_address || !copy.region.size || copy.region.size % 4 != 0)
+            return false;
+
+        CopyRange& src = ranges[i * 2];
+        src.begin = copy.src_address + copy.region.srcOffset;
+        src.end = src.begin + copy.region.size;
+        src.write = false;
+
+        CopyRange& dst = ranges[i * 2 + 1];
+        dst.begin = copy.dst_address + copy.region.dstOffset;
+        dst.end = dst.begin + copy.region.size;
+        dst.write = true;
+
+        if (src.begin % 4 || dst.begin % 4 || src.begin < copy.src_address || dst.begin < copy.dst_address || src.end < src.begin || dst.end < dst.begin)
+            return false;
+    }
+
+    // sources may overlap each other, destinations must be disjoint from all other ranges
+    qsort(&ranges[0], ranges.size(), sizeof(CopyRange), compare_copy_range);
+    VkDeviceAddress read_end = 0;
+    VkDeviceAddress write_end = 0;
+    for (size_t i = 0; i < ranges.size(); i++)
+    {
+        const CopyRange& r = ranges[i];
+        if (r.begin < write_end || (r.write && r.begin < read_end))
+            return false;
+
+        if (r.write)
+            write_end = r.end;
+        else
+            read_end = std::max(read_end, r.end);
+    }
+
+    VkMat buffer(count, sizeof(VkCopyMemoryIndirectCommandKHR), this);
+    if (buffer.empty() || !buffer.data->device_address || buffer.data->device_address % 4)
+        return false;
+
+    VkCopyMemoryIndirectCommandKHR* commands = (VkCopyMemoryIndirectCommandKHR*)buffer.mapped_ptr();
+    for (uint32_t i = 0; i < count; i++)
+    {
+        const BufferCopy& copy = copies[i];
+        commands[i].srcAddress = copy.src_address + copy.region.srcOffset;
+        commands[i].dstAddress = copy.dst_address + copy.region.dstOffset;
+        commands[i].size = copy.region.size;
+    }
+
+    if (flush(buffer.data) != 0)
+        return false;
+
+    buffers.push_back(buffer);
+    if (vkdev->vkCmdCopyMemoryIndirectKHR && vkdev->info.queryCopyMemoryIndirectFeatures().indirectMemoryCopy)
+    {
+        VkCopyMemoryIndirectInfoKHR info;
+        info.sType = VK_STRUCTURE_TYPE_COPY_MEMORY_INDIRECT_INFO_KHR;
+        info.pNext = 0;
+        info.srcCopyFlags = 0;
+        info.dstCopyFlags = 0;
+        info.copyCount = count;
+        info.copyAddressRange.address = buffer.data->device_address;
+        info.copyAddressRange.size = count * sizeof(VkCopyMemoryIndirectCommandKHR);
+        info.copyAddressRange.stride = sizeof(VkCopyMemoryIndirectCommandKHR);
+
+        vkdev->vkCmdCopyMemoryIndirectKHR(command_buffer, &info);
+    }
+    else
+    {
+        vkdev->vkCmdCopyMemoryIndirectNV(command_buffer, buffer.data->device_address, count, sizeof(VkCopyMemoryIndirectCommandNV));
+    }
+
+    return true;
+}
+
+bool IndirectCopy::record_buffer_to_image(VkCommandBuffer command_buffer, const BufferToImageCopy& copy)
+{
+    if (!copy.src_address || copy.region_count < 4 || copy.region_count > INT_MAX / sizeof(VkCopyMemoryToImageIndirectCommandKHR))
+        return false;
+
+    if (!vkdev->vkCmdCopyMemoryToImageIndirectKHR || !vkdev->info.queryCopyMemoryIndirectFeatures().indirectMemoryToImageCopy)
+        return false;
+
+    if (!(vkdev->info.compute_queue_flags() & vkdev->info.queryCopyMemoryIndirectProperties().supportedQueues))
+        return false;
+
+    if (!vkGetPhysicalDeviceFormatProperties2KHR)
+        return false;
+
+    VkFormatProperties3KHR formatProperties3 = {};
+    formatProperties3.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3_KHR;
+
+    VkFormatProperties2KHR formatProperties2;
+    formatProperties2.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2_KHR;
+    formatProperties2.pNext = &formatProperties3;
+    vkGetPhysicalDeviceFormatProperties2KHR(vkdev->info.physicalDevice(), copy.format, &formatProperties2);
+
+    const VkFormatFeatureFlags2 features = VK_FORMAT_FEATURE_2_COPY_IMAGE_INDIRECT_DST_BIT_KHR | VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT_KHR;
+    if ((formatProperties3.optimalTilingFeatures & features) != features)
+        return false;
+
+    VkMat buffer(copy.region_count, sizeof(VkCopyMemoryToImageIndirectCommandKHR), this);
+    if (buffer.empty() || !buffer.data->device_address || buffer.data->device_address % 4)
+        return false;
+
+    const size_t alignment = std::max((size_t)4, copy.elemsize);
+    VkCopyMemoryToImageIndirectCommandKHR* commands = (VkCopyMemoryToImageIndirectCommandKHR*)buffer.mapped_ptr();
+    std::vector<VkImageSubresourceLayers> subresources(copy.region_count);
+    for (uint32_t i = 0; i < copy.region_count; i++)
+    {
+        const VkBufferImageCopy& region = copy.regions[i];
+        VkDeviceAddress address = copy.src_address + region.bufferOffset;
+        if (address < copy.src_address || address % alignment)
+            return false;
+
+        // indirect copies address 3d image slices through the array layers
+        subresources[i] = region.imageSubresource;
+        subresources[i].baseArrayLayer = region.imageOffset.z;
+        subresources[i].layerCount = region.imageExtent.depth;
+
+        commands[i].srcAddress = address;
+        commands[i].bufferRowLength = region.bufferRowLength;
+        commands[i].bufferImageHeight = region.bufferImageHeight;
+        commands[i].imageSubresource = subresources[i];
+        commands[i].imageOffset = region.imageOffset;
+        commands[i].imageExtent = region.imageExtent;
+    }
+
+    if (flush(buffer.data) != 0)
+        return false;
+
+    buffers.push_back(buffer);
+
+    VkCopyMemoryToImageIndirectInfoKHR info;
+    info.sType = VK_STRUCTURE_TYPE_COPY_MEMORY_TO_IMAGE_INDIRECT_INFO_KHR;
+    info.pNext = 0;
+    info.srcCopyFlags = 0;
+    info.copyCount = copy.region_count;
+    info.copyAddressRange.address = buffer.data->device_address;
+    info.copyAddressRange.size = copy.region_count * sizeof(VkCopyMemoryToImageIndirectCommandKHR);
+    info.copyAddressRange.stride = sizeof(VkCopyMemoryToImageIndirectCommandKHR);
+    info.dstImage = copy.dst;
+    info.dstImageLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    info.pImageSubresources = &subresources[0];
+
+    vkdev->vkCmdCopyMemoryToImageIndirectKHR(command_buffer, &info);
+    return true;
+}
 
 class VkComputePrivate
 {
@@ -582,11 +339,8 @@ public:
 
     std::vector<VkImageMemory*> image_blocks_to_destroy;
 
-    // indirect copy command array storage, one pool per command buffer
-    IndirectCopyBufferPool compute_indirect_copy_pool;
-    IndirectCopyBufferPool upload_indirect_copy_pool;
-    VkQueueFlags compute_queue_flags;
-    VkQueueFlags transfer_queue_flags;
+    IndirectCopy compute_copy;
+    IndirectCopy upload_copy;
 
     // the good-old path for device without VK_KHR_push_descriptor
     std::vector<VkDescriptorPool> descriptor_pools;
@@ -621,13 +375,7 @@ public:
 
         union
         {
-            struct
-            {
-                VkBuffer src;
-                VkBuffer dst;
-                uint32_t region_count;
-                const VkBufferCopy* regions;
-            } copy_buffer;
+            BufferCopy copy_buffer;
             struct
             {
                 VkImage src;
@@ -637,17 +385,7 @@ public:
                 uint32_t region_count;
                 const VkImageCopy* regions;
             } copy_image;
-            struct
-            {
-                VkBuffer src;
-                VkImage dst;
-                VkImageLayout layout;
-                VkFormat format;
-                size_t elemsize;
-                uint32_t depth;
-                uint32_t region_count;
-                const VkBufferImageCopy* regions;
-            } copy_buffer_to_image;
+            BufferToImageCopy copy_buffer_to_image;
             struct
             {
                 VkImage src;
@@ -747,7 +485,7 @@ public:
 };
 
 VkComputePrivate::VkComputePrivate(const VulkanDevice* _vkdev)
-    : vkdev(_vkdev)
+    : vkdev(_vkdev), compute_copy(_vkdev), upload_copy(_vkdev)
 {
     compute_command_pool = 0;
     upload_command_pool = 0;
@@ -774,9 +512,6 @@ VkComputePrivate::VkComputePrivate(const VulkanDevice* _vkdev)
 
     pending_dispatch_total = 0;
 
-    compute_queue_flags = 0;
-    transfer_queue_flags = 0;
-
 #if NCNN_BENCHMARK
     query_count = 0;
     query_pool = 0;
@@ -791,9 +526,6 @@ VkComputePrivate::~VkComputePrivate()
         wait_fence(compute_command_fence);
     if (upload_upload_pending)
         wait_fence(upload_command_fence);
-
-    compute_indirect_copy_pool.destroy(vkdev);
-    upload_indirect_copy_pool.destroy(vkdev);
 
 #if NCNN_BENCHMARK
     if (query_pool)
@@ -830,9 +562,6 @@ int VkComputePrivate::init()
 {
     local_weight_vkallocator = new VkComputeWeightAllocator(vkdev);
     local_staging_vkallocator = new VkWeightStagingAllocator(vkdev);
-
-    compute_queue_flags = query_queue_family_flags(vkdev, vkdev->info.compute_queue_family_index());
-    transfer_queue_flags = query_queue_family_flags(vkdev, vkdev->info.transfer_queue_family_index());
 
     // compute_command_pool
     {
@@ -1098,7 +827,7 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
     {
         if (wait_fence(upload_command_fence) != 0)
             return -1;
-        upload_indirect_copy_pool.reset(vkdev);
+        upload_copy.reset();
     }
     if (reset_command_buffer(upload_command_buffer) != 0)
         return -1;
@@ -1242,12 +971,9 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
         begin_command_buffer(upload_command_buffer);
     }
 
-    // the whole weight group is emitted as batched barriers and copies
     std::vector<VkBufferMemoryBarrier> upload_pre_barriers;
     std::vector<VkBufferMemoryBarrier> upload_release_barriers;
-    std::vector<IndirectBufferCopyItem> upload_copy_items;
-    // host imported weight buffers are created without the device address usage bit
-    bool upload_copy_indirect_eligible = true;
+    std::vector<BufferCopy> copies;
 
     std::vector<VkMat> weight_group;
     for (size_t i = 0; i < weights.size(); i++)
@@ -1293,20 +1019,7 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
                 upload_pre_barriers.push_back(barrier);
             }
 
-            // overwrite the tensor range after its older compute has finished;
-            // the upload queue acquires reused storage without preserving old contents
-            {
-                IndirectBufferCopyItem item;
-                item.src = dst_staging.buffer();
-                item.src_offset = dst_staging.buffer_offset();
-                item.dst = dst.buffer();
-                item.dst_offset = dst.buffer_offset();
-                item.size = size;
-                upload_copy_items.push_back(item);
-
-                if (dst_staging.data == src.data)
-                    upload_copy_indirect_eligible = false;
-            }
+            copies.push_back(make_buffer_copy(dst_staging, dst, size));
 
             // release uploaded weights from transfer to compute
             if (!vkdev->info.unified_compute_transfer_queue())
@@ -1333,26 +1046,11 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
         weight_group.push_back(dst);
     }
 
-    // record the whole batch with one dependency chain before the copies
-    if (!mappable && !upload_copy_items.empty())
+    if (!copies.empty())
     {
-        if (!upload_pre_barriers.empty())
-        {
-            vkCmdPipelineBarrier(upload_command_buffer, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, (uint32_t)upload_pre_barriers.size(), &upload_pre_barriers[0], 0, 0);
-        }
+        vkCmdPipelineBarrier(upload_command_buffer, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, (uint32_t)upload_pre_barriers.size(), &upload_pre_barriers[0], 0, 0);
 
-        if (!upload_copy_indirect_eligible || !try_record_indirect_buffer_copies(vkdev, upload_command_buffer, transfer_queue_flags, upload_indirect_copy_pool, upload_copy_items))
-        {
-            for (size_t i = 0; i < upload_copy_items.size(); i++)
-            {
-                VkBufferCopy region;
-                region.srcOffset = upload_copy_items[i].src_offset;
-                region.dstOffset = upload_copy_items[i].dst_offset;
-                region.size = upload_copy_items[i].size;
-
-                vkCmdCopyBuffer(upload_command_buffer, upload_copy_items[i].src, upload_copy_items[i].dst, 1, &region);
-            }
-        }
+        upload_copy.record_copies(upload_command_buffer, vkdev->info.transfer_queue_flags(), copies);
 
         if (!upload_release_barriers.empty())
         {
@@ -1443,7 +1141,7 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
             return -1;
         }
         executing = false;
-        compute_indirect_copy_pool.reset(vkdev);
+        compute_copy.reset();
     }
 
     // the preceding group was consumed by the completed compute,
@@ -1520,43 +1218,23 @@ void VkComputePrivate::flush_records()
         {
         case record::TYPE_copy_buffer:
         {
-            // coalesce consecutive buffer copies into one indirect batch
-            size_t run_end = i + 1;
-            size_t item_count = r.copy_buffer.region_count;
-            while (run_end < delayed_records.size() && delayed_records[run_end].type == VkComputePrivate::record::TYPE_copy_buffer)
+            if (!compute_copy.support_buffer_copy(vkdev->info.compute_queue_flags()))
             {
-                item_count += delayed_records[run_end].copy_buffer.region_count;
-                run_end++;
+                vkCmdCopyBuffer(compute_command_buffer, r.copy_buffer.src, r.copy_buffer.dst, 1, &r.copy_buffer.region);
+                break;
             }
 
-            if (item_count >= NCNN_INDIRECT_COPY_BATCH_THRESHOLD)
-            {
-                std::vector<IndirectBufferCopyItem> items;
-                items.reserve(item_count);
+            // consume the whole run even if the copies overlap
+            size_t end = i + 1;
+            while (end < delayed_records.size() && delayed_records[end].type == record::TYPE_copy_buffer)
+                end++;
 
-                for (size_t j = i; j < run_end; j++)
-                {
-                    const record& run_record = delayed_records[j];
-                    for (uint32_t k = 0; k < run_record.copy_buffer.region_count; k++)
-                    {
-                        IndirectBufferCopyItem item;
-                        item.src = run_record.copy_buffer.src;
-                        item.src_offset = run_record.copy_buffer.regions[k].srcOffset;
-                        item.dst = run_record.copy_buffer.dst;
-                        item.dst_offset = run_record.copy_buffer.regions[k].dstOffset;
-                        item.size = run_record.copy_buffer.regions[k].size;
-                        items.push_back(item);
-                    }
-                }
+            std::vector<BufferCopy> copies(end - i);
+            for (size_t j = i; j < end; j++)
+                copies[j - i] = delayed_records[j].copy_buffer;
 
-                if (try_record_indirect_buffer_copies(vkdev, compute_command_buffer, compute_queue_flags, compute_indirect_copy_pool, items))
-                {
-                    i = run_end - 1;
-                    break;
-                }
-            }
-
-            vkCmdCopyBuffer(compute_command_buffer, r.copy_buffer.src, r.copy_buffer.dst, r.copy_buffer.region_count, r.copy_buffer.regions);
+            compute_copy.record_copies(compute_command_buffer, vkdev->info.compute_queue_flags(), copies);
+            i = end - 1;
             break;
         }
         case record::TYPE_copy_image:
@@ -1566,10 +1244,7 @@ void VkComputePrivate::flush_records()
         }
         case record::TYPE_copy_buffer_to_image:
         {
-            if (!try_record_indirect_buffer_to_image_copy(vkdev, compute_command_buffer, compute_queue_flags, compute_indirect_copy_pool, r.copy_buffer_to_image.src, r.copy_buffer_to_image.dst, r.copy_buffer_to_image.format, r.copy_buffer_to_image.elemsize, r.copy_buffer_to_image.depth, r.copy_buffer_to_image.layout, r.copy_buffer_to_image.region_count, r.copy_buffer_to_image.regions))
-            {
-                vkCmdCopyBufferToImage(compute_command_buffer, r.copy_buffer_to_image.src, r.copy_buffer_to_image.dst, r.copy_buffer_to_image.layout, r.copy_buffer_to_image.region_count, r.copy_buffer_to_image.regions);
-            }
+            compute_copy.record_image_copy(compute_command_buffer, r.copy_buffer_to_image);
             break;
         }
         case record::TYPE_copy_image_to_buffer:
@@ -1642,9 +1317,6 @@ void VkComputePrivate::clear_records(bool all)
         const record& r = delayed_records[i];
         switch (r.type)
         {
-        case record::TYPE_copy_buffer:
-            delete[] r.copy_buffer.regions;
-            break;
         case record::TYPE_copy_image:
             delete[] r.copy_image.regions;
             break;
@@ -2166,24 +1838,17 @@ void VkCompute::record_clone(const VkMat& _src, VkMat& dst, const Option& opt)
 
     // record device to staging
     {
-        VkBufferCopy* regions = new VkBufferCopy[1];
-        regions[0].srcOffset = src.buffer_offset();
-        regions[0].dstOffset = dst.buffer_offset();
-        regions[0].size = std::min(src.buffer_capacity(), dst.buffer_capacity());
+        BufferCopy copy = make_buffer_copy(src, dst, std::min(src.buffer_capacity(), dst.buffer_capacity()));
 
         if (vkdev->info.support_VK_KHR_push_descriptor())
         {
-            vkCmdCopyBuffer(d->compute_command_buffer, src.buffer(), dst.buffer(), 1, regions);
-            delete[] regions;
+            vkCmdCopyBuffer(d->compute_command_buffer, copy.src, copy.dst, 1, &copy.region);
         }
         else
         {
             VkComputePrivate::record r;
             r.type = VkComputePrivate::record::TYPE_copy_buffer;
-            r.copy_buffer.src = src.buffer();
-            r.copy_buffer.dst = dst.buffer();
-            r.copy_buffer.region_count = 1;
-            r.copy_buffer.regions = regions;
+            r.copy_buffer = copy;
             d->delayed_records.push_back(r);
         }
     }
@@ -2481,26 +2146,25 @@ void VkCompute::record_clone(const VkMat& _src, VkImageMat& dst, const Option& o
             }
         }
 
+        BufferToImageCopy copy;
+        copy.src = src.buffer();
+        copy.src_address = src.data->device_address;
+        copy.dst = dst.image();
+        copy.format = dst.data->format;
+        copy.elemsize = dst.elemsize;
+        copy.region_count = region_count;
+        copy.regions = regions;
+
         if (vkdev->info.support_VK_KHR_push_descriptor())
         {
-            if (!try_record_indirect_buffer_to_image_copy(vkdev, d->compute_command_buffer, d->compute_queue_flags, d->compute_indirect_copy_pool, src.buffer(), dst.image(), dst.data->format, dst.elemsize, (uint32_t)dst.data->depth, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region_count, regions))
-            {
-                vkCmdCopyBufferToImage(d->compute_command_buffer, src.buffer(), dst.image(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region_count, regions);
-            }
+            d->compute_copy.record_image_copy(d->compute_command_buffer, copy);
             delete[] regions;
         }
         else
         {
             VkComputePrivate::record r;
             r.type = VkComputePrivate::record::TYPE_copy_buffer_to_image;
-            r.copy_buffer_to_image.src = src.buffer();
-            r.copy_buffer_to_image.dst = dst.image();
-            r.copy_buffer_to_image.layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            r.copy_buffer_to_image.format = dst.data->format;
-            r.copy_buffer_to_image.elemsize = dst.elemsize;
-            r.copy_buffer_to_image.depth = (uint32_t)dst.data->depth;
-            r.copy_buffer_to_image.region_count = region_count;
-            r.copy_buffer_to_image.regions = regions;
+            r.copy_buffer_to_image = copy;
             d->delayed_records.push_back(r);
         }
     }
@@ -3433,14 +3097,14 @@ int VkCompute::submit_and_wait()
         if (d->wait_fence(d->compute_command_fence) != 0)
             return -1;
         d->executing = false;
-        d->compute_indirect_copy_pool.reset(vkdev);
+        d->compute_copy.reset();
     }
     if (d->upload_upload_pending)
     {
         if (d->wait_fence(d->upload_command_fence) != 0)
             return -1;
         d->upload_upload_pending = false;
-        d->upload_indirect_copy_pool.reset(vkdev);
+        d->upload_copy.reset();
     }
 
     // discard unconsumed signals after interrupted submission
@@ -3521,14 +3185,14 @@ int VkCompute::reset()
         if (d->wait_fence(d->compute_command_fence) != 0)
             return -1;
         d->executing = false;
-        d->compute_indirect_copy_pool.reset(vkdev);
+        d->compute_copy.reset();
     }
     if (d->upload_upload_pending)
     {
         if (d->wait_fence(d->upload_command_fence) != 0)
             return -1;
         d->upload_upload_pending = false;
-        d->upload_indirect_copy_pool.reset(vkdev);
+        d->upload_copy.reset();
     }
 
     if (d->compute_compute_pending)
@@ -3784,22 +3448,8 @@ public:
 
     uint64_t pending_upload_total;
 
-    // staging to device copies are deferred and emitted as one batch on submit
-    struct PendingTransferCopy
-    {
-        VkBuffer src;
-        size_t src_offset;
-        size_t src_capacity;
-        VkBuffer dst;
-        size_t dst_offset;
-        size_t dst_capacity;
-        size_t copy_size;
-    };
-
-    std::vector<PendingTransferCopy> pending_copies;
-    IndirectCopyBufferPool indirect_copy_pool;
-    VkQueueFlags compute_queue_flags;
-    VkQueueFlags transfer_queue_flags;
+    std::vector<BufferCopy> pending_copies;
+    IndirectCopy upload_copy;
 
     VkCommandPool compute_command_pool;
     VkCommandPool transfer_command_pool;
@@ -3816,12 +3466,9 @@ public:
 };
 
 VkTransferPrivate::VkTransferPrivate(const VulkanDevice* _vkdev)
-    : vkdev(_vkdev)
+    : vkdev(_vkdev), upload_copy(_vkdev)
 {
     pending_upload_total = 0;
-
-    compute_queue_flags = 0;
-    transfer_queue_flags = 0;
 
     compute_command_pool = 0;
     transfer_command_pool = 0;
@@ -3839,8 +3486,6 @@ VkTransferPrivate::VkTransferPrivate(const VulkanDevice* _vkdev)
 
 VkTransferPrivate::~VkTransferPrivate()
 {
-    indirect_copy_pool.destroy(vkdev);
-
     vkDestroyFence(vkdev->vkdevice(), compute_command_fence, 0);
 
     vkFreeCommandBuffers(vkdev->vkdevice(), compute_command_pool, 1, &compute_command_buffer);
@@ -3859,9 +3504,6 @@ VkTransferPrivate::~VkTransferPrivate()
 
 int VkTransferPrivate::init()
 {
-    compute_queue_flags = query_queue_family_flags(vkdev, vkdev->info.compute_queue_family_index());
-    transfer_queue_flags = query_queue_family_flags(vkdev, vkdev->info.transfer_queue_family_index());
-
     // compute_command_pool
     {
         VkCommandPoolCreateInfo commandPoolCreateInfo;
@@ -4156,18 +3798,8 @@ void VkTransfer::record_upload(const Mat& src, VkMat& dst, const Option& opt, bo
     }
     dst_staging.allocator->flush(dst_staging.data);
 
-    // the staging to device copies are batched on submit
-    {
-        VkTransferPrivate::PendingTransferCopy pending_copy;
-        pending_copy.src = dst_staging.buffer();
-        pending_copy.src_offset = dst_staging.buffer_offset();
-        pending_copy.src_capacity = dst_staging.buffer_capacity();
-        pending_copy.dst = dst.buffer();
-        pending_copy.dst_offset = dst.buffer_offset();
-        pending_copy.dst_capacity = dst.buffer_capacity();
-        pending_copy.copy_size = std::min(dst_staging.buffer_capacity(), dst.buffer_capacity());
-        d->pending_copies.push_back(pending_copy);
-    }
+    // batch staging to device copies on submit
+    d->pending_copies.push_back(make_buffer_copy(dst_staging, dst, std::min(dst_staging.buffer_capacity(), dst.buffer_capacity())));
 
     dst.data->access_flags = VK_ACCESS_SHADER_READ_BIT;
     dst.data->stage_flags = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
@@ -4186,13 +3818,12 @@ int VkTransfer::submit_and_wait()
     {
         const bool unified = vkdev->info.unified_compute_transfer_queue();
         VkCommandBuffer upload_cmd = unified ? d->compute_command_buffer : d->upload_command_buffer;
-        const VkQueueFlags upload_queue_flags = unified ? d->compute_queue_flags : d->transfer_queue_flags;
+        const VkQueueFlags upload_queue_flags = unified ? vkdev->info.compute_queue_flags() : vkdev->info.transfer_queue_flags();
 
         std::vector<VkBufferMemoryBarrier> pre_barriers(d->pending_copies.size());
-        std::vector<IndirectBufferCopyItem> copy_items(d->pending_copies.size());
         for (size_t i = 0; i < d->pending_copies.size(); i++)
         {
-            const VkTransferPrivate::PendingTransferCopy& pending_copy = d->pending_copies[i];
+            const BufferCopy& pending_copy = d->pending_copies[i];
 
             // barrier staging host-write @ null to transfer-read @ queue
             pre_barriers[i].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
@@ -4202,35 +3833,18 @@ int VkTransfer::submit_and_wait()
             pre_barriers[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             pre_barriers[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             pre_barriers[i].buffer = pending_copy.src;
-            pre_barriers[i].offset = pending_copy.src_offset;
-            pre_barriers[i].size = pending_copy.src_capacity;
-
-            copy_items[i].src = pending_copy.src;
-            copy_items[i].src_offset = pending_copy.src_offset;
-            copy_items[i].dst = pending_copy.dst;
-            copy_items[i].dst_offset = pending_copy.dst_offset;
-            copy_items[i].size = pending_copy.copy_size;
+            pre_barriers[i].offset = pending_copy.region.srcOffset;
+            pre_barriers[i].size = pending_copy.region.size;
         }
 
         vkCmdPipelineBarrier(upload_cmd, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, (uint32_t)pre_barriers.size(), &pre_barriers[0], 0, 0);
 
-        if (!try_record_indirect_buffer_copies(vkdev, upload_cmd, upload_queue_flags, d->indirect_copy_pool, copy_items))
-        {
-            for (size_t i = 0; i < copy_items.size(); i++)
-            {
-                VkBufferCopy region;
-                region.srcOffset = copy_items[i].src_offset;
-                region.dstOffset = copy_items[i].dst_offset;
-                region.size = copy_items[i].size;
-
-                vkCmdCopyBuffer(upload_cmd, copy_items[i].src, copy_items[i].dst, 1, &region);
-            }
-        }
+        d->upload_copy.record_copies(upload_cmd, upload_queue_flags, d->pending_copies);
 
         std::vector<VkBufferMemoryBarrier> post_barriers(d->pending_copies.size());
         for (size_t i = 0; i < d->pending_copies.size(); i++)
         {
-            const VkTransferPrivate::PendingTransferCopy& pending_copy = d->pending_copies[i];
+            const BufferCopy& pending_copy = d->pending_copies[i];
 
             post_barriers[i].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
             post_barriers[i].pNext = 0;
@@ -4239,8 +3853,8 @@ int VkTransfer::submit_and_wait()
             post_barriers[i].srcQueueFamilyIndex = unified ? VK_QUEUE_FAMILY_IGNORED : vkdev->info.transfer_queue_family_index();
             post_barriers[i].dstQueueFamilyIndex = unified ? VK_QUEUE_FAMILY_IGNORED : vkdev->info.compute_queue_family_index();
             post_barriers[i].buffer = pending_copy.dst;
-            post_barriers[i].offset = pending_copy.dst_offset;
-            post_barriers[i].size = pending_copy.dst_capacity;
+            post_barriers[i].offset = pending_copy.region.dstOffset;
+            post_barriers[i].size = pending_copy.region.size;
         }
 
         if (unified)
@@ -4388,7 +4002,7 @@ int VkTransfer::submit_and_wait()
 
     d->pending_upload_total = 0;
 
-    d->indirect_copy_pool.reset(vkdev);
+    d->upload_copy.reset();
 
     return 0;
 }
@@ -4438,7 +4052,7 @@ int VkTransfer::reset()
         }
     }
 
-    d->indirect_copy_pool.reset(vkdev);
+    d->upload_copy.reset();
 
     d->begin_command_buffer();
 

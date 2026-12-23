@@ -236,6 +236,14 @@ public:
     // 2 = cpu memory
     // 3 = file mapping
     int storage_type;
+
+    // base address of buffer, zero for buffers without device address usage
+    VkDeviceAddress device_address;
+
+    VkBufferMemory()
+        : buffer(0), offset(0), capacity(0), memory(0), mapped_ptr(0), memory_type_index(0), access_flags(0), stage_flags(0), refcount(0), storage_type(0), device_address(0)
+    {
+    }
 };
 
 class NCNN_EXPORT VkImageMemory

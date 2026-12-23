@@ -58,11 +58,7 @@ public:
     {
         instance = 0;
         instance_api_version = 0;
-#if ENABLE_VALIDATION_LAYER
         validation_layer_spec_version = 0;
-#else
-        validation_layer_spec_version = ~0u;
-#endif
         created = 0;
         glslang_initialized = false;
 
@@ -349,6 +345,8 @@ public:
     uint32_t compute_queue_family_index;
     uint32_t transfer_queue_family_index;
 
+    VkQueueFlags compute_queue_flags;
+    VkQueueFlags transfer_queue_flags;
     uint32_t compute_queue_count;
     uint32_t transfer_queue_count;
 
@@ -693,6 +691,8 @@ void GpuInfoPrivate::query_queue_properties()
     compute_queue_family_index = find_device_compute_queue(queueFamilyProperties);
     transfer_queue_family_index = find_device_transfer_queue(queueFamilyProperties);
 
+    compute_queue_flags = queueFamilyProperties[compute_queue_family_index].queueFlags;
+    transfer_queue_flags = queueFamilyProperties[transfer_queue_family_index].queueFlags;
     compute_queue_count = queueFamilyProperties[compute_queue_family_index].queueCount;
     transfer_queue_count = queueFamilyProperties[transfer_queue_family_index].queueCount;
 
@@ -748,6 +748,12 @@ void GpuInfoPrivate::query_memory_properties()
         // integrated gpu
         resizable_bar_enabled = true;
     }
+}
+
+// Older validation layers do not recognize newer feature and property structs.
+static inline bool support_validation_layer_version(uint32_t version)
+{
+    return !g_instance.validation_layer_spec_version || g_instance.validation_layer_spec_version >= version;
 }
 
 int GpuInfoPrivate::query_extensions()
@@ -842,7 +848,7 @@ int GpuInfoPrivate::query_extensions()
             support_VK_KHR_create_renderpass2 = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_cooperative_matrix") == 0)
             support_VK_KHR_cooperative_matrix = exp.specVersion;
-        else if (strcmp(exp.extensionName, "VK_KHR_copy_memory_indirect") == 0)
+        else if (strcmp(exp.extensionName, "VK_KHR_copy_memory_indirect") == 0 && support_validation_layer_version(VK_MAKE_VERSION(1, 4, 328)))
             support_VK_KHR_copy_memory_indirect = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_dedicated_allocation") == 0)
             support_VK_KHR_dedicated_allocation = exp.specVersion;
@@ -940,14 +946,6 @@ int GpuInfoPrivate::query_extensions()
             support_VK_QCOM_cooperative_matrix_conversion = exp.specVersion;
     }
 
-#if ENABLE_VALIDATION_LAYER
-    // the validation layer rejects unknown sType before 1.4.368
-    if (g_instance.validation_layer_spec_version < VK_MAKE_VERSION(1, 4, 368))
-    {
-        support_VK_KHR_copy_memory_indirect = 0;
-    }
-#endif
-
     const bool support_VK_VERSION_1_1 = physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 1, 0);
     const bool support_VK_VERSION_1_2 = g_instance.instance_api_version >= VK_MAKE_VERSION(1, 2, 0) && physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 2, 0);
 
@@ -1018,10 +1016,12 @@ int GpuInfoPrivate::query_extensions()
         support_VK_KHR_shader_float_controls2 = 0;
     }
 
-    if (!support_VK_VERSION_1_2 && (!support_VK_KHR_get_physical_device_properties2 || !support_VK_KHR_buffer_device_address))
+    if (!support_VK_VERSION_1_2)
     {
-        support_VK_KHR_copy_memory_indirect = 0;
-        support_VK_NV_copy_memory_indirect = 0;
+        if (!support_VK_KHR_get_physical_device_properties2 || !support_VK_KHR_buffer_device_address)
+            support_VK_KHR_copy_memory_indirect = 0;
+        if (!support_VK_KHR_buffer_device_address)
+            support_VK_NV_copy_memory_indirect = 0;
     }
 
     if (!support_VK_EXT_shader_atomic_float)
@@ -1043,15 +1043,9 @@ int GpuInfoPrivate::query_extensions()
         support_VK_ANDROID_external_memory_android_hardware_buffer = 0;
 #endif // __ANDROID_API__ >= 26
 
-    if (support_VK_KHR_buffer_device_address)
+    if (support_VK_KHR_buffer_device_address || (support_VK_VERSION_1_2 && (support_VK_KHR_copy_memory_indirect || support_VK_NV_copy_memory_indirect)))
     {
         // we prefer khr extension
-        support_VK_EXT_buffer_device_address = 0;
-    }
-
-    if (support_VK_VERSION_1_2)
-    {
-        // the core 1.2 buffer device address feature struct must not be combined with the ext one
         support_VK_EXT_buffer_device_address = 0;
     }
 
@@ -1080,13 +1074,11 @@ void GpuInfoPrivate::query_extension_features()
 {
     queryExtensionFeatures = 0;
 
-    const bool core_1_2 = g_instance.instance_api_version >= VK_MAKE_VERSION(1, 2, 0) && physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 2, 0);
-
     // query buffer device address
     memset(&queryBufferDeviceAddressFeatures, 0, sizeof(queryBufferDeviceAddressFeatures));
     queryBufferDeviceAddressFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR;
     queryBufferDeviceAddressFeatures.pNext = 0;
-    if (support_VK_KHR_buffer_device_address || (core_1_2 && (support_VK_KHR_copy_memory_indirect || support_VK_NV_copy_memory_indirect)))
+    if (support_VK_KHR_buffer_device_address || support_VK_KHR_copy_memory_indirect || support_VK_NV_copy_memory_indirect)
     {
         queryBufferDeviceAddressFeatures.pNext = queryExtensionFeatures;
         queryExtensionFeatures = &queryBufferDeviceAddressFeatures;
@@ -2161,6 +2153,16 @@ uint32_t GpuInfo::compute_queue_family_index() const
 uint32_t GpuInfo::transfer_queue_family_index() const
 {
     return d->transfer_queue_family_index;
+}
+
+VkQueueFlags GpuInfo::compute_queue_flags() const
+{
+    return d->compute_queue_flags;
+}
+
+VkQueueFlags GpuInfo::transfer_queue_flags() const
+{
+    return d->transfer_queue_flags;
 }
 
 uint32_t GpuInfo::compute_queue_count() const
@@ -3259,8 +3261,6 @@ int create_gpu_instance(const char* driver_path)
             g_instance.validation_layer_spec_version = lp.specVersion;
         }
     }
-#else
-    g_instance.validation_layer_spec_version = ~0u;
 #endif // ENABLE_VALIDATION_LAYER
 
     std::vector<const char*> enabledExtensions;
@@ -3873,12 +3873,6 @@ void destroy_gpu_instance()
     }
 
     g_instance.instance = 0;
-
-#if ENABLE_VALIDATION_LAYER
-    g_instance.validation_layer_spec_version = 0;
-#else
-    g_instance.validation_layer_spec_version = ~0u;
-#endif
 
 #if NCNN_SIMPLEVK
     unload_vulkan_driver();
@@ -5867,18 +5861,15 @@ int VulkanDevice::init_device_extension()
         vkBindImageMemory2KHR = (PFN_vkBindImageMemory2KHR)vkGetDeviceProcAddr(d->device, "vkBindImageMemory2KHR");
     }
 
-    if (info.support_VK_KHR_buffer_device_address() || info.queryBufferDeviceAddressFeatures().bufferDeviceAddress)
+    if (info.support_VK_KHR_buffer_device_address())
     {
-        if (info.support_VK_KHR_buffer_device_address())
-        {
-            vkGetBufferDeviceAddressKHR = (PFN_vkGetBufferDeviceAddressKHR)vkGetDeviceProcAddr(d->device, "vkGetBufferDeviceAddressKHR");
-            vkGetBufferOpaqueCaptureAddressKHR = (PFN_vkGetBufferOpaqueCaptureAddressKHR)vkGetDeviceProcAddr(d->device, "vkGetBufferOpaqueCaptureAddressKHR");
-            vkGetDeviceMemoryOpaqueCaptureAddressKHR = (PFN_vkGetDeviceMemoryOpaqueCaptureAddressKHR)vkGetDeviceProcAddr(d->device, "vkGetDeviceMemoryOpaqueCaptureAddressKHR");
-        }
-        if (!vkGetBufferDeviceAddressKHR && g_instance.instance_api_version >= VK_MAKE_VERSION(1, 2, 0) && info.api_version() >= VK_MAKE_VERSION(1, 2, 0))
-        {
-            vkGetBufferDeviceAddressKHR = (PFN_vkGetBufferDeviceAddressKHR)vkGetDeviceProcAddr(d->device, "vkGetBufferDeviceAddress");
-        }
+        vkGetBufferDeviceAddressKHR = (PFN_vkGetBufferDeviceAddressKHR)vkGetDeviceProcAddr(d->device, "vkGetBufferDeviceAddressKHR");
+        vkGetBufferOpaqueCaptureAddressKHR = (PFN_vkGetBufferOpaqueCaptureAddressKHR)vkGetDeviceProcAddr(d->device, "vkGetBufferOpaqueCaptureAddressKHR");
+        vkGetDeviceMemoryOpaqueCaptureAddressKHR = (PFN_vkGetDeviceMemoryOpaqueCaptureAddressKHR)vkGetDeviceProcAddr(d->device, "vkGetDeviceMemoryOpaqueCaptureAddressKHR");
+    }
+    if (!vkGetBufferDeviceAddressKHR && info.queryBufferDeviceAddressFeatures().bufferDeviceAddress && g_instance.instance_api_version >= VK_MAKE_VERSION(1, 2, 0) && info.api_version() >= VK_MAKE_VERSION(1, 2, 0))
+    {
+        vkGetBufferDeviceAddressKHR = (PFN_vkGetBufferDeviceAddressKHR)vkGetDeviceProcAddr(d->device, "vkGetBufferDeviceAddress");
     }
 
     if (info.support_VK_KHR_copy_memory_indirect())
