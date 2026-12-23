@@ -1046,6 +1046,7 @@ int GpuInfoPrivate::query_extensions()
 
     if (!support_VK_VERSION_1_2)
     {
+        support_VK_EXT_shader_long_vector = 0;
         if (!support_VK_KHR_get_physical_device_properties2 || !support_VK_KHR_buffer_device_address)
             support_VK_KHR_copy_memory_indirect = 0;
         if (!support_VK_KHR_buffer_device_address)
@@ -1061,9 +1062,6 @@ int GpuInfoPrivate::query_extensions()
         support_VK_QCOM_cooperative_matrix_conversion = 0;
     }
 
-    if (!support_VK_VERSION_1_2)
-        support_VK_EXT_shader_long_vector = 0;
-
     if (!support_VK_KHR_surface)
         support_VK_KHR_swapchain = 0;
 
@@ -1074,7 +1072,7 @@ int GpuInfoPrivate::query_extensions()
         support_VK_ANDROID_external_memory_android_hardware_buffer = 0;
 #endif // __ANDROID_API__ >= 26
 
-    if (support_VK_KHR_buffer_device_address || (support_VK_VERSION_1_2 && (support_VK_KHR_copy_memory_indirect || support_VK_NV_copy_memory_indirect)))
+    if (support_VK_KHR_buffer_device_address || support_VK_KHR_copy_memory_indirect || support_VK_NV_copy_memory_indirect)
     {
         // we prefer khr extension
         support_VK_EXT_buffer_device_address = 0;
@@ -4143,7 +4141,7 @@ public:
         VkMemoryRequirements requirements;
         vkGetImageMemoryRequirements(vkdev->vkdevice(), image, &requirements);
         uint32_t type_index = vkdev->find_memory_index(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-        VkDeviceMemory memory = allocate_memory(requirements.size, type_index);
+        VkDeviceMemory memory = allocate_memory(requirements.size, type_index, 0);
         VkImageView imageview = 0;
         if (memory)
         {
@@ -4558,14 +4556,6 @@ VulkanDevice::VulkanDevice(int device_index)
     : info(get_gpu_info(device_index)), d(new VulkanDevicePrivate(this))
 {
     try_create_gpu_instance();
-
-    vkGetBufferDeviceAddressKHR = 0;
-    vkGetBufferOpaqueCaptureAddressKHR = 0;
-    vkGetDeviceMemoryOpaqueCaptureAddressKHR = 0;
-    vkCmdCopyMemoryIndirectKHR = 0;
-    vkCmdCopyMemoryToImageIndirectKHR = 0;
-    vkCmdCopyMemoryIndirectNV = 0;
-    vkCmdCopyMemoryToImageIndirectNV = 0;
 
     std::vector<const char*> enabledExtensions;
     if (info.support_VK_KHR_8bit_storage())
@@ -6047,24 +6037,24 @@ int VulkanDevice::init_device_extension()
         vkBindImageMemory2KHR = (PFN_vkBindImageMemory2KHR)vkGetDeviceProcAddr(d->device, "vkBindImageMemory2KHR");
     }
 
+    vkGetBufferDeviceAddressKHR = 0;
     if (info.support_VK_KHR_buffer_device_address())
     {
         vkGetBufferDeviceAddressKHR = (PFN_vkGetBufferDeviceAddressKHR)vkGetDeviceProcAddr(d->device, "vkGetBufferDeviceAddressKHR");
         vkGetBufferOpaqueCaptureAddressKHR = (PFN_vkGetBufferOpaqueCaptureAddressKHR)vkGetDeviceProcAddr(d->device, "vkGetBufferOpaqueCaptureAddressKHR");
         vkGetDeviceMemoryOpaqueCaptureAddressKHR = (PFN_vkGetDeviceMemoryOpaqueCaptureAddressKHR)vkGetDeviceProcAddr(d->device, "vkGetDeviceMemoryOpaqueCaptureAddressKHR");
     }
-    if (!vkGetBufferDeviceAddressKHR && info.queryBufferDeviceAddressFeatures().bufferDeviceAddress && g_instance.instance_api_version >= VK_MAKE_VERSION(1, 2, 0) && info.api_version() >= VK_MAKE_VERSION(1, 2, 0))
+    else if (info.queryBufferDeviceAddressFeatures().bufferDeviceAddress)
     {
         vkGetBufferDeviceAddressKHR = (PFN_vkGetBufferDeviceAddressKHR)vkGetDeviceProcAddr(d->device, "vkGetBufferDeviceAddress");
     }
 
-    if (info.support_VK_KHR_copy_memory_indirect())
-    {
-        if (info.queryCopyMemoryIndirectFeatures().indirectMemoryCopy)
-            vkCmdCopyMemoryIndirectKHR = (PFN_vkCmdCopyMemoryIndirectKHR)vkGetDeviceProcAddr(d->device, "vkCmdCopyMemoryIndirectKHR");
-        if (info.queryCopyMemoryIndirectFeatures().indirectMemoryToImageCopy)
-            vkCmdCopyMemoryToImageIndirectKHR = (PFN_vkCmdCopyMemoryToImageIndirectKHR)vkGetDeviceProcAddr(d->device, "vkCmdCopyMemoryToImageIndirectKHR");
-    }
+    vkCmdCopyMemoryIndirectKHR = 0;
+    vkCmdCopyMemoryToImageIndirectKHR = 0;
+    if (info.queryCopyMemoryIndirectFeatures().indirectMemoryCopy)
+        vkCmdCopyMemoryIndirectKHR = (PFN_vkCmdCopyMemoryIndirectKHR)vkGetDeviceProcAddr(d->device, "vkCmdCopyMemoryIndirectKHR");
+    if (info.queryCopyMemoryIndirectFeatures().indirectMemoryToImageCopy)
+        vkCmdCopyMemoryToImageIndirectKHR = (PFN_vkCmdCopyMemoryToImageIndirectKHR)vkGetDeviceProcAddr(d->device, "vkCmdCopyMemoryToImageIndirectKHR");
 
     if (info.support_VK_KHR_descriptor_update_template())
     {
@@ -6138,7 +6128,9 @@ int VulkanDevice::init_device_extension()
         vkConvertCooperativeVectorMatrixNV = (PFN_vkConvertCooperativeVectorMatrixNV)vkGetDeviceProcAddr(d->device, "vkConvertCooperativeVectorMatrixNV");
     }
 
-    if (info.support_VK_NV_copy_memory_indirect() && info.queryCopyMemoryIndirectFeaturesNV().indirectCopy)
+    vkCmdCopyMemoryIndirectNV = 0;
+    vkCmdCopyMemoryToImageIndirectNV = 0;
+    if (info.queryCopyMemoryIndirectFeaturesNV().indirectCopy)
     {
         vkCmdCopyMemoryIndirectNV = (PFN_vkCmdCopyMemoryIndirectNV)vkGetDeviceProcAddr(d->device, "vkCmdCopyMemoryIndirectNV");
         vkCmdCopyMemoryToImageIndirectNV = (PFN_vkCmdCopyMemoryToImageIndirectNV)vkGetDeviceProcAddr(d->device, "vkCmdCopyMemoryToImageIndirectNV");

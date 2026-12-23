@@ -239,11 +239,6 @@ public:
 
     // base address of buffer, zero for buffers without device address usage
     VkDeviceAddress device_address;
-
-    VkBufferMemory()
-        : buffer(0), offset(0), capacity(0), memory(0), mapped_ptr(0), memory_type_index(0), access_flags(0), stage_flags(0), refcount(0), storage_type(0), device_address(0)
-    {
-    }
 };
 
 class NCNN_EXPORT VkImageMemory
@@ -310,6 +305,7 @@ protected:
     VkBuffer create_buffer(size_t size, VkBufferUsageFlags usage);
     VkBuffer create_import_host_buffer(size_t size, VkBufferUsageFlags usage);
     VkDeviceMemory allocate_memory(size_t size, uint32_t memory_type_index);
+    VkDeviceMemory allocate_memory(size_t size, uint32_t memory_type_index, VkMemoryAllocateFlags flags);
     VkDeviceMemory allocate_dedicated_memory(size_t size, uint32_t memory_type_index, VkImage image, VkBuffer buffer);
     VkDeviceMemory allocate_import_host_memory(size_t size, uint32_t memory_type_index, void* host_ptr);
 

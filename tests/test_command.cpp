@@ -209,10 +209,10 @@ private:
     bool use_device_address;
 };
 
-static int test_command_batched_transfer(bool device_address)
+static int test_command_batched_transfer(bool use_device_address)
 {
     ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
-    NonMappableUploadAllocator upload_allocator(vkdev, device_address);
+    NonMappableUploadAllocator upload_allocator(vkdev, use_device_address);
     ncnn::VkBlobAllocator blob_allocator(vkdev);
     ncnn::VkStagingAllocator staging_allocator(vkdev);
 
@@ -227,45 +227,42 @@ static int test_command_batched_transfer(bool device_address)
     opt.use_bf16_storage = false;
 
     const int count = 6;
-    ncnn::Mat a[count] = {
-        RandomMat(32),
-        RandomMat(64),
-        RandomMat(128),
-        RandomMat(16, 8),
-        RandomMat(12, 12),
-        RandomMat(7, 9, 5)
-    };
+    ncnn::Mat a[count] = {RandomMat(32), RandomMat(64), RandomMat(128), RandomMat(16, 8), RandomMat(12, 12), RandomMat(7, 9, 5)};
     ncnn::VkMat b[count];
     ncnn::Mat c[count];
 
-    ncnn::VkTransfer cmd1(vkdev);
-    for (int i = 0; i < count; i++)
-        cmd1.record_upload(a[i], b[i], opt, false);
-
-    int ret = cmd1.submit_and_wait();
-    if (ret != 0)
     {
-        fprintf(stderr, "test_command_batched_transfer upload failed ret=%d device_address=%d\n", ret, device_address);
-        return -1;
+        ncnn::VkTransfer cmd(vkdev);
+        for (int i = 0; i < count; i++)
+            cmd.record_upload(a[i], b[i], opt, false);
+
+        int ret = cmd.submit_and_wait();
+        if (ret != 0)
+        {
+            fprintf(stderr, "test_command_batched_transfer upload failed ret=%d use_device_address=%d\n", ret, use_device_address);
+            return -1;
+        }
     }
 
     opt.blob_vkallocator = &blob_allocator;
-    ncnn::VkCompute cmd2(vkdev);
-    for (int i = 0; i < count; i++)
-        cmd2.record_download(b[i], c[i], opt);
-
-    ret = cmd2.submit_and_wait();
-    if (ret != 0)
     {
-        fprintf(stderr, "test_command_batched_transfer download failed ret=%d device_address=%d\n", ret, device_address);
-        return -1;
+        ncnn::VkCompute cmd(vkdev);
+        for (int i = 0; i < count; i++)
+            cmd.record_download(b[i], c[i], opt);
+
+        int ret = cmd.submit_and_wait();
+        if (ret != 0)
+        {
+            fprintf(stderr, "test_command_batched_transfer download failed ret=%d use_device_address=%d\n", ret, use_device_address);
+            return -1;
+        }
     }
 
     for (int i = 0; i < count; i++)
     {
         if (CompareMat(a[i], c[i], 0.001) != 0)
         {
-            fprintf(stderr, "test_command_batched_transfer failed device_address=%d i=%d a.dims=%d a=(%d %d %d)\n", device_address, i, a[i].dims, a[i].w, a[i].h, a[i].c);
+            fprintf(stderr, "test_command_batched_transfer failed use_device_address=%d i=%d a.dims=%d a=(%d %d %d)\n", use_device_address, i, a[i].dims, a[i].w, a[i].h, a[i].c);
             return -1;
         }
     }
@@ -291,6 +288,11 @@ static int test_command_batched_clone()
     if (!vkdev->info.support_bf16_packed()) opt.use_bf16_packed = false;
     if (!vkdev->info.support_bf16_storage()) opt.use_bf16_storage = false;
 
+    // allocate fresh destinations without intervening buffer barriers
+    ncnn::VkBlobAllocator clone_allocator(vkdev, 0);
+    ncnn::Option opt_clone = opt;
+    opt_clone.blob_vkallocator = &clone_allocator;
+
     const int count = 4;
     ncnn::Mat a[count] = {RandomMat(32), RandomMat(64), RandomMat(16, 8), RandomMat(7, 9, 5)};
     ncnn::Mat e[count];
@@ -298,17 +300,18 @@ static int test_command_batched_clone()
     {
         ncnn::VkCompute cmd(vkdev);
         ncnn::VkMat b[count];
-        ncnn::VkMat c[count];
+        ncnn::VkMat prime[count];
         ncnn::VkMat d[count];
 
         for (int i = 0; i < count; i++)
             cmd.record_upload(a[i], b[i], opt);
 
+        // put all sources in transfer-read state
         for (int i = 0; i < count; i++)
-            cmd.record_clone(b[i], c[i], opt);
+            cmd.record_clone(b[i], prime[i], opt);
 
         for (int i = 0; i < count; i++)
-            cmd.record_clone(c[i], d[i], opt);
+            cmd.record_clone(b[i], d[i], opt_clone);
 
         for (int i = 0; i < count; i++)
             cmd.record_download(d[i], e[i], opt);
@@ -378,7 +381,8 @@ static int test_command_clone_buffer_reuse(const ncnn::Mat& a)
 
         cmd.record_clone(a, source, opt);
         cmd.record_clone(new_data, new_source, opt);
-        // put new_source in transfer-read state before the consecutive copies
+
+        // only the reused destination needs a barrier between groups
         cmd.record_clone(new_source, prime, opt);
 
         for (int i = 0; i < count; i++)
@@ -403,9 +407,15 @@ static int test_command_clone_buffer_reuse(const ncnn::Mat& a)
     vkdev->reclaim_blob_allocator(blob_allocator);
     vkdev->reclaim_staging_allocator(staging_allocator);
 
-    if (ret != 0 || !reused || CompareMat(a, d, 0.001) != 0 || CompareMat(new_data, e, 0.001) != 0 || CompareMat(new_data, f, 0.001) != 0)
+    if (ret != 0 || !reused)
     {
         fprintf(stderr, "test_command_clone_buffer_reuse failed ret=%d reused=%d a.dims=%d a=(%d %d %d)\n", ret, reused, a.dims, a.w, a.h, a.c);
+        return -1;
+    }
+
+    if (CompareMat(a, d, 0.001) != 0 || CompareMat(new_data, e, 0.001) != 0 || CompareMat(new_data, f, 0.001) != 0)
+    {
+        fprintf(stderr, "test_command_clone_buffer_reuse failed a.dims=%d a=(%d %d %d)\n", a.dims, a.w, a.h, a.c);
         return -1;
     }
 
@@ -427,7 +437,8 @@ static int test_command_clone_buffer_to_image(const ncnn::Mat& a)
     opt.use_vulkan_compute = true;
     opt.blob_vkallocator = blob_allocator;
     opt.staging_vkallocator = staging_allocator;
-    // use unaligned fp32 planes to copy each channel in a separate region
+
+    // copy unaligned fp32 planes one channel at a time
     opt.use_fp16_packed = false;
     opt.use_fp16_storage = false;
     opt.use_fp16_arithmetic = false;
