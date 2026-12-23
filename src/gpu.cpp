@@ -1172,11 +1172,10 @@ void GpuInfoPrivate::query_extension_features()
     }
 
     // query shader expect assume
-    const bool support_VK_VERSION_1_4 = g_instance.instance_api_version >= VK_MAKE_VERSION(1, 4, 0) && physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 4, 0);
     memset(&queryShaderExpectAssumeFeatures, 0, sizeof(queryShaderExpectAssumeFeatures));
     queryShaderExpectAssumeFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_EXPECT_ASSUME_FEATURES_KHR;
     queryShaderExpectAssumeFeatures.pNext = 0;
-    if (support_VK_KHR_shader_expect_assume || support_VK_VERSION_1_4)
+    if (support_VK_KHR_shader_expect_assume)
     {
         queryShaderExpectAssumeFeatures.pNext = queryExtensionFeatures;
         queryExtensionFeatures = &queryShaderExpectAssumeFeatures;
@@ -4290,7 +4289,6 @@ VulkanDevice::VulkanDevice(int device_index)
     try_create_gpu_instance();
 
     std::vector<const char*> enabledExtensions;
-    const bool support_VK_VERSION_1_4 = g_instance.instance_api_version >= VK_MAKE_VERSION(1, 4, 0) && info.api_version() >= VK_MAKE_VERSION(1, 4, 0);
     if (info.support_VK_KHR_8bit_storage())
         enabledExtensions.push_back("VK_KHR_8bit_storage");
     if (info.support_VK_KHR_16bit_storage())
@@ -4333,7 +4331,7 @@ VulkanDevice::VulkanDevice(int device_index)
         enabledExtensions.push_back("VK_KHR_sampler_ycbcr_conversion");
     if (info.support_VK_KHR_shader_bfloat16())
         enabledExtensions.push_back("VK_KHR_shader_bfloat16");
-    if (info.support_VK_KHR_shader_expect_assume() && !support_VK_VERSION_1_4)
+    if (info.support_VK_KHR_shader_expect_assume())
         enabledExtensions.push_back("VK_KHR_shader_expect_assume");
     if (info.support_VK_KHR_shader_float16_int8())
         enabledExtensions.push_back("VK_KHR_shader_float16_int8");
