@@ -396,3 +396,15 @@
 #if ncnn_enable_validation_layer
 #define NCNN_LOGE debugPrintfEXT
 #endif
+
+// shader expect/assume helpers
+#if ncnn_shaderExpectAssume
+#extension GL_EXT_expect_assume : enable
+#endif
+#if ncnn_shaderExpectAssume && defined(GL_EXT_expect_assume)
+#define ncnn_assume(cond) assumeEXT(cond)
+#define ncnn_expect(val, expected) expectEXT(val, expected)
+#else
+#define ncnn_assume(cond)
+#define ncnn_expect(val, expected) (val)
+#endif
