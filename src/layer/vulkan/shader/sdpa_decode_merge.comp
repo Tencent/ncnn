@@ -1,0 +1,48 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(binding = 0) readonly buffer partial_blob { vec4 partial_blob_data[]; };
+layout(binding = 1) writeonly buffer top_blob { sfpvec4 top_blob_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int embed_dim;
+    int num_splits;
+    int out_cstep;
+} p;
+
+void main()
+{
+    // one workgroup per query head
+    const int tid = int(gl_LocalInvocationID.x);
+    const int head = int(gl_WorkGroupID.z);
+    const int embed_dim4 = p.embed_dim / 4;
+    if (tid >= embed_dim4)
+        return;
+
+    // the last vec4 of each split holds its row maximum and exponential sum
+    const int split_step = embed_dim4 + 1;
+    const int base = head * p.num_splits * split_step;
+    float row_max = -3.402823466e+38f;
+    for (int i = 0; i < p.num_splits; i++)
+    {
+        const int offset = base + i * split_step;
+        row_max = max(row_max, partial_blob_data[offset + embed_dim4].x);
+    }
+
+    // rescale both sums to the global maximum before normalizing
+    float row_sum = 0.f;
+    vec4 out_sum = vec4(0.f);
+    for (int i = 0; i < p.num_splits; i++)
+    {
+        const int offset = base + i * split_step;
+        const vec2 stats = partial_blob_data[offset + embed_dim4].xy;
+        const float weight = exp(stats.x - row_max);
+        row_sum += stats.y * weight;
+        out_sum += partial_blob_data[offset + tid] * weight;
+    }
+
+    buffer_st4(top_blob_data, head * (p.out_cstep / 4) + tid, afpvec4(out_sum * (1.f / row_sum)));
+}

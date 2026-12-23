@@ -1,0 +1,103 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(binding = 0) readonly buffer Q_blob { sfpvec4 Q_blob_data[]; };
+layout(binding = 1) readonly buffer K_blob { sfpvec4 K_blob_data[]; };
+layout(binding = 2) readonly buffer V_blob { sfpvec4 V_blob_data[]; };
+layout(binding = 3) writeonly buffer partial_blob { vec4 partial_blob_data[]; };
+layout(binding = 4) readonly buffer mask_blob { sfp mask_blob_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    float scale;
+    int dst_seqlen;
+    int embed_dim;
+    int num_heads_per_group;
+    int Q_cstep;
+    int K_cstep;
+    int V_cstep;
+    int attn_mask_dims;
+    int mask_cstep;
+    int num_splits;
+    int block_size;
+} p;
+
+// at most one partial sum per thread in a 32-thread workgroup
+shared float sum_shared[32];
+
+float workgroup_sum(float v)
+{
+    v = subgroupAdd(v);
+    if (gl_NumSubgroups == 1)
+        return v;
+
+    // combine the partial dot products if the workgroup spans multiple subgroups
+    if (subgroupElect())
+        sum_shared[gl_SubgroupID] = v;
+    barrier();
+
+    v = 0.f;
+    for (uint i = 0; i < gl_NumSubgroups; i++)
+        v += sum_shared[i];
+
+    // finish all reads before the next key reuses sum_shared
+    barrier();
+    return v;
+}
+
+void main()
+{
+    // one workgroup per query head and kv split
+    const int tid = int(gl_LocalInvocationID.x);
+    const int split = int(gl_WorkGroupID.x);
+    const int head = int(gl_WorkGroupID.z);
+    const int kv_head = head / p.num_heads_per_group;
+    const int start = split * p.block_size;
+    const int end = min(start + p.block_size, p.dst_seqlen);
+    const int mask_offset = p.attn_mask_dims == 3 ? head * p.mask_cstep : 0;
+
+    // threads past the head dimension still contribute zeros to the reduction
+    const int embed_dim4 = p.embed_dim / 4;
+    vec4 q = vec4(0.f);
+    if (tid < embed_dim4)
+        q = vec4(buffer_ld4(Q_blob_data, head * (p.Q_cstep / 4) + tid));
+
+    // start with a finite maximum so a fully masked split contributes zero to both sums
+    float row_max = -3.402823466e+38f;
+    float row_sum = 0.f;
+    vec4 out_sum = vec4(0.f);
+    for (int i = start; i < end; i++)
+    {
+        vec4 k = vec4(0.f);
+        vec4 v = vec4(0.f);
+        if (tid < embed_dim4)
+        {
+            const int offset = i * embed_dim4 + tid;
+            k = vec4(buffer_ld4(K_blob_data, kv_head * (p.K_cstep / 4) + offset));
+            v = vec4(buffer_ld4(V_blob_data, kv_head * (p.V_cstep / 4) + offset));
+        }
+
+        float score = workgroup_sum(dot(q, k)) * p.scale;
+        if (p.attn_mask_dims != 0)
+            score += float(buffer_ld1(mask_blob_data, mask_offset + i));
+
+        const float new_max = max(row_max, score);
+        const float correction = exp(row_max - new_max);
+        const float weight = exp(score - new_max);
+        row_sum = row_sum * correction + weight;
+        out_sum = out_sum * correction + v * weight;
+        row_max = new_max;
+    }
+
+    // store the unnormalized output followed by one vec4 of row statistics
+    const int offset = (head * p.num_splits + split) * (embed_dim4 + 1);
+    if (tid < embed_dim4)
+        partial_blob_data[offset + tid] = out_sum;
+    if (tid == 0)
+        partial_blob_data[offset + embed_dim4] = vec4(row_max, row_sum, 0.f, 0.f);
+}
