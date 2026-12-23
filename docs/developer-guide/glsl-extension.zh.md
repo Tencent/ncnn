@@ -360,6 +360,34 @@ void main()
 }
 ```
 
+- 向编译器提供优化提示（`VK_KHR_shader_expect_assume`）
+
+`ncnn_expect(val, expected)` 返回 `val`，并提示编译器该值很可能等于 `expected`。下例中，大多数线程的索引都在有效范围内，最后一个工作组中的越界线程仍会提前返回。
+
+`ncnn_assume(cond)` 告知编译器，执行到此处时 `cond` 一定为真。下例要求主机端在调度前保证 `p.w` 大于零。如果假设不成立，行为未定义。
+
+当 `ncnn_shaderExpectAssume` 非零且编译器预定义了 `GL_EXT_expect_assume` 时，这两个宏分别展开为 `expectEXT` 和 `assumeEXT`。否则，`ncnn_expect` 展开为 `(val)`，`ncnn_assume` 展开为空。请避免在 `expected` 和 `cond` 中使用有副作用的表达式。
+
+```c
+layout (push_constant) uniform parameter
+{
+    uint w;
+    uint size;
+} p;
+
+layout (binding = 0) writeonly buffer top_blob { uint top_blob_data[]; };
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (ncnn_expect(i >= p.size, false))
+        return;
+
+    ncnn_assume(p.w > 0u);
+    top_blob_data[i] = i % p.w;
+}
+```
+
 # 平台宏定义
 
 判断当前平台是否为 moltenvk，以启用对于某些特定于平台的解决方法
