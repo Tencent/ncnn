@@ -1161,7 +1161,15 @@ int ConvolutionDepthWise_x86::forward_int8_x86(const Mat& bottom_blob, Mat& top_
         if (use_int8_requantize)
             out_elempack = num_output % 8 == 0 ? 8 : 1;
         else
+        {
+#if __AVX512F__
+            out_elempack = num_output % 16 == 0 ? 16 : num_output % 8 == 0 ? 8 : num_output % 4 == 0 ? 4 : 1;
+#elif __AVX__
+            out_elempack = num_output % 8 == 0 ? 8 : num_output % 4 == 0 ? 4 : 1;
+#else
             out_elempack = num_output % 4 == 0 ? 4 : 1;
+#endif
+        }
     }
 #endif // __SSE2__
     size_t out_elemsize = use_int8_requantize ? 1u * out_elempack : 4u * out_elempack;
@@ -1180,10 +1188,19 @@ int ConvolutionDepthWise_x86::forward_int8_x86(const Mat& bottom_blob, Mat& top_
     if (opt.use_packing_layout)
     {
         g_elempack = channels_g % 8 == 0 ? 8 : 1;
+        // same output packing as Convolution_x86::forward_int8_x86, which writes each group
         if (use_int8_requantize)
             out_g_elempack = num_output_g % 8 == 0 ? 8 : 1;
         else
+        {
+#if __AVX512F__
+            out_g_elempack = num_output_g % 16 == 0 ? 16 : num_output_g % 8 == 0 ? 8 : num_output_g % 4 == 0 ? 4 : 1;
+#elif __AVX__
+            out_g_elempack = num_output_g % 8 == 0 ? 8 : num_output_g % 4 == 0 ? 4 : 1;
+#else
             out_g_elempack = num_output_g % 4 == 0 ? 4 : 1;
+#endif
+        }
     }
 #endif // __SSE2__
 
@@ -1215,11 +1232,33 @@ int ConvolutionDepthWise_x86::forward_int8_x86(const Mat& bottom_blob, Mat& top_
 
         Option opt_g = opt;
         opt_g.blob_allocator = top_blob_unpacked.allocator;
+        // this layer keeps fp32 blobs, the int8 sub-layers must dequantize to fp32 too
+        opt_g.use_bf16_packed = false;
+        opt_g.use_bf16_storage = false;
 
         // forward
-        int ret = op->forward(bottom_blob_bordered_g, top_blob_g, opt_g);
+        Mat top_blob_g_out = top_blob_g;
+        int ret = op->forward(bottom_blob_bordered_g, top_blob_g_out, opt_g);
         if (ret != 0)
             return ret;
+
+        // the sub-layer may write another output packing (int8 winograd outputs pack8 on avx512),
+        // in that case it allocated its own blob, copy the result into this group's slice
+        if (top_blob_g_out.data != top_blob_g.data)
+        {
+            Option opt_p = opt;
+            opt_p.blob_allocator = opt.workspace_allocator;
+            Mat top_blob_g_packed;
+            convert_packing(top_blob_g_out, top_blob_g_packed, out_g_elempack, opt_p);
+            if (top_blob_g_packed.empty())
+                return -100;
+
+            const size_t size = (size_t)top_blob_g.w * top_blob_g.h * top_blob_g.elemsize;
+            for (int q = 0; q < top_blob_g.c; q++)
+            {
+                memcpy(top_blob_g.channel(q), top_blob_g_packed.channel(q), size);
+            }
+        }
     }
 
     // packing
