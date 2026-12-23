@@ -54,10 +54,11 @@ static void binary_op_vector_broadcast_b_fp16s(const __fp16* ptr, const __fp16* 
 
 #if __riscv_zvfh
     int n = size;
-    vfloat16m8_t _bx = (elempack == 1) ? __riscv_vfmv_v_f_f16m8(b, __riscv_vsetvl_e16m8(n)) : __riscv_vle16_v_f16m8_f16m1(ptr1);
+    const size_t vlm8 = __riscv_vsetvlmax_e16m8();
+    vfloat16m8_t _bx = (elempack == 1) ? __riscv_vfmv_v_f_f16m8(b, vlm8) : __riscv_vle16_v_f16m8_f16m1(ptr1);
     while (n > 0)
     {
-        size_t vl = __riscv_vsetvl_e16m8(n);
+        size_t vl = __riscv_vsetvl_e16m8(std::min((size_t)n, vlm8));
         vfloat16m8_t _p = __riscv_vle16_v_f16m8(ptr, vl);
         vfloat16m8_t _outp = op(_p, _bx, vl);
         __riscv_vse16_v_f16m8(outptr, _outp, vl);
@@ -84,10 +85,11 @@ static void binary_op_vector_broadcast_a_fp16s(const __fp16* ptr, const __fp16* 
 
 #if __riscv_zvfh
     int n = size;
-    vfloat16m8_t _ax = (elempack == 1) ? __riscv_vfmv_v_f_f16m8(a, __riscv_vsetvl_e16m8(n)) : __riscv_vle16_v_f16m8_f16m1(ptr);
+    const size_t vlm8 = __riscv_vsetvlmax_e16m8();
+    vfloat16m8_t _ax = (elempack == 1) ? __riscv_vfmv_v_f_f16m8(a, vlm8) : __riscv_vle16_v_f16m8_f16m1(ptr);
     while (n > 0)
     {
-        size_t vl = __riscv_vsetvl_e16m8(n);
+        size_t vl = __riscv_vsetvl_e16m8(std::min((size_t)n, vlm8));
         vfloat16m8_t _p = __riscv_vle16_v_f16m8(ptr1, vl);
         vfloat16m8_t _outp = op(_ax, _p, vl);
         __riscv_vse16_v_f16m8(outptr, _outp, vl);
@@ -136,7 +138,7 @@ static void binary_op_vector_broadcast_pb_b_fp16s(const __fp16* ptr, const __fp1
 #if __riscv_zvfh
     int n = w * elempack;
 
-    vfloat16m8_t _bx = __riscv_vfmv_v_f_f16m8(*ptr1, __riscv_vsetvl_e16m8(n));
+    vfloat16m8_t _bx = __riscv_vfmv_v_f_f16m8(*ptr1, __riscv_vsetvlmax_e16m8());
     while (n > 0)
     {
         size_t vl = __riscv_vsetvl_e16m8(n);
