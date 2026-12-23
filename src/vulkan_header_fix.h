@@ -1612,6 +1612,19 @@ typedef struct VkPhysicalDeviceShaderFloatControls2Features
 typedef VkPhysicalDeviceShaderFloatControls2Features VkPhysicalDeviceShaderFloatControls2FeaturesKHR;
 #endif // VK_KHR_shader_float_controls2
 
+#ifndef VK_KHR_shader_fma
+#define VK_KHR_shader_fma                                         1
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FMA_FEATURES_KHR (VkStructureType)1000579000
+typedef struct VkPhysicalDeviceShaderFmaFeaturesKHR
+{
+    VkStructureType sType;
+    void* pNext;
+    VkBool32 shaderFmaFloat16;
+    VkBool32 shaderFmaFloat32;
+    VkBool32 shaderFmaFloat64;
+} VkPhysicalDeviceShaderFmaFeaturesKHR;
+#endif // VK_KHR_shader_fma
+
 #ifndef VK_NV_cooperative_vector
 #define VK_NV_cooperative_vector                                           1
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_VECTOR_FEATURES_NV   (VkStructureType)1000491000

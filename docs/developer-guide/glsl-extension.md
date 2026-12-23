@@ -155,6 +155,21 @@ void main()
 |afpvec2|vec2|f16vec2|
 |afpvec4|vec4|f16vec4|
 
+### fused multiply-add
+
+`afp_fma(a, b, c)` computes `a * b + c`. Use the same arithmetic type for all three arguments (`afp`, `afpvec2` or `afpvec4`).
+
+The macro selects the `VK_KHR_shader_fma` feature for the arithmetic precision. It checks `ncnn_shaderFmaFloat16` for fp16 arithmetic and `ncnn_shaderFmaFloat32` for fp32 arithmetic. Both bf16 storage modes use fp32 arithmetic.
+
+If the feature is enabled, the macro expands to `fma(a, b, c)`. Otherwise it expands to `((a) * (b) + (c))`. The two forms can produce different rounding results.
+
+```c
+afpvec4 scale_bias(afpvec4 x, afp scale, afp bias)
+{
+    return afp_fma(x, afpvec4(scale), afpvec4(bias));
+}
+```
+
 ## local type
 
 declare variable in shared local memory

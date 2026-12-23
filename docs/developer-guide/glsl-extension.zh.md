@@ -155,6 +155,21 @@ void main()
 |afpvec2|vec2|f16vec2|
 |afpvec4|vec4|f16vec4|
 
+### 融合乘加
+
+`afp_fma(a, b, c)` 计算 `a * b + c`。三个参数应使用相同的算术类型（`afp`、`afpvec2` 或 `afpvec4`）。
+
+该宏根据算术精度选择 `VK_KHR_shader_fma` 的对应特性。fp16 运算检查 `ncnn_shaderFmaFloat16`，fp32 运算检查 `ncnn_shaderFmaFloat32`。两种 bf16 存储模式都使用 fp32 运算。
+
+启用对应特性时，该宏展开为 `fma(a, b, c)`，否则展开为 `((a) * (b) + (c))`。两种写法的舍入结果可能不同。
+
+```c
+afpvec4 scale_bias(afpvec4 x, afp scale, afp bias)
+{
+    return afp_fma(x, afpvec4(scale), afpvec4(bias));
+}
+```
+
 ## 本地类型(local type)
 
 在共享本地内存中声明变量
