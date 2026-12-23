@@ -2327,6 +2327,50 @@ bool GpuInfo::support_bf16_cooperative_matrix() const
     return d->support_bf16_cooperative_matrix;
 }
 
+bool GpuInfo::support_bf16_cooperative_matrix_workgroup(uint32_t M, uint32_t N, uint32_t K, uint32_t local_size) const
+{
+    if (!support_VK_NV_cooperative_matrix2() || !queryMaintenance4Features().maintenance4
+            || !support_bf16_storage() || !queryShaderBfloat16Features().shaderBFloat16CooperativeMatrix)
+        return false;
+
+    if (subgroup_size() != 32 || !(support_subgroup_ops() & VK_SUBGROUP_FEATURE_BASIC_BIT))
+        return false;
+
+    if (local_size > max_workgroup_invocations() || local_size > max_workgroup_size_x() || local_size > max_compute_workgroup_subgroups() * subgroup_size())
+        return false;
+
+    const VkPhysicalDeviceCooperativeMatrix2FeaturesNV& features = queryCooperativeMatrix2FeaturesNV();
+    if (!features.cooperativeMatrixWorkgroupScope || !features.cooperativeMatrixFlexibleDimensions
+            || !features.cooperativeMatrixTensorAddressing || !features.cooperativeMatrixConversions)
+        return false;
+
+    const VkPhysicalDeviceCooperativeMatrix2PropertiesNV& properties = queryCooperativeMatrix2PropertiesNV();
+    if (properties.cooperativeMatrixFlexibleDimensionsMaxDimension < std::max(M, std::max(N, K))
+            || properties.cooperativeMatrixWorkgroupScopeMaxWorkgroupSize < local_size
+            || properties.cooperativeMatrixWorkgroupScopeReservedSharedMemory > max_shared_memory_size())
+        return false;
+
+    const std::vector<VkCooperativeMatrixFlexibleDimensionsPropertiesNV>& types = queryCooperativeMatrixFlexibleDimensionsSubPropertiesNV();
+    for (size_t i = 0; i < types.size(); i++)
+    {
+        const VkCooperativeMatrixFlexibleDimensionsPropertiesNV& cmp = types[i];
+        if (cmp.scope != VK_SCOPE_WORKGROUP_KHR || cmp.workgroupInvocations != local_size || cmp.saturatingAccumulation)
+            continue;
+
+        if (cmp.AType != VK_COMPONENT_TYPE_BFLOAT16_KHR || cmp.BType != VK_COMPONENT_TYPE_BFLOAT16_KHR
+                || cmp.CType != VK_COMPONENT_TYPE_FLOAT32_KHR || cmp.ResultType != VK_COMPONENT_TYPE_FLOAT32_KHR)
+            continue;
+
+        if (cmp.MGranularity == 0 || cmp.NGranularity == 0 || cmp.KGranularity == 0)
+            continue;
+
+        if (M % cmp.MGranularity == 0 && N % cmp.NGranularity == 0 && K % cmp.KGranularity == 0)
+            return true;
+    }
+
+    return false;
+}
+
 int GpuInfo::support_VK_KHR_8bit_storage() const
 {
     return d->support_VK_KHR_8bit_storage;

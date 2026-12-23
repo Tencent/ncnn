@@ -174,6 +174,8 @@ Gemm_vulkan::Gemm_vulkan()
 
     pipeline_gemm = 0;
     pipeline_gemm_pack4 = 0;
+    for (int i = 0; i < 4; i++)
+        pipeline_gemm_cm2[i] = 0;
 #if NCNN_WEIGHT_QUANT
     pipeline_gemm_wq = 0;
     pipeline_gemm_wq_cm = 0;
@@ -256,6 +258,21 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
     if (constantC)
     {
         C_data_packed = C_data;
+    }
+
+    // try workgroup tiles before packing B for the subgroup path
+    if (opt.use_bf16_storage && opt.use_cooperative_matrix && vkdev->info.support_VK_NV_cooperative_matrix2()
+            && !constantA && constantB && constantC && constant_broadcast_type_C == -1
+            && !transA && transB && alpha == 1.f && !output_transpose && !output_N1M && output_elemtype == 0
+            && (output_elempack == 0 || output_elempack == 1 || output_elempack == 4))
+    {
+        if (create_pipeline_bf16_cm2(opt) == 0)
+        {
+            if (opt.lightmode)
+                B_data.release();
+
+            return 0;
+        }
     }
 
     const bool use_bf16 = opt.use_bf16_storage || opt.use_bf16_packed;
@@ -1128,6 +1145,12 @@ int Gemm_vulkan::destroy_pipeline(const Option& /*opt*/)
     delete pipeline_gemm_pack4;
     pipeline_gemm_pack4 = 0;
 
+    for (int i = 0; i < 4; i++)
+    {
+        delete pipeline_gemm_cm2[i];
+        pipeline_gemm_cm2[i] = 0;
+    }
+
 #if NCNN_WEIGHT_QUANT
     delete pipeline_gemm_wq;
     pipeline_gemm_wq = 0;
@@ -1265,7 +1288,8 @@ int Gemm_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkM
     const VkMat& A = constantA ? A_data_gpu : bottom_blobs[0];
     const VkMat& B = constantB ? B_data_gpu : constantA ? bottom_blobs[0] : bottom_blobs[1];
 
-    const int A_elempack = A.elempack;
+    // a flattened matrix packs consecutive K elements
+    const int A_elempack = pipeline_gemm_cm2[0] && A.dims == 1 ? 1 : A.elempack;
     const int B_elempack = B.elempack;
     const int M = constantM ? constantM : transA ? A.w : (A.dims == 3 ? A.c * A_elempack : A.h * A_elempack);
     const int K = constantK ? constantK : transA ? (A.dims == 3 ? A.c * A_elempack : A.h * A_elempack) : A.w;
@@ -1336,13 +1360,13 @@ int Gemm_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkM
         }
     }
 
-    size_t elemsize = A.elemsize / A_elempack;
+    size_t elemsize = A.elemsize / A.elempack;
 
     int out_elempack = 1;
     {
         int outh = output_transpose ? N : M;
         out_elempack = outh % 4 == 0 ? 4 : 1;
-        if (output_elempack)
+        if (output_elempack && (!pipeline_gemm_cm2[0] || outh % 4 == 0))
             out_elempack = output_elempack;
     }
 
@@ -1366,7 +1390,41 @@ int Gemm_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkM
     if (top_blob.empty())
         return -100;
 
-    if (use_bf16_cooperative_matrix_emulation)
+    if (pipeline_gemm_cm2[0])
+    {
+        // unpack once instead of permuting A in every N tile
+        VkMat A_unpacked = A;
+        if (A_elempack == 4)
+        {
+            Option opt_pack = opt;
+            opt_pack.blob_vkallocator = opt.workspace_vkallocator;
+            vkdev->convert_packing(A, A_unpacked, 1, cmd, opt_pack);
+            if (A_unpacked.empty())
+                return -100;
+        }
+
+        std::vector<VkMat> bindings(3);
+        bindings[0] = top_blob;
+        bindings[1] = A_unpacked;
+        bindings[2] = B;
+
+        std::vector<vk_constant_type> constants(4);
+        constants[0].u32 = M;
+        constants[1].u32 = N;
+        constants[2].u32 = K;
+        constants[3].u32 = A_unpacked.dims == 3 ? A_unpacked.cstep : A_unpacked.dims == 2 ? A_unpacked.w : K;
+
+        const int index = M <= coopmat_M ? 0 : 1;
+        const int block_m = coopmat_M * (index + 1);
+        const Pipeline* pipeline = pipeline_gemm_cm2[index + (out_elempack == 4 ? 2 : 0)];
+
+        VkMat dispatcher;
+        dispatcher.w = ((M + block_m - 1) / block_m) * pipeline->local_size_x();
+        dispatcher.h = N / coopmat_N;
+        dispatcher.c = 1;
+        cmd.record_pipeline(pipeline, bindings, constants, dispatcher);
+    }
+    else if (use_bf16_cooperative_matrix_emulation)
     {
         const int block_m = coopmat_M * UNROLL_SG_M * UNROLL_WG_M;
         const int block_n = coopmat_N * UNROLL_SG_N * UNROLL_WG_N;
@@ -1582,6 +1640,54 @@ int Gemm_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompute& c
     int ret = forward(bottom_blobs, top_blobs, cmd, opt);
     top_blob = top_blobs[0];
     return ret;
+}
+
+int Gemm_vulkan::create_pipeline_bf16_cm2(const Option& opt)
+{
+    // prefer subgroup cooperative matrix for small projections
+    if (constantN < 896 || constantK < 896)
+        return -1;
+
+    const int block_m = 32;
+    const int block_n = 64;
+    const int block_k = 64;
+    if (constantN % block_n != 0 || constantK % block_k != 0)
+        return -1;
+
+    // any granularity dividing 32 also divides 64, and N and K already require dimension 64
+    const uint32_t subgroup_size = 32;
+    const uint32_t local_size = subgroup_size * 4;
+    if (!vkdev->info.support_bf16_cooperative_matrix_workgroup(block_m, block_n, block_k, local_size))
+        return -1;
+
+    std::vector<vk_specialization_type> specializations(5);
+    specializations[1].u32 = block_n;
+    specializations[2].u32 = block_k;
+    for (int i = 0; i < (output_elempack == 1 ? 2 : 4); i++)
+    {
+        specializations[0].u32 = block_m * (i % 2 + 1);
+        specializations[3].u32 = i % 2 == 0 ? 4 : 1;
+        specializations[4].u32 = i < 2 ? 1 : 4;
+
+        pipeline_gemm_cm2[i] = new Pipeline(vkdev);
+        pipeline_gemm_cm2[i]->set_subgroup_size(subgroup_size);
+        pipeline_gemm_cm2[i]->set_local_size_xyz(local_size, 1, 1);
+        int ret = pipeline_gemm_cm2[i]->create(LayerShaderType::gemm_bf16_cm2, opt, specializations);
+        if (ret != 0)
+        {
+            for (int j = 0; j <= i; j++)
+            {
+                delete pipeline_gemm_cm2[j];
+                pipeline_gemm_cm2[j] = 0;
+            }
+            return ret;
+        }
+    }
+
+    coopmat_M = block_m;
+    coopmat_N = block_n;
+
+    return 0;
 }
 
 #if NCNN_WEIGHT_QUANT
