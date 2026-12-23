@@ -69,6 +69,48 @@ static int test_reshape_2()
            || test_reshape(a, "*(0w,0h),0c");
 }
 
+static int test_reshape_invalid_shape_expr()
+{
+    // a lone operator is not a valid shape expression; it must fail instead of crashing
+    for (int i = 0; i < 2; i++)
+    {
+        ncnn::Mat a = RandomMat(4, 4, 3);
+
+        ncnn::ParamDict pd;
+        pd.set(6, std::string(i == 0 ? "+" : "trunc"));
+
+        ncnn::Layer* op = ncnn::create_layer_cpu("Reshape");
+
+        int ret = op->load_param(pd);
+        int fwd_ret = -999;
+
+        ncnn::Option opt;
+        opt.num_threads = 1;
+        opt.use_packing_layout = false;
+
+        if (ret == 0)
+            ret = op->create_pipeline(opt);
+        if (ret == 0)
+        {
+            std::vector<ncnn::Mat> as(1);
+            as[0] = a;
+            std::vector<ncnn::Mat> tops(1);
+            fwd_ret = op->forward(as, tops, opt);
+        }
+
+        op->destroy_pipeline(opt);
+        delete op;
+
+        if (ret == 0 && fwd_ret != -1)
+        {
+            fprintf(stderr, "test_reshape_invalid_shape_expr failed shape_expr=%s ret=%d\n", i == 0 ? "+" : "trunc", fwd_ret);
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
 int main()
 {
     SRAND(7767517);
@@ -76,5 +118,6 @@ int main()
     return 0
            || test_reshape_0()
            || test_reshape_1()
-           || test_reshape_2();
+           || test_reshape_2()
+           || test_reshape_invalid_shape_expr();
 }
