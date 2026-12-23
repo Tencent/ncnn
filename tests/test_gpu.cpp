@@ -137,10 +137,8 @@ int main()
     if (ncnn::get_gpu_count() == 0)
         return 0;
 
-    if (test_synchronization2() != 0)
-        return -1;
-
     return 0
+           || test_synchronization2()
            || test_shader_expect_assume()
            || test_compile_spirv_module_0()
            || test_compile_spirv_module_1()

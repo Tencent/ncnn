@@ -1357,7 +1357,7 @@ void GpuInfoPrivate::query_extension_features()
     memset(&querySynchronization2Features, 0, sizeof(querySynchronization2Features));
     querySynchronization2Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR;
     querySynchronization2Features.pNext = 0;
-    if (support_VK_KHR_synchronization2 || (g_instance.instance_api_version >= VK_MAKE_VERSION(1, 3, 0) && physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 3, 0)))
+    if (support_VK_KHR_synchronization2)
     {
         querySynchronization2Features.pNext = queryExtensionFeatures;
         queryExtensionFeatures = &querySynchronization2Features;
@@ -4540,7 +4540,7 @@ VulkanDevice::VulkanDevice(int device_index)
         enabledExtensions.push_back("VK_KHR_storage_buffer_storage_class");
     if (info.support_VK_KHR_swapchain())
         enabledExtensions.push_back("VK_KHR_swapchain");
-    if (info.support_VK_KHR_synchronization2() && (g_instance.instance_api_version < VK_MAKE_VERSION(1, 3, 0) || info.api_version() < VK_MAKE_VERSION(1, 3, 0)))
+    if (info.support_VK_KHR_synchronization2())
         enabledExtensions.push_back("VK_KHR_synchronization2");
     if (info.support_VK_KHR_vulkan_memory_model())
         enabledExtensions.push_back("VK_KHR_vulkan_memory_model");
@@ -6012,23 +6012,8 @@ int VulkanDevice::init_device_extension()
     vkQueueSubmit2KHR = 0;
     if (info.querySynchronization2Features().synchronization2)
     {
-        const bool core_1_3 = g_instance.instance_api_version >= VK_MAKE_VERSION(1, 3, 0) && info.api_version() >= VK_MAKE_VERSION(1, 3, 0);
-        if (core_1_3)
-        {
-            vkCmdPipelineBarrier2KHR = (PFN_vkCmdPipelineBarrier2KHR)vkGetDeviceProcAddr(d->device, "vkCmdPipelineBarrier2");
-            vkQueueSubmit2KHR = (PFN_vkQueueSubmit2KHR)vkGetDeviceProcAddr(d->device, "vkQueueSubmit2");
-        }
-        else
-        {
-            vkCmdPipelineBarrier2KHR = (PFN_vkCmdPipelineBarrier2KHR)vkGetDeviceProcAddr(d->device, "vkCmdPipelineBarrier2KHR");
-            vkQueueSubmit2KHR = (PFN_vkQueueSubmit2KHR)vkGetDeviceProcAddr(d->device, "vkQueueSubmit2KHR");
-        }
-
-        if (!vkCmdPipelineBarrier2KHR || !vkQueueSubmit2KHR)
-        {
-            vkCmdPipelineBarrier2KHR = 0;
-            vkQueueSubmit2KHR = 0;
-        }
+        vkCmdPipelineBarrier2KHR = (PFN_vkCmdPipelineBarrier2KHR)vkGetDeviceProcAddr(d->device, "vkCmdPipelineBarrier2KHR");
+        vkQueueSubmit2KHR = (PFN_vkQueueSubmit2KHR)vkGetDeviceProcAddr(d->device, "vkQueueSubmit2KHR");
     }
 
     if (info.support_VK_EXT_buffer_device_address())
