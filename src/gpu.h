@@ -353,9 +353,11 @@ public:
     int support_VK_KHR_robustness2() const;
     int support_VK_KHR_sampler_ycbcr_conversion() const;
     int support_VK_KHR_shader_bfloat16() const;
+    int support_VK_KHR_shader_expect_assume() const;
     int support_VK_KHR_shader_float16_int8() const;
     int support_VK_KHR_shader_float_controls() const;
     int support_VK_KHR_shader_float_controls2() const;
+    int support_VK_KHR_shader_fma() const;
     int support_VK_KHR_shader_integer_dot_product() const;
     int support_VK_KHR_shader_non_semantic_info() const;
     int support_VK_KHR_shader_subgroup_extended_types() const;
@@ -378,6 +380,7 @@ public:
     int support_VK_EXT_shader_long_vector() const;
     int support_VK_EXT_shader_ocp_microscaling_types() const;
     int support_VK_EXT_shader_split_barrier() const;
+    int support_VK_EXT_shader_subgroup_partitioned() const;
     int support_VK_EXT_subgroup_size_control() const;
     int support_VK_AMD_device_coherent_memory() const;
 #if __ANDROID_API__ >= 26
@@ -387,6 +390,7 @@ public:
     int support_VK_NV_cooperative_matrix2() const;
     int support_VK_NV_cooperative_vector() const;
     int support_VK_NV_copy_memory_indirect() const;
+    int support_VK_NV_shader_subgroup_partitioned() const;
     int support_VK_QCOM_cooperative_matrix_conversion() const;
 
     // extension features
@@ -408,13 +412,16 @@ public:
     const VkPhysicalDeviceRobustness2FeaturesKHR& queryRobustness2Features() const;
     const VkPhysicalDeviceSubgroupSizeControlFeaturesEXT& querySubgroupSizeControlFeatures() const;
     const VkPhysicalDeviceShaderBfloat16FeaturesKHR& queryShaderBfloat16Features() const;
+    const VkPhysicalDeviceShaderExpectAssumeFeaturesKHR& queryShaderExpectAssumeFeatures() const;
     const VkPhysicalDeviceShaderFloat8FeaturesEXT& queryShaderFloat8Features() const;
     const VkPhysicalDeviceShaderOCPMicroscalingTypesFeaturesEXT& queryShaderOCPMicroscalingTypesFeatures() const;
     const VkPhysicalDeviceShaderFloatControls2FeaturesKHR& queryShaderFloatControls2Features() const;
+    const VkPhysicalDeviceShaderFmaFeaturesKHR& queryShaderFmaFeatures() const;
     const VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR& queryShaderIntegerDotProductFeatures() const;
     const VkPhysicalDeviceShaderLongVectorFeaturesEXT& queryShaderLongVectorFeatures() const;
     const VkPhysicalDeviceShaderSplitBarrierFeaturesEXT& queryShaderSplitBarrierFeatures() const;
     const VkPhysicalDeviceShaderSubgroupExtendedTypesFeaturesKHR& queryShaderSubgroupExtendedTypesFeatures() const;
+    const VkPhysicalDeviceShaderSubgroupPartitionedFeaturesEXT& queryShaderSubgroupPartitionedFeatures() const;
     const VkPhysicalDeviceShaderSubgroupRotateFeaturesKHR& queryShaderSubgroupRotateFeatures() const;
     const VkPhysicalDeviceShaderAtomicFloatFeaturesEXT& queryShaderAtomicFloatFeatures() const;
     const VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT& queryShaderAtomicFloat2Features() const;
