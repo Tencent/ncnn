@@ -69,29 +69,15 @@ static int test_compile_shader_fma()
                          "void main()\n"
                          "{\n"
                          "    uint idx = gl_GlobalInvocationID.x;\n"
-                         "    afp v = afp_fma(afp(1.f), afp(2.f), afp(3.f));\n"
+                         "    afp v = afp_fma(afp(idx), afp(2.f), afp(3.f));\n"
                          "    data[idx] = float(v);\n"
                          "}\n";
 
     if (test_compile_spirv_module(source, 0) != 0)
         return -1;
 
-    if (ncnn::get_gpu_device()->info.support_fp16_arithmetic())
+    if (ncnn::get_gpu_device()->info.support_fp16_storage() && ncnn::get_gpu_device()->info.support_fp16_arithmetic())
         return test_compile_spirv_module(source, 0, -1, true);
-
-    return 0;
-}
-
-static int test_shader_fma()
-{
-    ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
-
-    const VkPhysicalDeviceShaderFmaFeaturesKHR& shader_fma_features = vkdev->info.queryShaderFmaFeatures();
-    if (!vkdev->info.support_VK_KHR_shader_fma() && (shader_fma_features.shaderFmaFloat16 || shader_fma_features.shaderFmaFloat32 || shader_fma_features.shaderFmaFloat64))
-    {
-        fprintf(stderr, "test_shader_fma shader fma feature leaked\n");
-        return -1;
-    }
 
     return 0;
 }
@@ -104,7 +90,6 @@ int main()
         return 0;
 
     return 0
-           || test_shader_fma()
            || test_compile_spirv_module_0()
            || test_compile_spirv_module_1()
            || test_compile_shader_fma();

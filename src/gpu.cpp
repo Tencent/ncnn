@@ -58,11 +58,7 @@ public:
     {
         instance = 0;
         instance_api_version = 0;
-#if ENABLE_VALIDATION_LAYER
         validation_layer_spec_version = 0;
-#else
-        validation_layer_spec_version = ~0u;
-#endif
         created = 0;
         glslang_initialized = false;
 
@@ -746,6 +742,12 @@ void GpuInfoPrivate::query_memory_properties()
     }
 }
 
+// Older validation layers do not recognize newer feature and property structs.
+static inline bool support_validation_layer_version(uint32_t version)
+{
+    return !g_instance.validation_layer_spec_version || g_instance.validation_layer_spec_version >= version;
+}
+
 int GpuInfoPrivate::query_extensions()
 {
     // get device extension
@@ -873,7 +875,7 @@ int GpuInfoPrivate::query_extensions()
             support_VK_KHR_shader_float_controls = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_shader_float_controls2") == 0)
             support_VK_KHR_shader_float_controls2 = exp.specVersion;
-        else if (strcmp(exp.extensionName, "VK_KHR_shader_fma") == 0)
+        else if (strcmp(exp.extensionName, "VK_KHR_shader_fma") == 0 && support_validation_layer_version(VK_MAKE_VERSION(1, 4, 329)))
             support_VK_KHR_shader_fma = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_shader_integer_dot_product") == 0)
             support_VK_KHR_shader_integer_dot_product = exp.specVersion;
@@ -933,14 +935,6 @@ int GpuInfoPrivate::query_extensions()
             support_VK_QCOM_cooperative_matrix_conversion = exp.specVersion;
     }
 
-#if ENABLE_VALIDATION_LAYER
-    // the validation layer rejects unknown sType before 1.4.368
-    if (g_instance.validation_layer_spec_version < VK_MAKE_VERSION(1, 4, 368))
-    {
-        support_VK_KHR_shader_fma = 0;
-    }
-#endif
-
     const bool support_VK_VERSION_1_1 = physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 1, 0);
 
     // filter out extensions with unmet dependencies
@@ -971,8 +965,8 @@ int GpuInfoPrivate::query_extensions()
             support_VK_KHR_shader_bfloat16 = 0;
             support_VK_KHR_shader_float16_int8 = 0;
             support_VK_KHR_shader_float_controls = 0;
-            support_VK_KHR_shader_integer_dot_product = 0;
             support_VK_KHR_shader_fma = 0;
+            support_VK_KHR_shader_integer_dot_product = 0;
             support_VK_KHR_shader_subgroup_rotate = 0;
             support_VK_KHR_vulkan_memory_model = 0;
             support_VK_KHR_zero_initialize_workgroup_memory = 0;
@@ -3182,8 +3176,6 @@ int create_gpu_instance(const char* driver_path)
             g_instance.validation_layer_spec_version = lp.specVersion;
         }
     }
-#else
-    g_instance.validation_layer_spec_version = ~0u;
 #endif // ENABLE_VALIDATION_LAYER
 
     std::vector<const char*> enabledExtensions;
@@ -3796,12 +3788,6 @@ void destroy_gpu_instance()
     }
 
     g_instance.instance = 0;
-
-#if ENABLE_VALIDATION_LAYER
-    g_instance.validation_layer_spec_version = 0;
-#else
-    g_instance.validation_layer_spec_version = ~0u;
-#endif
 
 #if NCNN_SIMPLEVK
     unload_vulkan_driver();
@@ -6346,6 +6332,13 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             const VkPhysicalDeviceShaderFloatControls2FeaturesKHR& features = info.queryShaderFloatControls2Features();
             DD_APPEND_FEATURE(shaderFloatControls2)
         }
+        if (info.support_VK_KHR_shader_fma())
+        {
+            const VkPhysicalDeviceShaderFmaFeaturesKHR& features = info.queryShaderFmaFeatures();
+            DD_APPEND_FEATURE(shaderFmaFloat16)
+            DD_APPEND_FEATURE(shaderFmaFloat32)
+            DD_APPEND_FEATURE(shaderFmaFloat64)
+        }
         if (info.support_VK_KHR_shader_integer_dot_product())
         {
             const VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR& features = info.queryShaderIntegerDotProductFeatures();
@@ -6400,13 +6393,6 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             DD_APPEND_FEATURE(vulkanMemoryModel)
             DD_APPEND_FEATURE(vulkanMemoryModelDeviceScope)
             DD_APPEND_FEATURE(vulkanMemoryModelAvailabilityVisibilityChains)
-        }
-        if (info.support_VK_KHR_shader_fma())
-        {
-            const VkPhysicalDeviceShaderFmaFeaturesKHR& features = info.queryShaderFmaFeatures();
-            DD_APPEND_FEATURE(shaderFmaFloat16)
-            DD_APPEND_FEATURE(shaderFmaFloat32)
-            DD_APPEND_FEATURE(shaderFmaFloat64)
         }
 
 #undef DD_APPEND_FEATURE

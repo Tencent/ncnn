@@ -51,17 +51,27 @@
 #define afpvec2 vec2
 #define afpvec4 vec4
 #define afpmat4 mat4
+#define afp_fma_support ncnn_shaderFmaFloat32
 #elif NCNN_fp16_arithmetic
 #define afp float16_t
 #define afpvec2 f16vec2
 #define afpvec4 f16vec4
 #define afpmat4 f16mat4
+#define afp_fma_support ncnn_shaderFmaFloat16
 #else
 #define afp float
 #define afpvec2 vec2
 #define afpvec4 vec4
 #define afpmat4 mat4
+#define afp_fma_support ncnn_shaderFmaFloat32
 #endif
+
+#if afp_fma_support
+#define afp_fma(a,b,c) fma(a,b,c)
+#else
+#define afp_fma(a,b,c) ((a)*(b)+(c))
+#endif
+#undef afp_fma_support
 
 // shared local-memory types
 #if NCNN_bf16_storage
@@ -395,19 +405,4 @@
 
 #if ncnn_enable_validation_layer
 #define NCNN_LOGE debugPrintfEXT
-#endif
-
-// hardware fma helper for active arithmetic precision
-#if !(NCNN_bf16_storage || NCNN_bf16_packed) && NCNN_fp16_arithmetic
-#if ncnn_shaderFmaFloat16
-#define afp_fma(a, b, c) fma(a, b, c)
-#else
-#define afp_fma(a, b, c) ((a) * (b) + (c))
-#endif
-#else
-#if ncnn_shaderFmaFloat32
-#define afp_fma(a, b, c) fma(a, b, c)
-#else
-#define afp_fma(a, b, c) ((a) * (b) + (c))
-#endif
 #endif
