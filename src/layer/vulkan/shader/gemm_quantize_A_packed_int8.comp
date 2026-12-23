@@ -51,8 +51,12 @@ void main()
         absmax = max(absmax, abs(v));
     }
 
-    const float scale = absmax == 0.f ? 1.f : 127.f / absmax;
-    A_descales_data[i] = absmax == 0.f ? 0.f : absmax * (1.f / 127.f);
+    // Scale up tiny rows before forming the reciprocal to keep it finite.
+    const bool tiny = absmax > 0.f && absmax < 4e-37;
+    const float boost = tiny ? 16777216.f : 1.f;
+    precise float scale = absmax == 0.f ? 1.f : 127.f / (absmax * boost);
+    // Negative entries encode the row maximum, not the descale.
+    A_descales_data[i] = absmax == 0.f ? 0.f : (absmax < 1.5e-36 ? -absmax : absmax * (1.f / 127.f));
 
     for (int k4 = 0; k4 < K4_full; k4++)
     {
@@ -69,7 +73,8 @@ void main()
         v.b = float(buffer_ld1(A_blob_data, ai2));
         v.a = float(buffer_ld1(A_blob_data, ai3));
 
-        i8buffer_st4(A_int8_data, i * K4p + k4, float2int8vec4(v * scale));
+        precise vec4 scaled = (v * boost) * scale;
+        i8buffer_st4(A_int8_data, i * K4p + k4, float2int8vec4(scaled));
     }
 
     if (K4_full < K4)
@@ -80,17 +85,17 @@ void main()
         if (k + 0 < p.K)
         {
             const int ai = transA == 1 ? (k + 0) * p.A_hstep + i : i * p.A_hstep + k + 0;
-            v.r = float2int8(float(buffer_ld1(A_blob_data, ai)) * scale);
+            v.r = float2int8((float(buffer_ld1(A_blob_data, ai)) * boost) * scale);
         }
         if (k + 1 < p.K)
         {
             const int ai = transA == 1 ? (k + 1) * p.A_hstep + i : i * p.A_hstep + k + 1;
-            v.g = float2int8(float(buffer_ld1(A_blob_data, ai)) * scale);
+            v.g = float2int8((float(buffer_ld1(A_blob_data, ai)) * boost) * scale);
         }
         if (k + 2 < p.K)
         {
             const int ai = transA == 1 ? (k + 2) * p.A_hstep + i : i * p.A_hstep + k + 2;
-            v.b = float2int8(float(buffer_ld1(A_blob_data, ai)) * scale);
+            v.b = float2int8((float(buffer_ld1(A_blob_data, ai)) * boost) * scale);
         }
 
         i8buffer_st4(A_int8_data, i * K4p + K4_full, v);
