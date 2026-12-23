@@ -396,3 +396,9 @@
 #if ncnn_enable_validation_layer
 #define NCNN_LOGE debugPrintfEXT
 #endif
+
+#if ncnn_shaderSplitBarrier
+#define NCNN_USE_SPLIT_BARRIER 1
+#else
+#define NCNN_USE_SPLIT_BARRIER 0
+#endif
