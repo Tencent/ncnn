@@ -634,15 +634,15 @@ int VulkanShaderCoverage::create()
 
 void VulkanShaderCoverage::host_read_barrier(VkCommandBuffer command_buffer) const
 {
-    if (vkdev->vkCmdPipelineBarrier2KHR && vkdev->info.querySynchronization2Features().synchronization2)
+    if (vkdev->vkCmdPipelineBarrier2KHR)
     {
         VkBufferMemoryBarrier2KHR bufferMemoryBarrier2;
         bufferMemoryBarrier2.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2_KHR;
         bufferMemoryBarrier2.pNext = 0;
-        bufferMemoryBarrier2.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        bufferMemoryBarrier2.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
-        bufferMemoryBarrier2.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
-        bufferMemoryBarrier2.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+        bufferMemoryBarrier2.srcStageMask = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        bufferMemoryBarrier2.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        bufferMemoryBarrier2.dstStageMask = VK_PIPELINE_STAGE_HOST_BIT;
+        bufferMemoryBarrier2.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
         bufferMemoryBarrier2.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         bufferMemoryBarrier2.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         bufferMemoryBarrier2.buffer = buffer;

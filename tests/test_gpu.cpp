@@ -34,6 +34,19 @@ static int test_compile_spirv_module(const char* source, int expected, int comp_
     return 0;
 }
 
+static int test_synchronization2()
+{
+    ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
+
+    if (vkdev->info.querySynchronization2Features().synchronization2 && (!vkdev->vkCmdPipelineBarrier2KHR || !vkdev->vkQueueSubmit2KHR))
+    {
+        fprintf(stderr, "missing synchronization2 entry points\n");
+        return -1;
+    }
+
+    return 0;
+}
+
 static int test_compile_spirv_module_0()
 {
     return 0
@@ -59,19 +72,6 @@ static int test_compile_spirv_module_1()
            || test_compile_spirv_module("x#version 450\n", -1)
            || test_compile_spirv_module("#version 450\n#error test", -1)
            || test_compile_spirv_module("#version 450\n#error test\n", -1);
-}
-
-static int test_synchronization2()
-{
-    ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
-
-    if (vkdev->info.querySynchronization2Features().synchronization2 && (!vkdev->vkCmdPipelineBarrier2KHR || !vkdev->vkQueueSubmit2KHR))
-    {
-        fprintf(stderr, "missing synchronization2 entry points\n");
-        return -1;
-    }
-
-    return 0;
 }
 
 int main()
