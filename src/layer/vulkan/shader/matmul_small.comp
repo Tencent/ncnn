@@ -1,0 +1,77 @@
+// Copyright 2026 GIBEREZ
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int transB = 0;
+
+layout(binding = 0) readonly buffer A_blob { sfp A_data[]; };
+layout(binding = 1) readonly buffer B_blob { sfp B_data[]; };
+// Packed scalar stores may use atomicCompSwap to preserve the adjacent half.
+layout(binding = 2) buffer top_blob { sfp top_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    uint M;
+    uint N;
+    uint K;
+    uint D;
+    uint A_dstep;
+    uint A_cstep;
+    uint B_dstep;
+    uint B_cstep;
+    uint out_dstep;
+    uint out_cstep;
+    uint split_k;
+} p;
+
+#if NCNN_shader_local_memory
+shared float partial[64];
+#endif
+
+void main()
+{
+    const uint d = gl_GlobalInvocationID.z % p.D;
+    const uint c = gl_GlobalInvocationID.z / p.D;
+    const uint ai = c * p.A_cstep + d * p.A_dstep;
+    const uint bi = c * p.B_cstep + d * p.B_dstep;
+    const uint oi = c * p.out_cstep + d * p.out_dstep;
+
+    const uint index = p.split_k != 0u ? gl_GlobalInvocationID.y : gl_GlobalInvocationID.x;
+    if (index >= p.M * p.N)
+        return;
+
+    const uint row = index / p.N;
+    const uint col = index % p.N;
+    const uint a = ai + row * p.K;
+    const uint b = bi + (transB != 0 ? col * p.K : col);
+    float sum = 0.f;
+
+#if NCNN_shader_local_memory
+    if (p.split_k != 0u)
+    {
+        const uint lane = gl_LocalInvocationID.x;
+        for (uint k = lane; k < p.K; k += 64u)
+            sum += buffer_ld1(A_data, a + k) * buffer_ld1(B_data, b + k);
+
+        partial[lane] = sum;
+        barrier();
+        for (uint step = 32u; step > 0u; step >>= 1u)
+        {
+            if (lane < step)
+                partial[lane] += partial[lane + step];
+            barrier();
+        }
+
+        if (lane == 0u)
+            buffer_st1(top_data, oi + index, partial[0]);
+        return;
+    }
+#endif
+
+    const uint stride = transB != 0 ? 1u : p.N;
+    for (uint k = 0u; k < p.K; k++)
+        sum += buffer_ld1(A_data, a + k) * buffer_ld1(B_data, b + k * stride);
+
+    buffer_st1(top_data, oi + index, sum);
+}
