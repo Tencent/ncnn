@@ -633,6 +633,9 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
             const int blocks_m = (M + coopmat_M * UNROLL_SG_M * UNROLL_WG_M - 1) / (coopmat_M * UNROLL_SG_M * UNROLL_WG_M);
             const int kk = (K + coopmat_K - 1) / coopmat_K;
 
+            // A_data_packed is still a reshape of A_data, and create() keeps that memory when the
+            // packed shape happens to match, so the packing below would overwrite A_data while reading it
+            A_data_packed.release();
             A_data_packed.create(coopmat_M * coopmat_K * UNROLL_SG_M * UNROLL_WG_M * kk, blocks_m);
 
             if (transA == 0)
@@ -800,6 +803,8 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
             const int blocks_n = (N + coopmat_N * UNROLL_SG_N * UNROLL_WG_N - 1) / (coopmat_N * UNROLL_SG_N * UNROLL_WG_N);
             const int kk = (K + coopmat_K - 1) / coopmat_K;
 
+            // B_data_packed is still a reshape of B_data, see A_data_packed above
+            B_data_packed.release();
             B_data_packed.create(coopmat_N * coopmat_K * UNROLL_SG_N * UNROLL_WG_N * kk, blocks_n);
 
             if (transB == 1)
