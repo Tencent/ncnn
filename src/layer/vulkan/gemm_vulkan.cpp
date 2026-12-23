@@ -166,6 +166,24 @@ static inline signed char float2int8(float v)
 }
 #endif // NCNN_INT8
 
+static inline void pack_transposed_B_tile(const float* B, float* p, int N, int K, int n0, int k0, int tile_n, int tile_k)
+{
+    const int n = std::min(tile_n, N - n0);
+    const int k = std::min(tile_k, K - k0);
+    if (n < tile_n || k < tile_k)
+        memset(p, 0, (size_t)tile_n * tile_k * sizeof(float));
+
+    // Read contiguous runs along K and transpose within the small output tile.
+    for (int j = 0; j < n; j++)
+    {
+        const float* ptr = B + (size_t)(n0 + j) * K + k0;
+        for (int i = 0; i < k; i++)
+        {
+            p[i * tile_n + j] = ptr[i];
+        }
+    }
+}
+
 Gemm_vulkan::Gemm_vulkan()
 {
     support_vulkan = true;
@@ -818,23 +836,10 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
                             {
                                 for (int zn = 0; zn < UNROLL_SG_N; zn++)
                                 {
-                                    for (int i = 0; i < coopmat_K; i++)
-                                    {
-                                        for (int j = 0; j < coopmat_N; j++)
-                                        {
-                                            const int gni = ((bn * UNROLL_WG_N + wn) * UNROLL_SG_N + zn) * coopmat_N + j;
-                                            const int gki = (k + zk) * coopmat_K + i;
-
-                                            if (gni < N && gki < K)
-                                            {
-                                                *p++ = B_data[gni * K + gki];
-                                            }
-                                            else
-                                            {
-                                                *p++ = 0.f;
-                                            }
-                                        }
-                                    }
+                                    const int n0 = ((bn * UNROLL_WG_N + wn) * UNROLL_SG_N + zn) * coopmat_N;
+                                    const int k0 = (k + zk) * coopmat_K;
+                                    pack_transposed_B_tile(B_data, p, N, K, n0, k0, coopmat_N, coopmat_K);
+                                    p += coopmat_N * coopmat_K;
                                 }
                             }
                         }
@@ -845,23 +850,10 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
                         {
                             for (int zn = 0; zn < UNROLL_SG_N; zn++)
                             {
-                                for (int i = 0; i < coopmat_K; i++)
-                                {
-                                    for (int j = 0; j < coopmat_N; j++)
-                                    {
-                                        const int gni = ((bn * UNROLL_WG_N + wn) * UNROLL_SG_N + zn) * coopmat_N + j;
-                                        const int gki = k * coopmat_K + i;
-
-                                        if (gni < N && gki < K)
-                                        {
-                                            *p++ = B_data[gni * K + gki];
-                                        }
-                                        else
-                                        {
-                                            *p++ = 0.f;
-                                        }
-                                    }
-                                }
+                                const int n0 = ((bn * UNROLL_WG_N + wn) * UNROLL_SG_N + zn) * coopmat_N;
+                                const int k0 = k * coopmat_K;
+                                pack_transposed_B_tile(B_data, p, N, K, n0, k0, coopmat_N, coopmat_K);
+                                p += coopmat_N * coopmat_K;
                             }
                         }
                     }
