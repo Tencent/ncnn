@@ -287,6 +287,7 @@ class Result
 public:
     std::vector<int> ids;
     float score;
+    size_t parent;
 
     std::vector<ncnn::Mat> kvcache;
 };
@@ -322,6 +323,7 @@ protected:
 protected:
     std::vector<int> kv_cache_indexes;
     std::vector<int> out_kv_cache_indexes;
+    std::vector<int> self_kv_cache_indexes;
 };
 
 int Whisper::load()
@@ -400,6 +402,17 @@ int Whisper::load()
 
         if (output_count == 3)
         {
+            // cross attention shares the encoder states from in1
+            int k = mha->bottoms[1];
+            int producer = decoder.blobs()[k].producer;
+            while (producer >= 0 && decoder.layers()[producer]->typeindex == ncnn::LayerType::Split)
+            {
+                k = decoder.layers()[producer]->bottoms[0];
+                producer = decoder.blobs()[k].producer;
+            }
+            if (decoder.blobs()[k].name != "in1")
+                self_kv_cache_indexes.push_back((int)kv_cache_indexes.size());
+
             kv_cache_indexes.push_back(mha->bottoms[input_count - 2]);
             kv_cache_indexes.push_back(mha->bottoms[input_count - 1]);
             out_kv_cache_indexes.push_back(mha->tops[output_count - 2]);
@@ -517,13 +530,14 @@ int Whisper::transcribe(const std::vector<short>& samples, const char* lang, std
     for (;;)
     {
         std::vector<Result> candidates;
+        std::vector<std::vector<ncnn::Mat> > next_kvcache(beams.size());
 
         for (size_t i = 0; i < beams.size(); i++)
         {
             const Result& beam = beams[i];
 
             ncnn::Mat logits;
-            std::vector<ncnn::Mat> out_kvcache;
+            std::vector<ncnn::Mat>& out_kvcache = next_kvcache[i];
             if (step == 0)
             {
                 run_decoder_prefill(beam.ids, encoder_states, logits, out_kvcache);
@@ -553,7 +567,7 @@ int Whisper::transcribe(const std::vector<short>& samples, const char* lang, std
                 candidate.ids = beam.ids;
                 candidate.ids.push_back(next_id);
                 candidate.score = beam.score + next_id_score;
-                candidate.kvcache = out_kvcache;
+                candidate.parent = i;
 
                 candidates.push_back(candidate);
             }
@@ -573,15 +587,10 @@ int Whisper::transcribe(const std::vector<short>& samples, const char* lang, std
             {
                 finished_beams.push_back(candidate);
             }
-            else
+            else if (beams.size() < beam_size)
             {
                 beams.push_back(candidate);
             }
-        }
-
-        if (beams.size() > beam_size)
-        {
-            beams.resize(beam_size);
         }
 
         step++;
@@ -594,6 +603,28 @@ int Whisper::transcribe(const std::vector<short>& samples, const char* lang, std
         if (finished_beams.size() >= max_candidates)
         {
             break;
+        }
+
+        // only surviving siblings need independent self attention caches
+        bool used[beam_size] = {};
+        for (size_t i = 0; i < beams.size(); i++)
+        {
+            Result& beam = beams[i];
+            beam.kvcache = next_kvcache[beam.parent];
+            if (!used[beam.parent])
+            {
+                used[beam.parent] = true;
+                continue;
+            }
+
+            for (size_t j = 0; j < self_kv_cache_indexes.size(); j++)
+            {
+                const int k = self_kv_cache_indexes[j];
+                beam.kvcache[k] = ncnn::clone_kvcache(beam.kvcache[k]);
+                beam.kvcache[k + 1] = ncnn::clone_kvcache(beam.kvcache[k + 1]);
+                if (beam.kvcache[k].empty() || beam.kvcache[k + 1].empty())
+                    return -100;
+            }
         }
     }
 
@@ -933,7 +964,12 @@ int main(int argc, char** argv)
 
     // transcribe audio to text
     std::string text;
-    whisper.transcribe(samples, lang.c_str(), text);
+    ret = whisper.transcribe(samples, lang.c_str(), text);
+    if (ret != 0)
+    {
+        fprintf(stderr, "transcribe failed %d\n", ret);
+        return ret;
+    }
     fprintf(stderr, "text = %s\n", text.c_str());
 
     return 0;

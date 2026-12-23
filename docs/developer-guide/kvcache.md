@@ -40,17 +40,23 @@ The caching strategy is fundamentally different for self-attention and cross-att
 
 ## 3. ncnn kv cache representation
 
-The cache layout is private to the attention backend. Applications should extract a cache and feed it back unchanged rather than interpreting its dimensions, packing, or data layout.
+Treat each K and V as an opaque handle. Feed the pair back to the same layer of the same network. Start with empty caches when changing the model, CPU instruction set, backend, storage precision or packing options. The buffers have no format tag and cannot serve as a portable file format.
 
-The logical sequence length is stored in `Mat::h`. The backing allocation may reserve additional sequence capacity in `Mat::cstep`. `MultiHeadAttention` and `SDPA` append directly to that reserved space. When the capacity is exhausted, the backend allocates a larger cache and copies only the valid history.
+For a layer with `7=1`, the last two inputs carry past K and V. The first output is the attention result and the next two outputs carry updated K and V. The extractor skips ordinary packing and casting on the two CPU cache ports. Vulkan keeps native pack1 caches and unpacks a pack4 cache uploaded from a host `Mat`. The allocator only controls allocation lifetime and reuse.
 
-Enabling KV cache selects the backend-private cache layout whether or not a dedicated cache allocator is provided. The allocator controls allocation lifetime and reuse; it does not select or identify the cache format.
+Use `ex.extract(index, cache, 1)` for cache outputs. This preserves storage precision, allocator and capacity. Direct C++ extraction of these outputs also preserves the layout with the default type. Python tuple extraction makes a copy by default. Pass `type=1` in a decode loop to reuse the buffers.
 
-This representation lets CPU implementations choose a head-contiguous layout and lets Vulkan keep the cache on device. It also avoids changing the public `Mat` ABI or adding a separate cache object.
+### choosing a cpu layout
 
-KV cache data is not a persistent or cross-version format. In particular, the `MultiHeadAttention` cache is no longer compatible with the previously documented 2D transposed layout `(w = seq_len, h = embed_dim)`. Applications that extract a cache and feed it back unchanged keep the same calling pattern, but must start a new session with empty caches after upgrading ncnn. Applications must not construct, inspect, or persist cache blobs based on an assumed layout.
+Set `net.opt.use_packing_layout` before loading the network. With its default value of `true`, each backend chooses a persistent layout. Setting it to `false` selects linear CPU caches and also disables ordinary packing elsewhere in the network. Both settings use the tiled attention kernels for supported floating point inputs.
 
-KV cache outputs must be extracted with `type=1`. This preserves the backend storage type, packing, allocator, and reserved capacity so the cache can be fed back unchanged. This convention applies with or without a dedicated KV cache allocator. The legacy C++ pattern that directly feeds an extracted cache `Mat` back as input remains compatible, but applications must not rely on default extraction through wrappers or ordinary `Mat` operations preserving the private cache representation.
+| CPU path | K | V |
+| --- | --- | --- |
+| ARM NEON SDPA, FP32, FP16 or BF16 storage | panels of four tokens | linear |
+| x86 SDPA, FP32 or BF16 storage | native panels | native panels |
+| CPU MHA, reference SDPA and SDPA with packing disabled | linear | linear |
+
+A linear head stores one contiguous row per token. A packed head groups tokens to match the load order of the attention kernel. The choice stays fixed across prefill, single-token decode and multi-token verification. The logical length is `Mat::h`. Each head starts at a multiple of `Mat::cstep` elements, including reserved capacity. Neither the public `Mat` layout nor the model parameter format needs an extra field.
 
 ## 4. converting models to support kv cache
 
@@ -335,6 +341,53 @@ cache.release();
 ex.extract(cache_output_index, cache, 1);
 ```
 
-Independent sessions and beam-search branches need independent cache allocations. A shallow `Mat` copy is not an independent cache snapshot.
+### branching and partial acceptance
+
+A shallow `Mat` copy shares storage. Two continuations of the same prefix would write the same slots. After pruning candidates, let one surviving branch keep the original pair. Before advancing it, copy each self-attention pair for every additional surviving branch. Read-only MHA cross-attention projections can be shared.
+
+```cpp
+ncnn::Mat other_k = ncnn::clone_kvcache(key);
+ncnn::Mat other_v = ncnn::clone_kvcache(value);
+if (other_k.empty() || other_v.empty())
+    return -100;
+```
+
+`clone_kvcache` copies the entire CPU allocation including its reserved rows. An ordinary `Mat::clone()` may omit part of the final packed panel. Pass the destination session allocator as the second argument if needed. In Python, the returned `Mat` keeps a reference to that allocator. Keep the allocator alive separately if other handles share the same storage.
+
+For multi-token prediction or speculative decoding on a single CPU branch, save the prefix length before verification. Supply the appropriate attention mask for the proposed tokens. After verification, shorten each updated self-attention pair to the accepted prefix before appending again.
+
+```cpp
+// accepted is between zero and the number of proposed tokens
+key.h = old_length + accepted;
+value.h = old_length + accepted;
+```
+
+Keep positions and the next attention mask consistent with this length. The next append overwrites the rejected suffix. Only shorten live cache handles. Increasing the length would expose stale rows. This operation assumes a common prefix and does not implement tree verification or token sampling.
+
+### device caches
 
 For Vulkan, use a session-owned `VkAllocator`, call `set_kvcache_vkallocator()`, and keep cache handles as `VkMat` across extractors. The cache allocator must be different from the blob allocator. Blob, workspace, staging, and cache allocators retain their usual independent lifetimes.
+
+## 6. backend implementation
+
+### allocation and append
+
+`src/layer/kvcache.h` shares the capacity policy between MHA and SDPA. A CPU backend passes the token panel width separately for K and V. Linear storage uses a width of one. A cache can grow in place while its allocator matches and the next complete panel fits. On growth or allocator migration, copy `ceil(old_length / panel_width)` complete panels per head, including the partially occupied tail. The kernel only consumes valid lanes. Vulkan uses the same capacity policy with device-specific allocation and copy commands.
+
+On NEON, a K element at token `j` and dimension `d` occupies offset `(j / 4) * 4 * head_dim + 4 * d + j % 4` within its head. A full append interleaves four rows. A partial append fills only the new lanes in the previous panel and initializes a new tail as needed. V remains in row order. No history is repacked when the next query arrives.
+
+### tiled attention
+
+The ARM kernel groups query rows belonging to one KV head. During prefill, a tile normally holds adjacent tokens. During grouped-query decode, the same tile holds up to four query heads. The query length and the appended KV length may differ. On ARM and x86, a mask can share one row across queries or one channel across heads. A finite offset shared by every key in a row cancels in softmax. A one-dimensional mask of length equal to the key count applies across keys, including when the query and key counts match.
+
+For every key tile the kernel computes scaled scores, adds the mask and updates the running maximum `m`. It rescales the old exponential sum and weighted output by `exp(old_m - m)`, adds the current tile contributions and normalizes once after the last tile. All three running quantities use FP32. FP16 storage yields FP16 output. FP32 and BF16 storage yield FP32 output.
+
+Each active ARM worker reserves `TILE_M * (head_dim + TILE_N + value_dim)` floats plus allocation alignment. `TILE_M` is one when a KV head serves a single query row and four otherwise. The workspace holds the scaled query, the current score tile and the output accumulator. No full query-by-key score matrix is required. The INT8 GEMM path remains separate.
+
+On x86, packed prefill and decode consume the same native panels. A broadcast mask needs at most one full query block and one tail block during prefill. Packed decode only packs the current key tile of the mask. With a linear cache and an existing prefix, queries of up to four rows use the decode kernel directly. Single-token appends read the source row directly. Chunks shorter than a panel use the tile packers serially per head and can span two panels. Larger appends distribute panels across workers.
+
+ARM and x86 linear caches skip OpenMP for appends of fewer than four tokens or a single KV head. ARM also does this for packed K. During decode, both backends keep the full OpenMP team and reserve one workspace per task or worker, whichever is fewer. When each task has its own workspace, the task index selects the slot. SimpleOMP limits the team to the task count. ARM runs a single attention task directly.
+
+### regression tests
+
+Check cache behavior with `test_sdpa`, `test_sdpa_kvcache`, `test_sdpa_kvcache_session`, `test_sdpa_oom`, `test_multiheadattention_kvcache` and `test_multiheadattention_kvcache_allocator`. Compare attention outputs with independent reference histories across growth, partial acceptance and interleaved branches.

@@ -393,11 +393,10 @@ static void sdpa_pack_mask_tile_bf16s(const Mat& mask_head, Mat& packed_mask_til
 }
 
 // packed_mask[mask_head][query_block][query_panel][key][query_lane] in bf16
-static void sdpa_pack_mask_bf16s(const Mat& attn_mask_blob, Mat& packed_mask, int block_m, const Option& opt)
+static void sdpa_pack_mask_bf16s(const Mat& attn_mask_blob, Mat& packed_mask, int query_seqlen, int block_m, const Option& opt)
 {
-    const int query_seqlen = attn_mask_blob.h;
     const int num_mask_heads = attn_mask_blob.dims == 3 ? attn_mask_blob.c : 1;
-    const int num_mblocks = (query_seqlen + block_m - 1) / block_m;
+    const int num_mblocks = packed_mask.h;
 
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int task_id = 0; task_id < num_mask_heads * num_mblocks; task_id++)
@@ -405,12 +404,13 @@ static void sdpa_pack_mask_bf16s(const Mat& attn_mask_blob, Mat& packed_mask, in
         const int q = task_id / num_mblocks;
         const int mblock_id = task_id % num_mblocks;
         const int i0 = mblock_id * block_m;
-        const int max_ii = std::min(query_seqlen - i0, block_m);
-        const Mat mask_head = sdpa_prefill_get_mask_head(attn_mask_blob, q);
+        const int max_ii = mblock_id == num_mblocks - 1 ? (query_seqlen - 1) % block_m + 1 : block_m;
+        const Mat mask_head = attn_mask_blob.c > 1 ? attn_mask_blob.channel(q) : attn_mask_blob;
+        const size_t mask_hstep = mask_head.h == 1 ? 0 : mask_head.w * mask_head.elempack;
         Mat packed_mask_head = packed_mask.channel(q);
         Mat packed_mask_tile = packed_mask_head.row_range(mblock_id, 1);
-        const Mat mask_tile = mask_head.row_range(i0, max_ii);
-        sdpa_pack_mask_tile_bf16s(mask_tile, packed_mask_tile, max_ii, mask_head.w * mask_head.elempack);
+        const Mat mask_tile = mask_head.h == 1 ? mask_head : mask_head.row_range(i0, max_ii);
+        sdpa_pack_mask_tile_bf16s(mask_tile, packed_mask_tile, max_ii, mask_hstep);
     }
 }
 
@@ -1116,6 +1116,23 @@ static void sdpa_pack_value_tile_bf16s_to_fp32(const Mat& value, Mat& packed_val
     }
 }
 
+#if __SSE2__
+static inline const unsigned short* sdpa_mask_tile_bf16s(const Mat& mask, size_t mask_hstep, const Mat& packed_mask, int ii, int n, int max_jj, int lanes, int key_seqlen)
+{
+    if (packed_mask.empty())
+        return 0;
+
+    if (mask.empty())
+        return (const unsigned short*)packed_mask + (size_t)ii * key_seqlen + (size_t)n * lanes;
+
+    // pack only the current key tile during decode
+    Mat src(max_jj, (unsigned short*)mask.data + (size_t)ii * mask_hstep + n, 2u);
+    Mat dst(max_jj * lanes, packed_mask.data, 2u);
+    sdpa_pack_mask_tile_bf16s(src, dst, lanes, mask_hstep);
+    return packed_mask;
+}
+#endif // __SSE2__
+
 static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, const Mat& packed_key_head, const Mat& value_head, const Mat& packed_value_head, const Mat& computation_value_head, const Mat& mask, size_t mask_hstep, const Mat& packed_mask, Mat& scoreT, Mat& outT, Mat& lT, int max_ii, float scale)
 {
 #if NCNN_RUNTIME_CPU && NCNN_FMA && __AVX__ && !__FMA__ && !__FMA4__
@@ -1152,7 +1169,8 @@ static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, co
     float* scoreT_ptr = scoreT;
     float* outT_ptr = outT;
     float* lptr = lT;
-    const unsigned short* packed_mask_data = packed_mask;
+    const unsigned short* mask_ptr = mask.empty() ? (const unsigned short*)packed_mask : (const unsigned short*)mask;
+    const size_t mask_stride = mask.empty() ? key_seqlen : mask_hstep;
 
     int ii = 0;
 #if __SSE2__
@@ -1241,7 +1259,7 @@ static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, co
                 }
                 else
                 {
-                    const unsigned short* packed_maskptr = packed_mask_data ? packed_mask_data + (size_t)ii * key_seqlen + (size_t)n * 16 : 0;
+                    const unsigned short* packed_maskptr = sdpa_mask_tile_bf16s(mask, mask_hstep, packed_mask, ii, n, max_jj, 16, key_seqlen);
                     const unsigned short* key_panel = (const unsigned short*)packed_key_head + (size_t)n * head_dim;
                     float* score_panel = scoreptr;
                     for (int jj = 0; jj < max_jj; jj += NR)
@@ -2361,7 +2379,7 @@ static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, co
                 }
                 else
                 {
-                    const unsigned short* packed_maskptr = packed_mask_data ? packed_mask_data + (size_t)ii * key_seqlen + (size_t)n * 8 : 0;
+                    const unsigned short* packed_maskptr = sdpa_mask_tile_bf16s(mask, mask_hstep, packed_mask, ii, n, max_jj, 8, key_seqlen);
                     const unsigned short* key_panel = (const unsigned short*)packed_key_head + (size_t)n * head_dim;
                     float* score_panel = scoreptr;
                     for (int jj = 0; jj < max_jj; jj += NR)
@@ -3208,7 +3226,7 @@ static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, co
                 }
                 else
                 {
-                    const unsigned short* packed_maskptr = packed_mask_data ? packed_mask_data + (size_t)ii * key_seqlen + (size_t)n * 4 : 0;
+                    const unsigned short* packed_maskptr = sdpa_mask_tile_bf16s(mask, mask_hstep, packed_mask, ii, n, max_jj, 4, key_seqlen);
                     const unsigned short* key_panel = (const unsigned short*)packed_key_head + (size_t)n * head_dim;
                     float* score_panel = scoreptr;
                     for (int jj = 0; jj < max_jj; jj += NR)
@@ -3732,8 +3750,8 @@ static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, co
             const unsigned short* pQ1 = pQ0 + head_dim;
             float* score0 = scoreT_ptr + (size_t)ii * TILE_N;
             float* score1 = score0 + TILE_N;
-            const unsigned short* packed_mask0 = packed_mask_data ? packed_mask_data + (size_t)ii * key_seqlen + n : 0;
-            const unsigned short* packed_mask1 = packed_mask0 ? packed_mask0 + key_seqlen : 0;
+            const unsigned short* packed_mask0 = mask_ptr ? mask_ptr + (size_t)ii * mask_stride + n : 0;
+            const unsigned short* packed_mask1 = packed_mask0 ? packed_mask0 + mask_stride : 0;
             float block_max0 = -FLT_MAX;
             float block_max1 = -FLT_MAX;
 
@@ -4452,7 +4470,7 @@ static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, co
             const int max_jj = std::min(key_seqlen - n, TILE_N);
             const unsigned short* qptr = queryT_ptr + (size_t)ii * head_dim;
             float* scoreptr = scoreT_ptr + (size_t)ii * TILE_N;
-            const unsigned short* packed_mask0 = packed_mask_data ? packed_mask_data + (size_t)ii * key_seqlen + n : 0;
+            const unsigned short* packed_mask0 = mask_ptr ? mask_ptr + (size_t)ii * mask_stride + n : 0;
             float block_max = -FLT_MAX;
 
             // qk
@@ -4811,27 +4829,38 @@ static int sdpa_prefill_packed_bf16s(const Mat& query, const Mat& packed_key, co
 
         packed_value_bf16s.h = key_seqlen;
 
-        const int num_panels = (key_seqlen + NR - 1) / NR;
-        const int pack_nT = value.h >= NR ? nT : 1;
-        const int num_pack_chunks = std::min(num_panels, std::max(1, (pack_nT + num_kv_heads - 1) / num_kv_heads));
-
-        #pragma omp parallel for num_threads(pack_nT)
-        for (int task_id = 0; task_id < num_kv_heads * num_pack_chunks; task_id++)
+        if (value.h < NR)
         {
-            const int g = task_id / num_pack_chunks;
-            const int chunk_id = task_id % num_pack_chunks;
-            const int panel_begin_id = chunk_id * num_panels / num_pack_chunks;
-            const int panel_end_id = (chunk_id + 1) * num_panels / num_pack_chunks;
-            const Mat value_head = value.channel(g);
-            Mat packed_value_head = packed_value_bf16s.channel(g);
-
-            for (int panel_id = panel_begin_id; panel_id < panel_end_id; panel_id++)
+            // one partial panel per head, pack it without entering an omp region
+            for (int g = 0; g < num_kv_heads; g++)
             {
-                const int panel_begin = panel_id * NR;
-                const int n_end = std::min(key_seqlen, panel_begin + NR);
-                Mat packed_value_tile(value.w * NR, (unsigned short*)packed_value_head + (size_t)panel_id * value.w * NR, 2u);
+                Mat packed_value_tile(value.w * NR, (unsigned short*)packed_value_bf16s.channel(g), 2u);
+                sdpa_pack_value_tile_bf16s(value.channel(g), packed_value_tile, 0, 0, key_seqlen);
+            }
+        }
+        else
+        {
+            const int num_panels = (key_seqlen + NR - 1) / NR;
+            const int num_pack_chunks = std::min(num_panels, std::max(1, (nT + num_kv_heads - 1) / num_kv_heads));
 
-                sdpa_pack_value_tile_bf16s(value_head, packed_value_tile, panel_begin, 0, n_end - panel_begin);
+            #pragma omp parallel for num_threads(nT)
+            for (int task_id = 0; task_id < num_kv_heads * num_pack_chunks; task_id++)
+            {
+                const int g = task_id / num_pack_chunks;
+                const int chunk_id = task_id % num_pack_chunks;
+                const int panel_begin_id = chunk_id * num_panels / num_pack_chunks;
+                const int panel_end_id = (chunk_id + 1) * num_panels / num_pack_chunks;
+                const Mat value_head = value.channel(g);
+                Mat packed_value_head = packed_value_bf16s.channel(g);
+
+                for (int panel_id = panel_begin_id; panel_id < panel_end_id; panel_id++)
+                {
+                    const int panel_begin = panel_id * NR;
+                    const int n_end = std::min(key_seqlen, panel_begin + NR);
+                    Mat packed_value_tile(value.w * NR, (unsigned short*)packed_value_head + (size_t)panel_id * value.w * NR, 2u);
+
+                    sdpa_pack_value_tile_bf16s(value_head, packed_value_tile, panel_begin, 0, n_end - panel_begin);
+                }
             }
         }
     }
@@ -4850,11 +4879,15 @@ static int sdpa_prefill_packed_bf16s(const Mat& query, const Mat& packed_key, co
     if (!attn_mask.empty())
     {
         const int num_mask_heads = attn_mask.dims == 3 ? attn_mask.c : 1;
-        packed_mask.create(key_seqlen * TILE_M, num_mblocks, num_mask_heads, 2u, opt.workspace_allocator);
+        // broadcast rows need only one full block and a possible tail
+        int num_mask_blocks = num_mblocks;
+        if (attn_mask.h == 1 && num_mblocks > 1)
+            num_mask_blocks = query_seqlen % TILE_M == 0 ? 1 : 2;
+        packed_mask.create(key_seqlen * TILE_M, num_mask_blocks, num_mask_heads, 2u, opt.workspace_allocator);
         if (packed_mask.empty())
             return -100;
 
-        sdpa_pack_mask_bf16s(attn_mask, packed_mask, TILE_M, opt);
+        sdpa_pack_mask_bf16s(attn_mask, packed_mask, query_seqlen, TILE_M, opt);
     }
 
     #pragma omp parallel for num_threads(nT)
@@ -4880,7 +4913,8 @@ static int sdpa_prefill_packed_bf16s(const Mat& query, const Mat& packed_key, co
         if (!packed_mask.empty())
         {
             Mat packed_mask_head = packed_mask.channel(packed_mask.c > 1 ? q : 0);
-            packed_mask_tile = Mat(key_seqlen * TILE_M, packed_mask_head.row<unsigned short>(task_id % num_mblocks), 2u);
+            const int mask_block = attn_mask.h == 1 ? (max_ii == TILE_M ? 0 : packed_mask.h - 1) : task_id % num_mblocks;
+            packed_mask_tile = Mat(key_seqlen * TILE_M, packed_mask_head.row<unsigned short>(mask_block), 2u);
         }
 
         sdpa_pack_query_bf16s(query_head, queryT, i0, max_ii, query_head.w * query_head.elempack);
@@ -4929,10 +4963,22 @@ static int sdpa_prefill_bf16s(const Mat& query, const Mat& key, const Mat& value
     packed_key.h = key.h;
 
     const int num_kv_heads = key.c;
+    if (key.h < panel_width)
+    {
+        // one partial panel per head, pack it without entering an omp region
+        for (int g = 0; g < num_kv_heads; g++)
+        {
+            Mat packed_key_tile(key.w * panel_width, (unsigned short*)packed_key.channel(g), 2u);
+            sdpa_pack_key_tile_bf16s(key.channel(g), packed_key_tile, 0, 0, key.h);
+        }
+
+        return sdpa_prefill_packed_bf16s(query, packed_key, Mat(), value, attn_mask_blob, top_blob, scale, opt);
+    }
+
     const int num_panels = (key.h + panel_width - 1) / panel_width;
     const int num_panel_tasks = std::min(num_panels, std::max(1, (opt.num_threads + num_kv_heads - 1) / num_kv_heads));
     const int num_tasks = num_kv_heads * num_panel_tasks;
-    const int nT = key.h >= panel_width ? std::min(opt.num_threads, num_tasks) : 1;
+    const int nT = std::min(opt.num_threads, num_tasks);
 
     #pragma omp parallel for num_threads(nT)
     for (int task_id = 0; task_id < num_tasks; task_id++)

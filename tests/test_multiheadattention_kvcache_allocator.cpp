@@ -1,6 +1,7 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include "net.h"
 #include "testutil.h"
 
 #if NCNN_VULKAN
@@ -111,6 +112,97 @@ static int test_multiheadattention_kvcache_allocator(const ncnn::ParamDict& pd, 
         fprintf(stderr, "test_multiheadattention_kvcache_allocator failed ret=%d\n", ret);
 
     return ret;
+}
+
+static int test_multiheadattention_kvcache_extractor(int cross)
+{
+    const char* param = cross ? "7767517\n"
+                        "4 7\n"
+                        "Input q_input 0 1 q\n"
+                        "Input k_input 0 1 k\n"
+                        "Input cache_input 0 2 past_k past_v\n"
+                        "MultiHeadAttention mha 4 3 q k past_k past_v out out_k out_v 0=32 1=4 2=1024 7=1\n"
+                        : "7767517\n"
+                        "3 6\n"
+                        "Input q_input 0 1 q\n"
+                        "Input cache_input 0 2 past_k past_v\n"
+                        "MultiHeadAttention mha 3 3 q past_k past_v out out_k out_v 0=32 1=4 2=1024 7=1\n";
+
+    // identity projections except for v = -x
+    std::vector<float> weights(4 * (1 + 1024 + 32), 0.f);
+    for (int i = 0; i < 4; i++)
+    {
+        for (int j = 0; j < 32; j++)
+            weights[i * (1 + 1024 + 32) + 1 + j * 32 + j] = i == 2 ? -1.f : 1.f;
+    }
+
+#if __BIG_ENDIAN__
+    for (size_t i = 0; i < weights.size(); i++)
+        ncnn::swap_endianness_32(&weights[i]);
+#endif
+
+    ncnn::Net net;
+    net.opt.num_threads = 2;
+    net.opt.use_vulkan_compute = false;
+    net.opt.use_packing_layout = true;
+    net.opt.use_fp16_storage = false;
+    if (net.load_param_mem(param) != 0)
+        return -1;
+    net.load_model((const unsigned char*)weights.data());
+
+    ncnn::UnlockedPoolAllocator allocator;
+    ncnn::Mat key;
+    ncnn::Mat value;
+    ncnn::Mat x = RandomMat(32, cross ? 7 : 3);
+    for (int i = 0; i < 3; i++)
+    {
+        ncnn::Extractor ex = net.create_extractor();
+        ex.set_kvcache_max_seqlen_hint(32);
+        if (i == 2)
+            ex.set_kvcache_allocator(&allocator);
+
+        ex.input("q", cross ? RandomMat(32, 1) : x.row_range(i, 1));
+        if (cross)
+        {
+            // later encoder inputs must not replace the cached projections
+            ex.input("k", i == 0 ? x : RandomMat(32, 7));
+        }
+        if (i > 0)
+        {
+            ex.input("past_k", key);
+            ex.input("past_v", value);
+        }
+
+        const void* key_data = key.data;
+        const void* value_data = value.data;
+        if (ex.extract("out_k", key) != 0 || ex.extract("out_v", value) != 0)
+            return -1;
+        if (i == 1 && (key.data != key_data || value.data != value_data))
+            return -1;
+        if (i == 2 && (key.allocator != &allocator || value.allocator != &allocator))
+            return -1;
+
+        const int seqlen = cross ? 7 : i + 1;
+        ncnn::Mat expected_key(8, seqlen, 4);
+        ncnn::Mat expected_value(8, seqlen, 4);
+        for (int q = 0; q < 4; q++)
+        {
+            ncnn::Mat k = expected_key.channel(q);
+            ncnn::Mat v = expected_value.channel(q);
+            for (int j = 0; j < seqlen; j++)
+            {
+                for (int d = 0; d < 8; d++)
+                {
+                    k.row(j)[d] = x.row(j)[q * 8 + d];
+                    v.row(j)[d] = -x.row(j)[q * 8 + d];
+                }
+            }
+        }
+        if (CompareMat(expected_key, key, 0.001f) != 0 || CompareMat(expected_value, value, 0.001f) != 0)
+            return -1;
+    }
+
+    return 0;
 }
 
 static int test_multiheadattention_kvcache_allocator()
@@ -315,6 +407,8 @@ int main()
     SRAND(7767517);
 
     return 0
+           || test_multiheadattention_kvcache_extractor(0)
+           || test_multiheadattention_kvcache_extractor(1)
            || test_multiheadattention_kvcache_allocator()
 #if NCNN_VULKAN
            || test_multiheadattention_vulkan_kvcache_allocator()
