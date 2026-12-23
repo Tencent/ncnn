@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static int test_compile_spirv_module(const char* source, int expected, int comp_data_size = -1, bool fp16 = false)
+static int test_compile_spirv_module(const char* source, int expected, int comp_data_size = -1)
 {
     const int source_size = strlen(source);
     char* comp_data = new char[source_size];
@@ -18,8 +18,8 @@ static int test_compile_spirv_module(const char* source, int expected, int comp_
 
     ncnn::Option opt;
     opt.use_fp16_packed = false;
-    opt.use_fp16_storage = fp16;
-    opt.use_fp16_arithmetic = fp16;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
 
     std::vector<uint32_t> spirv;
     int ret = ncnn::compile_spirv_module(comp_data, comp_data_size, opt, spirv);
@@ -42,6 +42,7 @@ static int test_compile_spirv_module_0()
            || test_compile_spirv_module("#version 450\r\nlayout(local_size_x = 1) in;\r\nvoid main() {}", 0)
            || test_compile_spirv_module("#version 450\rlayout(local_size_x = 1) in;\rvoid main() {}", 0)
            || test_compile_spirv_module("// leading comment\n#version\t450\n \t\r\nlayout(local_size_x = 1) in;\nvoid main() {}", 0)
+           || test_compile_spirv_module("#version 450\nlayout(local_size_x = 1) in;\nvoid main() { uint i = gl_LocalInvocationIndex; ncnn_assume(i < 1u); if (ncnn_expect(i == 0u, true)) return; }", 0)
            || test_compile_spirv_module("#version 450\n", 0)
            || test_compile_spirv_module("#version 450\n \t\r\n", 0)
            || test_compile_spirv_module("#version 450\n   #error outside source", 0, 13);
@@ -61,29 +62,6 @@ static int test_compile_spirv_module_1()
            || test_compile_spirv_module("#version 450\n#error test\n", -1);
 }
 
-static int test_compile_shader_expect_assume()
-{
-    const char* source = "#version 450\n"
-                         "layout(local_size_x = 1) in;\n"
-                         "layout(binding = 0) writeonly buffer buf { float data[]; };\n"
-                         "void main()\n"
-                         "{\n"
-                         "    uint idx = gl_GlobalInvocationID.x;\n"
-                         "    afp v = afp(1.f);\n"
-                         "    ncnn_assume(idx >= 0u);\n"
-                         "    ncnn_expect(idx == 0u, false);\n"
-                         "    data[idx] = float(v);\n"
-                         "}\n";
-
-    if (test_compile_spirv_module(source, 0) != 0)
-        return -1;
-
-    if (ncnn::get_gpu_device()->info.support_fp16_arithmetic())
-        return test_compile_spirv_module(source, 0, -1, true);
-
-    return 0;
-}
-
 int main()
 {
     SRAND(7767517);
@@ -93,6 +71,5 @@ int main()
 
     return 0
            || test_compile_spirv_module_0()
-           || test_compile_spirv_module_1()
-           || test_compile_shader_expect_assume();
+           || test_compile_spirv_module_1();
 }
