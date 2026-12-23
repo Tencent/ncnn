@@ -12,7 +12,7 @@ namespace ncnn {
 
 static inline bool is_deferred_buffer(const VkBufferMemory* memory)
 {
-    return memory && memory->storage_type != 0;
+    return memory && memory->storage_type != 0 && memory->storage_type != 4;
 }
 
 class VkComputeWeightAllocator : public VkBlobAllocator
@@ -52,6 +52,7 @@ public:
     void clear_image_blocks();
     void clear_descriptorsets();
 
+    int bind_sparse_buffers();
     int resolve_weights(const std::vector<VkMat>& weights, std::vector<VkMat>& resolved);
 
     void flush_records();
@@ -78,6 +79,8 @@ public:
     bool compute_upload_pending;
     bool upload_compute_pending;
     bool executing; // compute submission awaiting completion
+    bool sparse_bind_failed;
+    std::vector<VkSparseBuffer*> pending_sparse_buffers;
 
     VkAllocator* local_weight_vkallocator;
     VkAllocator* local_staging_vkallocator;
@@ -268,6 +271,7 @@ VkComputePrivate::VkComputePrivate(const VulkanDevice* _vkdev)
     compute_upload_pending = false;
     upload_compute_pending = false;
     executing = false;
+    sparse_bind_failed = false;
 
     local_weight_vkallocator = 0;
     local_staging_vkallocator = 0;
@@ -579,6 +583,16 @@ void VkComputePrivate::clear_descriptorsets()
     }
 }
 
+int VkComputePrivate::bind_sparse_buffers()
+{
+    // record_pipeline() cannot report a failed bind during weight upload.
+    // Keep the error until reset so submit_and_wait() cannot silently retry.
+    if (!sparse_bind_failed && !pending_sparse_buffers.empty())
+        sparse_bind_failed = submit_sparse_bindings(vkdev, compute_command_fence, pending_sparse_buffers) != 0;
+
+    return sparse_bind_failed ? -1 : 0;
+}
+
 int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::vector<VkMat>& resolved)
 {
     // ordinary buffers pass through
@@ -630,6 +644,9 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
 
     // submit preceding compute
     {
+        if (bind_sparse_buffers() != 0)
+            return -1;
+
         // flush deferred records
         {
             if (!vkdev->info.support_VK_KHR_push_descriptor())
@@ -1498,6 +1515,9 @@ void VkCompute::record_clone(const VkMat& _src, VkMat& dst, const Option& opt)
     if (dst.empty())
         return;
 
+    if (src.data->storage_type == 4)
+        record_sparse_binding(src.data, d->pending_sparse_buffers);
+
     if (src.data->access_flags & VK_ACCESS_TRANSFER_WRITE_BIT || src.data->stage_flags != VK_PIPELINE_STAGE_TRANSFER_BIT)
     {
         // barrier device any @ compute to transfer-read @ compute
@@ -1578,14 +1598,21 @@ void VkCompute::record_clone(const VkMat& _src, VkMat& dst, const Option& opt)
 
     // record device to staging
     {
-        VkBufferCopy* regions = new VkBufferCopy[1];
-        regions[0].srcOffset = src.buffer_offset();
-        regions[0].dstOffset = dst.buffer_offset();
-        regions[0].size = std::min(src.buffer_capacity(), dst.buffer_capacity());
+        // KV cache heads can have a reserved stride and unmapped tails.
+        // Copy only their logical rows into the compact destination.
+        const bool per_head = src.dims == 3 && src.n == 1 && src.cstep != dst.cstep;
+        const uint32_t count = per_head ? src.c : 1;
+        VkBufferCopy* regions = new VkBufferCopy[count];
+        for (uint32_t i = 0; i < count; i++)
+        {
+            regions[i].srcOffset = src.buffer_offset() + i * src.cstep * src.elemsize;
+            regions[i].dstOffset = dst.buffer_offset() + i * dst.cstep * dst.elemsize;
+            regions[i].size = per_head ? (size_t)src.w * src.h * src.elemsize : std::min(src.buffer_capacity(), dst.buffer_capacity());
+        }
 
         if (vkdev->info.support_VK_KHR_push_descriptor())
         {
-            vkCmdCopyBuffer(d->compute_command_buffer, src.buffer(), dst.buffer(), 1, regions);
+            vkCmdCopyBuffer(d->compute_command_buffer, src.buffer(), dst.buffer(), count, regions);
             delete[] regions;
         }
         else
@@ -1594,7 +1621,7 @@ void VkCompute::record_clone(const VkMat& _src, VkMat& dst, const Option& opt)
             r.type = VkComputePrivate::record::TYPE_copy_buffer;
             r.copy_buffer.src = src.buffer();
             r.copy_buffer.dst = dst.buffer();
-            r.copy_buffer.region_count = 1;
+            r.copy_buffer.region_count = count;
             r.copy_buffer.regions = regions;
             d->delayed_records.push_back(r);
         }
@@ -2766,7 +2793,10 @@ int VkCompute::submit_and_wait()
         d->end_compute_command_buffer();
     }
 
+    ret = d->bind_sparse_buffers();
+
     // reset fence
+    if (ret == 0)
     {
         VkResult vkret = vkResetFences(vkdev->vkdevice(), 1, &d->compute_command_fence);
         if (vkret != VK_SUCCESS)
@@ -2874,6 +2904,14 @@ int VkCompute::submit_and_wait()
             {
                 const VkMat src_b = src.batch(b);
                 Mat dst_b = dst.batch(b);
+                if (src_b.dims == 3 && src_b.cstep != dst_b.cstep)
+                {
+                    // Host-visible KV caches also retain their reserved head stride.
+                    const unsigned char* ptr = (const unsigned char*)src_b.mapped_ptr();
+                    for (int q = 0; q < src_b.c; q++)
+                        memcpy(dst_b.channel(q).data, ptr + q * src_b.cstep * src_b.elemsize, (size_t)src_b.w * src_b.h * src_b.elemsize);
+                    continue;
+                }
                 memcpy(dst_b.data, src_b.mapped_ptr(), dst_b.total() * dst_b.elemsize);
             }
             break;
@@ -2944,6 +2982,8 @@ int VkCompute::reset()
     if (d->reset_command_buffer(d->upload_command_buffer) != 0)
         return -1;
 
+    d->sparse_bind_failed = false;
+    d->pending_sparse_buffers.clear();
     d->upload_staging_buffers.clear();
     d->download_post_buffers.clear();
     d->download_post_mats_fp16.clear();
@@ -3039,6 +3079,9 @@ int VkCompute::get_query_pool_results(uint32_t first_query, uint32_t query_count
 
 void VkCompute::barrier_readwrite(const VkMat& binding)
 {
+    if (binding.data->storage_type == 4)
+        record_sparse_binding(binding.data, d->pending_sparse_buffers);
+
     if (binding.data->access_flags & VK_ACCESS_SHADER_WRITE_BIT || binding.data->stage_flags != VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT)
     {
         // barrier device any @ compute/null to shader-readwrite @ compute
