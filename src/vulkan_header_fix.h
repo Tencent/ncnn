@@ -1766,6 +1766,24 @@ typedef struct VkPhysicalDeviceShaderOCPMicroscalingTypesFeaturesEXT
 } VkPhysicalDeviceShaderOCPMicroscalingTypesFeaturesEXT;
 #endif // VK_EXT_shader_ocp_microscaling_types
 
+#ifndef VK_EXT_shader_split_barrier
+#define VK_EXT_shader_split_barrier                                           1
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SPLIT_BARRIER_FEATURES_EXT   (VkStructureType)1000305000
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SPLIT_BARRIER_PROPERTIES_EXT (VkStructureType)1000305001
+typedef struct VkPhysicalDeviceShaderSplitBarrierFeaturesEXT
+{
+    VkStructureType sType;
+    void* pNext;
+    VkBool32 shaderSplitBarrier;
+} VkPhysicalDeviceShaderSplitBarrierFeaturesEXT;
+typedef struct VkPhysicalDeviceShaderSplitBarrierPropertiesEXT
+{
+    VkStructureType sType;
+    void* pNext;
+    uint32_t splitBarrierReservedSharedMemory;
+} VkPhysicalDeviceShaderSplitBarrierPropertiesEXT;
+#endif // VK_EXT_shader_split_barrier
+
 #ifndef VK_KHR_vulkan_memory_model
 #define VK_KHR_vulkan_memory_model                                         1
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES     (VkStructureType)1000211000
@@ -1807,23 +1825,5 @@ typedef struct VkPhysicalDeviceExternalMemoryHostPropertiesEXT
 } VkPhysicalDeviceExternalMemoryHostPropertiesEXT;
 typedef VkResult(VKAPI_PTR* PFN_vkGetMemoryHostPointerPropertiesEXT)(VkDevice device, VkExternalMemoryHandleTypeFlagBits handleType, const void* pHostPointer, VkMemoryHostPointerPropertiesEXT* pMemoryHostPointerProperties);
 #endif // VK_EXT_external_memory_host
-
-#ifndef VK_EXT_shader_split_barrier
-#define VK_EXT_shader_split_barrier                                           1
-#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SPLIT_BARRIER_FEATURES_EXT   (VkStructureType)1000305000
-#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SPLIT_BARRIER_PROPERTIES_EXT (VkStructureType)1000305001
-typedef struct VkPhysicalDeviceShaderSplitBarrierFeaturesEXT
-{
-    VkStructureType sType;
-    void* pNext;
-    VkBool32 shaderSplitBarrier;
-} VkPhysicalDeviceShaderSplitBarrierFeaturesEXT;
-typedef struct VkPhysicalDeviceShaderSplitBarrierPropertiesEXT
-{
-    VkStructureType sType;
-    void* pNext;
-    uint32_t splitBarrierReservedSharedMemory;
-} VkPhysicalDeviceShaderSplitBarrierPropertiesEXT;
-#endif // VK_EXT_shader_split_barrier
 
 #endif // NCNN_VULKAN_HEADER_FIX_H

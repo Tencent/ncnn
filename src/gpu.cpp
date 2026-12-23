@@ -58,11 +58,7 @@ public:
     {
         instance = 0;
         instance_api_version = 0;
-#if ENABLE_VALIDATION_LAYER
         validation_layer_spec_version = 0;
-#else
-        validation_layer_spec_version = ~0u;
-#endif
         created = 0;
         glslang_initialized = false;
 
@@ -747,6 +743,12 @@ void GpuInfoPrivate::query_memory_properties()
     }
 }
 
+// Older validation layers do not recognize newer feature and property structs.
+static inline bool support_validation_layer_version(uint32_t version)
+{
+    return !g_instance.validation_layer_spec_version || g_instance.validation_layer_spec_version >= version;
+}
+
 int GpuInfoPrivate::query_extensions()
 {
     // get device extension
@@ -914,7 +916,7 @@ int GpuInfoPrivate::query_extensions()
             support_VK_EXT_shader_float8 = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_EXT_shader_ocp_microscaling_types") == 0)
             support_VK_EXT_shader_ocp_microscaling_types = exp.specVersion;
-        else if (strcmp(exp.extensionName, "VK_EXT_shader_split_barrier") == 0)
+        else if (strcmp(exp.extensionName, "VK_EXT_shader_split_barrier") == 0 && support_validation_layer_version(VK_MAKE_VERSION(1, 4, 351)))
             support_VK_EXT_shader_split_barrier = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_EXT_subgroup_size_control") == 0)
             support_VK_EXT_subgroup_size_control = exp.specVersion;
@@ -933,14 +935,6 @@ int GpuInfoPrivate::query_extensions()
         else if (strcmp(exp.extensionName, "VK_QCOM_cooperative_matrix_conversion") == 0)
             support_VK_QCOM_cooperative_matrix_conversion = exp.specVersion;
     }
-
-#if ENABLE_VALIDATION_LAYER
-    // the validation layer rejects unknown sType before 1.4.368
-    if (g_instance.validation_layer_spec_version < VK_MAKE_VERSION(1, 4, 368))
-    {
-        support_VK_EXT_shader_split_barrier = 0;
-    }
-#endif
 
     const bool support_VK_VERSION_1_1 = physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 1, 0);
 
@@ -3198,8 +3192,6 @@ int create_gpu_instance(const char* driver_path)
             g_instance.validation_layer_spec_version = lp.specVersion;
         }
     }
-#else
-    g_instance.validation_layer_spec_version = ~0u;
 #endif // ENABLE_VALIDATION_LAYER
 
     std::vector<const char*> enabledExtensions;
@@ -3812,12 +3804,6 @@ void destroy_gpu_instance()
     }
 
     g_instance.instance = 0;
-
-#if ENABLE_VALIDATION_LAYER
-    g_instance.validation_layer_spec_version = 0;
-#else
-    g_instance.validation_layer_spec_version = ~0u;
-#endif
 
 #if NCNN_SIMPLEVK
     unload_vulkan_driver();
@@ -6367,6 +6353,11 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             const VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR& features = info.queryShaderIntegerDotProductFeatures();
             DD_APPEND_FEATURE(shaderIntegerDotProduct)
         }
+        if (info.support_VK_EXT_shader_split_barrier())
+        {
+            const VkPhysicalDeviceShaderSplitBarrierFeaturesEXT& features = info.queryShaderSplitBarrierFeatures();
+            DD_APPEND_FEATURE(shaderSplitBarrier)
+        }
         if (info.support_VK_KHR_shader_subgroup_extended_types())
         {
             const VkPhysicalDeviceShaderSubgroupExtendedTypesFeaturesKHR& features = info.queryShaderSubgroupExtendedTypesFeatures();
@@ -6416,11 +6407,6 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             DD_APPEND_FEATURE(vulkanMemoryModel)
             DD_APPEND_FEATURE(vulkanMemoryModelDeviceScope)
             DD_APPEND_FEATURE(vulkanMemoryModelAvailabilityVisibilityChains)
-        }
-        if (info.support_VK_EXT_shader_split_barrier())
-        {
-            const VkPhysicalDeviceShaderSplitBarrierFeaturesEXT& features = info.queryShaderSplitBarrierFeatures();
-            DD_APPEND_FEATURE(shaderSplitBarrier)
         }
 
 #undef DD_APPEND_FEATURE
