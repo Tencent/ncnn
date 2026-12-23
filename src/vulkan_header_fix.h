@@ -1880,6 +1880,24 @@ typedef struct VkPhysicalDeviceShaderFloat8FeaturesEXT
 } VkPhysicalDeviceShaderFloat8FeaturesEXT;
 #endif // VK_EXT_shader_float8
 
+#ifndef VK_EXT_shader_long_vector
+#define VK_EXT_shader_long_vector                                           1
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_LONG_VECTOR_FEATURES_EXT   (VkStructureType)1000635000
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_LONG_VECTOR_PROPERTIES_EXT (VkStructureType)1000635001
+typedef struct VkPhysicalDeviceShaderLongVectorFeaturesEXT
+{
+    VkStructureType sType;
+    void* pNext;
+    VkBool32 longVector;
+} VkPhysicalDeviceShaderLongVectorFeaturesEXT;
+typedef struct VkPhysicalDeviceShaderLongVectorPropertiesEXT
+{
+    VkStructureType sType;
+    void* pNext;
+    uint32_t maxVectorComponents;
+} VkPhysicalDeviceShaderLongVectorPropertiesEXT;
+#endif // VK_EXT_shader_long_vector
+
 #ifndef VK_EXT_shader_ocp_microscaling_types
 #define VK_EXT_shader_ocp_microscaling_types                                         1
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_OCP_MICROSCALING_TYPES_FEATURES_EXT (VkStructureType)1000672000
@@ -1898,6 +1916,24 @@ typedef struct VkPhysicalDeviceShaderOCPMicroscalingTypesFeaturesEXT
     VkBool32 shaderMXInt8;
 } VkPhysicalDeviceShaderOCPMicroscalingTypesFeaturesEXT;
 #endif // VK_EXT_shader_ocp_microscaling_types
+
+#ifndef VK_EXT_shader_split_barrier
+#define VK_EXT_shader_split_barrier                                           1
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SPLIT_BARRIER_FEATURES_EXT   (VkStructureType)1000305000
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SPLIT_BARRIER_PROPERTIES_EXT (VkStructureType)1000305001
+typedef struct VkPhysicalDeviceShaderSplitBarrierFeaturesEXT
+{
+    VkStructureType sType;
+    void* pNext;
+    VkBool32 shaderSplitBarrier;
+} VkPhysicalDeviceShaderSplitBarrierFeaturesEXT;
+typedef struct VkPhysicalDeviceShaderSplitBarrierPropertiesEXT
+{
+    VkStructureType sType;
+    void* pNext;
+    uint32_t splitBarrierReservedSharedMemory;
+} VkPhysicalDeviceShaderSplitBarrierPropertiesEXT;
+#endif // VK_EXT_shader_split_barrier
 
 #ifndef VK_KHR_vulkan_memory_model
 #define VK_KHR_vulkan_memory_model                                         1
