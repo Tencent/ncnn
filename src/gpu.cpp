@@ -58,7 +58,6 @@ public:
     {
         instance = 0;
         instance_api_version = 0;
-        validation_layer_spec_version = 0;
         created = 0;
         glslang_initialized = false;
 
@@ -86,7 +85,6 @@ public:
 
     VkInstance instance;
     uint32_t instance_api_version;
-    uint32_t validation_layer_spec_version;
     int created;
     bool glslang_initialized;
 
@@ -418,6 +416,7 @@ public:
     int support_VK_EXT_shader_atomic_float;
     int support_VK_EXT_shader_atomic_float2;
     int support_VK_EXT_shader_float8;
+    int support_VK_EXT_shader_long_vector;
     int support_VK_EXT_shader_ocp_microscaling_types;
     int support_VK_EXT_shader_split_barrier;
     int support_VK_EXT_shader_subgroup_partitioned;
@@ -451,6 +450,7 @@ public:
     VkPhysicalDeviceShaderOCPMicroscalingTypesFeaturesEXT queryShaderOCPMicroscalingTypesFeatures;
     VkPhysicalDeviceShaderFloatControls2FeaturesKHR queryShaderFloatControls2Features;
     VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR queryShaderIntegerDotProductFeatures;
+    VkPhysicalDeviceShaderLongVectorFeaturesEXT queryShaderLongVectorFeatures;
     VkPhysicalDeviceShaderSplitBarrierFeaturesEXT queryShaderSplitBarrierFeatures;
     VkPhysicalDeviceSubgroupSizeControlFeaturesEXT querySubgroupSizeControlFeatures;
     VkPhysicalDeviceShaderSubgroupExtendedTypesFeaturesKHR queryShaderSubgroupExtendedTypesFeatures;
@@ -467,6 +467,7 @@ public:
     VkPhysicalDeviceFloatControlsPropertiesKHR queryFloatControlsProperties;
     VkPhysicalDeviceRobustness2PropertiesKHR queryRobustness2Properties;
     VkPhysicalDeviceShaderIntegerDotProductProperties queryShaderIntegerDotProductProperties;
+    VkPhysicalDeviceShaderLongVectorPropertiesEXT queryShaderLongVectorProperties;
     VkPhysicalDeviceShaderSplitBarrierPropertiesEXT queryShaderSplitBarrierProperties;
     VkPhysicalDeviceSubgroupProperties querySubgroupProperties;
     VkPhysicalDeviceDriverPropertiesKHR queryDriverProperties;
@@ -746,12 +747,6 @@ void GpuInfoPrivate::query_memory_properties()
     }
 }
 
-// Older validation layers do not recognize newer feature and property structs.
-static inline bool support_validation_layer_version(uint32_t version)
-{
-    return !g_instance.validation_layer_spec_version || g_instance.validation_layer_spec_version >= version;
-}
-
 int GpuInfoPrivate::query_extensions()
 {
     // get device extension
@@ -815,6 +810,7 @@ int GpuInfoPrivate::query_extensions()
     support_VK_EXT_shader_atomic_float = 0;
     support_VK_EXT_shader_atomic_float2 = 0;
     support_VK_EXT_shader_float8 = 0;
+    support_VK_EXT_shader_long_vector = 0;
     support_VK_EXT_shader_ocp_microscaling_types = 0;
     support_VK_EXT_shader_split_barrier = 0;
     support_VK_EXT_shader_subgroup_partitioned = 0;
@@ -919,11 +915,13 @@ int GpuInfoPrivate::query_extensions()
             support_VK_EXT_shader_atomic_float2 = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_EXT_shader_float8") == 0)
             support_VK_EXT_shader_float8 = exp.specVersion;
+        else if (strcmp(exp.extensionName, "VK_EXT_shader_long_vector") == 0)
+            support_VK_EXT_shader_long_vector = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_EXT_shader_ocp_microscaling_types") == 0)
             support_VK_EXT_shader_ocp_microscaling_types = exp.specVersion;
-        else if (strcmp(exp.extensionName, "VK_EXT_shader_split_barrier") == 0 && support_validation_layer_version(VK_MAKE_VERSION(1, 4, 351)))
+        else if (strcmp(exp.extensionName, "VK_EXT_shader_split_barrier") == 0)
             support_VK_EXT_shader_split_barrier = exp.specVersion;
-        else if (strcmp(exp.extensionName, "VK_EXT_shader_subgroup_partitioned") == 0 && support_validation_layer_version(VK_MAKE_VERSION(1, 4, 340)))
+        else if (strcmp(exp.extensionName, "VK_EXT_shader_subgroup_partitioned") == 0)
             support_VK_EXT_shader_subgroup_partitioned = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_EXT_subgroup_size_control") == 0)
             support_VK_EXT_subgroup_size_control = exp.specVersion;
@@ -946,6 +944,7 @@ int GpuInfoPrivate::query_extensions()
     }
 
     const bool support_VK_VERSION_1_1 = physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 1, 0);
+    const bool support_VK_VERSION_1_2 = g_instance.instance_api_version >= VK_MAKE_VERSION(1, 2, 0) && physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 2, 0);
 
     // filter out extensions with unmet dependencies
     // later extensions may depend on earlier ones
@@ -1025,6 +1024,9 @@ int GpuInfoPrivate::query_extensions()
         support_VK_NV_cooperative_matrix2 = 0;
         support_VK_QCOM_cooperative_matrix_conversion = 0;
     }
+
+    if (!support_VK_VERSION_1_2)
+        support_VK_EXT_shader_long_vector = 0;
 
     if (!support_VK_KHR_surface)
         support_VK_KHR_swapchain = 0;
@@ -1231,6 +1233,16 @@ void GpuInfoPrivate::query_extension_features()
     {
         queryShaderIntegerDotProductFeatures.pNext = queryExtensionFeatures;
         queryExtensionFeatures = &queryShaderIntegerDotProductFeatures;
+    }
+
+    // query shader long vector
+    memset(&queryShaderLongVectorFeatures, 0, sizeof(queryShaderLongVectorFeatures));
+    queryShaderLongVectorFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_LONG_VECTOR_FEATURES_EXT;
+    queryShaderLongVectorFeatures.pNext = 0;
+    if (support_VK_EXT_shader_long_vector)
+    {
+        queryShaderLongVectorFeatures.pNext = queryExtensionFeatures;
+        queryExtensionFeatures = &queryShaderLongVectorFeatures;
     }
 
     // query shader split barrier
@@ -1523,6 +1535,16 @@ void GpuInfoPrivate::query_extension_properties()
     {
         queryShaderIntegerDotProductProperties.pNext = queryExtensionProperties;
         queryExtensionProperties = &queryShaderIntegerDotProductProperties;
+    }
+
+    // query shader long vector
+    memset(&queryShaderLongVectorProperties, 0, sizeof(queryShaderLongVectorProperties));
+    queryShaderLongVectorProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_LONG_VECTOR_PROPERTIES_EXT;
+    queryShaderLongVectorProperties.pNext = 0;
+    if (support_VK_EXT_shader_long_vector)
+    {
+        queryShaderLongVectorProperties.pNext = queryExtensionProperties;
+        queryExtensionProperties = &queryShaderLongVectorProperties;
     }
 
     // query shader split barrier
@@ -2568,6 +2590,11 @@ int GpuInfo::support_VK_EXT_shader_float8() const
     return d->support_VK_EXT_shader_float8;
 }
 
+int GpuInfo::support_VK_EXT_shader_long_vector() const
+{
+    return d->support_VK_EXT_shader_long_vector;
+}
+
 int GpuInfo::support_VK_EXT_shader_ocp_microscaling_types() const
 {
     return d->support_VK_EXT_shader_ocp_microscaling_types;
@@ -2720,6 +2747,11 @@ const VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR& GpuInfo::queryShaderIn
     return d->queryShaderIntegerDotProductFeatures;
 }
 
+const VkPhysicalDeviceShaderLongVectorFeaturesEXT& GpuInfo::queryShaderLongVectorFeatures() const
+{
+    return d->queryShaderLongVectorFeatures;
+}
+
 const VkPhysicalDeviceShaderSplitBarrierFeaturesEXT& GpuInfo::queryShaderSplitBarrierFeatures() const
 {
     return d->queryShaderSplitBarrierFeatures;
@@ -2788,6 +2820,11 @@ const VkPhysicalDeviceRobustness2PropertiesKHR& GpuInfo::queryRobustness2Propert
 const VkPhysicalDeviceShaderIntegerDotProductProperties& GpuInfo::queryShaderIntegerDotProductProperties() const
 {
     return d->queryShaderIntegerDotProductProperties;
+}
+
+const VkPhysicalDeviceShaderLongVectorPropertiesEXT& GpuInfo::queryShaderLongVectorProperties() const
+{
+    return d->queryShaderLongVectorProperties;
 }
 
 const VkPhysicalDeviceShaderSplitBarrierPropertiesEXT& GpuInfo::queryShaderSplitBarrierProperties() const
@@ -3197,7 +3234,6 @@ int create_gpu_instance(const char* driver_path)
     std::vector<const char*> enabledLayers;
 
 #if ENABLE_VALIDATION_LAYER
-    g_instance.validation_layer_spec_version = 0;
     uint32_t instanceLayerPropertyCount;
     ret = vkEnumerateInstanceLayerProperties(&instanceLayerPropertyCount, NULL);
     if (ret != VK_SUCCESS)
@@ -3230,7 +3266,6 @@ int create_gpu_instance(const char* driver_path)
         if (strcmp(lp.layerName, "VK_LAYER_KHRONOS_validation") == 0)
         {
             enabledLayers.push_back("VK_LAYER_KHRONOS_validation");
-            g_instance.validation_layer_spec_version = lp.specVersion;
         }
     }
 #endif // ENABLE_VALIDATION_LAYER
@@ -4444,6 +4479,8 @@ VulkanDevice::VulkanDevice(int device_index)
         enabledExtensions.push_back("VK_EXT_shader_atomic_float2");
     if (info.support_VK_EXT_shader_float8())
         enabledExtensions.push_back("VK_EXT_shader_float8");
+    if (info.support_VK_EXT_shader_long_vector())
+        enabledExtensions.push_back("VK_EXT_shader_long_vector");
     if (info.support_VK_EXT_shader_ocp_microscaling_types())
         enabledExtensions.push_back("VK_EXT_shader_ocp_microscaling_types");
     if (info.support_VK_EXT_shader_split_barrier())
@@ -6380,6 +6417,11 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             DD_APPEND_FEATURE(shaderFloat8)
             DD_APPEND_FEATURE(shaderFloat8CooperativeMatrix)
         }
+        if (info.support_VK_EXT_shader_long_vector())
+        {
+            const VkPhysicalDeviceShaderLongVectorFeaturesEXT& features = info.queryShaderLongVectorFeatures();
+            DD_APPEND_FEATURE(longVector)
+        }
         if (info.support_VK_EXT_shader_ocp_microscaling_types())
         {
             const VkPhysicalDeviceShaderOCPMicroscalingTypesFeaturesEXT& features = info.queryShaderOCPMicroscalingTypesFeatures();
@@ -6685,6 +6727,11 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating64BitUnsignedAccelerated)
             DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating64BitSignedAccelerated)
             DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating64BitMixedSignednessAccelerated)
+        }
+        if (info.support_VK_EXT_shader_long_vector())
+        {
+            const VkPhysicalDeviceShaderLongVectorPropertiesEXT& properties = info.queryShaderLongVectorProperties();
+            DD_APPEND_PROPERTY(maxVectorComponents)
         }
         if (info.support_VK_EXT_subgroup_size_control())
         {
