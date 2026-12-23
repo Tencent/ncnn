@@ -1409,6 +1409,18 @@ typedef struct VkPhysicalDeviceShaderSubgroupRotateFeatures
 typedef VkPhysicalDeviceShaderSubgroupRotateFeatures VkPhysicalDeviceShaderSubgroupRotateFeaturesKHR;
 #endif // VK_KHR_shader_subgroup_rotate
 
+#ifndef VK_EXT_shader_subgroup_partitioned
+#define VK_EXT_shader_subgroup_partitioned                                         1
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_PARTITIONED_FEATURES_EXT (VkStructureType)1000662000
+#define VK_SUBGROUP_FEATURE_PARTITIONED_BIT_EXT                                    (VkSubgroupFeatureFlagBits)0x00000100
+typedef struct VkPhysicalDeviceShaderSubgroupPartitionedFeaturesEXT
+{
+    VkStructureType sType;
+    void* pNext;
+    VkBool32 shaderSubgroupPartitioned;
+} VkPhysicalDeviceShaderSubgroupPartitionedFeaturesEXT;
+#endif // VK_EXT_shader_subgroup_partitioned
+
 #ifndef VK_EXT_shader_atomic_float
 #define VK_EXT_shader_atomic_float                                         1
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT (VkStructureType)1000260000
@@ -1807,17 +1819,5 @@ typedef struct VkPhysicalDeviceExternalMemoryHostPropertiesEXT
 } VkPhysicalDeviceExternalMemoryHostPropertiesEXT;
 typedef VkResult(VKAPI_PTR* PFN_vkGetMemoryHostPointerPropertiesEXT)(VkDevice device, VkExternalMemoryHandleTypeFlagBits handleType, const void* pHostPointer, VkMemoryHostPointerPropertiesEXT* pMemoryHostPointerProperties);
 #endif // VK_EXT_external_memory_host
-
-#ifndef VK_EXT_shader_subgroup_partitioned
-#define VK_EXT_shader_subgroup_partitioned                                         1
-#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_PARTITIONED_FEATURES_EXT (VkStructureType)1000662000
-#define VK_SUBGROUP_FEATURE_PARTITIONED_BIT_EXT                                    (VkSubgroupFeatureFlagBits)0x00000100
-typedef struct VkPhysicalDeviceShaderSubgroupPartitionedFeaturesEXT
-{
-    VkStructureType sType;
-    void* pNext;
-    VkBool32 shaderSubgroupPartitioned;
-} VkPhysicalDeviceShaderSubgroupPartitionedFeaturesEXT;
-#endif // VK_EXT_shader_subgroup_partitioned
 
 #endif // NCNN_VULKAN_HEADER_FIX_H

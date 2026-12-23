@@ -58,11 +58,7 @@ public:
     {
         instance = 0;
         instance_api_version = 0;
-#if ENABLE_VALIDATION_LAYER
         validation_layer_spec_version = 0;
-#else
-        validation_layer_spec_version = ~0u;
-#endif
         created = 0;
         glslang_initialized = false;
 
@@ -747,6 +743,12 @@ void GpuInfoPrivate::query_memory_properties()
     }
 }
 
+// Older validation layers do not recognize newer feature and property structs.
+static inline bool support_validation_layer_version(uint32_t version)
+{
+    return !g_instance.validation_layer_spec_version || g_instance.validation_layer_spec_version >= version;
+}
+
 int GpuInfoPrivate::query_extensions()
 {
     // get device extension
@@ -915,7 +917,7 @@ int GpuInfoPrivate::query_extensions()
             support_VK_EXT_shader_float8 = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_EXT_shader_ocp_microscaling_types") == 0)
             support_VK_EXT_shader_ocp_microscaling_types = exp.specVersion;
-        else if (strcmp(exp.extensionName, "VK_EXT_shader_subgroup_partitioned") == 0)
+        else if (strcmp(exp.extensionName, "VK_EXT_shader_subgroup_partitioned") == 0 && support_validation_layer_version(VK_MAKE_VERSION(1, 4, 340)))
             support_VK_EXT_shader_subgroup_partitioned = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_EXT_subgroup_size_control") == 0)
             support_VK_EXT_subgroup_size_control = exp.specVersion;
@@ -936,14 +938,6 @@ int GpuInfoPrivate::query_extensions()
         else if (strcmp(exp.extensionName, "VK_QCOM_cooperative_matrix_conversion") == 0)
             support_VK_QCOM_cooperative_matrix_conversion = exp.specVersion;
     }
-
-#if ENABLE_VALIDATION_LAYER
-    // the validation layer rejects unknown sType before 1.4.368
-    if (g_instance.validation_layer_spec_version < VK_MAKE_VERSION(1, 4, 368))
-    {
-        support_VK_EXT_shader_subgroup_partitioned = 0;
-    }
-#endif
 
     const bool support_VK_VERSION_1_1 = physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 1, 0);
 
@@ -1051,12 +1045,6 @@ int GpuInfoPrivate::query_extensions()
     {
         // we prefer khr extension
         support_VK_EXT_robustness2 = 0;
-    }
-
-    if (support_VK_EXT_shader_subgroup_partitioned)
-    {
-        // we prefer ext extension
-        support_VK_NV_shader_subgroup_partitioned = 0;
     }
 
     return 0;
@@ -1602,8 +1590,7 @@ void GpuInfoPrivate::query_extension_properties()
 
         vkGetPhysicalDeviceProperties2KHR(physicalDevice, &queryProperties);
 
-        // the reported subgroup ops must match the enabled shader subgroup partitioned feature
-        if (support_VK_EXT_shader_subgroup_partitioned && !queryShaderSubgroupPartitionedFeatures.shaderSubgroupPartitioned && !support_VK_NV_shader_subgroup_partitioned)
+        if (!queryShaderSubgroupPartitionedFeatures.shaderSubgroupPartitioned && !support_VK_NV_shader_subgroup_partitioned)
         {
             querySubgroupProperties.supportedOperations &= ~VK_SUBGROUP_FEATURE_PARTITIONED_BIT_EXT;
         }
@@ -3204,8 +3191,6 @@ int create_gpu_instance(const char* driver_path)
             g_instance.validation_layer_spec_version = lp.specVersion;
         }
     }
-#else
-    g_instance.validation_layer_spec_version = ~0u;
 #endif // ENABLE_VALIDATION_LAYER
 
     std::vector<const char*> enabledExtensions;
@@ -3818,12 +3803,6 @@ void destroy_gpu_instance()
     }
 
     g_instance.instance = 0;
-
-#if ENABLE_VALIDATION_LAYER
-    g_instance.validation_layer_spec_version = 0;
-#else
-    g_instance.validation_layer_spec_version = ~0u;
-#endif
 
 #if NCNN_SIMPLEVK
     unload_vulkan_driver();
@@ -4441,7 +4420,7 @@ VulkanDevice::VulkanDevice(int device_index)
         enabledExtensions.push_back("VK_NV_cooperative_matrix2");
     if (info.support_VK_NV_cooperative_vector())
         enabledExtensions.push_back("VK_NV_cooperative_vector");
-    if (info.support_VK_NV_shader_subgroup_partitioned())
+    if (info.support_VK_NV_shader_subgroup_partitioned() && !info.queryShaderSubgroupPartitionedFeatures().shaderSubgroupPartitioned)
         enabledExtensions.push_back("VK_NV_shader_subgroup_partitioned");
     if (info.support_VK_QCOM_cooperative_matrix_conversion())
         enabledExtensions.push_back("VK_QCOM_cooperative_matrix_conversion");
@@ -6425,15 +6404,6 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             DD_APPEND_FEATURE(vulkanMemoryModelDeviceScope)
             DD_APPEND_FEATURE(vulkanMemoryModelAvailabilityVisibilityChains)
         }
-        if (info.support_VK_EXT_shader_subgroup_partitioned())
-        {
-            const VkPhysicalDeviceShaderSubgroupPartitionedFeaturesEXT& features = info.queryShaderSubgroupPartitionedFeatures();
-            DD_APPEND_FEATURE(shaderSubgroupPartitioned)
-        }
-        else if (info.support_VK_NV_shader_subgroup_partitioned())
-        {
-            device_defines.append("shaderSubgroupPartitioned", (info.querySubgroupProperties().supportedOperations & VK_SUBGROUP_FEATURE_PARTITIONED_BIT_NV) ? (VkBool32)VK_TRUE : (VkBool32)VK_FALSE);
-        }
 
 #undef DD_APPEND_FEATURE
 
@@ -6599,7 +6569,7 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             device_defines.append("subgroup_quad", (properties.supportedOperations & VK_SUBGROUP_FEATURE_QUAD_BIT) ? 1 : 0);
             device_defines.append("subgroup_rotate", (properties.supportedOperations & VK_SUBGROUP_FEATURE_ROTATE_BIT) ? 1 : 0);
             device_defines.append("subgroup_rotate_relative", (properties.supportedOperations & VK_SUBGROUP_FEATURE_ROTATE_CLUSTERED_BIT) ? 1 : 0);
-            device_defines.append("subgroup_partitioned", ((properties.supportedOperations & VK_SUBGROUP_FEATURE_PARTITIONED_BIT_EXT) && (info.support_VK_NV_shader_subgroup_partitioned() || info.queryShaderSubgroupPartitionedFeatures().shaderSubgroupPartitioned)) ? 1 : 0);
+            device_defines.append("subgroup_partitioned", (properties.supportedOperations & VK_SUBGROUP_FEATURE_PARTITIONED_BIT_EXT) ? 1 : 0);
         }
         if (info.support_VK_NV_cooperative_matrix2())
         {

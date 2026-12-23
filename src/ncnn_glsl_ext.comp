@@ -396,9 +396,3 @@
 #if ncnn_enable_validation_layer
 #define NCNN_LOGE debugPrintfEXT
 #endif
-
-#if ncnn_subgroup_partitioned
-#define NCNN_USE_SUBGROUP_PARTITIONED 1
-#else
-#define NCNN_USE_SUBGROUP_PARTITIONED 0
-#endif
