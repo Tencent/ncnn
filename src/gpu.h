@@ -353,6 +353,7 @@ public:
     int support_VK_KHR_shader_float16_int8() const;
     int support_VK_KHR_shader_float_controls() const;
     int support_VK_KHR_shader_float_controls2() const;
+    int support_VK_KHR_shader_fma() const;
     int support_VK_KHR_shader_integer_dot_product() const;
     int support_VK_KHR_shader_non_semantic_info() const;
     int support_VK_KHR_shader_subgroup_extended_types() const;
@@ -404,6 +405,7 @@ public:
     const VkPhysicalDeviceShaderFloat8FeaturesEXT& queryShaderFloat8Features() const;
     const VkPhysicalDeviceShaderOCPMicroscalingTypesFeaturesEXT& queryShaderOCPMicroscalingTypesFeatures() const;
     const VkPhysicalDeviceShaderFloatControls2FeaturesKHR& queryShaderFloatControls2Features() const;
+    const VkPhysicalDeviceShaderFmaFeaturesKHR& queryShaderFmaFeatures() const;
     const VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR& queryShaderIntegerDotProductFeatures() const;
     const VkPhysicalDeviceShaderLongVectorFeaturesEXT& queryShaderLongVectorFeatures() const;
     const VkPhysicalDeviceShaderSplitBarrierFeaturesEXT& queryShaderSplitBarrierFeatures() const;
