@@ -28,7 +28,9 @@
 
 // There is known issue that vkDestroyDebugUtilsMessengerEXT crash on exit when vulkan validation layer enabled
 // upstream fix https://github.com/KhronosGroup/Vulkan-Loader/pull/539
+#ifndef ENABLE_VALIDATION_LAYER
 #define ENABLE_VALIDATION_LAYER 0
+#endif
 
 namespace ncnn {
 
@@ -392,9 +394,11 @@ public:
     int support_VK_KHR_robustness2;
     int support_VK_KHR_sampler_ycbcr_conversion;
     int support_VK_KHR_shader_bfloat16;
+    int support_VK_KHR_shader_expect_assume;
     int support_VK_KHR_shader_float16_int8;
     int support_VK_KHR_shader_float_controls;
     int support_VK_KHR_shader_float_controls2;
+    int support_VK_KHR_shader_fma;
     int support_VK_KHR_shader_integer_dot_product;
     int support_VK_KHR_shader_non_semantic_info;
     int support_VK_KHR_shader_subgroup_extended_types;
@@ -415,7 +419,10 @@ public:
     int support_VK_EXT_shader_atomic_float;
     int support_VK_EXT_shader_atomic_float2;
     int support_VK_EXT_shader_float8;
+    int support_VK_EXT_shader_long_vector;
     int support_VK_EXT_shader_ocp_microscaling_types;
+    int support_VK_EXT_shader_split_barrier;
+    int support_VK_EXT_shader_subgroup_partitioned;
     int support_VK_EXT_subgroup_size_control;
     int support_VK_AMD_device_coherent_memory;
 #if __ANDROID_API__ >= 26
@@ -424,6 +431,7 @@ public:
     int support_VK_NV_cooperative_matrix;
     int support_VK_NV_cooperative_matrix2;
     int support_VK_NV_cooperative_vector;
+    int support_VK_NV_shader_subgroup_partitioned;
     int support_VK_QCOM_cooperative_matrix_conversion;
 
     // extension features
@@ -441,12 +449,17 @@ public:
     VkPhysicalDeviceMaintenance4FeaturesKHR queryMaintenance4Features;
     VkPhysicalDeviceRobustness2FeaturesKHR queryRobustness2Features;
     VkPhysicalDeviceShaderBfloat16FeaturesKHR queryShaderBfloat16Features;
+    VkPhysicalDeviceShaderExpectAssumeFeaturesKHR queryShaderExpectAssumeFeatures;
     VkPhysicalDeviceShaderFloat8FeaturesEXT queryShaderFloat8Features;
     VkPhysicalDeviceShaderOCPMicroscalingTypesFeaturesEXT queryShaderOCPMicroscalingTypesFeatures;
     VkPhysicalDeviceShaderFloatControls2FeaturesKHR queryShaderFloatControls2Features;
+    VkPhysicalDeviceShaderFmaFeaturesKHR queryShaderFmaFeatures;
     VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR queryShaderIntegerDotProductFeatures;
+    VkPhysicalDeviceShaderLongVectorFeaturesEXT queryShaderLongVectorFeatures;
+    VkPhysicalDeviceShaderSplitBarrierFeaturesEXT queryShaderSplitBarrierFeatures;
     VkPhysicalDeviceSubgroupSizeControlFeaturesEXT querySubgroupSizeControlFeatures;
     VkPhysicalDeviceShaderSubgroupExtendedTypesFeaturesKHR queryShaderSubgroupExtendedTypesFeatures;
+    VkPhysicalDeviceShaderSubgroupPartitionedFeaturesEXT queryShaderSubgroupPartitionedFeatures;
     VkPhysicalDeviceShaderSubgroupRotateFeaturesKHR queryShaderSubgroupRotateFeatures;
     VkPhysicalDeviceShaderAtomicFloatFeaturesEXT queryShaderAtomicFloatFeatures;
     VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT queryShaderAtomicFloat2Features;
@@ -460,6 +473,8 @@ public:
     VkPhysicalDeviceFloatControlsPropertiesKHR queryFloatControlsProperties;
     VkPhysicalDeviceRobustness2PropertiesKHR queryRobustness2Properties;
     VkPhysicalDeviceShaderIntegerDotProductProperties queryShaderIntegerDotProductProperties;
+    VkPhysicalDeviceShaderLongVectorPropertiesEXT queryShaderLongVectorProperties;
+    VkPhysicalDeviceShaderSplitBarrierPropertiesEXT queryShaderSplitBarrierProperties;
     VkPhysicalDeviceSubgroupProperties querySubgroupProperties;
     VkPhysicalDeviceDriverPropertiesKHR queryDriverProperties;
     VkPhysicalDeviceSubgroupSizeControlPropertiesEXT querySubgroupSizeControlProperties;
@@ -779,9 +794,11 @@ int GpuInfoPrivate::query_extensions()
     support_VK_KHR_robustness2 = 0;
     support_VK_KHR_sampler_ycbcr_conversion = 0;
     support_VK_KHR_shader_bfloat16 = 0;
+    support_VK_KHR_shader_expect_assume = 0;
     support_VK_KHR_shader_float16_int8 = 0;
     support_VK_KHR_shader_float_controls = 0;
     support_VK_KHR_shader_float_controls2 = 0;
+    support_VK_KHR_shader_fma = 0;
     support_VK_KHR_shader_integer_dot_product = 0;
     support_VK_KHR_shader_non_semantic_info = 0;
     support_VK_KHR_shader_subgroup_extended_types = 0;
@@ -802,7 +819,10 @@ int GpuInfoPrivate::query_extensions()
     support_VK_EXT_shader_atomic_float = 0;
     support_VK_EXT_shader_atomic_float2 = 0;
     support_VK_EXT_shader_float8 = 0;
+    support_VK_EXT_shader_long_vector = 0;
     support_VK_EXT_shader_ocp_microscaling_types = 0;
+    support_VK_EXT_shader_split_barrier = 0;
+    support_VK_EXT_shader_subgroup_partitioned = 0;
     support_VK_EXT_subgroup_size_control = 0;
     support_VK_AMD_device_coherent_memory = 0;
 #if __ANDROID_API__ >= 26
@@ -811,6 +831,7 @@ int GpuInfoPrivate::query_extensions()
     support_VK_NV_cooperative_matrix = 0;
     support_VK_NV_cooperative_matrix2 = 0;
     support_VK_NV_cooperative_vector = 0;
+    support_VK_NV_shader_subgroup_partitioned = 0;
     support_VK_QCOM_cooperative_matrix_conversion = 0;
     for (uint32_t j = 0; j < deviceExtensionPropertyCount; j++)
     {
@@ -859,12 +880,16 @@ int GpuInfoPrivate::query_extensions()
             support_VK_KHR_sampler_ycbcr_conversion = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_shader_bfloat16") == 0)
             support_VK_KHR_shader_bfloat16 = exp.specVersion;
+        else if (strcmp(exp.extensionName, "VK_KHR_shader_expect_assume") == 0)
+            support_VK_KHR_shader_expect_assume = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_shader_float16_int8") == 0)
             support_VK_KHR_shader_float16_int8 = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_shader_float_controls") == 0)
             support_VK_KHR_shader_float_controls = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_shader_float_controls2") == 0)
             support_VK_KHR_shader_float_controls2 = exp.specVersion;
+        else if (strcmp(exp.extensionName, "VK_KHR_shader_fma") == 0)
+            support_VK_KHR_shader_fma = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_shader_integer_dot_product") == 0)
             support_VK_KHR_shader_integer_dot_product = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_shader_non_semantic_info") == 0)
@@ -905,8 +930,14 @@ int GpuInfoPrivate::query_extensions()
             support_VK_EXT_shader_atomic_float2 = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_EXT_shader_float8") == 0)
             support_VK_EXT_shader_float8 = exp.specVersion;
+        else if (strcmp(exp.extensionName, "VK_EXT_shader_long_vector") == 0)
+            support_VK_EXT_shader_long_vector = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_EXT_shader_ocp_microscaling_types") == 0)
             support_VK_EXT_shader_ocp_microscaling_types = exp.specVersion;
+        else if (strcmp(exp.extensionName, "VK_EXT_shader_split_barrier") == 0)
+            support_VK_EXT_shader_split_barrier = exp.specVersion;
+        else if (strcmp(exp.extensionName, "VK_EXT_shader_subgroup_partitioned") == 0)
+            support_VK_EXT_shader_subgroup_partitioned = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_EXT_subgroup_size_control") == 0)
             support_VK_EXT_subgroup_size_control = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_AMD_device_coherent_memory") == 0)
@@ -921,11 +952,14 @@ int GpuInfoPrivate::query_extensions()
             support_VK_NV_cooperative_matrix2 = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_NV_cooperative_vector") == 0)
             support_VK_NV_cooperative_vector = exp.specVersion;
+        else if (strcmp(exp.extensionName, "VK_NV_shader_subgroup_partitioned") == 0)
+            support_VK_NV_shader_subgroup_partitioned = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_QCOM_cooperative_matrix_conversion") == 0)
             support_VK_QCOM_cooperative_matrix_conversion = exp.specVersion;
     }
 
     const bool support_VK_VERSION_1_1 = physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 1, 0);
+    const bool support_VK_VERSION_1_2 = g_instance.instance_api_version >= VK_MAKE_VERSION(1, 2, 0) && physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 2, 0);
 
     // filter out extensions with unmet dependencies
     // later extensions may depend on earlier ones
@@ -945,6 +979,8 @@ int GpuInfoPrivate::query_extensions()
             support_VK_EXT_shader_atomic_float = 0;
             support_VK_EXT_shader_float8 = 0;
             support_VK_EXT_shader_ocp_microscaling_types = 0;
+            support_VK_EXT_shader_split_barrier = 0;
+            support_VK_EXT_shader_subgroup_partitioned = 0;
             support_VK_KHR_cooperative_matrix = 0;
             support_VK_KHR_driver_properties = 0;
             support_VK_KHR_maintenance3 = 0;
@@ -953,8 +989,10 @@ int GpuInfoPrivate::query_extensions()
             support_VK_KHR_push_descriptor = 0;
             support_VK_KHR_robustness2 = 0;
             support_VK_KHR_shader_bfloat16 = 0;
+            support_VK_KHR_shader_expect_assume = 0;
             support_VK_KHR_shader_float16_int8 = 0;
             support_VK_KHR_shader_float_controls = 0;
+            support_VK_KHR_shader_fma = 0;
             support_VK_KHR_shader_integer_dot_product = 0;
             support_VK_KHR_shader_subgroup_rotate = 0;
             support_VK_KHR_synchronization2 = 0;
@@ -989,6 +1027,7 @@ int GpuInfoPrivate::query_extensions()
         support_VK_EXT_subgroup_size_control = 0;
         support_VK_KHR_shader_float_controls2 = 0;
         support_VK_KHR_shader_subgroup_extended_types = 0;
+        support_VK_NV_shader_subgroup_partitioned = 0;
     }
     else if (!support_VK_KHR_shader_float_controls)
     {
@@ -1003,6 +1042,9 @@ int GpuInfoPrivate::query_extensions()
         support_VK_NV_cooperative_matrix2 = 0;
         support_VK_QCOM_cooperative_matrix_conversion = 0;
     }
+
+    if (!support_VK_VERSION_1_2)
+        support_VK_EXT_shader_long_vector = 0;
 
     if (!support_VK_KHR_surface)
         support_VK_KHR_swapchain = 0;
@@ -1171,6 +1213,16 @@ void GpuInfoPrivate::query_extension_features()
         queryExtensionFeatures = &queryShaderBfloat16Features;
     }
 
+    // query shader expect assume
+    memset(&queryShaderExpectAssumeFeatures, 0, sizeof(queryShaderExpectAssumeFeatures));
+    queryShaderExpectAssumeFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_EXPECT_ASSUME_FEATURES_KHR;
+    queryShaderExpectAssumeFeatures.pNext = 0;
+    if (support_VK_KHR_shader_expect_assume)
+    {
+        queryShaderExpectAssumeFeatures.pNext = queryExtensionFeatures;
+        queryExtensionFeatures = &queryShaderExpectAssumeFeatures;
+    }
+
     // query float8
     memset(&queryShaderFloat8Features, 0, sizeof(queryShaderFloat8Features));
     queryShaderFloat8Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT;
@@ -1201,6 +1253,16 @@ void GpuInfoPrivate::query_extension_features()
         queryExtensionFeatures = &queryShaderFloatControls2Features;
     }
 
+    // query shader fma
+    memset(&queryShaderFmaFeatures, 0, sizeof(queryShaderFmaFeatures));
+    queryShaderFmaFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FMA_FEATURES_KHR;
+    queryShaderFmaFeatures.pNext = 0;
+    if (support_VK_KHR_shader_fma)
+    {
+        queryShaderFmaFeatures.pNext = queryExtensionFeatures;
+        queryExtensionFeatures = &queryShaderFmaFeatures;
+    }
+
     // query integer dot product
     memset(&queryShaderIntegerDotProductFeatures, 0, sizeof(queryShaderIntegerDotProductFeatures));
     queryShaderIntegerDotProductFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES_KHR;
@@ -1209,6 +1271,26 @@ void GpuInfoPrivate::query_extension_features()
     {
         queryShaderIntegerDotProductFeatures.pNext = queryExtensionFeatures;
         queryExtensionFeatures = &queryShaderIntegerDotProductFeatures;
+    }
+
+    // query shader long vector
+    memset(&queryShaderLongVectorFeatures, 0, sizeof(queryShaderLongVectorFeatures));
+    queryShaderLongVectorFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_LONG_VECTOR_FEATURES_EXT;
+    queryShaderLongVectorFeatures.pNext = 0;
+    if (support_VK_EXT_shader_long_vector)
+    {
+        queryShaderLongVectorFeatures.pNext = queryExtensionFeatures;
+        queryExtensionFeatures = &queryShaderLongVectorFeatures;
+    }
+
+    // query shader split barrier
+    memset(&queryShaderSplitBarrierFeatures, 0, sizeof(queryShaderSplitBarrierFeatures));
+    queryShaderSplitBarrierFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SPLIT_BARRIER_FEATURES_EXT;
+    queryShaderSplitBarrierFeatures.pNext = 0;
+    if (support_VK_EXT_shader_split_barrier)
+    {
+        queryShaderSplitBarrierFeatures.pNext = queryExtensionFeatures;
+        queryExtensionFeatures = &queryShaderSplitBarrierFeatures;
     }
 
     // query subgroup size control
@@ -1229,6 +1311,16 @@ void GpuInfoPrivate::query_extension_features()
     {
         queryShaderSubgroupExtendedTypesFeatures.pNext = queryExtensionFeatures;
         queryExtensionFeatures = &queryShaderSubgroupExtendedTypesFeatures;
+    }
+
+    // query shader subgroup partitioned
+    memset(&queryShaderSubgroupPartitionedFeatures, 0, sizeof(queryShaderSubgroupPartitionedFeatures));
+    queryShaderSubgroupPartitionedFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_PARTITIONED_FEATURES_EXT;
+    queryShaderSubgroupPartitionedFeatures.pNext = 0;
+    if (support_VK_EXT_shader_subgroup_partitioned)
+    {
+        queryShaderSubgroupPartitionedFeatures.pNext = queryExtensionFeatures;
+        queryExtensionFeatures = &queryShaderSubgroupPartitionedFeatures;
     }
 
     // query subgroup rotate
@@ -1289,6 +1381,10 @@ void GpuInfoPrivate::query_extension_features()
 
         vkGetPhysicalDeviceFeatures2KHR(physicalDevice, &queryFeatures);
     }
+
+    // prefer the ext feature and keep nv as a fallback
+    if (queryShaderSubgroupPartitionedFeatures.shaderSubgroupPartitioned)
+        support_VK_NV_shader_subgroup_partitioned = 0;
 
     // apply known blacklist
     if (physicalDeviceProperties.vendorID == 0x13b5 && physicalDeviceProperties.apiVersion < VK_MAKE_VERSION(1, 0, 82))
@@ -1493,6 +1589,26 @@ void GpuInfoPrivate::query_extension_properties()
         queryExtensionProperties = &queryShaderIntegerDotProductProperties;
     }
 
+    // query shader long vector
+    memset(&queryShaderLongVectorProperties, 0, sizeof(queryShaderLongVectorProperties));
+    queryShaderLongVectorProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_LONG_VECTOR_PROPERTIES_EXT;
+    queryShaderLongVectorProperties.pNext = 0;
+    if (support_VK_EXT_shader_long_vector)
+    {
+        queryShaderLongVectorProperties.pNext = queryExtensionProperties;
+        queryExtensionProperties = &queryShaderLongVectorProperties;
+    }
+
+    // query shader split barrier
+    memset(&queryShaderSplitBarrierProperties, 0, sizeof(queryShaderSplitBarrierProperties));
+    queryShaderSplitBarrierProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SPLIT_BARRIER_PROPERTIES_EXT;
+    queryShaderSplitBarrierProperties.pNext = 0;
+    if (support_VK_EXT_shader_split_barrier)
+    {
+        queryShaderSplitBarrierProperties.pNext = queryExtensionProperties;
+        queryExtensionProperties = &queryShaderSplitBarrierProperties;
+    }
+
     // query subgroup
     memset(&querySubgroupProperties, 0, sizeof(querySubgroupProperties));
     querySubgroupProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
@@ -1574,6 +1690,12 @@ void GpuInfoPrivate::query_extension_properties()
         queryProperties.pNext = queryExtensionProperties;
 
         vkGetPhysicalDeviceProperties2KHR(physicalDevice, &queryProperties);
+
+        // the partitioned bit is shared by the ext and nv extensions
+        if (!queryShaderSubgroupPartitionedFeatures.shaderSubgroupPartitioned && !support_VK_NV_shader_subgroup_partitioned)
+        {
+            querySubgroupProperties.supportedOperations &= ~VK_SUBGROUP_FEATURE_PARTITIONED_BIT_EXT;
+        }
 
         // append subgroup rotate
         if (support_VK_KHR_shader_subgroup_rotate)
@@ -2411,6 +2533,11 @@ int GpuInfo::support_VK_KHR_shader_bfloat16() const
     return d->support_VK_KHR_shader_bfloat16;
 }
 
+int GpuInfo::support_VK_KHR_shader_expect_assume() const
+{
+    return d->support_VK_KHR_shader_expect_assume;
+}
+
 int GpuInfo::support_VK_KHR_shader_float16_int8() const
 {
     return d->support_VK_KHR_shader_float16_int8;
@@ -2424,6 +2551,11 @@ int GpuInfo::support_VK_KHR_shader_float_controls() const
 int GpuInfo::support_VK_KHR_shader_float_controls2() const
 {
     return d->support_VK_KHR_shader_float_controls2;
+}
+
+int GpuInfo::support_VK_KHR_shader_fma() const
+{
+    return d->support_VK_KHR_shader_fma;
 }
 
 int GpuInfo::support_VK_KHR_shader_integer_dot_product() const
@@ -2526,9 +2658,24 @@ int GpuInfo::support_VK_EXT_shader_float8() const
     return d->support_VK_EXT_shader_float8;
 }
 
+int GpuInfo::support_VK_EXT_shader_long_vector() const
+{
+    return d->support_VK_EXT_shader_long_vector;
+}
+
 int GpuInfo::support_VK_EXT_shader_ocp_microscaling_types() const
 {
     return d->support_VK_EXT_shader_ocp_microscaling_types;
+}
+
+int GpuInfo::support_VK_EXT_shader_split_barrier() const
+{
+    return d->support_VK_EXT_shader_split_barrier;
+}
+
+int GpuInfo::support_VK_EXT_shader_subgroup_partitioned() const
+{
+    return d->support_VK_EXT_shader_subgroup_partitioned;
 }
 
 int GpuInfo::support_VK_EXT_subgroup_size_control() const
@@ -2561,6 +2708,11 @@ int GpuInfo::support_VK_NV_cooperative_matrix2() const
 int GpuInfo::support_VK_NV_cooperative_vector() const
 {
     return d->support_VK_NV_cooperative_vector;
+}
+
+int GpuInfo::support_VK_NV_shader_subgroup_partitioned() const
+{
+    return d->support_VK_NV_shader_subgroup_partitioned;
 }
 
 int GpuInfo::support_VK_QCOM_cooperative_matrix_conversion() const
@@ -2643,6 +2795,11 @@ const VkPhysicalDeviceShaderBfloat16FeaturesKHR& GpuInfo::queryShaderBfloat16Fea
     return d->queryShaderBfloat16Features;
 }
 
+const VkPhysicalDeviceShaderExpectAssumeFeaturesKHR& GpuInfo::queryShaderExpectAssumeFeatures() const
+{
+    return d->queryShaderExpectAssumeFeatures;
+}
+
 const VkPhysicalDeviceShaderFloat8FeaturesEXT& GpuInfo::queryShaderFloat8Features() const
 {
     return d->queryShaderFloat8Features;
@@ -2658,14 +2815,34 @@ const VkPhysicalDeviceShaderFloatControls2FeaturesKHR& GpuInfo::queryShaderFloat
     return d->queryShaderFloatControls2Features;
 }
 
+const VkPhysicalDeviceShaderFmaFeaturesKHR& GpuInfo::queryShaderFmaFeatures() const
+{
+    return d->queryShaderFmaFeatures;
+}
+
 const VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR& GpuInfo::queryShaderIntegerDotProductFeatures() const
 {
     return d->queryShaderIntegerDotProductFeatures;
 }
 
+const VkPhysicalDeviceShaderLongVectorFeaturesEXT& GpuInfo::queryShaderLongVectorFeatures() const
+{
+    return d->queryShaderLongVectorFeatures;
+}
+
+const VkPhysicalDeviceShaderSplitBarrierFeaturesEXT& GpuInfo::queryShaderSplitBarrierFeatures() const
+{
+    return d->queryShaderSplitBarrierFeatures;
+}
+
 const VkPhysicalDeviceShaderSubgroupExtendedTypesFeaturesKHR& GpuInfo::queryShaderSubgroupExtendedTypesFeatures() const
 {
     return d->queryShaderSubgroupExtendedTypesFeatures;
+}
+
+const VkPhysicalDeviceShaderSubgroupPartitionedFeaturesEXT& GpuInfo::queryShaderSubgroupPartitionedFeatures() const
+{
+    return d->queryShaderSubgroupPartitionedFeatures;
 }
 
 const VkPhysicalDeviceShaderSubgroupRotateFeaturesKHR& GpuInfo::queryShaderSubgroupRotateFeatures() const
@@ -2726,6 +2903,16 @@ const VkPhysicalDeviceRobustness2PropertiesKHR& GpuInfo::queryRobustness2Propert
 const VkPhysicalDeviceShaderIntegerDotProductProperties& GpuInfo::queryShaderIntegerDotProductProperties() const
 {
     return d->queryShaderIntegerDotProductProperties;
+}
+
+const VkPhysicalDeviceShaderLongVectorPropertiesEXT& GpuInfo::queryShaderLongVectorProperties() const
+{
+    return d->queryShaderLongVectorProperties;
+}
+
+const VkPhysicalDeviceShaderSplitBarrierPropertiesEXT& GpuInfo::queryShaderSplitBarrierProperties() const
+{
+    return d->queryShaderSplitBarrierProperties;
 }
 
 const VkPhysicalDeviceSubgroupProperties& GpuInfo::querySubgroupProperties() const
@@ -4331,12 +4518,16 @@ VulkanDevice::VulkanDevice(int device_index)
         enabledExtensions.push_back("VK_KHR_sampler_ycbcr_conversion");
     if (info.support_VK_KHR_shader_bfloat16())
         enabledExtensions.push_back("VK_KHR_shader_bfloat16");
+    if (info.support_VK_KHR_shader_expect_assume())
+        enabledExtensions.push_back("VK_KHR_shader_expect_assume");
     if (info.support_VK_KHR_shader_float16_int8())
         enabledExtensions.push_back("VK_KHR_shader_float16_int8");
     if (info.support_VK_KHR_shader_float_controls())
         enabledExtensions.push_back("VK_KHR_shader_float_controls");
     if (info.support_VK_KHR_shader_float_controls2())
         enabledExtensions.push_back("VK_KHR_shader_float_controls2");
+    if (info.support_VK_KHR_shader_fma())
+        enabledExtensions.push_back("VK_KHR_shader_fma");
     if (info.support_VK_KHR_shader_integer_dot_product())
         enabledExtensions.push_back("VK_KHR_shader_integer_dot_product");
     if (info.support_VK_KHR_shader_non_semantic_info())
@@ -4377,8 +4568,14 @@ VulkanDevice::VulkanDevice(int device_index)
         enabledExtensions.push_back("VK_EXT_shader_atomic_float2");
     if (info.support_VK_EXT_shader_float8())
         enabledExtensions.push_back("VK_EXT_shader_float8");
+    if (info.support_VK_EXT_shader_long_vector())
+        enabledExtensions.push_back("VK_EXT_shader_long_vector");
     if (info.support_VK_EXT_shader_ocp_microscaling_types())
         enabledExtensions.push_back("VK_EXT_shader_ocp_microscaling_types");
+    if (info.support_VK_EXT_shader_split_barrier())
+        enabledExtensions.push_back("VK_EXT_shader_split_barrier");
+    if (info.support_VK_EXT_shader_subgroup_partitioned())
+        enabledExtensions.push_back("VK_EXT_shader_subgroup_partitioned");
     if (info.support_VK_EXT_subgroup_size_control())
         enabledExtensions.push_back("VK_EXT_subgroup_size_control");
     if (info.support_VK_AMD_device_coherent_memory())
@@ -4393,6 +4590,8 @@ VulkanDevice::VulkanDevice(int device_index)
         enabledExtensions.push_back("VK_NV_cooperative_matrix2");
     if (info.support_VK_NV_cooperative_vector())
         enabledExtensions.push_back("VK_NV_cooperative_vector");
+    if (info.support_VK_NV_shader_subgroup_partitioned())
+        enabledExtensions.push_back("VK_NV_shader_subgroup_partitioned");
     if (info.support_VK_QCOM_cooperative_matrix_conversion())
         enabledExtensions.push_back("VK_QCOM_cooperative_matrix_conversion");
 
@@ -6084,6 +6283,12 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
     const bool support_fp16_storage = info.support_fp16_storage();
     const bool support_shader_int64 = info.physicalDevicefeatures().shaderInt64;
     const bool support_shader_int16 = info.physicalDevicefeatures().shaderInt16;
+    bool support_shader_expect_assume = info.queryShaderExpectAssumeFeatures().shaderExpectAssume;
+#if NCNN_SYSTEM_GLSLANG
+    const glslang::Version version = glslang::GetVersion();
+    if (version.major < 14 || (version.major == 14 && version.minor < 1))
+        support_shader_expect_assume = false;
+#endif // NCNN_SYSTEM_GLSLANG
 
     if (opt.use_bf16_storage)
     {
@@ -6324,6 +6529,11 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             DD_APPEND_FEATURE(shaderBFloat16DotProduct)
             DD_APPEND_FEATURE(shaderBFloat16CooperativeMatrix)
         }
+        if (support_shader_expect_assume)
+        {
+            const VkPhysicalDeviceShaderExpectAssumeFeaturesKHR& features = info.queryShaderExpectAssumeFeatures();
+            DD_APPEND_FEATURE(shaderExpectAssume)
+        }
         if (info.support_VK_EXT_shader_float8())
         {
             const VkPhysicalDeviceShaderFloat8FeaturesEXT& features = info.queryShaderFloat8Features();
@@ -6343,10 +6553,27 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             const VkPhysicalDeviceShaderFloatControls2FeaturesKHR& features = info.queryShaderFloatControls2Features();
             DD_APPEND_FEATURE(shaderFloatControls2)
         }
+        if (info.support_VK_KHR_shader_fma())
+        {
+            const VkPhysicalDeviceShaderFmaFeaturesKHR& features = info.queryShaderFmaFeatures();
+            DD_APPEND_FEATURE(shaderFmaFloat16)
+            DD_APPEND_FEATURE(shaderFmaFloat32)
+            DD_APPEND_FEATURE(shaderFmaFloat64)
+        }
         if (info.support_VK_KHR_shader_integer_dot_product())
         {
             const VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR& features = info.queryShaderIntegerDotProductFeatures();
             DD_APPEND_FEATURE(shaderIntegerDotProduct)
+        }
+        if (info.support_VK_EXT_shader_long_vector())
+        {
+            const VkPhysicalDeviceShaderLongVectorFeaturesEXT& features = info.queryShaderLongVectorFeatures();
+            DD_APPEND_FEATURE(longVector)
+        }
+        if (info.support_VK_EXT_shader_split_barrier())
+        {
+            const VkPhysicalDeviceShaderSplitBarrierFeaturesEXT& features = info.queryShaderSplitBarrierFeatures();
+            DD_APPEND_FEATURE(shaderSplitBarrier)
         }
         if (info.support_VK_KHR_shader_subgroup_extended_types())
         {
@@ -6563,7 +6790,7 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             device_defines.append("subgroup_quad", (properties.supportedOperations & VK_SUBGROUP_FEATURE_QUAD_BIT) ? 1 : 0);
             device_defines.append("subgroup_rotate", (properties.supportedOperations & VK_SUBGROUP_FEATURE_ROTATE_BIT) ? 1 : 0);
             device_defines.append("subgroup_rotate_relative", (properties.supportedOperations & VK_SUBGROUP_FEATURE_ROTATE_CLUSTERED_BIT) ? 1 : 0);
-            device_defines.append("subgroup_partitioned", (properties.supportedOperations & VK_SUBGROUP_FEATURE_PARTITIONED_BIT_NV) ? 1 : 0);
+            device_defines.append("subgroup_partitioned", (properties.supportedOperations & VK_SUBGROUP_FEATURE_PARTITIONED_BIT_EXT) ? 1 : 0);
         }
         if (info.support_VK_NV_cooperative_matrix2())
         {
@@ -6630,6 +6857,16 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating64BitUnsignedAccelerated)
             DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating64BitSignedAccelerated)
             DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating64BitMixedSignednessAccelerated)
+        }
+        if (info.support_VK_EXT_shader_long_vector())
+        {
+            const VkPhysicalDeviceShaderLongVectorPropertiesEXT& properties = info.queryShaderLongVectorProperties();
+            DD_APPEND_PROPERTY(maxVectorComponents)
+        }
+        if (info.support_VK_EXT_shader_split_barrier())
+        {
+            const VkPhysicalDeviceShaderSplitBarrierPropertiesEXT& properties = info.queryShaderSplitBarrierProperties();
+            DD_APPEND_PROPERTY(splitBarrierReservedSharedMemory)
         }
         if (info.support_VK_EXT_subgroup_size_control())
         {
@@ -6771,6 +7008,10 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
     if (opt.use_int8_arithmetic)
     {
         custom_exts += "#extension GL_EXT_shader_explicit_arithmetic_types_int8: require\n";
+    }
+    if (support_shader_expect_assume)
+    {
+        custom_exts += "#extension GL_EXT_expect_assume: require\n";
     }
 #if ENABLE_VALIDATION_LAYER
     {
