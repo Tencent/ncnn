@@ -128,9 +128,18 @@ Mat ModelBinFromDataReader::load(int w, int type) const
             else
 #endif
             {
-                std::vector<unsigned short> float16_weights;
-                float16_weights.resize(align_data_size);
-                nread = d->dr.read(&float16_weights[0], align_data_size);
+                // align_data_size is a byte count, so a vector of unsigned
+                // short allocates and zero-fills twice as much as is needed,
+                // and read() overwrites all of it immediately anyway
+                // NOTE align_data_size is always a multiple of 4, so sizing the
+                // scratch buffer in 4-byte elements keeps the element count well
+                // inside int range for any w that could be loaded at all
+                Mat float16_buffer;
+                float16_buffer.create((int)(align_data_size / 4), (size_t)4u);
+                if (float16_buffer.empty())
+                    return Mat();
+                unsigned short* float16_weights = (unsigned short*)float16_buffer.data;
+                nread = d->dr.read(float16_weights, align_data_size);
                 if (nread != align_data_size)
                 {
                     NCNN_LOGE("ModelBin read float16_weights failed %zd", nread);
@@ -140,11 +149,11 @@ Mat ModelBinFromDataReader::load(int w, int type) const
 #if __BIG_ENDIAN__
                 for (int i = 0; i < w; i++)
                 {
-                    swap_endianness_16(&float16_weights[i]);
+                    swap_endianness_16(float16_weights + i);
                 }
 #endif
 
-                m = Mat::from_float16(&float16_weights[0], w);
+                m = Mat::from_float16(float16_weights, w);
             }
 
             return m;
@@ -165,9 +174,18 @@ Mat ModelBinFromDataReader::load(int w, int type) const
             else
 #endif
             {
-                std::vector<unsigned short> bfloat16_weights;
-                bfloat16_weights.resize(align_data_size);
-                nread = d->dr.read(&bfloat16_weights[0], align_data_size);
+                // align_data_size is a byte count, so a vector of unsigned
+                // short allocates and zero-fills twice as much as is needed,
+                // and read() overwrites all of it immediately anyway
+                // NOTE align_data_size is always a multiple of 4, so sizing the
+                // scratch buffer in 4-byte elements keeps the element count well
+                // inside int range for any w that could be loaded at all
+                Mat bfloat16_buffer;
+                bfloat16_buffer.create((int)(align_data_size / 4), (size_t)4u);
+                if (bfloat16_buffer.empty())
+                    return Mat();
+                unsigned short* bfloat16_weights = (unsigned short*)bfloat16_buffer.data;
+                nread = d->dr.read(bfloat16_weights, align_data_size);
                 if (nread != align_data_size)
                 {
                     NCNN_LOGE("ModelBin read bfloat16_weights failed %zd", nread);
@@ -177,11 +195,11 @@ Mat ModelBinFromDataReader::load(int w, int type) const
 #if __BIG_ENDIAN__
                 for (int i = 0; i < w; i++)
                 {
-                    swap_endianness_16(&bfloat16_weights[i]);
+                    swap_endianness_16(bfloat16_weights + i);
                 }
 #endif
 
-                m = Mat::from_bfloat16(&bfloat16_weights[0], w);
+                m = Mat::from_bfloat16(bfloat16_weights, w);
             }
 
             return m;
