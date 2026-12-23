@@ -1578,6 +1578,161 @@ static int test_one_blob_only()
     return 0;
 }
 
+static int test_builtin_bottom_count()
+{
+    // the tested layers may be disabled with WITH_LAYER_xxx
+    const bool has_matmul = layer_available(ncnn::LayerType::MatMul);
+    const bool has_binaryop = layer_available(ncnn::LayerType::BinaryOp);
+    const bool has_crop = layer_available(ncnn::LayerType::Crop);
+    const bool has_concat = layer_available(ncnn::LayerType::Concat);
+    const bool has_priorbox = layer_available(ncnn::LayerType::PriorBox);
+
+    // text loader: fewer bottoms than the layer requires is rejected
+    if (has_matmul)
+    {
+        ncnn::Net net;
+        int ret = net.load_param_mem("7767517\n2 2\nInput data 0 1 data 0=4 1=4 2=3\nMatMul mm 1 1 data out\n");
+        if (ret != -1 || !empty_net(net))
+        {
+            fprintf(stderr, "test_net builtin_bottom_count matmul reject failed ret=%d\n", ret);
+            return -1;
+        }
+    }
+
+    // valid two-bottom form still loads
+    if (has_matmul)
+    {
+        ncnn::Net net;
+        int ret = net.load_param_mem("7767517\n3 3\nInput a 0 1 a 0=4 1=4\nInput b 0 1 b 0=4 1=4\nMatMul mm 2 1 a b out\n");
+        if (ret != 0)
+        {
+            fprintf(stderr, "test_net builtin_bottom_count matmul accept failed ret=%d\n", ret);
+            return -1;
+        }
+    }
+
+    // flag-dependent forms: scalar BinaryOp keeps one bottom, the blob form needs two
+    if (has_binaryop)
+    {
+        ncnn::Net net;
+        int ret = net.load_param_mem("7767517\n2 2\nInput in 0 1 in 0=4 1=4 2=3\nBinaryOp bo 1 1 in out 0=0 1=1 2=2\n");
+        if (ret != 0)
+        {
+            fprintf(stderr, "test_net builtin_bottom_count binaryop scalar failed ret=%d\n", ret);
+            return -1;
+        }
+    }
+    if (has_binaryop)
+    {
+        ncnn::Net net;
+        int ret = net.load_param_mem("7767517\n2 2\nInput in 0 1 in 0=4 1=4 2=3\nBinaryOp bo 1 1 in out 0=0 1=0\n");
+        if (ret != -1 || !empty_net(net))
+        {
+            fprintf(stderr, "test_net builtin_bottom_count binaryop blob reject failed ret=%d\n", ret);
+            return -1;
+        }
+    }
+
+    // Crop without size params is reference mode and needs two bottoms
+    if (has_crop)
+    {
+        ncnn::Net net;
+        int ret = net.load_param_mem("7767517\n3 3\nInput in 0 1 in 0=4 1=4 2=3\nInput ref 0 1 ref 0=2 1=2 2=3\nCrop cr 2 1 in ref out\n");
+        if (ret != 0)
+        {
+            fprintf(stderr, "test_net builtin_bottom_count crop reference failed ret=%d\n", ret);
+            return -1;
+        }
+    }
+    if (has_crop)
+    {
+        ncnn::Net net;
+        int ret = net.load_param_mem("7767517\n2 2\nInput in 0 1 in 0=4 1=4 2=3\nCrop cr 1 1 in out\n");
+        if (ret != -1 || !empty_net(net))
+        {
+            fprintf(stderr, "test_net builtin_bottom_count crop reference reject failed ret=%d\n", ret);
+            return -1;
+        }
+    }
+
+    // layers with variable arity are not affected
+    if (has_concat)
+    {
+        ncnn::Net net;
+        int ret = net.load_param_mem("7767517\n2 2\nInput in 0 1 in 0=4 1=4 2=3\nConcat cc 1 1 in out 0=0\n");
+        if (ret != 0)
+        {
+            fprintf(stderr, "test_net builtin_bottom_count concat failed ret=%d\n", ret);
+            return -1;
+        }
+    }
+
+    // PriorBox: the mxnet _contrib_MultiBoxPrior form runs on a single bottom
+    if (has_priorbox)
+    {
+        ncnn::Net net;
+        int ret = net.load_param_mem("7767517\n2 2\nInput in 0 1 in 0=4 1=4 2=3\nPriorBox pb 1 1 in out 0=1,2 9=-233 10=-233\n");
+        if (ret != 0)
+        {
+            fprintf(stderr, "test_net builtin_bottom_count priorbox mxnet failed ret=%d\n", ret);
+            return -1;
+        }
+    }
+    if (has_priorbox)
+    {
+        ncnn::Net net;
+        int ret = net.load_param_mem("7767517\n2 2\nInput in 0 1 in 0=4 1=4 2=3\nPriorBox pb 1 1 in out 0=1,2 9=-233 10=8\n");
+        if (ret != -1 || !empty_net(net))
+        {
+            fprintf(stderr, "test_net builtin_bottom_count priorbox reference reject failed ret=%d\n", ret);
+            return -1;
+        }
+    }
+
+    // binary loader: same rejection on the binary path
+    if (has_matmul)
+    {
+        std::vector<unsigned char> data = binary_header(2, 2);
+        append_layer_header(data, ncnn::LayerType::Input, 0, 1);
+        append_int(data, 0);
+        append_int(data, -233);
+        append_layer_header(data, ncnn::LayerType::MatMul, 1, 1);
+        append_int(data, 0);
+        append_int(data, 1);
+        append_int(data, -233);
+
+        ncnn::Net net;
+        int ret = load_binary(net, &data[0], data.size());
+        if (ret != -1 || !empty_net(net))
+        {
+            fprintf(stderr, "test_net builtin_bottom_count binary matmul reject failed ret=%d\n", ret);
+            return -1;
+        }
+    }
+    if (has_matmul)
+    {
+        std::vector<unsigned char> data = binary_header(2, 2);
+        append_layer_header(data, ncnn::LayerType::Input, 0, 1);
+        append_int(data, 0);
+        append_int(data, -233);
+        append_layer_header(data, ncnn::LayerType::MatMul, 2, 1);
+        append_int(data, 0);
+        append_int(data, 0);
+        append_int(data, 1);
+        append_int(data, -233);
+
+        ncnn::Net net;
+        int ret = load_binary(net, &data[0], data.size());
+        if (ret != 0)
+        {
+            fprintf(stderr, "test_net builtin_bottom_count binary matmul accept failed ret=%d\n", ret);
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
 static int test_shape_hint_errors()
 {
     struct Case
@@ -1812,6 +1967,7 @@ int main()
            || test_integer_length(32)
            || test_shape_hint_errors()
            || test_one_blob_only()
+           || test_builtin_bottom_count()
            || test_custom_index_limit()
            || test_binary_param_types()
 #endif // NCNN_VALIDATION

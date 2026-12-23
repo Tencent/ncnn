@@ -1595,6 +1595,60 @@ int NetPrivate::load_shape_hints(Layer* layer, const ParamDict& pd)
     return 0;
 }
 
+#if NCNN_VALIDATION
+// minimum bottom blob count each builtin layer type requires at forward time;
+// 0 means the layer accepts a variable bottom count and is not checked here.
+// layers that switch between one-blob and multi-blob forms (BinaryOp scalar,
+// Crop/Interp without reference input, (de)convolution with dynamic weight)
+// declare the effective form through one_blob_only after load_param
+static int builtin_layer_min_bottom_count(int typeindex, const Layer* layer, const ParamDict& pd)
+{
+    switch (typeindex)
+    {
+    case LayerType::BinaryOp:
+    case LayerType::Crop:
+    case LayerType::Interp:
+    case LayerType::Convolution:
+    case LayerType::Convolution1D:
+    case LayerType::ConvolutionDepthWise:
+    case LayerType::ConvolutionDepthWise1D:
+    case LayerType::Deconvolution:
+    case LayerType::Deconvolution1D:
+    case LayerType::DeconvolutionDepthWise:
+    case LayerType::DeconvolutionDepthWise1D:
+        return layer->one_blob_only ? 1 : 2;
+    case LayerType::Eltwise:
+    case LayerType::CopyTo:
+    case LayerType::MatMul:
+    case LayerType::SwiGLU:
+    case LayerType::GridSample:
+    case LayerType::ROIAlign:
+    case LayerType::ROIPooling:
+    case LayerType::PSROIPooling:
+    case LayerType::DeformableConv2D:
+        return 2;
+    case LayerType::RotaryEmbed:
+    case LayerType::Proposal:
+    case LayerType::DetectionOutput:
+        return 3;
+    case LayerType::SDPA:
+        return 3 + (pd.get(5, 0) ? 1 : 0) + (pd.get(7, 0) ? 2 : 0); // attn_mask, kv_cache
+    case LayerType::Gemm:
+        return (pd.get(4, 0) ? 0 : 1) + (pd.get(5, 0) ? 0 : 1); // constantA, constantB
+    case LayerType::PriorBox:
+    {
+        // mxnet _contrib_MultiBoxPrior runs on a single bottom when both image
+        // sizes come from -233 and max_sizes is unset
+        if (pd.get(9, 0) == -233 && pd.get(10, 0) == -233 && pd.get(1, Mat()).empty())
+            return 1;
+        return (pd.get(9, 0) == -233 || pd.get(10, 0) == -233) ? 2 : 1; // otherwise the image size may come from the second bottom
+    }
+    default:
+        return 0;
+    }
+}
+#endif // NCNN_VALIDATION
+
 #if NCNN_STRING
 int Net::load_param(const DataReader& dr)
 {
@@ -1903,6 +1957,17 @@ int Net::load_param(const DataReader& dr)
             NCNN_LOGE("invalid bottom_count or top_count for one_blob_only layer %d", i);
             d->clear_layers();
             return -1;
+        }
+
+        if (typeindex >= 0 && !(typeindex & LayerType::CustomBit) && d->find_overwrite_builtin_layer_index(typeindex) == -1)
+        {
+            const int min_bottom_count = builtin_layer_min_bottom_count(typeindex, layer, pd);
+            if (min_bottom_count > 0 && bottom_count < min_bottom_count)
+            {
+                NCNN_LOGE("layer %s requires at least %d bottoms, but %d declared", layer_type, min_bottom_count, bottom_count);
+                d->clear_layers();
+                return -1;
+            }
         }
 #endif // NCNN_VALIDATION
 
@@ -2299,6 +2364,17 @@ int Net::load_param_bin(const DataReader& dr)
             NCNN_LOGE("invalid bottom_count or top_count for one_blob_only layer %d", i);
             d->clear_layers();
             return -1;
+        }
+
+        if (typeindex >= 0 && !(typeindex & LayerType::CustomBit) && d->find_overwrite_builtin_layer_index(typeindex) == -1)
+        {
+            const int min_bottom_count = builtin_layer_min_bottom_count(typeindex, layer, pd);
+            if (min_bottom_count > 0 && bottom_count < min_bottom_count)
+            {
+                NCNN_LOGE("layer type %d requires at least %d bottoms, but %d declared", typeindex, min_bottom_count, bottom_count);
+                d->clear_layers();
+                return -1;
+            }
         }
 #endif // NCNN_VALIDATION
 
