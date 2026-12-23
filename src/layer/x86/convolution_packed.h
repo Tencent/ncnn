@@ -1099,8 +1099,7 @@ static void convolution_packed(const Mat& bottom_blob, Mat& top_blob, const Mat&
     const int maxk = kernel_w * kernel_h;
 
     // kernel offsets
-    std::vector<int> _space_ofs(maxk);
-    int* space_ofs = &_space_ofs[0];
+    int* space_ofs = new int[maxk];
     {
         int p1 = 0;
         int p2 = 0;
@@ -2904,4 +2903,6 @@ static void convolution_packed(const Mat& bottom_blob, Mat& top_blob, const Mat&
             }
         }
     }
+
+    delete[] space_ofs;
 }

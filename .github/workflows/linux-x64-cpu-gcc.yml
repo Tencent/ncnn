@@ -95,6 +95,24 @@ jobs:
     - name: test-noint8
       run: cd build-noint8 && ctest --output-on-failure -j $(nproc)
 
+  linux-gcc-noavx:
+    # the amd64v3 runtime libraries on ubuntu-26.04 require AVX2
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v7
+    - name: install qemu
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y qemu-user
+    - name: test runtime dispatch without AVX
+      env:
+        CC: gcc-14
+        CXX: g++-14
+      run: |
+        mkdir build && cd build
+        cmake -DNCNN_AVX2=ON -DNCNN_AVX512=ON -DNCNN_BUILD_TESTS=ON -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_BENCHMARK=OFF ..
+        bash ../tests/test_x86_noavx.sh avx
+
   linux-gcc-no-validation:
     runs-on: ubuntu-latest
     steps:
