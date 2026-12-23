@@ -420,6 +420,7 @@ public:
     int support_VK_EXT_shader_float8;
     int support_VK_EXT_shader_long_vector;
     int support_VK_EXT_shader_ocp_microscaling_types;
+    int support_VK_EXT_shader_split_barrier;
     int support_VK_EXT_subgroup_size_control;
     int support_VK_AMD_device_coherent_memory;
 #if __ANDROID_API__ >= 26
@@ -450,6 +451,7 @@ public:
     VkPhysicalDeviceShaderFloatControls2FeaturesKHR queryShaderFloatControls2Features;
     VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR queryShaderIntegerDotProductFeatures;
     VkPhysicalDeviceShaderLongVectorFeaturesEXT queryShaderLongVectorFeatures;
+    VkPhysicalDeviceShaderSplitBarrierFeaturesEXT queryShaderSplitBarrierFeatures;
     VkPhysicalDeviceSubgroupSizeControlFeaturesEXT querySubgroupSizeControlFeatures;
     VkPhysicalDeviceShaderSubgroupExtendedTypesFeaturesKHR queryShaderSubgroupExtendedTypesFeatures;
     VkPhysicalDeviceShaderSubgroupRotateFeaturesKHR queryShaderSubgroupRotateFeatures;
@@ -465,6 +467,7 @@ public:
     VkPhysicalDeviceRobustness2PropertiesKHR queryRobustness2Properties;
     VkPhysicalDeviceShaderIntegerDotProductProperties queryShaderIntegerDotProductProperties;
     VkPhysicalDeviceShaderLongVectorPropertiesEXT queryShaderLongVectorProperties;
+    VkPhysicalDeviceShaderSplitBarrierPropertiesEXT queryShaderSplitBarrierProperties;
     VkPhysicalDeviceSubgroupProperties querySubgroupProperties;
     VkPhysicalDeviceDriverPropertiesKHR queryDriverProperties;
     VkPhysicalDeviceSubgroupSizeControlPropertiesEXT querySubgroupSizeControlProperties;
@@ -814,6 +817,7 @@ int GpuInfoPrivate::query_extensions()
     support_VK_EXT_shader_float8 = 0;
     support_VK_EXT_shader_long_vector = 0;
     support_VK_EXT_shader_ocp_microscaling_types = 0;
+    support_VK_EXT_shader_split_barrier = 0;
     support_VK_EXT_subgroup_size_control = 0;
     support_VK_AMD_device_coherent_memory = 0;
 #if __ANDROID_API__ >= 26
@@ -918,6 +922,8 @@ int GpuInfoPrivate::query_extensions()
             support_VK_EXT_shader_long_vector = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_EXT_shader_ocp_microscaling_types") == 0)
             support_VK_EXT_shader_ocp_microscaling_types = exp.specVersion;
+        else if (strcmp(exp.extensionName, "VK_EXT_shader_split_barrier") == 0 && support_validation_layer_version(VK_MAKE_VERSION(1, 4, 351)))
+            support_VK_EXT_shader_split_barrier = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_EXT_subgroup_size_control") == 0)
             support_VK_EXT_subgroup_size_control = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_AMD_device_coherent_memory") == 0)
@@ -957,6 +963,7 @@ int GpuInfoPrivate::query_extensions()
             support_VK_EXT_shader_atomic_float = 0;
             support_VK_EXT_shader_float8 = 0;
             support_VK_EXT_shader_ocp_microscaling_types = 0;
+            support_VK_EXT_shader_split_barrier = 0;
             support_VK_KHR_cooperative_matrix = 0;
             support_VK_KHR_driver_properties = 0;
             support_VK_KHR_maintenance3 = 0;
@@ -1233,6 +1240,16 @@ void GpuInfoPrivate::query_extension_features()
     {
         queryShaderLongVectorFeatures.pNext = queryExtensionFeatures;
         queryExtensionFeatures = &queryShaderLongVectorFeatures;
+    }
+
+    // query shader split barrier
+    memset(&queryShaderSplitBarrierFeatures, 0, sizeof(queryShaderSplitBarrierFeatures));
+    queryShaderSplitBarrierFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SPLIT_BARRIER_FEATURES_EXT;
+    queryShaderSplitBarrierFeatures.pNext = 0;
+    if (support_VK_EXT_shader_split_barrier)
+    {
+        queryShaderSplitBarrierFeatures.pNext = queryExtensionFeatures;
+        queryExtensionFeatures = &queryShaderSplitBarrierFeatures;
     }
 
     // query subgroup size control
@@ -1515,6 +1532,16 @@ void GpuInfoPrivate::query_extension_properties()
     {
         queryShaderLongVectorProperties.pNext = queryExtensionProperties;
         queryExtensionProperties = &queryShaderLongVectorProperties;
+    }
+
+    // query shader split barrier
+    memset(&queryShaderSplitBarrierProperties, 0, sizeof(queryShaderSplitBarrierProperties));
+    queryShaderSplitBarrierProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SPLIT_BARRIER_PROPERTIES_EXT;
+    queryShaderSplitBarrierProperties.pNext = 0;
+    if (support_VK_EXT_shader_split_barrier)
+    {
+        queryShaderSplitBarrierProperties.pNext = queryExtensionProperties;
+        queryExtensionProperties = &queryShaderSplitBarrierProperties;
     }
 
     // query subgroup
@@ -2555,6 +2582,11 @@ int GpuInfo::support_VK_EXT_shader_ocp_microscaling_types() const
     return d->support_VK_EXT_shader_ocp_microscaling_types;
 }
 
+int GpuInfo::support_VK_EXT_shader_split_barrier() const
+{
+    return d->support_VK_EXT_shader_split_barrier;
+}
+
 int GpuInfo::support_VK_EXT_subgroup_size_control() const
 {
     return d->support_VK_EXT_subgroup_size_control;
@@ -2692,6 +2724,11 @@ const VkPhysicalDeviceShaderLongVectorFeaturesEXT& GpuInfo::queryShaderLongVecto
     return d->queryShaderLongVectorFeatures;
 }
 
+const VkPhysicalDeviceShaderSplitBarrierFeaturesEXT& GpuInfo::queryShaderSplitBarrierFeatures() const
+{
+    return d->queryShaderSplitBarrierFeatures;
+}
+
 const VkPhysicalDeviceShaderSubgroupExtendedTypesFeaturesKHR& GpuInfo::queryShaderSubgroupExtendedTypesFeatures() const
 {
     return d->queryShaderSubgroupExtendedTypesFeatures;
@@ -2755,6 +2792,11 @@ const VkPhysicalDeviceShaderIntegerDotProductProperties& GpuInfo::queryShaderInt
 const VkPhysicalDeviceShaderLongVectorPropertiesEXT& GpuInfo::queryShaderLongVectorProperties() const
 {
     return d->queryShaderLongVectorProperties;
+}
+
+const VkPhysicalDeviceShaderSplitBarrierPropertiesEXT& GpuInfo::queryShaderSplitBarrierProperties() const
+{
+    return d->queryShaderSplitBarrierProperties;
 }
 
 const VkPhysicalDeviceSubgroupProperties& GpuInfo::querySubgroupProperties() const
@@ -4410,6 +4452,8 @@ VulkanDevice::VulkanDevice(int device_index)
         enabledExtensions.push_back("VK_EXT_shader_long_vector");
     if (info.support_VK_EXT_shader_ocp_microscaling_types())
         enabledExtensions.push_back("VK_EXT_shader_ocp_microscaling_types");
+    if (info.support_VK_EXT_shader_split_barrier())
+        enabledExtensions.push_back("VK_EXT_shader_split_barrier");
     if (info.support_VK_EXT_subgroup_size_control())
         enabledExtensions.push_back("VK_EXT_subgroup_size_control");
     if (info.support_VK_AMD_device_coherent_memory())
@@ -6361,6 +6405,11 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             const VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR& features = info.queryShaderIntegerDotProductFeatures();
             DD_APPEND_FEATURE(shaderIntegerDotProduct)
         }
+        if (info.support_VK_EXT_shader_split_barrier())
+        {
+            const VkPhysicalDeviceShaderSplitBarrierFeaturesEXT& features = info.queryShaderSplitBarrierFeatures();
+            DD_APPEND_FEATURE(shaderSplitBarrier)
+        }
         if (info.support_VK_KHR_shader_subgroup_extended_types())
         {
             const VkPhysicalDeviceShaderSubgroupExtendedTypesFeaturesKHR& features = info.queryShaderSubgroupExtendedTypesFeatures();
@@ -6656,6 +6705,11 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             DD_APPEND_PROPERTY(maxSubgroupSize)
             DD_APPEND_PROPERTY(maxComputeWorkgroupSubgroups)
             DD_APPEND_PROPERTY(requiredSubgroupSizeStages)
+        }
+        if (info.support_VK_EXT_shader_split_barrier())
+        {
+            const VkPhysicalDeviceShaderSplitBarrierPropertiesEXT& properties = info.queryShaderSplitBarrierProperties();
+            DD_APPEND_PROPERTY(splitBarrierReservedSharedMemory)
         }
 
 #if ENABLE_VALIDATION_LAYER
