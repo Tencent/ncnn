@@ -424,7 +424,7 @@ int VkAllocator::invalidate(VkBufferMemory* ptr)
 static inline bool use_device_address(const VulkanDevice* vkdev)
 {
     return vkdev->vkGetBufferDeviceAddressKHR && vkdev->info.queryBufferDeviceAddressFeatures().bufferDeviceAddress
-           && (vkdev->info.queryCopyMemoryIndirectFeatures().indirectMemoryCopy || vkdev->info.queryCopyMemoryIndirectFeatures().indirectMemoryToImageCopy || vkdev->info.queryCopyMemoryIndirectFeaturesNV().indirectCopy);
+           && (vkdev->vkCmdCopyMemoryIndirectKHR || vkdev->vkCmdCopyMemoryToImageIndirectKHR || vkdev->vkCmdCopyMemoryIndirectNV);
 }
 
 static VkDeviceAddress get_buffer_device_address(const VulkanDevice* vkdev, VkBuffer buffer)

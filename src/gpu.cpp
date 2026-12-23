@@ -5954,8 +5954,10 @@ int VulkanDevice::init_device_extension()
 
     if (info.support_VK_KHR_copy_memory_indirect())
     {
-        vkCmdCopyMemoryIndirectKHR = (PFN_vkCmdCopyMemoryIndirectKHR)vkGetDeviceProcAddr(d->device, "vkCmdCopyMemoryIndirectKHR");
-        vkCmdCopyMemoryToImageIndirectKHR = (PFN_vkCmdCopyMemoryToImageIndirectKHR)vkGetDeviceProcAddr(d->device, "vkCmdCopyMemoryToImageIndirectKHR");
+        if (info.queryCopyMemoryIndirectFeatures().indirectMemoryCopy)
+            vkCmdCopyMemoryIndirectKHR = (PFN_vkCmdCopyMemoryIndirectKHR)vkGetDeviceProcAddr(d->device, "vkCmdCopyMemoryIndirectKHR");
+        if (info.queryCopyMemoryIndirectFeatures().indirectMemoryToImageCopy)
+            vkCmdCopyMemoryToImageIndirectKHR = (PFN_vkCmdCopyMemoryToImageIndirectKHR)vkGetDeviceProcAddr(d->device, "vkCmdCopyMemoryToImageIndirectKHR");
     }
 
     if (info.support_VK_KHR_descriptor_update_template())
@@ -6030,7 +6032,7 @@ int VulkanDevice::init_device_extension()
         vkConvertCooperativeVectorMatrixNV = (PFN_vkConvertCooperativeVectorMatrixNV)vkGetDeviceProcAddr(d->device, "vkConvertCooperativeVectorMatrixNV");
     }
 
-    if (info.support_VK_NV_copy_memory_indirect())
+    if (info.support_VK_NV_copy_memory_indirect() && info.queryCopyMemoryIndirectFeaturesNV().indirectCopy)
     {
         vkCmdCopyMemoryIndirectNV = (PFN_vkCmdCopyMemoryIndirectNV)vkGetDeviceProcAddr(d->device, "vkCmdCopyMemoryIndirectNV");
         vkCmdCopyMemoryToImageIndirectNV = (PFN_vkCmdCopyMemoryToImageIndirectNV)vkGetDeviceProcAddr(d->device, "vkCmdCopyMemoryToImageIndirectNV");
