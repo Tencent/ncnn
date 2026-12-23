@@ -1808,4 +1808,22 @@ typedef struct VkPhysicalDeviceExternalMemoryHostPropertiesEXT
 typedef VkResult(VKAPI_PTR* PFN_vkGetMemoryHostPointerPropertiesEXT)(VkDevice device, VkExternalMemoryHandleTypeFlagBits handleType, const void* pHostPointer, VkMemoryHostPointerPropertiesEXT* pMemoryHostPointerProperties);
 #endif // VK_EXT_external_memory_host
 
+#ifndef VK_EXT_shader_long_vector
+#define VK_EXT_shader_long_vector                                           1
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_LONG_VECTOR_FEATURES_EXT   (VkStructureType)1000635000
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_LONG_VECTOR_PROPERTIES_EXT (VkStructureType)1000635001
+typedef struct VkPhysicalDeviceShaderLongVectorFeaturesEXT
+{
+    VkStructureType sType;
+    void* pNext;
+    VkBool32 longVector;
+} VkPhysicalDeviceShaderLongVectorFeaturesEXT;
+typedef struct VkPhysicalDeviceShaderLongVectorPropertiesEXT
+{
+    VkStructureType sType;
+    void* pNext;
+    uint32_t maxVectorComponents;
+} VkPhysicalDeviceShaderLongVectorPropertiesEXT;
+#endif // VK_EXT_shader_long_vector
+
 #endif // NCNN_VULKAN_HEADER_FIX_H

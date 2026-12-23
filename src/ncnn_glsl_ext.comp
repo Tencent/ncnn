@@ -396,3 +396,9 @@
 #if ncnn_enable_validation_layer
 #define NCNN_LOGE debugPrintfEXT
 #endif
+
+#if ncnn_longVector
+#define NCNN_USE_LONG_VECTOR 1
+#else
+#define NCNN_USE_LONG_VECTOR 0
+#endif
