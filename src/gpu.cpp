@@ -58,7 +58,6 @@ public:
     {
         instance = 0;
         instance_api_version = 0;
-        validation_layer_spec_version = 0;
         created = 0;
         glslang_initialized = false;
 
@@ -86,7 +85,6 @@ public:
 
     VkInstance instance;
     uint32_t instance_api_version;
-    uint32_t validation_layer_spec_version;
     int created;
     bool glslang_initialized;
 
@@ -746,12 +744,6 @@ void GpuInfoPrivate::query_memory_properties()
     }
 }
 
-// Older validation layers do not recognize newer feature and property structs.
-static inline bool support_validation_layer_version(uint32_t version)
-{
-    return !g_instance.validation_layer_spec_version || g_instance.validation_layer_spec_version >= version;
-}
-
 int GpuInfoPrivate::query_extensions()
 {
     // get device extension
@@ -918,11 +910,11 @@ int GpuInfoPrivate::query_extensions()
             support_VK_EXT_shader_atomic_float2 = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_EXT_shader_float8") == 0)
             support_VK_EXT_shader_float8 = exp.specVersion;
-        else if (strcmp(exp.extensionName, "VK_EXT_shader_long_vector") == 0 && support_validation_layer_version(VK_MAKE_VERSION(1, 4, 337)))
+        else if (strcmp(exp.extensionName, "VK_EXT_shader_long_vector") == 0)
             support_VK_EXT_shader_long_vector = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_EXT_shader_ocp_microscaling_types") == 0)
             support_VK_EXT_shader_ocp_microscaling_types = exp.specVersion;
-        else if (strcmp(exp.extensionName, "VK_EXT_shader_split_barrier") == 0 && support_validation_layer_version(VK_MAKE_VERSION(1, 4, 351)))
+        else if (strcmp(exp.extensionName, "VK_EXT_shader_split_barrier") == 0)
             support_VK_EXT_shader_split_barrier = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_EXT_subgroup_size_control") == 0)
             support_VK_EXT_subgroup_size_control = exp.specVersion;
@@ -3201,7 +3193,6 @@ int create_gpu_instance(const char* driver_path)
     std::vector<const char*> enabledLayers;
 
 #if ENABLE_VALIDATION_LAYER
-    g_instance.validation_layer_spec_version = 0;
     uint32_t instanceLayerPropertyCount;
     ret = vkEnumerateInstanceLayerProperties(&instanceLayerPropertyCount, NULL);
     if (ret != VK_SUCCESS)
@@ -3234,7 +3225,6 @@ int create_gpu_instance(const char* driver_path)
         if (strcmp(lp.layerName, "VK_LAYER_KHRONOS_validation") == 0)
         {
             enabledLayers.push_back("VK_LAYER_KHRONOS_validation");
-            g_instance.validation_layer_spec_version = lp.specVersion;
         }
     }
 #endif // ENABLE_VALIDATION_LAYER
