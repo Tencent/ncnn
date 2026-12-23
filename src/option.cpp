@@ -77,7 +77,10 @@ Option::Option()
 
     use_int16_packed = true;
     use_int16_storage = true;
-    use_reserved_11 = false;
+
+    // default to split fp16 for fewer matrix products (3 per tile)
+    // 3xbf16 uses 6 products to preserve more input precision and a wider range
+    use_fp32_cooperative_matrix_bf16 = false;
 }
 
 } // namespace ncnn

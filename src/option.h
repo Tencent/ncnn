@@ -161,7 +161,20 @@ public:
     // enable int16 layout options for vulkan int8 shader intermediate data
     bool use_int16_packed;
     bool use_int16_storage;
-    bool use_reserved_11;
+
+    // preferred method for fp32 inputs when use_cooperative_matrix is enabled
+    // false = split fp16 (default)
+    //         store the leading part and the residual scaled by 2048 in fp16
+    //         retain about 22 significant bits of the input within the fp16 range
+    //         compute 3 products per tile, omitting the product of the two residuals
+    // true  = 3xbf16
+    //         round the input and two successive residuals to bf16
+    //         retain up to 24 significant bits of the input over nearly the fp32 range
+    //         compute the 6 leading products per tile out of 9
+    // both methods accumulate in fp32 and may round differently from native fp32
+    // if the preferred method is unavailable, try the other method
+    // fall back to regular fp32 if neither method is supported
+    bool use_fp32_cooperative_matrix_bf16;
 };
 
 } // namespace ncnn
