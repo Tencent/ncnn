@@ -399,6 +399,7 @@ public:
     int support_VK_KHR_shader_non_semantic_info;
     int support_VK_KHR_shader_subgroup_extended_types;
     int support_VK_KHR_shader_subgroup_rotate;
+    int support_VK_KHR_synchronization2;
     int support_VK_KHR_storage_buffer_storage_class;
     int support_VK_KHR_swapchain;
     int support_VK_KHR_vulkan_memory_model;
@@ -449,6 +450,7 @@ public:
     VkPhysicalDeviceShaderSubgroupRotateFeaturesKHR queryShaderSubgroupRotateFeatures;
     VkPhysicalDeviceShaderAtomicFloatFeaturesEXT queryShaderAtomicFloatFeatures;
     VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT queryShaderAtomicFloat2Features;
+    VkPhysicalDeviceSynchronization2FeaturesKHR querySynchronization2Features;
     VkPhysicalDeviceVulkanMemoryModelFeaturesKHR queryVulkanMemoryModelFeatures;
 
     // extension properties
@@ -784,6 +786,7 @@ int GpuInfoPrivate::query_extensions()
     support_VK_KHR_shader_non_semantic_info = 0;
     support_VK_KHR_shader_subgroup_extended_types = 0;
     support_VK_KHR_shader_subgroup_rotate = 0;
+    support_VK_KHR_synchronization2 = 0;
     support_VK_KHR_storage_buffer_storage_class = 0;
     support_VK_KHR_swapchain = 0;
     support_VK_KHR_vulkan_memory_model = 0;
@@ -870,6 +873,8 @@ int GpuInfoPrivate::query_extensions()
             support_VK_KHR_shader_subgroup_extended_types = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_shader_subgroup_rotate") == 0)
             support_VK_KHR_shader_subgroup_rotate = exp.specVersion;
+        else if (strcmp(exp.extensionName, "VK_KHR_synchronization2") == 0)
+            support_VK_KHR_synchronization2 = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_storage_buffer_storage_class") == 0)
             support_VK_KHR_storage_buffer_storage_class = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_swapchain") == 0)
@@ -952,6 +957,7 @@ int GpuInfoPrivate::query_extensions()
             support_VK_KHR_shader_float_controls = 0;
             support_VK_KHR_shader_integer_dot_product = 0;
             support_VK_KHR_shader_subgroup_rotate = 0;
+            support_VK_KHR_synchronization2 = 0;
             support_VK_KHR_vulkan_memory_model = 0;
             support_VK_KHR_zero_initialize_workgroup_memory = 0;
             support_VK_NV_cooperative_matrix = 0;
@@ -1032,6 +1038,8 @@ int GpuInfoPrivate::query_extensions()
 void GpuInfoPrivate::query_extension_features()
 {
     queryExtensionFeatures = 0;
+
+    const bool core_1_3 = g_instance.instance_api_version >= VK_MAKE_VERSION(1, 3, 0) && physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 3, 0);
 
     // query int8 storage
     memset(&query8BitStorageFeatures, 0, sizeof(query8BitStorageFeatures));
@@ -1253,6 +1261,16 @@ void GpuInfoPrivate::query_extension_features()
     {
         queryShaderAtomicFloat2Features.pNext = queryExtensionFeatures;
         queryExtensionFeatures = &queryShaderAtomicFloat2Features;
+    }
+
+    // query synchronization2
+    memset(&querySynchronization2Features, 0, sizeof(querySynchronization2Features));
+    querySynchronization2Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR;
+    querySynchronization2Features.pNext = 0;
+    if (core_1_3 || support_VK_KHR_synchronization2)
+    {
+        querySynchronization2Features.pNext = queryExtensionFeatures;
+        queryExtensionFeatures = &querySynchronization2Features;
     }
 
     // query vulkan memory model
@@ -2430,6 +2448,11 @@ int GpuInfo::support_VK_KHR_shader_subgroup_rotate() const
     return d->support_VK_KHR_shader_subgroup_rotate;
 }
 
+int GpuInfo::support_VK_KHR_synchronization2() const
+{
+    return d->support_VK_KHR_synchronization2;
+}
+
 int GpuInfo::support_VK_KHR_storage_buffer_storage_class() const
 {
     return d->support_VK_KHR_storage_buffer_storage_class;
@@ -2660,6 +2683,11 @@ const VkPhysicalDeviceShaderAtomicFloatFeaturesEXT& GpuInfo::queryShaderAtomicFl
 const VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT& GpuInfo::queryShaderAtomicFloat2Features() const
 {
     return d->queryShaderAtomicFloat2Features;
+}
+
+const VkPhysicalDeviceSynchronization2FeaturesKHR& GpuInfo::querySynchronization2Features() const
+{
+    return d->querySynchronization2Features;
 }
 
 const VkPhysicalDeviceVulkanMemoryModelFeaturesKHR& GpuInfo::queryVulkanMemoryModelFeatures() const
@@ -4262,6 +4290,11 @@ VulkanDevice::VulkanDevice(int device_index)
 {
     try_create_gpu_instance();
 
+    vkCmdPipelineBarrier2KHR = 0;
+    vkQueueSubmit2KHR = 0;
+
+    const bool core_1_3 = g_instance.instance_api_version >= VK_MAKE_VERSION(1, 3, 0) && info.api_version() >= VK_MAKE_VERSION(1, 3, 0);
+
     std::vector<const char*> enabledExtensions;
     if (info.support_VK_KHR_8bit_storage())
         enabledExtensions.push_back("VK_KHR_8bit_storage");
@@ -4323,6 +4356,8 @@ VulkanDevice::VulkanDevice(int device_index)
         enabledExtensions.push_back("VK_KHR_storage_buffer_storage_class");
     if (info.support_VK_KHR_swapchain())
         enabledExtensions.push_back("VK_KHR_swapchain");
+    if (!core_1_3 && info.support_VK_KHR_synchronization2())
+        enabledExtensions.push_back("VK_KHR_synchronization2");
     if (info.support_VK_KHR_vulkan_memory_model())
         enabledExtensions.push_back("VK_KHR_vulkan_memory_model");
     if (info.support_VK_KHR_zero_initialize_workgroup_memory())
@@ -5779,6 +5814,20 @@ int VulkanDevice::init_device_extension()
         vkGetSwapchainImagesKHR = (PFN_vkGetSwapchainImagesKHR)vkGetDeviceProcAddr(d->device, "vkGetSwapchainImagesKHR");
         vkAcquireNextImageKHR = (PFN_vkAcquireNextImageKHR)vkGetDeviceProcAddr(d->device, "vkAcquireNextImageKHR");
         vkQueuePresentKHR = (PFN_vkQueuePresentKHR)vkGetDeviceProcAddr(d->device, "vkQueuePresentKHR");
+    }
+
+    if (info.querySynchronization2Features().synchronization2)
+    {
+        const bool core_1_3 = g_instance.instance_api_version >= VK_MAKE_VERSION(1, 3, 0) && info.api_version() >= VK_MAKE_VERSION(1, 3, 0);
+        if (core_1_3)
+        {
+            vkCmdPipelineBarrier2KHR = (PFN_vkCmdPipelineBarrier2KHR)vkGetDeviceProcAddr(d->device, "vkCmdPipelineBarrier2");
+            vkQueueSubmit2KHR = (PFN_vkQueueSubmit2KHR)vkGetDeviceProcAddr(d->device, "vkQueueSubmit2");
+        }
+        if (!vkCmdPipelineBarrier2KHR)
+            vkCmdPipelineBarrier2KHR = (PFN_vkCmdPipelineBarrier2KHR)vkGetDeviceProcAddr(d->device, "vkCmdPipelineBarrier2KHR");
+        if (!vkQueueSubmit2KHR)
+            vkQueueSubmit2KHR = (PFN_vkQueueSubmit2KHR)vkGetDeviceProcAddr(d->device, "vkQueueSubmit2KHR");
     }
 
     if (info.support_VK_EXT_buffer_device_address())

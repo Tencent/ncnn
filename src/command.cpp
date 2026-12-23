@@ -15,6 +15,255 @@ static inline bool is_deferred_buffer(const VkBufferMemory* memory)
     return memory && memory->storage_type != 0;
 }
 
+// synchronization2 is usable only when both the barrier and the submit entry points are present
+static bool use_synchronization2(const VulkanDevice* vkdev)
+{
+    return vkdev->vkCmdPipelineBarrier2KHR != 0 && vkdev->vkQueueSubmit2KHR != 0 && vkdev->info.querySynchronization2Features().synchronization2;
+}
+
+static VkPipelineStageFlags2 translate_stage_mask(VkPipelineStageFlags stage, bool transfer_as_copy)
+{
+    if (stage == 0)
+        return VK_PIPELINE_STAGE_2_NONE;
+
+    VkPipelineStageFlags2 out = 0;
+
+    if (stage & VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT)
+        out |= VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
+    if (stage & VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT)
+        out |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    // ncnn only records copy commands for the transfer stage, never clear/blit/resolve
+    if (stage & VK_PIPELINE_STAGE_TRANSFER_BIT)
+        out |= transfer_as_copy ? VK_PIPELINE_STAGE_2_COPY_BIT : VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    if (stage & VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT)
+        out |= VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT;
+    if (stage & VK_PIPELINE_STAGE_HOST_BIT)
+        out |= VK_PIPELINE_STAGE_2_HOST_BIT;
+    if (stage & VK_PIPELINE_STAGE_ALL_COMMANDS_BIT)
+        out |= VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+
+    // keep any unmapped bit so that an unexpected stage never degrades into a no-op dependency
+    const VkPipelineStageFlags mapped = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
+                                        | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+                                        | VK_PIPELINE_STAGE_TRANSFER_BIT
+                                        | VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT
+                                        | VK_PIPELINE_STAGE_HOST_BIT
+                                        | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    out |= (VkPipelineStageFlags2)(stage & (VkPipelineStageFlags)~mapped);
+
+    return out;
+}
+
+// legacy code sets access bits on top-of-pipe / bottom-of-pipe, which synchronization2 rejects
+static VkAccessFlags2 sanitize_access_mask2(VkPipelineStageFlags2 stage, VkAccessFlags access)
+{
+    if (stage == VK_PIPELINE_STAGE_2_NONE || stage == VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT || stage == VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT)
+        return VK_ACCESS_2_NONE;
+
+    // all 32-bit VkAccessFlagBits share bit positions with VkAccessFlagBits2
+    return (VkAccessFlags2)access;
+}
+
+// the single funnel for every barrier recorded in this file
+static void cmd_pipeline_barrier(const VulkanDevice* vkdev, VkCommandBuffer command_buffer,
+                                 VkPipelineStageFlags src_stage_mask, VkPipelineStageFlags dst_stage_mask,
+                                 uint32_t memory_barrier_count, const VkMemoryBarrier* memory_barriers,
+                                 uint32_t buffer_memory_barrier_count, const VkBufferMemoryBarrier* buffer_memory_barriers,
+                                 uint32_t image_memory_barrier_count, const VkImageMemoryBarrier* image_memory_barriers)
+{
+    if (use_synchronization2(vkdev))
+    {
+        const VkPipelineStageFlags2 src_stage = translate_stage_mask(src_stage_mask, true);
+        const VkPipelineStageFlags2 dst_stage = translate_stage_mask(dst_stage_mask, true);
+
+        // keep the common single barrier case off the heap
+        const uint32_t stack_barrier_count = 8;
+
+        VkMemoryBarrier2KHR memory_barriers_stack[stack_barrier_count];
+        VkBufferMemoryBarrier2KHR buffer_barriers_stack[stack_barrier_count];
+        VkImageMemoryBarrier2KHR image_barriers_stack[stack_barrier_count];
+
+        std::vector<VkMemoryBarrier2KHR> memory_barriers_heap;
+        std::vector<VkBufferMemoryBarrier2KHR> buffer_barriers_heap;
+        std::vector<VkImageMemoryBarrier2KHR> image_barriers_heap;
+
+        VkMemoryBarrier2KHR* p_memory_barriers = memory_barriers_stack;
+        VkBufferMemoryBarrier2KHR* p_buffer_barriers = buffer_barriers_stack;
+        VkImageMemoryBarrier2KHR* p_image_barriers = image_barriers_stack;
+
+        if (memory_barrier_count > stack_barrier_count)
+        {
+            memory_barriers_heap.resize(memory_barrier_count);
+            p_memory_barriers = &memory_barriers_heap[0];
+        }
+        if (buffer_memory_barrier_count > stack_barrier_count)
+        {
+            buffer_barriers_heap.resize(buffer_memory_barrier_count);
+            p_buffer_barriers = &buffer_barriers_heap[0];
+        }
+        if (image_memory_barrier_count > stack_barrier_count)
+        {
+            image_barriers_heap.resize(image_memory_barrier_count);
+            p_image_barriers = &image_barriers_heap[0];
+        }
+
+        for (uint32_t i = 0; i < memory_barrier_count; i++)
+        {
+            const VkMemoryBarrier& barrier = memory_barriers[i];
+
+            p_memory_barriers[i].sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2_KHR;
+            p_memory_barriers[i].pNext = 0;
+            p_memory_barriers[i].srcStageMask = src_stage;
+            p_memory_barriers[i].srcAccessMask = sanitize_access_mask2(src_stage, barrier.srcAccessMask);
+            p_memory_barriers[i].dstStageMask = dst_stage;
+            p_memory_barriers[i].dstAccessMask = sanitize_access_mask2(dst_stage, barrier.dstAccessMask);
+        }
+
+        for (uint32_t i = 0; i < buffer_memory_barrier_count; i++)
+        {
+            const VkBufferMemoryBarrier& barrier = buffer_memory_barriers[i];
+
+            p_buffer_barriers[i].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2_KHR;
+            p_buffer_barriers[i].pNext = 0;
+            p_buffer_barriers[i].srcStageMask = src_stage;
+            p_buffer_barriers[i].srcAccessMask = sanitize_access_mask2(src_stage, barrier.srcAccessMask);
+            p_buffer_barriers[i].dstStageMask = dst_stage;
+            p_buffer_barriers[i].dstAccessMask = sanitize_access_mask2(dst_stage, barrier.dstAccessMask);
+            p_buffer_barriers[i].srcQueueFamilyIndex = barrier.srcQueueFamilyIndex;
+            p_buffer_barriers[i].dstQueueFamilyIndex = barrier.dstQueueFamilyIndex;
+            p_buffer_barriers[i].buffer = barrier.buffer;
+            p_buffer_barriers[i].offset = barrier.offset;
+            p_buffer_barriers[i].size = barrier.size;
+        }
+
+        for (uint32_t i = 0; i < image_memory_barrier_count; i++)
+        {
+            const VkImageMemoryBarrier& barrier = image_memory_barriers[i];
+
+            p_image_barriers[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2_KHR;
+            p_image_barriers[i].pNext = 0;
+            p_image_barriers[i].srcStageMask = src_stage;
+            p_image_barriers[i].srcAccessMask = sanitize_access_mask2(src_stage, barrier.srcAccessMask);
+            p_image_barriers[i].dstStageMask = dst_stage;
+            p_image_barriers[i].dstAccessMask = sanitize_access_mask2(dst_stage, barrier.dstAccessMask);
+            p_image_barriers[i].oldLayout = barrier.oldLayout;
+            p_image_barriers[i].newLayout = barrier.newLayout;
+            p_image_barriers[i].srcQueueFamilyIndex = barrier.srcQueueFamilyIndex;
+            p_image_barriers[i].dstQueueFamilyIndex = barrier.dstQueueFamilyIndex;
+            p_image_barriers[i].image = barrier.image;
+            p_image_barriers[i].subresourceRange = barrier.subresourceRange;
+        }
+
+        VkDependencyInfoKHR dependency_info;
+        dependency_info.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO_KHR;
+        dependency_info.pNext = 0;
+        dependency_info.dependencyFlags = 0;
+        dependency_info.memoryBarrierCount = memory_barrier_count;
+        dependency_info.pMemoryBarriers = memory_barrier_count ? p_memory_barriers : 0;
+        dependency_info.bufferMemoryBarrierCount = buffer_memory_barrier_count;
+        dependency_info.pBufferMemoryBarriers = buffer_memory_barrier_count ? p_buffer_barriers : 0;
+        dependency_info.imageMemoryBarrierCount = image_memory_barrier_count;
+        dependency_info.pImageMemoryBarriers = image_memory_barrier_count ? p_image_barriers : 0;
+
+        vkdev->vkCmdPipelineBarrier2KHR(command_buffer, &dependency_info);
+        return;
+    }
+
+    if (src_stage_mask == 0)
+        src_stage_mask = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+    if (dst_stage_mask == 0)
+        dst_stage_mask = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+
+    vkCmdPipelineBarrier(command_buffer, src_stage_mask, dst_stage_mask, 0, memory_barrier_count, memory_barriers, buffer_memory_barrier_count, buffer_memory_barriers, image_memory_barrier_count, image_memory_barriers);
+}
+
+// the single funnel for every queue submission recorded in this file
+static VkResult queue_submit(const VulkanDevice* vkdev, VkQueue queue, uint32_t submit_count, const VkSubmitInfo* submits, VkFence fence)
+{
+    if (vkdev->vkQueueSubmit2KHR && vkdev->info.querySynchronization2Features().synchronization2)
+    {
+        uint32_t wait_semaphore_total = 0;
+        uint32_t command_buffer_total = 0;
+        uint32_t signal_semaphore_total = 0;
+        for (uint32_t i = 0; i < submit_count; i++)
+        {
+            wait_semaphore_total += submits[i].waitSemaphoreCount;
+            command_buffer_total += submits[i].commandBufferCount;
+            signal_semaphore_total += submits[i].signalSemaphoreCount;
+        }
+
+        // flat storage reserved up front so that the pointers stay valid
+        std::vector<VkSemaphoreSubmitInfoKHR> wait_infos;
+        std::vector<VkCommandBufferSubmitInfoKHR> cmd_infos;
+        std::vector<VkSemaphoreSubmitInfoKHR> signal_infos;
+        wait_infos.reserve(wait_semaphore_total);
+        cmd_infos.reserve(command_buffer_total);
+        signal_infos.reserve(signal_semaphore_total);
+
+        std::vector<VkSubmitInfo2KHR> submit_infos2(submit_count);
+
+        for (uint32_t i = 0; i < submit_count; i++)
+        {
+            const VkSubmitInfo& submit = submits[i];
+
+            const uint32_t wait_offset = (uint32_t)wait_infos.size();
+            for (uint32_t j = 0; j < submit.waitSemaphoreCount; j++)
+            {
+                VkPipelineStageFlags2 stage_mask = translate_stage_mask(submit.pWaitDstStageMask ? submit.pWaitDstStageMask[j] : 0, false);
+                if (stage_mask == VK_PIPELINE_STAGE_2_NONE)
+                    stage_mask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+
+                VkSemaphoreSubmitInfoKHR wait_info;
+                wait_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO_KHR;
+                wait_info.pNext = 0;
+                wait_info.semaphore = submit.pWaitSemaphores[j];
+                wait_info.value = 0;
+                wait_info.stageMask = stage_mask;
+                wait_info.deviceIndex = 0;
+                wait_infos.push_back(wait_info);
+            }
+
+            const uint32_t command_buffer_offset = (uint32_t)cmd_infos.size();
+            for (uint32_t j = 0; j < submit.commandBufferCount; j++)
+            {
+                VkCommandBufferSubmitInfoKHR command_buffer_info;
+                command_buffer_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO_KHR;
+                command_buffer_info.pNext = 0;
+                command_buffer_info.commandBuffer = submit.pCommandBuffers[j];
+                command_buffer_info.deviceMask = 0;
+                cmd_infos.push_back(command_buffer_info);
+            }
+
+            const uint32_t signal_offset = (uint32_t)signal_infos.size();
+            for (uint32_t j = 0; j < submit.signalSemaphoreCount; j++)
+            {
+                VkSemaphoreSubmitInfoKHR signal_info;
+                signal_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO_KHR;
+                signal_info.pNext = 0;
+                signal_info.semaphore = submit.pSignalSemaphores[j];
+                signal_info.value = 0;
+                signal_info.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+                signal_info.deviceIndex = 0;
+                signal_infos.push_back(signal_info);
+            }
+
+            submit_infos2[i].sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2_KHR;
+            submit_infos2[i].pNext = 0;
+            submit_infos2[i].flags = 0;
+            submit_infos2[i].waitSemaphoreInfoCount = submit.waitSemaphoreCount;
+            submit_infos2[i].pWaitSemaphoreInfos = submit.waitSemaphoreCount ? &wait_infos[wait_offset] : 0;
+            submit_infos2[i].commandBufferInfoCount = submit.commandBufferCount;
+            submit_infos2[i].pCommandBufferInfos = submit.commandBufferCount ? &cmd_infos[command_buffer_offset] : 0;
+            submit_infos2[i].signalSemaphoreInfoCount = submit.signalSemaphoreCount;
+            submit_infos2[i].pSignalSemaphoreInfos = submit.signalSemaphoreCount ? &signal_infos[signal_offset] : 0;
+        }
+
+        return vkdev->vkQueueSubmit2KHR(queue, submit_count, submit_count ? &submit_infos2[0] : 0, fence);
+    }
+
+    return vkQueueSubmit(queue, submit_count, submits, fence);
+}
+
 class VkComputeWeightAllocator : public VkBlobAllocator
 {
 public:
@@ -690,7 +939,7 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
             submitInfo.signalSemaphoreCount = 2;
             submitInfo.pSignalSemaphores = signals;
 
-            VkResult ret = vkQueueSubmit(compute_queue, 1, &submitInfo, compute_command_fence);
+            VkResult ret = queue_submit(vkdev, compute_queue, 1, &submitInfo, compute_command_fence);
             if (ret != VK_SUCCESS)
             {
                 NCNN_LOGE("vkQueueSubmit failed %d", ret);
@@ -773,7 +1022,7 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
                 barrier.offset = dst_staging.buffer_offset();
                 barrier.size = size;
 
-                vkCmdPipelineBarrier(upload_command_buffer, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 1, &barrier, 0, 0);
+                cmd_pipeline_barrier(vkdev, upload_command_buffer, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 1, &barrier, 0, 0);
             }
 
             // overwrite the tensor range after its older compute has finished;
@@ -801,7 +1050,7 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
                 barrier.offset = dst.buffer_offset();
                 barrier.size = size;
 
-                vkCmdPipelineBarrier(upload_command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, 0, 1, &barrier, 0, 0);
+                cmd_pipeline_barrier(vkdev, upload_command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, 1, &barrier, 0, 0);
             }
         }
 
@@ -868,7 +1117,7 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
             submits[1].signalSemaphoreCount = 2;
             submits[1].pSignalSemaphores = signals;
 
-            VkResult ret = vkQueueSubmit(upload_queue, 2, submits, upload_command_fence);
+            VkResult ret = queue_submit(vkdev, upload_queue, 2, submits, upload_command_fence);
             if (ret != VK_SUCCESS)
             {
                 NCNN_LOGE("vkQueueSubmit failed %d", ret);
@@ -943,7 +1192,7 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
 
         if (vkdev->info.support_VK_KHR_push_descriptor())
         {
-            vkCmdPipelineBarrier(compute_command_buffer, src_stage, dst_stage, 0, 0, 0, weight_count, barriers, 0, 0);
+            cmd_pipeline_barrier(vkdev, compute_command_buffer, src_stage, dst_stage, 0, 0, weight_count, barriers, 0, 0);
             delete[] barriers;
         }
         else
@@ -1014,17 +1263,17 @@ void VkComputePrivate::flush_records()
         }
         case record::TYPE_memory_barrers:
         {
-            vkCmdPipelineBarrier(compute_command_buffer, r.memory_barrers.src_stage, r.memory_barrers.dst_stage, 0, r.memory_barrers.barrier_count, r.memory_barrers.barriers, 0, 0, 0, 0);
+            cmd_pipeline_barrier(vkdev, compute_command_buffer, r.memory_barrers.src_stage, r.memory_barrers.dst_stage, r.memory_barrers.barrier_count, r.memory_barrers.barriers, 0, 0, 0, 0);
             break;
         }
         case record::TYPE_buffer_barrers:
         {
-            vkCmdPipelineBarrier(compute_command_buffer, r.buffer_barrers.src_stage, r.buffer_barrers.dst_stage, 0, 0, 0, r.buffer_barrers.barrier_count, r.buffer_barrers.barriers, 0, 0);
+            cmd_pipeline_barrier(vkdev, compute_command_buffer, r.buffer_barrers.src_stage, r.buffer_barrers.dst_stage, 0, 0, r.buffer_barrers.barrier_count, r.buffer_barrers.barriers, 0, 0);
             break;
         }
         case record::TYPE_image_barrers:
         {
-            vkCmdPipelineBarrier(compute_command_buffer, r.image_barrers.src_stage, r.image_barrers.dst_stage, 0, 0, 0, 0, 0, r.image_barrers.barrier_count, r.image_barrers.barriers);
+            cmd_pipeline_barrier(vkdev, compute_command_buffer, r.image_barrers.src_stage, r.image_barrers.dst_stage, 0, 0, 0, 0, r.image_barrers.barrier_count, r.image_barrers.barriers);
             break;
         }
 #if NCNN_BENCHMARK
@@ -1239,7 +1488,7 @@ void VkCompute::record_download(const VkMat& src, Mat& dst, const Option& opt)
 
         if (vkdev->info.support_VK_KHR_push_descriptor())
         {
-            vkCmdPipelineBarrier(d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 1, barriers, 0, 0);
+            cmd_pipeline_barrier(vkdev, d->compute_command_buffer, src_stage, dst_stage, 0, 0, 1, barriers, 0, 0);
             delete[] barriers;
         }
         else
@@ -1427,7 +1676,7 @@ void VkCompute::record_clone(const VkMat& src, Mat& dst, const Option& opt)
 
         if (vkdev->info.support_VK_KHR_push_descriptor())
         {
-            vkCmdPipelineBarrier(d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 1, barriers, 0, 0);
+            cmd_pipeline_barrier(vkdev, d->compute_command_buffer, src_stage, dst_stage, 0, 0, 1, barriers, 0, 0);
             delete[] barriers;
         }
         else
@@ -1517,7 +1766,7 @@ void VkCompute::record_clone(const VkMat& _src, VkMat& dst, const Option& opt)
 
         if (vkdev->info.support_VK_KHR_push_descriptor())
         {
-            vkCmdPipelineBarrier(d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 1, barriers, 0, 0);
+            cmd_pipeline_barrier(vkdev, d->compute_command_buffer, src_stage, dst_stage, 0, 0, 1, barriers, 0, 0);
             delete[] barriers;
         }
         else
@@ -1556,7 +1805,7 @@ void VkCompute::record_clone(const VkMat& _src, VkMat& dst, const Option& opt)
 
             if (vkdev->info.support_VK_KHR_push_descriptor())
             {
-                vkCmdPipelineBarrier(d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 1, barriers, 0, 0);
+                cmd_pipeline_barrier(vkdev, d->compute_command_buffer, src_stage, dst_stage, 0, 0, 1, barriers, 0, 0);
                 delete[] barriers;
             }
             else
@@ -1634,7 +1883,7 @@ void VkCompute::record_clone(const VkImageMat& src, VkImageMat& dst, const Optio
 
         if (vkdev->info.support_VK_KHR_push_descriptor())
         {
-            vkCmdPipelineBarrier(d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 0, 0, 1, barriers);
+            cmd_pipeline_barrier(vkdev, d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 0, 1, barriers);
             delete[] barriers;
         }
         else
@@ -1677,7 +1926,7 @@ void VkCompute::record_clone(const VkImageMat& src, VkImageMat& dst, const Optio
 
         if (vkdev->info.support_VK_KHR_push_descriptor())
         {
-            vkCmdPipelineBarrier(d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 0, 0, 1, barriers);
+            cmd_pipeline_barrier(vkdev, d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 0, 1, barriers);
             delete[] barriers;
         }
         else
@@ -1787,7 +2036,7 @@ void VkCompute::record_clone(const VkMat& _src, VkImageMat& dst, const Option& o
 
         if (vkdev->info.support_VK_KHR_push_descriptor())
         {
-            vkCmdPipelineBarrier(d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 1, barriers, 0, 0);
+            cmd_pipeline_barrier(vkdev, d->compute_command_buffer, src_stage, dst_stage, 0, 0, 1, barriers, 0, 0);
             delete[] barriers;
         }
         else
@@ -1829,7 +2078,7 @@ void VkCompute::record_clone(const VkMat& _src, VkImageMat& dst, const Option& o
 
         if (vkdev->info.support_VK_KHR_push_descriptor())
         {
-            vkCmdPipelineBarrier(d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 0, 0, 1, barriers);
+            cmd_pipeline_barrier(vkdev, d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 0, 1, barriers);
             delete[] barriers;
         }
         else
@@ -1949,7 +2198,7 @@ void VkCompute::record_clone(const VkImageMat& src, VkMat& dst, const Option& op
 
         if (vkdev->info.support_VK_KHR_push_descriptor())
         {
-            vkCmdPipelineBarrier(d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 0, 0, 1, barriers);
+            cmd_pipeline_barrier(vkdev, d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 0, 1, barriers);
             delete[] barriers;
         }
         else
@@ -1989,7 +2238,7 @@ void VkCompute::record_clone(const VkImageMat& src, VkMat& dst, const Option& op
 
             if (vkdev->info.support_VK_KHR_push_descriptor())
             {
-                vkCmdPipelineBarrier(d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 1, barriers, 0, 0);
+                cmd_pipeline_barrier(vkdev, d->compute_command_buffer, src_stage, dst_stage, 0, 0, 1, barriers, 0, 0);
                 delete[] barriers;
             }
             else
@@ -2533,7 +2782,7 @@ void VkCompute::record_import_android_hardware_buffer(const ImportAndroidHardwar
 
         if (vkdev->info.support_VK_KHR_push_descriptor())
         {
-            vkCmdPipelineBarrier(d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 0, 0, 1, barriers);
+            cmd_pipeline_barrier(vkdev, d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 0, 1, barriers);
             delete[] barriers;
         }
         else
@@ -2814,7 +3063,7 @@ int VkCompute::submit_and_wait()
                 submitInfo.signalSemaphoreCount = 0;
                 submitInfo.pSignalSemaphores = 0;
 
-                VkResult vkret = vkQueueSubmit(compute_queue, 1, &submitInfo, d->compute_command_fence);
+                VkResult vkret = queue_submit(vkdev, compute_queue, 1, &submitInfo, d->compute_command_fence);
                 if (vkret != VK_SUCCESS)
                 {
                     NCNN_LOGE("vkQueueSubmit failed %d", vkret);
@@ -3058,7 +3307,7 @@ void VkCompute::barrier_readwrite(const VkMat& binding)
 
         if (vkdev->info.support_VK_KHR_push_descriptor())
         {
-            vkCmdPipelineBarrier(d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 1, barriers, 0, 0);
+            cmd_pipeline_barrier(vkdev, d->compute_command_buffer, src_stage, dst_stage, 0, 0, 1, barriers, 0, 0);
             delete[] barriers;
         }
         else
@@ -3104,7 +3353,7 @@ void VkCompute::barrier_readwrite(const VkImageMat& binding)
 
         if (vkdev->info.support_VK_KHR_push_descriptor())
         {
-            vkCmdPipelineBarrier(d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 0, 0, 1, barriers);
+            cmd_pipeline_barrier(vkdev, d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 0, 1, barriers);
             delete[] barriers;
         }
         else
@@ -3151,7 +3400,7 @@ void VkCompute::barrier_readonly(const VkImageMat& binding)
 
         if (vkdev->info.support_VK_KHR_push_descriptor())
         {
-            vkCmdPipelineBarrier(d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 0, 0, 1, barriers);
+            cmd_pipeline_barrier(vkdev, d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 0, 1, barriers);
             delete[] barriers;
         }
         else
@@ -3505,7 +3754,7 @@ void VkTransfer::record_upload(const Mat& src, VkMat& dst, const Option& opt, bo
                 VkPipelineStageFlags src_stage = VK_PIPELINE_STAGE_HOST_BIT;
                 VkPipelineStageFlags dst_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
 
-                vkCmdPipelineBarrier(d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 1, &barrier, 0, 0);
+                cmd_pipeline_barrier(vkdev, d->compute_command_buffer, src_stage, dst_stage, 0, 0, 1, &barrier, 0, 0);
             }
 
             d->pending_upload_total += dst.buffer_capacity();
@@ -3559,7 +3808,7 @@ void VkTransfer::record_upload(const Mat& src, VkMat& dst, const Option& opt, bo
         VkPipelineStageFlags src_stage = VK_PIPELINE_STAGE_HOST_BIT;
         VkPipelineStageFlags dst_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
 
-        vkCmdPipelineBarrier(command_buffer, src_stage, dst_stage, 0, 0, 0, 1, &barrier, 0, 0);
+        cmd_pipeline_barrier(vkdev, command_buffer, src_stage, dst_stage, 0, 0, 1, &barrier, 0, 0);
     }
 
     // record staging to device
@@ -3590,7 +3839,7 @@ void VkTransfer::record_upload(const Mat& src, VkMat& dst, const Option& opt, bo
             VkPipelineStageFlags src_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
             VkPipelineStageFlags dst_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
 
-            vkCmdPipelineBarrier(command_buffer, src_stage, dst_stage, 0, 0, 0, 1, &barrier, 0, 0);
+            cmd_pipeline_barrier(vkdev, command_buffer, src_stage, dst_stage, 0, 0, 1, &barrier, 0, 0);
         }
     }
     else
@@ -3613,7 +3862,7 @@ void VkTransfer::record_upload(const Mat& src, VkMat& dst, const Option& opt, bo
             VkPipelineStageFlags src_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
             VkPipelineStageFlags dst_stage = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
 
-            vkCmdPipelineBarrier(d->upload_command_buffer, src_stage, dst_stage, 0, 0, 0, 1, &barrier, 0, 0);
+            cmd_pipeline_barrier(vkdev, d->upload_command_buffer, src_stage, dst_stage, 0, 0, 1, &barrier, 0, 0);
         }
 
         // acquire
@@ -3632,7 +3881,7 @@ void VkTransfer::record_upload(const Mat& src, VkMat& dst, const Option& opt, bo
             VkPipelineStageFlags src_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
             VkPipelineStageFlags dst_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
 
-            vkCmdPipelineBarrier(d->compute_command_buffer, src_stage, dst_stage, 0, 0, 0, 1, &barrier, 0, 0);
+            cmd_pipeline_barrier(vkdev, d->compute_command_buffer, src_stage, dst_stage, 0, 0, 1, &barrier, 0, 0);
         }
     }
 
@@ -3675,7 +3924,7 @@ int VkTransfer::submit_and_wait()
             submitInfo.signalSemaphoreCount = 0;
             submitInfo.pSignalSemaphores = 0;
 
-            VkResult ret = vkQueueSubmit(compute_queue, 1, &submitInfo, d->compute_command_fence);
+            VkResult ret = queue_submit(vkdev, compute_queue, 1, &submitInfo, d->compute_command_fence);
             if (ret != VK_SUCCESS)
             {
                 NCNN_LOGE("vkQueueSubmit failed %d", ret);
@@ -3707,7 +3956,7 @@ int VkTransfer::submit_and_wait()
             submitInfo.signalSemaphoreCount = 1;
             submitInfo.pSignalSemaphores = &d->upload_compute_semaphore;
 
-            VkResult ret = vkQueueSubmit(transfer_queue, 1, &submitInfo, d->upload_command_fence);
+            VkResult ret = queue_submit(vkdev, transfer_queue, 1, &submitInfo, d->upload_command_fence);
             if (ret != VK_SUCCESS)
             {
                 NCNN_LOGE("vkQueueSubmit failed %d", ret);
@@ -3730,7 +3979,7 @@ int VkTransfer::submit_and_wait()
             submitInfo.signalSemaphoreCount = 0;
             submitInfo.pSignalSemaphores = 0;
 
-            VkResult ret = vkQueueSubmit(compute_queue, 1, &submitInfo, d->compute_command_fence);
+            VkResult ret = queue_submit(vkdev, compute_queue, 1, &submitInfo, d->compute_command_fence);
             if (ret != VK_SUCCESS)
             {
                 NCNN_LOGE("vkQueueSubmit failed %d", ret);

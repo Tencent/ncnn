@@ -61,6 +61,19 @@ static int test_compile_spirv_module_1()
            || test_compile_spirv_module("#version 450\n#error test\n", -1);
 }
 
+static int test_synchronization2()
+{
+    ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
+
+    if (vkdev->info.querySynchronization2Features().synchronization2 && (!vkdev->vkCmdPipelineBarrier2KHR || !vkdev->vkQueueSubmit2KHR))
+    {
+        fprintf(stderr, "missing synchronization2 entry points\n");
+        return -1;
+    }
+
+    return 0;
+}
+
 int main()
 {
     SRAND(7767517);
@@ -69,6 +82,7 @@ int main()
         return 0;
 
     return 0
+           || test_synchronization2()
            || test_compile_spirv_module_0()
            || test_compile_spirv_module_1();
 }
