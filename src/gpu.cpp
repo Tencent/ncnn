@@ -28,7 +28,9 @@
 
 // There is known issue that vkDestroyDebugUtilsMessengerEXT crash on exit when vulkan validation layer enabled
 // upstream fix https://github.com/KhronosGroup/Vulkan-Loader/pull/539
+#ifndef ENABLE_VALIDATION_LAYER
 #define ENABLE_VALIDATION_LAYER 0
+#endif
 
 namespace ncnn {
 
@@ -56,6 +58,11 @@ public:
     {
         instance = 0;
         instance_api_version = 0;
+#if ENABLE_VALIDATION_LAYER
+        validation_layer_spec_version = 0;
+#else
+        validation_layer_spec_version = ~0u;
+#endif
         created = 0;
         glslang_initialized = false;
 
@@ -83,6 +90,7 @@ public:
 
     VkInstance instance;
     uint32_t instance_api_version;
+    uint32_t validation_layer_spec_version;
     int created;
     bool glslang_initialized;
 
@@ -395,6 +403,7 @@ public:
     int support_VK_KHR_shader_float16_int8;
     int support_VK_KHR_shader_float_controls;
     int support_VK_KHR_shader_float_controls2;
+    int support_VK_KHR_shader_fma;
     int support_VK_KHR_shader_integer_dot_product;
     int support_VK_KHR_shader_non_semantic_info;
     int support_VK_KHR_shader_subgroup_extended_types;
@@ -443,6 +452,7 @@ public:
     VkPhysicalDeviceShaderFloat8FeaturesEXT queryShaderFloat8Features;
     VkPhysicalDeviceShaderOCPMicroscalingTypesFeaturesEXT queryShaderOCPMicroscalingTypesFeatures;
     VkPhysicalDeviceShaderFloatControls2FeaturesKHR queryShaderFloatControls2Features;
+    VkPhysicalDeviceShaderFmaFeaturesKHR queryShaderFmaFeatures;
     VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR queryShaderIntegerDotProductFeatures;
     VkPhysicalDeviceSubgroupSizeControlFeaturesEXT querySubgroupSizeControlFeatures;
     VkPhysicalDeviceShaderSubgroupExtendedTypesFeaturesKHR queryShaderSubgroupExtendedTypesFeatures;
@@ -780,6 +790,7 @@ int GpuInfoPrivate::query_extensions()
     support_VK_KHR_shader_float16_int8 = 0;
     support_VK_KHR_shader_float_controls = 0;
     support_VK_KHR_shader_float_controls2 = 0;
+    support_VK_KHR_shader_fma = 0;
     support_VK_KHR_shader_integer_dot_product = 0;
     support_VK_KHR_shader_non_semantic_info = 0;
     support_VK_KHR_shader_subgroup_extended_types = 0;
@@ -862,6 +873,8 @@ int GpuInfoPrivate::query_extensions()
             support_VK_KHR_shader_float_controls = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_shader_float_controls2") == 0)
             support_VK_KHR_shader_float_controls2 = exp.specVersion;
+        else if (strcmp(exp.extensionName, "VK_KHR_shader_fma") == 0)
+            support_VK_KHR_shader_fma = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_shader_integer_dot_product") == 0)
             support_VK_KHR_shader_integer_dot_product = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_shader_non_semantic_info") == 0)
@@ -920,6 +933,14 @@ int GpuInfoPrivate::query_extensions()
             support_VK_QCOM_cooperative_matrix_conversion = exp.specVersion;
     }
 
+#if ENABLE_VALIDATION_LAYER
+    // the validation layer rejects unknown sType before 1.4.368
+    if (g_instance.validation_layer_spec_version < VK_MAKE_VERSION(1, 4, 368))
+    {
+        support_VK_KHR_shader_fma = 0;
+    }
+#endif
+
     const bool support_VK_VERSION_1_1 = physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 1, 0);
 
     // filter out extensions with unmet dependencies
@@ -951,6 +972,7 @@ int GpuInfoPrivate::query_extensions()
             support_VK_KHR_shader_float16_int8 = 0;
             support_VK_KHR_shader_float_controls = 0;
             support_VK_KHR_shader_integer_dot_product = 0;
+            support_VK_KHR_shader_fma = 0;
             support_VK_KHR_shader_subgroup_rotate = 0;
             support_VK_KHR_vulkan_memory_model = 0;
             support_VK_KHR_zero_initialize_workgroup_memory = 0;
@@ -1193,6 +1215,16 @@ void GpuInfoPrivate::query_extension_features()
     {
         queryShaderFloatControls2Features.pNext = queryExtensionFeatures;
         queryExtensionFeatures = &queryShaderFloatControls2Features;
+    }
+
+    // query shader fma
+    memset(&queryShaderFmaFeatures, 0, sizeof(queryShaderFmaFeatures));
+    queryShaderFmaFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FMA_FEATURES_KHR;
+    queryShaderFmaFeatures.pNext = 0;
+    if (support_VK_KHR_shader_fma)
+    {
+        queryShaderFmaFeatures.pNext = queryExtensionFeatures;
+        queryExtensionFeatures = &queryShaderFmaFeatures;
     }
 
     // query integer dot product
@@ -2410,6 +2442,11 @@ int GpuInfo::support_VK_KHR_shader_float_controls2() const
     return d->support_VK_KHR_shader_float_controls2;
 }
 
+int GpuInfo::support_VK_KHR_shader_fma() const
+{
+    return d->support_VK_KHR_shader_fma;
+}
+
 int GpuInfo::support_VK_KHR_shader_integer_dot_product() const
 {
     return d->support_VK_KHR_shader_integer_dot_product;
@@ -2635,6 +2672,11 @@ const VkPhysicalDeviceShaderOCPMicroscalingTypesFeaturesEXT& GpuInfo::queryShade
 const VkPhysicalDeviceShaderFloatControls2FeaturesKHR& GpuInfo::queryShaderFloatControls2Features() const
 {
     return d->queryShaderFloatControls2Features;
+}
+
+const VkPhysicalDeviceShaderFmaFeaturesKHR& GpuInfo::queryShaderFmaFeatures() const
+{
+    return d->queryShaderFmaFeatures;
 }
 
 const VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR& GpuInfo::queryShaderIntegerDotProductFeatures() const
@@ -3104,6 +3146,7 @@ int create_gpu_instance(const char* driver_path)
     std::vector<const char*> enabledLayers;
 
 #if ENABLE_VALIDATION_LAYER
+    g_instance.validation_layer_spec_version = 0;
     uint32_t instanceLayerPropertyCount;
     ret = vkEnumerateInstanceLayerProperties(&instanceLayerPropertyCount, NULL);
     if (ret != VK_SUCCESS)
@@ -3136,8 +3179,11 @@ int create_gpu_instance(const char* driver_path)
         if (strcmp(lp.layerName, "VK_LAYER_KHRONOS_validation") == 0)
         {
             enabledLayers.push_back("VK_LAYER_KHRONOS_validation");
+            g_instance.validation_layer_spec_version = lp.specVersion;
         }
     }
+#else
+    g_instance.validation_layer_spec_version = ~0u;
 #endif // ENABLE_VALIDATION_LAYER
 
     std::vector<const char*> enabledExtensions;
@@ -3751,6 +3797,12 @@ void destroy_gpu_instance()
 
     g_instance.instance = 0;
 
+#if ENABLE_VALIDATION_LAYER
+    g_instance.validation_layer_spec_version = 0;
+#else
+    g_instance.validation_layer_spec_version = ~0u;
+#endif
+
 #if NCNN_SIMPLEVK
     unload_vulkan_driver();
 #endif
@@ -4311,6 +4363,8 @@ VulkanDevice::VulkanDevice(int device_index)
         enabledExtensions.push_back("VK_KHR_shader_float_controls");
     if (info.support_VK_KHR_shader_float_controls2())
         enabledExtensions.push_back("VK_KHR_shader_float_controls2");
+    if (info.support_VK_KHR_shader_fma())
+        enabledExtensions.push_back("VK_KHR_shader_fma");
     if (info.support_VK_KHR_shader_integer_dot_product())
         enabledExtensions.push_back("VK_KHR_shader_integer_dot_product");
     if (info.support_VK_KHR_shader_non_semantic_info())
@@ -6346,6 +6400,13 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             DD_APPEND_FEATURE(vulkanMemoryModel)
             DD_APPEND_FEATURE(vulkanMemoryModelDeviceScope)
             DD_APPEND_FEATURE(vulkanMemoryModelAvailabilityVisibilityChains)
+        }
+        if (info.support_VK_KHR_shader_fma())
+        {
+            const VkPhysicalDeviceShaderFmaFeaturesKHR& features = info.queryShaderFmaFeatures();
+            DD_APPEND_FEATURE(shaderFmaFloat16)
+            DD_APPEND_FEATURE(shaderFmaFloat32)
+            DD_APPEND_FEATURE(shaderFmaFloat64)
         }
 
 #undef DD_APPEND_FEATURE

@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static int test_compile_spirv_module(const char* source, int expected, int comp_data_size = -1)
+static int test_compile_spirv_module(const char* source, int expected, int comp_data_size = -1, bool fp16 = false)
 {
     const int source_size = strlen(source);
     char* comp_data = new char[source_size];
@@ -18,8 +18,8 @@ static int test_compile_spirv_module(const char* source, int expected, int comp_
 
     ncnn::Option opt;
     opt.use_fp16_packed = false;
-    opt.use_fp16_storage = false;
-    opt.use_fp16_arithmetic = false;
+    opt.use_fp16_storage = fp16;
+    opt.use_fp16_arithmetic = fp16;
 
     std::vector<uint32_t> spirv;
     int ret = ncnn::compile_spirv_module(comp_data, comp_data_size, opt, spirv);
@@ -61,6 +61,41 @@ static int test_compile_spirv_module_1()
            || test_compile_spirv_module("#version 450\n#error test\n", -1);
 }
 
+static int test_compile_shader_fma()
+{
+    const char* source = "#version 450\n"
+                         "layout(local_size_x = 1) in;\n"
+                         "layout(binding = 0) writeonly buffer buf { float data[]; };\n"
+                         "void main()\n"
+                         "{\n"
+                         "    uint idx = gl_GlobalInvocationID.x;\n"
+                         "    afp v = afp_fma(afp(1.f), afp(2.f), afp(3.f));\n"
+                         "    data[idx] = float(v);\n"
+                         "}\n";
+
+    if (test_compile_spirv_module(source, 0) != 0)
+        return -1;
+
+    if (ncnn::get_gpu_device()->info.support_fp16_arithmetic())
+        return test_compile_spirv_module(source, 0, -1, true);
+
+    return 0;
+}
+
+static int test_shader_fma()
+{
+    ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
+
+    const VkPhysicalDeviceShaderFmaFeaturesKHR& shader_fma_features = vkdev->info.queryShaderFmaFeatures();
+    if (!vkdev->info.support_VK_KHR_shader_fma() && (shader_fma_features.shaderFmaFloat16 || shader_fma_features.shaderFmaFloat32 || shader_fma_features.shaderFmaFloat64))
+    {
+        fprintf(stderr, "test_shader_fma shader fma feature leaked\n");
+        return -1;
+    }
+
+    return 0;
+}
+
 int main()
 {
     SRAND(7767517);
@@ -69,6 +104,8 @@ int main()
         return 0;
 
     return 0
+           || test_shader_fma()
            || test_compile_spirv_module_0()
-           || test_compile_spirv_module_1();
+           || test_compile_spirv_module_1()
+           || test_compile_shader_fma();
 }

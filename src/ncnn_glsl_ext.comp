@@ -396,3 +396,18 @@
 #if ncnn_enable_validation_layer
 #define NCNN_LOGE debugPrintfEXT
 #endif
+
+// hardware fma helper for active arithmetic precision
+#if !(NCNN_bf16_storage || NCNN_bf16_packed) && NCNN_fp16_arithmetic
+#if ncnn_shaderFmaFloat16
+#define afp_fma(a, b, c) fma(a, b, c)
+#else
+#define afp_fma(a, b, c) ((a) * (b) + (c))
+#endif
+#else
+#if ncnn_shaderFmaFloat32
+#define afp_fma(a, b, c) fma(a, b, c)
+#else
+#define afp_fma(a, b, c) ((a) * (b) + (c))
+#endif
+#endif
