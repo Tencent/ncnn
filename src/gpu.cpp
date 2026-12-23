@@ -1334,6 +1334,10 @@ void GpuInfoPrivate::query_extension_features()
         vkGetPhysicalDeviceFeatures2KHR(physicalDevice, &queryFeatures);
     }
 
+    // prefer the ext feature and keep nv as a fallback
+    if (queryShaderSubgroupPartitionedFeatures.shaderSubgroupPartitioned)
+        support_VK_NV_shader_subgroup_partitioned = 0;
+
     // apply known blacklist
     if (physicalDeviceProperties.vendorID == 0x13b5 && physicalDeviceProperties.apiVersion < VK_MAKE_VERSION(1, 0, 82))
     {
@@ -1639,6 +1643,7 @@ void GpuInfoPrivate::query_extension_properties()
 
         vkGetPhysicalDeviceProperties2KHR(physicalDevice, &queryProperties);
 
+        // the partitioned bit is shared by the ext and nv extensions
         if (!queryShaderSubgroupPartitionedFeatures.shaderSubgroupPartitioned && !support_VK_NV_shader_subgroup_partitioned)
         {
             querySubgroupProperties.supportedOperations &= ~VK_SUBGROUP_FEATURE_PARTITIONED_BIT_EXT;
@@ -4501,7 +4506,7 @@ VulkanDevice::VulkanDevice(int device_index)
         enabledExtensions.push_back("VK_NV_cooperative_matrix2");
     if (info.support_VK_NV_cooperative_vector())
         enabledExtensions.push_back("VK_NV_cooperative_vector");
-    if (info.support_VK_NV_shader_subgroup_partitioned() && !info.queryShaderSubgroupPartitionedFeatures().shaderSubgroupPartitioned)
+    if (info.support_VK_NV_shader_subgroup_partitioned())
         enabledExtensions.push_back("VK_NV_shader_subgroup_partitioned");
     if (info.support_VK_QCOM_cooperative_matrix_conversion())
         enabledExtensions.push_back("VK_QCOM_cooperative_matrix_conversion");
