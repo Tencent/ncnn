@@ -472,7 +472,7 @@ public:
     VkPhysicalDeviceMaintenance4PropertiesKHR queryMaintenance4Properties;
     VkPhysicalDeviceFloatControlsPropertiesKHR queryFloatControlsProperties;
     VkPhysicalDeviceRobustness2PropertiesKHR queryRobustness2Properties;
-    VkPhysicalDeviceShaderIntegerDotProductProperties queryShaderIntegerDotProductProperties;
+    VkPhysicalDeviceShaderIntegerDotProductPropertiesKHR queryShaderIntegerDotProductProperties;
     VkPhysicalDeviceShaderLongVectorPropertiesEXT queryShaderLongVectorProperties;
     VkPhysicalDeviceShaderSplitBarrierPropertiesEXT queryShaderSplitBarrierProperties;
     VkPhysicalDeviceSubgroupProperties querySubgroupProperties;
@@ -1373,7 +1373,7 @@ void GpuInfoPrivate::query_extension_features()
         queryExtensionFeatures = &queryVulkanMemoryModelFeatures;
     }
 
-    if (support_VK_KHR_get_physical_device_properties2)
+    if (support_VK_KHR_get_physical_device_properties2 || g_instance.instance_api_version >= VK_MAKE_VERSION(1, 1, 0))
     {
         VkPhysicalDeviceFeatures2KHR queryFeatures;
         queryFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2_KHR;
@@ -1571,7 +1571,7 @@ void GpuInfoPrivate::query_extension_properties()
 
     // query float controls
     memset(&queryFloatControlsProperties, 0, sizeof(queryFloatControlsProperties));
-    queryFloatControlsProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES;
+    queryFloatControlsProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_KHR;
     queryFloatControlsProperties.pNext = 0;
     if (support_VK_KHR_shader_float_controls)
     {
@@ -1683,7 +1683,7 @@ void GpuInfoPrivate::query_extension_properties()
         queryExtensionProperties = &queryCooperativeVectorPropertiesNV;
     }
 
-    if (support_VK_KHR_get_physical_device_properties2)
+    if (support_VK_KHR_get_physical_device_properties2 || g_instance.instance_api_version >= VK_MAKE_VERSION(1, 1, 0))
     {
         VkPhysicalDeviceProperties2KHR queryProperties;
         queryProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2_KHR;
@@ -2900,7 +2900,7 @@ const VkPhysicalDeviceRobustness2PropertiesKHR& GpuInfo::queryRobustness2Propert
     return d->queryRobustness2Properties;
 }
 
-const VkPhysicalDeviceShaderIntegerDotProductProperties& GpuInfo::queryShaderIntegerDotProductProperties() const
+const VkPhysicalDeviceShaderIntegerDotProductPropertiesKHR& GpuInfo::queryShaderIntegerDotProductProperties() const
 {
     return d->queryShaderIntegerDotProductProperties;
 }
@@ -3178,6 +3178,15 @@ static int init_instance_extension()
         vkGetPhysicalDeviceImageFormatProperties2KHR = (PFN_vkGetPhysicalDeviceImageFormatProperties2KHR)vkGetInstanceProcAddr(g_instance, "vkGetPhysicalDeviceImageFormatProperties2KHR");
         vkGetPhysicalDeviceQueueFamilyProperties2KHR = (PFN_vkGetPhysicalDeviceQueueFamilyProperties2KHR)vkGetInstanceProcAddr(g_instance, "vkGetPhysicalDeviceQueueFamilyProperties2KHR");
         vkGetPhysicalDeviceMemoryProperties2KHR = (PFN_vkGetPhysicalDeviceMemoryProperties2KHR)vkGetInstanceProcAddr(g_instance, "vkGetPhysicalDeviceMemoryProperties2KHR");
+    }
+    else if (g_instance.instance_api_version >= VK_MAKE_VERSION(1, 1, 0))
+    {
+        vkGetPhysicalDeviceFeatures2KHR = (PFN_vkGetPhysicalDeviceFeatures2KHR)vkGetInstanceProcAddr(g_instance, "vkGetPhysicalDeviceFeatures2");
+        vkGetPhysicalDeviceProperties2KHR = (PFN_vkGetPhysicalDeviceProperties2KHR)vkGetInstanceProcAddr(g_instance, "vkGetPhysicalDeviceProperties2");
+        vkGetPhysicalDeviceFormatProperties2KHR = (PFN_vkGetPhysicalDeviceFormatProperties2KHR)vkGetInstanceProcAddr(g_instance, "vkGetPhysicalDeviceFormatProperties2");
+        vkGetPhysicalDeviceImageFormatProperties2KHR = (PFN_vkGetPhysicalDeviceImageFormatProperties2KHR)vkGetInstanceProcAddr(g_instance, "vkGetPhysicalDeviceImageFormatProperties2");
+        vkGetPhysicalDeviceQueueFamilyProperties2KHR = (PFN_vkGetPhysicalDeviceQueueFamilyProperties2KHR)vkGetInstanceProcAddr(g_instance, "vkGetPhysicalDeviceQueueFamilyProperties2");
+        vkGetPhysicalDeviceMemoryProperties2KHR = (PFN_vkGetPhysicalDeviceMemoryProperties2KHR)vkGetInstanceProcAddr(g_instance, "vkGetPhysicalDeviceMemoryProperties2");
     }
 
     if (support_VK_KHR_get_surface_capabilities2)
@@ -6811,7 +6820,7 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
         }
         if (info.support_VK_KHR_shader_integer_dot_product())
         {
-            const VkPhysicalDeviceShaderIntegerDotProductProperties& properties = info.queryShaderIntegerDotProductProperties();
+            const VkPhysicalDeviceShaderIntegerDotProductPropertiesKHR& properties = info.queryShaderIntegerDotProductProperties();
             DD_APPEND_PROPERTY(integerDotProduct8BitUnsignedAccelerated)
             DD_APPEND_PROPERTY(integerDotProduct8BitSignedAccelerated)
             DD_APPEND_PROPERTY(integerDotProduct8BitMixedSignednessAccelerated)
