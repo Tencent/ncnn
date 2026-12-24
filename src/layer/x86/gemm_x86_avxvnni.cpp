@@ -73,9 +73,9 @@ void gemm_transB_packed_tile_int8_avxvnni(const Mat& AT_tile, const Mat& BT_tile
 #include "gemm_int6s.h"
 #include "gemm_wq_k_quant.h"
 
-int gemm_BT_x86_k_quant_int8_avxvnni(const Mat& A, const Mat& B, const Mat& B_descales, const Mat& B_rel_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int K, int weight_bits, int transA, int output_transpose, float alpha, float beta, const Option& opt)
+void gemm_transB_k_quant_int8_avxvnni(const Mat& A_int8, const Mat& A_descales, const Mat& A_sums, const Mat& B, const Mat& B_descales, const Mat& B_rel_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int j, int M, int K, int weight_bits, int output_transpose, float alpha, float beta)
 {
-    return gemm_BT_x86_k_quant_int8(A, B, B_descales, B_rel_scales, C, top_blob, broadcast_type_C, K, weight_bits, transA, output_transpose, alpha, beta, opt);
+    gemm_transB_k_quant_int8(A_int8, A_descales, A_sums, B, B_descales, B_rel_scales, C, top_blob, broadcast_type_C, j, M, K, weight_bits, output_transpose, alpha, beta);
 }
 
 void pack_B_tile_wq_int4_avxvnni(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size, int weight_scale_type)

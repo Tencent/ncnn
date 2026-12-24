@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #if NCNN_RUNTIME_CPU && NCNN_ARM82DOT && __aarch64__ && !__ARM_FEATURE_DOTPROD
-int gemm_BT_arm_k_quant_int8_asimddp(const Mat& A, const Mat& B, const Mat& B_descales, const Mat& B_rel_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int K, int weight_bits, int transA, int output_transpose, float alpha, float beta, const Option& opt);
+void gemm_transB_k_quant_int8_asimddp(const Mat& A_int8, const Mat& A_descales, const Mat& A_sums, const Mat& B, const Mat& B_descales, const Mat& B_rel_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int j, int M, int K, int weight_bits, int output_transpose, float alpha, float beta);
 #endif
 
 static inline void unpack_int6x16(const unsigned char* ptr, signed char* outptr)
@@ -83,8 +83,20 @@ static void quantize_A_tile_k_quant_int8(const Mat& A, Mat& A_int8, Mat& A_desca
             }
 
             float absmax = 0.f;
+#if __ARM_NEON
+            float32x4_t _absmax = vdupq_n_f32(0.f);
+            for (int kk = 0; kk < max_kk; kk += 4)
+                _absmax = vmaxq_f32(_absmax, vabsq_f32(vld1q_f32(ptr + kk)));
+#if __aarch64__
+            absmax = vmaxvq_f32(_absmax);
+#else
+            float32x2_t _max = vmax_f32(vget_low_f32(_absmax), vget_high_f32(_absmax));
+            absmax = vget_lane_f32(vpmax_f32(_max, _max), 0);
+#endif
+#else
             for (int kk = 0; kk < max_kk; kk++)
                 absmax = std::max(absmax, fabsf(ptr[kk]));
+#endif // __ARM_NEON
 
             const float scale = absmax == 0.f ? 1.f : 127.f / absmax;
             A_descales.row(i)[k / 256 * rows + r] = absmax / 127.f;
@@ -116,8 +128,18 @@ static void quantize_A_tile_k_quant_int8(const Mat& A, Mat& A_int8, Mat& A_desca
                 }
                 if (weight_bits == 4)
                 {
+#if __ARM_NEON
+                    int32x4_t _s = vpaddlq_s16(vpaddlq_s8(vld1q_s8(q)));
+#if __aarch64__
+                    sum += vaddvq_s32(_s);
+#else
+                    int32x2_t _s2 = vadd_s32(vget_low_s32(_s), vget_high_s32(_s));
+                    sum += vget_lane_s32(vpadd_s32(_s2, _s2), 0);
+#endif
+#else
                     for (int z = 0; z < 16; z++)
                         sum += q[z];
+#endif
                     if (t % 32 == 16)
                     {
                         A_sums.row<int>(i)[(k + t) / 32 * rows + r] = sum;
@@ -129,252 +151,383 @@ static void quantize_A_tile_k_quant_int8(const Mat& A, Mat& A_int8, Mat& A_desca
     }
 }
 
-static int gemm_BT_arm_k_quant_int8(const Mat& A, const Mat& B, const Mat& B_descales, const Mat& B_rel_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int K, int weight_bits,
-                                    int transA, int output_transpose, float alpha, float beta, const Option& opt)
+static inline void unpack_output_k_quant_int8(const float* sum, const Mat& C, Mat& top_blob, int broadcast_type_C, int i, int max_ii, int j, int output_transpose, float alpha, float beta)
+{
+    const size_t out_hstep = top_blob.dims == 3 ? top_blob.cstep : (size_t)top_blob.w;
+    for (int ii = 0; ii < max_ii; ii++)
+    {
+        float c = 0.f;
+        if (broadcast_type_C == 0)
+            c = C[0];
+        if (broadcast_type_C == 1 || broadcast_type_C == 2)
+            c = C[i + ii];
+        if (broadcast_type_C == 3)
+            c = C.row(i + ii)[j];
+        if (broadcast_type_C == 4)
+            c = C[j];
+
+        const size_t offset = output_transpose ? j * out_hstep + i + ii : (i + ii) * out_hstep + j;
+        top_blob[offset] = (sum[ii] + beta * c) * alpha;
+    }
+}
+
+static void gemm_transB_k_quant_int8(const Mat& A_int8, const Mat& A_descales, const Mat& A_sums, const Mat& B, const Mat& B_descales, const Mat& B_rel_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int j, int M, int K, int weight_bits, int output_transpose, float alpha, float beta)
 {
 #if NCNN_RUNTIME_CPU && NCNN_ARM82DOT && __aarch64__ && !__ARM_FEATURE_DOTPROD
     if (ncnn::cpu_support_arm_asimddp())
     {
-        return gemm_BT_arm_k_quant_int8_asimddp(A, B, B_descales, B_rel_scales, C, top_blob, broadcast_type_C, K, weight_bits, transA, output_transpose, alpha, beta, opt);
+        gemm_transB_k_quant_int8_asimddp(A_int8, A_descales, A_sums, B, B_descales, B_rel_scales, C, top_blob, broadcast_type_C, j, M, K, weight_bits, output_transpose, alpha, beta);
+        return;
     }
 #endif
 
+    int i = 0;
 #if __ARM_NEON
-    const int packn = 4;
-#else
-    const int packn = 1;
-#endif // __ARM_NEON
-    const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
-    const int N = B.h;
-    const size_t out_hstep = top_blob.dims == 3 ? top_blob.cstep : (size_t)top_blob.w;
-    const int blocks = (K - 1) / 256 + 1;
-
-    Mat A_int8(K, M, (size_t)1u, opt.workspace_allocator);
-    Mat A_descales(blocks, M, (size_t)4u, opt.workspace_allocator);
-    if (A_int8.empty() || A_descales.empty())
-        return -100;
-
-    Mat A_sums;
-    if (weight_bits == 4)
+    for (; i + 3 < M; i += 4)
     {
-        A_sums.create(K / 32, M, (size_t)4u, opt.workspace_allocator);
-        if (A_sums.empty())
-            return -100;
-    }
+        const float* descales = B_descales.row(j);
+        const unsigned char* ptr = B.row<const unsigned char>(j);
+        const signed char* pA = A_int8.row<const signed char>(i);
+        const float* pA_descales = A_descales.row(i);
+        float sum[4];
 
-    // interleave activation rows and their scales while quantizing each block
-    const int nn_M = (M + packn - 1) / packn;
-    const int nT = std::min(opt.num_threads, nn_M);
-    #pragma omp parallel for num_threads(nT)
-    for (int pp = 0; pp < nn_M; pp++)
-    {
-        const int i0 = pp * packn;
-        const int iend = std::min(i0 + packn, M);
-        for (int i = i0; i < iend;)
+        float32x4_t _sum = vdupq_n_f32(0.f);
+        if (weight_bits == 4)
         {
-            const int rows = i + packn <= iend ? packn : 1;
-            quantize_A_tile_k_quant_int8(A, A_int8, A_descales, A_sums, i, rows, K, transA, weight_bits);
-            i += rows;
-        }
-    }
-
-    #pragma omp parallel for num_threads(opt.num_threads)
-    for (int j = 0; j < N; j++)
-    {
-        for (int i = 0; i < M;)
-        {
-            const float* descales = B_descales.row(j);
-            const unsigned char* ptr = B.row<const unsigned char>(j);
-            const signed char* pA = A_int8.row<const signed char>(i);
-            const float* pA_descales = A_descales.row(i);
-            const int max_ii = i + packn <= M ? packn : 1;
-            float sum[4];
-#if __ARM_NEON
-            if (max_ii == packn)
+            const unsigned char* scales = B_rel_scales.row<const unsigned char>(j);
+            for (int k = 0; k < K; k += 32)
             {
-                float32x4_t _sum = vdupq_n_f32(0.f);
-                if (weight_bits == 4)
-                {
-                    const unsigned char* scales = B_rel_scales.row<const unsigned char>(j);
-                    for (int k = 0; k < K; k += 32)
-                    {
-                        const int g = k / 256;
-                        const float* ad = pA_descales + g * packn;
-                        const float d = descales[g * 2] * scales[0];
-                        const float m = descales[g * 2 + 1] * scales[1];
-                        scales += 2;
-                        signed char b[32];
-                        uint8x16_t _p = vld1q_u8(ptr);
-                        uint8x16_t _lo = vandq_u8(_p, vdupq_n_u8(15));
-                        uint8x16_t _hi = vshrq_n_u8(_p, 4);
-                        uint8x16x2_t _b = vzipq_u8(_lo, _hi);
-                        vst1q_u8((unsigned char*)b, _b.val[0]);
-                        vst1q_u8((unsigned char*)b + 16, _b.val[1]);
+                const int g = k / 256;
+                const float* ad = pA_descales + g * 4;
+                const float d = descales[g * 2] * scales[0];
+                const float m = descales[g * 2 + 1] * scales[1];
+                scales += 2;
+                signed char b[32];
+                uint8x16_t _p = vld1q_u8(ptr);
+                uint8x16_t _lo = vandq_u8(_p, vdupq_n_u8(15));
+                uint8x16_t _hi = vshrq_n_u8(_p, 4);
+                uint8x16x2_t _b = vzipq_u8(_lo, _hi);
+                vst1q_u8((unsigned char*)b, _b.val[0]);
+                vst1q_u8((unsigned char*)b + 16, _b.val[1]);
 
-                        int32x4_t _dot = vdupq_n_s32(0);
-                        for (int t = 0; t < 32; t += 4)
-                        {
-                            int v;
-                            memcpy(&v, b + t, 4);
-                            int8x16_t _a = vld1q_s8(pA + t * packn);
-                            int8x16_t _b = vreinterpretq_s8_s32(vdupq_n_s32(v));
-#if __ARM_FEATURE_DOTPROD
-                            _dot = vdotq_s32(_dot, _a, _b);
-#else
-                            int16x8_t _s0 = vmull_s8(vget_low_s8(_a), vget_low_s8(_b));
-                            int16x8_t _s1 = vmull_s8(vget_high_s8(_a), vget_high_s8(_b));
-                            int32x4_t _p0 = vpaddlq_s16(_s0);
-                            int32x4_t _p1 = vpaddlq_s16(_s1);
-                            _dot = vaddq_s32(_dot, vcombine_s32(vpadd_s32(vget_low_s32(_p0), vget_high_s32(_p0)), vpadd_s32(vget_low_s32(_p1), vget_high_s32(_p1))));
-#endif // __ARM_FEATURE_DOTPROD
-                        }
-                        const int* sums = A_sums.row<const int>(i) + k / 32 * packn;
-                        int32x4_t _asum = vld1q_s32(sums);
-                        float32x4_t _v = vsubq_f32(vmulq_n_f32(vcvtq_f32_s32(_dot), d), vmulq_n_f32(vcvtq_f32_s32(_asum), m));
-                        _sum = vmlaq_f32(_sum, _v, vld1q_f32(ad));
-                        pA += 32 * packn;
-                        ptr += 16;
-                    }
-                }
-                else
+                int32x4_t _dot = vdupq_n_s32(0);
+                for (int t = 0; t < 32; t += 4)
                 {
-                    const signed char* scales = B_rel_scales.row<const signed char>(j);
-                    for (int k = 0; k < K; k += 16)
-                    {
-                        const int g = k / 256;
-                        const float* ad = pA_descales + g * packn;
-                        const float d = descales[g] * *scales++;
-                        signed char b[16];
-                        unpack_int6x16(ptr, b);
-
-                        int32x4_t _dot = vdupq_n_s32(0);
-                        for (int t = 0; t < 16; t += 4)
-                        {
-                            int v;
-                            memcpy(&v, b + t, 4);
-                            int8x16_t _a = vld1q_s8(pA + t * packn);
-                            int8x16_t _b = vreinterpretq_s8_s32(vdupq_n_s32(v));
+                    int v;
+                    memcpy(&v, b + t, 4);
+                    int8x16_t _a = vld1q_s8(pA + t * 4);
+                    int8x16_t _b = vreinterpretq_s8_s32(vdupq_n_s32(v));
 #if __ARM_FEATURE_DOTPROD
-                            _dot = vdotq_s32(_dot, _a, _b);
+                    _dot = vdotq_s32(_dot, _a, _b);
 #else
-                            int16x8_t _s0 = vmull_s8(vget_low_s8(_a), vget_low_s8(_b));
-                            int16x8_t _s1 = vmull_s8(vget_high_s8(_a), vget_high_s8(_b));
-                            int32x4_t _p0 = vpaddlq_s16(_s0);
-                            int32x4_t _p1 = vpaddlq_s16(_s1);
-                            _dot = vaddq_s32(_dot, vcombine_s32(vpadd_s32(vget_low_s32(_p0), vget_high_s32(_p0)), vpadd_s32(vget_low_s32(_p1), vget_high_s32(_p1))));
+                    int16x8_t _s0 = vmull_s8(vget_low_s8(_a), vget_low_s8(_b));
+                    int16x8_t _s1 = vmull_s8(vget_high_s8(_a), vget_high_s8(_b));
+                    int32x4_t _p0 = vpaddlq_s16(_s0);
+                    int32x4_t _p1 = vpaddlq_s16(_s1);
+                    _dot = vaddq_s32(_dot, vcombine_s32(vpadd_s32(vget_low_s32(_p0), vget_high_s32(_p0)), vpadd_s32(vget_low_s32(_p1), vget_high_s32(_p1))));
 #endif // __ARM_FEATURE_DOTPROD
-                        }
-                        float32x4_t _v = vmulq_n_f32(vcvtq_f32_s32(_dot), d);
-                        _sum = vmlaq_f32(_sum, _v, vld1q_f32(ad));
-                        pA += 16 * packn;
-                        ptr += 12;
-                    }
                 }
-                vst1q_f32(sum, _sum);
+                const int* sums = A_sums.row<const int>(i) + k / 32 * 4;
+                int32x4_t _asum = vld1q_s32(sums);
+                float32x4_t _v = vsubq_f32(vmulq_n_f32(vcvtq_f32_s32(_dot), d), vmulq_n_f32(vcvtq_f32_s32(_asum), m));
+                _sum = vmlaq_f32(_sum, _v, vld1q_f32(ad));
+                pA += 32 * 4;
+                ptr += 16;
             }
-            else
-#endif // __ARM_NEON
+        }
+        else
+        {
+            const signed char* scales = B_rel_scales.row<const signed char>(j);
+            for (int k = 0; k < K; k += 16)
             {
-                sum[0] = 0.f;
-                if (weight_bits == 4)
-                {
-                    const unsigned char* scales = B_rel_scales.row<const unsigned char>(j);
-                    const int* sums = A_sums.row<const int>(i);
-                    for (int k = 0; k < K; k += 256)
-                    {
-                        const int max_kk = std::min(K - k, 256);
+                const int g = k / 256;
+                const float* ad = pA_descales + g * 4;
+                const float d = descales[g] * *scales++;
+                signed char b[16];
+                unpack_int6x16(ptr, b);
 
-                        // apply the two shared multipliers once per superblock
+                int32x4_t _dot = vdupq_n_s32(0);
+                for (int t = 0; t < 16; t += 4)
+                {
+                    int v;
+                    memcpy(&v, b + t, 4);
+                    int8x16_t _a = vld1q_s8(pA + t * 4);
+                    int8x16_t _b = vreinterpretq_s8_s32(vdupq_n_s32(v));
+#if __ARM_FEATURE_DOTPROD
+                    _dot = vdotq_s32(_dot, _a, _b);
+#else
+                    int16x8_t _s0 = vmull_s8(vget_low_s8(_a), vget_low_s8(_b));
+                    int16x8_t _s1 = vmull_s8(vget_high_s8(_a), vget_high_s8(_b));
+                    int32x4_t _p0 = vpaddlq_s16(_s0);
+                    int32x4_t _p1 = vpaddlq_s16(_s1);
+                    _dot = vaddq_s32(_dot, vcombine_s32(vpadd_s32(vget_low_s32(_p0), vget_high_s32(_p0)), vpadd_s32(vget_low_s32(_p1), vget_high_s32(_p1))));
+#endif // __ARM_FEATURE_DOTPROD
+                }
+                float32x4_t _v = vmulq_n_f32(vcvtq_f32_s32(_dot), d);
+                _sum = vmlaq_f32(_sum, _v, vld1q_f32(ad));
+                pA += 16 * 4;
+                ptr += 12;
+            }
+        }
+        vst1q_f32(sum, _sum);
+
+        unpack_output_k_quant_int8(sum, C, top_blob, broadcast_type_C, i, 4, j, output_transpose, alpha, beta);
+    }
+    for (; i + 1 < M; i += 2)
+    {
+        const float* descales = B_descales.row(j);
+        const unsigned char* ptr = B.row<const unsigned char>(j);
+        const signed char* pA0 = A_int8.row<const signed char>(i);
+        const signed char* pA1 = A_int8.row<const signed char>(i + 1);
+        const float* pA_descales0 = A_descales.row(i);
+        const float* pA_descales1 = A_descales.row(i + 1);
+        float sum[2] = {0.f};
+
+        if (weight_bits == 4)
+        {
+            const unsigned char* scales = B_rel_scales.row<const unsigned char>(j);
+            const int* sums0 = A_sums.row<const int>(i);
+            const int* sums1 = A_sums.row<const int>(i + 1);
+            for (int k = 0; k < K; k += 256)
+            {
+                const int max_kk = std::min(K - k, 256);
+                int32x4_t _sum0 = vdupq_n_s32(0);
+                int sum_m0 = 0;
+                int32x4_t _sum1 = vdupq_n_s32(0);
+                int sum_m1 = 0;
+                for (int kk = 0; kk < max_kk; kk += 32)
+                {
+                    uint8x16_t _p = vld1q_u8(ptr);
+                    uint8x16x2_t _b = vzipq_u8(vandq_u8(_p, vdupq_n_u8(15)), vshrq_n_u8(_p, 4));
+                    int8x16_t _b0 = vreinterpretq_s8_u8(_b.val[0]);
+                    int8x16_t _b1 = vreinterpretq_s8_u8(_b.val[1]);
+                    int8x16_t _a00 = vld1q_s8(pA0 + kk);
+                    int8x16_t _a01 = vld1q_s8(pA0 + kk + 16);
+#if __ARM_FEATURE_DOTPROD
+                    int32x4_t _dot0 = vdotq_s32(vdupq_n_s32(0), _a00, _b0);
+                    _dot0 = vdotq_s32(_dot0, _a01, _b1);
+#else
+                    int16x8_t _s0 = vmull_s8(vget_low_s8(_a00), vget_low_s8(_b0));
+                    _s0 = vmlal_s8(_s0, vget_high_s8(_a00), vget_high_s8(_b0));
+                    _s0 = vmlal_s8(_s0, vget_low_s8(_a01), vget_low_s8(_b1));
+                    _s0 = vmlal_s8(_s0, vget_high_s8(_a01), vget_high_s8(_b1));
+                    int32x4_t _dot0 = vpaddlq_s16(_s0);
+#endif
+                    _sum0 = vmlaq_n_s32(_sum0, _dot0, scales[0]);
+                    sum_m0 += sums0[kk / 32] * scales[1];
+                    int8x16_t _a10 = vld1q_s8(pA1 + kk);
+                    int8x16_t _a11 = vld1q_s8(pA1 + kk + 16);
+#if __ARM_FEATURE_DOTPROD
+                    int32x4_t _dot1 = vdotq_s32(vdupq_n_s32(0), _a10, _b0);
+                    _dot1 = vdotq_s32(_dot1, _a11, _b1);
+#else
+                    int16x8_t _s1 = vmull_s8(vget_low_s8(_a10), vget_low_s8(_b0));
+                    _s1 = vmlal_s8(_s1, vget_high_s8(_a10), vget_high_s8(_b0));
+                    _s1 = vmlal_s8(_s1, vget_low_s8(_a11), vget_low_s8(_b1));
+                    _s1 = vmlal_s8(_s1, vget_high_s8(_a11), vget_high_s8(_b1));
+                    int32x4_t _dot1 = vpaddlq_s16(_s1);
+#endif
+                    _sum1 = vmlaq_n_s32(_sum1, _dot1, scales[0]);
+                    sum_m1 += sums1[kk / 32] * scales[1];
+                    scales += 2;
+                    ptr += 16;
+                }
+#if __aarch64__
+                const int sum_d0 = vaddvq_s32(_sum0);
+                const int sum_d1 = vaddvq_s32(_sum1);
+#else
+                int32x2_t _s0 = vadd_s32(vget_low_s32(_sum0), vget_high_s32(_sum0));
+                const int sum_d0 = vget_lane_s32(vpadd_s32(_s0, _s0), 0);
+                int32x2_t _s1 = vadd_s32(vget_low_s32(_sum1), vget_high_s32(_sum1));
+                const int sum_d1 = vget_lane_s32(vpadd_s32(_s1, _s1), 0);
+#endif
+                sum[0] += (sum_d0 * descales[0] - sum_m0 * descales[1]) * *pA_descales0++;
+                pA0 += max_kk;
+                sums0 += max_kk / 32;
+                sum[1] += (sum_d1 * descales[0] - sum_m1 * descales[1]) * *pA_descales1++;
+                pA1 += max_kk;
+                sums1 += max_kk / 32;
+                descales += 2;
+            }
+        }
+        else
+        {
+            const signed char* scales = B_rel_scales.row<const signed char>(j);
+            for (int k = 0; k < K; k += 256)
+            {
+                const int max_kk = std::min(K - k, 256);
+                int32x4_t _sum0 = vdupq_n_s32(0);
+                int32x4_t _sum1 = vdupq_n_s32(0);
+                for (int kk = 0; kk < max_kk; kk += 16)
+                {
+                    signed char b[16];
+                    unpack_int6x16(ptr, b);
+                    int8x16_t _b = vld1q_s8(b);
+                    const int scale = *scales++;
+                    int8x16_t _a0 = vld1q_s8(pA0 + kk);
+#if __ARM_FEATURE_DOTPROD
+                    int32x4_t _dot0 = vdotq_s32(vdupq_n_s32(0), _a0, _b);
+#else
+                    int16x8_t _s0 = vmull_s8(vget_low_s8(_a0), vget_low_s8(_b));
+                    _s0 = vmlal_s8(_s0, vget_high_s8(_a0), vget_high_s8(_b));
+                    int32x4_t _dot0 = vpaddlq_s16(_s0);
+#endif
+                    _sum0 = vmlaq_n_s32(_sum0, _dot0, scale);
+                    int8x16_t _a1 = vld1q_s8(pA1 + kk);
+#if __ARM_FEATURE_DOTPROD
+                    int32x4_t _dot1 = vdotq_s32(vdupq_n_s32(0), _a1, _b);
+#else
+                    int16x8_t _s1 = vmull_s8(vget_low_s8(_a1), vget_low_s8(_b));
+                    _s1 = vmlal_s8(_s1, vget_high_s8(_a1), vget_high_s8(_b));
+                    int32x4_t _dot1 = vpaddlq_s16(_s1);
+#endif
+                    _sum1 = vmlaq_n_s32(_sum1, _dot1, scale);
+                    ptr += 12;
+                }
+#if __aarch64__
+                const int sum_d0 = vaddvq_s32(_sum0);
+                const int sum_d1 = vaddvq_s32(_sum1);
+#else
+                int32x2_t _s0 = vadd_s32(vget_low_s32(_sum0), vget_high_s32(_sum0));
+                const int sum_d0 = vget_lane_s32(vpadd_s32(_s0, _s0), 0);
+                int32x2_t _s1 = vadd_s32(vget_low_s32(_sum1), vget_high_s32(_sum1));
+                const int sum_d1 = vget_lane_s32(vpadd_s32(_s1, _s1), 0);
+#endif
+                sum[0] += sum_d0 * descales[0] * *pA_descales0++;
+                pA0 += max_kk;
+                sum[1] += sum_d1 * descales[0] * *pA_descales1++;
+                pA1 += max_kk;
+                descales++;
+            }
+        }
+
+        unpack_output_k_quant_int8(sum, C, top_blob, broadcast_type_C, i, 2, j, output_transpose, alpha, beta);
+    }
+#endif // __ARM_NEON
+    for (; i < M; i++)
+    {
+        const float* descales = B_descales.row(j);
+        const unsigned char* ptr = B.row<const unsigned char>(j);
+        const signed char* pA = A_int8.row<const signed char>(i);
+        const float* pA_descales = A_descales.row(i);
+        float sum[1] = {0.f};
+
+        if (weight_bits == 4)
+        {
+            const unsigned char* scales = B_rel_scales.row<const unsigned char>(j);
+            const int* sums = A_sums.row<const int>(i);
+            for (int k = 0; k < K; k += 256)
+            {
+                const int max_kk = std::min(K - k, 256);
+
+                // apply the two shared multipliers once per superblock
 #if __ARM_NEON
 #if __ARM_FEATURE_DOTPROD
-                        int32x4_t _sum = vdupq_n_s32(0);
+                int32x4_t _sum = vdupq_n_s32(0);
 #else
-                        int sum_d = 0;
+                int sum_d = 0;
 #endif // __ARM_FEATURE_DOTPROD
-                        int sum_m = 0;
-                        for (int kk = 0; kk < max_kk; kk += 32)
-                        {
-                            signed char b[32];
-                            uint8x16_t _p = vld1q_u8(ptr);
-                            uint8x16_t _lo = vandq_u8(_p, vdupq_n_u8(15));
-                            uint8x16_t _hi = vshrq_n_u8(_p, 4);
-                            uint8x16x2_t _b = vzipq_u8(_lo, _hi);
-                            vst1q_u8((unsigned char*)b, _b.val[0]);
-                            vst1q_u8((unsigned char*)b + 16, _b.val[1]);
+                int sum_m = 0;
+                for (int kk = 0; kk < max_kk; kk += 32)
+                {
+                    signed char b[32];
+                    uint8x16_t _p = vld1q_u8(ptr);
+                    uint8x16_t _lo = vandq_u8(_p, vdupq_n_u8(15));
+                    uint8x16_t _hi = vshrq_n_u8(_p, 4);
+                    uint8x16x2_t _b = vzipq_u8(_lo, _hi);
+                    vst1q_u8((unsigned char*)b, _b.val[0]);
+                    vst1q_u8((unsigned char*)b + 16, _b.val[1]);
 #if __ARM_FEATURE_DOTPROD
-                            int32x4_t _dot = vdotq_s32(vdupq_n_s32(0), vld1q_s8(pA + kk), vld1q_s8(b));
-                            _dot = vdotq_s32(_dot, vld1q_s8(pA + kk + 16), vld1q_s8(b + 16));
-                            _sum = vmlaq_n_s32(_sum, _dot, scales[0]);
+                    int32x4_t _dot = vdotq_s32(vdupq_n_s32(0), vld1q_s8(pA + kk), vld1q_s8(b));
+                    _dot = vdotq_s32(_dot, vld1q_s8(pA + kk + 16), vld1q_s8(b + 16));
+                    _sum = vmlaq_n_s32(_sum, _dot, scales[0]);
 #else
-                            sum_d += dot_k_quant_int8(pA + kk, b, 32) * scales[0];
+                    sum_d += dot_k_quant_int8(pA + kk, b, 32) * scales[0];
 #endif // __ARM_FEATURE_DOTPROD
-                            sum_m += sums[kk / 32] * scales[1];
-                            scales += 2;
-                            ptr += 16;
-                        }
+                    sum_m += sums[kk / 32] * scales[1];
+                    scales += 2;
+                    ptr += 16;
+                }
 #if __ARM_FEATURE_DOTPROD
 #if __aarch64__
-                        const int sum_d = vaddvq_s32(_sum);
+                const int sum_d = vaddvq_s32(_sum);
 #else
-                        int32x2_t _s = vadd_s32(vget_low_s32(_sum), vget_high_s32(_sum));
-                        const int sum_d = vget_lane_s32(vpadd_s32(_s, _s), 0);
+                int32x2_t _s = vadd_s32(vget_low_s32(_sum), vget_high_s32(_sum));
+                const int sum_d = vget_lane_s32(vpadd_s32(_s, _s), 0);
 #endif
 #endif // __ARM_FEATURE_DOTPROD
 #else
-                        int sum_d = 0;
-                        int sum_m = 0;
-                        for (int kk = 0; kk < max_kk; kk += 32)
-                        {
-                            int dot = 0;
-                            for (int t = 0; t < 16; t++)
-                            {
-                                dot += pA[kk + t * 2] * (ptr[t] & 15);
-                                dot += pA[kk + t * 2 + 1] * (ptr[t] >> 4);
-                            }
-                            sum_d += dot * scales[0];
-                            sum_m += sums[kk / 32] * scales[1];
-                            scales += 2;
-                            ptr += 16;
-                        }
-#endif // __ARM_NEON
-                        sum[0] += (sum_d * descales[0] - sum_m * descales[1]) * *pA_descales++;
-                        descales += 2;
-                        pA += max_kk;
-                        sums += max_kk / 32;
-                    }
-                }
-                else
+                int sum_d = 0;
+                int sum_m = 0;
+                for (int kk = 0; kk < max_kk; kk += 32)
                 {
-                    const signed char* scales = B_rel_scales.row<const signed char>(j);
-                    for (int k = 0; k < K; k += 16)
+                    int dot = 0;
+                    for (int t = 0; t < 16; t++)
                     {
-                        signed char b[16];
-                        unpack_int6x16(ptr, b);
-                        const float d = descales[k / 256] * *scales++;
-                        sum[0] += dot_k_quant_int8(pA + k, b, 16) * d * pA_descales[k / 256];
-                        ptr += 12;
+                        dot += pA[kk + t * 2] * (ptr[t] & 15);
+                        dot += pA[kk + t * 2 + 1] * (ptr[t] >> 4);
                     }
+                    sum_d += dot * scales[0];
+                    sum_m += sums[kk / 32] * scales[1];
+                    scales += 2;
+                    ptr += 16;
                 }
+#endif // __ARM_NEON
+                sum[0] += (sum_d * descales[0] - sum_m * descales[1]) * *pA_descales++;
+                descales += 2;
+                pA += max_kk;
+                sums += max_kk / 32;
             }
-
-            for (int ii = 0; ii < max_ii; ii++)
-            {
-                float c = 0.f;
-                if (broadcast_type_C == 0)
-                    c = C[0];
-                if (broadcast_type_C == 1 || broadcast_type_C == 2)
-                    c = C[i + ii];
-                if (broadcast_type_C == 3)
-                    c = C.row(i + ii)[j];
-                if (broadcast_type_C == 4)
-                    c = C[j];
-
-                const size_t offset = output_transpose ? j * out_hstep + i + ii : (i + ii) * out_hstep + j;
-                top_blob[offset] = (sum[ii] + beta * c) * alpha;
-            }
-            i += max_ii;
         }
-    }
+        else
+        {
+            const signed char* scales = B_rel_scales.row<const signed char>(j);
+            for (int k = 0; k < K; k += 256)
+            {
+                const int max_kk = std::min(K - k, 256);
+#if __ARM_NEON
+                int32x4_t _sum = vdupq_n_s32(0);
+#else
+                int sum_d = 0;
+#endif
+                for (int kk = 0; kk < max_kk; kk += 16)
+                {
+                    signed char b[16];
+                    unpack_int6x16(ptr, b);
+#if __ARM_NEON
+                    int8x16_t _b = vld1q_s8(b);
+                    const int scale = *scales++;
+                    int8x16_t _a = vld1q_s8(pA + kk);
+#if __ARM_FEATURE_DOTPROD
+                    int32x4_t _dot = vdotq_s32(vdupq_n_s32(0), _a, _b);
+#else
+                    int16x8_t _s = vmull_s8(vget_low_s8(_a), vget_low_s8(_b));
+                    _s = vmlal_s8(_s, vget_high_s8(_a), vget_high_s8(_b));
+                    int32x4_t _dot = vpaddlq_s16(_s);
+#endif
+                    _sum = vmlaq_n_s32(_sum, _dot, scale);
+#else
+                    int dot = 0;
+                    for (int t = 0; t < 16; t++)
+                        dot += pA[kk + t] * b[t];
+                    sum_d += dot * *scales++;
+#endif
+                    ptr += 12;
+                }
+#if __ARM_NEON
+#if __aarch64__
+                const int sum_d = vaddvq_s32(_sum);
+#else
+                int32x2_t _s = vadd_s32(vget_low_s32(_sum), vget_high_s32(_sum));
+                const int sum_d = vget_lane_s32(vpadd_s32(_s, _s), 0);
+#endif
+#endif
+                sum[0] += sum_d * descales[0] * *pA_descales++;
+                pA += max_kk;
+                descales++;
+            }
+        }
 
-    return 0;
+        unpack_output_k_quant_int8(sum, C, top_blob, broadcast_type_C, i, 1, j, output_transpose, alpha, beta);
+    }
 }

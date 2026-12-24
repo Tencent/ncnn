@@ -9562,26 +9562,63 @@ int Gemm_arm::create_pipeline_wq_int8(const Option& opt)
     return 0;
 }
 
-static void pack_B_tile_wq_codebook_int8(const Mat& B, const Mat& B_rel_scales, const Mat& codebook, Mat& BT_tile, int j, int max_jj, int K, int group_size)
+static int gemm_BT_arm_k_quant_int8(const Mat& A, const Mat& B, const Mat& B_descales, const Mat& B_rel_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int K, int weight_bits,
+                                    int transA, int output_transpose, float alpha, float beta, const Option& opt)
+{
+#if __ARM_NEON
+    const int packn = 4;
+#else
+    const int packn = 1;
+#endif // __ARM_NEON
+    const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
+    const int N = B.h;
+    const int blocks = (K - 1) / 256 + 1;
+
+    Mat A_int8(K, M, (size_t)1u, opt.workspace_allocator);
+    Mat A_descales(blocks, M, (size_t)4u, opt.workspace_allocator);
+    if (A_int8.empty() || A_descales.empty())
+        return -100;
+
+    Mat A_sums;
+    if (weight_bits == 4)
+    {
+        A_sums.create(K / 32, M, (size_t)4u, opt.workspace_allocator);
+        if (A_sums.empty())
+            return -100;
+    }
+
+    // interleave activation rows and their scales while quantizing each block
+    const int nn_M = (M + packn - 1) / packn;
+    const int nT_A = std::min(opt.num_threads, nn_M);
+    #pragma omp parallel for num_threads(nT_A)
+    for (int pp = 0; pp < nn_M; pp++)
+    {
+        int i = pp * packn;
+        const int iend = std::min(i + packn, M);
+#if __ARM_NEON
+        for (; i + 3 < iend; i += 4)
+            quantize_A_tile_k_quant_int8(A, A_int8, A_descales, A_sums, i, 4, K, transA, weight_bits);
+#endif
+        for (; i < iend; i++)
+            quantize_A_tile_k_quant_int8(A, A_int8, A_descales, A_sums, i, 1, K, transA, weight_bits);
+    }
+
+    const int nT_B = std::min(opt.num_threads, N);
+    #pragma omp parallel for num_threads(nT_B)
+    for (int j = 0; j < N; j++)
+    {
+        gemm_transB_k_quant_int8(A_int8, A_descales, A_sums, B, B_descales, B_rel_scales, C, top_blob, broadcast_type_C, j, M, K, weight_bits, output_transpose, alpha, beta);
+    }
+
+    return 0;
+}
+
+static void pack_B_tile_wq_codebook_int8(const Mat& B, const Mat& B_rel_scales, const Mat& codebook, Mat& BT_tile, int j, int max_jj, int K, int group_size, int step)
 {
 #if __ARM_NEON
     const int packn = 4;
 #else
     const int packn = 2;
-#endif
-
-    int step = 2;
-#if __ARM_FEATURE_DOTPROD
-    step = 4;
-#elif NCNN_RUNTIME_CPU && NCNN_ARM82DOT && __aarch64__
-    if (ncnn::cpu_support_arm_asimddp())
-        step = 4;
-#endif
-#if __ARM_FEATURE_MATMUL_INT8
-    step = 8;
-#elif NCNN_RUNTIME_CPU && NCNN_ARM84I8MM && __aarch64__
-    if (ncnn::cpu_support_arm_i8mm())
-        step = 8;
 #endif
 
     for (int jj = 0; jj < max_jj;)
@@ -9652,6 +9689,20 @@ static int gemm_BT_arm_codebook_int8(const Mat& A, const Mat& B, const Mat& B_de
 
     A_rotated.release();
 
+    int step = 2;
+#if __ARM_FEATURE_DOTPROD
+    step = 4;
+#elif NCNN_RUNTIME_CPU && NCNN_ARM82DOT && __aarch64__
+    if (ncnn::cpu_support_arm_asimddp())
+        step = 4;
+#endif
+#if __ARM_FEATURE_MATMUL_INT8
+    step = 8;
+#elif NCNN_RUNTIME_CPU && NCNN_ARM84I8MM && __aarch64__
+    if (ncnn::cpu_support_arm_i8mm())
+        step = 8;
+#endif
+
     // decode and pack each panel once for all M tiles
     Mat BT(K, TILE_N, nT_B, (size_t)1u, opt.workspace_allocator);
     Mat topT(TILE_M * TILE_N, 1, nT_B, (size_t)4u, opt.workspace_allocator);
@@ -9666,7 +9717,7 @@ static int gemm_BT_arm_codebook_int8(const Mat& A, const Mat& B, const Mat& B_de
         const int tid = get_omp_thread_num();
         Mat BT_tile = BT.channel(tid);
         Mat BT_descales_tile = B_descales.row_range(j, max_jj);
-        pack_B_tile_wq_codebook_int8(B, B_rel_scales, codebook, BT_tile, j, max_jj, K, group_size);
+        pack_B_tile_wq_codebook_int8(B, B_rel_scales, codebook, BT_tile, j, max_jj, K, group_size, step);
 
         Mat topT_tile = topT.channel(tid);
         for (int ppi = 0; ppi < nn_M; ppi++)

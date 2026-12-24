@@ -6267,6 +6267,36 @@ int Gemm_x86::forward_wq_fp32(const std::vector<Mat>& bottom_blobs, std::vector<
     return 0;
 }
 
+static void get_wq_int8_pack_params(int& step, bool& has_a_shift)
+{
+    // match the dot product selected by gemm_transB_packed_tile_wq_int8
+    has_a_shift = false;
+    bool has_signed_dot = false;
+#if __AVX512F__
+#if __AVX512VNNI__
+    has_a_shift = true;
+#elif NCNN_RUNTIME_CPU && NCNN_AVX512VNNI
+    has_a_shift = ncnn::cpu_support_x86_avx512_vnni();
+#endif
+#elif __AVX__
+#if __AVXVNNIINT8__
+    has_signed_dot = true;
+#elif NCNN_RUNTIME_CPU && NCNN_AVXVNNIINT8
+    has_signed_dot = ncnn::cpu_support_x86_avx_vnni_int8();
+#endif
+#if __AVXVNNI__
+    has_a_shift = !has_signed_dot;
+#elif NCNN_RUNTIME_CPU && NCNN_AVXVNNI
+    has_a_shift = !has_signed_dot && ncnn::cpu_support_x86_avx_vnni();
+#endif
+#endif // __AVX512F__
+#if __SSE2__
+    step = has_a_shift || has_signed_dot ? 4 : 2;
+#else
+    step = 1;
+#endif
+}
+
 int Gemm_x86::create_pipeline_wq_int8(const Option& opt)
 {
     const int N = constantN;
@@ -6275,26 +6305,9 @@ int Gemm_x86::create_pipeline_wq_int8(const Option& opt)
     const int block_count = (K - 1) / block_size + 1;
 
     // reserve space for activation shifts in packed int8 and int4 weights
-    bool has_a_shift = false;
-#if __AVX512F__
-#if __AVX512VNNI__
-    has_a_shift = true;
-#elif NCNN_RUNTIME_CPU && NCNN_AVX512VNNI
-    has_a_shift = ncnn::cpu_support_x86_avx512_vnni();
-#endif
-#elif __AVX__
-#if !__AVXVNNIINT8__
-#if __AVXVNNI__
-    has_a_shift = true;
-#elif NCNN_RUNTIME_CPU && NCNN_AVXVNNI
-    has_a_shift = ncnn::cpu_support_x86_avx_vnni();
-#endif
-#if NCNN_RUNTIME_CPU && NCNN_AVXVNNIINT8
-    if (ncnn::cpu_support_x86_avx_vnni_int8())
-        has_a_shift = false;
-#endif
-#endif // !__AVXVNNIINT8__
-#endif // __AVX512F__
+    int step;
+    bool has_a_shift;
+    get_wq_int8_pack_params(step, has_a_shift);
     const int shift_count = has_a_shift && block_size >= 4 ? K / block_size + (K % block_size >= 4) : 0;
     const int BT_hstep = (int)alignSize(B_data.w, 4) + shift_count * 4;
 
@@ -6570,7 +6583,68 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
     return 0;
 }
 
-static void pack_B_tile_wq_codebook_int8(const Mat& B, const Mat& B_rel_scales, const Mat& codebook, Mat& BT_tile, int j, int max_jj, int K, int group_size)
+static int gemm_BT_x86_k_quant_int8(const Mat& A, const Mat& B, const Mat& B_descales, const Mat& B_rel_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int K, int weight_bits,
+                                    int transA, int output_transpose, float alpha, float beta, const Option& opt)
+{
+#if __AVX512F__
+    const int packn = 16;
+#elif __AVX2__
+    const int packn = 8;
+#elif NCNN_RUNTIME_CPU && NCNN_AVX2 && __AVX__
+    const int packn = ncnn::cpu_support_x86_avx2() ? 8 : 1;
+#else
+    const int packn = 1;
+#endif // __AVX512F__
+    const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
+    const int N = B.h;
+    const int blocks = (K - 1) / 256 + 1;
+
+    Mat A_int8(K, M, (size_t)1u, opt.workspace_allocator);
+    Mat A_descales(blocks, M, (size_t)4u, opt.workspace_allocator);
+    if (A_int8.empty() || A_descales.empty())
+        return -100;
+
+    Mat A_sums;
+    if (weight_bits == 4 || (packn > 1 && M >= 4))
+    {
+        A_sums.create(weight_bits == 4 ? K / 32 : K / 16, M, (size_t)4u, opt.workspace_allocator);
+        if (A_sums.empty())
+            return -100;
+    }
+
+    // interleave activation rows and their scales while quantizing each block
+    const int nn_M = (M + packn - 1) / packn;
+    const int nT_A = std::min(opt.num_threads, nn_M);
+    #pragma omp parallel for num_threads(nT_A)
+    for (int pp = 0; pp < nn_M; pp++)
+    {
+        int i = pp * packn;
+        const int iend = std::min(i + packn, M);
+#if __AVX512F__
+        for (; i + 15 < iend; i += 16)
+            quantize_A_tile_k_quant_int8(A, A_int8, A_descales, A_sums, i, 16, K, transA, weight_bits);
+#endif
+#if __AVX__
+        for (; i + 7 < iend; i += 8)
+            quantize_A_tile_k_quant_int8(A, A_int8, A_descales, A_sums, i, 8, K, transA, weight_bits);
+        for (; i + 3 < iend; i += 4)
+            quantize_A_tile_k_quant_int8(A, A_int8, A_descales, A_sums, i, 4, K, transA, weight_bits);
+#endif
+        for (; i < iend; i++)
+            quantize_A_tile_k_quant_int8(A, A_int8, A_descales, A_sums, i, 1, K, transA, weight_bits);
+    }
+
+    const int nT_B = std::min(opt.num_threads, N);
+    #pragma omp parallel for num_threads(nT_B)
+    for (int j = 0; j < N; j++)
+    {
+        gemm_transB_k_quant_int8(A_int8, A_descales, A_sums, B, B_descales, B_rel_scales, C, top_blob, broadcast_type_C, j, M, K, weight_bits, output_transpose, alpha, beta);
+    }
+
+    return 0;
+}
+
+static void pack_B_tile_wq_codebook_int8(const Mat& B, const Mat& B_rel_scales, const Mat& codebook, Mat& BT_tile, int j, int max_jj, int K, int group_size, int step, bool has_a_shift)
 {
 #if __AVX512F__ && (defined(__x86_64__) || defined(_M_X64))
     const int packn = 8;
@@ -6578,33 +6652,6 @@ static void pack_B_tile_wq_codebook_int8(const Mat& B, const Mat& B_rel_scales, 
     const int packn = 4;
 #else
     const int packn = 2;
-#endif
-
-    // match the dot product selected by gemm_transB_packed_tile_wq_int8
-    bool has_a_shift = false;
-    bool has_signed_dot = false;
-#if __AVX512F__
-#if __AVX512VNNI__
-    has_a_shift = true;
-#elif NCNN_RUNTIME_CPU && NCNN_AVX512VNNI
-    has_a_shift = ncnn::cpu_support_x86_avx512_vnni();
-#endif
-#elif __AVX__
-#if __AVXVNNIINT8__
-    has_signed_dot = true;
-#elif NCNN_RUNTIME_CPU && NCNN_AVXVNNIINT8
-    has_signed_dot = ncnn::cpu_support_x86_avx_vnni_int8();
-#endif
-#if __AVXVNNI__
-    has_a_shift = !has_signed_dot;
-#elif NCNN_RUNTIME_CPU && NCNN_AVXVNNI
-    has_a_shift = !has_signed_dot && ncnn::cpu_support_x86_avx_vnni();
-#endif
-#endif // __AVX512F__
-#if __SSE2__
-    const int step = has_a_shift || has_signed_dot ? 4 : 2;
-#else
-    const int step = 1;
 #endif
 
     for (int jj = 0; jj < max_jj;)
@@ -6645,8 +6692,8 @@ static void pack_B_tile_wq_codebook_int8(const Mat& B, const Mat& B_rel_scales, 
                 }
                 else
                 {
-                    for (int t = 0; t < 16; t += 1)
-                        memcpy(outptr + t * n + r * 1, b + t, 1);
+                    for (int t = 0; t < 16; t++)
+                        outptr[t * n + r] = b[t];
                 }
             }
             if (has_a_shift)
@@ -6688,8 +6735,12 @@ static int gemm_BT_x86_codebook_int8(const Mat& A, const Mat& B, const Mat& B_de
 
     A_rotated.release();
 
+    int step;
+    bool has_a_shift;
+    get_wq_int8_pack_params(step, has_a_shift);
+
     // decode and pack each panel once for all M tiles
-    Mat BT(K + 4, TILE_N, nT_B, (size_t)1u, opt.workspace_allocator);
+    Mat BT(K + (has_a_shift ? 4 : 0), TILE_N, nT_B, (size_t)1u, opt.workspace_allocator);
     Mat topT(TILE_M * TILE_N, 1, nT_B, (size_t)4u, opt.workspace_allocator);
     if (BT.empty() || topT.empty())
         return -100;
@@ -6702,7 +6753,7 @@ static int gemm_BT_x86_codebook_int8(const Mat& A, const Mat& B, const Mat& B_de
         const int tid = get_omp_thread_num();
         Mat BT_tile = BT.channel(tid);
         Mat BT_descales_tile = B_descales.row_range(j, max_jj);
-        pack_B_tile_wq_codebook_int8(B, B_rel_scales, codebook, BT_tile, j, max_jj, K, group_size);
+        pack_B_tile_wq_codebook_int8(B, B_rel_scales, codebook, BT_tile, j, max_jj, K, group_size, step, has_a_shift);
 
         Mat topT_tile = topT.channel(tid);
         for (int ppi = 0; ppi < nn_M; ppi++)
