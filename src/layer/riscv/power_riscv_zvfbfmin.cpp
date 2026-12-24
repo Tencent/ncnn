@@ -6,8 +6,7 @@
 #include "riscv_usability.h"
 
 #if __riscv_vector
-#include <riscv_vector.h>
-#include "rvv_mathfun.h"
+#include "power_rvv.h"
 #endif // __riscv_vector
 
 namespace ncnn {
