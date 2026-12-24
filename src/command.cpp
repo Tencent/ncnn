@@ -2150,8 +2150,8 @@ void VkCompute::record_clone(const VkMat& _src, VkImageMat& dst, const Option& o
         // multi-region copies have a constant channel stride
         const size_t alignment = std::max((size_t)4, dst.elemsize);
         if (region_count >= 4 && vkdev->vkCmdCopyMemoryToImageIndirectKHR && src.data->device_address && vkGetPhysicalDeviceFormatProperties2KHR
-            && (vkdev->info.compute_queue_flags() & vkdev->info.queryCopyMemoryIndirectProperties().supportedQueues)
-            && (src.data->device_address + regions[0].bufferOffset) % alignment == 0 && src.cstep * src.elemsize % alignment == 0)
+                && (vkdev->info.compute_queue_flags() & vkdev->info.queryCopyMemoryIndirectProperties().supportedQueues)
+                && (src.data->device_address + regions[0].bufferOffset) % alignment == 0 && src.cstep * src.elemsize % alignment == 0)
         {
             VkFormatProperties3KHR formatProperties3;
             formatProperties3.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3_KHR;
