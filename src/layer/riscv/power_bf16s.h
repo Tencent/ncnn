@@ -34,7 +34,7 @@ static void power_bf16s(Mat& bottom_top_blob, float power, float scale, float sh
             vfloat32m4_t _p = bfloat2float_rvv(__riscv_vle16_v_u16m2(ptr, vl), vl);
             _p = __riscv_vfmul_vf_f32m4(_p, scale, vl);
             _p = __riscv_vfadd_vf_f32m4(_p, shift, vl);
-            _p = pow_ps(_p, __riscv_vfmv_v_f_f32m4(power, vl), vl);
+            _p = power_rvv(_p, power, vl);
             __riscv_vse16_v_u16m2(ptr, float2bfloat_rvv(_p, vl), vl);
             ptr += vl;
             n -= vl;

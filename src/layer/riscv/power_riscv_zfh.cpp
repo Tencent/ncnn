@@ -4,11 +4,7 @@
 #include "power_riscv.h"
 
 #if __riscv_vector
-#include <riscv_vector.h>
-#include "rvv_mathfun.h"
-#if __riscv_zvfh
-#include "rvv_mathfun_fp16s.h"
-#endif
+#include "power_rvv.h"
 #endif // __riscv_vector
 
 namespace ncnn {
@@ -37,7 +33,7 @@ int Power_riscv::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) 
             vfloat32m8_t _p = __riscv_vfwcvt_f_f_v_f32m8(__riscv_vle16_v_f16m4(ptr, vl), vl);
             _p = __riscv_vfmul_vf_f32m8(_p, scale, vl);
             _p = __riscv_vfadd_vf_f32m8(_p, shift, vl);
-            _p = pow_ps(_p, __riscv_vfmv_v_f_f32m8(power, vl), vl);
+            _p = power_rvv(_p, power, vl);
             __riscv_vse16_v_f16m4(ptr, __riscv_vfncvt_f_f_w_f16m4(_p, vl), vl);
 
             ptr += vl;
@@ -81,7 +77,7 @@ int Power_riscv::forward_inplace_fp16sa(Mat& bottom_top_blob, const Option& opt)
             vfloat16m8_t _p = __riscv_vle16_v_f16m8(ptr, vl);
             _p = __riscv_vfmul_vf_f16m8(_p, _scale, vl);
             _p = __riscv_vfadd_vf_f16m8(_p, _shift, vl);
-            _p = pow_ps(_p, __riscv_vfmv_v_f_f16m8(_power, vl), vl);
+            _p = power_rvv(_p, _power, vl);
             __riscv_vse16_v_f16m8(ptr, _p, vl);
 
             ptr += vl;
