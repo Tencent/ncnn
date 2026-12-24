@@ -260,6 +260,8 @@ public:
     uint32_t compute_queue_family_index() const;
     uint32_t transfer_queue_family_index() const;
 
+    VkQueueFlags compute_queue_flags() const;
+    VkQueueFlags transfer_queue_flags() const;
     uint32_t compute_queue_count() const;
     uint32_t transfer_queue_count() const;
 
@@ -267,6 +269,7 @@ public:
     bool unified_compute_transfer_queue() const;
     bool resizable_bar_enabled() const;
     bool support_image_storage() const;
+    bool support_image_copy_indirect(VkFormat format) const;
     bool prefer_shader_local_memory() const;
 
     // subgroup
@@ -335,6 +338,7 @@ public:
     int support_VK_KHR_buffer_device_address() const;
     int support_VK_KHR_create_renderpass2() const;
     int support_VK_KHR_cooperative_matrix() const;
+    int support_VK_KHR_copy_memory_indirect() const;
     int support_VK_KHR_dedicated_allocation() const;
     int support_VK_KHR_descriptor_update_template() const;
     int support_VK_KHR_device_group() const;
@@ -386,6 +390,7 @@ public:
     int support_VK_NV_cooperative_matrix() const;
     int support_VK_NV_cooperative_matrix2() const;
     int support_VK_NV_cooperative_vector() const;
+    int support_VK_NV_copy_memory_indirect() const;
     int support_VK_NV_shader_subgroup_partitioned() const;
     int support_VK_QCOM_cooperative_matrix_conversion() const;
 
@@ -393,6 +398,7 @@ public:
     const void* queryExtensionFeatures() const;
     const VkPhysicalDevice8BitStorageFeaturesKHR& query8BitStorageFeatures() const;
     const VkPhysicalDevice16BitStorageFeaturesKHR& query16BitStorageFeatures() const;
+    const VkPhysicalDeviceBufferDeviceAddressFeaturesKHR& queryBufferDeviceAddressFeatures() const;
     const VkPhysicalDeviceFloat16Int8FeaturesKHR& queryFloat16Int8Features() const;
     const VkPhysicalDeviceSamplerYcbcrConversionFeaturesKHR& querySamplerYcbcrConversionFeatures() const;
     const VkPhysicalDeviceCooperativeMatrixFeaturesKHR& queryCooperativeMatrixFeatures() const;
@@ -401,6 +407,8 @@ public:
     const VkPhysicalDeviceCooperativeMatrix2FeaturesNV& queryCooperativeMatrix2FeaturesNV() const;
     const VkPhysicalDeviceCooperativeVectorFeaturesNV& queryCooperativeVectorFeaturesNV() const;
     const VkPhysicalDeviceCooperativeMatrixConversionFeaturesQCOM& queryCooperativeMatrixConversionFeaturesQCOM() const;
+    const VkPhysicalDeviceCopyMemoryIndirectFeaturesKHR& queryCopyMemoryIndirectFeatures() const;
+    const VkPhysicalDeviceCopyMemoryIndirectFeaturesNV& queryCopyMemoryIndirectFeaturesNV() const;
     const VkPhysicalDeviceMaintenance4FeaturesKHR& queryMaintenance4Features() const;
     const VkPhysicalDeviceRobustness2FeaturesKHR& queryRobustness2Features() const;
     const VkPhysicalDeviceSubgroupSizeControlFeaturesEXT& querySubgroupSizeControlFeatures() const;
@@ -424,10 +432,11 @@ public:
     const void* queryExtensionProperties() const;
     const VkPhysicalDeviceCooperativeMatrix2PropertiesNV& queryCooperativeMatrix2PropertiesNV() const;
     const VkPhysicalDeviceCooperativeVectorPropertiesNV& queryCooperativeVectorPropertiesNV() const;
+    const VkPhysicalDeviceCopyMemoryIndirectPropertiesKHR& queryCopyMemoryIndirectProperties() const;
     const VkPhysicalDeviceDriverPropertiesKHR& queryDriverProperties() const;
     const VkPhysicalDeviceFloatControlsPropertiesKHR& queryFloatControlsProperties() const;
     const VkPhysicalDeviceRobustness2PropertiesKHR& queryRobustness2Properties() const;
-    const VkPhysicalDeviceShaderIntegerDotProductProperties& queryShaderIntegerDotProductProperties() const;
+    const VkPhysicalDeviceShaderIntegerDotProductPropertiesKHR& queryShaderIntegerDotProductProperties() const;
     const VkPhysicalDeviceShaderLongVectorPropertiesEXT& queryShaderLongVectorProperties() const;
     const VkPhysicalDeviceShaderSplitBarrierPropertiesEXT& queryShaderSplitBarrierProperties() const;
     const VkPhysicalDeviceSubgroupProperties& querySubgroupProperties() const;
@@ -536,6 +545,10 @@ public:
     PFN_vkGetBufferOpaqueCaptureAddressKHR vkGetBufferOpaqueCaptureAddressKHR;
     PFN_vkGetDeviceMemoryOpaqueCaptureAddressKHR vkGetDeviceMemoryOpaqueCaptureAddressKHR;
 
+    // VK_KHR_copy_memory_indirect
+    PFN_vkCmdCopyMemoryIndirectKHR vkCmdCopyMemoryIndirectKHR;
+    PFN_vkCmdCopyMemoryToImageIndirectKHR vkCmdCopyMemoryToImageIndirectKHR;
+
     // VK_KHR_descriptor_update_template
     PFN_vkCreateDescriptorUpdateTemplateKHR vkCreateDescriptorUpdateTemplateKHR;
     PFN_vkDestroyDescriptorUpdateTemplateKHR vkDestroyDescriptorUpdateTemplateKHR;
@@ -581,6 +594,9 @@ public:
     // VK_NV_cooperative_vector
     PFN_vkCmdConvertCooperativeVectorMatrixNV vkCmdConvertCooperativeVectorMatrixNV;
     PFN_vkConvertCooperativeVectorMatrixNV vkConvertCooperativeVectorMatrixNV;
+
+    // VK_NV_copy_memory_indirect
+    PFN_vkCmdCopyMemoryIndirectNV vkCmdCopyMemoryIndirectNV;
 
 protected:
     // device extension

@@ -421,6 +421,22 @@ int VkAllocator::invalidate(VkBufferMemory* ptr)
     return 0;
 }
 
+static inline bool use_device_address(const VulkanDevice* vkdev)
+{
+    return vkdev->vkGetBufferDeviceAddressKHR && vkdev->info.queryBufferDeviceAddressFeatures().bufferDeviceAddress
+           && (vkdev->vkCmdCopyMemoryIndirectKHR || vkdev->vkCmdCopyMemoryToImageIndirectKHR || vkdev->vkCmdCopyMemoryIndirectNV);
+}
+
+static VkDeviceAddress get_buffer_device_address(const VulkanDevice* vkdev, VkBuffer buffer)
+{
+    VkBufferDeviceAddressInfoKHR info;
+    info.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO_KHR;
+    info.pNext = 0;
+    info.buffer = buffer;
+
+    return vkdev->vkGetBufferDeviceAddressKHR(vkdev->vkdevice(), &info);
+}
+
 VkBuffer VkAllocator::create_buffer(size_t size, VkBufferUsageFlags usage)
 {
     VkBufferCreateInfo bufferCreateInfo;
@@ -474,11 +490,26 @@ VkBuffer VkAllocator::create_import_host_buffer(size_t size, VkBufferUsageFlags 
 
 VkDeviceMemory VkAllocator::allocate_memory(size_t size, uint32_t memory_type_index)
 {
+    return allocate_memory(size, memory_type_index, 0);
+}
+
+VkDeviceMemory VkAllocator::allocate_memory(size_t size, uint32_t memory_type_index, VkMemoryAllocateFlagsKHR flags)
+{
     VkMemoryAllocateInfo memoryAllocateInfo;
     memoryAllocateInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     memoryAllocateInfo.pNext = 0;
     memoryAllocateInfo.allocationSize = size;
     memoryAllocateInfo.memoryTypeIndex = memory_type_index;
+
+    VkMemoryAllocateFlagsInfoKHR memoryAllocateFlagsInfo;
+    if (flags)
+    {
+        memoryAllocateFlagsInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO_KHR;
+        memoryAllocateFlagsInfo.pNext = 0;
+        memoryAllocateFlagsInfo.flags = flags;
+        memoryAllocateFlagsInfo.deviceMask = 0;
+        memoryAllocateInfo.pNext = &memoryAllocateFlagsInfo;
+    }
 
     VkDeviceMemory memory = 0;
     VkResult ret = vkAllocateMemory(vkdev->vkdevice(), &memoryAllocateInfo, 0, &memory);
@@ -493,6 +524,11 @@ VkDeviceMemory VkAllocator::allocate_memory(size_t size, uint32_t memory_type_in
 
 VkDeviceMemory VkAllocator::allocate_dedicated_memory(size_t size, uint32_t memory_type_index, VkImage image, VkBuffer buffer)
 {
+    return allocate_dedicated_memory(size, memory_type_index, image, buffer, 0);
+}
+
+VkDeviceMemory VkAllocator::allocate_dedicated_memory(size_t size, uint32_t memory_type_index, VkImage image, VkBuffer buffer, VkMemoryAllocateFlagsKHR flags)
+{
     VkMemoryAllocateInfo memoryAllocateInfo;
     memoryAllocateInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     memoryAllocateInfo.pNext = 0;
@@ -505,6 +541,16 @@ VkDeviceMemory VkAllocator::allocate_dedicated_memory(size_t size, uint32_t memo
     memoryDedicatedAllocateInfo.image = image;
     memoryDedicatedAllocateInfo.buffer = buffer;
     memoryAllocateInfo.pNext = &memoryDedicatedAllocateInfo;
+
+    VkMemoryAllocateFlagsInfoKHR memoryAllocateFlagsInfo;
+    if (flags)
+    {
+        memoryAllocateFlagsInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO_KHR;
+        memoryAllocateFlagsInfo.pNext = 0;
+        memoryAllocateFlagsInfo.flags = flags;
+        memoryAllocateFlagsInfo.deviceMask = 0;
+        memoryDedicatedAllocateInfo.pNext = &memoryAllocateFlagsInfo;
+    }
 
     VkDeviceMemory memory = 0;
     VkResult ret = vkAllocateMemory(vkdev->vkdevice(), &memoryAllocateInfo, 0, &memory);
@@ -766,6 +812,7 @@ VkBufferMemory* VkBlobAllocator::fastMalloc(size_t size)
             VkBufferMemory* ptr = new VkBufferMemory;
 
             ptr->buffer = d->buffer_blocks[i]->buffer;
+            ptr->device_address = d->buffer_blocks[i]->device_address;
             ptr->offset = it->first;
             ptr->memory = d->buffer_blocks[i]->memory;
             ptr->capacity = aligned_size;
@@ -798,7 +845,12 @@ VkBufferMemory* VkBlobAllocator::fastMalloc(size_t size)
     // create new block
     VkBufferMemory* block = new VkBufferMemory;
 
-    block->buffer = create_buffer(new_block_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    const VkMemoryAllocateFlagsKHR allocate_flags = use_device_address(vkdev) ? VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT_KHR : 0;
+    if (allocate_flags)
+        usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT_KHR;
+
+    block->buffer = create_buffer(new_block_size, usage);
     block->offset = 0;
 
     // TODO respect VK_KHR_dedicated_allocation ?
@@ -835,7 +887,7 @@ VkBufferMemory* VkBlobAllocator::fastMalloc(size_t size)
         cached = vkdev->is_cached(buffer_memory_type_index);
     }
 
-    block->memory = allocate_memory(memoryRequirements.size, buffer_memory_type_index);
+    block->memory = allocate_memory(memoryRequirements.size, buffer_memory_type_index, allocate_flags);
     if (!block->memory)
     {
         vkDestroyBuffer(vkdev->vkdevice(), block->buffer, 0);
@@ -845,6 +897,7 @@ VkBufferMemory* VkBlobAllocator::fastMalloc(size_t size)
 
     // ignore memoryRequirements.alignment as we always bind at zero offset
     vkBindBufferMemory(vkdev->vkdevice(), block->buffer, block->memory, 0);
+    block->device_address = allocate_flags ? get_buffer_device_address(vkdev, block->buffer) : 0;
 
     block->mapped_ptr = 0;
     if (mappable)
@@ -861,6 +914,7 @@ VkBufferMemory* VkBlobAllocator::fastMalloc(size_t size)
     VkBufferMemory* ptr = new VkBufferMemory;
 
     ptr->buffer = block->buffer;
+    ptr->device_address = block->device_address;
     ptr->offset = 0;
     ptr->memory = block->memory;
     ptr->capacity = aligned_size;
@@ -1421,6 +1475,7 @@ public:
     std::vector<VkDeviceMemory> image_memory_blocks;
     std::vector<VkDeviceMemory> dedicated_image_memory_blocks;
 
+    VkMemoryAllocateFlagsKHR buffer_memory_allocate_flags;
     bool prefer_host_memory;
     bool use_weights_in_disk;
     WeightFile file;
@@ -1484,7 +1539,11 @@ int VkWeightAllocatorPrivate::create_weight_buffer(size_t size, bool host, VkBuf
     if (aligned_size > weight_buffer_size_limit(host))
         return -1;
 
-    *buffer = allocator->create_buffer(aligned_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (buffer_memory_allocate_flags)
+        usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT_KHR;
+
+    *buffer = allocator->create_buffer(aligned_size, usage);
     if (!*buffer)
         return -100;
 
@@ -1571,6 +1630,7 @@ int VkWeightAllocatorPrivate::allocate_cpu_memory(size_t size, size_t memory_lim
 
         VkBufferMemory* block = new VkBufferMemory;
         block->buffer = 0;
+        block->device_address = 0;
         block->offset = 0;
         block->capacity = capacity;
         block->memory = 0;
@@ -1590,6 +1650,7 @@ int VkWeightAllocatorPrivate::allocate_cpu_memory(size_t size, size_t memory_lim
     const VkBufferMemory* block = cpu_memory_blocks.back();
     VkWeightBufferMemory* sub_ptr = new VkWeightBufferMemory;
     sub_ptr->buffer = block->buffer;
+    sub_ptr->device_address = block->device_address;
     sub_ptr->offset = block->capacity - cpu_memory_free;
     sub_ptr->capacity = aligned_size;
     sub_ptr->memory = block->memory;
@@ -1718,7 +1779,7 @@ int VkWeightAllocatorPrivate::allocate_resident(size_t size, int storage_type, V
         if (unified)
             block->storage_type = 0;
 
-        block->memory = allocator->allocate_memory(memoryRequirements.size, block->memory_type_index);
+        block->memory = allocator->allocate_memory(memoryRequirements.size, block->memory_type_index, buffer_memory_allocate_flags);
         if (!block->memory)
         {
             vkDestroyBuffer(vkdev->vkdevice(), block->buffer, 0);
@@ -1732,6 +1793,7 @@ int VkWeightAllocatorPrivate::allocate_resident(size_t size, int storage_type, V
 
         // ignore memoryRequirements.alignment as we always bind at zero offset
         vkBindBufferMemory(vkdev->vkdevice(), block->buffer, block->memory, 0);
+        block->device_address = buffer_memory_allocate_flags ? get_buffer_device_address(vkdev, block->buffer) : 0;
 
         if (vkdev->is_mappable(block->memory_type_index))
         {
@@ -1747,6 +1809,7 @@ int VkWeightAllocatorPrivate::allocate_resident(size_t size, int storage_type, V
     const VkBufferMemory* block = blocks.back();
     VkWeightBufferMemory* sub_ptr = new VkWeightBufferMemory;
     sub_ptr->buffer = block->buffer;
+    sub_ptr->device_address = block->device_address;
     sub_ptr->offset = block->capacity - free_size;
     sub_ptr->capacity = aligned_size;
     sub_ptr->memory = block->memory;
@@ -1791,6 +1854,7 @@ VkWeightAllocator::VkWeightAllocator(const VulkanDevice* _vkdev, bool _prefer_ho
 
     d->block_size = alignSize(preferred_block_size, d->buffer_offset_alignment);
 
+    d->buffer_memory_allocate_flags = use_device_address(vkdev) ? VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT_KHR : 0;
     d->prefer_host_memory = _prefer_host_memory;
     d->use_weights_in_disk = false;
     d->finalized = false;
@@ -2020,6 +2084,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
 
         VkWeightBufferMemory* ptr = new VkWeightBufferMemory;
         ptr->buffer = 0;
+        ptr->device_address = 0;
         ptr->offset = 0;
         ptr->capacity = aligned_size;
         ptr->memory = 0;
@@ -2052,6 +2117,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
             VkBufferMemory* ptr = new VkWeightBufferMemory;
 
             ptr->buffer = d->buffer_blocks[i]->buffer;
+            ptr->device_address = d->buffer_blocks[i]->device_address;
             ptr->offset = block_offset;
             ptr->memory = d->buffer_blocks[i]->memory;
             ptr->capacity = aligned_size;
@@ -2081,6 +2147,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
     // create new block
     VkBufferMemory* block = new VkBufferMemory;
     block->memory = 0;
+    VkMemoryAllocateFlagsKHR allocate_flags = 0;
 
 #if !defined(_WIN32)
     if (d->prefer_host_memory && vkdev->info.support_VK_EXT_external_memory_host())
@@ -2090,7 +2157,12 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
     else
 #endif
     {
-        block->buffer = create_buffer(new_block_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        allocate_flags = d->buffer_memory_allocate_flags;
+        if (allocate_flags)
+            usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT_KHR;
+
+        block->buffer = create_buffer(new_block_size, usage);
     }
     if (!block->buffer)
     {
@@ -2163,7 +2235,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
                 cached = vkdev->is_cached(buffer_memory_type_index);
             }
 
-            block->memory = allocate_dedicated_memory(memoryRequirements2.memoryRequirements.size, buffer_memory_type_index, 0, block->buffer);
+            block->memory = allocate_dedicated_memory(memoryRequirements2.memoryRequirements.size, buffer_memory_type_index, 0, block->buffer, allocate_flags);
             if (!block->memory)
             {
                 vkDestroyBuffer(vkdev->vkdevice(), block->buffer, 0);
@@ -2173,6 +2245,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
 
             // ignore memoryRequirements2.memoryRequirements.alignment as we always bind at zero offset
             vkBindBufferMemory(vkdev->vkdevice(), block->buffer, block->memory, 0);
+            block->device_address = allocate_flags ? get_buffer_device_address(vkdev, block->buffer) : 0;
 
             block->mapped_ptr = 0;
             if (mappable)
@@ -2193,6 +2266,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
             VkBufferMemory* ptr = new VkWeightBufferMemory;
 
             ptr->buffer = block->buffer;
+            ptr->device_address = block->device_address;
             ptr->offset = 0;
             ptr->memory = block->memory;
             ptr->capacity = new_block_size;
@@ -2276,7 +2350,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
                 mappable = vkdev->is_mappable(buffer_memory_type_index);
                 coherent = vkdev->is_coherent(buffer_memory_type_index);
                 cached = vkdev->is_cached(buffer_memory_type_index);
-                block->memory = allocate_memory(memoryRequirements.size, buffer_memory_type_index);
+                block->memory = allocate_memory(memoryRequirements.size, buffer_memory_type_index, allocate_flags);
             }
         }
     }
@@ -2318,7 +2392,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
             cached = vkdev->is_cached(buffer_memory_type_index);
         }
 
-        block->memory = allocate_memory(memoryRequirements.size, buffer_memory_type_index);
+        block->memory = allocate_memory(memoryRequirements.size, buffer_memory_type_index, allocate_flags);
     }
     if (!block->memory)
     {
@@ -2335,6 +2409,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
 
     // ignore memoryRequirements.alignment as we always bind at zero offset
     vkBindBufferMemory(vkdev->vkdevice(), block->buffer, block->memory, 0);
+    block->device_address = allocate_flags ? get_buffer_device_address(vkdev, block->buffer) : 0;
 
     //     NCNN_LOGE("VkWeightAllocator M %p", block->buffer);
 
@@ -2358,6 +2433,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
     VkBufferMemory* ptr = new VkWeightBufferMemory;
 
     ptr->buffer = block->buffer;
+    ptr->device_address = block->device_address;
     ptr->offset = 0;
     ptr->memory = block->memory;
     ptr->capacity = aligned_size;
@@ -2904,7 +2980,17 @@ VkBufferMemory* VkStagingAllocator::fastMalloc(size_t size)
 
     VkBufferMemory* ptr = new VkBufferMemory;
 
-    ptr->buffer = create_buffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    const VkMemoryAllocateFlagsKHR allocate_flags = use_device_address(vkdev) ? VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT_KHR : 0;
+    if (allocate_flags)
+        usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT_KHR | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+
+    ptr->buffer = create_buffer(size, usage);
+    if (!ptr->buffer)
+    {
+        delete ptr;
+        return 0;
+    }
     ptr->offset = 0;
 
     VkMemoryRequirements memoryRequirements;
@@ -2916,7 +3002,14 @@ VkBufferMemory* VkStagingAllocator::fastMalloc(size_t size)
         buffer_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     }
 
-    ptr->memory = allocate_memory(memoryRequirements.size, buffer_memory_type_index);
+    if (buffer_memory_type_index == (uint32_t)-1)
+    {
+        vkDestroyBuffer(vkdev->vkdevice(), ptr->buffer, 0);
+        delete ptr;
+        return 0;
+    }
+
+    ptr->memory = allocate_memory(memoryRequirements.size, buffer_memory_type_index, allocate_flags);
     if (!ptr->memory)
     {
         vkDestroyBuffer(vkdev->vkdevice(), ptr->buffer, 0);
@@ -2925,11 +3018,28 @@ VkBufferMemory* VkStagingAllocator::fastMalloc(size_t size)
     }
 
     // ignore memoryRequirements.alignment as we always bind at zero offset
-    vkBindBufferMemory(vkdev->vkdevice(), ptr->buffer, ptr->memory, 0);
+    VkResult ret = vkBindBufferMemory(vkdev->vkdevice(), ptr->buffer, ptr->memory, 0);
+    if (ret != VK_SUCCESS)
+    {
+        NCNN_LOGE("vkBindBufferMemory failed %d", ret);
+        vkDestroyBuffer(vkdev->vkdevice(), ptr->buffer, 0);
+        vkFreeMemory(vkdev->vkdevice(), ptr->memory, 0);
+        delete ptr;
+        return 0;
+    }
 
+    ptr->device_address = allocate_flags ? get_buffer_device_address(vkdev, ptr->buffer) : 0;
     ptr->capacity = size;
 
-    vkMapMemory(vkdev->vkdevice(), ptr->memory, 0, size, 0, &ptr->mapped_ptr);
+    ret = vkMapMemory(vkdev->vkdevice(), ptr->memory, 0, size, 0, &ptr->mapped_ptr);
+    if (ret != VK_SUCCESS)
+    {
+        NCNN_LOGE("vkMapMemory failed %d", ret);
+        vkDestroyBuffer(vkdev->vkdevice(), ptr->buffer, 0);
+        vkFreeMemory(vkdev->vkdevice(), ptr->memory, 0);
+        delete ptr;
+        return 0;
+    }
 
     ptr->memory_type_index = buffer_memory_type_index;
 
@@ -3023,7 +3133,12 @@ VkBufferMemory* VkWeightStagingAllocator::fastMalloc(size_t size)
 {
     VkBufferMemory* ptr = new VkBufferMemory;
 
-    ptr->buffer = create_buffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    VkBufferUsageFlags usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    const VkMemoryAllocateFlagsKHR allocate_flags = use_device_address(vkdev) ? VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT_KHR : 0;
+    if (allocate_flags)
+        usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT_KHR;
+
+    ptr->buffer = create_buffer(size, usage);
     ptr->offset = 0;
 
     VkMemoryRequirements memoryRequirements;
@@ -3035,7 +3150,7 @@ VkBufferMemory* VkWeightStagingAllocator::fastMalloc(size_t size)
         buffer_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     }
 
-    ptr->memory = allocate_memory(memoryRequirements.size, buffer_memory_type_index);
+    ptr->memory = allocate_memory(memoryRequirements.size, buffer_memory_type_index, allocate_flags);
     if (!ptr->memory)
     {
         vkDestroyBuffer(vkdev->vkdevice(), ptr->buffer, 0);
@@ -3045,6 +3160,7 @@ VkBufferMemory* VkWeightStagingAllocator::fastMalloc(size_t size)
 
     // ignore memoryRequirements.alignment as we always bind at zero offset
     vkBindBufferMemory(vkdev->vkdevice(), ptr->buffer, ptr->memory, 0);
+    ptr->device_address = allocate_flags ? get_buffer_device_address(vkdev, ptr->buffer) : 0;
 
     ptr->capacity = size;
 

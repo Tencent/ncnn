@@ -236,6 +236,9 @@ public:
     // 2 = cpu memory
     // 3 = file mapping
     int storage_type;
+
+    // base address of buffer, zero for buffers without device address usage
+    VkDeviceAddress device_address;
 };
 
 class NCNN_EXPORT VkImageMemory
@@ -302,7 +305,9 @@ protected:
     VkBuffer create_buffer(size_t size, VkBufferUsageFlags usage);
     VkBuffer create_import_host_buffer(size_t size, VkBufferUsageFlags usage);
     VkDeviceMemory allocate_memory(size_t size, uint32_t memory_type_index);
+    VkDeviceMemory allocate_memory(size_t size, uint32_t memory_type_index, VkMemoryAllocateFlagsKHR flags);
     VkDeviceMemory allocate_dedicated_memory(size_t size, uint32_t memory_type_index, VkImage image, VkBuffer buffer);
+    VkDeviceMemory allocate_dedicated_memory(size_t size, uint32_t memory_type_index, VkImage image, VkBuffer buffer, VkMemoryAllocateFlagsKHR flags);
     VkDeviceMemory allocate_import_host_memory(size_t size, uint32_t memory_type_index, void* host_ptr);
 
     VkImage create_image(int width, int height, int depth, VkFormat format, VkImageTiling tiling, VkImageUsageFlags usage);

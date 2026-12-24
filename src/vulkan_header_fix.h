@@ -844,7 +844,7 @@ typedef struct VkAndroidHardwareBufferFormatProperties2ANDROID
     void* pNext;
     VkFormat format;
     uint64_t externalFormat;
-    VkFormatFeatureFlags2 formatFeatures;
+    VkFormatFeatureFlags2KHR formatFeatures;
     VkComponentMapping samplerYcbcrConversionComponents;
     VkSamplerYcbcrModelConversion suggestedYcbcrModel;
     VkSamplerYcbcrRange suggestedYcbcrRange;
@@ -1098,6 +1098,28 @@ typedef struct VkPhysicalDeviceCoherentMemoryFeaturesAMD
 } VkPhysicalDeviceCoherentMemoryFeaturesAMD;
 #endif // VK_AMD_device_coherent_memory
 
+#if !defined(VK_VERSION_1_1) && !defined(VK_KHR_device_group)
+#define VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO     (VkStructureType)1000060000
+#define VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO_KHR VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO
+typedef enum VkMemoryAllocateFlagBits
+{
+    VK_MEMORY_ALLOCATE_DEVICE_MASK_BIT = 0x00000001,
+    VK_MEMORY_ALLOCATE_DEVICE_MASK_BIT_KHR = VK_MEMORY_ALLOCATE_DEVICE_MASK_BIT,
+    VK_MEMORY_ALLOCATE_FLAG_BITS_MAX_ENUM = 0x7FFFFFFF
+} VkMemoryAllocateFlagBits;
+typedef VkFlags VkMemoryAllocateFlags;
+typedef VkMemoryAllocateFlagBits VkMemoryAllocateFlagBitsKHR;
+typedef VkMemoryAllocateFlags VkMemoryAllocateFlagsKHR;
+typedef struct VkMemoryAllocateFlagsInfo
+{
+    VkStructureType sType;
+    const void* pNext;
+    VkMemoryAllocateFlags flags;
+    uint32_t deviceMask;
+} VkMemoryAllocateFlagsInfo;
+typedef VkMemoryAllocateFlagsInfo VkMemoryAllocateFlagsInfoKHR;
+#endif // !VK_VERSION_1_1 && !VK_KHR_device_group
+
 #ifndef VK_KHR_buffer_device_address
 #define VK_KHR_buffer_device_address                                         1
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES     (VkStructureType)1000257000
@@ -1107,8 +1129,8 @@ typedef struct VkPhysicalDeviceCoherentMemoryFeaturesAMD
 #define VK_STRUCTURE_TYPE_DEVICE_MEMORY_OPAQUE_CAPTURE_ADDRESS_INFO          (VkStructureType)1000257004
 #define VK_BUFFER_CREATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT                   (VkBufferCreateFlagBits)0x00020000
 #define VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT                            (VkBufferUsageFlagBits)0x00020000
-#define VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT                                (VkMemoryAllocateFlagBits)0x00000002
-#define VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT                 (VkMemoryAllocateFlagBits)0x00000004
+#define VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT                                (VkMemoryAllocateFlagBitsKHR)0x00000002
+#define VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT                 (VkMemoryAllocateFlagBitsKHR)0x00000004
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES
 #define VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO_KHR                     VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO
 #define VK_STRUCTURE_TYPE_BUFFER_OPAQUE_CAPTURE_ADDRESS_CREATE_INFO_KHR      VK_STRUCTURE_TYPE_BUFFER_OPAQUE_CAPTURE_ADDRESS_CREATE_INFO
@@ -1162,6 +1184,116 @@ typedef PFN_vkGetBufferDeviceAddress PFN_vkGetBufferDeviceAddressKHR;
 typedef PFN_vkGetBufferOpaqueCaptureAddress PFN_vkGetBufferOpaqueCaptureAddressKHR;
 typedef PFN_vkGetDeviceMemoryOpaqueCaptureAddress PFN_vkGetDeviceMemoryOpaqueCaptureAddressKHR;
 #endif // VK_KHR_buffer_device_address
+
+#if !defined(VK_KHR_copy_memory_indirect) && !defined(VK_KHR_device_address_commands)
+typedef struct VkStridedDeviceAddressRangeKHR
+{
+    VkDeviceAddress address;
+    VkDeviceSize size;
+    VkDeviceSize stride;
+} VkStridedDeviceAddressRangeKHR;
+#endif // !VK_KHR_copy_memory_indirect && !VK_KHR_device_address_commands
+
+#ifndef VK_KHR_copy_memory_indirect
+#define VK_KHR_copy_memory_indirect                                           1
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COPY_MEMORY_INDIRECT_FEATURES_KHR   (VkStructureType)1000549000
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COPY_MEMORY_INDIRECT_PROPERTIES_KHR (VkStructureType)1000426001
+#define VK_STRUCTURE_TYPE_COPY_MEMORY_INDIRECT_INFO_KHR                       (VkStructureType)1000549002
+#define VK_STRUCTURE_TYPE_COPY_MEMORY_TO_IMAGE_INDIRECT_INFO_KHR              (VkStructureType)1000549003
+static const VkFormatFeatureFlagBits2KHR VK_FORMAT_FEATURE_2_COPY_IMAGE_INDIRECT_DST_BIT_KHR = 0x800000000000000ULL;
+typedef enum VkAddressCopyFlagBitsKHR
+{
+    VK_ADDRESS_COPY_DEVICE_LOCAL_BIT_KHR = 0x00000001,
+    VK_ADDRESS_COPY_SPARSE_BIT_KHR = 0x00000002,
+    VK_ADDRESS_COPY_PROTECTED_BIT_KHR = 0x00000004,
+    VK_ADDRESS_COPY_FLAG_BITS_MAX_ENUM_KHR = 0x7FFFFFFF
+} VkAddressCopyFlagBitsKHR;
+typedef VkFlags VkAddressCopyFlagsKHR;
+typedef struct VkCopyMemoryIndirectCommandKHR
+{
+    VkDeviceAddress srcAddress;
+    VkDeviceAddress dstAddress;
+    VkDeviceSize size;
+} VkCopyMemoryIndirectCommandKHR;
+typedef struct VkCopyMemoryIndirectInfoKHR
+{
+    VkStructureType sType;
+    const void* pNext;
+    VkAddressCopyFlagsKHR srcCopyFlags;
+    VkAddressCopyFlagsKHR dstCopyFlags;
+    uint32_t copyCount;
+    VkStridedDeviceAddressRangeKHR copyAddressRange;
+} VkCopyMemoryIndirectInfoKHR;
+typedef struct VkCopyMemoryToImageIndirectCommandKHR
+{
+    VkDeviceAddress srcAddress;
+    uint32_t bufferRowLength;
+    uint32_t bufferImageHeight;
+    VkImageSubresourceLayers imageSubresource;
+    VkOffset3D imageOffset;
+    VkExtent3D imageExtent;
+} VkCopyMemoryToImageIndirectCommandKHR;
+typedef struct VkCopyMemoryToImageIndirectInfoKHR
+{
+    VkStructureType sType;
+    const void* pNext;
+    VkAddressCopyFlagsKHR srcCopyFlags;
+    uint32_t copyCount;
+    VkStridedDeviceAddressRangeKHR copyAddressRange;
+    VkImage dstImage;
+    VkImageLayout dstImageLayout;
+    const VkImageSubresourceLayers* pImageSubresources;
+} VkCopyMemoryToImageIndirectInfoKHR;
+typedef struct VkPhysicalDeviceCopyMemoryIndirectFeaturesKHR
+{
+    VkStructureType sType;
+    void* pNext;
+    VkBool32 indirectMemoryCopy;
+    VkBool32 indirectMemoryToImageCopy;
+} VkPhysicalDeviceCopyMemoryIndirectFeaturesKHR;
+typedef struct VkPhysicalDeviceCopyMemoryIndirectPropertiesKHR
+{
+    VkStructureType sType;
+    void* pNext;
+    VkQueueFlags supportedQueues;
+} VkPhysicalDeviceCopyMemoryIndirectPropertiesKHR;
+typedef void(VKAPI_PTR* PFN_vkCmdCopyMemoryIndirectKHR)(VkCommandBuffer commandBuffer, const VkCopyMemoryIndirectInfoKHR* pCopyMemoryIndirectInfo);
+typedef void(VKAPI_PTR* PFN_vkCmdCopyMemoryToImageIndirectKHR)(VkCommandBuffer commandBuffer, const VkCopyMemoryToImageIndirectInfoKHR* pCopyMemoryToImageIndirectInfo);
+#endif // VK_KHR_copy_memory_indirect
+
+#ifndef VK_NV_copy_memory_indirect
+#define VK_NV_copy_memory_indirect                                           1
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COPY_MEMORY_INDIRECT_FEATURES_NV   (VkStructureType)1000426000
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COPY_MEMORY_INDIRECT_PROPERTIES_NV (VkStructureType)1000426001
+typedef struct VkCopyMemoryIndirectCommandNV
+{
+    VkDeviceAddress srcAddress;
+    VkDeviceAddress dstAddress;
+    VkDeviceSize size;
+} VkCopyMemoryIndirectCommandNV;
+typedef struct VkCopyMemoryToImageIndirectCommandNV
+{
+    VkDeviceAddress srcAddress;
+    uint32_t bufferRowLength;
+    uint32_t bufferImageHeight;
+    VkImageSubresourceLayers imageSubresource;
+    VkOffset3D imageOffset;
+    VkExtent3D imageExtent;
+} VkCopyMemoryToImageIndirectCommandNV;
+typedef struct VkPhysicalDeviceCopyMemoryIndirectFeaturesNV
+{
+    VkStructureType sType;
+    void* pNext;
+    VkBool32 indirectCopy;
+} VkPhysicalDeviceCopyMemoryIndirectFeaturesNV;
+typedef struct VkPhysicalDeviceCopyMemoryIndirectPropertiesNV
+{
+    VkStructureType sType;
+    void* pNext;
+    VkQueueFlags supportedQueues;
+} VkPhysicalDeviceCopyMemoryIndirectPropertiesNV;
+typedef void(VKAPI_PTR* PFN_vkCmdCopyMemoryIndirectNV)(VkCommandBuffer commandBuffer, VkDeviceAddress copyBufferAddress, uint32_t copyCount, uint32_t stride);
+#endif // VK_NV_copy_memory_indirect
 
 #ifndef VK_KHR_portability_enumeration
 #define VK_KHR_portability_enumeration 1
@@ -1332,6 +1464,12 @@ typedef struct VkPhysicalDeviceDriverProperties
 typedef VkDriverId VkDriverIdKHR;
 typedef VkConformanceVersion VkConformanceVersionKHR;
 typedef VkPhysicalDeviceDriverProperties VkPhysicalDeviceDriverPropertiesKHR;
+#elif VK_HEADER_VERSION < 193
+#define VK_DRIVER_ID_MESA_TURNIP (VkDriverIdKHR)18
+#ifndef VK_VERSION_1_2
+#define VK_DRIVER_ID_IMAGINATION_PROPRIETARY (VkDriverIdKHR)7
+#define VK_DRIVER_ID_GOOGLE_SWIFTSHADER      (VkDriverIdKHR)10
+#endif // VK_VERSION_1_2
 #endif // VK_KHR_driver_properties
 
 #ifndef VK_EXT_subgroup_size_control
