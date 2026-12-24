@@ -47,6 +47,11 @@ endmacro()
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../src)
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../src/layer)
 
+if(NCNN_BUILD_BENCHMARK AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME test_benchncnn_threads
+        COMMAND ${CMAKE_COMMAND} -DTEST_EXECUTABLE=$<TARGET_FILE:benchncnn> -DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/test_benchncnn_threads.cmake)
+endif()
+
 if(NCNN_PIXEL_AFFINE)
     ncnn_add_test(mat_pixel_affine)
 endif()
