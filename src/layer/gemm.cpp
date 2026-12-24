@@ -1022,6 +1022,7 @@ int Gemm::forward_wq(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top
     const bool need_A_rows = transA || weight_has_input_scale || weight_rotation;
     // int8 weights need no unpacking, so only keep one activation row per thread
     const int nT_A = std::min(M, opt.num_threads);
+    const int nT_B = std::min(N, opt.num_threads);
     const int TILE_M = weight_bits == 8 && (need_A_rows || use_int8) ? nT_A : M;
     Mat A2;
     if (need_A_rows)
@@ -1053,7 +1054,7 @@ int Gemm::forward_wq(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top
     Mat B_int8;
     if (weight_bits != 8)
     {
-        B_int8.create(K, opt.num_threads, (size_t)1u, opt.workspace_allocator);
+        B_int8.create(K, nT_B, (size_t)1u, opt.workspace_allocator);
         if (B_int8.empty())
             return -100;
     }
@@ -1093,7 +1094,7 @@ int Gemm::forward_wq(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top
             }
         }
 
-        #pragma omp parallel for num_threads(opt.num_threads)
+        #pragma omp parallel for num_threads(nT_B)
         for (int j = 0; j < N; j++)
         {
             const signed char* ptrB = B_data.row<const signed char>(j);

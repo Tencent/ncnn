@@ -44,6 +44,30 @@ static inline vint8m1_t load_int4(const unsigned char* ptr, size_t vl)
     return __riscv_vreinterpret_v_u8m1_i8m1(_q);
 }
 
+static inline vint32m1_t load_int8_i32m1(const signed char* ptr, size_t vl)
+{
+#if __riscv_xtheadvector
+    vint8m1_t _a = __riscv_vle8_v_i8m1(ptr, vl);
+    vint16m2_t _a16 = __riscv_vwadd_vx_i16m2(_a, 0, vl);
+    vint32m4_t _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
+    return __riscv_vget_v_i32m4_i32m1(_a32, 0);
+#else
+    return __riscv_vsext_vf4_i32m1(__riscv_vle8_v_i8mf4(ptr, vl), vl);
+#endif // __riscv_xtheadvector
+}
+
+static inline vint32m1_t load_int4_i32m1(const unsigned char* ptr, size_t vl)
+{
+    vint8m1_t _b = load_int4(ptr, vl);
+#if __riscv_xtheadvector
+    vint16m2_t _b16 = __riscv_vwadd_vx_i16m2(_b, 0, vl);
+    vint32m4_t _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
+    return __riscv_vget_v_i32m4_i32m1(_b32, 0);
+#else
+    return __riscv_vsext_vf4_i32m1(__riscv_vlmul_trunc_v_i8m1_i8mf4(_b), vl);
+#endif // __riscv_xtheadvector
+}
+
 #endif // __riscv_vector
 
 // group-major, output-major within each K4/K1 fragment
@@ -342,10 +366,7 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 int kk = 0;
                 for (; kk + 3 < max_kk0; kk += 4)
                 {
-                    vint8m1_t _a8 = __riscv_vle8_v_i8m1(pA, vl);
-                    vint16m2_t _a16 = __riscv_vwadd_vx_i16m2(_a8, 0, vl);
-                    vint32m4_t _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    vint32m1_t _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    vint32m1_t _a = load_int8_i32m1(pA, vl);
                     uint64_t b = load_int4_u64(pB);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, (signed char)b, _a, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, (signed char)(b >> 8), _a, vl);
@@ -358,10 +379,7 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                     pA += packn;
                     pB += 4;
 
-                    _a8 = __riscv_vle8_v_i8m1(pA, vl);
-                    _a16 = __riscv_vwadd_vx_i16m2(_a8, 0, vl);
-                    _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    _a = load_int8_i32m1(pA, vl);
                     b = load_int4_u64(pB);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, (signed char)b, _a, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, (signed char)(b >> 8), _a, vl);
@@ -374,10 +392,7 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                     pA += packn;
                     pB += 4;
 
-                    _a8 = __riscv_vle8_v_i8m1(pA, vl);
-                    _a16 = __riscv_vwadd_vx_i16m2(_a8, 0, vl);
-                    _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    _a = load_int8_i32m1(pA, vl);
                     b = load_int4_u64(pB);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, (signed char)b, _a, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, (signed char)(b >> 8), _a, vl);
@@ -390,10 +405,7 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                     pA += packn;
                     pB += 4;
 
-                    _a8 = __riscv_vle8_v_i8m1(pA, vl);
-                    _a16 = __riscv_vwadd_vx_i16m2(_a8, 0, vl);
-                    _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    _a = load_int8_i32m1(pA, vl);
                     b = load_int4_u64(pB);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, (signed char)b, _a, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, (signed char)(b >> 8), _a, vl);
@@ -408,10 +420,7 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 }
                 for (; kk + 1 < max_kk0; kk += 2)
                 {
-                    vint8m1_t _a8 = __riscv_vle8_v_i8m1(pA, vl);
-                    vint16m2_t _a16 = __riscv_vwadd_vx_i16m2(_a8, 0, vl);
-                    vint32m4_t _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    vint32m1_t _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    vint32m1_t _a = load_int8_i32m1(pA, vl);
                     uint32_t b0 = load_int4_u32(pB);
                     uint32_t b1 = load_int4_u32(pB + 2);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, (signed char)b0, _a, vl);
@@ -425,10 +434,7 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                     pA += packn;
                     pB += 4;
 
-                    _a8 = __riscv_vle8_v_i8m1(pA, vl);
-                    _a16 = __riscv_vwadd_vx_i16m2(_a8, 0, vl);
-                    _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    _a = load_int8_i32m1(pA, vl);
                     b0 = load_int4_u32(pB);
                     b1 = load_int4_u32(pB + 2);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, (signed char)b0, _a, vl);
@@ -444,10 +450,7 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 }
                 for (; kk < max_kk0; kk++)
                 {
-                    vint8m1_t _a8 = __riscv_vle8_v_i8m1(pA, vl);
-                    vint16m2_t _a16 = __riscv_vwadd_vx_i16m2(_a8, 0, vl);
-                    vint32m4_t _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    vint32m1_t _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    vint32m1_t _a = load_int8_i32m1(pA, vl);
                     const uint32_t b0 = load_int4_u32(pB);
                     const uint32_t b1 = load_int4_u32(pB + 2);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, (signed char)b0, _a, vl);
@@ -531,33 +534,25 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 int kk = 0;
                 for (; kk + 3 < max_kk0; kk += 4)
                 {
-                    vint16m2_t _a16 = __riscv_vwadd_vx_i16m2(__riscv_vle8_v_i8m1(pA, vl), 0, vl);
-                    vint32m4_t _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    vint32m1_t _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    vint32m1_t _a = load_int8_i32m1(pA, vl);
                     uint32_t b = load_int4_u32(pB);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, (signed char)b, _a, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, (signed char)(b >> 8), _a, vl);
                     _sum2 = __riscv_vmacc_vx_i32m1(_sum2, (signed char)(b >> 16), _a, vl);
                     _sum3 = __riscv_vmacc_vx_i32m1(_sum3, (signed char)(b >> 24), _a, vl);
-                    _a16 = __riscv_vwadd_vx_i16m2(__riscv_vle8_v_i8m1(pA + packn, vl), 0, vl);
-                    _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    _a = load_int8_i32m1(pA + packn, vl);
                     b = load_int4_u32(pB + 2);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, (signed char)b, _a, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, (signed char)(b >> 8), _a, vl);
                     _sum2 = __riscv_vmacc_vx_i32m1(_sum2, (signed char)(b >> 16), _a, vl);
                     _sum3 = __riscv_vmacc_vx_i32m1(_sum3, (signed char)(b >> 24), _a, vl);
-                    _a16 = __riscv_vwadd_vx_i16m2(__riscv_vle8_v_i8m1(pA + packn * 2, vl), 0, vl);
-                    _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    _a = load_int8_i32m1(pA + packn * 2, vl);
                     b = load_int4_u32(pB + 4);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, (signed char)b, _a, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, (signed char)(b >> 8), _a, vl);
                     _sum2 = __riscv_vmacc_vx_i32m1(_sum2, (signed char)(b >> 16), _a, vl);
                     _sum3 = __riscv_vmacc_vx_i32m1(_sum3, (signed char)(b >> 24), _a, vl);
-                    _a16 = __riscv_vwadd_vx_i16m2(__riscv_vle8_v_i8m1(pA + packn * 3, vl), 0, vl);
-                    _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    _a = load_int8_i32m1(pA + packn * 3, vl);
                     b = load_int4_u32(pB + 6);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, (signed char)b, _a, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, (signed char)(b >> 8), _a, vl);
@@ -568,9 +563,7 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 }
                 for (; kk < max_kk0; kk++)
                 {
-                    vint16m2_t _a16 = __riscv_vwadd_vx_i16m2(__riscv_vle8_v_i8m1(pA, vl), 0, vl);
-                    vint32m4_t _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    vint32m1_t _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    vint32m1_t _a = load_int8_i32m1(pA, vl);
                     const uint32_t b = load_int4_u32(pB);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, (signed char)b, _a, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, (signed char)(b >> 8), _a, vl);
@@ -629,27 +622,19 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 int kk = 0;
                 for (; kk + 3 < max_kk0; kk += 4)
                 {
-                    vint16m2_t _a16 = __riscv_vwadd_vx_i16m2(__riscv_vle8_v_i8m1(pA, vl), 0, vl);
-                    vint32m4_t _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    vint32m1_t _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    vint32m1_t _a = load_int8_i32m1(pA, vl);
                     uint16_t b = load_int4_u16(pB);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, (signed char)b, _a, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, (signed char)(b >> 8), _a, vl);
-                    _a16 = __riscv_vwadd_vx_i16m2(__riscv_vle8_v_i8m1(pA + packn, vl), 0, vl);
-                    _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    _a = load_int8_i32m1(pA + packn, vl);
                     b = load_int4_u16(pB + 1);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, (signed char)b, _a, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, (signed char)(b >> 8), _a, vl);
-                    _a16 = __riscv_vwadd_vx_i16m2(__riscv_vle8_v_i8m1(pA + packn * 2, vl), 0, vl);
-                    _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    _a = load_int8_i32m1(pA + packn * 2, vl);
                     b = load_int4_u16(pB + 2);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, (signed char)b, _a, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, (signed char)(b >> 8), _a, vl);
-                    _a16 = __riscv_vwadd_vx_i16m2(__riscv_vle8_v_i8m1(pA + packn * 3, vl), 0, vl);
-                    _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    _a = load_int8_i32m1(pA + packn * 3, vl);
                     b = load_int4_u16(pB + 3);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, (signed char)b, _a, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, (signed char)(b >> 8), _a, vl);
@@ -658,9 +643,7 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 }
                 for (; kk < max_kk0; kk++)
                 {
-                    vint16m2_t _a16 = __riscv_vwadd_vx_i16m2(__riscv_vle8_v_i8m1(pA, vl), 0, vl);
-                    vint32m4_t _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    vint32m1_t _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    vint32m1_t _a = load_int8_i32m1(pA, vl);
                     const uint16_t b = load_int4_u16(pB);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, (signed char)b, _a, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, (signed char)(b >> 8), _a, vl);
@@ -704,43 +687,29 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 for (; kk + 3 < max_kk0; kk += 4)
                 {
                     const uint32_t b = load_int4_u32(pB);
-                    vint16m2_t _a16 = __riscv_vwadd_vx_i16m2(__riscv_vle8_v_i8m1(pA, vl), 0, vl);
-                    vint32m4_t _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    vint32m1_t _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    vint32m1_t _a = load_int8_i32m1(pA, vl);
                     _sum = __riscv_vmacc_vx_i32m1(_sum, (signed char)b, _a, vl);
-                    _a16 = __riscv_vwadd_vx_i16m2(__riscv_vle8_v_i8m1(pA + packn, vl), 0, vl);
-                    _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    _a = load_int8_i32m1(pA + packn, vl);
                     _sum = __riscv_vmacc_vx_i32m1(_sum, (signed char)(b >> 8), _a, vl);
-                    _a16 = __riscv_vwadd_vx_i16m2(__riscv_vle8_v_i8m1(pA + packn * 2, vl), 0, vl);
-                    _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    _a = load_int8_i32m1(pA + packn * 2, vl);
                     _sum = __riscv_vmacc_vx_i32m1(_sum, (signed char)(b >> 16), _a, vl);
-                    _a16 = __riscv_vwadd_vx_i16m2(__riscv_vle8_v_i8m1(pA + packn * 3, vl), 0, vl);
-                    _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    _a = load_int8_i32m1(pA + packn * 3, vl);
                     _sum = __riscv_vmacc_vx_i32m1(_sum, (signed char)(b >> 24), _a, vl);
                     pA += packn * 4;
                     pB += 2;
                 }
                 for (; kk + 1 < max_kk0; kk += 2)
                 {
-                    vint16m2_t _a16 = __riscv_vwadd_vx_i16m2(__riscv_vle8_v_i8m1(pA, vl), 0, vl);
-                    vint32m4_t _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    vint32m1_t _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    vint32m1_t _a = load_int8_i32m1(pA, vl);
                     _sum = __riscv_vmacc_vx_i32m1(_sum, unpack_int4_high(pB, 0), _a, vl);
-                    _a16 = __riscv_vwadd_vx_i16m2(__riscv_vle8_v_i8m1(pA + packn, vl), 0, vl);
-                    _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    _a = load_int8_i32m1(pA + packn, vl);
                     _sum = __riscv_vmacc_vx_i32m1(_sum, unpack_int4_high(pB, 1), _a, vl);
                     pA += packn * 2;
                     pB++;
                 }
                 for (; kk < max_kk0; kk++)
                 {
-                    vint16m2_t _a16 = __riscv_vwadd_vx_i16m2(__riscv_vle8_v_i8m1(pA, vl), 0, vl);
-                    vint32m4_t _a32 = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
-                    vint32m1_t _a = __riscv_vget_v_i32m4_i32m1(_a32, 0);
+                    vint32m1_t _a = load_int8_i32m1(pA, vl);
                     _sum = __riscv_vmacc_vx_i32m1(_sum, unpack_int4_high(pB, 0), _a, vl);
                     pA += packn;
                     pB++;
@@ -800,24 +769,16 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 int kk = 0;
                 for (; kk + 3 < max_kk0; kk += 4)
                 {
-                    vint16m2_t _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB, vl), 0, vl);
-                    vint32m4_t _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    vint32m1_t _b = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    vint32m1_t _b = load_int4_i32m1(pB, vl);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, pA[0], _b, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, pA[1], _b, vl);
-                    _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB + 4, vl), 0, vl);
-                    _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    _b = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    _b = load_int4_i32m1(pB + 4, vl);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, pA[2], _b, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, pA[3], _b, vl);
-                    _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB + 8, vl), 0, vl);
-                    _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    _b = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    _b = load_int4_i32m1(pB + 8, vl);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, pA[4], _b, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, pA[5], _b, vl);
-                    _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB + 12, vl), 0, vl);
-                    _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    _b = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    _b = load_int4_i32m1(pB + 12, vl);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, pA[6], _b, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, pA[7], _b, vl);
                     pA += 8;
@@ -825,9 +786,7 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 }
                 for (; kk < max_kk0; kk++)
                 {
-                    vint16m2_t _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB, vl), 0, vl);
-                    vint32m4_t _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    vint32m1_t _b = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    vint32m1_t _b = load_int4_i32m1(pB, vl);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, pA[0], _b, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, pA[1], _b, vl);
                     pA += 2;
@@ -880,24 +839,16 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 int kk = 0;
                 for (; kk + 3 < max_kk0; kk += 4)
                 {
-                    vint16m2_t _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB, vl), 0, vl);
-                    vint32m4_t _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    vint32m1_t _b0 = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    vint32m1_t _b0 = load_int4_i32m1(pB, vl);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, pA[0], _b0, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, pA[1], _b0, vl);
-                    _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB + 2, vl), 0, vl);
-                    _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    _b0 = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    _b0 = load_int4_i32m1(pB + 2, vl);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, pA[2], _b0, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, pA[3], _b0, vl);
-                    _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB + 4, vl), 0, vl);
-                    _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    _b0 = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    _b0 = load_int4_i32m1(pB + 4, vl);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, pA[4], _b0, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, pA[5], _b0, vl);
-                    _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB + 6, vl), 0, vl);
-                    _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    _b0 = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    _b0 = load_int4_i32m1(pB + 6, vl);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, pA[6], _b0, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, pA[7], _b0, vl);
                     pA += 8;
@@ -905,9 +856,7 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 }
                 for (; kk < max_kk0; kk++)
                 {
-                    vint16m2_t _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB, vl), 0, vl);
-                    vint32m4_t _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    vint32m1_t _b = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    vint32m1_t _b = load_int4_i32m1(pB, vl);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, pA[0], _b, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, pA[1], _b, vl);
                     pA += 2;
@@ -1055,24 +1004,16 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 int kk = 0;
                 for (; kk + 3 < max_kk0; kk += 4)
                 {
-                    vint16m2_t _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB, vl), 0, vl);
-                    vint32m4_t _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    vint32m1_t _b0 = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    vint32m1_t _b0 = load_int4_i32m1(pB, vl);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, pA[0], _b0, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, pA[1], _b0, vl);
-                    _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB + 1, vl), 0, vl);
-                    _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    _b0 = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    _b0 = load_int4_i32m1(pB + 1, vl);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, pA[2], _b0, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, pA[3], _b0, vl);
-                    _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB + 2, vl), 0, vl);
-                    _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    _b0 = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    _b0 = load_int4_i32m1(pB + 2, vl);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, pA[4], _b0, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, pA[5], _b0, vl);
-                    _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB + 3, vl), 0, vl);
-                    _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    _b0 = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    _b0 = load_int4_i32m1(pB + 3, vl);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, pA[6], _b0, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, pA[7], _b0, vl);
                     pA += 8;
@@ -1080,9 +1021,7 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 }
                 for (; kk < max_kk0; kk++)
                 {
-                    vint16m2_t _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB, vl), 0, vl);
-                    vint32m4_t _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    vint32m1_t _b = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    vint32m1_t _b = load_int4_i32m1(pB, vl);
                     _sum0 = __riscv_vmacc_vx_i32m1(_sum0, pA[0], _b, vl);
                     _sum1 = __riscv_vmacc_vx_i32m1(_sum1, pA[1], _b, vl);
                     pA += 2;
@@ -1200,12 +1139,18 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 vint32m4_t _sum1 = __riscv_vmv_v_x_i32m4(0, vl);
                 for (; kk + (int)vl <= max_kk0; kk += (int)vl)
                 {
+#if __riscv_xtheadvector
                     vint16m2_t _a016 = __riscv_vwadd_vx_i16m2(__riscv_vlse8_v_i8m1(pA, 2, vl), 0, vl);
                     vint16m2_t _a116 = __riscv_vwadd_vx_i16m2(__riscv_vlse8_v_i8m1(pA + 1, 2, vl), 0, vl);
                     vint16m2_t _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB, vl), 0, vl);
                     vint32m4_t _a0 = __riscv_vwadd_vx_i32m4(_a016, 0, vl);
                     vint32m4_t _a1 = __riscv_vwadd_vx_i32m4(_a116, 0, vl);
                     vint32m4_t _b = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
+#else
+                    vint32m4_t _a0 = __riscv_vsext_vf4_i32m4(__riscv_vlse8_v_i8m1(pA, 2, vl), vl);
+                    vint32m4_t _a1 = __riscv_vsext_vf4_i32m4(__riscv_vlse8_v_i8m1(pA + 1, 2, vl), vl);
+                    vint32m4_t _b = __riscv_vsext_vf4_i32m4(load_int4(pB, vl), vl);
+#endif // __riscv_xtheadvector
                     _sum0 = __riscv_vmacc_vv_i32m4(_sum0, _a0, _b, vl);
                     _sum1 = __riscv_vmacc_vv_i32m4(_sum1, _a1, _b, vl);
                     pA += vl * 2;
@@ -1301,30 +1246,20 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 int kk = 0;
                 for (; kk + 3 < max_kk0; kk += 4)
                 {
-                    vint16m2_t _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB, vl), 0, vl);
-                    vint32m4_t _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    vint32m1_t _b = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    vint32m1_t _b = load_int4_i32m1(pB, vl);
                     _sum = __riscv_vmacc_vx_i32m1(_sum, pA[0], _b, vl);
-                    _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB + 4, vl), 0, vl);
-                    _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    _b = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    _b = load_int4_i32m1(pB + 4, vl);
                     _sum = __riscv_vmacc_vx_i32m1(_sum, pA[1], _b, vl);
-                    _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB + 8, vl), 0, vl);
-                    _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    _b = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    _b = load_int4_i32m1(pB + 8, vl);
                     _sum = __riscv_vmacc_vx_i32m1(_sum, pA[2], _b, vl);
-                    _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB + 12, vl), 0, vl);
-                    _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    _b = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    _b = load_int4_i32m1(pB + 12, vl);
                     _sum = __riscv_vmacc_vx_i32m1(_sum, pA[3], _b, vl);
                     pA += 4;
                     pB += 16;
                 }
                 for (; kk < max_kk0; kk++)
                 {
-                    vint16m2_t _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB, vl), 0, vl);
-                    vint32m4_t _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    vint32m1_t _b = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    vint32m1_t _b = load_int4_i32m1(pB, vl);
                     _sum = __riscv_vmacc_vx_i32m1(_sum, pA[0], _b, vl);
                     pA++;
                     pB += 4;
@@ -1365,30 +1300,20 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 int kk = 0;
                 for (; kk + 3 < max_kk0; kk += 4)
                 {
-                    vint16m2_t _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB, vl), 0, vl);
-                    vint32m4_t _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    vint32m1_t _b0 = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    vint32m1_t _b0 = load_int4_i32m1(pB, vl);
                     _sum = __riscv_vmacc_vx_i32m1(_sum, pA[0], _b0, vl);
-                    _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB + 2, vl), 0, vl);
-                    _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    _b0 = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    _b0 = load_int4_i32m1(pB + 2, vl);
                     _sum = __riscv_vmacc_vx_i32m1(_sum, pA[1], _b0, vl);
-                    _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB + 4, vl), 0, vl);
-                    _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    _b0 = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    _b0 = load_int4_i32m1(pB + 4, vl);
                     _sum = __riscv_vmacc_vx_i32m1(_sum, pA[2], _b0, vl);
-                    _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB + 6, vl), 0, vl);
-                    _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    _b0 = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    _b0 = load_int4_i32m1(pB + 6, vl);
                     _sum = __riscv_vmacc_vx_i32m1(_sum, pA[3], _b0, vl);
                     pA += 4;
                     pB += 8;
                 }
                 for (; kk < max_kk0; kk++)
                 {
-                    vint16m2_t _b16 = __riscv_vwadd_vx_i16m2(load_int4(pB, vl), 0, vl);
-                    vint32m4_t _b32 = __riscv_vwadd_vx_i32m4(_b16, 0, vl);
-                    vint32m1_t _b = __riscv_vget_v_i32m4_i32m1(_b32, 0);
+                    vint32m1_t _b = load_int4_i32m1(pB, vl);
                     _sum = __riscv_vmacc_vx_i32m1(_sum, pA[0], _b, vl);
                     pA++;
                     pB += 2;
@@ -1504,15 +1429,21 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 vint32m4_t _sum1 = __riscv_vmv_v_x_i32m4(0, vl);
                 for (; kk + (int)vl <= max_kk0; kk += (int)vl)
                 {
-                    vint16m2_t _a16 = __riscv_vwadd_vx_i16m2(__riscv_vle8_v_i8m1(pA, vl), 0, vl);
                     vuint8m1_t _q = __riscv_vle8_v_u8m1(pB, vl);
                     vuint8m1_t _q0 = __riscv_vsll_vx_u8m1(_q, 4, vl);
                     vuint8m1_t _q1 = __riscv_vand_vx_u8m1(_q, 0xf0, vl);
+#if __riscv_xtheadvector
+                    vint16m2_t _a16 = __riscv_vwadd_vx_i16m2(__riscv_vle8_v_i8m1(pA, vl), 0, vl);
                     vint16m2_t _b016 = __riscv_vwadd_vx_i16m2(__riscv_vreinterpret_v_u8m1_i8m1(_q0), 0, vl);
                     vint16m2_t _b116 = __riscv_vwadd_vx_i16m2(__riscv_vreinterpret_v_u8m1_i8m1(_q1), 0, vl);
                     vint32m4_t _a = __riscv_vwadd_vx_i32m4(_a16, 0, vl);
                     vint32m4_t _b0 = __riscv_vwadd_vx_i32m4(_b016, 0, vl);
                     vint32m4_t _b1 = __riscv_vwadd_vx_i32m4(_b116, 0, vl);
+#else
+                    vint32m4_t _a = __riscv_vsext_vf4_i32m4(__riscv_vle8_v_i8m1(pA, vl), vl);
+                    vint32m4_t _b0 = __riscv_vsext_vf4_i32m4(__riscv_vreinterpret_v_u8m1_i8m1(_q0), vl);
+                    vint32m4_t _b1 = __riscv_vsext_vf4_i32m4(__riscv_vreinterpret_v_u8m1_i8m1(_q1), vl);
+#endif // __riscv_xtheadvector
                     _sum0 = __riscv_vmacc_vv_i32m4(_sum0, _a, _b0, vl);
                     _sum1 = __riscv_vmacc_vv_i32m4(_sum1, _a, _b1, vl);
                     pA += vl;
