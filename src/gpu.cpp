@@ -352,6 +352,8 @@ public:
     bool unified_compute_transfer_queue;
     bool resizable_bar_enabled;
     bool support_image_storage;
+    int image_copy_indirect_format_count;
+    VkFormat image_copy_indirect_formats[4];
     bool prefer_shader_local_memory;
 
     // bug is not feature
@@ -1056,10 +1058,11 @@ int GpuInfoPrivate::query_extensions()
     if (!support_VK_VERSION_1_2)
     {
         support_VK_EXT_shader_long_vector = 0;
-        if (!support_VK_KHR_get_physical_device_properties2 || !support_VK_KHR_buffer_device_address)
+        if (!support_VK_KHR_buffer_device_address || (!support_VK_KHR_get_physical_device_properties2 && g_instance.instance_api_version < VK_MAKE_VERSION(1, 1, 0)))
+        {
             support_VK_KHR_copy_memory_indirect = 0;
-        if (!support_VK_KHR_buffer_device_address)
             support_VK_NV_copy_memory_indirect = 0;
+        }
     }
 
     if (!support_VK_KHR_surface)
@@ -1772,6 +1775,31 @@ void GpuInfoPrivate::query_extension_properties()
         querySubgroupSizeControlProperties.maxComputeWorkgroupSubgroups = std::max(physicalDeviceProperties.limits.maxComputeWorkGroupInvocations / querySubgroupProperties.subgroupSize, 1u);
     }
 
+    // query indirect copy support for the formats used by VkImageMat
+    image_copy_indirect_format_count = 0;
+    if (queryCopyMemoryIndirectFeatures.indirectMemoryToImageCopy && queryBufferDeviceAddressFeatures.bufferDeviceAddress && vkGetPhysicalDeviceFormatProperties2KHR)
+    {
+        const VkFormat formats[4] = {VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT};
+        for (int i = 0; i < 4; i++)
+        {
+            VkFormatProperties3KHR formatProperties3;
+            formatProperties3.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3_KHR;
+            formatProperties3.pNext = 0;
+            formatProperties3.linearTilingFeatures = 0;
+            formatProperties3.optimalTilingFeatures = 0;
+            formatProperties3.bufferFeatures = 0;
+
+            VkFormatProperties2KHR formatProperties2;
+            formatProperties2.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2_KHR;
+            formatProperties2.pNext = &formatProperties3;
+            vkGetPhysicalDeviceFormatProperties2KHR(physicalDevice, formats[i], &formatProperties2);
+
+            const VkFormatFeatureFlags2KHR features = VK_FORMAT_FEATURE_2_COPY_IMAGE_INDIRECT_DST_BIT_KHR | VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT_KHR;
+            if ((formatProperties3.optimalTilingFeatures & features) == features)
+                image_copy_indirect_formats[image_copy_indirect_format_count++] = formats[i];
+        }
+    }
+
     // query supported cooperative matrix types and operations
     queryCooperativeMatrixSubProperties.clear();
     queryCooperativeMatrixSubPropertiesNV.clear();
@@ -2297,6 +2325,17 @@ bool GpuInfo::resizable_bar_enabled() const
 bool GpuInfo::support_image_storage() const
 {
     return d->support_image_storage;
+}
+
+bool GpuInfo::support_image_copy_indirect(VkFormat format) const
+{
+    for (int i = 0; i < d->image_copy_indirect_format_count; i++)
+    {
+        if (d->image_copy_indirect_formats[i] == format)
+            return true;
+    }
+
+    return false;
 }
 
 bool GpuInfo::prefer_shader_local_memory() const

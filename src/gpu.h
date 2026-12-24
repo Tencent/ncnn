@@ -269,6 +269,7 @@ public:
     bool unified_compute_transfer_queue() const;
     bool resizable_bar_enabled() const;
     bool support_image_storage() const;
+    bool support_image_copy_indirect(VkFormat format) const;
     bool prefer_shader_local_memory() const;
 
     // subgroup

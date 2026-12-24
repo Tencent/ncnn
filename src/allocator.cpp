@@ -493,7 +493,7 @@ VkDeviceMemory VkAllocator::allocate_memory(size_t size, uint32_t memory_type_in
     return allocate_memory(size, memory_type_index, 0);
 }
 
-VkDeviceMemory VkAllocator::allocate_memory(size_t size, uint32_t memory_type_index, VkMemoryAllocateFlags flags)
+VkDeviceMemory VkAllocator::allocate_memory(size_t size, uint32_t memory_type_index, VkMemoryAllocateFlagsKHR flags)
 {
     VkMemoryAllocateInfo memoryAllocateInfo;
     memoryAllocateInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
@@ -524,6 +524,11 @@ VkDeviceMemory VkAllocator::allocate_memory(size_t size, uint32_t memory_type_in
 
 VkDeviceMemory VkAllocator::allocate_dedicated_memory(size_t size, uint32_t memory_type_index, VkImage image, VkBuffer buffer)
 {
+    return allocate_dedicated_memory(size, memory_type_index, image, buffer, 0);
+}
+
+VkDeviceMemory VkAllocator::allocate_dedicated_memory(size_t size, uint32_t memory_type_index, VkImage image, VkBuffer buffer, VkMemoryAllocateFlagsKHR flags)
+{
     VkMemoryAllocateInfo memoryAllocateInfo;
     memoryAllocateInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     memoryAllocateInfo.pNext = 0;
@@ -538,11 +543,11 @@ VkDeviceMemory VkAllocator::allocate_dedicated_memory(size_t size, uint32_t memo
     memoryAllocateInfo.pNext = &memoryDedicatedAllocateInfo;
 
     VkMemoryAllocateFlagsInfoKHR memoryAllocateFlagsInfo;
-    if (buffer != 0 && use_device_address(vkdev))
+    if (flags)
     {
         memoryAllocateFlagsInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO_KHR;
         memoryAllocateFlagsInfo.pNext = 0;
-        memoryAllocateFlagsInfo.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT_KHR;
+        memoryAllocateFlagsInfo.flags = flags;
         memoryAllocateFlagsInfo.deviceMask = 0;
         memoryDedicatedAllocateInfo.pNext = &memoryAllocateFlagsInfo;
     }
@@ -841,9 +846,9 @@ VkBufferMemory* VkBlobAllocator::fastMalloc(size_t size)
     VkBufferMemory* block = new VkBufferMemory;
 
     VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    const VkMemoryAllocateFlags allocate_flags = use_device_address(vkdev) ? VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT_KHR : 0;
+    const VkMemoryAllocateFlagsKHR allocate_flags = use_device_address(vkdev) ? VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT_KHR : 0;
     if (allocate_flags)
-        usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+        usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT_KHR;
 
     block->buffer = create_buffer(new_block_size, usage);
     block->offset = 0;
@@ -1470,7 +1475,7 @@ public:
     std::vector<VkDeviceMemory> image_memory_blocks;
     std::vector<VkDeviceMemory> dedicated_image_memory_blocks;
 
-    VkMemoryAllocateFlags buffer_memory_allocate_flags;
+    VkMemoryAllocateFlagsKHR buffer_memory_allocate_flags;
     bool prefer_host_memory;
     bool use_weights_in_disk;
     WeightFile file;
@@ -1536,7 +1541,7 @@ int VkWeightAllocatorPrivate::create_weight_buffer(size_t size, bool host, VkBuf
 
     VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     if (buffer_memory_allocate_flags)
-        usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+        usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT_KHR;
 
     *buffer = allocator->create_buffer(aligned_size, usage);
     if (!*buffer)
@@ -2142,7 +2147,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
     // create new block
     VkBufferMemory* block = new VkBufferMemory;
     block->memory = 0;
-    VkMemoryAllocateFlags allocate_flags = 0;
+    VkMemoryAllocateFlagsKHR allocate_flags = 0;
 
 #if !defined(_WIN32)
     if (d->prefer_host_memory && vkdev->info.support_VK_EXT_external_memory_host())
@@ -2155,7 +2160,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
         VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         allocate_flags = d->buffer_memory_allocate_flags;
         if (allocate_flags)
-            usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+            usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT_KHR;
 
         block->buffer = create_buffer(new_block_size, usage);
     }
@@ -2230,7 +2235,7 @@ VkBufferMemory* VkWeightAllocator::fastMalloc(size_t size)
                 cached = vkdev->is_cached(buffer_memory_type_index);
             }
 
-            block->memory = allocate_dedicated_memory(memoryRequirements2.memoryRequirements.size, buffer_memory_type_index, 0, block->buffer);
+            block->memory = allocate_dedicated_memory(memoryRequirements2.memoryRequirements.size, buffer_memory_type_index, 0, block->buffer, allocate_flags);
             if (!block->memory)
             {
                 vkDestroyBuffer(vkdev->vkdevice(), block->buffer, 0);
@@ -2976,9 +2981,9 @@ VkBufferMemory* VkStagingAllocator::fastMalloc(size_t size)
     VkBufferMemory* ptr = new VkBufferMemory;
 
     VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    const VkMemoryAllocateFlags allocate_flags = use_device_address(vkdev) ? VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT_KHR : 0;
+    const VkMemoryAllocateFlagsKHR allocate_flags = use_device_address(vkdev) ? VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT_KHR : 0;
     if (allocate_flags)
-        usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+        usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT_KHR | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
 
     ptr->buffer = create_buffer(size, usage);
     if (!ptr->buffer)
@@ -3129,9 +3134,9 @@ VkBufferMemory* VkWeightStagingAllocator::fastMalloc(size_t size)
     VkBufferMemory* ptr = new VkBufferMemory;
 
     VkBufferUsageFlags usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    const VkMemoryAllocateFlags allocate_flags = use_device_address(vkdev) ? VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT_KHR : 0;
+    const VkMemoryAllocateFlagsKHR allocate_flags = use_device_address(vkdev) ? VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT_KHR : 0;
     if (allocate_flags)
-        usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+        usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT_KHR;
 
     ptr->buffer = create_buffer(size, usage);
     ptr->offset = 0;
