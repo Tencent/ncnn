@@ -844,7 +844,7 @@ typedef struct VkAndroidHardwareBufferFormatProperties2ANDROID
     void* pNext;
     VkFormat format;
     uint64_t externalFormat;
-    VkFormatFeatureFlags2 formatFeatures;
+    VkFormatFeatureFlags2KHR formatFeatures;
     VkComponentMapping samplerYcbcrConversionComponents;
     VkSamplerYcbcrModelConversion suggestedYcbcrModel;
     VkSamplerYcbcrRange suggestedYcbcrRange;
@@ -877,6 +877,135 @@ typedef VkDescriptorSetLayoutSupport VkDescriptorSetLayoutSupportKHR;
 typedef void(VKAPI_PTR* PFN_vkGetDescriptorSetLayoutSupport)(VkDevice device, const VkDescriptorSetLayoutCreateInfo* pCreateInfo, VkDescriptorSetLayoutSupport* pSupport);
 typedef PFN_vkGetDescriptorSetLayoutSupport PFN_vkGetDescriptorSetLayoutSupportKHR;
 #endif // VK_KHR_maintenance3
+
+#ifndef VK_KHR_synchronization2
+#define VK_KHR_synchronization2                                          1
+#define VK_STRUCTURE_TYPE_MEMORY_BARRIER_2                               (VkStructureType)1000314000
+#define VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2                        (VkStructureType)1000314001
+#define VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2                         (VkStructureType)1000314002
+#define VK_STRUCTURE_TYPE_DEPENDENCY_INFO                                (VkStructureType)1000314003
+#define VK_STRUCTURE_TYPE_SUBMIT_INFO_2                                  (VkStructureType)1000314004
+#define VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO                          (VkStructureType)1000314005
+#define VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO                     (VkStructureType)1000314006
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES     (VkStructureType)1000314007
+#define VK_STRUCTURE_TYPE_MEMORY_BARRIER_2_KHR                           VK_STRUCTURE_TYPE_MEMORY_BARRIER_2
+#define VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2_KHR                    VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2
+#define VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2_KHR                     VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2
+#define VK_STRUCTURE_TYPE_DEPENDENCY_INFO_KHR                            VK_STRUCTURE_TYPE_DEPENDENCY_INFO
+#define VK_STRUCTURE_TYPE_SUBMIT_INFO_2_KHR                              VK_STRUCTURE_TYPE_SUBMIT_INFO_2
+#define VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO_KHR                      VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO
+#define VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO_KHR                 VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES
+typedef VkFlags64 VkPipelineStageFlags2;
+typedef VkPipelineStageFlags2 VkPipelineStageFlags2KHR;
+typedef VkFlags64 VkAccessFlags2;
+typedef VkAccessFlags2 VkAccessFlags2KHR;
+typedef enum VkSubmitFlagBits
+{
+    VK_SUBMIT_PROTECTED_BIT = 0x00000001,
+    VK_SUBMIT_PROTECTED_BIT_KHR = VK_SUBMIT_PROTECTED_BIT,
+    VK_SUBMIT_FLAG_BITS_MAX_ENUM = 0x7FFFFFFF
+} VkSubmitFlagBits;
+typedef VkFlags VkSubmitFlags;
+typedef VkSubmitFlagBits VkSubmitFlagBitsKHR;
+typedef VkSubmitFlags VkSubmitFlagsKHR;
+typedef struct VkMemoryBarrier2
+{
+    VkStructureType sType;
+    const void* pNext;
+    VkPipelineStageFlags2 srcStageMask;
+    VkAccessFlags2 srcAccessMask;
+    VkPipelineStageFlags2 dstStageMask;
+    VkAccessFlags2 dstAccessMask;
+} VkMemoryBarrier2;
+typedef struct VkBufferMemoryBarrier2
+{
+    VkStructureType sType;
+    const void* pNext;
+    VkPipelineStageFlags2 srcStageMask;
+    VkAccessFlags2 srcAccessMask;
+    VkPipelineStageFlags2 dstStageMask;
+    VkAccessFlags2 dstAccessMask;
+    uint32_t srcQueueFamilyIndex;
+    uint32_t dstQueueFamilyIndex;
+    VkBuffer buffer;
+    VkDeviceSize offset;
+    VkDeviceSize size;
+} VkBufferMemoryBarrier2;
+typedef struct VkImageMemoryBarrier2
+{
+    VkStructureType sType;
+    const void* pNext;
+    VkPipelineStageFlags2 srcStageMask;
+    VkAccessFlags2 srcAccessMask;
+    VkPipelineStageFlags2 dstStageMask;
+    VkAccessFlags2 dstAccessMask;
+    VkImageLayout oldLayout;
+    VkImageLayout newLayout;
+    uint32_t srcQueueFamilyIndex;
+    uint32_t dstQueueFamilyIndex;
+    VkImage image;
+    VkImageSubresourceRange subresourceRange;
+} VkImageMemoryBarrier2;
+typedef struct VkDependencyInfo
+{
+    VkStructureType sType;
+    const void* pNext;
+    VkDependencyFlags dependencyFlags;
+    uint32_t memoryBarrierCount;
+    const VkMemoryBarrier2* pMemoryBarriers;
+    uint32_t bufferMemoryBarrierCount;
+    const VkBufferMemoryBarrier2* pBufferMemoryBarriers;
+    uint32_t imageMemoryBarrierCount;
+    const VkImageMemoryBarrier2* pImageMemoryBarriers;
+} VkDependencyInfo;
+typedef struct VkSemaphoreSubmitInfo
+{
+    VkStructureType sType;
+    const void* pNext;
+    VkSemaphore semaphore;
+    uint64_t value;
+    VkPipelineStageFlags2 stageMask;
+    uint32_t deviceIndex;
+} VkSemaphoreSubmitInfo;
+typedef struct VkCommandBufferSubmitInfo
+{
+    VkStructureType sType;
+    const void* pNext;
+    VkCommandBuffer commandBuffer;
+    uint32_t deviceMask;
+} VkCommandBufferSubmitInfo;
+typedef struct VkSubmitInfo2
+{
+    VkStructureType sType;
+    const void* pNext;
+    VkSubmitFlags flags;
+    uint32_t waitSemaphoreInfoCount;
+    const VkSemaphoreSubmitInfo* pWaitSemaphoreInfos;
+    uint32_t commandBufferInfoCount;
+    const VkCommandBufferSubmitInfo* pCommandBufferInfos;
+    uint32_t signalSemaphoreInfoCount;
+    const VkSemaphoreSubmitInfo* pSignalSemaphoreInfos;
+} VkSubmitInfo2;
+typedef struct VkPhysicalDeviceSynchronization2Features
+{
+    VkStructureType sType;
+    void* pNext;
+    VkBool32 synchronization2;
+} VkPhysicalDeviceSynchronization2Features;
+typedef VkMemoryBarrier2 VkMemoryBarrier2KHR;
+typedef VkBufferMemoryBarrier2 VkBufferMemoryBarrier2KHR;
+typedef VkImageMemoryBarrier2 VkImageMemoryBarrier2KHR;
+typedef VkDependencyInfo VkDependencyInfoKHR;
+typedef VkSubmitInfo2 VkSubmitInfo2KHR;
+typedef VkSemaphoreSubmitInfo VkSemaphoreSubmitInfoKHR;
+typedef VkCommandBufferSubmitInfo VkCommandBufferSubmitInfoKHR;
+typedef VkPhysicalDeviceSynchronization2Features VkPhysicalDeviceSynchronization2FeaturesKHR;
+typedef void(VKAPI_PTR* PFN_vkCmdPipelineBarrier2)(VkCommandBuffer commandBuffer, const VkDependencyInfo* pDependencyInfo);
+typedef VkResult(VKAPI_PTR* PFN_vkQueueSubmit2)(VkQueue queue, uint32_t submitCount, const VkSubmitInfo2* pSubmits, VkFence fence);
+typedef PFN_vkCmdPipelineBarrier2 PFN_vkCmdPipelineBarrier2KHR;
+typedef PFN_vkQueueSubmit2 PFN_vkQueueSubmit2KHR;
+#endif // VK_KHR_synchronization2
 
 #ifndef VK_KHR_maintenance4
 #define VK_KHR_maintenance4                                            1
@@ -1332,6 +1461,12 @@ typedef struct VkPhysicalDeviceDriverProperties
 typedef VkDriverId VkDriverIdKHR;
 typedef VkConformanceVersion VkConformanceVersionKHR;
 typedef VkPhysicalDeviceDriverProperties VkPhysicalDeviceDriverPropertiesKHR;
+#elif VK_HEADER_VERSION < 193
+#define VK_DRIVER_ID_MESA_TURNIP (VkDriverIdKHR)18
+#ifndef VK_VERSION_1_2
+#define VK_DRIVER_ID_IMAGINATION_PROPRIETARY (VkDriverIdKHR)7
+#define VK_DRIVER_ID_GOOGLE_SWIFTSHADER      (VkDriverIdKHR)10
+#endif // VK_VERSION_1_2
 #endif // VK_KHR_driver_properties
 
 #ifndef VK_EXT_subgroup_size_control
