@@ -36,6 +36,9 @@ int Slice_mips::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& 
     const int* indices_ptr = indices;
     int positive_axis = axis < 0 ? dims + axis : axis;
 
+    if (positive_axis < 0 || positive_axis >= dims)
+        return -1;
+
     if (dims == 1) // positive_axis == 0
     {
         // slice vector
@@ -572,6 +575,9 @@ int Slice_mips::forward_bf16s_fp16s(const std::vector<Mat>& bottom_blobs, std::v
     const int* slices_ptr = slices;
     const int* indices_ptr = indices;
     int positive_axis = axis < 0 ? dims + axis : axis;
+
+    if (positive_axis < 0 || positive_axis >= dims)
+        return -1;
 
     if (dims == 1) // positive_axis == 0
     {

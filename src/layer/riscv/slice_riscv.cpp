@@ -84,6 +84,9 @@ int Slice_riscv::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
     const int dims = bottom_blob.dims;
     const int positive_axis = axis < 0 ? dims + axis : axis;
 
+    if (positive_axis < 0 || positive_axis >= dims)
+        return -1;
+
     const int w = bottom_blob.w;
     const int h = bottom_blob.h;
     const int d = bottom_blob.d;
