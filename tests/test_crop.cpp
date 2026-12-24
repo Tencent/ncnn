@@ -3,7 +3,9 @@
 
 #include "testutil.h"
 
+#include "datareader.h"
 #include "layer_type.h"
+#include "net.h"
 
 #include <limits.h>
 
@@ -298,12 +300,76 @@ static int test_crop_load_param()
 }
 #endif // NCNN_VALIDATION
 
+static int test_crop_invalid_axis()
+{
+    const ncnn::Mat inputs[] = {ncnn::Mat(8), ncnn::Mat(8, 8), ncnn::Mat(8, 8, 8)};
+    const int axes[][2] = {{-2, 1}, {-3, 2}, {-4, 3}};
+    for (int rank = 0; rank < 3; rank++)
+    {
+        for (int a = 0; a < 2; a++)
+        {
+            for (int cpu = 0; cpu < 2; cpu++)
+            {
+                ncnn::Layer* op = cpu ? ncnn::create_layer_cpu(ncnn::LayerType::Crop) : ncnn::create_layer_naive(ncnn::LayerType::Crop);
+                if (!op)
+                    return -1;
+                ncnn::Mat starts(1), ends(1), crop_axes(1);
+                ((int*)starts)[0] = 1;
+                ((int*)ends)[0] = 3;
+                ((int*)crop_axes)[0] = axes[rank][a];
+                ncnn::ParamDict pd;
+                pd.set(9, starts);
+                pd.set(10, ends);
+                pd.set(11, crop_axes);
+                ncnn::Option opt;
+                ncnn::Mat out;
+                int ret = op->load_param(pd);
+                if (ret == 0)
+                    ret = op->forward(inputs[rank], out, opt);
+                delete op;
+                if (ret != -1 || !out.empty())
+                {
+                    fprintf(stderr, "Crop accepted axis %d for rank %d, cpu=%d, ret=%d\n", axes[rank][a], rank + 1, cpu, ret);
+                    return -1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+#if NCNN_STRING
+static int test_crop_invalid_axis_net()
+{
+    const char* param = "7767517\n2 2\nInput in 0 1 in\nCrop crop 1 1 in out -23309=1,1 -23310=1,3 -23311=1,2\n";
+    ncnn::Net net;
+    ncnn::DataReader dr;
+    if (net.load_param_mem(param) != 0 || net.load_model(dr) != 0)
+        return -1;
+
+    ncnn::Extractor ex = net.create_extractor();
+    if (ex.input("in", RandomMat(8, 8)) != 0)
+        return -1;
+    ncnn::Mat out;
+    if (ex.extract("out", out) != -1 || !out.empty())
+    {
+        fprintf(stderr, "Crop network accepted an out-of-rank axis\n");
+        return -1;
+    }
+    return 0;
+}
+#endif
+
 // the 36-channel cases retain Vulkan pack4 crops; keep all 1d packing cases
 int main()
 {
     SRAND(776757);
 
     return 0
+           || test_crop_invalid_axis()
+#if NCNN_STRING
+           || test_crop_invalid_axis_net()
+#endif
            || test_crop_0(RandomMat(112))
            || test_crop_0(RandomMat(126))
            || test_crop_0(RandomMat(127))
