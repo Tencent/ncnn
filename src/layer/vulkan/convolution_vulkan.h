@@ -59,6 +59,8 @@ public:
     ncnn::Layer* reshape_1x1xw;
     ncnn::Layer* reshape_w;
 
+    bool use_subgroup_gemm;
+
     // cooperative matrix
     bool use_cooperative_matrix;
     int coopmat_M;
