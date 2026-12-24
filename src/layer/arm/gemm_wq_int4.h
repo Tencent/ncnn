@@ -1933,6 +1933,8 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
 #if __ARM_FEATURE_MATMUL_INT8
                 int32x4_t _msum0 = vdupq_n_s32(0);
                 int32x4_t _msum1 = vdupq_n_s32(0);
+#else  // __ARM_FEATURE_MATMUL_INT8
+                int32x4_t _sum1 = vdupq_n_s32(0);
 #endif // __ARM_FEATURE_MATMUL_INT8
                 for (; kk + 7 < max_kk0; kk += 8)
                 {
@@ -1944,13 +1946,15 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                     _msum1 = vmmlaq_s32(_msum1, _a0, _b1);
 #else  // __ARM_FEATURE_MATMUL_INT8
                     _sum0 = vdotq_lane_s32(_sum0, _b0, vget_low_s8(_a0), 0);
-                    _sum0 = vdotq_lane_s32(_sum0, _b1, vget_low_s8(_a0), 1);
+                    _sum1 = vdotq_lane_s32(_sum1, _b1, vget_low_s8(_a0), 1);
 #endif // __ARM_FEATURE_MATMUL_INT8
                     pA += 8;
                     pB += 16;
                 }
 #if __ARM_FEATURE_MATMUL_INT8
                 _sum0 = vcombine_s32(vget_low_s32(_msum0), vget_low_s32(_msum1));
+#else  // __ARM_FEATURE_MATMUL_INT8
+                _sum0 = vaddq_s32(_sum0, _sum1);
 #endif // __ARM_FEATURE_MATMUL_INT8
                 for (; kk + 3 < max_kk0; kk += 4)
                 {

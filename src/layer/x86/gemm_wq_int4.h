@@ -2314,6 +2314,29 @@ static void gemm_transB_packed_tile_wq_int4(const Mat& AT_tile, const Mat& AT_de
                 const int max_kk0 = std::min(max_kk - kk0, block_size);
                 int kk = 0;
 #if __AVX512VNNI__
+                for (; kk + 31 < max_kk0; kk += 32)
+                {
+                    // accumulate two groups of four k values in the two halves
+                    __m512i _a = _mm512_castsi256_si512(_mm256_loadu_si256((const __m256i*)pA));
+                    __m512i _sum0 = _mm512_setzero_si512();
+                    __m512i _sum1 = _mm512_setzero_si512();
+                    for (int t = 0; t < 4; t += 2)
+                    {
+                        __m512i _idx = _mm512_setr_epi32(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1);
+                        __m512i _a0 = _mm512_permutexvar_epi32(_mm512_add_epi32(_idx, _mm512_set1_epi32(t * 2)), _a);
+                        __m512i _a1 = _mm512_permutexvar_epi32(_mm512_add_epi32(_idx, _mm512_set1_epi32(t * 2 + 2)), _a);
+                        __m512i _b0 = _mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i*)pB));
+                        __m512i _b1 = _mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i*)(pB + 32)));
+                        _b0 = _mm512_and_si512(_mm512_or_si512(_mm512_slli_epi16(_b0, 4), _mm512_slli_epi16(_b0, 8)), _mm512_set1_epi8(-16));
+                        _b1 = _mm512_and_si512(_mm512_or_si512(_mm512_slli_epi16(_b1, 4), _mm512_slli_epi16(_b1, 8)), _mm512_set1_epi8(-16));
+                        _sum0 = _mm512_dpbusd_epi32(_sum0, _a0, _b0);
+                        _sum1 = _mm512_dpbusd_epi32(_sum1, _a1, _b1);
+                        pB += 64;
+                    }
+                    _sum0 = _mm512_add_epi32(_sum0, _sum1);
+                    _sum = _mm256_add_epi32(_sum, _mm256_add_epi32(_mm512_castsi512_si256(_sum0), _mm512_extracti32x8_epi32(_sum0, 1)));
+                    pA += 32;
+                }
                 for (; kk + 3 < max_kk0; kk += 4)
                 {
                     __m128i _pA32 = _mm_castps_si128(_mm_load_ss((const float*)pA));

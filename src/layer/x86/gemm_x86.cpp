@@ -5875,28 +5875,26 @@ int Gemm_x86::create_pipeline_wq_fp32(const Option& opt)
     return 0;
 }
 
-static inline void unpack_B_codebook(const unsigned char* ptr, const Mat& rel_scales, const Mat& codebook, signed char* outptr, int j, int k, int size, int group_size)
+static inline void unpack_B_codebook(const unsigned char* ptr, const Mat& rel_scales, const Mat& codebook, signed char* outptr, int j, int k, int group_size)
 {
-    while (size > 0)
+    int g = group_size == 16 ? k / 16 : k / group_size;
+    const int n = std::min(16, group_size);
+    for (int t = 0; t < 16; t += n, g++)
     {
-        const int g = k / group_size;
-        const int n = std::min(size, group_size - k % group_size);
         if (rel_scales.elemsize == 1u)
         {
             const signed char* table = codebook.row<const signed char>(rel_scales.row<const unsigned char>(j)[g]);
-            int i = 0;
 #if __SSSE3__
-            for (; i + 15 < n; i += 16)
+            if (n == 16)
             {
                 __m128i _p = _mm_loadl_epi64((const __m128i*)ptr);
                 __m128i _index = _mm_and_si128(_mm_unpacklo_epi8(_p, _mm_srli_epi16(_p, 4)), _mm_set1_epi8(15));
                 __m128i _table = _mm_load_si128((const __m128i*)table);
                 _mm_storeu_si128((__m128i*)outptr, _mm_shuffle_epi8(_table, _index));
-                ptr += 8;
-                outptr += 16;
+                return;
             }
 #endif
-            for (; i < n; i += 2)
+            for (int i = 0; i < n; i += 2)
             {
                 const int v = *ptr++;
                 *outptr++ = table[v & 15];
@@ -5906,6 +5904,35 @@ static inline void unpack_B_codebook(const unsigned char* ptr, const Mat& rel_sc
         else
         {
             const float scale = rel_scales.row(j)[g];
+#if __AVX__
+            if (n == 16)
+            {
+#if __AVX512F__
+                __m128i _p = _mm_loadl_epi64((const __m128i*)ptr);
+                __m512i _index = _mm512_cvtepu8_epi32(_mm_unpacklo_epi8(_p, _mm_srli_epi16(_p, 4)));
+                __m512 _v = _mm512_permutexvar_ps(_index, _mm512_loadu_ps(codebook));
+                _v = _mm512_mul_ps(_v, _mm512_set1_ps(scale));
+                _v = _mm512_min_ps(_mm512_max_ps(_v, _mm512_set1_ps(-127.f)), _mm512_set1_ps(127.f));
+                __m512i _q = _mm512_cvt_roundps_epi32(_v, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+                _mm_storeu_si128((__m128i*)outptr, _mm512_cvtsepi32_epi8(_q));
+#else  // __AVX512F__
+                __m256 _scale = _mm256_set1_ps(scale);
+                __m256 _v0 = _mm256_mul_ps(_mm256_loadu_ps(codebook), _scale);
+                __m256 _v1 = _mm256_mul_ps(_mm256_loadu_ps((const float*)codebook + 8), _scale);
+                _v0 = _mm256_min_ps(_mm256_max_ps(_v0, _mm256_set1_ps(-127.f)), _mm256_set1_ps(127.f));
+                _v1 = _mm256_min_ps(_mm256_max_ps(_v1, _mm256_set1_ps(-127.f)), _mm256_set1_ps(127.f));
+                __m256i _q0 = _mm256_cvttps_epi32(_mm256_round_ps(_v0, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC));
+                __m256i _q1 = _mm256_cvttps_epi32(_mm256_round_ps(_v1, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC));
+                __m128i _q0s = _mm_packs_epi32(_mm256_castsi256_si128(_q0), _mm256_extractf128_si256(_q0, 1));
+                __m128i _q1s = _mm_packs_epi32(_mm256_castsi256_si128(_q1), _mm256_extractf128_si256(_q1, 1));
+                __m128i _table = _mm_packs_epi16(_q0s, _q1s);
+                __m128i _p = _mm_loadl_epi64((const __m128i*)ptr);
+                __m128i _index = _mm_and_si128(_mm_unpacklo_epi8(_p, _mm_srli_epi16(_p, 4)), _mm_set1_epi8(15));
+                _mm_storeu_si128((__m128i*)outptr, _mm_shuffle_epi8(_table, _index));
+#endif // __AVX512F__
+                return;
+            }
+#endif // __AVX__
             for (int i = 0; i < n; i += 2)
             {
                 const int v = *ptr++;
@@ -5913,66 +5940,126 @@ static inline void unpack_B_codebook(const unsigned char* ptr, const Mat& rel_sc
                 *outptr++ = float2int8_rne(codebook[v >> 4] * scale);
             }
         }
-        k += n;
-        size -= n;
     }
 }
 
-static void dequantize_B_tile_wq(const Mat& B, const Mat& B_descales, const Mat& B_rel_scales, const Mat& codebook, Mat& B_tile, int j, int max_jj, int k, int max_kk, int K, int weight_bits)
+static void dequantize_pack_B_tile_wq(const Mat& B, const Mat& B_descales, const Mat& B_rel_scales, const Mat& codebook, Mat& BT_tile, int j, int max_jj, int k, int max_kk, int K, int weight_bits)
 {
-    for (int jj = 0; jj < max_jj; jj++)
+#if __AVX512F__
+    const int packn = 16;
+#elif __SSE2__
+    const int packn = 12;
+#else
+    const int packn = 2;
+#endif
+
+    const int group_size = K / B_rel_scales.w;
+    float* pp = BT_tile;
+    for (int jj = 0; jj < max_jj;)
     {
-        const unsigned char* ptr = B.row<const unsigned char>(j + jj) + (size_t)k * weight_bits / 8;
-        const float* descales = B_descales.row(j + jj);
-        float* outptr = B_tile.row(jj);
-        if (!codebook.empty())
+        const int remain = std::min(packn, max_jj - jj);
+        const int n = remain == packn ? packn : remain >= 8 ? 8 : remain >= 4 ? 4 : remain >= 2 ? 2 : 1;
+#if __AVX512F__
+        if (n == 16)
         {
-            const int group_size = K / B_rel_scales.w;
-            for (int kk = 0; kk < max_kk; kk += 256)
-            {
-                const int size = std::min(256, max_kk - kk);
-                signed char b[256];
-                unpack_B_codebook(ptr + kk / 2, B_rel_scales, codebook, b, j + jj, k + kk, size, group_size);
-                for (int t = 0; t < size; t++)
-                    outptr[kk + t] = b[t] * descales[0];
-            }
-        }
-        else if (weight_bits == 4)
-        {
-            const unsigned char* scales = B_rel_scales.row<const unsigned char>(j + jj) + k / 16;
-            for (int kk = 0; kk < max_kk; kk += 32)
-            {
-                const int g = (k + kk) / 256;
-                const float d = descales[g * 2] * scales[0];
-                const float m = descales[g * 2 + 1] * scales[1];
-                scales += 2;
-                for (int t = 0; t < 32; t += 2)
-                {
-                    const int v = *ptr++;
-                    outptr[t] = (v & 15) * d - m;
-                    outptr[t + 1] = (v >> 4) * d - m;
-                }
-                outptr += 32;
-            }
-        }
-        else
-        {
-            const signed char* scales = B_rel_scales.row<const signed char>(j + jj) + k / 16;
             for (int kk = 0; kk < max_kk; kk += 16)
             {
-                const float d = descales[(k + kk) / 256] * *scales++;
-                for (int t = 0; t < 16; t += 4)
+                const int k0 = k + kk;
+                __m512 _v[16];
+                for (int r = 0; r < 16; r++)
                 {
-                    const uint32_t v = unpack_int6x4(ptr);
-                    outptr[t] = (signed char)v * d;
-                    outptr[t + 1] = (signed char)(v >> 8) * d;
-                    outptr[t + 2] = (signed char)(v >> 16) * d;
-                    outptr[t + 3] = (signed char)(v >> 24) * d;
-                    ptr += 3;
+                    const int col = j + jj + r;
+                    const unsigned char* ptr = B.row<const unsigned char>(col) + (size_t)k0 * weight_bits / 8;
+                    const float* descales = B_descales.row(col);
+                    if (!codebook.empty())
+                    {
+                        signed char b[16];
+                        unpack_B_codebook(ptr, B_rel_scales, codebook, b, col, k0, group_size);
+                        __m512i _q = _mm512_cvtepi8_epi32(_mm_loadu_si128((const __m128i*)b));
+                        _v[r] = _mm512_mul_ps(_mm512_cvtepi32_ps(_q), _mm512_set1_ps(descales[0]));
+                    }
+                    else if (weight_bits == 4)
+                    {
+                        const unsigned char* scales = B_rel_scales.row<const unsigned char>(col) + k0 / 32 * 2;
+                        const float d = descales[k0 / 256 * 2] * scales[0];
+                        const float m = descales[k0 / 256 * 2 + 1] * scales[1];
+                        __m128i _p = _mm_loadl_epi64((const __m128i*)ptr);
+                        __m128i _b = _mm_and_si128(_mm_unpacklo_epi8(_p, _mm_srli_epi16(_p, 4)), _mm_set1_epi8(15));
+                        _v[r] = _mm512_fmsub_ps(_mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_b)), _mm512_set1_ps(d), _mm512_set1_ps(m));
+                    }
+                    else
+                    {
+                        const float d = descales[k0 / 256] * B_rel_scales.row<const signed char>(col)[k0 / 16];
+                        signed char b[16];
+                        unpack_int6x16(ptr, b);
+                        __m512i _q = _mm512_cvtepi8_epi32(_mm_loadu_si128((const __m128i*)b));
+                        _v[r] = _mm512_mul_ps(_mm512_cvtepi32_ps(_q), _mm512_set1_ps(d));
+                    }
                 }
-                outptr += 16;
+                transpose16x16_ps(_v[0], _v[1], _v[2], _v[3], _v[4], _v[5], _v[6], _v[7], _v[8], _v[9], _v[10], _v[11], _v[12], _v[13], _v[14], _v[15]);
+                for (int t = 0; t < 16; t++)
+                    _mm512_storeu_ps(pp + t * 16, _v[t]);
+
+                pp += 256;
+            }
+            jj += 16;
+            continue;
+        }
+#endif // __AVX512F__
+        for (int r = 0; r < n; r++)
+        {
+            const unsigned char* ptr = B.row<const unsigned char>(j + jj + r) + (size_t)k * weight_bits / 8;
+            const float* descales = B_descales.row(j + jj + r);
+            float* outptr = pp + r;
+            if (!codebook.empty())
+            {
+                for (int kk = 0; kk < max_kk; kk += 16)
+                {
+                    signed char b[16];
+                    unpack_B_codebook(ptr, B_rel_scales, codebook, b, j + jj + r, k + kk, group_size);
+                    for (int t = 0; t < 16; t++)
+                        outptr[t * n] = b[t] * descales[0];
+
+                    ptr += 8;
+                    outptr += 16 * n;
+                }
+            }
+            else if (weight_bits == 4)
+            {
+                const unsigned char* scales = B_rel_scales.row<const unsigned char>(j + jj + r) + k / 16;
+                for (int kk = 0; kk < max_kk; kk += 32)
+                {
+                    const int g = (k + kk) / 256;
+                    const float d = descales[g * 2] * scales[0];
+                    const float m = descales[g * 2 + 1] * scales[1];
+                    scales += 2;
+                    for (int t = 0; t < 32; t += 2)
+                    {
+                        const int v = *ptr++;
+                        outptr[t * n] = (v & 15) * d - m;
+                        outptr[(t + 1) * n] = (v >> 4) * d - m;
+                    }
+                    outptr += 32 * n;
+                }
+            }
+            else
+            {
+                const signed char* scales = B_rel_scales.row<const signed char>(j + jj + r) + k / 16;
+                for (int kk = 0; kk < max_kk; kk += 16)
+                {
+                    const float d = descales[(k + kk) / 256] * *scales++;
+                    signed char b[16];
+                    unpack_int6x16(ptr, b);
+                    for (int t = 0; t < 16; t++)
+                        outptr[t * n] = b[t] * d;
+
+                    ptr += 12;
+                    outptr += 16 * n;
+                }
             }
         }
+        pp += max_kk * n;
+        jj += n;
     }
 }
 
@@ -6005,13 +6092,6 @@ static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_descal
 
     Mat AT((int)(tile_m * tile_k), nn_K, nn_M, (size_t)4u, opt.workspace_allocator);
     Mat BT_dequantized((int)(tile_n * tile_k), 1, nT_B, (size_t)4u, opt.workspace_allocator);
-    Mat B_unpacked;
-    if (!B_rel_scales.empty())
-    {
-        B_unpacked.create(tile_k, (int)tile_n, nT_B, (size_t)4u, opt.workspace_allocator);
-        if (B_unpacked.empty())
-            return -100;
-    }
     if (AT.empty() || BT_dequantized.empty())
         return -100;
 
@@ -6096,9 +6176,7 @@ static int gemm_BT_x86_wq_fp32(const Mat& A, const Mat& BT, const Mat& BT_descal
 
             if (!B_rel_scales.empty())
             {
-                Mat B_tile = B_unpacked.channel(tid);
-                dequantize_B_tile_wq(BT, BT_descales, B_rel_scales, codebook, B_tile, j, max_jj, k, max_kk, K, weight_bits);
-                pack_B_tile(B_tile, BT_tile, 0, max_jj, 0, max_kk);
+                dequantize_pack_B_tile_wq(BT, BT_descales, B_rel_scales, codebook, BT_tile, j, max_jj, k, max_kk, K, weight_bits);
             }
             else if (weight_bits == 4)
                 dequantize_B_tile_int4s(BT, BT_descales, BT_tile, j, max_jj, k, max_kk, block_size);
@@ -6492,14 +6570,100 @@ static int gemm_BT_x86_wq_int8(const Mat& A, const Mat& BT, const Mat& BT_descal
     return 0;
 }
 
+static void pack_B_tile_wq_codebook_int8(const Mat& B, const Mat& B_rel_scales, const Mat& codebook, Mat& BT_tile, int j, int max_jj, int K, int group_size)
+{
+#if __AVX512F__ && (defined(__x86_64__) || defined(_M_X64))
+    const int packn = 8;
+#elif __SSE2__
+    const int packn = 4;
+#else
+    const int packn = 2;
+#endif
+
+    // match the dot product selected by gemm_transB_packed_tile_wq_int8
+    bool has_a_shift = false;
+    bool has_signed_dot = false;
+#if __AVX512F__
+#if __AVX512VNNI__
+    has_a_shift = true;
+#elif NCNN_RUNTIME_CPU && NCNN_AVX512VNNI
+    has_a_shift = ncnn::cpu_support_x86_avx512_vnni();
+#endif
+#elif __AVX__
+#if __AVXVNNIINT8__
+    has_signed_dot = true;
+#elif NCNN_RUNTIME_CPU && NCNN_AVXVNNIINT8
+    has_signed_dot = ncnn::cpu_support_x86_avx_vnni_int8();
+#endif
+#if __AVXVNNI__
+    has_a_shift = !has_signed_dot;
+#elif NCNN_RUNTIME_CPU && NCNN_AVXVNNI
+    has_a_shift = !has_signed_dot && ncnn::cpu_support_x86_avx_vnni();
+#endif
+#endif // __AVX512F__
+#if __SSE2__
+    const int step = has_a_shift || has_signed_dot ? 4 : 2;
+#else
+    const int step = 1;
+#endif
+
+    for (int jj = 0; jj < max_jj;)
+    {
+        const int remain = std::min(packn, max_jj - jj);
+        const int n = remain >= 8 ? 8 : remain >= 4 ? 4 : remain >= 2 ? 2 : 1;
+        signed char* pp = BT_tile.row<signed char>(jj);
+        for (int r = 0; r < n; r++)
+        {
+            const unsigned char* ptr = B.row<const unsigned char>(j + jj + r);
+            int sum = 0;
+            for (int k = 0; k < K; k += 16)
+            {
+                signed char b[16];
+                unpack_B_codebook(ptr, B_rel_scales, codebook, b, j + jj + r, k, group_size);
+                ptr += 8;
+
+                signed char* outptr = pp + k * n;
+                if (has_a_shift)
+                {
+#if __SSSE3__
+                    __m128i _s = _mm_maddubs_epi16(_mm_set1_epi8(1), _mm_loadu_si128((const __m128i*)b));
+                    sum += _mm_reduce_add_epi32(_mm_madd_epi16(_s, _mm_set1_epi16(1)));
+#else
+                    for (int t = 0; t < 16; t++)
+                        sum += b[t];
+#endif
+                }
+                if (step == 4)
+                {
+                    for (int t = 0; t < 16; t += 4)
+                        memcpy(outptr + t * n + r * 4, b + t, 4);
+                }
+                else if (step == 2)
+                {
+                    for (int t = 0; t < 16; t += 2)
+                        memcpy(outptr + t * n + r * 2, b + t, 2);
+                }
+                else
+                {
+                    for (int t = 0; t < 16; t += 1)
+                        memcpy(outptr + t * n + r * 1, b + t, 1);
+                }
+            }
+            if (has_a_shift)
+                ((int*)(pp + K * n))[r] = sum * 127;
+        }
+        jj += n;
+    }
+}
+
 static int gemm_BT_x86_codebook_int8(const Mat& A, const Mat& B, const Mat& B_descales, const Mat& B_rel_scales, const Mat& codebook, const Mat& C, Mat& top_blob, int broadcast_type_C, int K,
                                      int transA, int rotation, int output_transpose, float alpha, float beta, const Option& opt)
 {
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
     const int N = B.h;
     const int group_size = K / B_rel_scales.w;
-    const int TILE_M = 16;
-    const int TILE_N = 16;
+    const int TILE_M = std::min(M, 16);
+    const int TILE_N = std::min(N, 16);
     const int nn_M = (M + TILE_M - 1) / TILE_M;
     const int nn_N = (N + TILE_N - 1) / TILE_N;
     const int nT_A = std::min(opt.num_threads, nn_M);
@@ -6525,11 +6689,9 @@ static int gemm_BT_x86_codebook_int8(const Mat& A, const Mat& B, const Mat& B_de
     A_rotated.release();
 
     // decode and pack each panel once for all M tiles
-    Mat B_int8(K, TILE_N, nT_B, (size_t)1u, opt.workspace_allocator);
     Mat BT(K + 4, TILE_N, nT_B, (size_t)1u, opt.workspace_allocator);
-    Mat BT_descales(1, TILE_N, nT_B, (size_t)4u, opt.workspace_allocator);
     Mat topT(TILE_M * TILE_N, 1, nT_B, (size_t)4u, opt.workspace_allocator);
-    if (B_int8.empty() || BT.empty() || BT_descales.empty() || topT.empty())
+    if (BT.empty() || topT.empty())
         return -100;
 
     #pragma omp parallel for num_threads(nT_B)
@@ -6538,17 +6700,9 @@ static int gemm_BT_x86_codebook_int8(const Mat& A, const Mat& B, const Mat& B_de
         const int j = ppj * TILE_N;
         const int max_jj = std::min(TILE_N, N - j);
         const int tid = get_omp_thread_num();
-        Mat B_tile = B_int8.channel(tid);
-        for (int jj = 0; jj < max_jj; jj++)
-        {
-            const unsigned char* ptr = B.row<const unsigned char>(j + jj);
-            signed char* outptr = B_tile.row<signed char>(jj);
-            unpack_B_codebook(ptr, B_rel_scales, codebook, outptr, j + jj, 0, K, group_size);
-        }
-
         Mat BT_tile = BT.channel(tid);
-        Mat BT_descales_tile = BT_descales.channel(tid);
-        pack_B_tile_wq_int8(B_tile, B_descales.row_range(j, max_jj), BT_tile, BT_descales_tile, 0, max_jj, K, K, 1);
+        Mat BT_descales_tile = B_descales.row_range(j, max_jj);
+        pack_B_tile_wq_codebook_int8(B, B_rel_scales, codebook, BT_tile, j, max_jj, K, group_size);
 
         Mat topT_tile = topT.channel(tid);
         for (int ppi = 0; ppi < nn_M; ppi++)
@@ -6561,77 +6715,6 @@ static int gemm_BT_x86_codebook_int8(const Mat& A, const Mat& B, const Mat& B_de
             unpack_output_tile_wq_int8(topT_tile, C, top_blob, broadcast_type_C, i, max_ii, j, max_jj, alpha, beta, 1, output_transpose);
         }
     }
-
-    return 0;
-}
-
-static int gemm_BT_x86_k_quant_int8(const Mat& A, const Mat& B, const Mat& B_descales, const Mat& B_rel_scales, const Mat& C, Mat& top_blob, int broadcast_type_C, int K, int weight_bits,
-                                    int transA, int output_transpose, float alpha, float beta, const Option& opt)
-{
-    const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h);
-    const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
-    const int blocks = (K + 255) / 256;
-
-    Mat A_int8(K, M, (size_t)1u, opt.workspace_allocator);
-    Mat A_descales(blocks, M, (size_t)4u, opt.workspace_allocator);
-    if (A_int8.empty() || A_descales.empty())
-        return -100;
-
-    Mat A_sums;
-    if (weight_bits == 4)
-    {
-        A_sums.create(K / 32, M, (size_t)4u, opt.workspace_allocator);
-        if (A_sums.empty())
-            return -100;
-    }
-
-    const int nT = std::min(opt.num_threads, M);
-    #pragma omp parallel for num_threads(nT)
-    for (int i = 0; i < M; i++)
-    {
-        signed char* outptr = A_int8.row<signed char>(i);
-        float* descales = A_descales.row(i);
-        for (int k = 0; k < K; k += 256)
-        {
-            const int max_kk = std::min(K - k, 256);
-            float tmp[256];
-            const float* ptr = tmp;
-            if (transA)
-            {
-                for (int kk = 0; kk < max_kk; kk++)
-                    tmp[kk] = A[(k + kk) * A_hstep + i];
-            }
-            else
-            {
-                ptr = (const float*)A + i * A_hstep + k;
-            }
-
-            float absmax = 0.f;
-            for (int kk = 0; kk < max_kk; kk++)
-                absmax = std::max(absmax, fabsf(ptr[kk]));
-
-            const float scale = absmax == 0.f ? 1.f : 127.f / absmax;
-            for (int kk = 0; kk < max_kk; kk++)
-                outptr[k + kk] = float2int8(ptr[kk] * scale);
-
-            *descales++ = absmax / 127.f;
-        }
-
-        // the minimum term is shared by all output channels
-        if (weight_bits == 4)
-        {
-            int* sums = A_sums.row<int>(i);
-            for (int k = 0; k < K; k += 32)
-            {
-                int sum = 0;
-                for (int kk = 0; kk < 32; kk++)
-                    sum += outptr[k + kk];
-                *sums++ = sum;
-            }
-        }
-    }
-
-    gemm_transB_k_quant_int8(A_int8, A_descales, A_sums, B, B_descales, B_rel_scales, C, top_blob, broadcast_type_C, weight_bits, output_transpose, alpha, beta, opt.num_threads);
 
     return 0;
 }
