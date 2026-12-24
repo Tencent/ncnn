@@ -115,14 +115,7 @@ static VkResult queue_submit(const VulkanDevice* vkdev, VkQueue queue, uint32_t 
     const uint32_t max_wait_count = 4;
     const uint32_t max_signal_count = 2;
 
-    bool use_submit2 = vkdev->vkQueueSubmit2KHR && submit_count <= max_submit_count;
-    for (uint32_t i = 0; i < submit_count && use_submit2; i++)
-    {
-        const VkSubmitInfo& submit = submits[i];
-        use_submit2 = submit.commandBufferCount <= 1 && submit.waitSemaphoreCount <= max_wait_count && submit.signalSemaphoreCount <= max_signal_count;
-    }
-
-    if (!use_submit2)
+    if (!vkdev->vkQueueSubmit2KHR)
     {
         VkResult ret = vkQueueSubmit(queue, submit_count, submits, fence);
         if (ret != VK_SUCCESS)

@@ -1357,7 +1357,7 @@ void GpuInfoPrivate::query_extension_features()
     memset(&querySynchronization2Features, 0, sizeof(querySynchronization2Features));
     querySynchronization2Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR;
     querySynchronization2Features.pNext = 0;
-    if (support_VK_KHR_synchronization2)
+    if (support_VK_KHR_synchronization2 || (g_instance.instance_api_version >= VK_MAKE_VERSION(1, 3, 0) && physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 3, 0)))
     {
         querySynchronization2Features.pNext = queryExtensionFeatures;
         queryExtensionFeatures = &querySynchronization2Features;
@@ -6021,8 +6021,8 @@ int VulkanDevice::init_device_extension()
     vkQueueSubmit2KHR = 0;
     if (info.querySynchronization2Features().synchronization2)
     {
-        vkCmdPipelineBarrier2KHR = (PFN_vkCmdPipelineBarrier2KHR)vkGetDeviceProcAddr(d->device, "vkCmdPipelineBarrier2KHR");
-        vkQueueSubmit2KHR = (PFN_vkQueueSubmit2KHR)vkGetDeviceProcAddr(d->device, "vkQueueSubmit2KHR");
+        vkCmdPipelineBarrier2KHR = (PFN_vkCmdPipelineBarrier2KHR)vkGetDeviceProcAddr(d->device, info.support_VK_KHR_synchronization2() ? "vkCmdPipelineBarrier2KHR" : "vkCmdPipelineBarrier2");
+        vkQueueSubmit2KHR = (PFN_vkQueueSubmit2KHR)vkGetDeviceProcAddr(d->device, info.support_VK_KHR_synchronization2() ? "vkQueueSubmit2KHR" : "vkQueueSubmit2");
     }
 
     if (info.support_VK_EXT_buffer_device_address())
