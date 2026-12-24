@@ -29,29 +29,31 @@ def test():
 
     a = net(x)
 
-    # export torchscript
-    mod = torch.jit.trace(net, x)
-    mod.save("test_nn_ReplicationPad3d.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_nn_ReplicationPad3d.pt inputshape=[1,12,13,13,13]")
 
-    # pnnx inference
-    import test_nn_ReplicationPad3d_pnnx
-    b = test_nn_ReplicationPad3d_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, x)
+        mod.save("test_nn_ReplicationPad3d.pt")
 
-    if not (torch.equal(a, b)):
-        return False
+        # torchscript to pnnx
+        os.system("../src/pnnx test_nn_ReplicationPad3d.pt inputshape=[1,12,13,13,13]")
+
+        # pnnx inference
+        import test_nn_ReplicationPad3d_pnnx
+        b = test_nn_ReplicationPad3d_pnnx.test_inference()
+
+        if not torch.equal(a, b):
+            return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x,))
     torch.export.save(ep, "test_nn_ReplicationPad3d_export.pt2")
 
-    # exported program to pnnx
+    # pt2 to pnnx
     os.system("../src/pnnx test_nn_ReplicationPad3d_export.pt2 fp16=0")
 
     # pnnx inference

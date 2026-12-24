@@ -46,6 +46,7 @@
 #include "pass_level5/fuse_static_batchnorm.h"
 #include "pass_level5/fuse_static_conv.h"
 #include "pass_level5/fuse_static_convtranspose.h"
+#include "pass_level5/fuse_static_deformconv2d.h"
 #include "pass_level5/fuse_static_embedding.h"
 #include "pass_level5/fuse_static_groupnorm.h"
 #include "pass_level5/fuse_static_instancenorm.h"
@@ -55,6 +56,7 @@
 #include "pass_level5/fuse_static_rmsnorm.h"
 #include "pass_level5/fuse_transformers_multiheadattention.h"
 #include "pass_level5/fuse_transformers_scaled_dot_product_attention.h"
+#include "pass_level5/fuse_unbind_to_chunk.h"
 #include "pass_level5/normalize_einsum_equation.h"
 #include "pass_level4/attribute_pooling.h"
 #include "pass_level4/dead_code_elimination.h"
@@ -88,6 +90,7 @@ void pass_level5(Graph& g, const std::set<std::string>& foldable_constants, cons
     eliminate_identity_operator(g);
 
     fuse_select_to_unbind(g);
+    fuse_unbind_to_chunk(g);
 
     fuse_slice_to_tensor_split(g);
 
@@ -103,6 +106,7 @@ void pass_level5(Graph& g, const std::set<std::string>& foldable_constants, cons
 
     fuse_static_conv(g);
     fuse_static_convtranspose(g);
+    fuse_static_deformconv2d(g);
     fuse_static_linear(g);
     fuse_static_embedding(g);
     fuse_static_prelu(g);

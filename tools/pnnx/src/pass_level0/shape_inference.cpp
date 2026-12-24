@@ -380,6 +380,7 @@ int shape_inference(std::shared_ptr<torch::jit::Graph>& graph, const std::vector
         }
 
         // inference for all tensors
+        at::NoGradGuard guard;
         auto outputs = mod2.copy().get_method(method->name())(inputs).toTuple();
 
         if (input_tensors2.empty())

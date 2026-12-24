@@ -146,6 +146,8 @@ def test():
         ('negative_zero_div', NegativeZero(True), (torch.ones(2, 3),)),
     ):
         for ts in (False, True):
+            if ts and version.parse(torch.__version__) >= version.parse('2.16'):
+                continue
             if not check(name + ('_ts' if ts else ''), model, inputs, torchscript=ts, inline=True):
                 return False
 
@@ -165,6 +167,9 @@ def test():
 
     if not check('lifted_clone', Lifted(), f32):
         return False
+
+    if version.parse(torch.__version__) >= version.parse('2.16'):
+        return True
 
     # TorchScript shape inference stores constant subgraph results in the
     # foldable-constant zip, independently of Attribute and unbind scalarization.

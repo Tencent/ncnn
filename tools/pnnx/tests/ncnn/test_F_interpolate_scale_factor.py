@@ -51,25 +51,98 @@ class Model(nn.Module):
             outputs.append(self.up_recompute_nearest(y))
         return tuple(outputs)
 
-def test():
+class DynamicScale(nn.Module):
+    def forward(self, x):
+        a = F.interpolate(x, scale_factor=0.29, mode='bilinear', align_corners=False, recompute_scale_factor=True)
+        b = F.interpolate(x, scale_factor=0.7, mode='bilinear', align_corners=False, recompute_scale_factor=True)
+        c = F.interpolate(x, scale_factor=0.99999999, mode='bilinear', align_corners=False, recompute_scale_factor=True)
+        return a, b, c
+
+def test_dynamic_scale():
+    import os
+    import ncnn
+    import importlib
+
+    net = DynamicScale().eval()
+    x = torch.rand(1, 3, 90, 100)
+    x2 = torch.rand(1, 3, 91, 101)
+    dynamic_shapes = ({2: torch.export.Dim.AUTO, 3: torch.export.Dim.AUTO},)
+    ep = torch.export.export(net, (x,), dynamic_shapes=dynamic_shapes)
+
+    for dynamic in (False, True):
+        name = 'test_dynamic_scale' if dynamic else 'test_static_scale'
+        torch.export.save(ep, name + '.pt2')
+        command = '../../src/pnnx ' + name + '.pt2 inputshape=[1,3,90,100]'
+        if dynamic:
+            command += ' inputshape2=[1,3,91,101]'
+        os.system(command)
+
+        model = importlib.import_module(name + '_pnnx').Model().eval()
+        if dynamic:
+            models = [torch.export.export(model, (x,), dynamic_shapes=dynamic_shapes).module()]
+            if hasattr(torch.jit, 'trace'):
+                models.append(torch.jit.trace(model, x))
+            for data in (x, x2):
+                a = model(data)
+                for exported in models:
+                    b = exported(data)
+                    if len(a) != len(b):
+                        return False
+                    for a0, b0 in zip(a, b):
+                        if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                            return False
+
+        with ncnn.Net() as ncnn_net:
+            ncnn_net.load_param(name + '.ncnn.param')
+            ncnn_net.load_model(name + '.ncnn.bin')
+
+            for data in (x, x2) if dynamic else (x,):
+                b = model(data)
+                if len(b) != 3:
+                    return False
+                with ncnn_net.create_extractor() as ex:
+                    ex.input("in0", ncnn.Mat(data.numpy(), batch_index=0).clone())
+                    for i, scale in enumerate((0.29, 0.7, 0.99999999)):
+                        # recompute the output size with float32 scales
+                        size = torch.tensor(data.shape[2:], dtype=torch.float32) * scale
+                        a0 = F.interpolate(data, size=size.int().tolist(), mode='bilinear', align_corners=False)
+                        if a0.shape != b[i].shape or not torch.allclose(a0, b[i], 1e-4, 1e-4):
+                            return False
+                        _, out = ex.extract("out%d" % i)
+                        c0 = torch.from_numpy(out.numpy(batch_index=0))
+                        if a0.shape != c0.shape or not torch.allclose(a0, c0, 1e-4, 1e-4):
+                            return False
+    return True
+
+def test(pt2):
+    if pt2 and not test_dynamic_scale():
+        return False
+
     net = Model()
     net.eval()
     torch.manual_seed(0)
     inputs = (torch.rand(1, 3, 7), torch.rand(1, 3, 7, 7), torch.rand(1, 3, 2, 3))
     inputs2 = (torch.rand(1, 3, 9), torch.rand(1, 3, 9, 11), torch.rand(1, 3, 3, 2))
 
-    mod = torch.jit.trace(net, inputs)
+    if not pt2:
+        mod = torch.jit.trace(net, inputs)
 
     import os
     for dynamic in [False, True]:
         name = 'test_F_interpolate_scale_factor_dynamic' if dynamic else 'test_F_interpolate_scale_factor_static'
-        mod.save(name + '.pt')
+        if pt2:
+            dynamic_shapes = None
+            if dynamic:
+                dynamic_shapes = ({2: torch.export.Dim.AUTO}, {2: torch.export.Dim.AUTO, 3: torch.export.Dim.AUTO}, {2: torch.export.Dim.AUTO, 3: torch.export.Dim.AUTO})
+            ep = torch.export.export(net, inputs, dynamic_shapes=dynamic_shapes)
+            torch.export.save(ep, name + '.pt2')
+        else:
+            mod.save(name + '.pt')
 
-        command = '../../src/pnnx ' + name + '.pt inputshape=[1,3,7],[1,3,7,7],[1,3,2,3]'
+        command = '../../src/pnnx ' + name + ('.pt2' if pt2 else '.pt') + ' inputshape=[1,3,7],[1,3,7,7],[1,3,2,3]'
         if dynamic:
             command += ' inputshape2=[1,3,9],[1,3,9,11],[1,3,3,2]'
-        if os.system(command) != 0:
-            return False
+        os.system(command)
 
         import ncnn
         import numpy as np
@@ -105,7 +178,7 @@ def test():
     return True
 
 if __name__ == '__main__':
-    if test():
-        exit(0)
-    else:
+    if version.parse(torch.__version__) < version.parse('2.16') and not test(False):
+        exit(1)
+    if version.parse(torch.__version__) >= version.parse('2.11') and not test(True):
         exit(1)

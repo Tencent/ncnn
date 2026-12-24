@@ -225,6 +225,8 @@ int eval_list_expression(const std::string& expr, const std::vector<Mat>& blobs,
                     else
                     {
                         r = a / b;
+                        if (a % b != 0 && (a < 0) != (b < 0))
+                            r--;
                     }
                 }
                 else if (t == "max")

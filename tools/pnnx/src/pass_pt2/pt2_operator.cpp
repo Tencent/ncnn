@@ -511,6 +511,52 @@ static int bind_operator(const JsonValue& node, const c10::FunctionSchema& schem
     return 0;
 }
 
+// torchvision operators are not registered in standalone libtorch
+static int bind_torchvision_operator(const JsonValue& node, const std::string& target, Pt2Operator& op)
+{
+    const c10::TypePtr tensor = c10::TensorType::get();
+    const c10::TypePtr integer = c10::IntType::get();
+
+    if (target == "torch.ops.torchvision.roi_align.default")
+    {
+        op.type = "torchvision::roi_align";
+        std::vector<c10::Argument> arguments;
+        arguments.emplace_back("input", tensor);
+        arguments.emplace_back("rois", tensor);
+        arguments.emplace_back("spatial_scale", c10::FloatType::get());
+        arguments.emplace_back("pooled_height", integer);
+        arguments.emplace_back("pooled_width", integer);
+        arguments.emplace_back("sampling_ratio", integer);
+        arguments.emplace_back("aligned", c10::BoolType::get());
+        const c10::FunctionSchema schema(op.type, "", arguments, {{"", tensor}});
+        return bind_operator(node, schema, op);
+    }
+    if (target == "torch.ops.torchvision.deform_conv2d.default")
+    {
+        op.type = "torchvision::deform_conv2d";
+        std::vector<c10::Argument> arguments;
+        arguments.emplace_back("input", tensor);
+        arguments.emplace_back("weight", tensor);
+        arguments.emplace_back("offset", tensor);
+        arguments.emplace_back("mask", tensor);
+        arguments.emplace_back("bias", tensor);
+        arguments.emplace_back("stride_h", integer);
+        arguments.emplace_back("stride_w", integer);
+        arguments.emplace_back("pad_h", integer);
+        arguments.emplace_back("pad_w", integer);
+        arguments.emplace_back("dilation_h", integer);
+        arguments.emplace_back("dilation_w", integer);
+        arguments.emplace_back("groups", integer);
+        arguments.emplace_back("offset_groups", integer);
+        arguments.emplace_back("use_mask", c10::BoolType::get());
+        const c10::FunctionSchema schema(op.type, "", arguments, {{"", tensor}});
+        return bind_operator(node, schema, op);
+    }
+
+    fprintf(stderr, "pnnx: pt2 operator: unsupported torchvision operator %s\n", target.c_str());
+    return -1;
+}
+
 int bind_pt2_operator(const JsonValue& node, Pt2Operator& op)
 {
     op = Pt2Operator();
@@ -520,6 +566,10 @@ int bind_pt2_operator(const JsonValue& node, Pt2Operator& op)
         fprintf(stderr, "pnnx: pt2 operator: pt2 node target must be a string\n");
         return -1;
     }
+
+    if (target->s.compare(0, 22, "torch.ops.torchvision.") == 0)
+        return bind_torchvision_operator(node, target->s, op);
+
     const std::string prefix = "torch.ops.aten.";
     const size_t dot = target->s.rfind('.');
     if (target->s.compare(0, prefix.size(), prefix) != 0 || dot < prefix.size()

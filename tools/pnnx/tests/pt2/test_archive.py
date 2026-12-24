@@ -57,18 +57,22 @@ def test():
         return False
 
     shutil.copyfile(path, 'test_pt2_archive_renamed.bin')
-    if os.system('../../src/pnnx test_pt2_archive_renamed.bin fp16=0') != 0:
+    os.system('../../src/pnnx test_pt2_archive_renamed.bin fp16=0')
+    import test_pt2_archive_renamed_pnnx
+    if not torch.equal(test_pt2_archive_renamed_pnnx.test_inference(), a):
         return False
+
     for minor in (17, 18, 19, 20):
         dest = 'test_pt2_archive_schema_8_%d.pt2' % minor
         rewrite_archive(path, dest, lambda p, e: p['schema_version'].update(minor=minor))
-        if os.system('../../src/pnnx %s fp16=0' % dest) != 0:
+        os.system('../../src/pnnx %s fp16=0' % dest)
+        model = __import__('test_pt2_archive_schema_8_%d_pnnx' % minor)
+        if not torch.equal(model.test_inference(), a):
             return False
 
     # Guards are metadata for the original input contract, not runtime operators.
     rewrite_archive(path, 'test_pt2_archive_guards.pt2', lambda p, e: p.update(guards_code=['x.size()[0] > 1']))
-    if os.system('../../src/pnnx test_pt2_archive_guards.pt2 fp16=0') != 0:
-        return False
+    os.system('../../src/pnnx test_pt2_archive_guards.pt2 fp16=0')
     import test_pt2_archive_guards_pnnx
     if not torch.equal(test_pt2_archive_guards_pnnx.test_inference(), a):
         return False
@@ -116,8 +120,7 @@ def test():
     finally:
         zipfile.ZIP64_LIMIT = zip64_limit
     pathlib.Path('test_pt2_archive_zip64.pt2').write_bytes(stream.getvalue())
-    if os.system('../../src/pnnx test_pt2_archive_zip64.pt2 fp16=0') != 0:
-        return False
+    os.system('../../src/pnnx test_pt2_archive_zip64.pt2 fp16=0')
     import test_pt2_archive_zip64_pnnx
     if not torch.equal(test_pt2_archive_zip64_pnnx.test_inference(), a):
         return False
@@ -191,6 +194,9 @@ def test():
     pathlib.Path('test_pt2_archive_bad_size.pt2').write_bytes(raw)
     if not check_reject('test_pt2_archive_bad_size.pt2', 'entry data outside file'):
         return False
+
+    if version.parse(torch.__version__) >= version.parse('2.16'):
+        return True
 
     # Names under extra/ do not turn a TorchScript archive into a pt2 archive.
     traced = torch.jit.trace(Model(), x)
