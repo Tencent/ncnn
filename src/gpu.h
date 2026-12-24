@@ -596,7 +596,6 @@ public:
 
     // VK_NV_copy_memory_indirect
     PFN_vkCmdCopyMemoryIndirectNV vkCmdCopyMemoryIndirectNV;
-    PFN_vkCmdCopyMemoryToImageIndirectNV vkCmdCopyMemoryToImageIndirectNV;
 
 protected:
     // device extension

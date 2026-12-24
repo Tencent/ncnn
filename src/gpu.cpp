@@ -1044,15 +1044,6 @@ int GpuInfoPrivate::query_extensions()
         support_VK_KHR_shader_float_controls2 = 0;
     }
 
-    if (!support_VK_VERSION_1_2)
-    {
-        support_VK_EXT_shader_long_vector = 0;
-        if (!support_VK_KHR_get_physical_device_properties2 || !support_VK_KHR_buffer_device_address)
-            support_VK_KHR_copy_memory_indirect = 0;
-        if (!support_VK_KHR_buffer_device_address)
-            support_VK_NV_copy_memory_indirect = 0;
-    }
-
     if (!support_VK_EXT_shader_atomic_float)
         support_VK_EXT_shader_atomic_float2 = 0;
     if (!support_VK_KHR_cooperative_matrix)
@@ -1060,6 +1051,15 @@ int GpuInfoPrivate::query_extensions()
         support_VK_EXT_cooperative_matrix_maintenance1 = 0;
         support_VK_NV_cooperative_matrix2 = 0;
         support_VK_QCOM_cooperative_matrix_conversion = 0;
+    }
+
+    if (!support_VK_VERSION_1_2)
+    {
+        support_VK_EXT_shader_long_vector = 0;
+        if (!support_VK_KHR_get_physical_device_properties2 || !support_VK_KHR_buffer_device_address)
+            support_VK_KHR_copy_memory_indirect = 0;
+        if (!support_VK_KHR_buffer_device_address)
+            support_VK_NV_copy_memory_indirect = 0;
     }
 
     if (!support_VK_KHR_surface)
@@ -1107,7 +1107,7 @@ void GpuInfoPrivate::query_extension_features()
     memset(&queryBufferDeviceAddressFeatures, 0, sizeof(queryBufferDeviceAddressFeatures));
     queryBufferDeviceAddressFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR;
     queryBufferDeviceAddressFeatures.pNext = 0;
-    if (support_VK_KHR_buffer_device_address || support_VK_KHR_copy_memory_indirect || support_VK_NV_copy_memory_indirect)
+    if (support_VK_KHR_copy_memory_indirect || support_VK_NV_copy_memory_indirect)
     {
         queryBufferDeviceAddressFeatures.pNext = queryExtensionFeatures;
         queryExtensionFeatures = &queryBufferDeviceAddressFeatures;
@@ -4141,7 +4141,7 @@ public:
         VkMemoryRequirements requirements;
         vkGetImageMemoryRequirements(vkdev->vkdevice(), image, &requirements);
         uint32_t type_index = vkdev->find_memory_index(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-        VkDeviceMemory memory = allocate_memory(requirements.size, type_index, 0);
+        VkDeviceMemory memory = allocate_memory(requirements.size, type_index);
         VkImageView imageview = 0;
         if (memory)
         {
@@ -6129,11 +6129,9 @@ int VulkanDevice::init_device_extension()
     }
 
     vkCmdCopyMemoryIndirectNV = 0;
-    vkCmdCopyMemoryToImageIndirectNV = 0;
     if (info.queryCopyMemoryIndirectFeaturesNV().indirectCopy)
     {
         vkCmdCopyMemoryIndirectNV = (PFN_vkCmdCopyMemoryIndirectNV)vkGetDeviceProcAddr(d->device, "vkCmdCopyMemoryIndirectNV");
-        vkCmdCopyMemoryToImageIndirectNV = (PFN_vkCmdCopyMemoryToImageIndirectNV)vkGetDeviceProcAddr(d->device, "vkCmdCopyMemoryToImageIndirectNV");
     }
 
     return 0;

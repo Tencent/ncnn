@@ -1293,7 +1293,6 @@ typedef struct VkPhysicalDeviceCopyMemoryIndirectPropertiesNV
     VkQueueFlags supportedQueues;
 } VkPhysicalDeviceCopyMemoryIndirectPropertiesNV;
 typedef void(VKAPI_PTR* PFN_vkCmdCopyMemoryIndirectNV)(VkCommandBuffer commandBuffer, VkDeviceAddress copyBufferAddress, uint32_t copyCount, uint32_t stride);
-typedef void(VKAPI_PTR* PFN_vkCmdCopyMemoryToImageIndirectNV)(VkCommandBuffer commandBuffer, VkDeviceAddress copyBufferAddress, uint32_t copyCount, uint32_t stride, VkImage dstImage, VkImageLayout dstImageLayout, const VkImageSubresourceLayers* pImageSubresources);
 #endif // VK_NV_copy_memory_indirect
 
 #ifndef VK_KHR_portability_enumeration
