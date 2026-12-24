@@ -145,7 +145,8 @@ int Crop_loongarch::forward(const Mat& bottom_blob, Mat& top_blob, const Option&
     }
     else
     {
-        resolve_crop_roi(bottom_blob.shape(), _woffset, _hoffset, _doffset, _coffset, _outw, _outh, _outd, _outc);
+        if (resolve_crop_roi(bottom_blob.shape(), _woffset, _hoffset, _doffset, _coffset, _outw, _outh, _outd, _outc) != 0)
+            return -1;
     }
 
 #if NCNN_BF16 && __loongarch_sx
