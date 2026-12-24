@@ -237,8 +237,16 @@ static int test_gemm_weight_packed_cpu()
            || test_gemm_convrot_codebook(opt)
            || test_gemm_convrot_codebook(opt_int8)
            || test_gemm_weight_packed(903, 1, 23, 4096, opt_int8, 0, 0)
+           || test_gemm_weight_packed(904, 2, 9, 288, opt_int8, 0, 0)
+           || test_gemm_weight_packed(904, 3, 9, 288, opt_int8, 1, 0)
+           || test_gemm_weight_packed(904, 7, 9, 288, opt_int8, 0, 1)
+           || test_gemm_weight_packed(904, 15, 9, 288, opt_int8, 1, 1)
            || test_gemm_weight_packed(904, 1, 9, 4096, opt_int8, 0, 1)
            || test_gemm_weight_packed(904, 31, 23, 288, opt_int8, 1, 0)
+           || test_gemm_weight_packed(905, 2, 9, 272, opt_int8, 0, 0)
+           || test_gemm_weight_packed(905, 3, 9, 272, opt_int8, 1, 0)
+           || test_gemm_weight_packed(905, 7, 9, 272, opt_int8, 0, 1)
+           || test_gemm_weight_packed(905, 15, 9, 272, opt_int8, 1, 1)
            || test_gemm_weight_packed(905, 1, 9, 4096, opt_int8, 1, 0)
            || test_gemm_weight_packed(905, 31, 23, 304, opt_int8, 0, 1)
            || test_gemm_weight_packed(906, 1, 31, 512, opt_int8, 0, 0, 1)
@@ -839,6 +847,57 @@ static int test_gemm_q8_0_pipeline(const ncnn::Option& opt)
     return ret;
 }
 
+static int test_gemm_convrot_model(const ncnn::Option& opt)
+{
+    // nine packed rows put the fp32 descales at byte offset 72
+    ncnn::Mat data(72 + 36 + 12 + 64, (size_t)1u);
+    unsigned char* p = data;
+    memset(p, 0x99, 72);
+    memset(p + 72, 0, 36);
+    memset(p + 108, 0x38, 12);
+    memset(p + 120, 0, 64);
+    for (int j = 0; j < 9; j++)
+    {
+        p[72 + j * 4 + 2] = 0x80;
+        p[72 + j * 4 + 3] = 0x3f;
+    }
+    p[120 + 9 * 4 + 2] = 0x80;
+    p[120 + 9 * 4 + 3] = 0x3f;
+
+    ncnn::ParamDict pd = make_gemm_param(906, 9, 16);
+    pd.set(23, 16);
+    pd.set(24, 16);
+
+    const unsigned char* ptr = data;
+    ncnn::DataReaderFromMemory reader(ptr, data.w);
+    ncnn::ModelBinFromDataReader mb(reader);
+    ncnn::Layer* op = ncnn::create_layer_cpu("Gemm");
+    if (!op)
+        return -1;
+    int ret = op->load_param(pd);
+    if (ret == 0)
+        ret = op->load_model(mb);
+    if (ret == 0)
+        ret = op->create_pipeline(opt);
+    for (int M = 4; M <= 16 && ret == 0; M *= 2)
+    {
+        std::vector<ncnn::Mat> a(1), b(1);
+        a[0].create(16, M);
+        a[0].fill(1.f);
+        ncnn::Mat ref(9, M);
+        ref.fill(16.f);
+        ret = op->forward(a, b, opt);
+        if (ret == 0)
+            ret = CompareMat(ref, b[0]);
+    }
+    op->destroy_pipeline(opt);
+    delete op;
+    if (ret != 0)
+        fprintf(stderr, "test_gemm_convrot_model failed\n");
+
+    return ret;
+}
+
 static int test_gemm_q8_0_model()
 {
     // a 32-byte weight row followed by a padded fp16 descale
@@ -1058,6 +1117,7 @@ static int test_gemm_weight_int8_cpu()
             || test_gemm_int8_accumulation(1, 1)
             || test_gemm_int8_accumulation(1, 3)
             || test_gemm_int8_accumulation(3, 3)
+            || test_gemm_convrot_model(opt_int8)
             || test_gemm_q8_0_model()
             || test_gemm_q8_0_pipeline(opt_int8))
         return -1;

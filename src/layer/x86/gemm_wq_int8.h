@@ -11434,7 +11434,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 
                 __m512 _descaleA0 = _mm512_loadu_ps(pA_descales);
                 __m512 _descaleA1 = _mm512_castsi512_ps(_mm512_alignr_epi8(_mm512_castps_si512(_descaleA0), _mm512_castps_si512(_descaleA0), 8));
-                __m256 _descaleB8 = _mm256_load_ps(pB_descales);
+                __m256 _descaleB8 = _mm256_loadu_ps(pB_descales);
                 __m512 _descaleB0 = combine8x2_ps(_descaleB8, _descaleB8);
                 __m512 _descaleB1 = _mm512_castsi512_ps(_mm512_alignr_epi8(_mm512_castps_si512(_descaleB0), _mm512_castps_si512(_descaleB0), 4));
                 __m512 _descaleB2 = _mm512_castsi512_ps(_mm512_permutex_epi64(_mm512_castps_si512(_descaleB0), _MM_SHUFFLE(1, 0, 3, 2)));
@@ -11556,7 +11556,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 
                 __m512 _descaleA0 = _mm512_loadu_ps(pA_descales);
                 __m512 _descaleA1 = _mm512_castsi512_ps(_mm512_alignr_epi8(_mm512_castps_si512(_descaleA0), _mm512_castps_si512(_descaleA0), 8));
-                __m512 _descaleB0 = _mm512_broadcast_f32x4(_mm_load_ps(pB_descales));
+                __m512 _descaleB0 = _mm512_broadcast_f32x4(_mm_loadu_ps(pB_descales));
                 __m512 _descaleB1 = _mm512_castsi512_ps(_mm512_alignr_epi8(_mm512_castps_si512(_descaleB0), _mm512_castps_si512(_descaleB0), 4));
                 _fsum0 = _mm512_fmadd_ps(_mm512_cvtepi32_ps(_sum0), _mm512_mul_ps(_descaleA0, _descaleB0), _fsum0);
                 _fsum1 = _mm512_fmadd_ps(_mm512_cvtepi32_ps(_sum1), _mm512_mul_ps(_descaleA0, _descaleB1), _fsum1);
@@ -11871,7 +11871,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 
                 __m256 _descaleA0 = _mm256_loadu_ps(pA_descales);
                 __m256 _descaleA1 = _mm256_castsi256_ps(_mm256_alignr_epi8(_mm256_castps_si256(_descaleA0), _mm256_castps_si256(_descaleA0), 8));
-                __m256 _descaleB0 = _mm256_load_ps(pB_descales);
+                __m256 _descaleB0 = _mm256_loadu_ps(pB_descales);
                 __m256 _descaleB1 = _mm256_castsi256_ps(_mm256_alignr_epi8(_mm256_castps_si256(_descaleB0), _mm256_castps_si256(_descaleB0), 4));
                 __m256 _descaleB2 = _mm256_castsi256_ps(_mm256_permute4x64_epi64(_mm256_castps_si256(_descaleB0), _MM_SHUFFLE(1, 0, 3, 2)));
                 __m256 _descaleB3 = _mm256_castsi256_ps(_mm256_alignr_epi8(_mm256_castps_si256(_descaleB2), _mm256_castps_si256(_descaleB2), 4));
@@ -12004,7 +12004,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 
                 __m256 _descaleA0 = _mm256_loadu_ps(pA_descales);
                 __m256 _descaleA1 = _mm256_castsi256_ps(_mm256_alignr_epi8(_mm256_castps_si256(_descaleA0), _mm256_castps_si256(_descaleA0), 8));
-                __m128 _descaleB4 = _mm_load_ps(pB_descales);
+                __m128 _descaleB4 = _mm_loadu_ps(pB_descales);
                 __m256 _descaleB0 = combine4x2_ps(_descaleB4, _descaleB4);
                 __m256 _descaleB1 = _mm256_castsi256_ps(_mm256_alignr_epi8(_mm256_castps_si256(_descaleB0), _mm256_castps_si256(_descaleB0), 4));
                 _fsum0 = _mm256_comp_fmadd_ps(_mm256_cvtepi32_ps(_sum0), _mm256_mul_ps(_descaleA0, _descaleB0), _fsum0);
@@ -12340,7 +12340,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 __m128 _descaleA128 = _mm_loadu_ps(pA_descales);
                 __m256 _descaleA0 = combine4x2_ps(_descaleA128, _descaleA128);
                 __m256 _descaleA1 = _mm256_shuffle_ps(_descaleA0, _descaleA0, _MM_SHUFFLE(1, 0, 3, 2));
-                __m256 _descaleB0 = _mm256_load_ps(pB_descales);
+                __m256 _descaleB0 = _mm256_loadu_ps(pB_descales);
                 __m256 _descaleB1 = _mm256_shuffle_ps(_descaleB0, _descaleB0, _MM_SHUFFLE(0, 3, 2, 1));
                 _fsum0 = _mm256_comp_fmadd_ps(_mm256_cvtepi32_ps(_sum0), _mm256_mul_ps(_descaleA0, _descaleB0), _fsum0);
                 _fsum1 = _mm256_comp_fmadd_ps(_mm256_cvtepi32_ps(_sum1), _mm256_mul_ps(_descaleA0, _descaleB1), _fsum1);
@@ -12464,7 +12464,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 
                 __m128 _descaleA0 = _mm_loadu_ps(pA_descales);
                 __m128 _descaleA1 = _mm_shuffle_ps(_descaleA0, _descaleA0, _MM_SHUFFLE(1, 0, 3, 2));
-                __m128 _descaleB0 = _mm_load_ps(pB_descales);
+                __m128 _descaleB0 = _mm_loadu_ps(pB_descales);
                 __m128 _descaleB1 = _mm_shuffle_ps(_descaleB0, _descaleB0, _MM_SHUFFLE(0, 3, 2, 1));
                 _fsum0 = _mm_comp_fmadd_ps(_mm_cvtepi32_ps(_sum0), _mm_mul_ps(_descaleA0, _descaleB0), _fsum0);
                 _fsum1 = _mm_comp_fmadd_ps(_mm_cvtepi32_ps(_sum1), _mm_mul_ps(_descaleA0, _descaleB1), _fsum1);
@@ -12755,7 +12755,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 __m128 _descaleA128 = _mm_movelh_ps(_descaleA2, _descaleA2);
                 __m256 _descaleA0 = combine4x2_ps(_descaleA128, _descaleA128);
                 __m256 _descaleA1 = _mm256_shuffle_ps(_descaleA0, _descaleA0, _MM_SHUFFLE(2, 3, 0, 1));
-                __m256 _descaleB = _mm256_load_ps(pB_descales);
+                __m256 _descaleB = _mm256_loadu_ps(pB_descales);
                 _fsum0 = _mm256_comp_fmadd_ps(_mm256_cvtepi32_ps(_sum0), _mm256_mul_ps(_descaleA0, _descaleB), _fsum0);
                 _fsum1 = _mm256_comp_fmadd_ps(_mm256_cvtepi32_ps(_sum1), _mm256_mul_ps(_descaleA1, _descaleB), _fsum1);
                 pA_descales += 2;
@@ -12856,7 +12856,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 
                 __m128 _descaleA2 = _mm_loadl_pi(_mm_setzero_ps(), (const __m64*)pA_descales);
                 __m128 _descaleA = _mm_movelh_ps(_descaleA2, _descaleA2);
-                __m128 _descaleB0 = _mm_load_ps(pB_descales);
+                __m128 _descaleB0 = _mm_loadu_ps(pB_descales);
                 __m128 _descaleB1 = _mm_shuffle_ps(_descaleB0, _descaleB0, _MM_SHUFFLE(0, 3, 2, 1));
                 _fsum0 = _mm_comp_fmadd_ps(_mm_cvtepi32_ps(_sum0), _mm_mul_ps(_descaleA, _descaleB0), _fsum0);
                 _fsum1 = _mm_comp_fmadd_ps(_mm_cvtepi32_ps(_sum1), _mm_mul_ps(_descaleA, _descaleB1), _fsum1);
@@ -13223,7 +13223,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 }
                 __m128 _descaleA1 = _mm_load_ss(pA_descales);
                 __m256 _descaleA = _mm256_broadcastss_ps(_descaleA1);
-                __m256 _descale = _mm256_mul_ps(_descaleA, _mm256_load_ps(pB_descales));
+                __m256 _descale = _mm256_mul_ps(_descaleA, _mm256_loadu_ps(pB_descales));
                 _fsum = _mm256_comp_fmadd_ps(_mm256_cvtepi32_ps(_sum), _descale, _fsum);
                 pA_descales += 1;
                 pB_descales += 8;
@@ -13322,7 +13322,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 }
                 __m128 _descaleA1 = _mm_load_ss(pA_descales);
                 __m128 _descaleA = _mm_shuffle_ps(_descaleA1, _descaleA1, _MM_SHUFFLE(0, 0, 0, 0));
-                __m128 _descale = _mm_mul_ps(_descaleA, _mm_load_ps(pB_descales));
+                __m128 _descale = _mm_mul_ps(_descaleA, _mm_loadu_ps(pB_descales));
                 _fsum = _mm_comp_fmadd_ps(_mm_cvtepi32_ps(_sum), _descale, _fsum);
                 pA_descales += 1;
                 pB_descales += 4;
