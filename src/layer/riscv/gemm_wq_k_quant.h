@@ -62,7 +62,11 @@ static void quantize_A_tile_k_quant_int8(const Mat& A, Mat& A_int8, Mat& A_desca
             A_descales.row(i)[k / 256 * rows + r] = absmax / 127.f;
             signed char* outptr = A_int8.row<signed char>(i) + k * rows;
 
+#if __riscv_vector
+            vint8m1_t _q0 = __riscv_vmv_v_x_i8m1(0, 16);
+#else
             int sum = 0;
+#endif
             for (int t = 0; t < max_kk; t += 16)
             {
 #if __riscv_vector
@@ -80,17 +84,25 @@ static void quantize_A_tile_k_quant_int8(const Mat& A, Mat& A_int8, Mat& A_desca
                 if (weight_bits == 4)
                 {
 #if __riscv_vector
-                    vint16m1_t _s = __riscv_vwredsum_vs_i8m1_i16m1(_q, __riscv_vmv_v_x_i16m1(0, 1), 16);
-                    sum += __riscv_vmv_x_s_i16m1_i16(_s);
+                    if (t % 32 == 0)
+                    {
+                        _q0 = _q;
+                    }
+                    else
+                    {
+                        vint16m2_t _s = __riscv_vwadd_vv_i16m2(_q0, _q, 16);
+                        vint32m1_t _sum = __riscv_vwredsum_vs_i16m2_i32m1(_s, __riscv_vmv_v_x_i32m1(0, 1), 16);
+                        A_sums.row<int>(i)[(k + t) / 32 * rows + r] = __riscv_vmv_x_s_i32m1_i32(_sum);
+                    }
 #else
                     for (int z = 0; z < 16; z++)
                         sum += q[z];
-#endif
                     if (t % 32 == 16)
                     {
                         A_sums.row<int>(i)[(k + t) / 32 * rows + r] = sum;
                         sum = 0;
                     }
+#endif // __riscv_vector
                 }
             }
         }

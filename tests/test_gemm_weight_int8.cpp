@@ -580,6 +580,24 @@ static int test_gemm_weight_int8_activation(int quantize_term, float expected_in
     return test_gemm_weight_int8_reference(quantize_term, 0, 0, A, weights, expected);
 }
 
+static int test_gemm_q4_k_min()
+{
+    // isolate the min correction with a negative activation sum
+    ncnn::Mat A(32, 1);
+    A.fill(-1.f);
+
+    std::vector<ncnn::Mat> weights(3);
+    weights[0].create(16, 1, (size_t)1u);
+    weights[0].fill<signed char>(0);
+    weights[1].create(2, 1);
+    weights[1].fill(1.f);
+    weights[2].create(2, 1, (size_t)1u);
+    weights[2].fill<signed char>(1);
+
+    const float expected[2] = {32.f, 32.f};
+    return test_gemm_weight_int8_reference(904, 0, 0, A, weights, expected);
+}
+
 static int test_gemm_w4a8_input_scale(int quantize_term, int transA)
 {
     const int block_size = 32 << (quantize_term % 10);
@@ -1348,6 +1366,7 @@ int main()
            || test_gemm_weight_int8_activation(421, 2.f)
            || test_gemm_weight_int8_activation(903, 3.f)
            || test_gemm_weight_int8_activation(904, 2.f)
+           || test_gemm_q4_k_min()
            || test_gemm_weight_int8_activation(905, 2.f)
            || test_gemm_w4a8_input_scale(430, 0)
            || test_gemm_w4a8_input_scale(431, 1)
