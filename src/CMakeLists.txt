@@ -41,6 +41,7 @@ set(ncnn_SRCS
     simpleomp.cpp
     simplestl.cpp
     simplemath.cpp
+    simplegcov.cpp
     simplevk.cpp
 )
 
@@ -173,6 +174,7 @@ ncnn_add_layer(InverseSpectrogram)
 ncnn_add_layer(Flip)
 ncnn_add_layer(SDPA)
 ncnn_add_layer(RotaryEmbed)
+ncnn_add_layer(SwiGLU)
 
 if(NCNN_VULKAN)
     ncnn_add_shader(${CMAKE_CURRENT_SOURCE_DIR}/convert_ycbcr.comp)
@@ -235,6 +237,12 @@ target_include_directories(ncnn
         $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>
     PRIVATE
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/layer>)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Emscripten" AND (NCNN_THREADS OR NCNN_OPENMP))
+    # propagate pthread support to applications linking ncnn
+    target_compile_options(ncnn PUBLIC -pthread)
+    target_link_libraries(ncnn PUBLIC -pthread)
+endif()
 
 if(NCNN_OPENMP)
     if(NOT NCNN_SIMPLEOMP)
@@ -601,15 +609,18 @@ if(NCNN_TARGET_ARCH STREQUAL "arm" AND (CMAKE_SIZEOF_VOID_P EQUAL 8 OR NCNN_TARG
 
     if(NOT NCNN_RUNTIME_CPU AND NCNN_ARM86SVE)
         if(CMAKE_CXX_COMPILER_ID MATCHES "MSVC" OR (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_SIMULATE_ID MATCHES "MSVC" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT MATCHES "MSVC"))
-            # TODO add support for sve family
-            target_compile_options(ncnn PRIVATE /arch:armv8.6 /D__ARM_FEATURE_FP16_VECTOR_ARITHMETIC /D__ARM_FEATURE_DOTPROD /D__ARM_FEATURE_FP16_FML /D__ARM_FEATURE_BF16_VECTOR_ARITHMETIC /D__ARM_FEATURE_MATMUL_INT8)
+            target_compile_options(ncnn PRIVATE /arch:armv8.6 /D__ARM_FEATURE_FP16_VECTOR_ARITHMETIC /D__ARM_FEATURE_DOTPROD /D__ARM_FEATURE_FP16_FML /D__ARM_FEATURE_BF16_VECTOR_ARITHMETIC /D__ARM_FEATURE_MATMUL_INT8 /D__ARM_FEATURE_SVE)
             if(NCNN_ARM86SVE2)
+                target_compile_options(ncnn PRIVATE /D__ARM_FEATURE_SVE2)
             endif()
             if(NCNN_ARM86SVEBF16)
+                target_compile_options(ncnn PRIVATE /D__ARM_FEATURE_SVE_BF16)
             endif()
             if(NCNN_ARM86SVEI8MM)
+                target_compile_options(ncnn PRIVATE /D__ARM_FEATURE_SVE_MATMUL_INT8)
             endif()
             if(NCNN_ARM86SVEF32MM)
+                target_compile_options(ncnn PRIVATE /D__ARM_FEATURE_SVE_MATMUL_FP32)
             endif()
         endif()
         if(NOT CMAKE_CXX_COMPILER_ID MATCHES "MSVC")
@@ -677,12 +688,18 @@ if(NCNN_TARGET_ARCH STREQUAL "arm" AND (CMAKE_SIZEOF_VOID_P EQUAL 8 OR NCNN_TARG
     endif()
 endif()
 
-if(NCNN_TARGET_ARCH STREQUAL "mips")
-    if(NOT NCNN_RUNTIME_CPU AND NCNN_MSA)
-        target_compile_options(ncnn PRIVATE -mmsa)
-    endif()
-    if(NOT NCNN_RUNTIME_CPU AND NCNN_MMI)
-        target_compile_options(ncnn PRIVATE -mloongson-mmi)
+if(NCNN_TARGET_ARCH STREQUAL "mips" AND NOT NCNN_RUNTIME_CPU)
+    if(NCNN_MXU)
+        target_compile_options(ncnn PRIVATE -mmxu)
+    else()
+        if(NCNN_MSA)
+            target_compile_options(ncnn PRIVATE -mmsa)
+        elseif(NCNN_MXU2)
+            target_compile_options(ncnn PRIVATE -mmxu2 -D__mips_msa=1)
+        endif()
+        if(NCNN_MMI)
+            target_compile_options(ncnn PRIVATE -mloongson-mmi)
+        endif()
     endif()
 endif()
 
@@ -706,6 +723,18 @@ if(NCNN_TARGET_ARCH STREQUAL "riscv" AND NOT C906)
             if(NCNN_ZVFH)
                 set(RISCV_MARCH_FLAG "${RISCV_MARCH_FLAG}_zvfh")
             endif()
+            if(NCNN_ZVFBFMIN)
+                set(RISCV_MARCH_FLAG "${RISCV_MARCH_FLAG}_zvfbfmin")
+                if(NCNN_ZVFBFWMA)
+                    set(RISCV_MARCH_FLAG "${RISCV_MARCH_FLAG}_zvfbfwma")
+                endif()
+            endif()
+            if(NCNN_XSMTVDOT)
+                set(RISCV_MARCH_FLAG "${RISCV_MARCH_FLAG}_xsmtvdot")
+                if(NCNN_XSMTVDOTII)
+                    set(RISCV_MARCH_FLAG "${RISCV_MARCH_FLAG}_xsmtvdotii")
+                endif()
+            endif()
         elseif(NOT NCNN_RUNTIME_CPU AND NCNN_XTHEADVECTOR)
             set(RISCV_MARCH_FLAG "-march=rv64gc_xtheadvector")
             if(NCNN_ZFH)
@@ -723,6 +752,12 @@ if(NCNN_TARGET_ARCH STREQUAL "riscv" AND NOT C906)
             endif()
             if(NCNN_ZVFH)
                 set(RISCV_MARCH_FLAG "${RISCV_MARCH_FLAG}_zvfh")
+            endif()
+            if(NCNN_ZVFBFMIN)
+                set(RISCV_MARCH_FLAG "${RISCV_MARCH_FLAG}_zvfbfmin")
+                if(NCNN_ZVFBFWMA)
+                    set(RISCV_MARCH_FLAG "${RISCV_MARCH_FLAG}_zvfbfwma")
+                endif()
             endif()
         elseif(NOT NCNN_RUNTIME_CPU AND NCNN_XTHEADVECTOR)
             set(RISCV_MARCH_FLAG "-march=rv32gc_xtheadvector")
@@ -748,8 +783,12 @@ if(NCNN_PPC64LE_VSX)
 endif()
 
 if(NCNN_COVERAGE)
-    target_compile_options(ncnn PUBLIC -coverage -fprofile-arcs -ftest-coverage)
-    target_link_libraries(ncnn PUBLIC -coverage -lgcov)
+    target_compile_options(ncnn PUBLIC -fprofile-arcs -ftest-coverage)
+    if(NCNN_SIMPLEGCOV)
+        set_source_files_properties(simplegcov.cpp PROPERTIES COMPILE_FLAGS "-fno-profile-arcs -fno-test-coverage")
+    else()
+        target_link_libraries(ncnn PUBLIC -coverage -lgcov)
+    endif()
 endif()
 
 if(NCNN_ASAN)
@@ -798,6 +837,7 @@ if(NCNN_INSTALL_SDK)
         simpleomp.h
         simplestl.h
         simplemath.h
+        simplegcov.h
         simplevk.h
         vulkan_header_fix.h
         ${CMAKE_CURRENT_BINARY_DIR}/ncnn_export.h

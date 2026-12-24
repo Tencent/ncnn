@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -31,23 +32,47 @@ def test():
     b2 = torch.rand(26, 33)
     c1 = torch.rand(16, 48)
 
-    a = net(a0, a1, a2, b0, b1, b2, c1)
+    inputs = (a0, a1, a2, b0, b1, b2, c1)
+    a = net(*inputs)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (a0, a1, a2, b0, b1, b2, c1))
-    mod.save("test_torch_addmm.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_torch_addmm.pt inputshape=[23],[13,16],[16,23],[7,33],[7,26],[26,33],[16,48]")
 
-    # ncnn inference
-    import test_torch_addmm_ncnn
-    b = test_torch_addmm_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, inputs)
+        mod.save("test_torch_addmm.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_torch_addmm.pt inputshape=[23],[13,16],[16,23],[7,33],[7,26],[26,33],[16,48]")
+
+        # ncnn inference
+        import test_torch_addmm_ncnn
+        b = test_torch_addmm_ncnn.test_inference()
+
+        if len(a) != len(b):
             return False
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export pt2
+        ep = torch.export.export(net, inputs)
+        torch.export.save(ep, "test_torch_addmm_export.pt2")
+
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_torch_addmm_export.pt2 inputshape=[23],[13,16],[16,23],[7,33],[7,26],[26,33],[16,48]")
+
+        # ncnn inference
+        import test_torch_addmm_export_ncnn
+        b = test_torch_addmm_export_ncnn.test_inference()
+
+        if len(a) != len(b):
+            return False
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
     return True
 
 if __name__ == "__main__":

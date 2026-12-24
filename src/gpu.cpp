@@ -28,7 +28,9 @@
 
 // There is known issue that vkDestroyDebugUtilsMessengerEXT crash on exit when vulkan validation layer enabled
 // upstream fix https://github.com/KhronosGroup/Vulkan-Loader/pull/539
+#ifndef ENABLE_VALIDATION_LAYER
 #define ENABLE_VALIDATION_LAYER 0
+#endif
 
 namespace ncnn {
 
@@ -415,9 +417,11 @@ public:
     int support_VK_KHR_robustness2;
     int support_VK_KHR_sampler_ycbcr_conversion;
     int support_VK_KHR_shader_bfloat16;
+    int support_VK_KHR_shader_expect_assume;
     int support_VK_KHR_shader_float16_int8;
     int support_VK_KHR_shader_float_controls;
     int support_VK_KHR_shader_float_controls2;
+    int support_VK_KHR_shader_fma;
     int support_VK_KHR_shader_integer_dot_product;
     int support_VK_KHR_shader_non_semantic_info;
     int support_VK_KHR_shader_subgroup_extended_types;
@@ -437,7 +441,10 @@ public:
     int support_VK_EXT_shader_atomic_float;
     int support_VK_EXT_shader_atomic_float2;
     int support_VK_EXT_shader_float8;
+    int support_VK_EXT_shader_long_vector;
     int support_VK_EXT_shader_ocp_microscaling_types;
+    int support_VK_EXT_shader_split_barrier;
+    int support_VK_EXT_shader_subgroup_partitioned;
     int support_VK_EXT_subgroup_size_control;
     int support_VK_AMD_device_coherent_memory;
 #if __ANDROID_API__ >= 26
@@ -446,6 +453,8 @@ public:
     int support_VK_NV_cooperative_matrix;
     int support_VK_NV_cooperative_matrix2;
     int support_VK_NV_cooperative_vector;
+    int support_VK_NV_shader_subgroup_partitioned;
+    int support_VK_QCOM_cooperative_matrix_conversion;
 
     // extension features
     void* queryExtensionFeatures;
@@ -458,15 +467,21 @@ public:
     VkPhysicalDeviceCooperativeMatrixFeaturesNV queryCooperativeMatrixFeaturesNV;
     VkPhysicalDeviceCooperativeMatrix2FeaturesNV queryCooperativeMatrix2FeaturesNV;
     VkPhysicalDeviceCooperativeVectorFeaturesNV queryCooperativeVectorFeaturesNV;
+    VkPhysicalDeviceCooperativeMatrixConversionFeaturesQCOM queryCooperativeMatrixConversionFeaturesQCOM;
     VkPhysicalDeviceMaintenance4FeaturesKHR queryMaintenance4Features;
     VkPhysicalDeviceRobustness2FeaturesKHR queryRobustness2Features;
     VkPhysicalDeviceShaderBfloat16FeaturesKHR queryShaderBfloat16Features;
+    VkPhysicalDeviceShaderExpectAssumeFeaturesKHR queryShaderExpectAssumeFeatures;
     VkPhysicalDeviceShaderFloat8FeaturesEXT queryShaderFloat8Features;
     VkPhysicalDeviceShaderOCPMicroscalingTypesFeaturesEXT queryShaderOCPMicroscalingTypesFeatures;
     VkPhysicalDeviceShaderFloatControls2FeaturesKHR queryShaderFloatControls2Features;
+    VkPhysicalDeviceShaderFmaFeaturesKHR queryShaderFmaFeatures;
     VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR queryShaderIntegerDotProductFeatures;
+    VkPhysicalDeviceShaderLongVectorFeaturesEXT queryShaderLongVectorFeatures;
+    VkPhysicalDeviceShaderSplitBarrierFeaturesEXT queryShaderSplitBarrierFeatures;
     VkPhysicalDeviceSubgroupSizeControlFeaturesEXT querySubgroupSizeControlFeatures;
     VkPhysicalDeviceShaderSubgroupExtendedTypesFeaturesKHR queryShaderSubgroupExtendedTypesFeatures;
+    VkPhysicalDeviceShaderSubgroupPartitionedFeaturesEXT queryShaderSubgroupPartitionedFeatures;
     VkPhysicalDeviceShaderSubgroupRotateFeaturesKHR queryShaderSubgroupRotateFeatures;
     VkPhysicalDeviceShaderAtomicFloatFeaturesEXT queryShaderAtomicFloatFeatures;
     VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT queryShaderAtomicFloat2Features;
@@ -474,9 +489,13 @@ public:
 
     // extension properties
     void* queryExtensionProperties;
+    VkPhysicalDeviceMaintenance3PropertiesKHR queryMaintenance3Properties;
+    VkPhysicalDeviceMaintenance4PropertiesKHR queryMaintenance4Properties;
     VkPhysicalDeviceFloatControlsPropertiesKHR queryFloatControlsProperties;
     VkPhysicalDeviceRobustness2PropertiesKHR queryRobustness2Properties;
     VkPhysicalDeviceShaderIntegerDotProductProperties queryShaderIntegerDotProductProperties;
+    VkPhysicalDeviceShaderLongVectorPropertiesEXT queryShaderLongVectorProperties;
+    VkPhysicalDeviceShaderSplitBarrierPropertiesEXT queryShaderSplitBarrierProperties;
     VkPhysicalDeviceSubgroupProperties querySubgroupProperties;
     VkPhysicalDeviceDriverPropertiesKHR queryDriverProperties;
     VkPhysicalDeviceSubgroupSizeControlPropertiesEXT querySubgroupSizeControlProperties;
@@ -796,9 +815,11 @@ int GpuInfoPrivate::query_extensions()
     support_VK_KHR_robustness2 = 0;
     support_VK_KHR_sampler_ycbcr_conversion = 0;
     support_VK_KHR_shader_bfloat16 = 0;
+    support_VK_KHR_shader_expect_assume = 0;
     support_VK_KHR_shader_float16_int8 = 0;
     support_VK_KHR_shader_float_controls = 0;
     support_VK_KHR_shader_float_controls2 = 0;
+    support_VK_KHR_shader_fma = 0;
     support_VK_KHR_shader_integer_dot_product = 0;
     support_VK_KHR_shader_non_semantic_info = 0;
     support_VK_KHR_shader_subgroup_extended_types = 0;
@@ -818,7 +839,10 @@ int GpuInfoPrivate::query_extensions()
     support_VK_EXT_shader_atomic_float = 0;
     support_VK_EXT_shader_atomic_float2 = 0;
     support_VK_EXT_shader_float8 = 0;
+    support_VK_EXT_shader_long_vector = 0;
     support_VK_EXT_shader_ocp_microscaling_types = 0;
+    support_VK_EXT_shader_split_barrier = 0;
+    support_VK_EXT_shader_subgroup_partitioned = 0;
     support_VK_EXT_subgroup_size_control = 0;
     support_VK_AMD_device_coherent_memory = 0;
 #if __ANDROID_API__ >= 26
@@ -827,6 +851,8 @@ int GpuInfoPrivate::query_extensions()
     support_VK_NV_cooperative_matrix = 0;
     support_VK_NV_cooperative_matrix2 = 0;
     support_VK_NV_cooperative_vector = 0;
+    support_VK_NV_shader_subgroup_partitioned = 0;
+    support_VK_QCOM_cooperative_matrix_conversion = 0;
     for (uint32_t j = 0; j < deviceExtensionPropertyCount; j++)
     {
         const VkExtensionProperties& exp = deviceExtensionProperties[j];
@@ -874,12 +900,16 @@ int GpuInfoPrivate::query_extensions()
             support_VK_KHR_sampler_ycbcr_conversion = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_shader_bfloat16") == 0)
             support_VK_KHR_shader_bfloat16 = exp.specVersion;
+        else if (strcmp(exp.extensionName, "VK_KHR_shader_expect_assume") == 0)
+            support_VK_KHR_shader_expect_assume = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_shader_float16_int8") == 0)
             support_VK_KHR_shader_float16_int8 = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_shader_float_controls") == 0)
             support_VK_KHR_shader_float_controls = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_shader_float_controls2") == 0)
             support_VK_KHR_shader_float_controls2 = exp.specVersion;
+        else if (strcmp(exp.extensionName, "VK_KHR_shader_fma") == 0)
+            support_VK_KHR_shader_fma = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_shader_integer_dot_product") == 0)
             support_VK_KHR_shader_integer_dot_product = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_KHR_shader_non_semantic_info") == 0)
@@ -918,8 +948,14 @@ int GpuInfoPrivate::query_extensions()
             support_VK_EXT_shader_atomic_float2 = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_EXT_shader_float8") == 0)
             support_VK_EXT_shader_float8 = exp.specVersion;
+        else if (strcmp(exp.extensionName, "VK_EXT_shader_long_vector") == 0)
+            support_VK_EXT_shader_long_vector = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_EXT_shader_ocp_microscaling_types") == 0)
             support_VK_EXT_shader_ocp_microscaling_types = exp.specVersion;
+        else if (strcmp(exp.extensionName, "VK_EXT_shader_split_barrier") == 0)
+            support_VK_EXT_shader_split_barrier = exp.specVersion;
+        else if (strcmp(exp.extensionName, "VK_EXT_shader_subgroup_partitioned") == 0)
+            support_VK_EXT_shader_subgroup_partitioned = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_EXT_subgroup_size_control") == 0)
             support_VK_EXT_subgroup_size_control = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_AMD_device_coherent_memory") == 0)
@@ -934,9 +970,14 @@ int GpuInfoPrivate::query_extensions()
             support_VK_NV_cooperative_matrix2 = exp.specVersion;
         else if (strcmp(exp.extensionName, "VK_NV_cooperative_vector") == 0)
             support_VK_NV_cooperative_vector = exp.specVersion;
+        else if (strcmp(exp.extensionName, "VK_NV_shader_subgroup_partitioned") == 0)
+            support_VK_NV_shader_subgroup_partitioned = exp.specVersion;
+        else if (strcmp(exp.extensionName, "VK_QCOM_cooperative_matrix_conversion") == 0)
+            support_VK_QCOM_cooperative_matrix_conversion = exp.specVersion;
     }
 
     const bool support_VK_VERSION_1_1 = physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 1, 0);
+    const bool support_VK_VERSION_1_2 = g_instance.instance_api_version >= VK_MAKE_VERSION(1, 2, 0) && physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 2, 0);
 
     // filter out extensions with unmet dependencies
     // later extensions may depend on earlier ones
@@ -956,6 +997,8 @@ int GpuInfoPrivate::query_extensions()
             support_VK_EXT_shader_atomic_float = 0;
             support_VK_EXT_shader_float8 = 0;
             support_VK_EXT_shader_ocp_microscaling_types = 0;
+            support_VK_EXT_shader_split_barrier = 0;
+            support_VK_EXT_shader_subgroup_partitioned = 0;
             support_VK_KHR_cooperative_matrix = 0;
             support_VK_KHR_driver_properties = 0;
             support_VK_KHR_maintenance3 = 0;
@@ -964,8 +1007,10 @@ int GpuInfoPrivate::query_extensions()
             support_VK_KHR_push_descriptor = 0;
             support_VK_KHR_robustness2 = 0;
             support_VK_KHR_shader_bfloat16 = 0;
+            support_VK_KHR_shader_expect_assume = 0;
             support_VK_KHR_shader_float16_int8 = 0;
             support_VK_KHR_shader_float_controls = 0;
+            support_VK_KHR_shader_fma = 0;
             support_VK_KHR_shader_integer_dot_product = 0;
             support_VK_KHR_shader_subgroup_rotate = 0;
             support_VK_KHR_vulkan_memory_model = 0;
@@ -999,6 +1044,7 @@ int GpuInfoPrivate::query_extensions()
         support_VK_EXT_subgroup_size_control = 0;
         support_VK_KHR_shader_float_controls2 = 0;
         support_VK_KHR_shader_subgroup_extended_types = 0;
+        support_VK_NV_shader_subgroup_partitioned = 0;
     }
     else if (!support_VK_KHR_shader_float_controls)
     {
@@ -1011,7 +1057,12 @@ int GpuInfoPrivate::query_extensions()
     {
         support_VK_EXT_cooperative_matrix_maintenance1 = 0;
         support_VK_NV_cooperative_matrix2 = 0;
+        support_VK_QCOM_cooperative_matrix_conversion = 0;
     }
+
+    if (!support_VK_VERSION_1_2)
+        support_VK_EXT_shader_long_vector = 0;
+
     if (!support_VK_KHR_surface)
         support_VK_KHR_swapchain = 0;
 
@@ -1137,6 +1188,16 @@ void GpuInfoPrivate::query_extension_features()
         queryExtensionFeatures = &queryCooperativeVectorFeaturesNV;
     }
 
+    // query qcom cooperative matrix conversion
+    memset(&queryCooperativeMatrixConversionFeaturesQCOM, 0, sizeof(queryCooperativeMatrixConversionFeaturesQCOM));
+    queryCooperativeMatrixConversionFeaturesQCOM.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_CONVERSION_FEATURES_QCOM;
+    queryCooperativeMatrixConversionFeaturesQCOM.pNext = 0;
+    if (support_VK_QCOM_cooperative_matrix_conversion)
+    {
+        queryCooperativeMatrixConversionFeaturesQCOM.pNext = queryExtensionFeatures;
+        queryExtensionFeatures = &queryCooperativeMatrixConversionFeaturesQCOM;
+    }
+
     // query maintenance4
     memset(&queryMaintenance4Features, 0, sizeof(queryMaintenance4Features));
     queryMaintenance4Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES_KHR;
@@ -1169,6 +1230,16 @@ void GpuInfoPrivate::query_extension_features()
         queryExtensionFeatures = &queryShaderBfloat16Features;
     }
 
+    // query shader expect assume
+    memset(&queryShaderExpectAssumeFeatures, 0, sizeof(queryShaderExpectAssumeFeatures));
+    queryShaderExpectAssumeFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_EXPECT_ASSUME_FEATURES_KHR;
+    queryShaderExpectAssumeFeatures.pNext = 0;
+    if (support_VK_KHR_shader_expect_assume)
+    {
+        queryShaderExpectAssumeFeatures.pNext = queryExtensionFeatures;
+        queryExtensionFeatures = &queryShaderExpectAssumeFeatures;
+    }
+
     // query float8
     memset(&queryShaderFloat8Features, 0, sizeof(queryShaderFloat8Features));
     queryShaderFloat8Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT;
@@ -1199,6 +1270,16 @@ void GpuInfoPrivate::query_extension_features()
         queryExtensionFeatures = &queryShaderFloatControls2Features;
     }
 
+    // query shader fma
+    memset(&queryShaderFmaFeatures, 0, sizeof(queryShaderFmaFeatures));
+    queryShaderFmaFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FMA_FEATURES_KHR;
+    queryShaderFmaFeatures.pNext = 0;
+    if (support_VK_KHR_shader_fma)
+    {
+        queryShaderFmaFeatures.pNext = queryExtensionFeatures;
+        queryExtensionFeatures = &queryShaderFmaFeatures;
+    }
+
     // query integer dot product
     memset(&queryShaderIntegerDotProductFeatures, 0, sizeof(queryShaderIntegerDotProductFeatures));
     queryShaderIntegerDotProductFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES_KHR;
@@ -1207,6 +1288,26 @@ void GpuInfoPrivate::query_extension_features()
     {
         queryShaderIntegerDotProductFeatures.pNext = queryExtensionFeatures;
         queryExtensionFeatures = &queryShaderIntegerDotProductFeatures;
+    }
+
+    // query shader long vector
+    memset(&queryShaderLongVectorFeatures, 0, sizeof(queryShaderLongVectorFeatures));
+    queryShaderLongVectorFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_LONG_VECTOR_FEATURES_EXT;
+    queryShaderLongVectorFeatures.pNext = 0;
+    if (support_VK_EXT_shader_long_vector)
+    {
+        queryShaderLongVectorFeatures.pNext = queryExtensionFeatures;
+        queryExtensionFeatures = &queryShaderLongVectorFeatures;
+    }
+
+    // query shader split barrier
+    memset(&queryShaderSplitBarrierFeatures, 0, sizeof(queryShaderSplitBarrierFeatures));
+    queryShaderSplitBarrierFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SPLIT_BARRIER_FEATURES_EXT;
+    queryShaderSplitBarrierFeatures.pNext = 0;
+    if (support_VK_EXT_shader_split_barrier)
+    {
+        queryShaderSplitBarrierFeatures.pNext = queryExtensionFeatures;
+        queryExtensionFeatures = &queryShaderSplitBarrierFeatures;
     }
 
     // query subgroup size control
@@ -1227,6 +1328,16 @@ void GpuInfoPrivate::query_extension_features()
     {
         queryShaderSubgroupExtendedTypesFeatures.pNext = queryExtensionFeatures;
         queryExtensionFeatures = &queryShaderSubgroupExtendedTypesFeatures;
+    }
+
+    // query shader subgroup partitioned
+    memset(&queryShaderSubgroupPartitionedFeatures, 0, sizeof(queryShaderSubgroupPartitionedFeatures));
+    queryShaderSubgroupPartitionedFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_PARTITIONED_FEATURES_EXT;
+    queryShaderSubgroupPartitionedFeatures.pNext = 0;
+    if (support_VK_EXT_shader_subgroup_partitioned)
+    {
+        queryShaderSubgroupPartitionedFeatures.pNext = queryExtensionFeatures;
+        queryExtensionFeatures = &queryShaderSubgroupPartitionedFeatures;
     }
 
     // query subgroup rotate
@@ -1278,6 +1389,10 @@ void GpuInfoPrivate::query_extension_features()
         vkGetPhysicalDeviceFeatures2KHR(physicalDevice, &queryFeatures);
     }
 
+    // prefer the ext feature and keep nv as a fallback
+    if (queryShaderSubgroupPartitionedFeatures.shaderSubgroupPartitioned)
+        support_VK_NV_shader_subgroup_partitioned = 0;
+
     // apply known blacklist
     if (physicalDeviceProperties.vendorID == 0x13b5 && physicalDeviceProperties.apiVersion < VK_MAKE_VERSION(1, 0, 82))
     {
@@ -1308,6 +1423,13 @@ void GpuInfoPrivate::query_extension_features()
         // emulated cooperative matrix on amd rdna2 is slow
         switch (physicalDeviceProperties.deviceID)
         {
+        case 0x13c0: // Granite Ridge 610M
+        case 0x1435: // Sephiroth (Steam Deck OLED)
+        case 0x1506: // Mendocino 610M
+        case 0x163f: // VanGogh (Steam Deck)
+        case 0x164d: // Rembrandt
+        case 0x164e: // Raphael 610M
+        case 0x1681: // Rembrandt 660M/680M
         case 0x73a1: // V620
         case 0x73a2: // W6900X
         case 0x73a3: // W6800
@@ -1434,6 +1556,26 @@ void GpuInfoPrivate::query_extension_properties()
 {
     queryExtensionProperties = 0;
 
+    // query maintenance3
+    memset(&queryMaintenance3Properties, 0, sizeof(queryMaintenance3Properties));
+    queryMaintenance3Properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES;
+    queryMaintenance3Properties.pNext = 0;
+    if (support_VK_KHR_maintenance3 || (g_instance.instance_api_version >= VK_MAKE_VERSION(1, 1, 0) && physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 1, 0)))
+    {
+        queryMaintenance3Properties.pNext = queryExtensionProperties;
+        queryExtensionProperties = &queryMaintenance3Properties;
+    }
+
+    // query maintenance4
+    memset(&queryMaintenance4Properties, 0, sizeof(queryMaintenance4Properties));
+    queryMaintenance4Properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES_KHR;
+    queryMaintenance4Properties.pNext = 0;
+    if (g_instance.instance_api_version >= VK_MAKE_VERSION(1, 3, 0) && physicalDeviceProperties.apiVersion >= VK_MAKE_VERSION(1, 3, 0))
+    {
+        queryMaintenance4Properties.pNext = queryExtensionProperties;
+        queryExtensionProperties = &queryMaintenance4Properties;
+    }
+
     // query float controls
     memset(&queryFloatControlsProperties, 0, sizeof(queryFloatControlsProperties));
     queryFloatControlsProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES;
@@ -1452,6 +1594,26 @@ void GpuInfoPrivate::query_extension_properties()
     {
         queryShaderIntegerDotProductProperties.pNext = queryExtensionProperties;
         queryExtensionProperties = &queryShaderIntegerDotProductProperties;
+    }
+
+    // query shader long vector
+    memset(&queryShaderLongVectorProperties, 0, sizeof(queryShaderLongVectorProperties));
+    queryShaderLongVectorProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_LONG_VECTOR_PROPERTIES_EXT;
+    queryShaderLongVectorProperties.pNext = 0;
+    if (support_VK_EXT_shader_long_vector)
+    {
+        queryShaderLongVectorProperties.pNext = queryExtensionProperties;
+        queryExtensionProperties = &queryShaderLongVectorProperties;
+    }
+
+    // query shader split barrier
+    memset(&queryShaderSplitBarrierProperties, 0, sizeof(queryShaderSplitBarrierProperties));
+    queryShaderSplitBarrierProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SPLIT_BARRIER_PROPERTIES_EXT;
+    queryShaderSplitBarrierProperties.pNext = 0;
+    if (support_VK_EXT_shader_split_barrier)
+    {
+        queryShaderSplitBarrierProperties.pNext = queryExtensionProperties;
+        queryExtensionProperties = &queryShaderSplitBarrierProperties;
     }
 
     // query subgroup
@@ -1535,6 +1697,12 @@ void GpuInfoPrivate::query_extension_properties()
         queryProperties.pNext = queryExtensionProperties;
 
         vkGetPhysicalDeviceProperties2KHR(physicalDevice, &queryProperties);
+
+        // the partitioned bit is shared by the ext and nv extensions
+        if (!queryShaderSubgroupPartitionedFeatures.shaderSubgroupPartitioned && !support_VK_NV_shader_subgroup_partitioned)
+        {
+            querySubgroupProperties.supportedOperations &= ~VK_SUBGROUP_FEATURE_PARTITIONED_BIT_EXT;
+        }
 
         // append subgroup rotate
         if (support_VK_KHR_shader_subgroup_rotate)
@@ -1825,6 +1993,20 @@ void GpuInfoPrivate::query_extension_properties()
         // turnip crash when compiling large shader with full subgroup
         querySubgroupSizeControlFeatures.computeFullSubgroups = VK_FALSE;
     }
+
+    if (queryDriverProperties.driverID == VK_DRIVER_ID_IMAGINATION_PROPRIETARY
+            && querySubgroupProperties.subgroupSize < 4)
+    {
+        // Some PowerVR proprietary drivers report subgroupSize = 1, which
+        // passes the power-of-two check but collapses compute occupancy
+        // when used as the workgroup size
+        querySubgroupProperties.subgroupSize = get_vendor_default_subgroup_size(physicalDeviceProperties.vendorID);
+        // The misreporting drivers also report min/max subgroup size 1/1
+        // via VK_EXT_subgroup_size_control, which would clamp the corrected
+        // value back down in Pipeline::set_subgroup_size()
+        querySubgroupSizeControlProperties.minSubgroupSize = querySubgroupProperties.subgroupSize;
+        querySubgroupSizeControlProperties.maxSubgroupSize = querySubgroupProperties.subgroupSize;
+    }
 }
 
 GpuInfo::GpuInfo()
@@ -1975,6 +2157,16 @@ uint32_t GpuInfo::max_workgroup_size_y() const
 uint32_t GpuInfo::max_workgroup_size_z() const
 {
     return d->physicalDeviceProperties.limits.maxComputeWorkGroupSize[2];
+}
+
+VkDeviceSize GpuInfo::max_memory_allocation_size() const
+{
+    return d->queryMaintenance3Properties.maxMemoryAllocationSize;
+}
+
+VkDeviceSize GpuInfo::max_buffer_size() const
+{
+    return d->queryMaintenance4Properties.maxBufferSize;
 }
 
 size_t GpuInfo::memory_map_alignment() const
@@ -2202,6 +2394,17 @@ bool GpuInfo::support_cooperative_matrix() const
     return d->queryCooperativeMatrixFeatures.cooperativeMatrix || d->queryCooperativeMatrixFeaturesNV.cooperativeMatrix;
 }
 
+bool GpuInfo::support_cooperative_matrix_conversion() const
+{
+#if defined __ANDROID__
+    // force qcom conversion alongside khr cooperative matrix on android adreno
+    if (d->physicalDeviceProperties.vendorID == 0x5143 && d->support_VK_KHR_cooperative_matrix && !d->support_VK_QCOM_cooperative_matrix_conversion)
+        return d->queryCooperativeMatrixFeatures.cooperativeMatrix;
+#endif // __ANDROID__
+
+    return d->queryCooperativeMatrixFeatures.cooperativeMatrix && d->queryCooperativeMatrixConversionFeaturesQCOM.cooperativeMatrixConversion;
+}
+
 bool GpuInfo::support_cooperative_matrix_8_8_16() const
 {
     return d->support_cooperative_matrix_8_8_16;
@@ -2337,6 +2540,11 @@ int GpuInfo::support_VK_KHR_shader_bfloat16() const
     return d->support_VK_KHR_shader_bfloat16;
 }
 
+int GpuInfo::support_VK_KHR_shader_expect_assume() const
+{
+    return d->support_VK_KHR_shader_expect_assume;
+}
+
 int GpuInfo::support_VK_KHR_shader_float16_int8() const
 {
     return d->support_VK_KHR_shader_float16_int8;
@@ -2350,6 +2558,11 @@ int GpuInfo::support_VK_KHR_shader_float_controls() const
 int GpuInfo::support_VK_KHR_shader_float_controls2() const
 {
     return d->support_VK_KHR_shader_float_controls2;
+}
+
+int GpuInfo::support_VK_KHR_shader_fma() const
+{
+    return d->support_VK_KHR_shader_fma;
 }
 
 int GpuInfo::support_VK_KHR_shader_integer_dot_product() const
@@ -2447,9 +2660,24 @@ int GpuInfo::support_VK_EXT_shader_float8() const
     return d->support_VK_EXT_shader_float8;
 }
 
+int GpuInfo::support_VK_EXT_shader_long_vector() const
+{
+    return d->support_VK_EXT_shader_long_vector;
+}
+
 int GpuInfo::support_VK_EXT_shader_ocp_microscaling_types() const
 {
     return d->support_VK_EXT_shader_ocp_microscaling_types;
+}
+
+int GpuInfo::support_VK_EXT_shader_split_barrier() const
+{
+    return d->support_VK_EXT_shader_split_barrier;
+}
+
+int GpuInfo::support_VK_EXT_shader_subgroup_partitioned() const
+{
+    return d->support_VK_EXT_shader_subgroup_partitioned;
 }
 
 int GpuInfo::support_VK_EXT_subgroup_size_control() const
@@ -2482,6 +2710,16 @@ int GpuInfo::support_VK_NV_cooperative_matrix2() const
 int GpuInfo::support_VK_NV_cooperative_vector() const
 {
     return d->support_VK_NV_cooperative_vector;
+}
+
+int GpuInfo::support_VK_NV_shader_subgroup_partitioned() const
+{
+    return d->support_VK_NV_shader_subgroup_partitioned;
+}
+
+int GpuInfo::support_VK_QCOM_cooperative_matrix_conversion() const
+{
+    return d->support_VK_QCOM_cooperative_matrix_conversion;
 }
 
 const void* GpuInfo::queryExtensionFeatures() const
@@ -2534,6 +2772,11 @@ const VkPhysicalDeviceCooperativeVectorFeaturesNV& GpuInfo::queryCooperativeVect
     return d->queryCooperativeVectorFeaturesNV;
 }
 
+const VkPhysicalDeviceCooperativeMatrixConversionFeaturesQCOM& GpuInfo::queryCooperativeMatrixConversionFeaturesQCOM() const
+{
+    return d->queryCooperativeMatrixConversionFeaturesQCOM;
+}
+
 const VkPhysicalDeviceMaintenance4FeaturesKHR& GpuInfo::queryMaintenance4Features() const
 {
     return d->queryMaintenance4Features;
@@ -2554,6 +2797,11 @@ const VkPhysicalDeviceShaderBfloat16FeaturesKHR& GpuInfo::queryShaderBfloat16Fea
     return d->queryShaderBfloat16Features;
 }
 
+const VkPhysicalDeviceShaderExpectAssumeFeaturesKHR& GpuInfo::queryShaderExpectAssumeFeatures() const
+{
+    return d->queryShaderExpectAssumeFeatures;
+}
+
 const VkPhysicalDeviceShaderFloat8FeaturesEXT& GpuInfo::queryShaderFloat8Features() const
 {
     return d->queryShaderFloat8Features;
@@ -2569,14 +2817,34 @@ const VkPhysicalDeviceShaderFloatControls2FeaturesKHR& GpuInfo::queryShaderFloat
     return d->queryShaderFloatControls2Features;
 }
 
+const VkPhysicalDeviceShaderFmaFeaturesKHR& GpuInfo::queryShaderFmaFeatures() const
+{
+    return d->queryShaderFmaFeatures;
+}
+
 const VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR& GpuInfo::queryShaderIntegerDotProductFeatures() const
 {
     return d->queryShaderIntegerDotProductFeatures;
 }
 
+const VkPhysicalDeviceShaderLongVectorFeaturesEXT& GpuInfo::queryShaderLongVectorFeatures() const
+{
+    return d->queryShaderLongVectorFeatures;
+}
+
+const VkPhysicalDeviceShaderSplitBarrierFeaturesEXT& GpuInfo::queryShaderSplitBarrierFeatures() const
+{
+    return d->queryShaderSplitBarrierFeatures;
+}
+
 const VkPhysicalDeviceShaderSubgroupExtendedTypesFeaturesKHR& GpuInfo::queryShaderSubgroupExtendedTypesFeatures() const
 {
     return d->queryShaderSubgroupExtendedTypesFeatures;
+}
+
+const VkPhysicalDeviceShaderSubgroupPartitionedFeaturesEXT& GpuInfo::queryShaderSubgroupPartitionedFeatures() const
+{
+    return d->queryShaderSubgroupPartitionedFeatures;
 }
 
 const VkPhysicalDeviceShaderSubgroupRotateFeaturesKHR& GpuInfo::queryShaderSubgroupRotateFeatures() const
@@ -2634,6 +2902,16 @@ const VkPhysicalDeviceShaderIntegerDotProductProperties& GpuInfo::queryShaderInt
     return d->queryShaderIntegerDotProductProperties;
 }
 
+const VkPhysicalDeviceShaderLongVectorPropertiesEXT& GpuInfo::queryShaderLongVectorProperties() const
+{
+    return d->queryShaderLongVectorProperties;
+}
+
+const VkPhysicalDeviceShaderSplitBarrierPropertiesEXT& GpuInfo::queryShaderSplitBarrierProperties() const
+{
+    return d->queryShaderSplitBarrierProperties;
+}
+
 const VkPhysicalDeviceSubgroupProperties& GpuInfo::querySubgroupProperties() const
 {
     return d->querySubgroupProperties;
@@ -2676,10 +2954,17 @@ const std::vector<VkCooperativeVectorPropertiesNV>& GpuInfo::queryCooperativeVec
 
 void GpuInfo::get_optimal_cooperative_matrix_mnk(int M, int N, int K, VkComponentTypeKHR type, VkComponentTypeKHR acctype, VkScopeKHR scope, int& coopmat_M, int& coopmat_N, int& coopmat_K, int& coopmat_subgroup_size) const
 {
+    VkComponentTypeKHR coopmat_acctype;
+    get_optimal_cooperative_matrix_mnk(M, N, K, type, acctype, scope, coopmat_M, coopmat_N, coopmat_K, coopmat_subgroup_size, coopmat_acctype);
+}
+
+void GpuInfo::get_optimal_cooperative_matrix_mnk(int M, int N, int K, VkComponentTypeKHR type, VkComponentTypeKHR acctype, VkScopeKHR scope, int& coopmat_M, int& coopmat_N, int& coopmat_K, int& coopmat_subgroup_size, VkComponentTypeKHR& coopmat_acctype) const
+{
     coopmat_M = 0;
     coopmat_N = 0;
     coopmat_K = 0;
     coopmat_subgroup_size = d->querySubgroupProperties.subgroupSize;
+    coopmat_acctype = acctype;
 
     // collect mnk and subgroup size candidates
     std::vector<VkCooperativeMatrixPropertiesKHR> mnk_properties;
@@ -2746,7 +3031,7 @@ void GpuInfo::get_optimal_cooperative_matrix_mnk(int M, int N, int K, VkComponen
     if (mnk_properties.empty() && (acctype == VK_COMPONENT_TYPE_FLOAT16_KHR || acctype == VK_COMPONENT_TYPE_BFLOAT16_KHR))
     {
         // try acctype fp32
-        return get_optimal_cooperative_matrix_mnk(M, N, K, type, VK_COMPONENT_TYPE_FLOAT32_KHR, scope, coopmat_M, coopmat_N, coopmat_K, coopmat_subgroup_size);
+        return get_optimal_cooperative_matrix_mnk(M, N, K, type, VK_COMPONENT_TYPE_FLOAT32_KHR, scope, coopmat_M, coopmat_N, coopmat_K, coopmat_subgroup_size, coopmat_acctype);
     }
 
     if (mnk_properties.empty())
@@ -3745,13 +4030,98 @@ const GpuInfo& get_gpu_info(int device_index)
     return *g_gpu_infos[device_index];
 }
 
-class VkDummyAllocator : public VkBlobAllocator
+class VkDummyAllocator : public VkAllocator
 {
 public:
-    // NOTE 16k is large enough I think ...
     VkDummyAllocator(const VulkanDevice* _vkdev)
-        : VkBlobAllocator(_vkdev, 16 * 1024)
+        : VkAllocator(_vkdev)
     {
+    }
+
+    virtual VkBufferMemory* fastMalloc(size_t size)
+    {
+        VkBuffer buffer = create_buffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        if (!buffer)
+            return 0;
+
+        VkMemoryRequirements requirements;
+        vkGetBufferMemoryRequirements(vkdev->vkdevice(), buffer, &requirements);
+        uint32_t type_index = vkdev->find_memory_index(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+        VkDeviceMemory memory = allocate_memory(requirements.size, type_index);
+        if (!memory)
+        {
+            vkDestroyBuffer(vkdev->vkdevice(), buffer, 0);
+            return 0;
+        }
+
+        vkBindBufferMemory(vkdev->vkdevice(), buffer, memory, 0);
+
+        buffer_memory_type_index = type_index;
+
+        VkBufferMemory* ptr = new VkBufferMemory();
+        ptr->buffer = buffer;
+        ptr->capacity = size;
+        ptr->memory = memory;
+        ptr->memory_type_index = type_index;
+        ptr->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        return ptr;
+    }
+
+    virtual void fastFree(VkBufferMemory* ptr)
+    {
+        vkDestroyBuffer(vkdev->vkdevice(), ptr->buffer, 0);
+        vkFreeMemory(vkdev->vkdevice(), ptr->memory, 0);
+        delete ptr;
+    }
+
+    virtual VkImageMemory* fastMalloc(int w, int h, int c, size_t /*elemsize*/, int /*elempack*/)
+    {
+        // dummy images are always fp32 pack1
+        const VkFormat format = VK_FORMAT_R32_SFLOAT;
+        VkImage image = create_image(w, h, c, format, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        if (!image)
+            return 0;
+
+        VkMemoryRequirements requirements;
+        vkGetImageMemoryRequirements(vkdev->vkdevice(), image, &requirements);
+        uint32_t type_index = vkdev->find_memory_index(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+        VkDeviceMemory memory = allocate_memory(requirements.size, type_index);
+        VkImageView imageview = 0;
+        if (memory)
+        {
+            vkBindImageMemory(vkdev->vkdevice(), image, memory, 0);
+            imageview = create_imageview(image, format);
+        }
+        if (!imageview)
+        {
+            vkDestroyImage(vkdev->vkdevice(), image, 0);
+            vkFreeMemory(vkdev->vkdevice(), memory, 0);
+            return 0;
+        }
+
+        image_memory_type_index = type_index;
+
+        VkImageMemory* ptr = new VkImageMemory();
+        ptr->image = image;
+        ptr->imageview = imageview;
+        ptr->width = w;
+        ptr->height = h;
+        ptr->depth = c;
+        ptr->format = format;
+        ptr->memory = memory;
+        ptr->memory_type_index = type_index;
+        ptr->bind_capacity = requirements.size;
+        ptr->image_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        ptr->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        return ptr;
+    }
+
+    virtual void fastFree(VkImageMemory* ptr)
+    {
+        vkDestroyImageView(vkdev->vkdevice(), ptr->imageview, 0);
+        vkDestroyImage(vkdev->vkdevice(), ptr->image, 0);
+        vkFreeMemory(vkdev->vkdevice(), ptr->memory, 0);
+        delete ptr;
     }
 };
 
@@ -3868,6 +4238,9 @@ int VulkanDevicePrivate::create_dummy_buffer_image()
     dummy_allocator = new VkDummyAllocator(vkdev);
 
     dummy_buffer.create(1, 4u, dummy_allocator);
+    if (dummy_buffer.empty())
+        return -1;
+
     if (vkdev->info.support_image_storage())
     {
         dummy_image.create(1, 4u, dummy_allocator);
@@ -3877,6 +4250,12 @@ int VulkanDevicePrivate::create_dummy_buffer_image()
 #else
         dummy_image_readonly.create(1, 4u, dummy_allocator);
 #endif
+#if __APPLE__
+        if (dummy_image.empty() || (vkdev->info.type() == 0 && dummy_image_readonly.empty()))
+#else
+        if (dummy_image.empty() || dummy_image_readonly.empty())
+#endif
+            return -1;
     }
 
     VkDummyCompute cmd(vkdev);
@@ -4165,12 +4544,16 @@ VulkanDevice::VulkanDevice(int device_index)
         enabledExtensions.push_back("VK_KHR_sampler_ycbcr_conversion");
     if (info.support_VK_KHR_shader_bfloat16())
         enabledExtensions.push_back("VK_KHR_shader_bfloat16");
+    if (info.support_VK_KHR_shader_expect_assume())
+        enabledExtensions.push_back("VK_KHR_shader_expect_assume");
     if (info.support_VK_KHR_shader_float16_int8())
         enabledExtensions.push_back("VK_KHR_shader_float16_int8");
     if (info.support_VK_KHR_shader_float_controls())
         enabledExtensions.push_back("VK_KHR_shader_float_controls");
     if (info.support_VK_KHR_shader_float_controls2())
         enabledExtensions.push_back("VK_KHR_shader_float_controls2");
+    if (info.support_VK_KHR_shader_fma())
+        enabledExtensions.push_back("VK_KHR_shader_fma");
     if (info.support_VK_KHR_shader_integer_dot_product())
         enabledExtensions.push_back("VK_KHR_shader_integer_dot_product");
     if (info.support_VK_KHR_shader_non_semantic_info())
@@ -4209,8 +4592,14 @@ VulkanDevice::VulkanDevice(int device_index)
         enabledExtensions.push_back("VK_EXT_shader_atomic_float2");
     if (info.support_VK_EXT_shader_float8())
         enabledExtensions.push_back("VK_EXT_shader_float8");
+    if (info.support_VK_EXT_shader_long_vector())
+        enabledExtensions.push_back("VK_EXT_shader_long_vector");
     if (info.support_VK_EXT_shader_ocp_microscaling_types())
         enabledExtensions.push_back("VK_EXT_shader_ocp_microscaling_types");
+    if (info.support_VK_EXT_shader_split_barrier())
+        enabledExtensions.push_back("VK_EXT_shader_split_barrier");
+    if (info.support_VK_EXT_shader_subgroup_partitioned())
+        enabledExtensions.push_back("VK_EXT_shader_subgroup_partitioned");
     if (info.support_VK_EXT_subgroup_size_control())
         enabledExtensions.push_back("VK_EXT_subgroup_size_control");
     if (info.support_VK_AMD_device_coherent_memory())
@@ -4225,6 +4614,10 @@ VulkanDevice::VulkanDevice(int device_index)
         enabledExtensions.push_back("VK_NV_cooperative_matrix2");
     if (info.support_VK_NV_cooperative_vector())
         enabledExtensions.push_back("VK_NV_cooperative_vector");
+    if (info.support_VK_NV_shader_subgroup_partitioned())
+        enabledExtensions.push_back("VK_NV_shader_subgroup_partitioned");
+    if (info.support_VK_QCOM_cooperative_matrix_conversion())
+        enabledExtensions.push_back("VK_QCOM_cooperative_matrix_conversion");
 
     const void* enabledExtensionFeatures = info.queryExtensionFeatures();
 
@@ -4440,6 +4833,250 @@ VkShaderModule VulkanDevice::compile_shader_module(const uint32_t* spv_data, siz
     return shader_module;
 }
 
+static void append_instruction(std::vector<uint32_t>& out, uint32_t op, uint32_t wc,
+                               uint32_t a = 0, uint32_t b = 0, uint32_t c = 0, uint32_t d = 0,
+                               uint32_t e = 0, uint32_t f = 0, uint32_t g = 0)
+{
+    const uint32_t operands[7] = {a, b, c, d, e, f, g};
+    out.push_back((wc << 16) | op);
+    for (uint32_t i = 0; i + 1 < wc; i++)
+        out.push_back(operands[i]);
+}
+
+// rewrite loads rather than the input variables themselves
+// keep the original storage classes, entry point, local size and subgroup semantics
+static void inject_virtual_dispatch(const uint32_t* code, size_t size, uint32_t local_size_x, uint32_t local_size_y, uint32_t local_size_z, std::vector<uint32_t>& out)
+{
+    const size_t words = size / sizeof(uint32_t);
+    const uint32_t bound = code[3];
+    uint32_t next_id = bound;
+    uint32_t uint_type = 0;
+    uint32_t vec_type = 0;
+    uint32_t pc_var = 0;
+    uint32_t pc_struct = 0;
+    uint32_t pc_uint_ptr = 0;
+    uint32_t pc_var_ptr = 0;
+    uint32_t push_constant_count = 0;
+    size_t first_type = words;
+    size_t first_function = words;
+
+    uint32_t global_invocation_id = 0;
+    uint32_t num_workgroups = 0;
+
+    // struct member count or pointer pointee type, indexed by type id
+    std::vector<uint32_t> type_info(bound, 0);
+    std::vector<uint32_t> builtin_var(bound, 0);
+    std::vector<uint32_t> component_index(bound, 0);
+
+    // collect types, push constant block and builtin component pointers
+    {
+        for (size_t i = 5; i < words;)
+        {
+            const uint32_t* p = code + i;
+            const uint32_t wc = p[0] >> 16;
+            const uint32_t op = p[0] & 0xffff;
+            if (op >= 19 && op <= 39 && first_type == words) // OpTypeVoid OpTypeForwardPointer
+                first_type = i;
+            if (op == 54 && first_function == words) // OpFunction
+                first_function = i;
+
+            if (op == 21 && p[2] == 32 && p[3] == 0) // OpTypeInt
+                uint_type = p[1];
+            else if (op == 23 && p[2] == uint_type && p[3] == 3) // OpTypeVector
+                vec_type = p[1];
+            else if (op == 30) // OpTypeStruct
+                type_info[p[1]] = wc - 2;
+            else if (op == 32) // OpTypePointer
+            {
+                type_info[p[1]] = p[3];
+                if (p[2] == 9 && p[3] == uint_type) // PushConstant
+                    pc_uint_ptr = p[1];
+            }
+            else if (op == 59 && p[3] == 9) // OpVariable PushConstant
+            {
+                pc_var = p[2];
+                pc_var_ptr = p[1];
+                pc_struct = type_info[pc_var_ptr];
+                push_constant_count = type_info[pc_struct];
+            }
+            else if (op == 71 && p[2] == 11) // OpDecorate BuiltIn
+            {
+                if (p[3] == 28) // GlobalInvocationId
+                    global_invocation_id = p[1];
+                else if (p[3] == 24) // NumWorkgroups
+                    num_workgroups = p[1];
+                if (p[3] == 26     // WorkgroupId
+                        || p[3] == 28  // GlobalInvocationId
+                        || p[3] == 24) // NumWorkgroups
+                {
+                    builtin_var[p[1]] = p[1];
+                }
+            }
+            else if ((op == 65 || op == 66) && wc == 5 && builtin_var[p[3]]) // OpAccessChain OpInBoundsAccessChain
+            {
+                builtin_var[p[2]] = builtin_var[p[3]];
+                component_index[p[2]] = p[4];
+            }
+
+            i += wc;
+        }
+    }
+
+    const bool new_pc = pc_var == 0;
+    if (!uint_type)
+        uint_type = next_id++;
+
+    if (new_pc)
+    {
+        pc_struct = next_id++;
+        pc_var_ptr = next_id++;
+        pc_var = next_id++;
+    }
+    const bool new_pc_uint_ptr = pc_uint_ptr == 0;
+    if (new_pc_uint_ptr)
+        pc_uint_ptr = next_id++;
+
+    uint32_t member_ids[6];
+    for (int i = 0; i < 6; i++)
+        member_ids[i] = next_id++;
+
+    uint32_t local_size_id = 0;
+
+    out.clear();
+    out.insert(out.end(), code, code + 5);
+
+    // rewrite the spirv module
+    {
+        for (size_t i = 5; i < words;)
+        {
+            const uint32_t* p = code + i;
+            const uint32_t wc = p[0] >> 16;
+            const uint32_t op = p[0] & 0xffff;
+
+            if (i == first_type)
+            {
+                if (new_pc)
+                    append_instruction(out, 71, 3, pc_struct, 2); // OpDecorate Block
+                for (int j = 0; j < 6; j++)
+                {
+                    const uint32_t member = push_constant_count + j;
+                    append_instruction(out, 72, 5, pc_struct, member, 35, member * 4); // OpMemberDecorate Offset
+                }
+
+                // the existing push constant struct may precede the original uint type
+                // move that independent scalar type to the beginning of the types
+                append_instruction(out, 21, 4, uint_type, 32, 0); // OpTypeInt
+            }
+
+            if (i == first_function)
+            {
+                if (new_pc)
+                {
+                    append_instruction(out, 30, 8, pc_struct, uint_type, uint_type, uint_type, uint_type, uint_type, uint_type); // OpTypeStruct
+                    append_instruction(out, 32, 4, pc_var_ptr, 9, pc_struct);                                                    // OpTypePointer PushConstant
+                }
+                if (new_pc_uint_ptr)
+                    append_instruction(out, 32, 4, pc_uint_ptr, 9, uint_type); // OpTypePointer PushConstant
+                for (int j = 0; j < 6; j++)
+                    append_instruction(out, 43, 4, uint_type, member_ids[j], push_constant_count + j); // OpConstant
+                if (global_invocation_id)
+                {
+                    const uint32_t local_sizes[3] = {local_size_x, local_size_y, local_size_z};
+                    uint32_t local_size_ids[3];
+                    for (int j = 0; j < 3; j++)
+                    {
+                        local_size_ids[j] = next_id++;
+                        append_instruction(out, 43, 4, uint_type, local_size_ids[j], local_sizes[j]); // OpConstant
+                    }
+                    local_size_id = next_id++;
+                    append_instruction(out, 44, 6, vec_type, local_size_id, local_size_ids[0], local_size_ids[1], local_size_ids[2]); // OpConstantComposite
+                }
+                if (new_pc)
+                    append_instruction(out, 59, 4, pc_var_ptr, pc_var, 9); // OpVariable PushConstant
+            }
+
+            // spirv 1.4+ lists all statically used global variables in OpEntryPoint
+            if (op == 15 && code[1] >= 0x00010400) // OpEntryPoint
+            {
+                bool listed = false;
+                const size_t name_words = (strlen((const char*)(p + 3)) + 4) / 4;
+                for (size_t j = 3 + name_words; j < wc; j++)
+                    if (p[j] == pc_var)
+                        listed = true;
+                if (!listed)
+                {
+                    out.push_back(((wc + 1) << 16) | (uint32_t)op);
+                    out.insert(out.end(), p + 1, p + wc);
+                    out.push_back(pc_var);
+                    i += wc;
+                    continue;
+                }
+            }
+
+            if (op == 21 && p[1] == uint_type) // OpTypeInt
+            {
+                i += wc;
+                continue;
+            }
+
+            if (op == 30 && p[1] == pc_struct) // OpTypeStruct
+            {
+                out.push_back(((wc + 6) << 16) | (uint32_t)op);
+                out.insert(out.end(), p + 1, p + wc);
+                for (int j = 0; j < 6; j++)
+                    out.push_back(uint_type);
+                i += wc;
+                continue;
+            }
+
+            if (op == 61 && builtin_var[p[3]]) // OpLoad
+            {
+                const uint32_t result = p[2];
+                const uint32_t var = builtin_var[p[3]];
+                const uint32_t index = component_index[p[3]];
+                const bool count = var == num_workgroups;
+                const int member_base = count ? 3 : 0;
+
+                uint32_t components[3];
+                for (int j = 0; j < 3; j++)
+                {
+                    const uint32_t ptr = next_id++;
+                    components[j] = next_id++;
+                    append_instruction(out, 65, 5, pc_uint_ptr, ptr, pc_var, member_ids[member_base + j]); // OpAccessChain
+                    append_instruction(out, 61, 4, uint_type, components[j], ptr);                         // OpLoad
+                }
+
+                const uint32_t logical = index ? next_id++ : result;
+                uint32_t offset = count ? logical : next_id++;
+                append_instruction(out, 80, 6, vec_type, offset, components[0], components[1], components[2]); // OpCompositeConstruct
+
+                if (var == global_invocation_id)
+                {
+                    const uint32_t scaled = next_id++;
+                    append_instruction(out, 132, 5, vec_type, scaled, offset, local_size_id); // OpIMul
+                    offset = scaled;
+                }
+                if (!count)
+                {
+                    const uint32_t physical = next_id++;
+                    append_instruction(out, 61, 4, vec_type, physical, var);              // OpLoad
+                    append_instruction(out, 128, 5, vec_type, logical, physical, offset); // OpIAdd
+                }
+                if (index)
+                    append_instruction(out, 77, 5, uint_type, result, logical, index); // OpVectorExtractDynamic
+
+                i += wc;
+                continue;
+            }
+
+            out.insert(out.end(), p, p + wc);
+            i += wc;
+        }
+    }
+
+    out[3] = next_id;
+}
+
 static void inject_local_size_xyz(const uint32_t* code, size_t size, uint32_t local_size_x, uint32_t local_size_y, uint32_t local_size_z, uint32_t* dstcode, size_t* dstsize)
 {
     uint32_t local_size_x_id = -1;
@@ -4558,8 +5195,9 @@ static void inject_local_size_xyz(const uint32_t* code, size_t size, uint32_t lo
                 }
             }
         }
-        else if (op == 54 && inject_local_size_constants) // OpFunction
+        else if ((op == 4456 || op == 54) && inject_local_size_constants) // OpTypeCooperativeMatrixKHR or OpFunction
         {
+            // workgroup-scope cooperative matrices require the LocalSizeId constants before the type
             // adreno needs LocalSizeId to reference specialization constants
             if (uint_type_id == (uint32_t)-1)
             {
@@ -4621,10 +5259,13 @@ static void inject_local_size_xyz(const uint32_t* code, size_t size, uint32_t lo
 
 VkShaderModule VulkanDevice::compile_shader_module(const uint32_t* spv_data, size_t spv_data_size, uint32_t local_size_x, uint32_t local_size_y, uint32_t local_size_z) const
 {
+    std::vector<uint32_t> spirv;
+    inject_virtual_dispatch(spv_data, spv_data_size, local_size_x, local_size_y, local_size_z, spirv);
+
     // reserve space for a uint type, three local size spec constants and their decorations
-    uint32_t* spv_data_modified = (uint32_t*)malloc(spv_data_size + 28 * sizeof(uint32_t));
-    size_t spv_data_size_modified = spv_data_size;
-    inject_local_size_xyz(spv_data, spv_data_size, local_size_x, local_size_y, local_size_z, spv_data_modified, &spv_data_size_modified);
+    size_t spv_data_size_modified = spirv.size() * sizeof(uint32_t);
+    uint32_t* spv_data_modified = (uint32_t*)malloc(spv_data_size_modified + 28 * sizeof(uint32_t));
+    inject_local_size_xyz(spirv.data(), spirv.size() * sizeof(uint32_t), local_size_x, local_size_y, local_size_z, spv_data_modified, &spv_data_size_modified);
 
     VkShaderModule shader_module = compile_shader_module(spv_data_modified, spv_data_size_modified);
 
@@ -4694,7 +5335,12 @@ int VulkanDevice::create_pipeline_layout(int push_constant_count, VkDescriptorSe
     VkPushConstantRange pushConstantRange;
     pushConstantRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     pushConstantRange.offset = 0;
-    pushConstantRange.size = sizeof(vk_constant_type) * push_constant_count;
+    pushConstantRange.size = sizeof(vk_constant_type) * (push_constant_count + 6);
+
+    if (pushConstantRange.size > info.physicalDeviceProperties().limits.maxPushConstantsSize)
+    {
+        NCNN_LOGE("push constant size %u exceeds device limit %u", pushConstantRange.size, info.physicalDeviceProperties().limits.maxPushConstantsSize);
+    }
 
     VkPipelineLayoutCreateInfo pipelineLayoutCreateInfo;
     pipelineLayoutCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -4719,16 +5365,8 @@ int VulkanDevice::create_pipeline_layout(int push_constant_count, VkDescriptorSe
     }
 #endif
 
-    if (push_constant_count > 0)
-    {
-        pipelineLayoutCreateInfo.pushConstantRangeCount = 1;
-        pipelineLayoutCreateInfo.pPushConstantRanges = &pushConstantRange;
-    }
-    else
-    {
-        pipelineLayoutCreateInfo.pushConstantRangeCount = 0;
-        pipelineLayoutCreateInfo.pPushConstantRanges = 0;
-    }
+    pipelineLayoutCreateInfo.pushConstantRangeCount = 1;
+    pipelineLayoutCreateInfo.pPushConstantRanges = &pushConstantRange;
 
     VkResult ret = vkCreatePipelineLayout(d->device, &pipelineLayoutCreateInfo, 0, pipeline_layout);
     if (ret != VK_SUCCESS)
@@ -4797,7 +5435,7 @@ int VulkanDevice::create_pipeline(VkShaderModule shader_module, VkPipelineLayout
     pipelineShaderStageRequiredSubgroupSizeCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT;
     pipelineShaderStageRequiredSubgroupSizeCreateInfo.pNext = 0;
     pipelineShaderStageRequiredSubgroupSizeCreateInfo.requiredSubgroupSize = subgroup_size;
-    if (info.support_subgroup_size_control())
+    if (info.support_subgroup_size_control() && (info.querySubgroupSizeControlProperties().requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT))
     {
         // pipelineShaderStageCreateInfo.flags |= VK_PIPELINE_SHADER_STAGE_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT;
         pipelineShaderStageRequiredSubgroupSizeCreateInfo.pNext = enabledExtensionFeatures;
@@ -4987,6 +5625,13 @@ bool VulkanDevice::is_coherent(uint32_t memory_type_index) const
     const VkMemoryType& memoryType = info.physicalDeviceMemoryProperties().memoryTypes[memory_type_index];
 
     return memoryType.propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+}
+
+bool VulkanDevice::is_cached(uint32_t memory_type_index) const
+{
+    const VkMemoryType& memoryType = info.physicalDeviceMemoryProperties().memoryTypes[memory_type_index];
+
+    return memoryType.propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 }
 
 bool VulkanDevice::is_device_local(uint32_t memory_type_index) const
@@ -5644,6 +6289,12 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
     const bool support_fp16_storage = info.support_fp16_storage();
     const bool support_shader_int64 = info.physicalDevicefeatures().shaderInt64;
     const bool support_shader_int16 = info.physicalDevicefeatures().shaderInt16;
+    bool support_shader_expect_assume = info.queryShaderExpectAssumeFeatures().shaderExpectAssume;
+#if NCNN_SYSTEM_GLSLANG
+    const glslang::Version version = glslang::GetVersion();
+    if (version.major < 14 || (version.major == 14 && version.minor < 1))
+        support_shader_expect_assume = false;
+#endif // NCNN_SYSTEM_GLSLANG
 
     if (opt.use_bf16_storage)
     {
@@ -5698,6 +6349,11 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
     else if (opt.use_int16_packed)
     {
         option_defines.append("NCNN_int16_packed", 1);
+    }
+
+    if (opt.use_subgroup_ops)
+    {
+        option_defines.append("NCNN_subgroup_ops", 1);
     }
 
     if (opt.use_shader_local_memory)
@@ -5846,9 +6502,12 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             const VkPhysicalDeviceCooperativeMatrix2FeaturesNV& features = info.queryCooperativeMatrix2FeaturesNV();
             DD_APPEND_FEATURE(cooperativeMatrixWorkgroupScope)
             DD_APPEND_FEATURE(cooperativeMatrixFlexibleDimensions)
-            DD_APPEND_FEATURE(cooperativeMatrixReductions)
-            DD_APPEND_FEATURE(cooperativeMatrixConversions)
-            DD_APPEND_FEATURE(cooperativeMatrixPerElementOperations)
+            if (!info.support_VK_EXT_cooperative_matrix_maintenance1())
+            {
+                DD_APPEND_FEATURE(cooperativeMatrixReductions)
+                DD_APPEND_FEATURE(cooperativeMatrixConversions)
+                DD_APPEND_FEATURE(cooperativeMatrixPerElementOperations)
+            }
             DD_APPEND_FEATURE(cooperativeMatrixTensorAddressing)
             DD_APPEND_FEATURE(cooperativeMatrixBlockLoads)
         }
@@ -5857,6 +6516,11 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             const VkPhysicalDeviceCooperativeVectorFeaturesNV& features = info.queryCooperativeVectorFeaturesNV();
             DD_APPEND_FEATURE(cooperativeVector)
             DD_APPEND_FEATURE(cooperativeVectorTraining)
+        }
+        if (info.support_VK_QCOM_cooperative_matrix_conversion())
+        {
+            const VkPhysicalDeviceCooperativeMatrixConversionFeaturesQCOM& features = info.queryCooperativeMatrixConversionFeaturesQCOM();
+            DD_APPEND_FEATURE(cooperativeMatrixConversion)
         }
         if (info.support_VK_EXT_subgroup_size_control())
         {
@@ -5870,6 +6534,11 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             DD_APPEND_FEATURE(shaderBFloat16Type)
             DD_APPEND_FEATURE(shaderBFloat16DotProduct)
             DD_APPEND_FEATURE(shaderBFloat16CooperativeMatrix)
+        }
+        if (support_shader_expect_assume)
+        {
+            const VkPhysicalDeviceShaderExpectAssumeFeaturesKHR& features = info.queryShaderExpectAssumeFeatures();
+            DD_APPEND_FEATURE(shaderExpectAssume)
         }
         if (info.support_VK_EXT_shader_float8())
         {
@@ -5890,10 +6559,27 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             const VkPhysicalDeviceShaderFloatControls2FeaturesKHR& features = info.queryShaderFloatControls2Features();
             DD_APPEND_FEATURE(shaderFloatControls2)
         }
+        if (info.support_VK_KHR_shader_fma())
+        {
+            const VkPhysicalDeviceShaderFmaFeaturesKHR& features = info.queryShaderFmaFeatures();
+            DD_APPEND_FEATURE(shaderFmaFloat16)
+            DD_APPEND_FEATURE(shaderFmaFloat32)
+            DD_APPEND_FEATURE(shaderFmaFloat64)
+        }
         if (info.support_VK_KHR_shader_integer_dot_product())
         {
             const VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR& features = info.queryShaderIntegerDotProductFeatures();
             DD_APPEND_FEATURE(shaderIntegerDotProduct)
+        }
+        if (info.support_VK_EXT_shader_long_vector())
+        {
+            const VkPhysicalDeviceShaderLongVectorFeaturesEXT& features = info.queryShaderLongVectorFeatures();
+            DD_APPEND_FEATURE(longVector)
+        }
+        if (info.support_VK_EXT_shader_split_barrier())
+        {
+            const VkPhysicalDeviceShaderSplitBarrierFeaturesEXT& features = info.queryShaderSplitBarrierFeatures();
+            DD_APPEND_FEATURE(shaderSplitBarrier)
         }
         if (info.support_VK_KHR_shader_subgroup_extended_types())
         {
@@ -6110,7 +6796,7 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             device_defines.append("subgroup_quad", (properties.supportedOperations & VK_SUBGROUP_FEATURE_QUAD_BIT) ? 1 : 0);
             device_defines.append("subgroup_rotate", (properties.supportedOperations & VK_SUBGROUP_FEATURE_ROTATE_BIT) ? 1 : 0);
             device_defines.append("subgroup_rotate_relative", (properties.supportedOperations & VK_SUBGROUP_FEATURE_ROTATE_CLUSTERED_BIT) ? 1 : 0);
-            device_defines.append("subgroup_partitioned", (properties.supportedOperations & VK_SUBGROUP_FEATURE_PARTITIONED_BIT_NV) ? 1 : 0);
+            device_defines.append("subgroup_partitioned", (properties.supportedOperations & VK_SUBGROUP_FEATURE_PARTITIONED_BIT_EXT) ? 1 : 0);
         }
         if (info.support_VK_NV_cooperative_matrix2())
         {
@@ -6177,6 +6863,16 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating64BitUnsignedAccelerated)
             DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating64BitSignedAccelerated)
             DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating64BitMixedSignednessAccelerated)
+        }
+        if (info.support_VK_EXT_shader_long_vector())
+        {
+            const VkPhysicalDeviceShaderLongVectorPropertiesEXT& properties = info.queryShaderLongVectorProperties();
+            DD_APPEND_PROPERTY(maxVectorComponents)
+        }
+        if (info.support_VK_EXT_shader_split_barrier())
+        {
+            const VkPhysicalDeviceShaderSplitBarrierPropertiesEXT& properties = info.queryShaderSplitBarrierProperties();
+            DD_APPEND_PROPERTY(splitBarrierReservedSharedMemory)
         }
         if (info.support_VK_EXT_subgroup_size_control())
         {
@@ -6313,10 +7009,15 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
     if (opt.use_int8_storage)
     {
         custom_exts += "#extension GL_EXT_shader_8bit_storage: require\n";
+        custom_exts += "#pragma use_storage_buffer\n";
     }
     if (opt.use_int8_arithmetic)
     {
         custom_exts += "#extension GL_EXT_shader_explicit_arithmetic_types_int8: require\n";
+    }
+    if (support_shader_expect_assume)
+    {
+        custom_exts += "#extension GL_EXT_expect_assume: require\n";
     }
 #if ENABLE_VALIDATION_LAYER
     {

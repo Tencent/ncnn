@@ -30,7 +30,16 @@ def test():
     a = net(x)
 
     # export onnx
-    if version.parse(torch.__version__) >= version.parse('2.9') and version.parse(torch.__version__) < version.parse('2.15'):
+    if version.parse(torch.__version__) >= version.parse('2.16'):
+        from onnxscript import opset18 as op
+
+        # the output sizes divide the input sizes evenly
+        def adaptive_avg_pool3d(self, output_size: list[int]):
+            kernel_size = [i // o for i, o in zip(self.shape[-3:], output_size)]
+            return op.AveragePool(self, kernel_shape=kernel_size, strides=kernel_size)
+
+        torch.onnx.export(net, (x,), "test_F_adaptive_avg_pool3d.onnx", custom_translation_table={torch.ops.aten._adaptive_avg_pool3d.default: adaptive_avg_pool3d})
+    elif version.parse(torch.__version__) >= version.parse('2.9'):
         torch.onnx.export(net, (x,), "test_F_adaptive_avg_pool3d.onnx", dynamo=False)
     else:
         torch.onnx.export(net, (x,), "test_F_adaptive_avg_pool3d.onnx")
@@ -43,8 +52,10 @@ def test():
     import test_F_adaptive_avg_pool3d_pnnx
     b = test_F_adaptive_avg_pool3d_pnnx.test_inference()
 
+    if len(a) != len(b):
+        return False
     for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
             return False
     return True
 

@@ -27,19 +27,38 @@ def test():
 
     a = net(x, y)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y))
-    mod.save("test_torch_bitwise_right_shift.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_torch_bitwise_right_shift.pt inputshape=[3,16]i32,[3,16]i32")
+
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y))
+        mod.save("test_torch_bitwise_right_shift.pt")
+
+        # torchscript to pnnx
+        os.system("../src/pnnx test_torch_bitwise_right_shift.pt inputshape=[3,16]i32,[3,16]i32")
+
+        # pnnx inference
+        import test_torch_bitwise_right_shift_pnnx
+        b = test_torch_bitwise_right_shift_pnnx.test_inference()
+
+        if not torch.equal(a, b):
+            return False
+
+    if version.parse(torch.__version__) < version.parse('2.11'):
+        return True
+
+    # export pt2
+    ep = torch.export.export(net, (x, y))
+    torch.export.save(ep, "test_torch_bitwise_right_shift_export.pt2")
+
+    # pt2 to pnnx
+    os.system("../src/pnnx test_torch_bitwise_right_shift_export.pt2 fp16=0")
 
     # pnnx inference
-    import test_torch_bitwise_right_shift_pnnx
-    b = test_torch_bitwise_right_shift_pnnx.test_inference()
+    import test_torch_bitwise_right_shift_export_pnnx
+    c = test_torch_bitwise_right_shift_export_pnnx.test_inference()
 
-    return torch.equal(a, b)
+    return a.dtype == c.dtype and torch.equal(a, c)
 
 if __name__ == "__main__":
     if test():

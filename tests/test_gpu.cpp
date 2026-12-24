@@ -102,6 +102,24 @@ static int test_compile_spirv_module(const char* source, int expected, int comp_
     return 0;
 }
 
+static int test_shader_expect_assume()
+{
+    const char* shader = "#version 450\n"
+                         "layout(local_size_x = 1) in;\n"
+                         "layout(push_constant) uniform parameter { uint w; uint size; } p;\n"
+                         "layout(binding = 0) writeonly buffer top_blob { uint top_blob_data[]; };\n"
+                         "void main()\n"
+                         "{\n"
+                         "    uint i = gl_GlobalInvocationID.x;\n"
+                         "    if (ncnn_expect(i >= p.size, false))\n"
+                         "        return;\n"
+                         "    ncnn_assume(p.w > 0u);\n"
+                         "    top_blob_data[i] = i % p.w;\n"
+                         "}\n";
+
+    return test_compile_spirv_module(shader, 0);
+}
+
 static int test_compile_spirv_module_0()
 {
     return 0
@@ -129,6 +147,41 @@ static int test_compile_spirv_module_1()
            || test_compile_spirv_module("#version 450\n#error test\n", -1);
 }
 
+static int test_shader_fma()
+{
+    const char* shader = "#version 450\n"
+                         "layout(local_size_x = 1) in;\n"
+                         "layout(binding = 0) writeonly buffer top_blob { float top_blob_data[]; };\n"
+                         "void main()\n"
+                         "{\n"
+                         "    uint i = gl_GlobalInvocationID.x;\n"
+                         "    afp v = afp_fma(afp(i), afp(2.f), afp(3.f));\n"
+                         "    top_blob_data[i] = float(v);\n"
+                         "}\n";
+
+    const ncnn::GpuInfo& info = ncnn::get_gpu_device()->info;
+    for (int i = 0; i < 2; i++)
+    {
+        if (i == 1 && !info.support_fp16_arithmetic())
+            continue;
+
+        ncnn::Option opt;
+        opt.use_fp16_packed = false;
+        opt.use_fp16_storage = false;
+        opt.use_fp16_arithmetic = i == 1;
+
+        std::vector<uint32_t> spirv;
+        int ret = ncnn::compile_spirv_module(shader, opt, spirv);
+        if (ret != 0)
+        {
+            fprintf(stderr, "test_shader_fma failed ret=%d fp16_arithmetic=%d\n", ret, opt.use_fp16_arithmetic);
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
 int main()
 {
     SRAND(7767517);
@@ -138,6 +191,8 @@ int main()
 
     return 0
            || test_gpu_instance()
+           || test_shader_expect_assume()
            || test_compile_spirv_module_0()
-           || test_compile_spirv_module_1();
+           || test_compile_spirv_module_1()
+           || test_shader_fma();
 }

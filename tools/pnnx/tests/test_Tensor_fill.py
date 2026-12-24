@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -13,6 +14,10 @@ class Model(nn.Module):
         x[:2,:].fill_(z[0])
         y[:1,:].fill_(0.22)
         return x + y.fill_(7)
+
+class ModelCopy(Model):
+    def forward(self, x, y, z):
+        return super().forward(x.clone(), y.clone(), z)
 
 def test():
     net = Model()
@@ -25,19 +30,36 @@ def test():
 
     a = net(x, y, z)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z))
-    mod.save("test_Tensor_fill.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_Tensor_fill.pt inputshape=[6,16],[6,16],[1]")
 
-    # pnnx inference
-    import test_Tensor_fill_pnnx
-    b = test_Tensor_fill_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z))
+        mod.save("test_Tensor_fill.pt")
 
-    return torch.equal(a, b)
+        # torchscript to pnnx
+        os.system("../src/pnnx test_Tensor_fill.pt inputshape=[6,16],[6,16],[1]")
+
+        # pnnx inference
+        import test_Tensor_fill_pnnx
+        b = test_Tensor_fill_pnnx.test_inference()
+
+        if not torch.equal(a, b):
+            return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # pt2 inference graphs must not mutate external input storage
+        ep = torch.export.export(ModelCopy(), (x, y, z))
+        torch.export.save(ep, "test_Tensor_fill_export.pt2")
+
+        os.system("../src/pnnx test_Tensor_fill_export.pt2 inputshape=[6,16],[6,16],[1]")
+
+        import test_Tensor_fill_export_pnnx
+        b = test_Tensor_fill_export_pnnx.test_inference()
+        if not torch.equal(a, b):
+            return False
+
+    return True
 
 if __name__ == "__main__":
     if test():

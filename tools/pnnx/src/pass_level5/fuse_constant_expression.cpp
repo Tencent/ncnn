@@ -28,6 +28,11 @@ void fuse_constant_expression(Graph& graph)
                 continue;
             }
 
+            // an unevaluated expression is not a constant parameter
+            const std::string& expr = op->params.at("expr").s;
+            if (expr.find('(') != std::string::npos)
+                continue;
+
             Operand* expr_output = op->outputs[0];
 
             std::vector<Operator*> new_consumers;
@@ -56,7 +61,7 @@ void fuse_constant_expression(Graph& graph)
 
             matched = true;
 
-            Parameter ep = Parameter::parse_from_string(op->params.at("expr").s);
+            Parameter ep = Parameter::parse_from_string(expr);
 
             for (auto& x : expr_output->consumers)
             {

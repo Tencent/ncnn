@@ -10881,6 +10881,11 @@ static void convolution_im2col_gemm_transform_kernel_int8(const Mat& kernel, Mat
         elempack = inch % 8 == 0 ? 8 : 1;
     }
 #endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        elempack = 1;
+#endif // __ARM_FEATURE_SVE
 
     // maxk-inch-outch to pa-maxk-inch/pa-outch
     Mat A_data;

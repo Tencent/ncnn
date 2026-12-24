@@ -39,22 +39,42 @@ def test():
 
     a = net(x, mask0)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, mask0))
-    mod.save("test_transformers_longformer_attention.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_transformers_longformer_attention.pt inputshape=[3,16,192],[3,16]")
+
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, mask0))
+        mod.save("test_transformers_longformer_attention.pt")
+
+        # torchscript to pnnx
+        os.system("../src/pnnx test_transformers_longformer_attention.pt inputshape=[3,16,192],[3,16]")
+
+        # pnnx inference
+        import test_transformers_longformer_attention_pnnx
+        b = test_transformers_longformer_attention_pnnx.test_inference()
+
+        if len(a) != len(b):
+            return False
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
+    if version.parse(torch.__version__) < version.parse('2.11'):
+        return True
+
+    # export pt2
+    ep = torch.export.export(net, (x, mask0))
+    torch.export.save(ep, "test_transformers_longformer_attention_export.pt2")
+
+    # pt2 to pnnx
+    os.system("../src/pnnx test_transformers_longformer_attention_export.pt2 fp16=0")
 
     # pnnx inference
-    import test_transformers_longformer_attention_pnnx
-    b = test_transformers_longformer_attention_pnnx.test_inference()
+    import test_transformers_longformer_attention_export_pnnx
+    b = test_transformers_longformer_attention_export_pnnx.test_inference()
 
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
-            return False
-    return True
+    # The pt2 frontend exposes the single Tensor leaf of the output tuple.
+    return len(a) == 1 and a[0].shape == b.shape and a[0].dtype == b.dtype and torch.allclose(a[0], b, 1e-4, 1e-4)
 
 if __name__ == "__main__":
     if test():

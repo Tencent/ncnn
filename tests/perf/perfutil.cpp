@@ -88,30 +88,42 @@ static void convert_input_layout(const ncnn::Mat& src, ncnn::Mat& dst, const ncn
     // clang-format off
     // *INDENT-OFF*
 #if NCNN_ARM82
-    if (opt.use_fp16_storage && ncnn::cpu_support_arm_asimdhp() && op->support_fp16_storage)
+    if (opt.use_fp16_storage && ncnn::cpu_support_arm_asimdhp())
     {
-        ncnn::cast_float32_to_float16(src, casted, opt);
+        if (op->support_fp16_storage)
+            ncnn::cast_float32_to_float16(src, casted, opt);
+        else
+            casted = src;
     }
     else
 #endif // NCNN_ARM82
 #if NCNN_VFPV4
-    if (opt.use_fp16_storage && !opt.use_bf16_storage && ncnn::cpu_support_arm_vfpv4() && op->support_fp16_storage)
+    if (opt.use_fp16_storage && !opt.use_bf16_storage && ncnn::cpu_support_arm_vfpv4())
     {
-        ncnn::cast_float32_to_float16(src, casted, opt);
+        if (op->support_fp16_storage)
+            ncnn::cast_float32_to_float16(src, casted, opt);
+        else
+            casted = src;
     }
     else
 #endif // NCNN_VFPV4
 #if NCNN_ZFH
-    if (opt.use_fp16_storage && (ncnn::cpu_support_riscv_zvfh() || (!ncnn::cpu_support_riscv_v() && ncnn::cpu_support_riscv_zfh())) && op->support_fp16_storage)
+    if (opt.use_fp16_storage && (ncnn::cpu_support_riscv_zvfh() || (!ncnn::cpu_support_riscv_v() && ncnn::cpu_support_riscv_zfh())))
     {
-        ncnn::cast_float32_to_float16(src, casted, opt);
+        if (op->support_fp16_storage)
+            ncnn::cast_float32_to_float16(src, casted, opt);
+        else
+            casted = src;
     }
     else
 #endif // NCNN_ZFH
 #if NCNN_BF16
-    if (opt.use_bf16_storage && op->support_bf16_storage)
+    if (opt.use_bf16_storage)
     {
-        ncnn::cast_float32_to_bfloat16(src, casted, opt);
+        if (op->support_bf16_storage)
+            ncnn::cast_float32_to_bfloat16(src, casted, opt);
+        else
+            casted = src;
     }
     else
 #endif // NCNN_BF16
@@ -138,6 +150,18 @@ static void convert_input_layout(const ncnn::Mat& src, ncnn::Mat& dst, const ncn
         int elembits = casted.elembits();
         int dst_elempack = 1;
 
+        // clang-format off
+        // *INDENT-OFF*
+#if NCNN_ARM86SVE
+        const int vlenb = ncnn::cpu_arm_sve_vlenb();
+        if (vlenb > 16 && (elembits == 32 || elembits == 16 || elembits == 8))
+        {
+            const int packn = vlenb * 8 / elembits;
+            if (elemcount % packn == 0)
+                dst_elempack = packn;
+        }
+        else
+#endif // NCNN_ARM86SVE
         if (elembits == 32)
         {
 #if NCNN_AVX512
@@ -166,7 +190,7 @@ static void convert_input_layout(const ncnn::Mat& src, ncnn::Mat& dst, const ncn
                 dst_elempack = 4;
 #endif
         }
-        if (elembits == 16)
+        else if (elembits == 16)
         {
 #if NCNN_ARM82
             if (elemcount % 8 == 0 && ncnn::cpu_support_arm_asimdhp() && opt.use_fp16_arithmetic && op->support_fp16_storage)
@@ -189,8 +213,8 @@ static void convert_input_layout(const ncnn::Mat& src, ncnn::Mat& dst, const ncn
                 dst_elempack = 8;
             else if (elemcount % 4 == 0)
                 dst_elempack = 4;
-#elif NCNN_MSA
-            if (elemcount % 8 == 0 && ncnn::cpu_support_mips_msa() && opt.use_bf16_storage && op->support_bf16_storage)
+#elif NCNN_MSA || NCNN_MXU2
+            if (elemcount % 8 == 0 && (ncnn::cpu_support_mips_msa() || ncnn::cpu_support_mips_mxu2()) && opt.use_bf16_storage && op->support_bf16_storage)
                 dst_elempack = 8;
             else if (elemcount % 4 == 0)
                 dst_elempack = 4;
@@ -199,7 +223,7 @@ static void convert_input_layout(const ncnn::Mat& src, ncnn::Mat& dst, const ncn
                 dst_elempack = 4;
 #endif
         }
-        if (elembits == 8)
+        else if (elembits == 8)
         {
 #if NCNN_RVV || NCNN_XTHEADVECTOR
             const int packn = ncnn::cpu_riscv_vlenb() / 1;
@@ -210,6 +234,8 @@ static void convert_input_layout(const ncnn::Mat& src, ncnn::Mat& dst, const ncn
                 dst_elempack = 8;
 #endif
         }
+        // *INDENT-ON*
+        // clang-format on
 
         ncnn::convert_packing(casted, dst, dst_elempack, opt);
     }
@@ -263,10 +289,33 @@ static int perf_layer_cpu(const char* layer_type, const ncnn::ParamDict& pd,
                           const std::vector<ncnn::Mat>& weights,
                           const std::vector<ncnn::Mat>& inputs,
                           int top_blob_count,
-                          const ncnn::Option& opt,
+                          const ncnn::Option& _opt,
                           int forced_inner_loops,
                           PerfResult& result)
 {
+    ncnn::Option opt = _opt;
+
+#if NCNN_BF16
+    {
+        // fp16 and bf16 blobs are indistinguishable, cpu layers use one 16bit storage type like net
+        // fp16 takes the priority when the cpu stores fp16 blobs
+        bool use_fp16_storage = false;
+#if NCNN_ARM82
+        use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && ncnn::cpu_support_arm_asimdhp());
+#endif
+#if NCNN_VFPV4
+        use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && !opt.use_bf16_storage && ncnn::cpu_support_arm_vfpv4());
+#endif
+#if NCNN_ZFH
+        use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && (ncnn::cpu_support_riscv_zvfh() || (!ncnn::cpu_support_riscv_v() && ncnn::cpu_support_riscv_zfh())));
+#endif
+        if (use_fp16_storage)
+            opt.use_bf16_storage = false;
+        else if (opt.use_bf16_storage)
+            opt.use_fp16_storage = false;
+    }
+#endif // NCNN_BF16
+
     ncnn::Layer* op = ncnn::create_layer_cpu(layer_type);
     if (!op)
     {

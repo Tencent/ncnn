@@ -1,4 +1,6 @@
-# Protobuf 类问题解决方法
+# pnnx 的 Protobuf 构建问题
+
+ncnn 主工程及其工具不需要 protobuf。以下说明适用于单独构建 pnnx 并启用 Caffe 支持时遇到的问题。
 
 ## 问题分析
 
@@ -7,16 +9,11 @@ protobuf 有关的报错，一般都是两个原因：
 1. 需要的 pb 没安装/`FindProtobuf.cmake`不存在，最终 `find_package` 失败
 2. 系统不止一套 pb，导致 bin/lib/include 三者不匹配
 
-如果你遇到了这些报错，都可以通过本文档解决：
-
-1. Linux 编译 `caffe2ncnn` 时报 `Protobuf not found`
-2. 编译 `caffe2ncnn` 时报 protoc 和 protobuf.so 版本不匹配
+pnnx 的 Caffe 导入和 ONNX 导出共用同一套 protobuf。CMake 找到兼容的 protobuf 后，会输出 `Building with caffe2pnnx` 和 `Building with onnx-zero`。ONNX 导入还需要 ONNX Runtime。
 
 ## （推荐）通用处理办法
 
-这个办法包治百病，**不管什么情况一定生效**
-
-1. 编译下载 protobuf，以 3.20.0 版本为例
+1. 下载并编译 protobuf，以 3.20.0 版本为例
 
 ```bash
 $ wget https://github.com/protocolbuffers/protobuf/releases/download/v3.20.0/protobuf-cpp-3.20.0.tar.gz
@@ -25,30 +22,13 @@ $ cd protobuf-3.20.0/
 $ ./configure --prefix=/path/to/install
 $ make && make install
 ```
-注意需要 `--prefix`，不要装到系统里。能遇到这些错，说明本来系统环境就有问题，再给系统环境装 lib 就更乱了。
-
-2. 修改 cmake
-
-找到报错的 CMakeLists.txt，在 `find_package` 前插入 protobuf 路径。
+2. 从 ncnn 仓库根目录配置 pnnx，让 CMake 使用同一安装目录中的头文件、库和编译器。
 
 ```bash
-# 加入下面 1 行
-list(APPEND CMAKE_PREFIX_PATH "/path/to/install")
-
-find_package(Protobuf REQUIRED)
-...
-```
-
-3. 调整 cmake 选项
-
-`cmake ..` 时，额外加入选项 `-DProtobuf_PROTOC_EXECUTABLE=/path/to/install/bin/protoc`
-
-```bash
-$ cd /path/to/ncnn/build
-$ rm -rf CMakeCache
-# 加入新选项
-$ cmake .. -DProtobuf_PROTOC_EXECUTABLE=/path/to/install/bin/protoc 
-$ ...
+cmake -S tools/pnnx -B build-pnnx \
+    -DCMAKE_PREFIX_PATH=/path/to/install \
+    -DProtobuf_PROTOC_EXECUTABLE=/path/to/install/bin/protoc
+cmake --build build-pnnx
 ```
 
 ## （不推荐）自己改环境变量

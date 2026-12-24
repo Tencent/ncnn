@@ -244,6 +244,9 @@ public:
     uint32_t max_workgroup_size_x() const;
     uint32_t max_workgroup_size_y() const;
     uint32_t max_workgroup_size_z() const;
+    // zero when the optional limit is not reported
+    VkDeviceSize max_memory_allocation_size() const;
+    VkDeviceSize max_buffer_size() const;
     size_t memory_map_alignment() const;
     size_t buffer_offset_alignment() const;
     size_t non_coherent_atom_size() const;
@@ -313,6 +316,7 @@ public:
 
     // cooperative matrix feature
     bool support_cooperative_matrix() const;
+    bool support_cooperative_matrix_conversion() const;
     bool support_cooperative_matrix_8_8_16() const;
     bool support_cooperative_matrix_16_8_8() const;
     bool support_cooperative_matrix_16_8_16() const;
@@ -346,9 +350,11 @@ public:
     int support_VK_KHR_robustness2() const;
     int support_VK_KHR_sampler_ycbcr_conversion() const;
     int support_VK_KHR_shader_bfloat16() const;
+    int support_VK_KHR_shader_expect_assume() const;
     int support_VK_KHR_shader_float16_int8() const;
     int support_VK_KHR_shader_float_controls() const;
     int support_VK_KHR_shader_float_controls2() const;
+    int support_VK_KHR_shader_fma() const;
     int support_VK_KHR_shader_integer_dot_product() const;
     int support_VK_KHR_shader_non_semantic_info() const;
     int support_VK_KHR_shader_subgroup_extended_types() const;
@@ -368,7 +374,10 @@ public:
     int support_VK_EXT_shader_atomic_float() const;
     int support_VK_EXT_shader_atomic_float2() const;
     int support_VK_EXT_shader_float8() const;
+    int support_VK_EXT_shader_long_vector() const;
     int support_VK_EXT_shader_ocp_microscaling_types() const;
+    int support_VK_EXT_shader_split_barrier() const;
+    int support_VK_EXT_shader_subgroup_partitioned() const;
     int support_VK_EXT_subgroup_size_control() const;
     int support_VK_AMD_device_coherent_memory() const;
 #if __ANDROID_API__ >= 26
@@ -377,6 +386,8 @@ public:
     int support_VK_NV_cooperative_matrix() const;
     int support_VK_NV_cooperative_matrix2() const;
     int support_VK_NV_cooperative_vector() const;
+    int support_VK_NV_shader_subgroup_partitioned() const;
+    int support_VK_QCOM_cooperative_matrix_conversion() const;
 
     // extension features
     const void* queryExtensionFeatures() const;
@@ -389,15 +400,21 @@ public:
     const VkPhysicalDeviceCooperativeMatrixFeaturesNV& queryCooperativeMatrixFeaturesNV() const;
     const VkPhysicalDeviceCooperativeMatrix2FeaturesNV& queryCooperativeMatrix2FeaturesNV() const;
     const VkPhysicalDeviceCooperativeVectorFeaturesNV& queryCooperativeVectorFeaturesNV() const;
+    const VkPhysicalDeviceCooperativeMatrixConversionFeaturesQCOM& queryCooperativeMatrixConversionFeaturesQCOM() const;
     const VkPhysicalDeviceMaintenance4FeaturesKHR& queryMaintenance4Features() const;
     const VkPhysicalDeviceRobustness2FeaturesKHR& queryRobustness2Features() const;
     const VkPhysicalDeviceSubgroupSizeControlFeaturesEXT& querySubgroupSizeControlFeatures() const;
     const VkPhysicalDeviceShaderBfloat16FeaturesKHR& queryShaderBfloat16Features() const;
+    const VkPhysicalDeviceShaderExpectAssumeFeaturesKHR& queryShaderExpectAssumeFeatures() const;
     const VkPhysicalDeviceShaderFloat8FeaturesEXT& queryShaderFloat8Features() const;
     const VkPhysicalDeviceShaderOCPMicroscalingTypesFeaturesEXT& queryShaderOCPMicroscalingTypesFeatures() const;
     const VkPhysicalDeviceShaderFloatControls2FeaturesKHR& queryShaderFloatControls2Features() const;
+    const VkPhysicalDeviceShaderFmaFeaturesKHR& queryShaderFmaFeatures() const;
     const VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR& queryShaderIntegerDotProductFeatures() const;
+    const VkPhysicalDeviceShaderLongVectorFeaturesEXT& queryShaderLongVectorFeatures() const;
+    const VkPhysicalDeviceShaderSplitBarrierFeaturesEXT& queryShaderSplitBarrierFeatures() const;
     const VkPhysicalDeviceShaderSubgroupExtendedTypesFeaturesKHR& queryShaderSubgroupExtendedTypesFeatures() const;
+    const VkPhysicalDeviceShaderSubgroupPartitionedFeaturesEXT& queryShaderSubgroupPartitionedFeatures() const;
     const VkPhysicalDeviceShaderSubgroupRotateFeaturesKHR& queryShaderSubgroupRotateFeatures() const;
     const VkPhysicalDeviceShaderAtomicFloatFeaturesEXT& queryShaderAtomicFloatFeatures() const;
     const VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT& queryShaderAtomicFloat2Features() const;
@@ -411,6 +428,8 @@ public:
     const VkPhysicalDeviceFloatControlsPropertiesKHR& queryFloatControlsProperties() const;
     const VkPhysicalDeviceRobustness2PropertiesKHR& queryRobustness2Properties() const;
     const VkPhysicalDeviceShaderIntegerDotProductProperties& queryShaderIntegerDotProductProperties() const;
+    const VkPhysicalDeviceShaderLongVectorPropertiesEXT& queryShaderLongVectorProperties() const;
+    const VkPhysicalDeviceShaderSplitBarrierPropertiesEXT& queryShaderSplitBarrierProperties() const;
     const VkPhysicalDeviceSubgroupProperties& querySubgroupProperties() const;
     const VkPhysicalDeviceSubgroupSizeControlPropertiesEXT& querySubgroupSizeControlProperties() const;
     const VkPhysicalDeviceExternalMemoryHostPropertiesEXT& queryExternalMemoryHostProperties() const;
@@ -424,6 +443,7 @@ public:
 
     // some utility functions
     void get_optimal_cooperative_matrix_mnk(int M, int N, int K, VkComponentTypeKHR type, VkComponentTypeKHR acctype, VkScopeKHR scope, int& coopmat_M, int& coopmat_N, int& coopmat_K, int& coopmat_subgroup_size) const;
+    void get_optimal_cooperative_matrix_mnk(int M, int N, int K, VkComponentTypeKHR type, VkComponentTypeKHR acctype, VkScopeKHR scope, int& coopmat_M, int& coopmat_N, int& coopmat_K, int& coopmat_subgroup_size, VkComponentTypeKHR& coopmat_acctype) const;
 
 private:
     GpuInfo(const GpuInfo&);
@@ -472,6 +492,7 @@ public:
     uint32_t find_memory_index(uint32_t memory_type_bits, VkFlags required, VkFlags preferred, VkFlags preferred_not) const;
     bool is_mappable(uint32_t memory_type_index) const;
     bool is_coherent(uint32_t memory_type_index) const;
+    bool is_cached(uint32_t memory_type_index) const;
     bool is_device_local(uint32_t memory_type_index) const;
 
     VkQueue acquire_queue(uint32_t queue_family_index) const;

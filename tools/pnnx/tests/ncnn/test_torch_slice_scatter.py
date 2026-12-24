@@ -43,21 +43,44 @@ def test():
 
     a = net(x, y, z, q, r, s)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z, q, r, s))
-    mod.save("test_torch_slice_scatter.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_torch_slice_scatter.pt inputshape=[8,8],[2,8],[8,4],[2,3,5,8],[2,1,5,8],[2,3,5,1]")
 
-    # ncnn inference
-    import test_torch_slice_scatter_ncnn
-    b = test_torch_slice_scatter_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z, q, r, s))
+        mod.save("test_torch_slice_scatter.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.equal(a0, b0):
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_torch_slice_scatter.pt inputshape=[8,8],[2,8],[8,4],[2,3,5,8],[2,1,5,8],[2,3,5,1]")
+
+        # ncnn inference
+        import test_torch_slice_scatter_ncnn
+        b = test_torch_slice_scatter_ncnn.test_inference()
+
+        if len(a) != len(b):
             return False
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export pt2
+        ep = torch.export.export(net, (x, y, z, q, r, s))
+        torch.export.save(ep, "test_torch_slice_scatter_export.pt2")
+
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_torch_slice_scatter_export.pt2 inputshape=[8,8],[2,8],[8,4],[2,3,5,8],[2,1,5,8],[2,3,5,1]")
+
+        # ncnn inference
+        import test_torch_slice_scatter_export_ncnn
+        b = test_torch_slice_scatter_export_ncnn.test_inference()
+
+        if len(a) != len(b):
+            return False
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                return False
+
     return True
 
 if __name__ == "__main__":

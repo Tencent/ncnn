@@ -38,19 +38,38 @@ def test():
 
     a0, a1 = net(x, w0, w1, b1, y)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, w0, w1, b1, y))
-    mod.save("test_F_conv3d.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_F_conv3d.pt inputshape=[1,12,20,32,40],[16,12,3,2,3],[16,8,5,4,5],[16],[1,6,12,11,10]")
+
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, w0, w1, b1, y))
+        mod.save("test_F_conv3d.pt")
+
+        # torchscript to pnnx
+        os.system("../src/pnnx test_F_conv3d.pt inputshape=[1,12,20,32,40],[16,12,3,2,3],[16,8,5,4,5],[16],[1,6,12,11,10]")
+
+        # pnnx inference
+        import test_F_conv3d_pnnx
+        b0, ts_b1 = test_F_conv3d_pnnx.test_inference()
+
+        if not (torch.equal(a0, b0) and torch.equal(a1, ts_b1)):
+            return False
+
+    if version.parse(torch.__version__) < version.parse('2.11'):
+        return True
+
+    # export pt2
+    ep = torch.export.export(net, (x, w0, w1, b1, y))
+    torch.export.save(ep, "test_F_conv3d_export.pt2")
+
+    # pt2 to pnnx
+    os.system("../src/pnnx test_F_conv3d_export.pt2 fp16=0")
 
     # pnnx inference
-    import test_F_conv3d_pnnx
-    b0, b1 = test_F_conv3d_pnnx.test_inference()
+    import test_F_conv3d_export_pnnx
+    c0, c1 = test_F_conv3d_export_pnnx.test_inference()
 
-    return torch.equal(a0, b0) and torch.equal(a1, b1)
+    return torch.equal(a0, c0) and torch.equal(a1, c1)
 
 if __name__ == "__main__":
     if test():

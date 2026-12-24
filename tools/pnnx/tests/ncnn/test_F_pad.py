@@ -37,6 +37,16 @@ class Model(nn.Module):
 
         return x, y, z, w, q
 
+class CircularPad(nn.Module):
+    def forward(self, x):
+        a = F.pad(x, (233, 3), mode='circular')
+        b = F.pad(x, (233, 0), mode='circular')
+        c = F.pad(x, (0, 8), mode='circular')
+        d = F.pad(x, (0, 0), mode='circular')
+        e = F.pad(x, (-3, 0), mode='reflect')
+        f = F.pad(x, (-2, -3), mode='replicate')
+        return a, b, c, d, e, f
+
 def test():
     net = Model()
     net.eval()
@@ -50,21 +60,60 @@ def test():
 
     a = net(x, y, z, w, q)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z, w, q))
-    mod.save("test_F_pad.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_F_pad.pt inputshape=[1,16],[1,2,16],[1,3,12,16],[3,4,12,16],[2,3,5,7]")
 
-    # ncnn inference
-    import test_F_pad_ncnn
-    b = test_F_pad_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z, w, q))
+        mod.save("test_F_pad.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_F_pad.pt inputshape=[1,16],[1,2,16],[1,3,12,16],[3,4,12,16],[2,3,5,7]")
+
+        # ncnn inference
+        import test_F_pad_ncnn
+        b = test_F_pad_ncnn.test_inference()
+
+        if len(a) != len(b):
             return False
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export pt2
+        ep = torch.export.export(net, (x, y, z, w, q))
+        torch.export.save(ep, "test_F_pad_export.pt2")
+
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_F_pad_export.pt2 inputshape=[1,16],[1,2,16],[1,3,12,16],[3,4,12,16],[2,3,5,7]")
+
+        # ncnn inference
+        import test_F_pad_export_ncnn
+        b = test_F_pad_export_ncnn.test_inference()
+
+        if len(a) != len(b):
+            return False
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
+        torch.manual_seed(0)
+        net = CircularPad().eval()
+        x = torch.rand(2, 3, 512)
+        ep = torch.export.export(net, (x,))
+        torch.export.save(ep, "test_F_pad_circular.pt2")
+        os.system("../../src/pnnx test_F_pad_circular.pt2")
+
+        import test_F_pad_circular_ncnn
+        a = net(x)
+        b = test_F_pad_circular_ncnn.test_inference()
+        if len(a) != len(b):
+            return False
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                return False
+
     return True
 
 if __name__ == "__main__":

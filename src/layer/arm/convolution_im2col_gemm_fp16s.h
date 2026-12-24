@@ -2825,7 +2825,7 @@ static void convolution_gemm_transB_packed_tile_fp16sa(const Mat& AT_tile, const
                 "st1    {v29.s}[3], [x4]            \n"
 
                 "10:                                \n"
-                "add    %0, %0, #64                 \n"
+                "add    %0, %0, #32                 \n"
                 "b      12f                         \n"
 
                 "11:                                \n"
@@ -4215,6 +4215,11 @@ static void convolution_im2col_gemm_transform_kernel_fp16sa(const Mat& kernel, M
     {
         elempack = inch % 8 == 0 ? 8 : inch % 4 == 0 ? 4 : 1;
     }
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        elempack = 1;
+#endif // __ARM_FEATURE_SVE
 
     // maxk-inch-outch to pa-maxk-inch/pa-outch
     Mat A_data;

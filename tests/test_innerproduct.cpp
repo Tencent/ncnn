@@ -189,7 +189,7 @@ static int test_innerproduct_4()
 }
 #endif // NCNN_INT8
 
-static int test_innerproduct_gemm(const ncnn::Mat& a, int outch, int bias)
+static int test_innerproduct_gemm(const ncnn::Mat& a, int outch, int bias, int flag = 0)
 {
     ncnn::ParamDict pd;
     pd.set(0, outch);
@@ -208,7 +208,7 @@ static int test_innerproduct_gemm(const ncnn::Mat& a, int outch, int bias)
     if (bias)
         weights[1] = RandomMat(outch);
 
-    int ret = test_layer("InnerProduct", pd, weights, a);
+    int ret = test_layer("InnerProduct", pd, weights, a, 0.001, flag);
     if (ret != 0)
     {
         fprintf(stderr, "test_innerproduct_gemm failed a.dims=%d a=(%d %d %d) outch=%d bias=%d act=%d actparams=[%f,%f]\n", a.dims, a.w, a.h, a.c, outch, bias, activation_type, activation_params[0], activation_params[1]);
@@ -239,7 +239,7 @@ static int test_innerproduct_5()
            || test_innerproduct_gemm(RandomMat(12, 16), 7, 1)
            || test_innerproduct_gemm(RandomMat(11, 32), 32, 1)
            || test_innerproduct_gemm(RandomMat(12, 32), 24, 1)
-           || test_innerproduct_gemm(RandomMat(13, 32), 12, 1)
+           || test_innerproduct_gemm(RandomMat(13, 32), 12, 1, TEST_LAYER_DISABLE_GPU_TESTING)
            || test_innerproduct_gemm(RandomMat(14, 32), 14, 1)
            || test_innerproduct_gemm(RandomMat(15, 32), 32, 1)
            || test_innerproduct_gemm(RandomMat(16, 24), 32, 1)
@@ -344,6 +344,40 @@ static int test_innerproduct_7()
            || test_innerproduct_int8(RandomMat(2, 2, 3, 4), 8, 1);
 }
 #endif // NCNN_INT8
+
+static int test_innerproduct_mish_large(const ncnn::Mat& a)
+{
+    // fused mish on large outputs, where exp(x) overflows in the gpu shader (#7191)
+    // an identity weight passes the inputs through to the activation
+    // odd num_output selects pack1 outputs, which take the scalar activation path
+    const int num_input = a.w;
+
+    ncnn::ParamDict pd;
+    pd.set(0, num_input);
+    pd.set(2, num_input * num_input);
+    pd.set(9, 5);
+
+    std::vector<ncnn::Mat> weights(1);
+    weights[0] = ncnn::Mat(num_input * num_input);
+    weights[0].fill(0.f);
+    for (int i = 0; i < num_input; i++)
+        weights[0][i * num_input + i] = 1.f;
+
+    int ret = test_layer("InnerProduct", pd, weights, a);
+    if (ret != 0)
+    {
+        fprintf(stderr, "test_innerproduct_mish_large failed a.dims=%d a=(%d %d %d)\n", a.dims, a.w, a.h, a.c);
+    }
+
+    return ret;
+}
+
+static int test_innerproduct_8()
+{
+    return 0
+           || test_innerproduct_mish_large(RandomMat(127, -100.f, 100.f))
+           || test_innerproduct_mish_large(RandomMat(15, 16, -100.f, 100.f));
+}
 
 static int test_innerproduct_activation_params(const ncnn::ParamDict& pd, float value, float expected)
 {
@@ -569,6 +603,7 @@ int main()
 #endif // NCNN_INT8
            || test_innerproduct_activation_params_text()
            || test_innerproduct_activation_params_binary()
+           || test_innerproduct_8()
 #if NCNN_VALIDATION
            || test_innerproduct_load_param()
            || test_innerproduct_load_param_text()

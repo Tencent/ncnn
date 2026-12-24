@@ -7,11 +7,19 @@
 #include <arm_neon.h>
 #endif // __ARM_NEON
 
+#if __ARM_FEATURE_MVE
+#include <arm_mve.h>
+#endif // __ARM_FEATURE_MVE
+
 #include "arm_usability.h"
 
 #include "cpu.h"
 
 namespace ncnn {
+
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
+#include "eltwise_fp16s.h"
+#endif
 
 Eltwise_arm::Eltwise_arm()
 {
@@ -22,6 +30,10 @@ Eltwise_arm::Eltwise_arm()
 #endif
 #endif // __ARM_NEON
 
+#if (__ARM_FEATURE_MVE & 2)
+    support_fp16_storage = true;
+#endif // (__ARM_FEATURE_MVE & 2)
+
 #if NCNN_BF16
     support_bf16_storage = true;
 #endif
@@ -31,7 +43,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
 {
     int elembits = bottom_blobs[0].elembits();
 
-#if NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
     if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
     {
         if (opt.use_fp16_arithmetic)
@@ -99,6 +111,20 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                 outptr += 4;
             }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+            for (; i < size; i += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - i);
+                float32x4_t _p = vld1q_f32(ptr);
+                float32x4_t _q = vld1q_f32(ptr1);
+                _p = vmulq_f32(_p, _q);
+                vst1q_p_f32(outptr, _p, _mask);
+
+                ptr += 4;
+                ptr1 += 4;
+                outptr += 4;
+            }
+#else
             for (; i < size; i++)
             {
                 *outptr = *ptr * *ptr1;
@@ -107,6 +133,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                 ptr1++;
                 outptr++;
             }
+#endif // (__ARM_FEATURE_MVE & 2)
         }
 
         for (size_t b = 2; b < bottom_blobs.size(); b++)
@@ -145,6 +172,19 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                     outptr += 4;
                 }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+                for (; i < size; i += 4)
+                {
+                    mve_pred16_t _mask = vctp32q(size - i);
+                    float32x4_t _p = vld1q_f32(outptr);
+                    float32x4_t _q = vld1q_f32(ptr);
+                    _p = vmulq_f32(_p, _q);
+                    vst1q_p_f32(outptr, _p, _mask);
+
+                    ptr += 4;
+                    outptr += 4;
+                }
+#else
                 for (; i < size; i++)
                 {
                     *outptr *= *ptr;
@@ -152,6 +192,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                     ptr++;
                     outptr++;
                 }
+#endif // (__ARM_FEATURE_MVE & 2)
             }
         }
     }
@@ -197,6 +238,20 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                     outptr += 4;
                 }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+                for (; i < size; i += 4)
+                {
+                    mve_pred16_t _mask = vctp32q(size - i);
+                    float32x4_t _p = vld1q_f32(ptr);
+                    float32x4_t _q = vld1q_f32(ptr1);
+                    _p = vaddq_f32(_p, _q);
+                    vst1q_p_f32(outptr, _p, _mask);
+
+                    ptr += 4;
+                    ptr1 += 4;
+                    outptr += 4;
+                }
+#else
                 for (; i < size; i++)
                 {
                     *outptr = *ptr + *ptr1;
@@ -205,6 +260,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                     ptr1++;
                     outptr++;
                 }
+#endif // (__ARM_FEATURE_MVE & 2)
             }
 
             for (size_t b = 2; b < bottom_blobs.size(); b++)
@@ -243,6 +299,19 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                         outptr += 4;
                     }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+                    for (; i < size; i += 4)
+                    {
+                        mve_pred16_t _mask = vctp32q(size - i);
+                        float32x4_t _p = vld1q_f32(outptr);
+                        float32x4_t _q = vld1q_f32(ptr);
+                        _p = vaddq_f32(_p, _q);
+                        vst1q_p_f32(outptr, _p, _mask);
+
+                        ptr += 4;
+                        outptr += 4;
+                    }
+#else
                     for (; i < size; i++)
                     {
                         *outptr += *ptr;
@@ -250,6 +319,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                         ptr++;
                         outptr++;
                     }
+#endif // (__ARM_FEATURE_MVE & 2)
                 }
             }
         }
@@ -301,6 +371,21 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                     outptr += 4;
                 }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+                for (; i < size; i += 4)
+                {
+                    mve_pred16_t _mask = vctp32q(size - i);
+                    float32x4_t _p = vld1q_f32(ptr);
+                    float32x4_t _q = vld1q_f32(ptr1);
+                    _p = vmulq_n_f32(_p, coeff0);
+                    _p = vfmaq_n_f32(_p, _q, coeff1);
+                    vst1q_p_f32(outptr, _p, _mask);
+
+                    ptr += 4;
+                    ptr1 += 4;
+                    outptr += 4;
+                }
+#else
                 for (; i < size; i++)
                 {
                     *outptr = *ptr * coeff0 + *ptr1 * coeff1;
@@ -309,6 +394,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                     ptr1++;
                     outptr++;
                 }
+#endif // (__ARM_FEATURE_MVE & 2)
             }
 
             for (size_t b = 2; b < bottom_blobs.size(); b++)
@@ -350,6 +436,19 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                         outptr += 4;
                     }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+                    for (; i < size; i += 4)
+                    {
+                        mve_pred16_t _mask = vctp32q(size - i);
+                        float32x4_t _p = vld1q_f32(outptr);
+                        float32x4_t _q = vld1q_f32(ptr);
+                        _p = vfmaq_n_f32(_p, _q, coeff);
+                        vst1q_p_f32(outptr, _p, _mask);
+
+                        ptr += 4;
+                        outptr += 4;
+                    }
+#else
                     for (; i < size; i++)
                     {
                         *outptr += *ptr * coeff;
@@ -357,6 +456,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                         ptr++;
                         outptr++;
                     }
+#endif // (__ARM_FEATURE_MVE & 2)
                 }
             }
         }
@@ -401,6 +501,20 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                 outptr += 4;
             }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+            for (; i < size; i += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - i);
+                float32x4_t _p = vld1q_f32(ptr);
+                float32x4_t _q = vld1q_f32(ptr1);
+                _p = vmaxnmq_f32(_p, _q);
+                vst1q_p_f32(outptr, _p, _mask);
+
+                ptr += 4;
+                ptr1 += 4;
+                outptr += 4;
+            }
+#else
             for (; i < size; i++)
             {
                 *outptr = std::max(*ptr, *ptr1);
@@ -409,6 +523,7 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                 ptr1++;
                 outptr++;
             }
+#endif // (__ARM_FEATURE_MVE & 2)
         }
 
         for (size_t b = 2; b < bottom_blobs.size(); b++)
@@ -447,6 +562,19 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                     outptr += 4;
                 }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+                for (; i < size; i += 4)
+                {
+                    mve_pred16_t _mask = vctp32q(size - i);
+                    float32x4_t _p = vld1q_f32(outptr);
+                    float32x4_t _q = vld1q_f32(ptr);
+                    _p = vmaxnmq_f32(_p, _q);
+                    vst1q_p_f32(outptr, _p, _mask);
+
+                    ptr += 4;
+                    outptr += 4;
+                }
+#else
                 for (; i < size; i++)
                 {
                     *outptr = std::max(*ptr, *outptr);
@@ -454,12 +582,38 @@ int Eltwise_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
                     ptr++;
                     outptr++;
                 }
+#endif // (__ARM_FEATURE_MVE & 2)
             }
         }
     }
 
     return 0;
 }
+
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
+int Eltwise_arm::forward_fp16s(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
+{
+#if (__ARM_FEATURE_MVE & 2)
+    if (bottom_blobs.size() == 2 || op_type == Operation_MAX)
+        return forward_fp16sa(bottom_blobs, top_blobs, opt);
+#endif // (__ARM_FEATURE_MVE & 2)
+
+    top_blobs[0].create_like(bottom_blobs[0], opt.blob_allocator);
+    if (top_blobs[0].empty())
+        return -100;
+
+    return eltwise_fp16s(bottom_blobs, top_blobs[0], op_type, coeffs, opt);
+}
+
+int Eltwise_arm::forward_fp16sa(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
+{
+    top_blobs[0].create_like(bottom_blobs[0], opt.blob_allocator);
+    if (top_blobs[0].empty())
+        return -100;
+
+    return eltwise_fp16sa(bottom_blobs, top_blobs[0], op_type, coeffs, opt);
+}
+#endif // NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 
 #if NCNN_BF16
 int Eltwise_arm::forward_bf16s(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
@@ -477,6 +631,107 @@ int Eltwise_arm::forward_bf16s(const std::vector<Mat>& bottom_blobs, std::vector
     if (top_blob.empty())
         return -100;
 
+#if (__ARM_FEATURE_MVE & 2)
+    const int blob_count = (int)bottom_blobs.size();
+    const Mat& bottom_blob1 = bottom_blobs[1];
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < channels; q++)
+    {
+        const unsigned short* ptr = bottom_blob.channel(q);
+        const unsigned short* ptr1 = bottom_blob1.channel(q);
+        unsigned short* outptr = top_blob.channel(q);
+
+        if (op_type == Operation_PROD)
+        {
+            for (int i = 0; i < size; i += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - i);
+                float32x4_t _p = bfloat2float(vldrhq_u32(ptr + i));
+                float32x4_t _q = bfloat2float(vldrhq_u32(ptr1 + i));
+                _p = vmulq_f32(_p, _q);
+
+                for (int b = 2; b < blob_count; b++)
+                {
+                    const Mat& blob = bottom_blobs[b];
+                    const unsigned short* ptrb = (const unsigned short*)blob + q * blob.cstep * elempack;
+                    float32x4_t _pb = bfloat2float(vldrhq_u32(ptrb + i));
+                    _p = vmulq_f32(_p, _pb);
+                }
+
+                vstrhq_p_u32(outptr + i, float2bfloat(_p), _mask);
+            }
+        }
+
+        if (op_type == Operation_SUM)
+        {
+            if (coeffs.w == 0)
+            {
+                for (int i = 0; i < size; i += 4)
+                {
+                    mve_pred16_t _mask = vctp32q(size - i);
+                    float32x4_t _p = bfloat2float(vldrhq_u32(ptr + i));
+                    float32x4_t _q = bfloat2float(vldrhq_u32(ptr1 + i));
+                    _p = vaddq_f32(_p, _q);
+
+                    for (int b = 2; b < blob_count; b++)
+                    {
+                        const Mat& blob = bottom_blobs[b];
+                        const unsigned short* ptrb = (const unsigned short*)blob + q * blob.cstep * elempack;
+                        float32x4_t _pb = bfloat2float(vldrhq_u32(ptrb + i));
+                        _p = vaddq_f32(_p, _pb);
+                    }
+
+                    vstrhq_p_u32(outptr + i, float2bfloat(_p), _mask);
+                }
+            }
+            else
+            {
+                for (int i = 0; i < size; i += 4)
+                {
+                    mve_pred16_t _mask = vctp32q(size - i);
+                    float32x4_t _p = bfloat2float(vldrhq_u32(ptr + i));
+                    _p = vmulq_n_f32(_p, coeffs[0]);
+                    float32x4_t _q = bfloat2float(vldrhq_u32(ptr1 + i));
+                    _p = vfmaq_n_f32(_p, _q, coeffs[1]);
+
+                    for (int b = 2; b < blob_count; b++)
+                    {
+                        const Mat& blob = bottom_blobs[b];
+                        const unsigned short* ptrb = (const unsigned short*)blob + q * blob.cstep * elempack;
+                        float32x4_t _pb = bfloat2float(vldrhq_u32(ptrb + i));
+                        _p = vfmaq_n_f32(_p, _pb, coeffs[b]);
+                    }
+
+                    vstrhq_p_u32(outptr + i, float2bfloat(_p), _mask);
+                }
+            }
+        }
+
+        if (op_type == Operation_MAX)
+        {
+            for (int i = 0; i < size; i += 4)
+            {
+                mve_pred16_t _mask = vctp32q(size - i);
+                float32x4_t _p = bfloat2float(vldrhq_u32(ptr + i));
+                float32x4_t _q = bfloat2float(vldrhq_u32(ptr1 + i));
+                _p = vmaxnmq_f32(_p, _q);
+
+                for (int b = 2; b < blob_count; b++)
+                {
+                    const Mat& blob = bottom_blobs[b];
+                    const unsigned short* ptrb = (const unsigned short*)blob + q * blob.cstep * elempack;
+                    float32x4_t _pb = bfloat2float(vldrhq_u32(ptrb + i));
+                    _p = vmaxnmq_f32(_p, _pb);
+                }
+
+                vstrhq_p_u32(outptr + i, float2bfloat(_p), _mask);
+            }
+        }
+    }
+
+    return 0;
+#else
     if (bottom_blobs.size() == 2)
     {
         // fast path without fp32 accumulator
@@ -1315,6 +1570,7 @@ int Eltwise_arm::forward_bf16s(const std::vector<Mat>& bottom_blobs, std::vector
     }
 
     return 0;
+#endif // (__ARM_FEATURE_MVE & 2)
 }
 #endif // NCNN_BF16
 

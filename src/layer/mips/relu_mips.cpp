@@ -4,7 +4,11 @@
 #include "relu_mips.h"
 
 #if __mips_msa
+#if __mips_mxu2
+#include "msa_mxu2.h"
+#else
 #include <msa.h>
+#endif // __mips_mxu2
 #endif // __mips_msa
 
 #include "mips_usability.h"
@@ -73,7 +77,7 @@ int ReLU_mips::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             {
                 __builtin_prefetch(ptr + 16);
                 v4f32 _p = (v4f32)__msa_ld_w(ptr, 0);
-                v4i32_w _lemask = __msa_fcle_w(_p, _zero);
+                v4i32 _lemask = __msa_fcle_w(_p, _zero);
                 v4f32 _ps = __msa_fmul_w(_p, _slope);
                 _p = (v4f32)__msa_bsel_v((v16u8)_lemask, (v16u8)_p, (v16u8)_ps);
                 __msa_st_w((v4i32)_p, ptr, 0);

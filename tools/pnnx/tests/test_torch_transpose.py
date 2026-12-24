@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -44,20 +45,44 @@ def test():
 
     a = net(x, y, z, w, v)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z, w, v))
-    mod.save("test_torch_transpose.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_torch_transpose.pt inputshape=[1,3,16],[1,5,9,11],[14,8,5,9,10],[2,3,5,7],[280]")
+
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z, w, v))
+        mod.save("test_torch_transpose.pt")
+
+        # torchscript to pnnx
+        os.system("../src/pnnx test_torch_transpose.pt inputshape=[1,3,16],[1,5,9,11],[14,8,5,9,10],[2,3,5,7],[280]")
+
+        # pnnx inference
+        import test_torch_transpose_pnnx
+        b = test_torch_transpose_pnnx.test_inference()
+
+        if len(a) != len(b):
+            return False
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                return False
+
+    if version.parse(torch.__version__) < version.parse('2.11'):
+        return True
+
+    # export pt2
+    ep = torch.export.export(net, (x, y, z, w, v))
+    torch.export.save(ep, "test_torch_transpose_export.pt2")
+
+    # pt2 to pnnx
+    os.system("../src/pnnx test_torch_transpose_export.pt2 fp16=0")
 
     # pnnx inference
-    import test_torch_transpose_pnnx
-    b = test_torch_transpose_pnnx.test_inference()
+    import test_torch_transpose_export_pnnx
+    b = test_torch_transpose_export_pnnx.test_inference()
 
+    if len(a) != len(b):
+        return False
     for a0, b0 in zip(a, b):
-        if not torch.equal(a0, b0):
+        if a0.dtype != b0.dtype or not torch.equal(a0, b0):
             return False
     return True
 

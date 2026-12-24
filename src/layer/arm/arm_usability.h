@@ -78,41 +78,10 @@ static inline int8x8_t float2int8relu(float32x4_t _vlow, float32x4_t _vhigh)
 
 static inline int8x8_t float2int8leakyrelu(float32x4_t _vlow, float32x4_t _vhigh, float32x4_t _slope)
 {
-    float32x4_t _vlow_leaky = vmulq_f32(_vlow, _slope);
-    float32x4_t _vhigh_leaky = vmulq_f32(_vhigh, _slope);
-#if __aarch64__
-    int32x4_t _vlow32 = vcvtaq_s32_f32(_vlow);
-    int32x4_t _vhigh32 = vcvtaq_s32_f32(_vhigh);
-    int32x4_t _vlow32_leaky = vcvtaq_s32_f32(_vlow_leaky);
-    int32x4_t _vhigh32_leaky = vcvtaq_s32_f32(_vhigh_leaky);
-#else
-    // vcvtq_s32_f32 is round to zero
-    // simulate round to nearest via +/-0.5
-    float32x4_t _p5 = vdupq_n_f32(0.5f);
-    int32x4_t _signmask = vdupq_n_s32(1 << 31);
-    int32x4_t _signlow = vandq_s32(vreinterpretq_s32_f32(_vlow), _signmask);
-    int32x4_t _signhigh = vandq_s32(vreinterpretq_s32_f32(_vhigh), _signmask);
-    float32x4_t _p5low = vreinterpretq_f32_s32(vorrq_s32(vreinterpretq_s32_f32(_p5), _signlow));
-    float32x4_t _p5high = vreinterpretq_f32_s32(vorrq_s32(vreinterpretq_s32_f32(_p5), _signhigh));
-    float32x4_t _vlow5 = vaddq_f32(_vlow, _p5low);
-    float32x4_t _vhigh5 = vaddq_f32(_vhigh, _p5high);
-    int32x4_t _vlow32 = vcvtq_s32_f32(_vlow5);
-    int32x4_t _vhigh32 = vcvtq_s32_f32(_vhigh5);
-
-    int32x4_t _signlow_leaky = vandq_s32(vreinterpretq_s32_f32(_vlow_leaky), _signmask);
-    int32x4_t _signhigh_leaky = vandq_s32(vreinterpretq_s32_f32(_vhigh_leaky), _signmask);
-    float32x4_t _p5low_leaky = vreinterpretq_f32_s32(vorrq_s32(vreinterpretq_s32_f32(_p5), _signlow_leaky));
-    float32x4_t _p5high_leaky = vreinterpretq_f32_s32(vorrq_s32(vreinterpretq_s32_f32(_p5), _signhigh_leaky));
-    float32x4_t _vlow5_leaky = vaddq_f32(_vlow_leaky, _p5low_leaky);
-    float32x4_t _vhigh5_leaky = vaddq_f32(_vhigh_leaky, _p5high_leaky);
-    int32x4_t _vlow32_leaky = vcvtq_s32_f32(_vlow5_leaky);
-    int32x4_t _vhigh32_leaky = vcvtq_s32_f32(_vhigh5_leaky);
-#endif
-    int16x8_t _v16 = vcombine_s16(vqmovn_s32(_vlow32), vqmovn_s32(_vhigh32));
-    int16x8_t _v16_leaky = vcombine_s16(vqmovn_s32(_vlow32_leaky), vqmovn_s32(_vhigh32_leaky));
-    int8x8_t _v8 = vqmovn_s16(_v16);
-    int8x8_t _v8_leaky = vqmovn_s16(_v16_leaky);
-    return vmax_s8(_v8, _v8_leaky);
+    // leakyrelu(v) = max(v, v * slope) for 0 < slope <= 1
+    _vlow = vmaxq_f32(_vlow, vmulq_f32(_vlow, _slope));
+    _vhigh = vmaxq_f32(_vhigh, vmulq_f32(_vhigh, _slope));
+    return float2int8(_vlow, _vhigh);
 }
 
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
@@ -379,6 +348,30 @@ static inline int8x8_t float2int8(float16x8_t _v)
     return vmax_s8(_v8, vdup_n_s8(-127));
 }
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+
+static inline void transpose8x8_s8(int8x8_t& _r0, int8x8_t& _r1, int8x8_t& _r2, int8x8_t& _r3, int8x8_t& _r4, int8x8_t& _r5, int8x8_t& _r6, int8x8_t& _r7)
+{
+    int8x8x2_t _r01t = vtrn_s8(_r0, _r1);
+    int8x8x2_t _r23t = vtrn_s8(_r2, _r3);
+    int8x8x2_t _r45t = vtrn_s8(_r4, _r5);
+    int8x8x2_t _r67t = vtrn_s8(_r6, _r7);
+    int16x4x2_t _r02tt = vtrn_s16(vreinterpret_s16_s8(_r01t.val[0]), vreinterpret_s16_s8(_r23t.val[0]));
+    int16x4x2_t _r13tt = vtrn_s16(vreinterpret_s16_s8(_r01t.val[1]), vreinterpret_s16_s8(_r23t.val[1]));
+    int16x4x2_t _r46tt = vtrn_s16(vreinterpret_s16_s8(_r45t.val[0]), vreinterpret_s16_s8(_r67t.val[0]));
+    int16x4x2_t _r57tt = vtrn_s16(vreinterpret_s16_s8(_r45t.val[1]), vreinterpret_s16_s8(_r67t.val[1]));
+    int32x2x2_t _r04ttt = vtrn_s32(vreinterpret_s32_s16(_r02tt.val[0]), vreinterpret_s32_s16(_r46tt.val[0]));
+    int32x2x2_t _r15ttt = vtrn_s32(vreinterpret_s32_s16(_r13tt.val[0]), vreinterpret_s32_s16(_r57tt.val[0]));
+    int32x2x2_t _r26ttt = vtrn_s32(vreinterpret_s32_s16(_r02tt.val[1]), vreinterpret_s32_s16(_r46tt.val[1]));
+    int32x2x2_t _r37ttt = vtrn_s32(vreinterpret_s32_s16(_r13tt.val[1]), vreinterpret_s32_s16(_r57tt.val[1]));
+    _r0 = vreinterpret_s8_s32(_r04ttt.val[0]);
+    _r1 = vreinterpret_s8_s32(_r15ttt.val[0]);
+    _r2 = vreinterpret_s8_s32(_r26ttt.val[0]);
+    _r3 = vreinterpret_s8_s32(_r37ttt.val[0]);
+    _r4 = vreinterpret_s8_s32(_r04ttt.val[1]);
+    _r5 = vreinterpret_s8_s32(_r15ttt.val[1]);
+    _r6 = vreinterpret_s8_s32(_r26ttt.val[1]);
+    _r7 = vreinterpret_s8_s32(_r37ttt.val[1]);
+}
 
 static inline void transpose4x4_u16(uint16x4_t& _r0, uint16x4_t& _r1, uint16x4_t& _r2, uint16x4_t& _r3)
 {
@@ -881,5 +874,28 @@ static inline void transpose12x4_ph(float16x4_t& _r0l, float16x4_t& _r0m, float1
 
 #endif // __aarch64__
 #endif // __ARM_NEON
+
+#if (__ARM_FEATURE_MVE & 2)
+#include <arm_mve.h>
+
+static inline uint32x4_t float2bfloat(float32x4_t _v)
+{
+    return vrshrq_n_u32(vreinterpretq_u32_f32(_v), 16);
+}
+static inline float32x4_t bfloat2float(uint32x4_t _v)
+{
+    return vreinterpretq_f32_u32(vshlq_n_u32(_v, 16));
+}
+
+static inline uint32x4_t float2half(float32x4_t _v)
+{
+    float16x8_t _h = vcvtbq_f16_f32(vuninitializedq_f16(), _v);
+    return vreinterpretq_u32_f16(_h);
+}
+static inline float32x4_t half2float(uint32x4_t _v)
+{
+    return vcvtbq_f32_f16(vreinterpretq_f16_u32(_v));
+}
+#endif // (__ARM_FEATURE_MVE & 2)
 
 #endif // ARM_USABILITY_H

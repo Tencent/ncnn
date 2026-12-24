@@ -4,7 +4,11 @@
 #include "lrn_mips.h"
 
 #if __mips_msa
+#if __mips_mxu2
+#include "msa_mxu2.h"
+#else
 #include <msa.h>
+#endif // __mips_mxu2
 #include "msa_mathfun.h"
 #endif // __mips_msa
 
@@ -74,7 +78,7 @@ int LRN_mips::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
         #pragma omp parallel for num_threads(opt.num_threads)
         for (int q = 0; q < channels; q++)
         {
-            for (int p = q - local_size / 2; p <= q + local_size / 2; p++)
+            for (int p = q - local_size / 2; p <= q + (local_size - 1) / 2; p++)
             {
                 if (p < 0 || p >= channels)
                     continue;

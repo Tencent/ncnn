@@ -21,11 +21,11 @@ permissions:
   contents: read
 
 env:
-  LIBTORCH_VERSION: 2.14.0
-  TORCHVISION_VERSION: 0.29.0
+  LIBTORCH_VERSION: 2.16.0
+  TORCHVISION_VERSION: 0.29.2
   PROTOBUF_VERSION: 33.6
-  ONNXRUNTIME_VERSION: 1.30.0
-  CACHE_DATE: 20260916
+  ONNXRUNTIME_VERSION: 1.32.0
+  CACHE_DATE: 20261219
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: 15
 
 jobs:
@@ -127,37 +127,39 @@ jobs:
         tar -xf pytorch-v${{ env.LIBTORCH_VERSION }}.tar.gz
         cd pytorch-v${{ env.LIBTORCH_VERSION }}
         pip3 install -r requirements.txt --break-system-packages
+        patch -p1 -i $GITHUB_WORKSPACE/pnnx-patches/pytorch-v${{ env.LIBTORCH_VERSION }}-disable-onnx.patch
+        patch -p1 -i $GITHUB_WORKSPACE/pnnx-patches/pytorch-v${{ env.LIBTORCH_VERSION }}-minimal-build.patch
         patch -p1 -i $GITHUB_WORKSPACE/pnnx-patches/pytorch-v${{ env.LIBTORCH_VERSION }}-fix-mobile-build.patch
-        patch -p1 -i $GITHUB_WORKSPACE/pnnx-patches/pytorch-v${{ env.LIBTORCH_VERSION }}-fix-stable-abi.patch
+        patch -p1 -i $GITHUB_WORKSPACE/pnnx-patches/pytorch-v${{ env.LIBTORCH_VERSION }}-revert-nativert-api.patch
         patch -p1 -i $GITHUB_WORKSPACE/pnnx-patches/pytorch-v${{ env.LIBTORCH_VERSION }}-no-link-system-lib.patch
         patch -p1 -i $GITHUB_WORKSPACE/pnnx-patches/pytorch-v${{ env.LIBTORCH_VERSION }}-set-python-executable.patch
-        patch -p1 -i $GITHUB_WORKSPACE/pnnx-patches/pytorch-v${{ env.LIBTORCH_VERSION }}-fix-eigen-build.patch
-        patch -p1 -i $GITHUB_WORKSPACE/pnnx-patches/pytorch-v${{ env.LIBTORCH_VERSION }}-fix-link-local-sleef.patch
-        patch -p1 -i $GITHUB_WORKSPACE/pnnx-patches/pytorch-v${{ env.LIBTORCH_VERSION }}-revert-nativert-api.patch
         mkdir -p build && cd build
         cmake -DCMAKE_INSTALL_PREFIX=$GITHUB_WORKSPACE/libtorch-${{ env.LIBTORCH_VERSION }}-install \
             -DCMAKE_BUILD_TYPE=MinSizeRel \
             -DBUILD_SHARED_LIBS=OFF \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DBUILD_CUSTOM_PROTOBUF=OFF \
-            -DBUILD_LITE_INTERPRETER=OFF \
+            -DBUILD_LAZY_TS_BACKEND=OFF \
             -DBUILD_PYTHON=OFF \
+            -DBUILD_TEST=OFF \
+            -DATEN_NO_TEST=ON \
+            -DBLAS=Eigen \
+            -DCMAKE_DISABLE_FIND_PACKAGE_BLAS=ON \
+            -DCMAKE_DISABLE_FIND_PACKAGE_LAPACK=ON \
             -DINTERN_BUILD_MOBILE=ON \
             -DINTERN_DISABLE_AUTOGRAD=ON \
             -DINTERN_DISABLE_ONNX=ON \
             -DUSE_CUDA=OFF \
             -DUSE_DISTRIBUTED=OFF \
+            -DUSE_FBGEMM=OFF \
             -DUSE_ITT=OFF \
             -DUSE_KINETO=OFF \
-            -DUSE_LITE_INTERPRETER_PROFILER=OFF \
             -DUSE_MKLDNN=OFF \
             -DUSE_MPS=OFF \
             -DUSE_NUMPY=OFF \
             -DUSE_OPENMP=OFF \
-            -DUSE_SOURCE_DEBUG_ON_MOBILE=OFF \
+            -DUSE_PYTORCH_QNNPACK=OFF \
             -DUSE_XNNPACK=OFF \
-            -DBUILD_TEST=OFF \
-            -DATEN_NO_TEST=ON \
             ..
         cmake --build . -j 8
         cmake --build . -j 8 --target install/strip
@@ -229,6 +231,7 @@ jobs:
         cd tools/pnnx
         mkdir build && cd build
         cmake -DCMAKE_BUILD_TYPE=MinSizeRel \
+            -DCMAKE_EXE_LINKER_FLAGS=-Wl,--gc-sections \
             -DTorch_INSTALL_DIR=$GITHUB_WORKSPACE/libtorch-${{ env.LIBTORCH_VERSION }}-install \
             -DTorchVision_INSTALL_DIR=$GITHUB_WORKSPACE/torchvision-${{ env.TORCHVISION_VERSION }}-install \
             -Donnxruntime_INSTALL_DIR=$GITHUB_WORKSPACE/onnxruntime-${{ env.ONNXRUNTIME_VERSION }}-install \
@@ -272,6 +275,8 @@ jobs:
           - { python: '3.14', numpy: '2.3.5',  opencv: '4.13.*', torch: '2.12.1', torchvision: '0.27.1', torchaudio: '2.11.0+cpu', transformers: '4.57.6' }
           - { python: '3.14', numpy: '2.3.5',  opencv: '4.13.*', torch: '2.13.0', torchvision: '0.28.0', torchaudio: '2.11.0+cpu', transformers: '4.57.6' }
           - { python: '3.14', numpy: '2.4.6',  opencv: '4.14.*', torch: '2.14.0', torchvision: '0.29.0', torchaudio: '2.11.0+cpu', transformers: '5.10.4' }
+          - { python: '3.14', numpy: '2.4.6',  opencv: '4.14.*', torch: '2.15.0', torchvision: '0.29.2', torchaudio: '2.11.0+cpu', transformers: '5.10.4' }
+          - { python: '3.14', numpy: '2.4.6',  opencv: '4.14.*', torch: '2.16.0', torchvision: '0.29.2', torchaudio: '2.11.0+cpu', transformers: '5.27.1', safetensors: '0.8.0' }
 
     name: test-${{ matrix.torch }}-py${{ matrix.python }}
 
@@ -341,7 +346,7 @@ jobs:
         pip3 install --user pytest wheel twine requests einops numpy==${{ matrix.numpy }} opencv-python==${{ matrix.opencv }}
         pip3 install --user torch==${{ matrix.torch }}+cpu torchvision==${{ matrix.torchvision }}+cpu torchaudio==${{ matrix.torchaudio }} --index-url https://download.pytorch.org/whl/cpu
         pip3 install --user onnx onnxscript onnxruntime numpy==${{ matrix.numpy }}
-        pip3 install --user "transformers<=${{ matrix.transformers }}" diffusers "safetensors<=0.6.2"
+        pip3 install --user "transformers<=${{ matrix.transformers }}" diffusers "safetensors<=${{ matrix.safetensors || '0.6.2' }}"
 
     - name: setup-pytorch-execstack-or-patchelf
       if: matrix.python == '3.8' || matrix.python == '3.9'
@@ -362,6 +367,7 @@ jobs:
             -DTorch_INSTALL_DIR=$GITHUB_WORKSPACE/libtorch-${{ env.LIBTORCH_VERSION }}-install \
             -DTorchVision_INSTALL_DIR=$GITHUB_WORKSPACE/torchvision-${{ env.TORCHVISION_VERSION }}-install \
             -Donnxruntime_INSTALL_DIR=$GITHUB_WORKSPACE/onnxruntime-${{ env.ONNXRUNTIME_VERSION }}-install \
+            -DCMAKE_PREFIX_PATH=$GITHUB_WORKSPACE/onnxruntime-${{ env.ONNXRUNTIME_VERSION }}-install \
             -Dprotobuf_DIR=$GITHUB_WORKSPACE/onnxruntime-${{ env.ONNXRUNTIME_VERSION }}-install/lib/cmake/protobuf ..
 
     - name: download-pnnx

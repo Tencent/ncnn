@@ -3,6 +3,7 @@
 
 #include "embed.h"
 
+#include <limits.h>
 #include <string.h>
 
 namespace ncnn {
@@ -19,14 +20,28 @@ int Embed::load_param(const ParamDict& pd)
     input_dim = pd.get(1, 0);
     bias_term = pd.get(2, 0);
     weight_data_size = pd.get(3, 0);
-    int8_scale_term = pd.get(18, 0);
+    quantize_term = pd.get(18, 0);
+
+    if (quantize_term == 900)
+    {
+#if NCNN_WEIGHT_QUANT
+        if (num_output <= 0 || num_output % 32 != 0 || input_dim <= 0 || num_output > INT_MAX / input_dim || weight_data_size != num_output * input_dim)
+        {
+            NCNN_LOGE("Embed invalid Q8_0 weight shape");
+            return -1;
+        }
+#else
+        NCNN_LOGE("please build ncnn with NCNN_WEIGHT_QUANT enabled for weight quantized inference");
+        return -1;
+#endif // NCNN_WEIGHT_QUANT
+    }
 
     return 0;
 }
 
 int Embed::load_model(const ModelBin& mb)
 {
-    weight_data = mb.load(weight_data_size, 0);
+    weight_data = mb.load(weight_data_size, quantize_term == 900 ? 3 : 0);
     if (weight_data.empty())
         return -100;
 
@@ -37,8 +52,19 @@ int Embed::load_model(const ModelBin& mb)
             return -100;
     }
 
+#if NCNN_WEIGHT_QUANT
+    if (quantize_term == 900)
+    {
+        weight_data_q8_descales = mb.load(weight_data_size / 32 * 2, 3);
+        if (weight_data_q8_descales.empty())
+            return -100;
+
+        return 0;
+    }
+#endif // NCNN_WEIGHT_QUANT
+
 #if NCNN_INT8
-    if (int8_scale_term)
+    if (quantize_term)
     {
         weight_data_int8_scale = mb.load(1, 1)[0];
     }
@@ -124,6 +150,53 @@ static void embed_int8(const Mat& bottom_blob, const Mat& weight_data, float wei
 }
 #endif // NCNN_INT8
 
+#if NCNN_WEIGHT_QUANT
+static void embed_q8_0(const Mat& bottom_blob, const Mat& weight_data, const Mat& descales, const Mat& bias_data, Mat& top_blob, int input_dim, const Option& opt)
+{
+    const int num_output = top_blob.w;
+    const int words = top_blob.h;
+
+    const float* bias_ptr = bias_data;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < words; q++)
+    {
+        float* outptr = top_blob.row(q);
+
+        int word_index = ((const int*)bottom_blob)[q];
+
+        if (word_index < 0)
+            word_index = 0;
+        if (word_index >= input_dim)
+            word_index = input_dim - 1;
+
+        const size_t row_offset = (size_t)word_index * num_output;
+        const signed char* em = (const signed char*)weight_data + row_offset;
+        const unsigned char* sptr = (const unsigned char*)descales + row_offset / 32 * 2;
+
+        for (int p = 0; p < num_output; p += 32)
+        {
+            const float descale_em = float16_to_float32(sptr[0] | (sptr[1] << 8));
+            if (bias_ptr)
+            {
+                for (int i = 0; i < 32; i++)
+                {
+                    outptr[p + i] = em[p + i] * descale_em + bias_ptr[p + i];
+                }
+            }
+            else
+            {
+                for (int i = 0; i < 32; i++)
+                {
+                    outptr[p + i] = em[p + i] * descale_em;
+                }
+            }
+            sptr += 2;
+        }
+    }
+}
+#endif // NCNN_WEIGHT_QUANT
+
 int Embed::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) const
 {
     const int words = bottom_blob.w;
@@ -132,8 +205,16 @@ int Embed::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) con
     if (top_blob.empty())
         return -100;
 
+#if NCNN_WEIGHT_QUANT
+    if (quantize_term == 900)
+    {
+        embed_q8_0(bottom_blob, weight_data, weight_data_q8_descales, bias_data, top_blob, input_dim, opt);
+        return 0;
+    }
+#endif // NCNN_WEIGHT_QUANT
+
 #if NCNN_INT8
-    if (int8_scale_term)
+    if (quantize_term)
     {
         embed_int8(bottom_blob, weight_data, weight_data_int8_scale, bias_data, top_blob, input_dim, opt);
     }

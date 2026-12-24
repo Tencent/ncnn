@@ -18,19 +18,39 @@ def test():
 
     a = net(x)
 
-    # export torchscript
-    mod = torch.jit.trace(net, x)
-    mod.save("test_convnext_tiny.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_convnext_tiny.pt inputshape=[1,3,224,224]")
 
-    # ncnn inference
-    import test_convnext_tiny_ncnn
-    b = test_convnext_tiny_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, x)
+        mod.save("test_convnext_tiny.pt")
 
-    return torch.allclose(a, b, 1e-3, 1e-3)
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_convnext_tiny.pt inputshape=[1,3,224,224]")
+
+        # ncnn inference
+        import test_convnext_tiny_ncnn
+        b = test_convnext_tiny_ncnn.test_inference()
+
+        if a.shape != b.shape or not torch.allclose(a, b, 1e-3, 1e-3):
+            return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export pt2
+        ep = torch.export.export(net, (x,))
+        torch.export.save(ep, "test_convnext_tiny_export.pt2")
+
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_convnext_tiny_export.pt2 inputshape=[1,3,224,224]")
+
+        # ncnn inference
+        import test_convnext_tiny_export_ncnn
+        b = test_convnext_tiny_export_ncnn.test_inference()
+
+        if a.shape != b.shape or not torch.allclose(a, b, 1e-3, 1e-3):
+            return False
+
+    return True
 
 if __name__ == "__main__":
     if test():
