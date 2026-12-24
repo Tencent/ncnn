@@ -41,8 +41,6 @@ struct VkBufferCopyRegion
     VkBuffer dst;
     VkBufferCopy region;
     VkDeviceSize dst_capacity;
-    VkDeviceAddress src_address;
-    VkDeviceAddress dst_address;
 };
 
 static inline VkBufferCopyRegion make_buffer_copy(const VkMat& src, const VkMat& dst, size_t size)
@@ -54,8 +52,15 @@ static inline VkBufferCopyRegion make_buffer_copy(const VkMat& src, const VkMat&
     copy.region.dstOffset = dst.buffer_offset();
     copy.region.size = size;
     copy.dst_capacity = dst.buffer_capacity();
-    copy.src_address = src.data->device_address;
-    copy.dst_address = dst.data->device_address;
+    return copy;
+}
+
+static inline VkCopyMemoryIndirectCommandKHR make_indirect_copy(const VkMat& src, const VkMat& dst, const VkBufferCopy& region)
+{
+    VkCopyMemoryIndirectCommandKHR copy;
+    copy.srcAddress = src.data->device_address ? src.data->device_address + region.srcOffset : 0;
+    copy.dstAddress = dst.data->device_address ? dst.data->device_address + region.dstOffset : 0;
+    copy.size = region.size;
     return copy;
 }
 
@@ -90,32 +95,28 @@ static inline bool support_copy_buffer_indirect(const VulkanDevice* vkdev, VkQue
            && (queue_flags & vkdev->info.queryCopyMemoryIndirectProperties().supportedQueues);
 }
 
-static bool record_copy_buffer_indirect(const VulkanDevice* vkdev, VkCommandBuffer command_buffer, size_t count, const VkBufferCopyRegion* copies,
-                                        VkAllocator*& indirect_vkallocator, std::vector<VkMat>& staging_buffers)
+static VkMat record_copy_buffer_indirect(const VulkanDevice* vkdev, VkCommandBuffer command_buffer, size_t count, const VkCopyMemoryIndirectCommandKHR* copies, VkAllocator*& indirect_vkallocator)
 {
     if (count < 4 || count > INT_MAX / sizeof(VkCopyMemoryIndirectCommandKHR))
-        return false;
+        return VkMat();
 
     // check for overlapping copy regions
     std::vector<VkBufferCopyRange> ranges(count * 2);
     for (uint32_t i = 0; i < count; i++)
     {
-        const VkBufferCopyRegion& copy = copies[i];
-        if (!copy.src_address || !copy.dst_address || copy.region.size % 4 != 0)
-            return false;
+        const VkCopyMemoryIndirectCommandKHR& copy = copies[i];
+        if (!copy.srcAddress || !copy.dstAddress || copy.srcAddress % 4 || copy.dstAddress % 4 || copy.size % 4)
+            return VkMat();
 
         VkBufferCopyRange& src = ranges[i * 2];
-        src.begin = copy.src_address + copy.region.srcOffset;
-        src.end = src.begin + copy.region.size;
+        src.begin = copy.srcAddress;
+        src.end = src.begin + copy.size;
         src.write = false;
 
         VkBufferCopyRange& dst = ranges[i * 2 + 1];
-        dst.begin = copy.dst_address + copy.region.dstOffset;
-        dst.end = dst.begin + copy.region.size;
+        dst.begin = copy.dstAddress;
+        dst.end = dst.begin + copy.size;
         dst.write = true;
-
-        if (src.begin % 4 || dst.begin % 4)
-            return false;
     }
 
     // only source ranges may overlap
@@ -126,7 +127,7 @@ static bool record_copy_buffer_indirect(const VulkanDevice* vkdev, VkCommandBuff
     {
         const VkBufferCopyRange& r = ranges[i];
         if (r.begin < write_end || (r.write && r.begin < read_end))
-            return false;
+            return VkMat();
 
         if (r.write)
             write_end = r.end;
@@ -139,18 +140,9 @@ static bool record_copy_buffer_indirect(const VulkanDevice* vkdev, VkCommandBuff
 
     VkMat buffer((int)count, sizeof(VkCopyMemoryIndirectCommandKHR), indirect_vkallocator);
     if (buffer.empty() || !buffer.data->device_address)
-        return false;
+        return VkMat();
 
-    VkCopyMemoryIndirectCommandKHR* commands = (VkCopyMemoryIndirectCommandKHR*)buffer.mapped_ptr();
-    for (uint32_t i = 0; i < count; i++)
-    {
-        const VkBufferCopyRegion& copy = copies[i];
-        commands[i].srcAddress = copy.src_address + copy.region.srcOffset;
-        commands[i].dstAddress = copy.dst_address + copy.region.dstOffset;
-        commands[i].size = copy.region.size;
-    }
-
-    staging_buffers.push_back(buffer);
+    memcpy(buffer.mapped_ptr(), copies, count * sizeof(VkCopyMemoryIndirectCommandKHR));
 
     if (vkdev->vkCmdCopyMemoryIndirectKHR)
     {
@@ -171,7 +163,7 @@ static bool record_copy_buffer_indirect(const VulkanDevice* vkdev, VkCommandBuff
         vkdev->vkCmdCopyMemoryIndirectNV(command_buffer, buffer.data->device_address, (uint32_t)count, sizeof(VkCopyMemoryIndirectCommandNV));
     }
 
-    return true;
+    return buffer;
 }
 
 class VkComputePrivate
@@ -221,6 +213,9 @@ public:
     bool upload_compute_pending;
     bool executing; // compute submission awaiting completion
 
+    bool use_indirect_buffer_copy;
+    bool use_indirect_image_copy;
+
     VkAllocator* local_weight_vkallocator;
     VkAllocator* local_staging_vkallocator;
     VkAllocator* indirect_vkallocator;
@@ -237,7 +232,7 @@ public:
     // the good-old path for device without VK_KHR_push_descriptor
     std::vector<VkDescriptorPool> descriptor_pools;
     std::vector<VkDescriptorSet> descriptorsets;
-    std::vector<VkBufferCopyRegion> buffer_copies;
+    std::vector<VkCopyMemoryIndirectCommandKHR> indirect_copies;
 
     struct record
     {
@@ -273,7 +268,7 @@ public:
                 VkBuffer src;
                 VkBuffer dst;
                 uint32_t region_count;
-                uint32_t copy_offset;
+                uint32_t indirect_offset;
                 const VkBufferCopy* regions;
             } copy_buffer;
             struct
@@ -406,6 +401,10 @@ VkComputePrivate::VkComputePrivate(const VulkanDevice* _vkdev)
     compute_upload_pending = false;
     upload_compute_pending = false;
     executing = false;
+
+    use_indirect_buffer_copy = support_copy_buffer_indirect(vkdev, vkdev->info.compute_queue_flags());
+    use_indirect_image_copy = vkdev->vkCmdCopyMemoryToImageIndirectKHR && vkGetPhysicalDeviceFormatProperties2KHR
+                              && (vkdev->info.compute_queue_flags() & vkdev->info.queryCopyMemoryIndirectProperties().supportedQueues);
 
     local_weight_vkallocator = 0;
     local_staging_vkallocator = 0;
@@ -877,6 +876,7 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
 
     const bool use_indirect_copy = !mappable && weights.size() >= 4 && support_copy_buffer_indirect(vkdev, vkdev->info.transfer_queue_flags());
     std::vector<VkBufferCopyRegion> copies;
+    std::vector<VkCopyMemoryIndirectCommandKHR> indirect_uploads;
     std::vector<VkBufferMemoryBarrier> upload_release_barriers;
 
     std::vector<VkMat> weight_group;
@@ -926,7 +926,9 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
             // overwrite the tensor range after its older compute has finished
             if (use_indirect_copy)
             {
-                copies.push_back(make_buffer_copy(dst_staging, dst, size));
+                VkBufferCopyRegion copy = make_buffer_copy(dst_staging, dst, size);
+                copies.push_back(copy);
+                indirect_uploads.push_back(make_indirect_copy(dst_staging, dst, copy.region));
             }
             else
             {
@@ -968,7 +970,12 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
 
     if (!copies.empty())
     {
-        if (!record_copy_buffer_indirect(vkdev, upload_command_buffer, copies.size(), &copies[0], indirect_vkallocator, weight_staging_buffers))
+        VkMat buffer = record_copy_buffer_indirect(vkdev, upload_command_buffer, indirect_uploads.size(), indirect_uploads.data(), indirect_vkallocator);
+        if (!buffer.empty())
+        {
+            weight_staging_buffers.push_back(buffer);
+        }
+        else
         {
             for (size_t i = 0; i < copies.size(); i++)
                 vkCmdCopyBuffer(upload_command_buffer, copies[i].src, copies[i].dst, 1, &copies[i].region);
@@ -1190,14 +1197,16 @@ void VkComputePrivate::flush_records()
         {
             // collect consecutive buffer copies
             size_t end = i + 1;
-            if (r.copy_buffer.copy_offset != (uint32_t)-1)
+            if (r.copy_buffer.indirect_offset != (uint32_t)-1)
             {
-                while (end < delayed_records.size() && delayed_records[end].type == record::TYPE_copy_buffer && delayed_records[end].copy_buffer.copy_offset != (uint32_t)-1)
+                while (end < delayed_records.size() && delayed_records[end].type == record::TYPE_copy_buffer && delayed_records[end].copy_buffer.indirect_offset != (uint32_t)-1)
                     end++;
 
-                const VkBufferCopyRegion* copies = &buffer_copies[r.copy_buffer.copy_offset];
-                if (record_copy_buffer_indirect(vkdev, compute_command_buffer, end - i, copies, indirect_vkallocator, upload_staging_buffers))
+                const VkCopyMemoryIndirectCommandKHR* copies = &indirect_copies[r.copy_buffer.indirect_offset];
+                VkMat buffer = record_copy_buffer_indirect(vkdev, compute_command_buffer, end - i, copies, indirect_vkallocator);
+                if (!buffer.empty())
                 {
+                    upload_staging_buffers.push_back(buffer);
                     i = end - 1;
                     break;
                 }
@@ -1324,7 +1333,7 @@ void VkComputePrivate::clear_records(bool all)
             delayed_records[remaining++] = r;
     }
     delayed_records.resize(remaining);
-    buffer_copies.clear();
+    indirect_copies.clear();
 }
 
 VkCompute::VkCompute(const VulkanDevice* _vkdev)
@@ -1836,11 +1845,11 @@ void VkCompute::record_clone(const VkMat& _src, VkMat& dst, const Option& opt)
             r.copy_buffer.dst = dst.buffer();
             r.copy_buffer.region_count = 1;
             r.copy_buffer.regions = regions;
-            r.copy_buffer.copy_offset = (uint32_t)-1;
-            if (support_copy_buffer_indirect(vkdev, vkdev->info.compute_queue_flags()) && src.data->device_address && dst.data->device_address)
+            r.copy_buffer.indirect_offset = (uint32_t)-1;
+            if (d->use_indirect_buffer_copy && src.data->device_address && dst.data->device_address)
             {
-                r.copy_buffer.copy_offset = d->buffer_copies.size();
-                d->buffer_copies.push_back(make_buffer_copy(src, dst, regions[0].size));
+                r.copy_buffer.indirect_offset = d->indirect_copies.size();
+                d->indirect_copies.push_back(make_indirect_copy(src, dst, regions[0]));
             }
             d->delayed_records.push_back(r);
         }
@@ -2149,8 +2158,7 @@ void VkCompute::record_clone(const VkMat& _src, VkImageMat& dst, const Option& o
 
         // multi-region copies have a constant channel stride
         const size_t alignment = std::max((size_t)4, dst.elemsize);
-        if (region_count >= 4 && vkdev->vkCmdCopyMemoryToImageIndirectKHR && src.data->device_address && vkGetPhysicalDeviceFormatProperties2KHR
-                && (vkdev->info.compute_queue_flags() & vkdev->info.queryCopyMemoryIndirectProperties().supportedQueues)
+        if (d->use_indirect_image_copy && region_count >= 4 && src.data->device_address
                 && (src.data->device_address + regions[0].bufferOffset) % alignment == 0 && src.cstep * src.elemsize % alignment == 0)
         {
             VkFormatProperties3KHR formatProperties3;
@@ -3461,8 +3469,10 @@ public:
     const VulkanDevice* vkdev;
 
     uint64_t pending_upload_total;
+    bool use_indirect_copy;
 
     std::vector<VkBufferCopyRegion> pending_copies;
+    std::vector<VkCopyMemoryIndirectCommandKHR> indirect_copies;
     VkAllocator* indirect_vkallocator;
 
     VkCommandPool compute_command_pool;
@@ -3483,6 +3493,7 @@ VkTransferPrivate::VkTransferPrivate(const VulkanDevice* _vkdev)
     : vkdev(_vkdev)
 {
     pending_upload_total = 0;
+    use_indirect_copy = support_copy_buffer_indirect(vkdev, vkdev->info.transfer_queue_flags());
     indirect_vkallocator = 0;
 
     compute_command_pool = 0;
@@ -3883,9 +3894,11 @@ void VkTransfer::record_upload(const Mat& src, VkMat& dst, const Option& opt, bo
 
     // record staging to device
     size_t size = std::min(dst_staging.buffer_capacity(), dst.buffer_capacity());
-    if (support_copy_buffer_indirect(vkdev, vkdev->info.transfer_queue_flags()))
+    if (d->use_indirect_copy)
     {
-        d->pending_copies.push_back(make_buffer_copy(dst_staging, dst, size));
+        VkBufferCopyRegion copy = make_buffer_copy(dst_staging, dst, size);
+        d->pending_copies.push_back(copy);
+        d->indirect_copies.push_back(make_indirect_copy(dst_staging, dst, copy.region));
     }
     else
     {
@@ -3916,7 +3929,12 @@ int VkTransfer::submit_and_wait()
     {
         const std::vector<VkBufferCopyRegion>& copies = d->pending_copies;
         VkCommandBuffer command_buffer = vkdev->info.unified_compute_transfer_queue() ? d->compute_command_buffer : d->upload_command_buffer;
-        if (!record_copy_buffer_indirect(vkdev, command_buffer, copies.size(), &copies[0], d->indirect_vkallocator, d->upload_staging_buffers))
+        VkMat buffer = record_copy_buffer_indirect(vkdev, command_buffer, d->indirect_copies.size(), d->indirect_copies.data(), d->indirect_vkallocator);
+        if (!buffer.empty())
+        {
+            d->upload_staging_buffers.push_back(buffer);
+        }
+        else
         {
             for (size_t i = 0; i < copies.size(); i++)
                 vkCmdCopyBuffer(command_buffer, copies[i].src, copies[i].dst, 1, &copies[i].region);
@@ -3926,6 +3944,7 @@ int VkTransfer::submit_and_wait()
             d->record_upload_barrier(copies[i].dst, copies[i].region.dstOffset, copies[i].dst_capacity);
 
         d->pending_copies.clear();
+        d->indirect_copies.clear();
     }
 
     // end command buffer
@@ -4056,6 +4075,7 @@ int VkTransfer::reset()
 {
     d->upload_staging_buffers.clear();
     d->pending_copies.clear();
+    d->indirect_copies.clear();
 
     d->pending_upload_total = 0;
 

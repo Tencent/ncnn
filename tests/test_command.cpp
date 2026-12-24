@@ -274,14 +274,14 @@ static int test_command_batched_clone()
 {
     ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
 
-    ncnn::VkAllocator* blob_allocator = vkdev->acquire_blob_allocator();
-    ncnn::VkAllocator* staging_allocator = vkdev->acquire_staging_allocator();
+    ncnn::VkBlobAllocator blob_allocator(vkdev);
+    ncnn::VkStagingAllocator staging_allocator(vkdev);
 
     ncnn::Option opt;
     opt.num_threads = 1;
     opt.use_vulkan_compute = true;
-    opt.blob_vkallocator = blob_allocator;
-    opt.staging_vkallocator = staging_allocator;
+    opt.blob_vkallocator = &blob_allocator;
+    opt.staging_vkallocator = &staging_allocator;
 
     if (!vkdev->info.support_fp16_packed()) opt.use_fp16_packed = false;
     if (!vkdev->info.support_fp16_storage()) opt.use_fp16_storage = false;
@@ -296,32 +296,27 @@ static int test_command_batched_clone()
     const int count = 4;
     ncnn::Mat a[count] = {RandomMat(32), RandomMat(64), RandomMat(16, 8), RandomMat(7, 9, 5)};
     ncnn::Mat e[count];
-    int ret;
-    {
-        ncnn::VkCompute cmd(vkdev);
-        ncnn::VkMat b[count];
-        ncnn::VkMat prime[count];
-        ncnn::VkMat d[count];
 
-        for (int i = 0; i < count; i++)
-            cmd.record_upload(a[i], b[i], opt);
+    ncnn::VkCompute cmd(vkdev);
 
-        // put all sources in transfer-read state
-        for (int i = 0; i < count; i++)
-            cmd.record_clone(b[i], prime[i], opt);
+    ncnn::VkMat b[count];
+    ncnn::VkMat prime[count];
+    ncnn::VkMat d[count];
 
-        for (int i = 0; i < count; i++)
-            cmd.record_clone(b[i], d[i], opt_clone);
+    for (int i = 0; i < count; i++)
+        cmd.record_upload(a[i], b[i], opt);
 
-        for (int i = 0; i < count; i++)
-            cmd.record_download(d[i], e[i], opt);
+    // put all sources in transfer-read state
+    for (int i = 0; i < count; i++)
+        cmd.record_clone(b[i], prime[i], opt);
 
-        ret = cmd.submit_and_wait();
-    }
+    for (int i = 0; i < count; i++)
+        cmd.record_clone(b[i], d[i], opt_clone);
 
-    vkdev->reclaim_blob_allocator(blob_allocator);
-    vkdev->reclaim_staging_allocator(staging_allocator);
+    for (int i = 0; i < count; i++)
+        cmd.record_download(d[i], e[i], opt);
 
+    int ret = cmd.submit_and_wait();
     if (ret != 0)
     {
         fprintf(stderr, "test_command_batched_clone failed ret=%d\n", ret);
@@ -343,22 +338,22 @@ static int test_command_batched_clone()
 static int test_command_clone_buffer_reuse(const ncnn::Mat& a)
 {
     ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
-    ncnn::VkBlobAllocator reuse_allocator(vkdev, 0);
 
-    ncnn::VkAllocator* blob_allocator = vkdev->acquire_blob_allocator();
-    ncnn::VkAllocator* staging_allocator = vkdev->acquire_staging_allocator();
+    ncnn::VkBlobAllocator blob_allocator(vkdev);
+    ncnn::VkStagingAllocator staging_allocator(vkdev);
 
     ncnn::Option opt;
     opt.num_threads = 1;
     opt.use_vulkan_compute = true;
-    opt.blob_vkallocator = blob_allocator;
-    opt.staging_vkallocator = staging_allocator;
+    opt.blob_vkallocator = &blob_allocator;
+    opt.staging_vkallocator = &staging_allocator;
 
     if (!vkdev->info.support_fp16_packed()) opt.use_fp16_packed = false;
     if (!vkdev->info.support_fp16_storage()) opt.use_fp16_storage = false;
     if (!vkdev->info.support_bf16_packed()) opt.use_bf16_packed = false;
     if (!vkdev->info.support_bf16_storage()) opt.use_bf16_storage = false;
 
+    ncnn::VkBlobAllocator reuse_allocator(vkdev, 0);
     ncnn::Option opt_reuse = opt;
     opt_reuse.blob_vkallocator = &reuse_allocator;
 
@@ -369,44 +364,38 @@ static int test_command_clone_buffer_reuse(const ncnn::Mat& a)
     ncnn::Mat d;
     ncnn::Mat e;
     ncnn::Mat f;
-    bool reused;
-    int ret;
-    {
-        ncnn::VkCompute cmd(vkdev);
-        ncnn::VkMat source;
-        ncnn::VkMat new_source;
-        ncnn::VkMat prime;
-        ncnn::VkMat b[count];
-        ncnn::VkMat c[count];
 
-        cmd.record_clone(a, source, opt);
-        cmd.record_clone(new_data, new_source, opt);
+    ncnn::VkCompute cmd(vkdev);
 
-        // only the reused destination needs a barrier between groups
-        cmd.record_clone(new_source, prime, opt);
+    ncnn::VkMat source;
+    ncnn::VkMat new_source;
+    ncnn::VkMat prime;
+    ncnn::VkMat b[count];
+    ncnn::VkMat c[count];
 
-        for (int i = 0; i < count; i++)
-            cmd.record_clone(source, b[i], opt_reuse);
+    cmd.record_clone(a, source, opt);
+    cmd.record_clone(new_data, new_source, opt);
 
-        const VkBuffer buffer = b[0].buffer();
-        const size_t offset = b[0].buffer_offset();
-        b[0].release();
+    // only the reused destination needs a barrier between groups
+    cmd.record_clone(new_source, prime, opt);
 
-        for (int i = 0; i < count; i++)
-            cmd.record_clone(new_source, c[i], opt_reuse);
+    for (int i = 0; i < count; i++)
+        cmd.record_clone(source, b[i], opt_reuse);
 
-        reused = c[0].buffer() == buffer && c[0].buffer_offset() == offset;
+    const VkBuffer buffer = b[0].buffer();
+    const size_t offset = b[0].buffer_offset();
+    b[0].release();
 
-        cmd.record_download(b[count - 1], d, opt);
-        cmd.record_download(c[0], e, opt);
-        cmd.record_download(c[count - 1], f, opt);
+    for (int i = 0; i < count; i++)
+        cmd.record_clone(new_source, c[i], opt_reuse);
 
-        ret = cmd.submit_and_wait();
-    }
+    const bool reused = c[0].buffer() == buffer && c[0].buffer_offset() == offset;
 
-    vkdev->reclaim_blob_allocator(blob_allocator);
-    vkdev->reclaim_staging_allocator(staging_allocator);
+    cmd.record_download(b[count - 1], d, opt);
+    cmd.record_download(c[0], e, opt);
+    cmd.record_download(c[count - 1], f, opt);
 
+    int ret = cmd.submit_and_wait();
     if (ret != 0 || !reused)
     {
         fprintf(stderr, "test_command_clone_buffer_reuse failed ret=%d reused=%d a.dims=%d a=(%d %d %d)\n", ret, reused, a.dims, a.w, a.h, a.c);
@@ -429,14 +418,14 @@ static int test_command_clone_buffer_to_image(const ncnn::Mat& a)
     if (!vkdev->info.support_image_storage())
         return 0;
 
-    ncnn::VkAllocator* blob_allocator = vkdev->acquire_blob_allocator();
-    ncnn::VkAllocator* staging_allocator = vkdev->acquire_staging_allocator();
+    ncnn::VkBlobAllocator blob_allocator(vkdev);
+    ncnn::VkStagingAllocator staging_allocator(vkdev);
 
     ncnn::Option opt;
     opt.num_threads = 1;
     opt.use_vulkan_compute = true;
-    opt.blob_vkallocator = blob_allocator;
-    opt.staging_vkallocator = staging_allocator;
+    opt.blob_vkallocator = &blob_allocator;
+    opt.staging_vkallocator = &staging_allocator;
 
     // copy unaligned fp32 planes one channel at a time
     opt.use_fp16_packed = false;
@@ -446,27 +435,22 @@ static int test_command_clone_buffer_to_image(const ncnn::Mat& a)
     opt.use_bf16_storage = false;
 
     ncnn::Mat e[2];
-    int ret;
+
+    ncnn::VkCompute cmd(vkdev);
+
+    ncnn::VkMat b[2];
+    ncnn::VkImageMat c[2];
+    ncnn::VkMat d[2];
+
+    for (int i = 0; i < 2; i++)
     {
-        ncnn::VkCompute cmd(vkdev);
-        ncnn::VkMat b[2];
-        ncnn::VkImageMat c[2];
-        ncnn::VkMat d[2];
-
-        for (int i = 0; i < 2; i++)
-        {
-            cmd.record_clone(a, b[i], opt);
-            cmd.record_clone(b[i], c[i], opt);
-            cmd.record_clone(c[i], d[i], opt);
-            cmd.record_download(d[i], e[i], opt);
-        }
-
-        ret = cmd.submit_and_wait();
+        cmd.record_clone(a, b[i], opt);
+        cmd.record_clone(b[i], c[i], opt);
+        cmd.record_clone(c[i], d[i], opt);
+        cmd.record_download(d[i], e[i], opt);
     }
 
-    vkdev->reclaim_blob_allocator(blob_allocator);
-    vkdev->reclaim_staging_allocator(staging_allocator);
-
+    int ret = cmd.submit_and_wait();
     if (ret != 0 || CompareMat(a, e[0], 0.001) != 0 || CompareMat(a, e[1], 0.001) != 0)
     {
         fprintf(stderr, "test_command_clone_buffer_to_image failed ret=%d a.dims=%d a=(%d %d %d)\n", ret, a.dims, a.w, a.h, a.c);
