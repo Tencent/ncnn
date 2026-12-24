@@ -435,7 +435,7 @@ public:
     const VkPhysicalDeviceDriverPropertiesKHR& queryDriverProperties() const;
     const VkPhysicalDeviceFloatControlsPropertiesKHR& queryFloatControlsProperties() const;
     const VkPhysicalDeviceRobustness2PropertiesKHR& queryRobustness2Properties() const;
-    const VkPhysicalDeviceShaderIntegerDotProductProperties& queryShaderIntegerDotProductProperties() const;
+    const VkPhysicalDeviceShaderIntegerDotProductPropertiesKHR& queryShaderIntegerDotProductProperties() const;
     const VkPhysicalDeviceShaderLongVectorPropertiesEXT& queryShaderLongVectorProperties() const;
     const VkPhysicalDeviceShaderSplitBarrierPropertiesEXT& queryShaderSplitBarrierProperties() const;
     const VkPhysicalDeviceSubgroupProperties& querySubgroupProperties() const;

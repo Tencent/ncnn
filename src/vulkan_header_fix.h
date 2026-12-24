@@ -844,7 +844,7 @@ typedef struct VkAndroidHardwareBufferFormatProperties2ANDROID
     void* pNext;
     VkFormat format;
     uint64_t externalFormat;
-    VkFormatFeatureFlags2 formatFeatures;
+    VkFormatFeatureFlags2KHR formatFeatures;
     VkComponentMapping samplerYcbcrConversionComponents;
     VkSamplerYcbcrModelConversion suggestedYcbcrModel;
     VkSamplerYcbcrRange suggestedYcbcrRange;
@@ -1464,6 +1464,12 @@ typedef struct VkPhysicalDeviceDriverProperties
 typedef VkDriverId VkDriverIdKHR;
 typedef VkConformanceVersion VkConformanceVersionKHR;
 typedef VkPhysicalDeviceDriverProperties VkPhysicalDeviceDriverPropertiesKHR;
+#elif VK_HEADER_VERSION < 193
+#define VK_DRIVER_ID_MESA_TURNIP (VkDriverIdKHR)18
+#ifndef VK_VERSION_1_2
+#define VK_DRIVER_ID_IMAGINATION_PROPRIETARY (VkDriverIdKHR)7
+#define VK_DRIVER_ID_GOOGLE_SWIFTSHADER      (VkDriverIdKHR)10
+#endif // VK_VERSION_1_2
 #endif // VK_KHR_driver_properties
 
 #ifndef VK_EXT_subgroup_size_control
