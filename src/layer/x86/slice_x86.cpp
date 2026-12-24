@@ -35,6 +35,9 @@ int Slice_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
     const int* indices_ptr = indices;
     int positive_axis = axis < 0 ? dims + axis : axis;
 
+    if (positive_axis < 0 || positive_axis >= dims)
+        return -1;
+
     if (bottom_blob.elembits() == 16)
         return forward_bf16s_fp16s(bottom_blobs, top_blobs, opt);
 
@@ -980,6 +983,9 @@ int Slice_x86::forward_bf16s_fp16s(const std::vector<Mat>& bottom_blobs, std::ve
     const int* slices_ptr = slices;
     const int* indices_ptr = indices;
     int positive_axis = axis < 0 ? dims + axis : axis;
+
+    if (positive_axis < 0 || positive_axis >= dims)
+        return -1;
 
     if (dims == 1) // positive_axis == 0
     {
