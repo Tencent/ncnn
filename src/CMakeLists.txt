@@ -176,6 +176,13 @@ ncnn_add_layer(SDPA)
 ncnn_add_layer(RotaryEmbed)
 ncnn_add_layer(SwiGLU)
 
+if(NCNN_ANE)
+    set(WITH_LAYER_anegraph ON CACHE BOOL "build with layer anegraph" FORCE)
+else()
+    set(WITH_LAYER_anegraph OFF CACHE BOOL "build with layer anegraph" FORCE)
+endif()
+ncnn_add_layer(AneGraph OFF)
+
 if(NCNN_VULKAN)
     ncnn_add_shader(${CMAKE_CURRENT_SOURCE_DIR}/convert_ycbcr.comp)
     ncnn_add_shader(${CMAKE_CURRENT_SOURCE_DIR}/layer/vulkan/shader/vulkan_activation.comp)
@@ -199,6 +206,23 @@ configure_file(layer_type_enum.h.in ${CMAKE_CURRENT_BINARY_DIR}/layer_type_enum.
 configure_file(layer_shader_registry.h.in ${CMAKE_CURRENT_BINARY_DIR}/layer_shader_registry.h)
 configure_file(layer_shader_spv_data.h.in ${CMAKE_CURRENT_BINARY_DIR}/layer_shader_spv_data.h)
 configure_file(layer_shader_type_enum.h.in ${CMAKE_CURRENT_BINARY_DIR}/layer_shader_type_enum.h)
+
+if(NCNN_ANE)
+    list(APPEND ncnn_SRCS
+        ${CMAKE_CURRENT_SOURCE_DIR}/layer/ane/ane_serialize.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/layer/ane/ane_mil.cpp
+    )
+    add_library(ncnn_ane_native OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/layer/ane/vendor/ane.cpp)
+    target_include_directories(ncnn_ane_native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/layer/ane/vendor/include)
+    set_target_properties(ncnn_ane_native PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED YES
+        POSITION_INDEPENDENT_CODE ON
+    )
+    target_compile_options(ncnn_ane_native PRIVATE -fexceptions -frtti)
+    list(APPEND ncnn_SRCS $<TARGET_OBJECTS:ncnn_ane_native>)
+    set_property(TARGET ncnn_ane_native PROPERTY FOLDER "core")
+endif()
 
 if(NCNN_SHARED_LIB)
     add_library(ncnn SHARED ${ncnn_SRCS})
@@ -359,6 +383,17 @@ endif()
 
 if(NCNN_PLATFORM_API AND ANDROID)
     target_link_libraries(ncnn PUBLIC android jnigraphics log)
+endif()
+
+if(NCNN_ANE)
+    target_include_directories(ncnn PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/layer/ane/vendor/include)
+    target_link_libraries(ncnn PRIVATE
+        "-framework Foundation"
+        "-framework CoreFoundation"
+        "-framework IOSurface"
+        "-lobjc"
+        ${CMAKE_DL_LIBS}
+    )
 endif()
 
 if(WIN32)
