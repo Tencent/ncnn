@@ -286,6 +286,8 @@ y = concat(x0, x1, x2, ...) by axis
 * input mat dims: multiple inputs with same rank, 1d, 2d, 3d, 4d
 * output mat dims: same rank as inputs
 
+For a 2-D `Mat(w, h)`, `axis=0` concatenates along height (rows), and `axis=1` concatenates along width (columns).
+
 | param id  | name          | type  | default   | description       |
 | --------- | ------------- | ----- | --------- | ----------------- |
 | 0         | axis          | int   | 0         |                   |
@@ -549,6 +551,8 @@ y = crop(x)
 * output mat dims: 1d, 2d, 3d, 4d depending on crop parameters
 
 * one_blob_only
+
+For a 2-D input, when using `starts`, `ends`, and `axes`, axis 0 selects height and axis 1 selects width.
 
 | param id  | name          | type  | default   | description       |
 | --------- | ------------- | ----- | --------- | ----------------- |
@@ -2309,6 +2313,8 @@ split x along axis into slices, each part slice size is based on slices array
 
 * input mat dims: 1d, 2d, 3d, 4d
 * output mat dims: multiple outputs with same rank as input
+
+For a 2-D `Mat(w, h)`, `axis=0` splits along height (rows), and `axis=1` splits along width (columns). For example, `axis=1` and `slices=[2, 2]` split a `Mat(4, 2)` into two `Mat(2, 2)` outputs containing columns 0–1 and 2–3, respectively.
 
 | param id  | name          | type  | default   | description       |
 | --------- | ------------- | ----- | --------- | ----------------- |
