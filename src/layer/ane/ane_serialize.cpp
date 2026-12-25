@@ -55,7 +55,10 @@ struct ByteReader
     size_t size;
     size_t pos;
 
-    ByteReader(const uint8_t* _p, size_t _size) : p(_p), size(_size), pos(0) {}
+    ByteReader(const uint8_t* _p, size_t _size)
+        : p(_p), size(_size), pos(0)
+    {
+    }
 
     bool read_u32(uint32_t& v)
     {
@@ -98,13 +101,7 @@ static bool param_is_float_array(const std::string& layer_type, int id)
 {
     if (id == 10)
     {
-        if (layer_type == "Convolution" || layer_type == "ConvolutionDepthWise" || layer_type == "InnerProduct" ||
-                layer_type == "Deconvolution" || layer_type == "DeconvolutionDepthWise" ||
-                layer_type == "Convolution1D" || layer_type == "ConvolutionDepthWise1D" ||
-                layer_type == "Convolution3D" || layer_type == "ConvolutionDepthWise3D" ||
-                layer_type == "Deconvolution1D" || layer_type == "DeconvolutionDepthWise1D" ||
-                layer_type == "Deconvolution3D" || layer_type == "DeconvolutionDepthWise3D" ||
-                layer_type == "DeformableConv2D")
+        if (layer_type == "Convolution" || layer_type == "ConvolutionDepthWise" || layer_type == "InnerProduct" || layer_type == "Deconvolution" || layer_type == "DeconvolutionDepthWise" || layer_type == "Convolution1D" || layer_type == "ConvolutionDepthWise1D" || layer_type == "Convolution3D" || layer_type == "ConvolutionDepthWise3D" || layer_type == "Deconvolution1D" || layer_type == "DeconvolutionDepthWise1D" || layer_type == "Deconvolution3D" || layer_type == "DeconvolutionDepthWise3D" || layer_type == "DeformableConv2D")
             return true;
     }
     if (id == 1 && layer_type == "Eltwise") return true;
@@ -266,7 +263,7 @@ int ane_serialize_manifest_stages(const std::vector<AneStageDesc>& stages, std::
     if (stages.empty() || stages.size() > 1024) return -1;
 
     put_u32(out, 0x31584e45u); // "ENX" marker
-    put_u32(out, 2); // version
+    put_u32(out, 2);           // version
     put_u32(out, (uint32_t)stages.size());
 
     for (size_t si = 0; si < stages.size(); si++)

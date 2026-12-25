@@ -23,13 +23,30 @@ struct AneTensorShape
     int c;
 
     AneTensorShape(int _dims = 0, int _w = 0, int _h = 1, int _c = 1)
-        : dims(_dims), w(_w), h(_h), c(_c) {}
+        : dims(_dims), w(_w), h(_h), c(_c)
+    {
+    }
 
-    bool valid() const { return dims >= 1 && dims <= 3 && w > 0 && h > 0 && c > 0; }
-    int milC() const { return dims == 3 ? c : 1; }
-    int milH() const { return dims >= 2 ? h : 1; }
-    int milW() const { return w; }
-    size_t elements() const { return (size_t)milC() * milH() * milW(); }
+    bool valid() const
+    {
+        return dims >= 1 && dims <= 3 && w > 0 && h > 0 && c > 0;
+    }
+    int milC() const
+    {
+        return dims == 3 ? c : 1;
+    }
+    int milH() const
+    {
+        return dims >= 2 ? h : 1;
+    }
+    int milW() const
+    {
+        return w;
+    }
+    size_t elements() const
+    {
+        return (size_t)milC() * milH() * milW();
+    }
 
     bool same(const AneTensorShape& o) const
     {

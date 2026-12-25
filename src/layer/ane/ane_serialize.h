@@ -48,14 +48,14 @@ NCNN_EXPORT int ane_deserialize_manifest_stages(const uint8_t* data, size_t size
 
 // Single-stage convenience wrappers (external inputs 0..n-1, external outputs 0..m-1).
 NCNN_EXPORT int ane_serialize_manifest(const std::vector<AneChildNode>& nodes,
-                                      const std::vector<int>& input_blobs,
-                                      const std::vector<int>& output_blobs,
-                                      std::vector<uint8_t>& out);
+                                       const std::vector<int>& input_blobs,
+                                       const std::vector<int>& output_blobs,
+                                       std::vector<uint8_t>& out);
 
 NCNN_EXPORT int ane_deserialize_manifest(const uint8_t* data, size_t size,
-                                        std::vector<AneChildNode>& nodes,
-                                        std::vector<int>& input_blobs,
-                                        std::vector<int>& output_blobs);
+        std::vector<AneChildNode>& nodes,
+        std::vector<int>& input_blobs,
+        std::vector<int>& output_blobs);
 
 } // namespace ncnn
 

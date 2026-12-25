@@ -30,7 +30,10 @@ struct AneSessionHolder
     std::vector<uint8_t> weight_blob;
     Mutex eval_mutex;
 
-    AneSessionHolder() : session(0) {}
+    AneSessionHolder()
+        : session(0)
+    {
+    }
     ~AneSessionHolder()
     {
         if (session)
@@ -115,7 +118,11 @@ int resolve_tensor_slot(ane_session* s, ane_direction dir, const char* expected_
         if (!t) continue;
         if (strncmp(t->name, expected_name, nlen) == 0 && (t->name[nlen] == '\0' || t->name[nlen] == '@'))
         {
-            if (match != -1) { match = -1; break; } // ambiguous
+            if (match != -1)
+            {
+                match = -1;
+                break;
+            } // ambiguous
             match = (int)i;
         }
     }
@@ -173,7 +180,10 @@ public:
         std::vector<Layer*> child_layers;
         int local_blob_count;
 
-        StageRuntime() : local_blob_count(0) {}
+        StageRuntime()
+            : local_blob_count(0)
+        {
+        }
     };
 
     struct StagePlan
@@ -209,7 +219,10 @@ public:
     {
         int count;
         double ms;
-        ProfCount() : count(0), ms(0.0) {}
+        ProfCount()
+            : count(0), ms(0.0)
+        {
+        }
     };
 
     bool profile_enabled;
@@ -273,8 +286,7 @@ public:
     }
 
     AneGraphPrivate()
-        : outer_input_count(0), outer_output_count(0), children_pipeline_ready(false),
-          profile_enabled(env_flag("NCNN_ANE_PROFILE")), profile_printed(false)
+        : outer_input_count(0), outer_output_count(0), children_pipeline_ready(false), profile_enabled(env_flag("NCNN_ANE_PROFILE")), profile_printed(false)
     {
     }
 
@@ -816,10 +828,7 @@ public:
                 const int src_out = desc.input_source_output[i];
                 const ane_tensor* dst = ane_info(holder->session, ANE_INPUT, (size_t)sp.input_slots[i]);
                 const ane_tensor* src = ane_info(ssp.holder->session, ANE_OUTPUT, (size_t)ssp.output_slots[(size_t)src_out]);
-                if (!dst || !src || dst->dtype != src->dtype || dst->channels != src->channels ||
-                    dst->height != src->height || dst->width != src->width ||
-                    dst->row_bytes != src->row_bytes || dst->plane_bytes != src->plane_bytes ||
-                    dst->batch_bytes != src->batch_bytes || ane_procedure_count(ssp.holder->session) == 0)
+                if (!dst || !src || dst->dtype != src->dtype || dst->channels != src->channels || dst->height != src->height || dst->width != src->width || dst->row_bytes != src->row_bytes || dst->plane_bytes != src->plane_bytes || dst->batch_bytes != src->batch_bytes || ane_procedure_count(ssp.holder->session) == 0)
                 {
                     err_msg = "incompatible linked tensor layout";
                     return -1;

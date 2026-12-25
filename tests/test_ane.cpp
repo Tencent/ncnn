@@ -25,8 +25,10 @@
 
 static void set_env_var(const char* k, const char* v)
 {
-    if (v) setenv(k, v, 1);
-    else unsetenv(k);
+    if (v)
+        setenv(k, v, 1);
+    else
+        unsetenv(k);
 }
 
 static void append_u32(std::vector<uint8_t>& b, uint32_t v)
@@ -103,12 +105,12 @@ static void build_child_weights_bin(const std::vector<ncnn::AneChildNode>& nodes
 }
 
 static std::vector<ncnn::Mat> run_child_layers_naive(const std::vector<ncnn::AneChildNode>& nodes,
-                                                     const std::vector<std::vector<float> >& weights,
-                                                     const std::vector<std::vector<float> >& biases,
-                                                     const std::vector<ncnn::Mat>& inputs,
-                                                     const std::vector<int>& input_blobs,
-                                                     const std::vector<int>& output_blobs,
-                                                     int local_count)
+        const std::vector<std::vector<float> >& weights,
+        const std::vector<std::vector<float> >& biases,
+        const std::vector<ncnn::Mat>& inputs,
+        const std::vector<int>& input_blobs,
+        const std::vector<int>& output_blobs,
+        int local_count)
 {
     std::vector<uint8_t> bin;
     build_child_weights_bin(nodes, weights, biases, bin);
@@ -232,8 +234,10 @@ static int check_anegraph_case(const char* case_name,
                                bool expect_ane_execution = true)
 {
     int local_count = 0;
-    for (size_t i = 0; i < input_blobs.size(); i++) if (input_blobs[i] + 1 > local_count) local_count = input_blobs[i] + 1;
-    for (size_t i = 0; i < output_blobs.size(); i++) if (output_blobs[i] + 1 > local_count) local_count = output_blobs[i] + 1;
+    for (size_t i = 0; i < input_blobs.size(); i++)
+        if (input_blobs[i] + 1 > local_count) local_count = input_blobs[i] + 1;
+    for (size_t i = 0; i < output_blobs.size(); i++)
+        if (output_blobs[i] + 1 > local_count) local_count = output_blobs[i] + 1;
     for (size_t i = 0; i < nodes.size(); i++)
         for (size_t j = 0; j < nodes[i].tops.size(); j++)
             if (nodes[i].tops[j] + 1 > local_count) local_count = nodes[i].tops[j] + 1;
@@ -349,36 +353,64 @@ static int test_conv_subgraph()
     nodes.push_back(make_conv(3, 8, 3, 5, 2, 1, 2, 1, 0, 1, 1, 1, 0.f, 0, 1)); // conv 3x5 -> leaky relu(0.2)
 
     ncnn::AneChildNode relu;
-    relu.type = "ReLU"; relu.bottoms.push_back(1); relu.tops.push_back(2); relu.pd.set(0, 0.15f);
+    relu.type = "ReLU";
+    relu.bottoms.push_back(1);
+    relu.tops.push_back(2);
+    relu.pd.set(0, 0.15f);
     nodes.push_back(relu);
 
     nodes.push_back(make_conv(8, 8, 3, 3, 1, 2, 1, 0, 1, 0, 1, 0, 0.f, 2, 3, true)); // dwconv
 
     ncnn::AneChildNode pool;
-    pool.type = "Pooling"; pool.bottoms.push_back(3); pool.tops.push_back(4);
-    pool.pd.set(0, 0); pool.pd.set(1, 2); pool.pd.set(11, 2); pool.pd.set(2, 1); pool.pd.set(12, 1);
-    pool.pd.set(4, 0); pool.pd.set(7, 0);
+    pool.type = "Pooling";
+    pool.bottoms.push_back(3);
+    pool.tops.push_back(4);
+    pool.pd.set(0, 0);
+    pool.pd.set(1, 2);
+    pool.pd.set(11, 2);
+    pool.pd.set(2, 1);
+    pool.pd.set(12, 1);
+    pool.pd.set(4, 0);
+    pool.pd.set(7, 0);
     nodes.push_back(pool);
 
     // fanout from blob 4: avgpool -> binaryop scalar, plus pool output as 2nd external output
     ncnn::AneChildNode pool2;
-    pool2.type = "Pooling"; pool2.bottoms.push_back(4); pool2.tops.push_back(5);
-    pool2.pd.set(0, 1); pool2.pd.set(1, 2); pool2.pd.set(11, 2); pool2.pd.set(2, 1); pool2.pd.set(12, 1);
-    pool2.pd.set(4, 0); pool2.pd.set(7, 0); pool2.pd.set(6, 0);
+    pool2.type = "Pooling";
+    pool2.bottoms.push_back(4);
+    pool2.tops.push_back(5);
+    pool2.pd.set(0, 1);
+    pool2.pd.set(1, 2);
+    pool2.pd.set(11, 2);
+    pool2.pd.set(2, 1);
+    pool2.pd.set(12, 1);
+    pool2.pd.set(4, 0);
+    pool2.pd.set(7, 0);
+    pool2.pd.set(6, 0);
     nodes.push_back(pool2);
 
     ncnn::AneChildNode bop;
-    bop.type = "BinaryOp"; bop.bottoms.push_back(5); bop.tops.push_back(6);
-    bop.pd.set(0, 2); bop.pd.set(1, 1); bop.pd.set(2, 0.75f);
+    bop.type = "BinaryOp";
+    bop.bottoms.push_back(5);
+    bop.tops.push_back(6);
+    bop.pd.set(0, 2);
+    bop.pd.set(1, 1);
+    bop.pd.set(2, 0.75f);
     nodes.push_back(bop);
 
     std::vector<std::vector<float> > weights(nodes.size()), biases(nodes.size());
-    fill_weights(0, 8 * 3 * 5 * 3, weights[0]); biases[0].resize(8, 0.1f);
-    fill_weights(1, 0, weights[1]); biases[1].clear();
-    fill_weights(2, 8 * 3 * 3, weights[2]); biases[2].resize(8, -0.05f);
-    fill_weights(3, 0, weights[3]); biases[3].clear();
-    fill_weights(4, 0, weights[4]); biases[4].clear();
-    fill_weights(5, 0, weights[5]); biases[5].clear();
+    fill_weights(0, 8 * 3 * 5 * 3, weights[0]);
+    biases[0].resize(8, 0.1f);
+    fill_weights(1, 0, weights[1]);
+    biases[1].clear();
+    fill_weights(2, 8 * 3 * 3, weights[2]);
+    biases[2].resize(8, -0.05f);
+    fill_weights(3, 0, weights[3]);
+    biases[3].clear();
+    fill_weights(4, 0, weights[4]);
+    biases[4].clear();
+    fill_weights(5, 0, weights[5]);
+    biases[5].clear();
 
     std::vector<int> input_blobs(1, 0);
     std::vector<int> output_blobs(2);
@@ -403,43 +435,75 @@ static int test_fc_activation_softmax()
     const int K = 5 * 5 * 7;
 
     ncnn::AneChildNode flat;
-    flat.type = "Flatten"; flat.bottoms.push_back(0); flat.tops.push_back(1);
+    flat.type = "Flatten";
+    flat.bottoms.push_back(0);
+    flat.tops.push_back(1);
     nodes.push_back(flat);
 
     ncnn::AneChildNode ip1;
-    ip1.type = "InnerProduct"; ip1.bottoms.push_back(1); ip1.tops.push_back(2);
-    ip1.pd.set(0, 16); ip1.pd.set(1, 1); ip1.pd.set(2, K * 16); ip1.pd.set(8, 0); ip1.pd.set(9, 1);
+    ip1.type = "InnerProduct";
+    ip1.bottoms.push_back(1);
+    ip1.tops.push_back(2);
+    ip1.pd.set(0, 16);
+    ip1.pd.set(1, 1);
+    ip1.pd.set(2, K * 16);
+    ip1.pd.set(8, 0);
+    ip1.pd.set(9, 1);
     nodes.push_back(ip1);
 
     ncnn::AneChildNode sig;
-    sig.type = "Sigmoid"; sig.bottoms.push_back(2); sig.tops.push_back(3);
+    sig.type = "Sigmoid";
+    sig.bottoms.push_back(2);
+    sig.tops.push_back(3);
     nodes.push_back(sig);
 
     ncnn::AneChildNode gelu;
-    gelu.type = "GELU"; gelu.bottoms.push_back(3); gelu.tops.push_back(4); gelu.pd.set(0, 0);
+    gelu.type = "GELU";
+    gelu.bottoms.push_back(3);
+    gelu.tops.push_back(4);
+    gelu.pd.set(0, 0);
     nodes.push_back(gelu);
 
     ncnn::AneChildNode ip2;
-    ip2.type = "InnerProduct"; ip2.bottoms.push_back(4); ip2.tops.push_back(5);
-    ip2.pd.set(0, 12); ip2.pd.set(1, 1); ip2.pd.set(2, 16 * 12); ip2.pd.set(8, 0); ip2.pd.set(9, 0);
+    ip2.type = "InnerProduct";
+    ip2.bottoms.push_back(4);
+    ip2.tops.push_back(5);
+    ip2.pd.set(0, 12);
+    ip2.pd.set(1, 1);
+    ip2.pd.set(2, 16 * 12);
+    ip2.pd.set(8, 0);
+    ip2.pd.set(9, 0);
     nodes.push_back(ip2);
 
     ncnn::AneChildNode tanh_n;
-    tanh_n.type = "TanH"; tanh_n.bottoms.push_back(5); tanh_n.tops.push_back(6);
+    tanh_n.type = "TanH";
+    tanh_n.bottoms.push_back(5);
+    tanh_n.tops.push_back(6);
     nodes.push_back(tanh_n);
 
     ncnn::AneChildNode sm;
-    sm.type = "Softmax"; sm.bottoms.push_back(6); sm.tops.push_back(7); sm.pd.set(0, 0); sm.pd.set(1, 0);
+    sm.type = "Softmax";
+    sm.bottoms.push_back(6);
+    sm.tops.push_back(7);
+    sm.pd.set(0, 0);
+    sm.pd.set(1, 0);
     nodes.push_back(sm);
 
     std::vector<std::vector<float> > weights(nodes.size()), biases(nodes.size());
-    fill_weights(10, 0, weights[0]); biases[0].clear();
-    fill_weights(11, K * 16, weights[1]); biases[1].resize(16, 0.05f);
-    fill_weights(12, 0, weights[2]); biases[2].clear();
-    fill_weights(13, 0, weights[3]); biases[3].clear();
-    fill_weights(14, 16 * 12, weights[4]); biases[4].resize(12, -0.02f);
-    fill_weights(15, 0, weights[5]); biases[5].clear();
-    fill_weights(16, 0, weights[6]); biases[6].clear();
+    fill_weights(10, 0, weights[0]);
+    biases[0].clear();
+    fill_weights(11, K * 16, weights[1]);
+    biases[1].resize(16, 0.05f);
+    fill_weights(12, 0, weights[2]);
+    biases[2].clear();
+    fill_weights(13, 0, weights[3]);
+    biases[3].clear();
+    fill_weights(14, 16 * 12, weights[4]);
+    biases[4].resize(12, -0.02f);
+    fill_weights(15, 0, weights[5]);
+    biases[5].clear();
+    fill_weights(16, 0, weights[6]);
+    biases[6].clear();
 
     std::vector<int> input_blobs(1, 0), output_blobs(1, 7);
     std::vector<ncnn::Mat> inputs(1, RandomMat(5, 7, 5, -1.f, 1.f)); // 3D (5,7,5) -> MIL [1,5,7,5] reshape -> 175
@@ -452,13 +516,18 @@ static int test_unsupported_op_fallback_and_eltwise()
     nodes.push_back(make_conv(4, 4, 3, 3, 1, 1, 1, 1, 1, 1, 1, 4, 0.5f, 0, 1)); // conv + sigmoid activation
 
     ncnn::AneChildNode elt;
-    elt.type = "Eltwise"; elt.bottoms.push_back(1); elt.bottoms.push_back(0); elt.tops.push_back(2);
+    elt.type = "Eltwise";
+    elt.bottoms.push_back(1);
+    elt.bottoms.push_back(0);
+    elt.tops.push_back(2);
     elt.pd.set(0, 1); // SUM
     nodes.push_back(elt);
 
     std::vector<std::vector<float> > weights(nodes.size()), biases(nodes.size());
-    fill_weights(20, 4 * 4 * 3 * 3, weights[0]); biases[0].resize(4, 0.2f);
-    fill_weights(21, 0, weights[1]); biases[1].clear();
+    fill_weights(20, 4 * 4 * 3 * 3, weights[0]);
+    biases[0].resize(4, 0.2f);
+    fill_weights(21, 0, weights[1]);
+    biases[1].clear();
 
     std::vector<int> input_blobs(1, 0), output_blobs(1, 2);
     std::vector<ncnn::Mat> inputs(1, RandomMat(12, 10, 4, -1.f, 1.f));
@@ -468,7 +537,8 @@ static int test_unsupported_op_fallback_and_eltwise()
 
     // Eltwise with coeffs is unsupported in MIL v1 -> pure CPU fallback, negative shape cache must prevent recompiles.
     ncnn::Mat coeffs(2);
-    coeffs[0] = 0.5f; coeffs[1] = 1.5f;
+    coeffs[0] = 0.5f;
+    coeffs[1] = 1.5f;
     nodes[1].pd.set(1, coeffs);
     if (check_anegraph_case("eltwise_coeffs_cpu_fallback", nodes, input_blobs, output_blobs, weights, biases, inputs, false) != 0)
         return 1;
@@ -476,11 +546,18 @@ static int test_unsupported_op_fallback_and_eltwise()
     // pad_mode=0 asymmetric tail padding: MIL custom pad + ceil_mode=false.
     std::vector<ncnn::AneChildNode> pnodes(1);
     pnodes[0].type = "Pooling";
-    pnodes[0].bottoms.push_back(0); pnodes[0].tops.push_back(1);
-    pnodes[0].pd.set(0, 0); pnodes[0].pd.set(1, 3); pnodes[0].pd.set(11, 3);
-    pnodes[0].pd.set(2, 2); pnodes[0].pd.set(12, 2); pnodes[0].pd.set(4, 0); pnodes[0].pd.set(7, 0);
+    pnodes[0].bottoms.push_back(0);
+    pnodes[0].tops.push_back(1);
+    pnodes[0].pd.set(0, 0);
+    pnodes[0].pd.set(1, 3);
+    pnodes[0].pd.set(11, 3);
+    pnodes[0].pd.set(2, 2);
+    pnodes[0].pd.set(12, 2);
+    pnodes[0].pd.set(4, 0);
+    pnodes[0].pd.set(7, 0);
     std::vector<std::vector<float> > pw(1), pb(1);
-    fill_weights(30, 0, pw[0]); pb[0].clear();
+    fill_weights(30, 0, pw[0]);
+    pb[0].clear();
     // Negative and positive values exercise max_pool padding (-inf semantics); W=14,K=3,S=2 tail-pads 1.
     std::vector<ncnn::Mat> pin(1, RandomMat(14, 13, 3, -2.f, 1.f));
     std::vector<int> pout(1, 1);
@@ -488,9 +565,14 @@ static int test_unsupported_op_fallback_and_eltwise()
         return 1;
 
     // Avg pool pad_mode=0 with explicit asymmetric pad + tail pad, exclude padding from average.
-    pnodes[0].pd.set(0, 1); pnodes[0].pd.set(1, 3); pnodes[0].pd.set(11, 3);
-    pnodes[0].pd.set(2, 2); pnodes[0].pd.set(12, 2);
-    pnodes[0].pd.set(3, 1); pnodes[0].pd.set(13, 1); pnodes[0].pd.set(6, 0);
+    pnodes[0].pd.set(0, 1);
+    pnodes[0].pd.set(1, 3);
+    pnodes[0].pd.set(11, 3);
+    pnodes[0].pd.set(2, 2);
+    pnodes[0].pd.set(12, 2);
+    pnodes[0].pd.set(3, 1);
+    pnodes[0].pd.set(13, 1);
+    pnodes[0].pd.set(6, 0);
     if (check_anegraph_case("pool_avg_tailpad_exclude", pnodes, input_blobs, pout, pw, pb, pin, true) != 0)
         return 1;
     pnodes[0].pd.set(6, 1);
@@ -505,33 +587,49 @@ static int test_scale_bias_clip_concat()
     {
         std::vector<ncnn::AneChildNode> nodes;
         ncnn::AneChildNode sc;
-        sc.type = "Scale"; sc.bottoms.push_back(0); sc.tops.push_back(2);
-        sc.pd.set(0, 4); sc.pd.set(1, 1);
+        sc.type = "Scale";
+        sc.bottoms.push_back(0);
+        sc.tops.push_back(2);
+        sc.pd.set(0, 4);
+        sc.pd.set(1, 1);
         nodes.push_back(sc);
 
         ncnn::AneChildNode bi;
-        bi.type = "Bias"; bi.bottoms.push_back(1); bi.tops.push_back(3);
+        bi.type = "Bias";
+        bi.bottoms.push_back(1);
+        bi.tops.push_back(3);
         bi.pd.set(0, 4);
         nodes.push_back(bi);
 
         ncnn::AneChildNode cc;
-        cc.type = "Concat"; cc.bottoms.push_back(2); cc.bottoms.push_back(3); cc.tops.push_back(4);
+        cc.type = "Concat";
+        cc.bottoms.push_back(2);
+        cc.bottoms.push_back(3);
+        cc.tops.push_back(4);
         cc.pd.set(0, 0);
         nodes.push_back(cc);
 
         ncnn::AneChildNode cl;
-        cl.type = "Clip"; cl.bottoms.push_back(4); cl.tops.push_back(5);
-        cl.pd.set(0, -0.5f); cl.pd.set(1, 0.8f);
+        cl.type = "Clip";
+        cl.bottoms.push_back(4);
+        cl.tops.push_back(5);
+        cl.pd.set(0, -0.5f);
+        cl.pd.set(1, 0.8f);
         nodes.push_back(cl);
 
         std::vector<std::vector<float> > weights(nodes.size()), biases(nodes.size());
-        fill_weights(40, 4, weights[0]); biases[0].resize(4, 0.1f);
-        fill_weights(41, 4, weights[1]); biases[1].clear();
-        fill_weights(42, 0, weights[2]); biases[2].clear();
-        fill_weights(43, 0, weights[3]); biases[3].clear();
+        fill_weights(40, 4, weights[0]);
+        biases[0].resize(4, 0.1f);
+        fill_weights(41, 4, weights[1]);
+        biases[1].clear();
+        fill_weights(42, 0, weights[2]);
+        biases[2].clear();
+        fill_weights(43, 0, weights[3]);
+        biases[3].clear();
 
         std::vector<int> in_blobs;
-        in_blobs.push_back(0); in_blobs.push_back(1);
+        in_blobs.push_back(0);
+        in_blobs.push_back(1);
         std::vector<int> out_blobs(1, 5);
         std::vector<ncnn::Mat> inputs;
         inputs.push_back(RandomMat(13, 11, 4, -1.f, 1.f));
@@ -544,33 +642,50 @@ static int test_scale_bias_clip_concat()
     {
         std::vector<ncnn::AneChildNode> nodes;
         ncnn::AneChildNode sc;
-        sc.type = "Scale"; sc.bottoms.push_back(0); sc.tops.push_back(2);
-        sc.pd.set(0, 7); sc.pd.set(1, 0);
+        sc.type = "Scale";
+        sc.bottoms.push_back(0);
+        sc.tops.push_back(2);
+        sc.pd.set(0, 7);
+        sc.pd.set(1, 0);
         nodes.push_back(sc);
 
         ncnn::AneChildNode cl;
-        cl.type = "Clip"; cl.bottoms.push_back(2); cl.tops.push_back(3);
-        cl.pd.set(0, 0.0f); cl.pd.set(1, 3.4e38f);
+        cl.type = "Clip";
+        cl.bottoms.push_back(2);
+        cl.tops.push_back(3);
+        cl.pd.set(0, 0.0f);
+        cl.pd.set(1, 3.4e38f);
         nodes.push_back(cl);
 
         ncnn::AneChildNode bi;
-        bi.type = "Bias"; bi.bottoms.push_back(1); bi.tops.push_back(4);
+        bi.type = "Bias";
+        bi.bottoms.push_back(1);
+        bi.tops.push_back(4);
         bi.pd.set(0, 1);
         nodes.push_back(bi);
 
         ncnn::AneChildNode cc;
-        cc.type = "Concat"; cc.bottoms.push_back(3); cc.bottoms.push_back(4); cc.tops.push_back(5);
+        cc.type = "Concat";
+        cc.bottoms.push_back(3);
+        cc.bottoms.push_back(4);
+        cc.tops.push_back(5);
         cc.pd.set(0, 1);
         nodes.push_back(cc);
 
         std::vector<std::vector<float> > weights(nodes.size()), biases(nodes.size());
-        fill_weights(50, 7, weights[0]); biases[0].clear();
-        fill_weights(51, 0, weights[1]); biases[1].clear();
-        fill_weights(52, 1, weights[2]); weights[2][0] = 0.25f; biases[2].clear();
-        fill_weights(53, 0, weights[3]); biases[3].clear();
+        fill_weights(50, 7, weights[0]);
+        biases[0].clear();
+        fill_weights(51, 0, weights[1]);
+        biases[1].clear();
+        fill_weights(52, 1, weights[2]);
+        weights[2][0] = 0.25f;
+        biases[2].clear();
+        fill_weights(53, 0, weights[3]);
+        biases[3].clear();
 
         std::vector<int> in_blobs;
-        in_blobs.push_back(0); in_blobs.push_back(1);
+        in_blobs.push_back(0);
+        in_blobs.push_back(1);
         std::vector<int> out_blobs(1, 5);
         std::vector<ncnn::Mat> inputs;
         inputs.push_back(RandomMat(9, 7, -1.f, 1.f)); // dims=2 W=9 H=7
@@ -583,27 +698,40 @@ static int test_scale_bias_clip_concat()
     {
         std::vector<ncnn::AneChildNode> nodes;
         ncnn::AneChildNode sc;
-        sc.type = "Scale"; sc.bottoms.push_back(0); sc.tops.push_back(2);
-        sc.pd.set(0, 12); sc.pd.set(1, 0);
+        sc.type = "Scale";
+        sc.bottoms.push_back(0);
+        sc.tops.push_back(2);
+        sc.pd.set(0, 12);
+        sc.pd.set(1, 0);
         nodes.push_back(sc);
 
         ncnn::AneChildNode cl;
-        cl.type = "Clip"; cl.bottoms.push_back(2); cl.tops.push_back(3);
-        cl.pd.set(0, -3.4e38f); cl.pd.set(1, 0.5f);
+        cl.type = "Clip";
+        cl.bottoms.push_back(2);
+        cl.tops.push_back(3);
+        cl.pd.set(0, -3.4e38f);
+        cl.pd.set(1, 0.5f);
         nodes.push_back(cl);
 
         ncnn::AneChildNode cc;
-        cc.type = "Concat"; cc.bottoms.push_back(3); cc.bottoms.push_back(1); cc.tops.push_back(4);
+        cc.type = "Concat";
+        cc.bottoms.push_back(3);
+        cc.bottoms.push_back(1);
+        cc.tops.push_back(4);
         cc.pd.set(0, 0);
         nodes.push_back(cc);
 
         std::vector<std::vector<float> > weights(nodes.size()), biases(nodes.size());
-        fill_weights(60, 12, weights[0]); biases[0].clear();
-        fill_weights(61, 0, weights[1]); biases[1].clear();
-        fill_weights(62, 0, weights[2]); biases[2].clear();
+        fill_weights(60, 12, weights[0]);
+        biases[0].clear();
+        fill_weights(61, 0, weights[1]);
+        biases[1].clear();
+        fill_weights(62, 0, weights[2]);
+        biases[2].clear();
 
         std::vector<int> in_blobs;
-        in_blobs.push_back(0); in_blobs.push_back(1);
+        in_blobs.push_back(0);
+        in_blobs.push_back(1);
         std::vector<int> out_blobs(1, 4);
         std::vector<ncnn::Mat> inputs;
         inputs.push_back(RandomMat(12, -1.f, 1.f)); // dims=1 W=12
@@ -637,7 +765,7 @@ static int run_net_extract(ncnn::Net& net, const char* input_name, const ncnn::M
                            const char* output_name, ncnn::Mat& out)
 {
     ncnn::Extractor ex = net.create_extractor();
-        if (ex.input(input_name, in) != 0) return -1;
+    if (ex.input(input_name, in) != 0) return -1;
     if (ex.extract(output_name, out) != 0) return -2;
     return 0;
 }
@@ -653,18 +781,19 @@ static int test_end_to_end_ncnn2ane(int argc, char** argv)
     const int flat_k = pool_w * pool_h * 4;
     char param_buf[8192];
     snprintf(param_buf, sizeof(param_buf),
-        "7767517\n"
-        "10 11\n"
-        "Input input 0 1 in0\n"
-        "Convolution conv1 1 1 in0 c1 0=8 1=3 11=3 3=1 4=1 5=1 6=216 9=1\n"
-        "ReLU relu1 1 1 c1 c2 0=0.0\n"
-        "Convolution conv2 1 1 c2 c3 0=6 1=3 11=3 3=1 4=1 5=0 6=432\n"
-        "BinaryOp badd 1 1 c3 c4 0=0 1=1 2=0.25\n"
-        "Pooling pool1 1 1 c4 c5 0=1 1=2 2=2 3=0 4=0 7=0\n"
-        "Padding pad_barrier 1 1 c5 barrier 0=0 1=0 2=0 3=0 4=0\n"
-        "Convolution conv3 1 1 barrier c6 0=4 1=3 11=3 3=1 4=1 5=1 6=216 9=0\n"
-        "Flatten flat1 1 1 c6 flat_out 0=0\n"
-        "InnerProduct ip1 1 1 flat_out out 0=10 1=1 2=%d 8=0 9=0\n", 10 * flat_k);
+             "7767517\n"
+             "10 11\n"
+             "Input input 0 1 in0\n"
+             "Convolution conv1 1 1 in0 c1 0=8 1=3 11=3 3=1 4=1 5=1 6=216 9=1\n"
+             "ReLU relu1 1 1 c1 c2 0=0.0\n"
+             "Convolution conv2 1 1 c2 c3 0=6 1=3 11=3 3=1 4=1 5=0 6=432\n"
+             "BinaryOp badd 1 1 c3 c4 0=0 1=1 2=0.25\n"
+             "Pooling pool1 1 1 c4 c5 0=1 1=2 2=2 3=0 4=0 7=0\n"
+             "Padding pad_barrier 1 1 c5 barrier 0=0 1=0 2=0 3=0 4=0\n"
+             "Convolution conv3 1 1 barrier c6 0=4 1=3 11=3 3=1 4=1 5=1 6=216 9=0\n"
+             "Flatten flat1 1 1 c6 flat_out 0=0\n"
+             "InnerProduct ip1 1 1 flat_out out 0=10 1=1 2=%d 8=0 9=0\n",
+             10 * flat_k);
 
     std::vector<uint8_t> bin;
     std::vector<float> w1, b1(8, 0.1f), w2, w3, w_ip;
@@ -672,10 +801,17 @@ static int test_end_to_end_ncnn2ane(int argc, char** argv)
     fill_weights(102, 432, w2);
     fill_weights(103, 216, w3);
     fill_weights(104, 10 * flat_k, w_ip);
-    append_u32(bin, 0); append_floats(bin, w1); append_floats(bin, b1);
-    append_u32(bin, 0); append_floats(bin, w2); // conv2 no bias
-    append_u32(bin, 0); append_floats(bin, w3); append_floats(bin, std::vector<float>(4, 0.03f));
-    append_u32(bin, 0); append_floats(bin, w_ip); append_floats(bin, std::vector<float>(10, 0.01f));
+    append_u32(bin, 0);
+    append_floats(bin, w1);
+    append_floats(bin, b1);
+    append_u32(bin, 0);
+    append_floats(bin, w2); // conv2 no bias
+    append_u32(bin, 0);
+    append_floats(bin, w3);
+    append_floats(bin, std::vector<float>(4, 0.03f));
+    append_u32(bin, 0);
+    append_floats(bin, w_ip);
+    append_floats(bin, std::vector<float>(10, 0.01f));
 
     char dir[256];
     snprintf(dir, sizeof(dir), "/tmp/ncnn_ane_e2e_%d", (int)getpid());
@@ -703,8 +839,7 @@ static int test_end_to_end_ncnn2ane(int argc, char** argv)
 
     std::vector<ncnn::Mat> inputs(2, RandomMat(in_w, in_h, in_c, -1.f, 1.f));
     ncnn::Mat ref_out0, ref_out1;
-    if (run_net_extract(ref_net, "in0", inputs[0], "out", ref_out0) != 0 ||
-        run_net_extract(ref_net, "in0", inputs[1], "out", ref_out1) != 0)
+    if (run_net_extract(ref_net, "in0", inputs[0], "out", ref_out0) != 0 || run_net_extract(ref_net, "in0", inputs[1], "out", ref_out1) != 0)
     {
         fprintf(stderr, "ref_net extract failed\n");
         return 1;
@@ -819,24 +954,25 @@ static int test_end_to_end_extended_ops(int argc, char** argv)
     // conv2(3->4) -> Bias
     // Concat(axis=C) -> AvgPool(k3,s2,pad_mode=0,pad_l=1,pad_t=1,exclude) -> Flatten -> IP
     const int in_w = 11, in_h = 10, in_c = 3;
-    const int pool_w = (in_w + 1 + 1 - 3) / 2 + 1; // 6
+    const int pool_w = (in_w + 1 + 1 - 3) / 2 + 1;     // 6
     const int pool_h = (in_h + 1 + 1 - 3 + 1) / 2 + 1; // 6 (tail pad 1 on height)
     const int flat_k = pool_w * pool_h * 8;
     char param_buf[4096];
     snprintf(param_buf, sizeof(param_buf),
-        "7767517\n"
-        "11 12\n"
-        "Input input 0 1 in0\n"
-        "Split split0 1 2 in0 s1 s2\n"
-        "Convolution conv1 1 1 s1 c1 0=4 1=3 11=3 3=1 4=1 5=1 6=108 9=0\n"
-        "Scale scale1 1 1 c1 c2 0=4 1=1\n"
-        "Clip clip1 1 1 c2 c3 0=-0.5 1=0.5\n"
-        "Convolution conv2 1 1 s2 c4 0=4 1=3 11=3 3=1 4=1 5=1 6=108 9=0\n"
-        "Bias bias1 1 1 c4 c5 0=4\n"
-        "Concat concat1 2 1 c3 c5 c6 0=0\n"
-        "Pooling pool1 1 1 c6 c7 0=1 1=3 11=3 2=2 12=2 3=1 13=1 5=0 6=0 4=0 7=0\n"
-        "Flatten flat1 1 1 c7 flat 0=0\n"
-        "InnerProduct ip1 1 1 flat out 0=5 1=1 2=%d 8=0 9=0\n", 5 * flat_k);
+             "7767517\n"
+             "11 12\n"
+             "Input input 0 1 in0\n"
+             "Split split0 1 2 in0 s1 s2\n"
+             "Convolution conv1 1 1 s1 c1 0=4 1=3 11=3 3=1 4=1 5=1 6=108 9=0\n"
+             "Scale scale1 1 1 c1 c2 0=4 1=1\n"
+             "Clip clip1 1 1 c2 c3 0=-0.5 1=0.5\n"
+             "Convolution conv2 1 1 s2 c4 0=4 1=3 11=3 3=1 4=1 5=1 6=108 9=0\n"
+             "Bias bias1 1 1 c4 c5 0=4\n"
+             "Concat concat1 2 1 c3 c5 c6 0=0\n"
+             "Pooling pool1 1 1 c6 c7 0=1 1=3 11=3 2=2 12=2 3=1 13=1 5=0 6=0 4=0 7=0\n"
+             "Flatten flat1 1 1 c7 flat 0=0\n"
+             "InnerProduct ip1 1 1 flat out 0=5 1=1 2=%d 8=0 9=0\n",
+             5 * flat_k);
 
     std::vector<uint8_t> bin;
     std::vector<float> w1, b1(4, 0.1f), w2, b2(4, -0.05f), sc, sb, bi, wip, bip(5, 0.02f);
@@ -846,11 +982,18 @@ static int test_end_to_end_extended_ops(int argc, char** argv)
     fill_weights(204, 4, sb);
     fill_weights(205, 4, bi);
     fill_weights(206, 5 * flat_k, wip);
-    append_u32(bin, 0); append_floats(bin, w1); append_floats(bin, b1);
-    append_floats(bin, sc); append_floats(bin, sb); // Scale raw fp32
-    append_u32(bin, 0); append_floats(bin, w2); append_floats(bin, b2);
+    append_u32(bin, 0);
+    append_floats(bin, w1);
+    append_floats(bin, b1);
+    append_floats(bin, sc);
+    append_floats(bin, sb); // Scale raw fp32
+    append_u32(bin, 0);
+    append_floats(bin, w2);
+    append_floats(bin, b2);
     append_floats(bin, bi); // Bias raw fp32
-    append_u32(bin, 0); append_floats(bin, wip); append_floats(bin, bip);
+    append_u32(bin, 0);
+    append_floats(bin, wip);
+    append_floats(bin, bip);
 
     char dir[256];
     snprintf(dir, sizeof(dir), "/tmp/ncnn_ane_ext_%d", (int)getpid());
@@ -946,25 +1089,25 @@ static int test_end_to_end_remaining_ops(int argc, char** argv)
     const int in_w = 8, in_h = 6, in_c = 4;
     char param_buf[4096];
     snprintf(param_buf, sizeof(param_buf),
-        "7767517\n"
-        "17 18\n"
-        "Input input 0 1 in0\n"
-        "BatchNorm bn 1 1 in0 b1 0=4 1=0.001\n"
-        "PReLU prelu 1 1 b1 b2 0=4\n"
-        "Swish swish1 1 1 b2 b3\n"
-        "HardSwish hs 1 1 b3 b4 0=0.16666667 1=0.5\n"
-        "Padding pad 1 1 b4 b5 0=1 1=1 2=1 3=1 4=0 5=0\n"
-        "Convolution conv1 1 1 b5 b6 0=8 1=3 11=3 3=1 4=1 5=1 6=288 9=0\n"
-        "ShuffleChannel sc 1 1 b6 b7 0=4\n"
-        "Interp interp 1 1 b7 b8 0=1 3=16 4=20\n"
-        "PixelShuffle ps 1 1 b8 b9 0=2 1=0\n"
-        "Slice slice 1 2 b9 s1 s2 0=1,1 1=0\n"
-        "Concat concat 2 1 s1 s2 b10 0=0\n"
-        "InstanceNorm inorm 1 1 b10 b11 0=2 1=0.001 2=1\n"
-        "Reduction r1 1 1 b11 b12 0=4 1=0 2=1.0 3=2, 4=1 5=1\n"
-        "Reduction r2 1 1 b12 b13 0=3 1=0 2=1.0 3=1, 4=1 5=1\n"
-        "Reshape reshape 1 1 b13 b14 0=2\n"
-        "InnerProduct ip 1 1 b14 out 0=4 1=1 2=8 8=0 9=0\n");
+             "7767517\n"
+             "17 18\n"
+             "Input input 0 1 in0\n"
+             "BatchNorm bn 1 1 in0 b1 0=4 1=0.001\n"
+             "PReLU prelu 1 1 b1 b2 0=4\n"
+             "Swish swish1 1 1 b2 b3\n"
+             "HardSwish hs 1 1 b3 b4 0=0.16666667 1=0.5\n"
+             "Padding pad 1 1 b4 b5 0=1 1=1 2=1 3=1 4=0 5=0\n"
+             "Convolution conv1 1 1 b5 b6 0=8 1=3 11=3 3=1 4=1 5=1 6=288 9=0\n"
+             "ShuffleChannel sc 1 1 b6 b7 0=4\n"
+             "Interp interp 1 1 b7 b8 0=1 3=16 4=20\n"
+             "PixelShuffle ps 1 1 b8 b9 0=2 1=0\n"
+             "Slice slice 1 2 b9 s1 s2 0=1,1 1=0\n"
+             "Concat concat 2 1 s1 s2 b10 0=0\n"
+             "InstanceNorm inorm 1 1 b10 b11 0=2 1=0.001 2=1\n"
+             "Reduction r1 1 1 b11 b12 0=4 1=0 2=1.0 3=2, 4=1 5=1\n"
+             "Reduction r2 1 1 b12 b13 0=3 1=0 2=1.0 3=1, 4=1 5=1\n"
+             "Reshape reshape 1 1 b13 b14 0=2\n"
+             "InnerProduct ip 1 1 b14 out 0=4 1=1 2=8 8=0 9=0\n");
 
     std::vector<uint8_t> bin;
     std::vector<float> bn_slope(4), bn_mean(4), bn_var(4), bn_bias(4), pr(4);
@@ -977,17 +1120,27 @@ static int test_end_to_end_remaining_ops(int argc, char** argv)
         bn_bias[i] = 0.02f - 0.01f * i;
         pr[i] = 0.1f + 0.07f * i;
     }
-    gamma[0] = 1.2f; gamma[1] = 0.8f;
-    beta[0] = 0.1f; beta[1] = -0.2f;
+    gamma[0] = 1.2f;
+    gamma[1] = 0.8f;
+    beta[0] = 0.1f;
+    beta[1] = -0.2f;
     fill_weights(301, 288, w1);
     fill_weights(302, 8, b1);
     fill_weights(303, 8, wip);
     fill_weights(304, 4, bip);
-    append_floats(bin, bn_slope); append_floats(bin, bn_mean); append_floats(bin, bn_var); append_floats(bin, bn_bias);
+    append_floats(bin, bn_slope);
+    append_floats(bin, bn_mean);
+    append_floats(bin, bn_var);
+    append_floats(bin, bn_bias);
     append_floats(bin, pr);
-    append_u32(bin, 0); append_floats(bin, w1); append_floats(bin, b1);
-    append_floats(bin, gamma); append_floats(bin, beta);
-    append_u32(bin, 0); append_floats(bin, wip); append_floats(bin, bip);
+    append_u32(bin, 0);
+    append_floats(bin, w1);
+    append_floats(bin, b1);
+    append_floats(bin, gamma);
+    append_floats(bin, beta);
+    append_u32(bin, 0);
+    append_floats(bin, wip);
+    append_floats(bin, bip);
 
     char dir[256];
     snprintf(dir, sizeof(dir), "/tmp/ncnn_ane_rem_%d", (int)getpid());
@@ -1117,7 +1270,7 @@ static void set_int_array_param(ncnn::ParamDict& pd, int id, const std::vector<i
 }
 
 static std::vector<float> make_bn_weights(const std::vector<float>& slope, const std::vector<float>& mean,
-                                          const std::vector<float>& var, const std::vector<float>& bias)
+        const std::vector<float>& var, const std::vector<float>& bias)
 {
     std::vector<float> w;
     w.insert(w.end(), slope.begin(), slope.end());
@@ -1153,11 +1306,11 @@ static int test_remaining_ops()
         nodes.back().pd.set(1, 0.5f);
         nodes.push_back(make_simple_node1("Mish", 7, 8));
         std::vector<std::vector<float> > weights(nodes.size()), biases(nodes.size());
-        weights[0] = make_bn_weights(std::vector<float>{0.8f, -1.1f, 0.6f, 1.2f},
-                                     std::vector<float>{0.1f, -0.2f, 0.3f, 0.f},
-                                     std::vector<float>{0.5f, 0.8f, 0.3f, 1.1f},
-                                     std::vector<float>{0.05f, -0.1f, 0.2f, 0.f});
-        weights[1] = std::vector<float>{0.15f, 0.25f, 0.35f, 0.45f};
+        weights[0] = make_bn_weights(std::vector<float> {0.8f, -1.1f, 0.6f, 1.2f},
+                                     std::vector<float> {0.1f, -0.2f, 0.3f, 0.f},
+                                     std::vector<float> {0.5f, 0.8f, 0.3f, 1.1f},
+                                     std::vector<float> {0.05f, -0.1f, 0.2f, 0.f});
+        weights[1] = std::vector<float> {0.15f, 0.25f, 0.35f, 0.45f};
         std::vector<ncnn::Mat> inputs(1, RandomMat(6, 5, 4, -0.8f, 0.8f));
         fails += check_anegraph_case("elem3d", nodes, std::vector<int>(1, 0), std::vector<int>(1, 8), weights, biases, inputs);
     }
@@ -1242,11 +1395,11 @@ static int test_remaining_ops()
         nodes.push_back(make_simple_node1("Squeeze", 0, 1));
         nodes.back().pd.set(0, 1);
         nodes.push_back(make_simple_node1("ExpandDims", 1, 2));
-        set_int_array_param(nodes.back().pd, 3, std::vector<int>{2});
+        set_int_array_param(nodes.back().pd, 3, std::vector<int> {2});
         nodes.push_back(make_simple_node1("Squeeze", 2, 3));
-        set_int_array_param(nodes.back().pd, 3, std::vector<int>{2, 0});
+        set_int_array_param(nodes.back().pd, 3, std::vector<int> {2, 0});
         nodes.push_back(make_simple_node1("ExpandDims", 3, 4));
-        set_int_array_param(nodes.back().pd, 3, std::vector<int>{0});
+        set_int_array_param(nodes.back().pd, 3, std::vector<int> {0});
         nodes.push_back(make_simple_node1("Squeeze", 4, 5));
         nodes.back().pd.set(2, 1);
         std::vector<std::vector<float> > weights(nodes.size()), biases(nodes.size());
@@ -1286,9 +1439,9 @@ static int test_remaining_ops()
         nodes.back().pd.set(3, 1);
         nodes.back().pd.set(4, 2);
         nodes.push_back(make_simple_node1("Crop", 4, 5));
-        set_int_array_param(nodes.back().pd, 9, std::vector<int>{0, 1, 2});
-        set_int_array_param(nodes.back().pd, 10, std::vector<int>{2, 5, -1});
-        set_int_array_param(nodes.back().pd, 11, std::vector<int>{0, 1, 2});
+        set_int_array_param(nodes.back().pd, 9, std::vector<int> {0, 1, 2});
+        set_int_array_param(nodes.back().pd, 10, std::vector<int> {2, 5, -1});
+        set_int_array_param(nodes.back().pd, 11, std::vector<int> {0, 1, 2});
         std::vector<std::vector<float> > weights(nodes.size()), biases(nodes.size());
         std::vector<ncnn::Mat> inputs(1, RandomMat(8, 6, 3, -1.f, 1.f));
         fails += check_anegraph_case("padding_crop", nodes, std::vector<int>(1, 0), std::vector<int>(1, 5), weights, biases, inputs);
@@ -1297,12 +1450,12 @@ static int test_remaining_ops()
     // Slice (channel, multi-top) + Concat.
     {
         std::vector<ncnn::AneChildNode> nodes;
-        nodes.push_back(make_simple_node("Slice", std::vector<int>{0}, std::vector<int>{1, 2, 3}));
+        nodes.push_back(make_simple_node("Slice", std::vector<int> {0}, std::vector<int> {1, 2, 3}));
         nodes.back().pd.set(1, 0);
-        set_int_array_param(nodes.back().pd, 0, std::vector<int>{1, 2, 1});
-        nodes.push_back(make_simple_node("Concat", std::vector<int>{3, 1}, std::vector<int>{4}));
+        set_int_array_param(nodes.back().pd, 0, std::vector<int> {1, 2, 1});
+        nodes.push_back(make_simple_node("Concat", std::vector<int> {3, 1}, std::vector<int> {4}));
         nodes.back().pd.set(0, 0);
-        nodes.push_back(make_simple_node("Concat", std::vector<int>{4, 2}, std::vector<int>{5}));
+        nodes.push_back(make_simple_node("Concat", std::vector<int> {4, 2}, std::vector<int> {5}));
         nodes.back().pd.set(0, 0);
         std::vector<std::vector<float> > weights(nodes.size()), biases(nodes.size());
         std::vector<ncnn::Mat> inputs(1, RandomMat(8, 6, 4, -1.f, 1.f));
@@ -1312,10 +1465,10 @@ static int test_remaining_ops()
     // Slice with indices on 2D width + Concat.
     {
         std::vector<ncnn::AneChildNode> nodes;
-        nodes.push_back(make_simple_node("Slice", std::vector<int>{0}, std::vector<int>{1, 2, 3}));
+        nodes.push_back(make_simple_node("Slice", std::vector<int> {0}, std::vector<int> {1, 2, 3}));
         nodes.back().pd.set(1, 1);
-        set_int_array_param(nodes.back().pd, 2, std::vector<int>{2, 5});
-        nodes.push_back(make_simple_node("Concat", std::vector<int>{3, 1, 2}, std::vector<int>{4}));
+        set_int_array_param(nodes.back().pd, 2, std::vector<int> {2, 5});
+        nodes.push_back(make_simple_node("Concat", std::vector<int> {3, 1, 2}, std::vector<int> {4}));
         nodes.back().pd.set(0, 1);
         std::vector<std::vector<float> > weights(nodes.size()), biases(nodes.size());
         std::vector<ncnn::Mat> inputs(1, RandomMat(8, 4, -1.f, 1.f));
@@ -1389,31 +1542,31 @@ static int test_remaining_ops()
     // MatMul 2D chain (transB 0 then 1).
     {
         std::vector<ncnn::AneChildNode> nodes;
-        nodes.push_back(make_simple_node("MatMul", std::vector<int>{0, 1}, std::vector<int>{3}));
+        nodes.push_back(make_simple_node("MatMul", std::vector<int> {0, 1}, std::vector<int> {3}));
         nodes.back().pd.set(0, 0);
-        nodes.push_back(make_simple_node("MatMul", std::vector<int>{3, 2}, std::vector<int>{4}));
+        nodes.push_back(make_simple_node("MatMul", std::vector<int> {3, 2}, std::vector<int> {4}));
         nodes.back().pd.set(0, 1);
         std::vector<std::vector<float> > weights(nodes.size()), biases(nodes.size());
         std::vector<ncnn::Mat> inputs;
         inputs.push_back(RandomMat(5, 4, -1.f, 1.f));
         inputs.push_back(RandomMat(3, 5, -1.f, 1.f));
         inputs.push_back(RandomMat(3, 2, -1.f, 1.f));
-        fails += check_anegraph_case("matmul2d", nodes, std::vector<int>{0, 1, 2}, std::vector<int>(1, 4), weights, biases, inputs);
+        fails += check_anegraph_case("matmul2d", nodes, std::vector<int> {0, 1, 2}, std::vector<int>(1, 4), weights, biases, inputs);
     }
 
     // MatMul 1D dot then 1D x 2D.
     {
         std::vector<ncnn::AneChildNode> nodes;
-        nodes.push_back(make_simple_node("MatMul", std::vector<int>{0, 1}, std::vector<int>{3}));
+        nodes.push_back(make_simple_node("MatMul", std::vector<int> {0, 1}, std::vector<int> {3}));
         nodes.back().pd.set(0, 0);
-        nodes.push_back(make_simple_node("MatMul", std::vector<int>{3, 2}, std::vector<int>{4}));
+        nodes.push_back(make_simple_node("MatMul", std::vector<int> {3, 2}, std::vector<int> {4}));
         nodes.back().pd.set(0, 0);
         std::vector<std::vector<float> > weights(nodes.size()), biases(nodes.size());
         std::vector<ncnn::Mat> inputs;
         inputs.push_back(RandomMat(6, -1.f, 1.f));
         inputs.push_back(RandomMat(6, -1.f, 1.f));
         inputs.push_back(RandomMat(4, 1, -1.f, 1.f));
-        fails += check_anegraph_case("matmul1d", nodes, std::vector<int>{0, 1, 2}, std::vector<int>(1, 4), weights, biases, inputs);
+        fails += check_anegraph_case("matmul1d", nodes, std::vector<int> {0, 1, 2}, std::vector<int>(1, 4), weights, biases, inputs);
     }
 
     // InstanceNorm affine + non-affine.
@@ -1428,8 +1581,8 @@ static int test_remaining_ops()
         nodes.back().pd.set(1, 0.001f);
         nodes.back().pd.set(2, 0);
         std::vector<std::vector<float> > weights(nodes.size()), biases(nodes.size());
-        weights[0] = std::vector<float>{1.2f, 0.8f, 1.5f};
-        biases[0] = std::vector<float>{0.1f, -0.2f, 0.3f};
+        weights[0] = std::vector<float> {1.2f, 0.8f, 1.5f};
+        biases[0] = std::vector<float> {0.1f, -0.2f, 0.3f};
         std::vector<ncnn::Mat> inputs(1, RandomMat(5, 4, 3, -1.f, 1.f));
         fails += check_anegraph_case("instancenorm", nodes, std::vector<int>(1, 0), std::vector<int>(1, 2), weights, biases, inputs);
     }
@@ -1441,21 +1594,21 @@ static int test_remaining_ops()
         nodes.back().pd.set(0, 4);
         nodes.back().pd.set(1, 0);
         nodes.back().pd.set(2, 1.f);
-        set_int_array_param(nodes.back().pd, 3, std::vector<int>{2});
+        set_int_array_param(nodes.back().pd, 3, std::vector<int> {2});
         nodes.back().pd.set(4, 1);
         nodes.back().pd.set(5, 1);
         nodes.push_back(make_simple_node1("Reduction", 1, 2));
         nodes.back().pd.set(0, 0);
         nodes.back().pd.set(1, 0);
         nodes.back().pd.set(2, 2.f);
-        set_int_array_param(nodes.back().pd, 3, std::vector<int>{1});
+        set_int_array_param(nodes.back().pd, 3, std::vector<int> {1});
         nodes.back().pd.set(4, 1);
         nodes.back().pd.set(5, 1);
         nodes.push_back(make_simple_node1("Reduction", 2, 3));
         nodes.back().pd.set(0, 3);
         nodes.back().pd.set(1, 0);
         nodes.back().pd.set(2, 1.f);
-        set_int_array_param(nodes.back().pd, 3, std::vector<int>{0});
+        set_int_array_param(nodes.back().pd, 3, std::vector<int> {0});
         nodes.back().pd.set(4, 1);
         nodes.back().pd.set(5, 1);
         nodes.push_back(make_simple_node1("Reduction", 3, 4));

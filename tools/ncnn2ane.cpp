@@ -43,7 +43,10 @@ public:
         return n;
     }
 
-    size_t tell() const { return off; }
+    size_t tell() const
+    {
+        return off;
+    }
 
 private:
     const uint8_t* base;
@@ -93,7 +96,11 @@ static bool read_file_bytes(const char* path, std::vector<uint8_t>& out)
     fseek(fp, 0, SEEK_END);
     long size = ftell(fp);
     fseek(fp, 0, SEEK_SET);
-    if (size < 0) { fclose(fp); return false; }
+    if (size < 0)
+    {
+        fclose(fp);
+        return false;
+    }
     out.resize((size_t)size);
     size_t nr = size > 0 ? fread(&out[0], 1, (size_t)size, fp) : 0;
     fclose(fp);
@@ -154,8 +161,7 @@ static bool is_supported_child_param(const RawLayer& l)
         return pd.get(0, 0) > 0 && pd.get(1, 0.001f) >= 0.f;
     if (l.type == "PReLU")
         return pd.get(0, 0) > 0;
-    if (l.type == "ELU" || l.type == "SELU" || l.type == "Swish" || l.type == "Mish" ||
-        l.type == "HardSwish" || l.type == "HardSigmoid")
+    if (l.type == "ELU" || l.type == "SELU" || l.type == "Swish" || l.type == "Mish" || l.type == "HardSwish" || l.type == "HardSigmoid")
         return true;
     if (l.type == "Reshape")
     {
@@ -182,13 +188,11 @@ static bool is_supported_child_param(const RawLayer& l)
         if (pd.get(6, 0) != 0) return false;
         const int type = pd.get(4, 0);
         if (type < 0 || type > 2) return false;
-        return pd.get(0, 0) >= 0 && pd.get(1, 0) >= 0 && pd.get(2, 0) >= 0 && pd.get(3, 0) >= 0 &&
-               pd.get(7, 0) >= 0 && pd.get(8, 0) >= 0;
+        return pd.get(0, 0) >= 0 && pd.get(1, 0) >= 0 && pd.get(2, 0) >= 0 && pd.get(3, 0) >= 0 && pd.get(7, 0) >= 0 && pd.get(8, 0) >= 0;
     }
     if (l.type == "Crop")
     {
-        if (!pd.get(19, std::string()).empty() || !pd.get(20, std::string()).empty() ||
-            !pd.get(21, std::string()).empty()) return false;
+        if (!pd.get(19, std::string()).empty() || !pd.get(20, std::string()).empty() || !pd.get(21, std::string()).empty()) return false;
         return l.bottoms.size() == 1;
     }
     if (l.type == "Slice")
@@ -228,9 +232,7 @@ static bool is_supported_child_param(const RawLayer& l)
         return true;
     }
 
-    return l.type == "ReLU" || l.type == "InnerProduct" || l.type == "Flatten" ||
-           l.type == "Sigmoid" || l.type == "TanH" || l.type == "GELU" || l.type == "Softmax" ||
-           l.type == "Concat";
+    return l.type == "ReLU" || l.type == "InnerProduct" || l.type == "Flatten" || l.type == "Sigmoid" || l.type == "TanH" || l.type == "GELU" || l.type == "Softmax" || l.type == "Concat";
 }
 
 int main(int argc, char** argv)
@@ -259,7 +261,11 @@ int main(int argc, char** argv)
 
     char linebuf[8192];
     std::string magic_line;
-    if (!fgets(linebuf, sizeof(linebuf), fp)) { fclose(fp); return -1; }
+    if (!fgets(linebuf, sizeof(linebuf), fp))
+    {
+        fclose(fp);
+        return -1;
+    }
     magic_line = linebuf;
     if (atoi(magic_line.c_str()) != 7767517)
     {
@@ -269,7 +275,11 @@ int main(int argc, char** argv)
     }
 
     std::string count_line;
-    if (!fgets(linebuf, sizeof(linebuf), fp)) { fclose(fp); return -1; }
+    if (!fgets(linebuf, sizeof(linebuf), fp))
+    {
+        fclose(fp);
+        return -1;
+    }
     count_line = linebuf;
 
     std::vector<RawLayer> layers;
@@ -286,7 +296,12 @@ int main(int argc, char** argv)
         if (!rl.raw_line.empty() && rl.raw_line[rl.raw_line.size() - 1] != '\n')
             rl.raw_line += "\n";
 
-        if (toks.size() < 4) { fprintf(stderr, "malformed layer line: %s\n", raw.c_str()); fclose(fp); return -1; }
+        if (toks.size() < 4)
+        {
+            fprintf(stderr, "malformed layer line: %s\n", raw.c_str());
+            fclose(fp);
+            return -1;
+        }
         const int nb = atoi(toks[2].c_str());
         const int nt = atoi(toks[3].c_str());
         if (nb < 0 || nt < 0 || (int)toks.size() < 4 + nb + nt)
@@ -436,7 +451,11 @@ int main(int argc, char** argv)
                 const std::vector<int>& cs = consumers[t];
                 bool ext = cs.empty();
                 for (size_t c = 0; c < cs.size(); c++)
-                    if (!members.count(cs[c])) { ext = true; break; }
+                    if (!members.count(cs[c]))
+                    {
+                        ext = true;
+                        break;
+                    }
                 if (ext) ext_out_seen.insert(t);
             }
         }
@@ -544,7 +563,11 @@ int main(int argc, char** argv)
                 const std::vector<int>& cs = consumers[t];
                 bool is_ext = cs.empty();
                 for (size_t c = 0; c < cs.size(); c++)
-                    if (group_of_layer[cs[c]] != gid) { is_ext = true; break; }
+                    if (group_of_layer[cs[c]] != gid)
+                    {
+                        is_ext = true;
+                        break;
+                    }
                 if (is_ext && ext_top_seen.insert(t).second)
                     ext_tops.push_back(t);
             }
@@ -565,9 +588,17 @@ int main(int argc, char** argv)
             const RawLayer& l = layers[grp.layers[k]];
             if (l.type == "Split")
             {
-                if (l.bottoms.size() != 1) { fprintf(stderr, "malformed Split in group %d\n", gid); return -1; }
+                if (l.bottoms.size() != 1)
+                {
+                    fprintf(stderr, "malformed Split in group %d\n", gid);
+                    return -1;
+                }
                 std::map<std::string, int>::const_iterator bit = local_idx.find(l.bottoms[0]);
-                if (bit == local_idx.end()) { fprintf(stderr, "internal error: unmapped Split input in group %d\n", gid); return -1; }
+                if (bit == local_idx.end())
+                {
+                    fprintf(stderr, "internal error: unmapped Split input in group %d\n", gid);
+                    return -1;
+                }
                 const int src_id = bit->second;
                 for (size_t j = 0; j < l.tops.size(); j++)
                     local_idx[l.tops[j]] = src_id;
@@ -603,7 +634,11 @@ int main(int argc, char** argv)
         for (size_t j = 0; j < ext_tops.size(); j++)
         {
             std::map<std::string, int>::const_iterator it = local_idx.find(ext_tops[j]);
-            if (it == local_idx.end()) { fprintf(stderr, "internal error: unmapped output blob %s in group %d\n", ext_tops[j].c_str(), gid); return -1; }
+            if (it == local_idx.end())
+            {
+                fprintf(stderr, "internal error: unmapped output blob %s in group %d\n", ext_tops[j].c_str(), gid);
+                return -1;
+            }
             output_blobs_local.push_back(it->second);
         }
 
@@ -688,7 +723,11 @@ int main(int argc, char** argv)
             if (!valid)
             {
                 // Degenerate split (a stage with no outputs); retry as a single stage.
-                if (attempt == 0 && stage_size < node_count) { stage_size = node_count; continue; }
+                if (attempt == 0 && stage_size < node_count)
+                {
+                    stage_size = node_count;
+                    continue;
+                }
                 break;
             }
 
@@ -729,7 +768,11 @@ int main(int argc, char** argv)
                         {
                             const int ps = blob_stage[(size_t)b];
                             std::map<int, int>::const_iterator eit = stage_out_entry_of_blob[(size_t)ps].find(b);
-                            if (ps < 0 || ps >= s || eit == stage_out_entry_of_blob[(size_t)ps].end()) { valid = false; break; }
+                            if (ps < 0 || ps >= s || eit == stage_out_entry_of_blob[(size_t)ps].end())
+                            {
+                                valid = false;
+                                break;
+                            }
                             sd.input_source_stage.push_back(ps);
                             sd.input_source_output.push_back(eit->second);
                         }
@@ -754,7 +797,11 @@ int main(int argc, char** argv)
                         else
                         {
                             std::map<int, int>::const_iterator iit = group_to_stage_input.find(b);
-                            if (iit == group_to_stage_input.end()) { valid = false; break; }
+                            if (iit == group_to_stage_input.end())
+                            {
+                                valid = false;
+                                break;
+                            }
                             outn.bottoms.push_back(iit->second);
                         }
                     }
@@ -774,7 +821,11 @@ int main(int argc, char** argv)
                 {
                     const int b = stage_out_group_blob[(size_t)s][e];
                     std::map<int, int>::const_iterator it = group_to_stage_local.find(b);
-                    if (it == group_to_stage_local.end()) { valid = false; break; }
+                    if (it == group_to_stage_local.end())
+                    {
+                        valid = false;
+                        break;
+                    }
                     sd.output_blobs.push_back(it->second);
                     sd.output_external.push_back(stage_out_external[(size_t)s][e]);
                 }
@@ -824,14 +875,22 @@ int main(int argc, char** argv)
     }
 
     FILE* pp = fopen(outparam, "w");
-    if (!pp) { fprintf(stderr, "cannot open %s for writing\n", outparam); return -1; }
+    if (!pp)
+    {
+        fprintf(stderr, "cannot open %s for writing\n", outparam);
+        return -1;
+    }
     fprintf(pp, "7767517\n%zu %zu\n", out_lines.size(), used_blob_names.size());
     for (size_t i = 0; i < out_lines.size(); i++)
         fputs(out_lines[i].c_str(), pp);
     fclose(pp);
 
     FILE* bp = fopen(outbin, "wb");
-    if (!bp) { fprintf(stderr, "cannot open %s for writing\n", outbin); return -1; }
+    if (!bp)
+    {
+        fprintf(stderr, "cannot open %s for writing\n", outbin);
+        return -1;
+    }
     if (!out_bin.empty() && fwrite(&out_bin[0], 1, out_bin.size(), bp) != out_bin.size())
     {
         fprintf(stderr, "failed writing %s\n", outbin);
