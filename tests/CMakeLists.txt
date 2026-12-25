@@ -59,6 +59,13 @@ if(NCNN_PIXEL_ROTATE)
     ncnn_add_test(mat_pixel_rotate)
 endif()
 
+if(NCNN_ANE)
+    ncnn_add_test(ane)
+    if(TARGET test_ane AND TARGET ncnn2ane)
+        set_tests_properties(test_ane PROPERTIES ENVIRONMENT "NCNN2ANE_PATH=$<TARGET_FILE:ncnn2ane>")
+    endif()
+endif()
+
 if(NCNN_PIXEL)
     ncnn_add_test(mat_pixel_resize)
     ncnn_add_test(mat_pixel)
