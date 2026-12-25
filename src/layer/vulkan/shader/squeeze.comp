@@ -1,0 +1,45 @@
+// Copyright 2026 Futz12 <pchar.cn>
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(binding = 0) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
+layout(binding = 1) readonly buffer bottom_blob_pack4 { sfpvec4 bottom_blob_pack4_data[]; };
+layout(binding = 2) writeonly buffer top_blob { sfp top_blob_data[]; };
+layout(binding = 3) writeonly buffer top_blob_pack4 { sfpvec4 top_blob_pack4_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int count;
+    int size;
+    int stride;
+    int outstride;
+    int elempack;
+    int out_elempack;
+} p;
+
+void main()
+{
+    const int i = int(gl_GlobalInvocationID.x);
+    if (i >= p.count)
+        return;
+
+    const int q = i / p.size;
+    const int x = i % p.size;
+    const int src = q * p.stride + x;
+    const int dst = q * p.outstride + x;
+
+    if (p.elempack == 1 && p.out_elempack == 4)
+    {
+        ivec4 src4 = (q * 4 + ivec4(0, 1, 2, 3)) * p.stride + x;
+        buffer_cp1to4(top_blob_pack4_data, dst, bottom_blob_data, src4);
+    }
+    else if (p.elempack == 4)
+    {
+        buffer_cp4(top_blob_pack4_data, dst, bottom_blob_pack4_data, src);
+    }
+    else
+    {
+        buffer_cp1(top_blob_data, dst, bottom_blob_data, src);
+    }
+}
