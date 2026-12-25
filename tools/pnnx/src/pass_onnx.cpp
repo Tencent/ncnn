@@ -955,7 +955,8 @@ void pass_onnx(const onnx::ModelProto& model, const std::vector<unsigned char>& 
                     numel *= tensor.dims(k);
                 }
 
-                if (numel == 1 && !is_attr_weight)
+                // A higher-rank singleton still carries broadcast dimensions.
+                if (numel == 1 && tensor.dims_size() < 2 && !is_attr_weight)
                 {
                     Operator* op_const = pnnx_graph.new_operator_before("prim::Constant", input, op);
 
