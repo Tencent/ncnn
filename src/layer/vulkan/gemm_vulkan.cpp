@@ -1606,7 +1606,7 @@ int Gemm_vulkan::create_pipeline_wq(const Option& opt)
     const Option opt_wq = get_option_wq(opt, output_elemtype);
     const bool fuse_convrot_quantize = opt_wq.use_shader_local_memory && weight_rotation != 0
                                        && ((size_t)constantK + 64) * sizeof(float) <= vkdev->info.max_shared_memory_size();
-    if (use_wq_int8(opt))
+    if (use_wq_int8(opt) && !is_k_quant())
     {
         int ret = create_pipeline_wq_int8(opt_wq, fuse_convrot_quantize);
         if (ret != 0)
@@ -1634,15 +1634,24 @@ int Gemm_vulkan::create_pipeline_wq(const Option& opt)
     if (pipeline_gemm_wq_int8)
         return 0;
 
-    std::vector<vk_specialization_type> specializations(8);
+    // uploaded descales are fp32, packed fp16 or fp32 pairs of d and m
+    int descale_type = 0;
+    if (weight_scale_type == 2)
+        descale_type = 1;
+    if (quantize_term == 904)
+        descale_type = 2;
+
+    std::vector<vk_specialization_type> specializations(10);
     specializations[0].f = alpha;
     specializations[1].f = beta;
     specializations[2].i = weight_rotation ? 0 : transA;
     specializations[3].i = output_transpose;
     specializations[4].i = weight_bits;
     specializations[5].i = weight_block_size;
-    specializations[6].i = weight_scale_type == 2;
+    specializations[6].i = descale_type;
     specializations[7].i = weight_has_input_scale;
+    specializations[8].i = weight_group_size;
+    specializations[9].i = weight_scale_fp32;
 
     pipeline_gemm_wq = new Pipeline(vkdev);
     pipeline_gemm_wq->set_local_size_xyz(8, 8, 1);
@@ -1692,13 +1701,13 @@ int Gemm_vulkan::create_pipeline_wq(const Option& opt)
             return 0;
     }
 
-    specializations.resize(14);
-    specializations[8].i = coopmat_M;
-    specializations[9].i = coopmat_N;
-    specializations[10].i = coopmat_K;
-    specializations[11].i = coopmat_subgroup_size;
-    specializations[12].i = UNROLL_SG_M;
-    specializations[13].i = UNROLL_SG_N;
+    specializations.resize(16);
+    specializations[10].i = coopmat_M;
+    specializations[11].i = coopmat_N;
+    specializations[12].i = coopmat_K;
+    specializations[13].i = coopmat_subgroup_size;
+    specializations[14].i = UNROLL_SG_M;
+    specializations[15].i = UNROLL_SG_N;
 
     pipeline_gemm_wq_cm = new Pipeline(vkdev);
     pipeline_gemm_wq_cm->set_subgroup_size(coopmat_subgroup_size);
@@ -1740,20 +1749,23 @@ int Gemm_vulkan::create_pipeline_wq_int8(const Option& opt, bool fuse_convrot_qu
     const bool rotated = weight_rotation && !fuse_convrot_quantize;
     const Option opt_quantize = rotated ? get_option_wq(opt, 1) : opt;
     pipeline_gemm_quantize_A_wq_int8 = new Pipeline(vkdev);
-    pipeline_gemm_quantize_A_wq_int8->set_local_size_xyz(weight_block_size == 32 ? std::min(32, constantK / 4) : 64, 1, 1);
+    const int block_count = weight_block_size ? (constantK - 1) / weight_block_size + 1 : 1;
+    const int local_size_x = weight_block_size ? std::min(32, block_count * (weight_block_size / 4)) : 64;
+    pipeline_gemm_quantize_A_wq_int8->set_local_size_xyz(local_size_x, 1, 1);
 
-    std::vector<vk_specialization_type> quantize_specializations(5);
+    std::vector<vk_specialization_type> quantize_specializations(6);
     quantize_specializations[0].i = rotated ? 0 : transA;
     quantize_specializations[1].i = weight_block_size;
     quantize_specializations[2].i = fuse_convrot_quantize ? constantK : 1;
     quantize_specializations[3].i = fuse_convrot_quantize ? weight_rotation : 0;
-    quantize_specializations[4].i = weight_block_size == 32 ? pipeline_gemm_quantize_A_wq_int8->local_size_x() : 64;
+    quantize_specializations[4].i = weight_block_size ? pipeline_gemm_quantize_A_wq_int8->local_size_x() : 64;
+    quantize_specializations[5].i = weight_has_input_scale;
 
     int ret = pipeline_gemm_quantize_A_wq_int8->create(LayerShaderType::gemm_quantize_A_wq_int8, opt_quantize, quantize_specializations);
     if (ret != 0)
         return ret;
 
-    std::vector<vk_specialization_type> specializations(use_cooperative_matrix ? 7 : 4);
+    std::vector<vk_specialization_type> specializations(use_cooperative_matrix ? 9 : 8);
     specializations[0].f = alpha;
     specializations[1].f = beta;
     specializations[2].i = output_transpose;
@@ -1766,6 +1778,8 @@ int Gemm_vulkan::create_pipeline_wq_int8(const Option& opt, bool fuse_convrot_qu
         specializations[4].i = coopmat_N;
         specializations[5].i = coopmat_K;
         specializations[6].i = coopmat_subgroup_size;
+        specializations[7].i = weight_group_size;
+        specializations[8].i = weight_scale_fp32;
 
         pipeline_gemm_wq_int8->set_subgroup_size(coopmat_subgroup_size);
         pipeline_gemm_wq_int8->set_local_size_xyz(coopmat_subgroup_size, 1, 1);
@@ -1773,6 +1787,10 @@ int Gemm_vulkan::create_pipeline_wq_int8(const Option& opt, bool fuse_convrot_qu
     }
 
     specializations[3].i = weight_block_size;
+    specializations[4].i = weight_bits;
+    specializations[5].i = weight_group_size;
+    specializations[6].i = weight_scale_fp32;
+    specializations[7].i = weight_scale_type == 2;
     pipeline_gemm_wq_int8->set_local_size_xyz(8, 8, 1);
     Option opt_tile = opt;
     if (pipeline_gemm_wq_int8->local_size_x() != 8 || pipeline_gemm_wq_int8->local_size_y() != 8)
@@ -1786,7 +1804,14 @@ int Gemm_vulkan::upload_model_wq(VkTransfer& cmd, const Option& opt)
     const int packed_words = (packed_bytes - 1) / 4 + 1;
 
     // upload large weights in 128 MB slices, keeping packed output channels together
-    const int rows_per_slice = 128 * 1024 * 1024 / 4 / packed_words;
+    const int slice_size = 128 * 1024 * 1024;
+    int rows_per_slice = slice_size / 4 / packed_words;
+    if (weight_group_size)
+    {
+        // one channel multiplier per row and one codebook per slice
+        const int descale_bytes = 4 + constantK / weight_group_size * (weight_scale_fp32 ? 4 : 1);
+        rows_per_slice = std::min(rows_per_slice, (slice_size - 16 * 4) / descale_bytes);
+    }
     const int weight_slice_rows = std::max(8, rows_per_slice / 8 * 8);
     const int n = (constantN - 1) / weight_slice_rows + 1;
     B_data_packed_gpu.resize(n);
@@ -1858,6 +1883,68 @@ int Gemm_vulkan::upload_model_wq(VkTransfer& cmd, const Option& opt)
             }
         }
 #endif // __BIG_ENDIAN__
+        else if (is_k_quant())
+        {
+            // expand one scale per 16 weights or a scale and minimum per 32
+            B_descales.create(constantK / 16, max_jj);
+            if (B_descales.empty())
+                return -100;
+
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int jj = 0; jj < max_jj; jj++)
+            {
+                const float* descales = B_data_descales.row(j + jj);
+                float* outptr = B_descales.row(jj);
+                if (quantize_term == 904)
+                {
+                    const unsigned char* scales = B_data_rel_scales.row<const unsigned char>(j + jj);
+                    for (int k = 0; k < constantK; k += 32)
+                    {
+                        outptr[0] = descales[k / 256 * 2] * scales[0];
+                        outptr[1] = descales[k / 256 * 2 + 1] * scales[1];
+                        scales += 2;
+                        outptr += 2;
+                    }
+                }
+                else
+                {
+                    const signed char* scales = B_data_rel_scales.row<const signed char>(j + jj);
+                    for (int k = 0; k < constantK; k += 16)
+                        *outptr++ = descales[k / 256] * *scales++;
+                }
+            }
+        }
+        else if (weight_group_size)
+        {
+            // per-channel multipliers, 16 codebook entries and relative group scales
+            const int groups = constantK / weight_group_size;
+            const int count = groups * max_jj;
+            const int words = weight_scale_fp32 ? count : (count + 3) / 4;
+            B_descales.create(max_jj + 16 + words);
+            if (B_descales.empty())
+                return -100;
+
+            const float scale = !pipeline_gemm_wq_int8 && opt_wq.use_fp16_storage ? sqrtf((float)weight_rotation) : 1.f;
+            float* ptr = B_descales;
+            for (int jj = 0; jj < max_jj; jj++)
+                ptr[jj] = B_data_descales[j + jj] * scale;
+
+            memcpy(ptr + max_jj, B_data_codebook.data, 16 * sizeof(float));
+            unsigned int* rel = (unsigned int*)(ptr + max_jj + 16);
+            if (weight_scale_fp32)
+                memcpy(rel, B_data_rel_scales.row(j), count * sizeof(float));
+            else
+            {
+                const unsigned char* sptr = B_data_rel_scales.row<const unsigned char>(j);
+                for (int g = 0; g < words; g++)
+                {
+                    unsigned int v = 0;
+                    for (int k = 0; k < 4 && g * 4 + k < count; k++)
+                        v |= (unsigned int)*sptr++ << (8 * k);
+                    rel[g] = v;
+                }
+            }
+        }
         else if (weight_rotation && !pipeline_gemm_wq_int8 && opt_wq.use_fp16_storage)
         {
             // undo the extra 1/sqrt(group) applied before storing the rotated A
@@ -1912,6 +1999,8 @@ int Gemm_vulkan::upload_model_wq(VkTransfer& cmd, const Option& opt)
         B_data.release();
         B_data_quantize_scales.release();
         B_data_descales.release();
+        B_data_rel_scales.release();
+        B_data_codebook.release();
         B_data_input_scales.release();
         C_data.release();
     }
@@ -2088,7 +2177,7 @@ int Gemm_vulkan::forward_wq_int8(const VkMat& A, const VkMat& C, int M, int broa
 {
     const int K = constantK;
     const int N = constantN;
-    const int K4 = B_data_packed_gpu[0].w;
+    const int K4 = (K - 1) / 4 + 1;
     const int num_descales = weight_block_size ? (K - 1) / weight_block_size + 1 : 1;
 
     VkMat A_int8(K4, M, (size_t)4u, 1, opt.workspace_vkallocator);
@@ -2097,10 +2186,11 @@ int Gemm_vulkan::forward_wq_int8(const VkMat& A, const VkMat& C, int M, int broa
         return -100;
 
     {
-        std::vector<VkMat> bindings(3);
+        std::vector<VkMat> bindings(4);
         bindings[0] = A;
         bindings[1] = A_int8;
         bindings[2] = A_descales;
+        bindings[3] = B_data_input_scales_gpu;
 
         std::vector<vk_constant_type> constants(4);
         constants[0].i = K;
@@ -2109,7 +2199,7 @@ int Gemm_vulkan::forward_wq_int8(const VkMat& A, const VkMat& C, int M, int broa
         constants[3].i = A.dims == 1 ? 1 : A.elempack;
 
         VkMat dispatcher;
-        dispatcher.w = weight_block_size == 32 ? K4 : pipeline_gemm_quantize_A_wq_int8->local_size_x();
+        dispatcher.w = weight_block_size ? K4 : pipeline_gemm_quantize_A_wq_int8->local_size_x();
         dispatcher.h = M;
         dispatcher.c = 1;
         cmd.record_pipeline(pipeline_gemm_quantize_A_wq_int8, bindings, constants, dispatcher);

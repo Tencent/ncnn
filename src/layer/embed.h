@@ -42,8 +42,9 @@ public:
 #endif
 
 #if NCNN_WEIGHT_QUANT
-    // Q8_0 multipliers, num_output / 32 little-endian fp16 values per row as raw bytes
-    Mat weight_data_q8_descales;
+    // block multipliers and sub-block coefficients in row order
+    Mat weight_data_descales;
+    Mat weight_data_rel_scales;
 #endif
 };
 

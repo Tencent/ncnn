@@ -1,6 +1,33 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
+static inline int unpack_int6(const unsigned char* ptr, int k)
+{
+    const size_t offset = (size_t)(k / 4) * 3 + k % 4 * 6 / 8;
+    const int shift = k % 4 * 6 % 8;
+    unsigned int v = ptr[offset];
+    if (shift > 2)
+        v |= (unsigned int)ptr[offset + 1] << 8;
+    const int w = (v >> shift) & 63;
+    return (w ^ 32) - 32;
+}
+
+static inline void pack_int6x4(unsigned char* pp, unsigned int v0, unsigned int v1, unsigned int v2, unsigned int v3)
+{
+    const unsigned int v = (v0 & 63) | ((v1 & 63) << 6) | ((v2 & 63) << 12) | ((v3 & 63) << 18);
+    pp[0] = (unsigned char)v;
+    pp[1] = (unsigned char)(v >> 8);
+    pp[2] = (unsigned char)(v >> 16);
+}
+
+static inline uint32_t unpack_int6x4(const unsigned char* p)
+{
+    const uint32_t v = p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16);
+    const uint32_t q = (v & 0x3f) | ((v & 0xfc0) << 2) | ((v & 0x3f000) << 4) | ((v & 0xfc0000) << 6);
+    // sign extend bit 5 to bits 6 and 7 in each byte
+    return q | ((q & 0x20202020) * 6);
+}
+
 // interleave output columns for each k, four columns per three bytes
 // descales follow the same column order for each K block
 static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& BT_descales, int j, int max_jj, int K)
@@ -45,7 +72,7 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
             }
         }
 
-        pack_B_tile_descales_riscv(B_scales, BT_descales.row(j + jj), j + jj, 16, 0);
+        pack_B_tile_descales(B_scales, BT_descales.row(j + jj), j + jj, 16, 0);
     }
     for (; jj + 7 < max_jj; jj += 8)
     {
@@ -85,7 +112,7 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
             }
         }
 
-        pack_B_tile_descales_riscv(B_scales, BT_descales.row(j + jj), j + jj, 8, 0);
+        pack_B_tile_descales(B_scales, BT_descales.row(j + jj), j + jj, 8, 0);
     }
     for (; jj + 3 < max_jj; jj += 4)
     {
@@ -120,7 +147,7 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
             pp += 3;
         }
 
-        pack_B_tile_descales_riscv(B_scales, BT_descales.row(j + jj), j + jj, 4, 0);
+        pack_B_tile_descales(B_scales, BT_descales.row(j + jj), j + jj, 4, 0);
     }
 #endif // __riscv_vector
     for (; jj + 1 < max_jj; jj += 2)
@@ -143,13 +170,13 @@ static void pack_B_tile_int6s(const Mat& B, const Mat& B_scales, Mat& BT, Mat& B
             pp[1] = (unsigned char)(v >> 8);
         }
 
-        pack_B_tile_descales_riscv(B_scales, BT_descales.row(j + jj), j + jj, 2, 0);
+        pack_B_tile_descales(B_scales, BT_descales.row(j + jj), j + jj, 2, 0);
     }
     for (; jj < max_jj; jj++)
     {
         memcpy(BT.row<unsigned char>(j + jj), B.row<const unsigned char>(j + jj), B.w);
 
-        pack_B_tile_descales_riscv(B_scales, BT_descales.row(j + jj), j + jj, 1, 0);
+        pack_B_tile_descales(B_scales, BT_descales.row(j + jj), j + jj, 1, 0);
     }
 }
 
@@ -171,7 +198,7 @@ dequantize_B_tile_int6s(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j
     {
         const unsigned char* pB = B.row<const unsigned char>(j + jj);
         const float* pB_descales = B_descales.row(j + jj);
-        const size_t vl16 = __riscv_vsetvl_e8m1(16);
+        const size_t vl16 = 16;
 
         for (int g = g0; g < g_end; g++)
         {

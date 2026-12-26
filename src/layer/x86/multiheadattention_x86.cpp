@@ -30,7 +30,7 @@ MultiHeadAttention_x86::MultiHeadAttention_x86()
 }
 
 #if NCNN_WEIGHT_QUANT
-int MultiHeadAttention_x86::create_pipeline_wq_int8(const Option& _opt)
+int MultiHeadAttention_x86::create_pipeline_wq(const Option& _opt)
 {
     if (q_gemm)
         return 0;
@@ -374,19 +374,7 @@ int MultiHeadAttention_x86::create_pipeline(const Option& _opt)
 {
 #if NCNN_WEIGHT_QUANT
     if (weight_block_quantize)
-    {
-        int weight_bits;
-        int block_size;
-        bool has_input_scale;
-        const int ret = get_weight_block_quantize_params(weight_bits, block_size, has_input_scale);
-        if (ret != 0)
-            return ret;
-
-        if (weight_bits != 8)
-            return MultiHeadAttention::create_pipeline(_opt);
-
-        return create_pipeline_wq_int8(_opt);
-    }
+        return create_pipeline_wq(_opt);
 #endif
 
     Option opt = _opt;
@@ -745,19 +733,6 @@ int MultiHeadAttention_x86::create_pipeline(const Option& _opt)
 
 int MultiHeadAttention_x86::destroy_pipeline(const Option& _opt)
 {
-    if (weight_block_quantize)
-    {
-        int weight_bits;
-        int block_size;
-        bool has_input_scale;
-        const int ret = get_weight_block_quantize_params(weight_bits, block_size, has_input_scale);
-        if (ret != 0)
-            return ret;
-
-        if (weight_bits != 8)
-            return MultiHeadAttention::destroy_pipeline(_opt);
-    }
-
     Option opt = _opt;
     if (int8_scale_term && !weight_block_quantize)
     {
@@ -831,21 +806,6 @@ int MultiHeadAttention_x86::forward(const std::vector<Mat>& bottom_blobs, std::v
     if (kv_cache && bottom_blobs[0].n > 1)
         return -1;
 #endif // NCNN_BATCH
-
-#if NCNN_WEIGHT_QUANT
-    if (weight_block_quantize)
-    {
-        int weight_bits;
-        int block_size;
-        bool has_input_scale;
-        const int ret = get_weight_block_quantize_params(weight_bits, block_size, has_input_scale);
-        if (ret != 0)
-            return ret;
-
-        if (weight_bits != 8)
-            return MultiHeadAttention::forward(bottom_blobs, top_blobs, _opt);
-    }
-#endif
 
     int q_blob_i = 0;
     int k_blob_i = 0;
@@ -947,11 +907,14 @@ int MultiHeadAttention_x86::forward(const std::vector<Mat>& bottom_blobs, std::v
             if (retv != 0)
                 return retv;
         }
-        int retk = create_or_grow_kvcache(past_xk_blob_unpacked, cached_xk_blob, dst_seqlen, num_heads, embed_dim_per_head, current_key.elemsize, 1, opt);
+
+        const size_t key_elemsize = append_kv ? current_key.elemsize : past_xk_blob_unpacked.elemsize;
+        int retk = create_or_grow_kvcache(past_xk_blob_unpacked, cached_xk_blob, dst_seqlen, num_heads, embed_dim_per_head, key_elemsize, 1, opt);
         if (retk != 0)
             return retk;
 
-        int retv = create_or_grow_kvcache(past_xv_blob_unpacked, cached_xv_blob, dst_seqlen, num_heads, embed_dim_per_head, current_value.elemsize, 1, opt);
+        const size_t value_elemsize = append_kv ? current_value.elemsize : past_xv_blob_unpacked.elemsize;
+        int retv = create_or_grow_kvcache(past_xv_blob_unpacked, cached_xv_blob, dst_seqlen, num_heads, embed_dim_per_head, value_elemsize, 1, opt);
         if (retv != 0)
             return retv;
 

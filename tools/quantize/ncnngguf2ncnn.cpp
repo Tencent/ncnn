@@ -22,7 +22,12 @@
 #include "ncnnllm_quant.h"
 
 static const int gguf_tensor_f32 = 0;
+static const int gguf_tensor_f16 = 1;
+static const int gguf_tensor_q4_0 = 2;
 static const int gguf_tensor_q8_0 = 8;
+static const int gguf_tensor_q4_k = 12;
+static const int gguf_tensor_q6_k = 14;
+static const int gguf_tensor_bf16 = 30;
 
 static uint32_t load_u32(const unsigned char* p)
 {
@@ -80,10 +85,40 @@ private:
     GGUFFile& operator=(const GGUFFile&);
 };
 
+struct GGUFType
+{
+    uint32_t type;
+    int quantize_term;
+    int block_size;
+    int code_bytes;
+    int scale_bytes;
+};
+
+static const GGUFType* get_gguf_type(uint32_t type)
+{
+    static const GGUFType types[] = {
+        {gguf_tensor_f32, 0, 1, 4, 0},
+        {gguf_tensor_f16, 0, 1, 2, 0},
+        {gguf_tensor_bf16, 0, 1, 2, 0},
+        {gguf_tensor_q8_0, 900, 32, 32, 2},
+        {gguf_tensor_q4_0, 903, 32, 16, 2},
+        {gguf_tensor_q4_k, 904, 256, 128, 16},
+        {gguf_tensor_q6_k, 905, 256, 192, 18}
+    };
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++)
+    {
+        if (types[i].type == type)
+            return &types[i];
+    }
+
+    return 0;
+}
+
 struct GGUFTensor
 {
     std::vector<uint64_t> dims;
     uint32_t type;
+    const GGUFType* format;
     uint64_t offset;
 };
 
@@ -96,9 +131,10 @@ public:
     }
 
     bool parse();
-    bool match_tensor(const std::string& name, uint32_t type, int k, int n) const;
+    int quantize_term(const std::string& name) const;
+    bool match_tensor(const std::string& name, int k, int n) const;
     bool write_tensor_f32(const std::string& name, FILE* out) const;
-    bool write_tensor_q8_0(const std::string& name, FILE* out, const std::string& bias = std::string(), bool tagged_bias = false) const;
+    bool write_matrix(const std::string& name, FILE* out, const std::string& bias = std::string(), bool tagged_bias = false) const;
 
 private:
     std::map<std::string, GGUFTensor> tensors;
@@ -247,7 +283,10 @@ bool GGUFReader::parse()
             if (!read_u64(t.dims[j]) || t.dims[j] == 0)
                 return false;
         }
-        if (!read_u32(t.type) || !read_u64(t.offset) || t.offset % alignment != 0 || !tensors.insert(std::make_pair(name, t)).second)
+        if (!read_u32(t.type) || !read_u64(t.offset) || t.offset % alignment != 0)
+            return false;
+        t.format = get_gguf_type(t.type);
+        if (!tensors.insert(std::make_pair(name, t)).second)
             return false;
     }
 
@@ -258,7 +297,16 @@ bool GGUFReader::parse()
     return data_offset < size;
 }
 
-bool GGUFReader::match_tensor(const std::string& name, uint32_t type, int k, int n) const
+int GGUFReader::quantize_term(const std::string& name) const
+{
+    std::map<std::string, GGUFTensor>::const_iterator it = tensors.find(name);
+    if (it == tensors.end())
+        return -1;
+
+    return it->second.format ? it->second.format->quantize_term : -1;
+}
+
+bool GGUFReader::match_tensor(const std::string& name, int k, int n) const
 {
     std::map<std::string, GGUFTensor>::const_iterator it = tensors.find(name);
     if (it == tensors.end())
@@ -266,14 +314,23 @@ bool GGUFReader::match_tensor(const std::string& name, uint32_t type, int k, int
 
     const GGUFTensor& t = it->second;
     const uint64_t count = (uint64_t)k * (n ? n : 1);
-    if (t.type != type || t.dims.size() != (n ? 2u : 1u) || t.dims[0] != (uint64_t)k
+    if (t.dims.size() != (n ? 2u : 1u) || t.dims[0] != (uint64_t)k
             || (n && t.dims[1] != (uint64_t)n) || t.offset > size - data_offset)
         return false;
 
-    if (type == gguf_tensor_q8_0 && k % 32 != 0)
+    if (!n)
+        return t.type == gguf_tensor_f32 && count * 4 <= size - data_offset - t.offset;
+
+    if (!t.format)
+    {
+        fprintf(stderr, "unsupported gguf tensor %s type %u\n", name.c_str(), t.type);
+        return false;
+    }
+    if (k % t.format->block_size != 0)
         return false;
 
-    const uint64_t bytes = type == gguf_tensor_f32 ? count * 4 : count / 32 * 34;
+    const int block_bytes = t.format->code_bytes + t.format->scale_bytes;
+    const uint64_t bytes = count / t.format->block_size * block_bytes;
     return bytes <= size - data_offset - t.offset;
 }
 
@@ -287,33 +344,146 @@ bool GGUFReader::write_tensor_f32(const std::string& name, FILE* out) const
     return fread(data.data(), 1, data.size(), fp) == data.size() && fwrite(data.data(), 1, data.size(), out) == data.size();
 }
 
-bool GGUFReader::write_tensor_q8_0(const std::string& name, FILE* out, const std::string& bias, bool tagged_bias) const
+// interleave the two halves in k order, convert q4_0 to signed nibbles
+static void repack_q4(const unsigned char* ptr, unsigned char* outptr, int half, int mask)
+{
+    for (int i = 0; i < half / 2; i++)
+    {
+        const int a = ptr[0];
+        const int b = ptr[1];
+        outptr[i] = ((a & 15) | (b << 4)) ^ mask;
+        outptr[i + half / 2] = ((a >> 4) | (b & 240)) ^ mask;
+        ptr += 2;
+    }
+}
+
+// store scale and minimum next to each other for every 32 weights
+static void repack_q4_k_scales(const unsigned char* ptr, unsigned char* outptr)
+{
+    for (int i = 0; i < 4; i++)
+    {
+        outptr[i * 2] = ptr[i] & 63;
+        outptr[i * 2 + 1] = ptr[i + 4] & 63;
+        outptr[i * 2 + 8] = (ptr[i + 8] & 15) | ((ptr[i] >> 6) << 4);
+        outptr[i * 2 + 9] = (ptr[i + 8] >> 4) | ((ptr[i + 4] >> 6) << 4);
+    }
+}
+
+static void repack_q6_k(const unsigned char* ptr, unsigned char* outptr)
+{
+    const unsigned char* ql = ptr;
+    const unsigned char* qh = ptr + 128;
+    for (int k = 0; k < 256; k += 4)
+    {
+        unsigned int v = 0;
+        for (int i = 0; i < 4; i++)
+        {
+            const int l = ql[k / 128 * 64 + k % 64 + i] >> (k / 64 % 2 * 4);
+            const int h = qh[k / 128 * 32 + k % 32 + i] >> (k / 32 % 4 * 2);
+            const int q = ((l & 15) | ((h & 3) << 4)) ^ 32;
+            v |= q << (i * 6);
+        }
+        outptr[0] = (unsigned char)v;
+        outptr[1] = (unsigned char)(v >> 8);
+        outptr[2] = (unsigned char)(v >> 16);
+        outptr += 3;
+    }
+}
+
+bool GGUFReader::write_matrix(const std::string& name, FILE* out, const std::string& bias, bool tagged_bias) const
 {
     const GGUFTensor& t = tensors.find(name)->second;
     if (!file_seek(fp, (int64_t)(data_offset + t.offset), SEEK_SET))
         return false;
 
-    const size_t blocks = (size_t)(t.dims[0] / 32 * t.dims[1]);
-    std::vector<unsigned char> descales(blocks * 2);
-    std::vector<unsigned char> packed(1024 * 34);
-    std::vector<unsigned char> codes(1024 * 32);
-    for (size_t i = 0; i < blocks; i += 1024)
+    const GGUFType& format = *t.format;
+    const unsigned char padding[4] = {0};
+    ncnn::Mat descales;
+    std::vector<unsigned char> scales;
+    if (format.quantize_term == 0)
     {
-        const size_t n = std::min(blocks - i, (size_t)1024);
-        if (fread(packed.data(), 34, n, fp) != n)
+        // keep floating-point matrices in their original precision
+        const unsigned int tag = t.type == gguf_tensor_f16 ? 0x01306b47 : t.type == gguf_tensor_bf16 ? 0x01348b83 : 0;
+        const unsigned char header[4] = {(unsigned char)tag, (unsigned char)(tag >> 8), (unsigned char)(tag >> 16), (unsigned char)(tag >> 24)};
+        if (fwrite(header, 1, 4, out) != 4)
             return false;
-        for (size_t j = 0; j < n; j++)
+
+        uint64_t bytes = t.dims[0] * t.dims[1] * format.code_bytes;
+        const size_t pad = (4 - bytes % 4) % 4;
+        std::vector<unsigned char> data(65536);
+        while (bytes)
         {
-            const unsigned char* record = packed.data() + j * 34;
-            memcpy(descales.data() + (i + j) * 2, record, 2);
-            memcpy(codes.data() + j * 32, record + 2, 32);
+            const size_t n = (size_t)std::min(bytes, (uint64_t)data.size());
+            if (fread(data.data(), 1, n, fp) != n || fwrite(data.data(), 1, n, out) != n)
+                return false;
+
+            bytes -= n;
         }
-        if (fwrite(codes.data(), 32, n, out) != n)
+
+        if (fwrite(padding, 1, pad, out) != pad)
             return false;
     }
+    else
+    {
+        const int block_size = format.block_size;
+        const int code_bytes = format.code_bytes;
+        const int scale_bytes = format.scale_bytes;
+        const int block_bytes = code_bytes + scale_bytes;
+        const size_t blocks = (size_t)(t.dims[0] / block_size * t.dims[1]);
+        if (t.type == gguf_tensor_q4_k || t.type == gguf_tensor_q6_k)
+        {
+            descales.create((int)blocks * (t.type == gguf_tensor_q4_k ? 2 : 1));
+            if (descales.empty())
+                return false;
+            scales.resize(blocks * 16);
+        }
+        else
+        {
+            scales.resize(blocks * 2);
+        }
 
-    const unsigned char padding[4] = {0};
-    // Gemm stores tagged C and Embed stores raw bias between codes and multipliers
+        std::vector<unsigned char> packed(1024 * block_bytes);
+        std::vector<unsigned char> codes(1024 * code_bytes);
+        for (size_t i = 0; i < blocks; i += 1024)
+        {
+            const size_t n = std::min(blocks - i, (size_t)1024);
+            if (fread(packed.data(), block_bytes, n, fp) != n)
+                return false;
+
+            for (size_t j = 0; j < n; j++)
+            {
+                const unsigned char* ptr = packed.data() + j * block_bytes;
+                unsigned char* outptr = codes.data() + j * code_bytes;
+                const size_t g = i + j;
+                if (t.type == gguf_tensor_q4_k)
+                {
+                    descales[g * 2] = ncnn::float16_to_float32(ptr[0] | (ptr[1] << 8));
+                    descales[g * 2 + 1] = ncnn::float16_to_float32(ptr[2] | (ptr[3] << 8));
+                    repack_q4_k_scales(ptr + 4, scales.data() + g * 16);
+                    for (int k = 0; k < 128; k += 32)
+                        repack_q4(ptr + 16 + k, outptr + k, 32, 0);
+                }
+                else if (t.type == gguf_tensor_q6_k)
+                {
+                    descales[g] = ncnn::float16_to_float32(ptr[208] | (ptr[209] << 8));
+                    memcpy(scales.data() + g * 16, ptr + 192, 16);
+                    repack_q6_k(ptr, outptr);
+                }
+                else
+                {
+                    memcpy(scales.data() + g * 2, ptr, 2);
+                    if (t.type == gguf_tensor_q8_0)
+                        memcpy(outptr, ptr + 2, 32);
+                    else
+                        repack_q4(ptr + 2, outptr, 16, 0x88);
+                }
+            }
+            if (fwrite(codes.data(), code_bytes, n, out) != n)
+                return false;
+        }
+    }
+
+    // gemm stores tagged C and embed stores raw bias
     if (!bias.empty())
     {
         if (tagged_bias && fwrite(padding, 1, 4, out) != 4)
@@ -321,8 +491,13 @@ bool GGUFReader::write_tensor_q8_0(const std::string& name, FILE* out, const std
         if (!write_tensor_f32(bias, out))
             return false;
     }
-    const size_t pad = alignSize(descales.size(), 4) - descales.size();
-    return fwrite(descales.data(), 1, descales.size(), out) == descales.size() && fwrite(padding, 1, pad, out) == pad;
+    if (!descales.empty())
+        fwrite_weight_data_little_endian(descales, out);
+    if (scales.empty())
+        return true;
+
+    const size_t pad = alignSize(scales.size(), 4) - scales.size();
+    return fwrite(scales.data(), 1, scales.size(), out) == scales.size() && fwrite(padding, 1, pad, out) == pad;
 }
 
 struct TensorNames
@@ -416,8 +591,8 @@ static bool match_mapping(const GGUFReader& gguf, const ncnn::Net& net, const ch
         }
 
         if (k <= 0 || n > INT_MAX / k
-                || !gguf.match_tensor(it->second.weight, n ? gguf_tensor_q8_0 : gguf_tensor_f32, k, n)
-                || (bias_size ? !gguf.match_tensor(it->second.bias, gguf_tensor_f32, bias_size, 0) : !it->second.bias.empty()))
+                || !gguf.match_tensor(it->second.weight, k, n)
+                || (bias_size ? !gguf.match_tensor(it->second.bias, bias_size, 0) : !it->second.bias.empty()))
         {
             fprintf(stderr, "missing or mismatched tensor for %s\n", layer->name.c_str());
             return false;
@@ -441,12 +616,12 @@ static bool write_graph(const GGUFReader& gguf, ModelWriter& net, const std::vec
         {
             ncnn::Gemm* op = (ncnn::Gemm*)layer;
             op->transB = 1;
-            op->quantize_term = 900;
+            op->quantize_term = gguf.quantize_term(tensor_names[i].weight);
         }
         else if (layer->type == "Embed")
         {
             ncnn::Embed* op = (ncnn::Embed*)layer;
-            op->quantize_term = 900;
+            op->quantize_term = gguf.quantize_term(tensor_names[i].weight);
         }
     }
 
@@ -466,7 +641,7 @@ static bool write_graph(const GGUFReader& gguf, ModelWriter& net, const std::vec
             if (!gguf.write_tensor_f32(names.weight, bin.fp))
                 return false;
         }
-        else if (!gguf.write_tensor_q8_0(names.weight, bin.fp, names.bias, layer->type == "Gemm"))
+        else if (!gguf.write_matrix(names.weight, bin.fp, names.bias, layer->type == "Gemm"))
             return false;
     }
 

@@ -187,7 +187,12 @@ static void pack_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT, Mat&
     }
 }
 
-static void dequantize_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j, int max_jj, int k, int max_kk, int block_size)
+#if __riscv_vector && defined(__SPACEMIT_COMPILER) && !defined(__clang__)
+// workaround gcc miscompilation of inlined tail columns on spacemit x60
+__attribute__((noinline))
+#endif
+static void
+dequantize_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT_tile, int j, int max_jj, int k, int max_kk, int block_size)
 {
     const int k_end = k + max_kk;
     const int g0 = k / block_size;
@@ -200,7 +205,7 @@ static void dequantize_B_tile_int8s(const Mat& B, const Mat& B_descales, Mat& BT
     {
         const unsigned char* pB = B.row<const unsigned char>(j + jj);
         const float* pB_descales = B_descales.row(j + jj);
-        const size_t vl16 = __riscv_vsetvl_e8m1(16);
+        const size_t vl16 = 16;
 
         for (int g = g0; g < g_end; g++)
         {

@@ -119,7 +119,7 @@ For Gemm layers, ncnn2int8 uses `<layer_name>_param_0` scales for constant A and
 
 ## Block quantized Gemm and MultiHeadAttention
 
-LLM-oriented `Gemm` and `MultiHeadAttention` block quantization is separate from the post training int8 flow above. The 4-bit and 6-bit modes are weight-only: they store weights as signed int4/int6 blocks and keep activation/output in fp32. The 8-bit CPU mode is dynamic W8A8 per-block: it stores constant weights as signed int8, dynamically quantizes each fp32 activation row and block to signed int8 for every forward, accumulates int8 dot products in int32, applies the activation and weight descales at each block boundary, and produces fp32 output. The 8-bit mode has no W8A32 compatibility path.
+LLM-oriented `Gemm` and `MultiHeadAttention` block quantization is separate from the post training int8 flow above. By default, the 4-bit and 6-bit modes store signed int4/int6 blocks and keep activations and output in fp32. For 4-bit weights, pass `act=int8` to `ncnnllm2int` to quantize activations dynamically per row and block. The 8-bit CPU mode is dynamic W8A8 per-block: it stores constant weights as signed int8, dynamically quantizes each fp32 activation row and block to signed int8 for every forward, accumulates int8 dot products in int32, applies the activation and weight descales at each block boundary, and produces fp32 output. The 8-bit mode has no W8A32 compatibility path.
 
 The workflow is similar to `ncnn2table` and `ncnn2int8`:
 
@@ -128,7 +128,7 @@ The workflow is similar to `ncnn2table` and `ncnn2int8`:
 ./ncnnllm2int in.param in.bin out.param out.bin model.llm.table
 ```
 
-method can be minmax,mseclip,awq,gptq. bits can be 4,6,8. `bits=4` and `bits=6` select weight-only execution, while `bits=8` selects dynamic W8A8 per-block execution on CPU. block can be 32,64,128. thread is the CPU thread count.
+method can be minmax,mseclip,awq,gptq. bits can be 4,6,8. `bits=8` selects dynamic W8A8 per-block execution on CPU. block can be 32,64,128. thread is the CPU thread count.
 
 awq and gptq need calibration data, same as npy calibration in ncnn2table.
 
@@ -167,13 +167,16 @@ gemm_name_param_1 bits=4 block=128 method=gptq qweight=gemm.qweight scale0 scale
 
 The table is text and may be edited before conversion. Missing `Gemm` rows are skipped. `MultiHeadAttention` q/k/v/out rows must exist together. Unused rows are rejected and at least one layer must be quantized.
 
-The generated layer `quantize_term` is `bits * 100 + input_scale * 10 + block_code`, and block_code 0/1/2 means block 32/64/128.
+The generated layer `quantize_term` is `bits * 100 + w4a8 * 20 + input_scale * 10 + block_code`. Block codes 0, 1 and 2 select 32, 64 and 128 weights. Only 4-bit weights allow `w4a8=1`. Dynamic W4A8 keeps the same packed weight file.
 
 For quick conversion without saving a table, `ncnnllm2int` can still compute scales directly:
 
 ```shell
 ./ncnnllm2int in.param in.bin out.param out.bin method=minmax bits=6 block=64
+./ncnnllm2int in.param in.bin w4a8.param w4a8.bin bits=4 block=64 act=int8
 ```
+
+For table-driven conversion, append `act=int8` after the table name to enable W4A8 for its 4-bit rows. This also works with AWQ input scales and GPTQ packed weights. `Gemm` supports dynamic W4A8 on CPU and Vulkan. `MultiHeadAttention` applies it to the four CPU projections. Set `net.opt.use_int8_inference = false` before loading a W4A8 model to use floating-point activations.
 
 This format is signed symmetric scale-only. Zero point is not used.
 
@@ -183,13 +186,14 @@ Build with `NCNN_WEIGHT_QUANT=ON` and `NCNN_BUILD_TOOLS=ON`. Use `NCNN_VULKAN=ON
 
 `ncnnllm2table`, `ncnnllm2int`, `ncnndit2table` and `ncnndit2int` take ncnn models as input. GGUF and ComfyUI checkpoints have their own import commands.
 
-### Quantize an ncnn model to Q8_0
+### Quantize an ncnn model to Q4_0 or Q8_0
 
 ```shell
-./ncnnllm2int in.param in.bin out.param out.bin format=q8_0
+./ncnnllm2int in.param in.bin q4.param q4.bin format=q4_0
+./ncnnllm2int in.param in.bin q8.param q8.bin format=q8_0
 ```
 
-This converts floating-point `Gemm` layers with dynamic A and constant B and floating-point `Embed` tables to mode 900. Each row must have a multiple of 32 weights. The converter skips incompatible layers and reports an error if no layer was converted. Both B layouts are accepted. Choose `method=minmax` (default) or `method=mseclip`. Q8_0 uses a little-endian FP16 multiplier per 32 weights and takes no calibration table. Conversion fails if a multiplier overflows FP16. The existing `bits=8 block=32` command still produces mode 800 with FP32 divisors.
+This converts floating-point `Gemm` layers with dynamic A and constant B and floating-point `Embed` tables to mode 903 (Q4_0) or 900 (Q8_0). Each row must have a multiple of 32 weights. The converter skips incompatible layers and reports an error if no layer was converted. Both B layouts are accepted. Choose `method=minmax` (default) or `method=mseclip`. Both formats use a little-endian FP16 multiplier per 32 weights and take no calibration table. Q4_0 minmax maps the first value of largest magnitude to -8. The multiplier may be negative. Conversion fails if a multiplier overflows FP16. The existing `bits=8 block=32` command still produces mode 800 with FP32 divisors.
 
 ### Import GGUF tensors using a custom graph
 
@@ -205,7 +209,20 @@ gemm_0 blk.0.attn_q.weight blk.0.attn_q.bias
 gemm_1 blk.0.attn_k.weight blk.0.attn_k.bias
 ```
 
-Map every weighted layer in the template. `Gemm` and `Embed` use Q8_0 matrices. Affine `RMSNorm` and optional vector biases use F32. The template supplies the graph structure, dimensions and operator parameters. Other tensors in the GGUF file are ignored. To reuse tied weights, map the embedding and output layers to the same tensor in their respective graphs.
+Map every weighted layer in the template. The converter reads the type of each mapped matrix independently. A Q4_K_M file can combine Q4_K and Q6_K in the same graph. F32, F16 and BF16 matrices retain their original storage precision. A file containing other mapped types such as Q4_1 or Q5_K requires additional format support.
+
+| GGUF matrix | ncnn mode | Weights per full block | GGUF bytes | ncnn bytes |
+| --- | --- | --- | --- | --- |
+| Q4_0 | 903 | 32 | 18 | 18 |
+| Q8_0 | 900 | 32 | 34 | 34 |
+| Q4_K | 904 | 256 | 144 | 152 |
+| Q6_K | 905 | 256 | 210 | 212 |
+
+`Gemm` and `Embed` share the same [packed weight layout](../developer-guide/operators.md#gemm). The converter packs integer codes in K order without requantization. Q4_0 and Q8_0 keep their FP16 multipliers. For Q4_K and Q6_K, the converter expands the block multipliers to FP32 and stores the subblock coefficients in a separate byte array. The table excludes alignment padding at the end of each array.
+
+GGUF input requires complete blocks in each row. Native ncnn models can end a row with a partial block when K is a multiple of 32 for Q4_K or 16 for Q6_K. The last block keeps its FP32 multipliers and stores only the remaining codes and coefficients.
+
+Affine `RMSNorm` and optional vector biases use F32. The template supplies the graph structure, dimensions and operator parameters. Other tensors in the GGUF file are ignored. To reuse tied weights, map the embedding and output layers to the same tensor in their respective graphs.
 
 #### Benchmark LLM templates
 
@@ -222,7 +239,7 @@ python3 examples/quantize/gguf_llm.py "${model}_decoder.ncnn.param" "${model}_pr
 
 Use `--tied` when the output projection uses `token_embd.weight`. With these bias-free templates the two generated weight files are identical. Load both graphs with `qwen3.embed.ncnn.bin` to share file-backed pages through `Net::opt.use_mapped_model_loading`. Omit `--tied` when the checkpoint has a separate `output.weight`. For TinyLlama GGUF with adjacent Q/K rotary pairs, use `--interleaved` to set `RotaryEmbed` in the generated decoder template.
 
-Set `Net::opt.use_int8_inference` before loading the model to select dynamic K32 activation quantization or floating-point activations. `Embed` decodes the requested rows on CPU.
+Set `net.opt.use_int8_inference` before loading the model. When enabled, Q4_0 and Q8_0 quantize activations in groups of 32 on CPU and Vulkan. Q4_K and Q6_K quantize activations in groups of up to 256 on CPU and use floating-point activations on Vulkan. Disabling this option selects floating-point activations for all four types. `Embed` decodes just the requested rows on CPU.
 
 ### Quantize an ncnn DiT model
 
@@ -251,7 +268,7 @@ gemm_1 bits=4 block=64 convrot=0 method=minmax N=3840 K=3840
 gemm_2 keep
 ```
 
-### ComfyUI ConvRot INT8
+### ComfyUI ConvRot INT8 and W4A8
 
 ```shell
 ./ncnncomfy2int8 in.param in.bin checkpoint.safetensors out.param out.bin mapping.txt
@@ -268,7 +285,9 @@ gemm_2 block.qkv 2048
 
 Unmapped layers keep their weights from `in.bin`. Pass `-` in its place when the mapping supplies all weights. Use `storage=fp16` or `storage=bf16` to change the precision of tagged floating-point weights. The default is `storage=fp32`.
 
-The converter preserves the INT8 weights and scales. For ConvRot the runtime rotates the activation along K before the matrix multiplication. The floating-point fallback uses the same rotation and compressed weights.
+The converter reads each module's `.comfy_quant` metadata and supports `int8_tensorwise` and `asym_w4a8_int8`. For W4A8 it imports packed `.weight` codes, FP32 `.weight_s_channel`, FP8 E4M3 or FP32 `.weight_s_rel`, and an optional 16-entry `.weight_codebook`. Without a codebook, code `q` maps to `q - 8`. The defaults are `convrot_groupsize=256` and `group_size=16`. The converter rejects checkpoints with a per-group additive `.weight_correction`, which modes 906 and 907 cannot represent.
+
+The runtime rotates each input row along K. It reconstructs INT8 weights from the codebook and relative scale as needed, keeping the weights packed in memory. Mode 906 uses dynamic per-row INT8 activations on CPU and on Vulkan devices with an accelerated INT8 dot product or cooperative matrix. Other Vulkan devices use floating-point activations. Set `net.opt.use_int8_inference = false` to use floating-point activations explicitly. Checkpoints with `full_precision_matrix_mult=true` select mode 907 and always use floating-point activations.
 
 For Z-Image-Turbo, generate the mapping from the matching transformer graph. The example accepts `context_refiner`, `noise_refiner` and `layers`.
 
