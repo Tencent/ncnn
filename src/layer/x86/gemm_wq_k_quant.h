@@ -350,11 +350,12 @@ static void gemm_transB_k_quant_int8(const Mat& A_int8, const Mat& A_descales, c
                         memcpy(&v, b + t, 4);
                         __m256i _a = _mm256_loadu_si256((const __m256i*)(pA + t * 8));
                         __m256i _b = _mm256_set1_epi32(v);
-#if __AVXVNNI__ || __AVX512VNNI__
+                        // avoid vs2019 internal compiler error with 128-bit and 256-bit avx512 vnni
+#if (__AVXVNNI__ || __AVX512VNNI__) && !(__AVX512VNNI__ && defined(_MSC_VER) && _MSC_VER < 1932)
                         _dot = _mm256_comp_dpbusd_epi32(_dot, _b, _a);
 #else
                         _dot = _mm256_add_epi32(_dot, _mm256_madd_epi16(_mm256_maddubs_epi16(_b, _a), _mm256_set1_epi16(1)));
-#endif // __AVXVNNI__ || __AVX512VNNI__
+#endif
                     }
                     const int* sums = A_sums.row<const int>(i) + (k + kk) / 32 * 8;
                     __m256i _asum = _mm256_loadu_si256((const __m256i*)sums);
@@ -391,11 +392,11 @@ static void gemm_transB_k_quant_int8(const Mat& A_int8, const Mat& A_descales, c
                         memcpy(&v, b + t, 4);
                         __m256i _a = _mm256_loadu_si256((const __m256i*)(pA + t * 8));
                         __m256i _b = _mm256_set1_epi32(v);
-#if __AVXVNNI__ || __AVX512VNNI__
+#if (__AVXVNNI__ || __AVX512VNNI__) && !(__AVX512VNNI__ && defined(_MSC_VER) && _MSC_VER < 1932)
                         _dot = _mm256_comp_dpbusd_epi32(_dot, _b, _a);
 #else
                         _dot = _mm256_add_epi32(_dot, _mm256_madd_epi16(_mm256_maddubs_epi16(_b, _a), _mm256_set1_epi16(1)));
-#endif // __AVXVNNI__ || __AVX512VNNI__
+#endif
                     }
                     const int* sums = A_sums.row<const int>(i) + (k + kk) / 16 * 8;
                     __m256i _asum = _mm256_loadu_si256((const __m256i*)sums);
@@ -447,11 +448,11 @@ static void gemm_transB_k_quant_int8(const Mat& A_int8, const Mat& A_descales, c
                         memcpy(&v, b + t, 4);
                         __m128i _a = _mm_loadu_si128((const __m128i*)(pA + t * 4));
                         __m128i _b = _mm_set1_epi32(v);
-#if __AVXVNNI__ || __AVX512VNNI__
+#if (__AVXVNNI__ || __AVX512VNNI__) && !(__AVX512VNNI__ && defined(_MSC_VER) && _MSC_VER < 1932)
                         _dot = _mm_comp_dpbusd_epi32(_dot, _b, _a);
 #else
                         _dot = _mm_add_epi32(_dot, _mm_madd_epi16(_mm_maddubs_epi16(_b, _a), _mm_set1_epi16(1)));
-#endif // __AVXVNNI__ || __AVX512VNNI__
+#endif
                     }
                     const int* sums = A_sums.row<const int>(i) + (k + kk) / 32 * 4;
                     __m128i _asum = _mm_loadu_si128((const __m128i*)sums);
@@ -488,11 +489,11 @@ static void gemm_transB_k_quant_int8(const Mat& A_int8, const Mat& A_descales, c
                         memcpy(&v, b + t, 4);
                         __m128i _a = _mm_loadu_si128((const __m128i*)(pA + t * 4));
                         __m128i _b = _mm_set1_epi32(v);
-#if __AVXVNNI__ || __AVX512VNNI__
+#if (__AVXVNNI__ || __AVX512VNNI__) && !(__AVX512VNNI__ && defined(_MSC_VER) && _MSC_VER < 1932)
                         _dot = _mm_comp_dpbusd_epi32(_dot, _b, _a);
 #else
                         _dot = _mm_add_epi32(_dot, _mm_madd_epi16(_mm_maddubs_epi16(_b, _a), _mm_set1_epi16(1)));
-#endif // __AVXVNNI__ || __AVX512VNNI__
+#endif
                     }
                     const int* sums = A_sums.row<const int>(i) + (k + kk) / 16 * 4;
                     __m128i _asum = _mm_loadu_si128((const __m128i*)sums);
