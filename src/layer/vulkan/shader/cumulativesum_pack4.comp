@@ -1,0 +1,144 @@
+// Copyright 2026 Futz12 <pchar.cn>
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
+
+layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int axis;
+    int scan_size;
+    int scan_stride;
+    int lines_per_channel;
+    int cstep;
+    int lines;
+    int parallel;
+} p;
+
+shared vec4 partials[2][128];
+
+void main()
+{
+    const int line = p.parallel == 0 ? int(gl_GlobalInvocationID.x) : int(gl_WorkGroupID.y);
+    if (line >= p.lines)
+        return;
+
+    int base = line;
+    if (p.axis != 0)
+    {
+        const int q = line / p.lines_per_channel;
+        const int r = line % p.lines_per_channel;
+        base = q * p.cstep + r / p.scan_stride * p.scan_size * p.scan_stride + r % p.scan_stride;
+    }
+
+    vec4 sum = vec4(0.f);
+    if (p.parallel == 0)
+    {
+        for (int i = 0; i < p.scan_size; i++)
+        {
+            const int index = base + i * p.scan_stride;
+            vec4 v = vec4(buffer_ld4(bottom_top_blob_data, index));
+            if (p.axis == 0)
+            {
+                v.x += sum.w;
+                v.y += v.x;
+                v.z += v.y;
+                v.w += v.z;
+                sum = v;
+            }
+            else
+            {
+                sum += v;
+            }
+            buffer_st4(bottom_top_blob_data, index, afpvec4(sum));
+        }
+        return;
+    }
+
+    // Carry the last prefix of each tile into the next tile in fp32.
+    const int block_size = partials[0].length();
+    int tid = int(gl_LocalInvocationID.x);
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    // Order complete subgroups by subgroup id, independent of local invocation order.
+    const bool full_subgroups = gl_NumSubgroups * gl_SubgroupSize == block_size;
+    if (full_subgroups)
+        tid = int(gl_SubgroupID * gl_SubgroupSize + gl_SubgroupInvocationID);
+    int slot = 0;
+#endif
+
+    for (int i = 0; i < p.scan_size; i += block_size)
+    {
+        const int index = base + (i + tid) * p.scan_stride;
+        vec4 v = vec4(0.f);
+        if (i + tid < p.scan_size)
+            v = vec4(buffer_ld4(bottom_top_blob_data, index));
+
+        // On the packed axis each thread contributes the sum of its four lanes.
+        if (p.axis == 0)
+        {
+            v.y += v.x;
+            v.z += v.y;
+            v.w += v.z;
+        }
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+        if (full_subgroups)
+        {
+            if (p.axis == 0)
+                v += subgroupExclusiveAdd(v.w);
+            else
+                v = subgroupInclusiveAdd(v);
+
+            // Alternate slots so the next tile can start without a second barrier.
+            if (gl_SubgroupInvocationID + 1 == gl_SubgroupSize)
+                partials[slot][gl_SubgroupID] = p.axis == 0 ? v.wwww : v;
+            barrier();
+
+            vec4 total = vec4(0.f);
+            for (uint j = 0; j < gl_NumSubgroups; j++)
+            {
+                if (j == gl_SubgroupID)
+                    v += total;
+                total += partials[slot][j];
+            }
+            slot = 1 - slot;
+
+            if (i + tid < p.scan_size)
+                buffer_st4(bottom_top_blob_data, index, afpvec4(sum + v));
+            sum += total;
+            continue;
+        }
+#endif
+
+        vec4 total = p.axis == 0 ? v.wwww : v;
+        partials[0][tid] = total;
+        barrier();
+
+        int pass = 0;
+        for (int offset = 1; offset < block_size; offset *= 2)
+        {
+            if (tid >= offset)
+                total += partials[pass][tid - offset];
+            pass = 1 - pass;
+            partials[pass][tid] = total;
+            barrier();
+        }
+
+        if (p.axis != 0)
+            v = total;
+        else if (tid > 0)
+            v += partials[pass][tid - 1];
+
+        if (i + tid < p.scan_size)
+            buffer_st4(bottom_top_blob_data, index, afpvec4(sum + v));
+
+        sum += partials[pass][block_size - 1];
+        barrier();
+    }
+}
