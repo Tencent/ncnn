@@ -5,6 +5,7 @@
 
 #include "layer_type.h"
 
+#include <float.h>
 #include <limits.h>
 
 static int test_multiheadattention(const ncnn::Mat& q, const ncnn::Mat& k, const ncnn::Mat& v, int embed_dim, int num_heads, int attn_mask)
@@ -314,6 +315,90 @@ static int test_multiheadattention_mask()
            || test_multiheadattention_mask_layout(shared_scalar_packed_rows);
 }
 
+// A masked head contributes zero before the output projection. Swap the
+// two heads and add a bias to detect accidental clearing of the final row.
+static int test_multiheadattention_masked_rows(int int8_scale_term, bool per_head)
+{
+    const int dim = 16;
+    ncnn::ParamDict pd;
+    pd.set(0, dim);
+    pd.set(1, 2);
+    pd.set(2, dim * dim);
+    pd.set(5, 1);
+    pd.set(18, int8_scale_term);
+
+    std::vector<ncnn::Mat> weights(int8_scale_term ? 12 : 8);
+    for (int p = 0; p < 4; p++)
+    {
+        ncnn::Mat w(dim * dim, (size_t)(int8_scale_term ? 1 : 4));
+        memset(w.data, 0, dim * dim * w.elemsize);
+        for (int j = 0; j < dim; j++)
+        {
+            const int k = j * dim + (p == 3 ? (j + dim / 2) % dim : j);
+            if (int8_scale_term)
+                ((signed char*)w)[k] = 127;
+            else
+                w[k] = 1.f;
+        }
+        weights[2 * p] = w;
+        weights[2 * p + 1].create(dim);
+        weights[2 * p + 1].fill(p == 3 ? 0.125f : 0.f);
+        if (int8_scale_term)
+        {
+            weights[8 + p].create(p == 3 ? 1 : dim);
+            weights[8 + p].fill(127.f);
+        }
+    }
+
+    ncnn::Mat x(dim, 5);
+    x.fill(1.f);
+    ncnn::Mat mask = per_head ? ncnn::Mat(5, 5, 2) : ncnn::Mat(5, 5);
+    mask.fill(-INFINITY);
+    for (int q = 0; q < mask.c; q++)
+    {
+        ncnn::Mat m = mask.channel(q);
+        if (q == 0)
+            m.row(1)[1] = 0.f;
+        m.row(2)[0] = -FLT_MAX;
+        m.row_range(3, 1).fill(-10000.f);
+    }
+
+    ncnn::Mat expected(dim, 5);
+    expected.fill(1.125f);
+    expected.row_range(0, 1).fill(0.125f);
+    expected.row_range(4, 1).fill(0.125f);
+    if (per_head)
+    {
+        for (int j = 0; j < dim / 2; j++)
+            expected.row(1)[j] = 0.125f;
+    }
+
+    std::vector<ncnn::Mat> inputs(2);
+    inputs[0] = x;
+    inputs[1] = mask;
+    std::vector<ncnn::Mat> outputs;
+    const int typeindex = ncnn::layer_to_index("MultiHeadAttention");
+    int ret = test_layer_naive(typeindex, pd, weights, inputs, 1, outputs, 0);
+    if (ret == 0)
+        ret = CompareMat(expected, outputs[0], 0.0001f);
+
+    ncnn::Option opt;
+    opt.use_packing_layout = false;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+    outputs.clear();
+    if (ret == 0)
+        ret = test_layer_cpu(typeindex, pd, weights, opt, inputs, 1, outputs, std::vector<ncnn::Mat>(), 0);
+    if (ret == 0)
+        ret = CompareMat(expected, outputs[0], 0.0001f);
+    if (ret != 0)
+        fprintf(stderr, "test_multiheadattention_masked_rows failed int8_scale_term=%d per_head=%d\n", int8_scale_term, per_head);
+    return ret;
+}
+
 int main()
 {
     SRAND(7767517);
@@ -323,6 +408,12 @@ int main()
            || test_multiheadattention_1()
            || test_multiheadattention_2()
            || test_multiheadattention_mask()
+           || test_multiheadattention_masked_rows(0, false)
+           || test_multiheadattention_masked_rows(0, true)
+#if NCNN_INT8
+           || test_multiheadattention_masked_rows(2, false)
+           || test_multiheadattention_masked_rows(2, true)
+#endif // NCNN_INT8
 #if NCNN_VALIDATION
            || test_multiheadattention_load_param()
 #endif // NCNN_VALIDATION

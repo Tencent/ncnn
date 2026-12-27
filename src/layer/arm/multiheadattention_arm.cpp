@@ -743,7 +743,8 @@ int MultiHeadAttention_arm::create_pipeline(const Option& _opt)
         v_weight_data.release();
         v_bias_data.release();
         out_weight_data.release();
-        out_bias_data.release();
+        if (!attn_mask || !int8_scale_term)
+            out_bias_data.release();
     }
 
     return 0;
@@ -1019,6 +1020,10 @@ int MultiHeadAttention_arm::forward(const std::vector<Mat>& bottom_blobs, std::v
         k_affine.release();
     }
 
+    std::vector<int> masked_rows;
+    if (attn_mask)
+        prepare_masked_rows(qk_cross, masked_rows);
+
     int retqk = qk_softmax->forward_inplace(qk_cross, opt);
     if (retqk != 0)
         return retqk;
@@ -1075,11 +1080,10 @@ int MultiHeadAttention_arm::forward(const std::vector<Mat>& bottom_blobs, std::v
         v_affine.release();
     }
 
-    int reto = o_gemm->forward(qkv_cross, top_blobs[0], opt_wq);
-    if (reto != 0)
-        return reto;
+    if (!masked_rows.empty())
+        return project_masked_heads(o_gemm, qkv_cross, top_blobs[0], masked_rows, opt_wq);
 
-    return 0;
+    return o_gemm->forward(qkv_cross, top_blobs[0], opt_wq);
 }
 
 } // namespace ncnn
