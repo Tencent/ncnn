@@ -90,6 +90,122 @@ int SDPA::create_or_grow_kvcache(const Mat& cache, Mat& new_cache, int new_seqle
     return 0;
 }
 
+// Use a bit test so -inf remains distinct from -FLT_MAX with fast-math.
+static inline bool sdpa_all_negative_infinity(const unsigned char* row, int size, size_t elemsize)
+{
+    if (elemsize == 4u)
+    {
+        unsigned int bits;
+        memcpy(&bits, row, sizeof(bits));
+        if (bits != 0xff800000u)
+            return false;
+    }
+    else
+    {
+        // BF16 inputs use fp32 scores. The only 16-bit score format is fp16.
+        unsigned short bits;
+        memcpy(&bits, row, sizeof(bits));
+        if (bits != 0xfc00u)
+            return false;
+    }
+
+    return memcmp(row, row + elemsize, (size_t)(size - 1) * elemsize) == 0;
+}
+
+static void sdpa_softmax(Mat& scores)
+{
+    const int size = scores.w;
+    for (int i = 0; i < scores.h; i++)
+    {
+        float* ptr = scores.row(i);
+        float max = -FLT_MAX;
+        for (int j = 0; j < size; j++)
+        {
+            max = std::max(max, ptr[j]);
+        }
+
+        // A query with no visible keys contributes zero.
+        if (max == -FLT_MAX && sdpa_all_negative_infinity((const unsigned char*)ptr, size, sizeof(float)))
+        {
+            memset(ptr, 0, (size_t)size * sizeof(float));
+            continue;
+        }
+
+        float sum = 0.f;
+        for (int j = 0; j < size; j++)
+        {
+            ptr[j] = expf(ptr[j] - max);
+            sum += ptr[j];
+        }
+
+        for (int j = 0; j < size; j++)
+        {
+            ptr[j] /= sum;
+        }
+    }
+}
+
+// GEMM-based SDPA uses the regular Softmax layer. Give it finite scores on
+// fully masked rows, and remember which outputs to clear after multiplying by V.
+// Clearing the weights earlier would give INT8 GEMM a zero quantization range.
+void SDPA::prepare_masked_rows(Mat& scores, const Mat& mask, std::vector<int>& masked_rows)
+{
+    const size_t elemsize = scores.elemsize;
+    const size_t row_bytes = (size_t)scores.w * elemsize;
+    for (int q = 0; q < scores.c; q++)
+    {
+        Mat head = scores.channel(q);
+        for (int i = 0; i < scores.h; i++)
+        {
+            unsigned char* row = head.row<unsigned char>(i);
+            if (!sdpa_all_negative_infinity(row, scores.w, elemsize))
+                continue;
+
+            // GEMM computes scale * (QK + mask / scale). A finite bias such
+            // as -FLT_MAX can overflow in the intermediate division. At
+            // this magnitude the bias dominates the scores.
+            if (mask.w == scores.w && mask.h == scores.h)
+            {
+                const Mat m = mask.channel(mask.c > 1 ? q : 0);
+                if (mask.elemsize == elemsize)
+                {
+                    const unsigned char* bias = m.row<const unsigned char>(i);
+                    if (memcmp(bias, row, row_bytes) != 0)
+                    {
+                        memcpy(row, bias, row_bytes);
+                        continue;
+                    }
+                }
+#if NCNN_BF16
+                else if (mask.elemsize == 2u && elemsize == 4u)
+                {
+                    const unsigned short* bias = m.row<const unsigned short>(i);
+                    float* ptr = head.row(i);
+                    for (int j = 0; j < scores.w; j++)
+                        ptr[j] = bfloat16_to_float32(bias[j]);
+
+                    if (!sdpa_all_negative_infinity(row, scores.w, elemsize))
+                        continue;
+                }
+#endif
+            }
+
+            memset(row, 0, row_bytes);
+            masked_rows.push_back(q * scores.h + i);
+        }
+    }
+}
+
+void SDPA::zero_masked_rows(Mat& output, const std::vector<int>& masked_rows)
+{
+    for (size_t k = 0; k < masked_rows.size(); k++)
+    {
+        const int q = masked_rows[k] / output.h;
+        const int i = masked_rows[k] % output.h;
+        memset(output.channel(q).row<unsigned char>(i), 0, (size_t)output.w * output.elemsize);
+    }
+}
+
 // refers to https://pytorch.org/docs/stable/generated/torch.nn.functional.scaled_dot_product_attention.html
 int SDPA::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
@@ -214,28 +330,7 @@ int SDPA::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_bl
         }
 
         // softmax
-        for (int i = 0; i < src_seqlen; i++)
-        {
-            float* ptr = qk_cross_head.row(i);
-
-            float max = -FLT_MAX;
-            for (int j = 0; j < dst_seqlen; j++)
-            {
-                max = std::max(max, ptr[j]);
-            }
-
-            float sum = 0.f;
-            for (int j = 0; j < dst_seqlen; j++)
-            {
-                ptr[j] = (float)expf(ptr[j] - max);
-                sum += ptr[j];
-            }
-
-            for (int j = 0; j < dst_seqlen; j++)
-            {
-                ptr[j] /= sum;
-            }
-        }
+        sdpa_softmax(qk_cross_head);
 
         // qkv_cross
         {
@@ -309,14 +404,17 @@ static void dynamic_quantize_2d_per_h(const Mat& blob, Mat& blob_int8, Mat& scal
             absmax = std::max(absmax, (float)fabs(ptr[j]));
         }
 
-        scales[i] = absmax == 0.f ? 1.f : 127.f / absmax;
-    }
-
-    for (int i = 0; i < blob_int8.h; i++)
-    {
-        const float* ptr = blob.row(i);
         signed char* outptr = blob_int8.row<signed char>(i);
-        const float scale = scales[i];
+        if (absmax == 0.f)
+        {
+            // Fully masked attention rows have no quantization range.
+            scales[i] = 1.f;
+            memset(outptr, 0, blob_int8.w);
+            continue;
+        }
+
+        const float scale = 127.f / absmax;
+        scales[i] = scale;
 
         for (int j = 0; j < blob_int8.w; j++)
         {
@@ -469,28 +567,7 @@ int SDPA::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
         }
 
         // softmax
-        for (int i = 0; i < src_seqlen; i++)
-        {
-            float* ptr = qk_cross_head.row(i);
-
-            float max = -FLT_MAX;
-            for (int j = 0; j < dst_seqlen; j++)
-            {
-                max = std::max(max, ptr[j]);
-            }
-
-            float sum = 0.f;
-            for (int j = 0; j < dst_seqlen; j++)
-            {
-                ptr[j] = (float)expf(ptr[j] - max);
-                sum += ptr[j];
-            }
-
-            for (int j = 0; j < dst_seqlen; j++)
-            {
-                ptr[j] /= sum;
-            }
-        }
+        sdpa_softmax(qk_cross_head);
 
         // qkv_cross
         {
