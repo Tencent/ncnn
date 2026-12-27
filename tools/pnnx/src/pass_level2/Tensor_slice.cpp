@@ -30,6 +30,41 @@ pnnx.Output             output      1 0 out
 
 REGISTER_GLOBAL_PNNX_GRAPH_REWRITER_PASS(Tensor_slice, 70)
 
+// A one-element vector of Gather indices retains the selected dimension.
+class Tensor_slice_onnx_gather : public GraphRewriterPass
+{
+public:
+    const char* match_pattern_graph() const
+    {
+        return R"PNNXIR(7767517
+3 2
+pnnx.Input              input       0 1 input
+Gather                  op_0        1 1 input out axis=%dim indices=(%index)
+pnnx.Output             output      1 0 out
+)PNNXIR";
+    }
+
+    const char* type_str() const
+    {
+        return "Tensor.slice";
+    }
+
+    void write(Operator* op, const std::map<std::string, Parameter>& captured_params) const
+    {
+        const int index = captured_params.at("index").i;
+        int dim = captured_params.at("dim").i;
+        if (dim < 0)
+            dim += (int)op->inputs[0]->shape.size();
+
+        op->params["dim"] = dim;
+        op->params["start"] = index;
+        op->params["end"] = index == -1 || index == INT_MAX ? INT_MAX : index + 1;
+        op->params["step"] = 1;
+    }
+};
+
+REGISTER_GLOBAL_PNNX_GRAPH_REWRITER_PASS(Tensor_slice_onnx_gather, 70)
+
 class Tensor_slice_onnx : public GraphRewriterPass
 {
 public:
