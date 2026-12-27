@@ -56,62 +56,38 @@ static int test_sdpa(const ncnn::Mat& q, const ncnn::Mat& k, const ncnn::Mat& v,
     return ret;
 }
 
-// With left padding, a causal mask can hide every key of a query. Check the
-// reference directly so an identical error in two backends cannot pass.
+// Check both implementations against explicit outputs, including the case
+// where causal attention and left padding hide every key for a query.
 static int test_sdpa_masked_rows(int int8_scale_term, int per_head)
 {
-    const int seqlen = 5;
-    const int heads = 2;
-    ncnn::Mat query(8, seqlen, heads);
-    ncnn::Mat key(8, seqlen, 1);
-    ncnn::Mat value(4, seqlen, 1);
+    ncnn::Mat query(8, 5, 2);
+    ncnn::Mat key(8, 5, 1);
+    ncnn::Mat value(4, 5, 1);
     query.fill(0.25f);
     key.fill(0.25f);
     value.fill(1.f);
-    for (int j = 0; j < value.w; j++)
-        value.row(0)[j] = -1.f;
+    value.row_range(0, 1).fill(-1.f);
 
-    ncnn::Mat mask;
-    if (per_head)
-        mask.create(seqlen, seqlen, heads);
-    else
-        mask.create(seqlen, seqlen);
-
-    ncnn::Mat expected(4, seqlen, heads);
+    ncnn::Mat mask = per_head ? ncnn::Mat(5, 5, 2) : ncnn::Mat(5, 5);
+    mask.fill(-INFINITY);
     for (int q = 0; q < mask.c; q++)
     {
+        ncnn::Mat m = mask.channel(q);
         const int pad = q + 1;
-        for (int i = 0; i < seqlen; i++)
-        {
-            float* mptr = mask.channel(q).row(i);
-            for (int j = 0; j < seqlen; j++)
-            {
-                if (i == seqlen - 1)
-                    mptr[j] = -10000.f;
-                else if (i == seqlen - 2)
-                    mptr[j] = j == 0 ? -FLT_MAX : -INFINITY;
-                else
-                    mptr[j] = j < pad || j > i ? -INFINITY : 0.f;
-            }
-        }
+        for (int i = pad; i < 3; i++)
+            for (int j = pad; j <= i; j++)
+                m.row(i)[j] = 0.f;
+
+        m.row(3)[0] = -FLT_MAX;           // only key 0 is visible
+        m.row_range(4, 1).fill(-10000.f); // all five keys are visible
     }
 
-    for (int q = 0; q < heads; q++)
+    ncnn::Mat expected(4, 5, 2);
+    for (int q = 0; q < expected.c; q++)
     {
-        const int pad = per_head ? q + 1 : 1;
-        for (int i = 0; i < seqlen; i++)
-        {
-            // The last two queries see only key 0 and all five keys, respectively.
-            float v = i < pad ? 0.f : 1.f;
-            if (i == seqlen - 2)
-                v = -1.f;
-            if (i == seqlen - 1)
-                v = 0.6f;
-
-            float* ptr = expected.channel(q).row(i);
-            for (int j = 0; j < value.w; j++)
-                ptr[j] = v;
-        }
+        const float rows[] = {0.f, per_head && q == 1 ? 0.f : 1.f, 1.f, -1.f, 0.6f};
+        for (int i = 0; i < expected.h; i++)
+            expected.channel(q).row_range(i, 1).fill(rows[i]);
     }
 
     ncnn::ParamDict pd;

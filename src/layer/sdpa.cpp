@@ -90,26 +90,14 @@ int SDPA::create_or_grow_kvcache(const Mat& cache, Mat& new_cache, int new_seqle
     return 0;
 }
 
-// Use a bit test so -inf remains distinct from -FLT_MAX with fast-math.
-static inline bool sdpa_all_negative_infinity(const unsigned char* row, int size, size_t elemsize)
+// Compare the exact bit patterns even with fast-math. Finite biases such as
+// -FLT_MAX are valid scores, even when they are the only visible key.
+static bool sdpa_all_negative_infinity(const unsigned char* row, int size, size_t elemsize, bool bf16 = false)
 {
-    if (elemsize == 4u)
-    {
-        unsigned int bits;
-        memcpy(&bits, row, sizeof(bits));
-        if (bits != 0xff800000u)
-            return false;
-    }
-    else
-    {
-        // BF16 inputs use fp32 scores. The only 16-bit score format is fp16.
-        unsigned short bits;
-        memcpy(&bits, row, sizeof(bits));
-        if (bits != 0xfc00u)
-            return false;
-    }
-
-    return memcmp(row, row + elemsize, (size_t)(size - 1) * elemsize) == 0;
+    const unsigned int neg_inf32 = 0xff800000u;
+    const unsigned short neg_inf16 = bf16 ? 0xff80u : 0xfc00u;
+    const bool first = elemsize == 4u ? memcmp(row, &neg_inf32, 4) == 0 : memcmp(row, &neg_inf16, 2) == 0;
+    return first && memcmp(row, row + elemsize, (size_t)(size - 1) * elemsize) == 0;
 }
 
 static void sdpa_softmax(Mat& scores)
@@ -150,44 +138,38 @@ static void sdpa_softmax(Mat& scores)
 // Clearing the weights earlier would give INT8 GEMM a zero quantization range.
 void SDPA::prepare_masked_rows(Mat& scores, const Mat& mask, std::vector<int>& masked_rows)
 {
-    const size_t elemsize = scores.elemsize;
-    const size_t row_bytes = (size_t)scores.w * elemsize;
+    if (mask.empty())
+        return;
+
+    const size_t row_bytes = (size_t)scores.w * scores.elemsize;
+    const bool bf16_mask = mask.elemsize == 2u && scores.elemsize == 4u;
+    const bool same_shape = mask.w == scores.w && mask.h == scores.h && (mask.elemsize == scores.elemsize || bf16_mask);
     for (int q = 0; q < scores.c; q++)
     {
         Mat head = scores.channel(q);
+        const Mat bias = mask.channel(mask.c > 1 ? q : 0);
         for (int i = 0; i < scores.h; i++)
         {
             unsigned char* row = head.row<unsigned char>(i);
-            if (!sdpa_all_negative_infinity(row, scores.w, elemsize))
+            if (!sdpa_all_negative_infinity(row, scores.w, scores.elemsize))
                 continue;
 
-            // GEMM computes scale * (QK + mask / scale). A finite bias such
-            // as -FLT_MAX can overflow in the intermediate division. At
-            // this magnitude the bias dominates the scores.
-            if (mask.w == scores.w && mask.h == scores.h)
+            // GEMM may overflow a finite bias (e.g. -FLT_MAX) when computing
+            // mask / scale. At this magnitude the bias dominates the logits.
+            if (same_shape && !sdpa_all_negative_infinity(bias.row<const unsigned char>(i), bias.w, bias.elemsize, bf16_mask))
             {
-                const Mat m = mask.channel(mask.c > 1 ? q : 0);
-                if (mask.elemsize == elemsize)
+                if (bf16_mask)
                 {
-                    const unsigned char* bias = m.row<const unsigned char>(i);
-                    if (memcmp(bias, row, row_bytes) != 0)
-                    {
-                        memcpy(row, bias, row_bytes);
-                        continue;
-                    }
-                }
-#if NCNN_BF16
-                else if (mask.elemsize == 2u && elemsize == 4u)
-                {
-                    const unsigned short* bias = m.row<const unsigned short>(i);
+                    const unsigned short* src = bias.row<const unsigned short>(i);
                     float* ptr = head.row(i);
                     for (int j = 0; j < scores.w; j++)
-                        ptr[j] = bfloat16_to_float32(bias[j]);
-
-                    if (!sdpa_all_negative_infinity(row, scores.w, elemsize))
-                        continue;
+                        ptr[j] = bfloat16_to_float32(src[j]);
                 }
-#endif
+                else
+                {
+                    memcpy(row, bias.row<const unsigned char>(i), row_bytes);
+                }
+                continue;
             }
 
             memset(row, 0, row_bytes);
@@ -359,68 +341,48 @@ int SDPA::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_bl
 #if NCNN_INT8
 static inline signed char float2int8(float v)
 {
-    int int32 = static_cast<int>(round(v));
-    if (int32 > 127) return 127;
-    if (int32 < -127) return -127;
-    return (signed char)int32;
+    const int iv = (int)roundf(v);
+    return (signed char)std::max(-127, std::min(127, iv));
 }
 
-static void dynamic_quantize_2d(const Mat& blob, Mat& blob_int8, float& scale)
+// Quantize one row (Q, attention weights) or a whole head (K, V).
+static float dynamic_quantize(const float* ptr, signed char* outptr, size_t w, int h = 1, size_t stride = 0)
 {
+    // Only flatten rows when the source and destination widths agree.
+    if (stride == w)
+    {
+        w *= h;
+        h = 1;
+    }
+
     float absmax = 0.f;
-    for (int i = 0; i < blob_int8.h; i++)
+    for (int i = 0; i < h; i++)
     {
-        const float* ptr = blob.row(i);
-
-        for (int j = 0; j < blob_int8.w; j++)
-        {
-            absmax = std::max(absmax, (float)fabs(ptr[j]));
-        }
+        for (size_t j = 0; j < w; j++)
+            absmax = std::max(absmax, fabsf(ptr[i * stride + j]));
     }
 
-    scale = absmax == 0.f ? 1.f : 127.f / absmax;
-
-    for (int i = 0; i < blob_int8.h; i++)
+    if (absmax == 0.f)
     {
-        const float* ptr = blob.row(i);
-        signed char* outptr = blob_int8.row<signed char>(i);
-
-        for (int j = 0; j < blob_int8.w; j++)
-        {
-            outptr[j] = float2int8(ptr[j] * scale);
-        }
+        // Fully masked attention rows have no quantization range.
+        memset(outptr, 0, w * h);
+        return 1.f;
     }
+
+    const float scale = 127.f / absmax;
+    for (int i = 0; i < h; i++)
+    {
+        for (size_t j = 0; j < w; j++)
+            outptr[i * w + j] = float2int8(ptr[i * stride + j] * scale);
+    }
+
+    return scale;
 }
 
 static void dynamic_quantize_2d_per_h(const Mat& blob, Mat& blob_int8, Mat& scales)
 {
-    for (int i = 0; i < blob_int8.h; i++)
-    {
-        const float* ptr = blob.row(i);
-
-        float absmax = 0.f;
-        for (int j = 0; j < blob_int8.w; j++)
-        {
-            absmax = std::max(absmax, (float)fabs(ptr[j]));
-        }
-
-        signed char* outptr = blob_int8.row<signed char>(i);
-        if (absmax == 0.f)
-        {
-            // Fully masked attention rows have no quantization range.
-            scales[i] = 1.f;
-            memset(outptr, 0, blob_int8.w);
-            continue;
-        }
-
-        const float scale = 127.f / absmax;
-        scales[i] = scale;
-
-        for (int j = 0; j < blob_int8.w; j++)
-        {
-            outptr[j] = float2int8(ptr[j] * scale);
-        }
-    }
+    for (int i = 0; i < blob.h; i++)
+        scales[i] = dynamic_quantize(blob.row(i), blob_int8.row<signed char>(i), blob.w);
 }
 
 int SDPA::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
@@ -524,8 +486,7 @@ int SDPA::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
 
             // dynamic quantize key_head
             Mat key_head_int8 = key_int8.channel(get_omp_thread_num());
-            float key_head_int8_scale;
-            dynamic_quantize_2d(key_head, key_head_int8, key_head_int8_scale);
+            const float key_head_int8_scale = dynamic_quantize(key_head, key_head_int8, embed_dim, dst_seqlen, key_head.w);
 
             for (int i = 0; i < src_seqlen; i++)
             {
@@ -578,8 +539,7 @@ int SDPA::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
 
             // dynamic quantize value_head
             Mat value_head_int8 = value_int8.channel(get_omp_thread_num());
-            float value_head_int8_scale;
-            dynamic_quantize_2d(value_head, value_head_int8, value_head_int8_scale);
+            const float value_head_int8_scale = dynamic_quantize(value_head, value_head_int8, out_embed_dim, dst_seqlen, value_head.w);
 
             for (int i = 0; i < src_seqlen; i++)
             {

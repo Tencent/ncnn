@@ -284,8 +284,7 @@ int SDPA_mips::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
 
     // 2. Softmax
     std::vector<int> masked_rows;
-    if (attn_mask)
-        prepare_masked_rows(qk_cross, attn_mask_blob, masked_rows);
+    prepare_masked_rows(qk_cross, attn_mask_blob, masked_rows);
 
     int retqk = qk_softmax->forward_inplace(qk_cross, opt);
     if (retqk != 0)
@@ -333,9 +332,7 @@ int SDPA_mips::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
 
     value_fp32.release();
 
-    if (!masked_rows.empty())
-        zero_masked_rows(top_blob, masked_rows);
-
+    zero_masked_rows(top_blob, masked_rows);
     return 0;
 }
 
