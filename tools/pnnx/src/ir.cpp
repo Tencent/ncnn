@@ -1020,29 +1020,6 @@ static std::string sanitize_identifier(const std::string& s)
     return ss;
 }
 
-static bool token_is_complex(const std::string& t)
-{
-    // 2.000000e+00+3.000000e+00j
-    if (t[t.size() - 1] != 'j')
-        return false;
-
-    return true;
-}
-
-static bool token_is_literal(const std::string& t)
-{
-    if (t == "float('inf')" || t == "float('-inf')" || t == "float('nan')")
-        return true;
-
-    if (token_is_complex(t))
-        return true;
-
-    std::istringstream iss(t);
-    float f;
-    iss >> std::noskipws >> f;
-    return iss.eof() && !iss.fail();
-}
-
 static std::string float_to_python(float f)
 {
     if (std::isnan(f))
@@ -1054,11 +1031,36 @@ static std::string float_to_python(float f)
 
 static std::string expand_expression(const Operator* op)
 {
-    std::string expr = op->params.at("expr").s;
+    struct typed_expr
+    {
+        enum Type
+        {
+            Other,
+            Literal,
+            FloatLiteral,
+            Size,
+            Scalar
+        };
+
+        std::string expr;
+        Type type;
+
+        Type result_type(Type b = Other) const
+        {
+            if (type == Scalar || b == Scalar)
+                return Scalar;
+            if (type == Size || b == Size)
+                return Size;
+            return Other;
+        }
+    };
+
+    const std::string& expr = op->params.at("expr").s;
 
     // split into tokens
-    std::vector<std::string> tokens;
+    std::vector<typed_expr> tokens;
     {
+        int int_depth = 0;
         std::string t;
         for (size_t i = 0; i < expr.size(); i++)
         {
@@ -1067,16 +1069,21 @@ static std::string expand_expression(const Operator* op)
             if (ch == '[') // list
             {
                 t += ch;
-                tokens.push_back(t);
+                tokens.push_back({t, typed_expr::Other});
                 t.clear();
             }
             else if (ch == '(' || ch == ')' || ch == ',' || ch == ']')
             {
                 if (!t.empty())
-                {
-                    tokens.push_back(t);
-                    t.clear();
-                }
+                    tokens.push_back({t, int_depth && t == "size" ? typed_expr::Size : typed_expr::Other});
+
+                // track sizes in the current integer cast only
+                if (ch == '(' && (t == "int" || int_depth))
+                    int_depth++;
+                if (ch == ')' && int_depth)
+                    int_depth--;
+
+                t.clear();
             }
             else
             {
@@ -1086,33 +1093,31 @@ static std::string expand_expression(const Operator* op)
 
         if (!t.empty())
         {
-            tokens.push_back(t);
+            tokens.push_back({t, typed_expr::Other});
         }
     }
 
     // scan and stack
-    std::stack<std::string> exprstack;
+    std::stack<typed_expr> exprstack;
     for (int i = (int)tokens.size() - 1; i >= 0; i--)
     {
-        const std::string& t = tokens[i];
+        const std::string& t = tokens[i].expr;
 
         if (t == "size")
         {
-            std::string a = exprstack.top();
+            typed_expr a = exprstack.top();
             exprstack.pop();
 
             if (exprstack.empty())
             {
-                std::string r = a + ".shape";
-                exprstack.push(r);
+                exprstack.push({a.expr + ".shape", typed_expr::Other});
             }
             else
             {
-                std::string b = exprstack.top();
+                typed_expr b = exprstack.top();
                 exprstack.pop();
 
-                std::string r = a + ".size(" + b + ")";
-                exprstack.push(r);
+                exprstack.push({a.expr + ".size(" + b.expr + ")", tokens[i].type});
             }
         }
         else if (t == "int"
@@ -1150,7 +1155,6 @@ static std::string expand_expression(const Operator* op)
                  || t == "torch.long")
         {
             std::string unaryop = t;
-            if (t == "int") unaryop = ""; // but the explicit int() causes troubles in tracing
             if (t == "abs") unaryop = "torch.abs";
             if (t == "acos") unaryop = "torch.acos";
             if (t == "acosh") unaryop = "torch.acosh";
@@ -1181,11 +1185,24 @@ static std::string expand_expression(const Operator* op)
             if (t == "tanh") unaryop = "torch.tanh";
             if (t == "trunc") unaryop = "torch.trunc";
 
-            std::string a = exprstack.top();
+            typed_expr a = exprstack.top();
             exprstack.pop();
 
-            std::string r = unaryop + "(" + a + ")";
-            exprstack.push(r);
+            if (t == "int")
+            {
+                if (a.type == typed_expr::Scalar)
+                {
+                    exprstack.push({a.expr + ".long()", typed_expr::Other});
+                    continue;
+                }
+
+                // avoid converting traced tensors to python integers
+                if (op->outputs[0]->type != 0 && a.type != typed_expr::Size)
+                    unaryop.clear();
+            }
+
+            std::string r = unaryop + "(" + a.expr + ")";
+            exprstack.push({r, t == "int" ? typed_expr::Other : a.result_type()});
         }
         else if (t == "atan2"
                  || t == "fmod"
@@ -1206,33 +1223,33 @@ static std::string expand_expression(const Operator* op)
             if (t == "pow") binaryop = "torch.pow";
             if (t == "logaddexp") binaryop = "torch.logaddexp";
 
-            std::string a = exprstack.top();
+            typed_expr a = exprstack.top();
             exprstack.pop();
-            std::string b = exprstack.top();
+            typed_expr b = exprstack.top();
             exprstack.pop();
 
             if (t == "max" || t == "min")
             {
-                if (token_is_literal(a))
-                    a = std::string("torch.tensor(") + a + ")";
-                if (token_is_literal(b))
-                    b = std::string("torch.tensor(") + b + ")";
+                if (a.type == typed_expr::Literal || a.type == typed_expr::FloatLiteral)
+                    a.expr = "torch.tensor(" + a.expr + ")";
+                if (b.type == typed_expr::Literal || b.type == typed_expr::FloatLiteral)
+                    b.expr = "torch.tensor(" + b.expr + ")";
             }
 
-            std::string r = binaryop + "(" + a + ", " + b + ")";
-            exprstack.push(r);
+            std::string r = binaryop + "(" + a.expr + ", " + b.expr + ")";
+            exprstack.push({r, a.result_type(b.type)});
         }
         else if (t == "div_floor" || t == "div_trunc")
         {
-            // Keep explicit div rounding separate from the floor_divide operator.
-            std::string a = exprstack.top();
+            // keep explicit div rounding separate from the floor_divide operator
+            typed_expr a = exprstack.top();
             exprstack.pop();
-            std::string b = exprstack.top();
+            typed_expr b = exprstack.top();
             exprstack.pop();
 
             const char* mode = t == "div_floor" ? "floor" : "trunc";
-            std::string r = "torch.div(" + a + ", " + b + ", rounding_mode='" + mode + "')";
-            exprstack.push(r);
+            std::string r = "torch.div(" + a.expr + ", " + b.expr + ", rounding_mode='" + mode + "')";
+            exprstack.push({r, a.result_type(b.type)});
         }
         else if (t == "add"
                  || t == "sub"
@@ -1271,52 +1288,54 @@ static std::string expand_expression(const Operator* op)
             if (t == "gt") binaryop = ">";
             if (t == "ge") binaryop = ">=";
 
-            std::string a = exprstack.top();
+            typed_expr a = exprstack.top();
             exprstack.pop();
-            std::string b = exprstack.top();
+            typed_expr b = exprstack.top();
             exprstack.pop();
 
-            std::string r = std::string("(") + a + " " + binaryop + " " + b + ")";
-            exprstack.push(r);
+            if (t == "mul" || t == "add" || t == "sub")
+            {
+                if (a.type == typed_expr::Size && b.type == typed_expr::FloatLiteral)
+                {
+                    a.expr = "torch.scalar_tensor(" + a.expr + ", dtype=torch.float32)";
+                    a.type = typed_expr::Scalar;
+                }
+                if (b.type == typed_expr::Size && a.type == typed_expr::FloatLiteral)
+                {
+                    b.expr = "torch.scalar_tensor(" + b.expr + ", dtype=torch.float32)";
+                    b.type = typed_expr::Scalar;
+                }
+            }
+
+            std::string r = "(" + a.expr + " " + binaryop + " " + b.expr + ")";
+            exprstack.push({r, a.result_type(b.type)});
         }
         else if (t == "[") // list
         {
-            std::vector<std::string> elements;
+            std::string r = "[";
             while (!exprstack.empty())
             {
-                std::string a = exprstack.top();
+                r += exprstack.top().expr;
                 exprstack.pop();
-
-                elements.push_back(a);
-            }
-
-            std::string r = "[";
-            for (int j = 0; j < (int)elements.size() - 1; j++)
-            {
-                r += elements[j];
-                if (j + 1 != (int)elements.size())
+                if (!exprstack.empty())
                     r += ", ";
-            }
-            if (!elements.empty())
-            {
-                r += elements[elements.size() - 1];
             }
             r += "]";
 
-            exprstack.push(r);
+            exprstack.push({r, typed_expr::Other});
         }
         else if (t[0] == '@')
         {
             int input_index = std::stoi(t.substr(1));
             std::string varid = std::string("v_") + sanitize_identifier(op->inputs[input_index]->name);
-            exprstack.push(varid);
+            exprstack.push({varid, typed_expr::Other});
         }
         else
         {
             // literal
             if (t == "inf" || t == "-inf" || t == "nan")
             {
-                exprstack.push("float('" + t + "')");
+                exprstack.push({"float('" + t + "')", typed_expr::Literal});
             }
             else if (t[t.size() - 1] == 'j')
             {
@@ -1328,25 +1347,27 @@ static std::string expand_expression(const Operator* op)
                     const std::string real = t.substr(0, imag - t.c_str());
                     if (*imag == '+')
                         imag++;
-                    exprstack.push("complex(float('" + real + "'), float('" + std::string(imag, t.c_str() + t.size() - 1 - imag) + "'))");
+                    std::string r = "complex(float('" + real + "'), float('" + std::string(imag, t.c_str() + t.size() - 1 - imag) + "'))";
+                    exprstack.push({r, typed_expr::Other});
                 }
                 else
                 {
                     std::string r = std::string("(") + t + ")";
-                    exprstack.push(r);
+                    exprstack.push({r, typed_expr::Other});
                 }
+            }
+            else if (t[0] == '-' || (t[0] >= '0' && t[0] <= '9'))
+            {
+                exprstack.push({t, t.find_first_of(".eE") == std::string::npos ? typed_expr::Literal : typed_expr::FloatLiteral});
             }
             else
             {
-                exprstack.push(t);
+                exprstack.push({t, typed_expr::Other});
             }
         }
     }
 
-    std::string r = exprstack.top();
-    exprstack.pop();
-
-    return r;
+    return exprstack.top().expr;
 }
 
 static std::string make_slice_expression(const Operator* op)
@@ -1608,6 +1629,11 @@ static std::string make_index_expression(const Operator* op)
     return r.empty() ? "..." : r;
 }
 
+static bool is_module(const Operator* op)
+{
+    return op->type.compare(0, 3, "nn.") == 0 || (op->type.compare(0, 16, "torchvision.ops.") == 0 && op->type[16] >= 'A' && op->type[16] <= 'Z');
+}
+
 int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, const std::vector<std::vector<int64_t> >& input_shapes, const ModelStat& model_stat)
 {
     FILE* pyfp = fopen(pypath.c_str(), "wb");
@@ -1655,7 +1681,7 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, con
     {
         for (const Operator* op : ops)
         {
-            if (op->type.substr(0, 3) != "nn." && op->type.substr(0, 16) != "torchvision.ops.")
+            if (!is_module(op))
                 continue;
 
             fprintf(pyfp, "        self.%s = %s(", sanitize_identifier(op->name).c_str(), op->type.c_str());
@@ -1779,7 +1805,7 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, con
 
         for (const Operator* op : ops)
         {
-            if (op->type.substr(0, 3) != "nn." && op->type.substr(0, 16) != "torchvision.ops.")
+            if (!is_module(op))
                 continue;
 
             if (op->type == "nn.quantized.Conv2d" || op->type == "nn.quantized.Linear")
@@ -2334,7 +2360,7 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, con
                 }
                 fprintf(pyfp, ")\n");
             }
-            else if (op->type.substr(0, 3) == "nn." || op->type.substr(0, 16) == "torchvision.ops.")
+            else if (is_module(op))
             {
                 // self.xxx()
                 for (size_t i = 0; i < op->outputs.size(); i++)

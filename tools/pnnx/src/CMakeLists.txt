@@ -249,6 +249,7 @@ set(pnnx_pass_level2_SRCS
     pass_level2/torch_hann_window.cpp
     pass_level2/torch_imag.cpp
     pass_level2/torch_index_select.cpp
+    pass_level2/torch_isnan.cpp
     pass_level2/torch_le.cpp
     pass_level2/torch_lgamma.cpp
     pass_level2/torch_logical_not.cpp
@@ -325,6 +326,8 @@ set(pnnx_pass_level2_SRCS
 
     pass_level2/torchaudio_F_inverse_spectrogram.cpp
     pass_level2/torchaudio_F_spectrogram.cpp
+    pass_level2/torchvision_RoIAlign.cpp
+    pass_level2/torchvision_deform_conv2d.cpp
 
     pass_level2/nn_ChannelShuffle.cpp
     pass_level2/nn_GRU.cpp
@@ -396,6 +399,7 @@ set(pnnx_pass_level5_SRCS
     pass_level5/fuse_rmsnorm.cpp
     pass_level5/fuse_scaled_dot_product_attention.cpp
     pass_level5/fuse_select_to_unbind.cpp
+    pass_level5/fuse_unbind_to_chunk.cpp
     pass_level5/fuse_silu.cpp
     pass_level5/fuse_slice_copy.cpp
     pass_level5/fuse_slice_indices.cpp
@@ -404,6 +408,7 @@ set(pnnx_pass_level5_SRCS
     pass_level5/fuse_static_batchnorm.cpp
     pass_level5/fuse_static_conv.cpp
     pass_level5/fuse_static_convtranspose.cpp
+    pass_level5/fuse_static_deformconv2d.cpp
     pass_level5/fuse_static_embedding.cpp
     pass_level5/fuse_static_groupnorm.cpp
     pass_level5/fuse_static_instancenorm.cpp
@@ -425,6 +430,7 @@ set(pnnx_pass_ncnn_SRCS
     pass_ncnn/convert_half_to_float.cpp
     pass_ncnn/convert_input.cpp
     pass_ncnn/convert_reshape_interp_expression.cpp
+    pass_ncnn/convert_sdpa.cpp
     pass_ncnn/convert_slice_expression.cpp
     pass_ncnn/convert_torch_cat.cpp
     pass_ncnn/convert_torch_chunk.cpp
@@ -441,6 +447,7 @@ set(pnnx_pass_ncnn_SRCS
     pass_ncnn/fuse_convert_shufflechannel_slice.cpp
     pass_ncnn/fuse_convert_rotaryembed.cpp
     pass_ncnn/fuse_convert_swiglu.cpp
+    pass_ncnn/fuse_spectrogram.cpp
     pass_ncnn/insert_split.cpp
     pass_ncnn/chain_multi_output.cpp
     pass_ncnn/reshape_shape.cpp

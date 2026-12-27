@@ -10,6 +10,7 @@
 #include "pass_ncnn/convert_half_to_float.h"
 #include "pass_ncnn/convert_input.h"
 #include "pass_ncnn/convert_reshape_interp_expression.h"
+#include "pass_ncnn/convert_sdpa.h"
 #include "pass_ncnn/convert_slice_expression.h"
 #include "pass_ncnn/convert_torch_cat.h"
 #include "pass_ncnn/convert_torch_chunk.h"
@@ -26,6 +27,7 @@
 #include "pass_ncnn/fuse_convert_shufflechannel_slice.h"
 #include "pass_ncnn/fuse_convert_rotaryembed.h"
 #include "pass_ncnn/fuse_convert_swiglu.h"
+#include "pass_ncnn/fuse_spectrogram.h"
 #include "pass_ncnn/insert_split.h"
 #include "pass_ncnn/chain_multi_output.h"
 #include "pass_ncnn/solve_batch_index.h"
@@ -79,6 +81,9 @@ void pass_ncnn(Graph& g, const std::vector<std::string>& module_operators)
 {
     unroll_rnn_op(g);
 
+    ncnn::fuse_spectrogram(g);
+    dead_code_elimination(g);
+
     eliminate_maxpool_indices(g);
 
     attribute_unpooling(g);
@@ -94,6 +99,9 @@ void pass_ncnn(Graph& g, const std::vector<std::string>& module_operators)
     ncnn::convert_batch_layout(g);
 
     ncnn::convert_half_to_float(g);
+
+    // broadcast the row mask across attention heads in the following pass
+    ncnn::convert_sdpa(g);
 
     ncnn::insert_reshape_numpy_binaryop_broadcast(g);
     ncnn::insert_reshape_pooling(g);

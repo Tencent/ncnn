@@ -17,6 +17,7 @@
 #define __msa_st_h(v, p, i) _mx128_su1q((v16i8)(v), (void*)(p), (i))
 #define __msa_st_w(v, p, i) _mx128_su1q((v16i8)(v), (void*)(p), (i))
 
+#define __msa_fill_b    _mx128_mfcpu_b
 #define __msa_fill_h(v) (__builtin_constant_p(v) && (int)(v) >= -16384 && (int)(v) <= 16383 ? _mx128_li_h((int)(v)) : _mx128_mfcpu_h(v))
 #define __msa_fill_w(v) (__builtin_constant_p(v) && (int)(v) >= -16384 && (int)(v) <= 16383 ? _mx128_li_w((int)(v)) : _mx128_mfcpu_w(v))
 #define __msa_fill_d    _mx128_mfcpu_d
@@ -44,6 +45,7 @@
 #define __msa_dpadd_s_w      _mx128_dadds_w
 
 #define __msa_and_v(a, b)        ((v16u8)_mx128_andv((v16i8)(a), (v16i8)(b)))
+#define __msa_andi_b(a, i)       ((v16u8)_mx128_andv((v16i8)(a), _mx128_li_b((signed char)(i))))
 #define __msa_or_v(a, b)         ((v16u8)_mx128_orv((v16i8)(a), (v16i8)(b)))
 #define __msa_xor_v(a, b)        ((v16u8)_mx128_xorv((v16i8)(a), (v16i8)(b)))
 #define __msa_bsel_v(mask, a, b) ((v16u8)_mx128_bselv((v16i8)(a), (v16i8)(b), (v16i8)(mask)))
@@ -56,7 +58,9 @@
 #define __msa_clti_s_b(a, i) ((i) == 0 ? _mx128_cltz_b(a) : _mx128_clts_b((a), _mx128_li_b(i)))
 #define __msa_clti_s_h(a, i) ((i) == 0 ? _mx128_cltz_h(a) : _mx128_clts_h((a), _mx128_li_h(i)))
 
+#define __msa_slli_b  _mx128_slli_b
 #define __msa_slli_w  _mx128_slli_w
+#define __msa_srli_b  _mx128_srli_b
 #define __msa_srli_w  _mx128_srli_w
 #define __msa_srlri_w _mx128_srlri_w
 #define __msa_srai_b  _mx128_srai_b

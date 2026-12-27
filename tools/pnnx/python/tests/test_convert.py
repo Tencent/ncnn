@@ -32,12 +32,23 @@ def test_convert():
 
     a0, a1, a2, a3 = net(x, y, z, w)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z, w))
-    mod.save("test_F_relu_convert.pt")
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z, w))
+        mod.save("test_F_relu_convert.pt")
 
-    net2 = pnnx.convert("test_F_relu_convert.pt", (x, y, z, w))
+        net2 = pnnx.convert("test_F_relu_convert.pt", (x, y, z, w))
 
-    b0, b1, b2, b3 = net2(x, y, z, w)
+        b0, b1, b2, b3 = net2(x, y, z, w)
 
-    assert torch.equal(a0, b0) and torch.equal(a1, b1) and torch.equal(a2, b2) and torch.equal(a3, b3)
+        assert torch.equal(a0, b0) and torch.equal(a1, b1) and torch.equal(a2, b2) and torch.equal(a3, b3)
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        ep = torch.export.export(net, (x, y, z, w))
+        torch.export.save(ep, "test_F_relu_convert.pt2")
+
+        net2 = pnnx.convert("test_F_relu_convert.pt2", (x, y, z, w))
+
+        b0, b1, b2, b3 = net2(x, y, z, w)
+
+        assert torch.equal(a0, b0) and torch.equal(a1, b1) and torch.equal(a2, b2) and torch.equal(a3, b3)

@@ -115,6 +115,18 @@ def test_q8_0(work, llm, optimize):
         assert not (work / 'large.param').exists() and not (work / 'large.bin.out').exists()
 
 
+def test_q4_0(work, llm, optimize):
+    # both signs of the multiplier are needed to represent these rows exactly
+    row = [8, -7] + [1] * 30
+    (work / 'in.bin').write_bytes(struct.pack('<I96f', 0, *(row + [-x for x in row] + [0] * 32)))
+    packed = (b'\x78' + b'\xff' * 15) * 2 + bytes(16)
+    for param in ('in.param', 'embed.param'):
+        for method in ('minmax', 'mseclip'):
+            run(work, llm, param, 'in.bin', 'out.param', 'out.bin', 'format=q4_0', 'method=' + method)
+            check_model(work, optimize, 'out', 903)
+            assert (work / 'out.bin').read_bytes() == packed + struct.pack('<4e', -1., 1., 0., 0.)
+
+
 def test_qweight(work, llm):
     (work / 'llm.table').write_text('g_param_1 bits=8 block=32 method=gptq qweight=g.bin 1 1 1\n')
     for data in (codes, codes[:-1], codes + bytes(1)):
@@ -171,6 +183,41 @@ def test_gguf(work, gguf, optimize, has_rmsnorm):
         assert (work / 'mapped.bin').read_bytes() == embed_bias
 
 
+def test_gguf_k(work, gguf, optimize):
+    # high bits of the last four scale/min pairs share bytes with the first four
+    scales = bytes([1, 5, 2, 6, 3, 7, 4, 8, 49, 41, 34, 26, 19, 11, 4, 60])
+    q4 = q6 = packed4 = packed6 = d4 = d6 = scales6 = b''
+    for g in range(4):
+        # two blocks in each of two rows, with different codes in each half
+        d = (g + 1) / 8
+        v = [(i * 7 + i // 16 + g) % 16 for i in range(256)]
+        q4 += struct.pack('<2e', d, 0.25) + bytes.fromhex('c1 82 43 04 85 46 07 c8 91 a2 b3 c4')
+        q4 += bytes(v[k + i] | v[k + i + 32] << 4 for k in range(0, 256, 64) for i in range(32))
+        packed4 += bytes(v[i] | v[i + 1] << 4 for i in range(0, 256, 2))
+        d4 += struct.pack('<2f', d, 0.25)
+
+        # each byte of high bits spans four groups of 32 weights
+        v = [(i * 13 + i // 32 + g) % 64 for i in range(256)]
+        q6 += bytes((v[k + i] & 15) | (v[k + i + 64] & 15) << 4 for k in (0, 128) for i in range(64))
+        q6 += bytes(sum((v[k + i + j * 32] >> 4) << (2 * j) for j in range(4)) for k in (0, 128) for i in range(32))
+        scale = bytes(range(g * 16, g * 16 + 16))
+        q6 += scale + struct.pack('<e', -d)
+        packed6 += sum((q ^ 32) << (6 * i) for i, q in enumerate(v)).to_bytes(192, 'little')
+        d6 += struct.pack('<f', -d)
+        scales6 += scale
+
+    (work / 'in.param').write_text(header + 'Gemm g 1 1 x y 3=1 5=1 6=1 8=2 9=512 10=-1\n')
+    (work / 'embed.param').write_text(header + 'Embed g 1 1 x y 0=512 1=2 3=1024\n')
+    (work / 'map').write_text('g w\n')
+    for dtype, mode, block, expected in [(12, 904, q4, packed4 + d4 + scales * 4), (14, 905, q6, packed6 + d6 + scales6)]:
+        data = struct.pack('<4sIQQQ1sIQQIQ', b'GGUF', 3, 1, 0, 1, b'w', 2, 512, 2, dtype, 0)
+        (work / 'in.gguf').write_bytes(data.ljust(96, b'\0') + block)
+        for param in ('in.param', 'embed.param'):
+            run(work, gguf, 'in.gguf', param, 'out.param', 'out.bin', 'map')
+            check_model(work, optimize, 'out', mode)
+            assert (work / 'out.bin').read_bytes() == expected
+
+
 def test_comfy(work, comfy, optimize, has_rmsnorm):
     (work / 'map').write_text('g proj 0  # first row\n')
     scales = struct.pack('<3f', 1., 0., 0.5)
@@ -213,6 +260,32 @@ def test_comfy(work, comfy, optimize, has_rmsnorm):
         run(work, comfy, 'norm.param', '-', 'norm.safetensors', 'out.param', 'out.bin', 'map', fail=True)
 
 
+def test_comfy_w4a8(work, comfy, optimize):
+    (work / 'map').write_text('g proj 1\n')
+    config = json.dumps(dict(format='asym_w4a8_int8', convrot_groupsize=16)).encode()
+    channels = struct.pack('<4f', 1., 2., 3., 4.)
+    rel = bytes(range(56, 64))
+    tensors = {}
+    data = b''
+    for name, dtype, shape, buf in [('weight', 'I8', [4, 16], bytes(range(64))),
+                                    ('weight_s_channel', 'F32', [4], channels),
+                                    ('weight_s_rel', 'F8_E4M3', [4, 2], rel),
+                                    ('comfy_quant', 'U8', [len(config)], config)]:
+        tensors['proj.' + name] = dict(dtype=dtype, shape=shape, data_offsets=[len(data), len(data) + len(buf)])
+        data += buf
+    meta = json.dumps(tensors).encode()
+    (work / 'in.safetensors').write_bytes(struct.pack('<Q', len(meta)) + meta + data)
+    run(work, comfy, 'in.param', '-', 'in.safetensors', 'out.param', 'out.bin', 'map')
+    check_model(work, optimize, 'out', 906, 16)
+    expected = bytes(range(16, 64)) + channels[4:] + rel[2:] + bytes(2) + struct.pack('<16f', *range(-8, 8))
+    assert (work / 'out.bin').read_bytes() == expected
+
+    tensors['proj.weight_correction'] = dict(dtype='F32', shape=[2, 4], data_offsets=[len(data), len(data) + 32])
+    meta = json.dumps(tensors).encode()
+    (work / 'in.safetensors').write_bytes(struct.pack('<Q', len(meta)) + meta + data + channels * 2)
+    run(work, comfy, 'in.param', '-', 'in.safetensors', 'out.param', 'out.bin', 'map', fail=True)
+
+
 def prepare_model(work):
     (work / 'in.param').write_text(header + gemm + ' 10=-1\n')
     (work / 'embed.param').write_text(header + 'Embed emb 1 1 x y 0=32 1=3 3=96\n')
@@ -227,9 +300,12 @@ def main():
         (test_dit, dit, table, optimize),
         (test_dit_table, dit, table),
         (test_q8_0, llm, optimize),
+        (test_q4_0, llm, optimize),
         (test_qweight, llm),
         (test_gguf, gguf, optimize, has_rmsnorm),
+        (test_gguf_k, gguf, optimize),
         (test_comfy, comfy, optimize, has_rmsnorm),
+        (test_comfy_w4a8, comfy, optimize),
     ]
     for test, *args in tests:
         with tempfile.TemporaryDirectory() as directory:

@@ -51,16 +51,31 @@
 #define afpvec2 vec2
 #define afpvec4 vec4
 #define afpmat4 mat4
+#if ncnn_shaderFmaFloat32
+#define afp_fma(a,b,c) fma(a,b,c)
+#else
+#define afp_fma(a,b,c) ((a)*(b)+(c))
+#endif
 #elif NCNN_fp16_arithmetic
 #define afp float16_t
 #define afpvec2 f16vec2
 #define afpvec4 f16vec4
 #define afpmat4 f16mat4
+#if ncnn_shaderFmaFloat16
+#define afp_fma(a,b,c) fma(a,b,c)
+#else
+#define afp_fma(a,b,c) ((a)*(b)+(c))
+#endif
 #else
 #define afp float
 #define afpvec2 vec2
 #define afpvec4 vec4
 #define afpmat4 mat4
+#if ncnn_shaderFmaFloat32
+#define afp_fma(a,b,c) fma(a,b,c)
+#else
+#define afp_fma(a,b,c) ((a)*(b)+(c))
+#endif
 #endif
 
 // shared local-memory types
@@ -388,6 +403,14 @@
 #define i16buffer_sm4(buf,i) buf[i]
 #define i16buffer_ld4(buf,i) ivec4(buf[i])
 #define i16buffer_st4(buf,i,v) {buf[i]=ivec4(v);}
+#endif
+
+#if ncnn_shaderExpectAssume
+#define ncnn_assume(cond) assumeEXT(cond)
+#define ncnn_expect(val,expected) expectEXT(val,expected)
+#else
+#define ncnn_assume(cond)
+#define ncnn_expect(val,expected) (val)
 #endif
 
 #define psc(x) (x==0?p.x:x)

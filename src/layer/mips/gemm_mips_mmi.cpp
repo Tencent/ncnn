@@ -60,7 +60,6 @@ void gemm_transB_packed_tile_int8_loongson_mmi(const Mat& AT_tile, const Mat& BT
 #endif // NCNN_INT8
 
 #if NCNN_WEIGHT_QUANT
-#include "gemm_wq.h"
 #if NCNN_BF16
 #include "gemm_wq_int8_bf16s.h"
 #endif
