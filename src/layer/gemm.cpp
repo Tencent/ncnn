@@ -1020,10 +1020,11 @@ int Gemm::forward_wq(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top
     const size_t out_hstep = top_blob.dims == 3 ? top_blob.cstep : (size_t)top_blob.w;
 
     const bool need_A_rows = transA || weight_has_input_scale || weight_rotation;
-    // int8 weights need no unpacking, so only keep one activation row per thread
     const int nT_A = std::min(M, opt.num_threads);
     const int nT_B = std::min(N, opt.num_threads);
-    const int TILE_M = weight_bits == 8 && (need_A_rows || use_int8) ? nT_A : M;
+
+    // batch activation rows for int8 weights to reduce openmp overhead
+    const int TILE_M = weight_bits == 8 && (need_A_rows || use_int8) ? std::min(M, std::max(nT_A, 16)) : M;
     Mat A2;
     if (need_A_rows)
     {

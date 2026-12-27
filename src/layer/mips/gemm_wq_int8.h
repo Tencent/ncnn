@@ -2644,7 +2644,8 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 {
                     v8i16 _pA = (v8i16)__msa_fill_w_ptr(pA);
                     _pA = (v8i16)__msa_ilvr_b(__msa_clti_s_b((v16i8)_pA, 0), (v16i8)_pA);
-                    v16i8 _pB8 = (v16i8)__msa_fill_h(*(const short*)pB);
+                    int b01 = (unsigned char)pB[0] | ((unsigned char)pB[1] << 8);
+                    v16i8 _pB8 = (v16i8)__msa_fill_h(b01);
                     v8i16 _pB0 = (v8i16)__msa_ilvr_b(__msa_clti_s_b(_pB8, 0), _pB8);
                     v8i16 _pB0r = __msa_shf_h(_pB0, _MSA_SHUFFLE(0, 3, 2, 1));
                     v8i16 _s0 = __msa_mulv_h(_pA, _pB0);

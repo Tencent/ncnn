@@ -492,9 +492,8 @@ static int test_gemm_weight_int8_reference(int quantize_term, int group, int tra
     return 0;
 }
 
-static int test_gemm_weight_int8_reference(int quantize_term, int group, int transA)
+static int test_gemm_weight_int8_reference(int quantize_term, int group, int transA, int M = 7)
 {
-    const int M = 7;
     const int N = 13;
     const int K = 96;
 
@@ -1158,6 +1157,7 @@ static int test_gemm_weight_int8_cpu()
             || test_gemm_weight_int8(901, 17, 37, 131, opt_bf16, 0, 1, 1, 1, 16)
             || test_gemm_weight_int8(902, 1, 11, 3, opt_int8)
             || test_gemm_weight_int8(902, 17, 11, 67, opt_int8, 0, 1, 1, 1, 8)
+            || test_gemm_weight_int8(902, 20, 6, 67, opt_int8, 0, 1)
             || test_gemm_weight_int8(902, 3, 47, 33, opt_int8, 0, 0, 0, 0, 16))
         return -1;
 
@@ -1384,7 +1384,8 @@ int main()
            || test_gemm_weight_int8_reference(900, 0, 1)
            || test_gemm_weight_int8_reference(901, 16, 0)
            || test_gemm_weight_int8_reference(902, 0, 0)
-           || test_gemm_weight_int8_reference(902, 16, 1);
+           || test_gemm_weight_int8_reference(902, 16, 1)
+           || test_gemm_weight_int8_reference(900, 0, 1, 33);
 #else
     return 0;
 #endif // NCNN_WEIGHT_QUANT

@@ -9624,7 +9624,7 @@ static void pack_B_tile_wq_codebook_int8(const Mat& B, const Mat& B_rel_scales, 
     for (int jj = 0; jj < max_jj;)
     {
         const int remain = std::min(packn, max_jj - jj);
-        const int n = remain >= 8 ? 8 : remain >= 4 ? 4 : remain >= 2 ? 2 : 1;
+        const int n = remain >= 4 ? 4 : remain >= 2 ? 2 : 1;
         signed char* pp = BT_tile.row<signed char>(jj);
         for (int r = 0; r < n; r++)
         {

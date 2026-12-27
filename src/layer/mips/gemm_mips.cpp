@@ -5987,16 +5987,16 @@ static inline void unpack_B_codebook(const unsigned char* ptr, const Mat& rel_sc
             {
                 v4f32 _scale = __msa_fill_w_f32(scale);
                 v4i32 _q[4];
-                for (int t = 0; t < 4; t++)
+                for (int i = 0; i < 4; i++)
                 {
-                    v4f32 _v = __msa_fmul_w((v4f32)__msa_ld_w((void*)((const float*)codebook + t * 4), 0), _scale);
+                    v4f32 _v = __msa_fmul_w((v4f32)__msa_ld_w((void*)((const float*)codebook + i * 4), 0), _scale);
                     _v = __msa_fmin_w(__msa_fmax_w(_v, __msa_fill_w_f32(-127.f)), __msa_fill_w_f32(127.f));
                     v4i32 _i = __msa_ftrunc_s_w(_v);
                     v4f32 _r = __msa_fsub_w(_v, __msa_ffint_s_w(_i));
                     v4f32 _a = (v4f32)__msa_bclri_w((v4u32)_r, 31);
                     v4i32 _odd = __msa_slli_w(_i, 31);
                     v4i32 _inc = __msa_fclt_w(__msa_fill_w_f32(0.5f), _a) | (__msa_fceq_w(_a, __msa_fill_w_f32(0.5f)) & __msa_srai_w(_odd, 31));
-                    _q[t] = __msa_addv_w(_i, _inc & (__msa_srai_w((v4i32)_v, 31) | __msa_fill_w(1)));
+                    _q[i] = __msa_addv_w(_i, _inc & (__msa_srai_w((v4i32)_v, 31) | __msa_fill_w(1)));
                 }
                 v8i16 _q01 = __msa_pckev_h((v8i16)_q[1], (v8i16)_q[0]);
                 v8i16 _q23 = __msa_pckev_h((v8i16)_q[3], (v8i16)_q[2]);
@@ -6624,7 +6624,7 @@ static void pack_B_tile_wq_codebook_int8(const Mat& B, const Mat& B_rel_scales, 
     for (int jj = 0; jj < max_jj;)
     {
         const int remain = std::min(packn, max_jj - jj);
-        const int n = remain >= 8 ? 8 : remain >= 4 ? 4 : remain >= 2 ? 2 : 1;
+        const int n = remain >= 4 ? 4 : remain >= 2 ? 2 : 1;
         signed char* pp = BT_tile.row<signed char>(jj);
         for (int r = 0; r < n; r++)
         {
