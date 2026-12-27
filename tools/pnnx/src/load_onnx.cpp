@@ -653,7 +653,8 @@ int load_onnx(const std::string& onnxpath, Graph& pnnx_graph,
               const std::vector<std::vector<int64_t> >& input_shapes,
               const std::vector<std::string>& input_types,
               const std::vector<std::vector<int64_t> >& input_shapes2,
-              const std::vector<std::string>& input_types2)
+              const std::vector<std::string>& input_types2,
+              const std::string& simonnx_output_path)
 {
     onnx::ModelProto model;
 
@@ -852,7 +853,11 @@ int load_onnx(const std::string& onnxpath, Graph& pnnx_graph,
     // save
     {
         std::string simonnx_path;
-        if (onnxpath.size() > 5 && onnxpath.substr(onnxpath.size() - 5) == ".onnx")
+        if (!simonnx_output_path.empty())
+        {
+            simonnx_path = simonnx_output_path;
+        }
+        else if (onnxpath.size() > 5 && onnxpath.substr(onnxpath.size() - 5) == ".onnx")
         {
             simonnx_path = onnxpath.substr(0, onnxpath.size() - 5) + ".pnnxsim.onnx";
         }
