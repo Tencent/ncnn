@@ -273,6 +273,130 @@ int MultiHeadAttention::create_or_grow_kvcache(const Mat& cache, Mat& new_cache,
     return 0;
 }
 
+// Compare exact representations under fast-math. Finite mask values, even
+// -FLT_MAX, do not by themselves make a row empty.
+static bool mha_all_negative_infinity(const unsigned char* row, int width, size_t elemsize)
+{
+    if (width <= 0)
+        return false;
+
+    const unsigned int neg_inf32 = 0xff800000u;
+    const unsigned short neg_inf16 = 0xfc00u;
+    const bool first = elemsize == 4u ? memcmp(row, &neg_inf32, 4) == 0 : memcmp(row, &neg_inf16, 2) == 0;
+    return first && memcmp(row, row + elemsize, (size_t)(width - 1) * elemsize) == 0;
+}
+
+static void multiheadattention_softmax(Mat& scores, const Option& opt)
+{
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < scores.c; q++)
+    {
+        Mat head = scores.channel(q);
+        for (int i = 0; i < scores.h; i++)
+        {
+            float* ptr = head.row(i);
+            float max = -FLT_MAX;
+            for (int j = 0; j < scores.w; j++)
+                max = std::max(max, ptr[j]);
+
+            if (max == -FLT_MAX && mha_all_negative_infinity((const unsigned char*)ptr, scores.w, sizeof(float)))
+            {
+                memset(ptr, 0, (size_t)scores.w * sizeof(float));
+                continue;
+            }
+
+            float sum = 0.f;
+            for (int j = 0; j < scores.w; j++)
+            {
+                // expf(-104) rounds to zero in fp32. Avoid passing -inf
+                // from partially masked rows to vector math libraries.
+                ptr[j] = expf(std::max(ptr[j] - max, -104.f));
+                sum += ptr[j];
+            }
+
+            for (int j = 0; j < scores.w; j++)
+                ptr[j] /= sum;
+        }
+    }
+}
+
+// GEMM backends stack heads along the height of the score matrix. Give
+// Softmax finite inputs and avoid feeding zero-range rows to INT8 GEMM.
+void MultiHeadAttention::prepare_masked_rows(Mat& scores, std::vector<int>& masked_rows)
+{
+    for (int i = 0; i < scores.h; i++)
+    {
+        unsigned char* row = scores.row<unsigned char>(i);
+        if (mha_all_negative_infinity(row, scores.w, scores.elemsize))
+        {
+            memset(row, 0, (size_t)scores.w * scores.elemsize);
+            masked_rows.push_back(i);
+        }
+    }
+}
+
+// The context is transposed. Clear just the affected head before the
+// output projection so other heads and the output bias are preserved.
+int MultiHeadAttention::project_masked_heads(const Layer* projection, Mat& context, Mat& output, const std::vector<int>& masked_rows, const Option& opt) const
+{
+    const int head_dim = embed_dim / num_heads;
+    for (size_t k = 0; k < masked_rows.size(); k++)
+    {
+        const int q = masked_rows[k] / context.w;
+        const int i = masked_rows[k] % context.w;
+        for (int j = 0; j < head_dim; j++)
+        {
+            unsigned char* row = context.row<unsigned char>(q * head_dim + j);
+            memset(row + i * context.elemsize, 0, context.elemsize);
+        }
+    }
+
+#if NCNN_INT8
+    // INT8 GEMM quantizes each query separately. A fully masked query
+    // has zero range, so give it a nonzero input and restore its exact
+    // output (only the bias) after projection. Other queries are unchanged.
+    if (int8_scale_term && !weight_block_quantize && masked_rows.size() >= (size_t)num_heads)
+    {
+        std::vector<int> counts(context.w, 0);
+        for (size_t k = 0; k < masked_rows.size(); k++)
+            counts[masked_rows[k] % context.w]++;
+
+        for (int i = 0; i < context.w; i++)
+        {
+            if (counts[i] != num_heads)
+                continue;
+
+            if (context.elemsize == 4u)
+                context.row(0)[i] = 1.f;
+            else
+                context.row<unsigned short>(0)[i] = float32_to_float16(1.f);
+        }
+
+        int ret = projection->forward(context, output, opt);
+        if (ret != 0)
+            return ret;
+
+        for (int i = 0; i < context.w; i++)
+        {
+            if (counts[i] != num_heads)
+                continue;
+
+            if (output.elemsize == 4u)
+                memcpy(output.row(i), out_bias_data, (size_t)output.w * sizeof(float));
+            else
+            {
+                unsigned short* ptr = output.row<unsigned short>(i);
+                for (int j = 0; j < output.w; j++)
+                    ptr[j] = float32_to_float16(out_bias_data[j]);
+            }
+        }
+        return 0;
+    }
+#endif // NCNN_INT8
+
+    return projection->forward(context, output, opt);
+}
+
 // refers to https://pytorch.org/docs/stable/generated/torch.nn.MultiheadAttention.html
 int MultiHeadAttention::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
@@ -496,37 +620,7 @@ int MultiHeadAttention::forward(const std::vector<Mat>& bottom_blobs, std::vecto
         }
     }
 
-    // softmax(qk_cross)
-    {
-        #pragma omp parallel for num_threads(opt.num_threads)
-        for (int q = 0; q < num_heads; q++)
-        {
-            Mat qk_cross_head = qk_cross.channel(q);
-
-            for (int i = 0; i < src_seqlen; i++)
-            {
-                float* ptr = qk_cross_head.row(i);
-
-                float max = -FLT_MAX;
-                for (int j = 0; j < dst_seqlen; j++)
-                {
-                    max = std::max(max, ptr[j]);
-                }
-
-                float sum = 0.f;
-                for (int j = 0; j < dst_seqlen; j++)
-                {
-                    ptr[j] = (float)expf(ptr[j] - max);
-                    sum += ptr[j];
-                }
-
-                for (int j = 0; j < dst_seqlen; j++)
-                {
-                    ptr[j] /= sum;
-                }
-            }
-        }
-    }
+    multiheadattention_softmax(qk_cross, opt);
 
     Mat qkv_cross;
     {
@@ -885,37 +979,7 @@ int MultiHeadAttention::forward_wq(const std::vector<Mat>& bottom_blobs, std::ve
         }
     }
 
-    // softmax(qk_cross)
-    {
-        #pragma omp parallel for num_threads(opt.num_threads)
-        for (int q = 0; q < num_heads; q++)
-        {
-            Mat qk_cross_head = qk_cross.channel(q);
-
-            for (int i = 0; i < src_seqlen; i++)
-            {
-                float* ptr = qk_cross_head.row(i);
-
-                float max = -FLT_MAX;
-                for (int j = 0; j < dst_seqlen; j++)
-                {
-                    max = std::max(max, ptr[j]);
-                }
-
-                float sum = 0.f;
-                for (int j = 0; j < dst_seqlen; j++)
-                {
-                    ptr[j] = (float)expf(ptr[j] - max);
-                    sum += ptr[j];
-                }
-
-                for (int j = 0; j < dst_seqlen; j++)
-                {
-                    ptr[j] /= sum;
-                }
-            }
-        }
-    }
+    multiheadattention_softmax(qk_cross, opt);
 
     Mat qkv_cross;
     {
@@ -1123,15 +1187,16 @@ static void dynamic_quantize_2d_per_h(const Mat& blob, Mat& blob_int8, Mat& scal
             absmax = std::max(absmax, (float)fabs(ptr[j]));
         }
 
-        scales[i] = absmax == 0.f ? 1.f : 127.f / absmax;
-    }
-
-    for (int i = 0; i < blob_int8.h; i++)
-    {
-        const float* ptr = blob.row(i);
         signed char* outptr = blob_int8.row<signed char>(i);
-        const float scale = scales[i];
+        if (absmax == 0.f)
+        {
+            scales[i] = 1.f;
+            memset(outptr, 0, blob_int8.w);
+            continue;
+        }
 
+        const float scale = 127.f / absmax;
+        scales[i] = scale;
         for (int j = 0; j < blob_int8.w; j++)
         {
             outptr[j] = float2int8(ptr[j] * scale);
@@ -1156,7 +1221,13 @@ static void dynamic_quantize_2d_per_w(const Mat& blob, Mat& blob_int8, Mat& scal
     }
     for (int i = 0; i < blob_int8.w; i++)
     {
-        scales[i] = scales[i] == 0.f ? 1.f : 127.f / scales[i];
+        // Fully masked queries have zero context in every channel.
+        if (scales[i] == 0.f)
+            scales[i] = 127.f;
+    }
+    for (int i = 0; i < blob_int8.w; i++)
+    {
+        scales[i] = 127.f / scales[i];
     }
 
     for (int i = 0; i < blob_int8.h; i++)
@@ -1405,37 +1476,7 @@ int MultiHeadAttention::forward_int8(const std::vector<Mat>& bottom_blobs, std::
         }
     }
 
-    // softmax(qk_cross)
-    {
-        #pragma omp parallel for num_threads(opt.num_threads)
-        for (int q = 0; q < num_heads; q++)
-        {
-            Mat qk_cross_head = qk_cross.channel(q);
-
-            for (int i = 0; i < src_seqlen; i++)
-            {
-                float* ptr = qk_cross_head.row(i);
-
-                float max = -FLT_MAX;
-                for (int j = 0; j < dst_seqlen; j++)
-                {
-                    max = std::max(max, ptr[j]);
-                }
-
-                float sum = 0.f;
-                for (int j = 0; j < dst_seqlen; j++)
-                {
-                    ptr[j] = (float)expf(ptr[j] - max);
-                    sum += ptr[j];
-                }
-
-                for (int j = 0; j < dst_seqlen; j++)
-                {
-                    ptr[j] /= sum;
-                }
-            }
-        }
-    }
+    multiheadattention_softmax(qk_cross, opt);
 
     Mat qkv_cross;
     {

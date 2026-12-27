@@ -3,6 +3,8 @@
 
 #include "testutil.h"
 
+#include <float.h>
+
 static int test_sdpa(const ncnn::Mat& q, const ncnn::Mat& k, const ncnn::Mat& v, int mask_type, float scale = 0.f, int flag = 0)
 {
     const int src_seqlen = q.h;
@@ -54,9 +56,83 @@ static int test_sdpa(const ncnn::Mat& q, const ncnn::Mat& k, const ncnn::Mat& v,
     return ret;
 }
 
+// Check both implementations against explicit outputs, including the case
+// where causal attention and left padding hide every key for a query.
+static int test_sdpa_masked_rows(int int8_scale_term, int per_head)
+{
+    ncnn::Mat query(8, 5, 2);
+    ncnn::Mat key(8, 5, 1);
+    ncnn::Mat value(4, 5, 1);
+    query.fill(0.25f);
+    key.fill(0.25f);
+    value.fill(1.f);
+    value.row_range(0, 1).fill(-1.f);
+
+    ncnn::Mat mask = per_head ? ncnn::Mat(5, 5, 2) : ncnn::Mat(5, 5);
+    mask.fill(-INFINITY);
+    for (int q = 0; q < mask.c; q++)
+    {
+        ncnn::Mat m = mask.channel(q);
+        const int pad = q + 1;
+        for (int i = pad; i < 3; i++)
+            for (int j = pad; j <= i; j++)
+                m.row(i)[j] = 0.f;
+
+        m.row(3)[0] = -FLT_MAX;           // only key 0 is visible
+        m.row_range(4, 1).fill(-10000.f); // all five keys are visible
+    }
+
+    ncnn::Mat expected(4, 5, 2);
+    for (int q = 0; q < expected.c; q++)
+    {
+        const float rows[] = {0.f, per_head && q == 1 ? 0.f : 1.f, 1.f, -1.f, 0.6f};
+        for (int i = 0; i < expected.h; i++)
+            expected.channel(q).row_range(i, 1).fill(rows[i]);
+    }
+
+    ncnn::ParamDict pd;
+    pd.set(5, 1);
+    pd.set(18, int8_scale_term);
+
+    std::vector<ncnn::Mat> inputs(4);
+    inputs[0] = query;
+    inputs[1] = key;
+    inputs[2] = value;
+    inputs[3] = mask;
+
+    std::vector<ncnn::Mat> outputs;
+    const int typeindex = ncnn::layer_to_index("SDPA");
+    const std::vector<ncnn::Mat> weights;
+    int ret = test_layer_naive(typeindex, pd, weights, inputs, 1, outputs, 0);
+    if (ret == 0)
+        ret = CompareMat(expected, outputs[0], 0.0001f);
+
+    ncnn::Option opt;
+    opt.use_packing_layout = false;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+    outputs.clear();
+    if (ret == 0)
+        ret = test_layer_cpu(typeindex, pd, weights, opt, inputs, 1, outputs, std::vector<ncnn::Mat>(), 0);
+    if (ret == 0)
+        ret = CompareMat(expected, outputs[0], 0.0001f);
+    if (ret != 0)
+    {
+        fprintf(stderr, "test_sdpa_masked_rows failed int8_scale_term=%d per_head=%d\n", int8_scale_term, per_head);
+        return -1;
+    }
+
+    return 0;
+}
+
 static int test_sdpa_0()
 {
     return 0
+           || test_sdpa_masked_rows(0, 0)
+           || test_sdpa_masked_rows(0, 1)
            || test_sdpa(RandomMat(16, 3, 4), RandomMat(16, 1, 2), RandomMat(24, 1, 2), 0)
            || test_sdpa(RandomMat(24, 5, 4), RandomMat(24, 7, 2), RandomMat(16, 7, 2), 3)
            || test_sdpa(RandomMat(32, 17, 4), RandomMat(32, 9, 2), RandomMat(40, 9, 2), 1, -0.4f)
@@ -111,6 +187,8 @@ static int test_sdpa_int8(const ncnn::Mat& q, const ncnn::Mat& k, const ncnn::Ma
 static int test_sdpa_1()
 {
     return 0
+           || test_sdpa_masked_rows(2, 0)
+           || test_sdpa_masked_rows(2, 1)
            || test_sdpa_int8(RandomMat(32, 66, 8), RandomMat(32, 66, 8), RandomMat(20, 66, 8), 0)
            || test_sdpa_int8(RandomMat(26, 64, 8), RandomMat(26, 61, 8), RandomMat(18, 61, 8), 1)
            || test_sdpa_int8(RandomMat(40, 62, 7), RandomMat(40, 61, 7), RandomMat(24, 61, 7), 0)

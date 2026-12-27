@@ -68,6 +68,21 @@ static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num
             reference_mask = RandomMat(dst_seqlen, cur_seqlen, 1);
         if (mask_type == 3)
             reference_mask = RandomMat(dst_seqlen, cur_seqlen, num_heads);
+        if (mask_type == 4)
+        {
+            // Mask the first query of each append, including single-token decode.
+            reference_mask.create(dst_seqlen, cur_seqlen);
+            reference_mask.fill(0.f);
+            for (int j = 0; j < dst_seqlen; j++)
+                reference_mask.row(0)[j] = -INFINITY;
+
+            // A scaled GEMM must preserve the only finite key, also with bf16 storage.
+            if (cur_seqlen > 1)
+            {
+                for (int j = 0; j < dst_seqlen; j++)
+                    reference_mask.row(1)[j] = j == dst_seqlen - 1 ? ncnn::bfloat16_to_float32(0xff7f) : -INFINITY;
+            }
+        }
 
         ncnn::Mat query = reference_query;
         ncnn::Mat key = reference_key_current;
@@ -164,15 +179,18 @@ static int test_sdpa_0()
            || test_sdpa_kvcache(37, 29, 15, 3, 2, 0, 4)
            || test_sdpa_kvcache(63, 47, 31, 1, 3, 0, 4)
            || test_sdpa_kvcache(64, 64, 16, 1, 0, 0)
+           || test_sdpa_kvcache(16, 12, 4, 2, 4, 0)
 #if NCNN_BF16
            || test_sdpa_kvcache(37, 29, 15, 3, 1, 1)
            || test_sdpa_kvcache(37, 29, 15, 3, 2, 1)
            || test_sdpa_kvcache(63, 47, 31, 1, 3, 1, 4)
+           || test_sdpa_kvcache(16, 12, 4, 2, 4, 1)
 #endif // NCNN_BF16
 #if NCNN_INT8
            || test_sdpa_kvcache(32, 20, 8, 8, 0, 2)
            || test_sdpa_kvcache(37, 29, 15, 3, 1, 2)
            || test_sdpa_kvcache(37, 29, 15, 3, 2, 2)
+           || test_sdpa_kvcache(16, 12, 4, 2, 4, 2)
 #endif // NCNN_INT8
            ;
 }
