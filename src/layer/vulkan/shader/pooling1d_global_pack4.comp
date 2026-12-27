@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
+
+#define NEG_INF uintBitsToFloat(0xff800000u)
+
+layout(constant_id = 0) const int pooling_type = 0;
+layout(constant_id = 1) const int local_size_x = 64;
+
+#define shape_constant_id_offset 2
+layout(constant_id = shape_constant_id_offset + 0) const int w = 0;
+
+layout(binding = 0) readonly buffer bottom_blob { sfpvec4 bottom_blob_data[]; };
+layout(binding = 1) writeonly buffer top_blob { sfpvec4 top_blob_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int w;
+} p;
+
+shared vec4 partials[local_size_x];
+
+vec4 workgroup_reduce(vec4 v, int tid, out bool writer)
+{
+    writer = (tid == 0);
+    int count = local_size_x;
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    v = pooling_type == 0 ? subgroupMax(v) : subgroupAdd(v);
+    if (gl_NumSubgroups == 1)
+    {
+        writer = subgroupElect();
+        return v;
+    }
+
+    count = int(gl_NumSubgroups);
+    if (subgroupElect())
+        partials[gl_SubgroupID] = v;
+#else
+    partials[tid] = v;
+#endif
+    barrier();
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    if (int(gl_SubgroupSize) >= count)
+    {
+        if (writer)
+        {
+            v = partials[0];
+            for (int i = 1; i < count; i++)
+                v = pooling_type == 0 ? max(v, partials[i]) : v + partials[i];
+        }
+        return v;
+    }
+#endif
+
+    for (int n = count; n > 1; n = (n + 1) / 2)
+    {
+        const int half_count = (n + 1) / 2;
+        if (tid < n / 2)
+        {
+            vec4 a = partials[tid];
+            vec4 b = partials[tid + half_count];
+            partials[tid] = pooling_type == 0 ? max(a, b) : a + b;
+        }
+        barrier();
+    }
+
+    return partials[0];
+}
+
+void main()
+{
+    const int tid = int(gl_LocalInvocationID.x);
+    const int gy = int(gl_WorkGroupID.y);
+
+    const int width = psc(w);
+    const int row_offset = gy * width;
+
+    vec4 res = pooling_type == 0 ? vec4(NEG_INF) : vec4(0.f);
+    for (int x = tid; x < width; x += local_size_x)
+    {
+        vec4 v = vec4(buffer_ld4(bottom_blob_data, row_offset + x));
+        res = pooling_type == 0 ? max(res, v) : res + v;
+    }
+
+    bool writer;
+    res = workgroup_reduce(res, tid, writer);
+
+    if (writer)
+    {
+        if (pooling_type == 1)
+            res /= float(width);
+        buffer_st4(top_blob_data, gy, afpvec4(res));
+    }
+}
