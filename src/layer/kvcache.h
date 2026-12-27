@@ -37,15 +37,8 @@ static inline int kvcache_capacity(int current_capacity, int new_seqlen, int max
 // h is the logical length, cstep includes the reserved rows of each head
 static inline int create_or_grow_kvcache(const Mat& cache, Mat& new_cache, int new_seqlen, int num_kv_heads, int head_dim, size_t elemsize, int elempack, const Option& opt, int panel_width = 1)
 {
-    if (!cache.empty())
-    {
-        // cross attention can reuse projections without a current key or value
-        if (elemsize == 0)
-            elemsize = cache.elemsize;
-
-        if (cache.w != head_dim || cache.c != num_kv_heads || cache.elemsize != elemsize)
-            return -1;
-    }
+    if (!cache.empty() && (cache.w != head_dim || cache.c != num_kv_heads || cache.elemsize != elemsize))
+        return -1;
 
     Allocator* allocator = opt.kvcache_allocator;
     const bool reuse = !cache.empty() && cache.allocator == allocator;

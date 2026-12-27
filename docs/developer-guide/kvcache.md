@@ -58,6 +58,12 @@ Set `net.opt.use_packing_layout` before loading the network. With its default va
 
 A linear head stores one contiguous row per token. A packed head groups tokens to match the load order of the attention kernel. The choice stays fixed across prefill, single-token decode and multi-token verification. The logical length is `Mat::h`. Each head starts at a multiple of `Mat::cstep` elements, including reserved capacity. Neither the public `Mat` layout nor the model parameter format needs an extra field.
 
+### quantized projections
+
+For Q8_0, Q4_0, Q4_K, Q6_K and ConvRot models, set the quantization parameters on each projection `Gemm`. The projections can use different weight formats. Set `7=1` on `SDPA` and leave its INT8 parameter `18` unset for floating-point attention. The cache stores projected K and V in the attention layer's storage precision. Reuse the same cache handles across prefill and decode.
+
+Block-quantized `MultiHeadAttention` uses its own `18` parameter for all four projections. Its CPU W4A8 and W8A8 paths keep linear FP32 caches.
+
 ## 4. converting models to support kv cache
 
 To enable kv cache, you must modify the model's `.param` file to add the necessary cache inputs and outputs to all `MultiHeadAttention` and `SDPA` layers in the decoder.
@@ -390,4 +396,4 @@ ARM and x86 linear caches skip OpenMP for appends of fewer than four tokens or a
 
 ### regression tests
 
-Check cache behavior with `test_sdpa`, `test_sdpa_kvcache`, `test_sdpa_kvcache_session`, `test_sdpa_oom`, `test_multiheadattention_kvcache` and `test_multiheadattention_kvcache_allocator`. Compare attention outputs with independent reference histories across growth, partial acceptance and interleaved branches.
+Check cache behavior with `test_sdpa`, `test_sdpa_kvcache`, `test_sdpa_kvcache_session`, `test_sdpa_oom`, `test_multiheadattention_kvcache`, `test_multiheadattention_kvcache_allocator` and `test_multiheadattention_block_quant`. Compare attention outputs with independent reference histories across growth, partial acceptance and interleaved branches.
