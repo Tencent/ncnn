@@ -649,6 +649,64 @@ static bool check_input_shape(const onnx::ModelProto& model, const std::vector<s
     return true;
 }
 
+static void set_external_data_location(onnx::TensorProto* tensor, const std::string& location)
+{
+    if (tensor->data_location() != onnx::TensorProto_DataLocation_EXTERNAL)
+        return;
+
+    for (int i = 0; i < tensor->external_data_size(); i++)
+    {
+        if (tensor->external_data(i).key() == "location")
+            tensor->mutable_external_data(i)->set_value(location);
+    }
+}
+
+static void set_external_data_location(onnx::GraphProto* graph, const std::string& location)
+{
+    for (int i = 0; i < graph->initializer_size(); i++)
+    {
+        set_external_data_location(graph->mutable_initializer(i), location);
+    }
+
+    for (int i = 0; i < graph->node_size(); i++)
+    {
+        onnx::NodeProto* node = graph->mutable_node(i);
+        for (int j = 0; j < node->attribute_size(); j++)
+        {
+            onnx::AttributeProto* attr = node->mutable_attribute(j);
+
+            if (attr->has_t())
+                set_external_data_location(attr->mutable_t(), location);
+            for (int k = 0; k < attr->tensors_size(); k++)
+                set_external_data_location(attr->mutable_tensors(k), location);
+
+            // subgraphs of If, Loop and Scan
+            if (attr->has_g())
+                set_external_data_location(attr->mutable_g(), location);
+            for (int k = 0; k < attr->graphs_size(); k++)
+                set_external_data_location(attr->mutable_graphs(k), location);
+        }
+    }
+}
+
+// external data locations are relative to the onnx file, so a relocated model needs its own copy
+static bool save_external_data(onnx::ModelProto& model, const std::string& simonnx_path, const std::vector<unsigned char>& external_data)
+{
+    const std::string path = simonnx_path + ".data";
+
+    std::ofstream output(path, std::ios::out | std::ios::trunc | std::ios::binary);
+    output.write((const char*)external_data.data(), (std::streamsize)external_data.size());
+    output.close();
+    if (!output)
+    {
+        fprintf(stderr, "write external data %s failed\n", path.c_str());
+        return false;
+    }
+
+    set_external_data_location(model.mutable_graph(), path.substr(path.find_last_of("/\\") + 1));
+    return true;
+}
+
 int load_onnx(const std::string& onnxpath, Graph& pnnx_graph,
               const std::vector<std::vector<int64_t> >& input_shapes,
               const std::vector<std::string>& input_types,
@@ -856,6 +914,9 @@ int load_onnx(const std::string& onnxpath, Graph& pnnx_graph,
         if (!simonnx_output_path.empty())
         {
             simonnx_path = simonnx_output_path;
+
+            if (!external_data.empty() && !save_external_data(model, simonnx_path, external_data))
+                return -1;
         }
         else if (onnxpath.size() > 5 && onnxpath.substr(onnxpath.size() - 5) == ".onnx")
         {

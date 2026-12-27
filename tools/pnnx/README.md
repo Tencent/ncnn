@@ -108,7 +108,7 @@ Sample usage: pnnx mobilenet_v2.pt inputshape=[1,3,224,224]
 
 Parameters:
 
-`out_dir` (default=""): Write generated files to an existing directory. If omitted or empty, files stay beside the input model. Individual output paths such as `pnnxparam` take precedence.
+`out_dir` (default=""): Write generated files to an existing directory. If the ONNX input has external data, a copy goes next to the simplified ONNX. If omitted or empty, files stay beside the input model. Individual output paths such as `pnnxparam` take precedence.
 
 `pnnxparam` (default="*.pnnx.param", * is the model name): PNNX graph definition file
 
