@@ -119,7 +119,7 @@
 |Eltwise|0|op_type|0|
 ||1|coeffs|[ ]|
 |ELU|0|alpha|0.1f|
-|Embed|0|num_output|0|weight_data bias_data weight_data_int8_scale/weight_data_q8_descales|
+|Embed|0|num_output|0|weight_data bias_data weight_data_int8_scale/weight_data_descales weight_data_rel_scales|
 ||1|input_dim|0|
 ||2|bias_term|0|
 ||3|weight_data_size|0|
@@ -132,7 +132,7 @@
 ||2|expand_c|0|
 ||3|axes|[ ]|
 |Flatten|||
-|Gemm|0|alpha|1.f|A_data B_data C_data A_data_int8_scales B_data_int8_scales/B_data_quantize_scales/B_data_descales B_data_input_scales|
+|Gemm|0|alpha|1.f|A_data B_data C_data A_data_int8_scales B_data_int8_scales/B_data_quantize_scales/B_data_descales B_data_input_scales B_data_rel_scales B_data_codebook|
 ||1|beta|1.f|
 ||2|transA|0|
 ||3|transB|0|
@@ -152,6 +152,8 @@
 ||21|constant_TILE_N|0|
 ||22|constant_TILE_K|0|
 ||23|weight_rotation|0|
+||24|weight_group_size|0|
+||25|weight_scale_fp32|0|
 |HardSigmoid|0|alpha|0.2f||
 ||1|beta|0.5f|
 |HardSwish|0|alpha|0.2f||

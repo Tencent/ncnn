@@ -53,13 +53,14 @@ static inline int llm_quant_method_from_string(const char* method)
     return -1;
 }
 
-static inline int llm_weight_block_quantize_term(int weight_bits, int block_size, bool input_scale = false)
+static inline int llm_weight_block_quantize_term(int weight_bits, int block_size, bool has_input_scale = false, bool use_w4a8 = false)
 {
-    const int block_size_code = block_size == 32 ? 0 : block_size == 64 ? 1 : block_size == 128 ? 2 : -1;
-    if ((weight_bits != 4 && weight_bits != 6 && weight_bits != 8) || block_size_code < 0)
+    const int block = block_size == 32 ? 0 : block_size == 64 ? 1 : block_size == 128 ? 2 : -1;
+    if ((weight_bits != 4 && weight_bits != 6 && weight_bits != 8) || block < 0)
         return 0;
 
-    return weight_bits * 100 + (input_scale ? 10 : 0) + block_size_code;
+    const int format = (weight_bits == 4 && use_w4a8 ? 2 : 0) + (has_input_scale ? 1 : 0);
+    return weight_bits * 100 + format * 10 + block;
 }
 
 static inline int llm_weight_quantize_packed_k_bytes(int constantK, int weight_bits)
@@ -222,9 +223,60 @@ static inline float choose_weight_scale(const float* ptr, int size, int weight_b
     return best_scale;
 }
 
-static inline int quantize_weight_data_q8_0(const ncnn::Mat& weight_data, int K, int N, int transB, int method, ncnn::Mat& weight_data_quantized, ncnn::Mat& weight_data_descales, int num_threads)
+static inline int float2int_q4_0(float v)
 {
-    weight_data_quantized.create(K, N, (size_t)1u);
+    return std::max(0, std::min(15, (int)(v + 8.5f))) - 8;
+}
+
+static inline unsigned short float32_to_float16_scale(float d)
+{
+    // keep subnormal multipliers
+    if (fabsf(d) < 1.f / 16384)
+        return (d < 0.f ? 0x8000 : 0) | (unsigned short)nearbyintf(fabsf(d) * 16777216.f);
+
+    return ncnn::float32_to_float16(d);
+}
+
+static inline float choose_q4_0_descale(const float* ptr, float vmax)
+{
+    // try both signs as q4_0 has one more negative level
+    float best_d = vmax / -8.f;
+    float best_error = -1.f;
+    for (int i = 0; i < 2; i++)
+    {
+        const float d0 = vmax / (i == 0 ? -8.f : 7.f);
+        const int search_steps = 20;
+        for (int s = 0; s <= search_steps; s++)
+        {
+            const float d = d0 * (1.f - 0.5f * s / search_steps);
+            const unsigned short h = float32_to_float16_scale(d);
+            if ((h & 0x7fff) == 0x7c00)
+                continue;
+
+            const float descale = ncnn::float16_to_float32(h);
+            const float scale = 1.f / d;
+            float error = 0.f;
+            for (int j = 0; j < 32; j++)
+            {
+                const int q = float2int_q4_0(ptr[j] * scale);
+                const float diff = ptr[j] - q * descale;
+                error += diff * diff;
+            }
+
+            if (best_error < 0.f || error < best_error)
+            {
+                best_error = error;
+                best_d = d;
+            }
+        }
+    }
+
+    return best_d;
+}
+
+static inline int quantize_weight_data_q4_0_q8_0(const ncnn::Mat& weight_data, int K, int N, int transB, int weight_bits, int method, ncnn::Mat& weight_data_quantized, ncnn::Mat& weight_data_descales, int num_threads)
+{
+    weight_data_quantized.create(weight_bits == 4 ? K / 2 : K, N, (size_t)1u);
     if (weight_data_quantized.empty())
         return -100;
 
@@ -242,25 +294,32 @@ static inline int quantize_weight_data_q8_0(const ncnn::Mat& weight_data, int K,
         for (int k = 0; k < K; k += 32)
         {
             float tmp[32];
-            const float* w = ptr + n * K + k;
+            const float* w = ptr + (size_t)n * K + k;
             if (!transB)
             {
                 for (int j = 0; j < 32; j++)
-                    tmp[j] = ptr[(k + j) * N + n];
+                    tmp[j] = ptr[(size_t)(k + j) * N + n];
                 w = tmp;
             }
 
             float absmax = 0.f;
+            float vmax = 0.f;
             for (int j = 0; j < 32; j++)
-                absmax = std::max(absmax, fabsf(w[j]));
+            {
+                if (fabsf(w[j]) > absmax)
+                {
+                    absmax = fabsf(w[j]);
+                    vmax = w[j];
+                }
+            }
 
-            float d = absmax / 127.f;
+            // map the largest magnitude to -8 in q4_0
+            float d = weight_bits == 4 ? vmax / -8.f : absmax / 127.f;
             if (absmax != 0.f && method == LLM_QUANT_METHOD_MSECLIP)
-                d = 1.f / choose_weight_scale(w, 32, 8, method, absmax);
+                d = weight_bits == 4 ? choose_q4_0_descale(w, vmax) : 1.f / choose_weight_scale(w, 32, 8, method, absmax);
 
-            // Q8_0 keeps the little-endian fp16 multiplier, including subnormals
-            const unsigned short h = d < 1.f / 16384 ? (unsigned short)nearbyintf(d * 16777216.f) : ncnn::float32_to_float16(d);
-            if (h == 0x7c00)
+            const unsigned short h = float32_to_float16_scale(d);
+            if ((h & 0x7fff) == 0x7c00)
             {
                 #pragma omp atomic
                 overflow++;
@@ -271,14 +330,26 @@ static inline int quantize_weight_data_q8_0(const ncnn::Mat& weight_data, int K,
             *dptr++ = (unsigned char)(h >> 8);
 
             const float scale = d == 0.f ? 0.f : 1.f / d;
-            for (int j = 0; j < 32; j++)
-                *qptr++ = (signed char)float2int_weight(w[j] * scale, 8);
+            if (weight_bits == 4)
+            {
+                for (int j = 0; j < 32; j += 2)
+                {
+                    const int q0 = float2int_q4_0(w[j] * scale);
+                    const int q1 = float2int_q4_0(w[j + 1] * scale);
+                    *qptr++ = (signed char)((q0 & 15) | ((q1 & 15) << 4));
+                }
+            }
+            else
+            {
+                for (int j = 0; j < 32; j++)
+                    *qptr++ = (signed char)float2int_weight(w[j] * scale, 8);
+            }
         }
     }
 
     if (overflow)
     {
-        fprintf(stderr, "Q8_0 multiplier exceeds the fp16 range\n");
+        fprintf(stderr, "Q%d_0 multiplier exceeds the fp16 range\n", weight_bits);
         return -1;
     }
 

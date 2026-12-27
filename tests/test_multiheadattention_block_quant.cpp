@@ -232,11 +232,33 @@ static int test_multiheadattention_block_quant(const ncnn::ParamDict& pd, const 
     opt.use_bf16_storage = false;
 
     std::vector<ncnn::Mat> refs;
-    test_layer_naive(ncnn::layer_to_index("MultiHeadAttention"), ref_pd, ref_weights, inputs, top_blob_count, refs, TEST_LAYER_DISABLE_GPU_TESTING);
+    int ret = test_layer_naive(ncnn::layer_to_index("MultiHeadAttention"), ref_pd, ref_weights, inputs, top_blob_count, refs, TEST_LAYER_DISABLE_GPU_TESTING);
+    if (ret != 0)
+        return ret;
+
     for (int t = 0; t < 2; t++)
     {
         std::vector<ncnn::Mat> outputs;
-        test_layer_cpu(ncnn::layer_to_index("MultiHeadAttention"), pd, weights, opt, inputs, top_blob_count, outputs, std::vector<ncnn::Mat>(), TEST_LAYER_DISABLE_GPU_TESTING | (t ? TEST_LAYER_ENABLE_THREADING : 0));
+        ret = test_layer_cpu(ncnn::layer_to_index("MultiHeadAttention"), pd, weights, opt, inputs, top_blob_count, outputs, std::vector<ncnn::Mat>(), TEST_LAYER_DISABLE_GPU_TESTING | (t ? TEST_LAYER_ENABLE_THREADING : 0));
+        if (ret != 0)
+            return ret;
+        if (CompareMat(outputs, refs, 0.001f) != 0)
+            return -1;
+    }
+
+    if (bits == 4)
+    {
+        ncnn::ParamDict pd_w4a8 = pd;
+        pd_w4a8.set(18, pd.get(18, 0) + 20);
+        ret = test_layer("MultiHeadAttention", pd_w4a8, weights, inputs, top_blob_count, 0.001f, TEST_LAYER_DISABLE_GPU_TESTING | TEST_LAYER_ENABLE_THREADING);
+        if (ret != 0)
+            return ret;
+
+        opt.use_int8_inference = false;
+        std::vector<ncnn::Mat> outputs;
+        ret = test_layer_cpu(ncnn::layer_to_index("MultiHeadAttention"), pd_w4a8, weights, opt, inputs, top_blob_count, outputs, std::vector<ncnn::Mat>(), TEST_LAYER_DISABLE_GPU_TESTING);
+        if (ret != 0)
+            return ret;
         if (CompareMat(outputs, refs, 0.001f) != 0)
             return -1;
     }
@@ -244,14 +266,12 @@ static int test_multiheadattention_block_quant(const ncnn::ParamDict& pd, const 
     return 0;
 }
 
-static int test_multiheadattention_block_quant(int qdim, int kdim, int vdim, int embed_dim, int num_heads, int bits, int block_size, int attn_mask, int has_input_scale, int zero_input_group = 0)
+static int test_multiheadattention_block_quant(int qdim, int kdim, int vdim, int embed_dim, int num_heads, int bits, int block_size, int attn_mask, int has_input_scale, int zero_input_group = 0, int src_seqlen = 5, int dst_seqlen = 6)
 {
     std::vector<ncnn::Mat> weights;
     std::vector<ncnn::Mat> ref_weights;
     make_mha_weights(qdim, kdim, vdim, embed_dim, bits, block_size, has_input_scale, weights, ref_weights);
 
-    const int src_seqlen = 5;
-    const int dst_seqlen = 6;
     std::vector<ncnn::Mat> as(3);
     if (bits == 8)
     {
@@ -302,7 +322,7 @@ static int test_multiheadattention_block_quant(int qdim, int kdim, int vdim, int
     const int ret = test_multiheadattention_block_quant(pd, weights, ref_weights, as, 1, bits);
     if (ret != 0)
     {
-        fprintf(stderr, "test_multiheadattention_block_quant failed qdim=%d kdim=%d vdim=%d embed_dim=%d heads=%d bits=%d block=%d mask=%d input_scale=%d zero=%d\n", qdim, kdim, vdim, embed_dim, num_heads, bits, block_size, attn_mask, has_input_scale, zero_input_group);
+        fprintf(stderr, "test_multiheadattention_block_quant failed qdim=%d kdim=%d vdim=%d embed_dim=%d heads=%d bits=%d block=%d mask=%d input_scale=%d zero=%d src_seqlen=%d dst_seqlen=%d\n", qdim, kdim, vdim, embed_dim, num_heads, bits, block_size, attn_mask, has_input_scale, zero_input_group, src_seqlen, dst_seqlen);
     }
 
     return ret;
@@ -418,7 +438,7 @@ static int test_multiheadattention_block_quant_cross_kvcache(int bits, int block
     return ret;
 }
 
-static int test_multiheadattention_wq_int8_pipeline()
+static int test_multiheadattention_wq_int8_pipeline(int bits)
 {
     const int qdim = 35;
     const int embed_dim = 32;
@@ -426,7 +446,7 @@ static int test_multiheadattention_wq_int8_pipeline()
 
     std::vector<ncnn::Mat> weights;
     std::vector<ncnn::Mat> ref_weights;
-    make_mha_weights(qdim, qdim, qdim, embed_dim, 8, block_size, 1, weights, ref_weights);
+    make_mha_weights(qdim, qdim, qdim, embed_dim, bits, block_size, 1, weights, ref_weights);
 
     ncnn::ParamDict pd;
     pd.set(0, embed_dim);
@@ -436,7 +456,7 @@ static int test_multiheadattention_wq_int8_pipeline()
     pd.set(4, qdim);
     pd.set(6, 0.7f / sqrtf(8.f));
     pd.set(7, 1);
-    pd.set(18, weight_block_quantize_term(8, block_size, 1));
+    pd.set(18, weight_block_quantize_term(bits, block_size, 1) + (bits == 4 ? 20 : 0));
 
     std::vector<ncnn::Mat> inputs[2];
     inputs[0].resize(3);
@@ -485,6 +505,20 @@ static int test_multiheadattention_wq_int8_pipeline()
             test_ret = -1;
         if (outputs[1].allocator || outputs[2].allocator)
             test_ret = -1;
+
+        if (i == 1)
+        {
+            // reuse cross-attention keys and values with a different cache allocator
+            inputs[i][3] = outputs[1];
+            inputs[i][4] = outputs[2];
+            ncnn::PoolAllocator kvcache_allocator;
+            opt_forward.kvcache_allocator = &kvcache_allocator;
+            std::vector<ncnn::Mat> cached_outputs(3);
+            if (mha->forward(inputs[i], cached_outputs, opt_forward) != 0 || CompareMat(cached_outputs, outputs, 0.001f) != 0)
+                test_ret = -1;
+            if (cached_outputs[1].allocator != &kvcache_allocator || cached_outputs[2].allocator != &kvcache_allocator)
+                test_ret = -1;
+        }
     }
 
     mha->destroy_pipeline(opt);
@@ -492,7 +526,7 @@ static int test_multiheadattention_wq_int8_pipeline()
 
     if (test_ret != 0)
     {
-        fprintf(stderr, "test_multiheadattention_wq_int8_pipeline failed ret=%d\n", test_ret);
+        fprintf(stderr, "test_multiheadattention_wq_int8_pipeline failed bits=%d ret=%d\n", bits, test_ret);
         return test_ret;
     }
 
@@ -503,11 +537,13 @@ static int test_multiheadattention_block_quant_0()
 {
     return 0
            || test_multiheadattention_block_quant(13, 9, 11, 8, 2, 4, 32, 0, 0)
+           || test_multiheadattention_block_quant(35, 33, 31, 32, 4, 4, 32, 1, 1)
            || test_multiheadattention_block_quant(10, 10, 10, 8, 2, 6, 64, 1, 0)
            || test_multiheadattention_block_quant(12, 7, 9, 8, 2, 8, 128, 0, 0)
            || test_multiheadattention_block_quant(35, 33, 31, 32, 4, 8, 32, 1, 0)
            || test_multiheadattention_block_quant(65, 33, 49, 64, 4, 8, 64, 0, 1)
-           || test_multiheadattention_block_quant(129, 129, 129, 128, 8, 8, 128, 1, 1, 1);
+           || test_multiheadattention_block_quant(129, 129, 129, 128, 8, 8, 128, 1, 1, 1)
+           || test_multiheadattention_block_quant(17, 19, 15, 16, 2, 4, 32, 1, 1, 0, 35, 17);
 }
 
 static int test_multiheadattention_block_quant_1()
@@ -538,7 +574,8 @@ int main()
            || test_multiheadattention_block_quant_0()
            || test_multiheadattention_block_quant_1()
            || test_multiheadattention_block_quant_2()
-           || test_multiheadattention_wq_int8_pipeline();
+           || test_multiheadattention_wq_int8_pipeline(8)
+           || test_multiheadattention_wq_int8_pipeline(4);
 #else
     return 0;
 #endif

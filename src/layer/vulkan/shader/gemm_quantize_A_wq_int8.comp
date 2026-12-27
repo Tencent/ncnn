@@ -8,10 +8,12 @@ layout(constant_id = 1) const int block_size = 0;
 layout(constant_id = 2) const int constantK = 1;
 layout(constant_id = 3) const int rotation_size = 0;
 layout(constant_id = 4) const int local_size_x = 64;
+layout(constant_id = 5) const int has_input_scale = 0;
 
 layout(binding = 0) readonly buffer A_blob { sfp A_blob_data[]; };
 layout(binding = 1) writeonly buffer A_int8_blob { sint8vec4 A_int8_data[]; };
 layout(binding = 2) writeonly buffer A_descales_blob { float A_descales_data[]; };
+layout(binding = 3) readonly buffer input_scales_blob { float input_scales_data[]; };
 
 layout(push_constant) uniform parameter
 {
@@ -26,37 +28,41 @@ shared float rotated[constantK];
 
 float load_a(int m, int k)
 {
+    if (k >= p.K)
+        return 0.f;
+
+    const float scale = has_input_scale == 1 ? input_scales_data[k] : 1.f;
     const int row = transA == 1 ? k : m;
     const int col = transA == 1 ? m : k;
     if (p.A_elempack == 1)
-        return float(buffer_ld1(A_blob_data, row * p.A_hstep + col));
+        return float(buffer_ld1(A_blob_data, row * p.A_hstep + col)) * scale;
 
     const int index = p.A_elempack == 4 ? ((row >> 2) * p.A_hstep + col) * 4 + (row & 3)
                                         : (row / p.A_elempack * p.A_hstep + col) * p.A_elempack + row % p.A_elempack;
-    return float(buffer_ld1(A_blob_data, index));
+    return float(buffer_ld1(A_blob_data, index)) * scale;
 }
 
 void main()
 {
-    // each group of eight lanes quantizes one Q8_0 block
+    // each lane loads four consecutive values within a block
     const int tid = int(gl_LocalInvocationID.x);
-    const int lanes = block_size == 32 ? 8 : 64;
-    const int lane = block_size == 32 ? tid % 8 : tid;
+    const int lanes = block_size != 0 ? block_size / 4 : 64;
+    const int lane = block_size != 0 ? tid % lanes : tid;
     const int m = int(gl_WorkGroupID.y);
-    const int g = block_size == 32 ? int(gl_GlobalInvocationID.x) / 8 : 0;
+    const int g = block_size != 0 ? int(gl_GlobalInvocationID.x) / lanes : 0;
     const int block_k4 = block_size == 0 ? p.K4 : block_size / 4;
     const int k4_start = g * block_k4;
     const int K4 = min(block_k4, p.K4 - k4_start);
 
     float amax = 0.f;
-    vec4 v32 = vec4(0.f);
-    if (block_size == 32)
+    vec4 v4 = vec4(0.f);
+    if (block_size != 0)
     {
-        if (K4 > 0)
+        if (lane < K4)
         {
             const int k = (k4_start + lane) * 4;
-            v32 = vec4(load_a(m, k), load_a(m, k + 1), load_a(m, k + 2), load_a(m, k + 3));
-            const vec4 v = abs(v32);
+            v4 = vec4(load_a(m, k), load_a(m, k + 1), load_a(m, k + 2), load_a(m, k + 3));
+            const vec4 v = abs(v4);
             amax = max(max(v.r, v.g), max(v.b, v.a));
         }
     }
@@ -115,8 +121,8 @@ void main()
 
     for (int k4 = lane; k4 < K4; k4 += lanes)
     {
-        vec4 v = v32;
-        if (block_size != 32)
+        vec4 v = v4;
+        if (block_size == 0)
         {
             for (int i = 0; i < 4; i++)
             {

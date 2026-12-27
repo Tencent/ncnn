@@ -111,21 +111,17 @@
 #include "layer/yolov3detectionoutput.h"
 
 #if NCNN_WEIGHT_QUANT
-static bool modelwriter_is_weight_block_quantize(int quantize_term)
+static bool modelwriter_is_weight_block_quantize(int quantize_term, bool& has_input_scale)
 {
     const int weight_bits = quantize_term / 100;
-    const int format_code = quantize_term % 100 / 10;
-    const int block_size_code = quantize_term % 10;
+    const int format = quantize_term % 100 / 10;
+    const int block = quantize_term % 10;
 
-    return (weight_bits == 4 || weight_bits == 6 || weight_bits == 8) && (format_code == 0 || format_code == 1) && block_size_code >= 0 && block_size_code <= 2;
+    has_input_scale = format == 1 || format == 3;
+    return (weight_bits == 4 || weight_bits == 6 || weight_bits == 8) && format <= (weight_bits == 4 ? 3 : 1) && block <= 2;
 }
 
-static bool modelwriter_weight_block_quantize_has_input_scale(int quantize_term)
-{
-    return quantize_term % 100 / 10 == 1;
-}
-
-// Check unmapped layers before importing a graph without a base .bin.
+// check unmapped layers before importing a graph without a base .bin
 class ModelBinCheck : public ncnn::ModelBin
 {
 public:
@@ -1927,7 +1923,7 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             ncnn::Embed* op_default = (ncnn::Embed*)layer_default;
 
 #if NCNN_WEIGHT_QUANT || NCNN_INT8
-            const bool weight_q8_0 = op->quantize_term == 900;
+            const bool weight_with_descales = op->quantize_term == 900 || op->quantize_term == 903 || op->quantize_term == 904 || op->quantize_term == 905;
 #endif // NCNN_WEIGHT_QUANT || NCNN_INT8
 
             fprintf_param_value(" 0=%d", num_output)
@@ -1937,7 +1933,7 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             fprintf_param_value(" 18=%d", quantize_term)
 
 #if NCNN_WEIGHT_QUANT
-            if (weight_q8_0)
+            if (weight_with_descales)
             {
                 fwrite_weight_data(op->weight_data, bp, false);
             }
@@ -1953,12 +1949,14 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             }
 
 #if NCNN_WEIGHT_QUANT
-            if (weight_q8_0)
-                fwrite_weight_data(op->weight_data_q8_descales, bp, false);
+            if (weight_with_descales)
+                fwrite_weight_data(op->weight_data_descales, bp, false);
+            if (op->quantize_term == 904 || op->quantize_term == 905)
+                fwrite_weight_data(op->weight_data_rel_scales, bp, false);
 #endif // NCNN_WEIGHT_QUANT
 #if NCNN_INT8
             // write int8_scale data
-            if (op->quantize_term && !weight_q8_0)
+            if (op->quantize_term && !weight_with_descales)
             {
                 ncnn::Mat weight_data_int8_scales(1);
                 weight_data_int8_scales[0] = op->weight_data_int8_scale;
@@ -2029,8 +2027,9 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             ncnn::Gemm* op_default = (ncnn::Gemm*)layer_default;
 
 #if NCNN_WEIGHT_QUANT
-            const bool weight_with_descales = op->quantize_term >= 900 && op->quantize_term <= 902;
-            const bool weight_block_quantize = modelwriter_is_weight_block_quantize(op->quantize_term);
+            const bool weight_with_descales = op->quantize_term >= 900 && op->quantize_term <= 907;
+            bool has_input_scale;
+            const bool weight_block_quantize = modelwriter_is_weight_block_quantize(op->quantize_term, has_input_scale);
 #endif // NCNN_WEIGHT_QUANT
 
             fprintf_param_value(" 0=%e", alpha)
@@ -2053,6 +2052,10 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             fprintf_param_value(" 21=%d", constant_TILE_N)
             fprintf_param_value(" 22=%d", constant_TILE_K)
             fprintf_param_value(" 23=%d", weight_rotation)
+#if NCNN_WEIGHT_QUANT
+            fprintf_param_value(" 24=%d", weight_group_size)
+            fprintf_param_value(" 25=%d", weight_scale_fp32)
+#endif
 
             if (op->constantA == 1)
             {
@@ -2079,13 +2082,16 @@ int ModelWriter::save(const char* parampath, const char* binpath)
 #if NCNN_WEIGHT_QUANT
             if (op->constantB == 1 && weight_with_descales)
             {
-                // Q8_0 keeps the fp16 bytes, 901 and 902 keep fp32 multipliers
                 fwrite_weight_data(op->B_data_descales, bp, false);
+                if (op->quantize_term >= 904 && op->quantize_term <= 907)
+                    fwrite_weight_data(op->B_data_rel_scales, bp, false);
+                if (op->quantize_term == 906 || op->quantize_term == 907)
+                    fwrite_weight_data(op->B_data_codebook, bp, false);
             }
             else if (op->constantB == 1 && weight_block_quantize)
             {
                 fwrite_weight_data(op->B_data_quantize_scales, bp, false);
-                if (modelwriter_weight_block_quantize_has_input_scale(op->quantize_term))
+                if (has_input_scale)
                 {
                     fwrite_weight_data(op->B_data_input_scales, bp, false);
                 }
@@ -2362,8 +2368,8 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             fprintf_param_value(" 18=%d", quantize_term)
 
 #if NCNN_WEIGHT_QUANT
-            const bool weight_block_quantize
-                = modelwriter_is_weight_block_quantize(op->quantize_term);
+            bool has_input_scale;
+            const bool weight_block_quantize = modelwriter_is_weight_block_quantize(op->quantize_term, has_input_scale);
 #else
             const bool weight_block_quantize
                 = false;
@@ -2413,7 +2419,7 @@ int ModelWriter::save(const char* parampath, const char* binpath)
                 fwrite_weight_data(op->k_weight_data_quantize_scales, bp, false);
                 fwrite_weight_data(op->v_weight_data_quantize_scales, bp, false);
                 fwrite_weight_data(op->out_weight_data_quantize_scales, bp, false);
-                if (modelwriter_weight_block_quantize_has_input_scale(op->quantize_term))
+                if (has_input_scale)
                 {
                     fwrite_weight_data(op->q_weight_data_input_scales, bp, false);
                     fwrite_weight_data(op->k_weight_data_input_scales, bp, false);
