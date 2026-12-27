@@ -503,6 +503,9 @@ int main()
            || test_layernorm_large_offset(32, 0.125f, 16)
 #if defined(__i386__) || defined(__x86_64__) || defined(_M_IX86) || defined(_M_X64)
            || test_layernorm_large_offset(15, 1.f / 64, 1)
+           || test_layernorm_large_offset(79, 0.125f, 39)
+           || test_layernorm_large_offset(3072, 1.f / 64, 1)
+           || test_layernorm_large_offset(4097, 1.f / 64, 1)
 #endif
 #endif
            || test_layernorm_0()

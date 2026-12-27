@@ -31,8 +31,11 @@ static inline bool layernorm_constant(float* ptr, const float* beta, float eps, 
     else
     {
         for (int i = 0; i < elemcount; i++)
+        {
+            const float b = beta[i];
             for (int j = 0; j < elempack; j++)
-                ptr[i * elempack + j] = beta[i];
+                ptr[i * elempack + j] = b;
+        }
     }
     return true;
 }
