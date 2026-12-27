@@ -8,6 +8,8 @@ void layernorm_fma(float* ptr, const float* gamma_ptr, const float* beta_ptr, fl
 void layernorm_fma4(float* ptr, const float* gamma_ptr, const float* beta_ptr, float eps, int elemcount, int elempack);
 #endif
 
+#include "layernorm_constant.h"
+
 static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr, float eps, int elemcount, int elempack)
 {
 #if NCNN_RUNTIME_CPU && NCNN_FMA && __AVX__ && !__FMA__ && !__FMA4__
@@ -25,7 +27,12 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
     }
 #endif
 
+    if (layernorm_constant(ptr, beta_ptr, eps, elemcount, elempack))
+        return;
+
     const int size = elemcount * elempack;
+    // Share a scalar reciprocal. Fast vector division can perturb even constant rows.
+    const float inv_elemcount = 1.f / elemcount;
 
 #if __SSE2__
 #if __AVX__
@@ -77,8 +84,8 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
 #if __AVX512F__
     if (elempack == 16)
     {
-        __m512 _elemcount = _mm512_set1_ps((float)elemcount);
-        _mean_avx512 = _mm512_div_ps(_mean_avx512, _elemcount);
+        __m512 _inv_elemcount = _mm512_set1_ps(inv_elemcount);
+        _mean_avx512 = _mm512_mul_ps(_mean_avx512, _inv_elemcount);
     }
 #endif // __AVX512F__
     if (elempack == 8)
@@ -92,8 +99,8 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
         }
 #endif // __AVX512F__
 
-        __m256 _elemcount = _mm256_set1_ps((float)elemcount);
-        _mean_avx = _mm256_div_ps(_mean_avx, _elemcount);
+        __m256 _inv_elemcount = _mm256_set1_ps(inv_elemcount);
+        _mean_avx = _mm256_mul_ps(_mean_avx, _inv_elemcount);
 #if __AVX512F__
         _mean_avx512 = combine8x2_ps(_mean_avx, _mean_avx);
 #endif // __AVX512F__
@@ -118,8 +125,8 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
         }
 #endif // __AVX__
 
-        __m128 _elemcount = _mm_set1_ps((float)elemcount);
-        _mean = _mm_div_ps(_mean, _elemcount);
+        __m128 _inv_elemcount = _mm_set1_ps(inv_elemcount);
+        _mean = _mm_mul_ps(_mean, _inv_elemcount);
 #if __AVX__
         _mean_avx = combine4x2_ps(_mean, _mean);
 #if __AVX512F__
@@ -140,7 +147,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
         mean += _mm_reduce_add_ps(_mean);
 #endif // __SSE2__
 
-        mean = mean / elemcount;
+        mean *= inv_elemcount;
 #if __SSE2__
         _mean = _mm_set1_ps(mean);
 #if __AVX__
@@ -206,12 +213,11 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
 #if __AVX512F__
     if (elempack == 16)
     {
-        __m512 _elemcount = _mm512_set1_ps((float)elemcount);
+        __m512 _inv_elemcount = _mm512_set1_ps(inv_elemcount);
         __m512 _eps = _mm512_set1_ps(eps);
-        _var_avx512 = _mm512_div_ps(_var_avx512, _elemcount);
+        _var_avx512 = _mm512_mul_ps(_var_avx512, _inv_elemcount);
         _var_avx512 = _mm512_add_ps(_var_avx512, _eps);
         _var_avx512 = _mm512_comp_rsqrt_ps(_var_avx512);
-        _mean_avx512 = _mm512_mul_ps(_mean_avx512, _var_avx512);
     }
 #endif // __AVX512F__
     if (elempack == 8)
@@ -225,12 +231,11 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
         }
 #endif // __AVX512F__
 
-        __m256 _elemcount = _mm256_set1_ps((float)elemcount);
+        __m256 _inv_elemcount = _mm256_set1_ps(inv_elemcount);
         __m256 _eps = _mm256_set1_ps(eps);
-        _var_avx = _mm256_div_ps(_var_avx, _elemcount);
+        _var_avx = _mm256_mul_ps(_var_avx, _inv_elemcount);
         _var_avx = _mm256_add_ps(_var_avx, _eps);
         _var_avx = _mm256_comp_rsqrt_ps(_var_avx);
-        _mean_avx = _mm256_mul_ps(_mean_avx, _var_avx);
 #if __AVX512F__
         _var_avx512 = combine8x2_ps(_var_avx, _var_avx);
         _mean_avx512 = combine8x2_ps(_mean_avx, _mean_avx);
@@ -256,12 +261,11 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
         }
 #endif // __AVX__
 
-        __m128 _elemcount = _mm_set1_ps((float)elemcount);
+        __m128 _inv_elemcount = _mm_set1_ps(inv_elemcount);
         __m128 _eps = _mm_set1_ps(eps);
-        _var = _mm_div_ps(_var, _elemcount);
+        _var = _mm_mul_ps(_var, _inv_elemcount);
         _var = _mm_add_ps(_var, _eps);
         _var = _mm_comp_rsqrt_ps(_var);
-        _mean = _mm_mul_ps(_mean, _var);
 #if __AVX__
         _var_avx = combine4x2_ps(_var, _var);
         _mean_avx = combine4x2_ps(_mean, _mean);
@@ -284,8 +288,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
         var += _mm_reduce_add_ps(_var);
 #endif // __SSE2__
 
-        var = 1.f / sqrtf(var / elemcount + eps);
-        mean = mean * var;
+        var = 1.f / sqrtf(var * inv_elemcount + eps);
 #if __SSE2__
         _var = _mm_set1_ps(var);
         _mean = _mm_set1_ps(mean);
@@ -313,7 +316,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
                 __m512 _p = _mm512_loadu_ps(ptr);
                 __m512 _gamma = _mm512_set1_ps(gamma_ptr[0]);
                 __m512 _beta = _mm512_set1_ps(beta_ptr[0]);
-                _p = _mm512_fmsub_ps(_p, _var_avx512, _mean_avx512);
+                _p = _mm512_mul_ps(_mm512_sub_ps(_p, _mean_avx512), _var_avx512);
                 _p = _mm512_fmadd_ps(_p, _gamma, _beta);
                 _mm512_storeu_ps(ptr, _p);
                 ptr += 16;
@@ -334,7 +337,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
                 __m256 _beta0 = _mm256_set1_ps(beta_ptr[0]);
                 __m256 _beta1 = _mm256_set1_ps(beta_ptr[1]);
                 __m512 _beta = combine8x2_ps(_beta0, _beta1);
-                _p = _mm512_fmsub_ps(_p, _var_avx512, _mean_avx512);
+                _p = _mm512_mul_ps(_mm512_sub_ps(_p, _mean_avx512), _var_avx512);
                 _p = _mm512_fmadd_ps(_p, _gamma, _beta);
                 _mm512_storeu_ps(ptr, _p);
                 ptr += 16;
@@ -347,7 +350,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
                 __m256 _p = _mm256_loadu_ps(ptr);
                 __m256 _gamma = _mm256_set1_ps(gamma_ptr[0]);
                 __m256 _beta = _mm256_set1_ps(beta_ptr[0]);
-                _p = _mm256_comp_fmsub_ps(_p, _var_avx, _mean_avx);
+                _p = _mm256_mul_ps(_mm256_sub_ps(_p, _mean_avx), _var_avx);
                 _p = _mm256_comp_fmadd_ps(_p, _gamma, _beta);
                 _mm256_storeu_ps(ptr, _p);
                 ptr += 8;
@@ -373,7 +376,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
                 __m128 _beta2 = _mm_set1_ps(beta_ptr[2]);
                 __m128 _beta3 = _mm_set1_ps(beta_ptr[3]);
                 __m512 _beta = combine4x4_ps(_beta0, _beta1, _beta2, _beta3);
-                _p = _mm512_fmsub_ps(_p, _var_avx512, _mean_avx512);
+                _p = _mm512_mul_ps(_mm512_sub_ps(_p, _mean_avx512), _var_avx512);
                 _p = _mm512_fmadd_ps(_p, _gamma, _beta);
                 _mm512_storeu_ps(ptr, _p);
                 ptr += 16;
@@ -390,7 +393,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
                 __m128 _beta0 = _mm_set1_ps(beta_ptr[0]);
                 __m128 _beta1 = _mm_set1_ps(beta_ptr[1]);
                 __m256 _beta = combine4x2_ps(_beta0, _beta1);
-                _p = _mm256_comp_fmsub_ps(_p, _var_avx, _mean_avx);
+                _p = _mm256_mul_ps(_mm256_sub_ps(_p, _mean_avx), _var_avx);
                 _p = _mm256_comp_fmadd_ps(_p, _gamma, _beta);
                 _mm256_storeu_ps(ptr, _p);
                 ptr += 8;
@@ -403,7 +406,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
                 __m128 _p = _mm_loadu_ps(ptr);
                 __m128 _gamma = _mm_set1_ps(gamma_ptr[0]);
                 __m128 _beta = _mm_set1_ps(beta_ptr[0]);
-                _p = _mm_comp_fmsub_ps(_p, _var, _mean);
+                _p = _mm_mul_ps(_mm_sub_ps(_p, _mean), _var);
                 _p = _mm_comp_fmadd_ps(_p, _gamma, _beta);
                 _mm_storeu_ps(ptr, _p);
                 ptr += 4;
@@ -420,7 +423,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
                 __m512 _p = _mm512_loadu_ps(ptr);
                 __m512 _gamma = _mm512_loadu_ps(gamma_ptr);
                 __m512 _beta = _mm512_loadu_ps(beta_ptr);
-                _p = _mm512_fmsub_ps(_p, _var_avx512, _mean_avx512);
+                _p = _mm512_mul_ps(_mm512_sub_ps(_p, _mean_avx512), _var_avx512);
                 _p = _mm512_fmadd_ps(_p, _gamma, _beta);
                 _mm512_storeu_ps(ptr, _p);
                 ptr += 16;
@@ -433,7 +436,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
                 __m256 _p = _mm256_loadu_ps(ptr);
                 __m256 _gamma = _mm256_loadu_ps(gamma_ptr);
                 __m256 _beta = _mm256_loadu_ps(beta_ptr);
-                _p = _mm256_comp_fmsub_ps(_p, _var_avx, _mean_avx);
+                _p = _mm256_mul_ps(_mm256_sub_ps(_p, _mean_avx), _var_avx);
                 _p = _mm256_comp_fmadd_ps(_p, _gamma, _beta);
                 _mm256_storeu_ps(ptr, _p);
                 ptr += 8;
@@ -446,7 +449,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
                 __m128 _p = _mm_loadu_ps(ptr);
                 __m128 _gamma = _mm_loadu_ps(gamma_ptr);
                 __m128 _beta = _mm_loadu_ps(beta_ptr);
-                _p = _mm_comp_fmsub_ps(_p, _var, _mean);
+                _p = _mm_mul_ps(_mm_sub_ps(_p, _mean), _var);
                 _p = _mm_comp_fmadd_ps(_p, _gamma, _beta);
                 _mm_storeu_ps(ptr, _p);
                 ptr += 4;
@@ -457,7 +460,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
 #endif // __SSE2__
         for (; i < size; i++)
         {
-            ptr[0] = (ptr[0] * var - mean) * gamma_ptr[0] + beta_ptr[0];
+            ptr[0] = ((ptr[0] - mean) * var) * gamma_ptr[0] + beta_ptr[0];
             ptr++;
             gamma_ptr++;
             beta_ptr++;
@@ -472,7 +475,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
         for (; i + 15 < size; i += 16)
         {
             __m512 _p = _mm512_loadu_ps(ptr);
-            _p = _mm512_fmsub_ps(_p, _var_avx512, _mean_avx512);
+            _p = _mm512_mul_ps(_mm512_sub_ps(_p, _mean_avx512), _var_avx512);
             _mm512_storeu_ps(ptr, _p);
             ptr += 16;
         }
@@ -480,7 +483,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
         for (; i + 7 < size; i += 8)
         {
             __m256 _p = _mm256_loadu_ps(ptr);
-            _p = _mm256_comp_fmsub_ps(_p, _var_avx, _mean_avx);
+            _p = _mm256_mul_ps(_mm256_sub_ps(_p, _mean_avx), _var_avx);
             _mm256_storeu_ps(ptr, _p);
             ptr += 8;
         }
@@ -488,14 +491,14 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
         for (; i + 3 < size; i += 4)
         {
             __m128 _p = _mm_loadu_ps(ptr);
-            _p = _mm_comp_fmsub_ps(_p, _var, _mean);
+            _p = _mm_mul_ps(_mm_sub_ps(_p, _mean), _var);
             _mm_storeu_ps(ptr, _p);
             ptr += 4;
         }
 #endif // __SSE2__
         for (; i < size; i++)
         {
-            ptr[0] = ptr[0] * var - mean;
+            ptr[0] = (ptr[0] - mean) * var;
             ptr++;
         }
     }

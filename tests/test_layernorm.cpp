@@ -3,11 +3,11 @@
 
 #include "testutil.h"
 
+#include <math.h>
+
 #if NCNN_VULKAN
 #include "command.h"
 #include "gpu.h"
-
-#include <math.h>
 #endif // NCNN_VULKAN
 
 static int test_layernorm(const ncnn::Mat& a, int affine_size, float eps, int affine, int flag = 0)
@@ -430,11 +430,70 @@ static int test_layernorm_gpu_tiles()
 
 #endif // NCNN_VULKAN
 
+// Scaling before subtraction can introduce a large error for small variance.
+static int test_layernorm_large_offset(int w, float delta)
+{
+    ncnn::Mat a(w, 16);
+    for (int y = 0; y < a.h; y++)
+    {
+        float* ptr = a.row(y);
+        for (int x = 0; x < w; x++)
+            ptr[x] = 10000.f + y + (x % 2 ? delta : -delta);
+    }
+
+    ncnn::Option opt;
+    opt.num_threads = 2;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_fp16_packed = false;
+    opt.use_bf16_storage = false;
+    opt.use_bf16_packed = false;
+
+    const float eps = 1e-5f;
+    for (int affine = 0; affine < 2; affine++)
+    {
+        ncnn::ParamDict pd;
+        pd.set(0, w);
+        pd.set(1, eps);
+        pd.set(2, affine);
+
+        std::vector<ncnn::Mat> weights(2);
+        weights[0].create(w);
+        weights[1].create(w);
+        weights[0].fill(1.5f);
+        for (int x = 0; x < w; x++)
+            weights[1][x] = x * 0.01f;
+
+        ncnn::Mat expected(w, 16);
+        for (int i = 0; i < w * 16; i++)
+        {
+            const int x = i % w;
+            const float v = (x % 2 ? delta : -delta) / sqrtf(delta * delta + eps);
+            expected[i] = affine ? v * weights[0][x] + weights[1][x] : v;
+        }
+
+        for (int packing = 0; packing < 2; packing++)
+        {
+            opt.use_packing_layout = packing != 0;
+            ncnn::Mat b;
+            int ret = test_layer_cpu(ncnn::layer_to_index("LayerNorm"), pd, weights, opt, a, b, ncnn::Mat(), 0);
+            if (ret != 233 && (ret != 0 || CompareMat(expected, b, 1e-4f) != 0))
+            {
+                fprintf(stderr, "test_layernorm_large_offset failed w=%d delta=%f affine=%d packing=%d\n", w, delta, affine, packing);
+                return -1;
+            }
+        }
+    }
+    return 0;
+}
+
 int main()
 {
     SRAND(7767517);
 
     return 0
+           || test_layernorm_large_offset(31, 0.f)
+           || test_layernorm_large_offset(32, 0.125f)
            || test_layernorm_0()
            || test_layernorm_1()
            || test_layernorm_2()
