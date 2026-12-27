@@ -6,6 +6,7 @@
 #include "layer_type.h"
 
 #include <float.h>
+#include <stdint.h>
 
 namespace ncnn {
 
@@ -117,9 +118,9 @@ int Pooling1D::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt)
                 for (int j = 0; j < out_w; j++)
                 {
                     // floor div
-                    const int iw0 = w * j / out_w;
+                    const int iw0 = (int)((int64_t)w * j / out_w);
                     // ceil div
-                    const int iw1 = (w * (j + 1) + out_w - 1) / out_w;
+                    const int iw1 = (int)(((int64_t)w * (j + 1) + out_w - 1) / out_w);
 
                     float max = inptr[iw0];
                     for (int iw = iw0; iw < iw1; iw++)
@@ -142,9 +143,9 @@ int Pooling1D::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt)
                 for (int j = 0; j < out_w; j++)
                 {
                     // floor div
-                    const int iw0 = w * j / out_w;
+                    const int iw0 = (int)((int64_t)w * j / out_w);
                     // ceil div
-                    const int iw1 = (w * (j + 1) + out_w - 1) / out_w;
+                    const int iw1 = (int)(((int64_t)w * (j + 1) + out_w - 1) / out_w);
                     const int wk = iw1 - iw0;
 
                     float sum = 0;

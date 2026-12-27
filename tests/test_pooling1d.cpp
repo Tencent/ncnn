@@ -342,6 +342,51 @@ static int test_pooling1d_load_param_adaptive()
 }
 #endif // NCNN_VALIDATION
 
+static int test_pooling1d_adaptive_large()
+{
+    static const int adaptive_large[][2] = {
+        {65536, 32768},
+        {65536, 65537},
+        {65535, 70000},
+    };
+    for (int c = 0; c < 3; c++)
+    {
+        const int in_w = adaptive_large[c][0];
+        const int out_w = adaptive_large[c][1];
+        ncnn::Mat a(in_w, 2);
+        for (int r = 0; r < 2; r++)
+        {
+            float* row = a.row(r);
+            for (int x = 0; x < in_w; x++)
+                row[x] = x == in_w - 1 ? 3.f : 1.f;
+        }
+        for (int pooling_type = 0; pooling_type <= 1; pooling_type++)
+        {
+            ncnn::ParamDict pd;
+            pd.set(0, pooling_type);
+            pd.set(7, 1); // adaptive_pooling
+            pd.set(8, out_w);
+
+            ncnn::Mat out;
+            if (test_layer_naive(ncnn::LayerType::Pooling1D, pd, std::vector<ncnn::Mat>(), a, out, 0) != 0)
+                return -1;
+            if (out.w != out_w || out.h != 2)
+            {
+                fprintf(stderr, "test_pooling1d_adaptive_large shape failed in_w=%d out_w=%d type=%d got=(%d,%d)\n", in_w, out_w, pooling_type, out.w, out.h);
+                return -1;
+            }
+            const float expected_last = (pooling_type == 0 || in_w < out_w) ? 3.f : 2.f;
+            if (out.row(0)[0] != 1.f || out.row(0)[out_w - 1] != expected_last || out.row(1)[out_w - 1] != expected_last)
+            {
+                fprintf(stderr, "test_pooling1d_adaptive_large failed in_w=%d out_w=%d type=%d got_last=%g\n", in_w, out_w, pooling_type, out.row(0)[out_w - 1]);
+                return -1;
+            }
+        }
+    }
+
+    return 0;
+}
+
 int main()
 {
     SRAND(7767517);
@@ -357,5 +402,6 @@ int main()
            || test_pooling1d_load_param_type()
            || test_pooling1d_load_param_adaptive()
 #endif // NCNN_VALIDATION
+           || test_pooling1d_adaptive_large()
            ;
 }
