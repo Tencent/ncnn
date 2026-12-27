@@ -31,8 +31,9 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
         return;
 
     const int size = elemcount * elempack;
-    // Share a scalar reciprocal. Fast vector division can perturb even constant rows.
-    const float inv_elemcount = 1.f / elemcount;
+    // A rounded fp32 reciprocal can shift a large mean by one ulp.
+    // Widen only the final division, not the per-element reduction.
+    const double inv_count = 1.0 / elemcount;
 
 #if __SSE2__
 #if __AVX__
@@ -84,8 +85,11 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
 #if __AVX512F__
     if (elempack == 16)
     {
-        __m512 _inv_elemcount = _mm512_set1_ps(inv_elemcount);
-        _mean_avx512 = _mm512_mul_ps(_mean_avx512, _inv_elemcount);
+        float sums[16];
+        _mm512_storeu_ps(sums, _mean_avx512);
+        for (int j = 0; j < 16; j++)
+            sums[j] = (float)(sums[j] * inv_count);
+        _mean_avx512 = _mm512_loadu_ps(sums);
     }
 #endif // __AVX512F__
     if (elempack == 8)
@@ -99,8 +103,11 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
         }
 #endif // __AVX512F__
 
-        __m256 _inv_elemcount = _mm256_set1_ps(inv_elemcount);
-        _mean_avx = _mm256_mul_ps(_mean_avx, _inv_elemcount);
+        float sums[8];
+        _mm256_storeu_ps(sums, _mean_avx);
+        for (int j = 0; j < 8; j++)
+            sums[j] = (float)(sums[j] * inv_count);
+        _mean_avx = _mm256_loadu_ps(sums);
 #if __AVX512F__
         _mean_avx512 = combine8x2_ps(_mean_avx, _mean_avx);
 #endif // __AVX512F__
@@ -125,8 +132,11 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
         }
 #endif // __AVX__
 
-        __m128 _inv_elemcount = _mm_set1_ps(inv_elemcount);
-        _mean = _mm_mul_ps(_mean, _inv_elemcount);
+        float sums[4];
+        _mm_storeu_ps(sums, _mean);
+        for (int j = 0; j < 4; j++)
+            sums[j] = (float)(sums[j] * inv_count);
+        _mean = _mm_loadu_ps(sums);
 #if __AVX__
         _mean_avx = combine4x2_ps(_mean, _mean);
 #if __AVX512F__
@@ -147,7 +157,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
         mean += _mm_reduce_add_ps(_mean);
 #endif // __SSE2__
 
-        mean *= inv_elemcount;
+        mean = (float)(mean * inv_count);
 #if __SSE2__
         _mean = _mm_set1_ps(mean);
 #if __AVX__
@@ -213,9 +223,9 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
 #if __AVX512F__
     if (elempack == 16)
     {
-        __m512 _inv_elemcount = _mm512_set1_ps(inv_elemcount);
+        __m512 _elemcount = _mm512_set1_ps((float)elemcount);
         __m512 _eps = _mm512_set1_ps(eps);
-        _var_avx512 = _mm512_mul_ps(_var_avx512, _inv_elemcount);
+        _var_avx512 = _mm512_div_ps(_var_avx512, _elemcount);
         _var_avx512 = _mm512_add_ps(_var_avx512, _eps);
         _var_avx512 = _mm512_comp_rsqrt_ps(_var_avx512);
     }
@@ -231,9 +241,9 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
         }
 #endif // __AVX512F__
 
-        __m256 _inv_elemcount = _mm256_set1_ps(inv_elemcount);
+        __m256 _elemcount = _mm256_set1_ps((float)elemcount);
         __m256 _eps = _mm256_set1_ps(eps);
-        _var_avx = _mm256_mul_ps(_var_avx, _inv_elemcount);
+        _var_avx = _mm256_div_ps(_var_avx, _elemcount);
         _var_avx = _mm256_add_ps(_var_avx, _eps);
         _var_avx = _mm256_comp_rsqrt_ps(_var_avx);
 #if __AVX512F__
@@ -261,9 +271,9 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
         }
 #endif // __AVX__
 
-        __m128 _inv_elemcount = _mm_set1_ps(inv_elemcount);
+        __m128 _elemcount = _mm_set1_ps((float)elemcount);
         __m128 _eps = _mm_set1_ps(eps);
-        _var = _mm_mul_ps(_var, _inv_elemcount);
+        _var = _mm_div_ps(_var, _elemcount);
         _var = _mm_add_ps(_var, _eps);
         _var = _mm_comp_rsqrt_ps(_var);
 #if __AVX__
@@ -288,7 +298,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
         var += _mm_reduce_add_ps(_var);
 #endif // __SSE2__
 
-        var = 1.f / sqrtf(var * inv_elemcount + eps);
+        var = 1.f / sqrtf(var / elemcount + eps);
 #if __SSE2__
         _var = _mm_set1_ps(var);
         _mean = _mm_set1_ps(mean);

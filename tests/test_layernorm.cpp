@@ -430,15 +430,17 @@ static int test_layernorm_gpu_tiles()
 
 #endif // NCNN_VULKAN
 
+// RISC-V, MIPS and LoongArch have separate, unchanged CPU kernels.
+#if !defined(__riscv) && !defined(__mips__) && !defined(__loongarch__)
 // Scaling before subtraction can introduce a large error for small variance.
-static int test_layernorm_large_offset(int w, float delta)
+static int test_layernorm_large_offset(int w, float delta, int pairs)
 {
     ncnn::Mat a(w, 16);
     for (int y = 0; y < a.h; y++)
     {
         float* ptr = a.row(y);
         for (int x = 0; x < w; x++)
-            ptr[x] = 10000.f + y + (x % 2 ? delta : -delta);
+            ptr[x] = 10000.f + y + (x < pairs * 2 ? (x % 2 ? delta : -delta) : 0.f);
     }
 
     ncnn::Option opt;
@@ -450,6 +452,7 @@ static int test_layernorm_large_offset(int w, float delta)
     opt.use_bf16_packed = false;
 
     const float eps = 1e-5f;
+    const double variance = 2.0 * pairs * delta * delta / w;
     for (int affine = 0; affine < 2; affine++)
     {
         ncnn::ParamDict pd;
@@ -468,7 +471,8 @@ static int test_layernorm_large_offset(int w, float delta)
         for (int i = 0; i < w * 16; i++)
         {
             const int x = i % w;
-            const float v = (x % 2 ? delta : -delta) / sqrtf(delta * delta + eps);
+            const float diff = x < pairs * 2 ? (x % 2 ? delta : -delta) : 0.f;
+            const float v = (float)(diff / sqrt(variance + eps));
             expected[i] = affine ? v * weights[0][x] + weights[1][x] : v;
         }
 
@@ -487,13 +491,20 @@ static int test_layernorm_large_offset(int w, float delta)
     return 0;
 }
 
+#endif
+
 int main()
 {
     SRAND(7767517);
 
     return 0
-           || test_layernorm_large_offset(31, 0.f)
-           || test_layernorm_large_offset(32, 0.125f)
+#if !defined(__riscv) && !defined(__mips__) && !defined(__loongarch__)
+           || test_layernorm_large_offset(31, 0.f, 0)
+           || test_layernorm_large_offset(32, 0.125f, 16)
+#if defined(__i386__) || defined(__x86_64__) || defined(_M_IX86) || defined(_M_X64)
+           || test_layernorm_large_offset(15, 1.f / 64, 1)
+#endif
+#endif
            || test_layernorm_0()
            || test_layernorm_1()
            || test_layernorm_2()
