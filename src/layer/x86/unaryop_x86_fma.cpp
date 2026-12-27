@@ -19,7 +19,6 @@ namespace ncnn {
 
 int unaryop_bf16s_fma(Mat& bottom_top_blob, int op_type, const Option& opt)
 {
-    using namespace unaryop_x86_functor;
     if (op_type == UnaryOp::Operation_ABS)
         return unary_op_inplace_bf16s<unary_op_abs>(bottom_top_blob, opt);
 

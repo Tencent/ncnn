@@ -4,22 +4,22 @@
 #if NCNN_RUNTIME_CPU && NCNN_AVX512BF16 && __AVX512F__ && !__AVX512BF16__
 void pooling_global_max_bf16s_avx512bf16(const Mat& bottom_blob, Mat& top_blob, const Option& opt);
 void pooling_global_avg_bf16s_avx512bf16(const Mat& bottom_blob, Mat& top_blob, const Option& opt);
-void pooling_max_bf16s_avx512bf16(const Mat& bottom_blob_bordered, Mat& top_blob, int kernel_w, int kernel_h, int stride_w, int stride_h, const Option& opt);
-void pooling_avg_bf16s_avx512bf16(const Mat& bottom_blob_bordered, const Mat& bottom_blob, Mat& top_blob, int kernel_w, int kernel_h, int stride_w, int stride_h, int pad_left, int pad_right, int pad_top, int pad_bottom, int pad_mode, int avgpool_count_include_pad, const Option& opt);
+void pooling_max_bf16s_avx512bf16(const Mat& bottom_blob_bordered, Mat& top_blob, int kernel_w, int kernel_h, int stride_w, int stride_h, const int* space_ofs, const Option& opt);
+void pooling_avg_bf16s_avx512bf16(const Mat& bottom_blob_bordered, const Mat& bottom_blob, Mat& top_blob, int kernel_w, int kernel_h, int stride_w, int stride_h, int pad_left, int pad_right, int pad_top, int pad_bottom, int pad_mode, int avgpool_count_include_pad, const int* space_ofs, const Option& opt);
 #endif
 
 #if NCNN_RUNTIME_CPU && NCNN_AVXNECONVERT && __AVX__ && !__AVX512F__ && !__AVXNECONVERT__
 void pooling_global_max_bf16s_avxneconvert(const Mat& bottom_blob, Mat& top_blob, const Option& opt);
 void pooling_global_avg_bf16s_avxneconvert(const Mat& bottom_blob, Mat& top_blob, const Option& opt);
-void pooling_max_bf16s_avxneconvert(const Mat& bottom_blob_bordered, Mat& top_blob, int kernel_w, int kernel_h, int stride_w, int stride_h, const Option& opt);
-void pooling_avg_bf16s_avxneconvert(const Mat& bottom_blob_bordered, const Mat& bottom_blob, Mat& top_blob, int kernel_w, int kernel_h, int stride_w, int stride_h, int pad_left, int pad_right, int pad_top, int pad_bottom, int pad_mode, int avgpool_count_include_pad, const Option& opt);
+void pooling_max_bf16s_avxneconvert(const Mat& bottom_blob_bordered, Mat& top_blob, int kernel_w, int kernel_h, int stride_w, int stride_h, const int* space_ofs, const Option& opt);
+void pooling_avg_bf16s_avxneconvert(const Mat& bottom_blob_bordered, const Mat& bottom_blob, Mat& top_blob, int kernel_w, int kernel_h, int stride_w, int stride_h, int pad_left, int pad_right, int pad_top, int pad_bottom, int pad_mode, int avgpool_count_include_pad, const int* space_ofs, const Option& opt);
 #endif
 
 #if NCNN_RUNTIME_CPU && NCNN_AVX2 && __AVX__ && !__AVX2__ && !__AVX512BF16__
 void pooling_global_max_bf16s_avx2(const Mat& bottom_blob, Mat& top_blob, const Option& opt);
 void pooling_global_avg_bf16s_avx2(const Mat& bottom_blob, Mat& top_blob, const Option& opt);
-void pooling_max_bf16s_avx2(const Mat& bottom_blob_bordered, Mat& top_blob, int kernel_w, int kernel_h, int stride_w, int stride_h, const Option& opt);
-void pooling_avg_bf16s_avx2(const Mat& bottom_blob_bordered, const Mat& bottom_blob, Mat& top_blob, int kernel_w, int kernel_h, int stride_w, int stride_h, int pad_left, int pad_right, int pad_top, int pad_bottom, int pad_mode, int avgpool_count_include_pad, const Option& opt);
+void pooling_max_bf16s_avx2(const Mat& bottom_blob_bordered, Mat& top_blob, int kernel_w, int kernel_h, int stride_w, int stride_h, const int* space_ofs, const Option& opt);
+void pooling_avg_bf16s_avx2(const Mat& bottom_blob_bordered, const Mat& bottom_blob, Mat& top_blob, int kernel_w, int kernel_h, int stride_w, int stride_h, int pad_left, int pad_right, int pad_top, int pad_bottom, int pad_mode, int avgpool_count_include_pad, const int* space_ofs, const Option& opt);
 #endif
 
 static void pooling_global_max_bf16s(const Mat& bottom_blob, Mat& top_blob, const Option& opt)
@@ -281,12 +281,12 @@ static void pooling_global_avg_bf16s(const Mat& bottom_blob, Mat& top_blob, cons
     }
 }
 
-static void pooling_max_bf16s(const Mat& bottom_blob_bordered, Mat& top_blob, int kernel_w, int kernel_h, int stride_w, int stride_h, const Option& opt)
+static void pooling_max_bf16s(const Mat& bottom_blob_bordered, Mat& top_blob, int kernel_w, int kernel_h, int stride_w, int stride_h, const int* space_ofs, const Option& opt)
 {
 #if NCNN_RUNTIME_CPU && NCNN_AVX512BF16 && __AVX512F__ && !__AVX512BF16__
     if (ncnn::cpu_support_x86_avx512_bf16())
     {
-        pooling_max_bf16s_avx512bf16(bottom_blob_bordered, top_blob, kernel_w, kernel_h, stride_w, stride_h, opt);
+        pooling_max_bf16s_avx512bf16(bottom_blob_bordered, top_blob, kernel_w, kernel_h, stride_w, stride_h, space_ofs, opt);
         return;
     }
 #endif
@@ -294,7 +294,7 @@ static void pooling_max_bf16s(const Mat& bottom_blob_bordered, Mat& top_blob, in
 #if NCNN_RUNTIME_CPU && NCNN_AVXNECONVERT && __AVX__ && !__AVX512F__ && !__AVXNECONVERT__
     if (ncnn::cpu_support_x86_avx_ne_convert())
     {
-        pooling_max_bf16s_avxneconvert(bottom_blob_bordered, top_blob, kernel_w, kernel_h, stride_w, stride_h, opt);
+        pooling_max_bf16s_avxneconvert(bottom_blob_bordered, top_blob, kernel_w, kernel_h, stride_w, stride_h, space_ofs, opt);
         return;
     }
 #endif
@@ -302,12 +302,11 @@ static void pooling_max_bf16s(const Mat& bottom_blob_bordered, Mat& top_blob, in
 #if NCNN_RUNTIME_CPU && NCNN_AVX2 && __AVX__ && !__AVX2__ && !__AVX512BF16__
     if (ncnn::cpu_support_x86_avx2())
     {
-        pooling_max_bf16s_avx2(bottom_blob_bordered, top_blob, kernel_w, kernel_h, stride_w, stride_h, opt);
+        pooling_max_bf16s_avx2(bottom_blob_bordered, top_blob, kernel_w, kernel_h, stride_w, stride_h, space_ofs, opt);
         return;
     }
 #endif
 
-    int w = bottom_blob_bordered.w;
     int channels = bottom_blob_bordered.c;
     int elempack = bottom_blob_bordered.elempack;
 
@@ -315,25 +314,6 @@ static void pooling_max_bf16s(const Mat& bottom_blob_bordered, Mat& top_blob, in
     int outh = top_blob.h;
 
     const int maxk = kernel_w * kernel_h;
-
-    // kernel offsets
-    std::vector<int> _space_ofs(maxk);
-    int* space_ofs = &_space_ofs[0];
-    {
-        int p1 = 0;
-        int p2 = 0;
-        int gap = w - kernel_w;
-        for (int i = 0; i < kernel_h; i++)
-        {
-            for (int j = 0; j < kernel_w; j++)
-            {
-                space_ofs[p1] = p2;
-                p1++;
-                p2++;
-            }
-            p2 += gap;
-        }
-    }
 
 #if __SSE2__
 #if __AVX__
@@ -467,12 +447,12 @@ static void pooling_max_bf16s(const Mat& bottom_blob_bordered, Mat& top_blob, in
     }
 }
 
-static void pooling_avg_bf16s(const Mat& bottom_blob_bordered, const Mat& bottom_blob, Mat& top_blob, int kernel_w, int kernel_h, int stride_w, int stride_h, int pad_left, int pad_right, int pad_top, int pad_bottom, int pad_mode, int avgpool_count_include_pad, const Option& opt)
+static void pooling_avg_bf16s(const Mat& bottom_blob_bordered, const Mat& bottom_blob, Mat& top_blob, int kernel_w, int kernel_h, int stride_w, int stride_h, int pad_left, int pad_right, int pad_top, int pad_bottom, int pad_mode, int avgpool_count_include_pad, const int* space_ofs, const Option& opt)
 {
 #if NCNN_RUNTIME_CPU && NCNN_AVX512BF16 && __AVX512F__ && !__AVX512BF16__
     if (ncnn::cpu_support_x86_avx512_bf16())
     {
-        pooling_avg_bf16s_avx512bf16(bottom_blob_bordered, bottom_blob, top_blob, kernel_w, kernel_h, stride_w, stride_h, pad_left, pad_right, pad_top, pad_bottom, pad_mode, avgpool_count_include_pad, opt);
+        pooling_avg_bf16s_avx512bf16(bottom_blob_bordered, bottom_blob, top_blob, kernel_w, kernel_h, stride_w, stride_h, pad_left, pad_right, pad_top, pad_bottom, pad_mode, avgpool_count_include_pad, space_ofs, opt);
         return;
     }
 #endif
@@ -480,7 +460,7 @@ static void pooling_avg_bf16s(const Mat& bottom_blob_bordered, const Mat& bottom
 #if NCNN_RUNTIME_CPU && NCNN_AVXNECONVERT && __AVX__ && !__AVX512F__ && !__AVXNECONVERT__
     if (ncnn::cpu_support_x86_avx_ne_convert())
     {
-        pooling_avg_bf16s_avxneconvert(bottom_blob_bordered, bottom_blob, top_blob, kernel_w, kernel_h, stride_w, stride_h, pad_left, pad_right, pad_top, pad_bottom, pad_mode, avgpool_count_include_pad, opt);
+        pooling_avg_bf16s_avxneconvert(bottom_blob_bordered, bottom_blob, top_blob, kernel_w, kernel_h, stride_w, stride_h, pad_left, pad_right, pad_top, pad_bottom, pad_mode, avgpool_count_include_pad, space_ofs, opt);
         return;
     }
 #endif
@@ -488,7 +468,7 @@ static void pooling_avg_bf16s(const Mat& bottom_blob_bordered, const Mat& bottom
 #if NCNN_RUNTIME_CPU && NCNN_AVX2 && __AVX__ && !__AVX2__ && !__AVX512BF16__
     if (ncnn::cpu_support_x86_avx2())
     {
-        pooling_avg_bf16s_avx2(bottom_blob_bordered, bottom_blob, top_blob, kernel_w, kernel_h, stride_w, stride_h, pad_left, pad_right, pad_top, pad_bottom, pad_mode, avgpool_count_include_pad, opt);
+        pooling_avg_bf16s_avx2(bottom_blob_bordered, bottom_blob, top_blob, kernel_w, kernel_h, stride_w, stride_h, pad_left, pad_right, pad_top, pad_bottom, pad_mode, avgpool_count_include_pad, space_ofs, opt);
         return;
     }
 #endif
@@ -502,25 +482,6 @@ static void pooling_avg_bf16s(const Mat& bottom_blob_bordered, const Mat& bottom
     int outh = top_blob.h;
 
     const int maxk = kernel_w * kernel_h;
-
-    // kernel offsets
-    std::vector<int> _space_ofs(maxk);
-    int* space_ofs = &_space_ofs[0];
-    {
-        int p1 = 0;
-        int p2 = 0;
-        int gap = w - kernel_w;
-        for (int i = 0; i < kernel_h; i++)
-        {
-            for (int j = 0; j < kernel_w; j++)
-            {
-                space_ofs[p1] = p2;
-                p1++;
-                p2++;
-            }
-            p2 += gap;
-        }
-    }
 
     if (avgpool_count_include_pad == 0)
     {

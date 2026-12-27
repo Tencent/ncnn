@@ -156,8 +156,11 @@ static int lrn_fp32(Mat& bottom_top_blob, int region_type, int local_size, float
         const float alpha_div_size = alpha / maxk;
 
         // norm window offsets
-        std::vector<int> _space_ofs(maxk);
-        int* space_ofs = &_space_ofs[0];
+        Mat _space_ofs(maxk, 4u, opt.workspace_allocator);
+        if (_space_ofs.empty())
+            return -100;
+
+        int* space_ofs = _space_ofs;
         {
             int p1 = 0;
             int p2 = 0;
