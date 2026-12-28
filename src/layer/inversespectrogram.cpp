@@ -106,7 +106,8 @@ int InverseSpectrogram::forward(const Mat& bottom_blob, Mat& top_blob, const Opt
 
     const int onesided = freqs == n_fft / 2 + 1 ? 1 : 0;
 
-    const int outsize = center ? (frames - 1) * hoplen + (n_fft - n_fft / 2 * 2) : (frames - 1) * hoplen + n_fft;
+    const int pad = center ? n_fft / 2 : 0;
+    const int outsize = (frames - 1) * hoplen + (n_fft - 2 * pad);
 
     const size_t elemsize = bottom_blob.elemsize;
 
@@ -171,8 +172,13 @@ int InverseSpectrogram::forward(const Mat& bottom_blob, Mat& top_blob, const Opt
             }
         }
 
+        // Only transform samples that survive the center crop.
+        const int offset = j * hoplen - pad;
+        const int begin = std::max(0, -offset);
+        const int end = n_fft - std::max(0, pad - (frames - 1 - j) * hoplen);
+
         #pragma omp parallel for num_threads(opt.num_threads)
-        for (int i = 0; i < n_fft; i++)
+        for (int i = begin; i < end; i++)
         {
             // inverse dft
             float re = 0.f;
@@ -192,29 +198,23 @@ int InverseSpectrogram::forward(const Mat& bottom_blob, Mat& top_blob, const Opt
             re *= window_data[i];
             im *= window_data[i];
 
-            int output_index = j * hoplen + i;
-            if (center == 1)
-            {
-                output_index -= n_fft / 2;
-            }
-            if (output_index >= 0 && output_index < outsize)
-            {
-                // square window
-                window_sumsquare[output_index] += window_data[i] * window_data[i];
+            const int output_index = offset + i;
 
-                if (returns == 0)
-                {
-                    top_blob.row(output_index)[0] += re;
-                    top_blob.row(output_index)[1] += im;
-                }
-                if (returns == 1)
-                {
-                    top_blob[output_index] += re;
-                }
-                if (returns == 2)
-                {
-                    top_blob[output_index] += im;
-                }
+            // square window
+            window_sumsquare[output_index] += window_data[i] * window_data[i];
+
+            if (returns == 0)
+            {
+                top_blob.row(output_index)[0] += re;
+                top_blob.row(output_index)[1] += im;
+            }
+            if (returns == 1)
+            {
+                top_blob[output_index] += re;
+            }
+            if (returns == 2)
+            {
+                top_blob[output_index] += im;
             }
         }
     }
