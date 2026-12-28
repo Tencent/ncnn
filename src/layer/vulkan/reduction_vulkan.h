@@ -5,6 +5,9 @@
 #define LAYER_REDUCTION_VULKAN_H
 
 #include "reduction.h"
+#include "pipeline.h"
+
+#include <memory>
 
 namespace ncnn {
 
@@ -24,6 +27,7 @@ public:
     Pipeline* pipeline_reduction_partial;
     Pipeline* pipeline_reduction_finish;
     Pipeline* pipeline_reduction_contiguous;
+    std::unique_ptr<Pipeline> pipeline_reduction_smallrow;
     Pipeline* pipeline_reduction_channel[4];
     Pipeline* pipeline_reduction_spatial[4];
 };

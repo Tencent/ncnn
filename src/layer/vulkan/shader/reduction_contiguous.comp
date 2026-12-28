@@ -23,9 +23,7 @@ layout(constant_id = 2) const int stage = 0;
 layout(binding = 0) writeonly buffer top_blob { sfp top_blob_data[]; };
 layout(binding = 1) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
 layout(binding = 2) buffer partials_blob { float partials_data[]; };
-#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
 layout(binding = 3) readonly buffer bottom_blob_vec4 { sfpvec4 bottom_blob_vec4_data[]; };
-#endif
 
 layout(push_constant) uniform parameter
 {
@@ -168,7 +166,6 @@ void main()
                                            : p.reduce_size;
 
     int scalar_start = start;
-#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
     int vectors = 0;
     int vector_base = 0;
     const bool contiguous_input = p.input_plane == 0 || p.reduce_size <= p.input_plane || p.input_cstep == p.input_plane;
@@ -179,21 +176,18 @@ void main()
         vector_base = (base + start) / 4;
         scalar_start += vectors * 4;
     }
-#endif
 
     float outv;
     bool writer;
     if (op == 10)
     {
         float vmax = NEG_INF;
-#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
         for (int i = tid; i < vectors; i += local_size_x)
         {
             const vec4 v = vec4(buffer_ld4(bottom_blob_vec4_data, vector_base + i));
             const vec2 m = max(v.rg, v.ba);
             vmax = max(vmax, max(m.r, m.g));
         }
-#endif
         for (int t = scalar_start + tid; t < end; t += local_size_x)
             vmax = max(vmax, load_value(t, base, partial_base));
 
@@ -205,13 +199,11 @@ void main()
         else
         {
             float sum = 0.f;
-#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
             for (int i = tid; i < vectors; i += local_size_x)
             {
                 const vec4 v = exp(vec4(buffer_ld4(bottom_blob_vec4_data, vector_base + i)) - shift);
                 sum += (v.r + v.g) + (v.b + v.a);
             }
-#endif
             for (int t = scalar_start + tid; t < end; t += local_size_x)
                 sum += exp(load_value(t, base, partial_base) - shift);
 
@@ -221,7 +213,6 @@ void main()
     else
     {
         float acc = init_acc();
-#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
         for (int i = tid; i < vectors; i += local_size_x)
         {
             const vec4 v = vec4(buffer_ld4(bottom_blob_vec4_data, vector_base + i));
@@ -230,7 +221,6 @@ void main()
             acc = element_accum(acc, v.b);
             acc = element_accum(acc, v.a);
         }
-#endif
         for (int t = scalar_start + tid; t < end; t += local_size_x)
         {
             const float v = load_value(t, base, partial_base);
