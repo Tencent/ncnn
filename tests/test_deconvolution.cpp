@@ -590,6 +590,52 @@ static int test_deconvolution_stride_packing_boundary()
     return test_deconvolution(9, 7, 13, 8, 3, 1, 2, 1, 1, 2, 0, 0, 0);
 }
 
+static int test_deconvolution_bf16_storage()
+{
+    // bf16 storage must disable the cooperative matrix fp16 path even when fp16 storage stays enabled
+    const int w = 9;
+    const int h = 7;
+    const int c = 8;
+    const int outch = 16;
+    const int kernel = 3;
+
+    ncnn::Mat a = RandomMat(w, h, c);
+
+    ncnn::ParamDict pd;
+    pd.set(0, outch);
+    pd.set(1, kernel);
+    pd.set(2, 1);
+    pd.set(3, 1);
+    pd.set(4, 1);
+    pd.set(5, 1);
+    pd.set(6, outch * c * kernel * kernel);
+
+    std::vector<ncnn::Mat> weights(2);
+    weights[0] = RandomMat(outch * c * kernel * kernel);
+    weights[1] = RandomMat(outch);
+
+    ncnn::Option opt;
+    opt.num_threads = 1;
+    opt.use_packing_layout = true;
+    opt.use_vulkan_compute = true;
+    opt.use_fp16_packed = true;
+    opt.use_fp16_storage = true;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = true;
+    opt.use_sgemm_convolution = true;
+    opt.use_winograd_convolution = false;
+
+    int ret = test_layer_opt("Deconvolution", pd, weights, opt, a, 0.001);
+    if (ret != 0)
+    {
+        fprintf(stderr, "test_deconvolution_bf16_storage failed w=%d h=%d c=%d outch=%d kernel=%d\n", w, h, c, outch, kernel);
+        return ret;
+    }
+
+    return 0;
+}
+
 int main()
 {
     SRAND(7767517);
@@ -604,5 +650,6 @@ int main()
            || test_deconvolution_load_param_text()
 #endif // NCNN_VALIDATION
            || test_deconvolution_activation_boundaries()
-           || test_deconvolution_stride_packing_boundary();
+           || test_deconvolution_stride_packing_boundary()
+           || test_deconvolution_bf16_storage();
 }

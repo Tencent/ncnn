@@ -118,7 +118,7 @@ int Deconvolution_vulkan::create_pipeline(const Option& opt)
             out_shape_col = Mat(shape.w * shape.h, 1, maxk * out_shape.c, (void*)0, out_shape.elemsize, out_elempack);
         }
 
-        use_cooperative_matrix = vkdev->info.support_cooperative_matrix() && opt.use_cooperative_matrix && (opt.use_fp16_storage || opt.use_fp16_packed);
+        use_cooperative_matrix = vkdev->info.support_cooperative_matrix() && opt.use_cooperative_matrix && (opt.use_fp16_storage || opt.use_fp16_packed) && !opt.use_bf16_storage && !opt.use_bf16_packed;
 
         if (use_cooperative_matrix)
         {
