@@ -7,6 +7,13 @@
 
 #include <limits.h>
 
+#if NCNN_VULKAN
+#include <string.h>
+#include "command.h"
+#include "gpu.h"
+#include "net.h"
+#endif // NCNN_VULKAN
+
 static int test_convolution_impl(int w, int h, int c, int outch, int kernel, int dilation, int stride, int pad, int bias, int activation_type, const ncnn::Option* opt, int flag)
 {
     ncnn::Mat a = RandomMat(w, h, c);
@@ -887,6 +894,121 @@ static int test_convolution_scalar_activation_boundaries()
     return 0;
 }
 
+#if NCNN_VULKAN
+static int test_convolution_vulkan_coopmat_bias_tail()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    const ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device(0);
+    if (!vkdev || !vkdev->info.support_cooperative_matrix())
+        return 0;
+
+    const size_t block_size = 8u * 1024u * 1024u;
+    const size_t conv_weight_bytes = 2560u;
+    const size_t tails[] = {16u, 32u};
+
+    for (size_t i = 0; i < 2; i++)
+    {
+        const size_t tail_bytes = tails[i];
+        const size_t filler_bytes = block_size - conv_weight_bytes - tail_bytes;
+        const size_t filler_elems = filler_bytes / 2u;
+
+        char param_txt[512];
+        snprintf(
+            param_txt, sizeof(param_txt),
+            "7767517\n"
+            "3 3\n"
+            "Input       in0      0 1 in0\n"
+            "MemoryData  filler   0 1 dummy 0=%zu\n"
+            "Convolution conv_136 1 1 in0 out0 0=8 1=3 4=1 5=1 6=576\n",
+            filler_elems);
+
+        std::vector<float> weights(filler_elems + 1 + 576 + 8, 0.01f);
+        uint32_t zero_tag = 0;
+        memcpy(&weights[filler_elems], &zero_tag, sizeof(zero_tag));
+
+        ncnn::Mat input_cpu(64, 64, 8);
+        input_cpu.fill(0.5f);
+
+        ncnn::Mat out_cpu;
+        {
+            ncnn::Net net_cpu;
+            net_cpu.opt.use_vulkan_compute = false;
+            net_cpu.opt.num_threads = 1;
+            if (net_cpu.load_param_mem(param_txt) != 0)
+                return -1;
+            if (net_cpu.load_model(reinterpret_cast<const unsigned char*>(weights.data())) == 0)
+                return -1;
+
+            ncnn::Extractor ex = net_cpu.create_extractor();
+            if (ex.input("in0", input_cpu) != 0 || ex.extract("out0", out_cpu) != 0)
+                return -1;
+        }
+
+        ncnn::Net net;
+        net.opt.use_vulkan_compute = true;
+        net.opt.use_fp16_packed = true;
+        net.opt.use_fp16_storage = true;
+        net.opt.use_fp16_arithmetic = false;
+        net.opt.use_int8_storage = false;
+        net.opt.use_int8_arithmetic = false;
+        net.opt.use_cooperative_matrix = true;
+        net.set_vulkan_device(0);
+
+        if (net.load_param_mem(param_txt) != 0)
+            return -1;
+        if (net.load_model(reinterpret_cast<const unsigned char*>(weights.data())) == 0)
+            return -1;
+
+        ncnn::VkAllocator* blob_alloc = vkdev->acquire_blob_allocator();
+        ncnn::VkAllocator* staging_alloc = vkdev->acquire_staging_allocator();
+        ncnn::Option opt = net.opt;
+        opt.blob_vkallocator = blob_alloc;
+        opt.workspace_vkallocator = blob_alloc;
+        opt.staging_vkallocator = staging_alloc;
+
+        int ret = 0;
+        ncnn::Mat out_gpu;
+        {
+            ncnn::VkCompute cmd(vkdev);
+            ncnn::VkMat input_gpu, output_gpu;
+            cmd.record_upload(input_cpu, input_gpu, opt);
+
+            ncnn::Extractor ex = net.create_extractor();
+            ex.set_blob_vkallocator(blob_alloc);
+            ex.set_workspace_vkallocator(blob_alloc);
+            ex.set_staging_vkallocator(staging_alloc);
+
+            ret = ex.input("in0", input_gpu);
+            if (ret == 0)
+                ret = ex.extract("out0", output_gpu, cmd);
+            if (ret == 0)
+                cmd.record_download(output_gpu, out_gpu, opt);
+            if (ret == 0)
+                ret = cmd.submit_and_wait();
+        }
+
+        vkdev->reclaim_blob_allocator(blob_alloc);
+        vkdev->reclaim_staging_allocator(staging_alloc);
+
+        if (ret != 0)
+        {
+            fprintf(stderr, "test_convolution_vulkan_coopmat_bias_tail failed tail_bytes=%zu ret=%d\n", tail_bytes, ret);
+            return -1;
+        }
+
+        if (CompareMat(out_cpu, out_gpu, 0.01f) != 0)
+        {
+            fprintf(stderr, "test_convolution_vulkan_coopmat_bias_tail mismatch tail_bytes=%zu\n", tail_bytes);
+            return -1;
+        }
+    }
+
+    return 0;
+}
+#endif // NCNN_VULKAN
+
 int main()
 {
     SRAND(7767517);
@@ -913,6 +1035,9 @@ int main()
            || test_convolution_mish_large()
            || test_convolution_bf16_winograd_hardswish_boundaries()
            || test_convolution_scalar_activation_boundaries()
+#if NCNN_VULKAN
+           || test_convolution_vulkan_coopmat_bias_tail()
+#endif // NCNN_VULKAN
 #if NCNN_VALIDATION
            || test_convolution_load_param()
            || test_convolution_load_param_text()

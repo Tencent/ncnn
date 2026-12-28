@@ -1378,7 +1378,31 @@ int Convolution3D_vulkan::upload_model(VkTransfer& cmd, const Option& opt)
 
     if (bias_term)
     {
-        cmd.record_upload(bias_data, bias_data_gpu, opt);
+        if (use_cooperative_matrix && coopmat_N > 0)
+        {
+            const int tile_n = coopmat_N * UNROLL_SG_N * UNROLL_WG_N;
+            const int num_output_aligned = (num_output + tile_n - 1) / tile_n * tile_n;
+            if (num_output_aligned > num_output)
+            {
+                Mat bias_data_padded(num_output_aligned, (size_t)4u, 1);
+                if (bias_data_padded.empty())
+                    return -100;
+
+                float* outptr = bias_data_padded;
+                memcpy(outptr, bias_data, (size_t)num_output * sizeof(float));
+                memset(outptr + num_output, 0, (size_t)(num_output_aligned - num_output) * sizeof(float));
+
+                cmd.record_upload(bias_data_padded, bias_data_gpu, opt);
+            }
+            else
+            {
+                cmd.record_upload(bias_data, bias_data_gpu, opt);
+            }
+        }
+        else
+        {
+            cmd.record_upload(bias_data, bias_data_gpu, opt);
+        }
 
         bias_data.release();
     }
