@@ -29,9 +29,6 @@ public:
     VkMat weight_data_gpu;
     VkMat bias_data_gpu;
 
-    ncnn::Layer* crop;
-    ncnn::Layer* output_crop;
-
     Pipeline* pipeline_deconvolutiondepthwise;
     Pipeline* pipeline_deconvolutiondepthwise_pack4;
 

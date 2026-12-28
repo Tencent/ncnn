@@ -13,9 +13,6 @@ DeconvolutionDepthWise_vulkan::DeconvolutionDepthWise_vulkan()
     support_vulkan = true;
     support_vulkan_packing = true;
 
-    crop = 0;
-    output_crop = 0;
-
     pipeline_deconvolutiondepthwise = 0;
     pipeline_deconvolutiondepthwise_pack4 = 0;
 
@@ -87,43 +84,7 @@ int DeconvolutionDepthWise_vulkan::create_pipeline(const Option& opt)
     Mat out_shape_bordered_g;
     if (out_shape_bordered.dims == 3) out_shape_bordered_g = Mat(out_shape_bordered.w, out_shape_bordered.h, out_shape_bordered.c * out_shape_bordered.elempack / out_elempack_g, (void*)0, out_elemsize_g, out_elempack_g);
 
-    {
-        crop = ncnn::create_layer_vulkan(ncnn::LayerType::Crop);
-        crop->vkdev = vkdev;
 
-        crop->bottom_shapes.resize(1);
-        crop->bottom_shapes[0] = out_shape_bordered;
-        crop->top_shapes.resize(1);
-        crop->top_shapes[0] = out_shape;
-
-        ncnn::ParamDict pd;
-        pd.set(0, pad_left);
-        pd.set(1, pad_top);
-        pd.set(2, 0);
-
-        crop->load_param(pd);
-
-        crop->create_pipeline(opt);
-    }
-
-    {
-        output_crop = ncnn::create_layer_vulkan(ncnn::LayerType::Crop);
-        output_crop->vkdev = vkdev;
-
-        output_crop->bottom_shapes.resize(1);
-        output_crop->bottom_shapes[0] = out_shape_bordered;
-        output_crop->top_shapes.resize(1);
-        output_crop->top_shapes[0] = out_shape;
-
-        ncnn::ParamDict pd;
-        pd.set(0, -233);
-        pd.set(1, -233);
-        pd.set(2, -233);
-
-        output_crop->load_param(pd);
-
-        output_crop->create_pipeline(opt);
-    }
 
     Mat weight_data_transposed(weight_data.w);
     {
@@ -161,24 +122,18 @@ int DeconvolutionDepthWise_vulkan::create_pipeline(const Option& opt)
         Mat weight_data_r2 = weight_data_transposed.reshape(maxk, group);
         convert_packing(weight_data_r2, weight_data_packed, elempack, opt);
 
-        specializations[11 + 0].i = shape.dims;
-        specializations[11 + 1].i = shape.w;
-        specializations[11 + 2].i = shape.h;
-        specializations[11 + 3].i = shape.c;
-        specializations[11 + 4].i = shape.cstep;
-        specializations[11 + 5].i = out_shape_bordered.dims;
-        specializations[11 + 6].i = out_shape_bordered.w;
-        specializations[11 + 7].i = out_shape_bordered.h;
-        specializations[11 + 8].i = out_shape_bordered.c;
-        specializations[11 + 9].i = out_shape_bordered.cstep;
+        specializations[11 + 0].i = 0;
+        specializations[11 + 1].i = 0;
+        specializations[11 + 2].i = 0;
+        specializations[11 + 3].i = 0;
+        specializations[11 + 4].i = 0;
+        specializations[11 + 5].i = 0;
+        specializations[11 + 6].i = 0;
+        specializations[11 + 7].i = 0;
+        specializations[11 + 8].i = 0;
+        specializations[11 + 9].i = 0;
 
         Mat local_size_xyz(8, 8, std::min(4, num_output / out_elempack), (void*)0);
-        if (out_shape_bordered.dims != 0)
-        {
-            local_size_xyz.w = std::min(8, out_shape_bordered.w);
-            local_size_xyz.h = std::min(8, out_shape_bordered.h);
-            local_size_xyz.c = std::min(4, out_shape_bordered.c);
-        }
 
         // pack1
         if (elempack == 1)
@@ -244,24 +199,18 @@ int DeconvolutionDepthWise_vulkan::create_pipeline(const Option& opt)
         }
     }
 
-    specializations[11 + 0].i = shape_g.dims;
-    specializations[11 + 1].i = shape_g.w;
-    specializations[11 + 2].i = shape_g.h;
-    specializations[11 + 3].i = shape_g.c;
-    specializations[11 + 4].i = shape_g.cstep;
-    specializations[11 + 5].i = out_shape_bordered_g.dims;
-    specializations[11 + 6].i = out_shape_bordered_g.w;
-    specializations[11 + 7].i = out_shape_bordered_g.h;
-    specializations[11 + 8].i = out_shape_bordered_g.c;
-    specializations[11 + 9].i = out_shape_bordered_g.cstep;
+    specializations[11 + 0].i = 0;
+    specializations[11 + 1].i = 0;
+    specializations[11 + 2].i = 0;
+    specializations[11 + 3].i = 0;
+    specializations[11 + 4].i = 0;
+    specializations[11 + 5].i = 0;
+    specializations[11 + 6].i = 0;
+    specializations[11 + 7].i = 0;
+    specializations[11 + 8].i = 0;
+    specializations[11 + 9].i = 0;
 
     Mat local_size_xyz(8, 8, std::min(4, num_output / out_elempack_g), (void*)0);
-    if (out_shape_bordered_g.dims != 0)
-    {
-        local_size_xyz.w = std::min(8, out_shape_bordered_g.w);
-        local_size_xyz.h = std::min(8, out_shape_bordered_g.h);
-        local_size_xyz.c = std::min(4, out_shape_bordered_g.c);
-    }
 
     // pack1
     if (elempack_g == 1 && out_elempack_g == 1)
@@ -305,20 +254,6 @@ int DeconvolutionDepthWise_vulkan::create_pipeline(const Option& opt)
 
 int DeconvolutionDepthWise_vulkan::destroy_pipeline(const Option& opt)
 {
-    if (crop)
-    {
-        crop->destroy_pipeline(opt);
-        delete crop;
-        crop = 0;
-    }
-
-    if (output_crop)
-    {
-        output_crop->destroy_pipeline(opt);
-        delete output_crop;
-        output_crop = 0;
-    }
-
     delete pipeline_deconvolutiondepthwise;
     pipeline_deconvolutiondepthwise = 0;
 
@@ -342,16 +277,6 @@ int DeconvolutionDepthWise_vulkan::destroy_pipeline(const Option& opt)
 
 int DeconvolutionDepthWise_vulkan::upload_model(VkTransfer& cmd, const Option& opt)
 {
-    if (crop)
-    {
-        crop->upload_model(cmd, opt);
-    }
-
-    if (output_crop)
-    {
-        output_crop->upload_model(cmd, opt);
-    }
-
     cmd.record_upload(weight_data_packed, weight_data_gpu, opt);
 
     weight_data_packed.release();
@@ -377,21 +302,47 @@ int DeconvolutionDepthWise_vulkan::forward(const VkMat& bottom_blob, VkMat& top_
     const int kernel_extent_w = dilation_w * (kernel_w - 1) + 1;
     const int kernel_extent_h = dilation_h * (kernel_h - 1) + 1;
 
-    int outw = (w - 1) * stride_w + kernel_extent_w + output_pad_right;
-    int outh = (h - 1) * stride_h + kernel_extent_h + output_pad_bottom;
+    const int outw_full = (w - 1) * stride_w + kernel_extent_w + output_pad_right;
+    const int outh_full = (h - 1) * stride_h + kernel_extent_h + output_pad_bottom;
+
+    // fused crop geometry, matching DeconvolutionDepthWise::cut_padding
+    int crop_x0 = 0;
+    int crop_y0 = 0;
+    int outw = outw_full;
+    int outh = outh_full;
+    if (pad_left > 0 || pad_right > 0 || pad_top > 0 || pad_bottom > 0)
+    {
+        crop_x0 = pad_left;
+        crop_y0 = pad_top;
+        outw = outw_full - pad_left - pad_right;
+        outh = outh_full - pad_top - pad_bottom;
+    }
+    else if (output_w > 0 && output_h > 0)
+    {
+        const int wcut = outw_full - output_w;
+        const int hcut = outh_full - output_h;
+
+        if (pad_left == -233 || pad_right == -233 || pad_top == -233 || pad_bottom == -233)
+        {
+            crop_x0 = wcut / 2;
+            crop_y0 = hcut / 2;
+            outw = output_w;
+            outh = output_h;
+        }
+        else if (pad_left == -234 || pad_right == -234 || pad_top == -234 || pad_bottom == -234)
+        {
+            crop_x0 = wcut - wcut / 2;
+            crop_y0 = hcut - hcut / 2;
+            outw = output_w;
+            outh = output_h;
+        }
+    }
+
     int out_elempack = num_output % 4 == 0 ? 4 : 1;
     size_t out_elemsize = elemsize / elempack * out_elempack;
 
-    VkMat top_blob_bordered;
-    if (pad_left > 0 || pad_right > 0 || pad_top > 0 || pad_bottom > 0 || (output_w > 0 && output_h > 0))
-    {
-        top_blob_bordered.create(outw, outh, num_output / out_elempack, out_elemsize, out_elempack, opt.workspace_vkallocator);
-    }
-    else
-    {
-        top_blob_bordered.create(outw, outh, num_output / out_elempack, out_elemsize, out_elempack, opt.blob_vkallocator);
-    }
-    if (top_blob_bordered.empty())
+    top_blob.create(outw, outh, num_output / out_elempack, out_elemsize, out_elempack, opt.blob_vkallocator);
+    if (top_blob.empty())
         return -100;
 
     // depth-wise
@@ -399,96 +350,27 @@ int DeconvolutionDepthWise_vulkan::forward(const VkMat& bottom_blob, VkMat& top_
     {
         std::vector<VkMat> bindings(4);
         bindings[0] = bottom_blob;
-        bindings[1] = top_blob_bordered;
+        bindings[1] = top_blob;
         bindings[2] = weight_data_gpu;
         bindings[3] = bias_data_gpu;
 
-        std::vector<vk_constant_type> constants(10);
+        std::vector<vk_constant_type> constants(12);
         constants[0].i = bottom_blob.dims;
         constants[1].i = bottom_blob.w;
         constants[2].i = bottom_blob.h;
         constants[3].i = bottom_blob.c;
         constants[4].i = bottom_blob.cstep;
-        constants[5].i = top_blob_bordered.dims;
-        constants[6].i = top_blob_bordered.w;
-        constants[7].i = top_blob_bordered.h;
-        constants[8].i = top_blob_bordered.c;
-        constants[9].i = top_blob_bordered.cstep;
+        constants[5].i = top_blob.dims;
+        constants[6].i = top_blob.w;
+        constants[7].i = top_blob.h;
+        constants[8].i = top_blob.c;
+        constants[9].i = top_blob.cstep;
+        constants[10].i = crop_x0;
+        constants[11].i = crop_y0;
 
         const Pipeline* pipeline = elempack == 4 ? pipeline_deconvolutiondepthwise_pack4 : pipeline_deconvolutiondepthwise;
 
-        // record
-        cmd.record_pipeline(pipeline, bindings, constants, top_blob_bordered);
-
-        if (pad_left > 0 || pad_right > 0 || pad_top > 0 || pad_bottom > 0)
-        {
-            {
-                VkMat reference_blob;
-                reference_blob.dims = 2;
-                reference_blob.w = top_blob_bordered.w - pad_left - pad_right;
-                reference_blob.h = top_blob_bordered.h - pad_top - pad_bottom;
-                reference_blob.elempack = 1;
-
-                std::vector<VkMat> crop_bottom_blobs(2);
-                crop_bottom_blobs[0] = top_blob_bordered;
-                crop_bottom_blobs[1] = reference_blob;
-                std::vector<VkMat> crop_top_blobs(1);
-                crop->forward(crop_bottom_blobs, crop_top_blobs, cmd, opt);
-                top_blob = crop_top_blobs[0];
-            }
-            if (top_blob.empty())
-                return -100;
-
-            outw = top_blob.w;
-            outh = top_blob.h;
-        }
-        else if (output_w > 0 && output_h > 0)
-        {
-            int wcut = top_blob_bordered.w - output_w;
-            int hcut = top_blob_bordered.h - output_h;
-
-            VkMat crop_param_blob(6, (size_t)4u, 1, opt.staging_vkallocator);
-            int* crop_params = crop_param_blob.mapped();
-
-            if (pad_left == -233 || pad_right == -233 || pad_top == -233 || pad_bottom == -233)
-            {
-                // onnx padding=SAME_UPPER
-                crop_params[0] = wcut / 2;
-                crop_params[1] = hcut / 2;
-                crop_params[2] = 0;
-                crop_params[3] = top_blob_bordered.w - wcut;
-                crop_params[4] = top_blob_bordered.h - hcut;
-                crop_params[5] = top_blob_bordered.c * out_elempack;
-            }
-            else if (pad_left == -234 || pad_right == -234 || pad_top == -234 || pad_bottom == -234)
-            {
-                // onnx padding=SAME_LOWER
-                crop_params[0] = wcut - wcut / 2;
-                crop_params[1] = hcut - hcut / 2;
-                crop_params[2] = 0;
-                crop_params[3] = top_blob_bordered.w - wcut;
-                crop_params[4] = top_blob_bordered.h - hcut;
-                crop_params[5] = top_blob_bordered.c * out_elempack;
-            }
-
-            std::vector<VkMat> crop_inputs(2);
-            crop_inputs[0] = top_blob_bordered;
-            crop_inputs[1] = crop_param_blob;
-
-            std::vector<VkMat> crop_outputs(1);
-            output_crop->forward(crop_inputs, crop_outputs, cmd, opt);
-            top_blob = crop_outputs[0];
-            if (top_blob.empty())
-                return -100;
-
-            outw = top_blob.w;
-            outh = top_blob.h;
-        }
-        else
-        {
-            top_blob = top_blob_bordered;
-        }
-
+        cmd.record_pipeline(pipeline, bindings, constants, top_blob);
         return 0;
     }
 
@@ -509,7 +391,7 @@ int DeconvolutionDepthWise_vulkan::forward(const VkMat& bottom_blob, VkMat& top_
         vkdev->convert_packing(bottom_blob, bottom_blob_unpacked, elempack_g, cmd, opt_pack1);
     }
 
-    VkMat top_blob_unpacked = top_blob_bordered;
+    VkMat top_blob_unpacked = top_blob;
     if (out_elempack_g < out_elempack)
     {
         top_blob_unpacked.create(outw, outh, num_output / out_elempack_g, out_elemsize_g, out_elempack_g, opt.workspace_vkallocator);
@@ -523,7 +405,7 @@ int DeconvolutionDepthWise_vulkan::forward(const VkMat& bottom_blob, VkMat& top_
     bindings[2] = weight_data_gpu;
     bindings[3] = bias_data_gpu;
 
-    std::vector<vk_constant_type> constants(10);
+    std::vector<vk_constant_type> constants(12);
     constants[0].i = bottom_blob_unpacked.dims;
     constants[1].i = bottom_blob_unpacked.w;
     constants[2].i = bottom_blob_unpacked.h;
@@ -534,6 +416,8 @@ int DeconvolutionDepthWise_vulkan::forward(const VkMat& bottom_blob, VkMat& top_
     constants[7].i = top_blob_unpacked.h;
     constants[8].i = top_blob_unpacked.c;
     constants[9].i = top_blob_unpacked.cstep;
+    constants[10].i = crop_x0;
+    constants[11].i = crop_y0;
 
     const Pipeline* pipeline = 0;
     if (elempack_g == 1 && out_elempack_g == 1)
@@ -558,83 +442,9 @@ int DeconvolutionDepthWise_vulkan::forward(const VkMat& bottom_blob, VkMat& top_
     // packing
     if (out_elempack_g < out_elempack)
     {
-        vkdev->convert_packing(top_blob_unpacked, top_blob_bordered, out_elempack, cmd, opt);
-    }
-    else
-    {
-        top_blob_bordered = top_blob_unpacked;
-    }
-
-    if (pad_left > 0 || pad_right > 0 || pad_top > 0 || pad_bottom > 0)
-    {
-        {
-            VkMat reference_blob;
-            reference_blob.dims = 2;
-            reference_blob.w = top_blob_bordered.w - pad_left - pad_right;
-            reference_blob.h = top_blob_bordered.h - pad_top - pad_bottom;
-            reference_blob.elempack = 1;
-
-            std::vector<VkMat> crop_bottom_blobs(2);
-            crop_bottom_blobs[0] = top_blob_bordered;
-            crop_bottom_blobs[1] = reference_blob;
-            std::vector<VkMat> crop_top_blobs(1);
-            crop->forward(crop_bottom_blobs, crop_top_blobs, cmd, opt);
-            top_blob = crop_top_blobs[0];
-        }
-        if (top_blob.empty())
-            return -100;
-
-        outw = top_blob.w;
-        outh = top_blob.h;
-    }
-    else if (output_w > 0 && output_h > 0)
-    {
-        int wcut = top_blob_bordered.w - output_w;
-        int hcut = top_blob_bordered.h - output_h;
-
-        VkMat crop_param_blob(6, (size_t)4u, 1, opt.staging_vkallocator);
-        int* crop_params = crop_param_blob.mapped();
-
-        if (pad_left == -233 || pad_right == -233 || pad_top == -233 || pad_bottom == -233)
-        {
-            // onnx padding=SAME_UPPER
-            crop_params[0] = wcut / 2;
-            crop_params[1] = hcut / 2;
-            crop_params[2] = 0;
-            crop_params[3] = top_blob_bordered.w - wcut;
-            crop_params[4] = top_blob_bordered.h - hcut;
-            crop_params[5] = top_blob_bordered.c * out_elempack;
-        }
-        else if (pad_left == -234 || pad_right == -234 || pad_top == -234 || pad_bottom == -234)
-        {
-            // onnx padding=SAME_LOWER
-            crop_params[0] = wcut - wcut / 2;
-            crop_params[1] = hcut - hcut / 2;
-            crop_params[2] = 0;
-            crop_params[3] = top_blob_bordered.w - wcut;
-            crop_params[4] = top_blob_bordered.h - hcut;
-            crop_params[5] = top_blob_bordered.c * out_elempack;
-        }
-
-        std::vector<VkMat> crop_inputs(2);
-        crop_inputs[0] = top_blob_bordered;
-        crop_inputs[1] = crop_param_blob;
-
-        std::vector<VkMat> crop_outputs(1);
-        output_crop->forward(crop_inputs, crop_outputs, cmd, opt);
-        top_blob = crop_outputs[0];
-        if (top_blob.empty())
-            return -100;
-
-        outw = top_blob.w;
-        outh = top_blob.h;
-    }
-    else
-    {
-        top_blob = top_blob_bordered;
+        vkdev->convert_packing(top_blob_unpacked, top_blob, out_elempack, cmd, opt);
     }
 
     return 0;
 }
-
 } // namespace ncnn

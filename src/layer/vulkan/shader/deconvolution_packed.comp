@@ -59,6 +59,8 @@ layout(push_constant) uniform parameter
     int outcstep;
 
     int num_output;
+    int crop_x;
+    int crop_y;
 } p;
 
 void main()
@@ -69,6 +71,11 @@ void main()
 
     if (gx >= psc(outw) || gy >= psc(outh) || gz >= psc(outc))
         return;
+
+    const int ox = gx;
+    const int oy = gy;
+    gx += p.crop_x;
+    gy += p.crop_y;
 
     const ivec2 gx2 = gx + ivec2(0, 1);
     const ivec2 gy2 = gy + ivec2(0, 1);
@@ -238,18 +245,18 @@ void main()
     if (out_elempack == 4)
     {
         // outcstep is in vec4 units
-        const ivec2 gi = gz2 * psc(outcstep) + gy * psc(outw) + gx;
+        const ivec2 gi = gz2 * psc(outcstep) + oy * psc(outw) + ox;
 
         buffer_st4(top_blob_data_4, gi.x, sum0);
-        if (gx + 1 < psc(outw)) buffer_st4(top_blob_data_4, gi.x + 1, sum1);
-        if (gy + 1 < psc(outh)) buffer_st4(top_blob_data_4, gi.x + psc(outw), sum2);
-        if (gy + 1 < psc(outh) && gx + 1 < psc(outw)) buffer_st4(top_blob_data_4, gi.x + psc(outw) + 1, sum3);
+        if (ox + 1 < psc(outw)) buffer_st4(top_blob_data_4, gi.x + 1, sum1);
+        if (oy + 1 < psc(outh)) buffer_st4(top_blob_data_4, gi.x + psc(outw), sum2);
+        if (oy + 1 < psc(outh) && ox + 1 < psc(outw)) buffer_st4(top_blob_data_4, gi.x + psc(outw) + 1, sum3);
         if (gz + 1 < psc(outc))
         {
             buffer_st4(top_blob_data_4, gi.y, sum4);
-            if (gx + 1 < psc(outw)) buffer_st4(top_blob_data_4, gi.y + 1, sum5);
-            if (gy + 1 < psc(outh)) buffer_st4(top_blob_data_4, gi.y + psc(outw), sum6);
-            if (gy + 1 < psc(outh) && gx + 1 < psc(outw)) buffer_st4(top_blob_data_4, gi.y + psc(outw) + 1, sum7);
+            if (ox + 1 < psc(outw)) buffer_st4(top_blob_data_4, gi.y + 1, sum5);
+            if (oy + 1 < psc(outh)) buffer_st4(top_blob_data_4, gi.y + psc(outw), sum6);
+            if (oy + 1 < psc(outh) && ox + 1 < psc(outw)) buffer_st4(top_blob_data_4, gi.y + psc(outw) + 1, sum7);
         }
     }
     else // out_elempack == 1
@@ -257,7 +264,7 @@ void main()
         // outcstep is 4 * scalar_cstep in scalar units
         // each pack4 group spans 4 scalar channels
         const int channel_step = psc(outcstep) / 4;
-        const ivec2 gi = gz2 * psc(outcstep) + gy * psc(outw) + gx;
+        const ivec2 gi = gz2 * psc(outcstep) + oy * psc(outw) + ox;
 
         // channel indices for gz2
         const ivec2 base_ch = gz2 * 4;
@@ -269,14 +276,14 @@ void main()
         if (base_ch.x + 2 < nout) buffer_st1(top_blob_data_1, gi.x + channel_step * 2, sum0.b);
         if (base_ch.x + 3 < nout) buffer_st1(top_blob_data_1, gi.x + channel_step * 3, sum0.a);
 
-        if (gx + 1 < psc(outw))
+        if (ox + 1 < psc(outw))
         {
             buffer_st1(top_blob_data_1, gi.x + 1, sum1.r);
             if (base_ch.x + 1 < nout) buffer_st1(top_blob_data_1, gi.x + 1 + channel_step, sum1.g);
             if (base_ch.x + 2 < nout) buffer_st1(top_blob_data_1, gi.x + 1 + channel_step * 2, sum1.b);
             if (base_ch.x + 3 < nout) buffer_st1(top_blob_data_1, gi.x + 1 + channel_step * 3, sum1.a);
         }
-        if (gy + 1 < psc(outh))
+        if (oy + 1 < psc(outh))
         {
             int gi2 = gi.x + psc(outw);
             buffer_st1(top_blob_data_1, gi2, sum2.r);
@@ -284,7 +291,7 @@ void main()
             if (base_ch.x + 2 < nout) buffer_st1(top_blob_data_1, gi2 + channel_step * 2, sum2.b);
             if (base_ch.x + 3 < nout) buffer_st1(top_blob_data_1, gi2 + channel_step * 3, sum2.a);
         }
-        if (gy + 1 < psc(outh) && gx + 1 < psc(outw))
+        if (oy + 1 < psc(outh) && ox + 1 < psc(outw))
         {
             int gi3 = gi.x + psc(outw) + 1;
             buffer_st1(top_blob_data_1, gi3, sum3.r);
@@ -299,14 +306,14 @@ void main()
             if (base_ch.y + 2 < nout) buffer_st1(top_blob_data_1, gi.y + channel_step * 2, sum4.b);
             if (base_ch.y + 3 < nout) buffer_st1(top_blob_data_1, gi.y + channel_step * 3, sum4.a);
 
-            if (gx + 1 < psc(outw))
+            if (ox + 1 < psc(outw))
             {
                 if (base_ch.y < nout) buffer_st1(top_blob_data_1, gi.y + 1, sum5.r);
                 if (base_ch.y + 1 < nout) buffer_st1(top_blob_data_1, gi.y + 1 + channel_step, sum5.g);
                 if (base_ch.y + 2 < nout) buffer_st1(top_blob_data_1, gi.y + 1 + channel_step * 2, sum5.b);
                 if (base_ch.y + 3 < nout) buffer_st1(top_blob_data_1, gi.y + 1 + channel_step * 3, sum5.a);
             }
-            if (gy + 1 < psc(outh))
+            if (oy + 1 < psc(outh))
             {
                 int gi6 = gi.y + psc(outw);
                 if (base_ch.y < nout) buffer_st1(top_blob_data_1, gi6, sum6.r);
@@ -314,7 +321,7 @@ void main()
                 if (base_ch.y + 2 < nout) buffer_st1(top_blob_data_1, gi6 + channel_step * 2, sum6.b);
                 if (base_ch.y + 3 < nout) buffer_st1(top_blob_data_1, gi6 + channel_step * 3, sum6.a);
             }
-            if (gy + 1 < psc(outh) && gx + 1 < psc(outw))
+            if (oy + 1 < psc(outh) && ox + 1 < psc(outw))
             {
                 int gi7 = gi.y + psc(outw) + 1;
                 if (base_ch.y < nout) buffer_st1(top_blob_data_1, gi7, sum7.r);
