@@ -584,6 +584,26 @@ static int test_innerproduct_load_param_binary()
 }
 #endif // NCNN_VALIDATION
 
+static int test_innerproduct_single_row(int w, int outch, int bias, int activation_type)
+{
+    ncnn::ParamDict pd;
+    pd.set(0, outch);
+    pd.set(1, bias);
+    pd.set(2, w * outch);
+    pd.set(9, activation_type);
+
+    std::vector<ncnn::Mat> weights(bias ? 2 : 1);
+    weights[0] = RandomMat(w * outch, -0.1f, 0.1f);
+    if (bias)
+        weights[1] = RandomMat(outch);
+
+    int ret = test_layer("InnerProduct", pd, weights, RandomMat(w, 1), 0.001f, TEST_LAYER_ENABLE_THREADING);
+    if (ret != 0)
+        fprintf(stderr, "test_innerproduct_single_row failed w=%d outch=%d bias=%d act=%d\n", w, outch, bias, activation_type);
+
+    return ret;
+}
+
 int main()
 {
     SRAND(7767517);
@@ -609,5 +629,8 @@ int main()
            || test_innerproduct_load_param_text()
            || test_innerproduct_load_param_binary()
 #endif // NCNN_VALIDATION
-           ;
+           || test_innerproduct_single_row(1024, 64, 0, 0)
+           || test_innerproduct_single_row(129, 64, 1, 1)
+           || test_innerproduct_single_row(129, 63, 1, 0)
+           || test_innerproduct_single_row(129, 4, 0, 0);
 }

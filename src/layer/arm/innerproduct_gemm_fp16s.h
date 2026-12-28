@@ -56,6 +56,15 @@ static void innerproduct_gemm_fp16s_neon(const Mat& bottom_blob, Mat& top_blob, 
         num_output_elempack = 1;
 #endif // __ARM_FEATURE_SVE
 
+    // A single unpacked row has no row parallelism. Use the vector
+    // kernel to split output channels and keep the caller's 2d layout.
+    if (h == 1 && elempack == 1 && num_output_elempack == 4 && opt.num_threads > 1 && num_output / 4 >= opt.num_threads)
+    {
+        Mat out(num_output / 4, top_blob.data, top_blob.elemsize * 4, 4);
+        innerproduct_pack4_fp16s_neon(bottom_blob, out, weight_data_fp16, bias_data, activation_type, activation_params, opt);
+        return;
+    }
+
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int j = 0; j < h; j++)
     {
