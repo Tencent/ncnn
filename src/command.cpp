@@ -1329,7 +1329,7 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
             // a group with only mapped host writes has no upload notification
             if (compute_upload_pending)
                 waits[wait_count++] = compute_upload_semaphore;
-            VkPipelineStageFlags wait_stages[3] = {VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT};
+            VkPipelineStageFlags wait_stages[3] = {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};
             VkSemaphore signals[2] = {compute_compute_semaphore, compute_upload_semaphore};
 
             VkSubmitInfo submitInfo;
@@ -3270,7 +3270,7 @@ int VkCompute::submit_and_wait()
                     // consume the upload-chain tail so all four handles can survive reset
                     if (d->upload_upload_pending)
                         waits[wait_count++] = d->upload_upload_semaphore;
-                    VkPipelineStageFlags wait_stages[4] = {VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT};
+                    VkPipelineStageFlags wait_stages[4] = {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};
 
                     VkSubmitInfo submitInfo;
                     submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -4142,7 +4142,7 @@ int VkTransfer::submit_and_wait()
             }
         }
         {
-            VkPipelineStageFlags wait_dst_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+            VkPipelineStageFlags wait_dst_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
 
             VkSubmitInfo submitInfo;
             submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;

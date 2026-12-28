@@ -7302,11 +7302,13 @@ int resolve_shader_info(const uint32_t* spv_data, size_t spv_data_size, ShaderIn
 
     // readonly tracking for storage buffer bindings (NonWritable decoration 24)
     std::vector<uint8_t> nonwritable_var;
-    std::vector<uint8_t> nonwritable_struct_member0;
+    std::vector<uint64_t> nonwritable_struct_members;
+    std::vector<uint32_t> struct_member_count;
     std::vector<uint32_t> ptr_pointee;
     std::vector<uint32_t> var_ptr_type;
     nonwritable_var.resize(bound, 0);
-    nonwritable_struct_member0.resize(bound, 0);
+    nonwritable_struct_members.resize(bound, 0);
+    struct_member_count.resize(bound, 0);
     ptr_pointee.resize(bound, 0);
     var_ptr_type.resize(bound, 0);
 
@@ -7362,6 +7364,13 @@ int resolve_shader_info(const uint32_t* spv_data, size_t spv_data_size, ShaderIn
         {
             uint32_t id = p[1];
             id_types[id] = 3;
+        }
+        else if (op == 30) // OpTypeStruct
+        {
+            if (wordcount >= 2 && p[1] < (uint32_t)bound)
+            {
+                struct_member_count[p[1]] = (uint32_t)(wordcount - 2);
+            }
         }
         else if (op == 32) // OpTypePointer
         {
@@ -7438,9 +7447,9 @@ int resolve_shader_info(const uint32_t* spv_data, size_t spv_data_size, ShaderIn
         }
         else if (op == 72) // OpMemberDecorate
         {
-            if (p[3] == 24 && p[2] == 0 && p[1] < (uint32_t)bound) // NonWritable on member 0
+            if (wordcount >= 4 && p[3] == 24 && p[1] < (uint32_t)bound && p[2] < 64) // NonWritable on struct member
             {
-                nonwritable_struct_member0[p[1]] = 1;
+                nonwritable_struct_members[p[1]] |= (uint64_t)1 << p[2];
             }
         }
 
@@ -7469,7 +7478,17 @@ int resolve_shader_info(const uint32_t* spv_data, size_t spv_data_size, ShaderIn
         {
             uint32_t ptr_type = var_ptr_type[var_id];
             uint32_t struct_type = ptr_type < (uint32_t)bound ? ptr_pointee[ptr_type] : 0;
-            if (nonwritable_var[var_id] || (struct_type < (uint32_t)bound && nonwritable_struct_member0[struct_type]))
+            bool all_members_nonwritable = false;
+            if (struct_type < (uint32_t)bound)
+            {
+                uint32_t mc = struct_member_count[struct_type];
+                if (mc > 0 && mc <= 64)
+                {
+                    uint64_t all_mask = mc == 64 ? ~(uint64_t)0 : (((uint64_t)1 << mc) - 1);
+                    all_members_nonwritable = (nonwritable_struct_members[struct_type] & all_mask) == all_mask;
+                }
+            }
+            if (nonwritable_var[var_id] || all_members_nonwritable)
                 readonly_mask |= (1 << i);
         }
     }
