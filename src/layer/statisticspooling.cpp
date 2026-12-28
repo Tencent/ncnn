@@ -51,6 +51,9 @@ int StatisticsPooling::forward(const Mat& bottom_blob, Mat& top_blob, const Opti
         top_blob[q] = mean / size;
     }
 
+    if (!include_stddev)
+        return 0;
+
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int q = channels; q < out_channels; q++)
     {
