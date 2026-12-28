@@ -11,6 +11,47 @@ namespace pnnx {
 
 void eliminate_noop_slice(Graph& graph)
 {
+    // A traced tensor_split may keep its index list as a shared expression.
+    // Only bypass a full static first slice when the empty tail is unused.
+    for (Operator* unpack : graph.ops)
+    {
+        if (unpack->type != "prim::ListUnpack" || unpack->inputs.size() != 1 || unpack->outputs.size() != 2 || !unpack->outputs[1]->consumers.empty())
+            continue;
+        Operator* split = unpack->inputs[0]->producer;
+        if (!split || split->type != "aten::tensor_split" || split->inputs.size() != 3)
+            continue;
+        Operand* in = split->inputs[0];
+        Operand* out = unpack->outputs[0];
+        if (in->shape.empty() || in->shape != out->shape || std::any_of(in->shape.begin(), in->shape.end(), [](int d) { return d < 0; }))
+            continue;
+        Operator* indices = split->inputs[1]->producer;
+        Operator* axis = split->inputs[2]->producer;
+        if (!indices || indices->type != "pnnx.Expression" || !indices->inputs.empty() || !indices->has_param("expr"))
+            continue;
+        if (!axis || axis->type != "pnnx.Expression" || !axis->inputs.empty() || !axis->has_param("expr"))
+            continue;
+
+        const int rank = (int)in->shape.size();
+        bool full = false;
+        for (int d = 0; d < rank; d++)
+        {
+            if (axis->params.at("expr") == std::to_string(d) || axis->params.at("expr") == std::to_string(d - rank))
+            {
+                full = indices->params.at("expr") == "[" + std::to_string(in->shape[d]) + "]";
+                break;
+            }
+        }
+        if (!full)
+            continue;
+
+        for (Operator* consumer : out->consumers)
+        {
+            std::replace(consumer->inputs.begin(), consumer->inputs.end(), out, in);
+            in->consumers.push_back(consumer);
+        }
+        out->consumers.clear();
+    }
+
     while (1)
     {
         bool matched = false;
