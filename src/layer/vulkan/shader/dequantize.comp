@@ -17,53 +17,84 @@ layout(binding = 0) readonly buffer bottom_blob { int bottom_blob_data[]; };
 layout(binding = 1) writeonly buffer top_blob { sfp top_blob_data[]; };
 layout(binding = 2) readonly buffer scale_blob { sfp scale_blob_data[]; };
 layout(binding = 3) readonly buffer bias_blob { sfp bias_blob_data[]; };
+layout(binding = 4) readonly buffer bottom_blob_4 { ivec4 bottom_blob_4_data[]; };
+layout(binding = 5) writeonly buffer top_blob_4 { sfpvec4 top_blob_4_data[]; };
 
 layout(push_constant) uniform parameter
 {
     uint c;
     uint in_stride;
     uint out_stride;
+    float scale_value;
+    float bias_value;
 } p;
 
 void main()
 {
-    const uint gi = gl_GlobalInvocationID.x;
+    const uint gx = gl_GlobalInvocationID.x;
+    const uint gy = gl_GlobalInvocationID.y;
 
-    if (gi >= psc(in_stride) * psc(c))
+    if (gy >= p.c)
         return;
 
-    const uint gy = gi / psc(in_stride);
-    const uint gx = gi % psc(in_stride);
+    const uint x0 = gx * 4u;
+    if (x0 >= p.in_stride)
+        return;
 
-    int v = bottom_blob_data[gi];
+    const uint in_base = gy * p.in_stride + x0;
+    const uint out_base = gy * p.out_stride + x0;
 
-    afp scale;
-    if (scale_data_size == 1)
-    {
-        scale = afp(scale_value);
-    }
-    else
+    afp scale = afp(p.scale_value);
+    if (scale_data_size != 1)
     {
         scale = buffer_ld1(scale_blob_data, gy);
     }
 
-    afp bias;
-    if (bias_data_size == 0)
+    afp bias = afp(0.f);
+    if (bias_data_size == 1)
     {
-        bias = afp(0.f);
+        bias = afp(p.bias_value);
     }
-    else if (bias_data_size == 1)
-    {
-        bias = afp(bias_value);
-    }
-    else
+    else if (bias_data_size != 0)
     {
         bias = buffer_ld1(bias_blob_data, gy);
     }
 
-    afp v_fp = afp(v) * scale + bias;
+    if (x0 + 4u <= p.in_stride)
+    {
+        if ((in_base & 3u) == 0u)
+        {
+            const ivec4 v = bottom_blob_4_data[in_base >> 2];
+            const afp r0 = afp(v.x) * scale + bias;
+            const afp r1 = afp(v.y) * scale + bias;
+            const afp r2 = afp(v.z) * scale + bias;
+            const afp r3 = afp(v.w) * scale + bias;
 
-    const uint outgi = gy * psc(out_stride) + gx;
+            if ((out_base & 3u) == 0u)
+            {
+                buffer_st4(top_blob_4_data, out_base >> 2, afpvec4(r0, r1, r2, r3));
+            }
+            else
+            {
+                buffer_st1(top_blob_data, out_base + 0u, r0);
+                buffer_st1(top_blob_data, out_base + 1u, r1);
+                buffer_st1(top_blob_data, out_base + 2u, r2);
+                buffer_st1(top_blob_data, out_base + 3u, r3);
+            }
+            return;
+        }
 
-    buffer_st1(top_blob_data, outgi, v_fp);
+        buffer_st1(top_blob_data, out_base + 0u, afp(bottom_blob_data[in_base + 0u]) * scale + bias);
+        buffer_st1(top_blob_data, out_base + 1u, afp(bottom_blob_data[in_base + 1u]) * scale + bias);
+        buffer_st1(top_blob_data, out_base + 2u, afp(bottom_blob_data[in_base + 2u]) * scale + bias);
+        buffer_st1(top_blob_data, out_base + 3u, afp(bottom_blob_data[in_base + 3u]) * scale + bias);
+        return;
+    }
+
+    if (x0 + 0u < p.in_stride)
+        buffer_st1(top_blob_data, out_base + 0u, afp(bottom_blob_data[in_base + 0u]) * scale + bias);
+    if (x0 + 1u < p.in_stride)
+        buffer_st1(top_blob_data, out_base + 1u, afp(bottom_blob_data[in_base + 1u]) * scale + bias);
+    if (x0 + 2u < p.in_stride)
+        buffer_st1(top_blob_data, out_base + 2u, afp(bottom_blob_data[in_base + 2u]) * scale + bias);
 }

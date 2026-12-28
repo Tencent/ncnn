@@ -14,40 +14,75 @@ layout(constant_id = shape_constant_id_offset + 2) const uint out_stride = 0;
 layout(binding = 0) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
 layout(binding = 1) writeonly buffer top_blob { sint8 top_blob_data[]; };
 layout(binding = 2) readonly buffer scale_blob { sfp scale_blob_data[]; };
+layout(binding = 3) writeonly buffer top_blob_word { int top_blob_word_data[]; };
+layout(binding = 4) readonly buffer bottom_blob_4 { sfpvec4 bottom_blob_4_data[]; };
 
 layout(push_constant) uniform parameter
 {
     uint c;
     uint in_stride;
     uint out_stride;
+    float scale_value;
 } p;
 
 void main()
 {
-    const uint gi = gl_GlobalInvocationID.x;
+    const uint gx = gl_GlobalInvocationID.x;
+    const uint gy = gl_GlobalInvocationID.y;
 
-    if (gi >= psc(in_stride) * psc(c))
+    if (gy >= p.c)
         return;
 
-    const uint gy = gi / psc(in_stride);
-    const uint gx = gi % psc(in_stride);
+    const uint x0 = gx * 4u;
+    if (x0 >= p.in_stride)
+        return;
 
-    afp v = buffer_ld1(bottom_blob_data, gi);
+    const uint in_base = gy * p.in_stride + x0;
+    const uint out_base = gy * p.out_stride + x0;
 
-    afp scale;
-    if (scale_data_size == 1)
-    {
-        scale = afp(scale_value);
-    }
-    else
+    afp scale = afp(p.scale_value);
+    if (scale_data_size != 1)
     {
         scale = buffer_ld1(scale_blob_data, gy);
     }
 
-    v *= scale;
-    int v_int = float2int8(v);
+    int q0 = 0, q1 = 0, q2 = 0, q3 = 0;
 
-    const uint outgi = gy * psc(out_stride) + gx;
+    if (x0 + 4u <= p.in_stride)
+    {
+        if ((in_base & 3u) == 0u)
+        {
+            const afpvec4 v = buffer_ld4(bottom_blob_4_data, in_base >> 2);
+            q0 = float2int8(v.r * scale);
+            q1 = float2int8(v.g * scale);
+            q2 = float2int8(v.b * scale);
+            q3 = float2int8(v.a * scale);
+        }
+        else
+        {
+            q0 = float2int8(buffer_ld1(bottom_blob_data, in_base + 0u) * scale);
+            q1 = float2int8(buffer_ld1(bottom_blob_data, in_base + 1u) * scale);
+            q2 = float2int8(buffer_ld1(bottom_blob_data, in_base + 2u) * scale);
+            q3 = float2int8(buffer_ld1(bottom_blob_data, in_base + 3u) * scale);
+        }
 
-    i8buffer_st1(top_blob_data, outgi, v_int);
+        if ((out_base & 3u) == 0u)
+        {
+            top_blob_word_data[out_base >> 2] = packInt4x8(ivec4(q0, q1, q2, q3));
+            return;
+        }
+
+        i8buffer_st1(top_blob_data, out_base + 0u, q0);
+        i8buffer_st1(top_blob_data, out_base + 1u, q1);
+        i8buffer_st1(top_blob_data, out_base + 2u, q2);
+        i8buffer_st1(top_blob_data, out_base + 3u, q3);
+        return;
+    }
+
+    if (x0 + 0u < p.in_stride)
+        i8buffer_st1(top_blob_data, out_base + 0u, float2int8(buffer_ld1(bottom_blob_data, in_base + 0u) * scale));
+    if (x0 + 1u < p.in_stride)
+        i8buffer_st1(top_blob_data, out_base + 1u, float2int8(buffer_ld1(bottom_blob_data, in_base + 1u) * scale));
+    if (x0 + 2u < p.in_stride)
+        i8buffer_st1(top_blob_data, out_base + 2u, float2int8(buffer_ld1(bottom_blob_data, in_base + 2u) * scale));
 }
