@@ -11,6 +11,7 @@ Clip_vulkan::Clip_vulkan()
 {
     support_vulkan = true;
     support_vulkan_packing = true;
+    support_vulkan_any_packing = true;
 
     pipeline_clip = 0;
 }
@@ -22,7 +23,9 @@ int Clip_vulkan::create_pipeline(const Option& opt)
     std::vector<vk_specialization_type> specializations(2 + 1);
     specializations[0].f = min;
     specializations[1].f = max;
-    specializations[2 + 0].u32 = shape.total() * shape.elempack / 4;
+    const size_t scalar_elemsize = shape.elempack > 0 ? shape.elemsize / shape.elempack : 0;
+    const bool pack_invariant_n = shape.dims <= 2 || shape.elempack == 1 || (scalar_elemsize > 0 && ((size_t)shape.w * shape.h * shape.d * scalar_elemsize) % 16 == 0);
+    specializations[2 + 0].u32 = pack_invariant_n ? (uint32_t)(shape.total() * shape.elempack / 4) : 0u;
 
     const int local_size_x = std::max(16, (int)vkdev->info.subgroup_size());
 

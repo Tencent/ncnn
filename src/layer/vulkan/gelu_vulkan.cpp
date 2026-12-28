@@ -11,6 +11,7 @@ GELU_vulkan::GELU_vulkan()
 {
     support_vulkan = true;
     support_vulkan_packing = true;
+    support_vulkan_any_packing = true;
 
     pipeline_gelu = 0;
 }
@@ -20,7 +21,9 @@ int GELU_vulkan::create_pipeline(const Option& opt)
     const Mat& shape = top_shapes.empty() ? Mat() : top_shapes[0];
 
     std::vector<vk_specialization_type> specializations(1);
-    specializations[0].u32 = shape.total() * shape.elempack / 4;
+    const size_t scalar_elemsize = shape.elempack > 0 ? shape.elemsize / shape.elempack : 0;
+    const bool pack_invariant_n = shape.dims <= 2 || shape.elempack == 1 || (scalar_elemsize > 0 && ((size_t)shape.w * shape.h * shape.d * scalar_elemsize) % 16 == 0);
+    specializations[0].u32 = pack_invariant_n ? (uint32_t)(shape.total() * shape.elempack / 4) : 0u;
 
     const int local_size_x = std::max(16, (int)vkdev->info.subgroup_size());
 
