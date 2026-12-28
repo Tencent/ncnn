@@ -38,8 +38,7 @@ void main()
 
     afpvec4 v = buffer_ld4(bottom_top_blob_data, gi);
 
-    const ivec3 gxyz = ivec3(gx, gy, gz);
-    const int abi = gxyz[psc(dims) - 1];
+    const int abi = psc(dims) == 1 ? gx : (psc(dims) == 2 ? gy : gz);
 
     if (bias_term == 1)
         v = buffer_ld4(scale_blob_data, abi) * v + buffer_ld4(bias_blob_data, abi);

@@ -46,8 +46,7 @@ void main()
     }
     else
     {
-        const ivec3 gxyz = ivec3(gx, gy, gz);
-        const int abi = gxyz[psc(dims) - 1];
+        const int abi = psc(dims) == 1 ? gx : (psc(dims) == 2 ? gy : gz);
 
         slope = buffer_ld4(slope_blob_data, abi);
     }
