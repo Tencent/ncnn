@@ -74,7 +74,8 @@ static int test_innerproduct_2()
            || test_innerproduct(RandomMat(32), 16, 1)
            || test_innerproduct(RandomMat(12), 16, 0)
            || test_innerproduct(RandomMat(16), 12, 1)
-           || test_innerproduct(RandomMat(24), 32, 1);
+           || test_innerproduct(RandomMat(24), 32, 1)
+           || test_innerproduct(RandomMat(128, -0.1f, 0.1f), 128, 1);
 }
 
 static int test_innerproduct_3()
@@ -630,6 +631,10 @@ int main()
            || test_innerproduct_load_param_binary()
 #endif // NCNN_VALIDATION
            || test_innerproduct_single_row(1024, 64, 0, 0)
+           || test_innerproduct_single_row(1024, 256, 0, 0)
+           || test_innerproduct_single_row(128, 256, 1, 1)
+           || test_innerproduct_single_row(128, 260, 1, 0)
+           || test_innerproduct_single_row(132, 256, 0, 1)
            || test_innerproduct_single_row(129, 64, 1, 1)
            || test_innerproduct_single_row(129, 63, 1, 0)
            || test_innerproduct_single_row(129, 4, 0, 0);
