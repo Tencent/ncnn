@@ -5,6 +5,9 @@
 #define LAYER_TILE_VULKAN_H
 
 #include "tile.h"
+#include "pipeline.h"
+
+#include <memory>
 
 namespace ncnn {
 
@@ -22,6 +25,7 @@ public:
 public:
     Pipeline* pipeline_tile;
     Pipeline* pipeline_tile_pack4;
+    std::unique_ptr<Pipeline> pipeline_tile_pack1to4;
 };
 
 } // namespace ncnn

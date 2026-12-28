@@ -5,6 +5,9 @@
 #define LAYER_POOLING_VULKAN_H
 
 #include "pooling.h"
+#include "pipeline.h"
+
+#include <memory>
 
 namespace ncnn {
 
@@ -36,6 +39,9 @@ public:
     Pipeline* pipeline_pooling_global_reduce_pack4;
     Pipeline* pipeline_pooling_global_reduce_last;
     Pipeline* pipeline_pooling_global_reduce_last_pack4;
+
+    std::unique_ptr<Pipeline> pipeline_pooling_global_direct;
+    std::unique_ptr<Pipeline> pipeline_pooling_global_direct_pack4;
 };
 
 } // namespace ncnn
