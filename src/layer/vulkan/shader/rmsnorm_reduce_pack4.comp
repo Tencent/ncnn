@@ -3,6 +3,11 @@
 
 #version 450
 
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
+
 layout(constant_id = 0) const int affine = 0;
 layout(constant_id = 1) const float eps = 0.001f;
 layout(constant_id = 2) const int local_size_x = 128;
@@ -28,9 +33,24 @@ layout(push_constant) uniform parameter
 } p;
 
 shared vec4 sums[local_size_x];
+shared vec4 scale_shared;
 
 vec4 workgroup_sum(vec4 v, int tid)
 {
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    v = subgroupAdd(v);
+    if (gl_NumSubgroups == 1)
+        return v;
+
+    if (subgroupElect())
+        sums[gl_SubgroupID] = v;
+    barrier();
+
+    v = vec4(0.f);
+    for (uint i = 0; i < gl_NumSubgroups; i++)
+        v += sums[i];
+    return v;
+#else
     sums[tid] = v;
     barrier();
     for (int stride = local_size_x / 2; stride > 0; stride /= 2)
@@ -39,7 +59,10 @@ vec4 workgroup_sum(vec4 v, int tid)
             sums[tid] += sums[tid + stride];
         barrier();
     }
-    return sums[0];
+    v = sums[0];
+    barrier();
+    return v;
+#endif
 }
 
 void main()
@@ -66,23 +89,21 @@ void main()
         return;
     }
 
-    if (stage == STAGE_FINAL)
-    {
-        vec4 sum = vec4(0.f);
-        for (int i = tid; i < p.tiles; i += local_size_x)
-            sum += partial_data[group * p.tiles + i];
-        sum = workgroup_sum(sum, tid);
-        if (tid == 0)
-            stats_data[group] = inversesqrt(sum / float(p.size) + vec4(eps));
-        return;
-    }
+    // STAGE_FINAL: every thread merges tile partials into registers (identical stats, no shared memory),
+    // then threads across all tiles WGs apply disjoint strided elements in place (2 dispatches total)
+    vec4 sum = vec4(0.f);
+    for (int i = 0; i < p.tiles; i++)
+        sum += partial_data[group * p.tiles + i];
 
-    const vec4 scale = stats_data[group];
-    const int end = begin + min(tile_size, p.size - begin);
-    for (int t = begin + tid; t < end; t += local_size_x)
+    const vec4 scale = inversesqrt(sum / float(p.size) + vec4(eps));
+    const int gtid = int(gl_GlobalInvocationID.x);
+    const int total_threads = p.tiles * local_size_x;
+    if (gtid == 0)
+        stats_data[group] = scale;
+
+    for (int t = gtid; t < p.size; t += total_threads)
     {
-        vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + t));
-        v *= scale;
+        vec4 v = vec4(buffer_ld4(bottom_top_blob_data, offset + t)) * scale;
         if (affine != 0)
             v *= float(buffer_ld1(gamma_data, t));
         buffer_st4(bottom_top_blob_data, offset + t, afpvec4(v));

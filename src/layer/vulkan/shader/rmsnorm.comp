@@ -3,6 +3,8 @@
 
 #version 450
 
+#extension GL_EXT_control_flow_attributes : require
+
 #if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
 #extension GL_KHR_shader_subgroup_basic : enable
 #extension GL_KHR_shader_subgroup_arithmetic : enable
@@ -22,36 +24,24 @@ layout(push_constant) uniform parameter
     int cstep;
 } p;
 
-// spirv-1.6 guarantees one full subgroup with local size (required subgroup size, 1, 1)
-#if !(NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic && ncnn_maintenance4 && ncnn_subgroupSizeControl)
+// always sized local_size_x so multi-subgroup cross-combine never writes out of bounds
 shared float sqsum_shared[local_size_x];
-#endif
 
 float workgroup_sum(float v, int tid)
 {
 #if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
     v = subgroupAdd(v);
-#if !ncnn_maintenance4 || !ncnn_subgroupSizeControl
-    if (gl_NumSubgroups > 1)
-    {
-        // combine partial sums when the workgroup has multiple subgroups
-        sqsum_shared[tid] = subgroupElect() ? v : 0.f;
-        barrier();
+    if (gl_NumSubgroups == 1)
+        return v;
 
-        if (tid == 0)
-        {
-            v = 0.f;
-            for (int i = 0; i < local_size_x; i++)
-            {
-                v += sqsum_shared[i];
-            }
-            sqsum_shared[0] = v;
-        }
-        barrier();
+    if (subgroupElect())
+        sqsum_shared[gl_SubgroupID] = v;
+    barrier();
 
-        v = sqsum_shared[0];
-    }
-#endif
+    v = 0.f;
+    for (uint i = 0; i < gl_NumSubgroups; i++)
+        v += sqsum_shared[i];
+
     return v;
 #else
     sqsum_shared[tid] = v;
@@ -128,63 +118,50 @@ void main()
         sqsum = head * head + tail * tail;
     }
     const int stride = local_size_x * 2;
+
+    if (cache_row > 0)
+    {
+        vec2 cached[cache_row > 0 ? cache_row : 1];
+        [[unroll]] for (int j = 0; j < cache_row; j++)
+        {
+            const int t = start + tid * 2 + j * stride;
+            cached[j] = t < end ? vec2(buffer_ld2(bottom_top_blob_data, (offset + t) / 2)) : vec2(0.f);
+            if (t < end)
+                sqsum += dot(cached[j], cached[j]);
+        }
+
+        sqsum = workgroup_sum(sqsum, tid);
+        const float a = inversesqrt(sqsum / float(p.group_size) + eps);
+
+        [[unroll]] for (int j = 0; j < cache_row; j++)
+        {
+            const int t = start + tid * 2 + j * stride;
+            if (t < end)
+                store_pair(offset, t, cached[j], a);
+        }
+        if (tid == 0)
+        {
+            if (start != 0)
+                store_lane(offset, 0, head, a);
+            if (end != p.group_size)
+                store_lane(offset, end, tail, a);
+        }
+        return;
+    }
+
     const int t0 = start + tid * 2;
-    const int t1 = t0 + stride;
-    // keep complete words in registers for the normalization pass
-    vec2 first = vec2(0.f);
-    vec2 second = vec2(0.f);
-    if (cache_row != 0)
+    for (int t = t0; t < end; t += stride)
     {
-        first = t0 < end ? vec2(buffer_ld2(bottom_top_blob_data, (offset + t0) / 2)) : vec2(0.f);
-        second = t1 < end ? vec2(buffer_ld2(bottom_top_blob_data, (offset + t1) / 2)) : vec2(0.f);
-        sqsum += dot(first, first);
-        sqsum += dot(second, second);
+        const vec2 v = vec2(buffer_ld2(bottom_top_blob_data, (offset + t) / 2));
+        sqsum += dot(v, v);
     }
-    else
-    {
-        for (int t = t0; t < end; t += stride)
-        {
-            const vec2 v = vec2(buffer_ld2(bottom_top_blob_data, (offset + t) / 2));
-            sqsum += dot(v, v);
-        }
-    }
-#else
-    const int t1 = tid + local_size_x;
-    float first = 0.f;
-    float second = 0.f;
-    if (cache_row != 0)
-    {
-        first = tid < p.group_size ? float(buffer_ld1(bottom_top_blob_data, offset + tid)) : 0.f;
-        second = t1 < p.group_size ? float(buffer_ld1(bottom_top_blob_data, offset + t1)) : 0.f;
-        sqsum = first * first + second * second;
-    }
-    else
-    {
-        for (int t = tid; t < p.group_size; t += local_size_x)
-        {
-            const float v = float(buffer_ld1(bottom_top_blob_data, offset + t));
-            sqsum += v * v;
-        }
-    }
-#endif
 
     sqsum = workgroup_sum(sqsum, tid);
-
     const float a = inversesqrt(sqsum / float(p.group_size) + eps);
 
-#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-    if (cache_row != 0)
-    {
-        if (t0 < end)
-            store_pair(offset, t0, first, a);
-        if (t1 < end)
-            store_pair(offset, t1, second, a);
-    }
-    else
-    {
-        for (int t = t0; t < end; t += stride)
-            store_pair(offset, t, vec2(buffer_ld2(bottom_top_blob_data, (offset + t) / 2)), a);
-    }
+    for (int t = t0; t < end; t += stride)
+        store_pair(offset, t, vec2(buffer_ld2(bottom_top_blob_data, (offset + t) / 2)), a);
+
     if (tid == 0)
     {
         if (start != 0)
@@ -193,17 +170,38 @@ void main()
             store_lane(offset, end, tail, a);
     }
 #else
-    if (cache_row != 0)
+    if (cache_row > 0)
     {
-        if (tid < p.group_size)
-            store_value(offset, tid, first, a);
-        if (t1 < p.group_size)
-            store_value(offset, t1, second, a);
+        float cached[cache_row > 0 ? cache_row : 1];
+        [[unroll]] for (int j = 0; j < cache_row; j++)
+        {
+            const int t = tid + j * local_size_x;
+            cached[j] = t < p.group_size ? float(buffer_ld1(bottom_top_blob_data, offset + t)) : 0.f;
+            sqsum += cached[j] * cached[j];
+        }
+
+        sqsum = workgroup_sum(sqsum, tid);
+        const float a = inversesqrt(sqsum / float(p.group_size) + eps);
+
+        [[unroll]] for (int j = 0; j < cache_row; j++)
+        {
+            const int t = tid + j * local_size_x;
+            if (t < p.group_size)
+                store_value(offset, t, cached[j], a);
+        }
+        return;
     }
-    else
+
+    for (int t = tid; t < p.group_size; t += local_size_x)
     {
-        for (int t = tid; t < p.group_size; t += local_size_x)
-            store_value(offset, t, float(buffer_ld1(bottom_top_blob_data, offset + t)), a);
+        const float v = float(buffer_ld1(bottom_top_blob_data, offset + t));
+        sqsum += v * v;
     }
+
+    sqsum = workgroup_sum(sqsum, tid);
+    const float a = inversesqrt(sqsum / float(p.group_size) + eps);
+
+    for (int t = tid; t < p.group_size; t += local_size_x)
+        store_value(offset, t, float(buffer_ld1(bottom_top_blob_data, offset + t)), a);
 #endif
 }
