@@ -48,6 +48,9 @@ void main()
     int gy = int(gl_GlobalInvocationID.y);
     int gz = int(gl_GlobalInvocationID.z);
 
+    if (gx >= psc(outw) || gy >= psc(outh) * psc(outd) || gz >= psc(outc))
+        return;
+
     // Used for positive_axis == 0 slices: output is pack1 (scalar coords) and input is
     // pack4. p.offset is the scalar offset along the packed input axis.
     int elem_offset;
@@ -55,24 +58,18 @@ void main()
 
     if (psc(dims) == 1)
     {
-        if (gx >= psc(outw))
-            return;
         int s_axis = gx + p.offset;
         elem_offset = s_axis / 4;
         lane = s_axis - (s_axis / 4) * 4;
     }
     else if (psc(dims) == 2)
     {
-        if (gx >= psc(outw) || gy >= psc(outh))
-            return;
         int s_axis = gy + p.offset;
         elem_offset = (s_axis / 4) * psc(w) + gx;
         lane = s_axis - (s_axis / 4) * 4;
     }
     else
     {
-        if (gx >= psc(outw) || gy >= psc(outh) * psc(outd) || gz >= psc(outc))
-            return;
         int s_axis = gz + p.offset;
         elem_offset = (s_axis / 4) * psc(cstep) + gy * psc(w) + gx;
         lane = s_axis - (s_axis / 4) * 4;

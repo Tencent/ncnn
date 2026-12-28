@@ -125,10 +125,6 @@ static inline int try_metadata_zero_copy(const VkMat& bottom_blob, const Reshape
     // non-axis0 axes: only non-unit extents constrain offsets
     for (int k = 1; k < bottom_blob.dims; k++)
     {
-        const int j = plan.in_to_out[k];
-        if (j < 0)
-            return 0;
-
         int in_extent = bottom_blob.w;
         if (bottom_blob.dims == 2)
             in_extent = (k == 1) ? bottom_blob.w : bottom_blob.h;
@@ -136,6 +132,14 @@ static inline int try_metadata_zero_copy(const VkMat& bottom_blob, const Reshape
             in_extent = (k == 1) ? bottom_blob.h : bottom_blob.w;
         else if (bottom_blob.dims == 4)
             in_extent = (k == 1) ? bottom_blob.d : ((k == 2) ? bottom_blob.h : bottom_blob.w);
+
+        const int j = plan.in_to_out[k];
+        if (j < 0)
+        {
+            if (in_extent != 1)
+                return 0;
+            continue;
+        }
 
         if (in_extent > 1 && in_strides[k] != out_strides[j])
             return 0;

@@ -5,6 +5,11 @@
 
 #include "layer_type.h"
 
+#if NCNN_VULKAN
+#include "command.h"
+#include "gpu.h"
+#endif // NCNN_VULKAN
+
 #include <limits.h>
 
 static int test_squeeze(const ncnn::Mat& a, int squeeze_w, int squeeze_h, int squeeze_d, int squeeze_c)
@@ -182,6 +187,146 @@ static int test_squeeze_3()
            || test_squeeze_all_params(RandomMat(1));
 }
 
+#if NCNN_VULKAN
+static int test_squeeze_vulkan_zero_copy_case(const ncnn::Mat& a, const std::vector<int>& axes_array, int expected_w, int expected_h, const ncnn::Mat& expected)
+{
+    ncnn::Option opt;
+    opt.num_threads = 1;
+    opt.use_vulkan_compute = true;
+    opt.use_packing_layout = true;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+    opt.use_int8_packed = false;
+    opt.use_int8_storage = false;
+    opt.use_int8_arithmetic = false;
+
+    ncnn::Mat a_pack4;
+    ncnn::convert_packing(a, a_pack4, 4, opt);
+    if (a_pack4.elempack != 4)
+    {
+        fprintf(stderr, "test_squeeze_vulkan_zero_copy failed to pack input a.dims=%d a=(%d %d %d %d)\n", a.dims, a.w, a.h, a.d, a.c);
+        return -1;
+    }
+
+    ncnn::Mat axes(axes_array.size());
+    {
+        int* p = axes;
+        for (size_t i = 0; i < axes_array.size(); i++)
+        {
+            p[i] = axes_array[i];
+        }
+    }
+
+    ncnn::ParamDict pd;
+    pd.set(3, axes);
+
+    ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
+    ncnn::VkAllocator* blob_vkallocator = vkdev->acquire_blob_allocator();
+    ncnn::VkAllocator* staging_vkallocator = vkdev->acquire_staging_allocator();
+
+    opt.blob_vkallocator = blob_vkallocator;
+    opt.workspace_vkallocator = blob_vkallocator;
+    opt.staging_vkallocator = staging_vkallocator;
+
+    ncnn::Layer* op = ncnn::create_layer_vulkan("Squeeze");
+    op->vkdev = vkdev;
+    op->load_param(pd);
+    ncnn::ModelBinFromMatArray mb((const ncnn::Mat*)0);
+    op->load_model(mb);
+    int ret = op->create_pipeline(opt);
+
+    ncnn::Mat out;
+    bool zero_copy = false;
+    if (ret == 0)
+    {
+        ncnn::VkCompute cmd(vkdev);
+
+        ncnn::VkMat bottom_blob;
+        cmd.record_clone(a_pack4, bottom_blob, opt);
+
+        ncnn::VkMat top_blob;
+        ret = op->forward(bottom_blob, top_blob, cmd, opt);
+        if (ret == 0)
+        {
+            zero_copy = bottom_blob.elempack == 4 && top_blob.data == bottom_blob.data;
+            if (!zero_copy || top_blob.dims != 2 || top_blob.w != expected_w || top_blob.h != expected_h || top_blob.elempack != 4)
+            {
+                ret = -1;
+            }
+            else
+            {
+                ncnn::Option opt_download = opt;
+                opt_download.use_packing_layout = false;
+                cmd.record_download(top_blob, out, opt_download);
+                ret = cmd.submit_and_wait();
+            }
+        }
+    }
+
+    op->destroy_pipeline(opt);
+    delete op;
+
+    vkdev->reclaim_blob_allocator(blob_vkallocator);
+    vkdev->reclaim_staging_allocator(staging_vkallocator);
+
+    if (ret != 0)
+    {
+        fprintf(stderr, "test_squeeze_vulkan_zero_copy failed a.dims=%d a=(%d %d %d %d) zero_copy=%d\n", a.dims, a.w, a.h, a.d, a.c, (int)zero_copy);
+        return -1;
+    }
+
+    if (CompareMat(expected, out, 0.001f) != 0)
+    {
+        fprintf(stderr, "test_squeeze_vulkan_zero_copy value mismatch a.dims=%d a=(%d %d %d %d)\n", a.dims, a.w, a.h, a.d, a.c);
+        return -1;
+    }
+
+    return 0;
+}
+
+static int test_squeeze_vulkan_zero_copy()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    // 3D (w=16, h=1, c=4) packed as (w=16, h=1, c=1, elempack=4) squeezed to 2D (w=16, h=1, elempack=4)
+    ncnn::Mat a1(16, 1, 4);
+    for (size_t i = 0; i < a1.total(); i++)
+        a1[i] = (float)i;
+
+    ncnn::Mat expected1(16, 4);
+    for (int q = 0; q < 4; q++)
+    {
+        const float* src = a1.channel(q).row(0);
+        float* dst = expected1.row(q);
+        for (int x = 0; x < 16; x++)
+            dst[x] = src[x];
+    }
+
+    if (test_squeeze_vulkan_zero_copy_case(a1, IntArray(1), 16, 1, expected1) != 0)
+        return -1;
+
+    // 4D (w=16, h=1, d=1, c=8) packed as (w=16, h=1, d=1, c=2, elempack=4) squeezed to 2D (w=16, h=2, elempack=4)
+    ncnn::Mat a2(16, 1, 1, 8);
+    for (size_t i = 0; i < a2.total(); i++)
+        a2[i] = (float)i;
+
+    ncnn::Mat expected2(16, 8);
+    for (int q = 0; q < 8; q++)
+    {
+        const float* src = a2.channel(q).row(0);
+        float* dst = expected2.row(q);
+        for (int x = 0; x < 16; x++)
+            dst[x] = src[x];
+    }
+
+    return test_squeeze_vulkan_zero_copy_case(a2, IntArray(1, 2), 16, 2, expected2);
+}
+#endif // NCNN_VULKAN
+
 static ncnn::Mat param_int_array(int size, int value)
 {
     ncnn::Mat m(size);
@@ -223,6 +368,9 @@ int main()
            || test_squeeze_1()
            || test_squeeze_2()
            || test_squeeze_3()
+#if NCNN_VULKAN
+           || test_squeeze_vulkan_zero_copy()
+#endif // NCNN_VULKAN
 #if NCNN_VALIDATION
            || test_squeeze_load_param()
 #endif // NCNN_VALIDATION
