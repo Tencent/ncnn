@@ -4,6 +4,9 @@
 #ifndef LAYER_SDPA_VULKAN_H
 #define LAYER_SDPA_VULKAN_H
 
+#include <memory>
+
+#include "pipeline.h"
 #include "sdpa.h"
 
 namespace ncnn {
@@ -33,6 +36,10 @@ public:
 
     // flash attention
     Pipeline* pipeline_sdpa_fa[8];
+
+    // split-KV flash decoding (stage 0: partial, stage 1: merge)
+    std::unique_ptr<Pipeline> pipeline_sdpa_decode[2];
+    std::unique_ptr<Pipeline> pipeline_kvcache_append_kv;
 
     bool use_flash_attention;
     int FA_coopmat_M;
