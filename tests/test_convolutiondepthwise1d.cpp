@@ -41,6 +41,43 @@ static int test_convolutiondepthwise1d(int w, int h, int outh, int kernel, int d
     return ret;
 }
 
+// full pad control: asymmetric pads and nonzero pad value
+static int test_convolutiondepthwise1d_pad(int w, int h, int outh, int kernel, int dilation, int stride, int pad_left, int pad_right, float pad_value, int bias, int group)
+{
+    ncnn::Mat a = RandomMat(w, h);
+
+    ncnn::ParamDict pd;
+    pd.set(0, outh);       // num_output
+    pd.set(1, kernel);     // kernel_w
+    pd.set(2, dilation);   // dilation_w
+    pd.set(3, stride);     // stride_w
+    pd.set(4, pad_left);   // pad_left
+    pd.set(15, pad_right); // pad_right
+    pd.set(18, pad_value); // pad_value
+    pd.set(5, bias);       // bias_term
+    pd.set(6, outh / group * h / group * kernel * group);
+    pd.set(7, group);
+
+    int activation_type = RAND() % 7; // 0 1 2 3 4 5 6
+    ncnn::Mat activation_params(2);
+    activation_params[0] = (activation_type == 6) ? RandomFloat(0, 1) : RandomFloat(-1, 0); // alpha
+    activation_params[1] = RandomFloat(0, 1);                                               // beta
+    pd.set(9, activation_type);
+    pd.set(10, activation_params);
+
+    std::vector<ncnn::Mat> weights(2);
+    weights[0] = RandomMat(outh / group * h / group * kernel * group);
+    weights[1] = RandomMat(outh);
+
+    int ret = test_layer("ConvolutionDepthWise1D", pd, weights, a);
+    if (ret != 0)
+    {
+        fprintf(stderr, "test_convolutiondepthwise1d_pad failed w=%d h=%d outh=%d kernel=%d dilation=%d stride=%d pad_left=%d pad_right=%d pad_value=%f bias=%d group=%d act=%d actparams=[%f,%f]\n", w, h, outh, kernel, dilation, stride, pad_left, pad_right, pad_value, bias, group, activation_type, activation_params[0], activation_params[1]);
+    }
+
+    return ret;
+}
+
 static int test_convolutiondepthwise1d_0()
 {
     static const int kdsp[16][4] = {
@@ -389,6 +426,61 @@ static int test_convolutiondepthwise1d_load_param_text()
 }
 #endif // NCNN_VALIDATION
 
+// fused inline padding regression cases: group pack1/pack4 mixing, asymmetric pads,
+// nonzero pad_value and odd-wpad SAME_UPPER / SAME_LOWER
+static int test_convolutiondepthwise1d_padding()
+{
+    int ret = 0;
+
+    // group != 1 with channels per group not a multiple of 4
+    ret |= test_convolutiondepthwise1d(15, 12, 4, 3, 1, 1, 1, 1, 2); // channels_g=6, group pack1, pack4 in/out
+    ret |= test_convolutiondepthwise1d(15, 4, 8, 3, 1, 1, 1, 0, 2);  // channels_g=2, group pack1to4
+    ret |= test_convolutiondepthwise1d(15, 8, 4, 3, 1, 1, 1, 1, 2);  // channels_g=4, group pack4to1
+    ret |= test_convolutiondepthwise1d(15, 6, 8, 3, 1, 2, 1, 1, 2);  // channels_g=3, group pack1to4
+    ret |= test_convolutiondepthwise1d(15, 12, 6, 4, 2, 1, 1, 0, 3); // channels_g=4, group pack4to1
+    ret |= test_convolutiondepthwise1d(15, 12, 8, 3, 1, 1, 1, 1, 4); // channels_g=3, group pack1, pack4 in/out
+    ret |= test_convolutiondepthwise1d(15, 8, 12, 3, 1, 2, 2, 0, 4); // channels_g=2, group pack1, pack4 in/out
+    ret |= test_convolutiondepthwise1d(15, 8, 8, 3, 1, 1, 1, 1, 2);  // channels_g=4, group pack4
+    ret |= test_convolutiondepthwise1d(15, 4, 8, 3, 1, 1, 1, 1, 4);  // channels_g=1, group pack1, pack4 in/out
+
+    // asymmetric padding (pad_left != pad_right)
+    ret |= test_convolutiondepthwise1d_pad(15, 1, 1, 3, 1, 1, 2, 0, 0.f, 1, 1);
+    ret |= test_convolutiondepthwise1d_pad(15, 4, 4, 3, 1, 1, 0, 2, 0.f, 0, 4);
+    ret |= test_convolutiondepthwise1d_pad(15, 4, 4, 3, 2, 2, 3, 1, 0.f, 1, 4);
+    ret |= test_convolutiondepthwise1d_pad(15, 8, 8, 3, 1, 1, 1, 3, 0.f, 1, 2);
+    ret |= test_convolutiondepthwise1d_pad(15, 6, 8, 3, 1, 1, 2, 1, 0.f, 0, 2);
+    ret |= test_convolutiondepthwise1d_pad(15, 8, 4, 4, 1, 2, 0, 1, 0.f, 1, 2);
+    ret |= test_convolutiondepthwise1d_pad(15, 12, 4, 3, 1, 1, 1, 2, 0.f, 0, 2);
+
+    // nonzero pad_value
+    ret |= test_convolutiondepthwise1d_pad(15, 1, 1, 3, 1, 1, 1, 2, 0.5f, 1, 1);
+    ret |= test_convolutiondepthwise1d_pad(15, 4, 4, 3, 1, 1, 2, 1, -1.f, 0, 4);
+    ret |= test_convolutiondepthwise1d_pad(15, 8, 8, 3, 2, 2, 1, 1, 0.5f, 1, 2);
+    ret |= test_convolutiondepthwise1d_pad(15, 6, 8, 3, 1, 2, 1, 2, -1.f, 0, 2);
+    ret |= test_convolutiondepthwise1d_pad(15, 12, 4, 3, 1, 1, 2, 1, 0.25f, 1, 2);
+    ret |= test_convolutiondepthwise1d_pad(15, 8, 4, 3, 1, 1, 1, 2, -1.f, 1, 2);
+    ret |= test_convolutiondepthwise1d_pad(15, 4, 8, 3, 1, 1, 2, 1, 0.5f, 0, 2);
+
+    // SAME_UPPER (-233) / SAME_LOWER (-234) with odd wpad
+    // k=2 d=1 s=2 w=15 -> wpad=1; k=4 d=1 s=2 w=15 -> wpad=3; k=3 d=2 s=2 w=16 -> wpad=3
+    ret |= test_convolutiondepthwise1d_pad(15, 1, 1, 2, 1, 2, -233, -233, 0.f, 1, 1);
+    ret |= test_convolutiondepthwise1d_pad(15, 1, 1, 2, 1, 2, -234, -234, 0.f, 0, 1);
+    ret |= test_convolutiondepthwise1d_pad(15, 4, 4, 4, 1, 2, -233, -233, 0.f, 1, 4);
+    ret |= test_convolutiondepthwise1d_pad(15, 4, 4, 4, 1, 2, -234, -234, 0.f, 0, 4);
+    ret |= test_convolutiondepthwise1d_pad(16, 4, 4, 3, 2, 2, -233, -233, 0.5f, 1, 4);
+    ret |= test_convolutiondepthwise1d_pad(16, 4, 4, 3, 2, 2, -234, -234, -1.f, 0, 4);
+    ret |= test_convolutiondepthwise1d_pad(15, 8, 8, 4, 1, 2, -233, -233, 0.5f, 1, 2);
+    ret |= test_convolutiondepthwise1d_pad(15, 8, 8, 4, 1, 2, -234, -234, -1.f, 0, 2);
+    ret |= test_convolutiondepthwise1d_pad(15, 12, 4, 4, 1, 2, -233, -233, 0.5f, 1, 2);
+    ret |= test_convolutiondepthwise1d_pad(15, 12, 4, 4, 1, 2, -234, -234, -1.f, 0, 2);
+    ret |= test_convolutiondepthwise1d_pad(15, 8, 4, 4, 1, 2, -233, -233, 0.f, 1, 2);
+    ret |= test_convolutiondepthwise1d_pad(15, 8, 4, 4, 1, 2, -234, -234, 0.f, 0, 2);
+    ret |= test_convolutiondepthwise1d_pad(15, 6, 8, 4, 1, 2, -233, -233, 0.f, 1, 2);
+    ret |= test_convolutiondepthwise1d_pad(15, 6, 8, 4, 1, 2, -234, -234, 0.f, 0, 2);
+
+    return ret;
+}
+
 int main()
 {
     SRAND(7767517);
@@ -396,6 +488,7 @@ int main()
     return 0
            || test_convolutiondepthwise1d_0()
            || test_convolutiondepthwise1d_1()
+           || test_convolutiondepthwise1d_padding()
            || test_convolutiondepthwise1d_activation_params_text()
 #if NCNN_VALIDATION
            || test_convolutiondepthwise1d_load_param()

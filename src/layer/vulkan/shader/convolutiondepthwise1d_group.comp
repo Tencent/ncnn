@@ -46,6 +46,8 @@ layout(push_constant) uniform parameter
     int outh;
     int outc;
     int outcstep;
+    int pad_left;
+    float pad_value;
 } p;
 
 void main()
@@ -67,36 +69,55 @@ void main()
         sum = afp(0.f);
     }
 
-    // group convolution
+    const int in_w = psc(w);
+    const int sx0 = gx * stride_w - p.pad_left;
     const int channels_g = psc(h) / group;
     const int num_output_g = psc(outh) / group;
-
-    // group id
     const int gg = gy / num_output_g;
+    const int w_base = gy * channels_g * kernel_w;
+    const bool interior = sx0 >= 0 && sx0 + (kernel_w - 1) * dilation_w < in_w;
 
-    int w_offset = gy * channels_g * kernel_w;
-    int v_offset_0 = gg * channels_g * psc(w);
-
-    for (int z = 0; z < channels_g; z++)
+    if (interior)
     {
-        int v_offset = v_offset_0 + gx * stride_w;
-
-        for (int x = 0; x < kernel_w; x++)
+        int w_offset = w_base;
+        for (int z = 0; z < channels_g; z++)
         {
-            afp v = buffer_ld1(bottom_blob_data, v_offset + x * dilation_w);
+            const int v_base_z = (gg * channels_g + z) * psc(w);
+            int v_offset = v_base_z + sx0;
+            for (int x = 0; x < kernel_w; x++)
+            {
+                afp v = buffer_ld1(bottom_blob_data, v_offset + x * dilation_w);
+                afp w = buffer_ld1(weight_data, w_offset + x);
 
-            afp w = buffer_ld1(weight_data, w_offset + x);
-
-            sum += v * w;
+                sum += v * w;
+            }
+            w_offset += kernel_w;
         }
+    }
+    else
+    {
+        int w_offset = w_base;
+        for (int z = 0; z < channels_g; z++)
+        {
+            const int v_base_z = (gg * channels_g + z) * psc(w);
+            for (int x = 0; x < kernel_w; x++)
+            {
+                const int ix = sx0 + x * dilation_w;
+                const int ix_c = clamp(ix, 0, in_w - 1);
+                afp v = afp(p.pad_value);
+                if (ix >= 0 && ix < in_w)
+                    v = buffer_ld1(bottom_blob_data, v_base_z + ix_c);
+                afp w = buffer_ld1(weight_data, w_offset + x);
 
-        w_offset += kernel_w;
-        v_offset_0 += psc(w);
+                sum += v * w;
+            }
+            w_offset += kernel_w;
+        }
     }
 
     sum = activation_afp(sum, activation_type, activation_param_0, activation_param_1);
 
-    const int gi = gy * psc(outw) + gx;
+        const int gi = gy * psc(outw) + gx;
 
-    buffer_st1(top_blob_data, gi, sum);
+        buffer_st1(top_blob_data, gi, sum);
 }
