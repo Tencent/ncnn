@@ -1,0 +1,98 @@
+#version 450
+
+#extension GL_EXT_control_flow_attributes : require
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
+
+layout(constant_id = 0) const int local_size_x = 128;
+layout(constant_id = 1) const float eps = 0.0001f;
+layout(constant_id = 2) const int eps_mode = 0;
+layout(constant_id = 3) const int channel_shared = 0;
+layout(constant_id = 4) const int scale_term = 0;
+layout(constant_id = 5) const float channel_shared_scale = 1.f;
+
+layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
+layout(binding = 1) readonly buffer scale_blob { sfp scale_blob_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int size;
+    int cstep;
+    int c;
+} p;
+
+shared float sums[local_size_x];
+shared float scale_shared;
+
+float workgroup_sum(float v, int tid)
+{
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    v = subgroupAdd(v);
+    if (gl_NumSubgroups == 1)
+        return v;
+    if (subgroupElect())
+        sums[gl_SubgroupID] = v;
+    barrier();
+    v = 0.f;
+    for (uint i = 0; i < gl_NumSubgroups; i++)
+        v += sums[i];
+    return v;
+#else
+    sums[tid] = v;
+    barrier();
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    {
+        if (tid < stride)
+            sums[tid] += sums[tid + stride];
+        barrier();
+    }
+    v = sums[0];
+    barrier();
+    return v;
+#endif
+}
+
+float eps_scale(float sqsum)
+{
+    if (eps_mode == 0)
+        return 1.f / sqrt(sqsum + eps);
+    if (eps_mode == 1)
+        return 1.f / max(sqrt(sqsum), eps);
+    return 1.f / sqrt(max(sqsum, eps));
+}
+
+void main()
+{
+    const int tid = int(gl_LocalInvocationID.x);
+    const int z = int(gl_WorkGroupID.z);
+    if (z >= p.c)
+        return;
+
+    const int base = z * p.cstep;
+    float sum = 0.f;
+    for (int i = tid; i < p.size; i += local_size_x)
+    {
+        const float v = float(buffer_ld1(bottom_top_blob_data, base + i));
+        sum += v * v;
+    }
+    const float ssum = workgroup_sum(sum, tid);
+
+    if (tid == 0)
+    {
+        float sc = eps_scale(ssum);
+        if (scale_term != 0)
+            sc *= channel_shared != 0 ? channel_shared_scale : float(buffer_ld1(scale_blob_data, z));
+        scale_shared = sc;
+    }
+    barrier();
+
+    const float scale = scale_shared;
+    for (int i = tid; i < p.size; i += local_size_x)
+    {
+        const float v = float(buffer_ld1(bottom_top_blob_data, base + i));
+        buffer_st1(bottom_top_blob_data, base + i, afp(v * scale));
+    }
+}
