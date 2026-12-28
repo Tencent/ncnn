@@ -4131,6 +4131,10 @@ public:
     mutable std::vector<VkAllocator*> staging_allocators;
     mutable Mutex staging_allocator_lock;
 
+    // pooled allocator reused by VkCompute for deferred weight resolution
+    mutable std::vector<VkAllocator*> weight_staging_vkallocators;
+    mutable Mutex weight_staging_vkallocator_lock;
+
     // nearest sampler for texelfetch
     VkSampler texelfetch_sampler;
 
@@ -4721,6 +4725,11 @@ VulkanDevice::~VulkanDevice()
         delete d->staging_allocators[i];
     }
     d->staging_allocators.clear();
+    for (size_t i = 0; i < d->weight_staging_vkallocators.size(); i++)
+    {
+        delete d->weight_staging_vkallocators[i];
+    }
+    d->weight_staging_vkallocators.clear();
 
     if (d->pipeline_cache)
     {
@@ -5750,6 +5759,37 @@ void VulkanDevice::reclaim_staging_allocator(VkAllocator* allocator) const
     }
 
     NCNN_LOGE("FATAL ERROR! reclaim_staging_allocator get wild allocator %p", allocator);
+}
+
+VkAllocator* VulkanDevice::acquire_weight_staging_vkallocator() const
+{
+    MutexLockGuard lock(d->weight_staging_vkallocator_lock);
+
+    if (d->weight_staging_vkallocators.empty())
+        return 0;
+
+    VkAllocator* allocator = d->weight_staging_vkallocators.back();
+    d->weight_staging_vkallocators.pop_back();
+    return allocator;
+}
+
+void VulkanDevice::reclaim_weight_staging_vkallocator(VkAllocator* allocator) const
+{
+    if (!allocator)
+        return;
+
+    const size_t max_idle = std::max((size_t)8, (size_t)info.compute_queue_count());
+
+    {
+        MutexLockGuard lock(d->weight_staging_vkallocator_lock);
+        if (d->weight_staging_vkallocators.size() < max_idle)
+        {
+            d->weight_staging_vkallocators.push_back(allocator);
+            return;
+        }
+    }
+
+    delete allocator;
 }
 
 const VkSampler* VulkanDevice::immutable_texelfetch_sampler() const

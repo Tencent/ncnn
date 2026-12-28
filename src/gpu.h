@@ -505,6 +505,10 @@ public:
     VkAllocator* acquire_staging_allocator() const;
     void reclaim_staging_allocator(VkAllocator* allocator) const;
 
+    // pooled allocators for VkCompute deferred weight resolution
+    VkAllocator* acquire_weight_staging_vkallocator() const;
+    void reclaim_weight_staging_vkallocator(VkAllocator* allocator) const;
+
     // immutable sampler for texelfetch
     const VkSampler* immutable_texelfetch_sampler() const;
 

@@ -416,6 +416,9 @@ public:
     virtual ~VkWeightStagingAllocator();
 
 public:
+    // release all budgets immediately
+    virtual void clear();
+
     virtual VkBufferMemory* fastMalloc(size_t size);
     virtual void fastFree(VkBufferMemory* ptr);
     virtual VkImageMemory* fastMalloc(int w, int h, int c, size_t elemsize, int elempack);
