@@ -3,6 +3,11 @@
 
 #include "testutil.h"
 
+#if NCNN_VULKAN
+#include "datareader.h"
+#include "net.h"
+#endif // NCNN_VULKAN
+
 static int test_float32_to_float16(float value, unsigned short expected)
 {
     unsigned short actual = ncnn::float32_to_float16(value);
@@ -416,6 +421,128 @@ static int test_cast_gpu_fp16p(const ncnn::Mat& a, int type_from, int type_to)
 
     return 0;
 }
+
+static int test_cast_gpu_fallback_pair(const ncnn::Mat& a, int type_from, int type_to)
+{
+    // unsupported vulkan cast pairs must fall back to the cpu implementation
+    {
+        ncnn::ParamDict pd;
+        pd.set(0, type_from);
+        pd.set(1, type_to);
+
+        ncnn::Layer* op = ncnn::create_layer_vulkan("Cast");
+        if (!op)
+            return 0;
+
+        op->vkdev = ncnn::get_gpu_device();
+        op->load_param(pd);
+
+        const bool support_vulkan = op->support_vulkan;
+        delete op;
+
+        if (support_vulkan)
+        {
+            fprintf(stderr, "test_cast_gpu_fallback_pair expected cpu fallback type_from=%d type_to=%d\n", type_from, type_to);
+            return -1;
+        }
+    }
+
+    char param[256];
+    sprintf(param, "7767517\n2 2\nInput in 0 1 in\nCast cast0 1 1 in out 0=%d 1=%d\n", type_from, type_to);
+
+    ncnn::Option opt_cpu;
+    opt_cpu.num_threads = 1;
+    opt_cpu.use_packing_layout = false;
+
+    ncnn::Mat expected;
+    cast_cpu_naive(a, expected, type_from, type_to);
+
+    ncnn::Net net;
+    net.opt.num_threads = 1;
+    net.opt.use_vulkan_compute = true;
+    net.opt.use_packing_layout = false;
+    net.opt.use_fp16_packed = false;
+    net.opt.use_fp16_storage = false;
+    net.opt.use_fp16_arithmetic = false;
+    net.opt.use_bf16_packed = false;
+    net.opt.use_bf16_storage = false;
+
+    const unsigned char* param_mem = (const unsigned char*)param;
+    ncnn::DataReaderFromMemory param_dr(param_mem);
+
+    const unsigned char model[4] = {0, 0, 0, 0};
+    const unsigned char* model_mem = model;
+    ncnn::DataReaderFromMemory model_dr(model_mem);
+
+    if (net.load_param(param_dr) != 0 || net.load_model(model_dr) != 0)
+    {
+        fprintf(stderr, "test_cast_gpu_fallback_pair load failed type_from=%d type_to=%d\n", type_from, type_to);
+        return -1;
+    }
+
+    ncnn::Extractor ex = net.create_extractor();
+    ncnn::Mat out;
+    int ret = ex.input("in", a);
+    if (ret == 0)
+        ret = ex.extract("out", out);
+    if (ret != 0)
+    {
+        fprintf(stderr, "test_cast_gpu_fallback_pair extract failed type_from=%d type_to=%d ret=%d\n", type_from, type_to, ret);
+        return -1;
+    }
+
+    if (out.elemsize != expected.elemsize || out.dims != expected.dims || out.w != expected.w || out.h != expected.h || out.c != expected.c || out.elempack != expected.elempack)
+    {
+        fprintf(stderr, "test_cast_gpu_fallback_pair shape mismatch type_from=%d type_to=%d\n", type_from, type_to);
+        return -1;
+    }
+
+    if (type_to == 4)
+    {
+        // compare bfloat16 output as fp32 values
+        ncnn::Mat out_fp32;
+        ncnn::cast_bfloat16_to_float32(out, out_fp32, opt_cpu);
+        ncnn::Mat expected_fp32;
+        ncnn::cast_bfloat16_to_float32(expected, expected_fp32, opt_cpu);
+
+        if (CompareMat(expected_fp32, out_fp32, 0.f) != 0)
+        {
+            fprintf(stderr, "test_cast_gpu_fallback_pair value mismatch type_from=%d type_to=%d\n", type_from, type_to);
+            return -1;
+        }
+    }
+    else
+    {
+        if (CompareMat(expected, out, 0.f) != 0)
+        {
+            fprintf(stderr, "test_cast_gpu_fallback_pair value mismatch type_from=%d type_to=%d\n", type_from, type_to);
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+static int test_cast_gpu_fallback()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    ncnn::Mat a = RandomMat(5, 6, 7);
+    ncnn::Mat a8 = RandomS8Mat(5, 6, 7);
+
+    ncnn::Option opt_cpu;
+    opt_cpu.num_threads = 1;
+    opt_cpu.use_packing_layout = false;
+
+    ncnn::Mat a_bf16;
+    ncnn::cast_float32_to_bfloat16(a, a_bf16, opt_cpu);
+
+    return 0
+           || test_cast_gpu_fallback_pair(a8, 3, 1)
+           || test_cast_gpu_fallback_pair(a, 1, 4)
+           || test_cast_gpu_fallback_pair(a_bf16, 4, 1);
+}
 #endif // NCNN_VULKAN
 
 static int test_cast(const ncnn::Mat& a, int type_from, int type_to)
@@ -515,6 +642,9 @@ int main()
            || test_cast_1()
            || test_cast_2()
            || test_cast_3()
+#if NCNN_VULKAN
+           || test_cast_gpu_fallback()
+#endif // NCNN_VULKAN
 #if NCNN_ARM86SVE
            || test_cast_sve()
 #endif // NCNN_ARM86SVE
