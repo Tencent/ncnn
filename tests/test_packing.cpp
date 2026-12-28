@@ -7,6 +7,11 @@
 
 #include <limits.h>
 
+#if NCNN_VULKAN
+#include "datareader.h"
+#include "net.h"
+#endif // NCNN_VULKAN
+
 static int packing_cpu_naive(const ncnn::Mat& a, ncnn::Mat& b, int out_elempack)
 {
     ncnn::ParamDict pd;
@@ -439,6 +444,112 @@ static int test_packing_gpu(const ncnn::Mat& a)
            || test_packing_gpu(a, 1, 4)
            || test_packing_gpu(a, 4, 1);
 }
+
+static int test_packing_gpu_fallback()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    // unsupported output packing must fall back to the cpu implementation
+    {
+        ncnn::ParamDict pd;
+        pd.set(0, 8);
+
+        ncnn::Layer* op = ncnn::create_layer_vulkan("Packing");
+        if (!op)
+            return 0;
+
+        op->vkdev = ncnn::get_gpu_device();
+        op->load_param(pd);
+
+        const bool support_vulkan = op->support_vulkan;
+        delete op;
+
+        if (support_vulkan)
+        {
+            fprintf(stderr, "test_packing_gpu_fallback expected cpu fallback out_elempack=8\n");
+            return -1;
+        }
+    }
+
+    ncnn::Mat a = RandomMat(7, 5, 8);
+
+    ncnn::Mat expected;
+    packing_cpu_naive(a, expected, 8);
+
+    const char param[] = "7767517\n2 2\nInput in 0 1 in\nPacking packing0 1 1 in out 0=8\n";
+
+    for (int use_packing_layout = 0; use_packing_layout < 2; use_packing_layout++)
+    {
+        ncnn::Mat expected_compare = expected;
+        if (use_packing_layout)
+        {
+            ncnn::Option opt_cpu;
+            opt_cpu.num_threads = 1;
+            opt_cpu.use_packing_layout = false;
+
+            ncnn::Mat expected_unpacked;
+            ncnn::convert_packing(expected, expected_unpacked, 1, opt_cpu);
+            expected_compare = expected_unpacked;
+        }
+
+        ncnn::Net net;
+        net.opt.num_threads = 1;
+        net.opt.use_vulkan_compute = true;
+        net.opt.use_packing_layout = use_packing_layout != 0;
+        net.opt.use_fp16_packed = false;
+        net.opt.use_fp16_storage = false;
+        net.opt.use_fp16_arithmetic = false;
+        net.opt.use_bf16_packed = false;
+        net.opt.use_bf16_storage = false;
+
+        if (net.load_param_mem(param) != 0)
+        {
+            fprintf(stderr, "test_packing_gpu_fallback load_param failed use_packing_layout=%d\n", use_packing_layout);
+            return -1;
+        }
+
+        const unsigned char model[4] = {0, 0, 0, 0};
+        const unsigned char* model_mem = model;
+        ncnn::DataReaderFromMemory model_dr(model_mem);
+        if (net.load_model(model_dr) != 0)
+        {
+            fprintf(stderr, "test_packing_gpu_fallback load_model failed use_packing_layout=%d\n", use_packing_layout);
+            return -1;
+        }
+
+        if (net.layers().size() != 2 || net.layers()[1]->support_vulkan)
+        {
+            fprintf(stderr, "test_packing_gpu_fallback expected cpu packing layer use_packing_layout=%d\n", use_packing_layout);
+            return -1;
+        }
+
+        ncnn::Extractor ex = net.create_extractor();
+        ncnn::Mat out;
+        int ret = ex.input("in", a);
+        if (ret == 0)
+            ret = ex.extract("out", out);
+        if (ret != 0)
+        {
+            fprintf(stderr, "test_packing_gpu_fallback extract failed use_packing_layout=%d ret=%d\n", use_packing_layout, ret);
+            return -1;
+        }
+
+        if (out.dims != expected_compare.dims || out.w != expected_compare.w || out.h != expected_compare.h || out.d != expected_compare.d || out.c != expected_compare.c || out.elempack != expected_compare.elempack)
+        {
+            fprintf(stderr, "test_packing_gpu_fallback shape mismatch use_packing_layout=%d\n", use_packing_layout);
+            return -1;
+        }
+
+        if (CompareMat(expected_compare, out, 0.001f) != 0)
+        {
+            fprintf(stderr, "test_packing_gpu_fallback value mismatch use_packing_layout=%d\n", use_packing_layout);
+            return -1;
+        }
+    }
+
+    return 0;
+}
 #endif // NCNN_VULKAN
 
 static int test_packing_0()
@@ -573,6 +684,9 @@ int main()
            || test_packing_1()
            || test_packing_2()
            || test_packing_3()
+#if NCNN_VULKAN
+           || test_packing_gpu_fallback()
+#endif // NCNN_VULKAN
 #if NCNN_ARM86SVE
            || test_packing_sve()
 #endif // NCNN_ARM86SVE
