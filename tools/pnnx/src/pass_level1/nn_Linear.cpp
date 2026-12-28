@@ -19,10 +19,8 @@ public:
         return "nn.Linear";
     }
 
-    void write(Operator* op, const TorchGraphProxy& /*graph*/, const TorchModuleProxy& mod) const
+    void write(Operator* op, const TorchGraphProxy& graph, const TorchModuleProxy& mod) const
     {
-        // const TorchNodeProxy* addmm = graph.find_node_by_kind("aten::addmm");
-
         const TorchTensorProxy& weight = mod.hasattr("weight") ? mod.attr("weight") : mod.attr("weight_v");
 
         op->params["in_features"] = weight.size(1);
@@ -44,6 +42,20 @@ public:
             // drop the additional weight input
             op->inputs[1]->remove_consumer(op);
             op->inputs.resize(1);
+        }
+        else if (op->inputs.size() == 2 && graph.input_count() == 3)
+        {
+            // A tied parameter can be passed as forward(self, weight, input).
+            // Only drop the extra argument if aten::linear uses it as the
+            // weight and the module already owns the same constant.
+            const TorchNodeProxy* linear = graph.find_node_by_kind("aten::linear");
+            const Operator* attr = op->inputs[0]->producer;
+            if (linear && linear->input(0) == graph.input(2) && linear->input(1) == graph.input(1)
+                    && attr && attr->type == "pnnx.Attribute" && attr->has_attr("data") && attr->attrs.at("data") == op->attrs.at("weight"))
+            {
+                op->inputs[0]->remove_consumer(op);
+                op->inputs.erase(op->inputs.begin());
+            }
         }
         if (mod.hasattr("bias"))
         {
