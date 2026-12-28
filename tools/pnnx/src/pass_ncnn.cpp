@@ -87,9 +87,10 @@ void pass_ncnn(Graph& g, const std::vector<std::string>& module_operators)
 
     eliminate_maxpool_indices(g);
 
-    attribute_unpooling(g);
-
+    // The three reads of the initial delta state must share one operand.
     ncnn::fuse_convert_gated_delta_rule(g);
+
+    attribute_unpooling(g);
     ncnn::fuse_convert_rotaryembed(g);
 
     ncnn::expand_expression(g);
