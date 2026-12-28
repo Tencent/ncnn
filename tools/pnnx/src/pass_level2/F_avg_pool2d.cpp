@@ -218,6 +218,102 @@ pnnx.Output             output      1 0 out
 
 REGISTER_GLOBAL_PNNX_GRAPH_REWRITER_PASS(F_avg_pool2d_onnx, 120)
 
+// For stride-one SAME padding, symmetric padding of floor(kernel / 2)
+// followed by cropping the extra edge for even kernels is equivalent to
+// asymmetric SAME padding. Keeping padding inside AvgPool excludes the
+// padded elements from the divisor, unlike a separate constant F.pad.
+class F_avg_pool2d_onnx_same_exclude_pad : public GraphRewriterPass
+{
+public:
+    const char* match_pattern_graph() const
+    {
+        return R"PNNXIR(7767517
+3 2
+pnnx.Input              input       0 1 input
+AveragePool             op_0        1 1 input out %*=%*
+pnnx.Output             output      1 0 out
+)PNNXIR";
+    }
+
+    const char* replace_pattern_graph() const
+    {
+        return R"PNNXIR(7767517
+4 3
+pnnx.Input              input       0 1 input
+F.avg_pool2d            pool        1 1 input pooled
+Tensor.slice            crop        1 1 pooled out
+pnnx.Output             output      1 0 out
+)PNNXIR";
+    }
+
+    bool match(const std::map<std::string, Parameter>& captured_params) const
+    {
+        if (captured_params.find("op_0.auto_pad") == captured_params.end())
+            return false;
+
+        const std::string& auto_pad = captured_params.at("op_0.auto_pad").s;
+        if (auto_pad != "SAME_UPPER" && auto_pad != "SAME_LOWER")
+            return false;
+
+        if (captured_params.find("op_0.kernel_shape") == captured_params.end())
+            return false;
+
+        const std::vector<int>& kernel = captured_params.at("op_0.kernel_shape").ai;
+        if (kernel.size() != 2 || kernel[0] <= 0 || kernel[1] <= 0)
+            return false;
+
+        if (captured_params.find("op_0.strides") != captured_params.end() && captured_params.at("op_0.strides").ai != std::vector<int>{1, 1})
+            return false;
+
+        if (captured_params.find("op_0.dilations") != captured_params.end() && captured_params.at("op_0.dilations").ai != std::vector<int>{1, 1})
+            return false;
+
+        if (captured_params.find("op_0.ceil_mode") != captured_params.end() && captured_params.at("op_0.ceil_mode").i != 0)
+            return false;
+
+        if (captured_params.find("op_0.count_include_pad") != captured_params.end() && captured_params.at("op_0.count_include_pad").i != 0)
+            return false;
+
+        return captured_params.find("op_0.pads") == captured_params.end();
+    }
+
+    void write(const std::map<std::string, Operator*>& ops, const std::map<std::string, Parameter>& captured_params) const
+    {
+        Operator* pool = ops.at("pool");
+        Operator* crop = ops.at("crop");
+        const std::vector<int>& kernel = captured_params.at("op_0.kernel_shape").ai;
+        const bool upper = captured_params.at("op_0.auto_pad").s == "SAME_UPPER";
+
+        pool->params["kernel_size"] = kernel;
+        pool->params["stride"] = {1, 1};
+        pool->params["padding"] = {kernel[0] / 2, kernel[1] / 2};
+        pool->params["ceil_mode"] = false;
+        pool->params["count_include_pad"] = false;
+        pool->params["divisor_override"] = Parameter();
+
+        crop->params["dims"] = std::vector<int>{-2, -1};
+        crop->params["starts"] = std::vector<int>{upper && kernel[0] % 2 == 0 ? 1 : 0, upper && kernel[1] % 2 == 0 ? 1 : 0};
+        crop->params["ends"] = std::vector<int>{!upper && kernel[0] % 2 == 0 ? -1 : INT_MAX, !upper && kernel[1] % 2 == 0 ? -1 : INT_MAX};
+        crop->params["steps"] = {1, 1};
+        crop->params["selects"] = {INT_MAX, INT_MAX};
+
+        Operand* pooled = pool->outputs[0];
+        pooled->type = pool->inputs[0]->type;
+        pooled->shape = pool->inputs[0]->shape;
+        if (pooled->shape.size() >= 2)
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                int& size = pooled->shape[pooled->shape.size() - 2 + i];
+                if (size > 0 && kernel[i] % 2 == 0)
+                    size++;
+            }
+        }
+    }
+};
+
+REGISTER_GLOBAL_PNNX_GRAPH_REWRITER_PASS(F_avg_pool2d_onnx_same_exclude_pad, 119)
+
 class F_avg_pool2d_onnx_pad : public GraphRewriterPass
 {
 public:
