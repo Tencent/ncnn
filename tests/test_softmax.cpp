@@ -180,6 +180,18 @@ static int test_softmax_large()
            || test_softmax(RandomMat(24, 27, 29, 28), 0);
 }
 
+static int test_softmax_wide_rows()
+{
+    // 1d pack4 rows flatten for even (25000*4 = 100000) and odd (25001*4) pack widths,
+    // a wide pack1 row (100003) covers an unaligned axis 0 row,
+    // and a 2d wide row stays pack1 for fp32/fp16/bf16
+    return 0
+           || test_softmax(RandomMat(25000 * 4), 0)
+           || test_softmax(RandomMat(25001 * 4), 0)
+           || test_softmax(RandomMat(100003), 0)
+           || test_softmax(RandomMat(16384, 1), 1);
+}
+
 #if NCNN_VULKAN
 static int test_softmax_gpu_opt(const ncnn::Mat& a, int axis, const ncnn::Option& opt)
 {
@@ -595,6 +607,7 @@ int main()
            || test_softmax_contiguous_axis()
            || test_softmax_cpu_fp16a()
            || test_softmax_large()
+           || test_softmax_wide_rows()
            // pack8 rows include a full avx512 block, an eight-element tail and a scalar tail
            || test_softmax(RandomMat(25, 24), 0)
 #if NCNN_VULKAN
