@@ -40,6 +40,7 @@
 * [Flatten](#flatten)
 * [Flip](#flip)
 * [Fold](#fold)
+* [GatedDeltaRule](#gateddeltarule)
 * [GELU](#gelu)
 * [GLU](#glu)
 * [Gemm](#gemm)
@@ -1092,6 +1093,54 @@ y = fold(x)
 | 16        | pad_bottom    | int   | pad_top   |                   |
 | 20        | output_w      | int   | 0         |                   |
 | 21        | output_h      | int   | output_w  |                   |
+
+# GatedDeltaRule
+
+Applies the recurrent gated delta rule in sequence order. The layer has no weights.
+For each value head, let S be the K by V state matrix. At each time step
+the layer reads the following column vectors and scalar gates.
+
+```
+if qk_l2norm == 1
+    q = q / sqrt(dot(q, q) + 1e-6)
+    k = k / sqrt(dot(k, k) + 1e-6)
+q = q / sqrt(K)
+S = exp(g) * S
+delta = beta * (v - transpose(S) * k)
+S = S + k * transpose(delta)
+y = transpose(S) * q
+```
+
+Shapes below use ncnn (w, h, c) or (w, h) order. T is the number of tokens.
+The value head count Hv must be a multiple of the query and key head count Hk.
+Each group of Hv / Hk consecutive value heads shares one query and key head.
+
+* inputs 0 and 1 are q and k, each (K, T, Hk)
+* input 2 is v (V, T, Hv)
+* inputs 3 and 4 are the log decay g and the update gate beta, each (Hv, T). Supply beta after sigmoid.
+* optional input 5 is the initial state (V, K, Hv). The default is zero.
+* output 0 is y (V, T, Hv)
+* optional output 1 is the final state (V, K, Hv) for the next call
+
+| param id  | name          | type  | default   | description       |
+| --------- | ------------- | ----- | --------- | ----------------- |
+| 0         | qk_l2norm     | int   | 0         | normalize q and k when set to 1 |
+
+On AArch64 with FP16 storage enabled, the inputs and outputs use FP16.
+Normalization, reductions and state updates use FP32 within a call. Passing
+the final state between calls introduces one FP16 rounding per call.
+
+The pnnx TorchScript converter recognizes the normalized FP32 recurrent
+form with a static sequence length, batch size one and equal query and
+value head counts. It preserves the layout transposes, omits an all-zero
+constant initial state and emits the cache output only when needed.
+This fusion does not match chunked attention or custom accelerator operators.
+
+Example with state input and output
+
+```
+GatedDeltaRule attention 6 2 q k v g beta prev y next 0=1
+```
 
 # GELU
 ```
