@@ -4011,6 +4011,7 @@ public:
         ptr->capacity = size;
         ptr->memory = memory;
         ptr->memory_type_index = type_index;
+        ptr->access_flags = 0;
         ptr->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
         return ptr;
     }
@@ -4060,6 +4061,7 @@ public:
         ptr->memory_type_index = type_index;
         ptr->bind_capacity = requirements.size;
         ptr->image_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        ptr->access_flags = 0;
         ptr->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
         return ptr;
     }
@@ -7275,6 +7277,10 @@ int resolve_shader_info(const uint32_t* spv_data, size_t spv_data_size, ShaderIn
     shader_info.specialization_count = 0;
     shader_info.binding_count = 0;
     shader_info.push_constant_count = 0;
+    shader_info.reserved_0 = 0;
+    shader_info.reserved_1 = 0;
+    shader_info.reserved_2 = 0;
+    shader_info.reserved_3 = 0;
 
     uint32_t parameter_id = -233;
 
@@ -7293,6 +7299,16 @@ int resolve_shader_info(const uint32_t* spv_data, size_t spv_data_size, ShaderIn
     int bound = p[3];
 
     id_types.resize(bound);
+
+    // readonly tracking for storage buffer bindings (NonWritable decoration 24)
+    std::vector<uint8_t> nonwritable_var;
+    std::vector<uint8_t> nonwritable_struct_member0;
+    std::vector<uint32_t> ptr_pointee;
+    std::vector<uint32_t> var_ptr_type;
+    nonwritable_var.resize(bound, 0);
+    nonwritable_struct_member0.resize(bound, 0);
+    ptr_pointee.resize(bound, 0);
+    var_ptr_type.resize(bound, 0);
 
 #if NCNN_COVERAGE
     // collect descriptor sets before bindings because decorations may appear in either order
@@ -7352,6 +7368,8 @@ int resolve_shader_info(const uint32_t* spv_data, size_t spv_data_size, ShaderIn
             uint32_t id = p[1];
             uint32_t storage_class = p[2];
             uint32_t type = p[3];
+            if (id < (uint32_t)bound)
+                ptr_pointee[id] = type;
             if (storage_class == 0) // UniformConstant
             {
                 id_types[id] = id_types[type];
@@ -7371,6 +7389,8 @@ int resolve_shader_info(const uint32_t* spv_data, size_t spv_data_size, ShaderIn
             uint32_t id = p[1];
             uint32_t var_id = p[2];
             uint32_t storage_class = p[3];
+            if (var_id < (uint32_t)bound)
+                var_ptr_type[var_id] = id;
             if (storage_class == 0) // UniformConstant
             {
                 id_types[var_id] = id_types[id];
@@ -7393,6 +7413,10 @@ int resolve_shader_info(const uint32_t* spv_data, size_t spv_data_size, ShaderIn
             {
                 specialization_count++;
             }
+            else if (decoration == 24 && id < (uint32_t)bound) // NonWritable
+            {
+                nonwritable_var[id] = 1;
+            }
             if (decoration == 3) // BufferBlock
             {
                 id_types[id] = 1;
@@ -7412,6 +7436,13 @@ int resolve_shader_info(const uint32_t* spv_data, size_t spv_data_size, ShaderIn
                 binding_types[binding_id] = id;
             }
         }
+        else if (op == 72) // OpMemberDecorate
+        {
+            if (p[3] == 24 && p[2] == 0 && p[1] < (uint32_t)bound) // NonWritable on member 0
+            {
+                nonwritable_struct_member0[p[1]] = 1;
+            }
+        }
 
         p += wordcount;
     }
@@ -7427,10 +7458,22 @@ int resolve_shader_info(const uint32_t* spv_data, size_t spv_data_size, ShaderIn
     shader_info.push_constant_count = push_constant_count;
 
     // resolve binding_types
+    int readonly_mask = 0;
     for (int i = 0; i < binding_count; i++)
     {
-        shader_info.binding_types[i] = id_types[binding_types[i]];
+        uint32_t var_id = binding_types[i];
+        int btype = id_types[var_id];
+        shader_info.binding_types[i] = btype;
+
+        if (btype == 1 && var_id < (uint32_t)bound)
+        {
+            uint32_t ptr_type = var_ptr_type[var_id];
+            uint32_t struct_type = ptr_type < (uint32_t)bound ? ptr_pointee[ptr_type] : 0;
+            if (nonwritable_var[var_id] || (struct_type < (uint32_t)bound && nonwritable_struct_member0[struct_type]))
+                readonly_mask |= (1 << i);
+        }
     }
+    shader_info.reserved_0 = readonly_mask;
 
     return 0;
 }
