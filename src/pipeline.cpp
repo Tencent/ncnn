@@ -294,7 +294,8 @@ int Pipeline::create(const uint32_t* spv_data, size_t spv_data_size, const std::
 
 int Pipeline::create(int shader_type_index, const Option& opt, const std::vector<vk_specialization_type>& specializations)
 {
-    const PipelineCache* pipeline_cache = opt.pipeline_cache ? opt.pipeline_cache : vkdev->get_pipeline_cache();
+    // never take pipeline handles from a cache owned by a different VkDevice
+    const PipelineCache* pipeline_cache = opt.pipeline_cache && opt.pipeline_cache->device() == vkdev ? opt.pipeline_cache : vkdev->get_pipeline_cache();
 
     // get from pipeline cache
     return pipeline_cache->get_pipeline(shader_type_index, opt, specializations, d->local_size_x, d->local_size_y, d->local_size_z, d->subgroup_size,
@@ -507,7 +508,7 @@ int ImportAndroidHardwareBufferPipeline::create_shader_module(const Option& opt)
     int shader_type_index = LayerShaderType::convert_ycbcr;
 
     std::vector<uint32_t> spirv;
-    int retc = compile_spirv_module(shader_type_index, opt, spirv);
+    int retc = compile_spirv_module(shader_type_index, opt, spirv, vkdev);
     if (retc != 0)
     {
         NCNN_LOGE("compile_spirv_module failed %d", retc);

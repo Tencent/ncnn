@@ -207,31 +207,27 @@ static uint32_t hash_string(const char* s)
 static uint32_t encode_spirv_cache_opt_bits(const Option& opt)
 {
     // Bump NCNN_PIPELINE_CACHE_FILE_VERSION if this bit layout changes.
+    // Canonicalize else-if chain flags that compile_spirv_module does not read independently
+    // (custom_exts also ignores packed-only flags shadowed by a storage/bf16 flag):
+    //   bf16_storage > bf16_packed > fp16_storage > fp16_packed
+    //   int8_storage > int8_packed
+    //   int16_storage > int16_packed
     return 0
-           | (uint32_t)opt.use_bf16_packed << 0
+           | (uint32_t)(opt.use_bf16_packed && !opt.use_bf16_storage) << 0
            | (uint32_t)opt.use_bf16_storage << 1
-           | (uint32_t)opt.use_fp16_packed << 2
-           | (uint32_t)opt.use_fp16_storage << 3
+           | (uint32_t)(opt.use_fp16_packed && !opt.use_bf16_storage && !opt.use_bf16_packed && !opt.use_fp16_storage) << 2
+           | (uint32_t)(opt.use_fp16_storage && !opt.use_bf16_storage && !opt.use_bf16_packed) << 3
            | (uint32_t)opt.use_fp16_arithmetic << 4
            | (uint32_t)opt.use_fp16_uniform << 5
-           | (uint32_t)opt.use_int8_packed << 6
+           | (uint32_t)(opt.use_int8_packed && !opt.use_int8_storage) << 6
            | (uint32_t)opt.use_int8_storage << 7
            | (uint32_t)opt.use_int8_arithmetic << 8
            | (uint32_t)opt.use_int8_uniform << 9
            | (uint32_t)opt.use_subgroup_ops << 10
            | (uint32_t)opt.use_shader_local_memory << 11
            | (uint32_t)opt.use_cooperative_matrix << 12
-           | (uint32_t)opt.use_int16_packed << 13
+           | (uint32_t)(opt.use_int16_packed && !opt.use_int16_storage) << 13
            | (uint32_t)opt.use_int16_storage << 14;
-}
-
-static bool can_cache_spirv(const VulkanDevice* vkdev, const Option& opt)
-{
-    int device_index = opt.vulkan_device_index;
-    if (device_index < 0 || device_index >= get_gpu_count())
-        device_index = get_default_gpu_index();
-
-    return device_index == vkdev->info.device_index();
 }
 
 static void append_data(std::vector<unsigned char>& data, const void* ptr, size_t size)
@@ -1116,9 +1112,10 @@ int PipelineCache::create_shader_module(int shader_type_index, const Option& opt
 {
     std::vector<uint32_t> spirv;
     const std::vector<uint32_t>* spirv_ptr = 0;
+    // SPIR-V is always compiled for this PipelineCache's vkdev, so opt.vulkan_device_index is irrelevant here
     const uint32_t opt_bits = encode_spirv_cache_opt_bits(opt);
     const uint64_t shader_source_hash = get_shader_source_hash(shader_type_index);
-    const bool use_spirv_cache = shader_source_hash != 0 && can_cache_spirv(vkdev, opt);
+    const bool use_spirv_cache = shader_source_hash != 0;
 
     if (use_spirv_cache)
     {
@@ -1136,7 +1133,7 @@ int PipelineCache::create_shader_module(int shader_type_index, const Option& opt
 
     if (!spirv_ptr)
     {
-        int retc = compile_spirv_module(shader_type_index, opt, spirv);
+        int retc = compile_spirv_module(shader_type_index, opt, spirv, vkdev);
         if (retc != 0)
         {
             NCNN_LOGE("compile_spirv_module failed %d", retc);

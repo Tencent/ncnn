@@ -4251,34 +4251,36 @@ const ncnn::Layer* VulkanDevicePrivate::get_utility_operator(int cast_type_from_
     bool use_int8 = (cast_type_from_index == 3 || cast_type_to_index == 3);
     bool use_bf16 = (cast_type_from_index == 4 || cast_type_to_index == 4);
 
-    MutexLockGuard lock(uop_lock);
-
+    // helper lookup without holding the lock across pipeline creation
     const ncnn::Layer* cached_uop = 0;
-    if (use_int8)
     {
-        cached_uop = uop_packing_int8[packing_type_to_index];
-    }
-    else if (use_bf16)
-    {
-        if (cast_type_from_index == 4 && cast_type_to_index == 4)
+        MutexLockGuard lock(uop_lock);
+        if (use_int8)
         {
-            cached_uop = uop_packing_bf16[2][packing_type_to_index];
+            cached_uop = uop_packing_int8[packing_type_to_index];
         }
-        else if (cast_type_to_index == 4)
+        else if (use_bf16)
         {
-            cached_uop = uop_packing_bf16[1][packing_type_to_index];
+            if (cast_type_from_index == 4 && cast_type_to_index == 4)
+            {
+                cached_uop = uop_packing_bf16[2][packing_type_to_index];
+            }
+            else if (cast_type_to_index == 4)
+            {
+                cached_uop = uop_packing_bf16[1][packing_type_to_index];
+            }
+            else // if (cast_type_from_index == 4)
+            {
+                cached_uop = uop_packing_bf16[0][packing_type_to_index];
+            }
         }
-        else // if (cast_type_from_index == 4)
+        else
         {
-            cached_uop = uop_packing_bf16[0][packing_type_to_index];
+            cached_uop = uop_packing[cast_type_from_index][cast_type_to_index][packing_type_to_index];
         }
+        if (cached_uop)
+            return cached_uop;
     }
-    else
-    {
-        cached_uop = uop_packing[cast_type_from_index][cast_type_to_index][packing_type_to_index];
-    }
-    if (cached_uop)
-        return cached_uop;
 
     // create uop
     Option opt;
@@ -4316,7 +4318,27 @@ const ncnn::Layer* VulkanDevicePrivate::get_utility_operator(int cast_type_from_
 
     uop->load_param(pd);
 
+    // compile pipeline outside uop_lock so concurrent packing variants do not serialize
     uop->create_pipeline(opt);
+
+    MutexLockGuard lock(uop_lock);
+
+    // double-check another thread did not publish the same utility operator meanwhile
+    if (use_int8)
+        cached_uop = uop_packing_int8[packing_type_to_index];
+    else if (use_bf16)
+        cached_uop = cast_type_from_index == 4 && cast_type_to_index == 4 ? uop_packing_bf16[2][packing_type_to_index]
+                     : cast_type_to_index == 4 ? uop_packing_bf16[1][packing_type_to_index]
+                                               : uop_packing_bf16[0][packing_type_to_index];
+    else
+        cached_uop = uop_packing[cast_type_from_index][cast_type_to_index][packing_type_to_index];
+
+    if (cached_uop)
+    {
+        uop->destroy_pipeline(opt);
+        delete uop;
+        return cached_uop;
+    }
 
     if (use_int8)
     {
@@ -5642,8 +5664,7 @@ VkQueue VulkanDevice::acquire_queue(uint32_t queue_family_index) const
 
     queue_lock.unlock();
 
-    queue_condition.signal();
-
+    // acquiring removes a queue from the free pool; no waiter needs to be woken here
     return queue;
 }
 
@@ -6252,23 +6273,614 @@ public:
     std::vector<std::pair<const char*, typed_value> > definitions;
 };
 
-int compile_spirv_module(const char* comp_string, const Option& opt, std::vector<uint32_t>& spirv)
+static std::string build_device_macro_string(const GpuInfo& info, bool support_shader_int64)
 {
-    // -1 for omitting the tail '\0'
-    int length = strlen(comp_string) - 1;
-    return compile_spirv_module(comp_string, length, opt, spirv);
+    bool support_shader_expect_assume = info.queryShaderExpectAssumeFeatures().shaderExpectAssume;
+#if NCNN_SYSTEM_GLSLANG
+    const glslang::Version version = glslang::GetVersion();
+    if (version.major < 14 || (version.major == 14 && version.minor < 1))
+        support_shader_expect_assume = false;
+#endif // NCNN_SYSTEM_GLSLANG
+
+    DefinitionCollector device_defines;
+    std::string device_macro_data;
+
+    // pull in device extensions
+    {
+        const std::vector<VkExtensionProperties>& properties = info.deviceExtensionProperties();
+
+        for (size_t i = 0; i < properties.size(); i++)
+        {
+            const VkExtensionProperties& exp = properties[i];
+            device_defines.append(exp.extensionName, exp.specVersion);
+        }
+    }
+
+#define DD_APPEND_FEATURE(X) device_defines.append(#X, features.X ? 1 : 0);
+
+    // pull in device features macros
+    {
+        const VkPhysicalDeviceFeatures& features = info.physicalDevicefeatures();
+        DD_APPEND_FEATURE(robustBufferAccess)
+        DD_APPEND_FEATURE(fullDrawIndexUint32)
+        DD_APPEND_FEATURE(imageCubeArray)
+        DD_APPEND_FEATURE(independentBlend)
+        DD_APPEND_FEATURE(geometryShader)
+        DD_APPEND_FEATURE(tessellationShader)
+        DD_APPEND_FEATURE(sampleRateShading)
+        DD_APPEND_FEATURE(dualSrcBlend)
+        DD_APPEND_FEATURE(logicOp)
+        DD_APPEND_FEATURE(multiDrawIndirect)
+        DD_APPEND_FEATURE(drawIndirectFirstInstance)
+        DD_APPEND_FEATURE(depthClamp)
+        DD_APPEND_FEATURE(depthBiasClamp)
+        DD_APPEND_FEATURE(fillModeNonSolid)
+        DD_APPEND_FEATURE(depthBounds)
+        DD_APPEND_FEATURE(wideLines)
+        DD_APPEND_FEATURE(largePoints)
+        DD_APPEND_FEATURE(alphaToOne)
+        DD_APPEND_FEATURE(multiViewport)
+        DD_APPEND_FEATURE(samplerAnisotropy)
+        DD_APPEND_FEATURE(textureCompressionETC2)
+        DD_APPEND_FEATURE(textureCompressionASTC_LDR)
+        DD_APPEND_FEATURE(textureCompressionBC)
+        DD_APPEND_FEATURE(occlusionQueryPrecise)
+        DD_APPEND_FEATURE(pipelineStatisticsQuery)
+        DD_APPEND_FEATURE(vertexPipelineStoresAndAtomics)
+        DD_APPEND_FEATURE(fragmentStoresAndAtomics)
+        DD_APPEND_FEATURE(shaderTessellationAndGeometryPointSize)
+        DD_APPEND_FEATURE(shaderImageGatherExtended)
+        DD_APPEND_FEATURE(shaderStorageImageExtendedFormats)
+        DD_APPEND_FEATURE(shaderStorageImageMultisample)
+        DD_APPEND_FEATURE(shaderStorageImageReadWithoutFormat)
+        DD_APPEND_FEATURE(shaderStorageImageWriteWithoutFormat)
+        DD_APPEND_FEATURE(shaderUniformBufferArrayDynamicIndexing)
+        DD_APPEND_FEATURE(shaderSampledImageArrayDynamicIndexing)
+        DD_APPEND_FEATURE(shaderStorageBufferArrayDynamicIndexing)
+        DD_APPEND_FEATURE(shaderStorageImageArrayDynamicIndexing)
+        DD_APPEND_FEATURE(shaderClipDistance)
+        DD_APPEND_FEATURE(shaderCullDistance)
+        DD_APPEND_FEATURE(shaderFloat64)
+        DD_APPEND_FEATURE(shaderInt64)
+        DD_APPEND_FEATURE(shaderInt16)
+        DD_APPEND_FEATURE(shaderResourceResidency)
+        DD_APPEND_FEATURE(shaderResourceMinLod)
+        DD_APPEND_FEATURE(sparseBinding)
+        DD_APPEND_FEATURE(sparseResidencyBuffer)
+        DD_APPEND_FEATURE(sparseResidencyImage2D)
+        DD_APPEND_FEATURE(sparseResidencyImage3D)
+        DD_APPEND_FEATURE(sparseResidency2Samples)
+        DD_APPEND_FEATURE(sparseResidency4Samples)
+        DD_APPEND_FEATURE(sparseResidency8Samples)
+        DD_APPEND_FEATURE(sparseResidency16Samples)
+        DD_APPEND_FEATURE(sparseResidencyAliased)
+        DD_APPEND_FEATURE(variableMultisampleRate)
+        DD_APPEND_FEATURE(inheritedQueries)
+    }
+    if (info.support_VK_KHR_8bit_storage())
+    {
+        const VkPhysicalDevice8BitStorageFeaturesKHR& features = info.query8BitStorageFeatures();
+        DD_APPEND_FEATURE(storageBuffer8BitAccess)
+        DD_APPEND_FEATURE(uniformAndStorageBuffer8BitAccess)
+        DD_APPEND_FEATURE(storagePushConstant8)
+    }
+    if (info.support_VK_KHR_16bit_storage())
+    {
+        const VkPhysicalDevice16BitStorageFeaturesKHR& features = info.query16BitStorageFeatures();
+        DD_APPEND_FEATURE(storageBuffer16BitAccess)
+        DD_APPEND_FEATURE(uniformAndStorageBuffer16BitAccess)
+        DD_APPEND_FEATURE(storagePushConstant16)
+        DD_APPEND_FEATURE(storageInputOutput16)
+    }
+    {
+        const VkPhysicalDeviceMaintenance4FeaturesKHR& features = info.queryMaintenance4Features();
+        DD_APPEND_FEATURE(maintenance4)
+    }
+    if (info.support_VK_KHR_robustness2() || info.support_VK_EXT_robustness2())
+    {
+        const VkPhysicalDeviceRobustness2FeaturesKHR& features = info.queryRobustness2Features();
+        DD_APPEND_FEATURE(robustBufferAccess2)
+        DD_APPEND_FEATURE(robustImageAccess2)
+        DD_APPEND_FEATURE(nullDescriptor)
+    }
+    if (info.support_VK_KHR_shader_float16_int8())
+    {
+        const VkPhysicalDeviceFloat16Int8FeaturesKHR& features = info.queryFloat16Int8Features();
+        DD_APPEND_FEATURE(shaderFloat16)
+        DD_APPEND_FEATURE(shaderInt8)
+    }
+    if (info.support_VK_KHR_sampler_ycbcr_conversion())
+    {
+        const VkPhysicalDeviceSamplerYcbcrConversionFeaturesKHR& features = info.querySamplerYcbcrConversionFeatures();
+        DD_APPEND_FEATURE(samplerYcbcrConversion)
+    }
+    if (info.support_VK_KHR_cooperative_matrix())
+    {
+        const VkPhysicalDeviceCooperativeMatrixFeaturesKHR& features = info.queryCooperativeMatrixFeatures();
+        DD_APPEND_FEATURE(cooperativeMatrix)
+        DD_APPEND_FEATURE(cooperativeMatrixRobustBufferAccess)
+    }
+    else if (info.support_VK_NV_cooperative_matrix())
+    {
+        const VkPhysicalDeviceCooperativeMatrixFeaturesNV& features = info.queryCooperativeMatrixFeaturesNV();
+        DD_APPEND_FEATURE(cooperativeMatrix)
+        DD_APPEND_FEATURE(cooperativeMatrixRobustBufferAccess)
+    }
+    if (info.support_VK_EXT_cooperative_matrix_maintenance1())
+    {
+        const VkPhysicalDeviceCooperativeMatrixMaintenance1FeaturesEXT& features = info.queryCooperativeMatrixMaintenance1Features();
+        DD_APPEND_FEATURE(cooperativeMatrixProperties2)
+        DD_APPEND_FEATURE(cooperativeMatrixReductions)
+        DD_APPEND_FEATURE(cooperativeMatrixConversions)
+        DD_APPEND_FEATURE(cooperativeMatrixPerElementOperations)
+        DD_APPEND_FEATURE(cooperativeMatrixGetCoordinate)
+    }
+    if (info.support_VK_NV_cooperative_matrix2())
+    {
+        const VkPhysicalDeviceCooperativeMatrix2FeaturesNV& features = info.queryCooperativeMatrix2FeaturesNV();
+        DD_APPEND_FEATURE(cooperativeMatrixWorkgroupScope)
+        DD_APPEND_FEATURE(cooperativeMatrixFlexibleDimensions)
+        if (!info.support_VK_EXT_cooperative_matrix_maintenance1())
+        {
+            DD_APPEND_FEATURE(cooperativeMatrixReductions)
+            DD_APPEND_FEATURE(cooperativeMatrixConversions)
+            DD_APPEND_FEATURE(cooperativeMatrixPerElementOperations)
+        }
+        DD_APPEND_FEATURE(cooperativeMatrixTensorAddressing)
+        DD_APPEND_FEATURE(cooperativeMatrixBlockLoads)
+    }
+    if (info.support_VK_NV_cooperative_vector())
+    {
+        const VkPhysicalDeviceCooperativeVectorFeaturesNV& features = info.queryCooperativeVectorFeaturesNV();
+        DD_APPEND_FEATURE(cooperativeVector)
+        DD_APPEND_FEATURE(cooperativeVectorTraining)
+    }
+    if (info.support_VK_QCOM_cooperative_matrix_conversion())
+    {
+        const VkPhysicalDeviceCooperativeMatrixConversionFeaturesQCOM& features = info.queryCooperativeMatrixConversionFeaturesQCOM();
+        DD_APPEND_FEATURE(cooperativeMatrixConversion)
+    }
+    if (info.support_VK_EXT_subgroup_size_control())
+    {
+        const VkPhysicalDeviceSubgroupSizeControlFeaturesEXT& features = info.querySubgroupSizeControlFeatures();
+        DD_APPEND_FEATURE(subgroupSizeControl)
+        DD_APPEND_FEATURE(computeFullSubgroups)
+    }
+    if (info.support_VK_KHR_shader_bfloat16())
+    {
+        const VkPhysicalDeviceShaderBfloat16FeaturesKHR& features = info.queryShaderBfloat16Features();
+        DD_APPEND_FEATURE(shaderBFloat16Type)
+        DD_APPEND_FEATURE(shaderBFloat16DotProduct)
+        DD_APPEND_FEATURE(shaderBFloat16CooperativeMatrix)
+    }
+    if (support_shader_expect_assume)
+    {
+        const VkPhysicalDeviceShaderExpectAssumeFeaturesKHR& features = info.queryShaderExpectAssumeFeatures();
+        DD_APPEND_FEATURE(shaderExpectAssume)
+    }
+    if (info.support_VK_EXT_shader_float8())
+    {
+        const VkPhysicalDeviceShaderFloat8FeaturesEXT& features = info.queryShaderFloat8Features();
+        DD_APPEND_FEATURE(shaderFloat8)
+        DD_APPEND_FEATURE(shaderFloat8CooperativeMatrix)
+    }
+    if (info.support_VK_EXT_shader_ocp_microscaling_types())
+    {
+        const VkPhysicalDeviceShaderOCPMicroscalingTypesFeaturesEXT& features = info.queryShaderOCPMicroscalingTypesFeatures();
+        DD_APPEND_FEATURE(shaderFloat4)
+        DD_APPEND_FEATURE(shaderFloat6)
+        DD_APPEND_FEATURE(shaderFloat8UnsignedE8M0)
+        DD_APPEND_FEATURE(shaderMXInt8)
+    }
+    if (info.support_VK_KHR_shader_float_controls2())
+    {
+        const VkPhysicalDeviceShaderFloatControls2FeaturesKHR& features = info.queryShaderFloatControls2Features();
+        DD_APPEND_FEATURE(shaderFloatControls2)
+    }
+    if (info.support_VK_KHR_shader_fma())
+    {
+        const VkPhysicalDeviceShaderFmaFeaturesKHR& features = info.queryShaderFmaFeatures();
+        DD_APPEND_FEATURE(shaderFmaFloat16)
+        DD_APPEND_FEATURE(shaderFmaFloat32)
+        DD_APPEND_FEATURE(shaderFmaFloat64)
+    }
+    if (info.support_VK_KHR_shader_integer_dot_product())
+    {
+        const VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR& features = info.queryShaderIntegerDotProductFeatures();
+        DD_APPEND_FEATURE(shaderIntegerDotProduct)
+    }
+    if (info.support_VK_EXT_shader_long_vector())
+    {
+        const VkPhysicalDeviceShaderLongVectorFeaturesEXT& features = info.queryShaderLongVectorFeatures();
+        DD_APPEND_FEATURE(longVector)
+    }
+    if (info.support_VK_EXT_shader_split_barrier())
+    {
+        const VkPhysicalDeviceShaderSplitBarrierFeaturesEXT& features = info.queryShaderSplitBarrierFeatures();
+        DD_APPEND_FEATURE(shaderSplitBarrier)
+    }
+    if (info.support_VK_KHR_shader_subgroup_extended_types())
+    {
+        const VkPhysicalDeviceShaderSubgroupExtendedTypesFeaturesKHR& features = info.queryShaderSubgroupExtendedTypesFeatures();
+        DD_APPEND_FEATURE(shaderSubgroupExtendedTypes)
+    }
+    if (info.support_VK_KHR_shader_subgroup_rotate())
+    {
+        const VkPhysicalDeviceShaderSubgroupRotateFeaturesKHR& features = info.queryShaderSubgroupRotateFeatures();
+        DD_APPEND_FEATURE(shaderSubgroupRotate)
+        DD_APPEND_FEATURE(shaderSubgroupRotateClustered)
+    }
+    if (info.support_VK_EXT_shader_atomic_float())
+    {
+        const VkPhysicalDeviceShaderAtomicFloatFeaturesEXT& features = info.queryShaderAtomicFloatFeatures();
+        DD_APPEND_FEATURE(shaderBufferFloat32Atomics)
+        DD_APPEND_FEATURE(shaderBufferFloat32AtomicAdd)
+        DD_APPEND_FEATURE(shaderBufferFloat64Atomics)
+        DD_APPEND_FEATURE(shaderBufferFloat64AtomicAdd)
+        DD_APPEND_FEATURE(shaderSharedFloat32Atomics)
+        DD_APPEND_FEATURE(shaderSharedFloat32AtomicAdd)
+        DD_APPEND_FEATURE(shaderSharedFloat64Atomics)
+        DD_APPEND_FEATURE(shaderSharedFloat64AtomicAdd)
+        DD_APPEND_FEATURE(shaderImageFloat32Atomics)
+        DD_APPEND_FEATURE(shaderImageFloat32AtomicAdd)
+        DD_APPEND_FEATURE(sparseImageFloat32Atomics)
+        DD_APPEND_FEATURE(sparseImageFloat32AtomicAdd)
+    }
+    if (info.support_VK_EXT_shader_atomic_float2())
+    {
+        const VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT& features = info.queryShaderAtomicFloat2Features();
+        DD_APPEND_FEATURE(shaderBufferFloat16Atomics)
+        DD_APPEND_FEATURE(shaderBufferFloat16AtomicAdd)
+        DD_APPEND_FEATURE(shaderBufferFloat16AtomicMinMax)
+        DD_APPEND_FEATURE(shaderBufferFloat32AtomicMinMax)
+        DD_APPEND_FEATURE(shaderBufferFloat64AtomicMinMax)
+        DD_APPEND_FEATURE(shaderSharedFloat16Atomics)
+        DD_APPEND_FEATURE(shaderSharedFloat16AtomicAdd)
+        DD_APPEND_FEATURE(shaderSharedFloat16AtomicMinMax)
+        DD_APPEND_FEATURE(shaderSharedFloat32AtomicMinMax)
+        DD_APPEND_FEATURE(shaderSharedFloat64AtomicMinMax)
+        DD_APPEND_FEATURE(shaderImageFloat32AtomicMinMax)
+        DD_APPEND_FEATURE(sparseImageFloat32AtomicMinMax)
+    }
+    if (info.support_VK_KHR_vulkan_memory_model())
+    {
+        const VkPhysicalDeviceVulkanMemoryModelFeaturesKHR& features = info.queryVulkanMemoryModelFeatures();
+        DD_APPEND_FEATURE(vulkanMemoryModel)
+        DD_APPEND_FEATURE(vulkanMemoryModelDeviceScope)
+        DD_APPEND_FEATURE(vulkanMemoryModelAvailabilityVisibilityChains)
+    }
+
+#undef DD_APPEND_FEATURE
+
+#define DD_APPEND_PROPERTY(X) device_defines.append(#X, properties.X);
+
+    // pull in device properties macros
+    {
+        const VkPhysicalDeviceProperties& properties = info.physicalDeviceProperties();
+        DD_APPEND_PROPERTY(apiVersion)
+        DD_APPEND_PROPERTY(driverVersion)
+        DD_APPEND_PROPERTY(vendorID)
+        DD_APPEND_PROPERTY(deviceID)
+        DD_APPEND_PROPERTY(deviceType)
+        // DD_APPEND_PROPERTY(deviceName)
+
+        // DD_APPEND_PROPERTY(pipelineCacheUUID)
+
+#define DD_APPEND_PROPERTY_LIMIT(X) device_defines.append(#X, properties.limits.X);
+#define DD_APPEND_PROPERTY_LIMIT_2(X)                       \
+device_defines.append(#X "_0", properties.limits.X[0]); \
+device_defines.append(#X "_1", properties.limits.X[1]);
+#define DD_APPEND_PROPERTY_LIMIT_3(X)                       \
+device_defines.append(#X "_0", properties.limits.X[0]); \
+device_defines.append(#X "_1", properties.limits.X[1]); \
+device_defines.append(#X "_2", properties.limits.X[2]);
+
+        DD_APPEND_PROPERTY_LIMIT(maxImageDimension1D)
+        DD_APPEND_PROPERTY_LIMIT(maxImageDimension2D)
+        DD_APPEND_PROPERTY_LIMIT(maxImageDimension3D)
+        DD_APPEND_PROPERTY_LIMIT(maxImageDimensionCube)
+        DD_APPEND_PROPERTY_LIMIT(maxImageArrayLayers)
+        DD_APPEND_PROPERTY_LIMIT(maxTexelBufferElements)
+        DD_APPEND_PROPERTY_LIMIT(maxUniformBufferRange)
+        DD_APPEND_PROPERTY_LIMIT(maxStorageBufferRange)
+        DD_APPEND_PROPERTY_LIMIT(maxPushConstantsSize)
+        DD_APPEND_PROPERTY_LIMIT(maxMemoryAllocationCount)
+        DD_APPEND_PROPERTY_LIMIT(maxSamplerAllocationCount)
+        DD_APPEND_PROPERTY_LIMIT(bufferImageGranularity)
+        DD_APPEND_PROPERTY_LIMIT(sparseAddressSpaceSize)
+        DD_APPEND_PROPERTY_LIMIT(maxBoundDescriptorSets)
+        DD_APPEND_PROPERTY_LIMIT(maxPerStageDescriptorSamplers)
+        DD_APPEND_PROPERTY_LIMIT(maxPerStageDescriptorUniformBuffers)
+        DD_APPEND_PROPERTY_LIMIT(maxPerStageDescriptorStorageBuffers)
+        DD_APPEND_PROPERTY_LIMIT(maxPerStageDescriptorSampledImages)
+        DD_APPEND_PROPERTY_LIMIT(maxPerStageDescriptorStorageImages)
+        DD_APPEND_PROPERTY_LIMIT(maxPerStageDescriptorInputAttachments)
+        DD_APPEND_PROPERTY_LIMIT(maxPerStageResources)
+        DD_APPEND_PROPERTY_LIMIT(maxDescriptorSetSamplers)
+        DD_APPEND_PROPERTY_LIMIT(maxDescriptorSetUniformBuffers)
+        DD_APPEND_PROPERTY_LIMIT(maxDescriptorSetUniformBuffersDynamic)
+        DD_APPEND_PROPERTY_LIMIT(maxDescriptorSetStorageBuffers)
+        DD_APPEND_PROPERTY_LIMIT(maxDescriptorSetStorageBuffersDynamic)
+        DD_APPEND_PROPERTY_LIMIT(maxDescriptorSetSampledImages)
+        DD_APPEND_PROPERTY_LIMIT(maxDescriptorSetStorageImages)
+        DD_APPEND_PROPERTY_LIMIT(maxDescriptorSetInputAttachments)
+        DD_APPEND_PROPERTY_LIMIT(maxVertexInputAttributes)
+        DD_APPEND_PROPERTY_LIMIT(maxVertexInputBindings)
+        DD_APPEND_PROPERTY_LIMIT(maxVertexInputAttributeOffset)
+        DD_APPEND_PROPERTY_LIMIT(maxVertexInputBindingStride)
+        DD_APPEND_PROPERTY_LIMIT(maxVertexOutputComponents)
+        DD_APPEND_PROPERTY_LIMIT(maxTessellationGenerationLevel)
+        DD_APPEND_PROPERTY_LIMIT(maxTessellationPatchSize)
+        DD_APPEND_PROPERTY_LIMIT(maxTessellationControlPerVertexInputComponents)
+        DD_APPEND_PROPERTY_LIMIT(maxTessellationControlPerVertexOutputComponents)
+        DD_APPEND_PROPERTY_LIMIT(maxTessellationControlPerPatchOutputComponents)
+        DD_APPEND_PROPERTY_LIMIT(maxTessellationControlTotalOutputComponents)
+        DD_APPEND_PROPERTY_LIMIT(maxTessellationEvaluationInputComponents)
+        DD_APPEND_PROPERTY_LIMIT(maxTessellationEvaluationOutputComponents)
+        DD_APPEND_PROPERTY_LIMIT(maxGeometryShaderInvocations)
+        DD_APPEND_PROPERTY_LIMIT(maxGeometryInputComponents)
+        DD_APPEND_PROPERTY_LIMIT(maxGeometryOutputComponents)
+        DD_APPEND_PROPERTY_LIMIT(maxGeometryOutputVertices)
+        DD_APPEND_PROPERTY_LIMIT(maxGeometryTotalOutputComponents)
+        DD_APPEND_PROPERTY_LIMIT(maxFragmentInputComponents)
+        DD_APPEND_PROPERTY_LIMIT(maxFragmentOutputAttachments)
+        DD_APPEND_PROPERTY_LIMIT(maxFragmentDualSrcAttachments)
+        DD_APPEND_PROPERTY_LIMIT(maxFragmentCombinedOutputResources)
+        DD_APPEND_PROPERTY_LIMIT(maxComputeSharedMemorySize)
+        DD_APPEND_PROPERTY_LIMIT_3(maxComputeWorkGroupCount)
+        DD_APPEND_PROPERTY_LIMIT(maxComputeWorkGroupInvocations)
+        DD_APPEND_PROPERTY_LIMIT_3(maxComputeWorkGroupSize)
+        DD_APPEND_PROPERTY_LIMIT(subPixelPrecisionBits)
+        DD_APPEND_PROPERTY_LIMIT(subTexelPrecisionBits)
+        DD_APPEND_PROPERTY_LIMIT(mipmapPrecisionBits)
+        DD_APPEND_PROPERTY_LIMIT(maxDrawIndexedIndexValue)
+        DD_APPEND_PROPERTY_LIMIT(maxDrawIndirectCount)
+        DD_APPEND_PROPERTY_LIMIT(maxSamplerLodBias)
+        DD_APPEND_PROPERTY_LIMIT(maxSamplerAnisotropy)
+        DD_APPEND_PROPERTY_LIMIT(maxViewports)
+        DD_APPEND_PROPERTY_LIMIT_2(maxViewportDimensions)
+        DD_APPEND_PROPERTY_LIMIT_2(viewportBoundsRange)
+        DD_APPEND_PROPERTY_LIMIT(viewportSubPixelBits)
+        device_defines.append("minMemoryMapAlignment", (uint32_t)properties.limits.minMemoryMapAlignment);
+        DD_APPEND_PROPERTY_LIMIT(minTexelBufferOffsetAlignment)
+        DD_APPEND_PROPERTY_LIMIT(minUniformBufferOffsetAlignment)
+        DD_APPEND_PROPERTY_LIMIT(minStorageBufferOffsetAlignment)
+        DD_APPEND_PROPERTY_LIMIT(minTexelOffset)
+        DD_APPEND_PROPERTY_LIMIT(maxTexelOffset)
+        DD_APPEND_PROPERTY_LIMIT(minTexelGatherOffset)
+        DD_APPEND_PROPERTY_LIMIT(maxTexelGatherOffset)
+        DD_APPEND_PROPERTY_LIMIT(minInterpolationOffset)
+        DD_APPEND_PROPERTY_LIMIT(maxInterpolationOffset)
+        DD_APPEND_PROPERTY_LIMIT(subPixelInterpolationOffsetBits)
+        DD_APPEND_PROPERTY_LIMIT(maxFramebufferWidth)
+        DD_APPEND_PROPERTY_LIMIT(maxFramebufferHeight)
+        DD_APPEND_PROPERTY_LIMIT(maxFramebufferLayers)
+        DD_APPEND_PROPERTY_LIMIT(framebufferColorSampleCounts)
+        DD_APPEND_PROPERTY_LIMIT(framebufferDepthSampleCounts)
+        DD_APPEND_PROPERTY_LIMIT(framebufferStencilSampleCounts)
+        DD_APPEND_PROPERTY_LIMIT(framebufferNoAttachmentsSampleCounts)
+        DD_APPEND_PROPERTY_LIMIT(maxColorAttachments)
+        DD_APPEND_PROPERTY_LIMIT(sampledImageColorSampleCounts)
+        DD_APPEND_PROPERTY_LIMIT(sampledImageIntegerSampleCounts)
+        DD_APPEND_PROPERTY_LIMIT(sampledImageDepthSampleCounts)
+        DD_APPEND_PROPERTY_LIMIT(sampledImageStencilSampleCounts)
+        DD_APPEND_PROPERTY_LIMIT(storageImageSampleCounts)
+        DD_APPEND_PROPERTY_LIMIT(maxSampleMaskWords)
+        DD_APPEND_PROPERTY_LIMIT(timestampComputeAndGraphics)
+        DD_APPEND_PROPERTY_LIMIT(timestampPeriod)
+        DD_APPEND_PROPERTY_LIMIT(maxClipDistances)
+        DD_APPEND_PROPERTY_LIMIT(maxCullDistances)
+        DD_APPEND_PROPERTY_LIMIT(maxCombinedClipAndCullDistances)
+        DD_APPEND_PROPERTY_LIMIT(discreteQueuePriorities)
+        DD_APPEND_PROPERTY_LIMIT_2(pointSizeRange)
+        DD_APPEND_PROPERTY_LIMIT_2(lineWidthRange)
+        DD_APPEND_PROPERTY_LIMIT(pointSizeGranularity)
+        DD_APPEND_PROPERTY_LIMIT(lineWidthGranularity)
+        DD_APPEND_PROPERTY_LIMIT(strictLines)
+        DD_APPEND_PROPERTY_LIMIT(standardSampleLocations)
+        DD_APPEND_PROPERTY_LIMIT(optimalBufferCopyOffsetAlignment)
+        DD_APPEND_PROPERTY_LIMIT(optimalBufferCopyRowPitchAlignment)
+        DD_APPEND_PROPERTY_LIMIT(nonCoherentAtomSize)
+
+#undef DD_APPEND_PROPERTY_LIMIT
+#undef DD_APPEND_PROPERTY_LIMIT_2
+#undef DD_APPEND_PROPERTY_LIMIT_3
+
+#define DD_APPEND_PROPERTY_SPARSE(X) device_defines.append(#X, properties.sparseProperties.X);
+
+        DD_APPEND_PROPERTY_SPARSE(residencyStandard2DBlockShape)
+        DD_APPEND_PROPERTY_SPARSE(residencyStandard2DMultisampleBlockShape)
+        DD_APPEND_PROPERTY_SPARSE(residencyStandard3DBlockShape)
+        DD_APPEND_PROPERTY_SPARSE(residencyAlignedMipSize)
+        DD_APPEND_PROPERTY_SPARSE(residencyNonResidentStrict)
+
+#undef DD_APPEND_PROPERTY_SPARSE
+    }
+    {
+        const VkPhysicalDeviceSubgroupProperties& properties = info.querySubgroupProperties();
+        DD_APPEND_PROPERTY(subgroupSize)
+        DD_APPEND_PROPERTY(supportedStages)
+        DD_APPEND_PROPERTY(supportedOperations)
+        DD_APPEND_PROPERTY(quadOperationsInAllStages)
+
+        // append subgroup ops
+        device_defines.append("subgroup_basic", (properties.supportedOperations & VK_SUBGROUP_FEATURE_BASIC_BIT) ? 1 : 0);
+        device_defines.append("subgroup_vote", (properties.supportedOperations & VK_SUBGROUP_FEATURE_VOTE_BIT) ? 1 : 0);
+        device_defines.append("subgroup_arithmetic", (properties.supportedOperations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) ? 1 : 0);
+        device_defines.append("subgroup_ballot", (properties.supportedOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT) ? 1 : 0);
+        device_defines.append("subgroup_shuffle", (properties.supportedOperations & VK_SUBGROUP_FEATURE_SHUFFLE_BIT) ? 1 : 0);
+        device_defines.append("subgroup_shuffle_relative", (properties.supportedOperations & VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT) ? 1 : 0);
+        device_defines.append("subgroup_clustered", (properties.supportedOperations & VK_SUBGROUP_FEATURE_CLUSTERED_BIT) ? 1 : 0);
+        device_defines.append("subgroup_quad", (properties.supportedOperations & VK_SUBGROUP_FEATURE_QUAD_BIT) ? 1 : 0);
+        device_defines.append("subgroup_rotate", (properties.supportedOperations & VK_SUBGROUP_FEATURE_ROTATE_BIT) ? 1 : 0);
+        device_defines.append("subgroup_rotate_relative", (properties.supportedOperations & VK_SUBGROUP_FEATURE_ROTATE_CLUSTERED_BIT) ? 1 : 0);
+        device_defines.append("subgroup_partitioned", (properties.supportedOperations & VK_SUBGROUP_FEATURE_PARTITIONED_BIT_EXT) ? 1 : 0);
+    }
+    if (info.support_VK_NV_cooperative_matrix2())
+    {
+        const VkPhysicalDeviceCooperativeMatrix2PropertiesNV& properties = info.queryCooperativeMatrix2PropertiesNV();
+        DD_APPEND_PROPERTY(cooperativeMatrixWorkgroupScopeMaxWorkgroupSize)
+        DD_APPEND_PROPERTY(cooperativeMatrixFlexibleDimensionsMaxDimension)
+        DD_APPEND_PROPERTY(cooperativeMatrixWorkgroupScopeReservedSharedMemory)
+    }
+    if (info.support_VK_NV_cooperative_vector())
+    {
+        const VkPhysicalDeviceCooperativeVectorPropertiesNV& properties = info.queryCooperativeVectorPropertiesNV();
+        DD_APPEND_PROPERTY(cooperativeVectorSupportedStages)
+        DD_APPEND_PROPERTY(cooperativeVectorTrainingFloat16Accumulation)
+        DD_APPEND_PROPERTY(cooperativeVectorTrainingFloat32Accumulation)
+        DD_APPEND_PROPERTY(maxCooperativeVectorComponents)
+    }
+    if (info.support_VK_KHR_driver_properties())
+    {
+        const VkPhysicalDeviceDriverPropertiesKHR& properties = info.queryDriverProperties();
+        DD_APPEND_PROPERTY(driverID)
+        // DD_APPEND_PROPERTY(driverName)
+        // DD_APPEND_PROPERTY(driverInfo)
+        device_defines.append("conformanceVersion_major", properties.conformanceVersion.major);
+        device_defines.append("conformanceVersion_minor", properties.conformanceVersion.minor);
+        device_defines.append("conformanceVersion_subminor", properties.conformanceVersion.subminor);
+        device_defines.append("conformanceVersion_patch", properties.conformanceVersion.patch);
+    }
+    if (info.support_VK_KHR_robustness2() || info.support_VK_EXT_robustness2())
+    {
+        const VkPhysicalDeviceRobustness2PropertiesKHR& properties = info.queryRobustness2Properties();
+        DD_APPEND_PROPERTY(robustStorageBufferAccessSizeAlignment)
+        DD_APPEND_PROPERTY(robustUniformBufferAccessSizeAlignment)
+    }
+    if (info.support_VK_KHR_shader_integer_dot_product())
+    {
+        const VkPhysicalDeviceShaderIntegerDotProductProperties& properties = info.queryShaderIntegerDotProductProperties();
+        DD_APPEND_PROPERTY(integerDotProduct8BitUnsignedAccelerated)
+        DD_APPEND_PROPERTY(integerDotProduct8BitSignedAccelerated)
+        DD_APPEND_PROPERTY(integerDotProduct8BitMixedSignednessAccelerated)
+        DD_APPEND_PROPERTY(integerDotProduct4x8BitPackedUnsignedAccelerated)
+        DD_APPEND_PROPERTY(integerDotProduct4x8BitPackedSignedAccelerated)
+        DD_APPEND_PROPERTY(integerDotProduct4x8BitPackedMixedSignednessAccelerated)
+        DD_APPEND_PROPERTY(integerDotProduct16BitUnsignedAccelerated)
+        DD_APPEND_PROPERTY(integerDotProduct16BitSignedAccelerated)
+        DD_APPEND_PROPERTY(integerDotProduct16BitMixedSignednessAccelerated)
+        DD_APPEND_PROPERTY(integerDotProduct32BitUnsignedAccelerated)
+        DD_APPEND_PROPERTY(integerDotProduct32BitSignedAccelerated)
+        DD_APPEND_PROPERTY(integerDotProduct32BitMixedSignednessAccelerated)
+        DD_APPEND_PROPERTY(integerDotProduct64BitUnsignedAccelerated)
+        DD_APPEND_PROPERTY(integerDotProduct64BitSignedAccelerated)
+        DD_APPEND_PROPERTY(integerDotProduct64BitMixedSignednessAccelerated)
+        DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating8BitUnsignedAccelerated)
+        DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating8BitSignedAccelerated)
+        DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating8BitMixedSignednessAccelerated)
+        DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating4x8BitPackedUnsignedAccelerated)
+        DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating4x8BitPackedSignedAccelerated)
+        DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating4x8BitPackedMixedSignednessAccelerated)
+        DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating16BitUnsignedAccelerated)
+        DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating16BitSignedAccelerated)
+        DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating16BitMixedSignednessAccelerated)
+        DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating32BitUnsignedAccelerated)
+        DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating32BitSignedAccelerated)
+        DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating32BitMixedSignednessAccelerated)
+        DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating64BitUnsignedAccelerated)
+        DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating64BitSignedAccelerated)
+        DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating64BitMixedSignednessAccelerated)
+    }
+    if (info.support_VK_EXT_shader_long_vector())
+    {
+        const VkPhysicalDeviceShaderLongVectorPropertiesEXT& properties = info.queryShaderLongVectorProperties();
+        DD_APPEND_PROPERTY(maxVectorComponents)
+    }
+    if (info.support_VK_EXT_shader_split_barrier())
+    {
+        const VkPhysicalDeviceShaderSplitBarrierPropertiesEXT& properties = info.queryShaderSplitBarrierProperties();
+        DD_APPEND_PROPERTY(splitBarrierReservedSharedMemory)
+    }
+    if (info.support_VK_EXT_subgroup_size_control())
+    {
+        const VkPhysicalDeviceSubgroupSizeControlPropertiesEXT& properties = info.querySubgroupSizeControlProperties();
+        DD_APPEND_PROPERTY(minSubgroupSize)
+        DD_APPEND_PROPERTY(maxSubgroupSize)
+        DD_APPEND_PROPERTY(maxComputeWorkgroupSubgroups)
+        DD_APPEND_PROPERTY(requiredSubgroupSizeStages)
+    }
+
+#if ENABLE_VALIDATION_LAYER
+    if (info.support_VK_KHR_shader_non_semantic_info())
+    {
+        device_defines.append("enable_validation_layer", VK_TRUE);
+    }
+#endif
+
+#undef DD_APPEND_PROPERTY
+
+    for (size_t i = 0; i < device_defines.definitions.size(); i++)
+    {
+        const char* key = device_defines.definitions[i].first;
+        const DefinitionCollector::typed_value& def = device_defines.definitions[i].second;
+
+        if (def.type == 0)
+        {
+            device_macro_data += std::string("#define ncnn_") + key + " \"" + def.s + "\"\n";
+        }
+        else
+        {
+            char defstr[256];
+            if (def.type == 1)
+            {
+                sprintf(defstr, "%u", def.u8);
+            }
+            if (def.type == 2)
+            {
+                sprintf(defstr, "%u", def.u32);
+            }
+            if (def.type == 3)
+            {
+                sprintf(defstr, "%d", def.i32);
+            }
+            if (def.type == 4)
+            {
+                if (support_shader_int64)
+                {
+                    sprintf(defstr, "%luull", def.u64);
+                }
+                else
+                {
+                    uint32_t u32 = def.u64 > UINT_MAX ? UINT_MAX : (uint32_t)def.u64;
+                    sprintf(defstr, "%u", u32);
+                }
+            }
+            if (def.type == 5)
+            {
+                sprintf(defstr, "%e", def.f32);
+            }
+
+            device_macro_data += std::string("#define ncnn_") + key + " " + defstr + "\n";
+        }
+    }
+
+    return device_macro_data;
 }
 
-int compile_spirv_module(const char* comp_data, int comp_data_size, const Option& opt, std::vector<uint32_t>& spirv)
+static std::string get_device_macro_string(const GpuInfo& info, bool support_shader_int64)
+{
+    static Mutex device_macro_lock;
+    static std::string device_macro_cache[NCNN_MAX_GPU_COUNT];
+    static bool device_macro_cache_valid[NCNN_MAX_GPU_COUNT] = {false};
+
+    MutexLockGuard lock(device_macro_lock);
+    int idx = info.device_index();
+    if (idx < 0 || idx >= NCNN_MAX_GPU_COUNT)
+        return build_device_macro_string(info, support_shader_int64);
+
+    if (!device_macro_cache_valid[idx])
+    {
+        device_macro_cache[idx] = build_device_macro_string(info, support_shader_int64);
+        device_macro_cache_valid[idx] = true;
+    }
+
+    return device_macro_cache[idx];
+}
+
+static int compile_spirv_module_for_info(const char* comp_data, int comp_data_size, const Option& opt, std::vector<uint32_t>& spirv, const GpuInfo& info)
 {
     DefinitionCollector option_defines;
-    DefinitionCollector device_defines;
-
-    int device_index = opt.vulkan_device_index;
-    if (device_index < 0 || device_index >= get_gpu_count())
-        device_index = get_default_gpu_index();
-
-    const GpuInfo& info = get_gpu_info(device_index);
     const bool support_fp16_storage = info.support_fp16_storage();
     const bool support_shader_int64 = info.physicalDevicefeatures().shaderInt64;
     const bool support_shader_int16 = info.physicalDevicefeatures().shaderInt16;
@@ -6348,533 +6960,6 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
     option_defines.append("NCNN_moltenvk", 1);
 #endif
 
-    // fill device macros
-    {
-        // pull in device extensions
-        {
-            const std::vector<VkExtensionProperties>& properties = info.deviceExtensionProperties();
-
-            for (size_t i = 0; i < properties.size(); i++)
-            {
-                const VkExtensionProperties& exp = properties[i];
-                device_defines.append(exp.extensionName, exp.specVersion);
-            }
-        }
-
-#define DD_APPEND_FEATURE(X) device_defines.append(#X, features.X ? 1 : 0);
-
-        // pull in device features macros
-        {
-            const VkPhysicalDeviceFeatures& features = info.physicalDevicefeatures();
-            DD_APPEND_FEATURE(robustBufferAccess)
-            DD_APPEND_FEATURE(fullDrawIndexUint32)
-            DD_APPEND_FEATURE(imageCubeArray)
-            DD_APPEND_FEATURE(independentBlend)
-            DD_APPEND_FEATURE(geometryShader)
-            DD_APPEND_FEATURE(tessellationShader)
-            DD_APPEND_FEATURE(sampleRateShading)
-            DD_APPEND_FEATURE(dualSrcBlend)
-            DD_APPEND_FEATURE(logicOp)
-            DD_APPEND_FEATURE(multiDrawIndirect)
-            DD_APPEND_FEATURE(drawIndirectFirstInstance)
-            DD_APPEND_FEATURE(depthClamp)
-            DD_APPEND_FEATURE(depthBiasClamp)
-            DD_APPEND_FEATURE(fillModeNonSolid)
-            DD_APPEND_FEATURE(depthBounds)
-            DD_APPEND_FEATURE(wideLines)
-            DD_APPEND_FEATURE(largePoints)
-            DD_APPEND_FEATURE(alphaToOne)
-            DD_APPEND_FEATURE(multiViewport)
-            DD_APPEND_FEATURE(samplerAnisotropy)
-            DD_APPEND_FEATURE(textureCompressionETC2)
-            DD_APPEND_FEATURE(textureCompressionASTC_LDR)
-            DD_APPEND_FEATURE(textureCompressionBC)
-            DD_APPEND_FEATURE(occlusionQueryPrecise)
-            DD_APPEND_FEATURE(pipelineStatisticsQuery)
-            DD_APPEND_FEATURE(vertexPipelineStoresAndAtomics)
-            DD_APPEND_FEATURE(fragmentStoresAndAtomics)
-            DD_APPEND_FEATURE(shaderTessellationAndGeometryPointSize)
-            DD_APPEND_FEATURE(shaderImageGatherExtended)
-            DD_APPEND_FEATURE(shaderStorageImageExtendedFormats)
-            DD_APPEND_FEATURE(shaderStorageImageMultisample)
-            DD_APPEND_FEATURE(shaderStorageImageReadWithoutFormat)
-            DD_APPEND_FEATURE(shaderStorageImageWriteWithoutFormat)
-            DD_APPEND_FEATURE(shaderUniformBufferArrayDynamicIndexing)
-            DD_APPEND_FEATURE(shaderSampledImageArrayDynamicIndexing)
-            DD_APPEND_FEATURE(shaderStorageBufferArrayDynamicIndexing)
-            DD_APPEND_FEATURE(shaderStorageImageArrayDynamicIndexing)
-            DD_APPEND_FEATURE(shaderClipDistance)
-            DD_APPEND_FEATURE(shaderCullDistance)
-            DD_APPEND_FEATURE(shaderFloat64)
-            DD_APPEND_FEATURE(shaderInt64)
-            DD_APPEND_FEATURE(shaderInt16)
-            DD_APPEND_FEATURE(shaderResourceResidency)
-            DD_APPEND_FEATURE(shaderResourceMinLod)
-            DD_APPEND_FEATURE(sparseBinding)
-            DD_APPEND_FEATURE(sparseResidencyBuffer)
-            DD_APPEND_FEATURE(sparseResidencyImage2D)
-            DD_APPEND_FEATURE(sparseResidencyImage3D)
-            DD_APPEND_FEATURE(sparseResidency2Samples)
-            DD_APPEND_FEATURE(sparseResidency4Samples)
-            DD_APPEND_FEATURE(sparseResidency8Samples)
-            DD_APPEND_FEATURE(sparseResidency16Samples)
-            DD_APPEND_FEATURE(sparseResidencyAliased)
-            DD_APPEND_FEATURE(variableMultisampleRate)
-            DD_APPEND_FEATURE(inheritedQueries)
-        }
-        if (info.support_VK_KHR_8bit_storage())
-        {
-            const VkPhysicalDevice8BitStorageFeaturesKHR& features = info.query8BitStorageFeatures();
-            DD_APPEND_FEATURE(storageBuffer8BitAccess)
-            DD_APPEND_FEATURE(uniformAndStorageBuffer8BitAccess)
-            DD_APPEND_FEATURE(storagePushConstant8)
-        }
-        if (info.support_VK_KHR_16bit_storage())
-        {
-            const VkPhysicalDevice16BitStorageFeaturesKHR& features = info.query16BitStorageFeatures();
-            DD_APPEND_FEATURE(storageBuffer16BitAccess)
-            DD_APPEND_FEATURE(uniformAndStorageBuffer16BitAccess)
-            DD_APPEND_FEATURE(storagePushConstant16)
-            DD_APPEND_FEATURE(storageInputOutput16)
-        }
-        {
-            const VkPhysicalDeviceMaintenance4FeaturesKHR& features = info.queryMaintenance4Features();
-            DD_APPEND_FEATURE(maintenance4)
-        }
-        if (info.support_VK_KHR_robustness2() || info.support_VK_EXT_robustness2())
-        {
-            const VkPhysicalDeviceRobustness2FeaturesKHR& features = info.queryRobustness2Features();
-            DD_APPEND_FEATURE(robustBufferAccess2)
-            DD_APPEND_FEATURE(robustImageAccess2)
-            DD_APPEND_FEATURE(nullDescriptor)
-        }
-        if (info.support_VK_KHR_shader_float16_int8())
-        {
-            const VkPhysicalDeviceFloat16Int8FeaturesKHR& features = info.queryFloat16Int8Features();
-            DD_APPEND_FEATURE(shaderFloat16)
-            DD_APPEND_FEATURE(shaderInt8)
-        }
-        if (info.support_VK_KHR_sampler_ycbcr_conversion())
-        {
-            const VkPhysicalDeviceSamplerYcbcrConversionFeaturesKHR& features = info.querySamplerYcbcrConversionFeatures();
-            DD_APPEND_FEATURE(samplerYcbcrConversion)
-        }
-        if (info.support_VK_KHR_cooperative_matrix())
-        {
-            const VkPhysicalDeviceCooperativeMatrixFeaturesKHR& features = info.queryCooperativeMatrixFeatures();
-            DD_APPEND_FEATURE(cooperativeMatrix)
-            DD_APPEND_FEATURE(cooperativeMatrixRobustBufferAccess)
-        }
-        else if (info.support_VK_NV_cooperative_matrix())
-        {
-            const VkPhysicalDeviceCooperativeMatrixFeaturesNV& features = info.queryCooperativeMatrixFeaturesNV();
-            DD_APPEND_FEATURE(cooperativeMatrix)
-            DD_APPEND_FEATURE(cooperativeMatrixRobustBufferAccess)
-        }
-        if (info.support_VK_EXT_cooperative_matrix_maintenance1())
-        {
-            const VkPhysicalDeviceCooperativeMatrixMaintenance1FeaturesEXT& features = info.queryCooperativeMatrixMaintenance1Features();
-            DD_APPEND_FEATURE(cooperativeMatrixProperties2)
-            DD_APPEND_FEATURE(cooperativeMatrixReductions)
-            DD_APPEND_FEATURE(cooperativeMatrixConversions)
-            DD_APPEND_FEATURE(cooperativeMatrixPerElementOperations)
-            DD_APPEND_FEATURE(cooperativeMatrixGetCoordinate)
-        }
-        if (info.support_VK_NV_cooperative_matrix2())
-        {
-            const VkPhysicalDeviceCooperativeMatrix2FeaturesNV& features = info.queryCooperativeMatrix2FeaturesNV();
-            DD_APPEND_FEATURE(cooperativeMatrixWorkgroupScope)
-            DD_APPEND_FEATURE(cooperativeMatrixFlexibleDimensions)
-            if (!info.support_VK_EXT_cooperative_matrix_maintenance1())
-            {
-                DD_APPEND_FEATURE(cooperativeMatrixReductions)
-                DD_APPEND_FEATURE(cooperativeMatrixConversions)
-                DD_APPEND_FEATURE(cooperativeMatrixPerElementOperations)
-            }
-            DD_APPEND_FEATURE(cooperativeMatrixTensorAddressing)
-            DD_APPEND_FEATURE(cooperativeMatrixBlockLoads)
-        }
-        if (info.support_VK_NV_cooperative_vector())
-        {
-            const VkPhysicalDeviceCooperativeVectorFeaturesNV& features = info.queryCooperativeVectorFeaturesNV();
-            DD_APPEND_FEATURE(cooperativeVector)
-            DD_APPEND_FEATURE(cooperativeVectorTraining)
-        }
-        if (info.support_VK_QCOM_cooperative_matrix_conversion())
-        {
-            const VkPhysicalDeviceCooperativeMatrixConversionFeaturesQCOM& features = info.queryCooperativeMatrixConversionFeaturesQCOM();
-            DD_APPEND_FEATURE(cooperativeMatrixConversion)
-        }
-        if (info.support_VK_EXT_subgroup_size_control())
-        {
-            const VkPhysicalDeviceSubgroupSizeControlFeaturesEXT& features = info.querySubgroupSizeControlFeatures();
-            DD_APPEND_FEATURE(subgroupSizeControl)
-            DD_APPEND_FEATURE(computeFullSubgroups)
-        }
-        if (info.support_VK_KHR_shader_bfloat16())
-        {
-            const VkPhysicalDeviceShaderBfloat16FeaturesKHR& features = info.queryShaderBfloat16Features();
-            DD_APPEND_FEATURE(shaderBFloat16Type)
-            DD_APPEND_FEATURE(shaderBFloat16DotProduct)
-            DD_APPEND_FEATURE(shaderBFloat16CooperativeMatrix)
-        }
-        if (support_shader_expect_assume)
-        {
-            const VkPhysicalDeviceShaderExpectAssumeFeaturesKHR& features = info.queryShaderExpectAssumeFeatures();
-            DD_APPEND_FEATURE(shaderExpectAssume)
-        }
-        if (info.support_VK_EXT_shader_float8())
-        {
-            const VkPhysicalDeviceShaderFloat8FeaturesEXT& features = info.queryShaderFloat8Features();
-            DD_APPEND_FEATURE(shaderFloat8)
-            DD_APPEND_FEATURE(shaderFloat8CooperativeMatrix)
-        }
-        if (info.support_VK_EXT_shader_ocp_microscaling_types())
-        {
-            const VkPhysicalDeviceShaderOCPMicroscalingTypesFeaturesEXT& features = info.queryShaderOCPMicroscalingTypesFeatures();
-            DD_APPEND_FEATURE(shaderFloat4)
-            DD_APPEND_FEATURE(shaderFloat6)
-            DD_APPEND_FEATURE(shaderFloat8UnsignedE8M0)
-            DD_APPEND_FEATURE(shaderMXInt8)
-        }
-        if (info.support_VK_KHR_shader_float_controls2())
-        {
-            const VkPhysicalDeviceShaderFloatControls2FeaturesKHR& features = info.queryShaderFloatControls2Features();
-            DD_APPEND_FEATURE(shaderFloatControls2)
-        }
-        if (info.support_VK_KHR_shader_fma())
-        {
-            const VkPhysicalDeviceShaderFmaFeaturesKHR& features = info.queryShaderFmaFeatures();
-            DD_APPEND_FEATURE(shaderFmaFloat16)
-            DD_APPEND_FEATURE(shaderFmaFloat32)
-            DD_APPEND_FEATURE(shaderFmaFloat64)
-        }
-        if (info.support_VK_KHR_shader_integer_dot_product())
-        {
-            const VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR& features = info.queryShaderIntegerDotProductFeatures();
-            DD_APPEND_FEATURE(shaderIntegerDotProduct)
-        }
-        if (info.support_VK_EXT_shader_long_vector())
-        {
-            const VkPhysicalDeviceShaderLongVectorFeaturesEXT& features = info.queryShaderLongVectorFeatures();
-            DD_APPEND_FEATURE(longVector)
-        }
-        if (info.support_VK_EXT_shader_split_barrier())
-        {
-            const VkPhysicalDeviceShaderSplitBarrierFeaturesEXT& features = info.queryShaderSplitBarrierFeatures();
-            DD_APPEND_FEATURE(shaderSplitBarrier)
-        }
-        if (info.support_VK_KHR_shader_subgroup_extended_types())
-        {
-            const VkPhysicalDeviceShaderSubgroupExtendedTypesFeaturesKHR& features = info.queryShaderSubgroupExtendedTypesFeatures();
-            DD_APPEND_FEATURE(shaderSubgroupExtendedTypes)
-        }
-        if (info.support_VK_KHR_shader_subgroup_rotate())
-        {
-            const VkPhysicalDeviceShaderSubgroupRotateFeaturesKHR& features = info.queryShaderSubgroupRotateFeatures();
-            DD_APPEND_FEATURE(shaderSubgroupRotate)
-            DD_APPEND_FEATURE(shaderSubgroupRotateClustered)
-        }
-        if (info.support_VK_EXT_shader_atomic_float())
-        {
-            const VkPhysicalDeviceShaderAtomicFloatFeaturesEXT& features = info.queryShaderAtomicFloatFeatures();
-            DD_APPEND_FEATURE(shaderBufferFloat32Atomics)
-            DD_APPEND_FEATURE(shaderBufferFloat32AtomicAdd)
-            DD_APPEND_FEATURE(shaderBufferFloat64Atomics)
-            DD_APPEND_FEATURE(shaderBufferFloat64AtomicAdd)
-            DD_APPEND_FEATURE(shaderSharedFloat32Atomics)
-            DD_APPEND_FEATURE(shaderSharedFloat32AtomicAdd)
-            DD_APPEND_FEATURE(shaderSharedFloat64Atomics)
-            DD_APPEND_FEATURE(shaderSharedFloat64AtomicAdd)
-            DD_APPEND_FEATURE(shaderImageFloat32Atomics)
-            DD_APPEND_FEATURE(shaderImageFloat32AtomicAdd)
-            DD_APPEND_FEATURE(sparseImageFloat32Atomics)
-            DD_APPEND_FEATURE(sparseImageFloat32AtomicAdd)
-        }
-        if (info.support_VK_EXT_shader_atomic_float2())
-        {
-            const VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT& features = info.queryShaderAtomicFloat2Features();
-            DD_APPEND_FEATURE(shaderBufferFloat16Atomics)
-            DD_APPEND_FEATURE(shaderBufferFloat16AtomicAdd)
-            DD_APPEND_FEATURE(shaderBufferFloat16AtomicMinMax)
-            DD_APPEND_FEATURE(shaderBufferFloat32AtomicMinMax)
-            DD_APPEND_FEATURE(shaderBufferFloat64AtomicMinMax)
-            DD_APPEND_FEATURE(shaderSharedFloat16Atomics)
-            DD_APPEND_FEATURE(shaderSharedFloat16AtomicAdd)
-            DD_APPEND_FEATURE(shaderSharedFloat16AtomicMinMax)
-            DD_APPEND_FEATURE(shaderSharedFloat32AtomicMinMax)
-            DD_APPEND_FEATURE(shaderSharedFloat64AtomicMinMax)
-            DD_APPEND_FEATURE(shaderImageFloat32AtomicMinMax)
-            DD_APPEND_FEATURE(sparseImageFloat32AtomicMinMax)
-        }
-        if (info.support_VK_KHR_vulkan_memory_model())
-        {
-            const VkPhysicalDeviceVulkanMemoryModelFeaturesKHR& features = info.queryVulkanMemoryModelFeatures();
-            DD_APPEND_FEATURE(vulkanMemoryModel)
-            DD_APPEND_FEATURE(vulkanMemoryModelDeviceScope)
-            DD_APPEND_FEATURE(vulkanMemoryModelAvailabilityVisibilityChains)
-        }
-
-#undef DD_APPEND_FEATURE
-
-#define DD_APPEND_PROPERTY(X) device_defines.append(#X, properties.X);
-
-        // pull in device properties macros
-        {
-            const VkPhysicalDeviceProperties& properties = info.physicalDeviceProperties();
-            DD_APPEND_PROPERTY(apiVersion)
-            DD_APPEND_PROPERTY(driverVersion)
-            DD_APPEND_PROPERTY(vendorID)
-            DD_APPEND_PROPERTY(deviceID)
-            DD_APPEND_PROPERTY(deviceType)
-            // DD_APPEND_PROPERTY(deviceName)
-
-            // DD_APPEND_PROPERTY(pipelineCacheUUID)
-
-#define DD_APPEND_PROPERTY_LIMIT(X) device_defines.append(#X, properties.limits.X);
-#define DD_APPEND_PROPERTY_LIMIT_2(X)                       \
-    device_defines.append(#X "_0", properties.limits.X[0]); \
-    device_defines.append(#X "_1", properties.limits.X[1]);
-#define DD_APPEND_PROPERTY_LIMIT_3(X)                       \
-    device_defines.append(#X "_0", properties.limits.X[0]); \
-    device_defines.append(#X "_1", properties.limits.X[1]); \
-    device_defines.append(#X "_2", properties.limits.X[2]);
-
-            DD_APPEND_PROPERTY_LIMIT(maxImageDimension1D)
-            DD_APPEND_PROPERTY_LIMIT(maxImageDimension2D)
-            DD_APPEND_PROPERTY_LIMIT(maxImageDimension3D)
-            DD_APPEND_PROPERTY_LIMIT(maxImageDimensionCube)
-            DD_APPEND_PROPERTY_LIMIT(maxImageArrayLayers)
-            DD_APPEND_PROPERTY_LIMIT(maxTexelBufferElements)
-            DD_APPEND_PROPERTY_LIMIT(maxUniformBufferRange)
-            DD_APPEND_PROPERTY_LIMIT(maxStorageBufferRange)
-            DD_APPEND_PROPERTY_LIMIT(maxPushConstantsSize)
-            DD_APPEND_PROPERTY_LIMIT(maxMemoryAllocationCount)
-            DD_APPEND_PROPERTY_LIMIT(maxSamplerAllocationCount)
-            DD_APPEND_PROPERTY_LIMIT(bufferImageGranularity)
-            DD_APPEND_PROPERTY_LIMIT(sparseAddressSpaceSize)
-            DD_APPEND_PROPERTY_LIMIT(maxBoundDescriptorSets)
-            DD_APPEND_PROPERTY_LIMIT(maxPerStageDescriptorSamplers)
-            DD_APPEND_PROPERTY_LIMIT(maxPerStageDescriptorUniformBuffers)
-            DD_APPEND_PROPERTY_LIMIT(maxPerStageDescriptorStorageBuffers)
-            DD_APPEND_PROPERTY_LIMIT(maxPerStageDescriptorSampledImages)
-            DD_APPEND_PROPERTY_LIMIT(maxPerStageDescriptorStorageImages)
-            DD_APPEND_PROPERTY_LIMIT(maxPerStageDescriptorInputAttachments)
-            DD_APPEND_PROPERTY_LIMIT(maxPerStageResources)
-            DD_APPEND_PROPERTY_LIMIT(maxDescriptorSetSamplers)
-            DD_APPEND_PROPERTY_LIMIT(maxDescriptorSetUniformBuffers)
-            DD_APPEND_PROPERTY_LIMIT(maxDescriptorSetUniformBuffersDynamic)
-            DD_APPEND_PROPERTY_LIMIT(maxDescriptorSetStorageBuffers)
-            DD_APPEND_PROPERTY_LIMIT(maxDescriptorSetStorageBuffersDynamic)
-            DD_APPEND_PROPERTY_LIMIT(maxDescriptorSetSampledImages)
-            DD_APPEND_PROPERTY_LIMIT(maxDescriptorSetStorageImages)
-            DD_APPEND_PROPERTY_LIMIT(maxDescriptorSetInputAttachments)
-            DD_APPEND_PROPERTY_LIMIT(maxVertexInputAttributes)
-            DD_APPEND_PROPERTY_LIMIT(maxVertexInputBindings)
-            DD_APPEND_PROPERTY_LIMIT(maxVertexInputAttributeOffset)
-            DD_APPEND_PROPERTY_LIMIT(maxVertexInputBindingStride)
-            DD_APPEND_PROPERTY_LIMIT(maxVertexOutputComponents)
-            DD_APPEND_PROPERTY_LIMIT(maxTessellationGenerationLevel)
-            DD_APPEND_PROPERTY_LIMIT(maxTessellationPatchSize)
-            DD_APPEND_PROPERTY_LIMIT(maxTessellationControlPerVertexInputComponents)
-            DD_APPEND_PROPERTY_LIMIT(maxTessellationControlPerVertexOutputComponents)
-            DD_APPEND_PROPERTY_LIMIT(maxTessellationControlPerPatchOutputComponents)
-            DD_APPEND_PROPERTY_LIMIT(maxTessellationControlTotalOutputComponents)
-            DD_APPEND_PROPERTY_LIMIT(maxTessellationEvaluationInputComponents)
-            DD_APPEND_PROPERTY_LIMIT(maxTessellationEvaluationOutputComponents)
-            DD_APPEND_PROPERTY_LIMIT(maxGeometryShaderInvocations)
-            DD_APPEND_PROPERTY_LIMIT(maxGeometryInputComponents)
-            DD_APPEND_PROPERTY_LIMIT(maxGeometryOutputComponents)
-            DD_APPEND_PROPERTY_LIMIT(maxGeometryOutputVertices)
-            DD_APPEND_PROPERTY_LIMIT(maxGeometryTotalOutputComponents)
-            DD_APPEND_PROPERTY_LIMIT(maxFragmentInputComponents)
-            DD_APPEND_PROPERTY_LIMIT(maxFragmentOutputAttachments)
-            DD_APPEND_PROPERTY_LIMIT(maxFragmentDualSrcAttachments)
-            DD_APPEND_PROPERTY_LIMIT(maxFragmentCombinedOutputResources)
-            DD_APPEND_PROPERTY_LIMIT(maxComputeSharedMemorySize)
-            DD_APPEND_PROPERTY_LIMIT_3(maxComputeWorkGroupCount)
-            DD_APPEND_PROPERTY_LIMIT(maxComputeWorkGroupInvocations)
-            DD_APPEND_PROPERTY_LIMIT_3(maxComputeWorkGroupSize)
-            DD_APPEND_PROPERTY_LIMIT(subPixelPrecisionBits)
-            DD_APPEND_PROPERTY_LIMIT(subTexelPrecisionBits)
-            DD_APPEND_PROPERTY_LIMIT(mipmapPrecisionBits)
-            DD_APPEND_PROPERTY_LIMIT(maxDrawIndexedIndexValue)
-            DD_APPEND_PROPERTY_LIMIT(maxDrawIndirectCount)
-            DD_APPEND_PROPERTY_LIMIT(maxSamplerLodBias)
-            DD_APPEND_PROPERTY_LIMIT(maxSamplerAnisotropy)
-            DD_APPEND_PROPERTY_LIMIT(maxViewports)
-            DD_APPEND_PROPERTY_LIMIT_2(maxViewportDimensions)
-            DD_APPEND_PROPERTY_LIMIT_2(viewportBoundsRange)
-            DD_APPEND_PROPERTY_LIMIT(viewportSubPixelBits)
-            device_defines.append("minMemoryMapAlignment", (uint32_t)properties.limits.minMemoryMapAlignment);
-            DD_APPEND_PROPERTY_LIMIT(minTexelBufferOffsetAlignment)
-            DD_APPEND_PROPERTY_LIMIT(minUniformBufferOffsetAlignment)
-            DD_APPEND_PROPERTY_LIMIT(minStorageBufferOffsetAlignment)
-            DD_APPEND_PROPERTY_LIMIT(minTexelOffset)
-            DD_APPEND_PROPERTY_LIMIT(maxTexelOffset)
-            DD_APPEND_PROPERTY_LIMIT(minTexelGatherOffset)
-            DD_APPEND_PROPERTY_LIMIT(maxTexelGatherOffset)
-            DD_APPEND_PROPERTY_LIMIT(minInterpolationOffset)
-            DD_APPEND_PROPERTY_LIMIT(maxInterpolationOffset)
-            DD_APPEND_PROPERTY_LIMIT(subPixelInterpolationOffsetBits)
-            DD_APPEND_PROPERTY_LIMIT(maxFramebufferWidth)
-            DD_APPEND_PROPERTY_LIMIT(maxFramebufferHeight)
-            DD_APPEND_PROPERTY_LIMIT(maxFramebufferLayers)
-            DD_APPEND_PROPERTY_LIMIT(framebufferColorSampleCounts)
-            DD_APPEND_PROPERTY_LIMIT(framebufferDepthSampleCounts)
-            DD_APPEND_PROPERTY_LIMIT(framebufferStencilSampleCounts)
-            DD_APPEND_PROPERTY_LIMIT(framebufferNoAttachmentsSampleCounts)
-            DD_APPEND_PROPERTY_LIMIT(maxColorAttachments)
-            DD_APPEND_PROPERTY_LIMIT(sampledImageColorSampleCounts)
-            DD_APPEND_PROPERTY_LIMIT(sampledImageIntegerSampleCounts)
-            DD_APPEND_PROPERTY_LIMIT(sampledImageDepthSampleCounts)
-            DD_APPEND_PROPERTY_LIMIT(sampledImageStencilSampleCounts)
-            DD_APPEND_PROPERTY_LIMIT(storageImageSampleCounts)
-            DD_APPEND_PROPERTY_LIMIT(maxSampleMaskWords)
-            DD_APPEND_PROPERTY_LIMIT(timestampComputeAndGraphics)
-            DD_APPEND_PROPERTY_LIMIT(timestampPeriod)
-            DD_APPEND_PROPERTY_LIMIT(maxClipDistances)
-            DD_APPEND_PROPERTY_LIMIT(maxCullDistances)
-            DD_APPEND_PROPERTY_LIMIT(maxCombinedClipAndCullDistances)
-            DD_APPEND_PROPERTY_LIMIT(discreteQueuePriorities)
-            DD_APPEND_PROPERTY_LIMIT_2(pointSizeRange)
-            DD_APPEND_PROPERTY_LIMIT_2(lineWidthRange)
-            DD_APPEND_PROPERTY_LIMIT(pointSizeGranularity)
-            DD_APPEND_PROPERTY_LIMIT(lineWidthGranularity)
-            DD_APPEND_PROPERTY_LIMIT(strictLines)
-            DD_APPEND_PROPERTY_LIMIT(standardSampleLocations)
-            DD_APPEND_PROPERTY_LIMIT(optimalBufferCopyOffsetAlignment)
-            DD_APPEND_PROPERTY_LIMIT(optimalBufferCopyRowPitchAlignment)
-            DD_APPEND_PROPERTY_LIMIT(nonCoherentAtomSize)
-
-#undef DD_APPEND_PROPERTY_LIMIT
-#undef DD_APPEND_PROPERTY_LIMIT_2
-#undef DD_APPEND_PROPERTY_LIMIT_3
-
-#define DD_APPEND_PROPERTY_SPARSE(X) device_defines.append(#X, properties.sparseProperties.X);
-
-            DD_APPEND_PROPERTY_SPARSE(residencyStandard2DBlockShape)
-            DD_APPEND_PROPERTY_SPARSE(residencyStandard2DMultisampleBlockShape)
-            DD_APPEND_PROPERTY_SPARSE(residencyStandard3DBlockShape)
-            DD_APPEND_PROPERTY_SPARSE(residencyAlignedMipSize)
-            DD_APPEND_PROPERTY_SPARSE(residencyNonResidentStrict)
-
-#undef DD_APPEND_PROPERTY_SPARSE
-        }
-        {
-            const VkPhysicalDeviceSubgroupProperties& properties = info.querySubgroupProperties();
-            DD_APPEND_PROPERTY(subgroupSize)
-            DD_APPEND_PROPERTY(supportedStages)
-            DD_APPEND_PROPERTY(supportedOperations)
-            DD_APPEND_PROPERTY(quadOperationsInAllStages)
-
-            // append subgroup ops
-            device_defines.append("subgroup_basic", (properties.supportedOperations & VK_SUBGROUP_FEATURE_BASIC_BIT) ? 1 : 0);
-            device_defines.append("subgroup_vote", (properties.supportedOperations & VK_SUBGROUP_FEATURE_VOTE_BIT) ? 1 : 0);
-            device_defines.append("subgroup_arithmetic", (properties.supportedOperations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) ? 1 : 0);
-            device_defines.append("subgroup_ballot", (properties.supportedOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT) ? 1 : 0);
-            device_defines.append("subgroup_shuffle", (properties.supportedOperations & VK_SUBGROUP_FEATURE_SHUFFLE_BIT) ? 1 : 0);
-            device_defines.append("subgroup_shuffle_relative", (properties.supportedOperations & VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT) ? 1 : 0);
-            device_defines.append("subgroup_clustered", (properties.supportedOperations & VK_SUBGROUP_FEATURE_CLUSTERED_BIT) ? 1 : 0);
-            device_defines.append("subgroup_quad", (properties.supportedOperations & VK_SUBGROUP_FEATURE_QUAD_BIT) ? 1 : 0);
-            device_defines.append("subgroup_rotate", (properties.supportedOperations & VK_SUBGROUP_FEATURE_ROTATE_BIT) ? 1 : 0);
-            device_defines.append("subgroup_rotate_relative", (properties.supportedOperations & VK_SUBGROUP_FEATURE_ROTATE_CLUSTERED_BIT) ? 1 : 0);
-            device_defines.append("subgroup_partitioned", (properties.supportedOperations & VK_SUBGROUP_FEATURE_PARTITIONED_BIT_EXT) ? 1 : 0);
-        }
-        if (info.support_VK_NV_cooperative_matrix2())
-        {
-            const VkPhysicalDeviceCooperativeMatrix2PropertiesNV& properties = info.queryCooperativeMatrix2PropertiesNV();
-            DD_APPEND_PROPERTY(cooperativeMatrixWorkgroupScopeMaxWorkgroupSize)
-            DD_APPEND_PROPERTY(cooperativeMatrixFlexibleDimensionsMaxDimension)
-            DD_APPEND_PROPERTY(cooperativeMatrixWorkgroupScopeReservedSharedMemory)
-        }
-        if (info.support_VK_NV_cooperative_vector())
-        {
-            const VkPhysicalDeviceCooperativeVectorPropertiesNV& properties = info.queryCooperativeVectorPropertiesNV();
-            DD_APPEND_PROPERTY(cooperativeVectorSupportedStages)
-            DD_APPEND_PROPERTY(cooperativeVectorTrainingFloat16Accumulation)
-            DD_APPEND_PROPERTY(cooperativeVectorTrainingFloat32Accumulation)
-            DD_APPEND_PROPERTY(maxCooperativeVectorComponents)
-        }
-        if (info.support_VK_KHR_driver_properties())
-        {
-            const VkPhysicalDeviceDriverPropertiesKHR& properties = info.queryDriverProperties();
-            DD_APPEND_PROPERTY(driverID)
-            // DD_APPEND_PROPERTY(driverName)
-            // DD_APPEND_PROPERTY(driverInfo)
-            device_defines.append("conformanceVersion_major", properties.conformanceVersion.major);
-            device_defines.append("conformanceVersion_minor", properties.conformanceVersion.minor);
-            device_defines.append("conformanceVersion_subminor", properties.conformanceVersion.subminor);
-            device_defines.append("conformanceVersion_patch", properties.conformanceVersion.patch);
-        }
-        if (info.support_VK_KHR_robustness2() || info.support_VK_EXT_robustness2())
-        {
-            const VkPhysicalDeviceRobustness2PropertiesKHR& properties = info.queryRobustness2Properties();
-            DD_APPEND_PROPERTY(robustStorageBufferAccessSizeAlignment)
-            DD_APPEND_PROPERTY(robustUniformBufferAccessSizeAlignment)
-        }
-        if (info.support_VK_KHR_shader_integer_dot_product())
-        {
-            const VkPhysicalDeviceShaderIntegerDotProductProperties& properties = info.queryShaderIntegerDotProductProperties();
-            DD_APPEND_PROPERTY(integerDotProduct8BitUnsignedAccelerated)
-            DD_APPEND_PROPERTY(integerDotProduct8BitSignedAccelerated)
-            DD_APPEND_PROPERTY(integerDotProduct8BitMixedSignednessAccelerated)
-            DD_APPEND_PROPERTY(integerDotProduct4x8BitPackedUnsignedAccelerated)
-            DD_APPEND_PROPERTY(integerDotProduct4x8BitPackedSignedAccelerated)
-            DD_APPEND_PROPERTY(integerDotProduct4x8BitPackedMixedSignednessAccelerated)
-            DD_APPEND_PROPERTY(integerDotProduct16BitUnsignedAccelerated)
-            DD_APPEND_PROPERTY(integerDotProduct16BitSignedAccelerated)
-            DD_APPEND_PROPERTY(integerDotProduct16BitMixedSignednessAccelerated)
-            DD_APPEND_PROPERTY(integerDotProduct32BitUnsignedAccelerated)
-            DD_APPEND_PROPERTY(integerDotProduct32BitSignedAccelerated)
-            DD_APPEND_PROPERTY(integerDotProduct32BitMixedSignednessAccelerated)
-            DD_APPEND_PROPERTY(integerDotProduct64BitUnsignedAccelerated)
-            DD_APPEND_PROPERTY(integerDotProduct64BitSignedAccelerated)
-            DD_APPEND_PROPERTY(integerDotProduct64BitMixedSignednessAccelerated)
-            DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating8BitUnsignedAccelerated)
-            DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating8BitSignedAccelerated)
-            DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating8BitMixedSignednessAccelerated)
-            DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating4x8BitPackedUnsignedAccelerated)
-            DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating4x8BitPackedSignedAccelerated)
-            DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating4x8BitPackedMixedSignednessAccelerated)
-            DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating16BitUnsignedAccelerated)
-            DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating16BitSignedAccelerated)
-            DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating16BitMixedSignednessAccelerated)
-            DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating32BitUnsignedAccelerated)
-            DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating32BitSignedAccelerated)
-            DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating32BitMixedSignednessAccelerated)
-            DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating64BitUnsignedAccelerated)
-            DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating64BitSignedAccelerated)
-            DD_APPEND_PROPERTY(integerDotProductAccumulatingSaturating64BitMixedSignednessAccelerated)
-        }
-        if (info.support_VK_EXT_shader_long_vector())
-        {
-            const VkPhysicalDeviceShaderLongVectorPropertiesEXT& properties = info.queryShaderLongVectorProperties();
-            DD_APPEND_PROPERTY(maxVectorComponents)
-        }
-        if (info.support_VK_EXT_shader_split_barrier())
-        {
-            const VkPhysicalDeviceShaderSplitBarrierPropertiesEXT& properties = info.queryShaderSplitBarrierProperties();
-            DD_APPEND_PROPERTY(splitBarrierReservedSharedMemory)
-        }
-        if (info.support_VK_EXT_subgroup_size_control())
-        {
-            const VkPhysicalDeviceSubgroupSizeControlPropertiesEXT& properties = info.querySubgroupSizeControlProperties();
-            DD_APPEND_PROPERTY(minSubgroupSize)
-            DD_APPEND_PROPERTY(maxSubgroupSize)
-            DD_APPEND_PROPERTY(maxComputeWorkgroupSubgroups)
-            DD_APPEND_PROPERTY(requiredSubgroupSizeStages)
-        }
-
-#if ENABLE_VALIDATION_LAYER
-        if (info.support_VK_KHR_shader_non_semantic_info())
-        {
-            device_defines.append("enable_validation_layer", VK_TRUE);
-        }
-#endif
-
-#undef DD_APPEND_PROPERTY
-    }
 
     std::string define_macro_data;
 
@@ -6922,50 +7007,7 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
             define_macro_data += std::string("#define ") + key + " " + defstr + "\n";
         }
     }
-    for (size_t i = 0; i < device_defines.definitions.size(); i++)
-    {
-        const char* key = device_defines.definitions[i].first;
-        const DefinitionCollector::typed_value& def = device_defines.definitions[i].second;
-
-        if (def.type == 0)
-        {
-            define_macro_data += std::string("#define ncnn_") + key + " \"" + def.s + "\"\n";
-        }
-        else
-        {
-            char defstr[256];
-            if (def.type == 1)
-            {
-                sprintf(defstr, "%u", def.u8);
-            }
-            if (def.type == 2)
-            {
-                sprintf(defstr, "%u", def.u32);
-            }
-            if (def.type == 3)
-            {
-                sprintf(defstr, "%d", def.i32);
-            }
-            if (def.type == 4)
-            {
-                if (support_shader_int64)
-                {
-                    sprintf(defstr, "%luull", def.u64);
-                }
-                else
-                {
-                    uint32_t u32 = def.u64 > UINT_MAX ? UINT_MAX : (uint32_t)def.u64;
-                    sprintf(defstr, "%u", u32);
-                }
-            }
-            if (def.type == 5)
-            {
-                sprintf(defstr, "%e", def.f32);
-            }
-
-            define_macro_data += std::string("#define ncnn_") + key + " " + defstr + "\n";
-        }
-    }
+    define_macro_data += get_device_macro_string(info, support_shader_int64);
 
     // enable extensions
     std::string custom_exts;
@@ -7175,7 +7217,46 @@ int compile_spirv_module(const char* comp_data, int comp_data_size, const Option
     return compile_success ? 0 : -1;
 }
 
+static const GpuInfo& resolve_compile_gpu_info(const Option& opt, const VulkanDevice* vkdev)
+{
+    if (vkdev)
+        return vkdev->info;
+
+    int device_index = opt.vulkan_device_index;
+    if (device_index < 0 || device_index >= get_gpu_count())
+        device_index = get_default_gpu_index();
+
+    return get_gpu_info(device_index);
+}
+
+int compile_spirv_module(const char* comp_string, const Option& opt, std::vector<uint32_t>& spirv)
+{
+    return compile_spirv_module(comp_string, opt, spirv, (const VulkanDevice*)0);
+}
+
+int compile_spirv_module(const char* comp_string, const Option& opt, std::vector<uint32_t>& spirv, const VulkanDevice* vkdev)
+{
+    // -1 for omitting the tail '\0'
+    int length = strlen(comp_string) - 1;
+    return compile_spirv_module(comp_string, length, opt, spirv, vkdev);
+}
+
+int compile_spirv_module(const char* comp_data, int comp_data_size, const Option& opt, std::vector<uint32_t>& spirv)
+{
+    return compile_spirv_module(comp_data, comp_data_size, opt, spirv, (const VulkanDevice*)0);
+}
+
+int compile_spirv_module(const char* comp_data, int comp_data_size, const Option& opt, std::vector<uint32_t>& spirv, const VulkanDevice* vkdev)
+{
+    return compile_spirv_module_for_info(comp_data, comp_data_size, opt, spirv, resolve_compile_gpu_info(opt, vkdev));
+}
+
 int compile_spirv_module(int shader_type_index, const Option& opt, std::vector<uint32_t>& spirv)
+{
+    return compile_spirv_module(shader_type_index, opt, spirv, (const VulkanDevice*)0);
+}
+
+int compile_spirv_module(int shader_type_index, const Option& opt, std::vector<uint32_t>& spirv, const VulkanDevice* vkdev)
 {
     if (shader_type_index < 0 || shader_type_index >= layer_shader_registry_entry_count)
     {
@@ -7186,7 +7267,7 @@ int compile_spirv_module(int shader_type_index, const Option& opt, std::vector<u
     const char* comp_data = layer_shader_registry[shader_type_index].comp_data;
     int comp_data_size = layer_shader_registry[shader_type_index].comp_data_size;
 
-    return compile_spirv_module(comp_data, comp_data_size, opt, spirv);
+    return compile_spirv_module(comp_data, comp_data_size, opt, spirv, vkdev);
 }
 
 int resolve_shader_info(const uint32_t* spv_data, size_t spv_data_size, ShaderInfo& shader_info)
