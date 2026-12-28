@@ -120,9 +120,12 @@ int GatedDeltaRule_arm::forward(const std::vector<Mat>& bottom_blobs, std::vecto
         const int threads = std::min(opt.num_threads, heads);
         Mat qk(2 * width + 2, query.h, threads, (size_t)4u, opt.workspace_allocator);
         const bool decode = initial && save_state && query.h == 1 && value.w % 32 == 0;
+        // Reuse each q/k row across two 16-column updates in prefill.
+        // Limit the wider fp32 state tile to 16 KiB per worker.
+        const int tile_width = query.h >= 16 && value.w % 32 == 0 && width <= 128 ? 32 : 16;
         Mat tiles;
         if (!decode)
-            tiles.create(16, width, threads, (size_t)4u, opt.workspace_allocator);
+            tiles.create(tile_width, width, threads, (size_t)4u, opt.workspace_allocator);
         if (qk.empty() || (!decode && tiles.empty()))
             return -100;
 
@@ -176,10 +179,10 @@ int GatedDeltaRule_arm::forward(const std::vector<Mat>& bottom_blobs, std::vecto
             }
 
             Mat tile = tiles.channel(get_omp_thread_num());
-            for (int j = 0; j < value.w; j += 16)
+            for (int j = 0; j < value.w; j += tile_width)
             {
-                const int n = std::min(16, value.w - j);
-                if (!initial || n != 16)
+                const int n = std::min(tile_width, value.w - j);
+                if (!initial || n != tile_width)
                     tile.fill(0.f);
                 if (initial)
                 {
@@ -187,8 +190,8 @@ int GatedDeltaRule_arm::forward(const std::vector<Mat>& bottom_blobs, std::vecto
                         load_half(prev.row<__fp16>(i) + j, tile.row(i), n);
                 }
 
-                float x[16] = {0.f};
-                float out[16];
+                float x[32] = {0.f};
+                float out[32];
                 for (int t = 0; t < query.h; t++)
                 {
                     const float* qp = rows.row(t);

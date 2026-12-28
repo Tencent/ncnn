@@ -129,10 +129,12 @@ static int test_fp16(ncnn::Layer* op, ncnn::Option opt)
 
     opt.use_fp16_storage = true;
     opt.use_fp16_arithmetic = false;
-    for (int i = 0; i < 2; i++)
+    // Streaming decode, partial prefill tile, and two full prefill tiles.
+    const int widths[] = {64, 17, 64};
+    const int lengths[] = {1, 65, 16};
+    for (int i = 0; i < 3; i++)
     {
-        // Exercise the streaming decode and a partial tile in prefill.
-        std::vector<ncnn::Mat> a = make_inputs(32, i == 0 ? 64 : 17, 2, 4, i == 0 ? 1 : 65, true);
+        std::vector<ncnn::Mat> a = make_inputs(32, widths[i], 2, 4, lengths[i], true);
         std::vector<ncnn::Mat> half(a.size());
         for (size_t j = 0; j < a.size(); j++)
         {
@@ -201,6 +203,7 @@ int main()
            || test_gateddeltarule(7, 16, 2, 6, 17, false, 2, 1)
            || test_gateddeltarule(16, 32, 2, 2, 9, true, 1, 0)
            || test_gateddeltarule(32, 48, 2, 4, 65, true, 2, 1)
+           || test_gateddeltarule(128, 128, 2, 4, 32, false, 2, 1)
            || test_gateddeltarule(128, 128, 2, 4, 1, true, 2, 1)
            || test_layer_oom("GatedDeltaRule", pd, std::vector<ncnn::Mat>(), make_inputs(8, 16, 1, 2, 2, false), 1)
            || test_layer_oom("GatedDeltaRule", pd, std::vector<ncnn::Mat>(), make_inputs(8, 16, 1, 2, 2, true), 2);
