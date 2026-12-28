@@ -25,6 +25,7 @@
 #include "pass_ncnn/eliminate_output.h"
 #include "pass_ncnn/expand_expression.h"
 #include "pass_ncnn/fuse_convert_shufflechannel_slice.h"
+#include "pass_ncnn/fuse_convert_gated_delta_rule.h"
 #include "pass_ncnn/fuse_convert_rotaryembed.h"
 #include "pass_ncnn/fuse_convert_swiglu.h"
 #include "pass_ncnn/fuse_spectrogram.h"
@@ -88,6 +89,7 @@ void pass_ncnn(Graph& g, const std::vector<std::string>& module_operators)
 
     attribute_unpooling(g);
 
+    ncnn::fuse_convert_gated_delta_rule(g);
     ncnn::fuse_convert_rotaryembed(g);
 
     ncnn::expand_expression(g);

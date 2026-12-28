@@ -55,6 +55,7 @@ static bool is_known_operator_with_batch_index_0(const Operator* op)
         "F.upsample_bilinear",
         "F.upsample_nearest",
         "F.upsample",
+        "GatedDeltaRule",
 
         "torch.bmm",
         "torch.istft",
@@ -1387,6 +1388,15 @@ void solve_batch_index(Graph& graph)
         if (is_known_operator_with_batch_index_0(op))
         {
             const int batch_index = get_known_operator_batch_index(op);
+
+            if (op->type == "GatedDeltaRule")
+            {
+                for (Operand* r : op->inputs)
+                    r->params["__batch_index"] = batch_index;
+                for (Operand* r : op->outputs)
+                    r->params["__batch_index"] = batch_index;
+                continue;
+            }
 
             if (op->type == std::string("F.grid_sample"))
             {
