@@ -338,3 +338,15 @@ ex.extract(cache_output_index, cache, 1);
 Independent sessions and beam-search branches need independent cache allocations. A shallow `Mat` copy is not an independent cache snapshot.
 
 For Vulkan, use a session-owned `VkAllocator`, call `set_kvcache_vkallocator()`, and keep cache handles as `VkMat` across extractors. The cache allocator must be different from the blob allocator. Blob, workspace, staging, and cache allocators retain their usual independent lifetimes.
+
+`VkBlobAllocator` uses sparse buffers by default for SDPA and MultiHeadAttention KV caches on supported devices. It reserves virtual space per head and binds physical pages as the cache grows.
+
+```cpp
+ncnn::VkBlobAllocator kv_pool(vkdev);  // once per session
+// kv_pool.set_sparse_kvcache(false);  // optional, before first use
+ex.set_kvcache_vkallocator(&kv_pool);  // on each extractor
+```
+
+Sparse buffers require `sparseBinding`, `sparseResidencyBuffer`, a compute queue with sparse binding, and unpacked 16-bit or 32-bit elements with a page-aligned head stride. Without a hint the pool tries 32768, 16384, then 8192 rows per head. It falls back to ordinary buffers if initial allocation is unsuitable or the cache outgrows its reservation.
+
+Check extraction and submission results for errors during sparse growth. The pool retains pages for reuse. Serialize access and call `clear()` only after releasing all views and completing all commands that use the pool.

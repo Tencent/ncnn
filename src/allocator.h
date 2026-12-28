@@ -235,6 +235,7 @@ public:
     // 1 = host buffer
     // 2 = cpu memory
     // 3 = file mapping
+    // 4 = sparse device buffer
     int storage_type;
 };
 
@@ -298,6 +299,12 @@ public:
     // ~30x slower than cached, so downloads must not memcpy out of it.
     bool cached;
 
+private:
+    // Only VkBlobAllocator can enable sparse KV, including builds without RTTI.
+    friend class VkBlobAllocator;
+    friend class VkSparseKVCache;
+    bool use_sparse_kvcache;
+
 protected:
     VkBuffer create_buffer(size_t size, VkBufferUsageFlags usage);
     VkBuffer create_import_host_buffer(size_t size, VkBufferUsageFlags usage);
@@ -316,6 +323,9 @@ public:
     explicit VkBlobAllocator(const VulkanDevice* vkdev, size_t preferred_block_size = 16 * 1024 * 1024); // 16M
     virtual ~VkBlobAllocator();
 
+    // Configure the dedicated KV pool before first use. Enabled when supported.
+    void set_sparse_kvcache(bool enable);
+
 public:
     // release all budgets immediately
     virtual void clear();
@@ -330,8 +340,17 @@ private:
     VkBlobAllocator& operator=(const VkBlobAllocator&);
 
 private:
+    friend class VkSparseKVCache;
     VkBlobAllocatorPrivate* const d;
 };
+
+// Internal helpers for the Vulkan KV pool
+class VkMat;
+class Option;
+struct VkSparseBuffer;
+int prepare_sparse_kvcache(const VkMat& cache, VkMat& out, int length, int heads, int width, size_t elemsize, int elempack, const Option& opt);
+void record_sparse_binding(const VkBufferMemory* ptr, std::vector<VkSparseBuffer*>& pending);
+int submit_sparse_bindings(const VulkanDevice* vkdev, VkFence fence, std::vector<VkSparseBuffer*>& pending);
 
 class VkWeightAllocatorPrivate;
 class NCNN_EXPORT VkWeightAllocator : public VkAllocator

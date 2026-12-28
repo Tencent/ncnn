@@ -146,7 +146,7 @@ static int test_multiheadattention_kvcache_allocator()
 }
 
 #if NCNN_VULKAN
-static int test_multiheadattention_vulkan_kvcache_allocator()
+static int test_multiheadattention_vulkan_kvcache_allocator(bool use_sparse_kvcache)
 {
     ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
     if (!vkdev)
@@ -177,6 +177,7 @@ static int test_multiheadattention_vulkan_kvcache_allocator()
 
     ncnn::VkBlobAllocator blob_vkallocator(vkdev);
     ncnn::VkBlobAllocator kvcache_vkallocator(vkdev);
+    kvcache_vkallocator.set_sparse_kvcache(use_sparse_kvcache);
     ncnn::VkStagingAllocator staging_vkallocator(vkdev);
     ncnn::VkWeightAllocator weight_vkallocator(vkdev);
     ncnn::VkWeightStagingAllocator weight_staging_vkallocator(vkdev);
@@ -279,7 +280,10 @@ static int test_multiheadattention_vulkan_kvcache_allocator()
         }
         if (i == 1)
         {
-            if (tops[1].data == key_data || tops[2].data == value_data)
+            // A sparse reservation keeps both views. The ordinary 16-row
+            // reservation has to grow on this append.
+            if ((tops[1].data == key_data) != (use_sparse_kvcache && bottoms[1].data->storage_type == 4)
+                    || (tops[2].data == value_data) != (use_sparse_kvcache && bottoms[2].data->storage_type == 4))
                 ret = -1;
 
             key_data = tops[1].data;
@@ -312,12 +316,16 @@ static int test_multiheadattention_vulkan_kvcache_allocator()
 
 int main()
 {
+#if NCNN_VULKAN && defined(_WIN32)
+    atexit(ncnn::destroy_gpu_instance);
+#endif
     SRAND(7767517);
 
     return 0
            || test_multiheadattention_kvcache_allocator()
 #if NCNN_VULKAN
-           || test_multiheadattention_vulkan_kvcache_allocator()
+           || test_multiheadattention_vulkan_kvcache_allocator(false)
+           || test_multiheadattention_vulkan_kvcache_allocator(true)
 #endif
            ;
 }
