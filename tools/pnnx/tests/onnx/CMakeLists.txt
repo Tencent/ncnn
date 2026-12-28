@@ -158,6 +158,7 @@ pnnx_onnx_add_test(swin_t)
 pnnx_onnx_add_test(vit_b_32)
 
 pnnx_onnx_add_test(onnx_fuse_channel_shuffle)
+pnnx_onnx_add_test(onnx_fuse_channel_shuffle_shape)
 pnnx_onnx_add_test(onnx_fuse_pixel_shuffle)
 pnnx_onnx_add_test(onnx_fuse_pixel_unshuffle)
 
