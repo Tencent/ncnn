@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <unordered_map>
 
 namespace pnnx {
 
@@ -69,9 +70,60 @@ static Operand* gate_input(Operand* r)
     return param(op, "dim0", 1) && param(op, "dim1", 2) ? op->inputs[0] : 0;
 }
 
+typedef std::unordered_map<Operator*, size_t> OperatorOrder;
+
+// The state update may precede the query projection. Place the fused layer
+// after all retained inputs and before either output is read. If the query
+// depends on the updated state, there is no such insertion point.
+static bool replace_delta_rule(Graph& graph, OperatorOrder& order, const std::vector<Operand*>& inputs, Operand* y, Operand* final_state)
+{
+    // Index the graph once, and only if a match reaches this point.
+    if (order.empty())
+    {
+        for (size_t i = 0; i < graph.ops.size(); i++)
+            order[graph.ops[i]] = i;
+    }
+
+    std::vector<Operand*> outputs = {y};
+    if (final_state)
+        outputs.push_back(final_state);
+
+    Operator* before = 0;
+    for (Operand* output : outputs)
+    {
+        for (Operator* reader : output->consumers)
+        {
+            if (!before || order.at(reader) < order.at(before))
+                before = reader;
+        }
+    }
+    if (!before)
+        return false;
+
+    for (Operand* input : inputs)
+    {
+        if (input == y || input == final_state || !input->producer || order.at(input->producer) >= order.at(before))
+            return false;
+    }
+
+    Operator* op = graph.new_operator_before("GatedDeltaRule", y->producer->name + "_gdr", before);
+    order[op] = order.at(before);
+    op->params["0"] = 1;
+    op->inputs = inputs;
+    for (Operand* input : inputs)
+        input->consumers.push_back(op);
+    op->outputs = outputs;
+    for (Operand* output : op->outputs)
+    {
+        output->producer->outputs.clear();
+        output->producer = op;
+    }
+    return true;
+}
+
 // Match the recurrent PyTorch fallback backwards, including all writebacks.
 // Only fuse a complete sequence with identical sources at every step.
-static bool fuse(Graph& graph, Operator* last)
+static bool fuse(Graph& graph, OperatorOrder& order, Operator* last)
 {
     if (last->type != "Tensor.slice_copy" || last->outputs.size() != 1)
         return false;
@@ -87,7 +139,6 @@ static bool fuse(Graph& graph, Operator* last)
 
     Operand* buffer = y;
     Operand* state = 0;
-    Operator* final_update = 0;
     Operand* final_state = 0;
     std::vector<Operand*> inputs;
     for (int t = len - 1; t >= 0; t--)
@@ -125,8 +176,6 @@ static bool fuse(Graph& graph, Operator* last)
         }
         if (!update)
             return false;
-        if (t == len - 1)
-            final_update = update;
 
         Operator* decay = expression(update->inputs[0], "mul(@0,@1)", 2);
         Operator* delta = expression(unsqueezed(update->inputs[2], -2), "mul(sub(@0,@1),@2)", 3);
@@ -192,30 +241,17 @@ static bool fuse(Graph& graph, Operator* last)
     }
 
     // Retain the q/k/v and output transposes. Gates already use (T,H).
-    Operator* op = graph.new_operator_before("GatedDeltaRule", last->name + "_gdr", final_update);
-    op->params["0"] = 1;
-    op->inputs = inputs;
-    for (Operand* input : inputs)
-        input->consumers.push_back(op);
-    op->outputs = {y};
-    if (final_state)
-    {
-        op->outputs.push_back(final_state);
-        final_update->outputs.clear();
-    }
-    for (Operand* output : op->outputs)
-        output->producer = op;
-    last->outputs.clear();
-    return true;
+    return replace_delta_rule(graph, order, inputs, y, final_state);
 }
 
 void fuse_convert_gated_delta_rule(Graph& graph)
 {
+    OperatorOrder order;
     const std::vector<Operator*> ops = graph.ops;
     bool changed = false;
     for (Operator* op : ops)
     {
-        if (fuse(graph, op))
+        if (fuse(graph, order, op))
             changed = true;
     }
     if (changed)
