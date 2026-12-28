@@ -149,7 +149,10 @@ static int test_rmsnorm_5()
            || test_rmsnorm(RandomMat(8192), 8192, 0.001f, 1)
            || test_rmsnorm(RandomMat(2048, 3, 4), 2048, 0.001f, 1)
            || test_rmsnorm(RandomMat(4096, 3, 4), 4096, 0.001f, 1)
-           || test_rmsnorm(RandomMat(8192, 3, 4), 8192, 0.001f, 1);
+           || test_rmsnorm(RandomMat(8192, 3, 4), 8192, 0.001f, 1)
+           // more than 64 tiles (64 * 1024 = 65536) uses the 3-stage merge + apply reduce path
+           || test_rmsnorm(RandomMat(70000), 70000, 0.001f, 1)
+           || test_rmsnorm(RandomMat(70000, 2, 4), 70000, 0.001f, 1);
 }
 
 #if NCNN_VULKAN

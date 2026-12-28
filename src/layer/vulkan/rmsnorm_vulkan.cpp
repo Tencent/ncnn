@@ -123,7 +123,7 @@ int RMSNorm_vulkan::create_pipeline(const Option& opt)
             }
         }
 
-        for (int stage = 0; stage < 2; stage++)
+        for (int stage = 0; stage < 4; stage++)
         {
             std::unique_ptr<Pipeline> pipeline(new Pipeline(vkdev));
             pipeline->set_local_size_xyz(reduce_size_x, 1, 1);
@@ -153,8 +153,8 @@ int RMSNorm_vulkan::destroy_pipeline(const Option& /*opt*/)
     {
         pipeline_rmsnorm[i].reset();
         pipeline_rmsnorm_cached[i].reset();
-        pipeline_rmsnorm_reduce[i][0].reset();
-        pipeline_rmsnorm_reduce[i][1].reset();
+        for (int s = 0; s < 4; s++)
+            pipeline_rmsnorm_reduce[i][s].reset();
     }
 
     return 0;
@@ -223,15 +223,22 @@ int RMSNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
                                        && (opt.use_bf16_packed ? !vkdev->info.support_fp16_storage()
                                            : opt.use_fp16_packed && !opt.use_fp16_storage) ? 2 : 1;
 
-    // 2-dispatch split reduce (tile partials + fused final merge & apply) with subgroup reductions
+    // split reduce (tile partials + fused final merge & apply for small tile counts,
+    // or tile partials + once-per-row merge + apply for large tile counts) with subgroup reductions
     const Pipeline* pipeline_reduce0 = pipeline_rmsnorm_reduce[elempack_idx][0].get();
     const Pipeline* pipeline_reduce1 = pipeline_rmsnorm_reduce[elempack_idx][1].get();
+    const Pipeline* pipeline_reduce2 = pipeline_rmsnorm_reduce[elempack_idx][2].get();
+    const Pipeline* pipeline_reduce3 = pipeline_rmsnorm_reduce[elempack_idx][3].get();
     const int reduce_ls = reduce_size_x;
     const int tile_size = reduce_ls * 8;
     const int wave = std::max(2u, vkdev->info.min_subgroup_size());
     const size_t groups = (size_t)num_groups_per_channel * channels;
     const int tiles = (group_size - 1) / tile_size + 1;
-    if (pipeline_reduce0 && pipeline_reduce1 && tiles >= wave && groups < (size_t)wave && tiles <= INT_MAX / reduce_ls
+    const int max_tiles = (int)std::min<uint32_t>(vkdev->info.max_workgroup_count_x(), (uint32_t)(INT_MAX / reduce_ls));
+    const int max_fused_tiles = 64;
+    const bool use_fused = tiles <= max_fused_tiles;
+    if (pipeline_reduce0 && (use_fused ? pipeline_reduce1 != 0 : (pipeline_reduce2 && pipeline_reduce3))
+            && tiles >= wave && groups < (size_t)wave && tiles <= max_tiles
             && bottom_top_blob.total() <= (size_t)INT_MAX / bottom_top_blob.elempack)
     {
         const int rows = (int)groups;
@@ -257,9 +264,25 @@ int RMSNorm_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
         dispatcher.c = 1;
         cmd.record_pipeline(pipeline_reduce0, bindings, constants, dispatcher);
 
-        dispatcher.w = tiles * (int)pipeline_reduce1->local_size_x();
-        dispatcher.h = rows;
-        cmd.record_pipeline(pipeline_reduce1, bindings, constants, dispatcher);
+        if (use_fused)
+        {
+            dispatcher.w = tiles * (int)pipeline_reduce1->local_size_x();
+            dispatcher.h = rows;
+            dispatcher.c = 1;
+            cmd.record_pipeline(pipeline_reduce1, bindings, constants, dispatcher);
+        }
+        else
+        {
+            dispatcher.w = (int)pipeline_reduce2->local_size_x();
+            dispatcher.h = rows;
+            dispatcher.c = 1;
+            cmd.record_pipeline(pipeline_reduce2, bindings, constants, dispatcher);
+
+            dispatcher.w = tiles * (int)pipeline_reduce3->local_size_x();
+            dispatcher.h = rows;
+            dispatcher.c = 1;
+            cmd.record_pipeline(pipeline_reduce3, bindings, constants, dispatcher);
+        }
         return 0;
     }
 

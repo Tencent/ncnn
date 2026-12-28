@@ -15,6 +15,8 @@ layout(constant_id = 3) const int stage = 0;
 
 #define STAGE_TILE  0
 #define STAGE_FINAL 1
+#define STAGE_MERGE 2
+#define STAGE_APPLY 3
 
 const int tile_size = local_size_x * 8;
 
@@ -33,7 +35,6 @@ layout(push_constant) uniform parameter
 } p;
 
 shared float sums[2][local_size_x];
-shared float scale_shared;
 
 float workgroup_sum(float v, int tid, int pass)
 {
@@ -101,17 +102,36 @@ void main()
         return;
     }
 
-// STAGE_FINAL: every thread merges tile partials into registers (identical stats, no shared memory),
-// then threads across all tiles WGs apply disjoint strided elements in place (2 dispatches total)
-float sum = 0.f;
-for (int i = 0; i < p.tiles; i++)
-    sum += partial_data[group * p.tiles + i];
+    if (stage == STAGE_MERGE)
+    {
+        float sum = 0.f;
+        for (int i = tid; i < p.tiles; i += local_size_x)
+            sum += partial_data[group * p.tiles + i];
+        sum = workgroup_sum(sum, tid, 0);
+        if (tid == 0)
+            stats_data[group] = inversesqrt(sum / float(p.size) + eps);
+        return;
+    }
 
-const float scale = inversesqrt(sum / float(p.size) + eps);
-const int gtid = int(gl_GlobalInvocationID.x);
-const int total_threads = p.tiles * local_size_x;
-if (gtid == 0)
-    stats_data[group] = scale;
+    // STAGE_FINAL: each workgroup cooperatively reduces tile partials, then every tile workgroup
+    // applies disjoint strided elements in place (2 dispatches total)
+    // STAGE_APPLY: scale was precomputed by STAGE_MERGE, then every tile workgroup applies its elements (3 dispatches total)
+    float scale;
+    if (stage == STAGE_APPLY)
+    {
+        scale = stats_data[group];
+    }
+    else
+    {
+        float sum = 0.f;
+        for (int i = tid; i < p.tiles; i += local_size_x)
+            sum += partial_data[group * p.tiles + i];
+        sum = workgroup_sum(sum, tid, 0);
+        scale = inversesqrt(sum / float(p.size) + eps);
+    }
+
+    const int gtid = int(gl_GlobalInvocationID.x);
+    const int total_threads = p.tiles * local_size_x;
 
 #if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
     const int start = offset & 1;

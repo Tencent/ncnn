@@ -30,8 +30,8 @@ public:
     // single-pass pipelines indexed by [elempack == 4]
     std::unique_ptr<Pipeline> pipeline_rmsnorm[2];
     std::unique_ptr<Pipeline> pipeline_rmsnorm_cached[2];
-    // 2-stage reduce pipelines indexed by [elempack == 4][stage]
-    std::unique_ptr<Pipeline> pipeline_rmsnorm_reduce[2][2];
+    // split-reduce pipelines indexed by [elempack == 4][stage]
+    std::unique_ptr<Pipeline> pipeline_rmsnorm_reduce[2][4];
     // register-cache bucket (0, 4, 8, 16 or 32) compiled for each elempack
     int cached_k[2];
 

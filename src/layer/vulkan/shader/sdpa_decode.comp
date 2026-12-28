@@ -158,7 +158,6 @@ void main()
 
         const int k_plane = kv_head_idx * p.K_cstep;
         const int v_plane = kv_head_idx * p.V_cstep;
-        const float lowest = -3.402823466e+38f;
 
         int k = begin;
         int iter = 0;
@@ -195,7 +194,7 @@ void main()
             float s3 = workgroup_sum(d3, tid, 3) * p.scale + load_mask(gz, k + 3);
 
             const float m_new = max(m, max(max(s0, s1), max(s2, s3)));
-            const float corr = m == lowest ? 0.f : exp(m - m_new);
+            const float corr = l == 0.f ? 0.f : exp(m - m_new);
             const float p0 = exp(s0 - m_new);
             const float p1 = exp(s1 - m_new);
             const float p2 = exp(s2 - m_new);
@@ -240,7 +239,7 @@ void main()
 
             const float score = workgroup_sum(dot_sum, tid, iter & 3) * p.scale + load_mask(gz, k);
             const float m_new = max(m, score);
-            const float corr = m == lowest ? 0.f : exp(m - m_new);
+            const float corr = l == 0.f ? 0.f : exp(m - m_new);
             const float p_val = exp(score - m_new);
             l = l * corr + p_val;
             m = m_new;
