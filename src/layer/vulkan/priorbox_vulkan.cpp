@@ -213,7 +213,7 @@ int PriorBox_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector
         num_prior += num_min_size * num_aspect_ratio;
 
     size_t elemsize = 4u;
-    if (opt.use_fp16_storage || opt.use_bf16_storage)
+    if (opt.use_fp16_storage || opt.use_fp16_packed || opt.use_bf16_storage || opt.use_bf16_packed)
     {
         elemsize = 2u;
     }
@@ -223,22 +223,28 @@ int PriorBox_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector
     if (top_blob.empty())
         return -100;
 
+    // Row 0 holds boxes and row 1 holds variances. For a 2D Mat, cstep is the padded
+    // total matrix size (c=1), not a row stride; Mat rows are contiguous at w elements,
+    // so row 1 starts at top_blob.w / 4 in sfpvec4 units (= w * h * num_prior).
+    const int outcstep = (int)(top_blob.w / 4);
+
     std::vector<VkMat> bindings(4);
     bindings[0] = top_blob;
     bindings[1] = min_sizes_gpu;
     bindings[2] = num_max_size > 0 ? max_sizes_gpu : min_sizes_gpu;
     bindings[3] = aspect_ratios_gpu;
 
-    std::vector<vk_constant_type> constants(6);
+    std::vector<vk_constant_type> constants(7);
     constants[0].i = w;
     constants[1].i = h;
     constants[2].f = image_w;
     constants[3].f = image_h;
     constants[4].f = step_w;
     constants[5].f = step_h;
+    constants[6].i = outcstep;
 
     VkMat dispatcher;
-    dispatcher.w = num_min_size;
+    dispatcher.w = num_prior;
     dispatcher.h = w;
     dispatcher.c = h;
 
