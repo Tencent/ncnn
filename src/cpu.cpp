@@ -246,6 +246,7 @@ static int g_hw_optional_arm_FEAT_DotProd;
 static int g_hw_optional_arm_FEAT_FHM;
 static int g_hw_optional_arm_FEAT_BF16;
 static int g_hw_optional_arm_FEAT_I8MM;
+static int g_hw_optional_arm_FEAT_SME;
 #endif // __aarch64__
 #endif
 
@@ -365,6 +366,8 @@ static bool is_being_debugged()
 #define HWCAP2_SVEBF16  (1 << 12)
 #define HWCAP2_I8MM     (1 << 13)
 #define HWCAP2_BF16     (1 << 14)
+#define HWCAP2_SME      (1 << 23)
+#define HWCAP2_SME_F16F32 (1 << 27)
 #else
 // from arch/arm/include/uapi/asm/hwcap.h
 #define HWCAP_EDSP  (1 << 7)
@@ -2276,6 +2279,7 @@ static void initialize_global_cpu_info()
     g_hw_optional_arm_FEAT_FHM = get_hw_capability("hw.optional.arm.FEAT_FHM");
     g_hw_optional_arm_FEAT_BF16 = get_hw_capability("hw.optional.arm.FEAT_BF16");
     g_hw_optional_arm_FEAT_I8MM = get_hw_capability("hw.optional.arm.FEAT_I8MM");
+    g_hw_optional_arm_FEAT_SME = get_hw_capability("hw.optional.arm.FEAT_SME");
 
     switch (g_hw_cpufamily)
     {
@@ -2784,6 +2788,18 @@ int cpu_support_arm_svef32mm()
 #else
     return 0;
 #endif
+#else
+    return 0;
+#endif
+}
+
+int cpu_support_arm_sme_f16f32()
+{
+    try_initialize_global_cpu_info();
+#if __aarch64__ && (defined __ANDROID__ || defined __linux__)
+    return (g_hwcaps2 & HWCAP2_SME) && (g_hwcaps2 & HWCAP2_SME_F16F32);
+#elif __aarch64__ && __APPLE__
+    return g_hw_optional_arm_FEAT_SME;
 #else
     return 0;
 #endif
