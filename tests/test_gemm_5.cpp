@@ -111,7 +111,7 @@ static int test_gemm_ep(int M, int N, int K, int output_elempack, int output_tra
     return 0;
 }
 
-// Test with forced output_elempack, bf16 paths only.
+// Test output_elempack, including dynamic auto pack, bf16 paths only.
 static int test_gemm_ep_bf16(int M, int N, int K, int output_elempack, int output_transpose, int flag = 0)
 {
     ncnn::ParamDict pd;
@@ -168,6 +168,19 @@ static int test_gemm_ep_bf16(int M, int N, int K, int output_elempack, int outpu
     }
 
     return 0;
+}
+
+// Test bf16 storage / cooperative matrix paths with dynamic output_elempack,
+// including constantM that is a multiple of 4.
+static int test_gemm_bf16_output_elempack()
+{
+    return 0
+           || test_gemm_ep_bf16(12, 10, 20, 0, 0)
+           || test_gemm_ep_bf16(12, 10, 20, 0, 1)
+           || test_gemm_ep_bf16(12, 10, 20, 1, 0)
+           || test_gemm_ep_bf16(12, 16, 20, 1, 1)
+           || test_gemm_ep_bf16(12, 16, 20, 4, 1)
+           || test_gemm_ep_bf16(4, 5, 4, 0, 1);
 }
 
 static int test_gemm_1(int M, int N, int K, int fp32_min_elempack, int fp32_max_elempack, int bf16_min_elempack, int bf16_max_elempack, int ep, int flag = 0)
@@ -504,6 +517,7 @@ int main()
         // bf16 output (output_elemtype=0) with out_elempack=4, output_transpose=1
         // to cover the bf16 store paths in unpack_output_tile_fp32_to_bf16
         int ret = 0
+                  || test_gemm_bf16_output_elempack()
                   || test_gemm_ep_bf16(4, 16, 4, 4, 1)
                   || test_gemm_ep_bf16(4, 8, 4, 4, 1)
                   || test_gemm_ep_bf16(2, 16, 4, 4, 1)
