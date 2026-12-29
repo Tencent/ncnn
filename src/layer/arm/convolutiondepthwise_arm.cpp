@@ -1493,6 +1493,10 @@ int ConvolutionDepthWise_arm::forward_int8_arm(const Mat& bottom_blob, Mat& top_
     {
         if (use_int8_requantize)
             out_elempack = num_output % 8 == 0 ? 8 : 1;
+#if NCNN_ARM82
+        else if (ncnn::cpu_support_arm_asimdhp() && opt.use_fp16_storage && opt.use_fp16_arithmetic)
+            out_elempack = num_output % 8 == 0 ? 8 : num_output % 4 == 0 ? 4 : 1;
+#endif // NCNN_ARM82
         else
             out_elempack = num_output % 4 == 0 ? 4 : 1;
     }
@@ -1521,8 +1525,13 @@ int ConvolutionDepthWise_arm::forward_int8_arm(const Mat& bottom_blob, Mat& top_
     if (opt.use_packing_layout)
     {
         g_elempack = channels_g % 8 == 0 ? 8 : 1;
+        // same output packing as Convolution_arm::forward_int8_arm, which writes each group
         if (use_int8_requantize)
             out_g_elempack = num_output_g % 8 == 0 ? 8 : 1;
+#if NCNN_ARM82
+        else if (ncnn::cpu_support_arm_asimdhp() && opt.use_fp16_storage && opt.use_fp16_arithmetic)
+            out_g_elempack = num_output_g % 8 == 0 ? 8 : num_output_g % 4 == 0 ? 4 : 1;
+#endif // NCNN_ARM82
         else
             out_g_elempack = num_output_g % 4 == 0 ? 4 : 1;
     }
