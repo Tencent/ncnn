@@ -1510,13 +1510,15 @@ static int test_vulkan_extractor_input_stale_cache()
     if (ncnn::get_gpu_count() == 0)
         return 0;
 
-    const char* param =
-        "7767517\n"
-        "4 5\n"
-        "Input in0 0 1 a\n"
-        "Input in1 0 1 b\n"
-        "BinaryOp add0 2 1 a b s 0=0\n"
-        "BinaryOp mul0 2 1 a b p 0=2\n";
+    if (!layer_available(ncnn::LayerType::BinaryOp))
+        return 0;
+
+    const char* param = "7767517\n"
+                        "4 5\n"
+                        "Input in0 0 1 a\n"
+                        "Input in1 0 1 b\n"
+                        "BinaryOp add0 2 1 a b s 0=0\n"
+                        "BinaryOp mul0 2 1 a b p 0=2\n";
 
     // 1. lightmode=false: reusing Extractor with a new Mat input must invalidate cached blob_mats_gpu
     {
@@ -1577,7 +1579,9 @@ static int test_vulkan_extractor_input_stale_cache()
         if (net.load_model(empty_dr) != 0)
             return -1;
 
-        ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device(0);
+        const ncnn::VulkanDevice* vkdev = net.vulkan_device();
+        if (!vkdev)
+            return -1;
         ncnn::VkAllocator* blob_vkallocator = vkdev->acquire_blob_allocator();
         ncnn::VkAllocator* staging_vkallocator = vkdev->acquire_staging_allocator();
         ncnn::Option opt = net.opt;
@@ -1585,72 +1589,81 @@ static int test_vulkan_extractor_input_stale_cache()
         opt.workspace_vkallocator = blob_vkallocator;
         opt.staging_vkallocator = staging_vkallocator;
 
-        ncnn::Mat m_gpu_src(4, 4);
-        m_gpu_src.fill(3.f);
-        ncnn::VkMat vm;
+        int ret = 0;
         {
-            ncnn::VkCompute cmd(vkdev);
-            cmd.record_upload(m_gpu_src, vm, opt);
-            cmd.submit_and_wait();
+            ncnn::Mat m_gpu_src(4, 4);
+            m_gpu_src.fill(3.f);
+            ncnn::VkMat vm;
+            {
+                ncnn::VkCompute cmd(vkdev);
+                cmd.record_upload(m_gpu_src, vm, opt);
+                cmd.submit_and_wait();
+            }
+
+            // VkMat then Mat -> Mat must win
+            if (ret == 0)
+            {
+                ncnn::Extractor ex = net.create_extractor();
+                ncnn::Mat m_cpu(4, 4);
+                m_cpu.fill(7.f);
+                if (ex.input("a", vm) != 0 || ex.input("b", vm) != 0)
+                {
+                    ret = -1;
+                }
+                else if (ex.input("a", m_cpu) != 0 || ex.input("b", m_cpu) != 0)
+                {
+                    ret = -1;
+                }
+                else
+                {
+                    ncnn::Mat out;
+                    if (ex.extract("s", out) != 0 || out.w != 4 || out.h != 4 || out[0] != 14.f)
+                    {
+                        fprintf(stderr, "test_vulkan_extractor_input_stale_cache vk->cpu failed expect 14.0 got %f\n", out.empty() ? 0.f : out[0]);
+                        ret = -1;
+                    }
+                }
+            }
+
+            // Mat then VkMat -> VkMat must win
+            if (ret == 0)
+            {
+                ncnn::Extractor ex = net.create_extractor();
+                ncnn::Mat m_cpu(4, 4);
+                m_cpu.fill(7.f);
+                if (ex.input("a", m_cpu) != 0 || ex.input("b", m_cpu) != 0)
+                {
+                    ret = -1;
+                }
+                else if (ex.input("a", vm) != 0 || ex.input("b", vm) != 0)
+                {
+                    ret = -1;
+                }
+                else
+                {
+                    ncnn::Mat out_a;
+                    if (ex.extract("a", out_a) != 0 || out_a.w != 4 || out_a.h != 4 || out_a[0] != 3.f)
+                    {
+                        fprintf(stderr, "test_vulkan_extractor_input_stale_cache cpu->vk extract input failed expect 3.0 got %f\n", out_a.empty() ? 0.f : out_a[0]);
+                        ret = -1;
+                    }
+                    else
+                    {
+                        ncnn::Mat out;
+                        if (ex.extract("s", out) != 0 || out.w != 4 || out.h != 4 || out[0] != 6.f)
+                        {
+                            fprintf(stderr, "test_vulkan_extractor_input_stale_cache cpu->vk failed expect 6.0 got %f\n", out.empty() ? 0.f : out[0]);
+                            ret = -1;
+                        }
+                    }
+                }
+            }
         }
 
-        // VkMat then Mat -> Mat must win
-        {
-            ncnn::Extractor ex = net.create_extractor();
-            ncnn::Mat m_cpu(4, 4);
-            m_cpu.fill(7.f);
-            if (ex.input("a", vm) != 0 || ex.input("b", vm) != 0)
-            {
-                vkdev->reclaim_blob_allocator(blob_vkallocator);
-                vkdev->reclaim_staging_allocator(staging_vkallocator);
-                return -1;
-            }
-            if (ex.input("a", m_cpu) != 0 || ex.input("b", m_cpu) != 0)
-            {
-                vkdev->reclaim_blob_allocator(blob_vkallocator);
-                vkdev->reclaim_staging_allocator(staging_vkallocator);
-                return -1;
-            }
-            ncnn::Mat out;
-            if (ex.extract("s", out) != 0 || out.w != 4 || out.h != 4 || out[0] != 14.f)
-            {
-                fprintf(stderr, "test_vulkan_extractor_input_stale_cache vk->cpu failed expect 14.0 got %f\n", out.empty() ? 0.f : out[0]);
-                vkdev->reclaim_blob_allocator(blob_vkallocator);
-                vkdev->reclaim_staging_allocator(staging_vkallocator);
-                return -1;
-            }
-        }
-
-        // Mat then VkMat -> VkMat must win
-        {
-            ncnn::Extractor ex = net.create_extractor();
-            ncnn::Mat m_cpu(4, 4);
-            m_cpu.fill(7.f);
-            if (ex.input("a", m_cpu) != 0 || ex.input("b", m_cpu) != 0)
-            {
-                vkdev->reclaim_blob_allocator(blob_vkallocator);
-                vkdev->reclaim_staging_allocator(staging_vkallocator);
-                return -1;
-            }
-            if (ex.input("a", vm) != 0 || ex.input("b", vm) != 0)
-            {
-                vkdev->reclaim_blob_allocator(blob_vkallocator);
-                vkdev->reclaim_staging_allocator(staging_vkallocator);
-                return -1;
-            }
-            ncnn::Mat out;
-            if (ex.extract("s", out) != 0 || out.w != 4 || out.h != 4 || out[0] != 6.f)
-            {
-                fprintf(stderr, "test_vulkan_extractor_input_stale_cache cpu->vk failed expect 6.0 got %f\n", out.empty() ? 0.f : out[0]);
-                vkdev->reclaim_blob_allocator(blob_vkallocator);
-                vkdev->reclaim_staging_allocator(staging_vkallocator);
-                return -1;
-            }
-        }
-
-        vm.release();
         vkdev->reclaim_blob_allocator(blob_vkallocator);
         vkdev->reclaim_staging_allocator(staging_vkallocator);
+        if (ret != 0)
+            return ret;
     }
 
     // 3. use_vulkan_compute=false: input(Mat) must not touch empty blob_mats_gpu, input(VkMat) must fail safely
