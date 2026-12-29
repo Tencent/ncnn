@@ -61,6 +61,8 @@ int SDPA_vulkan::load_param(const ParamDict& pd)
 
 int SDPA_vulkan::create_pipeline(const Option& opt)
 {
+    const bool use_sdpa_splitkv = resolve_vulkan_variant_mode(opt.use_vulkan_tiled_decode, "NCNN_VULKAN_ENABLE_SDPA_SPLITKV", "NCNN_VULKAN_DISABLE_SDPA_SPLITKV");
+
     Option opt_cm = opt;
     bool use_qcom_cooperative_matrix = false;
 
@@ -464,14 +466,23 @@ int SDPA_vulkan::create_pipeline(const Option& opt)
         pipeline_kvcache_append->set_local_size_xyz(8, 8, 1);
         pipeline_kvcache_append->create(LayerShaderType::sdpa_kvcache_append, opt, specializations);
 
-        pipeline_kvcache_append_kv.reset(new Pipeline(vkdev));
-        pipeline_kvcache_append_kv->set_local_size_xyz(64, 1, 1);
-        if (pipeline_kvcache_append_kv->create(LayerShaderType::sdpa_kvcache_append_kv, opt, specializations) != 0)
+        if (use_sdpa_splitkv)
+        {
+            pipeline_kvcache_append_kv.reset(new Pipeline(vkdev));
+            pipeline_kvcache_append_kv->set_local_size_xyz(64, 1, 1);
+            if (pipeline_kvcache_append_kv->create(LayerShaderType::sdpa_kvcache_append_kv, opt, specializations) != 0)
+                pipeline_kvcache_append_kv.reset();
+        }
+        else
+        {
             pipeline_kvcache_append_kv.reset();
+        }
     }
 
     // split-KV flash decoding for single-token decode (stage 0: partial, stage 1: merge)
-    if (opt.use_subgroup_ops)
+    pipeline_sdpa_decode[0].reset();
+    pipeline_sdpa_decode[1].reset();
+    if (use_sdpa_splitkv && opt.use_subgroup_ops)
     {
         const int subgroup_size = vkdev->info.subgroup_size();
         const uint32_t support_subgroup_ops = vkdev->info.support_subgroup_ops();

@@ -70,6 +70,8 @@ Reduction_vulkan::Reduction_vulkan()
 
 int Reduction_vulkan::create_pipeline(const Option& opt)
 {
+    const bool use_reduction_smallrow = resolve_vulkan_variant_mode(opt.use_vulkan_tiled_decode, "NCNN_VULKAN_ENABLE_REDUCTION_SMALLROW", "NCNN_VULKAN_DISABLE_REDUCTION_SMALLROW");
+
     const uint32_t subgroup_size = vkdev->info.subgroup_size();
     const uint32_t required = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
     Option opt_contiguous = opt;
@@ -142,7 +144,8 @@ int Reduction_vulkan::create_pipeline(const Option& opt)
                 return ret;
         }
 
-        if (use_subgroup_ops && vkdev->info.max_workgroup_invocations() >= 256 && vkdev->info.max_workgroup_size_x() >= 256)
+        pipeline_reduction_smallrow.reset();
+        if (use_reduction_smallrow && use_subgroup_ops && vkdev->info.max_workgroup_invocations() >= 256 && vkdev->info.max_workgroup_size_x() >= 256)
         {
             pipeline_reduction_smallrow.reset(new Pipeline(vkdev));
             pipeline_reduction_smallrow->set_local_size_xyz(256, 1, 1);

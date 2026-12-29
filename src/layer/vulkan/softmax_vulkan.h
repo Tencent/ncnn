@@ -30,6 +30,8 @@ public:
     Pipeline* pipeline_softmax_tiled[4];
     Pipeline* pipeline_softmax_strided[3];
     Pipeline* pipeline_softmax_strided_pack4[3][3];
+
+    bool use_softmax_tiled_opt;
 };
 
 } // namespace ncnn

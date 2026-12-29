@@ -33,13 +33,24 @@ int RMSNorm_vulkan::create_pipeline(const Option& opt)
                                   && (support_subgroup_ops & required_subgroup_ops) == required_subgroup_ops;
     use_subgroup_pipeline = use_subgroup_ops;
 
+    const bool use_rmsnorm_opt = resolve_vulkan_variant_mode(opt.use_vulkan_tiled_decode, "NCNN_VULKAN_ENABLE_RMSNORM_OPT", "NCNN_VULKAN_DISABLE_RMSNORM_OPT");
+
     const bool legacy_adreno = vkdev->info.vendor_id() == 0x5143 && !vkdev->info.queryMaintenance4Features().maintenance4;
 
-    int local_size_x = std::min(std::max(subgroup_size, 8), 128);
-    if (!legacy_adreno || !use_subgroup_ops)
+    int local_size_x = 0;
+    if (use_rmsnorm_opt)
     {
-        while (local_size_x < affine_size && local_size_x < 128)
-            local_size_x = std::min(local_size_x * 2, 128);
+        local_size_x = std::min(std::max(subgroup_size, 8), 128);
+        if (!legacy_adreno || !use_subgroup_ops)
+        {
+            while (local_size_x < affine_size && local_size_x < 128)
+                local_size_x = std::min(local_size_x * 2, 128);
+        }
+    }
+    else
+    {
+        local_size_x = use_subgroup_ops ? subgroup_size : 64;
+        local_size_x = std::min(std::max(local_size_x, 8), 128);
     }
     single_local_size_x = local_size_x;
     reduce_size_x = vkdev->info.prefer_shader_local_memory() ? 128 : std::max(64, std::min(128, subgroup_size));
@@ -62,7 +73,7 @@ int RMSNorm_vulkan::create_pipeline(const Option& opt)
         const int min_elements = packed_values_per_iter == 2 ? 2 : 1;
 
         int cache_k = 0;
-        if (affine_size > single_local_size_x * packed_values_per_iter && affine_size >= min_elements)
+        if (use_rmsnorm_opt && affine_size > single_local_size_x * packed_values_per_iter && affine_size >= min_elements)
         {
             for (int i = 0; i < 4; i++)
             {
@@ -98,7 +109,8 @@ int RMSNorm_vulkan::create_pipeline(const Option& opt)
 
         // register-cached single-pass pipeline for the affine bucket
         cached_k[elempack_idx] = 0;
-        if (cache_k > 0)
+        pipeline_rmsnorm_cached[elempack_idx].reset();
+        if (use_rmsnorm_opt && cache_k > 0)
         {
             std::unique_ptr<Pipeline> pipeline(new Pipeline(vkdev));
             if (use_subgroup_pipeline)
@@ -125,6 +137,10 @@ int RMSNorm_vulkan::create_pipeline(const Option& opt)
 
         for (int stage = 0; stage < 4; stage++)
         {
+            pipeline_rmsnorm_reduce[elempack_idx][stage].reset();
+            if (!use_rmsnorm_opt)
+                continue;
+
             std::unique_ptr<Pipeline> pipeline(new Pipeline(vkdev));
             pipeline->set_local_size_xyz(reduce_size_x, 1, 1);
 

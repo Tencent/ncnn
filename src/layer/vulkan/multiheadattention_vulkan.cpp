@@ -23,6 +23,8 @@ MultiHeadAttention_vulkan::MultiHeadAttention_vulkan()
 
     o_gemm = 0;
 
+    use_mha_kvcache_opt = false;
+
     for (int i = 0; i < 4; i++)
     {
         pipeline_multiheadattention_qk_cross[i].reset();
@@ -45,6 +47,8 @@ int MultiHeadAttention_vulkan::load_param(const ParamDict& pd)
 
 int MultiHeadAttention_vulkan::create_pipeline(const Option& opt)
 {
+    use_mha_kvcache_opt = resolve_vulkan_variant_mode(opt.use_vulkan_tiled_decode, "NCNN_VULKAN_ENABLE_MHA_KVCACHE_OPT", "NCNN_VULKAN_DISABLE_MHA_KVCACHE_OPT");
+
     if (weight_block_quantize)
     {
         NCNN_LOGE("MultiHeadAttention weight block quantization is not supported by Vulkan");
@@ -103,7 +107,7 @@ int MultiHeadAttention_vulkan::create_pipeline(const Option& opt)
         if (kv_cache)
             pd.set(12, 1); // output_elempack
         // emit K transposed (w=embed_dim features along x, h=seqlen tokens along y) for coalesced append
-        pd.set(14, kv_cache ? 1 : 0); // output_transpose
+        pd.set(14, (kv_cache && use_mha_kvcache_opt) ? 1 : 0); // output_transpose
         k_gemm->load_param(pd);
         Mat weights[2];
         weights[0] = k_weight_data;
@@ -134,7 +138,7 @@ int MultiHeadAttention_vulkan::create_pipeline(const Option& opt)
         pd.set(11, 0);        // output_N1M
         if (kv_cache)
             pd.set(12, 1); // output_elempack
-        pd.set(14, kv_cache ? 1 : 0); // output_transpose
+        pd.set(14, (kv_cache && use_mha_kvcache_opt) ? 1 : 0); // output_transpose
         v_gemm->load_param(pd);
         Mat weights[2];
         weights[0] = v_weight_data;
@@ -257,6 +261,8 @@ int MultiHeadAttention_vulkan::create_pipeline(const Option& opt)
             std::unique_ptr<Pipeline> pipeline(new Pipeline(vkdev));
             pipeline->set_local_size_xyz(32, 1, 1);
             std::vector<vk_specialization_type> specializations;
+            specializations.resize(1);
+            specializations[0].i = use_mha_kvcache_opt ? 1 : 0;
             int ret = pipeline->create(LayerShaderType::multiheadattention_kvcache_append, opt, specializations);
             if (ret != 0)
                 return ret;
@@ -531,7 +537,7 @@ int MultiHeadAttention_vulkan::forward(const std::vector<VkMat>& bottom_blobs, s
             if (!pipeline_append)
                 return -1;
 
-            const bool vec4_ok = embed_dim_per_head % 4 == 0 && current_key.w == embed_dim;
+            const bool vec4_ok = use_mha_kvcache_opt && embed_dim_per_head % 4 == 0 && current_key.w == embed_dim;
             std::vector<vk_constant_type> constants(7);
             constants[0].i = embed_dim_per_head;
             constants[1].i = embed_dim;

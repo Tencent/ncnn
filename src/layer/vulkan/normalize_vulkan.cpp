@@ -26,7 +26,10 @@ int Normalize_vulkan::create_pipeline(const Option& opt)
     if (!across_spatial && !across_channel)
         return 0;
 
+    const bool use_normalize_fused = resolve_vulkan_variant_mode(opt.use_vulkan_fused_ops, "NCNN_VULKAN_ENABLE_NORMALIZE_FUSED", "NCNN_VULKAN_DISABLE_NORMALIZE_FUSED");
+
     // fused pipeline matching the configured normalization mode, for pack1 and pack4
+    if (use_normalize_fused)
     {
         // 0 spatial (across_spatial=1, across_channel=0), 1 channel (0, 1), 2 both (1, 1)
         const int kind = (across_spatial && across_channel) ? 2 : (across_spatial ? 0 : 1);
@@ -67,6 +70,11 @@ int Normalize_vulkan::create_pipeline(const Option& opt)
                 pipeline_fused[pack_idx].reset();
             }
         }
+    }
+    else
+    {
+        pipeline_fused[0].reset();
+        pipeline_fused[1].reset();
     }
 
     // legacy fallback pipelines, for pack1 and pack4

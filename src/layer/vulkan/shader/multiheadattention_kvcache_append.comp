@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #version 450
+layout(constant_id = 0) const int transposed = 1;
 
 layout(binding = 0) readonly buffer current_k_blob { sfp current_k_data[]; };
 layout(binding = 0) readonly buffer current_k_v4 { sfpvec4 current_k_v4_data[]; };
@@ -32,7 +33,21 @@ void main()
     if (y >= p.current_seqlen)
         return;
 
-    if (p.vec4_ok != 0)
+    if (transposed == 0)
+    {
+        // non-transposed k_gemm/v_gemm output is (w=seqlen, h=embed_dim), row stride is current_seqlen per feature
+        if (gx >= p.head_dim)
+            return;
+
+        const int src_index = (z * p.head_dim + gx) * p.current_seqlen + y;
+
+        const int dst_k = z * p.cache_cstep_k + (p.old_seqlen + y) * p.head_dim + gx;
+        buffer_cp1(cache_k_data, dst_k, current_k_data, src_index);
+
+        const int dst_v = z * p.cache_cstep_v + (p.old_seqlen + y) * p.head_dim + gx;
+        buffer_cp1(cache_v_data, dst_v, current_v_data, src_index);
+    }
+    else if (p.vec4_ok != 0)
     {
         // head_dim and embed_dim are multiples of 4; cur blobs are transposed to (w=embed_dim, h=seq)
         if (gx >= p.head_dim / 4)
