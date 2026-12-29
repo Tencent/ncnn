@@ -68,12 +68,19 @@ static int test_sdpa_kvcache(const ncnn::Mat& query, const ncnn::Mat& key, const
     // query length, appended kv length, rejected suffix before the append
     const int steps[][3] = {
         {query.h, key.h, 0},
-        {1, 1, 0}, {1, 1, 0}, {1, 1, 0}, {1, 1, 0},
-        {5, 5, 0}, {17, 17, 0},
+        {1, 1, 0},
+        {1, 1, 0},
+        {1, 1, 0},
+        {1, 1, 0},
+        {5, 5, 0},
+        {17, 17, 0},
         // repeat the same append with fewer queries
         {13, 17, 17},
         // resume inside the last panel
-        {3, 3, 4}, {1, 1, 0}, {2, 2, 0}, {4, 4, 0}
+        {3, 3, 4},
+        {1, 1, 0},
+        {2, 2, 0},
+        {4, 4, 0}
     };
 
     for (size_t i = 0; ret == 0 && i < sizeof(steps) / sizeof(steps[0]); i++)
@@ -121,17 +128,17 @@ static int test_sdpa_kvcache(const ncnn::Mat& query, const ncnn::Mat& key, const
             }
             else
 #endif // NCNN_BF16
-            if (opt.use_fp16_storage)
-            {
-                ncnn::Mat tmp;
-                ncnn::cast_float32_to_float16(bottoms[j], tmp, reference_opt);
-                ncnn::cast_float16_to_float32(tmp, reference_bottoms[j], reference_opt);
-                bottoms[j] = tmp;
-            }
-            else
-            {
-                reference_bottoms[j] = bottoms[j];
-            }
+                if (opt.use_fp16_storage)
+                {
+                    ncnn::Mat tmp;
+                    ncnn::cast_float32_to_float16(bottoms[j], tmp, reference_opt);
+                    ncnn::cast_float16_to_float32(tmp, reference_bottoms[j], reference_opt);
+                    bottoms[j] = tmp;
+                }
+                else
+                {
+                    reference_bottoms[j] = bottoms[j];
+                }
         }
 
         if (!attn_mask.empty() && (attn_mask.dims == 1 || attn_mask.w == 1 || attn_mask.h == 1))
