@@ -25,7 +25,7 @@ int Softplus::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
         float* ptr = bottom_top_blob.channel(q);
         for (int i = 0; i < size; i++)
         {
-            ptr[i] = logf(expf(ptr[i]) + 1.0f);
+            ptr[i] = log1pf(expf(ptr[i]));
         }
     }
 
