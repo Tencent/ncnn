@@ -7314,6 +7314,36 @@ int resolve_shader_info(const uint32_t* spv_data, size_t spv_data_size, ShaderIn
     return 0;
 }
 
+bool is_vulkan_env_flag_enabled(const char* name)
+{
+#if NCNN_STDIO
+    if (name == nullptr)
+        return false;
+    const char* value = getenv(name);
+    if (value == nullptr || value[0] == '\0')
+        return false;
+    return !(value[0] == '0' && value[1] == '\0');
+#else
+    (void)name;
+    return false;
+#endif // NCNN_STDIO
+}
+
+bool resolve_vulkan_variant_mode(bool option_default, const char* enable_env, const char* disable_env)
+{
+#if NCNN_STDIO
+    if (is_vulkan_env_flag_enabled(disable_env))
+        return false;
+    if (is_vulkan_env_flag_enabled(enable_env))
+        return true;
+    return option_default;
+#else
+    (void)enable_env;
+    (void)disable_env;
+    return option_default;
+#endif // NCNN_STDIO
+}
+
 } // namespace ncnn
 
 #endif // NCNN_VULKAN
