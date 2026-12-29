@@ -30,8 +30,7 @@ int sdpa_attention_fp16s_asimdhp(const Mat& query, const Mat& key, const Mat& va
     const int TILE_M = rows == 1 ? 1 : rows == 2 ? 2 : 4;
     const int nn_i = (rows + TILE_M - 1) / TILE_M;
     const int num_tasks = key.c * nn_i;
-    const int nT = query.h == 1 ? sdpa_get_num_threads(opt.num_threads, num_tasks) : std::min(opt.num_threads, num_tasks);
-    const int num_workspaces = std::min(nT, num_tasks);
+    const int num_workspaces = std::min(opt.num_threads, num_tasks);
     const int TILE_N = sdpa_get_optimal_tile_n(value_dim, key.h, 2);
 
     // scaled query, scores and output accumulator
@@ -45,14 +44,14 @@ int sdpa_attention_fp16s_asimdhp(const Mat& query, const Mat& key, const Mat& va
         return 0;
     }
 
-    #pragma omp parallel for num_threads(nT)
+    #pragma omp parallel for num_threads(opt.num_threads)
     for (int task_id = 0; task_id < num_tasks; task_id++)
     {
         const int g = task_id / nn_i;
         const int i = task_id % nn_i * TILE_M;
         const int max_ii = std::min(rows - i, TILE_M);
 
-        float* qbuf = workspace.channel(num_tasks <= nT ? task_id : get_omp_thread_num());
+        float* qbuf = workspace.channel(num_tasks <= opt.num_threads ? task_id : get_omp_thread_num());
         sdpa_attention_tile_fp16s(query, key.channel(g), value.channel(g), attn_mask_blob, top_blob, _scale, packed_key, g * num_heads_per_group, i, max_ii, TILE_N, qbuf);
     }
 

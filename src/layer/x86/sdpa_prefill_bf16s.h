@@ -4652,12 +4652,12 @@ static int sdpa_prefill_packed_bf16s(const Mat& query, const Mat& packed_key, co
     const int num_query_heads = query.c;
     const int num_kv_heads = packed_key.c;
     const int num_query_heads_per_kv_head = num_query_heads / num_kv_heads;
-    const int nT = std::max(opt.num_threads, 1);
     const int TILE_M = sdpa_get_panel_width();
     const int NR = sdpa_get_panel_width();
 
     const int num_mblocks = (query_seqlen + TILE_M - 1) / TILE_M;
     const int num_tasks = num_query_heads * num_mblocks;
+    const int num_workspaces = std::min(opt.num_threads, num_tasks);
     int value_pack_reuse = 4;
 #if __SSE2__
 #if __AVX__
@@ -4681,9 +4681,9 @@ static int sdpa_prefill_packed_bf16s(const Mat& query, const Mat& packed_key, co
         if (packed_value_fp32.empty())
             return -100;
 
-        const int num_pack_chunks = std::min(num_key_blocks, std::max(1, (nT + num_kv_heads - 1) / num_kv_heads));
+        const int num_pack_chunks = std::min(num_key_blocks, std::max(1, (opt.num_threads + num_kv_heads - 1) / num_kv_heads));
 
-        #pragma omp parallel for num_threads(nT)
+        #pragma omp parallel for num_threads(opt.num_threads)
         for (int task_id = 0; task_id < num_kv_heads * num_pack_chunks; task_id++)
         {
             const int g = task_id / num_pack_chunks;
@@ -4728,9 +4728,9 @@ static int sdpa_prefill_packed_bf16s(const Mat& query, const Mat& packed_key, co
         else
         {
             const int num_panels = (key_seqlen + NR - 1) / NR;
-            const int num_pack_chunks = std::min(num_panels, std::max(1, (nT + num_kv_heads - 1) / num_kv_heads));
+            const int num_pack_chunks = std::min(num_panels, std::max(1, (opt.num_threads + num_kv_heads - 1) / num_kv_heads));
 
-            #pragma omp parallel for num_threads(nT)
+            #pragma omp parallel for num_threads(opt.num_threads)
             for (int task_id = 0; task_id < num_kv_heads * num_pack_chunks; task_id++)
             {
                 const int g = task_id / num_pack_chunks;
@@ -4758,7 +4758,7 @@ static int sdpa_prefill_packed_bf16s(const Mat& query, const Mat& packed_key, co
     const int l_workspace_size = TILE_M;
     const int workspace_data_size = score_workspace_size + out_workspace_size + l_workspace_size;
     const int workspace_size = workspace_data_size + (query_workspace_size + 1) / 2;
-    Mat workspace(workspace_size, 1, nT, 4u, opt.workspace_allocator);
+    Mat workspace(workspace_size, 1, num_workspaces, 4u, opt.workspace_allocator);
     if (workspace.empty())
         return -100;
 
@@ -4777,7 +4777,7 @@ static int sdpa_prefill_packed_bf16s(const Mat& query, const Mat& packed_key, co
         sdpa_pack_mask_bf16s(attn_mask_blob, packed_mask, query_seqlen, TILE_M, opt);
     }
 
-    #pragma omp parallel for num_threads(nT)
+    #pragma omp parallel for num_threads(opt.num_threads)
     for (int task_id = 0; task_id < num_tasks; task_id++)
     {
         const int q = task_id / num_mblocks;
@@ -4785,7 +4785,7 @@ static int sdpa_prefill_packed_bf16s(const Mat& query, const Mat& packed_key, co
         const int max_ii = std::min(query_seqlen - i0, TILE_M);
         const int g = q / num_query_heads_per_kv_head;
 
-        Mat workspace_tile = workspace.channel(get_omp_thread_num());
+        Mat workspace_tile = workspace.channel(num_tasks <= opt.num_threads ? task_id : get_omp_thread_num());
         float* workspace_ptr = workspace_tile;
         Mat scoreT(score_workspace_size, workspace_ptr, 4u);
         Mat outT(out_workspace_size, workspace_ptr + score_workspace_size, 4u);
@@ -4857,9 +4857,8 @@ static int sdpa_prefill_bf16s(const Mat& query, const Mat& key, const Mat& value
     const int num_panels = (key.h + panel_width - 1) / panel_width;
     const int num_panel_tasks = std::min(num_panels, std::max(1, (opt.num_threads + num_kv_heads - 1) / num_kv_heads));
     const int num_tasks = num_kv_heads * num_panel_tasks;
-    const int nT = std::min(opt.num_threads, num_tasks);
 
-    #pragma omp parallel for num_threads(nT)
+    #pragma omp parallel for num_threads(opt.num_threads)
     for (int task_id = 0; task_id < num_tasks; task_id++)
     {
         const int g = task_id / num_panel_tasks;

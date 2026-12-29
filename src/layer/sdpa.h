@@ -36,8 +36,6 @@ public:
     int int8_scale_term;
 };
 
-int sdpa_get_num_threads(int num_threads, int num_tasks);
-
 } // namespace ncnn
 
 #endif // LAYER_SDPA_H

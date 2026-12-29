@@ -395,7 +395,7 @@ Each active ARM worker reserves `TILE_M * (head_dim + TILE_N + value_dim)` float
 
 On x86, packed prefill and decode consume the same native panels. For a short query block, prefill counts the query rows sharing each KV head before deciding whether to repack V. A broadcast mask needs at most one full query block and one tail block during prefill. Packed decode only packs the current key tile of the mask. With a linear cache and an existing prefix, queries of up to four rows use the decode kernel directly. Single-token appends read the source row directly. Chunks shorter than a panel use the tile packers serially per head and can span two panels. Larger appends distribute panels across workers.
 
-ARM and x86 linear caches skip OpenMP for appends of fewer than four tokens or a single KV head. ARM also does this for packed K. Both backends run a single decode task directly. With multiple tasks, they keep the full OpenMP team and reserve one workspace per task or worker, whichever is fewer. When each task has its own workspace, the task index selects the slot. SimpleOMP limits the team to the task count.
+ARM and x86 linear caches skip OpenMP for appends of fewer than four tokens or a single KV head. ARM also does this for packed K. Both backends run a single decode task directly. For parallel work, both OpenMP and SimpleOMP use `opt.num_threads`. Tiled attention allocates `min(opt.num_threads, num_tasks)` workspaces. When the tasks fit within the thread count, each task uses its own slot. Otherwise, each thread reuses its slot across tasks.
 
 ### regression tests
 

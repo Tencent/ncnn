@@ -927,8 +927,7 @@ static int sdpa_decode(const Mat& query, const Mat& key, const Mat& value, const
     const int block_q = sdpa_decode_get_optimal_tile_q(num_query_heads_per_kv_head);
     const int num_qblocks = (num_query_heads_per_kv_head + block_q - 1) / block_q;
     const int num_tasks = num_kv_heads * num_qblocks * query.h;
-    const int nT = sdpa_get_num_threads(opt.num_threads, num_tasks);
-    const int num_workspaces = std::min(nT, num_tasks);
+    const int num_workspaces = std::min(opt.num_threads, num_tasks);
     const int block_n = sdpa_decode_get_optimal_tile_n(query.w, value_dim, key_seqlen, 4, 4, 4, attn_mask_blob.empty() ? 0 : 4, block_q);
 
     const bool pack_query = block_q >= 4;
@@ -947,7 +946,7 @@ static int sdpa_decode(const Mat& query, const Mat& key, const Mat& value, const
         return 0;
     }
 
-    #pragma omp parallel for num_threads(nT)
+    #pragma omp parallel for num_threads(opt.num_threads)
     for (int task_id = 0; task_id < num_tasks; task_id++)
     {
         const int g = task_id / (num_qblocks * query.h);
@@ -955,7 +954,7 @@ static int sdpa_decode(const Mat& query, const Mat& key, const Mat& value, const
         const int q0 = g * num_query_heads_per_kv_head + qblock_id * block_q;
         const int max_qq = std::min(num_query_heads_per_kv_head - qblock_id * block_q, block_q);
 
-        Mat workspace_tile = workspace.channel(num_tasks <= nT ? task_id : get_omp_thread_num());
+        Mat workspace_tile = workspace.channel(num_tasks <= opt.num_threads ? task_id : get_omp_thread_num());
         if (query.h == 1)
         {
             sdpa_decode_tile(query, key, value, attn_mask_blob, top_blob, scale, q0, max_qq, g, block_n, workspace_tile);
@@ -1791,8 +1790,7 @@ static int sdpa_decode_kvcache(const Mat& query, const Mat& key_cache, const Mat
     const int NR = sdpa_get_panel_width();
     const int num_qblocks = (num_query_heads_per_kv_head + block_q - 1) / block_q;
     const int num_tasks = num_kv_heads * num_qblocks;
-    const int nT = sdpa_get_num_threads(opt.num_threads, num_tasks);
-    const int num_workspaces = std::min(nT, num_tasks);
+    const int num_workspaces = std::min(opt.num_threads, num_tasks);
     int block_n = sdpa_decode_get_optimal_tile_n(head_dim, value_dim, key_seqlen, 4, 4, 4, attn_mask_blob.empty() ? 0 : 4, block_q);
     block_n = std::max(NR, (block_n + NR - 1) / NR * NR);
 
@@ -1813,7 +1811,7 @@ static int sdpa_decode_kvcache(const Mat& query, const Mat& key_cache, const Mat
         return 0;
     }
 
-    #pragma omp parallel for num_threads(nT)
+    #pragma omp parallel for num_threads(opt.num_threads)
     for (int task_id = 0; task_id < num_tasks; task_id++)
     {
         const int g = task_id / num_qblocks;
@@ -1821,7 +1819,7 @@ static int sdpa_decode_kvcache(const Mat& query, const Mat& key_cache, const Mat
         const int q0 = g * num_query_heads_per_kv_head + qblock_id * block_q;
         const int max_qq = std::min(num_query_heads_per_kv_head - qblock_id * block_q, block_q);
 
-        Mat workspace_tile = workspace.channel(num_tasks <= nT ? task_id : get_omp_thread_num());
+        Mat workspace_tile = workspace.channel(num_tasks <= opt.num_threads ? task_id : get_omp_thread_num());
         sdpa_decode_kvcache_tile(query, key_cache, value_cache, attn_mask_blob, top_blob, scale, q0, max_qq, g, block_q, block_n, workspace_tile);
     }
 

@@ -850,10 +850,9 @@ static void sdpa_pack_computation_value(const Mat& packed_value, Mat& computatio
     const int key_seqlen = packed_value.h;
     const int num_kv_heads = packed_value.c;
     const int num_key_blocks = (key_seqlen + block_n - 1) / block_n;
-    const int nT = std::max(opt.num_threads, 1);
-    const int num_pack_chunks = std::min(num_key_blocks, std::max(1, (nT + num_kv_heads - 1) / num_kv_heads));
+    const int num_pack_chunks = std::min(num_key_blocks, std::max(1, (opt.num_threads + num_kv_heads - 1) / num_kv_heads));
 
-    #pragma omp parallel for num_threads(nT)
+    #pragma omp parallel for num_threads(opt.num_threads)
     for (int task_id = 0; task_id < num_kv_heads * num_pack_chunks; task_id++)
     {
         const int g = task_id / num_pack_chunks;
@@ -3524,9 +3523,8 @@ static void sdpa_pack_kvcache(const Mat& cur_key, const Mat& cur_value, Mat& cac
 
     const int num_panel_tasks = std::min(num_panels, std::max(1, (opt.num_threads + num_kv_heads - 1) / num_kv_heads));
     const int num_tasks = num_kv_heads * num_panel_tasks;
-    const int nT = sdpa_get_num_threads(opt.num_threads, num_tasks);
 
-    #pragma omp parallel for num_threads(nT)
+    #pragma omp parallel for num_threads(opt.num_threads)
     for (int task_id = 0; task_id < num_tasks; task_id++)
     {
         const int g = task_id / num_panel_tasks;
@@ -3546,12 +3544,12 @@ static int sdpa_prefill_packed(const Mat& query, const Mat& packed_key, const Ma
     const int num_query_heads = query.c;
     const int num_kv_heads = packed_key.c;
     const int num_query_heads_per_kv_head = num_query_heads / num_kv_heads;
-    const int nT = std::max(opt.num_threads, 1);
     const int TILE_M = sdpa_get_panel_width();
     const int NR = sdpa_get_panel_width();
 
     const int num_mblocks = (query_seqlen + TILE_M - 1) / TILE_M;
     const int num_tasks = num_query_heads * num_mblocks;
+    const int num_workspaces = std::min(opt.num_threads, num_tasks);
     int TILE_N = sdpa_prefill_get_optimal_tile_n(head_dim, value_dim, key_seqlen, 4, 4, 4, attn_mask_blob.empty() ? 0 : 4, TILE_M);
     TILE_N = std::max(NR, (TILE_N + NR - 1) / NR * NR);
     const int num_key_blocks = (key_seqlen + TILE_N - 1) / TILE_N;
@@ -3589,7 +3587,7 @@ static int sdpa_prefill_packed(const Mat& query, const Mat& packed_key, const Ma
     const int l_workspace_size = TILE_M;
     const int workspace_size = query_workspace_size + score_workspace_size + out_workspace_size + l_workspace_size;
 
-    Mat workspace(workspace_size, 1, nT, 4u, opt.workspace_allocator);
+    Mat workspace(workspace_size, 1, num_workspaces, 4u, opt.workspace_allocator);
     if (workspace.empty())
         return -100;
 
@@ -3608,7 +3606,7 @@ static int sdpa_prefill_packed(const Mat& query, const Mat& packed_key, const Ma
         sdpa_pack_mask(attn_mask_blob, packed_mask, query_seqlen, TILE_M, opt);
     }
 
-    #pragma omp parallel for num_threads(nT)
+    #pragma omp parallel for num_threads(opt.num_threads)
     for (int task_id = 0; task_id < num_tasks; task_id++)
     {
         const int q = task_id / num_mblocks;
@@ -3616,7 +3614,7 @@ static int sdpa_prefill_packed(const Mat& query, const Mat& packed_key, const Ma
         const int max_ii = std::min(query_seqlen - i0, TILE_M);
         const int g = q / num_query_heads_per_kv_head;
 
-        Mat workspace_tile = workspace.channel(get_omp_thread_num());
+        Mat workspace_tile = workspace.channel(num_tasks <= opt.num_threads ? task_id : get_omp_thread_num());
         Mat queryT = workspace_tile.range(0, query_workspace_size);
         Mat scoreT = workspace_tile.range(query_workspace_size, score_workspace_size);
         Mat outT = workspace_tile.range(query_workspace_size + score_workspace_size, out_workspace_size);

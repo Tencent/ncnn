@@ -98,18 +98,6 @@ int SDPA::create_or_grow_kvcache(const Mat& cache, Mat& new_cache, int new_seqle
     return 0;
 }
 
-int sdpa_get_num_threads(int num_threads, int num_tasks)
-{
-#if NCNN_SIMPLEOMP
-    // limit simpleomp threads to active tasks
-    return std::min(std::max(num_threads, 1), num_tasks);
-#else
-    // keep the full team for the next parallel region
-    (void)num_tasks;
-    return std::max(num_threads, 1);
-#endif
-}
-
 static inline void sdpa_append_kvcache_head(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int q, int past_seqlen)
 {
     Mat key_head = cached_key.channel(q);
@@ -121,8 +109,7 @@ static inline void sdpa_append_kvcache_head(const Mat& cur_key, const Mat& cur_v
 void SDPA::append_kvcache_linear(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int past_seqlen, const Option& opt) const
 {
     const int num_kv_heads = cur_key.c;
-    const int nT = cur_key.h < 4 || num_kv_heads == 1 ? 1 : sdpa_get_num_threads(opt.num_threads, num_kv_heads);
-    if (nT == 1)
+    if (cur_key.h < 4 || num_kv_heads == 1 || opt.num_threads == 1)
     {
         for (int q = 0; q < num_kv_heads; q++)
         {
@@ -131,7 +118,7 @@ void SDPA::append_kvcache_linear(const Mat& cur_key, const Mat& cur_value, Mat& 
     }
     else
     {
-        #pragma omp parallel for num_threads(nT)
+        #pragma omp parallel for num_threads(opt.num_threads)
         for (int q = 0; q < num_kv_heads; q++)
         {
             sdpa_append_kvcache_head(cur_key, cur_value, cached_key, cached_value, q, past_seqlen);

@@ -153,8 +153,7 @@ static void sdpa_append_kvcache_packed_head(const Mat& cur_key, const Mat& cur_v
 static void sdpa_append_kvcache_packed(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int past_seqlen, const Option& opt)
 {
     const int num_kv_heads = cur_key.c;
-    const int nT = cur_key.h < 4 || num_kv_heads == 1 ? 1 : sdpa_get_num_threads(opt.num_threads, num_kv_heads);
-    if (nT == 1)
+    if (cur_key.h < 4 || num_kv_heads == 1 || opt.num_threads == 1)
     {
         for (int q = 0; q < num_kv_heads; q++)
         {
@@ -163,7 +162,7 @@ static void sdpa_append_kvcache_packed(const Mat& cur_key, const Mat& cur_value,
     }
     else
     {
-        #pragma omp parallel for num_threads(nT)
+        #pragma omp parallel for num_threads(opt.num_threads)
         for (int q = 0; q < num_kv_heads; q++)
         {
             sdpa_append_kvcache_packed_head(cur_key, cur_value, cached_key, cached_value, q, past_seqlen);
