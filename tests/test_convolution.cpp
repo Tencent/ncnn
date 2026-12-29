@@ -887,6 +887,106 @@ static int test_convolution_scalar_activation_boundaries()
     return 0;
 }
 
+static int test_convolution_winograd63_fp16_overflow()
+{
+    // the F(6,3) input transform of large activations used to overflow fp16
+    // and produced inf/nan in every output channel touching the tile
+    static const int channels[][2] = {
+        {32, 128}, {12, 24}, {13, 33}
+    };
+    for (int n = 0; n < 3; n++)
+    {
+        const int c = channels[n][0];
+        const int outch = channels[n][1];
+
+        ncnn::Option opt;
+        opt.num_threads = 1;
+        opt.use_packing_layout = true;
+        opt.use_fp16_packed = true;
+        opt.use_fp16_storage = true;
+        opt.use_fp16_arithmetic = true;
+        opt.use_bf16_packed = false;
+        opt.use_bf16_storage = false;
+
+        // positive activations and weights avoid cancellation, which would
+        // amplify the fp16 rounding into tiny outputs
+        ncnn::Mat a = RandomMat(12, 10, c, 500.f, 2000.f);
+
+        ncnn::ParamDict pd;
+        pd.set(0, outch);
+        pd.set(1, 3);
+        pd.set(2, 1);
+        pd.set(3, 1);
+        pd.set(4, 1);
+        pd.set(5, 1);
+        pd.set(6, outch * c * 9);
+
+        std::vector<ncnn::Mat> weights(2);
+        weights[0] = RandomMat(outch * c * 9, 0.001f, 0.003f);
+        weights[1] = RandomMat(outch, -1.f, 1.f);
+
+        if (test_layer_opt("Convolution", pd, weights, opt, a, 0.005f, 0) != 0)
+        {
+            fprintf(stderr, "test_convolution_winograd63_fp16_overflow failed c=%d outch=%d\n", c, outch);
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+static int test_convolution_winograd63_fp16_range()
+{
+    // large weights must stay finite (the kernel is not rescaled), and tiny
+    // subnormal activations must not be rounded away by the input scaling
+    static const float weights_impulse[][2] = {
+        {8192.f, 1.f / 8192.f},        // output 1
+        {4096.f, 1.f / 8388608.f},     // output 2^-11
+    };
+    for (int n = 0; n < 2; n++)
+    {
+        const float w = weights_impulse[n][0];
+        const float impulse = weights_impulse[n][1];
+
+        ncnn::Option opt;
+        opt.num_threads = 1;
+        opt.use_packing_layout = true;
+        opt.use_fp16_packed = true;
+        opt.use_fp16_storage = true;
+        opt.use_fp16_arithmetic = true;
+        opt.use_bf16_packed = false;
+        opt.use_bf16_storage = false;
+
+        ncnn::Mat a(8, 8, 16);
+        a.fill(0.f);
+        a.channel(0).row(0)[0] = impulse;
+
+        ncnn::ParamDict pd;
+        pd.set(0, 16);
+        pd.set(1, 3);
+        pd.set(2, 1);
+        pd.set(3, 1);
+        pd.set(4, 0);
+        pd.set(5, 0);
+        pd.set(6, 16 * 16 * 9);
+
+        std::vector<ncnn::Mat> weights(2);
+        weights[0] = ncnn::Mat(16 * 16 * 9);
+        weights[0].fill(0.f);
+        weights[0][0] = w;
+        weights[1] = ncnn::Mat(16);
+        weights[1].fill(0.f);
+
+        if (test_layer_opt("Convolution", pd, weights, opt, a, 0.0000001f, 0) != 0)
+        {
+            fprintf(stderr, "test_convolution_winograd63_fp16_range failed w=%g impulse=%g\n", w, impulse);
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
 int main()
 {
     SRAND(7767517);
@@ -913,6 +1013,8 @@ int main()
            || test_convolution_mish_large()
            || test_convolution_bf16_winograd_hardswish_boundaries()
            || test_convolution_scalar_activation_boundaries()
+           || test_convolution_winograd63_fp16_overflow()
+           || test_convolution_winograd63_fp16_range()
 #if NCNN_VALIDATION
            || test_convolution_load_param()
            || test_convolution_load_param_text()
