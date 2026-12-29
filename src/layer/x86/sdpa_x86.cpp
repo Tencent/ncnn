@@ -208,50 +208,52 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
         value = cur_value;
     }
 
-    if (!int8_scale_term)
-    {
-        // a uniform offset across keys cancels in softmax
-        if (attn_mask_blob.w == 1 || (attn_mask_blob.dims == 1 && attn_mask_blob.w != dst_seqlen))
-            attn_mask_blob.release();
-
-        Mat& top_blob = top_blobs[0];
-        top_blob.create(out_embed_dim, src_seqlen, num_heads, 4u, opt.blob_allocator);
-        if (top_blob.empty())
-            return -100;
-
-        const float _scale = scale == 0.f ? 1.f / sqrtf(embed_dim) : scale;
-
-        // avoid repacking the linear history for short verification chunks
-        const bool decode = src_seqlen == 1 || (past_seqlen > 0 && src_seqlen <= 4);
-
-#if NCNN_BF16
-        if (opt.use_bf16_storage && query.elembits() == 16)
-        {
-            if (packed_kv)
-                return sdpa_kvcache_bf16s(query, past_key, past_value, cur_key, cur_value, top_blobs[1], top_blobs[2], attn_mask_blob, top_blob, _scale, opt);
-
-            if (decode)
-                return sdpa_decode_bf16s(query, key, value, attn_mask_blob, top_blob, _scale, opt);
-
-            return sdpa_prefill_bf16s(query, key, value, attn_mask_blob, top_blob, _scale, opt);
-        }
-#endif // NCNN_BF16
-
-        if (packed_kv)
-            return sdpa_kvcache(query, past_key, past_value, cur_key, cur_value, top_blobs[1], top_blobs[2], attn_mask_blob, top_blob, _scale, opt);
-
-        if (decode)
-            return sdpa_decode(query, key, value, attn_mask_blob, top_blob, _scale, opt);
-
-        return sdpa_prefill(query, key, value, attn_mask_blob, top_blob, _scale, opt);
-    }
-
-    const int num_heads_per_group = num_heads / num_group;
-
     Mat& top_blob = top_blobs[0];
     top_blob.create(out_embed_dim, src_seqlen, num_heads, 4u, opt.blob_allocator);
     if (top_blob.empty())
         return -100;
+
+    if (int8_scale_term)
+        return forward_int8(query, key, value, attn_mask_blob, top_blob, opt);
+
+    // a uniform offset across keys cancels in softmax
+    if (attn_mask_blob.w == 1 || (attn_mask_blob.dims == 1 && attn_mask_blob.w != dst_seqlen))
+        attn_mask_blob.release();
+
+    const float _scale = scale == 0.f ? 1.f / sqrtf(embed_dim) : scale;
+
+    // avoid repacking the linear history for short verification chunks
+    const bool decode = src_seqlen == 1 || (past_seqlen > 0 && src_seqlen <= 4);
+
+#if NCNN_BF16
+    if (opt.use_bf16_storage && query.elembits() == 16)
+    {
+        if (packed_kv)
+            return sdpa_kvcache_bf16s(query, past_key, past_value, cur_key, cur_value, top_blobs[1], top_blobs[2], attn_mask_blob, top_blob, _scale, opt);
+
+        if (decode)
+            return sdpa_decode_bf16s(query, key, value, attn_mask_blob, top_blob, _scale, opt);
+
+        return sdpa_prefill_bf16s(query, key, value, attn_mask_blob, top_blob, _scale, opt);
+    }
+#endif // NCNN_BF16
+
+    if (packed_kv)
+        return sdpa_kvcache(query, past_key, past_value, cur_key, cur_value, top_blobs[1], top_blobs[2], attn_mask_blob, top_blob, _scale, opt);
+
+    if (decode)
+        return sdpa_decode(query, key, value, attn_mask_blob, top_blob, _scale, opt);
+
+    return sdpa_prefill(query, key, value, attn_mask_blob, top_blob, _scale, opt);
+}
+
+int SDPA_x86::forward_int8(const Mat& query, const Mat& key, const Mat& value, const Mat& attn_mask_blob, Mat& top_blob, const Option& opt) const
+{
+    const int embed_dim = query.w;
+    const int src_seqlen = query.h;
+    const int dst_seqlen = key.h;
+    const int num_heads = query.c;
+    const int num_heads_per_group = num_heads / key.c;
 
     Mat qk_cross(dst_seqlen, src_seqlen, num_heads, 4u, opt.workspace_allocator);
     if (qk_cross.empty())

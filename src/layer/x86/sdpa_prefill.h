@@ -898,83 +898,6 @@ static void sdpa_pack_computation_value(const Mat& packed_value, Mat& computatio
     }
 }
 
-static void sdpa_append_kvcache_token(const Mat& key, const Mat& value, Mat& cached_key, Mat& cached_value, int token_index, int panel_width)
-{
-    const int panel_id = token_index / panel_width;
-    const int token_lane = token_index % panel_width;
-
-    for (int g = 0; g < key.c; g++)
-    {
-        const float* kptr = key.channel(g);
-        float* kpp = (float*)cached_key.channel(g) + (size_t)panel_id * key.w * panel_width + token_lane;
-        int d = 0;
-        for (; d + 1 < key.w; d += 2)
-        {
-            kpp[0] = kptr[0];
-            kpp[panel_width] = kptr[1];
-            kptr += 2;
-            kpp += panel_width * 2;
-        }
-        for (; d < key.w; d++)
-        {
-            *kpp = *kptr++;
-            kpp += panel_width;
-        }
-
-        const float* vptr = value.channel(g);
-        float* vpanel = (float*)cached_value.channel(g) + (size_t)panel_id * value.w * panel_width;
-        d = 0;
-        float* vpp;
-        const float* pV;
-#if __SSE2__
-#if __AVX__
-#if __AVX512F__
-        vpp = vpanel + token_lane * 16;
-        pV = vptr;
-        for (; d + 15 < value.w; d += 16)
-        {
-            _mm512_storeu_ps(vpp, _mm512_loadu_ps(pV));
-            pV += 16;
-            vpp += panel_width * 16;
-        }
-#endif // __AVX512F__
-        vpp = vpanel + (size_t)d * panel_width + token_lane * 8;
-        pV = vptr + d;
-        for (; d + 7 < value.w; d += 8)
-        {
-            _mm256_storeu_ps(vpp, _mm256_loadu_ps(pV));
-            pV += 8;
-            vpp += panel_width * 8;
-        }
-#endif // __AVX__
-        vpp = vpanel + (size_t)d * panel_width + token_lane * 4;
-        pV = vptr + d;
-        for (; d + 3 < value.w; d += 4)
-        {
-            _mm_storeu_ps(vpp, _mm_loadu_ps(pV));
-            pV += 4;
-            vpp += panel_width * 4;
-        }
-#endif // __SSE2__
-        vpp = vpanel + (size_t)d * panel_width + token_lane * 2;
-        pV = vptr + d;
-        for (; d + 1 < value.w; d += 2)
-        {
-            vpp[0] = pV[0];
-            vpp[1] = pV[1];
-            pV += 2;
-            vpp += panel_width * 2;
-        }
-        vpp = vpanel + (size_t)d * panel_width + token_lane;
-        pV = vptr + d;
-        for (; d < value.w; d++)
-        {
-            *vpp = *pV++;
-            vpp += panel_width;
-        }
-    }
-}
-
 #if __SSE2__
 static inline const float* sdpa_mask_tile(const Mat& mask, size_t mask_hstep, const Mat& packed_mask, int ii, int n, int max_jj, int lanes, int key_seqlen)
 {
@@ -3580,7 +3503,73 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
     }
 }
 
-static int sdpa_prefill_packed(const Mat& query, const Mat& packed_key, const Mat& packed_value, const Mat& attn_mask, Mat& top_blob, float scale, const Option& opt)
+#if NCNN_BF16
+static void sdpa_pack_key_tile_bf16s(const Mat& key, Mat& packed_key, int src_begin, int dst_begin, int max_seqlen);
+static void sdpa_pack_value_tile_bf16s(const Mat& value, Mat& packed_value, int src_begin, int dst_begin, int max_seqlen);
+#endif // NCNN_BF16
+
+static void sdpa_pack_kvcache_panels(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int g, int past_seqlen, int panel_width, int panel_begin_id, int panel_end_id)
+{
+    const Mat key_head = cur_key.channel(g);
+    const Mat value_head = cur_value.channel(g);
+    Mat packed_key_head = cached_key.channel(g);
+    Mat packed_value_head = cached_value.channel(g);
+
+    for (int panel_id = panel_begin_id; panel_id < panel_end_id; panel_id++)
+    {
+        const int panel_begin = panel_id * panel_width;
+        const int n_begin = std::max(past_seqlen, panel_begin);
+        const int n_end = std::min(cached_key.h, panel_begin + panel_width);
+        Mat packed_key_tile(cur_key.w * panel_width, packed_key_head.row<unsigned char>(panel_begin), cur_key.elemsize);
+        Mat packed_value_tile(cur_value.w * panel_width, packed_value_head.row<unsigned char>(panel_begin), cur_value.elemsize);
+
+#if NCNN_BF16
+        if (cur_key.elemsize == 2u)
+        {
+            sdpa_pack_key_tile_bf16s(key_head, packed_key_tile, n_begin - past_seqlen, n_begin - panel_begin, n_end - n_begin);
+            sdpa_pack_value_tile_bf16s(value_head, packed_value_tile, n_begin - past_seqlen, n_begin - panel_begin, n_end - n_begin);
+        }
+        else
+#endif
+        {
+            sdpa_pack_key_tile(key_head, packed_key_tile, n_begin - past_seqlen, n_begin - panel_begin, n_end - n_begin);
+            sdpa_pack_value_tile(value_head, packed_value_tile, n_begin - past_seqlen, n_begin - panel_begin, n_end - n_begin);
+        }
+    }
+}
+
+static void sdpa_pack_kvcache(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int past_seqlen, int panel_width, const Option& opt)
+{
+    const int num_kv_heads = cur_key.c;
+    const int first_panel = past_seqlen / panel_width;
+    const int num_panels = (past_seqlen % panel_width + cur_key.h + panel_width - 1) / panel_width;
+    if (cur_key.h < panel_width)
+    {
+        // a short chunk touches at most two panels per head
+        for (int g = 0; g < num_kv_heads; g++)
+        {
+            sdpa_pack_kvcache_panels(cur_key, cur_value, cached_key, cached_value, g, past_seqlen, panel_width, first_panel, first_panel + num_panels);
+        }
+
+        return;
+    }
+
+    const int num_panel_tasks = std::min(num_panels, std::max(1, (opt.num_threads + num_kv_heads - 1) / num_kv_heads));
+    const int num_tasks = num_kv_heads * num_panel_tasks;
+    const int nT = sdpa_get_num_threads(opt.num_threads, num_tasks);
+
+    #pragma omp parallel for num_threads(nT)
+    for (int task_id = 0; task_id < num_tasks; task_id++)
+    {
+        const int g = task_id / num_panel_tasks;
+        const int panel_task_id = task_id % num_panel_tasks;
+        const int panel_begin_id = first_panel + panel_task_id * num_panels / num_panel_tasks;
+        const int panel_end_id = first_panel + (panel_task_id + 1) * num_panels / num_panel_tasks;
+        sdpa_pack_kvcache_panels(cur_key, cur_value, cached_key, cached_value, g, past_seqlen, panel_width, panel_begin_id, panel_end_id);
+    }
+}
+
+static int sdpa_prefill_packed(const Mat& query, const Mat& packed_key, const Mat& packed_value, const Mat& attn_mask_blob, Mat& top_blob, float scale, const Option& opt)
 {
     const int head_dim = query.w;
     const int value_dim = packed_value.w;
@@ -3603,11 +3592,11 @@ static int sdpa_prefill_packed(const Mat& query, const Mat& packed_key, const Ma
 
     const int num_mblocks = (query_seqlen + TILE_M - 1) / TILE_M;
     const int num_tasks = num_query_heads * num_mblocks;
-    int TILE_N = sdpa_prefill_get_optimal_tile_n(head_dim, value_dim, key_seqlen, 4, 4, 4, attn_mask.empty() ? 0 : 4, TILE_M);
+    int TILE_N = sdpa_prefill_get_optimal_tile_n(head_dim, value_dim, key_seqlen, 4, 4, 4, attn_mask_blob.empty() ? 0 : 4, TILE_M);
     TILE_N = std::max(NR, (TILE_N + NR - 1) / NR * NR);
     const int num_key_blocks = (key_seqlen + TILE_N - 1) / TILE_N;
 
-    const int key_reuse = num_mblocks * num_query_heads_per_kv_head;
+    const int value_reuse = num_mblocks * num_query_heads_per_kv_head;
     int value_pack_reuse = 12;
 #if __SSE2__
 #if __AVX__
@@ -3622,7 +3611,8 @@ static int sdpa_prefill_packed(const Mat& query, const Mat& packed_key, const Ma
     if (value_dim < 32)
         value_pack_reuse += 4;
 
-    const bool use_computation_value = key_reuse >= value_pack_reuse;
+    // amortize the value repack over at least two vectors of queries for a partial block
+    const bool use_computation_value = value_reuse >= value_pack_reuse && (query_seqlen >= TILE_M || query_seqlen * num_query_heads_per_kv_head >= 2 * TILE_M);
     Mat computation_value;
     if (use_computation_value)
     {
@@ -3644,18 +3634,18 @@ static int sdpa_prefill_packed(const Mat& query, const Mat& packed_key, const Ma
         return -100;
 
     Mat packed_mask;
-    if (!attn_mask.empty())
+    if (!attn_mask_blob.empty())
     {
-        const int num_mask_heads = attn_mask.dims == 3 ? attn_mask.c : 1;
+        const int num_mask_heads = attn_mask_blob.dims == 3 ? attn_mask_blob.c : 1;
         // broadcast rows need only one full block and a possible tail
         int num_mask_blocks = num_mblocks;
-        if (attn_mask.h == 1 && num_mblocks > 1)
+        if (attn_mask_blob.h == 1 && num_mblocks > 1)
             num_mask_blocks = query_seqlen % TILE_M == 0 ? 1 : 2;
         packed_mask.create(key_seqlen * TILE_M, num_mask_blocks, num_mask_heads, 4u, opt.workspace_allocator);
         if (packed_mask.empty())
             return -100;
 
-        sdpa_pack_mask(attn_mask, packed_mask, query_seqlen, TILE_M, opt);
+        sdpa_pack_mask(attn_mask_blob, packed_mask, query_seqlen, TILE_M, opt);
     }
 
     #pragma omp parallel for num_threads(nT)
@@ -3679,7 +3669,7 @@ static int sdpa_prefill_packed(const Mat& query, const Mat& packed_key, const Ma
         if (!packed_mask.empty())
         {
             Mat packed_mask_head = packed_mask.channel(packed_mask.c > 1 ? q : 0);
-            const int mask_block = attn_mask.h == 1 ? (max_ii == TILE_M ? 0 : packed_mask.h - 1) : task_id % num_mblocks;
+            const int mask_block = attn_mask_blob.h == 1 ? (max_ii == TILE_M ? 0 : packed_mask.h - 1) : task_id % num_mblocks;
             packed_mask_tile = packed_mask_head.row_range(mask_block, 1);
         }
 
@@ -3693,4 +3683,33 @@ static int sdpa_prefill_packed(const Mat& query, const Mat& packed_key, const Ma
     }
 
     return 0;
+}
+
+static int sdpa_prefill(const Mat& query, const Mat& key, const Mat& value, const Mat& attn_mask_blob, Mat& top_blob, float scale, const Option& opt)
+{
+#if __AVX512F__
+    const int panel_width = 16;
+#elif __AVX__
+    const int panel_width = 8;
+#elif __SSE2__
+    const int panel_width = 4;
+#else
+    const int panel_width = 2;
+#endif
+    const int capacity = (key.h + panel_width - 1) / panel_width * panel_width;
+
+    Mat packed_key(key.w, capacity, key.c, 4u, 1, opt.workspace_allocator);
+    if (packed_key.empty())
+        return -100;
+
+    Mat packed_value(value.w, capacity, value.c, 4u, 1, opt.workspace_allocator);
+    if (packed_value.empty())
+        return -100;
+
+    packed_key.h = key.h;
+    packed_value.h = value.h;
+
+    sdpa_pack_kvcache(key, value, packed_key, packed_value, 0, panel_width, opt);
+
+    return sdpa_prefill_packed(query, packed_key, packed_value, attn_mask_blob, top_blob, scale, opt);
 }
