@@ -50,6 +50,17 @@ static inline float32x4_t sdpa_hadd4(float32x4_t _a0, float32x4_t _a1, float32x4
 #endif
 }
 
+static inline float sdpa_reduce_max(float32x4_t _v)
+{
+#if __aarch64__
+    return vmaxvq_f32(_v);
+#else
+    float32x2_t _m = vmax_f32(vget_low_f32(_v), vget_high_f32(_v));
+    _m = vpmax_f32(_m, _m);
+    return vget_lane_f32(_m, 0);
+#endif
+}
+
 static inline float sdpa_reduce_add(float32x4_t _v)
 {
 #if __aarch64__
@@ -97,6 +108,59 @@ static const T* sdpa_get_mask_ptr(const Mat& attn_mask_blob, int q, int i, int k
         return attn_mask_blob.channel(q).row<const T>(i);
 
     return attn_mask_blob.row<const T>(i);
+}
+
+static inline float sdpa_online_softmax(float* score, int n, int max_jj, float block_max, float& m, float& l)
+{
+    const float m_new = std::max(m, block_max);
+    float alpha = 1.f;
+    if (n == 0)
+        alpha = 0.f;
+    else if (block_max > m)
+        alpha = expf(m - block_max);
+
+    float sum = 0.f;
+    int j = 0;
+#if __ARM_NEON
+    float32x4_t _m_new = vdupq_n_f32(m_new);
+    float32x4_t _sum = vdupq_n_f32(0.f);
+    for (; j + 3 < max_jj; j += 4)
+    {
+        float32x4_t _p = exp_ps(vsubq_f32(vld1q_f32(score + j), _m_new));
+        vst1q_f32(score + j, _p);
+        _sum = vaddq_f32(_sum, _p);
+    }
+    sum = sdpa_reduce_add(_sum);
+#endif // __ARM_NEON
+    for (; j < max_jj; j++)
+    {
+        score[j] = expf(score[j] - m_new);
+        sum += score[j];
+    }
+
+    l = l * alpha + sum;
+    m = m_new;
+
+    return alpha;
+}
+
+template<typename TO>
+static inline void sdpa_normalize_output(const float* out, TO* outptr, int value_dim, float l)
+{
+    const float inv_l = 1.f / l;
+
+    int d = 0;
+#if __ARM_NEON
+    float32x4_t _inv_l = vdupq_n_f32(inv_l);
+    for (; d + 3 < value_dim; d += 4)
+    {
+        sdpa_store4(outptr + d, vmulq_f32(vld1q_f32(out + d), _inv_l));
+    }
+#endif // __ARM_NEON
+    for (; d < value_dim; d++)
+    {
+        sdpa_store1(outptr + d, out[d] * inv_l);
+    }
 }
 
 // one query row
@@ -292,13 +356,7 @@ static void sdpa_attention_tile_1(const float* qptr, const Mat& key_head, const 
                 vst1q_f32(score + j, _r);
                 _max = vmaxq_f32(_max, _r);
             }
-#if __aarch64__
-            block_max = vmaxvq_f32(_max);
-#else
-            float32x2_t _max2 = vmax_f32(vget_low_f32(_max), vget_high_f32(_max));
-            _max2 = vpmax_f32(_max2, _max2);
-            block_max = vget_lane_f32(_max2, 0);
-#endif
+            block_max = sdpa_reduce_max(_max);
 #else
             (void)packed_key;
 #endif // __ARM_NEON
@@ -330,37 +388,7 @@ static void sdpa_attention_tile_1(const float* qptr, const Mat& key_head, const 
         }
 
         // online softmax
-        float alpha;
-        {
-            const float m_new = std::max(m, block_max);
-            alpha = 1.f;
-            if (n == 0)
-                alpha = 0.f;
-            else if (block_max > m)
-                alpha = expf(m - block_max);
-
-            float sum = 0.f;
-            int j = 0;
-#if __ARM_NEON
-            float32x4_t _m_new = vdupq_n_f32(m_new);
-            float32x4_t _sum = vdupq_n_f32(0.f);
-            for (; j + 3 < max_jj; j += 4)
-            {
-                float32x4_t _p = exp_ps(vsubq_f32(vld1q_f32(score + j), _m_new));
-                vst1q_f32(score + j, _p);
-                _sum = vaddq_f32(_sum, _p);
-            }
-            sum = sdpa_reduce_add(_sum);
-#endif // __ARM_NEON
-            for (; j < max_jj; j++)
-            {
-                score[j] = expf(score[j] - m_new);
-                sum += score[j];
-            }
-
-            l = l * alpha + sum;
-            m = m_new;
-        }
+        const float alpha = sdpa_online_softmax(score, n, max_jj, block_max, m, l);
 
         // pv
         {
@@ -483,20 +511,330 @@ static void sdpa_attention_tile_1(const float* qptr, const Mat& key_head, const 
         }
     }
 
-    const float inv_l = 1.f / l;
+    sdpa_normalize_output(out, outptr, value_dim, l);
+}
 
-    int d = 0;
 #if __ARM_NEON
-    float32x4_t _inv_l = vdupq_n_f32(inv_l);
-    for (; d + 3 < value_dim; d += 4)
+// two query rows sharing one kv head
+// keep q, scores and output in row order
+template<typename T, typename TO>
+static void sdpa_attention_tile_2(const float* qptr, const Mat& key_head, const Mat& value_head, const T* const* maskptrs, TO* const* outptrs, int TILE_N, float* score, float* out, bool packed_key)
+{
+    const int head_dim = key_head.w;
+    const int value_dim = value_head.w;
+    const int key_seqlen = key_head.h;
+
+    const float* q0 = qptr;
+    const float* q1 = qptr + head_dim;
+    float* score0 = score;
+    float* score1 = score + TILE_N;
+    float* out0 = out;
+    float* out1 = out + value_dim;
+
+    float m0 = -FLT_MAX;
+    float m1 = -FLT_MAX;
+    float l0 = 0.f;
+    float l1 = 0.f;
+    memset(out, 0, value_dim * 2 * sizeof(float));
+
+    for (int n = 0; n < key_seqlen; n += TILE_N)
     {
-        sdpa_store4(outptr + d, vmulq_f32(vld1q_f32(out + d), _inv_l));
+        const int max_jj = std::min(key_seqlen - n, TILE_N);
+
+        // qk
+        const T* kptr = key_head.row<const T>(n);
+        float32x4_t _max0 = vdupq_n_f32(-FLT_MAX);
+        float32x4_t _max1 = vdupq_n_f32(-FLT_MAX);
+        const int nn_j = packed_key ? (max_jj + 3) / 4 : max_jj / 4;
+        int j = 0;
+        for (; j < nn_j * 4; j += 4)
+        {
+            const T* pK = kptr + (size_t)j * head_dim;
+            float32x4_t _r0;
+            float32x4_t _r1;
+            if (packed_key)
+            {
+                float32x4_t _s00 = vdupq_n_f32(0.f);
+                float32x4_t _s01 = vdupq_n_f32(0.f);
+                float32x4_t _s10 = vdupq_n_f32(0.f);
+                float32x4_t _s11 = vdupq_n_f32(0.f);
+                int d = 0;
+                for (; d + 1 < head_dim; d += 2)
+                {
+                    float32x2_t _q0 = vld1_f32(q0 + d);
+                    float32x2_t _q1 = vld1_f32(q1 + d);
+                    float32x4_t _k0 = sdpa_load4(pK);
+                    float32x4_t _k1 = sdpa_load4(pK + 4);
+#if __aarch64__
+                    _s00 = vfmaq_lane_f32(_s00, _k0, _q0, 0);
+                    _s10 = vfmaq_lane_f32(_s10, _k0, _q1, 0);
+                    _s01 = vfmaq_lane_f32(_s01, _k1, _q0, 1);
+                    _s11 = vfmaq_lane_f32(_s11, _k1, _q1, 1);
+#else
+                    _s00 = vmlaq_lane_f32(_s00, _k0, _q0, 0);
+                    _s10 = vmlaq_lane_f32(_s10, _k0, _q1, 0);
+                    _s01 = vmlaq_lane_f32(_s01, _k1, _q0, 1);
+                    _s11 = vmlaq_lane_f32(_s11, _k1, _q1, 1);
+#endif
+                    pK += 8;
+                }
+                if (d < head_dim)
+                {
+                    float32x4_t _k = sdpa_load4(pK);
+                    _s00 = sdpa_fmaq(_s00, _k, vld1q_dup_f32(q0 + d));
+                    _s10 = sdpa_fmaq(_s10, _k, vld1q_dup_f32(q1 + d));
+                }
+                _r0 = vaddq_f32(_s00, _s01);
+                _r1 = vaddq_f32(_s10, _s11);
+            }
+            else
+            {
+                const T* k0 = pK;
+                const T* k1 = k0 + head_dim;
+                const T* k2 = k1 + head_dim;
+                const T* k3 = k2 + head_dim;
+
+                int d = 0;
+#if __aarch64__
+                float32x4_t _s00 = vdupq_n_f32(0.f);
+                float32x4_t _s01 = vdupq_n_f32(0.f);
+                float32x4_t _s02 = vdupq_n_f32(0.f);
+                float32x4_t _s03 = vdupq_n_f32(0.f);
+                float32x4_t _s10 = vdupq_n_f32(0.f);
+                float32x4_t _s11 = vdupq_n_f32(0.f);
+                float32x4_t _s12 = vdupq_n_f32(0.f);
+                float32x4_t _s13 = vdupq_n_f32(0.f);
+                for (; d + 3 < head_dim; d += 4)
+                {
+                    float32x4_t _q0 = vld1q_f32(q0 + d);
+                    float32x4_t _q1 = vld1q_f32(q1 + d);
+                    float32x4_t _k0 = sdpa_load4(k0 + d);
+                    float32x4_t _k1 = sdpa_load4(k1 + d);
+                    float32x4_t _k2 = sdpa_load4(k2 + d);
+                    float32x4_t _k3 = sdpa_load4(k3 + d);
+                    _s00 = vfmaq_f32(_s00, _q0, _k0);
+                    _s10 = vfmaq_f32(_s10, _q1, _k0);
+                    _s01 = vfmaq_f32(_s01, _q0, _k1);
+                    _s11 = vfmaq_f32(_s11, _q1, _k1);
+                    _s02 = vfmaq_f32(_s02, _q0, _k2);
+                    _s12 = vfmaq_f32(_s12, _q1, _k2);
+                    _s03 = vfmaq_f32(_s03, _q0, _k3);
+                    _s13 = vfmaq_f32(_s13, _q1, _k3);
+                }
+                _r0 = sdpa_hadd4(_s00, _s01, _s02, _s03);
+                _r1 = sdpa_hadd4(_s10, _s11, _s12, _s13);
+#else
+                _r0 = vdupq_n_f32(0.f);
+                _r1 = vdupq_n_f32(0.f);
+                float32x4_t _s0 = vdupq_n_f32(0.f);
+                float32x4_t _s1 = vdupq_n_f32(0.f);
+                for (; d + 3 < head_dim; d += 4)
+                {
+                    float32x4_t _k0 = sdpa_load4(k0 + d);
+                    float32x4_t _k1 = sdpa_load4(k1 + d);
+                    float32x4_t _k2 = sdpa_load4(k2 + d);
+                    float32x4_t _k3 = sdpa_load4(k3 + d);
+                    transpose4x4_ps(_k0, _k1, _k2, _k3);
+                    float32x4_t _q0 = vld1q_f32(q0 + d);
+                    float32x4_t _q1 = vld1q_f32(q1 + d);
+                    _r0 = vmlaq_lane_f32(_r0, _k0, vget_low_f32(_q0), 0);
+                    _r1 = vmlaq_lane_f32(_r1, _k0, vget_low_f32(_q1), 0);
+                    _s0 = vmlaq_lane_f32(_s0, _k1, vget_low_f32(_q0), 1);
+                    _s1 = vmlaq_lane_f32(_s1, _k1, vget_low_f32(_q1), 1);
+                    _r0 = vmlaq_lane_f32(_r0, _k2, vget_high_f32(_q0), 0);
+                    _r1 = vmlaq_lane_f32(_r1, _k2, vget_high_f32(_q1), 0);
+                    _s0 = vmlaq_lane_f32(_s0, _k3, vget_high_f32(_q0), 1);
+                    _s1 = vmlaq_lane_f32(_s1, _k3, vget_high_f32(_q1), 1);
+                }
+                _r0 = vaddq_f32(_r0, _s0);
+                _r1 = vaddq_f32(_r1, _s1);
+#endif // __aarch64__
+                for (; d < head_dim; d++)
+                {
+                    float tail[4] = {sdpa_cvt(k0[d]), sdpa_cvt(k1[d]), sdpa_cvt(k2[d]), sdpa_cvt(k3[d])};
+                    float32x4_t _k = vld1q_f32(tail);
+                    _r0 = sdpa_fmaq(_r0, _k, vld1q_dup_f32(q0 + d));
+                    _r1 = sdpa_fmaq(_r1, _k, vld1q_dup_f32(q1 + d));
+                }
+            }
+
+            if (j + 3 < max_jj)
+            {
+                if (maskptrs[0])
+                {
+                    _r0 = vaddq_f32(_r0, sdpa_load4(maskptrs[0] + n + j));
+                    _r1 = vaddq_f32(_r1, sdpa_load4(maskptrs[1] + n + j));
+                }
+                vst1q_f32(score0 + j, _r0);
+                vst1q_f32(score1 + j, _r1);
+                _max0 = vmaxq_f32(_max0, _r0);
+                _max1 = vmaxq_f32(_max1, _r1);
+            }
+            else
+            {
+                // the last packed panel may contain fewer than four keys
+                vst1q_f32(score0 + j, _r0);
+                vst1q_f32(score1 + j, _r1);
+                for (int jj = j; jj < max_jj; jj++)
+                {
+                    if (maskptrs[0])
+                    {
+                        score0[jj] += sdpa_cvt(maskptrs[0][n + jj]);
+                        score1[jj] += sdpa_cvt(maskptrs[1][n + jj]);
+                    }
+                    _max0 = vmaxq_f32(_max0, vdupq_n_f32(score0[jj]));
+                    _max1 = vmaxq_f32(_max1, vdupq_n_f32(score1[jj]));
+                }
+            }
+        }
+
+        float block_max0 = sdpa_reduce_max(_max0);
+        float block_max1 = sdpa_reduce_max(_max1);
+        for (; j < max_jj; j++)
+        {
+            const T* pK = kptr + (size_t)j * head_dim;
+            float32x4_t _s0 = vdupq_n_f32(0.f);
+            float32x4_t _s1 = vdupq_n_f32(0.f);
+            int d = 0;
+            for (; d + 3 < head_dim; d += 4)
+            {
+                float32x4_t _k = sdpa_load4(pK);
+                _s0 = sdpa_fmaq(_s0, vld1q_f32(q0 + d), _k);
+                _s1 = sdpa_fmaq(_s1, vld1q_f32(q1 + d), _k);
+                pK += 4;
+            }
+            float sum0 = sdpa_reduce_add(_s0);
+            float sum1 = sdpa_reduce_add(_s1);
+            for (; d < head_dim; d++)
+            {
+                const float k = sdpa_cvt(*pK);
+                sum0 += q0[d] * k;
+                sum1 += q1[d] * k;
+                pK++;
+            }
+            if (maskptrs[0])
+            {
+                sum0 += sdpa_cvt(maskptrs[0][n + j]);
+                sum1 += sdpa_cvt(maskptrs[1][n + j]);
+            }
+
+            score0[j] = sum0;
+            score1[j] = sum1;
+            block_max0 = std::max(block_max0, sum0);
+            block_max1 = std::max(block_max1, sum1);
+        }
+
+        // online softmax
+        const float alpha0 = sdpa_online_softmax(score0, n, max_jj, block_max0, m0, l0);
+        const float alpha1 = sdpa_online_softmax(score1, n, max_jj, block_max1, m1, l1);
+
+        // pv
+        const T* vptr = value_head.row<const T>(n);
+        int d = 0;
+#if __aarch64__
+        for (; d + 15 < value_dim; d += 16)
+        {
+            float32x4_t _o00 = vmulq_n_f32(vld1q_f32(out0 + d), alpha0);
+            float32x4_t _o01 = vmulq_n_f32(vld1q_f32(out0 + d + 4), alpha0);
+            float32x4_t _o02 = vmulq_n_f32(vld1q_f32(out0 + d + 8), alpha0);
+            float32x4_t _o03 = vmulq_n_f32(vld1q_f32(out0 + d + 12), alpha0);
+            float32x4_t _o10 = vmulq_n_f32(vld1q_f32(out1 + d), alpha1);
+            float32x4_t _o11 = vmulq_n_f32(vld1q_f32(out1 + d + 4), alpha1);
+            float32x4_t _o12 = vmulq_n_f32(vld1q_f32(out1 + d + 8), alpha1);
+            float32x4_t _o13 = vmulq_n_f32(vld1q_f32(out1 + d + 12), alpha1);
+
+            const T* pV = vptr + d;
+            for (int jj = 0; jj < max_jj; jj++)
+            {
+                float32x4_t _p0 = vld1q_dup_f32(score0 + jj);
+                float32x4_t _p1 = vld1q_dup_f32(score1 + jj);
+                float32x4_t _v0 = sdpa_load4(pV);
+                float32x4_t _v1 = sdpa_load4(pV + 4);
+                float32x4_t _v2 = sdpa_load4(pV + 8);
+                float32x4_t _v3 = sdpa_load4(pV + 12);
+                _o00 = vfmaq_f32(_o00, _v0, _p0);
+                _o10 = vfmaq_f32(_o10, _v0, _p1);
+                _o01 = vfmaq_f32(_o01, _v1, _p0);
+                _o11 = vfmaq_f32(_o11, _v1, _p1);
+                _o02 = vfmaq_f32(_o02, _v2, _p0);
+                _o12 = vfmaq_f32(_o12, _v2, _p1);
+                _o03 = vfmaq_f32(_o03, _v3, _p0);
+                _o13 = vfmaq_f32(_o13, _v3, _p1);
+                pV += value_dim;
+            }
+
+            vst1q_f32(out0 + d, _o00);
+            vst1q_f32(out0 + d + 4, _o01);
+            vst1q_f32(out0 + d + 8, _o02);
+            vst1q_f32(out0 + d + 12, _o03);
+            vst1q_f32(out1 + d, _o10);
+            vst1q_f32(out1 + d + 4, _o11);
+            vst1q_f32(out1 + d + 8, _o12);
+            vst1q_f32(out1 + d + 12, _o13);
+        }
+#endif // __aarch64__
+        for (; d + 7 < value_dim; d += 8)
+        {
+            float32x4_t _o00 = vmulq_n_f32(vld1q_f32(out0 + d), alpha0);
+            float32x4_t _o01 = vmulq_n_f32(vld1q_f32(out0 + d + 4), alpha0);
+            float32x4_t _o10 = vmulq_n_f32(vld1q_f32(out1 + d), alpha1);
+            float32x4_t _o11 = vmulq_n_f32(vld1q_f32(out1 + d + 4), alpha1);
+
+            const T* pV = vptr + d;
+            for (int jj = 0; jj < max_jj; jj++)
+            {
+                float32x4_t _p0 = vld1q_dup_f32(score0 + jj);
+                float32x4_t _p1 = vld1q_dup_f32(score1 + jj);
+                float32x4_t _v0 = sdpa_load4(pV);
+                float32x4_t _v1 = sdpa_load4(pV + 4);
+                _o00 = sdpa_fmaq(_o00, _v0, _p0);
+                _o10 = sdpa_fmaq(_o10, _v0, _p1);
+                _o01 = sdpa_fmaq(_o01, _v1, _p0);
+                _o11 = sdpa_fmaq(_o11, _v1, _p1);
+                pV += value_dim;
+            }
+
+            vst1q_f32(out0 + d, _o00);
+            vst1q_f32(out0 + d + 4, _o01);
+            vst1q_f32(out1 + d, _o10);
+            vst1q_f32(out1 + d + 4, _o11);
+        }
+        for (; d + 3 < value_dim; d += 4)
+        {
+            float32x4_t _o0 = vmulq_n_f32(vld1q_f32(out0 + d), alpha0);
+            float32x4_t _o1 = vmulq_n_f32(vld1q_f32(out1 + d), alpha1);
+
+            const T* pV = vptr + d;
+            for (int jj = 0; jj < max_jj; jj++)
+            {
+                float32x4_t _v = sdpa_load4(pV);
+                _o0 = sdpa_fmaq(_o0, _v, vld1q_dup_f32(score0 + jj));
+                _o1 = sdpa_fmaq(_o1, _v, vld1q_dup_f32(score1 + jj));
+                pV += value_dim;
+            }
+
+            vst1q_f32(out0 + d, _o0);
+            vst1q_f32(out1 + d, _o1);
+        }
+        for (; d < value_dim; d++)
+        {
+            float o0 = out0[d] * alpha0;
+            float o1 = out1[d] * alpha1;
+            const T* pV = vptr + d;
+            for (int jj = 0; jj < max_jj; jj++)
+            {
+                const float v = sdpa_cvt(*pV);
+                o0 += score0[jj] * v;
+                o1 += score1[jj] * v;
+                pV += value_dim;
+            }
+            out0[d] = o0;
+            out1[d] = o1;
+        }
     }
-#endif // __ARM_NEON
-    for (; d < value_dim; d++)
-    {
-        sdpa_store1(outptr + d, out[d] * inv_l);
-    }
+
+    sdpa_normalize_output(out0, outptrs[0], value_dim, l0);
+    sdpa_normalize_output(out1, outptrs[1], value_dim, l1);
 }
 
 // four query rows sharing one kv head
@@ -510,15 +848,9 @@ static void sdpa_attention_tile_4(const float* qT, const Mat& key_head, const Ma
     const int value_dim = value_head.w;
     const int key_seqlen = key_head.h;
 
-#if __ARM_NEON
     const bool mask_shared = maskptrs[0] == maskptrs[1] && maskptrs[0] == maskptrs[2] && maskptrs[0] == maskptrs[3];
     float32x4_t _m = vdupq_n_f32(-FLT_MAX);
     float32x4_t _l = vdupq_n_f32(0.f);
-#else
-    (void)packed_key;
-    float m[4] = {-FLT_MAX, -FLT_MAX, -FLT_MAX, -FLT_MAX};
-    float l[4] = {0.f, 0.f, 0.f, 0.f};
-#endif
     memset(outT, 0, value_dim * 4 * sizeof(float));
 
     for (int n = 0; n < key_seqlen; n += TILE_N)
@@ -526,16 +858,11 @@ static void sdpa_attention_tile_4(const float* qT, const Mat& key_head, const Ma
         const int max_jj = std::min(key_seqlen - n, TILE_N);
 
         // qk, scoreT[j][4]
-#if __ARM_NEON
         float32x4_t _block_max = vdupq_n_f32(-FLT_MAX);
-#else
-        float block_max[4] = {-FLT_MAX, -FLT_MAX, -FLT_MAX, -FLT_MAX};
-#endif
         {
             const T* kptr = key_head.row<const T>(n);
 
             int j = 0;
-#if __ARM_NEON
             for (; j + 3 < max_jj; j += 4)
             {
                 float32x4_t _r0;
@@ -599,12 +926,14 @@ static void sdpa_attention_tile_4(const float* qT, const Mat& key_head, const Ma
                 }
                 else
                 {
-#if __aarch64__
                     const T* k0 = kptr + (size_t)j * head_dim;
                     const T* k1 = k0 + head_dim;
                     const T* k2 = k1 + head_dim;
                     const T* k3 = k2 + head_dim;
 
+                    const float* pQ = qT;
+                    int d = 0;
+#if __aarch64__
                     // two accumulators per key for more independent fma chains
                     float32x4_t _s00 = vdupq_n_f32(0.f);
                     float32x4_t _s01 = vdupq_n_f32(0.f);
@@ -615,8 +944,6 @@ static void sdpa_attention_tile_4(const float* qT, const Mat& key_head, const Ma
                     float32x4_t _s30 = vdupq_n_f32(0.f);
                     float32x4_t _s31 = vdupq_n_f32(0.f);
 
-                    const float* pQ = qT;
-                    int d = 0;
                     for (; d + 3 < head_dim; d += 4)
                     {
                         float32x4_t _q0 = vld1q_f32(pQ);
@@ -660,8 +987,48 @@ static void sdpa_attention_tile_4(const float* qT, const Mat& key_head, const Ma
                     _r2 = vaddq_f32(_s20, _s21);
                     _r3 = vaddq_f32(_s30, _s31);
 #else
-                    break;
-#endif
+                    _r0 = vdupq_n_f32(0.f);
+                    _r1 = vdupq_n_f32(0.f);
+                    _r2 = vdupq_n_f32(0.f);
+                    _r3 = vdupq_n_f32(0.f);
+                    for (; d + 3 < head_dim; d += 4)
+                    {
+                        float32x4_t _k0 = sdpa_load4(k0 + d);
+                        float32x4_t _k1 = sdpa_load4(k1 + d);
+                        float32x4_t _k2 = sdpa_load4(k2 + d);
+                        float32x4_t _k3 = sdpa_load4(k3 + d);
+                        float32x4_t _q0 = vld1q_f32(pQ);
+                        _r0 = vmlaq_lane_f32(_r0, _q0, vget_low_f32(_k0), 0);
+                        _r1 = vmlaq_lane_f32(_r1, _q0, vget_low_f32(_k1), 0);
+                        _r2 = vmlaq_lane_f32(_r2, _q0, vget_low_f32(_k2), 0);
+                        _r3 = vmlaq_lane_f32(_r3, _q0, vget_low_f32(_k3), 0);
+                        float32x4_t _q1 = vld1q_f32(pQ + 4);
+                        _r0 = vmlaq_lane_f32(_r0, _q1, vget_low_f32(_k0), 1);
+                        _r1 = vmlaq_lane_f32(_r1, _q1, vget_low_f32(_k1), 1);
+                        _r2 = vmlaq_lane_f32(_r2, _q1, vget_low_f32(_k2), 1);
+                        _r3 = vmlaq_lane_f32(_r3, _q1, vget_low_f32(_k3), 1);
+                        float32x4_t _q2 = vld1q_f32(pQ + 8);
+                        _r0 = vmlaq_lane_f32(_r0, _q2, vget_high_f32(_k0), 0);
+                        _r1 = vmlaq_lane_f32(_r1, _q2, vget_high_f32(_k1), 0);
+                        _r2 = vmlaq_lane_f32(_r2, _q2, vget_high_f32(_k2), 0);
+                        _r3 = vmlaq_lane_f32(_r3, _q2, vget_high_f32(_k3), 0);
+                        float32x4_t _q3 = vld1q_f32(pQ + 12);
+                        _r0 = vmlaq_lane_f32(_r0, _q3, vget_high_f32(_k0), 1);
+                        _r1 = vmlaq_lane_f32(_r1, _q3, vget_high_f32(_k1), 1);
+                        _r2 = vmlaq_lane_f32(_r2, _q3, vget_high_f32(_k2), 1);
+                        _r3 = vmlaq_lane_f32(_r3, _q3, vget_high_f32(_k3), 1);
+                        pQ += 16;
+                    }
+                    for (; d < head_dim; d++)
+                    {
+                        float32x4_t _q = vld1q_f32(pQ);
+                        _r0 = vmlaq_f32(_r0, _q, sdpa_load4_dup(k0 + d));
+                        _r1 = vmlaq_f32(_r1, _q, sdpa_load4_dup(k1 + d));
+                        _r2 = vmlaq_f32(_r2, _q, sdpa_load4_dup(k2 + d));
+                        _r3 = vmlaq_f32(_r3, _q, sdpa_load4_dup(k3 + d));
+                        pQ += 4;
+                    }
+#endif // __aarch64__
                 }
 
                 if (maskptrs[0])
@@ -669,14 +1036,25 @@ static void sdpa_attention_tile_4(const float* qT, const Mat& key_head, const Ma
                     const int jn = n + j;
                     if (mask_shared)
                     {
-                        _r0 = vaddq_f32(_r0, sdpa_load4_dup(maskptrs[0] + jn));
-                        _r1 = vaddq_f32(_r1, sdpa_load4_dup(maskptrs[0] + jn + 1));
-                        _r2 = vaddq_f32(_r2, sdpa_load4_dup(maskptrs[0] + jn + 2));
-                        _r3 = vaddq_f32(_r3, sdpa_load4_dup(maskptrs[0] + jn + 3));
+                        if (sizeof(T) == 2)
+                        {
+                            float32x4_t _mask = sdpa_load4(maskptrs[0] + jn);
+                            _r0 = vaddq_f32(_r0, vdupq_lane_f32(vget_low_f32(_mask), 0));
+                            _r1 = vaddq_f32(_r1, vdupq_lane_f32(vget_low_f32(_mask), 1));
+                            _r2 = vaddq_f32(_r2, vdupq_lane_f32(vget_high_f32(_mask), 0));
+                            _r3 = vaddq_f32(_r3, vdupq_lane_f32(vget_high_f32(_mask), 1));
+                        }
+                        else
+                        {
+                            _r0 = vaddq_f32(_r0, sdpa_load4_dup(maskptrs[0] + jn));
+                            _r1 = vaddq_f32(_r1, sdpa_load4_dup(maskptrs[0] + jn + 1));
+                            _r2 = vaddq_f32(_r2, sdpa_load4_dup(maskptrs[0] + jn + 2));
+                            _r3 = vaddq_f32(_r3, sdpa_load4_dup(maskptrs[0] + jn + 3));
+                        }
                     }
                     else
                     {
-                        // mask rows are per head, transpose 4 keys x 4 rows
+                        // transpose four mask rows across four keys
                         float32x4_t _m0 = sdpa_load4(maskptrs[0] + jn);
                         float32x4_t _m1 = sdpa_load4(maskptrs[1] + jn);
                         float32x4_t _m2 = sdpa_load4(maskptrs[2] + jn);
@@ -736,28 +1114,9 @@ static void sdpa_attention_tile_4(const float* qT, const Mat& key_head, const Ma
                 vst1q_f32(scoreT + j * 4, _r);
                 _block_max = vmaxq_f32(_block_max, _r);
             }
-#else  // __ARM_NEON
-            for (; j < max_jj; j++)
-            {
-                const T* k0 = kptr + (size_t)j * head_dim;
-                for (int h = 0; h < max_ii; h++)
-                {
-                    float sum = 0.f;
-                    for (int d = 0; d < head_dim; d++)
-                    {
-                        sum += qT[d * 4 + h] * sdpa_cvt(k0[d]);
-                    }
-                    if (maskptrs[h])
-                        sum += sdpa_cvt(maskptrs[h][n + j]);
-                    scoreT[j * 4 + h] = sum;
-                    block_max[h] = std::max(block_max[h], sum);
-                }
-            }
-#endif // __ARM_NEON
         }
 
         // online softmax, all four rows at once
-#if __ARM_NEON
         float32x4_t _alpha;
         {
             float32x4_t _m_new = vmaxq_f32(_m, _block_max);
@@ -778,35 +1137,12 @@ static void sdpa_attention_tile_4(const float* qT, const Mat& key_head, const Ma
             _l = sdpa_fmaq(_sum, _l, _alpha);
             _m = _m_new;
         }
-#else  // __ARM_NEON
-        float alpha[4];
-        for (int h = 0; h < max_ii; h++)
-        {
-            const float m_new = std::max(m[h], block_max[h]);
-            alpha[h] = 1.f;
-            if (n == 0)
-                alpha[h] = 0.f;
-            else if (block_max[h] > m[h])
-                alpha[h] = expf(m[h] - block_max[h]);
-
-            float sum = 0.f;
-            for (int j = 0; j < max_jj; j++)
-            {
-                scoreT[j * 4 + h] = expf(scoreT[j * 4 + h] - m_new);
-                sum += scoreT[j * 4 + h];
-            }
-
-            l[h] = l[h] * alpha[h] + sum;
-            m[h] = m_new;
-        }
-#endif // __ARM_NEON
 
         // pv, outT[d][4]
         {
             const T* vptr = value_head.row<const T>(n);
 
             int d = 0;
-#if __ARM_NEON
 #if __aarch64__
             for (; d + 15 < value_dim; d += 16)
             {
@@ -919,40 +1255,19 @@ static void sdpa_attention_tile_4(const float* qT, const Mat& key_head, const Ma
 
                 vst1q_f32(pO, _o);
             }
-#else  // __ARM_NEON
-            for (; d < value_dim; d++)
-            {
-                for (int h = 0; h < max_ii; h++)
-                {
-                    float o = outT[d * 4 + h] * alpha[h];
-
-                    const T* pV = vptr + d;
-                    for (int j = 0; j < max_jj; j++)
-                    {
-                        o += scoreT[j * 4 + h] * sdpa_cvt(*pV);
-                        pV += value_dim;
-                    }
-
-                    outT[d * 4 + h] = o;
-                }
-            }
-#endif // __ARM_NEON
         }
     }
 
     // outT[d][4] / l -> out[4][value_dim]
     float inv_l[4];
-#if __ARM_NEON
     float l[4];
     vst1q_f32(l, _l);
-#endif
     for (int h = 0; h < max_ii; h++)
     {
         inv_l[h] = 1.f / l[h];
     }
 
     int d = 0;
-#if __ARM_NEON
     for (; d + 3 < value_dim; d += 4)
     {
         float32x4_t _r0 = vld1q_f32(outT + d * 4);
@@ -962,12 +1277,10 @@ static void sdpa_attention_tile_4(const float* qT, const Mat& key_head, const Ma
         transpose4x4_ps(_r0, _r1, _r2, _r3);
         sdpa_store4(outptrs[0] + d, vmulq_n_f32(_r0, inv_l[0]));
         sdpa_store4(outptrs[1] + d, vmulq_n_f32(_r1, inv_l[1]));
-        if (max_ii > 2)
-            sdpa_store4(outptrs[2] + d, vmulq_n_f32(_r2, inv_l[2]));
-        if (max_ii > 3)
+        sdpa_store4(outptrs[2] + d, vmulq_n_f32(_r2, inv_l[2]));
+        if (max_ii == 4)
             sdpa_store4(outptrs[3] + d, vmulq_n_f32(_r3, inv_l[3]));
     }
-#endif // __ARM_NEON
     for (; d < value_dim; d++)
     {
         for (int h = 0; h < max_ii; h++)
@@ -976,12 +1289,13 @@ static void sdpa_attention_tile_4(const float* qT, const Mat& key_head, const Ma
         }
     }
 }
+#endif // __ARM_NEON
 
 template<typename T, typename TO>
 static void sdpa_attention_tile(const Mat& query, const Mat& key_head, const Mat& value_head, const Mat& attn_mask_blob, Mat& top_blob, float scale, bool packed_key, int q0, int i, int max_ii, int TILE_N, float* qbuf)
 {
     const int head_dim = query.w;
-    const int TILE_M = max_ii == 1 ? 1 : 4;
+    const int TILE_M = max_ii <= 2 ? max_ii : 4;
     float* score = qbuf + TILE_M * head_dim;
     float* out = score + TILE_M * TILE_N;
 
@@ -998,24 +1312,35 @@ static void sdpa_attention_tile(const Mat& query, const Mat& key_head, const Mat
         outptrs[ii] = top_blob.channel(q).row<TO>(y);
     }
 
-    if (max_ii == 1)
+    if (max_ii <= 2)
     {
-        int d = 0;
-#if __ARM_NEON
-        for (; d + 3 < head_dim; d += 4)
+        for (int ii = 0; ii < max_ii; ii++)
         {
-            float32x4_t _q = sdpa_load4(qptrs[0] + d);
-            _q = vmulq_n_f32(_q, scale);
-            vst1q_f32(qbuf + d, _q);
-        }
+            const T* ptr = qptrs[ii];
+            float* pQ = qbuf + ii * head_dim;
+            int d = 0;
+#if __ARM_NEON
+            for (; d + 3 < head_dim; d += 4)
+            {
+                float32x4_t _q = sdpa_load4(ptr + d);
+                _q = vmulq_n_f32(_q, scale);
+                vst1q_f32(pQ + d, _q);
+            }
 #endif // __ARM_NEON
-        for (; d < head_dim; d++)
-            qbuf[d] = sdpa_cvt(qptrs[0][d]) * scale;
+            for (; d < head_dim; d++)
+                pQ[d] = sdpa_cvt(ptr[d]) * scale;
+        }
 
-        sdpa_attention_tile_1<T, TO>(qbuf, key_head, value_head, maskptrs[0], outptrs[0], TILE_N, score, out, packed_key);
+#if __ARM_NEON
+        if (max_ii == 2)
+            sdpa_attention_tile_2<T, TO>(qbuf, key_head, value_head, maskptrs, outptrs, TILE_N, score, out, packed_key);
+        else
+#endif // __ARM_NEON
+            sdpa_attention_tile_1<T, TO>(qbuf, key_head, value_head, maskptrs[0], outptrs[0], TILE_N, score, out, packed_key);
         return;
     }
 
+#if __ARM_NEON
     for (int ii = max_ii; ii < 4; ii++)
     {
         qptrs[ii] = qptrs[0];
@@ -1023,7 +1348,6 @@ static void sdpa_attention_tile(const Mat& query, const Mat& key_head, const Mat
     }
 
     int d = 0;
-#if __ARM_NEON
     for (; d + 3 < head_dim; d += 4)
     {
         float32x4_t _q0 = vmulq_n_f32(sdpa_load4(qptrs[0] + d), scale);
@@ -1036,7 +1360,6 @@ static void sdpa_attention_tile(const Mat& query, const Mat& key_head, const Mat
         vst1q_f32(qbuf + d * 4 + 8, _q2);
         vst1q_f32(qbuf + d * 4 + 12, _q3);
     }
-#endif // __ARM_NEON
     for (; d < head_dim; d++)
     {
         for (int ii = 0; ii < 4; ii++)
@@ -1044,6 +1367,7 @@ static void sdpa_attention_tile(const Mat& query, const Mat& key_head, const Mat
     }
 
     sdpa_attention_tile_4<T, TO>(qbuf, key_head, value_head, maskptrs, outptrs, TILE_N, score, out, packed_key, max_ii);
+#endif // __ARM_NEON
 }
 
 template<typename T, typename TO>
@@ -1053,7 +1377,11 @@ static int sdpa_attention(const Mat& query, const Mat& key, const Mat& value, co
     const int value_dim = value.w;
     const int num_query_heads_per_kv_head = query.c / key.c;
     const int rows = num_query_heads_per_kv_head * query.h;
-    const int TILE_M = rows == 1 ? 1 : 4;
+#if __ARM_NEON
+    const int TILE_M = rows == 1 ? 1 : rows == 2 ? 2 : 4;
+#else
+    const int TILE_M = 1;
+#endif
     const int nn_i = (rows + TILE_M - 1) / TILE_M;
     const int num_tasks = key.c * nn_i;
     const int nT = query.h == 1 ? sdpa_get_num_threads(opt.num_threads, num_tasks) : std::min(opt.num_threads, num_tasks);

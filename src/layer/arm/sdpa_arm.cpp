@@ -242,27 +242,36 @@ int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
         value = cur_value;
     }
 
-    if (!int8_scale_term)
-    {
-        const float _scale = scale == 0.f ? 1.f / sqrtf(embed_dim) : scale;
-        Mat& top_blob = top_blobs[0];
-        top_blob.create(out_embed_dim, src_seqlen, num_heads, opt.use_fp16_storage ? elemsize : 4u, opt.blob_allocator);
-        if (top_blob.empty())
-            return -100;
+    Mat& top_blob = top_blobs[0];
+    top_blob.create(out_embed_dim, src_seqlen, num_heads, opt.use_fp16_storage ? elemsize : 4u, opt.blob_allocator);
+    if (top_blob.empty())
+        return -100;
+
+    if (int8_scale_term)
+        return forward_int8(query, key, value, attn_mask_blob, top_blob, opt);
+
+    const float _scale = scale == 0.f ? 1.f / sqrtf(embed_dim) : scale;
 
 #if NCNN_ARM82
-        if (opt.use_fp16_storage && query.elembits() == 16)
-            return sdpa_attention_fp16s_asimdhp(query, key, value, attn_mask_blob, top_blob, _scale, packed_key, opt);
+    if (opt.use_fp16_storage && query.elembits() == 16)
+        return sdpa_attention_fp16s_asimdhp(query, key, value, attn_mask_blob, top_blob, _scale, packed_key, opt);
 #endif
 #if NCNN_BF16
-        if (opt.use_bf16_storage && query.elembits() == 16)
-            return sdpa_attention<unsigned short, float>(query, key, value, attn_mask_blob, top_blob, _scale, packed_key, opt);
+    if (opt.use_bf16_storage && query.elembits() == 16)
+        return sdpa_attention<unsigned short, float>(query, key, value, attn_mask_blob, top_blob, _scale, packed_key, opt);
 #endif
-        return sdpa_attention<float, float>(query, key, value, attn_mask_blob, top_blob, _scale, packed_key, opt);
-    }
+    return sdpa_attention<float, float>(query, key, value, attn_mask_blob, top_blob, _scale, packed_key, opt);
+}
 
-    const int num_heads_per_group = num_heads / num_group;
-    Mat qk_cross(dst_seqlen, src_seqlen, num_heads, elemsize, opt.workspace_allocator);
+int SDPA_arm::forward_int8(const Mat& query, const Mat& key, const Mat& value, const Mat& attn_mask_blob, Mat& top_blob, const Option& opt) const
+{
+    const int embed_dim = query.w;
+    const int src_seqlen = query.h;
+    const int dst_seqlen = key.h;
+    const int num_heads = query.c;
+    const int num_heads_per_group = num_heads / key.c;
+
+    Mat qk_cross(dst_seqlen, src_seqlen, num_heads, query.elemsize, opt.workspace_allocator);
     if (qk_cross.empty())
         return -100;
 
@@ -350,11 +359,6 @@ int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
     int retqk = qk_softmax->forward_inplace(qk_cross, opt);
     if (retqk != 0)
         return retqk;
-
-    Mat& top_blob = top_blobs[0];
-    top_blob.create(out_embed_dim, src_seqlen, num_heads, elemsize, opt.blob_allocator);
-    if (top_blob.empty())
-        return -100;
 
     // attn * v
     std::vector<int> retqkvs(num_heads);
