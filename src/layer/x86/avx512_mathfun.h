@@ -940,10 +940,12 @@ static NCNN_FORCEINLINE __m512 expm1512_ps(const __m512& x)
 
 static NCNN_FORCEINLINE __m512 log1p512_ps(const __m512& x)
 {
-    __m512 x2 = _mm512_mul_ps(x, x);
-    __m512 poly = _mm512_add_ps(x, _mm512_mul_ps(x2, _mm512_add_ps(_mm512_set1_ps(-0.5f), _mm512_mul_ps(x, _mm512_set1_ps(1.0f / 3.0f)))));
-    __m512 y = log512_ps(_mm512_add_ps(_mm512_set1_ps(1.f), x));
     __mmask16 mask = _mm512_cmp_ps_mask(abs512_ps(x), _mm512_set1_ps(1e-4f), _CMP_LT_OQ);
+    // only feed small lanes to the polynomial, squaring a large x would overflow
+    __m512 xs = _mm512_maskz_mov_ps(mask, x);
+    __m512 x2 = _mm512_mul_ps(xs, xs);
+    __m512 poly = _mm512_add_ps(xs, _mm512_mul_ps(x2, _mm512_add_ps(_mm512_set1_ps(-0.5f), _mm512_mul_ps(xs, _mm512_set1_ps(1.0f / 3.0f)))));
+    __m512 y = log512_ps(_mm512_add_ps(_mm512_set1_ps(1.f), x));
     return _mm512_mask_blend_ps(mask, y, poly);
 }
 

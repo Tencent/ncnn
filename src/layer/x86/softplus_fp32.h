@@ -84,7 +84,11 @@ static void softplus_fp32(Mat& bottom_top_blob, const Option& opt)
         for (; i < size; i++)
         {
             if (*ptr <= 88.3762626647949f)
-                *ptr = log1pf(expf(*ptr));
+            {
+                const float e = expf(*ptr);
+                // below 1e-4 use the series, log1pf may be folded into logf(1 + e) under -ffast-math and lose the tail
+                *ptr = e < 1e-4f ? e + e * e * (-0.5f + e * (1.0f / 3.0f)) : log1pf(e);
+            }
             ptr++;
         }
 #endif // __AVX512F__

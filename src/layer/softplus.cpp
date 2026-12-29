@@ -26,7 +26,11 @@ int Softplus::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
         for (int i = 0; i < size; i++)
         {
             if (ptr[i] <= 88.3762626647949f)
-                ptr[i] = log1pf(expf(ptr[i]));
+            {
+                const float e = expf(ptr[i]);
+                // below 1e-4 use the series, log1pf may be folded into logf(1 + e) under -ffast-math and lose the tail
+                ptr[i] = e < 1e-4f ? e + e * e * (-0.5f + e * (1.0f / 3.0f)) : log1pf(e);
+            }
         }
     }
 

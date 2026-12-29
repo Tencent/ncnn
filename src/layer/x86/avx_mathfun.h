@@ -1186,10 +1186,12 @@ static NCNN_FORCEINLINE __m256 expm1256_ps(const __m256& x)
 
 static NCNN_FORCEINLINE __m256 log1p256_ps(const __m256& x)
 {
-    __m256 x2 = _mm256_mul_ps(x, x);
-    __m256 poly = _mm256_add_ps(x, _mm256_mul_ps(x2, _mm256_add_ps(_mm256_set1_ps(-0.5f), _mm256_mul_ps(x, _mm256_set1_ps(1.0f / 3.0f)))));
-    __m256 y = log256_ps(_mm256_add_ps(_mm256_set1_ps(1.f), x));
     __m256 mask = _mm256_cmp_ps(abs256_ps(x), _mm256_set1_ps(1e-4f), _CMP_LT_OQ);
+    // only feed small lanes to the polynomial, squaring a large x would overflow
+    __m256 xs = _mm256_and_ps(mask, x);
+    __m256 x2 = _mm256_mul_ps(xs, xs);
+    __m256 poly = _mm256_add_ps(xs, _mm256_mul_ps(x2, _mm256_add_ps(_mm256_set1_ps(-0.5f), _mm256_mul_ps(xs, _mm256_set1_ps(1.0f / 3.0f)))));
+    __m256 y = log256_ps(_mm256_add_ps(_mm256_set1_ps(1.f), x));
     return _mm256_or_ps(_mm256_and_ps(mask, poly), _mm256_andnot_ps(mask, y));
 }
 

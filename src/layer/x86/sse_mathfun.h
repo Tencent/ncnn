@@ -1276,10 +1276,12 @@ static NCNN_FORCEINLINE __m128 expm1_ps(const __m128& x)
 
 static NCNN_FORCEINLINE __m128 log1p_ps(const __m128& x)
 {
-    __m128 x2 = _mm_mul_ps(x, x);
-    __m128 poly = _mm_add_ps(x, _mm_mul_ps(x2, _mm_add_ps(_mm_set1_ps(-0.5f), _mm_mul_ps(x, _mm_set1_ps(1.0f / 3.0f)))));
-    __m128 y = log_ps(_mm_add_ps(_mm_set1_ps(1.f), x));
     __m128 mask = _mm_cmplt_ps(abs_ps(x), _mm_set1_ps(1e-4f));
+    // only feed small lanes to the polynomial, squaring a large x would overflow
+    __m128 xs = _mm_and_ps(mask, x);
+    __m128 x2 = _mm_mul_ps(xs, xs);
+    __m128 poly = _mm_add_ps(xs, _mm_mul_ps(x2, _mm_add_ps(_mm_set1_ps(-0.5f), _mm_mul_ps(xs, _mm_set1_ps(1.0f / 3.0f)))));
+    __m128 y = log_ps(_mm_add_ps(_mm_set1_ps(1.f), x));
     return _mm_or_ps(_mm_and_ps(mask, poly), _mm_andnot_ps(mask, y));
 }
 
