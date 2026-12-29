@@ -12,6 +12,9 @@ GLU_vulkan::GLU_vulkan()
     support_vulkan = true;
     // pack1 input keeps axis splitting along non-pack and pack axes uniform without cross-lane gathers
     support_vulkan_packing = false;
+
+    if (is_vulkan_env_flag_enabled("NCNN_VULKAN_DISABLE_SHAPE_OPS"))
+        support_vulkan = false;
 }
 
 int GLU_vulkan::create_pipeline(const Option& opt)

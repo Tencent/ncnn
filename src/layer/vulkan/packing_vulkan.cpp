@@ -31,8 +31,15 @@ int Packing_vulkan::load_param(const ParamDict& pd)
 
 int Packing_vulkan::create_pipeline(const Option& opt)
 {
-    // Shape-derived n/c/stride values are always passed via push constants; keep
-    // constant_id slots 2..4 zero so psc() reads p.n / p.c / p.stride for every shape.
+    const bool use_packing_dynamic = resolve_vulkan_variant_mode(opt.use_vulkan_dynamic_packing, "NCNN_VULKAN_ENABLE_PACKING_DYNAMIC", "NCNN_VULKAN_DISABLE_PACKING_DYNAMIC");
+
+    const Mat& shape = bottom_shapes.empty() ? Mat() : bottom_shapes[0];
+    const Mat& out_shape = top_shapes.empty() ? Mat() : top_shapes[0];
+    const int dims = shape.dims;
+
+    // Shape-derived n/c/stride values are passed via push constants; when static specs
+    // are enabled below, set them to the exact push-constant values for each layout so
+    // psc() stays consistent with the unconditional pipelines.
     std::vector<vk_specialization_type> specializations(2 + 3);
     specializations[0].i = cast_type_from;
     specializations[1].i = cast_type_to;
@@ -44,13 +51,85 @@ int Packing_vulkan::create_pipeline(const Option& opt)
     const bool use_int8_shader = cast_type_from == 4 || cast_type_to == 4;
 
     // Create all three layouts unconditionally so runtime packs never depend on shape hints.
+    if (!use_packing_dynamic && dims != 0 && out_shape.dims != 0 && shape.elempack == out_elempack && out_shape.elempack == out_elempack)
+    {
+        const size_t bottom_stride = shape.cstep * shape.elempack;
+        const size_t top_stride = out_shape.cstep * out_shape.elempack;
+        const size_t n = std::min(bottom_stride, top_stride);
+        specializations[2].u32 = (uint32_t)(n / 4);
+        specializations[3].u32 = (uint32_t)((dims == 1 || dims == 2) ? 1 : shape.c);
+        specializations[4].u32 = (uint32_t)(bottom_stride / 4);
+    }
+
     pipeline_packing = new Pipeline(vkdev);
     pipeline_packing->set_optimal_local_size_xyz(local_size_x, 1, 1);
     pipeline_packing->create(use_int8_shader ? LayerShaderType::packing_int8 : LayerShaderType::packing, opt, specializations);
 
+    specializations[2].u32 = 0;
+    specializations[3].u32 = 0;
+    specializations[4].u32 = 0;
+    if (!use_packing_dynamic && dims != 0 && out_shape.dims != 0 && shape.elempack == 1 && out_elempack == 4 && out_shape.elempack == 4)
+    {
+        size_t n = 0;
+        size_t c = 0;
+        size_t stride = 0;
+        if (dims == 1)
+        {
+            n = 1;
+            c = out_shape.w;
+            stride = 1;
+        }
+        if (dims == 2)
+        {
+            n = out_shape.w;
+            c = out_shape.h;
+            stride = shape.w;
+        }
+        if (dims == 3 || dims == 4)
+        {
+            n = out_shape.cstep;
+            c = out_shape.c;
+            stride = shape.cstep;
+        }
+        specializations[2].u32 = (uint32_t)n;
+        specializations[3].u32 = (uint32_t)c;
+        specializations[4].u32 = (uint32_t)stride;
+    }
+
     pipeline_packing_pack1to4 = new Pipeline(vkdev);
     pipeline_packing_pack1to4->set_optimal_local_size_xyz(local_size_x, 1, 1);
     pipeline_packing_pack1to4->create(use_int8_shader ? LayerShaderType::packing_pack1to4_int8 : LayerShaderType::packing_pack1to4, opt, specializations);
+
+    specializations[2].u32 = 0;
+    specializations[3].u32 = 0;
+    specializations[4].u32 = 0;
+    if (!use_packing_dynamic && dims != 0 && out_shape.dims != 0 && shape.elempack == 4 && out_elempack == 1 && out_shape.elempack == 1)
+    {
+        size_t n = 0;
+        size_t c = 0;
+        size_t stride = 0;
+        if (dims == 1)
+        {
+            n = 1;
+            c = shape.w;
+            stride = 1;
+        }
+        if (dims == 2)
+        {
+            n = shape.w;
+            c = shape.h;
+            stride = out_shape.w;
+        }
+        if (dims == 3 || dims == 4)
+        {
+            n = shape.cstep;
+            c = shape.c;
+            stride = out_shape.cstep;
+        }
+        specializations[2].u32 = (uint32_t)n;
+        specializations[3].u32 = (uint32_t)c;
+        specializations[4].u32 = (uint32_t)stride;
+    }
 
     pipeline_packing_pack4to1 = new Pipeline(vkdev);
     pipeline_packing_pack4to1->set_optimal_local_size_xyz(local_size_x, 1, 1);

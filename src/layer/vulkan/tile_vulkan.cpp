@@ -33,10 +33,18 @@ int Tile_vulkan::create_pipeline(const Option& opt)
     pipeline_tile_pack4->set_optimal_local_size_xyz(local_size_xyz);
     pipeline_tile_pack4->create(LayerShaderType::tile_pack4, opt, specializations);
 
-    pipeline_tile_pack1to4.reset(new Pipeline(vkdev));
-    pipeline_tile_pack1to4->set_optimal_local_size_xyz(local_size_xyz);
-    if (pipeline_tile_pack1to4->create(LayerShaderType::tile_pack1to4, opt, specializations) != 0)
+    const bool use_tile_fused = resolve_vulkan_variant_mode(opt.use_vulkan_fused_ops, "NCNN_VULKAN_ENABLE_TILE_FUSED", "NCNN_VULKAN_DISABLE_TILE_FUSED");
+    if (use_tile_fused)
+    {
+        pipeline_tile_pack1to4.reset(new Pipeline(vkdev));
+        pipeline_tile_pack1to4->set_optimal_local_size_xyz(local_size_xyz);
+        if (pipeline_tile_pack1to4->create(LayerShaderType::tile_pack1to4, opt, specializations) != 0)
+            pipeline_tile_pack1to4.reset();
+    }
+    else
+    {
         pipeline_tile_pack1to4.reset();
+    }
 
     return 0;
 }

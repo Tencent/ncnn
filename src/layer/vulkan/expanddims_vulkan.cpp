@@ -13,6 +13,9 @@ ExpandDims_vulkan::ExpandDims_vulkan()
     support_vulkan = true;
     support_vulkan_packing = true;
     support_vulkan_any_packing = true;
+
+    if (is_vulkan_env_flag_enabled("NCNN_VULKAN_DISABLE_SHAPE_OPS"))
+        support_vulkan = false;
 }
 
 int ExpandDims_vulkan::create_pipeline(const Option& opt)

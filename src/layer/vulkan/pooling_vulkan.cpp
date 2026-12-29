@@ -32,12 +32,25 @@ Pooling_vulkan::Pooling_vulkan()
 
 int Pooling_vulkan::create_pipeline(const Option& opt)
 {
+    const bool use_pooling_direct = resolve_vulkan_variant_mode(opt.use_vulkan_fused_ops, "NCNN_VULKAN_ENABLE_POOLING_DIRECT", "NCNN_VULKAN_DISABLE_POOLING_DIRECT");
+    const bool use_pooling_dynamic = resolve_vulkan_variant_mode(opt.use_vulkan_dynamic_packing, "NCNN_VULKAN_ENABLE_PACKING_DYNAMIC", "NCNN_VULKAN_DISABLE_PACKING_DYNAMIC");
+
+    const Mat& shape = bottom_shapes.empty() ? Mat() : bottom_shapes[0];
+    const Mat& out_shape = top_shapes.empty() ? Mat() : top_shapes[0];
+
     // Child Padding is never needed: global/adaptive pool never use it and non-global
     // pooling fuses constant border handling directly into its kernels.
     if (global_pooling)
     {
         std::vector<vk_specialization_type> specializations(6, vk_specialization_type());
         for (int i = 0; i < 6; i++) specializations[i].i = 0;
+        if (!use_pooling_dynamic && shape.dims != 0)
+        {
+            specializations[0].i = shape.w;
+            specializations[1].i = shape.h;
+            specializations[2].i = shape.c;
+            specializations[3].i = shape.cstep;
+        }
 
         Mat local_size_xyz(64, 1, 1, (void*)0);
 
@@ -53,6 +66,10 @@ int Pooling_vulkan::create_pipeline(const Option& opt)
 
         std::vector<vk_specialization_type> more_specializations(5, vk_specialization_type());
         for (int i = 0; i < 5; i++) more_specializations[i].i = 0;
+        if (!use_pooling_dynamic && shape.dims != 0)
+        {
+            more_specializations[1].i = shape.c;
+        }
 
         int more_max = pooling_type == 0 ? LayerShaderType::pooling_global_reduce_max : LayerShaderType::pooling_global_reduce_sum;
         pipeline_pooling_global_reduce = new Pipeline(vkdev);
@@ -66,6 +83,10 @@ int Pooling_vulkan::create_pipeline(const Option& opt)
 
         std::vector<vk_specialization_type> last_specializations(3, vk_specialization_type());
         for (int i = 0; i < 3; i++) last_specializations[i].i = 0;
+        if (!use_pooling_dynamic && shape.dims != 0)
+        {
+            last_specializations[1].i = shape.c;
+        }
 
         Mat last_local_size(1, 1, 64, (void*)0);
         int last_max = pooling_type == 0 ? LayerShaderType::pooling_global_reduce_max_last : LayerShaderType::pooling_global_reduce_sum_last;
@@ -80,7 +101,7 @@ int Pooling_vulkan::create_pipeline(const Option& opt)
 
         // One-workgroup-per-channel direct global pool for common channel/spatial sizes
         // Shader uses fixed 256-thread shared-memory tree reduction, so require device support.
-        if (vkdev->info.max_workgroup_invocations() >= 256 && vkdev->info.max_workgroup_size_x() >= 256)
+        if (use_pooling_direct && vkdev->info.max_workgroup_invocations() >= 256 && vkdev->info.max_workgroup_size_x() >= 256)
         {
             std::vector<vk_specialization_type> no_specs;
             Mat direct_ls(256, 1, 1, (void*)0);
@@ -95,12 +116,30 @@ int Pooling_vulkan::create_pipeline(const Option& opt)
             if (pipeline_pooling_global_direct_pack4->create(LayerShaderType::pooling_global_direct_pack4, opt, no_specs) != 0)
                 pipeline_pooling_global_direct_pack4.reset();
         }
+        else
+        {
+            pipeline_pooling_global_direct.reset();
+            pipeline_pooling_global_direct_pack4.reset();
+        }
     }
     else if (adaptive_pooling)
     {
         std::vector<vk_specialization_type> specializations(1 + 10, vk_specialization_type());
         specializations[0].i = pooling_type;
         for (int i = 1; i < 11; i++) specializations[i].i = 0;
+        if (!use_pooling_dynamic && shape.dims != 0)
+        {
+            specializations[1 + 0].i = shape.dims;
+            specializations[1 + 1].i = shape.w;
+            specializations[1 + 2].i = shape.h;
+            specializations[1 + 3].i = shape.c;
+            specializations[1 + 4].i = shape.cstep;
+            specializations[1 + 5].i = out_shape.dims;
+            specializations[1 + 6].i = out_shape.w;
+            specializations[1 + 7].i = out_shape.h;
+            specializations[1 + 8].i = out_shape.c;
+            specializations[1 + 9].i = out_shape.cstep;
+        }
 
         Mat local_size_xyz(64, 1, 1, (void*)0);
 
@@ -130,6 +169,26 @@ int Pooling_vulkan::create_pipeline(const Option& opt)
         for (int i = 12; i < 22; i++) specializations[i].i = 0;
 
         Mat local_size_xyz(4, 4, 4, (void*)0);
+        if (!use_pooling_dynamic && shape.dims != 0)
+        {
+            specializations[12 + 0].i = shape.dims;
+            specializations[12 + 1].i = shape.w;
+            specializations[12 + 2].i = shape.h;
+            specializations[12 + 3].i = shape.c;
+            specializations[12 + 4].i = shape.cstep;
+            specializations[12 + 5].i = out_shape.dims;
+            specializations[12 + 6].i = out_shape.w;
+            specializations[12 + 7].i = out_shape.h;
+            specializations[12 + 8].i = out_shape.c;
+            specializations[12 + 9].i = out_shape.cstep;
+
+            if (out_shape.dims != 0)
+            {
+                local_size_xyz.w = std::min(4, out_shape.w);
+                local_size_xyz.h = std::min(4, out_shape.h);
+                local_size_xyz.c = std::min(4, out_shape.c);
+            }
+        }
 
         pipeline_pooling = new Pipeline(vkdev);
         pipeline_pooling->set_optimal_local_size_xyz(local_size_xyz);

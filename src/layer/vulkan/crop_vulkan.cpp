@@ -45,6 +45,8 @@ int Crop_vulkan::create_pipeline(const Option& opt)
     pipeline_crop_pack4to1->set_optimal_local_size_xyz(local_size_xyz);
     pipeline_crop_pack4to1->create(LayerShaderType::crop_pack4to1, opt, specializations);
 
+    const bool use_crop_fused = resolve_vulkan_variant_mode(opt.use_vulkan_fused_ops, "NCNN_VULKAN_ENABLE_CROP_FUSED", "NCNN_VULKAN_DISABLE_CROP_FUSED");
+    if (use_crop_fused)
     {
         std::unique_ptr<Pipeline> pipeline(new Pipeline(vkdev));
         pipeline->set_optimal_local_size_xyz(local_size_xyz);
@@ -57,6 +59,10 @@ int Crop_vulkan::create_pipeline(const Option& opt)
         }
 
         pipeline_crop_pack4_shift = std::move(pipeline);
+    }
+    else
+    {
+        pipeline_crop_pack4_shift.reset();
     }
 
     return 0;
@@ -172,17 +178,27 @@ int Crop_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompute& c
     if (top_blob.empty())
         return -100;
 
+    VkMat bottom_blob_unpacked = bottom_blob;
+    if (elempack == 4 && out_elempack == 4 && offset_elempack == 1 && !pipeline_crop_pack4_shift)
+    {
+        Option opt_pack1 = opt;
+        opt_pack1.blob_vkallocator = opt.workspace_vkallocator;
+        vkdev->convert_packing(bottom_blob, bottom_blob_unpacked, 1, cmd, opt_pack1);
+        if (bottom_blob_unpacked.empty())
+            return -100;
+    }
+
     std::vector<VkMat> bindings(2);
-    bindings[0] = bottom_blob;
+    bindings[0] = bottom_blob_unpacked;
     bindings[1] = top_blob;
 
     std::vector<vk_constant_type> constants(16);
-    constants[0].i = bottom_blob.dims;
-    constants[1].i = bottom_blob.w;
-    constants[2].i = bottom_blob.h;
-    constants[3].i = bottom_blob.d;
-    constants[4].i = bottom_blob.c;
-    constants[5].i = bottom_blob.cstep;
+    constants[0].i = bottom_blob_unpacked.dims;
+    constants[1].i = bottom_blob_unpacked.w;
+    constants[2].i = bottom_blob_unpacked.h;
+    constants[3].i = bottom_blob_unpacked.d;
+    constants[4].i = bottom_blob_unpacked.c;
+    constants[5].i = bottom_blob_unpacked.cstep;
     constants[6].i = top_blob.dims;
     constants[7].i = top_blob.w;
     constants[8].i = top_blob.h;
@@ -203,8 +219,18 @@ int Crop_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompute& c
     else if (elempack == 4 && out_elempack == 1)
         pipeline = pipeline_crop_pack4to1;
     else if (elempack == 4 && out_elempack == 4)
-        pipeline = offset_elempack == 4 ? pipeline_crop_pack4 : pipeline_crop_pack4_shift.get();
+    {
+        if (offset_elempack == 4)
+            pipeline = pipeline_crop_pack4;
+        else if (pipeline_crop_pack4_shift)
+            pipeline = pipeline_crop_pack4_shift.get();
+        else
+            pipeline = pipeline_crop_pack1to4;
+    }
     else
+        return -1;
+
+    if (!pipeline)
         return -1;
 
     cmd.record_pipeline(pipeline, bindings, constants, top_blob);
@@ -314,17 +340,27 @@ int Crop_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkM
     if (top_blob.empty())
         return -100;
 
+    VkMat bottom_blob_unpacked = bottom_blob;
+    if (elempack == 4 && out_elempack == 4 && offset_elempack == 1 && !pipeline_crop_pack4_shift)
+    {
+        Option opt_pack1 = opt;
+        opt_pack1.blob_vkallocator = opt.workspace_vkallocator;
+        vkdev->convert_packing(bottom_blob, bottom_blob_unpacked, 1, cmd, opt_pack1);
+        if (bottom_blob_unpacked.empty())
+            return -100;
+    }
+
     std::vector<VkMat> bindings(2);
-    bindings[0] = bottom_blob;
+    bindings[0] = bottom_blob_unpacked;
     bindings[1] = top_blob;
 
     std::vector<vk_constant_type> constants(16);
-    constants[0].i = bottom_blob.dims;
-    constants[1].i = bottom_blob.w;
-    constants[2].i = bottom_blob.h;
-    constants[3].i = bottom_blob.d;
-    constants[4].i = bottom_blob.c;
-    constants[5].i = bottom_blob.cstep;
+    constants[0].i = bottom_blob_unpacked.dims;
+    constants[1].i = bottom_blob_unpacked.w;
+    constants[2].i = bottom_blob_unpacked.h;
+    constants[3].i = bottom_blob_unpacked.d;
+    constants[4].i = bottom_blob_unpacked.c;
+    constants[5].i = bottom_blob_unpacked.cstep;
     constants[6].i = top_blob.dims;
     constants[7].i = top_blob.w;
     constants[8].i = top_blob.h;
@@ -345,8 +381,18 @@ int Crop_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkM
     else if (elempack == 4 && out_elempack == 1)
         pipeline = pipeline_crop_pack4to1;
     else if (elempack == 4 && out_elempack == 4)
-        pipeline = offset_elempack == 4 ? pipeline_crop_pack4 : pipeline_crop_pack4_shift.get();
+    {
+        if (offset_elempack == 4)
+            pipeline = pipeline_crop_pack4;
+        else if (pipeline_crop_pack4_shift)
+            pipeline = pipeline_crop_pack4_shift.get();
+        else
+            pipeline = pipeline_crop_pack1to4;
+    }
     else
+        return -1;
+
+    if (!pipeline)
         return -1;
 
     cmd.record_pipeline(pipeline, bindings, constants, top_blob);

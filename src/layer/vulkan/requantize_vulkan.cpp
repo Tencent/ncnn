@@ -18,19 +18,77 @@ Requantize_vulkan::Requantize_vulkan()
 
 int Requantize_vulkan::create_pipeline(const Option& opt)
 {
+    const bool use_quant_vec = resolve_vulkan_variant_mode(opt.use_vulkan_dynamic_packing, "NCNN_VULKAN_ENABLE_QUANT_VEC", "NCNN_VULKAN_DISABLE_QUANT_VEC");
+
     std::vector<vk_specialization_type> specializations(9 + 3);
     specializations[0].i = scale_in_data_size;
-    specializations[1].f = 0.f; // push scale_in_value
+    specializations[1].f = 0.f;
     specializations[2].i = scale_out_data_size;
-    specializations[3].f = 0.f; // push scale_out_value
+    specializations[3].f = 0.f;
     specializations[4].i = bias_data_size;
-    specializations[5].f = 0.f; // push bias_value
+    specializations[5].f = 0.f;
     specializations[6].i = activation_type;
-    specializations[7].f = 0.f; // push activation_param_0
-    specializations[8].f = 0.f; // push activation_param_1
+    specializations[7].f = 0.f;
+    specializations[8].f = 0.f;
     specializations[9 + 0].u32 = 0;
     specializations[9 + 1].u32 = 0;
     specializations[9 + 2].u32 = 0;
+
+    if (!use_quant_vec)
+    {
+        const Mat& shape = bottom_shapes.empty() ? Mat() : bottom_shapes[0];
+        const Mat& out_shape = top_shapes.empty() ? Mat() : top_shapes[0];
+        const int dims = shape.dims;
+
+        if (dims != 0 && out_shape.dims != 0)
+        {
+            const size_t elemsize = shape.elempack * 4u;
+            const size_t out_elemsize = out_shape.elempack * 1u;
+
+            Mat shape_packed;
+            if (dims == 1) shape_packed = Mat(shape.w, (void*)0, elemsize, shape.elempack);
+            if (dims == 2) shape_packed = Mat(shape.w, shape.h, (void*)0, elemsize, shape.elempack);
+            if (dims == 3) shape_packed = Mat(shape.w, shape.h, shape.c, (void*)0, elemsize, shape.elempack);
+            if (dims == 4) shape_packed = Mat(shape.w, shape.h, shape.d, shape.c, (void*)0, elemsize, shape.elempack);
+
+            Mat out_shape_packed;
+            if (dims == 1) out_shape_packed = Mat(out_shape.w, (void*)0, out_elemsize, out_shape.elempack);
+            if (dims == 2) out_shape_packed = Mat(out_shape.w, out_shape.h, (void*)0, out_elemsize, out_shape.elempack);
+            if (dims == 3) out_shape_packed = Mat(out_shape.w, out_shape.h, out_shape.c, (void*)0, out_elemsize, out_shape.elempack);
+            if (dims == 4) out_shape_packed = Mat(out_shape.w, out_shape.h, out_shape.d, out_shape.c, (void*)0, out_elemsize, out_shape.elempack);
+
+            size_t c = 0;
+            size_t in_stride = 0;
+            size_t out_stride = 0;
+            if (dims == 1)
+            {
+                c = 1;
+                in_stride = shape_packed.w;
+                out_stride = out_shape_packed.w;
+            }
+            if (dims == 2)
+            {
+                c = shape_packed.h;
+                in_stride = shape_packed.w;
+                out_stride = out_shape_packed.w;
+            }
+            if (dims == 3 || dims == 4)
+            {
+                c = shape_packed.c;
+                in_stride = shape_packed.cstep;
+                out_stride = out_shape_packed.cstep;
+            }
+
+            specializations[1].f = scale_in_data_size == 1 ? scale_in_data[0] : 1.f;
+            specializations[3].f = scale_out_data_size == 1 ? scale_out_data[0] : 1.f;
+            specializations[5].f = bias_data_size == 1 ? bias_data[0] : 0.f;
+            specializations[7].f = activation_params.w >= 1 ? activation_params[0] : 0.f;
+            specializations[8].f = activation_params.w == 2 ? activation_params[1] : 0.f;
+            specializations[9 + 0].u32 = (uint32_t)c;
+            specializations[9 + 1].u32 = (uint32_t)in_stride;
+            specializations[9 + 2].u32 = (uint32_t)out_stride;
+        }
+    }
 
     const int local_size_x = std::max(16, (int)vkdev->info.subgroup_size());
 

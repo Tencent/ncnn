@@ -42,6 +42,8 @@ int Slice_vulkan::create_pipeline(const Option& opt)
     pipeline_slice_pack1to4[0]->set_optimal_local_size_xyz(local_size_xyz);
     pipeline_slice_pack1to4[0]->create(LayerShaderType::slice_pack1to4, opt, specializations);
 
+    const bool use_slice_fused = resolve_vulkan_variant_mode(opt.use_vulkan_fused_ops, "NCNN_VULKAN_ENABLE_SLICE_FUSED", "NCNN_VULKAN_DISABLE_SLICE_FUSED");
+    if (use_slice_fused)
     {
         std::unique_ptr<Pipeline> pipeline(new Pipeline(vkdev));
         pipeline->set_optimal_local_size_xyz(local_size_xyz);
@@ -54,6 +56,10 @@ int Slice_vulkan::create_pipeline(const Option& opt)
         }
 
         pipeline_slice_pack4to1 = std::move(pipeline);
+    }
+    else
+    {
+        pipeline_slice_pack4to1.reset();
     }
 
     return 0;
@@ -162,7 +168,25 @@ int Slice_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<Vk
             else if (!in_p4 && out_p4)
                 pipeline = pipeline_slice_pack1to4[0];
             else if (in_p4 && !out_p4)
-                pipeline = pipeline_slice_pack4to1.get();
+            {
+                if (pipeline_slice_pack4to1)
+                {
+                    pipeline = pipeline_slice_pack4to1.get();
+                }
+                else
+                {
+                    if (bottom_blob_unpacked.empty())
+                    {
+                        Option opt_pack1 = opt;
+                        opt_pack1.blob_vkallocator = opt.workspace_vkallocator;
+                        vkdev->convert_packing(bottom_blob, bottom_blob_unpacked, 1, cmd, opt_pack1);
+                        if (bottom_blob_unpacked.empty())
+                            return -100;
+                    }
+                    in_blob = bottom_blob_unpacked;
+                    pipeline = pipeline_slice[0];
+                }
+            }
             else
             {
                 if ((scalar_offset & 3) == 0)
@@ -288,7 +312,25 @@ int Slice_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<Vk
             else if (!in_p4 && out_p4)
                 pipeline = pipeline_slice_pack1to4[0];
             else if (in_p4 && !out_p4)
-                pipeline = pipeline_slice_pack4to1.get();
+            {
+                if (pipeline_slice_pack4to1)
+                {
+                    pipeline = pipeline_slice_pack4to1.get();
+                }
+                else
+                {
+                    if (bottom_blob_unpacked.empty())
+                    {
+                        Option opt_pack1 = opt;
+                        opt_pack1.blob_vkallocator = opt.workspace_vkallocator;
+                        vkdev->convert_packing(bottom_blob, bottom_blob_unpacked, 1, cmd, opt_pack1);
+                        if (bottom_blob_unpacked.empty())
+                            return -100;
+                    }
+                    in_blob = bottom_blob_unpacked;
+                    pipeline = pipeline_slice[0];
+                }
+            }
             else
             {
                 if ((scalar_offset & 3) == 0)
@@ -489,7 +531,25 @@ int Slice_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<Vk
             else if (!in_p4 && out_p4)
                 pipeline = pipeline_slice_pack1to4[0];
             else if (in_p4 && !out_p4)
-                pipeline = pipeline_slice_pack4to1.get();
+            {
+                if (pipeline_slice_pack4to1)
+                {
+                    pipeline = pipeline_slice_pack4to1.get();
+                }
+                else
+                {
+                    if (bottom_blob_unpacked.empty())
+                    {
+                        Option opt_pack1 = opt;
+                        opt_pack1.blob_vkallocator = opt.workspace_vkallocator;
+                        vkdev->convert_packing(bottom_blob, bottom_blob_unpacked, 1, cmd, opt_pack1);
+                        if (bottom_blob_unpacked.empty())
+                            return -100;
+                    }
+                    in_blob = bottom_blob_unpacked;
+                    pipeline = pipeline_slice[0];
+                }
+            }
             else
             {
                 if ((scalar_offset & 3) == 0)
@@ -766,7 +826,25 @@ int Slice_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<Vk
             else if (!in_p4 && out_p4)
                 pipeline = pipeline_slice_pack1to4[0];
             else if (in_p4 && !out_p4)
-                pipeline = pipeline_slice_pack4to1.get();
+            {
+                if (pipeline_slice_pack4to1)
+                {
+                    pipeline = pipeline_slice_pack4to1.get();
+                }
+                else
+                {
+                    if (bottom_blob_unpacked.empty())
+                    {
+                        Option opt_pack1 = opt;
+                        opt_pack1.blob_vkallocator = opt.workspace_vkallocator;
+                        vkdev->convert_packing(bottom_blob, bottom_blob_unpacked, 1, cmd, opt_pack1);
+                        if (bottom_blob_unpacked.empty())
+                            return -100;
+                    }
+                    in_blob = bottom_blob_unpacked;
+                    pipeline = pipeline_slice[0];
+                }
+            }
             else
             {
                 if ((scalar_offset & 3) == 0)

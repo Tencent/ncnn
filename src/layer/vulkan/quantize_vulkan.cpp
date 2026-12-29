@@ -18,13 +18,59 @@ Quantize_vulkan::Quantize_vulkan()
 
 int Quantize_vulkan::create_pipeline(const Option& opt)
 {
+    const bool use_quant_vec = resolve_vulkan_variant_mode(opt.use_vulkan_dynamic_packing, "NCNN_VULKAN_ENABLE_QUANT_VEC", "NCNN_VULKAN_DISABLE_QUANT_VEC");
+
     std::vector<vk_specialization_type> specializations(2 + 3);
     specializations[0].i = scale_data_size;
-    // zero scale_value and shape strides so push constants are used via psc / p (avoids per-shape and per-scale pipelines)
     specializations[1].f = 0.f;
     specializations[2 + 0].u32 = 0;
     specializations[2 + 1].u32 = 0;
     specializations[2 + 2].u32 = 0;
+
+    if (!use_quant_vec)
+    {
+        const Mat& shape = bottom_shapes.empty() ? Mat() : bottom_shapes[0];
+        const Mat& out_shape = top_shapes.empty() ? Mat() : top_shapes[0];
+        const int dims = shape.dims;
+
+        if (dims != 0 && out_shape.dims != 0)
+        {
+            const size_t out_elemsize = shape.elempack * 1u; // int8
+
+            Mat out_shape_packed;
+            if (dims == 1) out_shape_packed = Mat(out_shape.w, (void*)0, out_elemsize, shape.elempack);
+            if (dims == 2) out_shape_packed = Mat(out_shape.w, out_shape.h, (void*)0, out_elemsize, shape.elempack);
+            if (dims == 3) out_shape_packed = Mat(out_shape.w, out_shape.h, out_shape.c, (void*)0, out_elemsize, shape.elempack);
+            if (dims == 4) out_shape_packed = Mat(out_shape.w, out_shape.h, out_shape.d, out_shape.c, (void*)0, out_elemsize, shape.elempack);
+
+            size_t c = 0;
+            size_t in_stride = 0;
+            size_t out_stride = 0;
+            if (dims == 1)
+            {
+                c = 1;
+                in_stride = shape.w;
+                out_stride = out_shape_packed.w;
+            }
+            if (dims == 2)
+            {
+                c = shape.h;
+                in_stride = shape.w;
+                out_stride = out_shape_packed.w;
+            }
+            if (dims == 3 || dims == 4)
+            {
+                c = shape.c;
+                in_stride = shape.cstep;
+                out_stride = out_shape_packed.cstep;
+            }
+
+            specializations[1].f = scale_data_size == 1 ? scale_data[0] : 1.f;
+            specializations[2 + 0].u32 = (uint32_t)c;
+            specializations[2 + 1].u32 = (uint32_t)in_stride;
+            specializations[2 + 2].u32 = (uint32_t)out_stride;
+        }
+    }
 
     const int local_size_x = std::max(16, (int)vkdev->info.subgroup_size());
 
