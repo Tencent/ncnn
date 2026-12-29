@@ -51,14 +51,14 @@ int SDPA::kvcache_capacity(int current_capacity, int new_seqlen, int max_seqlen_
 }
 
 // h is the logical length, cstep includes the reserved rows of each head
-int SDPA::create_or_grow_kvcache(const Mat& cache, Mat& new_cache, int new_seqlen, int num_kv_head, int head_dim, size_t elemsize, int elempack, int panel_width, const Option& opt) const
+int SDPA::create_or_grow_kvcache(const Mat& cache, Mat& new_cache, int new_seqlen, int num_kv_head, int head_dim, size_t elemsize, int elempack, const Option& opt) const
 {
     if (!cache.empty() && (cache.w != head_dim || cache.c != num_kv_head || cache.elemsize != elemsize))
         return -1;
 
     Allocator* allocator = opt.kvcache_allocator;
     const bool reuse = !cache.empty() && cache.allocator == allocator;
-    const int current_capacity = reuse ? (int)(cache.cstep / ((size_t)cache.w * panel_width) * panel_width) : 0;
+    const int current_capacity = reuse ? (int)(cache.cstep / cache.w) : 0;
     if (reuse && new_seqlen <= current_capacity)
     {
         new_cache = cache;
@@ -66,13 +66,7 @@ int SDPA::create_or_grow_kvcache(const Mat& cache, Mat& new_cache, int new_seqle
         return 0;
     }
 
-    int capacity = kvcache_capacity(current_capacity, new_seqlen, opt.kvcache_max_seqlen_hint);
-    if (panel_width > 1)
-    {
-        if (capacity > INT_MAX - (panel_width - 1))
-            return -100;
-        capacity = (capacity + panel_width - 1) / panel_width * panel_width;
-    }
+    const int capacity = kvcache_capacity(current_capacity, new_seqlen, opt.kvcache_max_seqlen_hint);
 
     Mat m(head_dim, capacity, num_kv_head, elemsize, elempack, allocator);
     if (m.empty())
@@ -82,14 +76,10 @@ int SDPA::create_or_grow_kvcache(const Mat& cache, Mat& new_cache, int new_seqle
 
     if (!cache.empty())
     {
-        // a partial panel may have valid elements beyond the last logical row
-        const size_t rows = ((size_t)cache.h + panel_width - 1) / panel_width * panel_width;
-        if (rows * head_dim > cache.cstep)
-            return -1;
-
+        const size_t valid_head_size = (size_t)cache.w * cache.h * cache.elemsize;
         for (int q = 0; q < cache.c; q++)
         {
-            memcpy(m.channel(q), cache.channel(q), rows * head_dim * elemsize);
+            memcpy(m.channel(q), cache.channel(q), valid_head_size);
         }
     }
 
@@ -181,11 +171,11 @@ int SDPA::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_bl
         Mat& cached_key = top_blobs[1];
         Mat& cached_value = top_blobs[2];
 
-        int retk = create_or_grow_kvcache(past_key, cached_key, dst_seqlen, num_group, embed_dim, cur_key.elemsize, cur_key.elempack, 1, opt);
+        int retk = create_or_grow_kvcache(past_key, cached_key, dst_seqlen, num_group, embed_dim, cur_key.elemsize, cur_key.elempack, opt);
         if (retk != 0)
             return retk;
 
-        int retv = create_or_grow_kvcache(past_value, cached_value, dst_seqlen, num_group, out_embed_dim, cur_value.elemsize, cur_value.elempack, 1, opt);
+        int retv = create_or_grow_kvcache(past_value, cached_value, dst_seqlen, num_group, out_embed_dim, cur_value.elemsize, cur_value.elempack, opt);
         if (retv != 0)
             return retv;
 
@@ -417,11 +407,11 @@ int SDPA::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
         Mat& cached_key = top_blobs[1];
         Mat& cached_value = top_blobs[2];
 
-        int retk = create_or_grow_kvcache(past_key, cached_key, dst_seqlen, num_group, embed_dim, cur_key.elemsize, cur_key.elempack, 1, opt);
+        int retk = create_or_grow_kvcache(past_key, cached_key, dst_seqlen, num_group, embed_dim, cur_key.elemsize, cur_key.elempack, opt);
         if (retk != 0)
             return retk;
 
-        int retv = create_or_grow_kvcache(past_value, cached_value, dst_seqlen, num_group, out_embed_dim, cur_value.elemsize, cur_value.elempack, 1, opt);
+        int retv = create_or_grow_kvcache(past_value, cached_value, dst_seqlen, num_group, out_embed_dim, cur_value.elemsize, cur_value.elempack, opt);
         if (retv != 0)
             return retv;
 

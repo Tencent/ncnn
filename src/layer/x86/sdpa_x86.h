@@ -20,8 +20,10 @@ public:
 
     virtual int forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 
-#if NCNN_INT8
 protected:
+    int create_or_grow_kvcache_packed(const Mat& cache, Mat& new_cache, const Mat& cur, int new_seqlen, const Option& opt) const;
+
+#if NCNN_INT8
     int forward_int8(const Mat& query, const Mat& key, const Mat& value, const Mat& attn_mask_blob, Mat& top_blob, const Option& opt) const;
 
 public:

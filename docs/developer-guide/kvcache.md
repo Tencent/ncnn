@@ -381,7 +381,7 @@ For Vulkan, use a session-owned `VkAllocator`, call `set_kvcache_vkallocator()`,
 
 ### allocation and append
 
-MHA and SDPA each manage cache growth in `create_or_grow_kvcache()`. CPU SDPA backends pass the token panel width separately for K and V. Linear storage uses a width of one. A cache can grow in place while its allocator matches and the next complete panel fits. On growth or allocator migration, copy `ceil(old_length / panel_width)` complete panels per head, including the partially occupied tail. The kernel only consumes valid lanes. Vulkan uses the same capacity policy with device-specific allocation and copy commands.
+MHA and SDPA grow linear caches in `create_or_grow_kvcache()` and copy only the valid rows. ARM manages packed K locally. x86 does the same for both K and V. Packed caches can grow in place while the allocator matches and the next complete panel fits. When reallocating or switching allocators, each backend copies all occupied panels per head, including the entire last panel even if it is only partly filled. The kernel only consumes valid lanes. Vulkan uses the same capacity policy with device-specific allocation and copy commands.
 
 On NEON, a K element at token `j` and dimension `d` occupies offset `(j / 4) * 4 * head_dim + 4 * d + j % 4` within its head. A full append interleaves four rows. A partial append fills only the new lanes in the previous panel and initializes a new tail as needed. V remains in row order. No history is repacked when the next query arrives.
 

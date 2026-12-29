@@ -3470,8 +3470,9 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
     }
 }
 
-static void sdpa_pack_kvcache_panels(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int g, int past_seqlen, int panel_width, int panel_begin_id, int panel_end_id)
+static void sdpa_pack_kvcache_panels(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int g, int past_seqlen, int panel_begin_id, int panel_end_id)
 {
+    const int panel_width = sdpa_get_panel_width();
     const Mat key_head = cur_key.channel(g);
     const Mat value_head = cur_value.channel(g);
     Mat packed_key_head = cached_key.channel(g);
@@ -3489,8 +3490,9 @@ static void sdpa_pack_kvcache_panels(const Mat& cur_key, const Mat& cur_value, M
     }
 }
 
-static void sdpa_pack_kvcache(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int past_seqlen, int panel_width, const Option& opt)
+static void sdpa_pack_kvcache(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int past_seqlen, const Option& opt)
 {
+    const int panel_width = sdpa_get_panel_width();
     const int num_kv_heads = cur_key.c;
     const int first_panel = past_seqlen / panel_width;
     const int num_panels = (past_seqlen % panel_width + cur_key.h + panel_width - 1) / panel_width;
@@ -3498,7 +3500,7 @@ static void sdpa_pack_kvcache(const Mat& cur_key, const Mat& cur_value, Mat& cac
     {
         for (int g = 0; g < num_kv_heads; g++)
         {
-            sdpa_pack_kvcache_panels(cur_key, cur_value, cached_key, cached_value, g, past_seqlen, panel_width, first_panel, first_panel + num_panels);
+            sdpa_pack_kvcache_panels(cur_key, cur_value, cached_key, cached_value, g, past_seqlen, first_panel, first_panel + num_panels);
         }
 
         return;
@@ -3514,7 +3516,7 @@ static void sdpa_pack_kvcache(const Mat& cur_key, const Mat& cur_value, Mat& cac
         const int panel_task_id = task_id % num_panel_tasks;
         const int panel_begin_id = first_panel + panel_task_id * num_panels / num_panel_tasks;
         const int panel_end_id = first_panel + (panel_task_id + 1) * num_panels / num_panel_tasks;
-        sdpa_pack_kvcache_panels(cur_key, cur_value, cached_key, cached_value, g, past_seqlen, panel_width, panel_begin_id, panel_end_id);
+        sdpa_pack_kvcache_panels(cur_key, cur_value, cached_key, cached_value, g, past_seqlen, panel_begin_id, panel_end_id);
     }
 }
 
@@ -3642,7 +3644,7 @@ static int sdpa_prefill(const Mat& query, const Mat& key, const Mat& value, cons
     packed_key.h = key.h;
     packed_value.h = value.h;
 
-    sdpa_pack_kvcache(key, value, packed_key, packed_value, 0, panel_width, opt);
+    sdpa_pack_kvcache(key, value, packed_key, packed_value, 0, opt);
 
     return sdpa_prefill_packed(query, packed_key, packed_value, attn_mask_blob, top_blob, scale, opt);
 }

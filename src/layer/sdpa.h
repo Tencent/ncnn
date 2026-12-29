@@ -20,7 +20,7 @@ public:
 protected:
     static int kvcache_capacity(int current_capacity, int new_seqlen, int max_seqlen_hint);
 
-    int create_or_grow_kvcache(const Mat& cache, Mat& new_cache, int new_seqlen, int num_kv_head, int head_dim, size_t elemsize, int elempack, int panel_width, const Option& opt) const;
+    int create_or_grow_kvcache(const Mat& cache, Mat& new_cache, int new_seqlen, int num_kv_head, int head_dim, size_t elemsize, int elempack, const Option& opt) const;
 
     void append_kvcache_linear(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int past_seqlen, const Option& opt) const;
 

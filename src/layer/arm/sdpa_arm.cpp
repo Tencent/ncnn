@@ -4,6 +4,7 @@
 #include "sdpa_arm.h"
 
 #include <float.h>
+#include <limits.h>
 
 #if __ARM_NEON
 #include <arm_neon.h>
@@ -1507,6 +1508,49 @@ static int sdpa_attention_bf16s(const Mat& query, const Mat& key, const Mat& val
 }
 #endif // NCNN_BF16
 
+int SDPA_arm::create_or_grow_kcache_packed(const Mat& cache, Mat& new_cache, const Mat& cur, int new_seqlen, const Option& opt) const
+{
+    if (!cache.empty() && (cache.w != cur.w || cache.c != cur.c || cache.elemsize != cur.elemsize))
+        return -1;
+
+    Allocator* allocator = opt.kvcache_allocator;
+    const bool reuse = !cache.empty() && cache.allocator == allocator;
+    const int current_capacity = reuse ? (int)(cache.cstep / cache.w) / 4 * 4 : 0;
+    if (reuse && new_seqlen <= current_capacity)
+    {
+        new_cache = cache;
+        new_cache.h = new_seqlen;
+        return 0;
+    }
+
+    const size_t capacity = alignSize(kvcache_capacity(current_capacity, new_seqlen, opt.kvcache_max_seqlen_hint), 4);
+    if (capacity > INT_MAX)
+        return -100;
+
+    Mat m(cur.w, (int)capacity, cur.c, cur.elemsize, 1, allocator);
+    if (m.empty())
+        return -100;
+
+    m.h = new_seqlen;
+
+    if (!cache.empty())
+    {
+        // copy the last panel in full even when only part of it is used
+        const size_t size = alignSize(cache.h, 4) * cache.w;
+        if (size > cache.cstep)
+            return -1;
+
+        for (int q = 0; q < cache.c; q++)
+        {
+            memcpy(m.channel(q), cache.channel(q), size * cache.elemsize);
+        }
+    }
+
+    new_cache = m;
+
+    return 0;
+}
+
 int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& _opt) const
 {
 #if NCNN_BATCH
@@ -1552,11 +1596,15 @@ int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
         Mat& cached_key = top_blobs[1];
         Mat& cached_value = top_blobs[2];
 
-        int retk = create_or_grow_kvcache(past_key, cached_key, dst_seqlen, num_group, embed_dim, cur_key.elemsize, cur_key.elempack, packed_key ? 4 : 1, opt);
+        int retk;
+        if (packed_key)
+            retk = create_or_grow_kcache_packed(past_key, cached_key, cur_key, dst_seqlen, opt);
+        else
+            retk = create_or_grow_kvcache(past_key, cached_key, dst_seqlen, num_group, embed_dim, cur_key.elemsize, cur_key.elempack, opt);
         if (retk != 0)
             return retk;
 
-        int retv = create_or_grow_kvcache(past_value, cached_value, dst_seqlen, num_group, out_embed_dim, cur_value.elemsize, cur_value.elempack, 1, opt);
+        int retv = create_or_grow_kvcache(past_value, cached_value, dst_seqlen, num_group, out_embed_dim, cur_value.elemsize, cur_value.elempack, opt);
         if (retv != 0)
             return retv;
 

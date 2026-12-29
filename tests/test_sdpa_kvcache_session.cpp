@@ -248,6 +248,7 @@ static int test_extractor_kvcache()
            || test_extractor_kvcache(0, 31, 1, 63, 47, 32, 3, 4, 0)
            // switch to the session allocator after prefill
            || test_extractor_kvcache(0, 8, 2, 17, 19, 32, 0, 2, 1)
+           || test_extractor_kvcache(0, 8, 2, 17, 19, 17, 0, 2, 1)
 #if NCNN_BF16
            || test_extractor_kvcache(1, 15, 3, 37, 29, 64, 1, 4, 0)
            || test_extractor_kvcache(1, 31, 1, 63, 47, 32, 3, 4, 0)

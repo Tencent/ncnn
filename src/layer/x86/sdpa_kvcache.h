@@ -1,8 +1,9 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-static void sdpa_append_kvcache_token(const Mat& key, const Mat& value, Mat& cached_key, Mat& cached_value, int token_index, int panel_width)
+static void sdpa_append_kvcache_token(const Mat& key, const Mat& value, Mat& cached_key, Mat& cached_value, int token_index)
 {
+    const int panel_width = sdpa_get_panel_width();
     const int panel_id = token_index / panel_width;
     const int token_lane = token_index % panel_width;
 
@@ -79,8 +80,9 @@ static void sdpa_append_kvcache_token(const Mat& key, const Mat& value, Mat& cac
 }
 
 #if NCNN_BF16
-static void sdpa_append_kvcache_token_bf16s(const Mat& key, const Mat& value, Mat& cached_key, Mat& cached_value, int token_index, int panel_width)
+static void sdpa_append_kvcache_token_bf16s(const Mat& key, const Mat& value, Mat& cached_key, Mat& cached_value, int token_index)
 {
+    const int panel_width = sdpa_get_panel_width();
     const int panel_id = token_index / panel_width;
     const int token_lane = token_index % panel_width;
 
@@ -165,11 +167,10 @@ static void sdpa_append_kvcache_token_bf16s(const Mat& key, const Mat& value, Ma
 static int sdpa_kvcache(const Mat& query, const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, const Mat& attn_mask_blob, Mat& top_blob, float scale, const Option& opt)
 {
     const int past_seqlen = cached_key.h - cur_key.h;
-    const int panel_width = sdpa_get_panel_width();
     if (cur_key.h == 1)
-        sdpa_append_kvcache_token(cur_key, cur_value, cached_key, cached_value, past_seqlen, panel_width);
+        sdpa_append_kvcache_token(cur_key, cur_value, cached_key, cached_value, past_seqlen);
     else
-        sdpa_pack_kvcache(cur_key, cur_value, cached_key, cached_value, past_seqlen, panel_width, opt);
+        sdpa_pack_kvcache(cur_key, cur_value, cached_key, cached_value, past_seqlen, opt);
 
     if (query.h == 1)
         return sdpa_decode_kvcache(query, cached_key, cached_value, attn_mask_blob, top_blob, scale, opt);
@@ -178,8 +179,9 @@ static int sdpa_kvcache(const Mat& query, const Mat& cur_key, const Mat& cur_val
 }
 
 #if NCNN_BF16
-static void sdpa_pack_kvcache_panels_bf16s(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int g, int past_seqlen, int panel_width, int panel_begin_id, int panel_end_id)
+static void sdpa_pack_kvcache_panels_bf16s(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int g, int past_seqlen, int panel_begin_id, int panel_end_id)
 {
+    const int panel_width = sdpa_get_panel_width();
     const Mat key_head = cur_key.channel(g);
     const Mat value_head = cur_value.channel(g);
     Mat packed_key_head = cached_key.channel(g);
@@ -197,8 +199,9 @@ static void sdpa_pack_kvcache_panels_bf16s(const Mat& cur_key, const Mat& cur_va
     }
 }
 
-static void sdpa_pack_kvcache_bf16s(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int past_seqlen, int panel_width, const Option& opt)
+static void sdpa_pack_kvcache_bf16s(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int past_seqlen, const Option& opt)
 {
+    const int panel_width = sdpa_get_panel_width();
     const int num_kv_heads = cur_key.c;
     const int first_panel = past_seqlen / panel_width;
     const int num_panels = (past_seqlen % panel_width + cur_key.h + panel_width - 1) / panel_width;
@@ -206,7 +209,7 @@ static void sdpa_pack_kvcache_bf16s(const Mat& cur_key, const Mat& cur_value, Ma
     {
         for (int g = 0; g < num_kv_heads; g++)
         {
-            sdpa_pack_kvcache_panels_bf16s(cur_key, cur_value, cached_key, cached_value, g, past_seqlen, panel_width, first_panel, first_panel + num_panels);
+            sdpa_pack_kvcache_panels_bf16s(cur_key, cur_value, cached_key, cached_value, g, past_seqlen, first_panel, first_panel + num_panels);
         }
 
         return;
@@ -222,7 +225,7 @@ static void sdpa_pack_kvcache_bf16s(const Mat& cur_key, const Mat& cur_value, Ma
         const int panel_task_id = task_id % num_panel_tasks;
         const int panel_begin_id = first_panel + panel_task_id * num_panels / num_panel_tasks;
         const int panel_end_id = first_panel + (panel_task_id + 1) * num_panels / num_panel_tasks;
-        sdpa_pack_kvcache_panels_bf16s(cur_key, cur_value, cached_key, cached_value, g, past_seqlen, panel_width, panel_begin_id, panel_end_id);
+        sdpa_pack_kvcache_panels_bf16s(cur_key, cur_value, cached_key, cached_value, g, past_seqlen, panel_begin_id, panel_end_id);
     }
 }
 
@@ -244,11 +247,10 @@ static int sdpa_kvcache_bf16s(const Mat& query, const Mat& cur_key, const Mat& c
 #endif
 
     const int past_seqlen = cached_key.h - cur_key.h;
-    const int panel_width = sdpa_get_panel_width();
     if (cur_key.h == 1)
-        sdpa_append_kvcache_token_bf16s(cur_key, cur_value, cached_key, cached_value, past_seqlen, panel_width);
+        sdpa_append_kvcache_token_bf16s(cur_key, cur_value, cached_key, cached_value, past_seqlen);
     else
-        sdpa_pack_kvcache_bf16s(cur_key, cur_value, cached_key, cached_value, past_seqlen, panel_width, opt);
+        sdpa_pack_kvcache_bf16s(cur_key, cur_value, cached_key, cached_value, past_seqlen, opt);
 
     if (query.h == 1)
         return sdpa_decode_kvcache_bf16s(query, cached_key, cached_value, attn_mask_blob, top_blob, scale, opt);
