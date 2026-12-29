@@ -231,7 +231,7 @@ int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
             sdpa_append_kvcache_packed(cur_key, cur_value, cached_key, cached_value, past_seqlen, opt);
         else
 #endif // __ARM_NEON
-            sdpa_append_kvcache_linear(cur_key, cur_value, cached_key, cached_value, past_seqlen, opt);
+            append_kvcache_linear(cur_key, cur_value, cached_key, cached_value, past_seqlen, opt);
 
         key = cached_key;
         value = cached_value;

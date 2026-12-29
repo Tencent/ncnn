@@ -13,11 +13,14 @@ class SDPA_x86 : public SDPA
 public:
     SDPA_x86();
 
+#if NCNN_INT8
     virtual int create_pipeline(const Option& opt);
     virtual int destroy_pipeline(const Option& opt);
+#endif
 
     virtual int forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
 
+#if NCNN_INT8
 protected:
     int forward_int8(const Mat& query, const Mat& key, const Mat& value, const Mat& attn_mask_blob, Mat& top_blob, const Option& opt) const;
 
@@ -26,6 +29,7 @@ public:
     Layer* qkv_gemm;
 
     Layer* qk_softmax;
+#endif // NCNN_INT8
 };
 
 } // namespace ncnn

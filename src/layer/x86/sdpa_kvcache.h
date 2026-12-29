@@ -162,27 +162,10 @@ static void sdpa_append_kvcache_token_bf16s(const Mat& key, const Mat& value, Ma
 }
 #endif // NCNN_BF16
 
-static int sdpa_append_kvcache(const Mat& past_key, const Mat& past_value, const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, const Option& opt)
+static void sdpa_append_kvcache(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, const Option& opt)
 {
-    const int past_seqlen = past_key.empty() ? 0 : past_key.h;
-    const int dst_seqlen = past_seqlen + cur_key.h;
-#if __AVX512F__
-    const int panel_width = 16;
-#elif __AVX__
-    const int panel_width = 8;
-#elif __SSE2__
-    const int panel_width = 4;
-#else
-    const int panel_width = 2;
-#endif
-
-    int ret = create_or_grow_kvcache(past_key, cached_key, dst_seqlen, cur_key.c, cur_key.w, cur_key.elemsize, 1, opt, panel_width);
-    if (ret != 0)
-        return ret;
-
-    ret = create_or_grow_kvcache(past_value, cached_value, dst_seqlen, cur_value.c, cur_value.w, cur_value.elemsize, 1, opt, panel_width);
-    if (ret != 0)
-        return ret;
+    const int past_seqlen = cached_key.h - cur_key.h;
+    const int panel_width = sdpa_get_panel_width();
 
     if (cur_key.h == 1)
     {
@@ -193,19 +176,15 @@ static int sdpa_append_kvcache(const Mat& past_key, const Mat& past_value, const
 #endif
             sdpa_append_kvcache_token(cur_key, cur_value, cached_key, cached_value, past_seqlen, panel_width);
 
-        return 0;
+        return;
     }
 
     sdpa_pack_kvcache(cur_key, cur_value, cached_key, cached_value, past_seqlen, panel_width, opt);
-
-    return 0;
 }
 
-static int sdpa_kvcache(const Mat& query, const Mat& past_key, const Mat& past_value, const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, const Mat& attn_mask_blob, Mat& top_blob, float scale, const Option& opt)
+static int sdpa_kvcache(const Mat& query, const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, const Mat& attn_mask_blob, Mat& top_blob, float scale, const Option& opt)
 {
-    int ret = sdpa_append_kvcache(past_key, past_value, cur_key, cur_value, cached_key, cached_value, opt);
-    if (ret != 0)
-        return ret;
+    sdpa_append_kvcache(cur_key, cur_value, cached_key, cached_value, opt);
 
     if (query.h == 1)
         return sdpa_decode_kvcache(query, cached_key, cached_value, attn_mask_blob, top_blob, scale, opt);
@@ -214,26 +193,24 @@ static int sdpa_kvcache(const Mat& query, const Mat& past_key, const Mat& past_v
 }
 
 #if NCNN_BF16
-static int sdpa_kvcache_bf16s(const Mat& query, const Mat& past_key, const Mat& past_value, const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, const Mat& attn_mask_blob, Mat& top_blob, float scale, const Option& opt)
+static int sdpa_kvcache_bf16s(const Mat& query, const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, const Mat& attn_mask_blob, Mat& top_blob, float scale, const Option& opt)
 {
 #if NCNN_RUNTIME_CPU && NCNN_AVX512BF16 && __AVX512F__ && !__AVX512BF16__
     if (ncnn::cpu_support_x86_avx512_bf16())
-        return sdpa_kvcache_bf16s_avx512bf16(query, past_key, past_value, cur_key, cur_value, cached_key, cached_value, attn_mask_blob, top_blob, scale, opt);
+        return sdpa_kvcache_bf16s_avx512bf16(query, cur_key, cur_value, cached_key, cached_value, attn_mask_blob, top_blob, scale, opt);
 #endif
 
 #if NCNN_RUNTIME_CPU && NCNN_AVXNECONVERT && __AVX__ && !__AVX512F__ && !__AVXNECONVERT__
     if (ncnn::cpu_support_x86_avx_ne_convert())
-        return sdpa_kvcache_bf16s_avxneconvert(query, past_key, past_value, cur_key, cur_value, cached_key, cached_value, attn_mask_blob, top_blob, scale, opt);
+        return sdpa_kvcache_bf16s_avxneconvert(query, cur_key, cur_value, cached_key, cached_value, attn_mask_blob, top_blob, scale, opt);
 #endif
 
 #if NCNN_RUNTIME_CPU && NCNN_AVX2 && __AVX__ && !__AVX2__ && !__AVX512BF16__
     if (ncnn::cpu_support_x86_avx2())
-        return sdpa_kvcache_bf16s_avx2(query, past_key, past_value, cur_key, cur_value, cached_key, cached_value, attn_mask_blob, top_blob, scale, opt);
+        return sdpa_kvcache_bf16s_avx2(query, cur_key, cur_value, cached_key, cached_value, attn_mask_blob, top_blob, scale, opt);
 #endif
 
-    int ret = sdpa_append_kvcache(past_key, past_value, cur_key, cur_value, cached_key, cached_value, opt);
-    if (ret != 0)
-        return ret;
+    sdpa_append_kvcache(cur_key, cur_value, cached_key, cached_value, opt);
 
     if (query.h == 1)
         return sdpa_decode_kvcache_bf16s(query, cached_key, cached_value, attn_mask_blob, top_blob, scale, opt);

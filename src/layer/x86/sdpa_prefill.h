@@ -8,7 +8,7 @@ void sdpa_attention_tile_fma(const Mat& queryT, const Mat& key_head, const Mat& 
 void sdpa_attention_tile_fma4(const Mat& queryT, const Mat& key_head, const Mat& packed_key_head, const Mat& value_head, const Mat& packed_value_head, const Mat& computation_value_head, const Mat& mask, size_t mask_hstep, const Mat& packed_mask, Mat& scoreT, Mat& outT, Mat& lT, int max_ii);
 #endif
 
-static int sdpa_prefill_get_optimal_tile_m()
+static inline int sdpa_get_panel_width()
 {
 #if __AVX512F__
     return 16;
@@ -514,15 +514,7 @@ static void sdpa_pack_key_tile(const Mat& key, Mat& packed_key, int src_begin, i
 {
     const int head_dim = key.w;
     const int hstep = head_dim;
-#if __AVX512F__
-    const int panel_width = 16;
-#elif __AVX__
-    const int panel_width = 8;
-#elif __SSE2__
-    const int panel_width = 4;
-#else
-    const int panel_width = 2;
-#endif
+    const int panel_width = sdpa_get_panel_width();
     const int token_lane = dst_begin;
     float* panel = packed_key;
     int j = 0;
@@ -703,15 +695,7 @@ static void sdpa_pack_key_tile(const Mat& key, Mat& packed_key, int src_begin, i
 static void sdpa_pack_value_tile(const Mat& value, Mat& packed_value, int src_begin, int dst_begin, int max_seqlen)
 {
     const int value_dim = value.w;
-#if __AVX512F__
-    const int panel_width = 16;
-#elif __AVX__
-    const int panel_width = 8;
-#elif __SSE2__
-    const int panel_width = 4;
-#else
-    const int panel_width = 2;
-#endif
+    const int panel_width = sdpa_get_panel_width();
     const int token_lane = dst_begin;
     float* panel = packed_value;
     int d = 0;
@@ -782,15 +766,7 @@ static void sdpa_pack_value_tile(const Mat& value, Mat& packed_value, int src_be
 static void sdpa_pack_computation_value_tile(const Mat& packed_value_head, Mat& computation_value_tile, int src_begin, int max_seqlen)
 {
     const int value_dim = packed_value_head.w;
-#if __AVX512F__
-    const int NR = 16;
-#elif __AVX__
-    const int NR = 8;
-#elif __SSE2__
-    const int NR = 4;
-#else
-    const int NR = 2;
-#endif
+    const int NR = sdpa_get_panel_width();
 
     float* pp = computation_value_tile;
     int d = 0;
@@ -937,15 +913,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
     const int key_seqlen = packed_key_head.empty() ? key_head.h : packed_key_head.h;
     const int TILE_M = lT.w;
     const int TILE_N = scoreT.w / TILE_M;
-#if __AVX512F__
-    const int NR = 16;
-#elif __AVX__
-    const int NR = 8;
-#elif __SSE2__
-    const int NR = 4;
-#else
-    const int NR = 2;
-#endif
+    const int NR = sdpa_get_panel_width();
 
     const float* queryT_ptr = queryT;
     float* scoreT_ptr = scoreT;
@@ -3579,16 +3547,8 @@ static int sdpa_prefill_packed(const Mat& query, const Mat& packed_key, const Ma
     const int num_kv_heads = packed_key.c;
     const int num_query_heads_per_kv_head = num_query_heads / num_kv_heads;
     const int nT = std::max(opt.num_threads, 1);
-    const int TILE_M = sdpa_prefill_get_optimal_tile_m();
-#if __AVX512F__
-    const int NR = 16;
-#elif __AVX__
-    const int NR = 8;
-#elif __SSE2__
-    const int NR = 4;
-#else
-    const int NR = 2;
-#endif
+    const int TILE_M = sdpa_get_panel_width();
+    const int NR = sdpa_get_panel_width();
 
     const int num_mblocks = (query_seqlen + TILE_M - 1) / TILE_M;
     const int num_tasks = num_query_heads * num_mblocks;
@@ -3687,15 +3647,7 @@ static int sdpa_prefill_packed(const Mat& query, const Mat& packed_key, const Ma
 
 static int sdpa_prefill(const Mat& query, const Mat& key, const Mat& value, const Mat& attn_mask_blob, Mat& top_blob, float scale, const Option& opt)
 {
-#if __AVX512F__
-    const int panel_width = 16;
-#elif __AVX__
-    const int panel_width = 8;
-#elif __SSE2__
-    const int panel_width = 4;
-#else
-    const int panel_width = 2;
-#endif
+    const int panel_width = sdpa_get_panel_width();
     const int capacity = (key.h + panel_width - 1) / panel_width * panel_width;
 
     Mat packed_key(key.w, capacity, key.c, 4u, 1, opt.workspace_allocator);

@@ -993,15 +993,7 @@ static void sdpa_decode_kvcache_small_tile(const Mat& query, const Mat& key_cach
     const int head_dim = query.w;
     const int value_dim = value_cache.w;
     const int key_seqlen = key_cache.h;
-#if __AVX512F__
-    const int NR = 16;
-#elif __AVX__
-    const int NR = 8;
-#elif __SSE2__
-    const int NR = 4;
-#else
-    const int NR = 2;
-#endif
+    const int NR = sdpa_get_panel_width();
     const int score_workspace_size = max_qq * block_n;
     const int out_workspace_size = max_qq * value_dim;
     Mat scoreT = workspace.range(0, score_workspace_size);
@@ -1796,15 +1788,7 @@ static int sdpa_decode_kvcache(const Mat& query, const Mat& key_cache, const Mat
     const int num_kv_heads = key_cache.c;
     const int num_query_heads_per_kv_head = num_query_heads / num_kv_heads;
     const int block_q = sdpa_decode_get_optimal_tile_q(num_query_heads_per_kv_head);
-#if __AVX512F__
-    const int NR = 16;
-#elif __AVX__
-    const int NR = 8;
-#elif __SSE2__
-    const int NR = 4;
-#else
-    const int NR = 2;
-#endif
+    const int NR = sdpa_get_panel_width();
     const int num_qblocks = (num_query_heads_per_kv_head + block_q - 1) / block_q;
     const int num_tasks = num_kv_heads * num_qblocks;
     const int nT = sdpa_get_num_threads(opt.num_threads, num_tasks);

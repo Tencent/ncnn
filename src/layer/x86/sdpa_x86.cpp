@@ -37,11 +37,14 @@ SDPA_x86::SDPA_x86()
     support_bf16_storage = true;
 #endif
 
+#if NCNN_INT8
     qk_gemm = 0;
     qkv_gemm = 0;
     qk_softmax = 0;
+#endif
 }
 
+#if NCNN_INT8
 int SDPA_x86::create_pipeline(const Option& _opt)
 {
     if (!int8_scale_term)
@@ -81,9 +84,7 @@ int SDPA_x86::create_pipeline(const Option& _opt)
         pd.set(11, 0);                  // output_N1M
         pd.set(12, 1);                  // output_elempack
         pd.set(13, 1);                  // output_elemtype = fp32
-#if NCNN_INT8
         pd.set(18, int8_scale_term);
-#endif
         qk_gemm->load_param(pd);
         qk_gemm->load_model(ModelBinFromMatArray(0));
         Option opt1 = opt;
@@ -110,9 +111,7 @@ int SDPA_x86::create_pipeline(const Option& _opt)
         pd.set(12, 1);  // output_elempack
         pd.set(13, 1);  // output_elemtype = fp32
         pd.set(14, 0);  // output_transpose
-#if NCNN_INT8
         pd.set(18, int8_scale_term);
-#endif
         qkv_gemm->load_param(pd);
         qkv_gemm->load_model(ModelBinFromMatArray(0));
         Option opt1 = opt;
@@ -152,6 +151,7 @@ int SDPA_x86::destroy_pipeline(const Option& _opt)
 
     return 0;
 }
+#endif // NCNN_INT8
 
 int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& _opt) const
 {
@@ -160,9 +160,13 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
         return -1;
 #endif // NCNN_BATCH
 
+#if NCNN_INT8
     Option opt = _opt;
     if (int8_scale_term)
         opt.use_packing_layout = false;
+#else
+    const Option& opt = _opt;
+#endif
 
     const Mat& query = bottom_blobs[0];
     const Mat& cur_key = bottom_blobs[1];
@@ -181,31 +185,23 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
     const int dst_seqlen = past_seqlen + cur_seqlen;
 
     const bool packed_kv = kv_cache && opt.use_packing_layout;
-    Mat key;
-    Mat value;
 
-    if (kv_cache && !packed_kv)
+    if (kv_cache)
     {
+        const int panel_width = packed_kv ? sdpa_get_panel_width() : 1;
         Mat& cached_key = top_blobs[1];
         Mat& cached_value = top_blobs[2];
 
-        int retk = create_or_grow_kvcache(past_key, cached_key, dst_seqlen, num_group, embed_dim, cur_key.elemsize, 1, opt);
+        int retk = create_or_grow_kvcache(past_key, cached_key, dst_seqlen, num_group, embed_dim, cur_key.elemsize, 1, opt, panel_width);
         if (retk != 0)
             return retk;
 
-        int retv = create_or_grow_kvcache(past_value, cached_value, dst_seqlen, num_group, out_embed_dim, cur_value.elemsize, 1, opt);
+        int retv = create_or_grow_kvcache(past_value, cached_value, dst_seqlen, num_group, out_embed_dim, cur_value.elemsize, 1, opt, panel_width);
         if (retv != 0)
             return retv;
 
-        sdpa_append_kvcache_linear(cur_key, cur_value, cached_key, cached_value, past_seqlen, opt);
-
-        key = cached_key;
-        value = cached_value;
-    }
-    else
-    {
-        key = cur_key;
-        value = cur_value;
+        if (!packed_kv)
+            append_kvcache_linear(cur_key, cur_value, cached_key, cached_value, past_seqlen, opt);
     }
 
     Mat& top_blob = top_blobs[0];
@@ -213,8 +209,13 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
     if (top_blob.empty())
         return -100;
 
+    const Mat& key = kv_cache ? top_blobs[1] : cur_key;
+    const Mat& value = kv_cache ? top_blobs[2] : cur_value;
+
+#if NCNN_INT8
     if (int8_scale_term)
         return forward_int8(query, key, value, attn_mask_blob, top_blob, opt);
+#endif
 
     // a uniform offset across keys cancels in softmax
     if (attn_mask_blob.w == 1 || (attn_mask_blob.dims == 1 && attn_mask_blob.w != dst_seqlen))
@@ -229,7 +230,7 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
     if (opt.use_bf16_storage && query.elembits() == 16)
     {
         if (packed_kv)
-            return sdpa_kvcache_bf16s(query, past_key, past_value, cur_key, cur_value, top_blobs[1], top_blobs[2], attn_mask_blob, top_blob, _scale, opt);
+            return sdpa_kvcache_bf16s(query, cur_key, cur_value, top_blobs[1], top_blobs[2], attn_mask_blob, top_blob, _scale, opt);
 
         if (decode)
             return sdpa_decode_bf16s(query, key, value, attn_mask_blob, top_blob, _scale, opt);
@@ -239,7 +240,7 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
 #endif // NCNN_BF16
 
     if (packed_kv)
-        return sdpa_kvcache(query, past_key, past_value, cur_key, cur_value, top_blobs[1], top_blobs[2], attn_mask_blob, top_blob, _scale, opt);
+        return sdpa_kvcache(query, cur_key, cur_value, top_blobs[1], top_blobs[2], attn_mask_blob, top_blob, _scale, opt);
 
     if (decode)
         return sdpa_decode(query, key, value, attn_mask_blob, top_blob, _scale, opt);
@@ -247,6 +248,7 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
     return sdpa_prefill(query, key, value, attn_mask_blob, top_blob, _scale, opt);
 }
 
+#if NCNN_INT8
 int SDPA_x86::forward_int8(const Mat& query, const Mat& key, const Mat& value, const Mat& attn_mask_blob, Mat& top_blob, const Option& opt) const
 {
     const int embed_dim = query.w;
@@ -284,9 +286,7 @@ int SDPA_x86::forward_int8(const Mat& query, const Mat& key, const Mat& value, c
         pd.set(11, 0);                  // output_N1M
         pd.set(12, 1);                  // output_elempack
         pd.set(13, 1);                  // output_elemtype = fp32
-#if NCNN_INT8
         pd.set(18, int8_scale_term);
-#endif
         _qk_gemm->load_param(pd);
         _qk_gemm->load_model(ModelBinFromMatArray(0));
 
@@ -370,5 +370,6 @@ int SDPA_x86::forward_int8(const Mat& query, const Mat& key, const Mat& value, c
 
     return 0;
 }
+#endif // NCNN_INT8
 
 } // namespace ncnn

@@ -5,7 +5,6 @@
 #define LAYER_MULTIHEADATTENTION_H
 
 #include "layer.h"
-#include "kvcache.h"
 
 namespace ncnn {
 
@@ -22,6 +21,10 @@ public:
 
 protected:
     void resolve_bottom_blob_index(int bottom_blob_count, int& q_blob_i, int& k_blob_i, int& v_blob_i, int& attn_mask_i, int& cached_xk_i, int& cached_xv_i) const;
+
+    static int kvcache_capacity(int current_capacity, int new_seqlen, int max_seqlen_hint);
+
+    int create_or_grow_kvcache(const Mat& cache, Mat& new_cache, int new_seqlen, int num_kv_head, int head_dim, size_t elemsize, int elempack, const Option& opt) const;
 
 #if NCNN_WEIGHT_QUANT
     int forward_wq(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const;
