@@ -117,22 +117,10 @@ int Pooling_vulkan::create_pipeline(const Option& opt)
         std::vector<vk_specialization_type> specializations(12 + 10, vk_specialization_type());
         specializations[0].i = pooling_type;
 
-        // Specialize only small common kernel sizes to bound unroll/code size; larger
-        // kernels read loop bounds from push constants via psc().
-        if (kernel_w * kernel_h <= 16)
-        {
-            specializations[1].i = kernel_w;
-            specializations[2].i = kernel_h;
-            specializations[3].i = stride_w;
-            specializations[4].i = stride_h;
-        }
-        else
-        {
-            specializations[1].i = 0;
-            specializations[2].i = 0;
-            specializations[3].i = 0;
-            specializations[4].i = 0;
-        }
+        specializations[1].i = kernel_w;
+        specializations[2].i = kernel_h;
+        specializations[3].i = stride_w;
+        specializations[4].i = stride_h;
 
         // pad_left/right/top/bottom, global_pooling, pad_mode specs unused by fused kernel
         for (int i = 5; i <= 10; i++) specializations[i].i = 0;

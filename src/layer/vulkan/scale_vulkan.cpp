@@ -18,22 +18,55 @@ Scale_vulkan::Scale_vulkan()
 
 int Scale_vulkan::create_pipeline(const Option& opt)
 {
-    // shape dims and extents come from runtime push constants; keep pipeline set shape-independent
+    const Mat& shape = top_shapes.empty() ? Mat() : top_shapes[0];
+
     const int scale_spec = scale_data_size == -233 ? 0 : bias_term;
 
     std::vector<vk_specialization_type> specializations(1 + 5);
     specializations[0].i = scale_spec;
-    for (int i = 1; i < 6; i++)
-        specializations[i].i = 0;
+    specializations[1 + 0].i = std::min(3, shape.dims);
+    specializations[1 + 1].i = shape.w;
+    specializations[1 + 2].i = shape.h * shape.d;
+    specializations[1 + 3].i = shape.c;
+    specializations[1 + 4].i = shape.cstep;
+
+    int elempack = shape.elempack;
+    if (elempack == 0) elempack = scale_data_size % 4 == 0 ? 4 : 1;
+
+    Mat local_size_xyz(4, 4, scale_data_size == -233 ? 4 : std::max(1, std::min(4, scale_data_size / elempack)), (void*)0);
+    if (shape.dims == 1)
+    {
+        local_size_xyz.w = std::min(64, shape.w);
+        local_size_xyz.h = 1;
+        local_size_xyz.c = 1;
+    }
+    if (shape.dims == 2)
+    {
+        local_size_xyz.w = std::min(8, shape.w);
+        local_size_xyz.h = std::min(8, shape.h);
+        local_size_xyz.c = 1;
+    }
+    if (shape.dims == 3)
+    {
+        local_size_xyz.w = std::min(4, shape.w);
+        local_size_xyz.h = std::min(4, shape.h);
+        local_size_xyz.c = std::min(4, shape.c);
+    }
+    if (shape.dims == 4)
+    {
+        local_size_xyz.w = std::min(4, shape.w);
+        local_size_xyz.h = std::min(4, shape.h * shape.d);
+        local_size_xyz.c = std::min(4, shape.c);
+    }
 
     // pack1
     pipeline_scale = new Pipeline(vkdev);
-    pipeline_scale->set_optimal_local_size_xyz(32, 1, 1);
+    pipeline_scale->set_optimal_local_size_xyz(local_size_xyz);
     pipeline_scale->create(LayerShaderType::scale, opt, specializations);
 
     // pack4
     pipeline_scale_pack4 = new Pipeline(vkdev);
-    pipeline_scale_pack4->set_optimal_local_size_xyz(32, 1, 1);
+    pipeline_scale_pack4->set_optimal_local_size_xyz(local_size_xyz);
     pipeline_scale_pack4->create(LayerShaderType::scale_pack4, opt, specializations);
 
     return 0;
