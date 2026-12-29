@@ -470,7 +470,9 @@ int Normalize_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
         splits = std::max(1, std::min(splits, size));
 
         const int64_t part_total = (int64_t)bottom_top_blob.c * splits;
-        if (part_total > 0 && part_total <= 2147483647LL)
+        // each apply workgroup sums all part_total partials (O(part_total^2) total reads);
+        // fall back to forward_legacy's linear reduction when part_total is large
+        if (part_total > 0 && part_total <= 2048)
         {
             VkMat partial_ws((int)part_total, 4u, 1, opt.workspace_vkallocator);
             if (partial_ws.empty())

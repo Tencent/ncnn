@@ -174,6 +174,25 @@ static int test_normalize_6()
            || test_normalize(RandomMat(7, 5, 12), 0, 0, 0, 0.0001f, 0, TEST_LAYER_DISABLE_GPU_TESTING);
 }
 
+static int test_normalize_large_c()
+{
+    // size=1 large channel counts cover both fused and legacy across_spatial + across_channel paths
+    ncnn::Mat a = RandomMat(1, 1, 512);
+    ncnn::Mat b = RandomMat(1, 1, 8192);
+    ncnn::Mat c = RandomMat(1, 1, 32768);
+    ncnn::Mat d = RandomMat(1, 1, 8193);
+
+    return 0
+           || test_normalize(a, 1, 1, 0, 0.01f, 0)
+           || test_normalize(a, 1, 1, 1, 0.01f, 0)
+           || test_normalize(b, 1, 1, 0, 0.01f, 0)
+           || test_normalize(b, 1, 1, 1, 0.01f, 0)
+           || test_normalize(c, 1, 1, 0, 0.01f, 0)
+           || test_normalize(c, 1, 1, 1, 0.01f, 0)
+           || test_normalize(d, 1, 1, 0, 0.01f, 0)
+           || test_normalize(d, 1, 1, 1, 0.01f, 0);
+}
+
 static int test_normalize_lightmode()
 {
     ncnn::Option opt;
@@ -251,5 +270,6 @@ int main()
            || test_normalize_4()
            || test_normalize_5()
            || test_normalize_6()
+           || test_normalize_large_c()
            || test_normalize_lightmode();
 }
