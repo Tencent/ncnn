@@ -23,13 +23,6 @@ GRU_x86::GRU_x86()
 
 int GRU_x86::create_pipeline(const Option& opt)
 {
-#if NCNN_INT8
-    if (int8_scale_term)
-    {
-        return 0;
-    }
-#endif
-
     // Pack weights and biases into contiguous SIMD output blocks of width B:
     // B=16 for AVX-512, B=8 for AVX/FMA/AVX2, B=4 for SSE2, B=1 for scalar.
     // Within each block, input/hidden step k stores [R(B), U(B), N(B)].
@@ -45,6 +38,18 @@ int GRU_x86::create_pipeline(const Option& opt)
 #else
     const int B = 1;
 #endif
+
+    // Keep the original weights when padding would at least triple their size
+    // and the packed input weights would span at least 96 KiB per real output.
+    const int input_threshold = 96 * 1024 / (3 * B * sizeof(float));
+    if (int8_scale_term || (num_output <= B / 3 && size >= input_threshold * num_output))
+    {
+        weight_xc_data_packed.release();
+        bias_c_data_packed.release();
+        weight_hc_data_packed.release();
+        return 0;
+    }
+
     const int num_blocks = (num_output + B - 1) / B;
 
     weight_xc_data_packed.create(size * 3 * B, num_blocks, num_directions);
@@ -57,7 +62,7 @@ int GRU_x86::create_pipeline(const Option& opt)
     if (weight_hc_data_packed.empty())
         return -100;
 
-#pragma omp parallel for num_threads(opt.num_threads)
+    #pragma omp parallel for num_threads(opt.num_threads)
     for (int dr = 0; dr < num_directions; dr++)
     {
         const Mat weight_xc = weight_xc_data.channel(dr);
@@ -161,12 +166,10 @@ int GRU_x86::create_pipeline(const Option& opt)
 
 int GRU_x86::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) const
 {
-#if NCNN_INT8
-    if (int8_scale_term)
+    if (weight_xc_data_packed.empty())
     {
         return GRU::forward(bottom_blob, top_blob, opt);
     }
-#endif
 
     int T = bottom_blob.h;
     int num_directions = direction == 2 ? 2 : 1;
@@ -226,12 +229,10 @@ int GRU_x86::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) c
 
 int GRU_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
-#if NCNN_INT8
-    if (int8_scale_term)
+    if (weight_xc_data_packed.empty())
     {
         return GRU::forward(bottom_blobs, top_blobs, opt);
     }
-#endif
 
     const Mat& bottom_blob = bottom_blobs[0];
     int T = bottom_blob.h;

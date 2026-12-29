@@ -140,6 +140,7 @@ static int test_gru_0()
 static int test_gru_1()
 {
     return 0
+           || test_gru_with_hidden(2048, 3, 1, 2)
            || test_gru_with_hidden(4, 4, 1, 2)
            || test_gru_with_hidden(8, 2, 2, 2)
            || test_gru_with_hidden(16, 8, 7, 2)
@@ -218,6 +219,12 @@ static int test_gru_1()
 
 static int test_gru_2()
 {
+    for (int outch = 1; outch <= 16; outch++)
+    {
+        if (test_gru(4096, 1, outch, 0))
+            return -1;
+    }
+
     return 0
            || test_gru(4, 1, 1, 0)
            || test_gru(8, 2, 2, 0)

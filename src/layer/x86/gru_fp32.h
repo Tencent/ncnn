@@ -65,7 +65,7 @@ static int gru_fp32(const Mat& bottom_blob, Mat& top_blob, int reverse, const Ma
     {
         const float* x = bottom_blob.row(0);
 
-#pragma omp parallel for num_threads(opt.num_threads)
+        #pragma omp parallel for num_threads(opt.num_threads)
         for (int blk = 0; blk < num_blocks; blk++)
         {
             const float* b = bias_c.row(blk);
@@ -392,8 +392,8 @@ static int gru_fp32(const Mat& bottom_blob, Mat& top_blob, int reverse, const Ma
     {
         const int t_len = T - t_start < T_TILE ? T - t_start : T_TILE;
 
-// Phase 1: Batched input projection x_gates[tt] = bias_{R,U,WN} + W_xc * x_{ti}
-#pragma omp parallel for num_threads(opt.num_threads)
+        // Phase 1: Batched input projection x_gates[tt] = bias_{R,U,WN} + W_xc * x_{ti}
+        #pragma omp parallel for num_threads(opt.num_threads)
         for (int blk = 0; blk < num_blocks; blk++)
         {
             const float* b = bias_c.row(blk);
@@ -825,7 +825,7 @@ static int gru_fp32(const Mat& bottom_blob, Mat& top_blob, int reverse, const Ma
             const int ti = reverse ? (T - 1 - (t_start + tt)) : (t_start + tt);
             const float* g_row = x_gates.row(tt);
 
-#pragma omp parallel for num_threads(opt.num_threads)
+            #pragma omp parallel for num_threads(opt.num_threads)
             for (int blk = 0; blk < num_blocks; blk++)
             {
                 const float* g = g_row + blk * gate_stride;
