@@ -132,7 +132,9 @@ static int test_gru_0()
            || test_gru(3, 16, 8, 2)
            || test_gru(8, 16, 16, 2)
            || test_gru(31, 3, 31, 2)
-           || test_gru(2, 5, 17, 2);
+           || test_gru(2, 5, 17, 2)
+           || test_gru(17, 1, 33, 2)
+           || test_gru(13, 70, 33, 2);
 }
 
 static int test_gru_1()
@@ -225,7 +227,9 @@ static int test_gru_2()
            || test_gru(5, 16, 16, 0)
            || test_gru(3, 16, 8, 0)
            || test_gru(8, 16, 16, 0)
-           || test_gru(2, 5, 17, 0);
+           || test_gru(2, 5, 17, 0)
+           || test_gru(17, 1, 33, 0)
+           || test_gru(13, 70, 33, 0);
 }
 
 static int test_gru_3()
@@ -239,7 +243,9 @@ static int test_gru_3()
            || test_gru(5, 16, 16, 1)
            || test_gru(3, 16, 8, 1)
            || test_gru(8, 16, 16, 1)
-           || test_gru(2, 5, 17, 1);
+           || test_gru(2, 5, 17, 1)
+           || test_gru(17, 1, 33, 1)
+           || test_gru(13, 70, 33, 1);
 }
 
 #if NCNN_INT8
