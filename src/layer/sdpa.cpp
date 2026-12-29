@@ -53,9 +53,6 @@ int SDPA::kvcache_capacity(int current_capacity, int new_seqlen, int max_seqlen_
 // h is the logical length, cstep includes the reserved rows of each head
 int SDPA::create_or_grow_kvcache(const Mat& cache, Mat& new_cache, int new_seqlen, int num_kv_head, int head_dim, size_t elemsize, int elempack, const Option& opt) const
 {
-    if (!cache.empty() && (cache.w != head_dim || cache.c != num_kv_head || cache.elemsize != elemsize))
-        return -1;
-
     Allocator* allocator = opt.kvcache_allocator;
     const bool reuse = !cache.empty() && cache.allocator == allocator;
     const int current_capacity = reuse ? (int)(cache.cstep / cache.w) : 0;
@@ -152,7 +149,7 @@ int SDPA::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_bl
     // assert cur_value.c == num_group
     // assert num_heads % num_group == 0
 
-    const float _scale = scale == 0.f ? 1.f / sqrt(embed_dim) : scale;
+    const float _scale = scale == 0.f ? 1.f / sqrtf(embed_dim) : scale;
     const int num_heads_per_group = num_heads / num_group;
 
     Mat& top_blob = top_blobs[0];
@@ -368,7 +365,7 @@ int SDPA::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
     // assert cur_value.c == num_group
     // assert num_heads % num_group == 0
 
-    const float _scale = scale == 0.f ? 1.f / sqrt(embed_dim) : scale;
+    const float _scale = scale == 0.f ? 1.f / sqrtf(embed_dim) : scale;
     const int num_heads_per_group = num_heads / num_group;
 
     Mat& top_blob = top_blobs[0];

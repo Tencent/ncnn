@@ -227,6 +227,13 @@ static int test_sdpa_gqa(ncnn::Option opt)
         opt.use_packing_layout = packing;
         opt.num_threads = 1;
 
+        // multiple key tiles and a partial last panel
+        for (int num_heads = 1; num_heads <= 4; num_heads *= 2)
+        {
+            if (test_sdpa_kvcache(RandomMat(23, 1, num_heads), RandomMat(23, 259, 1), RandomMat(67, 259, 1), RandomMat(259, 1, num_heads), 0, opt))
+                return -1;
+        }
+
         // two query heads share a kv head during decode
         if (test_sdpa_kvcache(RandomMat(17, 13, 2), RandomMat(17, 37, 1), RandomMat(13, 37, 1), RandomMat(37, 13, 2), 0, opt))
             return -1;

@@ -156,9 +156,6 @@ int SDPA_x86::destroy_pipeline(const Option& _opt)
 
 int SDPA_x86::create_or_grow_kvcache_packed(const Mat& cache, Mat& new_cache, const Mat& cur, int new_seqlen, const Option& opt) const
 {
-    if (!cache.empty() && (cache.w != cur.w || cache.c != cur.c || cache.elemsize != cur.elemsize))
-        return -1;
-
     const int NR = sdpa_get_panel_width();
     Allocator* allocator = opt.kvcache_allocator;
     const bool reuse = !cache.empty() && cache.allocator == allocator;
@@ -323,7 +320,7 @@ int SDPA_x86::forward_int8(const Mat& query, const Mat& key, const Mat& value, c
     Layer* _qk_gemm = qk_gemm;
     if (scale == 0.f)
     {
-        float _scale = 1.f / sqrt(embed_dim);
+        float _scale = 1.f / sqrtf(embed_dim);
 
         _qk_gemm = ncnn::create_layer_cpu(ncnn::LayerType::Gemm);
         ncnn::ParamDict pd;

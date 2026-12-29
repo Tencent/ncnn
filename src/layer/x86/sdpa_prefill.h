@@ -309,8 +309,7 @@ static void sdpa_store_output_tile(const Mat& outT, const Mat& lT, Mat& top_blob
         __m512 _l = _mm512_loadu_ps(lptr);
         lptr += 16;
         float* p0 = top_blob_ptr + (size_t)(i0 + ii) * out_hstep;
-        __mmask16 nonzero = _mm512_cmp_ps_mask(_l, _mm512_setzero_ps(), _CMP_NEQ_OQ);
-        __m512 _scale = _mm512_maskz_div_ps(nonzero, _mm512_set1_ps(1.f), _l);
+        __m512 _scale = _mm512_div_ps(_mm512_set1_ps(1.f), _l);
         int d = 0;
         for (; d + 15 < value_dim; d += 16)
         {
@@ -383,9 +382,7 @@ static void sdpa_store_output_tile(const Mat& outT, const Mat& lT, Mat& top_blob
         __m256 _l = _mm256_loadu_ps(lptr);
         lptr += 8;
         float* p0 = top_blob_ptr + (size_t)(i0 + ii) * out_hstep;
-        __m256 _nonzero = _mm256_cmp_ps(_l, _mm256_setzero_ps(), _CMP_NEQ_OQ);
-        __m256 _denom = _mm256_blendv_ps(_mm256_set1_ps(1.f), _l, _nonzero);
-        __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(1.f), _denom), _nonzero);
+        __m256 _scale = _mm256_div_ps(_mm256_set1_ps(1.f), _l);
 
         int d = 0;
         for (; d + 7 < value_dim; d += 8)
@@ -433,9 +430,7 @@ static void sdpa_store_output_tile(const Mat& outT, const Mat& lT, Mat& top_blob
         __m128 _l = _mm_loadu_ps(lptr);
         lptr += 4;
         float* p0 = top_blob_ptr + (size_t)(i0 + ii) * out_hstep;
-        __m128 _nonzero = _mm_cmpneq_ps(_l, _mm_setzero_ps());
-        __m128 _denom = _mm_or_ps(_mm_and_ps(_nonzero, _l), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
-        __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(1.f), _denom), _nonzero);
+        __m128 _scale = _mm_div_ps(_mm_set1_ps(1.f), _l);
 
         int d = 0;
         for (; d + 3 < value_dim; d += 4)
@@ -468,8 +463,8 @@ static void sdpa_store_output_tile(const Mat& outT, const Mat& lT, Mat& top_blob
     {
         float* p0 = top_blob_ptr + (size_t)(i0 + ii) * out_hstep;
         float* p1 = p0 + out_hstep;
-        const float inv_sum0 = lptr[0] == 0.f ? 0.f : 1.f / lptr[0];
-        const float inv_sum1 = lptr[1] == 0.f ? 0.f : 1.f / lptr[1];
+        const float inv_sum0 = 1.f / lptr[0];
+        const float inv_sum1 = 1.f / lptr[1];
         lptr += 2;
         const float* pp0 = pp;
         const float* pp1 = pp0 + value_dim;
@@ -495,7 +490,7 @@ static void sdpa_store_output_tile(const Mat& outT, const Mat& lT, Mat& top_blob
     for (; ii < max_ii; ii++)
     {
         float* p0 = top_blob_ptr + (size_t)(i0 + ii) * out_hstep;
-        const float inv_sum = *lptr == 0.f ? 0.f : 1.f / *lptr;
+        const float inv_sum = 1.f / *lptr;
         lptr++;
         int d = 0;
         for (; d + 1 < value_dim; d += 2)
@@ -929,7 +924,6 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
     {
         __m512 _m = _mm512_set1_ps(-FLT_MAX);
         __m512 _l = _mm512_setzero_ps();
-        memset(outT_ptr + (size_t)ii * value_dim, 0, (size_t)value_dim * 16 * sizeof(float));
 
         for (int n = 0; n < key_seqlen; n += TILE_N)
         {
@@ -1254,8 +1248,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #if defined(__x86_64__) || defined(_M_X64)
                 _sum = _mm512_add_ps(_mm512_add_ps(_sum, _sum1), _mm512_add_ps(_sum2, _sum3));
 #endif // defined(__x86_64__) || defined(_M_X64)
-                __mmask16 alpha_active = _mm512_cmp_ps_mask(_l, _mm512_setzero_ps(), _CMP_NEQ_OQ);
-                _alpha = _mm512_maskz_mov_ps(alpha_active, exp512_ps(_mm512_maskz_sub_ps(alpha_active, _m, _m_new)));
+                _alpha = n == 0 ? _mm512_setzero_ps() : exp512_ps(_mm512_sub_ps(_m, _m_new));
                 _m = _m_new;
                 _l = _mm512_add_ps(_mm512_mul_ps(_l, _alpha), _sum);
             }
@@ -1270,14 +1263,27 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #if defined(__x86_64__) || defined(_M_X64)
                     for (; d + 7 < value_dim; d += 8)
                     {
-                        __m512 _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
-                        __m512 _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 16), _alpha);
-                        __m512 _out2 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 32), _alpha);
-                        __m512 _out3 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 48), _alpha);
-                        __m512 _out4 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 64), _alpha);
-                        __m512 _out5 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 80), _alpha);
-                        __m512 _out6 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 96), _alpha);
-                        __m512 _out7 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 112), _alpha);
+                        __m512 _out0 = _mm512_setzero_ps();
+                        __m512 _out1 = _mm512_setzero_ps();
+                        __m512 _out2 = _mm512_setzero_ps();
+                        __m512 _out3 = _mm512_setzero_ps();
+                        __m512 _out4 = _mm512_setzero_ps();
+                        __m512 _out5 = _mm512_setzero_ps();
+                        __m512 _out6 = _mm512_setzero_ps();
+                        __m512 _out7 = _mm512_setzero_ps();
+
+                        if (n != 0)
+                        {
+                            _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
+                            _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 16), _alpha);
+                            _out2 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 32), _alpha);
+                            _out3 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 48), _alpha);
+                            _out4 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 64), _alpha);
+                            _out5 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 80), _alpha);
+                            _out6 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 96), _alpha);
+                            _out7 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 112), _alpha);
+                        }
+
                         const float* pS = scoreptr;
                         const float* pV = valueptr;
                         for (int j = 0; j < max_jj; j++)
@@ -1308,10 +1314,19 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #endif // defined(__x86_64__) || defined(_M_X64)
                     for (; d + 3 < value_dim; d += 4)
                     {
-                        __m512 _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
-                        __m512 _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 16), _alpha);
-                        __m512 _out2 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 32), _alpha);
-                        __m512 _out3 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 48), _alpha);
+                        __m512 _out0 = _mm512_setzero_ps();
+                        __m512 _out1 = _mm512_setzero_ps();
+                        __m512 _out2 = _mm512_setzero_ps();
+                        __m512 _out3 = _mm512_setzero_ps();
+
+                        if (n != 0)
+                        {
+                            _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
+                            _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 16), _alpha);
+                            _out2 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 32), _alpha);
+                            _out3 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 48), _alpha);
+                        }
+
                         const float* pS = scoreptr;
                         const float* pV = valueptr;
                         for (int j = 0; j < max_jj; j++)
@@ -1333,7 +1348,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                     }
                     for (; d < value_dim; d++)
                     {
-                        __m512 _out = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
+                        __m512 _out = n == 0 ? _mm512_setzero_ps() : _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
                         const float* pS = scoreptr;
                         const float* pV = valueptr;
                         for (int j = 0; j < max_jj; j++)
@@ -1357,22 +1372,43 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #if defined(__x86_64__) || defined(_M_X64)
                         for (; lane + 15 < value_panel_width; lane += 16)
                         {
-                            __m512 _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
-                            __m512 _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 16), _alpha);
-                            __m512 _out2 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 32), _alpha);
-                            __m512 _out3 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 48), _alpha);
-                            __m512 _out4 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 64), _alpha);
-                            __m512 _out5 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 80), _alpha);
-                            __m512 _out6 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 96), _alpha);
-                            __m512 _out7 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 112), _alpha);
-                            __m512 _out8 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 128), _alpha);
-                            __m512 _out9 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 144), _alpha);
-                            __m512 _outa = _mm512_mul_ps(_mm512_loadu_ps(outptr + 160), _alpha);
-                            __m512 _outb = _mm512_mul_ps(_mm512_loadu_ps(outptr + 176), _alpha);
-                            __m512 _outc = _mm512_mul_ps(_mm512_loadu_ps(outptr + 192), _alpha);
-                            __m512 _outd = _mm512_mul_ps(_mm512_loadu_ps(outptr + 208), _alpha);
-                            __m512 _oute = _mm512_mul_ps(_mm512_loadu_ps(outptr + 224), _alpha);
-                            __m512 _outf = _mm512_mul_ps(_mm512_loadu_ps(outptr + 240), _alpha);
+                            __m512 _out0 = _mm512_setzero_ps();
+                            __m512 _out1 = _mm512_setzero_ps();
+                            __m512 _out2 = _mm512_setzero_ps();
+                            __m512 _out3 = _mm512_setzero_ps();
+                            __m512 _out4 = _mm512_setzero_ps();
+                            __m512 _out5 = _mm512_setzero_ps();
+                            __m512 _out6 = _mm512_setzero_ps();
+                            __m512 _out7 = _mm512_setzero_ps();
+                            __m512 _out8 = _mm512_setzero_ps();
+                            __m512 _out9 = _mm512_setzero_ps();
+                            __m512 _outa = _mm512_setzero_ps();
+                            __m512 _outb = _mm512_setzero_ps();
+                            __m512 _outc = _mm512_setzero_ps();
+                            __m512 _outd = _mm512_setzero_ps();
+                            __m512 _oute = _mm512_setzero_ps();
+                            __m512 _outf = _mm512_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
+                                _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 16), _alpha);
+                                _out2 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 32), _alpha);
+                                _out3 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 48), _alpha);
+                                _out4 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 64), _alpha);
+                                _out5 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 80), _alpha);
+                                _out6 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 96), _alpha);
+                                _out7 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 112), _alpha);
+                                _out8 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 128), _alpha);
+                                _out9 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 144), _alpha);
+                                _outa = _mm512_mul_ps(_mm512_loadu_ps(outptr + 160), _alpha);
+                                _outb = _mm512_mul_ps(_mm512_loadu_ps(outptr + 176), _alpha);
+                                _outc = _mm512_mul_ps(_mm512_loadu_ps(outptr + 192), _alpha);
+                                _outd = _mm512_mul_ps(_mm512_loadu_ps(outptr + 208), _alpha);
+                                _oute = _mm512_mul_ps(_mm512_loadu_ps(outptr + 224), _alpha);
+                                _outf = _mm512_mul_ps(_mm512_loadu_ps(outptr + 240), _alpha);
+                            }
+
                             const float* pS = scoreptr;
                             const float* value_panel = (const float*)packed_value_head + (size_t)n * value_dim + (size_t)d * NR;
                             for (int jj = 0; jj < max_jj; jj += NR)
@@ -1423,14 +1459,27 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         }
                         for (; lane + 7 < value_panel_width; lane += 8)
                         {
-                            __m512 _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
-                            __m512 _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 16), _alpha);
-                            __m512 _out2 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 32), _alpha);
-                            __m512 _out3 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 48), _alpha);
-                            __m512 _out4 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 64), _alpha);
-                            __m512 _out5 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 80), _alpha);
-                            __m512 _out6 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 96), _alpha);
-                            __m512 _out7 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 112), _alpha);
+                            __m512 _out0 = _mm512_setzero_ps();
+                            __m512 _out1 = _mm512_setzero_ps();
+                            __m512 _out2 = _mm512_setzero_ps();
+                            __m512 _out3 = _mm512_setzero_ps();
+                            __m512 _out4 = _mm512_setzero_ps();
+                            __m512 _out5 = _mm512_setzero_ps();
+                            __m512 _out6 = _mm512_setzero_ps();
+                            __m512 _out7 = _mm512_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
+                                _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 16), _alpha);
+                                _out2 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 32), _alpha);
+                                _out3 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 48), _alpha);
+                                _out4 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 64), _alpha);
+                                _out5 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 80), _alpha);
+                                _out6 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 96), _alpha);
+                                _out7 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 112), _alpha);
+                            }
+
                             const float* pS = scoreptr;
                             const float* value_panel = (const float*)packed_value_head + (size_t)n * value_dim + (size_t)d * NR;
                             for (int jj = 0; jj < max_jj; jj += NR)
@@ -1466,10 +1515,19 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #endif // defined(__x86_64__) || defined(_M_X64)
                         for (; lane + 3 < value_panel_width; lane += 4)
                         {
-                            __m512 _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
-                            __m512 _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 16), _alpha);
-                            __m512 _out2 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 32), _alpha);
-                            __m512 _out3 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 48), _alpha);
+                            __m512 _out0 = _mm512_setzero_ps();
+                            __m512 _out1 = _mm512_setzero_ps();
+                            __m512 _out2 = _mm512_setzero_ps();
+                            __m512 _out3 = _mm512_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
+                                _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 16), _alpha);
+                                _out2 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 32), _alpha);
+                                _out3 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 48), _alpha);
+                            }
+
                             const float* value_panel = (const float*)packed_value_head + (size_t)n * value_dim + (size_t)d * NR + lane;
                             for (int jj = 0; jj < max_jj; jj += NR)
                             {
@@ -1496,8 +1554,15 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         }
                         for (; lane + 1 < value_panel_width; lane += 2)
                         {
-                            __m512 _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
-                            __m512 _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 16), _alpha);
+                            __m512 _out0 = _mm512_setzero_ps();
+                            __m512 _out1 = _mm512_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
+                                _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 16), _alpha);
+                            }
+
                             const float* value_panel = (const float*)packed_value_head + (size_t)n * value_dim + (size_t)d * NR + lane;
                             for (int jj = 0; jj < max_jj; jj += NR)
                             {
@@ -1520,7 +1585,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         }
                         for (; lane < value_panel_width; lane++)
                         {
-                            __m512 _out = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
+                            __m512 _out = n == 0 ? _mm512_setzero_ps() : _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
                             const float* value_panel = (const float*)packed_value_head + (size_t)n * value_dim + (size_t)d * NR + lane;
                             for (int jj = 0; jj < max_jj; jj += NR)
                             {
@@ -1553,22 +1618,43 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #if defined(__x86_64__) || defined(_M_X64)
                         for (; lane + 15 < value_panel_width; lane += 16)
                         {
-                            __m512 _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
-                            __m512 _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 16), _alpha);
-                            __m512 _out2 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 32), _alpha);
-                            __m512 _out3 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 48), _alpha);
-                            __m512 _out4 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 64), _alpha);
-                            __m512 _out5 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 80), _alpha);
-                            __m512 _out6 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 96), _alpha);
-                            __m512 _out7 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 112), _alpha);
-                            __m512 _out8 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 128), _alpha);
-                            __m512 _out9 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 144), _alpha);
-                            __m512 _outa = _mm512_mul_ps(_mm512_loadu_ps(outptr + 160), _alpha);
-                            __m512 _outb = _mm512_mul_ps(_mm512_loadu_ps(outptr + 176), _alpha);
-                            __m512 _outc = _mm512_mul_ps(_mm512_loadu_ps(outptr + 192), _alpha);
-                            __m512 _outd = _mm512_mul_ps(_mm512_loadu_ps(outptr + 208), _alpha);
-                            __m512 _oute = _mm512_mul_ps(_mm512_loadu_ps(outptr + 224), _alpha);
-                            __m512 _outf = _mm512_mul_ps(_mm512_loadu_ps(outptr + 240), _alpha);
+                            __m512 _out0 = _mm512_setzero_ps();
+                            __m512 _out1 = _mm512_setzero_ps();
+                            __m512 _out2 = _mm512_setzero_ps();
+                            __m512 _out3 = _mm512_setzero_ps();
+                            __m512 _out4 = _mm512_setzero_ps();
+                            __m512 _out5 = _mm512_setzero_ps();
+                            __m512 _out6 = _mm512_setzero_ps();
+                            __m512 _out7 = _mm512_setzero_ps();
+                            __m512 _out8 = _mm512_setzero_ps();
+                            __m512 _out9 = _mm512_setzero_ps();
+                            __m512 _outa = _mm512_setzero_ps();
+                            __m512 _outb = _mm512_setzero_ps();
+                            __m512 _outc = _mm512_setzero_ps();
+                            __m512 _outd = _mm512_setzero_ps();
+                            __m512 _oute = _mm512_setzero_ps();
+                            __m512 _outf = _mm512_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
+                                _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 16), _alpha);
+                                _out2 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 32), _alpha);
+                                _out3 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 48), _alpha);
+                                _out4 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 64), _alpha);
+                                _out5 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 80), _alpha);
+                                _out6 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 96), _alpha);
+                                _out7 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 112), _alpha);
+                                _out8 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 128), _alpha);
+                                _out9 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 144), _alpha);
+                                _outa = _mm512_mul_ps(_mm512_loadu_ps(outptr + 160), _alpha);
+                                _outb = _mm512_mul_ps(_mm512_loadu_ps(outptr + 176), _alpha);
+                                _outc = _mm512_mul_ps(_mm512_loadu_ps(outptr + 192), _alpha);
+                                _outd = _mm512_mul_ps(_mm512_loadu_ps(outptr + 208), _alpha);
+                                _oute = _mm512_mul_ps(_mm512_loadu_ps(outptr + 224), _alpha);
+                                _outf = _mm512_mul_ps(_mm512_loadu_ps(outptr + 240), _alpha);
+                            }
+
                             const float* pS = scoreptr;
                             const float* pV0 = pV + lane;
                             for (int j = 0; j < max_jj; j++)
@@ -1613,14 +1699,27 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         }
                         for (; lane + 7 < value_panel_width; lane += 8)
                         {
-                            __m512 _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
-                            __m512 _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 16), _alpha);
-                            __m512 _out2 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 32), _alpha);
-                            __m512 _out3 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 48), _alpha);
-                            __m512 _out4 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 64), _alpha);
-                            __m512 _out5 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 80), _alpha);
-                            __m512 _out6 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 96), _alpha);
-                            __m512 _out7 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 112), _alpha);
+                            __m512 _out0 = _mm512_setzero_ps();
+                            __m512 _out1 = _mm512_setzero_ps();
+                            __m512 _out2 = _mm512_setzero_ps();
+                            __m512 _out3 = _mm512_setzero_ps();
+                            __m512 _out4 = _mm512_setzero_ps();
+                            __m512 _out5 = _mm512_setzero_ps();
+                            __m512 _out6 = _mm512_setzero_ps();
+                            __m512 _out7 = _mm512_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
+                                _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 16), _alpha);
+                                _out2 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 32), _alpha);
+                                _out3 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 48), _alpha);
+                                _out4 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 64), _alpha);
+                                _out5 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 80), _alpha);
+                                _out6 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 96), _alpha);
+                                _out7 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 112), _alpha);
+                            }
+
                             const float* pS = scoreptr;
                             const float* pV0 = pV + lane;
                             for (int j = 0; j < max_jj; j++)
@@ -1650,10 +1749,19 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #endif // defined(__x86_64__) || defined(_M_X64)
                         for (; lane + 3 < value_panel_width; lane += 4)
                         {
-                            __m512 _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
-                            __m512 _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 16), _alpha);
-                            __m512 _out2 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 32), _alpha);
-                            __m512 _out3 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 48), _alpha);
+                            __m512 _out0 = _mm512_setzero_ps();
+                            __m512 _out1 = _mm512_setzero_ps();
+                            __m512 _out2 = _mm512_setzero_ps();
+                            __m512 _out3 = _mm512_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
+                                _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 16), _alpha);
+                                _out2 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 32), _alpha);
+                                _out3 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 48), _alpha);
+                            }
+
                             const float* pS = scoreptr;
                             const float* pV0 = pV + lane;
                             for (int j = 0; j < max_jj; j++)
@@ -1674,8 +1782,15 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         }
                         for (; lane + 1 < value_panel_width; lane += 2)
                         {
-                            __m512 _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
-                            __m512 _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 16), _alpha);
+                            __m512 _out0 = _mm512_setzero_ps();
+                            __m512 _out1 = _mm512_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
+                                _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 16), _alpha);
+                            }
+
                             const float* pS = scoreptr;
                             const float* pV0 = pV + lane;
                             for (int j = 0; j < max_jj; j++)
@@ -1692,7 +1807,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         }
                         for (; lane < value_panel_width; lane++)
                         {
-                            __m512 _out = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
+                            __m512 _out = n == 0 ? _mm512_setzero_ps() : _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
                             const float* pS = scoreptr;
                             const float* pV0 = pV + lane;
                             for (int j = 0; j < max_jj; j++)
@@ -1718,7 +1833,6 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
     {
         __m256 _m = _mm256_set1_ps(-FLT_MAX);
         __m256 _l = _mm256_setzero_ps();
-        memset(outT_ptr + (size_t)ii * value_dim, 0, (size_t)value_dim * 8 * sizeof(float));
 
         for (int n = 0; n < key_seqlen; n += TILE_N)
         {
@@ -1967,8 +2081,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #if defined(__x86_64__) || defined(_M_X64)
                 _sum = _mm256_add_ps(_mm256_add_ps(_sum, _sum1), _mm256_add_ps(_sum2, _sum3));
 #endif // defined(__x86_64__) || defined(_M_X64)
-                __m256 _alpha_active = _mm256_cmp_ps(_l, _mm256_setzero_ps(), _CMP_NEQ_OQ);
-                _alpha = _mm256_and_ps(_alpha_active, exp256_ps(_mm256_and_ps(_alpha_active, _mm256_sub_ps(_m, _m_new))));
+                _alpha = n == 0 ? _mm256_setzero_ps() : exp256_ps(_mm256_sub_ps(_m, _m_new));
                 _m = _m_new;
                 _l = _mm256_add_ps(_mm256_mul_ps(_l, _alpha), _sum);
             }
@@ -1983,14 +2096,27 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #if defined(__x86_64__) || defined(_M_X64)
                     for (; d + 7 < value_dim; d += 8)
                     {
-                        __m256 _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
-                        __m256 _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 8), _alpha);
-                        __m256 _out2 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 16), _alpha);
-                        __m256 _out3 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 24), _alpha);
-                        __m256 _out4 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 32), _alpha);
-                        __m256 _out5 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 40), _alpha);
-                        __m256 _out6 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 48), _alpha);
-                        __m256 _out7 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 56), _alpha);
+                        __m256 _out0 = _mm256_setzero_ps();
+                        __m256 _out1 = _mm256_setzero_ps();
+                        __m256 _out2 = _mm256_setzero_ps();
+                        __m256 _out3 = _mm256_setzero_ps();
+                        __m256 _out4 = _mm256_setzero_ps();
+                        __m256 _out5 = _mm256_setzero_ps();
+                        __m256 _out6 = _mm256_setzero_ps();
+                        __m256 _out7 = _mm256_setzero_ps();
+
+                        if (n != 0)
+                        {
+                            _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
+                            _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 8), _alpha);
+                            _out2 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 16), _alpha);
+                            _out3 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 24), _alpha);
+                            _out4 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 32), _alpha);
+                            _out5 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 40), _alpha);
+                            _out6 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 48), _alpha);
+                            _out7 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 56), _alpha);
+                        }
+
                         const float* pS = scoreptr;
                         const float* pV = valueptr;
                         for (int j = 0; j < max_jj; j++)
@@ -2021,10 +2147,19 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #endif // defined(__x86_64__) || defined(_M_X64)
                     for (; d + 3 < value_dim; d += 4)
                     {
-                        __m256 _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
-                        __m256 _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 8), _alpha);
-                        __m256 _out2 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 16), _alpha);
-                        __m256 _out3 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 24), _alpha);
+                        __m256 _out0 = _mm256_setzero_ps();
+                        __m256 _out1 = _mm256_setzero_ps();
+                        __m256 _out2 = _mm256_setzero_ps();
+                        __m256 _out3 = _mm256_setzero_ps();
+
+                        if (n != 0)
+                        {
+                            _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
+                            _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 8), _alpha);
+                            _out2 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 16), _alpha);
+                            _out3 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 24), _alpha);
+                        }
+
                         const float* pS = scoreptr;
                         const float* pV = valueptr;
                         for (int j = 0; j < max_jj; j++)
@@ -2046,7 +2181,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                     }
                     for (; d < value_dim; d++)
                     {
-                        __m256 _out = _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
+                        __m256 _out = n == 0 ? _mm256_setzero_ps() : _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
                         const float* pS = scoreptr;
                         const float* pV = valueptr;
                         for (int j = 0; j < max_jj; j++)
@@ -2070,14 +2205,27 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #if defined(__x86_64__) || defined(_M_X64)
                         for (; lane + 7 < value_panel_width; lane += 8)
                         {
-                            __m256 _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
-                            __m256 _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 8), _alpha);
-                            __m256 _out2 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 16), _alpha);
-                            __m256 _out3 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 24), _alpha);
-                            __m256 _out4 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 32), _alpha);
-                            __m256 _out5 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 40), _alpha);
-                            __m256 _out6 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 48), _alpha);
-                            __m256 _out7 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 56), _alpha);
+                            __m256 _out0 = _mm256_setzero_ps();
+                            __m256 _out1 = _mm256_setzero_ps();
+                            __m256 _out2 = _mm256_setzero_ps();
+                            __m256 _out3 = _mm256_setzero_ps();
+                            __m256 _out4 = _mm256_setzero_ps();
+                            __m256 _out5 = _mm256_setzero_ps();
+                            __m256 _out6 = _mm256_setzero_ps();
+                            __m256 _out7 = _mm256_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
+                                _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 8), _alpha);
+                                _out2 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 16), _alpha);
+                                _out3 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 24), _alpha);
+                                _out4 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 32), _alpha);
+                                _out5 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 40), _alpha);
+                                _out6 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 48), _alpha);
+                                _out7 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 56), _alpha);
+                            }
+
                             const float* pS = scoreptr;
                             const float* value_panel = (const float*)packed_value_head + (size_t)n * value_dim + (size_t)d * NR + lane;
                             for (int jj = 0; jj < max_jj; jj += NR)
@@ -2113,10 +2261,19 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #endif // defined(__x86_64__) || defined(_M_X64)
                         for (; lane + 3 < value_panel_width; lane += 4)
                         {
-                            __m256 _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
-                            __m256 _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 8), _alpha);
-                            __m256 _out2 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 16), _alpha);
-                            __m256 _out3 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 24), _alpha);
+                            __m256 _out0 = _mm256_setzero_ps();
+                            __m256 _out1 = _mm256_setzero_ps();
+                            __m256 _out2 = _mm256_setzero_ps();
+                            __m256 _out3 = _mm256_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
+                                _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 8), _alpha);
+                                _out2 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 16), _alpha);
+                                _out3 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 24), _alpha);
+                            }
+
                             const float* value_panel = (const float*)packed_value_head + (size_t)n * value_dim + (size_t)d * NR + lane;
                             for (int jj = 0; jj < max_jj; jj += NR)
                             {
@@ -2143,8 +2300,15 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         }
                         for (; lane + 1 < value_panel_width; lane += 2)
                         {
-                            __m256 _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
-                            __m256 _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 8), _alpha);
+                            __m256 _out0 = _mm256_setzero_ps();
+                            __m256 _out1 = _mm256_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
+                                _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 8), _alpha);
+                            }
+
                             const float* value_panel = (const float*)packed_value_head + (size_t)n * value_dim + (size_t)d * NR + lane;
                             for (int jj = 0; jj < max_jj; jj += NR)
                             {
@@ -2167,7 +2331,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         }
                         for (; lane < value_panel_width; lane++)
                         {
-                            __m256 _out = _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
+                            __m256 _out = n == 0 ? _mm256_setzero_ps() : _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
                             const float* value_panel = (const float*)packed_value_head + (size_t)n * value_dim + (size_t)d * NR + lane;
                             for (int jj = 0; jj < max_jj; jj += NR)
                             {
@@ -2200,14 +2364,27 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #if defined(__x86_64__) || defined(_M_X64)
                         for (; lane + 7 < value_panel_width; lane += 8)
                         {
-                            __m256 _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
-                            __m256 _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 8), _alpha);
-                            __m256 _out2 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 16), _alpha);
-                            __m256 _out3 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 24), _alpha);
-                            __m256 _out4 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 32), _alpha);
-                            __m256 _out5 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 40), _alpha);
-                            __m256 _out6 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 48), _alpha);
-                            __m256 _out7 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 56), _alpha);
+                            __m256 _out0 = _mm256_setzero_ps();
+                            __m256 _out1 = _mm256_setzero_ps();
+                            __m256 _out2 = _mm256_setzero_ps();
+                            __m256 _out3 = _mm256_setzero_ps();
+                            __m256 _out4 = _mm256_setzero_ps();
+                            __m256 _out5 = _mm256_setzero_ps();
+                            __m256 _out6 = _mm256_setzero_ps();
+                            __m256 _out7 = _mm256_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
+                                _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 8), _alpha);
+                                _out2 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 16), _alpha);
+                                _out3 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 24), _alpha);
+                                _out4 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 32), _alpha);
+                                _out5 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 40), _alpha);
+                                _out6 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 48), _alpha);
+                                _out7 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 56), _alpha);
+                            }
+
                             const float* pS = scoreptr;
                             const float* pV0 = pV + lane;
                             for (int j = 0; j < max_jj; j++)
@@ -2237,10 +2414,19 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #endif // defined(__x86_64__) || defined(_M_X64)
                         for (; lane + 3 < value_panel_width; lane += 4)
                         {
-                            __m256 _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
-                            __m256 _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 8), _alpha);
-                            __m256 _out2 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 16), _alpha);
-                            __m256 _out3 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 24), _alpha);
+                            __m256 _out0 = _mm256_setzero_ps();
+                            __m256 _out1 = _mm256_setzero_ps();
+                            __m256 _out2 = _mm256_setzero_ps();
+                            __m256 _out3 = _mm256_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
+                                _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 8), _alpha);
+                                _out2 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 16), _alpha);
+                                _out3 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 24), _alpha);
+                            }
+
                             const float* pS = scoreptr;
                             const float* pV0 = pV + lane;
                             for (int j = 0; j < max_jj; j++)
@@ -2261,8 +2447,15 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         }
                         for (; lane + 1 < value_panel_width; lane += 2)
                         {
-                            __m256 _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
-                            __m256 _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 8), _alpha);
+                            __m256 _out0 = _mm256_setzero_ps();
+                            __m256 _out1 = _mm256_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
+                                _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 8), _alpha);
+                            }
+
                             const float* pS = scoreptr;
                             const float* pV0 = pV + lane;
                             for (int j = 0; j < max_jj; j++)
@@ -2279,7 +2472,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         }
                         for (; lane < value_panel_width; lane++)
                         {
-                            __m256 _out = _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
+                            __m256 _out = n == 0 ? _mm256_setzero_ps() : _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
                             const float* pS = scoreptr;
                             const float* pV0 = pV + lane;
                             for (int j = 0; j < max_jj; j++)
@@ -2305,7 +2498,6 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
     {
         __m128 _m = _mm_set1_ps(-FLT_MAX);
         __m128 _l = _mm_setzero_ps();
-        memset(outT_ptr + (size_t)ii * value_dim, 0, (size_t)value_dim * 4 * sizeof(float));
 
         for (int n = 0; n < key_seqlen; n += TILE_N)
         {
@@ -2489,9 +2681,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #if defined(__x86_64__) || defined(_M_X64)
                 _sum = _mm_add_ps(_mm_add_ps(_sum, _sum1), _mm_add_ps(_sum2, _sum3));
 #endif // defined(__x86_64__) || defined(_M_X64)
-                __m128 _alpha_active = _mm_cmpneq_ps(_l, _mm_setzero_ps());
-                _alpha = exp_ps(_mm_and_ps(_alpha_active, _mm_sub_ps(_m, _m_new)));
-                _alpha = _mm_and_ps(_alpha, _alpha_active);
+                _alpha = n == 0 ? _mm_setzero_ps() : exp_ps(_mm_sub_ps(_m, _m_new));
                 _m = _m_new;
                 _l = _mm_add_ps(_mm_mul_ps(_l, _alpha), _sum);
             }
@@ -2506,14 +2696,27 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #if defined(__x86_64__) || defined(_M_X64)
                     for (; d + 7 < value_dim; d += 8)
                     {
-                        __m128 _out0 = _mm_mul_ps(_mm_loadu_ps(outptr), _alpha);
-                        __m128 _out1 = _mm_mul_ps(_mm_loadu_ps(outptr + 4), _alpha);
-                        __m128 _out2 = _mm_mul_ps(_mm_loadu_ps(outptr + 8), _alpha);
-                        __m128 _out3 = _mm_mul_ps(_mm_loadu_ps(outptr + 12), _alpha);
-                        __m128 _out4 = _mm_mul_ps(_mm_loadu_ps(outptr + 16), _alpha);
-                        __m128 _out5 = _mm_mul_ps(_mm_loadu_ps(outptr + 20), _alpha);
-                        __m128 _out6 = _mm_mul_ps(_mm_loadu_ps(outptr + 24), _alpha);
-                        __m128 _out7 = _mm_mul_ps(_mm_loadu_ps(outptr + 28), _alpha);
+                        __m128 _out0 = _mm_setzero_ps();
+                        __m128 _out1 = _mm_setzero_ps();
+                        __m128 _out2 = _mm_setzero_ps();
+                        __m128 _out3 = _mm_setzero_ps();
+                        __m128 _out4 = _mm_setzero_ps();
+                        __m128 _out5 = _mm_setzero_ps();
+                        __m128 _out6 = _mm_setzero_ps();
+                        __m128 _out7 = _mm_setzero_ps();
+
+                        if (n != 0)
+                        {
+                            _out0 = _mm_mul_ps(_mm_loadu_ps(outptr), _alpha);
+                            _out1 = _mm_mul_ps(_mm_loadu_ps(outptr + 4), _alpha);
+                            _out2 = _mm_mul_ps(_mm_loadu_ps(outptr + 8), _alpha);
+                            _out3 = _mm_mul_ps(_mm_loadu_ps(outptr + 12), _alpha);
+                            _out4 = _mm_mul_ps(_mm_loadu_ps(outptr + 16), _alpha);
+                            _out5 = _mm_mul_ps(_mm_loadu_ps(outptr + 20), _alpha);
+                            _out6 = _mm_mul_ps(_mm_loadu_ps(outptr + 24), _alpha);
+                            _out7 = _mm_mul_ps(_mm_loadu_ps(outptr + 28), _alpha);
+                        }
+
                         const float* pS = scoreptr;
                         const float* pV = valueptr;
                         for (int j = 0; j < max_jj; j++)
@@ -2544,10 +2747,19 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #endif // defined(__x86_64__) || defined(_M_X64)
                     for (; d + 3 < value_dim; d += 4)
                     {
-                        __m128 _out0 = _mm_mul_ps(_mm_loadu_ps(outptr), _alpha);
-                        __m128 _out1 = _mm_mul_ps(_mm_loadu_ps(outptr + 4), _alpha);
-                        __m128 _out2 = _mm_mul_ps(_mm_loadu_ps(outptr + 8), _alpha);
-                        __m128 _out3 = _mm_mul_ps(_mm_loadu_ps(outptr + 12), _alpha);
+                        __m128 _out0 = _mm_setzero_ps();
+                        __m128 _out1 = _mm_setzero_ps();
+                        __m128 _out2 = _mm_setzero_ps();
+                        __m128 _out3 = _mm_setzero_ps();
+
+                        if (n != 0)
+                        {
+                            _out0 = _mm_mul_ps(_mm_loadu_ps(outptr), _alpha);
+                            _out1 = _mm_mul_ps(_mm_loadu_ps(outptr + 4), _alpha);
+                            _out2 = _mm_mul_ps(_mm_loadu_ps(outptr + 8), _alpha);
+                            _out3 = _mm_mul_ps(_mm_loadu_ps(outptr + 12), _alpha);
+                        }
+
                         const float* pS = scoreptr;
                         const float* pV = valueptr;
                         for (int j = 0; j < max_jj; j++)
@@ -2569,7 +2781,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                     }
                     for (; d < value_dim; d++)
                     {
-                        __m128 _out = _mm_mul_ps(_mm_loadu_ps(outptr), _alpha);
+                        __m128 _out = n == 0 ? _mm_setzero_ps() : _mm_mul_ps(_mm_loadu_ps(outptr), _alpha);
                         const float* pS = scoreptr;
                         const float* pV = valueptr;
                         for (int j = 0; j < max_jj; j++)
@@ -2592,10 +2804,19 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         int lane = 0;
                         for (; lane + 3 < value_panel_width; lane += 4)
                         {
-                            __m128 _out0 = _mm_mul_ps(_mm_loadu_ps(outptr), _alpha);
-                            __m128 _out1 = _mm_mul_ps(_mm_loadu_ps(outptr + 4), _alpha);
-                            __m128 _out2 = _mm_mul_ps(_mm_loadu_ps(outptr + 8), _alpha);
-                            __m128 _out3 = _mm_mul_ps(_mm_loadu_ps(outptr + 12), _alpha);
+                            __m128 _out0 = _mm_setzero_ps();
+                            __m128 _out1 = _mm_setzero_ps();
+                            __m128 _out2 = _mm_setzero_ps();
+                            __m128 _out3 = _mm_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm_mul_ps(_mm_loadu_ps(outptr), _alpha);
+                                _out1 = _mm_mul_ps(_mm_loadu_ps(outptr + 4), _alpha);
+                                _out2 = _mm_mul_ps(_mm_loadu_ps(outptr + 8), _alpha);
+                                _out3 = _mm_mul_ps(_mm_loadu_ps(outptr + 12), _alpha);
+                            }
+
                             const float* value_panel = (const float*)packed_value_head + (size_t)n * value_dim + (size_t)d * NR + lane;
                             for (int jj = 0; jj < max_jj; jj += NR)
                             {
@@ -2622,8 +2843,15 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         }
                         for (; lane + 1 < value_panel_width; lane += 2)
                         {
-                            __m128 _out0 = _mm_mul_ps(_mm_loadu_ps(outptr), _alpha);
-                            __m128 _out1 = _mm_mul_ps(_mm_loadu_ps(outptr + 4), _alpha);
+                            __m128 _out0 = _mm_setzero_ps();
+                            __m128 _out1 = _mm_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm_mul_ps(_mm_loadu_ps(outptr), _alpha);
+                                _out1 = _mm_mul_ps(_mm_loadu_ps(outptr + 4), _alpha);
+                            }
+
                             const float* value_panel = (const float*)packed_value_head + (size_t)n * value_dim + (size_t)d * NR + lane;
                             for (int jj = 0; jj < max_jj; jj += NR)
                             {
@@ -2646,7 +2874,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         }
                         for (; lane < value_panel_width; lane++)
                         {
-                            __m128 _out = _mm_mul_ps(_mm_loadu_ps(outptr), _alpha);
+                            __m128 _out = n == 0 ? _mm_setzero_ps() : _mm_mul_ps(_mm_loadu_ps(outptr), _alpha);
                             const float* value_panel = (const float*)packed_value_head + (size_t)n * value_dim + (size_t)d * NR + lane;
                             for (int jj = 0; jj < max_jj; jj += NR)
                             {
@@ -2678,10 +2906,19 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         int lane = 0;
                         for (; lane + 3 < value_panel_width; lane += 4)
                         {
-                            __m128 _out0 = _mm_mul_ps(_mm_loadu_ps(outptr), _alpha);
-                            __m128 _out1 = _mm_mul_ps(_mm_loadu_ps(outptr + 4), _alpha);
-                            __m128 _out2 = _mm_mul_ps(_mm_loadu_ps(outptr + 8), _alpha);
-                            __m128 _out3 = _mm_mul_ps(_mm_loadu_ps(outptr + 12), _alpha);
+                            __m128 _out0 = _mm_setzero_ps();
+                            __m128 _out1 = _mm_setzero_ps();
+                            __m128 _out2 = _mm_setzero_ps();
+                            __m128 _out3 = _mm_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm_mul_ps(_mm_loadu_ps(outptr), _alpha);
+                                _out1 = _mm_mul_ps(_mm_loadu_ps(outptr + 4), _alpha);
+                                _out2 = _mm_mul_ps(_mm_loadu_ps(outptr + 8), _alpha);
+                                _out3 = _mm_mul_ps(_mm_loadu_ps(outptr + 12), _alpha);
+                            }
+
                             const float* pS = scoreptr;
                             const float* pV0 = pV + lane;
                             for (int j = 0; j < max_jj; j++)
@@ -2702,8 +2939,15 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         }
                         for (; lane + 1 < value_panel_width; lane += 2)
                         {
-                            __m128 _out0 = _mm_mul_ps(_mm_loadu_ps(outptr), _alpha);
-                            __m128 _out1 = _mm_mul_ps(_mm_loadu_ps(outptr + 4), _alpha);
+                            __m128 _out0 = _mm_setzero_ps();
+                            __m128 _out1 = _mm_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm_mul_ps(_mm_loadu_ps(outptr), _alpha);
+                                _out1 = _mm_mul_ps(_mm_loadu_ps(outptr + 4), _alpha);
+                            }
+
                             const float* pS = scoreptr;
                             const float* pV0 = pV + lane;
                             for (int j = 0; j < max_jj; j++)
@@ -2720,7 +2964,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         }
                         for (; lane < value_panel_width; lane++)
                         {
-                            __m128 _out = _mm_mul_ps(_mm_loadu_ps(outptr), _alpha);
+                            __m128 _out = n == 0 ? _mm_setzero_ps() : _mm_mul_ps(_mm_loadu_ps(outptr), _alpha);
                             const float* pS = scoreptr;
                             const float* pV0 = pV + lane;
                             for (int j = 0; j < max_jj; j++)
@@ -2750,7 +2994,6 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
         float l1 = 0.f;
         float* out0 = outT_ptr + (size_t)ii * value_dim;
         float* out1 = out0 + value_dim;
-        memset(out0, 0, (size_t)value_dim * 2 * sizeof(float));
 
         for (int n = 0; n < key_seqlen; n += TILE_N)
         {
@@ -2933,8 +3176,8 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
             {
                 const float m_new0 = std::max(m0, block_max0);
                 const float m_new1 = std::max(m1, block_max1);
-                alpha0 = l0 == 0.f ? 0.f : expf(m0 - m_new0);
-                alpha1 = l1 == 0.f ? 0.f : expf(m1 - m_new1);
+                alpha0 = n == 0 ? 0.f : expf(m0 - m_new0);
+                alpha1 = n == 0 ? 0.f : expf(m1 - m_new1);
                 float sum0 = 0.f;
                 float sum1 = 0.f;
                 float* scoreptr0 = score0;
@@ -2980,8 +3223,15 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #if __AVX512F__
                         for (; lane + 15 < value_panel_width; lane += 16)
                         {
-                            __m512 _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr0), _mm512_set1_ps(alpha0));
-                            __m512 _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr1), _mm512_set1_ps(alpha1));
+                            __m512 _out0 = _mm512_setzero_ps();
+                            __m512 _out1 = _mm512_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr0), _mm512_set1_ps(alpha0));
+                                _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr1), _mm512_set1_ps(alpha1));
+                            }
+
                             const float* pV_panel = value_panel + lane;
                             for (int jj = 0; jj < max_jj; jj += NR)
                             {
@@ -3006,8 +3256,15 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #endif // __AVX512F__
                         for (; lane + 7 < value_panel_width; lane += 8)
                         {
-                            __m256 _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr0), _mm256_set1_ps(alpha0));
-                            __m256 _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr1), _mm256_set1_ps(alpha1));
+                            __m256 _out0 = _mm256_setzero_ps();
+                            __m256 _out1 = _mm256_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr0), _mm256_set1_ps(alpha0));
+                                _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr1), _mm256_set1_ps(alpha1));
+                            }
+
                             const float* pV_panel = value_panel + lane;
                             for (int jj = 0; jj < max_jj; jj += NR)
                             {
@@ -3032,8 +3289,15 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #endif // __AVX__
                         for (; lane + 3 < value_panel_width; lane += 4)
                         {
-                            __m128 _out0 = _mm_mul_ps(_mm_loadu_ps(outptr0), _mm_set1_ps(alpha0));
-                            __m128 _out1 = _mm_mul_ps(_mm_loadu_ps(outptr1), _mm_set1_ps(alpha1));
+                            __m128 _out0 = _mm_setzero_ps();
+                            __m128 _out1 = _mm_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm_mul_ps(_mm_loadu_ps(outptr0), _mm_set1_ps(alpha0));
+                                _out1 = _mm_mul_ps(_mm_loadu_ps(outptr1), _mm_set1_ps(alpha1));
+                            }
+
                             const float* pV_panel = value_panel + lane;
                             for (int jj = 0; jj < max_jj; jj += NR)
                             {
@@ -3058,10 +3322,19 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #endif // __SSE2__
                         for (; lane + 1 < value_panel_width; lane += 2)
                         {
-                            float out00 = outptr0[0] * alpha0;
-                            float out01 = outptr0[1] * alpha0;
-                            float out10 = outptr1[0] * alpha1;
-                            float out11 = outptr1[1] * alpha1;
+                            float out00 = 0.f;
+                            float out01 = 0.f;
+                            float out10 = 0.f;
+                            float out11 = 0.f;
+
+                            if (n != 0)
+                            {
+                                out00 = outptr0[0] * alpha0;
+                                out01 = outptr0[1] * alpha0;
+                                out10 = outptr1[0] * alpha1;
+                                out11 = outptr1[1] * alpha1;
+                            }
+
                             const float* pV_panel = value_panel + lane;
                             for (int jj = 0; jj < max_jj; jj += NR)
                             {
@@ -3090,8 +3363,15 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         }
                         for (; lane < value_panel_width; lane++)
                         {
-                            float out00 = *outptr0 * alpha0;
-                            float out10 = *outptr1 * alpha1;
+                            float out00 = 0.f;
+                            float out10 = 0.f;
+
+                            if (n != 0)
+                            {
+                                out00 = *outptr0 * alpha0;
+                                out10 = *outptr1 * alpha1;
+                            }
+
                             const float* pV_panel = value_panel + lane;
                             for (int jj = 0; jj < max_jj; jj += NR)
                             {
@@ -3127,8 +3407,15 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #if __AVX512F__
                         for (; lane + 15 < value_panel_width; lane += 16)
                         {
-                            __m512 _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr0), _mm512_set1_ps(alpha0));
-                            __m512 _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr1), _mm512_set1_ps(alpha1));
+                            __m512 _out0 = _mm512_setzero_ps();
+                            __m512 _out1 = _mm512_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr0), _mm512_set1_ps(alpha0));
+                                _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr1), _mm512_set1_ps(alpha1));
+                            }
+
                             const float* pV0 = pV + lane;
                             const float* scoreptr0 = score0;
                             const float* scoreptr1 = score1;
@@ -3147,8 +3434,15 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #endif // __AVX512F__
                         for (; lane + 7 < value_panel_width; lane += 8)
                         {
-                            __m256 _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr0), _mm256_set1_ps(alpha0));
-                            __m256 _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr1), _mm256_set1_ps(alpha1));
+                            __m256 _out0 = _mm256_setzero_ps();
+                            __m256 _out1 = _mm256_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr0), _mm256_set1_ps(alpha0));
+                                _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr1), _mm256_set1_ps(alpha1));
+                            }
+
                             const float* pV0 = pV + lane;
                             const float* scoreptr0 = score0;
                             const float* scoreptr1 = score1;
@@ -3167,8 +3461,15 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #endif // __AVX__
                         for (; lane + 3 < value_panel_width; lane += 4)
                         {
-                            __m128 _out0 = _mm_mul_ps(_mm_loadu_ps(outptr0), _mm_set1_ps(alpha0));
-                            __m128 _out1 = _mm_mul_ps(_mm_loadu_ps(outptr1), _mm_set1_ps(alpha1));
+                            __m128 _out0 = _mm_setzero_ps();
+                            __m128 _out1 = _mm_setzero_ps();
+
+                            if (n != 0)
+                            {
+                                _out0 = _mm_mul_ps(_mm_loadu_ps(outptr0), _mm_set1_ps(alpha0));
+                                _out1 = _mm_mul_ps(_mm_loadu_ps(outptr1), _mm_set1_ps(alpha1));
+                            }
+
                             const float* pV0 = pV + lane;
                             const float* scoreptr0 = score0;
                             const float* scoreptr1 = score1;
@@ -3187,10 +3488,19 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #endif // __SSE2__
                         for (; lane + 1 < value_panel_width; lane += 2)
                         {
-                            float out00 = outptr0[0] * alpha0;
-                            float out01 = outptr0[1] * alpha0;
-                            float out10 = outptr1[0] * alpha1;
-                            float out11 = outptr1[1] * alpha1;
+                            float out00 = 0.f;
+                            float out01 = 0.f;
+                            float out10 = 0.f;
+                            float out11 = 0.f;
+
+                            if (n != 0)
+                            {
+                                out00 = outptr0[0] * alpha0;
+                                out01 = outptr0[1] * alpha0;
+                                out10 = outptr1[0] * alpha1;
+                                out11 = outptr1[1] * alpha1;
+                            }
+
                             const float* pV0 = pV + lane;
                             const float* scoreptr0 = score0;
                             const float* scoreptr1 = score1;
@@ -3213,8 +3523,15 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         }
                         for (; lane < value_panel_width; lane++)
                         {
-                            float out00 = *outptr0 * alpha0;
-                            float out10 = *outptr1 * alpha1;
+                            float out00 = 0.f;
+                            float out10 = 0.f;
+
+                            if (n != 0)
+                            {
+                                out00 = *outptr0 * alpha0;
+                                out10 = *outptr1 * alpha1;
+                            }
+
                             const float* pV0 = pV + lane;
                             const float* scoreptr0 = score0;
                             const float* scoreptr1 = score1;
@@ -3241,7 +3558,6 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
     {
         float m = -FLT_MAX;
         float l = 0.f;
-        memset(outT_ptr + (size_t)ii * value_dim, 0, (size_t)value_dim * sizeof(float));
 
         for (int n = 0; n < key_seqlen; n += TILE_N)
         {
@@ -3351,7 +3667,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
             // online softmax
             {
                 const float m_new = std::max(m, block_max);
-                alpha = l == 0.f ? 0.f : expf(m - m_new);
+                alpha = n == 0 ? 0.f : expf(m - m_new);
                 float sum = 0.f;
                 float* pS = scoreptr;
                 int j = 0;
@@ -3382,8 +3698,15 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         int lane = 0;
                         for (; lane + 1 < value_panel_width; lane += 2)
                         {
-                            float out0 = outptr[0] * alpha;
-                            float out1 = outptr[1] * alpha;
+                            float out0 = 0.f;
+                            float out1 = 0.f;
+
+                            if (n != 0)
+                            {
+                                out0 = outptr[0] * alpha;
+                                out1 = outptr[1] * alpha;
+                            }
+
                             const float* value_panel = (const float*)packed_value_head + (size_t)n * value_dim + (size_t)d * NR + lane;
                             for (int jj = 0; jj < max_jj; jj += NR)
                             {
@@ -3404,7 +3727,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         }
                         for (; lane < value_panel_width; lane++)
                         {
-                            float out = *outptr * alpha;
+                            float out = n == 0 ? 0.f : *outptr * alpha;
                             const float* value_panel = (const float*)packed_value_head + (size_t)n * value_dim + (size_t)d * NR + lane;
                             for (int jj = 0; jj < max_jj; jj += NR)
                             {
@@ -3433,8 +3756,15 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         int lane = 0;
                         for (; lane + 1 < value_panel_width; lane += 2)
                         {
-                            float out0 = outptr[0] * alpha;
-                            float out1 = outptr[1] * alpha;
+                            float out0 = 0.f;
+                            float out1 = 0.f;
+
+                            if (n != 0)
+                            {
+                                out0 = outptr[0] * alpha;
+                                out1 = outptr[1] * alpha;
+                            }
+
                             const float* pS = scoreptr;
                             const float* pV0 = pV + lane;
                             for (int j = 0; j < max_jj; j++)
@@ -3449,7 +3779,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         }
                         for (; lane < value_panel_width; lane++)
                         {
-                            float out = *outptr * alpha;
+                            float out = n == 0 ? 0.f : *outptr * alpha;
                             const float* pS = scoreptr;
                             const float* pV0 = pV + lane;
                             for (int j = 0; j < max_jj; j++)
