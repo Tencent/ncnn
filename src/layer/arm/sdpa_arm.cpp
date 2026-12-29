@@ -16,30 +16,10 @@
 
 namespace ncnn {
 
-#if NCNN_ARM82
-int sdpa_attention_fp16s_asimdhp(const Mat& query, const Mat& key, const Mat& value, const Mat& attn_mask_blob, Mat& top_blob, float scale, bool packed_key, const Option& opt);
-#endif
-
-#if NCNN_BF16
-static inline float sdpa_cvt(unsigned short v)
-{
-    return bfloat16_to_float32(v);
-}
-
-#if __ARM_NEON
-static inline float32x4_t sdpa_load4(const unsigned short* p)
-{
-    return bfloat2float(vld1_u16(p));
-}
-
-static inline float32x4_t sdpa_load4_dup(const unsigned short* p)
-{
-    return vdupq_n_f32(bfloat16_to_float32(*p));
-}
-#endif // __ARM_NEON
-#endif // NCNN_BF16
-
 #include "sdpa_attention.h"
+#if NCNN_BF16
+#include "sdpa_attention_bf16s.h"
+#endif
 #include "sdpa_kvcache.h"
 
 SDPA_arm::SDPA_arm()
@@ -52,11 +32,14 @@ SDPA_arm::SDPA_arm()
     support_bf16_storage = true;
 #endif
 
+#if NCNN_INT8
     qk_gemm = 0;
     qkv_gemm = 0;
     qk_softmax = 0;
+#endif
 }
 
+#if NCNN_INT8
 int SDPA_arm::create_pipeline(const Option& _opt)
 {
     if (!int8_scale_term)
@@ -99,9 +82,7 @@ int SDPA_arm::create_pipeline(const Option& _opt)
         pd.set(11, 0);                            // output_N1M
         pd.set(12, 1);                            // output_elempack
         pd.set(13, opt.use_fp16_storage ? 0 : 1); // output_elemtype = auto/fp32
-#if NCNN_INT8
         pd.set(18, int8_scale_term);
-#endif
         qk_gemm->load_param(pd);
         qk_gemm->load_model(ModelBinFromMatArray(0));
         Option opt1 = opt;
@@ -128,9 +109,7 @@ int SDPA_arm::create_pipeline(const Option& _opt)
         pd.set(12, 1);                            // output_elempack
         pd.set(13, opt.use_fp16_storage ? 0 : 1); // output_elemtype = auto/fp32
         pd.set(14, 0);                            // output_transpose
-#if NCNN_INT8
         pd.set(18, int8_scale_term);
-#endif
         qkv_gemm->load_param(pd);
         qkv_gemm->load_model(ModelBinFromMatArray(0));
         Option opt1 = opt;
@@ -173,6 +152,7 @@ int SDPA_arm::destroy_pipeline(const Option& _opt)
 
     return 0;
 }
+#endif // NCNN_INT8
 
 int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& _opt) const
 {
@@ -185,13 +165,15 @@ int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
     opt.use_fp16_storage &= support_fp16_storage;
     opt.use_bf16_storage &= support_bf16_storage;
 
+#if NCNN_INT8
     if (int8_scale_term)
         opt.use_packing_layout = false;
+#endif
 
     const Mat& query = bottom_blobs[0];
     const Mat& cur_key = bottom_blobs[1];
     const Mat& cur_value = bottom_blobs[2];
-    const Mat& attn_mask_blob = attn_mask ? bottom_blobs[3] : Mat();
+    Mat attn_mask_blob = attn_mask ? bottom_blobs[3] : Mat();
     const Mat& past_key = kv_cache ? bottom_blobs[attn_mask ? 4 : 3] : Mat();
     const Mat& past_value = kv_cache ? bottom_blobs[attn_mask ? 5 : 4] : Mat();
 
@@ -206,13 +188,12 @@ int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
 
     const size_t elemsize = query.elemsize;
 
-    bool packed_key = false;
 #if __ARM_NEON
-    packed_key = kv_cache && opt.use_packing_layout;
+    const bool packed_key = kv_cache && opt.use_packing_layout;
+#else
+    const bool packed_key = false;
 #endif // __ARM_NEON
 
-    Mat key;
-    Mat value;
     if (kv_cache)
     {
         Mat& cached_key = top_blobs[1];
@@ -232,14 +213,6 @@ int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
         else
 #endif // __ARM_NEON
             append_kvcache_linear(cur_key, cur_value, cached_key, cached_value, past_seqlen, opt);
-
-        key = cached_key;
-        value = cached_value;
-    }
-    else
-    {
-        key = cur_key;
-        value = cur_value;
     }
 
     Mat& top_blob = top_blobs[0];
@@ -247,22 +220,114 @@ int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
     if (top_blob.empty())
         return -100;
 
+    const Mat& key = kv_cache ? top_blobs[1] : cur_key;
+    const Mat& value = kv_cache ? top_blobs[2] : cur_value;
+
+#if NCNN_INT8
     if (int8_scale_term)
         return forward_int8(query, key, value, attn_mask_blob, top_blob, opt);
+#endif
 
-    const float _scale = scale == 0.f ? 1.f / sqrtf(embed_dim) : scale;
+    // a uniform offset across keys cancels in softmax
+    if (attn_mask_blob.w == 1 || (attn_mask_blob.dims == 1 && attn_mask_blob.w != dst_seqlen))
+        attn_mask_blob.release();
 
 #if NCNN_ARM82
     if (opt.use_fp16_storage && query.elembits() == 16)
-        return sdpa_attention_fp16s_asimdhp(query, key, value, attn_mask_blob, top_blob, _scale, packed_key, opt);
+        return forward_fp16s(query, key, value, attn_mask_blob, top_blob, packed_key, opt);
 #endif
 #if NCNN_BF16
     if (opt.use_bf16_storage && query.elembits() == 16)
-        return sdpa_attention<unsigned short, float>(query, key, value, attn_mask_blob, top_blob, _scale, packed_key, opt);
+        return forward_bf16s(query, key, value, attn_mask_blob, top_blob, packed_key, opt);
 #endif
-    return sdpa_attention<float, float>(query, key, value, attn_mask_blob, top_blob, _scale, packed_key, opt);
+
+    const float _scale = scale == 0.f ? 1.f / sqrtf(embed_dim) : scale;
+
+    const int num_heads_per_group = num_heads / num_group;
+    const int rows = num_heads_per_group * src_seqlen;
+#if __ARM_NEON
+    const int TILE_M = rows == 1 ? 1 : rows == 2 ? 2 : 4;
+#else
+    const int TILE_M = 1;
+#endif
+    const int nn_i = (rows + TILE_M - 1) / TILE_M;
+    const int num_tasks = num_group * nn_i;
+    const int nT = src_seqlen == 1 ? sdpa_get_num_threads(opt.num_threads, num_tasks) : std::min(opt.num_threads, num_tasks);
+    const int num_workspaces = std::min(nT, num_tasks);
+    const int TILE_N = sdpa_get_optimal_tile_n(out_embed_dim, dst_seqlen, 4);
+
+    // scaled query, scores and output accumulator
+    Mat workspace(TILE_M * (embed_dim + TILE_N + out_embed_dim), 1, num_workspaces, 4u, opt.workspace_allocator);
+    if (workspace.empty())
+        return -100;
+
+    if (num_tasks == 1)
+    {
+        sdpa_attention_tile(query, key.channel(0), value.channel(0), attn_mask_blob, top_blob, _scale, packed_key, 0, 0, rows, TILE_N, workspace);
+        return 0;
+    }
+
+    #pragma omp parallel for num_threads(nT)
+    for (int task_id = 0; task_id < num_tasks; task_id++)
+    {
+        const int g = task_id / nn_i;
+        const int i = task_id % nn_i * TILE_M;
+        const int max_ii = std::min(rows - i, TILE_M);
+
+        float* qbuf = workspace.channel(num_tasks <= nT ? task_id : get_omp_thread_num());
+        sdpa_attention_tile(query, key.channel(g), value.channel(g), attn_mask_blob, top_blob, _scale, packed_key, g * num_heads_per_group, i, max_ii, TILE_N, qbuf);
+    }
+
+    return 0;
 }
 
+#if NCNN_BF16
+int SDPA_arm::forward_bf16s(const Mat& query, const Mat& key, const Mat& value, const Mat& attn_mask_blob, Mat& top_blob, bool packed_key, const Option& opt) const
+{
+    const float _scale = scale == 0.f ? 1.f / sqrtf(query.w) : scale;
+
+    const int head_dim = query.w;
+    const int value_dim = value.w;
+    const int num_heads_per_group = query.c / key.c;
+    const int rows = num_heads_per_group * query.h;
+#if __ARM_NEON
+    const int TILE_M = rows == 1 ? 1 : rows == 2 ? 2 : 4;
+#else
+    const int TILE_M = 1;
+#endif
+    const int nn_i = (rows + TILE_M - 1) / TILE_M;
+    const int num_tasks = key.c * nn_i;
+    const int nT = query.h == 1 ? sdpa_get_num_threads(opt.num_threads, num_tasks) : std::min(opt.num_threads, num_tasks);
+    const int num_workspaces = std::min(nT, num_tasks);
+    const int TILE_N = sdpa_get_optimal_tile_n(value_dim, key.h, 2);
+
+    // scaled query, scores and output accumulator
+    Mat workspace(TILE_M * (head_dim + TILE_N + value_dim), 1, num_workspaces, 4u, opt.workspace_allocator);
+    if (workspace.empty())
+        return -100;
+
+    if (num_tasks == 1)
+    {
+        sdpa_attention_tile_bf16s(query, key.channel(0), value.channel(0), attn_mask_blob, top_blob, _scale, packed_key, 0, 0, rows, TILE_N, workspace);
+        return 0;
+    }
+
+    #pragma omp parallel for num_threads(nT)
+    for (int task_id = 0; task_id < num_tasks; task_id++)
+    {
+        const int g = task_id / nn_i;
+        const int i = task_id % nn_i * TILE_M;
+        const int max_ii = std::min(rows - i, TILE_M);
+
+        float* qbuf = workspace.channel(num_tasks <= nT ? task_id : get_omp_thread_num());
+        sdpa_attention_tile_bf16s(query, key.channel(g), value.channel(g), attn_mask_blob, top_blob, _scale, packed_key, g * num_heads_per_group, i, max_ii, TILE_N, qbuf);
+    }
+
+    return 0;
+}
+#endif // NCNN_BF16
+
+#if NCNN_INT8
 int SDPA_arm::forward_int8(const Mat& query, const Mat& key, const Mat& value, const Mat& attn_mask_blob, Mat& top_blob, const Option& opt) const
 {
     const int embed_dim = query.w;
@@ -300,9 +365,7 @@ int SDPA_arm::forward_int8(const Mat& query, const Mat& key, const Mat& value, c
         pd.set(11, 0);                            // output_N1M
         pd.set(12, 1);                            // output_elempack
         pd.set(13, opt.use_fp16_storage ? 0 : 1); // output_elemtype = auto/fp32
-#if NCNN_INT8
         pd.set(18, int8_scale_term);
-#endif
         _qk_gemm->load_param(pd);
         _qk_gemm->load_model(ModelBinFromMatArray(0));
 
@@ -386,5 +449,6 @@ int SDPA_arm::forward_int8(const Mat& query, const Mat& key, const Mat& value, c
 
     return 0;
 }
+#endif // NCNN_INT8
 
 } // namespace ncnn
