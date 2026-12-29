@@ -84,7 +84,8 @@ int Softplus_riscv::forward_inplace(Mat& bottom_top_blob, const Option& opt) con
 #else  // __riscv_vector
         for (int i = 0; i < size; i++)
         {
-            *ptr = log1pf(expf(*ptr));
+            if (*ptr <= 88.3762626647949f)
+                *ptr = log1pf(expf(*ptr));
             ptr++;
         }
 #endif // __riscv_vector

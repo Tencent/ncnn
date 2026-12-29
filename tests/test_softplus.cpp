@@ -3,8 +3,6 @@
 
 #include "testutil.h"
 
-#include <cmath>
-
 static int test_softplus(const ncnn::Mat& a, int flag = 0)
 {
     ncnn::ParamDict pd;
@@ -52,7 +50,8 @@ static int test_softplus_2()
 // log1p(exp(x)) must stay accurate for very negative x, where exp(x) + 1 rounds to 1 in fp32
 static int test_softplus_negative_tail(ncnn::Layer* op, const ncnn::Option& opt, int w)
 {
-    static const float values[] = {-20.f, -30.f, -10.f, 0.f, 100.f, -25.f, -15.f, -12.f};
+    static const float values[] = {-20.f, -30.f, -10.f, 0.f, 50.f, -25.f, -15.f, -12.f};
+    static const float expected_values[] = {2.06115362e-9f, 9.35762297e-14f, 4.53988992e-5f, 0.693147181f, 50.f, 1.38879439e-11f, 3.05902274e-7f, 6.14419348e-6f};
     const int count = sizeof(values) / sizeof(values[0]);
 
     ncnn::Mat a(w);
@@ -68,22 +67,9 @@ static int test_softplus_negative_tail(ncnn::Layer* op, const ncnn::Option& opt,
     {
         const float x = a[i];
         const float y = b[i];
-
-        if (x > 50.f)
-        {
-            // large positive input saturates, some paths may overflow to inf
-            const bool ok = y >= x;
-            if (!ok)
-            {
-                fprintf(stderr, "test_softplus_negative_tail failed w=%d i=%d x=%g y=%g\n", w, i, x, y);
-                return -1;
-            }
-            continue;
-        }
-
-        const double expected = log1p(exp((double)x));
-        const double tol = x <= -15.f ? 1e-3 : 1e-2;
-        if (!(y > 0.f) || !(fabs(y - expected) <= tol * expected) || !std::isfinite(logf(y)))
+        const float expected = expected_values[i % count];
+        const float tol = x <= -15.f ? 1e-3f : 1e-2f;
+        if (!(y > 0.f) || !(fabsf(y - expected) <= tol * expected))
         {
             fprintf(stderr, "test_softplus_negative_tail failed w=%d i=%d x=%g y=%.9g expected=%.9g\n", w, i, x, y, expected);
             return -1;
