@@ -161,9 +161,23 @@ static inline int try_metadata_zero_copy(const VkMat& bottom_blob, const Reshape
     return 1;
 }
 
-static inline int record_metadata_fallback(VkCompute& cmd, const Pipeline* pipeline, const VulkanDevice* vkdev, const VkMat& bottom_blob, const ReshapeMetadataPlan& plan, VkMat& top_blob, const Option& opt)
+static inline int record_metadata_fallback(VkCompute& cmd, const Pipeline* pipeline, const VulkanDevice* vkdev, const VkMat& bottom_blob, const ReshapeMetadataPlan& plan, VkMat& top_blob, const Option& opt, const Pipeline* pipeline_int8 = 0)
 {
     const size_t scalar_elemsize = bottom_blob.elemsize / bottom_blob.elempack;
+
+    const Pipeline* use_pipeline = 0;
+    if (scalar_elemsize == 1)
+    {
+        // 1-byte elements must use sint8 / i8buffer_* pipelines; sfp would write 2x/4x past top_blob
+        use_pipeline = pipeline_int8;
+    }
+    else if (scalar_elemsize == 2 || scalar_elemsize == 4)
+    {
+        use_pipeline = pipeline;
+    }
+
+    if (!use_pipeline)
+        return -1;
 
     VkMat bottom_pack1;
     if (bottom_blob.elempack != 1)
@@ -179,6 +193,9 @@ static inline int record_metadata_fallback(VkCompute& cmd, const Pipeline* pipel
     {
         bottom_pack1 = bottom_blob;
     }
+
+    if (bottom_pack1.elempack != 1 || bottom_pack1.elemsize != scalar_elemsize)
+        return -1;
 
     const int out_elempack = 1;
     if (plan.outdims == 1)
@@ -219,7 +236,7 @@ static inline int record_metadata_fallback(VkCompute& cmd, const Pipeline* pipel
     dispatcher.d = 1;
     dispatcher.c = top_blob.c;
 
-    cmd.record_pipeline(pipeline, bindings, constants, dispatcher);
+    cmd.record_pipeline(use_pipeline, bindings, constants, dispatcher);
     return 0;
 }
 

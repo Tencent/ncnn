@@ -27,12 +27,21 @@ int ExpandDims_vulkan::create_pipeline(const Option& opt)
         return -1;
     }
 
+    // int8 metadata fallback gather; leave null on failure so float paths still work and fallback returns -1
+    pipeline_expanddims_int8.reset(new Pipeline(vkdev));
+    pipeline_expanddims_int8->set_optimal_local_size_xyz(4, 4, 4);
+    if (pipeline_expanddims_int8->create(LayerShaderType::expanddims_int8, opt, specializations) != 0)
+    {
+        pipeline_expanddims_int8.reset();
+    }
+
     return 0;
 }
 
 int ExpandDims_vulkan::destroy_pipeline(const Option& /*opt*/)
 {
     pipeline_expanddims.reset();
+    pipeline_expanddims_int8.reset();
 
     return 0;
 }
@@ -350,7 +359,7 @@ int ExpandDims_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkComp
     if (try_metadata_zero_copy(bottom_blob, plan, top_blob))
         return 0;
 
-    return record_metadata_fallback(cmd, pipeline_expanddims.get(), vkdev, bottom_blob, plan, top_blob, opt);
+    return record_metadata_fallback(cmd, pipeline_expanddims.get(), vkdev, bottom_blob, plan, top_blob, opt, pipeline_expanddims_int8.get());
 }
 
 int ExpandDims_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkMat>& top_blobs, VkCompute& cmd, const Option& opt) const

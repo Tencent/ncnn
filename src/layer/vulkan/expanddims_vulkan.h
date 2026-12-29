@@ -25,6 +25,7 @@ public:
 
 public:
     std::unique_ptr<Pipeline> pipeline_expanddims;
+    std::unique_ptr<Pipeline> pipeline_expanddims_int8;
 };
 
 } // namespace ncnn

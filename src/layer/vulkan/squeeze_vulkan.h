@@ -25,6 +25,7 @@ public:
 
 public:
     std::unique_ptr<Pipeline> pipeline_squeeze;
+    std::unique_ptr<Pipeline> pipeline_squeeze_int8;
 };
 
 } // namespace ncnn
