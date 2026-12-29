@@ -30,6 +30,9 @@ public:
     VkMat weight_data_gpu;
     VkMat bias_data_gpu;
 
+    ncnn::Layer* padding;
+    bool use_dw1d_fused_pad;
+
     Pipeline* pipeline_convolutiondepthwise1d;
     Pipeline* pipeline_convolutiondepthwise1d_pack4;
     Pipeline* pipeline_convolutiondepthwise1d_group;

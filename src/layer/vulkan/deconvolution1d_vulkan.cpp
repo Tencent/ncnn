@@ -45,6 +45,8 @@ int Deconvolution1D_vulkan::create_pipeline(const Option& opt)
 {
     Option opt_cm = opt;
 
+    const bool use_deconv1d_dynamic = resolve_vulkan_variant_mode(opt.use_vulkan_dynamic_packing, "NCNN_VULKAN_ENABLE_DECONV1D_DYNAMIC", "NCNN_VULKAN_DISABLE_DECONV1D_DYNAMIC");
+
     const Mat& shape = bottom_shapes.empty() ? Mat() : bottom_shapes[0];
     const Mat& out_shape = top_shapes.empty() ? Mat() : top_shapes[0];
 
@@ -272,9 +274,9 @@ int Deconvolution1D_vulkan::create_pipeline(const Option& opt)
             specializations[10].u32 = maxk * num_output;
             specializations[11].u32 = elempack;
             specializations[12].u32 = out_elempack;
-            specializations[13 + 0].u32 = 0;
-            specializations[13 + 1].u32 = 0; // cstep = w
-            specializations[13 + 2].u32 = 0;
+            specializations[13 + 0].u32 = !use_deconv1d_dynamic && shape_3d.dims != 0 ? shape_3d.w : 0;
+            specializations[13 + 1].u32 = !use_deconv1d_dynamic && shape_3d.dims != 0 ? shape_3d.w : 0; // cstep = w
+            specializations[13 + 2].u32 = !use_deconv1d_dynamic && out_shape_col.dims != 0 ? out_shape_col.cstep : 0;
 
             pipeline_deconvolution1d_gemm = new Pipeline(vkdev);
             pipeline_deconvolution1d_gemm->set_subgroup_size(coopmat_subgroup_size);
@@ -320,20 +322,26 @@ int Deconvolution1D_vulkan::create_pipeline(const Option& opt)
             }
 
             const int c_packed = num_input_packed / 4;
+            const int gemm_rows = maxk * ((num_output + 3) / 4);
 
             std::vector<vk_specialization_type> specializations(3 + 7);
             specializations[0].i = maxk;
             specializations[1].i = elempack;
             specializations[2].i = out_elempack;
-            specializations[3 + 0].i = 0;
-            specializations[3 + 1].i = 0;
+            specializations[3 + 0].i = !use_deconv1d_dynamic && shape_3d.dims != 0 ? shape_3d.w : 0;
+            specializations[3 + 1].i = !use_deconv1d_dynamic && shape_3d.dims != 0 ? 1 : 0;
             specializations[3 + 2].i = c_packed;
-            specializations[3 + 3].i = 0; // cstep = w
-            specializations[3 + 4].i = 0;
-            specializations[3 + 5].i = 0;
+            specializations[3 + 3].i = !use_deconv1d_dynamic && shape_3d.dims != 0 ? shape_3d.w : 0; // cstep = w
+            specializations[3 + 4].i = !use_deconv1d_dynamic && out_shape_col.dims != 0 ? out_shape_col.cstep : 0;
+            specializations[3 + 5].i = !use_deconv1d_dynamic && out_shape_col.dims != 0 ? gemm_rows : 0;
             specializations[3 + 6].i = num_input;
 
             Mat local_size_xyz(8, std::min(4, num_output / out_elempack), 1, (void*)0);
+            if (!use_deconv1d_dynamic && out_shape_col.dims != 0)
+            {
+                local_size_xyz.w = std::min(8, out_shape_col.w);
+                local_size_xyz.h = std::min(4, out_shape_col.c);
+            }
 
             pipeline_deconvolution1d_gemm = new Pipeline(vkdev);
             if (opt.use_shader_local_memory)
@@ -357,11 +365,16 @@ int Deconvolution1D_vulkan::create_pipeline(const Option& opt)
             specializations[5].f = activation_params.w >= 1 ? activation_params[0] : 0.f;
             specializations[6].f = activation_params.w == 2 ? activation_params[1] : 0.f;
             specializations[7].i = num_output / out_elempack;
-            specializations[8 + 0].i = 0;
-            specializations[8 + 1].i = 0;
-            specializations[8 + 2].i = 0;
+            specializations[8 + 0].i = !use_deconv1d_dynamic && shape_3d.dims != 0 ? shape_3d.w : 0;
+            specializations[8 + 1].i = !use_deconv1d_dynamic && out_shape_col.dims != 0 ? out_shape_col.cstep : 0;
+            specializations[8 + 2].i = !use_deconv1d_dynamic && out_shape.dims != 0 ? out_shape.w : 0;
 
             Mat local_size_xyz(8, std::min(4, num_output / out_elempack), 1, (void*)0);
+            if (!use_deconv1d_dynamic && out_shape.dims != 0)
+            {
+                local_size_xyz.w = std::min(8, out_shape.w);
+                local_size_xyz.h = std::min(4, num_output / out_elempack);
+            }
 
             int shader_type_index = -1;
             if (out_elempack == 1) shader_type_index = LayerShaderType::deconvolution1d_col2im;
@@ -443,12 +456,16 @@ int Deconvolution1D_vulkan::create_pipeline(const Option& opt)
     specializations[7].i = elempack;
     specializations[8].i = out_elempack;
     specializations[9].i = num_output;
-    specializations[10 + 0].i = 0;
+    specializations[10 + 0].i = !use_deconv1d_dynamic && shape_3d.dims != 0 ? shape_3d.w : 0;
     specializations[10 + 1].i = num_input / elempack;
-    specializations[10 + 2].i = 0;
+    specializations[10 + 2].i = !use_deconv1d_dynamic && out_shape.dims != 0 ? out_shape.w : 0;
     specializations[10 + 3].i = outc_pack4;
 
     Mat local_size_xyz(8, std::min(4, (outc_pack4 + 1) / 2), 1, (void*)0);
+    if (!use_deconv1d_dynamic && out_shape.dims != 0)
+    {
+        local_size_xyz.w = std::min(8, out_shape.w);
+    }
 
     pipeline_deconvolution1d = new Pipeline(vkdev);
     pipeline_deconvolution1d->set_optimal_local_size_xyz(local_size_xyz);
