@@ -16,6 +16,10 @@
 
 namespace ncnn {
 
+#if NCNN_ARM82
+int sdpa_attention_fp16s_asimdhp(const Mat& query, const Mat& key, const Mat& value, const Mat& attn_mask_blob, Mat& top_blob, float scale, bool packed_key, const Option& opt);
+#endif
+
 #include "sdpa_attention.h"
 #if NCNN_BF16
 #include "sdpa_attention_bf16s.h"
@@ -234,7 +238,7 @@ int SDPA_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
 
 #if NCNN_ARM82
     if (opt.use_fp16_storage && query.elembits() == 16)
-        return forward_fp16s(query, key, value, attn_mask_blob, top_blob, packed_key, opt);
+        return sdpa_attention_fp16s_asimdhp(query, key, value, attn_mask_blob, top_blob, scale, packed_key, opt);
 #endif
 #if NCNN_BF16
     if (opt.use_bf16_storage && query.elembits() == 16)

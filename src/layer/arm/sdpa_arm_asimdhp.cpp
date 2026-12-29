@@ -19,7 +19,7 @@ namespace ncnn {
 #include "sdpa_attention.h"
 #include "sdpa_attention_fp16s.h"
 
-int SDPA_arm::forward_fp16s(const Mat& query, const Mat& key, const Mat& value, const Mat& attn_mask_blob, Mat& top_blob, bool packed_key, const Option& opt) const
+int sdpa_attention_fp16s_asimdhp(const Mat& query, const Mat& key, const Mat& value, const Mat& attn_mask_blob, Mat& top_blob, float scale, bool packed_key, const Option& opt)
 {
     const float _scale = scale == 0.f ? 1.f / sqrtf(query.w) : scale;
 
