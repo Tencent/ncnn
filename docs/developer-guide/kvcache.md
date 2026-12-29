@@ -44,6 +44,8 @@ Treat each K and V as an opaque handle. Feed the pair back to the same layer of 
 
 For a layer with `7=1`, the last two inputs carry past K and V. The first output is the attention result and the next two outputs carry updated K and V. The extractor skips ordinary packing and casting on the two CPU cache ports. Vulkan keeps native pack1 caches and unpacks a pack4 cache uploaded from a host `Mat`. The allocator only controls allocation lifetime and reuse.
 
+Connect the cache inputs and outputs directly to the corresponding `SDPA` or `MultiHeadAttention` layer. Do not insert `Split` or other layers on these paths. The network may repack or cast the cache before running an intermediate layer. Ordinary Q, K and V inputs can still pass through `Split`.
+
 Use `ex.extract(index, cache, 1)` for cache outputs. This preserves storage precision, allocator and capacity. Direct C++ extraction of these outputs also preserves the layout with the default type. Python tuple extraction makes a copy by default. Pass `type=1` in a decode loop to reuse the buffers.
 
 ### choosing a cpu layout
@@ -52,8 +54,9 @@ Set `net.opt.use_packing_layout` before loading the network. With its default va
 
 | CPU path | K | V |
 | --- | --- | --- |
-| ARM NEON SDPA, FP32, FP16 or BF16 storage | panels of four tokens | linear |
-| x86 SDPA, FP32 or BF16 storage | native panels | native panels |
+| ARM NEON floating-point SDPA, FP32, FP16 or BF16 storage | panels of four tokens | linear |
+| x86 floating-point SDPA, FP32 or BF16 storage | native panels | native panels |
+| SDPA with INT8 GEMM (`18=2`) | linear | linear |
 | CPU MHA, reference SDPA and SDPA with packing disabled | linear | linear |
 
 A linear head stores one contiguous row per token. A packed head groups tokens to match the load order of the attention kernel. The choice stays fixed across prefill, single-token decode and multi-token verification. The logical length is `Mat::h`. Each head starts at a multiple of `Mat::cstep` elements, including reserved capacity. Neither the public `Mat` layout nor the model parameter format needs an extra field.
@@ -384,15 +387,15 @@ On NEON, a K element at token `j` and dimension `d` occupies offset `(j / 4) * 4
 
 ### tiled attention
 
-The ARM kernel groups query rows belonging to one KV head. During prefill, a tile normally holds adjacent tokens. During grouped-query decode, the same tile holds up to four query heads. The query length and the appended KV length may differ. On ARM and x86, a mask can share one row across queries or one channel across heads. A finite offset shared by every key in a row cancels in softmax. A one-dimensional mask of length equal to the key count applies across keys, including when the query and key counts match.
+The ARM kernel groups query rows belonging to one KV head. During prefill, a tile normally holds adjacent tokens. During grouped-query decode, the same tile holds up to four query heads. The query length and the appended KV length may differ. In the reference, ARM and x86 SDPA implementations, a mask can share one row across queries or one channel across heads. A finite offset shared by every key in a row cancels in softmax. A one-dimensional mask of length equal to the key count applies across keys, including when the query and key counts match.
 
 For every key tile the kernel computes scaled scores, adds the mask and updates the running maximum `m`. It rescales the old exponential sum and weighted output by `exp(old_m - m)`, adds the current tile contributions and normalizes once after the last tile. All three running quantities use FP32. FP16 storage yields FP16 output. FP32 and BF16 storage yield FP32 output.
 
-Each active ARM worker reserves `TILE_M * (head_dim + TILE_N + value_dim)` floats plus allocation alignment. `TILE_M` is one when a KV head serves a single query row and four otherwise. The workspace holds the scaled query, the current score tile and the output accumulator. No full query-by-key score matrix is required. The INT8 GEMM path remains separate.
+Each active ARM worker reserves `TILE_M * (head_dim + TILE_N + value_dim)` floats plus allocation alignment. NEON uses one or two rows when a KV head serves that many queries and four rows otherwise. The scalar kernel uses one row. The workspace holds the scaled query, the current score tile and the output accumulator. No full query-by-key score matrix is required. The INT8 GEMM path remains separate.
 
-On x86, packed prefill and decode consume the same native panels. A broadcast mask needs at most one full query block and one tail block during prefill. Packed decode only packs the current key tile of the mask. With a linear cache and an existing prefix, queries of up to four rows use the decode kernel directly. Single-token appends read the source row directly. Chunks shorter than a panel use the tile packers serially per head and can span two panels. Larger appends distribute panels across workers.
+On x86, packed prefill and decode consume the same native panels. For a short query block, prefill counts the query rows sharing each KV head before deciding whether to repack V. A broadcast mask needs at most one full query block and one tail block during prefill. Packed decode only packs the current key tile of the mask. With a linear cache and an existing prefix, queries of up to four rows use the decode kernel directly. Single-token appends read the source row directly. Chunks shorter than a panel use the tile packers serially per head and can span two panels. Larger appends distribute panels across workers.
 
-ARM and x86 linear caches skip OpenMP for appends of fewer than four tokens or a single KV head. ARM also does this for packed K. During decode, both backends keep the full OpenMP team and reserve one workspace per task or worker, whichever is fewer. When each task has its own workspace, the task index selects the slot. SimpleOMP limits the team to the task count. ARM runs a single attention task directly.
+ARM and x86 linear caches skip OpenMP for appends of fewer than four tokens or a single KV head. ARM also does this for packed K. Both backends run a single decode task directly. With multiple tasks, they keep the full OpenMP team and reserve one workspace per task or worker, whichever is fewer. When each task has its own workspace, the task index selects the slot. SimpleOMP limits the team to the task count.
 
 ### regression tests
 
