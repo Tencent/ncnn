@@ -114,6 +114,28 @@ static int test_shader_fma()
     return 0;
 }
 
+static int test_recreate_gpu_instance()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    const char* shader = "#version 450\nlayout(local_size_x = 1) in;\nvoid main() {}";
+
+    if (test_compile_spirv_module(shader, 0) != 0)
+        return -1;
+
+    ncnn::destroy_gpu_instance();
+
+    int ret = ncnn::create_gpu_instance();
+    if (ret != 0)
+    {
+        fprintf(stderr, "test_recreate_gpu_instance failed create_gpu_instance ret=%d\n", ret);
+        return -1;
+    }
+
+    return test_compile_spirv_module(shader, 0);
+}
+
 int main()
 {
     SRAND(7767517);
@@ -125,5 +147,6 @@ int main()
            || test_shader_expect_assume()
            || test_compile_spirv_module_0()
            || test_compile_spirv_module_1()
-           || test_shader_fma();
+           || test_shader_fma()
+           || test_recreate_gpu_instance();
 }

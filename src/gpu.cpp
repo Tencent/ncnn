@@ -105,6 +105,37 @@ static GpuInfo* g_gpu_infos[NCNN_MAX_GPU_COUNT] = {0};
 static Mutex g_default_vkdev_lock;
 static VulkanDevice* g_default_vkdev[NCNN_MAX_GPU_COUNT] = {0};
 
+// leak singleton to avoid static destruction order issues with atexit(destroy_gpu_instance)
+struct DeviceMacroCacheStorage
+{
+    Mutex lock;
+    std::string cache[NCNN_MAX_GPU_COUNT];
+    bool valid[NCNN_MAX_GPU_COUNT];
+
+    DeviceMacroCacheStorage()
+    {
+        for (int i = 0; i < NCNN_MAX_GPU_COUNT; i++)
+            valid[i] = false;
+    }
+};
+
+static DeviceMacroCacheStorage* get_device_macro_cache_storage()
+{
+    static DeviceMacroCacheStorage* s = new DeviceMacroCacheStorage();
+    return s;
+}
+
+static void clear_device_macro_cache()
+{
+    DeviceMacroCacheStorage* s = get_device_macro_cache_storage();
+    MutexLockGuard lock(s->lock);
+    for (int i = 0; i < NCNN_MAX_GPU_COUNT; i++)
+    {
+        s->cache[i].clear();
+        s->valid[i] = false;
+    }
+}
+
 struct layer_shader_registry_entry
 {
     const char* comp_data;
@@ -3922,6 +3953,8 @@ void destroy_gpu_instance()
         g_gpu_infos[i] = 0;
     }
 
+    clear_device_macro_cache();
+
 #if ENABLE_VALIDATION_LAYER
     if (support_VK_EXT_debug_utils && g_instance.callback)
     {
@@ -6862,22 +6895,20 @@ device_defines.append(#X "_2", properties.limits.X[2]);
 
 static std::string get_device_macro_string(const GpuInfo& info, bool support_shader_int64)
 {
-    static Mutex device_macro_lock;
-    static std::string device_macro_cache[NCNN_MAX_GPU_COUNT];
-    static bool device_macro_cache_valid[NCNN_MAX_GPU_COUNT] = {false};
+    DeviceMacroCacheStorage* s = get_device_macro_cache_storage();
 
-    MutexLockGuard lock(device_macro_lock);
+    MutexLockGuard lock(s->lock);
     int idx = info.device_index();
     if (idx < 0 || idx >= NCNN_MAX_GPU_COUNT)
         return build_device_macro_string(info, support_shader_int64);
 
-    if (!device_macro_cache_valid[idx])
+    if (!s->valid[idx])
     {
-        device_macro_cache[idx] = build_device_macro_string(info, support_shader_int64);
-        device_macro_cache_valid[idx] = true;
+        s->cache[idx] = build_device_macro_string(info, support_shader_int64);
+        s->valid[idx] = true;
     }
 
-    return device_macro_cache[idx];
+    return s->cache[idx];
 }
 
 static int compile_spirv_module_for_info(const char* comp_data, int comp_data_size, const Option& opt, std::vector<uint32_t>& spirv, const GpuInfo& info)
