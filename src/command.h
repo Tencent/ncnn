@@ -70,6 +70,9 @@ public:
 
     uint64_t pending_dispatch_total() const;
 
+    void set_command_reorder(bool enabled);
+    bool command_reorder_enabled() const;
+
 #if NCNN_BENCHMARK
     int create_query_pool(uint32_t query_count);
 

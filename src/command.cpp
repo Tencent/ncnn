@@ -5,6 +5,7 @@
 
 #if NCNN_VULKAN
 
+#include "command_reorder.h"
 #include "option.h"
 #include "pipeline.h"
 
@@ -14,6 +15,91 @@ static inline bool is_deferred_buffer(const VkBufferMemory* memory)
 {
     return memory && memory->storage_type != 0;
 }
+
+static ByteRange make_reorder_buffer_range(size_t offset, size_t size)
+{
+    uint64_t begin = (uint64_t)offset;
+    uint64_t length = (uint64_t)size;
+    uint64_t end = begin > UINT64_MAX - length ? UINT64_MAX : begin + length;
+    return ByteRange(begin, end);
+}
+
+struct ReorderBufferUpdate
+{
+    VkBufferMemory* data;
+    bool is_write;
+    bool is_full_range;
+};
+
+struct ReorderBufferUpdateList
+{
+    ReorderBufferUpdate entries_stack[64];
+    std::vector<ReorderBufferUpdate> entries_heap;
+    int count;
+
+    ReorderBufferUpdateList()
+        : count(0)
+    {
+    }
+
+    void add(VkBufferMemory* data, bool is_write, bool is_full_range)
+    {
+        ReorderBufferUpdate* entries = entries_heap.empty() ? entries_stack : entries_heap.data();
+        for (int i = 0; i < count; i++)
+        {
+            if (entries[i].data == data)
+            {
+                if (is_write)
+                    entries[i].is_write = true;
+                if (is_full_range)
+                    entries[i].is_full_range = true;
+                return;
+            }
+        }
+
+        ReorderBufferUpdate entry;
+        entry.data = data;
+        entry.is_write = is_write;
+        entry.is_full_range = is_full_range;
+        if (entries_heap.empty() && count < 64)
+        {
+            entries_stack[count++] = entry;
+            return;
+        }
+
+        if (entries_heap.empty())
+        {
+#if !NCNN_SIMPLESTL
+            entries_heap.reserve(128);
+#endif
+            for (int i = 0; i < count; i++)
+                entries_heap.push_back(entries_stack[i]);
+        }
+        entries_heap.push_back(entry);
+        count++;
+    }
+
+    const ReorderBufferUpdate& get(int index) const
+    {
+        return entries_heap.empty() ? entries_stack[index] : entries_heap[index];
+    }
+};
+
+#if NCNN_PLATFORM_API
+#if __ANDROID_API__ >= 26
+struct ReorderImportAhbInfo
+{
+    VkPipeline pipeline;
+    VkPipelineLayout pipeline_layout;
+    VkDescriptorSetLayout descriptorset_layout;
+    VkDescriptorUpdateTemplateKHR descriptor_update_template;
+    VkSampler sampler;
+    uint32_t group_count_x;
+    uint32_t group_count_y;
+    uint32_t group_count_z;
+};
+#endif // __ANDROID_API__ >= 26
+#endif // NCNN_PLATFORM_API
 
 class VkComputeWeightAllocator : public VkBlobAllocator
 {
@@ -49,10 +135,10 @@ static void append_pending_buffer_copy(std::vector<PendingBufferCopy>& pending_c
 
     // coalesce consecutive contiguous copies sharing (src, dst) buffers
     if (!pending_copies.empty()
-            && pending_copies.back().src_buffer == sbuf
-            && pending_copies.back().dst_buffer == dbuf
-            && pending_copies.back().src_offset + pending_copies.back().size == soff
-            && pending_copies.back().dst_offset + pending_copies.back().size == doff)
+        && pending_copies.back().src_buffer == sbuf
+        && pending_copies.back().dst_buffer == dbuf
+        && pending_copies.back().src_offset + pending_copies.back().size == soff
+        && pending_copies.back().dst_offset + pending_copies.back().size == doff)
     {
         pending_copies.back().size += size;
     }
@@ -169,6 +255,15 @@ public:
     void flush_records();
     void clear_records(bool all);
     void handle_post_records();
+
+    bool use_reorder() const
+    {
+        return reorder_mode != VK_CMD_REORDER_LEGACY && !is_command_reorder_disabled_by_env();
+    }
+    VkCommandReorderer& ensure_reorderer();
+    void flush_pending_commands();
+    void flush_reorder_commands();
+    static void update_buffer_state_on_record(VkBufferMemory* data, VkAccessFlags dst_access, VkPipelineStageFlags dst_stage, bool is_write, bool is_full_range = true);
 
     void flush_pending_barriers();
     void record_buffer_barrier(const VkBufferMemoryBarrier& barrier, VkPipelineStageFlags src_stage, VkPipelineStageFlags dst_stage);
@@ -392,6 +487,15 @@ public:
 
     uint64_t pending_dispatch_total;
 
+    VkCommandReorderer* reorderer;
+    VkCommandReorderMode reorder_mode;
+    std::vector<VkReorderCmd*> reorder_plan_cmds;
+    std::vector<VkReorderLayerPlan> reorder_plan_layers;
+    std::vector<VkBarrierBatch> reorder_plan_batches;
+    std::vector<VkBufferMemoryBarrier> reorder_plan_buf_barriers;
+    std::vector<VkImageMemoryBarrier> reorder_plan_img_barriers;
+    std::vector<ImageState> reorder_plan_final_images;
+
 #if NCNN_BENCHMARK
     uint32_t query_count;
     VkQueryPool query_pool;
@@ -428,6 +532,16 @@ VkComputePrivate::VkComputePrivate(const VulkanDevice* _vkdev)
     local_staging_vkallocator = 0;
 
     pending_dispatch_total = 0;
+
+    reorderer = 0;
+    if (is_command_reorder_disabled_by_env())
+        reorder_mode = VK_CMD_REORDER_LEGACY;
+    else if (is_command_reorder_passthrough_by_env())
+        reorder_mode = VK_CMD_REORDER_PASSTHROUGH;
+    else if (is_command_reorder_default_enabled_by_env())
+        reorder_mode = VK_CMD_REORDER_FULL;
+    else
+        reorder_mode = VK_CMD_REORDER_LEGACY;
 
 #if NCNN_BENCHMARK
     query_count = 0;
@@ -466,6 +580,8 @@ VkComputePrivate::~VkComputePrivate()
     destroy_semaphores();
 
     clear_records(true);
+    delete reorderer;
+    reorderer = 0;
     weight_buffers.clear();
     weight_staging_buffers.clear();
     delete local_weight_vkallocator;
@@ -688,8 +804,7 @@ int VkComputePrivate::create_semaphores()
         &compute_compute_semaphore,
         &upload_upload_semaphore,
         &compute_upload_semaphore,
-        &upload_compute_semaphore
-    };
+        &upload_compute_semaphore};
 
     VkSemaphoreCreateInfo semaphoreCreateInfo;
     semaphoreCreateInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
@@ -1289,10 +1404,7 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
         // flush deferred records and end the command buffer before clearing records,
         // so pending coalesced barriers are emitted into the command buffer first
         {
-            if (!vkdev->info.support_VK_KHR_push_descriptor())
-            {
-                flush_records();
-            }
+            flush_pending_commands();
             end_compute_command_buffer();
             clear_records(false);
         }
@@ -1583,7 +1695,7 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
         VkPipelineStageFlags src_stage = upload_stage;
         VkPipelineStageFlags dst_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
 
-        if (vkdev->info.support_VK_KHR_push_descriptor())
+        if (vkdev->info.support_VK_KHR_push_descriptor() || use_reorder())
         {
             pending_barriers.resize(barrier_count);
             for (size_t i = 0; i < barrier_count; i++)
@@ -1648,6 +1760,540 @@ int VkComputePrivate::resolve_weights(const std::vector<VkMat>& weights, std::ve
     pending_copies.clear();
 
     return 0;
+}
+
+VkCommandReorderer& VkComputePrivate::ensure_reorderer()
+{
+    if (!reorderer)
+        reorderer = new VkCommandReorderer();
+    reorderer->set_mode(reorder_mode);
+    return *reorderer;
+}
+
+void VkComputePrivate::update_buffer_state_on_record(VkBufferMemory* data, VkAccessFlags dst_access, VkPipelineStageFlags dst_stage, bool is_write, bool is_full_range)
+{
+    if (is_write)
+    {
+        data->access_flags = dst_access;
+        data->stage_flags = dst_stage;
+        return;
+    }
+
+    // read-only weights may be shared by concurrent compute instances
+    if ((data->access_flags & dst_access) == dst_access
+        && (data->stage_flags & dst_stage) == dst_stage
+        && (data->access_flags & VK_CMD_ALL_WRITE_ACCESS_BITS) == 0)
+    {
+        return;
+    }
+
+    if (!is_full_range && (data->access_flags & VK_CMD_ALL_WRITE_ACCESS_BITS) != 0)
+    {
+        // preserve write bits on sibling sub-views sharing this VkBufferMemory
+        data->access_flags |= dst_access;
+        data->stage_flags |= dst_stage;
+        return;
+    }
+
+    if ((data->access_flags & VK_CMD_ALL_WRITE_ACCESS_BITS) != 0 || data->access_flags == 0)
+    {
+        data->access_flags = dst_access;
+        data->stage_flags = dst_stage;
+    }
+    else
+    {
+        data->access_flags |= dst_access;
+        data->stage_flags |= dst_stage;
+    }
+}
+
+void VkComputePrivate::flush_pending_commands()
+{
+    if (use_reorder())
+    {
+        flush_reorder_commands();
+    }
+    if (!vkdev->info.support_VK_KHR_push_descriptor() && !delayed_records.empty())
+    {
+        flush_records();
+    }
+}
+
+void VkComputePrivate::flush_reorder_commands()
+{
+    if (!reorderer || reorderer->empty())
+        return;
+
+    const bool stats_enabled = is_command_reorder_stats_enabled_by_env();
+    VkCommandReorderStats stats;
+    memset(&stats, 0, sizeof(stats));
+
+    reorderer->build_plan(reorder_plan_cmds, reorder_plan_layers, reorder_plan_batches,
+                          reorder_plan_buf_barriers, reorder_plan_img_barriers,
+                          reorder_plan_final_images, stats_enabled ? &stats : 0);
+
+    last_bound_pipeline = 0;
+
+    for (size_t li = 0; li < reorder_plan_layers.size(); li++)
+    {
+        const VkReorderLayerPlan& layer = reorder_plan_layers[li];
+
+        for (uint32_t bi = 0; bi < layer.barrier_batch_count; bi++)
+        {
+            const VkBarrierBatch& batch = reorder_plan_batches[layer.barrier_batch_offset + bi];
+            const VkBufferMemoryBarrier* buf_barriers = batch.buffer_count ? &reorder_plan_buf_barriers[batch.buffer_offset] : 0;
+            const VkImageMemoryBarrier* img_barriers = batch.image_count ? &reorder_plan_img_barriers[batch.image_offset] : 0;
+
+            vkCmdPipelineBarrier(compute_command_buffer, batch.src_stage, batch.dst_stage, 0, 0, 0, batch.buffer_count, buf_barriers, batch.image_count, img_barriers);
+        }
+
+        for (uint32_t ci = 0; ci < layer.cmd_count; ci++)
+        {
+            VkReorderCmd* cmd = reorder_plan_cmds[layer.cmd_offset + ci];
+
+            switch (cmd->kind)
+            {
+            case VK_REORDER_CMD_DISPATCH:
+            {
+                const VkReorderDispatchPayload& dp = cmd->dispatch;
+                const Pipeline* pipeline = dp.pipeline;
+                if (!pipeline)
+                    break;
+
+                const ShaderInfo& shader_info = pipeline->shader_info();
+                const uint32_t total_desc = dp.desc_buffer_count + dp.desc_image_count;
+                const int loop_binding_count = std::min((int)total_desc, (int)shader_info.binding_count);
+
+#if NCNN_COVERAGE
+                vkCmdBindPipeline(compute_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, dp.vk_pipeline);
+                last_bound_pipeline = dp.vk_pipeline;
+                vkdev->bind_shader_coverage(compute_command_buffer, dp.vk_pipeline_layout);
+#else
+                if (dp.vk_pipeline != last_bound_pipeline)
+                {
+                    vkCmdBindPipeline(compute_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, dp.vk_pipeline);
+                    last_bound_pipeline = dp.vk_pipeline;
+                }
+#endif
+
+                if (total_desc > 0)
+                {
+                    union descriptor_info_storage
+                    {
+                        VkDescriptorBufferInfo buffer_info[16];
+                        VkDescriptorImageInfo image_info[16];
+                        unsigned char raw[sizeof(VkDescriptorBufferInfo) * 16 > sizeof(VkDescriptorImageInfo) * 16 ? sizeof(VkDescriptorBufferInfo) * 16 : sizeof(VkDescriptorImageInfo) * 16];
+                    } storage;
+
+                    std::vector<unsigned char> descriptorInfos_heap;
+                    unsigned char* descriptorInfos_data = storage.raw;
+                    if ((int)total_desc > 16)
+                    {
+                        descriptorInfos_heap.resize(sizeof(VkDescriptorBufferInfo) * dp.desc_buffer_count + sizeof(VkDescriptorImageInfo) * dp.desc_image_count);
+                        descriptorInfos_data = descriptorInfos_heap.data();
+                    }
+
+                    unsigned char* p_descriptorInfos = descriptorInfos_data;
+                    int descriptorBufferInfo_index = 0;
+                    int descriptorImageInfo_index = 0;
+                    bool descriptor_data_ok = true;
+                    for (int i = 0; i < loop_binding_count; i++)
+                    {
+                        int binding_type = shader_info.binding_types[i];
+
+                        if (binding_type == 1)
+                        {
+                            if (descriptorBufferInfo_index >= (int)dp.desc_buffer_count)
+                            {
+                                descriptor_data_ok = false;
+                                break;
+                            }
+                            const VkReorderDescBuffer& db = dp.desc_buffers[descriptorBufferInfo_index++];
+
+                            VkDescriptorBufferInfo descriptorBufferInfo;
+                            if (db.is_dummy)
+                            {
+                                VkMat dummy = vkdev->get_dummy_buffer();
+                                descriptorBufferInfo.buffer = dummy.buffer();
+                                descriptorBufferInfo.offset = dummy.buffer_offset();
+                                descriptorBufferInfo.range = dummy.buffer_capacity();
+                            }
+                            else
+                            {
+                                descriptorBufferInfo.buffer = db.buffer;
+                                descriptorBufferInfo.offset = db.offset;
+                                descriptorBufferInfo.range = db.size;
+                            }
+
+                            memcpy(p_descriptorInfos, &descriptorBufferInfo, sizeof(VkDescriptorBufferInfo));
+                            p_descriptorInfos += sizeof(VkDescriptorBufferInfo);
+                        }
+                        else
+                        {
+                            if (descriptorImageInfo_index >= (int)dp.desc_image_count)
+                            {
+                                descriptor_data_ok = false;
+                                break;
+                            }
+                            const VkReorderDescImage& di = dp.desc_images[descriptorImageInfo_index++];
+
+                            VkDescriptorImageInfo descriptorImageInfo;
+                            descriptorImageInfo.sampler = 0;
+                            if (di.is_dummy)
+                            {
+                                VkImageMat dummy = di.is_readonly_sampler ? vkdev->get_dummy_image_readonly() : vkdev->get_dummy_image();
+                                descriptorImageInfo.imageView = dummy.imageview();
+                                descriptorImageInfo.imageLayout = di.fallback_layout;
+                            }
+                            else
+                            {
+                                descriptorImageInfo.imageView = di.image_view;
+                                descriptorImageInfo.imageLayout = di.resolved_layout;
+                            }
+
+                            memcpy(p_descriptorInfos, &descriptorImageInfo, sizeof(VkDescriptorImageInfo));
+                            p_descriptorInfos += sizeof(VkDescriptorImageInfo);
+                        }
+                    }
+
+                    if (!descriptor_data_ok)
+                        break;
+
+                    if (vkdev->info.support_VK_KHR_push_descriptor())
+                    {
+                        vkdev->vkCmdPushDescriptorSetWithTemplateKHR(compute_command_buffer, pipeline->descriptor_update_template(), dp.vk_pipeline_layout, 0, descriptorInfos_data);
+                    }
+                    else
+                    {
+                        int storage_image_count = 0;
+                        int sampler_binding_count = 0;
+                        for (int i = 0; i < loop_binding_count; i++)
+                        {
+                            int binding_type = shader_info.binding_types[i];
+                            if (binding_type == 2)
+                                storage_image_count++;
+                            else if (binding_type == 3)
+                                sampler_binding_count++;
+                        }
+
+                        VkDescriptorPoolSize poolSizes[3];
+                        uint32_t pool_size_count = 0;
+                        if (dp.desc_buffer_count > 0)
+                        {
+                            poolSizes[pool_size_count].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                            poolSizes[pool_size_count].descriptorCount = dp.desc_buffer_count;
+                            pool_size_count++;
+                        }
+                        if (storage_image_count > 0)
+                        {
+                            poolSizes[pool_size_count].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                            poolSizes[pool_size_count].descriptorCount = storage_image_count;
+                            pool_size_count++;
+                        }
+                        if (sampler_binding_count > 0)
+                        {
+                            poolSizes[pool_size_count].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                            poolSizes[pool_size_count].descriptorCount = sampler_binding_count;
+                            pool_size_count++;
+                        }
+
+                        VkDescriptorSet descriptorset = allocate_descriptorset(pipeline->descriptorset_layout(), poolSizes, pool_size_count);
+                        if (!descriptorset)
+                            break;
+                        descriptorsets.push_back(descriptorset);
+
+                        if (vkdev->info.support_VK_KHR_descriptor_update_template())
+                        {
+                            vkdev->vkUpdateDescriptorSetWithTemplateKHR(vkdev->vkdevice(), descriptorset, pipeline->descriptor_update_template(), descriptorInfos_data);
+                        }
+                        else
+                        {
+                            VkWriteDescriptorSet write_stack[16];
+                            std::vector<VkWriteDescriptorSet> write_heap;
+                            VkWriteDescriptorSet* writeDescriptorSets = write_stack;
+                            if (loop_binding_count > 16)
+                            {
+                                write_heap.resize(loop_binding_count);
+                                writeDescriptorSets = write_heap.data();
+                            }
+
+                            const unsigned char* p_info = descriptorInfos_data;
+                            for (int i = 0; i < loop_binding_count; i++)
+                            {
+                                int binding_type = shader_info.binding_types[i];
+
+                                writeDescriptorSets[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                                writeDescriptorSets[i].pNext = 0;
+                                writeDescriptorSets[i].dstSet = descriptorset;
+                                writeDescriptorSets[i].dstBinding = i;
+                                writeDescriptorSets[i].dstArrayElement = 0;
+                                writeDescriptorSets[i].descriptorCount = 1;
+                                writeDescriptorSets[i].pTexelBufferView = 0;
+
+                                if (binding_type == 1)
+                                {
+                                    writeDescriptorSets[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                                    writeDescriptorSets[i].pImageInfo = 0;
+                                    writeDescriptorSets[i].pBufferInfo = (const VkDescriptorBufferInfo*)p_info;
+
+                                    p_info += sizeof(VkDescriptorBufferInfo);
+                                }
+                                else if (binding_type == 2)
+                                {
+                                    writeDescriptorSets[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                                    writeDescriptorSets[i].pImageInfo = (const VkDescriptorImageInfo*)p_info;
+                                    writeDescriptorSets[i].pBufferInfo = 0;
+
+                                    p_info += sizeof(VkDescriptorImageInfo);
+                                }
+                                else // if (binding_type == 3)
+                                {
+                                    writeDescriptorSets[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                                    writeDescriptorSets[i].pImageInfo = (const VkDescriptorImageInfo*)p_info;
+                                    writeDescriptorSets[i].pBufferInfo = 0;
+
+                                    p_info += sizeof(VkDescriptorImageInfo);
+                                }
+                            }
+
+                            if (loop_binding_count > 0)
+                                vkUpdateDescriptorSets(vkdev->vkdevice(), loop_binding_count, writeDescriptorSets, 0, 0);
+                        }
+
+                        vkCmdBindDescriptorSets(compute_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, dp.vk_pipeline_layout, 0, 1, &descriptorset, 0, 0);
+                    }
+                }
+
+                {
+                    const uint32_t group_count_x = dp.group_count_x;
+                    const uint32_t group_count_y = dp.group_count_y;
+                    const uint32_t group_count_z = dp.group_count_z;
+                    const uint32_t max_group_count_x = dp.max_group_count_x;
+                    const uint32_t max_group_count_y = dp.max_group_count_y;
+                    const uint32_t max_group_count_z = dp.max_group_count_z;
+
+                    vk_constant_type values_stack[64];
+                    std::vector<vk_constant_type> values_heap;
+                    vk_constant_type* values = values_stack;
+                    const uint32_t value_count = dp.base_constant_count + 6;
+                    if (value_count > 64)
+                    {
+                        values_heap.resize(value_count);
+                        values = values_heap.data();
+                    }
+                    uint32_t constant_size = value_count * sizeof(vk_constant_type);
+                    const vk_constant_type* base_constants = (const vk_constant_type*)dp.base_constants;
+                    for (uint32_t i = 0; i < dp.base_constant_count; i++)
+                        values[i] = base_constants[i];
+                    values[dp.base_constant_count + 3].u32 = group_count_x;
+                    values[dp.base_constant_count + 4].u32 = group_count_y;
+                    values[dp.base_constant_count + 5].u32 = group_count_z;
+
+                    for (uint64_t z = 0; z < group_count_z; z += max_group_count_z)
+                    {
+                        for (uint64_t y = 0; y < group_count_y; y += max_group_count_y)
+                        {
+                            for (uint64_t x = 0; x < group_count_x; x += max_group_count_x)
+                            {
+                                values[dp.base_constant_count + 0].u32 = (uint32_t)x;
+                                values[dp.base_constant_count + 1].u32 = (uint32_t)y;
+                                values[dp.base_constant_count + 2].u32 = (uint32_t)z;
+
+                                uint32_t gx = (uint32_t)std::min((uint64_t)max_group_count_x, (uint64_t)group_count_x - x);
+                                uint32_t gy = (uint32_t)std::min((uint64_t)max_group_count_y, (uint64_t)group_count_y - y);
+                                uint32_t gz = (uint32_t)std::min((uint64_t)max_group_count_z, (uint64_t)group_count_z - z);
+
+                                vkCmdPushConstants(compute_command_buffer, dp.vk_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, constant_size, values);
+                                vkCmdDispatch(compute_command_buffer, gx, gy, gz);
+                            }
+                        }
+                    }
+                }
+
+                compute_has_commands = true;
+                break;
+            }
+            case VK_REORDER_CMD_COPY_BUFFER:
+            {
+                vkCmdCopyBuffer(compute_command_buffer, cmd->copy_buffer.src, cmd->copy_buffer.dst, cmd->copy_buffer.region_count, cmd->copy_buffer.regions);
+                compute_has_commands = true;
+                break;
+            }
+            case VK_REORDER_CMD_COPY_IMAGE:
+            {
+                vkCmdCopyImage(compute_command_buffer, cmd->copy_image.src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, cmd->copy_image.dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, cmd->copy_image.region_count, cmd->copy_image.regions);
+                compute_has_commands = true;
+                break;
+            }
+            case VK_REORDER_CMD_COPY_BUF_TO_IMG:
+            {
+                vkCmdCopyBufferToImage(compute_command_buffer, cmd->copy_buf_to_img.src, cmd->copy_buf_to_img.dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, cmd->copy_buf_to_img.region_count, cmd->copy_buf_to_img.regions);
+                compute_has_commands = true;
+                break;
+            }
+            case VK_REORDER_CMD_COPY_IMG_TO_BUF:
+            {
+                vkCmdCopyImageToBuffer(compute_command_buffer, cmd->copy_img_to_buf.src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, cmd->copy_img_to_buf.dst, cmd->copy_img_to_buf.region_count, cmd->copy_img_to_buf.regions);
+                compute_has_commands = true;
+                break;
+            }
+            case VK_REORDER_CMD_HOST_READ_SYNC:
+            {
+                // host visibility barriers are covered by the layer barrier batches
+                compute_has_commands = true;
+                break;
+            }
+            case VK_REORDER_CMD_BARRIER_FENCE:
+            {
+#if NCNN_BENCHMARK
+                if (query_pool)
+                {
+                    vkCmdWriteTimestamp(compute_command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, query_pool, cmd->fence.query);
+                }
+#endif // NCNN_BENCHMARK
+                compute_has_commands = true;
+                break;
+            }
+            case VK_REORDER_CMD_IMPORT_AHB:
+            {
+#if NCNN_PLATFORM_API
+#if __ANDROID_API__ >= 26
+                const VkReorderImportAhbPayload& ap = cmd->import_ahb;
+                const ReorderImportAhbInfo* info = (const ReorderImportAhbInfo*)ap.pipeline;
+                if (!info)
+                    break;
+
+#if NCNN_COVERAGE
+                vkCmdBindPipeline(compute_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, info->pipeline);
+                last_bound_pipeline = info->pipeline;
+                vkdev->bind_shader_coverage(compute_command_buffer, info->pipeline_layout);
+#else
+                if (info->pipeline != last_bound_pipeline)
+                {
+                    vkCmdBindPipeline(compute_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, info->pipeline);
+                    last_bound_pipeline = info->pipeline;
+                }
+#endif
+
+                VkDescriptorImageInfo descriptorImageInfo;
+                descriptorImageInfo.sampler = info->sampler;
+                descriptorImageInfo.imageView = ap.src_image ? ap.src_image->imageview : 0;
+                descriptorImageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+                VkDescriptorBufferInfo descriptorBufferInfo;
+                descriptorBufferInfo.buffer = ap.dst_buffer;
+                descriptorBufferInfo.offset = ap.dst_offset;
+                descriptorBufferInfo.range = ap.dst_size;
+
+                struct ImportAndroidHardwareBufferDescriptorInfo
+                {
+                    VkDescriptorImageInfo imageInfo;
+                    VkDescriptorBufferInfo bufferInfo;
+                    VkDescriptorBufferInfo buffer4Info;
+                };
+
+                if (vkdev->info.support_VK_KHR_push_descriptor())
+                {
+                    ImportAndroidHardwareBufferDescriptorInfo dinfo;
+                    dinfo.imageInfo = descriptorImageInfo;
+                    dinfo.bufferInfo = descriptorBufferInfo;
+                    dinfo.buffer4Info = descriptorBufferInfo;
+
+                    vkdev->vkCmdPushDescriptorSetWithTemplateKHR(compute_command_buffer, info->descriptor_update_template, info->pipeline_layout, 0, &dinfo);
+                }
+                else
+                {
+                    VkDescriptorPoolSize poolSizes[2];
+                    poolSizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                    poolSizes[0].descriptorCount = 1;
+                    poolSizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                    poolSizes[1].descriptorCount = 2;
+
+                    VkDescriptorSet descriptorset = allocate_descriptorset(info->descriptorset_layout, poolSizes, 2);
+                    if (!descriptorset)
+                        break;
+                    descriptorsets.push_back(descriptorset);
+
+                    if (vkdev->info.support_VK_KHR_descriptor_update_template())
+                    {
+                        ImportAndroidHardwareBufferDescriptorInfo dinfo;
+                        dinfo.imageInfo = descriptorImageInfo;
+                        dinfo.bufferInfo = descriptorBufferInfo;
+                        dinfo.buffer4Info = descriptorBufferInfo;
+
+                        vkdev->vkUpdateDescriptorSetWithTemplateKHR(vkdev->vkdevice(), descriptorset, info->descriptor_update_template, &dinfo);
+                    }
+                    else
+                    {
+                        VkWriteDescriptorSet writeDescriptorSets[3];
+                        writeDescriptorSets[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                        writeDescriptorSets[0].pNext = 0;
+                        writeDescriptorSets[0].dstSet = descriptorset;
+                        writeDescriptorSets[0].dstBinding = 0;
+                        writeDescriptorSets[0].dstArrayElement = 0;
+                        writeDescriptorSets[0].descriptorCount = 1;
+                        writeDescriptorSets[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                        writeDescriptorSets[0].pImageInfo = &descriptorImageInfo;
+                        writeDescriptorSets[0].pBufferInfo = 0;
+                        writeDescriptorSets[0].pTexelBufferView = 0;
+                        writeDescriptorSets[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                        writeDescriptorSets[1].pNext = 0;
+                        writeDescriptorSets[1].dstSet = descriptorset;
+                        writeDescriptorSets[1].dstBinding = 1;
+                        writeDescriptorSets[1].dstArrayElement = 0;
+                        writeDescriptorSets[1].descriptorCount = 1;
+                        writeDescriptorSets[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                        writeDescriptorSets[1].pImageInfo = 0;
+                        writeDescriptorSets[1].pBufferInfo = &descriptorBufferInfo;
+                        writeDescriptorSets[1].pTexelBufferView = 0;
+                        writeDescriptorSets[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                        writeDescriptorSets[2].pNext = 0;
+                        writeDescriptorSets[2].dstSet = descriptorset;
+                        writeDescriptorSets[2].dstBinding = 2;
+                        writeDescriptorSets[2].dstArrayElement = 0;
+                        writeDescriptorSets[2].descriptorCount = 1;
+                        writeDescriptorSets[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                        writeDescriptorSets[2].pImageInfo = 0;
+                        writeDescriptorSets[2].pBufferInfo = &descriptorBufferInfo;
+                        writeDescriptorSets[2].pTexelBufferView = 0;
+
+                        vkUpdateDescriptorSets(vkdev->vkdevice(), 3, writeDescriptorSets, 0, 0);
+                    }
+
+                    vkCmdBindDescriptorSets(compute_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, info->pipeline_layout, 0, 1, &descriptorset, 0, 0);
+                }
+
+                uint32_t values[6] = {0, 0, 0, info->group_count_x, info->group_count_y, info->group_count_z};
+                vkCmdPushConstants(compute_command_buffer, info->pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(values), values);
+                vkCmdDispatch(compute_command_buffer, info->group_count_x, info->group_count_y, info->group_count_z);
+                compute_has_commands = true;
+#endif // __ANDROID_API__ >= 26
+#endif // NCNN_PLATFORM_API
+                break;
+            }
+            default:
+                break;
+            }
+        }
+    }
+
+    for (size_t i = 0; i < reorder_plan_final_images.size(); i++)
+    {
+        const ImageState& st = reorder_plan_final_images[i];
+        if (!st.image_mem)
+            continue;
+        st.image_mem->access_flags = st.cur_access;
+        st.image_mem->stage_flags = st.cur_stage;
+        st.image_mem->image_layout = st.cur_layout;
+    }
+
+    if (stats_enabled)
+    {
+        NCNN_LOGE("vulkan command reorder: cmd_count=%u layer_count=%u barrier_batch_count=%u buffer_barrier_count=%u image_barrier_count=%u war_zero_flush_count=%u dispatch_count=%u copy_count=%u max_layer_width=%u reorder_time_us=%.1f",
+                  stats.cmd_count, stats.layer_count, stats.barrier_batch_count, stats.buffer_barrier_count, stats.image_barrier_count, stats.war_zero_flush_count, stats.dispatch_count, stats.copy_count, stats.max_layer_width, stats.reorder_time_us);
+    }
+
+    reorderer->reset();
 }
 
 void VkComputePrivate::flush_records()
@@ -1757,7 +2403,7 @@ void VkComputePrivate::clear_records(bool all)
             delete[] r.copy_image_to_buffer.regions;
             break;
         case record::TYPE_push_constants:
-            delete[](const unsigned char*) r.push_constants.values;
+            delete[] (const unsigned char*)r.push_constants.values;
             break;
         case record::TYPE_memory_barrers:
             delete[] r.memory_barrers.barriers;
@@ -1780,6 +2426,11 @@ void VkComputePrivate::clear_records(bool all)
     coalesce_buffer_barrier_runs.clear();
     coalesce_image_barriers.clear();
     coalesce_image_barrier_runs.clear();
+
+    if (all && reorderer)
+    {
+        reorderer->reset();
+    }
 }
 
 VkCompute::VkCompute(const VulkanDevice* _vkdev)
@@ -1916,7 +2567,28 @@ void VkCompute::record_download(const VkMat& src, Mat& dst, const Option& opt)
     vkdev->convert_packing(src, dst_staging, dst_elempack, cast_type_to, *this, opt_staging);
 
     // barrier device any @ compute to host-read @ compute
-    if (dst_staging.data->access_flags & VK_ACCESS_HOST_WRITE_BIT || dst_staging.data->stage_flags != VK_PIPELINE_STAGE_HOST_BIT)
+    if (d->use_reorder())
+    {
+        VkCommandReorderer& reorderer = d->ensure_reorderer();
+        VkReorderCmd* cmd = reorderer.alloc_cmd(VK_REORDER_CMD_HOST_READ_SYNC);
+        VkReorderBufferAccess* buffer_access = reorderer.arena().alloc_array<VkReorderBufferAccess>(1);
+        VkBufferMemory* data = dst_staging.data;
+        buffer_access->buffer = dst_staging.buffer();
+        buffer_access->offset = data->offset;
+        buffer_access->size = data->capacity;
+        buffer_access->init_access = data->access_flags;
+        buffer_access->init_stage = data->stage_flags;
+        buffer_access->dst_access = VK_ACCESS_HOST_READ_BIT;
+        buffer_access->dst_stage = VK_PIPELINE_STAGE_HOST_BIT;
+        buffer_access->is_write = false;
+        cmd->buffer_accesses = buffer_access;
+        cmd->buffer_access_count = 1;
+
+        VkComputePrivate::update_buffer_state_on_record(data, VK_ACCESS_HOST_READ_BIT, VK_PIPELINE_STAGE_HOST_BIT, false);
+
+        d->compute_has_commands = true;
+    }
+    else if (dst_staging.data->access_flags & VK_ACCESS_HOST_WRITE_BIT || dst_staging.data->stage_flags != VK_PIPELINE_STAGE_HOST_BIT)
     {
         VkBufferMemoryBarrier barrier;
         barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
@@ -2091,7 +2763,28 @@ void VkCompute::record_clone(const VkMat& src, Mat& dst, const Option& opt)
         return;
 
     // barrier device any @ compute to host-read @ compute
-    if (src.data->access_flags & VK_ACCESS_HOST_WRITE_BIT || src.data->stage_flags != VK_PIPELINE_STAGE_HOST_BIT)
+    if (d->use_reorder())
+    {
+        VkCommandReorderer& reorderer = d->ensure_reorderer();
+        VkReorderCmd* cmd = reorderer.alloc_cmd(VK_REORDER_CMD_HOST_READ_SYNC);
+        VkReorderBufferAccess* buffer_access = reorderer.arena().alloc_array<VkReorderBufferAccess>(1);
+        VkBufferMemory* data = src.data;
+        buffer_access->buffer = src.buffer();
+        buffer_access->offset = data->offset;
+        buffer_access->size = data->capacity;
+        buffer_access->init_access = data->access_flags;
+        buffer_access->init_stage = data->stage_flags;
+        buffer_access->dst_access = VK_ACCESS_HOST_READ_BIT;
+        buffer_access->dst_stage = VK_PIPELINE_STAGE_HOST_BIT;
+        buffer_access->is_write = false;
+        cmd->buffer_accesses = buffer_access;
+        cmd->buffer_access_count = 1;
+
+        VkComputePrivate::update_buffer_state_on_record(data, VK_ACCESS_HOST_READ_BIT, VK_PIPELINE_STAGE_HOST_BIT, false);
+
+        d->compute_has_commands = true;
+    }
+    else if (src.data->access_flags & VK_ACCESS_HOST_WRITE_BIT || src.data->stage_flags != VK_PIPELINE_STAGE_HOST_BIT)
     {
         VkBufferMemoryBarrier barrier;
         barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
@@ -2165,6 +2858,54 @@ void VkCompute::record_clone(const VkMat& _src, VkMat& dst, const Option& opt)
     if (dst.empty())
         return;
 
+    if (d->use_reorder())
+    {
+        VkCommandReorderer& reorderer = d->ensure_reorderer();
+        VkCommandArena& arena = reorderer.arena();
+        VkReorderCmd* cmd = reorderer.alloc_cmd(VK_REORDER_CMD_COPY_BUFFER);
+
+        VkBufferCopy region;
+        region.srcOffset = src.buffer_offset();
+        region.dstOffset = dst.buffer_offset();
+        region.size = std::min(src.buffer_capacity(), dst.buffer_capacity());
+
+        VkReorderBufferAccess* buffer_accesses = arena.alloc_array<VkReorderBufferAccess>(2);
+        buffer_accesses[0].buffer = src.buffer();
+        buffer_accesses[0].offset = region.srcOffset;
+        buffer_accesses[0].size = region.size;
+        buffer_accesses[0].init_access = src.data->access_flags;
+        buffer_accesses[0].init_stage = src.data->stage_flags;
+        buffer_accesses[0].dst_access = VK_ACCESS_TRANSFER_READ_BIT;
+        buffer_accesses[0].dst_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        buffer_accesses[0].is_write = false;
+
+        buffer_accesses[1].buffer = dst.buffer();
+        buffer_accesses[1].offset = region.dstOffset;
+        buffer_accesses[1].size = region.size;
+        buffer_accesses[1].init_access = dst.data->access_flags;
+        buffer_accesses[1].init_stage = dst.data->stage_flags;
+        buffer_accesses[1].dst_access = VK_ACCESS_TRANSFER_WRITE_BIT;
+        buffer_accesses[1].dst_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        buffer_accesses[1].is_write = true;
+
+        cmd->buffer_accesses = buffer_accesses;
+        cmd->buffer_access_count = 2;
+
+        VkBufferCopy* region_copy = arena.alloc_array<VkBufferCopy>(1);
+        *region_copy = region;
+        cmd->copy_buffer.src = src.buffer();
+        cmd->copy_buffer.dst = dst.buffer();
+        cmd->copy_buffer.regions = region_copy;
+        cmd->copy_buffer.region_count = 1;
+
+        const bool src_full_range = (region.srcOffset == src.data->offset && region.size == src.data->capacity);
+        VkComputePrivate::update_buffer_state_on_record(src.data, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, false, src_full_range);
+        VkComputePrivate::update_buffer_state_on_record(dst.data, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, true);
+
+        d->compute_has_commands = true;
+        return;
+    }
+
     // mark src transfer-read @ transfer
     if (src.data->access_flags & VK_ACCESS_TRANSFER_WRITE_BIT || src.data->stage_flags != VK_PIPELINE_STAGE_TRANSFER_BIT)
     {
@@ -2225,6 +2966,75 @@ void VkCompute::record_clone(const VkImageMat& src, VkImageMat& dst, const Optio
     dst.create_like(src, opt.blob_vkallocator);
     if (dst.empty())
         return;
+
+    if (d->use_reorder())
+    {
+        VkCommandReorderer& reorderer = d->ensure_reorderer();
+        VkCommandArena& arena = reorderer.arena();
+        VkReorderCmd* cmd = reorderer.alloc_cmd(VK_REORDER_CMD_COPY_IMAGE);
+
+        VkReorderImageAccess* image_accesses = arena.alloc_array<VkReorderImageAccess>(2);
+
+        image_accesses[0].image_mem = src.data;
+        image_accesses[0].image = src.image();
+        image_accesses[0].req_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        image_accesses[0].init_access = src.data->access_flags;
+        image_accesses[0].init_stage = src.data->stage_flags;
+        image_accesses[0].init_layout = src.data->image_layout;
+        image_accesses[0].dst_access = VK_ACCESS_TRANSFER_READ_BIT;
+        image_accesses[0].dst_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        image_accesses[0].is_write = false;
+        image_accesses[0].discard_old_layout = false;
+
+        image_accesses[1].image_mem = dst.data;
+        image_accesses[1].image = dst.image();
+        image_accesses[1].req_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        image_accesses[1].init_access = dst.data->access_flags;
+        image_accesses[1].init_stage = dst.data->stage_flags;
+        image_accesses[1].init_layout = dst.data->image_layout;
+        image_accesses[1].dst_access = VK_ACCESS_TRANSFER_WRITE_BIT;
+        image_accesses[1].dst_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        image_accesses[1].is_write = true;
+        image_accesses[1].discard_old_layout = true;
+
+        cmd->image_accesses = image_accesses;
+        cmd->image_access_count = 2;
+
+        VkImageCopy region;
+        region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.srcSubresource.mipLevel = 0;
+        region.srcSubresource.baseArrayLayer = 0;
+        region.srcSubresource.layerCount = 1;
+        region.srcOffset.x = 0;
+        region.srcOffset.y = 0;
+        region.srcOffset.z = 0;
+        region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.dstSubresource.mipLevel = 0;
+        region.dstSubresource.baseArrayLayer = 0;
+        region.dstSubresource.layerCount = 1;
+        region.dstOffset.x = 0;
+        region.dstOffset.y = 0;
+        region.dstOffset.z = 0;
+        region.extent.width = src.data->width;
+        region.extent.height = src.data->height;
+        region.extent.depth = src.data->depth;
+
+        VkImageCopy* region_copy = arena.alloc_array<VkImageCopy>(1);
+        *region_copy = region;
+        cmd->copy_image.src = src.image();
+        cmd->copy_image.dst = dst.image();
+        cmd->copy_image.regions = region_copy;
+        cmd->copy_image.region_count = 1;
+
+        // image and imageview can not be destroyed until command execution ends
+        NCNN_XADD(&src.data->command_refcount, 1);
+        NCNN_XADD(&dst.data->command_refcount, 1);
+        d->image_blocks_to_destroy.push_back(src.data);
+        d->image_blocks_to_destroy.push_back(dst.data);
+
+        d->compute_has_commands = true;
+        return;
+    }
 
     // image layout transform any @ any to transfer-src-optimal @ transfer
     if (src.data->access_flags & VK_ACCESS_TRANSFER_WRITE_BIT || src.data->image_layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL || src.data->stage_flags != VK_PIPELINE_STAGE_TRANSFER_BIT)
@@ -2333,6 +3143,94 @@ void VkCompute::record_clone(const VkMat& _src, VkImageMat& dst, const Option& o
     if (dst.empty())
         return;
 
+    if (d->use_reorder())
+    {
+        VkCommandReorderer& reorderer = d->ensure_reorderer();
+        VkCommandArena& arena = reorderer.arena();
+        VkReorderCmd* cmd = reorderer.alloc_cmd(VK_REORDER_CMD_COPY_BUF_TO_IMG);
+
+        VkReorderBufferAccess* buffer_access = arena.alloc_array<VkReorderBufferAccess>(1);
+        buffer_access->buffer = src.buffer();
+        buffer_access->offset = src.buffer_offset();
+        buffer_access->size = src.buffer_capacity();
+        buffer_access->init_access = src.data->access_flags;
+        buffer_access->init_stage = src.data->stage_flags;
+        buffer_access->dst_access = VK_ACCESS_TRANSFER_READ_BIT;
+        buffer_access->dst_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        buffer_access->is_write = false;
+
+        VkReorderImageAccess* image_access = arena.alloc_array<VkReorderImageAccess>(1);
+        image_access->image_mem = dst.data;
+        image_access->image = dst.image();
+        image_access->req_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        image_access->init_access = dst.data->access_flags;
+        image_access->init_stage = dst.data->stage_flags;
+        image_access->init_layout = dst.data->image_layout;
+        image_access->dst_access = VK_ACCESS_TRANSFER_WRITE_BIT;
+        image_access->dst_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        image_access->is_write = true;
+        image_access->discard_old_layout = true;
+
+        cmd->buffer_accesses = buffer_access;
+        cmd->buffer_access_count = 1;
+        cmd->image_accesses = image_access;
+        cmd->image_access_count = 1;
+
+        VkBufferImageCopy regions_stack[16];
+        std::vector<VkBufferImageCopy> regions_heap;
+        VkBufferImageCopy* regions = regions_stack;
+
+        int region_count = 0;
+        if (dst.elemsize * dst.w * dst.h % 16 == 0)
+            region_count = 1;
+        else
+            region_count = dst.c;
+
+        if (region_count > 16)
+        {
+            regions_heap.resize(region_count);
+            regions = regions_heap.data();
+        }
+
+        for (int i = 0; i < region_count; i++)
+        {
+            regions[i].bufferOffset = region_count == 1 ? src.buffer_offset() : src.buffer_offset() + src.cstep * src.elemsize * i;
+            regions[i].bufferRowLength = 0;
+            regions[i].bufferImageHeight = 0;
+            regions[i].imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            regions[i].imageSubresource.mipLevel = 0;
+            regions[i].imageSubresource.baseArrayLayer = 0;
+            regions[i].imageSubresource.layerCount = 1;
+            regions[i].imageOffset.x = 0;
+            regions[i].imageOffset.y = 0;
+            regions[i].imageOffset.z = i;
+            regions[i].imageExtent.width = dst.data->width;
+            regions[i].imageExtent.height = dst.data->height;
+            regions[i].imageExtent.depth = region_count == 1 ? dst.data->depth : 1;
+        }
+
+        VkBufferImageCopy* region_copy = 0;
+        if (region_count > 0)
+        {
+            region_copy = arena.alloc_array<VkBufferImageCopy>((size_t)region_count);
+            memcpy(region_copy, regions, sizeof(VkBufferImageCopy) * (size_t)region_count);
+        }
+        cmd->copy_buf_to_img.src = src.buffer();
+        cmd->copy_buf_to_img.dst = dst.image();
+        cmd->copy_buf_to_img.regions = region_copy;
+        cmd->copy_buf_to_img.region_count = (uint32_t)region_count;
+
+        const bool src_full_range = (src.buffer_offset() == src.data->offset && src.buffer_capacity() == src.data->capacity);
+        VkComputePrivate::update_buffer_state_on_record(src.data, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, false, src_full_range);
+
+        // image and imageview can not be destroyed until command execution ends
+        NCNN_XADD(&dst.data->command_refcount, 1);
+        d->image_blocks_to_destroy.push_back(dst.data);
+
+        d->compute_has_commands = true;
+        return;
+    }
+
     // mark src transfer-read @ transfer
     if (src.data->access_flags & VK_ACCESS_TRANSFER_WRITE_BIT || src.data->stage_flags != VK_PIPELINE_STAGE_TRANSFER_BIT)
     {
@@ -2430,6 +3328,93 @@ void VkCompute::record_clone(const VkImageMat& src, VkMat& dst, const Option& op
     dst.create_like(src, opt.blob_vkallocator);
     if (dst.empty())
         return;
+
+    if (d->use_reorder())
+    {
+        VkCommandReorderer& reorderer = d->ensure_reorderer();
+        VkCommandArena& arena = reorderer.arena();
+        VkReorderCmd* cmd = reorderer.alloc_cmd(VK_REORDER_CMD_COPY_IMG_TO_BUF);
+
+        VkReorderImageAccess* image_access = arena.alloc_array<VkReorderImageAccess>(1);
+        image_access->image_mem = src.data;
+        image_access->image = src.image();
+        image_access->req_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        image_access->init_access = src.data->access_flags;
+        image_access->init_stage = src.data->stage_flags;
+        image_access->init_layout = src.data->image_layout;
+        image_access->dst_access = VK_ACCESS_TRANSFER_READ_BIT;
+        image_access->dst_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        image_access->is_write = false;
+        image_access->discard_old_layout = false;
+
+        VkReorderBufferAccess* buffer_access = arena.alloc_array<VkReorderBufferAccess>(1);
+        buffer_access->buffer = dst.buffer();
+        buffer_access->offset = dst.buffer_offset();
+        buffer_access->size = dst.buffer_capacity();
+        buffer_access->init_access = dst.data->access_flags;
+        buffer_access->init_stage = dst.data->stage_flags;
+        buffer_access->dst_access = VK_ACCESS_TRANSFER_WRITE_BIT;
+        buffer_access->dst_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        buffer_access->is_write = true;
+
+        cmd->image_accesses = image_access;
+        cmd->image_access_count = 1;
+        cmd->buffer_accesses = buffer_access;
+        cmd->buffer_access_count = 1;
+
+        VkBufferImageCopy regions_stack[16];
+        std::vector<VkBufferImageCopy> regions_heap;
+        VkBufferImageCopy* regions = regions_stack;
+
+        int region_count = 0;
+        if (src.elemsize * src.w * src.h % 16 == 0)
+            region_count = 1;
+        else
+            region_count = src.c;
+
+        if (region_count > 16)
+        {
+            regions_heap.resize(region_count);
+            regions = regions_heap.data();
+        }
+
+        for (int i = 0; i < region_count; i++)
+        {
+            regions[i].bufferOffset = region_count == 1 ? dst.buffer_offset() : dst.buffer_offset() + dst.cstep * dst.elemsize * i;
+            regions[i].bufferRowLength = 0;
+            regions[i].bufferImageHeight = 0;
+            regions[i].imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            regions[i].imageSubresource.mipLevel = 0;
+            regions[i].imageSubresource.baseArrayLayer = 0;
+            regions[i].imageSubresource.layerCount = 1;
+            regions[i].imageOffset.x = 0;
+            regions[i].imageOffset.y = 0;
+            regions[i].imageOffset.z = i;
+            regions[i].imageExtent.width = src.data->width;
+            regions[i].imageExtent.height = src.data->height;
+            regions[i].imageExtent.depth = region_count == 1 ? src.data->depth : 1;
+        }
+
+        VkBufferImageCopy* region_copy = 0;
+        if (region_count > 0)
+        {
+            region_copy = arena.alloc_array<VkBufferImageCopy>((size_t)region_count);
+            memcpy(region_copy, regions, sizeof(VkBufferImageCopy) * (size_t)region_count);
+        }
+        cmd->copy_img_to_buf.src = src.image();
+        cmd->copy_img_to_buf.dst = dst.buffer();
+        cmd->copy_img_to_buf.regions = region_copy;
+        cmd->copy_img_to_buf.region_count = (uint32_t)region_count;
+
+        VkComputePrivate::update_buffer_state_on_record(dst.data, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, true);
+
+        // image and imageview can not be destroyed until command execution ends
+        NCNN_XADD(&src.data->command_refcount, 1);
+        d->image_blocks_to_destroy.push_back(src.data);
+
+        d->compute_has_commands = true;
+        return;
+    }
 
     // image layout transform any @ any to transfer-src-optimal @ transfer
     if (src.data->access_flags & VK_ACCESS_TRANSFER_WRITE_BIT || src.data->image_layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL || src.data->stage_flags != VK_PIPELINE_STAGE_TRANSFER_BIT)
@@ -2591,6 +3576,302 @@ void VkCompute::record_pipeline(const Pipeline* pipeline, const std::vector<VkMa
 
     const int loop_binding_count = std::min(binding_count, shader_info.binding_count);
 
+    // emit barriers, deduplicating repeated bindings to the same VkBufferMemory or VkImageMemory
+    if (d->use_reorder())
+    {
+        VkCommandReorderer& reorderer = d->ensure_reorderer();
+        VkCommandArena& arena = reorderer.arena();
+
+        const uint32_t group_count_x = ((uint64_t)dispatcher.w + pipeline->local_size_x() - 1) / pipeline->local_size_x();
+        const uint32_t group_count_y = ((uint64_t)dispatcher.h * (dispatcher.d ? dispatcher.d : 1) + pipeline->local_size_y() - 1) / pipeline->local_size_y();
+        const uint32_t group_count_z = ((uint64_t)dispatcher.c + pipeline->local_size_z() - 1) / pipeline->local_size_z();
+
+        if (group_count_x == 0 || group_count_y == 0 || group_count_z == 0)
+            return;
+
+        const uint32_t max_group_count_x = vkdev->info.max_workgroup_count_x();
+        const uint32_t max_group_count_y = vkdev->info.max_workgroup_count_y();
+        const uint32_t max_group_count_z = vkdev->info.max_workgroup_count_z();
+
+        struct ReorderWriteRange
+        {
+            VkBuffer buffer;
+            ByteRange range;
+        };
+
+        ReorderWriteRange write_ranges[64];
+        int write_range_count = 0;
+        bool write_set_truncated = false;
+        {
+            int b_idx = 0;
+            for (int i = 0; i < loop_binding_count; i++)
+            {
+                if (shader_info.binding_types[i] != 1)
+                    continue;
+                if (b_idx >= buffer_binding_count)
+                    break;
+
+                const VkMat& binding = buffer_bindings[b_idx++];
+                if (binding.empty())
+                    continue;
+
+                bool ro = i < 16 && (shader_info.reserved_0 & (1 << i)) != 0;
+                if (ro)
+                    continue;
+
+                if (write_range_count < 64)
+                {
+                    write_ranges[write_range_count].buffer = binding.buffer();
+                    write_ranges[write_range_count].range = make_reorder_buffer_range(binding.buffer_offset(), binding.buffer_capacity());
+                    write_range_count++;
+                }
+                else
+                {
+                    write_set_truncated = true;
+                }
+            }
+        }
+
+        VkReorderDescBuffer* desc_buffers = 0;
+        if (buffer_binding_count > 0)
+        {
+            desc_buffers = arena.alloc_array<VkReorderDescBuffer>((size_t)buffer_binding_count);
+            memset(desc_buffers, 0, sizeof(VkReorderDescBuffer) * (size_t)buffer_binding_count);
+        }
+        VkReorderDescImage* desc_images = 0;
+        if (image_binding_count > 0)
+        {
+            desc_images = arena.alloc_array<VkReorderDescImage>((size_t)image_binding_count);
+            memset(desc_images, 0, sizeof(VkReorderDescImage) * (size_t)image_binding_count);
+        }
+
+        VkReorderBufferAccess* buffer_accesses = 0;
+        if (buffer_binding_count > 0)
+            buffer_accesses = arena.alloc_array<VkReorderBufferAccess>((size_t)buffer_binding_count);
+        uint32_t buffer_access_count = 0;
+
+        VkReorderImageAccess* image_accesses = 0;
+        if (image_binding_count > 0)
+            image_accesses = arena.alloc_array<VkReorderImageAccess>((size_t)image_binding_count);
+        uint32_t image_access_count = 0;
+
+        ReorderBufferUpdateList buffer_updates;
+
+        int buffer_index = 0;
+        int image_index = 0;
+        for (int i = 0; i < loop_binding_count; i++)
+        {
+            int binding_type = shader_info.binding_types[i];
+
+            if (binding_type == 1)
+            {
+                if (buffer_index >= buffer_binding_count)
+                    break;
+
+                const VkMat& binding = buffer_bindings[buffer_index];
+                const bool binding_empty = binding.empty();
+                if (buffer_index < buffer_binding_count)
+                {
+                    VkReorderDescBuffer& desc = desc_buffers[buffer_index];
+                    if (binding_empty)
+                    {
+                        desc.buffer = 0;
+                        desc.offset = 0;
+                        desc.size = 0;
+                        desc.is_dummy = true;
+                    }
+                    else
+                    {
+                        desc.buffer = binding.buffer();
+                        desc.offset = binding.buffer_offset();
+                        desc.size = binding.buffer_capacity();
+                        desc.is_dummy = false;
+                    }
+                }
+                buffer_index++;
+
+                if (binding_empty)
+                    continue;
+
+                const size_t buffer_offset = binding.buffer_offset();
+                const size_t buffer_capacity = binding.buffer_capacity();
+                const VkBuffer buffer_handle = binding.buffer();
+                const ByteRange range = make_reorder_buffer_range(buffer_offset, buffer_capacity);
+
+                bool in_write_set = write_set_truncated;
+                if (!in_write_set)
+                {
+                    for (int k = 0; k < write_range_count; k++)
+                    {
+                        if (write_ranges[k].buffer == buffer_handle && write_ranges[k].range.collide(range))
+                        {
+                            in_write_set = true;
+                            break;
+                        }
+                    }
+                }
+
+                const bool ro = !in_write_set && i < 16 && (shader_info.reserved_0 & (1 << i)) != 0;
+                const bool is_write = !ro;
+
+                VkReorderBufferAccess* existing = 0;
+                for (uint32_t k = 0; k < buffer_access_count; k++)
+                {
+                    if (buffer_accesses[k].buffer == buffer_handle && buffer_accesses[k].offset == buffer_offset && buffer_accesses[k].size == buffer_capacity)
+                    {
+                        existing = &buffer_accesses[k];
+                        break;
+                    }
+                }
+                if (existing)
+                {
+                    if (is_write && !existing->is_write)
+                    {
+                        existing->is_write = true;
+                        existing->dst_access = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+                        existing->dst_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+                    }
+                }
+                else if (buffer_access_count < (uint32_t)buffer_binding_count)
+                {
+                    VkReorderBufferAccess& ba = buffer_accesses[buffer_access_count++];
+                    ba.buffer = buffer_handle;
+                    ba.offset = buffer_offset;
+                    ba.size = buffer_capacity;
+                    ba.init_access = binding.data->access_flags;
+                    ba.init_stage = binding.data->stage_flags;
+                    ba.dst_access = is_write ? (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT) : VK_ACCESS_SHADER_READ_BIT;
+                    ba.dst_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+                    ba.is_write = is_write;
+                }
+
+                const bool is_full_range = (buffer_offset == binding.data->offset && buffer_capacity == binding.data->capacity);
+                buffer_updates.add(binding.data, is_write, is_full_range);
+            }
+            else // if (binding_type == 2 || binding_type == 3)
+            {
+                if (image_index >= image_binding_count)
+                    break;
+
+                const VkImageMat& binding = image_bindings[image_index];
+                const bool binding_empty = binding.empty();
+                if (image_index < image_binding_count)
+                {
+                    VkReorderDescImage& desc = desc_images[image_index];
+                    if (binding_empty)
+                    {
+                        desc.image_mem = 0;
+                        desc.image_view = 0;
+                        desc.is_dummy = true;
+                        desc.is_readonly_sampler = (binding_type == 3);
+                        desc.fallback_layout = (binding_type == 3) ? vkdev->get_dummy_image_readonly().data->image_layout : vkdev->get_dummy_image().data->image_layout;
+                        desc.resolved_layout = desc.fallback_layout;
+                    }
+                    else
+                    {
+                        desc.image_mem = binding.data;
+                        desc.image_view = binding.imageview();
+                        desc.is_dummy = false;
+                        desc.is_readonly_sampler = false;
+                        desc.fallback_layout = binding.data->image_layout;
+                        desc.resolved_layout = binding.data->image_layout;
+                    }
+                }
+                image_index++;
+
+                if (binding_empty)
+                    continue;
+
+                // image and imageview can not be destroyed until command execution ends
+                NCNN_XADD(&binding.data->command_refcount, 1);
+                d->image_blocks_to_destroy.push_back(binding.data);
+
+                const VkImage image_handle = binding.image();
+                const bool is_write = (binding_type == 2);
+                const VkImageLayout req_layout = is_write ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                const VkAccessFlags dst_access = is_write ? (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT) : VK_ACCESS_SHADER_READ_BIT;
+
+                VkReorderImageAccess* existing = 0;
+                for (uint32_t k = 0; k < image_access_count; k++)
+                {
+                    if (image_accesses[k].image == image_handle)
+                    {
+                        existing = &image_accesses[k];
+                        break;
+                    }
+                }
+                if (existing)
+                {
+                    if (is_write && !existing->is_write)
+                    {
+                        existing->is_write = true;
+                        existing->req_layout = VK_IMAGE_LAYOUT_GENERAL;
+                        existing->dst_access = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+                        existing->dst_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+                    }
+                }
+                else if (image_access_count < (uint32_t)image_binding_count)
+                {
+                    VkReorderImageAccess& ia = image_accesses[image_access_count++];
+                    ia.image_mem = binding.data;
+                    ia.image = image_handle;
+                    ia.req_layout = req_layout;
+                    ia.init_access = binding.data->access_flags;
+                    ia.init_stage = binding.data->stage_flags;
+                    ia.init_layout = binding.data->image_layout;
+                    ia.dst_access = dst_access;
+                    ia.dst_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+                    ia.is_write = is_write;
+                    ia.discard_old_layout = false;
+                }
+            }
+        }
+
+        for (int ui = 0; ui < buffer_updates.count; ui++)
+        {
+            const ReorderBufferUpdate& u = buffer_updates.get(ui);
+            if (u.is_write)
+                VkComputePrivate::update_buffer_state_on_record(u.data, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, true, u.is_full_range);
+            else
+                VkComputePrivate::update_buffer_state_on_record(u.data, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, false, u.is_full_range);
+        }
+
+        d->pending_dispatch_total += (uint64_t)group_count_x * group_count_y * group_count_z;
+
+        VkReorderCmd* cmd = reorderer.alloc_cmd(VK_REORDER_CMD_DISPATCH);
+        cmd->workgroup_count = (uint64_t)group_count_x * group_count_y * group_count_z;
+        cmd->buffer_accesses = buffer_accesses;
+        cmd->buffer_access_count = buffer_access_count;
+        cmd->image_accesses = image_accesses;
+        cmd->image_access_count = image_access_count;
+
+        vk_constant_type* base_constants = 0;
+        if (constant_count > 0)
+        {
+            base_constants = arena.alloc_array<vk_constant_type>((size_t)constant_count);
+            memcpy(base_constants, constants.data(), sizeof(vk_constant_type) * (size_t)constant_count);
+        }
+
+        cmd->dispatch.pipeline = pipeline;
+        cmd->dispatch.vk_pipeline = pipeline->pipeline();
+        cmd->dispatch.vk_pipeline_layout = pipeline->pipeline_layout();
+        cmd->dispatch.desc_buffers = desc_buffers;
+        cmd->dispatch.desc_buffer_count = (uint32_t)buffer_binding_count;
+        cmd->dispatch.desc_images = desc_images;
+        cmd->dispatch.desc_image_count = (uint32_t)image_binding_count;
+        cmd->dispatch.base_constants = base_constants;
+        cmd->dispatch.base_constant_count = (uint32_t)constant_count;
+        cmd->dispatch.group_count_x = group_count_x;
+        cmd->dispatch.group_count_y = group_count_y;
+        cmd->dispatch.group_count_z = group_count_z;
+        cmd->dispatch.max_group_count_x = max_group_count_x;
+        cmd->dispatch.max_group_count_y = max_group_count_y;
+        cmd->dispatch.max_group_count_z = max_group_count_z;
+
+        d->compute_has_commands = true;
+        return;
+    }
+
     // collect buffers written by any non-readonly storage binding in this dispatch;
     // read-only barriers are only safe for memory this dispatch never writes
     VkBufferMemory* write_datas[64];
@@ -2630,7 +3911,6 @@ void VkCompute::record_pipeline(const Pipeline* pipeline, const std::vector<VkMa
         }
     }
 
-    // emit barriers, deduplicating repeated bindings to the same VkBufferMemory or VkImageMemory
     const void* seen_datas[64];
     int seen_data_count = 0;
     int buffer_index = 0;
@@ -3007,6 +4287,18 @@ void VkCompute::record_pipeline(const Pipeline* pipeline, const std::vector<VkMa
 #if NCNN_BENCHMARK
 void VkCompute::record_write_timestamp(uint32_t query)
 {
+    if (d->use_reorder())
+    {
+        if (d->query_pool)
+        {
+            VkCommandReorderer& reorderer = d->ensure_reorderer();
+            VkReorderCmd* cmd = reorderer.alloc_cmd(VK_REORDER_CMD_BARRIER_FENCE);
+            cmd->fence.query = query;
+            d->compute_has_commands = true;
+        }
+        return;
+    }
+
     if (vkdev->info.support_VK_KHR_push_descriptor())
     {
         if (d->query_pool)
@@ -3029,6 +4321,70 @@ void VkCompute::record_write_timestamp(uint32_t query)
 #if __ANDROID_API__ >= 26
 void VkCompute::record_import_android_hardware_buffer(const ImportAndroidHardwareBufferPipeline* pipeline, const VkImageMat& src, const VkMat& dst)
 {
+    if (d->use_reorder())
+    {
+        VkCommandReorderer& reorderer = d->ensure_reorderer();
+        VkCommandArena& arena = reorderer.arena();
+        VkReorderCmd* cmd = reorderer.alloc_cmd(VK_REORDER_CMD_IMPORT_AHB);
+
+        VkReorderImageAccess* image_access = arena.alloc_array<VkReorderImageAccess>(1);
+        image_access->image_mem = src.data;
+        image_access->image = src.image();
+        image_access->req_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        image_access->init_access = src.data->access_flags;
+        image_access->init_stage = src.data->stage_flags;
+        image_access->init_layout = src.data->image_layout;
+        image_access->dst_access = VK_ACCESS_SHADER_READ_BIT;
+        image_access->dst_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        image_access->is_write = false;
+        image_access->discard_old_layout = true;
+
+        VkReorderBufferAccess* buffer_access = arena.alloc_array<VkReorderBufferAccess>(1);
+        buffer_access->buffer = dst.buffer();
+        buffer_access->offset = dst.data->offset;
+        buffer_access->size = dst.data->capacity;
+        buffer_access->init_access = dst.data->access_flags;
+        buffer_access->init_stage = dst.data->stage_flags;
+        buffer_access->dst_access = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        buffer_access->dst_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        buffer_access->is_write = true;
+
+        cmd->image_accesses = image_access;
+        cmd->image_access_count = 1;
+        cmd->buffer_accesses = buffer_access;
+        cmd->buffer_access_count = 1;
+
+        VkComputePrivate::update_buffer_state_on_record(dst.data, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, true);
+
+        // image and imageview can not be destroyed until command execution ends
+        NCNN_XADD(&src.data->command_refcount, 1);
+        d->image_blocks_to_destroy.push_back(src.data);
+
+        uint32_t group_count_x = (dst.w + pipeline->local_size_x() - 1) / pipeline->local_size_x();
+        uint32_t group_count_y = (dst.h + pipeline->local_size_y() - 1) / pipeline->local_size_y();
+        uint32_t group_count_z = (dst.c + pipeline->local_size_z() - 1) / pipeline->local_size_z();
+
+        ReorderImportAhbInfo* import_info = arena.alloc_array<ReorderImportAhbInfo>(1);
+        import_info->pipeline = pipeline->pipeline();
+        import_info->pipeline_layout = pipeline->pipeline_layout();
+        import_info->descriptorset_layout = pipeline->descriptorset_layout();
+        import_info->descriptor_update_template = pipeline->descriptor_update_template();
+        import_info->sampler = pipeline->sampler;
+        import_info->group_count_x = group_count_x;
+        import_info->group_count_y = group_count_y;
+        import_info->group_count_z = group_count_z;
+
+        cmd->import_ahb.pipeline = import_info;
+        cmd->import_ahb.src_image = src.data;
+        cmd->import_ahb.dst_buffer = dst.buffer();
+        cmd->import_ahb.dst_offset = dst.buffer_offset();
+        cmd->import_ahb.dst_size = dst.total() * dst.elemsize;
+        cmd->workgroup_count = (uint64_t)group_count_x * group_count_y * group_count_z;
+
+        d->compute_has_commands = true;
+        return;
+    }
+
     barrier_readwrite(dst);
 
     // image layout transform undefined @ null to general @ compute
@@ -3218,10 +4574,7 @@ int VkCompute::submit_and_wait()
     // NCNN_LOGE("submit_and_wait");
 
     // flush deferred records first; coalesced barriers are flushed by end_compute_command_buffer
-    if (!vkdev->info.support_VK_KHR_push_descriptor())
-    {
-        d->flush_records();
-    }
+    d->flush_pending_commands();
 
     const bool has_pending_sync = d->executing || d->upload_upload_pending
                                   || d->compute_compute_pending
@@ -3416,6 +4769,39 @@ int VkCompute::reset()
 uint64_t VkCompute::pending_dispatch_total() const
 {
     return d->pending_dispatch_total;
+}
+
+void VkCompute::set_command_reorder(bool enabled)
+{
+    if (is_command_reorder_disabled_by_env())
+    {
+        d->reorder_mode = VK_CMD_REORDER_LEGACY;
+        return;
+    }
+
+    if (d->compute_has_commands || (d->reorderer && !d->reorderer->empty()))
+        return;
+
+    if (!enabled)
+    {
+        d->reorder_mode = VK_CMD_REORDER_LEGACY;
+    }
+    else if (is_command_reorder_passthrough_by_env())
+    {
+        d->reorder_mode = VK_CMD_REORDER_PASSTHROUGH;
+    }
+    else
+    {
+        d->reorder_mode = VK_CMD_REORDER_FULL;
+    }
+
+    if (d->reorderer)
+        d->reorderer->set_mode(d->reorder_mode);
+}
+
+bool VkCompute::command_reorder_enabled() const
+{
+    return d->use_reorder();
 }
 
 #if NCNN_BENCHMARK
