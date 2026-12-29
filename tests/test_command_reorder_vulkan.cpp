@@ -4,8 +4,10 @@
 #include "allocator.h"
 #include "command.h"
 #include "gpu.h"
+#include "layer.h"
 #include "mat.h"
 #include "net.h"
+#include "pipeline.h"
 #include "testutil.h"
 
 #include <math.h>
@@ -1328,6 +1330,314 @@ static int test_set_command_reorder_safety()
 }
 
 // -----------------------------------------------------------------------------
+// correctness test 7: Pipeline wrapper destroyed/rebuilt before submit_and_wait
+// -----------------------------------------------------------------------------
+
+static int test_pipeline_lifetime_after_record()
+{
+    ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
+    TestAllocators allocators(vkdev);
+
+    ncnn::Option opt = make_base_opt(vkdev, true);
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+    allocators.apply(opt);
+
+    const int N = 256;
+    ncnn::Mat in_cpu(N);
+    for (int i = 0; i < N; i++)
+        in_cpu[i] = det_value(0x7100u + (uint32_t)i * 31u) - 0.5f;
+
+    ncnn::VkMat in_gpu;
+    {
+        ncnn::VkCompute cmd(vkdev);
+        cmd.set_command_reorder(true);
+        cmd.record_upload(in_cpu, in_gpu, opt);
+        if (cmd.submit_and_wait() != 0)
+            return -1;
+    }
+
+    // Use a minimal compute shader (1 storage buffer, 1 push constant) compiled via ncnn's glslang integration
+    static const char glsl_src[] =
+        "#version 450\n"
+        "layout (constant_id = 0) const float slope = 0.0;\n"
+        "layout (binding = 0) buffer data_blob { float data[]; };\n"
+        "layout (push_constant) uniform parameter { int n; } p;\n"
+        "void main() {\n"
+        "    int gi = int(gl_GlobalInvocationID.x);\n"
+        "    if (gi >= p.n) return;\n"
+        "    float v = data[gi];\n"
+        "    if (v < 0.0) data[gi] = v * slope;\n"
+        "}\n";
+
+    std::vector<uint32_t> spirv;
+    if (ncnn::compile_spirv_module(glsl_src, (int)sizeof(glsl_src) - 1, opt, spirv, vkdev) != 0)
+    {
+        fprintf(stderr, "test_pipeline_lifetime_after_record compile_spirv_module failed\n");
+        return -1;
+    }
+
+    // Part A: destroy Pipeline wrapper after record_pipeline() and before submit_and_wait()
+    ncnn::VkMat gpu_a;
+    gpu_a.create(N, 4u, opt.blob_vkallocator);
+    {
+        ncnn::VkCompute cmd(vkdev);
+        cmd.set_command_reorder(true);
+        cmd.record_clone(in_gpu, gpu_a, opt);
+
+        ncnn::Pipeline* p = new ncnn::Pipeline(vkdev);
+        p->set_local_size_xyz(64, 1, 1);
+        std::vector<ncnn::vk_specialization_type> specs(1);
+        specs[0].f = 0.25f;
+        if (p->create(spirv.data(), spirv.size() * 4, specs) != 0)
+        {
+            delete p;
+            return -1;
+        }
+
+        std::vector<ncnn::VkMat> bindings(1);
+        bindings[0] = gpu_a;
+        std::vector<ncnn::vk_constant_type> constants(1);
+        constants[0].i = N;
+        ncnn::VkMat dispatcher;
+        dispatcher.w = N;
+        dispatcher.h = 1;
+        dispatcher.c = 1;
+        cmd.record_pipeline(p, bindings, constants, dispatcher);
+
+        // Destroy wrapper before flush/submit
+        delete p;
+
+        if (cmd.submit_and_wait() != 0)
+            return -1;
+    }
+
+    // Part B: rebuild Pipeline wrapper with a different shader (2 bindings) before submit_and_wait()
+    static const char glsl_src_2b[] =
+        "#version 450\n"
+        "layout (binding = 0) readonly buffer src_blob { float src[]; };\n"
+        "layout (binding = 1) buffer dst_blob { float dst[]; };\n"
+        "layout (push_constant) uniform parameter { int n; } p;\n"
+        "void main() {\n"
+        "    int gi = int(gl_GlobalInvocationID.x);\n"
+        "    if (gi >= p.n) return;\n"
+        "    dst[gi] = src[gi] + 1.0;\n"
+        "}\n";
+
+    std::vector<uint32_t> spirv_2b;
+    if (ncnn::compile_spirv_module(glsl_src_2b, (int)sizeof(glsl_src_2b) - 1, opt, spirv_2b, vkdev) != 0)
+    {
+        fprintf(stderr, "test_pipeline_lifetime_after_record compile spirv_2b failed\n");
+        return -1;
+    }
+
+    ncnn::VkMat gpu_b;
+    gpu_b.create(N, 4u, opt.blob_vkallocator);
+    {
+        ncnn::VkCompute cmd(vkdev);
+        cmd.set_command_reorder(true);
+        cmd.record_clone(in_gpu, gpu_b, opt);
+
+        ncnn::Pipeline* p = new ncnn::Pipeline(vkdev);
+        p->set_local_size_xyz(64, 1, 1);
+        std::vector<ncnn::vk_specialization_type> specs(1);
+        specs[0].f = 0.25f;
+        if (p->create(spirv.data(), spirv.size() * 4, specs) != 0)
+        {
+            delete p;
+            return -1;
+        }
+
+        std::vector<ncnn::VkMat> bindings(1);
+        bindings[0] = gpu_b;
+        std::vector<ncnn::vk_constant_type> constants(1);
+        constants[0].i = N;
+        ncnn::VkMat dispatcher;
+        dispatcher.w = N;
+        dispatcher.h = 1;
+        dispatcher.c = 1;
+        cmd.record_pipeline(p, bindings, constants, dispatcher);
+
+        // Rebuild same Pipeline wrapper with incompatible 2-binding shader before submit
+        std::vector<ncnn::vk_specialization_type> empty_specs;
+        if (p->create(spirv_2b.data(), spirv_2b.size() * 4, empty_specs) != 0)
+        {
+            delete p;
+            return -1;
+        }
+
+        const int ret = cmd.submit_and_wait();
+        delete p;
+        if (ret != 0)
+            return -1;
+    }
+
+    ncnn::Mat out_a, out_b;
+    {
+        ncnn::VkCompute cmd(vkdev);
+        cmd.set_command_reorder(true);
+        cmd.record_download(gpu_a, out_a, opt);
+        cmd.record_download(gpu_b, out_b, opt);
+        if (cmd.submit_and_wait() != 0)
+            return -1;
+    }
+
+    for (int i = 0; i < N; i++)
+    {
+        const float ref = in_cpu[i] < 0.0f ? in_cpu[i] * 0.25f : in_cpu[i];
+        if (fabsf(out_a[i] - ref) > 1e-5f || fabsf(out_b[i] - ref) > 1e-5f)
+        {
+            fprintf(stderr, "test_pipeline_lifetime_after_record mismatch at %d: ref=%g a=%g b=%g\n",
+                    i, ref, out_a[i], out_b[i]);
+            return -1;
+        }
+    }
+
+    // Part C (P1 end-to-end): previous batch writes B; next batch has c0 (layer 1) reading A+B
+    // and c1 (layer 0) reading B only.
+    ncnn::VkMat buf_a, buf_b, out_c0, out_c1;
+    buf_a.create(N, 4u, opt.blob_vkallocator);
+    buf_b.create(N, 4u, opt.blob_vkallocator);
+    out_c0.create(N, 4u, opt.blob_vkallocator);
+    out_c1.create(N, 4u, opt.blob_vkallocator);
+
+    ncnn::Pipeline* p_2b = new ncnn::Pipeline(vkdev);
+    p_2b->set_local_size_xyz(64, 1, 1);
+    std::vector<ncnn::vk_specialization_type> empty_specs;
+    if (p_2b->create(spirv_2b.data(), spirv_2b.size() * 4, empty_specs) != 0)
+    {
+        delete p_2b;
+        return -1;
+    }
+
+    // Batch 1: write buf_b on compute queue
+    {
+        ncnn::VkCompute cmd(vkdev);
+        cmd.set_command_reorder(true);
+        std::vector<ncnn::VkMat> bindings(2);
+        bindings[0] = in_gpu;
+        bindings[1] = buf_b;
+        std::vector<ncnn::vk_constant_type> constants(1);
+        constants[0].i = N;
+        ncnn::VkMat dispatcher;
+        dispatcher.w = N;
+        dispatcher.h = 1;
+        dispatcher.c = 1;
+        cmd.record_pipeline(p_2b, bindings, constants, dispatcher);
+        if (cmd.submit_and_wait() != 0)
+        {
+            delete p_2b;
+            return -1;
+        }
+    }
+
+    // Batch 2: c_prev writes buf_a; c0 waits on buf_a and reads buf_b (layer 1); c1 reads buf_b only (layer 0)
+    static const char glsl_src_add[] =
+        "#version 450\n"
+        "layout (binding = 0) readonly buffer a_blob { float a[]; };\n"
+        "layout (binding = 1) readonly buffer b_blob { float b[]; };\n"
+        "layout (binding = 2) buffer c_blob { float c[]; };\n"
+        "layout (push_constant) uniform parameter { int n; } p;\n"
+        "void main() {\n"
+        "    int gi = int(gl_GlobalInvocationID.x);\n"
+        "    if (gi >= p.n) return;\n"
+        "    c[gi] = a[gi] + b[gi];\n"
+        "}\n";
+
+    std::vector<uint32_t> spirv_add;
+    if (ncnn::compile_spirv_module(glsl_src_add, (int)sizeof(glsl_src_add) - 1, opt, spirv_add, vkdev) != 0)
+    {
+        delete p_2b;
+        return -1;
+    }
+
+    ncnn::Pipeline* p_add = new ncnn::Pipeline(vkdev);
+    p_add->set_local_size_xyz(64, 1, 1);
+    if (p_add->create(spirv_add.data(), spirv_add.size() * 4, empty_specs) != 0)
+    {
+        delete p_2b;
+        delete p_add;
+        return -1;
+    }
+
+    {
+        ncnn::VkCompute cmd(vkdev);
+        cmd.set_command_reorder(true);
+
+        std::vector<ncnn::vk_constant_type> constants(1);
+        constants[0].i = N;
+        ncnn::VkMat dispatcher;
+        dispatcher.w = N;
+        dispatcher.h = 1;
+        dispatcher.c = 1;
+
+        // c_prev: buf_a = in_gpu + 1.0
+        {
+            std::vector<ncnn::VkMat> bindings(2);
+            bindings[0] = in_gpu;
+            bindings[1] = buf_a;
+            cmd.record_pipeline(p_2b, bindings, constants, dispatcher);
+        }
+
+        // c0: out_c0 = buf_a + buf_b (depends on c_prev -> layer 1; reads buf_b)
+        {
+            std::vector<ncnn::VkMat> bindings(3);
+            bindings[0] = buf_a;
+            bindings[1] = buf_b;
+            bindings[2] = out_c0;
+            cmd.record_pipeline(p_add, bindings, constants, dispatcher);
+        }
+
+        // c1: out_c1 = buf_b + 1.0 (reads buf_b only -> reordered to layer 0)
+        {
+            std::vector<ncnn::VkMat> bindings(2);
+            bindings[0] = buf_b;
+            bindings[1] = out_c1;
+            cmd.record_pipeline(p_2b, bindings, constants, dispatcher);
+        }
+
+        if (cmd.submit_and_wait() != 0)
+        {
+            delete p_2b;
+            delete p_add;
+            return -1;
+        }
+    }
+
+    delete p_2b;
+    delete p_add;
+
+    ncnn::Mat res_c0, res_c1;
+    {
+        ncnn::VkCompute cmd(vkdev);
+        cmd.set_command_reorder(true);
+        cmd.record_download(out_c0, res_c0, opt);
+        cmd.record_download(out_c1, res_c1, opt);
+        if (cmd.submit_and_wait() != 0)
+            return -1;
+    }
+
+    for (int i = 0; i < N; i++)
+    {
+        const float b_ref = in_cpu[i] + 1.0f;
+        const float c0_ref = (in_cpu[i] + 1.0f) + b_ref;
+        const float c1_ref = b_ref + 1.0f;
+        if (fabsf(res_c0[i] - c0_ref) > 1e-5f || fabsf(res_c1[i] - c1_ref) > 1e-5f)
+        {
+            fprintf(stderr, "test_pipeline_lifetime_after_record P1 mismatch at %d: c0=%g (ref %g) c1=%g (ref %g)\n",
+                    i, res_c0[i], c0_ref, res_c1[i], c1_ref);
+            return -1;
+        }
+    }
+
+    printf("  [pipeline_lifetime_after_record] destroy+rebuild+cross_batch_raw ok\n");
+    return 0;
+}
+
+// -----------------------------------------------------------------------------
 // correctness test driver
 // -----------------------------------------------------------------------------
 
@@ -1349,6 +1659,7 @@ static int run_correctness_tests()
 #endif // NCNN_BATCH
         {"vkimage_roundtrip", test_vkimage_roundtrip},
         {"set_command_reorder_safety", test_set_command_reorder_safety},
+        {"pipeline_lifetime_after_record", test_pipeline_lifetime_after_record},
     };
 
     const int test_count = (int)(sizeof(tests) / sizeof(tests[0]));

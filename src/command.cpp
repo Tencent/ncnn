@@ -1856,11 +1856,10 @@ void VkComputePrivate::flush_reorder_commands()
             case VK_REORDER_CMD_DISPATCH:
             {
                 const VkReorderDispatchPayload& dp = cmd->dispatch;
-                const Pipeline* pipeline = dp.pipeline;
-                if (!pipeline)
+                if (!dp.shader_info)
                     break;
 
-                const ShaderInfo& shader_info = pipeline->shader_info();
+                const ShaderInfo& shader_info = *dp.shader_info;
                 const uint32_t total_desc = dp.desc_buffer_count + dp.desc_image_count;
                 const int loop_binding_count = std::min((int)total_desc, (int)shader_info.binding_count);
 
@@ -1961,7 +1960,7 @@ void VkComputePrivate::flush_reorder_commands()
 
                     if (vkdev->info.support_VK_KHR_push_descriptor())
                     {
-                        vkdev->vkCmdPushDescriptorSetWithTemplateKHR(compute_command_buffer, pipeline->descriptor_update_template(), dp.vk_pipeline_layout, 0, descriptorInfos_data);
+                        vkdev->vkCmdPushDescriptorSetWithTemplateKHR(compute_command_buffer, dp.descriptor_update_template, dp.vk_pipeline_layout, 0, descriptorInfos_data);
                     }
                     else
                     {
@@ -1997,14 +1996,14 @@ void VkComputePrivate::flush_reorder_commands()
                             pool_size_count++;
                         }
 
-                        VkDescriptorSet descriptorset = allocate_descriptorset(pipeline->descriptorset_layout(), poolSizes, pool_size_count);
+                        VkDescriptorSet descriptorset = allocate_descriptorset(dp.descriptorset_layout, poolSizes, pool_size_count);
                         if (!descriptorset)
                             break;
                         descriptorsets.push_back(descriptorset);
 
                         if (vkdev->info.support_VK_KHR_descriptor_update_template())
                         {
-                            vkdev->vkUpdateDescriptorSetWithTemplateKHR(vkdev->vkdevice(), descriptorset, pipeline->descriptor_update_template(), descriptorInfos_data);
+                            vkdev->vkUpdateDescriptorSetWithTemplateKHR(vkdev->vkdevice(), descriptorset, dp.descriptor_update_template, descriptorInfos_data);
                         }
                         else
                         {
@@ -2584,6 +2583,7 @@ void VkCompute::record_download(const VkMat& src, Mat& dst, const Option& opt)
         cmd->buffer_accesses = buffer_access;
         cmd->buffer_access_count = 1;
 
+        reorderer.capture_initial_buffer_state(data->buffer, data->offset, data->capacity, data->access_flags, data->stage_flags);
         VkComputePrivate::update_buffer_state_on_record(data, VK_ACCESS_HOST_READ_BIT, VK_PIPELINE_STAGE_HOST_BIT, false);
 
         d->compute_has_commands = true;
@@ -2780,6 +2780,7 @@ void VkCompute::record_clone(const VkMat& src, Mat& dst, const Option& opt)
         cmd->buffer_accesses = buffer_access;
         cmd->buffer_access_count = 1;
 
+        reorderer.capture_initial_buffer_state(data->buffer, data->offset, data->capacity, data->access_flags, data->stage_flags);
         VkComputePrivate::update_buffer_state_on_record(data, VK_ACCESS_HOST_READ_BIT, VK_PIPELINE_STAGE_HOST_BIT, false);
 
         d->compute_has_commands = true;
@@ -2899,7 +2900,10 @@ void VkCompute::record_clone(const VkMat& _src, VkMat& dst, const Option& opt)
         cmd->copy_buffer.region_count = 1;
 
         const bool src_full_range = (region.srcOffset == src.data->offset && region.size == src.data->capacity);
+        reorderer.capture_initial_buffer_state(src.data->buffer, src.data->offset, src.data->capacity, src.data->access_flags, src.data->stage_flags);
+        reorderer.capture_initial_buffer_state(dst.data->buffer, dst.data->offset, dst.data->capacity, dst.data->access_flags, dst.data->stage_flags);
         VkComputePrivate::update_buffer_state_on_record(src.data, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, false, src_full_range);
+        reorderer.capture_initial_buffer_state(dst.data->buffer, dst.data->offset, dst.data->capacity, dst.data->access_flags, dst.data->stage_flags);
         VkComputePrivate::update_buffer_state_on_record(dst.data, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, true);
 
         d->compute_has_commands = true;
@@ -3221,6 +3225,7 @@ void VkCompute::record_clone(const VkMat& _src, VkImageMat& dst, const Option& o
         cmd->copy_buf_to_img.region_count = (uint32_t)region_count;
 
         const bool src_full_range = (src.buffer_offset() == src.data->offset && src.buffer_capacity() == src.data->capacity);
+        reorderer.capture_initial_buffer_state(src.data->buffer, src.data->offset, src.data->capacity, src.data->access_flags, src.data->stage_flags);
         VkComputePrivate::update_buffer_state_on_record(src.data, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, false, src_full_range);
 
         // image and imageview can not be destroyed until command execution ends
@@ -3830,6 +3835,7 @@ void VkCompute::record_pipeline(const Pipeline* pipeline, const std::vector<VkMa
         for (int ui = 0; ui < buffer_updates.count; ui++)
         {
             const ReorderBufferUpdate& u = buffer_updates.get(ui);
+            reorderer.capture_initial_buffer_state(u.data->buffer, u.data->offset, u.data->capacity, u.data->access_flags, u.data->stage_flags);
             if (u.is_write)
                 VkComputePrivate::update_buffer_state_on_record(u.data, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, true, u.is_full_range);
             else
@@ -3852,9 +3858,14 @@ void VkCompute::record_pipeline(const Pipeline* pipeline, const std::vector<VkMa
             memcpy(base_constants, constants.data(), sizeof(vk_constant_type) * (size_t)constant_count);
         }
 
-        cmd->dispatch.pipeline = pipeline;
+        ShaderInfo* shader_info_copy = arena.alloc_array<ShaderInfo>(1);
+        *shader_info_copy = shader_info;
+
         cmd->dispatch.vk_pipeline = pipeline->pipeline();
         cmd->dispatch.vk_pipeline_layout = pipeline->pipeline_layout();
+        cmd->dispatch.descriptorset_layout = pipeline->descriptorset_layout();
+        cmd->dispatch.descriptor_update_template = pipeline->descriptor_update_template();
+        cmd->dispatch.shader_info = shader_info_copy;
         cmd->dispatch.desc_buffers = desc_buffers;
         cmd->dispatch.desc_buffer_count = (uint32_t)buffer_binding_count;
         cmd->dispatch.desc_images = desc_images;
@@ -4354,6 +4365,7 @@ void VkCompute::record_import_android_hardware_buffer(const ImportAndroidHardwar
         cmd->buffer_accesses = buffer_access;
         cmd->buffer_access_count = 1;
 
+        reorderer.capture_initial_buffer_state(dst.data->buffer, dst.data->offset, dst.data->capacity, dst.data->access_flags, dst.data->stage_flags);
         VkComputePrivate::update_buffer_state_on_record(dst.data, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, true);
 
         // image and imageview can not be destroyed until command execution ends

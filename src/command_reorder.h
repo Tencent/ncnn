@@ -14,7 +14,7 @@
 
 namespace ncnn {
 
-class Pipeline;
+class ShaderInfo;
 class VkImageMemory;
 
 enum VkCommandReorderMode
@@ -674,6 +674,10 @@ struct NCNN_EXPORT BufferStateNode
         views.swap(other.views);
     }
 
+    void seed_initial(const ByteRange& r,
+                      VkAccessFlags init_access,
+                      VkPipelineStageFlags init_stage);
+
     void transition(const ByteRange& r,
                     VkAccessFlags init_access,
                     VkPipelineStageFlags init_stage,
@@ -778,9 +782,11 @@ struct VkReorderDescImage
 
 struct VkReorderDispatchPayload
 {
-    const Pipeline* pipeline;
     VkPipeline vk_pipeline;
     VkPipelineLayout vk_pipeline_layout;
+    VkDescriptorSetLayout descriptorset_layout;
+    VkDescriptorUpdateTemplateKHR descriptor_update_template;
+    const ShaderInfo* shader_info;
     VkReorderDescBuffer* desc_buffers;
     uint32_t desc_buffer_count;
     VkReorderDescImage* desc_images;
@@ -915,6 +921,12 @@ public:
 
     VkReorderCmd* alloc_cmd(VkReorderCmdKind kind);
 
+    void capture_initial_buffer_state(VkBuffer buffer,
+                                      uint64_t offset,
+                                      uint64_t size,
+                                      VkAccessFlags init_access,
+                                      VkPipelineStageFlags init_stage);
+
     void build_plan(std::vector<VkReorderCmd*>& out_cmds,
                     std::vector<VkReorderLayerPlan>& out_layers,
                     std::vector<VkBarrierBatch>& out_batches,
@@ -943,6 +955,7 @@ private:
     std::vector<LayerBucket> layers_;
     FlatHandleMap<BufferTrackNode> buf_track_;
     FlatHandleMap<ImageTrackNode> img_track_;
+    FlatHandleMap<BufferStateNode> buf_init_state_;
     FlatHandleMap<BufferStateNode> buf_state_;
     FlatHandleMap<ImageState> img_state_;
 

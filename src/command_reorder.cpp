@@ -454,6 +454,84 @@ void BufferStateNode::reset()
     views.clear();
 }
 
+static inline BufferStateValue make_buffer_state_value(VkAccessFlags init_access, VkPipelineStageFlags init_stage)
+{
+    BufferStateValue init_state;
+    if ((init_access & VK_CMD_ALL_WRITE_ACCESS_BITS) != 0)
+    {
+        init_state.write_access = init_access;
+        init_state.write_stage = init_stage;
+    }
+    else if (init_access != 0 || (init_stage != 0 && init_stage != VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT))
+    {
+        init_state.read_access = init_access;
+        init_state.read_stage = init_stage;
+    }
+    return init_state;
+}
+
+void BufferStateNode::seed_initial(const ByteRange& r,
+                                   VkAccessFlags init_access,
+                                   VkPipelineStageFlags init_stage)
+{
+    if (r.empty())
+        return;
+
+    const BufferStateValue init_state = make_buffer_state_value(init_access, init_stage);
+
+    const uint32_t n = views.size();
+    uint32_t lo = views.find_first_collide(r);
+    uint32_t hi = lo;
+    while (hi < n && views[hi].range.min < r.max)
+        hi++;
+
+    SmallRangeVec<BufferStateValue> replacement;
+
+    if (lo == hi)
+    {
+        append_buffer_state_entry(replacement, r, init_state);
+    }
+    else
+    {
+        uint64_t pos = r.min;
+        for (uint32_t i = lo; i < hi; i++)
+        {
+            const ByteRange& vr = views[i].range;
+            const BufferStateValue& vs = views[i].value;
+
+            if (vr.min > pos)
+            {
+                append_buffer_state_entry(replacement, ByteRange(pos, vr.min), init_state);
+            }
+
+            append_buffer_state_entry(replacement, vr, vs);
+            if (vr.max > pos)
+                pos = vr.max;
+        }
+
+        if (pos < r.max)
+        {
+            append_buffer_state_entry(replacement, ByteRange(pos, r.max), init_state);
+        }
+    }
+
+    if (!replacement.empty())
+    {
+        if (lo > 0 && views[lo - 1].range.max == replacement[0].range.min && views[lo - 1].value == replacement[0].value)
+        {
+            replacement[0].range.min = views[lo - 1].range.min;
+            lo--;
+        }
+        if (hi < n && views[hi].range.min == replacement[replacement.size() - 1].range.max && views[hi].value == replacement[replacement.size() - 1].value)
+        {
+            replacement[replacement.size() - 1].range.max = views[hi].range.max;
+            hi++;
+        }
+    }
+
+    views.replace_range(lo, hi, replacement.data(), replacement.size());
+}
+
 void BufferStateNode::transition(const ByteRange& r,
                                  VkAccessFlags init_access,
                                  VkPipelineStageFlags init_stage,
@@ -467,17 +545,7 @@ void BufferStateNode::transition(const ByteRange& r,
     if (r.empty())
         return;
 
-    BufferStateValue init_state;
-    if ((init_access & VK_CMD_ALL_WRITE_ACCESS_BITS) != 0)
-    {
-        init_state.write_access = init_access;
-        init_state.write_stage = init_stage;
-    }
-    else if (init_access != 0 || (init_stage != 0 && init_stage != VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT))
-    {
-        init_state.read_access = init_access;
-        init_state.read_stage = init_stage;
-    }
+    const BufferStateValue init_state = make_buffer_state_value(init_access, init_stage);
 
     const uint32_t n = views.size();
     uint32_t lo = views.find_first_collide(r);
@@ -929,6 +997,7 @@ void VkCommandReorderer::reset()
     layers_.clear();
     buf_track_.clear();
     img_track_.clear();
+    buf_init_state_.clear();
     buf_state_.clear();
     img_state_.clear();
     next_submit_order_ = 0;
@@ -974,9 +1043,11 @@ VkReorderCmd* VkCommandReorderer::alloc_cmd(VkReorderCmdKind kind)
     switch (kind)
     {
     case VK_REORDER_CMD_DISPATCH:
-        cmd->dispatch.pipeline = 0;
         cmd->dispatch.vk_pipeline = 0;
         cmd->dispatch.vk_pipeline_layout = 0;
+        cmd->dispatch.descriptorset_layout = 0;
+        cmd->dispatch.descriptor_update_template = 0;
+        cmd->dispatch.shader_info = 0;
         cmd->dispatch.desc_buffers = 0;
         cmd->dispatch.desc_buffer_count = 0;
         cmd->dispatch.desc_images = 0;
@@ -1031,6 +1102,20 @@ VkReorderCmd* VkCommandReorderer::alloc_cmd(VkReorderCmdKind kind)
 
     commands_.push_back(cmd);
     return cmd;
+}
+
+void VkCommandReorderer::capture_initial_buffer_state(VkBuffer buffer,
+                                                      uint64_t offset,
+                                                      uint64_t size,
+                                                      VkAccessFlags init_access,
+                                                      VkPipelineStageFlags init_stage)
+{
+    if (buffer == 0 || size == 0)
+        return;
+
+    const ByteRange r = make_clamped_buffer_range(offset, size);
+    BufferStateNode& node = buf_init_state_.get_or_create(vk_handle_to_u64(buffer));
+    node.seed_initial(r, init_access, init_stage);
 }
 
 void VkCommandReorderer::build_plan(std::vector<VkReorderCmd*>& out_cmds,
@@ -1231,6 +1316,28 @@ void VkCommandReorderer::build_plan(std::vector<VkReorderCmd*>& out_cmds,
     // Step 2: per-layer barrier emission & layer-internal secondary clustering
     buf_state_.clear();
     img_state_.clear();
+    for (uint32_t i = 0; i < buf_init_state_.capacity_; i++)
+    {
+        if (buf_init_state_.slots_[i].gen == buf_init_state_.gen_)
+        {
+            buf_state_.get_or_create(buf_init_state_.slots_[i].key) = buf_init_state_.slots_[i].value;
+        }
+    }
+    for (size_t idx = 0; idx < commands_.size(); idx++)
+    {
+        const VkReorderCmd* cmd = commands_[idx];
+        if (cmd->kind == VK_REORDER_CMD_BARRIER_FENCE || !cmd->buffer_accesses)
+            continue;
+        for (uint32_t ai = 0; ai < cmd->buffer_access_count; ai++)
+        {
+            const VkReorderBufferAccess& ba = cmd->buffer_accesses[ai];
+            if (ba.size == 0 || ba.buffer == 0)
+                continue;
+            const ByteRange r = make_clamped_buffer_range(ba.offset, ba.size);
+            BufferStateNode& state_node = buf_state_.get_or_create(vk_handle_to_u64(ba.buffer));
+            state_node.seed_initial(r, ba.init_access, ba.init_stage);
+        }
+    }
     uint64_t war_zero_flush_count = 0;
 
     std::vector<VkBufferBarrierEmission> layer_buf_barriers;

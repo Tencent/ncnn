@@ -2330,6 +2330,149 @@ static int test_reorder_edge_cases()
         TEST_ASSERT(c1->layer == 1);
     }
 
+    // 4. P1 regression: readers reordered across layers must still initialize from pre-batch write state
+    {
+        const uint64_t BUF_A = 0x90040000ULL;
+        const uint64_t BUF_B = 0x90041000ULL;
+        ncnn::VkCommandReorderer r;
+
+        // prev writes A in layer 0
+        ncnn::VkReorderCmd* c_prev = alloc_dispatch(r, 40, 1);
+        set_buffer_access(r, c_prev, BUF_A, 0, 256, true,
+                          VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                          0, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
+
+        // c0 reads A (depends on c_prev -> layer 1) and reads B (initially shader-written)
+        ncnn::VkReorderCmd* c0 = alloc_dispatch(r, 41, 2);
+        c0->buffer_accesses = r.arena().alloc_array<ncnn::VkReorderBufferAccess>(2);
+        c0->buffer_access_count = 2;
+        memset(c0->buffer_accesses, 0, sizeof(ncnn::VkReorderBufferAccess) * 2);
+        c0->buffer_accesses[0].buffer = handle_from_u64<VkBuffer>(BUF_A);
+        c0->buffer_accesses[0].offset = 0;
+        c0->buffer_accesses[0].size = 256;
+        c0->buffer_accesses[0].init_access = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        c0->buffer_accesses[0].init_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        c0->buffer_accesses[0].dst_access = VK_ACCESS_SHADER_READ_BIT;
+        c0->buffer_accesses[0].dst_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        c0->buffer_accesses[0].is_write = false;
+        c0->buffer_accesses[1].buffer = handle_from_u64<VkBuffer>(BUF_B);
+        c0->buffer_accesses[1].offset = 0;
+        c0->buffer_accesses[1].size = 256;
+        c0->buffer_accesses[1].init_access = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        c0->buffer_accesses[1].init_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        c0->buffer_accesses[1].dst_access = VK_ACCESS_SHADER_READ_BIT;
+        c0->buffer_accesses[1].dst_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        c0->buffer_accesses[1].is_write = false;
+
+        // c1 reads B only (moves to layer 0) and simulates live-mutated read-only init_access
+        ncnn::VkReorderCmd* c1 = alloc_dispatch(r, 42, 1);
+        set_buffer_access(r, c1, BUF_B, 0, 256, false,
+                          VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                          VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+
+        Plan p;
+        p.build(r);
+
+        TEST_ASSERT(p.layers.size() == 2);
+        TEST_ASSERT(c1->layer == 0);
+        TEST_ASSERT(c0->layer == 1);
+
+        int buf_b_layer0_raw = 0;
+        for (uint32_t bi = 0; bi < p.layers[0].barrier_batch_count; bi++)
+        {
+            const ncnn::VkBarrierBatch& batch = p.batches[p.layers[0].barrier_batch_offset + bi];
+            for (uint32_t k = 0; k < batch.buffer_count; k++)
+            {
+                const VkBufferMemoryBarrier& bm = p.buf_barriers[batch.buffer_offset + k];
+                if (ncnn::vk_handle_to_u64(bm.buffer) == BUF_B)
+                {
+                    TEST_ASSERT(bm.srcAccessMask == (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT));
+                    TEST_ASSERT(bm.dstAccessMask == VK_ACCESS_SHADER_READ_BIT);
+                    TEST_ASSERT(batch.src_stage == VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+                    TEST_ASSERT(batch.dst_stage == VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+                    buf_b_layer0_raw++;
+                }
+            }
+        }
+        TEST_ASSERT(buf_b_layer0_raw == 1);
+
+        int buf_b_layer1_barriers = 0;
+        for (uint32_t bi = 0; bi < p.layers[1].barrier_batch_count; bi++)
+        {
+            const ncnn::VkBarrierBatch& batch = p.batches[p.layers[1].barrier_batch_offset + bi];
+            for (uint32_t k = 0; k < batch.buffer_count; k++)
+            {
+                if (ncnn::vk_handle_to_u64(p.buf_barriers[batch.buffer_offset + k].buffer) == BUF_B)
+                    buf_b_layer1_barriers++;
+            }
+        }
+        TEST_ASSERT(buf_b_layer1_barriers == 0);
+    }
+
+    // 5. P1 regression: capture_initial_buffer_state protects disjoint sub-range reads after write mutation
+    {
+        const uint64_t BUF = 0x90050000ULL;
+        ncnn::VkCommandReorderer r;
+
+        r.capture_initial_buffer_state((VkBuffer)(uintptr_t)BUF, 0, 256,
+                                       VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+
+        // c0 writes [0, 128) in TRANSFER stage (simulating full-object write mutating live VkBufferMemory)
+        ncnn::VkReorderCmd* c0 = r.alloc_cmd(ncnn::VK_REORDER_CMD_COPY_BUFFER);
+        set_buffer_access(r, c0, BUF, 0, 128, true,
+                          VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                          VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+
+        // c1 reads disjoint [128, 256) with polluted init_access=TRANSFER_WRITE@TRANSFER
+        ncnn::VkReorderCmd* c1 = alloc_dispatch(r, 50, 1);
+        set_buffer_access(r, c1, BUF, 128, 128, false,
+                          VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                          VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+
+        Plan p;
+        p.build(r);
+
+        TEST_ASSERT(p.layers.size() == 1);
+        int sub_hi_found = 0;
+        for (uint32_t bi = 0; bi < p.layers[0].barrier_batch_count; bi++)
+        {
+            const ncnn::VkBarrierBatch& batch = p.batches[p.layers[0].barrier_batch_offset + bi];
+            for (uint32_t k = 0; k < batch.buffer_count; k++)
+            {
+                const VkBufferMemoryBarrier& bm = p.buf_barriers[batch.buffer_offset + k];
+                if (ncnn::vk_handle_to_u64(bm.buffer) == BUF && bm.offset == 128 && bm.size == 128)
+                {
+                    TEST_ASSERT(bm.srcAccessMask == (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT));
+                    TEST_ASSERT(batch.src_stage == VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+                    TEST_ASSERT(batch.dst_stage == VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+                    sub_hi_found++;
+                }
+            }
+        }
+        TEST_ASSERT(sub_hi_found == 1);
+
+        // Also verify initially clean (0, 0) range is preserved against polluted later init_access
+        r.reset();
+        r.capture_initial_buffer_state((VkBuffer)(uintptr_t)BUF, 0, 256, 0, 0);
+
+        ncnn::VkReorderCmd* w0 = alloc_dispatch(r, 51, 1);
+        set_buffer_access(r, w0, BUF, 0, 128, true,
+                          VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                          0, 0);
+
+        ncnn::VkReorderCmd* r1 = alloc_dispatch(r, 52, 1);
+        set_buffer_access(r, r1, BUF, 128, 128, false,
+                          VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                          VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+
+        Plan p2;
+        p2.build(r);
+
+        TEST_ASSERT(p2.layers.size() == 1);
+        TEST_ASSERT(p2.buf_barriers.empty());
+    }
+
     return 0;
 }
 
