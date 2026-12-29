@@ -260,6 +260,13 @@ public:
     {
         return reorder_mode != VK_CMD_REORDER_LEGACY && !is_command_reorder_disabled_by_env();
     }
+    void retain_reorder_image(const VkImageMat& m)
+    {
+        // keep the backing memory sub-allocation out of allocator budgets until
+        // deferred reorder commands complete; command_refcount only defers vkDestroyImage
+        if (!m.empty() && m.refcount)
+            pending_image_refs.push_back(m);
+    }
     VkCommandReorderer& ensure_reorderer();
     void flush_pending_commands();
     void flush_reorder_commands();
@@ -495,6 +502,7 @@ public:
     std::vector<VkBufferMemoryBarrier> reorder_plan_buf_barriers;
     std::vector<VkImageMemoryBarrier> reorder_plan_img_barriers;
     std::vector<ImageState> reorder_plan_final_images;
+    std::vector<VkImageMat> pending_image_refs;
 
 #if NCNN_BENCHMARK
     uint32_t query_count;
@@ -2430,6 +2438,13 @@ void VkComputePrivate::clear_records(bool all)
     {
         reorderer->reset();
     }
+
+    if (all)
+    {
+        // safe to release retained images only after GPU completion (clear_records(false)
+        // runs before submit) or when discarding unsubmitted commands
+        pending_image_refs.clear();
+    }
 }
 
 VkCompute::VkCompute(const VulkanDevice* _vkdev)
@@ -3035,6 +3050,8 @@ void VkCompute::record_clone(const VkImageMat& src, VkImageMat& dst, const Optio
         NCNN_XADD(&dst.data->command_refcount, 1);
         d->image_blocks_to_destroy.push_back(src.data);
         d->image_blocks_to_destroy.push_back(dst.data);
+        d->retain_reorder_image(src);
+        d->retain_reorder_image(dst);
 
         d->compute_has_commands = true;
         return;
@@ -3231,6 +3248,7 @@ void VkCompute::record_clone(const VkMat& _src, VkImageMat& dst, const Option& o
         // image and imageview can not be destroyed until command execution ends
         NCNN_XADD(&dst.data->command_refcount, 1);
         d->image_blocks_to_destroy.push_back(dst.data);
+        d->retain_reorder_image(dst);
 
         d->compute_has_commands = true;
         return;
@@ -3416,6 +3434,7 @@ void VkCompute::record_clone(const VkImageMat& src, VkMat& dst, const Option& op
         // image and imageview can not be destroyed until command execution ends
         NCNN_XADD(&src.data->command_refcount, 1);
         d->image_blocks_to_destroy.push_back(src.data);
+        d->retain_reorder_image(src);
 
         d->compute_has_commands = true;
         return;
@@ -3790,6 +3809,7 @@ void VkCompute::record_pipeline(const Pipeline* pipeline, const std::vector<VkMa
                 // image and imageview can not be destroyed until command execution ends
                 NCNN_XADD(&binding.data->command_refcount, 1);
                 d->image_blocks_to_destroy.push_back(binding.data);
+                d->retain_reorder_image(binding);
 
                 const VkImage image_handle = binding.image();
                 const bool is_write = (binding_type == 2);
@@ -4371,6 +4391,7 @@ void VkCompute::record_import_android_hardware_buffer(const ImportAndroidHardwar
         // image and imageview can not be destroyed until command execution ends
         NCNN_XADD(&src.data->command_refcount, 1);
         d->image_blocks_to_destroy.push_back(src.data);
+        d->retain_reorder_image(src);
 
         uint32_t group_count_x = (dst.w + pipeline->local_size_x() - 1) / pipeline->local_size_x();
         uint32_t group_count_y = (dst.h + pipeline->local_size_y() - 1) / pipeline->local_size_y();

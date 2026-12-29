@@ -1194,6 +1194,143 @@ static int test_vkimage_roundtrip()
 }
 
 // -----------------------------------------------------------------------------
+// correctness test 5b: VkImageMat backing retention across lightmode release
+// -----------------------------------------------------------------------------
+
+static int test_image_aliasing_lightmode()
+{
+    ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
+    if (!vkdev->info.support_image_storage())
+    {
+        printf("  [image_aliasing_lightmode] SKIP image storage unsupported\n");
+        return 0;
+    }
+
+    TestAllocators allocators(vkdev);
+    ncnn::Option opt = make_base_opt(vkdev, true);
+    allocators.apply(opt);
+    opt.use_packing_layout = false;
+
+    const int W = 64;
+    const int H = 64;
+    const int C = 4;
+
+    // exact fp16-representable values in disjoint ranges so integrated-gpu fp16
+    // download conversion is lossless and any aliasing mixup exceeds tolerance
+    ncnn::Mat pattern_a(W, H, C);
+    ncnn::Mat pattern_b(W, H, C);
+    for (int q = 0; q < C; q++)
+    {
+        float* pa = pattern_a.channel(q);
+        float* pb = pattern_b.channel(q);
+        for (int i = 0; i < W * H; i++)
+        {
+            const int idx = q * W * H + i;
+            pa[i] = -16.f + (float)((idx * 37) % 64) * 0.5f;
+            pb[i] = 32.f + (float)((idx * 53) % 64) * 0.5f;
+        }
+    }
+
+    for (int mode = 0; mode < 2; mode++)
+    {
+        const bool reorder = mode != 0;
+        ncnn::VkCompute cmd(vkdev);
+        cmd.set_command_reorder(reorder);
+        const bool reorder_active = cmd.command_reorder_enabled();
+
+        // upload pattern A into image A and record deferred consumers of A
+        ncnn::VkImageMat img_a;
+        cmd.record_clone(pattern_a, img_a, opt);
+        if (img_a.empty())
+        {
+            fprintf(stderr, "test_image_aliasing_lightmode img_a create failed mode=%d\n", mode);
+            return -1;
+        }
+
+        ncnn::VkImageMat img_a_copy;
+        cmd.record_clone(img_a, img_a_copy, opt);
+        if (img_a_copy.empty())
+        {
+            fprintf(stderr, "test_image_aliasing_lightmode img_a_copy create failed mode=%d\n", mode);
+            return -1;
+        }
+
+        ncnn::VkMat vk_a;
+        cmd.record_clone(img_a_copy, vk_a, opt);
+        if (vk_a.empty())
+        {
+            fprintf(stderr, "test_image_aliasing_lightmode vk_a create failed mode=%d\n", mode);
+            return -1;
+        }
+
+        const VkDeviceMemory mem_a = img_a.data->memory;
+        const size_t offset_a = img_a.data->bind_offset;
+        const size_t capacity_a = img_a.data->bind_capacity;
+
+        // release A before flush, mimicking lightmode intermediate tensor release
+        img_a.release();
+
+        // immediately allocate B from the same blob allocator with identical shape
+        // and record an independent upload and consumer for B on a separate branch
+        ncnn::VkImageMat img_b;
+        cmd.record_clone(pattern_b, img_b, opt);
+        if (img_b.empty())
+        {
+            fprintf(stderr, "test_image_aliasing_lightmode img_b create failed mode=%d\n", mode);
+            return -1;
+        }
+
+        ncnn::VkMat vk_b;
+        cmd.record_clone(img_b, vk_b, opt);
+        if (vk_b.empty())
+        {
+            fprintf(stderr, "test_image_aliasing_lightmode vk_b create failed mode=%d\n", mode);
+            return -1;
+        }
+
+        if (reorder_active)
+        {
+            // while A's deferred commands may still read it, B must not alias A's interval
+            const bool overlap = img_b.data->memory == mem_a
+                                 && img_b.data->bind_offset < offset_a + capacity_a
+                                 && offset_a < img_b.data->bind_offset + img_b.data->bind_capacity;
+            if (overlap)
+            {
+                fprintf(stderr, "test_image_aliasing_lightmode A interval reused before submit: off=%zu cap=%zu vs B off=%zu cap=%zu\n",
+                        offset_a, capacity_a, img_b.data->bind_offset, img_b.data->bind_capacity);
+                return -1;
+            }
+        }
+
+        ncnn::Mat out_a;
+        ncnn::Mat out_b;
+        cmd.record_download(vk_a, out_a, opt);
+        cmd.record_download(vk_b, out_b, opt);
+
+        if (cmd.submit_and_wait() != 0)
+        {
+            fprintf(stderr, "test_image_aliasing_lightmode submit failed mode=%d\n", mode);
+            return -1;
+        }
+
+        bool shape_ok_a = false;
+        bool shape_ok_b = false;
+        const double err_a = mat_max_abs_err(out_a, pattern_a, shape_ok_a);
+        const double err_b = mat_max_abs_err(out_b, pattern_b, shape_ok_b);
+        if (!shape_ok_a || !shape_ok_b || err_a > 1e-5 || err_b > 1e-5)
+        {
+            fprintf(stderr, "test_image_aliasing_lightmode mismatch reorder=%d active=%d err_a=%g err_b=%g shape_ok=%d/%d\n",
+                    (int)reorder, (int)reorder_active, err_a, err_b, (int)shape_ok_a, (int)shape_ok_b);
+            return -1;
+        }
+
+        printf("  [image_aliasing_lightmode] reorder=%s err_a=%.6g err_b=%.6g\n", active_reorder_mode_name(reorder), err_a, err_b);
+    }
+
+    return 0;
+}
+
+// -----------------------------------------------------------------------------
 // correctness test 6: set_command_reorder safety and env flags
 // -----------------------------------------------------------------------------
 
@@ -1658,6 +1795,7 @@ static int run_correctness_tests()
         {"vkmat_batch_subrange", test_vkmat_batch_subrange},
 #endif // NCNN_BATCH
         {"vkimage_roundtrip", test_vkimage_roundtrip},
+        {"image_aliasing_lightmode", test_image_aliasing_lightmode},
         {"set_command_reorder_safety", test_set_command_reorder_safety},
         {"pipeline_lifetime_after_record", test_pipeline_lifetime_after_record},
     };
