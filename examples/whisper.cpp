@@ -817,8 +817,8 @@ int Whisper::run_decoder_step(const std::vector<int>& tokens, const ncnn::Mat& e
         }
     }
 
-    // single token doesn't need attention mask
-    ncnn::Mat attention_mask(dst_seqlen, dst_seqlen);
+    // the new token can attend to the entire prefix
+    ncnn::Mat attention_mask((int)tokens.size(), dst_seqlen);
     attention_mask.fill(0.f);
 
     ncnn::Mat output_states;
