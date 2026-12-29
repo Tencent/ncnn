@@ -6,6 +6,8 @@
 #include "layer_shader_type.h"
 #include "layer_type.h"
 
+#include <utility>
+
 namespace ncnn {
 
 MultiHeadAttention_vulkan::MultiHeadAttention_vulkan()
@@ -21,20 +23,14 @@ MultiHeadAttention_vulkan::MultiHeadAttention_vulkan()
 
     o_gemm = 0;
 
-    pipeline_multiheadattention_qk_cross = 0;
-    pipeline_multiheadattention_qk_cross_pack4 = 0;
-    pipeline_multiheadattention_qk_cross_pack1to4 = 0;
-    pipeline_multiheadattention_qk_cross_pack4to1 = 0;
+    use_mha_kvcache_opt = false;
 
-    pipeline_multiheadattention_qkv_cross = 0;
-    pipeline_multiheadattention_qkv_cross_pack4 = 0;
-    pipeline_multiheadattention_qkv_cross_pack1to4 = 0;
-    pipeline_multiheadattention_qkv_cross_pack4to1 = 0;
-
-    pipeline_kvcache_copy = 0;
-    pipeline_kvcache_append = 0;
-    pipeline_kvcache_qk = 0;
-    pipeline_kvcache_qkv = 0;
+    for (int i = 0; i < 4; i++)
+    {
+        pipeline_multiheadattention_qk_cross[i].reset();
+        pipeline_multiheadattention_qkv_cross[i].reset();
+        pipeline_mha_kv[i].reset();
+    }
 }
 
 int MultiHeadAttention_vulkan::load_param(const ParamDict& pd)
@@ -51,6 +47,8 @@ int MultiHeadAttention_vulkan::load_param(const ParamDict& pd)
 
 int MultiHeadAttention_vulkan::create_pipeline(const Option& opt)
 {
+    use_mha_kvcache_opt = resolve_vulkan_variant_mode(opt.use_vulkan_tiled_decode, "NCNN_VULKAN_ENABLE_MHA_KVCACHE_OPT", "NCNN_VULKAN_DISABLE_MHA_KVCACHE_OPT");
+
     if (weight_block_quantize)
     {
         NCNN_LOGE("MultiHeadAttention weight block quantization is not supported by Vulkan");
@@ -108,7 +106,8 @@ int MultiHeadAttention_vulkan::create_pipeline(const Option& opt)
         pd.set(11, 0);        // output_N1M
         if (kv_cache)
             pd.set(12, 1); // output_elempack
-        pd.set(14, 0);     // output_transpose
+        // emit K transposed (w=embed_dim features along x, h=seqlen tokens along y) for coalesced append
+        pd.set(14, (kv_cache && use_mha_kvcache_opt) ? 1 : 0); // output_transpose
         k_gemm->load_param(pd);
         Mat weights[2];
         weights[0] = k_weight_data;
@@ -139,7 +138,7 @@ int MultiHeadAttention_vulkan::create_pipeline(const Option& opt)
         pd.set(11, 0);        // output_N1M
         if (kv_cache)
             pd.set(12, 1); // output_elempack
-        pd.set(14, 0);     // output_transpose
+        pd.set(14, (kv_cache && use_mha_kvcache_opt) ? 1 : 0); // output_transpose
         v_gemm->load_param(pd);
         Mat weights[2];
         weights[0] = v_weight_data;
@@ -164,25 +163,21 @@ int MultiHeadAttention_vulkan::create_pipeline(const Option& opt)
         specializations[4].i = num_heads;
         specializations[5].i = 0; //attn_mask.dims;
 
+        static const int shader_ids[4] = {
+            LayerShaderType::multiheadattention_qk_cross,
+            LayerShaderType::multiheadattention_qk_cross_pack4,
+            LayerShaderType::multiheadattention_qk_cross_pack1to4,
+            LayerShaderType::multiheadattention_qk_cross_pack4to1,
+        };
+
+        for (int i = 0; i < 4; i++)
         {
-            pipeline_multiheadattention_qk_cross = new Pipeline(vkdev);
-            pipeline_multiheadattention_qk_cross->set_local_size_xyz(8, 8, 1);
-            pipeline_multiheadattention_qk_cross->create(LayerShaderType::multiheadattention_qk_cross, opt, specializations);
-        }
-        {
-            pipeline_multiheadattention_qk_cross_pack4 = new Pipeline(vkdev);
-            pipeline_multiheadattention_qk_cross_pack4->set_local_size_xyz(8, 8, 1);
-            pipeline_multiheadattention_qk_cross_pack4->create(LayerShaderType::multiheadattention_qk_cross_pack4, opt, specializations);
-        }
-        {
-            pipeline_multiheadattention_qk_cross_pack1to4 = new Pipeline(vkdev);
-            pipeline_multiheadattention_qk_cross_pack1to4->set_local_size_xyz(8, 8, 1);
-            pipeline_multiheadattention_qk_cross_pack1to4->create(LayerShaderType::multiheadattention_qk_cross_pack1to4, opt, specializations);
-        }
-        {
-            pipeline_multiheadattention_qk_cross_pack4to1 = new Pipeline(vkdev);
-            pipeline_multiheadattention_qk_cross_pack4to1->set_local_size_xyz(8, 8, 1);
-            pipeline_multiheadattention_qk_cross_pack4to1->create(LayerShaderType::multiheadattention_qk_cross_pack4to1, opt, specializations);
+            std::unique_ptr<Pipeline> pipeline(new Pipeline(vkdev));
+            pipeline->set_local_size_xyz(8, 8, 1);
+            int ret = pipeline->create(shader_ids[i], opt, specializations);
+            if (ret != 0)
+                return ret;
+            pipeline_multiheadattention_qk_cross[i] = std::move(pipeline);
         }
     }
     if (!kv_cache)
@@ -193,25 +188,21 @@ int MultiHeadAttention_vulkan::create_pipeline(const Option& opt)
         specializations[2].i = 0; //constantK;
         specializations[3].i = num_heads;
 
+        static const int shader_ids[4] = {
+            LayerShaderType::multiheadattention_qkv_cross,
+            LayerShaderType::multiheadattention_qkv_cross_pack4,
+            LayerShaderType::multiheadattention_qkv_cross_pack1to4,
+            LayerShaderType::multiheadattention_qkv_cross_pack4to1,
+        };
+
+        for (int i = 0; i < 4; i++)
         {
-            pipeline_multiheadattention_qkv_cross = new Pipeline(vkdev);
-            pipeline_multiheadattention_qkv_cross->set_local_size_xyz(8, 8, 1);
-            pipeline_multiheadattention_qkv_cross->create(LayerShaderType::multiheadattention_qkv_cross, opt, specializations);
-        }
-        {
-            pipeline_multiheadattention_qkv_cross_pack4 = new Pipeline(vkdev);
-            pipeline_multiheadattention_qkv_cross_pack4->set_local_size_xyz(8, 8, 1);
-            pipeline_multiheadattention_qkv_cross_pack4->create(LayerShaderType::multiheadattention_qkv_cross_pack4, opt, specializations);
-        }
-        {
-            pipeline_multiheadattention_qkv_cross_pack1to4 = new Pipeline(vkdev);
-            pipeline_multiheadattention_qkv_cross_pack1to4->set_local_size_xyz(8, 8, 1);
-            pipeline_multiheadattention_qkv_cross_pack1to4->create(LayerShaderType::multiheadattention_qkv_cross_pack1to4, opt, specializations);
-        }
-        {
-            pipeline_multiheadattention_qkv_cross_pack4to1 = new Pipeline(vkdev);
-            pipeline_multiheadattention_qkv_cross_pack4to1->set_local_size_xyz(8, 8, 1);
-            pipeline_multiheadattention_qkv_cross_pack4to1->create(LayerShaderType::multiheadattention_qkv_cross_pack4to1, opt, specializations);
+            std::unique_ptr<Pipeline> pipeline(new Pipeline(vkdev));
+            pipeline->set_local_size_xyz(8, 8, 1);
+            int ret = pipeline->create(shader_ids[i], opt, specializations);
+            if (ret != 0)
+                return ret;
+            pipeline_multiheadattention_qkv_cross[i] = std::move(pipeline);
         }
     }
 
@@ -256,28 +247,50 @@ int MultiHeadAttention_vulkan::create_pipeline(const Option& opt)
 
     if (kv_cache)
     {
-        std::vector<vk_specialization_type> specializations;
+        {
+            std::unique_ptr<Pipeline> pipeline(new Pipeline(vkdev));
+            pipeline->set_local_size_xyz(64, 1, 1);
+            std::vector<vk_specialization_type> specializations;
+            int ret = pipeline->create(LayerShaderType::multiheadattention_kvcache_copy, opt, specializations);
+            if (ret != 0)
+                return ret;
+            pipeline_mha_kv[0] = std::move(pipeline);
+        }
 
-        pipeline_kvcache_copy = new Pipeline(vkdev);
-        pipeline_kvcache_copy->set_local_size_xyz(8, 8, 1);
-        pipeline_kvcache_copy->create(LayerShaderType::multiheadattention_kvcache_copy, opt, specializations);
+        {
+            std::unique_ptr<Pipeline> pipeline(new Pipeline(vkdev));
+            pipeline->set_local_size_xyz(32, 1, 1);
+            std::vector<vk_specialization_type> specializations;
+            specializations.resize(1);
+            specializations[0].i = use_mha_kvcache_opt ? 1 : 0;
+            int ret = pipeline->create(LayerShaderType::multiheadattention_kvcache_append, opt, specializations);
+            if (ret != 0)
+                return ret;
+            pipeline_mha_kv[1] = std::move(pipeline);
+        }
 
-        pipeline_kvcache_append = new Pipeline(vkdev);
-        pipeline_kvcache_append->set_local_size_xyz(8, 8, 1);
-        pipeline_kvcache_append->create(LayerShaderType::multiheadattention_kvcache_append, opt, specializations);
+        {
+            std::vector<vk_specialization_type> qk_specializations(1);
+            qk_specializations[0].i = attn_mask;
 
-        std::vector<vk_specialization_type> qk_specializations(1);
-        qk_specializations[0].i = attn_mask;
+            std::unique_ptr<Pipeline> pipeline(new Pipeline(vkdev));
+            pipeline->set_local_size_xyz(8, 8, 1);
+            int ret = pipeline->create(LayerShaderType::multiheadattention_kvcache_qk, opt, qk_specializations);
+            if (ret != 0)
+                return ret;
+            pipeline_mha_kv[2] = std::move(pipeline);
+        }
 
-        pipeline_kvcache_qk = new Pipeline(vkdev);
-        pipeline_kvcache_qk->set_local_size_xyz(8, 8, 1);
-        pipeline_kvcache_qk->create(LayerShaderType::multiheadattention_kvcache_qk, opt, qk_specializations);
+        {
+            std::vector<vk_specialization_type> specializations;
 
-        std::vector<vk_specialization_type> qkv_specializations;
-
-        pipeline_kvcache_qkv = new Pipeline(vkdev);
-        pipeline_kvcache_qkv->set_local_size_xyz(8, 8, 1);
-        pipeline_kvcache_qkv->create(LayerShaderType::multiheadattention_kvcache_qkv, opt, qkv_specializations);
+            std::unique_ptr<Pipeline> pipeline(new Pipeline(vkdev));
+            pipeline->set_local_size_xyz(8, 8, 1);
+            int ret = pipeline->create(LayerShaderType::multiheadattention_kvcache_qkv, opt, specializations);
+            if (ret != 0)
+                return ret;
+            pipeline_mha_kv[3] = std::move(pipeline);
+        }
     }
 
     return 0;
@@ -309,29 +322,12 @@ int MultiHeadAttention_vulkan::destroy_pipeline(const Option& opt)
         v_gemm = 0;
     }
 
-    delete pipeline_multiheadattention_qk_cross;
-    pipeline_multiheadattention_qk_cross = 0;
-
-    delete pipeline_multiheadattention_qk_cross_pack4;
-    pipeline_multiheadattention_qk_cross_pack4 = 0;
-
-    delete pipeline_multiheadattention_qk_cross_pack1to4;
-    pipeline_multiheadattention_qk_cross_pack1to4 = 0;
-
-    delete pipeline_multiheadattention_qk_cross_pack4to1;
-    pipeline_multiheadattention_qk_cross_pack4to1 = 0;
-
-    delete pipeline_multiheadattention_qkv_cross;
-    pipeline_multiheadattention_qkv_cross = 0;
-
-    delete pipeline_multiheadattention_qkv_cross_pack4;
-    pipeline_multiheadattention_qkv_cross_pack4 = 0;
-
-    delete pipeline_multiheadattention_qkv_cross_pack1to4;
-    pipeline_multiheadattention_qkv_cross_pack1to4 = 0;
-
-    delete pipeline_multiheadattention_qkv_cross_pack4to1;
-    pipeline_multiheadattention_qkv_cross_pack4to1 = 0;
+    for (int i = 0; i < 4; i++)
+    {
+        pipeline_multiheadattention_qk_cross[i].reset();
+        pipeline_multiheadattention_qkv_cross[i].reset();
+        pipeline_mha_kv[i].reset();
+    }
 
     if (qk_softmax)
     {
@@ -346,18 +342,6 @@ int MultiHeadAttention_vulkan::destroy_pipeline(const Option& opt)
         delete o_gemm;
         o_gemm = 0;
     }
-
-    delete pipeline_kvcache_copy;
-    pipeline_kvcache_copy = 0;
-
-    delete pipeline_kvcache_append;
-    pipeline_kvcache_append = 0;
-
-    delete pipeline_kvcache_qk;
-    pipeline_kvcache_qk = 0;
-
-    delete pipeline_kvcache_qkv;
-    pipeline_kvcache_qkv = 0;
 
     return 0;
 }
@@ -395,7 +379,9 @@ int MultiHeadAttention_vulkan::upload_model(VkTransfer& cmd, const Option& opt)
 
 int MultiHeadAttention_vulkan::create_or_grow_kvcache(const VkMat& cache, VkMat& new_cache, int new_seqlen, int num_kv_head, int head_dim, size_t elemsize, int elempack, VkCompute& cmd, const Option& opt) const
 {
-    if (!cache.empty() && new_seqlen <= cache.h)
+    const size_t kv_elemsize = elemsize > 0 ? elemsize : cache.elemsize;
+    const bool compatible = !cache.empty() && cache.w == head_dim && cache.c == num_kv_head && (elemsize == 0 || cache.elemsize == elemsize) && cache.elempack == elempack;
+    if (compatible && new_seqlen <= cache.h)
     {
         new_cache = cache;
         new_cache.h = new_seqlen;
@@ -403,7 +389,8 @@ int MultiHeadAttention_vulkan::create_or_grow_kvcache(const VkMat& cache, VkMat&
     }
 
     VkAllocator* allocator = opt.kvcache_vkallocator ? opt.kvcache_vkallocator : opt.blob_vkallocator;
-    if (opt.kvcache_vkallocator && !cache.empty() && cache.allocator == allocator)
+    const bool reuse_allocator = compatible && cache.allocator == allocator;
+    if (opt.kvcache_vkallocator && reuse_allocator)
     {
         const int capacity = (int)(cache.cstep / cache.w);
         if (new_seqlen <= capacity)
@@ -417,17 +404,21 @@ int MultiHeadAttention_vulkan::create_or_grow_kvcache(const VkMat& cache, VkMat&
     int capacity = new_seqlen > 0 ? new_seqlen : 1;
     if (opt.kvcache_vkallocator)
     {
-        const int current_capacity = cache.empty() ? 0 : (int)(cache.cstep / cache.w);
+        const int current_capacity = reuse_allocator ? (int)(cache.cstep / cache.w) : 0;
         capacity = kvcache_capacity(current_capacity, new_seqlen, opt.kvcache_max_seqlen_hint);
     }
 
     VkMat m;
-    m.create(head_dim, capacity, num_kv_head, elemsize, elempack, allocator);
+    m.create(head_dim, capacity, num_kv_head, kv_elemsize, elempack, allocator);
     if (m.empty())
         return -100;
 
-    if (!cache.empty())
+    if (compatible && !cache.empty())
     {
+        const Pipeline* pipeline_copy = pipeline_mha_kv[0].get();
+        if (!pipeline_copy)
+            return -1;
+
         std::vector<VkMat> bindings(2);
         bindings[0] = cache;
         bindings[1] = m;
@@ -435,10 +426,14 @@ int MultiHeadAttention_vulkan::create_or_grow_kvcache(const VkMat& cache, VkMat&
         std::vector<vk_constant_type> constants(4);
         constants[0].i = cache.w;
         constants[1].i = cache.h;
-        constants[2].i = cache.cstep;
-        constants[3].i = m.cstep;
+        constants[2].i = (int)cache.cstep;
+        constants[3].i = (int)m.cstep;
 
-        cmd.record_pipeline(pipeline_kvcache_copy, bindings, constants, cache);
+        VkMat dispatcher;
+        dispatcher.w = (cache.w * cache.h) / 4 + 1;
+        dispatcher.h = 1;
+        dispatcher.c = cache.c;
+        cmd.record_pipeline(pipeline_copy, bindings, constants, dispatcher);
     }
 
     m.h = new_seqlen;
@@ -538,26 +533,31 @@ int MultiHeadAttention_vulkan::forward(const std::vector<VkMat>& bottom_blobs, s
 
         if (append_seqlen > 0)
         {
-            VkMat dispatcher;
-            dispatcher.w = embed_dim_per_head;
-            dispatcher.h = append_seqlen;
-            dispatcher.c = num_heads;
+            const Pipeline* pipeline_append = pipeline_mha_kv[1].get();
+            if (!pipeline_append)
+                return -1;
 
-            std::vector<vk_constant_type> constants(4);
-            constants[0].i = append_seqlen;
-            constants[1].i = embed_dim_per_head;
-            constants[2].i = cached_xk_blob.cstep;
-            constants[3].i = past_seqlen;
+            const bool vec4_ok = use_mha_kvcache_opt && embed_dim_per_head % 4 == 0 && current_key.w == embed_dim;
+            std::vector<vk_constant_type> constants(7);
+            constants[0].i = embed_dim_per_head;
+            constants[1].i = embed_dim;
+            constants[2].i = append_seqlen;
+            constants[3].i = (int)cached_xk_blob.cstep;
+            constants[4].i = (int)cached_xv_blob.cstep;
+            constants[5].i = past_seqlen;
+            constants[6].i = vec4_ok ? 1 : 0;
 
-            std::vector<VkMat> bindings(2);
+            std::vector<VkMat> bindings(4);
             bindings[0] = current_key;
             bindings[1] = cached_xk_blob;
-            cmd.record_pipeline(pipeline_kvcache_append, bindings, constants, dispatcher);
+            bindings[2] = current_value;
+            bindings[3] = cached_xv_blob;
 
-            constants[2].i = cached_xv_blob.cstep;
-            bindings[0] = current_value;
-            bindings[1] = cached_xv_blob;
-            cmd.record_pipeline(pipeline_kvcache_append, bindings, constants, dispatcher);
+            VkMat dispatcher;
+            dispatcher.w = vec4_ok ? embed_dim_per_head / 4 : embed_dim_per_head;
+            dispatcher.h = append_seqlen;
+            dispatcher.c = num_heads;
+            cmd.record_pipeline(pipeline_append, bindings, constants, dispatcher);
         }
     }
     else
@@ -584,27 +584,32 @@ int MultiHeadAttention_vulkan::forward(const std::vector<VkMat>& bottom_blobs, s
         if (qk_cross.empty())
             return -100;
 
+        const Pipeline* pipeline_kv_qk = pipeline_mha_kv[2].get();
+        if (!pipeline_kv_qk)
+            return -1;
+
         std::vector<VkMat> bindings(4);
         bindings[0] = q_affine;
         bindings[1] = cached_xk_blob;
         bindings[2] = qk_cross;
         bindings[3] = attn_mask_blob_unpacked;
 
-        std::vector<vk_constant_type> constants(7);
+        std::vector<vk_constant_type> constants(8);
         constants[0].i = src_seqlen;
         constants[1].i = dst_seqlen;
         constants[2].i = embed_dim_per_head;
         constants[3].i = num_heads;
-        constants[4].i = cached_xk_blob.cstep;
+        constants[4].i = (int)cached_xk_blob.cstep;
         constants[5].i = attn_mask_blob_unpacked.dims;
         // zero channel stride broadcasts the mask across heads
         constants[6].i = attn_mask_blob_unpacked.dims == 3 && attn_mask_blob_unpacked.c == 1 ? 0 : attn_mask_blob_unpacked.cstep;
+        constants[7].i = (embed_dim_per_head % 4 == 0 && src_seqlen == 1) ? 1 : 0;
 
         VkMat dispatcher;
         dispatcher.w = dst_seqlen;
         dispatcher.h = src_seqlen;
         dispatcher.c = num_heads;
-        cmd.record_pipeline(pipeline_kvcache_qk, bindings, constants, dispatcher);
+        cmd.record_pipeline(pipeline_kv_qk, bindings, constants, dispatcher);
     }
     else
     {
@@ -615,7 +620,6 @@ int MultiHeadAttention_vulkan::forward(const std::vector<VkMat>& bottom_blobs, s
 
         int K_elempack = K % 4 == 0 ? 4 : 1;
         int M_elempack = M % 4 == 0 ? 4 : 1;
-        int MB_elempack = (M * B) % 4 == 0 ? 4 : 1;
         size_t M_elemsize = q_affine.elemsize / q_affine.elempack * M_elempack;
 
         if (K_elempack < q_affine.elempack)
@@ -645,7 +649,7 @@ int MultiHeadAttention_vulkan::forward(const std::vector<VkMat>& bottom_blobs, s
             vkdev->convert_packing(attn_mask_blob, attn_mask_blob_unpacked, M_elempack, cmd, opt);
         }
 
-        qk_cross.create(N, M / M_elempack * B, M_elemsize, M_elempack, opt.blob_vkallocator);
+        qk_cross.create(N, M / M_elempack * B, M_elemsize, M_elempack, opt.workspace_vkallocator);
         if (qk_cross.empty())
             return -100;
 
@@ -669,32 +673,17 @@ int MultiHeadAttention_vulkan::forward(const std::vector<VkMat>& bottom_blobs, s
         dispatcher.h = M / M_elempack;
         dispatcher.c = B;
 
-        const Pipeline* pipeline = 0;
-        if (K_elempack == 1 && M_elempack == 1)
-        {
-            pipeline = pipeline_multiheadattention_qk_cross;
-        }
-        if (K_elempack == 1 && M_elempack == 4)
-        {
-            pipeline = pipeline_multiheadattention_qk_cross_pack1to4;
-        }
-        if (K_elempack == 4 && M_elempack == 1)
-        {
-            pipeline = pipeline_multiheadattention_qk_cross_pack4to1;
-        }
-        if (K_elempack == 4 && M_elempack == 4)
-        {
-            pipeline = pipeline_multiheadattention_qk_cross_pack4;
-        }
+        // kind order: 0 pack1->pack1, 1 pack4->pack4, 2 pack1to4, 3 pack4to1
+        int qk_kind = 0;
+        if (K_elempack == 1 && M_elempack == 1) qk_kind = 0;
+        else if (K_elempack == 4 && M_elempack == 4) qk_kind = 1;
+        else if (K_elempack == 1 && M_elempack == 4) qk_kind = 2;
+        else qk_kind = 3;
 
+        const Pipeline* pipeline = pipeline_multiheadattention_qk_cross[qk_kind].get();
+        if (!pipeline)
+            return -1;
         cmd.record_pipeline(pipeline, bindings, constants, dispatcher);
-
-        if (MB_elempack > M_elempack)
-        {
-            VkMat tmp;
-            vkdev->convert_packing(qk_cross, tmp, MB_elempack, cmd, opt);
-            qk_cross = tmp;
-        }
     }
 
     q_affine.release();
@@ -733,6 +722,10 @@ int MultiHeadAttention_vulkan::forward(const std::vector<VkMat>& bottom_blobs, s
         if (qkv_cross.empty())
             return -100;
 
+        const Pipeline* pipeline_kv_qkv = pipeline_mha_kv[3].get();
+        if (!pipeline_kv_qkv)
+            return -1;
+
         std::vector<VkMat> bindings(3);
         bindings[0] = qk_cross;
         bindings[1] = cached_xv_blob;
@@ -749,7 +742,7 @@ int MultiHeadAttention_vulkan::forward(const std::vector<VkMat>& bottom_blobs, s
         dispatcher.w = embed_dim_per_head;
         dispatcher.h = src_seqlen;
         dispatcher.c = num_heads;
-        cmd.record_pipeline(pipeline_kvcache_qkv, bindings, constants, dispatcher);
+        cmd.record_pipeline(pipeline_kv_qkv, bindings, constants, dispatcher);
     }
     else
     {
@@ -758,17 +751,10 @@ int MultiHeadAttention_vulkan::forward(const std::vector<VkMat>& bottom_blobs, s
         int K = v_affine.w;
         int B = num_heads;
 
-        int M_elempack = M % 4 == 0 ? 4 : 1;
+        int M_elempack = qk_cross.elempack;
         int N_elempack = N % 4 == 0 ? 4 : 1;
         int NB_elempack = (N * B) % 4 == 0 ? 4 : 1;
         size_t N_elemsize = v_affine.elemsize / v_affine.elempack * N_elempack;
-
-        if (M_elempack < qk_cross.elempack)
-        {
-            VkMat tmp;
-            vkdev->convert_packing(qk_cross, tmp, M_elempack, cmd, opt);
-            qk_cross = tmp;
-        }
 
         if (N_elempack < v_affine.elempack)
         {
@@ -777,7 +763,7 @@ int MultiHeadAttention_vulkan::forward(const std::vector<VkMat>& bottom_blobs, s
             v_affine = tmp;
         }
 
-        qkv_cross.create(M, N / N_elempack * B, N_elemsize, N_elempack, opt.blob_vkallocator);
+        qkv_cross.create(M, N / N_elempack * B, N_elemsize, N_elempack, opt.workspace_vkallocator);
         if (qkv_cross.empty())
             return -100;
 
@@ -797,24 +783,16 @@ int MultiHeadAttention_vulkan::forward(const std::vector<VkMat>& bottom_blobs, s
         dispatcher.h = M / M_elempack;
         dispatcher.c = B;
 
-        const Pipeline* pipeline = 0;
-        if (M_elempack == 1 && N_elempack == 1)
-        {
-            pipeline = pipeline_multiheadattention_qkv_cross;
-        }
-        if (M_elempack == 1 && N_elempack == 4)
-        {
-            pipeline = pipeline_multiheadattention_qkv_cross_pack1to4;
-        }
-        if (M_elempack == 4 && N_elempack == 1)
-        {
-            pipeline = pipeline_multiheadattention_qkv_cross_pack4to1;
-        }
-        if (M_elempack == 4 && N_elempack == 4)
-        {
-            pipeline = pipeline_multiheadattention_qkv_cross_pack4;
-        }
+        // kind order: 0 pack1->pack1, 1 pack4->pack4, 2 pack1to4, 3 pack4to1
+        int qkv_kind = 0;
+        if (M_elempack == 1 && N_elempack == 1) qkv_kind = 0;
+        else if (M_elempack == 4 && N_elempack == 4) qkv_kind = 1;
+        else if (M_elempack == 1 && N_elempack == 4) qkv_kind = 2;
+        else qkv_kind = 3;
 
+        const Pipeline* pipeline = pipeline_multiheadattention_qkv_cross[qkv_kind].get();
+        if (!pipeline)
+            return -1;
         cmd.record_pipeline(pipeline, bindings, constants, dispatcher);
 
         if (NB_elempack > N_elempack)

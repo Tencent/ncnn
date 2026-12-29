@@ -6,7 +6,9 @@
 layout(constant_id = 0) const int attn_mask = 0;
 
 layout(binding = 0) readonly buffer q_blob { sfp q_blob_data[]; };
+layout(binding = 0) readonly buffer q_blob_v4 { sfpvec4 q_blob_v4_data[]; };
 layout(binding = 1) readonly buffer k_blob { sfp k_blob_data[]; };
+layout(binding = 1) readonly buffer k_blob_v4 { sfpvec4 k_blob_v4_data[]; };
 layout(binding = 2) writeonly buffer qk_blob { sfp qk_blob_data[]; };
 layout(binding = 3) readonly buffer mask_blob { sfp mask_blob_data[]; };
 
@@ -19,6 +21,7 @@ layout(push_constant) uniform parameter
     int cache_cstep;
     int mask_dims;
     int mask_cstep;
+    int qk_vec4;
 } p;
 
 void main()
@@ -35,6 +38,19 @@ void main()
     {
         const int mask_head = p.mask_dims == 3 ? z : 0;
         sum = buffer_ld1(mask_blob_data, mask_head * p.mask_cstep + y * p.dst_seqlen + x);
+    }
+
+    if (p.qk_vec4 != 0)
+    {
+        // head_dim % 4 == 0 and src_seqlen == 1: both q and k are contiguous vectors in d
+        const int qb4 = (z * p.head_dim) / 4;
+        const int kb4 = (z * p.cache_cstep + x * p.head_dim) / 4;
+        for (int d4 = 0; d4 < p.head_dim / 4; d4++)
+            sum += dot(buffer_ld4(q_blob_v4_data, qb4 + d4), buffer_ld4(k_blob_v4_data, kb4 + d4));
+
+        const int out_v = (z * p.src_seqlen + y) * p.dst_seqlen + x;
+        buffer_st1(qk_blob_data, out_v, sum);
+        return;
     }
 
     for (int d = 0; d < p.head_dim; d++)

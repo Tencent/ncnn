@@ -3,6 +3,11 @@
 
 #version 450
 
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
+
 layout(constant_id = 0) const int local_size_x = 64;
 layout(constant_id = 1) const int stage = 0;
 
@@ -29,11 +34,32 @@ layout(push_constant) uniform parameter
 } p;
 
 shared float shared_values[local_size_x];
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+shared float shared_sum_values[local_size_x];
+#endif
 
 float workgroup_max(float v, int tid, int width)
 {
     if (width == local_size_x)
         return v;
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    if (width == 1)
+    {
+        v = subgroupMax(v);
+        if (gl_NumSubgroups == 1)
+            return v;
+
+        if (subgroupElect())
+            shared_values[gl_SubgroupID] = v;
+        barrier();
+
+        v = FLT_LOWEST;
+        for (uint i = 0; i < gl_NumSubgroups; i++)
+            v = max(v, shared_values[i]);
+        return v;
+    }
+#endif
 
     shared_values[tid] = v;
     barrier();
@@ -52,6 +78,24 @@ float workgroup_sum(float v, int tid, int width)
 {
     if (width == local_size_x)
         return v;
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    if (width == 1)
+    {
+        v = subgroupAdd(v);
+        if (gl_NumSubgroups == 1)
+            return v;
+
+        if (subgroupElect())
+            shared_sum_values[gl_SubgroupID] = v;
+        barrier();
+
+        v = 0.f;
+        for (uint i = 0; i < gl_NumSubgroups; i++)
+            v += shared_sum_values[i];
+        return v;
+    }
+#endif
 
     shared_values[tid] = v;
     barrier();

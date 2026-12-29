@@ -3,8 +3,10 @@
 
 #version 450
 
-layout(binding = 0) readonly buffer cache_blob { sfp cache_blob_data[]; };
-layout(binding = 1) writeonly buffer new_cache_blob { sfp new_cache_blob_data[]; };
+layout(binding = 0) readonly buffer cache_blob { sfpvec4 cache_blob_data[]; };
+layout(binding = 0) readonly buffer cache_blob_scalar { sfp cache_blob_scalar_data[]; };
+layout(binding = 1) writeonly buffer new_cache_blob { sfpvec4 new_cache_blob_data[]; };
+layout(binding = 1) writeonly buffer new_cache_blob_scalar { sfp new_cache_blob_scalar_data[]; };
 
 layout(push_constant) uniform parameter
 {
@@ -16,14 +18,26 @@ layout(push_constant) uniform parameter
 
 void main()
 {
-    const int x = int(gl_GlobalInvocationID.x);
-    const int y = int(gl_GlobalInvocationID.y);
+    const int gx = int(gl_GlobalInvocationID.x);
     const int z = int(gl_GlobalInvocationID.z);
 
-    if (x >= p.w || y >= p.h)
+    const int full_words = (p.w * p.h) / 4;
+    if (gx > full_words)
         return;
 
-    const int src_index = z * p.cache_cstep + y * p.w + x;
-    const int dst_index = z * p.new_cache_cstep + y * p.w + x;
-    buffer_cp1(new_cache_blob_data, dst_index, cache_blob_data, src_index);
+    if (gx < full_words)
+    {
+        const int src = z * (p.cache_cstep / 4) + gx;
+        const int dst = z * (p.new_cache_cstep / 4) + gx;
+        buffer_cp4(new_cache_blob_data, dst, cache_blob_data, src);
+        return;
+    }
+
+    const int rem = p.w * p.h - full_words * 4;
+    for (int j = 0; j < rem; j++)
+    {
+        const int src_elem = z * p.cache_cstep + full_words * 4 + j;
+        const int dst_elem = z * p.new_cache_cstep + full_words * 4 + j;
+        buffer_cp1(new_cache_blob_scalar_data, dst_elem, cache_blob_scalar_data, src_elem);
+    }
 }

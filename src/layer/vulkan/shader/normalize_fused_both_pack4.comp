@@ -1,0 +1,135 @@
+#version 450
+
+#extension GL_EXT_control_flow_attributes : require
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
+
+layout(constant_id = 0) const int local_size_x = 128;
+layout(constant_id = 1) const float eps = 0.0001f;
+layout(constant_id = 2) const int eps_mode = 0;
+layout(constant_id = 3) const int channel_shared = 0;
+layout(constant_id = 4) const int scale_term = 0;
+layout(constant_id = 5) const float channel_shared_scale = 1.f;
+
+layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
+layout(binding = 1) buffer partial_blob { float partial_data[]; };
+layout(binding = 2) readonly buffer scale_blob { sfpvec4 scale_blob_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int size;
+    int cstep;
+    int c;
+    int splits;
+    int stage;
+} p;
+
+shared vec4 sums[local_size_x];
+
+vec4 workgroup_sum4(vec4 v, int tid)
+{
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    v = subgroupAdd(v);
+    if (gl_NumSubgroups == 1)
+        return v;
+    if (subgroupElect())
+        sums[gl_SubgroupID] = v;
+    barrier();
+    v = vec4(0.f);
+    for (uint i = 0; i < gl_NumSubgroups; i++)
+        v += sums[i];
+    return v;
+#else
+    sums[tid] = v;
+    barrier();
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    {
+        if (tid < stride)
+            sums[tid] += sums[tid + stride];
+        barrier();
+    }
+    v = sums[0];
+    barrier();
+    return v;
+#endif
+}
+
+float eps_scale1(float sqsum)
+{
+    if (eps_mode == 0)
+        return 1.f / sqrt(sqsum + eps);
+    if (eps_mode == 1)
+        return 1.f / max(sqrt(sqsum), eps);
+    return 1.f / sqrt(max(sqsum, eps));
+}
+
+void main()
+{
+    const int tid = int(gl_LocalInvocationID.x);
+    const int s = int(gl_WorkGroupID.y);
+    const int z = int(gl_WorkGroupID.z);
+    if (s >= p.splits || z >= p.c)
+        return;
+
+    const int q = p.size / p.splits;
+    const int r = p.size % p.splits;
+    const int begin = s * q + min(s, r);
+    const int end = begin + q + (s < r ? 1 : 0);
+    const int base = z * p.cstep;
+
+    if (p.stage == 0)
+    {
+        vec4 sum4 = vec4(0.f);
+        for (int i = begin + tid; i < end; i += local_size_x)
+        {
+            const vec4 v = vec4(buffer_ld4(bottom_top_blob_data, base + i));
+            sum4 += v * v;
+        }
+        sum4 = workgroup_sum4(sum4, tid);
+        if (tid == 0)
+            partial_data[z * p.splits + s] = sum4.x + sum4.y + sum4.z + sum4.w;
+        return;
+    }
+
+    const int total_partials = p.c * p.splits;
+    float ssum = 0.f;
+    for (int k = tid; k < total_partials; k += local_size_x)
+        ssum += partial_data[k];
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    ssum = subgroupAdd(ssum);
+    if (gl_NumSubgroups > 1)
+    {
+        if (subgroupElect())
+            sums[gl_SubgroupID] = vec4(ssum, 0.f, 0.f, 0.f);
+        barrier();
+        ssum = 0.f;
+        for (uint i = 0; i < gl_NumSubgroups; i++)
+            ssum += sums[i].x;
+    }
+#else
+    sums[tid] = vec4(ssum, 0.f, 0.f, 0.f);
+    barrier();
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    {
+        if (tid < stride)
+            sums[tid].x += sums[tid + stride].x;
+        barrier();
+    }
+    ssum = sums[0].x;
+    barrier();
+#endif
+
+    float a = eps_scale1(ssum);
+    vec4 sc = vec4(a);
+    if (scale_term != 0)
+        sc *= channel_shared != 0 ? vec4(channel_shared_scale) : buffer_ld4(scale_blob_data, z);
+
+    for (int i = begin + tid; i < end; i += local_size_x)
+    {
+        const vec4 v = vec4(buffer_ld4(bottom_top_blob_data, base + i));
+        buffer_st4(bottom_top_blob_data, base + i, afpvec4(v * sc));
+    }
+}

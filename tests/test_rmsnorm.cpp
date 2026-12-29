@@ -145,7 +145,14 @@ static int test_rmsnorm_5()
            || test_rmsnorm(RandomMat(513, 3, 2, 4), 1539, 0.001f, 1)
            || test_rmsnorm(RandomMat(64, 65536, 1), 64, 0.001f, 1)
            || test_rmsnorm(RandomMat(64, 65537, 1), 64, 0.001f, 1)
-           || test_rmsnorm(RandomMat(16, 65537, 4), 16, 0.001f, 1);
+           || test_rmsnorm(RandomMat(16, 65537, 4), 16, 0.001f, 1)
+           || test_rmsnorm(RandomMat(8192), 8192, 0.001f, 1)
+           || test_rmsnorm(RandomMat(2048, 3, 4), 2048, 0.001f, 1)
+           || test_rmsnorm(RandomMat(4096, 3, 4), 4096, 0.001f, 1)
+           || test_rmsnorm(RandomMat(8192, 3, 4), 8192, 0.001f, 1)
+           // more than 64 tiles (64 * 1024 = 65536) uses the 3-stage merge + apply reduce path
+           || test_rmsnorm(RandomMat(70000), 70000, 0.001f, 1)
+           || test_rmsnorm(RandomMat(70000, 2, 4), 70000, 0.001f, 1);
 }
 
 #if NCNN_VULKAN
@@ -354,6 +361,57 @@ static int test_rmsnorm_gpu_tiles()
     return 0;
 }
 
+static int test_rmsnorm_gpu_pack4()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    const ncnn::GpuInfo& info = ncnn::get_gpu_info();
+    const int subgroup_size = (int)info.subgroup_size();
+    const int wave = (int)info.min_subgroup_size();
+    if (wave < 4)
+        return 0;
+
+    const int threads = info.prefer_shader_local_memory() ? 128 : std::max(64, std::min(128, subgroup_size));
+    const int tile_size = threads * 8;
+    // dims3 with c % 4 == 0 packs to elempack=4; widths cover cache_k buckets and the 2-dispatch reduce tiles
+    const int reduce_width = wave * tile_size;
+    const int widths[] = {2048, 4096, reduce_width, reduce_width + 1};
+
+    ncnn::Option opt;
+    opt.num_threads = 1;
+    opt.use_packing_layout = true;
+    opt.use_subgroup_ops = false;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+
+    for (int affine = 0; affine < 2; affine++)
+    {
+        for (size_t i = 0; i < sizeof(widths) / sizeof(widths[0]); i++)
+        {
+            if (test_rmsnorm_gpu_opt(RandomMat(widths[i], 3, 4), widths[i], 0.001f, affine, opt) != 0)
+                return -1;
+        }
+    }
+
+    if (info.support_fp16_packed())
+    {
+        ncnn::Option opt_fp16 = opt;
+        opt_fp16.use_fp16_packed = true;
+        opt_fp16.use_subgroup_ops = info.support_subgroup_ops() != 0;
+        for (size_t i = 0; i < sizeof(widths) / sizeof(widths[0]); i++)
+        {
+            if (test_rmsnorm_gpu_opt(RandomMat(widths[i], 3, 4), widths[i], 0.001f, 1, opt_fp16) != 0)
+                return -1;
+        }
+    }
+
+    return 0;
+}
+
 #endif // NCNN_VULKAN
 
 int main()
@@ -372,6 +430,7 @@ int main()
            || test_rmsnorm_gpu_dynamic_rows()
            || test_rmsnorm_gpu_fp16a()
            || test_rmsnorm_gpu_tiles()
+           || test_rmsnorm_gpu_pack4()
 #endif // NCNN_VULKAN
            ;
 }

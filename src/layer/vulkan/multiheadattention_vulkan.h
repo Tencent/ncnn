@@ -5,6 +5,9 @@
 #define LAYER_MULTIHEADATTENTION_VULKAN_H
 
 #include "multiheadattention.h"
+#include "pipeline.h"
+
+#include <memory>
 
 namespace ncnn {
 
@@ -26,6 +29,8 @@ public:
 protected:
     int create_or_grow_kvcache(const VkMat& cache, VkMat& new_cache, int new_seqlen, int num_kv_head, int head_dim, size_t elemsize, int elempack, VkCompute& cmd, const Option& opt) const;
 
+    bool use_mha_kvcache_opt;
+
 public:
     Layer* q_gemm;
     Layer* k_gemm;
@@ -34,20 +39,12 @@ public:
 
     Layer* qk_softmax;
 
-    Pipeline* pipeline_multiheadattention_qk_cross;
-    Pipeline* pipeline_multiheadattention_qk_cross_pack4;
-    Pipeline* pipeline_multiheadattention_qk_cross_pack1to4;
-    Pipeline* pipeline_multiheadattention_qk_cross_pack4to1;
+    // [0] pack1->pack1, [1] pack4->pack4, [2] pack1to4, [3] pack4to1
+    std::unique_ptr<Pipeline> pipeline_multiheadattention_qk_cross[4];
+    std::unique_ptr<Pipeline> pipeline_multiheadattention_qkv_cross[4];
 
-    Pipeline* pipeline_multiheadattention_qkv_cross;
-    Pipeline* pipeline_multiheadattention_qkv_cross_pack4;
-    Pipeline* pipeline_multiheadattention_qkv_cross_pack1to4;
-    Pipeline* pipeline_multiheadattention_qkv_cross_pack4to1;
-
-    Pipeline* pipeline_kvcache_copy;
-    Pipeline* pipeline_kvcache_append;
-    Pipeline* pipeline_kvcache_qk;
-    Pipeline* pipeline_kvcache_qkv;
+    // [0] copy, [1] append (fused K+V), [2] qk, [3] qkv
+    std::unique_ptr<Pipeline> pipeline_mha_kv[4];
 };
 
 } // namespace ncnn

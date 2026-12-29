@@ -6,6 +6,9 @@
 #include "layer_shader_type.h"
 #include "layer_type.h"
 
+#include <limits.h>
+#include <stdint.h>
+
 namespace ncnn {
 
 SDPA_vulkan::SDPA_vulkan()
@@ -58,6 +61,8 @@ int SDPA_vulkan::load_param(const ParamDict& pd)
 
 int SDPA_vulkan::create_pipeline(const Option& opt)
 {
+    const bool use_sdpa_splitkv = resolve_vulkan_variant_mode(opt.use_vulkan_tiled_decode, "NCNN_VULKAN_ENABLE_SDPA_SPLITKV", "NCNN_VULKAN_DISABLE_SDPA_SPLITKV");
+
     Option opt_cm = opt;
     bool use_qcom_cooperative_matrix = false;
 
@@ -454,12 +459,62 @@ int SDPA_vulkan::create_pipeline(const Option& opt)
     {
         std::vector<vk_specialization_type> specializations;
         pipeline_kvcache_copy = new Pipeline(vkdev);
-        pipeline_kvcache_copy->set_local_size_xyz(8, 8, 1);
+        pipeline_kvcache_copy->set_local_size_xyz(64, 1, 1);
         pipeline_kvcache_copy->create(LayerShaderType::sdpa_kvcache_copy, opt, specializations);
 
         pipeline_kvcache_append = new Pipeline(vkdev);
         pipeline_kvcache_append->set_local_size_xyz(8, 8, 1);
         pipeline_kvcache_append->create(LayerShaderType::sdpa_kvcache_append, opt, specializations);
+
+        if (use_sdpa_splitkv)
+        {
+            pipeline_kvcache_append_kv.reset(new Pipeline(vkdev));
+            pipeline_kvcache_append_kv->set_local_size_xyz(64, 1, 1);
+            if (pipeline_kvcache_append_kv->create(LayerShaderType::sdpa_kvcache_append_kv, opt, specializations) != 0)
+                pipeline_kvcache_append_kv.reset();
+        }
+        else
+        {
+            pipeline_kvcache_append_kv.reset();
+        }
+    }
+
+    // split-KV flash decoding for single-token decode (stage 0: partial, stage 1: merge)
+    pipeline_sdpa_decode[0].reset();
+    pipeline_sdpa_decode[1].reset();
+    if (use_sdpa_splitkv && opt.use_subgroup_ops)
+    {
+        const int subgroup_size = vkdev->info.subgroup_size();
+        const uint32_t support_subgroup_ops = vkdev->info.support_subgroup_ops();
+        const uint32_t required_subgroup_ops = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+        if (subgroup_size >= 4 && subgroup_size <= 128
+                && (support_subgroup_ops & required_subgroup_ops) == required_subgroup_ops)
+        {
+            Option opt_sg = opt;
+            opt_sg.use_subgroup_ops = true;
+
+            for (int stage = 0; stage < 2; stage++)
+            {
+                std::unique_ptr<Pipeline> pipeline(new Pipeline(vkdev));
+                pipeline->set_subgroup_size(subgroup_size);
+                pipeline->set_local_size_xyz(subgroup_size, 1, 1);
+
+                std::vector<vk_specialization_type> specializations(3);
+                specializations[0].i = attn_mask;
+                specializations[1].i = stage;
+                specializations[2].i = (int)pipeline->local_size_x();
+
+                int ret = pipeline->create(LayerShaderType::sdpa_decode, opt_sg, specializations);
+                if (ret != 0)
+                {
+                    pipeline_sdpa_decode[0].reset();
+                    pipeline_sdpa_decode[1].reset();
+                    break;
+                }
+
+                pipeline_sdpa_decode[stage] = std::move(pipeline);
+            }
+        }
     }
 
     return 0;
@@ -478,6 +533,11 @@ int SDPA_vulkan::destroy_pipeline(const Option& opt)
 
     delete pipeline_kvcache_append;
     pipeline_kvcache_append = 0;
+
+    pipeline_kvcache_append_kv.reset();
+
+    pipeline_sdpa_decode[0].reset();
+    pipeline_sdpa_decode[1].reset();
 
     for (int i = 0; i < 8; i++)
     {
@@ -516,7 +576,9 @@ int SDPA_vulkan::destroy_pipeline(const Option& opt)
 
 int SDPA_vulkan::create_or_grow_kvcache(const VkMat& cache, VkMat& new_cache, int new_seqlen, int num_kv_head, int head_dim, size_t elemsize, int elempack, VkCompute& cmd, const Option& opt) const
 {
-    if (!cache.empty() && new_seqlen <= cache.h)
+    const size_t kv_elemsize = elemsize > 0 ? elemsize : cache.elemsize;
+    const bool compatible = !cache.empty() && cache.w == head_dim && cache.c == num_kv_head && (elemsize == 0 || cache.elemsize == elemsize) && cache.elempack == elempack;
+    if (compatible && new_seqlen <= cache.h)
     {
         new_cache = cache;
         new_cache.h = new_seqlen;
@@ -524,7 +586,8 @@ int SDPA_vulkan::create_or_grow_kvcache(const VkMat& cache, VkMat& new_cache, in
     }
 
     VkAllocator* allocator = opt.kvcache_vkallocator ? opt.kvcache_vkallocator : opt.blob_vkallocator;
-    if (opt.kvcache_vkallocator && !cache.empty() && cache.allocator == allocator)
+    const bool reuse_allocator = compatible && cache.allocator == allocator;
+    if (opt.kvcache_vkallocator && reuse_allocator)
     {
         const int capacity = (int)(cache.cstep / cache.w);
         if (new_seqlen <= capacity)
@@ -538,16 +601,16 @@ int SDPA_vulkan::create_or_grow_kvcache(const VkMat& cache, VkMat& new_cache, in
     int capacity = new_seqlen > 0 ? new_seqlen : 1;
     if (opt.kvcache_vkallocator)
     {
-        const int current_capacity = cache.empty() ? 0 : (int)(cache.cstep / cache.w);
+        const int current_capacity = reuse_allocator ? (int)(cache.cstep / cache.w) : 0;
         capacity = kvcache_capacity(current_capacity, new_seqlen, opt.kvcache_max_seqlen_hint);
     }
 
     VkMat m;
-    m.create(head_dim, capacity, num_kv_head, elemsize, elempack, allocator);
+    m.create(head_dim, capacity, num_kv_head, kv_elemsize, elempack, allocator);
     if (m.empty())
         return -100;
 
-    if (!cache.empty())
+    if (compatible && !cache.empty())
     {
         std::vector<VkMat> bindings(2);
         bindings[0] = cache;
@@ -556,10 +619,16 @@ int SDPA_vulkan::create_or_grow_kvcache(const VkMat& cache, VkMat& new_cache, in
         std::vector<vk_constant_type> constants(4);
         constants[0].i = cache.w;
         constants[1].i = cache.h;
-        constants[2].i = cache.cstep;
-        constants[3].i = m.cstep;
+        constants[2].i = (int)cache.cstep;
+        constants[3].i = (int)m.cstep;
 
-        cmd.record_pipeline(pipeline_kvcache_copy, bindings, constants, cache);
+        VkMat dispatcher;
+        const int full_words = (cache.w * cache.h) / 4;
+        dispatcher.w = full_words + 1;
+        dispatcher.h = 1;
+        dispatcher.c = cache.c;
+
+        cmd.record_pipeline(pipeline_kvcache_copy, bindings, constants, dispatcher);
     }
 
     m.h = new_seqlen;
@@ -611,34 +680,151 @@ int SDPA_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkM
         if (retv != 0)
             return retv;
 
-        std::vector<VkMat> key_bindings(2);
-        key_bindings[0] = cur_key;
-        key_bindings[1] = cached_key;
-        std::vector<vk_constant_type> key_constants(6);
-        key_constants[0].i = embed_dim;
-        key_constants[1].i = cur_key.h;
-        key_constants[2].i = cur_key.cstep;
-        key_constants[3].i = cached_key.w;
-        key_constants[4].i = cached_key.cstep;
-        key_constants[5].i = past_seqlen;
-        cmd.record_pipeline(pipeline_kvcache_append, key_bindings, key_constants, cur_key);
+        if (embed_dim % 4 == 0 && out_embed_dim % 4 == 0
+                && cur_key.elempack == 1 && cur_value.elempack == 1
+                && cur_key.h == cur_value.h && cur_value.c == num_group
+                && cached_key.w == embed_dim && cached_value.w == out_embed_dim
+                && pipeline_kvcache_append_kv)
+        {
+            std::vector<VkMat> kv_bindings(4);
+            kv_bindings[0] = cur_key;
+            kv_bindings[1] = cached_key;
+            kv_bindings[2] = cur_value;
+            kv_bindings[3] = cached_value;
 
-        std::vector<VkMat> value_bindings(2);
-        value_bindings[0] = cur_value;
-        value_bindings[1] = cached_value;
-        std::vector<vk_constant_type> value_constants(6);
-        value_constants[0].i = out_embed_dim;
-        value_constants[1].i = cur_value.h;
-        value_constants[2].i = cur_value.cstep;
-        value_constants[3].i = cached_value.w;
-        value_constants[4].i = cached_value.cstep;
-        value_constants[5].i = past_seqlen;
-        cmd.record_pipeline(pipeline_kvcache_append, value_bindings, value_constants, cur_value);
+            std::vector<vk_constant_type> kv_constants(8);
+            kv_constants[0].i = embed_dim;
+            kv_constants[1].i = out_embed_dim;
+            kv_constants[2].i = cur_key.h;
+            kv_constants[3].i = (int)cur_key.cstep;
+            kv_constants[4].i = (int)cur_value.cstep;
+            kv_constants[5].i = (int)cached_key.cstep;
+            kv_constants[6].i = (int)cached_value.cstep;
+            kv_constants[7].i = past_seqlen;
+
+            VkMat kv_dispatcher;
+            kv_dispatcher.w = std::max(embed_dim, out_embed_dim) / 4;
+            kv_dispatcher.h = cur_key.h;
+            kv_dispatcher.c = num_group;
+
+            cmd.record_pipeline(pipeline_kvcache_append_kv.get(), kv_bindings, kv_constants, kv_dispatcher);
+        }
+        else
+        {
+            std::vector<VkMat> key_bindings(2);
+            key_bindings[0] = cur_key;
+            key_bindings[1] = cached_key;
+            std::vector<vk_constant_type> key_constants(6);
+            key_constants[0].i = embed_dim;
+            key_constants[1].i = cur_key.h;
+            key_constants[2].i = cur_key.cstep;
+            key_constants[3].i = cached_key.w;
+            key_constants[4].i = cached_key.cstep;
+            key_constants[5].i = past_seqlen;
+            cmd.record_pipeline(pipeline_kvcache_append, key_bindings, key_constants, cur_key);
+
+            std::vector<VkMat> value_bindings(2);
+            value_bindings[0] = cur_value;
+            value_bindings[1] = cached_value;
+            std::vector<vk_constant_type> value_constants(6);
+            value_constants[0].i = out_embed_dim;
+            value_constants[1].i = cur_value.h;
+            value_constants[2].i = cur_value.cstep;
+            value_constants[3].i = cached_value.w;
+            value_constants[4].i = cached_value.cstep;
+            value_constants[5].i = past_seqlen;
+            cmd.record_pipeline(pipeline_kvcache_append, value_bindings, value_constants, cur_value);
+        }
 
         key = cached_key;
         value = cached_value;
     }
     const int num_heads_per_group = num_heads / num_group;
+
+    // split-KV flash decoding for single-token decode
+    const bool prefer_shader_local_memory = vkdev->info.prefer_shader_local_memory();
+    const int subgroup_size = vkdev->info.subgroup_size();
+    // on wave64 devices without a shader-local-memory preference, the vec4 per-lane
+    // decode layout covers only 4 * subgroup_size elements per wave; require head_dim
+    // to fill the subgroup so lanes are not left idle
+    const bool decode_head_dim_ok = prefer_shader_local_memory || subgroup_size <= 32 || embed_dim >= 4 * subgroup_size;
+    const int min_kv_for_splitk = prefer_shader_local_memory ? 512 : (num_heads >= 16 ? 512 : 4096);
+
+    if (pipeline_sdpa_decode[0] && pipeline_sdpa_decode[1]
+            && opt.use_subgroup_ops
+            && src_seqlen == 1
+            && dst_seqlen >= min_kv_for_splitk
+            && decode_head_dim_ok
+            && query.elempack == 1 && key.elempack == 1 && value.elempack == 1)
+    {
+        const int ls = (int)pipeline_sdpa_decode[0]->local_size_x();
+        const int q_chunks = (embed_dim + ls * 4 - 1) / (ls * 4);
+        const int o_chunks = (out_embed_dim + ls * 4 - 1) / (ls * 4);
+        if (q_chunks >= 1 && q_chunks <= 8 && o_chunks >= 1 && o_chunks <= 8
+                && num_heads > 0 && num_heads <= INT_MAX / 64)
+        {
+            const int split_budget = prefer_shader_local_memory ? 512 : 128;
+            int target_splits = std::max(1, split_budget / std::max(1, num_heads));
+            int max_splits_by_len = dst_seqlen / 64;
+            int split_count = std::min(target_splits, max_splits_by_len);
+            split_count = std::max(1, std::min(64, split_count));
+            const int split_len = (dst_seqlen + split_count - 1) / split_count;
+
+            const int64_t ml_total = (int64_t)num_heads * split_count * 2;
+            const int64_t o_total = (int64_t)num_heads * split_count * out_embed_dim;
+            if (ml_total <= INT_MAX && o_total <= INT_MAX)
+            {
+                VkMat partial_ml;
+                VkMat partial_o;
+                partial_ml.create((int)ml_total, 4u, 1, opt.workspace_vkallocator);
+                partial_o.create((int)o_total, 4u, 1, opt.workspace_vkallocator);
+                if (partial_ml.empty() || partial_o.empty())
+                    return -100;
+
+                VkMat& top_blob = top_blobs[0];
+                top_blob.create(out_embed_dim, src_seqlen, num_heads, elemsize, opt.blob_vkallocator);
+                if (top_blob.empty())
+                    return -100;
+
+                std::vector<VkMat> bindings(7);
+                bindings[0] = query;
+                bindings[1] = key;
+                bindings[2] = value;
+                bindings[3] = top_blob;
+                bindings[4] = partial_ml;
+                bindings[5] = partial_o;
+                bindings[6] = attn_mask_blob;
+
+                std::vector<vk_constant_type> constants(14);
+                constants[0].f = _scale;
+                constants[1].i = dst_seqlen;
+                constants[2].i = embed_dim;
+                constants[3].i = out_embed_dim;
+                constants[4].i = num_heads;
+                constants[5].i = attn_mask_dims;
+                constants[6].i = num_heads_per_group;
+                constants[7].i = (int)query.cstep;
+                constants[8].i = (int)key.cstep;
+                constants[9].i = (int)value.cstep;
+                constants[10].i = (int)top_blob.cstep;
+                constants[11].i = (int)attn_mask_blob.cstep;
+                constants[12].i = split_len;
+                constants[13].i = split_count;
+
+                VkMat dispatcher;
+                dispatcher.w = split_count * ls;
+                dispatcher.h = 1;
+                dispatcher.c = num_heads;
+                cmd.record_pipeline(pipeline_sdpa_decode[0].get(), bindings, constants, dispatcher);
+
+                dispatcher.w = ls;
+                dispatcher.h = 1;
+                dispatcher.c = num_heads;
+                cmd.record_pipeline(pipeline_sdpa_decode[1].get(), bindings, constants, dispatcher);
+                return 0;
+            }
+        }
+    }
 
     if (use_flash_attention && embed_dim % 8 == 0 && out_embed_dim % 8 == 0 && out_embed_dim <= FA_coopmat_N * 8)
     {

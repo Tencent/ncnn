@@ -60,10 +60,13 @@ Softmax_vulkan::Softmax_vulkan()
         pipeline_softmax_strided_pack4[i][1] = 0;
         pipeline_softmax_strided_pack4[i][2] = 0;
     }
+    use_softmax_tiled_opt = false;
 }
 
 int Softmax_vulkan::create_pipeline(const Option& opt)
 {
+    use_softmax_tiled_opt = resolve_vulkan_variant_mode(opt.use_vulkan_tiled_decode, "NCNN_VULKAN_ENABLE_SOFTMAX_TILED", "NCNN_VULKAN_DISABLE_SOFTMAX_TILED");
+
     // a positive axis can be innermost for one rank and strided for another
     if (axis >= -1)
     {
@@ -98,10 +101,10 @@ int Softmax_vulkan::create_pipeline(const Option& opt)
     }
 
     const bool packed_words = softmax_packed_words(opt, vkdev->info);
+    const bool packed_strides = packed_words && axis != -1;
     const bool fp16_rows = axis >= -1 && !opt.use_bf16_storage && !opt.use_bf16_packed
                            && (opt.use_fp16_storage || opt.use_fp16_packed);
-    const bool packed_strides = packed_words && axis != -1;
-    if (fp16_rows || packed_strides)
+    if ((use_softmax_tiled_opt && axis >= -1) || fp16_rows || packed_strides)
     {
         const int stages = packed_strides ? 4 : 3;
         for (int stage = 0; stage < stages; stage++)
@@ -456,15 +459,39 @@ int Softmax_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, cons
     const int channels = bottom_top_blob.c;
     const size_t rows = (size_t)hd * channels;
     const Pipeline* tiled = pipeline_softmax_tiled[SoftmaxTiledTile];
-    if (tiled && elempack == 1 && !opt.use_bf16_packed && !opt.use_bf16_storage
-            && (w % 4 == 0 || hd == 1))
+    const bool flat_pack4_1d = use_softmax_tiled_opt && dims == 1 && elempack == 4 && w <= INT_MAX / 4;
+    bool tiled_use = false;
+    if (use_softmax_tiled_opt)
     {
+        tiled_use = (elempack == 1 || flat_pack4_1d)
+                    && (flat_pack4_1d || ((!opt.use_bf16_packed && !opt.use_bf16_storage) ? (w % 4 == 0 || hd == 1) : (w % 4 == 0)));
+    }
+    else
+    {
+        tiled_use = elempack == 1 && !opt.use_bf16_packed && !opt.use_bf16_storage && (w % 4 == 0 || hd == 1);
+    }
+    if (tiled && tiled_use)
+    {
+        const int tiled_w = flat_pack4_1d ? w * 4 : w;
         // split wide rows when the tiles can fill a wave of vector workgroups
         const int tile_threads = tiled->local_size_x();
-        const int tiles = (w - 1) / (tile_threads * 8) + 1;
-        if ((size_t)tiles > std::max(rows, (size_t)tile_threads / 4)
-                && forward_inplace_tiled(bottom_top_blob, positive_axis, cmd, opt) == 0)
-            return 0;
+        const int tiles = (tiled_w - 1) / (tile_threads * 8) + 1;
+        if ((size_t)tiles > std::max(rows, (size_t)tile_threads / 4))
+        {
+            VkMat tiled_blob = bottom_top_blob;
+            if (flat_pack4_1d)
+            {
+                tiled_blob.w = tiled_w;
+                tiled_blob.cstep = tiled_w;
+#if NCNN_BATCH
+                tiled_blob.nstep = tiled_w;
+#endif
+                tiled_blob.elemsize /= 4;
+                tiled_blob.elempack = 1;
+            }
+            if (forward_inplace_tiled(tiled_blob, positive_axis, cmd, opt) == 0)
+                return 0;
+        }
     }
 
     const Pipeline* fused = elempack == 4 ? pipeline_softmax_pack4 : pipeline_softmax;

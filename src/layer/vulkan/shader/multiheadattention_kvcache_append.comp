@@ -2,28 +2,76 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #version 450
+layout(constant_id = 0) const int transposed = 1;
 
-layout(binding = 0) readonly buffer current_blob { sfp current_blob_data[]; };
-layout(binding = 1) writeonly buffer cache_blob { sfp cache_blob_data[]; };
+layout(binding = 0) readonly buffer current_k_blob { sfp current_k_data[]; };
+layout(binding = 0) readonly buffer current_k_v4 { sfpvec4 current_k_v4_data[]; };
+layout(binding = 1) writeonly buffer cache_k_blob { sfp cache_k_data[]; };
+layout(binding = 1) writeonly buffer cache_k_v4 { sfpvec4 cache_k_v4_data[]; };
+layout(binding = 2) readonly buffer current_v_blob { sfp current_v_data[]; };
+layout(binding = 2) readonly buffer current_v_v4 { sfpvec4 current_v_v4_data[]; };
+layout(binding = 3) writeonly buffer cache_v_blob { sfp cache_v_data[]; };
+layout(binding = 3) writeonly buffer cache_v_v4 { sfpvec4 cache_v_v4_data[]; };
 
 layout(push_constant) uniform parameter
 {
-    int current_seqlen;
     int head_dim;
-    int cache_cstep;
+    int embed_dim;
+    int current_seqlen;
+    int cache_cstep_k;
+    int cache_cstep_v;
     int old_seqlen;
+    int vec4_ok;
 } p;
 
 void main()
 {
-    const int x = int(gl_GlobalInvocationID.x);
+    const int gx = int(gl_GlobalInvocationID.x);
     const int y = int(gl_GlobalInvocationID.y);
     const int z = int(gl_GlobalInvocationID.z);
 
-    if (x >= p.head_dim || y >= p.current_seqlen)
+    if (y >= p.current_seqlen)
         return;
 
-    const int src_index = (z * p.head_dim + x) * p.current_seqlen + y;
-    const int dst_index = z * p.cache_cstep + (p.old_seqlen + y) * p.head_dim + x;
-    buffer_cp1(cache_blob_data, dst_index, current_blob_data, src_index);
+    if (transposed == 0)
+    {
+        // non-transposed k_gemm/v_gemm output is (w=seqlen, h=embed_dim), row stride is current_seqlen per feature
+        if (gx >= p.head_dim)
+            return;
+
+        const int src_index = (z * p.head_dim + gx) * p.current_seqlen + y;
+
+        const int dst_k = z * p.cache_cstep_k + (p.old_seqlen + y) * p.head_dim + gx;
+        buffer_cp1(cache_k_data, dst_k, current_k_data, src_index);
+
+        const int dst_v = z * p.cache_cstep_v + (p.old_seqlen + y) * p.head_dim + gx;
+        buffer_cp1(cache_v_data, dst_v, current_v_data, src_index);
+    }
+    else if (p.vec4_ok != 0)
+    {
+        // head_dim and embed_dim are multiples of 4; cur blobs are transposed to (w=embed_dim, h=seq)
+        if (gx >= p.head_dim / 4)
+            return;
+
+        const int src_k = (y * p.embed_dim + z * p.head_dim) / 4 + gx;
+        const int dst_k = (z * p.cache_cstep_k + (p.old_seqlen + y) * p.head_dim) / 4 + gx;
+        buffer_cp4(cache_k_v4_data, dst_k, current_k_v4_data, src_k);
+
+        const int src_v = (y * p.embed_dim + z * p.head_dim) / 4 + gx;
+        const int dst_v = (z * p.cache_cstep_v + (p.old_seqlen + y) * p.head_dim) / 4 + gx;
+        buffer_cp4(cache_v_v4_data, dst_v, current_v_v4_data, src_v);
+    }
+    else
+    {
+        if (gx >= p.head_dim)
+            return;
+
+        const int src_rowmajor = y * p.embed_dim + z * p.head_dim + gx;
+
+        const int dst_k = z * p.cache_cstep_k + (p.old_seqlen + y) * p.head_dim + gx;
+        buffer_cp1(cache_k_data, dst_k, current_k_data, src_rowmajor);
+
+        const int dst_v = z * p.cache_cstep_v + (p.old_seqlen + y) * p.head_dim + gx;
+        buffer_cp1(cache_v_data, dst_v, current_v_data, src_rowmajor);
+    }
 }

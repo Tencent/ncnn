@@ -1,0 +1,341 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+#extension GL_EXT_control_flow_attributes : require
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
+
+layout(constant_id = 0) const int attn_mask = 0;
+layout(constant_id = 1) const int stage = 0;
+layout(constant_id = 2) const int local_size_x = 32;
+
+layout(binding = 0) readonly buffer Q_blob { sfp Q_blob_data[]; };
+layout(binding = 1) readonly buffer K_blob { sfp K_blob_data[]; };
+layout(binding = 1) readonly buffer K_blob4 { sfpvec4 K_blob_data4[]; };
+layout(binding = 2) readonly buffer V_blob { sfp V_blob_data[]; };
+layout(binding = 2) readonly buffer V_blob4 { sfpvec4 V_blob_data4[]; };
+layout(binding = 3) buffer top_blob { sfp top_blob_data[]; };
+layout(binding = 3) buffer top_blob4 { sfpvec4 top_blob_data4[]; };
+layout(binding = 4) buffer partial_ml_blob { float partial_ml_data[]; };
+layout(binding = 5) buffer partial_o_blob { float partial_o_data[]; };
+layout(binding = 6) readonly buffer mask_blob { sfp mask_blob_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    float scale;
+    int dst_seqlen;
+    int embed_dim;
+    int out_embed_dim;
+    int num_heads;
+    int attn_mask_dims;
+    int num_heads_per_group;
+    int Q_cstep;
+    int K_cstep;
+    int V_cstep;
+    int out_cstep;
+    int mask_cstep;
+    int split_len;
+    int split_count;
+} p;
+
+shared float sums[4][local_size_x];
+
+float workgroup_sum(float v, int tid, int pass)
+{
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    v = subgroupAdd(v);
+#if !ncnn_maintenance4 || !ncnn_subgroupSizeControl
+    if (gl_NumSubgroups == 1)
+        return v;
+
+    if (subgroupElect())
+        sums[pass][gl_SubgroupID] = v;
+    barrier();
+
+    v = 0.f;
+    for (uint i = 0; i < gl_NumSubgroups; i++)
+        v += sums[pass][i];
+
+    return v;
+#else
+    return v;
+#endif
+#else
+    sums[pass][tid] = v;
+    barrier();
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    {
+        if (tid < stride)
+            sums[pass][tid] += sums[pass][tid + stride];
+        barrier();
+    }
+    v = sums[pass][0];
+    barrier();
+    return v;
+#endif
+}
+
+vec4 load_k_vec(int k_base, int d)
+{
+    const int elem = k_base + d;
+    if (p.embed_dim % 4 == 0)
+        return vec4(buffer_ld4(K_blob_data4, elem / 4));
+
+    vec4 kv = vec4(0.f);
+    if (d + 0 < p.embed_dim) kv.x = float(buffer_ld1(K_blob_data, elem + 0));
+    if (d + 1 < p.embed_dim) kv.y = float(buffer_ld1(K_blob_data, elem + 1));
+    if (d + 2 < p.embed_dim) kv.z = float(buffer_ld1(K_blob_data, elem + 2));
+    if (d + 3 < p.embed_dim) kv.w = float(buffer_ld1(K_blob_data, elem + 3));
+    return kv;
+}
+
+vec4 load_v_vec(int v_base, int d)
+{
+    const int elem = v_base + d;
+    if (p.out_embed_dim % 4 == 0)
+        return vec4(buffer_ld4(V_blob_data4, elem / 4));
+
+    vec4 vv = vec4(0.f);
+    if (d + 0 < p.out_embed_dim) vv.x = float(buffer_ld1(V_blob_data, elem + 0));
+    if (d + 1 < p.out_embed_dim) vv.y = float(buffer_ld1(V_blob_data, elem + 1));
+    if (d + 2 < p.out_embed_dim) vv.z = float(buffer_ld1(V_blob_data, elem + 2));
+    if (d + 3 < p.out_embed_dim) vv.w = float(buffer_ld1(V_blob_data, elem + 3));
+    return vv;
+}
+
+float load_mask(int gz, int k)
+{
+    if (attn_mask == 0)
+        return 0.f;
+    const int mask_head = p.attn_mask_dims == 3 ? gz : 0;
+    return float(buffer_ld1(mask_blob_data, mask_head * p.mask_cstep + k));
+}
+
+void main()
+{
+    const int tid = int(gl_LocalInvocationID.x);
+
+    if (stage == 0)
+    {
+        const int split_s = int(gl_WorkGroupID.x);
+        const int gz = int(gl_WorkGroupID.z);
+        if (split_s >= p.split_count || gz >= p.num_heads)
+            return;
+
+        const int begin = split_s * p.split_len;
+        const int end = min(p.dst_seqlen, begin + p.split_len);
+
+        const int kv_head_idx = gz / p.num_heads_per_group;
+        const int q_base = gz * p.Q_cstep;
+        const int q_chunks = (p.embed_dim + local_size_x * 4 - 1) / (local_size_x * 4);
+        const int o_chunks = (p.out_embed_dim + local_size_x * 4 - 1) / (local_size_x * 4);
+
+        vec4 q_reg[8];
+        [[unroll]] for (int i = 0; i < 8; i++)
+        {
+            q_reg[i] = vec4(0.f);
+            if (i < q_chunks)
+            {
+                const int d = i * local_size_x * 4 + tid * 4;
+                [[unroll]] for (int j = 0; j < 4; j++)
+                {
+                    if (d + j < p.embed_dim)
+                        q_reg[i][j] = float(buffer_ld1(Q_blob_data, q_base + d + j));
+                }
+            }
+        }
+
+        float m = -3.402823466e+38f;
+        float l = 0.f;
+        vec4 o_reg[8];
+        [[unroll]] for (int i = 0; i < 8; i++)
+            o_reg[i] = vec4(0.f);
+
+        const int k_plane = kv_head_idx * p.K_cstep;
+        const int v_plane = kv_head_idx * p.V_cstep;
+
+        int k = begin;
+        int iter = 0;
+        for (; k + 3 < end; k += 4, iter++)
+        {
+            const int kb0 = k_plane + k * p.embed_dim;
+            const int kb1 = kb0 + p.embed_dim;
+            const int kb2 = kb1 + p.embed_dim;
+            const int kb3 = kb2 + p.embed_dim;
+
+            float d0 = 0.f, d1 = 0.f, d2 = 0.f, d3 = 0.f;
+            [[unroll]] for (int i = 0; i < 8; i++)
+            {
+                if (i < q_chunks)
+                {
+                    const int d = i * local_size_x * 4 + tid * 4;
+                    if (d < p.embed_dim)
+                    {
+                        const vec4 k0 = load_k_vec(kb0, d);
+                        const vec4 k1 = load_k_vec(kb1, d);
+                        const vec4 k2 = load_k_vec(kb2, d);
+                        const vec4 k3 = load_k_vec(kb3, d);
+                        d0 += dot(q_reg[i], k0);
+                        d1 += dot(q_reg[i], k1);
+                        d2 += dot(q_reg[i], k2);
+                        d3 += dot(q_reg[i], k3);
+                    }
+                }
+            }
+
+            float s0 = workgroup_sum(d0, tid, 0) * p.scale + load_mask(gz, k);
+            float s1 = workgroup_sum(d1, tid, 1) * p.scale + load_mask(gz, k + 1);
+            float s2 = workgroup_sum(d2, tid, 2) * p.scale + load_mask(gz, k + 2);
+            float s3 = workgroup_sum(d3, tid, 3) * p.scale + load_mask(gz, k + 3);
+
+            const float m_new = max(m, max(max(s0, s1), max(s2, s3)));
+            const float corr = l == 0.f ? 0.f : exp(m - m_new);
+            const float p0 = exp(s0 - m_new);
+            const float p1 = exp(s1 - m_new);
+            const float p2 = exp(s2 - m_new);
+            const float p3 = exp(s3 - m_new);
+            l = l * corr + ((p0 + p1) + (p2 + p3));
+            m = m_new;
+
+            const int vb0 = v_plane + k * p.out_embed_dim;
+            const int vb1 = vb0 + p.out_embed_dim;
+            const int vb2 = vb1 + p.out_embed_dim;
+            const int vb3 = vb2 + p.out_embed_dim;
+
+            [[unroll]] for (int i = 0; i < 8; i++)
+            {
+                if (i < o_chunks)
+                {
+                    const int d_o = i * local_size_x * 4 + tid * 4;
+                    if (d_o < p.out_embed_dim)
+                    {
+                        const vec4 v0 = load_v_vec(vb0, d_o);
+                        const vec4 v1 = load_v_vec(vb1, d_o);
+                        const vec4 v2 = load_v_vec(vb2, d_o);
+                        const vec4 v3 = load_v_vec(vb3, d_o);
+                        o_reg[i] = o_reg[i] * corr + (p0 * v0 + p1 * v1) + (p2 * v2 + p3 * v3);
+                    }
+                }
+            }
+        }
+
+        for (; k < end; k++, iter++)
+        {
+            float dot_sum = 0.f;
+            [[unroll]] for (int i = 0; i < 8; i++)
+            {
+                if (i < q_chunks)
+                {
+                    const int d = i * local_size_x * 4 + tid * 4;
+                    if (d < p.embed_dim)
+                        dot_sum += dot(q_reg[i], load_k_vec(k_plane + k * p.embed_dim, d));
+                }
+            }
+
+            const float score = workgroup_sum(dot_sum, tid, iter & 3) * p.scale + load_mask(gz, k);
+            const float m_new = max(m, score);
+            const float corr = l == 0.f ? 0.f : exp(m - m_new);
+            const float p_val = exp(score - m_new);
+            l = l * corr + p_val;
+            m = m_new;
+
+            const int vb = v_plane + k * p.out_embed_dim;
+            [[unroll]] for (int i = 0; i < 8; i++)
+            {
+                if (i < o_chunks)
+                {
+                    const int d_o = i * local_size_x * 4 + tid * 4;
+                    if (d_o < p.out_embed_dim)
+                        o_reg[i] = o_reg[i] * corr + p_val * load_v_vec(vb, d_o);
+                }
+            }
+        }
+
+        const int partial_idx = gz * p.split_count + split_s;
+        if (tid == 0)
+        {
+            partial_ml_data[partial_idx * 2] = m;
+            partial_ml_data[partial_idx * 2 + 1] = l;
+        }
+
+        [[unroll]] for (int i = 0; i < 8; i++)
+        {
+            if (i < o_chunks)
+            {
+                const int d_o = i * local_size_x * 4 + tid * 4;
+                [[unroll]] for (int j = 0; j < 4; j++)
+                {
+                    if (d_o + j < p.out_embed_dim)
+                        partial_o_data[partial_idx * p.out_embed_dim + d_o + j] = o_reg[i][j];
+                }
+            }
+        }
+        return;
+    }
+
+    // stage == 1: merge partials across splits, one workgroup per head
+    const int gz = int(gl_WorkGroupID.z);
+    if (gz >= p.num_heads)
+        return;
+
+    float M = -3.402823466e+38f;
+    for (int s = 0; s < p.split_count; s++)
+        M = max(M, partial_ml_data[(gz * p.split_count + s) * 2]);
+
+    float L = 0.f;
+    for (int s = 0; s < p.split_count; s++)
+    {
+        const float l_s = partial_ml_data[(gz * p.split_count + s) * 2 + 1];
+        if (l_s > 0.f)
+            L += l_s * exp(partial_ml_data[(gz * p.split_count + s) * 2] - M);
+    }
+
+    const float inv_L = L > 0.f ? 1.f / L : 0.f;
+    const int o_chunks = (p.out_embed_dim + local_size_x * 4 - 1) / (local_size_x * 4);
+    const int out_base = gz * p.out_cstep;
+
+    [[unroll]] for (int i = 0; i < 8; i++)
+    {
+        if (i < o_chunks)
+        {
+            const int d_o = i * local_size_x * 4 + tid * 4;
+            if (d_o < p.out_embed_dim)
+            {
+                vec4 acc = vec4(0.f);
+                for (int s = 0; s < p.split_count; s++)
+                {
+                    const int idx = gz * p.split_count + s;
+                    const float m_s = partial_ml_data[idx * 2];
+                    const float l_s = partial_ml_data[idx * 2 + 1];
+                    if (l_s > 0.f)
+                    {
+                        const float w = exp(m_s - M);
+                        vec4 po;
+                        [[unroll]] for (int j = 0; j < 4; j++)
+                            po[j] = d_o + j < p.out_embed_dim ? partial_o_data[idx * p.out_embed_dim + d_o + j] : 0.f;
+                        acc += po * w;
+                    }
+                }
+                acc *= inv_L;
+
+                if (p.out_embed_dim % 4 == 0)
+                {
+                    buffer_st4(top_blob_data4, (out_base + d_o) / 4, afpvec4(acc));
+                }
+                else
+                {
+                    [[unroll]] for (int j = 0; j < 4; j++)
+                    {
+                        if (d_o + j < p.out_embed_dim)
+                            buffer_st1(top_blob_data, out_base + d_o + j, afp(acc[j]));
+                    }
+                }
+            }
+        }
+    }
+}

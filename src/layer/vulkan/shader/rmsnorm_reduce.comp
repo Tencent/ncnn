@@ -3,6 +3,11 @@
 
 #version 450
 
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
+
 layout(constant_id = 0) const int affine = 0;
 layout(constant_id = 1) const float eps = 0.001f;
 layout(constant_id = 2) const int local_size_x = 128;
@@ -10,7 +15,8 @@ layout(constant_id = 3) const int stage = 0;
 
 #define STAGE_TILE  0
 #define STAGE_FINAL 1
-#define STAGE_APPLY 2
+#define STAGE_MERGE 2
+#define STAGE_APPLY 3
 
 const int tile_size = local_size_x * 8;
 
@@ -28,64 +34,52 @@ layout(push_constant) uniform parameter
     int total;
 } p;
 
-shared float sums[local_size_x];
+shared float sums[2][local_size_x];
 
-float workgroup_sum(float v, int tid)
+float workgroup_sum(float v, int tid, int pass)
 {
-    sums[tid] = v;
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    v = subgroupAdd(v);
+    if (gl_NumSubgroups == 1)
+        return v;
+
+    if (subgroupElect())
+        sums[pass][gl_SubgroupID] = v;
+    barrier();
+
+    v = 0.f;
+    for (uint i = 0; i < gl_NumSubgroups; i++)
+        v += sums[pass][i];
+    return v;
+#else
+    sums[pass][tid] = v;
     barrier();
     for (int stride = local_size_x / 2; stride > 0; stride /= 2)
     {
         if (tid < stride)
-            sums[tid] += sums[tid + stride];
+            sums[pass][tid] += sums[pass][tid + stride];
         barrier();
     }
-    return sums[0];
+    v = sums[pass][0];
+    barrier();
+    return v;
+#endif
 }
 
-float normalize(float v, float stats, int t)
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+float load_boundary(int i)
 {
-    v *= stats;
-    if (affine != 0)
-        v *= float(buffer_ld1(gamma_data, t));
-    return v;
+    const uint v = atomicAdd(bottom_top_blob_data[i / 2], 0u);
+#if NCNN_bf16_packed
+    return unpackBFloat2x16(v)[i % 2];
+#else
+    return unpackHalf2x16(v)[i % 2];
+#endif
 }
+#endif
 
 void main()
 {
-#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
-    if (stage == STAGE_APPLY)
-    {
-        const uint word = gl_GlobalInvocationID.x;
-        if (word >= (uint(p.total) + 1u) / 2u)
-            return;
-
-        const int index = int(word * 2);
-        const ivec2 indices = ivec2(index, index + 1);
-        const ivec2 channel = indices / p.cstep;
-        const ivec2 within_channel = indices - channel * p.cstep;
-        const ivec2 row = within_channel / p.size;
-        const ivec2 t = within_channel - row * p.size;
-        const ivec2 group = channel * p.rows + row;
-        const bvec2 valid = bvec2(row.r < p.rows, index + 1 < p.total && row.g < p.rows);
-
-        // one invocation owns both halves even when they belong to different rows
-        if (all(valid))
-        {
-            vec2 v = vec2(buffer_ld2(bottom_top_blob_data, index / 2));
-            v = vec2(normalize(v.r, stats_data[group.r], t.r), normalize(v.g, stats_data[group.g], t.g));
-            buffer_st2(bottom_top_blob_data, index / 2, afpvec2(v));
-        }
-        else if (any(valid))
-        {
-            const int lane = valid.r ? 0 : 1;
-            const float v = float(buffer_ld1(bottom_top_blob_data, indices[lane]));
-            buffer_st1(bottom_top_blob_data, indices[lane], afp(normalize(v, stats_data[group[lane]], t[lane])));
-        }
-        return;
-    }
-#endif
-
     const int tid = int(gl_LocalInvocationID.x);
     const int group = int(gl_WorkGroupID.y);
     const int tile = int(gl_WorkGroupID.x);
@@ -102,28 +96,77 @@ void main()
             const float v = i < count ? float(buffer_ld1(bottom_top_blob_data, offset + begin + i)) : 0.f;
             sum += v * v;
         }
-        sum = workgroup_sum(sum, tid);
+        sum = workgroup_sum(sum, tid, 0);
         if (tid == 0)
             partial_data[group * p.tiles + tile] = sum;
         return;
     }
 
-    if (stage == STAGE_FINAL)
+    if (stage == STAGE_MERGE)
     {
         float sum = 0.f;
         for (int i = tid; i < p.tiles; i += local_size_x)
             sum += partial_data[group * p.tiles + i];
-        sum = workgroup_sum(sum, tid);
+        sum = workgroup_sum(sum, tid, 0);
         if (tid == 0)
             stats_data[group] = inversesqrt(sum / float(p.size) + eps);
         return;
     }
 
-    const float stats = stats_data[group];
-    const int end = begin + min(tile_size, p.size - begin);
-    for (int t = begin + tid; t < end; t += local_size_x)
+    // STAGE_FINAL: each workgroup cooperatively reduces tile partials, then every tile workgroup
+    // applies disjoint strided elements in place (2 dispatches total)
+    // STAGE_APPLY: scale was precomputed by STAGE_MERGE, then every tile workgroup applies its elements (3 dispatches total)
+    float scale;
+    if (stage == STAGE_APPLY)
     {
-        const float v = float(buffer_ld1(bottom_top_blob_data, offset + t));
-        buffer_st1(bottom_top_blob_data, offset + t, afp(normalize(v, stats, t)));
+        scale = stats_data[group];
     }
+    else
+    {
+        float sum = 0.f;
+        for (int i = tid; i < p.tiles; i += local_size_x)
+            sum += partial_data[group * p.tiles + i];
+        sum = workgroup_sum(sum, tid, 0);
+        scale = inversesqrt(sum / float(p.size) + eps);
+    }
+
+    const int gtid = int(gl_GlobalInvocationID.x);
+    const int total_threads = p.tiles * local_size_x;
+
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+    const int start = offset & 1;
+    const int end = p.size - ((offset + p.size) & 1);
+    const int t0 = start + gtid * 2;
+    const int stride = total_threads * 2;
+    for (int t = t0; t < end; t += stride)
+    {
+        vec2 v = vec2(buffer_ld2(bottom_top_blob_data, (offset + t) / 2)) * scale;
+        if (affine != 0)
+            v *= vec2(buffer_ld1(gamma_data, t), buffer_ld1(gamma_data, t + 1));
+        buffer_st2(bottom_top_blob_data, (offset + t) / 2, afpvec2(v));
+    }
+    if (gtid == 0)
+    {
+        if (start != 0)
+        {
+            float hv = load_boundary(offset) * scale;
+            if (affine != 0) hv *= float(buffer_ld1(gamma_data, 0));
+            buffer_st1(bottom_top_blob_data, offset, afp(hv));
+        }
+        if (end != p.size)
+        {
+            float tv = load_boundary(offset + end) * scale;
+            if (affine != 0) tv *= float(buffer_ld1(gamma_data, end));
+            buffer_st1(bottom_top_blob_data, offset + end, afp(tv));
+        }
+    }
+#else
+    for (int t = gtid; t < p.size; t += total_threads)
+    {
+        float v = float(buffer_ld1(bottom_top_blob_data, offset + t)) * scale;
+        if (affine != 0)
+            v *= float(buffer_ld1(gamma_data, t));
+        buffer_st1(bottom_top_blob_data, offset + t, afp(v));
+    }
+#endif
 }

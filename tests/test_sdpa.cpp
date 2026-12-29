@@ -3,6 +3,12 @@
 
 #include "testutil.h"
 
+#include <float.h>
+
+#if NCNN_VULKAN
+#include "gpu.h"
+#endif // NCNN_VULKAN
+
 static int test_sdpa(const ncnn::Mat& q, const ncnn::Mat& k, const ncnn::Mat& v, int mask_type, float scale = 0.f, int flag = 0)
 {
     const int src_seqlen = q.h;
@@ -74,6 +80,98 @@ static int test_sdpa_0()
            || test_sdpa(RandomMat(28, 17, 15), RandomMat(28, 32, 5), RandomMat(11, 32, 5), 1, -0.4f);
 }
 
+#if NCNN_VULKAN
+static int test_sdpa_decode_lowest_mask_case(int embed_dim, int out_embed_dim, int dst_seqlen, const ncnn::Option& opt)
+{
+    const int num_heads = 16;
+    const int num_kv_heads = 2;
+
+    ncnn::Mat q = RandomMat(embed_dim, 1, num_heads);
+    ncnn::Mat k = RandomMat(embed_dim, dst_seqlen, num_kv_heads);
+    ncnn::Mat v(out_embed_dim, dst_seqlen, num_kv_heads);
+    v.fill(1.f);
+    for (int ch = 0; ch < num_kv_heads; ch++)
+    {
+        ncnn::Mat v_ch = v.channel(ch);
+        for (int j = 0; j < dst_seqlen; j++)
+        {
+            if (j % 64 >= 60)
+            {
+                float* vptr = v_ch.row(j);
+                for (int d = 0; d < out_embed_dim; d++)
+                    vptr[d] = 0.f;
+            }
+        }
+    }
+
+    // fully masked row, m stays equal to -FLT_MAX after the first key
+    ncnn::Mat mask(dst_seqlen, 1);
+    mask.fill(-FLT_MAX);
+
+    ncnn::ParamDict pd;
+    pd.set(5, 1);   // attn_mask
+    pd.set(6, 0.f); // scale
+
+    std::vector<ncnn::Mat> weights(0);
+
+    std::vector<ncnn::Mat> as(4);
+    as[0] = q;
+    as[1] = k;
+    as[2] = v;
+    as[3] = mask;
+
+    int ret = test_layer_opt("SDPA", pd, weights, opt, as, 1, 0.001f, TEST_LAYER_DISABLE_CPU_TESTING);
+    if (ret != 0)
+    {
+        fprintf(stderr, "test_sdpa_decode_lowest_mask failed q=(%d %d %d) k=(%d %d %d) v=(%d %d %d)\n", q.w, q.h, q.c, k.w, k.h, k.c, v.w, v.h, v.c);
+    }
+
+    return ret;
+}
+
+static int test_sdpa_decode_lowest_mask()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    ncnn::Option opt;
+    opt.num_threads = 1;
+    opt.use_vulkan_compute = true;
+    opt.use_subgroup_ops = true;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+    // testutil only runs the gpu test with packing layout enabled, SDPA keeps elempack 1
+    opt.use_packing_layout = true;
+
+    const int dst_seqlens[2] = {512, 515};
+    for (int i = 0; i < 2; i++)
+    {
+        // 512 exercises the vec4 loop, 515 also exercises the scalar tail loop
+        int ret = test_sdpa_decode_lowest_mask_case(64, 64, dst_seqlens[i], opt);
+        if (ret != 0)
+            return ret;
+    }
+
+    // non-sl-memory wave64 devices need embed_dim >= 4 * subgroup_size to take the decode path
+    const ncnn::GpuInfo& info = ncnn::get_gpu_info();
+    const int subgroup_size = (int)info.subgroup_size();
+    if (!info.prefer_shader_local_memory() && subgroup_size > 32)
+    {
+        for (int i = 0; i < 2; i++)
+        {
+            int ret = test_sdpa_decode_lowest_mask_case(4 * subgroup_size, 64, dst_seqlens[i], opt);
+            if (ret != 0)
+                return ret;
+        }
+    }
+
+    return 0;
+}
+#endif // NCNN_VULKAN
+
 #if NCNN_INT8
 static int test_sdpa_int8(const ncnn::Mat& q, const ncnn::Mat& k, const ncnn::Mat& v, int attn_mask, float scale = 0.f)
 {
@@ -128,9 +226,13 @@ int main()
 {
     SRAND(7767517);
 
+    return 0
+           || test_sdpa_0()
 #if NCNN_INT8
-    return test_sdpa_0() || test_sdpa_1();
-#else
-    return test_sdpa_0();
+           || test_sdpa_1()
 #endif
+#if NCNN_VULKAN
+           || test_sdpa_decode_lowest_mask()
+#endif
+           ;
 }

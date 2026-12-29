@@ -1,0 +1,119 @@
+#version 450
+
+#extension GL_EXT_control_flow_attributes : require
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
+
+layout(constant_id = 0) const int local_size_x = 128;
+layout(constant_id = 1) const float eps = 0.0001f;
+layout(constant_id = 2) const int eps_mode = 0;
+layout(constant_id = 3) const int channel_shared = 0;
+layout(constant_id = 4) const int scale_term = 0;
+layout(constant_id = 5) const float channel_shared_scale = 1.f;
+
+layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
+layout(binding = 1) readonly buffer scale_blob { sfpvec4 scale_blob_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int size;
+    int cstep;
+    int c;
+    int mode;
+} p;
+
+shared vec4 sums[local_size_x];
+
+vec4 workgroup_sum4(vec4 v, int tid)
+{
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_arithmetic
+    v = subgroupAdd(v);
+    if (gl_NumSubgroups == 1)
+        return v;
+    if (subgroupElect())
+        sums[gl_SubgroupID] = v;
+    barrier();
+    v = vec4(0.f);
+    for (uint i = 0; i < gl_NumSubgroups; i++)
+        v += sums[i];
+    return v;
+#else
+    sums[tid] = v;
+    barrier();
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    {
+        if (tid < stride)
+            sums[tid] += sums[tid + stride];
+        barrier();
+    }
+    v = sums[0];
+    barrier();
+    return v;
+#endif
+}
+
+float eps_scale1(float sqsum)
+{
+    if (eps_mode == 0)
+        return 1.f / sqrt(sqsum + eps);
+    if (eps_mode == 1)
+        return 1.f / max(sqrt(sqsum), eps);
+    return 1.f / sqrt(max(sqsum, eps));
+}
+
+vec4 channel_scale4(int q)
+{
+    if (scale_term == 0)
+        return vec4(1.f);
+    return channel_shared != 0 ? vec4(channel_shared_scale) : vec4(buffer_ld4(scale_blob_data, q));
+}
+
+void main()
+{
+    const int tid = int(gl_LocalInvocationID.x);
+    if (p.mode == 0)
+    {
+        const int i = int(gl_GlobalInvocationID.x);
+        if (i >= p.size)
+            return;
+
+        vec4 ssum4 = vec4(0.f);
+        for (int q = 0; q < p.c; q++)
+        {
+            const vec4 v = vec4(buffer_ld4(bottom_top_blob_data, q * p.cstep + i));
+            ssum4 += v * v;
+        }
+        const float ssum = ssum4.x + ssum4.y + ssum4.z + ssum4.w;
+        const float a = eps_scale1(ssum);
+        for (int q = 0; q < p.c; q++)
+        {
+            const int idx = q * p.cstep + i;
+            const vec4 v = vec4(buffer_ld4(bottom_top_blob_data, idx));
+            buffer_st4(bottom_top_blob_data, idx, afpvec4(v * (a * channel_scale4(q))));
+        }
+        return;
+    }
+
+    const int i = int(gl_WorkGroupID.x);
+    if (i >= p.size)
+        return;
+
+    vec4 ssum4 = vec4(0.f);
+    for (int q = tid; q < p.c; q += local_size_x)
+    {
+        const vec4 v = vec4(buffer_ld4(bottom_top_blob_data, q * p.cstep + i));
+        ssum4 += v * v;
+    }
+    ssum4 = workgroup_sum4(ssum4, tid);
+    const float ssum = ssum4.x + ssum4.y + ssum4.z + ssum4.w;
+    const float a = eps_scale1(ssum);
+    for (int q = tid; q < p.c; q += local_size_x)
+    {
+        const int idx = q * p.cstep + i;
+        const vec4 v = vec4(buffer_ld4(bottom_top_blob_data, idx));
+        buffer_st4(bottom_top_blob_data, idx, afpvec4(v * (a * channel_scale4(q))));
+    }
+}

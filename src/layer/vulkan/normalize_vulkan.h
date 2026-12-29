@@ -5,6 +5,9 @@
 #define LAYER_NORMALIZE_VULKAN_H
 
 #include "normalize.h"
+#include "pipeline.h"
+
+#include <memory>
 
 namespace ncnn {
 
@@ -21,18 +24,23 @@ public:
     using Normalize::forward_inplace;
     virtual int forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, const Option& opt) const;
 
+protected:
+    int forward_legacy(VkMat& bottom_top_blob, VkCompute& cmd, const Option& opt) const;
+
 public:
     VkMat scale_data_gpu;
 
-    Pipeline* pipeline_normalize_reduce_sum4_fp16_to_fp32;
-    Pipeline* pipeline_normalize_reduce_sum4_fp32[2];
-    Pipeline* pipeline_normalize_coeffs;
-    Pipeline* pipeline_normalize_norm;
+    // fused pipeline for the configured across_spatial/across_channel mode, indexed by [elempack == 4]
+    std::unique_ptr<Pipeline> pipeline_fused[2];
 
-    Pipeline* pipeline_normalize_reduce_sum4_fp16_to_fp32_pack4;
-    Pipeline* pipeline_normalize_reduce_sum4_fp32_pack4[2];
-    Pipeline* pipeline_normalize_coeffs_pack4;
-    Pipeline* pipeline_normalize_norm_pack4;
+    // legacy fallback pipelines, indexed by [elempack == 4]
+    std::unique_ptr<Pipeline> pipeline_normalize_reduce_sum4_fp16_to_fp32[2];
+    std::unique_ptr<Pipeline> pipeline_normalize_reduce_sum4_fp32[2][2];
+    std::unique_ptr<Pipeline> pipeline_normalize_coeffs[2];
+    std::unique_ptr<Pipeline> pipeline_normalize_norm[2];
+
+    int scale_term_cached;
+    float scale_data_0_cached;
 };
 
 } // namespace ncnn

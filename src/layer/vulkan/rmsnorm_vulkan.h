@@ -5,6 +5,9 @@
 #define LAYER_RMSNORM_VULKAN_H
 
 #include "rmsnorm.h"
+#include "pipeline.h"
+
+#include <memory>
 
 namespace ncnn {
 
@@ -24,12 +27,18 @@ public:
 public:
     VkMat gamma_data_gpu;
 
-    Pipeline* pipeline_rmsnorm;
-    Pipeline* pipeline_rmsnorm_reduce[3];
-    Pipeline* pipeline_rmsnorm_reduce_pack4[3];
-    Pipeline* pipeline_rmsnorm_pack4;
-    Pipeline* pipeline_rmsnorm_cached;
-    Pipeline* pipeline_rmsnorm_cached_pack4;
+    // single-pass pipelines indexed by [elempack == 4]
+    std::unique_ptr<Pipeline> pipeline_rmsnorm[2];
+    std::unique_ptr<Pipeline> pipeline_rmsnorm_cached[2];
+    // split-reduce pipelines indexed by [elempack == 4][stage]
+    std::unique_ptr<Pipeline> pipeline_rmsnorm_reduce[2][4];
+    // register-cache bucket (0, 4, 8, 16 or 32) compiled for each elempack
+    int cached_k[2];
+
+protected:
+    bool use_subgroup_pipeline;
+    int single_local_size_x;
+    int reduce_size_x;
 };
 
 } // namespace ncnn

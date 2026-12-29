@@ -12,7 +12,7 @@ Option::Option()
     lightmode = true;
     use_reserved_m0 = false;
     use_subgroup_ops = true;
-    use_reserved_0 = false;
+    use_vulkan_fused_ops = false;
 
     num_threads = get_physical_big_cpu_count();
     blob_allocator = 0;
@@ -57,8 +57,8 @@ Option::Option()
     use_weights_in_host_memory = false;
 
     flush_denormals = 3;
-    use_reserved_2f = false;
-    use_reserved_3f = false;
+    use_vulkan_tiled_decode = false;
+    use_vulkan_dynamic_packing = false;
     use_mapped_model_loading = false;
 
     use_local_pool_allocator = true;
