@@ -2499,12 +2499,14 @@ static void get_optimal_tile_mnk_fp16sa(int M, int N, int K, int constant_TILE_M
 
     TILE_M *= std::min(nT, get_physical_cpu_count());
 
+#ifdef _OPENMP
     if (nT > 1)
     {
         // a few rows of A cannot keep all threads busy, e.g. one row per token when decoding llm
         // keep N tiles narrow so that they spread across threads
         TILE_N = std::min(TILE_N, 64);
     }
+#endif
 
     if (M > 0)
     {
