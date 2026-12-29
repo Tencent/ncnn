@@ -242,9 +242,11 @@ static int test_extractor_kvcache_ncnn_llm(int use_bf16_storage, int use_local_p
 static int test_extractor_kvcache()
 {
     return 0
+           // no mask, shared mask and per-head mask
            || test_extractor_kvcache(0, 8, 8, 32, 20, 0, 0, 1, 0)
            || test_extractor_kvcache(0, 15, 3, 37, 29, 64, 1, 4, 0)
            || test_extractor_kvcache(0, 31, 1, 63, 47, 32, 3, 4, 0)
+           // switch to the session allocator after prefill
            || test_extractor_kvcache(0, 8, 2, 17, 19, 32, 0, 2, 1)
 #if NCNN_BF16
            || test_extractor_kvcache(1, 15, 3, 37, 29, 64, 1, 4, 0)

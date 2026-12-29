@@ -126,13 +126,14 @@ int SDPA::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_bl
             }
         }
 
-        if (attn_mask)
+        // a uniform offset across keys cancels in softmax
+        if (attn_mask && attn_mask_blob.w == dst_seqlen)
         {
             const Mat& maskm = attn_mask_blob.c > 1 ? attn_mask_blob.channel(q) : attn_mask_blob;
 
             for (int i = 0; i < src_seqlen; i++)
             {
-                const float* mptr = maskm.row(i);
+                const float* mptr = maskm.row(maskm.h == 1 ? 0 : i);
                 float* outptr = qk_cross_head.row(i);
 
                 for (int j = 0; j < dst_seqlen; j++)
@@ -374,13 +375,14 @@ int SDPA::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
             }
         }
 
-        if (attn_mask)
+        // a uniform offset across keys cancels in softmax
+        if (attn_mask && attn_mask_blob.w == dst_seqlen)
         {
             const Mat& maskm = attn_mask_blob.c > 1 ? attn_mask_blob.channel(q) : attn_mask_blob;
 
             for (int i = 0; i < src_seqlen; i++)
             {
-                const float* mptr = maskm.row(i);
+                const float* mptr = maskm.row(maskm.h == 1 ? 0 : i);
                 float* outptr = qk_cross_head.row(i);
 
                 for (int j = 0; j < dst_seqlen; j++)
