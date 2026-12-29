@@ -3200,6 +3200,8 @@ VkBufferMemory* VkWeightStagingAllocator::fastMalloc(size_t size)
     const size_t align = coherent ? 16 : d->buffer_offset_alignment;
     const size_t aligned_size = alignSize(size, (int)align);
 
+    static const bool disable_staging_suballoc = is_vulkan_env_flag_enabled("NCNN_VULKAN_DISABLE_STAGING_SUBALLOC");
+
     // suballocate from an existing mapped block (bump cursor resets when live_count hits 0)
     size_t chosen = (size_t)-1;
     size_t free_slot = (size_t)-1;
@@ -3212,6 +3214,8 @@ VkBufferMemory* VkWeightStagingAllocator::fastMalloc(size_t size)
                 free_slot = i;
             continue;
         }
+        if (disable_staging_suballoc)
+            continue;
         if (b.oversized || b.retired)
             continue;
         // the block memory type must be compatible with the requested buffer memoryTypeBits
@@ -3226,7 +3230,7 @@ VkBufferMemory* VkWeightStagingAllocator::fastMalloc(size_t size)
 
     if (chosen == (size_t)-1)
     {
-        const bool oversized = aligned_size > d->reusable_block_limit;
+        const bool oversized = disable_staging_suballoc || aligned_size > d->reusable_block_limit;
         const size_t block_size = oversized ? aligned_size : std::max(d->preferred_block_size, aligned_size);
 
         VkWeightStagingAllocatorPrivate::StagingBlock b;
