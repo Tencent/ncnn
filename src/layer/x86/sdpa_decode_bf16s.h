@@ -43,7 +43,7 @@ static void sdpa_decode_attention_tile_bf16s(const Mat& query, const Mat& key, c
     const size_t mask_hstep = attn_mask_blob.c > 1 ? attn_mask_blob.cstep : 0;
     const Mat key_head = key.channel(g);
     const Mat value_head = value.channel(g);
-    sdpa_attention_tile_bf16s(queryT, key_head, Mat(), value_head, Mat(), Mat(), mask, mask_hstep, Mat(), scoreT, outT, lT, max_qq, scale);
+    sdpa_attention_tile_bf16s(queryT, key_head, Mat(), value_head, Mat(), Mat(), mask, mask_hstep, 0, scoreT, outT, lT, max_qq, scale);
 
     Mat top_blob_heads = top_blob.channel_range(q, max_qq);
     sdpa_store_output_tile(outT, lT, top_blob_heads, 0, max_qq, top_blob.cstep * top_blob.elempack);
@@ -94,20 +94,12 @@ static void sdpa_decode_tile_bf16s(const Mat& query, const Mat& key, const Mat& 
         const int value_dim = value.w;
         const unsigned short* query0 = query.channel(q);
         const unsigned short* query1 = query.channel(q + 1);
-        const unsigned short* mask0 = 0;
-        const unsigned short* mask1 = 0;
-        if (!attn_mask_blob.empty())
+        const unsigned short* mask0 = attn_mask_blob;
+        const unsigned short* mask1 = attn_mask_blob;
+        if (attn_mask_blob.c > 1)
         {
-            if (attn_mask_blob.dims == 3)
-            {
-                mask0 = attn_mask_blob.channel(attn_mask_blob.c > 1 ? q : 0);
-                mask1 = attn_mask_blob.channel(attn_mask_blob.c > 1 ? q + 1 : 0);
-            }
-            else
-            {
-                mask0 = attn_mask_blob;
-                mask1 = attn_mask_blob;
-            }
+            mask0 = attn_mask_blob.channel(q);
+            mask1 = attn_mask_blob.channel(q + 1);
         }
 
         float* score0 = workspace;
@@ -425,10 +417,9 @@ static void sdpa_decode_tile_bf16s(const Mat& query, const Mat& key, const Mat& 
         const int value_dim = value.w;
 
         const unsigned short* query_ptr = query.channel(q);
-        Mat mask_head;
-        if (!attn_mask_blob.empty())
-            mask_head = attn_mask_blob.dims == 3 ? attn_mask_blob.channel(attn_mask_blob.c > 1 ? q : 0) : attn_mask_blob;
-        const unsigned short* mask = mask_head.empty() ? 0 : mask_head;
+        const unsigned short* mask = attn_mask_blob;
+        if (attn_mask_blob.c > 1)
+            mask = attn_mask_blob.channel(q);
 
         float* workspace_ptr = workspace;
         float* score = workspace_ptr;
@@ -883,16 +874,10 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
         const int q = q0 + qq;
         const unsigned short* query_ptr = query.channel(q);
         const size_t query_cstep = query.cstep * query.elempack;
-        const bool mask_per_head = !attn_mask_blob.empty() && attn_mask_blob.dims == 3 && attn_mask_blob.c > 1;
-        const unsigned short* mask = 0;
-        if (!attn_mask_blob.empty())
-        {
-            if (attn_mask_blob.dims == 3)
-                mask = attn_mask_blob.channel(mask_per_head ? q : 0);
-            else
-                mask = attn_mask_blob;
-        }
-        const size_t mask_cstep = mask_per_head ? attn_mask_blob.cstep : 0;
+        const unsigned short* mask = attn_mask_blob;
+        if (attn_mask_blob.c > 1)
+            mask = attn_mask_blob.channel(q);
+        const size_t mask_cstep = attn_mask_blob.c > 1 ? attn_mask_blob.cstep : 0;
 
         float* score0 = scoreT_ptr + (size_t)qq * block_n;
         float* score1 = score0 + block_n;
@@ -1413,66 +1398,16 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
             }
         }
 
-        {
-            float* output = top_blob.channel(q);
-            const size_t output_cstep = top_blob.cstep;
-            float* p0 = output;
-            const float* outptr0 = out0;
-            const float* outptr1 = out1;
-            const float inv_sum0 = l0 == 0.f ? 0.f : 1.f / l0;
-            const float inv_sum1 = l1 == 0.f ? 0.f : 1.f / l1;
-            int d = 0;
-#if __SSE2__
-#if __AVX__
-#if __AVX512F__
-            for (; d + 15 < value_dim; d += 16)
-            {
-                _mm512_storeu_ps(p0, _mm512_mul_ps(_mm512_loadu_ps(outptr0), _mm512_set1_ps(inv_sum0)));
-                _mm512_storeu_ps(p0 + output_cstep, _mm512_mul_ps(_mm512_loadu_ps(outptr1), _mm512_set1_ps(inv_sum1)));
-                p0 += 16;
-                outptr0 += 16;
-                outptr1 += 16;
-            }
-#endif // __AVX512F__
-            for (; d + 7 < value_dim; d += 8)
-            {
-                _mm256_storeu_ps(p0, _mm256_mul_ps(_mm256_loadu_ps(outptr0), _mm256_set1_ps(inv_sum0)));
-                _mm256_storeu_ps(p0 + output_cstep, _mm256_mul_ps(_mm256_loadu_ps(outptr1), _mm256_set1_ps(inv_sum1)));
-                p0 += 8;
-                outptr0 += 8;
-                outptr1 += 8;
-            }
-#endif // __AVX__
-            for (; d + 3 < value_dim; d += 4)
-            {
-                _mm_storeu_ps(p0, _mm_mul_ps(_mm_loadu_ps(outptr0), _mm_set1_ps(inv_sum0)));
-                _mm_storeu_ps(p0 + output_cstep, _mm_mul_ps(_mm_loadu_ps(outptr1), _mm_set1_ps(inv_sum1)));
-                p0 += 4;
-                outptr0 += 4;
-                outptr1 += 4;
-            }
-#endif // __SSE2__
-            for (; d < value_dim; d++)
-            {
-                *p0 = *outptr0++ * inv_sum0;
-                p0[output_cstep] = *outptr1++ * inv_sum1;
-                p0++;
-            }
-        }
+        sdpa_decode_store_output2(out0, out1, l0, l1, top_blob, q);
     }
 
     for (; qq < max_qq; qq++)
     {
         const int q = q0 + qq;
         const unsigned short* query_ptr = query.channel(q);
-        const unsigned short* mask = 0;
-        if (!attn_mask_blob.empty())
-        {
-            if (attn_mask_blob.dims == 3)
-                mask = attn_mask_blob.channel(attn_mask_blob.c > 1 ? q : 0);
-            else
-                mask = attn_mask_blob;
-        }
+        const unsigned short* mask = attn_mask_blob;
+        if (attn_mask_blob.c > 1)
+            mask = attn_mask_blob.channel(q);
 
         float* score = scoreT_ptr + (size_t)qq * block_n;
         float* out = outT_ptr + (size_t)qq * value_dim;
@@ -1951,9 +1886,7 @@ static void sdpa_decode_kvcache_tile_bf16s(const Mat& query, const Mat& key_cach
     Mat lT(block_q, workspace_ptr + block_q * (block_n + value_dim), 4u);
     unsigned short* workspace_bf16s_ptr = (unsigned short*)(workspace_ptr + block_q * (block_n + value_dim + 1));
     Mat queryT(block_q * head_dim, workspace_bf16s_ptr, 2u);
-    Mat packed_mask_tile;
-    if (!attn_mask_blob.empty())
-        packed_mask_tile = Mat(block_q * block_n, workspace_bf16s_ptr + block_q * head_dim, 2u);
+    unsigned short* mask_workspace = attn_mask_blob.empty() ? 0 : workspace_bf16s_ptr + block_q * head_dim;
 
     const Mat query_heads = query.channel_range(q0, max_qq);
     sdpa_pack_query_bf16s(query_heads, queryT, 0, max_qq, query.cstep * query.elempack);
@@ -1962,7 +1895,7 @@ static void sdpa_decode_kvcache_tile_bf16s(const Mat& query, const Mat& key_cach
     const size_t mask_hstep = attn_mask_blob.c > 1 ? attn_mask_blob.cstep : 0;
     const Mat key_cache_head = key_cache.channel(g);
     const Mat value_cache_head = value_cache.channel(g);
-    sdpa_attention_tile_bf16s(queryT, Mat(), key_cache_head, Mat(), value_cache_head, Mat(), mask, mask_hstep, packed_mask_tile, scoreT, outT, lT, max_qq, scale);
+    sdpa_attention_tile_bf16s(queryT, Mat(), key_cache_head, Mat(), value_cache_head, Mat(), mask, mask_hstep, mask_workspace, scoreT, outT, lT, max_qq, scale);
 
     Mat top_blob_heads = top_blob.channel_range(q0, max_qq);
     sdpa_store_output_tile(outT, lT, top_blob_heads, 0, max_qq, top_blob.cstep * top_blob.elempack);

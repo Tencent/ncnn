@@ -867,6 +867,9 @@ NCNN_EXPORT NCNN_FORCEINLINE unsigned short bfloat8_to_float16(unsigned char val
     return value << 8;
 }
 
+// make an independent copy of a cpu kv cache for another decoding branch
+NCNN_EXPORT Mat clone_kvcache(const Mat& cache, Allocator* allocator = 0);
+
 // mat process
 enum BorderType
 {

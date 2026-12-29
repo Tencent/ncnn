@@ -1154,33 +1154,29 @@ static void sdpa_attention_tile_4_bf16s(const float* qT, const Mat& key_head, co
     }
 
     // outT[d][4] / l -> out[4][value_dim]
-    float inv_l[4];
-    float l[4];
-    vst1q_f32(l, _l);
-    for (int h = 0; h < max_ii; h++)
-    {
-        inv_l[h] = 1.f / l[h];
-    }
+    float32x4_t _inv_l = div_ps(vdupq_n_f32(1.f), _l);
 
     int d = 0;
     for (; d + 3 < value_dim; d += 4)
     {
-        float32x4_t _r0 = vld1q_f32(outT + d * 4);
-        float32x4_t _r1 = vld1q_f32(outT + d * 4 + 4);
-        float32x4_t _r2 = vld1q_f32(outT + d * 4 + 8);
-        float32x4_t _r3 = vld1q_f32(outT + d * 4 + 12);
+        float32x4_t _r0 = vmulq_f32(vld1q_f32(outT + d * 4), _inv_l);
+        float32x4_t _r1 = vmulq_f32(vld1q_f32(outT + d * 4 + 4), _inv_l);
+        float32x4_t _r2 = vmulq_f32(vld1q_f32(outT + d * 4 + 8), _inv_l);
+        float32x4_t _r3 = vmulq_f32(vld1q_f32(outT + d * 4 + 12), _inv_l);
         transpose4x4_ps(_r0, _r1, _r2, _r3);
-        vst1q_f32(outptrs[0] + d, vmulq_n_f32(_r0, inv_l[0]));
-        vst1q_f32(outptrs[1] + d, vmulq_n_f32(_r1, inv_l[1]));
-        vst1q_f32(outptrs[2] + d, vmulq_n_f32(_r2, inv_l[2]));
+        vst1q_f32(outptrs[0] + d, _r0);
+        vst1q_f32(outptrs[1] + d, _r1);
+        vst1q_f32(outptrs[2] + d, _r2);
         if (max_ii == 4)
-            vst1q_f32(outptrs[3] + d, vmulq_n_f32(_r3, inv_l[3]));
+            vst1q_f32(outptrs[3] + d, _r3);
     }
     for (; d < value_dim; d++)
     {
+        float tmp[4];
+        vst1q_f32(tmp, vmulq_f32(vld1q_f32(outT + d * 4), _inv_l));
         for (int h = 0; h < max_ii; h++)
         {
-            outptrs[h][d] = outT[d * 4 + h] * inv_l[h];
+            outptrs[h][d] = tmp[h];
         }
     }
 }

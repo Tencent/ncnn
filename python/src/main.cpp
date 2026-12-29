@@ -128,21 +128,6 @@ public:
     int custom_layer_registry_size;
 };
 
-static py::tuple extract_output(int ret, const Mat& feat, int type)
-{
-    if (ret != 0 || feat.empty() || type == 1)
-        return py::make_tuple(ret, Mat(feat));
-
-    // keep reserved rows when copying a cache out of an extractor
-    Mat output;
-    {
-        py::gil_scoped_release release;
-        output = ncnn::clone_kvcache(feat);
-    }
-
-    return py::make_tuple(output.empty() ? -100 : 0, Mat(output));
-}
-
 PYBIND11_MODULE(ncnn, m)
 {
     py::class_<Allocator, PyAllocator<> >(m, "Allocator");
@@ -1006,8 +991,17 @@ PYBIND11_MODULE(ncnn, m)
         {
             py::gil_scoped_release release;
             ret = ex.extract(blob_name, feat, type);
+            if (ret == 0 && type != 1 && !feat.empty())
+            {
+                if (feat.dims == 3 && feat.cstep > (size_t)feat.w * feat.h)
+                    feat = ncnn::clone_kvcache(feat);
+                else
+                    feat = feat.clone();
+                if (feat.empty())
+                    ret = -100;
+            }
         }
-        return extract_output(ret, feat, type);
+        return py::make_tuple(ret, ncnn::Mat(feat));
     },
     py::arg("blob_name"), py::arg("type") = 0)
 #endif
@@ -1020,8 +1014,17 @@ PYBIND11_MODULE(ncnn, m)
         {
             py::gil_scoped_release release;
             ret = ex.extract(blob_index, feat, type);
+            if (ret == 0 && type != 1 && !feat.empty())
+            {
+                if (feat.dims == 3 && feat.cstep > (size_t)feat.w * feat.h)
+                    feat = ncnn::clone_kvcache(feat);
+                else
+                    feat = feat.clone();
+                if (feat.empty())
+                    ret = -100;
+            }
         }
-        return extract_output(ret, feat, type);
+        return py::make_tuple(ret, ncnn::Mat(feat));
     },
     py::arg("blob_index"), py::arg("type") = 0);
 

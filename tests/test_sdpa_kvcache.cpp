@@ -26,49 +26,7 @@ static ncnn::Mat expand_sdpa_mask(ncnn::Mat mask, int src_seqlen, int dst_seqlen
     return expanded_mask;
 }
 
-static int test_sdpa_mask(const ncnn::Mat& mask, int src_seqlen, int dst_seqlen, int int8_scale_term)
-{
-    ncnn::ParamDict pd;
-    pd.set(5, 1); // attn_mask
-    pd.set(18, int8_scale_term);
-
-    std::vector<ncnn::Mat> weights;
-    std::vector<ncnn::Mat> as(4);
-    as[0] = RandomMat(16, src_seqlen, 2);
-    as[1] = RandomMat(16, dst_seqlen, 1);
-    as[2] = RandomMat(12, dst_seqlen, 1);
-    as[3] = expand_sdpa_mask(mask, src_seqlen, dst_seqlen);
-
-    const int typeindex = ncnn::layer_to_index("SDPA");
-    std::vector<ncnn::Mat> expected;
-    int ret = test_layer_naive(typeindex, pd, weights, as, 1, expected, 0);
-
-    as[3] = mask;
-    std::vector<ncnn::Mat> actual;
-    if (ret == 0)
-        ret = test_layer_naive(typeindex, pd, weights, as, 1, actual, 0);
-    if (ret == 0)
-        ret = CompareMat(expected, actual, int8_scale_term ? 0.01f : 0.001f);
-    if (ret != 0)
-        fprintf(stderr, "test_sdpa_mask failed mask=(%d %d %d) src_seqlen=%d dst_seqlen=%d int8_scale_term=%d\n", mask.w, mask.h, mask.c, src_seqlen, dst_seqlen, int8_scale_term);
-
-    return ret;
-}
-
-static int test_sdpa_mask(int int8_scale_term)
-{
-    return 0
-           || test_sdpa_mask(RandomMat(17, 1), 4, 17, int8_scale_term)
-           || test_sdpa_mask(RandomMat(17, 1, 2), 4, 17, int8_scale_term)
-           || test_sdpa_mask(RandomMat(1, 4), 4, 17, int8_scale_term)
-           || test_sdpa_mask(RandomMat(1, 4, 2), 4, 17, int8_scale_term)
-           || test_sdpa_mask(RandomMat(1, 1), 4, 17, int8_scale_term)
-           || test_sdpa_mask(RandomMat(17), 4, 17, int8_scale_term)
-           || test_sdpa_mask(RandomMat(4), 4, 17, int8_scale_term)
-           || test_sdpa_mask(RandomMat(4), 4, 4, int8_scale_term);
-}
-
-static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num_kv_heads, int mask_type, int storage_type, int num_threads = 1, int use_packing_layout = 1, int prefill_seqlen = 13)
+static int test_sdpa_kvcache(const ncnn::Mat& query, const ncnn::Mat& key, const ncnn::Mat& value, const ncnn::Mat& attn_mask, int int8_scale_term, const ncnn::Option& opt)
 {
     ncnn::Layer* reference = ncnn::create_layer_naive("SDPA");
     ncnn::Layer* op = ncnn::create_layer_cpu("SDPA");
@@ -79,7 +37,7 @@ static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num
         return -1;
     }
 
-    if ((storage_type == 1 && !op->support_bf16_storage) || (storage_type == 3 && !op->support_fp16_storage))
+    if ((opt.use_bf16_storage && !op->support_bf16_storage) || (opt.use_fp16_storage && !op->support_fp16_storage))
     {
         delete reference;
         delete op;
@@ -87,11 +45,10 @@ static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num
     }
 
     ncnn::ParamDict pd;
-    pd.set(5, mask_type != 0);
+    pd.set(5, !attn_mask.empty());
     pd.set(7, 1); // kv_cache
-#if NCNN_INT8
-    pd.set(18, storage_type == 2 ? 2 : 0); // int8_scale_term
-#endif
+    pd.set(18, int8_scale_term);
+
     reference->load_param(pd);
     reference->load_model(ncnn::ModelBinFromMatArray(0));
     op->load_param(pd);
@@ -99,15 +56,6 @@ static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num
 
     ncnn::Option reference_opt;
     reference_opt.num_threads = 1;
-    ncnn::Option opt;
-    opt.num_threads = num_threads;
-    opt.use_packing_layout = use_packing_layout;
-    opt.use_fp16_packed = false;
-    opt.use_fp16_storage = storage_type == 3;
-    opt.use_fp16_arithmetic = false;
-    opt.use_bf16_storage = storage_type == 1;
-    opt.kvcache_max_seqlen_hint = 32;
-
     int ret = reference->create_pipeline(reference_opt);
     if (ret == 0)
         ret = op->create_pipeline(opt);
@@ -116,108 +64,79 @@ static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num
     ncnn::Mat reference_value;
     ncnn::Mat key_cache;
     ncnn::Mat value_cache;
-    const int append_lengths[] = {prefill_seqlen, 1, 1, 1, 1, 5, 17, 3, 1, 2, 4};
-    const int append_count = sizeof(append_lengths) / sizeof(append_lengths[0]);
 
-    for (int i = 0; ret == 0 && i < append_count; i++)
+    // query length, appended kv length, rejected suffix before the append
+    const int steps[][3] = {
+        {query.h, key.h, 0},
+        {1, 1, 0}, {1, 1, 0}, {1, 1, 0}, {1, 1, 0},
+        {5, 5, 0}, {17, 17, 0},
+        // repeat the same append with fewer queries
+        {13, 17, 17},
+        // resume inside the last panel
+        {3, 3, 4}, {1, 1, 0}, {2, 2, 0}, {4, 4, 0}
+    };
+
+    for (size_t i = 0; ret == 0 && i < sizeof(steps) / sizeof(steps[0]); i++)
     {
-        if (i == 7)
+        const int src_seqlen = steps[i][0];
+        const int cur_seqlen = steps[i][1];
+        const int rejected = steps[i][2];
+        reference_key.h -= rejected;
+        reference_value.h -= rejected;
+        key_cache.h -= rejected;
+        value_cache.h -= rejected;
+
+        const int past_seqlen = reference_key.h;
+        const int dst_seqlen = past_seqlen + cur_seqlen;
+
+        std::vector<ncnn::Mat> bottoms(3);
+        bottoms[0] = i == 0 ? query : RandomMat(query.w, src_seqlen, query.c);
+        bottoms[1] = i == 0 ? key : RandomMat(key.w, cur_seqlen, key.c);
+        bottoms[2] = i == 0 ? value : RandomMat(value.w, cur_seqlen, value.c);
+        if (!attn_mask.empty())
         {
-            // reject a suffix and resume inside the last panel
-            reference_key.h -= 4;
-            reference_value.h -= 4;
-            key_cache.h -= 4;
-            value_cache.h -= 4;
+            const int w = attn_mask.w == 1 ? 1 : dst_seqlen;
+            const int h = attn_mask.h == 1 ? 1 : src_seqlen;
+            if (i == 0)
+                bottoms.push_back(attn_mask);
+            else if (attn_mask.dims == 1)
+                bottoms.push_back(RandomMat(attn_mask.w == key.h ? dst_seqlen : src_seqlen));
+            else if (attn_mask.dims == 2)
+                bottoms.push_back(RandomMat(w, h));
+            else
+                bottoms.push_back(RandomMat(w, h, attn_mask.c));
         }
 
-        const int cur_seqlen = append_lengths[i];
-        const int src_seqlen = std::min(cur_seqlen, mask_type >= 4 ? 35 : 13);
-        const int dst_seqlen = reference_key.h + cur_seqlen;
-        ncnn::Mat reference_query = RandomMat(head_dim, src_seqlen, num_heads);
-        ncnn::Mat reference_key_current = RandomMat(head_dim, cur_seqlen, num_kv_heads);
-        ncnn::Mat reference_value_current = RandomMat(value_dim, cur_seqlen, num_kv_heads);
-
-        // 1-3 full masks, 4-5 shared rows, 6-8 constant rows, 9-10 vectors
-        ncnn::Mat reference_mask;
-        if (mask_type == 1)
-            reference_mask = RandomMat(dst_seqlen, src_seqlen);
-        else if (mask_type == 2)
-            reference_mask = RandomMat(dst_seqlen, src_seqlen, 1);
-        else if (mask_type == 3)
-            reference_mask = RandomMat(dst_seqlen, src_seqlen, num_heads);
-        else if (mask_type == 4)
-            reference_mask = RandomMat(dst_seqlen, 1);
-        else if (mask_type == 5)
-            reference_mask = RandomMat(dst_seqlen, 1, num_heads);
-        else if (mask_type == 6)
-            reference_mask = RandomMat(1, src_seqlen);
-        else if (mask_type == 7)
-            reference_mask = RandomMat(1, src_seqlen, num_heads);
-        else if (mask_type == 8)
-            reference_mask = RandomMat(1, 1);
-        else if (mask_type == 9)
-            reference_mask = RandomMat(dst_seqlen);
-        else if (mask_type == 10)
-            reference_mask = RandomMat(src_seqlen);
-
-        ncnn::Mat query = reference_query;
-        ncnn::Mat key = reference_key_current;
-        ncnn::Mat value = reference_value_current;
-        ncnn::Mat mask = reference_mask;
+        // round the reference inputs to the same storage precision
+        std::vector<ncnn::Mat> reference_bottoms(bottoms.size());
+        for (size_t j = 0; j < bottoms.size(); j++)
+        {
 #if NCNN_BF16
-        if (storage_type == 1)
-        {
-            ncnn::Mat query_bf16;
-            ncnn::Mat key_bf16;
-            ncnn::Mat value_bf16;
-            ncnn::Mat mask_bf16;
-            ncnn::cast_float32_to_bfloat16(reference_query, query_bf16, reference_opt);
-            ncnn::cast_float32_to_bfloat16(reference_key_current, key_bf16, reference_opt);
-            ncnn::cast_float32_to_bfloat16(reference_value_current, value_bf16, reference_opt);
-            if (mask_type)
-                ncnn::cast_float32_to_bfloat16(reference_mask, mask_bf16, reference_opt);
-            ncnn::cast_bfloat16_to_float32(query_bf16, reference_query, reference_opt);
-            ncnn::cast_bfloat16_to_float32(key_bf16, reference_key_current, reference_opt);
-            ncnn::cast_bfloat16_to_float32(value_bf16, reference_value_current, reference_opt);
-            if (mask_type)
-                ncnn::cast_bfloat16_to_float32(mask_bf16, reference_mask, reference_opt);
-            query = query_bf16;
-            key = key_bf16;
-            value = value_bf16;
-            mask = mask_bf16;
-        }
+            if (opt.use_bf16_storage)
+            {
+                ncnn::Mat tmp;
+                ncnn::cast_float32_to_bfloat16(bottoms[j], tmp, reference_opt);
+                ncnn::cast_bfloat16_to_float32(tmp, reference_bottoms[j], reference_opt);
+                bottoms[j] = tmp;
+            }
+            else
 #endif // NCNN_BF16
-        if (storage_type == 3)
-        {
-            ncnn::Mat query_fp16;
-            ncnn::Mat key_fp16;
-            ncnn::Mat value_fp16;
-            ncnn::Mat mask_fp16;
-            ncnn::cast_float32_to_float16(reference_query, query_fp16, reference_opt);
-            ncnn::cast_float32_to_float16(reference_key_current, key_fp16, reference_opt);
-            ncnn::cast_float32_to_float16(reference_value_current, value_fp16, reference_opt);
-            if (mask_type)
-                ncnn::cast_float32_to_float16(reference_mask, mask_fp16, reference_opt);
-            ncnn::cast_float16_to_float32(query_fp16, reference_query, reference_opt);
-            ncnn::cast_float16_to_float32(key_fp16, reference_key_current, reference_opt);
-            ncnn::cast_float16_to_float32(value_fp16, reference_value_current, reference_opt);
-            if (mask_type)
-                ncnn::cast_float16_to_float32(mask_fp16, reference_mask, reference_opt);
-            query = query_fp16;
-            key = key_fp16;
-            value = value_fp16;
-            mask = mask_fp16;
+            if (opt.use_fp16_storage)
+            {
+                ncnn::Mat tmp;
+                ncnn::cast_float32_to_float16(bottoms[j], tmp, reference_opt);
+                ncnn::cast_float16_to_float32(tmp, reference_bottoms[j], reference_opt);
+                bottoms[j] = tmp;
+            }
+            else
+            {
+                reference_bottoms[j] = bottoms[j];
+            }
         }
 
-        if (mask_type >= 4)
-            reference_mask = expand_sdpa_mask(reference_mask, src_seqlen, dst_seqlen);
+        if (!attn_mask.empty() && (attn_mask.dims == 1 || attn_mask.w == 1 || attn_mask.h == 1))
+            reference_bottoms[3] = expand_sdpa_mask(reference_bottoms[3], src_seqlen, dst_seqlen);
 
-        std::vector<ncnn::Mat> reference_bottoms;
-        reference_bottoms.push_back(reference_query);
-        reference_bottoms.push_back(reference_key_current);
-        reference_bottoms.push_back(reference_value_current);
-        if (mask_type)
-            reference_bottoms.push_back(reference_mask);
         reference_bottoms.push_back(reference_key);
         reference_bottoms.push_back(reference_value);
         reference_key.release();
@@ -228,12 +147,6 @@ static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num
         if (ret != 0)
             break;
 
-        std::vector<ncnn::Mat> bottoms;
-        bottoms.push_back(query);
-        bottoms.push_back(key);
-        bottoms.push_back(value);
-        if (mask_type)
-            bottoms.push_back(mask);
         bottoms.push_back(key_cache);
         bottoms.push_back(value_cache);
         key_cache.release();
@@ -244,31 +157,27 @@ static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num
         if (ret != 0)
             break;
 
-        if (CompareMat(reference_tops[0], tops[0], storage_type == 0 ? 0.001f : 0.01f) != 0)
+        const float epsilon = opt.use_bf16_storage || opt.use_fp16_storage || int8_scale_term ? 0.01f : 0.001f;
+        if (CompareMat(reference_tops[0], tops[0], epsilon) != 0)
             ret = -1;
         if (tops[1].empty() || tops[2].empty() || tops[1].h != dst_seqlen || tops[2].h != dst_seqlen)
             ret = -1;
 
-        if (!use_packing_layout && ret == 0)
+        if (!opt.use_packing_layout && ret == 0)
         {
-            for (int q = 0; q < num_kv_heads; q++)
+            for (int q = 0; q < key.c; q++)
             {
-                if (memcmp(tops[1].channel(q).row<unsigned char>(dst_seqlen - cur_seqlen), key.channel(q), (size_t)cur_seqlen * head_dim * key.elemsize) != 0)
+                if (memcmp(tops[1].channel(q).row<unsigned char>(past_seqlen), bottoms[1].channel(q), (size_t)cur_seqlen * key.w * bottoms[1].elemsize) != 0)
                     ret = -1;
-                if (memcmp(tops[2].channel(q).row<unsigned char>(dst_seqlen - cur_seqlen), value.channel(q), (size_t)cur_seqlen * value_dim * value.elemsize) != 0)
+                if (memcmp(tops[2].channel(q).row<unsigned char>(past_seqlen), bottoms[2].channel(q), (size_t)cur_seqlen * value.w * bottoms[2].elemsize) != 0)
                     ret = -1;
             }
         }
 
         reference_key = reference_tops[1];
         reference_value = reference_tops[2];
-        reference_tops[1].release();
-        reference_tops[2].release();
-
         key_cache = tops[1];
         value_cache = tops[2];
-        tops[1].release();
-        tops[2].release();
     }
 
     reference->destroy_pipeline(reference_opt);
@@ -277,100 +186,127 @@ static int test_sdpa_kvcache(int head_dim, int value_dim, int num_heads, int num
     delete op;
 
     if (ret != 0)
-        fprintf(stderr, "test_sdpa_kvcache failed head_dim=%d value_dim=%d num_heads=%d num_kv_heads=%d mask_type=%d storage_type=%d packing=%d prefill=%d\n", head_dim, value_dim, num_heads, num_kv_heads, mask_type, storage_type, use_packing_layout, prefill_seqlen);
+    {
+        fprintf(stderr, "test_sdpa_kvcache failed q=(%d %d %d) k=(%d %d %d) v=(%d %d %d) mask=(%d %d %d) int8_scale_term=%d bf16=%d fp16=%d packing=%d\n", query.w, query.h, query.c, key.w, key.h, key.c, value.w, value.h, value.c, attn_mask.w, attn_mask.h, attn_mask.c, int8_scale_term, opt.use_bf16_storage, opt.use_fp16_storage, opt.use_packing_layout);
+    }
 
     return ret;
 }
 
-static int test_sdpa_gqa()
+static int test_sdpa_0(ncnn::Option opt)
 {
-    // two query heads share a kv head during decode
+    opt.num_threads = 4;
+    opt.use_packing_layout = false;
+    if (test_sdpa_kvcache(RandomMat(19, 13, 2), RandomMat(19, 261, 1), RandomMat(33, 261, 1), RandomMat(261, 13, 2), 0, opt))
+        return -1;
+
+    opt.use_packing_layout = true;
+    if (test_sdpa_kvcache(RandomMat(17, 13, 5), RandomMat(17, 137, 1), RandomMat(65, 137, 1), RandomMat(137, 13, 5), 0, opt)
+            || test_sdpa_kvcache(RandomMat(63, 13, 31), RandomMat(63, 13, 1), RandomMat(47, 13, 1), RandomMat(13, 13, 31), 0, opt))
+        return -1;
+
+    if (opt.use_bf16_storage || opt.use_fp16_storage)
+        opt.num_threads = 1;
+
+    return 0
+           || test_sdpa_kvcache(RandomMat(37, 13, 15), RandomMat(37, 13, 3), RandomMat(29, 13, 3), RandomMat(13, 13), 0, opt)
+           || test_sdpa_kvcache(RandomMat(37, 13, 15), RandomMat(37, 13, 3), RandomMat(29, 13, 3), RandomMat(13, 13, 1), 0, opt);
+}
+
+static int test_sdpa_gqa(ncnn::Option opt)
+{
     for (int packing = 0; packing < 2; packing++)
     {
-        if (test_sdpa_kvcache(17, 13, 2, 1, 3, 0, 1, packing, 37)
-                || test_sdpa_kvcache(17, 13, 2, 1, 3, 3, 1, packing, 37))
+        opt.use_packing_layout = packing;
+        opt.num_threads = 1;
+
+        // two query heads share a kv head during decode
+        if (test_sdpa_kvcache(RandomMat(17, 13, 2), RandomMat(17, 37, 1), RandomMat(13, 37, 1), RandomMat(37, 13, 2), 0, opt))
             return -1;
 
 #if NCNN_BF16
-        // odd bf16 row stride for decode and short appends
-        for (int num_heads = 2; num_heads <= 16; num_heads *= 2)
+        if (opt.use_bf16_storage)
         {
-            if (test_sdpa_kvcache(17, 13, num_heads, 1, 3, 1, 1, packing, 37))
+            // odd bf16 row stride for decode and short appends
+            for (int num_heads = 4; num_heads <= 16; num_heads *= 2)
+            {
+                if (test_sdpa_kvcache(RandomMat(17, 13, num_heads), RandomMat(17, 37, 1), RandomMat(13, 37, 1), RandomMat(37, 13, num_heads), 0, opt))
+                    return -1;
+            }
+
+            // exercise the full qk and pv loops with multiple groups
+            opt.num_threads = 4;
+            if (test_sdpa_kvcache(RandomMat(64, 13, 8), RandomMat(64, 261, 4), RandomMat(80, 261, 4), RandomMat(261, 13), 0, opt))
                 return -1;
         }
-
-        // exercise the full qk and pv loops with multiple groups
-        if (test_sdpa_kvcache(64, 80, 8, 4, 1, 1, 4, packing, 261))
-            return -1;
 #endif // NCNN_BF16
     }
 
     return 0;
 }
 
-static int test_sdpa_0()
+static int test_sdpa_mask(ncnn::Option opt)
 {
-    return 0
-           || test_sdpa_kvcache(32, 20, 8, 8, 0, 0)
-           || test_sdpa_kvcache(19, 33, 2, 1, 3, 0, 4, 0, 261)
-           || test_sdpa_kvcache(17, 65, 5, 1, 3, 0, 4, 1, 137)
-           || test_sdpa_kvcache(37, 29, 15, 3, 1, 0, 4)
-           || test_sdpa_kvcache(37, 29, 15, 3, 2, 0, 4)
-           || test_sdpa_kvcache(63, 47, 31, 1, 3, 0, 4)
-           || test_sdpa_kvcache(64, 64, 16, 1, 0, 0)
 #if __arm__ || __aarch64__ || __i386__ || __x86_64__ || defined(_M_ARM) || defined(_M_ARM64) || defined(_M_IX86) || defined(_M_X64)
-           // one mask row shared across queries or one per head
-           || test_sdpa_kvcache(17, 65, 2, 2, 4, 0, 1, 0, 137)
-           || test_sdpa_kvcache(17, 65, 5, 1, 5, 0, 1, 1, 137)
-           // per-query and scalar offsets
-           || test_sdpa_kvcache(17, 13, 2, 2, 6, 0)
-           || test_sdpa_kvcache(17, 13, 5, 1, 7, 0)
-           || test_sdpa_kvcache(17, 65, 1, 1, 8, 0, 1, 1, 137)
-           // one-dimensional key and query masks
-           || test_sdpa_kvcache(17, 13, 5, 1, 9, 0)
-           || test_sdpa_kvcache(17, 13, 5, 1, 10, 0, 1, 0, 17)
-           || test_sdpa_kvcache(17, 13, 5, 1, 10, 0)
-           // per-head masks with multiple kv heads
-           || test_sdpa_kvcache(17, 13, 10, 2, 5, 0, 4, 0)
-           || test_sdpa_kvcache(17, 13, 10, 2, 3, 0, 4, 0)
-#if NCNN_BF16
-           || test_sdpa_kvcache(17, 13, 5, 1, 5, 1, 1, 1, 37)
-           || test_sdpa_kvcache(17, 13, 10, 2, 3, 1, 4, 0)
-           || test_sdpa_kvcache(17, 13, 5, 1, 9, 1, 1, 0)
-           || test_sdpa_kvcache(17, 13, 5, 1, 10, 1)
+    // shared mask rows and per-query offsets
+    if (test_sdpa_kvcache(RandomMat(17, 35, 5), RandomMat(17, 137, 1), RandomMat(65, 137, 1), RandomMat(137, 1, 5), 0, opt)
+            || test_sdpa_kvcache(RandomMat(17, 13, 2), RandomMat(17, 13, 2), RandomMat(13, 13, 2), RandomMat(1, 13), 0, opt)
+            || test_sdpa_kvcache(RandomMat(17, 13, 5), RandomMat(17, 13, 1), RandomMat(13, 13, 1), RandomMat(1, 13, 5), 0, opt)
+            || test_sdpa_kvcache(RandomMat(17, 35, 1), RandomMat(17, 137, 1), RandomMat(65, 137, 1), RandomMat(1, 1), 0, opt)
+            || test_sdpa_kvcache(RandomMat(17, 35, 5), RandomMat(17, 37, 1), RandomMat(13, 37, 1), RandomMat(37, 1, 5), 0, opt))
+        return -1;
+
+    // key and query vectors, a square mask is a key vector
+    if (test_sdpa_kvcache(RandomMat(17, 13, 5), RandomMat(17, 13, 1), RandomMat(13, 13, 1), RandomMat(13), 0, opt)
+            || test_sdpa_kvcache(RandomMat(17, 11, 5), RandomMat(17, 13, 1), RandomMat(13, 13, 1), RandomMat(11), 0, opt))
+        return -1;
+
+    opt.use_packing_layout = false;
+    if (test_sdpa_kvcache(RandomMat(17, 35, 2), RandomMat(17, 137, 2), RandomMat(65, 137, 2), RandomMat(137, 1), 0, opt)
+            || test_sdpa_kvcache(RandomMat(17, 13, 5), RandomMat(17, 13, 1), RandomMat(13, 13, 1), RandomMat(13), 0, opt)
+            || test_sdpa_kvcache(RandomMat(17, 17, 5), RandomMat(17, 17, 1), RandomMat(13, 17, 1), RandomMat(17), 0, opt)
+            || test_sdpa_kvcache(RandomMat(17, 13, 5), RandomMat(17, 17, 1), RandomMat(13, 17, 1), RandomMat(13), 0, opt))
+        return -1;
+
+    opt.num_threads = 4;
+    if (test_sdpa_kvcache(RandomMat(17, 13, 10), RandomMat(17, 13, 2), RandomMat(13, 13, 2), RandomMat(13, 1, 10), 0, opt)
+            || test_sdpa_kvcache(RandomMat(17, 13, 10), RandomMat(17, 13, 2), RandomMat(13, 13, 2), RandomMat(13, 13, 10), 0, opt))
+        return -1;
 #endif
-           || test_sdpa_kvcache(17, 13, 5, 1, 7, 3)
-#endif
-#if NCNN_BF16
-           || test_sdpa_kvcache(19, 33, 2, 1, 3, 1, 4, 0, 261)
-           || test_sdpa_kvcache(17, 65, 5, 1, 3, 1, 4, 1, 137)
-           || test_sdpa_kvcache(37, 29, 15, 3, 1, 1)
-           || test_sdpa_kvcache(37, 29, 15, 3, 2, 1)
-           || test_sdpa_kvcache(63, 47, 31, 1, 3, 1, 4)
-#endif // NCNN_BF16
-           || test_sdpa_kvcache(19, 33, 2, 1, 3, 3, 4, 0, 261)
-           || test_sdpa_kvcache(17, 65, 5, 1, 3, 3, 4, 1, 137)
-           || test_sdpa_kvcache(37, 29, 15, 3, 1, 3)
-           || test_sdpa_kvcache(37, 29, 15, 3, 2, 3)
-           || test_sdpa_kvcache(63, 47, 31, 1, 3, 3, 4)
-#if NCNN_INT8
-           || test_sdpa_kvcache(32, 20, 8, 8, 0, 2)
-           || test_sdpa_kvcache(37, 29, 15, 3, 1, 2)
-           || test_sdpa_kvcache(37, 29, 15, 3, 2, 2)
-#endif // NCNN_INT8
-           ;
+
+    return 0;
 }
 
 int main()
 {
     SRAND(7767517);
 
-    return 0
-           || test_sdpa_0()
-           || test_sdpa_gqa()
-           || test_sdpa_mask(0)
+    ncnn::Option opt;
+    opt.num_threads = 1;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.kvcache_max_seqlen_hint = 32;
+
+    if (test_sdpa_kvcache(RandomMat(32, 13, 8), RandomMat(32, 13, 8), RandomMat(20, 13, 8), ncnn::Mat(), 0, opt)
+            || test_sdpa_kvcache(RandomMat(64, 13, 16), RandomMat(64, 13, 1), RandomMat(64, 13, 1), ncnn::Mat(), 0, opt)
+            || test_sdpa_0(opt) || test_sdpa_gqa(opt) || test_sdpa_mask(opt))
+        return -1;
+
 #if NCNN_INT8
-           || test_sdpa_mask(2)
+    if (test_sdpa_kvcache(RandomMat(32, 13, 8), RandomMat(32, 13, 8), RandomMat(20, 13, 8), ncnn::Mat(), 2, opt)
+            || test_sdpa_kvcache(RandomMat(37, 13, 15), RandomMat(37, 13, 3), RandomMat(29, 13, 3), RandomMat(13, 13), 2, opt)
+            || test_sdpa_kvcache(RandomMat(37, 13, 15), RandomMat(37, 13, 3), RandomMat(29, 13, 3), RandomMat(13, 13, 1), 2, opt))
+        return -1;
 #endif // NCNN_INT8
-           ;
+
+#if NCNN_BF16
+    opt.use_bf16_storage = true;
+    if (test_sdpa_0(opt) || test_sdpa_gqa(opt) || test_sdpa_mask(opt))
+        return -1;
+    opt.use_bf16_storage = false;
+#endif // NCNN_BF16
+
+    opt.use_fp16_storage = true;
+    return test_sdpa_0(opt) || test_sdpa_gqa(opt) || test_sdpa_mask(opt);
 }

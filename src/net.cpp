@@ -3663,21 +3663,4 @@ int Extractor::extract(int blob_index, VkMat& feat, VkCompute& cmd)
 }
 #endif // NCNN_VULKAN
 
-Mat clone_kvcache(const Mat& cache, Allocator* allocator)
-{
-    if (cache.empty())
-        return Mat();
-
-    if (cache.dims != 3 || cache.cstep == (size_t)cache.w * cache.h)
-        return cache.clone(allocator);
-
-    // copy the complete storage including the last partial panel
-    Mat storage = cache;
-    storage.h = (int)(cache.cstep / cache.w);
-    Mat m = storage.clone(allocator);
-    if (!m.empty())
-        m.h = cache.h;
-    return m;
-}
-
 } // namespace ncnn

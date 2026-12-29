@@ -21,8 +21,6 @@ namespace ncnn {
 
 int sdpa_attention_fp16s_asimdhp(const Mat& query, const Mat& key, const Mat& value, const Mat& attn_mask_blob, Mat& top_blob, float scale, bool packed_key, const Option& opt)
 {
-    const float _scale = scale == 0.f ? 1.f / sqrtf(query.w) : scale;
-
     const int head_dim = query.w;
     const int value_dim = value.w;
     const int num_heads_per_group = query.c / key.c;
@@ -40,7 +38,7 @@ int sdpa_attention_fp16s_asimdhp(const Mat& query, const Mat& key, const Mat& va
 
     if (num_tasks == 1)
     {
-        sdpa_attention_tile_fp16s(query, key.channel(0), value.channel(0), attn_mask_blob, top_blob, _scale, packed_key, 0, 0, rows, TILE_N, workspace);
+        sdpa_attention_tile_fp16s(query, key.channel(0), value.channel(0), attn_mask_blob, top_blob, scale, packed_key, 0, 0, rows, TILE_N, workspace);
         return 0;
     }
 
@@ -52,7 +50,7 @@ int sdpa_attention_fp16s_asimdhp(const Mat& query, const Mat& key, const Mat& va
         const int max_ii = std::min(rows - i, TILE_M);
 
         float* qbuf = workspace.channel(num_tasks <= opt.num_threads ? task_id : get_omp_thread_num());
-        sdpa_attention_tile_fp16s(query, key.channel(g), value.channel(g), attn_mask_blob, top_blob, _scale, packed_key, g * num_heads_per_group, i, max_ii, TILE_N, qbuf);
+        sdpa_attention_tile_fp16s(query, key.channel(g), value.channel(g), attn_mask_blob, top_blob, scale, packed_key, g * num_heads_per_group, i, max_ii, TILE_N, qbuf);
     }
 
     return 0;

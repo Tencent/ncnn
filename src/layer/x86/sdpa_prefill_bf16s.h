@@ -17,10 +17,10 @@ int sdpa_kvcache_bf16s_avx2(const Mat& query, const Mat& cur_key, const Mat& cur
 #endif
 
 #if NCNN_RUNTIME_CPU && NCNN_FMA && __AVX__ && !__FMA__ && !__FMA4__
-void sdpa_attention_tile_bf16s_fma(const Mat& queryT, const Mat& key_head, const Mat& packed_key_head, const Mat& value_head, const Mat& packed_value_head, const Mat& computation_value_head, const Mat& mask, size_t mask_hstep, const Mat& packed_mask, Mat& scoreT, Mat& outT, Mat& lT, int max_ii, float scale);
+void sdpa_attention_tile_bf16s_fma(const Mat& queryT, const Mat& key_head, const Mat& packed_key_head, const Mat& value_head, const Mat& packed_value_head, const Mat& computation_value_head, const Mat& mask, size_t mask_hstep, unsigned short* mask_workspace, Mat& scoreT, Mat& outT, Mat& lT, int max_ii, float scale);
 #endif
 #if NCNN_RUNTIME_CPU && NCNN_FMA4 && __AVX__ && !__FMA__ && !__FMA4__
-void sdpa_attention_tile_bf16s_fma4(const Mat& queryT, const Mat& key_head, const Mat& packed_key_head, const Mat& value_head, const Mat& packed_value_head, const Mat& computation_value_head, const Mat& mask, size_t mask_hstep, const Mat& packed_mask, Mat& scoreT, Mat& outT, Mat& lT, int max_ii, float scale);
+void sdpa_attention_tile_bf16s_fma4(const Mat& queryT, const Mat& key_head, const Mat& packed_key_head, const Mat& value_head, const Mat& packed_value_head, const Mat& computation_value_head, const Mat& mask, size_t mask_hstep, unsigned short* mask_workspace, Mat& scoreT, Mat& outT, Mat& lT, int max_ii, float scale);
 #endif
 
 // an odd head dimension leaves every other bf16 row two bytes off a word boundary
@@ -403,7 +403,7 @@ static void sdpa_pack_mask_tile_bf16s(const Mat& mask_head, Mat& packed_mask_til
 // packed_mask[mask_head][query_block][query_panel][key][query_lane] in bf16
 static void sdpa_pack_mask_bf16s(const Mat& attn_mask_blob, Mat& packed_mask, int query_seqlen, int block_m, const Option& opt)
 {
-    const int num_mask_heads = attn_mask_blob.dims == 3 ? attn_mask_blob.c : 1;
+    const int num_mask_heads = attn_mask_blob.c;
     const int num_mblocks = packed_mask.h;
 
     #pragma omp parallel for num_threads(opt.num_threads)
@@ -1019,35 +1019,36 @@ static void sdpa_pack_value_tile_bf16s_to_fp32(const Mat& value, Mat& packed_val
 }
 
 #if __SSE2__
-static inline const unsigned short* sdpa_mask_tile_bf16s(const Mat& mask, size_t mask_hstep, const Mat& packed_mask, int ii, int n, int max_jj, int lanes, int key_seqlen)
+static inline const unsigned short* sdpa_mask_tile_bf16s(const Mat& mask, size_t mask_hstep, unsigned short* mask_workspace, int ii, int n, int max_jj, int lanes)
 {
-    if (packed_mask.empty())
+    if (mask.empty())
         return 0;
 
-    if (mask.empty())
-        return (const unsigned short*)packed_mask + (size_t)ii * key_seqlen + (size_t)n * lanes;
+    // prefill uses the prepacked mask
+    if (!mask_workspace)
+        return (const unsigned short*)mask + (size_t)ii * mask_hstep + (size_t)n * lanes;
 
     // pack only the current key tile during decode
-    Mat src(max_jj, (unsigned short*)mask.data + (size_t)ii * mask_hstep + n, 2u);
-    Mat dst(max_jj * lanes, packed_mask.data, 2u);
+    const Mat src(max_jj, (unsigned short*)mask.data + (size_t)ii * mask_hstep + n, 2u);
+    Mat dst(max_jj * lanes, mask_workspace, 2u);
     sdpa_pack_mask_tile_bf16s(src, dst, lanes, mask_hstep);
-    return packed_mask;
+    return mask_workspace;
 }
 #endif // __SSE2__
 
-static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, const Mat& packed_key_head, const Mat& value_head, const Mat& packed_value_head, const Mat& computation_value_head, const Mat& mask, size_t mask_hstep, const Mat& packed_mask, Mat& scoreT, Mat& outT, Mat& lT, int max_ii, float scale)
+static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, const Mat& packed_key_head, const Mat& value_head, const Mat& packed_value_head, const Mat& computation_value_head, const Mat& mask, size_t mask_hstep, unsigned short* mask_workspace, Mat& scoreT, Mat& outT, Mat& lT, int max_ii, float scale)
 {
 #if NCNN_RUNTIME_CPU && NCNN_FMA && __AVX__ && !__FMA__ && !__FMA4__
     if (ncnn::cpu_support_x86_fma())
     {
-        sdpa_attention_tile_bf16s_fma(queryT, key_head, packed_key_head, value_head, packed_value_head, computation_value_head, mask, mask_hstep, packed_mask, scoreT, outT, lT, max_ii, scale);
+        sdpa_attention_tile_bf16s_fma(queryT, key_head, packed_key_head, value_head, packed_value_head, computation_value_head, mask, mask_hstep, mask_workspace, scoreT, outT, lT, max_ii, scale);
         return;
     }
 #endif
 #if NCNN_RUNTIME_CPU && NCNN_FMA4 && __AVX__ && !__FMA__ && !__FMA4__
     if (ncnn::cpu_support_x86_fma4())
     {
-        sdpa_attention_tile_bf16s_fma4(queryT, key_head, packed_key_head, value_head, packed_value_head, computation_value_head, mask, mask_hstep, packed_mask, scoreT, outT, lT, max_ii, scale);
+        sdpa_attention_tile_bf16s_fma4(queryT, key_head, packed_key_head, value_head, packed_value_head, computation_value_head, mask, mask_hstep, mask_workspace, scoreT, outT, lT, max_ii, scale);
         return;
     }
 #endif
@@ -1063,8 +1064,7 @@ static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, co
     float* scoreT_ptr = scoreT;
     float* outT_ptr = outT;
     float* lptr = lT;
-    const unsigned short* mask_ptr = mask.empty() ? (const unsigned short*)packed_mask : (const unsigned short*)mask;
-    const size_t mask_stride = mask.empty() ? key_seqlen : mask_hstep;
+    const unsigned short* mask_ptr = mask;
 
     int ii = 0;
 #if __SSE2__
@@ -1089,7 +1089,7 @@ static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, co
                 {
                     const unsigned short* pK = key_head.row<const unsigned short>(n);
                     float* pS = scoreptr;
-                    const unsigned short* maskptr = mask.empty() ? 0 : (const unsigned short*)mask + n;
+                    const unsigned short* maskptr = mask_ptr ? mask_ptr + n : 0;
                     const __m512 _scale = _mm512_set1_ps(scale);
                     for (int j = 0; j < max_jj; j++)
                     {
@@ -1153,7 +1153,7 @@ static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, co
                 }
                 else
                 {
-                    const unsigned short* packed_maskptr = sdpa_mask_tile_bf16s(mask, mask_hstep, packed_mask, ii, n, max_jj, 16, key_seqlen);
+                    const unsigned short* packed_maskptr = sdpa_mask_tile_bf16s(mask, mask_hstep, mask_workspace, ii, n, max_jj, 16);
                     const unsigned short* key_panel = (const unsigned short*)packed_key_head + (size_t)n * head_dim;
                     float* score_panel = scoreptr;
                     for (int jj = 0; jj < max_jj; jj += NR)
@@ -2209,7 +2209,7 @@ static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, co
                 {
                     const unsigned short* pK = key_head.row<const unsigned short>(n);
                     float* pS = scoreptr;
-                    const unsigned short* maskptr = mask.empty() ? 0 : (const unsigned short*)mask + n;
+                    const unsigned short* maskptr = mask_ptr ? mask_ptr + n : 0;
                     const __m256 _scale = _mm256_set1_ps(scale);
                     for (int j = 0; j < max_jj; j++)
                     {
@@ -2273,7 +2273,7 @@ static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, co
                 }
                 else
                 {
-                    const unsigned short* packed_maskptr = sdpa_mask_tile_bf16s(mask, mask_hstep, packed_mask, ii, n, max_jj, 8, key_seqlen);
+                    const unsigned short* packed_maskptr = sdpa_mask_tile_bf16s(mask, mask_hstep, mask_workspace, ii, n, max_jj, 8);
                     const unsigned short* key_panel = (const unsigned short*)packed_key_head + (size_t)n * head_dim;
                     float* score_panel = scoreptr;
                     for (int jj = 0; jj < max_jj; jj += NR)
@@ -3056,7 +3056,7 @@ static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, co
                 {
                     const unsigned short* pK = key_head.row<const unsigned short>(n);
                     float* pS = scoreptr;
-                    const unsigned short* maskptr = mask.empty() ? 0 : (const unsigned short*)mask + n;
+                    const unsigned short* maskptr = mask_ptr ? mask_ptr + n : 0;
                     const __m128 _scale = _mm_set1_ps(scale);
                     for (int j = 0; j < max_jj; j++)
                     {
@@ -3120,7 +3120,7 @@ static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, co
                 }
                 else
                 {
-                    const unsigned short* packed_maskptr = sdpa_mask_tile_bf16s(mask, mask_hstep, packed_mask, ii, n, max_jj, 4, key_seqlen);
+                    const unsigned short* packed_maskptr = sdpa_mask_tile_bf16s(mask, mask_hstep, mask_workspace, ii, n, max_jj, 4);
                     const unsigned short* key_panel = (const unsigned short*)packed_key_head + (size_t)n * head_dim;
                     float* score_panel = scoreptr;
                     for (int jj = 0; jj < max_jj; jj += NR)
@@ -3644,8 +3644,8 @@ static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, co
             const unsigned short* pQ1 = pQ0 + head_dim;
             float* score0 = scoreT_ptr + (size_t)ii * TILE_N;
             float* score1 = score0 + TILE_N;
-            const unsigned short* packed_mask0 = mask_ptr ? mask_ptr + (size_t)ii * mask_stride + n : 0;
-            const unsigned short* packed_mask1 = packed_mask0 ? packed_mask0 + mask_stride : 0;
+            const unsigned short* packed_mask0 = mask_ptr ? mask_ptr + (size_t)ii * mask_hstep + n : 0;
+            const unsigned short* packed_mask1 = packed_mask0 ? packed_mask0 + mask_hstep : 0;
             float block_max0 = -FLT_MAX;
             float block_max1 = -FLT_MAX;
 
@@ -4364,7 +4364,7 @@ static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, co
             const int max_jj = std::min(key_seqlen - n, TILE_N);
             const unsigned short* qptr = queryT_ptr + (size_t)ii * head_dim;
             float* scoreptr = scoreT_ptr + (size_t)ii * TILE_N;
-            const unsigned short* packed_mask0 = mask_ptr ? mask_ptr + (size_t)ii * mask_stride + n : 0;
+            const unsigned short* packed_mask0 = mask_ptr ? mask_ptr + (size_t)ii * mask_hstep + n : 0;
             float block_max = -FLT_MAX;
 
             // qk
@@ -4652,8 +4652,8 @@ static int sdpa_prefill_packed_bf16s(const Mat& query, const Mat& packed_key, co
     const int num_query_heads = query.c;
     const int num_kv_heads = packed_key.c;
     const int num_query_heads_per_kv_head = num_query_heads / num_kv_heads;
-    const int TILE_M = sdpa_get_panel_width();
     const int NR = sdpa_get_panel_width();
+    const int TILE_M = NR;
 
     const int num_mblocks = (query_seqlen + TILE_M - 1) / TILE_M;
     const int num_tasks = num_query_heads * num_mblocks;
@@ -4765,7 +4765,7 @@ static int sdpa_prefill_packed_bf16s(const Mat& query, const Mat& packed_key, co
     Mat packed_mask;
     if (!attn_mask_blob.empty())
     {
-        const int num_mask_heads = attn_mask_blob.dims == 3 ? attn_mask_blob.c : 1;
+        const int num_mask_heads = attn_mask_blob.c;
         // broadcast rows need only one full block and a possible tail
         int num_mask_blocks = num_mblocks;
         if (attn_mask_blob.h == 1 && num_mblocks > 1)
@@ -4806,7 +4806,7 @@ static int sdpa_prefill_packed_bf16s(const Mat& query, const Mat& packed_key, co
 
         sdpa_pack_query_bf16s(query_head, queryT, i0, max_ii, query_head.w * query_head.elempack);
 
-        sdpa_attention_tile_bf16s(queryT, Mat(), packed_key_head, Mat(), packed_value_head, computation_value_head, Mat(), 0, packed_mask_tile, scoreT, outT, lT, max_ii, scale);
+        sdpa_attention_tile_bf16s(queryT, Mat(), packed_key_head, Mat(), packed_value_head, computation_value_head, packed_mask_tile, key_seqlen, 0, scoreT, outT, lT, max_ii, scale);
 
         Mat top_blob_head = top_blob.channel(q);
         sdpa_store_output_tile(outT, lT, top_blob_head, i0, max_ii, top_blob_head.w * top_blob_head.elempack);

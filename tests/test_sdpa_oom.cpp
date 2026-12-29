@@ -1,7 +1,6 @@
 // Copyright 2025 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include "net.h"
 #include "testutil.h"
 
 #include <limits.h>

@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #if NCNN_RUNTIME_CPU && NCNN_FMA && __AVX__ && !__FMA__ && !__FMA4__
-void sdpa_attention_tile_fma(const Mat& queryT, const Mat& key_head, const Mat& packed_key_head, const Mat& value_head, const Mat& packed_value_head, const Mat& computation_value_head, const Mat& mask, size_t mask_hstep, const Mat& packed_mask, Mat& scoreT, Mat& outT, Mat& lT, int max_ii);
+void sdpa_attention_tile_fma(const Mat& queryT, const Mat& key_head, const Mat& packed_key_head, const Mat& value_head, const Mat& packed_value_head, const Mat& computation_value_head, const Mat& mask, size_t mask_hstep, float* mask_workspace, Mat& scoreT, Mat& outT, Mat& lT, int max_ii);
 #endif
 #if NCNN_RUNTIME_CPU && NCNN_FMA4 && __AVX__ && !__FMA__ && !__FMA4__
-void sdpa_attention_tile_fma4(const Mat& queryT, const Mat& key_head, const Mat& packed_key_head, const Mat& value_head, const Mat& packed_value_head, const Mat& computation_value_head, const Mat& mask, size_t mask_hstep, const Mat& packed_mask, Mat& scoreT, Mat& outT, Mat& lT, int max_ii);
+void sdpa_attention_tile_fma4(const Mat& queryT, const Mat& key_head, const Mat& packed_key_head, const Mat& value_head, const Mat& packed_value_head, const Mat& computation_value_head, const Mat& mask, size_t mask_hstep, float* mask_workspace, Mat& scoreT, Mat& outT, Mat& lT, int max_ii);
 #endif
 
 static inline int sdpa_get_panel_width()
@@ -274,7 +274,7 @@ static void sdpa_pack_query(const Mat& query_head, Mat& queryT, int i, int max_i
 // packed_mask[mask_head][query_block][query_panel][key][query_lane] in fp32
 static void sdpa_pack_mask(const Mat& attn_mask_blob, Mat& packed_mask, int query_seqlen, int block_m, const Option& opt)
 {
-    const int num_mask_heads = attn_mask_blob.dims == 3 ? attn_mask_blob.c : 1;
+    const int num_mask_heads = attn_mask_blob.c;
     const int num_mblocks = packed_mask.h;
 
     #pragma omp parallel for num_threads(opt.num_threads)
@@ -874,35 +874,36 @@ static void sdpa_pack_computation_value(const Mat& packed_value, Mat& computatio
 }
 
 #if __SSE2__
-static inline const float* sdpa_mask_tile(const Mat& mask, size_t mask_hstep, const Mat& packed_mask, int ii, int n, int max_jj, int lanes, int key_seqlen)
+static inline const float* sdpa_mask_tile(const Mat& mask, size_t mask_hstep, float* mask_workspace, int ii, int n, int max_jj, int lanes)
 {
-    if (packed_mask.empty())
+    if (mask.empty())
         return 0;
 
-    if (mask.empty())
-        return (const float*)packed_mask + (size_t)ii * key_seqlen + (size_t)n * lanes;
+    // prefill uses the prepacked mask
+    if (!mask_workspace)
+        return (const float*)mask + (size_t)ii * mask_hstep + (size_t)n * lanes;
 
     // pack only the current key tile during decode
-    Mat src(max_jj, (float*)mask.data + (size_t)ii * mask_hstep + n, 4u);
-    Mat dst(max_jj * lanes, packed_mask.data, 4u);
+    const Mat src(max_jj, (float*)mask.data + (size_t)ii * mask_hstep + n, 4u);
+    Mat dst(max_jj * lanes, mask_workspace, 4u);
     sdpa_pack_query(src, dst, 0, lanes, mask_hstep, 1.f);
-    return packed_mask;
+    return mask_workspace;
 }
 #endif // __SSE2__
 
-static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Mat& packed_key_head, const Mat& value_head, const Mat& packed_value_head, const Mat& computation_value_head, const Mat& mask, size_t mask_hstep, const Mat& packed_mask, Mat& scoreT, Mat& outT, Mat& lT, int max_ii)
+static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Mat& packed_key_head, const Mat& value_head, const Mat& packed_value_head, const Mat& computation_value_head, const Mat& mask, size_t mask_hstep, float* mask_workspace, Mat& scoreT, Mat& outT, Mat& lT, int max_ii)
 {
 #if NCNN_RUNTIME_CPU && NCNN_FMA && __AVX__ && !__FMA__ && !__FMA4__
     if (ncnn::cpu_support_x86_fma())
     {
-        sdpa_attention_tile_fma(queryT, key_head, packed_key_head, value_head, packed_value_head, computation_value_head, mask, mask_hstep, packed_mask, scoreT, outT, lT, max_ii);
+        sdpa_attention_tile_fma(queryT, key_head, packed_key_head, value_head, packed_value_head, computation_value_head, mask, mask_hstep, mask_workspace, scoreT, outT, lT, max_ii);
         return;
     }
 #endif
 #if NCNN_RUNTIME_CPU && NCNN_FMA4 && __AVX__ && !__FMA__ && !__FMA4__
     if (ncnn::cpu_support_x86_fma4())
     {
-        sdpa_attention_tile_fma4(queryT, key_head, packed_key_head, value_head, packed_value_head, computation_value_head, mask, mask_hstep, packed_mask, scoreT, outT, lT, max_ii);
+        sdpa_attention_tile_fma4(queryT, key_head, packed_key_head, value_head, packed_value_head, computation_value_head, mask, mask_hstep, mask_workspace, scoreT, outT, lT, max_ii);
         return;
     }
 #endif
@@ -918,8 +919,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
     float* scoreT_ptr = scoreT;
     float* outT_ptr = outT;
     float* lptr = lT;
-    const float* mask_ptr = mask.empty() ? (const float*)packed_mask : (const float*)mask;
-    const size_t mask_stride = mask.empty() ? key_seqlen : mask_hstep;
+    const float* mask_ptr = mask;
 
     int ii = 0;
 #if __SSE2__
@@ -944,7 +944,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                 {
                     const float* pK = key_head.row(n);
                     float* pS = scoreptr;
-                    const float* maskptr = mask.empty() ? 0 : (const float*)mask + n;
+                    const float* maskptr = mask_ptr ? mask_ptr + n : 0;
                     const __m512i _mask_index = _mm512_mullo_epi32(_mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15), _mm512_set1_epi32((int)mask_hstep));
                     for (int j = 0; j < max_jj; j++)
                     {
@@ -985,7 +985,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                 }
                 else
                 {
-                    const float* packed_maskptr = sdpa_mask_tile(mask, mask_hstep, packed_mask, ii, n, max_jj, 16, key_seqlen);
+                    const float* packed_maskptr = sdpa_mask_tile(mask, mask_hstep, mask_workspace, ii, n, max_jj, 16);
                     const float* key_panel = (const float*)packed_key_head + (size_t)n * head_dim;
                     float* score_panel = scoreptr;
                     for (int jj = 0; jj < max_jj; jj += NR)
@@ -1733,7 +1733,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                 {
                     const float* pK = key_head.row(n);
                     float* pS = scoreptr;
-                    const float* maskptr = mask.empty() ? 0 : (const float*)mask + n;
+                    const float* maskptr = mask_ptr ? mask_ptr + n : 0;
 #if __AVX2__
                     const __m256i _mask_index = _mm256_mullo_epi32(_mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7), _mm256_set1_epi32((int)mask_hstep));
 #endif // __AVX2__
@@ -1784,7 +1784,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                 }
                 else
                 {
-                    const float* packed_maskptr = sdpa_mask_tile(mask, mask_hstep, packed_mask, ii, n, max_jj, 8, key_seqlen);
+                    const float* packed_maskptr = sdpa_mask_tile(mask, mask_hstep, mask_workspace, ii, n, max_jj, 8);
                     const float* key_panel = (const float*)packed_key_head + (size_t)n * head_dim;
                     float* score_panel = scoreptr;
                     for (int jj = 0; jj < max_jj; jj += NR)
@@ -2320,7 +2320,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                 {
                     const float* pK = key_head.row(n);
                     float* pS = scoreptr;
-                    const float* maskptr = mask.empty() ? 0 : (const float*)mask + n;
+                    const float* maskptr = mask_ptr ? mask_ptr + n : 0;
                     for (int j = 0; j < max_jj; j++)
                     {
                         __m128 _sum0 = _mm_setzero_ps();
@@ -2360,7 +2360,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                 }
                 else
                 {
-                    const float* packed_maskptr = sdpa_mask_tile(mask, mask_hstep, packed_mask, ii, n, max_jj, 4, key_seqlen);
+                    const float* packed_maskptr = sdpa_mask_tile(mask, mask_hstep, mask_workspace, ii, n, max_jj, 4);
                     const float* key_panel = (const float*)packed_key_head + (size_t)n * head_dim;
                     float* score_panel = scoreptr;
                     for (int jj = 0; jj < max_jj; jj += NR)
@@ -2759,8 +2759,8 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
             const float* pQ1 = pQ0 + head_dim;
             float* score0 = scoreT_ptr + (size_t)ii * TILE_N;
             float* score1 = score0 + TILE_N;
-            const float* packed_mask0 = mask_ptr ? mask_ptr + (size_t)ii * mask_stride + n : 0;
-            const float* packed_mask1 = packed_mask0 ? packed_mask0 + mask_stride : 0;
+            const float* packed_mask0 = mask_ptr ? mask_ptr + (size_t)ii * mask_hstep + n : 0;
+            const float* packed_mask1 = packed_mask0 ? packed_mask0 + mask_hstep : 0;
             float block_max0 = -FLT_MAX;
             float block_max1 = -FLT_MAX;
 
@@ -3248,7 +3248,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
             const int max_jj = std::min(key_seqlen - n, TILE_N);
             const float* pQ = queryT_ptr + (size_t)ii * head_dim;
             float* scoreptr = scoreT_ptr + (size_t)ii * TILE_N;
-            const float* packed_maskptr = mask_ptr ? mask_ptr + (size_t)ii * mask_stride + n : 0;
+            const float* packed_maskptr = mask_ptr ? mask_ptr + (size_t)ii * mask_hstep + n : 0;
             float block_max = -FLT_MAX;
 
             // qk
@@ -3470,11 +3470,6 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
     }
 }
 
-#if NCNN_BF16
-static void sdpa_pack_key_tile_bf16s(const Mat& key, Mat& packed_key, int src_begin, int dst_begin, int max_seqlen);
-static void sdpa_pack_value_tile_bf16s(const Mat& value, Mat& packed_value, int src_begin, int dst_begin, int max_seqlen);
-#endif // NCNN_BF16
-
 static void sdpa_pack_kvcache_panels(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int g, int past_seqlen, int panel_width, int panel_begin_id, int panel_end_id)
 {
     const Mat key_head = cur_key.channel(g);
@@ -3487,21 +3482,10 @@ static void sdpa_pack_kvcache_panels(const Mat& cur_key, const Mat& cur_value, M
         const int panel_begin = panel_id * panel_width;
         const int n_begin = std::max(past_seqlen, panel_begin);
         const int n_end = std::min(cached_key.h, panel_begin + panel_width);
-        Mat packed_key_tile(cur_key.w * panel_width, packed_key_head.row<unsigned char>(panel_begin), cur_key.elemsize);
-        Mat packed_value_tile(cur_value.w * panel_width, packed_value_head.row<unsigned char>(panel_begin), cur_value.elemsize);
-
-#if NCNN_BF16
-        if (cur_key.elemsize == 2u)
-        {
-            sdpa_pack_key_tile_bf16s(key_head, packed_key_tile, n_begin - past_seqlen, n_begin - panel_begin, n_end - n_begin);
-            sdpa_pack_value_tile_bf16s(value_head, packed_value_tile, n_begin - past_seqlen, n_begin - panel_begin, n_end - n_begin);
-        }
-        else
-#endif
-        {
-            sdpa_pack_key_tile(key_head, packed_key_tile, n_begin - past_seqlen, n_begin - panel_begin, n_end - n_begin);
-            sdpa_pack_value_tile(value_head, packed_value_tile, n_begin - past_seqlen, n_begin - panel_begin, n_end - n_begin);
-        }
+        Mat packed_key_tile(cur_key.w * panel_width, packed_key_head.row(panel_begin), 4u);
+        Mat packed_value_tile(cur_value.w * panel_width, packed_value_head.row(panel_begin), 4u);
+        sdpa_pack_key_tile(key_head, packed_key_tile, n_begin - past_seqlen, n_begin - panel_begin, n_end - n_begin);
+        sdpa_pack_value_tile(value_head, packed_value_tile, n_begin - past_seqlen, n_begin - panel_begin, n_end - n_begin);
     }
 }
 
@@ -3510,9 +3494,8 @@ static void sdpa_pack_kvcache(const Mat& cur_key, const Mat& cur_value, Mat& cac
     const int num_kv_heads = cur_key.c;
     const int first_panel = past_seqlen / panel_width;
     const int num_panels = (past_seqlen % panel_width + cur_key.h + panel_width - 1) / panel_width;
-    if (cur_key.h < panel_width)
+    if (cur_key.h < panel_width || (num_kv_heads == 1 && num_panels == 1) || opt.num_threads == 1)
     {
-        // a short chunk touches at most two panels per head
         for (int g = 0; g < num_kv_heads; g++)
         {
             sdpa_pack_kvcache_panels(cur_key, cur_value, cached_key, cached_value, g, past_seqlen, panel_width, first_panel, first_panel + num_panels);
@@ -3544,8 +3527,8 @@ static int sdpa_prefill_packed(const Mat& query, const Mat& packed_key, const Ma
     const int num_query_heads = query.c;
     const int num_kv_heads = packed_key.c;
     const int num_query_heads_per_kv_head = num_query_heads / num_kv_heads;
-    const int TILE_M = sdpa_get_panel_width();
     const int NR = sdpa_get_panel_width();
+    const int TILE_M = NR;
 
     const int num_mblocks = (query_seqlen + TILE_M - 1) / TILE_M;
     const int num_tasks = num_query_heads * num_mblocks;
@@ -3594,7 +3577,7 @@ static int sdpa_prefill_packed(const Mat& query, const Mat& packed_key, const Ma
     Mat packed_mask;
     if (!attn_mask_blob.empty())
     {
-        const int num_mask_heads = attn_mask_blob.dims == 3 ? attn_mask_blob.c : 1;
+        const int num_mask_heads = attn_mask_blob.c;
         // broadcast rows need only one full block and a possible tail
         int num_mask_blocks = num_mblocks;
         if (attn_mask_blob.h == 1 && num_mblocks > 1)
@@ -3634,7 +3617,7 @@ static int sdpa_prefill_packed(const Mat& query, const Mat& packed_key, const Ma
         sdpa_pack_query(query_head, queryT, i0, max_ii, query_head.w * query_head.elempack, scale);
 
         const Mat computation_value_head = use_computation_value ? computation_value.channel(g) : Mat();
-        sdpa_attention_tile(queryT, Mat(), packed_key_head, Mat(), packed_value_head, computation_value_head, Mat(), 0, packed_mask_tile, scoreT, outT, lT, max_ii);
+        sdpa_attention_tile(queryT, Mat(), packed_key_head, Mat(), packed_value_head, computation_value_head, packed_mask_tile, key_seqlen, 0, scoreT, outT, lT, max_ii);
 
         Mat top_blob_head = top_blob.channel(q);
         sdpa_store_output_tile(outT, lT, top_blob_head, i0, max_ii, top_blob_head.w * top_blob_head.elempack);

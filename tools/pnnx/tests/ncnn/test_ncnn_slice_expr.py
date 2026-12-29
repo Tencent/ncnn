@@ -69,8 +69,6 @@ def test_ncnn(name, net, inputs, inputs2):
     return True
 
 def test():
-    torch.manual_seed(0)
-
     net = Model().half().float()
     net.eval()
 
