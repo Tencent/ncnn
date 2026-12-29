@@ -1475,12 +1475,14 @@ int Convolution_arm::forwardDilation_arm(const Mat& bottom_blob, Mat& top_blob, 
     if (top_blob.empty())
         return -100;
 
-    // Make (dilation * dilation) batches
+    // Make (dilation * dilation) batches, bounded by actual output dimensions
+    const int max_x = std::min(dilation, outh);
+    const int max_y = std::min(dilation, outw);
     Mat inner_bottom_blob;
     Mat inner_top_blob;
-    for (int x = 0; x < dilation; x++)
+    for (int x = 0; x < max_x; x++)
     {
-        for (int y = 0; y < dilation; y++)
+        for (int y = 0; y < max_y; y++)
         {
             int inner_w = (w - y + dilation - 1) / dilation;
             int inner_h = (h - x + dilation - 1) / dilation;

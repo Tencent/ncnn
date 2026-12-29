@@ -894,7 +894,10 @@ static int test_convolution_dilation_small_output()
            || test_convolution(1, 1, 4, 4, 1, 2, 1, 0, 1)
            || test_convolution(1, 1, 8, 4, 3, 2, 1, 2, 1)
            || test_convolution(2, 3, 4, 8, 3, 3, 1, 3, 0)
-           || test_convolution(5, 3, 4, 4, 3, 2, 1, 1, 1);
+           || test_convolution(5, 3, 4, 4, 3, 2, 1, 1, 1)
+           || test_convolution(1, 1, 4, 4, 1, 64, 1, 0, 1)
+           || test_convolution(1, 16, 4, 4, 1, 64, 1, 0, 1)
+           || test_convolution(16, 1, 4, 4, 1, 64, 1, 0, 1);
 }
 
 int main()
