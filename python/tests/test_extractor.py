@@ -1,6 +1,7 @@
 # Copyright 2021 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
+import gc
 import math
 import threading
 import time
@@ -140,6 +141,22 @@ def test_extractor_releases_gil():
     assert max_gap < duration / 2
 
 
+def test_extractor_copy():
+    net = ncnn.Net()
+    assert net.load_param_mem("7767517\n1 1\nInput data 0 1 data\n") == 0
+    assert net.load_model(ncnn.DataReaderFromEmpty()) == 0
+
+    for w in (1, 8):
+        with net.create_extractor() as ex:
+            a = ncnn.Mat((w, 3, 2))
+            a.fill(1.0)
+            ex.input("data", a)
+            ret, b = ex.extract("data")
+            assert ret == 0 and b.h == a.h and b.cstep == a.cstep
+            a.fill(2.0)
+            assert b.channel(1)[0] == 1.0
+
+
 def test_extractor_kvcache():
     net = ncnn.Net()
     net.opt.use_vulkan_compute = False
@@ -192,3 +209,6 @@ def test_extractor_kvcache():
     del allocator
     assert allocator_ref() is not None
     assert clone.cstep == key.cstep
+    del clone
+    gc.collect()
+    assert allocator_ref() is None

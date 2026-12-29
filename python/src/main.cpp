@@ -137,10 +137,7 @@ static py::tuple extract_output(int ret, const Mat& feat, int type)
     Mat output;
     {
         py::gil_scoped_release release;
-        if (feat.dims == 3 && feat.cstep * feat.elemsize > ncnn::alignSize((size_t)feat.w * feat.h * feat.elemsize, 16))
-            output = ncnn::clone_kvcache(feat);
-        else
-            output = feat.clone();
+        output = ncnn::clone_kvcache(feat);
     }
 
     return py::make_tuple(output.empty() ? -100 : 0, Mat(output));

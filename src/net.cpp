@@ -3668,7 +3668,7 @@ Mat clone_kvcache(const Mat& cache, Allocator* allocator)
     if (cache.empty())
         return Mat();
 
-    if (cache.dims != 3)
+    if (cache.dims != 3 || cache.cstep == (size_t)cache.w * cache.h)
         return cache.clone(allocator);
 
     // copy the complete storage including the last partial panel
