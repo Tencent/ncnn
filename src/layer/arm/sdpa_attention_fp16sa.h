@@ -107,7 +107,7 @@ static bool sdpa_attention_tile_8_fp16sa(const __fp16* const* qptrs, const Mat& 
                                 "fmla   %6.8h, %9.8h, %11.h[6]  \n"
                                 "fmla   %7.8h, %9.8h, %11.h[7]  \n"
                                 : "+&w"(_sum0), "+&w"(_sum1), "+&w"(_sum2), "+&w"(_sum3),
-                                  "+&w"(_sum4), "+&w"(_sum5), "+&w"(_sum6), "+&w"(_sum7)
+                                "+&w"(_sum4), "+&w"(_sum5), "+&w"(_sum6), "+&w"(_sum7)
                                 : "w"(_q0), "w"(_q1), "x"(_k0), "x"(_k1));
 #else
                             _sum0 = vfmaq_laneq_f16(_sum0, _q0, _k0, 0);
@@ -199,10 +199,10 @@ static bool sdpa_attention_tile_8_fp16sa(const __fp16* const* qptrs, const Mat& 
                                 "fmla   %6.8h, %11.8h, %18.h[3]  \n"
                                 "fmla   %7.8h, %11.8h, %19.h[3]  \n"
                                 : "+&w"(_sum0), "+&w"(_sum1), "+&w"(_sum2), "+&w"(_sum3),
-                                  "+&w"(_sum4), "+&w"(_sum5), "+&w"(_sum6), "+&w"(_sum7)
+                                "+&w"(_sum4), "+&w"(_sum5), "+&w"(_sum6), "+&w"(_sum7)
                                 : "w"(_q0), "w"(_q1), "w"(_q2), "w"(_q3),
-                                  "x"(_k0), "x"(_k1), "x"(_k2), "x"(_k3),
-                                  "x"(_k4), "x"(_k5), "x"(_k6), "x"(_k7));
+                                "x"(_k0), "x"(_k1), "x"(_k2), "x"(_k3),
+                                "x"(_k4), "x"(_k5), "x"(_k6), "x"(_k7));
 #else
                             _sum0 = vfmaq_lane_f16(_sum0, _q0, _k0, 0);
                             _sum1 = vfmaq_lane_f16(_sum1, _q0, _k1, 0);
@@ -490,7 +490,7 @@ static bool sdpa_attention_tile_8_fp16sa(const __fp16* const* qptrs, const Mat& 
                             "fmla   %6.8h, %9.8h, %11.h[6]  \n"
                             "fmla   %7.8h, %9.8h, %11.h[7]  \n"
                             : "+&w"(_sum0), "+&w"(_sum1), "+&w"(_sum2), "+&w"(_sum3),
-                              "+&w"(_sum4), "+&w"(_sum5), "+&w"(_sum6), "+&w"(_sum7)
+                            "+&w"(_sum4), "+&w"(_sum5), "+&w"(_sum6), "+&w"(_sum7)
                             : "w"(_p0), "w"(_p1), "x"(_v0), "x"(_v1));
 #else
                         _sum0 = vfmaq_laneq_f16(_sum0, _p0, _v0, 0);
