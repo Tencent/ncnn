@@ -395,6 +395,7 @@ static int test_pooling_rectangular()
     return 0;
 }
 
+#if __ARM_NEON
 static int test_pooling_avg_accumulate(int c, int kernel, int pad, int avgpool_count_include_pad, float value)
 {
     // the average fits in fp16 while the sum over the window does not
@@ -446,6 +447,7 @@ static int test_pooling_5()
 
     return 0;
 }
+#endif // __ARM_NEON
 
 int main()
 {
@@ -457,7 +459,9 @@ int main()
            || test_pooling_2()
            || test_pooling_3()
            || test_pooling_4()
+#if __ARM_NEON
            || test_pooling_5()
+#endif // __ARM_NEON
 #if NCNN_VALIDATION
            || test_pooling_load_param()
            || test_pooling_load_param_type()
