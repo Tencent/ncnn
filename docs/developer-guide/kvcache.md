@@ -42,6 +42,8 @@ The caching strategy is fundamentally different for self-attention and cross-att
 
 Treat each K and V as an opaque handle. Feed the pair back to the same layer of the same network. Start with empty caches when changing the model, CPU instruction set, backend, storage precision or packing options. The buffers have no format tag and cannot serve as a portable file format.
 
+When calling `SDPA::forward()` directly, use the same storage type for Q, the current K and V, and the optional attention mask. ARM and x86 select the kernel from Q and the storage options. `Extractor` applies the layer's storage options to all four inputs.
+
 For a layer with `7=1`, the last two inputs carry past K and V. The first output is the attention result and the next two outputs carry updated K and V. The extractor skips ordinary packing and casting on the two CPU cache ports. Vulkan keeps native pack1 caches and unpacks a pack4 cache uploaded from a host `Mat`. The allocator only controls allocation lifetime and reuse.
 
 Connect the cache inputs and outputs directly to the corresponding `SDPA` or `MultiHeadAttention` layer. Do not insert `Split` or other layers on these paths. The network may repack or cast the cache before running an intermediate layer. Ordinary Q, K and V inputs can still pass through `Split`.

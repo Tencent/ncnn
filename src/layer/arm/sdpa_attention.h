@@ -102,7 +102,7 @@ static inline float sdpa_online_softmax(float* score, int n, int max_jj, float b
     return alpha;
 }
 
-static inline void sdpa_normalize_output(const float* out, float* outptr, int value_dim, float l)
+static void sdpa_normalize_output(const float* out, float* outptr, int value_dim, float l)
 {
     const float inv_l = 1.f / l;
 

@@ -15,11 +15,9 @@
 
 namespace ncnn {
 
-#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if __aarch64__ && __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 #include "sdpa_attention.h"
-#if __aarch64__
 #include "sdpa_attention_fp16sa.h"
-#endif // __aarch64__
 #include "sdpa_attention_fp16s.h"
 
 int sdpa_attention_fp16s_asimdhp(const Mat& query, const Mat& key, const Mat& value, const Mat& attn_mask_blob, Mat& top_blob, float scale, bool packed_key, const Option& opt)
@@ -29,10 +27,8 @@ int sdpa_attention_fp16s_asimdhp(const Mat& query, const Mat& key, const Mat& va
     const int num_heads_per_group = query.c / key.c;
     const int rows = num_heads_per_group * query.h;
     int TILE_M = rows == 1 ? 1 : rows == 2 ? 2 : 4;
-#if __aarch64__
     if (opt.use_fp16_arithmetic && query.h >= 8)
         TILE_M = 8;
-#endif // __aarch64__
     const int nn_i = (rows + TILE_M - 1) / TILE_M;
     const int num_tasks = key.c * nn_i;
     const int num_workspaces = std::min(opt.num_threads, num_tasks);
@@ -69,6 +65,6 @@ int sdpa_attention_fp16s_asimdhp(const Mat& query, const Mat& key, const Mat& va
 
     return 0;
 }
-#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#endif // __aarch64__ && __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
 
 } // namespace ncnn

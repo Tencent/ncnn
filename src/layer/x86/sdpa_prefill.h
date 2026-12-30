@@ -921,7 +921,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                 {
                     const float* pK = key_head.row(n);
                     float* pS = scoreptr;
-                    const float* maskptr = mask_ptr ? mask_ptr + n : 0;
+                    const float* maskptr = mask_ptr ? mask_ptr + (size_t)ii * mask_hstep + n : 0;
                     const __m512i _mask_index = _mm512_mullo_epi32(_mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15), _mm512_set1_epi32((int)mask_hstep));
                     for (int j = 0; j < max_jj; j++)
                     {
@@ -1830,7 +1830,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                 {
                     const float* pK = key_head.row(n);
                     float* pS = scoreptr;
-                    const float* maskptr = mask_ptr ? mask_ptr + n : 0;
+                    const float* maskptr = mask_ptr ? mask_ptr + (size_t)ii * mask_hstep + n : 0;
 #if __AVX2__
                     const __m256i _mask_index = _mm256_mullo_epi32(_mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7), _mm256_set1_epi32((int)mask_hstep));
 #endif // __AVX2__
@@ -2495,7 +2495,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                 {
                     const float* pK = key_head.row(n);
                     float* pS = scoreptr;
-                    const float* maskptr = mask_ptr ? mask_ptr + n : 0;
+                    const float* maskptr = mask_ptr ? mask_ptr + (size_t)ii * mask_hstep + n : 0;
                     for (int j = 0; j < max_jj; j++)
                     {
                         __m128 _sum0 = _mm_setzero_ps();

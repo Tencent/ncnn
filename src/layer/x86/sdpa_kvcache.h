@@ -111,7 +111,7 @@ static void sdpa_append_kvcache_token_bf16s(const Mat& key, const Mat& value, Ma
 
         const unsigned short* vptr = value.channel(g);
         unsigned short* vpanel = (unsigned short*)cached_value.channel(g) + (size_t)panel_id * value.w * NR;
-        int vd = 0;
+        d = 0;
         unsigned short* vpp;
         const unsigned short* pV;
 #if __SSE2__
@@ -119,43 +119,43 @@ static void sdpa_append_kvcache_token_bf16s(const Mat& key, const Mat& value, Ma
 #if __AVX512F__
         vpp = vpanel + token_lane * 16;
         pV = vptr;
-        for (; vd + 15 < value.w; vd += 16)
+        for (; d + 15 < value.w; d += 16)
         {
             _mm256_storeu_si256((__m256i*)vpp, _mm256_loadu_si256((const __m256i*)pV));
             pV += 16;
             vpp += NR * 16;
         }
 #endif // __AVX512F__
-        vpp = vpanel + (size_t)vd * NR + token_lane * 8;
-        pV = vptr + vd;
-        for (; vd + 7 < value.w; vd += 8)
+        vpp = vpanel + (size_t)d * NR + token_lane * 8;
+        pV = vptr + d;
+        for (; d + 7 < value.w; d += 8)
         {
             _mm_storeu_si128((__m128i*)vpp, _mm_loadu_si128((const __m128i*)pV));
             pV += 8;
             vpp += NR * 8;
         }
 #endif // __AVX__
-        vpp = vpanel + (size_t)vd * NR + token_lane * 4;
-        pV = vptr + vd;
-        for (; vd + 3 < value.w; vd += 4)
+        vpp = vpanel + (size_t)d * NR + token_lane * 4;
+        pV = vptr + d;
+        for (; d + 3 < value.w; d += 4)
         {
             _mm_storel_epi64((__m128i*)vpp, _mm_loadl_epi64((const __m128i*)pV));
             pV += 4;
             vpp += NR * 4;
         }
 #endif // __SSE2__
-        vpp = vpanel + (size_t)vd * NR + token_lane * 2;
-        pV = vptr + vd;
-        for (; vd + 1 < value.w; vd += 2)
+        vpp = vpanel + (size_t)d * NR + token_lane * 2;
+        pV = vptr + d;
+        for (; d + 1 < value.w; d += 2)
         {
             vpp[0] = pV[0];
             vpp[1] = pV[1];
             pV += 2;
             vpp += NR * 2;
         }
-        vpp = vpanel + (size_t)vd * NR + token_lane;
-        pV = vptr + vd;
-        for (; vd < value.w; vd++)
+        vpp = vpanel + (size_t)d * NR + token_lane;
+        pV = vptr + d;
+        for (; d < value.w; d++)
         {
             *vpp = *pV++;
             vpp += NR;

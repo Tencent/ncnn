@@ -169,6 +169,8 @@ static int test_sdpa_kvcache(const ncnn::Mat& query, const ncnn::Mat& key, const
             ret = -1;
         if (tops[1].empty() || tops[2].empty() || tops[1].h != dst_seqlen || tops[2].h != dst_seqlen)
             ret = -1;
+        if (tops[1].elembits() != bottoms[1].elembits() || tops[2].elembits() != bottoms[2].elembits())
+            ret = -1;
 
         if (!opt.use_packing_layout && ret == 0)
         {
@@ -258,6 +260,7 @@ static int test_sdpa_gqa(ncnn::Option opt)
         // short appends with shared and per-head masks
         opt.num_threads = 4;
         if (test_sdpa_kvcache(RandomMat(64, 3, 16), RandomMat(64, 513, 1), RandomMat(64, 513, 1), RandomMat(513, 3), 0, opt)
+                || test_sdpa_kvcache(RandomMat(17, 3, 31), RandomMat(17, 37, 1), RandomMat(13, 37, 1), RandomMat(37, 3, 31), 0, opt)
                 || test_sdpa_kvcache(RandomMat(23, 7, 32), RandomMat(23, 259, 2), RandomMat(19, 259, 2), RandomMat(259, 7, 32), 0, opt))
             return -1;
     }

@@ -1,7 +1,7 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-static inline void sdpa_normalize_output_fp16s(const float* out, __fp16* outptr, int value_dim, float l)
+static void sdpa_normalize_output_fp16s(const float* out, __fp16* outptr, int value_dim, float l)
 {
     const float inv_l = 1.f / l;
 
@@ -1843,7 +1843,7 @@ static void sdpa_attention_tile_fp16s(const __fp16** qptrs, const Mat& key_head,
     sdpa_attention_tile_4_fp16s(qbuf, key_head, value_head, maskptrs, outptrs, TILE_N, score, out, packed_key, max_ii);
 }
 
-static inline void sdpa_attention_tile_fp16(const Mat& query, const Mat& key_head, const Mat& value_head, const Mat& attn_mask_blob, Mat& top_blob, float scale, bool packed_key, int q0, int i, int max_ii, int TILE_N, float* qbuf)
+static void sdpa_attention_tile_fp16(const Mat& query, const Mat& key_head, const Mat& value_head, const Mat& attn_mask_blob, Mat& top_blob, float scale, bool packed_key, int q0, int i, int max_ii, int TILE_N, float* qbuf)
 {
     // prefill shares kv across tokens, decode shares kv across query heads
     const __fp16* qptrs[8];
@@ -1865,7 +1865,6 @@ static inline void sdpa_attention_tile_fp16(const Mat& query, const Mat& key_hea
         }
     }
 
-#if __aarch64__
     if (max_ii > 4)
     {
         for (int ii = max_ii; ii < 8; ii++)
@@ -1877,7 +1876,6 @@ static inline void sdpa_attention_tile_fp16(const Mat& query, const Mat& key_hea
         if (sdpa_attention_tile_8_fp16sa(qptrs, key_head, value_head, maskptrs, outptrs, scale, packed_key, TILE_N, max_ii, qbuf))
             return;
     }
-#endif // __aarch64__
 
     for (int ii = 0; ii < max_ii; ii += 4)
     {

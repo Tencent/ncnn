@@ -1946,7 +1946,7 @@ static void sdpa_attention_tile_4_bf16s(const float* qT, const Mat& key_head, co
 }
 #endif // __ARM_NEON
 
-static inline void sdpa_attention_tile_bf16s(const Mat& query, const Mat& key_head, const Mat& value_head, const Mat& attn_mask_blob, Mat& top_blob, float scale, bool packed_key, int q0, int i, int max_ii, int TILE_N, float* qbuf)
+static void sdpa_attention_tile_bf16s(const Mat& query, const Mat& key_head, const Mat& value_head, const Mat& attn_mask_blob, Mat& top_blob, float scale, bool packed_key, int q0, int i, int max_ii, int TILE_N, float* qbuf)
 {
     const int head_dim = query.w;
     const int TILE_M = max_ii <= 2 ? max_ii : 4;

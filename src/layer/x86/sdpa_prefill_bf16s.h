@@ -1087,7 +1087,7 @@ static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, co
                 {
                     const unsigned short* pK = key_head.row<const unsigned short>(n);
                     float* pS = scoreptr;
-                    const unsigned short* maskptr = mask_ptr ? mask_ptr + n : 0;
+                    const unsigned short* maskptr = mask_ptr ? mask_ptr + (size_t)ii * mask_hstep + n : 0;
                     const __m512 _scale = _mm512_set1_ps(scale);
                     for (int j = 0; j < max_jj; j++)
                     {
@@ -2327,7 +2327,7 @@ static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, co
                 {
                     const unsigned short* pK = key_head.row<const unsigned short>(n);
                     float* pS = scoreptr;
-                    const unsigned short* maskptr = mask_ptr ? mask_ptr + n : 0;
+                    const unsigned short* maskptr = mask_ptr ? mask_ptr + (size_t)ii * mask_hstep + n : 0;
                     const __m256 _scale = _mm256_set1_ps(scale);
                     for (int j = 0; j < max_jj; j++)
                     {
@@ -3252,7 +3252,7 @@ static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, co
                 {
                     const unsigned short* pK = key_head.row<const unsigned short>(n);
                     float* pS = scoreptr;
-                    const unsigned short* maskptr = mask_ptr ? mask_ptr + n : 0;
+                    const unsigned short* maskptr = mask_ptr ? mask_ptr + (size_t)ii * mask_hstep + n : 0;
                     const __m128 _scale = _mm_set1_ps(scale);
                     for (int j = 0; j < max_jj; j++)
                     {
