@@ -154,33 +154,12 @@ static void layernorm_fp16s(__fp16* ptr, const float* gamma_ptr, const float* be
 #if !__riscv_xtheadvector
             // xtheadvector mixing vl in fp16 intrinsics leads to incorrect result
             // ref https://github.com/XUANTIE-RV/xuantie-gnu-toolchain/issues/28
-            const size_t vlm4 = __riscv_vsetvlmax_e16m4();
             const size_t vlm2 = __riscv_vsetvlmax_e16m2();
             const size_t vlm1 = __riscv_vsetvlmax_e16m1();
 #endif // !__riscv_xtheadvector
 
             int i = 0;
 #if !__riscv_xtheadvector
-            for (; i + 3 < elemcount; i += 4)
-            {
-                vfloat32m8_t _p = __riscv_vfwcvt_f_f_v_f32m8(__riscv_vle16_v_f16m4(ptr, vlm4), vlm4);
-                _p = __riscv_vfmadd_vv_f32m8(_p, _a, _b, vlm4);
-                vfloat32m1_t _gamma0 = __riscv_vfmv_v_f_f32m1(gamma_ptr[0], vlm1);
-                vfloat32m1_t _gamma1 = __riscv_vfmv_v_f_f32m1(gamma_ptr[1], vlm1);
-                vfloat32m1_t _gamma2 = __riscv_vfmv_v_f_f32m1(gamma_ptr[2], vlm1);
-                vfloat32m1_t _gamma3 = __riscv_vfmv_v_f_f32m1(gamma_ptr[3], vlm1);
-                vfloat32m8_t _gamma = __riscv_vcreate_v_f32m1_f32m8(_gamma0, _gamma0, _gamma1, _gamma1, _gamma2, _gamma2, _gamma3, _gamma3);
-                vfloat32m1_t _beta0 = __riscv_vfmv_v_f_f32m1(beta_ptr[0], vlm1);
-                vfloat32m1_t _beta1 = __riscv_vfmv_v_f_f32m1(beta_ptr[1], vlm1);
-                vfloat32m1_t _beta2 = __riscv_vfmv_v_f_f32m1(beta_ptr[2], vlm1);
-                vfloat32m1_t _beta3 = __riscv_vfmv_v_f_f32m1(beta_ptr[3], vlm1);
-                vfloat32m8_t _beta = __riscv_vcreate_v_f32m1_f32m8(_beta0, _beta0, _beta1, _beta1, _beta2, _beta2, _beta3, _beta3);
-                _p = __riscv_vfmadd_vv_f32m8(_p, _gamma, _beta, vlm4);
-                __riscv_vse16_v_f16m4(ptr, __riscv_vfncvt_f_f_w_f16m4(_p, vlm4), vlm4);
-                ptr += vlm4;
-                gamma_ptr += 4;
-                beta_ptr += 4;
-            }
             for (; i + 1 < elemcount; i += 2)
             {
                 vfloat32m4_t _p = __riscv_vfwcvt_f_f_v_f32m4(__riscv_vle16_v_f16m2(ptr, vlm2), vlm2);

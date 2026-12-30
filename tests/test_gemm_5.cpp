@@ -399,8 +399,8 @@ int main()
     }
 #endif
 
-#if NCNN_MSA
-    if (ncnn::cpu_support_mips_msa())
+#if NCNN_MSA || NCNN_MXU2
+    if (ncnn::cpu_support_mips_msa() || ncnn::cpu_support_mips_mxu2())
     {
         fp32_min_elempack = 4;
         fp32_max_elempack = 4;
@@ -432,8 +432,8 @@ int main()
     }
 #endif
 
-#if NCNN_MSA
-    if (ncnn::cpu_support_mips_msa())
+#if NCNN_MSA || NCNN_MXU2
+    if (ncnn::cpu_support_mips_msa() || ncnn::cpu_support_mips_mxu2())
         bf16_max_elempack = 8;
 #endif
 #if NCNN_LSX

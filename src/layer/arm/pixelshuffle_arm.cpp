@@ -9,6 +9,10 @@
 #include <arm_neon.h>
 #endif // __ARM_NEON
 
+#if __ARM_FEATURE_SVE
+#include <arm_sve.h>
+#endif // __ARM_FEATURE_SVE
+
 #include "cpu.h"
 
 namespace ncnn {
@@ -21,6 +25,11 @@ PixelShuffle_arm::PixelShuffle_arm()
     support_fp16_storage = cpu_support_arm_asimdhp();
 #endif
 #endif // __ARM_NEON
+
+#if __ARM_FEATURE_SVE
+    if (cpu_arm_sve_vlenb() != 16)
+        support_packing = false;
+#endif // __ARM_FEATURE_SVE
 
 #if NCNN_BF16
     support_bf16_storage = true;
@@ -57,7 +66,12 @@ int PixelShuffle_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Optio
     {
         out_elempack = outc % 4 == 0 ? 4 : 1;
     }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
     size_t out_elemsize = elemsize / elempack * out_elempack;
 
     if (upscale_factor != 2 || mode != 0)
@@ -236,7 +250,12 @@ int PixelShuffle_arm::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_blob,
         out_elempack = outc % 4 == 0 ? 4 : 1;
 #endif
     }
-#endif
+#endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        out_elempack = 1;
+#endif // __ARM_FEATURE_SVE
     size_t out_elemsize = elemsize / elempack * out_elempack;
 
     if (upscale_factor != 2 || mode != 0)

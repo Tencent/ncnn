@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -34,28 +35,53 @@ def test():
 
     a = net(x)
 
-    # export torchscript
-    mod = torch.jit.trace(net, x)
-    mod.save("test_ncnn_fuse_swiglu_negative.pt")
-
-    # torchscript to pnnx
     import os
-    if os.system("../../src/pnnx test_ncnn_fuse_swiglu_negative.pt inputshape=[2,5,16] fp16=0") != 0:
-        return False
 
-    # neither the shared silu nor the broadcast mul may be fused
-    with open("test_ncnn_fuse_swiglu_negative.ncnn.param") as f:
-        layers = [line.split()[0] for line in f.readlines()[2:] if line.strip()]
-    assert "SwiGLU" not in layers
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, x)
+        mod.save("test_ncnn_fuse_swiglu_negative.pt")
 
-    # ncnn inference
-    import test_ncnn_fuse_swiglu_negative_ncnn
-    b = test_ncnn_fuse_swiglu_negative_ncnn.test_inference()
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_ncnn_fuse_swiglu_negative.pt inputshape=[2,5,16] fp16=0")
 
-    assert len(a) == len(b)
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-3, 1e-3):
+        # neither the shared silu nor the broadcast mul may be fused
+        with open("test_ncnn_fuse_swiglu_negative.ncnn.param") as f:
+            layers = [line.split()[0] for line in f.readlines()[2:] if line.strip()]
+        assert "SwiGLU" not in layers
+
+        # ncnn inference
+        import test_ncnn_fuse_swiglu_negative_ncnn
+        b = test_ncnn_fuse_swiglu_negative_ncnn.test_inference()
+
+        if len(a) != len(b):
             return False
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-3, 1e-3):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export pt2
+        ep = torch.export.export(net, (x,))
+        torch.export.save(ep, "test_ncnn_fuse_swiglu_negative_export.pt2")
+
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_ncnn_fuse_swiglu_negative_export.pt2 inputshape=[2,5,16] fp16=0")
+
+        # neither the shared silu nor the broadcast mul may be fused
+        with open("test_ncnn_fuse_swiglu_negative_export.ncnn.param") as f:
+            layers = [line.split()[0] for line in f.readlines()[2:] if line.strip()]
+        assert "SwiGLU" not in layers
+
+        # ncnn inference
+        import test_ncnn_fuse_swiglu_negative_export_ncnn
+        b = test_ncnn_fuse_swiglu_negative_export_ncnn.test_inference()
+
+        if len(a) != len(b):
+            return False
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-3, 1e-3):
+                return False
 
     return True
 

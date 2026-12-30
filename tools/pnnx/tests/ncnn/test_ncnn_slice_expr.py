@@ -6,6 +6,12 @@ import torch.nn as nn
 import torch.nn.functional as F
 from packaging import version
 
+def floor_divide(a, b):
+    # tensor // truncates towards zero before torch 1.13
+    if isinstance(a, torch.Tensor) and version.parse(torch.__version__) < version.parse('1.13'):
+        return torch.div(a, b, rounding_mode='floor')
+    return a // b
+
 class Model(nn.Module):
     def __init__(self):
         super(Model, self).__init__()
@@ -20,10 +26,10 @@ class Model(nn.Module):
         out1 = out1.clone() * 3.3
 
         z = self.conv0(z)
-        out2 = z[:,x.size(0)//64-y.size(1)//128,z.size(3)-3:-z.size(2)//7,z.size(2)//3]
+        out2 = z[:,x.size(0)//64-y.size(1)//128,z.size(3)-3:floor_divide(-z.size(2), 7),z.size(2)//3]
         out2 = out2.clone() * 1.5
 
-        out3 = z[...,x.size(0)//128:-z.size(2)//10,z.size(3)//8:-z.size(3)//8]
+        out3 = z[...,x.size(0)//128:floor_divide(-z.size(2), 10),z.size(3)//8:floor_divide(-z.size(3), 8)]
         out3 = out3.clone() * -10
 
         q = self.conv0(q)
@@ -31,6 +37,36 @@ class Model(nn.Module):
         out4 = out4.clone() * 0.5
 
         return out0, out1, out2, out3, out4
+
+def test_ncnn(name, net, inputs, inputs2):
+    pnnx_model = __import__(name + "_pnnx").Model().eval()
+    a = net(*inputs2)[2]
+    b = pnnx_model(*inputs2)[2]
+    if a.numel() != 0 or not torch.equal(a, b):
+        return False
+
+    import ncnn
+    with ncnn.Net() as ncnn_net:
+        ncnn_net.load_param(name + ".ncnn.param")
+        ncnn_net.load_model(name + ".ncnn.bin")
+
+        # also exercise out2 with the second index inputs and a nonempty slice
+        inputs3 = (inputs2[0], inputs2[1], inputs[2], inputs2[3])
+        for args in (inputs, inputs2, inputs3):
+            a = net(*args)
+            with ncnn_net.create_extractor() as ex:
+                for i, x in enumerate(args):
+                    ex.input("in%d" % i, ncnn.Mat(x.numpy(), batch_index=233 if i < 2 else 0).clone())
+
+                for i, a0 in enumerate(a):
+                    # the second input produces an empty slice for out2
+                    if i == 2 and a0.numel() == 0:
+                        continue
+                    _, out = ex.extract("out%d" % i)
+                    b0 = torch.from_numpy(out.numpy(batch_index=233 if i < 2 else 0))
+                    if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                        return False
+    return True
 
 def test():
     net = Model().half().float()
@@ -47,68 +83,39 @@ def test():
     z1 = torch.rand(1, 3, 15, 33)
     q1 = torch.rand(2, 3, 15, 33)
 
-    a0 = net(x0, y0, z0, q0)
-    a1 = net(x1, y1, z1, q1)
+    inputs = (x0, y0, z0, q0)
+    inputs2 = (x1, y1, z1, q1)
 
-    # export torchscript
-    if version.parse(torch.__version__) < version.parse('2.0'):
-        mod = torch.jit.trace(net, (x0, y0, z0, q0))
-    else:
-        mod = torch.jit.trace(net, (x0, y0, z0, q0), _store_inputs=False)
-    mod.save("test_ncnn_slice_expr.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_ncnn_slice_expr.pt inputshape=[128],[64,16],[1,3,39,16],[2,3,39,16] inputshape2=[256],[32,128],[1,3,15,33],[2,3,15,33]")
 
-    # ncnn inference
-    import numpy as np
-    import ncnn
-    b0 = []
-    b1 = []
-    with ncnn.Net() as net:
-        net.load_param("test_ncnn_slice_expr.ncnn.param")
-        net.load_model("test_ncnn_slice_expr.ncnn.bin")
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        if version.parse(torch.__version__) < version.parse('2.0'):
+            mod = torch.jit.trace(net, inputs)
+        else:
+            mod = torch.jit.trace(net, inputs, _store_inputs=False)
+        mod.save("test_ncnn_slice_expr.pt")
 
-        with net.create_extractor() as ex:
-            ex.input("in0", ncnn.Mat(x0.numpy()).clone())
-            ex.input("in1", ncnn.Mat(y0.numpy()).clone())
-            ex.input("in2", ncnn.Mat(z0.squeeze(0).numpy()).clone())
-            ex.input("in3", ncnn.Mat(q0.numpy(), batch_index=0).clone())
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_ncnn_slice_expr.pt inputshape=[128],[64,16],[1,3,39,16],[2,3,39,16] inputshape2=[256],[32,128],[1,3,15,33],[2,3,15,33]")
 
-            _, out0 = ex.extract("out0")
-            _, out1 = ex.extract("out1")
-            _, out4 = ex.extract("out4")
-            b0.append(torch.from_numpy(np.array(out0)))
-            b0.append(torch.from_numpy(np.array(out1)).unsqueeze(0))
-            b0.append(torch.from_numpy(out4.numpy(batch_index=0)))
-
-        with net.create_extractor() as ex:
-            ex.input("in0", ncnn.Mat(x1.numpy()).clone())
-            ex.input("in1", ncnn.Mat(y1.numpy()).clone())
-            ex.input("in2", ncnn.Mat(z1.squeeze(0).numpy()).clone())
-            ex.input("in3", ncnn.Mat(q1.numpy(), batch_index=0).clone())
-
-            _, out0 = ex.extract("out0")
-            _, out1 = ex.extract("out1")
-            _, out4 = ex.extract("out4")
-            b1.append(torch.from_numpy(np.array(out0)))
-            b1.append(torch.from_numpy(np.array(out1)).unsqueeze(0))
-            b1.append(torch.from_numpy(out4.numpy(batch_index=0)))
-
-    for aa, bb in zip(a0[:2], b0[:2]):
-        if not torch.allclose(aa, bb, 1e-4, 1e-4):
+        if not test_ncnn("test_ncnn_slice_expr", net, inputs, inputs2):
             return False
 
-    if not torch.allclose(a0[4], b0[2], 1e-4, 1e-4):
-        return False
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export pt2
+        d1 = {0: torch.export.Dim.AUTO}
+        d2 = {0: torch.export.Dim.AUTO, 1: torch.export.Dim.AUTO}
+        d4 = {2: torch.export.Dim.AUTO, 3: torch.export.Dim.AUTO}
+        dynamic_shapes = (d1, d2, d4, d4)
+        ep = torch.export.export(net, inputs, dynamic_shapes=dynamic_shapes)
+        torch.export.save(ep, "test_ncnn_slice_expr_export.pt2")
 
-    for aa, bb in zip(a1[:2], b1[:2]):
-        if not torch.allclose(aa, bb, 1e-4, 1e-4):
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_ncnn_slice_expr_export.pt2 inputshape=[128],[64,16],[1,3,39,16],[2,3,39,16] inputshape2=[256],[32,128],[1,3,15,33],[2,3,15,33]")
+
+        if not test_ncnn("test_ncnn_slice_expr_export", net, inputs, inputs2):
             return False
-
-    if not torch.allclose(a1[4], b1[2], 1e-4, 1e-4):
-        return False
 
     return True
 

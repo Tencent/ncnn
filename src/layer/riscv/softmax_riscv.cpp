@@ -33,12 +33,12 @@ Softmax_riscv::Softmax_riscv()
 // FIXME inline causes illegal instruction :(
 __attribute__((noinline))
 #endif // __riscv_xtheadvector
-static vfloat32m8_t
-reset_tails(vfloat32m8_t x, size_t vl, float v)
+static vfloat32m4_t
+reset_tails(vfloat32m4_t x, size_t vl, float v)
 {
-    const size_t vlm8 = __riscv_vsetvlmax_e32m8();
-    vbool4_t _vl_mask = __riscv_vmsgeu_vx_u32m8_b4(__riscv_vid_v_u32m8(vlm8), vl, vlm8);
-    x = __riscv_vfmerge_vfm_f32m8(x, v, _vl_mask, vlm8);
+    const size_t vlm4 = __riscv_vsetvlmax_e32m4();
+    vbool8_t _vl_mask = __riscv_vmsgeu_vx_u32m4_b8(__riscv_vid_v_u32m4(vlm4), vl, vlm4);
+    x = __riscv_vfmerge_vfm_f32m4(x, v, _vl_mask, vlm4);
     return x;
 }
 #endif // __riscv_vector
@@ -53,126 +53,133 @@ static void softmax(float* _ptr, int elemcount, int elempack)
     const int packn = csrr_vlenb() / 4;
 
     // reduce max
-    vfloat32m8_t _max = __riscv_vfmv_v_f_f32m8(-FLT_MAX, __riscv_vsetvlmax_e32m8());
+    vfloat32m4_t _max = __riscv_vfmv_v_f_f32m4(-FLT_MAX, __riscv_vsetvlmax_e32m4());
     {
         const float* ptr = _ptr;
 
-        int n = size / __riscv_vsetvlmax_e32m8() * __riscv_vsetvlmax_e32m8();
-        const size_t vl = __riscv_vsetvlmax_e32m8();
+        int n = size / __riscv_vsetvlmax_e32m4() * __riscv_vsetvlmax_e32m4();
+        const size_t vl = __riscv_vsetvlmax_e32m4();
         while (n > 0)
         {
-            vfloat32m8_t _p = __riscv_vle32_v_f32m8(ptr, vl);
-            _max = __riscv_vfmax_vv_f32m8(_max, _p, vl);
+            vfloat32m4_t _p = __riscv_vle32_v_f32m4(ptr, vl);
+            _max = __riscv_vfmax_vv_f32m4(_max, _p, vl);
             ptr += vl;
             n -= vl;
         }
-        int remain = size % __riscv_vsetvlmax_e32m8();
+        int remain = size % __riscv_vsetvlmax_e32m4();
         if (remain > 0)
         {
-            size_t vlr = __riscv_vsetvl_e32m8(remain);
-            vfloat32m8_t _p = __riscv_vle32_v_f32m8(ptr, vlr);
+            size_t vlr = __riscv_vsetvl_e32m4(remain);
+            vfloat32m4_t _p = __riscv_vle32_v_f32m4(ptr, vlr);
 #if __riscv_xtheadvector
             // xtheadvector does not support tail undisturbed policy
             _p = reset_tails(_p, vlr, -FLT_MAX);
-            _max = __riscv_vfmax_vv_f32m8(_max, _p, vl);
+            _max = __riscv_vfmax_vv_f32m4(_max, _p, vl);
 #else  // __riscv_xtheadvector
-            _max = __riscv_vfmax_vv_f32m8_tu(_max, _max, _p, vlr);
+            _max = __riscv_vfmax_vv_f32m4_tu(_max, _max, _p, vlr);
 #endif // __riscv_xtheadvector
         }
     }
 
     if (elempack == packn)
     {
-        // reduce max n,n,n,n,n,n,n,n to n
-        // broadcast n to n,n,n,n,n,n,n,n
+        // reduce max n,n,n,n to n
+        // broadcast n to n,n,n,n
 
-        vfloat32m4_t _max0 = __riscv_vfmax_vv_f32m4(__riscv_vget_v_f32m8_f32m4(_max, 0), __riscv_vget_v_f32m8_f32m4(_max, 1), __riscv_vsetvlmax_e32m4());
-        vfloat32m2_t _max2 = __riscv_vfmax_vv_f32m2(__riscv_vget_v_f32m4_f32m2(_max0, 0), __riscv_vget_v_f32m4_f32m2(_max0, 1), __riscv_vsetvlmax_e32m2());
+        vfloat32m2_t _max2 = __riscv_vfmax_vv_f32m2(__riscv_vget_v_f32m4_f32m2(_max, 0), __riscv_vget_v_f32m4_f32m2(_max, 1), __riscv_vsetvlmax_e32m2());
         vfloat32m1_t _max4 = __riscv_vfmax_vv_f32m1(__riscv_vget_v_f32m2_f32m1(_max2, 0), __riscv_vget_v_f32m2_f32m1(_max2, 1), __riscv_vsetvlmax_e32m1());
-        _max = __riscv_vcreate_v_f32m1_f32m8(_max4, _max4, _max4, _max4, _max4, _max4, _max4, _max4);
+        _max = __riscv_vcreate_v_f32m1_f32m4(_max4, _max4, _max4, _max4);
     }
     if (elempack == 1)
     {
-        // reduce max n,n,n,n,n,n,n,n to 1
-        // broadcast 1 to n,n,n,n,n,n,n,n
+        // reduce max n,n,n,n to 1
+        // broadcast 1 to n,n,n,n
 
         vfloat32m1_t _max0 = __riscv_vfmv_s_f_f32m1(-FLT_MAX, __riscv_vsetvlmax_e32m1());
-        _max0 = __riscv_vfredmax_vs_f32m8_f32m1(_max, _max0, __riscv_vsetvlmax_e32m8());
-        _max = __riscv_vset_v_f32m1_f32m8(_max, 0, _max0);
-        _max = __riscv_vrgather_vx_f32m8(_max, 0, __riscv_vsetvlmax_e32m8());
+        _max0 = __riscv_vfredmax_vs_f32m4_f32m1(_max, _max0, __riscv_vsetvlmax_e32m4());
+        _max = __riscv_vset_v_f32m1_f32m4(_max, 0, _max0);
+        _max = __riscv_vrgather_vx_f32m4(_max, 0, __riscv_vsetvlmax_e32m4());
     }
 
     // reduce exp(x - max)
-    vfloat32m8_t _sum = __riscv_vfmv_v_f_f32m8(0.f, __riscv_vsetvlmax_e32m8());
+    vfloat32m4_t _sum = __riscv_vfmv_v_f_f32m4(0.f, __riscv_vsetvlmax_e32m4());
     {
         float* ptr = _ptr;
 
-        int n = size / __riscv_vsetvlmax_e32m8() * __riscv_vsetvlmax_e32m8();
-        const size_t vl = __riscv_vsetvlmax_e32m8();
+        int n = size / __riscv_vsetvlmax_e32m4() * __riscv_vsetvlmax_e32m4();
+        const size_t vl = __riscv_vsetvlmax_e32m4();
         while (n > 0)
         {
-            vfloat32m8_t _p = __riscv_vle32_v_f32m8(ptr, vl);
-            _p = __riscv_vfsub_vv_f32m8(_p, _max, vl);
+            vfloat32m4_t _p = __riscv_vle32_v_f32m4(ptr, vl);
+            _p = __riscv_vfsub_vv_f32m4(_p, _max, vl);
             _p = exp_ps(_p, vl);
-            __riscv_vse32_v_f32m8(ptr, _p, vl);
-            _sum = __riscv_vfadd_vv_f32m8(_sum, _p, vl);
+            __riscv_vse32_v_f32m4(ptr, _p, vl);
+            _sum = __riscv_vfadd_vv_f32m4(_sum, _p, vl);
             ptr += vl;
             n -= vl;
         }
-        int remain = size % __riscv_vsetvlmax_e32m8();
+        int remain = size % __riscv_vsetvlmax_e32m4();
         if (remain > 0)
         {
-            size_t vlr = __riscv_vsetvl_e32m8(remain);
-            vfloat32m8_t _p = __riscv_vle32_v_f32m8(ptr, vlr);
-            _p = __riscv_vfsub_vv_f32m8(_p, _max, vlr);
+            size_t vlr = __riscv_vsetvl_e32m4(remain);
+            vfloat32m4_t _p = __riscv_vle32_v_f32m4(ptr, vlr);
+            _p = __riscv_vfsub_vv_f32m4(_p, _max, vlr);
             _p = exp_ps(_p, vlr);
-            __riscv_vse32_v_f32m8(ptr, _p, vlr);
+            __riscv_vse32_v_f32m4(ptr, _p, vlr);
 #if __riscv_xtheadvector
             // xtheadvector does not support tail undisturbed policy
             _p = reset_tails(_p, vlr, 0.f);
-            _sum = __riscv_vfadd_vv_f32m8(_sum, _p, vl);
+            _sum = __riscv_vfadd_vv_f32m4(_sum, _p, vl);
 #else  // __riscv_xtheadvector
-            _sum = __riscv_vfadd_vv_f32m8_tu(_sum, _sum, _p, vlr);
+            _sum = __riscv_vfadd_vv_f32m4_tu(_sum, _sum, _p, vlr);
 #endif // __riscv_xtheadvector
         }
     }
 
     if (elempack == packn)
     {
-        // reduce sum n,n,n,n,n,n,n,n to n
-        // broadcast n to n,n,n,n,n,n,n,n
+        // reduce sum n,n,n,n to n
+        // broadcast n to n,n,n,n
 
-        vfloat32m4_t _sum0 = __riscv_vfadd_vv_f32m4(__riscv_vget_v_f32m8_f32m4(_sum, 0), __riscv_vget_v_f32m8_f32m4(_sum, 1), __riscv_vsetvlmax_e32m4());
-        vfloat32m2_t _sum2 = __riscv_vfadd_vv_f32m2(__riscv_vget_v_f32m4_f32m2(_sum0, 0), __riscv_vget_v_f32m4_f32m2(_sum0, 1), __riscv_vsetvlmax_e32m2());
+        vfloat32m2_t _sum2 = __riscv_vfadd_vv_f32m2(__riscv_vget_v_f32m4_f32m2(_sum, 0), __riscv_vget_v_f32m4_f32m2(_sum, 1), __riscv_vsetvlmax_e32m2());
         vfloat32m1_t _sum4 = __riscv_vfadd_vv_f32m1(__riscv_vget_v_f32m2_f32m1(_sum2, 0), __riscv_vget_v_f32m2_f32m1(_sum2, 1), __riscv_vsetvlmax_e32m1());
-        _sum = __riscv_vcreate_v_f32m1_f32m8(_sum4, _sum4, _sum4, _sum4, _sum4, _sum4, _sum4, _sum4);
+        _sum = __riscv_vcreate_v_f32m1_f32m4(_sum4, _sum4, _sum4, _sum4);
     }
     if (elempack == 1)
     {
-        // reduce sum n,n,n,n,n,n,n,n to 1
-        // broadcast 1 to n,n,n,n,n,n,n,n
+        // reduce sum n,n,n,n to 1
+        // broadcast 1 to n,n,n,n
 
         vfloat32m1_t _sum0 = __riscv_vfmv_s_f_f32m1(0.f, __riscv_vsetvlmax_e32m1());
-        _sum0 = __riscv_vfredusum_vs_f32m8_f32m1(_sum, _sum0, __riscv_vsetvlmax_e32m8());
-        _sum = __riscv_vset_v_f32m1_f32m8(_sum, 0, _sum0);
-        _sum = __riscv_vrgather_vx_f32m8(_sum, 0, __riscv_vsetvlmax_e32m8());
+        _sum0 = __riscv_vfredusum_vs_f32m4_f32m1(_sum, _sum0, __riscv_vsetvlmax_e32m4());
+        _sum = __riscv_vset_v_f32m1_f32m4(_sum, 0, _sum0);
+        _sum = __riscv_vrgather_vx_f32m4(_sum, 0, __riscv_vsetvlmax_e32m4());
     }
 
-    _sum = __riscv_vfrdiv_vf_f32m8(_sum, 1.f, __riscv_vsetvlmax_e32m8());
+    const size_t vl = __riscv_vsetvlmax_e32m4();
+    _sum = __riscv_vfrdiv_vf_f32m4(_sum, 1.f, vl);
 
     // div sum
     {
         float* ptr = _ptr;
 
-        int n = size;
+        // full vl chunks keep the repeated packn lanes aligned
+        int n = size / vl * vl;
         while (n > 0)
         {
-            size_t vl = __riscv_vsetvl_e32m8(n);
-            vfloat32m8_t _p = __riscv_vle32_v_f32m8(ptr, vl);
-            _p = __riscv_vfmul_vv_f32m8(_p, _sum, vl);
-            __riscv_vse32_v_f32m8(ptr, _p, vl);
+            vfloat32m4_t _p = __riscv_vle32_v_f32m4(ptr, vl);
+            _p = __riscv_vfmul_vv_f32m4(_p, _sum, vl);
+            __riscv_vse32_v_f32m4(ptr, _p, vl);
             n -= vl;
             ptr += vl;
+        }
+        int remain = size % vl;
+        if (remain > 0)
+        {
+            size_t vlr = __riscv_vsetvl_e32m4(remain);
+            vfloat32m4_t _p = __riscv_vle32_v_f32m4(ptr, vlr);
+            _p = __riscv_vfmul_vv_f32m4(_p, _sum, vlr);
+            __riscv_vse32_v_f32m4(ptr, _p, vlr);
         }
     }
 #else  // __riscv_vector

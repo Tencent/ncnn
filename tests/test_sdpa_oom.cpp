@@ -188,16 +188,17 @@ static int test_sdpa_kvcache_allocator_oom()
     return ret;
 }
 
+// preserve prefill workspace allocations
 static int test_sdpa_0()
 {
     return 0
            || test_sdpa_oom(RandomMat(32, 66, 8), RandomMat(32, 66, 8), RandomMat(20, 66, 8), 0)
-           || test_sdpa_oom(RandomMat(26, 64, 8), RandomMat(26, 61, 8), RandomMat(18, 61, 8), 1)
-           || test_sdpa_oom(RandomMat(40, 62, 7), RandomMat(40, 61, 7), RandomMat(24, 61, 7), 0)
+           || test_sdpa_oom(RandomMat(26, 64, 8), RandomMat(26, 29, 8), RandomMat(18, 29, 8), 1)
+           || test_sdpa_oom(RandomMat(40, 62, 7), RandomMat(40, 29, 7), RandomMat(24, 29, 7), 0)
            || test_sdpa_oom(RandomMat(24, 22, 6), RandomMat(24, 19, 6), RandomMat(16, 19, 6), 1)
-           || test_sdpa_oom(RandomMat(28, 17, 15), RandomMat(28, 127, 5), RandomMat(32, 127, 5), 0, 0.1f)
-           || test_sdpa_oom(RandomMat(28, 17, 15), RandomMat(28, 32, 5), RandomMat(11, 32, 5), 1, -0.4f)
-           || test_sdpa_kvcache_oom(RandomMat(28, 17, 15), RandomMat(28, 127, 5), RandomMat(32, 127, 5), 0, 0)
+           || test_sdpa_oom(RandomMat(28, 17, 15), RandomMat(28, 31, 5), RandomMat(32, 31, 5), 0, 0.1f)
+           || test_sdpa_oom(RandomMat(28, 17, 15), RandomMat(28, 16, 5), RandomMat(11, 16, 5), 1, -0.4f)
+           || test_sdpa_kvcache_oom(RandomMat(28, 17, 15), RandomMat(28, 31, 5), RandomMat(32, 31, 5), 0, 0)
            || test_sdpa_kvcache_allocator_oom();
 }
 
@@ -274,12 +275,12 @@ static int test_sdpa_1()
 {
     return 0
            || test_sdpa_int8_oom(RandomMat(32, 66, 8), RandomMat(32, 66, 8), RandomMat(20, 66, 8), 0)
-           || test_sdpa_int8_oom(RandomMat(26, 64, 8), RandomMat(26, 61, 8), RandomMat(18, 61, 8), 1)
-           || test_sdpa_int8_oom(RandomMat(40, 62, 7), RandomMat(40, 61, 7), RandomMat(24, 61, 7), 0)
+           || test_sdpa_int8_oom(RandomMat(26, 64, 8), RandomMat(26, 29, 8), RandomMat(18, 29, 8), 1)
+           || test_sdpa_int8_oom(RandomMat(40, 62, 7), RandomMat(40, 29, 7), RandomMat(24, 29, 7), 0)
            || test_sdpa_int8_oom(RandomMat(24, 22, 6), RandomMat(24, 19, 6), RandomMat(16, 19, 6), 1)
-           || test_sdpa_int8_oom(RandomMat(28, 17, 15), RandomMat(28, 127, 5), RandomMat(32, 127, 5), 0, 0.1f)
-           || test_sdpa_int8_oom(RandomMat(28, 17, 15), RandomMat(28, 32, 5), RandomMat(11, 32, 5), 1, -0.4f)
-           || test_sdpa_int8_kvcache_oom(RandomMat(28, 17, 15), RandomMat(28, 127, 5), RandomMat(32, 127, 5), 0, 0);
+           || test_sdpa_int8_oom(RandomMat(28, 17, 15), RandomMat(28, 31, 5), RandomMat(32, 31, 5), 0, 0.1f)
+           || test_sdpa_int8_oom(RandomMat(28, 17, 15), RandomMat(28, 16, 5), RandomMat(11, 16, 5), 1, -0.4f)
+           || test_sdpa_int8_kvcache_oom(RandomMat(28, 17, 15), RandomMat(28, 31, 5), RandomMat(32, 31, 5), 0, 0);
 }
 #endif
 

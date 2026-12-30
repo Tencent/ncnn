@@ -141,6 +141,9 @@ static Option get_masked_option(const Option& opt, const Layer* layer)
         // fp16 and bf16 blobs are indistinguishable, all cpu layers in a network share one 16bit storage type
         // fp16 takes the priority when the cpu stores fp16 blobs, featmask never switches a layer to the other one
         bool use_fp16_storage = false;
+#if (__ARM_FEATURE_MVE & 2)
+        use_fp16_storage = opt.use_fp16_storage;
+#endif
 #if NCNN_ARM82
         use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && cpu_support_arm_asimdhp());
 #endif
@@ -409,6 +412,18 @@ int NetPrivate::convert_layout(Mat& bottom_blob, const Layer* layer, const Optio
         // clang-format off
         // *INDENT-OFF*
 
+#if (__ARM_FEATURE_MVE & 2)
+        if (opt_net.use_fp16_storage)
+        {
+            if (opt.use_fp16_storage && layer->support_fp16_storage)
+            {
+                Mat bottom_blob_fp16;
+                cast_float32_to_float16(bottom_blob, bottom_blob_fp16, opt);
+                bottom_blob = bottom_blob_fp16;
+            }
+        }
+        else
+#endif // (__ARM_FEATURE_MVE & 2)
 #if NCNN_ARM82
         if (opt_net.use_fp16_storage && cpu_support_arm_asimdhp())
         {
@@ -474,6 +489,14 @@ int NetPrivate::convert_layout(Mat& bottom_blob, const Layer* layer, const Optio
         // clang-format off
         // *INDENT-OFF*
 
+#if (__ARM_FEATURE_MVE & 2)
+        if (opt_net.use_fp16_storage)
+        {
+            if (!opt.use_fp16_storage || !layer->support_fp16_storage)
+                cast_fp16_to_fp32 = true;
+        }
+        else
+#endif // (__ARM_FEATURE_MVE & 2)
 #if NCNN_ARM82
         if (opt_net.use_fp16_storage && cpu_support_arm_asimdhp())
         {
@@ -527,6 +550,19 @@ int NetPrivate::convert_layout(Mat& bottom_blob, const Layer* layer, const Optio
 
         if (layer->support_packing)
         {
+            // clang-format off
+            // *INDENT-OFF*
+#if NCNN_ARM86SVE
+            // layers with fixed neon packing disable support_packing for wider sve vectors
+            const int vlenb = ncnn::cpu_arm_sve_vlenb();
+            if (vlenb > 16 && (elembits == 32 || elembits == 16 || elembits == 8))
+            {
+                const int packn = vlenb * 8 / elembits;
+                if (elemcount % packn == 0)
+                    dst_elempack = packn;
+            }
+            else
+#endif // NCNN_ARM86SVE
             if (elembits == 32)
             {
 #if NCNN_AVX512
@@ -555,7 +591,7 @@ int NetPrivate::convert_layout(Mat& bottom_blob, const Layer* layer, const Optio
                     dst_elempack = 4;
 #endif
             }
-            if (elembits == 16)
+            else if (elembits == 16)
             {
 #if NCNN_ARM82
                 if (elemcount % 8 == 0 && ncnn::cpu_support_arm_asimdhp() && opt.use_fp16_arithmetic && layer->support_fp16_storage)
@@ -590,8 +626,8 @@ int NetPrivate::convert_layout(Mat& bottom_blob, const Layer* layer, const Optio
                     dst_elempack = 8;
                 else if (elemcount % 4 == 0)
                     dst_elempack = 4;
-#elif NCNN_MSA
-                if (elemcount % 8 == 0 && ncnn::cpu_support_mips_msa() && opt.use_bf16_storage && layer->support_bf16_storage)
+#elif NCNN_MSA || NCNN_MXU2
+                if (elemcount % 8 == 0 && (ncnn::cpu_support_mips_msa() || ncnn::cpu_support_mips_mxu2()) && opt.use_bf16_storage && layer->support_bf16_storage)
                     dst_elempack = 8;
                 else if (elemcount % 4 == 0)
                     dst_elempack = 4;
@@ -600,7 +636,7 @@ int NetPrivate::convert_layout(Mat& bottom_blob, const Layer* layer, const Optio
                     dst_elempack = 4;
 #endif
             }
-            if (elembits == 8)
+            else if (elembits == 8)
             {
 #if NCNN_RVV || NCNN_XTHEADVECTOR
                 const int packn = ncnn::cpu_riscv_vlenb() / 1;
@@ -611,11 +647,13 @@ int NetPrivate::convert_layout(Mat& bottom_blob, const Layer* layer, const Optio
                     dst_elempack = 8;
 #endif
             }
+            // *INDENT-ON*
+            // clang-format on
 
             if (layer->support_any_packing)
             {
                 // layer handles pack/unpack
-                dst_elempack = bottom_blob.elempack;
+                dst_elempack = std::min(dst_elempack, bottom_blob.elempack);
             }
         }
     }
@@ -3420,6 +3458,18 @@ int Extractor::extract(int blob_index, Mat& feat, int type)
 
         // clang-format off
         // *INDENT-OFF*
+#if (__ARM_FEATURE_MVE & 2)
+        if (d->opt.use_fp16_storage && (type == 0))
+        {
+            if (feat.elembits() == 16)
+            {
+                Mat feat_fp32;
+                cast_float16_to_float32(feat, feat_fp32, d->opt);
+                feat = feat_fp32;
+            }
+        }
+        else
+#endif // (__ARM_FEATURE_MVE & 2)
 #if NCNN_ARM82
         if (d->opt.use_fp16_storage && cpu_support_arm_asimdhp() && (type == 0))
         {
