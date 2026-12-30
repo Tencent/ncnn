@@ -427,7 +427,7 @@ static void sdpa_pack_key_tile_bf16s(const Mat& key, Mat& packed_key, int src_be
 {
     const int head_dim = key.w;
     const int hstep = head_dim;
-    const int NR = sdpa_get_panel_width();
+    const int NR = SDPA_NR;
     const int token_lane = dst_begin;
     unsigned short* panel = packed_key;
     int j = 0;
@@ -773,7 +773,7 @@ static void sdpa_pack_key_tile_bf16s(const Mat& key, Mat& packed_key, int src_be
 static void sdpa_pack_value_tile_bf16s(const Mat& value, Mat& packed_value, int src_begin, int dst_begin, int max_seqlen)
 {
     const int value_dim = value.w;
-    const int NR = sdpa_get_panel_width();
+    const int NR = SDPA_NR;
     const int token_lane = dst_begin;
     unsigned short* panel = packed_value;
     int d = 0;
@@ -844,7 +844,7 @@ static void sdpa_pack_value_tile_bf16s(const Mat& value, Mat& packed_value, int 
 static void sdpa_pack_value_tile_bf16s_fp32(const Mat& packed_value, Mat& packed_value_fp32, int src_begin, int dst_begin, int max_seqlen, int dst_seqlen)
 {
     const int value_dim = packed_value.w;
-    const int NR = sdpa_get_panel_width();
+    const int NR = SDPA_NR;
     const unsigned short* packed_value_ptr = packed_value;
     float* packed_value_fp32_ptr = packed_value_fp32;
 
@@ -1057,7 +1057,7 @@ static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, co
     const int TILE_M = lT.w;
     const int TILE_N = scoreT.w / TILE_M;
     const int value_dim = outT.w / TILE_M;
-    const int NR = sdpa_get_panel_width();
+    const int NR = SDPA_NR;
 
     const unsigned short* queryT_ptr = queryT;
     float* scoreT_ptr = scoreT;
@@ -4965,7 +4965,7 @@ static void sdpa_attention_tile_bf16s(const Mat& queryT, const Mat& key_head, co
 
 static void sdpa_pack_kvcache_panels_bf16s(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int g, int past_seqlen, int panel_begin_id, int panel_end_id)
 {
-    const int NR = sdpa_get_panel_width();
+    const int NR = SDPA_NR;
     const Mat key_head = cur_key.channel(g);
     const Mat value_head = cur_value.channel(g);
     Mat packed_key_head = cached_key.channel(g);
@@ -4985,7 +4985,7 @@ static void sdpa_pack_kvcache_panels_bf16s(const Mat& cur_key, const Mat& cur_va
 
 static void sdpa_pack_kvcache_bf16s(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int past_seqlen, const Option& opt)
 {
-    const int NR = sdpa_get_panel_width();
+    const int NR = SDPA_NR;
     const int num_kv_heads = cur_key.c;
     const int first_panel = past_seqlen / NR;
     const int num_panels = (past_seqlen % NR + cur_key.h + NR - 1) / NR;
@@ -5022,7 +5022,7 @@ static int sdpa_prefill_packed_bf16s(const Mat& query, const Mat& packed_key, co
     const int num_query_heads = query.c;
     const int num_kv_heads = packed_key.c;
     const int num_query_heads_per_kv_head = num_query_heads / num_kv_heads;
-    const int NR = sdpa_get_panel_width();
+    const int NR = SDPA_NR;
     const int TILE_M = NR;
 
     const int num_mblocks = (query_seqlen + TILE_M - 1) / TILE_M;
@@ -5211,7 +5211,7 @@ static int sdpa_prefill_bf16s(const Mat& query, const Mat& key, const Mat& value
         return sdpa_prefill_bf16s_avx2(query, key, value, attn_mask_blob, top_blob, scale, opt);
 #endif
 
-    const int NR = sdpa_get_panel_width();
+    const int NR = SDPA_NR;
     const int capacity = (key.h + NR - 1) / NR * NR;
 
     Mat packed_key(key.w, capacity, key.c, 2u, 1, opt.workspace_allocator);

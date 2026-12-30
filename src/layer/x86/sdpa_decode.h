@@ -1068,7 +1068,7 @@ static void sdpa_decode_kvcache_small_tile(const Mat& query, const Mat& key_cach
     const int head_dim = query.w;
     const int value_dim = value_cache.w;
     const int key_seqlen = key_cache.h;
-    const int NR = sdpa_get_panel_width();
+    const int NR = SDPA_NR;
     const int score_workspace_size = max_qq * block_n;
     const int out_workspace_size = max_qq * value_dim;
     Mat scoreT = workspace.range(0, score_workspace_size);

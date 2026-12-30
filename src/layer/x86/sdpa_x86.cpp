@@ -156,7 +156,7 @@ int SDPA_x86::destroy_pipeline(const Option& _opt)
 
 int SDPA_x86::create_or_grow_kvcache_packed(const Mat& cache, Mat& new_cache, const Mat& cur, int new_seqlen, const Option& opt) const
 {
-    const int NR = sdpa_get_panel_width();
+    const int NR = SDPA_NR;
     Allocator* allocator = opt.kvcache_allocator;
     const bool reuse = !cache.empty() && cache.allocator == allocator;
     const int current_capacity = reuse ? (int)(cache.cstep / cache.w) / NR * NR : 0;

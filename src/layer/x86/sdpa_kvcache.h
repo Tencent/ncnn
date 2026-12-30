@@ -3,7 +3,7 @@
 
 static void sdpa_append_kvcache_token(const Mat& key, const Mat& value, Mat& cached_key, Mat& cached_value, int token_index)
 {
-    const int NR = sdpa_get_panel_width();
+    const int NR = SDPA_NR;
     const int panel_id = token_index / NR;
     const int token_lane = token_index % NR;
 
@@ -82,7 +82,7 @@ static void sdpa_append_kvcache_token(const Mat& key, const Mat& value, Mat& cac
 #if NCNN_BF16
 static void sdpa_append_kvcache_token_bf16s(const Mat& key, const Mat& value, Mat& cached_key, Mat& cached_value, int token_index)
 {
-    const int NR = sdpa_get_panel_width();
+    const int NR = SDPA_NR;
     const int panel_id = token_index / NR;
     const int token_lane = token_index % NR;
 
@@ -176,7 +176,7 @@ static int sdpa_kvcache(const Mat& query, const Mat& cur_key, const Mat& cur_val
 #if __AVX__ && (defined(__x86_64__) || defined(_M_X64))
     // process short blocks across full vectors of query heads
     const int num_query_heads_per_kv_head = query.c / cached_key.c;
-    if (past_seqlen > 0 && query.h <= 4 && num_query_heads_per_kv_head % sdpa_get_panel_width() == 0)
+    if (past_seqlen > 0 && query.h <= 4 && num_query_heads_per_kv_head % SDPA_NR == 0)
         decode = true;
 #endif
 
@@ -214,7 +214,7 @@ static int sdpa_kvcache_bf16s(const Mat& query, const Mat& cur_key, const Mat& c
 #if __AVX__ && (defined(__x86_64__) || defined(_M_X64))
     // process short blocks across full vectors of query heads
     const int num_query_heads_per_kv_head = query.c / cached_key.c;
-    if (past_seqlen > 0 && query.h <= 4 && num_query_heads_per_kv_head % sdpa_get_panel_width() == 0)
+    if (past_seqlen > 0 && query.h <= 4 && num_query_heads_per_kv_head % SDPA_NR == 0)
         decode = true;
 #endif
 
