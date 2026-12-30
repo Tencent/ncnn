@@ -285,7 +285,7 @@ class YoloV5s:
         multi_label = nc > 1  # multiple labels per box (adds 0.5ms/img)
 
         t = time.time()
-        output = [None] * prediction.shape[0]
+        output = [np.empty((0, 6), dtype=prediction.dtype) for _ in prediction]
         for xi, x in enumerate(prediction):  # image index, image inference
             # Apply constraints
             # x[((x[..., 2:4] < min_wh) | (x[..., 2:4] > max_wh)).any(1), 4] = 0  # width-height
