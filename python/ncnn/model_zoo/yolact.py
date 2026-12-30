@@ -170,6 +170,8 @@ class Yolact:
         boxes, masks, classes, scores = self.detect(
             conf_data, loc_data, prior_data, mask_data, img_w, img_h
         )
+        if len(masks) == 0:
+            return boxes, np.empty((0, img_h, img_w), dtype=bool), classes, scores
 
         # generate mask
         masks = proto_data.transpose(1, 2, 0) @ masks.T
@@ -177,8 +179,10 @@ class Yolact:
 
         # Scale masks up to the full image
         masks = cv2.resize(masks, (img_w, img_h), interpolation=cv2.INTER_LINEAR)
+        if masks.ndim == 2:  # OpenCV drops the channel axis for a single mask.
+            masks = masks[:, :, None]
 
-        # transpose into the correct output shape [num_dets, proto_h, proto_w]
+        # transpose into the output shape [num_dets, img_h, img_w]
         masks = masks.transpose(2, 0, 1)
 
         masks = masks > 0.5
