@@ -568,52 +568,54 @@ void Crop::resolve_crop_roi(const Mat& bottom_blob, int& _woffset, int& _hoffset
         _outd = d;
         _outc = channels;
 
+        // output size params of 0 mean unspecified and keep the remaining size
+        // https://github.com/Tencent/ncnn/issues/7285
         if (dims == 1)
         {
             _outw = w - woffset - woffset2;
-            if (outw != -233)
+            if (outw != -233 && outw != 0)
                 _outw = std::min(outw, _outw);
         }
         if (dims == 2)
         {
             _outw = w - woffset - woffset2;
-            if (outw != -233)
+            if (outw != -233 && outw != 0)
                 _outw = std::min(outw, _outw);
 
             _outh = h - hoffset - hoffset2;
-            if (outh != -233)
+            if (outh != -233 && outh != 0)
                 _outh = std::min(outh, _outh);
         }
         if (dims == 3)
         {
             _outw = w - woffset - woffset2;
-            if (outw != -233)
+            if (outw != -233 && outw != 0)
                 _outw = std::min(outw, _outw);
 
             _outh = h - hoffset - hoffset2;
-            if (outh != -233)
+            if (outh != -233 && outh != 0)
                 _outh = std::min(outh, _outh);
 
             _outc = channels - coffset - coffset2;
-            if (outc != -233)
+            if (outc != -233 && outc != 0)
                 _outc = std::min(outc, _outc);
         }
         if (dims == 4)
         {
             _outw = w - woffset - woffset2;
-            if (outw != -233)
+            if (outw != -233 && outw != 0)
                 _outw = std::min(outw, _outw);
 
             _outh = h - hoffset - hoffset2;
-            if (outh != -233)
+            if (outh != -233 && outh != 0)
                 _outh = std::min(outh, _outh);
 
             _outd = d - doffset - doffset2;
-            if (outd != -233)
+            if (outd != -233 && outd != 0)
                 _outd = std::min(outd, _outd);
 
             _outc = channels - coffset - coffset2;
-            if (outc != -233)
+            if (outc != -233 && outc != 0)
                 _outc = std::min(outc, _outc);
         }
     }
