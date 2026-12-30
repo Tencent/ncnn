@@ -498,15 +498,38 @@ static int test_multiheadattention_wq_int8_pipeline(int bits)
         opt_forward.num_threads = i + 1;
 
         std::vector<ncnn::Mat> outputs(3);
-        mha->forward(inputs[i], outputs, opt_forward);
-        if (CompareMat(outputs, reference[i], 0.001f) != 0)
+        if (mha->forward(inputs[i], outputs, opt_forward) != 0 || CompareMat(outputs, reference[i], 0.001f) != 0)
+        {
             test_ret = -1;
+            break;
+        }
         if (outputs[0].allocator != &blob_pool_allocator)
             test_ret = -1;
         if (outputs[1].allocator || outputs[2].allocator)
             test_ret = -1;
 
-        if (i == 1)
+        if (i == 0)
+        {
+            // compare one decode step with the last row of the full sequence
+            std::vector<ncnn::Mat> chunk(3);
+            std::vector<ncnn::Mat> cached_outputs(3);
+            chunk[0] = inputs[i][0].row_range(0, 8);
+            if (mha->forward(chunk, cached_outputs, opt_forward) != 0)
+            {
+                test_ret = -1;
+                break;
+            }
+
+            chunk[0] = inputs[i][0].row_range(8, 1);
+            chunk[1] = cached_outputs[1];
+            chunk[2] = cached_outputs[2];
+            if (mha->forward(chunk, cached_outputs, opt_forward) != 0
+                    || CompareMat(cached_outputs[0], outputs[0].row_range(8, 1), 0.001f) != 0
+                    || CompareMat(cached_outputs[1], outputs[1], 0.001f) != 0
+                    || CompareMat(cached_outputs[2], outputs[2], 0.001f) != 0)
+                test_ret = -1;
+        }
+        else
         {
             // reuse cross-attention keys and values with a different cache allocator
             inputs[i][3] = outputs[1];
