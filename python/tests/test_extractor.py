@@ -157,7 +157,8 @@ def test_extractor_copy():
             assert b.channel(1)[0] == 1.0
 
 
-def test_extractor_kvcache():
+@pytest.mark.parametrize("reuse", [False, True])
+def test_extractor_kvcache(reuse):
     net = ncnn.Net()
     net.opt.use_vulkan_compute = False
     net.opt.use_fp16_storage = False
@@ -192,11 +193,20 @@ def test_extractor_kvcache():
                 ex.input("past_v", value)
             ret, output = ex.extract("out")
             assert ret == 0
-            ret, key = ex.extract("out_k")
-            assert ret == 0 and key.cstep >= 8 * 32
-            ret, value = ex.extract(7)
-            assert ret == 0 and value.cstep >= 8 * 32
-            key = ncnn.clone_kvcache(key)
+
+            if reuse:
+                ret_k, out_k = ex.extract("out_k", type=1)
+                ret_v, out_v = ex.extract(7, type=1)
+            else:
+                ret_k, out_k = ex.extract("out_k")
+                ret_v, out_v = ex.extract(7)
+            assert ret_k == 0 and out_k.cstep >= 8 * 32
+            assert ret_v == 0 and out_v.cstep >= 8 * 32
+            if reuse and key is not None:
+                assert out_k.numpy().ctypes.data == key.numpy().ctypes.data
+                assert out_v.numpy().ctypes.data == value.numpy().ctypes.data
+            key = out_k if reuse else ncnn.clone_kvcache(out_k)
+            value = out_v
 
     assert key.h == value.h == 6
     weights = [math.exp(i * 0.25) for i in range(6)]
