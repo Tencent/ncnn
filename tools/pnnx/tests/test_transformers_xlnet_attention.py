@@ -54,41 +54,39 @@ def test():
 
     a = net(x, r, mask0)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, r, mask0))
-    mod.save("test_transformers_xlnet_attention.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_transformers_xlnet_attention.pt inputshape=[16,3,192],[32,3,192],[16,16,3,12]")
 
-    # pnnx inference
-    import test_transformers_xlnet_attention_pnnx
-    b = test_transformers_xlnet_attention_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, r, mask0))
+        mod.save("test_transformers_xlnet_attention.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        # torchscript to pnnx
+        os.system("../src/pnnx test_transformers_xlnet_attention.pt inputshape=[16,3,192],[32,3,192],[16,16,3,12]")
+
+        # pnnx inference
+        import test_transformers_xlnet_attention_pnnx
+        b = test_transformers_xlnet_attention_pnnx.test_inference()
+
+        if a.shape != b.shape or not torch.allclose(a, b, 1e-4, 1e-4):
             return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, r, mask0))
     torch.export.save(ep, "test_transformers_xlnet_attention_export.pt2")
 
-    # exported program to pnnx
+    # pt2 to pnnx
     os.system("../src/pnnx test_transformers_xlnet_attention_export.pt2 fp16=0")
 
     # pnnx inference
     import test_transformers_xlnet_attention_export_pnnx
     b = test_transformers_xlnet_attention_export_pnnx.test_inference()
 
-    if len(a) != len(b):
+    if a.shape != b.shape or not torch.allclose(a, b, 1e-4, 1e-4):
         return False
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
-            return False
     return True
 
 if __name__ == "__main__":

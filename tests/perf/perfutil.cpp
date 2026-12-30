@@ -213,8 +213,8 @@ static void convert_input_layout(const ncnn::Mat& src, ncnn::Mat& dst, const ncn
                 dst_elempack = 8;
             else if (elemcount % 4 == 0)
                 dst_elempack = 4;
-#elif NCNN_MSA
-            if (elemcount % 8 == 0 && ncnn::cpu_support_mips_msa() && opt.use_bf16_storage && op->support_bf16_storage)
+#elif NCNN_MSA || NCNN_MXU2
+            if (elemcount % 8 == 0 && (ncnn::cpu_support_mips_msa() || ncnn::cpu_support_mips_mxu2()) && opt.use_bf16_storage && op->support_bf16_storage)
                 dst_elempack = 8;
             else if (elemcount % 4 == 0)
                 dst_elempack = 4;

@@ -83,7 +83,7 @@ if(TARGET ncnnllm2int AND NOT CMAKE_CROSSCOMPILING AND WITH_LAYER_gemm AND WITH_
         add_test(NAME test_quantize_tools
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_quantize_tools.py"
             $<TARGET_FILE:ncnnllm2int> $<TARGET_FILE:ncnndit2int> $<TARGET_FILE:ncnndit2table>
-            $<TARGET_FILE:ncnngguf2ncnn> $<TARGET_FILE:ncnncomfy2int8> $<TARGET_FILE:ncnnoptimize>
+            $<TARGET_FILE:gguf2ncnn> $<TARGET_FILE:ncnncomfy2int8> $<TARGET_FILE:ncnnoptimize>
             $<BOOL:${WITH_LAYER_rmsnorm}>)
     endif()
 endif()

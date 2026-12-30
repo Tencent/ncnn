@@ -1,13 +1,13 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC && !(__ARM_FEATURE_MVE & 2)
 int clip_fp16s_asimdhp(Mat& bottom_top_blob, float min, float max, const Option& opt);
 #endif
 
 static int clip_fp16s(Mat& bottom_top_blob, float min, float max, const Option& opt)
 {
-#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC || (__ARM_FEATURE_MVE & 2)
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
     int d = bottom_top_blob.d;
@@ -64,6 +64,18 @@ static int clip_fp16s(Mat& bottom_top_blob, float min, float max, const Option& 
             _p = svmax_f16_x(_pg1, _p, _min);
             _p = svmin_f16_x(_pg1, _p, _max);
             svst1_f16(_pg1, ptr, _p);
+        }
+#elif (__ARM_FEATURE_MVE & 2)
+        float16x8_t _min = vdupq_n_f16(min_fp16);
+        float16x8_t _max = vdupq_n_f16(max_fp16);
+        for (; i < size; i += 8)
+        {
+            mve_pred16_t _mask = vctp16q(size - i);
+            float16x8_t _p = vld1q_f16(ptr);
+            _p = vmaxnmq_f16(_p, _min);
+            _p = vminnmq_f16(_p, _max);
+            vst1q_p_f16(ptr, _p, _mask);
+            ptr += 8;
         }
 #else
         float16x8_t _min = vdupq_n_f16(min_fp16);
@@ -154,5 +166,5 @@ static int clip_fp16s(Mat& bottom_top_blob, float min, float max, const Option& 
     return 0;
 #else
     return clip_fp16s_asimdhp(bottom_top_blob, min, max, opt);
-#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC || (__ARM_FEATURE_MVE & 2)
 }

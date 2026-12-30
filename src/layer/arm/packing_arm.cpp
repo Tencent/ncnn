@@ -257,6 +257,8 @@ Packing_arm::Packing_arm()
 #endif // __ARM_FEATURE_SVE
 #if NCNN_ARM82
     support_fp16_storage = cpu_support_arm_asimdhp();
+#elif (__ARM_FEATURE_MVE & 2)
+    support_fp16_storage = true;
 #endif
 
     support_bf16_storage = true;
@@ -269,7 +271,7 @@ int Packing_arm::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
     if (elembits == 8)
         return forward_int8(bottom_blob, top_blob, opt);
 
-#if NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
     if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
         return forward_bf16s_fp16s(bottom_blob, top_blob, opt);
 #endif

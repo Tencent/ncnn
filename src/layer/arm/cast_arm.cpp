@@ -11,6 +11,10 @@
 #include <arm_sve.h>
 #endif // __ARM_FEATURE_SVE
 
+#if __ARM_FEATURE_MVE
+#include <arm_mve.h>
+#endif // __ARM_FEATURE_MVE
+
 #include "arm_usability.h"
 #include "cpu.h"
 
@@ -27,6 +31,8 @@ Cast_arm::Cast_arm()
 #endif // __ARM_FEATURE_SVE
 #if NCNN_ARM82
     support_fp16_storage = cpu_support_arm_asimdhp();
+#elif (__ARM_FEATURE_MVE & 2)
+    support_fp16_storage = true;
 #endif
 
     support_bf16_storage = true;

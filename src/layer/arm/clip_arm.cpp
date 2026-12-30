@@ -20,7 +20,7 @@
 
 namespace ncnn {
 
-#if NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 #include "clip_fp16s.h"
 #endif
 
@@ -36,6 +36,10 @@ Clip_arm::Clip_arm()
 #endif
 #endif // __ARM_NEON
 
+#if (__ARM_FEATURE_MVE & 2)
+    support_fp16_storage = true;
+#endif // (__ARM_FEATURE_MVE & 2)
+
 #if NCNN_BF16
     support_bf16_storage = true;
 #endif
@@ -45,7 +49,7 @@ int Clip_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 {
     int elembits = bottom_top_blob.elembits();
 
-#if NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
     if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
         return forward_inplace_fp16s(bottom_top_blob, opt);
 #endif
@@ -200,10 +204,11 @@ int Clip_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);
-            float32x4_t _p = vld1q_f32(ptr + i);
+            float32x4_t _p = vld1q_f32(ptr);
             _p = vmaxnmq_f32(_p, _min);
             _p = vminnmq_f32(_p, _max);
-            vst1q_p_f32(ptr + i, _p, _mask);
+            vst1q_p_f32(ptr, _p, _mask);
+            ptr += 4;
         }
 #else
         for (; i < size; i++)
@@ -223,12 +228,12 @@ int Clip_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
     return 0;
 }
 
-#if NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 int Clip_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
 {
     return clip_fp16s(bottom_top_blob, min, max, opt);
 }
-#endif // NCNN_ARM82
+#endif // NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 
 #if NCNN_BF16
 int Clip_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) const
@@ -390,6 +395,19 @@ int Clip_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
             ptr += 4;
         }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        float32x4_t _min = vdupq_n_f32(min);
+        float32x4_t _max = vdupq_n_f32(max);
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = bfloat2float(vldrhq_u32(ptr));
+            _p = vmaxnmq_f32(_p, _min);
+            _p = vminnmq_f32(_p, _max);
+            vstrhq_p_u32(ptr, float2bfloat(_p), _mask);
+            ptr += 4;
+        }
+#else
         for (; i < size; i++)
         {
             float v = bfloat16_to_float32(*ptr);
@@ -402,6 +420,7 @@ int Clip_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
             *ptr = float32_to_bfloat16(v);
             ptr++;
         }
+#endif // (__ARM_FEATURE_MVE & 2)
 #endif // __ARM_FEATURE_SVE
     }
 

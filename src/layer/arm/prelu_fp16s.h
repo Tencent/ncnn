@@ -1,15 +1,17 @@
 // Copyright 2022 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC && !(__ARM_FEATURE_MVE & 2)
 int prelu_fp16s_asimdhp(Mat& bottom_top_blob, int num_slope, const Mat& slope_data, const Option& opt);
 int prelu_fp16sa_asimdhp(Mat& bottom_top_blob, int num_slope, const Mat& slope_data, const Option& opt);
 #endif
 
 static int prelu_fp16s(Mat& bottom_top_blob, int num_slope, const Mat& slope_data, const Option& opt)
 {
-#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC || (__ARM_FEATURE_MVE & 2)
     int dims = bottom_top_blob.dims;
+
+#if __ARM_NEON
     int elempack = bottom_top_blob.elempack;
 
     if (elempack == 4)
@@ -139,95 +141,95 @@ static int prelu_fp16s(Mat& bottom_top_blob, int num_slope, const Mat& slope_dat
                     ptr[i] = (__fp16)(v * slope);
             }
         }
-    }
 
-    if (dims == 2)
+        return 0;
+    }
+#elif (__ARM_FEATURE_MVE & 2)
+    if (dims == 1 && num_slope > 1)
     {
         int w = bottom_top_blob.w;
-        int h = bottom_top_blob.h;
+        __fp16* ptr = bottom_top_blob;
 
-        #pragma omp parallel for num_threads(opt.num_threads)
-        for (int i = 0; i < h; i++)
+        for (int i = 0; i < w; i += 4)
         {
-            __fp16* ptr = bottom_top_blob.row<__fp16>(i);
+            mve_pred16_t _mask = vctp32q(w - i);
+            float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr));
+            float32x4_t _slope = vld1q_z_f32((const float*)slope_data + i, _mask);
+            mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
+            _p = vmulq_m_f32(_p, _p, _slope, _lemask);
+            vstrhq_p_u32((unsigned short*)ptr, float2half(_p), _mask);
 
-            const float slope = num_slope > 1 ? slope_data[i] : slope_data[0];
-
-            float32x4_t _zero = vdupq_n_f32(0.f);
-            float32x4_t _slope = vdupq_n_f32(slope);
-
-            int j = 0;
-            for (; j + 3 < w; j += 4)
-            {
-                float32x4_t _p = vcvt_f32_f16(vld1_f16(ptr));
-                uint32x4_t _lemask = vcleq_f32(_p, _zero);
-                float32x4_t _ps = vmulq_f32(_p, _slope);
-                _p = vbslq_f32(_lemask, _ps, _p);
-                vst1_f16(ptr, vcvt_f16_f32(_p));
-
-                ptr += 4;
-            }
-            for (; j < w; j++)
-            {
-                float v = (float)*ptr;
-                if (v < 0.f)
-                    *ptr = (__fp16)(v * slope);
-
-                ptr++;
-            }
+            ptr += 4;
         }
+
+        return 0;
     }
+#endif // __ARM_NEON
 
-    if (dims == 3 || dims == 4)
+    int w = bottom_top_blob.w;
+    int h = bottom_top_blob.h;
+    int d = bottom_top_blob.d;
+    int channels = dims == 2 ? h : bottom_top_blob.c;
+    int size = dims == 2 ? w : w * h * d;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < channels; q++)
     {
-        int w = bottom_top_blob.w;
-        int h = bottom_top_blob.h;
-        int d = bottom_top_blob.d;
-        int channels = bottom_top_blob.c;
-        int size = w * h * d;
+        __fp16* ptr = dims == 2 ? bottom_top_blob.row<__fp16>(q) : (__fp16*)bottom_top_blob.channel(q);
 
-        #pragma omp parallel for num_threads(opt.num_threads)
-        for (int q = 0; q < channels; q++)
+        const float slope = num_slope > 1 ? slope_data[q] : slope_data[0];
+
+        int i = 0;
+#if __ARM_NEON
+        float32x4_t _zero = vdupq_n_f32(0.f);
+        float32x4_t _slope = vdupq_n_f32(slope);
+
+        for (; i + 3 < size; i += 4)
         {
-            __fp16* ptr = bottom_top_blob.channel(q);
+            float32x4_t _p = vcvt_f32_f16(vld1_f16(ptr));
+            uint32x4_t _lemask = vcleq_f32(_p, _zero);
+            float32x4_t _ps = vmulq_f32(_p, _slope);
+            _p = vbslq_f32(_lemask, _ps, _p);
+            vst1_f16(ptr, vcvt_f16_f32(_p));
 
-            const float slope = num_slope > 1 ? slope_data[q] : slope_data[0];
-
-            float32x4_t _zero = vdupq_n_f32(0.f);
-            float32x4_t _slope = vdupq_n_f32(slope);
-
-            int j = 0;
-            for (; j + 3 < size; j += 4)
-            {
-                float32x4_t _p = vcvt_f32_f16(vld1_f16(ptr));
-                uint32x4_t _lemask = vcleq_f32(_p, _zero);
-                float32x4_t _ps = vmulq_f32(_p, _slope);
-                _p = vbslq_f32(_lemask, _ps, _p);
-                vst1_f16(ptr, vcvt_f16_f32(_p));
-
-                ptr += 4;
-            }
-            for (; j < size; j++)
-            {
-                float v = (float)*ptr;
-                if (v < 0.f)
-                    *ptr = (__fp16)(v * slope);
-
-                ptr++;
-            }
+            ptr += 4;
         }
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr));
+            mve_pred16_t _lemask = vcmpleq_n_f32(_p, 0.f);
+            _p = vmulq_m_n_f32(_p, _p, slope, _lemask);
+            vstrhq_p_u32((unsigned short*)ptr, float2half(_p), _mask);
+
+            ptr += 4;
+        }
+#else
+        for (; i < size; i++)
+        {
+            float v = (float)*ptr;
+            if (v < 0.f)
+                *ptr = (__fp16)(v * slope);
+
+            ptr++;
+        }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     return 0;
 #else
     return prelu_fp16s_asimdhp(bottom_top_blob, num_slope, slope_data, opt);
-#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC || (__ARM_FEATURE_MVE & 2)
 }
 
 static int prelu_fp16sa(Mat& bottom_top_blob, int num_slope, const Mat& slope_data, const Option& opt)
 {
-#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC || (__ARM_FEATURE_MVE & 2)
     int dims = bottom_top_blob.dims;
+
+#if __ARM_NEON
     int elempack = bottom_top_blob.elempack;
 
     if (elempack == 8)
@@ -461,95 +463,73 @@ static int prelu_fp16sa(Mat& bottom_top_blob, int num_slope, const Mat& slope_da
                     ptr[i] = (__fp16)(v * slope);
             }
         }
+
+        return 0;
     }
+#elif (__ARM_FEATURE_MVE & 2)
+    if (dims == 1 && num_slope > 1)
+        return prelu_fp16s(bottom_top_blob, num_slope, slope_data, opt);
+#endif // __ARM_NEON
 
-    if (dims == 2)
+    int w = bottom_top_blob.w;
+    int h = bottom_top_blob.h;
+    int d = bottom_top_blob.d;
+    int channels = dims == 2 ? h : bottom_top_blob.c;
+    int size = dims == 2 ? w : w * h * d;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < channels; q++)
     {
-        int w = bottom_top_blob.w;
-        int h = bottom_top_blob.h;
+        __fp16* ptr = dims == 2 ? bottom_top_blob.row<__fp16>(q) : (__fp16*)bottom_top_blob.channel(q);
 
-        #pragma omp parallel for num_threads(opt.num_threads)
-        for (int i = 0; i < h; i++)
-        {
-            __fp16* ptr = bottom_top_blob.row<__fp16>(i);
+        const float slope = num_slope > 1 ? slope_data[q] : slope_data[0];
 
-            const float slope = num_slope > 1 ? slope_data[i] : slope_data[0];
-
-            float16x4_t _zero = vdup_n_f16(0.f);
+        int i = 0;
+#if __ARM_NEON
+        float16x4_t _zero = vdup_n_f16(0.f);
 #if defined(_MSC_VER) && !defined(__clang__)
-            float16x4_t _slope = vcvt_f16_f32(vdupq_n_f32(slope));
+        float16x4_t _slope = vcvt_f16_f32(vdupq_n_f32(slope));
 #else
-            float16x4_t _slope = vdup_n_f16((__fp16)slope);
+        float16x4_t _slope = vdup_n_f16((__fp16)slope);
 #endif
 
-            int j = 0;
-            for (; j + 3 < w; j += 4)
-            {
-                float16x4_t _p = vld1_f16(ptr);
-                uint16x4_t _lemask = vcle_f16(_p, _zero);
-                float16x4_t _ps = vmul_f16(_p, _slope);
-                _p = vbsl_f16(_lemask, _ps, _p);
-                vst1_f16(ptr, _p);
-
-                ptr += 4;
-            }
-            for (; j < w; j++)
-            {
-                float v = (float)*ptr;
-                if (v < (__fp16)0.f)
-                    *ptr = (__fp16)(v * slope);
-
-                ptr++;
-            }
-        }
-    }
-
-    if (dims == 3 || dims == 4)
-    {
-        int w = bottom_top_blob.w;
-        int h = bottom_top_blob.h;
-        int d = bottom_top_blob.d;
-        int channels = bottom_top_blob.c;
-        int size = w * h * d;
-
-        #pragma omp parallel for num_threads(opt.num_threads)
-        for (int q = 0; q < channels; q++)
+        for (; i + 3 < size; i += 4)
         {
-            __fp16* ptr = bottom_top_blob.channel(q);
+            float16x4_t _p = vld1_f16(ptr);
+            uint16x4_t _lemask = vcle_f16(_p, _zero);
+            float16x4_t _ps = vmul_f16(_p, _slope);
+            _p = vbsl_f16(_lemask, _ps, _p);
+            vst1_f16(ptr, _p);
 
-            const float slope = num_slope > 1 ? slope_data[q] : slope_data[0];
-
-            float16x4_t _zero = vdup_n_f16(0.f);
-#if defined(_MSC_VER) && !defined(__clang__)
-            float16x4_t _slope = vcvt_f16_f32(vdupq_n_f32(slope));
-#else
-            float16x4_t _slope = vdup_n_f16((__fp16)slope);
-#endif
-
-            int j = 0;
-            for (; j + 3 < size; j += 4)
-            {
-                float16x4_t _p = vld1_f16(ptr);
-                uint16x4_t _lemask = vcle_f16(_p, _zero);
-                float16x4_t _ps = vmul_f16(_p, _slope);
-                _p = vbsl_f16(_lemask, _ps, _p);
-                vst1_f16(ptr, _p);
-
-                ptr += 4;
-            }
-            for (; j < size; j++)
-            {
-                float v = (float)*ptr;
-                if (v < (__fp16)0.f)
-                    *ptr = (__fp16)(v * slope);
-
-                ptr++;
-            }
+            ptr += 4;
         }
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        const __fp16 s = slope;
+        for (; i < size; i += 8)
+        {
+            mve_pred16_t _mask = vctp16q(size - i);
+            float16x8_t _p = vld1q_f16(ptr);
+            mve_pred16_t _lemask = vcmpleq_n_f16(_p, 0.f);
+            _p = vmulq_m_n_f16(_p, _p, s, _lemask);
+            vst1q_p_f16(ptr, _p, _mask);
+
+            ptr += 8;
+        }
+#else
+        for (; i < size; i++)
+        {
+            float v = (float)*ptr;
+            if (v < (__fp16)0.f)
+                *ptr = (__fp16)(v * slope);
+
+            ptr++;
+        }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     return 0;
 #else
     return prelu_fp16sa_asimdhp(bottom_top_blob, num_slope, slope_data, opt);
-#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC || (__ARM_FEATURE_MVE & 2)
 }

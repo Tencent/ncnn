@@ -45,7 +45,6 @@ Install required build dependencies:
 * git
 * g++
 * cmake
-* protocol buffer (protobuf) headers files and protobuf compiler
 * (optional) LLVM OpenMP header files # If building with Clang, and multithreaded CPU inference is desired
 * (optional) opencv  # For building examples
 
@@ -55,11 +54,11 @@ On some systems there are no Vulkan drivers easily available at the moment (Octo
 
 On Debian, Ubuntu, or Raspberry Pi OS, you can install all required dependencies using:
 ```shell
-sudo apt install build-essential git cmake libprotobuf-dev protobuf-compiler libomp-dev libopencv-dev
+sudo apt install build-essential git cmake libomp-dev libopencv-dev
 ```
 On Redhat or Centos, you can install all required dependencies using:
 ```shell
-sudo dnf install gcc-c++ git cmake protobuf-devel protobuf-compiler opencv-devel
+sudo dnf install gcc-c++ git cmake opencv-devel
 ```
 
 To use Vulkan after building ncnn later, you will also need to have Vulkan driver for your GPU. For AMD and Intel GPUs these can be found in Mesa graphics driver, which usually is installed by default on all distros (i.e. `sudo apt install mesa-vulkan-drivers` on Debian/Ubuntu). For Nvidia GPUs the proprietary Nvidia driver must be downloaded and installed (some distros will allow easier installation in some way). After installing Vulkan driver, confirm Vulkan libraries and driver are working, by using `vulkaninfo` or `vulkaninfo | grep deviceType`, it should list GPU device type. If there are more than one GPU installed (including the case of integrated GPU and discrete GPU, commonly found in laptops), you might need to note the order of devices to use later on.
@@ -186,65 +185,12 @@ Start the command prompt: `Start → Programs → Visual Studio 2017 → Visual 
 
 > You can also search `x64 Native Tools Command Prompt for VS 2017` directly.
 
-Download protobuf-3.11.2 from https://github.com/protocolbuffers/protobuf/archive/v3.11.2.zip
-
-Build protobuf library:
+Build ncnn from the repository root.
 
 ```shell
-cd <protobuf-root-dir>
-mkdir protobuf_build
-cd protobuf_build
-cmake -A x64 -DCMAKE_INSTALL_PREFIX=%cd%/install -Dprotobuf_BUILD_TESTS=OFF -Dprotobuf_MSVC_STATIC_RUNTIME=OFF ../cmake
-cmake --build . --config Release -j 2
-cmake --build . --config Release --target install
-```
-
-Build ncnn library (replace `<protobuf-root-dir>` with a proper path):
-
-```shell
-cd <ncnn-root-dir>
-mkdir -p protobuf_build
-cd protobuf_build
-cmake -A x64 -DCMAKE_INSTALL_PREFIX=%cd%/install -Dprotobuf_DIR=<protobuf-root-dir>/protobuf_build/install/cmake -DNCNN_VULKAN=ON ..
-cmake --build . --config Release -j 2
-cmake --build . --config Release --target install
-```
-
-Note: To speed up compilation process on multi core machines, configuring `cmake` to use `jom` or `ninja` using `-G` flag is recommended.
-
-Note: For protobuf >=22.0 (Take v25.3 for example):
-
-Build zlib:
-```shell
-git clone -b -v1.3.1 https://github.com/madler/zlib.git
-cd zlib
 mkdir build
 cd build
-cmake -A x64 -DCMAKE_INSTALL_PREFIX=%cd%/install ..
-cmake --build . --config Release -j 2
-cmake --build . --config Release --target install
-```
-
-Build protobuf library (replace `<zlib-root-dir>` with a proper path):
-```shell
-git clone -b v25.3 https://github.com/protocolbuffers/protobuf.git
-cd protobuf
-git submodule update --init --recursive
-
-mkdir protobuf_build
-cd protobuf_build
-cmake -A x64 -DCMAKE_INSTALL_PREFIX=%cd%/install -DCMAKE_CXX_STANDARD=14 -Dprotobuf_BUILD_TESTS=OFF -Dprotobuf_MSVC_STATIC_RUNTIME=OFF -DZLIB_INCLUDE_DIR=<zlib-root-dir>\build\install\include -DZLIB_LIBRARY=<zlib-root-dir>\build\install\lib\zlib.lib -DABSL_PROPAGATE_CXX_STD=ON ../cmake
-cmake --build . --config Release -j 2
-cmake --build . --config Release --target install
-```
-
-Build ncnn library (replace `<zlib-root-dir>` and `<protobuf-root-dir>` with a proper path):
-
-```shell
-cd <ncnn-root-dir>
-mkdir -p build
-cd build
-cmake -A x64 -DCMAKE_INSTALL_PREFIX=%cd%/install -DCMAKE_PREFIX_PATH=<protobuf-root-dir>/protobuf_build\install\cmake -DZLIB_INCLUDE_DIR=<zlib-root-dir>\build\install\include -DZLIB_LIBRARY=<zlib-root-dir>\build\install\lib\zlib.lib -Dabsl_DIR=<protobuf-root-dir>/protobuf_build\install\lib\cmake\absl -Dutf8_range_DIR=<protobuf-root-dir>/protobuf_build\install\lib\cmake\utf8_range -DNCNN_VULKAN=ON ..
+cmake -A x64 -DCMAKE_INSTALL_PREFIX=%cd%/install -DNCNN_VULKAN=ON ..
 cmake --build . --config Release -j 2
 cmake --build . --config Release --target install
 ```
@@ -330,10 +276,10 @@ brew install ncnn
 
 Or if you want to compile and build ncnn locally, first install Xcode or Xcode Command Line Tools according to your needs.
 
-Then install `protobuf` and `libomp` via homebrew
+Then install `libomp` via Homebrew
 
 ```shell
-brew install protobuf libomp
+brew install libomp
 ```
 
 Download and install Vulkan SDK from <https://vulkan.lunarg.com/sdk/home>

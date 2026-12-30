@@ -84,9 +84,10 @@ static int unary_op_inplace(Mat& a, const Option& opt)
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);
-            float32x4_t _p = vld1q_f32(ptr + i);
+            float32x4_t _p = vld1q_f32(ptr);
             _p = op.func_pack4(_p);
-            vst1q_p_f32(ptr + i, _p, _mask);
+            vst1q_p_f32(ptr, _p, _mask);
+            ptr += 4;
         }
 #else
         for (; i < size; i++)

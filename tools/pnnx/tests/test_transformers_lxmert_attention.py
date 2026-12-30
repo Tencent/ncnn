@@ -38,30 +38,34 @@ def test():
 
     a = net(x, y, ctx)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, ctx))
-    mod.save("test_transformers_lxmert_attention.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_transformers_lxmert_attention.pt inputshape=[3,16,192],[1,5,66],[1,20,66]")
 
-    # pnnx inference
-    import test_transformers_lxmert_attention_pnnx
-    b = test_transformers_lxmert_attention_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, ctx))
+        mod.save("test_transformers_lxmert_attention.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        # torchscript to pnnx
+        os.system("../src/pnnx test_transformers_lxmert_attention.pt inputshape=[3,16,192],[1,5,66],[1,20,66]")
+
+        # pnnx inference
+        import test_transformers_lxmert_attention_pnnx
+        b = test_transformers_lxmert_attention_pnnx.test_inference()
+
+        if len(a) != len(b):
             return False
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, y, ctx))
     torch.export.save(ep, "test_transformers_lxmert_attention_export.pt2")
 
-    # exported program to pnnx
+    # pt2 to pnnx
     os.system("../src/pnnx test_transformers_lxmert_attention_export.pt2 fp16=0")
 
     # pnnx inference
@@ -71,7 +75,7 @@ def test():
     if len(a) != len(b):
         return False
     for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
             return False
     return True
 

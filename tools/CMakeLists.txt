@@ -13,7 +13,6 @@ if(MSVC)
     add_definitions(/wd4018 /wd4244 /wd4996)
 endif()
 
-add_subdirectory(caffe)
 add_subdirectory(mxnet)
 add_subdirectory(darknet)
 if(NOT NCNN_INT8)

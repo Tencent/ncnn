@@ -141,6 +141,9 @@ static Option get_masked_option(const Option& opt, const Layer* layer)
         // fp16 and bf16 blobs are indistinguishable, all cpu layers in a network share one 16bit storage type
         // fp16 takes the priority when the cpu stores fp16 blobs, featmask never switches a layer to the other one
         bool use_fp16_storage = false;
+#if (__ARM_FEATURE_MVE & 2)
+        use_fp16_storage = opt.use_fp16_storage;
+#endif
 #if NCNN_ARM82
         use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && cpu_support_arm_asimdhp());
 #endif
@@ -392,13 +395,14 @@ int NetPrivate::forward_layer(int layer_index, std::vector<Mat>& blob_mats, std:
 }
 #endif // NCNN_VULKAN
 
+static bool is_kvcache_layer(const Layer* layer)
+{
+    return (layer->typeindex == LayerType::MultiHeadAttention || layer->typeindex == LayerType::SDPA) && layer->tops.size() == 3;
+}
+
 int NetPrivate::convert_layout(Mat& bottom_blob, const Layer* layer, const Option& opt) const
 {
     if (bottom_blob.empty())
-        return 0;
-
-    // skip layout conversion for kv cache
-    if (opt.kvcache_allocator && bottom_blob.allocator == opt.kvcache_allocator)
         return 0;
 
     // 16bit blobs of a network hold the storage type decided by the network option, featmask may opt a layer out of it
@@ -409,6 +413,18 @@ int NetPrivate::convert_layout(Mat& bottom_blob, const Layer* layer, const Optio
         // clang-format off
         // *INDENT-OFF*
 
+#if (__ARM_FEATURE_MVE & 2)
+        if (opt_net.use_fp16_storage)
+        {
+            if (opt.use_fp16_storage && layer->support_fp16_storage)
+            {
+                Mat bottom_blob_fp16;
+                cast_float32_to_float16(bottom_blob, bottom_blob_fp16, opt);
+                bottom_blob = bottom_blob_fp16;
+            }
+        }
+        else
+#endif // (__ARM_FEATURE_MVE & 2)
 #if NCNN_ARM82
         if (opt_net.use_fp16_storage && cpu_support_arm_asimdhp())
         {
@@ -474,6 +490,14 @@ int NetPrivate::convert_layout(Mat& bottom_blob, const Layer* layer, const Optio
         // clang-format off
         // *INDENT-OFF*
 
+#if (__ARM_FEATURE_MVE & 2)
+        if (opt_net.use_fp16_storage)
+        {
+            if (!opt.use_fp16_storage || !layer->support_fp16_storage)
+                cast_fp16_to_fp32 = true;
+        }
+        else
+#endif // (__ARM_FEATURE_MVE & 2)
 #if NCNN_ARM82
         if (opt_net.use_fp16_storage && cpu_support_arm_asimdhp())
         {
@@ -603,8 +627,8 @@ int NetPrivate::convert_layout(Mat& bottom_blob, const Layer* layer, const Optio
                     dst_elempack = 8;
                 else if (elemcount % 4 == 0)
                     dst_elempack = 4;
-#elif NCNN_MSA
-                if (elemcount % 8 == 0 && ncnn::cpu_support_mips_msa() && opt.use_bf16_storage && layer->support_bf16_storage)
+#elif NCNN_MSA || NCNN_MXU2
+                if (elemcount % 8 == 0 && (ncnn::cpu_support_mips_msa() || ncnn::cpu_support_mips_mxu2()) && opt.use_bf16_storage && layer->support_bf16_storage)
                     dst_elempack = 8;
                 else if (elemcount % 4 == 0)
                     dst_elempack = 4;
@@ -673,10 +697,6 @@ int NetPrivate::convert_layout(Mat& bottom_blob, const Layer* layer, const Optio
 int NetPrivate::convert_layout(VkMat& bottom_blob, const Layer* layer, VkCompute& cmd, const Option& opt) const
 {
     if (bottom_blob.empty())
-        return 0;
-
-    // skip layout conversion for kv cache
-    if (opt.kvcache_vkallocator && bottom_blob.allocator == opt.kvcache_vkallocator)
         return 0;
 
     int dst_elempack = 1;
@@ -846,6 +866,10 @@ int NetPrivate::do_forward_layer(const Layer* layer, std::vector<Mat>& blob_mats
             {
                 bottom_blobs[i] = bottom_blob_ref;
             }
+
+            // the last two inputs carry the previous cache in its native layout
+            if (i + 2 >= bottom_blobs.size() && is_kvcache_layer(layer))
+                continue;
 
             int ret = convert_layout(bottom_blobs[i], layer, opt);
             if (ret != 0)
@@ -1102,6 +1126,10 @@ int NetPrivate::do_forward_layer(const Layer* layer, std::vector<VkMat>& blob_ma
             {
                 bottom_blobs[i] = bottom_blob_ref;
             }
+
+            // native caches are pack1, a cache uploaded from mat may need unpacking
+            if (i + 2 >= bottom_blobs.size() && is_kvcache_layer(layer) && bottom_blobs[i].elempack == 1)
+                continue;
 
             int ret = convert_layout(bottom_blobs[i], layer, cmd, opt);
             if (ret != 0)
@@ -3421,7 +3449,7 @@ int Extractor::extract(int blob_index, Mat& feat, int type)
         // preserve kv cache storage layout and reserved capacity
         const int producer = d->net->blobs()[blob_index].producer;
         const Layer* layer = producer >= 0 && producer < (int)d->net->layers().size() ? d->net->layers()[producer] : 0;
-        if (layer && (layer->typeindex == LayerType::MultiHeadAttention || layer->typeindex == LayerType::SDPA) && layer->tops.size() == 3 && blob_index != layer->tops[0])
+        if (layer && is_kvcache_layer(layer) && blob_index != layer->tops[0])
             type = 1;
 
         if (d->opt.use_packing_layout && (type == 0) && feat.elempack != 1)
@@ -3435,6 +3463,18 @@ int Extractor::extract(int blob_index, Mat& feat, int type)
 
         // clang-format off
         // *INDENT-OFF*
+#if (__ARM_FEATURE_MVE & 2)
+        if (d->opt.use_fp16_storage && (type == 0))
+        {
+            if (feat.elembits() == 16)
+            {
+                Mat feat_fp32;
+                cast_float16_to_float32(feat, feat_fp32, d->opt);
+                feat = feat_fp32;
+            }
+        }
+        else
+#endif // (__ARM_FEATURE_MVE & 2)
 #if NCNN_ARM82
         if (d->opt.use_fp16_storage && cpu_support_arm_asimdhp() && (type == 0))
         {

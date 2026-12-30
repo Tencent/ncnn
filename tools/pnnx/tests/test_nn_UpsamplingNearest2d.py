@@ -40,32 +40,34 @@ def test():
 
     a = net(x, w)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, w))
-    mod.save("test_nn_UpsamplingNearest2d.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_nn_UpsamplingNearest2d.pt inputshape=[1,3,32,32],[1,8,86,86]")
 
-    # pnnx inference
-    import test_nn_UpsamplingNearest2d_pnnx
-    b = test_nn_UpsamplingNearest2d_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, w))
+        mod.save("test_nn_UpsamplingNearest2d.pt")
 
-    if len(a) != len(b):
-        return False
-    for a0, b0 in zip(a, b):
-        if not torch.equal(a0, b0):
+        # torchscript to pnnx
+        os.system("../src/pnnx test_nn_UpsamplingNearest2d.pt inputshape=[1,3,32,32],[1,8,86,86]")
+
+        # pnnx inference
+        import test_nn_UpsamplingNearest2d_pnnx
+        b = test_nn_UpsamplingNearest2d_pnnx.test_inference()
+
+        if len(a) != len(b):
             return False
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, w))
     torch.export.save(ep, "test_nn_UpsamplingNearest2d_export.pt2")
 
-    # exported program to pnnx
+    # pt2 to pnnx
     os.system("../src/pnnx test_nn_UpsamplingNearest2d_export.pt2 fp16=0")
 
     # pnnx inference

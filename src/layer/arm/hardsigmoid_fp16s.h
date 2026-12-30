@@ -1,14 +1,14 @@
 // Copyright 2022 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC && !(__ARM_FEATURE_MVE & 2)
 int hardsigmoid_fp16s_asimdhp(Mat& bottom_top_blob, float alpha, float beta, float lower, float upper, const Option& opt);
 int hardsigmoid_fp16sa_asimdhp(Mat& bottom_top_blob, float alpha, float beta, float lower, float upper, const Option& opt);
 #endif
 
 static int hardsigmoid_fp16s(Mat& bottom_top_blob, float alpha, float beta, float lower, float upper, const Option& opt)
 {
-#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC || (__ARM_FEATURE_MVE & 2)
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
     int d = bottom_top_blob.d;
@@ -24,9 +24,10 @@ static int hardsigmoid_fp16s(Mat& bottom_top_blob, float alpha, float beta, floa
         float32x4_t _zero = vdupq_n_f32(0.f);
         float32x4_t _one = vdupq_n_f32(1.f);
         float32x4_t _alpha = vdupq_n_f32(alpha);
-        float32x4_t _beta = vdupq_n_f32(beta);
 
         int i = 0;
+#if __ARM_NEON
+        float32x4_t _beta = vdupq_n_f32(beta);
         for (; i + 7 < size; i += 8)
         {
             float16x8_t _p = vld1q_f16(ptr);
@@ -51,6 +52,19 @@ static int hardsigmoid_fp16s(Mat& bottom_top_blob, float alpha, float beta, floa
             vst1_f16(ptr, vcvt_f16_f32(_p));
             ptr += 4;
         }
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = half2float(vldrhq_u32((const unsigned short*)ptr));
+            _p = vfmasq_n_f32(_p, _alpha, beta);
+            _p = vmaxnmq_f32(_p, _zero);
+            _p = vminnmq_f32(_p, _one);
+            vstrhq_p_u32((unsigned short*)ptr, float2half(_p), _mask);
+            ptr += 4;
+        }
+#else
         for (; i < size; i++)
         {
             float v = (float)*ptr;
@@ -64,17 +78,18 @@ static int hardsigmoid_fp16s(Mat& bottom_top_blob, float alpha, float beta, floa
 
             ptr++;
         }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     return 0;
 #else
     return hardsigmoid_fp16s_asimdhp(bottom_top_blob, alpha, beta, lower, upper, opt);
-#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC || (__ARM_FEATURE_MVE & 2)
 }
 
 static int hardsigmoid_fp16sa(Mat& bottom_top_blob, float alpha, float beta, float lower, float upper, const Option& opt)
 {
-#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC || (__ARM_FEATURE_MVE & 2)
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
     int d = bottom_top_blob.d;
@@ -93,9 +108,10 @@ static int hardsigmoid_fp16sa(Mat& bottom_top_blob, float alpha, float beta, flo
         float16x8_t _zero = vdupq_n_f16((__fp16)0.f);
         float16x8_t _one = vdupq_n_f16((__fp16)1.f);
         float16x8_t _alpha = vdupq_n_f16(alpha_fp16);
-        float16x8_t _beta = vdupq_n_f16(beta_fp16);
 
         int i = 0;
+#if __ARM_NEON
+        float16x8_t _beta = vdupq_n_f16(beta_fp16);
         for (; i + 31 < size; i += 32)
         {
 #if NCNN_GNU_INLINE_ASM
@@ -182,6 +198,19 @@ static int hardsigmoid_fp16sa(Mat& bottom_top_blob, float alpha, float beta, flo
             vst1_f16(ptr, _p);
             ptr += 4;
         }
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        for (; i < size; i += 8)
+        {
+            mve_pred16_t _mask = vctp16q(size - i);
+            float16x8_t _p = vld1q_f16(ptr);
+            _p = vfmasq_n_f16(_p, _alpha, beta_fp16);
+            _p = vmaxnmq_f16(_p, _zero);
+            _p = vminnmq_f16(_p, _one);
+            vst1q_p_f16(ptr, _p, _mask);
+            ptr += 8;
+        }
+#else
         for (; i < size; i++)
         {
             __fp16 v = *ptr;
@@ -195,10 +224,11 @@ static int hardsigmoid_fp16sa(Mat& bottom_top_blob, float alpha, float beta, flo
 
             ptr++;
         }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     return 0;
 #else
     return hardsigmoid_fp16sa_asimdhp(bottom_top_blob, alpha, beta, lower, upper, opt);
-#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC || (__ARM_FEATURE_MVE & 2)
 }

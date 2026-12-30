@@ -34,6 +34,11 @@
 #if BUILD_TNN2PNNX
 #include "load_tnn.h"
 #endif
+#if BUILD_CAFFE2PNNX
+#include "load_caffe.h"
+#include "pass_caffe.h"
+#include "pass_ncnn/convert_caffe.h"
+#endif
 
 #include "model_stat.h"
 #include "pass_ncnn.h"
@@ -93,48 +98,31 @@ static void parse_shape_list(char* s, std::vector<std::vector<int64_t> >& shapes
     shapes.clear();
     types.clear();
 
-    char* pch = strtok(s, "[]");
+    char* pch = strtok(s, "[");
     while (pch != NULL)
     {
-        // assign user data type
-        if (!types.empty() && (pch[0] == 'b' || pch[0] == 'f' || pch[0] == 'i' || pch[0] == 'u' || pch[0] == 'c'))
+        std::vector<int64_t> shape;
+        int v;
+        int nconsumed;
+        while (sscanf(pch, "%d %n", &v, &nconsumed) == 1)
+        {
+            shape.push_back(v);
+            pch += nconsumed;
+            if (*pch != ',')
+                break;
+            pch++;
+        }
+
+        pch += strspn(pch, " \t");
+        // [] denotes a scalar tensor
+        if (*pch == ']' || !shape.empty())
         {
             char type[32];
-            int nscan = sscanf(pch, "%31[^,]", type);
-            if (nscan == 1)
-            {
-                types[types.size() - 1] = std::string(type);
-            }
+            shapes.push_back(shape);
+            types.push_back(sscanf(pch, "]%31[^,]", type) == 1 ? type : "f32");
         }
 
-        // parse a,b,c
-        int v;
-        int nconsumed = 0;
-        int nscan = sscanf(pch, "%d%n", &v, &nconsumed);
-        if (nscan == 1)
-        {
-            // ok we get shape
-            pch += nconsumed;
-
-            std::vector<int64_t> s;
-            s.push_back(v);
-
-            nscan = sscanf(pch, ",%d%n", &v, &nconsumed);
-            while (nscan == 1)
-            {
-                pch += nconsumed;
-
-                s.push_back(v);
-
-                nscan = sscanf(pch, ",%d%n", &v, &nconsumed);
-            }
-
-            // shape end
-            shapes.push_back(s);
-            types.push_back("f32");
-        }
-
-        pch = strtok(NULL, "[]");
+        pch = strtok(NULL, "[");
     }
 }
 
@@ -261,9 +249,15 @@ static bool model_file_maybe_tnnproto(const std::string& path)
     return signature == 4206624772;
 }
 
+static bool model_file_maybe_caffeproto(const std::string& path)
+{
+    return path.size() >= 9 && path.compare(path.size() - 9, 9, ".prototxt") == 0;
+}
+
 static void show_usage()
 {
     fprintf(stderr, "Usage: pnnx [model.pt] [(key=value)...]\n");
+    fprintf(stderr, "  Caffe: pnnx model.prototxt (loads model.caffemodel)\n");
     fprintf(stderr, "  pnnxparam=model.pnnx.param\n");
     fprintf(stderr, "  pnnxbin=model.pnnx.bin\n");
     fprintf(stderr, "  pnnxpy=model_pnnx.py\n");
@@ -310,6 +304,7 @@ int main(int argc, char** argv)
     }
 
     std::string ptpath = std::string(argv[1]);
+    const bool is_caffe = model_file_maybe_caffeproto(ptpath);
 
 #if !BUILD_PT22PNNX
     if (ptpath.size() >= 4 && ptpath.compare(ptpath.size() - 4, 4, ".pt2") == 0)
@@ -463,6 +458,18 @@ int main(int argc, char** argv)
     // clang-format off
     // *INDENT-OFF*
 
+    if (is_caffe)
+    {
+#if BUILD_CAFFE2PNNX
+        int ret = load_caffe(ptpath, pnnx_graph, input_shapes, input_types);
+        if (ret != 0)
+            return ret;
+#else
+        fprintf(stderr, "pnnx build without Caffe support, rebuild with protobuf support\n");
+        return -1;
+#endif
+    }
+    else
 #if BUILD_PT22PNNX
     if (model_file_maybe_torchscript(ptpath) && pnnx::model_file_maybe_pt2(ptpath))
     {
@@ -542,6 +549,12 @@ int main(int argc, char** argv)
         pnnx::pass_level5(pnnx_graph, foldable_constants, foldable_constants_zippath);
     }
 
+#if BUILD_CAFFE2PNNX
+    bool export_onnx = true;
+    if (is_caffe && pnnx::prepare_caffe_export(pnnx_graph, export_onnx) != 0)
+        return -1;
+#endif
+
     // delete foldable_constants_zippath
     remove(foldable_constants_zippath.c_str());
 
@@ -555,7 +568,8 @@ int main(int argc, char** argv)
     pnnx_graph.python(pnnxpypath, pnnxbinpath, input_shapes, model_stat);
 
 #if BUILD_PNNX2ONNX
-    pnnx::save_onnx(pnnx_graph, pnnxonnxpath.c_str(), fp16);
+    if (export_onnx)
+        pnnx::save_onnx(pnnx_graph, pnnxonnxpath.c_str(), fp16);
 #else
     fprintf(stderr, "pnnx build without onnx-zero support, skip saving onnx\n");
 #endif
@@ -564,7 +578,17 @@ int main(int argc, char** argv)
     {
         fprintf(stderr, "############# pass_ncnn\n");
 
-        pnnx::pass_ncnn(pnnx_graph, module_operators);
+#if BUILD_CAFFE2PNNX
+        if (is_caffe)
+        {
+            if (pnnx::ncnn::convert_caffe(pnnx_graph, module_operators) != 0)
+                return -1;
+        }
+        else
+#endif
+        {
+            pnnx::pass_ncnn(pnnx_graph, module_operators);
+        }
 
         pnnx::save_ncnn(pnnx_graph, ncnnparampath, ncnnbinpath, ncnnpypath, input_shapes, fp16);
     }

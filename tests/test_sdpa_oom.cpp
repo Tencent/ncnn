@@ -188,6 +188,23 @@ static int test_sdpa_kvcache_allocator_oom()
     return ret;
 }
 
+static int test_clone_kvcache_oom()
+{
+    TestKVCacheOOMAllocator allocator;
+    allocator.failid = 0;
+
+    ncnn::Mat cache(7, 32, 2);
+    cache.h = 13;
+    ncnn::Mat copy = ncnn::clone_kvcache(cache, &allocator);
+    if (!copy.empty() || allocator.counter != 1 || cache.empty() || cache.h != 13)
+    {
+        fprintf(stderr, "test_clone_kvcache_oom failed\n");
+        return -1;
+    }
+
+    return 0;
+}
+
 // preserve prefill workspace allocations
 static int test_sdpa_0()
 {
@@ -199,7 +216,8 @@ static int test_sdpa_0()
            || test_sdpa_oom(RandomMat(28, 17, 15), RandomMat(28, 31, 5), RandomMat(32, 31, 5), 0, 0.1f)
            || test_sdpa_oom(RandomMat(28, 17, 15), RandomMat(28, 16, 5), RandomMat(11, 16, 5), 1, -0.4f)
            || test_sdpa_kvcache_oom(RandomMat(28, 17, 15), RandomMat(28, 31, 5), RandomMat(32, 31, 5), 0, 0)
-           || test_sdpa_kvcache_allocator_oom();
+           || test_sdpa_kvcache_allocator_oom()
+           || test_clone_kvcache_oom();
 }
 
 #if NCNN_INT8

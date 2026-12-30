@@ -17,7 +17,7 @@ class Model(nn.Module):
         x = F.relu(x)
         return x
 
-def test_export():
+def test_convert():
     net = Model()
     net.eval()
 
@@ -28,12 +28,24 @@ def test_export():
     a0 = net(x)
     a1 = net(x1)
 
-    mod = torch.jit.trace(net, x)
-    mod.save("test_F_relu_dconvert.pt")
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        mod = torch.jit.trace(net, x)
+        mod.save("test_F_relu_dconvert.pt")
 
-    net2 = pnnx.convert("test_F_relu_dconvert.pt", x, x1)
+        net2 = pnnx.convert("test_F_relu_dconvert.pt", x, x1)
 
-    b0 = net2(x)
-    b1 = net2(x1)
+        b0 = net2(x)
+        b1 = net2(x1)
 
-    assert torch.equal(a0, b0) and torch.equal(a1, b1)
+        assert torch.equal(a0, b0) and torch.equal(a1, b1)
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        ep = torch.export.export(net, (x,), dynamic_shapes=({1: torch.export.Dim.AUTO},))
+        torch.export.save(ep, "test_F_relu_dconvert.pt2")
+
+        net2 = pnnx.convert("test_F_relu_dconvert.pt2", x, x1)
+
+        b0 = net2(x)
+        b1 = net2(x1)
+
+        assert torch.equal(a0, b0) and torch.equal(a1, b1)

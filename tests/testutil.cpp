@@ -502,8 +502,8 @@ static int convert_to_optimal_layout(const ncnn::Mat& a, ncnn::Mat& a4, ncnn::Ma
                 dst_elempack = 8;
             else if (elemcount % 4 == 0)
                 dst_elempack = 4;
-#elif NCNN_MSA
-            if (elemcount % 8 == 0 && ncnn::cpu_support_mips_msa() && opt.use_bf16_storage && op->support_bf16_storage)
+#elif NCNN_MSA || NCNN_MXU2
+            if (elemcount % 8 == 0 && (ncnn::cpu_support_mips_msa() || ncnn::cpu_support_mips_mxu2()) && opt.use_bf16_storage && op->support_bf16_storage)
                 dst_elempack = 8;
             else if (elemcount % 4 == 0)
                 dst_elempack = 4;
@@ -604,8 +604,8 @@ static int convert_to_optimal_layout(const ncnn::Mat& a, ncnn::Mat& a4, ncnn::Ma
 #endif // NCNN_LSX
                         if (elemcount % 4 == 0)
                             any_elempack = 1;
-#elif NCNN_MSA
-                if (elemcount % 8 == 0 && opt.use_bf16_storage && op->support_bf16_storage && ncnn::cpu_support_mips_msa())
+#elif NCNN_MSA || NCNN_MXU2
+                if (elemcount % 8 == 0 && opt.use_bf16_storage && op->support_bf16_storage && (ncnn::cpu_support_mips_msa() || ncnn::cpu_support_mips_mxu2()))
                     any_elempack = 4;
                 else if (elemcount % 4 == 0)
                     any_elempack = 1;
@@ -818,6 +818,9 @@ int test_layer_cpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
         // fp16 and bf16 blobs are indistinguishable, cpu layers use one 16bit storage type like net
         // fp16 takes the priority when the cpu stores fp16 blobs
         bool use_fp16_storage = false;
+#if (__ARM_FEATURE_MVE & 2)
+        use_fp16_storage = opt.use_fp16_storage;
+#endif
 #if NCNN_ARM82
         use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && ncnn::cpu_support_arm_asimdhp());
 #endif
@@ -1444,6 +1447,9 @@ int test_layer_cpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
         // fp16 and bf16 blobs are indistinguishable, cpu layers use one 16bit storage type like net
         // fp16 takes the priority when the cpu stores fp16 blobs
         bool use_fp16_storage = false;
+#if (__ARM_FEATURE_MVE & 2)
+        use_fp16_storage = opt.use_fp16_storage;
+#endif
 #if NCNN_ARM82
         use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && ncnn::cpu_support_arm_asimdhp());
 #endif
@@ -2273,6 +2279,9 @@ int test_layer_oom_opt(const char* layer_type, const ncnn::ParamDict& pd, const 
         // fp16 and bf16 blobs are indistinguishable, cpu layers use one 16bit storage type like net
         // fp16 takes the priority when the cpu stores fp16 blobs
         bool use_fp16_storage = false;
+#if (__ARM_FEATURE_MVE & 2)
+        use_fp16_storage = opt.use_fp16_storage;
+#endif
 #if NCNN_ARM82
         use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && ncnn::cpu_support_arm_asimdhp());
 #endif
@@ -2461,6 +2470,9 @@ int test_layer_oom_opt(const char* layer_type, const ncnn::ParamDict& pd, const 
         // fp16 and bf16 blobs are indistinguishable, cpu layers use one 16bit storage type like net
         // fp16 takes the priority when the cpu stores fp16 blobs
         bool use_fp16_storage = false;
+#if (__ARM_FEATURE_MVE & 2)
+        use_fp16_storage = opt.use_fp16_storage;
+#endif
 #if NCNN_ARM82
         use_fp16_storage = use_fp16_storage || (opt.use_fp16_storage && ncnn::cpu_support_arm_asimdhp());
 #endif

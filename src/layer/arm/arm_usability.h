@@ -12,6 +12,35 @@ static inline signed char float2int8(float v)
     return (signed char)int32;
 }
 
+#if NCNN_WEIGHT_QUANT
+static inline uint32_t unpack_int4x4(const unsigned char* p)
+{
+    const uint32_t v = p[0] | ((uint32_t)p[1] << 8);
+    const uint32_t q = (v & 0xf) | ((v & 0xf0) << 4) | ((v & 0xf00) << 8) | ((v & 0xf000) << 12);
+    // sign extend bit 3 to the high nibble of each byte
+    return q | ((q & 0x08080808) * 30);
+}
+
+static inline int unpack_int6(const unsigned char* ptr, int k)
+{
+    const size_t offset = (size_t)(k / 4) * 3 + k % 4 * 6 / 8;
+    const int shift = k % 4 * 6 % 8;
+    unsigned int v = ptr[offset];
+    if (shift > 2)
+        v |= (unsigned int)ptr[offset + 1] << 8;
+    const int w = (v >> shift) & 63;
+    return (w ^ 32) - 32;
+}
+
+static inline uint32_t unpack_int6x4(const unsigned char* p)
+{
+    const uint32_t v = p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16);
+    const uint32_t q = (v & 0x3f) | ((v & 0xfc0) << 2) | ((v & 0x3f000) << 4) | ((v & 0xfc0000) << 6);
+    // sign extend bit 5 to bits 6 and 7 in each byte
+    return q | ((q & 0x20202020) * 6);
+}
+#endif // NCNN_WEIGHT_QUANT
+
 #if __ARM_NEON
 #include <arm_neon.h>
 
@@ -874,5 +903,28 @@ static inline void transpose12x4_ph(float16x4_t& _r0l, float16x4_t& _r0m, float1
 
 #endif // __aarch64__
 #endif // __ARM_NEON
+
+#if (__ARM_FEATURE_MVE & 2)
+#include <arm_mve.h>
+
+static inline uint32x4_t float2bfloat(float32x4_t _v)
+{
+    return vrshrq_n_u32(vreinterpretq_u32_f32(_v), 16);
+}
+static inline float32x4_t bfloat2float(uint32x4_t _v)
+{
+    return vreinterpretq_f32_u32(vshlq_n_u32(_v, 16));
+}
+
+static inline uint32x4_t float2half(float32x4_t _v)
+{
+    float16x8_t _h = vcvtbq_f16_f32(vuninitializedq_f16(), _v);
+    return vreinterpretq_u32_f16(_h);
+}
+static inline float32x4_t half2float(uint32x4_t _v)
+{
+    return vcvtbq_f32_f16(vreinterpretq_f16_u32(_v));
+}
+#endif // (__ARM_FEATURE_MVE & 2)
 
 #endif // ARM_USABILITY_H

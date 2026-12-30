@@ -242,10 +242,13 @@ static int test_extractor_kvcache_ncnn_llm(int use_bf16_storage, int use_local_p
 static int test_extractor_kvcache()
 {
     return 0
+           // no mask, shared mask and per-head mask
            || test_extractor_kvcache(0, 8, 8, 32, 20, 0, 0, 1, 0)
            || test_extractor_kvcache(0, 15, 3, 37, 29, 64, 1, 4, 0)
            || test_extractor_kvcache(0, 31, 1, 63, 47, 32, 3, 4, 0)
+           // switch to the session allocator after prefill
            || test_extractor_kvcache(0, 8, 2, 17, 19, 32, 0, 2, 1)
+           || test_extractor_kvcache(0, 8, 2, 17, 19, 17, 0, 2, 1)
 #if NCNN_BF16
            || test_extractor_kvcache(1, 15, 3, 37, 29, 64, 1, 4, 0)
            || test_extractor_kvcache(1, 31, 1, 63, 47, 32, 3, 4, 0)
@@ -259,6 +262,206 @@ static int test_extractor_kvcache()
 #endif // NCNN_BF16
            ;
 }
+
+static int test_clone_kvcache()
+{
+    // include reserved rows and the partial panel in the copy
+    ncnn::Mat cache(7, 32, 2);
+    for (size_t i = 0; i < cache.total(); i++)
+        cache[i] = (float)i;
+    cache.h = 13;
+
+    ncnn::Mat copy = ncnn::clone_kvcache(cache);
+    if (copy.empty() || copy.data == cache.data || copy.h != cache.h || copy.cstep != cache.cstep)
+        return -1;
+
+    if (memcmp(copy.data, cache.data, cache.total() * cache.elemsize) != 0)
+        return -1;
+
+    ncnn::Mat a(4, 3, 2, 2);
+    a.channel(0).fill(1.f);
+    a.channel(1).fill(2.f);
+
+    ncnn::Mat b = ncnn::clone_kvcache(a);
+    if (b.data == a.data || b.cstep != a.cstep)
+        return -1;
+
+    return CompareMat(a, b, 0.f);
+}
+
+static int test_kvcache_branch(int use_packing_layout, int storage_type)
+{
+    ncnn::Net net;
+    net.opt.use_vulkan_compute = false;
+    net.opt.use_packing_layout = use_packing_layout;
+    net.opt.use_fp16_packed = false;
+    net.opt.use_fp16_storage = storage_type == 3;
+    net.opt.use_fp16_arithmetic = false;
+    net.opt.use_bf16_storage = storage_type == 1;
+    net.opt.num_threads = 2;
+    if (net.load_param_mem(sdpa_param) != 0)
+        return -1;
+    net.load_model((const unsigned char*)empty_model);
+
+    const ncnn::Layer* sdpa = net.layers().back();
+    if (storage_type == 1 && !sdpa->support_bf16_storage)
+        return 0;
+    if (storage_type == 3 && !sdpa->support_fp16_storage)
+        return 0;
+
+    ncnn::Mat key[2];
+    ncnn::Mat value[2];
+    ncnn::Mat output;
+    if (run_sdpa_step(net, output, key[0], value[0], 13, 0, 0, 0, 0) != 0)
+        return -1;
+
+    const int elembits = storage_type == 0 ? 32 : 16;
+    if (key[0].elembits() != elembits || value[0].elembits() != elembits)
+        return -1;
+
+    key[1] = ncnn::clone_kvcache(key[0]);
+    value[1] = ncnn::clone_kvcache(value[0]);
+    if (key[1].empty() || value[1].empty() || key[1].data == key[0].data || value[1].data == value[0].data)
+        return -1;
+    if (key[1].cstep != key[0].cstep || value[1].cstep != value[0].cstep)
+        return -1;
+
+    // interleave two continuations and compare with a replay of each branch
+    for (int i = 0; i < 2; i++)
+    {
+        if (run_sdpa_step(net, output, key[i], value[i], 2, 13, 1 + i, 0, 1) != 0)
+            return -1;
+    }
+
+    for (int i = 0; i < 2; i++)
+    {
+        ncnn::Mat k;
+        ncnn::Mat v;
+        ncnn::Mat expected;
+        if (run_sdpa_step(net, expected, k, v, 13, 0, 0, 0, 1) != 0
+                || run_sdpa_step(net, expected, k, v, 2, 13, 1 + i, 0, 1) != 0
+                || run_sdpa_step(net, expected, k, v, 1, 15, 3, 0, 1) != 0
+                || run_sdpa_step(net, output, key[i], value[i], 1, 15, 3, 0, 1) != 0
+                || CompareMat(expected, output, 0.001f) != 0)
+        {
+            fprintf(stderr, "test_kvcache_branch failed packing=%d storage_type=%d branch=%d\n", use_packing_layout, storage_type, i);
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+#if NCNN_WEIGHT_QUANT
+static int test_kvcache_weight_quant(int use_packing_layout, int storage_type)
+{
+    const char* param = "7767517\n"
+                        "14 19\n"
+                        "Input in 0 1 x\n"
+                        "Input cache 0 2 past_k past_v\n"
+                        "Split split 1 3 x xq xk xv\n"
+                        "Gemm q_proj 1 1 xq q0 3=1 5=1 6=1 8=32 9=32 10=-1 18=900\n"
+                        "Reshape reshape_q 1 1 q0 q1 0=16 1=2 2=-1\n"
+                        "Permute permute_q 1 1 q1 q 0=2\n"
+                        "Gemm k_proj 1 1 xk k0 3=1 5=1 6=1 8=16 9=32 10=-1 18=904\n"
+                        "Reshape reshape_k 1 1 k0 k 0=16 1=-1 2=1\n"
+                        "Gemm v_proj 1 1 xv v0 3=1 5=1 6=1 8=16 9=32 10=-1 18=905\n"
+                        "Reshape reshape_v 1 1 v0 v 0=16 1=-1 2=1\n"
+                        "SDPA sdpa 5 3 q k v past_k past_v attn out_k out_v 7=1\n"
+                        "Permute permute_out 1 1 attn y0 0=2\n"
+                        "Reshape reshape_out 1 1 y0 y 0=32 1=-1\n"
+                        "Gemm out_proj 1 1 y out 3=1 5=1 6=1 8=32 9=32 10=-1 18=906 23=16 24=16\n";
+
+    // q8_0 query, q4_k key, q6_k value and convrot w4a8 output
+    struct
+    {
+        signed char q[32][32];
+        unsigned char q_descales[32][2];
+        unsigned char k[16][16];
+        float k_descales[16][2];
+        unsigned char k_scales[16][2];
+        unsigned char v[16][24];
+        float v_descales[16];
+        signed char v_scales[16][2];
+        unsigned char out[32][16];
+        float out_descales[32];
+        unsigned char out_scales[32][2];
+        float codebook[16];
+    } weights = {};
+
+    float one = 1.f;
+#if __BIG_ENDIAN__
+    ncnn::swap_endianness_32(&one);
+#endif
+    for (int i = 0; i < 32; i++)
+    {
+        weights.q[i][i] = 1;
+        weights.q_descales[i][1] = 0x3c; // fp16 1
+        weights.out[i][i / 2] = 1 << (i % 2 * 4);
+        weights.out_descales[i] = one;
+        weights.out_scales[i][0] = weights.out_scales[i][1] = 0x38; // fp8 1
+    }
+    weights.codebook[1] = one;
+    for (int i = 0; i < 16; i++)
+    {
+        weights.k[i][i / 2] = 1 << (i % 2 * 4);
+        weights.k_descales[i][0] = one;
+        weights.k_scales[i][0] = 1;
+        weights.v[i][(16 + i) * 6 / 8] = 1 << (i * 6 % 8);
+        weights.v_descales[i] = one;
+        weights.v_scales[i][0] = weights.v_scales[i][1] = 1;
+    }
+
+    ncnn::Net net;
+    net.opt.num_threads = 2;
+    net.opt.use_vulkan_compute = false;
+    net.opt.use_packing_layout = use_packing_layout;
+    net.opt.use_int8_inference = true;
+    net.opt.use_fp16_storage = storage_type == 3;
+    net.opt.use_bf16_storage = storage_type == 1;
+    if (net.load_param_mem(param) != 0 || net.load_model((const unsigned char*)&weights) != sizeof(weights))
+        return -1;
+
+    // decode across the reserved capacity and compare with the full prefix
+    ncnn::Mat x = RandomMat(32, 17);
+    ncnn::Mat key;
+    ncnn::Mat value;
+    for (int len = 15; len <= 17; len++)
+    {
+        ncnn::Extractor ex = net.create_extractor();
+        ex.set_kvcache_max_seqlen_hint(16);
+        ex.input("x", x.row_range(key.h, len - key.h));
+        if (!key.empty())
+        {
+            ex.input("past_k", key);
+            ex.input("past_v", value);
+        }
+
+        const void* key_data = key.data;
+        const void* value_data = value.data;
+        ncnn::Mat out;
+        if (ex.extract("out_k", key, 1) != 0 || ex.extract("out_v", value, 1) != 0 || ex.extract("out", out) != 0)
+            return -1;
+        if (key.h != len || value.h != len)
+            return -1;
+        if (len == 15)
+            continue;
+        if (len == 16 && (key.data != key_data || value.data != value_data))
+            return -1;
+
+        ncnn::Extractor ref = net.create_extractor();
+        ref.input("x", x.row_range(0, len));
+        ncnn::Mat expected;
+        if (ref.extract("out", expected) != 0 || CompareMat(expected.row_range(len - 1, 1), out, 0.01f) != 0)
+        {
+            fprintf(stderr, "test_kvcache_weight_quant failed packing=%d storage_type=%d len=%d\n", use_packing_layout, storage_type, len);
+            return -1;
+        }
+    }
+
+    return 0;
+}
+#endif // NCNN_WEIGHT_QUANT
 
 static int test_kvcache_allocator_alias()
 {
@@ -343,7 +546,7 @@ static int test_kvcache_batch_rejected()
 #endif // NCNN_BATCH
 
 #if NCNN_VULKAN
-static int test_vulkan_extractor_kvcache(int use_fp16_storage, int mask_type)
+static int test_vulkan_extractor_kvcache(int use_fp16_storage, int mask_type, int num_kv_heads)
 {
     ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
     if (!vkdev)
@@ -367,13 +570,13 @@ static int test_vulkan_extractor_kvcache(int use_fp16_storage, int mask_type)
     ncnn::Mat key_cache;
     ncnn::Mat value_cache;
     std::vector<ncnn::Mat> reference_outputs;
-    int ret = run_extractor_kvcache(0, 1, reference_outputs, 0, 4, 2, 8, 6, 32, mask_type);
+    int ret = run_extractor_kvcache(0, 1, reference_outputs, 0, 4, num_kv_heads, 8, 6, 32, mask_type);
 
     int past_seqlen = 0;
     for (int i = 0; ret == 0 && i < append_count; i++)
     {
         ncnn::Mat output;
-        ret = run_sdpa_step(net, output, key_cache, value_cache, append_lengths[i], past_seqlen, i, 0, 1, 0, 4, 2, 8, 6, 32, mask_type);
+        ret = run_sdpa_step(net, output, key_cache, value_cache, append_lengths[i], past_seqlen, i, 0, 1, 0, 4, num_kv_heads, 8, 6, 32, mask_type);
         if (ret == 0 && CompareMat(reference_outputs[i], output, use_fp16_storage ? 0.01f : 0.001f) != 0)
             ret = -1;
 
@@ -381,7 +584,7 @@ static int test_vulkan_extractor_kvcache(int use_fp16_storage, int mask_type)
     }
 
     if (ret != 0)
-        fprintf(stderr, "test_vulkan_extractor_kvcache failed fp16=%d mask=%d ret=%d\n", use_fp16_storage, mask_type, ret);
+        fprintf(stderr, "test_vulkan_extractor_kvcache failed fp16=%d mask=%d kvhead=%d ret=%d\n", use_fp16_storage, mask_type, num_kv_heads, ret);
 
     return ret;
 }
@@ -518,15 +721,39 @@ static int test_external_vulkan_kvcache()
 
 int main()
 {
+    SRAND(7767517);
+
     return 0
            || test_extractor_kvcache()
+           || test_clone_kvcache()
+           || test_kvcache_branch(0, 0)
+           || test_kvcache_branch(1, 0)
+#if NCNN_BF16
+           || test_kvcache_branch(0, 1)
+           || test_kvcache_branch(1, 1)
+#endif // NCNN_BF16
+#if NCNN_ARM82
+           || test_kvcache_branch(0, 3)
+           || test_kvcache_branch(1, 3)
+#endif // NCNN_ARM82
+#if NCNN_WEIGHT_QUANT
+           || test_kvcache_weight_quant(0, 0)
+           || test_kvcache_weight_quant(1, 0)
+#if NCNN_BF16
+           || test_kvcache_weight_quant(1, 1)
+#endif
+#if NCNN_ARM82
+           || test_kvcache_weight_quant(1, 3)
+#endif
+#endif // NCNN_WEIGHT_QUANT
            || test_kvcache_allocator_alias()
 #if NCNN_BATCH
            || test_kvcache_batch_rejected()
 #endif
 #if NCNN_VULKAN
-           || test_vulkan_extractor_kvcache(0, 0)
-           || test_vulkan_extractor_kvcache(1, 1)
+           || test_vulkan_extractor_kvcache(0, 0, 2)
+           || test_vulkan_extractor_kvcache(0, 0, 4)
+           || test_vulkan_extractor_kvcache(1, 1, 2)
            || test_external_vulkan_kvcache()
 #endif
            ;

@@ -1,13 +1,13 @@
 // Copyright 2022 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC && !(__ARM_FEATURE_MVE & 2)
 int relu_fp16s_asimdhp(Mat& bottom_top_blob, float slope, const Option& opt);
 #endif
 
 static int relu_fp16s(Mat& bottom_top_blob, float slope, const Option& opt)
 {
-#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC || (__ARM_FEATURE_MVE & 2)
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
     int d = bottom_top_blob.d;
@@ -20,6 +20,18 @@ static int relu_fp16s(Mat& bottom_top_blob, float slope, const Option& opt)
         #pragma omp parallel for num_threads(opt.num_threads)
         for (int q = 0; q < channels; q++)
         {
+#if (__ARM_FEATURE_MVE & 2)
+            short* ptr = bottom_top_blob.channel(q);
+            int16x8_t _zero = vdupq_n_s16(0);
+            for (int i = 0; i < size; i += 8)
+            {
+                mve_pred16_t _mask = vctp16q(size - i);
+                int16x8_t _p = vld1q_s16(ptr);
+                _p = vmaxq_s16(_p, _zero);
+                vst1q_p_s16(ptr, _p, _mask);
+                ptr += 8;
+            }
+#else
             __fp16* ptr = bottom_top_blob.channel(q);
 
             float16x8_t _zero = vdupq_n_f16((__fp16)0.f);
@@ -88,6 +100,7 @@ static int relu_fp16s(Mat& bottom_top_blob, float slope, const Option& opt)
 
                 ptr += 1;
             }
+#endif // (__ARM_FEATURE_MVE & 2)
         }
     }
     else
@@ -97,6 +110,18 @@ static int relu_fp16s(Mat& bottom_top_blob, float slope, const Option& opt)
         {
             __fp16* ptr = bottom_top_blob.channel(q);
 
+#if (__ARM_FEATURE_MVE & 2)
+            const __fp16 s = slope;
+            for (int i = 0; i < size; i += 8)
+            {
+                mve_pred16_t _mask = vctp16q(size - i);
+                float16x8_t _p = vld1q_f16(ptr);
+                mve_pred16_t _lemask = vcmpleq_n_f16(_p, 0.f);
+                _p = vmulq_m_n_f16(_p, _p, s, _lemask);
+                vst1q_p_f16(ptr, _p, _mask);
+                ptr += 8;
+            }
+#else
             float16x8_t _zero = vdupq_n_f16((__fp16)0.f);
             float16x8_t _slope = vdupq_n_f16((__fp16)slope);
 
@@ -188,11 +213,12 @@ static int relu_fp16s(Mat& bottom_top_blob, float slope, const Option& opt)
 
                 ptr += 1;
             }
+#endif // (__ARM_FEATURE_MVE & 2)
         }
     }
 
     return 0;
 #else
     return relu_fp16s_asimdhp(bottom_top_blob, slope, opt);
-#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC || (__ARM_FEATURE_MVE & 2)
 }

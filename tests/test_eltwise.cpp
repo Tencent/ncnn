@@ -346,6 +346,22 @@ static int test_eltwise_12()
            || test_eltwise(c, 2, RandomMat(4));
 }
 
+static int test_eltwise_13()
+{
+    // weighted sum with cancellation across the vector and tail
+    std::vector<ncnn::Mat> a(2);
+    a[0].create(9);
+    a[1].create(9);
+    a[0].fill(32640.f);
+    a[1].fill(65024.f);
+
+    ncnn::Mat coeffs(2);
+    coeffs[0] = 2.f;
+    coeffs[1] = -1.f;
+
+    return test_eltwise(a, 1, coeffs);
+}
+
 #if NCNN_VALIDATION
 static int test_eltwise_load_param()
 {
@@ -419,6 +435,7 @@ int main()
            || test_eltwise_10()
            || test_eltwise_11()
            || test_eltwise_12()
+           || test_eltwise_13()
 #if NCNN_VALIDATION
            || test_eltwise_load_param()
            || test_eltwise_load_param_type()

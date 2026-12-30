@@ -10,7 +10,11 @@ Noop::Noop()
 {
     support_inplace = true;
     support_packing = true;
+#if (__ARM_FEATURE_MVE & 2)
+    support_fp16_storage = true;
+#else
     support_fp16_storage = cpu_support_arm_asimdhp() || cpu_support_riscv_zvfh();
+#endif
     support_bf16_storage = true;
 }
 

@@ -968,6 +968,8 @@ PYBIND11_MODULE(ncnn, m)
     .value("PIXEL_BGRA2GRAY", ncnn::Mat::PixelType::PIXEL_BGRA2GRAY)
     .value("PIXEL_BGRA2RGBA", ncnn::Mat::PixelType::PIXEL_BGRA2RGBA);
 
+    m.def("clone_kvcache", &ncnn::clone_kvcache, py::arg("cache"), py::arg("allocator") = nullptr, py::keep_alive<0, 2>(), py::call_guard<py::gil_scoped_release>());
+
     py::class_<Extractor>(m, "Extractor")
     .def("__enter__", [](Extractor& ex) -> Extractor& { return ex; })
     .def("__exit__", [](Extractor& ex, pybind11::args) {
@@ -989,11 +991,14 @@ PYBIND11_MODULE(ncnn, m)
         {
             py::gil_scoped_release release;
             ret = ex.extract(blob_name, feat, type);
+            if (ret == 0 && type != 1 && !feat.empty())
+            {
+                feat = ncnn::clone_kvcache(feat);
+                if (feat.empty())
+                    ret = -100;
+            }
         }
-        if (type == 1)
-            return py::make_tuple(ret, ncnn::Mat(feat));
-
-        return py::make_tuple(ret, feat.clone());
+        return py::make_tuple(ret, ncnn::Mat(feat));
     },
     py::arg("blob_name"), py::arg("type") = 0)
 #endif
@@ -1006,11 +1011,14 @@ PYBIND11_MODULE(ncnn, m)
         {
             py::gil_scoped_release release;
             ret = ex.extract(blob_index, feat, type);
+            if (ret == 0 && type != 1 && !feat.empty())
+            {
+                feat = ncnn::clone_kvcache(feat);
+                if (feat.empty())
+                    ret = -100;
+            }
         }
-        if (type == 1)
-            return py::make_tuple(ret, ncnn::Mat(feat));
-
-        return py::make_tuple(ret, feat.clone());
+        return py::make_tuple(ret, ncnn::Mat(feat));
     },
     py::arg("blob_index"), py::arg("type") = 0);
 
