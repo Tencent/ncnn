@@ -59,6 +59,9 @@ static inline float32x4_t tanh_ps(float32x4_t x)
     y = div_ps(y, w);
 #endif
 
+    // rounding can push the quotient just above 1.
+    y = vminq_f32(y, vdupq_n_f32(1.0f));
+
     // reinstate the sign.
     y = vreinterpretq_f32_u32(vbslq_u32(vdupq_n_u32(1u << 31), vreinterpretq_u32_f32(x), vreinterpretq_u32_f32(y)));
 
