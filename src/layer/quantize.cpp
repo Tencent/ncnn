@@ -29,10 +29,11 @@ int Quantize::load_model(const ModelBin& mb)
 
 static inline signed char float2int8(float v)
 {
-    int int32 = static_cast<int>(round(v));
-    if (int32 > 127) return 127;
-    if (int32 < -127) return -127;
-    return (signed char)int32;
+    if (!(v > -127.f))
+        return v < 0.f ? -127 : 0;
+    if (v >= 127.f)
+        return 127;
+    return static_cast<signed char>(round(v));
 }
 
 static void quantize(const float* ptr, signed char* s8ptr, float scale, int size)
