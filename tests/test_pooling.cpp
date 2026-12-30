@@ -395,6 +395,58 @@ static int test_pooling_rectangular()
     return 0;
 }
 
+static int test_pooling_avg_accumulate(int c, int kernel, int pad, int avgpool_count_include_pad, float value)
+{
+    // the average fits in fp16 while the sum over the window does not
+    ncnn::Mat a(kernel + 2, kernel + 2, c);
+    a.fill(value);
+
+    ncnn::ParamDict pd;
+    pd.set(0, 1);
+    pd.set(1, kernel);
+    pd.set(2, 1);
+    pd.set(3, pad);
+    pd.set(5, 1);
+    pd.set(6, avgpool_count_include_pad);
+
+    std::vector<ncnn::Mat> weights(0);
+
+    ncnn::Option opt;
+    opt.num_threads = 1;
+    opt.use_fp16_packed = true;
+    opt.use_fp16_storage = true;
+    opt.use_fp16_arithmetic = true;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+
+    // epsilon is multiplied by 1000 for fp16 arithmetic
+    int ret = test_layer_opt("Pooling", pd, weights, opt, a, 0.00001f, TEST_LAYER_DISABLE_GPU_TESTING);
+    if (ret != 0)
+    {
+        fprintf(stderr, "test_pooling_avg_accumulate failed c=%d kernel=%d pad=%d avgpool_count_include_pad=%d value=%f\n", c, kernel, pad, avgpool_count_include_pad, value);
+    }
+
+    return ret;
+}
+
+static int test_pooling_5()
+{
+    static const int channels[] = {3, 4, 8};
+    for (int i = 0; i < 3; i++)
+    {
+        for (int include_pad = 0; include_pad < 2; include_pad++)
+        {
+            int ret = 0
+                      || test_pooling_avg_accumulate(channels[i], 64, 1, include_pad, 1.f)
+                      || test_pooling_avg_accumulate(channels[i], 7, 1, include_pad, 4096.f);
+            if (ret != 0)
+                return -1;
+        }
+    }
+
+    return 0;
+}
+
 int main()
 {
     SRAND(7767517);
@@ -405,6 +457,7 @@ int main()
            || test_pooling_2()
            || test_pooling_3()
            || test_pooling_4()
+           || test_pooling_5()
 #if NCNN_VALIDATION
            || test_pooling_load_param()
            || test_pooling_load_param_type()
