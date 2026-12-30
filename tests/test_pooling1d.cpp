@@ -740,10 +740,9 @@ static int test_pooling1d_gpu_invalid_params(ncnn::VulkanDevice* vkdev, const nc
     return 0;
 }
 
-static int test_pooling1d_gpu_precision(ncnn::VulkanDevice* vkdev, const ncnn::Option& opt_fp32)
+static int test_pooling1d_gpu_neg_inf(ncnn::VulkanDevice* vkdev, const ncnn::Option& opt_fp32)
 {
     const float neg_inf = ncnn::bfloat16_to_float32(0xff80);
-    const float bf16_min_finite = ncnn::bfloat16_to_float32(0xff7f);
 
     // Global MAX on all -Inf input must preserve -Inf.
     for (int h = 3; h <= 4; h++)
@@ -762,7 +761,7 @@ static int test_pooling1d_gpu_precision(ncnn::VulkanDevice* vkdev, const ncnn::O
         {
             if (out[r] != neg_inf)
             {
-                fprintf(stderr, "test_pooling1d_gpu_precision global -Inf failed h=%d r=%d got=%g\n", h, r, out[r]);
+                fprintf(stderr, "test_pooling1d_gpu_neg_inf global -Inf failed h=%d r=%d got=%g\n", h, r, out[r]);
                 return -1;
             }
         }
@@ -790,11 +789,18 @@ static int test_pooling1d_gpu_precision(ncnn::VulkanDevice* vkdev, const ncnn::O
             const float* row = out.row(r);
             if (row[0] != -FLT_MAX || row[1] != neg_inf || row[2] != -FLT_MAX)
             {
-                fprintf(stderr, "test_pooling1d_gpu_precision partial-pad -Inf failed h=%d r=%d got=(%g,%g,%g)\n", h, r, row[0], row[1], row[2]);
+                fprintf(stderr, "test_pooling1d_gpu_neg_inf partial-pad -Inf failed h=%d r=%d got=(%g,%g,%g)\n", h, r, row[0], row[1], row[2]);
                 return -1;
             }
         }
     }
+
+    return 0;
+}
+
+static int test_pooling1d_gpu_empty_window(ncnn::VulkanDevice* vkdev, const ncnn::Option& opt_fp32)
+{
+    const float bf16_min_finite = ncnn::bfloat16_to_float32(0xff7f);
 
     // Empty padded windows: MAX sentinels (FP32/FP16/BF16) and AVG NaN.
     for (int h = 3; h <= 4; h++)
@@ -816,7 +822,7 @@ static int test_pooling1d_gpu_precision(ncnn::VulkanDevice* vkdev, const ncnn::O
             return -1;
         if (out.row(0)[0] != -FLT_MAX || out.row(0)[1] != -2.f)
         {
-            fprintf(stderr, "test_pooling1d_gpu_precision empty MAX fp32 failed h=%d got=%g\n", h, out.row(0)[0]);
+            fprintf(stderr, "test_pooling1d_gpu_empty_window empty MAX fp32 failed h=%d got=%g\n", h, out.row(0)[0]);
             return -1;
         }
 
@@ -828,7 +834,7 @@ static int test_pooling1d_gpu_precision(ncnn::VulkanDevice* vkdev, const ncnn::O
                 return -1;
             if (out.row(0)[0] != -65504.f || out.row(0)[1] != -2.f)
             {
-                fprintf(stderr, "test_pooling1d_gpu_precision empty MAX fp16s failed h=%d got=%g\n", h, out.row(0)[0]);
+                fprintf(stderr, "test_pooling1d_gpu_empty_window empty MAX fp16s failed h=%d got=%g\n", h, out.row(0)[0]);
                 return -1;
             }
         }
@@ -841,7 +847,7 @@ static int test_pooling1d_gpu_precision(ncnn::VulkanDevice* vkdev, const ncnn::O
                 return -1;
             if (out.row(0)[0] != -65504.f || out.row(0)[1] != -2.f)
             {
-                fprintf(stderr, "test_pooling1d_gpu_precision empty MAX fp16p failed h=%d got=%g\n", h, out.row(0)[0]);
+                fprintf(stderr, "test_pooling1d_gpu_empty_window empty MAX fp16p failed h=%d got=%g\n", h, out.row(0)[0]);
                 return -1;
             }
         }
@@ -857,7 +863,7 @@ static int test_pooling1d_gpu_precision(ncnn::VulkanDevice* vkdev, const ncnn::O
             {
                 if (out.row(r)[0] != bf16_min_finite || out.row(r)[1] != -2.f)
                 {
-                    fprintf(stderr, "test_pooling1d_gpu_precision empty MAX bf16p failed h=%d r=%d got=%g\n", h, r, out.row(r)[0]);
+                    fprintf(stderr, "test_pooling1d_gpu_empty_window empty MAX bf16p failed h=%d r=%d got=%g\n", h, r, out.row(r)[0]);
                     return -1;
                 }
             }
@@ -877,7 +883,7 @@ static int test_pooling1d_gpu_precision(ncnn::VulkanDevice* vkdev, const ncnn::O
             {
                 if (out.row(r)[0] != -131072.f)
                 {
-                    fprintf(stderr, "test_pooling1d_gpu_precision partial-pad bf16p large negative failed h=%d r=%d got=%g\n", h, r, out.row(r)[0]);
+                    fprintf(stderr, "test_pooling1d_gpu_empty_window partial-pad bf16p large negative failed h=%d r=%d got=%g\n", h, r, out.row(r)[0]);
                     return -1;
                 }
             }
@@ -890,11 +896,16 @@ static int test_pooling1d_gpu_precision(ncnn::VulkanDevice* vkdev, const ncnn::O
             return -1;
         if (!(out.row(0)[0] != out.row(0)[0]) || out.row(0)[1] != -2.f)
         {
-            fprintf(stderr, "test_pooling1d_gpu_precision empty AVG NaN failed h=%d got=%g\n", h, out.row(0)[0]);
+            fprintf(stderr, "test_pooling1d_gpu_empty_window empty AVG NaN failed h=%d got=%g\n", h, out.row(0)[0]);
             return -1;
         }
     }
 
+    return 0;
+}
+
+static int test_pooling1d_gpu_fp16_arithmetic(ncnn::VulkanDevice* vkdev, const ncnn::Option& opt_fp32)
+{
     // Direct FP16 arithmetic test (skipped by default test_layer_gpu) proving FP32 AVG accumulation.
     if (vkdev->info.support_fp16_storage() && vkdev->info.support_fp16_arithmetic())
     {
@@ -919,7 +930,7 @@ static int test_pooling1d_gpu_precision(ncnn::VulkanDevice* vkdev, const ncnn::O
             {
                 if (!NearlyEqual(out[r], 4.f, 0.01f))
                 {
-                    fprintf(stderr, "test_pooling1d_gpu_precision fp16a global avg failed h=%d r=%d got=%g\n", h, r, out[r]);
+                    fprintf(stderr, "test_pooling1d_gpu_fp16_arithmetic global avg failed h=%d r=%d got=%g\n", h, r, out[r]);
                     return -1;
                 }
             }
@@ -942,7 +953,7 @@ static int test_pooling1d_gpu_precision(ncnn::VulkanDevice* vkdev, const ncnn::O
                     return -1;
                 if (CompareMat(ref, out, 0.01f) != 0)
                 {
-                    fprintf(stderr, "test_pooling1d_gpu_precision fp16a regular failed h=%d type=%d\n", h, pooling_type);
+                    fprintf(stderr, "test_pooling1d_gpu_fp16_arithmetic regular failed h=%d type=%d\n", h, pooling_type);
                     return -1;
                 }
             }
@@ -1079,7 +1090,9 @@ static int test_pooling1d_gpu_edges()
            || test_pooling1d_gpu_dynamic_shape(opt_fp32)
            || test_pooling1d_gpu_adaptive_large(vkdev, opt_fp32)
            || test_pooling1d_gpu_invalid_params(vkdev, opt_fp32)
-           || test_pooling1d_gpu_precision(vkdev, opt_fp32)
+           || test_pooling1d_gpu_neg_inf(vkdev, opt_fp32)
+           || test_pooling1d_gpu_empty_window(vkdev, opt_fp32)
+           || test_pooling1d_gpu_fp16_arithmetic(vkdev, opt_fp32)
            || test_pooling1d_gpu_oversized_y(vkdev, opt_fp32)
            || test_pooling1d_gpu_oom(vkdev, opt_fp32);
 }

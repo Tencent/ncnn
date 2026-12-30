@@ -9,23 +9,26 @@
 
 namespace ncnn {
 
-static void compute_pooling1d_params(int w, int kernel_w, int stride_w, int pad_left, int pad_right, int pad_mode, int adaptive_pooling, int out_w_param, int& outw, int& left, int& avg_begin, int& avg_end)
+struct Pooling1DParams
 {
-    left = 0;
-    avg_begin = 0;
-    avg_end = w;
+    int outw;
+    int left;
+    int avg_begin;
+    int avg_end;
+};
+
+static Pooling1DParams compute_pooling1d_params(int w, int kernel_w, int stride_w, int pad_left, int pad_right, int pad_mode, int adaptive_pooling, int out_w_param)
+{
+    Pooling1DParams p = {0, 0, 0, w};
 
     if (adaptive_pooling)
     {
-        outw = (w > 0 && out_w_param > 0) ? out_w_param : 0;
-        return;
+        p.outw = (w > 0 && out_w_param > 0) ? out_w_param : 0;
+        return p;
     }
 
     if (w <= 0 || pad_left < 0 || pad_right < 0 || kernel_w <= 0 || stride_w <= 0 || pad_mode < 0 || pad_mode > 3)
-    {
-        outw = 0;
-        return;
-    }
+        return p;
 
     int64_t padded_w = w;
     int64_t left64 = 0;
@@ -51,25 +54,20 @@ static void compute_pooling1d_params(int w, int kernel_w, int stride_w, int pad_
 
     const int64_t total_w = padded_w + wtailpad;
     if (total_w < (int64_t)kernel_w)
-    {
-        outw = 0;
-        return;
-    }
+        return p;
 
     const int64_t outw64 = (total_w - (int64_t)kernel_w) / (int64_t)stride_w + 1;
     if (outw64 <= 0 || outw64 > INT_MAX || left64 > INT_MAX || total_w > INT_MAX)
-    {
-        outw = 0;
-        return;
-    }
+        return p;
 
-    outw = (int)outw64;
-    left = (int)left64;
+    p.outw = (int)outw64;
+    p.left = (int)left64;
     // Clamp avg_begin/avg_end to [0, total_w] so shader (ex - sx) and (ex - left) never overflow int32.
     // padded_w excludes wtailpad, so padded_w - pad_right matches CPU's
     // bottom_blob_bordered.w - pad_right - wtailpad (and w + pad_left for full/valid).
-    avg_begin = (int)std::min((int64_t)pad_left, total_w);
-    avg_end = (int)std::max((int64_t)0, padded_w - (int64_t)pad_right);
+    p.avg_begin = (int)std::min((int64_t)pad_left, total_w);
+    p.avg_end = (int)std::max((int64_t)0, padded_w - (int64_t)pad_right);
+    return p;
 }
 
 static Mat select_local_size_xy(const Mat& out_shape, int max_x)
@@ -157,25 +155,15 @@ int Pooling1D_vulkan::create_pipeline(const Option& opt)
 
     int spec_w = 0;
     int spec_h = 0;
-    int spec_outw = 0;
-    int spec_left = 0;
-    int spec_avg_begin = 0;
-    int spec_avg_end = 0;
+    Pooling1DParams spec = {0, 0, 0, 0};
     if (shape.dims != 0)
     {
-        int calc_outw = 0;
-        int calc_left = 0;
-        int calc_avg_begin = 0;
-        int calc_avg_end = 0;
-        compute_pooling1d_params(shape.w, kernel_w, stride_w, pad_left, pad_right, pad_mode, adaptive_pooling, out_w, calc_outw, calc_left, calc_avg_begin, calc_avg_end);
-        if (calc_outw > 0)
+        const Pooling1DParams calc = compute_pooling1d_params(shape.w, kernel_w, stride_w, pad_left, pad_right, pad_mode, adaptive_pooling, out_w);
+        if (calc.outw > 0)
         {
             spec_w = shape.w;
             spec_h = shape.h;
-            spec_outw = calc_outw;
-            spec_left = calc_left;
-            spec_avg_begin = calc_avg_begin;
-            spec_avg_end = calc_avg_end;
+            spec = calc;
         }
     }
 
@@ -187,10 +175,10 @@ int Pooling1D_vulkan::create_pipeline(const Option& opt)
     specializations[4].i = avgpool_count_include_pad;
     specializations[5].i = spec_w;
     specializations[6].i = spec_h;
-    specializations[7].i = spec_outw;
-    specializations[8].i = spec_left;
-    specializations[9].i = spec_avg_begin;
-    specializations[10].i = spec_avg_end;
+    specializations[7].i = spec.outw;
+    specializations[8].i = spec.left;
+    specializations[9].i = spec.avg_begin;
+    specializations[10].i = spec.avg_end;
 
     if (shape.dims == 0 || shape.elempack == 1)
     {
@@ -273,15 +261,11 @@ int Pooling1D_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompu
         return 0;
     }
 
-    int outw = 0;
-    int left = 0;
-    int avg_begin = 0;
-    int avg_end = 0;
-    compute_pooling1d_params(w, kernel_w, stride_w, pad_left, pad_right, pad_mode, adaptive_pooling, out_w, outw, left, avg_begin, avg_end);
-    if (outw <= 0)
+    const Pooling1DParams p = compute_pooling1d_params(w, kernel_w, stride_w, pad_left, pad_right, pad_mode, adaptive_pooling, out_w);
+    if (p.outw <= 0)
         return -1;
 
-    top_blob.create(outw, h, elemsize, elempack, opt.blob_vkallocator);
+    top_blob.create(p.outw, h, elemsize, elempack, opt.blob_vkallocator);
     if (top_blob.empty())
         return -100;
 
@@ -292,13 +276,13 @@ int Pooling1D_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompu
     std::vector<vk_constant_type> constants(6);
     constants[0].i = w;
     constants[1].i = h;
-    constants[2].i = outw;
-    constants[3].i = left;
-    constants[4].i = avg_begin;
-    constants[5].i = avg_end;
+    constants[2].i = p.outw;
+    constants[3].i = p.left;
+    constants[4].i = p.avg_begin;
+    constants[5].i = p.avg_end;
 
     VkMat dispatcher;
-    dispatcher.w = outw;
+    dispatcher.w = p.outw;
     dispatcher.h = h;
     dispatcher.c = 1;
 
