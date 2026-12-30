@@ -319,19 +319,14 @@ class Yolact:
                 classes_result.append(classes_tmp[index] + 1)
                 conf_scores_result.append(conf_scores_tmp[index])
 
-        # keep top k
-        if len(conf_scores_result) > self.keep_top_k:
-            indexes = np.argsort(conf_scores_result)
-            indexes = indexes[: self.keep_top_k]
-
-            boxes_result = boxes_result[indexes]
-            masks_result = masks_result[indexes]
-            classes_result = classes_result[indexes]
-            conf_scores_result = conf_scores_result[indexes]
-
-        return (
+        scores = np.array(conf_scores_result)
+        results = (
             np.array(boxes_result),
             np.array(masks_result),
             np.array(classes_result),
-            np.array(conf_scores_result),
+            scores,
         )
+        if 0 < self.keep_top_k < len(scores):
+            indexes = np.argsort(-scores)[: self.keep_top_k]
+            return tuple(values[indexes] for values in results)
+        return results
