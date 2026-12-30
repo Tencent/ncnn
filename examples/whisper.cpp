@@ -323,6 +323,7 @@ protected:
 protected:
     std::vector<int> kv_cache_indexes;
     std::vector<int> out_kv_cache_indexes;
+    std::vector<size_t> self_kv_cache_indexes;
 };
 
 int Whisper::load()
@@ -401,6 +402,17 @@ int Whisper::load()
 
         if (output_count == 3)
         {
+            // self attention takes the causal mask from in2, cross attention takes encoder states from in1
+            int index = mha->bottoms[1];
+            const ncnn::Layer* producer = decoder.layers()[decoder.blobs()[index].producer];
+            if (producer->typeindex == ncnn::LayerType::Split)
+                index = producer->bottoms[0];
+            if (decoder.blobs()[index].name == "in2")
+            {
+                self_kv_cache_indexes.push_back(kv_cache_indexes.size());
+                self_kv_cache_indexes.push_back(kv_cache_indexes.size() + 1);
+            }
+
             kv_cache_indexes.push_back(mha->bottoms[input_count - 2]);
             kv_cache_indexes.push_back(mha->bottoms[input_count - 1]);
             out_kv_cache_indexes.push_back(mha->tops[output_count - 2]);
@@ -604,14 +616,9 @@ int Whisper::transcribe(const std::vector<short>& samples, const char* lang, std
                 continue;
             }
 
-            // the last token has not been decoded yet
-            const int seqlen = (int)beam.ids.size() - 1;
-            for (size_t j = 0; j < beam.kvcache.size(); j++)
+            for (size_t j = 0; j < self_kv_cache_indexes.size(); j++)
             {
-                ncnn::Mat& cache = beam.kvcache[j];
-                if (cache.h != seqlen)
-                    continue;
-
+                ncnn::Mat& cache = beam.kvcache[self_kv_cache_indexes[j]];
                 cache = ncnn::clone_kvcache(cache);
                 if (cache.empty())
                     return -100;

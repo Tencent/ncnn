@@ -157,7 +157,8 @@ int SDPA::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_bl
     if (top_blob.empty())
         return -100;
 
-    Mat qk_cross(dst_seqlen, src_seqlen, opt.num_threads, 4u, opt.workspace_allocator);
+    const int num_workspaces = std::min(opt.num_threads, num_heads);
+    Mat qk_cross(dst_seqlen, src_seqlen, num_workspaces, 4u, opt.workspace_allocator);
     if (qk_cross.empty())
         return -100;
 
@@ -188,7 +189,7 @@ int SDPA::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_bl
         const Mat query_head = query.channel(q);
         const Mat key_head = key.channel(q / num_heads_per_group);
         const Mat value_head = value.channel(q / num_heads_per_group);
-        Mat qk_cross_head = qk_cross.channel(get_omp_thread_num());
+        Mat qk_cross_head = qk_cross.channel(num_heads <= opt.num_threads ? q : get_omp_thread_num());
         Mat top_blob_head = top_blob.channel(q);
 
         // qk_cross
@@ -373,27 +374,28 @@ int SDPA::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
     if (top_blob.empty())
         return -100;
 
-    Mat query_int8(embed_dim, src_seqlen, opt.num_threads, 1u, opt.workspace_allocator);
+    const int num_workspaces = std::min(opt.num_threads, num_heads);
+    Mat query_int8(embed_dim, src_seqlen, num_workspaces, 1u, opt.workspace_allocator);
     if (query_int8.empty())
         return -100;
 
-    Mat key_int8(embed_dim, dst_seqlen, opt.num_threads, 1u, opt.workspace_allocator);
+    Mat key_int8(embed_dim, dst_seqlen, num_workspaces, 1u, opt.workspace_allocator);
     if (key_int8.empty())
         return -100;
 
-    Mat value_int8(out_embed_dim, dst_seqlen, opt.num_threads, 1u, opt.workspace_allocator);
+    Mat value_int8(out_embed_dim, dst_seqlen, num_workspaces, 1u, opt.workspace_allocator);
     if (value_int8.empty())
         return -100;
 
-    Mat qk_cross(dst_seqlen, src_seqlen, opt.num_threads, 4u, opt.workspace_allocator);
+    Mat qk_cross(dst_seqlen, src_seqlen, num_workspaces, 4u, opt.workspace_allocator);
     if (qk_cross.empty())
         return -100;
 
-    Mat qk_cross_int8(dst_seqlen, src_seqlen, opt.num_threads, 1u, opt.workspace_allocator);
+    Mat qk_cross_int8(dst_seqlen, src_seqlen, num_workspaces, 1u, opt.workspace_allocator);
     if (qk_cross_int8.empty())
         return -100;
 
-    Mat query_or_qk_cross_int8_scales(src_seqlen, 1, opt.num_threads, 4u, opt.workspace_allocator);
+    Mat query_or_qk_cross_int8_scales(src_seqlen, 1, num_workspaces, 4u, opt.workspace_allocator);
     if (query_or_qk_cross_int8_scales.empty())
         return -100;
 
@@ -424,18 +426,19 @@ int SDPA::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
         const Mat query_head = query.channel(q);
         const Mat key_head = key.channel(q / num_heads_per_group);
         const Mat value_head = value.channel(q / num_heads_per_group);
-        Mat qk_cross_head = qk_cross.channel(get_omp_thread_num());
+        const int workspace_index = num_heads <= opt.num_threads ? q : get_omp_thread_num();
+        Mat qk_cross_head = qk_cross.channel(workspace_index);
         Mat top_blob_head = top_blob.channel(q);
 
         // qk_cross
         {
             // dynamic quantize query_head per h
-            Mat query_head_int8 = query_int8.channel(get_omp_thread_num());
-            Mat query_head_int8_scales = query_or_qk_cross_int8_scales.channel(get_omp_thread_num());
+            Mat query_head_int8 = query_int8.channel(workspace_index);
+            Mat query_head_int8_scales = query_or_qk_cross_int8_scales.channel(workspace_index);
             dynamic_quantize_2d_per_h(query_head, query_head_int8, query_head_int8_scales);
 
             // dynamic quantize key_head
-            Mat key_head_int8 = key_int8.channel(get_omp_thread_num());
+            Mat key_head_int8 = key_int8.channel(workspace_index);
             float key_head_int8_scale;
             dynamic_quantize_2d(key_head, key_head_int8, key_head_int8_scale);
 
@@ -506,12 +509,12 @@ int SDPA::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
         // qkv_cross
         {
             // dynamic quantize qk_cross_head per h
-            Mat qk_cross_head_int8 = qk_cross_int8.channel(get_omp_thread_num());
-            Mat qk_cross_head_int8_scales = query_or_qk_cross_int8_scales.channel(get_omp_thread_num());
+            Mat qk_cross_head_int8 = qk_cross_int8.channel(workspace_index);
+            Mat qk_cross_head_int8_scales = query_or_qk_cross_int8_scales.channel(workspace_index);
             dynamic_quantize_2d_per_h(qk_cross_head, qk_cross_head_int8, qk_cross_head_int8_scales);
 
             // dynamic quantize value_head
-            Mat value_head_int8 = value_int8.channel(get_omp_thread_num());
+            Mat value_head_int8 = value_int8.channel(workspace_index);
             float value_head_int8_scale;
             dynamic_quantize_2d(value_head, value_head_int8, value_head_int8_scale);
 

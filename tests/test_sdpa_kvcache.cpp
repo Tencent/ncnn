@@ -254,14 +254,49 @@ static int test_sdpa_gqa(ncnn::Option opt)
                 return -1;
         }
 #endif // NCNN_BF16
+
+        // short appends with shared and per-head masks
+        opt.num_threads = 4;
+        if (test_sdpa_kvcache(RandomMat(64, 3, 16), RandomMat(64, 513, 1), RandomMat(64, 513, 1), RandomMat(513, 3), 0, opt)
+                || test_sdpa_kvcache(RandomMat(23, 7, 32), RandomMat(23, 259, 2), RandomMat(19, 259, 2), RandomMat(259, 7, 32), 0, opt))
+            return -1;
     }
 
     return 0;
 }
 
+static int test_sdpa_mask_tail(int src_seqlen, int dst_seqlen, const ncnn::Option& opt)
+{
+    ncnn::Mat q(64, src_seqlen, 1);
+    ncnn::Mat k(64, dst_seqlen, 1);
+    ncnn::Mat v(1, dst_seqlen, 1);
+    ncnn::Mat mask(dst_seqlen, src_seqlen);
+
+    // each product would round away if accumulated into the mask
+    q.fill(1.f);
+    for (int j = 0; j < dst_seqlen; j++)
+    {
+        const float sign = j % 2 ? 1.f : -1.f;
+        k.row_range(j, 1).fill(sign / 512.f);
+        v.row(j)[0] = sign;
+    }
+    for (int i = 0; i < src_seqlen; i++)
+    {
+        float* mptr = mask.row(i);
+        for (int j = 0; j < dst_seqlen; j++)
+            mptr[j] = j < dst_seqlen / 2 ? -10000.f : -10001.f;
+    }
+
+    return test_sdpa_kvcache(q, k, v, mask, 0, opt);
+}
+
 static int test_sdpa_mask(ncnn::Option opt)
 {
 #if __arm__ || __aarch64__ || __i386__ || __x86_64__ || defined(_M_ARM) || defined(_M_ARM64) || defined(_M_IX86) || defined(_M_X64)
+    if (test_sdpa_mask_tail(3, 16, opt) || test_sdpa_mask_tail(7, 15, opt)
+            || test_sdpa_mask_tail(4, 17, opt) || test_sdpa_mask_tail(2, 13, opt))
+        return -1;
+
     // shared mask rows and per-query offsets
     if (test_sdpa_kvcache(RandomMat(17, 35, 5), RandomMat(17, 137, 1), RandomMat(65, 137, 1), RandomMat(137, 1, 5), 0, opt)
             || test_sdpa_kvcache(RandomMat(17, 13, 2), RandomMat(17, 13, 2), RandomMat(13, 13, 2), RandomMat(1, 13), 0, opt)
@@ -276,6 +311,9 @@ static int test_sdpa_mask(ncnn::Option opt)
         return -1;
 
     opt.use_packing_layout = false;
+    if (test_sdpa_mask_tail(3, 16, opt) || test_sdpa_mask_tail(7, 15, opt))
+        return -1;
+
     if (test_sdpa_kvcache(RandomMat(17, 35, 2), RandomMat(17, 137, 2), RandomMat(65, 137, 2), RandomMat(137, 1), 0, opt)
             || test_sdpa_kvcache(RandomMat(17, 13, 5), RandomMat(17, 13, 1), RandomMat(13, 13, 1), RandomMat(13), 0, opt)
             || test_sdpa_kvcache(RandomMat(17, 17, 5), RandomMat(17, 17, 1), RandomMat(13, 17, 1), RandomMat(17), 0, opt)

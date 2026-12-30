@@ -993,10 +993,7 @@ PYBIND11_MODULE(ncnn, m)
             ret = ex.extract(blob_name, feat, type);
             if (ret == 0 && type != 1 && !feat.empty())
             {
-                if (feat.dims == 3 && feat.cstep > (size_t)feat.w * feat.h)
-                    feat = ncnn::clone_kvcache(feat);
-                else
-                    feat = feat.clone();
+                feat = ncnn::clone_kvcache(feat);
                 if (feat.empty())
                     ret = -100;
             }
@@ -1016,10 +1013,7 @@ PYBIND11_MODULE(ncnn, m)
             ret = ex.extract(blob_index, feat, type);
             if (ret == 0 && type != 1 && !feat.empty())
             {
-                if (feat.dims == 3 && feat.cstep > (size_t)feat.w * feat.h)
-                    feat = ncnn::clone_kvcache(feat);
-                else
-                    feat = feat.clone();
+                feat = ncnn::clone_kvcache(feat);
                 if (feat.empty())
                     ret = -100;
             }

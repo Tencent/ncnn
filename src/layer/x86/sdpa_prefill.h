@@ -40,25 +40,9 @@ static int sdpa_value_panel_width(int remain)
     return 1;
 }
 
-static int sdpa_prefill_get_optimal_tile_n(int head_dim, int value_dim, int key_seqlen, int query_storage_size, int key_storage_size, int value_storage_size, int mask_storage_size, int TILE_M)
+static int sdpa_get_optimal_tile_n(int head_dim, int value_dim, int key_seqlen, int query_storage_size, int key_storage_size, int value_storage_size, int mask_storage_size, int TILE_M)
 {
-    int tile_n_align = 2;
-#if defined(__x86_64__) || defined(_M_X64)
-#if __SSE2__
-    tile_n_align = 4;
-#if __AVX__
-    tile_n_align = 8;
-#if __AVX512F__
-    tile_n_align = 16;
-#endif // __AVX512F__
-#endif // __AVX__
-#endif // __SSE2__
-#else
-#if __SSE2__
-    tile_n_align = 4;
-#endif // __SSE2__
-#endif // defined(__x86_64__) || defined(_M_X64)
-
+    const int NR = sdpa_get_panel_width();
     const size_t l2_cache_size = get_cpu_level2_cache_size();
     const size_t fixed_size = (size_t)TILE_M * ((size_t)head_dim * query_storage_size + (size_t)value_dim * sizeof(float));
     const size_t size_per_token = (size_t)head_dim * key_storage_size + (size_t)value_dim * value_storage_size + (size_t)TILE_M * (sizeof(float) + mask_storage_size);
@@ -66,11 +50,11 @@ static int sdpa_prefill_get_optimal_tile_n(int head_dim, int value_dim, int key_
     size_t tile_size = l2_cache_size > fixed_size ? (l2_cache_size - fixed_size) / size_per_token : 0;
     tile_size = std::min(tile_size, (size_t)key_seqlen);
     int TILE_N = (int)tile_size;
-    TILE_N = std::max(tile_n_align, TILE_N / tile_n_align * tile_n_align);
+    TILE_N = std::max(NR, TILE_N / NR * NR);
 
     const int num_blocks = (key_seqlen - 1) / TILE_N + 1;
     TILE_N = (key_seqlen - 1) / num_blocks + 1;
-    TILE_N = (TILE_N + tile_n_align - 1) / tile_n_align * tile_n_align;
+    TILE_N = (TILE_N + NR - 1) / NR * NR;
 
     return TILE_N;
 }
@@ -509,7 +493,7 @@ static void sdpa_pack_key_tile(const Mat& key, Mat& packed_key, int src_begin, i
 {
     const int head_dim = key.w;
     const int hstep = head_dim;
-    const int panel_width = sdpa_get_panel_width();
+    const int NR = sdpa_get_panel_width();
     const int token_lane = dst_begin;
     float* panel = packed_key;
     int j = 0;
@@ -543,24 +527,24 @@ static void sdpa_pack_key_tile(const Mat& key, Mat& packed_key, int src_begin, i
             __m512 _rf = _mm512_loadu_ps(p0 + hstep * 15);
             transpose16x16_ps(_r0, _r1, _r2, _r3, _r4, _r5, _r6, _r7, _r8, _r9, _ra, _rb, _rc, _rd, _re, _rf);
             _mm512_storeu_ps(pp, _r0);
-            _mm512_storeu_ps(pp + panel_width, _r1);
-            _mm512_storeu_ps(pp + panel_width * 2, _r2);
-            _mm512_storeu_ps(pp + panel_width * 3, _r3);
-            _mm512_storeu_ps(pp + panel_width * 4, _r4);
-            _mm512_storeu_ps(pp + panel_width * 5, _r5);
-            _mm512_storeu_ps(pp + panel_width * 6, _r6);
-            _mm512_storeu_ps(pp + panel_width * 7, _r7);
-            _mm512_storeu_ps(pp + panel_width * 8, _r8);
-            _mm512_storeu_ps(pp + panel_width * 9, _r9);
-            _mm512_storeu_ps(pp + panel_width * 10, _ra);
-            _mm512_storeu_ps(pp + panel_width * 11, _rb);
-            _mm512_storeu_ps(pp + panel_width * 12, _rc);
-            _mm512_storeu_ps(pp + panel_width * 13, _rd);
-            _mm512_storeu_ps(pp + panel_width * 14, _re);
-            _mm512_storeu_ps(pp + panel_width * 15, _rf);
+            _mm512_storeu_ps(pp + NR, _r1);
+            _mm512_storeu_ps(pp + NR * 2, _r2);
+            _mm512_storeu_ps(pp + NR * 3, _r3);
+            _mm512_storeu_ps(pp + NR * 4, _r4);
+            _mm512_storeu_ps(pp + NR * 5, _r5);
+            _mm512_storeu_ps(pp + NR * 6, _r6);
+            _mm512_storeu_ps(pp + NR * 7, _r7);
+            _mm512_storeu_ps(pp + NR * 8, _r8);
+            _mm512_storeu_ps(pp + NR * 9, _r9);
+            _mm512_storeu_ps(pp + NR * 10, _ra);
+            _mm512_storeu_ps(pp + NR * 11, _rb);
+            _mm512_storeu_ps(pp + NR * 12, _rc);
+            _mm512_storeu_ps(pp + NR * 13, _rd);
+            _mm512_storeu_ps(pp + NR * 14, _re);
+            _mm512_storeu_ps(pp + NR * 15, _rf);
 
             p0 += 16;
-            pp += panel_width * 16;
+            pp += NR * 16;
         }
         for (; d < head_dim; d++)
         {
@@ -581,7 +565,7 @@ static void sdpa_pack_key_tile(const Mat& key, Mat& packed_key, int src_begin, i
             pp[14] = p0[hstep * 14];
             pp[15] = p0[hstep * 15];
             p0++;
-            pp += panel_width;
+            pp += NR;
         }
     }
 #endif // __AVX512F__
@@ -603,16 +587,16 @@ static void sdpa_pack_key_tile(const Mat& key, Mat& packed_key, int src_begin, i
             __m256 _r7 = _mm256_loadu_ps(p0 + hstep * 7);
             transpose8x8_ps(_r0, _r1, _r2, _r3, _r4, _r5, _r6, _r7);
             _mm256_storeu_ps(pp, _r0);
-            _mm256_storeu_ps(pp + panel_width, _r1);
-            _mm256_storeu_ps(pp + panel_width * 2, _r2);
-            _mm256_storeu_ps(pp + panel_width * 3, _r3);
-            _mm256_storeu_ps(pp + panel_width * 4, _r4);
-            _mm256_storeu_ps(pp + panel_width * 5, _r5);
-            _mm256_storeu_ps(pp + panel_width * 6, _r6);
-            _mm256_storeu_ps(pp + panel_width * 7, _r7);
+            _mm256_storeu_ps(pp + NR, _r1);
+            _mm256_storeu_ps(pp + NR * 2, _r2);
+            _mm256_storeu_ps(pp + NR * 3, _r3);
+            _mm256_storeu_ps(pp + NR * 4, _r4);
+            _mm256_storeu_ps(pp + NR * 5, _r5);
+            _mm256_storeu_ps(pp + NR * 6, _r6);
+            _mm256_storeu_ps(pp + NR * 7, _r7);
 
             p0 += 8;
-            pp += panel_width * 8;
+            pp += NR * 8;
         }
         for (; d < head_dim; d++)
         {
@@ -625,7 +609,7 @@ static void sdpa_pack_key_tile(const Mat& key, Mat& packed_key, int src_begin, i
             pp[6] = p0[hstep * 6];
             pp[7] = p0[hstep * 7];
             p0++;
-            pp += panel_width;
+            pp += NR;
         }
     }
 #endif // __AVX__
@@ -644,12 +628,12 @@ static void sdpa_pack_key_tile(const Mat& key, Mat& packed_key, int src_begin, i
             __m128 _r3 = _mm_loadu_ps(p0 + hstep * 3);
             _MM_TRANSPOSE4_PS(_r0, _r1, _r2, _r3);
             _mm_storeu_ps(pp, _r0);
-            _mm_storeu_ps(pp + panel_width, _r1);
-            _mm_storeu_ps(pp + panel_width * 2, _r2);
-            _mm_storeu_ps(pp + panel_width * 3, _r3);
+            _mm_storeu_ps(pp + NR, _r1);
+            _mm_storeu_ps(pp + NR * 2, _r2);
+            _mm_storeu_ps(pp + NR * 3, _r3);
 
             p0 += 4;
-            pp += panel_width * 4;
+            pp += NR * 4;
         }
         for (; d < head_dim; d++)
         {
@@ -658,7 +642,7 @@ static void sdpa_pack_key_tile(const Mat& key, Mat& packed_key, int src_begin, i
             pp[2] = p0[hstep * 2];
             pp[3] = p0[hstep * 3];
             p0++;
-            pp += panel_width;
+            pp += NR;
         }
     }
 #endif // __SSE2__
@@ -671,7 +655,7 @@ static void sdpa_pack_key_tile(const Mat& key, Mat& packed_key, int src_begin, i
             pp[0] = p0[0];
             pp[1] = p0[hstep];
             p0++;
-            pp += panel_width;
+            pp += NR;
         }
     }
     for (; j < max_seqlen; j++)
@@ -681,7 +665,7 @@ static void sdpa_pack_key_tile(const Mat& key, Mat& packed_key, int src_begin, i
         for (int d = 0; d < head_dim; d++)
         {
             *pp = *p0++;
-            pp += panel_width;
+            pp += NR;
         }
     }
 }
@@ -690,7 +674,7 @@ static void sdpa_pack_key_tile(const Mat& key, Mat& packed_key, int src_begin, i
 static void sdpa_pack_value_tile(const Mat& value, Mat& packed_value, int src_begin, int dst_begin, int max_seqlen)
 {
     const int value_dim = value.w;
-    const int panel_width = sdpa_get_panel_width();
+    const int NR = sdpa_get_panel_width();
     const int token_lane = dst_begin;
     float* panel = packed_value;
     int d = 0;
@@ -700,7 +684,7 @@ static void sdpa_pack_value_tile(const Mat& value, Mat& packed_value, int src_be
     for (; d + 15 < value_dim; d += 16)
     {
         const float* p0 = value.row(src_begin) + d;
-        float* pp = panel + (size_t)d * panel_width + token_lane * 16;
+        float* pp = panel + (size_t)d * NR + token_lane * 16;
         for (int n = 0; n < max_seqlen; n++)
         {
             _mm512_storeu_ps(pp, _mm512_loadu_ps(p0));
@@ -712,7 +696,7 @@ static void sdpa_pack_value_tile(const Mat& value, Mat& packed_value, int src_be
     for (; d + 7 < value_dim; d += 8)
     {
         const float* p0 = value.row(src_begin) + d;
-        float* pp = panel + (size_t)d * panel_width + token_lane * 8;
+        float* pp = panel + (size_t)d * NR + token_lane * 8;
         for (int n = 0; n < max_seqlen; n++)
         {
             _mm256_storeu_ps(pp, _mm256_loadu_ps(p0));
@@ -724,7 +708,7 @@ static void sdpa_pack_value_tile(const Mat& value, Mat& packed_value, int src_be
     for (; d + 3 < value_dim; d += 4)
     {
         const float* p0 = value.row(src_begin) + d;
-        float* pp = panel + (size_t)d * panel_width + token_lane * 4;
+        float* pp = panel + (size_t)d * NR + token_lane * 4;
         for (int n = 0; n < max_seqlen; n++)
         {
             _mm_storeu_ps(pp, _mm_loadu_ps(p0));
@@ -736,7 +720,7 @@ static void sdpa_pack_value_tile(const Mat& value, Mat& packed_value, int src_be
     for (; d + 1 < value_dim; d += 2)
     {
         const float* p0 = value.row(src_begin) + d;
-        float* pp = panel + (size_t)d * panel_width + token_lane * 2;
+        float* pp = panel + (size_t)d * NR + token_lane * 2;
         for (int n = 0; n < max_seqlen; n++)
         {
             pp[0] = p0[0];
@@ -748,7 +732,7 @@ static void sdpa_pack_value_tile(const Mat& value, Mat& packed_value, int src_be
     for (; d < value_dim; d++)
     {
         const float* p0 = value.row(src_begin) + d;
-        float* pp = panel + (size_t)d * panel_width + token_lane;
+        float* pp = panel + (size_t)d * NR + token_lane;
         for (int n = 0; n < max_seqlen; n++)
         {
             *pp++ = *p0;
@@ -874,11 +858,10 @@ static inline const float* sdpa_mask_tile(const Mat& mask, size_t mask_hstep, fl
     if (mask.empty())
         return 0;
 
-    // prefill uses the prepacked mask
     if (!mask_workspace)
         return (const float*)mask + (size_t)ii * mask_hstep + (size_t)n * lanes;
 
-    // pack only the current key tile during decode
+    // pack only the current key tile
     const Mat src(max_jj, (float*)mask.data + (size_t)ii * mask_hstep + n, 4u);
     Mat dst(max_jj * lanes, mask_workspace, 4u);
     sdpa_pack_query(src, dst, 0, lanes, mask_hstep, 1.f);
@@ -2619,7 +2602,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                         }
                         for (; j < max_nn; j++)
                         {
-                            __m128 _sum = packed_maskptr ? _mm_loadu_ps(packed_maskptr) : _mm_setzero_ps();
+                            __m128 _sum = _mm_setzero_ps();
                             const float* pK = key_panel + j;
                             const float* pA = pQ;
                             for (int d = 0; d < head_dim; d++)
@@ -2629,7 +2612,10 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                                 pK += NR;
                             }
                             if (packed_maskptr)
+                            {
+                                _sum = _mm_add_ps(_sum, _mm_loadu_ps(packed_maskptr));
                                 packed_maskptr += 4;
+                            }
                             _mm_storeu_ps(score_panel, _sum);
                             score_panel += 4;
                             _block_max = _mm_max_ps(_block_max, _sum);
@@ -3110,10 +3096,10 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #endif // __SSE2__
                     for (; j + 1 < max_nn; j += 2)
                     {
-                        float sum00 = packed_maskptr0 ? packed_maskptr0[0] : 0.f;
-                        float sum01 = packed_maskptr0 ? packed_maskptr0[1] : 0.f;
-                        float sum10 = packed_maskptr1 ? packed_maskptr1[0] : 0.f;
-                        float sum11 = packed_maskptr1 ? packed_maskptr1[1] : 0.f;
+                        float sum00 = 0.f;
+                        float sum01 = 0.f;
+                        float sum10 = 0.f;
+                        float sum11 = 0.f;
                         const float* pK = key_panel + j;
                         const float* pA0 = pQ0;
                         const float* pA1 = pQ1;
@@ -3129,24 +3115,28 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                             pA1++;
                             pK += NR;
                         }
+                        if (packed_maskptr0)
+                        {
+                            sum00 += packed_maskptr0[0];
+                            sum01 += packed_maskptr0[1];
+                            sum10 += packed_maskptr1[0];
+                            sum11 += packed_maskptr1[1];
+                            packed_maskptr0 += 2;
+                            packed_maskptr1 += 2;
+                        }
                         scoreptr0[0] = sum00;
                         scoreptr0[1] = sum01;
                         scoreptr1[0] = sum10;
                         scoreptr1[1] = sum11;
                         scoreptr0 += 2;
                         scoreptr1 += 2;
-                        if (packed_maskptr0)
-                        {
-                            packed_maskptr0 += 2;
-                            packed_maskptr1 += 2;
-                        }
                         block_max0 = std::max(block_max0, std::max(sum00, sum01));
                         block_max1 = std::max(block_max1, std::max(sum10, sum11));
                     }
                     for (; j < max_nn; j++)
                     {
-                        float sum0 = packed_maskptr0 ? *packed_maskptr0 : 0.f;
-                        float sum1 = packed_maskptr1 ? *packed_maskptr1 : 0.f;
+                        float sum0 = 0.f;
+                        float sum1 = 0.f;
                         const float* pK = key_panel + j;
                         for (int d = 0; d < head_dim; d++)
                         {
@@ -3155,13 +3145,13 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                             sum1 += pQ1[d] * v;
                             pK += NR;
                         }
-                        *scoreptr0++ = sum0;
-                        *scoreptr1++ = sum1;
                         if (packed_maskptr0)
                         {
-                            packed_maskptr0++;
-                            packed_maskptr1++;
+                            sum0 += *packed_maskptr0++;
+                            sum1 += *packed_maskptr1++;
                         }
+                        *scoreptr0++ = sum0;
+                        *scoreptr1++ = sum1;
                         block_max0 = std::max(block_max0, sum0);
                         block_max1 = std::max(block_max1, sum1);
                     }
@@ -3580,14 +3570,17 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #if __AVX512F__
                     for (; j + 15 < max_nn; j += 16)
                     {
-                        __m512 _sum = packed_maskptr ? _mm512_loadu_ps(packed_maskptr) : _mm512_setzero_ps();
-                        if (packed_maskptr)
-                            packed_maskptr += 16;
+                        __m512 _sum = _mm512_setzero_ps();
                         const float* pK = key_panel + j;
                         for (int d = 0; d < head_dim; d++)
                         {
                             _sum = _mm512_fmadd_ps(_mm512_loadu_ps(pK), _mm512_set1_ps(pQ[d]), _sum);
                             pK += NR;
+                        }
+                        if (packed_maskptr)
+                        {
+                            _sum = _mm512_add_ps(_sum, _mm512_loadu_ps(packed_maskptr));
+                            packed_maskptr += 16;
                         }
                         _mm512_storeu_ps(score_panel, _sum);
                         score_panel += 16;
@@ -3596,14 +3589,17 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #endif // __AVX512F__
                     for (; j + 7 < max_nn; j += 8)
                     {
-                        __m256 _sum = packed_maskptr ? _mm256_loadu_ps(packed_maskptr) : _mm256_setzero_ps();
-                        if (packed_maskptr)
-                            packed_maskptr += 8;
+                        __m256 _sum = _mm256_setzero_ps();
                         const float* pK = key_panel + j;
                         for (int d = 0; d < head_dim; d++)
                         {
                             _sum = _mm256_comp_fmadd_ps(_mm256_loadu_ps(pK), _mm256_set1_ps(pQ[d]), _sum);
                             pK += NR;
+                        }
+                        if (packed_maskptr)
+                        {
+                            _sum = _mm256_add_ps(_sum, _mm256_loadu_ps(packed_maskptr));
+                            packed_maskptr += 8;
                         }
                         _mm256_storeu_ps(score_panel, _sum);
                         score_panel += 8;
@@ -3612,14 +3608,17 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #endif // __AVX__
                     for (; j + 3 < max_nn; j += 4)
                     {
-                        __m128 _sum = packed_maskptr ? _mm_loadu_ps(packed_maskptr) : _mm_setzero_ps();
-                        if (packed_maskptr)
-                            packed_maskptr += 4;
+                        __m128 _sum = _mm_setzero_ps();
                         const float* pK = key_panel + j;
                         for (int d = 0; d < head_dim; d++)
                         {
                             _sum = _mm_comp_fmadd_ps(_mm_loadu_ps(pK), _mm_set1_ps(pQ[d]), _sum);
                             pK += NR;
+                        }
+                        if (packed_maskptr)
+                        {
+                            _sum = _mm_add_ps(_sum, _mm_loadu_ps(packed_maskptr));
+                            packed_maskptr += 4;
                         }
                         _mm_storeu_ps(score_panel, _sum);
                         score_panel += 4;
@@ -3628,10 +3627,8 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 #endif // __SSE2__
                     for (; j + 1 < max_nn; j += 2)
                     {
-                        float sum0 = packed_maskptr ? packed_maskptr[0] : 0.f;
-                        float sum1 = packed_maskptr ? packed_maskptr[1] : 0.f;
-                        if (packed_maskptr)
-                            packed_maskptr += 2;
+                        float sum0 = 0.f;
+                        float sum1 = 0.f;
                         const float* pK = key_panel + j;
                         for (int d = 0; d < head_dim; d++)
                         {
@@ -3640,6 +3637,12 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                             sum1 += qv * pK[1];
                             pK += NR;
                         }
+                        if (packed_maskptr)
+                        {
+                            sum0 += packed_maskptr[0];
+                            sum1 += packed_maskptr[1];
+                            packed_maskptr += 2;
+                        }
                         score_panel[0] = sum0;
                         score_panel[1] = sum1;
                         score_panel += 2;
@@ -3647,13 +3650,15 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
                     }
                     for (; j < max_nn; j++)
                     {
-                        float sum = packed_maskptr ? *packed_maskptr++ : 0.f;
+                        float sum = 0.f;
                         const float* pK = key_panel + j;
                         for (int d = 0; d < head_dim; d++)
                         {
                             sum += pQ[d] * *pK;
                             pK += NR;
                         }
+                        if (packed_maskptr)
+                            sum += *packed_maskptr++;
                         *score_panel++ = sum;
                         block_max = std::max(block_max, sum);
                     }
@@ -3802,7 +3807,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
 
 static void sdpa_pack_kvcache_panels(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int g, int past_seqlen, int panel_begin_id, int panel_end_id)
 {
-    const int panel_width = sdpa_get_panel_width();
+    const int NR = sdpa_get_panel_width();
     const Mat key_head = cur_key.channel(g);
     const Mat value_head = cur_value.channel(g);
     Mat packed_key_head = cached_key.channel(g);
@@ -3810,11 +3815,11 @@ static void sdpa_pack_kvcache_panels(const Mat& cur_key, const Mat& cur_value, M
 
     for (int panel_id = panel_begin_id; panel_id < panel_end_id; panel_id++)
     {
-        const int panel_begin = panel_id * panel_width;
+        const int panel_begin = panel_id * NR;
         const int n_begin = std::max(past_seqlen, panel_begin);
-        const int n_end = std::min(cached_key.h, panel_begin + panel_width);
-        Mat packed_key_tile(cur_key.w * panel_width, packed_key_head.row(panel_begin), 4u);
-        Mat packed_value_tile(cur_value.w * panel_width, packed_value_head.row(panel_begin), 4u);
+        const int n_end = std::min(cached_key.h, panel_begin + NR);
+        Mat packed_key_tile(cur_key.w * NR, packed_key_head.row(panel_begin), 4u);
+        Mat packed_value_tile(cur_value.w * NR, packed_value_head.row(panel_begin), 4u);
         sdpa_pack_key_tile(key_head, packed_key_tile, n_begin - past_seqlen, n_begin - panel_begin, n_end - n_begin);
         sdpa_pack_value_tile(value_head, packed_value_tile, n_begin - past_seqlen, n_begin - panel_begin, n_end - n_begin);
     }
@@ -3822,11 +3827,11 @@ static void sdpa_pack_kvcache_panels(const Mat& cur_key, const Mat& cur_value, M
 
 static void sdpa_pack_kvcache(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int past_seqlen, const Option& opt)
 {
-    const int panel_width = sdpa_get_panel_width();
+    const int NR = sdpa_get_panel_width();
     const int num_kv_heads = cur_key.c;
-    const int first_panel = past_seqlen / panel_width;
-    const int num_panels = (past_seqlen % panel_width + cur_key.h + panel_width - 1) / panel_width;
-    if (cur_key.h < panel_width || (num_kv_heads == 1 && num_panels == 1) || opt.num_threads == 1)
+    const int first_panel = past_seqlen / NR;
+    const int num_panels = (past_seqlen % NR + cur_key.h + NR - 1) / NR;
+    if (cur_key.h < NR || (num_kv_heads == 1 && num_panels == 1) || opt.num_threads == 1)
     {
         for (int g = 0; g < num_kv_heads; g++)
         {
@@ -3865,8 +3870,7 @@ static int sdpa_prefill_packed(const Mat& query, const Mat& packed_key, const Ma
     const int num_mblocks = (query_seqlen + TILE_M - 1) / TILE_M;
     const int num_tasks = num_query_heads * num_mblocks;
     const int num_workspaces = std::min(opt.num_threads, num_tasks);
-    int TILE_N = sdpa_prefill_get_optimal_tile_n(head_dim, value_dim, key_seqlen, 4, 4, 4, attn_mask_blob.empty() ? 0 : 4, TILE_M);
-    TILE_N = std::max(NR, (TILE_N + NR - 1) / NR * NR);
+    const int TILE_N = sdpa_get_optimal_tile_n(head_dim, value_dim, key_seqlen, 4, 4, 4, attn_mask_blob.empty() ? 0 : 4, TILE_M);
     const int num_key_blocks = (key_seqlen + TILE_N - 1) / TILE_N;
 
     const int value_reuse = num_mblocks * num_query_heads_per_kv_head;
@@ -3896,18 +3900,22 @@ static int sdpa_prefill_packed(const Mat& query, const Mat& packed_key, const Ma
         sdpa_pack_computation_value(packed_value, computation_value, TILE_N, opt);
     }
 
+    // pack a private mask one key tile at a time when it saves workspace
+    const bool pack_mask_tile = attn_mask_blob.h > 1 && attn_mask_blob.c == num_query_heads && (size_t)TILE_N * num_workspaces < (size_t)key_seqlen * num_tasks;
+
     const int query_workspace_size = TILE_M * head_dim;
     const int score_workspace_size = TILE_M * TILE_N;
     const int out_workspace_size = TILE_M * value_dim;
     const int l_workspace_size = TILE_M;
+    const int mask_workspace_size = pack_mask_tile ? score_workspace_size : 0;
     const int workspace_size = query_workspace_size + score_workspace_size + out_workspace_size + l_workspace_size;
 
-    Mat workspace(workspace_size, 1, num_workspaces, 4u, opt.workspace_allocator);
+    Mat workspace(workspace_size + mask_workspace_size, 1, num_workspaces, 4u, opt.workspace_allocator);
     if (workspace.empty())
         return -100;
 
     Mat packed_mask;
-    if (!attn_mask_blob.empty())
+    if (!attn_mask_blob.empty() && !pack_mask_tile)
     {
         const int num_mask_heads = attn_mask_blob.c;
         // broadcast rows need only one full block and a possible tail
@@ -3939,7 +3947,13 @@ static int sdpa_prefill_packed(const Mat& query, const Mat& packed_key, const Ma
         const Mat packed_key_head = packed_key.channel(g);
         const Mat packed_value_head = packed_value.channel(g);
         Mat packed_mask_tile;
-        if (!packed_mask.empty())
+        float* mask_workspace = 0;
+        if (pack_mask_tile)
+        {
+            packed_mask_tile = attn_mask_blob.channel(q).row_range(i0, max_ii);
+            mask_workspace = (float*)workspace_tile + workspace_size;
+        }
+        else if (!packed_mask.empty())
         {
             Mat packed_mask_head = packed_mask.channel(packed_mask.c > 1 ? q : 0);
             const int mask_block = attn_mask_blob.h == 1 ? (max_ii == TILE_M ? 0 : packed_mask.h - 1) : task_id % num_mblocks;
@@ -3949,7 +3963,7 @@ static int sdpa_prefill_packed(const Mat& query, const Mat& packed_key, const Ma
         sdpa_pack_query(query_head, queryT, i0, max_ii, query_head.w * query_head.elempack, scale);
 
         const Mat computation_value_head = use_computation_value ? computation_value.channel(g) : Mat();
-        sdpa_attention_tile(queryT, Mat(), packed_key_head, Mat(), packed_value_head, computation_value_head, packed_mask_tile, key_seqlen, 0, scoreT, outT, lT, max_ii);
+        sdpa_attention_tile(queryT, Mat(), packed_key_head, Mat(), packed_value_head, computation_value_head, packed_mask_tile, key_seqlen, mask_workspace, scoreT, outT, lT, max_ii);
 
         Mat top_blob_head = top_blob.channel(q);
         sdpa_store_output_tile(outT, lT, top_blob_head, i0, max_ii, top_blob_head.w * top_blob_head.elempack);
@@ -3960,8 +3974,8 @@ static int sdpa_prefill_packed(const Mat& query, const Mat& packed_key, const Ma
 
 static int sdpa_prefill(const Mat& query, const Mat& key, const Mat& value, const Mat& attn_mask_blob, Mat& top_blob, float scale, const Option& opt)
 {
-    const int panel_width = sdpa_get_panel_width();
-    const int capacity = (key.h + panel_width - 1) / panel_width * panel_width;
+    const int NR = sdpa_get_panel_width();
+    const int capacity = (key.h + NR - 1) / NR * NR;
 
     Mat packed_key(key.w, capacity, key.c, 4u, 1, opt.workspace_allocator);
     if (packed_key.empty())

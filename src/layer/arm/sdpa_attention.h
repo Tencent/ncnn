@@ -71,6 +71,17 @@ static inline float sdpa_online_softmax(float* score, int n, int max_jj, float b
 #if __ARM_NEON
     float32x4_t _m_new = vdupq_n_f32(m_new);
     float32x4_t _sum = vdupq_n_f32(0.f);
+#if __aarch64__
+    for (; j + 7 < max_jj; j += 8)
+    {
+        float32x4_t _p0 = exp_ps(vsubq_f32(vld1q_f32(score + j), _m_new));
+        float32x4_t _p1 = exp_ps(vsubq_f32(vld1q_f32(score + j + 4), _m_new));
+        vst1q_f32(score + j, _p0);
+        vst1q_f32(score + j + 4, _p1);
+        _sum = vaddq_f32(_sum, _p0);
+        _sum = vaddq_f32(_sum, _p1);
+    }
+#endif // __aarch64__
     for (; j + 3 < max_jj; j += 4)
     {
         float32x4_t _p = exp_ps(vsubq_f32(vld1q_f32(score + j), _m_new));

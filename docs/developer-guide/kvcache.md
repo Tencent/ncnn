@@ -203,6 +203,7 @@ After loading the network, identify the input and output blob indices for the ca
 
 ```cpp
 #include "net.h"
+#include "layer_type.h"
 #include <vector>
 #include <string>
 
@@ -327,7 +328,7 @@ void generate_sequence()
 ```
 ### avoiding repeated cache allocation
 
-The example above remains compatible. Optimized backends keep the cache in a private layout and may reserve additional capacity even without a dedicated allocator. A long-running session can provide its own allocator to control the cache allocation lifetime and reuse policy:
+CPU backends may reserve additional capacity even without a dedicated allocator. A long-running session can provide its own allocator to control the cache allocation lifetime and reuse policy:
 
 ```cpp
 ncnn::UnlockedPoolAllocator kvcache_allocator;
@@ -338,7 +339,7 @@ ex.set_kvcache_allocator(&kvcache_allocator);
 ex.set_kvcache_max_seqlen_hint(max_context_length);
 ```
 
-Set the same allocator on every extractor belonging to the session. The session owns it, and it must outlive every cache `Mat`. The sequence-length hint controls the first reservation but is not a hard limit; the cache still grows if necessary. The hint may also be used without a dedicated allocator. Without a hint, ncnn uses a moderate initial reservation and geometric growth.
+Set the same allocator on every extractor belonging to the session. The session owns it, and it must outlive every cache `Mat`. The sequence-length hint controls the first reservation. The cache still grows if necessary. On CPU the hint also works without a dedicated allocator. Without a hint, ncnn uses a moderate initial reservation and geometric growth.
 
 The cache allocator must be a different allocator object from the blob allocator. KV cache currently supports only batch size 1.
 
@@ -377,11 +378,13 @@ Keep positions and the next attention mask consistent with this length. The next
 
 For Vulkan, use a session-owned `VkAllocator`, call `set_kvcache_vkallocator()`, and keep cache handles as `VkMat` across extractors. The cache allocator must be different from the blob allocator. Blob, workspace, staging, and cache allocators retain their usual independent lifetimes.
 
+Vulkan only reserves extra capacity and uses the sequence-length hint when a cache allocator is set. Otherwise each append allocates the new length with the blob allocator and copies the prefix.
+
 ## 6. backend implementation
 
 ### allocation and append
 
-MHA and SDPA grow linear caches in `create_or_grow_kvcache()` and copy only the valid rows. ARM manages packed K locally. x86 does the same for both K and V. Packed caches can grow in place while the allocator matches and the next complete panel fits. When reallocating or switching allocators, each backend copies all occupied panels per head, including the entire last panel even if it is only partly filled. The kernel only consumes valid lanes. Vulkan uses the same capacity policy with device-specific allocation and copy commands.
+MHA and SDPA grow linear caches in `create_or_grow_kvcache()` and copy only the valid rows. ARM manages packed K locally. x86 does the same for both K and V. Packed caches can grow in place while the allocator matches and the next complete panel fits. When reallocating or switching allocators, each backend copies all occupied panels per head, including the entire last panel even if it is only partly filled. The kernel only consumes valid lanes.
 
 On NEON, a K element at token `j` and dimension `d` occupies offset `(j / 4) * 4 * head_dim + 4 * d + j % 4` within its head. A full append interleaves four rows. A partial append fills only the new lanes in the previous panel and initializes a new tail as needed. V remains in row order. No history is repacked when the next query arrives.
 
@@ -393,9 +396,11 @@ For every key tile the kernel computes scaled scores, adds the mask and updates 
 
 Each active ARM worker reserves `TILE_M * (head_dim + TILE_N + value_dim)` floats plus allocation alignment. NEON uses one or two rows when a KV head serves that many queries and four rows otherwise. The scalar kernel uses one row. The workspace holds the scaled query, the current score tile and the output accumulator. No full query-by-key score matrix is required. The INT8 GEMM path remains separate.
 
-On x86, packed prefill and decode consume the same native panels. For a short query block, prefill counts the query rows sharing each KV head before deciding whether to repack V. A broadcast mask needs at most one full query block and one tail block during prefill. Packed decode only packs the current key tile of the mask. With a linear cache and an existing prefix, queries of up to four rows use the decode kernel directly. Single-token appends read the source row directly. Chunks shorter than a panel use the tile packers serially per head and can span two panels. Larger appends distribute panels across workers.
+On x86, packed prefill and decode consume the same native panels. For a short query block, prefill counts the query rows sharing each KV head before deciding whether to repack V. A broadcast mask needs at most one full query block and one tail block during prefill. For a separate mask per query head, prefill packs one key tile at a time when this saves workspace. Packed decode only packs the current key tile of the mask.
 
-ARM and x86 linear caches skip OpenMP for appends of fewer than four tokens or a single KV head. ARM also does this for packed K. Both backends run a single decode task directly. For parallel work, both OpenMP and SimpleOMP use `opt.num_threads`. Tiled attention allocates `min(opt.num_threads, num_tasks)` workspaces. When the tasks fit within the thread count, each task uses its own slot. Otherwise, each thread reuses its slot across tasks.
+With a linear cache and an existing prefix, queries of up to four rows use the decode kernel directly. With an existing packed prefix on x86-64, AVX and AVX-512 also use decode for two to four rows when the query heads sharing a KV head fill whole vectors. Single-token appends read the source row directly. Chunks shorter than a panel use the tile packers serially per head and can span two panels. Larger appends distribute panels across workers.
+
+ARM and x86 linear caches skip OpenMP for appends of fewer than four tokens or a single KV head. ARM also does this for packed K. Both backends run a single decode task directly. For parallel work, both OpenMP and SimpleOMP use `opt.num_threads`. Tiled attention allocates `min(opt.num_threads, num_tasks)` workspaces. The reference SDPA layer uses one task per query head. When the tasks fit within the thread count, each task uses its own slot. Otherwise, each thread reuses its slot across tasks.
 
 ### regression tests
 

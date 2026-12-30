@@ -73,15 +73,15 @@ int SDPA_x86::create_pipeline(const Option& _opt)
 
         pd.set(0, scale);               // alpha
         pd.set(1, 1.f / scale);         // beta
-        pd.set(2, 0);                   // transA (Q: Seq x Embed)
-        pd.set(3, 1);                   // transB (K: Seq x Embed -> K^T: Embed x Seq) => Q * K^T
+        pd.set(2, 0);                   // transA
+        pd.set(3, 1);                   // transB
         pd.set(4, 0);                   // constantA
         pd.set(5, 0);                   // constantB
-        pd.set(6, attn_mask ? 0 : 1);   // constantC (if mask exists, use it)
+        pd.set(6, attn_mask ? 0 : 1);   // constantC
         pd.set(7, 0);                   // M
         pd.set(8, 0);                   // N
         pd.set(9, 0);                   // K
-        pd.set(10, attn_mask ? 3 : -1); // constant_broadcast_type_C (MxN)
+        pd.set(10, attn_mask ? 3 : -1); // constant_broadcast_type_C
         pd.set(11, 0);                  // output_N1M
         pd.set(12, 1);                  // output_elempack
         pd.set(13, 1);                  // output_elemtype = fp32
@@ -99,11 +99,11 @@ int SDPA_x86::create_pipeline(const Option& _opt)
         ncnn::ParamDict pd;
         pd.set(0, 1.f); // alpha
         pd.set(1, 1.f); // beta
-        pd.set(2, 0);   // transA (Attn: Seq x Seq)
-        pd.set(3, 0);   // transB (V: Seq x Embed) => Attn * V
+        pd.set(2, 0);   // transA
+        pd.set(3, 0);   // transB
         pd.set(4, 0);   // constantA
         pd.set(5, 0);   // constantB
-        pd.set(6, 1);   // constantC (None)
+        pd.set(6, 1);   // constantC
         pd.set(7, 0);   // M
         pd.set(8, 0);   // N
         pd.set(9, 0);   // K
@@ -265,14 +265,14 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
     const Mat& key = kv_cache ? top_blobs[1] : cur_key;
     const Mat& value = kv_cache ? top_blobs[2] : cur_value;
 
+    // a uniform offset across keys cancels in softmax
+    if (attn_mask_blob.w == 1 || (attn_mask_blob.dims == 1 && attn_mask_blob.w != dst_seqlen))
+        attn_mask_blob.release();
+
 #if NCNN_INT8
     if (int8_scale_term)
         return forward_int8(query, key, value, attn_mask_blob, top_blob, opt);
 #endif
-
-    // a uniform offset across keys cancels in softmax
-    if (attn_mask_blob.w == 1 || (attn_mask_blob.dims == 1 && attn_mask_blob.w != dst_seqlen))
-        attn_mask_blob.release();
 
     const float _scale = scale == 0.f ? 1.f / sqrtf(embed_dim) : scale;
 
@@ -327,15 +327,15 @@ int SDPA_x86::forward_int8(const Mat& query, const Mat& key, const Mat& value, c
 
         pd.set(0, _scale);              // alpha
         pd.set(1, 1.f / _scale);        // beta
-        pd.set(2, 0);                   // transA (Q: Seq x Embed)
-        pd.set(3, 1);                   // transB (K: Seq x Embed -> K^T: Embed x Seq) => Q * K^T
+        pd.set(2, 0);                   // transA
+        pd.set(3, 1);                   // transB
         pd.set(4, 0);                   // constantA
         pd.set(5, 0);                   // constantB
-        pd.set(6, attn_mask ? 0 : 1);   // constantC (if mask exists, use it)
+        pd.set(6, attn_mask ? 0 : 1);   // constantC
         pd.set(7, 0);                   // M
         pd.set(8, 0);                   // N
         pd.set(9, 0);                   // K
-        pd.set(10, attn_mask ? 3 : -1); // constant_broadcast_type_C (MxN)
+        pd.set(10, attn_mask ? 3 : -1); // constant_broadcast_type_C
         pd.set(11, 0);                  // output_N1M
         pd.set(12, 1);                  // output_elempack
         pd.set(13, 1);                  // output_elemtype = fp32
@@ -356,7 +356,7 @@ int SDPA_x86::forward_int8(const Mat& query, const Mat& key, const Mat& value, c
         qk_bottom_blobs.push_back(query.channel(i));
         qk_bottom_blobs.push_back(key.channel(i / num_heads_per_group));
 
-        if (attn_mask)
+        if (!attn_mask_blob.empty())
         {
             // select the mask for this head
             Mat maskm = attn_mask_blob;
