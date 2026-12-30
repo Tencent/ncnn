@@ -106,6 +106,14 @@ _RVV_FLOAT16_LOG_OP(8, 2)
 #define c_cephes_exp_p4 1.6666665459E-1
 #define c_cephes_exp_p5 5.0000001201E-1
 
+#if __riscv_xtheadvector
+#define _NCNN_VFCVT_X_F_FP16_RNE(LMUL, x, vl)  __riscv_vfcvt_x_f_v_i16m##LMUL((x), (vl))
+#define _NCNN_VFCVT_RTZ_XU_F_FP16(LMUL, x, vl) __riscv_vfcvt_xu_f_v_u16m##LMUL((x), (vl))
+#else
+#define _NCNN_VFCVT_X_F_FP16_RNE(LMUL, x, vl)  __riscv_vfcvt_x_f_v_i16m##LMUL##_rm((x), __RISCV_FRM_RNE, (vl))
+#define _NCNN_VFCVT_RTZ_XU_F_FP16(LMUL, x, vl) __riscv_vfcvt_rtz_xu_f_v_u16m##LMUL((x), (vl))
+#endif
+
 #define _RVV_FLOAT16_EXP_OP(LMUL, MLEN)                                                                                   \
     static inline vfloat16m##LMUL##_t exp_ps(vfloat16m##LMUL##_t x, size_t vl)                                            \
     {                                                                                                                     \
@@ -118,7 +126,7 @@ _RVV_FLOAT16_LOG_OP(8, 2)
         fx = __riscv_vfmacc_vf_f16m##LMUL(__riscv_vfmv_v_f_f16m##LMUL((__fp16)0.5f, vl), (__fp16)c_cephes_LOG2EF, x, vl); \
                                                                                                                           \
         /* perform a floorf */                                                                                            \
-        tmp = __riscv_vfcvt_f_x_v_f16m##LMUL(__riscv_vfcvt_x_f_v_i16m##LMUL(fx, vl), vl);                                 \
+        tmp = __riscv_vfcvt_f_x_v_f16m##LMUL(_NCNN_VFCVT_X_F_FP16_RNE(LMUL, fx, vl), vl);                                 \
                                                                                                                           \
         /* if greater, substract 1 */                                                                                     \
         vbool##MLEN##_t mask = __riscv_vmfgt_vv_f16m##LMUL##_b##MLEN(tmp, fx, vl);                                        \
@@ -147,7 +155,7 @@ _RVV_FLOAT16_LOG_OP(8, 2)
         y = __riscv_vfadd_vf_f16m##LMUL(y, (__fp16)1.f, vl);                                                              \
                                                                                                                           \
         /* build 2^n */                                                                                                   \
-        vint16m##LMUL##_t mm = __riscv_vfcvt_x_f_v_i16m##LMUL(fx, vl);                                                    \
+        vint16m##LMUL##_t mm = _NCNN_VFCVT_X_F_FP16_RNE(LMUL, fx, vl);                                                    \
         mm = __riscv_vadd_vx_i16m##LMUL(mm, 0xf, vl);                                                                     \
         mm = __riscv_vsll_vx_i16m##LMUL(mm, 10, vl);                                                                      \
         vfloat16m##LMUL##_t pow2n = __riscv_vreinterpret_v_i16m##LMUL##_f16m##LMUL(mm);                                   \
@@ -188,7 +196,7 @@ _RVV_FLOAT16_EXP_OP(8, 2)
         y = __riscv_vfmul_vf_f16m##LMUL(x, (__fp16)c_cephes_FOPI, vl);                                                                                      \
                                                                                                                                                             \
         /* store the integer part of y in mm0 */                                                                                                            \
-        emm2 = __riscv_vfcvt_xu_f_v_u16m##LMUL(y, vl);                                                                                                      \
+        emm2 = _NCNN_VFCVT_RTZ_XU_F_FP16(LMUL, y, vl);                                                                                                      \
         /* j=(j+1) & (~1) (see the cephes sources) */                                                                                                       \
         emm2 = __riscv_vadd_vx_u16m##LMUL(emm2, 1, vl);                                                                                                     \
         emm2 = __riscv_vand_vx_u16m##LMUL(emm2, ~1, vl);                                                                                                    \
@@ -492,7 +500,7 @@ _RVV_FLOAT16_FMOD_OP(8, 2)
     {                                                                                                               \
         vfloat16m##LMUL##_t absx = __riscv_vfsgnjx_vv_f16m##LMUL(x, x, vl);                                         \
         vfloat16m##LMUL##_t half = __riscv_vfmv_v_f_f16m##LMUL((__fp16)0.5f, vl);                                   \
-        vint16m##LMUL##_t xi = __riscv_vfcvt_x_f_v_i16m##LMUL(absx, vl);                                            \
+        vint16m##LMUL##_t xi = _NCNN_VFCVT_X_F_FP16_RNE(LMUL, absx, vl);                                            \
         vfloat16m##LMUL##_t xf = __riscv_vfcvt_f_x_v_f16m##LMUL(xi, vl);                                            \
         vfloat16m##LMUL##_t diff = __riscv_vfsub_vv_f16m##LMUL(absx, xf, vl);                                       \
         vbool##MLEN##_t diff_gt_half = __riscv_vmfgt_vv_f16m##LMUL##_b##MLEN(diff, half, vl);                       \
@@ -652,7 +660,7 @@ _RVV_FLOAT16_ATANH_OP(8, 2)
 #define _RVV_FLOAT16_FLOOR_OP(LMUL, MLEN)                                               \
     static inline vfloat16m##LMUL##_t floor_ps(vfloat16m##LMUL##_t x, size_t vl)        \
     {                                                                                   \
-        vint16m##LMUL##_t xi = __riscv_vfcvt_x_f_v_i16m##LMUL(x, vl);                   \
+        vint16m##LMUL##_t xi = _NCNN_VFCVT_X_F_FP16_RNE(LMUL, x, vl);                   \
         vfloat16m##LMUL##_t xf = __riscv_vfcvt_f_x_v_f16m##LMUL(xi, vl);                \
         vbool##MLEN##_t need_adjust = __riscv_vmfgt_vv_f16m##LMUL##_b##MLEN(xf, x, vl); \
         vfloat16m##LMUL##_t one = __riscv_vfmv_v_f_f16m##LMUL((__fp16)1.f, vl);         \
