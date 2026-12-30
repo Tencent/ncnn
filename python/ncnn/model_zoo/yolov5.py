@@ -307,10 +307,10 @@ class YoloV5s:
                 x = np.concatenate(
                     (box[i], x[i, j + 5, None], j[:, None].astype(np.float32)), axis=1
                 )
-            else:  # best class only
-                conf, j = x[:, 5:].max(1, keepdim=True)
-                x = np.concatenate((box, conf, j.float()), axis=1)[
-                    conf.view(-1) > conf_thres
+            else:  # single class
+                conf = x[:, 5:6]
+                x = np.concatenate((box, conf, np.zeros_like(conf)), axis=1)[
+                    conf[:, 0] > conf_thres
                 ]
 
             # Filter by class
