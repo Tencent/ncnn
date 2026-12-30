@@ -394,7 +394,11 @@ The ARM kernel groups query rows belonging to one KV head. During prefill, a til
 
 For every key tile the kernel computes scaled scores, adds the mask and updates the running maximum `m`. It rescales the old exponential sum and weighted output by `exp(old_m - m)`, adds the current tile contributions and normalizes once after the last tile. All three running quantities use FP32. FP16 storage yields FP16 output. FP32 and BF16 storage yield FP32 output.
 
-Each active ARM worker reserves `TILE_M * (head_dim + TILE_N + value_dim)` floats plus allocation alignment. NEON uses one or two rows when a KV head serves that many queries and four rows otherwise. The scalar kernel uses one row. The workspace holds the scaled query, the current score tile and the output accumulator. No full query-by-key score matrix is required. The INT8 GEMM path remains separate.
+With FP32 arithmetic, each active ARM worker reserves `TILE_M * (head_dim + TILE_N + value_dim)` floats plus allocation alignment. NEON uses one or two rows when a KV head serves that many queries and four rows otherwise. The scalar kernel uses one row. The workspace holds the scaled query, the current score tile and the output accumulator.
+
+On AArch64 with FP16 vector arithmetic, enabling both `use_fp16_storage` and `use_fp16_arithmetic` selects eight-row tiles for queries of at least eight tokens. QK and PV use FP16 multiply-adds in groups of up to 32 terms. Partial sums, mask addition, softmax and the merge across key tiles use FP32. Each tile uses its own maximum before converting the exponentials to FP16. If a QK or PV partial sum overflows, the kernel repeats those query rows with FP32 accumulation. Shorter queries and tails of up to four rows keep FP32 arithmetic. Set `use_fp16_arithmetic` to false to keep FP32 accumulation throughout when dot products are sensitive to rounding.
+
+The eight-row kernel needs `4 * head_dim + 12 * TILE_N + 8 * value_dim` floats per active worker, including the FP16 query and probability buffers. Both paths avoid allocating the full query-by-key score matrix. The INT8 GEMM path remains separate.
 
 On x86, packed prefill and decode consume the same native panels. For a short query block, prefill counts the query rows sharing each KV head before deciding whether to repack V. A broadcast mask needs at most one full query block and one tail block during prefill. For a separate mask per query head, prefill packs one key tile at a time when this saves workspace. Packed decode only packs the current key tile of the mask.
 

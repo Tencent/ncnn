@@ -1751,32 +1751,12 @@ static void sdpa_attention_tile_4_fp16s(const float* qT, const Mat& key_head, co
     }
 }
 
-static inline void sdpa_attention_tile_fp16s(const Mat& query, const Mat& key_head, const Mat& value_head, const Mat& attn_mask_blob, Mat& top_blob, float scale, bool packed_key, int q0, int i, int max_ii, int TILE_N, float* qbuf)
+static void sdpa_attention_tile_fp16s(const __fp16** qptrs, const Mat& key_head, const Mat& value_head, const __fp16** maskptrs, __fp16* const* outptrs, float scale, bool packed_key, int TILE_N, int max_ii, float* qbuf)
 {
-    const int head_dim = query.w;
+    const int head_dim = key_head.w;
     const int TILE_M = max_ii <= 2 ? max_ii : 4;
     float* score = qbuf + TILE_M * head_dim;
     float* out = score + TILE_M * TILE_N;
-
-    // prefill shares kv across tokens, decode shares kv across query heads
-    const __fp16* qptrs[4];
-    const __fp16* maskptrs[4];
-    __fp16* outptrs[4];
-    for (int ii = 0; ii < max_ii; ii++)
-    {
-        const int q = q0 + (i + ii) / query.h;
-        const int y = (i + ii) % query.h;
-        qptrs[ii] = query.channel(q).row<const __fp16>(y);
-        outptrs[ii] = top_blob.channel(q).row<__fp16>(y);
-
-        maskptrs[ii] = 0;
-        if (!attn_mask_blob.empty())
-        {
-            const int mask_q = attn_mask_blob.c == 1 ? 0 : q;
-            const int mask_y = attn_mask_blob.h == 1 ? 0 : y;
-            maskptrs[ii] = attn_mask_blob.channel(mask_q).row<const __fp16>(mask_y);
-        }
-    }
 
     if (max_ii <= 2)
     {
@@ -1861,4 +1841,46 @@ static inline void sdpa_attention_tile_fp16s(const Mat& query, const Mat& key_he
     }
 
     sdpa_attention_tile_4_fp16s(qbuf, key_head, value_head, maskptrs, outptrs, TILE_N, score, out, packed_key, max_ii);
+}
+
+static inline void sdpa_attention_tile_fp16(const Mat& query, const Mat& key_head, const Mat& value_head, const Mat& attn_mask_blob, Mat& top_blob, float scale, bool packed_key, int q0, int i, int max_ii, int TILE_N, float* qbuf)
+{
+    // prefill shares kv across tokens, decode shares kv across query heads
+    const __fp16* qptrs[8];
+    const __fp16* maskptrs[8];
+    __fp16* outptrs[8];
+    for (int ii = 0; ii < max_ii; ii++)
+    {
+        const int q = q0 + (i + ii) / query.h;
+        const int y = (i + ii) % query.h;
+        qptrs[ii] = query.channel(q).row<const __fp16>(y);
+        outptrs[ii] = top_blob.channel(q).row<__fp16>(y);
+
+        maskptrs[ii] = 0;
+        if (!attn_mask_blob.empty())
+        {
+            const int mask_q = attn_mask_blob.c == 1 ? 0 : q;
+            const int mask_y = attn_mask_blob.h == 1 ? 0 : y;
+            maskptrs[ii] = attn_mask_blob.channel(mask_q).row<const __fp16>(mask_y);
+        }
+    }
+
+#if __aarch64__
+    if (max_ii > 4)
+    {
+        for (int ii = max_ii; ii < 8; ii++)
+        {
+            qptrs[ii] = qptrs[0];
+            maskptrs[ii] = maskptrs[0];
+        }
+
+        if (sdpa_attention_tile_8_fp16sa(qptrs, key_head, value_head, maskptrs, outptrs, scale, packed_key, TILE_N, max_ii, qbuf))
+            return;
+    }
+#endif // __aarch64__
+
+    for (int ii = 0; ii < max_ii; ii += 4)
+    {
+        sdpa_attention_tile_fp16s(qptrs + ii, key_head, value_head, maskptrs + ii, outptrs + ii, scale, packed_key, TILE_N, std::min(max_ii - ii, 4), qbuf);
+    }
 }

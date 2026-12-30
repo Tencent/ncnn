@@ -1,7 +1,7 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-// process up to four query rows sharing one kv head
+// process query rows sharing one kv head
 // keep the running maximum, sum and output in fp32 across key tiles
 
 #if __ARM_NEON

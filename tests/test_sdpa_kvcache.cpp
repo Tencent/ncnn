@@ -194,7 +194,7 @@ static int test_sdpa_kvcache(const ncnn::Mat& query, const ncnn::Mat& key, const
 
     if (ret != 0)
     {
-        fprintf(stderr, "test_sdpa_kvcache failed q=(%d %d %d) k=(%d %d %d) v=(%d %d %d) mask=(%d %d %d) int8_scale_term=%d bf16=%d fp16=%d packing=%d\n", query.w, query.h, query.c, key.w, key.h, key.c, value.w, value.h, value.c, attn_mask.w, attn_mask.h, attn_mask.c, int8_scale_term, opt.use_bf16_storage, opt.use_fp16_storage, opt.use_packing_layout);
+        fprintf(stderr, "test_sdpa_kvcache failed q=(%d %d %d) k=(%d %d %d) v=(%d %d %d) mask=(%d %d %d) int8_scale_term=%d bf16=%d fp16=%d fp16a=%d packing=%d\n", query.w, query.h, query.c, key.w, key.h, key.c, value.w, value.h, value.c, attn_mask.w, attn_mask.h, attn_mask.c, int8_scale_term, opt.use_bf16_storage, opt.use_fp16_storage, opt.use_fp16_arithmetic, opt.use_packing_layout);
     }
 
     return ret;
@@ -329,6 +329,57 @@ static int test_sdpa_mask(ncnn::Option opt)
     return 0;
 }
 
+static int test_sdpa_fp16(ncnn::Option opt)
+{
+    // the maximum moves to a later key tile
+    const ncnn::Mat q = RandomMat(128, 257, 1);
+    const ncnn::Mat k = RandomMat(128, 257, 1);
+    const ncnn::Mat v = RandomMat(128, 257, 1);
+    ncnn::Mat mask = RandomMat(257);
+    mask.range(0, 128).fill(-10000.f);
+
+    // the dot product and unnormalized output both exceed the fp16 range
+    ncnn::Mat q2(64, 33, 1);
+    ncnn::Mat k2(64, 129, 1);
+    ncnn::Mat v2(64, 129, 1);
+    q2.fill(32.f);
+    q2.row_range(0, 1).fill(2048.f);
+    k2.fill(1.5f);
+    k2.row_range(64, 65).fill(2.f);
+    v2.fill(1024.f);
+    v2.row_range(64, 65).fill(2048.f);
+
+    // small probabilities in later key tiles still contribute to the output
+    ncnn::Mat q3(8, 8, 1);
+    ncnn::Mat k3(8, 2049, 1);
+    ncnn::Mat v3(8, 2049, 1);
+    q3.fill(1.f);
+    k3.fill(1.f);
+    k3.row_range(0, 1).fill(6.f);
+    v3.fill(64.f);
+    v3.row_range(0, 1).fill(0.f);
+
+    for (int packing = 0; packing < 2; packing++)
+    {
+        opt.use_packing_layout = packing;
+        for (int fp16a = 0; fp16a < 2; fp16a++)
+        {
+            opt.use_fp16_arithmetic = fp16a;
+            opt.num_threads = 1;
+            if (test_sdpa_kvcache(q2, k2, v2, ncnn::Mat(), 0, opt)
+                    || test_sdpa_kvcache(q3, k3, v3, ncnn::Mat(), 0, opt))
+                return -1;
+
+            opt.num_threads = 4;
+            if (test_sdpa_kvcache(q, k, v, mask, 0, opt)
+                    || test_sdpa_kvcache(RandomMat(65, 21, 3), RandomMat(65, 513, 1), RandomMat(67, 513, 1), RandomMat(513, 21, 3), 0, opt))
+                return -1;
+        }
+    }
+
+    return 0;
+}
+
 int main()
 {
     SRAND(7767517);
@@ -360,5 +411,5 @@ int main()
 #endif // NCNN_BF16
 
     opt.use_fp16_storage = true;
-    return test_sdpa_0(opt) || test_sdpa_gqa(opt) || test_sdpa_mask(opt);
+    return test_sdpa_0(opt) || test_sdpa_gqa(opt) || test_sdpa_mask(opt) || test_sdpa_fp16(opt);
 }
