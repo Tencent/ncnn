@@ -28,29 +28,31 @@ def test():
 
     a0, a1, a2 = net(x, y, z, w)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z, w))
-    mod.save("test_torch_cat.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_torch_cat.pt inputshape=[1,3,16],[1,2,16],[1,5,9,11],[1,5,9,3]")
 
-    # pnnx inference
-    import test_torch_cat_pnnx
-    b0, b1, b2 = test_torch_cat_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z, w))
+        mod.save("test_torch_cat.pt")
 
-    if not (torch.equal(a0, b0) and torch.equal(a1, b1) and torch.equal(a2, b2)):
-        return False
+        # torchscript to pnnx
+        os.system("../src/pnnx test_torch_cat.pt inputshape=[1,3,16],[1,2,16],[1,5,9,11],[1,5,9,3]")
+
+        # pnnx inference
+        import test_torch_cat_pnnx
+        b0, b1, b2 = test_torch_cat_pnnx.test_inference()
+
+        if not (torch.equal(a0, b0) and torch.equal(a1, b1) and torch.equal(a2, b2)):
+            return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, y, z, w))
     torch.export.save(ep, "test_torch_cat_export.pt2")
 
-    # exported program to pnnx
+    # pt2 to pnnx
     os.system("../src/pnnx test_torch_cat_export.pt2 fp16=0")
 
     # pnnx inference

@@ -3446,7 +3446,7 @@ static void gemm_transB_packed_tile(const Mat& AT_tile, const Mat& BT_tile, cons
 
             outptr += 16;
         }
-#else  // __AVX512F__
+#else // __AVX512F__
         for (; jj + 11 < max_jj; jj += 12)
         {
             __m128 _sum0;
@@ -3485,6 +3485,7 @@ static void gemm_transB_packed_tile(const Mat& AT_tile, const Mat& BT_tile, cons
 
             const float* pA = pAT;
             int kk = 0;
+#if defined(__x86_64__) || defined(_M_X64)
             __m128 _sum00 = _mm_setzero_ps();
             __m128 _sum01 = _mm_setzero_ps();
             __m128 _sum02 = _mm_setzero_ps();
@@ -3547,6 +3548,7 @@ static void gemm_transB_packed_tile(const Mat& AT_tile, const Mat& BT_tile, cons
             _sum0 = _mm_add_ps(_sum0, _sum00);
             _sum1 = _mm_add_ps(_sum1, _sum10);
             _sum2 = _mm_add_ps(_sum2, _sum20);
+#endif // defined(__x86_64__) || defined(_M_X64)
             for (; kk < max_kk; kk += 1)
             {
                 __m128 _pB0 = _mm_load_ps(pB);
@@ -3615,6 +3617,7 @@ static void gemm_transB_packed_tile(const Mat& AT_tile, const Mat& BT_tile, cons
 
             const float* pA = pAT;
             int kk = 0;
+#if defined(__x86_64__) || defined(_M_X64)
             __m128 _sum00 = _mm_setzero_ps();
             __m128 _sum01 = _mm_setzero_ps();
             __m128 _sum02 = _mm_setzero_ps();
@@ -3661,6 +3664,7 @@ static void gemm_transB_packed_tile(const Mat& AT_tile, const Mat& BT_tile, cons
             _sum10 = _mm_add_ps(_sum10, _sum12);
             _sum0 = _mm_add_ps(_sum0, _sum00);
             _sum1 = _mm_add_ps(_sum1, _sum10);
+#endif // defined(__x86_64__) || defined(_M_X64)
             for (; kk < max_kk; kk += 1)
             {
                 __m128 _pB0 = _mm_load_ps(pB);

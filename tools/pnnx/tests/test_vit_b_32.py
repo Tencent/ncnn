@@ -18,42 +18,46 @@ def test():
 
     a = net(x)
 
-    # export torchscript
-    if version.parse(torch.__version__) >= version.parse('1.12.0'):
-        mod = torch.jit.trace(net, x, check_trace=False)
-    else:
-        mod = torch.jit.trace(net, x)
-    mod.save("test_vit_b_32.pt")
-
-    # torchscript to pnnx
     import os
-    if version.parse(torch.__version__) >= version.parse('2.0'):
-        os.system("../src/pnnx test_vit_b_32.pt")
-    else:
-        os.system("../src/pnnx test_vit_b_32.pt inputshape=[1,3,224,224]")
 
-    # pnnx inference
-    import test_vit_b_32_pnnx
-    b = test_vit_b_32_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        if version.parse(torch.__version__) >= version.parse('1.12.0'):
+            mod = torch.jit.trace(net, x, check_trace=False)
+        else:
+            mod = torch.jit.trace(net, x)
+        mod.save("test_vit_b_32.pt")
 
-    if not (torch.allclose(a, b, 1e-4, 1e-4)):
-        return False
+        # torchscript to pnnx
+        if version.parse(torch.__version__) >= version.parse('2.0'):
+            os.system("../src/pnnx test_vit_b_32.pt")
+        else:
+            os.system("../src/pnnx test_vit_b_32.pt inputshape=[1,3,224,224]")
+
+        # pnnx inference
+        import test_vit_b_32_pnnx
+        b = test_vit_b_32_pnnx.test_inference()
+
+        if a.shape != b.shape:
+            return False
+        if not torch.allclose(a, b, 1e-4, 1e-4):
+            return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x,))
     torch.export.save(ep, "test_vit_b_32_export.pt2")
 
-    # exported program to pnnx
+    # pt2 to pnnx
     os.system("../src/pnnx test_vit_b_32_export.pt2 fp16=0")
 
     # pnnx inference
     import test_vit_b_32_export_pnnx
     b = test_vit_b_32_export_pnnx.test_inference()
 
-    return torch.allclose(a, b, 1e-4, 1e-4)
+    return a.shape == b.shape and torch.allclose(a, b, 1e-4, 1e-4)
 
 if __name__ == "__main__":
     if test():

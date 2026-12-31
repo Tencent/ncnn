@@ -1069,7 +1069,9 @@ def run_case(binary, model, mode, frontend, dtype=torch.float32, dynamic=False,
 def test():
     torch.set_num_threads(1)
     binary = str(Path(os.environ.get('PNNX_BIN', '../src/pnnx')).resolve())
-    frontends = ['torchscript']
+    frontends = []
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        frontends.append('torchscript')
     if version.parse(torch.__version__) >= version.parse('2.11'):
         frontends.append('pt2')
     failures = []
@@ -1082,7 +1084,8 @@ def test():
     with context as work:
         os.chdir(work)
         try:
-            check_dynamic_copy(binary)
+            if 'torchscript' in frontends:
+                check_dynamic_copy(binary)
             for frontend in frontends:
                 for mode, model, inputs, metadata_ops in conditional_alias_cases():
                     label = frontend + '/' + mode
@@ -1154,7 +1157,9 @@ def test():
                     except Exception as error:
                         failures.append(label)
                         print('FAIL', label, error)
-            for frontend in ['torchscript_script'] + (['pt2'] if 'pt2' in frontends else []):
+            for frontend in frontends:
+                if frontend == 'torchscript':
+                    frontend = 'torchscript_script'
                 for mode, model in [('containers', NestedContainers()), ('containers_unpack', UnpackedContainers())]:
                     label = frontend + '/' + mode
                     try:
@@ -1164,21 +1169,24 @@ def test():
                     except Exception as error:
                         failures.append(label)
                         print('FAIL', label, error)
-            label = 'torchscript_script/reject/dynamic_permutation'
-            try:
-                run_case(binary, DynamicPermutation(), 'dynamic_permutation', 'torchscript_script',
-                         dynamic=True, rejection='constant valid permutation for mutation writeback')
-                print('PASS', label)
-            except Exception as error:
-                failures.append(label)
-                print('FAIL', label, error)
-            run_case(binary, NestedUnpack(), 'nested_unpack', 'torchscript_script',
-                     inputs=(torch.arange(9).reshape(3, 3).float(),))
-            run_case(binary, SharedShape(), 'shared_shape', 'torchscript_script',
-                     inputs=(torch.arange(16).reshape(4, 4).float(),))
-            run_case(binary, DynamicSlice(), 'dynamic_slice', 'torchscript_script', dynamic=True,
-                     rejection='constant dimension for mutation writeback')
-            for frontend in ['torchscript', 'torchscript_script'] + (['pt2'] if 'pt2' in frontends else []):
+            if 'torchscript' in frontends:
+                label = 'torchscript_script/reject/dynamic_permutation'
+                try:
+                    run_case(binary, DynamicPermutation(), 'dynamic_permutation', 'torchscript_script',
+                             dynamic=True, rejection='constant valid permutation for mutation writeback')
+                    print('PASS', label)
+                except Exception as error:
+                    failures.append(label)
+                    print('FAIL', label, error)
+                run_case(binary, NestedUnpack(), 'nested_unpack', 'torchscript_script',
+                         inputs=(torch.arange(9).reshape(3, 3).float(),))
+                run_case(binary, SharedShape(), 'shared_shape', 'torchscript_script',
+                         inputs=(torch.arange(16).reshape(4, 4).float(),))
+                run_case(binary, DynamicSlice(), 'dynamic_slice', 'torchscript_script', dynamic=True,
+                         rejection='constant dimension for mutation writeback')
+            if 'torchscript' in frontends:
+                frontends.insert(1, 'torchscript_script')
+            for frontend in frontends:
                 for mode, model, inputs, metadata_ops in module_dropout_cases():
                     label = frontend + '/' + mode
                     try:
@@ -1200,20 +1208,20 @@ def test():
                     except Exception as error:
                         failures.append(label)
                         print('FAIL', label, error)
-            # Tracing can omit resize_ entirely; scripting retains all of
-            # these storage mutations for the rejection check.
-            for operation in ('resize', 'resize_as', 'set', 'as_strided'):
-                run_case(binary, StorageMutation(operation), 'storage_' + operation, 'torchscript_script',
-                         rejection='changes tensor metadata or storage')
-            run_case(binary, IndexedContainer(), 'indexed_container', 'torchscript_script')
-            for mode in ('reshape', 'flatten', 'split'):
-                run_case(binary, UntrackedView(mode), 'untracked_' + mode, 'torchscript',
+            if 'torchscript' in frontends:
+                # use scripting to preserve resize_ and other storage mutations
+                for operation in ('resize', 'resize_as', 'set', 'as_strided'):
+                    run_case(binary, StorageMutation(operation), 'storage_' + operation, 'torchscript_script',
+                             rejection='changes tensor metadata or storage')
+                run_case(binary, IndexedContainer(), 'indexed_container', 'torchscript_script')
+                for mode in ('reshape', 'flatten', 'split'):
+                    run_case(binary, UntrackedView(mode), 'untracked_' + mode, 'torchscript',
+                             rejection='unsupported observable alias')
+                    run_case(binary, UntrackedView(mode, False), 'local_' + mode, 'torchscript')
+                run_case(binary, UntrackedContainer(), 'untracked_container', 'torchscript_script',
                          rejection='unsupported observable alias')
-                run_case(binary, UntrackedView(mode, False), 'local_' + mode, 'torchscript')
-            run_case(binary, UntrackedContainer(), 'untracked_container', 'torchscript_script',
-                     rejection='unsupported observable alias')
-            if version.parse(torch.__version__) >= version.parse('1.12'):
-                run_case(binary, FunctionalCopy(), 'functional_copy', 'torchscript')
+                if version.parse(torch.__version__) >= version.parse('1.12'):
+                    run_case(binary, FunctionalCopy(), 'functional_copy', 'torchscript')
             if 'pt2' in frontends:
                 for mode, message in [('input', 'mutable'), ('detach', 'external tensor'),
                                       ('as_strided', 'as_strided')]:

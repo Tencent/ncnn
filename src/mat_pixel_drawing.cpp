@@ -984,7 +984,7 @@ static inline bool distance_lessthan(int x, int y, int x0, int y0, int x1, int y
     float dx = x - px;
     float dy = y - py;
     float p = dx * dx + dy * dy;
-    return p < t;
+    return t > 0.f && p < t * t;
 }
 
 void draw_line_c1(unsigned char* pixels, int w, int h, int x0, int y0, int x1, int y1, unsigned int color, int thickness)

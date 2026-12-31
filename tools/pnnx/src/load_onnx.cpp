@@ -16,6 +16,7 @@
 #include <onnxruntime_c_api.h>
 
 #include "ir.h"
+#include "utils.h"
 
 #include "pass_onnx/canonicalize.h"
 #include "pass_onnx/dead_code_elimination.h"
@@ -670,11 +671,21 @@ int load_onnx(const std::string& onnxpath, Graph& pnnx_graph,
         FILE* fp = fopen(onnx_extdata_path.c_str(), "rb");
         if (fp)
         {
-            fseek(fp, 0, SEEK_END);
-            size_t len = ftell(fp);
-            rewind(fp);
+            size_t len = 0;
+            if (!get_remaining_file_size(fp, len) || len > external_data.max_size())
+            {
+                fprintf(stderr, "invalid external data size %s\n", onnx_extdata_path.c_str());
+                fclose(fp);
+                return -1;
+            }
+
             external_data.resize(len);
-            fread(external_data.data(), 1, len, fp);
+            if (len > 0 && fread(external_data.data(), 1, len, fp) != len)
+            {
+                fprintf(stderr, "read external data %s failed\n", onnx_extdata_path.c_str());
+                fclose(fp);
+                return -1;
+            }
             fclose(fp);
         }
     }

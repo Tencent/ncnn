@@ -155,6 +155,21 @@ void main()
 |afpvec2|vec2|f16vec2|
 |afpvec4|vec4|f16vec4|
 
+### 融合乘加
+
+`afp_fma(a, b, c)` 计算 `a * b + c`。三个参数应使用相同的算术类型（`afp`、`afpvec2` 或 `afpvec4`）。
+
+该宏根据算术精度选择 `VK_KHR_shader_fma` 的对应特性。fp16 运算检查 `ncnn_shaderFmaFloat16`，fp32 运算检查 `ncnn_shaderFmaFloat32`。两种 bf16 存储模式都使用 fp32 运算。
+
+启用对应特性时，该宏展开为 `fma(a, b, c)`，否则展开为 `((a) * (b) + (c))`。两种写法的舍入结果可能不同。
+
+```c
+afpvec4 scale_bias(afpvec4 x, afp scale, afp bias)
+{
+    return afp_fma(x, afpvec4(scale), afpvec4(bias));
+}
+```
+
 ## 本地类型(local type)
 
 在共享本地内存中声明变量
@@ -357,6 +372,34 @@ layout (push_constant) uniform parameter
 void main()
 {
     const int s = psc(size);
+}
+```
+
+- 向编译器提供优化提示（`VK_KHR_shader_expect_assume`）
+
+`ncnn_expect(val, expected)` 返回 `val`，并提示编译器该值很可能等于 `expected`。下例中，大多数线程的索引都在有效范围内，最后一个工作组中的越界线程仍会提前返回。
+
+`ncnn_assume(cond)` 告知编译器，执行到此处时 `cond` 一定为真。下例要求主机端在调度前保证 `p.w` 大于零。如果假设不成立，行为未定义。
+
+当设备提供 `VK_KHR_shader_expect_assume` 扩展并启用 `shaderExpectAssume` 特性，且 glslang 支持 `GL_EXT_expect_assume`（14.1 及以上版本）时，这两个宏分别展开为 `expectEXT` 和 `assumeEXT`。否则，`ncnn_expect` 展开为 `(val)`，`ncnn_assume` 展开为空。请避免在 `expected` 和 `cond` 中使用有副作用的表达式。
+
+```c
+layout (push_constant) uniform parameter
+{
+    uint w;
+    uint size;
+} p;
+
+layout (binding = 0) writeonly buffer top_blob { uint top_blob_data[]; };
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (ncnn_expect(i >= p.size, false))
+        return;
+
+    ncnn_assume(p.w > 0u);
+    top_blob_data[i] = i % p.w;
 }
 ```
 
