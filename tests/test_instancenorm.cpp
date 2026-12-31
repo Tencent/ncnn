@@ -6,8 +6,6 @@
 #if NCNN_VULKAN
 #include "command.h"
 #include "gpu.h"
-
-#include <math.h>
 #endif // NCNN_VULKAN
 
 static int test_instancenorm(const ncnn::Mat& a, float eps, int affine)
@@ -52,7 +50,7 @@ static int test_instancenorm_1()
            || test_instancenorm(RandomMat(3, 3, 2, 8), 0.002f, 1);
 }
 
-#if NCNN_VULKAN
+#if NCNN_ARM82 || NCNN_VULKAN
 static ncnn::Mat instancenorm_reference(const ncnn::Mat& a, float eps)
 {
     const int size = a.w * a.h * a.d;
@@ -78,7 +76,109 @@ static ncnn::Mat instancenorm_reference(const ncnn::Mat& a, float eps)
 
     return expected;
 }
+#endif // NCNN_ARM82 || NCNN_VULKAN
 
+#if NCNN_ARM82
+static int test_instancenorm_fp16s(const ncnn::Mat& a, float eps, int affine)
+{
+    ncnn::ParamDict pd;
+    pd.set(0, affine ? a.c : 0);
+    pd.set(1, eps);
+    pd.set(2, affine);
+
+    ncnn::Mat expected = instancenorm_reference(a, eps);
+    std::vector<ncnn::Mat> weights;
+    if (affine)
+    {
+        weights.resize(2);
+        weights[0].create(a.c);
+        weights[1].create(a.c);
+        for (int q = 0; q < a.c; q++)
+        {
+            float gamma = (q % 2 ? -1.f : 1.f) * (1.f + q * 0.0625f);
+            float beta = (q + 1) * 0.0078125f;
+            weights[0][q] = gamma;
+            weights[1][q] = beta;
+
+            float* ptr = expected.channel(q);
+            for (int i = 0; i < a.w * a.h * a.d; i++)
+                ptr[i] = ptr[i] * gamma + beta;
+        }
+    }
+
+    const int elempacks[] = {1, 4, 8};
+    for (int i = 0; i < 3; i++)
+    {
+        const int elempack = elempacks[i];
+        ncnn::Option opt;
+        opt.use_packing_layout = elempack != 1;
+        opt.use_fp16_packed = false;
+        opt.use_fp16_storage = true;
+        opt.use_fp16_arithmetic = elempack == 8;
+        opt.use_bf16_packed = false;
+        opt.use_bf16_storage = false;
+
+        ncnn::Mat b;
+        int ret = test_layer_cpu(ncnn::layer_to_index("InstanceNorm"), pd, weights, opt, a, b, ncnn::Mat(), 0);
+        if (ret != 233 && (ret != 0 || CompareMat(expected, b, 0.001f) != 0))
+        {
+            fprintf(stderr, "test_instancenorm_fp16s failed a=(%d %d %d %d) eps=%f affine=%d elempack=%d\n", a.w, a.h, a.d, a.c, eps, affine, elempack);
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+static int test_instancenorm_2()
+{
+    if (!ncnn::cpu_support_arm_asimdhp())
+        return 0;
+
+    // constant channels must produce zero or beta, even when mean / sqrt(eps) overflows fp16
+    const float values[] = {100.f, -100.f, 29.484375f, 100.0625f, 10000.f, -60000.f, 1024.f, 4096.f};
+    const int shapes[][2] = {{1, 1}, {6, 4}, {41, 1}, {128, 128}};
+    for (size_t k = 0; k < sizeof(shapes) / sizeof(shapes[0]); k++)
+    {
+        ncnn::Mat a(shapes[k][0], shapes[k][1], 8);
+        for (int q = 0; q < a.c; q++)
+            a.channel(q).fill(values[q]);
+
+        if (test_instancenorm_fp16s(a, 1e-6f, 0) || test_instancenorm_fp16s(a, 1e-5f, 1))
+            return -1;
+    }
+
+    // use exactly representable fp16 values around a large mean
+    const int widths[] = {4, 7, 8, 9, 12, 35, 1027};
+    for (size_t k = 0; k < sizeof(widths) / sizeof(widths[0]); k++)
+    {
+        ncnn::Mat a(widths[k], 1, 16);
+        for (int q = 0; q < a.c; q++)
+        {
+            float* ptr = a.channel(q);
+            for (int i = 0; i < a.w; i++)
+                ptr[i] = 100.f + ((i + q) % 5) * 0.0625f;
+        }
+
+        if (test_instancenorm_fp16s(a, 1e-5f, 0) || test_instancenorm_fp16s(a, 1e-5f, 1))
+            return -1;
+    }
+
+    // a distant first sample must not dominate the mean of a long channel
+    ncnn::Mat a(256, 256, 8);
+    for (int q = 0; q < a.c; q++)
+    {
+        float* ptr = a.channel(q);
+        for (int i = 0; i < a.w * a.h; i++)
+            ptr[i] = i % 2 ? 0.875f : 1.125f;
+        ptr[0] = 65504.f;
+    }
+
+    return test_instancenorm_fp16s(a, 1e-5f, 1);
+}
+#endif // NCNN_ARM82
+
+#if NCNN_VULKAN
 static int test_instancenorm_gpu_reference(const ncnn::Mat& a, float tolerance = 0.005f, bool subgroup_only = false)
 {
     if (subgroup_only)
@@ -325,6 +425,9 @@ int main()
     return 0
            || test_instancenorm_0()
            || test_instancenorm_1()
+#if NCNN_ARM82
+           || test_instancenorm_2()
+#endif // NCNN_ARM82
 #if NCNN_VULKAN
            || test_instancenorm_gpu_fp16()
            || test_instancenorm_gpu_numerics()
