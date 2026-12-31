@@ -74,19 +74,17 @@ int Normalize_vulkan::create_pipeline(const Option& opt)
         specializations[2].f = eps;
         specializations[3].i = eps_mode;
 
-        Mat local_size_xyz; // TODO resolve sqsum_workspace shape
-
         if (shape.dims == 0 || shape.elempack == 1)
         {
             pipeline_normalize_coeffs = new Pipeline(vkdev);
-            pipeline_normalize_coeffs->set_optimal_local_size_xyz(local_size_xyz);
+            pipeline_normalize_coeffs->set_local_size_xyz(64, 1, 1);
             pipeline_normalize_coeffs->create(LayerShaderType::normalize_coeffs, opt, specializations);
         }
 
         if (shape.dims == 0 || shape.elempack == 4)
         {
             pipeline_normalize_coeffs_pack4 = new Pipeline(vkdev);
-            pipeline_normalize_coeffs_pack4->set_optimal_local_size_xyz(local_size_xyz);
+            pipeline_normalize_coeffs_pack4->set_local_size_xyz(64, 1, 1);
             pipeline_normalize_coeffs_pack4->create(LayerShaderType::normalize_coeffs_pack4, opt, specializations);
         }
     }
@@ -211,6 +209,9 @@ int Normalize_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
             }
 
             sqsum_workspace.create(reduced_w, reduced_h, reduced_c, 4u * elempack, elempack, opt.workspace_vkallocator);
+            if (sqsum_workspace.empty())
+                return -100;
+
             {
                 std::vector<VkMat> bindings(2);
                 bindings[0] = bottom_top_blob;
@@ -260,6 +261,8 @@ int Normalize_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
 
             VkMat sqsum_workspace_reduced;
             sqsum_workspace_reduced.create(reduced_w, reduced_h, reduced_c, 4u * elempack, elempack, opt.workspace_vkallocator);
+            if (sqsum_workspace_reduced.empty())
+                return -100;
 
             {
                 std::vector<VkMat> bindings(2);
@@ -287,38 +290,39 @@ int Normalize_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
         }
     }
 
-    // coeffs
-    VkMat coeffs_workspace;
-    coeffs_workspace.create(sqsum_workspace.w * sqsum_workspace.h * sqsum_workspace.c, 4u * elempack, elempack, opt.workspace_vkallocator);
+    // compute coeffs in-place
     {
-        std::vector<VkMat> bindings(2);
+        std::vector<VkMat> bindings(1);
         bindings[0] = sqsum_workspace;
-        bindings[1] = coeffs_workspace;
 
-        std::vector<vk_constant_type> constants(4);
-        constants[0].i = sqsum_workspace.w;
-        constants[1].i = sqsum_workspace.h;
-        constants[2].i = sqsum_workspace.c;
-        constants[3].i = sqsum_workspace.cstep;
+        VkMat dispatcher;
+        dispatcher.w = across_spatial ? sqsum_workspace.c : sqsum_workspace.w;
+        dispatcher.h = 1;
+        dispatcher.c = 1;
+
+        std::vector<vk_constant_type> constants(2);
+        constants[0].i = dispatcher.w;
+        constants[1].i = sqsum_workspace.cstep;
 
         const Pipeline* pipeline = elempack == 4 ? pipeline_normalize_coeffs_pack4 : pipeline_normalize_coeffs;
 
-        cmd.record_pipeline(pipeline, bindings, constants, sqsum_workspace);
+        cmd.record_pipeline(pipeline, bindings, constants, dispatcher);
     }
 
     // norm
     {
         std::vector<VkMat> bindings(3);
         bindings[0] = bottom_top_blob;
-        bindings[1] = coeffs_workspace;
+        bindings[1] = sqsum_workspace;
         bindings[2] = scale_data_gpu;
 
-        std::vector<vk_constant_type> constants(5);
+        std::vector<vk_constant_type> constants(6);
         constants[0].i = std::min(3, bottom_top_blob.dims);
         constants[1].i = bottom_top_blob.w;
         constants[2].i = h;
         constants[3].i = bottom_top_blob.c;
         constants[4].i = bottom_top_blob.cstep;
+        constants[5].i = sqsum_workspace.cstep;
 
         const Pipeline* pipeline = elempack == 4 ? pipeline_normalize_norm_pack4 : pipeline_normalize_norm;
 

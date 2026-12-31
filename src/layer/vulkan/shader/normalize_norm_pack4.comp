@@ -27,6 +27,7 @@ layout(push_constant) uniform parameter
     int h;
     int c;
     int cstep;
+    int coeffs_cstep;
 } p;
 
 void main()
@@ -51,7 +52,7 @@ void main()
 
     if (across_spatial == 1 && across_channel == 0)
     {
-        a = coeffs_blob_data[gz];
+        a = coeffs_blob_data[gz * p.coeffs_cstep];
     }
 
     if (across_spatial == 0 && across_channel == 1)

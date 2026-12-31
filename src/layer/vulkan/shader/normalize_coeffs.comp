@@ -8,35 +8,30 @@ layout(constant_id = 1) const int across_channel = 0;
 layout(constant_id = 2) const float eps = 0.f;
 layout(constant_id = 3) const int eps_mode = 0;
 
-layout(binding = 0) readonly buffer sqsum_blob { float sqsum_blob_data[]; };
-layout(binding = 1) writeonly buffer coeffs_blob { float coeffs_blob_data[]; };
+layout(binding = 0) buffer sqsum_blob { float sqsum_blob_data[]; };
 
 layout(push_constant) uniform parameter
 {
-    int w;
-    int h;
-    int c;
+    int size;
     int cstep;
 } p;
 
 void main()
 {
     int gx = int(gl_GlobalInvocationID.x);
-    int gy = int(gl_GlobalInvocationID.y);
-    int gz = int(gl_GlobalInvocationID.z);
 
-    if (gx >= p.w || gy >= p.h || gz >= p.c)
+    if (gx >= p.size)
         return;
 
-    int v_offset = gz * p.cstep + gx;
+    int gi = across_spatial == 1 ? gx * p.cstep : gx;
 
-    float sqsum = sqsum_blob_data[v_offset];
+    float sqsum = sqsum_blob_data[gi];
 
     float a;
 
     if (eps_mode == 0) // caffe/mxnet
     {
-        a = 1.f / sqrt(sqsum + eps);
+        a = inversesqrt(sqsum + eps);
     }
 
     if (eps_mode == 1) // pytorch
@@ -46,10 +41,8 @@ void main()
 
     if (eps_mode == 2) // tensorflow
     {
-        a = 1.f / sqrt(max(sqsum, eps));
+        a = inversesqrt(max(sqsum, eps));
     }
 
-    int gi = gz * p.w + gx;
-
-    coeffs_blob_data[gi] = a;
+    sqsum_blob_data[gi] = a;
 }
