@@ -3,6 +3,10 @@
 
 #include "testutil.h"
 
+#if NCNN_VULKAN
+#include "gpu.h"
+#endif // NCNN_VULKAN
+
 static int test_normalize(const ncnn::Mat& a, int across_spatial, int across_channel, int channel_shared, float eps, int eps_mode, int flag = 0)
 {
     int scale_data_size = channel_shared ? 1 : a.c;
@@ -21,7 +25,7 @@ static int test_normalize(const ncnn::Mat& a, int across_spatial, int across_cha
     int ret = test_layer("Normalize", pd, weights, a, 0.001f, flag);
     if (ret != 0)
     {
-        fprintf(stderr, "test_normalize failed a.dims=%d a=(%d %d %d %d) across_spatial=%d across_channel=%d channel_shared=%d eps=%f eps_mode=%d\n", a.dims, a.w, a.h, a.d, a.c, across_spatial,
+        fprintf(stderr, "test_normalize failed a.dims=%d a=(%d %d %d %d) across_spatial=%d across_channel=%d channel_shared=%d eps=%g eps_mode=%d\n", a.dims, a.w, a.h, a.d, a.c, across_spatial,
                 across_channel, channel_shared, eps, eps_mode);
     }
 
@@ -136,12 +140,14 @@ static int test_normalize_6()
     return 0
            // dims=1/2, packing is along spatial dimensions
            || test_normalize(RandomMat(7), 1, 0, 0, 0.0001f, 0, TEST_LAYER_DISABLE_GPU_TESTING)
-           || test_normalize(RandomMat(12), 1, 0, 1, 0.0001f, 1, TEST_LAYER_DISABLE_GPU_TESTING)
-           || test_normalize(RandomMat(24), 1, 1, 0, 0.0001f, 2, TEST_LAYER_DISABLE_GPU_TESTING)
+           || test_normalize(RandomMat(12), 1, 0, 1, 0.0001f, 1)
+           || test_normalize(RandomMat(12), 0, 1, 0, 0.0001f, 0)
+           || test_normalize(RandomMat(24), 1, 1, 0, 0.0001f, 2)
            || test_normalize(RandomMat(32), 1, 1, 1, 0.0001f, 0, TEST_LAYER_DISABLE_GPU_TESTING)
            || test_normalize(RandomMat(7, 3), 1, 0, 0, 0.0001f, 1, TEST_LAYER_DISABLE_GPU_TESTING)
-           || test_normalize(RandomMat(7, 12), 1, 1, 1, 0.0001f, 2, TEST_LAYER_DISABLE_GPU_TESTING)
-           || test_normalize(RandomMat(7, 24), 1, 0, 1, 0.0001f, 0, TEST_LAYER_DISABLE_GPU_TESTING)
+           || test_normalize(RandomMat(7, 12), 1, 1, 1, 0.0001f, 2)
+           || test_normalize(RandomMat(7, 12), 0, 1, 1, 0.0001f, 1)
+           || test_normalize(RandomMat(7, 24), 1, 0, 1, 0.0001f, 0)
            || test_normalize(RandomMat(7, 32), 1, 1, 0, 0.0001f, 1, TEST_LAYER_DISABLE_GPU_TESTING)
 
            // dims=3, packing is along channels
@@ -171,12 +177,12 @@ static int test_normalize_6()
            || test_normalize(RandomMat(3, 5, 3, 32), 1, 1, 0, 0.0001f, 0, TEST_LAYER_DISABLE_GPU_TESTING)
 
            // (0, 0) is a no-op, one case is sufficient
-           || test_normalize(RandomMat(7, 5, 12), 0, 0, 0, 0.0001f, 0, TEST_LAYER_DISABLE_GPU_TESTING);
+           || test_normalize(RandomMat(7, 5, 12), 0, 0, 0, 0.0001f, 0);
 }
 
 static int test_normalize_7()
 {
-    // all-zero vectors with a tiny eps, the coefficient 1 / sqrt(eps) does not fit in fp16
+    // all-zero vectors with a tiny eps produce coefficients too large for fp16
     ncnn::Mat a = RandomMat(7, 5, 16);
     for (int q = 0; q < a.c; q++)
     {
@@ -193,6 +199,9 @@ static int test_normalize_7()
     ncnn::Mat c(5, 3, 8);
     c.fill(0.f);
 
+    ncnn::Mat d = RandomMat(5, 3, 7);
+    d.channel(3).fill(0.f);
+
     return 0
            || test_normalize(a, 0, 1, 0, 1e-10f, 0)
            || test_normalize(a, 0, 1, 1, 1e-12f, 1)
@@ -202,8 +211,55 @@ static int test_normalize_7()
            || test_normalize(b, 1, 0, 0, 1e-12f, 2)
            || test_normalize(c, 1, 1, 0, 1e-10f, 0)
            || test_normalize(c, 1, 1, 1, 1e-12f, 1)
-           || test_normalize(c, 1, 1, 0, 1e-12f, 2);
+           || test_normalize(c, 1, 1, 0, 1e-12f, 2)
+           || test_normalize(d, 1, 0, 0, 1e-10f, 0);
 }
+
+#if NCNN_VULKAN
+static int test_normalize_gpu_fp16a()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    ncnn::Option opt;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = true;
+    opt.use_fp16_arithmetic = true;
+
+    const int channels[] = {257, 512};
+    for (int i = 0; i < 2; i++)
+    {
+        // the first square sum exceeds fp16 range, the second is zero
+        ncnn::Mat a(2, 1, channels[i]);
+        for (int q = 0; q < a.c; q++)
+        {
+            float* ptr = a.channel(q);
+            ptr[0] = 16.f;
+            ptr[1] = 0.f;
+        }
+
+        ncnn::ParamDict pd;
+        pd.set(0, 0);
+        pd.set(4, 1);
+        pd.set(1, 0);
+        pd.set(2, 1e-10f);
+        pd.set(3, a.c);
+
+        std::vector<ncnn::Mat> weights(1);
+        weights[0].create(a.c);
+        weights[0].fill(20.f);
+
+        int ret = test_layer(ncnn::layer_to_index("Normalize"), pd, weights, opt, a, ncnn::Mat(), 0.001f, TEST_LAYER_DISABLE_CPU_TESTING | TEST_LAYER_ENABLE_GPU_FP16_ARITHMETIC);
+        if (ret != 0)
+        {
+            fprintf(stderr, "test_normalize_gpu_fp16a failed channels=%d\n", a.c);
+            return ret;
+        }
+    }
+
+    return 0;
+}
+#endif // NCNN_VULKAN
 
 int main()
 {
@@ -217,5 +273,9 @@ int main()
            || test_normalize_4()
            || test_normalize_5()
            || test_normalize_6()
-           || test_normalize_7();
+           || test_normalize_7()
+#if NCNN_VULKAN
+           || test_normalize_gpu_fp16a()
+#endif // NCNN_VULKAN
+           ;
 }
