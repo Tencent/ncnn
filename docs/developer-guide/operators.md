@@ -1492,11 +1492,12 @@ else            y = log(shift + x * scale) / log(base)
 ```
 if region_type == ACROSS_CHANNELS   square_sum = sum of channel window of local_size
 if region_type == WITHIN_CHANNEL    square_sum = sum of spatial window of local_size
-y = x * pow(bias + alpha * square_sum / (local_size * local_size), -beta)
+                                     (local_size * local_size for 3d, local_size * local_size * local_size for 4d)
+y = x * pow(bias + alpha * square_sum / window_size, -beta)
 ```
 
-* input mat dims: 3d
-* output mat dims: 3d
+* input mat dims: 3d, 4d (4d cpu only)
+* output mat dims: 3d, 4d (4d cpu only)
 
 * one_blob_only
 * support_inplace

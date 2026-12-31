@@ -21,13 +21,18 @@ static int lrn_fp32(Mat& bottom_top_blob, int region_type, int local_size, float
 
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
+    int d = bottom_top_blob.d;
     int channels = bottom_top_blob.c;
+    int dims = bottom_top_blob.dims;
     size_t elemsize = bottom_top_blob.elemsize;
-    int size = w * h;
+    int size = dims == 4 ? w * h * d : w * h;
 
     // squared values with local_size padding
     Mat square_blob;
-    square_blob.create(w, h, channels, elemsize, opt.workspace_allocator);
+    if (dims == 4)
+        square_blob.create(w, h, d, channels, elemsize, opt.workspace_allocator);
+    else
+        square_blob.create(w, h, channels, elemsize, opt.workspace_allocator);
     if (square_blob.empty())
         return -100;
 
@@ -61,7 +66,10 @@ static int lrn_fp32(Mat& bottom_top_blob, int region_type, int local_size, float
     if (region_type == LRN::NormRegion_ACROSS_CHANNELS)
     {
         Mat square_sum;
-        square_sum.create(w, h, channels, elemsize, opt.workspace_allocator);
+        if (dims == 4)
+            square_sum.create(w, h, d, channels, elemsize, opt.workspace_allocator);
+        else
+            square_sum.create(w, h, channels, elemsize, opt.workspace_allocator);
         if (square_sum.empty())
             return -100;
         square_sum.fill(0.f);
@@ -136,6 +144,7 @@ static int lrn_fp32(Mat& bottom_top_blob, int region_type, int local_size, float
     {
         int outw = w;
         int outh = h;
+        int outd = d;
 
         Mat square_blob_bordered = square_blob;
         int pad = local_size / 2;
@@ -143,61 +152,120 @@ static int lrn_fp32(Mat& bottom_top_blob, int region_type, int local_size, float
         {
             Option opt_b = opt;
             opt_b.blob_allocator = opt.workspace_allocator;
-            copy_make_border(square_blob, square_blob_bordered, pad, local_size - pad - 1, pad, local_size - pad - 1, BORDER_CONSTANT, 0.f, opt_b);
+            opt_b.use_packing_layout = false;
+            if (dims == 4)
+                copy_make_border_3d(square_blob, square_blob_bordered, pad, local_size - pad - 1, pad, local_size - pad - 1, pad, local_size - pad - 1, BORDER_CONSTANT, 0.f, opt_b);
+            else
+                copy_make_border(square_blob, square_blob_bordered, pad, local_size - pad - 1, pad, local_size - pad - 1, BORDER_CONSTANT, 0.f, opt_b);
             if (square_blob_bordered.empty())
                 return -100;
 
             w = square_blob_bordered.w;
             h = square_blob_bordered.h;
+            d = square_blob_bordered.d;
         }
 
-        const int maxk = local_size * local_size;
-
-        const float alpha_div_size = alpha / maxk;
-
-        // norm window offsets
-        std::vector<int> _space_ofs(maxk);
-        int* space_ofs = &_space_ofs[0];
+        if (dims == 4)
         {
-            int p1 = 0;
-            int p2 = 0;
-            int gap = w - local_size;
-            for (int i = 0; i < local_size; i++)
+            const int maxk = local_size * local_size * local_size;
+
+            const float alpha_div_size = alpha / maxk;
+
+            // norm window offsets
+            std::vector<int> _space_ofs(maxk);
+            int* space_ofs = &_space_ofs[0];
             {
-                for (int j = 0; j < local_size; j++)
+                int p1 = 0;
+                for (int k = 0; k < local_size; k++)
                 {
-                    space_ofs[p1] = p2;
-                    p1++;
-                    p2++;
+                    for (int i = 0; i < local_size; i++)
+                    {
+                        for (int j = 0; j < local_size; j++)
+                        {
+                            space_ofs[p1] = k * w * h + i * w + j;
+                            p1++;
+                        }
+                    }
                 }
-                p2 += gap;
+            }
+
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < channels; q++)
+            {
+                float* ptr = bottom_top_blob.channel(q);
+                const float* mptr = square_blob_bordered.channel(q);
+
+                for (int z = 0; z < outd; z++)
+                {
+                    for (int i = 0; i < outh; i++)
+                    {
+                        for (int j = 0; j < outw; j++)
+                        {
+                            const float* sptr = mptr + (z * h + i) * w + j;
+
+                            float ss = 0.f;
+                            for (int k = 0; k < maxk; k++)
+                            {
+                                ss += sptr[space_ofs[k]];
+                            }
+
+                            float* outptr = ptr + (z * outh + i) * outw + j;
+                            *outptr = *outptr * powf(bias + alpha_div_size * ss, -beta);
+                        }
+                    }
+                }
             }
         }
-
-        #pragma omp parallel for num_threads(opt.num_threads)
-        for (int q = 0; q < channels; q++)
+        else
         {
-            float* ptr = bottom_top_blob.channel(q);
-            const Mat m = square_blob_bordered.channel(q);
+            const int maxk = local_size * local_size;
 
-            for (int i = 0; i < outh; i++)
+            const float alpha_div_size = alpha / maxk;
+
+            // norm window offsets
+            std::vector<int> _space_ofs(maxk);
+            int* space_ofs = &_space_ofs[0];
             {
-                for (int j = 0; j < outw; j++)
+                int p1 = 0;
+                int p2 = 0;
+                int gap = w - local_size;
+                for (int i = 0; i < local_size; i++)
                 {
-                    const float* sptr = m.row(i) + j;
-
-                    float ss = 0.f;
-
-                    for (int k = 0; k < maxk; k++)
+                    for (int j = 0; j < local_size; j++)
                     {
-                        float val = sptr[space_ofs[k]];
-                        ss += val;
+                        space_ofs[p1] = p2;
+                        p1++;
+                        p2++;
+                    }
+                    p2 += gap;
+                }
+            }
+
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < channels; q++)
+            {
+                float* ptr = bottom_top_blob.channel(q);
+                const Mat m = square_blob_bordered.channel(q);
+
+                for (int i = 0; i < outh; i++)
+                {
+                    for (int j = 0; j < outw; j++)
+                    {
+                        const float* sptr = m.row(i) + j;
+
+                        float ss = 0.f;
+
+                        for (int k = 0; k < maxk; k++)
+                        {
+                            float val = sptr[space_ofs[k]];
+                            ss += val;
+                        }
+
+                        ptr[j] = ptr[j] * powf(bias + alpha_div_size * ss, -beta);
                     }
 
-                    ptr[j] = ptr[j] * powf(bias + alpha_div_size * ss, -beta);
+                    ptr += outw;
                 }
-
-                ptr += outw;
             }
         }
     }
