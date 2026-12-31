@@ -8,6 +8,8 @@
 #include "neon_mathfun.h"
 #endif // __ARM_NEON
 
+#include "cpu.h"
+
 namespace ncnn {
 
 GLU_arm::GLU_arm()
@@ -15,6 +17,11 @@ GLU_arm::GLU_arm()
 #if __ARM_NEON
     support_packing = true;
 #endif // __ARM_NEON
+
+#if __ARM_FEATURE_SVE
+    if (cpu_arm_sve_vlenb() != 16)
+        support_packing = false;
+#endif // __ARM_FEATURE_SVE
 }
 
 static void glu_vector(const float* ptr, const float* gateptr, float* outptr, int size)

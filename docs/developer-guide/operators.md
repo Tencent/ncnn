@@ -101,6 +101,7 @@
 * [Split](#split)
 * [StatisticsPooling](#statisticspooling)
 * [Squeeze](#squeeze)
+* [SwiGLU](#swiglu)
 * [Swish](#swish)
 * [TanH](#tanh)
 * [Threshold](#threshold)
@@ -995,13 +996,17 @@ y = embedding(x)
 | 1         | input_dim     | int   | 0         |                   |
 | 2         | bias_term     | int   | 0         |                   |
 | 3         | weight_data_size | int | 0        |                   |
-| 18        | int8_scale_term| int  | 0         |                   |
+| 18        | quantize_term | int   | 0         | 900=Q8_0, 903=Q4_0, 904=Q4_K, 905=Q6_K |
 
-| weight        | type  | shape                 |
-| ------------- | ----- | --------------------- |
-| weight_data   | float | [weight_data_size]    |
-| bias_term     | float | [num_output]          |
-| weight_data_int8_scales| float | [1]          |
+| weight                  | type       | shape                 |
+| ----------------------- | ---------- | --------------------- |
+| weight_data             | float/int8 | [weight_data_size]    |
+| bias_data               | float      | [num_output]          |
+| weight_data_int8_scale  | float      | [1] for legacy INT8   |
+| weight_data_descales    | fp16/float | per row, K / 32 FP16 for 900 and 903, 2 × ceil(K / 256) FP32 for 904, ceil(K / 256) FP32 for 905 |
+| weight_data_rel_scales  | uint8/int8 | K / 16 bytes per row for 904 and 905 |
+
+Modes 900, 903 and 904 require `num_output` divisible by 32. Mode 905 requires a multiple of 16. The binary stores packed weight rows, optional FP32 bias, `weight_data_descales` and, for 904 and 905, `weight_data_rel_scales`. Each array is aligned to four bytes. The codes and scales use the same row layout as Gemm with `K=num_output` and `N=input_dim`. `weight_data_size` counts logical weights. Embed decodes only the requested rows to FP32 on CPU.
 
 # Erf
 ```
@@ -1131,7 +1136,7 @@ c = x2
 y = (gemm(a, b) + c * beta) * alpha
 ```
 
-* input mat dims: A 2d or 3d; B 2d or 3d; C optional scalar, 1d, 2d, 3d
+* input mat dims: A 2d or 3d; B 2d or 3d; C optional scalar, 1d, 2d
 * output mat dims: 2d or 3d
 
 | param id  | name          | type  | default   | description       |
@@ -1151,10 +1156,13 @@ y = (gemm(a, b) + c * beta) * alpha
 | 12        | output_elempack | int | 0         |                   |
 | 13        | output_elemtype | int | 0         |                   |
 | 14        | output_transpose | int| 0         |                   |
-| 18        | quantize_term | int | 0         | 0=no quant, nonzero below 400=legacy int8, 4xx/6xx=weight-only block quant, 8xx=dynamic W8A8 per-block |
+| 18        | quantize_term | int | 0         | 0=no quant, nonzero below 400 except 4, 5 and 6=legacy int8, 4xx/6xx/8xx=block quantization, 900–907=Q8_0, Q4_0, Q4_K, Q6_K or channel-wise formats described below |
 | 20        | constant_TILE_M | int | 0         |                   |
 | 21        | constant_TILE_N | int | 0         |                   |
 | 22        | constant_TILE_K | int | 0         |                   |
+| 23        | weight_rotation | int | 0    | regular Hadamard group size for 901/902/906/907, 0 disables rotation |
+| 24        | weight_group_size | int | 0 | relative scale group size for 906/907 |
+| 25        | weight_scale_fp32 | int | 0 | relative scale storage for 906/907, 0=FP8 E4M3, 1=FP32 |
 
 | weight        | type  | shape                 |
 | ------------- | ----- | --------------------- |
@@ -1164,17 +1172,38 @@ y = (gemm(a, b) + c * beta) * alpha
 | A_data_int8_scales| float | [M]               |
 | B_data_int8_scales| float | [1]               |
 | B_data_quantize_scales| float | [ceil(K / block_size), N] for block quantized constant B |
+| B_data_descales| fp16/float | [K / 32, N] FP16 for 900 and 903, [2 × ceil(K / 256), N] FP32 for 904, [ceil(K / 256), N] FP32 for 905, [N] FP32 for 901, 902, 906 and 907 |
+| B_data_rel_scales| uint8/int8/fp8/float | [K / 16, N] bytes for 904 and 905, [K / weight_group_size, N] for 906 and 907 |
+| B_data_codebook| float | [16] for 906 and 907 |
 | B_data_input_scales| float | [K] for block quantized constant B with input scale |
 
 For block quantized Gemm:
 
-* `constantA=0`, `constantB=1`, `transA=0`, `transB=1`
-* output is fp32 pack1 with `output_N1M=0`, `output_elempack=0`, `output_transpose=0`
-* `B_data` is tagged int8 bytes with shape `[ceil(K * weight_bits / 8), N]`
-* `quantize_term = bits * 100 + input_scale * 10 + block_code`
+* `constantA=0`, `constantB=1`, `transB=1`
+* `B_data` is stored as raw packed bytes with shape `[ceil(K * weight_bits / 8), N]`, aligned to four bytes
+* `quantize_term = bits * 100 + w4a8 * 20 + input_scale * 10 + block_code`. Only 4-bit weights allow `w4a8=1`.
 * `block_code`: 0=32, 1=64, 2=128
-* 4xx and 6xx keep A in fp32 and dequantize int4/int6 weights while accumulating
+* 420–422 and 430–432 select dynamic W4A8. CPU and Vulkan quantize A after optional input scaling and apply both multipliers after each INT32 block dot product. Setting `use_int8_inference=false` selects floating-point activations.
+* 400–402, 410–412 and the 6-bit modes use floating-point activations. After the packed B and optional C, the binary stores FP32 inverse scales in row-major order, with `ceil(K / block_size)` scales per output row. Dequantization divides a signed code by its inverse scale. If `input_scale=1`, another K FP32 values follow and multiply the input along K. Both CPU and Vulkan Gemm support the optional input scales.
 * 8xx dynamically quantizes A independently for every row and block, computes signed int8 dot products with the constant W8 weights, accumulates in int32, applies the per-block activation and weight descales, and writes fp32 output; there is no W8A32 compatibility path
+
+Modes 900–907 use model magic `7767517` and require `constantA=0`, `constantB=1`, `transB=1`. The binary stores N packed B rows, optional C in the regular Gemm layout, then `B_data_descales`. Each array is aligned to four bytes. Block multipliers may be zero. Codes are packed in increasing K order with the lowest bits first.
+
+| Mode | Codes | Metadata per block or channel | Reconstructed weight |
+| --- | --- | --- | --- |
+| 900 Q8_0 | 32 signed INT8 | little-endian FP16 d | q × d |
+| 901 / 902 | K signed INT8 | FP32 d | q × d |
+| 903 Q4_0 | 32 signed INT4 | little-endian FP16 d | q × d |
+| 904 Q4_K | up to 256 unsigned INT4 | FP32 d and dmin, UINT8 scale and min per 32 weights | q × d × scale − dmin × min |
+| 905 Q6_K | up to 256 signed INT6 | FP32 d, INT8 scale per 16 weights | q × d × scale |
+| 906 / 907 | K unsigned INT4 indices | FP32 channel multiplier d | reconstructed INT8 × d |
+
+* Modes 900, 903 and 904 require K divisible by 32. Mode 905 requires K divisible by 16.
+* For 904 and 905, `B_data_descales` stores `ceil(K / 256)` pairs `(d, dmin)` or single values `d` per row. A separate row-major array `B_data_rel_scales` follows all N rows of multipliers. It holds Q4_K pairs `(scale, min)` or Q6_K signed scales in increasing K order. Each Q4_K coefficient occupies one byte and ranges from 0 to 63. A partial final block stores only the codes and coefficients for the remaining weights.
+* CPU dynamic INT8 activation quantization uses only the valid elements in each block. Vulkan supports dynamic INT8 for 900 and 903 and floating-point activations for 900 and 903–905.
+* 901 and 907 use floating-point activations. Modes 902 and 906 can dynamically quantize each input row to INT8 and require `K <= 131071` for INT32 accumulation. Set `use_int8_inference=false` before loading to select floating-point activations in all modes 900–907.
+* A nonzero rotation group must be a power of four dividing K and at least 4. It is optional for 901 and 902 and required for 906 and 907. B is already in the rotated basis. Gemm applies the same normalized regular Hadamard transform to groups of the input row.
+* 906 and 907 append the row-major relative scale array and the FP32 codebook after the N channel multipliers. K must be divisible by 16 and by `weight_group_size`. The group size must be at least 4 and either divide 16 or be a multiple of 16. Reconstruct each INT8 weight as `clamp(roundEven(codebook[q] * relative_scale), -127, 127)`.
 
 # GridSample
 ```
@@ -1589,7 +1618,7 @@ y = affine(out)
 | 5         | attn_mask     | int   | 0         |                   |
 | 6         | scale         | float | 1.f / sqrt(embed_dim / num_heads) | |
 | 7         | kv_cache      | int   | 0         |                   |
-| 18        | quantize_term | int | 0         | 0=no quant, nonzero below 400=legacy int8, 4xx/6xx=weight-only block quant, 8xx=dynamic W8A8 per-block |
+| 18        | quantize_term | int | 0         | 0=no quant, nonzero below 400=legacy int8, 4xx/6xx/8xx=block quantization as in Gemm |
 
 | weight        | type  | shape                 |
 | ------------- | ----- | --------------------- |
@@ -1614,7 +1643,7 @@ y = affine(out)
 | v_weight_data_input_scales| float | [vdim] for block quantized weight with input scale |
 | out_weight_data_input_scales| float | [embed_dim] for block quantized weight with input scale |
 
-Block quantized MultiHeadAttention stores q/k/v/out weights as tagged int8 bytes. The `quantize_term` rule is the same as Gemm: 4xx and 6xx are weight-only, while 8xx dynamically quantizes the projection activations per row and block and runs W8A8 projection Gemm. The portable base layer computes the complete MHA directly without creating other layers; architecture-derived CPU layers route only the q/k/v/out projections through their persistent optimized Gemm pipelines. QK, softmax, PV, KV-cache storage, and the fp32 output contract are unchanged.
+Block quantized MultiHeadAttention stores each q/k/v/out weight matrix as untagged packed rows followed by its FP32 bias. Each row occupies `ceil(K * weight_bits / 8)` bytes. Each matrix is padded to a multiple of four bytes. The block modes match Gemm. Modes 420–422 and 430–432 use dynamic W4A8 for the q/k/v/out projections when `use_int8_inference` is enabled. The other INT4 modes and all INT6 modes use floating-point activations. INT8 projections always use per-block W8A8. QK, softmax, PV, KV-cache storage, and the fp32 output contract are unchanged.
 
 # MVN
 ```
@@ -2411,6 +2440,31 @@ y = mean(x) or concat(mean(x), stddev(x))
 | 11        | squeeze_d     | int   | 0         |                   |
 | 2         | squeeze_c     | int   | 0         |                   |
 | 3         | axes          | array | [ ]       |                   |
+
+# SwiGLU
+```
+gate2 = activation_limit > 0 ? min(gate, activation_limit) : gate
+up2   = activation_limit > 0 ? clamp(up, -activation_limit, activation_limit) : up
+y     = gate2 / (1 + exp(-sigmoid_scale * gate2)) * (up2 + up_offset)
+```
+
+* input mat dims: 1d, 2d, 3d, 4d; two inputs with the same shape
+* input order: gate first, up second
+* output mat dims: same as input
+
+| param id  | name             | type  | default   | description                                  |
+| --------- | ---------------- | ----- | --------- | -------------------------------------------- |
+| 0         | sigmoid_scale    | float | 1.f       | scale applied to gate                        |
+| 1         | up_offset        | float | 0.f       | offset added to up after clamping            |
+| 2         | activation_limit | float | 0.f       | asymmetric clamp bound, disabled when <= 0   |
+
+Common configurations:
+
+| model family      | sigmoid_scale | up_offset | activation_limit |
+| ----------------- | ------------- | --------- | ---------------- |
+| standard SwiGLU   | 1.f           | 0.f       | 0.f              |
+| gpt-oss           | 1.702f        | 1.f       | 7.f              |
+| DeepSeek-V4       | 1.f           | 0.f       | 10.f             |
 
 # Swish
 ```

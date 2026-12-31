@@ -22,7 +22,7 @@ namespace ncnn {
 #include "innerproduct_fp.h"
 #include "innerproduct_gemm_fp.h"
 
-#if NCNN_F16C && __AVX__
+#if __F16C__ || (NCNN_RUNTIME_CPU && NCNN_F16C && __AVX__)
 #define NCNN_IMPL_FP16S 1
 #include "innerproduct_fp.h"
 #include "innerproduct_gemm_fp.h"
@@ -74,7 +74,12 @@ int InnerProduct_x86::create_pipeline(const Option& opt)
     }
 #endif
 
-#if NCNN_F16C && __AVX__
+#if __F16C__
+    if (opt.use_fp16_storage)
+    {
+        return create_pipeline_fp16s(opt);
+    }
+#elif NCNN_RUNTIME_CPU && NCNN_F16C && __AVX__
     if (cpu_support_x86_f16c() && opt.use_fp16_storage)
     {
         return create_pipeline_fp16s(opt);
@@ -130,7 +135,12 @@ int InnerProduct_x86::forward(const Mat& bottom_blob, Mat& top_blob, const Optio
     }
 #endif
 
-#if NCNN_F16C && __AVX__
+#if __F16C__
+    if (opt.use_fp16_storage)
+    {
+        return forward_fp16s(bottom_blob, top_blob, opt);
+    }
+#elif NCNN_RUNTIME_CPU && NCNN_F16C && __AVX__
     if (cpu_support_x86_f16c() && opt.use_fp16_storage)
     {
         return forward_fp16s(bottom_blob, top_blob, opt);
@@ -267,7 +277,7 @@ int InnerProduct_x86::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, const
 }
 #endif // NCNN_BF16
 
-#if NCNN_F16C && __AVX__
+#if __F16C__ || (NCNN_RUNTIME_CPU && NCNN_F16C && __AVX__)
 int InnerProduct_x86::create_pipeline_fp16s(const Option& opt)
 {
     const int num_input = weight_data_size / num_output;

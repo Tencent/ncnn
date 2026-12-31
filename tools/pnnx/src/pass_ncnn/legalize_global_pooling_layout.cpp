@@ -18,12 +18,16 @@ static int get_ncnn_batch_axis(const Operand* r)
 static bool is_global_pooling(const Operator* op)
 {
     static const char* global_pooling_ops[] = {
+        "F.adaptive_avg_pool1d",
         "F.adaptive_avg_pool2d",
         "F.adaptive_avg_pool3d",
+        "F.adaptive_max_pool1d",
         "F.adaptive_max_pool2d",
         "F.adaptive_max_pool3d",
+        "nn.AdaptiveAvgPool1d",
         "nn.AdaptiveAvgPool2d",
         "nn.AdaptiveAvgPool3d",
+        "nn.AdaptiveMaxPool1d",
         "nn.AdaptiveMaxPool2d",
         "nn.AdaptiveMaxPool3d",
     };
@@ -37,8 +41,11 @@ static bool is_global_pooling(const Operator* op)
         if (!op->has_param("output_size"))
             return false;
 
+        if (op->params.at("output_size").type == 2)
+            return op->params.at("output_size").i == 1;
+
         const std::vector<int>& output_size = op->params.at("output_size").ai;
-        return output_size == std::vector<int> {1, 1} || output_size == std::vector<int> {1, 1, 1};
+        return output_size == std::vector<int> {1} || output_size == std::vector<int> {1, 1} || output_size == std::vector<int> {1, 1, 1};
     }
 
     return false;
@@ -47,6 +54,11 @@ static bool is_global_pooling(const Operator* op)
 static bool get_compact_shape(const Operand* r, std::vector<int>& compact_shape)
 {
     const std::vector<int>& shape = r->shape;
+    if (shape.size() == 3 && get_ncnn_batch_axis(r) == 0 && shape[2] == 1)
+    {
+        compact_shape = {shape[0], shape[1]};
+        return true;
+    }
     if (shape.size() == 4 && get_ncnn_batch_axis(r) == 0 && shape[2] == 1 && shape[3] == 1)
     {
         compact_shape = {shape[0], shape[1]};
@@ -55,6 +67,11 @@ static bool get_compact_shape(const Operand* r, std::vector<int>& compact_shape)
     if (shape.size() == 5 && get_ncnn_batch_axis(r) == 0 && shape[2] == 1 && shape[3] == 1 && shape[4] == 1)
     {
         compact_shape = {shape[0], shape[1]};
+        return true;
+    }
+    if (shape.size() == 2 && get_ncnn_batch_axis(r) == 233 && shape[1] == 1)
+    {
+        compact_shape = {shape[0]};
         return true;
     }
     if (shape.size() == 3 && get_ncnn_batch_axis(r) == 233 && shape[1] == 1 && shape[2] == 1)
@@ -252,6 +269,10 @@ static bool insert_restore_reshape(Graph& graph, Operator* op, int input_index, 
 
     std::vector<int> reshape_shape = shape;
     const int ncnn_batch_axis = get_ncnn_batch_axis(in);
+    if (ncnn_batch_axis == 0 && shape.size() == 3 && shape[2] == 1)
+    {
+        reshape_shape = {0, -1, 1};
+    }
     if (ncnn_batch_axis == 0 && shape.size() == 4 && shape[2] == 1 && shape[3] == 1)
     {
         reshape_shape = {0, -1, 1, 1};
@@ -259,6 +280,10 @@ static bool insert_restore_reshape(Graph& graph, Operator* op, int input_index, 
     if (ncnn_batch_axis == 0 && shape.size() == 5 && shape[2] == 1 && shape[3] == 1 && shape[4] == 1)
     {
         reshape_shape = {0, -1, 1, 1, 1};
+    }
+    if (ncnn_batch_axis == 233 && shape.size() == 2 && shape[1] == 1)
+    {
+        reshape_shape = {-1, 1};
     }
     if (ncnn_batch_axis == 233 && shape.size() == 3 && shape[1] == 1 && shape[2] == 1)
     {
@@ -293,7 +318,7 @@ static bool is_spatial_broadcast(const Operand* a, const Operand* b)
 
     if (a_batch_axis == 0 && b_batch_axis == 0)
     {
-        if (a->shape.size() != 2 || b->shape.size() < 4)
+        if (a->shape.size() != 2 || b->shape.size() < 3)
             return false;
 
         return a->shape[0] == b->shape[0] && a->shape[1] == b->shape[1];
@@ -301,7 +326,7 @@ static bool is_spatial_broadcast(const Operand* a, const Operand* b)
 
     if (a_batch_axis == 233 && b_batch_axis == 233)
     {
-        if (a->shape.size() != 1 || b->shape.size() < 3)
+        if (a->shape.size() != 1 || b->shape.size() < 2)
             return false;
 
         return a->shape[0] == b->shape[0];

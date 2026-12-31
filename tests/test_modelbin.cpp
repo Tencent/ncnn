@@ -78,14 +78,14 @@ private:
     mutable size_t offset;
 };
 
-static int test_modelbin_int8(const ncnn::DataReader& dr, int w)
+static int test_modelbin_int8(const ncnn::DataReader& dr, int w, int type)
 {
     ncnn::ModelBinFromDataReader mb(dr);
 
-    ncnn::Mat m = mb.load(w, 3);
+    ncnn::Mat m = mb.load(w, type);
     if (m.empty() || m.w != w || m.elemsize != 1u || m.elempack != 1)
     {
-        fprintf(stderr, "test_modelbin_int8 shape failed w=%d\n", w);
+        fprintf(stderr, "test_modelbin_int8 shape failed type=%d w=%d\n", type, w);
         return -1;
     }
 
@@ -95,7 +95,7 @@ static int test_modelbin_int8(const ncnn::DataReader& dr, int w)
     {
         if (p[i] != expected[i])
         {
-            fprintf(stderr, "test_modelbin_int8 value failed w=%d i=%d %d != %d\n", w, i, p[i], expected[i]);
+            fprintf(stderr, "test_modelbin_int8 value failed type=%d w=%d i=%d %d != %d\n", type, w, i, p[i], expected[i]);
             return -1;
         }
     }
@@ -103,7 +103,7 @@ static int test_modelbin_int8(const ncnn::DataReader& dr, int w)
     ncnn::Mat m2 = mb.load(1, 1);
     if (m2.empty() || m2[0] != 4.f)
     {
-        fprintf(stderr, "test_modelbin_int8 alignment failed w=%d\n", w);
+        fprintf(stderr, "test_modelbin_int8 alignment failed type=%d w=%d\n", type, w);
         return -1;
     }
 
@@ -113,26 +113,32 @@ static int test_modelbin_int8(const ncnn::DataReader& dr, int w)
 static int test_modelbin_int8(int w)
 {
     unsigned char model_data[] = {
+        0x38, 0x4b, 0x0d, 0x00,
         0x00, 0x01, 0x80, 0x7f,
         0x00, 0x00, 0x80, 0x40
     };
     for (int i = w; i < 4; i++)
-        model_data[i] = 0;
+        model_data[4 + i] = 0;
 
-    // reference path
-    const unsigned char* mem = model_data;
-    ncnn::DataReaderFromMemory dr(mem);
-    int ret = test_modelbin_int8(dr, w);
-    if (ret != 0)
-        return ret;
+    const int types[] = {0, 3, 4, 6, 8};
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++)
+    {
+        const int type = types[i];
+        const int offset = type == 0 ? 0 : 4;
 
-    // copy path
-    // DataReaderFromMemoryNoReference inherits DataReader::reference(),
-    // which returns 0, so ModelBinFromDataReader falls back to read().
-    DataReaderFromMemoryNoReference dr2(model_data, sizeof(model_data));
-    ret = test_modelbin_int8(dr2, w);
-    if (ret != 0)
-        return ret;
+        // reference path
+        const unsigned char* mem = model_data + offset;
+        ncnn::DataReaderFromMemory dr(mem);
+        int ret = test_modelbin_int8(dr, w, type);
+        if (ret != 0)
+            return ret;
+
+        // read path
+        DataReaderFromMemoryNoReference dr2(model_data + offset, sizeof(model_data) - offset);
+        ret = test_modelbin_int8(dr2, w, type);
+        if (ret != 0)
+            return ret;
+    }
 
     return 0;
 }

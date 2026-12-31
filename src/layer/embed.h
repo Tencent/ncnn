@@ -27,7 +27,11 @@ public:
 
     int weight_data_size;
 
-    int int8_scale_term;
+    union
+    {
+        int quantize_term;
+        int int8_scale_term;
+    };
 
     // model
     Mat weight_data;
@@ -35,6 +39,12 @@ public:
 
 #if NCNN_INT8
     float weight_data_int8_scale;
+#endif
+
+#if NCNN_WEIGHT_QUANT
+    // block multipliers and sub-block coefficients in row order
+    Mat weight_data_descales;
+    Mat weight_data_rel_scales;
 #endif
 };
 
