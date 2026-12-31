@@ -46,6 +46,14 @@ pnnx.Output             output      1 0 out
 )PNNXIR";
     }
 
+    bool match(const std::map<std::string, const Operator*>& matched_operators, const std::map<std::string, Parameter>& /*captured_params*/, const std::map<std::string, Attribute>& /*captured_attrs*/) const
+    {
+        // A broadcast add need not be a bias along the output feature axis.
+        const auto& weight_shape = matched_operators.at("op_0")->inputs[0]->shape;
+        const auto& bias_shape = matched_operators.at("op_3")->inputs[1]->shape;
+        return weight_shape.size() == 2 && bias_shape.size() == 1 && weight_shape[0] > 0 && bias_shape[0] == weight_shape[0];
+    }
+
     const char* type_str() const
     {
         return "F.linear";
