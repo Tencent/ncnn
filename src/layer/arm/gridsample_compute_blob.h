@@ -138,8 +138,8 @@ static void gridsample_store_2d_bicubic_arm(float* offset_value_ptr, float sampl
     for (int i = 0; i < 4; i++)
     {
         int gy = (int)compute_coord_arm((float)(y1 + i - 1), h, padding_mode, align_corner);
-        int offset_y = gy * w;
         bool y_in_range = gy >= 0 && gy < h;
+        int offset_y = y_in_range ? gy * w : 0;
 
         offset_ptr[0] = (x0_in_range && y_in_range) ? (offset_y + x0) * elempack : -1;
         offset_ptr[1] = (x1_in_range && y_in_range) ? (offset_y + x1) * elempack : -1;
@@ -151,17 +151,6 @@ static void gridsample_store_2d_bicubic_arm(float* offset_value_ptr, float sampl
 }
 
 #if __ARM_NEON
-static float32x4_t gridsample_floor_neon(float32x4_t _v)
-{
-#if __aarch64__
-    return vrndmq_f32(_v);
-#else
-    int32x4_t _vi = vcvtq_s32_f32(_v);
-    uint32x4_t _mask = vcgtq_f32(vcvtq_f32_s32(_vi), _v);
-    return vcvtq_f32_s32(vaddq_s32(_vi, vreinterpretq_s32_u32(_mask)));
-#endif
-}
-
 static float32x4_t grid_sample_unormalize_neon(int w, float32x4_t _coordx, int align_corner)
 {
     float32x4_t _one = vdupq_n_f32(1.f);
@@ -200,7 +189,6 @@ static float32x4_t compute_coord_neon(float32x4_t _sx, int w, int padding_mode, 
     return _sx;
 }
 
-// _v holds integral values, so _v >= 0 is the same as _v > -1
 static uint32x4_t gridsample_in_range_neon(float32x4_t _v, int size)
 {
     return vandq_u32(vcgeq_f32(_v, vdupq_n_f32(0.f)), vcltq_f32(_v, vdupq_n_f32((float)size)));
@@ -213,8 +201,8 @@ static int32x4_t gridsample_select_offset_neon(int32x4_t _offset, uint32x4_t _ma
 
 static void gridsample_store_2d_bilinear_neon(float* offset_value_ptr, float32x4_t _sample_x, float32x4_t _sample_y, int w, int h, int elempack)
 {
-    float32x4_t _x0f = gridsample_floor_neon(_sample_x);
-    float32x4_t _y0f = gridsample_floor_neon(_sample_y);
+    float32x4_t _x0f = floor_ps(_sample_x);
+    float32x4_t _y0f = floor_ps(_sample_y);
     float32x4_t _x1f = vaddq_f32(_x0f, vdupq_n_f32(1.f));
     float32x4_t _y1f = vaddq_f32(_y0f, vdupq_n_f32(1.f));
 
@@ -259,8 +247,8 @@ static void gridsample_store_2d_bilinear_neon(float* offset_value_ptr, float32x4
 
 static void gridsample_store_2d_nearest_neon(int* offset_ptr, float32x4_t _sample_x, float32x4_t _sample_y, int w, int h, int elempack)
 {
-    float32x4_t _x0f = gridsample_floor_neon(vaddq_f32(_sample_x, vdupq_n_f32(0.5f)));
-    float32x4_t _y0f = gridsample_floor_neon(vaddq_f32(_sample_y, vdupq_n_f32(0.5f)));
+    float32x4_t _x0f = floor_ps(vaddq_f32(_sample_x, vdupq_n_f32(0.5f)));
+    float32x4_t _y0f = floor_ps(vaddq_f32(_sample_y, vdupq_n_f32(0.5f)));
 
     uint32x4_t _in_range = vandq_u32(gridsample_in_range_neon(_x0f, w), gridsample_in_range_neon(_y0f, h));
 
@@ -272,9 +260,9 @@ static void gridsample_store_2d_nearest_neon(int* offset_ptr, float32x4_t _sampl
 
 static void gridsample_store_3d_bilinear_neon(float* offset_value_ptr, float32x4_t _sample_x, float32x4_t _sample_y, float32x4_t _sample_z, int w, int h, int d, int elempack)
 {
-    float32x4_t _x0f = gridsample_floor_neon(_sample_x);
-    float32x4_t _y0f = gridsample_floor_neon(_sample_y);
-    float32x4_t _z0f = gridsample_floor_neon(_sample_z);
+    float32x4_t _x0f = floor_ps(_sample_x);
+    float32x4_t _y0f = floor_ps(_sample_y);
+    float32x4_t _z0f = floor_ps(_sample_z);
     float32x4_t _x1f = vaddq_f32(_x0f, vdupq_n_f32(1.f));
     float32x4_t _y1f = vaddq_f32(_y0f, vdupq_n_f32(1.f));
     float32x4_t _z1f = vaddq_f32(_z0f, vdupq_n_f32(1.f));
@@ -351,9 +339,9 @@ static void gridsample_store_3d_bilinear_neon(float* offset_value_ptr, float32x4
 
 static void gridsample_store_3d_nearest_neon(int* offset_ptr, float32x4_t _sample_x, float32x4_t _sample_y, float32x4_t _sample_z, int w, int h, int d, int elempack)
 {
-    float32x4_t _x0f = gridsample_floor_neon(vaddq_f32(_sample_x, vdupq_n_f32(0.5f)));
-    float32x4_t _y0f = gridsample_floor_neon(vaddq_f32(_sample_y, vdupq_n_f32(0.5f)));
-    float32x4_t _z0f = gridsample_floor_neon(vaddq_f32(_sample_z, vdupq_n_f32(0.5f)));
+    float32x4_t _x0f = floor_ps(vaddq_f32(_sample_x, vdupq_n_f32(0.5f)));
+    float32x4_t _y0f = floor_ps(vaddq_f32(_sample_y, vdupq_n_f32(0.5f)));
+    float32x4_t _z0f = floor_ps(vaddq_f32(_sample_z, vdupq_n_f32(0.5f)));
 
     uint32x4_t _in_range = vandq_u32(vandq_u32(gridsample_in_range_neon(_x0f, w), gridsample_in_range_neon(_y0f, h)), gridsample_in_range_neon(_z0f, d));
 
@@ -366,8 +354,8 @@ static void gridsample_store_3d_nearest_neon(int* offset_ptr, float32x4_t _sampl
 
 static void gridsample_store_2d_bicubic_neon(float* offset_value_ptr, float32x4_t _sample_x, float32x4_t _sample_y, int w, int h, int elempack, int padding_mode, int align_corner)
 {
-    float32x4_t _x1f = gridsample_floor_neon(_sample_x);
-    float32x4_t _y1f = gridsample_floor_neon(_sample_y);
+    float32x4_t _x1f = floor_ps(_sample_x);
+    float32x4_t _y1f = floor_ps(_sample_y);
 
     float32x4x2_t _tx_ty = vzipq_f32(vsubq_f32(_sample_x, _x1f), vsubq_f32(_sample_y, _y1f));
 
@@ -390,7 +378,8 @@ static void gridsample_store_2d_bicubic_neon(float* offset_value_ptr, float32x4_
     {
         float32x4_t _gy = compute_coord_neon(vaddq_f32(_y1f, vdupq_n_f32((float)(i - 1))), h, padding_mode, align_corner);
         uint32x4_t _y_in_range = gridsample_in_range_neon(_gy, h);
-        int32x4_t _offset_y = vmulq_n_s32(vcvtq_s32_f32(_gy), w);
+        int32x4_t _y = vandq_s32(vcvtq_s32_f32(_gy), vreinterpretq_s32_u32(_y_in_range));
+        int32x4_t _offset_y = vmulq_n_s32(_y, w);
 
         int32x4_t _offset0 = vmulq_n_s32(vaddq_s32(_offset_y, _x0), elempack);
         int32x4_t _offset1 = vmulq_n_s32(vaddq_s32(_offset_y, _x1), elempack);

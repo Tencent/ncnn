@@ -6,7 +6,10 @@
 #if __ARM_NEON
 #include <arm_neon.h>
 #include "arm_usability.h"
+#include "neon_mathfun.h"
 #endif // __ARM_NEON
+
+#include "cpu.h"
 
 namespace ncnn {
 
@@ -15,6 +18,11 @@ GridSample_arm::GridSample_arm()
 #if __ARM_NEON
     support_packing = true;
 #endif // __ARM_NEON
+
+#if __ARM_FEATURE_SVE
+    if (cpu_arm_sve_vlenb() != 16)
+        support_packing = false;
+#endif // __ARM_FEATURE_SVE
 }
 
 #include "gridsample_compute_blob.h"
@@ -26,20 +34,14 @@ int GridSample_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Ma
     const Mat& bottom_blob = bottom_blobs[0];
     const Mat& grid = bottom_blobs[1];
     Mat& top_blob = top_blobs[0];
-    const int elempack = bottom_blob.elempack;
+    int elempack = bottom_blob.elempack;
 
-    const int channels = bottom_blob.c;
-    const int dims = bottom_blob.dims;
-    const size_t elemsize = bottom_blob.elemsize;
+    int channels = bottom_blob.c;
+    int dims = bottom_blob.dims;
+    size_t elemsize = bottom_blob.elemsize;
 
     if (dims != 3 && dims != 4)
         return -100;
-
-    if (padding_mode != GridSample::Padding_ZEROS && padding_mode != GridSample::Padding_BORDER && padding_mode != GridSample::Padding_REFLECTION)
-    {
-        NCNN_LOGE("gridsample padding_mode error\n");
-        return -100;
-    }
 
     if (dims == 4 && sample_type == GridSample::Interpolation_BICUBIC)
     {
@@ -50,7 +52,9 @@ int GridSample_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Ma
     Mat grid_p1;
     if (grid.elempack != 1)
     {
-        convert_packing(grid, grid_p1, 1, opt);
+        Option opt_pack = opt;
+        opt_pack.blob_allocator = opt.workspace_allocator;
+        convert_packing(grid, grid_p1, 1, opt_pack);
         if (grid_p1.empty())
             return -100;
     }
@@ -62,14 +66,14 @@ int GridSample_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Ma
     // the offset value blob stores per output point
     //   bilinear 2d: 4 int offsets + 2 float weights
     //   bilinear 3d: 8 int offsets + 3 float weights
-    //   bicubic 2d: 2 float weights + 16 int offsets
+    //   bicubic 2d: 2 fractional coordinates + 16 int offsets
     //   nearest: 1 int offset
     Mat offset_value_blob;
 
     if (dims == 3)
     {
-        const int outw = permute_fusion == 0 ? grid_p1.h : grid_p1.w;
-        const int outh = permute_fusion == 0 ? grid_p1.c : grid_p1.h;
+        int outw = permute_fusion == 0 ? grid_p1.h : grid_p1.w;
+        int outh = permute_fusion == 0 ? grid_p1.c : grid_p1.h;
 
         top_blob.create(outw, outh, channels, elemsize, elempack, opt.blob_allocator);
         if (top_blob.empty())
@@ -102,9 +106,9 @@ int GridSample_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector<Ma
     }
     else // if (dims == 4)
     {
-        const int outw = permute_fusion == 0 ? grid_p1.h : grid_p1.w;
-        const int outh = permute_fusion == 0 ? grid_p1.d : grid_p1.h;
-        const int outd = permute_fusion == 0 ? grid_p1.c : grid_p1.d;
+        int outw = permute_fusion == 0 ? grid_p1.h : grid_p1.w;
+        int outh = permute_fusion == 0 ? grid_p1.d : grid_p1.h;
+        int outd = permute_fusion == 0 ? grid_p1.c : grid_p1.d;
 
         top_blob.create(outw, outh, outd, channels, elemsize, elempack, opt.blob_allocator);
         if (top_blob.empty())
