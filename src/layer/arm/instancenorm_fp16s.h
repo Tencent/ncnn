@@ -8,256 +8,233 @@ int instancenorm_fp16s_asimdhp(Mat& bottom_top_blob, float eps, int affine, cons
 static int instancenorm_fp16s(Mat& bottom_top_blob, float eps, int affine, const Mat& gamma_data, const Mat& beta_data, const Option& opt)
 {
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    int w = bottom_top_blob.w;
-    int h = bottom_top_blob.h;
-    int d = bottom_top_blob.d;
-    int channels = bottom_top_blob.c;
-    int size = w * h * d;
-    int elempack = bottom_top_blob.elempack;
-
-    if (elempack == 8)
-    {
-        #pragma omp parallel for num_threads(opt.num_threads)
-        for (int q = 0; q < channels; q++)
-        {
-            __fp16* ptr0 = bottom_top_blob.channel(q);
-
-            float32x4_t _div_size = vdupq_n_f32(1.f / size);
-            float32x4_t _eps = vdupq_n_f32(eps);
-
-            // mean and var
-            float32x4_t _sum0 = vdupq_n_f32(0.f);
-            float32x4_t _sum1 = vdupq_n_f32(0.f);
-            float32x4_t _sqsum0 = vdupq_n_f32(0.f);
-            float32x4_t _sqsum1 = vdupq_n_f32(0.f);
-            const __fp16* ptr = ptr0;
-            for (int i = 0; i < size; i++)
-            {
-                float16x8_t _p = vld1q_f16(ptr);
-                float32x4_t _p0 = vcvt_f32_f16(vget_low_f16(_p));
-                float32x4_t _p1 = vcvt_f32_f16(vget_high_f16(_p));
-                _sum0 = vaddq_f32(_sum0, _p0);
-                _sum1 = vaddq_f32(_sum1, _p1);
-                ptr += 8;
-                //sqsum += ptr[i] * ptr[i];
-            }
-            float32x4_t _mean0 = vmulq_f32(_sum0, _div_size);
-            float32x4_t _mean1 = vmulq_f32(_sum1, _div_size);
-            ptr = ptr0;
-            for (int i = 0; i < size; i++)
-            {
-                float16x8_t _p = vld1q_f16(ptr);
-                float32x4_t _p0 = vcvt_f32_f16(vget_low_f16(_p));
-                float32x4_t _p1 = vcvt_f32_f16(vget_high_f16(_p));
-                float32x4_t _tmp0 = vsubq_f32(_p0, _mean0);
-                float32x4_t _tmp1 = vsubq_f32(_p1, _mean1);
-                _sqsum0 = vfmaq_f32(_sqsum0, _tmp0, _tmp0);
-                _sqsum1 = vfmaq_f32(_sqsum1, _tmp1, _tmp1);
-                ptr += 8;
-            }
-            float32x4_t _var_eps0 = vfmaq_f32(_eps, _sqsum0, _div_size);
-            float32x4_t _var_eps1 = vfmaq_f32(_eps, _sqsum1, _div_size);
-            // the var maybe minus due to accuracy
-            //float var = sqsum / size - mean * mean;
-
-            float32x4_t _reciprocal0 = vrsqrteq_f32(_var_eps0);
-            float32x4_t _reciprocal1 = vrsqrteq_f32(_var_eps1);
-            _reciprocal0 = vmulq_f32(vrsqrtsq_f32(vmulq_f32(_var_eps0, _reciprocal0), _reciprocal0), _reciprocal0);
-            _reciprocal1 = vmulq_f32(vrsqrtsq_f32(vmulq_f32(_var_eps1, _reciprocal1), _reciprocal1), _reciprocal1);
-            // _reciprocal0 = vmulq_f32(vrsqrtsq_f32(vmulq_f32(_var_eps0, _reciprocal0), _reciprocal0), _reciprocal0);
-            // _reciprocal1 = vmulq_f32(vrsqrtsq_f32(vmulq_f32(_var_eps1, _reciprocal1), _reciprocal1), _reciprocal1);
-
-            float32x4_t _a0;
-            float32x4_t _a1;
-            float32x4_t _b0;
-            float32x4_t _b1;
-            if (affine)
-            {
-                float32x4_t _gamma0 = vld1q_f32((const float*)gamma_data + q * 8);
-                float32x4_t _gamma1 = vld1q_f32((const float*)gamma_data + q * 8 + 4);
-                float32x4_t _beta0 = vld1q_f32((const float*)beta_data + q * 8);
-                float32x4_t _beta1 = vld1q_f32((const float*)beta_data + q * 8 + 4);
-
-                _a0 = vmulq_f32(_gamma0, _reciprocal0);
-                _a1 = vmulq_f32(_gamma1, _reciprocal1);
-                _b0 = vmlsq_f32(_beta0, _mean0, _a0);
-                _b1 = vmlsq_f32(_beta1, _mean1, _a1);
-            }
-            else
-            {
-                _a0 = _reciprocal0;
-                _a1 = _reciprocal1;
-                _b0 = vnegq_f32(vmulq_f32(_mean0, _reciprocal0));
-                _b1 = vnegq_f32(vmulq_f32(_mean1, _reciprocal1));
-            }
-
-            for (int i = 0; i < size; i++)
-            {
-                float16x8_t _p = vld1q_f16(ptr0);
-                float32x4_t _p0 = vcvt_f32_f16(vget_low_f16(_p));
-                float32x4_t _p1 = vcvt_f32_f16(vget_high_f16(_p));
-                _p0 = vfmaq_f32(_b0, _p0, _a0);
-                _p1 = vfmaq_f32(_b1, _p1, _a1);
-                _p = vcombine_f16(vcvt_f16_f32(_p0), vcvt_f16_f32(_p1));
-                vst1q_f16(ptr0, _p);
-                ptr0 += 8;
-            }
-        }
-
-        return 0;
-    }
-
-    if (elempack == 4)
-    {
-        #pragma omp parallel for num_threads(opt.num_threads)
-        for (int q = 0; q < channels; q++)
-        {
-            __fp16* ptr0 = bottom_top_blob.channel(q);
-
-            float32x4_t _div_size = vdupq_n_f32(1.f / size);
-
-            // mean and var
-            float32x4_t _sum = vdupq_n_f32(0.f);
-            float32x4_t _sqsum = vdupq_n_f32(0.f);
-            const __fp16* ptr = ptr0;
-            for (int i = 0; i < size; i++)
-            {
-                float32x4_t _p = vcvt_f32_f16(vld1_f16(ptr));
-                _sum = vaddq_f32(_sum, _p);
-                ptr += 4;
-                //sqsum += ptr[i] * ptr[i];
-            }
-            float32x4_t _mean = vmulq_f32(_sum, _div_size);
-            ptr = ptr0;
-            for (int i = 0; i < size; i++)
-            {
-                float32x4_t _p = vcvt_f32_f16(vld1_f16(ptr));
-                float32x4_t _tmp = vsubq_f32(_p, _mean);
-                _sqsum = vfmaq_f32(_sqsum, _tmp, _tmp);
-                ptr += 4;
-            }
-            float32x4_t _var_eps = vfmaq_f32(vdupq_n_f32(eps), _sqsum, _div_size);
-            // the var maybe minus due to accuracy
-            //float var = sqsum / size - mean * mean;
-
-            float32x4_t _reciprocal = vrsqrteq_f32(_var_eps);
-            _reciprocal = vmulq_f32(vrsqrtsq_f32(vmulq_f32(_var_eps, _reciprocal), _reciprocal), _reciprocal);
-            // _reciprocal = vmulq_f32(vrsqrtsq_f32(vmulq_f32(_var_eps, _reciprocal), _reciprocal), _reciprocal);
-
-            float32x4_t _a;
-            float32x4_t _b;
-            if (affine)
-            {
-                float32x4_t _gamma = vld1q_f32((const float*)gamma_data + q * 4);
-                float32x4_t _beta = vld1q_f32((const float*)beta_data + q * 4);
-
-                _a = vmulq_f32(_gamma, _reciprocal);
-                _b = vmlsq_f32(_beta, _mean, _a);
-            }
-            else
-            {
-                _a = _reciprocal;
-                _b = vnegq_f32(vmulq_f32(_mean, _reciprocal));
-            }
-
-            for (int i = 0; i < size; i++)
-            {
-                float32x4_t _p = vcvt_f32_f16(vld1_f16(ptr0));
-                _p = vfmaq_f32(_b, _p, _a);
-                vst1_f16(ptr0, vcvt_f16_f32(_p));
-                ptr0 += 4;
-            }
-        }
-
-        return 0;
-    }
+    const int channels = bottom_top_blob.c;
+    const int elempack = bottom_top_blob.elempack;
+    const int elemcount = bottom_top_blob.w * bottom_top_blob.h * bottom_top_blob.d;
+    const int size = elemcount * elempack;
+    const float inv_elemcount = 1.f / elemcount;
+    const int block_size = 1024;
 
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int q = 0; q < channels; q++)
     {
-        __fp16* ptr0 = bottom_top_blob.channel(q);
+        __fp16* ptr = bottom_top_blob.channel(q);
 
-        // mean and var
+        // accumulate around a per-channel shift to preserve constant channels
+        float32x4_t _shift0 = elempack == 1 ? vdupq_n_f32((float)ptr[0]) : vcvt_f32_f16(vld1_f16(ptr));
+        float32x4_t _shift1 = elempack == 8 ? vcvt_f32_f16(vld1_f16(ptr + 4)) : _shift0;
+
+        float32x4_t _sum0 = vdupq_n_f32(0.f);
+        float32x4_t _sum1 = vdupq_n_f32(0.f);
         float sum = 0.f;
-        float sqsum = 0.f;
-        const __fp16* ptr = ptr0;
-        int i = 0;
-#if __ARM_NEON
-        float32x4_t _sum = vdupq_n_f32(0.f);
-        for (; i + 3 < size; i += 4)
         {
-            float32x4_t _p = vcvt_f32_f16(vld1_f16(ptr));
-            _sum = vaddq_f32(_sum, _p);
-            ptr += 4;
-        }
-        sum = vaddvq_f32(_sum);
-#endif // __ARM_NEON
-        for (; i < size; i++)
-        {
-            sum += *ptr++;
-            //sqsum += ptr[i] * ptr[i];
-        }
-        float mean = sum / size;
-        ptr = ptr0;
-        i = 0;
-#if __ARM_NEON
-        float32x4_t _sqsum = vdupq_n_f32(0.f);
-        float32x4_t _mean = vdupq_n_f32(mean);
-        for (; i + 3 < size; i += 4)
-        {
-            float32x4_t _p = vcvt_f32_f16(vld1_f16(ptr));
-            float32x4_t _tmp = vsubq_f32(_p, _mean);
-            _sqsum = vmlaq_f32(_sqsum, _tmp, _tmp);
-            ptr += 4;
-        }
-        sqsum = vaddvq_f32(_sqsum);
-#endif // __ARM_NEON
-        for (; i < size; i++)
-        {
-            float tmp = (float)*ptr - mean;
-            sqsum += tmp * tmp;
-            ptr++;
-        }
-        float var = sqsum / size;
-        // the var maybe minus due to accuracy
-        //float var = sqsum / size - mean * mean;
+            const __fp16* ptr0 = ptr;
 
-        float a;
-        float b;
+            int i = 0;
+            for (; i + 15 < size;)
+            {
+                // limit the length of each accumulation chain
+                const int n = std::min((size - i) / 16, block_size / 16);
+                const int end = i + n * 16;
+                float32x4_t _s0 = vdupq_n_f32(0.f);
+                float32x4_t _s1 = vdupq_n_f32(0.f);
+                float32x4_t _s2 = vdupq_n_f32(0.f);
+                float32x4_t _s3 = vdupq_n_f32(0.f);
+                for (; i < end; i += 16)
+                {
+                    float16x8_t _p01 = vld1q_f16(ptr0);
+                    float16x8_t _p23 = vld1q_f16(ptr0 + 8);
+                    float32x4_t _p0 = vcvt_f32_f16(vget_low_f16(_p01));
+                    float32x4_t _p1 = vcvt_f32_f16(vget_high_f16(_p01));
+                    float32x4_t _p2 = vcvt_f32_f16(vget_low_f16(_p23));
+                    float32x4_t _p3 = vcvt_f32_f16(vget_high_f16(_p23));
+                    _s0 = vaddq_f32(_s0, _p0);
+                    _s1 = vaddq_f32(_s1, _p1);
+                    _s2 = vaddq_f32(_s2, _p2);
+                    _s3 = vaddq_f32(_s3, _p3);
+                    ptr0 += 16;
+                }
+                _s0 = vaddq_f32(_s0, _s2);
+                _s1 = vaddq_f32(_s1, _s3);
+
+                // use the first full block mean so a single outlier does not bias the shift
+                if (i == block_size)
+                {
+                    if (elempack == 8)
+                    {
+                        _shift0 = vmulq_n_f32(_s0, 8.f / block_size);
+                        _shift1 = vmulq_n_f32(_s1, 8.f / block_size);
+                    }
+                    else
+                    {
+                        _shift0 = vaddq_f32(_s0, _s1);
+                        if (elempack == 1)
+                            _shift0 = vdupq_n_f32(vaddvq_f32(_shift0) / block_size);
+                        else
+                            _shift0 = vmulq_n_f32(_shift0, 4.f / block_size);
+                        _shift1 = _shift0;
+                    }
+                }
+
+                _sum0 = vaddq_f32(_sum0, vfmsq_n_f32(_s0, _shift0, n * 2));
+                _sum1 = vaddq_f32(_sum1, vfmsq_n_f32(_s1, _shift1, n * 2));
+            }
+            for (; i + 7 < size; i += 8)
+            {
+                float16x8_t _p = vld1q_f16(ptr0);
+                float32x4_t _p0 = vcvt_f32_f16(vget_low_f16(_p));
+                float32x4_t _p1 = vcvt_f32_f16(vget_high_f16(_p));
+                _sum0 = vaddq_f32(_sum0, vsubq_f32(_p0, _shift0));
+                _sum1 = vaddq_f32(_sum1, vsubq_f32(_p1, _shift1));
+                ptr0 += 8;
+            }
+            for (; i + 3 < size; i += 4)
+            {
+                float32x4_t _p = vcvt_f32_f16(vld1_f16(ptr0));
+                _sum0 = vaddq_f32(_sum0, vsubq_f32(_p, _shift0));
+                ptr0 += 4;
+            }
+            for (; i < size; i++)
+            {
+                sum += (float)ptr0[0] - vgetq_lane_f32(_shift0, 0);
+                ptr0++;
+            }
+        }
+
+        if (elempack != 8)
+        {
+            _sum0 = vaddq_f32(_sum0, _sum1);
+            if (elempack == 1)
+                _sum0 = vdupq_n_f32(sum + vaddvq_f32(_sum0));
+        }
+
+        float32x4_t _mean0 = vfmaq_n_f32(_shift0, _sum0, inv_elemcount);
+        float32x4_t _mean1 = elempack == 8 ? vfmaq_n_f32(_shift1, _sum1, inv_elemcount) : _mean0;
+
+        float32x4_t _sqsum0 = vdupq_n_f32(0.f);
+        float32x4_t _sqsum1 = vdupq_n_f32(0.f);
+        float sqsum = 0.f;
+        {
+            const __fp16* ptr0 = ptr;
+
+            int i = 0;
+            for (; i + 15 < size;)
+            {
+                const int n = std::min((size - i) / 16, block_size / 16);
+                const int end = i + n * 16;
+                float32x4_t _s0 = vdupq_n_f32(0.f);
+                float32x4_t _s1 = vdupq_n_f32(0.f);
+                float32x4_t _s2 = vdupq_n_f32(0.f);
+                float32x4_t _s3 = vdupq_n_f32(0.f);
+                for (; i < end; i += 16)
+                {
+                    float16x8_t _p01 = vld1q_f16(ptr0);
+                    float16x8_t _p23 = vld1q_f16(ptr0 + 8);
+                    float32x4_t _p0 = vcvt_f32_f16(vget_low_f16(_p01));
+                    float32x4_t _p1 = vcvt_f32_f16(vget_high_f16(_p01));
+                    float32x4_t _p2 = vcvt_f32_f16(vget_low_f16(_p23));
+                    float32x4_t _p3 = vcvt_f32_f16(vget_high_f16(_p23));
+                    _p0 = vsubq_f32(_p0, _mean0);
+                    _p1 = vsubq_f32(_p1, _mean1);
+                    _p2 = vsubq_f32(_p2, _mean0);
+                    _p3 = vsubq_f32(_p3, _mean1);
+                    _s0 = vfmaq_f32(_s0, _p0, _p0);
+                    _s1 = vfmaq_f32(_s1, _p1, _p1);
+                    _s2 = vfmaq_f32(_s2, _p2, _p2);
+                    _s3 = vfmaq_f32(_s3, _p3, _p3);
+                    ptr0 += 16;
+                }
+                _sqsum0 = vaddq_f32(_sqsum0, vaddq_f32(_s0, _s2));
+                _sqsum1 = vaddq_f32(_sqsum1, vaddq_f32(_s1, _s3));
+            }
+            for (; i + 7 < size; i += 8)
+            {
+                float16x8_t _p = vld1q_f16(ptr0);
+                float32x4_t _p0 = vcvt_f32_f16(vget_low_f16(_p));
+                float32x4_t _p1 = vcvt_f32_f16(vget_high_f16(_p));
+                _p0 = vsubq_f32(_p0, _mean0);
+                _p1 = vsubq_f32(_p1, _mean1);
+                _sqsum0 = vfmaq_f32(_sqsum0, _p0, _p0);
+                _sqsum1 = vfmaq_f32(_sqsum1, _p1, _p1);
+                ptr0 += 8;
+            }
+            for (; i + 3 < size; i += 4)
+            {
+                float32x4_t _p = vcvt_f32_f16(vld1_f16(ptr0));
+                _p = vsubq_f32(_p, _mean0);
+                _sqsum0 = vfmaq_f32(_sqsum0, _p, _p);
+                ptr0 += 4;
+            }
+            for (; i < size; i++)
+            {
+                float v = (float)ptr0[0] - vgetq_lane_f32(_mean0, 0);
+                sqsum += v * v;
+                ptr0++;
+            }
+        }
+
+        if (elempack != 8)
+        {
+            _sqsum0 = vaddq_f32(_sqsum0, _sqsum1);
+            if (elempack == 1)
+                _sqsum0 = vdupq_n_f32(sqsum + vaddvq_f32(_sqsum0));
+        }
+
+        float32x4_t _var0 = vfmaq_n_f32(vdupq_n_f32(eps), _sqsum0, inv_elemcount);
+        float32x4_t _a0 = vrsqrteq_f32(_var0);
+        _a0 = vmulq_f32(vrsqrtsq_f32(vmulq_f32(_var0, _a0), _a0), _a0);
+        _a0 = vmulq_f32(vrsqrtsq_f32(vmulq_f32(_var0, _a0), _a0), _a0);
+        float32x4_t _b0 = vdupq_n_f32(0.f);
         if (affine)
         {
-            float gamma = gamma_data[q];
-            float beta = beta_data[q];
-
-            a = gamma / (sqrtf(var + eps));
-            b = -mean * a + beta;
+            float32x4_t _gamma = elempack == 1 ? vdupq_n_f32(gamma_data[q]) : vld1q_f32((const float*)gamma_data + q * elempack);
+            _a0 = vmulq_f32(_a0, _gamma);
+            _b0 = elempack == 1 ? vdupq_n_f32(beta_data[q]) : vld1q_f32((const float*)beta_data + q * elempack);
         }
-        else
+
+        float32x4_t _a1 = _a0;
+        float32x4_t _b1 = _b0;
+        if (elempack == 8)
         {
-            a = 1.f / (sqrtf(var + eps));
-            b = -mean * a;
+            float32x4_t _var1 = vfmaq_n_f32(vdupq_n_f32(eps), _sqsum1, inv_elemcount);
+            _a1 = vrsqrteq_f32(_var1);
+            _a1 = vmulq_f32(vrsqrtsq_f32(vmulq_f32(_var1, _a1), _a1), _a1);
+            _a1 = vmulq_f32(vrsqrtsq_f32(vmulq_f32(_var1, _a1), _a1), _a1);
+            if (affine)
+            {
+                _a1 = vmulq_f32(_a1, vld1q_f32((const float*)gamma_data + q * 8 + 4));
+                _b1 = vld1q_f32((const float*)beta_data + q * 8 + 4);
+            }
         }
 
-        i = 0;
-#if __ARM_NEON
-        float32x4_t _a = vdupq_n_f32(a);
-        float32x4_t _b = vdupq_n_f32(b);
+        // subtract the mean before scaling to retain small beta values
+        int i = 0;
         for (; i + 7 < size; i += 8)
         {
-            float16x8_t _p = vld1q_f16(ptr0);
+            float16x8_t _p = vld1q_f16(ptr);
             float32x4_t _p0 = vcvt_f32_f16(vget_low_f16(_p));
             float32x4_t _p1 = vcvt_f32_f16(vget_high_f16(_p));
-            _p0 = vfmaq_f32(_b, _p0, _a);
-            _p1 = vfmaq_f32(_b, _p1, _a);
+            _p0 = vsubq_f32(_p0, _mean0);
+            _p1 = vsubq_f32(_p1, _mean1);
+            _p0 = vfmaq_f32(_b0, _p0, _a0);
+            _p1 = vfmaq_f32(_b1, _p1, _a1);
             _p = vcombine_f16(vcvt_f16_f32(_p0), vcvt_f16_f32(_p1));
-            vst1q_f16(ptr0, _p);
-            ptr0 += 8;
+            vst1q_f16(ptr, _p);
+            ptr += 8;
         }
-#endif // __ARM_NEON
+        for (; i + 3 < size; i += 4)
+        {
+            float32x4_t _p = vcvt_f32_f16(vld1_f16(ptr));
+            _p = vsubq_f32(_p, _mean0);
+            _p = vfmaq_f32(_b0, _p, _a0);
+            vst1_f16(ptr, vcvt_f16_f32(_p));
+            ptr += 4;
+        }
         for (; i < size; i++)
         {
-            *ptr0 = (__fp16)((float)*ptr0 * a + b);
-            ptr0++;
+            float v = (float)ptr[0] - vgetq_lane_f32(_mean0, 0);
+            ptr[0] = (__fp16)(v * vgetq_lane_f32(_a0, 0) + vgetq_lane_f32(_b0, 0));
+            ptr++;
         }
     }
 
