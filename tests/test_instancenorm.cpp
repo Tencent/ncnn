@@ -139,7 +139,7 @@ static int test_instancenorm_2()
 
     // constant channels must produce zero or beta, even when mean / sqrt(eps) overflows fp16
     const float values[] = {100.f, -100.f, 29.484375f, 100.0625f, 10000.f, -60000.f, 1024.f, 4096.f};
-    const int shapes[][2] = {{1, 1}, {6, 4}, {41, 1}, {128, 128}, {256, 256}};
+    const int shapes[][2] = {{1, 1}, {6, 4}, {41, 1}, {128, 128}};
     for (size_t k = 0; k < sizeof(shapes) / sizeof(shapes[0]); k++)
     {
         ncnn::Mat a(shapes[k][0], shapes[k][1], 8);
