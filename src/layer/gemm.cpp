@@ -822,7 +822,7 @@ static void quantize_A_row_int8(const float* ptrA, signed char* outptr, float* d
         for (int kk = k; kk < kend; kk++)
             absmax = std::max(absmax, fabsf(ptrA[kk]));
 
-        const float scale = absmax == 0.f ? 1.f : 127.f / absmax;
+        const float scale = absmax <= 3.7322e-37f ? 0.f : 127.f / absmax;
         for (int kk = k; kk < kend; kk++)
             outptr[kk] = float2int8(ptrA[kk] * scale);
 

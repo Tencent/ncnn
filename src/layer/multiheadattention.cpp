@@ -634,7 +634,7 @@ static int mha_gemm_transB_wq(const Mat& A, int transA, const Mat& BT, const Mat
                     absmax = std::max(absmax, fabsf(v));
                 }
 
-                const float scale = absmax == 0.f ? 1.f : 127.f / absmax;
+                const float scale = absmax <= 3.7322e-37f ? 0.f : 127.f / absmax;
                 for (int kk = 0; kk < max_kk; kk++)
                     outptr[k + kk] = float2int8(tmp[kk] * scale);
 
