@@ -135,22 +135,27 @@ static int test_lrn_4d_within_channel()
         return -1;
     }
 
-    return test_lrn(a, 1, 3, 1.f, 1.f, 1.f, TEST_LAYER_DISABLE_GPU_TESTING);
+    return test_lrn(a, 1, 3, 1.f, 1.f, 1.f);
 }
 
 static int test_lrn_4d()
 {
     ncnn::Mat a = RandomMat(5, 4, 3, 2);
     ncnn::Mat b = RandomMat(6, 7, 8, 5);
+    ncnn::Mat c = RandomMat(5, 4, 3, 8);
 
     return 0
-           || test_lrn(a, 0, 2, 1.f, 0.75f, 1.f, TEST_LAYER_DISABLE_GPU_TESTING)
-           || test_lrn(a, 0, 5, 2.f, 0.12f, 1.33f, TEST_LAYER_DISABLE_GPU_TESTING)
-           || test_lrn(a, 1, 1, 0.6f, 0.4f, 2.4f, TEST_LAYER_DISABLE_GPU_TESTING)
-           || test_lrn(a, 1, 3, 1.f, 0.75f, 0.5f, TEST_LAYER_DISABLE_GPU_TESTING)
-           || test_lrn(b, 0, 2, 1.f, 0.75f, 1.f, TEST_LAYER_DISABLE_GPU_TESTING)
-           || test_lrn(b, 1, 2, 1.f, 0.75f, 1.f, TEST_LAYER_DISABLE_GPU_TESTING)
-           || test_lrn(b, 1, 3, 1.f, 0.75f, 0.5f, TEST_LAYER_DISABLE_GPU_TESTING);
+           || test_lrn(a, 0, 2, 1.f, 0.75f, 1.f)
+           || test_lrn(a, 0, 5, 2.f, 0.12f, 1.33f)
+           || test_lrn(a, 1, 1, 0.6f, 0.4f, 2.4f)
+           || test_lrn(a, 1, 3, 1.f, 0.75f, 0.5f)
+           || test_lrn(b, 0, 2, 1.f, 0.75f, 1.f)
+           || test_lrn(b, 1, 2, 1.f, 0.75f, 1.f)
+           || test_lrn(b, 1, 3, 1.f, 0.75f, 0.5f)
+           || test_lrn(c, 0, 2, 1.f, 0.75f, 1.f)
+           || test_lrn(c, 0, 5, 2.f, 0.12f, 1.33f)
+           || test_lrn(c, 1, 1, 0.6f, 0.4f, 2.4f)
+           || test_lrn(c, 1, 3, 1.f, 0.75f, 0.5f);
 }
 
 #if NCNN_VALIDATION

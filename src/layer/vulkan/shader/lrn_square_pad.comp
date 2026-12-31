@@ -11,14 +11,16 @@ layout(constant_id = 2) const int pad_tail = 0;
 layout(constant_id = shape_constant_id_offset + 0) const int dims = 0;
 layout(constant_id = shape_constant_id_offset + 1) const int w = 0;
 layout(constant_id = shape_constant_id_offset + 2) const int h = 0;
-layout(constant_id = shape_constant_id_offset + 3) const int c = 0;
-layout(constant_id = shape_constant_id_offset + 4) const int cstep = 0;
+layout(constant_id = shape_constant_id_offset + 3) const int d = 0;
+layout(constant_id = shape_constant_id_offset + 4) const int c = 0;
+layout(constant_id = shape_constant_id_offset + 5) const int cstep = 0;
 
-layout(constant_id = shape_constant_id_offset + 5) const int outdims = 0;
-layout(constant_id = shape_constant_id_offset + 6) const int outw = 0;
-layout(constant_id = shape_constant_id_offset + 7) const int outh = 0;
-layout(constant_id = shape_constant_id_offset + 8) const int outc = 0;
-layout(constant_id = shape_constant_id_offset + 9) const int outcstep = 0;
+layout(constant_id = shape_constant_id_offset + 6) const int outdims = 0;
+layout(constant_id = shape_constant_id_offset + 7) const int outw = 0;
+layout(constant_id = shape_constant_id_offset + 8) const int outh = 0;
+layout(constant_id = shape_constant_id_offset + 9) const int outd = 0;
+layout(constant_id = shape_constant_id_offset + 10) const int outc = 0;
+layout(constant_id = shape_constant_id_offset + 11) const int outcstep = 0;
 
 layout(binding = 0) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
 layout(binding = 1) writeonly buffer square_workspace { float square_workspace_data[]; };
@@ -28,12 +30,14 @@ layout(push_constant) uniform parameter
     int dims;
     int w;
     int h;
+    int d;
     int c;
     int cstep;
 
     int outdims;
     int outw;
     int outh;
+    int outd;
     int outc;
     int outcstep;
 } p;
@@ -44,7 +48,7 @@ void main()
     int gy = int(gl_GlobalInvocationID.y);
     int gz = int(gl_GlobalInvocationID.z);
 
-    if (gx >= psc(outw) || gy >= psc(outh) || gz >= psc(outc))
+    if (gx >= psc(outw) || gy >= psc(outh) * psc(outd) || gz >= psc(outc))
         return;
 
     afp res;
@@ -66,18 +70,40 @@ void main()
     }
     else
     {
-        int x = gx - pad_head;
-        int y = gy - pad_head;
-
-        if (x >= 0 && x < psc(w) && y >= 0 && y < psc(h))
+        if (psc(dims) == 4)
         {
-            int v_offset = gz * psc(cstep) + y * psc(w) + x;
-            afp v = buffer_ld1(bottom_blob_data, v_offset);
-            res = v * v;
+            int zd = gy / psc(outh);
+            int y = gy - zd * psc(outh);
+            int x = gx - pad_head;
+            y -= pad_head;
+            zd -= pad_head;
+
+            if (x >= 0 && x < psc(w) && y >= 0 && y < psc(h) && zd >= 0 && zd < psc(d))
+            {
+                int v_offset = gz * psc(cstep) + (zd * psc(h) + y) * psc(w) + x;
+                afp v = buffer_ld1(bottom_blob_data, v_offset);
+                res = v * v;
+            }
+            else
+            {
+                res = afp(0.f);
+            }
         }
         else
         {
-            res = afp(0.f);
+            int x = gx - pad_head;
+            int y = gy - pad_head;
+
+            if (x >= 0 && x < psc(w) && y >= 0 && y < psc(h))
+            {
+                int v_offset = gz * psc(cstep) + y * psc(w) + x;
+                afp v = buffer_ld1(bottom_blob_data, v_offset);
+                res = v * v;
+            }
+            else
+            {
+                res = afp(0.f);
+            }
         }
     }
 
