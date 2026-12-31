@@ -22,8 +22,8 @@ static void gridsample_2d_bicubic_compute_blob_arm(const Mat& src, const Mat& gr
             for (; x + 3 < outw; x += 4)
             {
                 float32x4x2_t _xy = vld2q_f32(gridptr);
-                float32x4_t _sample_x = grid_sample_unormalize_neon(src.w, _xy.val[0], align_corner);
-                float32x4_t _sample_y = grid_sample_unormalize_neon(src.h, _xy.val[1], align_corner);
+                float32x4_t _sample_x = gridsample_unnormalize_neon(src.w, _xy.val[0], align_corner);
+                float32x4_t _sample_y = gridsample_unnormalize_neon(src.h, _xy.val[1], align_corner);
 
                 gridsample_store_2d_bicubic_neon(offset_value_ptr, _sample_x, _sample_y, src.w, src.h, src.elempack, padding_mode, align_corner);
 
@@ -33,8 +33,8 @@ static void gridsample_2d_bicubic_compute_blob_arm(const Mat& src, const Mat& gr
 #endif // __ARM_NEON
             for (; x < outw; x++)
             {
-                float sample_x = grid_sample_unormalize_arm(src.w, gridptr[0], align_corner);
-                float sample_y = grid_sample_unormalize_arm(src.h, gridptr[1], align_corner);
+                float sample_x = gridsample_unnormalize(src.w, gridptr[0], align_corner);
+                float sample_y = gridsample_unnormalize(src.h, gridptr[1], align_corner);
 
                 gridsample_store_2d_bicubic_arm(offset_value_ptr, sample_x, sample_y, src.w, src.h, src.elempack, padding_mode, align_corner);
 
@@ -56,8 +56,8 @@ static void gridsample_2d_bicubic_compute_blob_arm(const Mat& src, const Mat& gr
 #if __ARM_NEON
             for (; x + 3 < outw; x += 4)
             {
-                float32x4_t _sample_x = grid_sample_unormalize_neon(src.w, vld1q_f32(gridptr_x), align_corner);
-                float32x4_t _sample_y = grid_sample_unormalize_neon(src.h, vld1q_f32(gridptr_y), align_corner);
+                float32x4_t _sample_x = gridsample_unnormalize_neon(src.w, vld1q_f32(gridptr_x), align_corner);
+                float32x4_t _sample_y = gridsample_unnormalize_neon(src.h, vld1q_f32(gridptr_y), align_corner);
 
                 gridsample_store_2d_bicubic_neon(offset_value_ptr, _sample_x, _sample_y, src.w, src.h, src.elempack, padding_mode, align_corner);
 
@@ -68,8 +68,8 @@ static void gridsample_2d_bicubic_compute_blob_arm(const Mat& src, const Mat& gr
 #endif // __ARM_NEON
             for (; x < outw; x++)
             {
-                float sample_x = grid_sample_unormalize_arm(src.w, *gridptr_x, align_corner);
-                float sample_y = grid_sample_unormalize_arm(src.h, *gridptr_y, align_corner);
+                float sample_x = gridsample_unnormalize(src.w, *gridptr_x, align_corner);
+                float sample_y = gridsample_unnormalize(src.h, *gridptr_y, align_corner);
 
                 gridsample_store_2d_bicubic_arm(offset_value_ptr, sample_x, sample_y, src.w, src.h, src.elempack, padding_mode, align_corner);
 

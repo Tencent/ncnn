@@ -33,20 +33,6 @@ int GridSample::load_param(const ParamDict& pd)
     return 0;
 }
 
-// Restore normalized location to acutal image location
-//   When align_corners is true:
-//     Normalized location (-1, -1) points to the top-left pixel.
-//     Normalized location (1, 1) points to the bottom-tight pixel.
-//   When align_corners is false [default]:
-//     Normalized location (-1, -1) points to the top-left pixel minus half
-//     pixel coord both directions, i.e, (-0.5, -0.5) coord acutal image space.
-//     Normalized location (1, 1) points to the bottom-tight pixel plus half
-//     pixel coord both directions, i.e. (H - 0.5, W - 0.5) coord acutal image space.
-static float grid_sample_unormalize(int w, float coordx, int align_corner)
-{
-    return align_corner ? (coordx + 1) / 2.f * (w - 1) : ((coordx + 1) * w - 1) / 2.f;
-}
-
 static float border_coord(float x, float border)
 {
     return std::min(border, std::max(x, 0.0f));
@@ -164,8 +150,8 @@ int GridSample::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& 
                     float sample_x = gridptr[0];
                     float sample_y = gridptr[1];
 
-                    sample_x = grid_sample_unormalize(w, sample_x, align_corner);
-                    sample_y = grid_sample_unormalize(h, sample_y, align_corner);
+                    sample_x = gridsample_unnormalize(w, sample_x, align_corner);
+                    sample_y = gridsample_unnormalize(h, sample_y, align_corner);
 
                     *offsetptr_x = sample_x;
                     *offsetptr_y = sample_y;
@@ -190,8 +176,8 @@ int GridSample::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& 
                     float sample_x = *gridptr_x;
                     float sample_y = *gridptr_y;
 
-                    sample_x = grid_sample_unormalize(w, sample_x, align_corner);
-                    sample_y = grid_sample_unormalize(h, sample_y, align_corner);
+                    sample_x = gridsample_unnormalize(w, sample_x, align_corner);
+                    sample_y = gridsample_unnormalize(h, sample_y, align_corner);
 
                     *offsetptr_x = sample_x;
                     *offsetptr_y = sample_y;
@@ -389,13 +375,13 @@ int GridSample::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& 
                         float sample_y = gridptr[1];
                         float sample_z = gridptr[2];
 
-                        sample_x = grid_sample_unormalize(w, sample_x, align_corner);
+                        sample_x = gridsample_unnormalize(w, sample_x, align_corner);
                         sample_x = compute_coord(sample_x, w, padding_mode, align_corner);
 
-                        sample_y = grid_sample_unormalize(h, sample_y, align_corner);
+                        sample_y = gridsample_unnormalize(h, sample_y, align_corner);
                         sample_y = compute_coord(sample_y, h, padding_mode, align_corner);
 
-                        sample_z = grid_sample_unormalize(d, sample_z, align_corner);
+                        sample_z = gridsample_unnormalize(d, sample_z, align_corner);
                         sample_z = compute_coord(sample_z, d, padding_mode, align_corner);
 
                         *offsetptr_x = sample_x;
@@ -429,13 +415,13 @@ int GridSample::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& 
                         float sample_y = *gridptr_y;
                         float sample_z = *gridptr_z;
 
-                        sample_x = grid_sample_unormalize(w, sample_x, align_corner);
+                        sample_x = gridsample_unnormalize(w, sample_x, align_corner);
                         sample_x = compute_coord(sample_x, w, padding_mode, align_corner);
 
-                        sample_y = grid_sample_unormalize(h, sample_y, align_corner);
+                        sample_y = gridsample_unnormalize(h, sample_y, align_corner);
                         sample_y = compute_coord(sample_y, h, padding_mode, align_corner);
 
-                        sample_z = grid_sample_unormalize(d, sample_z, align_corner);
+                        sample_z = gridsample_unnormalize(d, sample_z, align_corner);
                         sample_z = compute_coord(sample_z, d, padding_mode, align_corner);
 
                         *offsetptr_x = sample_x;

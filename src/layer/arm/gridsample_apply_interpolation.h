@@ -52,6 +52,9 @@ static float32x4_t gridsample_fmadd_neon(float32x4_t _a, float32x4_t _b, float32
 static float32x4_t gridsample_lerp_neon(float32x4_t _a, float32x4_t _b, float32x4_t _t)
 {
     float32x4_t _s = vsubq_f32(vdupq_n_f32(1.f), _t);
+#if !__aarch64__
+    _s = gridsample_fp32(_s);
+#endif
     return gridsample_fmadd_neon(vmulq_f32(_a, _s), _b, _t);
 }
 #endif // __ARM_NEON

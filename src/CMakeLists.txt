@@ -578,18 +578,6 @@ if(NCNN_TARGET_ARCH STREQUAL "x86")
     endif()
 endif()
 
-if(NCNN_TARGET_ARCH STREQUAL "arm" AND WITH_LAYER_gridsample)
-    # keep half-pixel rounding consistent between generic, neon and scalar tails
-    if(MSVC)
-        set(gridsample_fp_flags "/fp:precise")
-    else()
-        set(gridsample_fp_flags "-fno-fast-math -ffp-contract=off")
-    endif()
-    set_property(SOURCE layer/gridsample.cpp layer/arm/gridsample_arm.cpp
-        ${CMAKE_CURRENT_BINARY_DIR}/layer/arm/gridsample_arm_sve.cpp
-        APPEND_STRING PROPERTY COMPILE_FLAGS " ${gridsample_fp_flags}")
-endif()
-
 if(NCNN_TARGET_ARCH STREQUAL "arm" AND (CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT NCNN_TARGET_ILP32))
     if(CMAKE_CXX_COMPILER_ID MATCHES "MSVC" OR (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_SIMULATE_ID MATCHES "MSVC" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT MATCHES "MSVC"))
         # always enable neon for msvc arm

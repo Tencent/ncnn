@@ -40,6 +40,19 @@ public:
     int permute_fusion;
 };
 
+// map [-1, 1] to [0, w - 1] or [-0.5, w - 0.5]
+static inline float gridsample_unnormalize(int w, float coordx, int align_corner)
+{
+#if __ARM_NEON || __arm__ || __aarch64__
+    // keep the fp32 rounding steps at half-pixel boundaries
+    const volatile float x = coordx + 1.f;
+    const volatile float sx = align_corner ? x * 0.5f * (w - 1) : (x * w - 1.f) * 0.5f;
+    return sx;
+#else
+    return align_corner ? (coordx + 1) / 2.f * (w - 1) : ((coordx + 1) * w - 1) / 2.f;
+#endif
+}
+
 } // namespace ncnn
 
 #endif // LAYER_GRIDSAMPLE_H

@@ -22,8 +22,8 @@ static void gridsample_2d_nearest_compute_blob_arm(const Mat& src, const Mat& gr
             for (; x + 3 < outw; x += 4)
             {
                 float32x4x2_t _xy = vld2q_f32(gridptr);
-                float32x4_t _sample_x = grid_sample_unormalize_neon(src.w, _xy.val[0], align_corner);
-                float32x4_t _sample_y = grid_sample_unormalize_neon(src.h, _xy.val[1], align_corner);
+                float32x4_t _sample_x = gridsample_unnormalize_neon(src.w, _xy.val[0], align_corner);
+                float32x4_t _sample_y = gridsample_unnormalize_neon(src.h, _xy.val[1], align_corner);
                 _sample_x = compute_coord_neon(_sample_x, src.w, padding_mode, align_corner);
                 _sample_y = compute_coord_neon(_sample_y, src.h, padding_mode, align_corner);
 
@@ -35,8 +35,8 @@ static void gridsample_2d_nearest_compute_blob_arm(const Mat& src, const Mat& gr
 #endif // __ARM_NEON
             for (; x < outw; x++)
             {
-                float sample_x = grid_sample_unormalize_arm(src.w, gridptr[0], align_corner);
-                float sample_y = grid_sample_unormalize_arm(src.h, gridptr[1], align_corner);
+                float sample_x = gridsample_unnormalize(src.w, gridptr[0], align_corner);
+                float sample_y = gridsample_unnormalize(src.h, gridptr[1], align_corner);
                 sample_x = compute_coord_arm(sample_x, src.w, padding_mode, align_corner);
                 sample_y = compute_coord_arm(sample_y, src.h, padding_mode, align_corner);
 
@@ -60,8 +60,8 @@ static void gridsample_2d_nearest_compute_blob_arm(const Mat& src, const Mat& gr
 #if __ARM_NEON
             for (; x + 3 < outw; x += 4)
             {
-                float32x4_t _sample_x = grid_sample_unormalize_neon(src.w, vld1q_f32(gridptr_x), align_corner);
-                float32x4_t _sample_y = grid_sample_unormalize_neon(src.h, vld1q_f32(gridptr_y), align_corner);
+                float32x4_t _sample_x = gridsample_unnormalize_neon(src.w, vld1q_f32(gridptr_x), align_corner);
+                float32x4_t _sample_y = gridsample_unnormalize_neon(src.h, vld1q_f32(gridptr_y), align_corner);
                 _sample_x = compute_coord_neon(_sample_x, src.w, padding_mode, align_corner);
                 _sample_y = compute_coord_neon(_sample_y, src.h, padding_mode, align_corner);
 
@@ -74,8 +74,8 @@ static void gridsample_2d_nearest_compute_blob_arm(const Mat& src, const Mat& gr
 #endif // __ARM_NEON
             for (; x < outw; x++)
             {
-                float sample_x = grid_sample_unormalize_arm(src.w, *gridptr_x, align_corner);
-                float sample_y = grid_sample_unormalize_arm(src.h, *gridptr_y, align_corner);
+                float sample_x = gridsample_unnormalize(src.w, *gridptr_x, align_corner);
+                float sample_y = gridsample_unnormalize(src.h, *gridptr_y, align_corner);
                 sample_x = compute_coord_arm(sample_x, src.w, padding_mode, align_corner);
                 sample_y = compute_coord_arm(sample_y, src.h, padding_mode, align_corner);
 
@@ -114,9 +114,9 @@ static void gridsample_3d_nearest_compute_blob_arm(const Mat& src, const Mat& gr
             for (; x + 3 < outw; x += 4)
             {
                 float32x4x3_t _xyz = vld3q_f32(gridptr);
-                float32x4_t _sample_x = grid_sample_unormalize_neon(src.w, _xyz.val[0], align_corner);
-                float32x4_t _sample_y = grid_sample_unormalize_neon(src.h, _xyz.val[1], align_corner);
-                float32x4_t _sample_z = grid_sample_unormalize_neon(src.d, _xyz.val[2], align_corner);
+                float32x4_t _sample_x = gridsample_unnormalize_neon(src.w, _xyz.val[0], align_corner);
+                float32x4_t _sample_y = gridsample_unnormalize_neon(src.h, _xyz.val[1], align_corner);
+                float32x4_t _sample_z = gridsample_unnormalize_neon(src.d, _xyz.val[2], align_corner);
                 _sample_x = compute_coord_neon(_sample_x, src.w, padding_mode, align_corner);
                 _sample_y = compute_coord_neon(_sample_y, src.h, padding_mode, align_corner);
                 _sample_z = compute_coord_neon(_sample_z, src.d, padding_mode, align_corner);
@@ -129,9 +129,9 @@ static void gridsample_3d_nearest_compute_blob_arm(const Mat& src, const Mat& gr
 #endif // __ARM_NEON
             for (; x < outw; x++)
             {
-                float sample_x = grid_sample_unormalize_arm(src.w, gridptr[0], align_corner);
-                float sample_y = grid_sample_unormalize_arm(src.h, gridptr[1], align_corner);
-                float sample_z = grid_sample_unormalize_arm(src.d, gridptr[2], align_corner);
+                float sample_x = gridsample_unnormalize(src.w, gridptr[0], align_corner);
+                float sample_y = gridsample_unnormalize(src.h, gridptr[1], align_corner);
+                float sample_z = gridsample_unnormalize(src.d, gridptr[2], align_corner);
                 sample_x = compute_coord_arm(sample_x, src.w, padding_mode, align_corner);
                 sample_y = compute_coord_arm(sample_y, src.h, padding_mode, align_corner);
                 sample_z = compute_coord_arm(sample_z, src.d, padding_mode, align_corner);
@@ -157,9 +157,9 @@ static void gridsample_3d_nearest_compute_blob_arm(const Mat& src, const Mat& gr
 #if __ARM_NEON
             for (; x + 3 < outw; x += 4)
             {
-                float32x4_t _sample_x = grid_sample_unormalize_neon(src.w, vld1q_f32(gridptr_x), align_corner);
-                float32x4_t _sample_y = grid_sample_unormalize_neon(src.h, vld1q_f32(gridptr_y), align_corner);
-                float32x4_t _sample_z = grid_sample_unormalize_neon(src.d, vld1q_f32(gridptr_z), align_corner);
+                float32x4_t _sample_x = gridsample_unnormalize_neon(src.w, vld1q_f32(gridptr_x), align_corner);
+                float32x4_t _sample_y = gridsample_unnormalize_neon(src.h, vld1q_f32(gridptr_y), align_corner);
+                float32x4_t _sample_z = gridsample_unnormalize_neon(src.d, vld1q_f32(gridptr_z), align_corner);
                 _sample_x = compute_coord_neon(_sample_x, src.w, padding_mode, align_corner);
                 _sample_y = compute_coord_neon(_sample_y, src.h, padding_mode, align_corner);
                 _sample_z = compute_coord_neon(_sample_z, src.d, padding_mode, align_corner);
@@ -174,9 +174,9 @@ static void gridsample_3d_nearest_compute_blob_arm(const Mat& src, const Mat& gr
 #endif // __ARM_NEON
             for (; x < outw; x++)
             {
-                float sample_x = grid_sample_unormalize_arm(src.w, *gridptr_x, align_corner);
-                float sample_y = grid_sample_unormalize_arm(src.h, *gridptr_y, align_corner);
-                float sample_z = grid_sample_unormalize_arm(src.d, *gridptr_z, align_corner);
+                float sample_x = gridsample_unnormalize(src.w, *gridptr_x, align_corner);
+                float sample_y = gridsample_unnormalize(src.h, *gridptr_y, align_corner);
+                float sample_z = gridsample_unnormalize(src.d, *gridptr_z, align_corner);
                 sample_x = compute_coord_arm(sample_x, src.w, padding_mode, align_corner);
                 sample_y = compute_coord_arm(sample_y, src.h, padding_mode, align_corner);
                 sample_z = compute_coord_arm(sample_z, src.d, padding_mode, align_corner);

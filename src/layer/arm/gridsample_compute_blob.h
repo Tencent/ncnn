@@ -1,11 +1,6 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-static float grid_sample_unormalize_arm(int w, float coordx, int align_corner)
-{
-    return align_corner ? (coordx + 1) / 2.f * (w - 1) : ((coordx + 1) * w - 1) / 2.f;
-}
-
 static float border_coord_arm(float x, float border)
 {
     if (x < 0.f)
@@ -151,15 +146,27 @@ static void gridsample_store_2d_bicubic_arm(float* offset_value_ptr, float sampl
 }
 
 #if __ARM_NEON
-static float32x4_t grid_sample_unormalize_neon(int w, float32x4_t _coordx, int align_corner)
+// keep the same fp32 rounding steps as gridsample_unnormalize under fast-math
+static inline float32x4_t gridsample_fp32(float32x4_t _x)
 {
-    float32x4_t _one = vdupq_n_f32(1.f);
-    float32x4_t _half = vdupq_n_f32(0.5f);
+#if NCNN_GNU_INLINE_ASM
+    __asm__("" : "+w"(_x));
+#elif defined(__GNUC__)
+    volatile float32x4_t _v = _x;
+    _x = _v;
+#endif
+    return _x;
+}
 
+static float32x4_t gridsample_unnormalize_neon(int w, float32x4_t _coordx, int align_corner)
+{
+    float32x4_t _x = gridsample_fp32(vaddq_f32(_coordx, vdupq_n_f32(1.f)));
     if (align_corner)
-        return vmulq_f32(vmulq_f32(vaddq_f32(_coordx, _one), _half), vdupq_n_f32((float)(w - 1)));
+        _x = vmulq_n_f32(_x, (w - 1) * 0.5f);
+    else
+        _x = vmulq_n_f32(vsubq_f32(vmulq_n_f32(_x, (float)w), vdupq_n_f32(1.f)), 0.5f);
 
-    return vmulq_f32(vsubq_f32(vmulq_f32(vaddq_f32(_coordx, _one), vdupq_n_f32((float)w)), _one), _half);
+    return gridsample_fp32(_x);
 }
 
 static float32x4_t compute_coord_neon(float32x4_t _sx, int w, int padding_mode, int align_corner)
