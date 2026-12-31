@@ -63,7 +63,8 @@ static int instancenorm_fp16s(Mat& bottom_top_blob, float eps, int affine, const
             }
         }
 
-        // correct reciprocal rounding before subtracting a large mean
+        // keep the residual fused when correcting reciprocal rounding
+        float32x4_t _elemcount = vdupq_n_f32((float)elemcount);
         float32x4_t _mean0 = vdupq_n_f32(0.f);
         float32x4_t _mean1 = vdupq_n_f32(0.f);
         float mean = 0.f;
@@ -71,15 +72,15 @@ static int instancenorm_fp16s(Mat& bottom_top_blob, float eps, int affine, const
         {
             _mean0 = vmulq_n_f32(_sum0, inv_elemcount);
             _mean1 = vmulq_n_f32(_sum1, inv_elemcount);
-            _mean0 = vfmaq_n_f32(_mean0, vfmsq_n_f32(_sum0, _mean0, elemcount), inv_elemcount);
-            _mean1 = vfmaq_n_f32(_mean1, vfmsq_n_f32(_sum1, _mean1, elemcount), inv_elemcount);
+            _mean0 = vfmaq_n_f32(_mean0, vfmsq_f32(_sum0, _mean0, _elemcount), inv_elemcount);
+            _mean1 = vfmaq_n_f32(_mean1, vfmsq_f32(_sum1, _mean1, _elemcount), inv_elemcount);
         }
         if (elempack == 4)
         {
             _sum0 = vaddq_f32(_sum0, _sum1);
 
             _mean0 = vmulq_n_f32(_sum0, inv_elemcount);
-            _mean0 = vfmaq_n_f32(_mean0, vfmsq_n_f32(_sum0, _mean0, elemcount), inv_elemcount);
+            _mean0 = vfmaq_n_f32(_mean0, vfmsq_f32(_sum0, _mean0, _elemcount), inv_elemcount);
             _mean1 = _mean0;
         }
         if (elempack == 1)
@@ -87,10 +88,11 @@ static int instancenorm_fp16s(Mat& bottom_top_blob, float eps, int affine, const
             _sum0 = vaddq_f32(_sum0, _sum1);
             sum += vaddvq_f32(_sum0);
 
-            mean = sum * inv_elemcount;
-            mean += fmaf(-mean, elemcount, sum) * inv_elemcount;
-            _mean0 = vdupq_n_f32(mean);
+            _sum0 = vdupq_n_f32(sum);
+            _mean0 = vmulq_n_f32(_sum0, inv_elemcount);
+            _mean0 = vfmaq_n_f32(_mean0, vfmsq_f32(_sum0, _mean0, _elemcount), inv_elemcount);
             _mean1 = _mean0;
+            mean = vgetq_lane_f32(_mean0, 0);
         }
 
         float32x4_t _sqsum0 = vdupq_n_f32(0.f);

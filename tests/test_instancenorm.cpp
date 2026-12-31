@@ -8,8 +8,6 @@
 #include "gpu.h"
 #endif // NCNN_VULKAN
 
-#include <math.h>
-
 static int test_instancenorm(const ncnn::Mat& a, float eps, int affine)
 {
     int channels = a.c;
