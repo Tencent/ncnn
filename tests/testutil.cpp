@@ -936,13 +936,13 @@ int test_layer_cpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
 }
 
 #if NCNN_VULKAN
-static bool support_gpu_option(const ncnn::Option& opt)
+static bool support_gpu_option(const ncnn::Option& opt, int flag)
 {
     if (!opt.use_packing_layout)
         return false;
 
     // FIXME fp16a may produce large error
-    if (opt.use_fp16_arithmetic)
+    if (opt.use_fp16_arithmetic && !(flag & TEST_LAYER_ENABLE_GPU_FP16_ARITHMETIC))
         return false;
 
     return true;
@@ -950,7 +950,7 @@ static bool support_gpu_option(const ncnn::Option& opt)
 
 int test_layer_gpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const ncnn::Option& _opt, const std::vector<ncnn::Mat>& a, int top_blob_count, std::vector<ncnn::Mat>& d, const std::vector<ncnn::Mat>& top_shapes, int flag)
 {
-    if (!support_gpu_option(_opt))
+    if (!support_gpu_option(_opt, flag))
         return 233;
 
     ncnn::Layer* op = ncnn::create_layer_vulkan(typeindex);
@@ -1542,7 +1542,7 @@ int test_layer_cpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
 #if NCNN_VULKAN
 int test_layer_gpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const ncnn::Option& _opt, const ncnn::Mat& a, ncnn::Mat& d, const ncnn::Mat& top_shape, int flag)
 {
-    if (!support_gpu_option(_opt))
+    if (!support_gpu_option(_opt, flag))
         return 233;
 
     ncnn::Layer* op = ncnn::create_layer_vulkan(typeindex);
@@ -2066,7 +2066,7 @@ static bool get_test_layer_option(const ncnn::Layer* op, const int* option, ncnn
     if (!support_cpu_option(op, opt))
         flag |= TEST_LAYER_DISABLE_CPU_TESTING;
 #if NCNN_VULKAN
-    if (!support_gpu_option(opt))
+    if (!support_gpu_option(opt, flag))
         flag |= TEST_LAYER_DISABLE_GPU_TESTING;
     if ((flag & TEST_LAYER_DISABLE_CPU_TESTING) && (flag & TEST_LAYER_DISABLE_GPU_TESTING))
         return false;
