@@ -560,10 +560,17 @@ static inline float32x4_t floor_divide_ps(const float32x4_t& x, const float32x4_
 
 static inline float32x4_t remainder_ps(const float32x4_t& x, const float32x4_t& y)
 {
-    float32x4_t q = floor_divide_ps(x, y);
+    float32x4_t q = div_ps(x, y);
+#if __aarch64__
+    q = vrndnq_f32(q);
+#else
+    float32x4_t half = vbslq_f32(vdupq_n_u32(0x80000000), q, vdupq_n_f32(0.5f));
+    q = trunc_ps(vaddq_f32(q, half));
+#endif
     float32x4_t r = VFMSQ_F32(x, q, y);
-    // approximate division may round an integer quotient down
-    return vbslq_f32(vceqq_f32(r, y), vdupq_n_f32(0.f), r);
+    uint32x4_t sign_y = vandq_u32(vreinterpretq_u32_f32(y), vdupq_n_u32(0x80000000));
+    uint32x4_t mask = vcltq_f32(vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(r), sign_y)), vdupq_n_f32(0.f));
+    return vaddq_f32(r, vreinterpretq_f32_u32(vandq_u32(mask, vreinterpretq_u32_f32(y))));
 }
 
 #include "neon_mathfun_tanh.h"

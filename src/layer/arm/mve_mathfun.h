@@ -425,10 +425,11 @@ static inline float32x4_t fmod_ps(float32x4_t x, float32x4_t y)
 
 static inline float32x4_t remainder_ps(float32x4_t x, float32x4_t y)
 {
-    float32x4_t q = floor_divide_ps(x, y);
+    float32x4_t q = vrndnq_f32(div_ps(x, y));
     float32x4_t r = vfmsq_f32(x, q, y);
-    // approximate division may round an integer quotient down
-    return vpselq_f32(vdupq_n_f32(0.f), r, vcmpeqq_f32(r, y));
+    uint32x4_t sign_y = vandq_u32(vreinterpretq_u32_f32(y), vdupq_n_u32(0x80000000));
+    mve_pred16_t mask = vcmpltq_n_f32(vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(r), sign_y)), 0.f);
+    return vaddq_m_f32(r, r, y, mask);
 }
 
 #endif // MVE_MATHFUN_H

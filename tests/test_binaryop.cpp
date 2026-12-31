@@ -441,7 +441,11 @@ static int test_binaryop_remainder()
         if (ret != 0)
             return ret;
     }
-    return 0;
+
+    // a nonzero remainder may round to the divisor
+    op_type = 17;
+    a.fill(-0.0001f);
+    return test_binaryop(a, 4096.f);
 }
 
 int main()
