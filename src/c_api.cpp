@@ -1063,10 +1063,17 @@ static ncnn_mat_t __ncnn_ModelBinFromDataReader_load_3d(const ncnn_modelbin_t mb
 class ModelBinFromMatArray_c_api : public ncnn::ModelBinFromMatArray
 {
 public:
-    ModelBinFromMatArray_c_api(ncnn_modelbin_t _mb, const Mat* weights)
-        : ncnn::ModelBinFromMatArray(weights)
+    // takes ownership of the weights array
+    ModelBinFromMatArray_c_api(ncnn_modelbin_t _mb, Mat* _weights)
+        : ncnn::ModelBinFromMatArray(_weights)
     {
         mb = _mb;
+        weights = _weights;
+    }
+
+    virtual ~ModelBinFromMatArray_c_api()
+    {
+        delete[] weights;
     }
 
     virtual Mat load(int w, int type) const
@@ -1095,6 +1102,7 @@ public:
 
 public:
     ncnn_modelbin_t mb;
+    Mat* weights;
 };
 
 static ncnn_mat_t __ncnn_ModelBinFromMatArray_load_1d(const ncnn_modelbin_t mb, int w, int type)
@@ -1124,13 +1132,13 @@ ncnn_modelbin_t ncnn_modelbin_create_from_datareader(const ncnn_datareader_t dr)
 
 ncnn_modelbin_t ncnn_modelbin_create_from_mat_array(const ncnn_mat_t* weights, int n)
 {
-    std::vector<Mat> matarray(n);
+    Mat* matarray = n > 0 ? new Mat[n] : 0;
     for (int i = 0; i < n; i++)
     {
         matarray[i] = *(const Mat*)weights[i];
     }
     ncnn_modelbin_t mb = (ncnn_modelbin_t)malloc(sizeof(struct __ncnn_modelbin_t));
-    mb->pthis = (void*)(new ModelBinFromMatArray_c_api(mb, n ? &matarray[0] : NULL));
+    mb->pthis = (void*)(new ModelBinFromMatArray_c_api(mb, matarray));
     mb->load_1d = __ncnn_ModelBinFromMatArray_load_1d;
     mb->load_2d = __ncnn_ModelBinFromMatArray_load_2d;
     mb->load_3d = __ncnn_ModelBinFromMatArray_load_3d;
@@ -1248,7 +1256,7 @@ static int __ncnn_Layer_load_param(ncnn_layer_t layer, const ncnn_paramdict_t pd
 
 static int __ncnn_Layer_load_model(ncnn_layer_t layer, const ncnn_modelbin_t mb)
 {
-    return ((Layer*)layer->pthis)->Layer::load_model(*(const ModelBin*)mb);
+    return ((Layer*)layer->pthis)->Layer::load_model(*(const ModelBin*)mb->pthis);
 }
 
 static int __ncnn_Layer_create_pipeline(ncnn_layer_t layer, const ncnn_option_t opt)
@@ -1307,7 +1315,7 @@ static int __ncnn_layer_load_param(ncnn_layer_t layer, const ncnn_paramdict_t pd
 
 static int __ncnn_layer_load_model(ncnn_layer_t layer, const ncnn_modelbin_t mb)
 {
-    return ((Layer*)layer->pthis)->load_model(*(const ModelBin*)mb);
+    return ((Layer*)layer->pthis)->load_model(*(const ModelBin*)mb->pthis);
 }
 
 static int __ncnn_layer_create_pipeline(ncnn_layer_t layer, const ncnn_option_t opt)
