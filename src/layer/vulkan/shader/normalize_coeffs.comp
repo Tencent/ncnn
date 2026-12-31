@@ -12,6 +12,7 @@ layout(binding = 0) buffer sqsum_blob { float sqsum_blob_data[]; };
 
 layout(push_constant) uniform parameter
 {
+    int dims;
     int size;
     int cstep;
 } p;

@@ -12,6 +12,7 @@ layout(binding = 0) buffer sqsum_blob { vec4 sqsum_blob_data[]; };
 
 layout(push_constant) uniform parameter
 {
+    int dims;
     int size;
     int cstep;
 } p;
@@ -27,7 +28,9 @@ void main()
 
     vec4 sqsum = sqsum_blob_data[gi];
 
-    if (across_channel == 0)
+    // dims 1 and 2 are packed along a spatial dimension
+    int reduce_pack = p.dims <= 2 ? across_spatial : across_channel;
+    if (reduce_pack == 0)
     {
         vec4 a;
 
@@ -48,8 +51,7 @@ void main()
 
         sqsum_blob_data[gi] = a;
     }
-
-    if (across_channel == 1)
+    else
     {
         float sum = dot(sqsum, vec4(1.f));
 

@@ -90,12 +90,14 @@ int Normalize_vulkan::create_pipeline(const Option& opt)
     }
 
     {
+        const bool shared = channel_shared || scale_data_size == 1;
+
         std::vector<vk_specialization_type> specializations(5 + 5);
         specializations[0].i = across_spatial;
         specializations[1].i = across_channel;
-        specializations[2].i = channel_shared;
-        specializations[3].i = (scale_data_size == 1 && scale_data[0] == 1.f) ? 0 : 1;
-        specializations[4].f = channel_shared ? scale_data[0] : 1.f;
+        specializations[2].i = shared;
+        specializations[3].i = (shared && scale_data[0] == 1.f) ? 0 : 1;
+        specializations[4].f = shared ? scale_data[0] : 1.f;
         specializations[5 + 0].i = std::min(3, shape.dims);
         specializations[5 + 1].i = shape.w;
         specializations[5 + 2].i = shape.h * shape.d;
@@ -163,7 +165,7 @@ int Normalize_vulkan::destroy_pipeline(const Option& /*opt*/)
 
 int Normalize_vulkan::upload_model(VkTransfer& cmd, const Option& opt)
 {
-    if (!channel_shared && !(scale_data_size == 1 && scale_data[0] == 1.f))
+    if (!channel_shared && scale_data_size > 1)
     {
         cmd.record_upload(scale_data, scale_data_gpu, opt);
 
@@ -176,6 +178,9 @@ int Normalize_vulkan::upload_model(VkTransfer& cmd, const Option& opt)
 
 int Normalize_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, const Option& opt) const
 {
+    if (!across_spatial && !across_channel)
+        return 0;
+
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h * bottom_top_blob.d;
     int size = w * h;
@@ -300,9 +305,10 @@ int Normalize_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
         dispatcher.h = 1;
         dispatcher.c = 1;
 
-        std::vector<vk_constant_type> constants(2);
-        constants[0].i = dispatcher.w;
-        constants[1].i = sqsum_workspace.cstep;
+        std::vector<vk_constant_type> constants(3);
+        constants[0].i = bottom_top_blob.dims;
+        constants[1].i = dispatcher.w;
+        constants[2].i = sqsum_workspace.cstep;
 
         const Pipeline* pipeline = elempack == 4 ? pipeline_normalize_coeffs_pack4 : pipeline_normalize_coeffs;
 
