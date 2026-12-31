@@ -209,6 +209,11 @@ Operation type:
 - 9 = RPOW
 - 10 = ATAN2
 - 11 = RATAN2
+- 12 = FMOD
+- 13 = RFMOD
+- 14 = LOGADDEXP
+- 15 = FLOOR_DIVIDE
+- 16 = RFLOOR_DIVIDE
 - 17 = REMAINDER (floor-mod of A by B)
 - 18 = RREMAINDER (floor-mod of B by A)
 

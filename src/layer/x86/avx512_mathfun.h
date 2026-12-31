@@ -996,11 +996,10 @@ static NCNN_FORCEINLINE __m512 floor_divide512_ps(const __m512& x, const __m512&
 
 static NCNN_FORCEINLINE __m512 remainder512_ps(const __m512& x, const __m512& y)
 {
-    const __m512 zero = _mm512_setzero_ps();
-    const __m512 r = fmod512_ps(x, y);
-    const __mmask16 sign_diff = _mm512_cmp_ps_mask(r, zero, _CMP_LT_OQ) ^ _mm512_cmp_ps_mask(y, zero, _CMP_LT_OQ);
-    const __mmask16 mask = _mm512_cmp_ps_mask(r, zero, _CMP_NEQ_OQ) & sign_diff;
-    return _mm512_mask_add_ps(r, mask, r, y);
+    __m512 q = floor_divide512_ps(x, y);
+    __m512 r = _mm512_fnmadd_ps(q, y, x);
+    // approximate division may round an integer quotient down
+    return _mm512_maskz_mov_ps(_mm512_cmp_ps_mask(r, y, _CMP_NEQ_OQ), r);
 }
 
 #endif // AVX512_MATHFUN_H

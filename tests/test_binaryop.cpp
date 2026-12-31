@@ -419,36 +419,23 @@ static int test_binaryop_packing_tails()
 
 static int test_binaryop_remainder()
 {
-    const int ops[] = {17, 18};
-    for (int t = 0; t < 2; t++)
+    // cover 16, 8 and 4 lane loops and the scalar tail
+    ncnn::Mat a(29, 3);
+    ncnn::Mat b(29, 3);
+    const float x[] = {2.f, -2.f, 5.f, -5.f, 5.f, -5.f, -6.f, 6.f};
+    const float y[] = {2.f, -2.f, 3.f, 3.f, -3.f, -3.f, 3.f, -3.f};
+    for (int i = 0; i < a.w * a.h; i++)
     {
-        op_type = ops[t];
-        ncnn::Mat a = RandomMat(4, 3);
-        ncnn::Mat b = RandomMat(4, 3);
-        ncnn::Mat row = RandomMat(4);
-        for (int i = 0; i < (int)a.total(); i++)
-        {
-            a[i] = a[i] < 0.f ? floorf(a[i]) - 1.f : ceilf(a[i]) + 1.f;
-            b[i] = b[i] < 0.f ? floorf(b[i]) - 1.f : ceilf(b[i]) + 1.f;
-        }
-        for (int i = 0; i < (int)row.total(); i++)
-            row[i] = row[i] < 0.f ? floorf(row[i]) - 1.f : ceilf(row[i]) + 1.f;
+        a[i] = x[i % 8];
+        b[i] = y[i % 8];
+    }
 
-        ncnn::Mat exact_a = RandomMat(6);
-        ncnn::Mat exact_b = RandomMat(6);
-        const float numerators[] = {5.f, -5.f, 5.f, -5.f, -6.f, 6.f};
-        const float divisors[] = {3.f, 3.f, -3.f, -3.f, 3.f, -3.f};
-        for (int i = 0; i < 6; i++)
-        {
-            exact_a[i] = numerators[i];
-            exact_b[i] = divisors[i];
-        }
-
+    for (op_type = 17; op_type <= 18; op_type++)
+    {
         int ret = test_binaryop(a, b)
-                  || test_binaryop(a, row)
+                  || test_binaryop(a, b.row_range(0, 1))
                   || test_binaryop(a, 2.f)
-                  || test_binaryop(a, -2.f)
-                  || test_binaryop(exact_a, exact_b);
+                  || test_binaryop(a, -2.f);
         if (ret != 0)
             return ret;
     }

@@ -261,7 +261,7 @@ struct binary_op_remainder
 {
     float operator()(const float& x, const float& y) const
     {
-        return (float)binaryop_remainder_scalar(x, y);
+        return remainder_ss(x, y);
     }
 };
 
@@ -285,7 +285,7 @@ struct binary_op_rremainder
 {
     float operator()(const float& x, const float& y) const
     {
-        return (float)binaryop_remainder_scalar(y, x);
+        return remainder_ss(y, x);
     }
 };
 

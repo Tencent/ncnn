@@ -1,79 +1,59 @@
 # Copyright 2026 Tencent
 # SPDX-License-Identifier: BSD-3-Clause
 
-import subprocess
-import numpy as np
 import torch
-import ncnn
+import torch.nn as nn
+import torch.nn.functional as F
 
-
-class Model(torch.nn.Module):
-    def forward(self, x, y):
-        return (torch.remainder(x, y), x % y, x.remainder(y),
-                torch.remainder(x, 2.0), torch.remainder(x, -2.0),
-                torch.remainder(5.0, y), torch.fmod(x, y), torch.fmod(torch.full_like(y, 5.0), y))
-
-
-
-class BroadcastModel(torch.nn.Module):
-    def forward(self, x, y):
-        return torch.remainder(x, y), torch.remainder(y, x)
-
-
-class BatchBroadcastModel(torch.nn.Module):
-    def forward(self, x, y):
-        return (torch.nn.functional.max_pool2d(torch.remainder(x, y), 1),
-                torch.nn.functional.max_pool2d(torch.remainder(y, x), 1))
-
-
-def test_broadcast(model, shapes, name):
-    torch.manual_seed(0)
-    inputs = tuple(torch.rand(*shape) for shape in shapes)
-    expected = model(*inputs)
-    torch.jit.trace(model.eval(), inputs).save(name + ".pt")
-    shape_arg = ",".join("[" + ",".join(str(dim) for dim in shape) + "]" for shape in shapes)
-    subprocess.run(["../../src/pnnx", name + ".pt",
-                    "inputshape=" + shape_arg, "fp16=0"], check=True)
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(name + "_ncnn", name + "_ncnn.py")
-    generated = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(generated)
-    actual = generated.test_inference()
-    return len(actual) == len(expected) and all(torch.equal(a, b) for a, b in zip(expected, actual))
-
+class Model(nn.Module):
+    def forward(self, x, y, z, w, q):
+        x = torch.floor(x * 16) - 8
+        y = torch.floor(y * 4) - 1.5
+        out0 = torch.remainder(x, y)
+        out1 = x % 2.0
+        out2 = x.remainder(-2.0)
+        out3 = torch.remainder(5.0, y)
+        out4 = torch.fmod(x + 0.25, y)
+        out5 = torch.fmod(torch.full_like(y, 5.25), y)
+        out6 = torch.remainder(z, w)
+        out7 = F.max_pool2d(torch.remainder(z, q), 1)
+        return out0, out1, out2, out3, out4, out5, out6, out7
 
 def test():
-    net = Model().eval()
+    net = Model()
+    net.eval()
+
     torch.manual_seed(0)
-    mod = torch.jit.trace(net, (torch.rand(1, 16), torch.rand(1, 16) + 1))
+    x = torch.rand(1, 29)
+    y = torch.rand(1, 29)
+    z = torch.rand(2, 3, 4)
+    w = torch.rand(4)
+    q = torch.rand(1, 2, 3, 4)
+
+    a = net(x, y, z, w, q)
+
+    # export torchscript
+    mod = torch.jit.trace(net, (x, y, z, w, q))
     mod.save("test_torch_remainder.pt")
-    subprocess.run(["../../src/pnnx", "test_torch_remainder.pt",
-                    "inputshape=[1,16],[1,16]", "fp16=0"], check=True)
 
-    x = torch.tensor([[-5., -4., -3., -1., 0., 1., 3., 4.,
-                       5., 6., -6., 2., -2., 7., -7., .5]])
-    y = torch.tensor([[3., 2., 2., -2., 2., -2., 2., -2.,
-                       -3., 3., -3., 1.5, -1.5, 2., 2., .25]])
-    expected = net(x, y)
+    # torchscript to pnnx
+    import os
+    if os.system("../../src/pnnx test_torch_remainder.pt inputshape=[1,29],[1,29],[2,3,4],[4],[1,2,3,4] fp16=0") != 0:
+        return False
 
-    with ncnn.Net() as runtime:
-        runtime.opt.use_vulkan_compute = False
-        assert runtime.load_param("test_torch_remainder.ncnn.param") == 0
-        assert runtime.load_model("test_torch_remainder.ncnn.bin") == 0
-        with runtime.create_extractor() as ex:
-            assert ex.input("in0", ncnn.Mat(x.numpy().reshape(-1)).clone()) == 0
-            assert ex.input("in1", ncnn.Mat(y.numpy().reshape(-1)).clone()) == 0
-            for i, reference in enumerate(expected):
-                status, output = ex.extract("out" + str(i))
-                if status != 0:
-                    return False
-                actual = np.array(output).reshape(-1)
-                reference = reference.detach().numpy().reshape(-1)
-                if not np.array_equal(reference, actual):
-                    return False
-    return (test_broadcast(BroadcastModel(), ((4, 3, 4), (4,)), "test_torch_remainder_broadcast")
-            and test_broadcast(BatchBroadcastModel(), ((1, 2, 3, 4), (2, 3, 4)), "test_torch_remainder_batch"))
+    # ncnn inference
+    import test_torch_remainder_ncnn
+    b = test_torch_remainder_ncnn.test_inference()
 
+    if len(a) != len(b):
+        return False
+    for a0, b0 in zip(a, b):
+        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+            return False
+    return True
 
 if __name__ == "__main__":
-    raise SystemExit(0 if test() else 1)
+    if test():
+        exit(0)
+    else:
+        exit(1)

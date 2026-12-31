@@ -6,10 +6,6 @@
 
 #include "layer.h"
 
-#if !NCNN_SIMPLEMATH
-#include <math.h>
-#endif
-
 namespace ncnn {
 
 class BinaryOp : public Layer
@@ -55,7 +51,7 @@ public:
     float b;
 };
 
-static inline float binaryop_remainder_scalar(float a, float b)
+static inline float remainder_ss(float a, float b)
 {
     float r = fmodf(a, b);
     if (r != 0.f && (r < 0.f) != (b < 0.f))
