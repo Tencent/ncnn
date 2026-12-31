@@ -33,6 +33,7 @@ pnnx.Output             output      1 0 out
     void write(Operator* op, const std::map<std::string, Parameter>& captured_params) const
     {
         float alpha = 1.f;
+
         if (captured_params.at("alpha").type == 2)
         {
             alpha = (float)captured_params.at("alpha").i;
