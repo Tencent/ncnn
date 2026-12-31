@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -27,19 +28,38 @@ def test():
 
     a0, a1 = net(x, w0, y)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, w0, y))
-    mod.save("test_F_embedding.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_F_embedding.pt inputshape=[1,13]i32,[10,128],[1,11]i32")
+
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, w0, y))
+        mod.save("test_F_embedding.pt")
+
+        # torchscript to pnnx
+        os.system("../src/pnnx test_F_embedding.pt inputshape=[1,13]i32,[10,128],[1,11]i32")
+
+        # pnnx inference
+        import test_F_embedding_pnnx
+        b0, b1 = test_F_embedding_pnnx.test_inference()
+
+        if not (torch.equal(a0, b0) and torch.equal(a1, b1)):
+            return False
+
+    if version.parse(torch.__version__) < version.parse('2.11'):
+        return True
+
+    # export pt2
+    ep = torch.export.export(net, (x, w0, y))
+    torch.export.save(ep, "test_F_embedding_export.pt2")
+
+    # pt2 to pnnx
+    os.system("../src/pnnx test_F_embedding_export.pt2 fp16=0")
 
     # pnnx inference
-    import test_F_embedding_pnnx
-    b0, b1 = test_F_embedding_pnnx.test_inference()
+    import test_F_embedding_export_pnnx
+    c0, c1 = test_F_embedding_export_pnnx.test_inference()
 
-    return torch.equal(a0, b0) and torch.equal(a1, b1)
+    return torch.equal(a0, c0) and torch.equal(a1, c1)
 
 if __name__ == "__main__":
     if test():

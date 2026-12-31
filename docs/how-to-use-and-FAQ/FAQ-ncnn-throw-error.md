@@ -1,8 +1,6 @@
 ### param is too old, please regenerate
 
-Your model file is being the old format converted by an old caffe2ncnn tool.
-
-Checkout the latest ncnn code, build it and regenerate param and model binary files, and that should work.
+For Caffe models in an old ncnn format, regenerate the param and bin files with pnnx.
 
 Make sure that your param file starts with the magic number 7767517.
 

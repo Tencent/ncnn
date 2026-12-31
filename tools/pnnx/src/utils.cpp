@@ -10,9 +10,14 @@
 #include <string.h>
 
 #include <algorithm>
-#include <limits>
 #include <math.h>
+#include <limits>
 #include <string>
+
+#if BUILD_TORCH2PNNX
+#include "pass_level1/fuse_module_pass.h"
+#include <torch/csrc/jit/passes/quantization/helper.h>
+#endif // BUILD_TORCH2PNNX
 
 namespace pnnx {
 
@@ -168,8 +173,11 @@ float float16_to_float32(unsigned short value)
 
 std::string float_to_string(float f)
 {
+    if (std::isnan(f)) return "nan";
+    if (std::isinf(f)) return f < 0 ? "-inf" : "inf";
+
     if (f == 0.f)
-        return "0.0";
+        return std::signbit(f) ? "-0.0" : "0.0";
 
     const float abs_f = std::abs(f);
     char buffer[64];
@@ -220,8 +228,11 @@ std::string float_to_string(float f)
 
 std::string double_to_string(double d)
 {
+    if (std::isnan(d)) return "nan";
+    if (std::isinf(d)) return d < 0 ? "-inf" : "inf";
+
     if (d == 0.0)
-        return "0.0";
+        return std::signbit(d) ? "-0.0" : "0.0";
 
     const double abs_d = std::abs(d);
     char buffer[128];
@@ -319,39 +330,28 @@ static bool fread_exact(FILE* fp, void* data, size_t size, const char* path, con
     return true;
 }
 
-static bool get_remaining_file_size(FILE* fp, const char* path, size_t& remaining_size)
+bool get_remaining_file_size(FILE* fp, size_t& remaining_size)
 {
-    const long pos = ftell(fp);
-    if (pos < 0)
-    {
-        fprintf(stderr, "npy load failed %s: ftell failed\n", path);
+#ifdef _WIN32
+    const int64_t pos = _ftelli64(fp);
+    if (pos < 0 || _fseeki64(fp, 0, SEEK_END) != 0)
         return false;
-    }
 
-    if (fseek(fp, 0, SEEK_END) != 0)
-    {
-        fprintf(stderr, "npy load failed %s: fseek failed\n", path);
+    const int64_t end = _ftelli64(fp);
+    if (_fseeki64(fp, pos, SEEK_SET) != 0)
         return false;
-    }
+#else
+    const off_t pos = ftello(fp);
+    if (pos < 0 || fseeko(fp, 0, SEEK_END) != 0)
+        return false;
 
-    const long end = ftell(fp);
-    if (end < 0)
-    {
-        fprintf(stderr, "npy load failed %s: ftell failed\n", path);
+    const off_t end = ftello(fp);
+    if (fseeko(fp, pos, SEEK_SET) != 0)
         return false;
-    }
+#endif
 
-    if (fseek(fp, pos, SEEK_SET) != 0)
-    {
-        fprintf(stderr, "npy load failed %s: fseek failed\n", path);
+    if (end < pos || (uint64_t)(end - pos) > std::numeric_limits<size_t>::max())
         return false;
-    }
-
-    if (end < pos)
-    {
-        fprintf(stderr, "npy load failed %s: invalid file position\n", path);
-        return false;
-    }
 
     remaining_size = (size_t)(end - pos);
     return true;
@@ -794,8 +794,11 @@ bool load_numpy_file(const char* path, NumpyArray& array, bool load_data)
         const size_t data_size = elem_count * dtype.item_size;
 
         size_t remaining_size = 0;
-        if (!get_remaining_file_size(fp, path, remaining_size))
+        if (!get_remaining_file_size(fp, remaining_size))
+        {
+            fprintf(stderr, "npy load failed %s: get remaining file size failed\n", path);
             break;
+        }
 
         if (data_size > remaining_size)
         {
@@ -830,5 +833,29 @@ bool load_numpy_file(const char* path, NumpyArray& array, bool load_data)
     fclose(fp);
     return ok;
 }
+
+#if BUILD_TORCH2PNNX
+TorchAliasKind torch_alias_kind(const torch::jit::Node* node)
+{
+    if (node->kind() != c10::prim::CallMethod)
+        return torch_alias_kind(node->kind().toDisplayString());
+
+    const auto class_type = node->input(0)->type()->cast<torch::jit::ClassType>();
+    if (!class_type)
+        return TorchAliasNone;
+    const std::string type = torch::jit::removeTorchMangle(class_type->str());
+    for (const auto& pass : get_global_pnnx_fuse_module_passes())
+    {
+        if (type == pass->match_type_str())
+            return torch_alias_kind(std::string(pass->type_str()));
+    }
+    return TorchAliasNone;
+}
+
+torch::jit::Value* torch_alias_input(const torch::jit::Node* node)
+{
+    return node->input(node->kind() == c10::prim::CallMethod ? 1 : 0);
+}
+#endif // BUILD_TORCH2PNNX
 
 } // namespace pnnx

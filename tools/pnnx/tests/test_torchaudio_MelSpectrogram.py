@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import torch
+from packaging import version
 import torch.nn as nn
 import torchaudio
 
@@ -33,29 +34,55 @@ def test():
     inputs = (torch.rand(128), torch.rand(1, 128), torch.rand(2, 3, 128))
     inputs2 = (torch.rand(160), torch.rand(1, 160), torch.rand(2, 3, 160))
 
-    # export torchscript
-    mod = torch.jit.trace(net, inputs)
-    mod.save("test_torchaudio_MelSpectrogram.pt")
-
-    # torchscript to pnnx
     import os
-    if os.system("../src/pnnx test_torchaudio_MelSpectrogram.pt inputshape=[128],[1,128],[2,3,128] inputshape2=[160],[1,160],[2,3,160]") != 0:
-        return False
 
-    # pnnx inference
-    import test_torchaudio_MelSpectrogram_pnnx
-    converted = test_torchaudio_MelSpectrogram_pnnx.Model()
-    converted.eval()
-    for args in (inputs, inputs2):
-        a = net(*args)
-        b = converted(*args)
-        for a0, b0 in zip(a, b):
-            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, inputs)
+        mod.save("test_torchaudio_MelSpectrogram.pt")
+
+        # torchscript to pnnx
+        os.system("../src/pnnx test_torchaudio_MelSpectrogram.pt inputshape=[128],[1,128],[2,3,128] inputshape2=[160],[1,160],[2,3,160]")
+
+        # pnnx inference
+        import test_torchaudio_MelSpectrogram_pnnx
+        converted = test_torchaudio_MelSpectrogram_pnnx.Model()
+        converted.eval()
+        for args in (inputs, inputs2):
+            a = net(*args)
+            b = converted(*args)
+            if len(a) != len(b):
+                return False
+            for a0, b0 in zip(a, b):
+                if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                    return False
+
+        with open("test_torchaudio_MelSpectrogram.pnnx.param") as f:
+            if f.read().count("torchaudio.functional.spectrogram ") != 9:
                 return False
 
-    with open("test_torchaudio_MelSpectrogram.pnnx.param") as f:
-        if f.read().count("torchaudio.functional.spectrogram ") != 9:
-            return False
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export pt2
+        dynamic_shapes = ({0: torch.export.Dim.AUTO}, {1: torch.export.Dim.AUTO}, {2: torch.export.Dim.AUTO})
+        ep = torch.export.export(net, inputs, dynamic_shapes=dynamic_shapes).run_decompositions({})
+        torch.export.save(ep, "test_torchaudio_MelSpectrogram_export.pt2")
+
+        # pt2 to pnnx
+        os.system("../src/pnnx test_torchaudio_MelSpectrogram_export.pt2 inputshape=[128],[1,128],[2,3,128] inputshape2=[160],[1,160],[2,3,160]")
+
+        # pnnx inference
+        import test_torchaudio_MelSpectrogram_export_pnnx
+        converted = test_torchaudio_MelSpectrogram_export_pnnx.Model()
+        converted.eval()
+        for args in (inputs, inputs2):
+            a = net(*args)
+            b = converted(*args)
+            if len(a) != len(b):
+                return False
+            for a0, b0 in zip(a, b):
+                if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                    return False
+
     return True
 
 if __name__ == "__main__":

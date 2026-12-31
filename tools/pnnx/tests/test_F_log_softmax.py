@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -32,19 +33,38 @@ def test():
 
     a0, a1, a2, a3 = net(x, y, z, w)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z, w))
-    mod.save("test_F_log_softmax.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_F_log_softmax.pt inputshape=[1,16],[12,2,16],[1,3,12,16],[1,5,7,9,11]")
+
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z, w))
+        mod.save("test_F_log_softmax.pt")
+
+        # torchscript to pnnx
+        os.system("../src/pnnx test_F_log_softmax.pt inputshape=[1,16],[12,2,16],[1,3,12,16],[1,5,7,9,11]")
+
+        # pnnx inference
+        import test_F_log_softmax_pnnx
+        b0, b1, b2, b3 = test_F_log_softmax_pnnx.test_inference()
+
+        if not (torch.equal(a0, b0) and torch.equal(a1, b1) and torch.equal(a2, b2) and torch.equal(a3, b3)):
+            return False
+
+    if version.parse(torch.__version__) < version.parse('2.11'):
+        return True
+
+    # export pt2
+    ep = torch.export.export(net, (x, y, z, w))
+    torch.export.save(ep, "test_F_log_softmax_export.pt2")
+
+    # pt2 to pnnx
+    os.system("../src/pnnx test_F_log_softmax_export.pt2 fp16=0")
 
     # pnnx inference
-    import test_F_log_softmax_pnnx
-    b0, b1, b2, b3 = test_F_log_softmax_pnnx.test_inference()
+    import test_F_log_softmax_export_pnnx
+    c0, c1, c2, c3 = test_F_log_softmax_export_pnnx.test_inference()
 
-    return torch.equal(a0, b0) and torch.equal(a1, b1) and torch.equal(a2, b2) and torch.equal(a3, b3)
+    return torch.equal(a0, c0) and torch.equal(a1, c1) and torch.equal(a2, c2) and torch.equal(a3, c3)
 
 if __name__ == "__main__":
     if test():

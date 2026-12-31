@@ -358,14 +358,11 @@ static bool match_parameter(const Parameter& a, const Parameter& b, std::map<std
         std::string lc = b.s.substr(1, b.s.size() - 2);
         std::istringstream lcss(lc);
 
+        const size_t size = a.type == 5 ? a.ai.size() : a.type == 6 ? a.af.size() : a.as.size();
         size_t i = 0;
         while (!lcss.eof())
         {
-            if (a.type == 5 && a.ai.size() <= i)
-                return false;
-            if (a.type == 6 && a.af.size() <= i)
-                return false;
-            if (a.type == 7 && a.as.size() <= i)
+            if (i >= size)
                 return false;
 
             std::string elem;
@@ -424,7 +421,7 @@ static bool match_parameter(const Parameter& a, const Parameter& b, std::map<std
             i++;
         }
 
-        return true;
+        return i == size;
     }
 
     if (a.type != b.type)
@@ -1011,6 +1008,9 @@ void pnnx_graph_rewrite(Graph& graph, const GraphRewriterPass* pass, int& opinde
 
             graph.ops.erase(std::find(graph.ops.begin(), graph.ops.end(), x));
 
+            // A replacement may match again before the final name assignment.
+            new_ops.erase(std::remove(new_ops.begin(), new_ops.end(), x), new_ops.end());
+
             delete _x.second;
         }
 
@@ -1134,9 +1134,10 @@ void pnnx_graph_rewrite(Graph& graph, const GraphRewriterPass* pass, int& opinde
     }
 }
 
-void pass_level2(Graph& g)
+int pass_level2(Graph& g)
 {
-    functionize(g);
+    if (functionize(g) != 0)
+        return -1;
 
     eliminate_contiguous(g);
 
@@ -1152,6 +1153,7 @@ void pass_level2(Graph& g)
             pnnx_graph_rewrite(g, rewriter, opindex);
         }
     }
+    return 0;
 }
 
 } // namespace pnnx

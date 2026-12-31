@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -26,19 +27,38 @@ def test():
 
     a0, a1 = net(x, y)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y))
-    mod.save("test_torch_where.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_torch_where.pt inputshape=[3,16],[3,16]")
+
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y))
+        mod.save("test_torch_where.pt")
+
+        # torchscript to pnnx
+        os.system("../src/pnnx test_torch_where.pt inputshape=[3,16],[3,16]")
+
+        # pnnx inference
+        import test_torch_where_pnnx
+        b0, b1 = test_torch_where_pnnx.test_inference()
+
+        if not (torch.equal(a0, b0) and torch.equal(a1, b1)):
+            return False
+
+    if version.parse(torch.__version__) < version.parse('2.11'):
+        return True
+
+    # export pt2
+    ep = torch.export.export(net, (x, y))
+    torch.export.save(ep, "test_torch_where_export.pt2")
+
+    # pt2 to pnnx
+    os.system("../src/pnnx test_torch_where_export.pt2 fp16=0")
 
     # pnnx inference
-    import test_torch_where_pnnx
-    b0, b1 = test_torch_where_pnnx.test_inference()
+    import test_torch_where_export_pnnx
+    b0, b1 = test_torch_where_export_pnnx.test_inference()
 
-    return torch.equal(a0, b0) and torch.equal(a1, b1)
+    return (a0.dtype == b0.dtype and torch.equal(a0, b0)) and torch.equal(a1, b1)
 
 if __name__ == "__main__":
     if test():

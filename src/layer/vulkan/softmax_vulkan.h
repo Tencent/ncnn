@@ -19,16 +19,17 @@ public:
     using Softmax::forward_inplace;
     virtual int forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, const Option& opt) const;
 
-public:
-    Pipeline* pipeline_softmax_reduce_max;
-    Pipeline* pipeline_softmax_exp_sub_max;
-    Pipeline* pipeline_softmax_reduce_sum;
-    Pipeline* pipeline_softmax_div_sum;
+    int forward_inplace_tiled(VkMat& bottom_top_blob, int positive_axis, VkCompute& cmd, const Option& opt) const;
+    int forward_inplace_strided(VkMat& bottom_top_blob, int positive_axis, VkCompute& cmd, const Option& opt) const;
 
-    Pipeline* pipeline_softmax_reduce_max_pack4;
-    Pipeline* pipeline_softmax_exp_sub_max_pack4;
-    Pipeline* pipeline_softmax_reduce_sum_pack4;
-    Pipeline* pipeline_softmax_div_sum_pack4;
+public:
+    Pipeline* pipeline_softmax;
+    Pipeline* pipeline_softmax_pack4;
+    Pipeline* pipeline_softmax_short;
+    Pipeline* pipeline_softmax_short_pack4;
+    Pipeline* pipeline_softmax_tiled[4];
+    Pipeline* pipeline_softmax_strided[3];
+    Pipeline* pipeline_softmax_strided_pack4[3][3];
 };
 
 } // namespace ncnn

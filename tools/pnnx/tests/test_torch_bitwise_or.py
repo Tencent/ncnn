@@ -3,6 +3,7 @@
 
 import torch
 import torch.nn as nn
+from packaging import version
 import torch.nn.functional as F
 
 class Model(nn.Module):
@@ -25,19 +26,38 @@ def test():
 
     a = net(x, y)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y))
-    mod.save("test_torch_bitwise_or.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_torch_bitwise_or.pt inputshape=[3,16],[3,16]")
+
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y))
+        mod.save("test_torch_bitwise_or.pt")
+
+        # torchscript to pnnx
+        os.system("../src/pnnx test_torch_bitwise_or.pt inputshape=[3,16],[3,16]")
+
+        # pnnx inference
+        import test_torch_bitwise_or_pnnx
+        b = test_torch_bitwise_or_pnnx.test_inference()
+
+        if not torch.equal(a, b):
+            return False
+
+    if version.parse(torch.__version__) < version.parse('2.11'):
+        return True
+
+    # export pt2
+    ep = torch.export.export(net, (x, y))
+    torch.export.save(ep, "test_torch_bitwise_or_export.pt2")
+
+    # pt2 to pnnx
+    os.system("../src/pnnx test_torch_bitwise_or_export.pt2 fp16=0")
 
     # pnnx inference
-    import test_torch_bitwise_or_pnnx
-    b = test_torch_bitwise_or_pnnx.test_inference()
+    import test_torch_bitwise_or_export_pnnx
+    c = test_torch_bitwise_or_export_pnnx.test_inference()
 
-    return torch.equal(a, b)
+    return a.dtype == c.dtype and torch.equal(a, c)
 
 if __name__ == "__main__":
     if test():

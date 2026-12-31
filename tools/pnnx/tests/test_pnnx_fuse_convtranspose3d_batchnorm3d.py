@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import torch
+from packaging import version
 import torch.nn as nn
 import torch.nn.functional as F
 
@@ -55,19 +56,40 @@ def test():
 
     a = net(x)
 
-    # export torchscript
-    mod = torch.jit.trace(net, x)
-    mod.save("test_pnnx_fuse_convtranspose3d_batchnorm3d.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_pnnx_fuse_convtranspose3d_batchnorm3d.pt inputshape=[1,12,10,10,10]")
+
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, x)
+        mod.save("test_pnnx_fuse_convtranspose3d_batchnorm3d.pt")
+
+        # torchscript to pnnx
+        os.system("../src/pnnx test_pnnx_fuse_convtranspose3d_batchnorm3d.pt inputshape=[1,12,10,10,10]")
+
+        # pnnx inference
+        import test_pnnx_fuse_convtranspose3d_batchnorm3d_pnnx
+        b = test_pnnx_fuse_convtranspose3d_batchnorm3d_pnnx.test_inference()
+
+        if a.shape != b.shape:
+            return False
+        if not torch.allclose(a, b, 1e-4, 1e-4):
+            return False
+
+    if version.parse(torch.__version__) < version.parse('2.11'):
+        return True
+
+    # export pt2
+    ep = torch.export.export(net, (x,))
+    torch.export.save(ep, "test_pnnx_fuse_convtranspose3d_batchnorm3d_export.pt2")
+
+    # pt2 to pnnx
+    os.system("../src/pnnx test_pnnx_fuse_convtranspose3d_batchnorm3d_export.pt2 fp16=0")
 
     # pnnx inference
-    import test_pnnx_fuse_convtranspose3d_batchnorm3d_pnnx
-    b = test_pnnx_fuse_convtranspose3d_batchnorm3d_pnnx.test_inference()
+    import test_pnnx_fuse_convtranspose3d_batchnorm3d_export_pnnx
+    b = test_pnnx_fuse_convtranspose3d_batchnorm3d_export_pnnx.test_inference()
 
-    return torch.allclose(a, b, 1e-4, 1e-4)
+    return a.shape == b.shape and torch.allclose(a, b, 1e-4, 1e-4)
 
 if __name__ == "__main__":
     if test():
