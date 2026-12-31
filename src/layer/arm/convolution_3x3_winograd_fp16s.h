@@ -5968,11 +5968,48 @@ static int conv3x3s1_winograd63_fp16sa(const Mat& bottom_blob, Mat& top_blob, co
     // subnormal activations are not rounded away.
     float max_abs = 0.f;
     {
+        std::vector<unsigned char> active_channel(K, 0);
+        // Ignore input channels whose transformed kernel is identically zero.
+        // A large value in such a channel must not force a scale that makes
+        // valid products in other channels underflow in the fp16 GEMM.
+        for (int ppj = 0; ppj < nn_M; ppj++)
+        {
+            const int i = ppj * TILE_M;
+            const int max_ii = std::min((M - i), TILE_M);
+            for (int ppk = 0; ppk < nn_K; ppk++)
+            {
+                const int k = ppk * TILE_K;
+                const int max_kk = std::min((K - k), TILE_K);
+                const Mat AT_tile = AT.channel(ppj).depth(ppk);
+                for (int b = 0; b < B; b++)
+                {
+                    const unsigned short* pp = AT_tile.row<const unsigned short>(b);
+                    int ii = 0;
+                    while (ii < max_ii)
+                    {
+                        const int group = (max_ii - ii >= 8) ? 8 : (max_ii - ii >= 4) ? 4 : (max_ii - ii >= 2) ? 2 : 1;
+                        for (int kk = 0; kk < max_kk; kk++)
+                        {
+                            for (int x = 0; x < group; x++)
+                            {
+                                if (pp[x] != 0)
+                                    active_channel[k + kk] = 1;
+                            }
+                            pp += group;
+                        }
+                        ii += group;
+                    }
+                }
+            }
+        }
+
         std::vector<float> channel_max(bottom_blob.c, 0.f);
 
         #pragma omp parallel for num_threads(nT)
         for (int q = 0; q < bottom_blob.c; q++)
         {
+            if (!active_channel[q])
+                continue;
             const __fp16* ptr = bottom_blob.channel(q);
             const int size = bottom_blob.w * bottom_blob.h * bottom_blob.elempack;
 
