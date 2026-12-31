@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import torch
+from packaging import version
 import torch.nn as nn
 import torch.nn.functional as F
 
@@ -36,18 +37,41 @@ def test():
 
     a0, a1 = net(x, y)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y))
-    mod.save("test_pnnx_fuse_linear_batchnorm1d.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_pnnx_fuse_linear_batchnorm1d.pt inputshape=[1,64],[12,64]")
+
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y))
+        mod.save("test_pnnx_fuse_linear_batchnorm1d.pt")
+
+        # torchscript to pnnx
+        os.system("../src/pnnx test_pnnx_fuse_linear_batchnorm1d.pt inputshape=[1,64],[12,64]")
+
+        # pnnx inference
+        import test_pnnx_fuse_linear_batchnorm1d_pnnx
+        b0, b1 = test_pnnx_fuse_linear_batchnorm1d_pnnx.test_inference()
+
+        if a0.shape != b0.shape or a1.shape != b1.shape:
+            return False
+        if not (torch.allclose(a0, b0, 1e-4, 1e-4) and torch.allclose(a1, b1, 1e-4, 1e-4)):
+            return False
+
+    if version.parse(torch.__version__) < version.parse('2.11'):
+        return True
+
+    # export pt2
+    ep = torch.export.export(net, (x, y))
+    torch.export.save(ep, "test_pnnx_fuse_linear_batchnorm1d_export.pt2")
+
+    # pt2 to pnnx
+    os.system("../src/pnnx test_pnnx_fuse_linear_batchnorm1d_export.pt2 fp16=0")
 
     # pnnx inference
-    import test_pnnx_fuse_linear_batchnorm1d_pnnx
-    b0, b1 = test_pnnx_fuse_linear_batchnorm1d_pnnx.test_inference()
+    import test_pnnx_fuse_linear_batchnorm1d_export_pnnx
+    b0, b1 = test_pnnx_fuse_linear_batchnorm1d_export_pnnx.test_inference()
 
+    if a0.shape != b0.shape or a1.shape != b1.shape:
+        return False
     return torch.allclose(a0, b0, 1e-4, 1e-4) and torch.allclose(a1, b1, 1e-4, 1e-4)
 
 if __name__ == "__main__":

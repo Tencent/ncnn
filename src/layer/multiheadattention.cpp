@@ -6,42 +6,9 @@
 #include <float.h>
 #include <limits.h>
 
+#include "cpu.h"
+
 namespace ncnn {
-
-int MultiHeadAttention::get_weight_block_quantize_params(int& weight_bits, int& block_size, bool& has_input_scale) const
-{
-    weight_bits = quantize_term / 100;
-    const int format_code = quantize_term % 100 / 10;
-    const int block_size_code = quantize_term % 10;
-
-    if (weight_bits != 4 && weight_bits != 6 && weight_bits != 8)
-        return -1;
-
-    if (format_code != 0 && format_code != 1)
-        return -1;
-
-    if (block_size_code < 0 || block_size_code > 2)
-        return -1;
-
-    block_size = block_size_code == 0 ? 32 : block_size_code == 1 ? 64 : 128;
-    has_input_scale = format_code == 1;
-
-    return 0;
-}
-
-#if NCNN_WEIGHT_QUANT
-static int mha_weight_quantize_packed_k_bytes(int constantK, int weight_bits)
-{
-    if (constantK <= 0 || weight_bits <= 0)
-        return -1;
-
-    const size_t packed_k_bytes = ((size_t)constantK * weight_bits + 7) / 8;
-    if (packed_k_bytes > (size_t)INT_MAX)
-        return -1;
-
-    return (int)packed_k_bytes;
-}
-#endif // NCNN_WEIGHT_QUANT
 
 MultiHeadAttention::MultiHeadAttention()
 {
@@ -74,10 +41,13 @@ int MultiHeadAttention::load_param(const ParamDict& pd)
         return -1;
 #endif // NCNN_VALIDATION
 
-    int weight_bits;
-    int block_size;
-    bool has_input_scale;
-    const bool is_weight_block_quantize = get_weight_block_quantize_params(weight_bits, block_size, has_input_scale) == 0;
+    weight_block_quantize = 0;
+#if NCNN_WEIGHT_QUANT
+    weight_bits = 0;
+    weight_block_size = 0;
+    weight_has_input_scale = false;
+    weight_dynamic_int8 = false;
+#endif
 
     if (quantize_term == 4 || quantize_term == 5 || quantize_term == 6)
     {
@@ -85,15 +55,23 @@ int MultiHeadAttention::load_param(const ParamDict& pd)
         return -1;
     }
 
-    if (quantize_term >= 400 && !is_weight_block_quantize)
+    if (quantize_term >= 400)
     {
-        NCNN_LOGE("MultiHeadAttention unsupported quantize_term %d", quantize_term);
-        return -1;
-    }
+#if NCNN_WEIGHT_QUANT
+        weight_bits = quantize_term / 100;
+        const int format = quantize_term % 100 / 10;
+        const int block = quantize_term % 10;
+        if ((weight_bits != 4 && weight_bits != 6 && weight_bits != 8) || format > (weight_bits == 4 ? 3 : 1) || block > 2)
+        {
+            NCNN_LOGE("MultiHeadAttention unsupported quantize_term %d", quantize_term);
+            return -1;
+        }
 
-    if (is_weight_block_quantize)
-    {
-#if !NCNN_WEIGHT_QUANT
+        weight_block_size = 32 << block;
+        weight_has_input_scale = format == 1 || format == 3;
+        weight_dynamic_int8 = format >= 2;
+        weight_block_quantize = 1;
+#else
         NCNN_LOGE("please build ncnn with NCNN_WEIGHT_QUANT enabled for weight quantized inference");
         return -1;
 #endif
@@ -105,8 +83,6 @@ int MultiHeadAttention::load_param(const ParamDict& pd)
         return -1;
 #endif
     }
-
-    weight_block_quantize = is_weight_block_quantize;
 
     if (kv_cache)
         support_batch = true;
@@ -128,20 +104,13 @@ int MultiHeadAttention::load_model(const ModelBin& mb)
     const int qdim = weight_data_size / embed_dim;
 
 #if NCNN_WEIGHT_QUANT
-    int weight_bits = 0;
-    int block_size = 0;
-    bool has_input_scale = false;
-    if (weight_block_quantize && get_weight_block_quantize_params(weight_bits, block_size, has_input_scale) != 0)
-        return -1;
-
     if (weight_block_quantize)
     {
-        const int q_packed_k_bytes = mha_weight_quantize_packed_k_bytes(qdim, weight_bits);
-        const int k_packed_k_bytes = mha_weight_quantize_packed_k_bytes(kdim, weight_bits);
-        const int v_packed_k_bytes = mha_weight_quantize_packed_k_bytes(vdim, weight_bits);
-        const int out_packed_k_bytes = mha_weight_quantize_packed_k_bytes(embed_dim, weight_bits);
-        if (q_packed_k_bytes < 0 || k_packed_k_bytes < 0 || v_packed_k_bytes < 0 || out_packed_k_bytes < 0)
-            return -100;
+        const int block_size = weight_block_size;
+        const int q_packed_k_bytes = (int)(((uint64_t)qdim * weight_bits + 7) / 8);
+        const int k_packed_k_bytes = (int)(((uint64_t)kdim * weight_bits + 7) / 8);
+        const int v_packed_k_bytes = (int)(((uint64_t)vdim * weight_bits + 7) / 8);
+        const int out_packed_k_bytes = (int)(((uint64_t)embed_dim * weight_bits + 7) / 8);
 
         q_weight_data = mb.load(q_packed_k_bytes, embed_dim, weight_bits);
         if (q_weight_data.empty())
@@ -182,7 +151,7 @@ int MultiHeadAttention::load_model(const ModelBin& mb)
         if (q_weight_data_quantize_scales.empty() || k_weight_data_quantize_scales.empty() || v_weight_data_quantize_scales.empty() || out_weight_data_quantize_scales.empty())
             return -100;
 
-        if (has_input_scale)
+        if (weight_has_input_scale)
         {
             q_weight_data_input_scales = mb.load(qdim, 1);
             k_weight_data_input_scales = mb.load(kdim, 1);
@@ -315,7 +284,7 @@ int MultiHeadAttention::forward(const std::vector<Mat>& bottom_blobs, std::vecto
 #if NCNN_WEIGHT_QUANT
     if (weight_block_quantize)
     {
-        return forward_weight_block_quantize(bottom_blobs, top_blobs, opt);
+        return forward_wq(bottom_blobs, top_blobs, opt);
     }
 #endif
 
@@ -618,150 +587,145 @@ int MultiHeadAttention::forward(const std::vector<Mat>& bottom_blobs, std::vecto
     return 0;
 }
 
-#if NCNN_WEIGHT_QUANT
-static inline int mha_weight_block_quantize_sign_extend(int v, int bits)
-{
-    const int sign_bit = 1 << (bits - 1);
-    return (v ^ sign_bit) - sign_bit;
-}
-
-static inline int mha_weight_block_quantize_unpack(const unsigned char* ptr, int k, int bits, int packed_k_bytes)
-{
-    const int bit_offset = k * bits;
-    const int byte_offset = bit_offset / 8;
-    const int bit_shift = bit_offset % 8;
-
-    unsigned int v = ptr[byte_offset];
-    if (byte_offset + 1 < packed_k_bytes)
-        v |= (unsigned int)ptr[byte_offset + 1] << 8;
-
-    const int mask = (1 << bits) - 1;
-    return mha_weight_block_quantize_sign_extend((v >> bit_shift) & mask, bits);
-}
-
-static inline signed char mha_weight_block_quantize_float2int8(float v)
+#if NCNN_INT8 || NCNN_WEIGHT_QUANT
+static inline signed char float2int8(float v)
 {
     int int32 = static_cast<int>(round(v));
     if (int32 > 127) return 127;
     if (int32 < -127) return -127;
     return (signed char)int32;
 }
+#endif // NCNN_INT8 || NCNN_WEIGHT_QUANT
 
-static void mha_weight_block_quantize_activation_row_int8(const Mat& A, int transA, int i, signed char* outptr, float* descale_ptr, int K, int block_size, const float* input_scale_ptr)
+#if NCNN_WEIGHT_QUANT
+static int mha_gemm_transB_wq(const Mat& A, int transA, const Mat& BT, const Mat& BT_scales, const Mat& input_scales, const Mat& C, Mat& top_blob, int block_size, int weight_bits, bool use_int8, float alpha, int output_transpose, const Option& opt)
 {
-    const int block_count = (K + block_size - 1) / block_size;
-    const size_t A_hstep = (size_t)A.w;
-    const float* ptrA = transA ? 0 : A.row(i);
-
-    for (int g = 0; g < block_count; g++)
-    {
-        const int k0 = g * block_size;
-        const int max_kk = block_size < K - k0 ? block_size : K - k0;
-
-        float absmax = 0.f;
-        for (int kk = 0; kk < max_kk; kk++)
-        {
-            const int k = k0 + kk;
-            float v = transA ? ((const float*)A)[k * A_hstep + i] : ptrA[k];
-            if (input_scale_ptr)
-                v *= input_scale_ptr[k];
-            v = fabsf(v);
-            if (v > absmax)
-                absmax = v;
-        }
-
-        if (absmax == 0.f)
-        {
-            descale_ptr[g] = 0.f;
-            for (int kk = 0; kk < max_kk; kk++)
-                outptr[k0 + kk] = 0;
-            continue;
-        }
-
-        const float scale = 127.f / absmax;
-        descale_ptr[g] = absmax / 127.f;
-
-        for (int kk = 0; kk < max_kk; kk++)
-        {
-            const int k = k0 + kk;
-            float v = transA ? ((const float*)A)[k * A_hstep + i] : ptrA[k];
-            if (input_scale_ptr)
-                v *= input_scale_ptr[k];
-            outptr[k] = mha_weight_block_quantize_float2int8(v * scale);
-        }
-    }
-}
-
-#if defined(__GNUC__) && defined(__mips_loongson_mmi)
-// NOTE gcc loongson mmi optimized version produce wrong result
-// so I have to disable vectorize here
-__attribute__((optimize("no-tree-vectorize")))
-#endif
-static int
-mha_weight_block_quantize_gemm_transB_int8(const Mat& A, int transA, const Mat& BT, const Mat& BT_scales, const Mat& input_scales, const Mat& C, Mat& top_blob, int M, int N, int K, int block_size, float alpha, int output_transpose, int output_m_offset, const Option& opt)
-{
-    const int block_count = (K + block_size - 1) / block_size;
+    const int M = transA ? A.w : A.h;
+    const int K = transA ? A.h : A.w;
+    const int N = BT.h;
 
     Mat A_int8;
-    A_int8.create(K, M, (size_t)1u, opt.workspace_allocator);
-    if (A_int8.empty())
-        return -100;
-
     Mat A_descales;
-    A_descales.create(block_count, M, (size_t)4u, opt.workspace_allocator);
-    if (A_descales.empty())
-        return -100;
-
-    const float* input_scale_ptr = input_scales;
-
-    #pragma omp parallel for num_threads(opt.num_threads)
-    for (int i = 0; i < M; i++)
+    if (use_int8)
     {
-        signed char* outptr = A_int8.row<signed char>(i);
-        float* descale_ptr = A_descales.row(i);
-        mha_weight_block_quantize_activation_row_int8(A, transA, i, outptr, descale_ptr, K, block_size, input_scale_ptr);
+        A_int8.create(K, M, (size_t)1u, opt.workspace_allocator);
+        A_descales.create((K - 1) / block_size + 1, M, (size_t)4u, opt.workspace_allocator);
+        if (A_int8.empty() || A_descales.empty())
+            return -100;
+
+        const int nT = std::min(M, opt.num_threads);
+        #pragma omp parallel for num_threads(nT)
+        for (int i = 0; i < M; i++)
+        {
+            signed char* outptr = A_int8.row<signed char>(i);
+            float* descales = A_descales.row(i);
+            for (int k = 0; k < K; k += block_size)
+            {
+                const int max_kk = std::min(K - k, block_size);
+                float tmp[128];
+                float absmax = 0.f;
+                for (int kk = 0; kk < max_kk; kk++)
+                {
+                    float v = transA ? A.row(k + kk)[i] : A.row(i)[k + kk];
+                    if (!input_scales.empty())
+                        v *= input_scales[k + kk];
+
+                    tmp[kk] = v;
+                    absmax = std::max(absmax, fabsf(v));
+                }
+
+                const float scale = absmax == 0.f ? 1.f : 127.f / absmax;
+                for (int kk = 0; kk < max_kk; kk++)
+                    outptr[k + kk] = float2int8(tmp[kk] * scale);
+
+                *descales++ = absmax / 127.f;
+            }
+        }
     }
 
-    const float* bias_ptr = C;
-
-    #pragma omp parallel for num_threads(opt.num_threads)
-    for (int mn = 0; mn < M * N; mn++)
+    const int nT = std::min(N, opt.num_threads);
+    Mat B_int8;
+    if (weight_bits != 8)
     {
-        const int i = mn / N;
-        const int j = mn % N;
-        const signed char* ptrA = A_int8.row<const signed char>(i);
+        B_int8.create(K, nT, (size_t)1u, opt.workspace_allocator);
+        if (B_int8.empty())
+            return -100;
+    }
+
+    #pragma omp parallel for num_threads(nT)
+    for (int j = 0; j < N; j++)
+    {
         const signed char* ptrB = BT.row<const signed char>(j);
-        const float* A_descale_ptr = A_descales.row(i);
-        const float* B_scale_ptr = BT_scales.row(j);
-
-        float sum = bias_ptr[j];
-        for (int g = 0; g < block_count; g++)
+        if (weight_bits != 8)
         {
-            const int k0 = g * block_size;
-            const int max_kk = block_size < K - k0 ? block_size : K - k0;
-
-            int sum_int32 = 0;
-            for (int kk = 0; kk < max_kk; kk++)
+            const unsigned char* ptr = BT.row<const unsigned char>(j);
+            signed char* outptr = B_int8.row<signed char>(get_omp_thread_num());
+            if (weight_bits == 4)
             {
-                const int k = k0 + kk;
-                sum_int32 += ptrA[k] * ptrB[k];
+                for (int k = 0; k < K; k++)
+                {
+                    const int q = (ptr[k / 2] >> (k % 2 * 4)) & 15;
+                    outptr[k] = (q ^ 8) - 8;
+                }
             }
-
-            sum += sum_int32 * A_descale_ptr[g] / B_scale_ptr[g];
+            else
+            {
+                for (int k = 0; k < K; k++)
+                {
+                    const size_t bit = (size_t)k * 6;
+                    const int shift = bit % 8;
+                    int v = ptr[bit / 8];
+                    if (shift > 2)
+                        v |= ptr[bit / 8 + 1] << 8;
+                    const int q = (v >> shift) & 63;
+                    outptr[k] = (q ^ 32) - 32;
+                }
+            }
+            ptrB = outptr;
         }
 
-        sum *= alpha;
+        const float* scales = BT_scales.row(j);
 
-        if (output_transpose)
-            top_blob.row(j)[output_m_offset + i] = sum;
-        else
-            top_blob.row(output_m_offset + i)[j] = sum;
+        for (int i = 0; i < M; i++)
+        {
+            float sum = C[j];
+            for (int k = 0; k < K; k += block_size)
+            {
+                const int g = k / block_size;
+                const int kend = std::min(k + block_size, K);
+                if (use_int8)
+                {
+                    const signed char* ptrA = A_int8.row<const signed char>(i);
+                    int dot = 0;
+                    for (int kk = k; kk < kend; kk++)
+                        dot += ptrA[kk] * ptrB[kk];
+
+                    sum += dot * A_descales.row(i)[g] / scales[g];
+                }
+                else
+                {
+                    const float descale = 1.f / scales[g];
+                    for (int kk = k; kk < kend; kk++)
+                    {
+                        float v = transA ? A.row(kk)[i] : A.row(i)[kk];
+                        if (!input_scales.empty())
+                            v *= input_scales[kk];
+                        sum += v * (ptrB[kk] * descale);
+                    }
+                }
+            }
+
+            if (output_transpose)
+                top_blob.row(j)[i] = sum * alpha;
+            else
+                top_blob.row(i)[j] = sum * alpha;
+        }
     }
 
     return 0;
 }
 
-int MultiHeadAttention::forward_weight_block_quantize(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
+int MultiHeadAttention::forward_wq(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_blobs, const Option& opt) const
 {
     int q_blob_i = 0;
     int k_blob_i = 0;
@@ -793,16 +757,8 @@ int MultiHeadAttention::forward_weight_block_quantize(const std::vector<Mat>& bo
 
     const int embed_dim_per_head = embed_dim / num_heads;
     const int qdim = weight_data_size / embed_dim;
-    int weight_bits;
-    int block_size;
-    bool has_input_scale;
-    if (get_weight_block_quantize_params(weight_bits, block_size, has_input_scale) != 0)
-        return -1;
-
-    const float* q_input_scale_ptr = has_input_scale ? (const float*)q_weight_data_input_scales : 0;
-    const float* k_input_scale_ptr = has_input_scale ? (const float*)k_weight_data_input_scales : 0;
-    const float* v_input_scale_ptr = has_input_scale ? (const float*)v_weight_data_input_scales : 0;
-    const float* out_input_scale_ptr = has_input_scale ? (const float*)out_weight_data_input_scales : 0;
+    const int block_size = weight_block_size;
+    const bool use_int8 = weight_bits == 8 || (weight_dynamic_int8 && opt.use_int8_inference);
 
     // assert k_blob.h == v_blob.h
 
@@ -812,46 +768,9 @@ int MultiHeadAttention::forward_weight_block_quantize(const std::vector<Mat>& bo
         if (q_affine.empty())
             return -100;
 
-        if (weight_bits == 8)
-        {
-            int ret = mha_weight_block_quantize_gemm_transB_int8(q_blob, 0, q_weight_data, q_weight_data_quantize_scales, q_weight_data_input_scales, q_bias_data, q_affine, src_seqlen, embed_dim, qdim, block_size, scale, 1, 0, opt);
-            if (ret != 0)
-                return ret;
-        }
-        else
-        {
-            const int packed_k_bytes = mha_weight_quantize_packed_k_bytes(qdim, weight_bits);
-
-            #pragma omp parallel for num_threads(opt.num_threads)
-            for (int i = 0; i < src_seqlen; i++)
-            {
-                for (int j = 0; j < embed_dim; j++)
-                {
-                    const float* ptr = q_blob.row(i);
-                    const unsigned char* kptr = q_weight_data.row<const unsigned char>(j);
-                    const float* scale_ptr = q_weight_data_quantize_scales.row(j);
-
-                    float sum = q_bias_data[j];
-                    for (int k0 = 0; k0 < qdim; k0 += block_size)
-                    {
-                        const int max_kk = block_size < qdim - k0 ? block_size : qdim - k0;
-                        const float descale = 1.f / scale_ptr[k0 / block_size];
-
-                        for (int kk = 0; kk < max_kk; kk++)
-                        {
-                            const int k = k0 + kk;
-                            const int q = mha_weight_block_quantize_unpack(kptr, k, weight_bits, packed_k_bytes);
-                            float v = ptr[k];
-                            if (q_input_scale_ptr)
-                                v *= q_input_scale_ptr[k];
-                            sum += v * (q * descale);
-                        }
-                    }
-
-                    q_affine.row(j)[i] = sum * scale;
-                }
-            }
-        }
+        int ret = mha_gemm_transB_wq(q_blob, 0, q_weight_data, q_weight_data_quantize_scales, q_weight_data_input_scales, q_bias_data, q_affine, block_size, weight_bits, use_int8, scale, 1, opt);
+        if (ret != 0)
+            return ret;
     }
 
     Mat k_affine;
@@ -861,46 +780,9 @@ int MultiHeadAttention::forward_weight_block_quantize(const std::vector<Mat>& bo
         if (k_affine.empty())
             return -100;
 
-        if (weight_bits == 8)
-        {
-            int ret = mha_weight_block_quantize_gemm_transB_int8(k_blob, 0, k_weight_data, k_weight_data_quantize_scales, k_weight_data_input_scales, k_bias_data, k_affine, cur_seqlen, embed_dim, kdim, block_size, 1.f, 1, 0, opt);
-            if (ret != 0)
-                return ret;
-        }
-        else
-        {
-            const int packed_k_bytes = mha_weight_quantize_packed_k_bytes(kdim, weight_bits);
-
-            #pragma omp parallel for num_threads(opt.num_threads)
-            for (int i = 0; i < cur_seqlen; i++)
-            {
-                for (int j = 0; j < embed_dim; j++)
-                {
-                    const float* ptr = k_blob.row(i);
-                    const unsigned char* kptr = k_weight_data.row<const unsigned char>(j);
-                    const float* scale_ptr = k_weight_data_quantize_scales.row(j);
-
-                    float sum = k_bias_data[j];
-                    for (int k0 = 0; k0 < kdim; k0 += block_size)
-                    {
-                        const int max_kk = block_size < kdim - k0 ? block_size : kdim - k0;
-                        const float descale = 1.f / scale_ptr[k0 / block_size];
-
-                        for (int kk = 0; kk < max_kk; kk++)
-                        {
-                            const int k = k0 + kk;
-                            const int q = mha_weight_block_quantize_unpack(kptr, k, weight_bits, packed_k_bytes);
-                            float v = ptr[k];
-                            if (k_input_scale_ptr)
-                                v *= k_input_scale_ptr[k];
-                            sum += v * (q * descale);
-                        }
-                    }
-
-                    k_affine.row(j)[i] = sum;
-                }
-            }
-        }
+        int ret = mha_gemm_transB_wq(k_blob, 0, k_weight_data, k_weight_data_quantize_scales, k_weight_data_input_scales, k_bias_data, k_affine, block_size, weight_bits, use_int8, 1.f, 1, opt);
+        if (ret != 0)
+            return ret;
     }
 
     Mat v_affine;
@@ -910,46 +792,9 @@ int MultiHeadAttention::forward_weight_block_quantize(const std::vector<Mat>& bo
         if (v_affine.empty())
             return -100;
 
-        if (weight_bits == 8)
-        {
-            int ret = mha_weight_block_quantize_gemm_transB_int8(v_blob, 0, v_weight_data, v_weight_data_quantize_scales, v_weight_data_input_scales, v_bias_data, v_affine, cur_seqlen, embed_dim, vdim, block_size, 1.f, 1, 0, opt);
-            if (ret != 0)
-                return ret;
-        }
-        else
-        {
-            const int packed_k_bytes = mha_weight_quantize_packed_k_bytes(vdim, weight_bits);
-
-            #pragma omp parallel for num_threads(opt.num_threads)
-            for (int i = 0; i < cur_seqlen; i++)
-            {
-                for (int j = 0; j < embed_dim; j++)
-                {
-                    const float* ptr = v_blob.row(i);
-                    const unsigned char* kptr = v_weight_data.row<const unsigned char>(j);
-                    const float* scale_ptr = v_weight_data_quantize_scales.row(j);
-
-                    float sum = v_bias_data[j];
-                    for (int k0 = 0; k0 < vdim; k0 += block_size)
-                    {
-                        const int max_kk = block_size < vdim - k0 ? block_size : vdim - k0;
-                        const float descale = 1.f / scale_ptr[k0 / block_size];
-
-                        for (int kk = 0; kk < max_kk; kk++)
-                        {
-                            const int k = k0 + kk;
-                            const int q = mha_weight_block_quantize_unpack(kptr, k, weight_bits, packed_k_bytes);
-                            float v = ptr[k];
-                            if (v_input_scale_ptr)
-                                v *= v_input_scale_ptr[k];
-                            sum += v * (q * descale);
-                        }
-                    }
-
-                    v_affine.row(j)[i] = sum;
-                }
-            }
-        }
+        int ret = mha_gemm_transB_wq(v_blob, 0, v_weight_data, v_weight_data_quantize_scales, v_weight_data_input_scales, v_bias_data, v_affine, block_size, weight_bits, use_int8, 1.f, 1, opt);
+        if (ret != 0)
+            return ret;
     }
 
     if (kv_cache)
@@ -1108,47 +953,9 @@ int MultiHeadAttention::forward_weight_block_quantize(const std::vector<Mat>& bo
         if (top_blob.empty())
             return -100;
 
-        if (weight_bits == 8)
-        {
-            int ret = mha_weight_block_quantize_gemm_transB_int8(qkv_cross, 1, out_weight_data, out_weight_data_quantize_scales, out_weight_data_input_scales, out_bias_data, top_blob, src_seqlen, qdim, embed_dim, block_size, 1.f, 0, 0, opt);
-            if (ret != 0)
-                return ret;
-        }
-        else
-        {
-            const int packed_k_bytes = mha_weight_quantize_packed_k_bytes(embed_dim, weight_bits);
-
-            #pragma omp parallel for num_threads(opt.num_threads)
-            for (int i = 0; i < src_seqlen; i++)
-            {
-                float* outptr = top_blob.row(i);
-
-                for (int j = 0; j < qdim; j++)
-                {
-                    const unsigned char* kptr = out_weight_data.row<const unsigned char>(j);
-                    const float* scale_ptr = out_weight_data_quantize_scales.row(j);
-
-                    float sum = out_bias_data[j];
-                    for (int k0 = 0; k0 < embed_dim; k0 += block_size)
-                    {
-                        const int max_kk = block_size < embed_dim - k0 ? block_size : embed_dim - k0;
-                        const float descale = 1.f / scale_ptr[k0 / block_size];
-
-                        for (int kk = 0; kk < max_kk; kk++)
-                        {
-                            const int k = k0 + kk;
-                            const int q = mha_weight_block_quantize_unpack(kptr, k, weight_bits, packed_k_bytes);
-                            float v = qkv_cross.row(k)[i];
-                            if (out_input_scale_ptr)
-                                v *= out_input_scale_ptr[k];
-                            sum += v * (q * descale);
-                        }
-                    }
-
-                    outptr[j] = sum;
-                }
-            }
-        }
+        int ret = mha_gemm_transB_wq(qkv_cross, 1, out_weight_data, out_weight_data_quantize_scales, out_weight_data_input_scales, out_bias_data, top_blob, block_size, weight_bits, use_int8, 1.f, 0, opt);
+        if (ret != 0)
+            return ret;
     }
 
     return 0;
@@ -1272,14 +1079,6 @@ void MultiHeadAttention::resolve_bottom_blob_index(int bottom_blob_count, int& q
 }
 
 #if NCNN_INT8
-static inline signed char float2int8(float v)
-{
-    int int32 = static_cast<int>(round(v));
-    if (int32 > 127) return 127;
-    if (int32 < -127) return -127;
-    return (signed char)int32;
-}
-
 static void dynamic_quantize_2d(const Mat& blob, Mat& blob_int8, float& scale, const Option& opt)
 {
     blob_int8.create(blob.w, blob.h, (size_t)1u, 1, opt.workspace_allocator);

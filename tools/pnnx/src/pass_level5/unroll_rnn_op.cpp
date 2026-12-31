@@ -7,8 +7,43 @@
 
 namespace pnnx {
 
+static bool is_rnn_zero_state(const Operator* op, int i)
+{
+    const Operator* state = op->inputs[i]->producer;
+    if (state->type == "pnnx.Attribute")
+    {
+        for (char v : state->attrs.at("data").data)
+        {
+            if (v != 0)
+                return false;
+        }
+
+        return true;
+    }
+
+    return state->type == "torch.zeros" || state->type == "Tensor.new_zeros";
+}
+
 void unroll_rnn_op(Graph& graph)
 {
+    // torch.export makes the default zero states explicit
+    for (Operator* op : graph.ops)
+    {
+        if (op->type != "nn.RNN" && op->type != "nn.LSTM" && op->type != "nn.GRU")
+            continue;
+
+        if (op->inputs.size() != (op->type == "nn.LSTM" ? 3 : 2))
+            continue;
+
+        if (!is_rnn_zero_state(op, 1) || (op->type == "nn.LSTM" && !is_rnn_zero_state(op, 2)))
+            continue;
+
+        for (size_t i = 1; i < op->inputs.size(); i++)
+            op->inputs[i]->remove_consumer(op);
+        op->inputs.resize(1);
+        op->inputnames.clear();
+    }
+
     while (1)
     {
         bool matched = false;

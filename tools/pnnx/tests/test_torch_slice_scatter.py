@@ -32,20 +32,44 @@ def test():
 
     a = net(x, y, z)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z))
-    mod.save("test_torch_slice_scatter.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_torch_slice_scatter.pt inputshape=[8,8],[2,8],[8,2]")
+
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z))
+        mod.save("test_torch_slice_scatter.pt")
+
+        # torchscript to pnnx
+        os.system("../src/pnnx test_torch_slice_scatter.pt inputshape=[8,8],[2,8],[8,2]")
+
+        # pnnx inference
+        import test_torch_slice_scatter_pnnx
+        b = test_torch_slice_scatter_pnnx.test_inference()
+
+        if len(a) != len(b):
+            return False
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                return False
+
+    if version.parse(torch.__version__) < version.parse('2.11'):
+        return True
+
+    # export pt2
+    ep = torch.export.export(net, (x, y, z))
+    torch.export.save(ep, "test_torch_slice_scatter_export.pt2")
+
+    # pt2 to pnnx
+    os.system("../src/pnnx test_torch_slice_scatter_export.pt2 fp16=0")
 
     # pnnx inference
-    import test_torch_slice_scatter_pnnx
-    b = test_torch_slice_scatter_pnnx.test_inference()
+    import test_torch_slice_scatter_export_pnnx
+    b = test_torch_slice_scatter_export_pnnx.test_inference()
 
+    if len(a) != len(b):
+        return False
     for a0, b0 in zip(a, b):
-        if not torch.equal(a0, b0):
+        if a0.dtype != b0.dtype or not torch.equal(a0, b0):
             return False
     return True
 

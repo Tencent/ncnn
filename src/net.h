@@ -44,6 +44,13 @@ public:
     void set_vulkan_device(const VulkanDevice* vkdev);
 
     const VulkanDevice* vulkan_device() const;
+
+    // copy the UTF-8 directory before loading weights; null or empty uses the system default
+    // retained by clear(); an explicit directory must be writable when disk storage is enabled
+    void set_weight_file_directory(const char* path);
+#if _WIN32
+    void set_weight_file_directory(const wchar_t* path);
+#endif
 #endif // NCNN_VULKAN
 
 #if NCNN_STRING
@@ -216,7 +223,8 @@ public:
     // get result by blob name
     // return 0 if success
     // type = 0, default
-    // type = 1, do not convert fp16/bf16 or / and packing, required for kv cache
+    // type = 1, keep the original packing and data type
+    // direct kv cache outputs keep their native layout and precision for both types
     int extract(const char* blob_name, Mat& feat, int type = 0);
 #endif // NCNN_STRING
 
@@ -227,7 +235,8 @@ public:
     // get result by blob index
     // return 0 if success
     // type = 0, default
-    // type = 1, do not convert fp16/bf16 or / and packing, required for kv cache
+    // type = 1, keep the original packing and data type
+    // direct kv cache outputs keep their native layout and precision for both types
     int extract(int blob_index, Mat& feat, int type = 0);
 
 #if NCNN_VULKAN

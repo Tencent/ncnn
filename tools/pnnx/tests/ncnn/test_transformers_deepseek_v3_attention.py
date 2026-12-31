@@ -9,6 +9,7 @@ from packaging import version
 if version.parse(torch.__version__) < version.parse('2.1'):
     exit(0)
 
+import transformers
 from transformers import DeepseekV3Config
 from transformers.models.deepseek_v3.modeling_deepseek_v3 import DeepseekV3Attention, DeepseekV3RotaryEmbedding
 
@@ -17,6 +18,9 @@ class Model(nn.Module):
         super(Model, self).__init__()
 
         config = DeepseekV3Config(hidden_size=192, num_attention_heads=16, num_key_value_heads=16, q_lora_rank=64, kv_lora_rank=128, attn_implementation='sdpa')
+        # transformers 5.11 uses strided slices for interleaved rotary embedding
+        if version.parse(transformers.__version__) >= version.parse('5.11'):
+            config.rope_interleave = False
         self.rotary_emb = DeepseekV3RotaryEmbedding(config)
         self.attn0 = DeepseekV3Attention(config, layer_idx=1)
 
@@ -42,19 +46,39 @@ def test():
 
     a = net(x, mask0)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, mask0))
-    mod.save("test_transformers_deepseek_v3_attention.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_transformers_deepseek_v3_attention.pt inputshape=[1,16,192],[1,1,16,16] fp16=0")
 
-    # ncnn inference
-    import test_transformers_deepseek_v3_attention_ncnn
-    b = test_transformers_deepseek_v3_attention_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, mask0))
+        mod.save("test_transformers_deepseek_v3_attention.pt")
 
-    return torch.allclose(a, b, 1e-4, 1e-4)
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_transformers_deepseek_v3_attention.pt inputshape=[1,16,192],[1,1,16,16] fp16=0")
+
+        # ncnn inference
+        import test_transformers_deepseek_v3_attention_ncnn
+        b = test_transformers_deepseek_v3_attention_ncnn.test_inference()
+
+        if a.shape != b.shape or not torch.allclose(a, b, 1e-4, 1e-4):
+            return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export pt2
+        ep = torch.export.export(net, (x, mask0))
+        torch.export.save(ep, "test_transformers_deepseek_v3_attention_export.pt2")
+
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_transformers_deepseek_v3_attention_export.pt2 inputshape=[1,16,192],[1,1,16,16] fp16=0")
+
+        # ncnn inference
+        import test_transformers_deepseek_v3_attention_export_ncnn
+        b = test_transformers_deepseek_v3_attention_export_ncnn.test_inference()
+
+        if a.shape != b.shape or not torch.allclose(a, b, 1e-4, 1e-4):
+            return False
+
+    return True
 
 if __name__ == "__main__":
     if test():

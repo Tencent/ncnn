@@ -480,26 +480,50 @@ def test():
 
     a = net(x, y, z)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z))
-    mod.save("test_pnnx_fuse_multiheadattention.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_pnnx_fuse_multiheadattention.pt inputshape=[1,20,64],[1,20,17],[1,64,6,6]")
+
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z))
+        mod.save("test_pnnx_fuse_multiheadattention.pt")
+
+        # torchscript to pnnx
+        os.system("../src/pnnx test_pnnx_fuse_multiheadattention.pt inputshape=[1,20,64],[1,20,17],[1,64,6,6]")
+
+        # pnnx inference
+        import test_pnnx_fuse_multiheadattention_pnnx
+        if (version.parse(torch.__version__) >= version.parse('1.12') and version.parse(torch.__version__) < version.parse('1.13') or
+            version.parse(torch.__version__) >= version.parse('2.0') and version.parse(torch.__version__) < version.parse('2.1')):
+            # torch-1.12 / 2.0 breaks 3d attention mask in no grad mode
+            net_pnnx = test_pnnx_fuse_multiheadattention_pnnx.Model().float().eval()
+            b = net_pnnx(x, y, z)
+        else:
+            b = test_pnnx_fuse_multiheadattention_pnnx.test_inference()
+
+        if len(a) != len(b):
+            return False
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
+    if version.parse(torch.__version__) < version.parse('2.11'):
+        return True
+
+    # export pt2
+    ep = torch.export.export(net, (x, y, z))
+    torch.export.save(ep, "test_pnnx_fuse_multiheadattention_export.pt2")
+
+    # pt2 to pnnx
+    os.system("../src/pnnx test_pnnx_fuse_multiheadattention_export.pt2 fp16=0")
 
     # pnnx inference
-    import test_pnnx_fuse_multiheadattention_pnnx
-    if (version.parse(torch.__version__) >= version.parse('1.12') and version.parse(torch.__version__) < version.parse('1.13') or
-        version.parse(torch.__version__) >= version.parse('2.0') and version.parse(torch.__version__) < version.parse('2.1')):
-        # torch-1.12 / 2.0 breaks 3d attention mask in no grad mode
-        net_pnnx = test_pnnx_fuse_multiheadattention_pnnx.Model().float().eval()
-        b = net_pnnx(x, y, z)
-    else:
-        b = test_pnnx_fuse_multiheadattention_pnnx.test_inference()
+    import test_pnnx_fuse_multiheadattention_export_pnnx
+    b = test_pnnx_fuse_multiheadattention_export_pnnx.test_inference()
 
+    if len(a) != len(b):
+        return False
     for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
             return False
     return True
 

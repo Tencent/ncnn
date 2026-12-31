@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import torch
+from packaging import version
 import torch.nn as nn
 import torch.nn.functional as F
 
@@ -39,17 +40,36 @@ def test():
 
     a0 = net(x)
 
-    # export torchscript
-    mod = torch.jit.trace(net, x)
-    mod.save("test_pnnx_fuse_pixel_unshuffle.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_pnnx_fuse_pixel_unshuffle.pt inputshape=[1,3,128,128]")
+
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, x)
+        mod.save("test_pnnx_fuse_pixel_unshuffle.pt")
+
+        # torchscript to pnnx
+        os.system("../src/pnnx test_pnnx_fuse_pixel_unshuffle.pt inputshape=[1,3,128,128]")
+
+        # pnnx inference
+        import test_pnnx_fuse_pixel_unshuffle_pnnx
+        b0 = test_pnnx_fuse_pixel_unshuffle_pnnx.test_inference()
+
+        if not torch.equal(a0, b0):
+            return False
+
+    if version.parse(torch.__version__) < version.parse('2.11'):
+        return True
+
+    # export pt2
+    ep = torch.export.export(net, (x,))
+    torch.export.save(ep, "test_pnnx_fuse_pixel_unshuffle_export.pt2")
+
+    # pt2 to pnnx
+    os.system("../src/pnnx test_pnnx_fuse_pixel_unshuffle_export.pt2 fp16=0")
 
     # pnnx inference
-    import test_pnnx_fuse_pixel_unshuffle_pnnx
-    b0 = test_pnnx_fuse_pixel_unshuffle_pnnx.test_inference()
+    import test_pnnx_fuse_pixel_unshuffle_export_pnnx
+    b0 = test_pnnx_fuse_pixel_unshuffle_export_pnnx.test_inference()
 
     return torch.equal(a0, b0)
 

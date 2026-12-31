@@ -94,7 +94,7 @@ opt_net = pnnx.convert("resnet18.pt", x)
 
 `model` (torch.nn.Model): model to be exported.
 
-`ptpath` (str): the torchscript name.
+`ptpath` (str): output model path. Use a `.pt2` suffix for `torch.export` with PyTorch 2.11 or later. PyTorch 2.16 and later use `torch.export` for all output paths. Earlier versions default to TorchScript.
 
 `inputs` (torch.Tensor of list of torch.Tensor) expected inputs of the model.
 
@@ -112,6 +112,8 @@ for example, "f32" for the model with only 1 input, ["f32", "f32"] for the model
 |   f32    | torch.float32 or torch.float    |
 |   f64    | torch.float64 or torch.double   |
 |   f16    | torch.float16 or torch.half     |
+|   bf16   | torch.bfloat16                  |
+|   bool   | torch.bool                      |
 |    u8    | torch.uint8                     |
 |    i8    | torch.int8                      |
 |   i16    | torch.int16 or torch.short      |
@@ -125,9 +127,9 @@ for example, "f32" for the model with only 1 input, ["f32", "f32"] for the model
 the format is identical to `input_shapes`. Usually, it is used with input_shapes to resolve dynamic shape (-1)
 in model graph.
 
-`input_types2` (Optional, str or list of str) types of alternative model inputs.
+`input_types2` (Optional, str or list of str) types of alternative model inputs. Defaults to the types of the first inputs.
 
-`device` (Optional, str, default="cpu") device type for the input in TorchScript model, cpu or gpu.
+`device` (Optional, str, default="cpu") device type for the input in TorchScript model, cpu or gpu. PT2 export uses CPU inputs and makes a CPU copy of a CUDA model, leaving the original model on its device.
 
 `customop` (Optional, str or list of str) list of Torch extensions (dynamic library) for custom operators.
 For example, "/home/nihui/.cache/torch_extensions/fused/fused.so" or 
@@ -161,6 +163,10 @@ and weight initialization code.
 
 2. pnnx.convert
 
-`ptpath` (str): torchscript model to be converted.
+`ptpath` (str): TorchScript or PT2 model to be converted.
 
-Other parameters are consistent with `pnnx.export`
+For a static PT2 model, input shapes and types can be read from the archive regardless of the file extension.
+For a dynamic model, supply input tensors or concrete shapes and types.
+Use `input_shapes=[]` and `input_types="f32"` for a single scalar, or two empty lists for no inputs.
+
+Other parameters are consistent with `pnnx.export`.

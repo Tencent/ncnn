@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -23,19 +24,38 @@ def test():
 
     a = net(x)
 
-    # export torchscript
-    mod = torch.jit.trace(net, x)
-    mod.save("test_F_pixel_unshuffle.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_F_pixel_unshuffle.pt inputshape=[1,3,128,128]")
+
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, x)
+        mod.save("test_F_pixel_unshuffle.pt")
+
+        # torchscript to pnnx
+        os.system("../src/pnnx test_F_pixel_unshuffle.pt inputshape=[1,3,128,128]")
+
+        # pnnx inference
+        import test_F_pixel_unshuffle_pnnx
+        b = test_F_pixel_unshuffle_pnnx.test_inference()
+
+        if not torch.equal(a, b):
+            return False
+
+    if version.parse(torch.__version__) < version.parse('2.11'):
+        return True
+
+    # export pt2
+    ep = torch.export.export(net, (x,))
+    torch.export.save(ep, "test_F_pixel_unshuffle_export.pt2")
+
+    # pt2 to pnnx
+    os.system("../src/pnnx test_F_pixel_unshuffle_export.pt2 fp16=0")
 
     # pnnx inference
-    import test_F_pixel_unshuffle_pnnx
-    b = test_F_pixel_unshuffle_pnnx.test_inference()
+    import test_F_pixel_unshuffle_export_pnnx
+    c = test_F_pixel_unshuffle_export_pnnx.test_inference()
 
-    return torch.equal(a, b)
+    return torch.equal(a, c)
 
 if __name__ == "__main__":
     if test():

@@ -308,6 +308,16 @@ static NCNN_FORCEINLINE __m128i _mm_comp_mullo_epi32(const __m128i& a, const __m
 #endif
 }
 
+static NCNN_FORCEINLINE __m128i _mm_comp_cvtepi8_epi32(const __m128i& a)
+{
+#if __SSE4_1__
+    return _mm_cvtepi8_epi32(a);
+#else
+    __m128i _v = _mm_unpacklo_epi8(a, _mm_cmpgt_epi8(_mm_setzero_si128(), a));
+    return _mm_unpacklo_epi16(_v, _mm_srai_epi16(_v, 15));
+#endif
+}
+
 static NCNN_FORCEINLINE float _mm_reduce_add_ps(const __m128& x128)
 {
     const __m128 x64 = _mm_add_ps(x128, _mm_movehl_ps(x128, x128));
@@ -547,13 +557,14 @@ static NCNN_FORCEINLINE __m128 _mm_comp_fmaddsub_ps(const __m128& _a, const __m1
 #if __SSE3__
     return _mm_addsub_ps(_ab, _c);
 #else
+    // retain the aligned load for 32-bit mingw
 #if defined(__MINGW32__) && !defined(__x86_64__)
     __attribute__((aligned(16)))
     const float _sign_array[4]
         = {-0.f, 0.f, -0.f, 0.f};
     const __m128 _sign = _mm_load_ps(_sign_array);
 #else
-    const __m128 _sign = _mm_set_ps(0.f, -0.f, 0.f, -0.f);
+    const __m128 _sign = _mm_castsi128_ps(_mm_set_epi32(0, INT32_MIN, 0, INT32_MIN));
 #endif
     return _mm_add_ps(_ab, _mm_xor_ps(_c, _sign));
 #endif
@@ -569,9 +580,9 @@ static NCNN_FORCEINLINE __m128 _mm_comp_fmsubadd_ps(const __m128& _a, const __m1
 #else
     __m128 _ab = _mm_mul_ps(_a, _b);
 #if __SSE3__
-    return _mm_addsub_ps(_ab, _mm_xor_ps(_c, _mm_set1_ps(-0.f)));
+    return _mm_addsub_ps(_ab, _mm_xor_ps(_c, _mm_castsi128_ps(_mm_set1_epi32(INT32_MIN))));
 #else
-    const __m128 _sign = _mm_set_ps(-0.f, 0.f, -0.f, 0.f);
+    const __m128 _sign = _mm_castsi128_ps(_mm_set_epi32(INT32_MIN, 0, INT32_MIN, 0));
     return _mm_add_ps(_ab, _mm_xor_ps(_c, _sign));
 #endif
 #endif
@@ -691,7 +702,7 @@ static NCNN_FORCEINLINE __m256 _mm256_comp_fmsubadd_ps(const __m256& _a, const _
 #elif __FMA4__
     return _mm256_msubadd_ps(_a, _b, _c);
 #else
-    return _mm256_addsub_ps(_mm256_mul_ps(_a, _b), _mm256_xor_ps(_c, _mm256_set1_ps(-0.f)));
+    return _mm256_addsub_ps(_mm256_mul_ps(_a, _b), _mm256_xor_ps(_c, _mm256_castsi256_ps(_mm256_set1_epi32(INT32_MIN))));
 #endif
 }
 

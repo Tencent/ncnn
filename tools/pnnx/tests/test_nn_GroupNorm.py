@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -38,19 +39,38 @@ def test():
 
     a0, a1, a2 = net(x, y, z)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z))
-    mod.save("test_nn_GroupNorm.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_nn_GroupNorm.pt inputshape=[1,12,64],[1,12,24,64],[1,12,24,32,64]")
+
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z))
+        mod.save("test_nn_GroupNorm.pt")
+
+        # torchscript to pnnx
+        os.system("../src/pnnx test_nn_GroupNorm.pt inputshape=[1,12,64],[1,12,24,64],[1,12,24,32,64]")
+
+        # pnnx inference
+        import test_nn_GroupNorm_pnnx
+        b0, b1, b2 = test_nn_GroupNorm_pnnx.test_inference()
+
+        if not (torch.equal(a0, b0) and torch.equal(a1, b1) and torch.equal(a2, b2)):
+            return False
+
+    if version.parse(torch.__version__) < version.parse('2.11'):
+        return True
+
+    # export pt2
+    ep = torch.export.export(net, (x, y, z))
+    torch.export.save(ep, "test_nn_GroupNorm_export.pt2")
+
+    # pt2 to pnnx
+    os.system("../src/pnnx test_nn_GroupNorm_export.pt2 fp16=0")
 
     # pnnx inference
-    import test_nn_GroupNorm_pnnx
-    b0, b1, b2 = test_nn_GroupNorm_pnnx.test_inference()
+    import test_nn_GroupNorm_export_pnnx
+    c0, c1, c2 = test_nn_GroupNorm_export_pnnx.test_inference()
 
-    return torch.equal(a0, b0) and torch.equal(a1, b1) and torch.equal(a2, b2)
+    return torch.equal(a0, c0) and torch.equal(a1, c1) and torch.equal(a2, c2)
 
 if __name__ == "__main__":
     if test():

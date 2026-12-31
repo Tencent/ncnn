@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import torch
+from packaging import version
 import torch.nn as nn
 import torch.nn.functional as F
 
@@ -38,17 +39,36 @@ def test():
 
     a = net(x)
 
-    # export torchscript
-    mod = torch.jit.trace(net, x)
-    mod.save("test_pnnx_eliminate_noop_upsample.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_pnnx_eliminate_noop_upsample.pt inputshape=[1,15,12,52]")
+
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, x)
+        mod.save("test_pnnx_eliminate_noop_upsample.pt")
+
+        # torchscript to pnnx
+        os.system("../src/pnnx test_pnnx_eliminate_noop_upsample.pt inputshape=[1,15,12,52]")
+
+        # pnnx inference
+        import test_pnnx_eliminate_noop_upsample_pnnx
+        b = test_pnnx_eliminate_noop_upsample_pnnx.test_inference()
+
+        if not torch.equal(a, b):
+            return False
+
+    if version.parse(torch.__version__) < version.parse('2.11'):
+        return True
+
+    # export pt2
+    ep = torch.export.export(net, (x,))
+    torch.export.save(ep, "test_pnnx_eliminate_noop_upsample_export.pt2")
+
+    # pt2 to pnnx
+    os.system("../src/pnnx test_pnnx_eliminate_noop_upsample_export.pt2 fp16=0")
 
     # pnnx inference
-    import test_pnnx_eliminate_noop_upsample_pnnx
-    b = test_pnnx_eliminate_noop_upsample_pnnx.test_inference()
+    import test_pnnx_eliminate_noop_upsample_export_pnnx
+    b = test_pnnx_eliminate_noop_upsample_export_pnnx.test_inference()
 
     return torch.equal(a, b)
 
