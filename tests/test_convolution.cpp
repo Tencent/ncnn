@@ -925,7 +925,7 @@ static int test_convolution_winograd63_fp16_overflow()
         weights[0] = RandomMat(outch * c * 9, 0.001f, 0.003f);
         weights[1] = RandomMat(outch, -1.f, 1.f);
 
-        if (test_layer_opt("Convolution", pd, weights, opt, a, 0.005f, 0) != 0)
+        if (test_layer_opt("Convolution", pd, weights, opt, a, 0.000001f, 0) != 0)
         {
             fprintf(stderr, "test_convolution_winograd63_fp16_overflow failed c=%d outch=%d\n", c, outch);
             return -1;
