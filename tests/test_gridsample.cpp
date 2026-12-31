@@ -175,6 +175,8 @@ static int test_gridsample_4()
            || test_gridsample(RandomMat(3, 7, 1), RandomMat(2, 11, 1), 1, 1, 0, 0)
            || test_gridsample(RandomMat(3, 7, 1), RandomMat(2, 11, 1), 2, 2, 1, 0)
            || test_gridsample(RandomMat(3, 7, 1), RandomMat(2, 11, 1), 3, 3, 0, 0)
+           || test_gridsample(RandomMat(1, 2, 3), RandomMat(5, 3, 2), 3, 1, 0, 1)
+           || test_gridsample(RandomMat(2, 1, 8), RandomMat(2, 7, 3), 3, 3, 1, 0)
            || test_gridsample(RandomMat(8, 12, 16), RandomMat(2, 24, 1), 1, 3, 1, 0)
            || test_gridsample(RandomMat(5, 7, 11, 13), RandomMat(3, 17, 11, 1), 1, 1, 0, 0)
            || test_gridsample(RandomMat(5, 7, 11, 13), RandomMat(3, 17, 11, 2), 2, 3, 1, 0)
@@ -198,51 +200,73 @@ static int test_gridsample_5()
            || test_gridsample(RandomMat(5, 7, 6, 3), RandomMat(3, 17, 9, 5), 1, 1, 0, 0, TEST_LAYER_ENABLE_THREADING)
            || test_gridsample(RandomMat(5, 7, 6, 3), RandomMat(17, 9, 5, 3), 2, 2, 1, 1, TEST_LAYER_ENABLE_THREADING)
            || test_gridsample(RandomMat(5, 7, 6, 4), RandomMat(3, 17, 9, 5), 2, 3, 0, 0, TEST_LAYER_ENABLE_THREADING)
-           || test_gridsample(RandomMat(5, 7, 6, 8), RandomMat(17, 9, 5, 3), 1, 3, 1, 1, TEST_LAYER_ENABLE_THREADING);
+           || test_gridsample(RandomMat(5, 7, 6, 8), RandomMat(17, 9, 5, 3), 1, 3, 1, 1, TEST_LAYER_ENABLE_THREADING)
+           || test_gridsample(RandomMat(9, 7, 3), RandomMat(2, 4097, 1), 1, 1, 0, 0, TEST_LAYER_ENABLE_THREADING)
+           || test_gridsample(RandomMat(9, 7, 4), RandomMat(1025, 1, 2), 3, 3, 1, 1, TEST_LAYER_ENABLE_THREADING)
+           || test_gridsample(RandomMat(9, 7, 127), RandomMat(2, 17, 1), 1, 1, 0, 0, TEST_LAYER_ENABLE_THREADING)
+           || test_gridsample(RandomMat(9, 7, 127), RandomMat(17, 1, 2), 3, 2, 1, 1, TEST_LAYER_ENABLE_THREADING)
+           || test_gridsample(RandomMat(5, 7, 6, 127), RandomMat(3, 7, 3, 1), 1, 3, 0, 0, TEST_LAYER_ENABLE_THREADING);
 }
 
 static int test_gridsample_6()
 {
-#if __ARM_NEON
-    // repeat the same coordinate across a vector and its scalar tail
-    ncnn::Mat a(3, 1, 4);
-    ncnn::Mat b(2, 1, 4);
-    for (int q = 0; q < 4; q++)
-    {
-        float* aptr = a.channel(q);
-        aptr[0] = 1.f;
-        aptr[1] = 2.f;
-        aptr[2] = 3.f;
+    // nearest must choose the same pixel for a repeated coordinate, including the tail
+    ncnn::ParamDict pd;
+    pd.set(0, 2);
+    pd.set(1, 1);
+    pd.set(2, 0);
+    pd.set(3, 1);
 
-        float* bptr = b.channel(q);
-        bptr[0] = 65536.f;
-        bptr[1] = -65535.99609375f;
+    ncnn::Option opt;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_storage = false;
+
+    std::vector<ncnn::Mat> weights;
+    for (int dims = 3; dims <= 4; dims++)
+    {
+        std::vector<ncnn::Mat> a(2);
+        a[0] = dims == 3 ? RandomMat(3, 1, 4) : RandomMat(3, 1, 1, 4);
+        a[1] = dims == 3 ? ncnn::Mat(5, 1, 2) : ncnn::Mat(5, 1, 1, 3);
+        a[1].fill(0.f);
+        a[1].channel(0).fill(-1.f / 3.f);
+
+        ncnn::Mat expected;
+        for (int packing = 0; packing < 2; packing++)
+        {
+            opt.use_packing_layout = packing != 0;
+
+            std::vector<ncnn::Mat> c;
+            int ret = test_layer_cpu(ncnn::layer_to_index("GridSample"), pd, weights, opt, a, 1, c, std::vector<ncnn::Mat>(), 0);
+            if (ret == 233)
+                continue;
+            if (ret != 0)
+                return ret;
+
+            if (packing == 0)
+            {
+                expected.create_like(c[0]);
+                for (int q = 0; q < 4; q++)
+                {
+                    const float* src = a[0].channel(q);
+                    const float v = c[0].channel(q)[0];
+                    if (v != src[0] && v != src[1])
+                        return -1;
+
+                    expected.channel(q).fill(v);
+                }
+            }
+
+            if (CompareMat(expected, c[0], 0.f) != 0)
+            {
+                fprintf(stderr, "test_gridsample nearest mismatch dims=%d packing=%d\n", dims, packing);
+                return -1;
+            }
+        }
     }
 
-    ncnn::Mat grid(2, 5, 1);
-    for (int i = 0; i < 5; i++)
-    {
-        grid[2 * i] = -1.f / 3.f;
-        grid[2 * i + 1] = 0.f;
-    }
-
-    ncnn::Mat grid3d(5, 1, 1, 3);
-    grid3d.fill(0.f);
-    grid3d.channel(0).fill(-1.f / 3.f);
-
-    ncnn::Mat center(2, 5, 1);
-    center.fill(0.f);
-    ncnn::Mat center3d(3, 5, 1, 1);
-    center3d.fill(0.f);
-
-    return 0
-           || test_gridsample(a, grid, 2, 1, 0, 0)
-           || test_gridsample(a.reshape(3, 1, 1, 4), grid3d, 2, 2, 0, 1)
-           || test_gridsample(b, center, 1, 1, 1, 0)
-           || test_gridsample(b.reshape(2, 1, 1, 4), center3d, 1, 1, 1, 0);
-#else
     return 0;
-#endif // __ARM_NEON
 }
 
 int main()

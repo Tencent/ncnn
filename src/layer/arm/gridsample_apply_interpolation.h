@@ -1,17 +1,7 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-// split the spatial work on four-point boundaries when there are few channels
-static int gridsample_chunk_size(int channels, int grid_size, int num_threads)
-{
-    if (channels >= num_threads)
-        return grid_size;
-
-    const int nn_chunks = std::max(1, std::min((num_threads + channels - 1) / channels, grid_size / 256));
-    return (int)alignSize((size_t)((grid_size + nn_chunks - 1) / nn_chunks), 4);
-}
-
-static float gridsample_load_p1_arm(const float* ptr, int offset)
+static float gridsample_load(const float* ptr, int offset)
 {
     return offset >= 0 ? ptr[offset] : 0.f;
 }
@@ -33,47 +23,23 @@ static float32x4_t gridsample_set4_neon(float v0, float v1, float v2, float v3)
 
 static float32x4_t gridsample_gather_neon(const float* ptr, const int* offsets, int stride)
 {
-    float v0 = gridsample_load_p1_arm(ptr, offsets[0]);
-    float v1 = gridsample_load_p1_arm(ptr, offsets[stride]);
-    float v2 = gridsample_load_p1_arm(ptr, offsets[stride * 2]);
-    float v3 = gridsample_load_p1_arm(ptr, offsets[stride * 3]);
+    float v0 = gridsample_load(ptr, offsets[0]);
+    float v1 = gridsample_load(ptr, offsets[stride]);
+    float v2 = gridsample_load(ptr, offsets[stride * 2]);
+    float v3 = gridsample_load(ptr, offsets[stride * 3]);
     return gridsample_set4_neon(v0, v1, v2, v3);
-}
-
-static float32x4_t gridsample_fmadd_neon(float32x4_t _a, float32x4_t _b, float32x4_t _c)
-{
-#if __aarch64__
-    return vfmaq_f32(_a, _b, _c);
-#else
-    return vmlaq_f32(_a, _b, _c);
-#endif
 }
 
 static float32x4_t gridsample_lerp_neon(float32x4_t _a, float32x4_t _b, float32x4_t _t)
 {
-    float32x4_t _s = vsubq_f32(vdupq_n_f32(1.f), _t);
-#if !__aarch64__
-    _s = gridsample_fp32(_s);
+    float32x4_t _s = vabdq_f32(vdupq_n_f32(1.f), _t);
+#if __ARM_FEATURE_FMA
+    return vfmaq_f32(vmulq_f32(_a, _s), _b, _t);
+#else
+    return vmlaq_f32(vmulq_f32(_a, _s), _b, _t);
 #endif
-    return gridsample_fmadd_neon(vmulq_f32(_a, _s), _b, _t);
-}
-#endif // __ARM_NEON
-
-static void cubic_interp1d_arm(float fx, float* coeffs)
-{
-    const float A = -0.75f;
-
-    float fx0 = fx + 1.f;
-    float fx1 = fx;
-    float fx2 = 1.f - fx;
-
-    coeffs[0] = A * fx0 * fx0 * fx0 - 5.f * A * fx0 * fx0 + 8.f * A * fx0 - 4.f * A;
-    coeffs[1] = (A + 2.f) * fx1 * fx1 * fx1 - (A + 3.f) * fx1 * fx1 + 1.f;
-    coeffs[2] = (A + 2.f) * fx2 * fx2 * fx2 - (A + 3.f) * fx2 * fx2 + 1.f;
-    coeffs[3] = 1.f - coeffs[0] - coeffs[1] - coeffs[2];
 }
 
-#if __ARM_NEON
 static void gridsample_2d_bilinear_apply_interpolation_pack4_neon(const Mat& src, Mat& dst, const Mat& offset_value, const Option& opt)
 {
     const int channels = dst.c;
@@ -212,59 +178,65 @@ static void gridsample_bicubic_apply_interpolation_pack4_neon(const Mat& src, Ma
 
         const float* srcptr = src.channel(q);
         float* dstptr = (float*)dst.channel(q) + (size_t)i0 * 4;
-        const float* offset_value_ptr = (const float*)offset_value.data + (size_t)i0 * 18;
+        const float* offset_value_ptr = (const float*)offset_value.data + (size_t)i0 * 16;
 
         for (int i = i0; i < i1; i++)
         {
-            float x_coeffs[4];
-            float y_coeffs[4];
-            cubic_interp1d_arm(offset_value_ptr[0], x_coeffs);
-            cubic_interp1d_arm(offset_value_ptr[1], y_coeffs);
+            const int* xofs = (const int*)offset_value_ptr;
+            const int* yofs = (const int*)offset_value_ptr + 8;
+            float32x4_t _a = vld1q_f32(offset_value_ptr + 4);
+            float32x4_t _b = vld1q_f32(offset_value_ptr + 12);
 
-            const int* offset_ptr = (const int*)offset_value_ptr + 2;
             float32x4_t _rows[4];
             for (int j = 0; j < 4; j++)
             {
-                float32x4_t _v0 = gridsample_load_pack4_neon(srcptr, offset_ptr[0]);
-                float32x4_t _v1 = gridsample_load_pack4_neon(srcptr, offset_ptr[1]);
-                float32x4_t _v2 = gridsample_load_pack4_neon(srcptr, offset_ptr[2]);
-                float32x4_t _v3 = gridsample_load_pack4_neon(srcptr, offset_ptr[3]);
+                if (yofs[j] < 0)
+                {
+                    _rows[j] = vdupq_n_f32(0.f);
+                    continue;
+                }
 
-                _rows[j] = vmulq_n_f32(_v0, x_coeffs[0]);
-                _rows[j] = gridsample_fmadd_neon(_rows[j], _v1, vdupq_n_f32(x_coeffs[1]));
-                _rows[j] = gridsample_fmadd_neon(_rows[j], _v2, vdupq_n_f32(x_coeffs[2]));
-                _rows[j] = gridsample_fmadd_neon(_rows[j], _v3, vdupq_n_f32(x_coeffs[3]));
+                const float* ptr = srcptr + yofs[j];
+                float32x4_t _v0 = gridsample_load_pack4_neon(ptr, xofs[0]);
+                float32x4_t _v1 = gridsample_load_pack4_neon(ptr, xofs[1]);
+                float32x4_t _v2 = gridsample_load_pack4_neon(ptr, xofs[2]);
+                float32x4_t _v3 = gridsample_load_pack4_neon(ptr, xofs[3]);
 
-                offset_ptr += 4;
+                _rows[j] = vmulq_lane_f32(_v0, vget_low_f32(_a), 0);
+                _rows[j] = vmlaq_lane_f32(_rows[j], _v1, vget_low_f32(_a), 1);
+                _rows[j] = vmlaq_lane_f32(_rows[j], _v2, vget_high_f32(_a), 0);
+                _rows[j] = vmlaq_lane_f32(_rows[j], _v3, vget_high_f32(_a), 1);
             }
 
-            float32x4_t _v = vmulq_n_f32(_rows[0], y_coeffs[0]);
-            _v = gridsample_fmadd_neon(_v, _rows[1], vdupq_n_f32(y_coeffs[1]));
-            _v = gridsample_fmadd_neon(_v, _rows[2], vdupq_n_f32(y_coeffs[2]));
-            _v = gridsample_fmadd_neon(_v, _rows[3], vdupq_n_f32(y_coeffs[3]));
-
+            float32x4_t _v = vmulq_lane_f32(_rows[0], vget_low_f32(_b), 0);
+            _v = vmlaq_lane_f32(_v, _rows[1], vget_low_f32(_b), 1);
+            _v = vmlaq_lane_f32(_v, _rows[2], vget_high_f32(_b), 0);
+            _v = vmlaq_lane_f32(_v, _rows[3], vget_high_f32(_b), 1);
             vst1q_f32(dstptr, _v);
 
             dstptr += 4;
-            offset_value_ptr += 18;
+            offset_value_ptr += 16;
         }
     }
 }
 #endif // __ARM_NEON
 
-static void gridsample_2d_bilinear_apply_interpolation_p1_arm(const Mat& src, Mat& dst, const Mat& offset_value, const Option& opt)
+static void gridsample_2d_bilinear_apply_interpolation(const Mat& src, Mat& dst, const Mat& offset_value, const Option& opt)
 {
     const int channels = dst.c;
     const int grid_size = dst.w * dst.h;
-    const int chunk_size = gridsample_chunk_size(1, grid_size, opt.num_threads);
+    const int chunk_size = gridsample_chunk_size(channels, grid_size, opt.num_threads);
     const int nn_chunks = (grid_size + chunk_size - 1) / chunk_size;
 
     #pragma omp parallel for num_threads(opt.num_threads)
-    for (int ci = 0; ci < nn_chunks; ci++)
+    for (int qi = 0; qi < channels * nn_chunks; qi++)
     {
-        const int i0 = ci * chunk_size;
+        const int q = qi / nn_chunks;
+        const int i0 = qi % nn_chunks * chunk_size;
         const int i1 = std::min(i0 + chunk_size, grid_size);
 
+        const float* srcptr = src.channel(q);
+        float* dstptr = dst.channel(q);
         const float* offset_value_ptr = (const float*)offset_value.data + (size_t)i0 * 6;
 
         int i = i0;
@@ -275,20 +247,14 @@ static void gridsample_2d_bilinear_apply_interpolation_p1_arm(const Mat& src, Ma
             float32x4_t _alpha = gridsample_set4_neon(offset_value_ptr[4], offset_value_ptr[10], offset_value_ptr[16], offset_value_ptr[22]);
             float32x4_t _beta = gridsample_set4_neon(offset_value_ptr[5], offset_value_ptr[11], offset_value_ptr[17], offset_value_ptr[23]);
 
-            for (int q = 0; q < channels; q++)
-            {
-                const float* srcptr = (const float*)src.data + src.cstep * q;
-                float* dstptr = (float*)dst.data + dst.cstep * q + i;
+            float32x4_t _v00 = gridsample_gather_neon(srcptr, offset_ptr + 0, 6);
+            float32x4_t _v01 = gridsample_gather_neon(srcptr, offset_ptr + 1, 6);
+            float32x4_t _v10 = gridsample_gather_neon(srcptr, offset_ptr + 2, 6);
+            float32x4_t _v11 = gridsample_gather_neon(srcptr, offset_ptr + 3, 6);
 
-                float32x4_t _v00 = gridsample_gather_neon(srcptr, offset_ptr + 0, 6);
-                float32x4_t _v01 = gridsample_gather_neon(srcptr, offset_ptr + 1, 6);
-                float32x4_t _v10 = gridsample_gather_neon(srcptr, offset_ptr + 2, 6);
-                float32x4_t _v11 = gridsample_gather_neon(srcptr, offset_ptr + 3, 6);
-
-                float32x4_t _v0 = gridsample_lerp_neon(_v00, _v01, _alpha);
-                float32x4_t _v1 = gridsample_lerp_neon(_v10, _v11, _alpha);
-                vst1q_f32(dstptr, gridsample_lerp_neon(_v0, _v1, _beta));
-            }
+            float32x4_t _v0 = gridsample_lerp_neon(_v00, _v01, _alpha);
+            float32x4_t _v1 = gridsample_lerp_neon(_v10, _v11, _alpha);
+            vst1q_f32(dstptr + i, gridsample_lerp_neon(_v0, _v1, _beta));
 
             offset_value_ptr += 24;
         }
@@ -299,40 +265,37 @@ static void gridsample_2d_bilinear_apply_interpolation_p1_arm(const Mat& src, Ma
             const float alpha = offset_value_ptr[4];
             const float beta = offset_value_ptr[5];
 
-            for (int q = 0; q < channels; q++)
-            {
-                const float* srcptr = (const float*)src.data + src.cstep * q;
-                float* dstptr = (float*)dst.data + dst.cstep * q + i;
+            float v00 = gridsample_load(srcptr, offset_ptr[0]);
+            float v01 = gridsample_load(srcptr, offset_ptr[1]);
+            float v10 = gridsample_load(srcptr, offset_ptr[2]);
+            float v11 = gridsample_load(srcptr, offset_ptr[3]);
 
-                float v00 = gridsample_load_p1_arm(srcptr, offset_ptr[0]);
-                float v01 = gridsample_load_p1_arm(srcptr, offset_ptr[1]);
-                float v10 = gridsample_load_p1_arm(srcptr, offset_ptr[2]);
-                float v11 = gridsample_load_p1_arm(srcptr, offset_ptr[3]);
+            float v0 = v00 * (1.f - alpha) + v01 * alpha;
+            float v1 = v10 * (1.f - alpha) + v11 * alpha;
 
-                float v0 = v00 * (1.f - alpha) + v01 * alpha;
-                float v1 = v10 * (1.f - alpha) + v11 * alpha;
-
-                dstptr[0] = v0 * (1.f - beta) + v1 * beta;
-            }
+            dstptr[i] = v0 * (1.f - beta) + v1 * beta;
 
             offset_value_ptr += 6;
         }
     }
 }
 
-static void gridsample_3d_bilinear_apply_interpolation_p1_arm(const Mat& src, Mat& dst, const Mat& offset_value, const Option& opt)
+static void gridsample_3d_bilinear_apply_interpolation(const Mat& src, Mat& dst, const Mat& offset_value, const Option& opt)
 {
     const int channels = dst.c;
     const int grid_size = dst.w * dst.h * dst.d;
-    const int chunk_size = gridsample_chunk_size(1, grid_size, opt.num_threads);
+    const int chunk_size = gridsample_chunk_size(channels, grid_size, opt.num_threads);
     const int nn_chunks = (grid_size + chunk_size - 1) / chunk_size;
 
     #pragma omp parallel for num_threads(opt.num_threads)
-    for (int ci = 0; ci < nn_chunks; ci++)
+    for (int qi = 0; qi < channels * nn_chunks; qi++)
     {
-        const int i0 = ci * chunk_size;
+        const int q = qi / nn_chunks;
+        const int i0 = qi % nn_chunks * chunk_size;
         const int i1 = std::min(i0 + chunk_size, grid_size);
 
+        const float* srcptr = src.channel(q);
+        float* dstptr = dst.channel(q);
         const float* offset_value_ptr = (const float*)offset_value.data + (size_t)i0 * 11;
 
         int i = i0;
@@ -344,28 +307,22 @@ static void gridsample_3d_bilinear_apply_interpolation_p1_arm(const Mat& src, Ma
             float32x4_t _beta = gridsample_set4_neon(offset_value_ptr[9], offset_value_ptr[20], offset_value_ptr[31], offset_value_ptr[42]);
             float32x4_t _gamma = gridsample_set4_neon(offset_value_ptr[10], offset_value_ptr[21], offset_value_ptr[32], offset_value_ptr[43]);
 
-            for (int q = 0; q < channels; q++)
-            {
-                const float* srcptr = (const float*)src.data + src.cstep * q;
-                float* dstptr = (float*)dst.data + dst.cstep * q + i;
+            float32x4_t _v000 = gridsample_gather_neon(srcptr, offset_ptr + 0, 11);
+            float32x4_t _v001 = gridsample_gather_neon(srcptr, offset_ptr + 1, 11);
+            float32x4_t _v010 = gridsample_gather_neon(srcptr, offset_ptr + 2, 11);
+            float32x4_t _v011 = gridsample_gather_neon(srcptr, offset_ptr + 3, 11);
+            float32x4_t _v100 = gridsample_gather_neon(srcptr, offset_ptr + 4, 11);
+            float32x4_t _v101 = gridsample_gather_neon(srcptr, offset_ptr + 5, 11);
+            float32x4_t _v110 = gridsample_gather_neon(srcptr, offset_ptr + 6, 11);
+            float32x4_t _v111 = gridsample_gather_neon(srcptr, offset_ptr + 7, 11);
 
-                float32x4_t _v000 = gridsample_gather_neon(srcptr, offset_ptr + 0, 11);
-                float32x4_t _v001 = gridsample_gather_neon(srcptr, offset_ptr + 1, 11);
-                float32x4_t _v010 = gridsample_gather_neon(srcptr, offset_ptr + 2, 11);
-                float32x4_t _v011 = gridsample_gather_neon(srcptr, offset_ptr + 3, 11);
-                float32x4_t _v100 = gridsample_gather_neon(srcptr, offset_ptr + 4, 11);
-                float32x4_t _v101 = gridsample_gather_neon(srcptr, offset_ptr + 5, 11);
-                float32x4_t _v110 = gridsample_gather_neon(srcptr, offset_ptr + 6, 11);
-                float32x4_t _v111 = gridsample_gather_neon(srcptr, offset_ptr + 7, 11);
-
-                float32x4_t _v00 = gridsample_lerp_neon(_v000, _v001, _alpha);
-                float32x4_t _v01 = gridsample_lerp_neon(_v010, _v011, _alpha);
-                float32x4_t _v10 = gridsample_lerp_neon(_v100, _v101, _alpha);
-                float32x4_t _v11 = gridsample_lerp_neon(_v110, _v111, _alpha);
-                float32x4_t _v0 = gridsample_lerp_neon(_v00, _v01, _beta);
-                float32x4_t _v1 = gridsample_lerp_neon(_v10, _v11, _beta);
-                vst1q_f32(dstptr, gridsample_lerp_neon(_v0, _v1, _gamma));
-            }
+            float32x4_t _v00 = gridsample_lerp_neon(_v000, _v001, _alpha);
+            float32x4_t _v01 = gridsample_lerp_neon(_v010, _v011, _alpha);
+            float32x4_t _v10 = gridsample_lerp_neon(_v100, _v101, _alpha);
+            float32x4_t _v11 = gridsample_lerp_neon(_v110, _v111, _alpha);
+            float32x4_t _v0 = gridsample_lerp_neon(_v00, _v01, _beta);
+            float32x4_t _v1 = gridsample_lerp_neon(_v10, _v11, _beta);
+            vst1q_f32(dstptr + i, gridsample_lerp_neon(_v0, _v1, _gamma));
 
             offset_value_ptr += 44;
         }
@@ -377,36 +334,30 @@ static void gridsample_3d_bilinear_apply_interpolation_p1_arm(const Mat& src, Ma
             const float beta = offset_value_ptr[9];
             const float gamma = offset_value_ptr[10];
 
-            for (int q = 0; q < channels; q++)
-            {
-                const float* srcptr = (const float*)src.data + src.cstep * q;
-                float* dstptr = (float*)dst.data + dst.cstep * q + i;
+            float v000 = gridsample_load(srcptr, offset_ptr[0]);
+            float v001 = gridsample_load(srcptr, offset_ptr[1]);
+            float v010 = gridsample_load(srcptr, offset_ptr[2]);
+            float v011 = gridsample_load(srcptr, offset_ptr[3]);
+            float v100 = gridsample_load(srcptr, offset_ptr[4]);
+            float v101 = gridsample_load(srcptr, offset_ptr[5]);
+            float v110 = gridsample_load(srcptr, offset_ptr[6]);
+            float v111 = gridsample_load(srcptr, offset_ptr[7]);
 
-                float v000 = gridsample_load_p1_arm(srcptr, offset_ptr[0]);
-                float v001 = gridsample_load_p1_arm(srcptr, offset_ptr[1]);
-                float v010 = gridsample_load_p1_arm(srcptr, offset_ptr[2]);
-                float v011 = gridsample_load_p1_arm(srcptr, offset_ptr[3]);
-                float v100 = gridsample_load_p1_arm(srcptr, offset_ptr[4]);
-                float v101 = gridsample_load_p1_arm(srcptr, offset_ptr[5]);
-                float v110 = gridsample_load_p1_arm(srcptr, offset_ptr[6]);
-                float v111 = gridsample_load_p1_arm(srcptr, offset_ptr[7]);
+            float v00 = v000 * (1.f - alpha) + v001 * alpha;
+            float v01 = v010 * (1.f - alpha) + v011 * alpha;
+            float v10 = v100 * (1.f - alpha) + v101 * alpha;
+            float v11 = v110 * (1.f - alpha) + v111 * alpha;
+            float v0 = v00 * (1.f - beta) + v01 * beta;
+            float v1 = v10 * (1.f - beta) + v11 * beta;
 
-                float v00 = v000 * (1.f - alpha) + v001 * alpha;
-                float v01 = v010 * (1.f - alpha) + v011 * alpha;
-                float v10 = v100 * (1.f - alpha) + v101 * alpha;
-                float v11 = v110 * (1.f - alpha) + v111 * alpha;
-                float v0 = v00 * (1.f - beta) + v01 * beta;
-                float v1 = v10 * (1.f - beta) + v11 * beta;
-
-                dstptr[0] = v0 * (1.f - gamma) + v1 * gamma;
-            }
+            dstptr[i] = v0 * (1.f - gamma) + v1 * gamma;
 
             offset_value_ptr += 11;
         }
     }
 }
 
-static void gridsample_nearest_apply_interpolation_p1_arm(const Mat& src, Mat& dst, const Mat& offset_value, const Option& opt)
+static void gridsample_nearest_apply_interpolation(const Mat& src, Mat& dst, const Mat& offset_value, const Option& opt)
 {
     const int channels = dst.c;
     const int grid_size = dst.w * dst.h * dst.d;
@@ -433,55 +384,87 @@ static void gridsample_nearest_apply_interpolation_p1_arm(const Mat& src, Mat& d
 #endif // __ARM_NEON
         for (; i < i1; i++)
         {
-            dstptr[i] = gridsample_load_p1_arm(srcptr, offset_ptr[i]);
+            dstptr[i] = gridsample_load(srcptr, offset_ptr[i]);
         }
     }
 }
 
-static void gridsample_bicubic_apply_interpolation_p1_arm(const Mat& src, Mat& dst, const Mat& offset_value, const Option& opt)
+static void gridsample_bicubic_apply_interpolation(const Mat& src, Mat& dst, const Mat& offset_value, const Option& opt)
 {
     const int channels = dst.c;
     const int grid_size = dst.w * dst.h;
-    const int chunk_size = gridsample_chunk_size(1, grid_size, opt.num_threads);
+    const int chunk_size = gridsample_chunk_size(channels, grid_size, opt.num_threads);
     const int nn_chunks = (grid_size + chunk_size - 1) / chunk_size;
 
     #pragma omp parallel for num_threads(opt.num_threads)
-    for (int ci = 0; ci < nn_chunks; ci++)
+    for (int qi = 0; qi < channels * nn_chunks; qi++)
     {
-        const int i0 = ci * chunk_size;
+        const int q = qi / nn_chunks;
+        const int i0 = qi % nn_chunks * chunk_size;
         const int i1 = std::min(i0 + chunk_size, grid_size);
 
-        const float* offset_value_ptr = (const float*)offset_value.data + (size_t)i0 * 18;
+        const float* srcptr = src.channel(q);
+        float* dstptr = dst.channel(q);
+        const float* offset_value_ptr = (const float*)offset_value.data + (size_t)i0 * 16;
 
         for (int i = i0; i < i1; i++)
         {
-            float x_coeffs[4];
-            float y_coeffs[4];
-            cubic_interp1d_arm(offset_value_ptr[0], x_coeffs);
-            cubic_interp1d_arm(offset_value_ptr[1], y_coeffs);
+            const int* xofs = (const int*)offset_value_ptr;
+            const int* yofs = (const int*)offset_value_ptr + 8;
+            const float* a = offset_value_ptr + 4;
+            const float* b = offset_value_ptr + 12;
 
-            const int* offset_ptr = (const int*)offset_value_ptr + 2;
-
-            for (int q = 0; q < channels; q++)
+#if __ARM_NEON
+            float32x4_t _rows[4];
+            for (int j = 0; j < 4; j++)
             {
-                const float* srcptr = (const float*)src.data + src.cstep * q;
-                float* dstptr = (float*)dst.data + dst.cstep * q + i;
-
-                float rows[4];
-                for (int j = 0; j < 4; j++)
+                if (yofs[j] < 0)
                 {
-                    float v0 = gridsample_load_p1_arm(srcptr, offset_ptr[j * 4 + 0]);
-                    float v1 = gridsample_load_p1_arm(srcptr, offset_ptr[j * 4 + 1]);
-                    float v2 = gridsample_load_p1_arm(srcptr, offset_ptr[j * 4 + 2]);
-                    float v3 = gridsample_load_p1_arm(srcptr, offset_ptr[j * 4 + 3]);
-
-                    rows[j] = v0 * x_coeffs[0] + v1 * x_coeffs[1] + v2 * x_coeffs[2] + v3 * x_coeffs[3];
+                    _rows[j] = vdupq_n_f32(0.f);
+                    continue;
                 }
 
-                dstptr[0] = rows[0] * y_coeffs[0] + rows[1] * y_coeffs[1] + rows[2] * y_coeffs[2] + rows[3] * y_coeffs[3];
+                const float* ptr = srcptr + yofs[j];
+                if (xofs[0] >= 0 && xofs[3] == xofs[0] + 3)
+                    _rows[j] = vld1q_f32(ptr + xofs[0]);
+                else
+                    _rows[j] = gridsample_gather_neon(ptr, xofs, 1);
             }
 
-            offset_value_ptr += 18;
+            float32x4_t _b = vld1q_f32(b);
+            float32x4_t _v = vmulq_lane_f32(_rows[0], vget_low_f32(_b), 0);
+            _v = vmlaq_lane_f32(_v, _rows[1], vget_low_f32(_b), 1);
+            _v = vmlaq_lane_f32(_v, _rows[2], vget_high_f32(_b), 0);
+            _v = vmlaq_lane_f32(_v, _rows[3], vget_high_f32(_b), 1);
+            _v = vmulq_f32(_v, vld1q_f32(a));
+#if __aarch64__
+            dstptr[i] = vaddvq_f32(_v);
+#else
+            float32x2_t _s = vadd_f32(vget_low_f32(_v), vget_high_f32(_v));
+            dstptr[i] = vget_lane_f32(vpadd_f32(_s, _s), 0);
+#endif
+#else
+            float rows[4];
+            for (int j = 0; j < 4; j++)
+            {
+                if (yofs[j] < 0)
+                {
+                    rows[j] = 0.f;
+                    continue;
+                }
+
+                const float* ptr = srcptr + yofs[j];
+                float v0 = gridsample_load(ptr, xofs[0]);
+                float v1 = gridsample_load(ptr, xofs[1]);
+                float v2 = gridsample_load(ptr, xofs[2]);
+                float v3 = gridsample_load(ptr, xofs[3]);
+                rows[j] = v0 * a[0] + v1 * a[1] + v2 * a[2] + v3 * a[3];
+            }
+
+            dstptr[i] = rows[0] * b[0] + rows[1] * b[1] + rows[2] * b[2] + rows[3] * b[3];
+#endif // __ARM_NEON
+
+            offset_value_ptr += 16;
         }
     }
 }
