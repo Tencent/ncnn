@@ -38,6 +38,7 @@ static int test_normalize_0()
     ncnn::Mat b = RandomMat(5, 7, 8);
 
     return 0
+           || test_normalize(RandomMat(4, 1, 7), 1, 0, 0, 0.01f, 0)
            || test_normalize(a, 1, 0, 0, 0.01f, 0)
            || test_normalize(a, 1, 0, 0, 0.001f, 1)
            || test_normalize(a, 1, 0, 0, 0.002f, 2)

@@ -14,7 +14,6 @@ layout(push_constant) uniform parameter
 {
     int dims;
     int size;
-    int cstep;
 } p;
 
 void main()
@@ -24,9 +23,7 @@ void main()
     if (gx >= p.size)
         return;
 
-    int gi = across_spatial == 1 ? gx * p.cstep : gx;
-
-    float sqsum = sqsum_blob_data[gi];
+    float sqsum = sqsum_blob_data[gx];
 
     float a;
 
@@ -45,5 +42,5 @@ void main()
         a = inversesqrt(max(sqsum, eps));
     }
 
-    sqsum_blob_data[gi] = a;
+    sqsum_blob_data[gx] = a;
 }

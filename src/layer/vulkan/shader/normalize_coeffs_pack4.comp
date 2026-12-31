@@ -14,7 +14,6 @@ layout(push_constant) uniform parameter
 {
     int dims;
     int size;
-    int cstep;
 } p;
 
 void main()
@@ -24,9 +23,7 @@ void main()
     if (gx >= p.size)
         return;
 
-    int gi = across_spatial == 1 ? gx * p.cstep : gx;
-
-    vec4 sqsum = sqsum_blob_data[gi];
+    vec4 sqsum = sqsum_blob_data[gx];
 
     // dims 1 and 2 are packed along a spatial dimension
     int reduce_pack = p.dims <= 2 ? across_spatial : across_channel;
@@ -49,7 +46,7 @@ void main()
             a = inversesqrt(max(sqsum, eps));
         }
 
-        sqsum_blob_data[gi] = a;
+        sqsum_blob_data[gx] = a;
     }
     else
     {
@@ -72,6 +69,6 @@ void main()
             a = inversesqrt(max(sum, eps));
         }
 
-        sqsum_blob_data[gi] = vec4(a);
+        sqsum_blob_data[gx] = vec4(a);
     }
 }
