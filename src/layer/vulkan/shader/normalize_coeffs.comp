@@ -8,6 +8,10 @@ layout(constant_id = 1) const int across_channel = 0;
 layout(constant_id = 2) const float eps = 0.f;
 layout(constant_id = 3) const int eps_mode = 0;
 
+#define shape_constant_id_offset 4
+layout(constant_id = shape_constant_id_offset + 0) const int dims = 0;
+layout(constant_id = shape_constant_id_offset + 1) const int size = 0;
+
 layout(binding = 0) buffer sqsum_blob { float sqsum_blob_data[]; };
 
 layout(push_constant) uniform parameter
@@ -20,7 +24,7 @@ void main()
 {
     int gx = int(gl_GlobalInvocationID.x);
 
-    if (gx >= p.size)
+    if (gx >= psc(size))
         return;
 
     float sqsum = sqsum_blob_data[gx];

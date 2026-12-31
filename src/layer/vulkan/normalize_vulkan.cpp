@@ -27,6 +27,9 @@ Normalize_vulkan::Normalize_vulkan()
 
 int Normalize_vulkan::create_pipeline(const Option& opt)
 {
+    if (!across_spatial && !across_channel)
+        return 0;
+
     const Mat& shape = top_shapes.empty() ? Mat() : top_shapes[0];
 
     {
@@ -68,23 +71,33 @@ int Normalize_vulkan::create_pipeline(const Option& opt)
     }
 
     {
-        std::vector<vk_specialization_type> specializations(4);
+        int coeffs_size = 0;
+        if (across_spatial && across_channel)
+            coeffs_size = 1;
+        else if (shape.dims != 0)
+            coeffs_size = across_spatial ? shape.c : shape.w * shape.h * shape.d;
+
+        std::vector<vk_specialization_type> specializations(4 + 2);
         specializations[0].i = across_spatial;
         specializations[1].i = across_channel;
         specializations[2].f = eps;
         specializations[3].i = eps_mode;
+        specializations[4 + 0].i = shape.dims;
+        specializations[4 + 1].i = coeffs_size;
+
+        Mat local_size_xyz(coeffs_size ? std::min(64, coeffs_size) : 64, 1, 1, (void*)0);
 
         if (shape.dims == 0 || shape.elempack == 1)
         {
             pipeline_normalize_coeffs = new Pipeline(vkdev);
-            pipeline_normalize_coeffs->set_local_size_xyz(64, 1, 1);
+            pipeline_normalize_coeffs->set_optimal_local_size_xyz(local_size_xyz);
             pipeline_normalize_coeffs->create(LayerShaderType::normalize_coeffs, opt, specializations);
         }
 
         if (shape.dims == 0 || shape.elempack == 4)
         {
             pipeline_normalize_coeffs_pack4 = new Pipeline(vkdev);
-            pipeline_normalize_coeffs_pack4->set_local_size_xyz(64, 1, 1);
+            pipeline_normalize_coeffs_pack4->set_optimal_local_size_xyz(local_size_xyz);
             pipeline_normalize_coeffs_pack4->create(LayerShaderType::normalize_coeffs_pack4, opt, specializations);
         }
     }
@@ -165,6 +178,9 @@ int Normalize_vulkan::destroy_pipeline(const Option& /*opt*/)
 
 int Normalize_vulkan::upload_model(VkTransfer& cmd, const Option& opt)
 {
+    if (!across_spatial && !across_channel)
+        return 0;
+
     if (!channel_shared && scale_data_size > 1)
     {
         cmd.record_upload(scale_data, scale_data_gpu, opt);
