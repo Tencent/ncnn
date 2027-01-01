@@ -40,6 +40,8 @@ layout(push_constant) uniform parameter
     int outw;
     int outh;
     int outcstep;
+    int crop_x;
+    int crop_y;
 } p;
 
 void main()
@@ -67,18 +69,21 @@ void main()
     const int kernel_extent_w = dilation_w * (kernel_w - 1) + 1;
     const int kernel_extent_h = dilation_h * (kernel_h - 1) + 1;
 
-    const int sx_start = (gx < kernel_extent_w) ? 0 : (gx - kernel_extent_w) / stride_w + 1;
-    const int sx_end = min(gx / stride_w + 1, psc(w));
+    const int xf = gx + p.crop_x;
+    const int yf = gy + p.crop_y;
 
-    const int sy_start = (gy < kernel_extent_h) ? 0 : (gy - kernel_extent_h) / stride_h + 1;
-    const int sy_end = min(gy / stride_h + 1, psc(h));
+    const int sx_start = (xf < kernel_extent_w) ? 0 : (xf - kernel_extent_w) / stride_w + 1;
+    const int sx_end = min(xf / stride_w + 1, psc(w));
+
+    const int sy_start = (yf < kernel_extent_h) ? 0 : (yf - kernel_extent_h) / stride_h + 1;
+    const int sy_end = min(yf / stride_h + 1, psc(h));
 
     for (int sy = sy_start; sy < sy_end; sy += 1)
     {
         for (int sx = sx_start; sx < sx_end; sx += 1)
         {
-            int h_k = (gy - sy * stride_h);
-            int w_k = (gx - sx * stride_w);
+            int h_k = (yf - sy * stride_h);
+            int w_k = (xf - sx * stride_w);
 
             if (h_k % dilation_h == 0 && w_k % dilation_w == 0)
             {

@@ -46,6 +46,8 @@ layout(push_constant) uniform parameter
     int outh;
     int outc;
     int outcstep;
+    int pad_left;
+    float pad_value;
 } p;
 
 void main()
@@ -67,18 +69,39 @@ void main()
         sum = afp(0.f);
     }
 
-    // depth-wise convolution
-    int w_offset = gy * kernel_w;
-    int v_offset = gy * psc(w) + gx * stride_w;
+    const int in_w = psc(w);
+    const int sx0 = gx * stride_w - p.pad_left;
+    const int w_base = gy * kernel_w;
+    const int v_base = gy * psc(w);
+    const bool interior = sx0 >= 0 && sx0 + (kernel_w - 1) * dilation_w < in_w;
 
-    for (int x = 0; x < kernel_w; x++)
+    if (interior)
     {
-        sum += buffer_ld1(weight_data, w_offset + x) * buffer_ld1(bottom_blob_data, v_offset + x * dilation_w);
+        int w_offset = w_base;
+        int v_offset = v_base + sx0;
+        for (int x = 0; x < kernel_w; x++)
+        {
+            afp v = buffer_ld1(bottom_blob_data, v_offset + x * dilation_w);
+            sum += buffer_ld1(weight_data, w_offset + x) * v;
+        }
+    }
+    else
+    {
+        int w_offset = w_base;
+        for (int x = 0; x < kernel_w; x++)
+        {
+            const int ix = sx0 + x * dilation_w;
+            const int ix_c = clamp(ix, 0, in_w - 1);
+            afp v = afp(p.pad_value);
+            if (ix >= 0 && ix < in_w)
+                v = buffer_ld1(bottom_blob_data, v_base + ix_c);
+            sum += buffer_ld1(weight_data, w_offset + x) * v;
+        }
     }
 
     sum = activation_afp(sum, activation_type, activation_param_0, activation_param_1);
 
-    const int gi = gy * psc(outw) + gx;
+        const int gi = gy * psc(outw) + gx;
 
-    buffer_st1(top_blob_data, gi, sum);
+        buffer_st1(top_blob_data, gi, sum);
 }

@@ -31,6 +31,7 @@ public:
 
     ncnn::Layer* crop;
     ncnn::Layer* output_crop;
+    bool use_deconvdw_fused;
 
     Pipeline* pipeline_deconvolutiondepthwise;
     Pipeline* pipeline_deconvolutiondepthwise_pack4;

@@ -31,6 +31,7 @@ public:
 
     ncnn::Layer* crop;
     ncnn::Layer* output_crop;
+    bool use_deconv_direct;
 
     Pipeline* pipeline_deconvolution;
 

@@ -14,6 +14,7 @@ ConvolutionDepthWise1D_vulkan::ConvolutionDepthWise1D_vulkan()
     support_vulkan_packing = true;
 
     padding = 0;
+    use_dw1d_fused_pad = false;
 
     pipeline_convolutiondepthwise1d = 0;
     pipeline_convolutiondepthwise1d_pack4 = 0;
@@ -39,6 +40,8 @@ int ConvolutionDepthWise1D_vulkan::load_param(const ParamDict& pd)
 int ConvolutionDepthWise1D_vulkan::create_pipeline(const Option& _opt)
 {
     Option opt = _opt;
+
+    use_dw1d_fused_pad = resolve_vulkan_variant_mode(opt.use_vulkan_fused_ops, "NCNN_VULKAN_ENABLE_DW1D_FUSED_PAD", "NCNN_VULKAN_DISABLE_DW1D_FUSED_PAD");
 
     const Mat& shape = bottom_shapes.empty() ? Mat() : bottom_shapes[0];
     const Mat& out_shape = top_shapes.empty() ? Mat() : top_shapes[0];
@@ -99,6 +102,7 @@ int ConvolutionDepthWise1D_vulkan::create_pipeline(const Option& _opt)
     Mat out_shape_g;
     if (out_shape.dims == 2) out_shape_g = Mat(out_shape.w, out_shape.h * out_elempack / out_elempack_g, (void*)0, out_elemsize_g, out_elempack_g);
 
+    if (!use_dw1d_fused_pad)
     {
         padding = ncnn::create_layer_vulkan(ncnn::LayerType::Padding);
         padding->vkdev = vkdev;
@@ -137,19 +141,19 @@ int ConvolutionDepthWise1D_vulkan::create_pipeline(const Option& _opt)
         Mat weight_data_r2 = weight_data.reshape(maxk, group);
         convert_packing(weight_data_r2, weight_data_packed, elempack, opt);
 
-        specializations[8 + 0].i = shape_bordered.dims;
-        specializations[8 + 1].i = shape_bordered.w;
-        specializations[8 + 2].i = shape_bordered.h;
-        specializations[8 + 3].i = shape_bordered.c;
-        specializations[8 + 4].i = shape_bordered.cstep;
-        specializations[8 + 5].i = out_shape.dims;
-        specializations[8 + 6].i = out_shape.w;
-        specializations[8 + 7].i = out_shape.h;
-        specializations[8 + 8].i = out_shape.c;
-        specializations[8 + 9].i = out_shape.cstep;
+        specializations[8 + 0].i = !use_dw1d_fused_pad ? shape_bordered.dims : 0;
+        specializations[8 + 1].i = !use_dw1d_fused_pad ? shape_bordered.w : 0;
+        specializations[8 + 2].i = !use_dw1d_fused_pad ? shape_bordered.h : 0;
+        specializations[8 + 3].i = !use_dw1d_fused_pad ? shape_bordered.c : 0;
+        specializations[8 + 4].i = !use_dw1d_fused_pad ? shape_bordered.cstep : 0;
+        specializations[8 + 5].i = !use_dw1d_fused_pad ? out_shape.dims : 0;
+        specializations[8 + 6].i = !use_dw1d_fused_pad ? out_shape.w : 0;
+        specializations[8 + 7].i = !use_dw1d_fused_pad ? out_shape.h : 0;
+        specializations[8 + 8].i = !use_dw1d_fused_pad ? out_shape.c : 0;
+        specializations[8 + 9].i = !use_dw1d_fused_pad ? out_shape.cstep : 0;
 
-        Mat local_size_xyz(8, 8, 1, (void*)0);
-        if (out_shape.dims != 0)
+        Mat local_size_xyz(!use_dw1d_fused_pad ? 8 : 32, !use_dw1d_fused_pad ? 8 : 1, 1, (void*)0);
+        if (!use_dw1d_fused_pad && out_shape.dims != 0)
         {
             local_size_xyz.w = std::min(8, out_shape.w);
             local_size_xyz.h = std::min(8, out_shape.h);
@@ -220,19 +224,19 @@ int ConvolutionDepthWise1D_vulkan::create_pipeline(const Option& _opt)
         }
     }
 
-    specializations[8 + 0].i = shape_bordered_g.dims;
-    specializations[8 + 1].i = shape_bordered_g.w;
-    specializations[8 + 2].i = shape_bordered_g.h;
-    specializations[8 + 3].i = shape_bordered_g.c;
-    specializations[8 + 4].i = shape_bordered_g.cstep;
-    specializations[8 + 5].i = out_shape_g.dims;
-    specializations[8 + 6].i = out_shape_g.w;
-    specializations[8 + 7].i = out_shape_g.h;
-    specializations[8 + 8].i = out_shape_g.c;
-    specializations[8 + 9].i = out_shape_g.cstep;
+    specializations[8 + 0].i = !use_dw1d_fused_pad ? shape_bordered_g.dims : 0;
+    specializations[8 + 1].i = !use_dw1d_fused_pad ? shape_bordered_g.w : 0;
+    specializations[8 + 2].i = !use_dw1d_fused_pad ? shape_bordered_g.h : 0;
+    specializations[8 + 3].i = !use_dw1d_fused_pad ? shape_bordered_g.c : 0;
+    specializations[8 + 4].i = !use_dw1d_fused_pad ? shape_bordered_g.cstep : 0;
+    specializations[8 + 5].i = !use_dw1d_fused_pad ? out_shape_g.dims : 0;
+    specializations[8 + 6].i = !use_dw1d_fused_pad ? out_shape_g.w : 0;
+    specializations[8 + 7].i = !use_dw1d_fused_pad ? out_shape_g.h : 0;
+    specializations[8 + 8].i = !use_dw1d_fused_pad ? out_shape_g.c : 0;
+    specializations[8 + 9].i = !use_dw1d_fused_pad ? out_shape_g.cstep : 0;
 
-    Mat local_size_xyz(8, 8, 1, (void*)0);
-    if (out_shape_g.dims != 0)
+    Mat local_size_xyz(!use_dw1d_fused_pad ? 8 : 32, !use_dw1d_fused_pad ? 8 : 1, 1, (void*)0);
+    if (!use_dw1d_fused_pad && out_shape_g.dims != 0)
     {
         local_size_xyz.w = std::min(8, out_shape_g.w);
         local_size_xyz.h = std::min(8, out_shape_g.h);
@@ -352,72 +356,107 @@ int ConvolutionDepthWise1D_vulkan::forward(const VkMat& bottom_blob, VkMat& top_
 
     const int kernel_extent_w = dilation_w * (kernel_w - 1) + 1;
 
-    VkMat bottom_blob_bordered = bottom_blob;
+    int left_p = 0;
+    int right_p = 0;
     if (pad_left > 0 || pad_right > 0)
     {
-        Option opt_pad = opt;
-        opt_pad.blob_vkallocator = opt.workspace_vkallocator;
-
-        padding->forward(bottom_blob, bottom_blob_bordered, cmd, opt_pad);
+        left_p = pad_left;
+        right_p = pad_right;
     }
-    else if (pad_left == -233 && pad_right == -233)
+    else if ((pad_left == -233 && pad_right == -233) || (pad_left == -234 && pad_right == -234))
     {
         int wpad = kernel_extent_w + (w - 1) / stride_w * stride_w - w;
         if (wpad > 0)
         {
-            Option opt_pad = opt;
-            opt_pad.blob_vkallocator = opt.workspace_vkallocator;
-
-            VkMat padding_param_blob(6, (size_t)4u, 1, opt.staging_vkallocator);
-            int* padding_params = padding_param_blob.mapped();
-
-            padding_params[0] = 0;
-            padding_params[1] = 0;
-            padding_params[2] = wpad / 2;
-            padding_params[3] = wpad - wpad / 2;
-            padding_params[4] = 0;
-            padding_params[5] = 0;
-
-            std::vector<VkMat> padding_inputs(2);
-            padding_inputs[0] = bottom_blob;
-            padding_inputs[1] = padding_param_blob;
-
-            std::vector<VkMat> padding_outputs(1);
-            padding->forward(padding_inputs, padding_outputs, cmd, opt_pad);
-            bottom_blob_bordered = padding_outputs[0];
+            if (pad_left == -233)
+            {
+                left_p = wpad / 2;
+                right_p = wpad - wpad / 2;
+            }
+            else
+            {
+                left_p = wpad - wpad / 2;
+                right_p = wpad / 2;
+            }
         }
     }
-    else if (pad_left == -234 && pad_right == -234)
+
+    VkMat bottom_blob_bordered = bottom_blob;
+    int pad_left_eff = left_p;
+    int w_bordered = w + left_p + right_p;
+
+    if (!use_dw1d_fused_pad)
     {
-        int wpad = kernel_extent_w + (w - 1) / stride_w * stride_w - w;
-        if (wpad > 0)
+        if (pad_left > 0 || pad_right > 0)
         {
             Option opt_pad = opt;
             opt_pad.blob_vkallocator = opt.workspace_vkallocator;
 
-            VkMat padding_param_blob(6, (size_t)4u, 1, opt.staging_vkallocator);
-            int* padding_params = padding_param_blob.mapped();
-
-            padding_params[0] = 0;
-            padding_params[1] = 0;
-            padding_params[2] = wpad - wpad / 2;
-            padding_params[3] = wpad / 2;
-            padding_params[4] = 0;
-            padding_params[5] = 0;
-
-            std::vector<VkMat> padding_inputs(2);
-            padding_inputs[0] = bottom_blob;
-            padding_inputs[1] = padding_param_blob;
-
-            std::vector<VkMat> padding_outputs(1);
-            padding->forward(padding_inputs, padding_outputs, cmd, opt_pad);
-            bottom_blob_bordered = padding_outputs[0];
+            padding->forward(bottom_blob, bottom_blob_bordered, cmd, opt_pad);
         }
+        else if (pad_left == -233 && pad_right == -233)
+        {
+            int wpad = kernel_extent_w + (w - 1) / stride_w * stride_w - w;
+            if (wpad > 0)
+            {
+                Option opt_pad = opt;
+                opt_pad.blob_vkallocator = opt.workspace_vkallocator;
+
+                VkMat padding_param_blob(6, (size_t)4u, 1, opt.staging_vkallocator);
+                int* padding_params = padding_param_blob.mapped();
+
+                padding_params[0] = 0;
+                padding_params[1] = 0;
+                padding_params[2] = wpad / 2;
+                padding_params[3] = wpad - wpad / 2;
+                padding_params[4] = 0;
+                padding_params[5] = 0;
+
+                std::vector<VkMat> padding_inputs(2);
+                padding_inputs[0] = bottom_blob;
+                padding_inputs[1] = padding_param_blob;
+
+                std::vector<VkMat> padding_outputs(1);
+                padding->forward(padding_inputs, padding_outputs, cmd, opt_pad);
+                bottom_blob_bordered = padding_outputs[0];
+            }
+        }
+        else if (pad_left == -234 && pad_right == -234)
+        {
+            int wpad = kernel_extent_w + (w - 1) / stride_w * stride_w - w;
+            if (wpad > 0)
+            {
+                Option opt_pad = opt;
+                opt_pad.blob_vkallocator = opt.workspace_vkallocator;
+
+                VkMat padding_param_blob(6, (size_t)4u, 1, opt.staging_vkallocator);
+                int* padding_params = padding_param_blob.mapped();
+
+                padding_params[0] = 0;
+                padding_params[1] = 0;
+                padding_params[2] = wpad - wpad / 2;
+                padding_params[3] = wpad / 2;
+                padding_params[4] = 0;
+                padding_params[5] = 0;
+
+                std::vector<VkMat> padding_inputs(2);
+                padding_inputs[0] = bottom_blob;
+                padding_inputs[1] = padding_param_blob;
+
+                std::vector<VkMat> padding_outputs(1);
+                padding->forward(padding_inputs, padding_outputs, cmd, opt_pad);
+                bottom_blob_bordered = padding_outputs[0];
+            }
+        }
+
+        if (bottom_blob_bordered.empty())
+            return -100;
+
+        pad_left_eff = 0;
+        w_bordered = bottom_blob_bordered.w;
     }
 
-    w = bottom_blob_bordered.w;
-
-    int outw = (w - kernel_extent_w) / stride_w + 1;
+    const int outw = (w_bordered - kernel_extent_w) / stride_w + 1;
     int out_elempack = num_output % 4 == 0 ? 4 : 1;
     size_t out_elemsize = elemsize / elempack * out_elempack;
 
@@ -434,7 +473,7 @@ int ConvolutionDepthWise1D_vulkan::forward(const VkMat& bottom_blob, VkMat& top_
         bindings[2] = weight_data_gpu;
         bindings[3] = bias_data_gpu;
 
-        std::vector<vk_constant_type> constants(10);
+        std::vector<vk_constant_type> constants(12);
         constants[0].i = bottom_blob_bordered.dims;
         constants[1].i = bottom_blob_bordered.w;
         constants[2].i = bottom_blob_bordered.h;
@@ -445,6 +484,8 @@ int ConvolutionDepthWise1D_vulkan::forward(const VkMat& bottom_blob, VkMat& top_
         constants[7].i = top_blob.h;
         constants[8].i = top_blob.c;
         constants[9].i = top_blob.cstep;
+        constants[10].i = pad_left_eff;
+        constants[11].f = pad_value;
 
         const Pipeline* pipeline = elempack == 4 ? pipeline_convolutiondepthwise1d_pack4 : pipeline_convolutiondepthwise1d;
 
@@ -461,13 +502,13 @@ int ConvolutionDepthWise1D_vulkan::forward(const VkMat& bottom_blob, VkMat& top_
     size_t out_elemsize_g = elemsize / elempack * out_elempack_g;
 
     // unpacking
-    VkMat bottom_blob_bordered_unpacked = bottom_blob_bordered;
+    VkMat bottom_blob_unpacked = bottom_blob_bordered;
     if (elempack > elempack_g)
     {
         Option opt_pack1 = opt;
         opt_pack1.blob_vkallocator = opt.workspace_vkallocator;
 
-        vkdev->convert_packing(bottom_blob_bordered, bottom_blob_bordered_unpacked, elempack_g, cmd, opt_pack1);
+        vkdev->convert_packing(bottom_blob_bordered, bottom_blob_unpacked, elempack_g, cmd, opt_pack1);
     }
 
     VkMat top_blob_unpacked = top_blob;
@@ -479,22 +520,24 @@ int ConvolutionDepthWise1D_vulkan::forward(const VkMat& bottom_blob, VkMat& top_
     }
 
     std::vector<VkMat> bindings(4);
-    bindings[0] = bottom_blob_bordered_unpacked;
+    bindings[0] = bottom_blob_unpacked;
     bindings[1] = top_blob_unpacked;
     bindings[2] = weight_data_gpu;
     bindings[3] = bias_data_gpu;
 
-    std::vector<vk_constant_type> constants(10);
-    constants[0].i = bottom_blob_bordered_unpacked.dims;
-    constants[1].i = bottom_blob_bordered_unpacked.w;
-    constants[2].i = bottom_blob_bordered_unpacked.h;
-    constants[3].i = bottom_blob_bordered_unpacked.c;
-    constants[4].i = bottom_blob_bordered_unpacked.cstep;
+    std::vector<vk_constant_type> constants(12);
+    constants[0].i = bottom_blob_unpacked.dims;
+    constants[1].i = bottom_blob_unpacked.w;
+    constants[2].i = bottom_blob_unpacked.h;
+    constants[3].i = bottom_blob_unpacked.c;
+    constants[4].i = bottom_blob_unpacked.cstep;
     constants[5].i = top_blob_unpacked.dims;
     constants[6].i = top_blob_unpacked.w;
     constants[7].i = top_blob_unpacked.h;
     constants[8].i = top_blob_unpacked.c;
     constants[9].i = top_blob_unpacked.cstep;
+    constants[10].i = pad_left_eff;
+    constants[11].f = pad_value;
 
     const Pipeline* pipeline = 0;
     if (elempack_g == 1 && out_elempack_g == 1)

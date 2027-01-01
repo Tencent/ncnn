@@ -49,6 +49,8 @@ layout(push_constant) uniform parameter
     int outh;
     int outc;
     int outcstep;
+    int crop_x;
+    int crop_y;
 } p;
 
 void main()
@@ -59,6 +61,9 @@ void main()
 
     if (gx >= psc(outw) || gy >= psc(outh) || gz >= psc(outc))
         return;
+
+    const int xf = gx + p.crop_x;
+    const int yf = gy + p.crop_y;
 
     afpvec4 sum;
 
@@ -80,7 +85,7 @@ void main()
 
     for (int y = 0; y < kernel_h; y++)
     {
-        int sys = (gy + y * dilation_h - (kernel_extent_h - 1));
+        int sys = (yf + y * dilation_h - (kernel_extent_h - 1));
         if (sys < 0 || sys % stride_h != 0)
             continue;
 
@@ -90,7 +95,7 @@ void main()
 
         for (int x = 0; x < kernel_w; x++)
         {
-            int sxs = (gx + x * dilation_w - (kernel_extent_w - 1));
+            int sxs = (xf + x * dilation_w - (kernel_extent_w - 1));
             if (sxs < 0 || sxs % stride_w != 0)
                 continue;
 

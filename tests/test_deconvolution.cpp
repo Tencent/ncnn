@@ -590,6 +590,181 @@ static int test_deconvolution_stride_packing_boundary()
     return test_deconvolution(9, 7, 13, 8, 3, 1, 2, 1, 1, 2, 0, 0, 0);
 }
 
+static int test_deconvolution_bf16_storage()
+{
+    // bf16 storage must disable the cooperative matrix fp16 path even when fp16 storage stays enabled
+    const int w = 9;
+    const int h = 7;
+    const int c = 8;
+    const int outch = 16;
+    const int kernel = 3;
+
+    ncnn::Mat a = RandomMat(w, h, c);
+
+    ncnn::ParamDict pd;
+    pd.set(0, outch);
+    pd.set(1, kernel);
+    pd.set(2, 1);
+    pd.set(3, 1);
+    pd.set(4, 1);
+    pd.set(5, 1);
+    pd.set(6, outch * c * kernel * kernel);
+
+    std::vector<ncnn::Mat> weights(2);
+    weights[0] = RandomMat(outch * c * kernel * kernel);
+    weights[1] = RandomMat(outch);
+
+    ncnn::Option opt;
+    opt.num_threads = 1;
+    opt.use_packing_layout = true;
+    opt.use_vulkan_compute = true;
+    opt.use_fp16_packed = true;
+    opt.use_fp16_storage = true;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = true;
+    opt.use_sgemm_convolution = true;
+    opt.use_winograd_convolution = false;
+
+    int ret = test_layer_opt("Deconvolution", pd, weights, opt, a, 0.001);
+    if (ret != 0)
+    {
+        fprintf(stderr, "test_deconvolution_bf16_storage failed w=%d h=%d c=%d outch=%d kernel=%d\n", w, h, c, outch, kernel);
+        return ret;
+    }
+
+    return 0;
+}
+
+static int test_deconvolution_non_slm_and_direct()
+{
+    // H2: non-SLM pack4 input must clamp lane loads to the valid w*h spatial range
+    {
+        const int w = 3;
+        const int h = 3;
+        const int c = 8;
+        const int outch = 9;
+        const int kernel = 3;
+        const int dilation = 1;
+        const int stride = 2;
+        const int pad = 1;
+
+        ncnn::Mat a = RandomMat(w, h, c);
+
+        ncnn::ParamDict pd;
+        pd.set(0, outch);
+        pd.set(1, kernel);
+        pd.set(2, dilation);
+        pd.set(3, stride);
+        pd.set(4, pad);
+        pd.set(5, 1);
+        pd.set(6, outch * c * kernel * kernel);
+
+        std::vector<ncnn::Mat> weights(2);
+        weights[0] = RandomMat(outch * c * kernel * kernel);
+        weights[1] = RandomMat(outch);
+
+        for (int storage = 0; storage < 3; storage++)
+        {
+            ncnn::Option opt;
+            opt.num_threads = 1;
+            opt.use_packing_layout = true;
+            opt.use_vulkan_compute = true;
+            opt.use_fp16_packed = storage != 0;
+            opt.use_fp16_storage = storage != 0;
+            opt.use_fp16_arithmetic = false;
+            opt.use_bf16_packed = false;
+            opt.use_bf16_storage = storage == 2;
+            opt.use_sgemm_convolution = true;
+            opt.use_winograd_convolution = false;
+            opt.use_shader_local_memory = false;
+            opt.use_cooperative_matrix = false; // force the non-CM deconvolution_gemm_packed path
+
+            int ret = test_layer_opt("Deconvolution", pd, weights, opt, a, 0.001f);
+            if (ret != 0)
+            {
+                fprintf(stderr, "test_deconvolution_non_slm_and_direct failed h2 w=%d h=%d c=%d outch=%d kernel=%d stride=%d pad=%d storage=%d\n", w, h, c, outch, kernel, stride, pad, storage);
+                return ret;
+            }
+        }
+    }
+
+    // direct non-overlapping GEMM writes the cropped output without a col2im pass
+    {
+        const int w = 5;
+        const int h = 3;
+        const int c = 8;
+        const int kernel = 2;
+        const int dilation = 1;
+        const int stride = 2;
+        const int bias = 1;
+        const int activation_type = 2;
+
+        ncnn::Mat a = RandomMat(w, h, c);
+
+        ncnn::Mat activation_params(2);
+        activation_params[0] = 0.1f;
+        activation_params[1] = 0.25f;
+
+        static const int pads[2] = {0, 1};
+        static const int outchs[2] = {8, 13};
+
+        for (int pi = 0; pi < 2; pi++)
+        {
+            const int pad = pads[pi];
+
+            for (int oi = 0; oi < 2; oi++)
+            {
+                const int outch = outchs[oi];
+
+                ncnn::ParamDict pd;
+                pd.set(0, outch);
+                pd.set(1, kernel);
+                pd.set(2, dilation);
+                pd.set(3, stride);
+                pd.set(4, pad);
+                pd.set(5, bias);
+                pd.set(6, outch * c * kernel * kernel);
+                pd.set(9, activation_type);
+                pd.set(10, activation_params);
+
+                std::vector<ncnn::Mat> weights(2);
+                weights[0] = RandomMat(outch * c * kernel * kernel);
+                weights[1] = RandomMat(outch);
+
+                for (int storage = 0; storage < 3; storage++)
+                {
+                    for (int slm = 0; slm < 2; slm++)
+                    {
+                        ncnn::Option opt;
+                        opt.num_threads = 1;
+                        opt.use_packing_layout = true;
+                        opt.use_vulkan_compute = true;
+                        opt.use_fp16_packed = storage != 0;
+                        opt.use_fp16_storage = storage != 0;
+                        opt.use_fp16_arithmetic = false;
+                        opt.use_bf16_packed = false;
+                        opt.use_bf16_storage = storage == 2;
+                        opt.use_sgemm_convolution = true;
+                        opt.use_winograd_convolution = false;
+                        opt.use_shader_local_memory = slm != 0;
+                        opt.use_cooperative_matrix = false; // force the non-overlap direct GEMM path
+
+                        int ret = test_layer_opt("Deconvolution", pd, weights, opt, a, 0.001f);
+                        if (ret != 0)
+                        {
+                            fprintf(stderr, "test_deconvolution_non_slm_and_direct failed direct w=%d h=%d c=%d outch=%d kernel=%d stride=%d pad=%d bias=%d activation=%d storage=%d slm=%d\n", w, h, c, outch, kernel, stride, pad, bias, activation_type, storage, slm);
+                            return ret;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return 0;
+}
+
 int main()
 {
     SRAND(7767517);
@@ -604,5 +779,7 @@ int main()
            || test_deconvolution_load_param_text()
 #endif // NCNN_VALIDATION
            || test_deconvolution_activation_boundaries()
-           || test_deconvolution_stride_packing_boundary();
+           || test_deconvolution_stride_packing_boundary()
+           || test_deconvolution_bf16_storage()
+           || test_deconvolution_non_slm_and_direct();
 }
