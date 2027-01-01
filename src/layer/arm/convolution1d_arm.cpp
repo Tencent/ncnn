@@ -22,7 +22,7 @@ namespace ncnn {
 #include "convolution1d_packed.h"
 #if NCNN_BF16
 #include "convolution1d_packed_bf16s.h"
-#include "convolution_im2col_gemm_bf16s.h"
+#include "convolution1d_im2col_gemm_bf16s.h"
 #endif // NCNN_BF16
 
 #if NCNN_ARM82
@@ -45,9 +45,10 @@ Convolution1D_arm::Convolution1D_arm()
 
 #if NCNN_BF16
     support_bf16_storage = true;
+#endif
+
     activation = 0;
     nT = 0;
-#endif
 }
 
 int Convolution1D_arm::create_pipeline(const Option& opt)
@@ -81,16 +82,12 @@ int Convolution1D_arm::create_pipeline(const Option& opt)
 
 int Convolution1D_arm::destroy_pipeline(const Option& opt)
 {
-#if NCNN_BF16
     if (activation)
     {
         activation->destroy_pipeline(opt);
         delete activation;
         activation = 0;
     }
-#else
-    (void)opt;
-#endif // NCNN_BF16
 
     return 0;
 }
@@ -243,9 +240,9 @@ int Convolution1D_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector
 
     op->load_model(ncnn::ModelBinFromMatArray(weights));
 
-    int ret = op->create_pipeline(opt);
-    if (ret == 0)
-        ret = op->forward(bottom_blob, top_blob, opt);
+    op->create_pipeline(opt);
+
+    int ret = op->forward(bottom_blob, top_blob, opt);
 
     op->destroy_pipeline(opt);
 
@@ -349,17 +346,19 @@ int Convolution1D_arm::create_pipeline_bf16s(const Option& opt)
 {
     const int num_input = weight_data_size / kernel_w / num_output;
 
-    // keep short outputs and small channel counts on the direct kernel
-    const int outw = top_shapes.empty() ? 0 : top_shapes[0].w;
-    const bool prefer_sgemm = num_output >= 32 && num_input * kernel_w >= 32 && (outw == 0 || outw >= 12);
+    const int l2_cache_size_bf16 = get_cpu_level2_cache_size() / sizeof(unsigned short);
+    bool prefer_sgemm = num_output >= 16 && (weight_data_size > l2_cache_size_bf16 || (num_input * kernel_w >= 32 && num_output >= 32));
+    if (kernel_w == 1 && stride_w == 1)
+        prefer_sgemm = num_input >= 16 && num_output >= 16;
 
-    // gemm tiles depend on the thread count used to pack the weights
-    nT = opt.use_sgemm_convolution && prefer_sgemm ? opt.num_threads : 0;
-    if (nT != 0)
+    if (opt.use_sgemm_convolution && prefer_sgemm)
     {
         activation = create_activation_layer(activation_type, activation_params, opt);
+        nT = opt.num_threads ? opt.num_threads : get_physical_big_cpu_count();
 
-        convolution_im2col_gemm_transform_kernel_bf16s(weight_data, weight_data_tm, num_input, num_output, kernel_w, 1, opt);
+        Option opt_gemm = opt;
+        opt_gemm.num_threads = nT;
+        convolution1d_im2col_gemm_transform_kernel_bf16s(weight_data, weight_sgemm_data, num_input, num_output, kernel_w, opt_gemm);
     }
     else
     {
@@ -408,21 +407,20 @@ int Convolution1D_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, cons
     if (top_blob.empty())
         return -100;
 
-    if (nT != 0)
+    if (!weight_sgemm_data.empty())
     {
-        // conv1d rows are contiguous with no padding between channels
-        Mat bottom_blob_3d(w, 1, bottom_blob_bordered.h, bottom_blob_bordered.data, elemsize, elempack);
-        bottom_blob_3d.cstep = w;
-        Mat top_blob_3d(outw, 1, outh, top_blob.data, out_elemsize, out_elempack);
-        top_blob_3d.cstep = outw;
+        if (opt.num_threads != 0 && opt.num_threads != nT)
+        {
+            NCNN_LOGE("opt.num_threads %d changed, convolution1d gemm will use load-time value %d", opt.num_threads, nT);
+        }
 
-        int ret = convolution_im2col_gemm_bf16s(bottom_blob_3d, top_blob_3d, weight_data_tm, bias_data, kernel_w, 1, dilation_w, 1, stride_w, 1, nT, opt);
+        int ret = convolution1d_im2col_gemm_bf16s(bottom_blob_bordered, top_blob, weight_sgemm_data, bias_data, kernel_w, dilation_w, stride_w, nT, opt);
         if (ret != 0)
             return ret;
 
         if (activation)
         {
-            activation->forward_inplace(top_blob_3d, opt);
+            activation->forward_inplace(top_blob, opt);
         }
         return 0;
     }

@@ -32,12 +32,12 @@ protected:
 #endif
 
 public:
-    Mat weight_data_tm;
-
-#if NCNN_BF16
     Layer* activation;
+
     int nT;
-#endif
+
+    Mat weight_data_tm;
+    Mat weight_sgemm_data;
 
     // fp16
     Mat bias_data_fp16;

@@ -153,7 +153,7 @@ static int test_convolution1d_0()
            || test_convolution1d(4, 16, 24, 3, 1, 1, 1, 0)
            || test_convolution1d(6, 64, 64, 3, 1, 2, 0, 1)
            || test_convolution1d(127, 128, 128, 3, 1, 1, 1, 1, 1)
-           || test_convolution1d(129, 64, 128, 1, 1, 1, 0, 0)
+           || test_convolution1d(129, 16, 64, 1, 1, 1, 0, 0)
            || test_convolution1d(257, 63, 65, 3, 2, 2, 2, 1, 2);
 }
 
@@ -229,7 +229,7 @@ static int test_convolution1d_1()
         }
     }
 
-    return 0;
+    return test_convolution1d_dynamic(63, 32, 33, 3, 1, 1, 1, 1);
 }
 
 static int test_convolution1d_activation_params_text()
