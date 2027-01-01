@@ -7,7 +7,6 @@ namespace pnnx {
 
 namespace ncnn {
 
-bool has_dynamic_pooling_input(const Operand* input);
 void insert_reshape_pooling(Graph& graph);
 
 } // namespace ncnn

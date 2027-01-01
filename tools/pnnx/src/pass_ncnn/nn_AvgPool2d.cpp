@@ -2,9 +2,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "pass_ncnn.h"
-#include "insert_reshape_pooling.h"
-
-#include <algorithm>
 
 namespace pnnx {
 
@@ -55,35 +52,14 @@ pnnx.Output             output      1 0 out
         op->params["5"] = 1;
         op->params["6"] = captured_params.at("count_include_pad").b ? 1 : 0;
 
-        if (!captured_params.at("ceil_mode").b)
-            return;
-
-        const std::vector<int>& shape = op->inputs[0]->shape;
-        const bool dynamic = shape.size() < 2 || has_dynamic_pooling_input(op->inputs[0]);
-
-        // the last window must start before the right or bottom padding
-        int tailpad[2];
-        for (int i = 0; i < 2; i++)
-        {
-            tailpad[i] = std::min(stride[i], kernel_size[i] - padding[i]) - 1;
-
-            // trim unused padding after the last window for known sizes
-            const int size = dynamic ? -1 : shape[shape.size() - 2 + i];
-            if (size > 0)
-            {
-                const int unused = (size + padding[i] * 2 + tailpad[i] - kernel_size[i]) % stride[i];
-                tailpad[i] = std::max(0, tailpad[i] - unused);
-            }
-        }
-
-        if (tailpad[0] == 0 && tailpad[1] == 0)
-            return;
-
         // avgpool2d_padding matches both parameters for F.avg_pool2d and nn.AvgPool2d
-        op->params["14"] = padding[1] + tailpad[1];
-        op->params["15"] = padding[0] + tailpad[0];
-        if (padding[0] == 0 && padding[1] == 0)
-            op->params["6"] = 0;
+        if (padding.size() == 4)
+        {
+            op->params["14"] = padding[3];
+            op->params["15"] = padding[2];
+            if (padding[0] == 0 && padding[1] == 0)
+                op->params["6"] = 0;
+        }
     }
 };
 

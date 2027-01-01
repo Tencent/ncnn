@@ -2,9 +2,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "pass_ncnn.h"
-#include "insert_reshape_pooling.h"
-
-#include <algorithm>
 
 namespace pnnx {
 
@@ -46,42 +43,17 @@ pnnx.Output             output      1 0 out
         op->params["12"] = stride[0];
         op->params["3"] = padding[1];
         op->params["13"] = padding[0];
-        op->params["5"] = 1;
 
-        if (!captured_params.at("ceil_mode").b)
-            return;
+        // insert_reshape_pooling keeps ceil mode only for dynamic 2x2s2 max pooling
+        op->params["5"] = captured_params.at("ceil_mode").b ? 2 : 1;
 
-        const std::vector<int>& shape = op->inputs[0]->shape;
-        const bool dynamic = shape.size() < 2 || has_dynamic_pooling_input(op->inputs[0]);
-
-        if ((dynamic || shape[shape.size() - 2] <= 0 || shape.back() <= 0)
-            && kernel_size[0] == 2 && kernel_size[1] == 2
-            && stride[0] == 2 && stride[1] == 2 && padding[0] == 0 && padding[1] == 0)
+        if (padding.size() == 4)
         {
-            // same upper only pads odd input sizes for 2x2s2 max pooling
-            op->params["5"] = 2;
-            return;
+            if (padding[3] != padding[1])
+                op->params["14"] = padding[3];
+            if (padding[2] != padding[0])
+                op->params["15"] = padding[2];
         }
-
-        // the last window must start before the right or bottom padding
-        int tailpad[2];
-        for (int i = 0; i < 2; i++)
-        {
-            tailpad[i] = std::min(stride[i], kernel_size[i] - padding[i]) - 1;
-
-            // trim unused padding after the last window for known sizes
-            const int size = dynamic ? -1 : shape[shape.size() - 2 + i];
-            if (size > 0)
-            {
-                const int unused = (size + padding[i] * 2 + tailpad[i] - kernel_size[i]) % stride[i];
-                tailpad[i] = std::max(0, tailpad[i] - unused);
-            }
-        }
-
-        if (tailpad[1] > 0)
-            op->params["14"] = padding[1] + tailpad[1];
-        if (tailpad[0] > 0)
-            op->params["15"] = padding[0] + tailpad[0];
     }
 };
 
