@@ -1329,20 +1329,11 @@ static int test_layer_compare(int typeindex, const ncnn::ParamDict& pd, const st
     if (!(flag & TEST_LAYER_DISABLE_GPU_TESTING))
     {
         ncnn::Option opt = _opt;
+        opt.pipeline_cache = get_gpu_layer_pipeline_cache();
+
         std::vector<ncnn::Mat> d;
-        int ret;
-        if (flag & TEST_LAYER_REUSE_GPU_PIPELINE_CACHE)
-        {
-            opt.pipeline_cache = get_gpu_layer_pipeline_cache();
-            ret = test_layer_gpu(typeindex, pd, weights, opt, a, top_blob_count, d, b, flag);
-            clear_gpu_layer_pipeline_cache_if_needed();
-        }
-        else
-        {
-            ncnn::PipelineCache pipeline_cache(ncnn::get_gpu_device());
-            opt.pipeline_cache = &pipeline_cache;
-            ret = test_layer_gpu(typeindex, pd, weights, opt, a, top_blob_count, d, b, flag);
-        }
+        int ret = test_layer_gpu(typeindex, pd, weights, opt, a, top_blob_count, d, b, flag);
+        clear_gpu_layer_pipeline_cache_if_needed();
         if (ret != 233 && (ret != 0 || CompareMat(b, d, epsilon) != 0))
         {
             fprintf(stderr, "test_layer_gpu failed with shape hint\n");
@@ -1908,20 +1899,11 @@ static int test_layer_compare(int typeindex, const ncnn::ParamDict& pd, const st
     if (!(flag & TEST_LAYER_DISABLE_GPU_TESTING))
     {
         ncnn::Option opt = _opt;
+        opt.pipeline_cache = get_gpu_layer_pipeline_cache();
+
         ncnn::Mat d;
-        int ret;
-        if (flag & TEST_LAYER_REUSE_GPU_PIPELINE_CACHE)
-        {
-            opt.pipeline_cache = get_gpu_layer_pipeline_cache();
-            ret = test_layer_gpu(typeindex, pd, weights, opt, a, d, b, flag);
-            clear_gpu_layer_pipeline_cache_if_needed();
-        }
-        else
-        {
-            ncnn::PipelineCache pipeline_cache(ncnn::get_gpu_device());
-            opt.pipeline_cache = &pipeline_cache;
-            ret = test_layer_gpu(typeindex, pd, weights, opt, a, d, b, flag);
-        }
+        int ret = test_layer_gpu(typeindex, pd, weights, opt, a, d, b, flag);
+        clear_gpu_layer_pipeline_cache_if_needed();
         if (ret != 233 && (ret != 0 || CompareMat(b, d, epsilon) != 0))
         {
             fprintf(stderr, "test_layer_gpu failed with shape hint\n");

@@ -63,8 +63,7 @@ static int test_reduction(const ncnn::Mat& _a, float coeff, int keepdims)
 
     std::vector<ncnn::Mat> weights(0);
 
-    // reduction pipelines are independent of the input shape
-    int ret = test_layer("Reduction", pd, weights, a, 0.001, TEST_LAYER_REUSE_GPU_PIPELINE_CACHE);
+    int ret = test_layer("Reduction", pd, weights, a, 0.001);
     if (ret != 0)
     {
         fprintf(stderr, "test_reduction failed a.dims=%d a=(%d %d %d %d) op_type=%d coeff=%f keepdims=%d reduce_all=1\n", a.dims, a.w, a.h, a.d, a.c, op_type, coeff, keepdims);
@@ -106,7 +105,7 @@ static int test_reduction(const ncnn::Mat& _a, float coeff, int keepdims, const 
 
     std::vector<ncnn::Mat> weights(0);
 
-    int ret = test_layer("Reduction", pd, weights, a, 0.001, TEST_LAYER_REUSE_GPU_PIPELINE_CACHE);
+    int ret = test_layer("Reduction", pd, weights, a, 0.001);
     if (ret != 0)
     {
         fprintf(stderr, "test_reduction failed a.dims=%d a=(%d %d %d %d) op_type=%d coeff=%f keepdims=%d", a.dims, a.w, a.h, a.d, a.c, op_type, coeff, keepdims);
@@ -242,7 +241,7 @@ static int test_reduction_logsumexp_shift()
             ret = -1;
 
         if (ret == 0)
-            ret = test_layer("Reduction", pd, weights, a, 0.001, TEST_LAYER_REUSE_GPU_PIPELINE_CACHE);
+            ret = test_layer("Reduction", pd, weights, a, 0.001);
 
         if (ret != 0)
         {
@@ -373,7 +372,7 @@ static int test_reduction_gpu_dispatch(const ncnn::Mat& a, int keepdims, int axi
             opt.use_bf16_storage = false;
             opt.use_subgroup_ops = subgroup != 0;
 
-            int ret = test_layer_opt("Reduction", pd, weights, opt, a, 0.001f, TEST_LAYER_DISABLE_CPU_TESTING | TEST_LAYER_REUSE_GPU_PIPELINE_CACHE);
+            int ret = test_layer_opt("Reduction", pd, weights, opt, a, 0.001f, TEST_LAYER_DISABLE_CPU_TESTING);
             if (ret != 0)
             {
                 fprintf(stderr, "test_reduction_gpu_dispatch failed a=(%d %d %d) op_type=%d keepdims=%d fp16=%d subgroup=%d ret=%d\n", a.w, a.h, a.c, op_type, keepdims, fp16, subgroup, ret);
