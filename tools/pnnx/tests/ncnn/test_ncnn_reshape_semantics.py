@@ -219,6 +219,7 @@ def test(pt2):
     infer_shapes = [((2, 2, 6),), ((1, 6, 6),), ((3, 2, 6),)]
     static_infer_shapes = [((2, 2, 6),), ((1, 4, 6),), ((4, 1, 6),)]
     intermediate_shapes = [((2, 3, 4, 5),), ((3, 4, 6, 7),), ((4, 2, 8, 9),)]
+    pool = nn.Sequential(nn.MaxPool2d(2), nn.MaxPool2d(3, stride=2, ceil_mode=True), nn.AvgPool2d(2, ceil_mode=True))
     cases = [
         # one dynamic output extent can be inferred after folding the static extent
         ("external", ExternalReference(), reference_shapes, (233, 233), (233,)),
@@ -237,6 +238,9 @@ def test(pt2):
         ("intermediate_reference", IntermediateReference(), [((24,), (2, 3, 1)), ((36,), (3, 4, 1)), ((48,), (4, 2, 1))], (233, 233), (233,)),
         ("flatten", IntermediateFlatten(), intermediate_shapes, (233,), (233,)),
         ("batch_layout", IntermediateBatchLayout(), intermediate_shapes, (0,), (233,)),
+        # the first pool produces 5x5 for both conversion samples and 6x6 at runtime
+        ("pooling", pool, [((2, 3, 10, 10),), ((3, 3, 11, 11),), ((4, 3, 12, 12),)], (0,), (0,)),
+        ("pooling_unbatched", pool, [((3, 10, 10),), ((3, 11, 11),), ((3, 12, 12),)], (233,), (233,)),
     ]
     if version.parse(torch.__version__) >= version.parse("1.13"):
         cases.append(("unflatten", IntermediateUnflatten(), [((2, 3, 4),), ((3, 4, 4),), ((4, 2, 4),)], (233,), (233,)))

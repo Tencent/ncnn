@@ -16,9 +16,11 @@ class Model(nn.Module):
         self.pool_3 = nn.AvgPool2d(kernel_size=(4,5), stride=(1,2), padding=(1,2), ceil_mode=True, count_include_pad=False)
         self.pool_4 = nn.AvgPool2d(kernel_size=(5,3), stride=(2,1), padding=1, ceil_mode=False, count_include_pad=True)
         self.pool_5 = nn.AvgPool2d(kernel_size=2, stride=1, padding=0, ceil_mode=True, count_include_pad=True)
+        self.pool_6 = nn.AvgPool2d(kernel_size=2, ceil_mode=True)
+        self.pool_7 = nn.AvgPool2d(kernel_size=3, stride=2, padding=1, ceil_mode=True)
 
     def forward(self, x, q):
-        y = x.reshape(12, 128, 128)
+        y = x.reshape(-1, 128, 128)
 
         x = self.pool_0(x)
         x = self.pool_1(x)
@@ -34,9 +36,13 @@ class Model(nn.Module):
         y = self.pool_4(y)
         y = self.pool_5(y)
 
+        a = self.pool_6(q[:, :, :3, :3])
+        b = self.pool_6(q[:, :, :1, :1])
+        c = self.pool_7(q)
         q = self.pool_0(q)
+        d = self.pool_7(q)
         q = self.pool_4(q)
-        return x, y, q
+        return x, y, q, a, b, c, d
 
 def test():
     net = Model()
@@ -56,7 +62,7 @@ def test():
         mod.save("test_nn_AvgPool2d.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_nn_AvgPool2d.pt inputshape=[1,12,128,128],[2,3,16,18]")
+        os.system("../../src/pnnx test_nn_AvgPool2d.pt inputshape=[1,12,128,128],[2,3,16,18] inputshape2=[2,12,128,128],[2,3,17,19]")
 
         # ncnn inference
         import test_nn_AvgPool2d_ncnn

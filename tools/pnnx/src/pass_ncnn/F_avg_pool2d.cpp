@@ -38,29 +38,69 @@ pnnx.Output             output      1 0 out
             return;
         }
 
-        std::vector<int> stride;
-        if (captured_params.at("stride").type == 0)
-        {
-            stride = captured_params.at("kernel_size").ai;
-        }
-        else
-        {
-            stride = captured_params.at("stride").ai;
-        }
+        const std::vector<int>& kernel_size = captured_params.at("kernel_size").ai;
+        const std::vector<int>& stride = captured_params.at("stride").type == 0 ? kernel_size : captured_params.at("stride").ai;
+        const std::vector<int>& padding = captured_params.at("padding").ai;
 
         op->params["0"] = 1;
-        op->params["1"] = captured_params.at("kernel_size").ai[1];
-        op->params["11"] = captured_params.at("kernel_size").ai[0];
+        op->params["1"] = kernel_size[1];
+        op->params["11"] = kernel_size[0];
         op->params["2"] = stride[1];
         op->params["12"] = stride[0];
-        op->params["3"] = captured_params.at("padding").ai[1];
-        op->params["13"] = captured_params.at("padding").ai[0];
-        op->params["5"] = captured_params.at("ceil_mode").b ? 0 : 1;
+        op->params["3"] = padding[1];
+        op->params["13"] = padding[0];
+        op->params["5"] = 1;
         op->params["6"] = captured_params.at("count_include_pad").b ? 1 : 0;
+
+        // avgpool2d_padding matches both parameters for F.avg_pool2d and nn.AvgPool2d
+        if (padding.size() == 4)
+        {
+            op->params["14"] = padding[3];
+            op->params["15"] = padding[2];
+            if (padding[0] == 0 && padding[1] == 0)
+                op->params["6"] = 0;
+        }
     }
 };
 
 REGISTER_GLOBAL_PNNX_NCNN_GRAPH_REWRITER_PASS(F_avg_pool2d, 20)
+
+// count explicit zeros in the average but exclude ceil mode tail padding
+class avgpool2d_padding : public GraphRewriterPass
+{
+public:
+    const char* match_pattern_graph() const
+    {
+        return R"PNNXIR(7767517
+3 2
+pnnx.Input              input       0 1 input
+Pooling                 op_0        1 1 input out 0=1 1=%kw 11=%kh 2=%sw 12=%sh 3=%pw 13=%ph 14=%right 15=%bottom 5=1 6=1
+pnnx.Output             output      1 0 out
+)PNNXIR";
+    }
+
+    const char* replace_pattern_graph() const
+    {
+        return R"PNNXIR(7767517
+4 3
+pnnx.Input              input       0 1 input
+Padding                 pad         1 1 input a 0=%ph 1=%ph 2=%pw 3=%pw 4=0 5=0.0
+Pooling                 avgpool2d   1 1 a out 0=1 1=%kw 11=%kh 2=%sw 12=%sh 3=0 13=0 5=1 6=0
+pnnx.Output             output      1 0 out
+)PNNXIR";
+    }
+
+    void write(const std::map<std::string, Operator*>& ops, const std::map<std::string, Parameter>& captured_params) const
+    {
+        GraphRewriterPass::write(ops, captured_params);
+
+        Operator* op = ops.at("avgpool2d");
+        op->params["14"] = captured_params.at("right").i - captured_params.at("pw").i;
+        op->params["15"] = captured_params.at("bottom").i - captured_params.at("ph").i;
+    }
+};
+
+REGISTER_GLOBAL_PNNX_NCNN_GRAPH_REWRITER_PASS(avgpool2d_padding, 21)
 
 } // namespace ncnn
 
