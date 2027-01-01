@@ -33,6 +33,11 @@ int ROIAlign::load_param(const ParamDict& pd)
 
 static inline float bilinear_interpolate(const float* ptr, int w, int h, float x, float y)
 {
+    if (!(x >= 0.f)) x = 0.f;
+    else if (x > (float)(w - 1)) x = (float)(w - 1);
+    if (!(y >= 0.f)) y = 0.f;
+    else if (y > (float)(h - 1)) y = (float)(h - 1);
+
     int x0 = (int)x;
     int x1 = x0 + 1;
     int y0 = (int)y;
@@ -132,10 +137,15 @@ int ROIAlign::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
                     hend = std::min(std::max(hend, 0.f), (float)h);
                     wend = std::min(std::max(wend, 0.f), (float)w);
 
+                    bool is_empty = !(hend > hstart) || !(wend > wstart);
+                    if (is_empty)
+                    {
+                        outptr[pw] = 0.f;
+                        continue;
+                    }
+
                     int bin_grid_h = (int)(sampling_ratio > 0 ? sampling_ratio : ceil(hend - hstart));
                     int bin_grid_w = (int)(sampling_ratio > 0 ? sampling_ratio : ceil(wend - wstart));
-
-                    bool is_empty = (hend <= hstart) || (wend <= wstart);
                     int area = bin_grid_h * bin_grid_w;
 
                     float sum = 0.f;
@@ -154,7 +164,7 @@ int ROIAlign::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
                         }
                     }
 
-                    outptr[pw] = is_empty ? 0.f : (sum / (float)area);
+                    outptr[pw] = sum / (float)area;
                 }
 
                 outptr += pooled_width;
@@ -164,8 +174,15 @@ int ROIAlign::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
     else if (version == 1)
     {
         // the version in detectron 2
-        int roi_bin_grid_h = (int)(sampling_ratio > 0 ? sampling_ratio : ceil(roi_h / pooled_height));
-        int roi_bin_grid_w = (int)(sampling_ratio > 0 ? sampling_ratio : ceil(roi_w / pooled_width));
+        int roi_bin_grid_h = sampling_ratio;
+        int roi_bin_grid_w = sampling_ratio;
+        if (sampling_ratio <= 0)
+        {
+            double grid_h = ceil(roi_h / pooled_height);
+            double grid_w = ceil(roi_w / pooled_width);
+            roi_bin_grid_h = (grid_h > 0.0 && grid_h < 2147483648.0) ? (int)grid_h : 0;
+            roi_bin_grid_w = (grid_w > 0.0 && grid_w < 2147483648.0) ? (int)grid_w : 0;
+        }
 
         const float count = (float)std::max(roi_bin_grid_h * roi_bin_grid_w, 1);
 
@@ -188,7 +205,7 @@ int ROIAlign::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
                         {
                             float x = roi_x1 + pw * bin_size_w + (bx + 0.5f) * bin_size_w / (float)roi_bin_grid_w;
 
-                            if (y < -1.0 || y > h || x < -1.0 || x > w)
+                            if (!(y >= -1.0 && y <= h && x >= -1.0 && x <= w))
                             {
                                 // empty
                                 continue;
