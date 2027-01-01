@@ -407,6 +407,86 @@ static int test_c_api_3()
     return 0;
 }
 
+static int test_c_api_4()
+{
+    // test layer weights from mat array
+    ncnn_mat_t a = ncnn_mat_create_1d(3, NULL);
+    ncnn_mat_t scale = ncnn_mat_create_1d(3, NULL);
+    ncnn_mat_t bias = ncnn_mat_create_1d(3, NULL);
+
+    // set a, scale and bias
+    {
+        const float a_data[] = {2, 3, 4};
+        const float scale_data[] = {1, 2, 3};
+        const float bias_data[] = {10, 20, 30};
+
+        memcpy(ncnn_mat_get_data(a), a_data, 3 * sizeof(float));
+        memcpy(ncnn_mat_get_data(scale), scale_data, 3 * sizeof(float));
+        memcpy(ncnn_mat_get_data(bias), bias_data, 3 * sizeof(float));
+    }
+
+    ncnn_option_t opt = ncnn_option_create();
+
+    // a = a * scale + bias
+    int ret = 0;
+    {
+        ncnn_layer_t op = ncnn_layer_create_by_type("Scale");
+
+        // load param
+        {
+            ncnn_paramdict_t pd = ncnn_paramdict_create();
+            ncnn_paramdict_set_int(pd, 0, 3); // scale_data_size
+            ncnn_paramdict_set_int(pd, 1, 1); // bias_term
+
+            op->load_param(op, pd);
+
+            ncnn_paramdict_destroy(pd);
+        }
+
+        // load model
+        {
+            const ncnn_mat_t weights[2] = {scale, bias};
+            ncnn_modelbin_t mb = ncnn_modelbin_create_from_mat_array(weights, 2);
+
+            ret = op->load_model(op, mb);
+
+            ncnn_modelbin_destroy(mb);
+        }
+
+        if (ret == 0)
+        {
+            op->create_pipeline(op, opt);
+
+            ret = op->forward_inplace_1(op, a, opt);
+
+            op->destroy_pipeline(op, opt);
+        }
+
+        ncnn_layer_destroy(op);
+    }
+
+    // check a
+    bool success = false;
+    if (ret == 0)
+    {
+        const float expected[] = {12, 26, 42};
+        success = memcmp(ncnn_mat_get_data(a), expected, 3 * sizeof(float)) == 0;
+    }
+
+    ncnn_option_destroy(opt);
+
+    ncnn_mat_destroy(a);
+    ncnn_mat_destroy(scale);
+    ncnn_mat_destroy(bias);
+
+    if (!success)
+    {
+        fprintf(stderr, "test_c_api_4 failed\n");
+    }
+
+    return success ? 0 : -1;
+}
+
 #if NCNN_BATCH
 static int test_c_api_batch()
 {
@@ -489,7 +569,7 @@ static int test_c_api_batch()
 
 int main()
 {
-    int ret = test_c_api_0() || test_c_api_1() || test_c_api_2() || test_c_api_3();
+    int ret = test_c_api_0() || test_c_api_1() || test_c_api_2() || test_c_api_3() || test_c_api_4();
 #if NCNN_BATCH
     ret = ret || test_c_api_batch();
 #endif
