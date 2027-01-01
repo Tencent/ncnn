@@ -3134,7 +3134,7 @@ static void get_optimal_tile_mnk_int8(int M, int N, int K, int& TILE_M, int& TIL
     // resolve optimal tile size from cache size
     const size_t l2_cache_size_int8 = (int)(get_cpu_level2_cache_size() / sizeof(short));
 
-    if (nT == 0)
+    if (nT <= 0)
         nT = get_physical_big_cpu_count();
 
     // solve M

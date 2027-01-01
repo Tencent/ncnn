@@ -12360,7 +12360,7 @@ static void get_optimal_tile_mnk_bf16(int M, int N, int K, int constant_TILE_M, 
 {
     const size_t l2_cache_size = get_cpu_level2_cache_size();
 
-    if (nT == 0)
+    if (nT <= 0)
         nT = get_physical_big_cpu_count();
 
     // bf16 takes half the space of fp32 plus fp32 accumulator

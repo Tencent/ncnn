@@ -281,6 +281,12 @@ int main(int argc, char** argv)
         cooling_down = atoi(argv[5]);
     }
 
+    if (num_threads < 1)
+    {
+        fprintf(stderr, "num_threads must be >= 1\n");
+        return -1;
+    }
+
     for (int i = 6; i < argc; i++)
     {
         // key=value
