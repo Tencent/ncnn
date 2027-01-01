@@ -49,6 +49,80 @@ static void innerproduct_pack4_fp16s_neon(const Mat& bottom_blob, Mat& top_blob,
 
     const float* bias_data_ptr = bias_data;
 
+#if __aarch64__ && __ARM_FEATURE_FP16_FML
+    // Share each input vector across two pack4 rows. Keep four partial
+    // sums per row to preserve the reduction order of the single-row loop.
+    // num_output counts pack4 groups. Leave at least four pairs per worker.
+    if (num_input >= 128 && num_input % 8 == 0 && num_output % 2 == 0 && num_output / 8 >= opt.num_threads)
+    {
+        #pragma omp parallel for num_threads(opt.num_threads)
+        for (int p = 0; p < num_output; p += 2)
+        {
+            const __fp16* sptr = bottom_blob;
+            const __fp16* kptr0 = weight_data_fp16.row<const __fp16>(p);
+            const __fp16* kptr1 = weight_data_fp16.row<const __fp16>(p + 1);
+
+            float32x4_t _sum00 = vdupq_n_f32(0.f);
+            float32x4_t _sum01 = vdupq_n_f32(0.f);
+            float32x4_t _sum02 = vdupq_n_f32(0.f);
+            float32x4_t _sum03 = vdupq_n_f32(0.f);
+            float32x4_t _sum10 = vdupq_n_f32(0.f);
+            float32x4_t _sum11 = vdupq_n_f32(0.f);
+            float32x4_t _sum12 = vdupq_n_f32(0.f);
+            float32x4_t _sum13 = vdupq_n_f32(0.f);
+
+            if (bias_data_ptr)
+            {
+                _sum00 = vld1q_f32(bias_data_ptr + p * 4);
+                _sum10 = vld1q_f32(bias_data_ptr + p * 4 + 4);
+            }
+
+            for (int i = 0; i < num_input; i += 8)
+            {
+                float16x8_t _val = vld1q_f16(sptr);
+                float16x8_t _w00 = vld1q_f16(kptr0);
+                float16x8_t _w10 = vld1q_f16(kptr1);
+                float16x8_t _w01 = vld1q_f16(kptr0 + 8);
+                float16x8_t _w11 = vld1q_f16(kptr1 + 8);
+                float16x8_t _w02 = vld1q_f16(kptr0 + 16);
+                float16x8_t _w12 = vld1q_f16(kptr1 + 16);
+                float16x8_t _w03 = vld1q_f16(kptr0 + 24);
+                float16x8_t _w13 = vld1q_f16(kptr1 + 24);
+                _sum00 = vfmlalq_laneq_low_f16(_sum00, _w00, _val, 0);
+                _sum10 = vfmlalq_laneq_low_f16(_sum10, _w10, _val, 0);
+                _sum01 = vfmlalq_laneq_high_f16(_sum01, _w00, _val, 1);
+                _sum11 = vfmlalq_laneq_high_f16(_sum11, _w10, _val, 1);
+                _sum02 = vfmlalq_laneq_low_f16(_sum02, _w01, _val, 2);
+                _sum12 = vfmlalq_laneq_low_f16(_sum12, _w11, _val, 2);
+                _sum03 = vfmlalq_laneq_high_f16(_sum03, _w01, _val, 3);
+                _sum13 = vfmlalq_laneq_high_f16(_sum13, _w11, _val, 3);
+                _sum00 = vfmlalq_laneq_low_f16(_sum00, _w02, _val, 4);
+                _sum10 = vfmlalq_laneq_low_f16(_sum10, _w12, _val, 4);
+                _sum01 = vfmlalq_laneq_high_f16(_sum01, _w02, _val, 5);
+                _sum11 = vfmlalq_laneq_high_f16(_sum11, _w12, _val, 5);
+                _sum02 = vfmlalq_laneq_low_f16(_sum02, _w03, _val, 6);
+                _sum12 = vfmlalq_laneq_low_f16(_sum12, _w13, _val, 6);
+                _sum03 = vfmlalq_laneq_high_f16(_sum03, _w03, _val, 7);
+                _sum13 = vfmlalq_laneq_high_f16(_sum13, _w13, _val, 7);
+
+                sptr += 8;
+                kptr0 += 32;
+                kptr1 += 32;
+            }
+
+            float32x4_t _sum0 = vaddq_f32(vaddq_f32(_sum00, _sum01), vaddq_f32(_sum02, _sum03));
+            float32x4_t _sum1 = vaddq_f32(vaddq_f32(_sum10, _sum11), vaddq_f32(_sum12, _sum13));
+            _sum0 = activation_ps(_sum0, activation_type, activation_params);
+            _sum1 = activation_ps(_sum1, activation_type, activation_params);
+
+            __fp16* outptr = (__fp16*)top_blob + p * 4;
+            vst1q_f16(outptr, vcombine_f16(vcvt_f16_f32(_sum0), vcvt_f16_f32(_sum1)));
+        }
+
+        return;
+    }
+#endif // __aarch64__ && __ARM_FEATURE_FP16_FML
+
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int p = 0; p < num_output; p++)
     {
