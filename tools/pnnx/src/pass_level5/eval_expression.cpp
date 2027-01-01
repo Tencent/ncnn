@@ -825,7 +825,7 @@ static std::string eval_expression(const Operator* op)
             }
             else if (token_is_literal(t))
             {
-                exprstack.push(std::stof(t));
+                exprstack.push(string_to_float(t));
             }
             else
             {

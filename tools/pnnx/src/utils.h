@@ -23,6 +23,8 @@ float float16_to_float32(unsigned short value);
 std::string float_to_string(float f);
 std::string double_to_string(double d);
 
+float string_to_float(const std::string& str);
+
 void apply_weight_norm(std::vector<float>& weight, const std::vector<float>& weight_g, int dim0, int size);
 
 bool get_remaining_file_size(FILE* fp, size_t& remaining_size);

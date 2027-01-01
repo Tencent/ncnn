@@ -413,7 +413,7 @@ Parameter Parameter::parse_from_string(const std::string& value)
             {
                 // float
                 p.type = 6;
-                p.af.push_back(std::stof(elem));
+                p.af.push_back(string_to_float(elem));
             }
             else
             {
@@ -437,7 +437,7 @@ Parameter Parameter::parse_from_string(const std::string& value)
     {
         // float
         p.type = 3;
-        p.f = std::stof(value);
+        p.f = string_to_float(value);
         return p;
     }
 
