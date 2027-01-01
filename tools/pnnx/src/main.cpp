@@ -48,7 +48,7 @@
 #include "save_onnx.h"
 #endif
 
-static std::string get_basename(const std::string& path)
+static std::string get_basename(const std::string& path, const std::string& out_dir)
 {
     std::string dirpath;
     std::string filename;
@@ -67,6 +67,12 @@ static std::string get_basename(const std::string& path)
     std::string base = filename.substr(0, filename.find_last_of('.'));
     // sanitize -
     std::replace(base.begin(), base.end(), '-', '_');
+    if (!out_dir.empty())
+    {
+        dirpath = out_dir;
+        if (dirpath.back() != '/' && dirpath.back() != '\\')
+            dirpath += '/';
+    }
     return dirpath + base;
 }
 
@@ -258,6 +264,7 @@ static void show_usage()
 {
     fprintf(stderr, "Usage: pnnx [model.pt] [(key=value)...]\n");
     fprintf(stderr, "  Caffe: pnnx model.prototxt (loads model.caffemodel)\n");
+    fprintf(stderr, "  out_dir=path (existing directory for default output files)\n");
     fprintf(stderr, "  pnnxparam=model.pnnx.param\n");
     fprintf(stderr, "  pnnxbin=model.pnnx.bin\n");
     fprintf(stderr, "  pnnxpy=model_pnnx.py\n");
@@ -294,8 +301,13 @@ int main(int argc, char** argv)
         return -1;
     }
 
+    std::string out_dir;
     for (int i = 1; i < argc; i++)
     {
+        // Set the output directory before deriving defaults so explicit paths always win.
+        if (i > 1 && strncmp(argv[i], "out_dir=", 8) == 0)
+            out_dir = argv[i] + 8;
+
         if (argv[i][0] == '-')
         {
             show_usage();
@@ -314,7 +326,7 @@ int main(int argc, char** argv)
     }
 #endif
 
-    std::string ptbase = get_basename(ptpath);
+    std::string ptbase = get_basename(ptpath, out_dir);
 
     std::string pnnxparampath = ptbase + ".pnnx.param";
     std::string pnnxbinpath = ptbase + ".pnnx.bin";
@@ -498,7 +510,8 @@ int main(int argc, char** argv)
     {
         int ret = load_onnx(ptpath.c_str(), pnnx_graph,
                             input_shapes, input_types,
-                            input_shapes2, input_types2);
+                            input_shapes2, input_types2,
+                            out_dir.empty() ? std::string() : ptbase + ".pnnxsim.onnx");
         if (ret != 0)
             return ret;
     }
