@@ -20,11 +20,7 @@ layout(constant_id = 11) const int center_mmdetection = 0;
 layout(constant_id = shape_constant_id_offset + 0) const int w = 0;
 layout(constant_id = shape_constant_id_offset + 1) const int h = 0;
 
-#if NCNN_fp16_packed || NCNN_bf16_packed
-layout(binding = 0) writeonly buffer top_blob { vec4 top_blob_data[]; };
-#else
 layout(binding = 0) writeonly buffer top_blob { sfpvec4 top_blob_data[]; };
-#endif
 layout(binding = 1) readonly buffer min_sizes { sfp min_sizes_data[]; };
 layout(binding = 2) readonly buffer max_sizes { sfp max_sizes_data[]; };
 layout(binding = 3) readonly buffer aspect_ratios { sfp aspect_ratios_data[]; };
@@ -38,6 +34,8 @@ layout(push_constant) uniform parameter
     float image_h;
     float step_w;
     float step_h;
+
+    int outcstep;
 } p;
 
 void main()
@@ -46,12 +44,21 @@ void main()
     int gy = int(gl_GlobalInvocationID.y);
     int gz = int(gl_GlobalInvocationID.z);
 
-    if (gx >= num_min_size || gy >= psc(w) || gz >= psc(h))
+    if (gx >= num_prior || gy >= psc(w) || gz >= psc(h))
         return;
 
-    // anchor and variance
+    // Decode flat box slot gx in [0, num_prior) following the CPU emission order
+    // (min size, max size, aspect ratios including flip) so every box has a unique slot.
+    int has_max = num_max_size > 0 ? 1 : 0;
+    int div_f = flip != 0 ? 2 : 1;
+    int per_min = 1 + has_max + num_aspect_ratio * div_f;
+    int k = gx / per_min;
+    int sub = gx - k * per_min;
+    if (k >= num_min_size)
+        return;
+
     int v_offset = (gz * psc(w) + gy) * num_prior + gx;
-    int var_offset = psc(w) * psc(h) * num_prior + v_offset;
+    int var_offset = p.outcstep + v_offset;
 
     afp center_x = (afp(gy) + afp(offset)) * afp(p.step_w);
     afp center_y = (afp(gz) + afp(offset)) * afp(p.step_h);
@@ -63,92 +70,42 @@ void main()
     afpvec4 center = afpvec4(center_x, center_y, center_x, center_y);
 
     afpvec4 image_norm = afp(1.f) / afpvec4(p.image_w, p.image_h, p.image_w, p.image_h);
+    afpvec4 variances = afpvec4(afp(variances_0), afp(variances_1), afp(variances_2), afp(variances_3));
 
-    afpvec4 box;
+    afp min_size = buffer_ld1(min_sizes_data, k);
 
     afp box_w;
     afp box_h;
-
-    afp min_size = buffer_ld1(min_sizes_data, gx);
-
-    afpvec4 variances = afpvec4(afp(variances_0), afp(variances_1), afp(variances_2), afp(variances_3));
-
-    // min size box
-    box_w = box_h = min_size;
-
-    box = (center + afpvec4(-box_w, -box_h, box_w, box_h) * afp(0.5f)) * image_norm;
-    box = clip == 1 ? clamp(box, afp(0.f), afp(1.f)) : box;
-
-#if NCNN_fp16_packed || NCNN_bf16_packed
-    top_blob_data[v_offset] = vec4(box);
-    top_blob_data[var_offset] = vec4(variances);
-#else
-    buffer_st4(top_blob_data, v_offset, box);
-    buffer_st4(top_blob_data, var_offset, variances);
-#endif
-
-    v_offset += 1;
-    var_offset += 1;
-
-    if (num_max_size > 0)
+    if (sub == 0)
     {
-        afp max_size = buffer_ld1(max_sizes_data, gx);
-
-        // max size box
-        box_w = box_h = afp(sqrt(float(min_size) * float(max_size)));
-
-        box = (center + afpvec4(-box_w, -box_h, box_w, box_h) * afp(0.5f)) * image_norm;
-        box = clip == 1 ? clamp(box, afp(0.f), afp(1.f)) : box;
-
-#if NCNN_fp16_packed || NCNN_bf16_packed
-        top_blob_data[v_offset] = vec4(box);
-        top_blob_data[var_offset] = vec4(variances);
-#else
-        buffer_st4(top_blob_data, v_offset, box);
-        buffer_st4(top_blob_data, var_offset, variances);
-#endif
-
-        v_offset += 1;
-        var_offset += 1;
+        // min size box
+        box_w = min_size;
+        box_h = min_size;
     }
-
-    // all aspect_ratios
-    for (int pi = 0; pi < num_aspect_ratio; pi++)
+    else if (sub == 1 && has_max == 1)
     {
+        // max size box
+        afp max_size = buffer_ld1(max_sizes_data, k);
+        box_w = box_h = afp(sqrt(float(min_size) * float(max_size)));
+    }
+    else
+    {
+        int q = sub - 1 - has_max;
+        int pi = q / div_f;
         afp ar = buffer_ld1(aspect_ratios_data, pi);
-
         box_w = min_size * sqrt(ar);
         box_h = min_size / sqrt(ar);
-
-        box = (center + afpvec4(-box_w, -box_h, box_w, box_h) * afp(0.5f)) * image_norm;
-        box = clip == 1 ? clamp(box, afp(0.f), afp(1.f)) : box;
-
-#if NCNN_fp16_packed || NCNN_bf16_packed
-        top_blob_data[v_offset] = vec4(box);
-        top_blob_data[var_offset] = vec4(variances);
-#else
-        buffer_st4(top_blob_data, v_offset, box);
-        buffer_st4(top_blob_data, var_offset, variances);
-#endif
-
-        v_offset += 1;
-        var_offset += 1;
-
-        if (flip == 1)
+        if (div_f == 2 && (q % 2) == 1)
         {
-            box = (center + afpvec4(-box_h, -box_w, box_h, box_w) * afp(0.5f)) * image_norm;
-            box = clip == 1 ? clamp(box, afp(0.f), afp(1.f)) : box;
-
-#if NCNN_fp16_packed || NCNN_bf16_packed
-            top_blob_data[v_offset] = vec4(box);
-            top_blob_data[var_offset] = vec4(variances);
-#else
-            buffer_st4(top_blob_data, v_offset, box);
-            buffer_st4(top_blob_data, var_offset, variances);
-#endif
-
-            v_offset += 1;
-            var_offset += 1;
+            afp t = box_w;
+            box_w = box_h;
+            box_h = t;
         }
     }
+
+    afpvec4 box = (center + afpvec4(-box_w, -box_h, box_w, box_h) * afp(0.5f)) * image_norm;
+    box = clip == 1 ? clamp(box, afp(0.f), afp(1.f)) : box;
+
+    buffer_st4(top_blob_data, v_offset, box);
+    buffer_st4(top_blob_data, var_offset, variances);
 }

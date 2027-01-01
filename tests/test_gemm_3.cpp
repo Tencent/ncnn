@@ -624,6 +624,23 @@ static int test_gemm_matrix_bias_unity_beta()
            || test_gemm_int8_bias(24, 47, 24, RandomMat(47, 24), 1.f, 1.f, 1, 1, 1, 1, 0, 0, 0);
 }
 
+// beta=0 with a non-zero constant C must not read or add C
+static int test_gemm_int8_beta_zero(int M, int N, int K)
+{
+    ncnn::Mat C(1);
+    C[0] = 1024.f;
+
+    ncnn::Mat C_matrix(N, M);
+    for (int i = 0; i < N * M; i++)
+        ((float*)C_matrix)[i] = (i & 1) ? 512.f : -1024.f;
+
+    return 0
+           || test_gemm_int8_bias(M, N, K, C, 2.1f, 0.f, 0, 1, 0, 0, 0, 1, 1, false, 0)
+           || test_gemm_int8_bias(M, N, K, C_matrix, 2.1f, 0.f, 1, 1, 0, 1, 0, 1, 1, false, 0)
+           || test_gemm_int8_bias(M, N, K, C, 2.1f, 0.f, 0, 1, 1, 0, 0, 1, 1, false, 0)
+           || test_gemm_int8_bias(M, N, K, C, 2.1f, 0.f, 0, 1, 0, 0, 0, 1, 1, true, 0);
+}
+
 #endif // NCNN_INT8
 
 int main()
@@ -762,7 +779,8 @@ int main()
               || test_gemm_bias_geometry(47, 48, 47)
               || test_gemm_dynamic_geometry(48, 47, 47)
               || test_gemm_bias_pack_geometry(48, 47, 47)
-              || test_gemm_matrix_bias_unity_beta();
+              || test_gemm_matrix_bias_unity_beta()
+              || test_gemm_int8_beta_zero(12, 23, 12);
     if (ret != 0)
         return ret;
 

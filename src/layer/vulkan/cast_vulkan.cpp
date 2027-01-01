@@ -16,6 +16,22 @@ Cast_vulkan::Cast_vulkan()
     pipeline_cast_pack4 = 0;
 }
 
+int Cast_vulkan::load_param(const ParamDict& pd)
+{
+    int ret = Cast::load_param(pd);
+
+    // The vulkan cast kernels only cover fp32<->fp16 conversion and identical type aliasing.
+    // Other type pairs fall back to the cpu implementation.
+    if (type_from != type_to
+            && !(type_from == 1 && type_to == 2)
+            && !(type_from == 2 && type_to == 1))
+    {
+        support_vulkan = false;
+    }
+
+    return ret;
+}
+
 int Cast_vulkan::create_pipeline(const Option& opt)
 {
     const Mat& shape = bottom_shapes.empty() ? Mat() : bottom_shapes[0];
