@@ -152,7 +152,8 @@ int Crop::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) cons
     }
     else
     {
-        resolve_crop_roi(bottom_blob.shape(), _woffset, _hoffset, _doffset, _coffset, _outw, _outh, _outd, _outc);
+        if (resolve_crop_roi(bottom_blob.shape(), _woffset, _hoffset, _doffset, _coffset, _outw, _outh, _outd, _outc) != 0)
+            return -1;
     }
 
     if (dims == 1)
@@ -429,7 +430,7 @@ int Crop::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_bl
     return 0;
 }
 
-void Crop::resolve_crop_roi(const Mat& bottom_blob, int& _woffset, int& _hoffset, int& _doffset, int& _coffset, int& _outw, int& _outh, int& _outd, int& _outc) const
+int Crop::resolve_crop_roi(const Mat& bottom_blob, int& _woffset, int& _hoffset, int& _doffset, int& _coffset, int& _outw, int& _outh, int& _outd, int& _outc) const
 {
     int w = bottom_blob.w;
     int h = bottom_blob.h;
@@ -466,6 +467,8 @@ void Crop::resolve_crop_roi(const Mat& bottom_blob, int& _woffset, int& _hoffset
                 int axis = axes_ptr[i];
                 if (axis < 0)
                     axis = dims + axis;
+                if (axis < 0 || axis >= dims)
+                    return -1;
                 _axes[i] = axis;
             }
         }
@@ -617,6 +620,7 @@ void Crop::resolve_crop_roi(const Mat& bottom_blob, int& _woffset, int& _hoffset
                 _outc = std::min(outc, _outc);
         }
     }
+    return 0;
 }
 
 void Crop::resolve_crop_roi(const Mat& bottom_blob, const Mat& reference_blob, int& _woffset, int& _hoffset, int& _doffset, int& _coffset, int& _outw, int& _outh, int& _outd, int& _outc) const
