@@ -23,7 +23,6 @@ namespace ncnn {
 #if NCNN_BF16
 #include "convolution1d_packed_bf16s.h"
 #include "convolution_im2col_gemm_bf16s.h"
-#include "convolution1d_im2col_gemm_bf16s.h"
 #endif // NCNN_BF16
 
 #if NCNN_ARM82
@@ -46,6 +45,7 @@ Convolution1D_arm::Convolution1D_arm()
 
 #if NCNN_BF16
     support_bf16_storage = true;
+    activation = 0;
     nT = 0;
 #endif
 }
@@ -79,8 +79,19 @@ int Convolution1D_arm::create_pipeline(const Option& opt)
     return 0;
 }
 
-int Convolution1D_arm::destroy_pipeline(const Option& /*opt*/)
+int Convolution1D_arm::destroy_pipeline(const Option& opt)
 {
+#if NCNN_BF16
+    if (activation)
+    {
+        activation->destroy_pipeline(opt);
+        delete activation;
+        activation = 0;
+    }
+#else
+    (void)opt;
+#endif // NCNN_BF16
+
     return 0;
 }
 
@@ -346,6 +357,8 @@ int Convolution1D_arm::create_pipeline_bf16s(const Option& opt)
     nT = opt.use_sgemm_convolution && prefer_sgemm ? opt.num_threads : 0;
     if (nT != 0)
     {
+        activation = create_activation_layer(activation_type, activation_params, opt);
+
         convolution_im2col_gemm_transform_kernel_bf16s(weight_data, weight_data_tm, num_input, num_output, kernel_w, 1, opt);
     }
     else
@@ -397,7 +410,21 @@ int Convolution1D_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, cons
 
     if (nT != 0)
     {
-        return convolution1d_im2col_gemm_bf16s(bottom_blob_bordered, top_blob, weight_data_tm, bias_data, kernel_w, dilation_w, stride_w, activation_type, activation_params, nT, opt);
+        // conv1d rows are contiguous with no padding between channels
+        Mat bottom_blob_3d(w, 1, bottom_blob_bordered.h, bottom_blob_bordered.data, elemsize, elempack);
+        bottom_blob_3d.cstep = w;
+        Mat top_blob_3d(outw, 1, outh, top_blob.data, out_elemsize, out_elempack);
+        top_blob_3d.cstep = outw;
+
+        int ret = convolution_im2col_gemm_bf16s(bottom_blob_3d, top_blob_3d, weight_data_tm, bias_data, kernel_w, 1, dilation_w, 1, stride_w, 1, nT, opt);
+        if (ret != 0)
+            return ret;
+
+        if (activation)
+        {
+            activation->forward_inplace(top_blob_3d, opt);
+        }
+        return 0;
     }
 
     convolution1d_packed_bf16s(bottom_blob_bordered, top_blob, weight_data_tm, bias_data, kernel_w, dilation_w, stride_w, activation_type, activation_params, opt);

@@ -35,6 +35,7 @@ public:
     Mat weight_data_tm;
 
 #if NCNN_BF16
+    Layer* activation;
     int nT;
 #endif
 
