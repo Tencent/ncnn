@@ -36,8 +36,13 @@ int LayerNorm::load_model(const ModelBin& mb)
     return 0;
 }
 
+#include "layernorm_constant.h"
+
 static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr, float eps, int size)
 {
+    if (layernorm_constant(ptr, beta_ptr, eps, size, 1))
+        return;
+
     float sum = 0.f;
     for (int i = 0; i < size; i++)
     {
@@ -56,20 +61,19 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
     float var = sqsum / size;
 
     float a = 1.f / sqrtf(var + eps);
-    float b = -mean * a;
 
     if (gamma_ptr && beta_ptr)
     {
         for (int i = 0; i < size; i++)
         {
-            ptr[i] = (ptr[i] * a + b) * gamma_ptr[i] + beta_ptr[i];
+            ptr[i] = ((ptr[i] - mean) * a) * gamma_ptr[i] + beta_ptr[i];
         }
     }
     else
     {
         for (int i = 0; i < size; i++)
         {
-            ptr[i] = ptr[i] * a + b;
+            ptr[i] = (ptr[i] - mean) * a;
         }
     }
 }

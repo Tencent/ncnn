@@ -36,8 +36,13 @@ LayerNorm_arm::LayerNorm_arm()
 #endif
 }
 
+#include "layernorm_constant.h"
+
 static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr, float eps, int elemcount, int elempack)
 {
+    if (layernorm_constant(ptr, beta_ptr, eps, elemcount, elempack))
+        return;
+
     const int size = elemcount * elempack;
 
 #if __ARM_NEON
@@ -123,8 +128,6 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
         float32x4_t _rsqrt_var = vrsqrteq_f32(_var);
         _rsqrt_var = vmulq_f32(vrsqrtsq_f32(vmulq_f32(_var, _rsqrt_var), _rsqrt_var), _rsqrt_var);
         _var = vmulq_f32(vrsqrtsq_f32(vmulq_f32(_var, _rsqrt_var), _rsqrt_var), _rsqrt_var);
-        _mean = vmulq_f32(_mean, _var);
-        _mean = vnegq_f32(_mean);
     }
 #endif // __ARM_NEON
     if (elempack == 1)
@@ -140,7 +143,6 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
 #endif // __ARM_NEON
 
         var = 1.f / sqrtf(var / elemcount + eps);
-        mean = -mean * var;
 #if __ARM_NEON
         _var = vdupq_n_f32(var);
         _mean = vdupq_n_f32(mean);
@@ -158,7 +160,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
                 float32x4_t _p = vld1q_f32(ptr);
                 float32x4_t _gamma = vdupq_n_f32(gamma_ptr[0]);
                 float32x4_t _beta = vdupq_n_f32(beta_ptr[0]);
-                _p = vmlaq_f32(_mean, _p, _var);
+                _p = vmulq_f32(vsubq_f32(_p, _mean), _var);
                 _p = vmlaq_f32(_beta, _p, _gamma);
                 vst1q_f32(ptr, _p);
                 ptr += 4;
@@ -173,7 +175,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
                 float32x4_t _p = vld1q_f32(ptr);
                 float32x4_t _gamma = vld1q_f32(gamma_ptr);
                 float32x4_t _beta = vld1q_f32(beta_ptr);
-                _p = vmlaq_f32(_mean, _p, _var);
+                _p = vmulq_f32(vsubq_f32(_p, _mean), _var);
                 _p = vmlaq_f32(_beta, _p, _gamma);
                 vst1q_f32(ptr, _p);
                 ptr += 4;
@@ -184,7 +186,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
 #endif // __ARM_NEON
         for (; i < size; i++)
         {
-            ptr[0] = (ptr[0] * var + mean) * gamma_ptr[0] + beta_ptr[0];
+            ptr[0] = ((ptr[0] - mean) * var) * gamma_ptr[0] + beta_ptr[0];
             ptr++;
             gamma_ptr++;
             beta_ptr++;
@@ -197,14 +199,14 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
         for (; i + 3 < size; i += 4)
         {
             float32x4_t _p = vld1q_f32(ptr);
-            _p = vmlaq_f32(_mean, _p, _var);
+            _p = vmulq_f32(vsubq_f32(_p, _mean), _var);
             vst1q_f32(ptr, _p);
             ptr += 4;
         }
 #endif // __ARM_NEON
         for (; i < size; i++)
         {
-            ptr[0] = ptr[0] * var + mean;
+            ptr[0] = (ptr[0] - mean) * var;
             ptr++;
         }
     }
