@@ -152,7 +152,9 @@ static int test_squeeze_0()
            || test_squeeze_all_params(RandomMat(1, 5, 7, 1))
            || test_squeeze_all_params(RandomMat(1, 5, 1, 1))
            || test_squeeze_all_params(RandomMat(1, 1, 7, 1))
-           || test_squeeze_all_params(RandomMat(1, 1, 1, 1));
+           || test_squeeze_all_params(RandomMat(1, 1, 1, 1))
+           || test_squeeze_axes(RandomMat(3, 7, 8, 1), IntArray(-4))
+           || test_squeeze_axes(RandomMat(3, 1, 8, 1), IntArray(-4, -2));
 }
 
 static int test_squeeze_1()
@@ -163,7 +165,10 @@ static int test_squeeze_1()
            || test_squeeze_all_params(RandomMat(1, 33, 15))
            || test_squeeze_all_params(RandomMat(1, 14, 1))
            || test_squeeze_all_params(RandomMat(12, 13, 1))
-           || test_squeeze_all_params(RandomMat(1, 1, 1));
+           || test_squeeze_all_params(RandomMat(1, 1, 1))
+           || test_squeeze_axes(RandomMat(3, 1, 3), IntArray(-2))
+           || test_squeeze_axes(RandomMat(3, 1, 8), IntArray(-2))
+           || test_squeeze_axes(RandomMat(7, 12, 1), IntArray(-3));
 }
 
 static int test_squeeze_2()
