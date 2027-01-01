@@ -135,7 +135,11 @@ struct unary_op_floor_fp16s
 #if __riscv_zvfh
     vfloat16m8_t operator()(const vfloat16m8_t& x, const size_t& vl) const
     {
-        return __riscv_vfcvt_f_x_v_f16m8(__riscv_vfcvt_x_f_v_i16m8_rm(x, __RISCV_FRM_RDN, vl), vl);
+        vuint16m8_t abs_bits = __riscv_vand_vx_u16m8(__riscv_vreinterpret_v_f16m8_u16m8(x), 0x7fffu, vl);
+        vbool2_t mask = __riscv_vmsltu_vx_u16m8_b2(abs_bits, 0x6400u, vl);
+        vint16m8_t iv = __riscv_vfcvt_x_f_v_i16m8_rm_m(mask, x, __RISCV_FRM_RDN, vl);
+        vfloat16m8_t rounded = __riscv_vfcvt_f_x_v_f16m8_m(mask, iv, vl);
+        return __riscv_vfsgnj_vv_f16m8_mu(mask, x, rounded, x, vl);
     }
 #else  // __riscv_zvfh
     __fp16 operator()(const __fp16& x) const
@@ -150,7 +154,11 @@ struct unary_op_ceil_fp16s
 #if __riscv_zvfh
     vfloat16m8_t operator()(const vfloat16m8_t& x, const size_t& vl) const
     {
-        return __riscv_vfcvt_f_x_v_f16m8(__riscv_vfcvt_x_f_v_i16m8_rm(x, __RISCV_FRM_RUP, vl), vl);
+        vuint16m8_t abs_bits = __riscv_vand_vx_u16m8(__riscv_vreinterpret_v_f16m8_u16m8(x), 0x7fffu, vl);
+        vbool2_t mask = __riscv_vmsltu_vx_u16m8_b2(abs_bits, 0x6400u, vl);
+        vint16m8_t iv = __riscv_vfcvt_x_f_v_i16m8_rm_m(mask, x, __RISCV_FRM_RUP, vl);
+        vfloat16m8_t rounded = __riscv_vfcvt_f_x_v_f16m8_m(mask, iv, vl);
+        return __riscv_vfsgnj_vv_f16m8_mu(mask, x, rounded, x, vl);
     }
 #else  // __riscv_zvfh
     __fp16 operator()(const __fp16& x) const
@@ -422,7 +430,11 @@ struct unary_op_round_fp16s
 #if __riscv_zvfh
     vfloat16m8_t operator()(const vfloat16m8_t& x, const size_t& vl) const
     {
-        return __riscv_vfcvt_f_x_v_f16m8(__riscv_vfcvt_x_f_v_i16m8(x, vl), vl);
+        vuint16m8_t abs_bits = __riscv_vand_vx_u16m8(__riscv_vreinterpret_v_f16m8_u16m8(x), 0x7fffu, vl);
+        vbool2_t mask = __riscv_vmsltu_vx_u16m8_b2(abs_bits, 0x6400u, vl);
+        vint16m8_t iv = __riscv_vfcvt_x_f_v_i16m8_rm_m(mask, x, __RISCV_FRM_RNE, vl);
+        vfloat16m8_t rounded = __riscv_vfcvt_f_x_v_f16m8_m(mask, iv, vl);
+        return __riscv_vfsgnj_vv_f16m8_mu(mask, x, rounded, x, vl);
     }
 #else  // __riscv_zvfh
     __fp16 operator()(const __fp16& x) const
@@ -452,7 +464,11 @@ struct unary_op_trunc_fp16s
         vbool2_t _negative = __riscv_vmflt_vf_f16m8_b2(x, (__fp16)0.f, vl);
         return __riscv_vfcvt_f_x_v_f16m8(__riscv_vmerge_vvm_i16m8(_floorx, _ceilx, _negative, vl), vl);
 #else
-        return __riscv_vfcvt_f_x_v_f16m8(__riscv_vfcvt_rtz_x_f_v_i16m8(x, vl), vl);
+        vuint16m8_t abs_bits = __riscv_vand_vx_u16m8(__riscv_vreinterpret_v_f16m8_u16m8(x), 0x7fffu, vl);
+        vbool2_t mask = __riscv_vmsltu_vx_u16m8_b2(abs_bits, 0x6400u, vl);
+        vint16m8_t iv = __riscv_vfcvt_rtz_x_f_v_i16m8_m(mask, x, vl);
+        vfloat16m8_t rounded = __riscv_vfcvt_f_x_v_f16m8_m(mask, iv, vl);
+        return __riscv_vfsgnj_vv_f16m8_mu(mask, x, rounded, x, vl);
 #endif
     }
 #else  // __riscv_zvfh
