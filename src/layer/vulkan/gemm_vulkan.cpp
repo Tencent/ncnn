@@ -11,6 +11,227 @@
 
 namespace ncnn {
 
+// Preserve CM order. Keep three low exponent bits per BF16 and factor
+// out the common window in groups of eight adjacent weights.
+static int compress_bf16_cm_weights(Mat& packed, int N, int K, uint32_t& page_shift, const Option& opt)
+{
+    if (packed.empty() || packed.total() > INT_MAX)
+        return -100;
+
+    Mat bf16;
+    cast_float32_to_bfloat16(packed, bf16, opt);
+    if (bf16.empty())
+        return -100;
+
+    packed.release();
+    unsigned short* src = bf16;
+    const int count = (int)bf16.total();
+    const int rows = count / 8;
+    const int group_shift = 17; // 1M weights per independent dictionary group
+    const int group_rows = 1 << group_shift;
+    const int groups = (rows - 1) / group_rows + 1;
+    Mat histograms(256, groups);
+    if (histograms.empty())
+        return -100;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int g = 0; g < groups; g++)
+    {
+        const int start = g * group_rows * 8;
+        const int end = start + std::min(group_rows * 8, count - start);
+
+        // Keep separate counters for the eight positions in a ZIP row.
+        // Repeated exponents can then update independent bins.
+        int bins[8][256] = {};
+        for (int i = start; i < end; i += 8)
+        {
+            for (int j = 0; j < 8; j++)
+                bins[j][(src[i + j] >> 7) & 255]++;
+        }
+
+        int* h = histograms.row<int>(g);
+        for (int i = 0; i < 256; i++)
+        {
+            int sum = 0;
+            for (int j = 0; j < 8; j++)
+                sum += bins[j][i];
+            h[i] = sum;
+        }
+    }
+
+    // Maximize coverage of eight consecutive exponents on the real matrix.
+    // CM padding is encoded too, but must not influence the window.
+    int* hist = histograms.row<int>(0);
+    for (int g = 1; g < groups; g++)
+    {
+        const int* h = histograms.row<int>(g);
+        for (int i = 0; i < 256; i++)
+            hist[i] += h[i];
+    }
+
+    hist[0] -= count - N * K;
+    int first = 0;
+    int best = 0;
+    for (int i = 0; i <= 248; i++)
+    {
+        int hits = 0;
+        for (int j = 0; j < 8; j++)
+            hits += hist[i + j];
+
+        if (hits > best)
+        {
+            first = i;
+            best = hits;
+        }
+    }
+
+    // Group neighbouring exponents by their distance from the window.
+    // Clamp the first partial group so adding the base cannot carry
+    // across the two halves of a packed word.
+    unsigned int base_exponents[256];
+    for (unsigned int e = 0; e < 256; e++)
+        base_exponents[e] = e - std::min(e, (e - first) & 7u);
+
+    const unsigned int common_base = first * 0x00800080u;
+    const uint64_t common_key = first * 0x0101010101010101ULL;
+
+    // Keep space for the next 32 rows even if every key is new.
+    const int block_rows = 32;
+    std::vector<uint32_t> page_shifts(groups);
+    std::vector<std::vector<uint64_t> > tables(groups);
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int g = 0; g < groups; g++)
+    {
+        const int start = g * group_rows;
+        const int end = std::min(start + group_rows, rows);
+        std::vector<uint64_t>& table = tables[g];
+        unsigned short slots[512] = {};
+        unsigned int base = 0;
+        uint32_t shift = group_shift;
+        unsigned int common_index = 256;
+        for (int i = start; i < end; i++)
+        {
+            if (i % block_rows == 0 && table.size() - base > 256 - block_rows)
+            {
+                memset(slots, 0, sizeof(slots));
+                base = (unsigned int)table.size();
+                common_index = 256;
+                // Each new table must start on a page boundary.
+                while (i & ((1 << shift) - 1))
+                    shift--;
+            }
+
+#if __BIG_ENDIAN__
+            // The first weight in a pair occupies the low half of its word.
+            for (int j = 0; j < 8; j += 2)
+                std::swap(src[i * 8 + j], src[i * 8 + j + 1]);
+#endif
+            // Subtract the common base from two BF16 values at once.
+            // A borrow into the high half also fails the low half's range check.
+            unsigned int weights[4];
+            memcpy(weights, src + i * 8, sizeof(weights));
+            unsigned int pairs[4];
+            for (int j = 0; j < 4; j++)
+                pairs[j] = weights[j] - common_base;
+
+            // Reuse the dictionary index when all eight differences fit in three bits.
+            unsigned int index = common_index;
+            if (((pairs[0] | pairs[1] | pairs[2] | pairs[3]) & 0x7c007c00u) || common_index == 256)
+            {
+                // Reload the original words only for uncommon rows and new tables.
+                memcpy(pairs, src + i * 8, sizeof(pairs));
+                unsigned int bases[4];
+                for (int j = 0; j < 4; j++)
+                {
+                    const unsigned int v = pairs[j];
+                    bases[j] = base_exponents[(v >> 7) & 255] | (base_exponents[(v >> 23) & 255] << 16);
+                    pairs[j] = v - (bases[j] << 7);
+                }
+                const uint64_t key = (bases[0] | (bases[1] << 8)) | ((uint64_t)(bases[2] | (bases[3] << 8)) << 32);
+
+                // Compare full keys to resolve hash collisions.
+                unsigned int slot = (unsigned int)((key * 0x9e3779b97f4a7c15ULL) >> 55);
+                while (slots[slot] && table[base + slots[slot] - 1] != key)
+                    slot = (slot + 1) & 511;
+                if (!slots[slot])
+                {
+                    table.push_back(key);
+                    slots[slot] = (unsigned short)(table.size() - base);
+                }
+                index = slots[slot] - 1;
+
+                if (key == common_key)
+                    common_index = index;
+            }
+
+            // Use the five free bits per BF16 value for the last pair
+            // and the table index. The last two signs go in the third word.
+            unsigned int row[4];
+            row[0] = pairs[0] | ((pairs[3] & 0x001f001f) << 10);
+            row[1] = pairs[1] | ((pairs[3] & 0x03e003e0) << 5);
+            const unsigned int tail = pairs[2] | ((pairs[3] & 0x80008000u) >> 1);
+            // Put the two index nibbles at bits 2 and 18. The shader
+            // restores the third pair with one byte rotation.
+            row[2] = (tail >> 8) | (tail << 24) | ((index & 0x0fu) << 2) | ((index >> 4) << 18);
+            // Keep the temporary table base in the space freed by packing.
+            // Only the first three words of each row go to the GPU.
+            row[3] = base;
+            memcpy(src + i * 8, row, sizeof(row));
+        }
+        page_shifts[g] = shift;
+    }
+
+    // Use the largest power-of-two page that fits every table boundary.
+    page_shift = group_shift;
+    for (int g = 0; g < groups; g++)
+        page_shift = std::min(page_shift, page_shifts[g]);
+
+    const int pages = (rows - 1) / (1 << page_shift) + 1;
+    const unsigned int data_offset = (1 + pages + 31) / 32 * 32;
+    const unsigned int index_offset = data_offset + rows * 2;
+    unsigned int words = index_offset + rows;
+    std::vector<unsigned int> table_offsets(groups);
+    for (int g = 0; g < groups; g++)
+    {
+        table_offsets[g] = words;
+        words += (unsigned int)tables[g].size() * 2;
+    }
+
+    // Opaque 64-bit elements bypass the automatic fp32 cast in record_upload.
+    const unsigned int aligned_words = (words + 3) / 4 * 4;
+    packed.create(aligned_words / 2, (size_t)8u);
+    if (packed.empty())
+        return -100;
+
+    unsigned int* dst = packed;
+    dst[0] = page_shift;
+    memset(dst + 1 + pages, 0, (data_offset - 1 - pages) * 4);
+    memset(dst + words, 0, (aligned_words - words) * 4);
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int g = 0; g < groups; g++)
+    {
+        const int start = g * group_rows;
+        const int end = std::min(start + group_rows, rows);
+        for (int i = start; i < end; i += 1 << page_shift)
+        {
+            unsigned int base;
+            memcpy(&base, src + i * 8 + 6, sizeof(base));
+            dst[1 + (i >> page_shift)] = table_offsets[g] / 2 + base;
+        }
+
+        for (int i = start; i < end; i++)
+        {
+            memcpy(dst + data_offset + i * 2, src + i * 8, 8);
+            memcpy(dst + index_offset + i, src + i * 8 + 4, 4);
+        }
+
+        memcpy(dst + table_offsets[g], tables[g].data(), tables[g].size() * sizeof(uint64_t));
+    }
+
+    return 0;
+}
+
 // 256 marks a row that cannot be scaled to normal fp16
 static void compute_bf16_scales(const Mat& data, Mat& scales, int rows, int K, int trans, const Option& opt)
 {
@@ -174,6 +395,7 @@ Gemm_vulkan::Gemm_vulkan()
 
     pipeline_gemm = 0;
     pipeline_gemm_pack4 = 0;
+    pipeline_gemm_zip_reuse = 0;
 #if NCNN_WEIGHT_QUANT
     pipeline_gemm_wq = 0;
     pipeline_gemm_wq_cm = 0;
@@ -967,6 +1189,31 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
         specializations[18 + 7].u32 = UNROLL_WG_M;
         specializations[18 + 8].u32 = UNROLL_WG_N;
 
+        int shader_type = LayerShaderType::gemm_cm;
+        bool use_zip_reuse_variant = false;
+        if (use_qcom_cooperative_matrix)
+        {
+            shader_type = LayerShaderType::gemm_cm_qcom;
+            specializations.resize(28);
+            specializations[27].u32 = opt_cm.use_fp16_arithmetic ? coopmat_N / 2 : coopmat_N;
+        }
+        else if (constantB && use_bf16_cooperative_matrix && opt.use_bf16_weight_compression)
+        {
+            uint32_t B_page_shift;
+            int ret = compress_bf16_cm_weights(B_data_packed, N, K, B_page_shift, opt);
+            if (ret != 0)
+                return ret;
+
+            shader_type = LayerShaderType::gemm_cm_zip;
+            specializations.resize(29);
+            specializations[27].u32 = B_page_shift;
+            specializations[28].i = constantM > coopmat_M * UNROLL_SG_M * UNROLL_WG_M;
+
+            // Short K has no ZIP index prefetch loop.
+            const int kk = (K + coopmat_K - 1) / coopmat_K;
+            use_zip_reuse_variant = !constantM && kk >= UNROLL_SG_K * 2;
+        }
+
         // specialize dynamic output packing to avoid adreno store layout branches
         const bool use_output_pack_variants = vkdev->info.vendor_id() == 0x5143 && specializations[17].i == 0;
         if (use_output_pack_variants)
@@ -975,14 +1222,9 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
         pipeline_gemm = new Pipeline(vkdev);
         pipeline_gemm->set_subgroup_size(coopmat_subgroup_size);
         pipeline_gemm->set_local_size_xyz(coopmat_subgroup_size * UNROLL_WG_M * UNROLL_WG_N, 1, 1);
-        if (use_qcom_cooperative_matrix)
-        {
-            specializations.resize(28);
-            specializations[27].u32 = opt_cm.use_fp16_arithmetic ? coopmat_N / 2 : coopmat_N;
-            pipeline_gemm->create(LayerShaderType::gemm_cm_qcom, opt_cm, specializations);
-        }
-        else
-            pipeline_gemm->create(LayerShaderType::gemm_cm, opt_cm, specializations);
+        int ret = pipeline_gemm->create(shader_type, opt_cm, specializations);
+        if (ret != 0)
+            return ret;
 
         if (use_output_pack_variants)
         {
@@ -991,10 +1233,18 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
             pipeline_gemm_pack4 = new Pipeline(vkdev);
             pipeline_gemm_pack4->set_subgroup_size(coopmat_subgroup_size);
             pipeline_gemm_pack4->set_local_size_xyz(coopmat_subgroup_size * UNROLL_WG_M * UNROLL_WG_N, 1, 1);
-            if (use_qcom_cooperative_matrix)
-                pipeline_gemm_pack4->create(LayerShaderType::gemm_cm_qcom, opt_cm, specializations);
-            else
-                pipeline_gemm_pack4->create(LayerShaderType::gemm_cm, opt_cm, specializations);
+            pipeline_gemm_pack4->create(shader_type, opt_cm, specializations);
+        }
+        else if (use_zip_reuse_variant)
+        {
+            // Multiple M workgroups reuse the same compressed B indices.
+            specializations[28].i = 1;
+            pipeline_gemm_zip_reuse = new Pipeline(vkdev);
+            pipeline_gemm_zip_reuse->set_subgroup_size(coopmat_subgroup_size);
+            pipeline_gemm_zip_reuse->set_local_size_xyz(coopmat_subgroup_size * UNROLL_WG_M * UNROLL_WG_N, 1, 1);
+            ret = pipeline_gemm_zip_reuse->create(shader_type, opt_cm, specializations);
+            if (ret != 0)
+                return ret;
         }
     }
     else if (opt.use_shader_local_memory)
@@ -1127,6 +1377,9 @@ int Gemm_vulkan::destroy_pipeline(const Option& /*opt*/)
 
     delete pipeline_gemm_pack4;
     pipeline_gemm_pack4 = 0;
+
+    delete pipeline_gemm_zip_reuse;
+    pipeline_gemm_zip_reuse = 0;
 
 #if NCNN_WEIGHT_QUANT
     delete pipeline_gemm_wq;
@@ -1510,6 +1763,8 @@ int Gemm_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkM
         dispatcher.c = 1;
 
         const Pipeline* pipeline = out_elempack == 4 && pipeline_gemm_pack4 ? pipeline_gemm_pack4 : pipeline_gemm;
+        if (blocks_x > 1 && pipeline_gemm_zip_reuse)
+            pipeline = pipeline_gemm_zip_reuse;
         cmd.record_pipeline(pipeline, bindings, constants, dispatcher);
     }
     else

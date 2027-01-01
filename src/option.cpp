@@ -77,7 +77,7 @@ Option::Option()
 
     use_int16_packed = true;
     use_int16_storage = true;
-    use_reserved_11 = false;
+    use_bf16_weight_compression = false;
 }
 
 } // namespace ncnn
