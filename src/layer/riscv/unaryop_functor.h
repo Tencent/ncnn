@@ -96,13 +96,7 @@ struct unary_op_rsqrt
 #if __riscv_vector
     NCNN_FORCEINLINE vfloat32m8_t operator()(const vfloat32m8_t& x, const size_t& vl) const
     {
-#if __riscv_xtheadvector
         vfloat32m8_t _reciprocal = __riscv_vfrdiv_vf_f32m8(__riscv_vfsqrt_v_f32m8(x, vl), 1.f, vl);
-#else
-        vfloat32m8_t _reciprocal = __riscv_vfrsqrt7_v_f32m8(x, vl);
-        _reciprocal = __riscv_vfmul_vv_f32m8(__riscv_vfrsub_vf_f32m8(__riscv_vfmul_vv_f32m8(__riscv_vfmul_vf_f32m8(x, 0.5f, vl), __riscv_vfmul_vv_f32m8(_reciprocal, _reciprocal, vl), vl), 1.5f, vl), _reciprocal, vl);
-        // _reciprocal = __riscv_vfmul_vv_f32m8(__riscv_vfrsub_vf_f32m8(__riscv_vfmul_vv_f32m8(__riscv_vfmul_vf_f32m8(x, 0.5f, vl), __riscv_vfmul_vv_f32m8(_reciprocal, _reciprocal, vl), vl), 1.5f, vl), _reciprocal, vl);
-#endif
         return _reciprocal;
     }
 #else  // __riscv_vector
@@ -298,13 +292,7 @@ struct unary_op_reciprocal
 #if __riscv_vector
     NCNN_FORCEINLINE vfloat32m8_t operator()(const vfloat32m8_t& x, const size_t& vl) const
     {
-#if __riscv_xtheadvector
         vfloat32m8_t _reciprocal = __riscv_vfrdiv_vf_f32m8(x, 1.f, vl);
-#else
-        vfloat32m8_t _reciprocal = __riscv_vfrec7_v_f32m8(x, vl);
-        _reciprocal = __riscv_vfmul_vv_f32m8(__riscv_vfrsub_vf_f32m8(__riscv_vfmul_vv_f32m8(x, _reciprocal, vl), 2.f, vl), _reciprocal, vl);
-        // _reciprocal = __riscv_vfmul_vv_f32m8(__riscv_vfrsub_vf_f32m8(__riscv_vfmul_vv_f32m8(x, _reciprocal, vl), 2.f, vl), _reciprocal, vl);
-#endif
         return _reciprocal;
     }
 #else  // __riscv_vector
