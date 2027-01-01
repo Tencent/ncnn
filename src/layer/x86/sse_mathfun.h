@@ -1332,9 +1332,17 @@ static NCNN_FORCEINLINE __m128 floor_divide_ps(const __m128& x, const __m128& y)
 
 static NCNN_FORCEINLINE __m128 remainder_ps(const __m128& x, const __m128& y)
 {
-    __m128 q = _mm_div_ps(x, y);
-    __m128 rq = round_ps(q);
-    return _mm_sub_ps(x, _mm_mul_ps(rq, y));
+    __m128 q = _mm_mul_ps(x, _mm_rcp_nr_ps(y));
+#if __SSE4_1__
+    q = round_ps(q);
+#else
+    q = _mm_cvtepi32_ps(_mm_cvtps_epi32(q));
+#endif
+    __m128 r = _mm_comp_fnmadd_ps(q, y, x);
+    // add y only when the nonzero remainder has the opposite sign
+    __m128 sign_y = _mm_and_ps(y, *(__m128*)_ps_sign_mask);
+    __m128 mask = _mm_cmplt_ps(_mm_xor_ps(r, sign_y), _mm_setzero_ps());
+    return _mm_add_ps(r, _mm_and_ps(mask, y));
 }
 
 #endif // SSE_MATHFUN_H

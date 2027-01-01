@@ -779,9 +779,11 @@ static NCNN_FORCEINLINE __m128 floor_divide_ps(__m128 a, __m128 b)
 
 static NCNN_FORCEINLINE __m128 remainder_ps(__m128 a, __m128 b)
 {
-    __m128 q = __lsx_vfdiv_s(a, b);
-    __m128 rq = round_ps(q);
-    return __lsx_vfsub_s(a, __lsx_vfmul_s(rq, b));
+    __m128 q = round_ps(__lsx_vfdiv_s(a, b));
+    __m128 r = __lsx_vfmadd_s(-q, b, a);
+    __m128i sign_b = __lsx_vand_v((__m128i)b, __lsx_vreplgr2vr_w((int)0x80000000));
+    __m128i mask = __lsx_vfcmp_clt_s((__m128)__lsx_vxor_v((__m128i)r, sign_b), __lsx_vreplfr2vr_s(0.f));
+    return __lsx_vfadd_s(r, (__m128)__lsx_vand_v(mask, (__m128i)b));
 }
 
 #endif // LSX_MATHFUN_H

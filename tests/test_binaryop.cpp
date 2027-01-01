@@ -419,6 +419,35 @@ static int test_binaryop_packing_tails()
     return 0;
 }
 
+static int test_binaryop_remainder()
+{
+    // cover 16, 8 and 4 lane loops and the scalar tail
+    ncnn::Mat a(29, 3);
+    ncnn::Mat b(29, 3);
+    const float x[] = {2.f, -2.f, 5.f, -5.f, 5.f, -5.f, -6.f, 6.f};
+    const float y[] = {2.f, -2.f, 3.f, 3.f, -3.f, -3.f, 3.f, -3.f};
+    for (int i = 0; i < a.w * a.h; i++)
+    {
+        a[i] = x[i % 8];
+        b[i] = y[i % 8];
+    }
+
+    for (op_type = 17; op_type <= 18; op_type++)
+    {
+        int ret = test_binaryop(a, b)
+                  || test_binaryop(a, b.row_range(0, 1))
+                  || test_binaryop(a, 2.f)
+                  || test_binaryop(a, -2.f);
+        if (ret != 0)
+            return ret;
+    }
+
+    // a nonzero remainder may round to the divisor
+    op_type = 17;
+    a.fill(-0.0001f);
+    return test_binaryop(a, 4096.f);
+}
+
 int main()
 {
     SRAND(7767517);
@@ -445,5 +474,5 @@ int main()
 #if NCNN_VALIDATION
            || test_binaryop_load_param()
 #endif // NCNN_VALIDATION
-           ;
+           || test_binaryop_remainder();
 }

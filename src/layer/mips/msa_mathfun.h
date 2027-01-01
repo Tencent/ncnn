@@ -769,9 +769,11 @@ static NCNN_FORCEINLINE v4f32 floor_divide_ps(v4f32 a, v4f32 b)
 
 static NCNN_FORCEINLINE v4f32 remainder_ps(v4f32 a, v4f32 b)
 {
-    v4f32 q = __msa_fdiv_w(a, b);
-    v4f32 rq = round_ps(q);
-    return __msa_fsub_w(a, __msa_fmul_w(rq, b));
+    v4f32 q = __msa_frint_w(__msa_fdiv_w(a, b));
+    v4f32 r = __ncnn_msa_fmsub_w(a, q, b);
+    v16u8 sign_b = __msa_and_v((v16u8)b, (v16u8)__msa_fill_w((int)0x80000000));
+    v4i32 mask = __msa_fclt_w((v4f32)__msa_xor_v((v16u8)r, sign_b), (v4f32)__msa_fill_w(0));
+    return __msa_fadd_w(r, (v4f32)__msa_and_v((v16u8)mask, (v16u8)b));
 }
 
 #endif // MSA_MATHFUN_H
