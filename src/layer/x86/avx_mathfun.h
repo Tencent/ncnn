@@ -389,6 +389,55 @@ static NCNN_FORCEINLINE __m256 erf256_ps(const __m256& a)
     return r;
 }
 
+_PS256_CONST(erfc_c0, -6.717941165e-01f);
+_PS256_CONST(erfc_c1, 6.726428866e-01f);
+_PS256_CONST(erfc_c2, 4.734689742e-02f);
+_PS256_CONST(erfc_c3, -4.687999934e-02f);
+_PS256_CONST(erfc_c4, -9.937671944e-03f);
+_PS256_CONST(erfc_c5, 8.607319556e-03f);
+_PS256_CONST(erfc_c6, 2.031952841e-03f);
+_PS256_CONST(erfc_c7, -1.329897554e-03f);
+
+static NCNN_FORCEINLINE __m256 erfc256_ps(const __m256& a)
+{
+    __m256 t = _mm256_and_ps(a, *(__m256*)_ps256_inv_sign_mask);
+    __m256 s = _mm256_mul_ps(a, a);
+
+    __m256 mask = _mm256_cmp_ps(t, *(__m256*)_ps256_erf_threshold, _CMP_GT_OQ);
+
+    // erfc(t) = u * exp(P(2u - 1) - t * t) with u = 1 / (1 + t / 2) and P from the erfc_c* coefficients,
+    // fitted for t in [0.93, 10], accurate in the tail where 1 - erf(t) cancels
+    __m256 u = _mm256_div_ps(*(__m256*)_ps256_1, _mm256_comp_fmadd_ps(t, *(__m256*)_ps256_0p5, *(__m256*)_ps256_1));
+    __m256 w = _mm256_sub_ps(_mm256_add_ps(u, u), *(__m256*)_ps256_1);
+
+    __m256 r_large = *(__m256*)_ps256_erfc_c7;
+    r_large = _mm256_comp_fmadd_ps(r_large, w, *(__m256*)_ps256_erfc_c6);
+    r_large = _mm256_comp_fmadd_ps(r_large, w, *(__m256*)_ps256_erfc_c5);
+    r_large = _mm256_comp_fmadd_ps(r_large, w, *(__m256*)_ps256_erfc_c4);
+    r_large = _mm256_comp_fmadd_ps(r_large, w, *(__m256*)_ps256_erfc_c3);
+    r_large = _mm256_comp_fmadd_ps(r_large, w, *(__m256*)_ps256_erfc_c2);
+    r_large = _mm256_comp_fmadd_ps(r_large, w, *(__m256*)_ps256_erfc_c1);
+    r_large = _mm256_comp_fmadd_ps(r_large, w, *(__m256*)_ps256_erfc_c0);
+    r_large = _mm256_comp_fnmadd_ps(t, t, r_large);
+    r_large = _mm256_mul_ps(u, exp256_ps(r_large));
+
+    // erfc(a) = 2 - erfc(-a) for a < 0
+    __m256 negative_mask = _mm256_cmp_ps(a, _mm256_setzero_ps(), _CMP_LT_OQ);
+    r_large = _mm256_or_ps(_mm256_and_ps(negative_mask, _mm256_sub_ps(_mm256_set1_ps(2.f), r_large)), _mm256_andnot_ps(negative_mask, r_large));
+
+    __m256 r_small = *(__m256*)_ps256_erf_p0;
+    r_small = _mm256_comp_fmadd_ps(r_small, s, *(__m256*)_ps256_erf_p1);
+    r_small = _mm256_comp_fmadd_ps(r_small, s, *(__m256*)_ps256_erf_p2);
+    r_small = _mm256_comp_fmadd_ps(r_small, s, *(__m256*)_ps256_erf_p3);
+    r_small = _mm256_comp_fmadd_ps(r_small, s, *(__m256*)_ps256_erf_p4);
+    r_small = _mm256_comp_fmadd_ps(r_small, s, *(__m256*)_ps256_erf_p5);
+    r_small = _mm256_comp_fmadd_ps(r_small, a, a);
+    r_small = _mm256_sub_ps(*(__m256*)_ps256_1, r_small);
+
+    __m256 r = _mm256_or_ps(_mm256_and_ps(mask, r_large), _mm256_andnot_ps(mask, r_small));
+    return r;
+}
+
 _PS256_CONST(minus_cephes_DP1, -0.78515625f);
 _PS256_CONST(minus_cephes_DP2, -2.4187564849853515625e-4f);
 _PS256_CONST(minus_cephes_DP3, -3.77489497744594108e-8f);

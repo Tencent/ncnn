@@ -265,6 +265,55 @@ static NCNN_FORCEINLINE __m512 erf512_ps(const __m512& a)
     return r;
 }
 
+_PS512_CONST(erfc_c0, -6.717941165e-01f);
+_PS512_CONST(erfc_c1, 6.726428866e-01f);
+_PS512_CONST(erfc_c2, 4.734689742e-02f);
+_PS512_CONST(erfc_c3, -4.687999934e-02f);
+_PS512_CONST(erfc_c4, -9.937671944e-03f);
+_PS512_CONST(erfc_c5, 8.607319556e-03f);
+_PS512_CONST(erfc_c6, 2.031952841e-03f);
+_PS512_CONST(erfc_c7, -1.329897554e-03f);
+
+static NCNN_FORCEINLINE __m512 erfc512_ps(const __m512& a)
+{
+    __m512 t = _mm512_castsi512_ps(_mm512_and_epi32(_mm512_castps_si512(a), _mm512_set1_epi32(0x7fffffff)));
+    __m512 s = _mm512_mul_ps(a, a);
+
+    __mmask16 mask = _mm512_cmp_ps_mask(t, *(__m512*)_ps512_erf_threshold, _CMP_GT_OQ);
+
+    // erfc(t) = u * exp(P(2u - 1) - t * t) with u = 1 / (1 + t / 2) and P from the erfc_c* coefficients,
+    // fitted for t in [0.93, 10], accurate in the tail where 1 - erf(t) cancels
+    __m512 u = _mm512_div_ps(*(__m512*)_ps512_1, _mm512_fmadd_ps(t, *(__m512*)_ps512_0p5, *(__m512*)_ps512_1));
+    __m512 w = _mm512_sub_ps(_mm512_add_ps(u, u), *(__m512*)_ps512_1);
+
+    __m512 r_large = *(__m512*)_ps512_erfc_c7;
+    r_large = _mm512_fmadd_ps(r_large, w, *(__m512*)_ps512_erfc_c6);
+    r_large = _mm512_fmadd_ps(r_large, w, *(__m512*)_ps512_erfc_c5);
+    r_large = _mm512_fmadd_ps(r_large, w, *(__m512*)_ps512_erfc_c4);
+    r_large = _mm512_fmadd_ps(r_large, w, *(__m512*)_ps512_erfc_c3);
+    r_large = _mm512_fmadd_ps(r_large, w, *(__m512*)_ps512_erfc_c2);
+    r_large = _mm512_fmadd_ps(r_large, w, *(__m512*)_ps512_erfc_c1);
+    r_large = _mm512_fmadd_ps(r_large, w, *(__m512*)_ps512_erfc_c0);
+    r_large = _mm512_fnmadd_ps(t, t, r_large);
+    r_large = _mm512_mul_ps(u, exp512_ps(r_large));
+
+    // erfc(a) = 2 - erfc(-a) for a < 0
+    __mmask16 negative_mask = _mm512_cmp_ps_mask(a, _mm512_setzero_ps(), _CMP_LT_OQ);
+    r_large = _mm512_mask_sub_ps(r_large, negative_mask, _mm512_set1_ps(2.f), r_large);
+
+    __m512 r_small = *(__m512*)_ps512_erf_p0;
+    r_small = _mm512_fmadd_ps(r_small, s, *(__m512*)_ps512_erf_p1);
+    r_small = _mm512_fmadd_ps(r_small, s, *(__m512*)_ps512_erf_p2);
+    r_small = _mm512_fmadd_ps(r_small, s, *(__m512*)_ps512_erf_p3);
+    r_small = _mm512_fmadd_ps(r_small, s, *(__m512*)_ps512_erf_p4);
+    r_small = _mm512_fmadd_ps(r_small, s, *(__m512*)_ps512_erf_p5);
+    r_small = _mm512_fmadd_ps(r_small, a, a);
+    r_small = _mm512_sub_ps(*(__m512*)_ps512_1, r_small);
+
+    __m512 r = _mm512_mask_mov_ps(r_small, mask, r_large);
+    return r;
+}
+
 _PS512_CONST(minus_cephes_DP1, -0.78515625f);
 _PS512_CONST(minus_cephes_DP2, -2.4187564849853515625e-4f);
 _PS512_CONST(minus_cephes_DP3, -3.77489497744594108e-8f);

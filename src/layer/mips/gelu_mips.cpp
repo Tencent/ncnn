@@ -73,17 +73,15 @@ int GELU_mips::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
         else
         {
             v4f32 _half = (v4f32)__msa_fill_w_f32(0.5f);
-            v4f32 _one = (v4f32)__msa_fill_w_f32(1.f);
-            v4f32 _inv_sqrt2 = (v4f32)__msa_fill_w_f32(0.70710678f);
+            v4f32 _neg_inv_sqrt2 = (v4f32)__msa_fill_w_f32(-0.70710678f);
             for (; i + 3 < size; i += 4)
             {
                 __builtin_prefetch(ptr + 16);
                 v4f32 _p = (v4f32)__msa_ld_w(ptr, 0);
 
-                v4f32 _blob = __msa_fmul_w(_inv_sqrt2, _p);
-                _blob = erf_ps(_blob);
-                _blob = __msa_fadd_w(_one, _blob);
-                _blob = __msa_fmul_w(_half, __msa_fmul_w(_blob, _p));
+                v4f32 _blob = __msa_fmul_w(_neg_inv_sqrt2, _p);
+                _blob = erfc_ps(_blob);
+                _blob = __msa_fmul_w(__msa_fmul_w(_half, _p), _blob);
                 __msa_st_w((v4i32)_blob, ptr, 0);
 
                 ptr += 4;
@@ -98,7 +96,7 @@ int GELU_mips::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             }
             else
             {
-                *ptr = 0.5f * *ptr * (1.0f + erff(0.70710678f * *ptr));
+                *ptr = 0.5f * *ptr * erfcf(-0.70710678f * *ptr);
             }
 
             ptr++;
@@ -171,32 +169,28 @@ int GELU_mips::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) co
         else
         {
             v4f32 _half = (v4f32)__msa_fill_w_f32(0.5f);
-            v4f32 _one = (v4f32)__msa_fill_w_f32(1.f);
-            v4f32 _inv_sqrt2 = (v4f32)__msa_fill_w_f32(0.70710678f);
+            v4f32 _neg_inv_sqrt2 = (v4f32)__msa_fill_w_f32(-0.70710678f);
             v8i16 _zero = __msa_fill_h(0);
             for (; i + 7 < size; i += 8)
             {
                 v8i16 _p01 = __msa_ld_h(ptr, 0);
                 v4f32 _p0 = (v4f32)__msa_ilvr_h(_p01, _zero);
                 v4f32 _p1 = (v4f32)__msa_ilvl_h(_p01, _zero);
-                v4f32 _blob0 = __msa_fmul_w(_inv_sqrt2, _p0);
-                v4f32 _blob1 = __msa_fmul_w(_inv_sqrt2, _p1);
-                _blob0 = erf_ps(_blob0);
-                _blob1 = erf_ps(_blob1);
-                _blob0 = __msa_fadd_w(_one, _blob0);
-                _blob1 = __msa_fadd_w(_one, _blob1);
-                _blob0 = __msa_fmul_w(_half, __msa_fmul_w(_blob0, _p0));
-                _blob1 = __msa_fmul_w(_half, __msa_fmul_w(_blob1, _p1));
+                v4f32 _blob0 = __msa_fmul_w(_neg_inv_sqrt2, _p0);
+                v4f32 _blob1 = __msa_fmul_w(_neg_inv_sqrt2, _p1);
+                _blob0 = erfc_ps(_blob0);
+                _blob1 = erfc_ps(_blob1);
+                _blob0 = __msa_fmul_w(__msa_fmul_w(_half, _p0), _blob0);
+                _blob1 = __msa_fmul_w(__msa_fmul_w(_half, _p1), _blob1);
                 __msa_st_w(float2bfloat_msa(_blob0, _blob1), ptr, 0);
                 ptr += 8;
             }
             for (; i + 3 < size; i += 4)
             {
                 v4f32 _p = bfloat2float_msa(ptr);
-                v4f32 _blob = __msa_fmul_w(_inv_sqrt2, _p);
-                _blob = erf_ps(_blob);
-                _blob = __msa_fadd_w(_one, _blob);
-                _blob = __msa_fmul_w(_half, __msa_fmul_w(_blob, _p));
+                v4f32 _blob = __msa_fmul_w(_neg_inv_sqrt2, _p);
+                _blob = erfc_ps(_blob);
+                _blob = __msa_fmul_w(__msa_fmul_w(_half, _p), _blob);
                 *(int64_t*)ptr = __msa_copy_s_d((v2i64)float2bfloat_msa(_blob), 0);
                 ptr += 4;
             }
@@ -211,7 +205,7 @@ int GELU_mips::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) co
             }
             else
             {
-                v = 0.5f * v * (1.0f + erff(0.70710678f * v));
+                v = 0.5f * v * erfcf(-0.70710678f * v);
             }
             *ptr = float32_to_bfloat16(v);
             ptr++;

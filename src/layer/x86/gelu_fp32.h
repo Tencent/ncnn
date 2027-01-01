@@ -71,15 +71,13 @@ static void gelu_fp32(Mat& bottom_top_blob, int fast_gelu, const Option& opt)
         else
         {
             __m512 _half512 = _mm512_set1_ps(0.5f);
-            __m512 _one512 = _mm512_set1_ps(1.f);
-            __m512 _inv_sqrt2_512 = _mm512_set1_ps(0.70710678f);
+            __m512 _neg_inv_sqrt2_512 = _mm512_set1_ps(-0.70710678f);
             for (; i + 15 < size; i += 16)
             {
                 __m512 _pLoad = _mm512_loadu_ps(ptr);
 
-                __m512 _erf = erf512_ps(_mm512_mul_ps(_pLoad, _inv_sqrt2_512));
-                __m512 _blob = _mm512_add_ps(_one512, _erf);
-                _blob = _mm512_mul_ps(_half512, _mm512_mul_ps(_blob, _pLoad));
+                __m512 _blob = erfc512_ps(_mm512_mul_ps(_pLoad, _neg_inv_sqrt2_512));
+                _blob = _mm512_mul_ps(_mm512_mul_ps(_half512, _pLoad), _blob);
 
                 _mm512_storeu_ps(ptr, _blob);
 
@@ -116,15 +114,13 @@ static void gelu_fp32(Mat& bottom_top_blob, int fast_gelu, const Option& opt)
         else
         {
             __m256 _half256 = _mm256_set1_ps(0.5f);
-            __m256 _one256 = _mm256_set1_ps(1.f);
-            __m256 _inv_sqrt2_256 = _mm256_set1_ps(0.70710678f);
+            __m256 _neg_inv_sqrt2_256 = _mm256_set1_ps(-0.70710678f);
             for (; i + 7 < size; i += 8)
             {
                 __m256 _pLoad = _mm256_loadu_ps(ptr);
 
-                __m256 _erf = erf256_ps(_mm256_mul_ps(_pLoad, _inv_sqrt2_256));
-                __m256 _blob = _mm256_add_ps(_one256, _erf);
-                _blob = _mm256_mul_ps(_half256, _mm256_mul_ps(_blob, _pLoad));
+                __m256 _blob = erfc256_ps(_mm256_mul_ps(_pLoad, _neg_inv_sqrt2_256));
+                _blob = _mm256_mul_ps(_mm256_mul_ps(_half256, _pLoad), _blob);
 
                 _mm256_storeu_ps(ptr, _blob);
 
@@ -161,15 +157,13 @@ static void gelu_fp32(Mat& bottom_top_blob, int fast_gelu, const Option& opt)
         else
         {
             __m128 _half128 = _mm_set1_ps(0.5f);
-            __m128 _one128 = _mm_set1_ps(1.f);
-            __m128 _inv_sqrt2_128 = _mm_set1_ps(0.70710678f);
+            __m128 _neg_inv_sqrt2_128 = _mm_set1_ps(-0.70710678f);
             for (; i + 3 < size; i += 4)
             {
                 __m128 _pLoad = _mm_loadu_ps(ptr);
 
-                __m128 _erf = erf_ps(_mm_mul_ps(_pLoad, _inv_sqrt2_128));
-                __m128 _blob = _mm_add_ps(_one128, _erf);
-                _blob = _mm_mul_ps(_half128, _mm_mul_ps(_blob, _pLoad));
+                __m128 _blob = erfc_ps(_mm_mul_ps(_pLoad, _neg_inv_sqrt2_128));
+                _blob = _mm_mul_ps(_mm_mul_ps(_half128, _pLoad), _blob);
 
                 _mm_storeu_ps(ptr, _blob);
 
@@ -190,7 +184,7 @@ static void gelu_fp32(Mat& bottom_top_blob, int fast_gelu, const Option& opt)
         {
             for (; i < size; i++)
             {
-                *ptr = 0.5f * *ptr * (1.0f + erff(0.70710678f * *ptr));
+                *ptr = 0.5f * *ptr * erfcf(-0.70710678f * *ptr);
 
                 ptr++;
             }

@@ -379,6 +379,55 @@ static NCNN_FORCEINLINE v4sf erf_ps(const v4sf& a)
     return r;
 }
 
+_PS_CONST(erfc_c0, -6.717941165e-01f);
+_PS_CONST(erfc_c1, 6.726428866e-01f);
+_PS_CONST(erfc_c2, 4.734689742e-02f);
+_PS_CONST(erfc_c3, -4.687999934e-02f);
+_PS_CONST(erfc_c4, -9.937671944e-03f);
+_PS_CONST(erfc_c5, 8.607319556e-03f);
+_PS_CONST(erfc_c6, 2.031952841e-03f);
+_PS_CONST(erfc_c7, -1.329897554e-03f);
+
+static NCNN_FORCEINLINE v4sf erfc_ps(const v4sf& a)
+{
+    v4sf t = _mm_and_ps(a, *(v4sf*)_ps_inv_sign_mask);
+    v4sf s = _mm_mul_ps(a, a);
+
+    v4sf mask = _mm_cmpgt_ps(t, *(v4sf*)_ps_erf_threshold);
+
+    // erfc(t) = u * exp(P(2u - 1) - t * t) with u = 1 / (1 + t / 2) and P from the erfc_c* coefficients,
+    // fitted for t in [0.93, 10], accurate in the tail where 1 - erf(t) cancels
+    v4sf u = _mm_div_ps(*(v4sf*)_ps_1, _mm_comp_fmadd_ps(t, *(v4sf*)_ps_0p5, *(v4sf*)_ps_1));
+    v4sf w = _mm_sub_ps(_mm_add_ps(u, u), *(v4sf*)_ps_1);
+
+    v4sf r_large = *(v4sf*)_ps_erfc_c7;
+    r_large = _mm_comp_fmadd_ps(r_large, w, *(v4sf*)_ps_erfc_c6);
+    r_large = _mm_comp_fmadd_ps(r_large, w, *(v4sf*)_ps_erfc_c5);
+    r_large = _mm_comp_fmadd_ps(r_large, w, *(v4sf*)_ps_erfc_c4);
+    r_large = _mm_comp_fmadd_ps(r_large, w, *(v4sf*)_ps_erfc_c3);
+    r_large = _mm_comp_fmadd_ps(r_large, w, *(v4sf*)_ps_erfc_c2);
+    r_large = _mm_comp_fmadd_ps(r_large, w, *(v4sf*)_ps_erfc_c1);
+    r_large = _mm_comp_fmadd_ps(r_large, w, *(v4sf*)_ps_erfc_c0);
+    r_large = _mm_comp_fnmadd_ps(t, t, r_large);
+    r_large = _mm_mul_ps(u, exp_ps(r_large));
+
+    // erfc(a) = 2 - erfc(-a) for a < 0
+    v4sf negative_mask = _mm_cmplt_ps(a, _mm_setzero_ps());
+    r_large = _mm_or_ps(_mm_and_ps(negative_mask, _mm_sub_ps(_mm_set1_ps(2.f), r_large)), _mm_andnot_ps(negative_mask, r_large));
+
+    v4sf r_small = *(v4sf*)_ps_erf_p0;
+    r_small = _mm_comp_fmadd_ps(r_small, s, *(v4sf*)_ps_erf_p1);
+    r_small = _mm_comp_fmadd_ps(r_small, s, *(v4sf*)_ps_erf_p2);
+    r_small = _mm_comp_fmadd_ps(r_small, s, *(v4sf*)_ps_erf_p3);
+    r_small = _mm_comp_fmadd_ps(r_small, s, *(v4sf*)_ps_erf_p4);
+    r_small = _mm_comp_fmadd_ps(r_small, s, *(v4sf*)_ps_erf_p5);
+    r_small = _mm_comp_fmadd_ps(r_small, a, a);
+    r_small = _mm_sub_ps(*(v4sf*)_ps_1, r_small);
+
+    v4sf r = _mm_or_ps(_mm_and_ps(mask, r_large), _mm_andnot_ps(mask, r_small));
+    return r;
+}
+
 _PS_CONST(minus_cephes_DP1, -0.78515625f);
 _PS_CONST(minus_cephes_DP2, -2.4187564849853515625e-4f);
 _PS_CONST(minus_cephes_DP3, -3.77489497744594108e-8f);
