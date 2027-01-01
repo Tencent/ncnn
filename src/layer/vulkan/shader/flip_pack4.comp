@@ -1,0 +1,58 @@
+// Copyright 2026 Futz12 <pchar.cn>
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(binding = 0) readonly buffer bottom_blob { sfpvec4 bottom_blob_data[]; };
+layout(binding = 1) writeonly buffer top_blob { sfpvec4 top_blob_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int w;
+    int h;
+    int d;
+    int c;
+    int cstep;
+    int flip_w;
+    int flip_h;
+    int flip_d;
+    int flip_c;
+    int flip_lane;
+} p;
+
+void main()
+{
+    int gx = int(gl_GlobalInvocationID.x);
+    int gy = int(gl_GlobalInvocationID.y);
+    int gz = int(gl_GlobalInvocationID.z);
+
+    if (gx >= p.w || gy >= p.h * p.d || gz >= p.c)
+        return;
+
+    int x = p.flip_w == 1 ? p.w - 1 - gx : gx;
+    int y = gy;
+    int z = 0;
+    if (p.d > 1)
+    {
+        z = gy / p.h;
+        y = gy - z * p.h;
+        if (p.flip_d == 1)
+            z = p.d - 1 - z;
+    }
+    if (p.flip_h == 1)
+        y = p.h - 1 - y;
+    int q = p.flip_c == 1 ? p.c - 1 - gz : gz;
+
+    int v_offset = q * p.cstep + (z * p.h + y) * p.w + x;
+    int gi = gz * p.cstep + gy * p.w + gx;
+
+    if (p.flip_lane == 1)
+    {
+        afpvec4 v = buffer_ld4(bottom_blob_data, v_offset);
+        buffer_st4(top_blob_data, gi, v.wzyx);
+    }
+    else
+    {
+        buffer_cp4(top_blob_data, gi, bottom_blob_data, v_offset);
+    }
+}
