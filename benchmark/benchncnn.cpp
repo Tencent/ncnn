@@ -267,6 +267,11 @@ int main(int argc, char** argv)
     if (argc >= 3)
     {
         num_threads = atoi(argv[2]);
+        if (num_threads < 1)
+        {
+            fprintf(stderr, "num threads must be positive\n");
+            return -1;
+        }
     }
     if (argc >= 4)
     {
