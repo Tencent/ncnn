@@ -16,7 +16,7 @@ namespace ncnn {
 Quantize_riscv::Quantize_riscv()
 {
 #if __riscv_vector
-    support_packing = true;
+    support_packing = cpu_riscv_vlenb() > 0;
 #endif // __riscv_vector
 
 #if NCNN_ZFH
@@ -165,14 +165,15 @@ int Quantize_riscv::forward(const Mat& bottom_blob, Mat& top_blob, const Option&
     const int elempack = bottom_blob.elempack;
 
 #if __riscv_vector
-    const int packn = csrr_vlenb() / 4;
-    const int packn_s8 = csrr_vlenb();
+    const int packn_s8 = cpu_riscv_vlenb();
+    // Prepacked input can reach this layer even when runtime detection disables output packing.
+    const int packn = elempack > 1 ? (int)__riscv_vsetvlmax_e32m1() : 0;
 #endif
     if (dims == 1)
     {
         int out_elempack = 1;
 #if __riscv_vector
-        if (opt.use_packing_layout)
+        if (opt.use_packing_layout && packn_s8 > 0)
         {
             out_elempack = w * elempack % packn_s8 == 0 ? packn_s8 : 1;
         }
@@ -204,7 +205,7 @@ int Quantize_riscv::forward(const Mat& bottom_blob, Mat& top_blob, const Option&
     {
         int out_elempack = 1;
 #if __riscv_vector
-        if (opt.use_packing_layout)
+        if (opt.use_packing_layout && packn_s8 > 0 && elempack == packn)
         {
             out_elempack = h * elempack % packn_s8 == 0 ? packn_s8 : 1;
         }
@@ -264,7 +265,7 @@ int Quantize_riscv::forward(const Mat& bottom_blob, Mat& top_blob, const Option&
     {
         int out_elempack = 1;
 #if __riscv_vector
-        if (opt.use_packing_layout)
+        if (opt.use_packing_layout && packn_s8 > 0 && elempack == packn)
         {
             out_elempack = channels * elempack % packn_s8 == 0 ? packn_s8 : 1;
         }

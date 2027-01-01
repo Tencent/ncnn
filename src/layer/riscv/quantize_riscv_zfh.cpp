@@ -175,7 +175,7 @@ int Quantize_riscv::forward_fp16s(const Mat& bottom_blob, Mat& top_blob, const O
     {
         int out_elempack = 1;
 #if __riscv_vector
-        if (opt.use_packing_layout)
+        if (opt.use_packing_layout && elempack == packn)
         {
             out_elempack = h * elempack % packn_s8 == 0 ? packn_s8 : 1;
         }
@@ -235,7 +235,7 @@ int Quantize_riscv::forward_fp16s(const Mat& bottom_blob, Mat& top_blob, const O
     {
         int out_elempack = 1;
 #if __riscv_vector
-        if (opt.use_packing_layout)
+        if (opt.use_packing_layout && elempack == packn)
         {
             out_elempack = channels * elempack % packn_s8 == 0 ? packn_s8 : 1;
         }
@@ -480,7 +480,7 @@ int Quantize_riscv::forward_fp16sa(const Mat& bottom_blob, Mat& top_blob, const 
     {
         int out_elempack = 1;
 #if __riscv_zvfh
-        if (opt.use_packing_layout)
+        if (opt.use_packing_layout && elempack == packn)
         {
             out_elempack = h * elempack % packn_s8 == 0 ? packn_s8 : 1;
         }
@@ -540,7 +540,7 @@ int Quantize_riscv::forward_fp16sa(const Mat& bottom_blob, Mat& top_blob, const 
     {
         int out_elempack = 1;
 #if __riscv_zvfh
-        if (opt.use_packing_layout)
+        if (opt.use_packing_layout && elempack == packn)
         {
             out_elempack = channels * elempack % packn_s8 == 0 ? packn_s8 : 1;
         }

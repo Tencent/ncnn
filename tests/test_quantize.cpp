@@ -193,5 +193,8 @@ int main()
            || test_quantize_3()
            || test_quantize_0()
            || test_quantize_1()
+#if NCNN_RVV
+           || test_quantize(RandomMat(3, 3, 256), 100.f, 100.f, TEST_LAYER_DISABLE_AUTO_INPUT_PACKING | TEST_LAYER_DISABLE_GPU_TESTING)
+#endif
            || test_quantize_2();
 }
