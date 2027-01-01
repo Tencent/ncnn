@@ -47,6 +47,16 @@ static float grid_sample_unormalize(int w, float coordx, int align_corner)
     return align_corner ? (coordx + 1) / 2.f * (w - 1) : ((coordx + 1) * w - 1) / 2.f;
 }
 
+static int nearest_even(float x)
+{
+    float f = floorf(x);
+    float d = x - f;
+    if (d > 0.5f) return (int)(f + 1.f);
+    if (d < 0.5f) return (int)f;
+    int fi = (int)f;
+    return (fi & 1) ? fi + 1 : fi;
+}
+
 static float border_coord(float x, float border)
 {
     return std::min(border, std::max(x, 0.0f));
@@ -273,8 +283,8 @@ int GridSample::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& 
                         sample_x = compute_coord(sample_x, w, padding_mode, align_corner);
                         sample_y = compute_coord(sample_y, h, padding_mode, align_corner);
 
-                        int x0 = static_cast<int>(floor(sample_x + 0.5f));
-                        int y0 = static_cast<int>(floor(sample_y + 0.5f));
+                        int x0 = nearest_even(sample_x);
+                        int y0 = nearest_even(sample_y);
 
                         float v = get_value_bounded(image, x0, y0);
 
@@ -540,9 +550,9 @@ int GridSample::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& 
                             float sample_y = *offsetptr_y;
                             float sample_z = *offsetptr_z;
 
-                            int x0 = static_cast<int>(floor(sample_x + 0.5f));
-                            int y0 = static_cast<int>(floor(sample_y + 0.5f));
-                            int z0 = static_cast<int>(floor(sample_z + 0.5f));
+                            int x0 = nearest_even(sample_x);
+                            int y0 = nearest_even(sample_y);
+                            int z0 = nearest_even(sample_z);
 
                             float v = get_value_bounded(image, x0, y0, z0);
 
