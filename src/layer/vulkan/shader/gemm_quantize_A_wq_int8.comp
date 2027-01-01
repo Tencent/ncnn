@@ -115,7 +115,7 @@ void main()
 
     const float absmax = maxima[tid - lane];
     const float descale = absmax / 127.f;
-    const float scale = absmax == 0.f ? 1.f : 127.f / absmax;
+    const float scale = absmax <= 3.7322e-37f ? 0.f : 127.f / absmax;
     if (lane == 0)
         A_descales_data[m * ((p.K4 - 1) / block_k4 + 1) + g] = descale;
 

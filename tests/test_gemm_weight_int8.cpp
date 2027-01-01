@@ -597,6 +597,31 @@ static int test_gemm_q4_k_min()
     return test_gemm_weight_int8_reference(904, 0, 0, A, weights, expected);
 }
 
+static int test_gemm_wq_int8_tiny_absmax()
+{
+    ncnn::Mat A(32, 1);
+    A.fill(0.f);
+    A[0] = 2e-37f;
+
+    const float expected[2] = {0.f, 0.f};
+
+    std::vector<ncnn::Mat> w904(3);
+    w904[0].create(16, 4, (size_t)1u);
+    w904[0].fill<unsigned char>(0x77);
+    for (int j = 0; j < 4; j++)
+        w904[0].row<unsigned char>(j)[0] = 0x70;
+    w904[1].create(2, 4);
+    for (int j = 0; j < 4; j++)
+    {
+        w904[1].row(j)[0] = 1e36f;
+        w904[1].row(j)[1] = 0.f;
+    }
+    w904[2].create(2, 4, (size_t)1u);
+    w904[2].fill<signed char>(1);
+
+    return test_gemm_weight_int8_reference(904, 0, 0, A, w904, expected);
+}
+
 static int test_gemm_w4a8_input_scale(int quantize_term, int transA)
 {
     const int block_size = 32 << (quantize_term % 10);
@@ -1367,6 +1392,7 @@ int main()
            || test_gemm_weight_int8_activation(903, 3.f)
            || test_gemm_weight_int8_activation(904, 2.f)
            || test_gemm_q4_k_min()
+           || test_gemm_wq_int8_tiny_absmax()
            || test_gemm_weight_int8_activation(905, 2.f)
            || test_gemm_w4a8_input_scale(430, 0)
            || test_gemm_w4a8_input_scale(431, 1)
