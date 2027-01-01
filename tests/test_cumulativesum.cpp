@@ -85,7 +85,10 @@ static int test_cumulativesum_3d()
            || test_cumulativesum(RandomMat(106, 50, 99), 2)
            || test_cumulativesum(RandomMat(303, 200, 103), -1)
            || test_cumulativesum(RandomMat(303, 200, 103), -2)
-           || test_cumulativesum(RandomMat(303, 200, 103), -3);
+           || test_cumulativesum(RandomMat(303, 200, 103), -3)
+           || test_cumulativesum(RandomMat(257, 17, 104), 1)
+           || test_cumulativesum(RandomMat(257, 17, 104), 2)
+           || test_cumulativesum(RandomMat(257, 17, 104), -1);
 }
 
 static int test_cumulativesum_boundary()
@@ -112,7 +115,20 @@ static int test_cumulativesum_boundary()
            || test_cumulativesum(RandomMat(16, 5, 3), 2)
            || test_cumulativesum(RandomMat(17, 5, 3), 2)
            || test_cumulativesum(RandomMat(1, 5, 3), 2)
-           || test_cumulativesum(RandomMat(3, 5, 3), 2);
+           || test_cumulativesum(RandomMat(3, 5, 3), 2)
+           || test_cumulativesum(RandomMat(513), 0)
+           || test_cumulativesum(RandomMat(3, 516), -2)
+           || test_cumulativesum(RandomMat(7, 3, 5, 8), -4)
+           || test_cumulativesum(RandomMat(7, 3, 5, 8), -3)
+           || test_cumulativesum(RandomMat(7, 3, 5, 8), -2)
+           || test_cumulativesum(RandomMat(7, 3, 5, 8), -1);
+}
+
+static int test_cumulativesum_long()
+{
+    ncnn::Mat a(65537);
+    a.fill(0.25f);
+    return test_cumulativesum(a, 0);
 }
 
 int main()
@@ -124,5 +140,6 @@ int main()
            || test_cumulativesum_1d()
            || test_cumulativesum_2d()
            || test_cumulativesum_3d()
-           || test_cumulativesum_boundary();
+           || test_cumulativesum_boundary()
+           || test_cumulativesum_long();
 }
