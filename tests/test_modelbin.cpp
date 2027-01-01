@@ -78,6 +78,59 @@ private:
     mutable size_t offset;
 };
 
+static int test_modelbin_16bit(const ncnn::DataReader& dr, int w)
+{
+    ncnn::ModelBinFromDataReader mb(dr);
+
+    ncnn::Mat m = mb.load(w, 0);
+    if (m.empty() || m.w != w || m.elemsize != 4u || m[0] != 1.f || m[1] != -2.5f || m[2] != 0.5f || (w == 4 && m[3] != 2.f))
+    {
+        fprintf(stderr, "test_modelbin_16bit values failed w=%d\n", w);
+        return -1;
+    }
+
+    ncnn::Mat m2 = mb.load(1, 1);
+    if (m2.empty() || m2[0] != 4.f)
+    {
+        fprintf(stderr, "test_modelbin_16bit alignment failed w=%d\n", w);
+        return -1;
+    }
+
+    return 0;
+}
+
+static int test_modelbin_16bit()
+{
+    // The fourth value is padding for odd widths.
+    const unsigned char model_data[][16] = {
+        {0x47, 0x6b, 0x30, 0x01, 0x00, 0x3c, 0x00, 0xc1, 0x00, 0x38, 0x00, 0x40, 0x00, 0x00, 0x80, 0x40},
+        {0x83, 0x8b, 0x34, 0x01, 0x80, 0x3f, 0x20, 0xc0, 0x00, 0x3f, 0x00, 0x40, 0x00, 0x00, 0x80, 0x40}
+    };
+
+    for (size_t i = 0; i < sizeof(model_data) / sizeof(model_data[0]); i++)
+    {
+        for (int w = 3; w <= 4; w++)
+        {
+            const unsigned char* mem = model_data[i];
+            ncnn::DataReaderFromMemory dr(mem, sizeof(model_data[i]));
+            DataReaderFromMemoryNoReference dr2(model_data[i], sizeof(model_data[i]));
+            if (test_modelbin_16bit(dr, w) || test_modelbin_16bit(dr2, w))
+                return -1;
+
+            // Truncate the payload by one byte, including padding.
+            DataReaderFromMemoryNoReference dr3(model_data[i], 11);
+            ncnn::ModelBinFromDataReader mb(dr3);
+            if (!mb.load(w, 0).empty())
+            {
+                fprintf(stderr, "test_modelbin_16bit short read failed format=%zu w=%d\n", i, w);
+                return -1;
+            }
+        }
+    }
+
+    return 0;
+}
+
 static int test_modelbin_int8(const ncnn::DataReader& dr, int w, int type)
 {
     ncnn::ModelBinFromDataReader mb(dr);
@@ -230,6 +283,7 @@ int main()
     return 0
            || test_mat_from_bfloat16()
            || test_modelbin_bfloat16()
+           || test_modelbin_16bit()
            || test_modelbin_int8()
            || test_modelbin_bounded();
 }
