@@ -192,8 +192,8 @@ static void gridsample_store_2d_bilinear_msa(float* offset_value_ptr, v4f32 _sam
 
 static void gridsample_store_2d_nearest_msa(int* offset_ptr, v4f32 _sample_x, v4f32 _sample_y, int w, int h, int elempack)
 {
-    v4f32 _x0f = gridsample_floor_msa(__msa_fadd_w(_sample_x, __msa_fill_w_f32(0.5f)));
-    v4f32 _y0f = gridsample_floor_msa(__msa_fadd_w(_sample_y, __msa_fill_w_f32(0.5f)));
+    v4f32 _x0f = __msa_frint_w(_sample_x);
+    v4f32 _y0f = __msa_frint_w(_sample_y);
 
     v4i32 _x0_in_range = gridsample_in_range_msa(_x0f, w);
     v4i32 _y0_in_range = gridsample_in_range_msa(_y0f, h);
@@ -296,9 +296,9 @@ static void gridsample_store_3d_bilinear_msa(float* offset_value_ptr, v4f32 _sam
 
 static void gridsample_store_3d_nearest_msa(int* offset_ptr, v4f32 _sample_x, v4f32 _sample_y, v4f32 _sample_z, int w, int h, int d, int elempack)
 {
-    v4f32 _x0f = gridsample_floor_msa(__msa_fadd_w(_sample_x, __msa_fill_w_f32(0.5f)));
-    v4f32 _y0f = gridsample_floor_msa(__msa_fadd_w(_sample_y, __msa_fill_w_f32(0.5f)));
-    v4f32 _z0f = gridsample_floor_msa(__msa_fadd_w(_sample_z, __msa_fill_w_f32(0.5f)));
+    v4f32 _x0f = __msa_frint_w(_sample_x);
+    v4f32 _y0f = __msa_frint_w(_sample_y);
+    v4f32 _z0f = __msa_frint_w(_sample_z);
 
     v4i32 _x0_in_range = gridsample_in_range_msa(_x0f, w);
     v4i32 _y0_in_range = gridsample_in_range_msa(_y0f, h);

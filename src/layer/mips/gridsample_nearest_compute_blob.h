@@ -1,6 +1,16 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
+static inline int gridsample_nearest_even_mips(float x)
+{
+    float f = floorf(x);
+    float d = x - f;
+    if (d > 0.5f) return (int)(f + 1.f);
+    if (d < 0.5f) return (int)f;
+    int fi = (int)f;
+    return (fi & 1) ? fi + 1 : fi;
+}
+
 template<GridSample::PaddingMode padding_mode, bool align_corner>
 static void gridsample_2d_nearest_compute_blob_mips(const Mat& src, const Mat& grid, Mat& offset_value, int permute_fusion)
 {
@@ -37,8 +47,8 @@ static void gridsample_2d_nearest_compute_blob_mips(const Mat& src, const Mat& g
                 sample_x = compute_coord_mips(sample_x, src.w, padding_mode, align_corner);
                 sample_y = compute_coord_mips(sample_y, src.h, padding_mode, align_corner);
 
-                int x0 = (int)floorf(sample_x + 0.5f);
-                int y0 = (int)floorf(sample_y + 0.5f);
+                int x0 = gridsample_nearest_even_mips(sample_x);
+                int y0 = gridsample_nearest_even_mips(sample_y);
 
                 offset_ptr[0] = in_bounds_mips(x0, y0, src.w, src.h) ? (x0 + y0 * src.w) * src.elempack : -1;
 
@@ -79,8 +89,8 @@ static void gridsample_2d_nearest_compute_blob_mips(const Mat& src, const Mat& g
                 sample_x = compute_coord_mips(sample_x, src.w, padding_mode, align_corner);
                 sample_y = compute_coord_mips(sample_y, src.h, padding_mode, align_corner);
 
-                int x0 = (int)floorf(sample_x + 0.5f);
-                int y0 = (int)floorf(sample_y + 0.5f);
+                int x0 = gridsample_nearest_even_mips(sample_x);
+                int y0 = gridsample_nearest_even_mips(sample_y);
 
                 offset_ptr[0] = in_bounds_mips(x0, y0, src.w, src.h) ? (x0 + y0 * src.w) * src.elempack : -1;
 
@@ -136,9 +146,9 @@ static void gridsample_3d_nearest_compute_blob_mips(const Mat& src, const Mat& g
                     sample_y = compute_coord_mips(sample_y, src.h, padding_mode, align_corner);
                     sample_z = compute_coord_mips(sample_z, src.d, padding_mode, align_corner);
 
-                    int x0 = (int)floorf(sample_x + 0.5f);
-                    int y0 = (int)floorf(sample_y + 0.5f);
-                    int z0 = (int)floorf(sample_z + 0.5f);
+                    int x0 = gridsample_nearest_even_mips(sample_x);
+                    int y0 = gridsample_nearest_even_mips(sample_y);
+                    int z0 = gridsample_nearest_even_mips(sample_z);
 
                     offset_ptr[0] = in_bounds_mips(x0, y0, z0, src.w, src.h, src.d) ? (x0 + y0 * src.w + z0 * src.w * src.h) * src.elempack : -1;
 
@@ -189,9 +199,9 @@ static void gridsample_3d_nearest_compute_blob_mips(const Mat& src, const Mat& g
                     sample_y = compute_coord_mips(sample_y, src.h, padding_mode, align_corner);
                     sample_z = compute_coord_mips(sample_z, src.d, padding_mode, align_corner);
 
-                    int x0 = (int)floorf(sample_x + 0.5f);
-                    int y0 = (int)floorf(sample_y + 0.5f);
-                    int z0 = (int)floorf(sample_z + 0.5f);
+                    int x0 = gridsample_nearest_even_mips(sample_x);
+                    int y0 = gridsample_nearest_even_mips(sample_y);
+                    int z0 = gridsample_nearest_even_mips(sample_z);
 
                     offset_ptr[0] = in_bounds_mips(x0, y0, z0, src.w, src.h, src.d) ? (x0 + y0 * src.w + z0 * src.w * src.h) * src.elempack : -1;
 
