@@ -228,8 +228,7 @@ class YoloV5s:
                 num_grid_y = mat_in_pad.h // self.stride[i]
                 num_grid_x = num_grid // num_grid_y
             if (
-                self.grid[i].shape[0] != num_grid_x
-                or self.grid[i].shape[1] != num_grid_y
+                self.grid[i].shape[1:3] != (num_grid_y, num_grid_x)
             ):
                 self.grid[i] = make_grid(num_grid_x, num_grid_y)
 
