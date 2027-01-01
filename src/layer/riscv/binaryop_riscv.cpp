@@ -73,10 +73,11 @@ static void binary_op_vector_broadcast_b(const float* ptr, const float* ptr1, fl
 
 #if __riscv_vector
     int n = size;
-    vfloat32m8_t _bx = (elempack == 1) ? __riscv_vfmv_v_f_f32m8(b, __riscv_vsetvl_e32m8(n)) : __riscv_vle32_v_f32m8_f32m1(ptr1);
+    const size_t vlm8 = __riscv_vsetvlmax_e32m8();
+    vfloat32m8_t _bx = (elempack == 1) ? __riscv_vfmv_v_f_f32m8(b, vlm8) : __riscv_vle32_v_f32m8_f32m1(ptr1);
     while (n > 0)
     {
-        size_t vl = __riscv_vsetvl_e32m8(n);
+        size_t vl = __riscv_vsetvl_e32m8(std::min((size_t)n, vlm8));
         vfloat32m8_t _p = __riscv_vle32_v_f32m8(ptr, vl);
         vfloat32m8_t _outp = op(_p, _bx, vl);
         __riscv_vse32_v_f32m8(outptr, _outp, vl);
@@ -103,10 +104,11 @@ static void binary_op_vector_broadcast_a(const float* ptr, const float* ptr1, fl
 
 #if __riscv_vector
     int n = size;
-    vfloat32m8_t _ax = (elempack == 1) ? __riscv_vfmv_v_f_f32m8(a, __riscv_vsetvl_e32m8(n)) : __riscv_vle32_v_f32m8_f32m1(ptr);
+    const size_t vlm8 = __riscv_vsetvlmax_e32m8();
+    vfloat32m8_t _ax = (elempack == 1) ? __riscv_vfmv_v_f_f32m8(a, vlm8) : __riscv_vle32_v_f32m8_f32m1(ptr);
     while (n > 0)
     {
-        size_t vl = __riscv_vsetvl_e32m8(n);
+        size_t vl = __riscv_vsetvl_e32m8(std::min((size_t)n, vlm8));
         vfloat32m8_t _p = __riscv_vle32_v_f32m8(ptr1, vl);
         vfloat32m8_t _outp = op(_ax, _p, vl);
         __riscv_vse32_v_f32m8(outptr, _outp, vl);
@@ -155,7 +157,7 @@ static void binary_op_vector_broadcast_pb_b(const float* ptr, const float* ptr1,
 #if __riscv_vector
     int n = w * elempack;
 
-    vfloat32m8_t _bx = __riscv_vfmv_v_f_f32m8(*ptr1, __riscv_vsetvl_e32m8(n));
+    vfloat32m8_t _bx = __riscv_vfmv_v_f_f32m8(*ptr1, __riscv_vsetvlmax_e32m8());
     while (n > 0)
     {
         size_t vl = __riscv_vsetvl_e32m8(n);

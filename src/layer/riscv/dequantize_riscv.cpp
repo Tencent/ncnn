@@ -32,8 +32,9 @@ static void dequantize(const int* intptr, float* ptr, const Mat& scale_data, con
     float scale = scale_data[0];
 
 #if __riscv_vector
+    const size_t vlm8 = __riscv_vsetvlmax_e32m8();
     const size_t vlm1 = __riscv_vsetvlmax_e32m1();
-    vfloat32m8_t _scale = __riscv_vfmv_v_f_f32m8(scale, __riscv_vsetvlmax_e32m8());
+    vfloat32m8_t _scale = __riscv_vfmv_v_f_f32m8(scale, vlm8);
     if (scale_data.w > 1 && (size_t)elempack == vlm1)
     {
         vfloat32m1_t _s = __riscv_vle32_v_f32m1(scale_data, vlm1);
@@ -47,7 +48,7 @@ static void dequantize(const int* intptr, float* ptr, const Mat& scale_data, con
         int n = size;
         while (n > 0)
         {
-            size_t vl = __riscv_vsetvl_e32m8(n);
+            size_t vl = __riscv_vsetvl_e32m8(std::min((size_t)n, vlm8));
             vfloat32m8_t _v = __riscv_vfcvt_f_x_v_f32m8(__riscv_vle32_v_i32m8(intptr, vl), vl);
             _v = __riscv_vfmul_vv_f32m8(_v, _scale, vl);
             __riscv_vse32_v_f32m8(ptr, _v, vl);
@@ -69,7 +70,7 @@ static void dequantize(const int* intptr, float* ptr, const Mat& scale_data, con
     {
         float bias = bias_data[0];
 #if __riscv_vector
-        vfloat32m8_t _bias = __riscv_vfmv_v_f_f32m8(bias, __riscv_vsetvlmax_e32m8());
+        vfloat32m8_t _bias = __riscv_vfmv_v_f_f32m8(bias, vlm8);
         if (bias_data.w > 1 && (size_t)elempack == vlm1)
         {
             vfloat32m1_t _b = __riscv_vle32_v_f32m1(bias_data, vlm1);
@@ -79,7 +80,7 @@ static void dequantize(const int* intptr, float* ptr, const Mat& scale_data, con
         int n = size;
         while (n > 0)
         {
-            size_t vl = __riscv_vsetvl_e32m8(n);
+            size_t vl = __riscv_vsetvl_e32m8(std::min((size_t)n, vlm8));
             vfloat32m8_t _v = __riscv_vfcvt_f_x_v_f32m8(__riscv_vle32_v_i32m8(intptr, vl), vl);
             _v = __riscv_vfmacc_vv_f32m8(_bias, _v, _scale, vl);
             __riscv_vse32_v_f32m8(ptr, _v, vl);

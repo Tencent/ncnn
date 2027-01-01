@@ -106,7 +106,7 @@ static void quantize_packnto1_fp16s(const __fp16* ptr, signed char* s8ptr, const
     int n = elemcount * vlm1;
     while (n > 0)
     {
-        size_t vl = __riscv_vsetvl_e16m4(n);
+        size_t vl = __riscv_vsetvl_e16m4(std::min((size_t)n, vlm4));
         vfloat32m8_t v32 = __riscv_vfwcvt_f_f_v_f32m8(__riscv_vle16_v_f16m4(ptr, vl), vl);
         v32 = __riscv_vfmul_vv_f32m8(v32, _scale, vl);
         __riscv_vse8_v_i8m2(tmp, float2int8(v32, vl), vl);
@@ -411,7 +411,7 @@ static void quantize_packnto1_fp16sa(const __fp16* ptr, signed char* s8ptr, cons
     int n = elemcount * vlm1;
     while (n > 0)
     {
-        size_t vl = __riscv_vsetvl_e16m8(n);
+        size_t vl = __riscv_vsetvl_e16m8(std::min((size_t)n, vlm8));
         vfloat16m8_t v = __riscv_vle16_v_f16m8(ptr, vl);
         v = __riscv_vfmul_vv_f16m8(v, _scale, vl);
         __riscv_vse8_v_i8m4(tmp, float2int8(v, vl), vl);
