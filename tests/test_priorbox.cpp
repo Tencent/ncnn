@@ -50,6 +50,54 @@ static int test_priorbox_caffe(int w, int h, int image_w, int image_h, float ste
     return ret;
 }
 
+static int test_priorbox_caffe_multi(int w, int h, int max_size, int flip)
+{
+    ncnn::Mat min_sizes(2);
+    min_sizes[0] = 30.f;
+    min_sizes[1] = 60.f;
+
+    ncnn::Mat max_sizes(max_size ? 2 : 0);
+    if (max_size)
+    {
+        max_sizes[0] = 60.f;
+        max_sizes[1] = 111.f;
+    }
+
+    ncnn::Mat aspect_ratios(2);
+    aspect_ratios[0] = 2.f;
+    aspect_ratios[1] = 3.f;
+
+    ncnn::ParamDict pd;
+    pd.set(0, min_sizes);
+    pd.set(1, max_sizes);
+    pd.set(2, aspect_ratios);
+    pd.set(3, 0.1f);    // variances[0]
+    pd.set(4, 0.1f);    // variances[1]
+    pd.set(5, 0.2f);    // variances[2]
+    pd.set(6, 0.2f);    // variances[3]
+    pd.set(7, flip);    // flip
+    pd.set(8, 0);       // clip
+    pd.set(9, -233);    // image_width
+    pd.set(10, -233);   // image_height
+    pd.set(11, -233.f); // step_width
+    pd.set(12, -233.f); // step_height
+    pd.set(13, 0.5f);   // offset
+
+    std::vector<ncnn::Mat> weights(0);
+
+    std::vector<ncnn::Mat> as(2);
+    as[0] = RandomMat(w, h, 1);
+    as[1] = RandomMat(300, 300, 1);
+
+    int ret = test_layer("PriorBox", pd, weights, as, 1);
+    if (ret != 0)
+    {
+        fprintf(stderr, "test_priorbox_caffe_multi failed w=%d h=%d max_size=%d flip=%d\n", w, h, max_size, flip);
+    }
+
+    return ret;
+}
+
 static int test_priorbox_mxnet()
 {
     ncnn::Mat min_sizes(2);
@@ -181,6 +229,10 @@ int main()
            || test_priorbox_caffe(19, 19, 300, 300, -233.f, -233.f, 0.5f, 1, 1)
            || test_priorbox_caffe(10, 7, 128, 96, -233.f, -233.f, 0.5f, 1, 1)
            || test_priorbox_caffe(10, 7, 128, 96, 12.f, 14.f, 0.5f, 1, 1)
+           || test_priorbox_caffe_multi(1, 1, 1, 0)
+           || test_priorbox_caffe_multi(5, 3, 1, 1)
+           || test_priorbox_caffe_multi(10, 10, 0, 1)
+           || test_priorbox_caffe_multi(19, 19, 1, 1)
            || test_priorbox_mxnet()
 #if NCNN_VALIDATION
            || test_priorbox_load_param()
