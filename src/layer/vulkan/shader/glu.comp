@@ -1,0 +1,80 @@
+// Copyright 2026 Futz12 <pchar.cn>
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(binding = 0) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
+layout(binding = 1) readonly buffer bottom_blob_pack4 { sfpvec4 bottom_blob_pack4_data[]; };
+layout(binding = 2) writeonly buffer top_blob { sfp top_blob_data[]; };
+layout(binding = 3) writeonly buffer top_blob_pack4 { sfpvec4 top_blob_pack4_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int outsize;
+    int outchannels;
+    int stride;
+    int outstride;
+    int block;
+    int skip;
+    int offset;
+    int elempack;
+    int out_elempack;
+} p;
+
+void main()
+{
+    int gi = int(gl_GlobalInvocationID.x);
+    int q = gi / p.outsize;
+    int x = gi % p.outsize;
+    if (q * p.out_elempack >= p.outchannels)
+        return;
+
+    int dst = q * p.outstride + x;
+    if (p.block != 0)
+        x += x / p.block * p.skip;
+
+    int src = q * p.stride + x;
+
+    if (p.out_elempack == 1)
+    {
+        int a = src;
+        int b = src + p.offset;
+        if (p.elempack == 4)
+        {
+            // The two halves meet inside a pack.
+            int g = q + p.outchannels;
+            a = (q / 4 * p.stride + x) * 4 + q % 4;
+            b = (g / 4 * p.stride + x) * 4 + g % 4;
+        }
+
+        afp v = buffer_ld1(bottom_blob_data, a);
+        afp gate = buffer_ld1(bottom_blob_data, b);
+        v = v / (afp(1.f) + exp(-gate));
+        buffer_st1(top_blob_data, dst, v);
+        return;
+    }
+
+    afpvec4 v;
+    afpvec4 gate;
+    if (p.elempack == 4)
+    {
+        v = buffer_ld4(bottom_blob_pack4_data, src);
+        gate = buffer_ld4(bottom_blob_pack4_data, src + p.offset);
+    }
+    else
+    {
+        ivec4 a = (q * 4 + ivec4(0, 1, 2, 3)) * p.stride + x;
+        ivec4 b = a + p.offset;
+        v.r = buffer_ld1(bottom_blob_data, a.r);
+        v.g = buffer_ld1(bottom_blob_data, a.g);
+        v.b = buffer_ld1(bottom_blob_data, a.b);
+        v.a = buffer_ld1(bottom_blob_data, a.a);
+        gate.r = buffer_ld1(bottom_blob_data, b.r);
+        gate.g = buffer_ld1(bottom_blob_data, b.g);
+        gate.b = buffer_ld1(bottom_blob_data, b.b);
+        gate.a = buffer_ld1(bottom_blob_data, b.a);
+    }
+
+    v = v / (afpvec4(1.f) + exp(-gate));
+    buffer_st4(top_blob_pack4_data, dst, v);
+}
