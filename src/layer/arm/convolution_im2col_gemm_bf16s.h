@@ -6602,13 +6602,14 @@ static void convolution_gemm_transB_packed_tile_bf16s(const Mat& AT_tile, const 
                 "vuzp.16    q8, q10             \n"
                 "vuzp.16    q9, q11             \n"
 
+                // consecutive conv1d rows may have an unaligned stride
                 "add        r4, %3, %13, lsl #1 \n"
                 "vst1.u16   {d16-d17}, [%3 :64]! \n"
-                "vst1.u16   {d18-d19}, [r4 :64] \n"
+                "vst1.u16   {d18-d19}, [r4]     \n"
                 "add        r4, r4, %13, lsl #1 \n"
-                "vst1.u16   {d20-d21}, [r4 :64] \n"
+                "vst1.u16   {d20-d21}, [r4]     \n"
                 "add        r4, r4, %13, lsl #1 \n"
-                "vst1.u16   {d22-d23}, [r4 :64] \n"
+                "vst1.u16   {d22-d23}, [r4]     \n"
 
                 "9:                             \n"
                 "add        %0, %0, #128        \n"
@@ -9403,30 +9404,46 @@ static void convolution_im2col_gemm_transform_kernel_bf16s(const Mat& kernel, Ma
 #endif // __ARM_FEATURE_SVE
 
     // maxk-inch-outch to pa-maxk-inch/pa-outch
-    Mat A_data;
-    if (maxk == 1)
+    Mat A_data(K, outch, (size_t)2u);
+
+    if (maxk == 1 || elempack == 1)
     {
-        cast_float32_to_bfloat16(kernel, A_data);
-        A_data = A_data.reshape(maxk * inch, outch);
+        #pragma omp parallel for num_threads(opt.num_threads)
+        for (int q = 0; q < outch; q++)
+        {
+            const float* kptr = (const float*)kernel + q * K;
+            unsigned short* g00 = A_data.row<unsigned short>(q);
+
+            int i = 0;
+#if __ARM_NEON
+            for (; i + 7 < K; i += 8)
+            {
+                uint16x4_t _v0 = float2bfloat(vld1q_f32(kptr + i));
+                uint16x4_t _v1 = float2bfloat(vld1q_f32(kptr + i + 4));
+                vst1q_u16(g00 + i, vcombine_u16(_v0, _v1));
+            }
+#endif // __ARM_NEON
+            for (; i < K; i++)
+            {
+                g00[i] = float32_to_bfloat16(kptr[i]);
+            }
+        }
     }
     else
     {
-        Mat weight_data_r2 = kernel.reshape(maxk, inch, outch);
-
-        A_data.create(maxk * inch, outch, (size_t)2u);
-
-        for (int q = 0; q < outch; q += 1)
+        #pragma omp parallel for num_threads(opt.num_threads)
+        for (int q = 0; q < outch; q++)
         {
+            const float* kptr = (const float*)kernel + q * K;
             unsigned short* g00 = A_data.row<unsigned short>(q);
 
-            for (int p = 0; p + (elempack - 1) < inch; p += elempack)
+            for (int p = 0; p < inch; p += elempack)
             {
                 for (int k = 0; k < maxk; k++)
                 {
                     for (int i = 0; i < elempack; i++)
                     {
-                        const float* k00 = weight_data_r2.channel(q).row(p + i);
-                        g00[0] = float32_to_bfloat16(k00[k]);
+                        g00[0] = float32_to_bfloat16(kptr[(p + i) * maxk + k]);
                         g00++;
                     }
                 }

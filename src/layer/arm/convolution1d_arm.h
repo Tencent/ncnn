@@ -33,7 +33,10 @@ protected:
 
 public:
     Mat weight_data_tm;
-    Layer* gemm;
+
+#if NCNN_BF16
+    int nT;
+#endif
 
     // fp16
     Mat bias_data_fp16;
