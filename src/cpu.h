@@ -71,6 +71,8 @@ NCNN_EXPORT int cpu_support_arm_svebf16();
 NCNN_EXPORT int cpu_support_arm_svei8mm();
 // svef32mm = armv8.6 svef32mm
 NCNN_EXPORT int cpu_support_arm_svef32mm();
+// sme f16f32 = half-precision outer products with float accumulation
+NCNN_EXPORT int cpu_support_arm_sme_f16f32();
 
 // avx = x86 avx
 NCNN_EXPORT int cpu_support_x86_avx();

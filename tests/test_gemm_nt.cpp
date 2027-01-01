@@ -210,6 +210,37 @@ static int test_gemm_1(int M, int N, int K)
            || test_gemm_bias_nt(M, N, K, RandomMat(N), 3.1f, 0.6f, 1, 0, 0, 1, 1, 1);
 }
 
+static int test_gemm_fp16s_constantB(int M, int N, int K, int transB, int tile_n, int tile_k)
+{
+    ncnn::ParamDict pd;
+    pd.set(3, transB);
+    pd.set(5, 1);
+    pd.set(6, 1);
+    pd.set(8, N);
+    pd.set(9, K);
+    pd.set(10, -1);
+    pd.set(12, 1);
+    pd.set(13, 1); // fp32 output
+    pd.set(21, tile_n);
+    pd.set(22, tile_k);
+
+    ncnn::Option opt;
+    opt.num_threads = 2;
+    opt.use_packing_layout = false;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = true;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_storage = false;
+
+    std::vector<ncnn::Mat> weights(1, transB ? RandomMat(K, N) : RandomMat(N, K));
+    std::vector<ncnn::Mat> a(1, RandomMat(K, M));
+    int ret = test_layer_opt("Gemm", pd, weights, opt, a, 1, 0.00001f, TEST_LAYER_DISABLE_GPU_TESTING);
+    if (ret != 0)
+        fprintf(stderr, "test_gemm_fp16s_constantB failed M=%d N=%d K=%d transB=%d tile_n=%d tile_k=%d\n", M, N, K, transB, tile_n, tile_k);
+
+    return ret;
+}
+
 int main()
 {
     SRAND(7767517);
@@ -235,5 +266,10 @@ int main()
             return ret;
     }
 
-    return 0;
+    // Full tiles, partial rows, 12/8/4-column groups, and split K.
+    return 0
+           || test_gemm_fp16s_constantB(128, 128, 128, 1, 0, 0)
+           || test_gemm_fp16s_constantB(131, 132, 136, 0, 40, 32)
+           || test_gemm_fp16s_constantB(93, 164, 152, 1, 56, 48)
+           || test_gemm_fp16s_constantB(129, 129, 131, 1, 0, 0);
 }

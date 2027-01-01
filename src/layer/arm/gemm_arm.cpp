@@ -4940,6 +4940,10 @@ static int gemm_AT_arm_fp16s(const Mat& AT, const Mat& B, const Mat& C, Mat& top
     return 0;
 }
 
+#if NCNN_RUNTIME_CPU && NCNN_ARM_SME
+int gemm_BT_fp16s_sme(const Mat& A, const Mat& BT, Mat& output, int tile_n, int tile_k, int threads, const Option& opt);
+#endif
+
 static int gemm_BT_arm_fp16s(const Mat& A, const Mat& BT, const Mat& C, Mat& top_blob, int broadcast_type_C, int N, int K, int transA, int output_transpose, float alpha, int output_elemtype, int constant_TILE_M, int constant_TILE_N, int constant_TILE_K, int nT, const Option& opt)
 {
     const int M = transA ? A.w : (A.dims == 3 ? A.c : A.h) * A.elempack;
@@ -4948,6 +4952,20 @@ static int gemm_BT_arm_fp16s(const Mat& A, const Mat& BT, const Mat& C, Mat& top
 
     int TILE_M, TILE_N, TILE_K;
     get_optimal_tile_mnk_fp16s(M, N, K, constant_TILE_M, constant_TILE_N, constant_TILE_K, TILE_M, TILE_N, TILE_K, nT);
+
+#if NCNN_RUNTIME_CPU && NCNN_ARM_SME
+    // Amortize the extra panel packing and streaming-mode transitions.
+    if (M >= 64 && N >= 128 && K >= 128 && N % 4 == 0 && K % 8 == 0
+        && (size_t)M * N * K >= (size_t)nT * 1024 * 1024
+        && !transA && !output_transpose && alpha == 1.f && C.empty()
+        && A.dims == 2 && A.elempack == 1 && A.elemsize == 2u && A.w == K
+        && top_blob.dims == 2 && top_blob.elempack == 1 && output_elemtype == 1
+        && cpu_support_arm_sme_f16f32())
+    {
+        if (gemm_BT_fp16s_sme(A, BT, top_blob, TILE_N, TILE_K, nT, opt) == 0)
+            return 0;
+    }
+#endif
 
     // NCNN_LOGE("TILE M/N/K = %d %d %d", TILE_M, TILE_N, TILE_K);
 
