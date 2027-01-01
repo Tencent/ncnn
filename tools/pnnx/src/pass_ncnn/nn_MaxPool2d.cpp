@@ -51,7 +51,7 @@ pnnx.Output             output      1 0 out
             return;
 
         if (kernel_size[0] == 2 && kernel_size[1] == 2
-                && stride[0] == 2 && stride[1] == 2 && padding[0] == 0 && padding[1] == 0)
+            && stride[0] == 2 && stride[1] == 2 && padding[0] == 0 && padding[1] == 0)
         {
             // same upper only pads odd input sizes for 2x2s2 max pooling
             op->params["5"] = 2;
