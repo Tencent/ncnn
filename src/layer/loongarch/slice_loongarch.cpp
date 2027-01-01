@@ -37,6 +37,9 @@ int Slice_loongarch::forward(const std::vector<Mat>& bottom_blobs, std::vector<M
     const int* indices_ptr = indices;
     int positive_axis = axis < 0 ? dims + axis : axis;
 
+    if (positive_axis < 0 || positive_axis >= dims)
+        return -1;
+
     if (dims == 1) // positive_axis == 0
     {
         // slice vector
@@ -711,6 +714,9 @@ int Slice_loongarch::forward_bf16s_fp16s(const std::vector<Mat>& bottom_blobs, s
     const int* slices_ptr = slices;
     const int* indices_ptr = indices;
     int positive_axis = axis < 0 ? dims + axis : axis;
+
+    if (positive_axis < 0 || positive_axis >= dims)
+        return -1;
 
     if (dims == 1) // positive_axis == 0
     {

@@ -57,6 +57,9 @@ int Slice::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_b
     const int* indices_ptr = indices;
     int positive_axis = axis < 0 ? dims + axis : axis;
 
+    if (positive_axis < 0 || positive_axis >= dims)
+        return -1;
+
     if (dims == 1) // positive_axis == 0
     {
         int w = bottom_blob.w;

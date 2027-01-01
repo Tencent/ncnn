@@ -389,11 +389,80 @@ static int test_slice_load_param_axis()
 }
 #endif // NCNN_VALIDATION
 
+static int test_slice_invalid_axis()
+{
+    const ncnn::Mat inputs[] = {ncnn::Mat(8), ncnn::Mat(8, 8), ncnn::Mat(8, 8, 8)};
+    const ncnn::Mat inputs16[] = {ncnn::Mat(8, (size_t)2u), ncnn::Mat(8, 8, (size_t)2u), ncnn::Mat(8, 8, 8, (size_t)2u)};
+    const ncnn::Mat packed[] = {ncnn::Mat(8, (size_t)16u, 4), ncnn::Mat(8, 8, (size_t)16u, 4), ncnn::Mat(8, 8, 8, (size_t)16u, 4)};
+    const int axes[][2] = {{-2, 1}, {-3, 2}, {-4, 3}};
+    for (int rank = 0; rank < 3; rank++)
+    {
+        for (int a = 0; a < 2; a++)
+        {
+            for (int cpu = 0; cpu < 2; cpu++)
+            {
+                ncnn::Layer* op = cpu ? ncnn::create_layer_cpu(ncnn::LayerType::Slice) : ncnn::create_layer_naive(ncnn::LayerType::Slice);
+                if (!op)
+                    return -1;
+                ncnn::ParamDict pd;
+                ncnn::Mat slices(2);
+                int* slice_values = slices;
+                slice_values[0] = -233;
+                slice_values[1] = -233;
+                pd.set(0, slices);
+                pd.set(1, axes[rank][a]);
+                ncnn::Option opt;
+                for (int layout = 0; layout < 3; layout++)
+                {
+                    std::vector<ncnn::Mat> bottoms(1, layout == 0 ? inputs[rank] : layout == 1 ? inputs16[rank] : packed[rank]);
+                    std::vector<ncnn::Mat> tops(2);
+                    int ret = op->load_param(pd);
+                    if (ret == 0)
+                        ret = op->forward(bottoms, tops, opt);
+                    if (ret != -1 || !tops[0].empty() || !tops[1].empty())
+                    {
+                        fprintf(stderr, "Slice accepted axis %d for rank %d, cpu=%d, layout=%d, ret=%d\n", axes[rank][a], rank + 1, cpu, layout, ret);
+                        delete op;
+                        return -1;
+                    }
+                }
+                delete op;
+            }
+        }
+    }
+    return 0;
+}
+
+#if NCNN_STRING
+static int test_slice_invalid_axis_extract()
+{
+    ncnn::Net net;
+    const char* param = "7767517\n2 3\nInput in 0 1 in\nSlice slice 1 2 in out0 out1 -23300=2,-233,-233 1=2\n";
+    ncnn::DataReader dr;
+    if (net.load_param_mem(param) != 0 || net.load_model(dr) != 0)
+        return -1;
+    ncnn::Extractor ex = net.create_extractor();
+    if (ex.input("in", RandomMat(8, 8)) != 0)
+        return -1;
+    ncnn::Mat out;
+    if (ex.extract("out0", out) != -1 || !out.empty())
+    {
+        fprintf(stderr, "Slice extract accepted an out-of-rank axis\n");
+        return -1;
+    }
+    return 0;
+}
+#endif // NCNN_STRING
+
 int main()
 {
     SRAND(7767517);
 
     return 0
+           || test_slice_invalid_axis()
+#if NCNN_STRING
+           || test_slice_invalid_axis_extract()
+#endif
            || test_slice_0()
            || test_slice_1()
            || test_slice_2()
