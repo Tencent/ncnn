@@ -268,6 +268,13 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
         use_bf16_cooperative_matrix = true;
     }
 
+    bool use_fp32_cooperative_matrix = false;
+    if (vkdev->info.support_cooperative_matrix() && opt.use_cooperative_matrix && !use_bf16 && !opt.use_fp16_storage && !opt.use_fp16_packed)
+    {
+        use_cooperative_matrix = true;
+        use_fp32_cooperative_matrix = true;
+    }
+
     const uint32_t support_subgroup_ops = vkdev->info.support_subgroup_ops();
     const VkPhysicalDeviceLimits& limits = vkdev->info.physicalDeviceProperties().limits;
     use_bf16_cooperative_matrix_emulation = !use_bf16_cooperative_matrix && use_bf16 && opt.use_cooperative_matrix
@@ -316,6 +323,28 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
         if (use_bf16_cooperative_matrix)
         {
             vkdev->info.get_optimal_cooperative_matrix_mnk(M, N, K, VK_COMPONENT_TYPE_BFLOAT16_KHR, VK_COMPONENT_TYPE_FLOAT32_KHR, VK_SCOPE_SUBGROUP_KHR, coopmat_M, coopmat_N, coopmat_K, coopmat_subgroup_size, coopmat_acctype);
+        }
+        else if (use_fp32_cooperative_matrix)
+        {
+            coopmat_acctype = VK_COMPONENT_TYPE_FLOAT32_KHR;
+            coopmat_M = 0;
+
+            const bool prefer_bf16 = opt.use_fp32_cooperative_matrix_bf16;
+            const bool support_fp16 = vkdev->info.support_fp16_arithmetic();
+            const bool support_bf16 = vkdev->info.support_bf16_cooperative_matrix();
+            if (prefer_bf16 ? support_bf16 : support_fp16)
+            {
+                const VkComponentTypeKHR coopmat_type = prefer_bf16 ? VK_COMPONENT_TYPE_BFLOAT16_KHR : VK_COMPONENT_TYPE_FLOAT16_KHR;
+                vkdev->info.get_optimal_cooperative_matrix_mnk(M, N, K, coopmat_type, coopmat_acctype, VK_SCOPE_SUBGROUP_KHR, coopmat_M, coopmat_N, coopmat_K, coopmat_subgroup_size);
+            }
+
+            if ((coopmat_M == 0 || (vkdev->info.support_VK_KHR_cooperative_matrix() && ((coopmat_M != 4 && coopmat_M % 8) || coopmat_N % 8 || coopmat_K % 8)))
+                && (prefer_bf16 ? support_fp16 : support_bf16))
+            {
+                const VkComponentTypeKHR coopmat_type = prefer_bf16 ? VK_COMPONENT_TYPE_FLOAT16_KHR : VK_COMPONENT_TYPE_BFLOAT16_KHR;
+                vkdev->info.get_optimal_cooperative_matrix_mnk(M, N, K, coopmat_type, coopmat_acctype, VK_SCOPE_SUBGROUP_KHR, coopmat_M, coopmat_N, coopmat_K, coopmat_subgroup_size);
+                opt_cm.use_fp32_cooperative_matrix_bf16 = !prefer_bf16;
+            }
         }
         else
         {
@@ -369,6 +398,14 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
                 UNROLL_SG_N = 1;
             }
 
+            if (use_fp32_cooperative_matrix && opt_cm.use_fp32_cooperative_matrix_bf16 && vkdev->info.vendor_id() == 0x10de && (constantB || !transB))
+            {
+                // use a single tile for row-major B to reduce 3xbf16 register pressure
+                UNROLL_SG_M = 1;
+                UNROLL_SG_N = 1;
+                UNROLL_SG_K = 1;
+            }
+
             UNROLL_WG_M = std::min((M + coopmat_M * UNROLL_SG_M - 1) / (coopmat_M * UNROLL_SG_M), 2);
             UNROLL_WG_N = std::min((N + coopmat_N * UNROLL_SG_N - 1) / (coopmat_N * UNROLL_SG_N), 2);
 
@@ -385,11 +422,25 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
 
             for (;;)
             {
-                const size_t shared_bytes = shared_a * UNROLL_WG_M * UNROLL_SG_M * UNROLL_SG_K
-                                            + shared_b * UNROLL_WG_N * UNROLL_SG_N * UNROLL_SG_K
-                                            + shared_o * UNROLL_WG_M * UNROLL_WG_N * UNROLL_SG_M * UNROLL_SG_N
-                                            + shared_s * (coopmat_M * UNROLL_SG_M * UNROLL_WG_M + coopmat_N * UNROLL_SG_N * UNROLL_WG_N + 1)
-                                            + shared_scale_range * UNROLL_WG_M * UNROLL_WG_N;
+                size_t shared_bytes;
+                if (use_fp32_cooperative_matrix)
+                {
+                    // reuse the first A panel for the fp32 accumulator
+                    const int parts = opt_cm.use_fp32_cooperative_matrix_bf16 ? 3 : 2;
+                    const size_t panel_a = 2 * coopmat_M * coopmat_K * UNROLL_WG_M * UNROLL_SG_M * UNROLL_SG_K;
+                    const size_t panel_b = 2 * coopmat_K * coopmat_N * UNROLL_WG_N * UNROLL_SG_N * UNROLL_SG_K;
+                    const size_t out_scratch = 4 * coopmat_M * coopmat_N * UNROLL_WG_M * UNROLL_WG_N;
+                    shared_bytes = std::max(panel_a, out_scratch) + (parts - 1) * panel_a + parts * panel_b;
+                }
+                else
+                {
+                    shared_bytes = shared_a * UNROLL_WG_M * UNROLL_SG_M * UNROLL_SG_K
+                                   + shared_b * UNROLL_WG_N * UNROLL_SG_N * UNROLL_SG_K
+                                   + shared_o * UNROLL_WG_M * UNROLL_WG_N * UNROLL_SG_M * UNROLL_SG_N
+                                   + shared_s * (coopmat_M * UNROLL_SG_M * UNROLL_WG_M + coopmat_N * UNROLL_SG_N * UNROLL_WG_N + 1)
+                                   + shared_scale_range * UNROLL_WG_M * UNROLL_WG_N;
+                }
+
                 const uint32_t invocations = coopmat_subgroup_size * UNROLL_WG_M * UNROLL_WG_N;
                 if (shared_bytes <= vkdev->info.max_shared_memory_size() && invocations <= vkdev->info.max_workgroup_invocations()
                         && invocations <= vkdev->info.max_workgroup_size_x() && (uint32_t)(UNROLL_WG_M * UNROLL_WG_N) <= vkdev->info.max_compute_workgroup_subgroups())
@@ -981,6 +1032,8 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
             specializations[27].u32 = opt_cm.use_fp16_arithmetic ? coopmat_N / 2 : coopmat_N;
             pipeline_gemm->create(LayerShaderType::gemm_cm_qcom, opt_cm, specializations);
         }
+        else if (use_fp32_cooperative_matrix)
+            pipeline_gemm->create(LayerShaderType::gemm_fp32_cm, opt_cm, specializations);
         else
             pipeline_gemm->create(LayerShaderType::gemm_cm, opt_cm, specializations);
 
@@ -993,6 +1046,8 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
             pipeline_gemm_pack4->set_local_size_xyz(coopmat_subgroup_size * UNROLL_WG_M * UNROLL_WG_N, 1, 1);
             if (use_qcom_cooperative_matrix)
                 pipeline_gemm_pack4->create(LayerShaderType::gemm_cm_qcom, opt_cm, specializations);
+            else if (use_fp32_cooperative_matrix)
+                pipeline_gemm_pack4->create(LayerShaderType::gemm_fp32_cm, opt_cm, specializations);
             else
                 pipeline_gemm_pack4->create(LayerShaderType::gemm_cm, opt_cm, specializations);
         }

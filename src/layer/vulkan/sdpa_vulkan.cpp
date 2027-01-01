@@ -70,6 +70,13 @@ int SDPA_vulkan::create_pipeline(const Option& opt)
         use_bf16_cooperative_matrix = true;
     }
 
+    bool use_fp32_cooperative_matrix = false;
+    if (vkdev->info.support_cooperative_matrix() && opt.use_cooperative_matrix && !opt.use_bf16_storage && !opt.use_bf16_packed && !opt.use_fp16_storage && !opt.use_fp16_packed)
+    {
+        use_cooperative_matrix = true;
+        use_fp32_cooperative_matrix = true;
+    }
+
     // adreno produces incorrect cooperative matrix attention scores with masks
     if (vkdev->info.vendor_id() == 0x5143 && attn_mask && !vkdev->info.support_cooperative_matrix_conversion())
         use_cooperative_matrix = false;
@@ -84,6 +91,28 @@ int SDPA_vulkan::create_pipeline(const Option& opt)
         if (use_bf16_cooperative_matrix)
         {
             vkdev->info.get_optimal_cooperative_matrix_mnk(M, N, K, VK_COMPONENT_TYPE_BFLOAT16_KHR, VK_COMPONENT_TYPE_FLOAT32_KHR, VK_SCOPE_SUBGROUP_KHR, coopmat_M, coopmat_N, coopmat_K, coopmat_subgroup_size, coopmat_acctype);
+        }
+        else if (use_fp32_cooperative_matrix)
+        {
+            coopmat_acctype = VK_COMPONENT_TYPE_FLOAT32_KHR;
+            coopmat_M = 0;
+
+            const bool prefer_bf16 = opt.use_fp32_cooperative_matrix_bf16;
+            const bool support_fp16 = vkdev->info.support_fp16_arithmetic();
+            const bool support_bf16 = vkdev->info.support_bf16_cooperative_matrix();
+            if (prefer_bf16 ? support_bf16 : support_fp16)
+            {
+                const VkComponentTypeKHR coopmat_type = prefer_bf16 ? VK_COMPONENT_TYPE_BFLOAT16_KHR : VK_COMPONENT_TYPE_FLOAT16_KHR;
+                vkdev->info.get_optimal_cooperative_matrix_mnk(M, N, K, coopmat_type, coopmat_acctype, VK_SCOPE_SUBGROUP_KHR, coopmat_M, coopmat_N, coopmat_K, coopmat_subgroup_size);
+            }
+
+            if ((coopmat_M == 0 || coopmat_N % 8 || coopmat_K % 8)
+                && (prefer_bf16 ? support_fp16 : support_bf16))
+            {
+                const VkComponentTypeKHR coopmat_type = prefer_bf16 ? VK_COMPONENT_TYPE_FLOAT16_KHR : VK_COMPONENT_TYPE_BFLOAT16_KHR;
+                vkdev->info.get_optimal_cooperative_matrix_mnk(M, N, K, coopmat_type, coopmat_acctype, VK_SCOPE_SUBGROUP_KHR, coopmat_M, coopmat_N, coopmat_K, coopmat_subgroup_size);
+                opt_cm.use_fp32_cooperative_matrix_bf16 = !prefer_bf16;
+            }
         }
         else
         {
@@ -129,6 +158,14 @@ int SDPA_vulkan::create_pipeline(const Option& opt)
                 UNROLL_SG_N = 1;
             }
 
+            if (use_fp32_cooperative_matrix && opt_cm.use_fp32_cooperative_matrix_bf16 && vkdev->info.vendor_id() == 0x10de)
+            {
+                // limit 3xbf16 register pressure in both qk and qkv
+                UNROLL_SG_M = 1;
+                UNROLL_SG_N = 1;
+                UNROLL_SG_K = 1;
+            }
+
             UNROLL_WG_M = std::min((M + coopmat_M * UNROLL_SG_M - 1) / (coopmat_M * UNROLL_SG_M), 2);
             UNROLL_WG_N = std::min((N + coopmat_N * UNROLL_SG_N - 1) / (coopmat_N * UNROLL_SG_N), 2);
 
@@ -139,9 +176,23 @@ int SDPA_vulkan::create_pipeline(const Option& opt)
 
             for (;;)
             {
-                const size_t shared_bytes = shared_a * UNROLL_WG_M * UNROLL_SG_M * UNROLL_SG_K
-                                            + shared_b * UNROLL_WG_N * UNROLL_SG_N * UNROLL_SG_K
-                                            + shared_o * UNROLL_WG_M * UNROLL_WG_N * UNROLL_SG_M * UNROLL_SG_N;
+                size_t shared_bytes;
+                if (use_fp32_cooperative_matrix)
+                {
+                    // reuse the first A panel for the fp32 accumulator
+                    const int parts = opt_cm.use_fp32_cooperative_matrix_bf16 ? 3 : 2;
+                    const size_t panel_a = 2 * coopmat_M * coopmat_K * UNROLL_WG_M * UNROLL_SG_M * UNROLL_SG_K;
+                    const size_t panel_b = 2 * coopmat_K * coopmat_N * UNROLL_WG_N * UNROLL_SG_N * UNROLL_SG_K;
+                    const size_t out_scratch = 4 * coopmat_M * coopmat_N * UNROLL_WG_M * UNROLL_WG_N;
+                    shared_bytes = std::max(panel_a, out_scratch) + (parts - 1) * panel_a + parts * panel_b;
+                }
+                else
+                {
+                    shared_bytes = shared_a * UNROLL_WG_M * UNROLL_SG_M * UNROLL_SG_K
+                                   + shared_b * UNROLL_WG_N * UNROLL_SG_N * UNROLL_SG_K
+                                   + shared_o * UNROLL_WG_M * UNROLL_WG_N * UNROLL_SG_M * UNROLL_SG_N;
+                }
+
                 const uint32_t invocations = coopmat_subgroup_size * UNROLL_WG_M * UNROLL_WG_N;
                 if (shared_bytes <= vkdev->info.max_shared_memory_size() && invocations <= vkdev->info.max_workgroup_invocations()
                         && invocations <= vkdev->info.max_workgroup_size_x() && (uint32_t)(UNROLL_WG_M * UNROLL_WG_N) <= vkdev->info.max_compute_workgroup_subgroups())
@@ -168,7 +219,7 @@ int SDPA_vulkan::create_pipeline(const Option& opt)
     }
 
     use_flash_attention = (opt.use_fp16_storage || opt.use_fp16_packed || opt.use_bf16_storage || opt.use_bf16_packed);
-    if (use_flash_attention && use_cooperative_matrix)
+    if (use_cooperative_matrix)
     {
         const uint32_t support_subgroup_ops = vkdev->info.support_subgroup_ops();
         const uint32_t required_subgroup_ops = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
@@ -190,6 +241,11 @@ int SDPA_vulkan::create_pipeline(const Option& opt)
             if (use_bf16_cooperative_matrix)
             {
                 vkdev->info.get_optimal_cooperative_matrix_mnk(M, N, K, VK_COMPONENT_TYPE_BFLOAT16_KHR, VK_COMPONENT_TYPE_FLOAT32_KHR, VK_SCOPE_SUBGROUP_KHR, FA_coopmat_M, FA_coopmat_N, FA_coopmat_K, FA_coopmat_subgroup_size);
+            }
+            else if (use_fp32_cooperative_matrix)
+            {
+                const VkComponentTypeKHR coopmat_type = opt_cm.use_fp32_cooperative_matrix_bf16 ? VK_COMPONENT_TYPE_BFLOAT16_KHR : VK_COMPONENT_TYPE_FLOAT16_KHR;
+                vkdev->info.get_optimal_cooperative_matrix_mnk(M, N, K, coopmat_type, VK_COMPONENT_TYPE_FLOAT32_KHR, VK_SCOPE_SUBGROUP_KHR, FA_coopmat_M, FA_coopmat_N, FA_coopmat_K, FA_coopmat_subgroup_size);
             }
             else
             {
@@ -219,17 +275,33 @@ int SDPA_vulkan::create_pipeline(const Option& opt)
             else
             {
                 // fa
-                FA_UNROLL_SG_M = 2;
+                FA_UNROLL_SG_M = use_fp32_cooperative_matrix ? 1 : 2;
 
                 FA_UNROLL_WG_M = 2;
 
                 int UNROLL_P_N = std::min(4, FA_coopmat_subgroup_size / FA_coopmat_N);
                 for (;;)
                 {
-                    // K and V share storage in sdpa_fa_cm
-                    const size_t rows = FA_UNROLL_SG_M * FA_UNROLL_WG_M * FA_coopmat_M;
-                    const size_t shared_bytes = 16 * (rows + UNROLL_P_N * FA_coopmat_N) * (FA_coopmat_K / 8)
-                                                + 4 * rows * ((UNROLL_P_N + 1) * FA_coopmat_N + 3);
+                    size_t shared_bytes;
+                    if (use_fp32_cooperative_matrix)
+                    {
+                        // Q, K and V share one panel, one M tile per subgroup
+                        const int parts = opt_cm.use_fp32_cooperative_matrix_bf16 ? 3 : 2;
+                        const size_t rows = FA_UNROLL_WG_M * FA_coopmat_M;
+                        const size_t cols = UNROLL_P_N * FA_coopmat_N;
+                        const size_t shared_qkv = 2 * parts * std::max(rows, cols) * FA_coopmat_K;
+                        const size_t shared_p = 2 * parts * rows * cols;
+                        const size_t shared_s = 4 * rows * (cols + 2);
+                        shared_bytes = shared_qkv + shared_p + shared_s;
+                    }
+                    else
+                    {
+                        // K and V share storage in sdpa_fa_cm
+                        const size_t rows = FA_UNROLL_SG_M * FA_UNROLL_WG_M * FA_coopmat_M;
+                        shared_bytes = 16 * (rows + UNROLL_P_N * FA_coopmat_N) * (FA_coopmat_K / 8)
+                                       + 4 * rows * ((UNROLL_P_N + 1) * FA_coopmat_N + 3);
+                    }
+
                     const uint32_t invocations = FA_coopmat_subgroup_size * FA_UNROLL_WG_M;
                     if (shared_bytes <= vkdev->info.max_shared_memory_size() && invocations <= vkdev->info.max_workgroup_invocations()
                             && invocations <= vkdev->info.max_workgroup_size_x() && (uint32_t)FA_UNROLL_WG_M <= vkdev->info.max_compute_workgroup_subgroups())
@@ -270,6 +342,8 @@ int SDPA_vulkan::create_pipeline(const Option& opt)
                     pipeline_sdpa_fa[i]->set_local_size_xyz(FA_coopmat_subgroup_size * FA_UNROLL_WG_M, 1, 1);
                     if (use_qcom_flash_attention)
                         pipeline_sdpa_fa[i]->create(LayerShaderType::sdpa_fa_cm_qcom, opt, specializations);
+                    else if (use_fp32_cooperative_matrix)
+                        pipeline_sdpa_fa[i]->create(LayerShaderType::sdpa_fa_fp32_cm, opt_cm, specializations);
                     else
                         pipeline_sdpa_fa[i]->create(LayerShaderType::sdpa_fa_cm, opt, specializations);
                 }
@@ -348,6 +422,8 @@ int SDPA_vulkan::create_pipeline(const Option& opt)
                 specializations[22].u32 = opt_cm.use_fp16_arithmetic ? coopmat_N / 2 : coopmat_N;
                 pipeline_sdpa_qk_cross->create(LayerShaderType::sdpa_cross_cm_qcom, opt_cm, specializations);
             }
+            else if (use_fp32_cooperative_matrix)
+                pipeline_sdpa_qk_cross->create(LayerShaderType::sdpa_cross_fp32_cm, opt_cm, specializations);
             else
                 pipeline_sdpa_qk_cross->create(LayerShaderType::sdpa_cross_cm, opt_cm, specializations);
         }
@@ -388,6 +464,8 @@ int SDPA_vulkan::create_pipeline(const Option& opt)
                 specializations[22].u32 = opt_cm.use_fp16_arithmetic ? coopmat_N / 2 : coopmat_N;
                 pipeline_sdpa_qkv_cross->create(LayerShaderType::sdpa_cross_cm_qcom, opt_cm, specializations);
             }
+            else if (use_fp32_cooperative_matrix)
+                pipeline_sdpa_qkv_cross->create(LayerShaderType::sdpa_cross_fp32_cm, opt_cm, specializations);
             else
                 pipeline_sdpa_qkv_cross->create(LayerShaderType::sdpa_cross_cm, opt_cm, specializations);
         }

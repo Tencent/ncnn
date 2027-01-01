@@ -23,9 +23,9 @@ namespace ncnn {
 #if NCNN_VULKAN
 #define NCNN_PIPELINE_CACHE_FILE_MAGIC 0x5a545546
 #if NCNN_COVERAGE
-#define NCNN_PIPELINE_CACHE_FILE_VERSION 0x00010003
+#define NCNN_PIPELINE_CACHE_FILE_VERSION 0x00010005
 #else
-#define NCNN_PIPELINE_CACHE_FILE_VERSION 3
+#define NCNN_PIPELINE_CACHE_FILE_VERSION 5
 #endif
 #define NCNN_PIPELINE_CACHE_FILE_ENDIAN  0x12345678
 #define NCNN_PIPELINE_CACHE_NCNN_VERSION NCNN_VERSION_NUMBER
@@ -222,7 +222,8 @@ static uint32_t encode_spirv_cache_opt_bits(const Option& opt)
            | (uint32_t)opt.use_shader_local_memory << 11
            | (uint32_t)opt.use_cooperative_matrix << 12
            | (uint32_t)opt.use_int16_packed << 13
-           | (uint32_t)opt.use_int16_storage << 14;
+           | (uint32_t)opt.use_int16_storage << 14
+           | (uint32_t)opt.use_fp32_cooperative_matrix_bf16 << 15;
 }
 
 static bool can_cache_spirv(const VulkanDevice* vkdev, const Option& opt)
