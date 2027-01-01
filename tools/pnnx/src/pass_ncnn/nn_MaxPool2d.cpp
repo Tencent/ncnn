@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "pass_ncnn.h"
+#include "insert_reshape_pooling.h"
 
 #include <algorithm>
 
@@ -51,7 +52,7 @@ pnnx.Output             output      1 0 out
             return;
 
         const std::vector<int>& shape = op->inputs[0]->shape;
-        const bool dynamic = shape.size() < 2 || op->inputs[0]->params.count("__dynamic_input");
+        const bool dynamic = shape.size() < 2 || has_dynamic_pooling_input(op->inputs[0]);
 
         if ((dynamic || shape[shape.size() - 2] <= 0 || shape.back() <= 0)
             && kernel_size[0] == 2 && kernel_size[1] == 2

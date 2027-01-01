@@ -22,7 +22,7 @@ class Model(nn.Module):
         self.pool_9 = nn.MaxPool2d(kernel_size=3, stride=2, ceil_mode=True)
 
     def forward(self, x, q):
-        y = x.reshape(12, 64, 64)
+        y = x.reshape(-1, 64, 64)
 
         x = self.pool_0(x)
         x = self.pool_1(x)
@@ -70,7 +70,7 @@ def test():
         mod.save("test_nn_MaxPool2d.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_nn_MaxPool2d.pt inputshape=[1,12,64,64],[2,3,16,18] inputshape2=[1,12,64,64],[2,3,17,19]")
+        os.system("../../src/pnnx test_nn_MaxPool2d.pt inputshape=[1,12,64,64],[2,3,16,18] inputshape2=[2,12,64,64],[2,3,17,19]")
 
         # pool_0 produces 5x6 for both example sizes and 6x7 for the third size
         import ncnn
@@ -78,12 +78,12 @@ def test():
             ncnn_net.load_param("test_nn_MaxPool2d.ncnn.param")
             ncnn_net.load_model("test_nn_MaxPool2d.ncnn.bin")
 
-            for q0 in (q, torch.rand(2, 3, 18, 21)):
+            for x0, q0 in ((x, q), (torch.rand(3, 12, 64, 64), torch.rand(2, 3, 18, 21))):
                 with ncnn_net.create_extractor() as ex:
-                    ex.input("in0", ncnn.Mat(x.numpy(), batch_index=0).clone())
+                    ex.input("in0", ncnn.Mat(x0.numpy(), batch_index=0).clone())
                     ex.input("in1", ncnn.Mat(q0.numpy(), batch_index=0).clone())
 
-                    for i, a0 in enumerate(net(x, q0)):
+                    for i, a0 in enumerate(net(x0, q0)):
                         _, out = ex.extract("out%d" % i)
                         b0 = torch.from_numpy(out.numpy(batch_index=0 if a0.dim() == 4 else 233))
                         if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):

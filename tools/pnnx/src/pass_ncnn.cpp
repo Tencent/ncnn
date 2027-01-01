@@ -3,8 +3,6 @@
 
 #include "pass_ncnn.h"
 
-#include <algorithm>
-
 #include "pass_ncnn/convert_attribute.h"
 #include "pass_ncnn/convert_batch_layout.h"
 #include "pass_ncnn/convert_custom_op.h"
@@ -79,23 +77,6 @@ NcnnGraphRewriterPassRegister::~NcnnGraphRewriterPassRegister()
     delete pass;
 }
 
-static void mark_dynamic_inputs(Graph& g)
-{
-    // two different input sizes can produce the same intermediate shape
-    for (Operator* op : g.ops)
-    {
-        for (const Operand* r : op->inputs)
-        {
-            if (!r->params.count("__dynamic_input") && !r->shape.empty() && std::find(r->shape.begin(), r->shape.end(), -1) == r->shape.end())
-                continue;
-
-            for (Operand* out : op->outputs)
-                out->params["__dynamic_input"] = true;
-            break;
-        }
-    }
-}
-
 void pass_ncnn(Graph& g, const std::vector<std::string>& module_operators)
 {
     unroll_rnn_op(g);
@@ -123,7 +104,6 @@ void pass_ncnn(Graph& g, const std::vector<std::string>& module_operators)
     ncnn::convert_sdpa(g);
 
     ncnn::insert_reshape_numpy_binaryop_broadcast(g);
-    mark_dynamic_inputs(g);
     ncnn::insert_reshape_pooling(g);
     ncnn::legalize_global_pooling_layout(g);
     ncnn::insert_reshape_linear(g);

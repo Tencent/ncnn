@@ -4,9 +4,41 @@
 #include "insert_reshape_pooling.h"
 #include "reshape_shape.h"
 
+#include <set>
+
 namespace pnnx {
 
 namespace ncnn {
+
+bool has_dynamic_pooling_input(const Operand* input)
+{
+    // different input sizes may produce the same intermediate shape
+    std::set<const Operator*> visited;
+    std::vector<const Operator*> ops(1, input->producer);
+    for (size_t i = 0; i < ops.size(); i++)
+    {
+        const Operator* op = ops[i];
+        if (!visited.insert(op).second)
+            continue;
+
+        for (const Operand* r : op->inputs)
+        {
+            if (r->shape.empty())
+                return true;
+
+            const int batch_axis = get_ncnn_batch_axis(r);
+            for (int j = 0; j < (int)r->shape.size(); j++)
+            {
+                if (j != batch_axis && r->shape[j] == -1)
+                    return true;
+            }
+
+            ops.push_back(r->producer);
+        }
+    }
+
+    return false;
+}
 
 void insert_reshape_pooling(Graph& graph)
 {
@@ -44,7 +76,7 @@ void insert_reshape_pooling(Graph& graph)
             Operand* pooling_in = op->inputs[0];
             Operand* pooling_out = op->outputs[0];
 
-            const bool dynamic = pooling_in->params.count("__dynamic_input");
+            const bool dynamic = has_dynamic_pooling_input(pooling_in);
             auto input_shape = dynamic ? get_logical_shape_expr(input_rank, get_ncnn_batch_axis(pooling_in), 0) : get_logical_shape_expr(pooling_in, 0);
             auto target0 = input_shape;
             target0.insert(target0.begin(), "1");
@@ -92,8 +124,6 @@ void insert_reshape_pooling(Graph& graph)
 
             reshape0_out->params["__batch_index"] = 0;
             reshape0_out->params["__ncnn_batch_axis"] = 0;
-            if (dynamic)
-                reshape0_out->params["__dynamic_input"] = true;
             reshape0_out->shape = pooling_in->shape;
             reshape0_out->shape.insert(reshape0_out->shape.begin(), 1);
             reshape0_out->type = pooling_in->type;
