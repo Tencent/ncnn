@@ -475,7 +475,7 @@ static int pooling_fp16s(const Mat& bottom_blob, const Mat& bottom_blob_bordered
 static int pooling_fp16sa(const Mat& bottom_blob, const Mat& bottom_blob_bordered, Mat& top_blob, int kernel_w, int kernel_h, int stride_w, int stride_h, int pad_left, int pad_right, int pad_top, int pad_bottom, int pad_mode, int avgpool_count_include_pad, const Option& opt)
 {
 #if __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-    // avg value in NxN window
+    // avg value in NxN window, accumulated in fp32 as the sum easily leaves the fp16 range and precision
 
     int w = bottom_blob.w;
     int h = bottom_blob.h;
@@ -538,7 +538,8 @@ static int pooling_fp16sa(const Mat& bottom_blob, const Mat& bottom_blob_bordere
                     {
                         int sx0 = j * stride_w;
 
-                        float16x8_t _sum = vdupq_n_f16((__fp16)0.f);
+                        float32x4_t _sum0 = vdupq_n_f32(0.f);
+                        float32x4_t _sum1 = vdupq_n_f32(0.f);
                         int area = 0;
 
                         for (int ki = 0; ki < kernel_h; ki++)
@@ -562,19 +563,16 @@ static int pooling_fp16sa(const Mat& bottom_blob, const Mat& bottom_blob_bordere
                                     break;
 
                                 float16x8_t _val = vld1q_f16(m.row<const __fp16>(sy) + sx * 8);
-                                _sum = vaddq_f16(_sum, _val);
+                                _sum0 = vaddq_f32(_sum0, vcvt_f32_f16(vget_low_f16(_val)));
+                                _sum1 = vaddq_f32(_sum1, vcvt_f32_f16(vget_high_f16(_val)));
                                 area += 1;
                             }
                         }
 
-#if defined(_MSC_VER) && !defined(__clang__)
-                        float16x4_t _inv_area0 = vcvt_f16_f32(vdupq_n_f32(1.f / area));
-                        float16x8_t _inv_area = vcombine_f16(_inv_area0, _inv_area0);
-#else
-                        float16x8_t _inv_area = vdupq_n_f16((__fp16)(1.f / area));
-#endif
-                        float16x8_t _avg = vmulq_f16(_sum, _inv_area);
-                        vst1q_f16(outptr + j * 8, _avg);
+                        float32x4_t _inv_area = vdupq_n_f32(1.f / area);
+                        float32x4_t _avg0 = vmulq_f32(_sum0, _inv_area);
+                        float32x4_t _avg1 = vmulq_f32(_sum1, _inv_area);
+                        vst1q_f16(outptr + j * 8, vcombine_f16(vcvt_f16_f32(_avg0), vcvt_f16_f32(_avg1)));
                     }
 
                     outptr += outw * 8;
@@ -598,7 +596,7 @@ static int pooling_fp16sa(const Mat& bottom_blob, const Mat& bottom_blob_bordere
                     {
                         int sx0 = j * stride_w;
 
-                        float16x4_t _sum = vdup_n_f16((__fp16)0.f);
+                        float32x4_t _sum = vdupq_n_f32(0.f);
                         int area = 0;
 
                         for (int ki = 0; ki < kernel_h; ki++)
@@ -621,19 +619,15 @@ static int pooling_fp16sa(const Mat& bottom_blob, const Mat& bottom_blob_bordere
                                 if (sx >= w - pad_right - wtailpad)
                                     break;
 
-                                float16x4_t _val = vld1_f16(m.row<const __fp16>(sy) + sx * 4);
-                                _sum = vadd_f16(_sum, _val);
+                                float32x4_t _val = vcvt_f32_f16(vld1_f16(m.row<const __fp16>(sy) + sx * 4));
+                                _sum = vaddq_f32(_sum, _val);
                                 area += 1;
                             }
                         }
 
-#if defined(_MSC_VER) && !defined(__clang__)
-                        float16x4_t _inv_area = vcvt_f16_f32(vdupq_n_f32(1.f / area));
-#else
-                        float16x4_t _inv_area = vdup_n_f16((__fp16)(1.f / area));
-#endif
-                        float16x4_t _avg = vmul_f16(_sum, _inv_area);
-                        vst1_f16(outptr + j * 4, _avg);
+                        float32x4_t _inv_area = vdupq_n_f32(1.f / area);
+                        float32x4_t _avg = vmulq_f32(_sum, _inv_area);
+                        vst1_f16(outptr + j * 4, vcvt_f16_f32(_avg));
                     }
 
                     outptr += outw * 4;
@@ -657,7 +651,7 @@ static int pooling_fp16sa(const Mat& bottom_blob, const Mat& bottom_blob_bordere
                     {
                         int sx0 = j * stride_w;
 
-                        __fp16 sum = (__fp16)0.f;
+                        float sum = 0.f;
                         int area = 0;
 
                         for (int ki = 0; ki < kernel_h; ki++)
@@ -680,13 +674,13 @@ static int pooling_fp16sa(const Mat& bottom_blob, const Mat& bottom_blob_bordere
                                 if (sx >= w - pad_right - wtailpad)
                                     break;
 
-                                __fp16 val = m.row<const __fp16>(sy)[sx];
+                                float val = (float)(m.row<const __fp16>(sy)[sx]);
                                 sum += val;
                                 area += 1;
                             }
                         }
 
-                        outptr[j] = sum / (__fp16)area;
+                        outptr[j] = (__fp16)(sum / area);
                     }
 
                     outptr += outw;
@@ -705,12 +699,7 @@ static int pooling_fp16sa(const Mat& bottom_blob, const Mat& bottom_blob_bordere
                 const Mat m = bottom_blob_bordered.channel(q);
                 __fp16* outptr = top_blob.channel(q);
 
-#if defined(_MSC_VER) && !defined(__clang__)
-                float16x4_t _inv_maxk0 = vcvt_f16_f32(vdupq_n_f32(1.f / maxk));
-                float16x8_t _inv_maxk = vcombine_f16(_inv_maxk0, _inv_maxk0);
-#else
-                float16x8_t _inv_maxk = vdupq_n_f16((__fp16)(1.f / maxk));
-#endif
+                float32x4_t _inv_maxk = vdupq_n_f32(1.f / maxk);
 
                 for (int i = 0; i < outh; i++)
                 {
@@ -718,16 +707,19 @@ static int pooling_fp16sa(const Mat& bottom_blob, const Mat& bottom_blob_bordere
                     {
                         const __fp16* sptr = m.row<const __fp16>(i * stride_h) + j * stride_w * 8;
 
-                        float16x8_t _sum = vdupq_n_f16((__fp16)0.f);
+                        float32x4_t _sum0 = vdupq_n_f32(0.f);
+                        float32x4_t _sum1 = vdupq_n_f32(0.f);
 
                         for (int k = 0; k < maxk; k++)
                         {
                             float16x8_t _val = vld1q_f16(sptr + space_ofs[k] * 8);
-                            _sum = vaddq_f16(_sum, _val);
+                            _sum0 = vaddq_f32(_sum0, vcvt_f32_f16(vget_low_f16(_val)));
+                            _sum1 = vaddq_f32(_sum1, vcvt_f32_f16(vget_high_f16(_val)));
                         }
 
-                        float16x8_t _avg = vmulq_f16(_sum, _inv_maxk);
-                        vst1q_f16(outptr + j * 8, _avg);
+                        float32x4_t _avg0 = vmulq_f32(_sum0, _inv_maxk);
+                        float32x4_t _avg1 = vmulq_f32(_sum1, _inv_maxk);
+                        vst1q_f16(outptr + j * 8, vcombine_f16(vcvt_f16_f32(_avg0), vcvt_f16_f32(_avg1)));
                     }
 
                     outptr += outw * 8;
@@ -743,11 +735,7 @@ static int pooling_fp16sa(const Mat& bottom_blob, const Mat& bottom_blob_bordere
                 const Mat m = bottom_blob_bordered.channel(q);
                 __fp16* outptr = top_blob.channel(q);
 
-#if defined(_MSC_VER) && !defined(__clang__)
-                float16x4_t _inv_maxk = vcvt_f16_f32(vdupq_n_f32(1.f / maxk));
-#else
-                float16x4_t _inv_maxk = vdup_n_f16((__fp16)(1.f / maxk));
-#endif
+                float32x4_t _inv_maxk = vdupq_n_f32(1.f / maxk);
 
                 for (int i = 0; i < outh; i++)
                 {
@@ -755,16 +743,16 @@ static int pooling_fp16sa(const Mat& bottom_blob, const Mat& bottom_blob_bordere
                     {
                         const __fp16* sptr = m.row<const __fp16>(i * stride_h) + j * stride_w * 4;
 
-                        float16x4_t _sum = vdup_n_f16((__fp16)0.f);
+                        float32x4_t _sum = vdupq_n_f32(0.f);
 
                         for (int k = 0; k < maxk; k++)
                         {
-                            float16x4_t _val = vld1_f16(sptr + space_ofs[k] * 4);
-                            _sum = vadd_f16(_sum, _val);
+                            float32x4_t _val = vcvt_f32_f16(vld1_f16(sptr + space_ofs[k] * 4));
+                            _sum = vaddq_f32(_sum, _val);
                         }
 
-                        float16x4_t _avg = vmul_f16(_sum, _inv_maxk);
-                        vst1_f16(outptr + j * 4, _avg);
+                        float32x4_t _avg = vmulq_f32(_sum, _inv_maxk);
+                        vst1_f16(outptr + j * 4, vcvt_f16_f32(_avg));
                     }
 
                     outptr += outw * 4;
@@ -786,15 +774,15 @@ static int pooling_fp16sa(const Mat& bottom_blob, const Mat& bottom_blob_bordere
                     {
                         const __fp16* sptr = m.row<const __fp16>(i * stride_h) + j * stride_w;
 
-                        __fp16 sum = (__fp16)0.f;
+                        float sum = 0.f;
 
                         for (int k = 0; k < maxk; k++)
                         {
-                            __fp16 val = sptr[space_ofs[k]];
+                            float val = (float)(sptr[space_ofs[k]]);
                             sum += val;
                         }
 
-                        outptr[j] = sum / (__fp16)maxk;
+                        outptr[j] = (__fp16)(sum / maxk);
                     }
 
                     outptr += outw;
