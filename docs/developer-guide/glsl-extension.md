@@ -155,6 +155,21 @@ void main()
 |afpvec2|vec2|f16vec2|
 |afpvec4|vec4|f16vec4|
 
+### fused multiply-add
+
+`afp_fma(a, b, c)` computes `a * b + c`. Use the same arithmetic type for all three arguments (`afp`, `afpvec2` or `afpvec4`).
+
+The macro selects the `VK_KHR_shader_fma` feature for the arithmetic precision. It checks `ncnn_shaderFmaFloat16` for fp16 arithmetic and `ncnn_shaderFmaFloat32` for fp32 arithmetic. Both bf16 storage modes use fp32 arithmetic.
+
+If the feature is enabled, the macro expands to `fma(a, b, c)`. Otherwise it expands to `((a) * (b) + (c))`. The two forms can produce different rounding results.
+
+```c
+afpvec4 scale_bias(afpvec4 x, afp scale, afp bias)
+{
+    return afp_fma(x, afpvec4(scale), afpvec4(bias));
+}
+```
+
 ## local type
 
 declare variable in shared local memory
@@ -357,6 +372,34 @@ layout (push_constant) uniform parameter
 void main()
 {
     const int s = psc(size);
+}
+```
+
+- give the compiler optimization hints (`VK_KHR_shader_expect_assume`)
+
+`ncnn_expect(val, expected)` returns `val` and tells the compiler which value is likely. In the example below, most invocations are in bounds. The bounds check still works for the last workgroup.
+
+`ncnn_assume(cond)` tells the compiler that `cond` is always true at this point. The host must ensure that `p.w` is positive before dispatch. A false assumption leads to undefined behavior.
+
+When the device exposes `VK_KHR_shader_expect_assume` with `shaderExpectAssume` enabled and glslang supports `GL_EXT_expect_assume` (14.1 or later), these macros expand to `expectEXT` and `assumeEXT`. Otherwise, `ncnn_expect` expands to `(val)` and `ncnn_assume` expands to nothing. Keep `expected` and `cond` free of side effects.
+
+```c
+layout (push_constant) uniform parameter
+{
+    uint w;
+    uint size;
+} p;
+
+layout (binding = 0) writeonly buffer top_blob { uint top_blob_data[]; };
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (ncnn_expect(i >= p.size, false))
+        return;
+
+    ncnn_assume(p.w > 0u);
+    top_blob_data[i] = i % p.w;
 }
 ```
 

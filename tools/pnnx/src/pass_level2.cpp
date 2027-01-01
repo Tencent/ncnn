@@ -358,14 +358,11 @@ static bool match_parameter(const Parameter& a, const Parameter& b, std::map<std
         std::string lc = b.s.substr(1, b.s.size() - 2);
         std::istringstream lcss(lc);
 
+        const size_t size = a.type == 5 ? a.ai.size() : a.type == 6 ? a.af.size() : a.as.size();
         size_t i = 0;
         while (!lcss.eof())
         {
-            if (a.type == 5 && a.ai.size() <= i)
-                return false;
-            if (a.type == 6 && a.af.size() <= i)
-                return false;
-            if (a.type == 7 && a.as.size() <= i)
+            if (i >= size)
                 return false;
 
             std::string elem;
@@ -424,7 +421,7 @@ static bool match_parameter(const Parameter& a, const Parameter& b, std::map<std
             i++;
         }
 
-        return true;
+        return i == size;
     }
 
     if (a.type != b.type)

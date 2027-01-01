@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -24,23 +25,47 @@ def test():
     q0 = torch.rand(2, 7, 11)
     q1 = torch.rand(2, 11, 13)
 
-    a = net(a0, a1, q0, q1)
+    inputs = (a0, a1, q0, q1)
+    a = net(*inputs)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (a0, a1, q0, q1))
-    mod.save("test_torch_bmm.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_torch_bmm.pt inputshape=[10,23,14],[10,14,5],[2,7,11],[2,11,13]")
 
-    # ncnn inference
-    import test_torch_bmm_ncnn
-    b = test_torch_bmm_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, inputs)
+        mod.save("test_torch_bmm.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_torch_bmm.pt inputshape=[10,23,14],[10,14,5],[2,7,11],[2,11,13]")
+
+        # ncnn inference
+        import test_torch_bmm_ncnn
+        b = test_torch_bmm_ncnn.test_inference()
+
+        if len(a) != len(b):
             return False
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export pt2
+        ep = torch.export.export(net, inputs)
+        torch.export.save(ep, "test_torch_bmm_export.pt2")
+
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_torch_bmm_export.pt2 inputshape=[10,23,14],[10,14,5],[2,7,11],[2,11,13]")
+
+        # ncnn inference
+        import test_torch_bmm_export_ncnn
+        b = test_torch_bmm_export_ncnn.test_inference()
+
+        if len(a) != len(b):
+            return False
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
     return True
 
 if __name__ == "__main__":

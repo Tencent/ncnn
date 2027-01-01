@@ -7,10 +7,18 @@
 #include <arm_neon.h>
 #endif // __ARM_NEON
 
+#if __ARM_FEATURE_SVE
+#include <arm_sve.h>
+#endif // __ARM_FEATURE_SVE
+
 #include "arm_usability.h"
 #include "cpu.h"
 
 namespace ncnn {
+
+#if NCNN_ARM82
+#include "groupnorm_fp16s.h"
+#endif
 
 GroupNorm_arm::GroupNorm_arm()
 {
@@ -20,6 +28,11 @@ GroupNorm_arm::GroupNorm_arm()
     support_fp16_storage = cpu_support_arm_asimdhp();
 #endif
 #endif // __ARM_NEON
+
+#if __ARM_FEATURE_SVE
+    if (cpu_arm_sve_vlenb() != 16)
+        support_packing = false;
+#endif // __ARM_FEATURE_SVE
 
 #if NCNN_BF16
     support_bf16_storage = true;
@@ -217,6 +230,11 @@ int GroupNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
         g_elempack = channels_g % 4 == 0 ? 4 : 1;
     }
 #endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        g_elempack = 1;
+#endif // __ARM_FEATURE_SVE
 
     Mat bottom_top_blob_unpacked = bottom_top_blob;
     if (elempack > g_elempack)
@@ -276,6 +294,13 @@ int GroupNorm_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
 
     return 0;
 }
+
+#if NCNN_ARM82
+int GroupNorm_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
+{
+    return groupnorm_inplace_fp16s(bottom_top_blob, group, channels, eps, affine, gamma_data, beta_data, opt);
+}
+#endif // NCNN_ARM82
 
 #if NCNN_BF16
 static void groupnorm_bf16s(unsigned short* ptr, const float* gamma_ptr, const float* beta_ptr, float eps, int channels, int size, int elempack, size_t cstep)
@@ -457,6 +482,11 @@ int GroupNorm_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt
         g_elempack = channels_g % 4 == 0 ? 4 : 1;
     }
 #endif // __ARM_NEON
+#if __ARM_FEATURE_SVE
+    // TODO use native vlen packing
+    if (svcntb() != 16)
+        g_elempack = 1;
+#endif // __ARM_FEATURE_SVE
 
     Mat bottom_top_blob_unpacked = bottom_top_blob;
     if (elempack > g_elempack)

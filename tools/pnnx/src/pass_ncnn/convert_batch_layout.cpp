@@ -305,7 +305,9 @@ static int get_consumer_ncnn_batch_axis(const Operator* op, int input_index, con
     {
         const int batch_axis = get_ncnn_batch_axis(r);
         // padding requires the waveform time axis to be a physical dimension
-        if (batch_axis == (int)r->shape.size() - 1 && op->params.at("pad").type == 2 && op->params.at("pad").i > 0)
+        const bool padding = op->params.at("pad").type == 2 && op->params.at("pad").i > 0;
+        const bool circular = op->params.at("center").b && op->params.at("pad_mode").s == "circular";
+        if (batch_axis == (int)r->shape.size() - 1 && (padding || circular))
             return 233;
         return batch_axis;
     }

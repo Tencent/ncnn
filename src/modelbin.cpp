@@ -189,36 +189,7 @@ Mat ModelBinFromDataReader::load(int w, int type) const
         else if (flag_struct.tag == 0x000D4B38)
         {
             // int8 data
-            size_t align_data_size = alignSize(w, 4);
-
-#if !__BIG_ENDIAN__
-            // try reference data
-            const void* refbuf = 0;
-            nread = d->dr.reference(align_data_size, &refbuf);
-            if (nread == align_data_size)
-            {
-                m = Mat(w, (void*)refbuf, (size_t)1u);
-            }
-            else
-#endif
-            {
-                std::vector<signed char> int8_weights;
-                int8_weights.resize(align_data_size);
-                nread = d->dr.read(&int8_weights[0], align_data_size);
-                if (nread != align_data_size)
-                {
-                    NCNN_LOGE("ModelBin read int8_weights failed %zd", nread);
-                    return Mat();
-                }
-
-                m.create(w, (size_t)1u);
-                if (m.empty())
-                    return m;
-
-                memcpy(m.data, &int8_weights[0], w);
-            }
-
-            return m;
+            return ModelBinFromDataReader::load(w, 3);
         }
         else if (flag_struct.tag == 0x0002C056)
         {
@@ -380,20 +351,17 @@ Mat ModelBinFromDataReader::load(int w, int type) const
         else
 #endif
         {
-            std::vector<unsigned char> weight_data;
-            weight_data.resize(align_data_size);
-            size_t nread = d->dr.read(&weight_data[0], align_data_size);
+            m.create(w, (size_t)1u);
+            if (m.empty())
+                return m;
+
+            // Mat allocates space for the four-byte-aligned weight data
+            size_t nread = d->dr.read(m.data, align_data_size);
             if (nread != align_data_size)
             {
                 NCNN_LOGE("ModelBin read weight_data failed %zd", nread);
                 return Mat();
             }
-
-            m.create(w, (size_t)1u);
-            if (m.empty())
-                return m;
-
-            memcpy(m.data, &weight_data[0], w);
         }
 
         return m;

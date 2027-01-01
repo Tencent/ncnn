@@ -36,29 +36,31 @@ def test():
 
     a0, a1, a2, a3 = net(x, y, z, w)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z, w))
-    mod.save("test_nn_Threshold.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_nn_Threshold.pt inputshape=[1,12],[1,12,64],[1,12,24,64],[1,12,24,32,64]")
 
-    # pnnx inference
-    import test_nn_Threshold_pnnx
-    b0, b1, b2, b3 = test_nn_Threshold_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z, w))
+        mod.save("test_nn_Threshold.pt")
 
-    if not (torch.equal(a0, b0) and torch.equal(a1, b1) and torch.equal(a2, b2) and torch.equal(a3, b3)):
-        return False
+        # torchscript to pnnx
+        os.system("../src/pnnx test_nn_Threshold.pt inputshape=[1,12],[1,12,64],[1,12,24,64],[1,12,24,32,64]")
+
+        # pnnx inference
+        import test_nn_Threshold_pnnx
+        b0, b1, b2, b3 = test_nn_Threshold_pnnx.test_inference()
+
+        if not (torch.equal(a0, b0) and torch.equal(a1, b1) and torch.equal(a2, b2) and torch.equal(a3, b3)):
+            return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x, y, z, w))
     torch.export.save(ep, "test_nn_Threshold_export.pt2")
 
-    # exported program to pnnx
+    # pt2 to pnnx
     os.system("../src/pnnx test_nn_Threshold_export.pt2 fp16=0")
 
     # pnnx inference

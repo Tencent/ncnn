@@ -1,0 +1,129 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int affine = 0;
+layout(constant_id = 1) const float eps = 0.001f;
+layout(constant_id = 2) const int local_size_x = 128;
+layout(constant_id = 3) const int stage = 0;
+
+#define STAGE_TILE  0
+#define STAGE_FINAL 1
+#define STAGE_APPLY 2
+
+const int tile_size = local_size_x * 8;
+
+layout(binding = 0) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
+layout(binding = 1) readonly buffer gamma_blob { sfp gamma_data[]; };
+layout(binding = 2) buffer partial_blob { float partial_data[]; };
+layout(binding = 3) buffer stats_blob { float stats_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int size;
+    int cstep;
+    int rows;
+    int tiles;
+    int total;
+} p;
+
+shared float sums[local_size_x];
+
+float workgroup_sum(float v, int tid)
+{
+    sums[tid] = v;
+    barrier();
+    for (int stride = local_size_x / 2; stride > 0; stride /= 2)
+    {
+        if (tid < stride)
+            sums[tid] += sums[tid + stride];
+        barrier();
+    }
+    return sums[0];
+}
+
+float normalize(float v, float stats, int t)
+{
+    v *= stats;
+    if (affine != 0)
+        v *= float(buffer_ld1(gamma_data, t));
+    return v;
+}
+
+void main()
+{
+#if NCNN_fp16_packed || (NCNN_bf16_packed && !ncnn_storageBuffer16BitAccess)
+    if (stage == STAGE_APPLY)
+    {
+        const uint word = gl_GlobalInvocationID.x;
+        if (word >= (uint(p.total) + 1u) / 2u)
+            return;
+
+        const int index = int(word * 2);
+        const ivec2 indices = ivec2(index, index + 1);
+        const ivec2 channel = indices / p.cstep;
+        const ivec2 within_channel = indices - channel * p.cstep;
+        const ivec2 row = within_channel / p.size;
+        const ivec2 t = within_channel - row * p.size;
+        const ivec2 group = channel * p.rows + row;
+        const bvec2 valid = bvec2(row.r < p.rows, index + 1 < p.total && row.g < p.rows);
+
+        // one invocation owns both halves even when they belong to different rows
+        if (all(valid))
+        {
+            vec2 v = vec2(buffer_ld2(bottom_top_blob_data, index / 2));
+            v = vec2(normalize(v.r, stats_data[group.r], t.r), normalize(v.g, stats_data[group.g], t.g));
+            buffer_st2(bottom_top_blob_data, index / 2, afpvec2(v));
+        }
+        else if (any(valid))
+        {
+            const int lane = valid.r ? 0 : 1;
+            const float v = float(buffer_ld1(bottom_top_blob_data, indices[lane]));
+            buffer_st1(bottom_top_blob_data, indices[lane], afp(normalize(v, stats_data[group[lane]], t[lane])));
+        }
+        return;
+    }
+#endif
+
+    const int tid = int(gl_LocalInvocationID.x);
+    const int group = int(gl_WorkGroupID.y);
+    const int tile = int(gl_WorkGroupID.x);
+    const int begin = tile * tile_size;
+    const int offset = group / p.rows * p.cstep + group % p.rows * p.size;
+
+    if (stage == STAGE_TILE)
+    {
+        const int count = min(tile_size, p.size - begin);
+        float sum = 0.f;
+        for (int j = 0; j < 8; j++)
+        {
+            const int i = tid + j * local_size_x;
+            const float v = i < count ? float(buffer_ld1(bottom_top_blob_data, offset + begin + i)) : 0.f;
+            sum += v * v;
+        }
+        sum = workgroup_sum(sum, tid);
+        if (tid == 0)
+            partial_data[group * p.tiles + tile] = sum;
+        return;
+    }
+
+    if (stage == STAGE_FINAL)
+    {
+        float sum = 0.f;
+        for (int i = tid; i < p.tiles; i += local_size_x)
+            sum += partial_data[group * p.tiles + i];
+        sum = workgroup_sum(sum, tid);
+        if (tid == 0)
+            stats_data[group] = inversesqrt(sum / float(p.size) + eps);
+        return;
+    }
+
+    const float stats = stats_data[group];
+    const int end = begin + min(tile_size, p.size - begin);
+    for (int t = begin + tid; t < end; t += local_size_x)
+    {
+        const float v = float(buffer_ld1(bottom_top_blob_data, offset + t));
+        buffer_st1(bottom_top_blob_data, offset + t, afp(normalize(v, stats, t)));
+    }
+}

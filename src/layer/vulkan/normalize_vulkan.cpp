@@ -27,6 +27,9 @@ Normalize_vulkan::Normalize_vulkan()
 
 int Normalize_vulkan::create_pipeline(const Option& opt)
 {
+    if (!across_spatial && !across_channel)
+        return 0;
+
     const Mat& shape = top_shapes.empty() ? Mat() : top_shapes[0];
 
     {
@@ -68,13 +71,21 @@ int Normalize_vulkan::create_pipeline(const Option& opt)
     }
 
     {
-        std::vector<vk_specialization_type> specializations(4);
+        int coeffs_size = 0;
+        if (across_spatial && across_channel)
+            coeffs_size = 1;
+        else if (shape.dims != 0)
+            coeffs_size = across_spatial ? shape.c : shape.w * shape.h * shape.d;
+
+        std::vector<vk_specialization_type> specializations(4 + 2);
         specializations[0].i = across_spatial;
         specializations[1].i = across_channel;
         specializations[2].f = eps;
         specializations[3].i = eps_mode;
+        specializations[4 + 0].i = shape.dims;
+        specializations[4 + 1].i = coeffs_size;
 
-        Mat local_size_xyz; // TODO resolve sqsum_workspace shape
+        Mat local_size_xyz(coeffs_size ? std::min(64, coeffs_size) : 64, 1, 1, (void*)0);
 
         if (shape.dims == 0 || shape.elempack == 1)
         {
@@ -92,12 +103,14 @@ int Normalize_vulkan::create_pipeline(const Option& opt)
     }
 
     {
+        const bool shared = channel_shared || scale_data_size == 1;
+
         std::vector<vk_specialization_type> specializations(5 + 5);
         specializations[0].i = across_spatial;
         specializations[1].i = across_channel;
-        specializations[2].i = channel_shared;
-        specializations[3].i = (scale_data_size == 1 && scale_data[0] == 1.f) ? 0 : 1;
-        specializations[4].f = channel_shared ? scale_data[0] : 1.f;
+        specializations[2].i = shared;
+        specializations[3].i = (shared && scale_data[0] == 1.f) ? 0 : 1;
+        specializations[4].f = shared ? scale_data[0] : 1.f;
         specializations[5 + 0].i = std::min(3, shape.dims);
         specializations[5 + 1].i = shape.w;
         specializations[5 + 2].i = shape.h * shape.d;
@@ -165,7 +178,10 @@ int Normalize_vulkan::destroy_pipeline(const Option& /*opt*/)
 
 int Normalize_vulkan::upload_model(VkTransfer& cmd, const Option& opt)
 {
-    if (!channel_shared && !(scale_data_size == 1 && scale_data[0] == 1.f))
+    if (!across_spatial && !across_channel)
+        return 0;
+
+    if (!channel_shared && scale_data_size > 1)
     {
         cmd.record_upload(scale_data, scale_data_gpu, opt);
 
@@ -178,129 +194,84 @@ int Normalize_vulkan::upload_model(VkTransfer& cmd, const Option& opt)
 
 int Normalize_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, const Option& opt) const
 {
-    int w = bottom_top_blob.w;
+    if (!across_spatial && !across_channel)
+        return 0;
+
     int h = bottom_top_blob.h * bottom_top_blob.d;
-    int size = w * h;
-    size_t elemsize = bottom_top_blob.elemsize;
     int elempack = bottom_top_blob.elempack;
 
     // reduce square sum
-    VkMat sqsum_workspace;
+    VkMat sqsum_workspace = bottom_top_blob;
     {
+        const Pipeline* pipeline = elempack == 4 ? pipeline_normalize_reduce_sum4_fp16_to_fp32_pack4 : pipeline_normalize_reduce_sum4_fp16_to_fp32;
+        int pb = 0;
+        for (;;)
         {
-            int reduced_w;
-            int reduced_h;
-            int reduced_c;
+            int size = sqsum_workspace.w * sqsum_workspace.h * sqsum_workspace.d;
+            int reduced_w = size;
+            int reduced_c = sqsum_workspace.c;
 
             if (across_spatial && across_channel)
             {
                 reduced_w = (size + 1) / 2;
-                reduced_h = 1;
-                reduced_c = (bottom_top_blob.c + 1) / 2;
-            }
-            else if (across_spatial && !across_channel)
-            {
-                reduced_w = (size + 3) / 4;
-                reduced_h = 1;
-                reduced_c = bottom_top_blob.c;
-            }
-            else // if (!across_spatial && across_channel)
-            {
-                reduced_w = size;
-                reduced_h = 1;
-                reduced_c = (bottom_top_blob.c + 3) / 4;
-            }
-
-            sqsum_workspace.create(reduced_w, reduced_h, reduced_c, 4u * elempack, elempack, opt.workspace_vkallocator);
-            {
-                std::vector<VkMat> bindings(2);
-                bindings[0] = bottom_top_blob;
-                bindings[1] = sqsum_workspace;
-
-                std::vector<vk_constant_type> constants(8);
-                constants[0].i = size;
-                constants[1].i = 1;
-                constants[2].i = bottom_top_blob.c;
-                constants[3].i = bottom_top_blob.cstep;
-                constants[4].i = sqsum_workspace.w;
-                constants[5].i = 1;
-                constants[6].i = sqsum_workspace.c;
-                constants[7].i = sqsum_workspace.cstep;
-
-                const Pipeline* pipeline = elempack == 4 ? pipeline_normalize_reduce_sum4_fp16_to_fp32_pack4 : pipeline_normalize_reduce_sum4_fp16_to_fp32;
-
-                cmd.record_pipeline(pipeline, bindings, constants, sqsum_workspace);
-            }
-        }
-
-        int pb = 0;
-        while ((across_spatial && sqsum_workspace.w > 1) || (across_channel && sqsum_workspace.c > 1))
-        {
-            int reduced_w;
-            int reduced_h;
-            int reduced_c;
-
-            if (across_spatial && across_channel)
-            {
-                reduced_w = (sqsum_workspace.w + 1) / 2;
-                reduced_h = 1;
                 reduced_c = (sqsum_workspace.c + 1) / 2;
             }
-            else if (across_spatial && !across_channel)
+            else if (across_spatial)
             {
-                reduced_w = (sqsum_workspace.w + 3) / 4;
-                reduced_h = 1;
-                reduced_c = sqsum_workspace.c;
+                reduced_w = (size + 3) / 4;
             }
-            else // if (!across_spatial && across_channel)
+            else // across_channel
             {
-                reduced_w = sqsum_workspace.w;
-                reduced_h = 1;
                 reduced_c = (sqsum_workspace.c + 3) / 4;
             }
 
+            // store the final sums contiguously for in-place coeffs
+            const bool last = (!across_spatial || reduced_w == 1) && (!across_channel || reduced_c == 1);
             VkMat sqsum_workspace_reduced;
-            sqsum_workspace_reduced.create(reduced_w, reduced_h, reduced_c, 4u * elempack, elempack, opt.workspace_vkallocator);
+            if (last)
+                sqsum_workspace_reduced.create(reduced_w * reduced_c, 4u * elempack, elempack, opt.workspace_vkallocator);
+            else
+                sqsum_workspace_reduced.create(reduced_w, 1, reduced_c, 4u * elempack, elempack, opt.workspace_vkallocator);
+            if (sqsum_workspace_reduced.empty())
+                return -100;
 
-            {
-                std::vector<VkMat> bindings(2);
-                bindings[0] = sqsum_workspace;
-                bindings[1] = sqsum_workspace_reduced;
+            std::vector<VkMat> bindings(2);
+            bindings[0] = sqsum_workspace;
+            bindings[1] = sqsum_workspace_reduced;
 
-                std::vector<vk_constant_type> constants(8);
-                constants[0].i = sqsum_workspace.w;
-                constants[1].i = 1;
-                constants[2].i = sqsum_workspace.c;
-                constants[3].i = sqsum_workspace.cstep;
-                constants[4].i = sqsum_workspace_reduced.w;
-                constants[5].i = 1;
-                constants[6].i = sqsum_workspace_reduced.c;
-                constants[7].i = sqsum_workspace_reduced.cstep;
+            std::vector<vk_constant_type> constants(8);
+            constants[0].i = size;
+            constants[1].i = 1;
+            constants[2].i = sqsum_workspace.c;
+            constants[3].i = sqsum_workspace.cstep;
+            constants[4].i = reduced_w;
+            constants[5].i = 1;
+            constants[6].i = reduced_c;
+            constants[7].i = last ? reduced_w : sqsum_workspace_reduced.cstep;
 
-                const Pipeline* pipeline = elempack == 4 ? pipeline_normalize_reduce_sum4_fp32_pack4[pb % 2] : pipeline_normalize_reduce_sum4_fp32[pb % 2];
-
-                cmd.record_pipeline(pipeline, bindings, constants, sqsum_workspace_reduced);
-
-                pb++;
-            }
+            VkMat dispatcher;
+            dispatcher.w = reduced_w;
+            dispatcher.h = 1;
+            dispatcher.c = reduced_c;
+            cmd.record_pipeline(pipeline, bindings, constants, dispatcher);
 
             sqsum_workspace = sqsum_workspace_reduced;
+            if (last)
+                break;
+
+            pipeline = elempack == 4 ? pipeline_normalize_reduce_sum4_fp32_pack4[pb % 2] : pipeline_normalize_reduce_sum4_fp32[pb % 2];
+            pb++;
         }
     }
 
-    // coeffs
-    VkMat coeffs_workspace;
-    coeffs_workspace.create(sqsum_workspace.w * sqsum_workspace.h * sqsum_workspace.c, elemsize, elempack, opt.workspace_vkallocator);
+    // compute coeffs in-place
     {
-        std::vector<VkMat> bindings(2);
+        std::vector<VkMat> bindings(1);
         bindings[0] = sqsum_workspace;
-        bindings[1] = coeffs_workspace;
 
-        std::vector<vk_constant_type> constants(4);
-        constants[0].i = sqsum_workspace.w;
-        constants[1].i = sqsum_workspace.h;
-        constants[2].i = sqsum_workspace.c;
-        constants[3].i = sqsum_workspace.cstep;
+        std::vector<vk_constant_type> constants(2);
+        constants[0].i = bottom_top_blob.dims;
+        constants[1].i = sqsum_workspace.w;
 
         const Pipeline* pipeline = elempack == 4 ? pipeline_normalize_coeffs_pack4 : pipeline_normalize_coeffs;
 
@@ -311,7 +282,7 @@ int Normalize_vulkan::forward_inplace(VkMat& bottom_top_blob, VkCompute& cmd, co
     {
         std::vector<VkMat> bindings(3);
         bindings[0] = bottom_top_blob;
-        bindings[1] = coeffs_workspace;
+        bindings[1] = sqsum_workspace;
         bindings[2] = scale_data_gpu;
 
         std::vector<vk_constant_type> constants(5);
