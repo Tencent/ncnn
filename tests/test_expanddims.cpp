@@ -138,7 +138,13 @@ static int test_expanddims_3()
            || test_expanddims_axes(a, IntArray(-1))
            || test_expanddims_axes(b, IntArray(0, 1))
            || test_expanddims_axes(b, IntArray(0, 3))
-           || test_expanddims_axes(b, IntArray(2, 3));
+           || test_expanddims_axes(b, IntArray(2, 3))
+           || test_expanddims_axes(RandomMat(3, 2), IntArray(-1))
+           || test_expanddims_axes(RandomMat(3, 1, 2), IntArray(0))
+           || test_expanddims_axes(RandomMat(3, 5, 8), IntArray(-4))
+           || test_expanddims_axes(RandomMat(5, 12), IntArray(-1, -3))
+           || test_expanddims_axes(RandomMat(13), IntArray(-1, -2))
+           || test_expanddims_axes(RandomMat(8), std::vector<int>());
 }
 
 static ncnn::Mat param_int_array(int size, int value)
