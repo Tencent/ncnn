@@ -389,6 +389,12 @@ int main()
     return 0
            || test_deconvolutiondepthwise1d_0()
            || test_deconvolutiondepthwise1d_1()
+           || test_deconvolutiondepthwise1d(17, 6, 8, 3, 2, 1, 1, 1, 2, 0, 0)
+           || test_deconvolutiondepthwise1d(17, 8, 6, 3, 1, 2, -233, 0, 2, 1, 19)
+           || test_deconvolutiondepthwise1d(17, 12, 16, 5, 1, 2, -234, 1, 4, 1, 19)
+           || test_deconvolutiondepthwise1d(17, 16, 12, 5, 2, 1, 2, 1, 4, 0, 0)
+           || test_deconvolutiondepthwise1d(67, 32, 16, 5, 1, 2, 2, 1, 2, 0, 0)
+           || test_deconvolutiondepthwise1d(65, 30, 18, 7, 2, 3, -233, 1, 2, 1, 193)
            || test_deconvolutiondepthwise1d_activation_params_text()
 #if NCNN_VALIDATION
            || test_deconvolutiondepthwise1d_load_param()
