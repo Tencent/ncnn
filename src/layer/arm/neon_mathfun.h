@@ -598,6 +598,17 @@ static inline float32x4_t remainder_ps(const float32x4_t& x, const float32x4_t& 
 #define c_erf_b5 1.28379166e-1f
 #endif
 
+#ifndef c_erfc_c0
+#define c_erfc_c0 -6.717941165e-01f
+#define c_erfc_c1 6.726428866e-01f
+#define c_erfc_c2 4.734689742e-02f
+#define c_erfc_c3 -4.687999934e-02f
+#define c_erfc_c4 -9.937671944e-03f
+#define c_erfc_c5 8.607319556e-03f
+#define c_erfc_c6 2.031952841e-03f
+#define c_erfc_c7 -1.329897554e-03f
+#endif
+
 static inline float32x4_t erf_ps(float32x4_t a)
 {
     float32x4_t t = vabsq_f32(a);
@@ -646,14 +657,19 @@ static inline float32x4_t erfc_ps(float32x4_t a)
     float32x4_t r_large, r_small;
 
     {
-        r_large = VFMAQ_F32(vdupq_n_f32(c_erf_a1), vdupq_n_f32(c_erf_a0), t);
-        float32x4_t u = VFMAQ_F32(vdupq_n_f32(c_erf_a3), vdupq_n_f32(c_erf_a2), t);
-        r_large = VFMAQ_F32(u, r_large, s);
-        r_large = VFMAQ_F32(vdupq_n_f32(c_erf_a4), r_large, t);
-        r_large = VFMAQ_F32(vdupq_n_f32(c_erf_a5), r_large, t);
-        r_large = VFMAQ_F32(vdupq_n_f32(c_erf_a6), r_large, t);
-        r_large = VFMAQ_F32(vnegq_f32(t), r_large, t);
-        r_large = exp_ps(r_large);
+        // erfc(t) = u * exp(P(2u - 1) - t * t) with u = 1 / (1 + t / 2) and P from the c_erfc_c* coefficients,
+        // fitted for t in [0.93, 10], accurate in the tail where 1 - erf(t) cancels
+        float32x4_t u = div_ps(_one, VFMAQ_F32(_one, t, vdupq_n_f32(0.5f)));
+        float32x4_t w = vsubq_f32(vaddq_f32(u, u), _one);
+        r_large = VFMAQ_F32(vdupq_n_f32(c_erfc_c6), vdupq_n_f32(c_erfc_c7), w);
+        r_large = VFMAQ_F32(vdupq_n_f32(c_erfc_c5), r_large, w);
+        r_large = VFMAQ_F32(vdupq_n_f32(c_erfc_c4), r_large, w);
+        r_large = VFMAQ_F32(vdupq_n_f32(c_erfc_c3), r_large, w);
+        r_large = VFMAQ_F32(vdupq_n_f32(c_erfc_c2), r_large, w);
+        r_large = VFMAQ_F32(vdupq_n_f32(c_erfc_c1), r_large, w);
+        r_large = VFMAQ_F32(vdupq_n_f32(c_erfc_c0), r_large, w);
+        r_large = VFMSQ_F32(r_large, t, t);
+        r_large = vmulq_f32(u, exp_ps(r_large));
 
         uint32x4_t negative_mask = vcltq_f32(a, vdupq_n_f32(0.f));
         r_large = vbslq_f32(negative_mask, vsubq_f32(vdupq_n_f32(2.f), r_large), r_large);
@@ -690,7 +706,7 @@ static inline float32x4_t gelu_ps(float32x4_t x)
     float32x4_t _half = vdupq_n_f32(0.5f);
     float32x4_t _blob = vmulq_f32(vdupq_n_f32(-0.70710678f), x);
     _blob = erfc_ps(_blob);
-    return vmulq_f32(_half, vmulq_f32(_blob, x));
+    return vmulq_f32(vmulq_f32(_half, x), _blob);
 }
 
 static inline float32x4_t fast_gelu_ps(float32x4_t x)
