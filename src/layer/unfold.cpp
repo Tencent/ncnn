@@ -77,6 +77,19 @@ int Unfold::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) co
         {
             for (int v = 0; v < kernel_w; v++)
             {
+                // Expose contiguous rows to the vectorizer when there are at least four floats.
+                if (stride_w == 1 && outw >= 4)
+                {
+                    for (int i = 0; i < outh; i++)
+                    {
+                        const float* sptr = img.row(dilation_h * u + i * stride_h) + dilation_w * v;
+                        for (int j = 0; j < outw; j++)
+                            ptr[j] = sptr[j];
+                        ptr += outw;
+                    }
+                    continue;
+                }
+
                 const float* sptr = img.row(dilation_h * u) + dilation_w * v;
 
                 for (int i = 0; i < outh; i++)
