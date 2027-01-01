@@ -19,6 +19,7 @@
 #define TEST_LAYER_ENABLE_THREADING           (1 << 4)
 #define TEST_LAYER_DISABLE_CPU_TESTING        (1 << 5)
 #define TEST_LAYER_ENABLE_GPU_FP16_ARITHMETIC (1 << 6)
+#define TEST_LAYER_REUSE_GPU_PIPELINE_CACHE   (1 << 7)
 
 void SRAND(int seed);
 
