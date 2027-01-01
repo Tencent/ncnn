@@ -35,7 +35,7 @@ pnnx.Output             output      1 0 out
     void write(Operator* op, const std::map<std::string, Parameter>& captured_params) const
     {
         const std::vector<int>& kernel_size = captured_params.at("kernel_size").ai;
-        const std::vector<int>& stride = captured_params.at("stride").type == 0 ? kernel_size : captured_params.at("stride").ai;
+        const std::vector<int>& stride = captured_params.at("stride").ai;
         const std::vector<int>& padding = captured_params.at("padding").ai;
 
         op->params["0"] = 0;
@@ -50,7 +50,11 @@ pnnx.Output             output      1 0 out
         if (!captured_params.at("ceil_mode").b)
             return;
 
-        if (kernel_size[0] == 2 && kernel_size[1] == 2
+        const std::vector<int>& shape = op->inputs[0]->shape;
+        const bool dynamic = shape.size() < 2 || op->inputs[0]->params.count("__dynamic_input");
+
+        if ((dynamic || shape[shape.size() - 2] <= 0 || shape.back() <= 0)
+            && kernel_size[0] == 2 && kernel_size[1] == 2
             && stride[0] == 2 && stride[1] == 2 && padding[0] == 0 && padding[1] == 0)
         {
             // same upper only pads odd input sizes for 2x2s2 max pooling
@@ -59,14 +63,13 @@ pnnx.Output             output      1 0 out
         }
 
         // the last window must start before the right or bottom padding
-        const std::vector<int>& shape = op->inputs[0]->shape;
         int tailpad[2];
         for (int i = 0; i < 2; i++)
         {
             tailpad[i] = std::min(stride[i], kernel_size[i] - padding[i]) - 1;
 
             // trim unused padding after the last window for known sizes
-            const int size = shape.size() >= 2 ? shape[shape.size() - 2 + i] : -1;
+            const int size = dynamic ? -1 : shape[shape.size() - 2 + i];
             if (size > 0)
             {
                 const int unused = (size + padding[i] * 2 + tailpad[i] - kernel_size[i]) % stride[i];
@@ -74,11 +77,10 @@ pnnx.Output             output      1 0 out
             }
         }
 
-        if (tailpad[0] == 0 && tailpad[1] == 0)
-            return;
-
-        op->params["14"] = padding[1] + tailpad[1];
-        op->params["15"] = padding[0] + tailpad[0];
+        if (tailpad[1] > 0)
+            op->params["14"] = padding[1] + tailpad[1];
+        if (tailpad[0] > 0)
+            op->params["15"] = padding[0] + tailpad[0];
     }
 };
 

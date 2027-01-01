@@ -19,6 +19,7 @@ class Model(nn.Module):
         self.pool_6 = nn.MaxPool2d(kernel_size=(5,4), stride=1, padding=2, dilation=1, ceil_mode=False)
         self.pool_7 = nn.MaxPool2d(kernel_size=2, padding=1, ceil_mode=True)
         self.pool_8 = nn.MaxPool2d(kernel_size=2, ceil_mode=True)
+        self.pool_9 = nn.MaxPool2d(kernel_size=3, stride=2, ceil_mode=True)
 
     def forward(self, x, q):
         y = x.reshape(12, 64, 64)
@@ -41,9 +42,17 @@ class Model(nn.Module):
 
         a = self.pool_7(q[:, :, :3, :3])
         b = self.pool_8(q[:, :, :1, :1])
+        c = self.pool_8(q)
+
+        d = q.reshape(6, q.size(2), q.size(3))
+        d = self.pool_0(d)
+        d = self.pool_9(d)
+
         q = self.pool_0(q)
+        e = self.pool_8(q)
+        f = self.pool_9(q)
         q = self.pool_4(q)
-        return x, y, q, a, b
+        return x, y, q, a, b, c, d, e, f
 
 def test():
     net = Model()
@@ -53,8 +62,6 @@ def test():
     x = torch.rand(1, 12, 64, 64)
     q = torch.rand(2, 3, 16, 18)
 
-    a = net(x, q)
-
     import os
 
     if version.parse(torch.__version__) < version.parse('2.16'):
@@ -63,17 +70,24 @@ def test():
         mod.save("test_nn_MaxPool2d.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_nn_MaxPool2d.pt inputshape=[1,12,64,64],[2,3,16,18]")
+        os.system("../../src/pnnx test_nn_MaxPool2d.pt inputshape=[1,12,64,64],[2,3,16,18] inputshape2=[1,12,64,64],[2,3,17,19]")
 
-        # ncnn inference
-        import test_nn_MaxPool2d_ncnn
-        b = test_nn_MaxPool2d_ncnn.test_inference()
+        # pool_0 produces 5x6 for both example sizes and 6x7 for the third size
+        import ncnn
+        with ncnn.Net() as ncnn_net:
+            ncnn_net.load_param("test_nn_MaxPool2d.ncnn.param")
+            ncnn_net.load_model("test_nn_MaxPool2d.ncnn.bin")
 
-        if len(a) != len(b):
-            return False
-        for a0, b0 in zip(a, b):
-            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
-                return False
+            for q0 in (q, torch.rand(2, 3, 18, 21)):
+                with ncnn_net.create_extractor() as ex:
+                    ex.input("in0", ncnn.Mat(x.numpy(), batch_index=0).clone())
+                    ex.input("in1", ncnn.Mat(q0.numpy(), batch_index=0).clone())
+
+                    for i, a0 in enumerate(net(x, q0)):
+                        _, out = ex.extract("out%d" % i)
+                        b0 = torch.from_numpy(out.numpy(batch_index=0 if a0.dim() == 4 else 233))
+                        if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                            return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
         # export pt2
@@ -85,6 +99,7 @@ def test():
 
         # ncnn inference
         import test_nn_MaxPool2d_export_ncnn
+        a = net(x, q)
         b = test_nn_MaxPool2d_export_ncnn.test_inference()
 
         if len(a) != len(b):

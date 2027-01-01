@@ -44,7 +44,8 @@ void insert_reshape_pooling(Graph& graph)
             Operand* pooling_in = op->inputs[0];
             Operand* pooling_out = op->outputs[0];
 
-            auto input_shape = get_logical_shape_expr(pooling_in, 0);
+            const bool dynamic = pooling_in->params.count("__dynamic_input");
+            auto input_shape = dynamic ? get_logical_shape_expr(input_rank, get_ncnn_batch_axis(pooling_in), 0) : get_logical_shape_expr(pooling_in, 0);
             auto target0 = input_shape;
             target0.insert(target0.begin(), "1");
 
@@ -91,6 +92,8 @@ void insert_reshape_pooling(Graph& graph)
 
             reshape0_out->params["__batch_index"] = 0;
             reshape0_out->params["__ncnn_batch_axis"] = 0;
+            if (dynamic)
+                reshape0_out->params["__dynamic_input"] = true;
             reshape0_out->shape = pooling_in->shape;
             reshape0_out->shape.insert(reshape0_out->shape.begin(), 1);
             reshape0_out->type = pooling_in->type;

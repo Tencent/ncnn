@@ -40,8 +40,9 @@ class Model(nn.Module):
         b = self.pool_6(q[:, :, :1, :1])
         c = self.pool_7(q)
         q = self.pool_0(q)
+        d = self.pool_7(q)
         q = self.pool_4(q)
-        return x, y, q, a, b, c
+        return x, y, q, a, b, c, d
 
 def test():
     net = Model()
@@ -51,8 +52,6 @@ def test():
     x = torch.rand(1, 12, 128, 128)
     q = torch.rand(2, 3, 16, 18)
 
-    a = net(x, q)
-
     import os
 
     if version.parse(torch.__version__) < version.parse('2.16'):
@@ -61,17 +60,24 @@ def test():
         mod.save("test_nn_AvgPool2d.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_nn_AvgPool2d.pt inputshape=[1,12,128,128],[2,3,16,18]")
+        os.system("../../src/pnnx test_nn_AvgPool2d.pt inputshape=[1,12,128,128],[2,3,16,18] inputshape2=[1,12,128,128],[2,3,17,19]")
 
-        # ncnn inference
-        import test_nn_AvgPool2d_ncnn
-        b = test_nn_AvgPool2d_ncnn.test_inference()
+        # pool_0 produces 5x6 for both example sizes and 6x7 for the third size
+        import ncnn
+        with ncnn.Net() as ncnn_net:
+            ncnn_net.load_param("test_nn_AvgPool2d.ncnn.param")
+            ncnn_net.load_model("test_nn_AvgPool2d.ncnn.bin")
 
-        if len(a) != len(b):
-            return False
-        for a0, b0 in zip(a, b):
-            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
-                return False
+            for q0 in (q, torch.rand(2, 3, 18, 21)):
+                with ncnn_net.create_extractor() as ex:
+                    ex.input("in0", ncnn.Mat(x.numpy(), batch_index=0).clone())
+                    ex.input("in1", ncnn.Mat(q0.numpy(), batch_index=0).clone())
+
+                    for i, a0 in enumerate(net(x, q0)):
+                        _, out = ex.extract("out%d" % i)
+                        b0 = torch.from_numpy(out.numpy(batch_index=0 if a0.dim() == 4 else 233))
+                        if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                            return False
 
     if version.parse(torch.__version__) >= version.parse('2.11'):
         # export pt2
@@ -83,6 +89,7 @@ def test():
 
         # ncnn inference
         import test_nn_AvgPool2d_export_ncnn
+        a = net(x, q)
         b = test_nn_AvgPool2d_export_ncnn.test_inference()
 
         if len(a) != len(b):
