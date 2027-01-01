@@ -274,11 +274,19 @@ static int convolution_fp16sa(const Mat& bottom_blob_bordered, Mat& top_blob, co
         {
             // should never reach here
         }
-        if (ret != 0)
+        if (ret == -233)
+        {
+            // The Winograd input transform would require scaling, but the
+            // FP16 GEMM cannot preserve products at that scale. Continue with
+            // the regular FP16 convolution path instead.
+        }
+        else if (ret != 0)
             return ret;
-
-        activation_unfused = true;
-        return 0;
+        else
+        {
+            activation_unfused = true;
+            return 0;
+        }
     }
 
     int l2_cache_size_fp16 = get_cpu_level2_cache_size() / sizeof(unsigned short);

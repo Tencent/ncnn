@@ -5992,7 +5992,10 @@ static int conv3x3s1_winograd63_fp16sa(const Mat& bottom_blob, Mat& top_blob, co
                         {
                             for (int x = 0; x < group; x++)
                             {
-                                if (pp[x] != 0)
+                                // Treat both +0 and -0 as inactive.  The
+                                // transform can preserve the sign bit of a
+                                // zero coefficient.
+                                if ((pp[x] & 0x7fffu) != 0)
                                     active_channel[k + kk] = 1;
                             }
                             pp += group;
@@ -6008,14 +6011,15 @@ static int conv3x3s1_winograd63_fp16sa(const Mat& bottom_blob, Mat& top_blob, co
         #pragma omp parallel for num_threads(nT)
         for (int q = 0; q < bottom_blob.c; q++)
         {
-            if (!active_channel[q])
-                continue;
             const __fp16* ptr = bottom_blob.channel(q);
             const int size = bottom_blob.w * bottom_blob.h * bottom_blob.elempack;
 
             float v = 0.f;
             for (int z = 0; z < size; z++)
             {
+                const int lane = z % bottom_blob.elempack;
+                if (!active_channel[q * bottom_blob.elempack + lane])
+                    continue;
                 float a = (float)ptr[z];
                 if (a < 0.f)
                     a = -a;
@@ -6036,11 +6040,11 @@ static int conv3x3s1_winograd63_fp16sa(const Mat& bottom_blob, Mat& top_blob, co
     __fp16 output_scale = (__fp16)1.f;
     if (max_abs * 225.f > 64000.f)
     {
-        float s = 0.5f;
-        while (max_abs * 225.f * s > 64000.f)
-            s *= 0.5f;
-        input_scale = (__fp16)s;
-        output_scale = (__fp16)(1.0f / s);
+        // The FP16 GEMM accumulates products in FP16.  Scaling the input
+        // here would therefore make otherwise representable products
+        // underflow before output compensation.  Let the caller use its
+        // direct GEMM path, which does not have the Winograd transform gain.
+        return -233;
     }
 
     if (nT > 1 && nn_NK < nT)
