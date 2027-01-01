@@ -20,6 +20,7 @@ set(ncnn_SRCS
     blob.cpp
     c_api.cpp
     command.cpp
+    command_reorder.cpp
     cpu.cpp
     datareader.cpp
     expression.cpp

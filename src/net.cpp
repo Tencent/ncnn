@@ -3403,6 +3403,7 @@ int Extractor::extract(int blob_index, Mat& feat, int type)
             }
 
             ncnn::VkCompute cmd(d->net->vulkan_device());
+            cmd.set_command_reorder(d->opt.use_vulkan_command_reorder);
 #if NCNN_BENCHMARK
             cmd.create_query_pool(d->net->layers().size() * 2);
 #endif // NCNN_BENCHMARK

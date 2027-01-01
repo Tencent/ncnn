@@ -5,6 +5,10 @@
 
 #include "cpu.h"
 
+#if NCNN_VULKAN
+#include "command_reorder.h"
+#endif // NCNN_VULKAN
+
 namespace ncnn {
 
 Option::Option()
@@ -77,7 +81,11 @@ Option::Option()
 
     use_int16_packed = true;
     use_int16_storage = true;
-    use_reserved_11 = false;
+#if NCNN_VULKAN
+    use_vulkan_command_reorder = (is_command_reorder_default_enabled_by_env() || is_command_reorder_passthrough_by_env()) && !is_command_reorder_disabled_by_env();
+#else
+    use_vulkan_command_reorder = false;
+#endif // NCNN_VULKAN
 }
 
 } // namespace ncnn

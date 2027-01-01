@@ -161,7 +161,8 @@ public:
     // enable int16 layout options for vulkan int8 shader intermediate data
     bool use_int16_packed;
     bool use_int16_storage;
-    bool use_reserved_11;
+    // enable vulkan command reorder
+    bool use_vulkan_command_reorder;
 };
 
 } // namespace ncnn

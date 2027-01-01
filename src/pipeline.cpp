@@ -73,7 +73,7 @@ void Pipeline::set_optimal_local_size_xyz(const Mat& local_size_xyz)
     int h = local_size_xyz.h;
     int c = local_size_xyz.c;
 
-    if (w == 0 && h == 0 && c == 0)
+    if (w <= 0 && h <= 0 && c <= 0)
     {
         // fallback to the common and safe 4x4x4
         w = 4;
@@ -81,22 +81,29 @@ void Pipeline::set_optimal_local_size_xyz(const Mat& local_size_xyz)
         c = 4;
     }
 
+    // avoid zero or negative dimensions on partially specified requests
+    w = std::max(1, w);
+    h = std::max(1, h);
+    c = std::max(1, c);
+
     w = std::min(w, (int)vkdev->info.max_workgroup_size_x());
     h = std::min(h, (int)vkdev->info.max_workgroup_size_y());
     c = std::min(c, (int)vkdev->info.max_workgroup_size_z());
 
-    if (w * h * c <= (int)vkdev->info.max_workgroup_invocations())
+    const int max_inv = std::max(1, (int)vkdev->info.max_workgroup_invocations());
+    while ((uint64_t)w * h * c > (uint64_t)max_inv)
     {
-        return set_local_size_xyz(w, h, c);
-    }
-
-    int max_local_size_xy = (int)vkdev->info.max_workgroup_invocations() / c;
-
-    int wh_max = std::max(1, (int)sqrt(max_local_size_xy));
-    while (w * h >= wh_max)
-    {
-        w = std::max(1, w / 2);
-        h = std::max(1, h / 2);
+        // shrink the largest non-unit dimension so the loop always terminates
+        if (w >= h && w >= c && w > 1)
+            w = std::max(1, (w + 1) / 2);
+        else if (h >= c && h > 1)
+            h = std::max(1, (h + 1) / 2);
+        else if (c > 1)
+            c = std::max(1, (c + 1) / 2);
+        else if (w > 1)
+            w = std::max(1, (w + 1) / 2);
+        else
+            break;
     }
 
     set_local_size_xyz(w, h, c);
@@ -204,14 +211,73 @@ static void adjust_xyz(int& x, int& y, int& z, const int subgroup_size)
 
 void Pipeline::set_local_size_xyz(int w, int h, int c)
 {
+    w = std::max(1, w);
+    h = std::max(1, h);
+    c = std::max(1, c);
+
+    // subgroup size must be a power of two for adjust_xyz
+    uint32_t sg = d->subgroup_size ? d->subgroup_size : 1u;
+    if ((sg & (sg - 1)) != 0)
+    {
+        uint32_t p2 = 1;
+        while (p2 < sg)
+            p2 <<= 1;
+        sg = p2;
+    }
+
     // dispatch at least one subgroup
     // make local size be multiple of subgroup size
     // and metal is unhappy with arbitrary local size anyway
-    adjust_xyz(w, h, c, d->subgroup_size);
+    adjust_xyz(w, h, c, (int)sg);
 
-    d->local_size_x = w;
-    d->local_size_y = h;
-    d->local_size_z = c;
+    const int max_w = std::max(1, (int)vkdev->info.max_workgroup_size_x());
+    const int max_h = std::max(1, (int)vkdev->info.max_workgroup_size_y());
+    const int max_c = std::max(1, (int)vkdev->info.max_workgroup_size_z());
+    const int max_inv = std::max(1, (int)vkdev->info.max_workgroup_invocations());
+
+    if (w > max_w || h > max_h || c > max_c || (uint64_t)w * h * c > (uint64_t)max_inv)
+    {
+        // re-clamp to device limits when subgroup rounding pushed the workgroup too large
+        w = std::min(w, max_w);
+        h = std::min(h, max_h);
+        c = std::min(c, max_c);
+        while ((uint64_t)w * h * c > (uint64_t)max_inv && (w > 1 || h > 1 || c > 1))
+        {
+            if (w >= h && w >= c && w > 1)
+                w = std::max(1, (w + 1) / 2);
+            else if (h >= c && h > 1)
+                h = std::max(1, (h + 1) / 2);
+            else if (c > 1)
+                c = std::max(1, (c + 1) / 2);
+            else
+                w = std::max(1, (w + 1) / 2);
+        }
+
+        if ((uint64_t)w * h * c % sg != 0)
+        {
+            uint32_t sg32 = sg;
+            uint32_t rest = (uint32_t)((uint64_t)h * c % sg32);
+            uint32_t a = rest, b = sg32;
+            while (a)
+            {
+                uint32_t t = b % a;
+                b = a;
+                a = t;
+            }
+            uint32_t step_x = b ? sg32 / b : 1;
+            w = (uint32_t)(w / step_x) * step_x;
+            if (w == 0)
+            {
+                h = 1;
+                c = 1;
+                w = std::min(max_w, (int)sg32);
+            }
+        }
+    }
+
+    d->local_size_x = (uint32_t)w;
+    d->local_size_y = (uint32_t)h;
+    d->local_size_z = (uint32_t)c;
 
     // NCNN_LOGE("local size = %d %d %d", local_size_x, local_size_y, local_size_z);
 }
@@ -228,7 +294,8 @@ int Pipeline::create(const uint32_t* spv_data, size_t spv_data_size, const std::
 
 int Pipeline::create(int shader_type_index, const Option& opt, const std::vector<vk_specialization_type>& specializations)
 {
-    const PipelineCache* pipeline_cache = opt.pipeline_cache ? opt.pipeline_cache : vkdev->get_pipeline_cache();
+    // never take pipeline handles from a cache owned by a different VkDevice
+    const PipelineCache* pipeline_cache = opt.pipeline_cache && opt.pipeline_cache->device() == vkdev ? opt.pipeline_cache : vkdev->get_pipeline_cache();
 
     // get from pipeline cache
     return pipeline_cache->get_pipeline(shader_type_index, opt, specializations, d->local_size_x, d->local_size_y, d->local_size_z, d->subgroup_size,
@@ -441,7 +508,7 @@ int ImportAndroidHardwareBufferPipeline::create_shader_module(const Option& opt)
     int shader_type_index = LayerShaderType::convert_ycbcr;
 
     std::vector<uint32_t> spirv;
-    int retc = compile_spirv_module(shader_type_index, opt, spirv);
+    int retc = compile_spirv_module(shader_type_index, opt, spirv, vkdev);
     if (retc != 0)
     {
         NCNN_LOGE("compile_spirv_module failed %d", retc);

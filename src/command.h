@@ -70,6 +70,9 @@ public:
 
     uint64_t pending_dispatch_total() const;
 
+    void set_command_reorder(bool enabled);
+    bool command_reorder_enabled() const;
+
 #if NCNN_BENCHMARK
     int create_query_pool(uint32_t query_count);
 
@@ -81,6 +84,7 @@ protected:
 
     void barrier_readwrite(const VkMat& binding);
     void barrier_readwrite(const VkImageMat& binding);
+    void barrier_readonly(const VkMat& binding);
     void barrier_readonly(const VkImageMat& binding);
 
 private:
