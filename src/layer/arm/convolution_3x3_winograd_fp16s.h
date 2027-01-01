@@ -5968,6 +5968,26 @@ static int conv3x3s1_winograd63_fp16sa(const Mat& bottom_blob, Mat& top_blob, co
     // subnormal activations are not rounded away.
     float max_abs = 0.f;
     {
+        // Fast path for the common case: avoid scanning the transformed
+        // kernel when the raw input is already inside the safe range.
+        float raw_max_abs = 0.f;
+        for (int q = 0; q < bottom_blob.c; q++)
+        {
+            const __fp16* ptr = bottom_blob.channel(q);
+            const int size = bottom_blob.w * bottom_blob.h * bottom_blob.elempack;
+            for (int z = 0; z < size; z++)
+            {
+                float a = (float)ptr[z];
+                if (a < 0.f) a = -a;
+                if (a > raw_max_abs) raw_max_abs = a;
+            }
+        }
+        if (raw_max_abs * 225.f <= 64000.f)
+        {
+            max_abs = raw_max_abs;
+        }
+        else
+        {
         std::vector<unsigned char> active_channel(K, 0);
         // Ignore input channels whose transformed kernel is identically zero.
         // A large value in such a channel must not force a scale that makes
@@ -6033,6 +6053,7 @@ static int conv3x3s1_winograd63_fp16sa(const Mat& bottom_blob, Mat& top_blob, co
         {
             if (channel_max[q] > max_abs)
                 max_abs = channel_max[q];
+        }
         }
     }
 
