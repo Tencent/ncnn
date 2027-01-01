@@ -4,8 +4,7 @@
 #include "power_riscv.h"
 
 #if __riscv_vector
-#include <riscv_vector.h>
-#include "rvv_mathfun.h"
+#include "power_rvv.h"
 #endif // __riscv_vector
 
 #include "cpu.h"
@@ -75,7 +74,7 @@ int Power_riscv::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             vfloat32m8_t _p = __riscv_vle32_v_f32m8(ptr, vl);
             _p = __riscv_vfmul_vf_f32m8(_p, scale, vl);
             _p = __riscv_vfadd_vf_f32m8(_p, shift, vl);
-            _p = pow_ps(_p, __riscv_vfmv_v_f_f32m8(power, vl), vl);
+            _p = power_rvv(_p, power, vl);
             __riscv_vse32_v_f32m8(ptr, _p, vl);
 
             ptr += vl;
