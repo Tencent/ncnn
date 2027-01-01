@@ -81,6 +81,7 @@ protected:
 
     void barrier_readwrite(const VkMat& binding);
     void barrier_readwrite(const VkImageMat& binding);
+    void barrier_readonly(const VkMat& binding);
     void barrier_readonly(const VkImageMat& binding);
 
 private:

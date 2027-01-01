@@ -75,6 +75,122 @@ static uint32_t fnv1a_32(const uint8_t* data, int size)
     return h;
 }
 
+static uint64_t hash_mix_64(uint64_t x)
+{
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33;
+    x *= 0xc4ceb9fe1a85ec53ULL;
+    x ^= x >> 33;
+    return x;
+}
+
+// open-addressing hash table backed only by std::vector (compatible with minimal STL builds)
+template<typename Key, typename Hasher>
+struct VectorHashMap
+{
+    std::vector<Key> keys;
+    std::vector<int> vals;
+    std::vector<int> slots; // -1 = empty, otherwise index into keys/vals
+
+    int find(const Key& key) const
+    {
+        if (slots.empty())
+            return -1;
+
+        const size_t mask = slots.size() - 1;
+        size_t s = Hasher::hash(key) & mask;
+        while (true)
+        {
+            int i = slots[s];
+            if (i < 0)
+                return -1;
+            if (keys[i] == key)
+                return vals[i];
+            s = (s + 1) & mask;
+        }
+    }
+
+    bool insert_unique(const Key& key, int val)
+    {
+        if (slots.empty())
+            rehash(64);
+        else if ((keys.size() + 1) * 10 >= slots.size() * 7)
+            rehash(slots.size() * 2);
+
+        const size_t mask = slots.size() - 1;
+        size_t s = Hasher::hash(key) & mask;
+        while (slots[s] >= 0)
+        {
+            if (keys[slots[s]] == key)
+                return false;
+            s = (s + 1) & mask;
+        }
+
+        int i = (int)keys.size();
+        keys.push_back(key);
+        vals.push_back(val);
+        slots[s] = i;
+        return true;
+    }
+
+    void put(const Key& key, int val)
+    {
+        if (slots.empty())
+            rehash(64);
+
+        const size_t mask = slots.size() - 1;
+        size_t s = Hasher::hash(key) & mask;
+        while (slots[s] >= 0)
+        {
+            int i = slots[s];
+            if (keys[i] == key)
+            {
+                vals[i] = val;
+                return;
+            }
+            s = (s + 1) & mask;
+        }
+
+        if ((keys.size() + 1) * 10 >= slots.size() * 7)
+        {
+            rehash(slots.size() * 2);
+            const size_t new_mask = slots.size() - 1;
+            s = Hasher::hash(key) & new_mask;
+            while (slots[s] >= 0)
+                s = (s + 1) & new_mask;
+        }
+
+        int i = (int)keys.size();
+        keys.push_back(key);
+        vals.push_back(val);
+        slots[s] = i;
+    }
+
+    void clear()
+    {
+        keys.clear();
+        vals.clear();
+        slots.clear();
+    }
+
+private:
+    void rehash(size_t new_cap)
+    {
+        slots.clear();
+        slots.resize(new_cap, -1);
+
+        const size_t mask = new_cap - 1;
+        for (size_t i = 0; i < keys.size(); i++)
+        {
+            size_t s = Hasher::hash(keys[i]) & mask;
+            while (slots[s] >= 0)
+                s = (s + 1) & mask;
+            slots[s] = (int)i;
+        }
+    }
+};
+
 class PipelineCachePrivate
 {
 public:
@@ -129,14 +245,34 @@ public:
         };
     };
 
+    struct digest_hasher
+    {
+        static size_t hash(const pipeline_cache_digest& k)
+        {
+            uint64_t h = k.d0 ^ hash_mix_64(k.d1) ^ (hash_mix_64(k.d2) << 1) ^ (hash_mix_64(k.d3) >> 1);
+            return (size_t)hash_mix_64(h);
+        }
+    };
+
+    struct uint64_hasher
+    {
+        static size_t hash(const uint64_t& k)
+        {
+            return (size_t)hash_mix_64(k);
+        }
+    };
+
     struct pipeline_cache_artifact
     {
+        // borrowed from the deduplicated handle pools below (or 0)
         VkShaderModule shader_module;
         VkDescriptorSetLayout descriptorset_layout;
         VkPipelineLayout pipeline_layout;
+        // owned by this artifact, destroyed in clear()
         VkPipeline pipeline;
+        // borrowed from descriptor template pool
         VkDescriptorUpdateTemplateKHR descriptor_update_template;
-        ShaderInfo shader_info; // TODO use pointer ?
+        ShaderInfo shader_info;
     };
 
     struct cache_file_header
@@ -189,11 +325,55 @@ public:
         ShaderInfo shader_info;
     };
 
-    mutable std::vector<pipeline_cache_digest> cache_digests;
+    // deduplicated handles owned here and destroyed once in clear()
+    struct shader_module_entry
+    {
+        uint64_t code_hash;
+        uint32_t local_size_x;
+        uint32_t local_size_y;
+        uint32_t local_size_z;
+        std::vector<uint32_t> code;
+        VkShaderModule module;
+    };
+
+    struct descriptorset_layout_entry
+    {
+        int binding_count;
+        int binding_types[16];
+        VkDescriptorSetLayout layout;
+    };
+
+    struct pipeline_layout_entry
+    {
+        int push_constant_count;
+        VkDescriptorSetLayout descriptorset_layout;
+        VkPipelineLayout layout;
+    };
+
+    struct descriptor_update_template_entry
+    {
+        int binding_count;
+        int binding_types[16];
+        VkDescriptorSetLayout descriptorset_layout;
+        VkPipelineLayout pipeline_layout;
+        VkDescriptorUpdateTemplateKHR update_template;
+    };
+
     mutable std::vector<pipeline_cache_artifact> cache_artifacts;
+    mutable VectorHashMap<pipeline_cache_digest, digest_hasher> digest_map;
+
     mutable std::vector<spirv_cache_entry> cache_spirv_entries;
+    mutable VectorHashMap<uint64_t, uint64_hasher> spirv_map;
+
+    mutable std::vector<shader_module_entry> shader_module_entries;
+    mutable std::vector<int> shader_module_slots;
+    mutable std::vector<descriptorset_layout_entry> descriptorset_layout_entries;
+    mutable std::vector<pipeline_layout_entry> pipeline_layout_entries;
+    mutable std::vector<descriptor_update_template_entry> descriptor_update_template_entries;
+
     mutable VkPipelineCache vk_pipeline_cache;
     mutable Mutex cache_lock;
+    mutable Mutex vk_pipeline_cache_lock;
 };
 
 static uint32_t hash_string(const char* s)
@@ -207,31 +387,32 @@ static uint32_t hash_string(const char* s)
 static uint32_t encode_spirv_cache_opt_bits(const Option& opt)
 {
     // Bump NCNN_PIPELINE_CACHE_FILE_VERSION if this bit layout changes.
+    // Canonicalize else-if chain flags that compile_spirv_module does not read independently
+    // (custom_exts also ignores packed-only flags shadowed by a storage/bf16 flag):
+    //   bf16_storage > bf16_packed > fp16_storage > fp16_packed
+    //   int8_storage > int8_packed
+    //   int16_storage > int16_packed
     return 0
-           | (uint32_t)opt.use_bf16_packed << 0
+           | (uint32_t)(opt.use_bf16_packed && !opt.use_bf16_storage) << 0
            | (uint32_t)opt.use_bf16_storage << 1
-           | (uint32_t)opt.use_fp16_packed << 2
-           | (uint32_t)opt.use_fp16_storage << 3
+           | (uint32_t)(opt.use_fp16_packed && !opt.use_bf16_storage && !opt.use_bf16_packed && !opt.use_fp16_storage) << 2
+           | (uint32_t)(opt.use_fp16_storage && !opt.use_bf16_storage && !opt.use_bf16_packed) << 3
            | (uint32_t)opt.use_fp16_arithmetic << 4
            | (uint32_t)opt.use_fp16_uniform << 5
-           | (uint32_t)opt.use_int8_packed << 6
+           | (uint32_t)(opt.use_int8_packed && !opt.use_int8_storage) << 6
            | (uint32_t)opt.use_int8_storage << 7
            | (uint32_t)opt.use_int8_arithmetic << 8
            | (uint32_t)opt.use_int8_uniform << 9
            | (uint32_t)opt.use_subgroup_ops << 10
            | (uint32_t)opt.use_shader_local_memory << 11
            | (uint32_t)opt.use_cooperative_matrix << 12
-           | (uint32_t)opt.use_int16_packed << 13
+           | (uint32_t)(opt.use_int16_packed && !opt.use_int16_storage) << 13
            | (uint32_t)opt.use_int16_storage << 14;
 }
 
-static bool can_cache_spirv(const VulkanDevice* vkdev, const Option& opt)
+static uint64_t make_spirv_entry_key(int shader_type_index, uint32_t opt_bits)
 {
-    int device_index = opt.vulkan_device_index;
-    if (device_index < 0 || device_index >= get_gpu_count())
-        device_index = get_default_gpu_index();
-
-    return device_index == vkdev->info.device_index();
+    return ((uint64_t)(uint32_t)shader_type_index << 32) | (uint64_t)opt_bits;
 }
 
 static void append_data(std::vector<unsigned char>& data, const void* ptr, size_t size)
@@ -450,51 +631,279 @@ PipelineCache& PipelineCache::operator=(const PipelineCache&)
     return *this;
 }
 
-void PipelineCache::clear()
+static uint64_t hash_spirv_code(const uint32_t* spv_data, size_t words, uint32_t lx, uint32_t ly, uint32_t lz)
 {
-    MutexLockGuard lock(d->cache_lock);
-
-    for (size_t i = 0; i < d->cache_artifacts.size(); i++)
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < words; i++)
     {
-        const PipelineCachePrivate::pipeline_cache_artifact& cc = d->cache_artifacts[i];
+        h ^= (uint64_t)spv_data[i];
+        h *= 1099511628211ULL;
+    }
+    h ^= ((uint64_t)lx << 32) | ly;
+    h ^= ((uint64_t)lz << 40) ^ 0x9e3779b97f4a7c15ULL;
+    return hash_mix_64(h);
+}
 
-        if (vkdev->info.support_VK_KHR_descriptor_update_template())
+// cache_lock must be held
+static VkShaderModule find_cached_shader_module(PipelineCachePrivate* d, const uint32_t* spv_data, size_t words, uint32_t lx, uint32_t ly, uint32_t lz, uint64_t code_hash)
+{
+    if (d->shader_module_slots.empty())
+        return 0;
+
+    const size_t mask = d->shader_module_slots.size() - 1;
+    size_t s = (size_t)code_hash & mask;
+    const size_t byte_size = words * sizeof(uint32_t);
+    while (true)
+    {
+        int i = d->shader_module_slots[s];
+        if (i < 0)
+            return 0;
+
+        const PipelineCachePrivate::shader_module_entry& e = d->shader_module_entries[i];
+        if (e.code_hash == code_hash && e.local_size_x == lx && e.local_size_y == ly && e.local_size_z == lz
+                && e.code.size() == words && memcmp(e.code.data(), spv_data, byte_size) == 0)
         {
-            if (cc.descriptor_update_template)
-            {
-                vkdev->vkDestroyDescriptorUpdateTemplateKHR(vkdev->vkdevice(), cc.descriptor_update_template, 0);
-            }
+            return e.module;
         }
+        s = (s + 1) & mask;
+    }
+}
 
-        if (cc.pipeline)
-        {
-            vkDestroyPipeline(vkdev->vkdevice(), cc.pipeline, 0);
-        }
+// cache_lock must be held
+static void insert_cached_shader_module(PipelineCachePrivate* d, const uint32_t* spv_data, size_t words, uint32_t lx, uint32_t ly, uint32_t lz, uint64_t code_hash, VkShaderModule module)
+{
+    if (d->shader_module_slots.empty() || (d->shader_module_entries.size() + 1) * 10 >= d->shader_module_slots.size() * 7)
+    {
+        size_t new_cap = d->shader_module_slots.empty() ? 128 : d->shader_module_slots.size() * 2;
+        d->shader_module_slots.clear();
+        d->shader_module_slots.resize(new_cap, -1);
 
-        if (cc.pipeline_layout)
+        const size_t new_mask = new_cap - 1;
+        for (size_t i = 0; i < d->shader_module_entries.size(); i++)
         {
-            vkDestroyPipelineLayout(vkdev->vkdevice(), cc.pipeline_layout, 0);
-        }
-
-        if (cc.descriptorset_layout)
-        {
-            vkDestroyDescriptorSetLayout(vkdev->vkdevice(), cc.descriptorset_layout, 0);
-        }
-
-        if (cc.shader_module)
-        {
-            vkDestroyShaderModule(vkdev->vkdevice(), cc.shader_module, 0);
+            size_t s = (size_t)d->shader_module_entries[i].code_hash & new_mask;
+            while (d->shader_module_slots[s] >= 0)
+                s = (s + 1) & new_mask;
+            d->shader_module_slots[s] = (int)i;
         }
     }
 
-    d->cache_digests.clear();
-    d->cache_artifacts.clear();
-    d->cache_spirv_entries.clear();
+    PipelineCachePrivate::shader_module_entry e;
+    e.code_hash = code_hash;
+    e.local_size_x = lx;
+    e.local_size_y = ly;
+    e.local_size_z = lz;
+    e.code.resize(words);
+    if (words > 0)
+        memcpy(e.code.data(), spv_data, words * sizeof(uint32_t));
+    e.module = module;
 
-    if (d->vk_pipeline_cache)
+    const size_t mask = d->shader_module_slots.size() - 1;
+    size_t s = (size_t)code_hash & mask;
+    while (d->shader_module_slots[s] >= 0)
+        s = (s + 1) & mask;
+
+    int idx = (int)d->shader_module_entries.size();
+    d->shader_module_entries.push_back(e);
+    d->shader_module_slots[s] = idx;
+}
+
+// cache_lock must be held
+static VkShaderModule get_or_create_shader_module(const VulkanDevice* vkdev, PipelineCachePrivate* d, const uint32_t* spv_data, size_t spv_data_size, uint32_t lx, uint32_t ly, uint32_t lz)
+{
+    const size_t words = spv_data_size / sizeof(uint32_t);
+    const uint64_t code_hash = hash_spirv_code(spv_data, words, lx, ly, lz);
+
+    VkShaderModule cached = find_cached_shader_module(d, spv_data, words, lx, ly, lz, code_hash);
+    if (cached)
+        return cached;
+
+    VkShaderModule shader_module = vkdev->compile_shader_module(spv_data, spv_data_size, lx, ly, lz);
+    if (!shader_module)
+        return 0;
+
+    insert_cached_shader_module(d, spv_data, words, lx, ly, lz, code_hash, shader_module);
+
+    return shader_module;
+}
+
+// cache_lock must be held
+static int get_or_create_descriptorset_layout(const VulkanDevice* vkdev, PipelineCachePrivate* d, int binding_count, const int* binding_types, VkDescriptorSetLayout* out)
+{
+    *out = 0;
+    if (binding_count == 0)
+        return 0;
+
+    for (size_t i = 0; i < d->descriptorset_layout_entries.size(); i++)
     {
-        vkDestroyPipelineCache(vkdev->vkdevice(), d->vk_pipeline_cache, 0);
+        const PipelineCachePrivate::descriptorset_layout_entry& e = d->descriptorset_layout_entries[i];
+        if (e.binding_count != binding_count)
+            continue;
+        if (memcmp(e.binding_types, binding_types, binding_count * sizeof(int)) != 0)
+            continue;
+        *out = e.layout;
+        return 0;
+    }
+
+    VkDescriptorSetLayout layout = 0;
+    int ret = vkdev->create_descriptorset_layout(binding_count, binding_types, &layout);
+    if (ret != 0)
+        return -1;
+
+    PipelineCachePrivate::descriptorset_layout_entry e;
+    e.binding_count = binding_count;
+    memset(e.binding_types, 0, sizeof(e.binding_types));
+    memcpy(e.binding_types, binding_types, binding_count * sizeof(int));
+    e.layout = layout;
+    d->descriptorset_layout_entries.push_back(e);
+    *out = layout;
+
+    return 0;
+}
+
+// cache_lock must be held
+static int get_or_create_pipeline_layout(const VulkanDevice* vkdev, PipelineCachePrivate* d, int push_constant_count, VkDescriptorSetLayout descriptorset_layout, VkPipelineLayout* out)
+{
+    *out = 0;
+
+    for (size_t i = 0; i < d->pipeline_layout_entries.size(); i++)
+    {
+        const PipelineCachePrivate::pipeline_layout_entry& e = d->pipeline_layout_entries[i];
+        if (e.push_constant_count == push_constant_count && e.descriptorset_layout == descriptorset_layout)
+        {
+            *out = e.layout;
+            return 0;
+        }
+    }
+
+    VkPipelineLayout layout = 0;
+    int ret = vkdev->create_pipeline_layout(push_constant_count, descriptorset_layout, &layout);
+    if (ret != 0)
+        return -1;
+
+    PipelineCachePrivate::pipeline_layout_entry e;
+    e.push_constant_count = push_constant_count;
+    e.descriptorset_layout = descriptorset_layout;
+    e.layout = layout;
+    d->pipeline_layout_entries.push_back(e);
+    *out = layout;
+
+    return 0;
+}
+
+// cache_lock must be held
+static int get_or_create_descriptor_update_template(const VulkanDevice* vkdev, PipelineCachePrivate* d, int binding_count, const int* binding_types,
+        VkDescriptorSetLayout descriptorset_layout, VkPipelineLayout pipeline_layout, VkDescriptorUpdateTemplateKHR* out)
+{
+    *out = 0;
+    if (binding_count == 0 || !vkdev->info.support_VK_KHR_descriptor_update_template())
+        return 0;
+
+    for (size_t i = 0; i < d->descriptor_update_template_entries.size(); i++)
+    {
+        const PipelineCachePrivate::descriptor_update_template_entry& e = d->descriptor_update_template_entries[i];
+        if (e.binding_count != binding_count || e.descriptorset_layout != descriptorset_layout || e.pipeline_layout != pipeline_layout)
+            continue;
+        if (memcmp(e.binding_types, binding_types, binding_count * sizeof(int)) != 0)
+            continue;
+        *out = e.update_template;
+        return 0;
+    }
+
+    VkDescriptorUpdateTemplateKHR update_template = 0;
+    int ret = vkdev->create_descriptor_update_template(binding_count, binding_types, descriptorset_layout, pipeline_layout, &update_template);
+    if (ret != 0)
+        return -1;
+
+    PipelineCachePrivate::descriptor_update_template_entry e;
+    e.binding_count = binding_count;
+    memset(e.binding_types, 0, sizeof(e.binding_types));
+    memcpy(e.binding_types, binding_types, binding_count * sizeof(int));
+    e.descriptorset_layout = descriptorset_layout;
+    e.pipeline_layout = pipeline_layout;
+    e.update_template = update_template;
+    d->descriptor_update_template_entries.push_back(e);
+    *out = update_template;
+
+    return 0;
+}
+
+void PipelineCache::clear()
+{
+    std::vector<VkPipeline> pipelines_to_destroy;
+    std::vector<VkDescriptorUpdateTemplateKHR> templates_to_destroy;
+    std::vector<VkPipelineLayout> layouts_to_destroy;
+    std::vector<VkDescriptorSetLayout> dsls_to_destroy;
+    std::vector<VkShaderModule> modules_to_destroy;
+
+    {
+        MutexLockGuard lock(d->cache_lock);
+
+        for (size_t i = 0; i < d->cache_artifacts.size(); i++)
+        {
+            if (d->cache_artifacts[i].pipeline)
+                pipelines_to_destroy.push_back(d->cache_artifacts[i].pipeline);
+        }
+
+        for (size_t i = 0; i < d->descriptor_update_template_entries.size(); i++)
+        {
+            if (d->descriptor_update_template_entries[i].update_template)
+                templates_to_destroy.push_back(d->descriptor_update_template_entries[i].update_template);
+        }
+        for (size_t i = 0; i < d->pipeline_layout_entries.size(); i++)
+        {
+            if (d->pipeline_layout_entries[i].layout)
+                layouts_to_destroy.push_back(d->pipeline_layout_entries[i].layout);
+        }
+        for (size_t i = 0; i < d->descriptorset_layout_entries.size(); i++)
+        {
+            if (d->descriptorset_layout_entries[i].layout)
+                dsls_to_destroy.push_back(d->descriptorset_layout_entries[i].layout);
+        }
+        for (size_t i = 0; i < d->shader_module_entries.size(); i++)
+        {
+            if (d->shader_module_entries[i].module)
+                modules_to_destroy.push_back(d->shader_module_entries[i].module);
+        }
+
+        d->cache_artifacts.clear();
+        d->digest_map.clear();
+        d->cache_spirv_entries.clear();
+        d->spirv_map.clear();
+        d->shader_module_entries.clear();
+        d->shader_module_slots.clear();
+        d->descriptorset_layout_entries.clear();
+        d->pipeline_layout_entries.clear();
+        d->descriptor_update_template_entries.clear();
+    }
+
+    VkPipelineCache vk_cache = 0;
+    {
+        MutexLockGuard plock(d->vk_pipeline_cache_lock);
+        vk_cache = d->vk_pipeline_cache;
         d->vk_pipeline_cache = 0;
+    }
+
+    // destroy child handles before parents: pipeline -> update template -> pipeline layout -> descriptorset layout -> shader module
+    // safe to destroy outside locks because all pooled-handle users hold cache_lock while borrowing/creating them
+    for (size_t i = 0; i < pipelines_to_destroy.size(); i++)
+        vkDestroyPipeline(vkdev->vkdevice(), pipelines_to_destroy[i], 0);
+    if (vkdev->info.support_VK_KHR_descriptor_update_template())
+    {
+        for (size_t i = 0; i < templates_to_destroy.size(); i++)
+            vkdev->vkDestroyDescriptorUpdateTemplateKHR(vkdev->vkdevice(), templates_to_destroy[i], 0);
+    }
+    for (size_t i = 0; i < layouts_to_destroy.size(); i++)
+        vkDestroyPipelineLayout(vkdev->vkdevice(), layouts_to_destroy[i], 0);
+    for (size_t i = 0; i < dsls_to_destroy.size(); i++)
+        vkDestroyDescriptorSetLayout(vkdev->vkdevice(), dsls_to_destroy[i], 0);
+    for (size_t i = 0; i < modules_to_destroy.size(); i++)
+        vkDestroyShaderModule(vkdev->vkdevice(), modules_to_destroy[i], 0);
+
+    if (vk_cache)
+    {
+        // safe to destroy outside lock: detach happened under vk_pipeline_cache_lock
+        vkDestroyPipelineCache(vkdev->vkdevice(), vk_cache, 0);
     }
 }
 
@@ -507,31 +916,35 @@ size_t PipelineCache::size() const
 
 int PipelineCache::save_cache(std::vector<unsigned char>& data) const
 {
-    MutexLockGuard lock(d->cache_lock);
-
     std::vector<unsigned char> spirv_cache_data;
-    for (size_t i = 0; i < d->cache_spirv_entries.size(); i++)
+    uint32_t spirv_entry_count = 0;
     {
-        const PipelineCachePrivate::spirv_cache_entry& entry = d->cache_spirv_entries[i];
-        const size_t spv_size = entry.spirv.size() * sizeof(uint32_t);
+        MutexLockGuard lock(d->cache_lock);
 
-        if (spv_size > UINT_MAX || spv_size > INT_MAX)
+        for (size_t i = 0; i < d->cache_spirv_entries.size(); i++)
         {
-            NCNN_LOGE("spirv cache data too large");
-            return -1;
+            const PipelineCachePrivate::spirv_cache_entry& entry = d->cache_spirv_entries[i];
+            const size_t spv_size = entry.spirv.size() * sizeof(uint32_t);
+
+            if (spv_size > UINT_MAX || spv_size > INT_MAX)
+            {
+                NCNN_LOGE("spirv cache data too large");
+                return -1;
+            }
+
+            PipelineCachePrivate::spirv_cache_entry_header entry_header;
+            memset(&entry_header, 0, sizeof(entry_header));
+            entry_header.shader_type_index = entry.shader_type_index;
+            entry_header.opt_bits = entry.opt_bits;
+            entry_header.shader_source_hash = entry.shader_source_hash;
+            entry_header.spv_size = (uint32_t)spv_size;
+            entry_header.spv_hash_fnv1a = fnv1a_32((const uint8_t*)entry.spirv.data(), (int)spv_size);
+            entry_header.spv_hash_murmur3 = murmur3_32(entry.spirv.data(), (int)entry.spirv.size());
+
+            append_data(spirv_cache_data, &entry_header, sizeof(entry_header));
+            append_data(spirv_cache_data, entry.spirv.data(), spv_size);
+            spirv_entry_count++;
         }
-
-        PipelineCachePrivate::spirv_cache_entry_header entry_header;
-        memset(&entry_header, 0, sizeof(entry_header));
-        entry_header.shader_type_index = entry.shader_type_index;
-        entry_header.opt_bits = entry.opt_bits;
-        entry_header.shader_source_hash = entry.shader_source_hash;
-        entry_header.spv_size = (uint32_t)spv_size;
-        entry_header.spv_hash_fnv1a = fnv1a_32((const uint8_t*)entry.spirv.data(), (int)spv_size);
-        entry_header.spv_hash_murmur3 = murmur3_32(entry.spirv.data(), (int)entry.spirv.size());
-
-        append_data(spirv_cache_data, &entry_header, sizeof(entry_header));
-        append_data(spirv_cache_data, entry.spirv.data(), spv_size);
     }
 
     if (spirv_cache_data.size() > UINT_MAX || spirv_cache_data.size() > INT_MAX)
@@ -541,35 +954,38 @@ int PipelineCache::save_cache(std::vector<unsigned char>& data) const
     }
 
     std::vector<unsigned char> pipeline_cache_data;
-    if (d->vk_pipeline_cache)
     {
-        size_t pipeline_cache_size = 0;
-        VkResult ret = vkGetPipelineCacheData(vkdev->vkdevice(), d->vk_pipeline_cache, &pipeline_cache_size, 0);
-        if (ret != VK_SUCCESS)
+        MutexLockGuard plock(d->vk_pipeline_cache_lock);
+        if (d->vk_pipeline_cache)
         {
-            NCNN_LOGE("vkGetPipelineCacheData failed %d", ret);
-        }
-        else if (pipeline_cache_size > UINT_MAX || pipeline_cache_size > INT_MAX)
-        {
-            NCNN_LOGE("vulkan pipeline cache data too large");
-        }
-        else if (pipeline_cache_size > 0)
-        {
-            pipeline_cache_data.resize(pipeline_cache_size);
-            ret = vkGetPipelineCacheData(vkdev->vkdevice(), d->vk_pipeline_cache, &pipeline_cache_size, pipeline_cache_data.data());
+            size_t pipeline_cache_size = 0;
+            VkResult ret = vkGetPipelineCacheData(vkdev->vkdevice(), d->vk_pipeline_cache, &pipeline_cache_size, 0);
             if (ret != VK_SUCCESS)
             {
                 NCNN_LOGE("vkGetPipelineCacheData failed %d", ret);
-                pipeline_cache_data.clear();
             }
-            else
+            else if (pipeline_cache_size > UINT_MAX || pipeline_cache_size > INT_MAX)
+            {
+                NCNN_LOGE("vulkan pipeline cache data too large");
+            }
+            else if (pipeline_cache_size > 0)
             {
                 pipeline_cache_data.resize(pipeline_cache_size);
-
-                if (!validate_vk_pipeline_cache_data(pipeline_cache_data.data(), pipeline_cache_data.size(), vkdev))
+                ret = vkGetPipelineCacheData(vkdev->vkdevice(), d->vk_pipeline_cache, &pipeline_cache_size, pipeline_cache_data.data());
+                if (ret != VK_SUCCESS)
                 {
-                    NCNN_LOGE("vulkan pipeline cache data validation failed");
+                    NCNN_LOGE("vkGetPipelineCacheData failed %d", ret);
                     pipeline_cache_data.clear();
+                }
+                else
+                {
+                    pipeline_cache_data.resize(pipeline_cache_size);
+
+                    if (!validate_vk_pipeline_cache_data(pipeline_cache_data.data(), pipeline_cache_data.size(), vkdev))
+                    {
+                        NCNN_LOGE("vulkan pipeline cache data validation failed");
+                        pipeline_cache_data.clear();
+                    }
                 }
             }
         }
@@ -577,7 +993,7 @@ int PipelineCache::save_cache(std::vector<unsigned char>& data) const
 
     PipelineCachePrivate::cache_file_header header;
     fill_cache_file_header(header, vkdev);
-    header.spirv_entry_count = (uint32_t)d->cache_spirv_entries.size();
+    header.spirv_entry_count = spirv_entry_count;
     header.spirv_cache_size = (uint32_t)spirv_cache_data.size();
     header.spirv_cache_hash = spirv_cache_data.empty() ? 0 : fnv1a_32(spirv_cache_data.data(), (int)spirv_cache_data.size());
     header.pipeline_cache_size = (uint32_t)pipeline_cache_data.size();
@@ -596,8 +1012,6 @@ int PipelineCache::load_cache(const unsigned char* data, size_t size) const
 {
     if (!data || size < sizeof(PipelineCachePrivate::cache_file_header))
         return -1;
-
-    MutexLockGuard lock(d->cache_lock);
 
     PipelineCachePrivate::cache_file_header header;
     memcpy(&header, data, sizeof(header));
@@ -627,6 +1041,7 @@ int PipelineCache::load_cache(const unsigned char* data, size_t size) const
     }
 
     std::vector<PipelineCachePrivate::spirv_cache_entry> cache_spirv_entries;
+    VectorHashMap<uint64_t, PipelineCachePrivate::uint64_hasher> seen_spirv_keys;
     size_t spirv_offset = 0;
     for (uint32_t i = 0; i < header.spirv_entry_count; i++)
     {
@@ -668,13 +1083,10 @@ int PipelineCache::load_cache(const unsigned char* data, size_t size) const
             return -1;
         }
 
-        for (size_t j = 0; j < cache_spirv_entries.size(); j++)
+        if (!seen_spirv_keys.insert_unique(make_spirv_entry_key(entry_header.shader_type_index, entry_header.opt_bits), 1))
         {
-            if (cache_spirv_entries[j].shader_type_index == entry_header.shader_type_index && cache_spirv_entries[j].opt_bits == entry_header.opt_bits)
-            {
-                NCNN_LOGE("duplicate spirv cache entry");
-                return -1;
-            }
+            NCNN_LOGE("duplicate spirv cache entry");
+            return -1;
         }
 
         ShaderInfo si;
@@ -731,6 +1143,7 @@ int PipelineCache::load_cache(const unsigned char* data, size_t size) const
 
     if (pipeline_cache)
     {
+        MutexLockGuard plock(d->vk_pipeline_cache_lock);
         if (d->vk_pipeline_cache)
         {
             VkResult ret = vkMergePipelineCaches(vkdev->vkdevice(), d->vk_pipeline_cache, 1, &pipeline_cache);
@@ -747,24 +1160,25 @@ int PipelineCache::load_cache(const unsigned char* data, size_t size) const
         }
     }
 
-    for (size_t i = 0; i < cache_spirv_entries.size(); i++)
     {
-        const PipelineCachePrivate::spirv_cache_entry& entry = cache_spirv_entries[i];
-
-        bool updated = false;
-        for (size_t j = 0; j < d->cache_spirv_entries.size(); j++)
+        MutexLockGuard lock(d->cache_lock);
+        for (size_t i = 0; i < cache_spirv_entries.size(); i++)
         {
-            PipelineCachePrivate::spirv_cache_entry& old_entry = d->cache_spirv_entries[j];
-            if (old_entry.shader_type_index != entry.shader_type_index || old_entry.opt_bits != entry.opt_bits)
-                continue;
+            const PipelineCachePrivate::spirv_cache_entry& entry = cache_spirv_entries[i];
+            const uint64_t key = make_spirv_entry_key(entry.shader_type_index, entry.opt_bits);
 
-            old_entry = entry;
-            updated = true;
-            break;
+            int idx = d->spirv_map.find(key);
+            if (idx >= 0)
+            {
+                d->cache_spirv_entries[idx] = entry;
+            }
+            else
+            {
+                int new_idx = (int)d->cache_spirv_entries.size();
+                d->cache_spirv_entries.push_back(entry);
+                d->spirv_map.put(key, new_idx);
+            }
         }
-
-        if (!updated)
-            d->cache_spirv_entries.push_back(entry);
     }
 
     return 0;
@@ -949,6 +1363,227 @@ int PipelineCache::load_cache(const wchar_t* path) const
 #endif // defined(_WIN32)
 #endif // NCNN_STDIO
 
+static void fill_pipeline_outputs(PipelineCachePrivate::pipeline_cache_artifact& dst,
+                                  VkShaderModule shader_module, VkDescriptorSetLayout descriptorset_layout,
+                                  VkPipelineLayout pipeline_layout, VkPipeline pipeline,
+                                  VkDescriptorUpdateTemplateKHR descriptor_update_template, const ShaderInfo& shader_info)
+{
+    dst.shader_module = shader_module;
+    dst.descriptorset_layout = descriptorset_layout;
+    dst.pipeline_layout = pipeline_layout;
+    dst.pipeline = pipeline;
+    dst.descriptor_update_template = descriptor_update_template;
+    dst.shader_info = shader_info;
+}
+
+static void copy_pipeline_outputs(const PipelineCachePrivate::pipeline_cache_artifact& cc,
+                                  VkShaderModule* _shader_module, VkDescriptorSetLayout* descriptorset_layout,
+                                  VkPipelineLayout* pipeline_layout, VkPipeline* pipeline,
+                                  VkDescriptorUpdateTemplateKHR* descriptor_update_template, ShaderInfo& shader_info)
+{
+    *_shader_module = cc.shader_module;
+    *descriptorset_layout = cc.descriptorset_layout;
+    *pipeline_layout = cc.pipeline_layout;
+    *pipeline = cc.pipeline;
+    *descriptor_update_template = cc.descriptor_update_template;
+    shader_info = cc.shader_info;
+}
+
+// cache_lock must not be held
+// compiles glslang spirv (and resolves ShaderInfo) outside cache_lock, using only short cache_lock scopes for the spirv cache
+static int resolve_spirv_module(const VulkanDevice* vkdev, PipelineCachePrivate* d,
+                                int shader_type_index, const Option& opt,
+                                std::vector<uint32_t>& spirv, ShaderInfo& si)
+{
+    // SPIR-V is always compiled for this PipelineCache's vkdev, so opt.vulkan_device_index is irrelevant here
+    const uint32_t opt_bits = encode_spirv_cache_opt_bits(opt);
+    const uint64_t shader_source_hash = get_shader_source_hash(shader_type_index);
+    const bool use_spirv_cache = shader_source_hash != 0;
+    const uint64_t spirv_key = make_spirv_entry_key(shader_type_index, opt_bits);
+
+    if (use_spirv_cache)
+    {
+        MutexLockGuard lock(d->cache_lock);
+        int idx = d->spirv_map.find(spirv_key);
+        if (idx >= 0)
+        {
+            const PipelineCachePrivate::spirv_cache_entry& entry = d->cache_spirv_entries[idx];
+            if (entry.shader_source_hash == shader_source_hash)
+            {
+                // shader_info is always resolved with resolve_shader_info when the entry is created or loaded
+                spirv = entry.spirv;
+                si = entry.shader_info;
+                return 0;
+            }
+        }
+    }
+
+    // glslang compile outside cache_lock, targeting this cache's device
+    int retc = compile_spirv_module(shader_type_index, opt, spirv, vkdev);
+    if (retc != 0)
+    {
+        NCNN_LOGE("compile_spirv_module failed %d", retc);
+        return -1;
+    }
+
+    const uint32_t* spv_data = spirv.data();
+    size_t spv_data_size = spirv.size() * 4;
+
+    int ret = resolve_shader_info(spv_data, spv_data_size, si);
+    if (ret != 0)
+    {
+        NCNN_LOGE("resolve_shader_info failed %d", ret);
+        return -1;
+    }
+
+    if (use_spirv_cache)
+    {
+        MutexLockGuard lock(d->cache_lock);
+        int existing = d->spirv_map.find(spirv_key);
+        if (existing < 0)
+        {
+            PipelineCachePrivate::spirv_cache_entry entry;
+            entry.shader_type_index = shader_type_index;
+            entry.opt_bits = opt_bits;
+            entry.shader_source_hash = shader_source_hash;
+            entry.spirv = spirv;
+            entry.shader_info = si;
+
+            int new_idx = (int)d->cache_spirv_entries.size();
+            d->cache_spirv_entries.push_back(entry);
+            d->spirv_map.put(spirv_key, new_idx);
+        }
+    }
+
+    return 0;
+}
+
+// cache_lock must be held
+// borrows/creates pooled handles and creates the pipeline, serialized against clear()
+static int new_pipeline_locked(const VulkanDevice* vkdev, PipelineCachePrivate* d,
+                               VkShaderModule shader_module, const ShaderInfo& shader_info,
+                               const std::vector<vk_specialization_type>& specializations, uint32_t subgroup_size,
+                               VkDescriptorSetLayout* _descriptorset_layout,
+                               VkPipelineLayout* _pipeline_layout,
+                               VkPipeline* _pipeline,
+                               VkDescriptorUpdateTemplateKHR* _descriptor_update_template)
+{
+    int ret = 0;
+
+    VkDescriptorSetLayout descriptorset_layout = 0;
+    VkPipelineLayout pipeline_layout = 0;
+    VkPipeline pipeline = 0;
+    VkDescriptorUpdateTemplateKHR descriptor_update_template = 0;
+
+    if ((int)specializations.size() != shader_info.specialization_count)
+    {
+        NCNN_LOGE("pipeline specialization count mismatch, expect %d but got %d", shader_info.specialization_count, (int)specializations.size());
+        return -1;
+    }
+
+    ret = get_or_create_descriptorset_layout(vkdev, d, shader_info.binding_count, shader_info.binding_types, &descriptorset_layout);
+    if (ret != 0)
+        return -1;
+
+    ret = get_or_create_pipeline_layout(vkdev, d, shader_info.push_constant_count, descriptorset_layout, &pipeline_layout);
+    if (ret != 0)
+        return -1;
+
+    // VkPipeline creation serialized against vkGetPipelineCacheData / vkMergePipelineCaches via vk_pipeline_cache_lock
+    // lock order: cache_lock -> vk_pipeline_cache_lock (never the reverse)
+    {
+        MutexLockGuard plock(d->vk_pipeline_cache_lock);
+        // On devices with bug_corrupted_online_pipeline_cache() or if vkCreatePipelineCache fails,
+        // d->vk_pipeline_cache remains VK_NULL_HANDLE, which is valid for vkCreateComputePipelines.
+        ensure_vk_pipeline_cache(vkdev, d);
+        ret = vkdev->create_pipeline(shader_module, pipeline_layout, specializations, subgroup_size, d->vk_pipeline_cache, &pipeline);
+    }
+
+    if (ret != 0)
+    {
+        if (pipeline)
+            vkDestroyPipeline(vkdev->vkdevice(), pipeline, 0);
+        return -1;
+    }
+
+    ret = get_or_create_descriptor_update_template(vkdev, d, shader_info.binding_count, shader_info.binding_types, descriptorset_layout, pipeline_layout, &descriptor_update_template);
+    if (ret != 0)
+    {
+        if (pipeline)
+            vkDestroyPipeline(vkdev->vkdevice(), pipeline, 0);
+        return -1;
+    }
+
+    *_descriptorset_layout = descriptorset_layout;
+    *_pipeline_layout = pipeline_layout;
+    *_pipeline = pipeline;
+    *_descriptor_update_template = descriptor_update_template;
+
+    return 0;
+}
+
+// cache_lock must be held
+// re-checks digest_map, borrows/creates pooled handles, creates the pipeline and inserts into cache_artifacts/digest_map,
+// all serialized against clear()
+static int get_pipeline_from_spirv_locked(const VulkanDevice* vkdev, PipelineCachePrivate* d,
+                                          const PipelineCachePrivate::pipeline_cache_digest& key, bool use_cache,
+                                          const uint32_t* spv_data, size_t spv_data_size,
+                                          const ShaderInfo& si,
+                                          const std::vector<vk_specialization_type>& specializations, uint32_t subgroup_size,
+                                          uint32_t local_size_x, uint32_t local_size_y, uint32_t local_size_z,
+                                          VkShaderModule* _shader_module,
+                                          VkDescriptorSetLayout* descriptorset_layout,
+                                          VkPipelineLayout* pipeline_layout,
+                                          VkPipeline* pipeline,
+                                          VkDescriptorUpdateTemplateKHR* descriptor_update_template,
+                                          ShaderInfo& shader_info)
+{
+    if (use_cache)
+    {
+        int existing = d->digest_map.find(key);
+        if (existing >= 0)
+        {
+            copy_pipeline_outputs(d->cache_artifacts[existing], _shader_module, descriptorset_layout, pipeline_layout, pipeline, descriptor_update_template, shader_info);
+            return 0;
+        }
+    }
+
+    VkShaderModule shader_module = get_or_create_shader_module(vkdev, d, spv_data, spv_data_size, local_size_x, local_size_y, local_size_z);
+    if (!shader_module)
+    {
+        NCNN_LOGE("create_shader_module failed");
+        return -1;
+    }
+
+    VkDescriptorSetLayout dsl = 0;
+    VkPipelineLayout layout = 0;
+    VkPipeline new_pipeline_handle = 0;
+    VkDescriptorUpdateTemplateKHR update_template = 0;
+    int ret = new_pipeline_locked(vkdev, d, shader_module, si, specializations, subgroup_size, &dsl, &layout, &new_pipeline_handle, &update_template);
+    if (ret != 0)
+    {
+        NCNN_LOGE("new_pipeline failed");
+        return -1;
+    }
+
+    PipelineCachePrivate::pipeline_cache_artifact cc;
+    fill_pipeline_outputs(cc, shader_module, dsl, layout, new_pipeline_handle, update_template, si);
+
+    int new_idx = (int)d->cache_artifacts.size();
+    d->cache_artifacts.push_back(cc);
+    if (use_cache)
+        d->digest_map.put(key, new_idx);
+
+    *_shader_module = shader_module;
+    *descriptorset_layout = dsl;
+    *pipeline_layout = layout;
+    *pipeline = new_pipeline_handle;
+    *descriptor_update_template = update_template;
+    shader_info = si;
+
+    return 0;
+}
+
 int PipelineCache::get_pipeline(const uint32_t* spv_data, size_t spv_data_size, const std::vector<vk_specialization_type>& specializations,
                                 uint32_t local_size_x, uint32_t local_size_y, uint32_t local_size_z, uint32_t subgroup_size,
                                 VkShaderModule* _shader_module,
@@ -958,78 +1593,33 @@ int PipelineCache::get_pipeline(const uint32_t* spv_data, size_t spv_data_size, 
                                 VkDescriptorUpdateTemplateKHR* descriptor_update_template,
                                 ShaderInfo& shader_info) const
 {
-    MutexLockGuard lock(d->cache_lock);
-
+    const bool use_cache = !vkdev->info.bug_corrupted_online_pipeline_cache();
     PipelineCachePrivate::pipeline_cache_digest key(spv_data, spv_data_size, specializations, local_size_x, local_size_y, local_size_z, subgroup_size);
 
-    if (!vkdev->info.bug_corrupted_online_pipeline_cache())
+    if (use_cache)
     {
-        // find cache
-        for (size_t i = 0; i < d->cache_digests.size(); i++)
+        MutexLockGuard lock(d->cache_lock);
+        int idx = d->digest_map.find(key);
+        if (idx >= 0)
         {
-            if (d->cache_digests[i] != key)
-                continue;
-
-            // hit cache
-            const PipelineCachePrivate::pipeline_cache_artifact& cc = d->cache_artifacts[i];
-
-            *_shader_module = cc.shader_module;
-            *descriptorset_layout = cc.descriptorset_layout;
-            *pipeline_layout = cc.pipeline_layout;
-            *pipeline = cc.pipeline;
-            *descriptor_update_template = cc.descriptor_update_template;
-            shader_info = cc.shader_info;
-
-            // NCNN_LOGE("get_pipeline hit %d", last_digest_index);
-
+            copy_pipeline_outputs(d->cache_artifacts[idx], _shader_module, descriptorset_layout, pipeline_layout, pipeline, descriptor_update_template, shader_info);
             return 0;
         }
     }
 
-    int ret = 0;
-
-    ret = resolve_shader_info(spv_data, spv_data_size, shader_info);
+    // resolve_shader_info is pure CPU work, do it outside cache_lock
+    ShaderInfo si;
+    int ret = resolve_shader_info(spv_data, spv_data_size, si);
     if (ret != 0)
     {
         NCNN_LOGE("resolve_shader_info failed %d", ret);
         return -1;
     }
 
-    VkShaderModule shader_module = vkdev->compile_shader_module(spv_data, spv_data_size, local_size_x, local_size_y, local_size_z);
-    if (!shader_module)
-    {
-        NCNN_LOGE("create_shader_module failed");
-        return -1;
-    }
-
-    ret = new_pipeline(shader_module, shader_info, specializations, subgroup_size, descriptorset_layout, pipeline_layout, pipeline, descriptor_update_template);
-    if (ret != 0)
-    {
-        NCNN_LOGE("new_pipeline failed");
-        vkDestroyShaderModule(vkdev->vkdevice(), shader_module, 0);
-        return -1;
-    }
-
-    *_shader_module = shader_module;
-
-    // save to cache
-    {
-        PipelineCachePrivate::pipeline_cache_artifact cc;
-
-        cc.shader_module = *_shader_module;
-        cc.descriptorset_layout = *descriptorset_layout;
-        cc.pipeline_layout = *pipeline_layout;
-        cc.pipeline = *pipeline;
-        cc.descriptor_update_template = *descriptor_update_template;
-        cc.shader_info = shader_info;
-
-        d->cache_digests.push_back(key);
-        d->cache_artifacts.push_back(cc);
-    }
-
-    // NCNN_LOGE("new_pipeline %d", last_digest_index);
-
-    return 0;
+    // borrow pooled handles, create pipeline and write cache_artifacts/digest_map under cache_lock
+    MutexLockGuard lock(d->cache_lock);
+    return get_pipeline_from_spirv_locked(vkdev, d, key, use_cache, spv_data, spv_data_size, si, specializations, subgroup_size, local_size_x, local_size_y, local_size_z,
+                                          _shader_module, descriptorset_layout, pipeline_layout, pipeline, descriptor_update_template, shader_info);
 }
 
 int PipelineCache::get_pipeline(int shader_type_index, const Option& opt, const std::vector<vk_specialization_type>& specializations,
@@ -1041,73 +1631,34 @@ int PipelineCache::get_pipeline(int shader_type_index, const Option& opt, const 
                                 VkDescriptorUpdateTemplateKHR* descriptor_update_template,
                                 ShaderInfo& shader_info) const
 {
-    MutexLockGuard lock(d->cache_lock);
-
+    const bool use_cache = !vkdev->info.bug_corrupted_online_pipeline_cache();
     PipelineCachePrivate::pipeline_cache_digest key(shader_type_index, opt, specializations, local_size_x, local_size_y, local_size_z, subgroup_size);
 
-    if (!vkdev->info.bug_corrupted_online_pipeline_cache())
+    if (use_cache)
     {
-        // find cache
-        for (size_t i = 0; i < d->cache_digests.size(); i++)
+        MutexLockGuard lock(d->cache_lock);
+        int idx = d->digest_map.find(key);
+        if (idx >= 0)
         {
-            if (d->cache_digests[i] != key)
-                continue;
-
-            // hit cache
-            const PipelineCachePrivate::pipeline_cache_artifact& cc = d->cache_artifacts[i];
-
-            *_shader_module = cc.shader_module;
-            *descriptorset_layout = cc.descriptorset_layout;
-            *pipeline_layout = cc.pipeline_layout;
-            *pipeline = cc.pipeline;
-            *descriptor_update_template = cc.descriptor_update_template;
-            shader_info = cc.shader_info;
-
-            // NCNN_LOGE("get_pipeline hit %d", last_digest_index);
-
+            copy_pipeline_outputs(d->cache_artifacts[idx], _shader_module, descriptorset_layout, pipeline_layout, pipeline, descriptor_update_template, shader_info);
             return 0;
         }
     }
 
-    int ret = 0;
-
-    // create new pipeline
-    VkShaderModule shader_module = 0;
-    ret = create_shader_module(shader_type_index, opt, local_size_x, local_size_y, local_size_z, &shader_module, shader_info);
+    // glslang compile / resolve_shader_info outside cache_lock
+    std::vector<uint32_t> spirv;
+    ShaderInfo si;
+    int ret = resolve_spirv_module(vkdev, d, shader_type_index, opt, spirv, si);
     if (ret != 0)
     {
         NCNN_LOGE("create_shader_module failed");
         return -1;
     }
 
-    ret = new_pipeline(shader_module, shader_info, specializations, subgroup_size, descriptorset_layout, pipeline_layout, pipeline, descriptor_update_template);
-    if (ret != 0)
-    {
-        NCNN_LOGE("new_pipeline failed");
-        vkDestroyShaderModule(vkdev->vkdevice(), shader_module, 0);
-        return -1;
-    }
-
-    *_shader_module = shader_module;
-
-    // save to cache
-    {
-        PipelineCachePrivate::pipeline_cache_artifact cc;
-
-        cc.shader_module = *_shader_module;
-        cc.descriptorset_layout = *descriptorset_layout;
-        cc.pipeline_layout = *pipeline_layout;
-        cc.pipeline = *pipeline;
-        cc.descriptor_update_template = *descriptor_update_template;
-        cc.shader_info = shader_info;
-
-        d->cache_digests.push_back(key);
-        d->cache_artifacts.push_back(cc);
-    }
-
-    // NCNN_LOGE("new_pipeline %d", last_digest_index);
-
-    return 0;
+    // borrow pooled handles, create pipeline and write cache_artifacts/digest_map under cache_lock
+    MutexLockGuard lock(d->cache_lock);
+    return get_pipeline_from_spirv_locked(vkdev, d, key, use_cache, spirv.data(), spirv.size() * sizeof(uint32_t), si, specializations, subgroup_size, local_size_x, local_size_y, local_size_z,
+                                          _shader_module, descriptorset_layout, pipeline_layout, pipeline, descriptor_update_template, shader_info);
 }
 
 int PipelineCache::create_shader_module(int shader_type_index, const Option& opt,
@@ -1115,77 +1666,13 @@ int PipelineCache::create_shader_module(int shader_type_index, const Option& opt
                                         VkShaderModule* _shader_module, ShaderInfo& si) const
 {
     std::vector<uint32_t> spirv;
-    const std::vector<uint32_t>* spirv_ptr = 0;
-    const uint32_t opt_bits = encode_spirv_cache_opt_bits(opt);
-    const uint64_t shader_source_hash = get_shader_source_hash(shader_type_index);
-    const bool use_spirv_cache = shader_source_hash != 0 && can_cache_spirv(vkdev, opt);
+    int ret = resolve_spirv_module(vkdev, d, shader_type_index, opt, spirv, si);
+    if (ret != 0)
+        return -1;
 
-    if (use_spirv_cache)
-    {
-        for (size_t i = 0; i < d->cache_spirv_entries.size(); i++)
-        {
-            const PipelineCachePrivate::spirv_cache_entry& entry = d->cache_spirv_entries[i];
-            if (entry.shader_type_index != shader_type_index || entry.opt_bits != opt_bits || entry.shader_source_hash != shader_source_hash)
-                continue;
-
-            spirv_ptr = &entry.spirv;
-            si = entry.shader_info;
-            break;
-        }
-    }
-
-    if (!spirv_ptr)
-    {
-        int retc = compile_spirv_module(shader_type_index, opt, spirv);
-        if (retc != 0)
-        {
-            NCNN_LOGE("compile_spirv_module failed %d", retc);
-            return -1;
-        }
-
-        const uint32_t* spv_data = spirv.data();
-        size_t spv_data_size = spirv.size() * 4;
-
-        int ret = resolve_shader_info(spv_data, spv_data_size, si);
-        if (ret != 0)
-        {
-            NCNN_LOGE("resolve_shader_info failed %d", ret);
-            return -1;
-        }
-
-        if (use_spirv_cache)
-        {
-            PipelineCachePrivate::spirv_cache_entry entry;
-            entry.shader_type_index = shader_type_index;
-            entry.opt_bits = opt_bits;
-            entry.shader_source_hash = shader_source_hash;
-            entry.spirv = spirv;
-            entry.shader_info = si;
-
-            bool updated = false;
-            for (size_t i = 0; i < d->cache_spirv_entries.size(); i++)
-            {
-                PipelineCachePrivate::spirv_cache_entry& old_entry = d->cache_spirv_entries[i];
-                if (old_entry.shader_type_index != shader_type_index || old_entry.opt_bits != opt_bits)
-                    continue;
-
-                old_entry = entry;
-                updated = true;
-                break;
-            }
-
-            if (!updated)
-                d->cache_spirv_entries.push_back(entry);
-        }
-
-        spirv_ptr = &spirv;
-    }
-
-    const uint32_t* spv_data = spirv_ptr->data();
-    size_t spv_data_size = spirv_ptr->size() * 4;
-
-    VkShaderModule shader_module = vkdev->compile_shader_module(spv_data, spv_data_size, local_size_x, local_size_y, local_size_z);
-
+    // borrow/create pooled VkShaderModule under cache_lock
+    MutexLockGuard lock(d->cache_lock);
+    VkShaderModule shader_module = get_or_create_shader_module(vkdev, d, spirv.data(), spirv.size() * sizeof(uint32_t), local_size_x, local_size_y, local_size_z);
     if (!shader_module)
     {
         NCNN_LOGE("create_shader_module failed");
@@ -1204,74 +1691,10 @@ int PipelineCache::new_pipeline(VkShaderModule shader_module, const ShaderInfo& 
                                 VkPipeline* _pipeline,
                                 VkDescriptorUpdateTemplateKHR* _descriptor_update_template) const
 {
-    int ret = 0;
-
-    VkDescriptorSetLayout descriptorset_layout = 0;
-    VkPipelineLayout pipeline_layout = 0;
-    VkPipeline pipeline = 0;
-    VkDescriptorUpdateTemplateKHR descriptor_update_template = 0;
-
-    // create new pipeline
-    if ((int)specializations.size() != shader_info.specialization_count)
-    {
-        NCNN_LOGE("pipeline specialization count mismatch, expect %d but got %d", shader_info.specialization_count, (int)specializations.size());
-        goto ERROR_PipelineCache;
-    }
-
-    ret = vkdev->create_descriptorset_layout(shader_info.binding_count, shader_info.binding_types, &descriptorset_layout);
-    if (ret != 0)
-        goto ERROR_PipelineCache;
-
-    ret = vkdev->create_pipeline_layout(shader_info.push_constant_count, descriptorset_layout, &pipeline_layout);
-    if (ret != 0)
-        goto ERROR_PipelineCache;
-
-    ensure_vk_pipeline_cache(vkdev, d);
-
-    ret = vkdev->create_pipeline(shader_module, pipeline_layout, specializations, subgroup_size, d->vk_pipeline_cache, &pipeline);
-    if (ret != 0)
-        goto ERROR_PipelineCache;
-
-    if (vkdev->info.support_VK_KHR_descriptor_update_template())
-    {
-        ret = vkdev->create_descriptor_update_template(shader_info.binding_count, shader_info.binding_types, descriptorset_layout, pipeline_layout, &descriptor_update_template);
-        if (ret != 0)
-            goto ERROR_PipelineCache;
-    }
-
-    *_descriptorset_layout = descriptorset_layout;
-    *_pipeline_layout = pipeline_layout;
-    *_pipeline = pipeline;
-    *_descriptor_update_template = descriptor_update_template;
-
-    return 0;
-
-ERROR_PipelineCache:
-
-    if (vkdev->info.support_VK_KHR_descriptor_update_template())
-    {
-        if (descriptor_update_template)
-        {
-            vkdev->vkDestroyDescriptorUpdateTemplateKHR(vkdev->vkdevice(), descriptor_update_template, 0);
-        }
-    }
-
-    if (pipeline)
-    {
-        vkDestroyPipeline(vkdev->vkdevice(), pipeline, 0);
-    }
-
-    if (pipeline_layout)
-    {
-        vkDestroyPipelineLayout(vkdev->vkdevice(), pipeline_layout, 0);
-    }
-
-    if (descriptorset_layout)
-    {
-        vkDestroyDescriptorSetLayout(vkdev->vkdevice(), descriptorset_layout, 0);
-    }
-
-    return -1;
+    // protected entry point: serialize with clear() like get_pipeline()
+    MutexLockGuard lock(d->cache_lock);
+    return new_pipeline_locked(vkdev, d, shader_module, shader_info, specializations, subgroup_size,
+                               _descriptorset_layout, _pipeline_layout, _pipeline, _descriptor_update_template);
 }
 
 #endif // NCNN_VULKAN

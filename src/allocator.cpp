@@ -379,7 +379,12 @@ static inline size_t round_down(size_t n, size_t multiple)
 
 int VkAllocator::flush(VkBufferMemory* ptr)
 {
-    if (coherent)
+    if (vkdev && ptr->memory_type_index != (uint32_t)-1)
+    {
+        if (vkdev->is_coherent(ptr->memory_type_index))
+            return 0;
+    }
+    else if (coherent)
         return 0;
 
     VkMappedMemoryRange mappedMemoryRange;
@@ -401,7 +406,12 @@ int VkAllocator::flush(VkBufferMemory* ptr)
 
 int VkAllocator::invalidate(VkBufferMemory* ptr)
 {
-    if (coherent)
+    if (vkdev && ptr->memory_type_index != (uint32_t)-1)
+    {
+        if (vkdev->is_coherent(ptr->memory_type_index))
+            return 0;
+    }
+    else if (coherent)
         return 0;
 
     VkMappedMemoryRange mappedMemoryRange;
@@ -2822,6 +2832,7 @@ class VkStagingAllocatorPrivate
 {
 public:
     unsigned int size_compare_ratio; // 0~256
+    size_t idle_bytes;
     std::list<VkBufferMemory*> buffer_budgets;
 };
 
@@ -2832,6 +2843,7 @@ VkStagingAllocator::VkStagingAllocator(const VulkanDevice* _vkdev)
     coherent = true;
 
     d->size_compare_ratio = 192; // 0.75f * 256
+    d->idle_bytes = 0;
 }
 
 VkStagingAllocator::~VkStagingAllocator()
@@ -2879,6 +2891,7 @@ void VkStagingAllocator::clear()
         delete ptr;
     }
     d->buffer_budgets.clear();
+    d->idle_bytes = 0;
 }
 
 VkBufferMemory* VkStagingAllocator::fastMalloc(size_t size)
@@ -2895,6 +2908,7 @@ VkBufferMemory* VkStagingAllocator::fastMalloc(size_t size)
         if (capacity >= size && ((capacity * d->size_compare_ratio) >> 8) <= size)
         {
             d->buffer_budgets.erase(it);
+            d->idle_bytes -= capacity;
 
             //             NCNN_LOGE("VkStagingAllocator M %p %lu reused %lu", ptr->buffer, size, capacity);
 
@@ -2914,6 +2928,11 @@ VkBufferMemory* VkStagingAllocator::fastMalloc(size_t size)
     if (buffer_memory_type_index == (uint32_t)-1)
     {
         buffer_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (buffer_memory_type_index != (uint32_t)-1)
+        {
+            coherent = vkdev->is_coherent(buffer_memory_type_index);
+            cached = vkdev->is_cached(buffer_memory_type_index);
+        }
     }
 
     ptr->memory = allocate_memory(memoryRequirements.size, buffer_memory_type_index);
@@ -2946,7 +2965,20 @@ void VkStagingAllocator::fastFree(VkBufferMemory* ptr)
 {
     //     NCNN_LOGE("VkStagingAllocator F %p", ptr->buffer);
 
+    // bound idle cache retention on shared device staging allocators
+    const size_t max_idle_count = 64;
+    const size_t max_idle_bytes = 256 * 1024 * 1024;
+    if (d->buffer_budgets.size() >= max_idle_count || d->idle_bytes + ptr->capacity > max_idle_bytes)
+    {
+        vkUnmapMemory(vkdev->vkdevice(), ptr->memory);
+        vkDestroyBuffer(vkdev->vkdevice(), ptr->buffer, 0);
+        vkFreeMemory(vkdev->vkdevice(), ptr->memory, 0);
+        delete ptr;
+        return;
+    }
+
     // return to buffer_budgets
+    d->idle_bytes += ptr->capacity;
     d->buffer_budgets.push_back(ptr);
 }
 
@@ -2992,21 +3024,141 @@ void VkStagingAllocator::fastFree(VkImageMemory* ptr)
     delete ptr;
 }
 
+class VkWeightStagingBufferMemory : public VkBufferMemory
+{
+public:
+    size_t block_index;
+};
+
 class VkWeightStagingAllocatorPrivate
 {
 public:
+    struct StagingBlock
+    {
+        VkBuffer buffer;
+        VkDeviceMemory memory;
+        void* mapped_ptr;
+        uint32_t memory_type_index;
+        size_t capacity;
+        size_t used;
+        size_t live_count;
+        bool oversized;
+        bool retired;
+    };
+
+    size_t buffer_offset_alignment;
+    size_t preferred_block_size;
+    size_t reusable_block_limit;
+    size_t max_cached_blocks;
+    size_t max_cached_bytes;
+    uint32_t memory_type_bits;
+    std::vector<StagingBlock> blocks;
+
+    VkWeightStagingAllocatorPrivate()
+        : buffer_offset_alignment(256),
+          preferred_block_size(4 * 1024 * 1024),
+          reusable_block_limit(16 * 1024 * 1024),
+          max_cached_blocks(4),
+          max_cached_bytes(16 * 1024 * 1024),
+          memory_type_bits(0)
+    {
+    }
+
+    void destroy_block(const VulkanDevice* vkdev, StagingBlock& b)
+    {
+        if (b.mapped_ptr)
+        {
+            vkUnmapMemory(vkdev->vkdevice(), b.memory);
+            b.mapped_ptr = 0;
+        }
+        if (b.buffer)
+        {
+            vkDestroyBuffer(vkdev->vkdevice(), b.buffer, 0);
+            b.buffer = 0;
+        }
+        if (b.memory)
+        {
+            vkFreeMemory(vkdev->vkdevice(), b.memory, 0);
+            b.memory = 0;
+        }
+        b.memory_type_index = (uint32_t)-1;
+        b.capacity = 0;
+        b.used = 0;
+        b.live_count = 0;
+        b.oversized = false;
+        b.retired = false;
+    }
+
+    void clear(const VulkanDevice* vkdev)
+    {
+        // only destroy idle blocks immediately; live blocks are retired and destroyed on last free
+        for (size_t i = 0; i < blocks.size(); i++)
+        {
+            StagingBlock& b = blocks[i];
+            if (!b.buffer)
+                continue;
+            if (b.live_count == 0)
+                destroy_block(vkdev, b);
+            else
+                b.retired = true;
+        }
+    }
+
+    void destroy_all(const VulkanDevice* vkdev)
+    {
+        for (size_t i = 0; i < blocks.size(); i++)
+        {
+            if (blocks[i].buffer)
+                destroy_block(vkdev, blocks[i]);
+        }
+        blocks.clear();
+    }
+
+    size_t idle_cached_block_count() const
+    {
+        size_t count = 0;
+        for (size_t i = 0; i < blocks.size(); i++)
+        {
+            if (blocks[i].buffer && !blocks[i].oversized && blocks[i].live_count == 0)
+                count++;
+        }
+        return count;
+    }
+
+    size_t idle_cached_bytes() const
+    {
+        size_t total = 0;
+        for (size_t i = 0; i < blocks.size(); i++)
+        {
+            if (blocks[i].buffer && !blocks[i].oversized && blocks[i].live_count == 0)
+                total += blocks[i].capacity;
+        }
+        return total;
+    }
 };
 
 VkWeightStagingAllocator::VkWeightStagingAllocator(const VulkanDevice* _vkdev)
     : VkAllocator(_vkdev), d(new VkWeightStagingAllocatorPrivate)
 {
     mappable = true;
-    coherent = true;
+    cached = false;
+
+    if (vkdev)
+    {
+        d->buffer_offset_alignment = std::max(std::max(vkdev->info.buffer_offset_alignment(), vkdev->info.non_coherent_atom_size()), std::max<size_t>(vkdev->info.memory_map_alignment(), 16));
+    }
 }
 
 VkWeightStagingAllocator::~VkWeightStagingAllocator()
 {
+    d->destroy_all(vkdev);
+
     delete d;
+}
+
+void VkWeightStagingAllocator::clear()
+{
+    d->clear(vkdev);
 }
 
 VkWeightStagingAllocator::VkWeightStagingAllocator(const VkWeightStagingAllocator&)
@@ -3021,55 +3173,193 @@ VkWeightStagingAllocator& VkWeightStagingAllocator::operator=(const VkWeightStag
 
 VkBufferMemory* VkWeightStagingAllocator::fastMalloc(size_t size)
 {
-    VkBufferMemory* ptr = new VkBufferMemory;
-
-    ptr->buffer = create_buffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-    ptr->offset = 0;
-
-    VkMemoryRequirements memoryRequirements;
-    vkGetBufferMemoryRequirements(vkdev->vkdevice(), ptr->buffer, &memoryRequirements);
-
-    // setup memory type
+    // resolve the memory type and its coherence before computing alignment;
+    // a fresh allocator has no block yet, so probe with a buffer of the same usage
     if (buffer_memory_type_index == (uint32_t)-1)
     {
+        const size_t probe_aligned_size = alignSize(size, (int)d->buffer_offset_alignment);
+        const size_t probe_block_size = probe_aligned_size > d->reusable_block_limit ? probe_aligned_size : std::max(d->preferred_block_size, probe_aligned_size);
+
+        VkBuffer probe = create_buffer(probe_block_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        if (!probe)
+            return 0;
+
+        VkMemoryRequirements memoryRequirements;
+        vkGetBufferMemoryRequirements(vkdev->vkdevice(), probe, &memoryRequirements);
+        vkDestroyBuffer(vkdev->vkdevice(), probe, 0);
+
         buffer_memory_type_index = vkdev->find_memory_index(memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (buffer_memory_type_index == (uint32_t)-1)
+            return 0;
+
+        d->memory_type_bits = memoryRequirements.memoryTypeBits;
+        coherent = vkdev->is_coherent(buffer_memory_type_index);
+        cached = vkdev->is_cached(buffer_memory_type_index);
     }
 
-    ptr->memory = allocate_memory(memoryRequirements.size, buffer_memory_type_index);
-    if (!ptr->memory)
+    const size_t align = coherent ? 16 : d->buffer_offset_alignment;
+    const size_t aligned_size = alignSize(size, (int)align);
+
+    static const bool disable_staging_suballoc = is_vulkan_env_flag_enabled("NCNN_VULKAN_DISABLE_STAGING_SUBALLOC");
+
+    // suballocate from an existing mapped block (bump cursor resets when live_count hits 0)
+    size_t chosen = (size_t)-1;
+    size_t free_slot = (size_t)-1;
+    for (size_t i = 0; i < d->blocks.size(); i++)
     {
-        vkDestroyBuffer(vkdev->vkdevice(), ptr->buffer, 0);
-        delete ptr;
-        return 0;
+        const VkWeightStagingAllocatorPrivate::StagingBlock& b = d->blocks[i];
+        if (!b.buffer)
+        {
+            if (free_slot == (size_t)-1)
+                free_slot = i;
+            continue;
+        }
+        if (disable_staging_suballoc)
+            continue;
+        if (b.oversized || b.retired)
+            continue;
+        // the block memory type must be compatible with the requested buffer memoryTypeBits
+        if (((1u << b.memory_type_index) & d->memory_type_bits) == 0)
+            continue;
+        if (b.capacity - b.used >= aligned_size)
+        {
+            chosen = i;
+            break;
+        }
     }
 
-    // ignore memoryRequirements.alignment as we always bind at zero offset
-    vkBindBufferMemory(vkdev->vkdevice(), ptr->buffer, ptr->memory, 0);
+    if (chosen == (size_t)-1)
+    {
+        const bool oversized = disable_staging_suballoc || aligned_size > d->reusable_block_limit;
+        const size_t block_size = oversized ? aligned_size : std::max(d->preferred_block_size, aligned_size);
 
+        VkWeightStagingAllocatorPrivate::StagingBlock b;
+        b.buffer = create_buffer(block_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        if (!b.buffer)
+            return 0;
+
+        VkMemoryRequirements memoryRequirements;
+        vkGetBufferMemoryRequirements(vkdev->vkdevice(), b.buffer, &memoryRequirements);
+
+        // the block must be bindable to the resolved memory type
+        if (((1u << buffer_memory_type_index) & memoryRequirements.memoryTypeBits) == 0)
+        {
+            NCNN_LOGE("VkWeightStagingAllocator memory type %u unsupported by buffer memoryTypeBits 0x%x", (uint32_t)buffer_memory_type_index, (uint32_t)memoryRequirements.memoryTypeBits);
+            vkDestroyBuffer(vkdev->vkdevice(), b.buffer, 0);
+            return 0;
+        }
+
+        b.memory = allocate_memory(memoryRequirements.size, buffer_memory_type_index);
+        if (!b.memory)
+        {
+            vkDestroyBuffer(vkdev->vkdevice(), b.buffer, 0);
+            return 0;
+        }
+
+        // ignore memoryRequirements.alignment as we always bind at zero offset
+        VkResult bind_ret = vkBindBufferMemory(vkdev->vkdevice(), b.buffer, b.memory, 0);
+        if (bind_ret != VK_SUCCESS)
+        {
+            NCNN_LOGE("vkBindBufferMemory failed %d", bind_ret);
+            vkDestroyBuffer(vkdev->vkdevice(), b.buffer, 0);
+            vkFreeMemory(vkdev->vkdevice(), b.memory, 0);
+            return 0;
+        }
+
+        b.mapped_ptr = 0;
+        VkResult map_ret = vkMapMemory(vkdev->vkdevice(), b.memory, 0, block_size, 0, &b.mapped_ptr);
+        if (map_ret != VK_SUCCESS || !b.mapped_ptr)
+        {
+            NCNN_LOGE("vkMapMemory failed %d", map_ret);
+            vkDestroyBuffer(vkdev->vkdevice(), b.buffer, 0);
+            vkFreeMemory(vkdev->vkdevice(), b.memory, 0);
+            return 0;
+        }
+
+        b.memory_type_index = buffer_memory_type_index;
+        b.capacity = block_size;
+        b.used = 0;
+        b.live_count = 0;
+        b.oversized = oversized;
+        b.retired = false;
+
+        if (free_slot != (size_t)-1)
+        {
+            d->blocks[free_slot] = b;
+            chosen = free_slot;
+        }
+        else
+        {
+            chosen = d->blocks.size();
+            d->blocks.push_back(b);
+        }
+    }
+
+    VkWeightStagingAllocatorPrivate::StagingBlock& b = d->blocks[chosen];
+
+    VkWeightStagingBufferMemory* ptr = new VkWeightStagingBufferMemory;
+    ptr->buffer = b.buffer;
+    ptr->offset = b.used;
     ptr->capacity = size;
-
-    vkMapMemory(vkdev->vkdevice(), ptr->memory, 0, size, 0, &ptr->mapped_ptr);
-
-    ptr->memory_type_index = buffer_memory_type_index;
-
+    ptr->memory = b.memory;
+    ptr->mapped_ptr = b.mapped_ptr;
+    ptr->memory_type_index = b.memory_type_index;
     ptr->access_flags = 0;
     ptr->stage_flags = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
     ptr->storage_type = 0;
+    ptr->block_index = chosen;
 
-    //     NCNN_LOGE("VkWeightStagingAllocator M %p %lu", ptr->buffer, size);
+    b.used += aligned_size;
+    b.live_count++;
+
+    // NCNN_LOGE("VkWeightStagingAllocator M %p +%lu %lu", ptr->buffer, ptr->offset, ptr->capacity);
 
     return ptr;
 }
 
-void VkWeightStagingAllocator::fastFree(VkBufferMemory* ptr)
+void VkWeightStagingAllocator::fastFree(VkBufferMemory* _ptr)
 {
-    //     NCNN_LOGE("VkWeightStagingAllocator F %p", ptr->buffer);
+    // NCNN_LOGE("VkWeightStagingAllocator F %p", _ptr->buffer);
 
-    vkUnmapMemory(vkdev->vkdevice(), ptr->memory);
-    vkDestroyBuffer(vkdev->vkdevice(), ptr->buffer, 0);
-    vkFreeMemory(vkdev->vkdevice(), ptr->memory, 0);
+    if (!_ptr)
+        return;
+
+    VkWeightStagingBufferMemory* ptr = static_cast<VkWeightStagingBufferMemory*>(_ptr);
+
+    if (ptr->block_index >= d->blocks.size())
+    {
+        NCNN_LOGE("FATAL ERROR! VkWeightStagingAllocator fastFree invalid block index %lu", (unsigned long)ptr->block_index);
+        delete ptr;
+        return;
+    }
+
+    VkWeightStagingAllocatorPrivate::StagingBlock& b = d->blocks[ptr->block_index];
+
+    if (!b.buffer || b.buffer != _ptr->buffer)
+    {
+        NCNN_LOGE("FATAL ERROR! VkWeightStagingAllocator get wild %p", _ptr->buffer);
+        delete ptr;
+        return;
+    }
+
+    if (b.live_count == 0)
+    {
+        NCNN_LOGE("FATAL ERROR! VkWeightStagingAllocator block %p live count underflow", b.buffer);
+        delete ptr;
+        return;
+    }
 
     delete ptr;
+
+    b.live_count--;
+    if (b.live_count == 0)
+    {
+        b.used = 0;
+        if (b.retired || b.oversized || d->idle_cached_block_count() > d->max_cached_blocks || d->idle_cached_bytes() > d->max_cached_bytes)
+        {
+            d->destroy_block(vkdev, b);
+        }
+    }
 }
 
 VkImageMemory* VkWeightStagingAllocator::fastMalloc(int /*w*/, int /*h*/, int /*c*/, size_t /*elemsize*/, int /*elempack*/)

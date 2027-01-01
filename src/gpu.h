@@ -505,6 +505,10 @@ public:
     VkAllocator* acquire_staging_allocator() const;
     void reclaim_staging_allocator(VkAllocator* allocator) const;
 
+    // pooled allocators for VkCompute deferred weight resolution
+    VkAllocator* acquire_weight_staging_vkallocator() const;
+    void reclaim_weight_staging_vkallocator(VkAllocator* allocator) const;
+
     // immutable sampler for texelfetch
     const VkSampler* immutable_texelfetch_sampler() const;
 
@@ -600,6 +604,15 @@ NCNN_EXPORT VulkanDevice* get_gpu_device(int device_index = get_default_gpu_inde
 NCNN_EXPORT int compile_spirv_module(const char* comp_string, const Option& opt, std::vector<uint32_t>& spirv);
 NCNN_EXPORT int compile_spirv_module(const char* comp_data, int comp_data_size, const Option& opt, std::vector<uint32_t>& spirv);
 NCNN_EXPORT int compile_spirv_module(int shader_type_index, const Option& opt, std::vector<uint32_t>& spirv);
+
+// online spirv compilation targeting a specific VulkanDevice (uses its GpuInfo rather than opt.vulkan_device_index)
+NCNN_EXPORT int compile_spirv_module(const char* comp_string, const Option& opt, std::vector<uint32_t>& spirv, const VulkanDevice* vkdev);
+NCNN_EXPORT int compile_spirv_module(const char* comp_data, int comp_data_size, const Option& opt, std::vector<uint32_t>& spirv, const VulkanDevice* vkdev);
+NCNN_EXPORT int compile_spirv_module(int shader_type_index, const Option& opt, std::vector<uint32_t>& spirv, const VulkanDevice* vkdev);
+
+// resolve optional vulkan kernel variant mode with stdio env overrides (disable wins over enable)
+NCNN_EXPORT bool is_vulkan_env_flag_enabled(const char* name);
+NCNN_EXPORT bool resolve_vulkan_variant_mode(bool option_default, const char* enable_env, const char* disable_env);
 
 // info from spirv
 class NCNN_EXPORT ShaderInfo
