@@ -4,12 +4,76 @@
 #include "insert_reshape_pooling.h"
 #include "reshape_shape.h"
 
+#include <algorithm>
+#include <set>
+
 namespace pnnx {
 
 namespace ncnn {
 
 void insert_reshape_pooling(Graph& graph)
 {
+    // different input sizes may produce the same intermediate shape
+    std::set<const Operand*> dynamic_inputs;
+    for (Operator* op : graph.ops)
+    {
+        for (const Operand* r : op->inputs)
+        {
+            bool dynamic = dynamic_inputs.count(r) || r->shape.empty();
+            const int batch_axis = get_ncnn_batch_axis(r);
+            for (int j = 0; j < (int)r->shape.size(); j++)
+            {
+                if (j != batch_axis && r->shape[j] == -1)
+                    dynamic = true;
+            }
+
+            if (dynamic)
+            {
+                dynamic_inputs.insert(op->outputs.begin(), op->outputs.end());
+                break;
+            }
+        }
+
+        const bool maxpool2d = op->type == "nn.MaxPool2d" || op->type == "F.max_pool2d";
+        if (!maxpool2d && op->type != "nn.AvgPool2d" && op->type != "F.avg_pool2d")
+            continue;
+
+        if (op->inputs.size() != 1 || op->outputs.size() != 1 || !op->params.at("ceil_mode").b)
+            continue;
+
+        const std::vector<int>& kernel_size = op->params.at("kernel_size").ai;
+        const std::vector<int>& stride = op->params.at("stride").type == 0 ? kernel_size : op->params.at("stride").ai;
+        const std::vector<int>& padding = op->params.at("padding").ai;
+        const Operand* input = op->inputs[0];
+        const std::vector<int>& shape = input->shape;
+        const bool dynamic = shape.size() < 2 || dynamic_inputs.count(input);
+
+        // same upper only pads odd sizes for dynamic 2x2s2 max pooling
+        if (maxpool2d && (dynamic || shape[shape.size() - 2] <= 0 || shape.back() <= 0)
+                && kernel_size[0] == 2 && kernel_size[1] == 2
+                && stride[0] == 2 && stride[1] == 2 && padding[0] == 0 && padding[1] == 0)
+            continue;
+
+        // the last window must start before the right or bottom padding
+        int tailpad[2];
+        for (int i = 0; i < 2; i++)
+        {
+            tailpad[i] = std::min(stride[i], kernel_size[i] - padding[i]) - 1;
+
+            const int size = dynamic ? -1 : shape[shape.size() - 2 + i];
+            if (size > 0)
+            {
+                const int unused = (size + padding[i] * 2 + tailpad[i] - kernel_size[i]) % stride[i];
+                tailpad[i] = std::max(0, tailpad[i] - unused);
+            }
+        }
+
+        // lower ceil mode to explicit top, left, bottom and right padding
+        op->params["ceil_mode"] = false;
+        if (tailpad[0] || tailpad[1])
+            op->params["padding"] = {padding[0], padding[1], padding[0] + tailpad[0], padding[1] + tailpad[1]};
+    }
+
     while (1)
     {
         bool matched = false;
@@ -44,7 +108,8 @@ void insert_reshape_pooling(Graph& graph)
             Operand* pooling_in = op->inputs[0];
             Operand* pooling_out = op->outputs[0];
 
-            auto input_shape = get_logical_shape_expr(pooling_in, 0);
+            const bool dynamic = dynamic_inputs.count(pooling_in);
+            auto input_shape = dynamic ? get_logical_shape_expr(input_rank, get_ncnn_batch_axis(pooling_in), 0) : get_logical_shape_expr(pooling_in, 0);
             auto target0 = input_shape;
             target0.insert(target0.begin(), "1");
 

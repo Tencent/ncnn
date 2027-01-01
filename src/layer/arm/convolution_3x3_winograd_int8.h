@@ -3052,11 +3052,11 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                         "ldr    r2, [%0], #4    \n" // int16x2_t _pA0 = *((int16x2_t*)pA); pA += 2;
                         "ldr    r3, [%0], #4    \n" // int16x2_t _pA1 = *((int16x2_t*)pA); pA += 2;
                         "ldr    r4, [%1], #4    \n" // int16x2_t _pB0 = *((int16x2_t*)pB); pB += 2;
-                        "ldr    r5, [%1], #4    \n" // int16x2_t _pB1 = *((int16x2_t*)pB); pB += 2;
+                        "ldr    r12, [%1], #4   \n" // int16x2_t _pB1 = *((int16x2_t*)pB); pB += 2;
                         "smlad  %2, r2, r4, %2  \n" // sum00 = __smlad(_pA0, _pB0, sum00);
                         "smlad  %3, r3, r4, %3  \n" // sum01 = __smlad(_pA1, _pB0, sum01);
-                        "smlad  %4, r2, r5, %4  \n" // sum10 = __smlad(_pA0, _pB1, sum10);
-                        "smlad  %5, r3, r5, %5  \n" // sum11 = __smlad(_pA1, _pB1, sum11);
+                        "smlad  %4, r2, r12, %4 \n" // sum10 = __smlad(_pA0, _pB1, sum10);
+                        "smlad  %5, r3, r12, %5 \n" // sum11 = __smlad(_pA1, _pB1, sum11);
                         : "=r"(pA),
                         "=r"(pB),
                         "=r"(sum00),
@@ -3069,7 +3069,7 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                         "3"(sum01),
                         "4"(sum10),
                         "5"(sum11)
-                        : "memory", "r2", "r3", "r4", "r5");
+                        : "memory", "r2", "r3", "r4", "r12");
 #else
                     int _pA0 = *((int*)pA);
                     int _pA1 = *((int*)(pA + 2));

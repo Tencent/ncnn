@@ -872,7 +872,8 @@ public:
                     fprintf(stderr, "pnnx: pt2 load: %s: invalid range constraint\n", context.c_str());
                     return -1;
                 }
-                if (min->type == JsonValue::Int && n < min->i)
+                // torch.export allows zero and one for the default lower bound
+                if (min->type == JsonValue::Int && min->i > 2 && n < min->i)
                 {
                     fprintf(stderr, "pnnx: pt2 load: %s: input below range minimum %s\n", context.c_str(), symbol.c_str());
                     return -1;
@@ -898,7 +899,7 @@ public:
                         fprintf(stderr, "pnnx: pt2 load: %s: missing range constraint for %s\n", context.c_str(), base.c_str());
                         return -1;
                     }
-                    if ((lower->type == JsonValue::Int && value < lower->i) || (upper->type == JsonValue::Int && value > upper->i))
+                    if ((lower->type == JsonValue::Int && lower->i > 2 && value < lower->i) || (upper->type == JsonValue::Int && value > upper->i))
                     {
                         fprintf(stderr, "pnnx: pt2 load: %s: input violates derived symbol range %s\n", context.c_str(), base.c_str());
                         return -1;
@@ -1106,9 +1107,11 @@ public:
                 fprintf(stderr, "pnnx: pt2 load: %s: unexpected assertion outputs\n", context.c_str());
                 return -1;
             }
-            const bool scalar = type == "_operator.add" || type == "_operator.sub" || type == "_operator.mul" || type == "_operator.floordiv"
+            const bool scalar = type == "_operator.neg" || type == "_operator.add" || type == "_operator.sub" || type == "_operator.mul" || type == "_operator.floordiv"
                                 || type == "_operator.ge" || type == "_operator.gt" || type == "_operator.le" || type == "_operator.lt"
                                 || type == "_operator.eq" || type == "_operator.ne" || type == "_operator.or_"
+                                || type == "torch.sym_float" || type == "math.trunc" || type == "_operator.mod"
+                                || type == "torch.sym_not" || type == "torch.sym_min" || type == "torch.sym_max"
                                 || type == "torch.ops.aten.item.default" || type == "torch.ops.aten.sym_size.int"
                                 || type == "torch.ops.aten.stride.int" || type == "torch.ops.aten.sym_stride.int"
                                 || type == "torch.ops.aten.storage_offset.default" || type == "torch.ops.aten.sym_storage_offset.default";
@@ -1157,12 +1160,20 @@ public:
             return load_inference_subgraph(serialized, target);
         Pt2Operator bound;
         bool shape_comparison = false;
-        if (target.compare(0, 10, "_operator.") == 0)
+        if (target.compare(0, 10, "_operator.") == 0 || target == "torch.sym_float" || target == "math.trunc")
         {
-            const std::string kind = target.substr(10);
+            std::string kind;
+            if (target == "torch.sym_float")
+                kind = "Float";
+            else if (target == "math.trunc")
+                kind = "Int";
+            else
+                kind = target.substr(10);
+
+            const bool unary = kind == "neg" || kind == "Float" || kind == "Int";
             shape_comparison = kind == "ge" || kind == "gt" || kind == "le" || kind == "lt" || kind == "eq" || kind == "ne";
             const bool boolean = kind == "or_";
-            if (!shape_comparison && !boolean && kind != "add" && kind != "sub" && kind != "mul" && kind != "floordiv")
+            if (!shape_comparison && !boolean && !unary && kind != "add" && kind != "sub" && kind != "mul" && kind != "floordiv")
             {
                 fprintf(stderr, "pnnx: pt2 load: %s: unsupported symbolic operator\n", context.c_str());
                 return -1;
@@ -1177,7 +1188,14 @@ public:
             const JsonValue* out = get_field(serialized, "outputs", JsonValue::Array);
             if (!in || !out)
                 return -1;
-            if (in->a.size() != 2 || out->a.size() != 1 || !out->a[0].get(shape_comparison || boolean ? "as_sym_bool" : "as_sym_int"))
+            const bool arithmetic = kind == "add" || kind == "sub" || kind == "mul" || kind == "neg";
+            const bool floating = kind == "Float" || (arithmetic && out->a.size() == 1 && out->a[0].get("as_sym_float"));
+            const char* output_type = "as_sym_int";
+            if (shape_comparison || boolean)
+                output_type = "as_sym_bool";
+            else if (floating)
+                output_type = "as_sym_float";
+            if (in->a.size() != (unary ? 1u : 2u) || out->a.size() != 1 || !out->a[0].get(output_type))
             {
                 fprintf(stderr, "pnnx: pt2 load: %s: invalid symbolic operator signature\n", context.c_str());
                 return -1;
@@ -1193,9 +1211,9 @@ public:
                 arg.value = *value;
                 const std::string n = value_name(arg.value);
                 const bool literal = boolean ? arg.value.get("as_bool") != 0
-                                     : arg.value.get("as_int") || (shape_comparison && arg.value.get("as_float"));
+                                     : arg.value.get("as_int") || ((shape_comparison || floating || kind == "Int") && arg.value.get("as_float"));
                 const bool symbolic = boolean ? arg.value.get("as_sym_bool") != 0
-                                      : arg.value.get("as_sym_int") || (shape_comparison && arg.value.get("as_sym_float"));
+                                      : arg.value.get("as_sym_int") || ((shape_comparison || floating || kind == "Int") && arg.value.get("as_sym_float"));
                 if (!literal && (!symbolic || n.empty() || !symbols.count(n)))
                 {
                     fprintf(stderr, "pnnx: pt2 load: %s: symbolic operator argument kind mismatch\n", context.c_str());
@@ -1287,6 +1305,17 @@ public:
                 return -1;
             inputs.push_back(r);
         }
+        // a floating literal already promotes the symbolic size
+        if (target == "_operator.mul" || target == "_operator.add" || target == "_operator.sub")
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                const Operator* literal = inputs[1 - i]->producer;
+                if (inputs[i]->producer->type == "torch.sym_float" && literal->type == "prim::Constant" && literal->params.at("value").type == 3)
+                    inputs[i] = inputs[i]->producer->inputs[0];
+            }
+        }
+
         // keep one Tensor operand to preserve bool arithmetic and scalar Tensor returns
         bool has_tensor = false;
         for (size_t i : bound.tensor_inputs)
@@ -1352,6 +1381,8 @@ public:
             const int dtype = normalize_pt2_scalar_type(pt2_scalar_type(output_type));
             inputs = {inputs[0], new_constant(dtype), new_constant(false), new_constant(true), new_constant(Parameter())};
         }
+        if (type == "aten::Float")
+            normalized = "torch.sym_float";
         if (type == "aten::sym_size")
             normalized = "aten::size";
         if (type == "aten::lift_fresh_copy")

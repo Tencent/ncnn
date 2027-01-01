@@ -75,7 +75,10 @@ jobs:
 
   linux-gcc-x64:
     name: x64-${{ matrix.name }}
-    runs-on: [self-hosted, linux, ubuntu25]
+    runs-on: ubuntu-latest
+    env:
+      CFLAGS: -march=x86-64
+      CXXFLAGS: -march=x86-64
     strategy:
       fail-fast: false
       matrix:
@@ -84,10 +87,21 @@ jobs:
           - { name: 'sse2',       SSE2: ON,  AVX: OFF, F16C: OFF, FMA: OFF, AVX2: OFF, AVX512: OFF, AVX512VNNI: OFF }
           - { name: 'avx',        SSE2: ON,  AVX: ON,  F16C: OFF, FMA: OFF, AVX2: OFF, AVX512: OFF, AVX512VNNI: OFF }
           - { name: 'avx2',       SSE2: ON,  AVX: ON,  F16C: ON,  FMA: ON,  AVX2: ON,  AVX512: OFF, AVX512VNNI: OFF }
-          - { name: 'avx512',     SSE2: ON,  AVX: ON,  F16C: ON,  FMA: ON,  AVX2: ON,  AVX512: ON,  AVX512VNNI: OFF }
-          - { name: 'avx512vnni', SSE2: ON,  AVX: ON,  F16C: ON,  FMA: ON,  AVX2: ON,  AVX512: ON,  AVX512VNNI: ON  }
+          - { name: 'avx512',     SSE2: ON,  AVX: ON,  F16C: ON,  FMA: ON,  AVX2: ON,  AVX512: ON,  AVX512VNNI: OFF, sde: skx }
+          - { name: 'avx512vnni', SSE2: ON,  AVX: ON,  F16C: ON,  FMA: ON,  AVX2: ON,  AVX512: ON,  AVX512VNNI: ON,  sde: spr }
     steps:
     - uses: actions/checkout@v7
+    - name: install-deps
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y lcov
+    - name: setup-sde
+      if: matrix.sde
+      run: |
+        wget -q https://github.com/nihui/ncnn-assets/releases/download/toolchain/sde-external-10.13.1-2026-07-28-lin.tar.xz
+        tar -xf sde-external-10.13.1-2026-07-28-lin.tar.xz
+        echo "TESTS_EXECUTABLE_LOADER=$GITHUB_WORKSPACE/sde-external-10.13.1-2026-07-28-lin/sde64" >> $GITHUB_ENV
+        echo "TESTS_EXECUTABLE_LOADER_ARGUMENTS=-${{ matrix.sde }};--" >> $GITHUB_ENV
     - name: build
       run: |
         mkdir build && cd build
@@ -106,11 +120,11 @@ jobs:
             -DNCNN_AVX512BF16=OFF \
             -DNCNN_AVX512FP16=OFF \
             -DNCNN_OPENMP=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_TESTS=ON ..
-        cmake --build . -j 8
+        cmake --build . -j $(nproc)
     - name: test
       run: |
         cd build
-        ctest --output-on-failure -j 8
+        ctest --output-on-failure -j $(nproc)
     - name: lcov-collect
       run: |
         cd build
@@ -136,13 +150,13 @@ jobs:
             -DNCNN_AVX512BF16=OFF \
             -DNCNN_AVX512FP16=OFF \
             -DNCNN_OPENMP=ON -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_TESTS=ON ..
-        cmake --build . -j 8
+        cmake --build . -j $(nproc)
     - name: test
       run: |
         export OMP_THREAD_LIMIT=1
         export OMP_NUM_THREADS=1
         cd build-openmp
-        ctest --output-on-failure -j 8
+        ctest --output-on-failure -j $(nproc)
     - name: lcov-collect
       run: |
         cd build-openmp
@@ -156,25 +170,31 @@ jobs:
         token: ${{ secrets.CODECOV_TOKEN }}
         disable_search: true
         plugins: noop
-        binary: /data/action/osd/codecov
         files: build/lcov.info,build-openmp/lcov.info
 
   linux-gcc-x64-simplestl-simplemath:
     name: simplestl-simplemath
-    runs-on: [self-hosted, linux, ubuntu25]
+    runs-on: ubuntu-latest
+    env:
+      CFLAGS: -march=x86-64
+      CXXFLAGS: -march=x86-64
     steps:
     - uses: actions/checkout@v7
+    - name: install-deps
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y lcov
     - name: build
       run: |
         mkdir build && cd build
         cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/host-c.gcc.toolchain.cmake \
             -DCMAKE_BUILD_TYPE=debug -DNCNN_COVERAGE=ON -DNCNN_SIMPLESTL=ON -DNCNN_SIMPLEMATH=ON \
             -DNCNN_OPENMP=OFF -DNCNN_THREADS=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_TESTS=ON ..
-        cmake --build . -j 8
+        cmake --build . -j $(nproc)
     - name: test
       run: |
         cd build
-        ctest --output-on-failure -j 8
+        ctest --output-on-failure -j $(nproc)
     - name: lcov-collect
       run: |
         cd build
@@ -188,14 +208,14 @@ jobs:
         token: ${{ secrets.CODECOV_TOKEN }}
         disable_search: true
         plugins: noop
-        binary: /data/action/osd/codecov
         files: build/lcov.info
 
   linux-gcc-x64-sde:
     name: sde-${{ matrix.cpu }}
-    runs-on: [self-hosted, linux, ubuntu25]
+    runs-on: ubuntu-latest
     env:
-      SDE_PATH: /data/action/osd/sde-external-10.13.1-2026-07-28-lin
+      CFLAGS: -march=x86-64
+      CXXFLAGS: -march=x86-64
     strategy:
       fail-fast: false
       matrix:
@@ -206,6 +226,15 @@ jobs:
           - { cpu: spr, AVX2: ON, AVXVNNI: OFF, AVXVNNIINT8: OFF, AVXNECONVERT: OFF, AVX512: ON,  AVX512VNNI: ON,  AVX512BF16: ON,  AVX512FP16: ON  }
     steps:
     - uses: actions/checkout@v7
+    - name: install-deps
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y lcov
+    - name: setup-sde
+      run: |
+        wget -q https://github.com/nihui/ncnn-assets/releases/download/toolchain/sde-external-10.13.1-2026-07-28-lin.tar.xz
+        tar -xf sde-external-10.13.1-2026-07-28-lin.tar.xz
+        echo "SDE_PATH=$GITHUB_WORKSPACE/sde-external-10.13.1-2026-07-28-lin" >> $GITHUB_ENV
     - name: build
       run: |
         mkdir build && cd build
@@ -223,11 +252,11 @@ jobs:
             -DNCNN_AVX512BF16=${{ matrix.AVX512BF16 }} \
             -DNCNN_AVX512FP16=${{ matrix.AVX512FP16 }} \
             -DNCNN_OPENMP=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_TESTS=ON ..
-        cmake --build . -j 8
+        cmake --build . -j $(nproc)
     - name: test
       run: |
         cd build
-        TESTS_EXECUTABLE_LOADER=$SDE_PATH/sde64 TESTS_EXECUTABLE_LOADER_ARGUMENTS="-${{ matrix.cpu }};--" ctest --output-on-failure -j 8
+        TESTS_EXECUTABLE_LOADER=$SDE_PATH/sde64 TESTS_EXECUTABLE_LOADER_ARGUMENTS="-${{ matrix.cpu }};--" ctest --output-on-failure -j $(nproc)
     - name: lcov-collect
       run: |
         cd build
@@ -241,57 +270,68 @@ jobs:
         token: ${{ secrets.CODECOV_TOKEN }}
         disable_search: true
         plugins: noop
-        binary: /data/action/osd/codecov
         files: build/lcov.info
 
   linux-gcc-x64-sde-combined:
     name: sde-combined
-    runs-on: [self-hosted, linux, ubuntu25]
+    runs-on: ubuntu-latest
+    # p4p and snb need the baseline amd64 runtime instead of the runner's amd64v3 libraries
+    container: ubuntu:latest
     env:
-      SDE_PATH: /data/action/osd/sde-external-10.13.1-2026-07-28-lin
+      CFLAGS: -march=x86-64
+      CXXFLAGS: -march=x86-64
     steps:
+    - name: install-deps
+      run: |
+        apt-get update
+        apt-get install -y --no-install-recommends build-essential cmake lcov git ca-certificates wget xz-utils curl gnupg
     - uses: actions/checkout@v7
+    - name: setup-sde
+      run: |
+        wget -q https://github.com/nihui/ncnn-assets/releases/download/toolchain/sde-external-10.13.1-2026-07-28-lin.tar.xz
+        tar -xf sde-external-10.13.1-2026-07-28-lin.tar.xz
+        echo "SDE_PATH=$GITHUB_WORKSPACE/sde-external-10.13.1-2026-07-28-lin" >> $GITHUB_ENV
     - name: build
       run: |
         mkdir build && cd build
         cmake -DCMAKE_BUILD_TYPE=debug -DNCNN_COVERAGE=ON -DNCNN_OPENMP=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_TESTS=ON ..
-        cmake --build . -j 8
+        cmake --build . -j $(nproc)
     - name: test-p4p
       run: |
         cd build
-        TESTS_EXECUTABLE_LOADER=$SDE_PATH/sde64 TESTS_EXECUTABLE_LOADER_ARGUMENTS="-p4p;--" ctest --output-on-failure -j 8
+        TESTS_EXECUTABLE_LOADER=$SDE_PATH/sde64 TESTS_EXECUTABLE_LOADER_ARGUMENTS="-p4p;--" ctest --output-on-failure -j $(nproc)
     - name: test-snb
       run: |
         cd build
-        TESTS_EXECUTABLE_LOADER=$SDE_PATH/sde64 TESTS_EXECUTABLE_LOADER_ARGUMENTS="-snb;--" ctest --output-on-failure -j 8
+        TESTS_EXECUTABLE_LOADER=$SDE_PATH/sde64 TESTS_EXECUTABLE_LOADER_ARGUMENTS="-snb;--" ctest --output-on-failure -j $(nproc)
     - name: test-hsw
       run: |
         cd build
-        TESTS_EXECUTABLE_LOADER=$SDE_PATH/sde64 TESTS_EXECUTABLE_LOADER_ARGUMENTS="-hsw;--" ctest --output-on-failure -j 8
+        TESTS_EXECUTABLE_LOADER=$SDE_PATH/sde64 TESTS_EXECUTABLE_LOADER_ARGUMENTS="-hsw;--" ctest --output-on-failure -j $(nproc)
     - name: test-adl
       run: |
         cd build
-        TESTS_EXECUTABLE_LOADER=$SDE_PATH/sde64 TESTS_EXECUTABLE_LOADER_ARGUMENTS="-adl;--" ctest --output-on-failure -j 8
+        TESTS_EXECUTABLE_LOADER=$SDE_PATH/sde64 TESTS_EXECUTABLE_LOADER_ARGUMENTS="-adl;--" ctest --output-on-failure -j $(nproc)
     - name: test-arl
       run: |
         cd build
-        TESTS_EXECUTABLE_LOADER=$SDE_PATH/sde64 TESTS_EXECUTABLE_LOADER_ARGUMENTS="-arl;--" ctest --output-on-failure -j 8
+        TESTS_EXECUTABLE_LOADER=$SDE_PATH/sde64 TESTS_EXECUTABLE_LOADER_ARGUMENTS="-arl;--" ctest --output-on-failure -j $(nproc)
     - name: test-skx
       run: |
         cd build
-        TESTS_EXECUTABLE_LOADER=$SDE_PATH/sde64 TESTS_EXECUTABLE_LOADER_ARGUMENTS="-skx;--" ctest --output-on-failure -j 8
+        TESTS_EXECUTABLE_LOADER=$SDE_PATH/sde64 TESTS_EXECUTABLE_LOADER_ARGUMENTS="-skx;--" ctest --output-on-failure -j $(nproc)
     - name: test-spr
       run: |
         cd build
-        TESTS_EXECUTABLE_LOADER=$SDE_PATH/sde64 TESTS_EXECUTABLE_LOADER_ARGUMENTS="-spr;--" ctest --output-on-failure -j 8
+        TESTS_EXECUTABLE_LOADER=$SDE_PATH/sde64 TESTS_EXECUTABLE_LOADER_ARGUMENTS="-spr;--" ctest --output-on-failure -j $(nproc)
     - name: test-gnr
       run: |
         cd build
-        TESTS_EXECUTABLE_LOADER=$SDE_PATH/sde64 TESTS_EXECUTABLE_LOADER_ARGUMENTS="-gnr;--" ctest --output-on-failure -j 8
+        TESTS_EXECUTABLE_LOADER=$SDE_PATH/sde64 TESTS_EXECUTABLE_LOADER_ARGUMENTS="-gnr;--" ctest --output-on-failure -j $(nproc)
     - name: test-dmr
       run: |
         cd build
-        TESTS_EXECUTABLE_LOADER=$SDE_PATH/sde64 TESTS_EXECUTABLE_LOADER_ARGUMENTS="-dmr;--" ctest --output-on-failure -j 8
+        TESTS_EXECUTABLE_LOADER=$SDE_PATH/sde64 TESTS_EXECUTABLE_LOADER_ARGUMENTS="-dmr;--" ctest --output-on-failure -j $(nproc)
     - name: lcov-collect
       run: |
         cd build
@@ -305,7 +345,243 @@ jobs:
         token: ${{ secrets.CODECOV_TOKEN }}
         disable_search: true
         plugins: noop
-        binary: /data/action/osd/codecov
+        files: build/lcov.info
+
+  wasm-clang:
+    runs-on: ubuntu-latest
+    env:
+      EMSCRIPTEN_VERSION: 6.0.12
+    steps:
+    - uses: actions/checkout@v7
+    - name: emsdk
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y lcov ninja-build
+        git clone https://github.com/emscripten-core/emsdk.git
+        cd emsdk
+        ./emsdk install $EMSCRIPTEN_VERSION
+        ./emsdk activate $EMSCRIPTEN_VERSION
+
+    - name: build
+      run: |
+        source emsdk/emsdk_env.sh
+        mkdir build && cd build
+        cat > simplegcov.js <<'JS'
+        Module['preRun'] = Module['preRun'] || [];
+        Module['preRun'].push(function() {
+            const fs = require('fs');
+            const path = require('path');
+            const build = path.dirname(__dirname);
+            const output = fs.mkdtempSync(path.join(build, 'gcov.'));
+
+            // create the output directories for this test's gcda files
+            for (const dir of ['src', 'tests'])
+            {
+                const root = path.join(build, dir);
+                for (const file of fs.readdirSync(root, {recursive: true}))
+                {
+                    if (file.endsWith('.gcno'))
+                        fs.mkdirSync(path.join(output, dir, path.dirname(file)), {recursive: true});
+                }
+            }
+
+            // llvm embeds absolute paths in the instrumented objects
+            FS.mkdirTree(build);
+            FS.mount(NODEFS, {root: output}, build);
+        });
+        JS
+
+        cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=$EMSDK/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake -DCMAKE_BUILD_TYPE=Debug \
+          -DCMAKE_CXX_FLAGS_DEBUG="-O1 -gline-tables-only" \
+          -DCMAKE_EXE_LINKER_FLAGS="-sERROR_ON_WASM_CHANGES_AFTER_LINK -lnodefs.js --pre-js $PWD/simplegcov.js" \
+          -DNCNN_THREADS=OFF -DNCNN_OPENMP=OFF -DNCNN_RUNTIME_CPU=OFF \
+          -DNCNN_SSE2=OFF -DNCNN_AVX2=OFF -DNCNN_AVX=OFF \
+          -DNCNN_BUILD_TESTS=ON -DNCNN_COVERAGE=ON -DNCNN_SIMPLEGCOV=ON ..
+        cmake --build . --target tests/all -j $(nproc)
+
+    - name: test
+      run: |
+        source emsdk/emsdk_env.sh
+        cd build
+        TESTS_EXECUTABLE_LOADER="$EMSDK_NODE" ctest --output-on-failure -j $(nproc)
+
+    - name: lcov-collect
+      run: |
+        source emsdk/emsdk_env.sh
+        cd build
+        # llvm reports line zero for compiler-generated global initializers
+        lcov --gcov-tool "$EMSDK/upstream/bin/llvm-cov" --gcov-tool gcov --rc derive_function_end_line=0 --ignore-errors format \
+          --build-directory . --include "$GITHUB_WORKSPACE/src/*" -d 'gcov.*' -c -j $(nproc) -o lcov.info
+        lcov --summary lcov.info --rc derive_function_end_line=0
+
+    - name: codecov
+      uses: codecov/codecov-action@v6
+      with:
+        token: ${{ secrets.CODECOV_TOKEN }}
+        disable_search: true
+        plugins: noop
+        files: build/lcov.info
+
+  elf-gcc-arm-mve:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: arm-gnu-toolchain
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi qemu-user lcov
+
+    - name: build
+      run: |
+        mkdir build && cd build
+        # reserve extra heap space for tests that exceed the qemu semihosting heap
+        echo 'SECTIONS { .heap (NOLOAD) : { end = .; . += 256M; } } INSERT AFTER .noinit;' > heap.ld
+
+        cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=../toolchains/arm-none-eabi.toolchain.cmake -DARM_CPU=cortex-m55 -DCMAKE_BUILD_TYPE=debug \
+          -DNCNN_BUILD_TESTS=ON -DNCNN_COVERAGE=ON -DNCNN_SIMPLEGCOV=ON \
+          -DCMAKE_EXE_LINKER_FLAGS="-nostdlib++ --specs=rdimon.specs -Wl,-Ttext-segment=0x10000,-T,$PWD/heap.ld" ..
+        cmake --build . -j $(nproc)
+
+    - name: test
+      run: |
+        cd build
+        # keep parallel test streams separate and preserve relative paths to examples
+        cat > run-mve.sh <<'SH'
+        #!/bin/sh
+        set -e
+        cd "$(mktemp -d ../gcov.XXXXXX)"
+        qemu-arm -cpu cortex-m55 "$@"
+        test -s coverage.gcfn
+        SH
+        chmod +x run-mve.sh
+        TESTS_EXECUTABLE_LOADER="$PWD/run-mve.sh" ctest --output-on-failure -j $(nproc)
+
+    - name: lcov-collect
+      run: |
+        cd build
+        for file in gcov.*/coverage.gcfn; do
+          arm-none-eabi-gcov-tool merge-stream "$file"
+        done
+        lcov --gcov-tool arm-none-eabi-gcov --include "$GITHUB_WORKSPACE/src/*" -d ./src -c -o lcov.info
+        lcov --summary lcov.info
+
+    - name: codecov
+      uses: codecov/codecov-action@v6
+      with:
+        token: ${{ secrets.CODECOV_TOKEN }}
+        disable_search: true
+        plugins: noop
+        files: build/lcov.info
+
+  linux-gcc-mips-mxu:
+    runs-on: ubuntu-latest
+    env:
+      MIPS_ROOT_PATH: ${{ github.workspace }}/ingenic-toolchain/xburst1/r5.2.2-glibc
+    steps:
+    - uses: actions/checkout@v7
+
+    - uses: actions/checkout@v7
+      with:
+        repository: gtxaspec/ingenic-toolchain
+        ref: 4ec133541bbb7efbb19e70e44015c4b661b3530b
+        path: ingenic-toolchain
+        sparse-checkout: xburst1/r5.2.2-glibc
+
+    - name: qemu-mipsel
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y qemu-user lcov
+
+    - name: build
+      run: |
+        mkdir build && cd build
+        cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/ingenic-mxu.toolchain.cmake -DCMAKE_BUILD_TYPE=debug -DNCNN_COVERAGE=ON -DNCNN_RUNTIME_CPU=OFF -DNCNN_OPENMP=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=ON ..
+        cmake --build . -j $(nproc)
+
+    - name: test
+      run: |
+        cd build
+        TESTS_EXECUTABLE_LOADER=qemu-mipsel TESTS_EXECUTABLE_LOADER_ARGUMENTS="-cpu;XBurstR2;-L;$MIPS_ROOT_PATH/mips-linux-gnu/libc" ctest --output-on-failure -j $(nproc)
+
+    - name: lcov-collect
+      run: |
+        cd build
+        lcov --gcov-tool "$MIPS_ROOT_PATH/bin/mips-linux-gnu-gcov" --include "$GITHUB_WORKSPACE/src/*" -d ./src -c -o lcov.info
+        lcov --summary lcov.info
+
+    - name: codecov
+      uses: codecov/codecov-action@v6
+      with:
+        token: ${{ secrets.CODECOV_TOKEN }}
+        disable_search: true
+        plugins: noop
+        files: build/lcov.info
+
+  linux-gcc-mips-mxu2:
+    runs-on: ubuntu-latest
+    env:
+      MIPS_ROOT_PATH: ${{ github.workspace }}/ingenic-toolchain/xburst1/r5.2.2-glibc
+      QEMU_REF: f4b99184c5e44cb5c834428624407f7fd14d90e0
+    steps:
+    - uses: actions/checkout@v7
+
+    - uses: actions/checkout@v7
+      with:
+        repository: gtxaspec/ingenic-toolchain
+        ref: 4ec133541bbb7efbb19e70e44015c4b661b3530b
+        path: ingenic-toolchain
+        sparse-checkout: xburst1/r5.2.2-glibc
+
+    - name: install-lcov
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y lcov
+
+    - name: cache-qemu
+      id: cache-qemu
+      uses: actions/cache@v6
+      with:
+        path: qemu-build/qemu-mipsel
+        key: qemu-mipsel-mxu2-${{ env.QEMU_REF }}
+    - name: checkout-qemu
+      if: steps.cache-qemu.outputs.cache-hit != 'true'
+      uses: actions/checkout@v7
+      with:
+        repository: gtxaspec/qemu
+        ref: ${{ env.QEMU_REF }}
+        path: qemu
+    - name: qemu-mipsel
+      if: steps.cache-qemu.outputs.cache-hit != 'true'
+      run: |
+        sudo apt-get install -y libglib2.0-dev ninja-build python3-venv
+        mkdir qemu-build && cd qemu-build
+        ../qemu/configure --target-list=mipsel-linux-user --disable-docs --disable-werror --disable-tests --disable-tools --disable-guest-agent --disable-system --disable-rust --disable-debug-info
+        ninja -j $(nproc) qemu-mipsel
+
+    - name: build
+      run: |
+        mkdir build && cd build
+        cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/ingenic-mxu2.toolchain.cmake -DCMAKE_BUILD_TYPE=debug -DNCNN_COVERAGE=ON -DNCNN_RUNTIME_CPU=OFF -DNCNN_OPENMP=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=ON ..
+        cmake --build . -j $(nproc)
+
+    - name: test
+      run: |
+        cd build
+        TESTS_EXECUTABLE_LOADER=$GITHUB_WORKSPACE/qemu-build/qemu-mipsel TESTS_EXECUTABLE_LOADER_ARGUMENTS="-cpu;XBurstR2;-L;$MIPS_ROOT_PATH/mips-linux-gnu/libc" ctest --output-on-failure -j $(nproc)
+
+    - name: lcov-collect
+      run: |
+        cd build
+        lcov --gcov-tool "$MIPS_ROOT_PATH/bin/mips-linux-gnu-gcov" --include "$GITHUB_WORKSPACE/src/*" -d ./src -c -o lcov.info
+        lcov --summary lcov.info
+
+    - name: codecov
+      uses: codecov/codecov-action@v6
+      with:
+        token: ${{ secrets.CODECOV_TOKEN }}
+        disable_search: true
+        plugins: noop
         files: build/lcov.info
 
   linux-gcc-riscv64-rvv:
@@ -465,109 +741,142 @@ jobs:
 
   linux-gcc-cross:
     name: ${{ matrix.arch }}
-    runs-on: [self-hosted, linux, ubuntu25]
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: arm
+            triplet: arm-linux-gnueabi
             toolchain: arm-linux-gnueabi.toolchain.cmake
             extra-cmake-args: -DNCNN_VFPV4=ON
-            qemu: qemu-arm-static
+            qemu: qemu-arm
             qemu-args: "-L;/usr/arm-linux-gnueabi"
 
           - arch: arm-noinlineasm
+            triplet: arm-linux-gnueabi
             toolchain: arm-linux-gnueabi.toolchain.cmake
             extra-cmake-args: -DNCNN_GNU_INLINE_ASM=OFF -DNCNN_VFPV4=ON
-            qemu: qemu-arm-static
+            qemu: qemu-arm
             qemu-args: "-L;/usr/arm-linux-gnueabi"
 
           - arch: armhf-vfpv3-d16
+            triplet: arm-linux-gnueabihf
             toolchain: arm-linux-gnueabihf-vfpv3-d16.toolchain.cmake
             extra-cmake-args: -DNCNN_VFPV4=OFF
-            qemu: qemu-arm-static
+            qemu: qemu-arm
             qemu-args: "-L;/usr/arm-linux-gnueabihf"
 
           - arch: armhf-vfpv3-d16-noinlineasm
+            triplet: arm-linux-gnueabihf
             toolchain: arm-linux-gnueabihf-vfpv3-d16.toolchain.cmake
             extra-cmake-args: -DNCNN_GNU_INLINE_ASM=OFF -DNCNN_VFPV4=OFF
-            qemu: qemu-arm-static
+            qemu: qemu-arm
             qemu-args: "-L;/usr/arm-linux-gnueabihf"
 
           - arch: aarch64-armv8.0
+            triplet: aarch64-linux-gnu
             toolchain: aarch64-linux-gnu.toolchain.cmake
             extra-cmake-args: -DNCNN_ARM82=OFF
-            qemu: qemu-aarch64-static
+            qemu: qemu-aarch64
             qemu-args: "-L;/usr/aarch64-linux-gnu"
 
           - arch: aarch64-armv8.2
+            triplet: aarch64-linux-gnu
             toolchain: aarch64-linux-gnu.toolchain.cmake
             extra-cmake-args: -DNCNN_ARM82DOT=OFF -DNCNN_ARM82FP16FML=OFF
-            qemu: qemu-aarch64-static
+            qemu: qemu-aarch64
             qemu-args: "-L;/usr/aarch64-linux-gnu"
 
           - arch: aarch64-armv8.4
+            triplet: aarch64-linux-gnu
             toolchain: aarch64-linux-gnu.toolchain.cmake
             extra-cmake-args: -DNCNN_ARM84BF16=OFF -DNCNN_ARM84I8MM=OFF
-            qemu: qemu-aarch64-static
+            qemu: qemu-aarch64
             qemu-args: "-L;/usr/aarch64-linux-gnu"
 
           - arch: aarch64-armv8.6
+            triplet: aarch64-linux-gnu
             toolchain: aarch64-linux-gnu.toolchain.cmake
             extra-cmake-args: -DNCNN_ARM86SVE=OFF
-            qemu: qemu-aarch64-static
+            qemu: qemu-aarch64
             qemu-args: "-L;/usr/aarch64-linux-gnu"
 
           - arch: aarch64-armv8.6-noinlineasm
+            triplet: aarch64-linux-gnu
             toolchain: aarch64-linux-gnu.toolchain.cmake
             extra-cmake-args: -DNCNN_GNU_INLINE_ASM=OFF -DNCNN_ARM86SVE=OFF
-            qemu: qemu-aarch64-static
+            qemu: qemu-aarch64
             qemu-args: "-L;/usr/aarch64-linux-gnu"
 
+          - arch: aarch64-armv9.2
+            triplet: aarch64-linux-gnu
+            toolchain: aarch64-linux-gnu.toolchain.cmake
+            extra-cmake-args: -DNCNN_ARM86SVE=ON
+            qemu: qemu-aarch64
+            qemu-args: "-L;/usr/aarch64-linux-gnu;-cpu;max,sve128=on"
+            qemu-args-openmp: "-L;/usr/aarch64-linux-gnu;-cpu;max,sve256=on"
+
           - arch: mipsisa32r6el
+            triplet: mipsisa32r6el-linux-gnu
             toolchain: mipsisa32r6el-linux-gnu.toolchain.cmake
             extra-cmake-args: -DNCNN_MSA=OFF -DNCNN_MMI=OFF
-            qemu: qemu-mipsel-static
+            qemu: qemu-mipsel
             qemu-args: "-L;/usr/mipsisa32r6el-linux-gnu"
 
           - arch: mipsisa64r6el
+            triplet: mipsisa64r6el-linux-gnuabi64
             toolchain: mipsisa64r6el-linux-gnuabi64.toolchain.cmake
             extra-cmake-args: -DNCNN_MSA=ON -DNCNN_MMI=OFF
-            qemu: qemu-mips64el-static
+            qemu: qemu-mips64el
             qemu-args: "-L;/usr/mipsisa64r6el-linux-gnuabi64"
 
           - arch: powerpc
+            triplet: powerpc-linux-gnu
             toolchain: powerpc-linux-gnu.toolchain.cmake
             extra-cmake-args:
-            qemu: qemu-ppc-static
+            qemu: qemu-ppc
             qemu-args: "-L;/usr/powerpc-linux-gnu"
 
           - arch: powerpc64le
+            triplet: powerpc64le-linux-gnu
             toolchain: powerpc64le-linux-gnu.toolchain.cmake
             extra-cmake-args:
-            qemu: qemu-ppc64le-static
+            qemu: qemu-ppc64le
             qemu-args: "-L;/usr/powerpc64le-linux-gnu"
 
           - arch: riscv64
+            triplet: riscv64-linux-gnu
             toolchain: riscv64-linux-gnu.toolchain.cmake
             extra-cmake-args:
-            qemu: qemu-riscv64-static
+            qemu: qemu-riscv64
             qemu-args: "-L;/usr/riscv64-linux-gnu"
 
           - arch: loongarch64-la264
+            triplet: loongarch64-linux-gnu
             toolchain: loongarch64-linux-gnu.toolchain.cmake
             extra-cmake-args: -DNCNN_LSX=ON -DNCNN_LASX=OFF
-            qemu: qemu-loongarch64-static
+            qemu: qemu-loongarch64
             qemu-args: "-L;/usr/loongarch64-linux-gnu"
 
           - arch: loongarch64-la664
+            triplet: loongarch64-linux-gnu
             toolchain: loongarch64-linux-gnu.toolchain.cmake
             extra-cmake-args: -DNCNN_LSX=ON -DNCNN_LASX=ON
-            qemu: qemu-loongarch64-static
+            qemu: qemu-loongarch64
             qemu-args: "-L;/usr/loongarch64-linux-gnu"
 
     steps:
     - uses: actions/checkout@v7
+    - name: mips-toolchain-repo
+      if: startsWith(matrix.arch, 'mips')
+      run: |
+        echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20260101T000000Z plucky main universe' | sudo tee /etc/apt/sources.list.d/plucky-mips.list
+        printf 'Package: *mips* libsframe1\nPin: release n=plucky\nPin-Priority: 100\n\nPackage: *\nPin: release n=plucky\nPin-Priority: -1\n' | sudo tee /etc/apt/preferences.d/plucky-mips
+    - name: install-deps
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y lcov qemu-user g++-${{ matrix.triplet }}
 
     - name: build
       run: |
@@ -575,17 +884,17 @@ jobs:
         cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/${{ matrix.toolchain }} ${{ matrix.extra-cmake-args }} -DNCNN_OPENMP=OFF \
             -DCMAKE_BUILD_TYPE=debug -DNCNN_COVERAGE=ON -DNCNN_RUNTIME_CPU=OFF \
             -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_TESTS=ON ..
-        cmake --build . -j 8
+        cmake --build . -j $(nproc)
 
     - name: test
       run: |
         cd build
-        TESTS_EXECUTABLE_LOADER=${{ matrix.qemu }} TESTS_EXECUTABLE_LOADER_ARGUMENTS="${{ matrix.qemu-args }}" ctest --output-on-failure -j 8
+        TESTS_EXECUTABLE_LOADER=${{ matrix.qemu }} TESTS_EXECUTABLE_LOADER_ARGUMENTS="${{ matrix.qemu-args }}" ctest --output-on-failure -j $(nproc)
 
     - name: lcov-collect
       run: |
         cd build
-        lcov --ignore-errors inconsistent -d ./src -c -o lcov.info
+        lcov --gcov-tool ${{ matrix.triplet }}-gcov --ignore-errors inconsistent -d ./src -c -o lcov.info
         lcov --ignore-errors inconsistent -r lcov.info '/usr/*' -o lcov.info
         lcov --ignore-errors inconsistent -r lcov.info '*/build/*' -o lcov.info
         lcov --ignore-errors inconsistent --list lcov.info
@@ -596,19 +905,19 @@ jobs:
         cmake -DCMAKE_TOOLCHAIN_FILE=../toolchains/${{ matrix.toolchain }} ${{ matrix.extra-cmake-args }} -DNCNN_OPENMP=ON \
             -DCMAKE_BUILD_TYPE=debug -DNCNN_COVERAGE=ON -DNCNN_RUNTIME_CPU=OFF \
             -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_TESTS=ON ..
-        cmake --build . -j 8
+        cmake --build . -j $(nproc)
 
     - name: test-openmp
       run: |
         export OMP_THREAD_LIMIT=1
         export OMP_NUM_THREADS=1
         cd build-openmp
-        TESTS_EXECUTABLE_LOADER=${{ matrix.qemu }} TESTS_EXECUTABLE_LOADER_ARGUMENTS="${{ matrix.qemu-args }}" ctest --output-on-failure -j 8
+        TESTS_EXECUTABLE_LOADER=${{ matrix.qemu }} TESTS_EXECUTABLE_LOADER_ARGUMENTS="${{ matrix.qemu-args-openmp || matrix.qemu-args }}" ctest --output-on-failure -j $(nproc)
 
     - name: lcov-collect-openmp
       run: |
         cd build-openmp
-        lcov --ignore-errors inconsistent -d ./src -c -o lcov.info
+        lcov --gcov-tool ${{ matrix.triplet }}-gcov --ignore-errors inconsistent -d ./src -c -o lcov.info
         lcov --ignore-errors inconsistent -r lcov.info '/usr/*' -o lcov.info
         lcov --ignore-errors inconsistent -r lcov.info '*/build-openmp/*' -o lcov.info
         lcov --ignore-errors inconsistent --list lcov.info
@@ -619,5 +928,4 @@ jobs:
         token: ${{ secrets.CODECOV_TOKEN }}
         disable_search: true
         plugins: noop
-        binary: /data/action/osd/codecov
         files: build/lcov.info,build-openmp/lcov.info

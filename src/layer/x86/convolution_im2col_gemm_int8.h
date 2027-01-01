@@ -247,8 +247,8 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
                 __m128i _r6 = _mm_unpackhi_epi32(_t4, _t5);
                 __m128i _r7 = _mm_unpackhi_epi32(_t6, _t7);
 
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 __m128i _v127 = _mm_set1_epi8(127);
                 _r0 = _mm_add_epi8(_r0, _v127);
                 _r1 = _mm_add_epi8(_r1, _v127);
@@ -258,7 +258,7 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
                 _r5 = _mm_add_epi8(_r5, _v127);
                 _r6 = _mm_add_epi8(_r6, _v127);
                 _r7 = _mm_add_epi8(_r7, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 
 #else  // __AVX512VNNI__ || __AVXVNNI__
                 __m128i _t0 = _mm_unpacklo_epi16(_r01, _r23);
@@ -320,14 +320,14 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
                 // 22222222
                 // 33333333
                 transpose16x4_epi8(_r0, _r1, _r2, _r3);
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 __m128i _v127 = _mm_set1_epi8(127);
                 _r0 = _mm_add_epi8(_r0, _v127);
                 _r1 = _mm_add_epi8(_r1, _v127);
                 _r2 = _mm_add_epi8(_r2, _v127);
                 _r3 = _mm_add_epi8(_r3, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
                 _mm_storeu_si128((__m128i*)pp, _r0);
                 _mm_storeu_si128((__m128i*)(pp + 16), _r1);
                 _mm_storeu_si128((__m128i*)(pp + 32), _r2);
@@ -389,14 +389,14 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
                 __m128i _r2 = _mm_unpackhi_epi32(_t0, _t1);
                 __m128i _r3 = _mm_unpackhi_epi32(_t2, _t3);
 
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 __m128i _v127 = _mm_set1_epi8(127);
                 _r0 = _mm_add_epi8(_r0, _v127);
                 _r1 = _mm_add_epi8(_r1, _v127);
                 _r2 = _mm_add_epi8(_r2, _v127);
                 _r3 = _mm_add_epi8(_r3, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 
 #else  // __AVX512VNNI__ || __AVXVNNI__
                 __m128i _t0 = _mm_unpacklo_epi16(_r01, _r23);
@@ -447,12 +447,12 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
                 // 23232323
                 _r0 = _mm_unpacklo_epi16(_r01, _r23);
                 _r1 = _mm_unpackhi_epi16(_r01, _r23);
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 __m128i _v127 = _mm_set1_epi8(127);
                 _r0 = _mm_add_epi8(_r0, _v127);
                 _r1 = _mm_add_epi8(_r1, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
                 _mm_storeu_si128((__m128i*)pp, _r0);
                 _mm_storeu_si128((__m128i*)(pp + 16), _r1);
                 pp += 32;
@@ -496,12 +496,12 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
                 __m128i _r0 = _mm_unpacklo_epi32(_t0, _t1);
                 __m128i _r1 = _mm_unpackhi_epi32(_t0, _t1);
 
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 __m128i _v127 = _mm_set1_epi8(127);
                 _r0 = _mm_add_epi8(_r0, _v127);
                 _r1 = _mm_add_epi8(_r1, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 
 #else  // __AVX512VNNI__ || __AVXVNNI__
                 __m128i _t0 = _mm_unpacklo_epi16(_r01, _r23);
@@ -527,7 +527,7 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
 #if __AVX512VNNI__ || __AVXVNNI__
             for (; kk + 3 < max_kk; kk += 4)
             {
-#if __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp[0] = p0[0];
                 pp[1] = p0[cstep];
                 pp[2] = p0[cstep * 2];
@@ -544,7 +544,7 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
                 pp[13] = p0[cstep + 3];
                 pp[14] = p0[cstep * 2 + 3];
                 pp[15] = p0[cstep * 3 + 3];
-#else  // __AVXVNNIINT8__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp[0] = p0[0] + 127;
                 pp[1] = p0[cstep] + 127;
                 pp[2] = p0[cstep * 2] + 127;
@@ -561,7 +561,7 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
                 pp[13] = p0[cstep + 3] + 127;
                 pp[14] = p0[cstep * 2 + 3] + 127;
                 pp[15] = p0[cstep * 3 + 3] + 127;
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp += 16;
                 p0 += cstep * 4;
             }
@@ -605,10 +605,10 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
                 __m128i _r1 = _mm_loadl_epi64((const __m128i*)(p0 + 8));
 #if __AVX512VNNI__ || __AVXVNNI__
                 __m128i _r01 = _mm_unpacklo_epi32(_r0, _r1);
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 _r01 = _mm_add_epi8(_r01, _mm_set1_epi8(127));
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 #else  // __AVX512VNNI__ || __AVXVNNI__
                 __m128i _r01 = _mm_unpacklo_epi16(_r0, _r1);
 #endif // __AVX512VNNI__ || __AVXVNNI__
@@ -628,7 +628,7 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
 #if __AVX512VNNI__ || __AVXVNNI__
             for (; kk + 3 < max_kk; kk += 4)
             {
-#if __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp[0] = p0[0];
                 pp[1] = p0[cstep];
                 pp[2] = p0[cstep * 2];
@@ -637,7 +637,7 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
                 pp[5] = p0[cstep + 1];
                 pp[6] = p0[cstep * 2 + 1];
                 pp[7] = p0[cstep * 3 + 1];
-#else  // __AVXVNNIINT8__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp[0] = p0[0] + 127;
                 pp[1] = p0[cstep] + 127;
                 pp[2] = p0[cstep * 2] + 127;
@@ -646,7 +646,7 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
                 pp[5] = p0[cstep + 1] + 127;
                 pp[6] = p0[cstep * 2 + 1] + 127;
                 pp[7] = p0[cstep * 3 + 1] + 127;
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp += 8;
                 p0 += cstep * 4;
             }
@@ -682,11 +682,11 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
             {
                 __m128i _r0 = _mm_loadl_epi64((const __m128i*)p0);
 #if __AVX512VNNI__ || __AVXVNNI__
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 __m128i _v127 = _mm_set1_epi8(127);
                 _r0 = _mm_add_epi8(_r0, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 #endif // __AVX512VNNI__ || __AVXVNNI__
                 _mm_storel_epi64((__m128i*)pp, _r0);
                 pp += 8;
@@ -704,17 +704,17 @@ static void convolution_im2col_input_tile_conv1x1s1d1_int8(const Mat& bottom_blo
 #if __AVX512VNNI__ || __AVXVNNI__
             for (; kk + 3 < max_kk; kk += 4)
             {
-#if __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp[0] = p0[0];
                 pp[1] = p0[cstep];
                 pp[2] = p0[cstep * 2];
                 pp[3] = p0[cstep * 3];
-#else  // __AVXVNNIINT8__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp[0] = p0[0] + 127;
                 pp[1] = p0[cstep] + 127;
                 pp[2] = p0[cstep * 2] + 127;
                 pp[3] = p0[cstep * 3] + 127;
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp += 4;
                 p0 += cstep * 4;
             }
@@ -817,7 +817,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
 
                     transpose16x4_epi8(_p0, _p1, _p2, _p3);
 
-#if __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
 #else
                     __m128i _v127 = _mm_set1_epi8(127);
                     _p0 = _mm_add_epi8(_p0, _v127);
@@ -924,12 +924,12 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     _r0 = _r2;
                     _r1 = _r3;
 
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                     __m512i _v127 = _mm512_set1_epi8(127);
                     _r0 = _mm512_add_epi8(_r0, _v127);
                     _r1 = _mm512_add_epi8(_r1, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 #else  // __AVX512VNNI__ || __AVXVNNI__
 
                     // 00001111 22223333 44445555 66667777
@@ -1022,7 +1022,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
 
                     transpose16x4_epi8(_p0, _p1, _p2, _p3);
 
-#if __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
 #else
                     __m128i _v127 = _mm_set1_epi8(127);
                     _p0 = _mm_add_epi8(_p0, _v127);
@@ -1136,12 +1136,12 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     _r0 = _r2;
                     _r1 = _r3;
 
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                     __m512i _v127 = _mm512_set1_epi8(127);
                     _r0 = _mm512_add_epi8(_r0, _v127);
                     _r1 = _mm512_add_epi8(_r1, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 #else  // __AVX512VNNI__ || __AVXVNNI__
 
                     // 00001111 22223333 44445555 66667777
@@ -1299,7 +1299,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
 
                     _p0 = _mm256_shuffle_epi8(_p0, _mm256_setr_epi8(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15, 0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15));
 
-#if __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
 #else
                     __m256i _v127 = _mm256_set1_epi8(127);
                     _p0 = _mm256_add_epi8(_p0, _v127);
@@ -1380,12 +1380,12 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     _r0 = _mm256_permute4x64_epi64(_r0, _MM_SHUFFLE(3, 1, 2, 0));
                     _r1 = _mm256_permute4x64_epi64(_r1, _MM_SHUFFLE(3, 1, 2, 0));
 
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                     __m256i _v127 = _mm256_set1_epi8(127);
                     _r0 = _mm256_add_epi8(_r0, _v127);
                     _r1 = _mm256_add_epi8(_r1, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 
 #else // __AVX512VNNI__ || __AVXVNNI__
 
@@ -1512,14 +1512,14 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     _p0 = _mm_unpacklo_epi16(_p01, _p23);
                     _p1 = _mm_unpackhi_epi16(_p01, _p23);
 
-#if __AVXVNNIINT8__
-#else // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else // __AVXVNNIINT8__ && !__AVX512VNNI__
 
                     __m128i _v127 = _mm_set1_epi8(127);
                     _p0 = _mm_add_epi8(_p0, _v127);
                     _p1 = _mm_add_epi8(_p1, _v127);
 
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 
                     _mm_storeu_si128((__m128i*)pp, _p0);
                     _mm_storeu_si128((__m128i*)(pp + 16), _p1);
@@ -1685,12 +1685,12 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     _r0 = _mm256_permute4x64_epi64(_r0, _MM_SHUFFLE(3, 1, 2, 0));
                     _r1 = _mm256_permute4x64_epi64(_r1, _MM_SHUFFLE(3, 1, 2, 0));
 
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                     __m256i _v127 = _mm256_set1_epi8(127);
                     _r0 = _mm256_add_epi8(_r0, _v127);
                     _r1 = _mm256_add_epi8(_r1, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 
 #else // __AVX512VNNI__ || __AVXVNNI__
 
@@ -1828,7 +1828,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
 
                     _r0 = _mm_shuffle_epi8(_r0, _mm_setr_epi8(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15));
 
-#if __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
 #else
                     __m128i _v127 = _mm_set1_epi8(127);
                     _r0 = _mm_add_epi8(_r0, _v127);
@@ -1907,12 +1907,12 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     // 0123
                     // 0123
 
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                     __m128i _v127 = _mm_set1_epi8(127);
                     _r0 = _mm_add_epi8(_r0, _v127);
                     _r1 = _mm_add_epi8(_r1, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 
 #else // __AVX512VNNI__ || __AVXVNNI__
 
@@ -1982,11 +1982,11 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
 
                     __m128i _p0123 = _mm_unpacklo_epi16(_p01, _p23);
 
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                     __m128i _v127 = _mm_set1_epi8(127);
                     _p0123 = _mm_add_epi8(_p0123, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 
                     _mm_storeu_si128((__m128i*)pp, _p0123);
 
@@ -2102,11 +2102,11 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     _r01 = _mm256_shuffle_epi32(_r01, _MM_SHUFFLE(3, 1, 2, 0));
                     _r01 = _mm256_permute4x64_epi64(_r01, _MM_SHUFFLE(3, 1, 2, 0));
 
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                     __m256i _v127 = _mm256_set1_epi8(127);
                     _r01 = _mm256_add_epi8(_r01, _v127);
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 
 #else // __AVX512VNNI__ || __AVXVNNI__
 
@@ -2208,14 +2208,14 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
 
                     _r0 = _mm_shuffle_epi8(_r0, _mm_setr_epi8(0, 2, 4, 6, 1, 3, 5, 7, 0, 0, 0, 0, 0, 0, 0, 0));
 
-#if __AVXVNNIINT8__
-#else // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else // __AVXVNNIINT8__ && !__AVX512VNNI__
 
                     __m128i _v127 = _mm_set1_epi8(127);
 
                     _r0 = _mm_add_epi8(_r0, _v127);
 
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 
                     _mm_storel_epi64((__m128i*)pp, _r0);
 
@@ -2281,10 +2281,10 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
 
 #if __AVX512VNNI__ || __AVXVNNI__
                     _r0 = _mm_shuffle_epi32(_r0, _MM_SHUFFLE(3, 1, 2, 0));
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                     _r0 = _mm_add_epi8(_r0, _mm_set1_epi8(127));
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 #else  // __AVX512VNNI__ || __AVXVNNI__
 
                     // 00001111
@@ -2350,7 +2350,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     const signed char* sptr30 = (const signed char*)bottom_blob + offset30;
                     const signed char* sptr31 = (const signed char*)bottom_blob + offset31;
 
-#if __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
                     pp[0] = sptr00[0];
                     pp[1] = sptr10[0];
                     pp[2] = sptr20[0];
@@ -2359,7 +2359,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     pp[5] = sptr11[0];
                     pp[6] = sptr21[0];
                     pp[7] = sptr31[0];
-#else  // __AVXVNNIINT8__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                     pp[0] = sptr00[0] + 127;
                     pp[1] = sptr10[0] + 127;
                     pp[2] = sptr20[0] + 127;
@@ -2368,7 +2368,7 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     pp[5] = sptr11[0] + 127;
                     pp[6] = sptr21[0] + 127;
                     pp[7] = sptr31[0] + 127;
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
                     pp += 8;
                 }
 #endif // __AVX512VNNI__ || __AVXVNNI__
@@ -2441,10 +2441,10 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                     __m128i _r1 = _mm_loadl_epi64((const __m128i*)sptr1);
 #if __AVX512VNNI__ || __AVXVNNI__
                     __m128i _r01 = _mm_unpacklo_epi32(_r0, _r1);
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                     _r01 = _mm_add_epi8(_r01, _mm_set1_epi8(127));
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 #else  // __AVX512VNNI__ || __AVXVNNI__
                     __m128i _r01 = _mm_unpacklo_epi16(_r0, _r1);
 #endif // __AVX512VNNI__ || __AVXVNNI__
@@ -2507,17 +2507,17 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
                 const signed char* sptr2 = (const signed char*)bottom_blob + offset2;
                 const signed char* sptr3 = (const signed char*)bottom_blob + offset3;
 
-#if __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp[0] = sptr0[0];
                 pp[1] = sptr1[0];
                 pp[2] = sptr2[0];
                 pp[3] = sptr3[0];
-#else  // __AVXVNNIINT8__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp[0] = sptr0[0] + 127;
                 pp[1] = sptr1[0] + 127;
                 pp[2] = sptr2[0] + 127;
                 pp[3] = sptr3[0] + 127;
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
                 pp += 4;
             }
 #endif // __AVX512VNNI__ || __AVXVNNI__
@@ -2575,10 +2575,10 @@ static void convolution_im2col_input_tile_int8_impl(const Mat& bottom_blob, Mat&
 
                 __m128i _r0 = _mm_loadl_epi64((const __m128i*)sptr);
 #if __AVX512VNNI__ || __AVXVNNI__
-#if __AVXVNNIINT8__
-#else  // __AVXVNNIINT8__
+#if __AVXVNNIINT8__ && !__AVX512VNNI__
+#else  // __AVXVNNIINT8__ && !__AVX512VNNI__
                 _r0 = _mm_add_epi8(_r0, _mm_set1_epi8(127));
-#endif // __AVXVNNIINT8__
+#endif // __AVXVNNIINT8__ && !__AVX512VNNI__
 #endif // __AVX512VNNI__ || __AVXVNNI__
                 _mm_storel_epi64((__m128i*)pp, _r0);
                 pp += 8;
@@ -2685,23 +2685,24 @@ static void convolution_im2col_gemm_transform_kernel_int8(const Mat& kernel, Mat
         }
     }
 
-#if NCNN_AVX512VNNI || NCNN_AVXVNNI
     bool has_w_shift = false;
     if (TILE_K >= 4)
     {
-#if __AVX512F__
-#if NCNN_AVX512VNNI
-        has_w_shift = ncnn::cpu_support_x86_avx512_vnni();
-#endif // NCNN_AVX512VNNI
-#else
-#if NCNN_AVXVNNI
-        has_w_shift = ncnn::cpu_support_x86_avx_vnni();
-#if NCNN_AVXVNNIINT8
+#if __AVX512VNNI__ || (__AVXVNNI__ && !__AVXVNNIINT8__)
+        has_w_shift = true;
+#endif
+#if NCNN_RUNTIME_CPU && NCNN_AVX512VNNI && __AVX512F__ && !__AVX512VNNI__
+        if (ncnn::cpu_support_x86_avx512_vnni())
+            has_w_shift = true;
+#endif
+#if NCNN_RUNTIME_CPU && NCNN_AVXVNNI && __AVX__ && !__AVX512F__ && !__AVXVNNI__ && !__AVXVNNIINT8__ && !__AVX512VNNI__
+        if (ncnn::cpu_support_x86_avx_vnni())
+            has_w_shift = true;
+#endif
+#if NCNN_RUNTIME_CPU && NCNN_AVXVNNIINT8 && __AVX__ && !__AVX512F__ && !__AVXVNNIINT8__ && !__AVX512VNNI__
         if (ncnn::cpu_support_x86_avx_vnni_int8())
             has_w_shift = false;
-#endif // NCNN_AVXVNNIINT8
-#endif // NCNN_AVXVNNI
-#endif // __AVX512F__
+#endif
     }
     if (has_w_shift)
     {
@@ -2709,7 +2710,6 @@ static void convolution_im2col_gemm_transform_kernel_int8(const Mat& kernel, Mat
         AT.create((TILE_K + w_shift_count * 4) * TILE_M, (K + TILE_K - 1) / TILE_K, (M + TILE_M - 1) / TILE_M, (size_t)1u, 1);
     }
     else
-#endif // NCNN_AVX512VNNI || NCNN_AVXVNNI
     {
         AT.create(TILE_K * TILE_M, (K + TILE_K - 1) / TILE_K, (M + TILE_M - 1) / TILE_M, (size_t)1u, 1);
     }

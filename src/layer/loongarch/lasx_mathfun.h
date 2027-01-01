@@ -754,9 +754,11 @@ static NCNN_FORCEINLINE __m256 floor_divide256_ps(__m256 a, __m256 b)
 
 static NCNN_FORCEINLINE __m256 remainder256_ps(__m256 a, __m256 b)
 {
-    __m256 q = __lasx_xvfdiv_s(a, b);
-    __m256 rq = round256_ps(q);
-    return __lasx_xvfsub_s(a, __lasx_xvfmul_s(rq, b));
+    __m256 q = round256_ps(__lasx_xvfdiv_s(a, b));
+    __m256 r = __lasx_xvfmadd_s(-q, b, a);
+    __m256i sign_b = __lasx_xvand_v((__m256i)b, __lasx_xvreplgr2vr_w((int)0x80000000));
+    __m256i mask = __lasx_xvfcmp_clt_s((__m256)__lasx_xvxor_v((__m256i)r, sign_b), __lasx_xvreplfr2vr_s(0.f));
+    return __lasx_xvfadd_s(r, (__m256)__lasx_xvand_v(mask, (__m256i)b));
 }
 
 #endif // LASX_MATHFUN_H

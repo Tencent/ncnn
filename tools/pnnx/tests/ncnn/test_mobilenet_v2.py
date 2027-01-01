@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import torch
+from packaging import version
 import torchvision.models as models
 
 def test():
@@ -13,19 +14,39 @@ def test():
 
     a = net(x)
 
-    # export torchscript
-    mod = torch.jit.trace(net, x)
-    mod.save("test_mobilenet_v2.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_mobilenet_v2.pt inputshape=[1,3,224,224]")
 
-    # ncnn inference
-    import test_mobilenet_v2_ncnn
-    b = test_mobilenet_v2_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, x)
+        mod.save("test_mobilenet_v2.pt")
 
-    return torch.allclose(a, b, 1e-2, 1e-2)
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_mobilenet_v2.pt inputshape=[1,3,224,224]")
+
+        # ncnn inference
+        import test_mobilenet_v2_ncnn
+        b = test_mobilenet_v2_ncnn.test_inference()
+
+        if a.shape != b.shape or not torch.allclose(a, b, 1e-2, 1e-2):
+            return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export pt2
+        ep = torch.export.export(net, (x,))
+        torch.export.save(ep, "test_mobilenet_v2_export.pt2")
+
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_mobilenet_v2_export.pt2 inputshape=[1,3,224,224]")
+
+        # ncnn inference
+        import test_mobilenet_v2_export_ncnn
+        b = test_mobilenet_v2_export_ncnn.test_inference()
+
+        if a.shape != b.shape or not torch.allclose(a, b, 1e-2, 1e-2):
+            return False
+
+    return True
 
 if __name__ == "__main__":
     if test():
