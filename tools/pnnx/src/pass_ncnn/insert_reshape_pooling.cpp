@@ -50,8 +50,8 @@ void insert_reshape_pooling(Graph& graph)
 
         // same upper only pads odd sizes for dynamic 2x2s2 max pooling
         if (maxpool2d && (dynamic || shape[shape.size() - 2] <= 0 || shape.back() <= 0)
-            && kernel_size[0] == 2 && kernel_size[1] == 2
-            && stride[0] == 2 && stride[1] == 2 && padding[0] == 0 && padding[1] == 0)
+                && kernel_size[0] == 2 && kernel_size[1] == 2
+                && stride[0] == 2 && stride[1] == 2 && padding[0] == 0 && padding[1] == 0)
             continue;
 
         // the last window must start before the right or bottom padding
