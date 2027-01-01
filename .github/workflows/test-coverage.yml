@@ -76,6 +76,9 @@ jobs:
   linux-gcc-x64:
     name: x64-${{ matrix.name }}
     runs-on: ubuntu-latest
+    env:
+      CFLAGS: -march=x86-64
+      CXXFLAGS: -march=x86-64
     strategy:
       fail-fast: false
       matrix:
@@ -172,6 +175,9 @@ jobs:
   linux-gcc-x64-simplestl-simplemath:
     name: simplestl-simplemath
     runs-on: ubuntu-latest
+    env:
+      CFLAGS: -march=x86-64
+      CXXFLAGS: -march=x86-64
     steps:
     - uses: actions/checkout@v7
     - name: install-deps
@@ -207,6 +213,9 @@ jobs:
   linux-gcc-x64-sde:
     name: sde-${{ matrix.cpu }}
     runs-on: ubuntu-latest
+    env:
+      CFLAGS: -march=x86-64
+      CXXFLAGS: -march=x86-64
     strategy:
       fail-fast: false
       matrix:
@@ -266,6 +275,9 @@ jobs:
   linux-gcc-x64-sde-combined:
     name: sde-combined
     runs-on: ubuntu-latest
+    env:
+      CFLAGS: -march=x86-64
+      CXXFLAGS: -march=x86-64
     steps:
     - uses: actions/checkout@v7
     - name: install-deps
@@ -857,8 +869,8 @@ jobs:
     - name: mips-toolchain-repo
       if: startsWith(matrix.arch, 'mips')
       run: |
-        echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble main universe' | sudo tee /etc/apt/sources.list.d/noble-mips.list
-        printf 'Package: *mips* libsframe1\nPin: release n=noble\nPin-Priority: 100\n\nPackage: *\nPin: release n=noble\nPin-Priority: -1\n' | sudo tee /etc/apt/preferences.d/noble-mips
+        echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20260101T000000Z plucky main universe' | sudo tee /etc/apt/sources.list.d/plucky-mips.list
+        printf 'Package: *mips* libsframe1\nPin: release n=plucky\nPin-Priority: 100\n\nPackage: *\nPin: release n=plucky\nPin-Priority: -1\n' | sudo tee /etc/apt/preferences.d/plucky-mips
     - name: install-deps
       run: |
         sudo apt-get update
