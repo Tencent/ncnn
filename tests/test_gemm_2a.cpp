@@ -16,5 +16,9 @@ int main()
            || test_gemm_0(5, 5, 5, TEST_LAYER_DISABLE_GPU_TESTING)
            || test_gemm_0(6, 6, 6, TEST_LAYER_DISABLE_GPU_TESTING)
            || test_gemm_0(7, 7, 7, TEST_LAYER_DISABLE_GPU_TESTING)
-           || test_gemm_0(8, 8, 8, TEST_LAYER_DISABLE_GPU_TESTING);
+           || test_gemm_0(8, 8, 8, TEST_LAYER_DISABLE_GPU_TESTING)
+           // constant A / B whose cooperative matrix packing has the same shape as the weight
+           || test_gemm_bias(1, 256, 8, RandomMat(256), 1.f, 1.f, 0, 0, 0, 0, 1, 1)
+           || test_gemm_bias(4, 1024, 16, RandomMat(1024), 1.f, 1.f, 0, 0, 0, 0, 1, 0)
+           || test_gemm_bias(1024, 4, 16, RandomMat(1024), 1.f, 1.f, 1, 0, 0, 1, 0, 0);
 }
