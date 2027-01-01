@@ -636,12 +636,9 @@ int Convolution_x86::forward(const Mat& bottom_blob, Mat& top_blob, const Option
     if (top_blob.empty())
         return -100;
 
-    if (!opt.use_packing_layout && kernel_w == kernel_h && dilation_w != 1 && dilation_h == dilation_w && stride_w == 1 && stride_h == 1)
+    if (convolution_dilation1 && !opt.use_packing_layout && kernel_w == kernel_h && dilation_w != 1 && dilation_h == dilation_w && stride_w == 1 && stride_h == 1)
     {
-        if (outw >= dilation_w && outh >= dilation_h)
-        {
-            return forwardDilation_x86(bottom_blob_bordered, top_blob, opt);
-        }
+        return forwardDilation_x86(bottom_blob_bordered, top_blob, opt);
     }
 
     const int num_input = channels * elempack;
@@ -1199,18 +1196,24 @@ int Convolution_x86::forwardDilation_x86(const Mat& bottom_blob, Mat& top_blob, 
     if (top_blob.empty())
         return -100;
 
-    // Make (dilation * dilation) batches
+    // Make (dilation * dilation) batches, bounded by actual output dimensions
+    const int max_x = std::min(dilation, outh);
+    const int max_y = std::min(dilation, outw);
     Mat inner_bottom_blob;
     Mat inner_top_blob;
-    for (int x = 0; x < dilation; x++)
+    for (int x = 0; x < max_x; x++)
     {
-        for (int y = 0; y < dilation; y++)
+        for (int y = 0; y < max_y; y++)
         {
             int inner_w = (w - y + dilation - 1) / dilation;
             int inner_h = (h - x + dilation - 1) / dilation;
 
             int inner_outw = (inner_w - kernel_size) / stride + 1;
             int inner_outh = (inner_h - kernel_size) / stride + 1;
+
+            // an output smaller than the dilation leaves some phases without output pixels
+            if (inner_outw <= 0 || inner_outh <= 0)
+                continue;
 
             inner_bottom_blob.create(inner_w, inner_h, bottom_blob.c, elemsize, opt.workspace_allocator);
             if (inner_bottom_blob.empty())
