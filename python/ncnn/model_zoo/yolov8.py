@@ -232,7 +232,6 @@ class YoloV8s:
         min_wh, max_wh = 2, 4096  # (pixels) minimum and maximum box width and height
         max_det = 300  # maximum number of detections per image
         time_limit = 10.0  # seconds to quit after
-        redundant = True  # require redundant detections
         multi_label = nc > 1  # multiple labels per box (adds 0.5ms/img)
 
         t = time.time()
@@ -282,18 +281,8 @@ class YoloV8s:
             i = nms(boxes, scores, iou_threshold=iou_thres)
             if len(i) > max_det:  # limit detections
                 i = i[:max_det]
-            if merge and (1 < n < 3e3):  # Merge NMS (boxes merged using weighted mean)
-                try:  # update boxes as boxes(i,4) = weights(i,n) * boxes(n,4)
-                    iou = box_iou(boxes[i], boxes) > iou_thres  # iou matrix
-                    weights = iou * scores[None]  # box weights
-                    x[i, :4] = torch.mm(weights, x[:, :4]).float() / weights.sum(
-                        1, keepdim=True
-                    )  # merged boxes
-                    if redundant:
-                        i = i[iou.sum(1) > 1]  # require redundancy
-                except:  # possible CUDA error https://github.com/ultralytics/yolov3/issues/1139
-                    print(x, i, x.shape, i.shape)
-                    pass
+            if merge and (1 < n < 3e3):
+                i = merge_overlapping_boxes(x, boxes, scores, i, iou_thres)
 
             output[xi] = x[i]
             if (time.time() - t) > time_limit:

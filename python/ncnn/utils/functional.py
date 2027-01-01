@@ -76,6 +76,15 @@ def area_of(left_top, right_bottom):
     return hw[..., 0] * hw[..., 1]
 
 
+def merge_overlapping_boxes(detections, boxes, scores, kept, iou_threshold):
+    overlaps = iou_of(boxes[kept, None], boxes) > iou_threshold
+    redundant = overlaps.sum(axis=1) > 1
+    indices = np.asarray(kept)[redundant]
+    weights = overlaps[redundant] * scores
+    detections[indices, :4] = (weights @ detections[:, :4]) / weights.sum(axis=1, keepdims=True)
+    return indices
+
+
 def nms(boxes, scores, iou_threshold, top_k=-1, candidate_size=200):
     """
 
