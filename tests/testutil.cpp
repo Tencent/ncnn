@@ -1209,6 +1209,18 @@ int test_layer_gpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
                     to_test_any_packing = true;
             }
 
+            // ax_gpu may alias a_gpu via a metadata-only packing repack (e.g. dims1 pack4->pack1);
+            // clone before the first inplace forward so both passes read unmodified input (mirrors CPU test)
+            if (to_test_any_packing && op->support_inplace)
+            {
+                for (size_t i = 0; i < ax_gpu.size(); i++)
+                {
+                    ncnn::VkMat ax_copy;
+                    cmd.record_clone(ax_gpu[i], ax_copy, opt);
+                    ax_gpu[i] = ax_copy;
+                }
+            }
+
             std::vector<ncnn::VkMat> d_gpu(top_blob_count);
             if (op->support_inplace)
             {
@@ -1789,6 +1801,15 @@ int test_layer_gpu(int typeindex, const ncnn::ParamDict& pd, const std::vector<n
 
             if (ax_gpu.elempack != a_gpu.elempack)
                 to_test_any_packing = true;
+
+            // ax_gpu may alias a_gpu via a metadata-only packing repack (e.g. dims1 pack4->pack1);
+            // clone before the first inplace forward so both passes read unmodified input (mirrors CPU test)
+            if (to_test_any_packing && op->support_inplace)
+            {
+                ncnn::VkMat ax_copy;
+                cmd.record_clone(ax_gpu, ax_copy, opt);
+                ax_gpu = ax_copy;
+            }
 
             ncnn::VkMat d_gpu;
             if (op->support_inplace)

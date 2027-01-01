@@ -1,0 +1,88 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int axis = 0;
+
+#define shape_constant_id_offset 1
+layout(constant_id = shape_constant_id_offset + 0) const int dims = 0;
+layout(constant_id = shape_constant_id_offset + 1) const int w = 0;
+layout(constant_id = shape_constant_id_offset + 2) const int h = 0;
+layout(constant_id = shape_constant_id_offset + 3) const int d = 0;
+layout(constant_id = shape_constant_id_offset + 4) const int c = 0;
+layout(constant_id = shape_constant_id_offset + 5) const int cstep = 0;
+
+layout(constant_id = shape_constant_id_offset + 6) const int outdims = 0;
+layout(constant_id = shape_constant_id_offset + 7) const int outw = 0;
+layout(constant_id = shape_constant_id_offset + 8) const int outh = 0;
+layout(constant_id = shape_constant_id_offset + 9) const int outd = 0;
+layout(constant_id = shape_constant_id_offset + 10) const int outc = 0;
+layout(constant_id = shape_constant_id_offset + 11) const int outcstep = 0;
+
+layout(binding = 0) readonly buffer bottom_blob { sfpvec4 bottom_blob_data[]; };
+layout(binding = 1) writeonly buffer top_blob { sfp top_blob_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int dims;
+    int w;
+    int h;
+    int d;
+    int c;
+    int cstep;
+
+    int outdims;
+    int outw;
+    int outh;
+    int outd;
+    int outc;
+    int outcstep;
+
+    int offset;
+} p;
+
+void main()
+{
+    int gx = int(gl_GlobalInvocationID.x);
+    int gy = int(gl_GlobalInvocationID.y);
+    int gz = int(gl_GlobalInvocationID.z);
+
+    if (gx >= psc(outw) || gy >= psc(outh) * psc(outd) || gz >= psc(outc))
+        return;
+
+    // Used for positive_axis == 0 slices: output is pack1 (scalar coords) and input is
+    // pack4. p.offset is the scalar offset along the packed input axis.
+    int elem_offset;
+    int lane;
+
+    if (psc(dims) == 1)
+    {
+        int s_axis = gx + p.offset;
+        elem_offset = s_axis / 4;
+        lane = s_axis - (s_axis / 4) * 4;
+    }
+    else if (psc(dims) == 2)
+    {
+        int s_axis = gy + p.offset;
+        elem_offset = (s_axis / 4) * psc(w) + gx;
+        lane = s_axis - (s_axis / 4) * 4;
+    }
+    else
+    {
+        int s_axis = gz + p.offset;
+        elem_offset = (s_axis / 4) * psc(cstep) + gy * psc(w) + gx;
+        lane = s_axis - (s_axis / 4) * 4;
+    }
+
+    afpvec4 v = afpvec4(buffer_ld4(bottom_blob_data, elem_offset));
+    afp val = lane == 0 ? v.x : (lane == 1 ? v.y : (lane == 2 ? v.z : v.w));
+
+    int gi;
+    if (psc(dims) == 1)
+        gi = gx;
+    else
+        gi = gz * psc(outcstep) + gy * psc(outw) + gx;
+
+    buffer_st1(top_blob_data, gi, val);
+}

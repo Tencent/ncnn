@@ -17,73 +17,58 @@ Packing_vulkan::Packing_vulkan()
     pipeline_packing_pack4to1 = 0;
 }
 
+int Packing_vulkan::load_param(const ParamDict& pd)
+{
+    int ret = Packing::load_param(pd);
+
+    // Vulkan packing shaders only implement pack1 and pack4 layouts.
+    // Any other output packing falls back to the CPU Packing layer through Layer_final.
+    if (out_elempack != 1 && out_elempack != 4)
+        support_vulkan = false;
+
+    return ret;
+}
+
 int Packing_vulkan::create_pipeline(const Option& opt)
 {
+    const bool use_packing_dynamic = resolve_vulkan_variant_mode(opt.use_vulkan_dynamic_packing, "NCNN_VULKAN_ENABLE_PACKING_DYNAMIC", "NCNN_VULKAN_DISABLE_PACKING_DYNAMIC");
+
     const Mat& shape = bottom_shapes.empty() ? Mat() : bottom_shapes[0];
     const Mat& out_shape = top_shapes.empty() ? Mat() : top_shapes[0];
-
     const int dims = shape.dims;
 
-    const int local_size_x = std::max(16, (int)vkdev->info.subgroup_size());
-
-    bool use_int8_shader = cast_type_from == 4 || cast_type_to == 4;
-
+    // Shape-derived n/c/stride values are passed via push constants; when static specs
+    // are enabled below, set them to the exact push-constant values for each layout so
+    // psc() stays consistent with the unconditional pipelines.
     std::vector<vk_specialization_type> specializations(2 + 3);
     specializations[0].i = cast_type_from;
     specializations[1].i = cast_type_to;
+    specializations[2].u32 = 0;
+    specializations[3].u32 = 0;
+    specializations[4].u32 = 0;
 
-    if (shape.dims == 0 || shape.elempack == out_elempack)
+    const int local_size_x = std::max(16, (int)vkdev->info.subgroup_size());
+    const bool use_int8_shader = cast_type_from == 4 || cast_type_to == 4;
+
+    // Create all three layouts unconditionally so runtime packs never depend on shape hints.
+    if (!use_packing_dynamic && dims != 0 && out_shape.dims != 0 && shape.elempack == out_elempack && out_shape.elempack == out_elempack)
     {
-        size_t n = 0;
-        size_t c = 0;
-        size_t stride = 0;
-        if (cast_type_from == 1)
-        {
-            if (dims == 1 || dims == 2)
-            {
-                n = shape.cstep;
-                c = 1;
-                stride = out_shape.cstep;
-            }
-            if (dims == 3 || dims == 4)
-            {
-                n = shape.cstep;
-                c = shape.c;
-                stride = out_shape.cstep;
-            }
-        }
-        else // if (cast_type_to == 1)
-        {
-            if (dims == 1 || dims == 2)
-            {
-                n = out_shape.cstep;
-                c = 1;
-                stride = shape.cstep;
-            }
-            if (dims == 3 || dims == 4)
-            {
-                n = out_shape.cstep;
-                c = out_shape.c;
-                stride = shape.cstep;
-            }
-        }
-
-        specializations[2 + 0].u32 = n / 4;
-        specializations[2 + 1].u32 = c;
-        specializations[2 + 2].u32 = stride / 4;
-
-        pipeline_packing = new Pipeline(vkdev);
-        pipeline_packing->set_optimal_local_size_xyz(local_size_x, 1, 1);
-        if (use_int8_shader)
-        {
-            pipeline_packing->create(LayerShaderType::packing_int8, opt, specializations);
-        }
-        else
-        {
-            pipeline_packing->create(LayerShaderType::packing, opt, specializations);
-        }
+        const size_t bottom_stride = shape.cstep * shape.elempack;
+        const size_t top_stride = out_shape.cstep * out_shape.elempack;
+        const size_t n = std::min(bottom_stride, top_stride);
+        specializations[2].u32 = (uint32_t)(n / 4);
+        specializations[3].u32 = (uint32_t)((dims == 1 || dims == 2) ? 1 : shape.c);
+        specializations[4].u32 = (uint32_t)(bottom_stride / 4);
     }
-    if (shape.dims == 0 || shape.elempack < out_elempack)
+
+    pipeline_packing = new Pipeline(vkdev);
+    pipeline_packing->set_optimal_local_size_xyz(local_size_x, 1, 1);
+    pipeline_packing->create(use_int8_shader ? LayerShaderType::packing_int8 : LayerShaderType::packing, opt, specializations);
+
+    specializations[2].u32 = 0;
+    specializations[3].u32 = 0;
+    specializations[4].u32 = 0;
+    if (!use_packing_dynamic && dims != 0 && out_shape.dims != 0 && shape.elempack == 1 && out_elempack == 4 && out_shape.elempack == 4)
     {
         size_t n = 0;
         size_t c = 0;
@@ -106,27 +91,19 @@ int Packing_vulkan::create_pipeline(const Option& opt)
             c = out_shape.c;
             stride = shape.cstep;
         }
-
-        if (shape.dims == 0 || (shape.elempack == 1 && out_elempack == 4))
-        {
-            // pack1to4
-            specializations[2 + 0].u32 = n;
-            specializations[2 + 1].u32 = c / 4;
-            specializations[2 + 2].u32 = stride;
-
-            pipeline_packing_pack1to4 = new Pipeline(vkdev);
-            pipeline_packing_pack1to4->set_optimal_local_size_xyz(local_size_x, 1, 1);
-            if (use_int8_shader)
-            {
-                pipeline_packing_pack1to4->create(LayerShaderType::packing_pack1to4_int8, opt, specializations);
-            }
-            else
-            {
-                pipeline_packing_pack1to4->create(LayerShaderType::packing_pack1to4, opt, specializations);
-            }
-        }
+        specializations[2].u32 = (uint32_t)n;
+        specializations[3].u32 = (uint32_t)c;
+        specializations[4].u32 = (uint32_t)stride;
     }
-    if (shape.dims == 0 || shape.elempack > out_elempack)
+
+    pipeline_packing_pack1to4 = new Pipeline(vkdev);
+    pipeline_packing_pack1to4->set_optimal_local_size_xyz(local_size_x, 1, 1);
+    pipeline_packing_pack1to4->create(use_int8_shader ? LayerShaderType::packing_pack1to4_int8 : LayerShaderType::packing_pack1to4, opt, specializations);
+
+    specializations[2].u32 = 0;
+    specializations[3].u32 = 0;
+    specializations[4].u32 = 0;
+    if (!use_packing_dynamic && dims != 0 && out_shape.dims != 0 && shape.elempack == 4 && out_elempack == 1 && out_shape.elempack == 1)
     {
         size_t n = 0;
         size_t c = 0;
@@ -149,26 +126,14 @@ int Packing_vulkan::create_pipeline(const Option& opt)
             c = shape.c;
             stride = out_shape.cstep;
         }
-
-        if (shape.dims == 0 || (shape.elempack == 4 && out_elempack == 1))
-        {
-            // pack4to1
-            specializations[2 + 0].u32 = n;
-            specializations[2 + 1].u32 = c / 4;
-            specializations[2 + 2].u32 = stride;
-
-            pipeline_packing_pack4to1 = new Pipeline(vkdev);
-            pipeline_packing_pack4to1->set_optimal_local_size_xyz(local_size_x, 1, 1);
-            if (use_int8_shader)
-            {
-                pipeline_packing_pack4to1->create(LayerShaderType::packing_pack4to1_int8, opt, specializations);
-            }
-            else
-            {
-                pipeline_packing_pack4to1->create(LayerShaderType::packing_pack4to1, opt, specializations);
-            }
-        }
+        specializations[2].u32 = (uint32_t)n;
+        specializations[3].u32 = (uint32_t)c;
+        specializations[4].u32 = (uint32_t)stride;
     }
+
+    pipeline_packing_pack4to1 = new Pipeline(vkdev);
+    pipeline_packing_pack4to1->set_optimal_local_size_xyz(local_size_x, 1, 1);
+    pipeline_packing_pack4to1->create(use_int8_shader ? LayerShaderType::packing_pack4to1_int8 : LayerShaderType::packing_pack4to1, opt, specializations);
 
     return 0;
 }
@@ -192,6 +157,11 @@ int Packing_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompute
     const int elempack = bottom_blob.elempack;
     const int B = bottom_blob.n;
     // NCNN_LOGE("Packing_vulkan b2b %d %d   %d %d  n=%d", elempack, out_elempack, cast_type_from, cast_type_to, B);
+
+    // Defensive guard only; unsupported output packings are rejected in load_param so
+    // Layer_final selects the CPU Packing layer instead of reaching forward here.
+    if ((elempack != 1 && elempack != 4) || (out_elempack != 1 && out_elempack != 4))
+        return -1;
 
     if (elempack == out_elempack && cast_type_from == cast_type_to && bottom_blob.allocator == opt.blob_vkallocator)
     {
@@ -325,44 +295,30 @@ int Packing_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompute
 
         if (elempack == out_elempack)
         {
+            // Decouple the valid element count from independent source and destination
+            // row strides so non-compact cstep buffers never misalign rows.
             size_t n = 0;
             size_t c = 0;
             size_t stride = 0;
-            if (cast_type_from == 1)
-            {
-                if (dims == 1 || dims == 2)
-                {
-                    n = bottom_b.cstep * elempack;
-                    c = 1;
-                    stride = top_b.cstep * out_elempack;
-                }
-                if (dims == 3 || dims == 4)
-                {
-                    n = bottom_b.cstep * elempack;
-                    c = bottom_b.c;
-                    stride = top_b.cstep * out_elempack;
-                }
-            }
-            else // if (cast_type_to == 1)
-            {
-                if (dims == 1 || dims == 2)
-                {
-                    n = top_b.cstep * out_elempack;
-                    c = 1;
-                    stride = bottom_b.cstep * elempack;
-                }
-                if (dims == 3 || dims == 4)
-                {
-                    n = top_b.cstep * out_elempack;
-                    c = top_b.c;
-                    stride = bottom_b.cstep * elempack;
-                }
-            }
+            size_t outstride = 0;
 
-            std::vector<vk_constant_type> constants(3);
+            if (dims == 1 || dims == 2)
+                c = 1;
+            if (dims == 3 || dims == 4)
+                c = bottom_b.c;
+
+            const size_t bottom_stride = bottom_b.cstep * elempack;
+            const size_t top_stride = top_b.cstep * out_elempack;
+
+            n = std::min(bottom_stride, top_stride);
+            stride = bottom_stride;
+            outstride = top_stride;
+
+            std::vector<vk_constant_type> constants(4);
             constants[0].u32 = n / 4;
             constants[1].u32 = c;
             constants[2].u32 = stride / 4;
+            constants[3].u32 = outstride / 4;
 
             VkMat dispatcher;
             dispatcher.w = n / 4;

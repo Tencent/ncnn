@@ -48,8 +48,17 @@ layout(push_constant) uniform parameter
     int outc;
     int outcstep;
 
-    int wtailpad;
-    int htailpad;
+    int eff_pad_left;
+    int eff_pad_top;
+    int pad_left;
+    int pad_top;
+    int valid_end_x;
+    int valid_end_y;
+
+    int kernel_w;
+    int kernel_h;
+    int stride_w;
+    int stride_h;
 } p;
 
 void main()
@@ -58,88 +67,139 @@ void main()
     int gy = int(gl_GlobalInvocationID.y);
     int gz = int(gl_GlobalInvocationID.z);
 
-    if (gx >= psc(outw) || gy >= psc(outh) || gz >= psc(outc))
+    if (gx >= p.outw || gy >= p.outh || gz >= p.outc)
         return;
 
-    afp res;
+    const int in_w = p.w;
+    const int in_h = p.h;
+    const int kw = psc(kernel_w);
+    const int kh = psc(kernel_h);
+    const int sw = psc(stride_w);
+    const int sh = psc(stride_h);
+
+    const int x0 = gx * sw - p.eff_pad_left;
+    const int y0 = gy * sh - p.eff_pad_top;
+    const int gi = gz * p.outcstep + gy * p.outw + gx;
+    const int c_base = gz * p.cstep;
+
+    const bool interior = (x0 >= 0 && y0 >= 0 && x0 + kw <= in_w && y0 + kh <= in_h);
+    const bool standard_bounds = (p.pad_left == p.eff_pad_left && p.pad_top == p.eff_pad_top
+                                  && p.valid_end_x == in_w + p.eff_pad_left && p.valid_end_y == in_h + p.eff_pad_top);
 
     if (pooling_type == 0)
     {
-        res = afp(-FLT_MAX);
-
-        int v_offset = gz * psc(cstep) + gy * stride_h * psc(w) + gx * stride_w;
-
-        for (int y = 0; y < kernel_h; y++)
+        afp res = afp(-FLT_MAX);
+        if (interior)
         {
-            for (int x = 0; x < kernel_w; x++)
+            int v_offset = c_base + y0 * in_w + x0;
+            for (int y = 0; y < kh; y++)
             {
-                afp v = buffer_ld1(bottom_blob_data, v_offset + x);
-                res = max(res, v);
-            }
-
-            v_offset += psc(w);
-        }
-    }
-    if (pooling_type == 1 && avgpool_count_include_pad == 0)
-    {
-        res = afp(0.f);
-        int area = 0;
-
-        int sx = gx * stride_w;
-        int sy = gy * stride_h;
-
-        int v_offset = gz * psc(cstep) + sy * psc(w) + sx;
-
-        for (int y = 0; y < kernel_h; y++)
-        {
-            if (sy + y < pad_top)
-            {
-                v_offset += psc(w);
-                continue;
-            }
-
-            if (sy + y >= psc(h) - pad_bottom - p.htailpad)
-                break;
-
-            for (int x = 0; x < kernel_w; x++)
-            {
-                if (sx + x < pad_left)
+                for (int x = 0; x < kw; x++)
                 {
-                    continue;
+                    afp v = buffer_ld1(bottom_blob_data, v_offset + x);
+                    res = max(res, v);
                 }
-
-                if (sx + x >= psc(w) - pad_right - p.wtailpad)
-                    break;
-
-                res += buffer_ld1(bottom_blob_data, v_offset + x);
-                area += 1;
+                v_offset += in_w;
             }
-
-            v_offset += psc(w);
         }
-
-        res /= afp(area);
-    }
-    if (pooling_type == 1 && avgpool_count_include_pad == 1)
-    {
-        res = afp(0.f);
-
-        int v_offset = gz * psc(cstep) + gy * stride_h * psc(w) + gx * stride_w;
-
-        for (int y = 0; y < kernel_h; y++)
+        else
         {
-            for (int x = 0; x < kernel_w; x++)
+            for (int y = 0; y < kh; y++)
             {
-                res += buffer_ld1(bottom_blob_data, v_offset + x);
+                int iy = y0 + y;
+                if (iy < 0 || iy >= in_h) continue;
+                int row_off = c_base + iy * in_w;
+                for (int x = 0; x < kw; x++)
+                {
+                    int ix = x0 + x;
+                    if (ix < 0 || ix >= in_w) continue;
+                    afp v = buffer_ld1(bottom_blob_data, row_off + ix);
+                    res = max(res, v);
+                }
             }
-
-            v_offset += psc(w);
         }
-
-        res /= afp(kernel_w * kernel_h);
+        buffer_st1(top_blob_data, gi, res);
+        return;
     }
 
-    const int gi = gz * psc(outcstep) + gy * psc(outw) + gx;
+    if (avgpool_count_include_pad == 1)
+    {
+        float sum = 0.f;
+        if (interior)
+        {
+            int v_offset = c_base + y0 * in_w + x0;
+            for (int y = 0; y < kh; y++)
+            {
+                for (int x = 0; x < kw; x++)
+                {
+                    afp v = buffer_ld1(bottom_blob_data, v_offset + x);
+                    sum += float(v);
+                }
+                v_offset += in_w;
+            }
+        }
+        else
+        {
+            for (int y = 0; y < kh; y++)
+            {
+                int iy = y0 + y;
+                if (iy < 0 || iy >= in_h) continue;
+                int row_off = c_base + iy * in_w;
+                for (int x = 0; x < kw; x++)
+                {
+                    int ix = x0 + x;
+                    if (ix < 0 || ix >= in_w) continue;
+                    afp v = buffer_ld1(bottom_blob_data, row_off + ix);
+                    sum += float(v);
+                }
+            }
+        }
+        buffer_st1(top_blob_data, gi, afp(sum / float(kw * kh)));
+        return;
+    }
 
-    buffer_st1(top_blob_data, gi, res);
+    // avgpool_count_include_pad == 0
+    {
+        float sum = 0.f;
+        int area = 0;
+        if (standard_bounds)
+        {
+            for (int y = 0; y < kh; y++)
+            {
+                int iy = y0 + y;
+                if (iy < 0 || iy >= in_h) continue;
+                int row_off = c_base + iy * in_w;
+                for (int x = 0; x < kw; x++)
+                {
+                    int ix = x0 + x;
+                    if (ix < 0 || ix >= in_w) continue;
+                    afp v = buffer_ld1(bottom_blob_data, row_off + ix);
+                    sum += float(v);
+                    area += 1;
+                }
+            }
+        }
+        else
+        {
+            for (int y = 0; y < kh; y++)
+            {
+                int sy = gy * sh + y;
+                int iy = sy - p.eff_pad_top;
+                bool y_ok = (sy >= p.pad_top && sy < p.valid_end_y);
+                for (int x = 0; x < kw; x++)
+                {
+                    int sx = gx * sw + x;
+                    if (!y_ok || sx < p.pad_left || sx >= p.valid_end_x) continue;
+                    area += 1;
+                    int ix = sx - p.eff_pad_left;
+                    if (ix >= 0 && ix < in_w && iy >= 0 && iy < in_h)
+                    {
+                        afp v = buffer_ld1(bottom_blob_data, c_base + iy * in_w + ix);
+                        sum += float(v);
+                    }
+                }
+            }
+        }
+        buffer_st1(top_blob_data, gi, afp(area > 0 ? sum / float(area) : 0.f));
+    }
 }

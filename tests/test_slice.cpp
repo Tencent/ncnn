@@ -270,7 +270,13 @@ static int test_slice_4()
     ncnn::Mat a = RandomMat(31, 28);
     ncnn::Mat b = RandomMat(1, 21, 36);
 
-    return test_slice(a, IntArray(4, -233), 0) || test_slice(b, IntArray(12, -233), 0);
+    return 0
+           || test_slice(a, IntArray(4, -233), 0)
+           || test_slice(b, IntArray(12, -233), 0)
+           // pack4 input sliced into pack1 outputs with non-multiple-of-4 extents
+           || test_slice(RandomMat(5, 8), IntArray(3, 5), 0)
+           || test_slice(RandomMat(7, 12), IntArray(3, 4, 5), 0)
+           || test_slice(RandomMat(8), IntArray(3, 5), 0);
 }
 
 #if NCNN_ARM86SVE && NCNN_STRING

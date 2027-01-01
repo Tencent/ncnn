@@ -1,0 +1,65 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(binding = 0) readonly buffer bottom_blob { sint8 bottom_blob_data[]; };
+layout(binding = 1) writeonly buffer top_blob { sint8 top_blob_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int outdims;
+    int outw;
+    int outh;
+    int outd;
+    int outc;
+    int outcstep;
+    int in_inner;
+    int incstep;
+} p;
+
+void main()
+{
+    const int gx = int(gl_GlobalInvocationID.x);
+    const int gy = int(gl_GlobalInvocationID.y);
+    const int gz = int(gl_GlobalInvocationID.z);
+
+    if (gx >= p.outw || gy >= p.outh * p.outd || gz >= p.outc)
+        return;
+
+    int yd = 0;
+    int yh = gy;
+    if (p.outdims == 4)
+    {
+        yd = gy / p.outh;
+        yh = gy % p.outh;
+    }
+
+    int l = 0;
+    int oi = 0;
+    if (p.outdims == 1)
+    {
+        l = gx;
+        oi = gx;
+    }
+    else if (p.outdims == 2)
+    {
+        l = yh * p.outw + gx;
+        oi = yh * p.outw + gx;
+    }
+    else if (p.outdims == 3)
+    {
+        l = (gz * p.outh + yh) * p.outw + gx;
+        oi = gz * p.outcstep + yh * p.outw + gx;
+    }
+    else
+    {
+        l = ((gz * p.outd + yd) * p.outh + yh) * p.outw + gx;
+        oi = gz * p.outcstep + (yd * p.outh + yh) * p.outw + gx;
+    }
+
+    const int ii = (l / p.in_inner) * p.incstep + (l % p.in_inner);
+
+    int v = i8buffer_ld1(bottom_blob_data, ii);
+    i8buffer_st1(top_blob_data, oi, v);
+}

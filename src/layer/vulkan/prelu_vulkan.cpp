@@ -32,7 +32,7 @@ int PReLU_vulkan::create_pipeline(const Option& opt)
     int elempack = shape.elempack;
     if (elempack == 0) elempack = num_slope % 4 == 0 ? 4 : 1;
 
-    Mat local_size_xyz(4, 4, std::min(4, num_slope / elempack), (void*)0);
+    Mat local_size_xyz(4, 4, std::max(1, std::min(4, num_slope / elempack)), (void*)0);
     if (shape.dims == 1)
     {
         local_size_xyz.w = std::min(64, shape.w);
@@ -59,20 +59,14 @@ int PReLU_vulkan::create_pipeline(const Option& opt)
     }
 
     // pack1
-    if (num_slope == 1 || elempack == 1)
-    {
-        pipeline_prelu = new Pipeline(vkdev);
-        pipeline_prelu->set_optimal_local_size_xyz(local_size_xyz);
-        pipeline_prelu->create(LayerShaderType::prelu, opt, specializations);
-    }
+    pipeline_prelu = new Pipeline(vkdev);
+    pipeline_prelu->set_optimal_local_size_xyz(local_size_xyz);
+    pipeline_prelu->create(LayerShaderType::prelu, opt, specializations);
 
     // pack4
-    if (num_slope == 1 || elempack == 4)
-    {
-        pipeline_prelu_pack4 = new Pipeline(vkdev);
-        pipeline_prelu_pack4->set_optimal_local_size_xyz(local_size_xyz);
-        pipeline_prelu_pack4->create(LayerShaderType::prelu_pack4, opt, specializations);
-    }
+    pipeline_prelu_pack4 = new Pipeline(vkdev);
+    pipeline_prelu_pack4->set_optimal_local_size_xyz(local_size_xyz);
+    pipeline_prelu_pack4->create(LayerShaderType::prelu_pack4, opt, specializations);
 
     return 0;
 }

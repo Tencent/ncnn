@@ -40,12 +40,20 @@ layout(push_constant) uniform parameter
 
 void main()
 {
-    int gx = int(gl_GlobalInvocationID.x);
-    int gy = int(gl_GlobalInvocationID.y);
-    int gz = int(gl_GlobalInvocationID.z);
-
-    if (gx >= psc(outw) || gy >= psc(outh) || gz >= psc(outc))
+    // Linear dispatch across all (z, y, x) output packs keeps all lanes active even
+    // when outw/outh is 1. Shape specs are zero so psc reads push constants.
+    const uint out_w = uint(psc(outw));
+    const uint out_h = uint(psc(outh));
+    const uint plane_out = out_w * out_h;
+    const uint idx = gl_GlobalInvocationID.x;
+    if (idx >= plane_out * uint(psc(outc)))
         return;
+
+    const uint z_lin = idx / plane_out;
+    const uint rem = idx - z_lin * plane_out;
+    int gz = int(z_lin);
+    int gy = int(rem / out_w);
+    int gx = int(rem - uint(gy) * out_w);
 
     afp res;
 

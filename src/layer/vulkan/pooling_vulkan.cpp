@@ -32,266 +32,171 @@ Pooling_vulkan::Pooling_vulkan()
 
 int Pooling_vulkan::create_pipeline(const Option& opt)
 {
+    const bool use_pooling_direct = resolve_vulkan_variant_mode(opt.use_vulkan_fused_ops, "NCNN_VULKAN_ENABLE_POOLING_DIRECT", "NCNN_VULKAN_DISABLE_POOLING_DIRECT");
+    const bool use_pooling_dynamic = resolve_vulkan_variant_mode(opt.use_vulkan_dynamic_packing, "NCNN_VULKAN_ENABLE_PACKING_DYNAMIC", "NCNN_VULKAN_DISABLE_PACKING_DYNAMIC");
+
     const Mat& shape = bottom_shapes.empty() ? Mat() : bottom_shapes[0];
     const Mat& out_shape = top_shapes.empty() ? Mat() : top_shapes[0];
 
-    // the shape after padding
-    Mat shape_bordered;
-    if (shape.dims != 0)
+    // Child Padding is never needed: global/adaptive pool never use it and non-global
+    // pooling fuses constant border handling directly into its kernels.
+    if (global_pooling)
     {
-        if (pad_mode == 0)
+        std::vector<vk_specialization_type> specializations(6, vk_specialization_type());
+        for (int i = 0; i < 6; i++) specializations[i].i = 0;
+        if (!use_pooling_dynamic && shape.dims != 0)
         {
-            int wtail = (shape.w + pad_left + pad_right - kernel_w) % stride_w;
-            int htail = (shape.h + pad_top + pad_bottom - kernel_h) % stride_h;
-
-            int wtailpad = 0;
-            int htailpad = 0;
-            if (wtail != 0)
-                wtailpad = stride_w - wtail;
-            if (htail != 0)
-                htailpad = stride_h - htail;
-
-            shape_bordered = Mat(shape.w + pad_left + pad_right + wtailpad, shape.h + pad_top + pad_bottom + htailpad, shape.c, (void*)0, shape.elemsize, shape.elempack);
+            specializations[0].i = shape.w;
+            specializations[1].i = shape.h;
+            specializations[2].i = shape.c;
+            specializations[3].i = shape.cstep;
         }
-        else if (pad_mode == 1)
+
+        Mat local_size_xyz(64, 1, 1, (void*)0);
+
+        int layer_shader_type_max = pooling_type == 0 ? LayerShaderType::pooling_global_reduce_max_first : LayerShaderType::pooling_global_reduce_sum_first;
+        pipeline_pooling_global_reduce_first = new Pipeline(vkdev);
+        pipeline_pooling_global_reduce_first->set_optimal_local_size_xyz(local_size_xyz);
+        pipeline_pooling_global_reduce_first->create(layer_shader_type_max, opt, specializations);
+
+        int layer_shader_type_max_p4 = pooling_type == 0 ? LayerShaderType::pooling_global_reduce_max_first_pack4 : LayerShaderType::pooling_global_reduce_sum_first_pack4;
+        pipeline_pooling_global_reduce_first_pack4 = new Pipeline(vkdev);
+        pipeline_pooling_global_reduce_first_pack4->set_optimal_local_size_xyz(local_size_xyz);
+        pipeline_pooling_global_reduce_first_pack4->create(layer_shader_type_max_p4, opt, specializations);
+
+        std::vector<vk_specialization_type> more_specializations(5, vk_specialization_type());
+        for (int i = 0; i < 5; i++) more_specializations[i].i = 0;
+        if (!use_pooling_dynamic && shape.dims != 0)
         {
-            shape_bordered = Mat(shape.w + pad_left + pad_right, shape.h + pad_top + pad_bottom, shape.c, (void*)0, shape.elemsize, shape.elempack);
+            more_specializations[1].i = shape.c;
         }
-        else if (pad_mode == 2 || pad_mode == 3)
+
+        int more_max = pooling_type == 0 ? LayerShaderType::pooling_global_reduce_max : LayerShaderType::pooling_global_reduce_sum;
+        pipeline_pooling_global_reduce = new Pipeline(vkdev);
+        pipeline_pooling_global_reduce->set_optimal_local_size_xyz(local_size_xyz);
+        pipeline_pooling_global_reduce->create(more_max, opt, more_specializations);
+
+        int more_max_p4 = pooling_type == 0 ? LayerShaderType::pooling_global_reduce_max_pack4 : LayerShaderType::pooling_global_reduce_sum_pack4;
+        pipeline_pooling_global_reduce_pack4 = new Pipeline(vkdev);
+        pipeline_pooling_global_reduce_pack4->set_optimal_local_size_xyz(local_size_xyz);
+        pipeline_pooling_global_reduce_pack4->create(more_max_p4, opt, more_specializations);
+
+        std::vector<vk_specialization_type> last_specializations(3, vk_specialization_type());
+        for (int i = 0; i < 3; i++) last_specializations[i].i = 0;
+        if (!use_pooling_dynamic && shape.dims != 0)
         {
-            int wpad = kernel_w + (shape.w - 1) / stride_w * stride_w - shape.w;
-            int hpad = kernel_h + (shape.h - 1) / stride_h * stride_h - shape.h;
-            if (wpad > 0 || hpad > 0)
-            {
-                shape_bordered = Mat(shape.w + wpad, shape.h + hpad, shape.c, (void*)0, shape.elemsize, shape.elempack);
-            }
+            last_specializations[1].i = shape.c;
+        }
+
+        Mat last_local_size(1, 1, 64, (void*)0);
+        int last_max = pooling_type == 0 ? LayerShaderType::pooling_global_reduce_max_last : LayerShaderType::pooling_global_reduce_sum_last;
+        pipeline_pooling_global_reduce_last = new Pipeline(vkdev);
+        pipeline_pooling_global_reduce_last->set_optimal_local_size_xyz(last_local_size);
+        pipeline_pooling_global_reduce_last->create(last_max, opt, last_specializations);
+
+        int last_max_p4 = pooling_type == 0 ? LayerShaderType::pooling_global_reduce_max_last_pack4 : LayerShaderType::pooling_global_reduce_sum_last_pack4;
+        pipeline_pooling_global_reduce_last_pack4 = new Pipeline(vkdev);
+        pipeline_pooling_global_reduce_last_pack4->set_optimal_local_size_xyz(last_local_size);
+        pipeline_pooling_global_reduce_last_pack4->create(last_max_p4, opt, last_specializations);
+
+        // One-workgroup-per-channel direct global pool for common channel/spatial sizes
+        // Shader uses fixed 256-thread shared-memory tree reduction, so require device support.
+        if (use_pooling_direct && vkdev->info.max_workgroup_invocations() >= 256 && vkdev->info.max_workgroup_size_x() >= 256)
+        {
+            std::vector<vk_specialization_type> no_specs;
+            Mat direct_ls(256, 1, 1, (void*)0);
+
+            pipeline_pooling_global_direct.reset(new Pipeline(vkdev));
+            pipeline_pooling_global_direct->set_local_size_xyz(256, 1, 1);
+            if (pipeline_pooling_global_direct->create(LayerShaderType::pooling_global_direct, opt, no_specs) != 0)
+                pipeline_pooling_global_direct.reset();
+
+            pipeline_pooling_global_direct_pack4.reset(new Pipeline(vkdev));
+            pipeline_pooling_global_direct_pack4->set_local_size_xyz(256, 1, 1);
+            if (pipeline_pooling_global_direct_pack4->create(LayerShaderType::pooling_global_direct_pack4, opt, no_specs) != 0)
+                pipeline_pooling_global_direct_pack4.reset();
         }
         else
         {
-            shape_bordered = shape;
-        }
-    }
-
-    {
-        padding = ncnn::create_layer_vulkan(ncnn::LayerType::Padding);
-        padding->vkdev = vkdev;
-
-        padding->bottom_shapes.resize(1);
-        padding->bottom_shapes[0] = shape;
-        padding->top_shapes.resize(1);
-        padding->top_shapes[0] = shape_bordered;
-
-        ncnn::ParamDict pd;
-        pd.set(0, pad_top);
-        pd.set(1, pad_bottom);
-        pd.set(2, pad_left);
-        pd.set(3, pad_right);
-        pd.set(4, 0);
-
-        if (pooling_type == PoolMethod_MAX)
-        {
-            // FLT_MAX becomes NaN during fp16 conversion in shader with swiftshader
-            // use a proper fp16-representable max as workaround   --- nihui
-            if (opt.use_fp16_packed || opt.use_fp16_storage || opt.use_fp16_arithmetic)
-                pd.set(5, -65000.f);
-            else
-                pd.set(5, -FLT_MAX);
-        }
-        else if (pooling_type == PoolMethod_AVE)
-        {
-            pd.set(5, 0.f);
-        }
-
-        padding->load_param(pd);
-
-        padding->create_pipeline(opt);
-    }
-
-    if (global_pooling)
-    {
-        // reduce first
-        {
-            std::vector<vk_specialization_type> specializations(6);
-            specializations[0].i = shape_bordered.w;
-            specializations[1].i = shape_bordered.h;
-            specializations[2].i = shape_bordered.c;
-            specializations[3].i = shape_bordered.cstep;
-            specializations[4].i = 0;
-            specializations[5].i = 0;
-
-            Mat local_size_xyz(64, 1, 1, (void*)0);
-
-            // pack1
-            if (shape.dims == 0 || shape.elempack == 1)
-            {
-                int layer_shader_type = pooling_type == 0 ? LayerShaderType::pooling_global_reduce_max_first : LayerShaderType::pooling_global_reduce_sum_first;
-
-                pipeline_pooling_global_reduce_first = new Pipeline(vkdev);
-                pipeline_pooling_global_reduce_first->set_optimal_local_size_xyz(local_size_xyz);
-                pipeline_pooling_global_reduce_first->create(layer_shader_type, opt, specializations);
-            }
-
-            // pack4
-            if (shape.dims == 0 || shape.elempack == 4)
-            {
-                int layer_shader_type = pooling_type == 0 ? LayerShaderType::pooling_global_reduce_max_first_pack4 : LayerShaderType::pooling_global_reduce_sum_first_pack4;
-
-                pipeline_pooling_global_reduce_first_pack4 = new Pipeline(vkdev);
-                pipeline_pooling_global_reduce_first_pack4->set_optimal_local_size_xyz(local_size_xyz);
-                pipeline_pooling_global_reduce_first_pack4->create(layer_shader_type, opt, specializations);
-            }
-        }
-
-        // reduce more
-        {
-            std::vector<vk_specialization_type> specializations(5);
-            specializations[0].i = 0;
-            specializations[1].i = shape_bordered.c;
-            specializations[2].i = 0;
-            specializations[3].i = 0;
-            specializations[4].i = 0;
-
-            Mat local_size_xyz(64, 1, 1, (void*)0);
-
-            // pack1
-            if (shape.dims == 0 || shape.elempack == 1)
-            {
-                int layer_shader_type = pooling_type == 0 ? LayerShaderType::pooling_global_reduce_max : LayerShaderType::pooling_global_reduce_sum;
-
-                pipeline_pooling_global_reduce = new Pipeline(vkdev);
-                pipeline_pooling_global_reduce->set_optimal_local_size_xyz(local_size_xyz);
-                pipeline_pooling_global_reduce->create(layer_shader_type, opt, specializations);
-            }
-
-            // pack4
-            if (shape.dims == 0 || shape.elempack == 4)
-            {
-                int layer_shader_type = pooling_type == 0 ? LayerShaderType::pooling_global_reduce_max_pack4 : LayerShaderType::pooling_global_reduce_sum_pack4;
-
-                pipeline_pooling_global_reduce_pack4 = new Pipeline(vkdev);
-                pipeline_pooling_global_reduce_pack4->set_optimal_local_size_xyz(local_size_xyz);
-                pipeline_pooling_global_reduce_pack4->create(layer_shader_type, opt, specializations);
-            }
-        }
-
-        // reduce last
-        {
-            std::vector<vk_specialization_type> specializations(3);
-            specializations[0].i = 0;
-            specializations[1].i = shape_bordered.c;
-            specializations[2].i = 0;
-
-            Mat local_size_xyz(1, 1, 64, (void*)0);
-
-            // pack1
-            if (shape.dims == 0 || shape.elempack == 1)
-            {
-                int layer_shader_type = pooling_type == 0 ? LayerShaderType::pooling_global_reduce_max_last : LayerShaderType::pooling_global_reduce_sum_last;
-
-                pipeline_pooling_global_reduce_last = new Pipeline(vkdev);
-                pipeline_pooling_global_reduce_last->set_optimal_local_size_xyz(local_size_xyz);
-                pipeline_pooling_global_reduce_last->create(layer_shader_type, opt, specializations);
-            }
-
-            // pack4
-            if (shape.dims == 0 || shape.elempack == 4)
-            {
-                int layer_shader_type = pooling_type == 0 ? LayerShaderType::pooling_global_reduce_max_last_pack4 : LayerShaderType::pooling_global_reduce_sum_last_pack4;
-
-                pipeline_pooling_global_reduce_last_pack4 = new Pipeline(vkdev);
-                pipeline_pooling_global_reduce_last_pack4->set_optimal_local_size_xyz(local_size_xyz);
-                pipeline_pooling_global_reduce_last_pack4->create(layer_shader_type, opt, specializations);
-            }
+            pipeline_pooling_global_direct.reset();
+            pipeline_pooling_global_direct_pack4.reset();
         }
     }
     else if (adaptive_pooling)
     {
-        std::vector<vk_specialization_type> specializations(1 + 10);
+        std::vector<vk_specialization_type> specializations(1 + 10, vk_specialization_type());
         specializations[0].i = pooling_type;
-        specializations[1 + 0].i = shape_bordered.dims;
-        specializations[1 + 1].i = shape_bordered.w;
-        specializations[1 + 2].i = shape_bordered.h;
-        specializations[1 + 3].i = shape_bordered.c;
-        specializations[1 + 4].i = shape_bordered.cstep;
-        specializations[1 + 5].i = out_shape.dims;
-        specializations[1 + 6].i = out_shape.w;
-        specializations[1 + 7].i = out_shape.h;
-        specializations[1 + 8].i = out_shape.c;
-        specializations[1 + 9].i = out_shape.cstep;
-
-        Mat local_size_xyz;
-        if (out_shape.dims != 0)
+        for (int i = 1; i < 11; i++) specializations[i].i = 0;
+        if (!use_pooling_dynamic && shape.dims != 0)
         {
-            local_size_xyz.w = std::min(4, out_shape.w);
-            local_size_xyz.h = std::min(4, out_shape.h);
-            local_size_xyz.c = std::min(4, out_shape.c);
+            specializations[1 + 0].i = shape.dims;
+            specializations[1 + 1].i = shape.w;
+            specializations[1 + 2].i = shape.h;
+            specializations[1 + 3].i = shape.c;
+            specializations[1 + 4].i = shape.cstep;
+            specializations[1 + 5].i = out_shape.dims;
+            specializations[1 + 6].i = out_shape.w;
+            specializations[1 + 7].i = out_shape.h;
+            specializations[1 + 8].i = out_shape.c;
+            specializations[1 + 9].i = out_shape.cstep;
         }
 
-        // pack1
-        if (shape.dims == 0 || shape.elempack == 1)
-        {
-            pipeline_pooling_adaptive = new Pipeline(vkdev);
-            pipeline_pooling_adaptive->set_optimal_local_size_xyz(local_size_xyz);
-            pipeline_pooling_adaptive->create(LayerShaderType::pooling_adaptive, opt, specializations);
-        }
+        Mat local_size_xyz(64, 1, 1, (void*)0);
 
-        // pack4
-        if (shape.dims == 0 || shape.elempack == 4)
-        {
-            pipeline_pooling_adaptive_pack4 = new Pipeline(vkdev);
-            pipeline_pooling_adaptive_pack4->set_optimal_local_size_xyz(local_size_xyz);
-            pipeline_pooling_adaptive_pack4->create(LayerShaderType::pooling_adaptive_pack4, opt, specializations);
-        }
+        pipeline_pooling_adaptive = new Pipeline(vkdev);
+        pipeline_pooling_adaptive->set_optimal_local_size_xyz(local_size_xyz);
+        pipeline_pooling_adaptive->create(LayerShaderType::pooling_adaptive, opt, specializations);
+
+        pipeline_pooling_adaptive_pack4 = new Pipeline(vkdev);
+        pipeline_pooling_adaptive_pack4->set_optimal_local_size_xyz(local_size_xyz);
+        pipeline_pooling_adaptive_pack4->create(LayerShaderType::pooling_adaptive_pack4, opt, specializations);
     }
     else
     {
-        std::vector<vk_specialization_type> specializations(12 + 10);
+        std::vector<vk_specialization_type> specializations(12 + 10, vk_specialization_type());
         specializations[0].i = pooling_type;
+
         specializations[1].i = kernel_w;
         specializations[2].i = kernel_h;
         specializations[3].i = stride_w;
         specializations[4].i = stride_h;
-        specializations[5].i = pad_left;
-        specializations[6].i = pad_right;
-        specializations[7].i = pad_top;
-        specializations[8].i = pad_bottom;
-        specializations[9].i = global_pooling;
-        specializations[10].i = pad_mode;
-        specializations[11].i = avgpool_count_include_pad;
-        specializations[12 + 0].i = shape_bordered.dims;
-        specializations[12 + 1].i = shape_bordered.w;
-        specializations[12 + 2].i = shape_bordered.h;
-        specializations[12 + 3].i = shape_bordered.c;
-        specializations[12 + 4].i = shape_bordered.cstep;
-        specializations[12 + 5].i = out_shape.dims;
-        specializations[12 + 6].i = out_shape.w;
-        specializations[12 + 7].i = out_shape.h;
-        specializations[12 + 8].i = out_shape.c;
-        specializations[12 + 9].i = out_shape.cstep;
 
-        Mat local_size_xyz;
-        if (out_shape.dims != 0)
+        // pad_left/right/top/bottom, global_pooling, pad_mode specs unused by fused kernel
+        for (int i = 5; i <= 10; i++) specializations[i].i = 0;
+        specializations[11].i = pooling_type == 1 ? avgpool_count_include_pad : 0;
+
+        // All 10 shape specialization slots zero (constant_ids preserved)
+        for (int i = 12; i < 22; i++) specializations[i].i = 0;
+
+        Mat local_size_xyz(4, 4, 4, (void*)0);
+        if (!use_pooling_dynamic && shape.dims != 0)
         {
-            local_size_xyz.w = std::min(4, out_shape.w);
-            local_size_xyz.h = std::min(4, out_shape.h);
-            local_size_xyz.c = std::min(4, out_shape.c);
+            specializations[12 + 0].i = shape.dims;
+            specializations[12 + 1].i = shape.w;
+            specializations[12 + 2].i = shape.h;
+            specializations[12 + 3].i = shape.c;
+            specializations[12 + 4].i = shape.cstep;
+            specializations[12 + 5].i = out_shape.dims;
+            specializations[12 + 6].i = out_shape.w;
+            specializations[12 + 7].i = out_shape.h;
+            specializations[12 + 8].i = out_shape.c;
+            specializations[12 + 9].i = out_shape.cstep;
+
+            if (out_shape.dims != 0)
+            {
+                local_size_xyz.w = std::min(4, out_shape.w);
+                local_size_xyz.h = std::min(4, out_shape.h);
+                local_size_xyz.c = std::min(4, out_shape.c);
+            }
         }
 
-        // pack1
-        if (shape.dims == 0 || shape.elempack == 1)
-        {
-            pipeline_pooling = new Pipeline(vkdev);
-            pipeline_pooling->set_optimal_local_size_xyz(local_size_xyz);
-            pipeline_pooling->create(LayerShaderType::pooling, opt, specializations);
-        }
+        pipeline_pooling = new Pipeline(vkdev);
+        pipeline_pooling->set_optimal_local_size_xyz(local_size_xyz);
+        pipeline_pooling->create(LayerShaderType::pooling, opt, specializations);
 
-        // pack4
-        if (shape.dims == 0 || shape.elempack == 4)
-        {
-            pipeline_pooling_pack4 = new Pipeline(vkdev);
-            pipeline_pooling_pack4->set_optimal_local_size_xyz(local_size_xyz);
-            pipeline_pooling_pack4->create(LayerShaderType::pooling_pack4, opt, specializations);
-        }
+        pipeline_pooling_pack4 = new Pipeline(vkdev);
+        pipeline_pooling_pack4->set_optimal_local_size_xyz(local_size_xyz);
+        pipeline_pooling_pack4->create(LayerShaderType::pooling_pack4, opt, specializations);
     }
 
     return 0;
@@ -336,6 +241,9 @@ int Pooling_vulkan::destroy_pipeline(const Option& opt)
     delete pipeline_pooling_global_reduce_last_pack4;
     pipeline_pooling_global_reduce_last_pack4 = 0;
 
+    pipeline_pooling_global_direct.reset();
+    pipeline_pooling_global_direct_pack4.reset();
+
     return 0;
 }
 
@@ -359,6 +267,38 @@ int Pooling_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompute
 
     if (global_pooling)
     {
+        // Single-dispatch shared-memory reduction straight from input to output
+        if ((channels >= 16 || w * h <= 16384) && pipeline_pooling_global_direct && pipeline_pooling_global_direct_pack4)
+        {
+            top_blob.create(channels, elemsize, elempack, opt.blob_vkallocator);
+            if (top_blob.empty())
+                return -100;
+
+            std::vector<VkMat> bindings(2);
+            bindings[0] = bottom_blob;
+            bindings[1] = top_blob;
+
+            std::vector<vk_constant_type> constants(5);
+            constants[0].i = bottom_blob.w;
+            constants[1].i = bottom_blob.h;
+            constants[2].i = bottom_blob.c;
+            constants[3].i = (int)bottom_blob.cstep;
+            constants[4].i = pooling_type;
+
+            VkMat dispatcher;
+            dispatcher.w = channels * 256;
+            dispatcher.h = 1;
+            dispatcher.d = 1;
+            dispatcher.c = 1;
+
+            const Pipeline* pipeline = elempack == 4 ? pipeline_pooling_global_direct_pack4.get() : pipeline_pooling_global_direct.get();
+            if (elempack == 1 || elempack == 4)
+            {
+                cmd.record_pipeline(pipeline, bindings, constants, dispatcher);
+                return 0;
+            }
+        }
+
         // reduce first
         VkMat reduced_blob;
         {
@@ -485,140 +425,109 @@ int Pooling_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompute
 
         const Pipeline* pipeline = elempack == 4 ? pipeline_pooling_adaptive_pack4 : pipeline_pooling_adaptive;
 
-        cmd.record_pipeline(pipeline, bindings, constants, top_blob);
+        VkMat dispatcher;
+        dispatcher.w = top_blob.w * top_blob.h * top_blob.c;
+        dispatcher.h = 1;
+        dispatcher.d = 1;
+        dispatcher.c = 1;
+        cmd.record_pipeline(pipeline, bindings, constants, dispatcher);
 
         return 0;
     }
 
-    VkMat bottom_blob_bordered = bottom_blob;
+    // Effective constant border pads matching CPU make_padding and child Padding
+    int eff_pl = 0, eff_pr = 0, eff_pt = 0, eff_pb = 0;
+    int wtailpad = 0, htailpad = 0;
 
-    int wtailpad = 0;
-    int htailpad = 0;
-
-    if (pad_mode == 0) // full padding
+    if (pad_mode == 0)
     {
         int wtail = (w + pad_left + pad_right - kernel_w) % stride_w;
         int htail = (h + pad_top + pad_bottom - kernel_h) % stride_h;
+        if (wtail != 0) wtailpad = stride_w - wtail;
+        if (htail != 0) htailpad = stride_h - htail;
 
-        if (wtail != 0)
-            wtailpad = stride_w - wtail;
-        if (htail != 0)
-            htailpad = stride_h - htail;
-
-        Option opt_pad = opt;
-        opt_pad.blob_vkallocator = opt.workspace_vkallocator;
-
-        VkMat padding_param_blob(6, (size_t)4u, 1, opt.staging_vkallocator);
-        int* padding_params = padding_param_blob.mapped();
-
-        padding_params[0] = pad_top;
-        padding_params[1] = pad_bottom + htailpad;
-        padding_params[2] = pad_left;
-        padding_params[3] = pad_right + wtailpad;
-        padding_params[4] = 0;
-        padding_params[5] = 0;
-
-        std::vector<VkMat> padding_inputs(2);
-        padding_inputs[0] = bottom_blob;
-        padding_inputs[1] = padding_param_blob;
-
-        std::vector<VkMat> padding_outputs(1);
-        padding->forward(padding_inputs, padding_outputs, cmd, opt_pad);
-        bottom_blob_bordered = padding_outputs[0];
+        eff_pl = pad_left;
+        eff_pr = pad_right + wtailpad;
+        eff_pt = pad_top;
+        eff_pb = pad_bottom + htailpad;
     }
-    else if (pad_mode == 1) // valid padding
+    else if (pad_mode == 1)
     {
-        Option opt_pad = opt;
-        opt_pad.blob_vkallocator = opt.workspace_vkallocator;
-
-        padding->forward(bottom_blob, bottom_blob_bordered, cmd, opt_pad);
+        eff_pl = pad_left;
+        eff_pr = pad_right;
+        eff_pt = pad_top;
+        eff_pb = pad_bottom;
     }
-    else if (pad_mode == 2) // tensorflow padding=SAME or onnx padding=SAME_UPPER
+    else if (pad_mode == 2 || pad_mode == 3)
     {
         int wpad = kernel_w + (w - 1) / stride_w * stride_w - w;
         int hpad = kernel_h + (h - 1) / stride_h * stride_h - h;
         if (wpad > 0 || hpad > 0)
         {
-            Option opt_pad = opt;
-            opt_pad.blob_vkallocator = opt.workspace_vkallocator;
-
-            VkMat padding_param_blob(6, (size_t)4u, 1, opt.staging_vkallocator);
-            int* padding_params = padding_param_blob.mapped();
-
-            padding_params[0] = hpad / 2;
-            padding_params[1] = hpad - hpad / 2;
-            padding_params[2] = wpad / 2;
-            padding_params[3] = wpad - wpad / 2;
-            padding_params[4] = 0;
-            padding_params[5] = 0;
-
-            std::vector<VkMat> padding_inputs(2);
-            padding_inputs[0] = bottom_blob;
-            padding_inputs[1] = padding_param_blob;
-
-            std::vector<VkMat> padding_outputs(1);
-            padding->forward(padding_inputs, padding_outputs, cmd, opt_pad);
-            bottom_blob_bordered = padding_outputs[0];
+            if (pad_mode == 2)
+            {
+                eff_pl = wpad / 2;
+                eff_pr = wpad - wpad / 2;
+                eff_pt = hpad / 2;
+                eff_pb = hpad - hpad / 2;
+            }
+            else
+            {
+                eff_pl = wpad - wpad / 2;
+                eff_pr = wpad / 2;
+                eff_pt = hpad - hpad / 2;
+                eff_pb = hpad / 2;
+            }
         }
     }
-    else if (pad_mode == 3) // onnx padding=SAME_LOWER
+
+    const int bordered_w = w + eff_pl + eff_pr;
+    const int bordered_h = h + eff_pt + eff_pb;
+    const int outw = (bordered_w - kernel_w) / stride_w + 1;
+    const int outh = (bordered_h - kernel_h) / stride_h + 1;
+    if (outw <= 0 || outh <= 0)
     {
-        int wpad = kernel_w + (w - 1) / stride_w * stride_w - w;
-        int hpad = kernel_h + (h - 1) / stride_h * stride_h - h;
-        if (wpad > 0 || hpad > 0)
-        {
-            Option opt_pad = opt;
-            opt_pad.blob_vkallocator = opt.workspace_vkallocator;
-
-            VkMat padding_param_blob(6, (size_t)4u, 1, opt.staging_vkallocator);
-            int* padding_params = padding_param_blob.mapped();
-
-            padding_params[0] = hpad - hpad / 2;
-            padding_params[1] = hpad / 2;
-            padding_params[2] = wpad - wpad / 2;
-            padding_params[3] = wpad / 2;
-            padding_params[4] = 0;
-            padding_params[5] = 0;
-
-            std::vector<VkMat> padding_inputs(2);
-            padding_inputs[0] = bottom_blob;
-            padding_inputs[1] = padding_param_blob;
-
-            std::vector<VkMat> padding_outputs(1);
-            padding->forward(padding_inputs, padding_outputs, cmd, opt_pad);
-            bottom_blob_bordered = padding_outputs[0];
-        }
+        top_blob.release();
+        return 0;
     }
 
-    w = bottom_blob_bordered.w;
-    h = bottom_blob_bordered.h;
-
-    int outw = (w - kernel_w) / stride_w + 1;
-    int outh = (h - kernel_h) / stride_h + 1;
+    // Bounds used by avg-exclude pad in CPU Pooling::forward (only nonzero for pad_mode 0 tail)
+    const int valid_end_x = bordered_w - pad_right - wtailpad;
+    const int valid_end_y = bordered_h - pad_bottom - htailpad;
 
     top_blob.create(outw, outh, channels, elemsize, elempack, opt.blob_vkallocator);
     if (top_blob.empty())
         return -100;
 
     std::vector<VkMat> bindings(2);
-    bindings[0] = bottom_blob_bordered;
+    bindings[0] = bottom_blob;
     bindings[1] = top_blob;
 
-    std::vector<vk_constant_type> constants(12);
-    constants[0].i = bottom_blob_bordered.dims;
-    constants[1].i = bottom_blob_bordered.w;
-    constants[2].i = bottom_blob_bordered.h;
-    constants[3].i = bottom_blob_bordered.c;
-    constants[4].i = bottom_blob_bordered.cstep;
+    std::vector<vk_constant_type> constants(20);
+    constants[0].i = bottom_blob.dims;
+    constants[1].i = bottom_blob.w;
+    constants[2].i = bottom_blob.h;
+    constants[3].i = bottom_blob.c;
+    constants[4].i = (int)bottom_blob.cstep;
     constants[5].i = top_blob.dims;
     constants[6].i = top_blob.w;
     constants[7].i = top_blob.h;
     constants[8].i = top_blob.c;
-    constants[9].i = top_blob.cstep;
-    constants[10].i = wtailpad;
-    constants[11].i = htailpad;
+    constants[9].i = (int)top_blob.cstep;
+    constants[10].i = eff_pl;
+    constants[11].i = eff_pt;
+    constants[12].i = pad_left;
+    constants[13].i = pad_top;
+    constants[14].i = valid_end_x;
+    constants[15].i = valid_end_y;
+    constants[16].i = kernel_w;
+    constants[17].i = kernel_h;
+    constants[18].i = stride_w;
+    constants[19].i = stride_h;
 
     const Pipeline* pipeline = elempack == 4 ? pipeline_pooling_pack4 : pipeline_pooling;
+    if (!pipeline)
+        return -1;
 
     cmd.record_pipeline(pipeline, bindings, constants, top_blob);
 

@@ -19,54 +19,49 @@ Reorg_vulkan::Reorg_vulkan()
 
 int Reorg_vulkan::create_pipeline(const Option& opt)
 {
+    const bool use_reorg_dynamic = resolve_vulkan_variant_mode(opt.use_vulkan_dynamic_packing, "NCNN_VULKAN_ENABLE_REORG_DYNAMIC", "NCNN_VULKAN_DISABLE_REORG_DYNAMIC");
+
     const Mat& shape = bottom_shapes.empty() ? Mat() : bottom_shapes[0];
     const Mat& out_shape = top_shapes.empty() ? Mat() : top_shapes[0];
 
-    std::vector<vk_specialization_type> specializations(2 + 10);
+    std::vector<vk_specialization_type> specializations(2 + 10, vk_specialization_type());
     specializations[0].i = stride;
     specializations[1].i = mode;
-    specializations[2 + 0].i = shape.dims;
-    specializations[2 + 1].i = shape.w;
-    specializations[2 + 2].i = shape.h;
-    specializations[2 + 3].i = shape.c;
-    specializations[2 + 4].i = shape.cstep;
-    specializations[2 + 5].i = out_shape.dims;
-    specializations[2 + 6].i = out_shape.w;
-    specializations[2 + 7].i = out_shape.h;
-    specializations[2 + 8].i = out_shape.c;
-    specializations[2 + 9].i = out_shape.cstep;
+    for (int i = 2; i < 12; i++) specializations[i].i = 0;
 
-    Mat local_size_xyz;
-    if (out_shape.dims != 0)
+    Mat local_size_xyz(4, 4, 4, (void*)0);
+    if (!use_reorg_dynamic)
     {
-        local_size_xyz.w = std::min(4, out_shape.w);
-        local_size_xyz.h = std::min(4, out_shape.h);
-        local_size_xyz.c = std::min(4, out_shape.c);
+        specializations[2 + 0].i = shape.dims;
+        specializations[2 + 1].i = shape.w;
+        specializations[2 + 2].i = shape.h;
+        specializations[2 + 3].i = shape.c;
+        specializations[2 + 4].i = shape.cstep;
+        specializations[2 + 5].i = out_shape.dims;
+        specializations[2 + 6].i = out_shape.w;
+        specializations[2 + 7].i = out_shape.h;
+        specializations[2 + 8].i = out_shape.c;
+        specializations[2 + 9].i = out_shape.cstep;
+
+        if (out_shape.dims != 0)
+        {
+            local_size_xyz.w = std::min(4, out_shape.w);
+            local_size_xyz.h = std::min(4, out_shape.h);
+            local_size_xyz.c = std::min(4, out_shape.c);
+        }
     }
 
-    // pack1
-    if (shape.dims == 0 || (shape.elempack == 1 && out_shape.elempack == 1))
-    {
-        pipeline_reorg = new Pipeline(vkdev);
-        pipeline_reorg->set_optimal_local_size_xyz(local_size_xyz);
-        pipeline_reorg->create(LayerShaderType::reorg, opt, specializations);
-    }
+    pipeline_reorg = new Pipeline(vkdev);
+    pipeline_reorg->set_optimal_local_size_xyz(local_size_xyz);
+    pipeline_reorg->create(LayerShaderType::reorg, opt, specializations);
 
-    // pack4
-    if (shape.dims == 0 || (shape.elempack == 4 && out_shape.elempack == 4))
-    {
-        pipeline_reorg_pack4 = new Pipeline(vkdev);
-        pipeline_reorg_pack4->set_optimal_local_size_xyz(local_size_xyz);
-        pipeline_reorg_pack4->create(LayerShaderType::reorg_pack4, opt, specializations);
-    }
+    pipeline_reorg_pack4 = new Pipeline(vkdev);
+    pipeline_reorg_pack4->set_optimal_local_size_xyz(local_size_xyz);
+    pipeline_reorg_pack4->create(LayerShaderType::reorg_pack4, opt, specializations);
 
-    // pack1to4
-    if (shape.dims == 0 || (shape.elempack == 1 && out_shape.elempack == 4))
-    {
-        pipeline_reorg_pack1to4 = new Pipeline(vkdev);
-        pipeline_reorg_pack1to4->set_optimal_local_size_xyz(local_size_xyz);
-        pipeline_reorg_pack1to4->create(LayerShaderType::reorg_pack1to4, opt, specializations);
-    }
+    pipeline_reorg_pack1to4 = new Pipeline(vkdev);
+    pipeline_reorg_pack1to4->set_optimal_local_size_xyz(local_size_xyz);
+    pipeline_reorg_pack1to4->create(LayerShaderType::reorg_pack1to4, opt, specializations);
 
     return 0;
 }
@@ -87,6 +82,12 @@ int Reorg_vulkan::destroy_pipeline(const Option& /*opt*/)
 
 int Reorg_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompute& cmd, const Option& opt) const
 {
+    if (stride == 1)
+    {
+        top_blob = bottom_blob;
+        return 0;
+    }
+
     int w = bottom_blob.w;
     int h = bottom_blob.h;
     int channels = bottom_blob.c;

@@ -21,6 +21,7 @@ layout(push_constant) uniform parameter
     uint n;
     uint c;
     uint stride;
+    uint outstride;
 } p;
 
 void main()
@@ -31,32 +32,31 @@ void main()
     if (gx >= psc(n) || gy >= psc(c))
         return;
 
-    const uint gi = gy * psc(n) + gx;
+    const uint src_gi = gy * psc(stride) + gx;
+    const uint dst_gi = gy * p.outstride + gx;
 
     if (cast_type_from == cast_type_to)
     {
-        i8buffer_cp4(top_blob_data, gi, bottom_blob_data, gi);
+        i8buffer_cp4(top_blob_data, dst_gi, bottom_blob_data, src_gi);
         return;
     }
-
-    const uint gi2 = gy * psc(stride) + gx;
 
     ivec4 v;
     if (cast_type_from == 3)
     {
-        v = bottom_blob_int32_data[gi];
+        v = bottom_blob_int32_data[src_gi];
     }
     else
     {
-        v = i8buffer_ld4(bottom_blob_data, gi2);
+        v = i8buffer_ld4(bottom_blob_data, src_gi);
     }
 
     if (cast_type_to == 3)
     {
-        top_blob_int32_data[gi] = v;
+        top_blob_int32_data[dst_gi] = v;
     }
     else
     {
-        i8buffer_st4(top_blob_data, gi2, v);
+        i8buffer_st4(top_blob_data, dst_gi, v);
     }
 }

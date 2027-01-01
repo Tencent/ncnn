@@ -5,6 +5,9 @@
 #define LAYER_SLICE_VULKAN_H
 
 #include "slice.h"
+#include "pipeline.h"
+
+#include <memory>
 
 namespace ncnn {
 
@@ -23,6 +26,7 @@ public:
     Pipeline* pipeline_slice[2];
     Pipeline* pipeline_slice_pack4[2];
     Pipeline* pipeline_slice_pack1to4[2];
+    std::unique_ptr<Pipeline> pipeline_slice_pack4to1;
 };
 
 } // namespace ncnn

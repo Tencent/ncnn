@@ -5,6 +5,9 @@
 #define LAYER_CROP_VULKAN_H
 
 #include "crop.h"
+#include "pipeline.h"
+
+#include <memory>
 
 namespace ncnn {
 
@@ -26,6 +29,7 @@ public:
     Pipeline* pipeline_crop_pack4;
     Pipeline* pipeline_crop_pack1to4;
     Pipeline* pipeline_crop_pack4to1;
+    std::unique_ptr<Pipeline> pipeline_crop_pack4_shift;
 };
 
 } // namespace ncnn

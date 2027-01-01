@@ -1,0 +1,123 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int bugihfa = 0;
+
+#define shape_constant_id_offset 1
+layout(constant_id = shape_constant_id_offset + 0) const int dims = 0;
+layout(constant_id = shape_constant_id_offset + 1) const int w = 0;
+layout(constant_id = shape_constant_id_offset + 2) const int h = 0;
+layout(constant_id = shape_constant_id_offset + 3) const int d = 0;
+layout(constant_id = shape_constant_id_offset + 4) const int c = 0;
+layout(constant_id = shape_constant_id_offset + 5) const int cstep = 0;
+
+layout(constant_id = shape_constant_id_offset + 6) const int outdims = 0;
+layout(constant_id = shape_constant_id_offset + 7) const int outw = 0;
+layout(constant_id = shape_constant_id_offset + 8) const int outh = 0;
+layout(constant_id = shape_constant_id_offset + 9) const int outd = 0;
+layout(constant_id = shape_constant_id_offset + 10) const int outc = 0;
+layout(constant_id = shape_constant_id_offset + 11) const int outcstep = 0;
+
+layout(binding = 0) readonly buffer bottom_blob { sfpvec4 bottom_blob_data[]; };
+layout(binding = 1) writeonly buffer top_blob { sfpvec4 top_blob_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int dims;
+    int w;
+    int h;
+    int d;
+    int c;
+    int cstep;
+
+    int outdims;
+    int outw;
+    int outh;
+    int outd;
+    int outc;
+    int outcstep;
+
+    int woffset;
+    int hoffset;
+    int doffset;
+    int coffset;
+} p;
+
+afp pick_lane(afpvec4 v, int i)
+{
+    return i == 0 ? v.x : (i == 1 ? v.y : (i == 2 ? v.z : v.w));
+}
+
+afp pick_shifted(afpvec4 v0, afpvec4 v1, int r, int k)
+{
+    int idx = r + k;
+    return idx < 4 ? pick_lane(v0, idx) : pick_lane(v1, idx - 4);
+}
+
+void main()
+{
+    int gx = int(gl_GlobalInvocationID.x);
+    int gy = int(gl_GlobalInvocationID.y);
+    int gz = int(gl_GlobalInvocationID.z);
+
+    if (gx >= psc(outw) || gy >= psc(outh) * psc(outd) || gz >= psc(outc))
+        return;
+
+    // pack4 input -> pack4 output with an unaligned offset along the packed axis.
+    // Two coalesced vec4 loads from the original input form the shifted output vec4.
+    afpvec4 v0;
+    afpvec4 v1;
+    int r;
+
+    if (psc(dims) == 1)
+    {
+        int s_base = gx * 4 + p.woffset;
+        int q0 = s_base / 4;
+        r = s_base - q0 * 4;
+        int q1 = min(q0 + 1, psc(w) - 1);
+        v0 = afpvec4(buffer_ld4(bottom_blob_data, q0));
+        v1 = afpvec4(buffer_ld4(bottom_blob_data, q1));
+    }
+    else if (psc(dims) == 2)
+    {
+        int s_base = gy * 4 + p.hoffset;
+        int q0 = s_base / 4;
+        r = s_base - q0 * 4;
+        int q1 = min(q0 + 1, psc(h) - 1);
+        int x = gx + p.woffset;
+        v0 = afpvec4(buffer_ld4(bottom_blob_data, q0 * psc(w) + x));
+        v1 = afpvec4(buffer_ld4(bottom_blob_data, q1 * psc(w) + x));
+    }
+    else
+    {
+        int s_base = gz * 4 + p.coffset;
+        int q0 = s_base / 4;
+        r = s_base - q0 * 4;
+        int q1 = min(q0 + 1, psc(c) - 1);
+
+        int x = gx + p.woffset;
+        int y;
+        if (psc(dims) == 4)
+        {
+            int yd = gy / psc(outh);
+            int yh = gy % psc(outh);
+            y = (yd + p.doffset) * psc(h) + (yh + p.hoffset);
+        }
+        else
+        {
+            y = gy + p.hoffset;
+        }
+
+        int base_sp = y * psc(w) + x;
+        v0 = afpvec4(buffer_ld4(bottom_blob_data, q0 * psc(cstep) + base_sp));
+        v1 = afpvec4(buffer_ld4(bottom_blob_data, q1 * psc(cstep) + base_sp));
+    }
+
+    afpvec4 res = afpvec4(pick_shifted(v0, v1, r, 0), pick_shifted(v0, v1, r, 1),
+                          pick_shifted(v0, v1, r, 2), pick_shifted(v0, v1, r, 3));
+
+    int gi = gz * psc(outcstep) + gy * psc(outw) + gx;
+    buffer_st4(top_blob_data, gi, res);
+}

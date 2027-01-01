@@ -6,6 +6,8 @@
 #include "layer_shader_type.h"
 #include "layer_type.h"
 
+#include <utility>
+
 namespace ncnn {
 
 Crop_vulkan::Crop_vulkan()
@@ -21,195 +23,46 @@ Crop_vulkan::Crop_vulkan()
 
 int Crop_vulkan::create_pipeline(const Option& opt)
 {
-    const Mat& shape = bottom_shapes.empty() ? Mat() : bottom_shapes[0];
-    const Mat& out_shape = top_shapes.empty() ? Mat() : top_shapes[0];
+    std::vector<vk_specialization_type> specializations(1 + 12, vk_specialization_type());
+    specializations[0].i = 0; // bugihfa unused by crop shaders
+    for (int i = 1; i < 13; i++) specializations[i].i = 0;
 
-    int offset_elempack = 1;
-    bool numpy_style_slice = !starts.empty() && !ends.empty();
-    if (!starts_expr.empty() && !ends_expr.empty() && !bottom_shapes.empty())
+    Mat local_size_xyz(4, 4, 4, (void*)0);
+
+    pipeline_crop = new Pipeline(vkdev);
+    pipeline_crop->set_optimal_local_size_xyz(local_size_xyz);
+    pipeline_crop->create(LayerShaderType::crop, opt, specializations);
+
+    pipeline_crop_pack4 = new Pipeline(vkdev);
+    pipeline_crop_pack4->set_optimal_local_size_xyz(local_size_xyz);
+    pipeline_crop_pack4->create(LayerShaderType::crop_pack4, opt, specializations);
+
+    pipeline_crop_pack1to4 = new Pipeline(vkdev);
+    pipeline_crop_pack1to4->set_optimal_local_size_xyz(local_size_xyz);
+    pipeline_crop_pack1to4->create(LayerShaderType::crop_pack1to4, opt, specializations);
+
+    pipeline_crop_pack4to1 = new Pipeline(vkdev);
+    pipeline_crop_pack4to1->set_optimal_local_size_xyz(local_size_xyz);
+    pipeline_crop_pack4to1->create(LayerShaderType::crop_pack4to1, opt, specializations);
+
+    const bool use_crop_fused = resolve_vulkan_variant_mode(opt.use_vulkan_fused_ops, "NCNN_VULKAN_ENABLE_CROP_FUSED", "NCNN_VULKAN_DISABLE_CROP_FUSED");
+    if (use_crop_fused)
     {
-        int _woffset, _hoffset, _doffset, _coffset = -1;
-        int _outw = -1, _outh = -1, _outd = -1, _outc;
+        std::unique_ptr<Pipeline> pipeline(new Pipeline(vkdev));
+        pipeline->set_optimal_local_size_xyz(local_size_xyz);
 
-        eval_crop_expr(bottom_shapes, _woffset, _hoffset, _doffset, _coffset, _outw, _outh, _outd, _outc);
-
-        if (shape.dims == 1)
+        int ret = pipeline->create(LayerShaderType::crop_pack4_shift, opt, specializations);
+        if (ret != 0)
         {
-            if (_woffset == 0)
-                offset_elempack = shape.elempack;
-            else
-                offset_elempack = _woffset % 4 == 0 ? 4 : 1;
-        }
-        else if (shape.dims == 2)
-        {
-            if (_hoffset == 0)
-                offset_elempack = shape.elempack;
-            else
-                offset_elempack = _hoffset % 4 == 0 ? 4 : 1;
-        }
-        else // if (shape.dims == 3 || shape.dims == 4)
-        {
-            if (_coffset == 0)
-                offset_elempack = shape.elempack;
-            else
-                offset_elempack = _coffset % 4 == 0 ? 4 : 1;
-        }
-    }
-    else if (numpy_style_slice)
-    {
-        offset_elempack = shape.elempack;
-
-        const int* starts_ptr = starts;
-        const int* axes_ptr = axes;
-
-        int _axes[4] = {0, 1, 2, 3};
-        int num_axis = axes.w;
-        if (num_axis == 0)
-        {
-            num_axis = shape.dims;
-        }
-        else
-        {
-            for (int i = 0; i < num_axis; i++)
-            {
-                int axis = axes_ptr[i];
-                if (axis < 0)
-                    axis = shape.dims + axis;
-                _axes[i] = axis;
-            }
+            pipeline.reset();
+            return ret;
         }
 
-        for (int i = 0; i < num_axis; i++)
-        {
-            int start = starts_ptr[i];
-            int axis = _axes[i];
-
-            if (shape.dims == 1 && axis == 0)
-            {
-                int _woffset = start >= 0 ? start : shape.w + start;
-                offset_elempack = _woffset % 4 == 0 ? 4 : 1;
-            }
-            if (shape.dims == 2 && axis == 0)
-            {
-                int _hoffset = start >= 0 ? start : shape.h + start;
-                offset_elempack = _hoffset % 4 == 0 ? 4 : 1;
-            }
-            if ((shape.dims == 3 || shape.dims == 4) && axis == 0)
-            {
-                int _coffset = start >= 0 ? start : shape.c + start;
-                offset_elempack = _coffset % 4 == 0 ? 4 : 1;
-            }
-        }
+        pipeline_crop_pack4_shift = std::move(pipeline);
     }
     else
     {
-        if (shape.dims == 1)
-        {
-            if (woffset == 0)
-                offset_elempack = shape.elempack;
-            else
-                offset_elempack = woffset % 4 == 0 ? 4 : 1;
-        }
-        else if (shape.dims == 2)
-        {
-            if (hoffset == 0)
-                offset_elempack = shape.elempack;
-            else
-                offset_elempack = hoffset % 4 == 0 ? 4 : 1;
-        }
-        else // if (shape.dims == 3 || shape.dims == 4)
-        {
-            if (coffset == 0)
-                offset_elempack = shape.elempack;
-            else
-                offset_elempack = coffset % 4 == 0 ? 4 : 1;
-        }
-    }
-
-    offset_elempack = std::min(offset_elempack, shape.elempack);
-
-    Mat shape_unpacked = shape;
-    if ((one_blob_only || (!starts_expr.empty() && !ends_expr.empty())) && shape.dims != 0 && shape.elempack == out_shape.elempack && shape.elempack > offset_elempack)
-    {
-        size_t offset_elemsize = shape.elemsize / shape.elempack * offset_elempack;
-
-        if (shape.dims == 1) shape_unpacked = Mat(shape.w * shape.elempack / offset_elempack, (void*)0, offset_elemsize, offset_elempack);
-        if (shape.dims == 2) shape_unpacked = Mat(shape.w, shape.h * shape.elempack / offset_elempack, (void*)0, offset_elemsize, offset_elempack);
-        if (shape.dims == 3) shape_unpacked = Mat(shape.w, shape.h, shape.c * shape.elempack / offset_elempack, (void*)0, offset_elemsize, offset_elempack);
-        if (shape.dims == 4) shape_unpacked = Mat(shape.w, shape.h, shape.d, shape.c * shape.elempack / offset_elempack, (void*)0, offset_elemsize, offset_elempack);
-    }
-
-    std::vector<vk_specialization_type> specializations(1 + 12);
-    specializations[0].i = vkdev->info.bug_implicit_fp16_arithmetic();
-    specializations[1 + 0].i = shape_unpacked.dims;
-    specializations[1 + 1].i = shape_unpacked.w;
-    specializations[1 + 2].i = shape_unpacked.h;
-    specializations[1 + 3].i = shape_unpacked.d;
-    specializations[1 + 4].i = shape_unpacked.c;
-    specializations[1 + 5].i = shape_unpacked.cstep;
-    specializations[1 + 6].i = out_shape.dims;
-    specializations[1 + 7].i = out_shape.w;
-    specializations[1 + 8].i = out_shape.h;
-    specializations[1 + 9].i = out_shape.d;
-    specializations[1 + 10].i = out_shape.c;
-    specializations[1 + 11].i = out_shape.cstep;
-
-    Mat local_size_xyz;
-    if (out_shape.dims == 1)
-    {
-        local_size_xyz.w = std::min(64, out_shape.w);
-        local_size_xyz.h = 1;
-        local_size_xyz.c = 1;
-    }
-    if (out_shape.dims == 2)
-    {
-        local_size_xyz.w = std::min(8, out_shape.w);
-        local_size_xyz.h = std::min(8, out_shape.h);
-        local_size_xyz.c = 1;
-    }
-    if (out_shape.dims == 3)
-    {
-        local_size_xyz.w = std::min(4, out_shape.w);
-        local_size_xyz.h = std::min(4, out_shape.h);
-        local_size_xyz.c = std::min(4, out_shape.c);
-    }
-    if (out_shape.dims == 4)
-    {
-        local_size_xyz.w = std::min(4, out_shape.w);
-        local_size_xyz.h = std::min(4, out_shape.h * out_shape.d);
-        local_size_xyz.c = std::min(4, out_shape.c);
-    }
-
-    // pack1
-    if (out_shape.dims == 0 || out_shape.elempack == 1)
-    {
-        pipeline_crop = new Pipeline(vkdev);
-        pipeline_crop->set_optimal_local_size_xyz(local_size_xyz);
-        pipeline_crop->create(LayerShaderType::crop, opt, specializations);
-    }
-
-    // pack4
-    if (out_shape.dims == 0 || out_shape.elempack == 4)
-    {
-        pipeline_crop_pack4 = new Pipeline(vkdev);
-        pipeline_crop_pack4->set_optimal_local_size_xyz(local_size_xyz);
-        pipeline_crop_pack4->create(LayerShaderType::crop_pack4, opt, specializations);
-    }
-
-    // pack1to4
-    if (out_shape.dims == 0 || out_shape.elempack == 4)
-    {
-        pipeline_crop_pack1to4 = new Pipeline(vkdev);
-        pipeline_crop_pack1to4->set_optimal_local_size_xyz(local_size_xyz);
-        pipeline_crop_pack1to4->create(LayerShaderType::crop_pack1to4, opt, specializations);
-    }
-
-    // pack4to1
-    if (out_shape.dims == 0 || out_shape.elempack == 1)
-    {
-        pipeline_crop_pack4to1 = new Pipeline(vkdev);
-        pipeline_crop_pack4to1->set_optimal_local_size_xyz(local_size_xyz);
-        pipeline_crop_pack4to1->create(LayerShaderType::crop_pack4to1, opt, specializations);
+        pipeline_crop_pack4_shift.reset();
     }
 
     return 0;
@@ -228,6 +81,8 @@ int Crop_vulkan::destroy_pipeline(const Option& /*opt*/)
 
     delete pipeline_crop_pack4to1;
     pipeline_crop_pack4to1 = 0;
+
+    pipeline_crop_pack4_shift.reset();
 
     return 0;
 }
@@ -303,15 +158,6 @@ int Crop_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompute& c
 
     size_t out_elemsize = elemsize / elempack * out_elempack;
 
-    // unpacking
-    VkMat bottom_blob_unpacked = bottom_blob;
-    if (elempack == out_elempack && elempack > offset_elempack)
-    {
-        Option opt_pack1 = opt;
-        opt_pack1.blob_vkallocator = opt.workspace_vkallocator;
-
-        vkdev->convert_packing(bottom_blob, bottom_blob_unpacked, offset_elempack, cmd, opt_pack1);
-    }
 
     if (dims == 1)
     {
@@ -331,6 +177,16 @@ int Crop_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompute& c
     }
     if (top_blob.empty())
         return -100;
+
+    VkMat bottom_blob_unpacked = bottom_blob;
+    if (elempack == 4 && out_elempack == 4 && offset_elempack == 1 && !pipeline_crop_pack4_shift)
+    {
+        Option opt_pack1 = opt;
+        opt_pack1.blob_vkallocator = opt.workspace_vkallocator;
+        vkdev->convert_packing(bottom_blob, bottom_blob_unpacked, 1, cmd, opt_pack1);
+        if (bottom_blob_unpacked.empty())
+            return -100;
+    }
 
     std::vector<VkMat> bindings(2);
     bindings[0] = bottom_blob_unpacked;
@@ -354,27 +210,28 @@ int Crop_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompute& c
     constants[14].i = _doffset;
     constants[15].i = _coffset;
 
+    // Direct single-pass reads from original input for all pack/offset combinations
     const Pipeline* pipeline = 0;
     if (elempack == 1 && out_elempack == 1)
-    {
         pipeline = pipeline_crop;
-    }
-    else if (elempack == 4 && offset_elempack == 4 && out_elempack == 4)
-    {
-        pipeline = pipeline_crop_pack4;
-    }
-    else if (elempack == 4 && offset_elempack == 1 && out_elempack == 4)
-    {
-        pipeline = pipeline_crop_pack1to4;
-    }
     else if (elempack == 1 && out_elempack == 4)
-    {
         pipeline = pipeline_crop_pack1to4;
-    }
     else if (elempack == 4 && out_elempack == 1)
-    {
         pipeline = pipeline_crop_pack4to1;
+    else if (elempack == 4 && out_elempack == 4)
+    {
+        if (offset_elempack == 4)
+            pipeline = pipeline_crop_pack4;
+        else if (pipeline_crop_pack4_shift)
+            pipeline = pipeline_crop_pack4_shift.get();
+        else
+            pipeline = pipeline_crop_pack1to4;
     }
+    else
+        return -1;
+
+    if (!pipeline)
+        return -1;
 
     cmd.record_pipeline(pipeline, bindings, constants, top_blob);
 
@@ -463,15 +320,6 @@ int Crop_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkM
 
     size_t out_elemsize = elemsize / elempack * out_elempack;
 
-    // unpacking
-    VkMat bottom_blob_unpacked = bottom_blob;
-    if (elempack == out_elempack && elempack > offset_elempack)
-    {
-        Option opt_pack1 = opt;
-        opt_pack1.blob_vkallocator = opt.workspace_vkallocator;
-
-        vkdev->convert_packing(bottom_blob, bottom_blob_unpacked, offset_elempack, cmd, opt_pack1);
-    }
 
     if (dims == 1)
     {
@@ -491,6 +339,16 @@ int Crop_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkM
     }
     if (top_blob.empty())
         return -100;
+
+    VkMat bottom_blob_unpacked = bottom_blob;
+    if (elempack == 4 && out_elempack == 4 && offset_elempack == 1 && !pipeline_crop_pack4_shift)
+    {
+        Option opt_pack1 = opt;
+        opt_pack1.blob_vkallocator = opt.workspace_vkallocator;
+        vkdev->convert_packing(bottom_blob, bottom_blob_unpacked, 1, cmd, opt_pack1);
+        if (bottom_blob_unpacked.empty())
+            return -100;
+    }
 
     std::vector<VkMat> bindings(2);
     bindings[0] = bottom_blob_unpacked;
@@ -514,27 +372,28 @@ int Crop_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkM
     constants[14].i = _doffset;
     constants[15].i = _coffset;
 
+    // Direct single-pass reads from original input for all pack/offset combinations
     const Pipeline* pipeline = 0;
     if (elempack == 1 && out_elempack == 1)
-    {
         pipeline = pipeline_crop;
-    }
-    else if (elempack == 4 && offset_elempack == 4 && out_elempack == 4)
-    {
-        pipeline = pipeline_crop_pack4;
-    }
-    else if (elempack == 4 && offset_elempack == 1 && out_elempack == 4)
-    {
-        pipeline = pipeline_crop_pack1to4;
-    }
     else if (elempack == 1 && out_elempack == 4)
-    {
         pipeline = pipeline_crop_pack1to4;
-    }
     else if (elempack == 4 && out_elempack == 1)
-    {
         pipeline = pipeline_crop_pack4to1;
+    else if (elempack == 4 && out_elempack == 4)
+    {
+        if (offset_elempack == 4)
+            pipeline = pipeline_crop_pack4;
+        else if (pipeline_crop_pack4_shift)
+            pipeline = pipeline_crop_pack4_shift.get();
+        else
+            pipeline = pipeline_crop_pack1to4;
     }
+    else
+        return -1;
+
+    if (!pipeline)
+        return -1;
 
     cmd.record_pipeline(pipeline, bindings, constants, top_blob);
 

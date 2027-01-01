@@ -1,0 +1,70 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(binding = 0) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
+layout(binding = 1) writeonly buffer top_blob { sfp top_blob_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int w;
+    int h;
+    int c;
+    int cstep;
+    int pooling_type;
+} p;
+
+shared float sdata[256];
+
+void main()
+{
+    int q = int(gl_WorkGroupID.x);
+    if (q >= p.c)
+        return;
+
+    int tid = int(gl_LocalInvocationID.x);
+    int size = p.w * p.h;
+    int cbase = q * p.cstep;
+
+    if (p.pooling_type == 0)
+    {
+        float acc = -3.402823466e+38;
+        for (int i = tid; i < size; i += 256)
+            acc = max(acc, float(buffer_ld1(bottom_blob_data, cbase + i)));
+
+        sdata[tid] = acc;
+        barrier();
+        for (int s = 128; s > 0; s >>= 1)
+        {
+            if (tid < s) sdata[tid] = max(sdata[tid], sdata[tid + s]);
+            barrier();
+        }
+
+        if (tid == 0)
+        {
+            float r = sdata[0];
+            buffer_st1(top_blob_data, q, afp(r));
+        }
+    }
+    else
+    {
+        float acc = 0.f;
+        for (int i = tid; i < size; i += 256)
+            acc += float(buffer_ld1(bottom_blob_data, cbase + i));
+
+        sdata[tid] = acc;
+        barrier();
+        for (int s = 128; s > 0; s >>= 1)
+        {
+            if (tid < s) sdata[tid] = sdata[tid] + sdata[tid + s];
+            barrier();
+        }
+
+        if (tid == 0)
+        {
+            float r = sdata[0] / float(size);
+            buffer_st1(top_blob_data, q, afp(r));
+        }
+    }
+}
