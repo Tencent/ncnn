@@ -854,6 +854,11 @@ jobs:
 
     steps:
     - uses: actions/checkout@v7
+    - name: mips-toolchain-repo
+      if: startsWith(matrix.arch, 'mips')
+      run: |
+        echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble main universe' | sudo tee /etc/apt/sources.list.d/noble-mips.list
+        printf 'Package: *mips* libsframe1\nPin: release n=noble\nPin-Priority: 100\n\nPackage: *\nPin: release n=noble\nPin-Priority: -1\n' | sudo tee /etc/apt/preferences.d/noble-mips
     - name: install-deps
       run: |
         sudo apt-get update
