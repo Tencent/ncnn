@@ -93,9 +93,7 @@ static void convolution_transform_kernel_fp16s(const Mat& weight_data, Mat& weig
         else
             conv3x3s1_winograd23_transform_kernel_fp16sa(weight_data, weight_winograd23_data, num_input, num_output, opt);
 
-        // Keep preparing the regular FP16 weights as well.  The Winograd
-        // path can decline at runtime when input scaling would underflow its
-        // FP16 GEMM; convolution_fp16sa then falls back to this layout.
+        return;
     }
 
     int l2_cache_size_fp16 = get_cpu_level2_cache_size() / sizeof(unsigned short);
@@ -276,19 +274,11 @@ static int convolution_fp16sa(const Mat& bottom_blob_bordered, Mat& top_blob, co
         {
             // should never reach here
         }
-        if (ret == -233)
-        {
-            // The Winograd input transform would require scaling, but the
-            // FP16 GEMM cannot preserve products at that scale. Continue with
-            // the regular FP16 convolution path instead.
-        }
-        else if (ret != 0)
+        if (ret != 0)
             return ret;
-        else
-        {
-            activation_unfused = true;
-            return 0;
-        }
+
+        activation_unfused = true;
+        return 0;
     }
 
     int l2_cache_size_fp16 = get_cpu_level2_cache_size() / sizeof(unsigned short);

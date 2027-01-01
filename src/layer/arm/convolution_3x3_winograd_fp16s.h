@@ -472,6 +472,53 @@ static void conv3x3s1_winograd_transpose_pack_B_tile_fp16(const Mat& B, Mat& BT,
     }
 }
 
+static void conv3x3s1_winograd_gemm_transB_packed_tile_fp32(const Mat& AT_tile, const Mat& BT_tile, Mat& top_blob, int batch, int max_ii, int max_jj, int k, int max_kk)
+{
+    static const int ii_groups[] = {8, 4, 2, 1};
+    static const int jj_groups[] = {12, 8, 4, 2, 1};
+
+    float* outptr = top_blob;
+    int ii = 0;
+    for (int ig = 0; ig < 4; ig++)
+    {
+        const int igroup = ii_groups[ig];
+        if (ii + igroup > max_ii)
+            continue;
+
+        for (int b = 0; b < batch; b++)
+        {
+            const __fp16* pAT = AT_tile.row<const __fp16>(b) + max_kk * ii;
+            const __fp16* pB = BT_tile.row<const __fp16>(b);
+            int jj = 0;
+            for (int jg = 0; jg < 5; jg++)
+            {
+                const int jgroup = jj_groups[jg];
+                if (jj + jgroup > max_jj)
+                    continue;
+
+                for (int ii_lane = 0; ii_lane < igroup; ii_lane++)
+                {
+                    for (int jj_lane = 0; jj_lane < jgroup; jj_lane++)
+                    {
+                        float sum = k == 0 ? 0.f : outptr[ii_lane * jgroup + jj_lane];
+                        for (int kk = 0; kk < max_kk; kk++)
+                        {
+                            sum += (float)pAT[kk * igroup + ii_lane] * (float)pB[kk * jgroup + jj_lane];
+                        }
+                        outptr[ii_lane * jgroup + jj_lane] = sum;
+                    }
+                }
+
+                outptr += igroup * jgroup;
+                pB += max_kk * jgroup;
+                jj += jgroup;
+            }
+        }
+
+        ii += igroup;
+    }
+}
+
 static void conv3x3s1_winograd_gemm_transB_packed_tile_fp16sa(const Mat& AT_tile, const Mat& BT_tile, Mat& top_blob, int batch, int max_ii, int max_jj, int k, int max_kk, int use_a53_a55_optimized_kernel)
 {
     // NCNN_LOGE("conv3x3s1_winograd_gemm_transB_packed_tile_fp16sa %d %d %d", max_ii, max_jj, max_kk);
@@ -6061,11 +6108,11 @@ static int conv3x3s1_winograd63_fp16sa(const Mat& bottom_blob, Mat& top_blob, co
     __fp16 output_scale = (__fp16)1.f;
     if (max_abs * 225.f > 64000.f)
     {
-        // The FP16 GEMM accumulates products in FP16.  Scaling the input
-        // here would therefore make otherwise representable products
-        // underflow before output compensation.  Let the caller use its
-        // direct GEMM path, which does not have the Winograd transform gain.
-        return -233;
+        float s = 0.5f;
+        while (max_abs * 225.f * s > 64000.f)
+            s *= 0.5f;
+        input_scale = (__fp16)s;
+        output_scale = (__fp16)(1.0f / s);
     }
 
     if (nT > 1 && nn_NK < nT)
@@ -6126,12 +6173,23 @@ static int conv3x3s1_winograd63_fp16sa(const Mat& bottom_blob, Mat& top_blob, co
     if (top_tileX.empty())
         return -100;
 
+    Mat top_tile_fp32X;
+    if (input_scale != (__fp16)1.f)
+    {
+        top_tile_fp32X.create(TILE_N * B * TILE_M, 1, nT, 4u, opt.workspace_allocator);
+        if (top_tile_fp32X.empty())
+            return -100;
+    }
+
     #pragma omp parallel for num_threads(nT)
     for (int ppj = 0; ppj < nn_M; ppj++)
     {
         const int i = ppj * TILE_M;
 
         Mat top_tile = top_tileX.channel(get_omp_thread_num());
+        Mat top_tile_fp32;
+        if (input_scale != (__fp16)1.f)
+            top_tile_fp32 = top_tile_fp32X.channel(get_omp_thread_num());
 
         const int max_ii = std::min((M - i), TILE_M);
 
@@ -6147,19 +6205,23 @@ static int conv3x3s1_winograd63_fp16sa(const Mat& bottom_blob, Mat& top_blob, co
 
                 const Mat BT_tile = BT.channel(j / TILE_N).depth(k / TILE_K);
 
-                conv3x3s1_winograd_gemm_transB_packed_tile_fp16sa(AT_tile, BT_tile, top_tile, B, max_ii, max_jj, k, max_kk, opt.use_a53_a55_optimized_kernel);
+                if (input_scale != (__fp16)1.f)
+                    conv3x3s1_winograd_gemm_transB_packed_tile_fp32(AT_tile, BT_tile, top_tile_fp32, B, max_ii, max_jj, k, max_kk);
+                else
+                    conv3x3s1_winograd_gemm_transB_packed_tile_fp16sa(AT_tile, BT_tile, top_tile, B, max_ii, max_jj, k, max_kk, opt.use_a53_a55_optimized_kernel);
             }
 
-            if (output_scale != (__fp16)1.f)
+            if (input_scale != (__fp16)1.f)
             {
-                // undo the power-of-two scale folded into the input transform
+                // Undo the power-of-two scale in FP32 before the tile is
+                // rounded back to FP16 for the output transform.
+                const float scale = (float)output_scale;
+                const float* top_tile_fp32_ptr = top_tile_fp32;
                 __fp16* top_tile_ptr = top_tile;
                 const int count = max_ii * max_jj * 64;
-                const float16x8_t _output_scale = vdupq_n_f16(output_scale);
-                for (int z = 0; z < count; z += 8)
+                for (int z = 0; z < count; z++)
                 {
-                    float16x8_t _v = vld1q_f16(top_tile_ptr + z);
-                    vst1q_f16(top_tile_ptr + z, vmulq_f16(_v, _output_scale));
+                    top_tile_ptr[z] = (__fp16)(top_tile_fp32_ptr[z] * scale);
                 }
             }
 
