@@ -228,8 +228,9 @@ int Tile_vulkan::forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompute& c
     // output sizes in unpacked element counts
     const int outw = w * (dims == 1 ? elempack : 1) * repeat_w;
     const int outh = h * (dims == 2 ? elempack : 1) * repeat_h;
-    const int outd = d * repeat_d;
-    const int outc = channels * (dims == 3 || dims == 4 ? elempack : 1) * repeat_c;
+    const bool dims_promotion = dims == 3 && repeats_num == 4;
+    const int outd = dims_promotion ? channels * elempack * repeat_d : d * repeat_d;
+    const int outc = dims_promotion ? repeat_c : channels * (dims == 3 || dims == 4 ? elempack : 1) * repeat_c;
 
     // packed gather is only possible when the packed axis semantics is preserved
     const int gather_elempack = outdims == dims ? elempack : 1;
