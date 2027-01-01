@@ -29,9 +29,11 @@ class Model(nn.Module):
         y = F.avg_pool2d(y, kernel_size=2, stride=1, padding=0, ceil_mode=True, count_include_pad=True)
         #y = F.avg_pool2d(y, kernel_size=(5,4), stride=1, padding=2, ceil_mode=False, count_include_pad=False, divisor_override=18)
 
+        a = F.avg_pool2d(q, kernel_size=2, stride=3, ceil_mode=True)
+        b = F.avg_pool2d(q, kernel_size=(3,2), stride=(2,3), padding=(1,0), ceil_mode=True)
         q = F.avg_pool2d(q, kernel_size=3)
         q = F.avg_pool2d(q, kernel_size=(5,3), stride=(2,1), padding=1, ceil_mode=False, count_include_pad=True)
-        return x, y, q
+        return x, y, q, a, b
 
 def test():
     net = Model()
@@ -51,7 +53,7 @@ def test():
         mod.save("test_F_avg_pool2d.pt")
 
         # torchscript to pnnx
-        os.system("../../src/pnnx test_F_avg_pool2d.pt inputshape=[1,12,128,127],[2,3,16,18]")
+        os.system("../../src/pnnx test_F_avg_pool2d.pt inputshape=[1,12,128,127],[2,3,16,18] inputshape2=[1,12,128,127],[2,3,18,16]")
 
         # ncnn inference
         import test_F_avg_pool2d_ncnn

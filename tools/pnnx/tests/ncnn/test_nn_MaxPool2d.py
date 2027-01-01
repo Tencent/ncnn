@@ -17,6 +17,8 @@ class Model(nn.Module):
         self.pool_4 = nn.MaxPool2d(kernel_size=(2,3), stride=1, padding=1, dilation=1, ceil_mode=False)
         self.pool_5 = nn.MaxPool2d(kernel_size=2, stride=1, padding=0, dilation=1, return_indices=True, ceil_mode=True)
         self.pool_6 = nn.MaxPool2d(kernel_size=(5,4), stride=1, padding=2, dilation=1, ceil_mode=False)
+        self.pool_7 = nn.MaxPool2d(kernel_size=2, padding=1, ceil_mode=True)
+        self.pool_8 = nn.MaxPool2d(kernel_size=2, ceil_mode=True)
 
     def forward(self, x, q):
         y = x.reshape(12, 64, 64)
@@ -37,9 +39,11 @@ class Model(nn.Module):
         y, ty = self.pool_5(y)
         y = self.pool_6(y)
 
+        a = self.pool_7(q[:, :, :3, :3])
+        b = self.pool_8(q[:, :, :1, :1])
         q = self.pool_0(q)
         q = self.pool_4(q)
-        return x, y, q
+        return x, y, q, a, b
 
 def test():
     net = Model()

@@ -1,7 +1,7 @@
 // Copyright 2021 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include "pass_ncnn.h"
+#include "insert_reshape_pooling.h"
 
 namespace pnnx {
 
@@ -32,21 +32,7 @@ pnnx.Output             output      1 0 out
 
     void write(Operator* op, const std::map<std::string, Parameter>& captured_params) const
     {
-        if (captured_params.at("divisor_override").type != 0)
-        {
-            fprintf(stderr, "unsupported avgpool2d divisor_override\n");
-            return;
-        }
-
-        op->params["0"] = 1;
-        op->params["1"] = captured_params.at("kernel_size").ai[1];
-        op->params["11"] = captured_params.at("kernel_size").ai[0];
-        op->params["2"] = captured_params.at("stride").ai[1];
-        op->params["12"] = captured_params.at("stride").ai[0];
-        op->params["3"] = captured_params.at("padding").ai[1];
-        op->params["13"] = captured_params.at("padding").ai[0];
-        op->params["5"] = captured_params.at("ceil_mode").b ? 0 : 1;
-        op->params["6"] = captured_params.at("count_include_pad").b ? 1 : 0;
+        write_pooling2d_params(op, captured_params, 1);
     }
 };
 

@@ -8,6 +8,7 @@ namespace pnnx {
 namespace ncnn {
 
 void insert_reshape_pooling(Graph& graph);
+void write_pooling2d_params(Operator* op, const std::map<std::string, Parameter>& captured_params, int pooling_type);
 
 } // namespace ncnn
 
