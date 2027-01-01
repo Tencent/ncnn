@@ -472,6 +472,53 @@ static void conv3x3s1_winograd_transpose_pack_B_tile_fp16(const Mat& B, Mat& BT,
     }
 }
 
+static void conv3x3s1_winograd_gemm_transB_packed_tile_fp32(const Mat& AT_tile, const Mat& BT_tile, Mat& top_blob, int batch, int max_ii, int max_jj, int k, int max_kk)
+{
+    static const int ii_groups[] = {8, 4, 2, 1};
+    static const int jj_groups[] = {12, 8, 4, 2, 1};
+
+    float* outptr = top_blob;
+    int ii = 0;
+    for (int ig = 0; ig < 4; ig++)
+    {
+        const int igroup = ii_groups[ig];
+        if (ii + igroup > max_ii)
+            continue;
+
+        for (int b = 0; b < batch; b++)
+        {
+            const __fp16* pAT = AT_tile.row<const __fp16>(b) + max_kk * ii;
+            const __fp16* pB = BT_tile.row<const __fp16>(b);
+            int jj = 0;
+            for (int jg = 0; jg < 5; jg++)
+            {
+                const int jgroup = jj_groups[jg];
+                if (jj + jgroup > max_jj)
+                    continue;
+
+                for (int ii_lane = 0; ii_lane < igroup; ii_lane++)
+                {
+                    for (int jj_lane = 0; jj_lane < jgroup; jj_lane++)
+                    {
+                        float sum = k == 0 ? 0.f : outptr[ii_lane * jgroup + jj_lane];
+                        for (int kk = 0; kk < max_kk; kk++)
+                        {
+                            sum += (float)pAT[kk * igroup + ii_lane] * (float)pB[kk * jgroup + jj_lane];
+                        }
+                        outptr[ii_lane * jgroup + jj_lane] = sum;
+                    }
+                }
+
+                outptr += igroup * jgroup;
+                pB += max_kk * jgroup;
+                jj += jgroup;
+            }
+        }
+
+        ii += igroup;
+    }
+}
+
 static void conv3x3s1_winograd_gemm_transB_packed_tile_fp16sa(const Mat& AT_tile, const Mat& BT_tile, Mat& top_blob, int batch, int max_ii, int max_jj, int k, int max_kk, int use_a53_a55_optimized_kernel)
 {
     // NCNN_LOGE("conv3x3s1_winograd_gemm_transB_packed_tile_fp16sa %d %d %d", max_ii, max_jj, max_kk);
@@ -4496,8 +4543,10 @@ static void conv3x3s1_winograd63_transform_kernel_fp16sa(const Mat& kernel, Mat&
     }
 }
 
-static inline void conv3x3s1_winograd63_transform_input_tile_fp16sa(const Mat& bottom_blob, Mat& B, int j, int max_jj, int k, int max_kk, int nT)
+static inline void conv3x3s1_winograd63_transform_input_tile_fp16sa(const Mat& bottom_blob, Mat& B, int j, int max_jj, int k, int max_kk, __fp16 input_scale, int nT)
 {
+    // input_scale is a power-of-two factor chosen by the caller so the transform
+    // stays within the fp16 range; the GEMM result is scaled back afterwards.
     // const float itm[8][8] = {
     //     {1.0f, 0.0f,-5.25f, 0.00f, 5.25f, 0.00f,-1.0f, 0.0f},
     //     {0.0f, 1.0f, 1.00f,-4.25f,-4.25f, 1.00f, 1.0f, 0.0f},
@@ -4666,6 +4715,15 @@ static inline void conv3x3s1_winograd63_transform_input_tile_fp16sa(const Mat& b
                     }
                 }
 
+                _r0 = vmulq_n_f16(_r0, input_scale);
+                _r1 = vmulq_n_f16(_r1, input_scale);
+                _r2 = vmulq_n_f16(_r2, input_scale);
+                _r3 = vmulq_n_f16(_r3, input_scale);
+                _r4 = vmulq_n_f16(_r4, input_scale);
+                _r5 = vmulq_n_f16(_r5, input_scale);
+                _r6 = vmulq_n_f16(_r6, input_scale);
+                _r7 = vmulq_n_f16(_r7, input_scale);
+
                 float16x8_t _tmp12a = vfmaq_laneq_f16(vaddq_f16(_r2, _r6), _r4, _coeffs, 1);
                 float16x8_t _tmp12b = vfmaq_laneq_f16(vaddq_f16(_r1, _r5), _r3, _coeffs, 1);
                 float16x8_t _tmp34a = vfmaq_laneq_f16(vfmaq_laneq_f16(_r6, _r2, _coeffs, 3), _r4, _coeffs, 2);
@@ -4831,6 +4889,15 @@ static inline void conv3x3s1_winograd63_transform_input_tile_fp16sa(const Mat& b
                         }
                     }
                 }
+
+                _r0 = vmul_n_f16(_r0, input_scale);
+                _r1 = vmul_n_f16(_r1, input_scale);
+                _r2 = vmul_n_f16(_r2, input_scale);
+                _r3 = vmul_n_f16(_r3, input_scale);
+                _r4 = vmul_n_f16(_r4, input_scale);
+                _r5 = vmul_n_f16(_r5, input_scale);
+                _r6 = vmul_n_f16(_r6, input_scale);
+                _r7 = vmul_n_f16(_r7, input_scale);
 
                 float16x4_t _tmp12a = vfma_laneq_f16(vadd_f16(_r2, _r6), _r4, _coeffs, 1);
                 float16x4_t _tmp12b = vfma_laneq_f16(vadd_f16(_r1, _r5), _r3, _coeffs, 1);
@@ -5002,6 +5069,23 @@ static inline void conv3x3s1_winograd63_transform_input_tile_fp16sa(const Mat& b
                     }
                 }
 
+                r00 *= input_scale;
+                r01 *= input_scale;
+                r10 *= input_scale;
+                r11 *= input_scale;
+                r20 *= input_scale;
+                r21 *= input_scale;
+                r30 *= input_scale;
+                r31 *= input_scale;
+                r40 *= input_scale;
+                r41 *= input_scale;
+                r50 *= input_scale;
+                r51 *= input_scale;
+                r60 *= input_scale;
+                r61 *= input_scale;
+                r70 *= input_scale;
+                r71 *= input_scale;
+
                 __fp16 tmp12a0 = r20 + r60 - r40 * (__fp16)4.25f;
                 __fp16 tmp12a1 = r21 + r61 - r41 * (__fp16)4.25f;
                 __fp16 tmp12b0 = r10 + r50 - r30 * (__fp16)4.25f;
@@ -5142,6 +5226,15 @@ static inline void conv3x3s1_winograd63_transform_input_tile_fp16sa(const Mat& b
                         if (tj * 6 + 7 < w) r7 = r0123[7];
                     }
                 }
+
+                r0 *= input_scale;
+                r1 *= input_scale;
+                r2 *= input_scale;
+                r3 *= input_scale;
+                r4 *= input_scale;
+                r5 *= input_scale;
+                r6 *= input_scale;
+                r7 *= input_scale;
 
                 __fp16 tmp12a = r2 + r6 - r4 * (__fp16)4.25f;
                 __fp16 tmp12b = r1 + r5 - r3 * (__fp16)4.25f;
@@ -5914,6 +6007,114 @@ static int conv3x3s1_winograd63_fp16sa(const Mat& bottom_blob, Mat& top_blob, co
 
     const int nn_NK = nn_N * nn_K;
 
+    // The F(6,3) input transform is linear with a worst-case gain of 15 per
+    // axis, so large activations can overflow fp16 inside the transform even
+    // when the layer's output is representable. Scale the input by a
+    // power-of-two factor when needed and undo it after the GEMM. The kernel
+    // is left untouched, and small inputs skip the scaling entirely so tiny
+    // subnormal activations are not rounded away.
+    float max_abs = 0.f;
+    {
+        // Fast path for the common case: avoid scanning the transformed
+        // kernel when the raw input is already inside the safe range.
+        float raw_max_abs = 0.f;
+        for (int q = 0; q < bottom_blob.c; q++)
+        {
+            const __fp16* ptr = bottom_blob.channel(q);
+            const int size = bottom_blob.w * bottom_blob.h * bottom_blob.elempack;
+            for (int z = 0; z < size; z++)
+            {
+                float a = (float)ptr[z];
+                if (a < 0.f) a = -a;
+                if (a > raw_max_abs) raw_max_abs = a;
+            }
+        }
+        if (raw_max_abs * 225.f <= 64000.f)
+        {
+            max_abs = raw_max_abs;
+        }
+        else
+        {
+        std::vector<unsigned char> active_channel(K, 0);
+        // Ignore input channels whose transformed kernel is identically zero.
+        // A large value in such a channel must not force a scale that makes
+        // valid products in other channels underflow in the fp16 GEMM.
+        for (int ppj = 0; ppj < nn_M; ppj++)
+        {
+            const int i = ppj * TILE_M;
+            const int max_ii = std::min((M - i), TILE_M);
+            for (int ppk = 0; ppk < nn_K; ppk++)
+            {
+                const int k = ppk * TILE_K;
+                const int max_kk = std::min((K - k), TILE_K);
+                const Mat AT_tile = AT.channel(ppj).depth(ppk);
+                for (int b = 0; b < B; b++)
+                {
+                    const unsigned short* pp = AT_tile.row<const unsigned short>(b);
+                    int ii = 0;
+                    while (ii < max_ii)
+                    {
+                        const int group = (max_ii - ii >= 8) ? 8 : (max_ii - ii >= 4) ? 4 : (max_ii - ii >= 2) ? 2 : 1;
+                        for (int kk = 0; kk < max_kk; kk++)
+                        {
+                            for (int x = 0; x < group; x++)
+                            {
+                                // Treat both +0 and -0 as inactive.  The
+                                // transform can preserve the sign bit of a
+                                // zero coefficient.
+                                if ((pp[x] & 0x7fffu) != 0)
+                                    active_channel[k + kk] = 1;
+                            }
+                            pp += group;
+                        }
+                        ii += group;
+                    }
+                }
+            }
+        }
+
+        std::vector<float> channel_max(bottom_blob.c, 0.f);
+
+        #pragma omp parallel for num_threads(nT)
+        for (int q = 0; q < bottom_blob.c; q++)
+        {
+            const __fp16* ptr = bottom_blob.channel(q);
+            const int size = bottom_blob.w * bottom_blob.h * bottom_blob.elempack;
+
+            float v = 0.f;
+            for (int z = 0; z < size; z++)
+            {
+                const int lane = z % bottom_blob.elempack;
+                if (!active_channel[q * bottom_blob.elempack + lane])
+                    continue;
+                float a = (float)ptr[z];
+                if (a < 0.f)
+                    a = -a;
+                if (a > v)
+                    v = a;
+            }
+            channel_max[q] = v;
+        }
+
+        for (int q = 0; q < bottom_blob.c; q++)
+        {
+            if (channel_max[q] > max_abs)
+                max_abs = channel_max[q];
+        }
+        }
+    }
+
+    __fp16 input_scale = (__fp16)1.f;
+    __fp16 output_scale = (__fp16)1.f;
+    if (max_abs * 225.f > 64000.f)
+    {
+        float s = 0.5f;
+        while (max_abs * 225.f * s > 64000.f)
+            s *= 0.5f;
+        input_scale = (__fp16)s;
+        output_scale = (__fp16)(1.0f / s);
+    }
+
     if (nT > 1 && nn_NK < nT)
     {
         Mat B_tile(TILE_N * B * TILE_K, 2u, opt.workspace_allocator);
@@ -5932,7 +6133,7 @@ static int conv3x3s1_winograd63_fp16sa(const Mat& bottom_blob, Mat& top_blob, co
             const int max_kk = std::min((K - k), TILE_K);
 
             // transform input
-            conv3x3s1_winograd63_transform_input_tile_fp16sa(bottom_blob, B_tile, j, max_jj, k, max_kk, nT);
+            conv3x3s1_winograd63_transform_input_tile_fp16sa(bottom_blob, B_tile, j, max_jj, k, max_kk, input_scale, nT);
 
             Mat BT_tile = BT.channel(j / TILE_N).depth(k / TILE_K);
 
@@ -5960,7 +6161,7 @@ static int conv3x3s1_winograd63_fp16sa(const Mat& bottom_blob, Mat& top_blob, co
             Mat B_tile = B_tileX.channel(get_omp_thread_num());
 
             // transform input
-            conv3x3s1_winograd63_transform_input_tile_fp16sa(bottom_blob, B_tile, j, max_jj, k, max_kk, 1);
+            conv3x3s1_winograd63_transform_input_tile_fp16sa(bottom_blob, B_tile, j, max_jj, k, max_kk, input_scale, 1);
 
             Mat BT_tile = BT.channel(j / TILE_N).depth(k / TILE_K);
 
@@ -5972,12 +6173,23 @@ static int conv3x3s1_winograd63_fp16sa(const Mat& bottom_blob, Mat& top_blob, co
     if (top_tileX.empty())
         return -100;
 
+    Mat top_tile_fp32X;
+    if (input_scale != (__fp16)1.f)
+    {
+        top_tile_fp32X.create(TILE_N * B * TILE_M, 1, nT, 4u, opt.workspace_allocator);
+        if (top_tile_fp32X.empty())
+            return -100;
+    }
+
     #pragma omp parallel for num_threads(nT)
     for (int ppj = 0; ppj < nn_M; ppj++)
     {
         const int i = ppj * TILE_M;
 
         Mat top_tile = top_tileX.channel(get_omp_thread_num());
+        Mat top_tile_fp32;
+        if (input_scale != (__fp16)1.f)
+            top_tile_fp32 = top_tile_fp32X.channel(get_omp_thread_num());
 
         const int max_ii = std::min((M - i), TILE_M);
 
@@ -5993,7 +6205,24 @@ static int conv3x3s1_winograd63_fp16sa(const Mat& bottom_blob, Mat& top_blob, co
 
                 const Mat BT_tile = BT.channel(j / TILE_N).depth(k / TILE_K);
 
-                conv3x3s1_winograd_gemm_transB_packed_tile_fp16sa(AT_tile, BT_tile, top_tile, B, max_ii, max_jj, k, max_kk, opt.use_a53_a55_optimized_kernel);
+                if (input_scale != (__fp16)1.f)
+                    conv3x3s1_winograd_gemm_transB_packed_tile_fp32(AT_tile, BT_tile, top_tile_fp32, B, max_ii, max_jj, k, max_kk);
+                else
+                    conv3x3s1_winograd_gemm_transB_packed_tile_fp16sa(AT_tile, BT_tile, top_tile, B, max_ii, max_jj, k, max_kk, opt.use_a53_a55_optimized_kernel);
+            }
+
+            if (input_scale != (__fp16)1.f)
+            {
+                // Undo the power-of-two scale in FP32 before the tile is
+                // rounded back to FP16 for the output transform.
+                const float scale = (float)output_scale;
+                const float* top_tile_fp32_ptr = top_tile_fp32;
+                __fp16* top_tile_ptr = top_tile;
+                const int count = max_ii * max_jj * 64;
+                for (int z = 0; z < count; z++)
+                {
+                    top_tile_ptr[z] = (__fp16)(top_tile_fp32_ptr[z] * scale);
+                }
             }
 
             // transform output
