@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -31,21 +32,44 @@ def test():
 
     a = net(x, q)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, q))
-    mod.save("test_F_avg_pool1d.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_F_avg_pool1d.pt inputshape=[1,12,128],[2,3,32]")
 
-    # ncnn inference
-    import test_F_avg_pool1d_ncnn
-    b = test_F_avg_pool1d_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, q))
+        mod.save("test_F_avg_pool1d.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_F_avg_pool1d.pt inputshape=[1,12,128],[2,3,32]")
+
+        # ncnn inference
+        import test_F_avg_pool1d_ncnn
+        b = test_F_avg_pool1d_ncnn.test_inference()
+
+        if len(a) != len(b):
             return False
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export pt2
+        ep = torch.export.export(net, (x, q))
+        torch.export.save(ep, "test_F_avg_pool1d_export.pt2")
+
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_F_avg_pool1d_export.pt2 inputshape=[1,12,128],[2,3,32]")
+
+        # ncnn inference
+        import test_F_avg_pool1d_export_ncnn
+        b = test_F_avg_pool1d_export_ncnn.test_inference()
+
+        if len(a) != len(b):
+            return False
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
     return True
 
 if __name__ == "__main__":

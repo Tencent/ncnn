@@ -9,7 +9,7 @@ static void quantize_A_tile_wq_int8_fp16s(const Mat& A, Mat& AT_tile, Mat& AT_de
 #endif // __riscv_vector && __riscv_zvfh
     signed char* pp = AT_tile;
     float* pd = AT_descales_tile;
-    const int local_block_count = (max_kk + block_size - 1) / block_size;
+    const int local_block_count = AT_descales_tile.w;
     const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
 
     if (input_scales.empty())
@@ -464,7 +464,7 @@ static void transpose_quantize_A_tile_wq_int8_fp16s(const Mat& A, Mat& AT_tile, 
     const int elempack = A.elempack;
     signed char* pp = AT_tile;
     float* pd = AT_descales_tile;
-    const int local_block_count = (max_kk + block_size - 1) / block_size;
+    const int local_block_count = AT_descales_tile.w;
     const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
 
     if (input_scales.empty())

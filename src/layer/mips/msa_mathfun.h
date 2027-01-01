@@ -30,8 +30,6 @@
 
 #include "mips_usability.h"
 
-#include <msa.h>
-
 _MIPS_FLOAT_CONST(c_0, 0.0f);
 _MIPS_FLOAT_CONST(c_1, 1.0f);
 _MIPS_FLOAT_CONST(c_2, 2.0f);
@@ -66,7 +64,7 @@ static NCNN_FORCEINLINE v4f32 log_ps(v4f32 x)
 
     v4i32 ux = (v4i32)(x);
 
-    v4i32 emm0 = __msa_srl_w(ux, (v4i32)__msa_fill_w(23));
+    v4i32 emm0 = __msa_srli_w(ux, 23);
 
     /* keep only the fractional part */
     ux = (v4i32)__msa_and_v((v16u8)ux, (v16u8)__msa_fill_w(c_inv_mant_mask_msa));
@@ -150,8 +148,8 @@ static NCNN_FORCEINLINE v4f32 exp_ps(v4f32 x)
     tmp = __msa_ffint_s_w(__msa_ftint_s_w(fx));
 
     /* if greater, substract 1 */
-    v4i32_w mask = __msa_fclt_w(fx, tmp);
-    mask = (v4i32_w)__msa_and_v((v16u8)mask, (v16u8)one);
+    v4i32 mask = __msa_fclt_w(fx, tmp);
+    mask = (v4i32)__msa_and_v((v16u8)mask, (v16u8)one);
 
     fx = __msa_fsub_w(tmp, (v4f32)mask);
 
@@ -178,7 +176,7 @@ static NCNN_FORCEINLINE v4f32 exp_ps(v4f32 x)
     v4i32 mm;
     mm = __msa_ftrunc_s_w(fx);
     mm = __msa_addv_w(mm, __msa_fill_w(0x7f));
-    mm = __msa_sll_w(mm, __msa_fill_w(23));
+    mm = __msa_slli_w(mm, 23);
 
     y = __msa_fmul_w(y, (v4f32)mm);
     return y;
@@ -771,9 +769,11 @@ static NCNN_FORCEINLINE v4f32 floor_divide_ps(v4f32 a, v4f32 b)
 
 static NCNN_FORCEINLINE v4f32 remainder_ps(v4f32 a, v4f32 b)
 {
-    v4f32 q = __msa_fdiv_w(a, b);
-    v4f32 rq = round_ps(q);
-    return __msa_fsub_w(a, __msa_fmul_w(rq, b));
+    v4f32 q = __msa_frint_w(__msa_fdiv_w(a, b));
+    v4f32 r = __ncnn_msa_fmsub_w(a, q, b);
+    v16u8 sign_b = __msa_and_v((v16u8)b, (v16u8)__msa_fill_w((int)0x80000000));
+    v4i32 mask = __msa_fclt_w((v4f32)__msa_xor_v((v16u8)r, sign_b), (v4f32)__msa_fill_w(0));
+    return __msa_fadd_w(r, (v4f32)__msa_and_v((v16u8)mask, (v16u8)b));
 }
 
 #endif // MSA_MATHFUN_H

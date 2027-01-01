@@ -265,6 +265,15 @@ static bool can_inline_tensor_scalar(const Operand* operand, int type)
     return !operand->consumers.empty();
 }
 
+static bool is_complex_abs(const Operator* op)
+{
+    if (op->type != "aten::abs")
+        return false;
+
+    const int type = op->inputs[0]->type;
+    return type == 10 || type == 11 || type == 12;
+}
+
 static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, std::vector<Operand*>& inputs, const std::set<std::string>& foldable_constants, const std::set<const Operand*>& layout_observers, StoreZipReader& zip,
                             bool checksubgraph = true)
 {
@@ -272,11 +281,35 @@ static void fuse_expression(Graph& graph, Operand* operand, std::string& expr, s
 
     // fprintf(stderr, "fuse_expression %s %s\n", op->type.c_str(), operand->name.c_str());
 
+    // keep symbolic integer casts when the result is used in tensor arithmetic
+    if (checksubgraph && op->type == "aten::Int" && operand->type == 0)
+    {
+        for (const Operator* consumer : operand->consumers)
+        {
+            if (!consumer->outputs.empty() && consumer->outputs[0]->type > 0)
+                goto DEFAULT;
+        }
+    }
+
     if (checksubgraph && operand_maybe_tensor(operand))
     {
         if (op->outputs.size() > 1 || op->outputs[0]->consumers.size() > 1)
         {
             goto DEFAULT;
+        }
+
+        // keep complex magnitude and squared magnitude separate from real arithmetic
+        if (op->type == "aten::pow" && is_complex_abs(op->inputs[0]->producer))
+            goto DEFAULT;
+        if (is_complex_abs(op))
+        {
+            const Operator* consumer = operand->consumers[0];
+            if (consumer->type != "aten::pow" || consumer->inputs[0] != operand || consumer->inputs[1]->producer->type != "prim::Constant")
+                goto DEFAULT;
+
+            const Parameter& power = consumer->inputs[1]->producer->params.at("value");
+            if (!(power == Parameter(2) || power == Parameter(2.f)))
+                goto DEFAULT;
         }
     }
 

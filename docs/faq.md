@@ -27,10 +27,6 @@
 
    如上，下载完整源码。或者按提示执行: git submodule update --init
 
-- ## Could NOT find Protobuf (missing: Protobuf_INCLUDE_DIR)
-  
-   sudo apt-get install libprotobuf-dev protobuf-compiler
-
 - ## Could NOT find CUDA (missing: CUDA_TOOLKIT_ROOT_DIR CUDA_INCLUDE_DIRS CUDA_CUDART_LIBRARY)
 
    https://github.com/Tencent/ncnn/issues/1873
@@ -123,7 +119,9 @@ ln -sf /opt/cmake-3.18.2/bin/* /usr/bin/
 
 - ## caffe
 
-   `./caffe2ncnn caffe.prototxt caffe.caffemodel ncnn.param ncnn.bin`
+   将 `caffe.prototxt` 和 `caffe.caffemodel` 放在同一目录，使用支持 Caffe 的 pnnx 转换。
+
+   `pnnx caffe.prototxt ncnnparam=ncnn.param ncnnbin=ncnn.bin fp16=0`
 
 - ## mxnet
 
@@ -257,9 +255,7 @@ vulkaninfo
 
    模型本身有问题
 
-   Your model file is being the old format converted by an old caffe2ncnn tool.
-
-   Checkout the latest ncnn code, build it and regenerate param and model binary files, and that should work.
+   如果模型由旧版 Caffe 转换工具生成，请使用 pnnx 重新生成 param 和 bin 文件。
 
    Make sure that your param file starts with the magic number 7767517.
 

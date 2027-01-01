@@ -1,0 +1,239 @@
+// Copyright 2026 Tencent
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int vector_layout = 0;
+layout(constant_id = 1) const int local_size_x = 64;
+layout(constant_id = 2) const int stage = 0;
+
+#define STAGE_APPLY  1
+#define STAGE_MERGE  2
+#define STAGE_ONLINE 3
+
+layout(binding = 0) buffer bottom_top_blob { sfpvec4 bottom_top_blob_data[]; };
+layout(binding = 1) buffer coefficients_blob { vec4 coefficients_data[]; };
+layout(binding = 2) buffer partial_blob { vec4 partial_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int width;
+    int reduction_size;
+    int reduction_stride;
+    int plane_stride;
+    int cstep;
+    int tile_shift;
+    int planes;
+    int channels;
+    int axis_tile;
+    int axis_tiles;
+    int padded_tail; // valid positions in the last padded spatial vector
+    int linear_stats;
+    int linear_apply;
+} p;
+
+shared vec4 partials[2][local_size_x];
+
+void store_slice(int index, int x, vec4 value, vec4 original)
+{
+    if (vector_layout == 2 && x == p.width - 1)
+        value = mix(value, original, greaterThanEqual(ivec4(0, 1, 2, 3), ivec4(p.padded_tail)));
+    buffer_st4(bottom_top_blob_data, index, afpvec4(value));
+}
+
+vec4 reduce_lanes(vec4 value, int tid, int width, int pass, bool maximum)
+{
+    if (width == local_size_x)
+        return value;
+
+    partials[pass][tid] = value;
+    barrier();
+    for (int delta = local_size_x / 2; delta >= width; delta /= 2)
+    {
+        if (tid < delta)
+        {
+            const vec4 a = partials[pass][tid];
+            const vec4 b = partials[pass][tid + delta];
+            partials[pass][tid] = maximum ? max(a, b) : a + b;
+        }
+        barrier();
+    }
+
+    return partials[pass][tid & (width - 1)];
+}
+
+void main()
+{
+    if (stage == STAGE_APPLY)
+    {
+        int x = int(gl_GlobalInvocationID.x);
+        int k = int(gl_GlobalInvocationID.y);
+        int outer = int(gl_GlobalInvocationID.z);
+        if (p.linear_apply != 0)
+        {
+            const uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+            const uint gid = group * uint(local_size_x) + gl_LocalInvocationID.x;
+            if (gid >= uint(p.width * p.reduction_size * p.planes * p.channels))
+                return;
+            x = int(gid) % p.width;
+            const int row = int(gid) / p.width;
+            k = row % p.reduction_size;
+            outer = row / p.reduction_size;
+        }
+        const int y = outer % p.planes;
+        const int z = outer / p.planes;
+        const int index = x + k * p.reduction_stride + y * p.plane_stride + z * p.cstep;
+        const int stats = (outer * p.width + x) * 2;
+        const vec4 maximum = coefficients_data[stats];
+        const vec4 inverse_sum = coefficients_data[stats + 1];
+        const vec4 value = vec4(buffer_ld4(bottom_top_blob_data, index));
+        store_slice(index, x, exp(value - maximum) * inverse_sum, value);
+        return;
+    }
+
+    if (stage == STAGE_MERGE)
+    {
+        const int count = p.width * p.planes * p.channels;
+        const uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+        const uint gid = group * uint(local_size_x) + gl_LocalInvocationID.x;
+        if (gid >= uint(count))
+            return;
+        const int x = int(gid);
+
+        vec4 maximum = vec4(-3.402823466e+38f);
+        for (int t = 0; t < p.axis_tiles; t++)
+            maximum = max(maximum, partial_data[(t * count + x) * 2]);
+
+        vec4 sum = vec4(0.f);
+        for (int t = 0; t < p.axis_tiles; t++)
+        {
+            const int coeff = (t * count + x) * 2;
+            sum += partial_data[coeff + 1] * exp(partial_data[coeff] - maximum);
+        }
+        coefficients_data[x * 2] = maximum;
+        coefficients_data[x * 2 + 1] = vec4(1.f) / sum;
+        return;
+    }
+
+    const int tid = int(gl_LocalInvocationID.x);
+    const int tile_width = 1 << p.tile_shift;
+    const int column = tid & (tile_width - 1);
+    int x = int(gl_WorkGroupID.x) * tile_width + column;
+    int y = int(gl_WorkGroupID.y);
+    int tile = int(gl_WorkGroupID.z) / p.channels;
+    int z = int(gl_WorkGroupID.z) % p.channels;
+    bool active_slice = true;
+    if (p.linear_stats != 0)
+    {
+        // cover adjacent slices across channels when a column tile straddles a plane
+        const uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+        const uint slice = group * uint(tile_width) + uint(column);
+        active_slice = slice < uint(p.width * p.planes * p.channels);
+        x = active_slice ? int(slice) % p.width : 0;
+        const int outer = active_slice ? int(slice) / p.width : 0;
+        y = outer % p.planes;
+        z = outer / p.planes;
+        tile = int(gl_WorkGroupID.z);
+    }
+    const int begin = tile * p.axis_tile;
+    const int end = stage == STAGE_ONLINE ? p.reduction_size : begin + min(p.axis_tile, p.reduction_size - begin);
+    const int axis_lane = tid >> p.tile_shift;
+    const int axis_step = local_size_x >> p.tile_shift;
+    const int base = x + y * p.plane_stride + z * p.cstep;
+
+    const vec4 lowest = vec4(-3.402823466e+38f);
+    const bool active_lane = active_slice && begin + axis_lane < end;
+    const int first_index = base + (begin + axis_lane) * p.reduction_stride;
+    const vec4 first = active_lane ? vec4(buffer_ld4(bottom_top_blob_data, first_index)) : lowest;
+    vec4 maximum;
+    vec4 sum;
+    if (stage == STAGE_ONLINE)
+    {
+        // maintain the partial sum relative to this lane's running maximum
+        vec4 local_max = max(first, lowest);
+        vec4 local_sum = active_lane ? exp(first - local_max) : vec4(0.f);
+        if (active_slice)
+        {
+            for (int k = axis_lane + axis_step; k < end; k += axis_step)
+            {
+                const vec4 v = vec4(buffer_ld4(bottom_top_blob_data, base + k * p.reduction_stride));
+                const vec4 ratio = exp(-abs(v - local_max));
+                local_sum = mix(local_sum + ratio, local_sum * ratio + vec4(1.f), greaterThan(v, local_max));
+                local_max = max(local_max, v);
+            }
+        }
+
+        maximum = reduce_lanes(local_max, tid, tile_width, 0, true);
+
+        if (vector_layout == 1)
+        {
+            const vec2 packed_max = max(maximum.rg, maximum.ba);
+            maximum = vec4(max(packed_max.r, packed_max.g));
+        }
+
+        sum = reduce_lanes(local_sum * exp(local_max - maximum), tid, tile_width, 1, false);
+    }
+    else
+    {
+        maximum = first;
+        if (active_slice)
+        {
+            for (int k = begin + axis_lane + axis_step; k < end; k += axis_step)
+                maximum = max(maximum, vec4(buffer_ld4(bottom_top_blob_data, base + k * p.reduction_stride)));
+        }
+        maximum = reduce_lanes(maximum, tid, tile_width, 0, true);
+
+        if (vector_layout == 1)
+        {
+            const vec2 packed_max = max(maximum.rg, maximum.ba);
+            maximum = vec4(max(packed_max.r, packed_max.g));
+        }
+
+        const vec4 first_exp = active_lane ? exp(first - maximum) : vec4(0.f);
+        sum = first_exp;
+        if (active_slice)
+        {
+            for (int k = begin + axis_lane + axis_step; k < end; k += axis_step)
+                sum += exp(vec4(buffer_ld4(bottom_top_blob_data, base + k * p.reduction_stride)) - maximum);
+        }
+        sum = reduce_lanes(sum, tid, tile_width, 1, false);
+    }
+
+    if (vector_layout == 1)
+    {
+        const vec2 packed_sum = sum.rg + sum.ba;
+        sum = vec4(packed_sum.r + packed_sum.g);
+    }
+
+    if (stage == STAGE_ONLINE)
+    {
+        const vec4 inverse_sum = vec4(1.f) / sum;
+        if (active_lane)
+            store_slice(first_index, x, exp(first - maximum) * inverse_sum, first);
+        if (!active_slice)
+            return;
+        for (int k = axis_lane + axis_step; k < end; k += axis_step)
+        {
+            const int index = base + k * p.reduction_stride;
+            const vec4 value = vec4(buffer_ld4(bottom_top_blob_data, index));
+            store_slice(index, x, exp(value - maximum) * inverse_sum, value);
+        }
+        return;
+    }
+
+    if (active_slice && axis_lane == 0)
+    {
+        const int stats = ((z * p.planes + y) * p.width + x) * 2;
+        if (p.axis_tiles == 1)
+        {
+            coefficients_data[stats] = maximum;
+            coefficients_data[stats + 1] = vec4(1.f) / sum;
+        }
+        else
+        {
+            const int partial = tile * p.width * p.planes * p.channels * 2 + stats;
+            partial_data[partial] = maximum;
+            partial_data[partial + 1] = sum;
+        }
+    }
+}
