@@ -27,10 +27,6 @@
 
    As above, download the full source code. Or follow the prompts to execute: git submodule update --init
 
-- ## Could NOT find Protobuf (missing: Protobuf_INCLUDE_DIR)
-
-   sudo apt-get install libprotobuf-dev protobuf-compiler
-
 - ## Could NOT find CUDA (missing: CUDA_TOOLKIT_ROOT_DIR CUDA_INCLUDE_DIRS CUDA_CUDART_LIBRARY)
 
    https://github.com/Tencent/ncnn/issues/1873
@@ -116,7 +112,9 @@ Compile ncnn,and make install. linux/windows should set/export ncnn_DIR points t
 
 - ## caffe
 
-   `./caffe2ncnn caffe.prototxt caffe.caffemodel ncnn.param ncnn.bin`
+   Place `caffe.prototxt` and `caffe.caffemodel` together and use a pnnx build with Caffe support.
+
+   `pnnx caffe.prototxt ncnnparam=ncnn.param ncnnbin=ncnn.bin fp16=0`
 
 - ## mxnet
 
@@ -223,9 +221,7 @@ Fully customizable op, first change to one that can export (e.g. concat slice), 
 
    The model maybe has problems
 
-   Your model file is being the old format converted by an old caffe2ncnn tool.
-
-   Checkout the latest ncnn code, build it and regenerate param and model binary files, and that should work.
+   For Caffe models in an old ncnn format, regenerate the param and bin files with pnnx.
 
    Make sure that your param file starts with the magic number 7767517.
 

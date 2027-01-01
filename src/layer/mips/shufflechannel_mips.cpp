@@ -6,7 +6,11 @@
 #include <stdint.h>
 
 #if __mips_msa
+#if __mips_mxu2
+#include "msa_mxu2.h"
+#else
 #include <msa.h>
+#endif // __mips_mxu2
 #include "mips_usability.h"
 #endif // __mips_msa
 
@@ -159,9 +163,15 @@ int ShuffleChannel_mips::forward(const Mat& bottom_blob, Mat& top_blob, const Op
 
             if (_group == 3)
             {
+#if __mips_mxu2
+                const v16i8 _mask_0481 = {0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 16, 18, 20, 22};
+                const v16i8 _mask_5926 = {16, 18, 20, 22, 24, 26, 28, 30, 1, 3, 5, 7, 9, 11, 13, 15};
+                const v16i8 _mask_a37b = {16, 18, 20, 22, 17, 19, 21, 23, 25, 27, 29, 31, 24, 26, 28, 30};
+#else
                 v4i32 _mask_0481 = __msa_set_w(0, 1, 4, 2);
                 v4i32 _mask_5926 = __msa_set_w(2, 3, 4, 5);
                 v4i32 _mask_a37b = __msa_set_w(1, 6, 2, 3);
+#endif
 
                 for (int q = 0; q < channels_per_group; q++)
                 {
@@ -181,11 +191,17 @@ int ShuffleChannel_mips::forward(const Mat& bottom_blob, Mat& top_blob, const Op
                         v4f32 _0415 = (v4f32)__msa_ilvr_w((v4i32)_p1, (v4i32)_p0);
                         v4f32 _2637 = (v4f32)__msa_ilvl_w((v4i32)_p1, (v4i32)_p0);
                         v4f32 _4859 = (v4f32)__msa_ilvr_w((v4i32)_p2, (v4i32)_p1);
-                        v4f32 _6a7b = (v4f32)__msa_ilvl_w((v4i32)_p2, (v4i32)_p1);
 
+#if __mips_mxu2
+                        v4f32 _0481 = (v4f32)_mx128_shufv((v16i8)_p2, (v16i8)_0415, _mask_0481);
+                        v4f32 _5926 = (v4f32)_mx128_shufv((v16i8)_2637, (v16i8)_4859, _mask_5926);
+                        v4f32 _a37b = (v4f32)_mx128_shufv((v16i8)_2637, (v16i8)_p2, _mask_a37b);
+#else
+                        v4f32 _6a7b = (v4f32)__msa_ilvl_w((v4i32)_p2, (v4i32)_p1);
                         v4f32 _0481 = (v4f32)__msa_vshf_w(_mask_0481, (v4i32)_p2, (v4i32)_0415);
                         v4f32 _5926 = (v4f32)__msa_vshf_w(_mask_5926, (v4i32)_2637, (v4i32)_4859);
                         v4f32 _a37b = (v4f32)__msa_vshf_w(_mask_a37b, (v4i32)_2637, (v4i32)_6a7b);
+#endif
 
                         __msa_st_w((v4i32)_0481, outptr0, 0);
                         __msa_st_w((v4i32)_5926, outptr1, 0);
@@ -321,10 +337,14 @@ int ShuffleChannel_mips::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_bl
             if (top_blob.empty())
                 return -100;
 
+#if __mips_mxu2
+            const v16i8 _mask_2301 = {8, 10, 12, 14, 1, 3, 5, 7};
+#else
             v8i16 _mask_2301 = __msa_fill_h(2);
             _mask_2301 = __msa_insert_h(_mask_2301, 1, 3);
             _mask_2301 = __msa_insert_h(_mask_2301, 2, 8);
             _mask_2301 = __msa_insert_h(_mask_2301, 3, 9);
+#endif
 
             for (int q = 0; q < channels_per_group; q++)
             {
@@ -340,7 +360,11 @@ int ShuffleChannel_mips::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_bl
                     v8i16 _p1 = (v8i16)__msa_fill_d_ptr(ptr1);
                     v8i16 _p2 = (v8i16)__msa_fill_d_ptr(ptr2);
 
+#if __mips_mxu2
+                    v8i16 _p12 = (v8i16)_mx128_shufv((v16i8)_p2, (v16i8)_p1, _mask_2301);
+#else
                     v8i16 _p12 = __msa_vshf_h(_mask_2301, _p2, _p1);
+#endif
 
                     v8i16 _p01 = (v8i16)__msa_ilvr_h(_p12, _p0);
 
@@ -418,6 +442,11 @@ int ShuffleChannel_mips::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_bl
 
             if (_group == 3)
             {
+#if __mips_mxu2
+                const v16i8 _mask_0481 = {0, 2, 4, 6, 1, 3, 8, 10};
+                const v16i8 _mask_5926 = {12, 14, 5, 7, 16, 18, 20, 22};
+                const v16i8 _mask_a37b = {9, 11, 24, 26, 28, 30, 13, 15};
+#else
                 v8i16 _mask_0481 = __msa_fill_h(0);
                 _mask_0481 = __msa_insert_h(_mask_0481, 1, 1);
                 _mask_0481 = __msa_insert_h(_mask_0481, 2, 8);
@@ -432,6 +461,7 @@ int ShuffleChannel_mips::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_bl
                 _mask_a37b = __msa_insert_h(_mask_a37b, 1, 6);
                 _mask_a37b = __msa_insert_h(_mask_a37b, 2, 7);
                 _mask_a37b = __msa_insert_h(_mask_a37b, 3, 11);
+#endif
 
                 for (int q = 0; q < channels_per_group; q++)
                 {
@@ -450,9 +480,15 @@ int ShuffleChannel_mips::forward_bf16s_fp16s(const Mat& bottom_blob, Mat& top_bl
 
                         v8i16 _p01 = (v8i16)__msa_ilvr_h(_p1, _p0);
 
+#if __mips_mxu2
+                        v8i16 _0481 = (v8i16)_mx128_shufv((v16i8)_p2, (v16i8)_p01, _mask_0481);
+                        v8i16 _5926 = (v8i16)_mx128_shufv((v16i8)_p2, (v16i8)_p01, _mask_5926);
+                        v8i16 _a37b = (v8i16)_mx128_shufv((v16i8)_p2, (v16i8)_p01, _mask_a37b);
+#else
                         v8i16 _0481 = __msa_vshf_h(_mask_0481, _p2, _p01);
                         v8i16 _5926 = __msa_vshf_h(_mask_5926, _p2, _p01);
                         v8i16 _a37b = __msa_vshf_h(_mask_a37b, _p2, _p01);
+#endif
 
                         *(int64_t*)outptr0 = __msa_copy_s_d((v2i64)_0481, 0);
                         *(int64_t*)outptr1 = __msa_copy_s_d((v2i64)_5926, 0);

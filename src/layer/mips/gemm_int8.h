@@ -1,7 +1,11 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
+#if NCNN_RUNTIME_CPU && NCNN_MXU && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
+void gemm_transB_packed_tile_int8_mxu(const Mat& AT_tile, const Mat& BT_tile, Mat& topT_tile, int i, int max_ii, int j, int max_jj, int k, int max_kk);
+#endif
+
+#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
 void pack_A_tile_int8_loongson_mmi(const Mat& A, Mat& AT, int i, int max_ii, int k, int max_kk);
 void transpose_pack_A_tile_int8_loongson_mmi(const Mat& A, Mat& AT, int i, int max_ii, int k, int max_kk);
 void pack_B_tile_int8_loongson_mmi(const Mat& B, Mat& BT, int j, int max_jj, int k, int max_kk);
@@ -15,7 +19,7 @@ void gemm_transB_packed_tile_int8_loongson_mmi(const Mat& AT_tile, const Mat& BT
 
 static void pack_A_tile_int8(const Mat& A, Mat& AT, int i, int max_ii, int k, int max_kk)
 {
-#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
+#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
     if (ncnn::cpu_support_loongson_mmi())
     {
         pack_A_tile_int8_loongson_mmi(A, AT, i, max_ii, k, max_kk);
@@ -274,7 +278,7 @@ static void pack_A_tile_int8(const Mat& A, Mat& AT, int i, int max_ii, int k, in
 
 static void transpose_pack_A_tile_int8(const Mat& A, Mat& AT, int i, int max_ii, int k, int max_kk)
 {
-#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
+#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
     if (ncnn::cpu_support_loongson_mmi())
     {
         transpose_pack_A_tile_int8_loongson_mmi(A, AT, i, max_ii, k, max_kk);
@@ -416,7 +420,7 @@ static void transpose_pack_A_tile_int8(const Mat& A, Mat& AT, int i, int max_ii,
 
 static void pack_B_tile_int8(const Mat& B, Mat& BT, int j, int max_jj, int k, int max_kk)
 {
-#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
+#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
     if (ncnn::cpu_support_loongson_mmi())
     {
         pack_B_tile_int8_loongson_mmi(B, BT, j, max_jj, k, max_kk);
@@ -675,7 +679,7 @@ static void pack_B_tile_int8(const Mat& B, Mat& BT, int j, int max_jj, int k, in
 
 static void transpose_pack_B_tile_int8(const Mat& B, Mat& BT, int j, int max_jj, int k, int max_kk)
 {
-#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
+#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
     if (ncnn::cpu_support_loongson_mmi())
     {
         transpose_pack_B_tile_int8_loongson_mmi(B, BT, j, max_jj, k, max_kk);
@@ -919,7 +923,7 @@ static void transpose_compute_A_tile_fp32_int8_scales(const Mat& A, Mat& scales,
 
 static void pack_A_tile_fp32_to_int8(const Mat& A, Mat& AT, int i, int max_ii, int k, int max_kk, const Mat& scales)
 {
-#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
+#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
     if (A.elempack == 1 && ncnn::cpu_support_loongson_mmi())
     {
         pack_A_tile_fp32_to_int8_loongson_mmi(A, AT, i, max_ii, k, max_kk, scales);
@@ -1211,7 +1215,7 @@ static void pack_A_tile_fp32_to_int8(const Mat& A, Mat& AT, int i, int max_ii, i
 
 static void transpose_pack_A_tile_fp32_to_int8(const Mat& A, Mat& AT, int i, int max_ii, int k, int max_kk, const Mat& scales)
 {
-#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
+#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
     if (A.elempack == 1 && ncnn::cpu_support_loongson_mmi())
     {
         transpose_pack_A_tile_fp32_to_int8_loongson_mmi(A, AT, i, max_ii, k, max_kk, scales);
@@ -1555,7 +1559,7 @@ static void compute_B_int8_scale(const Mat& B, float& scale)
 
 static void pack_B_tile_fp32_to_int8(const Mat& B, Mat& BT, int j, int max_jj, int k, int max_kk, float scale)
 {
-#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
+#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
     if (B.elempack == 1 && ncnn::cpu_support_loongson_mmi())
     {
         pack_B_tile_fp32_to_int8_loongson_mmi(B, BT, j, max_jj, k, max_kk, scale);
@@ -1818,7 +1822,7 @@ static void pack_B_tile_fp32_to_int8(const Mat& B, Mat& BT, int j, int max_jj, i
 
 static void transpose_pack_B_tile_fp32_to_int8(const Mat& B, Mat& BT, int j, int max_jj, int k, int max_kk, float scale)
 {
-#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
+#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
     if (B.elempack == 1 && ncnn::cpu_support_loongson_mmi())
     {
         transpose_pack_B_tile_fp32_to_int8_loongson_mmi(B, BT, j, max_jj, k, max_kk, scale);
@@ -2079,7 +2083,15 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
 {
     // NCNN_LOGE("gemm_transB_packed_tile_int8 %d %d %d %d %d %d", i, max_ii, j, max_jj, k, max_kk);
 
-#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
+#if NCNN_RUNTIME_CPU && NCNN_MXU && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
+    if (max_kk >= 4 && ncnn::cpu_support_mips_mxu())
+    {
+        gemm_transB_packed_tile_int8_mxu(AT_tile, BT_tile, topT_tile, i, max_ii, j, max_jj, k, max_kk);
+        return;
+    }
+#endif
+
+#if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi && !__mips_mxu
     if (ncnn::cpu_support_loongson_mmi())
     {
         gemm_transB_packed_tile_int8_loongson_mmi(AT_tile, BT_tile, topT_tile, i, max_ii, j, max_jj, k, max_kk);
@@ -2096,6 +2108,15 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
 
     int* outptr = topT_tile;
 
+#if NCNN_MXU && __mips_mxu && !__mips_msa && !__mips_loongson_mmi
+    int mxu_cr;
+    asm volatile("s32m2i xr16, %0"
+                 : "=r"(mxu_cr));
+    asm volatile("s32i2m xr16, %0"
+                 :
+                 : "r"(mxu_cr | 1));
+#endif
+
     int ii = 0;
 #if __mips_msa
     for (; ii + 7 < max_ii; ii += 8)
@@ -2106,7 +2127,7 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
         int jj = 0;
         for (; jj + 7 < max_jj; jj += 8)
         {
-#if NCNN_GNU_INLINE_ASM
+#if NCNN_GNU_INLINE_ASM && !__mips_mxu2
             const signed char* pA = pAT;
             int nn = max_kk;
 
@@ -3366,7 +3387,145 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
             sum10 += tmp[0] + tmp[1];
             __mmi_pstw_s(tmp, _sum11);
             sum11 += tmp[0] + tmp[1];
-#endif // __mips_loongson_mmi
+#elif NCNN_MXU && __mips_mxu && !__mips_msa
+            int nn = max_kk >> 2;
+            if (nn > 0)
+            {
+                kk = nn * 4;
+
+                // signed int8 dot product via a * (b + 128) - a * 128
+                if ((((uintptr_t)pA | (uintptr_t)pB) & 3) == 0)
+                {
+                    asm volatile(
+                        "s32i2m    xr5, %7                     \n"
+                        "s32i2m    xr8, %3                     \n"
+                        "s32i2m    xr9, $0                     \n"
+                        "s32i2m    xr10, %4                    \n"
+                        "s32i2m    xr11, $0                    \n"
+                        "s32i2m    xr12, %5                    \n"
+                        "s32i2m    xr13, $0                    \n"
+                        "s32i2m    xr14, %6                    \n"
+                        "s32i2m    xr15, $0                    \n"
+
+                        "addiu     %0, %0, -4                  \n"
+                        "addiu     %1, %1, -4                  \n"
+
+                        "0:                                    \n"
+                        "s32ldi    xr1, %0, 4                  \n"
+                        "s32ldi    xr2, %0, 4                  \n"
+                        "s32ldi    xr3, %1, 4                  \n"
+                        "s32ldi    xr4, %1, 4                  \n"
+
+                        "s32xor    xr3, xr3, xr5               \n"
+                        "q8mulsu   xr6, xr1, xr3, xr7          \n"
+                        "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
+                        "d16asum   xr8, xr6, xr7, xr9, 0       \n"
+                        "q8mulsu   xr6, xr2, xr3, xr7          \n"
+                        "q8macsu   xr6, xr2, xr5, xr7, 3       \n"
+                        "d16asum   xr10, xr6, xr7, xr11, 0     \n"
+
+                        "s32xor    xr4, xr4, xr5               \n"
+                        "q8mulsu   xr6, xr1, xr4, xr7          \n"
+                        "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
+                        "d16asum   xr12, xr6, xr7, xr13, 0     \n"
+                        "q8mulsu   xr6, xr2, xr4, xr7          \n"
+                        "q8macsu   xr6, xr2, xr5, xr7, 3       \n"
+
+                        "addiu     %2, %2, -1                  \n"
+                        ".set push                             \n"
+                        ".set noreorder                        \n"
+                        "bnez      %2, 0b                      \n"
+                        "d16asum   xr14, xr6, xr7, xr15, 0     \n"
+                        ".set pop                              \n"
+
+                        "addiu     %0, %0, 4                   \n"
+                        "addiu     %1, %1, 4                   \n"
+
+                        "d32add    xr8, xr8, xr9, xr0, 0       \n"
+                        "d32add    xr10, xr10, xr11, xr0, 0    \n"
+                        "d32add    xr12, xr12, xr13, xr0, 0    \n"
+                        "d32add    xr14, xr14, xr15, xr0, 0    \n"
+                        "s32m2i    xr8, %3                     \n"
+                        "s32m2i    xr10, %4                    \n"
+                        "s32m2i    xr12, %5                    \n"
+                        "s32m2i    xr14, %6                    \n"
+                        : "+&r"(pA),      // %0
+                        "+&r"(pB),      // %1
+                        "+&r"(nn),      // %2
+                        "+r"(sum00),    // %3
+                        "+r"(sum01),    // %4
+                        "+r"(sum10),    // %5
+                        "+r"(sum11)     // %6
+                        : "r"(0x80808080) // %7
+                        : "memory");
+                }
+                else
+                {
+                    // odd max_kk or tile stride may leave a packed pair unaligned
+                    int tmp;
+                    asm volatile(
+                        "s32i2m    xr5, %8                     \n"
+                        "s32i2m    xr8, %4                     \n"
+                        "s32i2m    xr9, $0                     \n"
+                        "s32i2m    xr10, %5                    \n"
+                        "s32i2m    xr11, $0                    \n"
+                        "s32i2m    xr12, %6                    \n"
+                        "s32i2m    xr13, $0                    \n"
+                        "s32i2m    xr14, %7                    \n"
+                        "s32i2m    xr15, $0                    \n"
+
+                        "0:                                    \n"
+                        "ulw       %3, 0(%0)                   \n"
+                        "s32i2m    xr1, %3                     \n"
+                        "ulw       %3, 4(%0)                   \n"
+                        "s32i2m    xr2, %3                     \n"
+                        "addiu     %0, %0, 8                   \n"
+                        "ulw       %3, 0(%1)                   \n"
+                        "s32i2m    xr3, %3                     \n"
+                        "ulw       %3, 4(%1)                   \n"
+                        "s32i2m    xr4, %3                     \n"
+
+                        "s32xor    xr3, xr3, xr5               \n"
+                        "q8mulsu   xr6, xr1, xr3, xr7          \n"
+                        "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
+                        "d16asum   xr8, xr6, xr7, xr9, 0       \n"
+                        "q8mulsu   xr6, xr2, xr3, xr7          \n"
+                        "q8macsu   xr6, xr2, xr5, xr7, 3       \n"
+                        "d16asum   xr10, xr6, xr7, xr11, 0     \n"
+
+                        "s32xor    xr4, xr4, xr5               \n"
+                        "q8mulsu   xr6, xr1, xr4, xr7          \n"
+                        "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
+                        "d16asum   xr12, xr6, xr7, xr13, 0     \n"
+                        "q8mulsu   xr6, xr2, xr4, xr7          \n"
+                        "q8macsu   xr6, xr2, xr5, xr7, 3       \n"
+                        "d16asum   xr14, xr6, xr7, xr15, 0     \n"
+
+                        "addiu     %2, %2, -1                  \n"
+                        "addiu     %1, %1, 8                   \n"
+                        "bnez      %2, 0b                      \n"
+
+                        "d32add    xr8, xr8, xr9, xr0, 0       \n"
+                        "d32add    xr10, xr10, xr11, xr0, 0    \n"
+                        "d32add    xr12, xr12, xr13, xr0, 0    \n"
+                        "d32add    xr14, xr14, xr15, xr0, 0    \n"
+                        "s32m2i    xr8, %4                     \n"
+                        "s32m2i    xr10, %5                    \n"
+                        "s32m2i    xr12, %6                    \n"
+                        "s32m2i    xr14, %7                    \n"
+                        : "+&r"(pA),      // %0
+                        "+&r"(pB),      // %1
+                        "+&r"(nn),      // %2
+                        "=&r"(tmp),     // %3
+                        "+r"(sum00),    // %4
+                        "+r"(sum01),    // %5
+                        "+r"(sum10),    // %6
+                        "+r"(sum11)     // %7
+                        : "r"(0x80808080) // %8
+                        : "memory");
+                }
+            }
+#else
             for (; kk + 3 < max_kk; kk += 4)
             {
                 sum00 += pA[0] * pB[0] + pA[1] * pB[1] + pA[2] * pB[2] + pA[3] * pB[3];
@@ -3377,6 +3536,7 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                 pA += 8;
                 pB += 8;
             }
+#endif
             for (; kk < max_kk; kk += 1)
             {
                 sum00 += pA[0] * pB[0];
@@ -3517,7 +3677,104 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
             sum0 += tmp[0] + tmp[1];
             __mmi_pstw_s(tmp, _sum1);
             sum1 += tmp[0] + tmp[1];
-#endif // __mips_loongson_mmi
+#elif NCNN_MXU && __mips_mxu && !__mips_msa
+            int nn = max_kk >> 2;
+            if (nn > 0)
+            {
+                kk = nn * 4;
+
+                if ((((uintptr_t)pA | (uintptr_t)pB) & 3) == 0)
+                {
+                    asm volatile(
+                        "s32i2m    xr5, %5                     \n"
+                        "s32i2m    xr8, %3                     \n"
+                        "s32i2m    xr9, $0                     \n"
+                        "s32i2m    xr10, %4                    \n"
+                        "s32i2m    xr11, $0                    \n"
+
+                        "addiu     %0, %0, -4                  \n"
+                        "addiu     %1, %1, -4                  \n"
+
+                        "0:                                    \n"
+                        "s32ldi    xr1, %0, 4                  \n"
+                        "s32ldi    xr2, %0, 4                  \n"
+                        "s32ldi    xr3, %1, 4                  \n"
+
+                        "s32xor    xr3, xr3, xr5               \n"
+                        "q8mulsu   xr6, xr1, xr3, xr7          \n"
+                        "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
+                        "d16asum   xr8, xr6, xr7, xr9, 0       \n"
+                        "q8mulsu   xr6, xr2, xr3, xr7          \n"
+                        "q8macsu   xr6, xr2, xr5, xr7, 3       \n"
+
+                        "addiu     %2, %2, -1                  \n"
+                        ".set push                             \n"
+                        ".set noreorder                        \n"
+                        "bnez      %2, 0b                      \n"
+                        "d16asum   xr10, xr6, xr7, xr11, 0     \n"
+                        ".set pop                              \n"
+
+                        "addiu     %0, %0, 4                   \n"
+                        "addiu     %1, %1, 4                   \n"
+
+                        "d32add    xr8, xr8, xr9, xr0, 0       \n"
+                        "d32add    xr10, xr10, xr11, xr0, 0    \n"
+                        "s32m2i    xr8, %3                     \n"
+                        "s32m2i    xr10, %4                    \n"
+                        : "+&r"(pA),      // %0
+                        "+&r"(pB),      // %1
+                        "+&r"(nn),      // %2
+                        "+r"(sum0),     // %3
+                        "+r"(sum1)      // %4
+                        : "r"(0x80808080) // %5
+                        : "memory");
+                }
+                else
+                {
+                    int tmp;
+                    asm volatile(
+                        "s32i2m    xr5, %6                     \n"
+                        "s32i2m    xr8, %4                     \n"
+                        "s32i2m    xr9, $0                     \n"
+                        "s32i2m    xr10, %5                    \n"
+                        "s32i2m    xr11, $0                    \n"
+
+                        "0:                                    \n"
+                        "ulw       %3, 0(%0)                   \n"
+                        "s32i2m    xr1, %3                     \n"
+                        "ulw       %3, 4(%0)                   \n"
+                        "s32i2m    xr2, %3                     \n"
+                        "addiu     %0, %0, 8                   \n"
+                        "ulw       %3, 0(%1)                   \n"
+                        "s32i2m    xr3, %3                     \n"
+
+                        "s32xor    xr3, xr3, xr5               \n"
+                        "q8mulsu   xr6, xr1, xr3, xr7          \n"
+                        "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
+                        "d16asum   xr8, xr6, xr7, xr9, 0       \n"
+                        "q8mulsu   xr6, xr2, xr3, xr7          \n"
+                        "q8macsu   xr6, xr2, xr5, xr7, 3       \n"
+                        "d16asum   xr10, xr6, xr7, xr11, 0     \n"
+
+                        "addiu     %2, %2, -1                  \n"
+                        "addiu     %1, %1, 4                   \n"
+                        "bnez      %2, 0b                      \n"
+
+                        "d32add    xr8, xr8, xr9, xr0, 0       \n"
+                        "d32add    xr10, xr10, xr11, xr0, 0    \n"
+                        "s32m2i    xr8, %4                     \n"
+                        "s32m2i    xr10, %5                    \n"
+                        : "+&r"(pA),      // %0
+                        "+&r"(pB),      // %1
+                        "+&r"(nn),      // %2
+                        "=&r"(tmp),     // %3
+                        "+r"(sum0),     // %4
+                        "+r"(sum1)      // %5
+                        : "r"(0x80808080) // %6
+                        : "memory");
+                }
+            }
+#else
             for (; kk + 3 < max_kk; kk += 4)
             {
                 sum0 += pA[0] * pB[0] + pA[1] * pB[1] + pA[2] * pB[2] + pA[3] * pB[3];
@@ -3526,6 +3783,7 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                 pA += 8;
                 pB += 4;
             }
+#endif
             for (; kk < max_kk; kk += 1)
             {
                 sum0 += pA[0] * pB[0];
@@ -3834,7 +4092,108 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
             sum0 += tmp[0] + tmp[1];
             __mmi_pstw_s(tmp, _sum1);
             sum1 += tmp[0] + tmp[1];
-#endif // __mips_loongson_mmi
+#elif NCNN_MXU && __mips_mxu && !__mips_msa
+            int nn = max_kk >> 2;
+            if (nn > 0)
+            {
+                kk = nn * 4;
+
+                if ((((uintptr_t)pA | (uintptr_t)pB) & 3) == 0)
+                {
+                    asm volatile(
+                        "s32i2m    xr5, %5                     \n"
+                        "s32i2m    xr8, %3                     \n"
+                        "s32i2m    xr9, $0                     \n"
+                        "s32i2m    xr10, %4                    \n"
+                        "s32i2m    xr11, $0                    \n"
+
+                        "addiu     %0, %0, -4                  \n"
+                        "addiu     %1, %1, -4                  \n"
+
+                        "0:                                    \n"
+                        "s32ldi    xr1, %0, 4                  \n"
+                        "s32ldi    xr3, %1, 4                  \n"
+                        "s32ldi    xr4, %1, 4                  \n"
+
+                        "s32xor    xr3, xr3, xr5               \n"
+                        "q8mulsu   xr6, xr1, xr3, xr7          \n"
+                        "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
+                        "d16asum   xr8, xr6, xr7, xr9, 0       \n"
+
+                        "s32xor    xr4, xr4, xr5               \n"
+                        "q8mulsu   xr6, xr1, xr4, xr7          \n"
+                        "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
+
+                        "addiu     %2, %2, -1                  \n"
+                        ".set push                             \n"
+                        ".set noreorder                        \n"
+                        "bnez      %2, 0b                      \n"
+                        "d16asum   xr10, xr6, xr7, xr11, 0     \n"
+                        ".set pop                              \n"
+
+                        "addiu     %0, %0, 4                   \n"
+                        "addiu     %1, %1, 4                   \n"
+
+                        "d32add    xr8, xr8, xr9, xr0, 0       \n"
+                        "d32add    xr10, xr10, xr11, xr0, 0    \n"
+                        "s32m2i    xr8, %3                     \n"
+                        "s32m2i    xr10, %4                    \n"
+                        : "+&r"(pA),      // %0
+                        "+&r"(pB),      // %1
+                        "+&r"(nn),      // %2
+                        "+r"(sum0),     // %3
+                        "+r"(sum1)      // %4
+                        : "r"(0x80808080) // %5
+                        : "memory");
+                }
+                else
+                {
+                    int tmp;
+                    asm volatile(
+                        "s32i2m    xr5, %6                     \n"
+                        "s32i2m    xr8, %4                     \n"
+                        "s32i2m    xr9, $0                     \n"
+                        "s32i2m    xr10, %5                    \n"
+                        "s32i2m    xr11, $0                    \n"
+
+                        "0:                                    \n"
+                        "ulw       %3, 0(%0)                   \n"
+                        "s32i2m    xr1, %3                     \n"
+                        "addiu     %0, %0, 4                   \n"
+                        "ulw       %3, 0(%1)                   \n"
+                        "s32i2m    xr3, %3                     \n"
+                        "ulw       %3, 4(%1)                   \n"
+                        "s32i2m    xr4, %3                     \n"
+
+                        "s32xor    xr3, xr3, xr5               \n"
+                        "q8mulsu   xr6, xr1, xr3, xr7          \n"
+                        "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
+                        "d16asum   xr8, xr6, xr7, xr9, 0       \n"
+
+                        "s32xor    xr4, xr4, xr5               \n"
+                        "q8mulsu   xr6, xr1, xr4, xr7          \n"
+                        "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
+                        "d16asum   xr10, xr6, xr7, xr11, 0     \n"
+
+                        "addiu     %2, %2, -1                  \n"
+                        "addiu     %1, %1, 8                   \n"
+                        "bnez      %2, 0b                      \n"
+
+                        "d32add    xr8, xr8, xr9, xr0, 0       \n"
+                        "d32add    xr10, xr10, xr11, xr0, 0    \n"
+                        "s32m2i    xr8, %4                     \n"
+                        "s32m2i    xr10, %5                    \n"
+                        : "+&r"(pA),      // %0
+                        "+&r"(pB),      // %1
+                        "+&r"(nn),      // %2
+                        "=&r"(tmp),     // %3
+                        "+r"(sum0),     // %4
+                        "+r"(sum1)      // %5
+                        : "r"(0x80808080) // %6
+                        : "memory");
+                }
+            }
+#else
             for (; kk + 3 < max_kk; kk += 4)
             {
                 sum0 += pA[0] * pB[0] + pA[1] * pB[1] + pA[2] * pB[2] + pA[3] * pB[3];
@@ -3843,6 +4202,7 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                 pA += 4;
                 pB += 8;
             }
+#endif
             for (; kk < max_kk; kk += 1)
             {
                 sum0 += pA[0] * pB[0];
@@ -3961,7 +4321,85 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
             int tmp[2];
             __mmi_pstw_s(tmp, _sum);
             sum += tmp[0] + tmp[1];
-#endif // __mips_loongson_mmi
+#elif NCNN_MXU && __mips_mxu && !__mips_msa
+            int nn = max_kk >> 2;
+            if (nn > 0)
+            {
+                kk = nn * 4;
+
+                if ((((uintptr_t)pA | (uintptr_t)pB) & 3) == 0)
+                {
+                    asm volatile(
+                        "s32i2m    xr5, %4                     \n"
+                        "s32i2m    xr8, %3                     \n"
+                        "s32i2m    xr9, $0                     \n"
+
+                        "addiu     %0, %0, -4                  \n"
+                        "addiu     %1, %1, -4                  \n"
+
+                        "0:                                    \n"
+                        "s32ldi    xr1, %0, 4                  \n"
+                        "s32ldi    xr3, %1, 4                  \n"
+
+                        "s32xor    xr3, xr3, xr5               \n"
+                        "q8mulsu   xr6, xr1, xr3, xr7          \n"
+                        "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
+
+                        "addiu     %2, %2, -1                  \n"
+                        ".set push                             \n"
+                        ".set noreorder                        \n"
+                        "bnez      %2, 0b                      \n"
+                        "d16asum   xr8, xr6, xr7, xr9, 0       \n"
+                        ".set pop                              \n"
+
+                        "addiu     %0, %0, 4                   \n"
+                        "addiu     %1, %1, 4                   \n"
+
+                        "d32add    xr8, xr8, xr9, xr0, 0       \n"
+                        "s32m2i    xr8, %3                     \n"
+                        : "+&r"(pA),      // %0
+                        "+&r"(pB),      // %1
+                        "+&r"(nn),      // %2
+                        "+r"(sum)       // %3
+                        : "r"(0x80808080) // %4
+                        : "memory");
+                }
+                else
+                {
+                    int tmp;
+                    asm volatile(
+                        "s32i2m    xr5, %5                     \n"
+                        "s32i2m    xr8, %4                     \n"
+                        "s32i2m    xr9, $0                     \n"
+
+                        "0:                                    \n"
+                        "ulw       %3, 0(%0)                   \n"
+                        "s32i2m    xr1, %3                     \n"
+                        "addiu     %0, %0, 4                   \n"
+                        "ulw       %3, 0(%1)                   \n"
+                        "s32i2m    xr3, %3                     \n"
+
+                        "s32xor    xr3, xr3, xr5               \n"
+                        "q8mulsu   xr6, xr1, xr3, xr7          \n"
+                        "q8macsu   xr6, xr1, xr5, xr7, 3       \n"
+                        "d16asum   xr8, xr6, xr7, xr9, 0       \n"
+
+                        "addiu     %2, %2, -1                  \n"
+                        "addiu     %1, %1, 4                   \n"
+                        "bnez      %2, 0b                      \n"
+
+                        "d32add    xr8, xr8, xr9, xr0, 0       \n"
+                        "s32m2i    xr8, %4                     \n"
+                        : "+&r"(pA),      // %0
+                        "+&r"(pB),      // %1
+                        "+&r"(nn),      // %2
+                        "=&r"(tmp),     // %3
+                        "+r"(sum)       // %4
+                        : "r"(0x80808080) // %5
+                        : "memory");
+                }
+            }
+#else
             for (; kk + 3 < max_kk; kk += 4)
             {
                 sum += pA[0] * pB[0] + pA[1] * pB[1] + pA[2] * pB[2] + pA[3] * pB[3];
@@ -3969,6 +4407,7 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
                 pA += 4;
                 pB += 4;
             }
+#endif
             for (; kk < max_kk; kk += 1)
             {
                 sum += pA[0] * pB[0];
@@ -3983,6 +4422,12 @@ static void gemm_transB_packed_tile_int8(const Mat& AT_tile, const Mat& BT_tile,
 
         pAT += max_kk;
     }
+
+#if NCNN_MXU && __mips_mxu && !__mips_msa && !__mips_loongson_mmi
+    asm volatile("s32i2m xr16, %0"
+                 :
+                 : "r"(mxu_cr));
+#endif
 }
 
 static void unpack_output_tile_int32_to_fp32(const Mat& topT, const Mat& C, Mat& top_blob, int broadcast_type_C, int i, int max_ii, int j, int max_jj, const Mat& descales, float alpha, float beta, int output_transpose)

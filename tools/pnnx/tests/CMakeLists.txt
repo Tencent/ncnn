@@ -427,6 +427,10 @@ pnnx_add_test(transformers_xlnet_attention)
 
 add_subdirectory(ncnn)
 
+if(PROTOBUF_FOUND)
+    add_subdirectory(caffe)
+endif()
+
 if(onnxruntime_FOUND)
     add_subdirectory(onnx)
 endif()

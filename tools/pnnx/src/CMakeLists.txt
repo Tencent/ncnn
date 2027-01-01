@@ -249,6 +249,7 @@ set(pnnx_pass_level2_SRCS
     pass_level2/torch_hann_window.cpp
     pass_level2/torch_imag.cpp
     pass_level2/torch_index_select.cpp
+    pass_level2/torch_isnan.cpp
     pass_level2/torch_le.cpp
     pass_level2/torch_lgamma.cpp
     pass_level2/torch_logical_not.cpp
@@ -325,6 +326,8 @@ set(pnnx_pass_level2_SRCS
 
     pass_level2/torchaudio_F_inverse_spectrogram.cpp
     pass_level2/torchaudio_F_spectrogram.cpp
+    pass_level2/torchvision_RoIAlign.cpp
+    pass_level2/torchvision_deform_conv2d.cpp
 
     pass_level2/nn_ChannelShuffle.cpp
     pass_level2/nn_GRU.cpp
@@ -396,6 +399,7 @@ set(pnnx_pass_level5_SRCS
     pass_level5/fuse_rmsnorm.cpp
     pass_level5/fuse_scaled_dot_product_attention.cpp
     pass_level5/fuse_select_to_unbind.cpp
+    pass_level5/fuse_unbind_to_chunk.cpp
     pass_level5/fuse_silu.cpp
     pass_level5/fuse_slice_copy.cpp
     pass_level5/fuse_slice_indices.cpp
@@ -404,6 +408,7 @@ set(pnnx_pass_level5_SRCS
     pass_level5/fuse_static_batchnorm.cpp
     pass_level5/fuse_static_conv.cpp
     pass_level5/fuse_static_convtranspose.cpp
+    pass_level5/fuse_static_deformconv2d.cpp
     pass_level5/fuse_static_embedding.cpp
     pass_level5/fuse_static_groupnorm.cpp
     pass_level5/fuse_static_instancenorm.cpp
@@ -425,6 +430,7 @@ set(pnnx_pass_ncnn_SRCS
     pass_ncnn/convert_half_to_float.cpp
     pass_ncnn/convert_input.cpp
     pass_ncnn/convert_reshape_interp_expression.cpp
+    pass_ncnn/convert_sdpa.cpp
     pass_ncnn/convert_slice_expression.cpp
     pass_ncnn/convert_torch_cat.cpp
     pass_ncnn/convert_torch_chunk.cpp
@@ -440,6 +446,8 @@ set(pnnx_pass_ncnn_SRCS
     pass_ncnn/expand_expression.cpp
     pass_ncnn/fuse_convert_shufflechannel_slice.cpp
     pass_ncnn/fuse_convert_rotaryembed.cpp
+    pass_ncnn/fuse_convert_swiglu.cpp
+    pass_ncnn/fuse_spectrogram.cpp
     pass_ncnn/insert_split.cpp
     pass_ncnn/chain_multi_output.cpp
     pass_ncnn/reshape_shape.cpp
@@ -640,17 +648,22 @@ if(PROTOBUF_FOUND)
         set(CMAKE_CXX_STANDARD 17)
     endif()
 
-    if(Protobuf_FOUND OR protobuf_MODULE_COMPATIBLE)
-        protobuf_generate_cpp(ONNX_PROTO_SRCS ONNX_PROTO_HDRS onnx-data.proto onnx-ml.proto onnx-operators-ml.proto)
-        add_library(onnxproto STATIC ${ONNX_PROTO_SRCS} ${ONNX_PROTO_HDRS})
-        target_include_directories(onnxproto PUBLIC ${PROTOBUF_INCLUDE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
-        target_link_libraries(onnxproto PUBLIC ${PROTOBUF_LIBRARIES})
-    else()
-        add_library(onnxproto STATIC onnx-data.proto onnx-ml.proto onnx-operators-ml.proto)
-        target_include_directories(onnxproto PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
-        protobuf_generate(TARGET onnxproto)
-        target_link_libraries(onnxproto PUBLIC protobuf::libprotobuf)
-    endif()
+    function(pnnx_add_proto_library target)
+        if(Protobuf_FOUND OR protobuf_MODULE_COMPATIBLE)
+            protobuf_generate_cpp(proto_srcs proto_hdrs ${ARGN})
+            add_library(${target} STATIC ${proto_srcs} ${proto_hdrs})
+            target_include_directories(${target} PUBLIC ${PROTOBUF_INCLUDE_DIRS} ${CMAKE_CURRENT_BINARY_DIR})
+            target_link_libraries(${target} PUBLIC ${PROTOBUF_LIBRARIES})
+        else()
+            add_library(${target} STATIC ${ARGN})
+            target_include_directories(${target} PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
+            protobuf_generate(TARGET ${target})
+            target_link_libraries(${target} PUBLIC protobuf::libprotobuf)
+        endif()
+    endfunction()
+
+    pnnx_add_proto_library(onnxproto onnx-data.proto onnx-ml.proto onnx-operators-ml.proto)
+    pnnx_add_proto_library(caffeproto caffe.proto)
 
     # use onnxruntime onnx proto if found
     if(onnxruntime_FOUND)
@@ -753,10 +766,70 @@ if(onnxruntime_FOUND)
     add_library(onnx2pnnx OBJECT ${onnx2pnnx_SRCS})
     target_link_libraries(onnx2pnnx PRIVATE onnxruntime::onnxruntime)
     target_compile_definitions(onnx2pnnx PRIVATE BUILD_ONNX2PNNX)
+    if(NOT WIN32)
+        target_compile_definitions(onnx2pnnx PRIVATE _FILE_OFFSET_BITS=64)
+    endif()
 
     message(STATUS "Building with onnx2pnnx")
 else()
     message(STATUS "Building without onnx2pnnx")
+endif()
+
+if(PROTOBUF_FOUND)
+    set(caffe2pnnx_SRCS
+        load_caffe.cpp
+        pass_caffe.cpp
+        pass_caffe/eliminate_split.cpp
+        pass_caffe/export_python.cpp
+        pass_caffe/lower_argmax.cpp
+        pass_caffe/lower_bnll.cpp
+        pass_caffe/lower_concat.cpp
+        pass_caffe/lower_crop.cpp
+        pass_caffe/lower_eltwise.cpp
+        pass_caffe/lower_exp_log.cpp
+        pass_caffe/lower_lrn.cpp
+        pass_caffe/lower_lstm.cpp
+        pass_caffe/lower_normalization.cpp
+        pass_caffe/lower_power.cpp
+        pass_caffe/lower_proposal.cpp
+        pass_caffe/lower_reduction.cpp
+        pass_caffe/lower_scale.cpp
+        pass_caffe/lower_threshold.cpp
+        pass_caffe/prepare_batch_norm.cpp
+        pass_caffe/prepare_convolution.cpp
+        pass_caffe/prepare_detection.cpp
+        pass_caffe/prepare_embed.cpp
+        pass_caffe/prepare_graph.cpp
+        pass_caffe/prepare_inner_product.cpp
+        pass_caffe/prepare_interp.cpp
+        pass_caffe/prepare_pooling.cpp
+        pass_caffe/prepare_prelu.cpp
+        pass_caffe/prepare_reshape.cpp
+        pass_caffe/prepare_roi.cpp
+        pass_caffe/prepare_slice.cpp
+        pass_caffe/prepare_unary.cpp
+        pass_caffe/prepare_yolo.cpp
+    )
+
+    list(APPEND pnnx_pass_ncnn_SRCS
+        pass_ncnn/convert_caffe.cpp
+        pass_ncnn/caffe_PriorBox.cpp
+        pass_ncnn/caffe_ArgMax.cpp
+        pass_ncnn/caffe_Power.cpp
+        pass_ncnn/caffe_DetectionOutput.cpp
+        pass_ncnn/caffe_ROIPooling.cpp
+        pass_ncnn/caffe_PSROIPooling.cpp
+        pass_ncnn/caffe_ROIAlign.cpp
+        pass_ncnn/caffe_Proposal.cpp
+    )
+
+    add_library(caffe2pnnx OBJECT ${caffe2pnnx_SRCS})
+    target_link_libraries(caffe2pnnx PRIVATE caffeproto)
+    target_compile_options(caffe2pnnx PUBLIC "${TORCH_CXX_FLAGS}")
+
+    message(STATUS "Building with caffe2pnnx")
+else()
+    message(STATUS "Building without caffe2pnnx")
 endif()
 
 if(PNNX_TNN2PNNX)
@@ -830,7 +903,8 @@ endif()
 
 if(PROTOBUF_FOUND)
     set_property(SOURCE main.cpp APPEND PROPERTY COMPILE_DEFINITIONS BUILD_PNNX2ONNX)
-    target_link_libraries(pnnx PRIVATE pnnx2onnx)
+    set_property(SOURCE main.cpp ir.cpp APPEND PROPERTY COMPILE_DEFINITIONS BUILD_CAFFE2PNNX)
+    target_link_libraries(pnnx PRIVATE pnnx2onnx caffe2pnnx caffeproto)
 endif()
 
 if(onnxruntime_FOUND)

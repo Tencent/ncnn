@@ -115,6 +115,8 @@ static int test_temporary_file()
 
         CHECK_TEMPORARY_FILE(ncnn::TemporaryFile::flush_readonly(first) == 0);
         CHECK_TEMPORARY_FILE(ncnn::TemporaryFile::flush_readonly(second) == 0);
+        ncnn::TemporaryFile::release_pages(first);
+        ncnn::TemporaryFile::release_pages(second);
         CHECK_TEMPORARY_FILE(((const unsigned char*)first.data)[0] == 0x31);
         CHECK_TEMPORARY_FILE(((const unsigned char*)second.data)[122] == 0x32);
         ncnn::TemporaryFile::unmap(first);
