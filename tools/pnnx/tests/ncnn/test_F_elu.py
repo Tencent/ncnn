@@ -22,6 +22,7 @@ class Model(nn.Module):
         z = F.elu(z, -0.6)
         w = F.elu(w, 0.1)
         q = F.elu(q, 0.1)
+        q = F.elu(q, 2)
         return x, y, z, w, q
 
 def test():

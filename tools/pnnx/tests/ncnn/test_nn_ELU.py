@@ -12,6 +12,7 @@ class Model(nn.Module):
 
         self.act_0 = nn.ELU()
         self.act_1 = nn.ELU(alpha=1.3)
+        self.act_2 = nn.ELU(alpha=2)
 
     def forward(self, x, y, z, w, q):
         x = x * 2 - 1
@@ -25,6 +26,7 @@ class Model(nn.Module):
         z = self.act_1(z)
         w = self.act_1(w)
         q = self.act_1(q)
+        q = self.act_2(q)
         return x, y, z, w, q
 
 def test():
