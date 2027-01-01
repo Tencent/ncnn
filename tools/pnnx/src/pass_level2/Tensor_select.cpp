@@ -66,6 +66,11 @@ pnnx.Output             output      1 0 out
     {
         return "Tensor.select";
     }
+
+    bool match(const std::map<std::string, Parameter>& captured_params) const
+    {
+        return captured_params.at("index").type == 2;
+    }
 };
 
 REGISTER_GLOBAL_PNNX_GRAPH_REWRITER_PASS(Tensor_select_onnx, 70)

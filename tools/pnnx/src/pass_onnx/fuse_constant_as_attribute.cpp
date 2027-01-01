@@ -105,15 +105,9 @@ void fuse_constant_as_attribute(onnx::ModelProto& model)
 
             const onnx::TensorProto& tensor = graph->initializer(initializers.at(input));
 
-            int64_t numel = 1;
-            for (int k = 0; k < tensor.dims_size(); k++)
+            if (tensor.dims_size() == 0)
             {
-                numel *= tensor.dims(k);
-            }
-
-            if (numel == 1)
-            {
-                // int or float scalar
+                // 0-D tensor: int or float scalar
                 if (tensor.data_type() == onnx::TensorProto::INT32)
                 {
                     int i32;
