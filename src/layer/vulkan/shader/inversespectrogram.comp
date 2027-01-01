@@ -1,0 +1,147 @@
+// Copyright 2026 Futz12 <pchar.cn>
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_shuffle
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_shuffle : enable
+#endif
+
+layout(constant_id = 0) const int n_fft = 1;
+layout(constant_id = 1) const int fft_stages = 0;
+
+layout(binding = 0) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
+layout(binding = 1) readonly buffer bottom_blob_pack4 { sfpvec4 bottom_blob_pack4_data[]; };
+layout(binding = 2) readonly buffer twiddle_blob { vec2 twiddle_data[]; };
+layout(binding = 3) writeonly buffer signal_blob { vec2 signal_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int freqs;
+    int cstep;
+    int elempack;
+    int step;
+} p;
+
+shared vec2 tmp[1 << fft_stages];
+
+vec2 complex_mul(vec2 a, vec2 b)
+{
+    return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+}
+
+vec2 load_bin(int frame, int k)
+{
+    if (p.elempack == 4)
+    {
+        const int i = k / 4 * p.cstep + frame * 2;
+        const vec4 re = vec4(buffer_ld4(bottom_blob_pack4_data, i));
+        const vec4 im = vec4(buffer_ld4(bottom_blob_pack4_data, i + 1));
+        return vec2(re[k % 4], im[k % 4]);
+    }
+
+    const int i = k * p.cstep + frame * 2;
+    return vec2(buffer_ld1(bottom_blob_data, i), buffer_ld1(bottom_blob_data, i + 1));
+}
+
+void main()
+{
+    const int frame = int(gl_WorkGroupID.y);
+    const int tid = int(gl_LocalInvocationID.x);
+
+    if (fft_stages == 0)
+    {
+        // Direct inverse DFT for arbitrary lengths or limited shared memory.
+        for (int m = tid; m < n_fft; m += p.step)
+        {
+            vec2 sum = vec2(0.f);
+            int phase = 0;
+            for (int k = 0; k < p.freqs; k++)
+            {
+                const vec2 v = complex_mul(load_bin(frame, k), twiddle_data[phase]);
+                if (p.freqs != n_fft && k > 0 && k * 2 < n_fft)
+                    sum.x += 2.f * v.x;
+                else
+                    sum += v;
+
+                phase += m;
+                if (phase >= n_fft)
+                    phase -= n_fft;
+            }
+            signal_data[frame * n_fft + m] = sum;
+        }
+        return;
+    }
+
+    int first_stage = 0;
+#if NCNN_subgroup_ops && ncnn_subgroup_basic && ncnn_subgroup_shuffle
+    // Keep a pair of values per lane until the butterflies span subgroups.
+    if (gl_NumSubgroups * gl_SubgroupSize == p.step && n_fft >= 2 * gl_SubgroupSize)
+    {
+        const int width = int(gl_SubgroupSize);
+        const int lane = int(gl_SubgroupID * gl_SubgroupSize + gl_SubgroupInvocationID);
+        first_stage = findMSB(width) + 1;
+        for (int k = lane; k < n_fft / 2; k += p.step)
+        {
+            const int index = int(bitfieldReverse(uint(2 * k)) >> (32 - fft_stages));
+            const bool mirror = index + n_fft / 2 >= p.freqs;
+            vec2 x = load_bin(frame, index);
+            vec2 y = load_bin(frame, mirror ? n_fft / 2 - index : n_fft / 2 + index);
+            if (mirror)
+                y.y = -y.y;
+
+            vec2 a = x + y;
+            vec2 b = x - y;
+            for (int stage = 1; stage < first_stage; stage++)
+            {
+                int stride = 1 << stage;
+                // Exchange the inner two values of each pair of butterflies.
+                bool upper = (k & (stride / 2)) != 0;
+                vec2 v = subgroupShuffleXor(upper ? a : b, stride / 2);
+                a = upper ? v : a;
+                b = upper ? b : v;
+                int j = k & (stride - 1);
+                vec2 t = complex_mul(b, twiddle_data[j << (fft_stages - stage - 1)]);
+                b = a - t;
+                a += t;
+            }
+            int i = 2 * k - (k & (width - 1));
+            tmp[i] = a;
+            tmp[i + width] = b;
+        }
+    }
+    else
+#endif
+    {
+        // Bit-reversed input for in-place radix-2 butterflies.
+        for (int k = tid; k < n_fft; k += p.step)
+        {
+            const bool mirror = k >= p.freqs;
+            vec2 v = load_bin(frame, mirror ? n_fft - k : k);
+            if (mirror)
+                v.y = -v.y;
+
+            tmp[bitfieldReverse(uint(k)) >> (32 - fft_stages)] = v;
+        }
+    }
+    barrier();
+
+    for (int stage = first_stage; stage < fft_stages; stage++)
+    {
+        const int span = 1 << stage;
+        for (int i = tid; i < n_fft / 2; i += p.step)
+        {
+            const int k = i & (span - 1);
+            const int a = 2 * i - k;
+            const vec2 even = tmp[a];
+            const vec2 odd = complex_mul(tmp[a + span], twiddle_data[k << (fft_stages - stage - 1)]);
+            tmp[a] = even + odd;
+            tmp[a + span] = even - odd;
+        }
+        barrier();
+    }
+
+    for (int m = tid; m < n_fft; m += p.step)
+        signal_data[frame * n_fft + m] = tmp[m];
+}
