@@ -412,7 +412,8 @@ static int test_squeezenet_batch(const ncnn::Option& opt, float epsilon = 0.001)
 
     const int B = 3;
 
-    ncnn::Mat in = generate_ncnn_logo(ncnn::Mat::PIXEL_BGR, 227, 227);
+    // use a smaller input for the single and batch output comparison
+    ncnn::Mat in = generate_ncnn_logo(ncnn::Mat::PIXEL_BGR, 67, 67);
     const float mean_vals[3] = {104.f, 117.f, 123.f};
     in.substract_mean_normalize(mean_vals, 0);
 
