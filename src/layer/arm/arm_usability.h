@@ -12,6 +12,35 @@ static inline signed char float2int8(float v)
     return (signed char)int32;
 }
 
+#if NCNN_WEIGHT_QUANT
+static inline uint32_t unpack_int4x4(const unsigned char* p)
+{
+    const uint32_t v = p[0] | ((uint32_t)p[1] << 8);
+    const uint32_t q = (v & 0xf) | ((v & 0xf0) << 4) | ((v & 0xf00) << 8) | ((v & 0xf000) << 12);
+    // sign extend bit 3 to the high nibble of each byte
+    return q | ((q & 0x08080808) * 30);
+}
+
+static inline int unpack_int6(const unsigned char* ptr, int k)
+{
+    const size_t offset = (size_t)(k / 4) * 3 + k % 4 * 6 / 8;
+    const int shift = k % 4 * 6 % 8;
+    unsigned int v = ptr[offset];
+    if (shift > 2)
+        v |= (unsigned int)ptr[offset + 1] << 8;
+    const int w = (v >> shift) & 63;
+    return (w ^ 32) - 32;
+}
+
+static inline uint32_t unpack_int6x4(const unsigned char* p)
+{
+    const uint32_t v = p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16);
+    const uint32_t q = (v & 0x3f) | ((v & 0xfc0) << 2) | ((v & 0x3f000) << 4) | ((v & 0xfc0000) << 6);
+    // sign extend bit 5 to bits 6 and 7 in each byte
+    return q | ((q & 0x20202020) * 6);
+}
+#endif // NCNN_WEIGHT_QUANT
+
 #if __ARM_NEON
 #include <arm_neon.h>
 
@@ -348,6 +377,30 @@ static inline int8x8_t float2int8(float16x8_t _v)
     return vmax_s8(_v8, vdup_n_s8(-127));
 }
 #endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+
+static inline void transpose8x8_s8(int8x8_t& _r0, int8x8_t& _r1, int8x8_t& _r2, int8x8_t& _r3, int8x8_t& _r4, int8x8_t& _r5, int8x8_t& _r6, int8x8_t& _r7)
+{
+    int8x8x2_t _r01t = vtrn_s8(_r0, _r1);
+    int8x8x2_t _r23t = vtrn_s8(_r2, _r3);
+    int8x8x2_t _r45t = vtrn_s8(_r4, _r5);
+    int8x8x2_t _r67t = vtrn_s8(_r6, _r7);
+    int16x4x2_t _r02tt = vtrn_s16(vreinterpret_s16_s8(_r01t.val[0]), vreinterpret_s16_s8(_r23t.val[0]));
+    int16x4x2_t _r13tt = vtrn_s16(vreinterpret_s16_s8(_r01t.val[1]), vreinterpret_s16_s8(_r23t.val[1]));
+    int16x4x2_t _r46tt = vtrn_s16(vreinterpret_s16_s8(_r45t.val[0]), vreinterpret_s16_s8(_r67t.val[0]));
+    int16x4x2_t _r57tt = vtrn_s16(vreinterpret_s16_s8(_r45t.val[1]), vreinterpret_s16_s8(_r67t.val[1]));
+    int32x2x2_t _r04ttt = vtrn_s32(vreinterpret_s32_s16(_r02tt.val[0]), vreinterpret_s32_s16(_r46tt.val[0]));
+    int32x2x2_t _r15ttt = vtrn_s32(vreinterpret_s32_s16(_r13tt.val[0]), vreinterpret_s32_s16(_r57tt.val[0]));
+    int32x2x2_t _r26ttt = vtrn_s32(vreinterpret_s32_s16(_r02tt.val[1]), vreinterpret_s32_s16(_r46tt.val[1]));
+    int32x2x2_t _r37ttt = vtrn_s32(vreinterpret_s32_s16(_r13tt.val[1]), vreinterpret_s32_s16(_r57tt.val[1]));
+    _r0 = vreinterpret_s8_s32(_r04ttt.val[0]);
+    _r1 = vreinterpret_s8_s32(_r15ttt.val[0]);
+    _r2 = vreinterpret_s8_s32(_r26ttt.val[0]);
+    _r3 = vreinterpret_s8_s32(_r37ttt.val[0]);
+    _r4 = vreinterpret_s8_s32(_r04ttt.val[1]);
+    _r5 = vreinterpret_s8_s32(_r15ttt.val[1]);
+    _r6 = vreinterpret_s8_s32(_r26ttt.val[1]);
+    _r7 = vreinterpret_s8_s32(_r37ttt.val[1]);
+}
 
 static inline void transpose4x4_u16(uint16x4_t& _r0, uint16x4_t& _r1, uint16x4_t& _r2, uint16x4_t& _r3)
 {
@@ -850,5 +903,28 @@ static inline void transpose12x4_ph(float16x4_t& _r0l, float16x4_t& _r0m, float1
 
 #endif // __aarch64__
 #endif // __ARM_NEON
+
+#if (__ARM_FEATURE_MVE & 2)
+#include <arm_mve.h>
+
+static inline uint32x4_t float2bfloat(float32x4_t _v)
+{
+    return vrshrq_n_u32(vreinterpretq_u32_f32(_v), 16);
+}
+static inline float32x4_t bfloat2float(uint32x4_t _v)
+{
+    return vreinterpretq_f32_u32(vshlq_n_u32(_v, 16));
+}
+
+static inline uint32x4_t float2half(float32x4_t _v)
+{
+    float16x8_t _h = vcvtbq_f16_f32(vuninitializedq_f16(), _v);
+    return vreinterpretq_u32_f16(_h);
+}
+static inline float32x4_t half2float(uint32x4_t _v)
+{
+    return vcvtbq_f32_f16(vreinterpretq_f16_u32(_v));
+}
+#endif // (__ARM_FEATURE_MVE & 2)
 
 #endif // ARM_USABILITY_H

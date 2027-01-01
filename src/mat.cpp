@@ -2121,6 +2121,23 @@ unsigned short float8_to_float16(unsigned char value)
     return fp16;
 }
 
+Mat clone_kvcache(const Mat& cache, Allocator* allocator)
+{
+    if (cache.empty())
+        return Mat();
+
+    if (cache.dims != 3 || cache.cstep == (size_t)cache.w * cache.h)
+        return cache.clone(allocator);
+
+    // copy the complete storage including the last partial panel
+    Mat storage = cache;
+    storage.h = (int)(cache.cstep / cache.w);
+    Mat m = storage.clone(allocator);
+    if (!m.empty())
+        m.h = cache.h;
+    return m;
+}
+
 void copy_make_border(const Mat& src, Mat& dst, int top, int bottom, int left, int right, int type, float v, const Option& opt)
 {
     Layer* padding = create_layer(LayerType::Padding);

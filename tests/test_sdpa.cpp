@@ -124,13 +124,95 @@ static int test_sdpa_1()
 }
 #endif
 
+static int test_sdpa_mask(const ncnn::Mat& mask, int src_seqlen, int dst_seqlen, int int8_scale_term)
+{
+    ncnn::ParamDict pd;
+    pd.set(5, 1); // attn_mask
+    pd.set(18, int8_scale_term);
+
+    std::vector<ncnn::Mat> weights;
+    std::vector<ncnn::Mat> as(4);
+    as[0] = RandomMat(16, src_seqlen, 2);
+    as[1] = RandomMat(16, dst_seqlen, 1);
+    as[2] = RandomMat(12, dst_seqlen, 1);
+
+    // a vector of length dst_seqlen applies across keys even for square attention
+    ncnn::Mat mask2d = mask;
+    if (mask.dims == 1 && mask.w == src_seqlen && mask.w != dst_seqlen)
+        mask2d = mask.reshape(1, src_seqlen);
+
+    as[3].create(dst_seqlen, src_seqlen, mask.c);
+    for (int q = 0; q < mask.c; q++)
+    {
+        const ncnn::Mat m = mask2d.c > 1 ? mask2d.channel(q) : mask2d;
+        ncnn::Mat out = as[3].channel(q);
+        for (int i = 0; i < src_seqlen; i++)
+        {
+            const float* ptr = m.row(m.h == 1 ? 0 : i);
+            float* outptr = out.row(i);
+            for (int j = 0; j < dst_seqlen; j++)
+                outptr[j] = ptr[m.w == 1 ? 0 : j];
+        }
+    }
+
+    const int typeindex = ncnn::layer_to_index("SDPA");
+    std::vector<ncnn::Mat> expected;
+    int ret = test_layer_naive(typeindex, pd, weights, as, 1, expected, 0);
+
+    as[3] = mask;
+    std::vector<ncnn::Mat> actual;
+    if (ret == 0)
+        ret = test_layer_naive(typeindex, pd, weights, as, 1, actual, 0);
+    if (ret == 0)
+        ret = CompareMat(expected, actual, int8_scale_term ? 0.01f : 0.001f);
+
+#if __arm__ || __aarch64__ || __i386__ || __x86_64__ || defined(_M_ARM) || defined(_M_ARM64) || defined(_M_IX86) || defined(_M_X64)
+    if (ret == 0)
+        ret = test_layer("SDPA", pd, weights, as, 1, int8_scale_term ? 0.01f : 0.001f, TEST_LAYER_DISABLE_GPU_TESTING);
+
+    // adding a large per-query offset before softmax would lose the int8 scores
+    if (ret == 0 && int8_scale_term && mask2d.w == 1)
+    {
+        ncnn::Option opt;
+        opt.use_packing_layout = false;
+        opt.use_fp16_packed = false;
+        opt.use_fp16_storage = false;
+        opt.use_fp16_arithmetic = false;
+
+        pd.set(6, 1.f);
+        as[3] = mask.clone();
+        as[3].fill(-1.e9f);
+        ret = test_layer_opt("SDPA", pd, weights, opt, as, 1, 0.01f, TEST_LAYER_DISABLE_GPU_TESTING);
+    }
+#endif
+
+    if (ret != 0)
+        fprintf(stderr, "test_sdpa_mask failed mask=(%d %d %d) src_seqlen=%d dst_seqlen=%d int8_scale_term=%d\n", mask.w, mask.h, mask.c, src_seqlen, dst_seqlen, int8_scale_term);
+
+    return ret;
+}
+
+static int test_sdpa_mask(int int8_scale_term)
+{
+    return 0
+           || test_sdpa_mask(RandomMat(17, 1), 4, 17, int8_scale_term)
+           || test_sdpa_mask(RandomMat(17, 1, 2), 4, 17, int8_scale_term)
+           || test_sdpa_mask(RandomMat(1, 4), 4, 17, int8_scale_term)
+           || test_sdpa_mask(RandomMat(1, 4, 2), 4, 17, int8_scale_term)
+           || test_sdpa_mask(RandomMat(1, 1), 4, 17, int8_scale_term)
+           || test_sdpa_mask(RandomMat(1), 4, 17, int8_scale_term)
+           || test_sdpa_mask(RandomMat(17), 4, 17, int8_scale_term)
+           || test_sdpa_mask(RandomMat(4), 4, 17, int8_scale_term)
+           || test_sdpa_mask(RandomMat(4), 4, 4, int8_scale_term);
+}
+
 int main()
 {
     SRAND(7767517);
 
 #if NCNN_INT8
-    return test_sdpa_0() || test_sdpa_1();
+    return test_sdpa_0() || test_sdpa_1() || test_sdpa_mask(0) || test_sdpa_mask(2);
 #else
-    return test_sdpa_0();
+    return test_sdpa_0() || test_sdpa_mask(0);
 #endif
 }

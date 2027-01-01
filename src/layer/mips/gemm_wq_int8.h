@@ -1,27 +1,68 @@
 // Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
+#if __mips_loongson_mmi && !__mips_msa
+static NCNN_FORCEINLINE int8x8_t loadu_int8x8(const signed char* ptr)
+{
+    int8x8_t v;
+    memcpy(&v, ptr, sizeof(v));
+    return v;
+}
+#endif // __mips_loongson_mmi && !__mips_msa
+
 #if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
-void pack_B_tile_wq_int8_loongson_mmi(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size);
+void pack_B_tile_wq_int8_loongson_mmi(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size, int weight_scale_type);
 void quantize_A_tile_wq_int8_loongson_mmi(const Mat& A, Mat& AT_tile, Mat& AT_descales_tile, int i, int max_ii, int k, int max_kk, int block_size, const Mat& input_scales);
 void transpose_quantize_A_tile_wq_int8_loongson_mmi(const Mat& A, Mat& AT_tile, Mat& AT_descales_tile, int i, int max_ii, int k, int max_kk, int block_size, const Mat& input_scales);
-void gemm_transB_packed_tile_wq_int8_loongson_mmi(const Mat& AT_tile, const Mat& AT_descales_tile, const Mat& BT_tile, const Mat& BT_descales_tile, Mat& topT_tile, int max_ii, int max_jj, int k, int max_kk, int K, int block_size);
+void gemm_transB_packed_tile_wq_int8_loongson_mmi(const Mat& AT_tile, const Mat& AT_descales_tile, const Mat& BT_tile, const Mat& BT_descales_tile, Mat& topT_tile, int max_ii, int max_jj, int k, int max_kk, int block_size);
 #endif
 
+static inline void pack_B_tile_descales(const Mat& B_scales, float* pd, int j, int max_jj, int weight_scale_type, float scale = 1.f)
+{
+    if (weight_scale_type == 2)
+    {
+        // unpack little-endian fp16 multipliers in the same order as B
+        for (int jj = 0; jj < max_jj; jj++)
+        {
+            const unsigned char* ptr = B_scales.row<const unsigned char>(j + jj);
+            for (int g = 0; g < B_scales.w / 2; g++)
+            {
+                pd[(size_t)g * max_jj + jj] = scale * float16_to_float32(ptr[0] | (ptr[1] << 8));
+                ptr += 2;
+            }
+        }
+        return;
+    }
+
+    if (weight_scale_type == 1)
+    {
+        const float* ptr = B_scales.row(j);
+        for (int jj = 0; jj < max_jj; jj++)
+            pd[jj] = scale * ptr[jj];
+        return;
+    }
+
+    for (int jj = 0; jj < max_jj; jj++)
+    {
+        const float* ptr = B_scales.row(j + jj);
+        for (int g = 0; g < B_scales.w; g++)
+            pd[(size_t)g * max_jj + jj] = scale / ptr[g];
+    }
+}
+
 // group-major, output-major within each K4/K1 fragment
-static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size)
+static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile, Mat& BT_descales_tile, int j, int max_jj, int K, int block_size, int weight_scale_type)
 {
 #if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
     if (ncnn::cpu_support_loongson_mmi())
     {
-        pack_B_tile_wq_int8_loongson_mmi(B, B_scales, BT_tile, BT_descales_tile, j, max_jj, K, block_size);
+        pack_B_tile_wq_int8_loongson_mmi(B, B_scales, BT_tile, BT_descales_tile, j, max_jj, K, block_size, weight_scale_type);
         return;
     }
 #endif
 
-    const int block_count = (K + block_size - 1) / block_size;
+    const int block_count = BT_descales_tile.w;
     signed char* pp = BT_tile;
-    float* pd = BT_descales_tile;
 
     int jj = 0;
 #if __mips_msa
@@ -31,10 +72,6 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
         const signed char* p1 = B.row<const signed char>(j + jj + 1);
         const signed char* p2 = B.row<const signed char>(j + jj + 2);
         const signed char* p3 = B.row<const signed char>(j + jj + 3);
-        const float* ps0 = B_scales.row(j + jj);
-        const float* ps1 = B_scales.row(j + jj + 1);
-        const float* ps2 = B_scales.row(j + jj + 2);
-        const float* ps3 = B_scales.row(j + jj + 3);
 
         for (int g = 0; g < block_count; g++)
         {
@@ -63,13 +100,9 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
                 p2++;
                 p3++;
             }
-
-            pd[0] = 1.f / *ps0++;
-            pd[1] = 1.f / *ps1++;
-            pd[2] = 1.f / *ps2++;
-            pd[3] = 1.f / *ps3++;
-            pd += 4;
         }
+
+        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 4, weight_scale_type);
     }
 #endif // __mips_msa
 
@@ -77,8 +110,6 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
     {
         const signed char* p0 = B.row<const signed char>(j + jj);
         const signed char* p1 = B.row<const signed char>(j + jj + 1);
-        const float* ps0 = B_scales.row(j + jj);
-        const float* ps1 = B_scales.row(j + jj + 1);
 
         for (int g = 0; g < block_count; g++)
         {
@@ -107,35 +138,17 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
                 p0++;
                 p1++;
             }
-
-            *pd++ = 1.f / *ps0++;
-            *pd++ = 1.f / *ps1++;
         }
+
+        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 2, weight_scale_type);
     }
     for (; jj < max_jj; jj++)
     {
         const signed char* p0 = B.row<const signed char>(j + jj);
-        const float* ps0 = B_scales.row(j + jj);
+        memcpy(pp, p0, K);
+        pp += K;
 
-        for (int g = 0; g < block_count; g++)
-        {
-            const int k0 = g * block_size;
-            const int max_kk = std::min(K - k0, block_size);
-            int kk = 0;
-            for (; kk + 3 < max_kk; kk += 4)
-            {
-                pp[0] = p0[0];
-                pp[1] = p0[1];
-                pp[2] = p0[2];
-                pp[3] = p0[3];
-                pp += 4;
-                p0 += 4;
-            }
-            for (; kk < max_kk; kk++)
-                *pp++ = *p0++;
-
-            *pd++ = 1.f / *ps0++;
-        }
+        pack_B_tile_descales(B_scales, BT_descales_tile.row(jj), j + jj, 1, weight_scale_type);
     }
 }
 
@@ -163,7 +176,7 @@ static void quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& AT_descales
 #endif // __mips_msa
     signed char* pp = AT_tile;
     float* pd = AT_descales_tile;
-    const int local_block_count = (max_kk + block_size - 1) / block_size;
+    const int local_block_count = AT_descales_tile.w;
     const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
 
     if (input_scales.empty())
@@ -1234,7 +1247,7 @@ static void transpose_quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& A
     const int elempack = A.elempack;
     signed char* pp = AT_tile;
     float* pd = AT_descales_tile;
-    const int local_block_count = (max_kk + block_size - 1) / block_size;
+    const int local_block_count = AT_descales_tile.w;
     const size_t A_hstep = A.dims == 3 ? A.cstep : (size_t)A.w;
 
     if (input_scales.empty())
@@ -2155,12 +2168,12 @@ static void transpose_quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& A
     }
 }
 
-static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_descales_tile, const Mat& BT_tile, const Mat& BT_descales_tile, Mat& topT_tile, int max_ii, int max_jj, int k, int max_kk, int K, int block_size)
+static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_descales_tile, const Mat& BT_tile, const Mat& BT_descales_tile, Mat& topT_tile, int max_ii, int max_jj, int k, int max_kk, int block_size)
 {
 #if NCNN_RUNTIME_CPU && NCNN_MMI && !__mips_msa && !__mips_loongson_mmi
     if (ncnn::cpu_support_loongson_mmi())
     {
-        gemm_transB_packed_tile_wq_int8_loongson_mmi(AT_tile, AT_descales_tile, BT_tile, BT_descales_tile, topT_tile, max_ii, max_jj, k, max_kk, K, block_size);
+        gemm_transB_packed_tile_wq_int8_loongson_mmi(AT_tile, AT_descales_tile, BT_tile, BT_descales_tile, topT_tile, max_ii, max_jj, k, max_kk, block_size);
         return;
     }
 #endif
@@ -2172,7 +2185,8 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
     float* outptr = topT_tile;
     const int A_hstep = AT_tile.w;
     const int A_descales_hstep = AT_descales_tile.w;
-    const int block_count = (K + block_size - 1) / block_size;
+    const int B_hstep = BT_tile.w;
+    const int block_count = BT_descales_tile.w;
     const int block_start = k / block_size;
     int ii = 0;
 #if __mips_msa
@@ -2258,13 +2272,13 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 
                 for (; kk < max_kk0; kk++)
                 {
-                    v8i16 _pA0 = (v8i16)__msa_fill_w(*(const int*)pA);
+                    v8i16 _pA0 = (v8i16)__msa_fill_w_ptr(pA);
                     _pA0 = (v8i16)__msa_ilvr_b(__msa_clti_s_b((v16i8)_pA0, 0), (v16i8)_pA0);
-                    v8i16 _pA1 = (v8i16)__msa_fill_w(*(const int*)(pA + 4));
+                    v8i16 _pA1 = (v8i16)__msa_fill_w_ptr(pA + 4);
                     _pA1 = (v8i16)__msa_ilvr_b(__msa_clti_s_b((v16i8)_pA1, 0), (v16i8)_pA1);
                     v8i16 _pA0r = __msa_shf_h(_pA0, _MSA_SHUFFLE(1, 0, 3, 2));
                     v8i16 _pA1r = __msa_shf_h(_pA1, _MSA_SHUFFLE(1, 0, 3, 2));
-                    v8i16 _pB0 = (v8i16)__msa_fill_w(*(const int*)pB);
+                    v8i16 _pB0 = (v8i16)__msa_fill_w_ptr(pB);
                     _pB0 = (v8i16)__msa_ilvr_b(__msa_clti_s_b((v16i8)_pB0, 0), (v16i8)_pB0);
                     v8i16 _pB0r = __msa_shf_h(_pB0, _MSA_SHUFFLE(0, 3, 2, 1));
 
@@ -2323,7 +2337,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             __msa_st_w((v4i32)_fsum3, outptr + 24, 0);
             __msa_st_w((v4i32)_fsum7, outptr + 28, 0);
             outptr += 32;
-            pB_panel += (size_t)4 * K;
+            pB_panel += (size_t)4 * B_hstep;
             pB_descales_panel += (size_t)4 * block_count;
         }
         for (; jj + 1 < max_jj; jj += 2)
@@ -2377,9 +2391,9 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
 
                 for (; kk < max_kk0; kk++)
                 {
-                    v8i16 _pA0 = (v8i16)__msa_fill_w(*(const int*)pA);
+                    v8i16 _pA0 = (v8i16)__msa_fill_w_ptr(pA);
                     _pA0 = (v8i16)__msa_ilvr_b(__msa_clti_s_b((v16i8)_pA0, 0), (v16i8)_pA0);
-                    v8i16 _pA1 = (v8i16)__msa_fill_w(*(const int*)(pA + 4));
+                    v8i16 _pA1 = (v8i16)__msa_fill_w_ptr(pA + 4);
                     _pA1 = (v8i16)__msa_ilvr_b(__msa_clti_s_b((v16i8)_pA1, 0), (v16i8)_pA1);
                     int b01 = (unsigned char)pB[0] | ((unsigned char)pB[1] << 8);
                     v8i16 _pB0 = (v8i16)__msa_fill_w(b01);
@@ -2420,7 +2434,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             __msa_st_w((v4i32)_fsum1, outptr + 8, 0);
             __msa_st_w((v4i32)_fsum3, outptr + 12, 0);
             outptr += 16;
-            pB_panel += (size_t)2 * K;
+            pB_panel += (size_t)2 * B_hstep;
             pB_descales_panel += (size_t)2 * block_count;
         }
         for (; jj < max_jj; jj++)
@@ -2454,7 +2468,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                     __builtin_prefetch(pB + 16);
                     v16i8 _pA0 = __msa_ld_b(pA, 0);
                     v16i8 _pA1 = __msa_ld_b(pA + 16, 0);
-                    v16i8 _pB = (v16i8)__msa_fill_w(*(const int*)pB);
+                    v16i8 _pB = (v16i8)__msa_fill_w_ptr(pB);
                     _sum0 = __msa_dpadd_s_w(_sum0, __msa_dotp_s_h(_pA0, _pB), _one);
                     _sum1 = __msa_dpadd_s_w(_sum1, __msa_dotp_s_h(_pA1, _pB), _one);
                     pA += 32;
@@ -2462,7 +2476,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 }
                 for (; kk < max_kk0; kk++)
                 {
-                    v16i8 _pA8 = (v16i8)__msa_fill_d_ptr(pA);
+                    v16i8 _pA8 = (v16i8)__msa_loadl_d(pA);
                     v8i16 _pA = (v8i16)__msa_ilvr_b(__msa_clti_s_b(_pA8, 0), _pA8);
                     v8i16 _s = __msa_mulv_h(_pA, __msa_fill_h(pB[0]));
                     v8i16 _sign = __msa_clti_s_h(_s, 0);
@@ -2485,7 +2499,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             __msa_st_w((v4i32)_fsum0, outptr, 0);
             __msa_st_w((v4i32)_fsum1, outptr + 4, 0);
             outptr += 8;
-            pB_panel += K;
+            pB_panel += B_hstep;
             pB_descales_panel += block_count;
         }
 
@@ -2549,10 +2563,10 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 }
                 for (; kk < max_kk0; kk++)
                 {
-                    v8i16 _pA = (v8i16)__msa_fill_w(*(const int*)pA);
+                    v8i16 _pA = (v8i16)__msa_fill_w_ptr(pA);
                     _pA = (v8i16)__msa_ilvr_b(__msa_clti_s_b((v16i8)_pA, 0), (v16i8)_pA);
                     v8i16 _pAr = __msa_shf_h(_pA, _MSA_SHUFFLE(1, 0, 3, 2));
-                    v8i16 _pB0 = (v8i16)__msa_fill_w(*(const int*)pB);
+                    v8i16 _pB0 = (v8i16)__msa_fill_w_ptr(pB);
                     _pB0 = (v8i16)__msa_ilvr_b(__msa_clti_s_b((v16i8)_pB0, 0), (v16i8)_pB0);
                     v8i16 _pB0r = __msa_shf_h(_pB0, _MSA_SHUFFLE(0, 3, 2, 1));
                     v8i16 _s0 = __msa_mulv_h(_pA, _pB0);
@@ -2586,7 +2600,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             __msa_st_w((v4i32)_fsum2, outptr + 8, 0);
             __msa_st_w((v4i32)_fsum3, outptr + 12, 0);
             outptr += 16;
-            pB_panel += (size_t)4 * K;
+            pB_panel += (size_t)4 * B_hstep;
             pB_descales_panel += (size_t)4 * block_count;
         }
         for (; jj + 1 < max_jj; jj += 2)
@@ -2628,9 +2642,10 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 }
                 for (; kk < max_kk0; kk++)
                 {
-                    v8i16 _pA = (v8i16)__msa_fill_w(*(const int*)pA);
+                    v8i16 _pA = (v8i16)__msa_fill_w_ptr(pA);
                     _pA = (v8i16)__msa_ilvr_b(__msa_clti_s_b((v16i8)_pA, 0), (v16i8)_pA);
-                    v16i8 _pB8 = (v16i8)__msa_fill_h(*(const short*)pB);
+                    int b01 = (unsigned char)pB[0] | ((unsigned char)pB[1] << 8);
+                    v16i8 _pB8 = (v16i8)__msa_fill_h(b01);
                     v8i16 _pB0 = (v8i16)__msa_ilvr_b(__msa_clti_s_b(_pB8, 0), _pB8);
                     v8i16 _pB0r = __msa_shf_h(_pB0, _MSA_SHUFFLE(0, 3, 2, 1));
                     v8i16 _s0 = __msa_mulv_h(_pA, _pB0);
@@ -2653,7 +2668,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             __msa_st_w((v4i32)_fsum0, outptr, 0);
             __msa_st_w((v4i32)_fsum1, outptr + 4, 0);
             outptr += 8;
-            pB_panel += (size_t)2 * K;
+            pB_panel += (size_t)2 * B_hstep;
             pB_descales_panel += (size_t)2 * block_count;
         }
         for (; jj < max_jj; jj++)
@@ -2682,14 +2697,14 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                     __builtin_prefetch(pA + 32);
                     __builtin_prefetch(pB + 16);
                     v16i8 _pA = __msa_ld_b(pA, 0);
-                    v16i8 _pB0 = (v16i8)__msa_fill_w(*(const int*)pB);
+                    v16i8 _pB0 = (v16i8)__msa_fill_w_ptr(pB);
                     _sum0 = __msa_dpadd_s_w(_sum0, __msa_dotp_s_h(_pA, _pB0), _one);
                     pA += 16;
                     pB += 4;
                 }
                 for (; kk < max_kk0; kk++)
                 {
-                    v8i16 _pA = (v8i16)__msa_fill_w(*(const int*)pA);
+                    v8i16 _pA = (v8i16)__msa_fill_w_ptr(pA);
                     _pA = (v8i16)__msa_ilvr_b(__msa_clti_s_b((v16i8)_pA, 0), (v16i8)_pA);
                     v8i16 _pB0 = __msa_fill_h(pB[0]);
                     v8i16 _s0 = __msa_mulv_h(_pA, _pB0);
@@ -2705,7 +2720,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             }
             __msa_st_w((v4i32)_fsum0, outptr, 0);
             outptr += 4;
-            pB_panel += K;
+            pB_panel += B_hstep;
             pB_descales_panel += block_count;
         }
 
@@ -2779,7 +2794,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             __msa_st_w((v4i32)_fsum0, outptr, 0);
             __msa_st_w((v4i32)_fsum1, outptr + 4, 0);
             outptr += 8;
-            pB_panel += (size_t)4 * K;
+            pB_panel += (size_t)4 * B_hstep;
             pB_descales_panel += (size_t)4 * block_count;
         }
 #endif // __mips_msa
@@ -2810,7 +2825,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                     __builtin_prefetch(pA + 32);
                     __builtin_prefetch(pB + 32);
                     v16i8 _pA = (v16i8)__msa_fill_d_ptr(pA);
-                    v16i8 _pB = (v16i8)__msa_fill_d_ptr(pB);
+                    v16i8 _pB = (v16i8)__msa_loadl_d(pB);
                     v16i8 _pB01 = (v16i8)__msa_ilvr_w((v4i32)_pB, (v4i32)_pB);
                     _sum = __msa_dpadd_s_w(_sum, __msa_dotp_s_h(_pA, _pB01), _one);
                     pA += 8;
@@ -2869,8 +2884,8 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 {
 #if __mips_loongson_mmi
                     __builtin_prefetch(pB + 32);
-                    int8x8_t _pA = __mmi_pldb_s(pA);
-                    int8x8_t _pB = __mmi_pldb_s(pB);
+                    int8x8_t _pA = loadu_int8x8(pA);
+                    int8x8_t _pB = loadu_int8x8(pB);
                     int16x4_t _pA0 = (int16x4_t)__mmi_punpcklbh_s(_pA, _zero);
                     int16x4_t _pA1 = (int16x4_t)__mmi_punpckhbh_s(_pA, _zero);
                     int16x4_t _pB0 = (int16x4_t)__mmi_punpcklbh_s(_pB, _zero);
@@ -2928,7 +2943,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             outptr[3] = sum11;
 #endif // __mips_msa
             outptr += 4;
-            pB_panel += (size_t)2 * K;
+            pB_panel += (size_t)2 * B_hstep;
             pB_descales_panel += (size_t)2 * block_count;
         }
         for (; jj < max_jj; jj++)
@@ -2963,7 +2978,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                     __builtin_prefetch(pA + 32);
                     __builtin_prefetch(pB + 16);
                     v16i8 _pA = __msa_ld_b(pA, 0);
-                    v16i8 _pB = (v16i8)__msa_fill_d_ptr(pB);
+                    v16i8 _pB = (v16i8)__msa_loadl_d(pB);
                     _pB = (v16i8)__msa_ilvr_w((v4i32)_pB, (v4i32)_pB);
                     _sum = __msa_dpadd_s_w(_sum, __msa_dotp_s_h(_pA, _pB), _one);
                     pA += 16;
@@ -2979,8 +2994,8 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 for (; kk + 3 < max_kk0; kk += 4)
                 {
                     __builtin_prefetch(pB + 16);
-                    int8x8_t _pA = __mmi_pldb_s(pA);
-                    int8x8_t _pB = (int8x8_t)__mmi_pfillw_s(*(const int*)pB);
+                    int8x8_t _pA = loadu_int8x8(pA);
+                    int8x8_t _pB = (int8x8_t)__mmi_pfillw_s(__msa_load_w(pB));
                     int16x4_t _pA0 = (int16x4_t)__mmi_punpcklbh_s(_pA, _zero);
                     int16x4_t _pA1 = (int16x4_t)__mmi_punpckhbh_s(_pA, _zero);
                     int16x4_t _pB0 = (int16x4_t)__mmi_punpcklbh_s(_pB, _zero);
@@ -3021,7 +3036,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             outptr[0] = sum0;
             outptr[1] = sum1;
             outptr += 2;
-            pB_panel += K;
+            pB_panel += B_hstep;
             pB_descales_panel += block_count;
         }
 
@@ -3063,11 +3078,11 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                     {
                         __builtin_prefetch(pA + 32);
                         __builtin_prefetch(pB + 64);
-                        v16i8 _pA = (v16i8)__msa_fill_w(*(const int*)pA);
+                        v16i8 _pA = (v16i8)__msa_fill_w_ptr(pA);
                         v16i8 _pB0 = __msa_ld_b(pB, 0);
                         _sum0 = __msa_dpadd_s_w(_sum0, __msa_dotp_s_h(_pA, _pB0), _one);
 
-                        _pA = (v16i8)__msa_fill_w(*(const int*)(pA + 4));
+                        _pA = (v16i8)__msa_fill_w_ptr(pA + 4);
                         _pB0 = __msa_ld_b(pB + 16, 0);
                         _sum1 = __msa_dpadd_s_w(_sum1, __msa_dotp_s_h(_pA, _pB0), _one);
                         pA += 8;
@@ -3079,7 +3094,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 {
                     __builtin_prefetch(pA + 32);
                     __builtin_prefetch(pB + 32);
-                    v16i8 _pA = (v16i8)__msa_fill_w(*(const int*)pA);
+                    v16i8 _pA = (v16i8)__msa_fill_w_ptr(pA);
                     v16i8 _pB0 = __msa_ld_b(pB, 0);
                     _sum0 = __msa_dpadd_s_w(_sum0, __msa_dotp_s_h(_pA, _pB0), _one);
                     pA += 4;
@@ -3099,7 +3114,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             }
             __msa_st_w((v4i32)_fsum0, outptr, 0);
             outptr += 4;
-            pB_panel += (size_t)4 * K;
+            pB_panel += (size_t)4 * B_hstep;
             pB_descales_panel += (size_t)4 * block_count;
         }
 #endif // __mips_msa
@@ -3134,7 +3149,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 {
                     __builtin_prefetch(pA + 16);
                     __builtin_prefetch(pB + 32);
-                    v16i8 _pA = (v16i8)__msa_fill_d_ptr(pA);
+                    v16i8 _pA = (v16i8)__msa_loadl_d(pA);
                     _pA = (v16i8)__msa_ilvr_w((v4i32)_pA, (v4i32)_pA);
                     v16i8 _pB = __msa_ld_b(pB, 0);
                     _sum = __msa_dpadd_s_w(_sum, __msa_dotp_s_h(_pA, _pB), _one);
@@ -3151,8 +3166,8 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 for (; kk + 3 < max_kk0; kk += 4)
                 {
                     __builtin_prefetch(pB + 32);
-                    int8x8_t _pA = (int8x8_t)__mmi_pfillw_s(*(const int*)pA);
-                    int8x8_t _pB = __mmi_pldb_s(pB);
+                    int8x8_t _pA = (int8x8_t)__mmi_pfillw_s(__msa_load_w(pA));
+                    int8x8_t _pB = loadu_int8x8(pB);
                     int16x4_t _pA0 = (int16x4_t)__mmi_punpcklbh_s(_pA, _zero);
                     int16x4_t _pB0 = (int16x4_t)__mmi_punpcklbh_s(_pB, _zero);
                     int16x4_t _pB1 = (int16x4_t)__mmi_punpckhbh_s(_pB, _zero);
@@ -3193,7 +3208,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             outptr[0] = sum0;
             outptr[1] = sum1;
             outptr += 2;
-            pB_panel += (size_t)2 * K;
+            pB_panel += (size_t)2 * B_hstep;
             pB_descales_panel += (size_t)2 * block_count;
         }
         for (; jj < max_jj; jj++)
@@ -3222,8 +3237,8 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
                 const int8x8_t _zero = __mmi_pzerob_s();
                 for (; kk + 3 < max_kk0; kk += 4)
                 {
-                    int8x8_t _pA = (int8x8_t)__mmi_pfillw_s(*(const int*)pA);
-                    int8x8_t _pB = (int8x8_t)__mmi_pfillw_s(*(const int*)pB);
+                    int8x8_t _pA = (int8x8_t)__mmi_pfillw_s(__msa_load_w(pA));
+                    int8x8_t _pB = (int8x8_t)__mmi_pfillw_s(__msa_load_w(pB));
                     int16x4_t _pA0 = (int16x4_t)__mmi_punpcklbh_s(_pA, _zero);
                     int16x4_t _pB0 = (int16x4_t)__mmi_punpcklbh_s(_pB, _zero);
                     _pA0 = __mmi_psrah_s(__mmi_psllh_s(_pA0, 8), 8);
@@ -3250,7 +3265,7 @@ static void gemm_transB_packed_tile_wq_int8(const Mat& AT_tile, const Mat& AT_de
             }
 
             *outptr++ = sum0;
-            pB_panel += K;
+            pB_panel += B_hstep;
             pB_descales_panel += block_count;
         }
 

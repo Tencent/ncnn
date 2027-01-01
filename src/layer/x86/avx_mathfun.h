@@ -1242,9 +1242,11 @@ static NCNN_FORCEINLINE __m256 floor_divide256_ps(const __m256& x, const __m256&
 
 static NCNN_FORCEINLINE __m256 remainder256_ps(const __m256& x, const __m256& y)
 {
-    __m256 q = _mm256_div_ps(x, y);
-    __m256 rq = round256_ps(q);
-    return _mm256_sub_ps(x, _mm256_mul_ps(rq, y));
+    __m256 q = round256_ps(_mm256_mul_ps(x, _mm256_rcp_nr_ps(y)));
+    __m256 r = _mm256_comp_fnmadd_ps(q, y, x);
+    __m256 sign_y = _mm256_and_ps(y, *(__m256*)_ps256_sign_mask);
+    __m256 mask = _mm256_cmp_ps(_mm256_xor_ps(r, sign_y), _mm256_setzero_ps(), _CMP_LT_OQ);
+    return _mm256_add_ps(r, _mm256_and_ps(mask, y));
 }
 
 #endif // AVX_MATHFUN_H
