@@ -96,31 +96,37 @@ int Flip::forward(const Mat& bottom_blob, Mat& top_blob, const Option& opt) cons
     if (top_blob.empty())
         return -100;
 
+    // Flipping both spatial axes reverses the entire plane.
+    const int rows = flip_h == flip_w ? 1 : h;
+    const size_t size = flip_h == flip_w ? (size_t)w * h : w;
+
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int q = 0; q < channels; q++)
     {
+        const Mat src = bottom_blob.channel(flip_c ? channels - 1 - q : q);
+        Mat dst = top_blob.channel(q);
+
         for (int z = 0; z < d; z++)
         {
-            for (int i = 0; i < h; i++)
-            {
-                int q2 = flip_c ? channels - 1 - q : q;
-                int z2 = flip_d ? d - 1 - z : z;
-                int i2 = flip_h ? h - 1 - i : i;
+            const Mat src_plane = src.depth(flip_d ? d - 1 - z : z);
+            Mat dst_plane = dst.depth(z);
 
-                const float* ptr = bottom_blob.channel(q2).depth(z2).row(i2);
-                float* outptr = top_blob.channel(q).depth(z).row(i);
+            for (int i = 0; i < rows; i++)
+            {
+                const float* ptr = src_plane.row(flip_h ? rows - 1 - i : i);
+                float* outptr = dst_plane.row(i);
 
                 if (flip_w)
                 {
-                    ptr += w - 1;
-                    for (int j = 0; j < w; j++)
+                    ptr += size;
+                    for (size_t j = 0; j < size; j++)
                     {
-                        *outptr++ = *ptr--;
+                        *outptr++ = *--ptr;
                     }
                 }
                 else
                 {
-                    memcpy(outptr, ptr, w * sizeof(float));
+                    memcpy(outptr, ptr, size * sizeof(float));
                 }
             }
         }
