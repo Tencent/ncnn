@@ -103,11 +103,11 @@ float ceilf(float x)
 float ceil(float x)
 {
     int intValue = static_cast<int>(x);
-    if (x == intValue)
+    if (x > intValue)
     {
-        return x;
+        intValue += 1;
     }
-    return floor(x + 1);
+    return intValue;
 }
 
 float fmaxf(float x, float y)
@@ -359,6 +359,11 @@ float tanhf(float x)
 
 float asinhf(float x)
 {
+    if (x < 0)
+    {
+        // x + sqrt(x * x + 1) cancels out for negative x
+        return -asinhf(-x);
+    }
     return logf(x + sqrtf(x * x + 1));
 }
 
@@ -390,6 +395,23 @@ float sqrt(float x)
 
 float powf(float x, float y)
 {
+    if (y == 0)
+    {
+        return 1;
+    }
+    if (x < 0)
+    {
+        // negative base has real result for integer exponent only
+        // float is always an even integer since 2^24
+        const float absy = fabsf(y);
+        const int isbig = absy >= 16777216.f;
+        const int inty = isbig ? 0 : static_cast<int>(absy);
+        if (isbig || absy == inty)
+        {
+            const float ret = expf(y * logf(-x));
+            return inty % 2 ? -ret : ret;
+        }
+    }
     return expf(y * logf(x));
 }
 
