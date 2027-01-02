@@ -313,6 +313,18 @@ static NCNN_FORCEINLINE void __msa_ctcmsa_msacsr(int v)
 
 static NCNN_FORCEINLINE signed char float2int8(float v)
 {
+    union
+    {
+        float f;
+        unsigned int u;
+    } bits;
+    bits.f = v;
+    if ((bits.u & 0x7fffffffu) > 0x7f800000u)
+        return 0;
+    if (v >= 127.f)
+        return 127;
+    if (v <= -127.f)
+        return -127;
     int int32 = round(v);
     if (int32 > 127) return 127;
     if (int32 < -127) return -127;

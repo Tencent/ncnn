@@ -185,6 +185,84 @@ static int test_quantize_3()
            || test_quantize(RandomMat(3, 5, 3, 13), 120.f, 140.f);
 }
 
+static int test_quantize_float2int8_edges()
+{
+    // exercise both the naive layer and the optimized CPU layer
+    ncnn::Mat a(12);
+    a[0] = 3e9f;
+    a[1] = -3e9f;
+    a[2] = NAN;
+    a[3] = INFINITY;
+    a[4] = -INFINITY;
+    a[5] = 126.4f;
+    a[6] = 126.6f;
+    a[7] = -126.4f;
+    a[8] = -126.6f;
+    a[9] = 127.f;
+    a[10] = -127.f;
+    a[11] = 0.f;
+
+    ncnn::Mat scale_data(1);
+    scale_data[0] = 1.f;
+
+    ncnn::ParamDict pd;
+    pd.set(0, 1);
+
+    std::vector<ncnn::Mat> weights(1);
+    weights[0] = scale_data;
+
+    const signed char expected[12] = {127, -127, 0, 127, -127, 126, 127, -126, -127, 127, -127, 0};
+
+    ncnn::Option opt;
+    opt.num_threads = 1;
+    opt.use_packing_layout = false;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+    opt.use_vulkan_compute = false;
+
+    for (int t = 0; t < 2; t++)
+    {
+        ncnn::Layer* op = t == 0 ? ncnn::create_layer_naive("Quantize") : ncnn::create_layer_cpu("Quantize");
+        if (!op)
+        {
+            fprintf(stderr, "test_quantize_float2int8_edges create layer failed t=%d\n", t);
+            return -1;
+        }
+
+        op->load_param(pd);
+        ncnn::ModelBinFromMatArray mb(weights.data());
+        op->load_model(mb);
+        op->create_pipeline(opt);
+
+        ncnn::Mat b;
+        op->forward(a, b, opt);
+
+        op->destroy_pipeline(opt);
+        delete op;
+
+        if (b.empty() || b.w != 12)
+        {
+            fprintf(stderr, "test_quantize_float2int8_edges output invalid t=%d\n", t);
+            return -1;
+        }
+
+        const signed char* out = b;
+        for (int i = 0; i < 12; i++)
+        {
+            if (out[i] != expected[i])
+            {
+                fprintf(stderr, "test_quantize_float2int8_edges failed t=%d i=%d got=%d expected=%d\n", t, i, (int)out[i], (int)expected[i]);
+                return -1;
+            }
+        }
+    }
+
+    return 0;
+}
+
 int main()
 {
     SRAND(7767517);
@@ -193,5 +271,6 @@ int main()
            || test_quantize_3()
            || test_quantize_0()
            || test_quantize_1()
-           || test_quantize_2();
+           || test_quantize_2()
+           || test_quantize_float2int8_edges();
 }

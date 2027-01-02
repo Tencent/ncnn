@@ -10,6 +10,18 @@
 
 static inline signed char float2int8(float v)
 {
+    union
+    {
+        float f;
+        unsigned int u;
+    } bits;
+    bits.f = v;
+    if ((bits.u & 0x7fffffffu) > 0x7f800000u)
+        return 0;
+    if (v >= 127.f)
+        return 127;
+    if (v <= -127.f)
+        return -127;
     int int32 = (int)roundf(v);
     if (int32 > 127) return 127;
     if (int32 < -127) return -127;
@@ -19,6 +31,7 @@ static inline signed char float2int8(float v)
 #if __riscv_vector
 static inline vint8m2_t float2int8(vfloat32m8_t v, size_t vl)
 {
+    v = __riscv_vmerge_vvm_f32m8(__riscv_vfmv_v_f_f32m8(0.f, vl), v, __riscv_vmfeq_vv_f32m8_b4(v, v, vl), vl);
     vint32m8_t v32 = __riscv_vfcvt_x_f_v_i32m8_rm(v, __RISCV_FRM_RMM, vl);
     v32 = __riscv_vmax_vx_i32m8(v32, -127, vl);
     v32 = __riscv_vmin_vx_i32m8(v32, 127, vl);
@@ -28,6 +41,7 @@ static inline vint8m2_t float2int8(vfloat32m8_t v, size_t vl)
 
 static inline vint8m1_t float2int8(vfloat32m4_t v, size_t vl)
 {
+    v = __riscv_vmerge_vvm_f32m4(__riscv_vfmv_v_f_f32m4(0.f, vl), v, __riscv_vmfeq_vv_f32m4_b8(v, v, vl), vl);
     vint32m4_t v32 = __riscv_vfcvt_x_f_v_i32m4_rm(v, __RISCV_FRM_RMM, vl);
     v32 = __riscv_vmax_vx_i32m4(v32, -127, vl);
     v32 = __riscv_vmin_vx_i32m4(v32, 127, vl);
@@ -37,6 +51,7 @@ static inline vint8m1_t float2int8(vfloat32m4_t v, size_t vl)
 
 static inline vint8m1_t float2int8(vfloat32m1_t v, size_t vl)
 {
+    v = __riscv_vmerge_vvm_f32m1(__riscv_vfmv_v_f_f32m1(0.f, vl), v, __riscv_vmfeq_vv_f32m1_b32(v, v, vl), vl);
     vint32m1_t v32 = __riscv_vfcvt_x_f_v_i32m1_rm(v, __RISCV_FRM_RMM, vl);
     v32 = __riscv_vmax_vx_i32m1(v32, -127, vl);
     v32 = __riscv_vmin_vx_i32m1(v32, 127, vl);

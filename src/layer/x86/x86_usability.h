@@ -189,6 +189,18 @@ protected:
 
 static NCNN_FORCEINLINE signed char float2int8(float v)
 {
+    union
+    {
+        float f;
+        unsigned int u;
+    } bits;
+    bits.f = v;
+    if ((bits.u & 0x7fffffffu) > 0x7f800000u)
+        return 0;
+    if (v >= 127.f)
+        return 127;
+    if (v <= -127.f)
+        return -127;
     int int32 = (int)round(v);
     if (int32 > 127) return 127;
     if (int32 < -127) return -127;
@@ -341,15 +353,24 @@ static NCNN_FORCEINLINE int _mm_reduce_add_epi32(const __m128i& x)
     return _mm_cvtsi128_si32(sum32);
 }
 
+static NCNN_FORCEINLINE __m128 clamp_float2int8_sse(const __m128& x)
+{
+    __m128 y = _mm_and_ps(x, _mm_cmpord_ps(x, x));
+    y = _mm_max_ps(y, _mm_set1_ps(-127.f));
+    return _mm_min_ps(y, _mm_set1_ps(127.f));
+}
+
 static NCNN_FORCEINLINE int32_t float2int8_sse(const __m128& _v0)
 {
+    const __m128 _v0c = clamp_float2int8_sse(_v0);
+
     // _MM_ROUND_NEAREST round to even
     // simulate round to nearest via +/-0.5 with round to zero
     __m128 _p5 = _mm_set1_ps(0.5f);
     __m128 _signmask = _mm_castsi128_ps(_mm_set1_epi32(1 << 31));
-    __m128 _sign0 = _mm_and_ps(_v0, _signmask);
+    __m128 _sign0 = _mm_and_ps(_v0c, _signmask);
     __m128 _v0_p5 = _mm_or_ps(_p5, _sign0);
-    __m128 _v0_adj = _mm_add_ps(_v0, _v0_p5);
+    __m128 _v0_adj = _mm_add_ps(_v0c, _v0_p5);
     __m128i _v0_i = _mm_cvttps_epi32(_v0_adj);
 
     __m128i _v0_s16 = _mm_packs_epi32(_v0_i, _v0_i);
@@ -368,16 +389,19 @@ static NCNN_FORCEINLINE int32_t float2int8_sse(const __m128& _v0)
 
 static NCNN_FORCEINLINE int64_t float2int8_sse(const __m128& _v0, const __m128& _v1)
 {
+    const __m128 _v0c = clamp_float2int8_sse(_v0);
+    const __m128 _v1c = clamp_float2int8_sse(_v1);
+
     // _MM_ROUND_NEAREST round to even
     // simulate round to nearest via +/-0.5 with round to zero
     __m128 _p5 = _mm_set1_ps(0.5f);
     __m128 _signmask = _mm_castsi128_ps(_mm_set1_epi32(1 << 31));
-    __m128 _sign0 = _mm_and_ps(_v0, _signmask);
-    __m128 _sign1 = _mm_and_ps(_v1, _signmask);
+    __m128 _sign0 = _mm_and_ps(_v0c, _signmask);
+    __m128 _sign1 = _mm_and_ps(_v1c, _signmask);
     __m128 _v0_p5 = _mm_or_ps(_p5, _sign0);
     __m128 _v1_p5 = _mm_or_ps(_p5, _sign1);
-    __m128 _v0_adj = _mm_add_ps(_v0, _v0_p5);
-    __m128 _v1_adj = _mm_add_ps(_v1, _v1_p5);
+    __m128 _v0_adj = _mm_add_ps(_v0c, _v0_p5);
+    __m128 _v1_adj = _mm_add_ps(_v1c, _v1_p5);
     __m128i _v0_i = _mm_cvttps_epi32(_v0_adj);
     __m128i _v1_i = _mm_cvttps_epi32(_v1_adj);
 
@@ -399,22 +423,27 @@ static NCNN_FORCEINLINE int64_t float2int8_sse(const __m128& _v0, const __m128& 
 
 static NCNN_FORCEINLINE __m128i float2int8_sse(const __m128& _v0, const __m128& _v1, const __m128& _v2, const __m128& _v3)
 {
+    const __m128 _v0c = clamp_float2int8_sse(_v0);
+    const __m128 _v1c = clamp_float2int8_sse(_v1);
+    const __m128 _v2c = clamp_float2int8_sse(_v2);
+    const __m128 _v3c = clamp_float2int8_sse(_v3);
+
     // _MM_ROUND_NEAREST round to even
     // simulate round to nearest via +/-0.5 with round to zero
     __m128 _p5 = _mm_set1_ps(0.5f);
     __m128 _signmask = _mm_castsi128_ps(_mm_set1_epi32(1 << 31));
-    __m128 _sign0 = _mm_and_ps(_v0, _signmask);
-    __m128 _sign1 = _mm_and_ps(_v1, _signmask);
-    __m128 _sign2 = _mm_and_ps(_v2, _signmask);
-    __m128 _sign3 = _mm_and_ps(_v3, _signmask);
+    __m128 _sign0 = _mm_and_ps(_v0c, _signmask);
+    __m128 _sign1 = _mm_and_ps(_v1c, _signmask);
+    __m128 _sign2 = _mm_and_ps(_v2c, _signmask);
+    __m128 _sign3 = _mm_and_ps(_v3c, _signmask);
     __m128 _v0_p5 = _mm_or_ps(_p5, _sign0);
     __m128 _v1_p5 = _mm_or_ps(_p5, _sign1);
     __m128 _v2_p5 = _mm_or_ps(_p5, _sign2);
     __m128 _v3_p5 = _mm_or_ps(_p5, _sign3);
-    __m128 _v0_adj = _mm_add_ps(_v0, _v0_p5);
-    __m128 _v1_adj = _mm_add_ps(_v1, _v1_p5);
-    __m128 _v2_adj = _mm_add_ps(_v2, _v2_p5);
-    __m128 _v3_adj = _mm_add_ps(_v3, _v3_p5);
+    __m128 _v0_adj = _mm_add_ps(_v0c, _v0_p5);
+    __m128 _v1_adj = _mm_add_ps(_v1c, _v1_p5);
+    __m128 _v2_adj = _mm_add_ps(_v2c, _v2_p5);
+    __m128 _v3_adj = _mm_add_ps(_v3c, _v3_p5);
     __m128i _v0_i = _mm_cvttps_epi32(_v0_adj);
     __m128i _v1_i = _mm_cvttps_epi32(_v1_adj);
     __m128i _v2_i = _mm_cvttps_epi32(_v2_adj);
@@ -1202,15 +1231,24 @@ static NCNN_FORCEINLINE float _mm256_reduce_max_ps(const __m256& x)
     return _mm_cvtss_f32(x32);
 }
 
+static NCNN_FORCEINLINE __m256 clamp_float2int8_avx(const __m256& x)
+{
+    __m256 y = _mm256_and_ps(x, _mm256_cmp_ps(x, x, _CMP_ORD_Q));
+    y = _mm256_max_ps(y, _mm256_set1_ps(-127.f));
+    return _mm256_min_ps(y, _mm256_set1_ps(127.f));
+}
+
 static NCNN_FORCEINLINE int64_t float2int8_avx(const __m256& _v0)
 {
+    const __m256 _v0c = clamp_float2int8_avx(_v0);
+
     // _MM_FROUND_TO_NEAREST_INT round to even
     // simulate round to nearest via +/-0.5 with round to zero
     __m256 _p5 = _mm256_set1_ps(0.5f);
     __m256 _signmask = _mm256_castsi256_ps(_mm256_set1_epi32(1 << 31));
-    __m256 _sign = _mm256_and_ps(_v0, _signmask);
+    __m256 _sign = _mm256_and_ps(_v0c, _signmask);
     __m256 _v0_p5 = _mm256_or_ps(_p5, _sign);
-    __m256 _v0_adj = _mm256_add_ps(_v0, _v0_p5);
+    __m256 _v0_adj = _mm256_add_ps(_v0c, _v0_p5);
     __m256i _v0_i = _mm256_cvttps_epi32(_v0_adj);
 #if __AVX512F__
     __m128i _v8 = _mm256_cvtsepi32_epi8(_v0_i);
@@ -1245,16 +1283,19 @@ static NCNN_FORCEINLINE int64_t float2int8_avx(const __m256& _v0)
 
 static NCNN_FORCEINLINE __m128i float2int8_avx(const __m256& _v0, const __m256& _v1)
 {
+    const __m256 _v0c = clamp_float2int8_avx(_v0);
+    const __m256 _v1c = clamp_float2int8_avx(_v1);
+
     // _MM_FROUND_TO_NEAREST_INT round to even
     // simulate round to nearest via +/-0.5 with round to zero
     __m256 _p5 = _mm256_set1_ps(0.5f);
     __m256 _signmask = _mm256_castsi256_ps(_mm256_set1_epi32(1 << 31));
-    __m256 _sign0 = _mm256_and_ps(_v0, _signmask);
-    __m256 _sign1 = _mm256_and_ps(_v1, _signmask);
+    __m256 _sign0 = _mm256_and_ps(_v0c, _signmask);
+    __m256 _sign1 = _mm256_and_ps(_v1c, _signmask);
     __m256 _v0_p5 = _mm256_or_ps(_p5, _sign0);
     __m256 _v1_p5 = _mm256_or_ps(_p5, _sign1);
-    __m256 _v0_adj = _mm256_add_ps(_v0, _v0_p5);
-    __m256 _v1_adj = _mm256_add_ps(_v1, _v1_p5);
+    __m256 _v0_adj = _mm256_add_ps(_v0c, _v0_p5);
+    __m256 _v1_adj = _mm256_add_ps(_v1c, _v1_p5);
     __m256i _v0_i = _mm256_cvttps_epi32(_v0_adj);
     __m256i _v1_i = _mm256_cvttps_epi32(_v1_adj);
 
@@ -2074,15 +2115,24 @@ static NCNN_FORCEINLINE __m512 _mm512_comp_rsqrt_ps(const __m512& _x)
     return _y;
 }
 
+static NCNN_FORCEINLINE __m512 clamp_float2int8_avx512(const __m512& x)
+{
+    __m512 y = _mm512_maskz_mov_ps(_mm512_cmp_ps_mask(x, x, _CMP_ORD_Q), x);
+    y = _mm512_max_ps(y, _mm512_set1_ps(-127.f));
+    return _mm512_min_ps(y, _mm512_set1_ps(127.f));
+}
+
 static NCNN_FORCEINLINE __m128i float2int8_avx512(const __m512& _v0)
 {
+    const __m512 _v0c = clamp_float2int8_avx512(_v0);
+
     // _MM_FROUND_TO_NEAREST_INT round to even
     // simulate round to nearest via +/-0.5 with round to zero
     __m512 _p5 = _mm512_set1_ps(0.5f);
     __m512 _signmask = _mm512_castsi512_ps(_mm512_set1_epi32(1 << 31));
-    __m512 _sign = _mm512_and_ps(_v0, _signmask);
+    __m512 _sign = _mm512_and_ps(_v0c, _signmask);
     __m512 _v0_p5 = _mm512_or_ps(_p5, _sign);
-    __m512 _v0_adj = _mm512_add_ps(_v0, _v0_p5);
+    __m512 _v0_adj = _mm512_add_ps(_v0c, _v0_p5);
     __m512i _v0_i = _mm512_cvttps_epi32(_v0_adj);
     __m128i _v8 = _mm512_cvtsepi32_epi8(_v0_i);
     _v8 = _mm_max_epi8(_v8, _mm_set1_epi8(-127));
