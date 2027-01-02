@@ -127,7 +127,8 @@ int BNLL_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
             float32x4_t _p1 = bfloat2float(vget_high_u16(_p));
             _p0 = bnll_ps(_p0);
             _p1 = bnll_ps(_p1);
-            vst1q_u16(ptr, vcombine_u16(float2bfloat(_p0), float2bfloat(_p1)));
+            _p = vcombine_u16(float2bfloat(_p0), float2bfloat(_p1));
+            vst1q_u16(ptr, _p);
             ptr += 8;
         }
 #endif // __aarch64__

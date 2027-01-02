@@ -28,7 +28,8 @@ static int bnll_fp16s(Mat& bottom_top_blob, const Option& opt)
             float32x4_t _p1 = vcvt_f32_f16(vget_high_f16(_p));
             _p0 = bnll_ps(_p0);
             _p1 = bnll_ps(_p1);
-            vst1q_f16(ptr, vcombine_f16(vcvt_f16_f32(_p0), vcvt_f16_f32(_p1)));
+            _p = vcombine_f16(vcvt_f16_f32(_p0), vcvt_f16_f32(_p1));
+            vst1q_f16(ptr, _p);
             ptr += 8;
         }
         for (; i + 3 < size; i += 4)
