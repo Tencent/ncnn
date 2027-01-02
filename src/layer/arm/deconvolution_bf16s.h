@@ -1,6 +1,36 @@
 // Copyright 2027 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
+static int deconvolution_transform_kernel_bf16s(const Mat& kernel, Mat& kernel_tm, int num_input, int num_output, int kernel_w, int kernel_h, int elempack, int out_elempack)
+{
+    const int maxk = kernel_w * kernel_h;
+
+    // kw-kh-inch-outch to pb-pa-kw-kh-inch/pa-outch/pb
+    kernel_tm.create(maxk, num_input / elempack, num_output / out_elempack, (size_t)2u * elempack * out_elempack, elempack * out_elempack);
+    if (kernel_tm.empty())
+        return -100;
+
+    for (int q = 0; q < num_output; q += out_elempack)
+    {
+        unsigned short* g00 = kernel_tm.channel(q / out_elempack);
+
+        for (int p = 0; p < num_input; p += elempack)
+        {
+            const float* kptr = (const float*)kernel + (q * num_input + p) * maxk;
+            for (int k = maxk - 1; k >= 0; k--)
+            {
+                for (int i = 0; i < elempack; i++)
+                {
+                    for (int j = 0; j < out_elempack; j++)
+                        *g00++ = float32_to_bfloat16(kptr[(j * num_input + i) * maxk + k]);
+                }
+            }
+        }
+    }
+
+    return 0;
+}
+
 static void deconvolution_bf16s(const Mat& bottom_blob, Mat& top_blob_bordered, const Mat& weight_data_tm, const Mat& bias_data, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int num_output, int bias_term, int activation_type, const Mat& activation_params, const Option& opt)
 {
     const int w = bottom_blob.w;
@@ -329,9 +359,8 @@ static void deconvolution_bf16s(const Mat& bottom_blob, Mat& top_blob_bordered, 
     }
 }
 
-static void deconvolution_col2im_nonoverlap_bf16s(const Mat& top_col2im, Mat& top_blob_bordered, const Mat& bias_data, int w, int h, int y, int kernel_w, int kernel_h, const Option& opt)
+static void deconvolution_col2im_nonoverlap_bf16s(const Mat& top_col2im, Mat& top_blob_bordered, const Mat& bias_data, int w, int h, int y, int rows, int kernel_w, int kernel_h, const Option& opt)
 {
-    const int rows = top_col2im.w / w;
     const int outw = top_blob_bordered.w;
     const int out_channels = top_blob_bordered.c;
     const int out_elempack = top_blob_bordered.elempack;
@@ -360,12 +389,12 @@ static void deconvolution_col2im_nonoverlap_bf16s(const Mat& top_col2im, Mat& to
             for (int u = 0; u < kernel_h; u++)
             {
                 const unsigned short* sptr = src + u * kernel_w * plane_size;
-                for (int i = begin; i < end; i++)
+                if (kernel_w == 2)
                 {
-                    unsigned short* outptr = outm.row<unsigned short>((y + i) * kernel_h + u);
-                    int j = 0;
-                    if (kernel_w == 2)
+                    for (int i = begin; i < end; i++)
                     {
+                        unsigned short* outptr = outm.row<unsigned short>((y + i) * kernel_h + u);
+                        int j = 0;
                         for (; j + 1 < w; j += 2)
                         {
                             uint16x8_t _v0 = vld1q_u16(sptr);
@@ -375,9 +404,20 @@ static void deconvolution_col2im_nonoverlap_bf16s(const Mat& top_col2im, Mat& to
                             sptr += 8;
                             outptr += 16;
                         }
+                        for (; j < w; j++)
+                        {
+                            vst1q_u16(outptr, vcombine_u16(vld1_u16(sptr), vld1_u16(sptr + plane_size)));
+                            sptr += 4;
+                            outptr += 8;
+                        }
                     }
-                    else if (kernel_w == 3)
+                }
+                else if (kernel_w == 3)
+                {
+                    for (int i = begin; i < end; i++)
                     {
+                        unsigned short* outptr = outm.row<unsigned short>((y + i) * kernel_h + u);
+                        int j = 0;
                         for (; j + 1 < w; j += 2)
                         {
                             uint16x8_t _v0 = vld1q_u16(sptr);
@@ -389,9 +429,21 @@ static void deconvolution_col2im_nonoverlap_bf16s(const Mat& top_col2im, Mat& to
                             sptr += 8;
                             outptr += 24;
                         }
+                        for (; j < w; j++)
+                        {
+                            vst1q_u16(outptr, vcombine_u16(vld1_u16(sptr), vld1_u16(sptr + plane_size)));
+                            vst1_u16(outptr + 8, vld1_u16(sptr + plane_size * 2));
+                            sptr += 4;
+                            outptr += 12;
+                        }
                     }
-                    else if (kernel_w == 4)
+                }
+                else if (kernel_w == 4)
+                {
+                    for (int i = begin; i < end; i++)
                     {
+                        unsigned short* outptr = outm.row<unsigned short>((y + i) * kernel_h + u);
+                        int j = 0;
                         for (; j + 1 < w; j += 2)
                         {
                             uint16x8_t _v0 = vld1q_u16(sptr);
@@ -405,15 +457,29 @@ static void deconvolution_col2im_nonoverlap_bf16s(const Mat& top_col2im, Mat& to
                             sptr += 8;
                             outptr += 32;
                         }
-                    }
-                    for (; j < w; j++)
-                    {
-                        for (int v = 0; v < kernel_w; v++)
+                        for (; j < w; j++)
                         {
-                            vst1_u16(outptr, vld1_u16(sptr + v * plane_size));
-                            outptr += 4;
+                            vst1q_u16(outptr, vcombine_u16(vld1_u16(sptr), vld1_u16(sptr + plane_size)));
+                            vst1q_u16(outptr + 8, vcombine_u16(vld1_u16(sptr + plane_size * 2), vld1_u16(sptr + plane_size * 3)));
+                            sptr += 4;
+                            outptr += 16;
                         }
-                        sptr += 4;
+                    }
+                }
+                else
+                {
+                    for (int i = begin; i < end; i++)
+                    {
+                        unsigned short* outptr = outm.row<unsigned short>((y + i) * kernel_h + u);
+                        for (int j = 0; j < w; j++)
+                        {
+                            for (int v = 0; v < kernel_w; v++)
+                            {
+                                vst1_u16(outptr, vld1_u16(sptr + v * plane_size));
+                                outptr += 4;
+                            }
+                            sptr += 4;
+                        }
                     }
                 }
             }
@@ -448,13 +514,13 @@ static void deconvolution_col2im_nonoverlap_bf16s(const Mat& top_col2im, Mat& to
             for (int u = 0; u < kernel_h; u++)
             {
                 const unsigned short* sptr = src + u * kernel_w * plane_size;
-                for (int i = begin; i < end; i++)
-                {
-                    unsigned short* outptr = outm.row<unsigned short>((y + i) * kernel_h + u);
-                    int j = 0;
 #if __ARM_NEON
-                    if (kernel_w == 2)
+                if (kernel_w == 2)
+                {
+                    for (int i = begin; i < end; i++)
                     {
+                        unsigned short* outptr = outm.row<unsigned short>((y + i) * kernel_h + u);
+                        int j = 0;
                         for (; j + 7 < w; j += 8)
                         {
                             uint16x8x2_t _v;
@@ -464,9 +530,21 @@ static void deconvolution_col2im_nonoverlap_bf16s(const Mat& top_col2im, Mat& to
                             sptr += 8;
                             outptr += 16;
                         }
+                        for (; j < w; j++)
+                        {
+                            outptr[0] = sptr[0];
+                            outptr[1] = sptr[plane_size];
+                            sptr++;
+                            outptr += 2;
+                        }
                     }
-                    else if (kernel_w == 3)
+                }
+                else if (kernel_w == 3)
+                {
+                    for (int i = begin; i < end; i++)
                     {
+                        unsigned short* outptr = outm.row<unsigned short>((y + i) * kernel_h + u);
+                        int j = 0;
                         for (; j + 7 < w; j += 8)
                         {
                             uint16x8x3_t _v;
@@ -477,9 +555,22 @@ static void deconvolution_col2im_nonoverlap_bf16s(const Mat& top_col2im, Mat& to
                             sptr += 8;
                             outptr += 24;
                         }
+                        for (; j < w; j++)
+                        {
+                            outptr[0] = sptr[0];
+                            outptr[1] = sptr[plane_size];
+                            outptr[2] = sptr[plane_size * 2];
+                            sptr++;
+                            outptr += 3;
+                        }
                     }
-                    else if (kernel_w == 4)
+                }
+                else if (kernel_w == 4)
+                {
+                    for (int i = begin; i < end; i++)
                     {
+                        unsigned short* outptr = outm.row<unsigned short>((y + i) * kernel_h + u);
+                        int j = 0;
                         for (; j + 7 < w; j += 8)
                         {
                             uint16x8x4_t _v;
@@ -491,13 +582,29 @@ static void deconvolution_col2im_nonoverlap_bf16s(const Mat& top_col2im, Mat& to
                             sptr += 8;
                             outptr += 32;
                         }
+                        for (; j < w; j++)
+                        {
+                            outptr[0] = sptr[0];
+                            outptr[1] = sptr[plane_size];
+                            outptr[2] = sptr[plane_size * 2];
+                            outptr[3] = sptr[plane_size * 3];
+                            sptr++;
+                            outptr += 4;
+                        }
                     }
+                }
+                else
 #endif // __ARM_NEON
-                    for (; j < w; j++)
+                {
+                    for (int i = begin; i < end; i++)
                     {
-                        for (int v = 0; v < kernel_w; v++)
-                            *outptr++ = sptr[v * plane_size];
-                        sptr++;
+                        unsigned short* outptr = outm.row<unsigned short>((y + i) * kernel_h + u);
+                        for (int j = 0; j < w; j++)
+                        {
+                            for (int v = 0; v < kernel_w; v++)
+                                *outptr++ = sptr[v * plane_size];
+                            sptr++;
+                        }
                     }
                 }
             }
@@ -658,32 +765,16 @@ static inline void deconvolution_col2im_pack1_bf16s(const float* sptr, float* ou
     }
 }
 
-static int deconvolution_col2im_bf16s(const Mat& top_col2im, Mat& top_blob_bordered, const Mat& bias_data, Mat& workspace, int w, int h, int y, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int activation_type, const Mat& activation_params, const Option& opt)
+static void deconvolution_col2im_bf16s(const Mat& top_col2im, Mat& top_blob_bordered, const Mat& bias_data, Mat& topT, int w, int rows, int out_y, int out_h, int overlap, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int activation_type, const Mat& activation_params, int nT)
 {
-    const int rows = top_col2im.w / w;
     const int outw = top_blob_bordered.w;
-    const int outh = top_blob_bordered.h;
     const int out_channels = top_blob_bordered.c;
     const int out_elempack = top_blob_bordered.elempack;
     const int maxk = kernel_w * kernel_h;
     const int plane_size = top_col2im.w * out_elempack;
     const int kernel_extent_h = dilation_h * (kernel_h - 1) + 1;
-    const int overlap = std::max(0, kernel_extent_h - stride_h);
-    const int out_y = y * stride_h;
-    const int out_h = y + rows == h ? outh - out_y : rows * stride_h;
-    const int out_h_bordered = y + rows == h ? out_h : out_h + overlap;
-
-    const int nT = std::min(opt.num_threads, out_channels * outh);
     const int h_tiles = (nT + out_channels - 1) / out_channels;
-    const bool keep_rows = rows < h && overlap > 0;
-    if (y == 0)
-    {
-        // align the ring height to the row step
-        const int workspace_h = keep_rows ? (overlap + h_tiles - 1) / h_tiles * h_tiles : 1;
-        workspace.create(outw, workspace_h, keep_rows ? out_channels : nT, (size_t)4u * out_elempack, out_elempack, opt.workspace_allocator);
-        if (workspace.empty())
-            return -100;
-    }
+    const int size = outw * out_elempack;
 
     #pragma omp parallel for num_threads(nT)
     for (int task = 0; task < out_channels * h_tiles; task++)
@@ -692,35 +783,62 @@ static int deconvolution_col2im_bf16s(const Mat& top_col2im, Mat& top_blob_borde
         const int tile = task % h_tiles;
         const float* src = top_col2im.row(p * maxk);
         Mat outm = top_blob_bordered.channel(p);
-        Mat tmp = workspace.channel(keep_rows ? p : get_omp_thread_num());
 
-        // interleave rows only when sharing the ring across tiles
-        const int begin = keep_rows ? tile : out_h * tile / h_tiles;
-        const int end = keep_rows ? out_h_bordered : out_h * (tile + 1) / h_tiles;
-        const int step = keep_rows ? h_tiles : 1;
-        int r = keep_rows ? (out_y + tile) % tmp.h : 0;
+        Mat tmp;
+        int begin;
+        int end;
+        int step;
+        int r = 0;
+        if (overlap == 0)
+        {
+            tmp = topT.channel(get_omp_thread_num());
+            begin = out_h * tile / h_tiles;
+            end = out_h * (tile + 1) / h_tiles;
+            step = 1;
+        }
+        else
+        {
+            // interleave rows in the shared ring
+            tmp = topT.channel(p);
+            begin = tile;
+            end = std::min(out_h + overlap, top_blob_bordered.h - out_y);
+            step = h_tiles;
+            r = (out_y + tile) % tmp.h;
+        }
+
+        const float bias = out_elempack == 1 && !bias_data.empty() ? bias_data[p] : 0.f;
+#if __ARM_NEON
+        const float32x4_t _bias = out_elempack == 4 && !bias_data.empty() ? vld1q_f32((const float*)bias_data + p * 4) : vdupq_n_f32(bias);
+#endif // __ARM_NEON
+
         for (int i = begin; i < end; i += step)
         {
-            Mat row = tmp.row_range(r, 1);
-            if (keep_rows)
+            float* row = tmp.row(r);
+            if (overlap)
             {
                 r += h_tiles;
                 if (r >= tmp.h)
                     r -= tmp.h;
             }
 
-            if (y == 0 || i >= overlap)
+            if (out_y == 0 || i >= overlap)
             {
+                int j = 0;
 #if __ARM_NEON
-                if (out_elempack == 4)
-                    row.fill(bias_data.empty() ? vdupq_n_f32(0.f) : vld1q_f32((const float*)bias_data + p * 4));
+                for (; j + 3 < size; j += 4)
+                    vst1q_f32(row + j, _bias);
 #endif // __ARM_NEON
-                if (out_elempack == 1)
-                    row.fill(bias_data.empty() ? 0.f : bias_data[p]);
+                for (; j < size; j++)
+                    row[j] = bias;
             }
 
             // i = sy * stride_h + u * dilation_h
-            int sy = std::min(i / stride_h, rows - 1);
+            int sy = i;
+            if (stride_h == 2)
+                sy = i / 2;
+            else if (stride_h != 1)
+                sy = i / stride_h;
+            sy = std::min(sy, rows - 1);
             for (int dy = i - sy * stride_h; dy < kernel_extent_h && sy >= 0; dy += stride_h, sy--)
             {
                 int u = dy;
@@ -745,7 +863,6 @@ static int deconvolution_col2im_bf16s(const Mat& top_col2im, Mat& top_blob_borde
 
             const float* ptr = row;
             unsigned short* outptr = outm.row<unsigned short>(out_y + i);
-            const int size = outw * out_elempack;
             int j = 0;
 #if __ARM_NEON
             for (; j + 7 < size; j += 8)
@@ -775,6 +892,4 @@ static int deconvolution_col2im_bf16s(const Mat& top_col2im, Mat& top_blob_borde
             }
         }
     }
-
-    return 0;
 }

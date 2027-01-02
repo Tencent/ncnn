@@ -1195,15 +1195,14 @@ int Deconvolution_arm::create_pipeline_bf16s(const Option& opt)
         else
         {
             weights[0].create(maxk * num_output, num_input);
-            if (gemm_bias)
-                weights[1].create(maxk * num_output);
-            if (weights[0].empty() || (gemm_bias && weights[1].empty()))
+            if (weights[0].empty())
                 return -100;
 
             // maxk-inch-outch to pa-maxk-outch/pa-inch
             for (int p = 0; p < num_input; p++)
             {
                 float* g00 = weights[0].row(p);
+
                 for (int q = 0; q < num_output; q += out_elempack)
                 {
                     const float* kptr = (const float*)weight_data + (q * num_input + p) * maxk;
@@ -1217,6 +1216,10 @@ int Deconvolution_arm::create_pipeline_bf16s(const Option& opt)
 
             if (gemm_bias)
             {
+                weights[1].create(maxk * num_output);
+                if (weights[1].empty())
+                    return -100;
+
                 float* ptr = weights[1];
                 for (int q = 0; q < num_output; q += out_elempack)
                 {
@@ -1239,29 +1242,9 @@ int Deconvolution_arm::create_pipeline_bf16s(const Option& opt)
     }
     else
     {
-        // kw-kh-inch-outch to pb-pa-kw-kh-inch/pa-outch/pb
-        weight_data_tm.create(maxk, num_input / elempack, num_output / out_elempack, (size_t)2u * elempack * out_elempack, elempack * out_elempack);
-        if (weight_data_tm.empty())
-            return -100;
-
-        for (int q = 0; q < num_output; q += out_elempack)
-        {
-            unsigned short* g00 = weight_data_tm.channel(q / out_elempack);
-            for (int p = 0; p < num_input; p += elempack)
-            {
-                for (int k = 0; k < maxk; k++)
-                {
-                    for (int i = 0; i < elempack; i++)
-                    {
-                        for (int j = 0; j < out_elempack; j++)
-                        {
-                            const float* kptr = (const float*)weight_data + ((q + j) * num_input + p + i) * maxk;
-                            *g00++ = float32_to_bfloat16(kptr[maxk - 1 - k]);
-                        }
-                    }
-                }
-            }
-        }
+        int ret = deconvolution_transform_kernel_bf16s(weight_data, weight_data_tm, num_input, num_output, kernel_w, kernel_h, elempack, out_elempack);
+        if (ret != 0)
+            return ret;
     }
 
     if (opt.lightmode)
@@ -1302,27 +1285,26 @@ int Deconvolution_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, cons
 #endif // __ARM_FEATURE_SVE
     size_t out_elemsize = elemsize / elempack * out_elempack;
 
+    const int out_channels = num_output / out_elempack;
+
     Mat top_blob_bordered;
     if (pad_left > 0 || pad_right > 0 || pad_top > 0 || pad_bottom > 0 || (output_w > 0 && output_h > 0))
     {
-        top_blob_bordered.create(outw, outh, num_output / out_elempack, out_elemsize, out_elempack, opt.workspace_allocator);
+        top_blob_bordered.create(outw, outh, out_channels, out_elemsize, out_elempack, opt.workspace_allocator);
     }
     else
     {
         top_blob_bordered = top_blob;
-        top_blob_bordered.create(outw, outh, num_output / out_elempack, out_elemsize, out_elempack, opt.blob_allocator);
+        top_blob_bordered.create(outw, outh, out_channels, out_elemsize, out_elempack, opt.blob_allocator);
     }
     if (top_blob_bordered.empty())
         return -100;
 
     const int maxk = kernel_w * kernel_h;
+    const bool nonoverlap = dilation_w == 1 && dilation_h == 1 && stride_w == kernel_w && stride_h == kernel_h;
 
-    bool activation_unfused = false;
     if (opt.use_sgemm_convolution)
     {
-        const bool nonoverlap = dilation_w == 1 && dilation_h == 1 && stride_w == kernel_w && stride_h == kernel_h;
-        activation_unfused = nonoverlap;
-
         Option opt_b = opt;
         opt_b.use_fp16_storage = false;
 
@@ -1350,9 +1332,30 @@ int Deconvolution_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, cons
             const int tile_h = std::max(1, (int)(std::max(l2_cache_size, weight_size) / row_size));
             const int nn_h = (h + tile_h - 1) / tile_h;
 
+            const int nT = std::min(opt.num_threads, out_channels * outh);
+            const int overlap = nn_h > 1 ? std::max(0, kernel_extent_h - stride_h) : 0;
+            Mat topT;
+            if (!nonoverlap)
+            {
+                if (overlap == 0)
+                {
+                    // one fp32 row per thread
+                    topT.create(outw, 1, nT, (size_t)4u * out_elempack, out_elempack, opt.workspace_allocator);
+                }
+                else
+                {
+                    // keep partial rows per output channel
+                    const int h_tiles = (nT + out_channels - 1) / out_channels;
+                    const int tmp_h = (overlap + h_tiles - 1) / h_tiles * h_tiles;
+                    topT.create(outw, tmp_h, out_channels, (size_t)4u * out_elempack, out_elempack, opt.workspace_allocator);
+                }
+                if (topT.empty())
+                    return -100;
+            }
+
+            // sgemm
             opt_b.blob_allocator = opt.workspace_allocator;
             Mat top_col2im;
-            Mat workspace;
             int y = 0;
             for (int i = 0; i < nn_h; i++)
             {
@@ -1366,13 +1369,13 @@ int Deconvolution_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, cons
 
                 if (nonoverlap)
                 {
-                    deconvolution_col2im_nonoverlap_bf16s(top_col2im, top_blob_bordered, bias_data, w, h, y, kernel_w, kernel_h, opt);
+                    deconvolution_col2im_nonoverlap_bf16s(top_col2im, top_blob_bordered, bias_data, w, h, y, rows, kernel_w, kernel_h, opt);
                 }
                 else
                 {
-                    ret = deconvolution_col2im_bf16s(top_col2im, top_blob_bordered, bias_data, workspace, w, h, y, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, activation_type, activation_params, opt);
-                    if (ret != 0)
-                        return ret;
+                    const int out_y = y * stride_h;
+                    const int out_h = i + 1 == nn_h ? outh - out_y : rows * stride_h;
+                    deconvolution_col2im_bf16s(top_col2im, top_blob_bordered, bias_data, topT, w, rows, out_y, out_h, overlap, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, activation_type, activation_params, nT);
                 }
 
                 y += rows;
@@ -1388,7 +1391,7 @@ int Deconvolution_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, cons
     if (top_blob.empty())
         return -100;
 
-    if (activation_unfused && activation)
+    if (opt.use_sgemm_convolution && nonoverlap && activation)
         activation->forward_inplace(top_blob, opt);
 
     return 0;
