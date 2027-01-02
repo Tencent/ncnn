@@ -6,10 +6,9 @@
 static void perf_bnll(const ncnn::Mat& a)
 {
     ncnn::ParamDict pd;
-
     std::vector<ncnn::Mat> weights(0);
 
-    perf_layer("BNLL", pd, weights, a, "");
+    perf_layer("BNLL", pd, weights, a, NULL);
 }
 
 int main()

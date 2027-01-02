@@ -45,6 +45,17 @@ static int test_bnll_2()
            || test_bnll(RandomMat(127));
 }
 
+static int test_bnll_3()
+{
+    ncnn::ParamDict pd;
+    std::vector<ncnn::Mat> weights(0);
+
+    return 0
+           || test_layer("BNLL", pd, weights, RandomMat(3, 1025, 3), 0.001, TEST_LAYER_ENABLE_THREADING)
+           || test_layer("BNLL", pd, weights, RandomMat(33, 35, 8), 0.001, TEST_LAYER_ENABLE_THREADING)
+           || test_layer("BNLL", pd, weights, RandomMat(8195, -100.f, 100.f), 0.001, TEST_LAYER_ENABLE_THREADING);
+}
+
 int main()
 {
     SRAND(7767517);
@@ -52,5 +63,6 @@ int main()
     return 0
            || test_bnll_0()
            || test_bnll_1()
-           || test_bnll_2();
+           || test_bnll_2()
+           || test_bnll_3();
 }
