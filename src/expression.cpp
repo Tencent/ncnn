@@ -497,7 +497,7 @@ int eval_list_expression(const std::string& expr, const std::vector<Mat>& blobs,
             else if (t == "remainder")
             {
                 r = fmodf(a, b);
-                if (a * b < 0)
+                if (r != 0.f && (r < 0.f) != (b < 0.f))
                     r += b;
             }
             else // if (t == "logaddexp")
