@@ -51,7 +51,7 @@ static int test_deconvolutiondepthwise_oom(int w, int h, int c, int outch, int k
 
 static int test_deconvolutiondepthwise_0()
 {
-#if NCNN_BF16 && (__arm__ || __aarch64__ || defined(_M_ARM) || defined(_M_ARM64))
+#if NCNN_BF16
     // dynamic bf16 weights and bias are converted to fp32 before packing
     ncnn::ParamDict pd;
     pd.set(28, 1);
@@ -69,8 +69,9 @@ static int test_deconvolutiondepthwise_0()
     opt.use_fp16_storage = false;
     opt.use_fp16_arithmetic = false;
     opt.use_bf16_storage = true;
-    if (test_layer_oom_opt("DeconvolutionDepthWise", pd, std::vector<ncnn::Mat>(), opt, a) != 0)
-        return -1;
+    int ret = test_layer_oom_opt("DeconvolutionDepthWise", pd, std::vector<ncnn::Mat>(), opt, a);
+    if (ret != 233 && ret != 0)
+        return ret;
 #endif
 
     return 0

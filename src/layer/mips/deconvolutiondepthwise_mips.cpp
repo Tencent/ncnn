@@ -484,6 +484,8 @@ int DeconvolutionDepthWise_mips::forward(const std::vector<Mat>& bottom_blobs, s
     {
         Mat weight_data_flattened_fp32;
         cast_bfloat16_to_float32(weight_data_flattened, weight_data_flattened_fp32, opt);
+        if (weight_data_flattened_fp32.empty())
+            return -100;
         weight_data_flattened = weight_data_flattened_fp32;
     }
 #endif
@@ -535,6 +537,8 @@ int DeconvolutionDepthWise_mips::forward(const std::vector<Mat>& bottom_blobs, s
         {
             Mat bias_data_flattened_fp32;
             cast_bfloat16_to_float32(bias_data_flattened, bias_data_flattened_fp32, opt);
+            if (bias_data_flattened_fp32.empty())
+                return -100;
             bias_data_flattened = bias_data_flattened_fp32;
         }
 #endif
@@ -577,15 +581,15 @@ int DeconvolutionDepthWise_mips::forward(const std::vector<Mat>& bottom_blobs, s
 
     op->load_model(ncnn::ModelBinFromMatArray(weights));
 
-    op->create_pipeline(opt);
-
-    op->forward(bottom_blob, top_blob, opt);
+    int ret = op->create_pipeline(opt);
+    if (ret == 0)
+        ret = op->forward(bottom_blob, top_blob, opt);
 
     op->destroy_pipeline(opt);
 
     delete op;
 
-    return 0;
+    return ret;
 }
 
 #if NCNN_BF16

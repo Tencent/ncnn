@@ -379,6 +379,8 @@ int Deconvolution_loongarch::forward(const std::vector<Mat>& bottom_blobs, std::
     {
         Mat tmp;
         cast_bfloat16_to_float32(weight_data_flattened, tmp, opt);
+        if (tmp.empty())
+            return -100;
         weight_data_flattened = tmp;
     }
 #endif
@@ -430,6 +432,8 @@ int Deconvolution_loongarch::forward(const std::vector<Mat>& bottom_blobs, std::
         {
             Mat tmp;
             cast_bfloat16_to_float32(bias_data_flattened, tmp, opt);
+            if (tmp.empty())
+                return -100;
             bias_data_flattened = tmp;
         }
 #endif
@@ -471,15 +475,15 @@ int Deconvolution_loongarch::forward(const std::vector<Mat>& bottom_blobs, std::
 
     op->load_model(ncnn::ModelBinFromMatArray(weights));
 
-    op->create_pipeline(opt);
-
-    op->forward(bottom_blob, top_blob, opt);
+    int ret = op->create_pipeline(opt);
+    if (ret == 0)
+        ret = op->forward(bottom_blob, top_blob, opt);
 
     op->destroy_pipeline(opt);
 
     delete op;
 
-    return 0;
+    return ret;
 }
 
 #if NCNN_BF16
