@@ -5,6 +5,12 @@
 
 #include "layer_type.h"
 
+#if NCNN_VULKAN
+#include "command.h"
+#include "gpu.h"
+#include "vulkan/convolution_vulkan.h"
+#endif // NCNN_VULKAN
+
 #include <limits.h>
 
 static int test_convolution_impl(int w, int h, int c, int outch, int kernel, int dilation, int stride, int pad, int bias, int activation_type, const ncnn::Option* opt, int flag)
@@ -887,6 +893,139 @@ static int test_convolution_scalar_activation_boundaries()
     return 0;
 }
 
+#if NCNN_VULKAN
+static int test_convolution_vulkan_shuffle_fp16()
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    const ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
+    const ncnn::GpuInfo& info = vkdev->info;
+    const uint32_t ops = info.support_subgroup_ops();
+    if (!info.support_fp16_storage() || !info.support_fp16_arithmetic() || info.subgroup_size() < 4
+            || !(ops & VK_SUBGROUP_FEATURE_BASIC_BIT) || !(ops & VK_SUBGROUP_FEATURE_SHUFFLE_BIT) || (ops & VK_SUBGROUP_FEATURE_QUAD_BIT))
+        return 0;
+
+    // the two lanes accumulate +65536 and -65536 before the shuffle
+    ncnn::Mat a(3, 3, 4);
+    a.fill(128.f);
+    ncnn::Mat weight(8 * 4 * 4);
+    for (int i = 0; i < weight.w; i++)
+    {
+        const int q = i / 4 % 4;
+        weight[i] = q == 0 ? 128.f : q == 2 ? -128.f : 0.f;
+    }
+
+    ncnn::ParamDict pd;
+    pd.set(0, 8);
+    pd.set(1, 2);
+    pd.set(6, weight.w);
+
+    // test_layer_gpu disables fp16 arithmetic
+    ncnn::VkBlobAllocator blob_allocator(vkdev);
+    ncnn::VkStagingAllocator staging_allocator(vkdev);
+    ncnn::VkWeightAllocator weight_allocator(vkdev);
+    ncnn::VkWeightStagingAllocator weight_staging_allocator(vkdev);
+
+    ncnn::Option opt;
+    opt.use_vulkan_compute = true;
+    opt.use_cooperative_matrix = false;
+    opt.use_shader_local_memory = false;
+    opt.use_subgroup_ops = true;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = true;
+    opt.use_fp16_arithmetic = true;
+    opt.use_fp16_uniform = false;
+    opt.blob_vkallocator = &blob_allocator;
+    opt.workspace_vkallocator = &blob_allocator;
+    opt.staging_vkallocator = &staging_allocator;
+
+    ncnn::Layer* op = ncnn::create_layer_vulkan(ncnn::LayerType::Convolution);
+    if (!op)
+        return -1;
+
+    op->vkdev = vkdev;
+    int ret = op->load_param(pd);
+    if (ret == 0)
+        ret = op->load_model(ncnn::ModelBinFromMatArray(&weight));
+    if (ret == 0)
+        ret = op->create_pipeline(opt);
+    if (ret == 0 && !static_cast<ncnn::Convolution_vulkan*>(op)->use_subgroup_gemm)
+        ret = -1;
+
+    if (ret == 0)
+    {
+        ncnn::VkTransfer cmd(vkdev);
+        ncnn::Option upload_opt = opt;
+        upload_opt.blob_vkallocator = &weight_allocator;
+        upload_opt.staging_vkallocator = &weight_staging_allocator;
+        ret = op->upload_model(cmd, upload_opt);
+        if (ret == 0)
+            ret = cmd.submit_and_wait();
+    }
+
+    ncnn::Mat out;
+    if (ret == 0)
+    {
+        ncnn::VkCompute cmd(vkdev);
+        ncnn::VkMat a_gpu;
+        ncnn::VkMat out_gpu;
+        cmd.record_upload(a, a_gpu, opt);
+        ret = op->forward(a_gpu, out_gpu, cmd, opt);
+        if (ret == 0)
+        {
+            ncnn::Option download_opt = opt;
+            download_opt.use_packing_layout = false;
+            cmd.record_download(out_gpu, out, download_opt);
+            ret = cmd.submit_and_wait();
+        }
+    }
+
+    op->destroy_pipeline(opt);
+    delete op;
+
+    if (ret != 0 || out.w != 2 || out.h != 2 || out.c != 8)
+        return -1;
+
+    for (int q = 0; q < out.c; q++)
+    {
+        for (int i = 0; i < out.w * out.h; i++)
+        {
+            if (out.channel(q)[i] != 0.f)
+            {
+                fprintf(stderr, "test_convolution_vulkan_shuffle_fp16 failed q=%d i=%d value=%g\n", q, i, out.channel(q)[i]);
+                return -1;
+            }
+        }
+    }
+
+    return 0;
+}
+
+static int test_convolution_vulkan_gemm(bool local_memory, bool subgroup)
+{
+    if (ncnn::get_gpu_count() == 0)
+        return 0;
+
+    ncnn::Option opt;
+    opt.use_packing_layout = true;
+    opt.use_sgemm_convolution = true;
+    opt.use_winograd_convolution = false;
+    opt.use_cooperative_matrix = false;
+    opt.use_shader_local_memory = local_memory;
+    opt.use_subgroup_ops = subgroup;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_fp16_packed = true;
+
+    const int flag = TEST_LAYER_DISABLE_CPU_TESTING;
+    return test_convolution_impl(17, 13, 12, 24, 3, 1, 2, 1, 1, 2, &opt, flag)
+           || test_convolution_impl(17, 13, 12, 17, 3, 1, 2, 1, 1, 2, &opt, flag)
+           || test_convolution_impl(11, 9, 13, 17, 3, 2, 1, 1, 0, 0, &opt, flag)
+           || test_convolution_impl(11, 9, 13, 16, 2, 1, 1, 0, 1, 1, &opt, flag);
+}
+#endif // NCNN_VULKAN
+
 int main()
 {
     SRAND(7767517);
@@ -913,6 +1052,13 @@ int main()
            || test_convolution_mish_large()
            || test_convolution_bf16_winograd_hardswish_boundaries()
            || test_convolution_scalar_activation_boundaries()
+#if NCNN_VULKAN
+           || test_convolution_vulkan_shuffle_fp16()
+           || test_convolution_vulkan_gemm(false, false)
+           || test_convolution_vulkan_gemm(false, true)
+           || test_convolution_vulkan_gemm(true, true)
+           || test_convolution_vulkan_gemm(true, false)
+#endif // NCNN_VULKAN
 #if NCNN_VALIDATION
            || test_convolution_load_param()
            || test_convolution_load_param_text()
