@@ -28,6 +28,9 @@ int LRN_loongarch::forward_inplace(Mat& bottom_top_blob, const Option& opt) cons
         return forward_inplace_bf16s(bottom_top_blob, opt);
 #endif
 
+    if (bottom_top_blob.dims == 4)
+        return LRN::forward_inplace(bottom_top_blob, opt);
+
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
     int channels = bottom_top_blob.c;

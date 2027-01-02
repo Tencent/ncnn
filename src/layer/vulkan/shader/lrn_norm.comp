@@ -13,14 +13,16 @@ layout(constant_id = 4) const float bias_constant = 0;
 layout(constant_id = shape_constant_id_offset + 0) const int dims = 0;
 layout(constant_id = shape_constant_id_offset + 1) const int w = 0;
 layout(constant_id = shape_constant_id_offset + 2) const int h = 0;
-layout(constant_id = shape_constant_id_offset + 3) const int c = 0;
-layout(constant_id = shape_constant_id_offset + 4) const int cstep = 0;
+layout(constant_id = shape_constant_id_offset + 3) const int d = 0;
+layout(constant_id = shape_constant_id_offset + 4) const int c = 0;
+layout(constant_id = shape_constant_id_offset + 5) const int cstep = 0;
 
-layout(constant_id = shape_constant_id_offset + 5) const int outdims = 0;
-layout(constant_id = shape_constant_id_offset + 6) const int outw = 0;
-layout(constant_id = shape_constant_id_offset + 7) const int outh = 0;
-layout(constant_id = shape_constant_id_offset + 8) const int outc = 0;
-layout(constant_id = shape_constant_id_offset + 9) const int outcstep = 0;
+layout(constant_id = shape_constant_id_offset + 6) const int outdims = 0;
+layout(constant_id = shape_constant_id_offset + 7) const int outw = 0;
+layout(constant_id = shape_constant_id_offset + 8) const int outh = 0;
+layout(constant_id = shape_constant_id_offset + 9) const int outd = 0;
+layout(constant_id = shape_constant_id_offset + 10) const int outc = 0;
+layout(constant_id = shape_constant_id_offset + 11) const int outcstep = 0;
 
 layout(binding = 0) readonly buffer square_workspace { float square_workspace_data[]; };
 layout(binding = 1) buffer bottom_top_blob { sfp bottom_top_blob_data[]; };
@@ -30,12 +32,14 @@ layout(push_constant) uniform parameter
     int dims;
     int w;
     int h;
+    int d;
     int c;
     int cstep;
 
     int outdims;
     int outw;
     int outh;
+    int outd;
     int outc;
     int outcstep;
 } p;
@@ -46,7 +50,7 @@ void main()
     int gy = int(gl_GlobalInvocationID.y);
     int gz = int(gl_GlobalInvocationID.z);
 
-    if (gx >= psc(outw) || gy >= psc(outh) || gz >= psc(outc))
+    if (gx >= psc(outw) || gy >= psc(outh) * psc(outd) || gz >= psc(outc))
         return;
 
     afp scale;
@@ -70,20 +74,45 @@ void main()
     else
     {
         float sum = 0.f;
+        float alpha_div_size;
 
-        int v_offset = gz * psc(cstep) + gy * psc(w) + gx;
-
-        for (int y = 0; y < local_size; y++)
+        if (psc(outdims) == 4)
         {
-            for (int x = 0; x < local_size; x++)
+            int zd = gy / psc(outh);
+            int y = gy - zd * psc(outh);
+
+            int v_offset = gz * psc(cstep) + (zd * psc(h) + y) * psc(w) + gx;
+
+            for (int z = 0; z < local_size; z++)
             {
-                sum += float(square_workspace_data[v_offset + x]);
+                for (int i = 0; i < local_size; i++)
+                {
+                    for (int j = 0; j < local_size; j++)
+                    {
+                        sum += float(square_workspace_data[v_offset + z * psc(w) * psc(h) + i * psc(w) + j]);
+                    }
+                }
             }
 
-            v_offset += psc(w);
+            alpha_div_size = alpha / (local_size * local_size * local_size);
+        }
+        else
+        {
+            int v_offset = gz * psc(cstep) + gy * psc(w) + gx;
+
+            for (int y = 0; y < local_size; y++)
+            {
+                for (int x = 0; x < local_size; x++)
+                {
+                    sum += float(square_workspace_data[v_offset + x]);
+                }
+
+                v_offset += psc(w);
+            }
+
+            alpha_div_size = alpha / (local_size * local_size);
         }
 
-        const float alpha_div_size = alpha / (local_size * local_size);
         scale = afp(pow(bias_constant + alpha_div_size * sum, -beta));
     }
 

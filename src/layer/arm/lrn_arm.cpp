@@ -12,6 +12,9 @@ namespace ncnn {
 
 int LRN_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 {
+    if (bottom_top_blob.dims == 4)
+        return LRN::forward_inplace(bottom_top_blob, opt);
+
     int w = bottom_top_blob.w;
     int h = bottom_top_blob.h;
     int channels = bottom_top_blob.c;
