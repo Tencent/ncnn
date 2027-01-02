@@ -27,6 +27,10 @@ namespace ncnn {
 #include "deconvolution_fp16s.h"
 #endif
 
+#if NCNN_BF16
+#include "deconvolution_bf16s.h"
+#endif
+
 Deconvolution_arm::Deconvolution_arm()
 {
 #if __ARM_NEON
@@ -897,15 +901,15 @@ int Deconvolution_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector
 
     op->load_model(ncnn::ModelBinFromMatArray(weights));
 
-    op->create_pipeline(opt);
-
-    op->forward(bottom_blob, top_blob, opt);
+    int ret = op->create_pipeline(opt);
+    if (ret == 0)
+        ret = op->forward(bottom_blob, top_blob, opt);
 
     op->destroy_pipeline(opt);
 
     delete op;
 
-    return 0;
+    return ret;
 }
 
 #if NCNN_ARM82
@@ -1155,73 +1159,66 @@ int Deconvolution_arm::create_pipeline_bf16s(const Option& opt)
 #endif // __ARM_FEATURE_SVE
 
     if (opt.use_sgemm_convolution)
-    {
-        // bf16 storage and bf16 gemm keep the activation, weight and intermediate
-        // footprint at half precision
         gemm = ncnn::create_layer_cpu(ncnn::LayerType::Gemm);
-        if (!gemm)
-            return -100;
+
+    if (gemm)
+    {
+        const bool nonoverlap = dilation_w == 1 && dilation_h == 1 && stride_w == kernel_w && stride_h == kernel_h;
+        const bool direct = nonoverlap && maxk == 1 && output_pad_right == 0 && output_pad_bottom == 0;
+        const bool gemm_bias = nonoverlap && bias_term;
 
         ncnn::ParamDict pd;
-        pd.set(2, 1);                 // transA
-        pd.set(3, 0);                 // transB
-        pd.set(4, 1);                 // constantA
-        pd.set(5, 0);                 // constantB
-        pd.set(6, 1);                 // constantC
-        pd.set(7, maxk * num_output); // M = maxk*num_output
-        pd.set(8, 0);                 // N = size
-        pd.set(9, num_input);         // K = inch
-        pd.set(10, -1);               // constant_broadcast_type_C = null
-        pd.set(11, 0);                // output_N1M
+        pd.set(2, maxk == 1 ? 0 : 1);   // transA
+        pd.set(3, 0);                   // transB
+        pd.set(4, 1);                   // constantA
+        pd.set(5, 0);                   // constantB
+        pd.set(6, 1);                   // constantC
+        pd.set(7, maxk * num_output);   // M = maxk*num_output
+        pd.set(8, 0);                   // N = size
+        pd.set(9, num_input);           // K = inch
+        pd.set(10, gemm_bias ? 1 : -1); // constant_broadcast_type_C
+        pd.set(11, direct ? 1 : 0);     // output_N1M
         pd.set(12, out_elempack);
+        pd.set(13, nonoverlap ? 0 : 1); // keep overlapping contributions in fp32
 
         int ret = gemm->load_param(pd);
         if (ret != 0)
         {
-            delete gemm;
-            gemm = 0;
+            destroy_pipeline(opt);
             return ret;
         }
 
-        Mat tmp;
+        ncnn::Mat weights[2];
+        if (maxk == 1)
         {
-            Mat weight_data_r2 = weight_data.reshape(maxk, num_input, num_output);
-            tmp.create(maxk * num_output, num_input);
-
-            for (int p = 0; p < num_input; p++)
-            {
-                float* g00 = tmp.row(p);
-
-                for (int q = 0; q + (out_elempack - 1) < num_output; q += out_elempack)
-                {
-                    for (int k = 0; k < maxk; k++)
-                    {
-                        for (int i = 0; i < out_elempack; i++)
-                        {
-                            const float* k00 = weight_data_r2.channel(q + i).row(p);
-                            *g00++ = k00[k];
-                        }
-                    }
-                }
-            }
+            weights[0] = weight_data;
+            weights[1] = bias_data;
         }
+        else
+        {
+            weights[0].create(maxk * num_output, num_input);
+            if (gemm_bias)
+                weights[1].create(maxk * num_output);
+            if (weights[0].empty() || (gemm_bias && weights[1].empty()))
+            {
+                destroy_pipeline(opt);
+                return -100;
+            }
 
-        ncnn::Mat weights[1];
-        weights[0] = tmp;
+            deconvolution_transform_kernel_sgemm_bf16s(weight_data, weights[0], bias_data, weights[1], num_input, num_output, maxk, out_elempack);
+        }
 
         ret = gemm->load_model(ModelBinFromMatArray(weights));
         if (ret != 0)
         {
-            delete gemm;
-            gemm = 0;
+            destroy_pipeline(opt);
             return ret;
         }
 
         ret = gemm->create_pipeline(opt);
         if (ret != 0)
         {
-            delete gemm;
-            gemm = 0;
+            destroy_pipeline(opt);
             return ret;
         }
 
@@ -1334,122 +1331,73 @@ int Deconvolution_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, cons
 
     if (gemm)
     {
-        // sgemm
-        Mat bottom_blob_2 = bottom_blob;
-        {
-            bottom_blob_2.w = bottom_blob.w * bottom_blob.h;
-            bottom_blob_2.h = 1;
-        }
-        Mat top_col2im;
+        const bool nonoverlap = dilation_w == 1 && dilation_h == 1 && stride_w == kernel_w && stride_h == kernel_h;
+        const bool direct = nonoverlap && maxk == 1 && output_pad_right == 0 && output_pad_bottom == 0;
+        const int out_channels = num_output / out_elempack;
+
+        // use coarse strips for large outputs to amortize gemm setup
+        const size_t tile_bytes = std::max((size_t)get_cpu_level2_cache_size() * opt.num_threads, top_blob_bordered.total() * out_elemsize);
+        // estimate packed input, fp32 gemm tiles and projected columns per input row
+        const size_t gemm_bytes = (size_t)w * (channels * elemsize + maxk * num_output * sizeof(float));
+        const size_t col_bytes = (size_t)w * maxk * num_output * (nonoverlap ? 2u : 4u);
+
+        const int tile_h = std::min(h, std::max(1, (int)(tile_bytes / (gemm_bytes + col_bytes))));
+
         Option opt_b = opt;
-        opt_b.blob_allocator = top_blob_bordered.allocator;
-        int ret = gemm->forward(bottom_blob_2, top_col2im, opt_b);
-        if (ret != 0)
-            return ret;
+        opt_b.blob_allocator = direct ? top_blob_bordered.allocator : opt.workspace_allocator;
 
+        if (direct)
         {
-            // col2im accumulates all kernel contributions in fp32 for one output group
-            const int gap = (outw * stride_h - w * stride_w) * out_elempack;
+            // 1x1s1 gemm writes directly to the output channels
+            Mat bottom_blob_2 = bottom_blob;
+            bottom_blob_2.w = w * h;
+            bottom_blob_2.h = 1;
+            Mat top_blob_2 = top_blob_bordered;
+            top_blob_2.w = w * h;
+            top_blob_2.h = 1;
 
-            if (out_elempack == 4)
+            int ret = gemm->forward(bottom_blob_2, top_blob_2, opt_b);
+            if (ret != 0)
+                return ret;
+        }
+        else if (nonoverlap)
+        {
+            Mat top_col2im;
+            for (int y = 0; y < h; y += tile_h)
             {
-                #pragma omp parallel for num_threads(opt.num_threads)
-                for (int p = 0; p < num_output / out_elempack; p++)
-                {
-                    Mat out_fp32;
-                    out_fp32.create(outw, outh, (size_t)16u, 4, opt.workspace_allocator);
-                    if (out_fp32.empty())
-                        continue;
+                const int rows = std::min(h - y, tile_h);
+                Mat bottom_blob_2(w * rows, 1, channels, (void*)bottom_blob.row<const unsigned short>(y), elemsize, elempack);
+                bottom_blob_2.cstep = bottom_blob.cstep;
 
-                    if (bias_data.empty())
-                    {
-                        out_fp32.fill(vdupq_n_f32(0.f));
-                    }
-                    else
-                    {
-                        float bias[4];
-                        for (int i = 0; i < 4; i++)
-                            bias[i] = bias_data[p * 4 + i];
-                        out_fp32.fill(vld1q_f32(bias));
-                    }
+                int ret = gemm->forward(bottom_blob_2, top_col2im, opt_b);
+                if (ret != 0)
+                    return ret;
 
-                    const unsigned short* sptr = top_col2im.row<const unsigned short>(p * maxk);
-
-                    for (int u = 0; u < kernel_h; u++)
-                    {
-                        for (int v = 0; v < kernel_w; v++)
-                        {
-                            float* ptr = out_fp32.row<float>(dilation_h * u) + dilation_w * v * 4;
-
-                            for (int i = 0; i < h; i++)
-                            {
-                                for (int j = 0; j < w; j++)
-                                {
-                                    float32x4_t _val = vld1q_f32(ptr);
-                                    float32x4_t _s = bfloat2float(vld1_u16(sptr));
-                                    vst1q_f32(ptr, vaddq_f32(_val, _s));
-
-                                    ptr += stride_w * 4;
-                                    sptr += 4;
-                                }
-
-                                ptr += gap;
-                            }
-                        }
-                    }
-
-                    unsigned short* outptr = top_blob_bordered.channel(p);
-                    const float* out_fp32_ptr = out_fp32;
-                    for (int i = 0; i < outw * outh; i++)
-                    {
-                        vst1_u16(outptr + i * 4, float2bfloat(vld1q_f32(out_fp32_ptr + i * 4)));
-                    }
-                }
+                deconvolution_col2im_nonoverlap_bf16s(top_col2im, top_blob_bordered, bias_data, w, y, rows, kernel_w, kernel_h, y + rows == h ? output_pad_bottom : 0, opt);
             }
+        }
+        else
+        {
+            // keep unfinished rows for each output channel across gemm calls
+            const int nT = std::min(opt.num_threads, out_channels);
+            Mat workspace(outw, kernel_extent_h, tile_h < h ? out_channels : nT, (size_t)4u * out_elempack, out_elempack, opt.workspace_allocator);
+            if (workspace.empty())
+                return -100;
 
-            if (out_elempack == 1)
+            Mat top_col2im;
+            for (int y = 0; y < h; y += tile_h)
             {
-                #pragma omp parallel for num_threads(opt.num_threads)
-                for (int p = 0; p < num_output; p++)
-                {
-                    Mat out_fp32;
-                    out_fp32.create(outw, outh, (size_t)4u, 1, opt.workspace_allocator);
-                    if (out_fp32.empty())
-                        continue;
+                const int rows = std::min(h - y, tile_h);
+                Mat bottom_blob_2(w * rows, 1, channels, (void*)bottom_blob.row<const unsigned short>(y), elemsize, elempack);
+                bottom_blob_2.cstep = bottom_blob.cstep;
 
-                    const float bias = bias_data.empty() ? 0.f : bias_data[p];
-                    out_fp32.fill(bias);
+                int ret = gemm->forward(bottom_blob_2, top_col2im, opt_b);
+                if (ret != 0)
+                    return ret;
 
-                    const unsigned short* sptr = top_col2im.row<const unsigned short>(p * maxk);
-
-                    for (int u = 0; u < kernel_h; u++)
-                    {
-                        for (int v = 0; v < kernel_w; v++)
-                        {
-                            float* ptr = out_fp32.row<float>(dilation_h * u) + dilation_w * v;
-
-                            for (int i = 0; i < h; i++)
-                            {
-                                for (int j = 0; j < w; j++)
-                                {
-                                    ptr[0] += bfloat16_to_float32(sptr[0]);
-
-                                    ptr += stride_w;
-                                    sptr += 1;
-                                }
-
-                                ptr += gap;
-                            }
-                        }
-                    }
-
-                    unsigned short* outptr = top_blob_bordered.channel(p);
-                    const float* out_fp32_ptr = out_fp32;
-                    for (int i = 0; i < outw * outh; i++)
-                    {
-                        outptr[i] = float32_to_bfloat16(out_fp32_ptr[i]);
-                    }
-                }
+                const int out_y = y * stride_h;
+                const int out_h = y + rows == h ? outh - out_y : rows * stride_h;
+                deconvolution_col2im_bf16s(top_col2im, top_blob_bordered, bias_data, workspace, w, out_y, out_h, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, nT);
             }
         }
 

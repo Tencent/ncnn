@@ -144,8 +144,6 @@ int DeconvolutionDepthWise_arm::create_pipeline(const Option& opt)
         const int channels_g = channels / group;
         const int num_output_g = num_output / group;
 
-        group_ops.resize(group);
-
         for (int g = 0; g < group; g++)
         {
             Mat weight_data_g = weight_data.range(maxk * channels_g * num_output_g * g, maxk * channels_g * num_output_g).clone();
@@ -192,9 +190,13 @@ int DeconvolutionDepthWise_arm::create_pipeline(const Option& opt)
                 op->load_model(ModelBinFromMatArray(weights));
             }
 
-            op->create_pipeline(opt);
-
-            group_ops[g] = op;
+            group_ops.push_back(op);
+            int ret = op->create_pipeline(opt);
+            if (ret != 0)
+            {
+                destroy_pipeline(opt);
+                return ret;
+            }
         }
     }
 
@@ -616,15 +618,15 @@ int DeconvolutionDepthWise_arm::forward(const std::vector<Mat>& bottom_blobs, st
 
     op->load_model(ncnn::ModelBinFromMatArray(weights));
 
-    op->create_pipeline(opt);
-
-    op->forward(bottom_blob, top_blob, opt);
+    int ret = op->create_pipeline(opt);
+    if (ret == 0)
+        ret = op->forward(bottom_blob, top_blob, opt);
 
     op->destroy_pipeline(opt);
 
     delete op;
 
-    return 0;
+    return ret;
 }
 
 #if NCNN_ARM82

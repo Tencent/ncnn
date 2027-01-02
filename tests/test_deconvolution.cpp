@@ -487,9 +487,9 @@ static int test_deconvolution_load_param_text()
 }
 #endif // NCNN_VALIDATION
 
-static int test_deconvolution_nonoverlap_case(int kw, int kh, int outch, int h, int bias, int output_pad_right, int output_pad_bottom, int pad = 0, int activation_type = 0)
+static int test_deconvolution_nonoverlap_case(int kw, int kh, int outch, int h, int bias, int output_pad_right, int output_pad_bottom, int pad = 0, int activation_type = 0, bool bf16 = false)
 {
-    ncnn::Mat a = RandomMat(7, h, 8);
+    ncnn::Mat a = RandomMat(bf16 ? 9 : 7, h, 8);
     ncnn::ParamDict pd;
     pd.set(0, outch);
     pd.set(1, kw);
@@ -524,10 +524,10 @@ static int test_deconvolution_nonoverlap_case(int kw, int kh, int outch, int h, 
             opt.use_fp16_storage = false;
             opt.use_fp16_arithmetic = false;
             opt.use_bf16_packed = false;
-            opt.use_bf16_storage = false;
+            opt.use_bf16_storage = bf16;
             if (test_layer_opt("Deconvolution", pd, weights, opt, a, 0.001f, flag) != 0)
             {
-                fprintf(stderr, "test_deconvolution_nonoverlap failed kw=%d kh=%d outch=%d h=%d bias=%d output_pad_right=%d output_pad_bottom=%d pad=%d activation=%d threaded=%d packed=%d\n", kw, kh, outch, h, bias, output_pad_right, output_pad_bottom, pad, activation_type, threaded, packed);
+                fprintf(stderr, "test_deconvolution_nonoverlap failed kw=%d kh=%d outch=%d h=%d bias=%d output_pad_right=%d output_pad_bottom=%d pad=%d activation=%d threaded=%d packed=%d bf16=%d\n", kw, kh, outch, h, bias, output_pad_right, output_pad_bottom, pad, activation_type, threaded, packed, bf16);
                 return -1;
             }
         }
@@ -562,7 +562,9 @@ static int test_deconvolution_nonoverlap()
            || test_deconvolution_nonoverlap_case(2, 3, 8, 5, 0, 1, 1)
            || test_deconvolution_nonoverlap_case(3, 2, 1, 5, 1, 1, 1, 1, 1)
            || test_deconvolution_nonoverlap_case(3, 2, 4, 5, 0, 1, 1, 1, 3)
-           || test_deconvolution_nonoverlap_case(3, 2, 8, 5, 1, 1, 1, 1, 2);
+           || test_deconvolution_nonoverlap_case(3, 2, 8, 5, 1, 1, 1, 1, 2)
+           || test_deconvolution_nonoverlap_case(2, 3, 4, 5, 1, 1, 1, 0, 0, true)
+           || test_deconvolution_nonoverlap_case(3, 2, 4, 5, 0, 1, 1, 1, 3, true);
 }
 
 static int test_deconvolution_activation_boundaries()
@@ -587,7 +589,33 @@ static int test_deconvolution_activation_boundaries()
 static int test_deconvolution_stride_packing_boundary()
 {
     // scalar input remainder covers both stride phases in packed output
-    return test_deconvolution(9, 7, 13, 8, 3, 1, 2, 1, 1, 2, 0, 0, 0);
+    return 0
+           || test_deconvolution(9, 7, 13, 8, 3, 1, 2, 1, 1, 2, 0, 0, 0)
+           // dilated kernels accumulate across input row blocks
+           || test_deconvolution(35, 17, 3, 16, 5, 2, 1, 2, 1, 1, 1, 0, 0);
+}
+
+static int test_deconvolution_bf16s_overlap()
+{
+    ncnn::Mat a(2, 1, 512);
+    a.fill(1.f);
+
+    ncnn::ParamDict pd;
+    pd.set(0, 4);
+    pd.set(1, 2);
+    pd.set(11, 1);
+    pd.set(6, 4 * 512 * 2);
+
+    // the middle output is 512.5 - 512 before rounding to bf16
+    std::vector<ncnn::Mat> weights(1);
+    weights[0].create(4 * 512 * 2);
+    for (int i = 0; i < 4 * 512; i++)
+    {
+        weights[0][i * 2] = i % 512 == 0 ? 1.5f : 1.f;
+        weights[0][i * 2 + 1] = -1.f;
+    }
+
+    return test_layer("Deconvolution", pd, weights, a, 0.001f);
 }
 
 int main()
@@ -604,5 +632,6 @@ int main()
            || test_deconvolution_load_param_text()
 #endif // NCNN_VALIDATION
            || test_deconvolution_activation_boundaries()
-           || test_deconvolution_stride_packing_boundary();
+           || test_deconvolution_stride_packing_boundary()
+           || test_deconvolution_bf16s_overlap();
 }
