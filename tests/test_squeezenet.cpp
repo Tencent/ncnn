@@ -151,6 +151,8 @@ static int test_squeezenet(const ncnn::Option& opt, int load_model_type, float e
 
 #ifdef __EMSCRIPTEN__
 #define MODEL_DIR "/working"
+#elif defined(NCNN_SQUEEZENET_MODEL_DIR)
+#define MODEL_DIR NCNN_SQUEEZENET_MODEL_DIR
 #else
 #define MODEL_DIR "../../examples"
 #endif
@@ -321,6 +323,8 @@ static int test_squeezenet_overwrite_softmax(const ncnn::Option& opt, int load_m
 
 #ifdef __EMSCRIPTEN__
 #define MODEL_DIR "/working"
+#elif defined(NCNN_SQUEEZENET_MODEL_DIR)
+#define MODEL_DIR NCNN_SQUEEZENET_MODEL_DIR
 #else
 #define MODEL_DIR "../../examples"
 #endif
