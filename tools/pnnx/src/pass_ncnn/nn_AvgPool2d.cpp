@@ -38,15 +38,28 @@ pnnx.Output             output      1 0 out
             return;
         }
 
+        const std::vector<int>& kernel_size = captured_params.at("kernel_size").ai;
+        const std::vector<int>& stride = captured_params.at("stride").ai;
+        const std::vector<int>& padding = captured_params.at("padding").ai;
+
         op->params["0"] = 1;
-        op->params["1"] = captured_params.at("kernel_size").ai[1];
-        op->params["11"] = captured_params.at("kernel_size").ai[0];
-        op->params["2"] = captured_params.at("stride").ai[1];
-        op->params["12"] = captured_params.at("stride").ai[0];
-        op->params["3"] = captured_params.at("padding").ai[1];
-        op->params["13"] = captured_params.at("padding").ai[0];
-        op->params["5"] = captured_params.at("ceil_mode").b ? 0 : 1;
+        op->params["1"] = kernel_size[1];
+        op->params["11"] = kernel_size[0];
+        op->params["2"] = stride[1];
+        op->params["12"] = stride[0];
+        op->params["3"] = padding[1];
+        op->params["13"] = padding[0];
+        op->params["5"] = 1;
         op->params["6"] = captured_params.at("count_include_pad").b ? 1 : 0;
+
+        // avgpool2d_padding matches both parameters for F.avg_pool2d and nn.AvgPool2d
+        if (padding.size() == 4)
+        {
+            op->params["14"] = padding[3];
+            op->params["15"] = padding[2];
+            if (padding[0] == 0 && padding[1] == 0)
+                op->params["6"] = 0;
+        }
     }
 };
 

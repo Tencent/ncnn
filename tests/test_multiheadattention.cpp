@@ -204,14 +204,14 @@ static int test_multiheadattention_load_param()
             return -1;
     }
 
-    const int invalid_quantize[] = {4, 5, 6, 403, 420, 500, 700, 813, INT_MAX};
+    const int invalid_quantize[] = {4, 5, 6, 403, 423, 433, 440, 500, 620, 700, 813, 820, INT_MAX};
     for (size_t i = 0; i < sizeof(invalid_quantize) / sizeof(invalid_quantize[0]); i++)
     {
         if (test_layer_param(ncnn::LayerType::MultiHeadAttention, scaled, 18, invalid_quantize[i], -1) != 0)
             return -1;
     }
 
-    const int valid_quantize[] = {400, 412, 600, 612, 800, 812};
+    const int valid_quantize[] = {400, 412, 420, 422, 430, 432, 600, 612, 800, 812};
     for (size_t i = 0; i < sizeof(valid_quantize) / sizeof(valid_quantize[0]); i++)
     {
 #if NCNN_WEIGHT_QUANT

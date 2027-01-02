@@ -20,7 +20,9 @@ void insert_split(Graph& graph)
             Operator* op = graph.ops[i];
             for (auto& x : op->outputs)
             {
-                if (x->consumers.size() <= 1)
+                // keep distinct blob names when an input is also an output
+                const bool identity = op->type == "pnnx.Input" && x->consumers.size() == 1 && x->consumers[0]->type == "pnnx.Output";
+                if (x->consumers.size() <= 1 && !identity)
                     continue;
 
                 matched = true;

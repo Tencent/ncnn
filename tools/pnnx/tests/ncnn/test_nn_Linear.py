@@ -58,21 +58,44 @@ def test():
 
     a = net(x, y, z, w, q)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z, w, q))
-    mod.save("test_nn_Linear.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_nn_Linear.pt inputshape=[64],[12,64],[1,3,12,64],[1,64],[2,3,5,64]")
 
-    # ncnn inference
-    import test_nn_Linear_ncnn
-    b = test_nn_Linear_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z, w, q))
+        mod.save("test_nn_Linear.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-3, 1e-3):
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_nn_Linear.pt inputshape=[64],[12,64],[1,3,12,64],[1,64],[2,3,5,64]")
+
+        # ncnn inference
+        import test_nn_Linear_ncnn
+        b = test_nn_Linear_ncnn.test_inference()
+
+        if len(a) != len(b):
             return False
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-3, 1e-3):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export pt2
+        ep = torch.export.export(net, (x, y, z, w, q))
+        torch.export.save(ep, "test_nn_Linear_export.pt2")
+
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_nn_Linear_export.pt2 inputshape=[64],[12,64],[1,3,12,64],[1,64],[2,3,5,64]")
+
+        # ncnn inference
+        import test_nn_Linear_export_ncnn
+        b = test_nn_Linear_export_ncnn.test_inference()
+
+        if len(a) != len(b):
+            return False
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-3, 1e-3):
+                return False
+
     return True
 
 if __name__ == "__main__":

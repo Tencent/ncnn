@@ -50,25 +50,22 @@ int SDPA::kvcache_capacity(int current_capacity, int new_seqlen, int max_seqlen_
     return capacity <= INT_MAX - reserve ? capacity + reserve : capacity;
 }
 
+// h is the logical length, cstep includes the reserved rows of each head
 int SDPA::create_or_grow_kvcache(const Mat& cache, Mat& new_cache, int new_seqlen, int num_kv_head, int head_dim, size_t elemsize, int elempack, const Option& opt) const
 {
     Allocator* allocator = opt.kvcache_allocator;
     const bool reuse = !cache.empty() && cache.allocator == allocator;
     const int current_capacity = reuse ? (int)(cache.cstep / cache.w) : 0;
-    if (reuse)
+    if (reuse && new_seqlen <= current_capacity)
     {
-        if (new_seqlen <= current_capacity)
-        {
-            new_cache = cache;
-            new_cache.h = new_seqlen;
-            return 0;
-        }
+        new_cache = cache;
+        new_cache.h = new_seqlen;
+        return 0;
     }
 
-    int capacity = kvcache_capacity(current_capacity, new_seqlen, opt.kvcache_max_seqlen_hint);
+    const int capacity = kvcache_capacity(current_capacity, new_seqlen, opt.kvcache_max_seqlen_hint);
 
-    Mat m;
-    m.create(head_dim, capacity, num_kv_head, elemsize, elempack, allocator);
+    Mat m(head_dim, capacity, num_kv_head, elemsize, elempack, allocator);
     if (m.empty())
         return -100;
 
@@ -79,15 +76,41 @@ int SDPA::create_or_grow_kvcache(const Mat& cache, Mat& new_cache, int new_seqle
         const size_t valid_head_size = (size_t)cache.w * cache.h * cache.elemsize;
         for (int q = 0; q < cache.c; q++)
         {
-            const unsigned char* src = (const unsigned char*)cache.data + cache.cstep * q * cache.elemsize;
-            unsigned char* dst = (unsigned char*)m.data + m.cstep * q * m.elemsize;
-            memcpy(dst, src, valid_head_size);
+            memcpy(m.channel(q), cache.channel(q), valid_head_size);
         }
     }
 
     new_cache = m;
 
     return 0;
+}
+
+static inline void sdpa_append_kvcache_head(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int q, int past_seqlen)
+{
+    Mat key_head = cached_key.channel(q);
+    Mat value_head = cached_value.channel(q);
+    memcpy(key_head.row<unsigned char>(past_seqlen), cur_key.channel(q), (size_t)cur_key.w * cur_key.h * cur_key.elemsize);
+    memcpy(value_head.row<unsigned char>(past_seqlen), cur_value.channel(q), (size_t)cur_value.w * cur_value.h * cur_value.elemsize);
+}
+
+void SDPA::append_kvcache_linear(const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, int past_seqlen, const Option& opt) const
+{
+    const int num_kv_heads = cur_key.c;
+    if (cur_key.h < 4 || num_kv_heads == 1 || opt.num_threads == 1)
+    {
+        for (int q = 0; q < num_kv_heads; q++)
+        {
+            sdpa_append_kvcache_head(cur_key, cur_value, cached_key, cached_value, q, past_seqlen);
+        }
+    }
+    else
+    {
+        #pragma omp parallel for num_threads(opt.num_threads)
+        for (int q = 0; q < num_kv_heads; q++)
+        {
+            sdpa_append_kvcache_head(cur_key, cur_value, cached_key, cached_value, q, past_seqlen);
+        }
+    }
 }
 
 // refers to https://pytorch.org/docs/stable/generated/torch.nn.functional.scaled_dot_product_attention.html
@@ -126,7 +149,7 @@ int SDPA::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_bl
     // assert cur_value.c == num_group
     // assert num_heads % num_group == 0
 
-    const float _scale = scale == 0.f ? 1.f / sqrt(embed_dim) : scale;
+    const float _scale = scale == 0.f ? 1.f / sqrtf(embed_dim) : scale;
     const int num_heads_per_group = num_heads / num_group;
 
     Mat& top_blob = top_blobs[0];
@@ -134,7 +157,8 @@ int SDPA::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_bl
     if (top_blob.empty())
         return -100;
 
-    Mat qk_cross(dst_seqlen, src_seqlen, opt.num_threads, 4u, opt.workspace_allocator);
+    const int num_workspaces = std::min(opt.num_threads, num_heads);
+    Mat qk_cross(dst_seqlen, src_seqlen, num_workspaces, 4u, opt.workspace_allocator);
     if (qk_cross.empty())
         return -100;
 
@@ -153,14 +177,7 @@ int SDPA::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_bl
         if (retv != 0)
             return retv;
 
-        #pragma omp parallel for num_threads(opt.num_threads)
-        for (int q = 0; q < num_group; q++)
-        {
-            Mat key_head = cached_key.channel(q);
-            Mat value_head = cached_value.channel(q);
-            memcpy(key_head.row(past_seqlen), cur_key.channel(q), (size_t)embed_dim * cur_seqlen * cur_key.elemsize);
-            memcpy(value_head.row(past_seqlen), cur_value.channel(q), (size_t)out_embed_dim * cur_seqlen * cur_value.elemsize);
-        }
+        append_kvcache_linear(cur_key, cur_value, cached_key, cached_value, past_seqlen, opt);
 
         key = cached_key;
         value = cached_value;
@@ -172,7 +189,7 @@ int SDPA::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_bl
         const Mat query_head = query.channel(q);
         const Mat key_head = key.channel(q / num_heads_per_group);
         const Mat value_head = value.channel(q / num_heads_per_group);
-        Mat qk_cross_head = qk_cross.channel(get_omp_thread_num());
+        Mat qk_cross_head = qk_cross.channel(num_heads <= opt.num_threads ? q : get_omp_thread_num());
         Mat top_blob_head = top_blob.channel(q);
 
         // qk_cross
@@ -197,13 +214,14 @@ int SDPA::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& top_bl
             }
         }
 
-        if (attn_mask)
+        // a uniform offset across keys cancels in softmax
+        if (attn_mask && attn_mask_blob.w == dst_seqlen)
         {
             const Mat& maskm = attn_mask_blob.c > 1 ? attn_mask_blob.channel(q) : attn_mask_blob;
 
             for (int i = 0; i < src_seqlen; i++)
             {
-                const float* mptr = maskm.row(i);
+                const float* mptr = maskm.row(maskm.h == 1 ? 0 : i);
                 float* outptr = qk_cross_head.row(i);
 
                 for (int j = 0; j < dst_seqlen; j++)
@@ -348,7 +366,7 @@ int SDPA::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
     // assert cur_value.c == num_group
     // assert num_heads % num_group == 0
 
-    const float _scale = scale == 0.f ? 1.f / sqrt(embed_dim) : scale;
+    const float _scale = scale == 0.f ? 1.f / sqrtf(embed_dim) : scale;
     const int num_heads_per_group = num_heads / num_group;
 
     Mat& top_blob = top_blobs[0];
@@ -356,27 +374,28 @@ int SDPA::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
     if (top_blob.empty())
         return -100;
 
-    Mat query_int8(embed_dim, src_seqlen, opt.num_threads, 1u, opt.workspace_allocator);
+    const int num_workspaces = std::min(opt.num_threads, num_heads);
+    Mat query_int8(embed_dim, src_seqlen, num_workspaces, 1u, opt.workspace_allocator);
     if (query_int8.empty())
         return -100;
 
-    Mat key_int8(embed_dim, dst_seqlen, opt.num_threads, 1u, opt.workspace_allocator);
+    Mat key_int8(embed_dim, dst_seqlen, num_workspaces, 1u, opt.workspace_allocator);
     if (key_int8.empty())
         return -100;
 
-    Mat value_int8(out_embed_dim, dst_seqlen, opt.num_threads, 1u, opt.workspace_allocator);
+    Mat value_int8(out_embed_dim, dst_seqlen, num_workspaces, 1u, opt.workspace_allocator);
     if (value_int8.empty())
         return -100;
 
-    Mat qk_cross(dst_seqlen, src_seqlen, opt.num_threads, 4u, opt.workspace_allocator);
+    Mat qk_cross(dst_seqlen, src_seqlen, num_workspaces, 4u, opt.workspace_allocator);
     if (qk_cross.empty())
         return -100;
 
-    Mat qk_cross_int8(dst_seqlen, src_seqlen, opt.num_threads, 1u, opt.workspace_allocator);
+    Mat qk_cross_int8(dst_seqlen, src_seqlen, num_workspaces, 1u, opt.workspace_allocator);
     if (qk_cross_int8.empty())
         return -100;
 
-    Mat query_or_qk_cross_int8_scales(src_seqlen, 1, opt.num_threads, 4u, opt.workspace_allocator);
+    Mat query_or_qk_cross_int8_scales(src_seqlen, 1, num_workspaces, 4u, opt.workspace_allocator);
     if (query_or_qk_cross_int8_scales.empty())
         return -100;
 
@@ -395,14 +414,7 @@ int SDPA::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
         if (retv != 0)
             return retv;
 
-        #pragma omp parallel for num_threads(opt.num_threads)
-        for (int q = 0; q < num_group; q++)
-        {
-            Mat key_head = cached_key.channel(q);
-            Mat value_head = cached_value.channel(q);
-            memcpy(key_head.row(past_seqlen), cur_key.channel(q), (size_t)embed_dim * cur_seqlen * cur_key.elemsize);
-            memcpy(value_head.row(past_seqlen), cur_value.channel(q), (size_t)out_embed_dim * cur_seqlen * cur_value.elemsize);
-        }
+        append_kvcache_linear(cur_key, cur_value, cached_key, cached_value, past_seqlen, opt);
 
         key = cached_key;
         value = cached_value;
@@ -414,18 +426,19 @@ int SDPA::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
         const Mat query_head = query.channel(q);
         const Mat key_head = key.channel(q / num_heads_per_group);
         const Mat value_head = value.channel(q / num_heads_per_group);
-        Mat qk_cross_head = qk_cross.channel(get_omp_thread_num());
+        const int workspace_index = num_heads <= opt.num_threads ? q : get_omp_thread_num();
+        Mat qk_cross_head = qk_cross.channel(workspace_index);
         Mat top_blob_head = top_blob.channel(q);
 
         // qk_cross
         {
             // dynamic quantize query_head per h
-            Mat query_head_int8 = query_int8.channel(get_omp_thread_num());
-            Mat query_head_int8_scales = query_or_qk_cross_int8_scales.channel(get_omp_thread_num());
+            Mat query_head_int8 = query_int8.channel(workspace_index);
+            Mat query_head_int8_scales = query_or_qk_cross_int8_scales.channel(workspace_index);
             dynamic_quantize_2d_per_h(query_head, query_head_int8, query_head_int8_scales);
 
             // dynamic quantize key_head
-            Mat key_head_int8 = key_int8.channel(get_omp_thread_num());
+            Mat key_head_int8 = key_int8.channel(workspace_index);
             float key_head_int8_scale;
             dynamic_quantize_2d(key_head, key_head_int8, key_head_int8_scale);
 
@@ -452,13 +465,14 @@ int SDPA::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
             }
         }
 
-        if (attn_mask)
+        // a uniform offset across keys cancels in softmax
+        if (attn_mask && attn_mask_blob.w == dst_seqlen)
         {
             const Mat& maskm = attn_mask_blob.c > 1 ? attn_mask_blob.channel(q) : attn_mask_blob;
 
             for (int i = 0; i < src_seqlen; i++)
             {
-                const float* mptr = maskm.row(i);
+                const float* mptr = maskm.row(maskm.h == 1 ? 0 : i);
                 float* outptr = qk_cross_head.row(i);
 
                 for (int j = 0; j < dst_seqlen; j++)
@@ -495,12 +509,12 @@ int SDPA::forward_int8(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& t
         // qkv_cross
         {
             // dynamic quantize qk_cross_head per h
-            Mat qk_cross_head_int8 = qk_cross_int8.channel(get_omp_thread_num());
-            Mat qk_cross_head_int8_scales = query_or_qk_cross_int8_scales.channel(get_omp_thread_num());
+            Mat qk_cross_head_int8 = qk_cross_int8.channel(workspace_index);
+            Mat qk_cross_head_int8_scales = query_or_qk_cross_int8_scales.channel(workspace_index);
             dynamic_quantize_2d_per_h(qk_cross_head, qk_cross_head_int8, qk_cross_head_int8_scales);
 
             // dynamic quantize value_head
-            Mat value_head_int8 = value_int8.channel(get_omp_thread_num());
+            Mat value_head_int8 = value_int8.channel(workspace_index);
             float value_head_int8_scale;
             dynamic_quantize_2d(value_head, value_head_int8, value_head_int8_scale);
 

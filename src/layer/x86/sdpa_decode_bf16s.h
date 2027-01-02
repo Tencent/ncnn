@@ -39,31 +39,11 @@ static void sdpa_decode_attention_tile_bf16s(const Mat& query, const Mat& key, c
     const Mat query_heads = query.channel_range(q, max_qq);
     sdpa_pack_query_bf16s(query_heads, queryT, 0, max_qq, query.cstep * query.elempack);
 
-    Mat mask;
-    size_t mask_hstep = 0;
-    if (!attn_mask_blob.empty())
-    {
-        if (attn_mask_blob.dims == 3)
-        {
-            if (attn_mask_blob.c > 1)
-            {
-                mask = attn_mask_blob.channel_range(q, max_qq);
-                mask_hstep = attn_mask_blob.cstep;
-            }
-            else
-            {
-                mask = attn_mask_blob.channel(0);
-            }
-        }
-        else
-        {
-            mask = attn_mask_blob;
-        }
-    }
-
+    const Mat mask = attn_mask_blob.c > 1 ? attn_mask_blob.channel(q) : attn_mask_blob;
+    const size_t mask_hstep = attn_mask_blob.c > 1 ? attn_mask_blob.cstep : 0;
     const Mat key_head = key.channel(g);
     const Mat value_head = value.channel(g);
-    sdpa_attention_tile_bf16s(queryT, key_head, Mat(), value_head, Mat(), Mat(), mask, mask_hstep, Mat(), scoreT, outT, lT, max_qq, scale);
+    sdpa_attention_tile_bf16s(queryT, key_head, Mat(), value_head, Mat(), Mat(), mask, mask_hstep, 0, scoreT, outT, lT, max_qq, scale);
 
     Mat top_blob_heads = top_blob.channel_range(q, max_qq);
     sdpa_store_output_tile(outT, lT, top_blob_heads, 0, max_qq, top_blob.cstep * top_blob.elempack);
@@ -107,6 +87,387 @@ static void sdpa_decode_tile_bf16s(const Mat& query, const Mat& key, const Mat& 
     }
 #endif // __SSE2__
 
+    for (; qq + 1 < max_qq; qq += 2)
+    {
+        const int q = q0 + qq;
+        const int head_dim = query.w;
+        const int value_dim = value.w;
+        const unsigned short* query0 = query.channel(q);
+        const unsigned short* query1 = query.channel(q + 1);
+        const unsigned short* mask0 = attn_mask_blob;
+        const unsigned short* mask1 = attn_mask_blob;
+        if (attn_mask_blob.c > 1)
+        {
+            mask0 = attn_mask_blob.channel(q);
+            mask1 = attn_mask_blob.channel(q + 1);
+        }
+
+        float* score0 = workspace;
+        float* score1 = score0 + block_n;
+        float* out0 = score1 + block_n;
+        float* out1 = out0 + value_dim;
+
+        const Mat key_head = key.channel(g);
+        const Mat value_head = value.channel(g);
+        float m0 = -FLT_MAX;
+        float m1 = -FLT_MAX;
+        float l0 = 0.f;
+        float l1 = 0.f;
+
+        for (int n = 0; n < key_seqlen; n += block_n)
+        {
+            const int max_jj = std::min(key_seqlen - n, block_n);
+            float block_max0 = -FLT_MAX;
+            float block_max1 = -FLT_MAX;
+            // qk
+            {
+                const unsigned short* pK = key_head.row<const unsigned short>(n);
+                const unsigned short* maskptr0 = mask0 ? mask0 + n : 0;
+                const unsigned short* maskptr1 = mask1 ? mask1 + n : 0;
+                float* scoreptr0 = score0;
+                float* scoreptr1 = score1;
+                for (int j = 0; j < max_jj; j++)
+                {
+                    const unsigned short* pQ0 = query0;
+                    const unsigned short* pQ1 = query1;
+                    float sum0 = 0.f;
+                    float sum1 = 0.f;
+                    int d = 0;
+#if __SSE2__
+#if __AVX__
+#if __AVX512F__
+                    __m512 _sum0_avx512 = _mm512_setzero_ps();
+                    __m512 _sum1_avx512 = _mm512_setzero_ps();
+#if __AVX512BF16__
+                    for (; d + 31 < head_dim; d += 32)
+                    {
+                        const __m512i _k = _mm512_loadu_si512((const __m512i*)pK);
+                        _sum0_avx512 = _mm512_dpbf16_ps(_sum0_avx512, (__m512bh)_mm512_loadu_si512((const __m512i*)pQ0), (__m512bh)_k);
+                        _sum1_avx512 = _mm512_dpbf16_ps(_sum1_avx512, (__m512bh)_mm512_loadu_si512((const __m512i*)pQ1), (__m512bh)_k);
+                        pQ0 += 32;
+                        pQ1 += 32;
+                        pK += 32;
+                    }
+#endif // __AVX512BF16__
+                    for (; d + 15 < head_dim; d += 16)
+                    {
+                        const __m512 _k = bfloat2float_avx512(_mm256_loadu_si256((const __m256i*)pK));
+                        _sum0_avx512 = _mm512_fmadd_ps(bfloat2float_avx512(_mm256_loadu_si256((const __m256i*)pQ0)), _k, _sum0_avx512);
+                        _sum1_avx512 = _mm512_fmadd_ps(bfloat2float_avx512(_mm256_loadu_si256((const __m256i*)pQ1)), _k, _sum1_avx512);
+                        pQ0 += 16;
+                        pQ1 += 16;
+                        pK += 16;
+                    }
+                    sum0 += _mm512_comp_reduce_add_ps(_sum0_avx512);
+                    sum1 += _mm512_comp_reduce_add_ps(_sum1_avx512);
+#endif // __AVX512F__
+                    __m256 _sum0_avx = _mm256_setzero_ps();
+                    __m256 _sum1_avx = _mm256_setzero_ps();
+                    for (; d + 7 < head_dim; d += 8)
+                    {
+                        const __m256 _k = bfloat2float_avx(_mm_loadu_si128((const __m128i*)pK));
+                        _sum0_avx = _mm256_comp_fmadd_ps(bfloat2float_avx(_mm_loadu_si128((const __m128i*)pQ0)), _k, _sum0_avx);
+                        _sum1_avx = _mm256_comp_fmadd_ps(bfloat2float_avx(_mm_loadu_si128((const __m128i*)pQ1)), _k, _sum1_avx);
+                        pQ0 += 8;
+                        pQ1 += 8;
+                        pK += 8;
+                    }
+                    sum0 += _mm256_reduce_add_ps(_sum0_avx);
+                    sum1 += _mm256_reduce_add_ps(_sum1_avx);
+#endif // __AVX__
+                    __m128 _sum0_sse = _mm_setzero_ps();
+                    __m128 _sum1_sse = _mm_setzero_ps();
+                    for (; d + 3 < head_dim; d += 4)
+                    {
+                        const __m128 _k = bfloat2float_sse(_mm_loadl_epi64((const __m128i*)pK));
+                        _sum0_sse = _mm_comp_fmadd_ps(bfloat2float_sse(_mm_loadl_epi64((const __m128i*)pQ0)), _k, _sum0_sse);
+                        _sum1_sse = _mm_comp_fmadd_ps(bfloat2float_sse(_mm_loadl_epi64((const __m128i*)pQ1)), _k, _sum1_sse);
+                        pQ0 += 4;
+                        pQ1 += 4;
+                        pK += 4;
+                    }
+                    sum0 += _mm_reduce_add_ps(_sum0_sse);
+                    sum1 += _mm_reduce_add_ps(_sum1_sse);
+#endif // __SSE2__
+                    for (; d < head_dim; d++)
+                    {
+                        const float k = bfloat16_to_float32(*pK++);
+                        sum0 += bfloat16_to_float32(*pQ0++) * k;
+                        sum1 += bfloat16_to_float32(*pQ1++) * k;
+                    }
+
+                    const float s0 = sum0 * scale + (maskptr0 ? bfloat16_to_float32(*maskptr0++) : 0.f);
+                    const float s1 = sum1 * scale + (maskptr1 ? bfloat16_to_float32(*maskptr1++) : 0.f);
+                    *scoreptr0++ = s0;
+                    *scoreptr1++ = s1;
+                    block_max0 = std::max(block_max0, s0);
+                    block_max1 = std::max(block_max1, s1);
+                }
+            }
+
+            float alpha0;
+            float alpha1;
+
+            sdpa_decode_softmax2(score0, score1, max_jj, block_max0, block_max1, m0, m1, l0, l1, alpha0, alpha1);
+
+            // pv
+            {
+                const unsigned short* valueptr = value_head.row<const unsigned short>(n);
+                float* outptr0 = out0;
+                float* outptr1 = out1;
+                int d = 0;
+#if __SSE2__
+#if __AVX__
+#if __AVX512F__
+                for (; d + 63 < value_dim; d += 64)
+                {
+                    __m512 _out00 = _mm512_setzero_ps();
+                    __m512 _out01 = _mm512_setzero_ps();
+                    __m512 _out02 = _mm512_setzero_ps();
+                    __m512 _out03 = _mm512_setzero_ps();
+                    __m512 _out10 = _mm512_setzero_ps();
+                    __m512 _out11 = _mm512_setzero_ps();
+                    __m512 _out12 = _mm512_setzero_ps();
+                    __m512 _out13 = _mm512_setzero_ps();
+
+                    if (n != 0)
+                    {
+                        _out00 = _mm512_mul_ps(_mm512_loadu_ps(outptr0), _mm512_set1_ps(alpha0));
+                        _out01 = _mm512_mul_ps(_mm512_loadu_ps(outptr0 + 16), _mm512_set1_ps(alpha0));
+                        _out02 = _mm512_mul_ps(_mm512_loadu_ps(outptr0 + 32), _mm512_set1_ps(alpha0));
+                        _out03 = _mm512_mul_ps(_mm512_loadu_ps(outptr0 + 48), _mm512_set1_ps(alpha0));
+                        _out10 = _mm512_mul_ps(_mm512_loadu_ps(outptr1), _mm512_set1_ps(alpha1));
+                        _out11 = _mm512_mul_ps(_mm512_loadu_ps(outptr1 + 16), _mm512_set1_ps(alpha1));
+                        _out12 = _mm512_mul_ps(_mm512_loadu_ps(outptr1 + 32), _mm512_set1_ps(alpha1));
+                        _out13 = _mm512_mul_ps(_mm512_loadu_ps(outptr1 + 48), _mm512_set1_ps(alpha1));
+                    }
+
+                    const unsigned short* pV = valueptr;
+                    const float* pS0 = score0;
+                    const float* pS1 = score1;
+                    for (int j = 0; j < max_jj; j++)
+                    {
+                        const __m512 _p0 = _mm512_set1_ps(*pS0++);
+                        const __m512 _p1 = _mm512_set1_ps(*pS1++);
+                        const __m512 _v0 = bfloat2float_avx512(_mm256_loadu_si256((const __m256i*)pV));
+                        _out00 = _mm512_fmadd_ps(_v0, _p0, _out00);
+                        _out10 = _mm512_fmadd_ps(_v0, _p1, _out10);
+                        const __m512 _v1 = bfloat2float_avx512(_mm256_loadu_si256((const __m256i*)(pV + 16)));
+                        _out01 = _mm512_fmadd_ps(_v1, _p0, _out01);
+                        _out11 = _mm512_fmadd_ps(_v1, _p1, _out11);
+                        const __m512 _v2 = bfloat2float_avx512(_mm256_loadu_si256((const __m256i*)(pV + 32)));
+                        _out02 = _mm512_fmadd_ps(_v2, _p0, _out02);
+                        _out12 = _mm512_fmadd_ps(_v2, _p1, _out12);
+                        const __m512 _v3 = bfloat2float_avx512(_mm256_loadu_si256((const __m256i*)(pV + 48)));
+                        _out03 = _mm512_fmadd_ps(_v3, _p0, _out03);
+                        _out13 = _mm512_fmadd_ps(_v3, _p1, _out13);
+                        pV += value_dim;
+                    }
+                    _mm512_storeu_ps(outptr0, _out00);
+                    _mm512_storeu_ps(outptr0 + 16, _out01);
+                    _mm512_storeu_ps(outptr0 + 32, _out02);
+                    _mm512_storeu_ps(outptr0 + 48, _out03);
+                    _mm512_storeu_ps(outptr1, _out10);
+                    _mm512_storeu_ps(outptr1 + 16, _out11);
+                    _mm512_storeu_ps(outptr1 + 32, _out12);
+                    _mm512_storeu_ps(outptr1 + 48, _out13);
+                    outptr0 += 64;
+                    outptr1 += 64;
+                    valueptr += 64;
+                }
+                for (; d + 15 < value_dim; d += 16)
+                {
+                    __m512 _out0 = _mm512_setzero_ps();
+                    __m512 _out1 = _mm512_setzero_ps();
+
+                    if (n != 0)
+                    {
+                        _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr0), _mm512_set1_ps(alpha0));
+                        _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr1), _mm512_set1_ps(alpha1));
+                    }
+
+                    const unsigned short* pV = valueptr;
+                    const float* pS0 = score0;
+                    const float* pS1 = score1;
+                    for (int j = 0; j < max_jj; j++)
+                    {
+                        const __m512 _v = bfloat2float_avx512(_mm256_loadu_si256((const __m256i*)pV));
+                        _out0 = _mm512_fmadd_ps(_v, _mm512_set1_ps(*pS0++), _out0);
+                        _out1 = _mm512_fmadd_ps(_v, _mm512_set1_ps(*pS1++), _out1);
+                        pV += value_dim;
+                    }
+                    _mm512_storeu_ps(outptr0, _out0);
+                    _mm512_storeu_ps(outptr1, _out1);
+                    outptr0 += 16;
+                    outptr1 += 16;
+                    valueptr += 16;
+                }
+#else
+                for (; d + 15 < value_dim; d += 16)
+                {
+                    __m256 _out00 = _mm256_setzero_ps();
+                    __m256 _out01 = _mm256_setzero_ps();
+                    __m256 _out10 = _mm256_setzero_ps();
+                    __m256 _out11 = _mm256_setzero_ps();
+
+                    if (n != 0)
+                    {
+                        _out00 = _mm256_mul_ps(_mm256_loadu_ps(outptr0), _mm256_set1_ps(alpha0));
+                        _out01 = _mm256_mul_ps(_mm256_loadu_ps(outptr0 + 8), _mm256_set1_ps(alpha0));
+                        _out10 = _mm256_mul_ps(_mm256_loadu_ps(outptr1), _mm256_set1_ps(alpha1));
+                        _out11 = _mm256_mul_ps(_mm256_loadu_ps(outptr1 + 8), _mm256_set1_ps(alpha1));
+                    }
+
+                    const unsigned short* pV = valueptr;
+                    const float* pS0 = score0;
+                    const float* pS1 = score1;
+                    for (int j = 0; j < max_jj; j++)
+                    {
+                        const __m256 _p0 = _mm256_set1_ps(*pS0++);
+                        const __m256 _p1 = _mm256_set1_ps(*pS1++);
+                        const __m256 _v0 = bfloat2float_avx(_mm_loadu_si128((const __m128i*)pV));
+                        _out00 = _mm256_comp_fmadd_ps(_v0, _p0, _out00);
+                        _out10 = _mm256_comp_fmadd_ps(_v0, _p1, _out10);
+                        const __m256 _v1 = bfloat2float_avx(_mm_loadu_si128((const __m128i*)(pV + 8)));
+                        _out01 = _mm256_comp_fmadd_ps(_v1, _p0, _out01);
+                        _out11 = _mm256_comp_fmadd_ps(_v1, _p1, _out11);
+                        pV += value_dim;
+                    }
+                    _mm256_storeu_ps(outptr0, _out00);
+                    _mm256_storeu_ps(outptr0 + 8, _out01);
+                    _mm256_storeu_ps(outptr1, _out10);
+                    _mm256_storeu_ps(outptr1 + 8, _out11);
+                    outptr0 += 16;
+                    outptr1 += 16;
+                    valueptr += 16;
+                }
+#endif // __AVX512F__
+                for (; d + 7 < value_dim; d += 8)
+                {
+                    __m256 _out0 = _mm256_setzero_ps();
+                    __m256 _out1 = _mm256_setzero_ps();
+
+                    if (n != 0)
+                    {
+                        _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr0), _mm256_set1_ps(alpha0));
+                        _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr1), _mm256_set1_ps(alpha1));
+                    }
+
+                    const unsigned short* pV = valueptr;
+                    const float* pS0 = score0;
+                    const float* pS1 = score1;
+                    for (int j = 0; j < max_jj; j++)
+                    {
+                        const __m256 _v = bfloat2float_avx(_mm_loadu_si128((const __m128i*)pV));
+                        _out0 = _mm256_comp_fmadd_ps(_v, _mm256_set1_ps(*pS0++), _out0);
+                        _out1 = _mm256_comp_fmadd_ps(_v, _mm256_set1_ps(*pS1++), _out1);
+                        pV += value_dim;
+                    }
+                    _mm256_storeu_ps(outptr0, _out0);
+                    _mm256_storeu_ps(outptr1, _out1);
+                    outptr0 += 8;
+                    outptr1 += 8;
+                    valueptr += 8;
+                }
+#else
+                for (; d + 7 < value_dim; d += 8)
+                {
+                    __m128 _out00 = _mm_setzero_ps();
+                    __m128 _out01 = _mm_setzero_ps();
+                    __m128 _out10 = _mm_setzero_ps();
+                    __m128 _out11 = _mm_setzero_ps();
+
+                    if (n != 0)
+                    {
+                        _out00 = _mm_mul_ps(_mm_loadu_ps(outptr0), _mm_set1_ps(alpha0));
+                        _out01 = _mm_mul_ps(_mm_loadu_ps(outptr0 + 4), _mm_set1_ps(alpha0));
+                        _out10 = _mm_mul_ps(_mm_loadu_ps(outptr1), _mm_set1_ps(alpha1));
+                        _out11 = _mm_mul_ps(_mm_loadu_ps(outptr1 + 4), _mm_set1_ps(alpha1));
+                    }
+
+                    const unsigned short* pV = valueptr;
+                    const float* pS0 = score0;
+                    const float* pS1 = score1;
+                    for (int j = 0; j < max_jj; j++)
+                    {
+                        const __m128 _p0 = _mm_set1_ps(*pS0++);
+                        const __m128 _p1 = _mm_set1_ps(*pS1++);
+                        const __m128 _v0 = bfloat2float_sse(_mm_loadl_epi64((const __m128i*)pV));
+                        _out00 = _mm_comp_fmadd_ps(_v0, _p0, _out00);
+                        _out10 = _mm_comp_fmadd_ps(_v0, _p1, _out10);
+                        const __m128 _v1 = bfloat2float_sse(_mm_loadl_epi64((const __m128i*)(pV + 4)));
+                        _out01 = _mm_comp_fmadd_ps(_v1, _p0, _out01);
+                        _out11 = _mm_comp_fmadd_ps(_v1, _p1, _out11);
+                        pV += value_dim;
+                    }
+                    _mm_storeu_ps(outptr0, _out00);
+                    _mm_storeu_ps(outptr0 + 4, _out01);
+                    _mm_storeu_ps(outptr1, _out10);
+                    _mm_storeu_ps(outptr1 + 4, _out11);
+                    outptr0 += 8;
+                    outptr1 += 8;
+                    valueptr += 8;
+                }
+#endif // __AVX__
+                for (; d + 3 < value_dim; d += 4)
+                {
+                    __m128 _out0 = _mm_setzero_ps();
+                    __m128 _out1 = _mm_setzero_ps();
+
+                    if (n != 0)
+                    {
+                        _out0 = _mm_mul_ps(_mm_loadu_ps(outptr0), _mm_set1_ps(alpha0));
+                        _out1 = _mm_mul_ps(_mm_loadu_ps(outptr1), _mm_set1_ps(alpha1));
+                    }
+
+                    const unsigned short* pV = valueptr;
+                    const float* pS0 = score0;
+                    const float* pS1 = score1;
+                    for (int j = 0; j < max_jj; j++)
+                    {
+                        const __m128 _v = bfloat2float_sse(_mm_loadl_epi64((const __m128i*)pV));
+                        _out0 = _mm_comp_fmadd_ps(_v, _mm_set1_ps(*pS0++), _out0);
+                        _out1 = _mm_comp_fmadd_ps(_v, _mm_set1_ps(*pS1++), _out1);
+                        pV += value_dim;
+                    }
+                    _mm_storeu_ps(outptr0, _out0);
+                    _mm_storeu_ps(outptr1, _out1);
+                    outptr0 += 4;
+                    outptr1 += 4;
+                    valueptr += 4;
+                }
+#endif // __SSE2__
+                for (; d < value_dim; d++)
+                {
+                    float sum0 = 0.f;
+                    float sum1 = 0.f;
+
+                    if (n != 0)
+                    {
+                        sum0 = *outptr0 * alpha0;
+                        sum1 = *outptr1 * alpha1;
+                    }
+
+                    const unsigned short* pV = valueptr;
+                    const float* pS0 = score0;
+                    const float* pS1 = score1;
+                    for (int j = 0; j < max_jj; j++)
+                    {
+                        const float v = bfloat16_to_float32(*pV);
+                        sum0 += *pS0++ * v;
+                        sum1 += *pS1++ * v;
+                        pV += value_dim;
+                    }
+                    *outptr0++ = sum0;
+                    *outptr1++ = sum1;
+                    valueptr++;
+                }
+            }
+        }
+
+        sdpa_decode_store_output2(out0, out1, l0, l1, top_blob, q);
+    }
+
     for (; qq < max_qq; qq++)
     {
         const int q = q0 + qq;
@@ -114,15 +475,13 @@ static void sdpa_decode_tile_bf16s(const Mat& query, const Mat& key, const Mat& 
         const int value_dim = value.w;
 
         const unsigned short* query_ptr = query.channel(q);
-        Mat mask_head;
-        if (!attn_mask_blob.empty())
-            mask_head = attn_mask_blob.dims == 3 ? attn_mask_blob.channel(attn_mask_blob.c > 1 ? q : 0) : attn_mask_blob;
-        const unsigned short* mask = mask_head.empty() ? 0 : mask_head;
+        const unsigned short* mask = attn_mask_blob;
+        if (attn_mask_blob.c > 1)
+            mask = attn_mask_blob.channel(q);
 
         float* workspace_ptr = workspace;
         float* score = workspace_ptr;
         float* out = workspace_ptr + block_n;
-        memset(out, 0, value_dim * sizeof(float));
 
         const Mat key_head = key.channel(g);
         const Mat value_head = value.channel(g);
@@ -233,7 +592,7 @@ static void sdpa_decode_tile_bf16s(const Mat& query, const Mat& key, const Mat& 
             // online softmax
             {
                 const float m_new = std::max(m, block_max);
-                alpha = l == 0.f ? 0.f : expf(m - m_new);
+                alpha = n == 0 ? 0.f : expf(m - m_new);
                 {
 #if __SSE2__
 #if __AVX__
@@ -314,10 +673,19 @@ static void sdpa_decode_tile_bf16s(const Mat& query, const Mat& key, const Mat& 
 #if __AVX512F__
                 for (; d + 63 < value_dim; d += 64)
                 {
-                    __m512 _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _mm512_set1_ps(alpha));
-                    __m512 _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 16), _mm512_set1_ps(alpha));
-                    __m512 _out2 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 32), _mm512_set1_ps(alpha));
-                    __m512 _out3 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 48), _mm512_set1_ps(alpha));
+                    __m512 _out0 = _mm512_setzero_ps();
+                    __m512 _out1 = _mm512_setzero_ps();
+                    __m512 _out2 = _mm512_setzero_ps();
+                    __m512 _out3 = _mm512_setzero_ps();
+
+                    if (n != 0)
+                    {
+                        _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _mm512_set1_ps(alpha));
+                        _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 16), _mm512_set1_ps(alpha));
+                        _out2 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 32), _mm512_set1_ps(alpha));
+                        _out3 = _mm512_mul_ps(_mm512_loadu_ps(outptr + 48), _mm512_set1_ps(alpha));
+                    }
+
                     const unsigned short* pV = valueptr;
                     const float* pS = score;
                     for (int j = 0; j < max_jj; j++)
@@ -339,7 +707,7 @@ static void sdpa_decode_tile_bf16s(const Mat& query, const Mat& key, const Mat& 
 
                 for (; d + 15 < value_dim; d += 16)
                 {
-                    __m512 _out = _mm512_mul_ps(_mm512_loadu_ps(outptr), _mm512_set1_ps(alpha));
+                    __m512 _out = n == 0 ? _mm512_setzero_ps() : _mm512_mul_ps(_mm512_loadu_ps(outptr), _mm512_set1_ps(alpha));
                     const unsigned short* pV = valueptr;
                     const float* pS = score;
                     for (int j = 0; j < max_jj; j++)
@@ -354,8 +722,15 @@ static void sdpa_decode_tile_bf16s(const Mat& query, const Mat& key, const Mat& 
 #else
                 for (; d + 15 < value_dim; d += 16)
                 {
-                    __m256 _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr), _mm256_set1_ps(alpha));
-                    __m256 _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 8), _mm256_set1_ps(alpha));
+                    __m256 _out0 = _mm256_setzero_ps();
+                    __m256 _out1 = _mm256_setzero_ps();
+
+                    if (n != 0)
+                    {
+                        _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr), _mm256_set1_ps(alpha));
+                        _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr + 8), _mm256_set1_ps(alpha));
+                    }
+
                     const unsigned short* pV = valueptr;
                     const float* pS = score;
                     for (int j = 0; j < max_jj; j++)
@@ -374,7 +749,7 @@ static void sdpa_decode_tile_bf16s(const Mat& query, const Mat& key, const Mat& 
 
                 for (; d + 7 < value_dim; d += 8)
                 {
-                    __m256 _out = _mm256_mul_ps(_mm256_loadu_ps(outptr), _mm256_set1_ps(alpha));
+                    __m256 _out = n == 0 ? _mm256_setzero_ps() : _mm256_mul_ps(_mm256_loadu_ps(outptr), _mm256_set1_ps(alpha));
                     const unsigned short* pV = valueptr;
                     const float* pS = score;
                     for (int j = 0; j < max_jj; j++)
@@ -389,8 +764,15 @@ static void sdpa_decode_tile_bf16s(const Mat& query, const Mat& key, const Mat& 
 #else
                 for (; d + 7 < value_dim; d += 8)
                 {
-                    __m128 _out0 = _mm_mul_ps(_mm_loadu_ps(outptr), _mm_set1_ps(alpha));
-                    __m128 _out1 = _mm_mul_ps(_mm_loadu_ps(outptr + 4), _mm_set1_ps(alpha));
+                    __m128 _out0 = _mm_setzero_ps();
+                    __m128 _out1 = _mm_setzero_ps();
+
+                    if (n != 0)
+                    {
+                        _out0 = _mm_mul_ps(_mm_loadu_ps(outptr), _mm_set1_ps(alpha));
+                        _out1 = _mm_mul_ps(_mm_loadu_ps(outptr + 4), _mm_set1_ps(alpha));
+                    }
+
                     const unsigned short* pV = valueptr;
                     const float* pS = score;
                     for (int j = 0; j < max_jj; j++)
@@ -408,7 +790,7 @@ static void sdpa_decode_tile_bf16s(const Mat& query, const Mat& key, const Mat& 
 #endif // __AVX__
                 for (; d + 3 < value_dim; d += 4)
                 {
-                    __m128 _out = _mm_mul_ps(_mm_loadu_ps(outptr), _mm_set1_ps(alpha));
+                    __m128 _out = n == 0 ? _mm_setzero_ps() : _mm_mul_ps(_mm_loadu_ps(outptr), _mm_set1_ps(alpha));
                     const unsigned short* pV = valueptr;
                     const float* pS = score;
                     for (int j = 0; j < max_jj; j++)
@@ -423,7 +805,7 @@ static void sdpa_decode_tile_bf16s(const Mat& query, const Mat& key, const Mat& 
 #endif // __SSE2__
                 for (; d < value_dim; d++)
                 {
-                    float sum = *outptr * alpha;
+                    float sum = n == 0 ? 0.f : *outptr * alpha;
                     const unsigned short* pV = valueptr;
                     const float* pS = score;
                     for (int j = 0; j < max_jj; j++)
@@ -439,29 +821,25 @@ static void sdpa_decode_tile_bf16s(const Mat& query, const Mat& key, const Mat& 
 
         {
             float* output = top_blob.channel(q);
-            memcpy(output, out, value_dim * sizeof(float));
-            if (l != 0.f)
-            {
-                float inv_sum = 1.f / l;
-                int i = 0;
+            const float inv_sum = 1.f / l;
+            int i = 0;
 #if __SSE2__
 #if __AVX__
 #if __AVX512F__
-                __m512 _inv_sum_avx512 = _mm512_set1_ps(inv_sum);
-                for (; i + 15 < value_dim; i += 16)
-                    _mm512_storeu_ps(output + i, _mm512_mul_ps(_mm512_loadu_ps(output + i), _inv_sum_avx512));
+            __m512 _inv_sum_avx512 = _mm512_set1_ps(inv_sum);
+            for (; i + 15 < value_dim; i += 16)
+                _mm512_storeu_ps(output + i, _mm512_mul_ps(_mm512_loadu_ps(out + i), _inv_sum_avx512));
 #endif // __AVX512F__
-                __m256 _inv_sum_avx = _mm256_set1_ps(inv_sum);
-                for (; i + 7 < value_dim; i += 8)
-                    _mm256_storeu_ps(output + i, _mm256_mul_ps(_mm256_loadu_ps(output + i), _inv_sum_avx));
+            __m256 _inv_sum_avx = _mm256_set1_ps(inv_sum);
+            for (; i + 7 < value_dim; i += 8)
+                _mm256_storeu_ps(output + i, _mm256_mul_ps(_mm256_loadu_ps(out + i), _inv_sum_avx));
 #endif // __AVX__
-                __m128 _inv_sum = _mm_set1_ps(inv_sum);
-                for (; i + 3 < value_dim; i += 4)
-                    _mm_storeu_ps(output + i, _mm_mul_ps(_mm_loadu_ps(output + i), _inv_sum));
+            __m128 _inv_sum = _mm_set1_ps(inv_sum);
+            for (; i + 3 < value_dim; i += 4)
+                _mm_storeu_ps(output + i, _mm_mul_ps(_mm_loadu_ps(out + i), _inv_sum));
 #endif // __SSE2__
-                for (; i < value_dim; i++)
-                    output[i] *= inv_sum;
-            }
+            for (; i < value_dim; i++)
+                output[i] = out[i] * inv_sum;
         }
     }
 }
@@ -490,9 +868,9 @@ static int sdpa_decode_bf16s(const Mat& query, const Mat& key, const Mat& value,
     const int num_query_heads_per_kv_head = num_query_heads / num_kv_heads;
     const int block_q = sdpa_decode_get_optimal_tile_q(num_query_heads_per_kv_head);
     const int num_qblocks = (num_query_heads_per_kv_head + block_q - 1) / block_q;
-    const int num_tasks = num_kv_heads * num_qblocks;
-    const int nT = std::min(std::max(opt.num_threads, 1), num_tasks);
-    const int block_n = sdpa_decode_get_optimal_tile_n(query.w, value_dim, key_seqlen, 2, 2, 2, attn_mask_blob.empty() ? 0 : 2, block_q);
+    const int num_tasks = num_kv_heads * num_qblocks * query.h;
+    const int num_workspaces = std::min(opt.num_threads, num_tasks);
+    const int block_n = sdpa_get_optimal_tile_n(query.w, value_dim, key_seqlen, 2, 2, 2, attn_mask_blob.empty() ? 0 : 2, block_q);
 
     const bool pack_query = block_q >= 4;
     const size_t score_workspace_size = (size_t)block_q * block_n * sizeof(float);
@@ -500,20 +878,37 @@ static int sdpa_decode_bf16s(const Mat& query, const Mat& key, const Mat& value,
     const size_t l_workspace_size = pack_query ? (size_t)block_q * sizeof(float) : 0;
     const size_t query_workspace_size = pack_query ? (size_t)block_q * query.w * sizeof(unsigned short) : 0;
     const size_t workspace_size = alignSize(score_workspace_size + output_workspace_size + l_workspace_size + query_workspace_size, 64);
-    Mat workspace((int)(workspace_size / sizeof(float)), 1, nT, 4u, opt.workspace_allocator);
+    Mat workspace((int)(workspace_size / sizeof(float)), 1, num_workspaces, 4u, opt.workspace_allocator);
     if (workspace.empty())
         return -100;
 
-    #pragma omp parallel for num_threads(nT)
+    if (num_tasks == 1)
+    {
+        sdpa_decode_tile_bf16s(query, key, value, attn_mask_blob, top_blob, scale, 0, num_query_heads, 0, block_n, workspace);
+        return 0;
+    }
+
+    #pragma omp parallel for num_threads(opt.num_threads)
     for (int task_id = 0; task_id < num_tasks; task_id++)
     {
-        const int g = task_id / num_qblocks;
-        const int qblock_id = task_id % num_qblocks;
+        const int g = task_id / (num_qblocks * query.h);
+        const int qblock_id = task_id / query.h % num_qblocks;
         const int q0 = g * num_query_heads_per_kv_head + qblock_id * block_q;
         const int max_qq = std::min(num_query_heads_per_kv_head - qblock_id * block_q, block_q);
 
-        Mat workspace_tile = workspace.channel(get_omp_thread_num());
-        sdpa_decode_tile_bf16s(query, key, value, attn_mask_blob, top_blob, scale, q0, max_qq, g, block_n, workspace_tile);
+        Mat workspace_tile = workspace.channel(num_tasks <= opt.num_threads ? task_id : get_omp_thread_num());
+        if (query.h == 1)
+        {
+            sdpa_decode_tile_bf16s(query, key, value, attn_mask_blob, top_blob, scale, q0, max_qq, g, block_n, workspace_tile);
+        }
+        else
+        {
+            const int i = task_id % query.h;
+            const Mat query_row = sdpa_decode_row(query, i);
+            const Mat mask_row = sdpa_decode_row(attn_mask_blob, i);
+            Mat output_row = sdpa_decode_row(top_blob, i);
+            sdpa_decode_tile_bf16s(query_row, key, value, mask_row, output_row, scale, q0, max_qq, g, block_n, workspace_tile);
+        }
     }
 
     return 0;
@@ -539,15 +934,7 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
     const int head_dim = query.w;
     const int value_dim = value_cache.w;
     const int key_seqlen = key_cache.h;
-#if __AVX512F__
-    const int NR = 16;
-#elif __AVX__
-    const int NR = 8;
-#elif __SSE2__
-    const int NR = 4;
-#else
-    const int NR = 2;
-#endif
+    const int NR = SDPA_NR;
     const int score_workspace_size = max_qq * block_n;
     const int out_workspace_size = max_qq * value_dim;
     Mat scoreT = workspace.range(0, score_workspace_size);
@@ -563,22 +950,15 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
         const int q = q0 + qq;
         const unsigned short* query_ptr = query.channel(q);
         const size_t query_cstep = query.cstep * query.elempack;
-        const bool mask_per_head = !attn_mask_blob.empty() && attn_mask_blob.dims == 3 && attn_mask_blob.c > 1;
-        const unsigned short* mask = 0;
-        if (!attn_mask_blob.empty())
-        {
-            if (attn_mask_blob.dims == 3)
-                mask = attn_mask_blob.channel(mask_per_head ? q : 0);
-            else
-                mask = attn_mask_blob;
-        }
-        const size_t mask_cstep = mask_per_head ? attn_mask_blob.cstep : 0;
+        const unsigned short* mask = attn_mask_blob;
+        if (attn_mask_blob.c > 1)
+            mask = attn_mask_blob.channel(q);
+        const size_t mask_cstep = attn_mask_blob.c > 1 ? attn_mask_blob.cstep : 0;
 
         float* score0 = scoreT_ptr + (size_t)qq * block_n;
         float* score1 = score0 + block_n;
         float* out0 = outT_ptr + (size_t)qq * value_dim;
         float* out1 = out0 + value_dim;
-        memset(out0, 0, (size_t)value_dim * 2 * sizeof(float));
         float m0 = -FLT_MAX;
         float m1 = -FLT_MAX;
         float l0 = 0.f;
@@ -616,8 +996,8 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
                         for (; d + 1 < head_dim; d += 2)
                         {
                             __m512i _k = _mm512_loadu_si512((const __m512i*)pK);
-                            _sum0 = _mm512_dpbf16_ps(_sum0, (__m512bh)_mm512_set1_epi32(((const int*)pA)[0]), (__m512bh)_k);
-                            _sum1 = _mm512_dpbf16_ps(_sum1, (__m512bh)_mm512_set1_epi32(((const int*)(pA + query_cstep))[0]), (__m512bh)_k);
+                            _sum0 = _mm512_dpbf16_ps(_sum0, (__m512bh)_mm512_set1_epi32(sdpa_load_bf16_pair(pA)), (__m512bh)_k);
+                            _sum1 = _mm512_dpbf16_ps(_sum1, (__m512bh)_mm512_set1_epi32(sdpa_load_bf16_pair(pA + query_cstep)), (__m512bh)_k);
                             pA += 2;
                             pK += NR * 2;
                         }
@@ -664,8 +1044,8 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
                         pK = key_panel + k * 2;
                         for (; d + 1 < head_dim; d += 2)
                         {
-                            __m256i _pA0 = _mm256_set1_epi32(((const int*)pA)[0]);
-                            __m256i _pA1 = _mm256_set1_epi32(((const int*)(pA + query_cstep))[0]);
+                            __m256i _pA0 = _mm256_set1_epi32(sdpa_load_bf16_pair(pA));
+                            __m256i _pA1 = _mm256_set1_epi32(sdpa_load_bf16_pair(pA + query_cstep));
                             __m256i _pB = _mm256_loadu_si256((const __m256i*)pK);
 #if _MSC_VER
                             // msvc crash here  --- nihui
@@ -748,8 +1128,8 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
                         pK = key_panel + k * 2;
                         for (; d + 1 < head_dim; d += 2)
                         {
-                            __m128i _pA0 = _mm_set1_epi32(((const int*)pA)[0]);
-                            __m128i _pA1 = _mm_set1_epi32(((const int*)(pA + query_cstep))[0]);
+                            __m128i _pA0 = _mm_set1_epi32(sdpa_load_bf16_pair(pA));
+                            __m128i _pA1 = _mm_set1_epi32(sdpa_load_bf16_pair(pA + query_cstep));
                             __m128i _pB = _mm_loadu_si128((const __m128i*)pK);
 #if _MSC_VER
                             // msvc crash here  --- nihui
@@ -830,10 +1210,10 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
                         __m128 _sum = _mm_setzero_ps();
                         for (; d + 1 < head_dim; d += 2)
                         {
-                            __m128i _q0 = _mm_set1_epi32(((const int*)pA)[0]);
-                            __m128i _q1 = _mm_set1_epi32(((const int*)(pA + query_cstep))[0]);
-                            __m128i _k0 = _mm_set1_epi32(((const int*)pK)[0]);
-                            __m128i _k1 = _mm_set1_epi32(((const int*)pK)[1]);
+                            __m128i _q0 = _mm_set1_epi32(sdpa_load_bf16_pair(pA));
+                            __m128i _q1 = _mm_set1_epi32(sdpa_load_bf16_pair(pA + query_cstep));
+                            __m128i _k0 = _mm_set1_epi32(sdpa_load_bf16_pair(pK));
+                            __m128i _k1 = _mm_set1_epi32(sdpa_load_bf16_pair(pK + 2));
                             __m128i _q = _mm_unpacklo_epi64(_q0, _q1);
                             __m128i _k = _mm_unpacklo_epi32(_k0, _k1);
                             _sum = _mm_dpbf16_ps(_sum, (__m128bh)_q, (__m128bh)_k);
@@ -948,81 +1328,7 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
             float alpha0;
             float alpha1;
 
-            // online softmax
-            {
-                const float m_new0 = std::max(m0, block_max0);
-                const float m_new1 = std::max(m1, block_max1);
-                alpha0 = l0 == 0.f ? 0.f : expf(m0 - m_new0);
-                alpha1 = l1 == 0.f ? 0.f : expf(m1 - m_new1);
-
-                float sum0 = 0.f;
-                float sum1 = 0.f;
-                float* scoreptr0 = score0;
-                float* scoreptr1 = score1;
-                int j = 0;
-#if __SSE2__
-#if __AVX__
-#if __AVX512F__
-                __m512 _sum0_avx512 = _mm512_setzero_ps();
-                __m512 _sum1_avx512 = _mm512_setzero_ps();
-                for (; j + 15 < max_jj; j += 16)
-                {
-                    __m512 _p0 = exp512_ps(_mm512_sub_ps(_mm512_loadu_ps(scoreptr0), _mm512_set1_ps(m_new0)));
-                    __m512 _p1 = exp512_ps(_mm512_sub_ps(_mm512_loadu_ps(scoreptr1), _mm512_set1_ps(m_new1)));
-                    _mm512_storeu_ps(scoreptr0, _p0);
-                    _mm512_storeu_ps(scoreptr1, _p1);
-                    scoreptr0 += 16;
-                    scoreptr1 += 16;
-                    _sum0_avx512 = _mm512_add_ps(_sum0_avx512, _p0);
-                    _sum1_avx512 = _mm512_add_ps(_sum1_avx512, _p1);
-                }
-                sum0 += _mm512_comp_reduce_add_ps(_sum0_avx512);
-                sum1 += _mm512_comp_reduce_add_ps(_sum1_avx512);
-#endif // __AVX512F__
-                __m256 _sum0_avx = _mm256_setzero_ps();
-                __m256 _sum1_avx = _mm256_setzero_ps();
-                for (; j + 7 < max_jj; j += 8)
-                {
-                    __m256 _p0 = exp256_ps(_mm256_sub_ps(_mm256_loadu_ps(scoreptr0), _mm256_set1_ps(m_new0)));
-                    __m256 _p1 = exp256_ps(_mm256_sub_ps(_mm256_loadu_ps(scoreptr1), _mm256_set1_ps(m_new1)));
-                    _mm256_storeu_ps(scoreptr0, _p0);
-                    _mm256_storeu_ps(scoreptr1, _p1);
-                    scoreptr0 += 8;
-                    scoreptr1 += 8;
-                    _sum0_avx = _mm256_add_ps(_sum0_avx, _p0);
-                    _sum1_avx = _mm256_add_ps(_sum1_avx, _p1);
-                }
-                sum0 += _mm256_reduce_add_ps(_sum0_avx);
-                sum1 += _mm256_reduce_add_ps(_sum1_avx);
-#endif // __AVX__
-                __m128 _sum0_sse = _mm_setzero_ps();
-                __m128 _sum1_sse = _mm_setzero_ps();
-                for (; j + 3 < max_jj; j += 4)
-                {
-                    __m128 _p0 = exp_ps(_mm_sub_ps(_mm_loadu_ps(scoreptr0), _mm_set1_ps(m_new0)));
-                    __m128 _p1 = exp_ps(_mm_sub_ps(_mm_loadu_ps(scoreptr1), _mm_set1_ps(m_new1)));
-                    _mm_storeu_ps(scoreptr0, _p0);
-                    _mm_storeu_ps(scoreptr1, _p1);
-                    scoreptr0 += 4;
-                    scoreptr1 += 4;
-                    _sum0_sse = _mm_add_ps(_sum0_sse, _p0);
-                    _sum1_sse = _mm_add_ps(_sum1_sse, _p1);
-                }
-                sum0 += _mm_reduce_add_ps(_sum0_sse);
-                sum1 += _mm_reduce_add_ps(_sum1_sse);
-#endif // __SSE2__
-                for (; j < max_jj; j++)
-                {
-                    *scoreptr0 = expf(*scoreptr0 - m_new0);
-                    *scoreptr1 = expf(*scoreptr1 - m_new1);
-                    sum0 += *scoreptr0++;
-                    sum1 += *scoreptr1++;
-                }
-                l0 = l0 * alpha0 + sum0;
-                l1 = l1 * alpha1 + sum1;
-                m0 = m_new0;
-                m1 = m_new1;
-            }
+            sdpa_decode_softmax2(score0, score1, max_jj, block_max0, block_max1, m0, m1, l0, l1, alpha0, alpha1);
 
             // pv
             {
@@ -1034,8 +1340,15 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
 #if __AVX512F__
                 for (; d + 15 < value_dim; d += 16)
                 {
-                    __m512 _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr0), _mm512_set1_ps(alpha0));
-                    __m512 _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr1), _mm512_set1_ps(alpha1));
+                    __m512 _out0 = _mm512_setzero_ps();
+                    __m512 _out1 = _mm512_setzero_ps();
+
+                    if (n != 0)
+                    {
+                        _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr0), _mm512_set1_ps(alpha0));
+                        _out1 = _mm512_mul_ps(_mm512_loadu_ps(outptr1), _mm512_set1_ps(alpha1));
+                    }
+
                     const unsigned short* pV_panel = (const unsigned short*)value_cache_head + (size_t)n * value_dim + (size_t)d * NR;
                     for (int jj = 0; jj < max_jj; jj += NR)
                     {
@@ -1060,8 +1373,15 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
 #endif // __AVX512F__
                 for (; d + 7 < value_dim; d += 8)
                 {
-                    __m256 _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr0), _mm256_set1_ps(alpha0));
-                    __m256 _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr1), _mm256_set1_ps(alpha1));
+                    __m256 _out0 = _mm256_setzero_ps();
+                    __m256 _out1 = _mm256_setzero_ps();
+
+                    if (n != 0)
+                    {
+                        _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr0), _mm256_set1_ps(alpha0));
+                        _out1 = _mm256_mul_ps(_mm256_loadu_ps(outptr1), _mm256_set1_ps(alpha1));
+                    }
+
                     const unsigned short* pV_panel = (const unsigned short*)value_cache_head + (size_t)n * value_dim + (size_t)d * NR;
                     for (int jj = 0; jj < max_jj; jj += NR)
                     {
@@ -1086,8 +1406,15 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
 #endif // __AVX__
                 for (; d + 3 < value_dim; d += 4)
                 {
-                    __m128 _out0 = _mm_mul_ps(_mm_loadu_ps(outptr0), _mm_set1_ps(alpha0));
-                    __m128 _out1 = _mm_mul_ps(_mm_loadu_ps(outptr1), _mm_set1_ps(alpha1));
+                    __m128 _out0 = _mm_setzero_ps();
+                    __m128 _out1 = _mm_setzero_ps();
+
+                    if (n != 0)
+                    {
+                        _out0 = _mm_mul_ps(_mm_loadu_ps(outptr0), _mm_set1_ps(alpha0));
+                        _out1 = _mm_mul_ps(_mm_loadu_ps(outptr1), _mm_set1_ps(alpha1));
+                    }
+
                     const unsigned short* pV_panel = (const unsigned short*)value_cache_head + (size_t)n * value_dim + (size_t)d * NR;
                     for (int jj = 0; jj < max_jj; jj += NR)
                     {
@@ -1112,10 +1439,19 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
 #endif // __SSE2__
                 for (; d + 1 < value_dim; d += 2)
                 {
-                    float sum00 = outptr0[0] * alpha0;
-                    float sum01 = outptr0[1] * alpha0;
-                    float sum10 = outptr1[0] * alpha1;
-                    float sum11 = outptr1[1] * alpha1;
+                    float sum00 = 0.f;
+                    float sum01 = 0.f;
+                    float sum10 = 0.f;
+                    float sum11 = 0.f;
+
+                    if (n != 0)
+                    {
+                        sum00 = outptr0[0] * alpha0;
+                        sum01 = outptr0[1] * alpha0;
+                        sum10 = outptr1[0] * alpha1;
+                        sum11 = outptr1[1] * alpha1;
+                    }
+
                     const unsigned short* pV_panel = (const unsigned short*)value_cache_head + (size_t)n * value_dim + (size_t)d * NR;
                     for (int jj = 0; jj < max_jj; jj += NR)
                     {
@@ -1144,8 +1480,15 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
                 }
                 for (; d < value_dim; d++)
                 {
-                    float sum0 = *outptr0 * alpha0;
-                    float sum1 = *outptr1 * alpha1;
+                    float sum0 = 0.f;
+                    float sum1 = 0.f;
+
+                    if (n != 0)
+                    {
+                        sum0 = *outptr0 * alpha0;
+                        sum1 = *outptr1 * alpha1;
+                    }
+
                     const unsigned short* pV_panel = (const unsigned short*)value_cache_head + (size_t)n * value_dim + (size_t)d * NR;
                     for (int jj = 0; jj < max_jj; jj += NR)
                     {
@@ -1167,70 +1510,19 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
             }
         }
 
-        {
-            float* output = top_blob.channel(q);
-            const size_t output_cstep = top_blob.cstep;
-            float* p0 = output;
-            const float* outptr0 = out0;
-            const float* outptr1 = out1;
-            const float inv_sum0 = l0 == 0.f ? 0.f : 1.f / l0;
-            const float inv_sum1 = l1 == 0.f ? 0.f : 1.f / l1;
-            int d = 0;
-#if __SSE2__
-#if __AVX__
-#if __AVX512F__
-            for (; d + 15 < value_dim; d += 16)
-            {
-                _mm512_storeu_ps(p0, _mm512_mul_ps(_mm512_loadu_ps(outptr0), _mm512_set1_ps(inv_sum0)));
-                _mm512_storeu_ps(p0 + output_cstep, _mm512_mul_ps(_mm512_loadu_ps(outptr1), _mm512_set1_ps(inv_sum1)));
-                p0 += 16;
-                outptr0 += 16;
-                outptr1 += 16;
-            }
-#endif // __AVX512F__
-            for (; d + 7 < value_dim; d += 8)
-            {
-                _mm256_storeu_ps(p0, _mm256_mul_ps(_mm256_loadu_ps(outptr0), _mm256_set1_ps(inv_sum0)));
-                _mm256_storeu_ps(p0 + output_cstep, _mm256_mul_ps(_mm256_loadu_ps(outptr1), _mm256_set1_ps(inv_sum1)));
-                p0 += 8;
-                outptr0 += 8;
-                outptr1 += 8;
-            }
-#endif // __AVX__
-            for (; d + 3 < value_dim; d += 4)
-            {
-                _mm_storeu_ps(p0, _mm_mul_ps(_mm_loadu_ps(outptr0), _mm_set1_ps(inv_sum0)));
-                _mm_storeu_ps(p0 + output_cstep, _mm_mul_ps(_mm_loadu_ps(outptr1), _mm_set1_ps(inv_sum1)));
-                p0 += 4;
-                outptr0 += 4;
-                outptr1 += 4;
-            }
-#endif // __SSE2__
-            for (; d < value_dim; d++)
-            {
-                *p0 = *outptr0++ * inv_sum0;
-                p0[output_cstep] = *outptr1++ * inv_sum1;
-                p0++;
-            }
-        }
+        sdpa_decode_store_output2(out0, out1, l0, l1, top_blob, q);
     }
 
     for (; qq < max_qq; qq++)
     {
         const int q = q0 + qq;
         const unsigned short* query_ptr = query.channel(q);
-        const unsigned short* mask = 0;
-        if (!attn_mask_blob.empty())
-        {
-            if (attn_mask_blob.dims == 3)
-                mask = attn_mask_blob.channel(attn_mask_blob.c > 1 ? q : 0);
-            else
-                mask = attn_mask_blob;
-        }
+        const unsigned short* mask = attn_mask_blob;
+        if (attn_mask_blob.c > 1)
+            mask = attn_mask_blob.channel(q);
 
         float* score = scoreT_ptr + (size_t)qq * block_n;
         float* out = outT_ptr + (size_t)qq * value_dim;
-        memset(out, 0, (size_t)value_dim * sizeof(float));
         float m = -FLT_MAX;
         float l = 0.f;
 
@@ -1262,7 +1554,7 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
                         for (; d + 1 < head_dim; d += 2)
                         {
                             __m512i _k = _mm512_loadu_si512((const __m512i*)pK);
-                            _sum = _mm512_dpbf16_ps(_sum, (__m512bh)_k, (__m512bh)_mm512_set1_epi32(((const int*)pA)[0]));
+                            _sum = _mm512_dpbf16_ps(_sum, (__m512bh)_k, (__m512bh)_mm512_set1_epi32(sdpa_load_bf16_pair(pA)));
                             pA += 2;
                             pK += NR * 2;
                         }
@@ -1295,7 +1587,7 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
                         for (; d + 1 < head_dim; d += 2)
                         {
                             __m256i _k = _mm256_loadu_si256((const __m256i*)pK);
-                            _sum = _mm256_dpbf16_ps(_sum, (__m256bh)_k, (__m256bh)_mm256_set1_epi32(((const int*)pA)[0]));
+                            _sum = _mm256_dpbf16_ps(_sum, (__m256bh)_k, (__m256bh)_mm256_set1_epi32(sdpa_load_bf16_pair(pA)));
                             pA += 2;
                             pK += NR * 2;
                         }
@@ -1342,7 +1634,7 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
                         for (; d + 1 < head_dim; d += 2)
                         {
                             __m128i _k = _mm_loadu_si128((const __m128i*)pK);
-                            _sum = _mm_dpbf16_ps(_sum, (__m128bh)_k, (__m128bh)_mm_set1_epi32(((const int*)pA)[0]));
+                            _sum = _mm_dpbf16_ps(_sum, (__m128bh)_k, (__m128bh)_mm_set1_epi32(sdpa_load_bf16_pair(pA)));
                             pA += 2;
                             pK += NR * 2;
                         }
@@ -1394,9 +1686,9 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
                         __m128 _sum = _mm_setzero_ps();
                         for (; d + 1 < head_dim; d += 2)
                         {
-                            __m128i _q = _mm_set1_epi32(((const int*)pA)[0]);
-                            __m128i _k0 = _mm_set1_epi32(((const int*)pK)[0]);
-                            __m128i _k1 = _mm_set1_epi32(((const int*)pK)[1]);
+                            __m128i _q = _mm_set1_epi32(sdpa_load_bf16_pair(pA));
+                            __m128i _k0 = _mm_set1_epi32(sdpa_load_bf16_pair(pK));
+                            __m128i _k1 = _mm_set1_epi32(sdpa_load_bf16_pair(pK + 2));
                             __m128i _k = _mm_unpacklo_epi32(_k0, _k1);
 #if _MSC_VER
                             // msvc crash here  --- nihui
@@ -1426,9 +1718,9 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
                         __m128i _mask = _mm_set1_epi32(0xffff0000);
                         for (; d + 1 < head_dim; d += 2)
                         {
-                            __m128i _q = _mm_set1_epi32(((const int*)pA)[0]);
-                            __m128i _k0 = _mm_set1_epi32(((const int*)pK)[0]);
-                            __m128i _k1 = _mm_set1_epi32(((const int*)pK)[1]);
+                            __m128i _q = _mm_set1_epi32(sdpa_load_bf16_pair(pA));
+                            __m128i _k0 = _mm_set1_epi32(sdpa_load_bf16_pair(pK));
+                            __m128i _k1 = _mm_set1_epi32(sdpa_load_bf16_pair(pK + 2));
                             __m128i _k = _mm_unpacklo_epi32(_k0, _k1);
                             __m128 _pA0 = _mm_castsi128_ps(_mm_slli_epi32(_q, 16));
                             __m128 _pB0 = _mm_castsi128_ps(_mm_slli_epi32(_k, 16));
@@ -1494,7 +1786,7 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
             // online softmax
             {
                 const float m_new = std::max(m, block_max);
-                alpha = l == 0.f ? 0.f : expf(m - m_new);
+                alpha = n == 0 ? 0.f : expf(m - m_new);
 
                 float sum = 0.f;
                 float* scoreptr = score;
@@ -1553,7 +1845,7 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
 #if __AVX512F__
                 for (; d + 15 < value_dim; d += 16)
                 {
-                    __m512 _out = _mm512_mul_ps(_mm512_loadu_ps(outptr), _mm512_set1_ps(alpha));
+                    __m512 _out = n == 0 ? _mm512_setzero_ps() : _mm512_mul_ps(_mm512_loadu_ps(outptr), _mm512_set1_ps(alpha));
                     const unsigned short* pV_panel = (const unsigned short*)value_cache_head + (size_t)n * value_dim + (size_t)d * NR;
                     for (int jj = 0; jj < max_jj; jj += NR)
                     {
@@ -1573,7 +1865,7 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
 #endif // __AVX512F__
                 for (; d + 7 < value_dim; d += 8)
                 {
-                    __m256 _out = _mm256_mul_ps(_mm256_loadu_ps(outptr), _mm256_set1_ps(alpha));
+                    __m256 _out = n == 0 ? _mm256_setzero_ps() : _mm256_mul_ps(_mm256_loadu_ps(outptr), _mm256_set1_ps(alpha));
                     const unsigned short* pV_panel = (const unsigned short*)value_cache_head + (size_t)n * value_dim + (size_t)d * NR;
                     for (int jj = 0; jj < max_jj; jj += NR)
                     {
@@ -1593,7 +1885,7 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
 #endif // __AVX__
                 for (; d + 3 < value_dim; d += 4)
                 {
-                    __m128 _out = _mm_mul_ps(_mm_loadu_ps(outptr), _mm_set1_ps(alpha));
+                    __m128 _out = n == 0 ? _mm_setzero_ps() : _mm_mul_ps(_mm_loadu_ps(outptr), _mm_set1_ps(alpha));
                     const unsigned short* pV_panel = (const unsigned short*)value_cache_head + (size_t)n * value_dim + (size_t)d * NR;
                     for (int jj = 0; jj < max_jj; jj += NR)
                     {
@@ -1613,8 +1905,15 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
 #endif // __SSE2__
                 for (; d + 1 < value_dim; d += 2)
                 {
-                    float sum0 = outptr[0] * alpha;
-                    float sum1 = outptr[1] * alpha;
+                    float sum0 = 0.f;
+                    float sum1 = 0.f;
+
+                    if (n != 0)
+                    {
+                        sum0 = outptr[0] * alpha;
+                        sum1 = outptr[1] * alpha;
+                    }
+
                     const unsigned short* pV_panel = (const unsigned short*)value_cache_head + (size_t)n * value_dim + (size_t)d * NR;
                     for (int jj = 0; jj < max_jj; jj += NR)
                     {
@@ -1635,7 +1934,7 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
                 }
                 for (; d < value_dim; d++)
                 {
-                    float sum0 = *outptr * alpha;
+                    float sum0 = n == 0 ? 0.f : *outptr * alpha;
                     const unsigned short* pV_panel = (const unsigned short*)value_cache_head + (size_t)n * value_dim + (size_t)d * NR;
                     for (int jj = 0; jj < max_jj; jj += NR)
                     {
@@ -1654,7 +1953,7 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
         {
             float* output = top_blob.channel(q);
             const float* outptr = out;
-            const float inv_sum = l == 0.f ? 0.f : 1.f / l;
+            const float inv_sum = 1.f / l;
             int d = 0;
 #if __SSE2__
 #if __AVX__
@@ -1689,6 +1988,37 @@ static void sdpa_decode_kvcache_small_tile_bf16s(const Mat& query, const Mat& ke
     }
 }
 
+static void sdpa_decode_kvcache_tile_bf16s(const Mat& query, const Mat& key_cache, const Mat& value_cache, const Mat& attn_mask_blob, Mat& top_blob, float scale, int q0, int max_qq, int g, int block_q, int block_n, Mat& workspace)
+{
+    if (max_qq < 4)
+    {
+        sdpa_decode_kvcache_small_tile_bf16s(query, key_cache, value_cache, attn_mask_blob, top_blob, scale, q0, max_qq, g, block_n, workspace);
+        return;
+    }
+
+    const int head_dim = query.w;
+    const int value_dim = value_cache.w;
+    float* workspace_ptr = workspace;
+    Mat scoreT(block_q * block_n, workspace_ptr, 4u);
+    Mat outT(block_q * value_dim, workspace_ptr + block_q * block_n, 4u);
+    Mat lT(block_q, workspace_ptr + block_q * (block_n + value_dim), 4u);
+    unsigned short* workspace_bf16s_ptr = (unsigned short*)(workspace_ptr + block_q * (block_n + value_dim + 1));
+    Mat queryT(block_q * head_dim, workspace_bf16s_ptr, 2u);
+    unsigned short* mask_workspace = attn_mask_blob.empty() ? 0 : workspace_bf16s_ptr + block_q * head_dim;
+
+    const Mat query_heads = query.channel_range(q0, max_qq);
+    sdpa_pack_query_bf16s(query_heads, queryT, 0, max_qq, query.cstep * query.elempack);
+
+    const Mat mask = attn_mask_blob.c > 1 ? attn_mask_blob.channel(q0) : attn_mask_blob;
+    const size_t mask_hstep = attn_mask_blob.c > 1 ? attn_mask_blob.cstep : 0;
+    const Mat key_cache_head = key_cache.channel(g);
+    const Mat value_cache_head = value_cache.channel(g);
+    sdpa_attention_tile_bf16s(queryT, Mat(), key_cache_head, Mat(), value_cache_head, Mat(), mask, mask_hstep, mask_workspace, scoreT, outT, lT, max_qq, scale);
+
+    Mat top_blob_heads = top_blob.channel_range(q0, max_qq);
+    sdpa_store_output_tile(outT, lT, top_blob_heads, 0, max_qq, top_blob.cstep * top_blob.elempack);
+}
+
 static int sdpa_decode_kvcache_bf16s(const Mat& query, const Mat& key_cache, const Mat& value_cache, const Mat& attn_mask_blob, Mat& top_blob, float scale, const Option& opt)
 {
     const int head_dim = query.w;
@@ -1698,74 +2028,48 @@ static int sdpa_decode_kvcache_bf16s(const Mat& query, const Mat& key_cache, con
     const int num_kv_heads = key_cache.c;
     const int num_query_heads_per_kv_head = num_query_heads / num_kv_heads;
     const int block_q = sdpa_decode_get_optimal_tile_q(num_query_heads_per_kv_head);
-#if __AVX512F__
-    const int NR = 16;
-#elif __AVX__
-    const int NR = 8;
-#elif __SSE2__
-    const int NR = 4;
-#else
-    const int NR = 2;
-#endif
     const int num_qblocks = (num_query_heads_per_kv_head + block_q - 1) / block_q;
-    const int num_tasks = num_kv_heads * num_qblocks;
-    const int nT = std::min(std::max(opt.num_threads, 1), num_tasks);
-    int block_n = sdpa_decode_get_optimal_tile_n(head_dim, value_dim, key_seqlen, 2, 2, 2, attn_mask_blob.empty() ? 0 : 2, block_q);
-    block_n = std::max(NR, (block_n + NR - 1) / NR * NR);
+    const int num_tasks = num_kv_heads * num_qblocks * query.h;
+    const int num_workspaces = std::min(opt.num_threads, num_tasks);
+    const int block_n = sdpa_get_optimal_tile_n(head_dim, value_dim, key_seqlen, 2, 2, 2, attn_mask_blob.empty() ? 0 : 2, block_q);
 
     const bool use_packed_tile = block_q >= 4;
     const size_t score_workspace_size = (size_t)block_q * block_n * sizeof(float);
     const size_t output_workspace_size = (size_t)block_q * value_dim * sizeof(float);
     const size_t l_workspace_size = use_packed_tile ? (size_t)block_q * sizeof(float) : 0;
     const size_t query_workspace_size = use_packed_tile ? (size_t)block_q * head_dim * sizeof(unsigned short) : 0;
-    const size_t mask_workspace_size = use_packed_tile && !attn_mask_blob.empty() ? (size_t)block_q * key_seqlen * sizeof(unsigned short) : 0;
+    const size_t mask_workspace_size = use_packed_tile && !attn_mask_blob.empty() ? (size_t)block_q * block_n * sizeof(unsigned short) : 0;
     const size_t workspace_size = alignSize(score_workspace_size + output_workspace_size + l_workspace_size + query_workspace_size + mask_workspace_size, 64);
-    Mat workspace((int)(workspace_size / sizeof(float)), 1, nT, 4u, opt.workspace_allocator);
+    Mat workspace((int)(workspace_size / sizeof(float)), 1, num_workspaces, 4u, opt.workspace_allocator);
     if (workspace.empty())
         return -100;
 
-    #pragma omp parallel for num_threads(nT)
+    if (num_tasks == 1)
+    {
+        sdpa_decode_kvcache_tile_bf16s(query, key_cache, value_cache, attn_mask_blob, top_blob, scale, 0, num_query_heads, 0, block_q, block_n, workspace);
+        return 0;
+    }
+
+    #pragma omp parallel for num_threads(opt.num_threads)
     for (int task_id = 0; task_id < num_tasks; task_id++)
     {
-        const int g = task_id / num_qblocks;
-        const int qblock_id = task_id % num_qblocks;
+        const int g = task_id / (num_qblocks * query.h);
+        const int qblock_id = task_id / query.h % num_qblocks;
         const int q0 = g * num_query_heads_per_kv_head + qblock_id * block_q;
         const int max_qq = std::min(num_query_heads_per_kv_head - qblock_id * block_q, block_q);
 
-        Mat workspace_tile = workspace.channel(get_omp_thread_num());
-        if (max_qq >= 4)
+        Mat workspace_tile = workspace.channel(num_tasks <= opt.num_threads ? task_id : get_omp_thread_num());
+        if (query.h == 1)
         {
-            float* workspace_ptr = workspace_tile;
-            Mat scoreT(block_q * block_n, workspace_ptr, 4u);
-            Mat outT(block_q * value_dim, workspace_ptr + block_q * block_n, 4u);
-            Mat lT(block_q, workspace_ptr + block_q * (block_n + value_dim), 4u);
-            unsigned short* workspace_bf16s_ptr = (unsigned short*)(workspace_ptr + block_q * (block_n + value_dim + 1));
-            Mat queryT(block_q * head_dim, workspace_bf16s_ptr, 2u);
-            Mat packed_mask_tile;
-            if (!attn_mask_blob.empty())
-                packed_mask_tile = Mat(block_q * key_seqlen, workspace_bf16s_ptr + block_q * head_dim, 2u);
-
-            const Mat query_heads = query.channel_range(q0, max_qq);
-            sdpa_pack_query_bf16s(query_heads, queryT, 0, max_qq, query.cstep * query.elempack);
-
-            if (!attn_mask_blob.empty())
-            {
-                const bool mask_per_head = attn_mask_blob.dims == 3 && attn_mask_blob.c > 1;
-                const Mat mask_head = attn_mask_blob.dims == 3 ? (mask_per_head ? attn_mask_blob.channel_range(q0, max_qq) : attn_mask_blob.channel(0)) : attn_mask_blob;
-                const size_t mask_hstep = mask_per_head ? attn_mask_blob.cstep * attn_mask_blob.elempack : 0;
-                sdpa_pack_mask_tile_bf16s(mask_head, packed_mask_tile, max_qq, mask_hstep);
-            }
-
-            const Mat key_cache_head = key_cache.channel(g);
-            const Mat value_cache_head = value_cache.channel(g);
-            sdpa_attention_tile_bf16s(queryT, Mat(), key_cache_head, Mat(), value_cache_head, Mat(), Mat(), 0, packed_mask_tile, scoreT, outT, lT, max_qq, scale);
-
-            Mat top_blob_heads = top_blob.channel_range(q0, max_qq);
-            sdpa_store_output_tile(outT, lT, top_blob_heads, 0, max_qq, top_blob.cstep * top_blob.elempack);
+            sdpa_decode_kvcache_tile_bf16s(query, key_cache, value_cache, attn_mask_blob, top_blob, scale, q0, max_qq, g, block_q, block_n, workspace_tile);
         }
         else
         {
-            sdpa_decode_kvcache_small_tile_bf16s(query, key_cache, value_cache, attn_mask_blob, top_blob, scale, q0, max_qq, g, block_n, workspace_tile);
+            const int i = task_id % query.h;
+            const Mat query_row = sdpa_decode_row(query, i);
+            const Mat mask_row = sdpa_decode_row(attn_mask_blob, i);
+            Mat output_row = sdpa_decode_row(top_blob, i);
+            sdpa_decode_kvcache_tile_bf16s(query_row, key_cache, value_cache, mask_row, output_row, scale, q0, max_qq, g, block_q, block_n, workspace_tile);
         }
     }
 

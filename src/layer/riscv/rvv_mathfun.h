@@ -932,13 +932,16 @@ _RVV_FLOAT32_FLOOR_DIVIDE_OP(2, 16)
 _RVV_FLOAT32_FLOOR_DIVIDE_OP(4, 8)
 _RVV_FLOAT32_FLOOR_DIVIDE_OP(8, 4)
 
-/* remainder(a,b) = a - round(a/b) * b */
+/* remainder(a,b) = a - floor(a/b) * b */
 #define _RVV_FLOAT32_REMAINDER_OP(LMUL, MLEN)                                                               \
     static inline vfloat32m##LMUL##_t remainder_ps(vfloat32m##LMUL##_t a, vfloat32m##LMUL##_t b, size_t vl) \
     {                                                                                                       \
         vfloat32m##LMUL##_t q = __riscv_vfdiv_vv_f32m##LMUL(a, b, vl);                                      \
-        vfloat32m##LMUL##_t rq = round_ps(q, vl);                                                           \
-        return __riscv_vfsub_vv_f32m##LMUL(a, __riscv_vfmul_vv_f32m##LMUL(rq, b, vl), vl);                  \
+        q = __riscv_vfcvt_f_x_v_f32m##LMUL(__riscv_vfcvt_x_f_v_i32m##LMUL(q, vl), vl);                      \
+        vfloat32m##LMUL##_t r = __riscv_vfnmsac_vv_f32m##LMUL(a, q, b, vl);                                 \
+        vfloat32m##LMUL##_t rs = __riscv_vfsgnjx_vv_f32m##LMUL(r, b, vl);                                   \
+        vbool##MLEN##_t mask = __riscv_vmflt_vf_f32m##LMUL##_b##MLEN(rs, 0.f, vl);                          \
+        return __riscv_vfadd_vv_f32m##LMUL##_mu(mask, r, r, b, vl);                                         \
     }
 
 _RVV_FLOAT32_REMAINDER_OP(1, 32)

@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -15,9 +16,11 @@ class Model(nn.Module):
         self.pool_3 = nn.AvgPool2d(kernel_size=(4,5), stride=(1,2), padding=(1,2), ceil_mode=True, count_include_pad=False)
         self.pool_4 = nn.AvgPool2d(kernel_size=(5,3), stride=(2,1), padding=1, ceil_mode=False, count_include_pad=True)
         self.pool_5 = nn.AvgPool2d(kernel_size=2, stride=1, padding=0, ceil_mode=True, count_include_pad=True)
+        self.pool_6 = nn.AvgPool2d(kernel_size=2, ceil_mode=True)
+        self.pool_7 = nn.AvgPool2d(kernel_size=3, stride=2, padding=1, ceil_mode=True)
 
     def forward(self, x, q):
-        y = x.reshape(12, 128, 128)
+        y = x.reshape(-1, 128, 128)
 
         x = self.pool_0(x)
         x = self.pool_1(x)
@@ -33,9 +36,13 @@ class Model(nn.Module):
         y = self.pool_4(y)
         y = self.pool_5(y)
 
+        a = self.pool_6(q[:, :, :3, :3])
+        b = self.pool_6(q[:, :, :1, :1])
+        c = self.pool_7(q)
         q = self.pool_0(q)
+        d = self.pool_7(q)
         q = self.pool_4(q)
-        return x, y, q
+        return x, y, q, a, b, c, d
 
 def test():
     net = Model()
@@ -47,21 +54,44 @@ def test():
 
     a = net(x, q)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, q))
-    mod.save("test_nn_AvgPool2d.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_nn_AvgPool2d.pt inputshape=[1,12,128,128],[2,3,16,18]")
 
-    # ncnn inference
-    import test_nn_AvgPool2d_ncnn
-    b = test_nn_AvgPool2d_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, q))
+        mod.save("test_nn_AvgPool2d.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.allclose(a0, b0, 1e-4, 1e-4):
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_nn_AvgPool2d.pt inputshape=[1,12,128,128],[2,3,16,18] inputshape2=[2,12,128,128],[2,3,17,19]")
+
+        # ncnn inference
+        import test_nn_AvgPool2d_ncnn
+        b = test_nn_AvgPool2d_ncnn.test_inference()
+
+        if len(a) != len(b):
             return False
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export pt2
+        ep = torch.export.export(net, (x, q))
+        torch.export.save(ep, "test_nn_AvgPool2d_export.pt2")
+
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_nn_AvgPool2d_export.pt2 inputshape=[1,12,128,128],[2,3,16,18]")
+
+        # ncnn inference
+        import test_nn_AvgPool2d_export_ncnn
+        b = test_nn_AvgPool2d_export_ncnn.test_inference()
+
+        if len(a) != len(b):
+            return False
+        for a0, b0 in zip(a, b):
+            if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                return False
+
     return True
 
 if __name__ == "__main__":
