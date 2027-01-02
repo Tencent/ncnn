@@ -1811,7 +1811,7 @@ static void convolution_gemm_transB_packed_tile_bf16s(const Mat& AT_tile, const 
     // NCNN_LOGE("convolution_gemm_transB_packed_tile_bf16s %d %d %d %d %d %d", i, max_ii, j, max_jj, k, max_kk);
 
     const int out_elempack = top_blob.elempack;
-    const size_t out_hstep = top_blob.cstep;
+    const size_t out_hstep = top_blob.dims == 3 ? top_blob.cstep : (size_t)top_blob.w;
 
     const unsigned short* pAT = AT_tile;
     const unsigned short* pBT = BT_tile;
@@ -6603,12 +6603,12 @@ static void convolution_gemm_transB_packed_tile_bf16s(const Mat& AT_tile, const 
                 "vuzp.16    q9, q11             \n"
 
                 "add        r4, %3, %13, lsl #1 \n"
-                "vst1.u16   {d16-d17}, [%3 :64]! \n"
-                "vst1.u16   {d18-d19}, [r4 :64] \n"
+                "vst1.u16   {d16-d17}, [%3]!    \n"
+                "vst1.u16   {d18-d19}, [r4]     \n"
                 "add        r4, r4, %13, lsl #1 \n"
-                "vst1.u16   {d20-d21}, [r4 :64] \n"
+                "vst1.u16   {d20-d21}, [r4]     \n"
                 "add        r4, r4, %13, lsl #1 \n"
-                "vst1.u16   {d22-d23}, [r4 :64] \n"
+                "vst1.u16   {d22-d23}, [r4]     \n"
 
                 "9:                             \n"
                 "add        %0, %0, #128        \n"

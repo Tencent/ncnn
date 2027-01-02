@@ -1419,6 +1419,20 @@ int Convolution_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, const 
 }
 #endif // NCNN_BF16
 
+namespace Convolution_arm_utility {
+#if NCNN_BF16
+void convolution_im2col_pack_A_tile_bf16(const Mat& A, Mat& AT, int i, int max_ii, int k, int max_kk)
+{
+    ncnn::convolution_im2col_pack_A_tile_bf16(A, AT, i, max_ii, k, max_kk);
+}
+
+void convolution_gemm_transB_packed_tile_bf16s(const Mat& AT_tile, const Mat& BT_tile, const Mat& CT_tile, Mat& topT_tile, Mat& top_blob, int i, int max_ii, int j, int max_jj, int k, int max_kk, bool k_end, int use_a53_a55_optimized_kernel)
+{
+    ncnn::convolution_gemm_transB_packed_tile_bf16s(AT_tile, BT_tile, CT_tile, topT_tile, top_blob, i, max_ii, j, max_jj, k, max_kk, k_end, use_a53_a55_optimized_kernel);
+}
+#endif // NCNN_BF16
+} // namespace Convolution_arm_utility
+
 #if NCNN_INT8
 int Convolution_arm::create_pipeline_int8_arm(const Option& opt)
 {
