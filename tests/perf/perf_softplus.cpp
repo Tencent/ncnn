@@ -1,4 +1,4 @@
-// Copyright 2026 <pchar.cn> futz12
+// Copyright 2026 Futz12 <pchar.cn>
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "perfutil.h"
@@ -6,10 +6,9 @@
 static void perf_softplus(const ncnn::Mat& a)
 {
     ncnn::ParamDict pd;
-
     std::vector<ncnn::Mat> weights(0);
 
-    perf_layer("Softplus", pd, weights, a, "");
+    perf_layer("Softplus", pd, weights, a, NULL);
 }
 
 int main()

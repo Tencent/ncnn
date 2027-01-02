@@ -1,4 +1,4 @@
-// Copyright 2026 <pchar.cn> futz12
+// Copyright 2026 Futz12 <pchar.cn>
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "softplus_arm.h"
@@ -8,69 +8,19 @@
 #include "neon_mathfun.h"
 #endif // __ARM_NEON
 
+#if (__ARM_FEATURE_MVE & 2)
+#include <arm_mve.h>
+#include "mve_mathfun.h"
+#endif // (__ARM_FEATURE_MVE & 2)
+
 #include "arm_usability.h"
 #include "cpu.h"
 
 namespace ncnn {
 
-static void softplus_fp32(Mat& bottom_top_blob, const Option& opt)
-{
-    const int w = bottom_top_blob.w;
-    const int h = bottom_top_blob.h;
-    const int d = bottom_top_blob.d;
-    const int channels = bottom_top_blob.c;
-    const int elempack = bottom_top_blob.elempack;
-    const int row_size = w * elempack;
-    const int rows = h * d;
-    const int total_rows = channels * rows;
-
-#if __ARM_NEON
-    const float32x4_t _one = vdupq_n_f32(1.f);
-    const float32x4_t _exp_hi = vdupq_n_f32(88.3762626647949f);
-#endif // __ARM_NEON
-
-    const bool use_parallel = opt.num_threads > 1 && total_rows > 1 && total_rows * row_size >= 4096;
-
-    #pragma omp parallel for num_threads(opt.num_threads) if (use_parallel)
-    for (int i = 0; i < total_rows; i++)
-    {
-        const int q = i / rows;
-        const int y = i % rows;
-        float* ptr = (float*)bottom_top_blob.channel(q) + y * row_size;
-
-        int j = 0;
-#if __ARM_NEON
-#if __aarch64__
-        for (; j + 7 < row_size; j += 8)
-        {
-            float32x4_t _p0 = vld1q_f32(ptr);
-            float32x4_t _p1 = vld1q_f32(ptr + 4);
-            float32x4_t _y0 = log_ps(vaddq_f32(exp_ps(_p0), _one));
-            float32x4_t _y1 = log_ps(vaddq_f32(exp_ps(_p1), _one));
-            _p0 = vbslq_f32(vcleq_f32(_p0, _exp_hi), _y0, _p0);
-            _p1 = vbslq_f32(vcleq_f32(_p1, _exp_hi), _y1, _p1);
-            vst1q_f32(ptr, _p0);
-            vst1q_f32(ptr + 4, _p1);
-            ptr += 8;
-        }
-#endif // __aarch64__
-        for (; j + 3 < row_size; j += 4)
-        {
-            float32x4_t _p = vld1q_f32(ptr);
-            float32x4_t _y = log_ps(vaddq_f32(exp_ps(_p), _one));
-            _p = vbslq_f32(vcleq_f32(_p, _exp_hi), _y, _p);
-            vst1q_f32(ptr, _p);
-            ptr += 4;
-        }
-#endif // __ARM_NEON
-        for (; j < row_size; j++)
-        {
-            if (*ptr <= 88.3762626647949f)
-                *ptr = logf(expf(*ptr) + 1.f);
-            ptr++;
-        }
-    }
-}
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
+#include "softplus_fp16s.h"
+#endif
 
 Softplus_arm::Softplus_arm()
 {
@@ -81,6 +31,10 @@ Softplus_arm::Softplus_arm()
 #endif
 #endif // __ARM_NEON
 
+#if (__ARM_FEATURE_MVE & 2)
+    support_fp16_storage = true;
+#endif // (__ARM_FEATURE_MVE & 2)
+
 #if NCNN_BF16
     support_bf16_storage = true;
 #endif
@@ -88,16 +42,13 @@ Softplus_arm::Softplus_arm()
 
 int Softplus_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 {
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2) || NCNN_BF16
     int elembits = bottom_top_blob.elembits();
+#endif
 
-#if NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
     if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
-    {
-        if (opt.use_fp16_arithmetic)
-            return forward_inplace_fp16sa(bottom_top_blob, opt);
-        else
-            return forward_inplace_fp16s(bottom_top_blob, opt);
-    }
+        return forward_inplace_fp16s(bottom_top_blob, opt);
 #endif
 
 #if NCNN_BF16
@@ -105,75 +56,141 @@ int Softplus_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
         return forward_inplace_bf16s(bottom_top_blob, opt);
 #endif
 
-    softplus_fp32(bottom_top_blob, opt);
+    int w = bottom_top_blob.w;
+    int h = bottom_top_blob.h;
+    int d = bottom_top_blob.d;
+    int channels = bottom_top_blob.c;
+    int elempack = bottom_top_blob.elempack;
+    int size = w * h * d * elempack;
+
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < channels; q++)
+    {
+        float* ptr = bottom_top_blob.channel(q);
+
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+        float32x4_t _zero = vdupq_n_f32(0.f);
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+
+        int i = 0;
+#if __ARM_NEON
+#if __aarch64__
+        for (; i + 7 < size; i += 8)
+        {
+            float32x4_t _p0 = vld1q_f32(ptr);
+            float32x4_t _p1 = vld1q_f32(ptr + 4);
+            _p0 = logaddexp_ps(_p0, _zero);
+            _p1 = logaddexp_ps(_p1, _zero);
+            vst1q_f32(ptr, _p0);
+            vst1q_f32(ptr + 4, _p1);
+            ptr += 8;
+        }
+#endif // __aarch64__
+        for (; i + 3 < size; i += 4)
+        {
+            float32x4_t _p = vld1q_f32(ptr);
+            _p = logaddexp_ps(_p, _zero);
+            vst1q_f32(ptr, _p);
+            ptr += 4;
+        }
+#endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = vld1q_f32(ptr);
+            _p = logaddexp_ps(_p, _zero);
+            vst1q_p_f32(ptr, _p, _mask);
+            ptr += 4;
+        }
+#else
+        for (; i < size; i++)
+        {
+            if (*ptr > 0)
+                *ptr = *ptr + logf(1.f + expf(-*ptr));
+            else
+                *ptr = logf(1.f + expf(*ptr));
+
+            ptr++;
+        }
+#endif // (__ARM_FEATURE_MVE & 2)
+    }
 
     return 0;
 }
 
-#if NCNN_BF16
-static void softplus_bf16s(Mat& bottom_top_blob, const Option& opt)
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
+int Softplus_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
 {
-    const int w = bottom_top_blob.w;
-    const int h = bottom_top_blob.h;
-    const int d = bottom_top_blob.d;
-    const int channels = bottom_top_blob.c;
-    const int elempack = bottom_top_blob.elempack;
-    const int row_size = w * elempack;
-    const int rows = h * d;
-    const int total_rows = channels * rows;
+    return softplus_fp16s(bottom_top_blob, opt);
+}
+#endif // NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 
-#if __ARM_NEON
-    const float32x4_t _one = vdupq_n_f32(1.f);
-    const float32x4_t _exp_hi = vdupq_n_f32(88.3762626647949f);
-#endif // __ARM_NEON
+#if NCNN_BF16
+int Softplus_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) const
+{
+    int w = bottom_top_blob.w;
+    int h = bottom_top_blob.h;
+    int d = bottom_top_blob.d;
+    int channels = bottom_top_blob.c;
+    int elempack = bottom_top_blob.elempack;
+    int size = w * h * d * elempack;
 
-    const bool use_parallel = opt.num_threads > 1 && total_rows > 1 && total_rows * row_size >= 4096;
-
-    #pragma omp parallel for num_threads(opt.num_threads) if (use_parallel)
-    for (int i = 0; i < total_rows; i++)
+    #pragma omp parallel for num_threads(opt.num_threads)
+    for (int q = 0; q < channels; q++)
     {
-        const int q = i / rows;
-        const int y = i % rows;
-        unsigned short* ptr = (unsigned short*)bottom_top_blob.channel(q) + y * row_size;
+        unsigned short* ptr = bottom_top_blob.channel(q);
 
-        int j = 0;
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+        float32x4_t _zero = vdupq_n_f32(0.f);
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+
+        int i = 0;
 #if __ARM_NEON
 #if __aarch64__
-        for (; j + 7 < row_size; j += 8)
+        for (; i + 7 < size; i += 8)
         {
             uint16x8_t _p = vld1q_u16(ptr);
             float32x4_t _p0 = bfloat2float(vget_low_u16(_p));
             float32x4_t _p1 = bfloat2float(vget_high_u16(_p));
-            float32x4_t _y0 = log_ps(vaddq_f32(exp_ps(_p0), _one));
-            float32x4_t _y1 = log_ps(vaddq_f32(exp_ps(_p1), _one));
-            _p0 = vbslq_f32(vcleq_f32(_p0, _exp_hi), _y0, _p0);
-            _p1 = vbslq_f32(vcleq_f32(_p1, _exp_hi), _y1, _p1);
-            vst1q_u16(ptr, vcombine_u16(float2bfloat(_p0), float2bfloat(_p1)));
+            _p0 = logaddexp_ps(_p0, _zero);
+            _p1 = logaddexp_ps(_p1, _zero);
+            _p = vcombine_u16(float2bfloat(_p0), float2bfloat(_p1));
+            vst1q_u16(ptr, _p);
             ptr += 8;
         }
 #endif // __aarch64__
-        for (; j + 3 < row_size; j += 4)
+        for (; i + 3 < size; i += 4)
         {
             float32x4_t _p = bfloat2float(vld1_u16(ptr));
-            float32x4_t _y = log_ps(vaddq_f32(exp_ps(_p), _one));
-            _p = vbslq_f32(vcleq_f32(_p, _exp_hi), _y, _p);
+            _p = logaddexp_ps(_p, _zero);
             vst1_u16(ptr, float2bfloat(_p));
             ptr += 4;
         }
 #endif // __ARM_NEON
-        for (; j < row_size; j++)
+#if (__ARM_FEATURE_MVE & 2)
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = bfloat2float(vldrhq_u32(ptr));
+            _p = logaddexp_ps(_p, _zero);
+            vstrhq_p_u32(ptr, float2bfloat(_p), _mask);
+            ptr += 4;
+        }
+#else
+        for (; i < size; i++)
         {
             float v = bfloat16_to_float32(*ptr);
-            if (v <= 88.3762626647949f)
-                *ptr = float32_to_bfloat16(logf(expf(v) + 1.f));
+            if (v > 0)
+                v = v + logf(1.f + expf(-v));
+            else
+                v = logf(1.f + expf(v));
+            *ptr = float32_to_bfloat16(v);
+
             ptr++;
         }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
-}
-
-int Softplus_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) const
-{
-    softplus_bf16s(bottom_top_blob, opt);
 
     return 0;
 }
