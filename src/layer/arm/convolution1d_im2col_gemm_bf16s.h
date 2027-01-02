@@ -1,8 +1,8 @@
-// Copyright 2023 Tencent
+// Copyright 2026 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
 #if NCNN_RUNTIME_CPU && NCNN_ARM84BF16 && __aarch64__ && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
-void convolution1d_im2col_gemm_transform_kernel_bf16s_bf16(const Mat& kernel, Mat& AT, int inch, int outch, int kernel_w, const Option& opt);
+void convolution1d_im2col_gemm_transform_kernel_bf16s_bf16(const Mat& kernel, Mat& AT, int inch, int outch, int kernel_w, int nT, const Option& opt);
 int convolution1d_im2col_gemm_bf16s_bf16(const Mat& bottom_blob, Mat& top_blob, const Mat& AT, const Mat& bias, int kernel_w, int dilation_w, int stride_w, int nT, const Option& opt);
 #endif
 
@@ -1047,12 +1047,12 @@ static void convolution1d_im2col_gemm_get_optimal_tile_mnk_bf16s(int M, int N, i
     }
 }
 
-static void convolution1d_im2col_gemm_transform_kernel_bf16s(const Mat& kernel, Mat& AT, int inch, int outch, int kernel_w, const Option& opt)
+static void convolution1d_im2col_gemm_transform_kernel_bf16s(const Mat& kernel, Mat& AT, int inch, int outch, int kernel_w, int nT, const Option& opt)
 {
 #if NCNN_RUNTIME_CPU && NCNN_ARM84BF16 && __aarch64__ && !__ARM_FEATURE_BF16_VECTOR_ARITHMETIC
     if (ncnn::cpu_support_arm_bf16())
     {
-        convolution1d_im2col_gemm_transform_kernel_bf16s_bf16(kernel, AT, inch, outch, kernel_w, opt);
+        convolution1d_im2col_gemm_transform_kernel_bf16s_bf16(kernel, AT, inch, outch, kernel_w, nT, opt);
         return;
     }
 #endif
@@ -1061,17 +1061,17 @@ static void convolution1d_im2col_gemm_transform_kernel_bf16s(const Mat& kernel, 
     const int K = inch * kernel_w;
 
     int TILE_M, TILE_N, TILE_K;
-    convolution1d_im2col_gemm_get_optimal_tile_mnk_bf16s(M, 0, K, TILE_M, TILE_N, TILE_K, opt.num_threads);
+    convolution1d_im2col_gemm_get_optimal_tile_mnk_bf16s(M, 0, K, TILE_M, TILE_N, TILE_K, nT);
 
     const int nn_M = (M + TILE_M - 1) / TILE_M;
 
     int elempack = 1;
-#if __ARM_NEON
     if (opt.use_packing_layout)
     {
+#if __ARM_NEON
         elempack = inch % 4 == 0 ? 4 : 1;
-    }
 #endif // __ARM_NEON
+    }
 #if __ARM_FEATURE_SVE
     // TODO use native vlen packing
     if (svcntb() != 16)
@@ -1081,7 +1081,7 @@ static void convolution1d_im2col_gemm_transform_kernel_bf16s(const Mat& kernel, 
     // kw-inch-outch to pa-kw-inch/pa-outch
     Mat A_data(K, outch, (size_t)2u);
 
-    #pragma omp parallel for num_threads(opt.num_threads)
+    #pragma omp parallel for num_threads(nT)
     for (int q = 0; q < outch; q++)
     {
         const float* kptr = (const float*)kernel + q * K;
@@ -1161,7 +1161,7 @@ static void convolution1d_im2col_gemm_transform_kernel_bf16s(const Mat& kernel, 
 
     AT.create(TILE_K * TILE_M, (K + TILE_K - 1) / TILE_K, nn_M, (size_t)2u);
 
-    #pragma omp parallel for num_threads(opt.num_threads)
+    #pragma omp parallel for num_threads(nT)
     for (int ppi = 0; ppi < nn_M; ppi++)
     {
         const int i = ppi * TILE_M;

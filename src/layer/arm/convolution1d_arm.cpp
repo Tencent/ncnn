@@ -356,9 +356,7 @@ int Convolution1D_arm::create_pipeline_bf16s(const Option& opt)
         activation = create_activation_layer(activation_type, activation_params, opt);
         nT = opt.num_threads ? opt.num_threads : get_physical_big_cpu_count();
 
-        Option opt_gemm = opt;
-        opt_gemm.num_threads = nT;
-        convolution1d_im2col_gemm_transform_kernel_bf16s(weight_data, weight_sgemm_data, num_input, num_output, kernel_w, opt_gemm);
+        convolution1d_im2col_gemm_transform_kernel_bf16s(weight_data, weight_sgemm_data, num_input, num_output, kernel_w, nT, opt);
     }
     else
     {
