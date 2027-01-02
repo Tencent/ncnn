@@ -42,7 +42,9 @@ static int test_bnll_2()
     return 0
            || test_bnll(RandomMat(128))
            || test_bnll(RandomMat(124))
-           || test_bnll(RandomMat(127));
+           || test_bnll(RandomMat(127))
+           || test_bnll(RandomMat(129, -100.f, 100.f))
+           || test_bnll(RandomMat(2));
 }
 
 int main()
