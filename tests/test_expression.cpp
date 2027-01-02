@@ -124,6 +124,8 @@ static int test_expression_1()
            || test_eval_list_expression("round(*(-(logaddexp(999,1000),1000),1000))", blobs, 1, 313)
            || test_eval_list_expression("round(*(erf(reciprocal(log10(1h))),999))", blobs, 1, 722)
            || test_eval_list_expression("ceil(pow(fmod(atan2(0w,1d),1c),14.14)),floor(logaddexp(remainder(0c,10),6))", blobs, 2, 495, 6)
+           || test_eval_list_expression("remainder(-4,2),remainder(4,-2),remainder(-5,2),remainder(5,-2),remainder(-5,-2),remainder(0,-2)", blobs, 6, 0, 0, 1, -1, -1, 0)
+           || test_eval_list_expression("+(0w,remainder(neg(0w),25)),+(0w,remainder(neg(0w),32))", blobs, 2, 100, 128)
            || test_eval_list_expression("floor(*(square(sqrt(0w)),1.2121))", blobs, 1, 121)
            || test_eval_list_expression("rshift(lshift(xor(or(and(1d,18),9),4),4),2)", blobs, 1, 60)
            || test_eval_list_expression("ceil(*(rsqrt(+(+(sign(1w),10),*(sign(-(neg(1d)),0.5),3))),100))", blobs, 1, 36);
