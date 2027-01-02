@@ -44,7 +44,9 @@ static int test_softplus_2()
     return 0
            || test_softplus(RandomMat(128))
            || test_softplus(RandomMat(124))
-           || test_softplus(RandomMat(127));
+           || test_softplus(RandomMat(127))
+           || test_softplus(RandomMat(129, -20.f, 10.f))
+           || test_softplus(RandomMat(2));
 }
 
 int main()
