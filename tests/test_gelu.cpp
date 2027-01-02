@@ -3,14 +3,14 @@
 
 #include "testutil.h"
 
-static int test_gelu(const ncnn::Mat& a, bool fast_gelu, int flag = 0)
+static int test_gelu(const ncnn::Mat& a, bool fast_gelu, int flag = 0, float epsilon = 0.001f)
 {
     ncnn::ParamDict pd;
     pd.set(0, fast_gelu ? 1 : 0);
 
     std::vector<ncnn::Mat> weights(0);
 
-    int ret = test_layer("GELU", pd, weights, a, 0.001, flag);
+    int ret = test_layer("GELU", pd, weights, a, epsilon, flag);
     if (ret != 0)
     {
         fprintf(stderr, "test_gelu failed a.dims=%d a=(%d %d %d %d) fast_gelu=%s\n", a.dims, a.w, a.h, a.d, a.c, fast_gelu ? "true" : "false");
@@ -107,11 +107,31 @@ static int test_gelu_5()
            || test_gelu(b, true);
 }
 
+static int test_gelu_precision()
+{
+    // exact GELU and the tanh approximation differ by up to ~3e-4, so a tight
+    // tolerance catches backends that always compute the tanh approximation
+    ncnn::Mat a(128);
+    for (int i = 0; i < a.w; i++)
+        a[i] = -6.f + 12.f * i / (a.w - 1);
+
+    ncnn::Mat b(127);
+    for (int i = 0; i < b.w; i++)
+        b[i] = -6.f + 12.f * i / (b.w - 1);
+
+    return 0
+           || test_gelu(a, false, 0, 0.00005f)
+           || test_gelu(a, true, 0, 0.00005f)
+           || test_gelu(b, false, 0, 0.00005f)
+           || test_gelu(b, true, 0, 0.00005f);
+}
+
 int main()
 {
     SRAND(7767517);
 
     return 0
+           || test_gelu_precision()
            || test_gelu_0()
            || test_gelu_1()
            || test_gelu_2()
