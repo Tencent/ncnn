@@ -152,10 +152,38 @@ static int test_expression_2()
     return 0;
 }
 
+static int test_expression_3()
+{
+    std::vector<ncnn::Mat> blobs(2);
+    blobs[0] = ncnn::Mat(10, 20, 4);
+    blobs[1] = ncnn::Mat(1, 2, 3, 4);
+
+    // operators without enough operands must be rejected instead of popping an empty stack
+    if (test_eval_list_expression("+", blobs, 0) != -1)
+        return -1;
+    if (test_eval_list_expression("+(1)", blobs, 0) != -1)
+        return -1;
+    if (test_eval_list_expression("and", blobs, 0) != -1)
+        return -1;
+    if (test_eval_list_expression("/", blobs, 0) != -1)
+        return -1;
+    if (test_eval_list_expression("abs", blobs, 0) != -1)
+        return -1;
+    if (test_eval_list_expression("trunc", blobs, 0) != -1)
+        return -1;
+    if (test_eval_list_expression("sin", blobs, 0) != -1)
+        return -1;
+    if (test_eval_list_expression("+(abs,1)", blobs, 0) != -1)
+        return -1;
+
+    return 0;
+}
+
 int main()
 {
     return 0
            || test_expression_0()
            || test_expression_1()
-           || test_expression_2();
+           || test_expression_2()
+           || test_expression_3();
 }

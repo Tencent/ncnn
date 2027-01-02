@@ -192,6 +192,12 @@ int eval_list_expression(const std::string& expr, const std::vector<Mat>& blobs,
         }
         else if (t == "+" || t == "-" || t == "*" || t == "//" || t == "max" || t == "min")
         {
+            if (exprstack.size() < 2)
+            {
+                NCNN_LOGE("shape expression stack underflow");
+                return -1;
+            }
+
             typed_value ta = exprstack.top();
             exprstack.pop();
             typed_value tb = exprstack.top();
@@ -274,6 +280,12 @@ int eval_list_expression(const std::string& expr, const std::vector<Mat>& blobs,
         }
         else if (t == "abs" || t == "neg" || t == "sign" || t == "square")
         {
+            if (exprstack.empty())
+            {
+                NCNN_LOGE("shape expression stack underflow");
+                return -1;
+            }
+
             typed_value ta = exprstack.top();
             exprstack.pop();
 
@@ -326,6 +338,12 @@ int eval_list_expression(const std::string& expr, const std::vector<Mat>& blobs,
         }
         else if (t == "trunc" || t == "ceil" || t == "floor" || t == "round")
         {
+            if (exprstack.empty())
+            {
+                NCNN_LOGE("shape expression stack underflow");
+                return -1;
+            }
+
             typed_value ta = exprstack.top();
             exprstack.pop();
 
@@ -378,6 +396,12 @@ int eval_list_expression(const std::string& expr, const std::vector<Mat>& blobs,
                  || t == "tan"
                  || t == "tanh")
         {
+            if (exprstack.empty())
+            {
+                NCNN_LOGE("shape expression stack underflow");
+                return -1;
+            }
+
             typed_value ta = exprstack.top();
             exprstack.pop();
 
@@ -469,6 +493,12 @@ int eval_list_expression(const std::string& expr, const std::vector<Mat>& blobs,
                  || t == "remainder"
                  || t == "logaddexp")
         {
+            if (exprstack.size() < 2)
+            {
+                NCNN_LOGE("shape expression stack underflow");
+                return -1;
+            }
+
             typed_value ta = exprstack.top();
             exprstack.pop();
             typed_value tb = exprstack.top();
@@ -519,6 +549,12 @@ int eval_list_expression(const std::string& expr, const std::vector<Mat>& blobs,
         }
         else if (t == "and" || t == "or" || t == "xor" || t == "lshift" || t == "rshift")
         {
+            if (exprstack.size() < 2)
+            {
+                NCNN_LOGE("shape expression stack underflow");
+                return -1;
+            }
+
             typed_value ta = exprstack.top();
             exprstack.pop();
             typed_value tb = exprstack.top();
@@ -573,6 +609,12 @@ int eval_list_expression(const std::string& expr, const std::vector<Mat>& blobs,
                 return -1;
             }
         }
+    }
+
+    if (exprstack.empty())
+    {
+        NCNN_LOGE("shape expression stack underflow");
+        return -1;
     }
 
     int size = exprstack.top().to_int();
