@@ -41,7 +41,7 @@ static void convolution1d_im2col_input_tile_conv1s1_bf16(const Mat& bottom_blob,
                 vst1q_u16(pp + 24, vld1q_u16(p0 + 24));
                 vst1q_u16(pp + 32, vld1q_u16(p0 + 32));
                 vst1q_u16(pp + 40, vld1q_u16(p0 + 40));
-#else // __ARM_FEATURE_BF16_VECTOR_ARITHMETIC
+#else  // __ARM_FEATURE_BF16_VECTOR_ARITHMETIC
                 uint16x8x4_t _r0 = vld4q_u16(p0);
                 uint16x4x4_t _r1 = vld4_u16(p0 + 32);
                 vst1q_u16(pp, _r0.val[0]);
@@ -118,7 +118,7 @@ static void convolution1d_im2col_input_tile_conv1s1_bf16(const Mat& bottom_blob,
                 vst1q_u16(pp + 8, vld1q_u16(p0 + 8));
                 vst1q_u16(pp + 16, vld1q_u16(p0 + 16));
                 vst1q_u16(pp + 24, vld1q_u16(p0 + 24));
-#else // __ARM_FEATURE_BF16_VECTOR_ARITHMETIC
+#else  // __ARM_FEATURE_BF16_VECTOR_ARITHMETIC
                 uint16x8x4_t _r0 = vld4q_u16(p0);
                 vst1q_u16(pp, _r0.val[0]);
                 vst1q_u16(pp + 8, _r0.val[1]);
@@ -174,7 +174,7 @@ static void convolution1d_im2col_input_tile_conv1s1_bf16(const Mat& bottom_blob,
 #if __ARM_FEATURE_BF16_VECTOR_ARITHMETIC
                 vst1q_u16(pp, vld1q_u16(p0));
                 vst1q_u16(pp + 8, vld1q_u16(p0 + 8));
-#else // __ARM_FEATURE_BF16_VECTOR_ARITHMETIC
+#else  // __ARM_FEATURE_BF16_VECTOR_ARITHMETIC
                 uint16x4x4_t _r0 = vld4_u16(p0);
                 vst1_u16(pp, _r0.val[0]);
                 vst1_u16(pp + 4, _r0.val[1]);
@@ -347,7 +347,7 @@ static void convolution1d_im2col_input_tile_bf16(const Mat& bottom_blob, Mat& B,
                     vst1q_u16(pp + 24, vld1q_u16(sptr + 24));
                     vst1q_u16(pp + 32, vld1q_u16(sptr + 32));
                     vst1q_u16(pp + 40, vld1q_u16(sptr + 40));
-#else // __ARM_FEATURE_BF16_VECTOR_ARITHMETIC
+#else  // __ARM_FEATURE_BF16_VECTOR_ARITHMETIC
                     uint16x8x4_t _r0 = vld4q_u16(sptr);
                     uint16x4x4_t _r1 = vld4_u16(sptr + 32);
                     vst1q_u16(pp, _r0.val[0]);
@@ -554,7 +554,7 @@ static void convolution1d_im2col_input_tile_bf16(const Mat& bottom_blob, Mat& B,
                     vst1q_u16(pp + 8, vld1q_u16(sptr + 8));
                     vst1q_u16(pp + 16, vld1q_u16(sptr + 16));
                     vst1q_u16(pp + 24, vld1q_u16(sptr + 24));
-#else // __ARM_FEATURE_BF16_VECTOR_ARITHMETIC
+#else  // __ARM_FEATURE_BF16_VECTOR_ARITHMETIC
                     uint16x8x4_t _r0 = vld4q_u16(sptr);
                     vst1q_u16(pp, _r0.val[0]);
                     vst1q_u16(pp + 8, _r0.val[1]);
@@ -721,7 +721,7 @@ static void convolution1d_im2col_input_tile_bf16(const Mat& bottom_blob, Mat& B,
 #if __ARM_FEATURE_BF16_VECTOR_ARITHMETIC
                     vst1q_u16(pp, vld1q_u16(sptr));
                     vst1q_u16(pp + 8, vld1q_u16(sptr + 8));
-#else // __ARM_FEATURE_BF16_VECTOR_ARITHMETIC
+#else  // __ARM_FEATURE_BF16_VECTOR_ARITHMETIC
                     uint16x4x4_t _r0 = vld4_u16(sptr);
                     vst1_u16(pp, _r0.val[0]);
                     vst1_u16(pp + 4, _r0.val[1]);
