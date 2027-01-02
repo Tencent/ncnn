@@ -14,7 +14,7 @@
 namespace ncnn {
 
 #if NCNN_ARM82
-int bnll_fp16s_asimdhp(Mat& bottom_top_blob, const Option& opt);
+#include "bnll_fp16s.h"
 #endif
 
 BNLL_arm::BNLL_arm()
@@ -98,7 +98,7 @@ int BNLL_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 #if NCNN_ARM82
 int BNLL_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
 {
-    return bnll_fp16s_asimdhp(bottom_top_blob, opt);
+    return bnll_fp16s(bottom_top_blob, opt);
 }
 #endif // NCNN_ARM82
 
