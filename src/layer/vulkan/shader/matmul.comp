@@ -1,0 +1,97 @@
+// Copyright 2026 GIBEREZ
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+layout(constant_id = 0) const int transB = 0;
+
+layout(binding = 0) readonly buffer A_blob { sfp A_data[]; };
+layout(binding = 1) readonly buffer B_blob { sfp B_data[]; };
+// Packed scalar stores may use atomicCompSwap to preserve the adjacent half.
+layout(binding = 2) buffer top_blob { sfp top_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    uint M;
+    uint N;
+    uint K;
+    uint D;
+    uint A_dstep;
+    uint A_cstep;
+    uint B_dstep;
+    uint B_cstep;
+    uint out_dstep;
+    uint out_cstep;
+} p;
+
+// An 8x8 workgroup computes a 32x32 tile, with four rows and columns per lane.
+// The extra column pads transposed accesses to shared memory.
+shared vec4 tile_a[8][9];
+shared vec4 tile_b[8][9];
+
+void main()
+{
+    const uint d = gl_GlobalInvocationID.z % p.D;
+    const uint c = gl_GlobalInvocationID.z / p.D;
+    const uint ai = c * p.A_cstep + d * p.A_dstep;
+    const uint bi = c * p.B_cstep + d * p.B_dstep;
+    const uint oi = c * p.out_cstep + d * p.out_dstep;
+
+    const uint lx = gl_LocalInvocationID.x;
+    const uint ly = gl_LocalInvocationID.y;
+    const uint m = gl_WorkGroupID.y * 32u + ly;
+    const uint n = gl_WorkGroupID.x * 32u + lx;
+    const uint b_col = gl_WorkGroupID.x * 32u + (transB != 0 ? ly : lx);
+    const uint b_k = transB != 0 ? lx : ly;
+
+    vec4 sum0 = vec4(0.f);
+    vec4 sum1 = vec4(0.f);
+    vec4 sum2 = vec4(0.f);
+    vec4 sum3 = vec4(0.f);
+
+    for (uint k = 0u; k < p.K; k += 8u)
+    {
+        // Load consecutive elements in x for either physical layout of B.
+        vec4 a = vec4(0.f);
+        vec4 b = vec4(0.f);
+        for (uint i = 0u; i < 4u; i++)
+        {
+            const uint row = m + i * 8u;
+            const uint col = b_col + i * 8u;
+            if (row < p.M && k + lx < p.K)
+                a[i] = buffer_ld1(A_data, ai + row * p.K + k + lx);
+            if (col < p.N && k + b_k < p.K)
+            {
+                const uint index = transB != 0 ? col * p.K + k + b_k : (k + b_k) * p.N + col;
+                b[i] = buffer_ld1(B_data, bi + index);
+            }
+        }
+        tile_a[lx][ly] = a;
+        tile_b[b_k][transB != 0 ? ly : lx] = b;
+        barrier();
+
+        for (uint j = 0u; j < 8u; j++)
+        {
+            const vec4 av = tile_a[j][ly];
+            const vec4 bv = tile_b[j][lx];
+            sum0 += av.x * bv;
+            sum1 += av.y * bv;
+            sum2 += av.z * bv;
+            sum3 += av.w * bv;
+        }
+        barrier();
+    }
+
+    for (uint j = 0u; j < 4u; j++)
+    {
+        const uint col = n + j * 8u;
+        if (col >= p.N)
+            break;
+
+        const uint index = oi + m * p.N + col;
+        if (m < p.M) buffer_st1(top_data, index, sum0[j]);
+        if (m + 8u < p.M) buffer_st1(top_data, index + 8u * p.N, sum1[j]);
+        if (m + 16u < p.M) buffer_st1(top_data, index + 16u * p.N, sum2[j]);
+        if (m + 24u < p.M) buffer_st1(top_data, index + 24u * p.N, sum3[j]);
+    }
+}

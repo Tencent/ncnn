@@ -1,0 +1,146 @@
+// Copyright 2026 GIBEREZ
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#if ncnn_VK_KHR_cooperative_matrix
+#extension GL_KHR_cooperative_matrix : require
+#define CM_ROW gl_CooperativeMatrixLayoutRowMajor
+#define CM_COL gl_CooperativeMatrixLayoutColumnMajor
+#else
+#extension GL_NV_cooperative_matrix : require
+#define CM_ROW false
+#define CM_COL true
+#define coopMatLoad coopMatLoadNV
+#define coopMatStore coopMatStoreNV
+#define coopMatMulAdd coopMatMulAddNV
+#endif
+
+layout(constant_id = 0) const int transB = 0;
+layout(constant_id = 1) const uint TM = 16u;
+layout(constant_id = 2) const uint TN = 16u;
+layout(constant_id = 3) const uint TK = 16u;
+layout(constant_id = 4) const uint lanes = 32u;
+
+layout(binding = 0) readonly buffer A_blob { sfp A_data[]; };
+layout(binding = 1) readonly buffer B_blob { sfp B_data[]; };
+layout(binding = 2) writeonly buffer top_blob { sfp top_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    uint M;
+    uint N;
+    uint K;
+    uint D;
+    uint A_dstep;
+    uint A_cstep;
+    uint B_dstep;
+    uint B_cstep;
+    uint out_dstep;
+    uint out_cstep;
+} p;
+
+shared sfp tile_a[TM * TK];
+shared sfp tile_b[TN * TK];
+shared float tile_out[TM * TN];
+
+void main()
+{
+    const uint lane = gl_LocalInvocationID.x;
+    const uint tiles_n = (p.N - 1u) / TN + 1u;
+    const uint m = gl_WorkGroupID.y / tiles_n * TM;
+    const uint n = gl_WorkGroupID.y % tiles_n * TN;
+    const uint d = gl_WorkGroupID.z % p.D;
+    const uint c = gl_WorkGroupID.z / p.D;
+    const uint ai = c * p.A_cstep + d * p.A_dstep;
+    const uint bi = c * p.B_cstep + d * p.B_dstep;
+    const uint oi = c * p.out_cstep + d * p.out_dstep;
+
+#if ncnn_VK_KHR_cooperative_matrix
+    coopmat<sfp, gl_ScopeSubgroup, TM, TK, gl_MatrixUseA> a;
+    coopmat<sfp, gl_ScopeSubgroup, TK, TN, gl_MatrixUseB> b;
+    coopmat<float, gl_ScopeSubgroup, TM, TN, gl_MatrixUseAccumulator> sum =
+        coopmat<float, gl_ScopeSubgroup, TM, TN, gl_MatrixUseAccumulator>(0.f);
+#else
+    fcoopmatNV<16, gl_ScopeSubgroup, TM, TK> a;
+    fcoopmatNV<16, gl_ScopeSubgroup, TK, TN> b;
+    fcoopmatNV<32, gl_ScopeSubgroup, TM, TN> sum = fcoopmatNV<32, gl_ScopeSubgroup, TM, TN>(0.f);
+#endif
+
+    // Full tiles can be loaded directly when the base and pitch are 16-byte aligned.
+    const uint b_stride = transB != 0 ? p.K : p.N;
+    const bool full_a = m + TM <= p.M && ((ai | p.K) & 7u) == 0u;
+    const bool full_b = n + TN <= p.N && ((bi | b_stride) & 7u) == 0u;
+    for (uint k = 0u; k < p.K; k += TK)
+    {
+        const bool stage_a = !full_a || k + TK > p.K;
+        const bool stage_b = !full_b || k + TK > p.K;
+
+        // Preserve the physical layout of B so adjacent lanes load adjacent elements.
+        if (stage_a)
+        {
+            for (uint i = lane; i < TM * TK; i += lanes)
+            {
+                const uint row = m + i / TK;
+                const uint q = k + i % TK;
+                tile_a[i] = row < p.M && q < p.K ? A_data[ai + row * p.K + q] : sfp(0.f);
+            }
+        }
+        if (stage_b)
+        {
+            for (uint i = lane; i < TN * TK; i += lanes)
+            {
+                const uint col = n + (transB != 0 ? i / TK : i % TN);
+                const uint q = k + (transB != 0 ? i % TK : i / TN);
+                const uint index = transB != 0 ? col * p.K + q : q * p.N + col;
+                tile_b[i] = col < p.N && q < p.K ? B_data[bi + index] : sfp(0.f);
+            }
+        }
+
+        if (stage_a || stage_b)
+            barrier();
+
+        if (stage_a)
+            coopMatLoad(a, tile_a, 0u, TK, CM_ROW);
+        else
+            coopMatLoad(a, A_data, ai + m * p.K + k, p.K, CM_ROW);
+
+        if (transB != 0)
+        {
+            if (stage_b)
+                coopMatLoad(b, tile_b, 0u, TK, CM_COL);
+            else
+                coopMatLoad(b, B_data, bi + n * p.K + k, p.K, CM_COL);
+        }
+        else
+        {
+            if (stage_b)
+                coopMatLoad(b, tile_b, 0u, TN, CM_ROW);
+            else
+                coopMatLoad(b, B_data, bi + k * p.N + n, p.N, CM_ROW);
+        }
+
+        sum = coopMatMulAdd(a, b, sum);
+        if (stage_a || stage_b)
+            barrier();
+    }
+
+    // Keep the accumulator in FP32 until all K blocks have contributed.
+    coopMatStore(sum, tile_out, 0u, TN, CM_ROW);
+    barrier();
+    for (uint i = lane; i < TM * TN; i += lanes)
+    {
+        const uint row = m + i / TN;
+        const uint col = n + i % TN;
+        if (row < p.M && col < p.N)
+        {
+#if NCNN_bf16_storage
+            buffer_st1(top_data, oi + row * p.N + col, tile_out[i]);
+#else
+            buffer_st1(top_data, oi + row * p.N + col, float16_t(tile_out[i]));
+#endif
+        }
+    }
+}
