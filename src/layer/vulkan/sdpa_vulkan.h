@@ -30,6 +30,8 @@ public:
     Pipeline* pipeline_sdpa_qkv_cross;
     Pipeline* pipeline_kvcache_copy;
     Pipeline* pipeline_kvcache_append;
+    Pipeline* pipeline_sdpa_decode_split;
+    Pipeline* pipeline_sdpa_decode_merge;
 
     // flash attention
     Pipeline* pipeline_sdpa_fa[8];

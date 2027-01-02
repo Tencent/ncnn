@@ -19,6 +19,8 @@ SDPA_vulkan::SDPA_vulkan()
     pipeline_sdpa_qkv_cross = 0;
     pipeline_kvcache_copy = 0;
     pipeline_kvcache_append = 0;
+    pipeline_sdpa_decode_split = 0;
+    pipeline_sdpa_decode_merge = 0;
 
     for (int i = 0; i < 8; i++)
     {
@@ -460,6 +462,32 @@ int SDPA_vulkan::create_pipeline(const Option& opt)
         pipeline_kvcache_append = new Pipeline(vkdev);
         pipeline_kvcache_append->set_local_size_xyz(8, 8, 1);
         pipeline_kvcache_append->create(LayerShaderType::sdpa_kvcache_append, opt, specializations);
+
+        // split-kv decode
+        const int subgroup_size = vkdev->info.subgroup_size();
+        const uint32_t support_subgroup_ops = vkdev->info.support_subgroup_ops();
+        const uint32_t required_subgroup_ops = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+        if (use_flash_attention && !use_cooperative_matrix && subgroup_size == 32
+                && opt.use_fp16_storage && !opt.use_bf16_storage && !opt.use_bf16_packed
+                && opt.use_subgroup_ops && (support_subgroup_ops & required_subgroup_ops) == required_subgroup_ops)
+        {
+            pipeline_sdpa_decode_split = new Pipeline(vkdev);
+            pipeline_sdpa_decode_split->set_subgroup_size(subgroup_size);
+            pipeline_sdpa_decode_split->set_local_size_xyz(subgroup_size, 1, 1);
+
+            pipeline_sdpa_decode_merge = new Pipeline(vkdev);
+            pipeline_sdpa_decode_merge->set_local_size_xyz(subgroup_size, 1, 1);
+
+            // keep the regular flash attention path if either pipeline fails
+            if (pipeline_sdpa_decode_split->create(LayerShaderType::sdpa_decode_split, opt, specializations) != 0
+                    || pipeline_sdpa_decode_merge->create(LayerShaderType::sdpa_decode_merge, opt, specializations) != 0)
+            {
+                delete pipeline_sdpa_decode_split;
+                pipeline_sdpa_decode_split = 0;
+                delete pipeline_sdpa_decode_merge;
+                pipeline_sdpa_decode_merge = 0;
+            }
+        }
     }
 
     return 0;
@@ -478,6 +506,12 @@ int SDPA_vulkan::destroy_pipeline(const Option& opt)
 
     delete pipeline_kvcache_append;
     pipeline_kvcache_append = 0;
+
+    delete pipeline_sdpa_decode_split;
+    pipeline_sdpa_decode_split = 0;
+
+    delete pipeline_sdpa_decode_merge;
+    pipeline_sdpa_decode_merge = 0;
 
     for (int i = 0; i < 8; i++)
     {
@@ -646,6 +680,70 @@ int SDPA_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkM
         top_blob.create(out_embed_dim, src_seqlen, num_heads, elemsize, opt.blob_vkallocator);
         if (top_blob.empty())
             return -100;
+
+        // for a single query, split long kv sequences to run more than one workgroup per head
+        if (pipeline_sdpa_decode_split && opt.workspace_vkallocator
+                && src_seqlen == 1 && cur_seqlen == 1 && dst_seqlen >= 512
+                && (embed_dim == 64 || embed_dim == 128) && out_embed_dim == embed_dim
+                && (!attn_mask || attn_mask_dims == 2 || (attn_mask_dims == 3 && attn_mask_blob.c == num_heads))
+                && query.cstep % 4 == 0 && key.cstep % 4 == 0 && value.cstep % 4 == 0 && top_blob.cstep % 4 == 0)
+        {
+            const int min_block_size = 64;
+            const int max_splits = 128;
+            const int block_size = std::max(min_block_size, (dst_seqlen - 1) / max_splits + 1);
+            const int num_splits = (dst_seqlen - 1) / block_size + 1;
+
+            // each split stores the fp32 output and a vec4 of softmax statistics
+            const int partial_w = (embed_dim + 4) * num_splits;
+            const int max_workspace_bytes = 8 * 1024 * 1024;
+            VkMat partial;
+            if (num_heads <= max_workspace_bytes / (partial_w * 4))
+                partial.create(partial_w, num_heads, (size_t)4u, opt.workspace_vkallocator);
+
+            if (!partial.empty())
+            {
+                std::vector<VkMat> bindings(5);
+                bindings[0] = query;
+                bindings[1] = key;
+                bindings[2] = value;
+                bindings[3] = partial;
+                bindings[4] = attn_mask_blob;
+
+                std::vector<vk_constant_type> constants(11);
+                constants[0].f = _scale;
+                constants[1].i = dst_seqlen;
+                constants[2].i = embed_dim;
+                constants[3].i = num_heads_per_group;
+                constants[4].i = query.cstep;
+                constants[5].i = key.cstep;
+                constants[6].i = value.cstep;
+                constants[7].i = attn_mask_dims;
+                constants[8].i = attn_mask_blob.cstep;
+                constants[9].i = num_splits;
+                constants[10].i = block_size;
+
+                VkMat dispatcher;
+                dispatcher.w = pipeline_sdpa_decode_split->local_size_x() * num_splits;
+                dispatcher.h = 1;
+                dispatcher.c = num_heads;
+                cmd.record_pipeline(pipeline_sdpa_decode_split, bindings, constants, dispatcher);
+
+                // merge the partial results for each query head
+                bindings.resize(2);
+                bindings[0] = partial;
+                bindings[1] = top_blob;
+
+                constants.resize(3);
+                constants[0].i = embed_dim;
+                constants[1].i = num_splits;
+                constants[2].i = top_blob.cstep;
+
+                dispatcher.w = pipeline_sdpa_decode_merge->local_size_x();
+                cmd.record_pipeline(pipeline_sdpa_decode_merge, bindings, constants, dispatcher);
+
+                return 0;
+            }
+        }
 
         if (use_cooperative_matrix)
         {
