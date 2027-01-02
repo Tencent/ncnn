@@ -153,10 +153,8 @@ jobs:
         cmake --build . -j $(nproc)
     - name: test
       run: |
-        export OMP_THREAD_LIMIT=1
-        export OMP_NUM_THREADS=1
         cd build-openmp
-        ctest --output-on-failure -j $(nproc)
+        OMP_THREAD_LIMIT=1 OMP_NUM_THREADS=1 ctest --output-on-failure -j $(nproc)
     - name: lcov-collect
       run: |
         cd build-openmp
@@ -909,10 +907,9 @@ jobs:
 
     - name: test-openmp
       run: |
-        export OMP_THREAD_LIMIT=1
-        export OMP_NUM_THREADS=1
         cd build-openmp
-        TESTS_EXECUTABLE_LOADER=${{ matrix.qemu }} TESTS_EXECUTABLE_LOADER_ARGUMENTS="${{ matrix.qemu-args-openmp || matrix.qemu-args }}" ctest --output-on-failure -j $(nproc)
+        TESTS_EXECUTABLE_LOADER=${{ matrix.qemu }} TESTS_EXECUTABLE_LOADER_ARGUMENTS="${{ matrix.qemu-args-openmp || matrix.qemu-args }}" \
+            OMP_THREAD_LIMIT=1 OMP_NUM_THREADS=1 ctest --output-on-failure -j $(nproc)
 
     - name: lcov-collect-openmp
       run: |

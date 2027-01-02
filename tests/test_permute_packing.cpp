@@ -136,24 +136,53 @@ static int test_permute_packing(ncnn::Layer* op, int dims, int w, int h, int d, 
             fprintf(stderr, "permute packing failed dims=%d order=%d pack=%d expected=%d actual=%d\n", dims, o, elempack, expected_pack, out.elempack);
             return -1;
         }
+
+        // compare along the longest axis with a constant stride in both tensors
         size_t total = 1;
-        for (int i = 0; i < dims; i++) total *= actual[i];
+        int axis = 0;
+        int len = 1;
+        for (int i = 0; i < dims; i++)
+        {
+            total *= actual[i];
+            if (i == dims - 1 && out.elempack > 1)
+                continue;
+            if (order[i] == dims - 1 && elempack > 1)
+                continue;
+            if (actual[i] > len)
+            {
+                axis = i;
+                len = actual[i];
+            }
+        }
+
+        const size_t scalar_size = bits / 8;
         int pos[4] = {0, 0, 0, 0};
         int srcpos[4] = {0, 0, 0, 0};
-        for (size_t i = 0; i < total; i++)
+        pos[axis] = srcpos[order[axis]] = len > 1 ? 1 : 0;
+        const size_t srcstep = permute_element(a, srcpos, scalar_size) - (const unsigned char*)a.data;
+        const size_t dststep = permute_element(out, pos, scalar_size) - (const unsigned char*)out.data;
+        pos[axis] = srcpos[order[axis]] = 0;
+
+        for (size_t i = 0; i < total; i += len)
         {
-            const unsigned char* src = permute_element(a, srcpos, bits / 8);
-            const unsigned char* dst = permute_element(out, pos, bits / 8);
-            if ((bits == 16 ? memcmp(src, dst, 2) : memcmp(src, dst, 4)) != 0)
+            const unsigned char* src = permute_element(a, srcpos, scalar_size);
+            const unsigned char* dst = permute_element(out, pos, scalar_size);
+            for (int x = 0; x < len; x++)
             {
-                fprintf(stderr, "permute data failed dims=%d shape=(%d %d %d %d) order=%d pack=%d outpack=%d bits=%d packing=%d at %zu\n", dims, w, h, d, c, o, elempack, out.elempack, bits, packing, i);
-                return -1;
+                const unsigned char* sptr = src + x * srcstep;
+                const unsigned char* dptr = dst + x * dststep;
+                if ((bits == 16 ? memcmp(sptr, dptr, 2) : memcmp(sptr, dptr, 4)) != 0)
+                {
+                    pos[axis] += x;
+                    fprintf(stderr, "permute data failed dims=%d shape=(%d %d %d %d) order=%d pack=%d outpack=%d bits=%d packing=%d at (%d %d %d %d)\n", dims, w, h, d, c, o, elempack, out.elempack, bits, packing, pos[0], pos[1], pos[2], pos[3]);
+                    return -1;
+                }
             }
 
             // increment coordinates
             for (int j = 0; j < dims; j++)
             {
-                pos[j]++;
+                pos[j] += j == axis ? len : 1;
                 srcpos[order[j]] = pos[j];
                 if (pos[j] < actual[j])
                     break;
