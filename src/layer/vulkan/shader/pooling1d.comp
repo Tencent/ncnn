@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+#version 450
+
+#define FLT_MAX 3.402823466e+38
+
+layout(constant_id = 0) const int pooling_type = 0;
+layout(constant_id = 1) const int kernel_w = 1;
+layout(constant_id = 2) const int stride_w = 1;
+layout(constant_id = 3) const int adaptive_pooling = 0;
+layout(constant_id = 4) const int avgpool_count_include_pad = 0;
+
+#define shape_constant_id_offset 5
+layout(constant_id = shape_constant_id_offset + 0) const int w = 0;
+layout(constant_id = shape_constant_id_offset + 1) const int h = 0;
+layout(constant_id = shape_constant_id_offset + 2) const int outw = 0;
+layout(constant_id = shape_constant_id_offset + 3) const int left = 0;
+layout(constant_id = shape_constant_id_offset + 4) const int avg_begin = 0;
+layout(constant_id = shape_constant_id_offset + 5) const int avg_end = 0;
+
+layout(binding = 0) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
+layout(binding = 1) writeonly buffer top_blob { sfp top_blob_data[]; };
+
+layout(push_constant) uniform parameter
+{
+    int w;
+    int h;
+    int outw;
+    int left;
+    int avg_begin;
+    int avg_end;
+} p;
+
+int adaptive_bound(uint q, uint r, uint uoutw, uint k, bool ceil_div)
+{
+    uint hi;
+    uint lo;
+    umulExtended(r, k, hi, lo);
+    if (hi == 0u)
+    {
+        uint dq = ceil_div ? (lo == 0u ? 0u : ((lo - 1u) / uoutw + 1u)) : (lo / uoutw);
+        return int(q * k + dq);
+    }
+
+    // Exact 64-by-32 division; hi < uoutw <= INT_MAX keeps (rem << 1u) within uint32.
+    uint dq = 0u;
+    uint rem = hi;
+    for (int i = 31; i >= 0; i--)
+    {
+        rem = (rem << 1u) | ((lo >> uint(i)) & 1u);
+        if (rem >= uoutw)
+        {
+            rem -= uoutw;
+            dq |= (1u << uint(i));
+        }
+    }
+    if (ceil_div && rem != 0u)
+        dq += 1u;
+    return int(q * k + dq);
+}
+
+void main()
+{
+    int gx = int(gl_GlobalInvocationID.x);
+    int gy = int(gl_GlobalInvocationID.y);
+
+    if (gx >= psc(outw) || gy >= psc(h))
+        return;
+
+    int sx;
+    int ex;
+    int area;
+    bool has_pad = false;
+    if (adaptive_pooling != 0)
+    {
+        uint uw = uint(psc(w));
+        uint uoutw = uint(psc(outw));
+        uint ugx = uint(gx);
+        uint q = uw / uoutw;
+        uint r = uw % uoutw;
+        sx = adaptive_bound(q, r, uoutw, ugx, false);
+        ex = adaptive_bound(q, r, uoutw, ugx + 1u, true);
+        area = ex - sx;
+    }
+    else
+    {
+        sx = gx * stride_w;
+        ex = sx + kernel_w;
+        if (pooling_type == 1 && avgpool_count_include_pad == 0)
+        {
+            sx = max(sx, psc(avg_begin));
+            ex = min(ex, psc(avg_end));
+        }
+        area = max(ex - sx, 0);
+
+        // Clip reads to the input without materializing a padded tensor.
+        int unclipped_sx = sx - psc(left);
+        int unclipped_ex = ex - psc(left);
+        has_pad = (unclipped_sx < 0 || unclipped_ex > psc(w));
+        sx = max(unclipped_sx, 0);
+        ex = min(unclipped_ex, psc(w));
+    }
+
+    const int row_offset = gy * psc(w);
+
+    if (pooling_type == 0)
+    {
+        // Use each storage format's minimum finite value so padded MAX stays finite
+        // (FLT_MAX and -Inf become NaN in fp16 packed on swiftshader and -Inf in bf16)
+#if NCNN_bf16_storage || NCNN_bf16_packed
+        const afp pad_val = afp(uintBitsToFloat(0xff7f0000u));
+#elif NCNN_fp16_packed || NCNN_fp16_storage || NCNN_fp16_arithmetic
+        const afp pad_val = afp(-65504.f);
+#else
+        const afp pad_val = afp(-FLT_MAX);
+#endif
+        afp res = has_pad ? pad_val : buffer_ld1(bottom_blob_data, row_offset + sx);
+        int x0 = has_pad ? sx : sx + 1;
+        for (int x = x0; x < ex; x++)
+        {
+            afp v = buffer_ld1(bottom_blob_data, row_offset + x);
+            res = max(res, v);
+        }
+
+        buffer_st1(top_blob_data, gy * psc(outw) + gx, res);
+    }
+    else // pooling_type == 1
+    {
+        float res_fp32 = 0.f; // force accumulation in fp32
+        for (int x = sx; x < ex; x++)
+        {
+            res_fp32 += float(buffer_ld1(bottom_blob_data, row_offset + x));
+        }
+        res_fp32 /= float(area);
+
+        buffer_st1(top_blob_data, gy * psc(outw) + gx, afp(res_fp32));
+    }
+}
