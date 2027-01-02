@@ -57,6 +57,29 @@ layout(push_constant) uniform parameter
     uint out_elempack;
 } p;
 
+float restore_gemm_scale(float acc, float a, float b)
+{
+    if (a == 0.f || b == 0.f || acc == 0.f)
+        return 0.f;
+    int ea, eb, er;
+    const float ma = frexp(abs(a), ea);
+    const float mb = frexp(b, eb);
+    const float adjust = a < 0.f ? 1.f / 127.f : 1.f;
+    precise float mantissa = ((acc * ma) * mb) * adjust;
+    const float norm = frexp(mantissa, er);
+    return ldexp(norm, ea + eb + er);
+}
+vec4 restore_gemm_scale(vec4 acc, float a, float b)
+{
+    return vec4(restore_gemm_scale(acc.x, a, b), restore_gemm_scale(acc.y, a, b),
+                restore_gemm_scale(acc.z, a, b), restore_gemm_scale(acc.w, a, b));
+}
+vec4 restore_gemm_scale(vec4 acc, vec4 a, float b)
+{
+    return vec4(restore_gemm_scale(acc.x, a.x, b), restore_gemm_scale(acc.y, a.y, b),
+                restore_gemm_scale(acc.z, a.z, b), restore_gemm_scale(acc.w, a.w, b));
+}
+
 void main()
 {
 #if ncnn_vendorID == 0x5143
@@ -127,6 +150,17 @@ void main()
                         if (broadcast_type_C == 3) value += float(buffer_ld1(C_blob_data, gm * psc(GN) + gn)) * beta;
                         if (broadcast_type_C == 4) value += float(buffer_ld1(C_blob_data, gn)) * beta;
                         value *= alpha;
+                        if (A_descales_data[gm / 4][gm % 4] < 1.1e-19 || B_descale_data[0] < 1.1e-19)
+                        {
+                            float rare_value = restore_gemm_scale(float(int(row[j])), A_descales_data[gm / 4][gm % 4], B_descale_data[0]);
+                            if (broadcast_type_C == 0) rare_value += float(buffer_ld1(C_blob_data, 0)) * beta;
+                            if (broadcast_type_C == 1 || broadcast_type_C == 2) rare_value += float(buffer_ld1(C_blob_data, gm)) * beta;
+                            if (broadcast_type_C == 3) rare_value += float(buffer_ld1(C_blob_data, gm * psc(GN) + gn)) * beta;
+                            if (broadcast_type_C == 4) rare_value += float(buffer_ld1(C_blob_data, gn)) * beta;
+                            rare_value *= alpha;
+                            value = rare_value;
+                        }
+
                         const uint orow = output_transpose == 0 ? gm : gn;
                         const uint ocol = output_transpose == 0 ? gn : gm;
                         const uint pack = psc(out_elempack);

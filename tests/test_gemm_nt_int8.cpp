@@ -3,6 +3,12 @@
 
 #include "testutil.h"
 
+#if NCNN_VULKAN
+#include "gpu.h"
+#endif
+
+#include <cmath>
+
 #if NCNN_INT8
 static void RandomizeA(ncnn::Mat& m, int transA, float absmax)
 {
@@ -351,6 +357,171 @@ static int test_gemm_1(int M, int N, int K)
            || test_gemm_int8_bias_nt(M, N, K, RandomMat(N, 1), -2.1f, 0.5f, 1, 1, 0, 1, 1, 1)
            || test_gemm_int8_bias_nt(M, N, K, RandomMat(N), -3.1f, 0.6f, 0, 0, 0, 1, 1, 1);
 }
+#if NCNN_VULKAN
+static int test_gemm_int8_small_rows(int transA, bool cooperative)
+{
+    const int M = 5;
+    const int N = 2;
+    const int K = 7;
+    const float peaks[] = {1e-37f, 3e-37f, 2e-36f, 0.5f, 0.f};
+    const float b_scales[] = {1.f, 1e20f};
+
+    ncnn::ParamDict pd;
+    pd.set(0, 1.f); // alpha
+    pd.set(2, transA);
+    pd.set(3, 1); // transB
+    pd.set(6, 1); // no runtime bias
+    pd.set(7, M);
+    pd.set(8, N);
+    pd.set(9, K);
+    pd.set(10, -1);
+    pd.set(13, 0); // FP32 output
+    pd.set(18, 2); // INT8 Gemm
+
+    ncnn::Option opt;
+    opt.use_vulkan_compute = true;
+    opt.use_cooperative_matrix = cooperative;
+    opt.use_packing_layout = true;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+    opt.use_int8_arithmetic = true;
+
+    std::vector<ncnn::Mat> inputs(2);
+    inputs[0].create(transA ? M : K, transA ? K : M);
+    inputs[0].fill(0.f);
+    for (int i = 0; i < M; i++)
+    {
+        if (transA)
+        {
+            inputs[0].row(0)[i] = peaks[i];
+            inputs[0].row(1)[i] = -0.25f * peaks[i];
+        }
+        else
+        {
+            inputs[0].row(i)[0] = peaks[i];
+            inputs[0].row(i)[1] = -0.25f * peaks[i];
+        }
+    }
+
+    inputs[1].create(K, N);
+    for (int b = 0; b < 2; b++)
+    {
+        inputs[1].fill(0.f);
+        inputs[1].row(0)[0] = b_scales[b];
+        inputs[1].row(1)[1] = b_scales[b];
+
+        std::vector<ncnn::Mat> outputs;
+        const int ret = test_layer_gpu(ncnn::layer_to_index("Gemm"), pd, std::vector<ncnn::Mat>(), opt, inputs, 1, outputs, std::vector<ncnn::Mat>(), TEST_LAYER_DISABLE_AUTO_INPUT_CASTING);
+        if (ret == 233)
+        {
+            fprintf(stderr, "skip INT8 Gemm tiny rows: transA=%d cooperative=%d b=%d\n", transA, (int)cooperative, b);
+            continue;
+        }
+        if (ret || outputs.size() != 1 || outputs[0].w != N || outputs[0].h != M || outputs[0].elempack != 1)
+            return -1;
+        for (int i = 0; i < M; i++)
+        {
+            for (int j = 0; j < N; j++)
+            {
+                const double expected = (double)peaks[i] * b_scales[b] * (j == 0 ? 1. : -0.25);
+                const double actual = outputs[0].row(i)[j];
+                // Absolute epsilon would accept zero for every nonzero tiny output.
+                if (!std::isfinite(actual) || std::fabs(actual - expected) > 0.015 * std::fabs(expected))
+                {
+                    fprintf(stderr, "INT8 Gemm tiny rows: transA=%d cooperative=%d b=%d row=%d col=%d expected=%g actual=%g\n", transA, (int)cooperative, b, i, j, expected, actual);
+                    return -1;
+                }
+            }
+        }
+        fprintf(stderr, "INT8_GEMM_SMALL_ROWS_PASS transA=%d cooperative=%d b=%d\n", transA, (int)cooperative, b);
+    }
+    return 0;
+}
+
+static int test_gemm_int8_zero_lanes(bool cooperative, bool bias)
+{
+    const int M = 16;
+    const int N = 16;
+    const int K = 32;
+
+    ncnn::ParamDict pd;
+    pd.set(3, 1); // transB
+    pd.set(6, bias ? 0 : 1);
+    pd.set(7, M);
+    pd.set(8, N);
+    pd.set(9, K);
+    pd.set(10, -1);
+    pd.set(12, 4); // pack four M rows in the shader output
+    pd.set(13, 0); // FP32 output
+    pd.set(18, 2); // INT8 Gemm
+
+    ncnn::Option opt;
+    opt.use_vulkan_compute = true;
+    opt.use_cooperative_matrix = cooperative;
+    opt.use_packing_layout = true;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
+    opt.use_int8_arithmetic = true;
+
+    std::vector<ncnn::Mat> inputs(bias ? 3 : 2);
+    inputs[0].create(K, M);
+    inputs[0].fill(0.f);
+    for (int i = 0; i < M; i += 4)
+    {
+        // The large row cancels exactly; its scale product need not be representable.
+        inputs[0].row(i)[0] = 1e30f;
+        inputs[0].row(i)[1] = -1e30f;
+        inputs[0].row(i + 1)[0] = 1e-37f;
+        inputs[0].row(i + 3)[0] = 1e-10f;
+    }
+    inputs[1].create(K, N);
+    inputs[1].fill(0.f);
+    for (int j = 0; j < N; j++)
+    {
+        inputs[1].row(j)[0] = 1e30f;
+        inputs[1].row(j)[1] = 1e30f;
+    }
+    if (bias)
+    {
+        inputs[2].create(1);
+        inputs[2][0] = .25f;
+    }
+
+    std::vector<ncnn::Mat> outputs;
+    const int ret = test_layer_gpu(ncnn::layer_to_index("Gemm"), pd, std::vector<ncnn::Mat>(), opt, inputs, 1, outputs, std::vector<ncnn::Mat>(), TEST_LAYER_DISABLE_AUTO_INPUT_CASTING);
+    if (ret == 233)
+    {
+        fprintf(stderr, "skip INT8 Gemm zero lanes: cooperative=%d bias=%d\n", (int)cooperative, (int)bias);
+        return 0;
+    }
+    if (ret || outputs.size() != 1 || outputs[0].w != N || outputs[0].h != M / 4 || outputs[0].elempack != 4)
+        return -1;
+
+    const double expected[] = {0., 1e-7, 0., 1e20};
+    for (int i = 0; i < M; i++)
+    {
+        for (int j = 0; j < N; j++)
+        {
+            const double want = expected[i % 4] + (bias ? .25 : 0.);
+            const double actual = outputs[0].row(i / 4)[j * 4 + i % 4];
+            const double tolerance = expected[i % 4] == 0. ? 0. : 1e-6 * std::fabs(want);
+            if (!std::isfinite(actual) || std::fabs(actual - want) > tolerance)
+            {
+                fprintf(stderr, "INT8 Gemm zero lanes: cooperative=%d bias=%d row=%d col=%d expected=%g actual=%g\n", (int)cooperative, (int)bias, i, j, want, actual);
+                return -1;
+            }
+        }
+    }
+    fprintf(stderr, "INT8_GEMM_ZERO_LANES_PASS cooperative=%d bias=%d\n", (int)cooperative, (int)bias);
+    return 0;
+}
+#endif // NCNN_VULKAN
 #endif // NCNN_INT8
 
 int main()
@@ -358,6 +529,25 @@ int main()
     SRAND(7767517);
 
 #if NCNN_INT8
+#if NCNN_VULKAN
+    if (ncnn::get_gpu_count() > 0)
+    {
+        const ncnn::GpuInfo& info = ncnn::get_gpu_info(ncnn::get_default_gpu_index());
+        if (test_gemm_int8_zero_lanes(false, false) || test_gemm_int8_zero_lanes(false, true)
+                || test_gemm_int8_small_rows(0, false) || test_gemm_int8_small_rows(1, false))
+            return -1;
+        if (info.support_int8_cooperative_matrix() && info.support_int8_arithmetic())
+        {
+            if (test_gemm_int8_zero_lanes(true, false) || test_gemm_int8_zero_lanes(true, true)
+                    || test_gemm_int8_small_rows(0, true) || test_gemm_int8_small_rows(1, true))
+                return -1;
+        }
+        else
+            fprintf(stderr, "skip INT8 Gemm tiny rows: cooperative INT8 unavailable\n");
+    }
+    else
+        fprintf(stderr, "skip INT8 Gemm tiny rows: no Vulkan device\n");
+#endif // NCNN_VULKAN
     int mnk[][3] = {
         {1, 20, 40},
         {20, 2, 39},
