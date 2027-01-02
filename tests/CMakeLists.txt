@@ -77,6 +77,13 @@ if(NCNN_BATCH)
     ncnn_add_test(mat_batch)
 endif()
 
+if(TARGET benchncnn AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME benchncnn_negative_num_threads COMMAND $<TARGET_FILE:benchncnn> 1 -1 0 0 0)
+    set_tests_properties(benchncnn_negative_num_threads PROPERTIES PASS_REGULAR_EXPRESSION "num_threads must be >= 1" TIMEOUT 30)
+    add_test(NAME benchncnn_zero_num_threads COMMAND $<TARGET_FILE:benchncnn> 1 0 0 0 0)
+    set_tests_properties(benchncnn_zero_num_threads PROPERTIES PASS_REGULAR_EXPRESSION "num_threads must be >= 1" TIMEOUT 30)
+endif()
+
 if(TARGET ncnnllm2int AND NOT CMAKE_CROSSCOMPILING AND WITH_LAYER_gemm AND WITH_LAYER_embed AND WITH_LAYER_input)
     find_package(Python3 3.6 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
