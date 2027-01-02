@@ -1328,14 +1328,12 @@ static int test_layer_compare(int typeindex, const ncnn::ParamDict& pd, const st
     // gpu shape hint
     if (!(flag & TEST_LAYER_DISABLE_GPU_TESTING))
     {
-        ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
-        ncnn::PipelineCache pipeline_cache(vkdev);
-
         ncnn::Option opt = _opt;
-        opt.pipeline_cache = &pipeline_cache;
+        opt.pipeline_cache = get_gpu_layer_pipeline_cache();
 
         std::vector<ncnn::Mat> d;
         int ret = test_layer_gpu(typeindex, pd, weights, opt, a, top_blob_count, d, b, flag);
+        clear_gpu_layer_pipeline_cache_if_needed();
         if (ret != 233 && (ret != 0 || CompareMat(b, d, epsilon) != 0))
         {
             fprintf(stderr, "test_layer_gpu failed with shape hint\n");
@@ -1900,14 +1898,12 @@ static int test_layer_compare(int typeindex, const ncnn::ParamDict& pd, const st
     // gpu shape hint
     if (!(flag & TEST_LAYER_DISABLE_GPU_TESTING))
     {
-        ncnn::VulkanDevice* vkdev = ncnn::get_gpu_device();
-        ncnn::PipelineCache pipeline_cache(vkdev);
-
         ncnn::Option opt = _opt;
-        opt.pipeline_cache = &pipeline_cache;
+        opt.pipeline_cache = get_gpu_layer_pipeline_cache();
 
         ncnn::Mat d;
         int ret = test_layer_gpu(typeindex, pd, weights, opt, a, d, b, flag);
+        clear_gpu_layer_pipeline_cache_if_needed();
         if (ret != 233 && (ret != 0 || CompareMat(b, d, epsilon) != 0))
         {
             fprintf(stderr, "test_layer_gpu failed with shape hint\n");
