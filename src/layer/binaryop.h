@@ -51,6 +51,14 @@ public:
     float b;
 };
 
+static inline float remainder_ss(float a, float b)
+{
+    float r = fmodf(a, b);
+    if (r != 0.f && (r < 0.f) != (b < 0.f))
+        r += b;
+    return r;
+}
+
 } // namespace ncnn
 
 #endif // LAYER_BINARYOP_H

@@ -40,9 +40,9 @@ int sdpa_prefill_bf16s_avx2(const Mat& query, const Mat& key, const Mat& value, 
     return sdpa_prefill_bf16s(query, key, value, attn_mask_blob, top_blob, scale, opt);
 }
 
-int sdpa_kvcache_bf16s_avx2(const Mat& query, const Mat& past_key, const Mat& past_value, const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, const Mat& attn_mask_blob, Mat& top_blob, float scale, const Option& opt)
+int sdpa_kvcache_bf16s_avx2(const Mat& query, const Mat& cur_key, const Mat& cur_value, Mat& cached_key, Mat& cached_value, const Mat& attn_mask_blob, Mat& top_blob, float scale, const Option& opt)
 {
-    return sdpa_kvcache_bf16s(query, past_key, past_value, cur_key, cur_value, cached_key, cached_value, attn_mask_blob, top_blob, scale, opt);
+    return sdpa_kvcache_bf16s(query, cur_key, cur_value, cached_key, cached_value, attn_mask_blob, top_blob, scale, opt);
 }
 #endif // NCNN_BF16
 

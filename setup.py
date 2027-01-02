@@ -20,7 +20,7 @@ def find_version():
     version_minor = re.findall(r"NCNN_VERSION_MINOR (.+?)", version_file)
 
     if version_major and version_minor:
-        ncnn_version = time.strftime("%Y%m%d", time.localtime())
+        ncnn_version = time.strftime("%Y%m%d", time.gmtime())
 
         return version_major[0] + "." + version_minor[0] + "." + ncnn_version
     raise RuntimeError("Unable to find version string.")

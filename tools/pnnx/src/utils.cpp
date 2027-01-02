@@ -330,39 +330,28 @@ static bool fread_exact(FILE* fp, void* data, size_t size, const char* path, con
     return true;
 }
 
-static bool get_remaining_file_size(FILE* fp, const char* path, size_t& remaining_size)
+bool get_remaining_file_size(FILE* fp, size_t& remaining_size)
 {
-    const long pos = ftell(fp);
-    if (pos < 0)
-    {
-        fprintf(stderr, "npy load failed %s: ftell failed\n", path);
+#ifdef _WIN32
+    const int64_t pos = _ftelli64(fp);
+    if (pos < 0 || _fseeki64(fp, 0, SEEK_END) != 0)
         return false;
-    }
 
-    if (fseek(fp, 0, SEEK_END) != 0)
-    {
-        fprintf(stderr, "npy load failed %s: fseek failed\n", path);
+    const int64_t end = _ftelli64(fp);
+    if (_fseeki64(fp, pos, SEEK_SET) != 0)
         return false;
-    }
+#else
+    const off_t pos = ftello(fp);
+    if (pos < 0 || fseeko(fp, 0, SEEK_END) != 0)
+        return false;
 
-    const long end = ftell(fp);
-    if (end < 0)
-    {
-        fprintf(stderr, "npy load failed %s: ftell failed\n", path);
+    const off_t end = ftello(fp);
+    if (fseeko(fp, pos, SEEK_SET) != 0)
         return false;
-    }
+#endif
 
-    if (fseek(fp, pos, SEEK_SET) != 0)
-    {
-        fprintf(stderr, "npy load failed %s: fseek failed\n", path);
+    if (end < pos || (uint64_t)(end - pos) > std::numeric_limits<size_t>::max())
         return false;
-    }
-
-    if (end < pos)
-    {
-        fprintf(stderr, "npy load failed %s: invalid file position\n", path);
-        return false;
-    }
 
     remaining_size = (size_t)(end - pos);
     return true;
@@ -805,8 +794,11 @@ bool load_numpy_file(const char* path, NumpyArray& array, bool load_data)
         const size_t data_size = elem_count * dtype.item_size;
 
         size_t remaining_size = 0;
-        if (!get_remaining_file_size(fp, path, remaining_size))
+        if (!get_remaining_file_size(fp, remaining_size))
+        {
+            fprintf(stderr, "npy load failed %s: get remaining file size failed\n", path);
             break;
+        }
 
         if (data_size > remaining_size)
         {

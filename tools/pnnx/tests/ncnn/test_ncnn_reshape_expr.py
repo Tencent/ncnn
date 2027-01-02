@@ -31,6 +31,25 @@ class Model(nn.Module):
 
         return x, z
 
+def test_ncnn(name, net, inputs, inputs2):
+    import ncnn
+    with ncnn.Net() as ncnn_net:
+        ncnn_net.load_param(name + ".ncnn.param")
+        ncnn_net.load_model(name + ".ncnn.bin")
+
+        for args in (inputs, inputs2):
+            a = net(*args)
+            with ncnn_net.create_extractor() as ex:
+                for i, x in enumerate(args):
+                    ex.input("in%d" % i, ncnn.Mat(x.numpy(), batch_index=233 if i < 2 else 0).clone())
+
+                for i, a0 in enumerate(a):
+                    _, out = ex.extract("out%d" % i)
+                    b0 = torch.from_numpy(out.numpy(batch_index=233 if i < 1 else 0))
+                    if a0.shape != b0.shape or not torch.allclose(a0, b0, 1e-4, 1e-4):
+                        return False
+    return True
+
 def test():
     net = Model().half().float()
     net.eval()
@@ -44,55 +63,36 @@ def test():
     y1 = torch.rand(32, 128)
     z1 = torch.rand(1, 3, 15, 33)
 
-    a0 = net(x0, y0, z0)
-    a1 = net(x1, y1, z1)
+    inputs = (x0, y0, z0)
+    inputs2 = (x1, y1, z1)
 
-    # export torchscript
-    if version.parse(torch.__version__) < version.parse('2.0'):
-        mod = torch.jit.trace(net, (x0, y0, z0))
-    else:
-        mod = torch.jit.trace(net, (x0, y0, z0), _store_inputs=False)
-    mod.save("test_ncnn_reshape_expr.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_ncnn_reshape_expr.pt inputshape=[128],[64,16],[1,3,39,16] inputshape2=[256],[32,128],[1,3,15,33]")
 
-    # ncnn inference
-    import numpy as np
-    import ncnn
-    b0 = []
-    b1 = []
-    with ncnn.Net() as net:
-        net.load_param("test_ncnn_reshape_expr.ncnn.param")
-        net.load_model("test_ncnn_reshape_expr.ncnn.bin")
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        if version.parse(torch.__version__) < version.parse('2.0'):
+            mod = torch.jit.trace(net, inputs)
+        else:
+            mod = torch.jit.trace(net, inputs, _store_inputs=False)
+        mod.save("test_ncnn_reshape_expr.pt")
 
-        with net.create_extractor() as ex:
-            ex.input("in0", ncnn.Mat(x0.numpy()).clone())
-            ex.input("in1", ncnn.Mat(y0.numpy()).clone())
-            ex.input("in2", ncnn.Mat(z0.squeeze(0).numpy()).clone())
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_ncnn_reshape_expr.pt inputshape=[128],[64,16],[1,3,39,16] inputshape2=[256],[32,128],[1,3,15,33]")
 
-            _, out0 = ex.extract("out0")
-            _, out1 = ex.extract("out1")
-            b0.append(torch.from_numpy(np.array(out0)))
-            b0.append(torch.from_numpy(np.array(out1)).unsqueeze(0))
-
-        with net.create_extractor() as ex:
-            ex.input("in0", ncnn.Mat(x1.numpy()).clone())
-            ex.input("in1", ncnn.Mat(y1.numpy()).clone())
-            ex.input("in2", ncnn.Mat(z1.squeeze(0).numpy()).clone())
-
-            _, out0 = ex.extract("out0")
-            _, out1 = ex.extract("out1")
-            b1.append(torch.from_numpy(np.array(out0)))
-            b1.append(torch.from_numpy(np.array(out1)).unsqueeze(0))
-
-    for aa, bb in zip(a0, b0):
-        if not torch.allclose(aa, bb, 1e-4, 1e-4):
+        if not test_ncnn("test_ncnn_reshape_expr", net, inputs, inputs2):
             return False
 
-    for aa, bb in zip(a1, b1):
-        if not torch.allclose(aa, bb, 1e-4, 1e-4):
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export pt2
+        dynamic_shapes = tuple({i: torch.export.Dim.AUTO for i in range(x.dim()) if x.size(i) != y.size(i)}
+                               for x, y in zip(inputs, inputs2))
+        ep = torch.export.export(net, (x1, y0, z1), dynamic_shapes=dynamic_shapes)
+        torch.export.save(ep, "test_ncnn_reshape_expr_export.pt2")
+
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_ncnn_reshape_expr_export.pt2 inputshape=[128],[64,16],[1,3,39,16] inputshape2=[256],[32,128],[1,3,15,33]")
+
+        if not test_ncnn("test_ncnn_reshape_expr_export", net, inputs, inputs2):
             return False
 
     return True

@@ -29,29 +29,31 @@ def test():
 
     a = net(x)
 
-    # export torchscript
-    mod = torch.jit.trace(net, x)
-    mod.save("test_pnnx_eliminate_noop_cat.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_pnnx_eliminate_noop_cat.pt inputshape=[1,12,52]")
 
-    # pnnx inference
-    import test_pnnx_eliminate_noop_cat_pnnx
-    b = test_pnnx_eliminate_noop_cat_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, x)
+        mod.save("test_pnnx_eliminate_noop_cat.pt")
 
-    if not (torch.equal(a, b)):
-        return False
+        # torchscript to pnnx
+        os.system("../src/pnnx test_pnnx_eliminate_noop_cat.pt inputshape=[1,12,52]")
+
+        # pnnx inference
+        import test_pnnx_eliminate_noop_cat_pnnx
+        b = test_pnnx_eliminate_noop_cat_pnnx.test_inference()
+
+        if not torch.equal(a, b):
+            return False
 
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x,))
     torch.export.save(ep, "test_pnnx_eliminate_noop_cat_export.pt2")
 
-    # exported program to pnnx
+    # pt2 to pnnx
     os.system("../src/pnnx test_pnnx_eliminate_noop_cat_export.pt2 fp16=0")
 
     # pnnx inference

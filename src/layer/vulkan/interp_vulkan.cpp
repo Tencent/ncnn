@@ -317,7 +317,7 @@ int Interp_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<V
 
         if (resize_type == 3) // bicubic
         {
-            VkMat alpha(outw, (size_t)(elemsize / elempack * 4), 4, opt.workspace_vkallocator);
+            VkMat alpha(outw, (size_t)16u, 4, opt.workspace_vkallocator);
             if (alpha.empty())
                 return -100;
 
@@ -414,7 +414,7 @@ int Interp_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<V
     }
     else if (resize_type == 3) // bicubic
     {
-        VkMat alpha(outw, (size_t)(elemsize / elempack * 4), 4, opt.workspace_vkallocator);
+        VkMat alpha(outw, (size_t)16u, 4, opt.workspace_vkallocator);
         if (alpha.empty())
             return -100;
 
@@ -441,7 +441,7 @@ int Interp_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<V
             cmd.record_pipeline(pipeline_interp_bicubic_coeffs_x, bindings, constants, alpha);
         }
 
-        VkMat beta(outh, (size_t)(elemsize / elempack * 4), 4, opt.workspace_vkallocator);
+        VkMat beta(outh, (size_t)16u, 4, opt.workspace_vkallocator);
         if (beta.empty())
             return -100;
 

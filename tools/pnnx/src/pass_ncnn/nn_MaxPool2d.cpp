@@ -32,14 +32,28 @@ pnnx.Output             output      1 0 out
 
     void write(Operator* op, const std::map<std::string, Parameter>& captured_params) const
     {
+        const std::vector<int>& kernel_size = captured_params.at("kernel_size").ai;
+        const std::vector<int>& stride = captured_params.at("stride").ai;
+        const std::vector<int>& padding = captured_params.at("padding").ai;
+
         op->params["0"] = 0;
-        op->params["1"] = captured_params.at("kernel_size").ai[1];
-        op->params["11"] = captured_params.at("kernel_size").ai[0];
-        op->params["2"] = captured_params.at("stride").ai[1];
-        op->params["12"] = captured_params.at("stride").ai[0];
-        op->params["3"] = captured_params.at("padding").ai[1];
-        op->params["13"] = captured_params.at("padding").ai[0];
-        op->params["5"] = captured_params.at("ceil_mode").b ? 0 : 1;
+        op->params["1"] = kernel_size[1];
+        op->params["11"] = kernel_size[0];
+        op->params["2"] = stride[1];
+        op->params["12"] = stride[0];
+        op->params["3"] = padding[1];
+        op->params["13"] = padding[0];
+
+        // insert_reshape_pooling keeps ceil mode only for dynamic 2x2s2 max pooling
+        op->params["5"] = captured_params.at("ceil_mode").b ? 2 : 1;
+
+        if (padding.size() == 4)
+        {
+            if (padding[3] != padding[1])
+                op->params["14"] = padding[3];
+            if (padding[2] != padding[0])
+                op->params["15"] = padding[2];
+        }
     }
 };
 

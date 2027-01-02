@@ -412,30 +412,35 @@ static int test_squeezenet_batch(const ncnn::Option& opt, float epsilon = 0.001)
 
     const int B = 3;
 
-    ncnn::Mat in = generate_ncnn_logo(ncnn::Mat::PIXEL_BGR, 227, 227);
-    const float mean_vals[3] = {104.f, 117.f, 123.f};
-    in.substract_mean_normalize(mean_vals, 0);
-
+    // use the logo, stripes and a checkerboard to distinguish batch outputs
+    ncnn::Mat in = generate_ncnn_logo(ncnn::Mat::PIXEL_BGR, 67, 67);
     std::vector<ncnn::Mat> inputs(B);
-    for (int b = 0; b < B; b++)
+    inputs[0] = in;
+    inputs[1].create_like(in);
+    inputs[2].create_like(in);
+    if (inputs[1].empty() || inputs[2].empty())
     {
-        inputs[b] = in.clone();
-        if (inputs[b].empty())
-        {
-            fprintf(stderr, "test_squeezenet_batch input clone failed\n");
-            return -1;
-        }
+        fprintf(stderr, "test_squeezenet_batch input create failed\n");
+        return -1;
+    }
 
-        const float bias = b * 0.25f;
-        for (int q = 0; q < inputs[b].c; q++)
+    for (int q = 0; q < in.c; q++)
+    {
+        float* stripes = inputs[1].channel(q);
+        float* checkerboard = inputs[2].channel(q);
+        for (int y = 0; y < in.h; y++)
         {
-            float* ptr = inputs[b].channel(q);
-            for (int i = 0; i < inputs[b].w * inputs[b].h; i++)
+            for (int x = 0; x < in.w; x++)
             {
-                ptr[i] += bias;
+                *stripes++ = (x / 4 % 2) * 255.f;
+                *checkerboard++ = ((x / 4 + y / 4) % 2) * 255.f;
             }
         }
     }
+
+    const float mean_vals[3] = {104.f, 117.f, 123.f};
+    for (int b = 0; b < B; b++)
+        inputs[b].substract_mean_normalize(mean_vals, 0);
 
     // single inference for reference
     std::vector<ncnn::Mat> ref_outs(B);
@@ -513,8 +518,19 @@ static int test_squeezenet_batch(const ncnn::Option& opt, float epsilon = 0.001)
 }
 #endif // NCNN_BATCH
 
-int main()
+int main(int argc, char** argv)
 {
+    // run all options when invoked directly
+    int begin = 0;
+    int end = 6;
+    if (argc > 1)
+    {
+        if (argv[1][0] < '0' || argv[1][0] > '5' || argv[1][1] != '\0')
+            return -1;
+        begin = argv[1][0] - '0';
+        end = begin + 1;
+    }
+
     SRAND(7767517);
 
     ncnn::UnlockedPoolAllocator g_blob_pool_allocator;
@@ -578,12 +594,12 @@ int main()
 
     int load_model_types[6] = {0, 1, 2, 3, 1, 3};
 
-    for (int i = 0; i < 6; i++)
+    for (int i = begin; i < end; i++)
     {
         opts[i].num_threads = 1;
     }
 
-    for (int i = 0; i < 6; i++)
+    for (int i = begin; i < end; i++)
     {
         const ncnn::Option& opt = opts[i];
 
@@ -638,7 +654,7 @@ int main()
 
 #if NCNN_BATCH
     // batch inference tests
-    for (int i = 0; i < 6; i++)
+    for (int i = begin; i < end; i++)
     {
         const ncnn::Option& opt = opts[i];
 
