@@ -8,12 +8,17 @@
 #include "neon_mathfun.h"
 #endif // __ARM_NEON
 
+#if (__ARM_FEATURE_MVE & 2)
+#include <arm_mve.h>
+#include "mve_mathfun.h"
+#endif // (__ARM_FEATURE_MVE & 2)
+
 #include "arm_usability.h"
 #include "cpu.h"
 
 namespace ncnn {
 
-#if NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 #include "bnll_fp16s.h"
 #endif
 
@@ -26,6 +31,10 @@ BNLL_arm::BNLL_arm()
 #endif
 #endif // __ARM_NEON
 
+#if (__ARM_FEATURE_MVE & 2)
+    support_fp16_storage = true;
+#endif // (__ARM_FEATURE_MVE & 2)
+
 #if NCNN_BF16
     support_bf16_storage = true;
 #endif
@@ -33,11 +42,11 @@ BNLL_arm::BNLL_arm()
 
 int BNLL_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 {
-#if NCNN_ARM82 || NCNN_BF16
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2) || NCNN_BF16
     int elembits = bottom_top_blob.elembits();
 #endif
 
-#if NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
     if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
         return forward_inplace_fp16s(bottom_top_blob, opt);
 #endif
@@ -81,6 +90,17 @@ int BNLL_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
             ptr += 4;
         }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        float32x4_t _zero = vdupq_n_f32(0.f);
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = vld1q_f32(ptr);
+            _p = logaddexp_ps(_p, _zero);
+            vst1q_p_f32(ptr, _p, _mask);
+            ptr += 4;
+        }
+#else
         for (; i < size; i++)
         {
             if (*ptr > 0)
@@ -90,17 +110,18 @@ int BNLL_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 
             ptr++;
         }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     return 0;
 }
 
-#if NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 int BNLL_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
 {
     return bnll_fp16s(bottom_top_blob, opt);
 }
-#endif // NCNN_ARM82
+#endif // NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
 
 #if NCNN_BF16
 int BNLL_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) const
@@ -140,6 +161,17 @@ int BNLL_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
             ptr += 4;
         }
 #endif // __ARM_NEON
+#if (__ARM_FEATURE_MVE & 2)
+        float32x4_t _zero = vdupq_n_f32(0.f);
+        for (; i < size; i += 4)
+        {
+            mve_pred16_t _mask = vctp32q(size - i);
+            float32x4_t _p = bfloat2float(vldrhq_u32(ptr));
+            _p = logaddexp_ps(_p, _zero);
+            vstrhq_p_u32(ptr, float2bfloat(_p), _mask);
+            ptr += 4;
+        }
+#else
         for (; i < size; i++)
         {
             float v = bfloat16_to_float32(*ptr);
@@ -151,6 +183,7 @@ int BNLL_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
 
             ptr++;
         }
+#endif // (__ARM_FEATURE_MVE & 2)
     }
 
     return 0;

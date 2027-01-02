@@ -16,7 +16,7 @@ public:
     virtual int forward_inplace(Mat& bottom_top_blob, const Option& opt) const;
 
 protected:
-#if NCNN_ARM82
+#if NCNN_ARM82 || (__ARM_FEATURE_MVE & 2)
     int forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const;
 #endif
 #if NCNN_BF16
