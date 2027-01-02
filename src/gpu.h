@@ -327,6 +327,7 @@ public:
 
     // bf16 cooperative matrix feature
     bool support_bf16_cooperative_matrix() const;
+    bool support_bf16_cooperative_matrix_workgroup(uint32_t M, uint32_t N, uint32_t K, uint32_t local_size) const;
 
     // extension capability
     int support_VK_KHR_8bit_storage() const;

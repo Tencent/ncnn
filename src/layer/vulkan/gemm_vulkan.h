@@ -24,6 +24,8 @@ public:
     virtual int forward(const VkMat& bottom_blob, VkMat& top_blob, VkCompute& cmd, const Option& opt) const;
 
 protected:
+    int create_pipeline_bf16_cm2(const Option& opt);
+
 #if NCNN_WEIGHT_QUANT
     int create_pipeline_wq(const Option& opt);
     int create_pipeline_wq_int8(const Option& opt, bool fuse_convrot_quantize);
@@ -48,6 +50,7 @@ public:
 
     Pipeline* pipeline_gemm;
     Pipeline* pipeline_gemm_pack4;
+    Pipeline* pipeline_gemm_cm2[4];
 
 #if NCNN_WEIGHT_QUANT
     std::vector<VkMat> B_data_packed_gpu;
