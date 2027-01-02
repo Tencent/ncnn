@@ -122,22 +122,24 @@ void get_affine_transform(const float* points_from, const float* points_to, int 
 
 void invert_affine_transform(const float* tm, float* tm_inv)
 {
-    float D = tm[0] * tm[4] - tm[1] * tm[3];
-    D = D != 0.f ? 1.f / D : 0.f;
+    // compute the determinant and inverse in double precision so that
+    // fma contraction cannot leave a nonzero residual for singular matrices
+    double D = (double)tm[0] * tm[4] - (double)tm[1] * tm[3];
+    D = D != 0.0 ? 1.0 / D : 0.0;
 
-    float A11 = tm[4] * D;
-    float A22 = tm[0] * D;
-    float A12 = -tm[1] * D;
-    float A21 = -tm[3] * D;
-    float b1 = -A11 * tm[2] - A12 * tm[5];
-    float b2 = -A21 * tm[2] - A22 * tm[5];
+    double A11 = tm[4] * D;
+    double A22 = tm[0] * D;
+    double A12 = -tm[1] * D;
+    double A21 = -tm[3] * D;
+    double b1 = -A11 * tm[2] - A12 * tm[5];
+    double b2 = -A21 * tm[2] - A22 * tm[5];
 
-    tm_inv[0] = A11;
-    tm_inv[1] = A12;
-    tm_inv[2] = b1;
-    tm_inv[3] = A21;
-    tm_inv[4] = A22;
-    tm_inv[5] = b2;
+    tm_inv[0] = (float)A11;
+    tm_inv[1] = (float)A12;
+    tm_inv[2] = (float)b1;
+    tm_inv[3] = (float)A21;
+    tm_inv[4] = (float)A22;
+    tm_inv[5] = (float)b2;
 }
 
 void warpaffine_bilinear_c1(const unsigned char* src, int srcw, int srch, unsigned char* dst, int w, int h, const float* tm, int type, unsigned int v)

@@ -487,9 +487,44 @@ static int test_mat_pixel_affine_1()
            || test_mat_pixel_affine_yuv420sp(220, 340);
 }
 
+static int test_mat_pixel_affine_singular()
+{
+    volatile float v = 1.3f;
+    float tm[6] = {v, v, 0.f, v, v, 0.f};
+    float tm_inv[6] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+
+    ncnn::invert_affine_transform(tm, tm_inv);
+
+    for (int i = 0; i < 6; i++)
+    {
+        if (tm_inv[i] != 0.f)
+        {
+            fprintf(stderr, "test_mat_pixel_affine_singular failed tm_inv[%d]=%f\n", i, tm_inv[i]);
+            return -1;
+        }
+    }
+
+    unsigned char src[64], dst[64];
+    memset(src, 13, sizeof(src));
+    memset(dst, 0, sizeof(dst));
+
+    ncnn::warpaffine_bilinear_c1(src, 8, 8, dst, 8, 8, tm_inv, 0, 0);
+
+    for (int i = 0; i < 64; i++)
+    {
+        if (dst[i] != 13)
+        {
+            fprintf(stderr, "test_mat_pixel_affine_singular failed dst[%d]=%d\n", i, (int)dst[i]);
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
 int main()
 {
     SRAND(7767517);
 
-    return test_mat_pixel_affine_0() || test_mat_pixel_affine_1();
+    return test_mat_pixel_affine_0() || test_mat_pixel_affine_1() || test_mat_pixel_affine_singular();
 }
