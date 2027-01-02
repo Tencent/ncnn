@@ -3329,6 +3329,10 @@ int Extractor::input(int blob_index, const Mat& in)
         return -1;
 
     d->blob_mats[blob_index] = in;
+#if NCNN_VULKAN
+    if (!d->blob_mats_gpu.empty())
+        d->blob_mats_gpu[blob_index].release();
+#endif // NCNN_VULKAN
 
     return 0;
 }
@@ -3591,10 +3595,11 @@ int Extractor::extract(const char* blob_name, VkMat& feat, VkCompute& cmd)
 
 int Extractor::input(int blob_index, const VkMat& in)
 {
-    if (blob_index < 0 || blob_index >= (int)d->blob_mats.size())
+    if (blob_index < 0 || blob_index >= (int)d->blob_mats_gpu.size())
         return -1;
 
     d->blob_mats_gpu[blob_index] = in;
+    d->blob_mats[blob_index].release();
 
     return 0;
 }
