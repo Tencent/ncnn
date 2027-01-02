@@ -25,7 +25,13 @@ int Softplus::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
         float* ptr = bottom_top_blob.channel(q);
         for (int i = 0; i < size; i++)
         {
-            ptr[i] = logf(expf(ptr[i]) + 1.0f);
+            if (ptr[i] <= 88.3762626647949f)
+            {
+                const float e = expf(ptr[i]);
+                // below 1e-4 use the series, log1pf may be folded into logf(1 + e) under -ffast-math and lose the tail
+                // below 2^-24 the e*e/2 correction is under half an fp32 ulp of e, return e directly so e*e never underflows
+                ptr[i] = e < 5.96046448e-8f ? e : e < 1e-4f ? e + e * e * (-0.5f + e * (1.0f / 3.0f)) : log1pf(e);
+            }
         }
     }
 

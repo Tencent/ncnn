@@ -797,22 +797,27 @@ _RVV_FLOAT32_EXPM1_OP(2, 16)
 _RVV_FLOAT32_EXPM1_OP(4, 8)
 _RVV_FLOAT32_EXPM1_OP(8, 4)
 
-#define _RVV_FLOAT32_LOG1P_OP(LMUL, MLEN)                                                       \
-    static inline vfloat32m##LMUL##_t log1p_ps(vfloat32m##LMUL##_t x, size_t vl)                \
-    {                                                                                           \
-        vfloat32m##LMUL##_t x2 = __riscv_vfmul_vv_f32m##LMUL(x, x, vl);                         \
-        vfloat32m##LMUL##_t poly = __riscv_vfadd_vv_f32m##LMUL(                                 \
-            x,                                                                                  \
-            __riscv_vfmul_vv_f32m##LMUL(                                                        \
-                x2,                                                                             \
-                __riscv_vfadd_vv_f32m##LMUL(                                                    \
-                    __riscv_vfmv_v_f_f32m##LMUL(-0.5f, vl),                                     \
-                    __riscv_vfmul_vf_f32m##LMUL(x, 1.0f / 3.0f, vl), vl),                       \
-                vl),                                                                            \
-            vl);                                                                                \
-        vfloat32m##LMUL##_t y = log_ps(__riscv_vfadd_vf_f32m##LMUL(x, 1.f, vl), vl);            \
-        vbool##MLEN##_t mask = __riscv_vmflt_vf_f32m##LMUL##_b##MLEN(abs_ps(x, vl), 1e-4f, vl); \
-        return __riscv_vmerge_vvm_f32m##LMUL(y, poly, mask, vl);                                \
+#define _RVV_FLOAT32_LOG1P_OP(LMUL, MLEN)                                                                          \
+    static inline vfloat32m##LMUL##_t log1p_ps(vfloat32m##LMUL##_t x, size_t vl)                                   \
+    {                                                                                                              \
+        vfloat32m##LMUL##_t ax = abs_ps(x, vl);                                                                    \
+        vbool##MLEN##_t mask = __riscv_vmflt_vf_f32m##LMUL##_b##MLEN(ax, 1e-4f, vl);                               \
+        /* below 2^-24 the correction is under half an fp32 ulp of x, and squaring such a lane would underflow */ \
+        vbool##MLEN##_t mask_tiny = __riscv_vmflt_vf_f32m##LMUL##_b##MLEN(ax, 5.96046448e-8f, vl);                 \
+        vbool##MLEN##_t mask_series = __riscv_vmandn_mm_b##MLEN(mask, mask_tiny, vl);                              \
+        vfloat32m##LMUL##_t xs = __riscv_vmerge_vvm_f32m##LMUL(__riscv_vfmv_v_f_f32m##LMUL(0.f, vl), x, mask_series, vl); \
+        vfloat32m##LMUL##_t x2 = __riscv_vfmul_vv_f32m##LMUL(xs, xs, vl);                                          \
+        vfloat32m##LMUL##_t poly = __riscv_vfadd_vv_f32m##LMUL(                                                    \
+            x,                                                                                                     \
+            __riscv_vfmul_vv_f32m##LMUL(                                                                           \
+                x2,                                                                                                \
+                __riscv_vfadd_vv_f32m##LMUL(                                                                       \
+                    __riscv_vfmv_v_f_f32m##LMUL(-0.5f, vl),                                                        \
+                    __riscv_vfmul_vf_f32m##LMUL(xs, 1.0f / 3.0f, vl), vl),                                         \
+                vl),                                                                                               \
+            vl);                                                                                                   \
+        vfloat32m##LMUL##_t y = log_ps(__riscv_vfadd_vf_f32m##LMUL(x, 1.f, vl), vl);                               \
+        return __riscv_vmerge_vvm_f32m##LMUL(y, poly, mask, vl);                                                   \
     }
 
 _RVV_FLOAT32_LOG1P_OP(1, 32)

@@ -75,8 +75,7 @@ int Softplus_riscv::forward_inplace(Mat& bottom_top_blob, const Option& opt) con
 
             vfloat32m8_t _p = __riscv_vle32_v_f32m8(ptr, vl);
             _p = exp_ps(_p, vl);
-            _p = __riscv_vfadd_vf_f32m8(_p, 1.f, vl);
-            _p = log_ps(_p, vl);
+            _p = log1p_ps(_p, vl);
             __riscv_vse32_v_f32m8(ptr, _p, vl);
 
             ptr += vl;
@@ -85,7 +84,13 @@ int Softplus_riscv::forward_inplace(Mat& bottom_top_blob, const Option& opt) con
 #else  // __riscv_vector
         for (int i = 0; i < size; i++)
         {
-            *ptr = logf(expf(*ptr) + 1.0f);
+            if (*ptr <= 88.3762626647949f)
+            {
+                const float e = expf(*ptr);
+                // below 1e-4 use the series, log1pf may be folded into logf(1 + e) under -ffast-math and lose the tail
+                // below 2^-24 the e*e/2 correction is under half an fp32 ulp of e, return e directly so e*e never underflows
+                *ptr = e < 5.96046448e-8f ? e : e < 1e-4f ? e + e * e * (-0.5f + e * (1.0f / 3.0f)) : log1pf(e);
+            }
             ptr++;
         }
 #endif // __riscv_vector
