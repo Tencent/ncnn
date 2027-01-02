@@ -489,7 +489,7 @@ static int test_deconvolution_load_param_text()
 
 static int test_deconvolution_nonoverlap_case(int kw, int kh, int outch, int h, int bias, int output_pad_right, int output_pad_bottom, int pad = 0, int activation_type = 0)
 {
-    ncnn::Mat a = RandomMat(7, h, 8);
+    ncnn::Mat a = RandomMat(9, h, 8);
     ncnn::ParamDict pd;
     pd.set(0, outch);
     pd.set(1, kw);
@@ -511,25 +511,14 @@ static int test_deconvolution_nonoverlap_case(int kw, int kh, int outch, int h, 
     std::vector<ncnn::Mat> weights(2);
     weights[0] = RandomMat(outch * 8 * kw * kh);
     weights[1] = RandomMat(outch);
+
     for (int threaded = 0; threaded < 2; threaded++)
     {
-        const int flag = threaded ? TEST_LAYER_ENABLE_THREADING : 0;
-        for (int packed = 0; packed < 2; packed++)
+        const int flag = threaded ? TEST_LAYER_ENABLE_THREADING | TEST_LAYER_DISABLE_GPU_TESTING : 0;
+        if (test_layer("Deconvolution", pd, weights, a, 0.001f, flag) != 0)
         {
-            ncnn::Option opt;
-            opt.num_threads = 1;
-            opt.use_packing_layout = packed;
-            opt.use_sgemm_convolution = true;
-            opt.use_fp16_packed = false;
-            opt.use_fp16_storage = false;
-            opt.use_fp16_arithmetic = false;
-            opt.use_bf16_packed = false;
-            opt.use_bf16_storage = false;
-            if (test_layer_opt("Deconvolution", pd, weights, opt, a, 0.001f, flag) != 0)
-            {
-                fprintf(stderr, "test_deconvolution_nonoverlap failed kw=%d kh=%d outch=%d h=%d bias=%d output_pad_right=%d output_pad_bottom=%d pad=%d activation=%d threaded=%d packed=%d\n", kw, kh, outch, h, bias, output_pad_right, output_pad_bottom, pad, activation_type, threaded, packed);
-                return -1;
-            }
+            fprintf(stderr, "test_deconvolution_nonoverlap failed kw=%d kh=%d outch=%d h=%d bias=%d output_pad_right=%d output_pad_bottom=%d pad=%d activation=%d threaded=%d\n", kw, kh, outch, h, bias, output_pad_right, output_pad_bottom, pad, activation_type, threaded);
+            return -1;
         }
     }
     return 0;
@@ -562,7 +551,9 @@ static int test_deconvolution_nonoverlap()
            || test_deconvolution_nonoverlap_case(2, 3, 8, 5, 0, 1, 1)
            || test_deconvolution_nonoverlap_case(3, 2, 1, 5, 1, 1, 1, 1, 1)
            || test_deconvolution_nonoverlap_case(3, 2, 4, 5, 0, 1, 1, 1, 3)
-           || test_deconvolution_nonoverlap_case(3, 2, 8, 5, 1, 1, 1, 1, 2);
+           || test_deconvolution_nonoverlap_case(3, 2, 8, 5, 1, 1, 1, 1, 2)
+           || test_deconvolution_nonoverlap_case(4, 4, 4, 5, 1, 0, 0, 0, 2)
+           || test_deconvolution_nonoverlap_case(1, 1, 4, 5, 1, 0, 0, 1, 2);
 }
 
 static int test_deconvolution_activation_boundaries()
@@ -586,8 +577,120 @@ static int test_deconvolution_activation_boundaries()
 
 static int test_deconvolution_stride_packing_boundary()
 {
+#if NCNN_BF16
+    // w, h, c, outch, kernel, bias, output_pad_right, output_pad_bottom, activation_type
+    static const int shapes[][9] = {
+        {64, 87, 4, 4, 5, 1, 0, 1, 2},
+        {9, 7, 3, 4, 3, 1, 0, 1, 2},
+        {9, 7, 4, 3, 3, 0, 1, 0, 1}
+    };
+
+    for (size_t i = 0; i < sizeof(shapes) / sizeof(shapes[0]); i++)
+    {
+        const int* s = shapes[i];
+        const int c = s[2];
+        const int outch = s[3];
+        const int kernel = s[4];
+
+        ncnn::Mat a = RandomMat(s[0], s[1], c);
+        ncnn::ParamDict pd;
+        pd.set(0, outch);
+        pd.set(1, kernel);
+        pd.set(3, 2);
+        pd.set(4, 1);
+        pd.set(5, s[5]);
+        pd.set(6, outch * c * kernel * kernel);
+        pd.set(9, s[8]);
+        pd.set(18, s[6]);
+        pd.set(19, s[7]);
+
+        ncnn::Mat activation_params(1);
+        activation_params[0] = 0.1f;
+        pd.set(10, activation_params);
+
+        std::vector<ncnn::Mat> weights(2);
+        weights[0] = RandomMat(outch * c * kernel * kernel);
+        weights[1] = RandomMat(outch);
+
+        ncnn::Option opt;
+        opt.num_threads = 1;
+        opt.use_fp16_packed = false;
+        opt.use_fp16_storage = false;
+        opt.use_fp16_arithmetic = false;
+        opt.use_bf16_storage = true;
+
+        // pack1 to pack4 and pack4 to pack1
+        if (c != outch)
+        {
+            opt.use_packing_layout = true;
+            opt.use_sgemm_convolution = false;
+            if (test_layer_opt("Deconvolution", pd, weights, opt, a, 0.001f) != 0)
+                return -1;
+            continue;
+        }
+
+        // one output pack, odd kernel and bottom padding
+        for (int packed = 0; packed < 2; packed++)
+        {
+            opt.use_packing_layout = packed;
+            opt.use_sgemm_convolution = true;
+            if (test_layer_opt("Deconvolution", pd, weights, opt, a, 0.001f, TEST_LAYER_ENABLE_THREADING) != 0)
+                return -1;
+
+            opt.use_sgemm_convolution = false;
+            if (test_layer_opt("Deconvolution", pd, weights, opt, a, 0.001f) != 0)
+                return -1;
+        }
+    }
+#endif // NCNN_BF16
+
     // scalar input remainder covers both stride phases in packed output
-    return test_deconvolution(9, 7, 13, 8, 3, 1, 2, 1, 1, 2, 0, 0, 0);
+    return 0
+           || test_deconvolution(9, 7, 13, 8, 3, 1, 2, 1, 1, 2, 0, 0, 0)
+           // dilated kernels accumulate across input row blocks
+           || test_deconvolution(35, 17, 3, 16, 5, 2, 1, 2, 1, 1, 1, 0, 0);
+}
+
+static int test_deconvolution_bf16s_overlap()
+{
+    ncnn::Mat a(2, 1, 512);
+    a.fill(1.f);
+
+    ncnn::ParamDict pd;
+    pd.set(0, 4);
+    pd.set(1, 2);
+    pd.set(11, 1);
+    pd.set(6, 4 * 512 * 2);
+
+    // the middle output is 512.5 - 512 before rounding to bf16
+    std::vector<ncnn::Mat> weights(1);
+    weights[0].create(4 * 512 * 2);
+    for (int i = 0; i < 4 * 512; i++)
+    {
+        weights[0][i * 2] = i % 512 == 0 ? 1.5f : 1.f;
+        weights[0][i * 2 + 1] = -1.f;
+    }
+
+    if (test_layer("Deconvolution", pd, weights, a, 0.001f) != 0)
+        return -1;
+
+    // apply hardswish to -3 + 1/256 before rounding to bf16
+    a.create(9, 5, 1);
+    a.fill(1.f);
+    pd.set(6, 4 * 2);
+    pd.set(9, 6);
+    ncnn::Mat activation_params(2);
+    activation_params[0] = 1.f / 6;
+    activation_params[1] = 0.5f;
+    pd.set(10, activation_params);
+    weights[0].create(4 * 2);
+    for (int i = 0; i < 4; i++)
+    {
+        weights[0][i * 2] = -3.f;
+        weights[0][i * 2 + 1] = 1.f / 256;
+    }
+
+    return test_layer("Deconvolution", pd, weights, a, 0.00001f, TEST_LAYER_DISABLE_GPU_TESTING);
 }
 
 int main()
@@ -604,5 +707,6 @@ int main()
            || test_deconvolution_load_param_text()
 #endif // NCNN_VALIDATION
            || test_deconvolution_activation_boundaries()
-           || test_deconvolution_stride_packing_boundary();
+           || test_deconvolution_stride_packing_boundary()
+           || test_deconvolution_bf16s_overlap();
 }
