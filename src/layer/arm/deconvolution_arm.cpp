@@ -1242,9 +1242,11 @@ int Deconvolution_arm::create_pipeline_bf16s(const Option& opt)
     }
     else
     {
-        int ret = deconvolution_transform_kernel_bf16s(weight_data, weight_data_tm, num_input, num_output, kernel_w, kernel_h, elempack, out_elempack);
-        if (ret != 0)
-            return ret;
+        weight_data_tm.create(maxk, num_input / elempack, num_output / out_elempack, (size_t)2u * elempack * out_elempack, elempack * out_elempack);
+        if (weight_data_tm.empty())
+            return -100;
+
+        deconvolution_transform_kernel_bf16s(weight_data, weight_data_tm, num_input, num_output, kernel_w, kernel_h, elempack, out_elempack);
     }
 
     if (opt.lightmode)

@@ -52,27 +52,41 @@ static int test_deconvolutiondepthwise_oom(int w, int h, int c, int outch, int k
 static int test_deconvolutiondepthwise_0()
 {
 #if NCNN_BF16
-    // dynamic bf16 weights and bias are converted to fp32 before packing
+    // channels, group, packing
+    const int cases[][3] = {
+        {8, 2, 0},
+        {8, 8, 0},
+        {4, 4, 1},
+        {8, 8, 1}
+    };
+
     ncnn::ParamDict pd;
     pd.set(28, 1);
     pd.set(5, 1);
-    pd.set(7, 2);
-
-    std::vector<ncnn::Mat> a(3);
-    a[0] = RandomMat(5, 3, 8);
-    a[1] = RandomMat(1, 1, 4, 8);
-    a[2] = RandomMat(8);
 
     ncnn::Option opt;
-    opt.use_packing_layout = false;
     opt.use_fp16_packed = false;
     opt.use_fp16_storage = false;
     opt.use_fp16_arithmetic = false;
     opt.use_bf16_storage = true;
-    int ret = test_layer_oom_opt("DeconvolutionDepthWise", pd, std::vector<ncnn::Mat>(), opt, a);
-    if (ret != 233 && ret != 0)
-        return ret;
-#endif
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+    {
+        const int channels = cases[i][0];
+        const int group = cases[i][1];
+        pd.set(7, group);
+        opt.use_packing_layout = cases[i][2];
+
+        std::vector<ncnn::Mat> a(3);
+        a[0] = RandomMat(5, 3, channels);
+        a[1] = RandomMat(1, 1, channels / group, channels);
+        a[2] = RandomMat(channels);
+
+        int ret = test_layer_oom_opt("DeconvolutionDepthWise", pd, std::vector<ncnn::Mat>(), opt, a);
+        if (ret != 233 && ret != 0)
+            return ret;
+    }
+#endif // NCNN_BF16
 
     return 0
            || test_deconvolutiondepthwise_oom(9, 7, 8, 8, 3, 1, 1, 1, 1, 8, 0, 0, 0, 0)

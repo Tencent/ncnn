@@ -656,9 +656,9 @@ int Deconvolution_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector
 
     op->load_model(ncnn::ModelBinFromMatArray(weights));
 
-    int ret = op->create_pipeline(opt);
-    if (ret == 0)
-        ret = op->forward(bottom_blob, top_blob, opt);
+    op->create_pipeline(opt);
+
+    int ret = op->forward(bottom_blob, top_blob, opt);
 
     op->destroy_pipeline(opt);
 

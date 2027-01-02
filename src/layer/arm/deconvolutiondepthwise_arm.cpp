@@ -76,6 +76,9 @@ int DeconvolutionDepthWise_arm::create_pipeline(const Option& opt)
 #endif // __ARM_FEATURE_SVE
 
         Mat weight_data_transposed(weight_data.w);
+        if (weight_data_transposed.empty())
+            return -100;
+
         {
             float* pt = weight_data_transposed;
             const float* p = weight_data;
@@ -101,6 +104,8 @@ int DeconvolutionDepthWise_arm::create_pipeline(const Option& opt)
                 Mat weight_data_r2 = weight_data_transposed.reshape(maxk, group);
                 Mat weight_data_r2_packed;
                 convert_packing(weight_data_r2, weight_data_r2_packed, 4, opt);
+                if (weight_data_r2_packed.empty())
+                    return -100;
 
                 ncnn::cast_float32_to_bfloat16(weight_data_r2_packed, weight_data_tm, opt);
             }
@@ -110,6 +115,8 @@ int DeconvolutionDepthWise_arm::create_pipeline(const Option& opt)
             {
                 ncnn::cast_float32_to_bfloat16(weight_data_transposed, weight_data_tm, opt);
             }
+            if (weight_data_tm.empty())
+                return -100;
 
             if (opt.lightmode)
                 weight_data.release();
