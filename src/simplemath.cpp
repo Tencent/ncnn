@@ -608,7 +608,28 @@ float erff(float x)
 
 float erfcf(float x)
 {
-    return 1.0 - erf(x);
+    // 1 - erf(x) cancels for large x, so use the tail formula of erfc_ps there:
+    // erfc(t) = u * exp(P(2u - 1) - t * t) with u = 1 / (1 + t / 2), fitted for t in [0.93, 10]
+    const float t = fabsf(x);
+    if (t <= 0.927734375f)
+        return 1.0 - erf(x);
+
+    const float u = 1.0f / fmaf(t, 0.5f, 1.0f);
+    const float w = u + u - 1.0f;
+
+    float r = -1.329897554e-3f;
+    r = fmaf(r, w, 2.031952841e-3f);
+    r = fmaf(r, w, 8.607319556e-3f);
+    r = fmaf(r, w, -9.937671944e-3f);
+    r = fmaf(r, w, -4.687999934e-2f);
+    r = fmaf(r, w, 4.734689742e-2f);
+    r = fmaf(r, w, 6.726428866e-1f);
+    r = fmaf(r, w, -6.717941165e-1f);
+    r = fmaf(-t, t, r);
+    r = u * expf(r);
+
+    // erfc(x) = 2 - erfc(-x) for x < 0
+    return x < 0.0f ? 2.0f - r : r;
 }
 
 /*
