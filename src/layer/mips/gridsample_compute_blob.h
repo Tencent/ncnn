@@ -76,6 +76,23 @@ static v4f32 gridsample_floor_msa(v4f32 _v)
     return __msa_ffint_s_w(__msa_addv_w(_vi, _mask));
 }
 
+static v4f32 gridsample_nearest_even_msa(v4f32 _v)
+{
+    v4f32 _f = gridsample_floor_msa(_v);
+    v4f32 _d = __msa_fsub_w(_v, _f);
+    v4i32 _fi = __msa_ftrunc_s_w(_f);
+
+    v4i32 _gt = __msa_fclt_w(__msa_fill_w_f32(0.5f), _d);
+    v4i32 _eq = __msa_fceq_w(_d, __msa_fill_w_f32(0.5f));
+    v4i32 _odd = (v4i32)__msa_and_v((v16u8)_fi, (v16u8)__msa_fill_w(1));
+    v4i32 _tie_inc = (v4i32)__msa_and_v((v16u8)_eq, (v16u8)_odd);
+    v4i32 _gt_inc = (v4i32)__msa_and_v((v16u8)_gt, (v16u8)__msa_fill_w(1));
+    v4i32 _inc = (v4i32)__msa_or_v((v16u8)_gt_inc, (v16u8)_tie_inc);
+    v4i32 _ri = __msa_addv_w(_fi, _inc);
+
+    return __msa_ffint_s_w(_ri);
+}
+
 static v4f32 grid_sample_unormalize_msa(int w, v4f32 _coordx, int align_corner)
 {
     v4f32 _one = __msa_fill_w_f32(1.f);
@@ -192,8 +209,8 @@ static void gridsample_store_2d_bilinear_msa(float* offset_value_ptr, v4f32 _sam
 
 static void gridsample_store_2d_nearest_msa(int* offset_ptr, v4f32 _sample_x, v4f32 _sample_y, int w, int h, int elempack)
 {
-    v4f32 _x0f = gridsample_floor_msa(__msa_fadd_w(_sample_x, __msa_fill_w_f32(0.5f)));
-    v4f32 _y0f = gridsample_floor_msa(__msa_fadd_w(_sample_y, __msa_fill_w_f32(0.5f)));
+    v4f32 _x0f = gridsample_nearest_even_msa(_sample_x);
+    v4f32 _y0f = gridsample_nearest_even_msa(_sample_y);
 
     v4i32 _x0_in_range = gridsample_in_range_msa(_x0f, w);
     v4i32 _y0_in_range = gridsample_in_range_msa(_y0f, h);
@@ -296,9 +313,9 @@ static void gridsample_store_3d_bilinear_msa(float* offset_value_ptr, v4f32 _sam
 
 static void gridsample_store_3d_nearest_msa(int* offset_ptr, v4f32 _sample_x, v4f32 _sample_y, v4f32 _sample_z, int w, int h, int d, int elempack)
 {
-    v4f32 _x0f = gridsample_floor_msa(__msa_fadd_w(_sample_x, __msa_fill_w_f32(0.5f)));
-    v4f32 _y0f = gridsample_floor_msa(__msa_fadd_w(_sample_y, __msa_fill_w_f32(0.5f)));
-    v4f32 _z0f = gridsample_floor_msa(__msa_fadd_w(_sample_z, __msa_fill_w_f32(0.5f)));
+    v4f32 _x0f = gridsample_nearest_even_msa(_sample_x);
+    v4f32 _y0f = gridsample_nearest_even_msa(_sample_y);
+    v4f32 _z0f = gridsample_nearest_even_msa(_sample_z);
 
     v4i32 _x0_in_range = gridsample_in_range_msa(_x0f, w);
     v4i32 _y0_in_range = gridsample_in_range_msa(_y0f, h);
