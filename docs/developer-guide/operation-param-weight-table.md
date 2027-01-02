@@ -132,6 +132,7 @@
 ||2|expand_c|0|
 ||3|axes|[ ]|
 |Flatten|||
+|GatedDeltaRule|0|qk_l2norm|0|
 |Gemm|0|alpha|1.f|A_data B_data C_data A_data_int8_scales B_data_int8_scales/B_data_quantize_scales/B_data_descales B_data_input_scales B_data_rel_scales B_data_codebook|
 ||1|beta|1.f|
 ||2|transA|0|

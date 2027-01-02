@@ -52,6 +52,7 @@
 #include "layer/expanddims.h"
 #include "layer/flatten.h"
 #include "layer/fold.h"
+#include "layer/gateddeltarule.h"
 #include "layer/gelu.h"
 #include "layer/gemm.h"
 #include "layer/glu.h"
@@ -2013,6 +2014,13 @@ int ModelWriter::save(const char* parampath, const char* binpath)
             {
                 if (op->output_h != op->output_w) fprintf(pp, " 21=%d", op->output_h);
             }
+        }
+        else if (layer->type == "GatedDeltaRule")
+        {
+            ncnn::GatedDeltaRule* op = (ncnn::GatedDeltaRule*)layer;
+            ncnn::GatedDeltaRule* op_default = (ncnn::GatedDeltaRule*)layer_default;
+
+            fprintf_param_value(" 0=%d", qk_l2norm)
         }
         else if (layer->type == "GELU")
         {

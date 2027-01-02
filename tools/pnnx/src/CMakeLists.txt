@@ -445,6 +445,7 @@ set(pnnx_pass_ncnn_SRCS
     pass_ncnn/eliminate_output.cpp
     pass_ncnn/expand_expression.cpp
     pass_ncnn/fuse_convert_shufflechannel_slice.cpp
+    pass_ncnn/fuse_convert_gated_delta_rule.cpp
     pass_ncnn/fuse_convert_rotaryembed.cpp
     pass_ncnn/fuse_convert_swiglu.cpp
     pass_ncnn/fuse_spectrogram.cpp
