@@ -285,7 +285,7 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
 
     const int subgroup_size = vkdev->info.subgroup_size();
     const uint32_t required_subgroup_ops = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
-    use_subgroup_ops = opt.use_subgroup_ops && ((support_subgroup_ops & required_subgroup_ops) == required_subgroup_ops);
+    use_subgroup_ops = opt.use_subgroup_ops && !opt.use_shader_local_memory && ((support_subgroup_ops & required_subgroup_ops) == required_subgroup_ops);
     if (subgroup_size < 4 || subgroup_size > 128)
     {
         // sanitize wired subgroup_size
@@ -997,96 +997,9 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
                 pipeline_gemm_pack4->create(LayerShaderType::gemm_cm, opt_cm, specializations);
         }
     }
-    else if (opt.use_shader_local_memory)
-    {
-        std::vector<vk_specialization_type> specializations(15);
-        specializations[0].f = alpha;
-        specializations[1].f = beta;
-        specializations[2].i = transA;
-        specializations[3].i = transB;
-        specializations[4].i = constantA;
-        specializations[5].i = constantB;
-        specializations[6].i = constantC;
-        specializations[7].i = constantM;
-        specializations[8].i = constantN;
-        specializations[9].i = constantK;
-        specializations[10].i = constant_broadcast_type_C;
-        specializations[11].i = output_N1M;
-        specializations[12].i = output_elempack;
-        specializations[13].i = output_elemtype;
-        specializations[14].i = output_transpose;
-
-        pipeline_gemm = new Pipeline(vkdev);
-        pipeline_gemm->set_local_size_xyz(8, 8, 1);
-        pipeline_gemm->create(LayerShaderType::gemm, opt, specializations);
-    }
-    else if (use_subgroup_ops)
-    {
-        if (subgroup_size == 128)
-        {
-            UNROLL_SG_M = 16;
-            UNROLL_SG_N = 8;
-            UNROLL_SG_K = 8;
-        }
-        if (subgroup_size == 64)
-        {
-            UNROLL_SG_M = 8;
-            UNROLL_SG_N = 8;
-            UNROLL_SG_K = 8;
-        }
-        if (subgroup_size == 32)
-        {
-            UNROLL_SG_M = 8;
-            UNROLL_SG_N = 4;
-            UNROLL_SG_K = 4;
-        }
-        if (subgroup_size == 16)
-        {
-            UNROLL_SG_M = 4;
-            UNROLL_SG_N = 4;
-            UNROLL_SG_K = 4;
-        }
-        if (subgroup_size == 8)
-        {
-            UNROLL_SG_M = 4;
-            UNROLL_SG_N = 2;
-            UNROLL_SG_K = 2;
-        }
-        if (subgroup_size == 4)
-        {
-            UNROLL_SG_M = 2;
-            UNROLL_SG_N = 2;
-            UNROLL_SG_K = 2;
-        }
-
-        std::vector<vk_specialization_type> specializations(18);
-        specializations[0].f = alpha;
-        specializations[1].f = beta;
-        specializations[2].i = transA;
-        specializations[3].i = transB;
-        specializations[4].i = constantA;
-        specializations[5].i = constantB;
-        specializations[6].i = constantC;
-        specializations[7].u32 = constantM;
-        specializations[8].u32 = constantN;
-        specializations[9].u32 = constantK;
-        specializations[10].i = constant_broadcast_type_C;
-        specializations[11].i = output_N1M;
-        specializations[12].i = output_elempack;
-        specializations[13].i = output_elemtype;
-        specializations[14].i = output_transpose;
-        specializations[15].u32 = UNROLL_SG_M;
-        specializations[16].u32 = UNROLL_SG_N;
-        specializations[17].u32 = UNROLL_SG_K;
-
-        pipeline_gemm = new Pipeline(vkdev);
-        pipeline_gemm->set_subgroup_size(subgroup_size);
-        pipeline_gemm->set_local_size_xyz(subgroup_size, 1, 1);
-        pipeline_gemm->create(LayerShaderType::gemm_sg, opt, specializations);
-    }
     else
     {
-        std::vector<vk_specialization_type> specializations(15);
+        std::vector<vk_specialization_type> specializations(use_subgroup_ops ? 18 : 15);
         specializations[0].f = alpha;
         specializations[1].f = beta;
         specializations[2].i = transA;
@@ -1103,11 +1016,69 @@ int Gemm_vulkan::create_pipeline(const Option& opt)
         specializations[13].i = output_elemtype;
         specializations[14].i = output_transpose;
 
-        Mat local_size_xyz;
+        if (use_subgroup_ops)
+        {
+            if (subgroup_size == 128)
+            {
+                UNROLL_SG_M = 16;
+                UNROLL_SG_N = 8;
+                UNROLL_SG_K = 8;
+            }
+            if (subgroup_size == 64)
+            {
+                UNROLL_SG_M = 8;
+                UNROLL_SG_N = 8;
+                UNROLL_SG_K = 8;
+            }
+            if (subgroup_size == 32)
+            {
+                UNROLL_SG_M = 8;
+                UNROLL_SG_N = 4;
+                UNROLL_SG_K = 4;
+            }
+            if (subgroup_size == 16)
+            {
+                UNROLL_SG_M = 4;
+                UNROLL_SG_N = 4;
+                UNROLL_SG_K = 4;
+            }
+            if (subgroup_size == 8)
+            {
+                UNROLL_SG_M = 4;
+                UNROLL_SG_N = 2;
+                UNROLL_SG_K = 2;
+            }
+            if (subgroup_size == 4)
+            {
+                UNROLL_SG_M = 2;
+                UNROLL_SG_N = 2;
+                UNROLL_SG_K = 2;
+            }
 
-        pipeline_gemm = new Pipeline(vkdev);
-        pipeline_gemm->set_optimal_local_size_xyz(local_size_xyz);
-        pipeline_gemm->create(LayerShaderType::gemm, opt, specializations);
+            specializations[15].u32 = UNROLL_SG_M;
+            specializations[16].u32 = UNROLL_SG_N;
+            specializations[17].u32 = UNROLL_SG_K;
+
+            pipeline_gemm = new Pipeline(vkdev);
+            pipeline_gemm->set_subgroup_size(subgroup_size);
+            pipeline_gemm->set_local_size_xyz(subgroup_size, 1, 1);
+            if (pipeline_gemm->create(LayerShaderType::gemm_sg, opt, specializations) != 0)
+            {
+                delete pipeline_gemm;
+                pipeline_gemm = 0;
+                use_subgroup_ops = false;
+                specializations.resize(15);
+            }
+        }
+
+        if (!use_subgroup_ops)
+        {
+            pipeline_gemm = new Pipeline(vkdev);
+            pipeline_gemm->set_local_size_xyz(8, 8, 1);
+            int ret = pipeline_gemm->create(LayerShaderType::gemm, opt, specializations);
+            if (ret != 0)
+                return ret;
+        }
     }
 
     if (opt.lightmode)
@@ -1536,15 +1507,7 @@ int Gemm_vulkan::forward(const std::vector<VkMat>& bottom_blobs, std::vector<VkM
         constants[11].i = A_elempack;
         constants[12].i = B_elempack;
 
-        if (opt.use_shader_local_memory)
-        {
-            VkMat dispatcher;
-            dispatcher.w = (N + 3) / 4;
-            dispatcher.h = (M + 3) / 4;
-            dispatcher.c = 1;
-            cmd.record_pipeline(pipeline_gemm, bindings, constants, dispatcher);
-        }
-        else if (use_subgroup_ops)
+        if (use_subgroup_ops)
         {
             bindings.resize(7);
             bindings[5] = A;
