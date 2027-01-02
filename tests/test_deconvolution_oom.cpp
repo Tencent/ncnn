@@ -50,6 +50,27 @@ static int test_deconvolution_oom(int w, int h, int c, int outch, int kernel, in
 
 static int test_deconvolution_0()
 {
+#if NCNN_BF16 && (__arm__ || __aarch64__ || defined(_M_ARM) || defined(_M_ARM64))
+    // dynamic bf16 weights and bias are converted to fp32 before packing
+    ncnn::ParamDict pd;
+    pd.set(28, 1);
+    pd.set(5, 1);
+
+    std::vector<ncnn::Mat> a(3);
+    a[0] = RandomMat(5, 3, 8);
+    a[1] = RandomMat(1, 1, 8, 8);
+    a[2] = RandomMat(8);
+
+    ncnn::Option opt;
+    opt.use_packing_layout = false;
+    opt.use_fp16_packed = false;
+    opt.use_fp16_storage = false;
+    opt.use_fp16_arithmetic = false;
+    opt.use_bf16_storage = true;
+    if (test_layer_oom_opt("Deconvolution", pd, std::vector<ncnn::Mat>(), opt, a) != 0)
+        return -1;
+#endif
+
     return 0
            || test_deconvolution_oom(9, 7, 8, 8, 3, 1, 1, 1, 1, 0, 0, 0, 0)
            || test_deconvolution_oom(9, 7, 16, 16, 3, 1, 1, 1, 1, 0, 0, 0, 0);

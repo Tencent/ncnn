@@ -497,6 +497,8 @@ int DeconvolutionDepthWise_arm::forward(const std::vector<Mat>& bottom_blobs, st
     {
         Mat weight_data_flattened_fp32;
         cast_bfloat16_to_float32(weight_data_flattened, weight_data_flattened_fp32, opt);
+        if (weight_data_flattened_fp32.empty())
+            return -100;
         weight_data_flattened = weight_data_flattened_fp32;
     }
 #endif // NCNN_BF16
@@ -556,6 +558,8 @@ int DeconvolutionDepthWise_arm::forward(const std::vector<Mat>& bottom_blobs, st
         {
             Mat bias_data_flattened_fp32;
             cast_bfloat16_to_float32(bias_data_flattened, bias_data_flattened_fp32, opt);
+            if (bias_data_flattened_fp32.empty())
+                return -100;
             bias_data_flattened = bias_data_flattened_fp32;
         }
 #endif // NCNN_BF16
