@@ -24,7 +24,7 @@ def Model(x: FLOAT["N",12,"H","W"], y: FLOAT["N",3,"W2"], z: FLOAT["N","C","H2",
         # op.DepthToSpace(x, blocksize=2),
         op.DepthToSpace(x, blocksize=2, mode='CRD'),
 
-        # op.SpaceToDepth(x, blocksize=2),
+        op.SpaceToDepth(x, blocksize=2),
 
         op.Flatten(x),
         op.Flatten(x, axis=-2),
