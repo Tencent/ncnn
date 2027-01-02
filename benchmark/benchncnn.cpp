@@ -263,6 +263,11 @@ int main(int argc, char** argv)
     if (argc >= 2)
     {
         loop_count = atoi(argv[1]);
+        if (loop_count <= 0)
+        {
+            fprintf(stderr, "loop_count must be positive\n");
+            return -1;
+        }
     }
     if (argc >= 3)
     {
