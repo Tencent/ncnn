@@ -56,9 +56,6 @@ int DeconvolutionDepthWise_loongarch::create_pipeline(const Option& opt)
 #endif
 
         Mat weight_data_transposed(weight_data.w);
-        if (weight_data_transposed.empty())
-            return -100;
-
         {
             float* pt = weight_data_transposed;
             const float* p = weight_data;
@@ -85,8 +82,6 @@ int DeconvolutionDepthWise_loongarch::create_pipeline(const Option& opt)
                 Mat weight_data_r2 = weight_data_transposed.reshape(maxk, group);
                 Mat weight_data_r2_packed;
                 convert_packing(weight_data_r2, weight_data_r2_packed, 8, opt);
-                if (weight_data_r2_packed.empty())
-                    return -100;
 
                 ncnn::cast_float32_to_bfloat16(weight_data_r2_packed, weight_data_tm, opt);
             }
@@ -97,8 +92,6 @@ int DeconvolutionDepthWise_loongarch::create_pipeline(const Option& opt)
                 Mat weight_data_r2 = weight_data_transposed.reshape(maxk, group);
                 Mat weight_data_r2_packed;
                 convert_packing(weight_data_r2, weight_data_r2_packed, 4, opt);
-                if (weight_data_r2_packed.empty())
-                    return -100;
 
                 ncnn::cast_float32_to_bfloat16(weight_data_r2_packed, weight_data_tm, opt);
             }
@@ -108,8 +101,6 @@ int DeconvolutionDepthWise_loongarch::create_pipeline(const Option& opt)
             {
                 ncnn::cast_float32_to_bfloat16(weight_data_transposed, weight_data_tm, opt);
             }
-            if (weight_data_tm.empty())
-                return -100;
 
             if (opt.lightmode)
                 weight_data.release();
@@ -578,8 +569,6 @@ int DeconvolutionDepthWise_loongarch::forward(const std::vector<Mat>& bottom_blo
     {
         Mat weight_data_flattened_fp32;
         cast_bfloat16_to_float32(weight_data_flattened, weight_data_flattened_fp32, opt);
-        if (weight_data_flattened_fp32.empty())
-            return -100;
         weight_data_flattened = weight_data_flattened_fp32;
     }
 #endif
@@ -631,8 +620,6 @@ int DeconvolutionDepthWise_loongarch::forward(const std::vector<Mat>& bottom_blo
         {
             Mat bias_data_flattened_fp32;
             cast_bfloat16_to_float32(bias_data_flattened, bias_data_flattened_fp32, opt);
-            if (bias_data_flattened_fp32.empty())
-                return -100;
             bias_data_flattened = bias_data_flattened_fp32;
         }
 #endif
@@ -675,15 +662,15 @@ int DeconvolutionDepthWise_loongarch::forward(const std::vector<Mat>& bottom_blo
 
     op->load_model(ncnn::ModelBinFromMatArray(weights));
 
-    int ret = op->create_pipeline(opt);
-    if (ret == 0)
-        ret = op->forward(bottom_blob, top_blob, opt);
+    op->create_pipeline(opt);
+
+    op->forward(bottom_blob, top_blob, opt);
 
     op->destroy_pipeline(opt);
 
     delete op;
 
-    return ret;
+    return 0;
 }
 
 #if NCNN_BF16

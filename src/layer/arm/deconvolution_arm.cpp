@@ -801,8 +801,6 @@ int Deconvolution_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector
     {
         Mat weight_data_flattened_fp32;
         cast_bfloat16_to_float32(weight_data_flattened, weight_data_flattened_fp32, opt);
-        if (weight_data_flattened_fp32.empty())
-            return -100;
         weight_data_flattened = weight_data_flattened_fp32;
     }
 #endif // NCNN_BF16
@@ -862,8 +860,6 @@ int Deconvolution_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector
         {
             Mat bias_data_flattened_fp32;
             cast_bfloat16_to_float32(bias_data_flattened, bias_data_flattened_fp32, opt);
-            if (bias_data_flattened_fp32.empty())
-                return -100;
             bias_data_flattened = bias_data_flattened_fp32;
         }
 #endif // NCNN_BF16
@@ -905,15 +901,15 @@ int Deconvolution_arm::forward(const std::vector<Mat>& bottom_blobs, std::vector
 
     op->load_model(ncnn::ModelBinFromMatArray(weights));
 
-    int ret = op->create_pipeline(opt);
-    if (ret == 0)
-        ret = op->forward(bottom_blob, top_blob, opt);
+    op->create_pipeline(opt);
+
+    op->forward(bottom_blob, top_blob, opt);
 
     op->destroy_pipeline(opt);
 
     delete op;
 
-    return ret;
+    return 0;
 }
 
 #if NCNN_ARM82
