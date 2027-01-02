@@ -412,31 +412,35 @@ static int test_squeezenet_batch(const ncnn::Option& opt, float epsilon = 0.001)
 
     const int B = 3;
 
-    // use a smaller input for the single and batch output comparison
+    // use the logo, stripes and a checkerboard to distinguish batch outputs
     ncnn::Mat in = generate_ncnn_logo(ncnn::Mat::PIXEL_BGR, 67, 67);
-    const float mean_vals[3] = {104.f, 117.f, 123.f};
-    in.substract_mean_normalize(mean_vals, 0);
-
     std::vector<ncnn::Mat> inputs(B);
-    for (int b = 0; b < B; b++)
+    inputs[0] = in;
+    inputs[1].create_like(in);
+    inputs[2].create_like(in);
+    if (inputs[1].empty() || inputs[2].empty())
     {
-        inputs[b] = in.clone();
-        if (inputs[b].empty())
-        {
-            fprintf(stderr, "test_squeezenet_batch input clone failed\n");
-            return -1;
-        }
+        fprintf(stderr, "test_squeezenet_batch input create failed\n");
+        return -1;
+    }
 
-        const float bias = b * 0.25f;
-        for (int q = 0; q < inputs[b].c; q++)
+    for (int q = 0; q < in.c; q++)
+    {
+        float* stripes = inputs[1].channel(q);
+        float* checkerboard = inputs[2].channel(q);
+        for (int y = 0; y < in.h; y++)
         {
-            float* ptr = inputs[b].channel(q);
-            for (int i = 0; i < inputs[b].w * inputs[b].h; i++)
+            for (int x = 0; x < in.w; x++)
             {
-                ptr[i] += bias;
+                *stripes++ = (x / 4 % 2) * 255.f;
+                *checkerboard++ = ((x / 4 + y / 4) % 2) * 255.f;
             }
         }
     }
+
+    const float mean_vals[3] = {104.f, 117.f, 123.f};
+    for (int b = 0; b < B; b++)
+        inputs[b].substract_mean_normalize(mean_vals, 0);
 
     // single inference for reference
     std::vector<ncnn::Mat> ref_outs(B);
