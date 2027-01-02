@@ -3,6 +3,8 @@
 
 #include "memorydata.h"
 
+#include <limits.h>
+
 namespace ncnn {
 
 MemoryData::MemoryData()
@@ -18,6 +20,24 @@ int MemoryData::load_param(const ParamDict& pd)
     d = pd.get(11, 0);
     c = pd.get(2, 0);
     load_type = pd.get(21, 1);
+
+#if NCNN_VALIDATION
+    if (w < 0 || h < 0 || d < 0 || c < 0)
+        return -1;
+
+    // ModelBin::load() computes the element count with 32-bit int arithmetic.
+    // Zero means the dimension is unset, so ignore it and check the remaining product for overflow.
+    long long total_size = 1;
+    const int dims[4] = {w, h, d, c};
+    for (int i = 0; i < 4; i++)
+    {
+        if (dims[i] == 0)
+            continue;
+        if (total_size > INT_MAX / dims[i])
+            return -1;
+        total_size *= dims[i];
+    }
+#endif // NCNN_VALIDATION
 
     return 0;
 }
