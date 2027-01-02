@@ -1,81 +1,330 @@
 // Copyright 2027 Tencent
 // SPDX-License-Identifier: BSD-3-Clause
 
-static void deconvolution_transform_kernel_sgemm_bf16s(const Mat& kernel, Mat& kernel_tm, const Mat& bias_data, Mat& bias_data_tm, int num_input, int num_output, int maxk, int out_elempack)
+static void deconvolution_bf16s(const Mat& bottom_blob, Mat& top_blob_bordered, const Mat& weight_data_tm, const Mat& bias_data, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int num_output, int bias_term, int activation_type, const Mat& activation_params, const Option& opt)
 {
-    // maxk-inch-outch to pa-maxk-outch/pa-inch
-#if __ARM_NEON
-    if (out_elempack == 4)
-    {
-        for (int p = 0; p < num_input; p++)
-        {
-            float* g00 = kernel_tm.row(p);
-            for (int q = 0; q < num_output; q += 4)
-            {
-                const float* k0 = (const float*)kernel + (q * num_input + p) * maxk;
-                const float* k1 = k0 + num_input * maxk;
-                const float* k2 = k1 + num_input * maxk;
-                const float* k3 = k2 + num_input * maxk;
+    const int w = bottom_blob.w;
+    const int h = bottom_blob.h;
+    const int channels = bottom_blob.c;
+    const int elempack = bottom_blob.elempack;
+    const int outw = top_blob_bordered.w;
+    const int outh = top_blob_bordered.h;
+    const int out_elempack = top_blob_bordered.elempack;
+    const int kernel_extent_w = dilation_w * (kernel_w - 1) + 1;
+    const int kernel_extent_h = dilation_h * (kernel_h - 1) + 1;
+    const int maxk = kernel_w * kernel_h;
 
-                int k = 0;
-                for (; k + 3 < maxk; k += 4)
+#if __ARM_NEON
+    if (elempack == 4 && out_elempack == 4)
+    {
+        {
+            // num_output
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int p = 0; p < num_output / out_elempack; p++)
+            {
+                unsigned short* outptr = top_blob_bordered.channel(p);
+
+                for (int i = 0; i < outh; i++)
                 {
-                    float32x4x4_t _w;
-                    _w.val[0] = vld1q_f32(k0);
-                    _w.val[1] = vld1q_f32(k1);
-                    _w.val[2] = vld1q_f32(k2);
-                    _w.val[3] = vld1q_f32(k3);
-                    vst4q_f32(g00, _w);
-                    k0 += 4;
-                    k1 += 4;
-                    k2 += 4;
-                    k3 += 4;
-                    g00 += 16;
-                }
-                for (; k < maxk; k++)
-                {
-                    g00[0] = *k0++;
-                    g00[1] = *k1++;
-                    g00[2] = *k2++;
-                    g00[3] = *k3++;
-                    g00 += 4;
+                    for (int j = 0; j < outw; j++)
+                    {
+                        float32x4_t _sum = vdupq_n_f32(0.f);
+
+                        if (bias_term)
+                        {
+                            _sum = vld1q_f32(((const float*)bias_data) + p * 4);
+                        }
+
+                        const unsigned short* kptr = weight_data_tm.channel(p);
+
+                        // channels
+                        for (int q = 0; q < channels; q++)
+                        {
+                            const Mat m = bottom_blob.channel(q);
+
+                            for (int y = 0; y < kernel_h; y++)
+                            {
+                                int sys = (i + y * dilation_h - (kernel_extent_h - 1));
+                                if (sys < 0 || sys % stride_h != 0)
+                                    continue;
+
+                                int sy = sys / stride_h;
+                                if (sy >= h)
+                                    continue;
+
+                                for (int x = 0; x < kernel_w; x++)
+                                {
+                                    int sxs = (j + x * dilation_w - (kernel_extent_w - 1));
+                                    if (sxs < 0 || sxs % stride_w != 0)
+                                        continue;
+
+                                    int sx = sxs / stride_w;
+                                    if (sx >= w)
+                                        continue;
+
+                                    const unsigned short* sptr = m.row<const unsigned short>(sy) + sx * 4;
+
+                                    float32x4_t _val = bfloat2float(vld1_u16(sptr));
+
+                                    int k = y * kernel_w + x;
+
+                                    float32x4_t _w0 = bfloat2float(vld1_u16(kptr + k * 16));
+                                    float32x4_t _w1 = bfloat2float(vld1_u16(kptr + k * 16 + 4));
+                                    float32x4_t _w2 = bfloat2float(vld1_u16(kptr + k * 16 + 8));
+                                    float32x4_t _w3 = bfloat2float(vld1_u16(kptr + k * 16 + 12));
+
+#if __aarch64__
+                                    _sum = vmlaq_laneq_f32(_sum, _w0, _val, 0);
+                                    _sum = vmlaq_laneq_f32(_sum, _w1, _val, 1);
+                                    _sum = vmlaq_laneq_f32(_sum, _w2, _val, 2);
+                                    _sum = vmlaq_laneq_f32(_sum, _w3, _val, 3);
+#else
+                                    _sum = vmlaq_lane_f32(_sum, _w0, vget_low_f32(_val), 0);
+                                    _sum = vmlaq_lane_f32(_sum, _w1, vget_low_f32(_val), 1);
+                                    _sum = vmlaq_lane_f32(_sum, _w2, vget_high_f32(_val), 0);
+                                    _sum = vmlaq_lane_f32(_sum, _w3, vget_high_f32(_val), 1);
+#endif
+                                }
+                            }
+
+                            kptr += maxk * 16;
+                        }
+
+                        _sum = activation_ps(_sum, activation_type, activation_params);
+
+                        vst1_u16(outptr + j * 4, float2bfloat(_sum));
+                    }
+
+                    outptr += outw * 4;
                 }
             }
         }
+    }
 
-        if (!bias_data_tm.empty())
+    if (elempack == 1 && out_elempack == 4)
+    {
         {
-            float* ptr = bias_data_tm;
-            for (int q = 0; q < num_output; q += 4)
+            // num_output
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int p = 0; p < num_output / out_elempack; p++)
             {
-                float32x4_t _bias = vld1q_f32((const float*)bias_data + q);
-                for (int k = 0; k < maxk; k++)
+                unsigned short* outptr = top_blob_bordered.channel(p);
+
+                for (int i = 0; i < outh; i++)
                 {
-                    vst1q_f32(ptr, _bias);
-                    ptr += 4;
+                    for (int j = 0; j < outw; j++)
+                    {
+                        float32x4_t _sum = vdupq_n_f32(0.f);
+
+                        if (bias_term)
+                        {
+                            _sum = vld1q_f32(((const float*)bias_data) + p * 4);
+                        }
+
+                        const unsigned short* kptr = weight_data_tm.channel(p);
+
+                        // channels
+                        for (int q = 0; q < channels; q++)
+                        {
+                            const Mat m = bottom_blob.channel(q);
+
+                            for (int y = 0; y < kernel_h; y++)
+                            {
+                                int sys = (i + y * dilation_h - (kernel_extent_h - 1));
+                                if (sys < 0 || sys % stride_h != 0)
+                                    continue;
+
+                                int sy = sys / stride_h;
+                                if (sy >= h)
+                                    continue;
+
+                                const unsigned short* sptr = m.row<const unsigned short>(sy);
+
+                                for (int x = 0; x < kernel_w; x++)
+                                {
+                                    int sxs = (j + x * dilation_w - (kernel_extent_w - 1));
+                                    if (sxs < 0 || sxs % stride_w != 0)
+                                        continue;
+
+                                    int sx = sxs / stride_w;
+                                    if (sx >= w)
+                                        continue;
+
+                                    float32x4_t _val = vdupq_n_f32(bfloat16_to_float32(sptr[sx]));
+
+                                    int k = y * kernel_w + x;
+
+                                    float32x4_t _w = bfloat2float(vld1_u16(kptr + k * 4));
+
+                                    _sum = vmlaq_f32(_sum, _val, _w);
+                                }
+                            }
+
+                            kptr += maxk * 4;
+                        }
+
+                        _sum = activation_ps(_sum, activation_type, activation_params);
+
+                        vst1_u16(outptr + j * 4, float2bfloat(_sum));
+                    }
+
+                    outptr += outw * 4;
+                }
+            }
+        }
+    }
+
+    if (elempack == 4 && out_elempack == 1)
+    {
+        {
+            // num_output
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int p = 0; p < num_output / out_elempack; p++)
+            {
+                unsigned short* outptr = top_blob_bordered.channel(p);
+
+                for (int i = 0; i < outh; i++)
+                {
+                    for (int j = 0; j < outw; j++)
+                    {
+                        float sum = 0.f;
+
+                        if (bias_term)
+                        {
+                            sum = bias_data[p];
+                        }
+
+                        const unsigned short* kptr = weight_data_tm.channel(p);
+
+                        // channels
+                        for (int q = 0; q < channels; q++)
+                        {
+                            const Mat m = bottom_blob.channel(q);
+
+                            for (int y = 0; y < kernel_h; y++)
+                            {
+                                int sys = (i + y * dilation_h - (kernel_extent_h - 1));
+                                if (sys < 0 || sys % stride_h != 0)
+                                    continue;
+
+                                int sy = sys / stride_h;
+                                if (sy >= h)
+                                    continue;
+
+                                for (int x = 0; x < kernel_w; x++)
+                                {
+                                    int sxs = (j + x * dilation_w - (kernel_extent_w - 1));
+                                    if (sxs < 0 || sxs % stride_w != 0)
+                                        continue;
+
+                                    int sx = sxs / stride_w;
+                                    if (sx >= w)
+                                        continue;
+
+                                    const unsigned short* sptr = m.row<const unsigned short>(sy) + sx * 4;
+
+                                    float32x4_t _val = bfloat2float(vld1_u16(sptr));
+
+                                    int k = y * kernel_w + x;
+
+                                    float32x4_t _w = bfloat2float(vld1_u16(kptr + k * 4));
+
+                                    float32x4_t _s4 = vmulq_f32(_val, _w);
+#if __aarch64__
+                                    sum += vaddvq_f32(_s4); // dot
+#else
+                                    float32x2_t _ss = vadd_f32(vget_low_f32(_s4), vget_high_f32(_s4));
+                                    _ss = vpadd_f32(_ss, _ss);
+                                    sum += vget_lane_f32(_ss, 0);
+#endif
+                                }
+                            }
+
+                            kptr += maxk * 4;
+                        }
+
+                        sum = activation_ss(sum, activation_type, activation_params);
+
+                        outptr[j] = float32_to_bfloat16(sum);
+                    }
+
+                    outptr += outw;
                 }
             }
         }
     }
 #endif // __ARM_NEON
 
-    if (out_elempack == 1)
+    if (elempack == 1 && out_elempack == 1)
     {
-        for (int p = 0; p < num_input; p++)
         {
-            float* g00 = kernel_tm.row(p);
-            for (int q = 0; q < num_output; q++)
+            // num_output
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int p = 0; p < num_output; p++)
             {
-                const float* kptr = (const float*)kernel + (q * num_input + p) * maxk;
-                memcpy(g00, kptr, maxk * sizeof(float));
-                g00 += maxk;
-            }
-        }
+                unsigned short* outptr = top_blob_bordered.channel(p);
 
-        if (!bias_data_tm.empty())
-        {
-            for (int q = 0; q < num_output; q++)
-                bias_data_tm.range(q * maxk, maxk).fill(bias_data[q]);
+                for (int i = 0; i < outh; i++)
+                {
+                    for (int j = 0; j < outw; j++)
+                    {
+                        float sum = 0.f;
+
+                        if (bias_term)
+                        {
+                            sum = bias_data[p];
+                        }
+
+                        const unsigned short* kptr = weight_data_tm.channel(p);
+
+                        // channels
+                        for (int q = 0; q < channels; q++)
+                        {
+                            const Mat m = bottom_blob.channel(q);
+
+                            for (int y = 0; y < kernel_h; y++)
+                            {
+                                int sys = (i + y * dilation_h - (kernel_extent_h - 1));
+                                if (sys < 0 || sys % stride_h != 0)
+                                    continue;
+
+                                int sy = sys / stride_h;
+                                if (sy >= h)
+                                    continue;
+
+                                const unsigned short* sptr = m.row<const unsigned short>(sy);
+
+                                for (int x = 0; x < kernel_w; x++)
+                                {
+                                    int sxs = (j + x * dilation_w - (kernel_extent_w - 1));
+                                    if (sxs < 0 || sxs % stride_w != 0)
+                                        continue;
+
+                                    int sx = sxs / stride_w;
+                                    if (sx >= w)
+                                        continue;
+
+                                    float val = bfloat16_to_float32(sptr[sx]);
+
+                                    int k = y * kernel_w + x;
+
+                                    float w = bfloat16_to_float32(kptr[k]);
+
+                                    sum += val * w;
+                                }
+                            }
+
+                            kptr += maxk;
+                        }
+
+                        sum = activation_ss(sum, activation_type, activation_params);
+
+                        outptr[j] = float32_to_bfloat16(sum);
+                    }
+
+                    outptr += outw;
+                }
+            }
         }
     }
 }
@@ -88,16 +337,17 @@ static void deconvolution_col2im_nonoverlap_bf16s(const Mat& top_col2im, Mat& to
     const int out_elempack = top_blob_bordered.elempack;
     const int maxk = kernel_w * kernel_h;
 
-    // interleave the bf16 planes, gemm has already added the bias
+    // interleave kernel planes
     const int plane_size = top_col2im.w * out_elempack;
     const int output_pad_right = outw - w * kernel_w;
     const int output_pad_bottom = top_blob_bordered.h - h * kernel_h;
-    const int h_tiles = std::min(rows, (opt.num_threads + out_channels - 1) / out_channels);
+    const int nT = std::min(opt.num_threads, out_channels * rows);
+    const int h_tiles = (nT + out_channels - 1) / out_channels;
 
 #if __ARM_NEON
     if (out_elempack == 4)
     {
-        #pragma omp parallel for num_threads(opt.num_threads)
+        #pragma omp parallel for num_threads(nT)
         for (int task = 0; task < out_channels * h_tiles; task++)
         {
             const int p = task / h_tiles;
@@ -110,36 +360,66 @@ static void deconvolution_col2im_nonoverlap_bf16s(const Mat& top_col2im, Mat& to
             for (int u = 0; u < kernel_h; u++)
             {
                 const unsigned short* sptr = src + u * kernel_w * plane_size;
-                if (kernel_w == 2)
+                for (int i = begin; i < end; i++)
                 {
-                    for (int i = begin; i < end; i++)
+                    unsigned short* outptr = outm.row<unsigned short>((y + i) * kernel_h + u);
+                    int j = 0;
+                    if (kernel_w == 2)
                     {
-                        unsigned short* outptr = outm.row<unsigned short>((y + i) * kernel_h + u);
-                        for (int j = 0; j < w; j++)
+                        for (; j + 1 < w; j += 2)
                         {
-                            vst1q_u16(outptr, vcombine_u16(vld1_u16(sptr), vld1_u16(sptr + plane_size)));
-                            sptr += 4;
-                            outptr += 8;
+                            uint16x8_t _v0 = vld1q_u16(sptr);
+                            uint16x8_t _v1 = vld1q_u16(sptr + plane_size);
+                            vst1q_u16(outptr, vcombine_u16(vget_low_u16(_v0), vget_low_u16(_v1)));
+                            vst1q_u16(outptr + 8, vcombine_u16(vget_high_u16(_v0), vget_high_u16(_v1)));
+                            sptr += 8;
+                            outptr += 16;
                         }
                     }
-                }
-                else
-                {
-                    for (int i = begin; i < end; i++)
+                    else if (kernel_w == 3)
                     {
-                        unsigned short* outptr = outm.row<unsigned short>((y + i) * kernel_h + u);
-                        for (int j = 0; j < w; j++)
+                        for (; j + 1 < w; j += 2)
                         {
-                            for (int v = 0; v < kernel_w; v++)
-                            {
-                                vst1_u16(outptr, vld1_u16(sptr + v * plane_size));
-                                outptr += 4;
-                            }
-                            sptr += 4;
+                            uint16x8_t _v0 = vld1q_u16(sptr);
+                            uint16x8_t _v1 = vld1q_u16(sptr + plane_size);
+                            uint16x8_t _v2 = vld1q_u16(sptr + plane_size * 2);
+                            vst1q_u16(outptr, vcombine_u16(vget_low_u16(_v0), vget_low_u16(_v1)));
+                            vst1q_u16(outptr + 8, vcombine_u16(vget_low_u16(_v2), vget_high_u16(_v0)));
+                            vst1q_u16(outptr + 16, vcombine_u16(vget_high_u16(_v1), vget_high_u16(_v2)));
+                            sptr += 8;
+                            outptr += 24;
                         }
+                    }
+                    else if (kernel_w == 4)
+                    {
+                        for (; j + 1 < w; j += 2)
+                        {
+                            uint16x8_t _v0 = vld1q_u16(sptr);
+                            uint16x8_t _v1 = vld1q_u16(sptr + plane_size);
+                            uint16x8_t _v2 = vld1q_u16(sptr + plane_size * 2);
+                            uint16x8_t _v3 = vld1q_u16(sptr + plane_size * 3);
+                            vst1q_u16(outptr, vcombine_u16(vget_low_u16(_v0), vget_low_u16(_v1)));
+                            vst1q_u16(outptr + 8, vcombine_u16(vget_low_u16(_v2), vget_low_u16(_v3)));
+                            vst1q_u16(outptr + 16, vcombine_u16(vget_high_u16(_v0), vget_high_u16(_v1)));
+                            vst1q_u16(outptr + 24, vcombine_u16(vget_high_u16(_v2), vget_high_u16(_v3)));
+                            sptr += 8;
+                            outptr += 32;
+                        }
+                    }
+                    for (; j < w; j++)
+                    {
+                        for (int v = 0; v < kernel_w; v++)
+                        {
+                            vst1_u16(outptr, vld1_u16(sptr + v * plane_size));
+                            outptr += 4;
+                        }
+                        sptr += 4;
                     }
                 }
             }
+
+            if (output_pad_right == 0 && output_pad_bottom == 0)
+                continue;
 
             const uint16x4_t _bias = bias_data.empty() ? vdup_n_u16(0) : float2bfloat(vld1q_f32((const float*)bias_data + p * 4));
             if (output_pad_right > 0)
@@ -155,7 +435,7 @@ static void deconvolution_col2im_nonoverlap_bf16s(const Mat& top_col2im, Mat& to
 
     if (out_elempack == 1)
     {
-        #pragma omp parallel for num_threads(opt.num_threads)
+        #pragma omp parallel for num_threads(nT)
         for (int task = 0; task < out_channels * h_tiles; task++)
         {
             const int p = task / h_tiles;
@@ -168,13 +448,13 @@ static void deconvolution_col2im_nonoverlap_bf16s(const Mat& top_col2im, Mat& to
             for (int u = 0; u < kernel_h; u++)
             {
                 const unsigned short* sptr = src + u * kernel_w * plane_size;
-                if (kernel_w == 2)
+                for (int i = begin; i < end; i++)
                 {
-                    for (int i = begin; i < end; i++)
-                    {
-                        unsigned short* outptr = outm.row<unsigned short>((y + i) * kernel_h + u);
-                        int j = 0;
+                    unsigned short* outptr = outm.row<unsigned short>((y + i) * kernel_h + u);
+                    int j = 0;
 #if __ARM_NEON
+                    if (kernel_w == 2)
+                    {
                         for (; j + 7 < w; j += 8)
                         {
                             uint16x8x2_t _v;
@@ -184,30 +464,46 @@ static void deconvolution_col2im_nonoverlap_bf16s(const Mat& top_col2im, Mat& to
                             sptr += 8;
                             outptr += 16;
                         }
-#endif // __ARM_NEON
-                        for (; j < w; j++)
+                    }
+                    else if (kernel_w == 3)
+                    {
+                        for (; j + 7 < w; j += 8)
                         {
-                            outptr[0] = sptr[0];
-                            outptr[1] = sptr[plane_size];
-                            sptr++;
-                            outptr += 2;
+                            uint16x8x3_t _v;
+                            _v.val[0] = vld1q_u16(sptr);
+                            _v.val[1] = vld1q_u16(sptr + plane_size);
+                            _v.val[2] = vld1q_u16(sptr + plane_size * 2);
+                            vst3q_u16(outptr, _v);
+                            sptr += 8;
+                            outptr += 24;
                         }
                     }
-                }
-                else
-                {
-                    for (int i = begin; i < end; i++)
+                    else if (kernel_w == 4)
                     {
-                        unsigned short* outptr = outm.row<unsigned short>((y + i) * kernel_h + u);
-                        for (int j = 0; j < w; j++)
+                        for (; j + 7 < w; j += 8)
                         {
-                            for (int v = 0; v < kernel_w; v++)
-                                *outptr++ = sptr[v * plane_size];
-                            sptr++;
+                            uint16x8x4_t _v;
+                            _v.val[0] = vld1q_u16(sptr);
+                            _v.val[1] = vld1q_u16(sptr + plane_size);
+                            _v.val[2] = vld1q_u16(sptr + plane_size * 2);
+                            _v.val[3] = vld1q_u16(sptr + plane_size * 3);
+                            vst4q_u16(outptr, _v);
+                            sptr += 8;
+                            outptr += 32;
                         }
+                    }
+#endif // __ARM_NEON
+                    for (; j < w; j++)
+                    {
+                        for (int v = 0; v < kernel_w; v++)
+                            *outptr++ = sptr[v * plane_size];
+                        sptr++;
                     }
                 }
             }
+
+            if (output_pad_right == 0 && output_pad_bottom == 0)
+                continue;
 
             const unsigned short bias = bias_data.empty() ? 0 : float32_to_bfloat16(bias_data[p]);
             if (output_pad_right > 0)
@@ -221,230 +517,261 @@ static void deconvolution_col2im_nonoverlap_bf16s(const Mat& top_col2im, Mat& to
     }
 }
 
-static int deconvolution_col2im_bf16s(const Mat& top_col2im, Mat& top_blob_bordered, const Mat& bias_data, Mat& workspace, int w, int h, int y, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, const Option& opt)
+#if __ARM_NEON
+static inline void deconvolution_col2im_pack4_bf16s(const float* sptr, float* outptr, int w, int plane_size, int kernel_w, int dilation_w, int stride_w)
 {
-    const int rows = top_col2im.w / w;
-    const int out_y = y * stride_h;
-    const int last_rows = y + rows == h ? top_blob_bordered.h - (h - 1) * stride_h : stride_h;
-    const int outw = top_blob_bordered.w;
-    const int out_channels = top_blob_bordered.c;
-    const int out_elempack = top_blob_bordered.elempack;
-    const int maxk = kernel_w * kernel_h;
-    const int gap = (top_col2im.w - w) * out_elempack;
-    const int nT = std::min(opt.num_threads, out_channels);
-
-    // keep unfinished rows per output channel across gemm calls
-    const bool tiled = rows < h;
-    if (y == 0)
+    int v = 0;
+    if (stride_w == 2 && dilation_w == 1)
     {
-        const int kernel_extent_h = dilation_h * (kernel_h - 1) + 1;
-        workspace.create(outw, kernel_extent_h, tiled ? out_channels : nT, (size_t)4u * out_elempack, out_elempack, opt.workspace_allocator);
-        if (workspace.empty())
-            return -100;
+        // adjacent kernel columns contribute to even and odd pixels
+        for (; v + 1 < kernel_w; v += 2)
+        {
+            const float* sptr0 = sptr + v * plane_size;
+            const float* sptr1 = sptr0 + plane_size;
+            float* ptr = outptr + v * 4;
+
+            int j = 0;
+            for (; j + 1 < w; j += 2)
+            {
+                float32x4_t _v0 = vaddq_f32(vld1q_f32(ptr), vld1q_f32(sptr0));
+                float32x4_t _v1 = vaddq_f32(vld1q_f32(ptr + 4), vld1q_f32(sptr1));
+                float32x4_t _v2 = vaddq_f32(vld1q_f32(ptr + 8), vld1q_f32(sptr0 + 4));
+                float32x4_t _v3 = vaddq_f32(vld1q_f32(ptr + 12), vld1q_f32(sptr1 + 4));
+                vst1q_f32(ptr, _v0);
+                vst1q_f32(ptr + 4, _v1);
+                vst1q_f32(ptr + 8, _v2);
+                vst1q_f32(ptr + 12, _v3);
+                ptr += 16;
+                sptr0 += 8;
+                sptr1 += 8;
+            }
+            for (; j < w; j++)
+            {
+                vst1q_f32(ptr, vaddq_f32(vld1q_f32(ptr), vld1q_f32(sptr0)));
+                vst1q_f32(ptr + 4, vaddq_f32(vld1q_f32(ptr + 4), vld1q_f32(sptr1)));
+                ptr += 8;
+                sptr0 += 4;
+                sptr1 += 4;
+            }
+        }
     }
 
-    // recycle each fp32 row after writing it
-    const int row_start = out_y % workspace.h;
-
-#if __ARM_NEON
-    if (out_elempack == 4)
+    for (; v < kernel_w; v++)
     {
-        const int step = stride_w * 4;
+        const float* sptr0 = sptr + v * plane_size;
+        float* ptr = outptr + v * dilation_w * 4;
 
-        #pragma omp parallel for num_threads(nT)
-        for (int p = 0; p < out_channels; p++)
+        int j = 0;
+        if (stride_w == 1)
         {
-            Mat outm = workspace.channel(tiled ? p : get_omp_thread_num());
-            const float32x4_t _bias = bias_data.empty() ? vdupq_n_f32(0.f) : vld1q_f32((const float*)bias_data + p * 4);
-            if (y == 0)
-                outm.fill(_bias);
-
-            unsigned short* outptr = top_blob_bordered.channel(p).row<unsigned short>(out_y);
-            const float* src = top_col2im.row(p * maxk);
-            int r = row_start;
-            for (int i = 0; i < rows; i++)
+            for (; j + 3 < w; j += 4)
             {
-                const float* sptr = src + i * w * 4;
-                for (int u = 0; u < kernel_h; u++)
-                {
-                    int sy = r + u * dilation_h;
-                    if (sy >= outm.h)
-                        sy -= outm.h;
+                float32x4_t _v0 = vaddq_f32(vld1q_f32(ptr), vld1q_f32(sptr0));
+                float32x4_t _v1 = vaddq_f32(vld1q_f32(ptr + 4), vld1q_f32(sptr0 + 4));
+                float32x4_t _v2 = vaddq_f32(vld1q_f32(ptr + 8), vld1q_f32(sptr0 + 8));
+                float32x4_t _v3 = vaddq_f32(vld1q_f32(ptr + 12), vld1q_f32(sptr0 + 12));
+                vst1q_f32(ptr, _v0);
+                vst1q_f32(ptr + 4, _v1);
+                vst1q_f32(ptr + 8, _v2);
+                vst1q_f32(ptr + 12, _v3);
+                ptr += 16;
+                sptr0 += 16;
+            }
+        }
+        for (; j < w; j++)
+        {
+            vst1q_f32(ptr, vaddq_f32(vld1q_f32(ptr), vld1q_f32(sptr0)));
+            ptr += stride_w * 4;
+            sptr0 += 4;
+        }
+    }
+}
+#endif // __ARM_NEON
 
-                    float* outptr0 = outm.row(sy);
-                    for (int v = 0; v < kernel_w; v++)
-                    {
-                        float* ptr = outptr0 + v * dilation_w * 4;
-                        int j = 0;
-                        for (; j + 3 < w; j += 4)
-                        {
-                            float32x4_t _v0 = vld1q_f32(ptr);
-                            float32x4_t _v1 = vld1q_f32(ptr + step);
-                            float32x4_t _v2 = vld1q_f32(ptr + step * 2);
-                            float32x4_t _v3 = vld1q_f32(ptr + step * 3);
-                            vst1q_f32(ptr, vaddq_f32(_v0, vld1q_f32(sptr)));
-                            vst1q_f32(ptr + step, vaddq_f32(_v1, vld1q_f32(sptr + 4)));
-                            vst1q_f32(ptr + step * 2, vaddq_f32(_v2, vld1q_f32(sptr + 8)));
-                            vst1q_f32(ptr + step * 3, vaddq_f32(_v3, vld1q_f32(sptr + 12)));
-                            ptr += step * 4;
-                            sptr += 16;
-                        }
-                        for (; j < w; j++)
-                        {
-                            vst1q_f32(ptr, vaddq_f32(vld1q_f32(ptr), vld1q_f32(sptr)));
-                            ptr += step;
-                            sptr += 4;
-                        }
-                        sptr += gap;
-                    }
-                }
+static inline void deconvolution_col2im_pack1_bf16s(const float* sptr, float* outptr, int w, int plane_size, int kernel_w, int dilation_w, int stride_w)
+{
+    int v = 0;
+#if __ARM_NEON
+    if (stride_w == 2 && dilation_w == 1)
+    {
+        for (; v + 1 < kernel_w; v += 2)
+        {
+            const float* sptr0 = sptr + v * plane_size;
+            const float* sptr1 = sptr0 + plane_size;
+            float* ptr = outptr + v;
 
-                // flush the kernel tail and output padding after the last input row
-                const int n = i + 1 == rows ? last_rows : stride_h;
-                for (int t = 0; t < n; t++)
-                {
-                    float* ptr = outm.row(r);
-                    int j = 0;
-                    for (; j + 1 < outw; j += 2)
-                    {
-                        uint16x4_t _v0 = float2bfloat(vld1q_f32(ptr));
-                        uint16x4_t _v1 = float2bfloat(vld1q_f32(ptr + 4));
-                        vst1q_u16(outptr, vcombine_u16(_v0, _v1));
-                        vst1q_f32(ptr, _bias);
-                        vst1q_f32(ptr + 4, _bias);
-                        ptr += 8;
-                        outptr += 8;
-                    }
-                    for (; j < outw; j++)
-                    {
-                        vst1_u16(outptr, float2bfloat(vld1q_f32(ptr)));
-                        vst1q_f32(ptr, _bias);
-                        ptr += 4;
-                        outptr += 4;
-                    }
-
-                    if (++r == outm.h)
-                        r = 0;
-                }
+            int j = 0;
+            for (; j + 3 < w; j += 4)
+            {
+                float32x4x2_t _v = vld2q_f32(ptr);
+                _v.val[0] = vaddq_f32(_v.val[0], vld1q_f32(sptr0));
+                _v.val[1] = vaddq_f32(_v.val[1], vld1q_f32(sptr1));
+                vst2q_f32(ptr, _v);
+                ptr += 8;
+                sptr0 += 4;
+                sptr1 += 4;
+            }
+            for (; j < w; j++)
+            {
+                ptr[0] += *sptr0++;
+                ptr[1] += *sptr1++;
+                ptr += 2;
             }
         }
     }
 #endif // __ARM_NEON
 
-    if (out_elempack == 1)
+    for (; v < kernel_w; v++)
     {
-        #pragma omp parallel for num_threads(nT)
-        for (int p = 0; p < out_channels; p++)
+        const float* sptr0 = sptr + v * plane_size;
+        float* ptr = outptr + v * dilation_w;
+
+        int j = 0;
+#if __ARM_NEON
+        if (stride_w == 1)
         {
-            Mat outm = workspace.channel(tiled ? p : get_omp_thread_num());
-            const float bias = bias_data.empty() ? 0.f : bias_data[p];
-#if __ARM_NEON
-            const float32x4_t _bias = vdupq_n_f32(bias);
-#endif // __ARM_NEON
-            if (y == 0)
-                outm.fill(bias);
-
-            unsigned short* outptr = top_blob_bordered.channel(p).row<unsigned short>(out_y);
-            const float* src = top_col2im.row(p * maxk);
-            int r = row_start;
-            for (int i = 0; i < rows; i++)
+            for (; j + 3 < w; j += 4)
             {
-                const float* sptr = src + i * w;
-                for (int u = 0; u < kernel_h; u++)
-                {
-                    int sy = r + u * dilation_h;
-                    if (sy >= outm.h)
-                        sy -= outm.h;
-
-                    float* outptr0 = outm.row(sy);
-#if __ARM_NEON
-                    if (stride_w == 1)
-                    {
-                        for (int v = 0; v < kernel_w; v++)
-                        {
-                            float* ptr = outptr0 + v * dilation_w;
-                            int j = 0;
-                            for (; j + 3 < w; j += 4)
-                            {
-                                vst1q_f32(ptr, vaddq_f32(vld1q_f32(ptr), vld1q_f32(sptr)));
-                                ptr += 4;
-                                sptr += 4;
-                            }
-                            for (; j < w; j++)
-                                *ptr++ += *sptr++;
-                            sptr += gap;
-                        }
-                    }
-                    else if (stride_w == 2)
-                    {
-                        for (int v = 0; v < kernel_w; v++)
-                        {
-                            float* ptr = outptr0 + v * dilation_w;
-                            int j = 0;
-                            // keep the interleaved store inside the output row
-                            for (; j + 4 < w; j += 4)
-                            {
-                                float32x4x2_t _v = vld2q_f32(ptr);
-                                _v.val[0] = vaddq_f32(_v.val[0], vld1q_f32(sptr));
-                                vst2q_f32(ptr, _v);
-                                ptr += 8;
-                                sptr += 4;
-                            }
-                            for (; j < w; j++)
-                            {
-                                ptr[0] += *sptr++;
-                                ptr += 2;
-                            }
-                            sptr += gap;
-                        }
-                    }
-                    else
+                vst1q_f32(ptr, vaddq_f32(vld1q_f32(ptr), vld1q_f32(sptr0)));
+                ptr += 4;
+                sptr0 += 4;
+            }
+        }
+        else if (stride_w == 2)
+        {
+            // the last odd lane may lie beyond the row
+            for (; j + 4 < w; j += 4)
+            {
+                float32x4x2_t _v = vld2q_f32(ptr);
+                _v.val[0] = vaddq_f32(_v.val[0], vld1q_f32(sptr0));
+                vst2q_f32(ptr, _v);
+                ptr += 8;
+                sptr0 += 4;
+            }
+        }
 #endif // __ARM_NEON
-                    {
-                        for (int v = 0; v < kernel_w; v++)
-                        {
-                            float* ptr = outptr0 + v * dilation_w;
-                            for (int j = 0; j < w; j++)
-                            {
-                                ptr[0] += *sptr++;
-                                ptr += stride_w;
-                            }
-                            sptr += gap;
-                        }
-                    }
+        for (; j < w; j++)
+        {
+            ptr[0] += *sptr0++;
+            ptr += stride_w;
+        }
+    }
+}
+
+static int deconvolution_col2im_bf16s(const Mat& top_col2im, Mat& top_blob_bordered, const Mat& bias_data, Mat& workspace, int w, int h, int y, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int activation_type, const Mat& activation_params, const Option& opt)
+{
+    const int rows = top_col2im.w / w;
+    const int outw = top_blob_bordered.w;
+    const int outh = top_blob_bordered.h;
+    const int out_channels = top_blob_bordered.c;
+    const int out_elempack = top_blob_bordered.elempack;
+    const int maxk = kernel_w * kernel_h;
+    const int plane_size = top_col2im.w * out_elempack;
+    const int kernel_extent_h = dilation_h * (kernel_h - 1) + 1;
+    const int overlap = std::max(0, kernel_extent_h - stride_h);
+    const int out_y = y * stride_h;
+    const int out_h = y + rows == h ? outh - out_y : rows * stride_h;
+    const int out_h_bordered = y + rows == h ? out_h : out_h + overlap;
+
+    const int nT = std::min(opt.num_threads, out_channels * outh);
+    const int h_tiles = (nT + out_channels - 1) / out_channels;
+    const bool keep_rows = rows < h && overlap > 0;
+    if (y == 0)
+    {
+        // align the ring height to the row step
+        const int workspace_h = keep_rows ? (overlap + h_tiles - 1) / h_tiles * h_tiles : 1;
+        workspace.create(outw, workspace_h, keep_rows ? out_channels : nT, (size_t)4u * out_elempack, out_elempack, opt.workspace_allocator);
+        if (workspace.empty())
+            return -100;
+    }
+
+    #pragma omp parallel for num_threads(nT)
+    for (int task = 0; task < out_channels * h_tiles; task++)
+    {
+        const int p = task / h_tiles;
+        const int tile = task % h_tiles;
+        const float* src = top_col2im.row(p * maxk);
+        Mat outm = top_blob_bordered.channel(p);
+        Mat tmp = workspace.channel(keep_rows ? p : get_omp_thread_num());
+
+        // interleave rows only when sharing the ring across tiles
+        const int begin = keep_rows ? tile : out_h * tile / h_tiles;
+        const int end = keep_rows ? out_h_bordered : out_h * (tile + 1) / h_tiles;
+        const int step = keep_rows ? h_tiles : 1;
+        int r = keep_rows ? (out_y + tile) % tmp.h : 0;
+        for (int i = begin; i < end; i += step)
+        {
+            Mat row = tmp.row_range(r, 1);
+            if (keep_rows)
+            {
+                r += h_tiles;
+                if (r >= tmp.h)
+                    r -= tmp.h;
+            }
+
+            if (y == 0 || i >= overlap)
+            {
+#if __ARM_NEON
+                if (out_elempack == 4)
+                    row.fill(bias_data.empty() ? vdupq_n_f32(0.f) : vld1q_f32((const float*)bias_data + p * 4));
+#endif // __ARM_NEON
+                if (out_elempack == 1)
+                    row.fill(bias_data.empty() ? 0.f : bias_data[p]);
+            }
+
+            // i = sy * stride_h + u * dilation_h
+            int sy = std::min(i / stride_h, rows - 1);
+            for (int dy = i - sy * stride_h; dy < kernel_extent_h && sy >= 0; dy += stride_h, sy--)
+            {
+                int u = dy;
+                if (dilation_h != 1)
+                {
+                    u = dy / dilation_h;
+                    if (u * dilation_h != dy)
+                        continue;
                 }
 
-                // flush the kernel tail and output padding after the last input row
-                const int n = i + 1 == rows ? last_rows : stride_h;
-                for (int t = 0; t < n; t++)
-                {
-                    float* ptr = outm.row(r);
-                    int j = 0;
+                const float* sptr = src + u * kernel_w * plane_size + sy * w * out_elempack;
 #if __ARM_NEON
-                    for (; j + 7 < outw; j += 8)
-                    {
-                        uint16x4_t _v0 = float2bfloat(vld1q_f32(ptr + j));
-                        uint16x4_t _v1 = float2bfloat(vld1q_f32(ptr + j + 4));
-                        vst1q_u16(outptr + j, vcombine_u16(_v0, _v1));
-                        vst1q_f32(ptr + j, _bias);
-                        vst1q_f32(ptr + j + 4, _bias);
-                    }
-                    for (; j + 3 < outw; j += 4)
-                    {
-                        vst1_u16(outptr + j, float2bfloat(vld1q_f32(ptr + j)));
-                        vst1q_f32(ptr + j, _bias);
-                    }
+                if (out_elempack == 4)
+                    deconvolution_col2im_pack4_bf16s(sptr, row, w, plane_size, kernel_w, dilation_w, stride_w);
 #endif // __ARM_NEON
-                    for (; j < outw; j++)
-                    {
-                        outptr[j] = float32_to_bfloat16(ptr[j]);
-                        ptr[j] = bias;
-                    }
-                    outptr += outw;
+                if (out_elempack == 1)
+                    deconvolution_col2im_pack1_bf16s(sptr, row, w, plane_size, kernel_w, dilation_w, stride_w);
+            }
 
-                    if (++r == outm.h)
-                        r = 0;
+            if (i >= out_h)
+                continue;
+
+            const float* ptr = row;
+            unsigned short* outptr = outm.row<unsigned short>(out_y + i);
+            const int size = outw * out_elempack;
+            int j = 0;
+#if __ARM_NEON
+            for (; j + 7 < size; j += 8)
+            {
+                float32x4_t _v0 = vld1q_f32(ptr);
+                float32x4_t _v1 = vld1q_f32(ptr + 4);
+                if (activation_type)
+                {
+                    _v0 = activation_ps(_v0, activation_type, activation_params);
+                    _v1 = activation_ps(_v1, activation_type, activation_params);
                 }
+                vst1q_u16(outptr, vcombine_u16(float2bfloat(_v0), float2bfloat(_v1)));
+                ptr += 8;
+                outptr += 8;
+            }
+            for (; j + 3 < size; j += 4)
+            {
+                float32x4_t _v = activation_ps(vld1q_f32(ptr), activation_type, activation_params);
+                vst1_u16(outptr, float2bfloat(_v));
+                ptr += 4;
+                outptr += 4;
+            }
+#endif // __ARM_NEON
+            for (; j < size; j++)
+            {
+                *outptr++ = float32_to_bfloat16(activation_ss(*ptr++, activation_type, activation_params));
             }
         }
     }

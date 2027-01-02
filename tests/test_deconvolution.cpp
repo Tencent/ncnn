@@ -7,7 +7,7 @@
 
 #include <limits.h>
 
-static int test_deconvolution(int w, int h, int c, int outch, int kernel, int dilation, int stride, int pad, int bias, int output_pad_right, int output_pad_bottom, int output_w, int output_h, int activation_type = 0)
+static int test_deconvolution(int w, int h, int c, int outch, int kernel, int dilation, int stride, int pad, int bias, int output_pad_right, int output_pad_bottom, int output_w, int output_h, int activation_type = 0, int flag = 0)
 {
     ncnn::Mat a = RandomMat(w, h, c);
 
@@ -40,7 +40,7 @@ static int test_deconvolution(int w, int h, int c, int outch, int kernel, int di
     weights[0] = RandomMat(outch * c * kernel * kernel);
     weights[1] = RandomMat(outch);
 
-    int ret = test_layer("Deconvolution", pd, weights, a, 0.001);
+    int ret = test_layer("Deconvolution", pd, weights, a, 0.001, flag);
     if (ret != 0)
     {
         fprintf(stderr, "test_deconvolution failed w=%d h=%d c=%d outch=%d kernel=%d dilation=%d stride=%d pad=%d bias=%d act=%d actparams=[%f,%f] output_pad_right=%d output_pad_bottom=%d output_w=%d output_h=%d\n", w, h, c, outch, kernel, dilation, stride, pad, bias, activation_type, activation_params[0], activation_params[1], output_pad_right, output_pad_bottom, output_w, output_h);
@@ -564,7 +564,9 @@ static int test_deconvolution_nonoverlap()
            || test_deconvolution_nonoverlap_case(3, 2, 4, 5, 0, 1, 1, 1, 3)
            || test_deconvolution_nonoverlap_case(3, 2, 8, 5, 1, 1, 1, 1, 2)
            || test_deconvolution_nonoverlap_case(2, 3, 4, 5, 1, 1, 1, 0, 0, true)
-           || test_deconvolution_nonoverlap_case(3, 2, 4, 5, 0, 1, 1, 1, 3, true);
+           || test_deconvolution_nonoverlap_case(3, 2, 4, 5, 0, 1, 1, 1, 3, true)
+           || test_deconvolution_nonoverlap_case(4, 4, 4, 5, 1, 0, 0, 0, 2, true)
+           || test_deconvolution_nonoverlap_case(1, 1, 4, 5, 1, 0, 0, 1, 2, true);
 }
 
 static int test_deconvolution_activation_boundaries()
@@ -592,7 +594,9 @@ static int test_deconvolution_stride_packing_boundary()
     return 0
            || test_deconvolution(9, 7, 13, 8, 3, 1, 2, 1, 1, 2, 0, 0, 0)
            // dilated kernels accumulate across input row blocks
-           || test_deconvolution(35, 17, 3, 16, 5, 2, 1, 2, 1, 1, 1, 0, 0);
+           || test_deconvolution(35, 17, 3, 16, 5, 2, 1, 2, 1, 1, 1, 0, 0)
+           // split a single output pack across threads
+           || test_deconvolution(64, 87, 1, 4, 5, 1, 2, 1, 1, 0, 1, 0, 0, 2, TEST_LAYER_ENABLE_THREADING);
 }
 
 static int test_deconvolution_bf16s_overlap()
@@ -615,7 +619,26 @@ static int test_deconvolution_bf16s_overlap()
         weights[0][i * 2 + 1] = -1.f;
     }
 
-    return test_layer("Deconvolution", pd, weights, a, 0.001f);
+    if (test_layer("Deconvolution", pd, weights, a, 0.001f) != 0)
+        return -1;
+
+    // apply hardswish to -3 + 1/256 before rounding to bf16
+    a.create(9, 5, 1);
+    a.fill(1.f);
+    pd.set(6, 4 * 2);
+    pd.set(9, 6);
+    ncnn::Mat activation_params(2);
+    activation_params[0] = 1.f / 6;
+    activation_params[1] = 0.5f;
+    pd.set(10, activation_params);
+    weights[0].create(4 * 2);
+    for (int i = 0; i < 4; i++)
+    {
+        weights[0][i * 2] = -3.f;
+        weights[0][i * 2 + 1] = 1.f / 256;
+    }
+
+    return test_layer("Deconvolution", pd, weights, a, 0.00001f, TEST_LAYER_DISABLE_GPU_TESTING);
 }
 
 int main()
