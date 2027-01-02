@@ -107,6 +107,45 @@ static int test_gelu_5()
            || test_gelu(b, true);
 }
 
+static int test_gelu_6()
+{
+    // exact gelu must keep its negative tail, 1 + erf(x / sqrt(2)) cancels to zero below x = -5.54 in fp32
+    ncnn::Mat a(255);
+    for (int i = 0; i < a.w; i++)
+        a[i] = -1.f - i * (11.9f / a.w);
+
+    ncnn::ParamDict pd;
+    pd.set(0, 0);
+
+    ncnn::Option opt;
+    opt.num_threads = 1;
+    opt.use_fp16_storage = false;
+    opt.use_bf16_storage = false;
+
+    ncnn::Layer* op = ncnn::create_layer_cpu("GELU");
+    op->load_param(pd);
+    op->create_pipeline(opt);
+
+    ncnn::Mat b = a.clone();
+    op->forward_inplace(b, opt);
+
+    op->destroy_pipeline(opt);
+    delete op;
+
+    for (int i = 0; i < a.w; i++)
+    {
+        const float x = a[i];
+        const float expect = 0.5f * x * erfcf(-0.70710678f * x);
+        if (fabsf(b[i] - expect) > 1e-3f * fabsf(expect))
+        {
+            fprintf(stderr, "test_gelu_6 failed x=%.9g expect %.9g but got %.9g\n", x, expect, b[i]);
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
 int main()
 {
     SRAND(7767517);
@@ -117,5 +156,6 @@ int main()
            || test_gelu_2()
            || test_gelu_3()
            || test_gelu_4()
-           || test_gelu_5();
+           || test_gelu_5()
+           || test_gelu_6();
 }

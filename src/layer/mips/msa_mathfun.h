@@ -474,6 +474,58 @@ static NCNN_FORCEINLINE v4f32 erf_ps(v4f32 a)
     return r;
 }
 
+_MIPS_FLOAT_CONST(c_erfc_c0, -6.717941165e-01f);
+_MIPS_FLOAT_CONST(c_erfc_c1, 6.726428866e-01f);
+_MIPS_FLOAT_CONST(c_erfc_c2, 4.734689742e-02f);
+_MIPS_FLOAT_CONST(c_erfc_c3, -4.687999934e-02f);
+_MIPS_FLOAT_CONST(c_erfc_c4, -9.937671944e-03f);
+_MIPS_FLOAT_CONST(c_erfc_c5, 8.607319556e-03f);
+_MIPS_FLOAT_CONST(c_erfc_c6, 2.031952841e-03f);
+_MIPS_FLOAT_CONST(c_erfc_c7, -1.329897554e-03f);
+
+static NCNN_FORCEINLINE v4f32 erfc_ps(v4f32 a)
+{
+    v4f32 one = (v4f32)__msa_fill_w(c_1.i);
+
+    v4f32 t = (v4f32)__msa_bclri_w((v4u32)a, 31);
+    v4f32 s = __msa_fmul_w(a, a);
+
+    v4i32 mask = __msa_fclt_w((v4f32)__msa_fill_w(c_erf_threshold.i), t);
+
+    // erfc(t) = u * exp(P(2u - 1) - t * t) with u = 1 / (1 + t / 2) and P from the erfc_c* coefficients,
+    // fitted for t in [0.93, 10], accurate in the tail where 1 - erf(t) cancels
+    v4f32 u = __msa_fdiv_w(one, __ncnn_msa_fmadd_w(one, t, (v4f32)__msa_fill_w(c_0p5.i)));
+    v4f32 w = __msa_fsub_w(__msa_fadd_w(u, u), one);
+
+    v4f32 r1 = (v4f32)__msa_fill_w(c_erfc_c7.i);
+    r1 = __ncnn_msa_fmadd_w((v4f32)__msa_fill_w(c_erfc_c6.i), r1, w);
+    r1 = __ncnn_msa_fmadd_w((v4f32)__msa_fill_w(c_erfc_c5.i), r1, w);
+    r1 = __ncnn_msa_fmadd_w((v4f32)__msa_fill_w(c_erfc_c4.i), r1, w);
+    r1 = __ncnn_msa_fmadd_w((v4f32)__msa_fill_w(c_erfc_c3.i), r1, w);
+    r1 = __ncnn_msa_fmadd_w((v4f32)__msa_fill_w(c_erfc_c2.i), r1, w);
+    r1 = __ncnn_msa_fmadd_w((v4f32)__msa_fill_w(c_erfc_c1.i), r1, w);
+    r1 = __ncnn_msa_fmadd_w((v4f32)__msa_fill_w(c_erfc_c0.i), r1, w);
+    r1 = __ncnn_msa_fmsub_w(r1, t, t);
+    r1 = __msa_fmul_w(u, exp_ps(r1));
+
+    // erfc(a) = 2 - erfc(-a) for a < 0
+    v4i32 negative_mask = __msa_fclt_w(a, (v4f32)__msa_fill_w(0));
+    r1 = (v4f32)__msa_bsel_v((v16u8)negative_mask, (v16u8)r1, (v16u8)__msa_fsub_w((v4f32)__msa_fill_w(c_2.i), r1));
+
+    v4f32 r2 = (v4f32)__msa_fill_w(c_erf_p0.i);
+    r2 = __ncnn_msa_fmadd_w((v4f32)__msa_fill_w(c_erf_p1.i), r2, s);
+    r2 = __ncnn_msa_fmadd_w((v4f32)__msa_fill_w(c_erf_p2.i), r2, s);
+    r2 = __ncnn_msa_fmadd_w((v4f32)__msa_fill_w(c_erf_p3.i), r2, s);
+    r2 = __ncnn_msa_fmadd_w((v4f32)__msa_fill_w(c_erf_p4.i), r2, s);
+    r2 = __ncnn_msa_fmadd_w((v4f32)__msa_fill_w(c_erf_p5.i), r2, s);
+    r2 = __ncnn_msa_fmadd_w(a, r2, a);
+    r2 = __msa_fsub_w(one, r2);
+
+    v4f32 r = (v4f32)__msa_bsel_v((v16u8)mask, (v16u8)r2, (v16u8)r1);
+
+    return r;
+}
+
 static NCNN_FORCEINLINE v4f32 pow_ps(v4f32 a, v4f32 b)
 {
     // pow(x, m) = exp(m * log(x))
