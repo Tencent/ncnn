@@ -30,7 +30,7 @@ def test():
             values += [0.5, -1.5, 1.4142135623730951]
 
         for raw in (True, False):
-            for dims in ([], [1]):
+            for dims in ([], [1], [1, 1]):
                 for value in values:
                     array = np.array(value, dtype=dtype).reshape(dims)
                     tensor = TensorProto()

@@ -333,6 +333,15 @@ Attribute::Attribute(const onnx::TensorProto& t, const std::vector<unsigned char
         {
             memcpy((void*)data.data(), (const void*)t.float_data().data(), data.size());
         }
+        else if (t.data_type() == onnx::TensorProto::FLOAT16)
+        {
+            // onnx keeps float16 bit patterns in the int32_data field
+            for (size_t i = 0; i < data.size() / sizeof(uint16_t); i++)
+            {
+                uint16_t bits = (uint16_t)t.int32_data().at(i);
+                memcpy((void*)(data.data() + i * sizeof(bits)), (const void*)&bits, sizeof(bits));
+            }
+        }
         else if (t.data_type() == onnx::TensorProto::BOOL)
         {
             for (size_t i = 0; i < data.size(); i++)
