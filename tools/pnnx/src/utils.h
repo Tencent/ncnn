@@ -5,6 +5,7 @@
 #define PNNX_UTILS_H
 
 #include <stdint.h>
+#include <stdio.h>
 
 #include <string>
 #include <vector>
@@ -23,6 +24,8 @@ std::string float_to_string(float f);
 std::string double_to_string(double d);
 
 void apply_weight_norm(std::vector<float>& weight, const std::vector<float>& weight_g, int dim0, int size);
+
+bool get_remaining_file_size(FILE* fp, size_t& remaining_size);
 
 struct NumpyArray
 {

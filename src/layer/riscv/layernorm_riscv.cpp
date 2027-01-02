@@ -175,40 +175,11 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
     {
         if (elempack == packn)
         {
-            const size_t vlm8 = __riscv_vsetvlmax_e32m8();
             const size_t vlm4 = __riscv_vsetvlmax_e32m4();
             const size_t vlm2 = __riscv_vsetvlmax_e32m2();
             const size_t vlm1 = __riscv_vsetvlmax_e32m1();
 
             int i = 0;
-            for (; i + 7 < elemcount; i += 8)
-            {
-                vfloat32m8_t _p = __riscv_vle32_v_f32m8(ptr, vlm8);
-                _p = __riscv_vfmadd_vv_f32m8(_p, _a, _b, vlm8);
-                vfloat32m1_t _gamma0 = __riscv_vfmv_v_f_f32m1(gamma_ptr[0], vlm1);
-                vfloat32m1_t _gamma1 = __riscv_vfmv_v_f_f32m1(gamma_ptr[1], vlm1);
-                vfloat32m1_t _gamma2 = __riscv_vfmv_v_f_f32m1(gamma_ptr[2], vlm1);
-                vfloat32m1_t _gamma3 = __riscv_vfmv_v_f_f32m1(gamma_ptr[3], vlm1);
-                vfloat32m1_t _gamma4 = __riscv_vfmv_v_f_f32m1(gamma_ptr[4], vlm1);
-                vfloat32m1_t _gamma5 = __riscv_vfmv_v_f_f32m1(gamma_ptr[5], vlm1);
-                vfloat32m1_t _gamma6 = __riscv_vfmv_v_f_f32m1(gamma_ptr[6], vlm1);
-                vfloat32m1_t _gamma7 = __riscv_vfmv_v_f_f32m1(gamma_ptr[7], vlm1);
-                vfloat32m8_t _gamma = __riscv_vcreate_v_f32m1_f32m8(_gamma0, _gamma1, _gamma2, _gamma3, _gamma4, _gamma5, _gamma6, _gamma7);
-                vfloat32m1_t _beta0 = __riscv_vfmv_v_f_f32m1(beta_ptr[0], vlm1);
-                vfloat32m1_t _beta1 = __riscv_vfmv_v_f_f32m1(beta_ptr[1], vlm1);
-                vfloat32m1_t _beta2 = __riscv_vfmv_v_f_f32m1(beta_ptr[2], vlm1);
-                vfloat32m1_t _beta3 = __riscv_vfmv_v_f_f32m1(beta_ptr[3], vlm1);
-                vfloat32m1_t _beta4 = __riscv_vfmv_v_f_f32m1(beta_ptr[4], vlm1);
-                vfloat32m1_t _beta5 = __riscv_vfmv_v_f_f32m1(beta_ptr[5], vlm1);
-                vfloat32m1_t _beta6 = __riscv_vfmv_v_f_f32m1(beta_ptr[6], vlm1);
-                vfloat32m1_t _beta7 = __riscv_vfmv_v_f_f32m1(beta_ptr[7], vlm1);
-                vfloat32m8_t _beta = __riscv_vcreate_v_f32m1_f32m8(_beta0, _beta1, _beta2, _beta3, _beta4, _beta5, _beta6, _beta7);
-                _p = __riscv_vfmadd_vv_f32m8(_p, _gamma, _beta, vlm8);
-                __riscv_vse32_v_f32m8(ptr, _p, vlm8);
-                ptr += vlm8;
-                gamma_ptr += 8;
-                beta_ptr += 8;
-            }
             for (; i + 3 < elemcount; i += 4)
             {
                 vfloat32m4_t _p = __riscv_vle32_v_f32m4(ptr, vlm4);

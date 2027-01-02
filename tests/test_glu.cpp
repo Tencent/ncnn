@@ -88,6 +88,19 @@ static int test_glu_3()
            || test_glu(RandomMat(4100), 0, TEST_LAYER_ENABLE_THREADING);
 }
 
+#if NCNN_ARM86SVE
+static int test_glu_sve()
+{
+    if (!ncnn::cpu_support_arm_sve())
+        return 0;
+
+    const int packn = ncnn::cpu_arm_sve_vlenb() / 4;
+    return 0
+           || test_glu(RandomMat(5, packn), 0)
+           || test_glu(RandomMat(5, 3 * packn), 0);
+}
+#endif // NCNN_ARM86SVE
+
 int main()
 {
     SRAND(7767517);
@@ -97,5 +110,9 @@ int main()
            || test_glu_0()
            || test_glu_1()
            || test_glu_2()
-           || test_glu_3();
+           || test_glu_3()
+#if NCNN_ARM86SVE
+           || test_glu_sve()
+#endif // NCNN_ARM86SVE
+           ;
 }

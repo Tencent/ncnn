@@ -15,6 +15,10 @@
 
 namespace ncnn {
 
+#if NCNN_ARM82
+#include "swiglu_fp16s.h"
+#endif // NCNN_ARM82
+
 SwiGLU_arm::SwiGLU_arm()
 {
 #if __ARM_NEON
@@ -163,6 +167,18 @@ int SwiGLU_arm::forward_fp32(const Mat& gate, const Mat& up, Mat& top_blob, cons
 
     return 0;
 }
+
+#if NCNN_ARM82
+int SwiGLU_arm::forward_fp16s(const Mat& gate, const Mat& up, Mat& top_blob, const Option& opt) const
+{
+    return swiglu_fp16s(gate, up, top_blob, sigmoid_scale, up_offset, activation_limit, opt);
+}
+
+int SwiGLU_arm::forward_fp16sa(const Mat& gate, const Mat& up, Mat& top_blob, const Option& opt) const
+{
+    return swiglu_fp16sa(gate, up, top_blob, sigmoid_scale, up_offset, activation_limit, opt);
+}
+#endif // NCNN_ARM82
 
 #if NCNN_BF16
 int SwiGLU_arm::forward_bf16s(const Mat& gate, const Mat& up, Mat& top_blob, const Option& opt) const

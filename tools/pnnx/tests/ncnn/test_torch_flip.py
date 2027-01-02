@@ -4,6 +4,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from packaging import version
 
 class Model(nn.Module):
     def __init__(self):
@@ -67,21 +68,44 @@ def test():
 
     a = net(x, y, z, w)
 
-    # export torchscript
-    mod = torch.jit.trace(net, (x, y, z, w))
-    mod.save("test_torch_flip.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_torch_flip.pt inputshape=[36],[14,17],[13,14,15],[48,12,16,17]")
 
-    # ncnn inference
-    import test_torch_flip_ncnn
-    b = test_torch_flip_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, (x, y, z, w))
+        mod.save("test_torch_flip.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.equal(a0, b0):
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_torch_flip.pt inputshape=[36],[14,17],[13,14,15],[48,12,16,17]")
+
+        # ncnn inference
+        import test_torch_flip_ncnn
+        b = test_torch_flip_ncnn.test_inference()
+
+        if len(a) != len(b):
             return False
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export pt2
+        ep = torch.export.export(net, (x, y, z, w))
+        torch.export.save(ep, "test_torch_flip_export.pt2")
+
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_torch_flip_export.pt2 inputshape=[36],[14,17],[13,14,15],[48,12,16,17]")
+
+        # ncnn inference
+        import test_torch_flip_export_ncnn
+        b = test_torch_flip_export_ncnn.test_inference()
+
+        if len(a) != len(b):
+            return False
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                return False
+
     return test_batch()
 
 def test_batch():
@@ -93,21 +117,44 @@ def test_batch():
 
     a = net(x)
 
-    # export torchscript
-    mod = torch.jit.trace(net, x)
-    mod.save("test_torch_flip_batch.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../../src/pnnx test_torch_flip_batch.pt inputshape=[2,3,5,7]")
 
-    # ncnn inference
-    import test_torch_flip_batch_ncnn
-    b = test_torch_flip_batch_ncnn.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, x)
+        mod.save("test_torch_flip_batch.pt")
 
-    for a0, b0 in zip(a, b):
-        if not torch.equal(a0, b0):
+        # torchscript to pnnx
+        os.system("../../src/pnnx test_torch_flip_batch.pt inputshape=[2,3,5,7]")
+
+        # ncnn inference
+        import test_torch_flip_batch_ncnn
+        b = test_torch_flip_batch_ncnn.test_inference()
+
+        if len(a) != len(b):
             return False
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export pt2
+        ep = torch.export.export(net, (x,))
+        torch.export.save(ep, "test_torch_flip_batch_export.pt2")
+
+        # pt2 to pnnx
+        os.system("../../src/pnnx test_torch_flip_batch_export.pt2 inputshape=[2,3,5,7]")
+
+        # ncnn inference
+        import test_torch_flip_batch_export_ncnn
+        b = test_torch_flip_batch_export_ncnn.test_inference()
+
+        if len(a) != len(b):
+            return False
+        for a0, b0 in zip(a, b):
+            if not torch.equal(a0, b0):
+                return False
+
     return True
 
 if __name__ == "__main__":

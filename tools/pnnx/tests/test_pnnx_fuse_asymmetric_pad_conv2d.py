@@ -23,6 +23,22 @@ class Model(nn.Module):
         return x
 
 
+def check_fusion(name):
+    with open(name + ".pnnx.param", "r") as f:
+        pnnx_param = f.read()
+    if "#2=(1,4,28,28)f32" not in pnnx_param:
+        return False
+
+    with open(name + ".ncnn.param", "r") as f:
+        ncnn_param = f.read()
+
+    if "ConvolutionDepthWise" in ncnn_param:
+        ok = " 4=1 " in ncnn_param and " 14=1 " in ncnn_param and " 15=2 " in ncnn_param and " 16=2 " in ncnn_param and " 5=1 " in ncnn_param
+
+    else:
+        ok = "Padding" in ncnn_param and " 0=1 " in ncnn_param and " 1=2 " in ncnn_param and " 2=1 " in ncnn_param and " 3=2 " in ncnn_param
+    return ok
+
 def test():
     net = Model()
     net.eval()
@@ -42,42 +58,33 @@ def test():
     if a.shape != (1, 4, 28, 28):
         return False
 
-    mod = torch.jit.trace(net, x)
-    mod.save("test_pnnx_fuse_asymmetric_pad_conv2d.pt")
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        mod = torch.jit.trace(net, x)
+        mod.save("test_pnnx_fuse_asymmetric_pad_conv2d.pt")
 
-    os.system("../src/pnnx test_pnnx_fuse_asymmetric_pad_conv2d.pt inputshape=[1,4,56,56]")
+        os.system("../src/pnnx test_pnnx_fuse_asymmetric_pad_conv2d.pt inputshape=[1,4,56,56]")
 
-    import test_pnnx_fuse_asymmetric_pad_conv2d_pnnx
-    b = test_pnnx_fuse_asymmetric_pad_conv2d_pnnx.test_inference()
+        import test_pnnx_fuse_asymmetric_pad_conv2d_pnnx
+        b = test_pnnx_fuse_asymmetric_pad_conv2d_pnnx.test_inference()
 
-    if not torch.allclose(a, b, 1e-4, 1e-4):
-        return False
+        if a.shape != b.shape or not torch.allclose(a, b, 1e-4, 1e-4):
+            return False
 
-    with open("test_pnnx_fuse_asymmetric_pad_conv2d.pnnx.param", "r") as f:
-        pnnx_param = f.read()
-    if "#2=(1,4,28,28)f32" not in pnnx_param:
-        return False
+        if not check_fusion("test_pnnx_fuse_asymmetric_pad_conv2d"):
+            return False
 
-    with open("test_pnnx_fuse_asymmetric_pad_conv2d.ncnn.param", "r") as f:
-        ncnn_param = f.read()
-
-    if "ConvolutionDepthWise" in ncnn_param:
-        ok = " 4=1 " in ncnn_param and " 14=1 " in ncnn_param and " 15=2 " in ncnn_param and " 16=2 " in ncnn_param and " 5=1 " in ncnn_param
-
-    else:
-        ok = "Padding" in ncnn_param and " 0=1 " in ncnn_param and " 1=2 " in ncnn_param and " 2=1 " in ncnn_param and " 3=2 " in ncnn_param
-
-    if not ok:
-        return False
     if version.parse(torch.__version__) < version.parse('2.11'):
         return True
 
-    # export exported program
+    # export pt2
     ep = torch.export.export(net, (x,))
     torch.export.save(ep, "test_pnnx_fuse_asymmetric_pad_conv2d_export.pt2")
 
-    # exported program to pnnx
+    # pt2 to pnnx
     os.system("../src/pnnx test_pnnx_fuse_asymmetric_pad_conv2d_export.pt2 fp16=0")
+
+    if not check_fusion("test_pnnx_fuse_asymmetric_pad_conv2d_export"):
+        return False
 
     # pnnx inference
     import test_pnnx_fuse_asymmetric_pad_conv2d_export_pnnx

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import torch
+from packaging import version
 import torch.nn as nn
 import torch.nn.functional as F
 import torchvision
@@ -33,19 +34,39 @@ def test():
 
     a0, a1 = net(x)
 
-    # export torchscript
-    mod = torch.jit.trace(net, x)
-    mod.save("test_torchvision_DeformConv2d.pt")
-
-    # torchscript to pnnx
     import os
-    os.system("../src/pnnx test_torchvision_DeformConv2d.pt inputshape=[1,12,64,64]")
 
-    # pnnx inference
-    import test_torchvision_DeformConv2d_pnnx
-    b0, b1 = test_torchvision_DeformConv2d_pnnx.test_inference()
+    if version.parse(torch.__version__) < version.parse('2.16'):
+        # export torchscript
+        mod = torch.jit.trace(net, x)
+        mod.save("test_torchvision_DeformConv2d.pt")
 
-    return torch.equal(a0, b0) and torch.equal(a1, b1)
+        # torchscript to pnnx
+        os.system("../src/pnnx test_torchvision_DeformConv2d.pt inputshape=[1,12,64,64]")
+
+        # pnnx inference
+        import test_torchvision_DeformConv2d_pnnx
+        b0, b1 = test_torchvision_DeformConv2d_pnnx.test_inference()
+
+        if not (torch.equal(a0, b0) and torch.equal(a1, b1)):
+            return False
+
+    if version.parse(torch.__version__) >= version.parse('2.11'):
+        # export pt2
+        ep = torch.export.export(net, (x,))
+        torch.export.save(ep, "test_torchvision_DeformConv2d_export.pt2")
+
+        # pt2 to pnnx
+        os.system("../src/pnnx test_torchvision_DeformConv2d_export.pt2 inputshape=[1,12,64,64]")
+
+        # pnnx inference
+        import test_torchvision_DeformConv2d_export_pnnx
+        b0, b1 = test_torchvision_DeformConv2d_export_pnnx.test_inference()
+
+        if not (torch.equal(a0, b0) and torch.equal(a1, b1)):
+            return False
+
+    return True
 
 if __name__ == "__main__":
     if test():

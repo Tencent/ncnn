@@ -60,6 +60,8 @@ public:
     int close();
 
 private:
+    int write_directory();
+
     FILE* fp;
 
     struct StoreZipMeta
