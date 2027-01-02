@@ -489,7 +489,7 @@ static int test_deconvolution_load_param_text()
 
 static int test_deconvolution_nonoverlap_case(int kw, int kh, int outch, int h, int bias, int output_pad_right, int output_pad_bottom, int pad = 0, int activation_type = 0, bool bf16 = false)
 {
-    ncnn::Mat a = RandomMat(bf16 ? 9 : 7, h, 8);
+    ncnn::Mat a = RandomMat(9, h, 8);
     ncnn::ParamDict pd;
     pd.set(0, outch);
     pd.set(1, kw);
