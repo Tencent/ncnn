@@ -187,6 +187,117 @@ static void vresize_one(const short* rows0p, const short* rows1p, int wsize, uns
     }
 }
 
+template<int channels>
+static void resize_bilinear_1px(const unsigned char* src, int srcw, int srch, int srcstride, unsigned char* dst, int w, int h, int stride)
+{
+    if (srcw <= 0 || srch <= 0 || w <= 0 || h <= 0)
+        return;
+
+    const int INTER_RESIZE_COEF_BITS = 11;
+    const int INTER_RESIZE_COEF_SCALE = 1 << INTER_RESIZE_COEF_BITS;
+
+    if (srcw == 1 && srch == 1)
+    {
+        for (int dy = 0; dy < h; dy++)
+        {
+            unsigned char* Dp = dst + (size_t)stride * dy;
+            for (int dx = 0; dx < w; dx++)
+            {
+                for (int c = 0; c < channels; c++)
+                {
+                    Dp[dx * channels + c] = src[c];
+                }
+            }
+        }
+        return;
+    }
+
+    if (srcw == 1)
+    {
+        // srch >= 2: 1D vertical bilinear interpolation, then replicate across each output row
+        const double scale_y = (double)srch / h;
+        for (int dy = 0; dy < h; dy++)
+        {
+            float fy = (float)((dy + 0.5) * scale_y - 0.5);
+            int sy = static_cast<int>(floor(fy));
+            fy -= sy;
+
+            if (sy < 0)
+            {
+                sy = 0;
+                fy = 0.f;
+            }
+            if (sy >= srch - 1)
+            {
+                sy = srch - 2;
+                fy = 1.f;
+            }
+
+            const float b0f = (1.f - fy) * INTER_RESIZE_COEF_SCALE;
+            const float b1f = fy * INTER_RESIZE_COEF_SCALE;
+            const int b0 = std::min(std::max((int)(b0f + (b0f >= 0.f ? 0.5f : -0.5f)), SHRT_MIN), SHRT_MAX);
+            const int b1 = std::min(std::max((int)(b1f + (b1f >= 0.f ? 0.5f : -0.5f)), SHRT_MIN), SHRT_MAX);
+
+            const unsigned char* S0 = src + (size_t)srcstride * sy;
+            const unsigned char* S1 = src + (size_t)srcstride * (sy + 1);
+
+            unsigned char px[channels];
+            for (int c = 0; c < channels; c++)
+            {
+                px[c] = (unsigned char)((S0[c] * b0 + S1[c] * b1 + (1 << (INTER_RESIZE_COEF_BITS - 1))) >> INTER_RESIZE_COEF_BITS);
+            }
+
+            unsigned char* Dp = dst + (size_t)stride * dy;
+            for (int dx = 0; dx < w; dx++)
+            {
+                for (int c = 0; c < channels; c++)
+                {
+                    Dp[dx * channels + c] = px[c];
+                }
+            }
+        }
+        return;
+    }
+
+    // srcw >= 2 && srch == 1: 1D horizontal bilinear interpolation on row 0, then copy to all rows
+    const double scale_x = (double)srcw / w;
+    unsigned char* Dp0 = dst;
+    for (int dx = 0; dx < w; dx++)
+    {
+        float fx = (float)((dx + 0.5) * scale_x - 0.5);
+        int sx = static_cast<int>(floor(fx));
+        fx -= sx;
+
+        if (sx < 0)
+        {
+            sx = 0;
+            fx = 0.f;
+        }
+        if (sx >= srcw - 1)
+        {
+            sx = srcw - 2;
+            fx = 1.f;
+        }
+
+        const float a0f = (1.f - fx) * INTER_RESIZE_COEF_SCALE;
+        const float a1f = fx * INTER_RESIZE_COEF_SCALE;
+        const int a0 = std::min(std::max((int)(a0f + (a0f >= 0.f ? 0.5f : -0.5f)), SHRT_MIN), SHRT_MAX);
+        const int a1 = std::min(std::max((int)(a1f + (a1f >= 0.f ? 0.5f : -0.5f)), SHRT_MIN), SHRT_MAX);
+
+        const unsigned char* Sp = src + (size_t)sx * channels;
+        for (int c = 0; c < channels; c++)
+        {
+            Dp0[dx * channels + c] = (unsigned char)((Sp[c] * a0 + Sp[c + channels] * a1 + (1 << (INTER_RESIZE_COEF_BITS - 1))) >> INTER_RESIZE_COEF_BITS);
+        }
+    }
+
+    const size_t row_bytes = (size_t)w * channels;
+    for (int dy = 1; dy < h; dy++)
+    {
+        memcpy(dst + (size_t)stride * dy, Dp0, row_bytes);
+    }
+}
+
 void resize_bilinear_c1(const unsigned char* src, int srcw, int srch, unsigned char* dst, int w, int h)
 {
     return resize_bilinear_c1(src, srcw, srch, srcw, dst, w, h, w);
@@ -209,6 +320,15 @@ void resize_bilinear_c4(const unsigned char* src, int srcw, int srch, unsigned c
 
 void resize_bilinear_c1(const unsigned char* src, int srcw, int srch, int srcstride, unsigned char* dst, int w, int h, int stride)
 {
+    if (srcw <= 0 || srch <= 0 || w <= 0 || h <= 0)
+        return;
+
+    if (srcw == 1 || srch == 1)
+    {
+        resize_bilinear_1px<1>(src, srcw, srch, srcstride, dst, w, h, stride);
+        return;
+    }
+
     const int INTER_RESIZE_COEF_BITS = 11;
     const int INTER_RESIZE_COEF_SCALE = 1 << INTER_RESIZE_COEF_BITS;
 
@@ -375,6 +495,15 @@ void resize_bilinear_c1(const unsigned char* src, int srcw, int srch, int srcstr
 
 void resize_bilinear_c2(const unsigned char* src, int srcw, int srch, int srcstride, unsigned char* dst, int w, int h, int stride)
 {
+    if (srcw <= 0 || srch <= 0 || w <= 0 || h <= 0)
+        return;
+
+    if (srcw == 1 || srch == 1)
+    {
+        resize_bilinear_1px<2>(src, srcw, srch, srcstride, dst, w, h, stride);
+        return;
+    }
+
     const int INTER_RESIZE_COEF_BITS = 11;
     const int INTER_RESIZE_COEF_SCALE = 1 << INTER_RESIZE_COEF_BITS;
 
@@ -596,6 +725,15 @@ void resize_bilinear_c2(const unsigned char* src, int srcw, int srch, int srcstr
 
 void resize_bilinear_c3(const unsigned char* src, int srcw, int srch, int srcstride, unsigned char* dst, int w, int h, int stride)
 {
+    if (srcw <= 0 || srch <= 0 || w <= 0 || h <= 0)
+        return;
+
+    if (srcw == 1 || srch == 1)
+    {
+        resize_bilinear_1px<3>(src, srcw, srch, srcstride, dst, w, h, stride);
+        return;
+    }
+
     const int INTER_RESIZE_COEF_BITS = 11;
     const int INTER_RESIZE_COEF_SCALE = 1 << INTER_RESIZE_COEF_BITS;
 
@@ -828,6 +966,15 @@ void resize_bilinear_c3(const unsigned char* src, int srcw, int srch, int srcstr
 
 void resize_bilinear_c4(const unsigned char* src, int srcw, int srch, int srcstride, unsigned char* dst, int w, int h, int stride)
 {
+    if (srcw <= 0 || srch <= 0 || w <= 0 || h <= 0)
+        return;
+
+    if (srcw == 1 || srch == 1)
+    {
+        resize_bilinear_1px<4>(src, srcw, srch, srcstride, dst, w, h, stride);
+        return;
+    }
+
     const int INTER_RESIZE_COEF_BITS = 11;
     const int INTER_RESIZE_COEF_SCALE = 1 << INTER_RESIZE_COEF_BITS;
 

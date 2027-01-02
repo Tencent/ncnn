@@ -320,9 +320,150 @@ static int test_mat_pixel_2()
            || test_mat_pixel_roi_resize_bgra(15, 15, 7, 3, 1, 1, 1, 1);
 }
 
+static int test_mat_pixel_resize_1px_case(int srcw, int srch, int ch, int w, int h, int src_pad, int dst_pad)
+{
+    const int srcstride = srcw * ch + src_pad;
+    const int dststride = w * ch + dst_pad;
+
+    // exact-sized heap allocations so ASan catches any 1-byte underflow or overflow
+    std::vector<unsigned char> src((size_t)srcstride * srch);
+    for (size_t i = 0; i < src.size(); i++)
+    {
+        src[i] = (unsigned char)(RAND() % 256);
+    }
+
+    std::vector<unsigned char> dst((size_t)dststride * h, 0x5a);
+
+    if (ch == 1) ncnn::resize_bilinear_c1(&src[0], srcw, srch, srcstride, &dst[0], w, h, dststride);
+    if (ch == 2) ncnn::resize_bilinear_c2(&src[0], srcw, srch, srcstride, &dst[0], w, h, dststride);
+    if (ch == 3) ncnn::resize_bilinear_c3(&src[0], srcw, srch, srcstride, &dst[0], w, h, dststride);
+    if (ch == 4) ncnn::resize_bilinear_c4(&src[0], srcw, srch, srcstride, &dst[0], w, h, dststride);
+
+    // check padding bytes in dst were untouched
+    for (int y = 0; y < h; y++)
+    {
+        for (int p = w * ch; p < dststride; p++)
+        {
+            if (dst[(size_t)y * dststride + p] != 0x5a)
+            {
+                fprintf(stderr, "test_mat_pixel_resize_1px_case dst padding corrupted src=%dx%d ch=%d dst=%dx%d\n", srcw, srch, ch, w, h);
+                return -1;
+            }
+        }
+    }
+
+    // verify numerical output against floating-point bilinear reference
+    const double scale_x = (double)srcw / w;
+    const double scale_y = (double)srch / h;
+    for (int y = 0; y < h; y++)
+    {
+        double fy = (y + 0.5) * scale_y - 0.5;
+        int sy = (int)floor(fy);
+        fy -= sy;
+        if (sy < 0)
+        {
+            sy = 0;
+            fy = 0.0;
+        }
+        int sy1 = sy + 1;
+        if (sy >= srch - 1)
+        {
+            sy = srch - 1;
+            sy1 = srch - 1;
+            fy = 0.0;
+        }
+
+        for (int x = 0; x < w; x++)
+        {
+            double fx = (x + 0.5) * scale_x - 0.5;
+            int sx = (int)floor(fx);
+            fx -= sx;
+            if (sx < 0)
+            {
+                sx = 0;
+                fx = 0.0;
+            }
+            int sx1 = sx + 1;
+            if (sx >= srcw - 1)
+            {
+                sx = srcw - 1;
+                sx1 = srcw - 1;
+                fx = 0.0;
+            }
+
+            for (int c = 0; c < ch; c++)
+            {
+                double v00 = src[(size_t)sy * srcstride + sx * ch + c];
+                double v01 = src[(size_t)sy * srcstride + sx1 * ch + c];
+                double v10 = src[(size_t)sy1 * srcstride + sx * ch + c];
+                double v11 = src[(size_t)sy1 * srcstride + sx1 * ch + c];
+                double ref = (1.0 - fy) * ((1.0 - fx) * v00 + fx * v01) + fy * ((1.0 - fx) * v10 + fx * v11);
+                unsigned char got = dst[(size_t)y * dststride + x * ch + c];
+                if (fabs((double)got - ref) > 1.0)
+                {
+                    fprintf(stderr, "test_mat_pixel_resize_1px_case mismatch src=%dx%d ch=%d dst=%dx%d at (%d,%d,%d) expect %.2f got %u\n", srcw, srch, ch, w, h, x, y, c, ref, (unsigned)got);
+                    return -1;
+                }
+            }
+        }
+    }
+
+    return 0;
+}
+
+static int test_mat_pixel_3()
+{
+    const int src_shapes[][2] = {
+        {1, 1}, {1, 4}, {4, 1}, {1, 17}, {17, 1}
+    };
+    const int dst_shapes[][2] = {
+        {1, 1}, {1, 5}, {5, 1}, {4, 4}, {7, 9}, {33, 19}
+    };
+
+    for (int ch = 1; ch <= 4; ch++)
+    {
+        for (size_t si = 0; si < sizeof(src_shapes) / sizeof(src_shapes[0]); si++)
+        {
+            for (size_t di = 0; di < sizeof(dst_shapes) / sizeof(dst_shapes[0]); di++)
+            {
+                int ret = 0
+                          || test_mat_pixel_resize_1px_case(src_shapes[si][0], src_shapes[si][1], ch, dst_shapes[di][0], dst_shapes[di][1], 0, 0)
+                          || test_mat_pixel_resize_1px_case(src_shapes[si][0], src_shapes[si][1], ch, dst_shapes[di][0], dst_shapes[di][1], 3, 5);
+                if (ret != 0)
+                    return ret;
+            }
+        }
+    }
+
+    // public APIs: from_pixels_resize, from_pixels_roi_resize, to_pixels_resize, resize_bilinear_yuv420sp
+    {
+        std::vector<unsigned char> rgb1x4(1 * 4 * 3, 123);
+        ncnn::Mat m = ncnn::Mat::from_pixels_resize(&rgb1x4[0], ncnn::Mat::PIXEL_RGB, 1, 4, 5, 7);
+        if (m.empty() || m.w != 5 || m.h != 7 || m.c != 3)
+            return -1;
+
+        std::vector<unsigned char> out_rgb(4 * 1 * 3, 0);
+        m.to_pixels_resize(&out_rgb[0], ncnn::Mat::PIXEL_RGB, 4, 1);
+
+        std::vector<unsigned char> rgba8x8(8 * 8 * 4, 77);
+        ncnn::Mat roi1 = ncnn::Mat::from_pixels_roi_resize(&rgba8x8[0], ncnn::Mat::PIXEL_RGBA2RGB, 8, 8, 7, 2, 1, 5, 4, 4);
+        ncnn::Mat roi2 = ncnn::Mat::from_pixels_roi_resize(&rgba8x8[0], ncnn::Mat::PIXEL_RGBA2RGB, 8, 8, 2, 7, 5, 1, 4, 4);
+        if (roi1.empty() || roi2.empty())
+            return -1;
+
+        // yuv420sp 2x4 -> UV plane is 1x2
+        std::vector<unsigned char> yuv_src(2 * 4 * 3 / 2, 128);
+        std::vector<unsigned char> yuv_dst(6 * 6 * 3 / 2, 0);
+        ncnn::resize_bilinear_yuv420sp(&yuv_src[0], 2, 4, &yuv_dst[0], 6, 6);
+        ncnn::resize_bilinear_yuv420sp(&yuv_src[0], 4, 2, &yuv_dst[0], 6, 6);
+    }
+
+    return 0;
+}
+
 int main()
 {
     SRAND(7767517);
 
-    return test_mat_pixel_0() || test_mat_pixel_1() || test_mat_pixel_2();
+    return test_mat_pixel_0() || test_mat_pixel_1() || test_mat_pixel_2() || test_mat_pixel_3();
 }
