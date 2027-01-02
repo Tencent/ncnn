@@ -2044,6 +2044,14 @@ int Graph::python(const std::string& pypath, const std::string& pnnxbinpath, con
                 }
                 fprintf(pyfp, ")\n");
             }
+            else if (op->type == "SpaceToDepth")
+            {
+                // ONNX orders block offsets before channels, unlike pixel_unshuffle.
+                const std::string in = sanitize_identifier(op->inputs[0]->name);
+                const std::string out = sanitize_identifier(op->outputs[0]->name);
+                const int blocksize = op->params.at("blocksize").i;
+                fprintf(pyfp, "v_%s = F.pixel_unshuffle(v_%s, %d).unflatten(1, (v_%s.size(1), %d)).transpose(1, 2).flatten(1, 2)\n", out.c_str(), in.c_str(), blocksize, in.c_str(), blocksize * blocksize);
+            }
             else if (op->type == "Tensor.reshape")
             {
                 // reshape
