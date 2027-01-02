@@ -48,6 +48,7 @@ static bool is_known_operator_with_batch_index_0(const Operator* op)
         "F.max_pool3d",
         "F.pixel_shuffle",
         "F.pixel_unshuffle",
+        "SpaceToDepth",
         "F.prelu",
         "F.rms_norm",
         "F.scaled_dot_product_attention",
