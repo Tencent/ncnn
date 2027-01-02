@@ -39,7 +39,7 @@ int BNLL_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 
 #if NCNN_ARM82
     if (support_fp16_storage && opt.use_fp16_storage && elembits == 16)
-        return bnll_fp16s_asimdhp(bottom_top_blob, opt);
+        return forward_inplace_fp16s(bottom_top_blob, opt);
 #endif
 
 #if NCNN_BF16
@@ -94,6 +94,13 @@ int BNLL_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
 
     return 0;
 }
+
+#if NCNN_ARM82
+int BNLL_arm::forward_inplace_fp16s(Mat& bottom_top_blob, const Option& opt) const
+{
+    return bnll_fp16s_asimdhp(bottom_top_blob, opt);
+}
+#endif // NCNN_ARM82
 
 #if NCNN_BF16
 int BNLL_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) const
