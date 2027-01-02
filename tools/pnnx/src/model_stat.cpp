@@ -1569,7 +1569,7 @@ static bool count_memory_only(const Operator* op, ModelStat& stat)
     }
 
     if (type_in(op->type, {"nn.Unfold", "F.unfold",
-                           "nn.PixelShuffle", "F.pixel_shuffle", "nn.PixelUnshuffle", "F.pixel_unshuffle",
+                           "nn.PixelShuffle", "F.pixel_shuffle", "nn.PixelUnshuffle", "F.pixel_unshuffle", "SpaceToDepth",
                            "nn.ChannelShuffle", "F.pad", "nn.ConstantPad1d", "nn.ConstantPad2d", "nn.ConstantPad3d",
                            "nn.ReflectionPad1d", "nn.ReflectionPad2d", "nn.ReplicationPad1d", "nn.ReplicationPad2d", "nn.ReplicationPad3d",
                            "nn.ZeroPad2d", "torch.cat", "torch.stack", "torch.clone", "torch.flip", "torch.roll"
