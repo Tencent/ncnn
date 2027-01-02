@@ -1,4 +1,4 @@
-// Copyright 2027 <pchar.cn> futz12
+// Copyright 2027 Futz12 <pchar.cn>
 // SPDX-License-Identifier: BSD-3-Clause
 
 #if !__ARM_FEATURE_FP16_VECTOR_ARITHMETIC && !(__ARM_FEATURE_MVE & 2)
@@ -20,6 +20,8 @@ static int bnll_fp16s(Mat& bottom_top_blob, const Option& opt)
     {
         __fp16* ptr = bottom_top_blob.channel(q);
 
+        float32x4_t _zero = vdupq_n_f32(0.f);
+
         int i = 0;
 #if __ARM_NEON
         for (; i + 7 < size; i += 8)
@@ -27,8 +29,8 @@ static int bnll_fp16s(Mat& bottom_top_blob, const Option& opt)
             float16x8_t _p = vld1q_f16(ptr);
             float32x4_t _p0 = vcvt_f32_f16(vget_low_f16(_p));
             float32x4_t _p1 = vcvt_f32_f16(vget_high_f16(_p));
-            _p0 = bnll_ps(_p0);
-            _p1 = bnll_ps(_p1);
+            _p0 = logaddexp_ps(_p0, _zero);
+            _p1 = logaddexp_ps(_p1, _zero);
             _p = vcombine_f16(vcvt_f16_f32(_p0), vcvt_f16_f32(_p1));
             vst1q_f16(ptr, _p);
             ptr += 8;
@@ -36,13 +38,12 @@ static int bnll_fp16s(Mat& bottom_top_blob, const Option& opt)
         for (; i + 3 < size; i += 4)
         {
             float32x4_t _p = vcvt_f32_f16(vld1_f16(ptr));
-            _p = bnll_ps(_p);
+            _p = logaddexp_ps(_p, _zero);
             vst1_f16(ptr, vcvt_f16_f32(_p));
             ptr += 4;
         }
 #endif // __ARM_NEON
 #if (__ARM_FEATURE_MVE & 2)
-        float32x4_t _zero = vdupq_n_f32(0.f);
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);

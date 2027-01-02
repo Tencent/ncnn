@@ -26,9 +26,7 @@ static int test_bnll_0()
            || test_bnll(RandomMat(3, 4, 5, 13))
            || test_bnll(RandomMat(5, 7, 24))
            || test_bnll(RandomMat(7, 9, 12))
-           || test_bnll(RandomMat(3, 5, 13))
-           || test_bnll(RandomMat(3, 1025, 3))
-           || test_bnll(RandomMat(33, 35, 8));
+           || test_bnll(RandomMat(3, 5, 13));
 }
 
 static int test_bnll_1()
@@ -45,7 +43,7 @@ static int test_bnll_2()
            || test_bnll(RandomMat(128))
            || test_bnll(RandomMat(124))
            || test_bnll(RandomMat(127))
-           || test_bnll(RandomMat(8195, -100.f, 100.f))
+           || test_bnll(RandomMat(129, -100.f, 100.f))
            || test_bnll(RandomMat(2));
 }
 

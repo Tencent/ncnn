@@ -675,13 +675,6 @@ static inline float32x4_t erfc_ps(float32x4_t a)
     return r;
 }
 
-static inline float32x4_t bnll_ps(float32x4_t x)
-{
-    float32x4_t _pos = vmaxq_f32(x, vdupq_n_f32(0.f));
-    float32x4_t _exp = exp_ps(vnegq_f32(vabsq_f32(x)));
-    return vaddq_f32(_pos, log_ps(vaddq_f32(vdupq_n_f32(1.f), _exp)));
-}
-
 static inline float32x4_t elu_ps(float32x4_t x, float32x4_t alpha)
 {
     float32x4_t _zero = vdupq_n_f32(0.f);

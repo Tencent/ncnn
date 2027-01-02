@@ -1,4 +1,4 @@
-// Copyright 2026 <pchar.cn> futz12
+// Copyright 2026 Futz12 <pchar.cn>
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "bnll_arm.h"
@@ -68,6 +68,10 @@ int BNLL_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
     {
         float* ptr = bottom_top_blob.channel(q);
 
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+        float32x4_t _zero = vdupq_n_f32(0.f);
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+
         int i = 0;
 #if __ARM_NEON
 #if __aarch64__
@@ -75,8 +79,8 @@ int BNLL_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
         {
             float32x4_t _p0 = vld1q_f32(ptr);
             float32x4_t _p1 = vld1q_f32(ptr + 4);
-            _p0 = bnll_ps(_p0);
-            _p1 = bnll_ps(_p1);
+            _p0 = logaddexp_ps(_p0, _zero);
+            _p1 = logaddexp_ps(_p1, _zero);
             vst1q_f32(ptr, _p0);
             vst1q_f32(ptr + 4, _p1);
             ptr += 8;
@@ -85,13 +89,12 @@ int BNLL_arm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
         for (; i + 3 < size; i += 4)
         {
             float32x4_t _p = vld1q_f32(ptr);
-            _p = bnll_ps(_p);
+            _p = logaddexp_ps(_p, _zero);
             vst1q_f32(ptr, _p);
             ptr += 4;
         }
 #endif // __ARM_NEON
 #if (__ARM_FEATURE_MVE & 2)
-        float32x4_t _zero = vdupq_n_f32(0.f);
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);
@@ -138,6 +141,10 @@ int BNLL_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
     {
         unsigned short* ptr = bottom_top_blob.channel(q);
 
+#if __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+        float32x4_t _zero = vdupq_n_f32(0.f);
+#endif // __ARM_NEON || (__ARM_FEATURE_MVE & 2)
+
         int i = 0;
 #if __ARM_NEON
 #if __aarch64__
@@ -146,8 +153,8 @@ int BNLL_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
             uint16x8_t _p = vld1q_u16(ptr);
             float32x4_t _p0 = bfloat2float(vget_low_u16(_p));
             float32x4_t _p1 = bfloat2float(vget_high_u16(_p));
-            _p0 = bnll_ps(_p0);
-            _p1 = bnll_ps(_p1);
+            _p0 = logaddexp_ps(_p0, _zero);
+            _p1 = logaddexp_ps(_p1, _zero);
             _p = vcombine_u16(float2bfloat(_p0), float2bfloat(_p1));
             vst1q_u16(ptr, _p);
             ptr += 8;
@@ -156,13 +163,12 @@ int BNLL_arm::forward_inplace_bf16s(Mat& bottom_top_blob, const Option& opt) con
         for (; i + 3 < size; i += 4)
         {
             float32x4_t _p = bfloat2float(vld1_u16(ptr));
-            _p = bnll_ps(_p);
+            _p = logaddexp_ps(_p, _zero);
             vst1_u16(ptr, float2bfloat(_p));
             ptr += 4;
         }
 #endif // __ARM_NEON
 #if (__ARM_FEATURE_MVE & 2)
-        float32x4_t _zero = vdupq_n_f32(0.f);
         for (; i < size; i += 4)
         {
             mve_pred16_t _mask = vctp32q(size - i);

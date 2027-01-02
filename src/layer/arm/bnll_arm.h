@@ -1,4 +1,4 @@
-// Copyright 2026 <pchar.cn> futz12
+// Copyright 2026 Futz12 <pchar.cn>
 // SPDX-License-Identifier: BSD-3-Clause
 
 #ifndef LAYER_BNLL_ARM_H
