@@ -48,7 +48,7 @@ static void clear_gpu_layer_pipeline_cache_if_needed()
     if (!g_gpu_layer_pipeline_cache)
         return;
 
-    const size_t pipeline_cache_limit = 64;
+    const size_t pipeline_cache_limit = 256;
     if (g_gpu_layer_pipeline_cache->size() < pipeline_cache_limit)
         return;
 
@@ -275,7 +275,7 @@ int Compare(const ncnn::Mat& a, const ncnn::Mat& b, float epsilon)
                     const float* pb = db.row(i);
                     for (int j = 0; j < a.w; j++)
                     {
-                        if (!NearlyEqual(pa[j], pb[j], epsilon))
+                        if (pa[j] != pb[j] && !NearlyEqual(pa[j], pb[j], epsilon))
                         {
                             fprintf(stderr, "value not match  at n:%d c:%d d:%d h:%d w:%d    expect %f but got %f\n", n, q, z, i, j, pa[j], pb[j]);
                             return -1;
