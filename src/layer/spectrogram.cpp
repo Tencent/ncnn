@@ -137,63 +137,71 @@ int Spectrogram::forward(const Mat& bottom_blob, Mat& top_blob, const Option& op
     if (top_blob.empty())
         return -100;
 
+    float norm = 1.f;
+    if (normalized == 1)
+        norm = 1.f / sqrt(n_fft);
+    if (normalized == 2)
+        norm = window_data[n_fft];
+
     #pragma omp parallel for num_threads(opt.num_threads)
     for (int i = 0; i < freqs_onesided; i++)
     {
         const float* ptr = bottom_blob_bordered;
         float* outptr = power == 0 ? top_blob.channel(i) : top_blob.row(i);
 
-        for (int j = 0; j < frames; j++)
+        // All frames at this frequency share the same DFT coefficients.
+        const int block_size = 8;
+        for (int j = 0; j < frames;)
         {
-            float re = 0.f;
-            float im = 0.f;
+            const int count = std::min(block_size, frames - j);
+            float real[block_size] = {0.f};
+            float imag[block_size] = {0.f};
             for (int k = 0; k < n_fft; k++)
             {
-                float v = ptr[k];
+                const double angle = 2 * 3.14159265358979323846 * i * k / n_fft;
+                const float cosval = cosf(angle);
+                const float sinval = sinf(angle);
+                const float window = window_data[k];
 
-                // apply window
-                v *= window_data[k];
-
-                // dft
-                double angle = 2 * 3.14159265358979323846 * i * k / n_fft;
-
-                re += v * cosf(angle); // + imag * sinf(angle);
-                im -= v * sinf(angle); // + imag * cosf(angle);
+                for (int t = 0; t < count; t++)
+                {
+                    const float v = ptr[(j + t) * hoplen + k] * window;
+                    real[t] += v * cosval;
+                    imag[t] -= v * sinval;
+                }
             }
 
-            if (normalized == 1)
+            for (int t = 0; t < count; t++)
             {
-                float norm = 1.f / sqrt(n_fft);
-                re *= norm;
-                im *= norm;
-            }
-            if (normalized == 2)
-            {
-                float norm = window_data[n_fft];
-                re *= norm;
-                im *= norm;
+                float re = real[t];
+                float im = imag[t];
+                if (normalized)
+                {
+                    re *= norm;
+                    im *= norm;
+                }
+
+                if (power == 0)
+                {
+                    // complex as real
+                    outptr[0] = re;
+                    outptr[1] = im;
+                    outptr += 2;
+                }
+                if (power == 1)
+                {
+                    // magnitude
+                    outptr[0] = sqrt(re * re + im * im);
+                    outptr += 1;
+                }
+                if (power == 2)
+                {
+                    outptr[0] = re * re + im * im;
+                    outptr += 1;
+                }
             }
 
-            if (power == 0)
-            {
-                // complex as real
-                outptr[0] = re;
-                outptr[1] = im;
-                outptr += 2;
-            }
-            if (power == 1)
-            {
-                // magnitude
-                outptr[0] = sqrt(re * re + im * im);
-                outptr += 1;
-            }
-            if (power == 2)
-            {
-                outptr[0] = re * re + im * im;
-                outptr += 1;
-            }
-
-            ptr += hoplen;
+            j += count;
         }
     }
 
