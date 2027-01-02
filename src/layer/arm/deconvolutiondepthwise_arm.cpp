@@ -136,20 +136,19 @@ int DeconvolutionDepthWise_arm::create_pipeline(const Option& opt)
     else
     {
         // group deconvolution
-        for (int i = 0; i < (int)group_ops.size(); i++)
-            delete group_ops[i];
-
-        group_ops.clear();
+        destroy_pipeline(opt);
 
         const int channels_g = channels / group;
         const int num_output_g = num_output / group;
 
         for (int g = 0; g < group; g++)
         {
-            Mat weight_data_g = weight_data.range(maxk * channels_g * num_output_g * g, maxk * channels_g * num_output_g).clone();
-            Mat bias_data_g;
+            ncnn::Mat weights[2];
+            weights[0] = weight_data.range(maxk * channels_g * num_output_g * g, maxk * channels_g * num_output_g).clone();
+            if (weights[0].empty())
+                return -100;
             if (bias_term)
-                bias_data_g = bias_data.range(num_output_g * g, num_output_g);
+                weights[1] = bias_data.range(num_output_g * g, num_output_g);
 
             ncnn::Layer* op = ncnn::create_layer_cpu(ncnn::LayerType::Deconvolution);
 
@@ -172,31 +171,12 @@ int DeconvolutionDepthWise_arm::create_pipeline(const Option& opt)
             pd.set(10, activation_params);
 
             op->load_param(pd);
-
-            // set weights
-            if (bias_term)
-            {
-                ncnn::Mat weights[2];
-                weights[0] = weight_data_g;
-                weights[1] = bias_data_g;
-
-                op->load_model(ModelBinFromMatArray(weights));
-            }
-            else
-            {
-                ncnn::Mat weights[1];
-                weights[0] = weight_data_g;
-
-                op->load_model(ModelBinFromMatArray(weights));
-            }
+            op->load_model(ModelBinFromMatArray(weights));
 
             group_ops.push_back(op);
             int ret = op->create_pipeline(opt);
             if (ret != 0)
-            {
-                destroy_pipeline(opt);
                 return ret;
-            }
         }
     }
 
