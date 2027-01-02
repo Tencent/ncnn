@@ -7,7 +7,7 @@
 
 #include <limits.h>
 
-static int test_deconvolution(int w, int h, int c, int outch, int kernel, int dilation, int stride, int pad, int bias, int output_pad_right, int output_pad_bottom, int output_w, int output_h, int activation_type = 0)
+static int test_deconvolution(int w, int h, int c, int outch, int kernel, int dilation, int stride, int pad, int bias, int output_pad_right, int output_pad_bottom, int output_w, int output_h, int activation_type = 0, const ncnn::Option* _opt = 0, int flag = 0)
 {
     ncnn::Mat a = RandomMat(w, h, c);
 
@@ -39,6 +39,9 @@ static int test_deconvolution(int w, int h, int c, int outch, int kernel, int di
     std::vector<ncnn::Mat> weights(2);
     weights[0] = RandomMat(outch * c * kernel * kernel);
     weights[1] = RandomMat(outch);
+
+    if (_opt)
+        return test_layer_opt("Deconvolution", pd, weights, *_opt, a, 0.001f, flag);
 
     int ret = test_layer("Deconvolution", pd, weights, a, 0.001);
     if (ret != 0)
@@ -578,26 +581,6 @@ static int test_deconvolution_activation_boundaries()
 static int test_deconvolution_stride_packing_boundary()
 {
 #if NCNN_BF16
-    // one output pack, odd kernel and bottom padding
-    ncnn::Mat a = RandomMat(64, 87, 4);
-    ncnn::ParamDict pd;
-    pd.set(0, 4);
-    pd.set(1, 5);
-    pd.set(3, 2);
-    pd.set(4, 1);
-    pd.set(5, 1);
-    pd.set(6, 4 * 4 * 25);
-    pd.set(9, 2);
-    pd.set(19, 1);
-
-    ncnn::Mat activation_params(1);
-    activation_params[0] = 0.1f;
-    pd.set(10, activation_params);
-
-    std::vector<ncnn::Mat> weights(2);
-    weights[0] = RandomMat(4 * 4 * 25);
-    weights[1] = RandomMat(4);
-
     for (int packed = 0; packed < 2; packed++)
     {
         ncnn::Option opt;
@@ -607,13 +590,23 @@ static int test_deconvolution_stride_packing_boundary()
         opt.use_fp16_storage = false;
         opt.use_fp16_arithmetic = false;
         opt.use_bf16_storage = true;
+
+        // one output pack, odd kernel and bottom padding
         opt.use_sgemm_convolution = true;
-        if (test_layer_opt("Deconvolution", pd, weights, opt, a, 0.001f, TEST_LAYER_ENABLE_THREADING) != 0)
+        if (test_deconvolution(64, 87, 4, 4, 5, 1, 2, 1, 1, 0, 1, 0, 0, 2, &opt, TEST_LAYER_ENABLE_THREADING))
             return -1;
 
         opt.use_sgemm_convolution = false;
-        if (test_layer_opt("Deconvolution", pd, weights, opt, a, 0.001f) != 0)
+        if (test_deconvolution(64, 87, 4, 4, 5, 1, 2, 1, 1, 0, 1, 0, 0, 2, &opt))
             return -1;
+
+        // pack1 to pack4 and pack4 to pack1
+        if (packed)
+        {
+            if (test_deconvolution(9, 7, 3, 4, 3, 1, 2, 1, 1, 0, 1, 0, 0, 2, &opt)
+                    || test_deconvolution(9, 7, 4, 3, 3, 1, 2, 1, 0, 1, 0, 0, 0, 1, &opt))
+                return -1;
+        }
     }
 #endif // NCNN_BF16
 

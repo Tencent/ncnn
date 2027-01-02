@@ -1256,19 +1256,19 @@ int Deconvolution_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, cons
     // deconvolv with NxN kernel
     // value = value + bias
 
-    int w = bottom_blob.w;
-    int h = bottom_blob.h;
-    int channels = bottom_blob.c;
-    size_t elemsize = bottom_blob.elemsize;
-    int elempack = bottom_blob.elempack;
+    const int w = bottom_blob.w;
+    const int h = bottom_blob.h;
+    const int channels = bottom_blob.c;
+    const size_t elemsize = bottom_blob.elemsize;
+    const int elempack = bottom_blob.elempack;
 
     //     NCNN_LOGE("Deconvolution input %d x %d  pad = %d %d  ksize=%d %d  stride=%d %d", w, h, pad_w, pad_h, kernel_w, kernel_h, stride_w, stride_h);
 
     const int kernel_extent_w = dilation_w * (kernel_w - 1) + 1;
     const int kernel_extent_h = dilation_h * (kernel_h - 1) + 1;
 
-    int outw = (w - 1) * stride_w + kernel_extent_w + output_pad_right;
-    int outh = (h - 1) * stride_h + kernel_extent_h + output_pad_bottom;
+    const int outw = (w - 1) * stride_w + kernel_extent_w + output_pad_right;
+    const int outh = (h - 1) * stride_h + kernel_extent_h + output_pad_bottom;
     int out_elempack = 1;
 #if __ARM_NEON
     if (opt.use_packing_layout)
@@ -1281,8 +1281,7 @@ int Deconvolution_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, cons
     if (svcntb() != 16)
         out_elempack = 1;
 #endif // __ARM_FEATURE_SVE
-    size_t out_elemsize = elemsize / elempack * out_elempack;
-
+    const size_t out_elemsize = elemsize / elempack * out_elempack;
     const int out_channels = num_output / out_elempack;
 
     Mat top_blob_bordered;
@@ -1303,10 +1302,12 @@ int Deconvolution_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, cons
 
     if (opt.use_sgemm_convolution)
     {
+        const bool direct = nonoverlap && maxk == 1 && output_pad_right == 0 && output_pad_bottom == 0;
+
         Option opt_b = opt;
         opt_b.use_fp16_storage = false;
 
-        if (nonoverlap && maxk == 1 && output_pad_right == 0 && output_pad_bottom == 0)
+        if (direct)
         {
             // 1x1s1
             Mat bottom_blob_2 = bottom_blob;
@@ -1331,11 +1332,11 @@ int Deconvolution_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, cons
             const int nn_h = (h + tile_h - 1) / tile_h;
 
             const int nT = std::min(opt.num_threads, out_channels * outh);
-            const int overlap = nn_h > 1 ? std::max(0, kernel_extent_h - stride_h) : 0;
+            const int overlap_h = nn_h > 1 ? std::max(0, kernel_extent_h - stride_h) : 0;
             Mat topT;
             if (!nonoverlap)
             {
-                if (overlap == 0)
+                if (overlap_h == 0)
                 {
                     // one fp32 row per thread
                     topT.create(outw, 1, nT, (size_t)4u * out_elempack, out_elempack, opt.workspace_allocator);
@@ -1344,8 +1345,8 @@ int Deconvolution_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, cons
                 {
                     // keep partial rows per output channel
                     const int h_tiles = (nT + out_channels - 1) / out_channels;
-                    const int tmp_h = (overlap + h_tiles - 1) / h_tiles * h_tiles;
-                    topT.create(outw, tmp_h, out_channels, (size_t)4u * out_elempack, out_elempack, opt.workspace_allocator);
+                    const int topT_h = (overlap_h + h_tiles - 1) / h_tiles * h_tiles;
+                    topT.create(outw, topT_h, out_channels, (size_t)4u * out_elempack, out_elempack, opt.workspace_allocator);
                 }
                 if (topT.empty())
                     return -100;
@@ -1373,7 +1374,7 @@ int Deconvolution_arm::forward_bf16s(const Mat& bottom_blob, Mat& top_blob, cons
                 {
                     const int out_y = y * stride_h;
                     const int out_h = i + 1 == nn_h ? outh - out_y : rows * stride_h;
-                    deconvolution_col2im_bf16s(top_col2im, top_blob_bordered, bias_data, topT, w, rows, out_y, out_h, overlap, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, activation_type, activation_params, nT);
+                    deconvolution_col2im_bf16s(top_col2im, top_blob_bordered, bias_data, topT, w, rows, out_y, out_h, overlap_h, kernel_w, kernel_h, dilation_w, dilation_h, stride_w, stride_h, activation_type, activation_params, nT);
                 }
 
                 y += rows;

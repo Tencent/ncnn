@@ -371,10 +371,10 @@ static void deconvolution_col2im_nonoverlap_bf16s(const Mat& top_col2im, Mat& to
     if (out_elempack == 4)
     {
         #pragma omp parallel for num_threads(nT)
-        for (int task = 0; task < out_channels * h_tiles; task++)
+        for (int pp = 0; pp < out_channels * h_tiles; pp++)
         {
-            const int p = task / h_tiles;
-            const int tile = task % h_tiles;
+            const int p = pp / h_tiles;
+            const int tile = pp % h_tiles;
             const int begin = rows * tile / h_tiles;
             const int end = rows * (tile + 1) / h_tiles;
             const unsigned short* src = top_col2im.row<const unsigned short>(p * maxk) + begin * w * 4;
@@ -496,10 +496,10 @@ static void deconvolution_col2im_nonoverlap_bf16s(const Mat& top_col2im, Mat& to
     if (out_elempack == 1)
     {
         #pragma omp parallel for num_threads(nT)
-        for (int task = 0; task < out_channels * h_tiles; task++)
+        for (int pp = 0; pp < out_channels * h_tiles; pp++)
         {
-            const int p = task / h_tiles;
-            const int tile = task % h_tiles;
+            const int p = pp / h_tiles;
+            const int tile = pp % h_tiles;
             const int begin = rows * tile / h_tiles;
             const int end = rows * (tile + 1) / h_tiles;
             const unsigned short* src = top_col2im.row<const unsigned short>(p * maxk) + begin * w;
@@ -619,7 +619,7 @@ static void deconvolution_col2im_nonoverlap_bf16s(const Mat& top_col2im, Mat& to
 }
 
 #if __ARM_NEON
-static inline void deconvolution_col2im_pack4_bf16s(const float* sptr, float* outptr, int w, int plane_size, int kernel_w, int dilation_w, int stride_w)
+static inline void deconvolution_col2im_row_pack4(const float* sptr, float* outptr, int w, int plane_size, int kernel_w, int dilation_w, int stride_w)
 {
     int v = 0;
     if (stride_w == 2 && dilation_w == 1)
@@ -689,7 +689,7 @@ static inline void deconvolution_col2im_pack4_bf16s(const float* sptr, float* ou
 }
 #endif // __ARM_NEON
 
-static inline void deconvolution_col2im_pack1_bf16s(const float* sptr, float* outptr, int w, int plane_size, int kernel_w, int dilation_w, int stride_w)
+static inline void deconvolution_col2im_row_pack1(const float* sptr, float* outptr, int w, int plane_size, int kernel_w, int dilation_w, int stride_w)
 {
     int v = 0;
 #if __ARM_NEON
@@ -759,7 +759,7 @@ static inline void deconvolution_col2im_pack1_bf16s(const float* sptr, float* ou
     }
 }
 
-static void deconvolution_col2im_bf16s(const Mat& top_col2im, Mat& top_blob_bordered, const Mat& bias_data, Mat& topT, int w, int rows, int out_y, int out_h, int overlap, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int activation_type, const Mat& activation_params, int nT)
+static void deconvolution_col2im_bf16s(const Mat& top_col2im, Mat& top_blob_bordered, const Mat& bias_data, Mat& topT, int w, int rows, int out_y, int out_h, int overlap_h, int kernel_w, int kernel_h, int dilation_w, int dilation_h, int stride_w, int stride_h, int activation_type, const Mat& activation_params, int nT)
 {
     const int outw = top_blob_bordered.w;
     const int out_channels = top_blob_bordered.c;
@@ -771,10 +771,10 @@ static void deconvolution_col2im_bf16s(const Mat& top_col2im, Mat& top_blob_bord
     const int size = outw * out_elempack;
 
     #pragma omp parallel for num_threads(nT)
-    for (int task = 0; task < out_channels * h_tiles; task++)
+    for (int pp = 0; pp < out_channels * h_tiles; pp++)
     {
-        const int p = task / h_tiles;
-        const int tile = task % h_tiles;
+        const int p = pp / h_tiles;
+        const int tile = pp % h_tiles;
         const float* src = top_col2im.row(p * maxk);
         Mat outm = top_blob_bordered.channel(p);
 
@@ -782,8 +782,8 @@ static void deconvolution_col2im_bf16s(const Mat& top_col2im, Mat& top_blob_bord
         int begin;
         int end;
         int step;
-        int r = 0;
-        if (overlap == 0)
+        int row_index = 0;
+        if (overlap_h == 0)
         {
             tmp = topT.channel(get_omp_thread_num());
             begin = out_h * tile / h_tiles;
@@ -795,35 +795,34 @@ static void deconvolution_col2im_bf16s(const Mat& top_col2im, Mat& top_blob_bord
             // interleave rows in the shared ring
             tmp = topT.channel(p);
             begin = tile;
-            end = std::min(out_h + overlap, top_blob_bordered.h - out_y);
+            end = std::min(out_h + overlap_h, top_blob_bordered.h - out_y);
             step = h_tiles;
-            r = (out_y + tile) % tmp.h;
+            row_index = (out_y + tile) % tmp.h;
         }
 
         const float bias = out_elempack == 1 && !bias_data.empty() ? bias_data[p] : 0.f;
 #if __ARM_NEON
-        const float32x4_t _bias = out_elempack == 4 && !bias_data.empty() ? vld1q_f32((const float*)bias_data + p * 4) : vdupq_n_f32(bias);
+        const float32x4_t _bias = out_elempack == 4 && !bias_data.empty() ? vld1q_f32((const float*)bias_data + p * 4) : vdupq_n_f32(0.f);
 #endif // __ARM_NEON
 
         for (int i = begin; i < end; i += step)
         {
-            float* row = tmp.row(r);
-            if (overlap)
+            Mat outrow = tmp.row_range(row_index, 1);
+            if (overlap_h)
             {
-                r += h_tiles;
-                if (r >= tmp.h)
-                    r -= tmp.h;
+                row_index += h_tiles;
+                if (row_index >= tmp.h)
+                    row_index -= tmp.h;
             }
 
-            if (out_y == 0 || i >= overlap)
+            if (out_y == 0 || i >= overlap_h)
             {
-                int j = 0;
 #if __ARM_NEON
-                for (; j + 3 < size; j += 4)
-                    vst1q_f32(row + j, _bias);
+                if (out_elempack == 4)
+                    outrow.fill(_bias);
 #endif // __ARM_NEON
-                for (; j < size; j++)
-                    row[j] = bias;
+                if (out_elempack == 1)
+                    outrow.fill(bias);
             }
 
             // i = sy * stride_h + u * dilation_h
@@ -846,16 +845,16 @@ static void deconvolution_col2im_bf16s(const Mat& top_col2im, Mat& top_blob_bord
                 const float* sptr = src + u * kernel_w * plane_size + sy * w * out_elempack;
 #if __ARM_NEON
                 if (out_elempack == 4)
-                    deconvolution_col2im_pack4_bf16s(sptr, row, w, plane_size, kernel_w, dilation_w, stride_w);
+                    deconvolution_col2im_row_pack4(sptr, outrow, w, plane_size, kernel_w, dilation_w, stride_w);
 #endif // __ARM_NEON
                 if (out_elempack == 1)
-                    deconvolution_col2im_pack1_bf16s(sptr, row, w, plane_size, kernel_w, dilation_w, stride_w);
+                    deconvolution_col2im_row_pack1(sptr, outrow, w, plane_size, kernel_w, dilation_w, stride_w);
             }
 
             if (i >= out_h)
                 continue;
 
-            const float* ptr = row;
+            const float* ptr = outrow;
             unsigned short* outptr = outm.row<unsigned short>(out_y + i);
             int j = 0;
 #if __ARM_NEON
